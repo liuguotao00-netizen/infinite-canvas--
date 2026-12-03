@@ -10,7 +10,7 @@ import { SmsCaptchaModal } from "@/components/auth/sms-captcha-modal";
 import { BRAND_LOGO_URL, BRAND_NAME } from "@/constant/brand";
 import { cn } from "@/lib/utils";
 import { formatPhoneInput, normalizePhoneDigits } from "@/lib/phone-format";
-import { fetchCaptcha, resetPassword, sendSmsCode, type SmsScene } from "@/services/api/auth";
+import { fetchCaptcha, resetPassword, sendSmsCode, verifySmsTicket, type SmsScene } from "@/services/api/auth";
 import { useConfigStore } from "@/stores/use-config-store";
 import { useUserStore } from "@/stores/use-user-store";
 
@@ -48,6 +48,8 @@ export function LoginView({ redirect }: { redirect: string }) {
     const smsPhone = Form.useWatch("phone", smsForm) ?? "";
     const registerPhone = Form.useWatch("phone", registerForm) ?? "";
     const resetPhone = Form.useWatch("phone", resetForm) ?? "";
+    const registerSmsTicketRef = useRef<{ phone: string; ticket: string } | null>(null);
+    const resetSmsTicketRef = useRef<{ phone: string; ticket: string } | null>(null);
     const loginCooldown = useSmsCooldown("login", smsPhone);
     const registerCooldown = useSmsCooldown("register", registerPhone);
     const resetCooldown = useSmsCooldown("reset", resetPhone);
@@ -100,6 +102,25 @@ export function LoginView({ redirect }: { redirect: string }) {
         }
     };
 
+    const resolveSmsTicket = async (
+        scene: Exclude<SmsScene, "login">,
+        phone: string,
+        code: string,
+        holder: typeof registerSmsTicketRef,
+    ) => {
+        const normalized = normalizePhoneDigits(phone);
+        if (holder.current?.phone === normalized && holder.current.ticket) {
+            return holder.current.ticket;
+        }
+        const trimmed = code.trim();
+        if (!trimmed) {
+            throw new Error("请输入短信验证码");
+        }
+        const verified = await verifySmsTicket({ phone: normalized, scene, code: trimmed, deviceId: getDeviceId() });
+        holder.current = { phone: normalized, ticket: verified.smsTicket };
+        return verified.smsTicket;
+    };
+
     const submitRegister = async (values: RegisterValues) => {
         if (!allowRegister) {
             message.error("当前未开放注册");
@@ -109,23 +130,34 @@ export function LoginView({ redirect }: { redirect: string }) {
             message.error("两次输入的密码不一致");
             return;
         }
-            if (holder.current?.phone === normalized && holder.current.ticket) {
-                return holder.current.ticket;
-            }
-            throw new Error("请输入短信验证码");
+        try {
             const accountName = values.accountName.trim();
+            const phone = normalizePhoneDigits(values.phone);
+            let smsTicket = "";
+            try {
+                smsTicket = await resolveSmsTicket("register", phone, values.code, registerSmsTicketRef);
+            } catch (error) {
+                message.error(error instanceof Error ? error.message : "短信验证失败");
+                return;
+            }
             const user = await register({
                 username: accountName,
                 password: values.password,
-                phone: normalizePhoneDigits(values.phone),
-                code: values.code,
+                phone,
+                code: "",
+                smsTicket: smsTicket || undefined,
                 agreed: values.agreed,
                 confirmPassword: values.confirmPassword,
                 deviceId: getDeviceId(),
             });
+            registerSmsTicketRef.current = null;
             afterLogin(user.role);
         } catch (error) {
-            message.error(error instanceof Error ? error.message : "注册失败");
+            const msg = error instanceof Error ? error.message : "注册失败";
+            message.error(msg);
+            if (/密码/.test(msg)) {
+                message.info("短信已验证通过，请修正密码后再次点击注册", 4);
+            }
         }
     };
 
@@ -135,17 +167,31 @@ export function LoginView({ redirect }: { redirect: string }) {
             return;
         }
         try {
+            const phone = normalizePhoneDigits(values.phone);
+            let smsTicket = "";
+            try {
+                smsTicket = await resolveSmsTicket("reset", phone, values.code, resetSmsTicketRef);
+            } catch (error) {
+                message.error(error instanceof Error ? error.message : "短信验证失败");
+                return;
+            }
             await resetPassword({
-                phone: normalizePhoneDigits(values.phone),
-                code: values.code,
+                phone,
+                code: "",
+                smsTicket: smsTicket || undefined,
                 newPassword: values.newPassword,
                 confirmPassword: values.confirmPassword,
                 deviceId: getDeviceId(),
             });
+            resetSmsTicketRef.current = null;
             message.success("密码已重置，请使用新密码登录");
             setMode("password");
         } catch (error) {
-            message.error(error instanceof Error ? error.message : "重置失败");
+            const msg = error instanceof Error ? error.message : "重置失败";
+            message.error(msg);
+            if (/密码/.test(msg)) {
+                message.info("短信已验证通过，请修正密码后再次提交", 4);
+            }
         }
     };
 
@@ -178,6 +224,11 @@ export function LoginView({ redirect }: { redirect: string }) {
                 deviceId: getDeviceId(),
             });
             cooldownForScene(captchaScene).start(result.retryAfterSeconds);
+            if (captchaScene === "register") {
+                registerSmsTicketRef.current = null;
+            } else if (captchaScene === "reset") {
+                resetSmsTicketRef.current = null;
+            }
             setCaptchaOpen(false);
             message.success("验证码已发送");
         } catch (error) {

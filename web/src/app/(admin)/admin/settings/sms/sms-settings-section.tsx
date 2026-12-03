@@ -190,6 +190,10 @@ export function SmsSettingsSection() {
                                     </Col>
                                     <Col xs={24} md={12}>
                                         <Form.Item name={["sms", "ipBlacklist"]} label="IP 黑名单">
+                                            <Select mode="tags" open={false} placeholder="输入后回车添加" disabled={!smsEnabled} />
+                                        </Form.Item>
+                                    </Col>
+                                </Row>
                             </Flex>
                         ),
                     },
