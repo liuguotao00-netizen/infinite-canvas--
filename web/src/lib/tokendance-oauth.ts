@@ -38,6 +38,6 @@ export async function startTokenDanceOAuth(context: TokenDanceOAuthContext) {
     authUrl.searchParams.set("code_challenge", challenge);
     authUrl.searchParams.set("code_challenge_method", "S256");
     authUrl.searchParams.set("app_url", tokenDanceAppUrl);
-    authUrl.searchParams.set("key_name", "没烦恼画布");
+    authUrl.searchParams.set("key_name", "没烦恼创作");
     window.location.assign(authUrl);
 }

@@ -1,6 +1,6 @@
 ---
 title: 打赏支持
-description: 支持没烦恼画布项目继续维护
+description: 支持没烦恼创作项目继续维护
 ---
 
 # 打赏支持

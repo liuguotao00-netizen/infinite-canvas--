@@ -1,6 +1,6 @@
 ---
 title: 快速开始
-description: 用最少步骤把没烦恼画布跑起来
+description: 用最少步骤把没烦恼创作跑起来
 ---
 
 # 快速开始

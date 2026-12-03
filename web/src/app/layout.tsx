@@ -2,13 +2,15 @@ import type { Metadata } from "next";
 import Script from "next/script";
 import { AntdRegistry } from "@ant-design/nextjs-registry";
 import { AppProviders } from "@/components/layout/app-providers";
+import { BRAND_LOGO_URL, BRAND_NAME } from "@/constant/brand";
 import "antd/dist/reset.css";
 import "./globals.css";
 import React from "react";
 
 export const metadata: Metadata = {
-    title: "没烦恼画布",
-    description: "一个没烦恼画布创作工具",
+    title: BRAND_NAME,
+    description: "一个没烦恼创作创作工具",
+    icons: { icon: BRAND_LOGO_URL },
 };
 
 export default function RootLayout({
