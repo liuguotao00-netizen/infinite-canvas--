@@ -1,0 +1,80 @@
+import { modelChannelDefaultBaseUrls } from "@/lib/model-channel";
+import type { AdminModelChannel, AdminSettings, AdminStorageProvider } from "@/services/api/admin";
+
+import { emptySmsAuth } from "./sms-auth-defaults";
+
+export const emptySettings: AdminSettings = {
+    public: {
+        modelChannel: {
+            availableModels: [],
+            availableWorkflows: [],
+            modelCosts: [],
+            channels: [],
+            defaultModel: "",
+            defaultImageModel: "",
+            defaultVideoModel: "",
+            defaultTextModel: "",
+            systemPrompt: "",
+            systemPrompts: { image: "", video: "", text: "", workflow: "", workflowAgent: "" },
+            allowCustomChannel: true,
+            allowUserRemoteChannel: false,
+        },
+        auth: { allowRegister: true, sms: { enabled: false }, legal: { termsUrl: "", privacyUrl: "" } },
+        storage: { mode: "local_indexeddb", allowUserProvider: false },
+    },
+    private: {
+        channels: [],
+        promptSync: { enabled: true, cron: "0 0 * * *" },
+        aiLog: { localDirectReportEnabled: false, cleanup: { enabled: false, retentionDays: 14, cron: "0 3 * * *" } },
+        auth: { sms: emptySmsAuth() },
+        storage: {
+            mode: "local_indexeddb",
+            allowUserProvider: false,
+            allowUserGlobalProvider: true,
+            autoSyncAllAssets: false,
+            providers: [],
+            roundRobinCursor: 0,
+            capacityCheck: { enabled: false, cron: "0 */6 * * *" },
+            capacityLimitBytes: 9 * 1024 * 1024 * 1024,
+        },
+    },
+};
+
+export const emptyChannel: AdminModelChannel = {
+    id: "",
+    protocol: "openai",
+    name: "",
+    baseUrl: modelChannelDefaultBaseUrls.openai,
+    apiKey: "",
+    models: [],
+    weight: 1,
+    timeout: 600,
+    enabled: true,
+    remark: "",
+};
+
+export const emptyS3StorageProvider: AdminStorageProvider = {
+    id: "",
+    name: "",
+    type: "s3",
+    endpoint: "",
+    region: "auto",
+    bucket: "",
+    bucketInHost: false,
+    accessKeyId: "",
+    secretAccessKey: "",
+    publicBaseUrl: "",
+    pathPrefix: "canvas",
+    username: "",
+    password: "",
+    weight: 1,
+    enabled: true,
+    ownerUserId: "",
+    capacityBytes: 0,
+    capacityCheckedAt: "",
+    capacityExceeded: false,
+};
+
+export const emptyWebDAVStorageProvider: AdminStorageProvider = { ...emptyS3StorageProvider, name: "", type: "webdav", region: "", allowPrivateNetwork: false };
+
+export type EditorMode = "visual" | "json";
