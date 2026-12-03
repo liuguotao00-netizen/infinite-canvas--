@@ -1,10 +1,13 @@
 # 编译独立 ComfyUI Bridge 下载产物。
-FROM golang:1.26-alpine AS bridge-build
+# 官方 golang 镜像默认 GOTOOLCHAIN=local，必须显式改为 auto，否则无法按 go.mod 拉取更新工具链。
+FROM golang:1.25-alpine AS bridge-build
 
 WORKDIR /app/canvas-agent/native/comfy-bridge
 ENV GOTOOLCHAIN=auto
 COPY canvas-agent/native/comfy-bridge ./
-RUN mkdir -p /bridge && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -o /bridge/MfnCanvas-ComfyBridge.exe . \
+RUN go env -w GOTOOLCHAIN=auto \
+    && mkdir -p /bridge \
+    && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -o /bridge/MfnCanvas-ComfyBridge.exe . \
     && GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o /bridge/MfnCanvas-ComfyBridge-linux-amd64 . \
     && GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o /bridge/MfnCanvas-ComfyBridge-linux-arm64 .
 
@@ -23,7 +26,7 @@ ENV CANVAS_PREBUILT_BRIDGE=1
 RUN bun run build
 
 # 构建 Go 后端入口。
-FROM golang:1.26-alpine AS api-build
+FROM golang:1.25-alpine AS api-build
 
 WORKDIR /app
 ENV GOTOOLCHAIN=auto
@@ -36,7 +39,8 @@ COPY repository ./repository
 COPY router ./router
 COPY service ./service
 COPY main.go ./
-RUN go build -o /server .
+# go.mod / 依赖要求 >=1.26：在 1.25 镜像内由 auto 自动下载工具链
+RUN go env -w GOTOOLCHAIN=auto && go version && go build -o /server .
 
 FROM node:22-bookworm-slim
 
