@@ -28,7 +28,7 @@ export function CanvasProjectCard({ project }: { project: CanvasProject }) {
     };
 
     return (
-        <article className="group flex min-h-24 cursor-pointer flex-col justify-between rounded-xl bg-[#f1eee8] px-3 py-3 transition hover:bg-[#ebe6dc] dark:bg-white/5 dark:hover:bg-white/10" onClick={() => !editing && open()}>
+        <article className="group flex min-h-32 cursor-pointer flex-col justify-between rounded-xl bg-[#f1eee8] px-3.5 py-4 transition hover:bg-[#ebe6dc] dark:bg-white/5 dark:hover:bg-white/10" onClick={() => !editing && open()}>
             <div className="flex items-start gap-2.5">
                 <input
                     type="checkbox"

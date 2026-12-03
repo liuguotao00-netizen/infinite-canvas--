@@ -12,7 +12,7 @@ import { useCopyText } from "@/hooks/use-copy-text";
 import { canvasThemes, type CanvasTheme } from "@/lib/canvas-theme";
 import { cn } from "@/lib/utils";
 import { fetchAssetLibrary, type AssetLibraryItem } from "@/services/api/assets";
-import { fetchPrompts, type Prompt } from "@/services/api/prompts";
+import { buildPromptCategoryTree, fetchPrompts, type Prompt } from "@/services/api/prompts";
 import { useAssetStore, type Asset } from "@/stores/use-asset-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 
@@ -429,14 +429,14 @@ function libraryPayload(asset: AssetLibraryItem): InsertAssetPayload {
 const CanvasPromptsTab = memo(function CanvasPromptsTab({ theme, onInsert }: { theme: CanvasTheme; onInsert: (payload: InsertAssetPayload) => void }) {
     const copyText = useCopyText();
     const [keyword, setKeyword] = useState("");
-    const [expanded, setExpanded] = useState<Record<string, boolean>>({ system: true });
+    const [expanded, setExpanded] = useState<Record<string, boolean>>({});
     const [detail, setDetail] = useState<Prompt | null>(null);
     const categoryQuery = useQuery({
         queryKey: ["canvas-side-prompt-categories"],
         queryFn: () => fetchPrompts({ page: 1, pageSize: 1 }),
         retry: false,
     });
-    const categories = useMemo(() => ["system", ...(categoryQuery.data?.categories.filter((category) => category !== "system") || [])], [categoryQuery.data?.categories]);
+    const categories = useMemo(() => buildPromptCategoryTree(categoryQuery.data?.categories || []), [categoryQuery.data?.categories]);
 
     return (
         <div className="flex h-full flex-col">
@@ -444,13 +444,28 @@ const CanvasPromptsTab = memo(function CanvasPromptsTab({ theme, onInsert }: { t
                 <Input size="small" allowClear prefix={<Search className="size-3.5 text-stone-400" />} placeholder="搜索提示词" value={keyword} onChange={(event) => setKeyword(event.target.value)} />
             </div>
             <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
-                {categoryQuery.isLoading ? <div className="flex justify-center pt-16"><Spin size="small" /></div> : (
-                    <div className="space-y-2">
+                {categoryQuery.isLoading ? <div className="flex justify-center pt-16"><Spin size="small" /></div> : categories.length ? (
+                    <div className="space-y-1">
                         {categories.map((category) => {
-                            const opened = Boolean(expanded[category]) || Boolean(keyword.trim());
-                            return <PromptGroup key={category} category={category} keyword={keyword} open={opened} theme={theme} onToggle={() => setExpanded((current) => ({ ...current, [category]: !current[category] }))} onView={setDetail} onInsert={onInsert} />;
+                            const opened = Boolean(expanded[category.category]) || Boolean(keyword.trim());
+                            return (
+                                <PromptGroup
+                                    key={category.category}
+                                    category={category.category}
+                                    label={category.name}
+                                    depth={category.depth}
+                                    keyword={keyword}
+                                    open={opened}
+                                    theme={theme}
+                                    onToggle={() => setExpanded((current) => ({ ...current, [category.category]: !current[category.category] }))}
+                                    onView={setDetail}
+                                    onInsert={onInsert}
+                                />
+                            );
                         })}
                     </div>
+                ) : (
+                    <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无分类" className="pt-16" />
                 )}
             </div>
             <PromptDetailDialog prompt={detail} onClose={() => setDetail(null)} onCopy={(prompt) => copyText(prompt, "已复制提示词")} />
@@ -472,8 +487,7 @@ async function fetchPromptCategory(category: string) {
     return [...first.items, ...pages.flatMap((page) => page.items)];
 }
 
-function PromptGroup({ category, keyword, open, theme, onToggle, onView, onInsert }: { category: string; keyword: string; open: boolean; theme: CanvasTheme; onToggle: () => void; onView: (prompt: Prompt) => void; onInsert: (payload: InsertAssetPayload) => void }) {
-    const label = category === "system" ? "系统提示词" : category;
+function PromptGroup({ category, label, depth, keyword, open, theme, onToggle, onView, onInsert }: { category: string; label: string; depth: number; keyword: string; open: boolean; theme: CanvasTheme; onToggle: () => void; onView: (prompt: Prompt) => void; onInsert: (payload: InsertAssetPayload) => void }) {
     const query = useQuery({
         queryKey: ["canvas-side-prompt-category", category],
         queryFn: () => fetchPromptCategory(category),
@@ -484,16 +498,17 @@ function PromptGroup({ category, keyword, open, theme, onToggle, onView, onInser
     });
     const items = useMemo(() => {
         const queryText = keyword.trim().toLowerCase();
-        const cachedItems = query.data || [];
+        // 侧栏按树节点精确匹配分类，避免父级含子级时重复展示
+        const cachedItems = (query.data || []).filter((item) => item.category === category);
         return queryText ? cachedItems.filter((item) => [item.title, item.prompt].join(" ").toLowerCase().includes(queryText)) : cachedItems;
-    }, [keyword, query.data]);
+    }, [category, keyword, query.data]);
     return (
-        <div>
+        <div style={{ paddingLeft: depth * 12 }}>
             <button type="button" onClick={onToggle} className="flex w-full items-center gap-1.5 rounded-md px-1.5 py-1.5 text-left text-xs font-semibold opacity-75 transition hover:opacity-100">
                 <ChevronRight className={cn("size-3.5 transition-transform", open && "rotate-90")} />
                 <BookOpen className="size-3.5" />
                 <span className="min-w-0 flex-1 truncate">{label}</span>
-                {query.isSuccess && (category === "system" || open) ? <span className="opacity-50">{items.length}</span> : null}
+                {query.isSuccess && open ? <span className="opacity-50">{items.length}</span> : null}
             </button>
             {open ? (
                 <div className="space-y-1.5 px-1 pb-2 pt-1">
@@ -504,7 +519,7 @@ function PromptGroup({ category, keyword, open, theme, onToggle, onView, onInser
                     ) : items.length ? (
                         items.map((item) => <PromptRow key={item.id} item={item} theme={theme} onView={() => onView(item)} onInsert={() => onInsert({ kind: "text", content: item.prompt, title: item.title })} />)
                     ) : (
-                        <div className="py-4 text-center text-xs opacity-40">{category === "system" ? "暂无提示词" : "该分类暂无提示词"}</div>
+                        <div className="py-4 text-center text-xs opacity-40">该分类暂无提示词</div>
                     )}
                 </div>
             ) : null}

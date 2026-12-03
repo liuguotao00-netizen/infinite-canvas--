@@ -106,7 +106,7 @@ function CreateCanvasCard({ disabled, onClick }: { disabled: boolean; onClick: (
             type="button"
             disabled={disabled}
             onClick={onClick}
-            className="flex min-h-24 flex-col items-center justify-center gap-1.5 rounded-xl border border-dashed border-stone-300 bg-transparent px-3 py-3 text-stone-500 transition hover:border-stone-400 hover:bg-stone-100 hover:text-stone-950 disabled:cursor-not-allowed disabled:opacity-50 dark:border-stone-700 dark:hover:border-stone-500 dark:hover:bg-white/5 dark:hover:text-stone-100"
+            className="flex min-h-32 flex-col items-center justify-center gap-1.5 rounded-xl border border-dashed border-stone-300 bg-transparent px-3.5 py-4 text-stone-500 transition hover:border-stone-400 hover:bg-stone-100 hover:text-stone-950 disabled:cursor-not-allowed disabled:opacity-50 dark:border-stone-700 dark:hover:border-stone-500 dark:hover:bg-white/5 dark:hover:text-stone-100"
         >
             <span className="grid size-7 place-items-center rounded-full border border-current/20">
                 <Plus className="size-3.5" />
