@@ -131,7 +131,7 @@ func proxyAIGetRequest(w http.ResponseWriter, r *http.Request, path string) {
 	if method == http.MethodPost {
 		request.Header.Set("Content-Type", "application/json")
 	}
-	copyAIResponse(w, request, channel, aiLogContext{StartedAt: startedAt, Endpoint: path, Method: method, Model: modelName, Channel: channel, UserID: user.ID, UserDisplayName: firstNonEmpty(user.DisplayName, user.Username), RequestBody: summarizeQueryParams(r.URL.Query())}, nil)
+	copyAIResponse(w, request, channel, aiLogContext{StartedAt: startedAt, Endpoint: path, Method: method, Model: modelName, Channel: channel, UserID: user.ID, UserDisplayName: user.Username, RequestBody: summarizeQueryParams(r.URL.Query())}, nil)
 }
 
 func proxyAIRequest(w http.ResponseWriter, r *http.Request, path string) {
@@ -217,7 +217,7 @@ func proxyAIRequest(w http.ResponseWriter, r *http.Request, path string) {
 		Model:           modelName,
 		Channel:         channel,
 		UserID:          user.ID,
-		UserDisplayName: firstNonEmpty(user.DisplayName, user.Username),
+		UserDisplayName: user.Username,
 		Credits:         credits,
 		RequestBody:     summarizeAIRequest(body, contentType, redactVideoFrames),
 	}, func() {

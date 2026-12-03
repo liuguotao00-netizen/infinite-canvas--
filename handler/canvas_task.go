@@ -82,7 +82,7 @@ func CreateCanvasImageTask(w http.ResponseWriter, r *http.Request) {
 	}
 	task, err := service.CreateCanvasImageTask(service.CanvasImageTaskCreateInput{
 		UserID:          user.ID,
-		UserDisplayName: firstNonEmpty(user.DisplayName, user.Username),
+		UserDisplayName: user.Username,
 		Source:          source,
 		SourceID:        sourceID,
 		NodeID:          nodeID,
@@ -210,7 +210,7 @@ func CreateCanvasAudioTask(w http.ResponseWriter, r *http.Request) {
 	}
 	task, err := service.CreateCanvasAudioTask(service.CanvasAudioTaskCreateInput{
 		UserID:          user.ID,
-		UserDisplayName: firstNonEmpty(user.DisplayName, user.Username),
+		UserDisplayName: user.Username,
 		SourceID:        sourceID,
 		NodeID:          nodeID,
 		ClientTaskID:    clientTaskID,

@@ -48,10 +48,8 @@ description: 当前后端主要数据表与字段说明
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
 | `id` | string | 主键 |
-| `username` | string | 用户名，最长 64 个字符，唯一索引 |
+| `username` | string | 昵称（登录名），2～32 字符，最长 64 字符存储，唯一索引 |
 | `password` | string | 密码哈希 |
-| `email` | string | 邮箱 |
-| `display_name` | string | 昵称 |
 | `avatar_url` | string | 头像地址 |
 | `role` | string | 角色：`user`、`admin` |
 | `credits` | decimal(20,2) | 算力点余额 |

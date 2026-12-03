@@ -74,7 +74,7 @@ func serveParameterTranslation(w http.ResponseWriter, r *http.Request, body []by
 			return true
 		}
 	}
-	logContext := aiLogContext{StartedAt: startedAt, Endpoint: path, Method: http.MethodPost, Model: request.Model, Channel: channel, UserID: user.ID, UserDisplayName: firstNonEmpty(user.DisplayName, user.Username), Credits: credits, RequestBody: summarizeAIRequest(body, "application/json")}
+	logContext := aiLogContext{StartedAt: startedAt, Endpoint: path, Method: http.MethodPost, Model: request.Model, Channel: channel, UserID: user.ID, UserDisplayName: user.Username, Credits: credits, RequestBody: summarizeAIRequest(body, "application/json")}
 	onProgress, _ := r.Context().Value(parameterTranslationProgressKey{}).(func(int))
 	result, err := translation.Execute(r.Context(), input.Kind, onProgress)
 	logContext = parameterTranslationLog(logContext, translation)
@@ -136,7 +136,7 @@ func serveParameterTranslationVideo(w http.ResponseWriter, r *http.Request, body
 			return true
 		}
 	}
-	logContext := aiLogContext{StartedAt: startedAt, Endpoint: "/videos", Method: http.MethodPost, Model: request.Model, Channel: channel, UserID: user.ID, UserDisplayName: firstNonEmpty(user.DisplayName, user.Username), Credits: credits, RequestBody: summarizeAIRequest(body, "application/json")}
+	logContext := aiLogContext{StartedAt: startedAt, Endpoint: "/videos", Method: http.MethodPost, Model: request.Model, Channel: channel, UserID: user.ID, UserDisplayName: user.Username, Credits: credits, RequestBody: summarizeAIRequest(body, "application/json")}
 	result, err := translation.Send(r.Context(), "video", false, "")
 	logContext = parameterTranslationLog(logContext, translation)
 	if err != nil {

@@ -21,8 +21,6 @@ type User struct {
 	Username          string     `json:"username" gorm:"size:64;uniqueIndex"`
 	Password          string     `json:"password,omitempty" gorm:"size:60"`
 	Phone             string     `json:"phone" gorm:"size:32;index"`
-	Email             string     `json:"email" gorm:"size:254"`
-	DisplayName       string     `json:"displayName" gorm:"size:191"`
 	AvatarURL         string     `json:"avatarUrl"`
 	Role              UserRole   `json:"role" gorm:"size:32"`
 	Credits           float64    `json:"credits" gorm:"type:decimal(20,2)"`
@@ -46,7 +44,6 @@ type AuthUser struct {
 	ID          string   `json:"id"`
 	Username    string   `json:"username"`
 	PhoneMasked string   `json:"phoneMasked"`
-	DisplayName string   `json:"displayName"`
 	AvatarURL   string   `json:"avatarUrl"`
 	Role        UserRole `json:"role"`
 	Credits     float64  `json:"credits"`
@@ -68,7 +65,6 @@ func PublicUser(user User) AuthUser {
 		ID:          user.ID,
 		Username:    user.Username,
 		PhoneMasked: MaskPhone(user.Phone),
-		DisplayName: user.DisplayName,
 		AvatarURL:   user.AvatarURL,
 		Role:        user.Role,
 		Credits:     user.Credits,
@@ -81,9 +77,12 @@ func PublicUser(user User) AuthUser {
 type CreditLogType string
 
 const (
-	CreditLogTypeAdminAdjust CreditLogType = "admin_adjust"
-	CreditLogTypeAIConsume   CreditLogType = "ai_consume"
-	CreditLogTypeAIRefund    CreditLogType = "ai_refund"
+	CreditLogTypeAdminAdjust      CreditLogType = "admin_adjust"
+	CreditLogTypeAIConsume        CreditLogType = "ai_consume"
+	CreditLogTypeAIRefund         CreditLogType = "ai_refund"
+	CreditLogTypeRechargePackage  CreditLogType = "recharge_package"
+	CreditLogTypeRechargeBonus    CreditLogType = "recharge_bonus"
+	CreditLogTypeCreditExpire     CreditLogType = "credit_expire"
 )
 
 // CreditLog 用户算力点变更流水。

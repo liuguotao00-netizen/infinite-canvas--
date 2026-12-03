@@ -137,7 +137,7 @@ func proxyAIVideoTaskRequest(w http.ResponseWriter, r *http.Request) {
 		Model:           modelName,
 		Channel:         channel,
 		UserID:          user.ID,
-		UserDisplayName: firstNonEmpty(user.DisplayName, user.Username),
+		UserDisplayName: user.Username,
 		Credits:         credits,
 		RequestBody:     summarizeAIRequest(body, contentType),
 	}
@@ -189,7 +189,7 @@ func proxyAIVideoTaskRequest(w http.ResponseWriter, r *http.Request) {
 	}
 	task, err := service.CreateVideoTask(service.VideoTaskCreateInput{
 		UserID:          user.ID,
-		UserDisplayName: firstNonEmpty(user.DisplayName, user.Username),
+		UserDisplayName: user.Username,
 		Model:           modelName,
 		ChannelID:       channel.ID,
 		UserChannelID:   userChannelID,

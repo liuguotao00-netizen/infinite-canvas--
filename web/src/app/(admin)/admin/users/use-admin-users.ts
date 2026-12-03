@@ -97,7 +97,7 @@ export function useAdminUsers() {
         revokeSessions: (user: AdminUser) => {
             Modal.confirm({
                 title: "强制下线",
-                content: `确认下线用户「${user.displayName || user.username}」的全部登录设备？`,
+                content: `确认下线用户「${user.username}」的全部登录设备？`,
                 okText: "确认下线",
                 onOk: () => revokeMutation.mutateAsync(user.id!),
             });

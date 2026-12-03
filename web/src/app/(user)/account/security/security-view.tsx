@@ -221,8 +221,7 @@ export function SecurityView() {
             </div>
 
             <div className="rounded-xl border border-stone-200 bg-white px-5 dark:border-stone-800 dark:bg-stone-950">
-                <SecurityRow label="用户名" value={user?.username || "-"} />
-                <SecurityRow label="昵称" value={user?.displayName || "-"} />
+                <SecurityRow label="昵称" value={user?.username || "-"} />
                 <SecurityRow
                     label="登录密码"
                     value={hasPassword ? "已设置" : "未设置"}

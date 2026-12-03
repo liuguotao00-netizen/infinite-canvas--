@@ -31,14 +31,28 @@ export default function AdminUsersPage() {
     useEffect(() => setKeywordText(keyword), [keyword]);
 
     useEffect(() => {
-        if (editingUser) form.setFieldsValue({ role: "user", status: "active", ...editingUser, password: "" });
+        if (editingUser) {
+            form.setFieldsValue({
+                role: "user",
+                status: "active",
+                ...editingUser,
+                username: editingUser.username,
+                password: "",
+            });
+        }
     }, [editingUser, form]);
 
     const saveUser = async () => {
         const value = await form.validateFields();
         const userValue = { ...value };
         delete userValue.credits;
-        await saveAdminUser({ ...editingUser, ...userValue, password: value.password || undefined });
+        const nickname = String(userValue.username || "").trim();
+        await saveAdminUser({
+            ...editingUser,
+            ...userValue,
+            username: nickname,
+            password: value.password || undefined,
+        });
         setEditingUser(null);
     };
 
@@ -54,10 +68,10 @@ export default function AdminUsersPage() {
             width: 260,
             render: (_, item) => (
                 <Flex align="center" gap={10} style={{ minWidth: 0 }}>
-                    <Avatar src={item.avatarUrl || undefined}>{(item.displayName || item.username || "U").slice(0, 1).toUpperCase()}</Avatar>
+                    <Avatar src={item.avatarUrl || undefined}>{(item.username || "U").slice(0, 1).toUpperCase()}</Avatar>
                     <Flex vertical style={{ minWidth: 0 }}>
                         <Typography.Text strong ellipsis>
-                            {item.displayName || item.username}
+                            {item.username}
                         </Typography.Text>
                         <Typography.Text type="secondary" ellipsis>
                             {item.username}
@@ -126,7 +140,7 @@ export default function AdminUsersPage() {
                                 <Form.Item label="关键词">
                                     <Input.Search
                                         value={keywordText}
-                                        placeholder="搜索用户名、昵称、邮箱或手机号"
+                                        placeholder="搜索昵称或手机号"
                                         allowClear
                                         enterButton={<SearchOutlined />}
                                         onSearch={() => searchUsers(keywordText)}
@@ -192,8 +206,25 @@ export default function AdminUsersPage() {
                     <Typography.Text strong>基础信息</Typography.Text>
                     <Row gutter={14}>
                         <Col span={12}>
-                            <Form.Item name="username" label="用户名" rules={[{ required: true, message: "请输入用户名" }]}>
-                                <Input />
+                            <Form.Item
+                                name="username"
+                                label="昵称"
+                                rules={[
+                                    { required: true, message: "请输入昵称" },
+                                    { pattern: /^\S+$/, message: "昵称不能包含空格" },
+                                    {
+                                        validator: (_, value) => {
+                                            const nick = String(value || "").trim();
+                                            const len = [...nick].length;
+                                            if (len < 2 || len > 32) {
+                                                return Promise.reject(new Error("昵称长度为 2～32 个字符"));
+                                            }
+                                            return Promise.resolve();
+                                        },
+                                    },
+                                ]}
+                            >
+                                <Input maxLength={32} placeholder="用于登录与展示" />
                             </Form.Item>
                         </Col>
                         <Col span={12}>
@@ -202,14 +233,6 @@ export default function AdminUsersPage() {
                             </Form.Item>
                         </Col>
                         <Col span={12}>
-                            <Form.Item name="displayName" label="昵称">
-                                <Input />
-                            </Form.Item>
-                        </Col>
-                        <Col span={12}>
-                            <Form.Item name="email" label="邮箱">
-                                <Input />
-                            </Form.Item>
                             <Form.Item name="phone" label="手机号">
                                 <Input placeholder="11 位手机号" maxLength={11} />
                             </Form.Item>
@@ -259,7 +282,7 @@ export default function AdminUsersPage() {
                 okButtonProps={{ danger: true }}
                 cancelText="取消"
             >
-                确定删除「{deletingUser?.displayName || deletingUser?.username}」吗？删除后该账号将无法继续登录。
+                确定删除「{deletingUser?.username}」吗？删除后该账号将无法继续登录。
             </Modal>
         </main>
     );

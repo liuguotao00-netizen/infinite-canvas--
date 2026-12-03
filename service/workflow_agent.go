@@ -84,7 +84,7 @@ func DraftCreativeWorkflow(ctx context.Context, request WorkflowAgentDraftReques
 		refundCredits()
 		SaveAICallLog(AICallLogInput{
 			UserID:          user.ID,
-			UserDisplayName: firstNonEmpty(user.DisplayName, user.Username),
+			UserDisplayName: user.Username,
 			Endpoint:        "/workflows/agent-draft",
 			Method:          http.MethodPost,
 			Model:           modelName,
@@ -105,7 +105,7 @@ func DraftCreativeWorkflow(ctx context.Context, request WorkflowAgentDraftReques
 		refundCredits()
 		SaveAICallLog(AICallLogInput{
 			UserID:          user.ID,
-			UserDisplayName: firstNonEmpty(user.DisplayName, user.Username),
+			UserDisplayName: user.Username,
 			Endpoint:        "/workflows/agent-draft",
 			Method:          http.MethodPost,
 			Model:           modelName,
@@ -130,7 +130,7 @@ func DraftCreativeWorkflow(ctx context.Context, request WorkflowAgentDraftReques
 		refundCredits()
 		SaveAICallLog(AICallLogInput{
 			UserID:          user.ID,
-			UserDisplayName: firstNonEmpty(user.DisplayName, user.Username),
+			UserDisplayName: user.Username,
 			Endpoint:        "/workflows/agent-draft",
 			Method:          http.MethodPost,
 			Model:           modelName,
@@ -148,7 +148,7 @@ func DraftCreativeWorkflow(ctx context.Context, request WorkflowAgentDraftReques
 
 	SaveAICallLog(AICallLogInput{
 		UserID:          user.ID,
-		UserDisplayName: firstNonEmpty(user.DisplayName, user.Username),
+		UserDisplayName: user.Username,
 		Endpoint:        "/workflows/agent-draft",
 		Method:          http.MethodPost,
 		Model:           modelName,
