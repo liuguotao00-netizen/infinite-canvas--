@@ -55,8 +55,9 @@ description: 当前后端主要数据表与字段说明
 | `avatar_url` | string | 头像地址 |
 | `role` | string | 角色：`user`、`admin` |
 | `credits` | decimal(20,2) | 算力点余额 |
+| `phone` | string | 手机号（加密存储），唯一索引 |
+| `password_updated_at` | string | 密码最近更新时间 |
 | `github_id` | string | GitHub 用户 ID |
-| `linux_do_id` | string | Linux.do 用户 ID |
 | `wechat_id` | string | 微信用户 ID |
 | `status` | string | 用户状态：`active`、`ban` |
 | `last_login_at` | string | 最近登录时间 |

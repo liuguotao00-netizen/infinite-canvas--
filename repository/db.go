@@ -77,6 +77,10 @@ func DB() (*gorm.DB, error) {
 		}
 		dbErr = db.AutoMigrate(
 			&model.User{},
+			&model.UserSession{},
+			&model.SmsSendRecord{},
+			&model.RiskEvent{},
+			&model.LoginLog{},
 			&model.CreditLog{},
 			&model.Prompt{},
 			&model.AgentSkill{},

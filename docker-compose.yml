@@ -1,4 +1,13 @@
 services:
+  redis:
+    image: redis:7-alpine
+    container_name: mfncanvas-redis
+    command: redis-server --appendonly yes
+    volumes:
+      - ./data/redis:/data
+    ports:
+      - "6379:6379"
+    restart: unless-stopped
   app:
     image: mfncanvas:latest
     build:
@@ -7,6 +16,10 @@ services:
     container_name: mfncanvas
     env_file:
       - .env
+    environment:
+      REDIS_ADDR: redis:6379
+    depends_on:
+      - redis
     volumes:
       - ./data:/app/data
     ports:

@@ -57,6 +57,11 @@ func parseQuery(r *http.Request) model.Query {
 		Tags:     q["tag"],
 		Category: q.Get("category"),
 		Type:     q.Get("type"),
+		Scene:    q.Get("scene"),
+		Status:   q.Get("status"),
+		Provider: q.Get("provider"),
+		Method:   q.Get("method"),
+		Result:   q.Get("result"),
 		Page:     page,
 		PageSize: pageSize,
 	}

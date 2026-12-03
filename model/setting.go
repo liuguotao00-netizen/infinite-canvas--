@@ -77,12 +77,12 @@ type WorkflowEntry struct {
 }
 
 type WorkflowSummary struct {
-	Provider   string  `json:"provider"`
-	Kind       string  `json:"kind"`
-	WorkflowID string  `json:"workflowId"`
-	Title      string  `json:"title"`
-	Capability string  `json:"capability"`
-	Enabled    bool    `json:"enabled"`
+	Provider   string `json:"provider"`
+	Kind       string `json:"kind"`
+	WorkflowID string `json:"workflowId"`
+	Title      string `json:"title"`
+	Capability string `json:"capability"`
+	Enabled    bool   `json:"enabled"`
 }
 
 // ModelCost 模型算力点配置。
@@ -137,6 +137,28 @@ type PublicSetting struct {
 	ModelChannel PublicModelChannelSetting `json:"modelChannel"`
 	Auth         PublicAuthSetting         `json:"auth"`
 	Storage      PublicStorageSetting      `json:"storage"`
+	Site         PublicSiteSetting         `json:"site"`
+}
+
+// PublicSiteSetting 站点展示配置（公告与首页走马灯）。
+type PublicSiteSetting struct {
+	Announcements []SiteAnnouncement `json:"announcements"`
+	HomeBanners   []SiteHomeBanner   `json:"homeBanners"`
+}
+
+// SiteAnnouncement 站点公告，Content 支持 [文字](链接) 形式的站内链接。
+type SiteAnnouncement struct {
+	Content string `json:"content"`
+	Enabled bool   `json:"enabled"`
+}
+
+// SiteHomeBanner 首页走马灯条目。
+type SiteHomeBanner struct {
+	ImageURL string `json:"imageUrl"`
+	VideoURL string `json:"videoUrl"`
+	LinkURL  string `json:"linkUrl"`
+	Alt      string `json:"alt"`
+	Enabled  bool   `json:"enabled"`
 }
 
 type PublicStorageSetting struct {
@@ -151,12 +173,19 @@ type PublicStorageConfig struct {
 }
 
 type PublicAuthSetting struct {
-	AllowRegister *bool                    `json:"allowRegister"`
-	LinuxDo       PublicLinuxDoAuthSetting `json:"linuxDo"`
+	AllowRegister *bool                `json:"allowRegister"`
+	Sms           PublicSmsAuthSetting `json:"sms"`
+	Legal         PublicLegalSetting   `json:"legal"`
 }
 
-type PublicLinuxDoAuthSetting struct {
+type PublicSmsAuthSetting struct {
 	Enabled bool `json:"enabled"`
+}
+
+// PublicLegalSetting 注册协议与隐私政策链接，后台可配置。
+type PublicLegalSetting struct {
+	TermsURL   string `json:"termsUrl"`
+	PrivacyURL string `json:"privacyUrl"`
 }
 
 // PrivateSetting 私有配置。
@@ -191,26 +220,26 @@ type PrivateStorageSetting struct {
 }
 
 type StorageProvider struct {
-	ID                string `json:"id"`
-	Name              string `json:"name"`
-	Type              string `json:"type"`
-	Endpoint          string `json:"endpoint"`
-	AllowPrivateNetwork bool `json:"allowPrivateNetwork,omitempty"`
-	Region            string `json:"region"`
-	Bucket            string `json:"bucket"`
-	BucketInHost      bool   `json:"bucketInHost,omitempty"`
-	AccessKeyID       string `json:"accessKeyId"`
-	SecretAccessKey   string `json:"secretAccessKey"`
-	PublicBaseURL     string `json:"publicBaseUrl"`
-	PathPrefix        string `json:"pathPrefix"`
-	Username          string `json:"username"`
-	Password          string `json:"password"`
-	Weight            int    `json:"weight"`
-	Enabled           bool   `json:"enabled"`
-	OwnerUserID       string `json:"ownerUserId"`
-	CapacityBytes     int64  `json:"capacityBytes"`
-	CapacityCheckedAt string `json:"capacityCheckedAt"`
-	CapacityExceeded  bool   `json:"capacityExceeded"`
+	ID                  string `json:"id"`
+	Name                string `json:"name"`
+	Type                string `json:"type"`
+	Endpoint            string `json:"endpoint"`
+	AllowPrivateNetwork bool   `json:"allowPrivateNetwork,omitempty"`
+	Region              string `json:"region"`
+	Bucket              string `json:"bucket"`
+	BucketInHost        bool   `json:"bucketInHost,omitempty"`
+	AccessKeyID         string `json:"accessKeyId"`
+	SecretAccessKey     string `json:"secretAccessKey"`
+	PublicBaseURL       string `json:"publicBaseUrl"`
+	PathPrefix          string `json:"pathPrefix"`
+	Username            string `json:"username"`
+	Password            string `json:"password"`
+	Weight              int    `json:"weight"`
+	Enabled             bool   `json:"enabled"`
+	OwnerUserID         string `json:"ownerUserId"`
+	CapacityBytes       int64  `json:"capacityBytes"`
+	CapacityCheckedAt   string `json:"capacityCheckedAt"`
+	CapacityExceeded    bool   `json:"capacityExceeded"`
 }
 
 type StorageCapacityCheckSetting struct {
@@ -225,12 +254,57 @@ type PromptSyncSetting struct {
 }
 
 type PrivateAuthSetting struct {
-	LinuxDo PrivateLinuxDoAuthSetting `json:"linuxDo"`
+	Sms SmsAuthSetting `json:"sms"`
 }
 
-type PrivateLinuxDoAuthSetting struct {
-	ClientID     string `json:"clientId"`
-	ClientSecret string `json:"clientSecret"`
+// SmsAuthSetting 短信登录配置，各厂商保存凭据、签名与模板，运行时仅使用 Provider 指定的一家。
+type SmsAuthSetting struct {
+	Provider string `json:"provider"`
+	CodeTTLSeconds      int              `json:"codeTtlSeconds"`
+	SendIntervalSeconds int              `json:"sendIntervalSeconds"`
+	PhoneHourlyLimit    int              `json:"phoneHourlyLimit"`
+	PhoneDailyLimit     int              `json:"phoneDailyLimit"`
+	IPHourlyLimit       int              `json:"ipHourlyLimit"`
+	IPDailyLimit        int              `json:"ipDailyLimit"`
+	GlobalDailyLimit    int              `json:"globalDailyLimit"`
+	PhoneBlacklist      []string         `json:"phoneBlacklist"`
+	IPBlacklist         []string         `json:"ipBlacklist"`
+	Aliyun              SmsVendorSetting `json:"aliyun"`
+	Tencent             SmsVendorSetting `json:"tencent"`
+}
+
+// SmsVendorSetting 单个短信厂商配置。
+type SmsVendorSetting struct {
+	AccessKeyID     string             `json:"accessKeyId"`
+	AccessKeySecret string             `json:"accessKeySecret"`
+	Region          string             `json:"region"`
+	SDKAppID        string             `json:"sdkAppId"`
+	SignName        string             `json:"signName"`
+	Templates       SmsTemplateSetting `json:"templates"`
+}
+
+// SmsTemplateSetting 各场景模板 ID。
+type SmsTemplateSetting struct {
+	Login         string `json:"login"`
+	Register      string `json:"register"`
+	ResetPassword string `json:"resetPassword"`
+	Bind          string `json:"bind"`
+}
+
+// TemplateID 返回场景对应的模板 ID。
+func (setting SmsTemplateSetting) TemplateID(scene VerificationScene) string {
+	switch scene {
+	case SceneLogin:
+		return setting.Login
+	case SceneRegister:
+		return setting.Register
+	case SceneReset:
+		return setting.ResetPassword
+	case SceneBind:
+		return setting.Bind
+	default:
+		return ""
+	}
 }
 
 // Setting 系统配置。

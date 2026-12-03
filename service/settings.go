@@ -11,8 +11,8 @@ import (
 	"math/rand"
 	"net/http"
 	"net/url"
-	"sort"
 	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -45,15 +45,142 @@ func AdminSettings() (model.Settings, error) {
 	return hidePrivateAPIKeys(normalizeSettings(settings)), err
 }
 
+// AdminSiteSettings 读取站点公告与首页走马灯配置。
+func AdminSiteSettings() (model.PublicSiteSetting, error) {
+	settings, err := repository.GetSettings()
+	if err != nil {
+		return model.PublicSiteSetting{}, err
+	}
+	return normalizeSiteSetting(settings.Public.Site), nil
+}
+
+// SaveAdminSiteSettings 只更新传入的站点配置项，未传入的部分保持原样。
+func SaveAdminSiteSettings(site model.PublicSiteSetting) (model.PublicSiteSetting, error) {
+	settings, err := repository.GetSettings()
+	if err != nil {
+		return model.PublicSiteSetting{}, err
+	}
+	if site.Announcements != nil {
+		settings.Public.Site.Announcements = site.Announcements
+	}
+	if site.HomeBanners != nil {
+		settings.Public.Site.HomeBanners = site.HomeBanners
+	}
+	settings = normalizeSettings(settings)
+	if _, err := repository.SaveSettings(settings, now()); err != nil {
+		return model.PublicSiteSetting{}, err
+	}
+	return settings.Public.Site, nil
+}
+
+// SaveAdminPublicSettings 只更新公开配置页负责的字段（模型、提示词、算力点），
+// 用户访问开关与站点展示保持原样。
+func SaveAdminPublicSettings(public model.PublicSetting) (model.PublicSetting, error) {
+	settings, err := repository.GetSettings()
+	if err != nil {
+		return model.PublicSetting{}, err
+	}
+	settings = normalizeSettings(settings)
+	current := &settings.Public.ModelChannel
+	input := public.ModelChannel
+	current.AvailableModels = input.AvailableModels
+	current.AvailableWorkflows = input.AvailableWorkflows
+	current.ModelCosts = input.ModelCosts
+	current.DefaultModel = input.DefaultModel
+	current.DefaultImageModel = input.DefaultImageModel
+	current.DefaultVideoModel = input.DefaultVideoModel
+	current.DefaultTextModel = input.DefaultTextModel
+	current.SystemPrompt = input.SystemPrompt
+	current.SystemPrompts = input.SystemPrompts
+	settings = normalizeSettings(settings)
+	settings.Public.ModelChannel.Channels = publicChannelInfos(settings.Private.Channels, settings.Public.ModelChannel.AvailableModels, settings.Public.ModelChannel.AvailableWorkflows)
+	result, err := repository.SaveSettings(settings, now())
+	if err != nil {
+		return model.PublicSetting{}, err
+	}
+	return result.Public, nil
+}
+
+// SaveAdminBasicSettings 更新基础设置：访问开关、登录、提示词同步与 AI 日志。
+func SaveAdminBasicSettings(input model.Settings) (model.Settings, error) {
+	saved, err := repository.GetSettings()
+	if err != nil {
+		return model.Settings{}, err
+	}
+	saved = normalizeSettings(saved)
+	settings := saved
+	settings.Private.Auth = input.Private.Auth
+	settings.Private.PromptSync = input.Private.PromptSync
+	settings.Private.AILog = input.Private.AILog
+	settings.Public.Auth.AllowRegister = input.Public.Auth.AllowRegister
+	settings.Public.Auth.Sms.Enabled = input.Public.Auth.Sms.Enabled
+	settings.Public.Auth.Legal = input.Public.Auth.Legal
+	settings.Public.ModelChannel.AllowCustomChannel = input.Public.ModelChannel.AllowCustomChannel
+	settings.Public.ModelChannel.AllowUserRemoteChannel = input.Public.ModelChannel.AllowUserRemoteChannel
+	settings = normalizeSettings(settings)
+	keepPrivateAuthSecrets(&settings, saved)
+	result, err := repository.SaveSettings(settings, now())
+	if err == nil {
+		RefreshPromptSyncScheduler()
+		RefreshAILogCleanupScheduler()
+	}
+	return hidePrivateAPIKeys(result), err
+}
+
+// SaveAdminStorageSettings 只更新存储设置。
+func SaveAdminStorageSettings(input model.Settings) (model.Settings, error) {
+	saved, err := repository.GetSettings()
+	if err != nil {
+		return model.Settings{}, err
+	}
+	saved = normalizeSettings(saved)
+	settings := saved
+	settings.Private.Storage = input.Private.Storage
+	settings = normalizeSettings(settings)
+	if err := validateEnabledStorageProviderTypes(settings.Private.Storage.Providers); err != nil {
+		return model.Settings{}, err
+	}
+	keepPrivateStorageSecrets(&settings, saved)
+	result, err := repository.SaveSettings(settings, now())
+	if err == nil {
+		RefreshStorageCapacityScheduler()
+	}
+	return hidePrivateAPIKeys(result), err
+}
+
+// SaveAdminChannelSettings 只更新模型渠道，并同步清理已失效的公开可用模型。
+func SaveAdminChannelSettings(input model.Settings) (model.Settings, error) {
+	saved, err := repository.GetSettings()
+	if err != nil {
+		return model.Settings{}, err
+	}
+	saved = normalizeSettings(saved)
+	settings := saved
+	settings.Private.Channels = input.Private.Channels
+	settings = normalizeSettings(settings)
+	for _, channel := range settings.Private.Channels {
+		if _, err := ParameterTranslationModels(channel.ParameterTranslation); err != nil {
+			return model.Settings{}, fmt.Errorf("渠道 %s：%w", channel.Name, err)
+		}
+	}
+	keepPrivateAPIKeys(&settings, saved)
+	settings.Public.ModelChannel.AvailableModels = filterEnabledModels(settings.Public.ModelChannel.AvailableModels, collectChannelModels(settings.Private.Channels))
+	result, err := repository.SaveSettings(settings, now())
+	return hidePrivateAPIKeys(result), err
+}
+
 func SaveSettings(settings model.Settings) (model.Settings, error) {
 	saved, err := repository.GetSettings()
 	if err != nil {
 		return model.Settings{}, err
 	}
+	saved = normalizeSettings(saved)
+	// 公开配置与站点展示由独立的公开配置模块维护，系统设置保存时只更新私有配置。
+	settings.Public = saved.Public
 	settings = normalizeSettings(settings)
-	keepPrivateAPIKeys(&settings, normalizeSettings(saved))
-	keepPrivateAuthSecrets(&settings, normalizeSettings(saved))
-	keepPrivateStorageSecrets(&settings, normalizeSettings(saved))
+	keepPrivateAPIKeys(&settings, saved)
+	keepPrivateAuthSecrets(&settings, saved)
+	keepPrivateStorageSecrets(&settings, saved)
 	for _, channel := range settings.Private.Channels {
 		if _, err := ParameterTranslationModels(channel.ParameterTranslation); err != nil {
 			return model.Settings{}, fmt.Errorf("渠道 %s：%w", channel.Name, err)
@@ -166,7 +293,62 @@ func DefaultSystemPrompts() model.SystemPromptSetting {
 	}
 }
 
+func DefaultSiteAnnouncements() []model.SiteAnnouncement {
+	return []model.SiteAnnouncement{
+		{Content: "TokenDance X 百亿 Token 补贴，一键登录即可接入，SD 2 Mini 低至 0.09元/秒 [查看详情](https://tokendance.space/)", Enabled: true},
+		{Content: "没烦恼创作现已支持 RunningHub X ComfyUI 工作流", Enabled: true},
+		{Content: "微信交流群现已开放 [扫码加入](https://qr.tdeh.uk/ai)", Enabled: true},
+		{Content: "选生图、视频 API 前，先用 [模真真](https://mozhenzhen.com/go/mfncanvas) 免费查真假、比价格", Enabled: true},
+	}
+}
+
+func DefaultSiteHomeBanners() []model.SiteHomeBanner {
+	return []model.SiteHomeBanner{
+		{ImageURL: "/banners/88.webp", Alt: "没烦恼创作 1", Enabled: true},
+		{ImageURL: "/banners/metaso.png", Alt: "没烦恼创作 2", Enabled: true},
+	}
+}
+
+// normalizeSiteSetting 规整站点公告与首页走马灯；
+// 字段为 nil 表示从未配置过，使用内置默认值，显式保存空数组则表示清空。
+func normalizeSiteSetting(setting model.PublicSiteSetting) model.PublicSiteSetting {
+	if setting.Announcements == nil {
+		setting.Announcements = DefaultSiteAnnouncements()
+	} else {
+		announcements := make([]model.SiteAnnouncement, 0, len(setting.Announcements))
+		for _, item := range setting.Announcements {
+			content := strings.TrimSpace(item.Content)
+			if content == "" {
+				continue
+			}
+			announcements = append(announcements, model.SiteAnnouncement{Content: content, Enabled: item.Enabled})
+		}
+		setting.Announcements = announcements
+	}
+	if setting.HomeBanners == nil {
+		setting.HomeBanners = DefaultSiteHomeBanners()
+	} else {
+		banners := make([]model.SiteHomeBanner, 0, len(setting.HomeBanners))
+		for _, item := range setting.HomeBanners {
+			imageURL := strings.TrimSpace(item.ImageURL)
+			if imageURL == "" {
+				continue
+			}
+			banners = append(banners, model.SiteHomeBanner{
+				ImageURL: imageURL,
+				VideoURL: strings.TrimSpace(item.VideoURL),
+				LinkURL:  strings.TrimSpace(item.LinkURL),
+				Alt:      strings.TrimSpace(item.Alt),
+				Enabled:  item.Enabled,
+			})
+		}
+		setting.HomeBanners = banners
+	}
+	return setting
+}
+
 func normalizePublicSettingWithChannels(setting model.PublicSetting, channels []model.ModelChannel) model.PublicSetting {
+	setting.Site = normalizeSiteSetting(setting.Site)
 	if setting.ModelChannel.AvailableModels == nil {
 		setting.ModelChannel.AvailableModels = []string{}
 	}
@@ -210,10 +392,7 @@ func normalizePublicSettingWithChannels(setting model.PublicSetting, channels []
 		enabled := false
 		setting.ModelChannel.AllowUserRemoteChannel = &enabled
 	}
-	if setting.Auth.AllowRegister == nil {
-		enabled := true
-		setting.Auth.AllowRegister = &enabled
-	}
+	setting.Auth = normalizePublicAuthSetting(setting.Auth)
 	setting.ModelChannel.AvailableModels = filterEnabledModels(setting.ModelChannel.AvailableModels, enabledChannelModels(channels))
 	workflows := []string{}
 	for _, channel := range channels {
@@ -267,6 +446,7 @@ func normalizePrivateSetting(setting model.PrivateSetting) model.PrivateSetting 
 	setting.PromptSync = normalizePromptSyncSetting(setting.PromptSync)
 	setting.AILog = normalizeAILogSetting(setting.AILog)
 	setting.Storage = normalizePrivateStorageSetting(setting.Storage)
+	setting.Auth.Sms = normalizeSmsAuthSetting(setting.Auth.Sms)
 	for i := range setting.Channels {
 		if setting.Channels[i].Protocol == "" {
 			setting.Channels[i].Protocol = "openai"
@@ -296,8 +476,7 @@ func hidePrivateAPIKeys(settings model.Settings) model.Settings {
 		settings.Private.Storage.Providers[i].SecretAccessKey = ""
 		settings.Private.Storage.Providers[i].Password = ""
 	}
-	settings.Private.Auth.LinuxDo.ClientSecret = ""
-	return settings
+	return hidePrivateSmsSecrets(settings)
 }
 
 func keepPrivateAPIKeys(settings *model.Settings, saved model.Settings) {
@@ -327,9 +506,7 @@ func keepPrivateAPIKeys(settings *model.Settings, saved model.Settings) {
 }
 
 func keepPrivateAuthSecrets(settings *model.Settings, saved model.Settings) {
-	if strings.TrimSpace(settings.Private.Auth.LinuxDo.ClientSecret) == "" {
-		settings.Private.Auth.LinuxDo.ClientSecret = saved.Private.Auth.LinuxDo.ClientSecret
-	}
+	keepPrivateSmsSecrets(settings, saved)
 }
 
 func findSavedChannel(channel model.ModelChannel, saved []model.ModelChannel, index int) (model.ModelChannel, bool) {

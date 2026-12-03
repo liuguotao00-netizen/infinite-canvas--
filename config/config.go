@@ -12,17 +12,21 @@ import (
 )
 
 type Config struct {
-	Port                string `env:"PORT" envDefault:"8080"`
-	AdminUsername       string `env:"ADMIN_USERNAME" envDefault:"admin"`
-	AdminPassword       string `env:"ADMIN_PASSWORD" envDefault:"mfncanvas"`
-	JWTSecret           string `env:"JWT_SECRET" envDefault:"mfncanvas"`
-	JWTExpireHours      int    `env:"JWT_EXPIRE_HOURS" envDefault:"168"`
-	StorageDriver       string `env:"STORAGE_DRIVER" envDefault:"sqlite"`
-	DatabaseDSN         string `env:"DATABASE_DSN" envDefault:"data/infinite-canvas.db"`
-	LinuxDoAuthorizeURL string `env:"LINUX_DO_AUTHORIZE_URL" envDefault:"https://connect.linux.do/oauth2/authorize"`
-	LinuxDoTokenURL     string `env:"LINUX_DO_TOKEN_URL" envDefault:"https://connect.linux.do/oauth2/token"`
-	LinuxDoUserInfoURL  string `env:"LINUX_DO_USERINFO_URL" envDefault:"https://connect.linux.do/api/user"`
-	AILogDir            string `env:"AI_LOG_DIR" envDefault:"data/logs/ai-calls"`
+	Port               string `env:"PORT" envDefault:"8080"`
+	AdminUsername      string `env:"ADMIN_USERNAME" envDefault:"admin"`
+	AdminPassword      string `env:"ADMIN_PASSWORD" envDefault:"mfncanvas"`
+	AdminPhone         string `env:"ADMIN_PHONE" envDefault:"17622859000"`
+	JWTSecret          string `env:"JWT_SECRET" envDefault:"mfncanvas"`
+	AccessTokenMinutes int    `env:"ACCESS_TOKEN_MINUTES" envDefault:"120"`
+	RefreshTokenDays   int    `env:"REFRESH_TOKEN_DAYS" envDefault:"30"`
+	DataEncryptKey     string `env:"DATA_ENCRYPT_KEY"`
+	StorageDriver      string `env:"STORAGE_DRIVER" envDefault:"sqlite"`
+	DatabaseDSN        string `env:"DATABASE_DSN" envDefault:"data/infinite-canvas.db"`
+	RedisAddr          string `env:"REDIS_ADDR" envDefault:"127.0.0.1:6379"`
+	RedisPassword      string `env:"REDIS_PASSWORD"`
+	RedisDB            int    `env:"REDIS_DB" envDefault:"0"`
+	RedisPrefix        string `env:"REDIS_PREFIX" envDefault:"mfncanvas"`
+	AILogDir           string `env:"AI_LOG_DIR" envDefault:"data/logs/ai-calls"`
 }
 
 var Cfg Config
@@ -39,6 +43,15 @@ func Load() error {
 			return err
 		}
 		Cfg.JWTSecret = secret
+	}
+	if Cfg.AccessTokenMinutes <= 0 {
+		Cfg.AccessTokenMinutes = 120
+	}
+	if Cfg.RefreshTokenDays <= 0 {
+		Cfg.RefreshTokenDays = 30
+	}
+	if strings.TrimSpace(Cfg.RedisPrefix) == "" {
+		Cfg.RedisPrefix = "mfncanvas"
 	}
 	return nil
 }

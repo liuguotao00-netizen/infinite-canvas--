@@ -9,6 +9,11 @@ type Query struct {
 	Tags     []string
 	Category string
 	Type     string
+	Scene    string
+	Status   string
+	Provider string
+	Method   string
+	Result   string
 	Page     int
 	PageSize int
 }

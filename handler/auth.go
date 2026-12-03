@@ -3,7 +3,6 @@ package handler
 import (
 	"encoding/json"
 	"net/http"
-	"net/url"
 	"strings"
 
 	"mfncanvas/model"
@@ -13,17 +12,14 @@ import (
 type loginRequest struct {
 	Username string `json:"username"`
 	Password string `json:"password"`
-}
-
-type registerRequest struct {
-	Username string `json:"username"`
-	Password string `json:"password"`
+	DeviceID string `json:"deviceId"`
 }
 
 type saveUserRequest struct {
 	ID          string           `json:"id"`
 	Username    string           `json:"username"`
 	Password    string           `json:"password"`
+	Phone       string           `json:"phone"`
 	Email       string           `json:"email"`
 	DisplayName string           `json:"displayName"`
 	Role        model.UserRole   `json:"role"`
@@ -35,9 +31,15 @@ type adjustUserCreditsRequest struct {
 }
 
 func Register(w http.ResponseWriter, r *http.Request) {
-	var request registerRequest
+	var request registerAccountRequest
 	_ = json.NewDecoder(r.Body).Decode(&request)
-	session, err := service.Register(request.Username, request.Password)
+	if request.Password != request.ConfirmPassword {
+		Fail(w, "两次输入的密码不一致")
+		return
+	}
+	meta := requestMeta(r)
+	meta.DeviceID = strings.TrimSpace(firstNonEmpty(request.DeviceID, meta.DeviceID))
+	session, err := service.RegisterAccount(request.Username, request.Password, request.Phone, request.Code, request.Agreed, meta)
 	if err != nil {
 		FailError(w, err)
 		return
@@ -48,7 +50,9 @@ func Register(w http.ResponseWriter, r *http.Request) {
 func Login(w http.ResponseWriter, r *http.Request) {
 	var request loginRequest
 	_ = json.NewDecoder(r.Body).Decode(&request)
-	session, err := service.Login(request.Username, request.Password)
+	meta := requestMeta(r)
+	meta.DeviceID = strings.TrimSpace(firstNonEmpty(request.DeviceID, meta.DeviceID))
+	session, err := service.LoginByPassword(request.Username, request.Password, meta)
 	if err != nil {
 		FailError(w, err)
 		return
@@ -56,28 +60,11 @@ func Login(w http.ResponseWriter, r *http.Request) {
 	OK(w, session)
 }
 
-func LinuxDoAuthorize(w http.ResponseWriter, r *http.Request) {
-	authURL, err := service.LinuxDoAuthorizeURL(r, r.URL.Query().Get("redirect"))
-	if err != nil {
-		FailError(w, err)
-		return
-	}
-	http.Redirect(w, r, authURL, http.StatusFound)
-}
-
-func LinuxDoCallback(w http.ResponseWriter, r *http.Request) {
-	session, redirect, err := service.LoginWithLinuxDo(r, r.URL.Query().Get("code"), r.URL.Query().Get("state"))
-	if err != nil {
-		http.Redirect(w, r, loginRedirect(r, redirect, "", err.Error()), http.StatusFound)
-		return
-	}
-	http.Redirect(w, r, loginRedirect(r, redirect, session.Token, ""), http.StatusFound)
-}
-
 func AdminLogin(w http.ResponseWriter, r *http.Request) {
 	var request loginRequest
 	_ = json.NewDecoder(r.Body).Decode(&request)
-	session, err := service.Login(request.Username, request.Password)
+	meta := requestMeta(r)
+	session, err := service.LoginByPassword(request.Username, request.Password, meta)
 	if err != nil {
 		FailError(w, err)
 		return
@@ -112,6 +99,7 @@ func AdminSaveUser(w http.ResponseWriter, r *http.Request) {
 	user, err := service.SaveUser(model.User{
 		ID:          request.ID,
 		Username:    request.Username,
+		Phone:       request.Phone,
 		Email:       request.Email,
 		DisplayName: request.DisplayName,
 		Role:        request.Role,
@@ -163,22 +151,16 @@ func AdminDeleteCreditLog(w http.ResponseWriter, r *http.Request, id string) {
 	OK(w, true)
 }
 
-func loginRedirect(r *http.Request, redirect string, token string, message string) string {
-	values := url.Values{}
-	if strings.TrimSpace(token) != "" {
-		values.Set("token", token)
-	}
-	if strings.TrimSpace(message) != "" {
-		values.Set("error", message)
-	}
-	if strings.TrimSpace(redirect) != "" {
-		values.Set("redirect", redirect)
-	}
-	return service.RequestOrigin(r) + "/login?" + values.Encode()
-}
-
 func AdminDeleteUser(w http.ResponseWriter, r *http.Request, id string) {
 	if err := service.DeleteUser(id); err != nil {
+		FailError(w, err)
+		return
+	}
+	OK(w, true)
+}
+
+func AdminRevokeUserSessions(w http.ResponseWriter, r *http.Request, id string) {
+	if err := service.RevokeUserSessions(id, ""); err != nil {
 		FailError(w, err)
 		return
 	}

@@ -32,10 +32,74 @@ func AdminSettings(w http.ResponseWriter, r *http.Request) {
 	OK(w, settings)
 }
 
+func AdminSiteSettings(w http.ResponseWriter, r *http.Request) {
+	settings, err := service.AdminSiteSettings()
+	if err != nil {
+		FailError(w, err)
+		return
+	}
+	OK(w, settings)
+}
+
+func AdminSaveSiteSettings(w http.ResponseWriter, r *http.Request) {
+	var settings model.PublicSiteSetting
+	_ = json.NewDecoder(r.Body).Decode(&settings)
+	result, err := service.SaveAdminSiteSettings(settings)
+	if err != nil {
+		FailError(w, err)
+		return
+	}
+	OK(w, result)
+}
+
 func AdminSaveSettings(w http.ResponseWriter, r *http.Request) {
 	var settings model.Settings
 	_ = json.NewDecoder(r.Body).Decode(&settings)
 	result, err := service.SaveSettings(settings)
+	if err != nil {
+		FailError(w, err)
+		return
+	}
+	OK(w, result)
+}
+
+func AdminSavePublicSettings(w http.ResponseWriter, r *http.Request) {
+	var settings model.PublicSetting
+	_ = json.NewDecoder(r.Body).Decode(&settings)
+	result, err := service.SaveAdminPublicSettings(settings)
+	if err != nil {
+		FailError(w, err)
+		return
+	}
+	OK(w, result)
+}
+
+func AdminSaveBasicSettings(w http.ResponseWriter, r *http.Request) {
+	var settings model.Settings
+	_ = json.NewDecoder(r.Body).Decode(&settings)
+	result, err := service.SaveAdminBasicSettings(settings)
+	if err != nil {
+		FailError(w, err)
+		return
+	}
+	OK(w, result)
+}
+
+func AdminSaveStorageSettings(w http.ResponseWriter, r *http.Request) {
+	var settings model.Settings
+	_ = json.NewDecoder(r.Body).Decode(&settings)
+	result, err := service.SaveAdminStorageSettings(settings)
+	if err != nil {
+		FailError(w, err)
+		return
+	}
+	OK(w, result)
+}
+
+func AdminSaveChannelSettings(w http.ResponseWriter, r *http.Request) {
+	var settings model.Settings
+	_ = json.NewDecoder(r.Body).Decode(&settings)
+	result, err := service.SaveAdminChannelSettings(settings)
 	if err != nil {
 		FailError(w, err)
 		return

@@ -6,6 +6,7 @@ import (
 
 	"mfncanvas/config"
 	"mfncanvas/handler"
+	"mfncanvas/repository"
 	"mfncanvas/router"
 	"mfncanvas/service"
 )
@@ -14,9 +15,13 @@ func main() {
 	if err := config.Load(); err != nil {
 		log.Fatal(err)
 	}
+	if _, err := repository.Redis(); err != nil {
+		log.Fatal(err)
+	}
 	if err := service.EnsureDefaultAdmin(); err != nil {
 		log.Fatal(err)
 	}
+	service.StartSmsWorker()
 	if err := service.EnsureDefaultAgentSkills(); err != nil {
 		log.Fatal(err)
 	}

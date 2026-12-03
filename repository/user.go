@@ -19,7 +19,7 @@ func ListUsers(q model.Query) ([]model.User, int64, error) {
 	tx := db.Model(&model.User{})
 	if keyword := strings.TrimSpace(q.Keyword); keyword != "" {
 		like := "%" + keyword + "%"
-		tx = tx.Where("username LIKE ? OR display_name LIKE ? OR email LIKE ? OR linux_do_id LIKE ?", like, like, like, like)
+		tx = tx.Where("username LIKE ? OR display_name LIKE ? OR email LIKE ? OR phone LIKE ?", like, like, like, like)
 	}
 
 	var total int64
@@ -199,13 +199,38 @@ func DeleteUser(id string) error {
 	return db.Delete(&model.User{}, "id = ?", id).Error
 }
 
-// GetUserByLinuxDoID 根据 Linux.do ID 查询用户。
-func GetUserByLinuxDoID(id string) (model.User, bool, error) {
+// GetUserByPhone 根据手机号查询用户。
+func GetUserByPhone(phone string) (model.User, bool, error) {
 	db, err := DB()
 	if err != nil {
 		return model.User{}, false, err
 	}
-	return findUser(db, "linux_do_id = ?", id)
+	return findUser(db, "phone = ?", phone)
+}
+
+// UpdateUserPassword 更新密码并记录修改时间。
+func UpdateUserPassword(id string, passwordHash string, now string) error {
+	db, err := DB()
+	if err != nil {
+		return err
+	}
+	return db.Model(&model.User{}).Where("id = ?", id).Updates(map[string]any{
+		"password":            passwordHash,
+		"password_updated_at": now,
+		"updated_at":          now,
+	}).Error
+}
+
+// UpdateUserPhone 更新手机号。
+func UpdateUserPhone(id string, phone string, now string) error {
+	db, err := DB()
+	if err != nil {
+		return err
+	}
+	return db.Model(&model.User{}).Where("id = ?", id).Updates(map[string]any{
+		"phone":      phone,
+		"updated_at": now,
+	}).Error
 }
 
 // findUser 查询单个用户，并将未命中转换为 ok=false。
