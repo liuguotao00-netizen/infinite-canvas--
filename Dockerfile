@@ -1,7 +1,8 @@
 # 编译独立 ComfyUI Bridge 下载产物。
-FROM golang:1.25-alpine AS bridge-build
+FROM golang:1.26-alpine AS bridge-build
 
 WORKDIR /app/canvas-agent/native/comfy-bridge
+ENV GOTOOLCHAIN=auto
 COPY canvas-agent/native/comfy-bridge ./
 RUN mkdir -p /bridge && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -o /bridge/MfnCanvas-ComfyBridge.exe . \
     && GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o /bridge/MfnCanvas-ComfyBridge-linux-amd64 . \
@@ -22,9 +23,10 @@ ENV CANVAS_PREBUILT_BRIDGE=1
 RUN bun run build
 
 # 构建 Go 后端入口。
-FROM golang:1.25-alpine AS api-build
+FROM golang:1.26-alpine AS api-build
 
 WORKDIR /app
+ENV GOTOOLCHAIN=auto
 COPY go.mod go.sum ./
 COPY config ./config
 COPY handler ./handler
