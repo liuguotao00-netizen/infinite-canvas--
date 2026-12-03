@@ -1,7 +1,6 @@
 "use client";
 
-import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from "react";
-import { useParams } from "next/navigation";
+import { memo, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { Empty, Input, Pagination, Select, Spin } from "antd";
 import { useQuery } from "@tanstack/react-query";
 import { BookOpen, ChevronRight, Clapperboard, Eye, FileText, Group, Image as ImageIcon, Music2, Plus, Search, Settings2, Type, Video } from "lucide-react";
@@ -14,12 +13,10 @@ import { canvasThemes, type CanvasTheme } from "@/lib/canvas-theme";
 import { cn } from "@/lib/utils";
 import { fetchAssetLibrary, type AssetLibraryItem } from "@/services/api/assets";
 import { fetchPrompts, type Prompt } from "@/services/api/prompts";
-import { getImagePreviewRevision, previewUrlFor, subscribeImagePreviews } from "@/services/image-storage";
 import { useAssetStore, type Asset } from "@/stores/use-asset-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 
 import { CanvasNodeType, type CanvasNodeData } from "../types";
-import { isCanvasImageNodeType } from "../utils/canvas-panorama";
 import type { InsertAssetPayload } from "./asset-picker-modal";
 
 export const CANVAS_ASSET_DRAG_TYPE = "application/x-mfncanvas-asset";
@@ -28,15 +25,24 @@ const PANEL_MOTION_SECONDS = 0.5;
 const PANEL_EASE = [0.22, 1, 0.36, 1] as const;
 const PANEL_MIN_WIDTH = 220;
 const PANEL_MAX_WIDTH = 480;
+const PANEL_HEIGHT = "70%";
+const PANEL_LEFT = "4.75rem";
 const ASSET_PAGE_SIZE = 12;
 const PROMPT_CACHE_TIME = 24 * 60 * 60 * 1000;
 
-type PanelTab = "canvas" | "assets" | "prompts";
+export type CanvasSidePanelTab = "canvas" | "assets" | "prompts";
+
+const PANEL_TAB_LABEL: Record<CanvasSidePanelTab, string> = {
+    canvas: "画布节点",
+    assets: "资产",
+    prompts: "提示词库",
+};
 
 type Props = {
     nodes: CanvasNodeData[];
     selectedNodeIds: Set<string>;
     open: boolean;
+    tab: CanvasSidePanelTab;
     width: number;
     onWidthChange: (width: number) => void;
     onFocusNode: (nodeId: string) => void;
@@ -93,9 +99,8 @@ const STATUS_COLOR: Record<string, string> = {
     error: "#ef4444",
 };
 
-export function CanvasSidePanel({ nodes, selectedNodeIds, open, width, onWidthChange, onFocusNode, onAssetDragStart, onAssetDragEnd, onInsertAsset }: Props) {
+export function CanvasSidePanel({ nodes, selectedNodeIds, open, tab, width, onWidthChange, onFocusNode, onAssetDragStart, onAssetDragEnd, onInsertAsset }: Props) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
-    const [tab, setTab] = useState<PanelTab>("canvas");
     const [mounted, setMounted] = useState(open);
     const [closing, setClosing] = useState(false);
     const [resizing, setResizing] = useState(false);
@@ -133,26 +138,33 @@ export function CanvasSidePanel({ nodes, selectedNodeIds, open, width, onWidthCh
 
     return (
         <motion.div
-            className="relative z-[60] flex h-full shrink-0"
-            initial={{ width: 0, opacity: 0 }}
-            animate={{ width: open ? width + 1 : 0, opacity: open ? 1 : 0 }}
+            className="pointer-events-none absolute inset-y-0 z-[65] flex items-center"
+            style={{ left: PANEL_LEFT, pointerEvents: closing || !open ? "none" : undefined }}
+            initial={{ opacity: 0, x: -16 }}
+            animate={{ opacity: open ? 1 : 0, x: open ? 0 : -16 }}
             transition={{ duration: resizing ? 0 : PANEL_MOTION_SECONDS, ease: PANEL_EASE }}
-            style={{ overflow: "clip", pointerEvents: closing ? "none" : undefined }}
         >
             <motion.aside
-                className="relative flex h-full shrink-0 flex-col overflow-hidden border-r"
-                initial={{ x: -48 }}
-                animate={{ x: closing ? -28 : 0 }}
+                className="pointer-events-auto relative flex shrink-0 flex-col overflow-hidden rounded-2xl border shadow-2xl backdrop-blur-xl"
                 transition={{ duration: resizing ? 0 : PANEL_MOTION_SECONDS, ease: PANEL_EASE }}
-                style={{ width, background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
+                style={{
+                    width,
+                    height: PANEL_HEIGHT,
+                    maxHeight: PANEL_HEIGHT,
+                    background: theme.toolbar.panel,
+                    borderColor: theme.toolbar.border,
+                    color: theme.node.text,
+                }}
                 data-canvas-no-zoom
+                onMouseDown={(event) => event.stopPropagation()}
+                onPointerDown={(event) => event.stopPropagation()}
             >
-                <div className="flex items-center gap-5 px-4 pt-3.5">
-                    <PanelTabButton label="画布" active={tab === "canvas"} theme={theme} onClick={() => setTab("canvas")} />
-                    <PanelTabButton label="资产" active={tab === "assets"} theme={theme} onClick={() => setTab("assets")} />
-                    <PanelTabButton label="提示词库" active={tab === "prompts"} theme={theme} onClick={() => setTab("prompts")} />
+                <div className="flex shrink-0 items-center px-4 pb-1 pt-3.5">
+                    <span className="text-sm font-semibold" style={{ color: theme.node.text }}>
+                        {PANEL_TAB_LABEL[tab]}
+                    </span>
                 </div>
-                <div className="mt-2 min-h-0 flex-1 overflow-hidden">
+                <div className="mt-1 min-h-0 flex-1 overflow-hidden">
                     {tab === "canvas" ? (
                         <CanvasNodesTab nodes={nodes} selectedNodeIds={selectedNodeIds} onFocusNode={onFocusNode} theme={theme} />
                     ) : tab === "assets" ? (
@@ -161,28 +173,17 @@ export function CanvasSidePanel({ nodes, selectedNodeIds, open, width, onWidthCh
                         <CanvasPromptsTab theme={theme} onInsert={onInsertAsset} />
                     )}
                 </div>
-                <button type="button" className="absolute inset-y-0 right-0 z-40 w-4 translate-x-1/2 cursor-col-resize" onPointerDown={startResize} aria-label="调整左侧面板宽度" />
+                <button type="button" className="absolute inset-y-0 right-0 z-40 w-4 translate-x-1/2 cursor-col-resize" onPointerDown={startResize} aria-label="调整侧栏宽度" />
             </motion.aside>
         </motion.div>
     );
 }
 
-function PanelTabButton({ label, active, theme, onClick }: { label: string; active: boolean; theme: CanvasTheme; onClick: () => void }) {
-    return (
-        <button type="button" onClick={onClick} className="relative pb-1.5 text-sm font-semibold transition-opacity" style={{ color: theme.node.text, opacity: active ? 1 : 0.45 }}>
-            {label}
-            {active ? <motion.span layoutId="sidePanelTabIndicator" className="absolute inset-x-0 -bottom-px h-0.5 rounded-full" style={{ background: theme.toolbar.activeText }} transition={{ type: "spring", stiffness: 500, damping: 34 }} /> : null}
-        </button>
-    );
-}
-
 function CanvasNodesTab({ nodes, selectedNodeIds, onFocusNode, theme }: { nodes: CanvasNodeData[]; selectedNodeIds: Set<string>; onFocusNode: (nodeId: string) => void; theme: CanvasTheme }) {
-    const projectId = useParams<{ id: string }>().id;
     const [keyword, setKeyword] = useState("");
     const [typeFilter, setTypeFilter] = useState<string>("all");
     const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
     const rowRefs = useRef<Record<string, HTMLButtonElement | null>>({});
-    useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision, getImagePreviewRevision);
 
     const filtered = useMemo(() => {
         const query = keyword.trim().toLowerCase();
@@ -228,7 +229,6 @@ function CanvasNodesTab({ nodes, selectedNodeIds, onFocusNode, theme }: { nodes:
                     <div className="space-y-1.5">
                         {treeRows.map(({ node, depth, hasChildren }) => {
                             const Icon = NODE_TYPE_ICON[node.type] || FileText;
-                            const hasImage = isCanvasImageNodeType(node.type) && node.metadata?.content;
                             const active = selectedNodeIds.has(node.id);
                             return (
                                 <div key={node.id} className={cn("relative flex items-center rounded-lg transition", depth && "ml-5", active ? "" : "hover:bg-black/5 dark:hover:bg-white/5")} style={active ? { background: theme.toolbar.activeBg } : undefined}>
@@ -246,21 +246,8 @@ function CanvasNodesTab({ nodes, selectedNodeIds, onFocusNode, theme }: { nodes:
                                         onClick={() => onFocusNode(node.id)}
                                         className={cn("flex min-w-0 flex-1 items-center gap-3 py-2 pr-2 text-left", node.type === CanvasNodeType.Group && hasChildren ? "pl-0" : "pl-2")}
                                     >
-                                        <span className="grid size-10 shrink-0 place-items-center overflow-hidden rounded-md">
-                                            {hasImage ? (
-                                                <img
-                                                    src={
-                                                        previewUrlFor(
-                                                            `canvas-node:${projectId}:${node.id}`,
-                                                            `${node.metadata?.primaryImageId || ""}:${node.metadata?.imageTaskResultId || ""}:${node.metadata?.storageKey || node.metadata?.content}`,
-                                                        ) || node.metadata?.content
-                                                    }
-                                                    alt={node.title}
-                                                    className="size-full object-cover"
-                                                />
-                                            ) : (
-                                                <Icon className="size-5 opacity-60" />
-                                            )}
+                                        <span className="grid size-9 shrink-0 place-items-center rounded-md">
+                                            <Icon className="size-4.5 opacity-60" />
                                         </span>
                                         <span className="min-w-0 flex-1 space-y-0.5">
                                             <span className="block truncate text-sm font-medium leading-snug">{node.title || NODE_TYPE_LABEL[node.type] || "未命名节点"}</span>

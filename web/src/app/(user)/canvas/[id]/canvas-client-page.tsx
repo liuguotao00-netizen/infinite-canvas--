@@ -4,7 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { ChangeEvent as ReactChangeEvent, DragEvent as ReactDragEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from "react";
 import dynamic from "next/dynamic";
 import { useParams, useRouter } from "next/navigation";
-import { ChevronLeft, ChevronRight, Download, Globe2, Home, ImageIcon, Images, Layers3, List, Maximize, Menu, Bot, Music2, PanelLeftClose, PanelLeftOpen, Pause, Play, Plus, Redo2, Settings2, Trash2, Undo2, Upload, Video, Volume2, VolumeX, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, Download, Globe2, Home, ImageIcon, Images, Layers3, List, Maximize, Menu, Bot, Music2, Pause, Play, Plus, Redo2, Settings2, Trash2, Undo2, Upload, Video, Volume2, VolumeX, X } from "lucide-react";
 import { saveAs } from "file-saver";
 
 import { deleteCanvasProjects, stopCanvasTask } from "@/services/api/canvas-tasks";
@@ -63,13 +63,13 @@ import { CanvasNodeUpscaleDialog, type CanvasImageUpscaleParams } from "../compo
 import { buildNodeChatMessages, buildNodeGenerationContext, buildNodeGenerationInputs, hydrateNodeGenerationContext, type NodeGenerationContext, type NodeGenerationInput } from "../components/canvas-node-generation";
 import { CanvasNodeHoverToolbar, CanvasNodeInfoModal } from "../components/canvas-node-hover-toolbar";
 import { InfiniteCanvas } from "../components/mfncanvas";
-import { Minimap } from "../components/canvas-mini-map";
 import { CanvasNode } from "../components/canvas-node";
 import { CanvasNodePromptPanel, type CanvasNodeGenerationMode, type CanvasVideoFrameOption } from "../components/canvas-node-prompt-panel";
 import { CanvasNodeReferenceBar } from "../components/canvas-node-reference-bar";
 import type { CanvasVideoResourceOption } from "../components/canvas-video-settings-popover";
 import { CanvasToolbar } from "../components/canvas-toolbar";
 import { AssetPickerModal, type AssetPickerTab } from "../components/asset-picker-modal";
+import { CanvasFloatingNav, type CanvasFloatingNavTab } from "../components/canvas-floating-nav";
 import { CanvasZoomControls } from "../components/canvas-zoom-controls";
 import { CANVAS_ASSET_DRAG_TYPE, CanvasSidePanel } from "../components/canvas-side-panel";
 import { DEFAULT_CANVAS_AGENT_PANEL, DEFAULT_CANVAS_SIDE_PANEL, useCanvasStore } from "../stores/use-canvas-store";
@@ -408,10 +408,11 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
     const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
     const [nodeCreatePosition, setNodeCreatePosition] = useState<Position | null>(null);
     const [runningNodeId, setRunningNodeId] = useState<string | null>(null);
-    const [isMiniMapOpen, setIsMiniMapOpen] = useState(false);
     const [backgroundMode, setBackgroundMode] = useState<CanvasBackgroundMode>("lines");
     const [showImageInfo, setShowImageInfo] = useState(false);
     const [sidePanel, setSidePanel] = useState(() => DEFAULT_CANVAS_SIDE_PANEL);
+    const [sidePanelTab, setSidePanelTab] = useState<CanvasFloatingNavTab>("canvas");
+    const [shortcutsOpen, setShortcutsOpen] = useState(false);
     const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
     const [assetPickerOpen, setAssetPickerOpen] = useState(false);
     const [assetPickerTab, setAssetPickerTab] = useState<AssetPickerTab>("my-assets");
@@ -1658,6 +1659,15 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
         setContextMenu(null);
     }, [size.height, size.width]);
 
+    const toggleSidePanelTab = useCallback((tab: CanvasFloatingNavTab) => {
+        if (sidePanel.open && sidePanelTab === tab) {
+            setSidePanel((current) => ({ ...current, open: false }));
+            return;
+        }
+        setSidePanelTab(tab);
+        setSidePanel((current) => ({ ...current, open: true }));
+    }, [sidePanel.open, sidePanelTab]);
+
     const setZoomScale = useCallback(
         (scale: number) => {
             const nextScale = Math.min(Math.max(scale, 0.05), 5);
@@ -1748,7 +1758,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
     }, [applyHistory]);
 
     const createAndOpenProject = useCallback(() => {
-        const id = createProject(`没烦恼画布 ${useCanvasStore.getState().projects.length + 1}`);
+        const id = createProject(`没烦恼创作 ${useCanvasStore.getState().projects.length + 1}`);
         router.push(`/canvas/${id}`);
     }, [createProject, router]);
 
@@ -4644,28 +4654,9 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                 if (selection?.toString() && panel?.contains(selection.anchorNode) && !panel.contains(event.target as Node)) selection.removeAllRanges();
             }}
         >
-            <CanvasSidePanel
-                nodes={nodes}
-                selectedNodeIds={selectedNodeIds}
-                open={sidePanel.open}
-                width={sidePanel.width}
-                onWidthChange={(width) => setSidePanel((current) => ({ ...current, width }))}
-                onFocusNode={focusNode}
-                onAssetDragStart={(payload) => {
-                    draggedAssetPayloadRef.current = payload;
-                }}
-                onAssetDragEnd={() => {
-                    window.setTimeout(() => {
-                        draggedAssetPayloadRef.current = null;
-                    }, 0);
-                }}
-                onInsertAsset={handleAssetInsert}
-            />
             <section className="relative min-w-0 flex-1 overflow-hidden">
                 <CanvasTopBar
                     title={currentProject?.title || "未命名画布"}
-                    sidePanelOpen={sidePanel.open}
-                    onToggleSidePanel={() => setSidePanel((current) => ({ ...current, open: !current.open }))}
                     titleDraft={titleDraft}
                     isTitleEditing={titleEditing}
                     onTitleDraftChange={setTitleDraft}
@@ -4681,11 +4672,40 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                     onImportImage={() => handleUploadRequest()}
                     onUndo={undoCanvas}
                     onRedo={redoCanvas}
+                    shortcutsOpen={shortcutsOpen}
+                    onShortcutsOpenChange={setShortcutsOpen}
                     assistantCollapsed={!agentPanel.open}
                     onExpandAssistant={() => {
                         setAssistantMounted(true);
                         setAgentPanel((current) => ({ ...current, open: true }));
                     }}
+                />
+
+                <CanvasFloatingNav
+                    activeTab={sidePanelTab}
+                    panelOpen={sidePanel.open}
+                    onSelectTab={toggleSidePanelTab}
+                    onResetView={resetViewport}
+                    onOpenShortcuts={() => setShortcutsOpen(true)}
+                />
+
+                <CanvasSidePanel
+                    nodes={nodes}
+                    selectedNodeIds={selectedNodeIds}
+                    open={sidePanel.open}
+                    tab={sidePanelTab}
+                    width={sidePanel.width}
+                    onWidthChange={(width) => setSidePanel((current) => ({ ...current, width }))}
+                    onFocusNode={focusNode}
+                    onAssetDragStart={(payload) => {
+                        draggedAssetPayloadRef.current = payload;
+                    }}
+                    onAssetDragEnd={() => {
+                        window.setTimeout(() => {
+                            draggedAssetPayloadRef.current = null;
+                        }, 0);
+                    }}
+                    onInsertAsset={handleAssetInsert}
                 />
 
                 <InfiniteCanvas
@@ -4975,9 +4995,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                     }}
                 />
 
-                {isMiniMapOpen ? <Minimap nodes={nodes} viewport={viewport} viewportSize={size} onViewportChange={setViewport} /> : null}
-
-                <CanvasZoomControls scale={viewport.k} onScaleChange={setZoomScale} onReset={resetViewport} isMiniMapOpen={isMiniMapOpen} onToggleMiniMap={() => setIsMiniMapOpen((value) => !value)} />
+                <CanvasZoomControls scale={viewport.k} onScaleChange={setZoomScale} />
 
                 {contextMenu ? (
                     <CanvasNodeContextMenu
@@ -5435,8 +5453,6 @@ function FullscreenPreview({ src, alt, isVideo, isPanorama, proxyGeneratedPanora
 
 function CanvasTopBar({
     title,
-    sidePanelOpen,
-    onToggleSidePanel,
     titleDraft,
     isTitleEditing,
     onTitleDraftChange,
@@ -5452,12 +5468,12 @@ function CanvasTopBar({
     onImportImage,
     onUndo,
     onRedo,
+    shortcutsOpen,
+    onShortcutsOpenChange,
     assistantCollapsed,
     onExpandAssistant,
 }: {
     title: string;
-    sidePanelOpen: boolean;
-    onToggleSidePanel: () => void;
     titleDraft: string;
     isTitleEditing: boolean;
     onTitleDraftChange: (value: string) => void;
@@ -5473,6 +5489,8 @@ function CanvasTopBar({
     onImportImage: () => void;
     onUndo: () => void;
     onRedo: () => void;
+    shortcutsOpen: boolean;
+    onShortcutsOpenChange: (open: boolean) => void;
     assistantCollapsed: boolean;
     onExpandAssistant: () => void;
 }) {
@@ -5480,7 +5498,6 @@ function CanvasTopBar({
     const theme = canvasThemes[colorTheme];
     const titleRef = useRef<HTMLDivElement>(null);
     const accountRef = useRef<HTMLDivElement>(null);
-    const [shortcutsOpen, setShortcutsOpen] = useState(false);
     const [accountOpen, setAccountOpen] = useState(false);
 
     useEffect(() => {
@@ -5505,15 +5522,12 @@ function CanvasTopBar({
         <>
             <div className="pointer-events-none absolute left-0 right-0 top-0 z-50 flex h-16 items-center justify-between px-4">
                 <div className="pointer-events-auto flex min-w-0 items-center gap-3">
-                    <button type="button" onClick={onToggleSidePanel} className="grid size-7 place-items-center rounded-full transition hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.node.text }} aria-label={sidePanelOpen ? "收起左侧面板" : "展开左侧面板"}>
-                        {sidePanelOpen ? <PanelLeftClose className="size-4" /> : <PanelLeftOpen className="size-4" />}
-                    </button>
                     <Dropdown
                         trigger={["click"]}
                         menu={{
                             items: [
                                 { key: "home", icon: <Home className="size-4" />, label: "主页", onClick: onHome },
-                                { key: "projects", icon: <Images className="size-4" />, label: "我的画布", onClick: onProjects },
+                                { key: "projects", icon: <Images className="size-4" />, label: "无限画布", onClick: onProjects },
                                 { type: "divider" },
                                 { key: "new", icon: <Plus className="size-4" />, label: "新建画布", onClick: onCreateProject },
                                 { key: "delete", danger: true, icon: <Trash2 className="size-4" />, label: "删除当前画布", onClick: onDeleteProject },
@@ -5565,7 +5579,7 @@ function CanvasTopBar({
                         accountRef={accountRef}
                         getPopupContainer={(node) => node.parentElement || document.body}
                         onOpenShortcuts={() => {
-                            setShortcutsOpen(true);
+                            onShortcutsOpenChange(true);
                             setAccountOpen(false);
                         }}
                     />
@@ -5585,7 +5599,7 @@ function CanvasTopBar({
                     ) : null}
                 </div>
             </div>
-            <Modal title="快捷键" open={shortcutsOpen} onCancel={() => setShortcutsOpen(false)} footer={null} centered>
+            <Modal title="快捷键" open={shortcutsOpen} onCancel={() => onShortcutsOpenChange(false)} footer={null} centered>
                 <div className="space-y-2 border-t pt-4 text-sm" style={{ borderColor: theme.node.stroke }}>
                     <Shortcut keys={["Space", "拖动"]} value="临时反转选择/移动工具" />
                     <Shortcut keys={["滚轮"]} value="缩放画布" />
