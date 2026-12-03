@@ -19,7 +19,7 @@ func ListUsers(q model.Query) ([]model.User, int64, error) {
 	tx := db.Model(&model.User{})
 	if keyword := strings.TrimSpace(q.Keyword); keyword != "" {
 		like := "%" + keyword + "%"
-		tx = tx.Where("username LIKE ? OR display_name LIKE ? OR email LIKE ? OR phone LIKE ?", like, like, like, like)
+		tx = tx.Where("username LIKE ? OR phone LIKE ?", like, like)
 	}
 
 	var total int64
@@ -89,15 +89,22 @@ func ConsumeUserCredits(id string, credits float64, now string, log model.Credit
 		user, ok, err := GetUserByID(id)
 		return user, ok, err
 	}
+	credits = roundCredits(credits)
 	var user model.User
 	consumed := false
 	err = db.Transaction(func(tx *gorm.DB) error {
-		update := tx.Model(&model.User{}).Where("id = ? AND credits >= CAST(? AS DECIMAL(20,2))", id, credits).Updates(map[string]any{
-			"credits":    gorm.Expr("ROUND(credits - CAST(? AS DECIMAL(20,2)), 2)", credits),
-			"updated_at": now,
-		})
-		if update.Error != nil || update.RowsAffected == 0 {
-			return update.Error
+		if _, err := ExpireUserLotsLazy(tx, id, now); err != nil {
+			return err
+		}
+		if err := deductLots(tx, id, credits, now); err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return gorm.ErrRecordNotFound
+			}
+			return err
+		}
+		balance, err := syncUserCreditsFromLots(tx, id, now)
+		if err != nil {
+			return err
 		}
 		current, found, err := findUser(tx, "id = ?", id)
 		if err != nil {
@@ -107,7 +114,7 @@ func ConsumeUserCredits(id string, credits float64, now string, log model.Credit
 			return gorm.ErrRecordNotFound
 		}
 		user, consumed = current, true
-		log.Balance = user.Credits
+		log.Balance = balance
 		if err := tx.Save(&log).Error; err != nil {
 			return err
 		}
@@ -116,6 +123,9 @@ func ConsumeUserCredits(id string, credits float64, now string, log model.Credit
 		}
 		return nil
 	})
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return model.User{}, false, nil
+	}
 	return user, consumed, err
 }
 
@@ -131,15 +141,36 @@ func refundUserCredits(db *gorm.DB, id string, credits float64, now string) (mod
 	if credits <= 0 {
 		return findUser(db, "id = ?", id)
 	}
-	tx := db.Model(&model.User{}).Where("id = ?", id).Updates(map[string]any{
-		"credits":    gorm.Expr("ROUND(credits + CAST(? AS DECIMAL(20,2)), 2)", credits),
-		"updated_at": now,
+	credits = roundCredits(credits)
+	var user model.User
+	ok := false
+	err := db.Transaction(func(tx *gorm.DB) error {
+		if _, err := ExpireUserLotsLazy(tx, id, now); err != nil {
+			return err
+		}
+		_, err := GrantCreditLot(tx, model.CreditLot{
+			UserID:    id,
+			Source:    model.CreditLotSourceAIRefund,
+			Amount:    credits,
+			Remaining: credits,
+		}, now)
+		if err != nil {
+			return err
+		}
+		current, found, err := findUser(tx, "id = ?", id)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return gorm.ErrRecordNotFound
+		}
+		user, ok = current, true
+		return nil
 	})
-	if tx.Error != nil {
-		return model.User{}, false, tx.Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return model.User{}, false, nil
 	}
-	user, ok, err := findUser(db, "id = ?", id)
-	return user, ok && tx.RowsAffected > 0, err
+	return user, ok, err
 }
 
 // SaveCreditLog 保存算力点变更流水。
@@ -158,9 +189,15 @@ func ListCreditLogs(q model.Query) ([]model.CreditLog, int64, error) {
 	}
 	q.Normalize()
 	tx := db.Model(&model.CreditLog{}).Joins("LEFT JOIN users ON users.id = credit_logs.user_id")
+	if userID := strings.TrimSpace(q.UserID); userID != "" {
+		tx = tx.Where("credit_logs.user_id = ?", userID)
+	}
+	if typeFilter := strings.TrimSpace(q.Type); typeFilter != "" {
+		tx = tx.Where("credit_logs.type = ?", typeFilter)
+	}
 	if keyword := strings.TrimSpace(q.Keyword); keyword != "" {
 		like := "%" + keyword + "%"
-		tx = tx.Where("user_id LIKE ? OR type LIKE ? OR remark LIKE ? OR related_id LIKE ? OR users.username LIKE ? OR users.display_name LIKE ?", like, like, like, like, like, like)
+		tx = tx.Where("user_id LIKE ? OR type LIKE ? OR remark LIKE ? OR related_id LIKE ? OR users.username LIKE ?", like, like, like, like, like)
 	}
 	if q.Date != "" {
 		if date, parseErr := time.Parse(time.DateOnly, q.Date); parseErr == nil {
@@ -178,7 +215,7 @@ func ListCreditLogs(q model.Query) ([]model.CreditLog, int64, error) {
 	if db.Dialector.Name() == "sqlite" {
 		order += ", credit_logs.rowid desc"
 	}
-	err = tx.Select("credit_logs.*, COALESCE(NULLIF(users.display_name, ''), users.username) AS user_display_name").Order(order).Offset(q.Offset()).Limit(q.PageSize).Find(&logs).Error
+	err = tx.Select("credit_logs.*, users.username AS user_display_name").Order(order).Offset(q.Offset()).Limit(q.PageSize).Find(&logs).Error
 	return logs, total, err
 }
 

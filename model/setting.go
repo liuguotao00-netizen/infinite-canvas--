@@ -190,10 +190,27 @@ type PublicLegalSetting struct {
 
 // PrivateSetting 私有配置。
 type PrivateSetting struct {
-	Channels []ModelChannel        `json:"channels"`
-	AILog    AILogSetting          `json:"aiLog"`
-	Auth     PrivateAuthSetting    `json:"auth"`
-	Storage  PrivateStorageSetting `json:"storage"`
+	Channels []ModelChannel         `json:"channels"`
+	AILog    AILogSetting           `json:"aiLog"`
+	Auth     PrivateAuthSetting     `json:"auth"`
+	Storage  PrivateStorageSetting  `json:"storage"`
+	Payment  PrivatePaymentSetting  `json:"payment"`
+}
+
+// PrivatePaymentSetting 支付配置。
+type PrivatePaymentSetting struct {
+	SiteOrigin string               `json:"siteOrigin"`
+	Alipay     AlipayPaymentSetting `json:"alipay"`
+}
+
+// AlipayPaymentSetting 支付宝参数。
+type AlipayPaymentSetting struct {
+	Enabled         bool   `json:"enabled"`
+	Sandbox         bool   `json:"sandbox"`
+	AppID           string `json:"appId"`
+	PrivateKey      string `json:"privateKey"`
+	AlipayPublicKey string `json:"alipayPublicKey"`
+	ReturnURL       string `json:"returnUrl"`
 }
 
 type AILogSetting struct {

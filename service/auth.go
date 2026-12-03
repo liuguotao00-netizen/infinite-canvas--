@@ -106,12 +106,16 @@ func ListUsers(q model.Query) (model.UserList, error) {
 }
 
 func SaveUser(user model.User, password string) (model.User, error) {
-	user.Username = strings.TrimSpace(user.Username)
-	if strings.ContainsAny(user.Username, " \t\r\n") {
-		return user, safeMessageError{message: "用户名不能包含空格"}
+	isCreate := user.ID == ""
+	if !isCreate {
+		if saved, ok, err := repository.GetUserByID(user.ID); err == nil && ok && strings.TrimSpace(user.Username) == "" {
+			user.Username = saved.Username
+		}
 	}
-	if user.Username == "" {
-		return user, safeMessageError{message: "用户名不能为空"}
+	var err error
+	user.Username, err = ValidateAccountName(user.Username)
+	if err != nil {
+		return user, err
 	}
 	user.Phone = strings.TrimSpace(user.Phone)
 	if user.Phone != "" {
@@ -137,7 +141,6 @@ func SaveUser(user model.User, password string) (model.User, error) {
 	} else if ok && saved.ID != user.ID {
 		return user, safeMessageError{message: "用户名已存在"}
 	}
-	isCreate := user.ID == ""
 	if isCreate {
 		user.ID = newID("user")
 		user.CreatedAt = now()
@@ -170,7 +173,7 @@ func SaveUser(user model.User, password string) (model.User, error) {
 		return user, safeMessageError{message: "密码不能为空"}
 	}
 	user.UpdatedAt = now()
-	user, err := repository.SaveUser(user)
+	user, err = repository.SaveUser(user)
 	user.Password = ""
 	return user, err
 }
@@ -185,18 +188,17 @@ func AdjustUserCredits(id string, credits float64) (model.User, error) {
 		return user, safeMessageError{message: "用户不存在"}
 	}
 	oldCredits := user.Credits
-	user.Credits = credits
-	user.UpdatedAt = now()
-	user, err = repository.SaveUser(user)
+	timestamp := now()
+	user, err = repository.AdjustUserCreditsLots(id, credits, timestamp)
 	if err == nil && oldCredits != credits {
 		_, err = repository.SaveCreditLog(model.CreditLog{
 			ID:        newID("credit"),
 			UserID:    user.ID,
 			Type:      model.CreditLogTypeAdminAdjust,
 			Amount:    credits - oldCredits,
-			Balance:   credits,
+			Balance:   user.Credits,
 			Remark:    "后台手动调整",
-			CreatedAt: now(),
+			CreatedAt: timestamp,
 		})
 	}
 	user.Password = ""

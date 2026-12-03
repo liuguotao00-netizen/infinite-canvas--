@@ -15,6 +15,9 @@ const creditLogTypeLabels: Record<string, string> = {
     admin_adjust: "后台调整",
     ai_consume: "模型消费",
     ai_refund: "失败返还",
+    recharge_package: "套餐充值",
+    recharge_bonus: "套餐赠送",
+    credit_expire: "过期清零",
 };
 
 export default function AdminCreditLogsPage() {

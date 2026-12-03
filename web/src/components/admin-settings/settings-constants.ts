@@ -36,6 +36,10 @@ export const emptySettings: AdminSettings = {
             capacityCheck: { enabled: false, cron: "0 */6 * * *" },
             capacityLimitBytes: 9 * 1024 * 1024 * 1024,
         },
+        payment: {
+            siteOrigin: "",
+            alipay: { enabled: false, sandbox: true, appId: "", privateKey: "", alipayPublicKey: "", returnUrl: "/recharge" },
+        },
     },
 };
 

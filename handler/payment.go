@@ -1,0 +1,130 @@
+package handler
+
+import (
+	"encoding/json"
+	"net/http"
+	"strings"
+
+	"mfncanvas/service"
+)
+
+type createPaymentOrderRequest struct {
+	PackageID string `json:"packageId"`
+}
+
+func PaymentOrdersHint(w http.ResponseWriter, r *http.Request) {
+	Fail(w, "创建订单请使用 POST /api/payment/orders 并传入 packageId；我的订单列表请访问 GET /api/me/payment-orders")
+}
+
+func CreatePaymentOrder(w http.ResponseWriter, r *http.Request) {
+	user, ok := service.UserFromContext(r.Context())
+	if !ok {
+		FailWithStatus(w, http.StatusUnauthorized, "请先登录")
+		return
+	}
+	var request createPaymentOrderRequest
+	_ = json.NewDecoder(r.Body).Decode(&request)
+	request.PackageID = strings.TrimSpace(request.PackageID)
+	if request.PackageID == "" {
+		Fail(w, "请选择充值套餐（POST JSON：{\"packageId\":\"套餐 ID\"}）")
+		return
+	}
+	result, err := service.CreatePaymentOrder(user.ID, request.PackageID)
+	if err != nil {
+		FailError(w, err)
+		return
+	}
+	OK(w, result)
+}
+
+func RefreshPaymentOrderPay(w http.ResponseWriter, r *http.Request, orderID string) {
+	user, ok := service.UserFromContext(r.Context())
+	if !ok {
+		FailWithStatus(w, http.StatusUnauthorized, "请先登录")
+		return
+	}
+	result, err := service.RefreshPaymentOrderPay(user.ID, orderID)
+	if err != nil {
+		FailError(w, err)
+		return
+	}
+	OK(w, result)
+}
+
+func GetPaymentOrder(w http.ResponseWriter, r *http.Request, orderID string) {
+	user, ok := service.UserFromContext(r.Context())
+	if !ok {
+		FailWithStatus(w, http.StatusUnauthorized, "请先登录")
+		return
+	}
+	order, err := service.GetPaymentOrderForUser(user.ID, orderID)
+	if err != nil {
+		FailError(w, err)
+		return
+	}
+	OK(w, order)
+}
+
+func AlipayNotify(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil {
+		w.Write([]byte("fail"))
+		return
+	}
+	result, err := service.HandleAlipayNotify(r.Form)
+	if err != nil {
+		w.Write([]byte("fail"))
+		return
+	}
+	w.Write([]byte(result))
+}
+
+func UserCreditsSummary(w http.ResponseWriter, r *http.Request) {
+	user, ok := service.UserFromContext(r.Context())
+	if !ok {
+		FailWithStatus(w, http.StatusUnauthorized, "请先登录")
+		return
+	}
+	summary, err := service.UserCreditsSummary(user.ID)
+	if err != nil {
+		FailError(w, err)
+		return
+	}
+	OK(w, summary)
+}
+
+func UserCreditLogs(w http.ResponseWriter, r *http.Request) {
+	user, ok := service.UserFromContext(r.Context())
+	if !ok {
+		FailWithStatus(w, http.StatusUnauthorized, "请先登录")
+		return
+	}
+	result, err := service.ListMyCreditLogs(parseQuery(r), user.ID)
+	if err != nil {
+		FailError(w, err)
+		return
+	}
+	OK(w, result)
+}
+
+func UserPaymentOrders(w http.ResponseWriter, r *http.Request) {
+	user, ok := service.UserFromContext(r.Context())
+	if !ok {
+		FailWithStatus(w, http.StatusUnauthorized, "请先登录")
+		return
+	}
+	result, err := service.ListMyPaymentOrders(parseQuery(r), user.ID)
+	if err != nil {
+		FailError(w, err)
+		return
+	}
+	OK(w, result)
+}
+
+func AdminPaymentOrders(w http.ResponseWriter, r *http.Request) {
+	result, err := service.ListAdminPaymentOrders(parseQuery(r))
+	if err != nil {
+		FailError(w, err)
+		return
+	}
+	OK(w, result)
+}

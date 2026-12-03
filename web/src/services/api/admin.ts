@@ -10,8 +10,6 @@ export type AdminPromptCategory = PromptCategory;
 export type AdminUser = {
     id: string;
     username: string;
-    email: string;
-    displayName: string;
     avatarUrl: string;
     role: "user" | "admin";
     credits: number;
@@ -386,6 +384,58 @@ export type AdminPrivateSettings = {
         };
         capacityLimitBytes: number;
     };
+    payment: {
+        siteOrigin: string;
+        alipay: {
+            enabled: boolean;
+            sandbox: boolean;
+            appId: string;
+            privateKey: string;
+            alipayPublicKey: string;
+            returnUrl: string;
+        };
+    };
+};
+
+export type AdminCreditPackage = {
+    id: string;
+    name: string;
+    credits: number;
+    bonusCredits: number;
+    originalPriceCents: number;
+    payPriceCents: number;
+    marketingText: string;
+    badgeText: string;
+    validDays: number;
+    sortOrder: number;
+    enabled: boolean;
+    createdAt?: string;
+    updatedAt?: string;
+};
+
+export type AdminCreditPackageList = {
+    items: AdminCreditPackage[];
+    total: number;
+};
+
+export type AdminPaymentOrder = {
+    id: string;
+    userId: string;
+    userDisplayName?: string;
+    packageName: string;
+    credits: number;
+    bonusCredits: number;
+    payPriceCents: number;
+    validDays: number;
+    status: string;
+    outTradeNo: string;
+    paidAt?: string;
+    createdAt: string;
+};
+
+export type AdminPaymentOrderList = {
+    items: AdminPaymentOrder[];
+    total: number;
 };
 
 export type AdminAICallLog = {
@@ -441,12 +491,38 @@ export async function saveAdminBasicSettings(token: string, settings: AdminSetti
     return apiPost<AdminSettings>("/api/admin/settings/basic", settings, token);
 }
 
+export type AdminSmsSettingsSavePayload = {
+    enabled: boolean;
+    sms: AdminSmsAuthSetting;
+};
+
+export async function saveAdminSmsSettings(token: string, payload: AdminSmsSettingsSavePayload) {
+    return apiPost<AdminSettings>("/api/admin/settings/sms", payload, token);
+}
+
 export async function saveAdminStorageSettings(token: string, settings: AdminSettings) {
     return apiPost<AdminSettings>("/api/admin/settings/storage", settings, token);
 }
 
 export async function saveAdminChannelSettings(token: string, settings: AdminSettings) {
     return apiPost<AdminSettings>("/api/admin/settings/channels", settings, token);
+}
+
+export async function saveAdminPaymentSettings(token: string, settings: AdminSettings) {
+    // 与全量私有设置共用接口，避免旧版后端未注册 /settings/payment 时出现 404
+    return saveAdminSettings(token, settings);
+}
+
+export async function fetchAdminCreditPackages(token: string, query: AdminUserQuery = {}) {
+    return apiGet<AdminCreditPackageList>("/api/admin/credit-packages", compactApiParams(query), token);
+}
+
+export async function saveAdminCreditPackage(token: string, item: Partial<AdminCreditPackage>) {
+    return apiPost<AdminCreditPackage>("/api/admin/credit-packages", item, token);
+}
+
+export async function fetchAdminPaymentOrders(token: string, query: AdminUserQuery & { status?: string } = {}) {
+    return apiGet<AdminPaymentOrderList>("/api/admin/payment-orders", compactApiParams(query), token);
 }
 
 export type AdminSiteSettingPayload = {

@@ -83,6 +83,17 @@ export function normalizePrivateSetting(setting: Partial<AdminSettings["private"
             },
             capacityLimitBytes: Number(setting.storage?.capacityLimitBytes) || 9 * 1024 * 1024 * 1024,
         },
+        payment: {
+            siteOrigin: setting.payment?.siteOrigin?.trim() || "",
+            alipay: {
+                enabled: setting.payment?.alipay?.enabled === true,
+                sandbox: setting.payment?.alipay?.sandbox !== false,
+                appId: setting.payment?.alipay?.appId || "",
+                privateKey: setting.payment?.alipay?.privateKey || "",
+                alipayPublicKey: setting.payment?.alipay?.alipayPublicKey || "",
+                returnUrl: setting.payment?.alipay?.returnUrl || "/recharge",
+            },
+        },
     };
 }
 
@@ -129,6 +140,27 @@ export function normalizeChannel(item: Partial<AdminModelChannel> = {}): AdminMo
         timeout: Math.max(1, Number(item.timeout) || 600),
         enabled: item.enabled !== false,
         remark: item.remark || "",
+    };
+}
+
+/** 保存后服务端会清空私钥，保留表单中用户刚填写的私钥展示。 */
+export function mergePaymentSecrets(values: AdminSettings, saved: AdminSettings): AdminSettings {
+    const draftKey = values.private.payment?.alipay?.privateKey?.trim() || "";
+    if (!draftKey || (saved.private.payment?.alipay?.privateKey?.trim() || "")) {
+        return saved;
+    }
+    return {
+        ...saved,
+        private: {
+            ...saved.private,
+            payment: {
+                ...saved.private.payment,
+                alipay: {
+                    ...saved.private.payment.alipay,
+                    privateKey: draftKey,
+                },
+            },
+        },
     };
 }
 
@@ -245,6 +277,28 @@ function normalizeVendor(vendor: Partial<AdminSmsAuthSetting["aliyun"]> = {}, fa
             bind: vendor.templates?.bind || "",
         },
     };
+}
+
+/** 短信专用保存接口返回时会隐藏 accessKeySecret，用提交前的草稿补回展示用密钥。 */
+export function mergeSmsAuthAfterSave(draft: AdminSmsAuthSetting, saved: AdminSmsAuthSetting): AdminSmsAuthSetting {
+    const normalizedDraft = normalizeAdminSmsAuth(draft);
+    const normalizedSaved = normalizeAdminSmsAuth(saved);
+    const mergeVendor = (key: "aliyun" | "tencent") => {
+        const fromDraft = normalizedDraft[key];
+        const fromServer = normalizedSaved[key];
+        const secret = fromDraft.accessKeySecret?.trim() || fromServer.accessKeySecret || "";
+        return {
+            ...fromServer,
+            ...fromDraft,
+            accessKeySecret: secret,
+        };
+    };
+    return normalizeAdminSmsAuth({
+        ...normalizedSaved,
+        ...normalizedDraft,
+        aliyun: mergeVendor("aliyun"),
+        tencent: mergeVendor("tencent"),
+    });
 }
 
 export function normalizeAdminSmsAuth(setting: Partial<AdminSmsAuthSetting> | undefined): AdminSmsAuthSetting {

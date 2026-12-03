@@ -56,6 +56,13 @@ export async function apiDelete<T>(url: string, token?: string) {
 
 let refreshPromise: Promise<string> | null = null;
 
+let onCreditInsufficient: (() => void) | null = null;
+
+/** 注册算力不足时的 UI 引导（如弹窗跳转充值）。 */
+export function registerCreditInsufficientHandler(handler: (() => void) | null) {
+    onCreditInsufficient = handler;
+}
+
 async function refreshAccessToken() {
     if (!refreshPromise) {
         refreshPromise = (async () => {
@@ -114,7 +121,11 @@ async function apiRequest<T>(config: { url: string; method: "GET" | "POST" | "DE
         }
     }
     if (response.status < 200 || response.status >= 300 || payload.code !== 0) {
-        throw new Error(payload.msg || "请求失败");
+        const msg = payload.msg || "请求失败";
+        if (msg === "算力点不足") {
+            onCreditInsufficient?.();
+        }
+        throw new Error(msg);
     }
 
     return payload.data;

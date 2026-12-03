@@ -4,14 +4,14 @@ import { App, type FormInstance } from "antd";
 import { useEffect, useState } from "react";
 
 import { emptySettings, type EditorMode } from "@/components/admin-settings/settings-constants";
-import { collectSettings, getJsonError, mergeChannelApiKeys, normalizePrivateSetting, normalizeSettings, parseTabJson } from "@/components/admin-settings/settings-normalize";
-import { fetchAdminSettings, saveAdminBasicSettings, saveAdminStorageSettings, type AdminSettings } from "@/services/api/admin";
+import { collectSettings, getJsonError, mergeChannelApiKeys, mergePaymentSecrets, normalizePrivateSetting, normalizeSettings, parseTabJson } from "@/components/admin-settings/settings-normalize";
+import { fetchAdminSettings, saveAdminBasicSettings, saveAdminPaymentSettings, saveAdminStorageSettings, type AdminSettings } from "@/services/api/admin";
 import { clearStorageConfigCache as clearMediaStorageConfigCache } from "@/services/file-storage";
 import { clearStorageConfigCache as clearImageStorageConfigCache } from "@/services/image-storage";
 import { useConfigStore } from "@/stores/use-config-store";
 import { useUserStore } from "@/stores/use-user-store";
 
-export type PrivateSection = "basic" | "sms" | "storage" | "channels";
+export type PrivateSection = "basic" | "sms" | "storage" | "payment" | "channels";
 
 export function useSystemSettings(form: FormInstance<AdminSettings>) {
     const token = useUserStore((state) => state.token);
@@ -54,20 +54,35 @@ export function useSystemSettings(form: FormInstance<AdminSettings>) {
         if (!values) return;
         setIsSaving(true);
         try {
-            const saved = normalizeSettings(section === "basic" ? await saveAdminBasicSettings(token, values) : await saveAdminStorageSettings(token, values));
+            const saved = normalizeSettings(
+                section === "basic"
+                    ? await saveAdminBasicSettings(token, values)
+                    : section === "payment"
+                      ? await saveAdminPaymentSettings(token, values)
+                      : await saveAdminStorageSettings(token, values),
+            );
             clearImageStorageConfigCache();
             clearMediaStorageConfigCache();
-            const merged = mergeChannelApiKeys(values.private.channels, saved);
+            let merged = mergeChannelApiKeys(values.private.channels, saved);
+            if (section === "payment") {
+                merged = mergePaymentSecrets(values, merged);
+            }
             applySettings(merged);
             await useConfigStore
                 .getState()
                 .loadPublicSettings()
                 .catch(() => undefined);
-            message.success(section === "basic" ? "基础设置已保存" : "存储设置已保存");
-        } catch (error) {
             message.success(
-                section === "storage" ? "存储设置已保存" : section === "sms" ? "短信设置已保存" : "基础设置已保存",
+                section === "basic"
+                    ? "基础设置已保存"
+                    : section === "payment"
+                      ? "支付设置已保存"
+                      : section === "storage"
+                        ? "存储设置已保存"
+                        : "设置已保存",
             );
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "保存失败");
         } finally {
             setIsSaving(false);
         }

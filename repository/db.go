@@ -72,6 +72,9 @@ func DB() (*gorm.DB, error) {
 			&model.RiskEvent{},
 			&model.LoginLog{},
 			&model.CreditLog{},
+			&model.CreditLot{},
+			&model.CreditPackage{},
+			&model.PaymentOrder{},
 			&model.PromptCategory{},
 			&model.Prompt{},
 			&model.AgentSkill{},
@@ -93,6 +96,9 @@ func DB() (*gorm.DB, error) {
 		)
 		if dbErr == nil {
 			dbErr = hardCutLegacyPromptCategories(db)
+		}
+		if dbErr == nil {
+			dbErr = migrateLegacyCreditLots(db)
 		}
 	})
 	return db, dbErr
