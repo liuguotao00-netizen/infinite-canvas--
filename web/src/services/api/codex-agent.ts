@@ -1,3 +1,5 @@
+import { safeRandomUUID } from "@/lib/safe-random-uuid";
+
 export type CodexConnection = { endpoint: string; token: string };
 export type CodexRpcEvent = {
     id?: string | number;
@@ -37,7 +39,7 @@ export function createCodexAgentClient(
     tools: unknown[],
     handlers: { rpc: (event: CodexRpcEvent) => void; tool: (event: CodexToolEvent) => void; cancelTool: (requestId: string) => void; ready: () => Promise<void>; error: (error: Error) => void },
 ) {
-    const clientId = crypto.randomUUID();
+    const clientId = safeRandomUUID();
     const endpoint = normalizeCodexEndpoint(connection.endpoint);
     const lifetime = new AbortController();
     let codexGeneration = 0;

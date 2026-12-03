@@ -1,4 +1,5 @@
 import { tokenDanceAppUrl } from "@/lib/model-channel";
+import { safeRandomUUID } from "@/lib/safe-random-uuid";
 
 export type TokenDanceOAuthContext =
     | {
@@ -17,8 +18,8 @@ export type TokenDanceOAuthState = TokenDanceOAuthContext & {
 };
 
 export async function startTokenDanceOAuth(context: TokenDanceOAuthContext) {
-    const flow = crypto.randomUUID();
-    const verifier = `${crypto.randomUUID().replaceAll("-", "")}${crypto.randomUUID().replaceAll("-", "")}`;
+    const flow = safeRandomUUID();
+    const verifier = `${safeRandomUUID().replaceAll("-", "")}${safeRandomUUID().replaceAll("-", "")}`;
     const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier));
     const challenge = btoa(String.fromCharCode(...new Uint8Array(digest)))
         .replace(/\+/g, "-")

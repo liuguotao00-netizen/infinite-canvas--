@@ -1,4 +1,5 @@
 import { readFileAsDataUrl } from "@/lib/image-utils";
+import { safeRandomUUID } from "@/lib/safe-random-uuid";
 import { apiPost } from "@/services/api/request";
 import { resolveMediaUrl, uploadRemoteMediaToServer } from "@/services/file-storage";
 import { resolveImageUrl } from "@/services/image-storage";
@@ -144,7 +145,7 @@ function requireDirectChannel(config: AiConfig) {
 
 async function serializeDirectBody(body: DirectRequestBody): Promise<SerializedDirectBody> {
     const references: DirectReference[] = [];
-    const runId = typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const runId = safeRandomUUID();
     const serialize = async (value: unknown, key = ""): Promise<unknown> => {
         if (isFile(value)) return registerDirectReference(value, key, runId, references);
         if (isBlob(value)) return registerDirectReference(new File([value], directReferenceFilename(referenceKind(value.type, key), value.type), { type: value.type || "application/octet-stream" }), key, runId, references);

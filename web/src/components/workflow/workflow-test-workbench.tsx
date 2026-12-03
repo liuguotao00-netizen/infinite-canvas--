@@ -3,6 +3,7 @@ import { FileAudio, FileImage, Film, Grip, Play, RotateCcw, Square, Upload, Wand
 import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 
 import { readFileAsDataUrl } from "@/lib/image-utils";
+import { safeRandomUUID } from "@/lib/safe-random-uuid";
 import { runWorkflowTask, workflowMediaSource, type WorkflowGenerationTask } from "@/services/api/workflow-generation";
 import type { WorkflowCapability, WorkflowFieldMapping, WorkflowRef } from "@/lib/workflow-channel";
 import { workflowFieldChoiceValues, workflowOptionText, workflowOptionValue } from "@/lib/workflow-field-options";
@@ -114,7 +115,7 @@ export function WorkflowTestWorkbench({ workflowRef, token, provider, workflowId
         const limit = Math.max(1, slots[kind]);
         const next = Array.from(selected)
             .slice(0, limit)
-            .map((file) => ({ id: crypto.randomUUID(), file, url: URL.createObjectURL(file) }));
+            .map((file) => ({ id: safeRandomUUID(), file, url: URL.createObjectURL(file) }));
         setFiles((current) => {
             current[kind].forEach((item) => URL.revokeObjectURL(item.url));
             return { ...current, [kind]: next };
