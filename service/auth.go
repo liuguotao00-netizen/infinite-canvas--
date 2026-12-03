@@ -211,6 +211,13 @@ func ConsumeUserCredits(userID string, modelName string, credits float64, path s
 	if len(task) > 0 {
 		workflowTask = task[0]
 	}
+	if user, ok, err := repository.GetUserByID(userID); err == nil && ok && UsesQwenBilling(user) {
+		// 千问免登用户：积分由宿主 MCP tool 控制台定价扣减，跳过自有算力账本。
+		if workflowTask != nil {
+			return repository.InsertWorkflowTask(workflowTask)
+		}
+		return nil
+	}
 	if credits <= 0 {
 		if workflowTask != nil {
 			return repository.InsertWorkflowTask(workflowTask)
@@ -238,6 +245,9 @@ func ConsumeUserCredits(userID string, modelName string, credits float64, path s
 func RefundUserCredits(userID string, modelName string, credits float64, path string) error {
 	credits = normalizeCredits(credits)
 	if credits <= 0 {
+		return nil
+	}
+	if user, ok, err := repository.GetUserByID(userID); err == nil && ok && UsesQwenBilling(user) {
 		return nil
 	}
 	user, ok, err := repository.RefundUserCredits(userID, credits, now())

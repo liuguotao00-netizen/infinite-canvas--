@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "apps": [
+    {
+      "appId": "local.mfncanvas.qwen",
+      "name": "没烦恼创作",
+      "allowedOrigins": ["http://127.0.0.1:3001"],
+      "urlPatterns": [
+        "http://127.0.0.1:3001/qwen-portal",
+        "http://127.0.0.1:3001/qwen-portal/**",
+        "http://127.0.0.1:3001/canvas",
+        "http://127.0.0.1:3001/canvas/**"
+      ],
+      "permissions": [
+        "standard.messages.submit",
+        "standard.modelContext.write",
+        "standard.tools.publish"
+      ]
+    }
+  ]
+}

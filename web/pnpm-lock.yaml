@@ -4,10 +4,20 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+overrides:
+  '@ali/qwenwork-app-sdk': file:vendor/qwenwork-sdk/sdk-2.2.0-redacted-261201/standard-sdk-0.4.0.tgz
+  '@ali/qwenwork-app-protocol': file:vendor/qwenwork-sdk/sdk-2.2.0-redacted-261201/standard-protocol-0.4.0.tgz
+
 importers:
 
   .:
     dependencies:
+      '@ali/qwenwork-app-protocol':
+        specifier: file:vendor/qwenwork-sdk/sdk-2.2.0-redacted-261201/standard-protocol-0.4.0.tgz
+        version: file:vendor/qwenwork-sdk/sdk-2.2.0-redacted-261201/standard-protocol-0.4.0.tgz
+      '@ali/qwenwork-app-sdk':
+        specifier: file:vendor/qwenwork-sdk/sdk-2.2.0-redacted-261201/standard-sdk-0.4.0.tgz
+        version: file:vendor/qwenwork-sdk/sdk-2.2.0-redacted-261201/standard-sdk-0.4.0.tgz
       '@ant-design/icons':
         specifier: ^6.1.1
         version: 6.3.4(react-dom@19.2.5(react@19.2.5))(react@19.2.5)
@@ -131,6 +141,14 @@ importers:
         version: 5.0.2
 
 packages:
+
+  '@ali/qwenwork-app-protocol@file:vendor/qwenwork-sdk/sdk-2.2.0-redacted-261201/standard-protocol-0.4.0.tgz':
+    resolution: {integrity: sha512-Ren/YvheuWQITJSqxUIpuKId7HlZHab+H+MtbUNYzI1U9fN+YrcLFCnwtg7fU8VVkT2vgppr8NJjNLnadRRYAA==, tarball: file:vendor/qwenwork-sdk/sdk-2.2.0-redacted-261201/standard-protocol-0.4.0.tgz}
+    version: 0.4.0
+
+  '@ali/qwenwork-app-sdk@file:vendor/qwenwork-sdk/sdk-2.2.0-redacted-261201/standard-sdk-0.4.0.tgz':
+    resolution: {integrity: sha512-8xkO9127DUQoigls0Mh7Ax1jb4YlgSbmdHqBiBVXvrPwfAckX0JxTh80tH5EuNftMd579gK3GBhBmAQPcF6wzw==, tarball: file:vendor/qwenwork-sdk/sdk-2.2.0-redacted-261201/standard-sdk-0.4.0.tgz}
+    version: 0.4.0
 
   '@alloc/quick-lru@5.3.0':
     resolution: {integrity: sha512-U4+70Pc5ZS9osnCBCE5Jha/ciHM+Yp+CNMNC/7HvYbNRk1Ldd+f7qO65W5qfhu/TCv+/ozljlXXe9Nj8419DMA==}
@@ -3519,6 +3537,12 @@ packages:
     resolution: {integrity: sha512-bXE4cR/kVZhKZX/RjPEflHaKVhUVl85noU3v6b8apfQEc1x4A+zBxjZ4lN8LqGd6WZ3dl98pY4o717VFmoPp+A==}
 
 snapshots:
+
+  '@ali/qwenwork-app-protocol@file:vendor/qwenwork-sdk/sdk-2.2.0-redacted-261201/standard-protocol-0.4.0.tgz': {}
+
+  '@ali/qwenwork-app-sdk@file:vendor/qwenwork-sdk/sdk-2.2.0-redacted-261201/standard-sdk-0.4.0.tgz':
+    dependencies:
+      '@ali/qwenwork-app-protocol': file:vendor/qwenwork-sdk/sdk-2.2.0-redacted-261201/standard-protocol-0.4.0.tgz
 
   '@alloc/quick-lru@5.3.0': {}
 

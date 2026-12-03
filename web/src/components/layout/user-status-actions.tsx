@@ -12,6 +12,7 @@ import { CreditSymbol } from "@/constant/credits";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { cn } from "@/lib/utils";
 import { useConfigStore } from "@/stores/use-config-store";
+import { useQwenEmbedStore } from "@/stores/use-qwen-embed-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { useUserStore } from "@/stores/use-user-store";
 
@@ -31,6 +32,8 @@ export function UserStatusActions({ showConfig = true, variant = "default", onOp
     const user = useUserStore((state) => state.user);
     const logout = useUserStore((state) => state.clearSession);
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
+    const qwenEmbed = useQwenEmbedStore((state) => state.active);
+    const hideLocalBilling = qwenEmbed || Boolean(user?.qwenLinked);
     const canvasTheme = canvasThemes[theme];
     const userName = user?.username || "";
     const credits = user?.credits ?? 0;
@@ -41,14 +44,16 @@ export function UserStatusActions({ showConfig = true, variant = "default", onOp
     const versionStyle = iconStyle;
     const avatarStyle: CSSProperties | undefined = variant === "canvas" ? { borderColor: canvasTheme.toolbar.border, color: canvasTheme.node.text, background: "transparent" } : undefined;
     const menuItems: ItemType[] = [
-        { key: "user", disabled: true, label: <span className="font-medium text-current">{userName}</span> },
-        { key: "security", icon: <UserRound className="size-4" />, label: <Link href="/account/security">账号安全</Link> },
-        { key: "recharge", icon: <Wallet className="size-4" />, label: <Link href="/recharge">算力充值</Link> },
-        { key: "billing", icon: <UserRound className="size-4" />, label: <Link href="/account/billing">账单</Link> },
+        { key: "user", disabled: true, label: <span className="font-medium text-current">{hideLocalBilling ? `${userName}（千问）` : userName}</span> },
+        ...(hideLocalBilling ? [] : [
+            { key: "security", icon: <UserRound className="size-4" />, label: <Link href="/account/security">账号安全</Link> },
+            { key: "recharge", icon: <Wallet className="size-4" />, label: <Link href="/recharge">算力充值</Link> },
+            { key: "billing", icon: <UserRound className="size-4" />, label: <Link href="/account/billing">账单</Link> },
+        ]),
         ...(user?.role === "admin" ? [{ key: "admin", icon: <Shield className="size-4" />, label: <Link href="/admin">管理后台</Link> }] : []),
         ...(onOpenShortcuts ? [{ key: "shortcuts", icon: <Keyboard className="size-4" />, label: "快捷键", onClick: onOpenShortcuts }] : []),
         { type: "divider" },
-        { key: "logout", icon: <LogOut className="size-4" />, label: "退出登录", onClick: () => void logout() },
+        { key: "logout", icon: <LogOut className="size-4" />, label: hideLocalBilling ? "断开会话" : "退出登录", onClick: () => void logout() },
     ];
 
     return (
@@ -60,7 +65,7 @@ export function UserStatusActions({ showConfig = true, variant = "default", onOp
             ) : null}
             <AnimatedThemeToggler theme={theme} onThemeChange={setTheme} className={naturalIconClass} style={iconStyle} aria-label={theme === "dark" ? "切换到浅色主题" : "切换到深色主题"} title={theme === "dark" ? "切换到浅色主题" : "切换到深色主题"} />
             <VersionReleaseModal style={versionStyle} />
-            {user ? (
+            {user && !hideLocalBilling ? (
                 <div
                     className={cn(
                         "inline-flex h-8 shrink-0 overflow-hidden rounded-full border text-xs font-medium",
@@ -97,6 +102,17 @@ export function UserStatusActions({ showConfig = true, variant = "default", onOp
                     >
                         充值
                     </Link>
+                </div>
+            ) : user && hideLocalBilling ? (
+                <div
+                    className={cn(
+                        "inline-flex h-8 items-center rounded-full border px-2.5 text-xs",
+                        variant === "default" && "border-stone-300 text-stone-600 dark:border-stone-600 dark:text-stone-300",
+                    )}
+                    style={variant === "canvas" ? { borderColor: canvasTheme.toolbar.border, color: canvasTheme.node.text } : undefined}
+                    title="算力由千问积分结算"
+                >
+                    千问积分
                 </div>
             ) : null}
             {!user && onOpenShortcuts ? (

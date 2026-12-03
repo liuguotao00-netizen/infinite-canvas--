@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>没烦恼创作</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --bg: #0f1419;
+        --fg: #e8eef6;
+        --muted: #8b9bb0;
+        --line: #243041;
+        --accent: #3d7cff;
+        --card: #162032;
+      }
+      @media (prefers-color-scheme: light) {
+        :root {
+          --bg: #f6f8fb;
+          --fg: #152033;
+          --muted: #5b6b7f;
+          --line: #d7dee8;
+          --card: #fff;
+        }
+      }
+      * { box-sizing: border-box; }
+      html, body {
+        margin: 0;
+        min-height: 100%;
+        font-family: "PingFang SC", "Noto Sans SC", system-ui, sans-serif;
+        background: var(--bg);
+        color: var(--fg);
+      }
+      main { max-width: 640px; margin: 0 auto; padding: 48px 24px; }
+      h1 { margin: 0 0 8px; font-size: 26px; }
+      p { color: var(--muted); line-height: 1.65; }
+      code {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 12px;
+        padding: 1px 5px;
+        border-radius: 4px;
+        background: color-mix(in srgb, var(--line) 55%, transparent);
+      }
+      .card {
+        margin-top: 20px;
+        padding: 16px 18px;
+        border: 1px solid var(--line);
+        border-radius: 14px;
+        background: var(--card);
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>没烦恼创作</h1>
+      <p>
+        千问业务前端已独立为仓库内 <code>web-qwen/</code>（Host 直开，不再 iframe 嵌套独立站）。
+      </p>
+      <div class="card">
+        <p style="margin:0">本机入口：</p>
+        <p style="margin:8px 0 0"><code>http://127.0.0.1:3001/qwen-portal</code></p>
+        <p style="margin:12px 0 0">先 <code>cd web-qwen && pnpm dev</code>，再执行 <code>./scripts/qwen-local/start-qwen-local.sh</code>。</p>
+      </div>
+    </main>
+  </body>
+</html>

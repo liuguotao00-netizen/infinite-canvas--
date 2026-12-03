@@ -147,6 +147,10 @@ func proxyAIRequest(w http.ResponseWriter, r *http.Request, path string) {
 		Fail(w, "未登录或权限不足")
 		return
 	}
+	if err := service.RejectNonMCPGenerationForQwenUser(user, r); err != nil {
+		FailError(w, err)
+		return
+	}
 	videoAnalysisID := r.Header.Get("X-Canvas-Video-Analysis-ID")
 	redactVideoFrames := path == "/chat/completions" && videoAnalysisID != ""
 	if redactVideoFrames && !service.CanUseCanvasVideoAnalysis(videoAnalysisID, user.ID) {

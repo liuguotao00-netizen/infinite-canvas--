@@ -12,6 +12,7 @@ import { geminiPcmBase64ToWav, normalizeGeminiTtsVoice } from "@/lib/gemini-tts"
 import { isMiniMaxTtsConfig, normalizeMiniMaxTtsFormat, normalizeMiniMaxTtsSpeed, normalizeMiniMaxTtsVoice, type MiniMaxTtsVoice } from "@/lib/minimax-tts";
 import { resolveMediaUrl, uploadMediaFile, uploadRemoteMediaToServer, type UploadedFile } from "@/services/file-storage";
 import { autoSyncToCloud } from "@/services/image-storage";
+import { qwenMcpGenerationHeaders } from "@/lib/qwen/generation-gate";
 import { buildApiUrl, channelIdForActiveModel, channelProtocolForConfig, localChannelForActiveModel, type AiConfig } from "@/stores/use-config-store";
 import { useUserStore } from "@/stores/use-user-store";
 import type { ReferenceAudio } from "@/types/media";
@@ -56,10 +57,12 @@ function aiApiUrl(config: AiConfig, path: string) {
 
 function aiHeaders(config: AiConfig) {
     const token = useUserStore.getState().token;
+    const qwenHeaders = qwenMcpGenerationHeaders();
     if (config.channelMode === "remote") {
         return {
             ...(token ? { Authorization: `Bearer ${token}` } : {}),
             ...(channelIdForActiveModel(config) ? { "X-Model-Channel-ID": channelIdForActiveModel(config) } : {}),
+            ...qwenHeaders,
             "Content-Type": "application/json",
         };
     }
@@ -67,6 +70,7 @@ function aiHeaders(config: AiConfig) {
         return {
             Authorization: `Bearer ${token}`,
             ...(channelIdForActiveModel(config) ? { "X-User-Model-Channel-ID": channelIdForActiveModel(config) } : {}),
+            ...qwenHeaders,
             "Content-Type": "application/json",
         };
     }

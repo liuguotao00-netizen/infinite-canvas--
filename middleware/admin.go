@@ -28,6 +28,9 @@ func UserAuth(c *gin.Context) {
 		c.Abort()
 		return
 	}
+	if user.QwenLinked {
+		service.EnsureQwenAccessToken(user.ID)
+	}
 	c.Request = c.Request.WithContext(service.WithUser(c.Request.Context(), user))
 	c.Next()
 }

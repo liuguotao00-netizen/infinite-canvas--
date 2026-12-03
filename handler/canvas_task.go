@@ -58,6 +58,10 @@ func CreateCanvasImageTask(w http.ResponseWriter, r *http.Request) {
 		Fail(w, "未登录或权限不足")
 		return
 	}
+	if err := service.RejectNonMCPGenerationForQwenUser(user, r); err != nil {
+		FailError(w, err)
+		return
+	}
 	body, contentType, endpoint, source, nodeID, sourceID, clientTaskID, prompt, channelID, err := readCanvasTaskAIRequest(r, "/images/generations")
 	if err != nil {
 		Fail(w, err.Error())
@@ -184,6 +188,10 @@ func CreateCanvasAudioTask(w http.ResponseWriter, r *http.Request) {
 	user, ok := service.UserFromContext(r.Context())
 	if !ok {
 		Fail(w, "未登录或权限不足")
+		return
+	}
+	if err := service.RejectNonMCPGenerationForQwenUser(user, r); err != nil {
+		FailError(w, err)
 		return
 	}
 	body, contentType, endpoint, _, nodeID, sourceID, clientTaskID, prompt, channelID, err := readCanvasTaskAIRequest(r, "/audio/speech")

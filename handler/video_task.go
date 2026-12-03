@@ -67,6 +67,10 @@ func proxyAIVideoTaskRequest(w http.ResponseWriter, r *http.Request) {
 		Fail(w, "未登录或权限不足")
 		return
 	}
+	if err := service.RejectNonMCPGenerationForQwenUser(user, r); err != nil {
+		FailError(w, err)
+		return
+	}
 	taskContext := context.Background()
 	if id := readClientVideoTaskID(r); id != "" {
 		var cleanup func()

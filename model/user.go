@@ -1,5 +1,7 @@
 package model
 
+import "strings"
+
 type UserRole string
 
 const (
@@ -25,6 +27,11 @@ type User struct {
 	Role              UserRole   `json:"role" gorm:"size:32"`
 	Credits           float64    `json:"credits" gorm:"type:decimal(20,2)"`
 	WechatID          string     `json:"wechatId" gorm:"size:191"`
+	QwenSub           string     `json:"qwenSub" gorm:"size:191;index"`
+	QwenOrgID         string     `json:"qwenOrgId" gorm:"size:191"`
+	QwenAccessToken   string     `json:"-" gorm:"type:text"`
+	QwenRefreshToken  string     `json:"-" gorm:"type:text"`
+	QwenTokenExpires  string     `json:"-" gorm:"size:64"`
 	Status            UserStatus `json:"status" gorm:"size:32"`
 	LastLoginAt       string     `json:"lastLoginAt" gorm:"size:64"`
 	PasswordUpdatedAt string     `json:"passwordUpdatedAt" gorm:"size:64"`
@@ -48,6 +55,7 @@ type AuthUser struct {
 	Role        UserRole `json:"role"`
 	Credits     float64  `json:"credits"`
 	HasPassword bool     `json:"hasPassword"`
+	QwenLinked  bool     `json:"qwenLinked"`
 	CreatedAt   string   `json:"createdAt"`
 	UpdatedAt   string   `json:"updatedAt"`
 }
@@ -69,6 +77,7 @@ func PublicUser(user User) AuthUser {
 		Role:        user.Role,
 		Credits:     user.Credits,
 		HasPassword: user.Password != "",
+		QwenLinked:  strings.TrimSpace(user.QwenSub) != "",
 		CreatedAt:   user.CreatedAt,
 		UpdatedAt:   user.UpdatedAt,
 	}

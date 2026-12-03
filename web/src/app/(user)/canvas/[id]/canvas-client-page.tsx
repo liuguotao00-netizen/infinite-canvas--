@@ -75,8 +75,11 @@ import { CANVAS_ASSET_DRAG_TYPE, CanvasSidePanel } from "../components/canvas-si
 import { DEFAULT_CANVAS_AGENT_PANEL, DEFAULT_CANVAS_SIDE_PANEL, useCanvasStore } from "../stores/use-canvas-store";
 import { useCanvasUiStore } from "../stores/use-canvas-ui-store";
 import { assistantReferenceContentFromNode, buildAllCanvasResourceReferences, buildNodeMentionReferences, getConnectedConfigResourceNodes, getContextResourceNodes, isCanvasReferenceNode, setNodeReferenceOrder } from "../utils/canvas-resource-references";
-import { buildCanvasAgentContext } from "../agent/canvas-agent-context";
+import { buildCanvasAgentContext, serializeCanvasAgentContext } from "../agent/canvas-agent-context";
 import type { CanvasAgentAction, CanvasAgentToolResult } from "../agent/canvas-agent-tools";
+import { useQwenCanvasHost } from "../agent/use-qwen-canvas-host";
+import { isQwenHostGenerationAllowed } from "@/lib/qwen/generation-gate";
+import { useQwenEmbedStore } from "@/stores/use-qwen-embed-store";
 import {
     CanvasNodeType,
     type CanvasAgentConfig,
@@ -3306,6 +3309,11 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
 
     const handleGenerateNode = useCallback(
         async (nodeId: string, mode: CanvasNodeGenerationMode, prompt: string, draftTaskId?: string, retry = false) => {
+            const qwenLinked = Boolean(useUserStore.getState().user?.qwenLinked) || useQwenEmbedStore.getState().active;
+            if (qwenLinked && !isQwenHostGenerationAllowed()) {
+                message.info("千问嵌入模式下请在千问对话中调用画布工具生成，以便按 MCP 工具扣积分");
+                return;
+            }
             const sourceNode = nodesRef.current.find((node) => node.id === nodeId);
             const generationConfig = buildGenerationConfig(effectiveConfig, sourceNode, mode);
             if (draftTaskId) Object.assign(generationConfig, { videoMode: "normal", vquality: "1080p" });
@@ -4341,8 +4349,28 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
         [agentEffectiveConfig, createGroupFromSelection, currentProject?.title, deleteConnection, deleteNodes, getCanvasCenter, handleGenerateNode, isAiConfigReady, projectId, renameProject, resolvedAgentConfig.autoGenerateMedia, updateProject],
     );
 
+    const qwenEmbedActive = useQwenEmbedStore((state) => state.active);
+    useQwenCanvasHost({
+        getContextText: () =>
+            serializeCanvasAgentContext(
+                getCanvasAgentContext({
+                    phase: "intake",
+                    approvedNodeIds: [],
+                    referenceNodeIds: [],
+                    pendingTaskIds: [],
+                    completedTaskIds: [],
+                }),
+            ),
+        executeAction: executeCanvasAgentAction,
+    });
+
     const handleRetryNode = useCallback(
         async (node: CanvasNodeData) => {
+            const qwenLinked = Boolean(useUserStore.getState().user?.qwenLinked) || useQwenEmbedStore.getState().active;
+            if (qwenLinked && !isQwenHostGenerationAllowed()) {
+                message.info("千问嵌入模式下请在千问对话中调用画布工具生成，以便按 MCP 工具扣积分");
+                return;
+            }
             if (node.type === CanvasNodeType.Video && !node.metadata?.videoDraft && node.metadata?.videoDraftTaskId) return handleGenerateNode(node.id, "video", node.metadata.prompt || "", node.metadata.videoDraftTaskId, true);
             const sourceNode = findRetrySourceNode(node.id, nodesRef.current, connectionsRef.current) || node;
             const retryWorkflowRef = node.metadata?.workflowRef;
@@ -5226,7 +5254,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
 
                 <AssetPickerModal open={assetPickerOpen} defaultTab={assetPickerTab} onInsert={handleAssetInsert} onClose={() => { assetInsertPositionRef.current = null; setAssetPickerOpen(false); }} />
             </section>
-            {assistantMounted ? (
+            {assistantMounted && !qwenEmbedActive ? (
                 <CanvasAssistantPanel
                     canvasId={projectId}
                     nodes={nodes}

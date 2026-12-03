@@ -23,6 +23,7 @@ func New() *gin.Engine {
 	api.GET("/auth/sms/status", gin.WrapF(handler.AuthSmsStatus))
 	api.POST("/auth/register", gin.WrapF(handler.Register))
 	api.POST("/auth/login", gin.WrapF(handler.Login))
+	api.POST("/auth/qwen/exchange", gin.WrapF(handler.AuthQwenExchange))
 	api.POST("/auth/password/reset", gin.WrapF(handler.AuthPasswordReset))
 	api.POST("/auth/refresh", gin.WrapF(handler.AuthRefresh))
 	api.POST("/auth/logout", middleware.UserAuth, gin.WrapF(handler.AuthLogout))

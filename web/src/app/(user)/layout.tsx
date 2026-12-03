@@ -5,6 +5,7 @@ import { usePathname, useRouter } from "next/navigation";
 
 import { AppTopNav } from "@/components/layout/app-top-nav";
 import { fetchUserConfig } from "@/services/api/user-config";
+import { useQwenEmbedStore } from "@/stores/use-qwen-embed-store";
 import { useUserStore } from "@/stores/use-user-store";
 
 const protectedPrefixes = ["/asset-library", "/account", "/recharge"];
@@ -14,13 +15,15 @@ export default function UserLayout({ children }: { children: ReactNode }) {
     const router = useRouter();
     const user = useUserStore((state) => state.user);
     const isReady = useUserStore((state) => state.isReady);
+    const qwenEmbed = useQwenEmbedStore((state) => state.active);
     const wasLoggedOutRef = useRef(false);
     const isProtectedPage = protectedPrefixes.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`));
 
     useEffect(() => {
         if (!isReady || !isProtectedPage || user) return;
+        if (qwenEmbed) return;
         router.replace(`/login?redirect=${encodeURIComponent(pathname)}`);
-    }, [isProtectedPage, isReady, pathname, router, user]);
+    }, [isProtectedPage, isReady, pathname, qwenEmbed, router, user]);
 
     useEffect(() => {
         if (!isReady) return;

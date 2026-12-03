@@ -8,6 +8,7 @@ import { isMimoChannel, mimoModels } from "@/lib/mimo-tts";
 import { modelChannelAttributionHeaders } from "@/lib/model-channel";
 import { dataUrlToGeminiInlineData, geminiActionUrl, geminiDirectHeaders, geminiErrorMessage, isGeminiConfig, normalizeGeminiBaseUrl } from "@/lib/gemini";
 import { autoSyncImage, imageToDataUrl, resolveImageUrl, type UploadedImage } from "@/services/image-storage";
+import { qwenMcpGenerationHeaders } from "@/lib/qwen/generation-gate";
 import { buildApiUrl, channelIdForActiveModel, channelProtocolForConfig, directAIProviderForConfig, localChannelForActiveModel, type AiConfig } from "@/stores/use-config-store";
 import { useUserStore } from "@/stores/use-user-store";
 import { fetchAutoDLWorkflows } from "./autodl";
@@ -551,11 +552,13 @@ export function aiApiUrl(config: AiConfig, path: string) {
 
 export function aiHeaders(config: AiConfig, contentType?: string) {
     const token = useUserStore.getState().token;
+    const qwenHeaders = qwenMcpGenerationHeaders();
     if (config.channelMode === "remote" && !token) throw new Error("请先登录后再使用云端渠道");
     if (config.channelMode === "remote") {
         return {
             Authorization: `Bearer ${token}`,
             ...(channelIdForActiveModel(config) ? { "X-Model-Channel-ID": channelIdForActiveModel(config) } : {}),
+            ...qwenHeaders,
             ...(contentType ? { "Content-Type": contentType } : {}),
         };
     }
@@ -564,6 +567,7 @@ export function aiHeaders(config: AiConfig, contentType?: string) {
         return {
             Authorization: `Bearer ${token}`,
             ...(userChannelId ? { "X-User-Model-Channel-ID": userChannelId } : {}),
+            ...qwenHeaders,
             ...(contentType ? { "Content-Type": contentType } : {}),
         };
     }

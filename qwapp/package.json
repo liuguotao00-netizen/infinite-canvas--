@@ -1,0 +1,24 @@
+{
+  "name": "@meifannao/canvas-qwapp",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "validate": "qwapp validate",
+    "build": "qwapp build",
+    "typecheck": "qwapp validate"
+  },
+  "dependencies": {
+    "@ali/qwenwork-app-desktop-sdk": "file:./vendor/desktop-public-2.2.0.tgz",
+    "@ali/qwenwork-app-sdk": "file:./vendor/standard-sdk-0.4.0.tgz",
+    "@ali/qwenwork-app-host": "file:./vendor/standard-host-0.4.0.tgz",
+    "@ali/qwenwork-app-protocol": "file:./vendor/standard-protocol-0.4.0.tgz",
+    "@ali/qwenwork-app-protocol-legacy": "file:./vendor/standard-protocol-0.1.1.tgz"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3"
+  },
+  "overrides": {
+    "@ali/qwenwork-app-protocol-legacy": "$@ali/qwenwork-app-protocol-legacy"
+  }
+}

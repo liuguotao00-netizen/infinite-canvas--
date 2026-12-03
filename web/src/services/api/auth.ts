@@ -15,6 +15,7 @@ export type AuthUser = {
     role: UserRole;
     credits: number;
     hasPassword: boolean;
+    qwenLinked?: boolean;
     createdAt: string;
     updatedAt: string;
 };
@@ -111,6 +112,10 @@ export async function sendBoundSmsCode(
 
 export async function login(payload: PasswordLoginPayload) {
     return apiPost<AuthSession>("/api/auth/login", payload);
+}
+
+export async function exchangeQwenAuthorizationCode(payload: { authorizationCode: string; deviceId?: string }) {
+    return apiPost<AuthSession>("/api/auth/qwen/exchange", payload);
 }
 
 export async function smsLogin(payload: SmsLoginPayload) {

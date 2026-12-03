@@ -27,6 +27,10 @@ type Config struct {
 	RedisDB            int    `env:"REDIS_DB" envDefault:"0"`
 	RedisPrefix        string `env:"REDIS_PREFIX" envDefault:"mfncanvas"`
 	AILogDir           string `env:"AI_LOG_DIR" envDefault:"data/logs/ai-calls"`
+	QwenEmbedMode      bool   `env:"QWEN_EMBED_MODE" envDefault:"false"`
+	QwenOpenAppID      string `env:"QWEN_OPEN_APP_ID"`
+	QwenOpenAppSecret  string `env:"QWEN_OPEN_APP_SECRET"`
+	QwenOpenAPIOrigin  string `env:"QWEN_OPENAPI_ORIGIN" envDefault:"https://openapi.qwenwork.cn"`
 }
 
 var Cfg Config
@@ -53,6 +57,10 @@ func Load() error {
 	if strings.TrimSpace(Cfg.RedisPrefix) == "" {
 		Cfg.RedisPrefix = "mfncanvas"
 	}
+	if strings.TrimSpace(Cfg.QwenOpenAPIOrigin) == "" {
+		Cfg.QwenOpenAPIOrigin = "https://openapi.qwenwork.cn"
+	}
+	Cfg.QwenOpenAPIOrigin = strings.TrimRight(strings.TrimSpace(Cfg.QwenOpenAPIOrigin), "/")
 	return nil
 }
 

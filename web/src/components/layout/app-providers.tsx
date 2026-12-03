@@ -9,6 +9,7 @@ import zhCN from "antd/locale/zh_CN";
 
 import { ClientRootInit } from "@/components/layout/client-root-init";
 import { CreditInsufficientGuard } from "@/components/layout/credit-insufficient-guard";
+import { QwenEmbedBootstrap } from "@/components/layout/qwen-embed-bootstrap";
 import { getAntThemeConfig } from "@/lib/app-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
 
@@ -35,6 +36,7 @@ export function AppProviders({ children }: { children: ReactNode }) {
         <ConfigProvider locale={zhCN} theme={getAntThemeConfig(dark)}>
             <ProConfigProvider dark={dark}>
                 <App>
+                    <QwenEmbedBootstrap />
                     <CreditInsufficientGuard />
                     <QueryClientProvider client={queryClient}>
                         <ClientRootInit>{children}</ClientRootInit>

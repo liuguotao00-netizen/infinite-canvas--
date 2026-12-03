@@ -1,2 +1,5 @@
 allowBuilds:
-  sharp: true
+  sharp: set this to true or false
+overrides:
+  "@ali/qwenwork-app-sdk": "file:vendor/qwenwork-sdk/sdk-2.2.0-redacted-261201/standard-sdk-0.4.0.tgz"
+  "@ali/qwenwork-app-protocol": "file:vendor/qwenwork-sdk/sdk-2.2.0-redacted-261201/standard-protocol-0.4.0.tgz"
