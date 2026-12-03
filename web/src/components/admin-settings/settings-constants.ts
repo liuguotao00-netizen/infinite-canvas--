@@ -24,7 +24,6 @@ export const emptySettings: AdminSettings = {
     },
     private: {
         channels: [],
-        promptSync: { enabled: true, cron: "0 0 * * *" },
         aiLog: { localDirectReportEnabled: false, cleanup: { enabled: false, retentionDays: 14, cron: "0 3 * * *" } },
         auth: { sms: emptySmsAuth() },
         storage: {

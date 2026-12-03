@@ -15,10 +15,12 @@ export function PromptSelectDialog({ open, onOpenChange, onSelect }: { open: boo
     const [selectedTags, setSelectedTags] = useState<string[]>([]);
     const [selectedCategory, setSelectedCategory] = useState(ALL_PROMPTS_OPTION);
     const { query, items, tags: promptTags, categories: promptCategories } = usePromptList({ keyword, tags: selectedTags, category: selectedCategory, enabled: open });
+
     const toggleTag = (tag: string) => {
         if (tag === ALL_PROMPTS_OPTION) return setSelectedTags([]);
         setSelectedTags((items) => (items.includes(tag) ? items.filter((item) => item !== tag) : [...items, tag]));
     };
+
     const selectPrompt = (prompt: string) => {
         onSelect(prompt);
         onOpenChange(false);
@@ -44,8 +46,14 @@ export function PromptSelectDialog({ open, onOpenChange, onSelect }: { open: boo
                         <div className="pt-2 text-xs font-medium text-stone-500 dark:text-stone-400">分类</div>
                         <div className="flex flex-wrap gap-2">
                             {promptCategories.map((category) => (
-                                <Tag.CheckableTag key={category} checked={selectedCategory === category} className={cn("prompt-filter-tag", selectedCategory === category && "is-active")} onChange={() => setSelectedCategory(category)}>
-                                    {category}
+                                <Tag.CheckableTag
+                                    key={category.value}
+                                    checked={selectedCategory === category.value}
+                                    className={cn("prompt-filter-tag", selectedCategory === category.value && "is-active")}
+                                    style={category.depth ? { marginLeft: category.depth * 8 } : undefined}
+                                    onChange={() => setSelectedCategory(category.value)}
+                                >
+                                    {category.label}
                                 </Tag.CheckableTag>
                             ))}
                         </div>

@@ -1,13 +1,14 @@
 "use client";
 
-import { CopyOutlined, DeleteOutlined, EditOutlined, ExportOutlined, EyeOutlined, PlusOutlined, ReloadOutlined, SearchOutlined, SyncOutlined } from "@ant-design/icons";
+import { CopyOutlined, DeleteOutlined, EditOutlined, ExportOutlined, EyeOutlined, PlusOutlined, ReloadOutlined, SearchOutlined } from "@ant-design/icons";
 import { ProTable, type ProColumns } from "@ant-design/pro-components";
-import { Button, Card, Col, Flex, Form, Image, Input, Modal, Row, Select, Space, Table, Tag, Tooltip, Typography } from "antd";
-import { useEffect, useState } from "react";
+import { Button, Card, Flex, Form, Image, Input, InputNumber, Modal, Select, Space, Tag, Tooltip, Typography } from "antd";
+import { useEffect, useMemo, useState } from "react";
 
 import { BRAND_LOGO_URL } from "@/constant/brand";
 import { useCopyText } from "@/hooks/use-copy-text";
-import type { Prompt } from "@/services/api/prompts";
+import { MAX_PROMPT_CATEGORY_LEVEL, promptCategorySelectOptions, type Prompt } from "@/services/api/prompts";
+import { PromptCategoryPanel } from "./prompt-category-panel";
 import { useAdminPrompts } from "./use-admin-prompts";
 
 export default function AdminPromptsPage() {
@@ -22,7 +23,6 @@ export default function AdminPromptsPage() {
         pageSize,
         total,
         isLoading,
-        isSyncing,
         searchPrompts,
         changeCategory,
         changeTag,
@@ -30,31 +30,44 @@ export default function AdminPromptsPage() {
         changePageSize,
         resetFilters,
         refreshPrompts,
-        syncCategory,
-        syncAllCategories,
+        createCategory,
+        deleteCategory,
         savePrompt: saveAdminPrompt,
         deletePrompt,
         deletePrompts,
     } = useAdminPrompts();
     const copyText = useCopyText();
     const [form] = Form.useForm<Partial<Prompt> & { tagText?: string }>();
+    const [categoryForm] = Form.useForm<{ name: string; category?: string; parentId?: string; sortOrder?: number }>();
     const [keywordText, setKeywordText] = useState(keyword);
     const [editingPrompt, setEditingPrompt] = useState<Partial<Prompt> | null>(null);
     const [detailPrompt, setDetailPrompt] = useState<Prompt | null>(null);
     const [deletingPrompt, setDeletingPrompt] = useState<Prompt | null>(null);
     const [selectedPromptIds, setSelectedPromptIds] = useState<string[]>([]);
     const [isBatchDeleteOpen, setIsBatchDeleteOpen] = useState(false);
-    const [isSyncOpen, setIsSyncOpen] = useState(false);
-    const defaultCategory = categories[0]?.category || "";
-    const categoryName = (category: string) => categories.find((item) => item.category === category)?.name || category;
-    const categoryOptions = [{ label: "全部分类", value: "" }, ...categories.map((item) => ({ label: item.name, value: item.category }))];
-    const tagOptions = tags.map((item) => ({ label: item, value: item }));
+    const [isCategoryOpen, setIsCategoryOpen] = useState(false);
+    const [deletingCategory, setDeletingCategory] = useState<string | null>(null);
+
+    const selectedCategory = category || "";
+    const defaultCategory = selectedCategory || categories[0]?.category || "";
+    const categoryName = (value: string) => categories.find((item) => item.category === value)?.name || value;
+    const editableCategoryOptions = useMemo(() => promptCategorySelectOptions(categories), [categories]);
+    const parentCategoryOptions = useMemo(
+        () => [{ label: "无（一级分类）", value: "" }, ...promptCategorySelectOptions(categories, { maxLevel: MAX_PROMPT_CATEGORY_LEVEL - 1 })],
+        [categories],
+    );
+    const tagOptions = tags.map((item: string) => ({ label: item, value: item }));
 
     useEffect(() => {
         if (editingPrompt) form.setFieldsValue({ ...editingPrompt, tagText: editingPrompt.tags?.join(", ") || "" });
     }, [editingPrompt, form]);
 
     useEffect(() => setKeywordText(keyword), [keyword]);
+
+    const openCreateCategory = (parentId = "") => {
+        categoryForm.setFieldsValue({ parentId, sortOrder: 0, name: undefined, category: undefined });
+        setIsCategoryOpen(true);
+    };
 
     const savePrompt = async () => {
         const value = await form.validateFields();
@@ -68,6 +81,18 @@ export default function AdminPromptsPage() {
                 .filter(Boolean),
         });
         setEditingPrompt(null);
+    };
+
+    const saveCategory = async () => {
+        const value = await categoryForm.validateFields();
+        await createCategory({
+            name: value.name.trim(),
+            category: value.category?.trim() || undefined,
+            parentId: value.parentId || undefined,
+            sortOrder: value.sortOrder,
+        });
+        categoryForm.resetFields();
+        setIsCategoryOpen(false);
     };
 
     const batchDeletePrompts = async () => {
@@ -132,87 +157,79 @@ export default function AdminPromptsPage() {
     ];
 
     return (
-        <main style={{ padding: 24 }}>
-            <Flex vertical gap={16}>
-                <Card variant="borderless">
-                    <Form layout="vertical">
-                        <Row gutter={16} align="bottom">
-                            <Col flex="360px">
-                                <Form.Item label="关键词">
-                                    <Input.Search value={keywordText} placeholder="搜索标题或提示词" allowClear enterButton={<SearchOutlined />} onSearch={() => searchPrompts(keywordText)} onChange={(event) => setKeywordText(event.target.value)} />
-                                </Form.Item>
-                            </Col>
-                            <Col flex="220px">
-                                <Form.Item label="分组">
-                                    <Select value={category} onChange={changeCategory} options={categoryOptions} />
-                                </Form.Item>
-                            </Col>
-                            <Col flex="220px">
-                                <Form.Item label="标签">
-                                    <Select mode="multiple" allowClear maxTagCount="responsive" value={tag} onChange={changeTag} options={tagOptions} placeholder="全部标签" />
-                                </Form.Item>
-                            </Col>
-                            <Col flex="none">
-                                <Form.Item>
-                                    <Space>
-                                        <Button
-                                            onClick={() => {
-                                                setKeywordText("");
-                                                resetFilters();
-                                            }}
-                                        >
-                                            重置
-                                        </Button>
-                                        <Button type="primary" icon={<ReloadOutlined />} onClick={() => searchPrompts(keywordText)}>
-                                            查询
-                                        </Button>
-                                    </Space>
-                                </Form.Item>
-                            </Col>
-                        </Row>
-                    </Form>
-                </Card>
-                <ProTable<Prompt>
-                    rowKey="id"
-                    columns={columns}
-                    dataSource={prompts}
-                    loading={isLoading}
-                    search={false}
-                    defaultSize="middle"
-                    tableLayout="fixed"
-                    cardProps={{ variant: "borderless" }}
-                    headerTitle={
-                        <Space>
-                            <Typography.Text strong>提示词列表</Typography.Text>
-                            <Tag>{total} 条</Tag>
-                        </Space>
-                    }
-                    options={{ density: true, setting: true, reload: () => void refreshPrompts() }}
-                    rowSelection={{ selectedRowKeys: selectedPromptIds, onChange: (keys) => setSelectedPromptIds(keys.map(String)) }}
-                    toolBarRender={() => [
-                        <Button key="batch-delete" danger icon={<DeleteOutlined />} disabled={!selectedPromptIds.length} onClick={() => setIsBatchDeleteOpen(true)}>
-                            批量删除{selectedPromptIds.length ? ` ${selectedPromptIds.length}` : ""}
-                        </Button>,
-                        <Button key="sync" icon={<SyncOutlined />} onClick={() => setIsSyncOpen(true)}>
-                            同步
-                        </Button>,
-                        <Button key="sync-all" icon={<SyncOutlined />} loading={isSyncing} onClick={() => void syncAllCategories()}>
-                            全部同步
-                        </Button>,
-                        <Button key="add" type="primary" icon={<PlusOutlined />} onClick={() => setEditingPrompt({ category: defaultCategory, tags: [] })}>
-                            新增
-                        </Button>,
-                    ]}
-                    pagination={{
-                        current: page,
-                        pageSize,
-                        total,
-                        showSizeChanger: true,
-                        pageSizeOptions: [10, 20, 50, 100],
-                        showTotal: (value) => `共 ${value} 条`,
-                        onChange: (nextPage, nextPageSize) => (nextPageSize !== pageSize ? changePageSize(nextPageSize) : changePage(nextPage)),
-                    }}
+        <main style={{ padding: 24, height: "100%", minHeight: 0 }}>
+            <Flex gap={16} style={{ height: "100%", minHeight: 0 }} align="stretch">
+                <PromptCategoryPanel
+                    categories={categories}
+                    selectedCategory={selectedCategory}
+                    onSelect={changeCategory}
+                    onCreate={openCreateCategory}
+                    onDelete={setDeletingCategory}
                 />
+
+                <Flex vertical gap={16} style={{ flex: 1, minWidth: 0 }}>
+                    <Card variant="borderless">
+                        <Flex gap={12} wrap="wrap" align="center">
+                            <Input.Search
+                                style={{ width: 320 }}
+                                value={keywordText}
+                                placeholder="搜索标题或提示词"
+                                allowClear
+                                enterButton={<SearchOutlined />}
+                                onSearch={() => searchPrompts(keywordText)}
+                                onChange={(event) => setKeywordText(event.target.value)}
+                            />
+                            <Select style={{ minWidth: 220 }} mode="multiple" allowClear maxTagCount="responsive" value={tag} onChange={changeTag} options={tagOptions} placeholder="全部标签" />
+                            <Button
+                                onClick={() => {
+                                    setKeywordText("");
+                                    resetFilters();
+                                }}
+                            >
+                                重置
+                            </Button>
+                            <Button type="primary" icon={<ReloadOutlined />} onClick={() => searchPrompts(keywordText)}>
+                                查询
+                            </Button>
+                        </Flex>
+                    </Card>
+
+                    <ProTable<Prompt>
+                        rowKey="id"
+                        columns={columns}
+                        dataSource={prompts}
+                        loading={isLoading}
+                        search={false}
+                        defaultSize="middle"
+                        tableLayout="fixed"
+                        cardProps={{ variant: "borderless" }}
+                        headerTitle={
+                            <Space>
+                                <Typography.Text strong>{selectedCategory ? categoryName(selectedCategory) : "全部提示词"}</Typography.Text>
+                                <Tag>{total} 条</Tag>
+                            </Space>
+                        }
+                        options={{ density: true, setting: true, reload: () => void refreshPrompts() }}
+                        rowSelection={{ selectedRowKeys: selectedPromptIds, onChange: (keys) => setSelectedPromptIds(keys.map(String)) }}
+                        toolBarRender={() => [
+                            <Button key="batch-delete" danger icon={<DeleteOutlined />} disabled={!selectedPromptIds.length} onClick={() => setIsBatchDeleteOpen(true)}>
+                                批量删除{selectedPromptIds.length ? ` ${selectedPromptIds.length}` : ""}
+                            </Button>,
+                            <Button key="add" type="primary" icon={<PlusOutlined />} disabled={!categories.length} onClick={() => setEditingPrompt({ category: defaultCategory, tags: [] })}>
+                                新增
+                            </Button>,
+                        ]}
+                        pagination={{
+                            current: page,
+                            pageSize,
+                            total,
+                            showSizeChanger: true,
+                            pageSizeOptions: [10, 20, 50, 100],
+                            showTotal: (value) => `共 ${value} 条`,
+                            onChange: (nextPage, nextPageSize) => (nextPageSize !== pageSize ? changePageSize(nextPageSize) : changePage(nextPage)),
+                        }}
+                    />
+                </Flex>
             </Flex>
 
             <Modal title={editingPrompt?.id ? "编辑提示词" : "新增提示词"} open={Boolean(editingPrompt)} width={720} onCancel={() => setEditingPrompt(null)} onOk={() => void savePrompt()} okText="保存" cancelText="取消" destroyOnHidden>
@@ -220,8 +237,8 @@ export default function AdminPromptsPage() {
                     <Form.Item name="title" label="标题" rules={[{ required: true, message: "请输入标题" }]}>
                         <Input />
                     </Form.Item>
-                    <Form.Item name="category" label="分类">
-                        <Select options={categories.map((item) => ({ label: item.name, value: item.category }))} />
+                    <Form.Item name="category" label="分类" rules={[{ required: true, message: "请选择分类" }]}>
+                        <Select options={editableCategoryOptions} />
                     </Form.Item>
                     <Form.Item name="coverUrl" label="封面 URL">
                         <Input />
@@ -231,6 +248,34 @@ export default function AdminPromptsPage() {
                     </Form.Item>
                     <Form.Item name="prompt" label="提示词" rules={[{ required: true, message: "请输入提示词" }]}>
                         <Input.TextArea rows={6} />
+                    </Form.Item>
+                </Form>
+            </Modal>
+
+            <Modal
+                title="新建分类"
+                open={isCategoryOpen}
+                onCancel={() => {
+                    categoryForm.resetFields();
+                    setIsCategoryOpen(false);
+                }}
+                onOk={() => void saveCategory()}
+                okText="创建"
+                cancelText="取消"
+                destroyOnHidden
+            >
+                <Form form={categoryForm} layout="vertical" requiredMark={false} initialValues={{ parentId: "", sortOrder: 0 }}>
+                    <Form.Item name="name" label="名称" rules={[{ required: true, message: "请输入分类名称" }]}>
+                        <Input placeholder="例如：人像摄影" />
+                    </Form.Item>
+                    <Form.Item name="category" label="编码（可选）" extra="留空时默认使用名称">
+                        <Input placeholder="例如：portrait" />
+                    </Form.Item>
+                    <Form.Item name="parentId" label="父分类" extra={`最多 ${MAX_PROMPT_CATEGORY_LEVEL} 级`}>
+                        <Select options={parentCategoryOptions} allowClear placeholder="无（一级分类）" />
+                    </Form.Item>
+                    <Form.Item name="sortOrder" label="排序">
+                        <InputNumber className="w-full" min={0} />
                     </Form.Item>
                 </Form>
             </Modal>
@@ -273,60 +318,6 @@ export default function AdminPromptsPage() {
             </Modal>
 
             <Modal
-                title="同步远程提示词源"
-                open={isSyncOpen}
-                width={640}
-                onCancel={() => !isSyncing && setIsSyncOpen(false)}
-                mask={{ closable: !isSyncing }}
-                footer={
-                    <Button disabled={isSyncing} onClick={() => setIsSyncOpen(false)}>
-                        取消
-                    </Button>
-                }
-            >
-                <Table
-                    rowKey="category"
-                    dataSource={categories.filter((item) => item.remote)}
-                    pagination={false}
-                    columns={[
-                        {
-                            title: "远程源",
-                            dataIndex: "name",
-                            render: (_, item) => (
-                                <Flex align="center" gap={8}>
-                                    {item.name}
-                                    {item.githubUrl ? (
-                                        <Typography.Link href={item.githubUrl} target="_blank">
-                                            <ExportOutlined />
-                                        </Typography.Link>
-                                    ) : null}
-                                </Flex>
-                            ),
-                        },
-                        {
-                            title: "",
-                            key: "sync",
-                            width: 96,
-                            render: (_, item) => (
-                                <Button
-                                    type="primary"
-                                    loading={isSyncing}
-                                    onClick={async () => {
-                                        try {
-                                            await syncCategory(item.category);
-                                            setIsSyncOpen(false);
-                                        } catch {}
-                                    }}
-                                >
-                                    同步
-                                </Button>
-                            ),
-                        },
-                    ]}
-                />
-            </Modal>
-
-            <Modal
                 title="删除提示词"
                 open={Boolean(deletingPrompt)}
                 onCancel={() => setDeletingPrompt(null)}
@@ -340,6 +331,23 @@ export default function AdminPromptsPage() {
                 cancelText="取消"
             >
                 确定删除「{deletingPrompt?.title}」吗？删除后会从当前分类中删除。
+            </Modal>
+
+            <Modal
+                title="删除分类"
+                open={Boolean(deletingCategory)}
+                onCancel={() => setDeletingCategory(null)}
+                onOk={async () => {
+                    if (!deletingCategory) return;
+                    await deleteCategory(deletingCategory);
+                    if (category === deletingCategory) changeCategory("");
+                    setDeletingCategory(null);
+                }}
+                okText="删除"
+                okButtonProps={{ danger: true }}
+                cancelText="取消"
+            >
+                确定删除分类「{categoryName(deletingCategory || "")}」吗？将同时删除其子分类及分类下全部提示词。
             </Modal>
 
             <Modal title="批量删除提示词" open={isBatchDeleteOpen} onCancel={() => setIsBatchDeleteOpen(false)} onOk={() => void batchDeletePrompts()} okText="删除" okButtonProps={{ danger: true }} cancelText="取消">

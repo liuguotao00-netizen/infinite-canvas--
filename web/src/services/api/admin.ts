@@ -2,17 +2,10 @@ import type { ModelChannelProtocol } from "@/lib/model-channel";
 import type { ModelCapabilities } from "@/stores/use-config-store";
 import type { WorkflowEntry, WorkflowSummary } from "@/lib/workflow-channel";
 import { apiDelete, apiGet, apiPost, compactApiParams } from "@/services/api/request";
-import type { Prompt, PromptListResponse } from "@/services/api/prompts";
+import type { Prompt, PromptCategory, PromptListResponse } from "@/services/api/prompts";
 import type { AgentSkill, AgentSkillFile } from "@/services/api/agent-skills";
 
-export type AdminPromptCategory = {
-    category: string;
-    name: string;
-    description: string;
-    file: string;
-    githubUrl: string;
-    remote: boolean;
-};
+export type AdminPromptCategory = PromptCategory;
 
 export type AdminUser = {
     id: string;
@@ -90,12 +83,12 @@ export async function fetchAdminPromptCategories(token: string) {
     return apiGet<AdminPromptCategory[]>("/api/admin/prompt-categories", undefined, token);
 }
 
-export async function syncAdminPromptCategory(token: string, category: string) {
-    return apiPost<AdminPromptCategory[]>("/api/admin/prompt-categories/sync", { category }, token);
+export async function createAdminPromptCategory(token: string, payload: { name: string; category?: string; parentId?: string; sortOrder?: number }) {
+    return apiPost<AdminPromptCategory>("/api/admin/prompt-categories", payload, token);
 }
 
-export async function syncAdminPromptCategoriesAll(token: string) {
-    return apiPost<AdminPromptCategory[]>("/api/admin/prompt-categories/sync-all", {}, token);
+export async function deleteAdminPromptCategory(token: string, category: string) {
+    return apiDelete<boolean>(`/api/admin/prompt-categories/${encodeURIComponent(category)}`, token);
 }
 
 export type AdminPromptQuery = {
@@ -369,10 +362,6 @@ export type AdminStorageProvider = {
 
 export type AdminPrivateSettings = {
     channels: AdminModelChannel[];
-    promptSync: {
-        enabled: boolean;
-        cron: string;
-    };
     aiLog: {
         localDirectReportEnabled: boolean;
         cleanup: {

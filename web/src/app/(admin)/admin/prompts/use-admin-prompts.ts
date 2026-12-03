@@ -4,7 +4,16 @@ import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { App } from "antd";
 
-import { deleteAdminPrompt, deleteAdminPrompts, fetchAdminPrompts, fetchAdminPromptCategories, saveAdminPrompt, syncAdminPromptCategoriesAll, syncAdminPromptCategory, type AdminPromptCategory } from "@/services/api/admin";
+import {
+    createAdminPromptCategory,
+    deleteAdminPrompt,
+    deleteAdminPromptCategory,
+    deleteAdminPrompts,
+    fetchAdminPromptCategories,
+    fetchAdminPrompts,
+    saveAdminPrompt,
+    type AdminPromptCategory,
+} from "@/services/api/admin";
 import type { Prompt } from "@/services/api/prompts";
 import { useUserStore } from "@/stores/use-user-store";
 
@@ -35,27 +44,27 @@ export function useAdminPrompts() {
         retry: false,
     });
 
-    const syncMutation = useMutation({
-        mutationFn: (category: string) => syncAdminPromptCategory(token, category),
-        onSuccess: async (categories) => {
-            queryClient.setQueryData<AdminPromptCategory[]>(["admin", "prompt-categories", token], categories);
-            await queryClient.invalidateQueries({ queryKey: ["admin", "prompts"] });
-            message.success("远程提示词源已同步");
+    const createCategoryMutation = useMutation({
+        mutationFn: (payload: { name: string; category?: string; parentId?: string; sortOrder?: number }) => createAdminPromptCategory(token, payload),
+        onSuccess: async (item) => {
+            queryClient.setQueryData<AdminPromptCategory[]>(["admin", "prompt-categories", token], (current: AdminPromptCategory[] | undefined) => [...(current || []), item]);
+            await queryClient.invalidateQueries({ queryKey: ["admin", "prompt-categories"] });
+            message.success("分类已创建");
         },
         onError: (error) => {
-            message.error(error instanceof Error ? error.message : "同步失败");
+            message.error(error instanceof Error ? error.message : "创建分类失败");
         },
     });
 
-    const syncAllMutation = useMutation({
-        mutationFn: () => syncAdminPromptCategoriesAll(token),
-        onSuccess: async (categories) => {
-            queryClient.setQueryData<AdminPromptCategory[]>(["admin", "prompt-categories", token], categories);
+    const deleteCategoryMutation = useMutation({
+        mutationFn: (category: string) => deleteAdminPromptCategory(token, category),
+        onSuccess: async () => {
+            await queryClient.invalidateQueries({ queryKey: ["admin", "prompt-categories"] });
             await queryClient.invalidateQueries({ queryKey: ["admin", "prompts"] });
-            message.success("全部远程提示词源已同步");
+            message.success("分类已删除");
         },
         onError: (error) => {
-            message.error(error instanceof Error ? error.message : "同步失败");
+            message.error(error instanceof Error ? error.message : "删除分类失败");
         },
     });
 
@@ -125,10 +134,7 @@ export function useAdminPrompts() {
         page,
         pageSize,
         total: data?.total || 0,
-        isLoading: categoriesQuery.isFetching || promptsQuery.isFetching || saveMutation.isPending || deleteMutation.isPending || batchDeleteMutation.isPending,
-        isSyncing: syncMutation.isPending || syncAllMutation.isPending,
-        syncCategory: (category: string) => syncMutation.mutateAsync(category),
-        syncAllCategories: () => syncAllMutation.mutateAsync(),
+        isLoading: categoriesQuery.isFetching || promptsQuery.isFetching || saveMutation.isPending || deleteMutation.isPending || batchDeleteMutation.isPending || createCategoryMutation.isPending || deleteCategoryMutation.isPending,
         searchPrompts: (value = keyword) => updateFilters({ keyword: value }),
         changeCategory: (value: string) => updateFilters({ category: value, tag: [] }),
         changeTag: (value: string[]) => updateFilters({ tag: value }),
@@ -139,6 +145,8 @@ export function useAdminPrompts() {
             await categoriesQuery.refetch();
             await promptsQuery.refetch();
         },
+        createCategory: (payload: { name: string; category?: string; parentId?: string; sortOrder?: number }) => createCategoryMutation.mutateAsync(payload),
+        deleteCategory: (category: string) => deleteCategoryMutation.mutateAsync(category),
         savePrompt: (prompt: Partial<Prompt>) => saveMutation.mutateAsync(prompt),
         deletePrompt: (id: string) => deleteMutation.mutateAsync(id),
         deletePrompts: (ids: string[]) => batchDeleteMutation.mutateAsync(ids),

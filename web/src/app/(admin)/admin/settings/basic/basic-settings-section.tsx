@@ -49,20 +49,6 @@ export function BasicSettingsSection() {
                     </Col>
                 </Row>
             </Card>
-            <Card size="small" title="提示词定时同步">
-                <Row gutter={16} align="middle">
-                    <Col xs={24} md={8}>
-                        <Form.Item name={["private", "promptSync", "enabled"]} label="开启定时同步" valuePropName="checked">
-                            <Switch />
-                        </Form.Item>
-                    </Col>
-                    <Col xs={24} md={16}>
-                        <Form.Item name={["private", "promptSync", "cron"]} label="Cron 表达式" extra="默认每天 0 点同步内置 GitHub 远程提示词源">
-                            <Input placeholder="0 0 * * *" />
-                        </Form.Item>
-                    </Col>
-                </Row>
-            </Card>
             <Card size="small" title="AI 调用日志">
                 <Row gutter={16}>
                     <Col xs={24} md={6}>

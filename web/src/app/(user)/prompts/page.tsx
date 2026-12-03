@@ -21,7 +21,11 @@ export default function PromptsPage() {
     const [selectedPrompt, setSelectedPrompt] = useState<Prompt | null>(null);
     const addAsset = useAssetStore((state) => state.addAsset);
     const copyText = useCopyText();
-    const { query, items: promptItems, tags: promptTags, categories: promptCategoryOptions, total: totalPrompts } = usePromptList({ keyword: titleKeyword, tags: selectedTags, category: selectedCategory });
+    const { query, items: promptItems, tags: promptTags, categories: promptCategoryOptions } = usePromptList({
+        keyword: titleKeyword,
+        tags: selectedTags,
+        category: selectedCategory,
+    });
 
     useEffect(() => {
         if (query.isError) {
@@ -35,12 +39,16 @@ export default function PromptsPage() {
     };
 
     const savePromptAsset = (item: Prompt) => {
-        addAsset({ kind: "text", title: item.title, coverUrl: item.coverUrl, tags: item.tags, source: item.category, data: { content: item.prompt }, metadata: { source: "prompt-library", promptId: item.id, githubUrl: item.githubUrl } });
+        addAsset({
+            kind: "text",
+            title: item.title,
+            coverUrl: item.coverUrl,
+            tags: item.tags,
+            source: item.category,
+            data: { content: item.prompt },
+            metadata: { source: "prompt-library", promptId: item.id, githubUrl: item.githubUrl },
+        });
         message.success("已加入我的素材");
-    };
-
-    const searchByTitleInput = () => {
-        setTitleKeyword(titleInput);
     };
 
     const handleListScroll = (event: UIEvent<HTMLDivElement>) => {
@@ -59,7 +67,6 @@ export default function PromptsPage() {
                 <div className="pb-8">
                     <div className="mx-auto max-w-5xl text-center">
                         <h1 className="text-4xl font-semibold tracking-tight text-stone-950 dark:text-stone-100">提示词中心</h1>
-                        <p className="mt-3 text-sm text-stone-500 dark:text-stone-400">共 {totalPrompts} 条提示词，按标题、标签与分类快速查找灵感。</p>
                     </div>
                     {query.isLoading ? (
                         <div className="flex h-60 items-center justify-center">
@@ -69,15 +76,29 @@ export default function PromptsPage() {
                     {!query.isLoading ? (
                         <>
                             <div className="mx-auto mt-8 w-full max-w-2xl">
-                                <Input size="large" className="w-full" prefix={<Search className="size-4 text-stone-400" />} value={titleInput} placeholder="按标题查询，按 Enter 搜索" onChange={(event) => setTitleInput(event.target.value)} onPressEnter={searchByTitleInput} />
+                                <Input
+                                    size="large"
+                                    className="w-full"
+                                    prefix={<Search className="size-4 text-stone-400" />}
+                                    value={titleInput}
+                                    placeholder="按标题查询，按 Enter 搜索"
+                                    onChange={(event) => setTitleInput(event.target.value)}
+                                    onPressEnter={() => setTitleKeyword(titleInput)}
+                                />
                             </div>
                             <div className="mx-auto mt-6 grid max-w-6xl gap-3 text-left">
                                 <div className="grid gap-2 sm:grid-cols-[56px_minmax(0,1fr)] sm:items-start">
                                     <div className="pt-2 text-xs font-medium text-stone-500 dark:text-stone-400">分类</div>
                                     <div className="flex flex-wrap gap-2">
                                         {promptCategoryOptions.map((category) => (
-                                            <Tag.CheckableTag key={category} checked={selectedCategory === category} className={cn("prompt-filter-tag", selectedCategory === category && "is-active")} onChange={() => setSelectedCategory(category)}>
-                                                {category}
+                                            <Tag.CheckableTag
+                                                key={category.value}
+                                                checked={selectedCategory === category.value}
+                                                className={cn("prompt-filter-tag", selectedCategory === category.value && "is-active")}
+                                                style={category.depth ? { marginLeft: category.depth * 8 } : undefined}
+                                                onChange={() => setSelectedCategory(category.value)}
+                                            >
+                                                {category.label}
                                             </Tag.CheckableTag>
                                         ))}
                                     </div>

@@ -59,10 +59,6 @@ export function normalizeModelCosts(items: Partial<AdminSettings["public"]["mode
 export function normalizePrivateSetting(setting: Partial<AdminSettings["private"]> = {}): AdminSettings["private"] {
     return {
         channels: (setting.channels || []).map(normalizeChannel),
-        promptSync: {
-            enabled: setting.promptSync?.enabled !== false,
-            cron: setting.promptSync?.cron || "0 0 * * *",
-        },
         aiLog: {
             localDirectReportEnabled: setting.aiLog?.localDirectReportEnabled === true,
             cleanup: {

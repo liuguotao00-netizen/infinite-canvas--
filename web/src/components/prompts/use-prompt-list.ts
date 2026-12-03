@@ -3,9 +3,10 @@
 import { useMemo } from "react";
 import { useInfiniteQuery } from "@tanstack/react-query";
 
-import { ALL_PROMPTS_OPTION, fetchPrompts } from "@/services/api/prompts";
+import { ALL_PROMPTS_OPTION, fetchPrompts, toPromptCategoryOptions, type PromptCategory, type PromptCategoryOption } from "@/services/api/prompts";
 
 export const PROMPT_PAGE_SIZE = 20;
+export type { PromptCategoryOption };
 
 export function usePromptList({ keyword, tags, category, enabled = true }: { keyword: string; tags: string[]; category: string; enabled?: boolean }) {
     const query = useInfiniteQuery({
@@ -16,11 +17,12 @@ export function usePromptList({ keyword, tags, category, enabled = true }: { key
         enabled,
     });
     const firstPage = query.data?.pages[0];
+    const rawCategories = firstPage?.categories as PromptCategory[] | undefined;
     return {
         query,
         items: useMemo(() => query.data?.pages.flatMap((page) => page.items) || [], [query.data?.pages]),
         tags: useMemo(() => [ALL_PROMPTS_OPTION, ...(firstPage?.tags || [])], [firstPage?.tags]),
-        categories: useMemo(() => [ALL_PROMPTS_OPTION, ...(firstPage?.categories || [])], [firstPage?.categories]),
+        categories: useMemo(() => toPromptCategoryOptions(rawCategories || []), [rawCategories]),
         total: firstPage?.total || 0,
     };
 }
