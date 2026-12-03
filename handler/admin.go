@@ -2,16 +2,11 @@ package handler
 
 import (
 	"encoding/json"
-	"log"
 	"net/http"
 
 	"mfncanvas/model"
 	"mfncanvas/service"
 )
-
-type adminSyncRequest struct {
-	Category string `json:"category"`
-}
 
 type adminBatchDeleteRequest struct {
 	IDs []string `json:"ids"`
@@ -21,9 +16,23 @@ func AdminPromptCategories(w http.ResponseWriter, r *http.Request) {
 	OK(w, service.ListPromptCategories())
 }
 
-func AdminSyncAllPromptCategories(w http.ResponseWriter, r *http.Request) {
-	service.SyncRemotePromptCategories()
-	OK(w, service.ListPromptCategories())
+func AdminCreatePromptCategory(w http.ResponseWriter, r *http.Request) {
+	var item model.PromptCategory
+	_ = json.NewDecoder(r.Body).Decode(&item)
+	result, err := service.CreatePromptCategory(item)
+	if err != nil {
+		FailError(w, err)
+		return
+	}
+	OK(w, result)
+}
+
+func AdminDeletePromptCategory(w http.ResponseWriter, r *http.Request, category string) {
+	if err := service.DeletePromptCategory(category); err != nil {
+		FailError(w, err)
+		return
+	}
+	OK(w, true)
 }
 
 func AdminPrompts(w http.ResponseWriter, r *http.Request) {
@@ -62,18 +71,4 @@ func AdminDeletePrompts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	OK(w, true)
-}
-
-func AdminSyncPromptCategories(w http.ResponseWriter, r *http.Request) {
-	var request adminSyncRequest
-	_ = json.NewDecoder(r.Body).Decode(&request)
-	log.Printf("sync prompt category start category=%s", request.Category)
-	categories, err := service.SyncPromptCategory(request.Category)
-	if err != nil {
-		log.Printf("sync prompt category failed category=%s err=%v", request.Category, err)
-		FailError(w, err)
-		return
-	}
-	log.Printf("sync prompt category done category=%s", request.Category)
-	OK(w, categories)
 }

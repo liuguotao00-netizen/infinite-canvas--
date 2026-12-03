@@ -198,8 +198,10 @@ func New() *gin.Engine {
 	bridge.POST("/result", gin.WrapF(handler.BridgeComfyResult))
 	admin.POST("/storage/measure", gin.WrapF(handler.AdminMeasureStorageProvider))
 	admin.GET("/prompt-categories", gin.WrapF(handler.AdminPromptCategories))
-	admin.POST("/prompt-categories/sync", gin.WrapF(handler.AdminSyncPromptCategories))
-	admin.POST("/prompt-categories/sync-all", gin.WrapF(handler.AdminSyncAllPromptCategories))
+	admin.POST("/prompt-categories", gin.WrapF(handler.AdminCreatePromptCategory))
+	admin.DELETE("/prompt-categories/:category", func(c *gin.Context) {
+		handler.AdminDeletePromptCategory(c.Writer, c.Request, c.Param("category"))
+	})
 	admin.GET("/prompts", gin.WrapF(handler.AdminPrompts))
 	admin.POST("/prompts", gin.WrapF(handler.AdminSavePrompt))
 	admin.POST("/prompts/batch-delete", gin.WrapF(handler.AdminDeletePrompts))

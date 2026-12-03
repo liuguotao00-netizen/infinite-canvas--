@@ -16,18 +16,18 @@ type Prompt struct {
 
 // PromptList 提示词分页结果。
 type PromptList struct {
-	Items      []Prompt `json:"items"`
-	Tags       []string `json:"tags"`
-	Categories []string `json:"categories"`
-	Total      int      `json:"total"`
+	Items      []Prompt          `json:"items"`
+	Tags       []string          `json:"tags"`
+	Categories []PromptCategory  `json:"categories"`
+	Total      int               `json:"total"`
 }
 
-// PromptCategory 提示词分类。
+// PromptCategory 提示词分类，支持最多三级树形结构。
 type PromptCategory struct {
-	Category    string `json:"category" gorm:"primaryKey"`
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	GithubURL   string `json:"githubUrl"`
-	Remote      bool   `json:"remote"`
-	UpdatedAt   string `json:"updatedAt"`
+	Category  string `json:"category" gorm:"primaryKey;size:191"`
+	Name      string `json:"name" gorm:"size:191"`
+	ParentID  string `json:"parentId" gorm:"index;size:191"`
+	Level     int    `json:"level" gorm:"index"`
+	SortOrder int    `json:"sortOrder"`
+	UpdatedAt string `json:"updatedAt" gorm:"size:64"`
 }

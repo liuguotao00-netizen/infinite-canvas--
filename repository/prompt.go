@@ -2,31 +2,109 @@ package repository
 
 import (
 	"errors"
+	"strings"
+	"time"
 
 	"mfncanvas/model"
 	"gorm.io/gorm"
 )
 
-// PromptCategories 返回内置提示词分类的副本。
-func PromptCategories() []model.PromptCategory {
-	result := make([]model.PromptCategory, len(promptCategories))
-	copy(result, promptCategories)
-	return result
+const MaxPromptCategoryLevel = 3
+
+// PromptCategoryByCode 根据分类编码查找提示词分类。
+func PromptCategoryByCode(category string) (model.PromptCategory, bool) {
+	db, err := DB()
+	if err != nil {
+		return model.PromptCategory{}, false
+	}
+	item := model.PromptCategory{}
+	if err := db.Where("category = ?", category).First(&item).Error; err != nil {
+		return model.PromptCategory{}, false
+	}
+	return item, true
 }
 
-// PromptCategoryByCode 根据分类编码查找内置提示词分类。
-func PromptCategoryByCode(category string) (model.PromptCategory, bool) {
-	for _, item := range promptCategories {
-		if item.Category == category {
-			return item, true
+// ListPromptCategories 返回数据库中的提示词分类（扁平列表，按层级与排序）。
+func ListPromptCategories() ([]model.PromptCategory, error) {
+	db, err := DB()
+	if err != nil {
+		return nil, err
+	}
+	items := []model.PromptCategory{}
+	if err := db.Order("level asc, sort_order asc, updated_at desc, category asc").Find(&items).Error; err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+// ListPromptCategoryCodesWithDescendants 返回指定分类及其全部子孙分类编码。
+func ListPromptCategoryCodesWithDescendants(category string) ([]string, error) {
+	category = strings.TrimSpace(category)
+	if category == "" {
+		return nil, nil
+	}
+	items, err := ListPromptCategories()
+	if err != nil {
+		return nil, err
+	}
+	children := map[string][]string{}
+	for _, item := range items {
+		if item.ParentID == "" {
+			continue
+		}
+		children[item.ParentID] = append(children[item.ParentID], item.Category)
+	}
+	result := []string{category}
+	queue := []string{category}
+	for len(queue) > 0 {
+		current := queue[0]
+		queue = queue[1:]
+		for _, child := range children[current] {
+			result = append(result, child)
+			queue = append(queue, child)
 		}
 	}
-	return model.PromptCategory{}, false
+	return result, nil
 }
 
-// ListPromptCategories 返回内置提示词分类。
-func ListPromptCategories() ([]model.PromptCategory, error) {
-	return PromptCategories(), nil
+// SavePromptCategory 创建或更新提示词分类。
+func SavePromptCategory(item model.PromptCategory) (model.PromptCategory, error) {
+	db, err := DB()
+	if err != nil {
+		return item, err
+	}
+	item.Category = strings.TrimSpace(item.Category)
+	item.Name = strings.TrimSpace(item.Name)
+	item.ParentID = strings.TrimSpace(item.ParentID)
+	if item.Category == "" || item.Name == "" {
+		return item, errors.New("分类编码和名称不能为空")
+	}
+	if item.Level < 1 {
+		item.Level = 1
+	}
+	if item.UpdatedAt == "" {
+		item.UpdatedAt = time.Now().Format(time.RFC3339)
+	}
+	return item, db.Save(&item).Error
+}
+
+// DeletePromptCategoryTree 删除分类及其全部子孙分类。
+func DeletePromptCategoryTree(category string) error {
+	codes, err := ListPromptCategoryCodesWithDescendants(category)
+	if err != nil {
+		return err
+	}
+	if len(codes) == 0 {
+		return nil
+	}
+	db, err := DB()
+	if err != nil {
+		return err
+	}
+	if err := db.Where("category IN ?", codes).Delete(&model.Prompt{}).Error; err != nil {
+		return err
+	}
+	return db.Where("category IN ?", codes).Delete(&model.PromptCategory{}).Error
 }
 
 // ListPrompts 按查询条件返回提示词分页列表。
@@ -46,14 +124,6 @@ func ListPrompts(q model.Query) ([]model.Prompt, int64, error) {
 	var items []model.Prompt
 	if err := tx.Order("updated_at desc").Offset(q.Offset()).Limit(q.PageSize).Find(&items).Error; err != nil {
 		return nil, 0, err
-	}
-	categories, _ := ListPromptCategories()
-	githubURLs := map[string]string{}
-	for _, item := range categories {
-		githubURLs[item.Category] = item.GithubURL
-	}
-	for i := range items {
-		items[i].GithubURL = githubURLs[items[i].Category]
 	}
 	return items, total, nil
 }
@@ -108,27 +178,6 @@ func DeletePrompts(ids []string) error {
 	return db.Delete(&model.Prompt{}, "id IN ?", ids).Error
 }
 
-// ReplacePromptCategory 用远程同步结果替换整个提示词分类。
-func ReplacePromptCategory(category model.PromptCategory, items []model.Prompt) error {
-	db, err := DB()
-	if err != nil {
-		return err
-	}
-	return db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Where("category = ?", category.Category).Delete(&model.Prompt{}).Error; err != nil {
-			return err
-		}
-		if len(items) == 0 {
-			return nil
-		}
-		for i := range items {
-			items[i].Category = category.Category
-			items[i].GithubURL = ""
-		}
-		return tx.Create(&items).Error
-	})
-}
-
 // applyPromptFilters 应用提示词列表的搜索条件。
 func applyPromptFilters(tx *gorm.DB, q model.Query) *gorm.DB {
 	if q.Keyword != "" {
@@ -136,7 +185,12 @@ func applyPromptFilters(tx *gorm.DB, q model.Query) *gorm.DB {
 		tx = tx.Where("title LIKE ? OR prompt LIKE ?", like, like)
 	}
 	if isActivePromptOption(q.Category) {
-		tx = tx.Where("category = ?", q.Category)
+		codes, err := ListPromptCategoryCodesWithDescendants(q.Category)
+		if err == nil && len(codes) > 0 {
+			tx = tx.Where("category IN ?", codes)
+		} else {
+			tx = tx.Where("category = ?", q.Category)
+		}
 	}
 	return applyPromptTagsFilter(tx, q.Tags)
 }

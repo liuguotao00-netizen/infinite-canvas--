@@ -94,18 +94,13 @@ description: settings 表中 public 和 private 配置结构说明
       "enabled": true,
       "remark": ""
     }
-  ],
-  "promptSync": {
-    "enabled": true,
-    "cron": "0 0 * * *"
-  }
+  ]
 }
 ```
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
 | `channels` | object[] | 模型渠道列表 |
-| `promptSync` | object | GitHub 远程提示词定时同步配置 |
 
 `channels` 每项字段：
 
@@ -124,10 +119,3 @@ description: settings 表中 public 和 private 配置结构说明
 后端调用模型时，会从已启用、已配置 `baseUrl` 和 `apiKey`、且 `models` 包含目标模型的渠道中选择一个。
 
 公开渠道信息增加 `parameterTranslationModels: string[]`，只列出已配置生成请求且允许使用的模型名，供前端选择调用入口；不公开转译原文和密钥。个人渠道原文随用户 `modelConfig.channelTranslations` 保存，每项为 `{ channelId, parameterTranslation }`，与外部 `localChannels` 的 URL、密钥和模型配置分开。
-
-`promptSync` 字段：
-
-| 字段 | 类型 | 说明 |
-| --- | --- | --- |
-| `enabled` | boolean | 是否开启定时同步，默认开启 |
-| `cron` | string | Cron 表达式，默认每天 0 点 |

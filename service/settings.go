@@ -101,7 +101,7 @@ func SaveAdminPublicSettings(public model.PublicSetting) (model.PublicSetting, e
 	return result.Public, nil
 }
 
-// SaveAdminBasicSettings 更新基础设置：访问开关、登录、提示词同步与 AI 日志。
+// SaveAdminBasicSettings 更新基础设置：访问开关、登录与 AI 日志。
 func SaveAdminBasicSettings(input model.Settings) (model.Settings, error) {
 	saved, err := repository.GetSettings()
 	if err != nil {
@@ -110,7 +110,6 @@ func SaveAdminBasicSettings(input model.Settings) (model.Settings, error) {
 	saved = normalizeSettings(saved)
 	settings := saved
 	settings.Private.Auth = input.Private.Auth
-	settings.Private.PromptSync = input.Private.PromptSync
 	settings.Private.AILog = input.Private.AILog
 	settings.Public.Auth.AllowRegister = input.Public.Auth.AllowRegister
 	settings.Public.Auth.Sms.Enabled = input.Public.Auth.Sms.Enabled
@@ -121,7 +120,6 @@ func SaveAdminBasicSettings(input model.Settings) (model.Settings, error) {
 	keepPrivateAuthSecrets(&settings, saved)
 	result, err := repository.SaveSettings(settings, now())
 	if err == nil {
-		RefreshPromptSyncScheduler()
 		RefreshAILogCleanupScheduler()
 	}
 	return hidePrivateAPIKeys(result), err
@@ -191,7 +189,6 @@ func SaveSettings(settings model.Settings) (model.Settings, error) {
 	}
 	result, err := repository.SaveSettings(settings, now())
 	if err == nil {
-		RefreshPromptSyncScheduler()
 		RefreshStorageCapacityScheduler()
 		RefreshAILogCleanupScheduler()
 	}
@@ -443,7 +440,6 @@ func normalizePrivateSetting(setting model.PrivateSetting) model.PrivateSetting 
 	if setting.Channels == nil {
 		setting.Channels = []model.ModelChannel{}
 	}
-	setting.PromptSync = normalizePromptSyncSetting(setting.PromptSync)
 	setting.AILog = normalizeAILogSetting(setting.AILog)
 	setting.Storage = normalizePrivateStorageSetting(setting.Storage)
 	setting.Auth.Sms = normalizeSmsAuthSetting(setting.Auth.Sms)
