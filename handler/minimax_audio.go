@@ -8,8 +8,8 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/tigerowo/infinite-canvas/model"
-	"github.com/tigerowo/infinite-canvas/service"
+	"mfncanvas/model"
+	"mfncanvas/service"
 )
 
 func prepareMiniMaxTTSRequest(input aiProtocolRequest) (aiProtocolRequest, bool, error) {

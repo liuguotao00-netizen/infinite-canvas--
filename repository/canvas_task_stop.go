@@ -3,7 +3,7 @@ package repository
 import (
 	"time"
 
-	"github.com/tigerowo/infinite-canvas/model"
+	"mfncanvas/model"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )

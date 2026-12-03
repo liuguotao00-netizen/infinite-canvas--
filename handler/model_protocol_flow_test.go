@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tigerowo/infinite-canvas/config"
-	"github.com/tigerowo/infinite-canvas/model"
-	"github.com/tigerowo/infinite-canvas/repository"
-	"github.com/tigerowo/infinite-canvas/service"
+	"mfncanvas/config"
+	"mfncanvas/model"
+	"mfncanvas/repository"
+	"mfncanvas/service"
 )
 
 func TestModelProtocolChannelFlow(t *testing.T) {

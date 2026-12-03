@@ -14,8 +14,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/tigerowo/infinite-canvas/model"
-	"github.com/tigerowo/infinite-canvas/service"
+	"mfncanvas/model"
+	"mfncanvas/service"
 )
 
 const tokenDanceTaskSeparator = "::"

@@ -7,8 +7,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/tigerowo/infinite-canvas/model"
-	"github.com/tigerowo/infinite-canvas/repository"
+	"mfncanvas/model"
+	"mfncanvas/repository"
 )
 
 var canvasTaskRuns sync.Map

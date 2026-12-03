@@ -1,7 +1,7 @@
 {
-  "name": "infinite-canvas",
+  "name": "mfncanvas",
   "interface": {
-    "displayName": "infinite-canvas-plugin"
+    "displayName": "mfncanvas-plugin"
   },
   "plugins": [
     {

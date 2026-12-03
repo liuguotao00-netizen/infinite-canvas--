@@ -3,8 +3,8 @@ package service
 import (
 	"time"
 
-	"github.com/tigerowo/infinite-canvas/model"
-	"github.com/tigerowo/infinite-canvas/repository"
+	"mfncanvas/model"
+	"mfncanvas/repository"
 )
 
 func ListPrompts(q model.Query) (model.PromptList, error) {

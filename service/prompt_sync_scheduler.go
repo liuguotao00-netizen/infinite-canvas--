@@ -4,8 +4,8 @@ import (
 	"log"
 	"sync"
 
-	"github.com/tigerowo/infinite-canvas/model"
-	"github.com/tigerowo/infinite-canvas/repository"
+	"mfncanvas/model"
+	"mfncanvas/repository"
 	"github.com/robfig/cron/v3"
 )
 

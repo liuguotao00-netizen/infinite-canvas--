@@ -10,12 +10,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tigerowo/infinite-canvas/model"
-	"github.com/tigerowo/infinite-canvas/repository"
+	"mfncanvas/model"
+	"mfncanvas/repository"
 )
 
 const (
-	gptImage2RawBase             = "https://raw.githubusercontent.com/tigerowo/awesome-gpt-image-2-prompts/main"
 	awesomeGptImageRawBase       = "https://raw.githubusercontent.com/ZeroLu/awesome-gpt-image/main"
 	awesomeGpt4oImagePromptsBase = "https://raw.githubusercontent.com/ImgEdify/Awesome-GPT4o-Image-Prompts/main"
 	youMindGptImage2RawBase      = "https://raw.githubusercontent.com/YouMind-OpenLab/awesome-gpt-image-2/main"
@@ -23,18 +22,6 @@ const (
 	xianyuAwesomeGptImage2RawBase = "https://raw.githubusercontent.com/xianyu110/awesome-gptimage2/main"
 	davidWuGptImage2RawBase      = "https://raw.githubusercontent.com/davidwuw0811-boop/awesome-gpt-image2-prompts/main"
 )
-
-var gptImage2CaseFiles = []string{"README.md", "cases/ad-creative.md", "cases/character.md", "cases/comparison.md", "cases/ecommerce.md", "cases/portrait.md", "cases/poster.md", "cases/ui.md"}
-
-type gptImage2Data struct {
-	Records []struct {
-		Title    string `json:"title"`
-		TweetURL string `json:"tweet_url"`
-		ImageDir string `json:"image_dir"`
-		Category string `json:"category"`
-		AddedAt  string `json:"added_at"`
-	} `json:"records"`
-}
 
 type xianyuLatestPromptData struct {
 	Dates []struct {
@@ -87,8 +74,6 @@ func SyncPromptCategory(category string) ([]model.PromptCategory, error) {
 
 func buildPromptCategory(category string) ([]model.Prompt, error) {
 	switch category {
-	case "gpt-image-2-prompts":
-		return buildGptImage2Prompts()
 	case "awesome-gpt-image":
 		return buildAwesomeGptImagePrompts()
 	case "awesome-gpt4o-image-prompts":
@@ -118,66 +103,6 @@ func fetchText(baseURL, file string) (string, error) {
 	}
 	data, err := io.ReadAll(response.Body)
 	return string(data), err
-}
-
-type gptImage2Case struct {
-	prompt string
-	image  string
-}
-
-func buildGptImage2Prompts() ([]model.Prompt, error) {
-	cases := map[string]gptImage2Case{}
-	raw, err := fetchText(gptImage2RawBase, "data/ingested_tweets.json")
-	if err != nil {
-		return nil, err
-	}
-	data := gptImage2Data{}
-	if err := json.Unmarshal([]byte(raw), &data); err != nil {
-		return nil, err
-	}
-	for _, file := range gptImage2CaseFiles {
-		markdown, err := fetchText(gptImage2RawBase, file)
-		if err != nil {
-			return nil, err
-		}
-		collectGptImage2Cases(cases, markdown)
-	}
-	items := []model.Prompt{}
-	for _, item := range data.Records {
-		c := cases[item.TweetURL]
-		if c.prompt == "" {
-			c = cases[item.ImageDir]
-		}
-		if c.prompt == "" {
-			continue
-		}
-		image := c.image
-		date := normalizePromptTime(item.AddedAt)
-		items = append(items, model.Prompt{ID: "gpt-image-2-prompts-" + leftPad(len(items)+1), Title: item.Title, CoverURL: image, Prompt: c.prompt, Tags: tagsFromCategory(item.Category), CreatedAt: date, UpdatedAt: date, Preview: markdownPreview([]string{image})})
-	}
-	return items, nil
-}
-
-func collectGptImage2Cases(cases map[string]gptImage2Case, markdown string) {
-	re := regexp.MustCompile("(?s)### Case \\d+: \\[[^\\]]+\\]\\(([^)]+)\\).*?\\*\\*Prompt:\\*\\*\\s*\\r?\\n\\s*```[\\w-]*\\r?\\n(.*?)\\r?\\n```")
-	reImageDir := regexp.MustCompile(`images/\w+_case\d+`)
-	reImage := regexp.MustCompile(`<img[^>]+src="([^"]+)"|!\[[^\]]*\]\(([^)]+)\)`)
-	for _, match := range re.FindAllStringSubmatch(markdown, -1) {
-		prompt := strings.TrimSpace(match[2])
-		image := ""
-		if imgMatch := reImage.FindStringSubmatch(match[0]); imgMatch != nil {
-			if imgMatch[1] != "" {
-				image = absoluteImage(gptImage2RawBase, imgMatch[1])
-			} else {
-				image = absoluteImage(gptImage2RawBase, imgMatch[2])
-			}
-		}
-		item := gptImage2Case{prompt: prompt, image: image}
-		cases[match[1]] = item
-		if dir := reImageDir.FindString(match[0]); dir != "" {
-			cases[dir] = item
-		}
-	}
 }
 
 func buildAwesomeGptImagePrompts() ([]model.Prompt, error) {

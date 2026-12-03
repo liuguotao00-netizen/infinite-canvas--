@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/tigerowo/infinite-canvas/model"
+	"mfncanvas/model"
 )
 
 const (

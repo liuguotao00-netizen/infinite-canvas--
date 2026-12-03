@@ -3,7 +3,7 @@ package service
 import (
 	"testing"
 
-	"github.com/tigerowo/infinite-canvas/model"
+	"mfncanvas/model"
 )
 
 func TestValidateEnabledStorageProviderTypes(t *testing.T) {

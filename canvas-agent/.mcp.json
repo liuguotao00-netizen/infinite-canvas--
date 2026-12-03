@@ -1,8 +1,8 @@
 {
     "mcpServers": {
-        "infinite-canvas": {
+        "mfncanvas": {
             "command": "npx",
-            "args": ["-y", "@tigerowo/canvas-agent@latest", "mcp"],
+            "args": ["-y", "@mfncanvas/canvas-agent@latest", "mcp"],
             "startup_timeout_sec": 180,
             "tool_timeout_sec": 300
         }

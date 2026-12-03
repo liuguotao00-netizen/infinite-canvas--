@@ -84,7 +84,7 @@ export function translationAuthoringPrompt(models: string[] = [], baseUrl = "") 
         items.map(([label, name, type, description]) => [label, name, type, `${groupNames[group]}：${description}`] as const),
     );
     return [
-        `请为 Infinite Canvas 编写一份渠道自定传参转译配置，统一支持图片、视频、音频，按 models 区分真实模型名称。当前渠道已选模型：${models.length ? models.join("、") : "按渠道模型列表填写"}。`,
+        `请为 没烦恼画布 编写一份渠道自定传参转译配置，统一支持图片、视频、音频，按 models 区分真实模型名称。当前渠道已选模型：${models.length ? models.join("、") : "按渠道模型列表填写"}。`,
         `当前渠道 Base URL：${baseUrl || "未填写，请先确认渠道地址"}。`,
         translationRuleHint,
         "只输出完整 JavaScript 对象表达式，不用 Markdown 代码围栏、import、async function、request、return 或手写轮询循环。",

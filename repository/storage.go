@@ -1,7 +1,7 @@
 package repository
 
 import (
-	"github.com/tigerowo/infinite-canvas/model"
+	"mfncanvas/model"
 )
 
 // SaveStorageObject 保存存储对象记录。

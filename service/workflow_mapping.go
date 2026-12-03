@@ -10,7 +10,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/tigerowo/infinite-canvas/model"
+	"mfncanvas/model"
 )
 
 type WorkflowRef struct {

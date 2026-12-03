@@ -29,6 +29,6 @@ export const useCanvasUiStore = create<CanvasUiStore>()(persist((set) => ({
     setDeleteProjectIds: (deleteProjectIds) => set({ deleteProjectIds }),
     removeSelectedProjectIds: (ids) => set((state) => ({ selectedProjectIds: state.selectedProjectIds.filter((id) => !ids.includes(id)) })),
 }), {
-    name: "infinite-canvas:canvas_ui_store",
+    name: "mfncanvas:canvas_ui_store",
     partialize: (state) => ({ generationDefaults: state.generationDefaults }),
 }));

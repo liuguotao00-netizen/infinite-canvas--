@@ -3,7 +3,7 @@ package repository
 import (
 	"strings"
 
-	"github.com/tigerowo/infinite-canvas/model"
+	"mfncanvas/model"
 )
 
 func SaveCanvasImageTask(task model.CanvasImageTask) (model.CanvasImageTask, error) {

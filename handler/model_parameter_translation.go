@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tigerowo/infinite-canvas/model"
-	"github.com/tigerowo/infinite-canvas/service"
+	"mfncanvas/model"
+	"mfncanvas/service"
 )
 
 type parameterTranslationProgressKey struct{}

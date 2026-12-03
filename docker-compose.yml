@@ -1,11 +1,10 @@
 services:
   app:
-    image: ghcr.io/tigerowo/infinite-canvas:latest
+    image: mfncanvas:latest
     build:
       context: .
       dockerfile: Dockerfile
-    pull_policy: always
-    container_name: infinite-canvas
+    container_name: mfncanvas
     env_file:
       - .env
     volumes:

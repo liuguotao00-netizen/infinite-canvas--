@@ -22,7 +22,7 @@ import { CanvasNodeType, type CanvasNodeData } from "../types";
 import { isCanvasImageNodeType } from "../utils/canvas-panorama";
 import type { InsertAssetPayload } from "./asset-picker-modal";
 
-export const CANVAS_ASSET_DRAG_TYPE = "application/x-infinite-canvas-asset";
+export const CANVAS_ASSET_DRAG_TYPE = "application/x-mfncanvas-asset";
 
 const PANEL_MOTION_SECONDS = 0.5;
 const PANEL_EASE = [0.22, 1, 0.36, 1] as const;

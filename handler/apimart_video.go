@@ -16,8 +16,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/tigerowo/infinite-canvas/model"
-	"github.com/tigerowo/infinite-canvas/service"
+	"mfncanvas/model"
+	"mfncanvas/service"
 )
 
 var apimartUploadPaths = map[string]string{

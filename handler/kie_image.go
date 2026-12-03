@@ -16,8 +16,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tigerowo/infinite-canvas/model"
-	"github.com/tigerowo/infinite-canvas/service"
+	"mfncanvas/model"
+	"mfncanvas/service"
 )
 
 const kieFileStreamUploadURL = "https://kieai.redpandaai.co/api/file-stream-upload"

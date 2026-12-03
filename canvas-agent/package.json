@@ -1,5 +1,5 @@
 {
-    "name": "@tigerowo/canvas-agent",
+    "name": "@mfncanvas/canvas-agent",
     "version": "0.1.6",
     "type": "module",
     "bin": {
@@ -8,11 +8,6 @@
     "files": ["index.mjs", "codex.mjs"],
     "publishConfig": {
         "access": "public"
-    },
-    "repository": {
-        "type": "git",
-        "url": "git+https://github.com/tigerowo/infinite-canvas.git",
-        "directory": "canvas-agent"
     },
     "scripts": {
         "start": "node index.mjs",

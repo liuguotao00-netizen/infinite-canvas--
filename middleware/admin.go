@@ -4,9 +4,9 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/tigerowo/infinite-canvas/handler"
-	"github.com/tigerowo/infinite-canvas/model"
-	"github.com/tigerowo/infinite-canvas/service"
+	"mfncanvas/handler"
+	"mfncanvas/model"
+	"mfncanvas/service"
 	"github.com/gin-gonic/gin"
 )
 

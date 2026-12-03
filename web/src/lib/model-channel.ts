@@ -20,7 +20,7 @@ export const modelChannelProtocolOptions = modelChannelProtocols.map(({ value, l
 export const modelChannelDefaultBaseUrls = Object.fromEntries(modelChannelProtocols.map(({ value, baseUrl }) => [value, baseUrl])) as Record<ModelChannelProtocol, string>;
 export const modelChannelApiKeyUrls = Object.fromEntries(modelChannelProtocols.flatMap((protocol) => "apiKeyUrl" in protocol ? [[protocol.value, protocol.apiKeyUrl]] : [])) as Partial<Record<ModelChannelProtocol, string>>;
 
-export const tokenDanceAppUrl = "https://infinite-canvas";
+export const tokenDanceAppUrl = "https://mfncanvas";
 
 export function modelChannelAttributionHeaders(protocol: string) {
     return protocol === "tokendance" ? { "X-App-URL": tokenDanceAppUrl } : {};

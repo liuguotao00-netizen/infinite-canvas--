@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"strconv"
 
-	"github.com/tigerowo/infinite-canvas/service"
+	"mfncanvas/service"
 )
 
 func UserWorkflows(w http.ResponseWriter, r *http.Request) {

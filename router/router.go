@@ -4,8 +4,8 @@ import (
 	"net/http"
 
 	"github.com/gin-gonic/gin"
-	"github.com/tigerowo/infinite-canvas/handler"
-	"github.com/tigerowo/infinite-canvas/middleware"
+	"mfncanvas/handler"
+	"mfncanvas/middleware"
 )
 
 func New() *gin.Engine {

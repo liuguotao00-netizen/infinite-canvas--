@@ -3,7 +3,7 @@ package service
 import (
 	"strings"
 
-	"github.com/tigerowo/infinite-canvas/model"
+	"mfncanvas/model"
 )
 
 const ModelChannelProtocolMiMo = "mimo"

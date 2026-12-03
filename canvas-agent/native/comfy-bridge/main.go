@@ -149,7 +149,7 @@ func bridgeOptionsPath() (string, error) {
 		}
 		base = filepath.Join(home, ".config")
 	}
-	return filepath.Join(base, "infinite-canvas", "comfy-bridge.json"), nil
+	return filepath.Join(base, "mfncanvas", "comfy-bridge.json"), nil
 }
 
 func loadBridgeOptions() (*bridgeOptions, error) {

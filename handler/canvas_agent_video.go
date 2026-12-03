@@ -6,7 +6,7 @@ import (
 	"io"
 	"net/http"
 
-	"github.com/tigerowo/infinite-canvas/service"
+	"mfncanvas/service"
 )
 
 func StartCanvasVideoAnalysis(w http.ResponseWriter, r *http.Request) {

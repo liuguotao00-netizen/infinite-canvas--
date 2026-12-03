@@ -8,7 +8,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/tigerowo/infinite-canvas/service"
+	"mfncanvas/service"
 )
 
 type mimoTTSProxyRequest struct {

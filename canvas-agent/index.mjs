@@ -15,7 +15,7 @@ import { ListToolsRequestSchema, CallToolRequestSchema } from "@modelcontextprot
 import { CodexClient } from "./codex.mjs";
 
 const entry = fileURLToPath(import.meta.url);
-const configPath = resolve(homedir(), ".infinite-canvas", "codex-agent.json");
+const configPath = resolve(homedir(), ".mfncanvas", "codex-agent.json");
 const readConfig = () => existsSync(configPath) ? JSON.parse(readFileSync(configPath, "utf8")) : null;
 const savedConfig = readConfig();
 const serviceId = savedConfig?.serviceId || randomUUID();
@@ -168,7 +168,7 @@ async function runRpc(session, method, params = {}, generation) {
             cwd: workspace,
             approvalPolicy: "on-request",
             sandbox: "workspace-write",
-            config: { mcp_servers: { "infinite-canvas": {
+            config: { mcp_servers: { "mfncanvas": {
                 command: process.execPath,
                 args: [entry, "mcp"],
                 default_tools_approval_mode: "approve",
@@ -202,11 +202,13 @@ async function prepareFFmpeg(signal) {
     const cache = process.platform === "win32"
         ? process.env.LOCALAPPDATA || join(homedir(), "AppData", "Local")
         : process.env.XDG_CACHE_HOME || join(homedir(), ".cache");
-    const directory = join(cache, "infinite-canvas", "ffmpeg");
+    const directory = join(cache, "mfncanvas", "ffmpeg");
     const target = join(directory, name);
     const info = await stat(target).catch(() => null);
     if (!(info?.isFile() && info.size === size && sha256(await readFile(target)) === digest)) {
-        const response = await fetch("https://github.com/tigerowo/infinite-canvas/releases/download/v0.8.4/" + name, { signal });
+        const assetBaseUrl = (process.env.MFNCANVAS_ASSET_BASE_URL || "").replace(/\/$/, "");
+        if (!assetBaseUrl) throw new Error("未配置精简 FFmpeg 下载地址，请设置 MFNCANVAS_ASSET_BASE_URL 或安装系统 ffmpeg");
+        const response = await fetch(assetBaseUrl + "/" + name, { signal });
         if (!response.ok) throw new Error("下载精简 FFmpeg 失败，HTTP " + response.status);
         const binary = Buffer.from(await response.arrayBuffer());
         if (binary.length !== size || sha256(binary) !== digest) throw new Error("精简 FFmpeg 校验失败");
@@ -328,7 +330,7 @@ async function startMcp() {
         if (!response.ok || (body?.name === videoTool.name && typeof value?.error === "string")) throw new Error(value.error || "画布连接失败");
         return value;
     }
-    const server = new Server({ name: "infinite-canvas", version: "0.1.0" }, { capabilities: { tools: { listChanged: true } } });
+    const server = new Server({ name: "mfncanvas", version: "0.1.0" }, { capabilities: { tools: { listChanged: true } } });
     const toolsPath = "/tools?clientId=" + encodeURIComponent(clientId);
     server.setRequestHandler(ListToolsRequestSchema, async () => {
         try {

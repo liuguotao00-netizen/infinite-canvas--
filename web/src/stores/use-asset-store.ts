@@ -41,7 +41,7 @@ type AssetStore = {
     cleanupImages: (extra?: unknown, storageKeys?: ReadonlyMap<string, string>, ownerToken?: string) => void;
 };
 
-const ASSET_STORE_KEY = "infinite-canvas:asset_store";
+const ASSET_STORE_KEY = "mfncanvas:asset_store";
 let activeAssetSyncToken = "";
 let accountAssetSyncEnabled = false;
 let isHydratingAccountAssets = false;
@@ -117,7 +117,7 @@ export const useAssetStore = create<AssetStore>()(
                             // 收集本地/云端生图历史与视频历史中的 storageKey，避免生成结果卡片失效
                             try {
                                 const localforage = (await import("localforage")).default;
-                                const imageLogStore = localforage.createInstance({ name: "infinite-canvas", storeName: "image_generation_logs" });
+                                const imageLogStore = localforage.createInstance({ name: "mfncanvas", storeName: "image_generation_logs" });
                                 await imageLogStore.iterate((log: any) => {
                                     if (log) {
                                         if (Array.isArray(log.images)) {
@@ -138,7 +138,7 @@ export const useAssetStore = create<AssetStore>()(
 
                             try {
                                 const localforage = (await import("localforage")).default;
-                                const videoLogStore = localforage.createInstance({ name: "infinite-canvas", storeName: "video_generation_logs" });
+                                const videoLogStore = localforage.createInstance({ name: "mfncanvas", storeName: "video_generation_logs" });
                                 await videoLogStore.iterate((log: any) => {
                                     if (log) {
                                         if (log.video && log.video.storageKey) {
@@ -212,7 +212,7 @@ export const useAssetStore = create<AssetStore>()(
                     const logKeys: string[] = [];
                     try {
                         const localforage = (await import("localforage")).default;
-                        const imageLogStore = localforage.createInstance({ name: "infinite-canvas", storeName: "image_generation_logs" });
+                        const imageLogStore = localforage.createInstance({ name: "mfncanvas", storeName: "image_generation_logs" });
                         await imageLogStore.iterate((log: any) => {
                             if (log) {
                                 if (Array.isArray(log.images)) {
@@ -227,7 +227,7 @@ export const useAssetStore = create<AssetStore>()(
                                 }
                             }
                         });
-                        const videoLogStore = localforage.createInstance({ name: "infinite-canvas", storeName: "video_generation_logs" });
+                        const videoLogStore = localforage.createInstance({ name: "mfncanvas", storeName: "video_generation_logs" });
                         await videoLogStore.iterate((log: any) => {
                             if (log) {
                                 if (log.video && log.video.storageKey) {

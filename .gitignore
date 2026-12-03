@@ -7,6 +7,6 @@ data/
 /director/
 *.log
 *.tsbuildinfo
-web/public/InfiniteCanvas-ComfyBridge*
+web/public/MfnCanvas-ComfyBridge*
 .DS_Store
 .idea

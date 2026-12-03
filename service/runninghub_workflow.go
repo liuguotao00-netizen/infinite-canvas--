@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tigerowo/infinite-canvas/model"
+	"mfncanvas/model"
 )
 
 type RunningHubInspectInput struct {

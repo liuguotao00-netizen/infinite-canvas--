@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/tigerowo/infinite-canvas/model"
+	"mfncanvas/model"
 )
 
 func TestResolveWorkflowFieldsAllowsWorkflowsWithoutPrompt(t *testing.T) {

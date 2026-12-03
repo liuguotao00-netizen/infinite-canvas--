@@ -4,10 +4,10 @@ import (
 	"context"
 	"log"
 
-	"github.com/tigerowo/infinite-canvas/config"
-	"github.com/tigerowo/infinite-canvas/handler"
-	"github.com/tigerowo/infinite-canvas/router"
-	"github.com/tigerowo/infinite-canvas/service"
+	"mfncanvas/config"
+	"mfncanvas/handler"
+	"mfncanvas/router"
+	"mfncanvas/service"
 )
 
 func main() {

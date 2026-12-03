@@ -15,9 +15,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/tigerowo/infinite-canvas/config"
-	"github.com/tigerowo/infinite-canvas/model"
-	"github.com/tigerowo/infinite-canvas/repository"
+	"mfncanvas/config"
+	"mfncanvas/model"
+	"mfncanvas/repository"
 	"github.com/google/uuid"
 	"github.com/robfig/cron/v3"
 )

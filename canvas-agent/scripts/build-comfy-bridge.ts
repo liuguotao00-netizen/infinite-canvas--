@@ -3,9 +3,9 @@ import path from "node:path";
 
 const outputDir = path.resolve(import.meta.dir, "../../web/public");
 const outputs = {
-    windows: path.join(outputDir, "InfiniteCanvas-ComfyBridge.exe"),
-    linuxAmd64: path.join(outputDir, "InfiniteCanvas-ComfyBridge-linux-amd64"),
-    linuxArm64: path.join(outputDir, "InfiniteCanvas-ComfyBridge-linux-arm64"),
+    windows: path.join(outputDir, "MfnCanvas-ComfyBridge.exe"),
+    linuxAmd64: path.join(outputDir, "MfnCanvas-ComfyBridge-linux-amd64"),
+    linuxArm64: path.join(outputDir, "MfnCanvas-ComfyBridge-linux-arm64"),
 } as const;
 
 function isWindowsExecutable(file: string) {

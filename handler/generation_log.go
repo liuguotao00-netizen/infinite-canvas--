@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/tigerowo/infinite-canvas/service"
+	"mfncanvas/service"
 )
 
 func UserVideoGenerationLogs(w http.ResponseWriter, r *http.Request) {

@@ -5,7 +5,7 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/tigerowo/infinite-canvas/service"
+	"mfncanvas/service"
 )
 
 func CreateWorkflowTask(w http.ResponseWriter, r *http.Request) {

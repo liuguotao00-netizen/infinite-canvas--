@@ -61,7 +61,7 @@ func installCanvasVideoFFmpeg(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	dir := filepath.Join(cache, "infinite-canvas", "ffmpeg")
+	dir := filepath.Join(cache, "mfncanvas", "ffmpeg")
 	target := filepath.Join(dir, path.Base(downloadURL))
 	if canvasFFmpegFileMatches(target, size, digest) {
 		if executable, err := exec.LookPath(target); err == nil {

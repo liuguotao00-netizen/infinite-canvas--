@@ -108,10 +108,10 @@ type AssetPickerTarget = "general" | "image" | "video" | "audio" | "firstFrame" 
 type WorkflowPollContext = { token: string; signal: AbortSignal };
 type VideoTaskRun = { id: string; controller: AbortController; backend?: GenerationLog["taskBackend"]; submission?: Promise<GenerationLog>; poll?: Promise<void>; settledLog?: GenerationLog; stopping?: boolean };
 
-const WORKBENCH_LAYOUT_KEY = "infinite-canvas:video-workbench-layout";
+const WORKBENCH_LAYOUT_KEY = "mfncanvas:video-workbench-layout";
 const ZOE_REFERENCE_LIMITS = { ...ARK_SEEDANCE_REFERENCE_LIMITS, maxDurationMs: SEEDANCE_REFERENCE_LIMITS.maxDurationMs };
 const MAGI2_REFERENCE_LIMITS = { ...SEEDANCE_REFERENCE_LIMITS, videos: 5, audios: 5 };
-const logStore = localforage.createInstance({ name: "infinite-canvas", storeName: "video_generation_logs" });
+const logStore = localforage.createInstance({ name: "mfncanvas", storeName: "video_generation_logs" });
 export default function VideoPage() {
     const { message } = App.useApp();
     const fileInputRef = useRef<HTMLInputElement>(null);

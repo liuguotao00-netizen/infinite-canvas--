@@ -4,7 +4,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/tigerowo/infinite-canvas/model"
+	"mfncanvas/model"
 	"gorm.io/gorm"
 )
 

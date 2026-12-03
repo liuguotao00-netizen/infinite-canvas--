@@ -14,8 +14,8 @@ import (
 type Config struct {
 	Port                string `env:"PORT" envDefault:"8080"`
 	AdminUsername       string `env:"ADMIN_USERNAME" envDefault:"admin"`
-	AdminPassword       string `env:"ADMIN_PASSWORD" envDefault:"infinite-canvas"`
-	JWTSecret           string `env:"JWT_SECRET" envDefault:"infinite-canvas"`
+	AdminPassword       string `env:"ADMIN_PASSWORD" envDefault:"mfncanvas"`
+	JWTSecret           string `env:"JWT_SECRET" envDefault:"mfncanvas"`
 	JWTExpireHours      int    `env:"JWT_EXPIRE_HOURS" envDefault:"168"`
 	StorageDriver       string `env:"STORAGE_DRIVER" envDefault:"sqlite"`
 	DatabaseDSN         string `env:"DATABASE_DSN" envDefault:"data/infinite-canvas.db"`
@@ -33,7 +33,7 @@ func Load() error {
 		return err
 	}
 	normalizeDockerSQLiteDSN("/app/data")
-	if strings.TrimSpace(Cfg.JWTSecret) == "" || Cfg.JWTSecret == "infinite-canvas" {
+	if strings.TrimSpace(Cfg.JWTSecret) == "" || Cfg.JWTSecret == "mfncanvas" {
 		secret, err := randomSecret()
 		if err != nil {
 			return err

@@ -3,7 +3,7 @@ package service
 import (
 	"context"
 
-	"github.com/tigerowo/infinite-canvas/model"
+	"mfncanvas/model"
 )
 
 type userContextKey struct{}

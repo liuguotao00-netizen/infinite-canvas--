@@ -1,6 +1,6 @@
 ---
 title: Docker 部署
-description: 使用 Docker Compose 部署无限画布
+description: 使用 Docker Compose 部署没烦恼画布
 ---
 
 # Docker 部署
@@ -10,8 +10,8 @@ description: 使用 Docker Compose 部署无限画布
 ## 使用发布镜像
 
 ```bash
-git clone git@github.com:tigerowo/infinite-canvas.git
-cd infinite-canvas
+git clone <你的仓库地址>
+cd mfncanvas
 cp .env.example .env
 docker compose up -d
 ```
@@ -45,5 +45,5 @@ docker compose -f docker-compose.local.yml up -d --build
 Docker 部署时建议把 `.env` 中的 SQLite 路径设置为：
 
 ```text
-DATABASE_DSN=/app/data/infinite-canvas.db
+DATABASE_DSN=/app/data/mfncanvas.db
 ```

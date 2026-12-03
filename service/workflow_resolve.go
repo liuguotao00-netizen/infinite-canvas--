@@ -6,8 +6,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/tigerowo/infinite-canvas/model"
-	"github.com/tigerowo/infinite-canvas/repository"
+	"mfncanvas/model"
+	"mfncanvas/repository"
 )
 
 type ResolvedWorkflow struct {

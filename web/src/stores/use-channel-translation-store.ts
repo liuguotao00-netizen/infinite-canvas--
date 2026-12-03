@@ -3,7 +3,7 @@ import { create } from "zustand";
 
 import type { ChannelTranslation } from "@/lib/channel-parameter-translation";
 
-const storage = localforage.createInstance({ name: "infinite-canvas", storeName: "channel_translations" });
+const storage = localforage.createInstance({ name: "mfncanvas", storeName: "channel_translations" });
 let writeQueue = Promise.resolve();
 type TranslationStore = {
     accounts: Record<string, Record<string, string>>;

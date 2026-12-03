@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 
-	"github.com/tigerowo/infinite-canvas/service"
+	"mfncanvas/service"
 )
 
 func prepareArkSeedanceRequest(input aiProtocolRequest) (aiProtocolRequest, bool, error) {

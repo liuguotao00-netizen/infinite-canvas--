@@ -13,7 +13,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/tigerowo/infinite-canvas/model"
+	"mfncanvas/model"
 )
 
 func TestParameterTranslationStaticMatch(t *testing.T) {

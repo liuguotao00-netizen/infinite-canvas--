@@ -3,7 +3,7 @@ package handler
 import (
 	"net/http"
 
-	"github.com/tigerowo/infinite-canvas/service"
+	"mfncanvas/service"
 )
 
 func Prompts(w http.ResponseWriter, r *http.Request) {
