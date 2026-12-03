@@ -3,7 +3,7 @@
 import { LockOutlined, MobileOutlined, UserOutlined } from "@ant-design/icons";
 import { App, Button, Checkbox, Flex, Form, Input, Typography } from "antd";
 import { useRouter } from "next/navigation";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 
 import { LegalAgreementCheckbox, LegalAgreementLabel } from "@/components/auth/legal-agreement";
 import { SmsCaptchaModal } from "@/components/auth/sms-captcha-modal";
@@ -21,7 +21,7 @@ import { getDeviceId } from "./device-id";
 type Mode = "password" | "sms" | "register" | "reset";
 type PasswordValues = { username: string; password: string };
 type SmsValues = { phone: string; code: string };
-type RegisterValues = PasswordValues & SmsValues & { confirmPassword: string; agreed: boolean };
+type RegisterValues = SmsValues & { accountName: string; password: string; confirmPassword: string; agreed: boolean };
 type ResetValues = SmsValues & { newPassword: string; confirmPassword: string };
 
 export function LoginView({ redirect }: { redirect: string }) {
@@ -109,9 +109,13 @@ export function LoginView({ redirect }: { redirect: string }) {
             message.error("两次输入的密码不一致");
             return;
         }
-        try {
+            if (holder.current?.phone === normalized && holder.current.ticket) {
+                return holder.current.ticket;
+            }
+            throw new Error("请输入短信验证码");
+            const accountName = values.accountName.trim();
             const user = await register({
-                username: values.username,
+                username: accountName,
                 password: values.password,
                 phone: normalizePhoneDigits(values.phone),
                 code: values.code,
@@ -221,8 +225,8 @@ export function LoginView({ redirect }: { redirect: string }) {
                 <div>
             {mode === "password" ? (
                 <Form<PasswordValues> layout="vertical" size="large" requiredMark={false} onFinish={submitPassword}>
-                    <Form.Item name="username" label="用户名" rules={[{ required: true, message: "请输入用户名" }]}>
-                        <Input prefix={<UserOutlined className="text-stone-400" />} autoComplete="username" placeholder="请输入用户名" />
+                    <Form.Item name="username" label="昵称" rules={[{ required: true, message: "请输入昵称" }]}>
+                        <Input prefix={<UserOutlined className="text-stone-400" />} autoComplete="username" placeholder="注册时填写的昵称" />
                     </Form.Item>
                     <Form.Item name="password" label="密码" rules={[{ required: true, message: "请输入密码" }]}>
                         <Input.Password prefix={<LockOutlined className="text-stone-400" />} autoComplete="current-password" placeholder="请输入密码" />
@@ -279,8 +283,17 @@ export function LoginView({ redirect }: { redirect: string }) {
 
             {mode === "register" ? (
                 <Form<RegisterValues> form={registerForm} layout="vertical" size="large" requiredMark={false} onFinish={submitRegister}>
-                    <Form.Item name="username" label="用户名" rules={[{ required: true, message: "请输入用户名" }]}>
-                        <Input prefix={<UserOutlined className="text-stone-400" />} placeholder="用户名" />
+                    <Form.Item
+                        name="accountName"
+                        label="昵称"
+                        extra="用于登录与展示，2～32 个字符，不能包含空格"
+                        rules={[
+                            { required: true, message: "请输入昵称" },
+                            { min: 2, max: 32, message: "昵称长度为 2～32 个字符" },
+                            { pattern: /^\S+$/, message: "昵称不能包含空格" },
+                        ]}
+                    >
+                        <Input prefix={<UserOutlined className="text-stone-400" />} placeholder="请输入昵称" maxLength={32} />
                     </Form.Item>
                     <Form.Item name="phone" label="手机号" rules={[{ required: true, message: "请输入手机号" }]}>
                         <Input prefix={<MobileOutlined className="text-stone-400" />} inputMode="numeric" placeholder="11 位手机号" onChange={(event) => (event.target.value = formatPhoneInput(event.target.value))} />

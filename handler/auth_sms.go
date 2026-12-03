@@ -29,6 +29,7 @@ type registerAccountRequest struct {
 	Password        string `json:"password"`
 	Phone           string `json:"phone"`
 	Code            string `json:"code"`
+	SmsTicket       string `json:"smsTicket"`
 	Agreed          bool   `json:"agreed"`
 	ConfirmPassword string `json:"confirmPassword"`
 	DeviceID        string `json:"deviceId"`
@@ -37,9 +38,17 @@ type registerAccountRequest struct {
 type resetPasswordRequest struct {
 	Phone           string `json:"phone"`
 	Code            string `json:"code"`
+	SmsTicket       string `json:"smsTicket"`
 	NewPassword     string `json:"newPassword"`
 	ConfirmPassword string `json:"confirmPassword"`
 	DeviceID        string `json:"deviceId"`
+}
+
+type smsVerifyRequest struct {
+	Phone    string `json:"phone"`
+	Scene    string `json:"scene"`
+	Code     string `json:"code"`
+	DeviceID string `json:"deviceId"`
 }
 
 type refreshRequest struct {
@@ -62,6 +71,28 @@ func AuthCaptcha(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	OK(w, map[string]any{"id": id, "image": image, "expiresIn": expiresIn})
+}
+
+func AuthSmsVerify(w http.ResponseWriter, r *http.Request) {
+	var request smsVerifyRequest
+	_ = json.NewDecoder(r.Body).Decode(&request)
+	meta := requestMeta(r)
+	meta.DeviceID = strings.TrimSpace(firstNonEmpty(request.DeviceID, meta.DeviceID))
+	scene := model.VerificationScene(strings.TrimSpace(request.Scene))
+	if scene == model.SceneLogin {
+		Fail(w, "请使用短信登录接口")
+		return
+	}
+	if !model.ValidVerificationScene(scene) {
+		Fail(w, "无效的验证码场景")
+		return
+	}
+	ticket, expiresIn, err := service.VerifySmsAndIssueTicket(scene, request.Phone, request.Code, meta)
+	if err != nil {
+		FailError(w, err)
+		return
+	}
+	OK(w, map[string]any{"smsTicket": ticket, "expiresInSeconds": expiresIn})
 }
 
 func AuthSendSms(w http.ResponseWriter, r *http.Request) {
@@ -100,7 +131,7 @@ func AuthPasswordReset(w http.ResponseWriter, r *http.Request) {
 	}
 	meta := requestMeta(r)
 	meta.DeviceID = strings.TrimSpace(firstNonEmpty(request.DeviceID, meta.DeviceID))
-	if err := service.ResetPassword(request.Phone, request.Code, request.NewPassword, meta); err != nil {
+	if err := service.ResetPassword(request.Phone, request.Code, strings.TrimSpace(request.SmsTicket), request.NewPassword, meta); err != nil {
 		FailError(w, err)
 		return
 	}

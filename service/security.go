@@ -35,6 +35,21 @@ func NormalizePhone(phone string) (string, error) {
 	return phone, nil
 }
 
+func ValidateAccountName(name string) (string, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return "", safeMessageError{message: "昵称不能为空"}
+	}
+	if strings.ContainsAny(name, " \t\r\n") {
+		return "", safeMessageError{message: "昵称不能包含空格"}
+	}
+	length := len([]rune(name))
+	if length < 2 || length > 32 {
+		return "", safeMessageError{message: "昵称长度为 2～32 个字符"}
+	}
+	return name, nil
+}
+
 func ValidatePassword(password string) error {
 	password = strings.TrimSpace(password)
 	if len(password) < 8 {
@@ -149,7 +164,8 @@ func clearLoginFailure(username string, ip string) {
 }
 
 func smsCodeHash(scene model.VerificationScene, phone string, code string) string {
-	mac := hmac.New(sha256.New, []byte(config.Cfg.JWTSecret))
+	code = normalizeSmsCode(code)
+	mac := hmac.New(sha256.New, []byte(config.Cfg.JWTSecret+":sms-code-v1"))
 	_, _ = mac.Write([]byte(fmt.Sprintf("%s:%s:%s", scene, phone, code)))
 	return hex.EncodeToString(mac.Sum(nil))
 }

@@ -45,18 +45,18 @@ func BindPhone(userID string, newPhone string, newCode string, oldCode string) e
 	if err != nil || !ok {
 		return safeMessageError{message: "用户不存在"}
 	}
-	if strings.TrimSpace(user.Phone) != "" {
-		if err := verifySmsCode(model.SceneReset, user.Phone, oldCode); err != nil {
-			return safeMessageError{message: "原手机号验证码错误或已过期"}
-		}
-	}
-	if err := verifySmsCode(model.SceneBind, newPhone, newCode); err != nil {
-		return err
-	}
 	if existing, taken, err := repository.GetUserByPhone(newPhone); err != nil {
 		return err
 	} else if taken && existing.ID != userID {
 		return safeMessageError{message: "手机号已被其他账号使用"}
+	}
+	if strings.TrimSpace(user.Phone) != "" {
+		if err := verifySmsCodeOneShot(model.SceneReset, user.Phone, oldCode); err != nil {
+			return safeMessageError{message: "原手机号验证码错误或已过期"}
+		}
+	}
+	if err := verifySmsCodeOneShot(model.SceneBind, newPhone, newCode); err != nil {
+		return err
 	}
 	return repository.UpdateUserPhone(user.ID, newPhone, now())
 }
@@ -70,13 +70,12 @@ func DeleteAccount(userID string, code string) error {
 	if strings.TrimSpace(user.Phone) == "" {
 		return safeMessageError{message: "请先绑定手机号后再注销"}
 	}
-	if err := verifySmsCode(model.SceneReset, user.Phone, code); err != nil {
+	if err := verifySmsCodeOneShot(model.SceneReset, user.Phone, code); err != nil {
 		return err
 	}
 	user.Status = model.UserStatusBan
 	user.Phone = ""
 	user.Username = user.Username + "_deleted_" + user.ID[len(user.ID)-6:]
-	user.DisplayName = "已注销用户"
 	user.Password = ""
 	user.UpdatedAt = now()
 	if _, err := repository.SaveUser(user); err != nil {

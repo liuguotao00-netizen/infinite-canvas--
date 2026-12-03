@@ -140,8 +140,18 @@ func LoginByPassword(username string, password string, meta SessionMeta) (model.
 	return newSession(user, meta)
 }
 
-// RegisterAccount 用户名+手机号+验证码注册。
-func RegisterAccount(username string, password string, phone string, code string, agreed bool, meta SessionMeta) (model.AuthSession, error) {
+// VerifySmsAndIssueTicket 验码换票：多步业务先调用本接口，再在注册/找回密码时携带 smsTicket。
+func VerifySmsAndIssueTicket(scene model.VerificationScene, phone string, code string, meta SessionMeta) (string, int, error) {
+	settings, err := repository.GetSettings()
+	if err != nil {
+		return "", 0, err
+	}
+	settings = normalizeSettings(settings)
+	return ExchangeSmsCodeForTicket(scene, phone, code, meta.DeviceID, smsCodeTTLSeconds(settings.Private.Auth.Sms))
+}
+
+// RegisterAccount 用户名+手机号+短信凭证注册。
+func RegisterAccount(username string, password string, phone string, code string, smsTicket string, agreed bool, meta SessionMeta) (model.AuthSession, error) {
 	settings, err := repository.GetSettings()
 	if err != nil {
 		return model.AuthSession{}, err
@@ -157,15 +167,12 @@ func RegisterAccount(username string, password string, phone string, code string
 	if err != nil {
 		return model.AuthSession{}, err
 	}
-	if err := verifySmsCode(model.SceneRegister, phone, code); err != nil {
-		return model.AuthSession{}, err
-	}
 	if err := ValidatePassword(password); err != nil {
 		return model.AuthSession{}, err
 	}
-	username = strings.TrimSpace(username)
-	if strings.ContainsAny(username, " \t\r\n") || username == "" {
-		return model.AuthSession{}, safeMessageError{message: "用户名不能为空且不能包含空格"}
+	username, err = ValidateAccountName(username)
+	if err != nil {
+		return model.AuthSession{}, err
 	}
 	if _, ok, err := repository.GetUserByUsername(username); err != nil || ok {
 		if err != nil {
@@ -179,6 +186,11 @@ func RegisterAccount(username string, password string, phone string, code string
 		}
 		return model.AuthSession{}, safeMessageError{message: "手机号已被注册"}
 	}
+	smsTTL := smsCodeTTLSeconds(settings.Private.Auth.Sms)
+	ticket, err := ResolveSmsProof(model.SceneRegister, phone, code, smsTicket, meta.DeviceID, smsTTL)
+	if err != nil {
+		return model.AuthSession{}, err
+	}
 	hash, err := hashPassword(password)
 	if err != nil {
 		return model.AuthSession{}, err
@@ -189,7 +201,6 @@ func RegisterAccount(username string, password string, phone string, code string
 		Username:          username,
 		Password:          hash,
 		Phone:             phone,
-		DisplayName:       model.MaskPhone(phone),
 		Role:              model.UserRoleUser,
 		Status:            model.UserStatusActive,
 		PasswordUpdatedAt: timestamp,
@@ -199,6 +210,7 @@ func RegisterAccount(username string, password string, phone string, code string
 	if err != nil {
 		return model.AuthSession{}, err
 	}
+	ConsumeSmsTicket(model.SceneRegister, phone, ticket)
 	recordLoginLog(user.ID, username, "register", "success", "", meta)
 	return newSession(user, meta)
 }
@@ -217,7 +229,7 @@ func LoginBySms(phone string, code string, meta SessionMeta) (model.AuthSession,
 	if !settings.Public.Auth.Sms.Enabled {
 		return model.AuthSession{}, safeMessageError{message: "短信登录未开启"}
 	}
-	if err := verifySmsCode(model.SceneLogin, phone, code); err != nil {
+	if err := verifySmsCodeOneShot(model.SceneLogin, phone, code); err != nil {
 		recordLoginLog("", phone, "sms", "fail", "验证码错误", meta)
 		return model.AuthSession{}, err
 	}
@@ -247,13 +259,10 @@ func LoginBySms(phone string, code string, meta SessionMeta) (model.AuthSession,
 	return newSession(user, meta)
 }
 
-// ResetPassword 通过短信验证码重置密码。
-func ResetPassword(phone string, code string, newPassword string, meta SessionMeta) error {
+// ResetPassword 通过短信凭证重置密码。
+func ResetPassword(phone string, code string, smsTicket string, newPassword string, meta SessionMeta) error {
 	phone, err := NormalizePhone(phone)
 	if err != nil {
-		return err
-	}
-	if err := verifySmsCode(model.SceneReset, phone, code); err != nil {
 		return err
 	}
 	user, ok, err := repository.GetUserByPhone(phone)
@@ -261,9 +270,19 @@ func ResetPassword(phone string, code string, newPassword string, meta SessionMe
 		return err
 	}
 	if !ok {
-		return safeMessageError{message: "验证码错误或已过期"}
+		return safeMessageError{message: "该手机号未注册"}
 	}
 	if err := ValidatePassword(newPassword); err != nil {
+		return err
+	}
+	settings, err := repository.GetSettings()
+	if err != nil {
+		return err
+	}
+	settings = normalizeSettings(settings)
+	smsTTL := smsCodeTTLSeconds(settings.Private.Auth.Sms)
+	ticket, err := ResolveSmsProof(model.SceneReset, phone, code, smsTicket, meta.DeviceID, smsTTL)
+	if err != nil {
 		return err
 	}
 	hash, err := hashPassword(newPassword)
@@ -273,6 +292,7 @@ func ResetPassword(phone string, code string, newPassword string, meta SessionMe
 	if err := repository.UpdateUserPassword(user.ID, hash, now()); err != nil {
 		return err
 	}
+	ConsumeSmsTicket(model.SceneReset, phone, ticket)
 	_ = RevokeUserSessions(user.ID, "")
 	return nil
 }
@@ -299,7 +319,6 @@ func createAutoSmsUser(phone string) (model.User, error) {
 		ID:          newID("user"),
 		Username:    username,
 		Phone:       phone,
-		DisplayName: model.MaskPhone(phone),
 		Role:        model.UserRoleUser,
 		Status:      model.UserStatusActive,
 		CreatedAt:   timestamp,

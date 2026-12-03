@@ -20,8 +20,6 @@ type saveUserRequest struct {
 	Username    string           `json:"username"`
 	Password    string           `json:"password"`
 	Phone       string           `json:"phone"`
-	Email       string           `json:"email"`
-	DisplayName string           `json:"displayName"`
 	Role        model.UserRole   `json:"role"`
 	Status      model.UserStatus `json:"status"`
 }
@@ -39,7 +37,7 @@ func Register(w http.ResponseWriter, r *http.Request) {
 	}
 	meta := requestMeta(r)
 	meta.DeviceID = strings.TrimSpace(firstNonEmpty(request.DeviceID, meta.DeviceID))
-	session, err := service.RegisterAccount(request.Username, request.Password, request.Phone, request.Code, request.Agreed, meta)
+	session, err := service.RegisterAccount(request.Username, request.Password, request.Phone, request.Code, strings.TrimSpace(request.SmsTicket), request.Agreed, meta)
 	if err != nil {
 		FailError(w, err)
 		return
@@ -100,8 +98,6 @@ func AdminSaveUser(w http.ResponseWriter, r *http.Request) {
 		ID:          request.ID,
 		Username:    request.Username,
 		Phone:       request.Phone,
-		Email:       request.Email,
-		DisplayName: request.DisplayName,
 		Role:        request.Role,
 		Status:      request.Status,
 	}, request.Password)

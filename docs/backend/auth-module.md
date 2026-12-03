@@ -15,6 +15,10 @@
 | Service | `service/security.go` | 限流、登录锁定 |
 | Service | `service/code_redis.go` | 验证码 Redis |
 | Service | `service/settings_auth.go` | 短信配置规范化与密钥保留 |
+| Service | `service/settings_sms.go` | 管理端短信设置专用保存 |
+| Handler | `handler/settings.go` | `POST /api/admin/settings/sms` |
+| Handler | `handler/auth_sms.go` | `POST /api/auth/sms/verify` 验码换票（`smsTicket`） |
+| Service | `service/sms_ticket.go` | 多步业务短信凭证：换票 / 校验 / 作废 |
 | Service | `service/sms/` | 队列、Worker、厂商 SDK 发送 |
 
 Redis 为必需依赖；短信仅使用 `provider` 指定的一家厂商（无备用切换）。

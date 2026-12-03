@@ -11,7 +11,6 @@ export type AuthUser = {
     id: string;
     username: string;
     phoneMasked: string;
-    displayName: string;
     avatarUrl: string;
     role: UserRole;
     credits: number;
@@ -38,6 +37,7 @@ export type RegisterPayload = {
     password: string;
     phone: string;
     code: string;
+    smsTicket?: string;
     agreed: boolean;
     confirmPassword: string;
     deviceId?: string;
@@ -52,9 +52,22 @@ export type SmsLoginPayload = {
 export type ResetPasswordPayload = {
     phone: string;
     code: string;
+    smsTicket?: string;
     newPassword: string;
     confirmPassword: string;
     deviceId?: string;
+};
+
+export type SmsVerifyPayload = {
+    phone: string;
+    scene: SmsScene;
+    code: string;
+    deviceId?: string;
+};
+
+export type SmsVerifyResult = {
+    smsTicket: string;
+    expiresInSeconds: number;
 };
 
 export type SendSmsPayload = {
@@ -82,6 +95,11 @@ export async function fetchCaptcha(scene: SmsScene) {
 
 export async function sendSmsCode(payload: SendSmsPayload) {
     return apiPost<SendSmsResult>("/api/auth/sms/send", payload);
+}
+
+/** 验码换票：注册/找回密码等多步业务在验证码通过后调用，后续提交携带 smsTicket。 */
+export async function verifySmsTicket(payload: SmsVerifyPayload) {
+    return apiPost<SmsVerifyResult>("/api/auth/sms/verify", payload);
 }
 
 export async function sendBoundSmsCode(
