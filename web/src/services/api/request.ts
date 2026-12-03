@@ -1,5 +1,8 @@
 import axios from "axios";
 
+import { AUTH_REFRESH_KEY, AUTH_TOKEN_KEY, refreshSession } from "@/services/api/auth";
+import { useUserStore } from "@/stores/use-user-store";
+
 export type ApiParams = Record<string, string | string[] | number | number[] | undefined>;
 
 type ApiResponse<T> = {
@@ -51,7 +54,26 @@ export async function apiDelete<T>(url: string, token?: string) {
     });
 }
 
-async function apiRequest<T>(config: { url: string; method: "GET" | "POST" | "DELETE"; params?: ApiParams; data?: unknown; headers?: Record<string, string> }) {
+let refreshPromise: Promise<string> | null = null;
+
+async function refreshAccessToken() {
+    if (!refreshPromise) {
+        refreshPromise = (async () => {
+            const refreshToken = localStorage.getItem(AUTH_REFRESH_KEY) || "";
+            if (!refreshToken) throw new Error("登录状态已失效");
+            const session = await refreshSession(refreshToken);
+            localStorage.setItem(AUTH_TOKEN_KEY, session.token);
+            localStorage.setItem(AUTH_REFRESH_KEY, session.refreshToken);
+            useUserStore.getState().setSession(session.token, session.refreshToken, session.user);
+            return session.token;
+        })().finally(() => {
+            refreshPromise = null;
+        });
+    }
+    return refreshPromise;
+}
+
+async function apiRequest<T>(config: { url: string; method: "GET" | "POST" | "DELETE"; params?: ApiParams; data?: unknown; headers?: Record<string, string> }, retried = false) {
     let response;
     try {
         response = await axios.request<ApiResponse<T>>({
@@ -73,6 +95,24 @@ async function apiRequest<T>(config: { url: string; method: "GET" | "POST" | "DE
     }
 
     const payload = result as ApiResponse<T>;
+    if (response.status === 401 && !retried && config.url !== "/api/auth/refresh") {
+        try {
+            const token = await refreshAccessToken();
+            return apiRequest<T>(
+                {
+                    ...config,
+                    headers: {
+                        ...config.headers,
+                        Authorization: `Bearer ${token}`,
+                    },
+                },
+                true,
+            );
+        } catch {
+            localStorage.removeItem(AUTH_TOKEN_KEY);
+            localStorage.removeItem(AUTH_REFRESH_KEY);
+        }
+    }
     if (response.status < 200 || response.status >= 300 || payload.code !== 0) {
         throw new Error(payload.msg || "请求失败");
     }

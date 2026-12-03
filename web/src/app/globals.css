@@ -470,3 +470,59 @@
     animation: none;
     mix-blend-mode: normal;
 }
+
+/* 登录页：统一输入框与弱化浏览器自动填充蓝底 */
+.auth-panel .ant-form-item {
+    margin-bottom: 14px;
+}
+
+.auth-panel .ant-form-item-label > label {
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--color-muted-foreground, #78716c);
+}
+
+.auth-panel .ant-input,
+.auth-panel .ant-input-affix-wrapper,
+.auth-panel .ant-input-password {
+    min-height: 44px;
+    border-radius: 12px;
+    background: #fafaf9;
+    border-color: #e7e5e4;
+    transition:
+        border-color 0.2s ease,
+        box-shadow 0.2s ease;
+}
+
+.dark .auth-panel .ant-input,
+.dark .auth-panel .ant-input-affix-wrapper,
+.dark .auth-panel .ant-input-password {
+    background: rgba(255, 255, 255, 0.06);
+    border-color: rgba(255, 255, 255, 0.12);
+}
+
+.auth-panel .ant-input-affix-wrapper:focus-within,
+.auth-panel .ant-input:focus {
+    border-color: #a8a29e;
+    box-shadow: 0 0 0 3px rgba(168, 162, 158, 0.25);
+}
+
+.auth-panel .ant-input-affix-wrapper > input.ant-input,
+.auth-panel input.ant-input {
+    background: transparent !important;
+}
+
+.auth-panel input:-webkit-autofill,
+.auth-panel input:-webkit-autofill:hover,
+.auth-panel input:-webkit-autofill:focus {
+    -webkit-text-fill-color: inherit !important;
+    caret-color: inherit;
+    transition: background-color 99999s ease-out 0s;
+    box-shadow: 0 0 0 1000px #fafaf9 inset !important;
+}
+
+.dark .auth-panel input:-webkit-autofill,
+.dark .auth-panel input:-webkit-autofill:hover,
+.dark .auth-panel input:-webkit-autofill:focus {
+    box-shadow: 0 0 0 1000px rgba(28, 25, 23, 0.95) inset !important;
+}
