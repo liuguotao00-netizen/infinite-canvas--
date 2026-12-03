@@ -5,8 +5,9 @@ services:
     command: redis-server --appendonly yes
     volumes:
       - ./data/redis:/data
-    ports:
-      - "6379:6379"
+    # 不映射宿主机 6379，避免与宝塔自带 Redis 冲突；app 通过内部网络 redis:6379 访问
+    expose:
+      - "6379"
     restart: unless-stopped
   app:
     image: mfncanvas:latest
