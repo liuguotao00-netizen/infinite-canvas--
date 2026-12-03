@@ -109,10 +109,8 @@ func SaveAdminBasicSettings(input model.Settings) (model.Settings, error) {
 	}
 	saved = normalizeSettings(saved)
 	settings := saved
-	settings.Private.Auth = input.Private.Auth
 	settings.Private.AILog = input.Private.AILog
 	settings.Public.Auth.AllowRegister = input.Public.Auth.AllowRegister
-	settings.Public.Auth.Sms.Enabled = input.Public.Auth.Sms.Enabled
 	settings.Public.Auth.Legal = input.Public.Auth.Legal
 	settings.Public.ModelChannel.AllowCustomChannel = input.Public.ModelChannel.AllowCustomChannel
 	settings.Public.ModelChannel.AllowUserRemoteChannel = input.Public.ModelChannel.AllowUserRemoteChannel
@@ -179,6 +177,7 @@ func SaveSettings(settings model.Settings) (model.Settings, error) {
 	keepPrivateAPIKeys(&settings, saved)
 	keepPrivateAuthSecrets(&settings, saved)
 	keepPrivateStorageSecrets(&settings, saved)
+	keepPrivatePaymentSecrets(&settings, saved)
 	for _, channel := range settings.Private.Channels {
 		if _, err := ParameterTranslationModels(channel.ParameterTranslation); err != nil {
 			return model.Settings{}, fmt.Errorf("渠道 %s：%w", channel.Name, err)
@@ -443,6 +442,7 @@ func normalizePrivateSetting(setting model.PrivateSetting) model.PrivateSetting 
 	setting.AILog = normalizeAILogSetting(setting.AILog)
 	setting.Storage = normalizePrivateStorageSetting(setting.Storage)
 	setting.Auth.Sms = normalizeSmsAuthSetting(setting.Auth.Sms)
+	setting.Payment = normalizePrivatePaymentSetting(setting.Payment)
 	for i := range setting.Channels {
 		if setting.Channels[i].Protocol == "" {
 			setting.Channels[i].Protocol = "openai"
@@ -472,7 +472,8 @@ func hidePrivateAPIKeys(settings model.Settings) model.Settings {
 		settings.Private.Storage.Providers[i].SecretAccessKey = ""
 		settings.Private.Storage.Providers[i].Password = ""
 	}
-	return hidePrivateSmsSecrets(settings)
+	settings = hidePrivateSmsSecrets(settings)
+	return hidePrivatePaymentSecrets(settings)
 }
 
 func keepPrivateAPIKeys(settings *model.Settings, saved model.Settings) {

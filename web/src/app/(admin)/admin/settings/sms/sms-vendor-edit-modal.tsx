@@ -42,7 +42,7 @@ export function SmsVendorEditModal({ open, vendor, initialValues, onCancel, onSa
             open={open}
             onCancel={onCancel}
             onOk={() => void submit()}
-            destroyOnClose
+            destroyOnHidden
             width={560}
             okText="确定"
         >

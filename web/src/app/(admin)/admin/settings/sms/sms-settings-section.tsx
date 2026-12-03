@@ -9,13 +9,15 @@ import { emptySmsAuth } from "@/components/admin-settings/sms-auth-defaults";
 import type { AdminSmsAuthSetting, AdminSmsVendorSetting } from "@/services/api/admin";
 
 import { SmsVendorEditModal } from "./sms-vendor-edit-modal";
+import { SmsVendorFieldRegistry } from "./sms-vendor-field-registry";
+import type { AdminSmsSettingsFormValues } from "./sms-settings-types";
 import { SMS_VENDOR_HINTS, SMS_VENDOR_LABELS, isSmsVendorConfigured, type SmsVendorKey } from "./sms-vendor-types";
 
 export function SmsSettingsSection() {
-    const form = Form.useFormInstance();
-    const smsEnabled = Form.useWatch(["public", "auth", "sms", "enabled"], form) === true;
-    const provider = (Form.useWatch(["private", "auth", "sms", "provider"], form) as SmsVendorKey | undefined) || "aliyun";
-    const smsAuth = (Form.useWatch(["private", "auth", "sms"], form) as AdminSmsAuthSetting | undefined) || emptySmsAuth();
+    const form = Form.useFormInstance<AdminSmsSettingsFormValues>();
+    const smsEnabled = Form.useWatch("enabled", form) === true;
+    const smsAuth = (Form.useWatch("sms", form) as AdminSmsAuthSetting | undefined) || emptySmsAuth();
+    const provider = (smsAuth.provider as SmsVendorKey | undefined) || "aliyun";
     const [editingVendor, setEditingVendor] = useState<SmsVendorKey | null>(null);
 
     const vendors = useMemo(
@@ -30,15 +32,12 @@ export function SmsSettingsSection() {
     );
 
     const setActiveProvider = (key: SmsVendorKey) => {
-        form.setFieldValue(["private", "auth", "sms", "provider"], key);
+        const current = (form.getFieldValue("sms") as AdminSmsAuthSetting) || emptySmsAuth();
+        form.setFieldValue("sms", { ...current, provider: key });
     };
 
     const saveVendor = (key: SmsVendorKey, values: AdminSmsVendorSetting) => {
-        const current = (form.getFieldValue(["private", "auth", "sms"]) as AdminSmsAuthSetting) || emptySmsAuth();
-        form.setFieldValue(["private", "auth", "sms"], {
-            ...current,
-            [key]: { ...values, region: "" },
-        });
+        form.setFieldValue(["sms", key], { ...values, region: "" });
         setEditingVendor(null);
     };
 
@@ -52,12 +51,14 @@ export function SmsSettingsSection() {
                 </Flex>
             }
         >
-            <Form.Item name={["private", "auth", "sms", "provider"]} hidden>
+            <SmsVendorFieldRegistry />
+
+            <Form.Item name={["sms", "provider"]} hidden>
                 <Input />
             </Form.Item>
 
             <AdminSectionTitle tooltip="关闭后前端隐藏短信入口，仅账号密码可登录">功能开关</AdminSectionTitle>
-            <Form.Item name={["public", "auth", "sms", "enabled"]} valuePropName="checked" className="!mb-0">
+            <Form.Item name="enabled" valuePropName="checked" className="!mb-0">
                 <Switch checkedChildren="已开启" unCheckedChildren="已关闭" />
             </Form.Item>
 
@@ -66,17 +67,17 @@ export function SmsSettingsSection() {
             <AdminSectionTitle tooltip="验证码写入 Redis 的有效期、同号码同场景冷却时间与全站日发送上限。">发送策略</AdminSectionTitle>
             <Row gutter={[16, 8]}>
                 <Col xs={24} sm={8}>
-                    <Form.Item name={["private", "auth", "sms", "codeTtlSeconds"]} label="验证码有效期" extra="秒">
+                    <Form.Item name={["sms", "codeTtlSeconds"]} label="验证码有效期" extra="秒">
                         <InputNumber min={60} className="!w-full" disabled={!smsEnabled} />
                     </Form.Item>
                 </Col>
                 <Col xs={24} sm={8}>
-                    <Form.Item name={["private", "auth", "sms", "sendIntervalSeconds"]} label="重发冷却" extra="秒 · 按场景隔离">
+                    <Form.Item name={["sms", "sendIntervalSeconds"]} label="重发冷却" extra="秒 · 按场景隔离">
                         <InputNumber min={30} className="!w-full" disabled={!smsEnabled} />
                     </Form.Item>
                 </Col>
                 <Col xs={24} sm={8}>
-                    <Form.Item name={["private", "auth", "sms", "globalDailyLimit"]} label="全站日上限" extra="条">
+                    <Form.Item name={["sms", "globalDailyLimit"]} label="全站日上限" extra="条">
                         <InputNumber min={1} className="!w-full" disabled={!smsEnabled} />
                     </Form.Item>
                 </Col>
@@ -85,7 +86,7 @@ export function SmsSettingsSection() {
             <Divider className="!my-5" />
 
             <AdminSectionTitle
-                tooltip="两家厂商配置可并存，仅「当前使用」的一家参与发送。凭据在弹窗中填写，点右上角「保存短信设置」后写入服务端。"
+                tooltip="两家厂商配置可并存，仅「当前使用」的一家参与发送。弹窗确定后修改本页表单，再点「保存短信设置」写入服务端。"
                 extra={
                     smsEnabled ? null : (
                         <Typography.Text type="warning" className="text-xs">
@@ -161,38 +162,34 @@ export function SmsSettingsSection() {
                             <Flex vertical gap={4}>
                                 <Row gutter={[16, 8]}>
                                     <Col xs={12} sm={6}>
-                                        <Form.Item name={["private", "auth", "sms", "phoneHourlyLimit"]} label="手机号 / 小时">
+                                        <Form.Item name={["sms", "phoneHourlyLimit"]} label="手机号 / 小时">
                                             <InputNumber min={1} className="!w-full" disabled={!smsEnabled} />
                                         </Form.Item>
                                     </Col>
                                     <Col xs={12} sm={6}>
-                                        <Form.Item name={["private", "auth", "sms", "phoneDailyLimit"]} label="手机号 / 日">
+                                        <Form.Item name={["sms", "phoneDailyLimit"]} label="手机号 / 日">
                                             <InputNumber min={1} className="!w-full" disabled={!smsEnabled} />
                                         </Form.Item>
                                     </Col>
                                     <Col xs={12} sm={6}>
-                                        <Form.Item name={["private", "auth", "sms", "ipHourlyLimit"]} label="IP / 小时">
+                                        <Form.Item name={["sms", "ipHourlyLimit"]} label="IP / 小时">
                                             <InputNumber min={1} className="!w-full" disabled={!smsEnabled} />
                                         </Form.Item>
                                     </Col>
                                     <Col xs={12} sm={6}>
-                                        <Form.Item name={["private", "auth", "sms", "ipDailyLimit"]} label="IP / 日">
+                                        <Form.Item name={["sms", "ipDailyLimit"]} label="IP / 日">
                                             <InputNumber min={1} className="!w-full" disabled={!smsEnabled} />
                                         </Form.Item>
                                     </Col>
                                 </Row>
                                 <Row gutter={16}>
                                     <Col xs={24} md={12}>
-                                        <Form.Item name={["private", "auth", "sms", "phoneBlacklist"]} label="手机号黑名单">
+                                        <Form.Item name={["sms", "phoneBlacklist"]} label="手机号黑名单">
                                             <Select mode="tags" open={false} placeholder="输入后回车添加" disabled={!smsEnabled} />
                                         </Form.Item>
                                     </Col>
                                     <Col xs={24} md={12}>
-                                        <Form.Item name={["private", "auth", "sms", "ipBlacklist"]} label="IP 黑名单">
-                                            <Select mode="tags" open={false} placeholder="输入后回车添加" disabled={!smsEnabled} />
-                                        </Form.Item>
-                                    </Col>
-                                </Row>
+                                        <Form.Item name={["sms", "ipBlacklist"]} label="IP 黑名单">
                             </Flex>
                         ),
                     },

@@ -74,6 +74,36 @@ func AdminSavePublicSettings(w http.ResponseWriter, r *http.Request) {
 	OK(w, result)
 }
 
+func AdminSavePaymentSettings(w http.ResponseWriter, r *http.Request) {
+	var settings model.Settings
+	_ = json.NewDecoder(r.Body).Decode(&settings)
+	result, err := service.SaveAdminPaymentSettings(settings)
+	if err != nil {
+		FailError(w, err)
+		return
+	}
+	OK(w, result)
+}
+
+type adminSmsSettingsRequest struct {
+	Enabled bool                `json:"enabled"`
+	Sms     model.SmsAuthSetting `json:"sms"`
+}
+
+func AdminSaveSmsSettings(w http.ResponseWriter, r *http.Request) {
+	var request adminSmsSettingsRequest
+	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+		Fail(w, "请求体格式不正确")
+		return
+	}
+	result, err := service.SaveAdminSmsSettings(request.Enabled, request.Sms)
+	if err != nil {
+		FailError(w, err)
+		return
+	}
+	OK(w, result)
+}
+
 func AdminSaveBasicSettings(w http.ResponseWriter, r *http.Request) {
 	var settings model.Settings
 	_ = json.NewDecoder(r.Body).Decode(&settings)
