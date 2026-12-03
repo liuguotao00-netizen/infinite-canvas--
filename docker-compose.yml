@@ -24,5 +24,6 @@ services:
     volumes:
       - ./data:/app/data
     ports:
-      - "3000:3000"
+      # 宿主机 3001，避免与宝塔其他站点占用的 3000 冲突；容器内仍为 3000
+      - "3001:3000"
     restart: unless-stopped
