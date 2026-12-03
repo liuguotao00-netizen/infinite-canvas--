@@ -1,6 +1,6 @@
 "use client";
 
-import { DeleteOutlined, EditOutlined, PlusOutlined, ReloadOutlined, SearchOutlined } from "@ant-design/icons";
+import { DeleteOutlined, EditOutlined, LogoutOutlined, PlusOutlined, ReloadOutlined, SearchOutlined } from "@ant-design/icons";
 import { ProTable, type ProColumns } from "@ant-design/pro-components";
 import { Avatar, Button, Card, Col, Divider, Flex, Form, Input, InputNumber, Modal, Row, Select, Space, Tag, Tooltip, Typography } from "antd";
 import dayjs from "dayjs";
@@ -22,7 +22,7 @@ const statusOptions = [
 ];
 
 export default function AdminUsersPage() {
-    const { users, keyword, page, pageSize, total, isLoading, searchUsers, changePage, changePageSize, resetFilters, refreshUsers, saveUser: saveAdminUser, adjustCredits, deleteUser } = useAdminUsers();
+    const { users, keyword, page, pageSize, total, isLoading, searchUsers, changePage, changePageSize, resetFilters, refreshUsers, saveUser: saveAdminUser, adjustCredits, deleteUser, revokeSessions } = useAdminUsers();
     const [form] = Form.useForm<UserFormValues>();
     const [keywordText, setKeywordText] = useState(keyword);
     const [editingUser, setEditingUser] = useState<Partial<AdminUser> | null>(null);
@@ -85,10 +85,10 @@ export default function AdminUsersPage() {
             render: (_, item) => <Typography.Text>{item.credits}</Typography.Text>,
         },
         {
-            title: "Linux.do",
-            dataIndex: "linuxDoId",
+            title: "手机号",
+            dataIndex: "phone",
             width: 140,
-            render: (_, item) => <Typography.Text type="secondary">{item.linuxDoId || "-"}</Typography.Text>,
+            render: (_, item) => <Typography.Text type="secondary">{item.phone ? `${item.phone.slice(0, 3)}****${item.phone.slice(-4)}` : "-"}</Typography.Text>,
         },
         {
             title: "最近登录",
@@ -99,11 +99,14 @@ export default function AdminUsersPage() {
         {
             title: "操作",
             key: "actions",
-            width: 96,
+            width: 132,
             render: (_, item) => (
                 <Space size={4}>
                     <Tooltip title="编辑">
                         <Button type="text" size="small" icon={<EditOutlined />} onClick={() => setEditingUser(item)} />
+                    </Tooltip>
+                    <Tooltip title="强制下线全部设备">
+                        <Button type="text" size="small" icon={<LogoutOutlined />} onClick={() => void revokeSessions(item)} />
                     </Tooltip>
                     <Tooltip title="删除">
                         <Button danger type="text" size="small" icon={<DeleteOutlined />} onClick={() => setDeletingUser(item)} />
@@ -123,7 +126,7 @@ export default function AdminUsersPage() {
                                 <Form.Item label="关键词">
                                     <Input.Search
                                         value={keywordText}
-                                        placeholder="搜索用户名、昵称、邮箱或 Linux.do ID"
+                                        placeholder="搜索用户名、昵称、邮箱或手机号"
                                         allowClear
                                         enterButton={<SearchOutlined />}
                                         onSearch={() => searchUsers(keywordText)}
@@ -206,6 +209,9 @@ export default function AdminUsersPage() {
                         <Col span={12}>
                             <Form.Item name="email" label="邮箱">
                                 <Input />
+                            </Form.Item>
+                            <Form.Item name="phone" label="手机号">
+                                <Input placeholder="11 位手机号" maxLength={11} />
                             </Form.Item>
                         </Col>
                         <Col span={12}>

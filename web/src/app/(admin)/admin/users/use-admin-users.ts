@@ -2,9 +2,9 @@
 
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { App } from "antd";
+import { App, Modal } from "antd";
 
-import { adjustAdminUserCredits, deleteAdminUser, fetchAdminUsers, saveAdminUser, type AdminUser } from "@/services/api/admin";
+import { adjustAdminUserCredits, deleteAdminUser, fetchAdminUsers, revokeAdminUserSessions, saveAdminUser, type AdminUser } from "@/services/api/admin";
 import { useUserStore } from "@/stores/use-user-store";
 
 const defaultPageSize = 10;
@@ -52,6 +52,15 @@ export function useAdminUsers() {
         onError: (error) => message.error(error instanceof Error ? error.message : "调整失败"),
     });
 
+    const revokeMutation = useMutation({
+        mutationFn: (id: string) => revokeAdminUserSessions(token, id),
+        onSuccess: async () => {
+            await queryClient.invalidateQueries({ queryKey: ["admin", "users"] });
+            message.success("已强制下线该用户全部设备");
+        },
+        onError: (error) => message.error(error instanceof Error ? error.message : "下线失败"),
+    });
+
     useEffect(() => {
         if (query.isError) {
             const errorMessage = query.error instanceof Error ? query.error.message : "读取用户失败";
@@ -76,7 +85,7 @@ export function useAdminUsers() {
         page,
         pageSize,
         total: data?.total || 0,
-        isLoading: query.isFetching || saveMutation.isPending || deleteMutation.isPending || creditMutation.isPending,
+        isLoading: query.isFetching || saveMutation.isPending || deleteMutation.isPending || creditMutation.isPending || revokeMutation.isPending,
         searchUsers: (value = keyword) => updateFilters({ keyword: value }),
         changePage: (value: number) => updateFilters({ page: value }),
         changePageSize: (value: number) => updateFilters({ pageSize: value }),
@@ -85,5 +94,13 @@ export function useAdminUsers() {
         saveUser: (user: Partial<AdminUser> & { password?: string }) => saveMutation.mutateAsync(user),
         adjustCredits: (id: string, credits: number) => creditMutation.mutateAsync({ id, credits }),
         deleteUser: (id: string) => deleteMutation.mutateAsync(id),
+        revokeSessions: (user: AdminUser) => {
+            Modal.confirm({
+                title: "强制下线",
+                content: `确认下线用户「${user.displayName || user.username}」的全部登录设备？`,
+                okText: "确认下线",
+                onOk: () => revokeMutation.mutateAsync(user.id!),
+            });
+        },
     };
 }

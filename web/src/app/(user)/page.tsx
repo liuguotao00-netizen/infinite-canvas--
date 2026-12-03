@@ -1,7 +1,7 @@
 "use client";
 
 import { ArrowRight } from "lucide-react";
-import { type ChangeEvent, useEffect, useRef, useState } from "react";
+import { type ChangeEvent, useEffect, useMemo, useRef, useState } from "react";
 import { App, Button, Image, Tag } from "antd";
 import { nanoid } from "nanoid";
 import { useRouter } from "next/navigation";
@@ -10,7 +10,7 @@ import { fetchPrompts, type Prompt } from "@/services/api/prompts";
 import { cn } from "@/lib/utils";
 import { uploadAssetMediaFile } from "@/services/file-storage";
 import { uploadImage } from "@/services/image-storage";
-import { useEffectiveConfig } from "@/stores/use-config-store";
+import { useConfigStore, useEffectiveConfig } from "@/stores/use-config-store";
 import { AssetPickerModal } from "./canvas/components/asset-picker-modal";
 import { CanvasAssistantComposer } from "./canvas/components/canvas-assistant-composer";
 import { useCanvasStore } from "./canvas/stores/use-canvas-store";
@@ -25,12 +25,6 @@ import {
     type InsertAssetPayload,
     type PendingAgentAsset,
 } from "./canvas/types";
-
-
-const HOME_BANNERS: HomeBanner[] = [
-    { imageUrl: "/banners/88.webp", videoUrl: "", linkUrl: "", alt: "没烦恼画布 1" },
-    { imageUrl: "/banners/metaso.png", videoUrl: "", linkUrl: "", alt: "没烦恼画布 2" },
-];
 
 function toPendingAgentAsset(payload: InsertAssetPayload, label: string): PendingAgentAsset {
     const nodeId = nanoid();
@@ -52,6 +46,18 @@ export default function IndexPage() {
     const effectiveConfig = useEffectiveConfig();
     const createProject = useCanvasStore((state) => state.createProject);
     const hydrated = useCanvasStore((state) => state.hydrated);
+    const siteBanners = useConfigStore((state) => state.publicSettings?.site?.homeBanners);
+    const homeBanners = useMemo<HomeBanner[]>(
+        () => (siteBanners || [])
+            .filter((banner) => banner.enabled !== false && banner.imageUrl.trim())
+            .map((banner, index) => ({
+                imageUrl: banner.imageUrl,
+                videoUrl: banner.videoUrl,
+                linkUrl: banner.linkUrl,
+                alt: banner.alt || `没烦恼创作 ${index + 1}`,
+            })),
+        [siteBanners],
+    );
     const [promptShowcase, setPromptShowcase] = useState<Prompt[]>([]);
     const [previewIndex, setPreviewIndex] = useState(0);
     const [previewOpen, setPreviewOpen] = useState(false);
@@ -115,8 +121,8 @@ export default function IndexPage() {
         }
         setSubmitting(true);
         const titles = new Set(useCanvasStore.getState().projects.map(({ title }) => title));
-        let title = "没烦恼画布";
-        for (let i = 1; titles.has(title); i++) title = `没烦恼画布 ${i}`;
+        let title = "没烦恼创作";
+        for (let i = 1; titles.has(title); i++) title = `没烦恼创作 ${i}`;
         const projectId = createProject(title, {
             agentConfig,
             pendingAgentRequest: { prompt: text, assets: pendingAssets.filter((asset) => referenceIds.includes(asset.nodeId)), skills: selectedSkills },
@@ -135,7 +141,7 @@ export default function IndexPage() {
         <main className="relative h-full overflow-x-hidden overflow-y-auto bg-background bg-[radial-gradient(#e5e7eb_1px,transparent_1px)] [background-size:16px_16px] text-stone-950 dark:bg-[radial-gradient(rgba(245,245,244,.18)_1px,transparent_1px)] dark:text-stone-100">
             <section className="relative mx-auto min-h-[calc(100vh-4rem)] max-w-7xl px-6">
                 <section className="relative flex min-h-[620px] flex-col items-center justify-center py-10 sm:py-14">
-                    <HomeBannerCarousel banners={HOME_BANNERS} />
+                    <HomeBannerCarousel banners={homeBanners} />
                     <div className="mt-12 w-full max-w-[820px]">
                         <CanvasAssistantComposer
                             prompt={prompt}

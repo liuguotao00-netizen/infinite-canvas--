@@ -22,7 +22,7 @@ export type AdminUser = {
     avatarUrl: string;
     role: "user" | "admin";
     credits: number;
-    linuxDoId: string;
+    phone: string;
     status: "active" | "ban";
     lastLoginAt: string;
     createdAt: string;
@@ -240,18 +240,108 @@ export type AdminPublicModelChannelInfo = {
     workflows?: WorkflowSummary[];
 };
 
+export type AdminSiteAnnouncement = {
+    content: string;
+    enabled: boolean;
+};
+
+export type AdminSiteHomeBanner = {
+    imageUrl: string;
+    videoUrl: string;
+    linkUrl: string;
+    alt: string;
+    enabled: boolean;
+};
+
+export type AdminPublicSiteSettings = {
+    announcements: AdminSiteAnnouncement[];
+    homeBanners: AdminSiteHomeBanner[];
+};
+
+// 公共设置接口（/api/settings）在管理端公开字段之外还包含站点展示配置。
+export type PublicSettings = AdminPublicSettings & {
+    site: AdminPublicSiteSettings;
+};
+
 export type AdminPublicSettings = {
     modelChannel: AdminPublicModelChannelSettings;
     auth: {
         allowRegister: boolean;
-        linuxDo: {
-            enabled: boolean;
-        };
+        sms: { enabled: boolean };
+        legal: { termsUrl: string; privacyUrl: string };
     };
     storage: {
         mode: string;
         allowUserProvider: boolean;
     };
+};
+
+export type AdminSmsTemplateSetting = {
+    login: string;
+    register: string;
+    resetPassword: string;
+    bind: string;
+};
+
+export type AdminSmsVendorSetting = {
+    accessKeyId: string;
+    accessKeySecret: string;
+    region: string;
+    sdkAppId: string;
+    signName: string;
+    templates: AdminSmsTemplateSetting;
+};
+
+export type AdminSmsAuthSetting = {
+    provider: "aliyun" | "tencent" | "";
+    codeTtlSeconds: number;
+    sendIntervalSeconds: number;
+    phoneHourlyLimit: number;
+    phoneDailyLimit: number;
+    ipHourlyLimit: number;
+    ipDailyLimit: number;
+    globalDailyLimit: number;
+    phoneBlacklist: string[];
+    ipBlacklist: string[];
+    aliyun: AdminSmsVendorSetting;
+    tencent: AdminSmsVendorSetting;
+};
+
+export type AdminSmsLog = {
+    id: string;
+    requestId: string;
+    phoneMasked: string;
+    scene: string;
+    provider: string;
+    templateId: string;
+    status: "pending" | "sent" | "failed";
+    attempts: number;
+    lastErrorCode: string;
+    lastError: string;
+    latencyMs: number;
+    ip: string;
+    createdAt: string;
+};
+
+export type AdminLoginLog = {
+    id: string;
+    userId: string;
+    username: string;
+    method: string;
+    result: string;
+    reason: string;
+    ip: string;
+    createdAt: string;
+};
+
+export type AdminRiskEvent = {
+    id: string;
+    type: string;
+    phoneMasked: string;
+    ip: string;
+    scene: string;
+    detail: string;
+    createdAt: string;
 };
 
 export type AdminStorageProvider = {
@@ -292,10 +382,7 @@ export type AdminPrivateSettings = {
         };
     };
     auth: {
-        linuxDo: {
-            clientId: string;
-            clientSecret: string;
-        };
+        sms: AdminSmsAuthSetting;
     };
     storage: {
         mode: string;
@@ -357,6 +444,35 @@ export async function saveAdminSettings(token: string, settings: AdminSettings) 
     return apiPost<AdminSettings>("/api/admin/settings", settings, token);
 }
 
+export async function saveAdminPublicSettings(token: string, settings: AdminPublicSettings) {
+    return apiPost<AdminPublicSettings>("/api/admin/settings/public", settings, token);
+}
+
+export async function saveAdminBasicSettings(token: string, settings: AdminSettings) {
+    return apiPost<AdminSettings>("/api/admin/settings/basic", settings, token);
+}
+
+export async function saveAdminStorageSettings(token: string, settings: AdminSettings) {
+    return apiPost<AdminSettings>("/api/admin/settings/storage", settings, token);
+}
+
+export async function saveAdminChannelSettings(token: string, settings: AdminSettings) {
+    return apiPost<AdminSettings>("/api/admin/settings/channels", settings, token);
+}
+
+export type AdminSiteSettingPayload = {
+    announcements?: AdminSiteAnnouncement[];
+    homeBanners?: AdminSiteHomeBanner[];
+};
+
+export function fetchAdminSiteSetting(token: string) {
+    return apiGet<AdminPublicSiteSettings>("/api/admin/site", undefined, token);
+}
+
+export function saveAdminSiteSetting(token: string, site: AdminSiteSettingPayload) {
+    return apiPost<AdminPublicSiteSettings>("/api/admin/site", site, token);
+}
+
 export type AdminChannelActionRequest = {
     index?: number;
     channel: AdminModelChannel;
@@ -381,4 +497,24 @@ export type StorageCapacityResult = {
 
 export async function measureAdminStorageProvider(token: string, payload: { index: number; provider: AdminStorageProvider }) {
     return apiPost<StorageCapacityResult>("/api/admin/storage/measure", payload, token);
+}
+
+export async function fetchAdminSmsLogs(token: string, query: AdminUserQuery & { scene?: string; status?: string; provider?: string } = {}) {
+    return apiGet<{ items: AdminSmsLog[]; total: number }>("/api/admin/sms-logs", compactApiParams(query), token);
+}
+
+export async function fetchAdminSmsStats(token: string, date?: string) {
+    return apiGet<{ todayTotal: number; todaySent: number; todayFailed: number; todayPending: number; successRate: number }>("/api/admin/sms-logs/stats", date ? { date } : undefined, token);
+}
+
+export async function fetchAdminLoginLogs(token: string, query: AdminUserQuery & { method?: string; result?: string } = {}) {
+    return apiGet<{ items: AdminLoginLog[]; total: number }>("/api/admin/security-logs/login", compactApiParams(query), token);
+}
+
+export async function fetchAdminRiskEvents(token: string, query: AdminUserQuery & { type?: string } = {}) {
+    return apiGet<{ items: AdminRiskEvent[]; total: number }>("/api/admin/security-logs/risk", compactApiParams(query), token);
+}
+
+export async function revokeAdminUserSessions(token: string, userId: string) {
+    return apiPost<boolean>(`/api/admin/users/${encodeURIComponent(userId)}/revoke-sessions`, {}, token);
 }
