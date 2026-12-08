@@ -38,9 +38,8 @@ async function requestVideoAnalysis<T>(token: string, suffix: string, init: Requ
 
 export async function analyzeCanvasVideo(input: VideoAnalysisInput): Promise<CanvasAgentToolResult> {
     const { token, signal, question, nodeId, detailed = false } = input;
-    const browserStorage = input.storageKey?.startsWith("server:webdav:") ||
-        input.source.includes("direct=1") || input.source.startsWith("/webdav-media/");
-    const source = !browserStorage && (/^https?:\/\//i.test(input.source) || input.source.startsWith("/api/files/"))
+    const legacyDirectKey = input.storageKey?.startsWith("server:webdav:");
+    const source = !legacyDirectKey && (/^https?:\/\//i.test(input.source) || input.source.startsWith("/api/files/"))
         ? input.source
         : await resolveMediaUrl(input.storageKey, input.source);
     signal.throwIfAborted();
@@ -49,8 +48,7 @@ export async function analyzeCanvasVideo(input: VideoAnalysisInput): Promise<Can
     const url = new URL(source, window.location.href);
     const form = new FormData();
     const remote = url.protocol === "https:" || url.protocol === "http:";
-    const useURL = remote && !(browserStorage && url.origin === window.location.origin &&
-        (url.searchParams.get("direct") === "1" || url.pathname.startsWith("/webdav-media/")));
+    const useURL = remote;
     let session: VideoAnalysisSession | undefined;
     let sentFrames = 0;
 
@@ -98,7 +96,7 @@ export async function analyzeCanvasVideo(input: VideoAnalysisInput): Promise<Can
                     signal.throwIfAborted();
                     const rangeEnd = ranges[rangeIndex].endMs;
                     const until = Math.min(rangeEnd, cursor + (original ? 250 : 4_000));
-                    const batch = await requestVideoAnalysis<VideoAnalysisFrames>(token, path + "/frames", {
+                    const batch: { data: VideoAnalysisFrames; status: number; message: string } = await requestVideoAnalysis<VideoAnalysisFrames>(token, path + "/frames", {
                         method: "POST",
                         headers: { "Content-Type": "application/json" },
                         body: JSON.stringify({ startMs: cursor, endMs: until, original, detailed, previousFrameUs }),
@@ -109,7 +107,7 @@ export async function analyzeCanvasVideo(input: VideoAnalysisInput): Promise<Can
 
                     if (!batch.data.frames.length && canReview) windowsWithoutFrames += 1;
                     const repeats: Array<{ timestampMs: number; sameAsMs: number }> = [];
-                    const frames = batch.data.frames.filter((frame) => {
+                    const frames = batch.data.frames.filter((frame: VideoAnalysisFrame) => {
                         const newTime = !sampledTimes.has(frame.timestampMs);
                         sampledTimes.add(frame.timestampMs);
                         const sameAsMs = seen.get(frame.digest);

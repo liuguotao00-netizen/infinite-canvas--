@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 
 import { type EditorMode } from "@/components/admin-settings/settings-constants";
 import { collectSettings, getJsonError, normalizePublicSetting, normalizeSettings, parseTabJson } from "@/components/admin-settings/settings-normalize";
-import { fetchAdminSettings, fetchAdminSiteSetting, saveAdminPublicSettings, type AdminModelChannel, type AdminModelCost, type AdminPublicSiteSettings, type AdminSettings } from "@/services/api/admin";
+import { fetchAdminSettings, fetchAdminSiteSetting, saveAdminPublicSettings, type AdminModelChannel, type AdminPublicSiteSettings, type AdminSettings } from "@/services/api/admin";
 import { useConfigStore } from "@/stores/use-config-store";
 import { useUserStore } from "@/stores/use-user-store";
 
@@ -17,7 +17,6 @@ export function usePublicSettings(form: FormInstance<AdminSettings>) {
     const [editorMode, setEditorMode] = useState<EditorMode>("visual");
     const [jsonText, setJsonText] = useState("");
     const [channels, setChannels] = useState<AdminModelChannel[]>([]);
-    const [modelCosts, setModelCosts] = useState<AdminModelCost[]>([]);
     const [site, setSite] = useState<AdminPublicSiteSettings>({ announcements: [], homeBanners: [] });
     const [isLoading, setIsLoading] = useState(false);
     const [isSaving, setIsSaving] = useState(false);
@@ -26,7 +25,6 @@ export function usePublicSettings(form: FormInstance<AdminSettings>) {
     const applyPublicSettings = (settings: AdminSettings) => {
         form.setFieldsValue(settings);
         setChannels(settings.private.channels);
-        setModelCosts(settings.public.modelChannel.modelCosts);
         setJsonText(JSON.stringify(settings.public, null, 2));
     };
 
@@ -51,7 +49,6 @@ export function usePublicSettings(form: FormInstance<AdminSettings>) {
 
     useEffect(() => {
         void loadSettings();
-        // 只在登录态变化时重新加载。
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [token]);
 
@@ -63,7 +60,6 @@ export function usePublicSettings(form: FormInstance<AdminSettings>) {
         try {
             const savedPublic = normalizePublicSetting(await saveAdminPublicSettings(token, values.public));
             form.setFieldsValue({ public: savedPublic });
-            setModelCosts(savedPublic.modelChannel.modelCosts);
             setJsonText(JSON.stringify(savedPublic, null, 2));
             await useConfigStore
                 .getState()
@@ -89,7 +85,6 @@ export function usePublicSettings(form: FormInstance<AdminSettings>) {
             return;
         }
         form.setFieldsValue({ public: parsed } as Partial<AdminSettings>);
-        setModelCosts(parsed.modelChannel.modelCosts);
         setEditorMode(nextMode);
     };
 
@@ -99,7 +94,6 @@ export function usePublicSettings(form: FormInstance<AdminSettings>) {
             message.error("JSON 格式不正确");
             return;
         }
-        setModelCosts(parsed.modelChannel.modelCosts);
         setJsonText(JSON.stringify(parsed, null, 2));
     };
 
@@ -110,8 +104,6 @@ export function usePublicSettings(form: FormInstance<AdminSettings>) {
         jsonText,
         setJsonText,
         channels,
-        modelCosts,
-        setModelCosts,
         site,
         setSite,
         isLoading,

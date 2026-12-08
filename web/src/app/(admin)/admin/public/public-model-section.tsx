@@ -1,60 +1,54 @@
 "use client";
 
 import { Col, Form, Input, Row, Select, Typography, type FormInstance } from "antd";
-import { useMemo } from "react";
 
 import { useChannelCatalog } from "@/components/admin-settings/use-channel-catalog";
-import type { AdminModelChannel, AdminModelCost, AdminSettings } from "@/services/api/admin";
-import { filterChannelModelsByCapability } from "@/stores/use-config-store";
-
-import { ModelCostTable } from "./model-cost-table";
+import type { AdminModelChannel, AdminSettings } from "@/services/api/admin";
 
 type PublicModelSectionProps = {
     form: FormInstance<AdminSettings>;
     channels: AdminModelChannel[];
-    modelCosts: AdminModelCost[];
-    setModelCosts: (items: AdminModelCost[]) => void;
 };
 
-export function PublicModelSection({ form, channels, modelCosts, setModelCosts }: PublicModelSectionProps) {
-    const { models: channelModels, workflows: channelWorkflows, modelLabel } = useChannelCatalog(channels);
+export function PublicModelSection({ form, channels }: PublicModelSectionProps) {
+    const { modelLabel } = useChannelCatalog(channels);
     const publicModels = Form.useWatch(["public", "modelChannel", "availableModels"], form) || [];
-    const publicWorkflows = Form.useWatch(["public", "modelChannel", "availableWorkflows"], form) || [];
-    const publicVideoModels = useMemo(() => new Set(filterChannelModelsByCapability(channels, "video", publicModels)), [channels, publicModels]);
     const publicModelLabel = (model: string) =>
         modelLabel(
             model,
             channels.find((channel) => channel.protocol === "autodl" && channel.models.includes(model)),
         );
 
+    const openedModelOptions = publicModels.map((item) => ({ label: publicModelLabel(item), value: item }));
+
     return (
         <Row gutter={16}>
             <Col span={24}>
-                <Form.Item name={["public", "modelChannel", "availableModels"]} label="系统可用模型(请先在私有配置里配置渠道)" extra="可选项来自已启用渠道中选择的模型，最终开放哪些模型由这里勾选决定">
-                    <Select mode="multiple" showSearch={{ optionFilterProp: ["label", "value"] }} placeholder="请选择系统可用模型" options={channelModels.map((item) => ({ label: publicModelLabel(item), value: item }))} />
+                <Form.Item name={["public", "modelChannel", "availableModels"]} hidden preserve>
+                    <Select mode="multiple" open={false} className="!hidden" options={[]} />
                 </Form.Item>
-                <Form.Item name={["public", "modelChannel", "availableWorkflows"]} label="系统可用工作流" extra="先在私有渠道启用工作流，再在这里勾选对用户开放的工作流">
-                    <Select mode="multiple" showSearch={{ optionFilterProp: ["label", "value"] }} placeholder="请选择系统可用工作流" options={channelWorkflows} />
+                <Form.Item name={["public", "modelChannel", "availableWorkflows"]} hidden preserve>
+                    <Select mode="multiple" open={false} className="!hidden" options={[]} />
                 </Form.Item>
             </Col>
             <Col xs={24} md={6}>
                 <Form.Item name={["public", "modelChannel", "defaultModel"]} label="默认模型">
-                    <Select showSearch={{ optionFilterProp: ["label", "value"] }} allowClear options={publicModels.map((item) => ({ label: publicModelLabel(item), value: item }))} />
+                    <Select showSearch={{ optionFilterProp: ["label", "value"] }} allowClear options={openedModelOptions} />
                 </Form.Item>
             </Col>
             <Col xs={24} md={6}>
                 <Form.Item name={["public", "modelChannel", "defaultImageModel"]} label="默认图片模型">
-                    <Select showSearch={{ optionFilterProp: ["label", "value"] }} allowClear options={publicModels.map((item) => ({ label: publicModelLabel(item), value: item }))} />
+                    <Select showSearch={{ optionFilterProp: ["label", "value"] }} allowClear options={openedModelOptions} />
                 </Form.Item>
             </Col>
             <Col xs={24} md={6}>
                 <Form.Item name={["public", "modelChannel", "defaultVideoModel"]} label="默认视频模型">
-                    <Select showSearch={{ optionFilterProp: ["label", "value"] }} allowClear options={publicModels.map((item) => ({ label: publicModelLabel(item), value: item }))} />
+                    <Select showSearch={{ optionFilterProp: ["label", "value"] }} allowClear options={openedModelOptions} />
                 </Form.Item>
             </Col>
             <Col xs={24} md={6}>
                 <Form.Item name={["public", "modelChannel", "defaultTextModel"]} label="默认文本模型">
-                    <Select showSearch={{ optionFilterProp: ["label", "value"] }} allowClear options={publicModels.map((item) => ({ label: publicModelLabel(item), value: item }))} />
+                    <Select showSearch={{ optionFilterProp: ["label", "value"] }} allowClear options={openedModelOptions} />
                 </Form.Item>
             </Col>
             <Col span={24}>
@@ -89,9 +83,6 @@ export function PublicModelSection({ form, channels, modelCosts, setModelCosts }
                 <Form.Item name={["public", "modelChannel", "systemPrompt"]} hidden>
                     <Input />
                 </Form.Item>
-            </Col>
-            <Col span={24}>
-                <ModelCostTable form={form} modelCosts={modelCosts} setModelCosts={setModelCosts} publicModels={publicModels} publicVideoModels={publicVideoModels} publicWorkflows={publicWorkflows} channels={channels} modelLabel={modelLabel} />
             </Col>
         </Row>
     );

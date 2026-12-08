@@ -4,6 +4,8 @@ import type { WorkflowEntry, WorkflowSummary } from "@/lib/workflow-channel";
 import { apiDelete, apiGet, apiPost, compactApiParams } from "@/services/api/request";
 import type { Prompt, PromptCategory, PromptListResponse } from "@/services/api/prompts";
 import type { AgentSkill, AgentSkillFile } from "@/services/api/agent-skills";
+import type { CreativeWorkflowRecord } from "@/services/api/user-config";
+import type { WorkflowCatalog } from "@/lib/workflow-catalog";
 
 export type AdminPromptCategory = PromptCategory;
 
@@ -147,6 +149,22 @@ export function fetchAdminAgentSkillFiles(token: string, id: string) {
 
 export function deleteAdminAgentSkill(token: string, id: string) {
     return apiDelete<boolean>(`/api/admin/agent-skills/${encodeURIComponent(id)}`, token);
+}
+
+export function fetchAdminCreativeWorkflows(token: string, catalog?: WorkflowCatalog | "pending") {
+    return apiGet<CreativeWorkflowRecord[]>("/api/admin/creative-workflows", catalog ? { catalog } : undefined, token);
+}
+
+export function saveAdminCreativeWorkflow(token: string, workflow: Partial<CreativeWorkflowRecord>) {
+    return apiPost<CreativeWorkflowRecord>("/api/admin/creative-workflows", workflow, token);
+}
+
+export function deleteAdminCreativeWorkflow(token: string, id: string) {
+    return apiDelete<boolean>(`/api/admin/creative-workflows/${encodeURIComponent(id)}`, token);
+}
+
+export function reviewAdminCreativeWorkflow(token: string, personalId: string, payload: { action: "approve" | "reject"; note?: string }) {
+    return apiPost<CreativeWorkflowRecord>(`/api/admin/creative-workflows/${encodeURIComponent(personalId)}/review`, payload, token);
 }
 
 export type AdminAssetQuery = {
@@ -470,6 +488,29 @@ export async function deleteAdminAICallLogs(token: string, olderThanDays = 7) {
     return apiDelete<{ removedFiles: number }>(`/api/admin/ai-logs?olderThanDays=${encodeURIComponent(String(olderThanDays))}`, token);
 }
 
+export type AdminOpenCatalogItem = {
+    key: string;
+    label: string;
+    source: string;
+    channelIds?: string[];
+    enabled: boolean;
+};
+
+export type AdminOpenCatalogListResponse = {
+    items: AdminOpenCatalogItem[];
+    total: number;
+    matchedKeys: string[];
+};
+
+export type AdminOpenCatalogQuery = AdminUserQuery & {
+    type?: "models" | "workflows";
+    channelId?: string;
+};
+
+export async function fetchAdminOpenCatalog(token: string, query: AdminOpenCatalogQuery = {}) {
+    return apiGet<AdminOpenCatalogListResponse>("/api/admin/open-models/catalog", compactApiParams(query), token);
+}
+
 export type AdminSettings = {
     public: AdminPublicSettings;
     private: AdminPrivateSettings;
@@ -509,7 +550,6 @@ export async function saveAdminChannelSettings(token: string, settings: AdminSet
 }
 
 export async function saveAdminPaymentSettings(token: string, settings: AdminSettings) {
-    // 与全量私有设置共用接口，避免旧版后端未注册 /settings/payment 时出现 404
     return saveAdminSettings(token, settings);
 }
 

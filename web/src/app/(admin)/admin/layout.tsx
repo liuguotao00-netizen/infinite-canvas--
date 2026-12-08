@@ -1,32 +1,78 @@
 "use client";
 
-import { AuditOutlined, CloudOutlined, FileTextOutlined, GiftOutlined, GlobalOutlined, HomeOutlined, LogoutOutlined, MessageOutlined, PictureOutlined, SettingOutlined, SafetyOutlined, ShoppingOutlined, ToolOutlined, TransactionOutlined, UserOutlined } from "@ant-design/icons";
+import { ApiOutlined, AppstoreOutlined, AuditOutlined, ClusterOutlined, FileTextOutlined, GiftOutlined, GlobalOutlined, HomeOutlined, LogoutOutlined, MessageOutlined, PictureOutlined, SettingOutlined, SafetyOutlined, ShoppingOutlined, ThunderboltOutlined, ToolOutlined, TransactionOutlined, UserOutlined, PartitionOutlined, UnorderedListOutlined } from "@ant-design/icons";
 import { Button, Flex, Layout, Menu, Typography, theme } from "antd";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import type { ReactNode } from "react";
-import { useEffect } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import { UserStatusActions } from "@/components/layout/user-status-actions";
 import { BRAND_LOGO_URL, BRAND_NAME } from "@/constant/brand";
 import { adminLayoutStyle } from "@/lib/app-theme";
 import { useUserStore } from "@/stores/use-user-store";
 
-const adminMenus = [
-    { key: "/admin/users", icon: <UserOutlined />, label: "用户管理" },
-    { key: "/admin/credit-logs", icon: <TransactionOutlined />, label: "算力点日志" },
-    { key: "/admin/credit-packages", icon: <GiftOutlined />, label: "算力套餐" },
-    { key: "/admin/payment-orders", icon: <ShoppingOutlined />, label: "充值订单" },
-    { key: "/admin/ai-logs", icon: <AuditOutlined />, label: "AI 日志" },
-    { key: "/admin/sms-logs", icon: <MessageOutlined />, label: "短信记录" },
-    { key: "/admin/security-logs", icon: <SafetyOutlined />, label: "安全日志" },
-    { key: "/admin/prompts", icon: <FileTextOutlined />, label: "提示词管理" },
-    { key: "/admin/skills", icon: <ToolOutlined />, label: "Skill 管理" },
-    { key: "/admin/assets", icon: <PictureOutlined />, label: "素材库" },
-    { key: "/admin/public", icon: <CloudOutlined />, label: "公开配置" },
-    { key: "/admin/site", icon: <GlobalOutlined />, label: "站点展示" },
-    { key: "/admin/settings", icon: <SettingOutlined />, label: "系统设置" },
+const adminMenuGroups = [
+    {
+        key: "user-mgmt",
+        label: "用户管理",
+        icon: <UserOutlined />,
+        children: [
+            { key: "/admin/users", label: "用户列表", icon: <UserOutlined />, title: "用户管理" },
+            { key: "/admin/sms-logs", label: "短信记录", icon: <MessageOutlined />, title: "短信记录" },
+            { key: "/admin/security-logs", label: "安全日志", icon: <SafetyOutlined />, title: "安全日志" },
+        ],
+    },
+    {
+        key: "package-mgmt",
+        label: "套餐管理",
+        icon: <GiftOutlined />,
+        children: [
+            { key: "/admin/credit-packages", label: "算力套餐", icon: <GiftOutlined />, title: "算力套餐" },
+            { key: "/admin/payment-orders", label: "充值订单", icon: <ShoppingOutlined />, title: "充值订单" },
+            { key: "/admin/credit-logs", label: "算力点日志", icon: <TransactionOutlined />, title: "算力点日志" },
+        ],
+    },
+    {
+        key: "ai-assets",
+        label: "AI 资产管理",
+        icon: <AppstoreOutlined />,
+        children: [
+            { key: "/admin/ai-logs", label: "AI 日志", icon: <AuditOutlined />, title: "AI 日志" },
+            { key: "/admin/prompts", label: "提示词管理", icon: <FileTextOutlined />, title: "提示词管理" },
+            { key: "/admin/skills", label: "Skill 管理", icon: <ToolOutlined />, title: "Skill 管理" },
+            { key: "/admin/workflows", label: "工作流管理", icon: <PartitionOutlined />, title: "工作流管理" },
+            { key: "/admin/assets", label: "素材库", icon: <PictureOutlined />, title: "素材库管理" },
+        ],
+    },
+    {
+        key: "model-channel",
+        label: "模型与渠道",
+        icon: <ClusterOutlined />,
+        children: [
+            { key: "/admin/channels", label: "渠道设置", icon: <ApiOutlined />, title: "渠道设置" },
+            { key: "/admin/open-models", label: "模型开放", icon: <UnorderedListOutlined />, title: "模型开放" },
+            { key: "/admin/model-config", label: "算力点配置", icon: <ThunderboltOutlined />, title: "算力点配置" },
+        ],
+    },
+    {
+        key: "system",
+        label: "系统配置",
+        icon: <SettingOutlined />,
+        children: [
+            { key: "/admin/public", label: "公开配置", icon: <GlobalOutlined />, title: "公开配置" },
+            { key: "/admin/settings", label: "系统设置", icon: <SettingOutlined />, title: "系统设置" },
+        ],
+    },
 ];
+
+const adminNavItems = adminMenuGroups.flatMap((group) => group.children);
+
+function matchAdminNavItem(pathname: string) {
+    return adminNavItems
+        .filter((item) => pathname === item.key || pathname.startsWith(`${item.key}/`))
+        .sort((a, b) => b.key.length - a.key.length)[0];
+}
 
 export default function AdminLayout({ children }: { children: ReactNode }) {
     const { token: antToken } = theme.useToken();
@@ -36,58 +82,17 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
     const user = useUserStore((state) => state.user);
     const isReady = useUserStore((state) => state.isReady);
     const logout = useUserStore((state) => state.clearSession);
-    const activeKey = pathname.startsWith("/admin/settings")
-        ? "/admin/settings"
-        : pathname.startsWith("/admin/public")
-          ? "/admin/public"
-          : pathname.startsWith("/admin/site")
-            ? "/admin/site"
-            : pathname.startsWith("/admin/assets")
-              ? "/admin/assets"
-              : pathname.startsWith("/admin/skills")
-                ? "/admin/skills"
-                : pathname.startsWith("/admin/prompts")
-                  ? "/admin/prompts"
-                  : pathname.startsWith("/admin/sms-logs")
-                    ? "/admin/sms-logs"
-                    : pathname.startsWith("/admin/security-logs")
-                      ? "/admin/security-logs"
-                      : pathname.startsWith("/admin/ai-logs")
-                        ? "/admin/ai-logs"
-                        : pathname.startsWith("/admin/credit-logs")
-                          ? "/admin/credit-logs"
-                          : pathname.startsWith("/admin/credit-packages")
-                            ? "/admin/credit-packages"
-                            : pathname.startsWith("/admin/payment-orders")
-                              ? "/admin/payment-orders"
-                              : pathname.startsWith("/admin/users")
-                            ? "/admin/users"
-                            : "";
-    const pageTitle = pathname.startsWith("/admin/settings")
-        ? "系统设置"
-        : pathname.startsWith("/admin/public")
-          ? "公开配置"
-          : pathname.startsWith("/admin/site")
-            ? "站点展示"
-            : pathname.startsWith("/admin/assets")
-              ? "素材库管理"
-              : pathname.startsWith("/admin/skills")
-                ? "Skill 管理"
-                : pathname.startsWith("/admin/prompts")
-                  ? "提示词管理"
-                  : pathname.startsWith("/admin/sms-logs")
-                    ? "短信记录"
-                    : pathname.startsWith("/admin/security-logs")
-                      ? "安全日志"
-                      : pathname.startsWith("/admin/ai-logs")
-                        ? "AI 日志"
-                        : pathname.startsWith("/admin/credit-logs")
-                          ? "算力点日志"
-                          : pathname.startsWith("/admin/credit-packages")
-                            ? "算力套餐"
-                            : pathname.startsWith("/admin/payment-orders")
-                              ? "充值订单"
-                              : "用户管理";
+    const activeNavItem = useMemo(() => matchAdminNavItem(pathname), [pathname]);
+    const activeKey = activeNavItem?.key || "";
+    const pageTitle = activeNavItem?.title || "管理后台";
+    const routeOpenKeys = useMemo(() => {
+        const group = adminMenuGroups.find((entry) => entry.children.some((item) => pathname === item.key || pathname.startsWith(`${item.key}/`)));
+        return group ? [group.key] : ["user-mgmt"];
+    }, [pathname]);
+    const [menuOpenKeys, setMenuOpenKeys] = useState<string[]>(routeOpenKeys);
+    useEffect(() => {
+        setMenuOpenKeys(routeOpenKeys);
+    }, [routeOpenKeys]);
 
     useEffect(() => {
         if (!isReady) return;
@@ -119,16 +124,24 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
                 </Flex>
                 <Menu
                     mode="inline"
-                    selectedKeys={[activeKey]}
+                    selectedKeys={activeKey ? [activeKey] : []}
+                    openKeys={menuOpenKeys}
+                    onOpenChange={setMenuOpenKeys}
                     style={adminLayoutStyle.menu}
-                    items={adminMenus.map((item) => ({
-                        ...item,
-                        label: (
-                            <Link href={item.key} style={{ color: "inherit" }}>
-                                {item.label}
-                            </Link>
-                        ),
-                        style: adminLayoutStyle.menuItem,
+                    items={adminMenuGroups.map((group) => ({
+                        key: group.key,
+                        icon: group.icon,
+                        label: group.label,
+                        children: group.children.map((item) => ({
+                            key: item.key,
+                            icon: item.icon,
+                            label: (
+                                <Link href={item.key} style={{ color: "inherit" }}>
+                                    {item.label}
+                                </Link>
+                            ),
+                            style: adminLayoutStyle.menuItem,
+                        })),
                     }))}
                 />
                 <Flex vertical gap={8} style={{ position: "absolute", bottom: 0, insetInline: 0, padding: 12, borderTop: `1px solid ${antToken.colorBorder}`, background: antToken.colorBgContainer }}>

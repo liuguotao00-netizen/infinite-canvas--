@@ -105,7 +105,18 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, videoFram
             </div>
 
             <div className={`mb-2 grid min-w-0 cursor-default items-center gap-2 ${mode === "image" || mode === "video" ? "grid-cols-[minmax(0,1fr)_148px_92px]" : mode === "audio" ? "grid-cols-[minmax(0,1fr)_148px]" : "grid-cols-1"}`} onMouseDown={(event) => event.stopPropagation()}>
-                <ModelPicker className="canvas-compact-control h-10" config={config} value={config.model} channelId={modelChannelId(config, mode)} workflowRef={node.metadata?.workflowRef} onWorkflowChange={mode === "text" ? undefined : (workflowRef) => onConfigChange(node.id, { workflowRef })} onChange={(model, channelId) => onConfigChange(node.id, { model, channelId })} capability={mode} onMissingConfig={() => openConfigDialog(true)} fullWidth />
+                <ModelPicker
+                    className="canvas-compact-control h-10"
+                    config={config}
+                    value={config.model}
+                    channelId={modelChannelId(config, mode)}
+                    workflowRef={node.metadata?.workflowRef}
+                    onWorkflowChange={mode === "text" ? undefined : (workflowRef) => onConfigChange(node.id, { workflowRef })}
+                    onChange={(model, channelId) => onConfigChange(node.id, { model, channelId })}
+                    capability={mode}
+                    onMissingConfig={() => openConfigDialog(true)}
+                    fullWidth
+                />
                 {mode === "video" ? (
                     <CanvasVideoSettingsPopover config={config} placement="topRight" buttonClassName="canvas-compact-control !h-10 !w-full !justify-start !rounded-lg !px-2" frameOptions={videoFrameOptions} resourceOptions={videoResourceOptions} metadata={node.metadata} firstFrameNodeId={node.metadata?.firstFrameNodeId} lastFrameNodeId={node.metadata?.lastFrameNodeId} onFrameChange={(patch) => onConfigChange(node.id, patch)} onMetadataChange={(patch) => onConfigChange(node.id, patch)} onConfigChange={(key, value) => onConfigChange(node.id, videoConfigPatch(key, value))} />
                 ) : mode === "image" ? (
@@ -203,10 +214,10 @@ function modelChannelId(config: AiConfig, mode: CanvasGenerationMode) {
 }
 
 function modePatch(config: AiConfig, mode: CanvasGenerationMode): Partial<CanvasNodeMetadata> {
-    if (mode === "image") return { generationMode: mode, model: config.imageModel, channelId: config.imageChannelId, workflowRef: config.imageWorkflowRef };
-    if (mode === "video") return { generationMode: mode, model: config.videoModel, channelId: config.videoChannelId, workflowRef: config.videoWorkflowRef };
+    if (mode === "image") return { generationMode: mode, model: config.imageModel, channelId: config.imageChannelId, workflowRef: undefined };
+    if (mode === "video") return { generationMode: mode, model: config.videoModel, channelId: config.videoChannelId, workflowRef: undefined };
     if (mode === "text") return { generationMode: mode, model: config.textModel, channelId: config.textChannelId, workflowRef: undefined };
-    return { generationMode: mode, model: config.audioModel, channelId: config.audioChannelId || config.activeChannelId, workflowRef: config.audioWorkflowRef };
+    return { generationMode: mode, model: config.audioModel, channelId: config.audioChannelId || config.activeChannelId, workflowRef: undefined };
 }
 
 function videoConfigPatch(key: keyof AiConfig, value: string) {

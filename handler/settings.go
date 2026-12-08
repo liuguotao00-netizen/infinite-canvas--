@@ -137,6 +137,16 @@ func AdminSaveChannelSettings(w http.ResponseWriter, r *http.Request) {
 	OK(w, result)
 }
 
+func AdminOpenCatalog(w http.ResponseWriter, r *http.Request) {
+	query := parseQuery(r)
+	result, err := service.ListAdminOpenCatalog(r.URL.Query().Get("type"), r.URL.Query().Get("channelId"), query.Keyword, query)
+	if err != nil {
+		FailError(w, err)
+		return
+	}
+	OK(w, result)
+}
+
 func AdminChannelModels(w http.ResponseWriter, r *http.Request) {
 	var request adminChannelActionRequest
 	_ = json.NewDecoder(r.Body).Decode(&request)

@@ -13,7 +13,6 @@ import (
 type UserConfigPayload struct {
 	ModelConfig      json.RawMessage       `json:"modelConfig,omitempty"`
 	StorageProvider  *UserStorageProviders `json:"storageProvider,omitempty"`
-	ImageHistory     json.RawMessage       `json:"imageHistory,omitempty"`
 	AssetData        json.RawMessage       `json:"assetData,omitempty"`
 	SyncCapabilities map[string]bool       `json:"syncCapabilities,omitempty"`
 }
@@ -57,67 +56,10 @@ type userLocalModelChannelInput struct {
 }
 
 func SelectUserLocalModelChannelForModel(userID string, modelName string, channelID string) (model.ModelChannel, error) {
-	userID = strings.TrimSpace(userID)
-	modelName = strings.TrimSpace(modelName)
-	channelID = strings.TrimSpace(channelID)
-	if userID == "" {
-		return model.ModelChannel{}, errors.New("请先登录")
-	}
-	if modelName == "" {
-		return model.ModelChannel{}, errors.New("缺少模型名称")
-	}
-	if channelID == "" {
-		return model.ModelChannel{}, errors.New("缺少模型渠道")
-	}
-	config, ok, err := repository.GetUserConfig(userID)
-	if err != nil {
-		return model.ModelChannel{}, err
-	}
-	if !ok || strings.TrimSpace(config.ModelConfig) == "" {
-		return model.ModelChannel{}, errors.New("本地渠道不存在")
-	}
-	var modelConfig userModelConfigInput
-	if err := json.Unmarshal([]byte(config.ModelConfig), &modelConfig); err != nil {
-		return model.ModelChannel{}, err
-	}
-	for _, channel := range modelConfig.LocalChannels {
-		if strings.TrimSpace(channel.ID) != channelID {
-			continue
-		}
-		baseURL := strings.TrimSpace(channel.BaseURL)
-		apiKey := strings.TrimSpace(channel.APIKey)
-		if baseURL == "" || apiKey == "" {
-			return model.ModelChannel{}, errors.New("本地渠道配置不完整")
-		}
-		models := userLocalChannelModels(channel.Models)
-		if len(models) > 0 && !userLocalChannelHasModel(models, modelName) {
-			return model.ModelChannel{}, errors.New("本地渠道不支持该模型")
-		}
-		protocol := strings.ToLower(strings.TrimSpace(channel.Protocol))
-		if protocol == "" {
-			protocol = "openai"
-		}
-		parameterTranslation := ""
-		for _, translation := range modelConfig.ChannelTranslations {
-			if translation.ChannelID == channelID {
-				parameterTranslation = translation.ParameterTranslation
-				break
-			}
-		}
-		return model.ModelChannel{
-			ID:                   channelID,
-			Protocol:             protocol,
-			Name:                 firstVideoTaskValue(strings.TrimSpace(channel.Name), "本地直连"),
-			BaseURL:              baseURL,
-			APIKey:               apiKey,
-			Models:               models,
-			Weight:               1,
-			Timeout:              600,
-			Enabled:              true,
-			ParameterTranslation: parameterTranslation,
-		}, nil
-	}
-	return model.ModelChannel{}, errors.New("本地渠道不存在")
+	_ = userID
+	_ = modelName
+	_ = channelID
+	return model.ModelChannel{}, errors.New("用户本地渠道已关闭")
 }
 
 func userLocalChannelModels(models []string) []string {
@@ -182,9 +124,6 @@ func CurrentUserConfig(ctx context.Context) (UserConfigPayload, error) {
 			result.StorageProvider = &providers
 		}
 	}
-	if strings.TrimSpace(config.ImageHistory) != "" {
-		result.ImageHistory = json.RawMessage(config.ImageHistory)
-	}
 	if strings.TrimSpace(config.AssetData) != "" {
 		result.AssetData = json.RawMessage(config.AssetData)
 	}
@@ -235,27 +174,6 @@ func SaveCurrentUserModelConfig(ctx context.Context, raw json.RawMessage) (UserC
 		return UserConfigPayload{}, err
 	}
 	return CurrentUserConfig(ctx)
-}
-
-func CurrentUserImageHistory(ctx context.Context) (json.RawMessage, error) {
-	config, err := currentUserConfig(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if strings.TrimSpace(config.ImageHistory) == "" {
-		return json.RawMessage(`{"logs":[],"categories":[]}`), nil
-	}
-	return json.RawMessage(config.ImageHistory), nil
-}
-
-func SaveCurrentUserImageHistory(ctx context.Context, raw json.RawMessage) (json.RawMessage, error) {
-	config, err := saveCurrentUserConfigField(ctx, func(config *model.UserConfig) {
-		config.ImageHistory = string(raw)
-	})
-	if err != nil {
-		return nil, err
-	}
-	return json.RawMessage(config.ImageHistory), nil
 }
 
 func CurrentUserAssetData(ctx context.Context) (json.RawMessage, error) {

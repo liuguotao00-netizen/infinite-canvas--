@@ -98,8 +98,18 @@ func New() *gin.Engine {
 	v1.GET("/workflows", gin.WrapF(handler.UserWorkflows))
 	v1.POST("/workflows", gin.WrapF(handler.SaveUserWorkflow))
 	v1.POST("/workflows/agent-draft", gin.WrapF(handler.DraftUserWorkflow))
+	v1.POST("/workflows/:id/fork", func(c *gin.Context) {
+		handler.ForkUserWorkflow(c.Writer, c.Request, c.Param("id"))
+	})
+	v1.POST("/workflows/:id/submit", func(c *gin.Context) {
+		handler.SubmitUserWorkflow(c.Writer, c.Request, c.Param("id"))
+	})
 	v1.DELETE("/workflows/:id", func(c *gin.Context) {
 		handler.DeleteUserWorkflow(c.Writer, c.Request, c.Param("id"))
+	})
+	v1.POST("/workflow-tasks", gin.WrapF(handler.CreateWorkflowTask))
+	v1.GET("/workflow-tasks/:id", func(c *gin.Context) {
+		handler.GetWorkflowTask(c.Writer, c.Request, c.Param("id"))
 	})
 	v1.GET("/agent-skills", gin.WrapF(handler.UserAgentSkills))
 	v1.POST("/agent-skills", gin.WrapF(handler.SaveUserAgentSkill))
@@ -118,19 +128,17 @@ func New() *gin.Engine {
 	v1.GET("/user-config", gin.WrapF(handler.UserConfig))
 	v1.POST("/user-config/model", gin.WrapF(handler.SaveUserModelConfig))
 	v1.POST("/workflow-providers/runninghub/inspect", gin.WrapF(handler.RunningHubInspect))
-	v1.POST("/workflow-tasks", gin.WrapF(handler.CreateWorkflowTask))
-	v1.GET("/workflow-tasks/:id", func(c *gin.Context) { handler.GetWorkflowTask(c.Writer, c.Request, c.Param("id")) })
 	v1.GET("/comfy-bridges", gin.WrapF(handler.UserComfyBridges))
 	v1.POST("/comfy-bridges", gin.WrapF(handler.UserComfyBridges))
 	v1.POST("/comfy-bridges/inspect", gin.WrapF(handler.UserComfyBridgeInspect))
-	v1.DELETE("/comfy-bridges/:id", func(c *gin.Context) { handler.UserDeleteComfyBridge(c.Writer, c.Request, c.Param("id")) })
+	v1.DELETE("/comfy-bridges/:id", func(c *gin.Context) {
+		handler.UserDeleteComfyBridge(c.Writer, c.Request, c.Param("id"))
+	})
 	v1.POST("/user-config/storage", gin.WrapF(handler.SaveUserStorageProvider))
 	v1.GET("/canvas/projects", gin.WrapF(handler.UserCanvasProjects))
 	v1.POST("/canvas/projects", gin.WrapF(handler.SaveUserCanvasProject))
 	v1.POST("/canvas/projects/sync", gin.WrapF(handler.SyncUserCanvasProjects))
 	v1.POST("/canvas/projects/delete", gin.WrapF(handler.DeleteUserCanvasProjects))
-	v1.GET("/user-data/image-history", gin.WrapF(handler.UserImageHistory))
-	v1.POST("/user-data/image-history", gin.WrapF(handler.SaveUserImageHistory))
 	v1.GET("/generation-logs/videos", gin.WrapF(handler.UserVideoGenerationLogs))
 	v1.POST("/generation-logs/videos", gin.WrapF(handler.SaveUserVideoGenerationLogs))
 	v1.POST("/generation-logs/videos/delete", gin.WrapF(handler.DeleteUserVideoGenerationLogs))
@@ -146,6 +154,7 @@ func New() *gin.Engine {
 	v1.GET("/user-data/assets", gin.WrapF(handler.UserAssetData))
 	v1.POST("/user-data/assets", gin.WrapF(handler.SaveUserAssetData))
 	api.GET("/proxy-image", gin.WrapF(handler.ProxyImage))
+	api.GET("/workflows", middleware.OptionalAuth, gin.WrapF(handler.PublicWorkflows))
 	api.GET("/prompts", middleware.OptionalAuth, gin.WrapF(handler.Prompts))
 	api.GET("/agent-skills", gin.WrapF(handler.AgentSkills))
 	api.GET("/agent-skills/:id/file", func(c *gin.Context) {
@@ -204,13 +213,16 @@ func New() *gin.Engine {
 	admin.POST("/settings/channels", gin.WrapF(handler.AdminSaveChannelSettings))
 	admin.GET("/site", gin.WrapF(handler.AdminSiteSettings))
 	admin.POST("/site", gin.WrapF(handler.AdminSaveSiteSettings))
+	admin.GET("/open-models/catalog", gin.WrapF(handler.AdminOpenCatalog))
 	admin.POST("/settings/channel-models", gin.WrapF(handler.AdminChannelModels))
 	admin.POST("/settings/channel-test", gin.WrapF(handler.AdminTestChannelModel))
 	admin.POST("/workflow-providers/runninghub/inspect", gin.WrapF(handler.AdminRunningHubInspect))
 	admin.GET("/comfy-bridges", gin.WrapF(handler.AdminComfyBridges))
 	admin.POST("/comfy-bridges", gin.WrapF(handler.AdminComfyBridges))
 	admin.POST("/comfy-bridges/inspect", gin.WrapF(handler.AdminComfyBridgeInspect))
-	admin.DELETE("/comfy-bridges/:id", func(c *gin.Context) { handler.AdminDeleteComfyBridge(c.Writer, c.Request, c.Param("id")) })
+	admin.DELETE("/comfy-bridges/:id", func(c *gin.Context) {
+		handler.AdminDeleteComfyBridge(c.Writer, c.Request, c.Param("id"))
+	})
 	bridge := api.Group("/bridge/comfy")
 	bridge.POST("/heartbeat", gin.WrapF(handler.BridgeComfyHeartbeat))
 	bridge.GET("/poll", gin.WrapF(handler.BridgeComfyPoll))
@@ -227,6 +239,14 @@ func New() *gin.Engine {
 	admin.POST("/prompts/batch-delete", gin.WrapF(handler.AdminDeletePrompts))
 	admin.DELETE("/prompts/:id", func(c *gin.Context) {
 		handler.AdminDeletePrompt(c.Writer, c.Request, c.Param("id"))
+	})
+	admin.GET("/creative-workflows", gin.WrapF(handler.AdminCreativeWorkflows))
+	admin.POST("/creative-workflows", gin.WrapF(handler.AdminSaveCreativeWorkflow))
+	admin.POST("/creative-workflows/:id/review", func(c *gin.Context) {
+		handler.AdminReviewCreativeWorkflow(c.Writer, c.Request, c.Param("id"))
+	})
+	admin.DELETE("/creative-workflows/:id", func(c *gin.Context) {
+		handler.AdminDeleteCreativeWorkflow(c.Writer, c.Request, c.Param("id"))
 	})
 	admin.GET("/agent-skills", gin.WrapF(handler.AdminAgentSkills))
 	admin.GET("/agent-skills/:id/files", func(c *gin.Context) {

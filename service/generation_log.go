@@ -71,9 +71,6 @@ func CurrentUserImageGenerationLogs(ctx context.Context) ([]json.RawMessage, err
 		return nil, errors.New("请先登录")
 	}
 	cleanupGenerationLogs()
-	if err := migrateUserImageGenerationLogs(user.ID); err != nil {
-		return nil, err
-	}
 	logs, err := repository.ListImageGenerationLogs(user.ID, generationLogLimit)
 	if err != nil {
 		return nil, err
@@ -246,31 +243,4 @@ func cleanupGenerationLogs() {
 	_ = repository.CleanupDeletedImageGenerationLogs(before)
 }
 
-func migrateUserImageGenerationLogs(userID string) error {
-	config, found, err := repository.GetUserConfig(userID)
-	if err != nil || !found || strings.TrimSpace(config.ImageHistory) == "" {
-		return err
-	}
-	var legacy struct {
-		Logs []json.RawMessage `json:"logs"`
-	}
-	if err := json.Unmarshal([]byte(config.ImageHistory), &legacy); err != nil || len(legacy.Logs) == 0 {
-		config.ImageHistory = ""
-		_, saveErr := repository.SaveUserConfig(config)
-		return saveErr
-	}
-	logs := make([]model.ImageGenerationLog, 0, len(legacy.Logs))
-	for _, raw := range legacy.Logs {
-		log := imageGenerationLogFromPayload(raw)
-		if log.ID != "" {
-			logs = append(logs, log)
-		}
-	}
-	if err := repository.UpsertImageGenerationLogs(userID, logs); err != nil {
-		return err
-	}
-	config.ImageHistory = ""
-	_, err = repository.SaveUserConfig(config)
-	return err
-}
 

@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import {
     createCodexAgentClient, normalizeCodexEndpoint, readCodexAgentConfig, type CodexConnection, type CodexModel, type CodexRpcEvent, type CodexToolEvent,
 } from "@/services/api/codex-agent";
+import { mergeAbortSignals } from "@/lib/abort-signal";
 import { canvasAgentSystemPrompt } from "@/services/api/canvas-agent";
 import type { CanvasAgentState } from "../types";
 import { canvasAgentAllowsArrangement, executeActions, type RunCanvasAgentInput, type RunCanvasAgentResult } from "./canvas-agent-runtime";
@@ -160,7 +161,7 @@ export function useCodexAgent(options: {
                     try {
                         if (controller.signal.aborted) return;
                         const result = belongs && !pending.finished
-                            ? await latest.current.onApproval(event, AbortSignal.any([pending.controller.signal, controller.signal])) : denied;
+                            ? await latest.current.onApproval(event, mergeAbortSignals(pending.controller.signal, controller.signal)) : denied;
                         if (!controller.signal.aborted) await link.reply(event, pending?.finished ? denied : result);
                     } finally { if (approvals.get(String(event.id)) === controller) approvals.delete(String(event.id)); }
                 }).catch((reason) => failCodex(reason, pending));
@@ -208,7 +209,7 @@ export function useCodexAgent(options: {
         const handleTool = (event: CodexToolEvent) => {
             const pending = event.source === "codex" ? active.current : null;
             const controller = new AbortController();
-            const signal = AbortSignal.any([link.signal, controller.signal, ...(pending ? [pending.controller.signal] : [])]);
+            const signal = mergeAbortSignals(link.signal, controller.signal, ...(pending ? [pending.controller.signal] : []));
             toolControllers.set(event.requestId, controller);
             toolQueue = toolQueue.then(async () => {
                 try {

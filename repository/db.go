@@ -94,39 +94,8 @@ func DB() (*gorm.DB, error) {
 			&model.ComfyBridge{},
 			&model.ComfyBridgeRequest{},
 		)
-		if dbErr == nil {
-			dbErr = hardCutLegacyPromptCategories(db)
-		}
-		if dbErr == nil {
-			dbErr = migrateLegacyCreditLots(db)
-		}
 	})
 	return db, dbErr
-}
-
-// 旧版预制远程提示词分类硬切清理：删除分类定义与其下提示词。
-var legacyPromptCategoryCodes = []string{
-	"system",
-	"awesome-gpt-image",
-	"awesome-gpt4o-image-prompts",
-	"xianyu-awesome-gptimage2",
-	"youmind-gpt-image-2",
-	"youmind-nano-banana-pro",
-	"davidwu-gpt-image2-prompts",
-}
-
-func hardCutLegacyPromptCategories(db *gorm.DB) error {
-	if err := db.Where("category IN ?", legacyPromptCategoryCodes).Delete(&model.Prompt{}).Error; err != nil {
-		return err
-	}
-	if err := db.Where("category IN ?", legacyPromptCategoryCodes).Delete(&model.PromptCategory{}).Error; err != nil {
-		return err
-	}
-	// 旧数据无层级字段时归一为一级分类。
-	if err := db.Model(&model.PromptCategory{}).Where("level < ?", 1).Update("level", 1).Error; err != nil {
-		return err
-	}
-	return nil
 }
 
 func dialector(driver string, dsn string) gorm.Dialector {

@@ -25,7 +25,7 @@ export function serializeApiParams(params?: ApiParams) {
     return queryParams;
 }
 
-export async function apiGet<T>(url: string, params?: ApiParams, token?: string) {
+export async function apiGet<T>(url: string, params?: ApiParams, token?: string): Promise<T> {
     return apiRequest<T>({
         url,
         method: "GET",
@@ -34,7 +34,7 @@ export async function apiGet<T>(url: string, params?: ApiParams, token?: string)
     });
 }
 
-export async function apiPost<T>(url: string, body?: unknown, token?: string) {
+export async function apiPost<T>(url: string, body?: unknown, token?: string): Promise<T> {
     return apiRequest<T>({
         url,
         method: "POST",
@@ -46,7 +46,7 @@ export async function apiPost<T>(url: string, body?: unknown, token?: string) {
     });
 }
 
-export async function apiDelete<T>(url: string, token?: string) {
+export async function apiDelete<T>(url: string, token?: string): Promise<T> {
     return apiRequest<T>({
         url,
         method: "DELETE",
@@ -63,7 +63,7 @@ export function registerCreditInsufficientHandler(handler: (() => void) | null) 
     onCreditInsufficient = handler;
 }
 
-async function refreshAccessToken() {
+async function refreshAccessToken(): Promise<string> {
     if (!refreshPromise) {
         refreshPromise = (async () => {
             const refreshToken = localStorage.getItem(AUTH_REFRESH_KEY) || "";
@@ -80,7 +80,7 @@ async function refreshAccessToken() {
     return refreshPromise;
 }
 
-async function apiRequest<T>(config: { url: string; method: "GET" | "POST" | "DELETE"; params?: ApiParams; data?: unknown; headers?: Record<string, string> }, retried = false) {
+async function apiRequest<T>(config: { url: string; method: "GET" | "POST" | "DELETE"; params?: ApiParams; data?: unknown; headers?: Record<string, string> }, retried = false): Promise<T> {
     let response;
     try {
         response = await axios.request<ApiResponse<T>>({

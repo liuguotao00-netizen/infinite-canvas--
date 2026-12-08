@@ -125,7 +125,7 @@ func DraftCreativeWorkflow(ctx context.Context, request WorkflowAgentDraftReques
 	if IsGeminiChannel(channel) {
 		content = GeminiResponseText(responseBody)
 	}
-	draft, warnings, err := normalizeWorkflowDraft(content, request.Scope)
+	draft, warnings, err := normalizeWorkflowDraft(content)
 	if err != nil {
 		refundCredits()
 		SaveAICallLog(AICallLogInput{
@@ -191,20 +191,7 @@ func workflowDraftModel(modelName string) (string, error) {
 
 func workflowDraftChannel(request WorkflowAgentDraftRequest, modelName string) (model.ModelChannel, error) {
 	if request.ChannelMode == "local" {
-		channel := model.ModelChannel{
-			ID:       strings.TrimSpace(request.ChannelID),
-			Name:     "用户本地直连",
-			BaseURL:  strings.TrimSpace(request.BaseURL),
-			APIKey:   strings.TrimSpace(request.APIKey),
-			Models:   []string{modelName},
-			Weight:   1,
-			Timeout:  600,
-			Protocol: strings.TrimSpace(request.Protocol),
-		}
-		if channel.BaseURL == "" || channel.APIKey == "" {
-			return model.ModelChannel{}, safeMessageError{message: "文本模型本地直连渠道配置不完整"}
-		}
-		return channel, nil
+		return model.ModelChannel{}, safeMessageError{message: "用户本地渠道已关闭"}
 	}
 	return SelectModelChannel(modelName)
 }
@@ -256,7 +243,7 @@ func extractChatMessage(responseBody string) string {
 	return responseBody
 }
 
-func normalizeWorkflowDraft(content string, scope string) (any, []string, error) {
+func normalizeWorkflowDraft(content string) (any, []string, error) {
 	content = strings.TrimSpace(content)
 	jsonStart := strings.Index(content, "{")
 	if jsonStart < 0 {
@@ -279,9 +266,7 @@ func normalizeWorkflowDraft(content string, scope string) (any, []string, error)
 	}
 
 	warnings := []string{}
-	if scope != "public" {
-		draft["scope"] = "private"
-	}
+	draft["catalog"] = model.WorkflowCatalogPersonal
 
 	// Sanitize variable keys: enforce [a-zA-Z0-9_-]
 	if variables, ok := draft["variables"].([]any); ok {

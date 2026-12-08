@@ -466,9 +466,13 @@ export const CanvasNode = React.memo(function CanvasNode({
     );
 });
 
-function NodeContent(props: NodeContentRendererProps) {
+function NodeContent(props: NodeContentRendererProps): React.JSX.Element | null {
     if (props.node.type === CanvasNodeType.Group) return null;
-    if ((props.node.type === CanvasNodeType.Config || props.node.type === CanvasNodeType.Director) && props.renderNodeContent) return props.renderNodeContent(props.node);
+    if ((props.node.type === CanvasNodeType.Config || props.node.type === CanvasNodeType.Director) && props.renderNodeContent) {
+        const rendered = props.renderNodeContent(props.node);
+        if (rendered == null || rendered === false) return null;
+        return <>{rendered}</>;
+    }
     if (props.isBatchRoot) return props.node.type === CanvasNodeType.Panorama ? <PanoramaNodeContent {...props} /> : <ImageNodeContent {...props} />;
     if (props.node.metadata?.status === "stopped") return (
         <div className="flex h-full w-full flex-col items-center justify-center gap-3" style={{ color: props.theme.node.muted }}>

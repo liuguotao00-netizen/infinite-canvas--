@@ -25,9 +25,11 @@ func main() {
 	if err := service.EnsureDefaultAgentSkills(); err != nil {
 		log.Fatal(err)
 	}
+	if err := service.EnsureDefaultOfficialCreativeWorkflows(); err != nil {
+		log.Fatal(err)
+	}
 	service.StartCanvasProjectCleanupScheduler()
 	handler.StartVideoTaskPoller()
-	service.WakeComfyBridgePoller()
 	go func() {
 		if _, err := service.PrepareCanvasVideoFFmpeg(context.Background()); err != nil {
 			log.Printf("准备视频分析 FFmpeg 失败: %v", err)

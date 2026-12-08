@@ -2482,6 +2482,7 @@ function backendTaskToLog(task: VideoResponse, fallbackConfig: AiConfig): Genera
     const status = isFailedVideoTask(task) ? "失败" : isCompletedVideoTask(task) ? "成功" : "生成中";
     const durationMs = Math.max(0, Date.now() - createdAt);
     const video = status === "成功" && (task.video_url || task.url) ? videoFromTaskResponse(task, durationMs) : undefined;
+    const providerWorkflowRef = parseWorkflowRef(task.workflowRef);
     return {
         id: `backend-${videoTaskIdentityKeys(task)[0] || nanoid()}`,
         createdAt,
@@ -2489,9 +2490,8 @@ function backendTaskToLog(task: VideoResponse, fallbackConfig: AiConfig): Genera
         prompt: request.prompt || "",
         time: new Date(createdAt).toLocaleString("zh-CN", { hour12: false }),
         model,
-        providerWorkflowRef: parseWorkflowRef(task.workflowRef),
-        taskBackend: parseWorkflowRef(task.workflowRef) ? "workflow" : "account",
-        config,
+        providerWorkflowRef,
+        taskBackend: providerWorkflowRef ? "workflow" : "account",
         references: [],
         firstFrame: null,
         lastFrame: null,

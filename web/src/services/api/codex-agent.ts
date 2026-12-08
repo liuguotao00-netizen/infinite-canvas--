@@ -1,3 +1,4 @@
+import { mergeAbortSignals } from "@/lib/abort-signal";
 import { safeRandomUUID } from "@/lib/safe-random-uuid";
 
 export type CodexConnection = { endpoint: string; token: string };
@@ -55,7 +56,7 @@ export function createCodexAgentClient(
             method: "POST",
             headers: { "content-type": "application/json", "x-canvas-agent-token": connection.token },
             body: JSON.stringify({ clientId, ...body }),
-            signal: path === "/rpc" ? lifetime.signal : AbortSignal.any([lifetime.signal, AbortSignal.timeout(30_000)]),
+            signal: path === "/rpc" ? lifetime.signal : mergeAbortSignals(lifetime.signal, AbortSignal.timeout(30_000)),
         });
         const result = await response.json();
         if (path === "/rpc") syncCodexGeneration(Number(response.headers.get("x-canvas-agent-generation")), result?.error || "Codex 连接已断开");

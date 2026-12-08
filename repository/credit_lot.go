@@ -206,41 +206,6 @@ func SumUserExpiringWithin(userID, now string, within time.Duration) (float64, e
 	return roundCredits(total), nil
 }
 
-func migrateLegacyCreditLots(db *gorm.DB) error {
-	var users []model.User
-	if err := db.Where("credits > 0").Find(&users).Error; err != nil {
-		return err
-	}
-	now := time.Now().UTC().Format(time.RFC3339)
-	for _, user := range users {
-		var count int64
-		if err := db.Model(&model.CreditLot{}).Where("user_id = ?", user.ID).Count(&count).Error; err != nil {
-			return err
-		}
-		if count > 0 {
-			continue
-		}
-		credits := roundCredits(user.Credits)
-		if credits <= 0 {
-			continue
-		}
-		err := db.Transaction(func(tx *gorm.DB) error {
-			_, err := GrantCreditLot(tx, model.CreditLot{
-				UserID:    user.ID,
-				Source:    model.CreditLotSourceMigration,
-				SourceID:  "legacy",
-				Amount:    credits,
-				Remaining: credits,
-			}, now)
-			return err
-		})
-		if err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // AdjustUserCreditsLots 将用户可用余额调整到目标值（先过期清理，再走分桶增减）。
 func AdjustUserCreditsLots(userID string, target float64, now string) (model.User, error) {
 	target = roundCredits(target)

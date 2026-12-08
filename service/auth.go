@@ -1,6 +1,7 @@
 package service
 
 import (
+	"encoding/base64"
 	"errors"
 	"log"
 	"math"
@@ -213,7 +214,7 @@ func ConsumeUserCredits(userID string, modelName string, credits float64, path s
 	}
 	if credits <= 0 {
 		if workflowTask != nil {
-			return repository.InsertWorkflowTask(workflowTask)
+			return repository.CreateRecord(workflowTask)
 		}
 		return nil
 	}
@@ -341,4 +342,15 @@ func safeRedirectPath(redirect string) string {
 		return "/"
 	}
 	return cleaned
+}
+
+func decodeState(state string) string {
+	if strings.TrimSpace(state) == "" {
+		return "/"
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(state)
+	if err != nil {
+		return "/"
+	}
+	return safeRedirectPath(string(raw))
 }

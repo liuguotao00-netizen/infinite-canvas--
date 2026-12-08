@@ -1326,7 +1326,10 @@ func publicChannelInfos(channels []model.ModelChannel, availableModels, availabl
 		if isWorkflowChannelProtocol(channel.Protocol) {
 			workflows := []model.WorkflowSummary{}
 			for _, entry := range channel.Workflows {
-				if !entry.Enabled || entry.Provider != channel.Protocol || (len(availableWorkflows) > 0 && !allowed[workflowBillingName(WorkflowRef{Scope: "system", ChannelID: channel.ID, Kind: entry.Kind, WorkflowID: entry.WorkflowID})]) {
+				if !entry.Enabled || entry.Provider != channel.Protocol {
+					continue
+				}
+				if len(availableWorkflows) > 0 && !allowed[workflowBillingName(WorkflowRef{Scope: "system", ChannelID: channel.ID, Kind: entry.Kind, WorkflowID: entry.WorkflowID})] {
 					continue
 				}
 				workflows = append(workflows, model.WorkflowSummary{
@@ -1337,7 +1340,7 @@ func publicChannelInfos(channels []model.ModelChannel, availableModels, availabl
 			if len(workflows) > 0 {
 				result = append(result, model.PublicModelChannelInfo{
 					ID: channel.ID, Protocol: channel.Protocol, Name: channel.Name,
-					Models: []string{}, Workflows: workflows,
+					Models: []string{}, Workflows: workflows, Enabled: channel.Enabled,
 				})
 			}
 			continue

@@ -35,3 +35,6 @@ export function directAIProviderForProtocol(protocol: string): DirectAIProvider 
 export function isWorkflowProtocol(protocol: string): protocol is "runninghub" | "comfyui" {
     return protocol === "runninghub" || protocol === "comfyui";
 }
+
+/** 普通模型渠道协议选项（工作流渠道在渠道编辑器里单独选 RunningHub / ComfyUI） */
+export const selectableModelChannelProtocolOptions = modelChannelProtocolOptions.filter((option) => !isWorkflowProtocol(option.value));

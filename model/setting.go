@@ -7,7 +7,8 @@ type SettingKey string
 const (
 	SettingKeyPublic                 SettingKey = "public"
 	SettingKeyPrivate                SettingKey = "private"
-	SettingKeyAgentSkillsInitialized SettingKey = "agent-skills-initialized"
+	SettingKeyAgentSkillsInitialized           SettingKey = "agent-skills-initialized"
+	SettingKeyCreativeWorkflowsOfficialInitialized SettingKey = "creative-workflows-official-initialized"
 
 	StorageProviderTypeS3     = "s3"
 	StorageProviderTypeWebDAV = "webdav"

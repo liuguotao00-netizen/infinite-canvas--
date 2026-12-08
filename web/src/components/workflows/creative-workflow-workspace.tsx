@@ -1,7 +1,7 @@
 "use client";
 
 import { App, Button, Checkbox, Empty, Image, Input, Modal, Select, Space, Switch, Tag, Typography } from "antd";
-import { AlertCircle, ArrowDown, ArrowUp, Bot, CheckCircle2, Copy, Download, Edit3, FilePlus2, Globe2, Layers3, LoaderCircle, LockKeyhole, Play, Plus, Sparkles, Trash2, WandSparkles } from "lucide-react";
+import { AlertCircle, ArrowDown, ArrowUp, Bot, CheckCircle2, Copy, Download, Edit3, FilePlus2, Layers3, LoaderCircle, Play, Plus, Send, Sparkles, Trash2 } from "lucide-react";
 import localforage from "localforage";
 import { nanoid } from "nanoid";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -10,12 +10,24 @@ import { ImageSettingsPanel } from "@/components/image-settings-panel";
 import { ModelPicker } from "@/components/model-picker";
 import { AssetPickerModal, type InsertAssetPayload } from "@/app/(user)/canvas/components/asset-picker-modal";
 import { canvasThemes, type CanvasTheme } from "@/lib/canvas-theme";
-import { formatBytes, formatDuration, getDataUrlByteSize, imageMime, readImageMeta } from "@/lib/image-utils";
-import { createCanvasImageTask, requestEdit, requestGeneration, requestImageQuestion, type CanvasImageTask } from "@/services/api/image";
+import { formatBytes, formatDuration } from "@/lib/image-utils";
+import { createCanvasImageTask, requestImageQuestion, type CanvasImageTask } from "@/services/api/image";
 import { saveImageGenerationLogs } from "@/services/api/generation-logs";
-import { deleteUserWorkflow, draftUserWorkflow, fetchUserConfig, fetchUserWorkflows, saveUserWorkflow, type CreativeWorkflowRecord } from "@/services/api/user-config";
+import { type WorkflowCatalog, type WorkflowCatalogScope, type WorkflowPublishStatus, workflowCatalogLabels } from "@/lib/workflow-catalog";
+import { cn } from "@/lib/utils";
+import {
+    deleteUserWorkflow,
+    draftUserWorkflow,
+    fetchPublicWorkflows,
+    fetchUserConfig,
+    fetchUserWorkflows,
+    forkUserWorkflow,
+    saveUserWorkflow,
+    submitUserWorkflow,
+    type CreativeWorkflowRecord,
+} from "@/services/api/user-config";
 import { deleteStoredImages, downloadGeneratedImage, imageToDataUrl, uploadImage } from "@/services/image-storage";
-import { channelProtocolForConfig, defaultConfig, localChannelForActiveModel, normalizeLocalChannels, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
+import { channelProtocolForConfig, defaultConfig, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { useUserStore } from "@/stores/use-user-store";
 import type { ReferenceImage } from "@/types/image";
@@ -52,10 +64,17 @@ type WorkflowSeriesConfig = {
     concurrency: string;
 };
 
-type CreativeWorkflow = {
+export type CreativeWorkflow = {
     id: string;
     ownerUserId?: string;
-    scope: "private" | "public";
+    ownerDisplayName?: string;
+    enabled?: boolean;
+    catalog: WorkflowCatalog;
+    publishStatus?: WorkflowPublishStatus;
+    publishNote?: string;
+    publishedWorkflowId?: string;
+    sourceWorkflowId?: string;
+    sort?: number;
     editable?: boolean;
     mode: WorkflowMode;
     name: string;
@@ -203,6 +222,10 @@ const workflowModeOptions: Array<{ value: WorkflowMode; label: string }> = [
 export function CreativeWorkflowWorkspace({
     embedded = false,
     hideTaskList = false,
+    inspirationLayout = false,
+    searchQuery,
+    catalogScope,
+    defaultCatalog = "official",
     onGenerationLogSaved,
     onWorkflowTaskStarted,
     onWorkflowTaskSuccess,
@@ -210,6 +233,10 @@ export function CreativeWorkflowWorkspace({
 }: {
     embedded?: boolean;
     hideTaskList?: boolean;
+    inspirationLayout?: boolean;
+    searchQuery?: string;
+    catalogScope: WorkflowCatalogScope;
+    defaultCatalog?: WorkflowCatalog;
     onGenerationLogSaved?: () => void;
     onWorkflowTaskStarted?: (task: WorkflowExternalTaskStart) => void;
     onWorkflowTaskSuccess?: (task: WorkflowExternalTaskSuccess) => void;
@@ -237,9 +264,10 @@ export function CreativeWorkflowWorkspace({
     const [now, setNow] = useState(Date.now());
     const [query, setQuery] = useState("");
     const [workflowCategory, setWorkflowCategory] = useState("all");
+    const [catalogTab, setCatalogTab] = useState<WorkflowCatalog>(catalogScope === "personal" ? "personal" : defaultCatalog);
+    const [catalogLoading, setCatalogLoading] = useState(false);
     const [agentOpen, setAgentOpen] = useState(false);
     const [agentPrompt, setAgentPrompt] = useState("");
-    const [agentScope, setAgentScope] = useState<"private" | "public">("private");
     const [agentTextModel, setAgentTextModel] = useState("");
     const [agentTextChannelId, setAgentTextChannelId] = useState("");
     const [agentLoading, setAgentLoading] = useState(false);
@@ -252,13 +280,13 @@ export function CreativeWorkflowWorkspace({
     const seriesDraftsLoadedRef = useRef(false);
 
     const filteredWorkflows = useMemo(() => {
-        const text = query.trim().toLowerCase();
+        const text = (searchQuery !== undefined ? searchQuery : query).trim().toLowerCase();
         return workflows.filter((workflow) => {
             if (workflowCategory !== "all" && (workflow.category || "未分类") !== workflowCategory) return false;
             if (!text) return true;
             return [workflow.name, workflow.category, workflow.description].some((value) => value.toLowerCase().includes(text));
         });
-    }, [query, workflowCategory, workflows]);
+    }, [query, searchQuery, workflowCategory, workflows]);
 
     const workflowCategories = useMemo(() => Array.from(new Set(workflows.map((workflow) => workflow.category || "未分类"))).sort((a, b) => a.localeCompare(b, "zh-CN")), [workflows]);
 
@@ -270,9 +298,14 @@ export function CreativeWorkflowWorkspace({
     const agentModelInfo = useMemo(() => describeModelSelection(effectiveConfig, agentModel, agentChannelId), [agentChannelId, agentModel, effectiveConfig]);
 
     useEffect(() => {
-        if (!isUserReady) return;
-        void refreshWorkflows();
-    }, [isUserReady, token]);
+        if (catalogScope === "personal") {
+            if (!isUserReady) return;
+            void refreshWorkflows("personal");
+            return;
+        }
+        if (!isUserReady && catalogTab === "personal") return;
+        void refreshWorkflows(catalogTab);
+    }, [catalogScope, isUserReady, token, catalogTab]);
 
     useEffect(() => {
         if (!agentTextModel && effectiveConfig.textModel) setAgentTextModel(effectiveConfig.textModel);
@@ -290,36 +323,34 @@ export function CreativeWorkflowWorkspace({
         void workflowStore.setItem(seriesDraftStorageKey(runningWorkflow.id), seriesDrafts);
     }, [runningWorkflow?.id, runningWorkflow?.mode, seriesDrafts]);
 
-    const refreshWorkflows = async () => {
-        if (token) {
-            try {
-                const config = await fetchUserConfig(token);
-                workflowSyncEnabledRef.current = config.syncCapabilities?.workflows === true;
-                if (!workflowSyncEnabledRef.current) throw new Error("workflow sync unavailable");
-                const remote = await fetchUserWorkflows<CreativeWorkflow>(token);
-                const workflows = remote.map(recordToWorkflow).sort((a, b) => b.updatedAt - a.updatedAt);
-                if (workflows.length) {
-                    setWorkflows(workflows);
-                    await workflowStore.setItem(WORKFLOW_STORE_KEY, workflows);
+    const refreshWorkflows = async (catalog: WorkflowCatalog = catalogTab) => {
+        setCatalogLoading(true);
+        try {
+            if (catalog === "official" || catalog === "community") {
+                const remote = await fetchPublicWorkflows<CreativeWorkflow>(catalog);
+                setWorkflows(remote.map(recordToWorkflow).sort((a, b) => (a.sort || 0) - (b.sort || 0) || b.updatedAt - a.updatedAt));
+                return;
+            }
+            if (token) {
+                try {
+                    const config = await fetchUserConfig(token);
+                    workflowSyncEnabledRef.current = config.syncCapabilities?.workflows === true;
+                    if (!workflowSyncEnabledRef.current) throw new Error("workflow sync unavailable");
+                    const remote = await fetchUserWorkflows<CreativeWorkflow>(token, "personal");
+                    const items = remote.map(recordToWorkflow).sort((a, b) => b.updatedAt - a.updatedAt);
+                    setWorkflows(items);
+                    await workflowStore.setItem(WORKFLOW_STORE_KEY, items);
+                    return;
+                } catch {
+                    workflowSyncEnabledRef.current = false;
+                    setWorkflows([]);
                     return;
                 }
-                const local = await workflowStore.getItem<CreativeWorkflow[]>(WORKFLOW_STORE_KEY);
-                const seed = local?.length ? local.map(normalizeWorkflow) : createStarterWorkflows(effectiveConfig);
-                const saved = await Promise.all(seed.map((workflow) => saveUserWorkflow(token, workflowToRecord(normalizeWorkflow(workflow)))));
-                setWorkflows(saved.map(recordToWorkflow).sort((a, b) => b.updatedAt - a.updatedAt));
-                return;
-            } catch {
-                // Use local workflows when account sync is unavailable.
             }
+            setWorkflows([]);
+        } finally {
+            setCatalogLoading(false);
         }
-        const stored = await workflowStore.getItem<CreativeWorkflow[]>(WORKFLOW_STORE_KEY);
-        if (stored?.length) {
-            setWorkflows(stored.map(normalizeWorkflow).sort((a, b) => b.updatedAt - a.updatedAt));
-            return;
-        }
-        const seed = createStarterWorkflows(effectiveConfig);
-        setWorkflows(seed);
-        await workflowStore.setItem(WORKFLOW_STORE_KEY, seed);
     };
 
     const saveWorkflows = async (items: CreativeWorkflow[]) => {
@@ -329,6 +360,14 @@ export function CreativeWorkflowWorkspace({
     };
 
     const openRunner = (workflow: CreativeWorkflow) => {
+        if (!token) {
+            message.warning("请先登录后运行工作流");
+            return;
+        }
+        if (workflow.enabled === false) {
+            message.warning("该工作流已下架");
+            return;
+        }
         seriesDraftsLoadedRef.current = false;
         setRunningWorkflow(workflow);
         setInputValues(createDefaultInputValues(workflow));
@@ -471,7 +510,7 @@ export function CreativeWorkflowWorkspace({
         try {
             if (token && workflowSyncEnabledRef.current) {
                 normalized = recordToWorkflow(await saveUserWorkflow(token, workflowToRecord(normalized)));
-                await refreshWorkflows();
+                await refreshWorkflows("personal");
             } else {
                 await saveWorkflows([normalized, ...workflows.filter((item) => item.id !== normalized.id)]);
             }
@@ -487,20 +526,79 @@ export function CreativeWorkflowWorkspace({
         message.success("工作流已保存");
     };
 
+    const addWorkflowToPersonal = async (workflow: CreativeWorkflow) => {
+        if (!token) {
+            message.warning("请先登录后再添加到我的工作流");
+            return;
+        }
+        if (workflow.enabled === false) {
+            message.warning("该工作流已下架");
+            return;
+        }
+        try {
+            const saved = recordToWorkflow(await forkUserWorkflow<CreativeWorkflow>(token, workflow.id));
+            message.success(`「${saved.name}」已添加到我的工作流`);
+            if (catalogTab === "personal") await refreshWorkflows("personal");
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "添加失败");
+        }
+    };
+
     const duplicateWorkflow = async (workflow: CreativeWorkflow) => {
+        if (workflow.catalog === "official" || workflow.catalog === "community") {
+            await addWorkflowToPersonal(workflow);
+            return;
+        }
         const now = Date.now();
-        const copy = normalizeWorkflow({ ...workflow, id: nanoid(), ownerUserId: undefined, editable: true, scope: "private", name: `${workflow.name} 副本`, createdAt: now, updatedAt: now, lastRunAt: undefined });
+        const copy = normalizeWorkflow({
+            ...workflow,
+            id: nanoid(),
+            ownerUserId: undefined,
+            editable: true,
+            catalog: "personal",
+            publishStatus: "none",
+            publishedWorkflowId: undefined,
+            name: `${workflow.name} 副本`,
+            createdAt: now,
+            updatedAt: now,
+            lastRunAt: undefined,
+        });
         try {
             if (token && workflowSyncEnabledRef.current) {
                 await saveUserWorkflow(token, workflowToRecord(copy));
-                await refreshWorkflows();
+                await refreshWorkflows("personal");
             } else {
                 await saveWorkflows([copy, ...workflows]);
             }
+            message.success("已创建副本");
         } catch (error) {
             await saveWorkflows([copy, ...workflows]);
             message.warning(error instanceof Error && error.message === "接口不存在" ? "工作流同步接口不可用，副本已先保存到本地。请重启后端。" : "远端复制失败，副本已先保存到本地");
         }
+    };
+
+    const submitWorkflowForReview = async (workflow: CreativeWorkflow) => {
+        if (!token) {
+            message.warning("请先登录后再提报社区");
+            return;
+        }
+        modal.confirm({
+            title: workflow.publishedWorkflowId ? "更新社区版本" : "提报社区工作流",
+            content: workflow.publishedWorkflowId
+                ? "管理员审核通过后，将用当前个人版本覆盖社区中的发布快照。"
+                : "管理员审核通过后，将在社区工作流中展示该模板。审核期间不可编辑。",
+            okText: "提交审核",
+            cancelText: "取消",
+            onOk: async () => {
+                try {
+                    await submitUserWorkflow(token, workflow.id);
+                    await refreshWorkflows("personal");
+                    message.success("已提交审核");
+                } catch (error) {
+                    message.error(error instanceof Error ? error.message : "提报失败");
+                }
+            },
+        });
     };
 
     const deleteWorkflow = (workflow: CreativeWorkflow) => {
@@ -514,7 +612,7 @@ export function CreativeWorkflowWorkspace({
                 try {
                     if (token && workflowSyncEnabledRef.current) {
                         await deleteUserWorkflow(token, workflow.id);
-                        await refreshWorkflows();
+                        await refreshWorkflows("personal");
                     } else {
                         await saveWorkflows(workflows.filter((item) => item.id !== workflow.id));
                     }
@@ -546,20 +644,16 @@ export function CreativeWorkflowWorkspace({
                 openConfigDialog(true);
                 return;
             }
-            const localChannel = effectiveConfig.channelMode === "local" ? localChannelForActiveModel(textConfig) : null;
             const referenceDataUrls = await Promise.all(agentReferences.map((image) => imageToDataUrl(image)));
             const result = await draftUserWorkflow<Partial<CreativeWorkflow>>(token, {
                 prompt: text,
-                scope: agentScope,
                 model: textModel,
                 channelId: textChannelId,
-                channelMode: effectiveConfig.channelMode,
+                channelMode: "remote",
                 protocol: channelProtocolForConfig(textConfig),
-                baseUrl: localChannel?.baseUrl,
-                apiKey: localChannel?.apiKey,
                 references: referenceDataUrls.filter(Boolean),
             });
-            setAgentDraft(normalizeAgentDraft(result.draft, effectiveConfig, agentScope));
+            setAgentDraft(normalizeAgentDraft(result.draft, effectiveConfig));
             setAgentWarnings(result.warnings || []);
         } catch (error) {
             message.error(error instanceof Error ? error.message : "工作流 Agent 生成失败");
@@ -678,7 +772,6 @@ export function CreativeWorkflowWorkspace({
         }
 
         const startedAt = Date.now();
-        const performanceStartedAt = performance.now();
         const count = Math.max(1, Math.min(10, countOverride || Number(runConfig.count) || 1));
         const taskId = nanoid();
         const taskConfig = { ...workflow.config, imageOutputFormat: runConfig.imageOutputFormat || "", model, imageModel: model, imageChannelId: runtime.channelId, apiMode: runtime.apiMode, count: String(count) };
@@ -716,10 +809,11 @@ export function CreativeWorkflowWorkspace({
             ...value,
         ]);
         message.success(seriesTitle ? `${seriesTitle} 已开始生成` : "工作流任务已开始");
-        if (runConfig.channelMode === "remote" || (runConfig.channelMode === "local" && token)) {
-            return createWorkflowImageTasks({ taskId, workflow, prompt: promptSnapshot, inputSnapshot, references: referencesSnapshot, runConfig, taskConfig, model, count, startedAt, seriesDraftId, seriesTitle, seriesIndex });
+        if (!token) {
+            message.error("请先登录后再生成");
+            return;
         }
-        return executeWorkflowTask({ taskId, workflow, prompt: promptSnapshot, inputSnapshot, references: referencesSnapshot, runConfig, taskConfig, model, count, startedAt, performanceStartedAt, seriesDraftId, seriesTitle, seriesIndex });
+        return createWorkflowImageTasks({ taskId, workflow, prompt: promptSnapshot, inputSnapshot, references: referencesSnapshot, runConfig, taskConfig, model, count, startedAt, seriesDraftId, seriesTitle, seriesIndex });
     };
 
     const saveWorkflowTaskLog = async (log: ImageHistoryLog) => {
@@ -764,7 +858,7 @@ export function CreativeWorkflowWorkspace({
                 id,
                 workflow,
                 prompt,
-                config: { ...taskConfig, channelMode: runConfig.channelMode, activeChannelId: runConfig.activeChannelId },
+                config: { ...taskConfig, channelMode: "remote", activeChannelId: runConfig.activeChannelId },
                 model,
                 images: [],
                 durationMs: 0,
@@ -802,177 +896,106 @@ export function CreativeWorkflowWorkspace({
         message.success(`已创建 ${createdCount} 个工作流图片任务`);
     };
 
-    const executeWorkflowTask = async ({
-        taskId,
-        workflow,
-        prompt,
-        inputSnapshot,
-        references,
-        runConfig,
-        taskConfig,
-        model,
-        count,
-        startedAt,
-        performanceStartedAt,
-        seriesDraftId,
-        seriesTitle,
-        seriesIndex,
-    }: {
-        taskId: string;
-        workflow: CreativeWorkflow;
-        prompt: string;
-        inputSnapshot: Record<string, string>;
-        references: ReferenceImage[];
-        runConfig: AiConfig;
-        taskConfig: WorkflowGenerationConfig;
-        model: string;
-        count: number;
-        startedAt: number;
-        performanceStartedAt: number;
-        seriesDraftId?: string;
-        seriesTitle?: string;
-        seriesIndex?: number;
-    }) => {
-        try {
-            const images = await Promise.all(Array.from({ length: count }, () => (references.length ? requestEdit({ ...runConfig, count: "1" }, prompt, references) : requestGeneration({ ...runConfig, count: "1" }, prompt))));
-            const flattened = images.flat();
-            if (!flattened.length) throw new Error("接口没有返回图片");
-            const durationMs = performance.now() - performanceStartedAt;
-            const storedImages = await Promise.all(
-                flattened.map(async (image) => {
-                    const meta = image.width && image.height && image.mimeType ? { width: image.width, height: image.height, mimeType: image.mimeType } : await readImageMeta(image.dataUrl);
-                    return {
-                        id: image.id,
-                        dataUrl: image.dataUrl,
-                        displayUrl: image.dataUrl,
-                        storageKey: image.storageKey || "",
-                        durationMs,
-                        width: meta.width,
-                        height: meta.height,
-                        bytes: image.bytes || getDataUrlByteSize(image.dataUrl),
-                        mimeType: image.mimeType || imageMime(image.dataUrl),
-                    };
-                }),
-            );
-            const category = await ensureWorkflowCategory(workflow.name);
-            const log = buildImageHistoryLog({
-                workflow,
-                prompt,
-                config: taskConfig,
-                model,
-                images: storedImages,
-                durationMs,
-                inputs: inputSnapshot,
-                references,
-                categoryIds: category ? [category.id] : [],
-                seriesTitle,
-                seriesIndex,
-            });
-            await imageLogStore.setItem(log.id, serializeHistoryLog(log));
-            onGenerationLogSaved?.();
-            const finishedAt = Date.now();
-            setWorkflows((value) => {
-                const next = value.map((item) => (item.id === workflow.id ? { ...item, lastRunAt: finishedAt, updatedAt: finishedAt } : item)).sort((a, b) => b.updatedAt - a.updatedAt);
-                void workflowStore.setItem(WORKFLOW_STORE_KEY, next);
-                return next;
-            });
-            if (token && workflowSyncEnabledRef.current && workflow.editable !== false) void saveUserWorkflow(token, workflowToRecord({ ...workflow, lastRunAt: finishedAt, updatedAt: finishedAt })).catch(() => {});
-            setRunningWorkflow((value) => (value?.id === workflow.id ? { ...value, lastRunAt: finishedAt, updatedAt: finishedAt } : value));
-            const nextResults = storedImages.map((image) => ({
-                id: image.id,
-                workflowId: workflow.id,
-                workflowName: workflow.name,
-                prompt,
-                imageUrl: image.displayUrl,
-                storageKey: image.storageKey,
-                width: image.width,
-                height: image.height,
-                bytes: image.bytes,
-                mimeType: image.mimeType,
-                durationMs,
-                createdAt: finishedAt,
-            }));
-            if (seriesDraftId) {
-                updateSeriesDraft(seriesDraftId, { status: "success", resultIds: nextResults.map((image) => image.id) });
-            }
-            setWorkflowTasks((value) =>
-                value.map((task) =>
-                    task.id === taskId
-                        ? {
-                              ...task,
-                              status: "success",
-                              endedAt: finishedAt,
-                              durationMs,
-                              images: nextResults,
-                          }
-                        : task,
-                ),
-            );
-            setRunResults((value) => [...nextResults, ...value]);
-            onWorkflowTaskSuccess?.({ taskId, images: nextResults, durationMs, endedAt: finishedAt });
-            message.success("工作流运行完成，结果已写入生图历史");
-        } catch (error) {
-            const finishedAt = Date.now();
-            const messageText = error instanceof Error ? error.message : "工作流运行失败";
-            if (seriesDraftId) {
-                updateSeriesDraft(seriesDraftId, { status: "failed", error: messageText });
-            }
-            setWorkflowTasks((value) =>
-                value.map((task) =>
-                    task.id === taskId
-                        ? {
-                              ...task,
-                              status: "failed",
-                              endedAt: finishedAt,
-                              durationMs: finishedAt - startedAt,
-                              error: messageText,
-                          }
-                        : task,
-                ),
-            );
-            onWorkflowTaskFailure?.({ taskId, error: messageText, durationMs: finishedAt - startedAt, endedAt: finishedAt });
-            message.error(messageText);
-        }
-    };
+    const isBrowseCatalog = catalogScope === "inspiration-browse";
 
     return (
-        <main className={`${embedded ? "h-full" : "h-full overflow-y-auto bg-stone-50 p-4 dark:bg-stone-950"} text-stone-950 dark:text-stone-50`}>
-            <div className={`${embedded ? "h-full overflow-y-auto p-4" : "mx-auto max-w-7xl"} flex flex-col gap-4`}>
-                <section
-                    className={`${embedded ? "border-b border-stone-200 pb-4 dark:border-stone-800" : "rounded-lg border border-stone-200 bg-white/80 p-4 shadow-sm backdrop-blur dark:border-stone-800 dark:bg-stone-900/70"} flex flex-wrap items-center justify-between gap-3`}
-                >
-                    <div className="min-w-0">
-                        <div className="flex items-center gap-2 text-lg font-semibold">
-                            <WandSparkles className="size-5" />
-                            创作工作流
+        <main className={`${inspirationLayout ? "" : embedded ? "h-full" : "h-full overflow-y-auto bg-stone-50 p-4 dark:bg-stone-950"} text-stone-950 dark:text-stone-50`}>
+            <div className={`${inspirationLayout ? "flex flex-col gap-4" : embedded ? "h-full overflow-y-auto p-4" : "mx-auto max-w-7xl"} flex flex-col gap-4`}>
+                {isBrowseCatalog ? (
+                    <section className="grid gap-3 text-left">
+                        <div className="grid gap-2 sm:grid-cols-[56px_minmax(0,1fr)] sm:items-start">
+                            <div className="pt-2 text-xs font-medium text-stone-500 dark:text-stone-400">分类</div>
+                            <div className="flex flex-wrap gap-2">
+                                <Tag.CheckableTag
+                                    checked={workflowCategory === "all"}
+                                    className={cn("prompt-filter-tag", workflowCategory === "all" && "is-active")}
+                                    onChange={() => setWorkflowCategory("all")}
+                                >
+                                    全部分类
+                                </Tag.CheckableTag>
+                                {workflowCategories.map((category) => (
+                                    <Tag.CheckableTag
+                                        key={category}
+                                        checked={workflowCategory === category}
+                                        className={cn("prompt-filter-tag", workflowCategory === category && "is-active")}
+                                        onChange={() => setWorkflowCategory(category)}
+                                    >
+                                        {category}
+                                    </Tag.CheckableTag>
+                                ))}
+                            </div>
                         </div>
-                        <p className="mt-1 text-sm text-stone-500 dark:text-stone-400">{embedded ? "选择模板并启动任务，结果会写入生图历史。" : "把固定提示词和参数沉淀成模板，每次只填写变量即可批量复用。"}</p>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2">
+                        <div className="grid gap-2 sm:grid-cols-[56px_minmax(0,1fr)] sm:items-start">
+                            <div className="pt-2 text-xs font-medium text-stone-500 dark:text-stone-400">来源</div>
+                            <div className="flex flex-wrap gap-2">
+                                {(
+                                    [
+                                        { value: "official" as const, label: workflowCatalogLabels.official },
+                                        { value: "community" as const, label: workflowCatalogLabels.community },
+                                    ] as const
+                                ).map((item) => (
+                                    <Tag.CheckableTag
+                                        key={item.value}
+                                        checked={catalogTab === item.value}
+                                        className={cn("prompt-filter-tag", catalogTab === item.value && "is-active")}
+                                        onChange={() => setCatalogTab(item.value)}
+                                    >
+                                        {item.label}
+                                    </Tag.CheckableTag>
+                                ))}
+                            </div>
+                        </div>
+                    </section>
+                ) : (
+                    <section className="flex flex-wrap items-center gap-2 border-b border-stone-200 pb-3 dark:border-stone-800">
                         <Select
                             className="w-36"
                             value={workflowCategory}
                             options={[{ value: "all", label: "全部分类" }, ...workflowCategories.map((category) => ({ value: category, label: category }))]}
                             onChange={setWorkflowCategory}
                         />
-                        <Input.Search allowClear placeholder="搜索名称、分类、描述" className="w-72 max-w-full" value={query} onChange={(event) => setQuery(event.target.value)} />
-                        <Button icon={<Bot className="size-4" />} onClick={() => setAgentOpen(true)}>
-                            AI 创建
-                        </Button>
-                        <Button icon={<Layers3 className="size-4" />} onClick={() => setEditingWorkflow(createBlankWorkflow(effectiveConfig, "multi_image_series"))}>
-                            新建多图
-                        </Button>
-                        <Button type="primary" icon={<Plus className="size-4" />} onClick={() => setEditingWorkflow(createBlankWorkflow(effectiveConfig))}>
-                            新建工作流
-                        </Button>
-                    </div>
-                </section>
+                        <Input.Search
+                            allowClear
+                            placeholder="搜索我的工作流"
+                            className="min-w-[12rem] flex-1 sm:max-w-xs"
+                            value={query}
+                            onChange={(event) => setQuery(event.target.value)}
+                        />
+                        <div className="flex flex-wrap gap-2 sm:ml-auto">
+                            <Button icon={<Bot className="size-4" />} onClick={() => (token ? setAgentOpen(true) : message.warning("请先登录"))}>
+                                AI 创建
+                            </Button>
+                            <Button icon={<Layers3 className="size-4" />} onClick={() => (token ? setEditingWorkflow(createBlankWorkflow(effectiveConfig, "multi_image_series")) : message.warning("请先登录"))}>
+                                新建多图
+                            </Button>
+                            <Button type="primary" icon={<Plus className="size-4" />} onClick={() => (token ? setEditingWorkflow(createBlankWorkflow(effectiveConfig)) : message.warning("请先登录"))}>
+                                新建工作流
+                            </Button>
+                        </div>
+                    </section>
+                )}
 
-                <section className={`${embedded ? "grid-cols-1 md:grid-cols-2 xl:grid-cols-3" : "grid-cols-1 sm:grid-cols-2 xl:grid-cols-3"} grid gap-3`}>
-                    {filteredWorkflows.map((workflow) => (
-                        <WorkflowCard key={workflow.id} workflow={workflow} onRun={() => openRunner(workflow)} onEdit={() => setEditingWorkflow(workflow)} onCopy={() => void duplicateWorkflow(workflow)} onDelete={() => deleteWorkflow(workflow)} />
-                    ))}
-                    {!filteredWorkflows.length ? (
+                <section className={`${inspirationLayout || embedded ? "grid-cols-1 md:grid-cols-2 xl:grid-cols-3" : "grid-cols-1 sm:grid-cols-2 xl:grid-cols-3"} grid gap-3`}>
+                    {catalogLoading ? (
+                        <div className="col-span-full flex justify-center py-16">
+                            <LoaderCircle className="size-8 animate-spin text-stone-400" />
+                        </div>
+                    ) : (
+                        filteredWorkflows.map((workflow) => (
+                            <WorkflowCard
+                                key={workflow.id}
+                                workflow={workflow}
+                                catalogTab={catalogTab}
+                                browseCatalog={isBrowseCatalog}
+                                onRun={() => openRunner(workflow)}
+                                onEdit={() => setEditingWorkflow(workflow)}
+                                onCopy={() => void duplicateWorkflow(workflow)}
+                                onDelete={() => deleteWorkflow(workflow)}
+                                onSubmit={() => void submitWorkflowForReview(workflow)}
+                            />
+                        ))
+                    )}
+                    {!catalogLoading && !filteredWorkflows.length ? (
                         <div className="col-span-full rounded-lg border border-dashed border-stone-300 bg-white/70 py-14 dark:border-stone-800 dark:bg-stone-900/60">
                             <Empty description="暂无工作流" />
                         </div>
@@ -1069,14 +1092,6 @@ export function CreativeWorkflowWorkspace({
                                 <div className="hidden min-w-0 max-w-[220px] truncate rounded-md border border-stone-300 px-2 py-1 text-xs text-stone-600 dark:border-stone-700 dark:text-stone-300 lg:block" title={`${agentModelInfo.channelName} · ${agentModelInfo.modelName}`}>
                                     {agentModelInfo.channelName}
                                 </div>
-                                <div className="inline-flex rounded-md border border-stone-300 p-0.5 dark:border-stone-700">
-                                    <button type="button" title="个人工作流" className={`inline-flex size-8 items-center justify-center rounded ${agentScope === "private" ? "border border-stone-400 text-stone-950 dark:border-stone-500 dark:text-stone-50" : "text-stone-500"}`} onClick={() => setAgentScope("private")}>
-                                        <LockKeyhole className="size-4" />
-                                    </button>
-                                    <button type="button" title="公开工作流" className={`inline-flex size-8 items-center justify-center rounded ${agentScope === "public" ? "border border-stone-400 text-stone-950 dark:border-stone-500 dark:text-stone-50" : "text-stone-500"}`} onClick={() => setAgentScope("public")}>
-                                        <Globe2 className="size-4" />
-                                    </button>
-                                </div>
                             </div>
                         </div>
                         <div className="sm:hidden">
@@ -1154,7 +1169,7 @@ export function CreativeWorkflowWorkspace({
                                     <div className="mt-1 flex flex-wrap gap-1">
                                         <Tag className="m-0">{agentDraft.category || "未分类"}</Tag>
                                         <Tag className="m-0">{agentDraft.variables.length} 个变量</Tag>
-                                        <Tag className="m-0">{agentDraft.scope === "public" ? "公开" : "个人"}</Tag>
+                                        <Tag className="m-0">个人</Tag>
                                     </div>
                                 </div>
                                 <p className="text-sm text-stone-500 dark:text-stone-400">{agentDraft.description || "暂无描述"}</p>
@@ -1312,10 +1327,59 @@ export function CreativeWorkflowWorkspace({
     );
 }
 
-function WorkflowCard({ workflow, onRun, onEdit, onCopy, onDelete }: { workflow: CreativeWorkflow; onRun: () => void; onEdit: () => void; onCopy: () => void; onDelete: () => void }) {
+function WorkflowCard({
+    workflow,
+    catalogTab,
+    browseCatalog,
+    onRun,
+    onEdit,
+    onCopy,
+    onDelete,
+    onSubmit,
+}: {
+    workflow: CreativeWorkflow;
+    catalogTab: WorkflowCatalog;
+    browseCatalog?: boolean;
+    onRun: () => void;
+    onEdit: () => void;
+    onCopy: () => void;
+    onDelete: () => void;
+    onSubmit: () => void;
+}) {
     const editable = workflow.editable !== false;
+    const isBrowseCatalog = browseCatalog ?? (catalogTab === "official" || catalogTab === "community");
+    const delisted = workflow.enabled === false;
+    const authorLabel = catalogTab === "community" ? workflow.ownerDisplayName?.trim() || (workflow.ownerUserId ? `用户 ${workflow.ownerUserId.slice(0, 8)}` : "") : "";
+    const publishTag =
+        workflow.catalog === "personal" && workflow.publishStatus === "pending" ? (
+            <Tag className="m-0" color="processing">
+                审核中
+            </Tag>
+        ) : workflow.catalog === "personal" && workflow.publishStatus === "approved" ? (
+            <Tag className="m-0" color="success">
+                已发布
+            </Tag>
+        ) : workflow.catalog === "personal" && workflow.publishStatus === "rejected" ? (
+            <Tag className="m-0" color="error">
+                已驳回
+            </Tag>
+        ) : workflow.catalog === "official" ? (
+            <Tag className="m-0" color="blue">
+                官方
+            </Tag>
+        ) : workflow.catalog === "community" ? (
+            <Tag className="m-0" color="geekblue">
+                社区
+            </Tag>
+        ) : null;
     return (
-        <article className="group flex min-h-[220px] flex-col overflow-hidden rounded-lg border border-stone-200 bg-white shadow-sm transition hover:-translate-y-0.5 hover:border-stone-300 hover:shadow-xl dark:border-stone-800 dark:bg-stone-900 dark:hover:border-stone-700">
+        <article
+            className={`group flex min-h-[220px] flex-col overflow-hidden rounded-lg border border-stone-200 bg-white shadow-sm transition dark:border-stone-800 dark:bg-stone-900 ${
+                delisted
+                    ? "opacity-55 saturate-50 hover:border-stone-200 hover:shadow-sm dark:hover:border-stone-800"
+                    : "hover:-translate-y-0.5 hover:border-stone-300 hover:shadow-xl dark:hover:border-stone-700"
+            }`}
+        >
             <div className="h-1 bg-gradient-to-r from-stone-900 via-stone-500 to-stone-300 opacity-80 dark:from-stone-100 dark:via-stone-500 dark:to-stone-800" />
             <div className="flex flex-1 flex-col p-3.5">
             <div className="flex items-start justify-between gap-3">
@@ -1327,12 +1391,16 @@ function WorkflowCard({ workflow, onRun, onEdit, onCopy, onDelete }: { workflow:
                             {workflow.mode === "multi_image_series" ? "多图" : "单图"}
                         </Tag>
                         <Tag className="m-0">{workflow.variables.length} 个变量</Tag>
-                        <Tag className="m-0" color={workflow.scope === "public" ? "blue" : undefined}>
-                            {workflow.scope === "public" ? "公开" : "个人"}
-                        </Tag>
+                        {publishTag}
+                        {delisted ? (
+                            <Tag className="m-0" color="default">
+                                已下架
+                            </Tag>
+                        ) : null}
                     </div>
+                    {authorLabel ? <div className="mt-1 text-xs text-stone-500 dark:text-stone-400">作者：{authorLabel}</div> : null}
                 </div>
-                <Button type="primary" size="small" icon={<Play className="size-3.5" />} onClick={onRun}>
+                <Button type="primary" size="small" disabled={delisted} icon={<Play className="size-3.5" />} onClick={onRun}>
                     运行
                 </Button>
             </div>
@@ -1342,12 +1410,24 @@ function WorkflowCard({ workflow, onRun, onEdit, onCopy, onDelete }: { workflow:
             </div>
             <div className="mt-auto flex items-center justify-between gap-2 pt-4 text-xs text-stone-500">
                 <span>{workflow.lastRunAt ? `最近运行 ${formatDate(workflow.lastRunAt)}` : `创建于 ${formatDate(workflow.createdAt)}`}</span>
-                <div className="flex gap-1">
-                    <Button size="small" disabled={!editable} icon={<Edit3 className="size-3.5" />} onClick={onEdit} />
-                    <Button size="small" icon={<FilePlus2 className="size-3.5" />} onClick={onCopy} />
-                    <Button size="small" disabled={!editable} danger icon={<Trash2 className="size-3.5" />} onClick={onDelete} />
+                <div className="flex flex-wrap justify-end gap-1">
+                    {isBrowseCatalog ? (
+                        <Button size="small" disabled={delisted} icon={<FilePlus2 className="size-3.5" />} onClick={onCopy}>
+                            添加到我的
+                        </Button>
+                    ) : (
+                        <>
+                            <Button size="small" disabled={!editable || workflow.publishStatus === "pending"} icon={<Send className="size-3.5" />} onClick={onSubmit}>
+                                {workflow.publishedWorkflowId ? "更新提报" : "提报社区"}
+                            </Button>
+                            <Button size="small" disabled={!editable} icon={<Edit3 className="size-3.5" />} onClick={onEdit} />
+                            <Button size="small" icon={<FilePlus2 className="size-3.5" />} onClick={onCopy} title="创建副本" />
+                            <Button size="small" disabled={!editable} danger icon={<Trash2 className="size-3.5" />} onClick={onDelete} />
+                        </>
+                    )}
                 </div>
             </div>
+            {workflow.publishStatus === "rejected" && workflow.publishNote ? <p className="mt-2 text-xs text-red-500">驳回原因：{workflow.publishNote}</p> : null}
             </div>
         </article>
     );
@@ -1476,11 +1556,19 @@ function SeriesPromptDraftCard({
     );
 }
 
-function WorkflowEditorModal({
+export type WorkflowEditorAdminMeta = {
+    enabled: boolean;
+    sort: number;
+    onEnabledChange: (value: boolean) => void;
+    onSortChange: (value: number) => void;
+};
+
+export function WorkflowEditorModal({
     open,
     workflow,
     modelConfig,
     theme,
+    adminMeta,
     onChange,
     onCancel,
     onSave,
@@ -1489,6 +1577,7 @@ function WorkflowEditorModal({
     workflow: CreativeWorkflow | null;
     modelConfig: AiConfig;
     theme: CanvasTheme;
+    adminMeta?: WorkflowEditorAdminMeta;
     onChange: (workflow: CreativeWorkflow | null) => void;
     onCancel: () => void;
     onSave: (workflow: CreativeWorkflow) => void;
@@ -1505,17 +1594,21 @@ function WorkflowEditorModal({
             <div className="grid max-h-[72vh] gap-4 overflow-y-auto pr-1 lg:grid-cols-[minmax(0,1fr)_360px]">
                 <div className="space-y-4">
                     <section className="space-y-3 rounded-lg border border-stone-200 p-3 dark:border-stone-800">
-                        <div className="flex items-center justify-between gap-3">
-                            <div className="text-sm font-medium">基础信息</div>
-                            <div className="inline-flex rounded-md border border-stone-300 bg-transparent p-0.5 dark:border-stone-700">
-                                <button type="button" title="个人工作流" className={`inline-flex size-8 items-center justify-center rounded transition ${workflow.scope !== "public" ? "border border-stone-400 text-stone-950 dark:border-stone-500 dark:text-stone-50" : "text-stone-500 hover:text-stone-900 dark:text-stone-400 dark:hover:text-stone-100"}`} onClick={() => patch({ scope: "private" })}>
-                                    <LockKeyhole className="size-4" />
-                                </button>
-                                <button type="button" title="公开工作流" className={`inline-flex size-8 items-center justify-center rounded transition ${workflow.scope === "public" ? "border border-stone-400 text-stone-950 dark:border-stone-500 dark:text-stone-50" : "text-stone-500 hover:text-stone-900 dark:text-stone-400 dark:hover:text-stone-100"}`} onClick={() => patch({ scope: "public" })}>
-                                    <Globe2 className="size-4" />
-                                </button>
+                        <div className="text-sm font-medium">基础信息</div>
+                        {adminMeta ? (
+                            <div className="flex flex-wrap items-center gap-4 rounded-md bg-stone-100/80 px-3 py-2 text-sm dark:bg-stone-950/80">
+                                <label className="inline-flex items-center gap-2">
+                                    上架展示
+                                    <Switch checked={adminMeta.enabled} onChange={adminMeta.onEnabledChange} />
+                                </label>
+                                <label className="inline-flex items-center gap-2">
+                                    列表排序
+                                    <Input type="number" className="w-24" value={adminMeta.sort} onChange={(event) => adminMeta.onSortChange(Number(event.target.value) || 0)} />
+                                </label>
                             </div>
-                        </div>
+                        ) : (
+                            <p className="text-xs text-stone-500">个人工作流保存后，可在卡片上「提报社区」等待管理员审核。</p>
+                        )}
                         <Input value={workflow.name} placeholder="工作流名称" onChange={(event) => patch({ name: event.target.value })} />
                         <Input value={workflow.category} placeholder="分类，例如 电商海报" onChange={(event) => patch({ category: event.target.value })} />
                         <Select value={workflow.mode} options={workflowModeOptions} onChange={(mode) => patch({ mode })} />
@@ -1703,12 +1796,13 @@ function InfoPill({ label, value }: { label: string; value: string }) {
     );
 }
 
-function createBlankWorkflow(config: AiConfig, mode: WorkflowMode = "single_image"): CreativeWorkflow {
+export function createBlankWorkflow(config: AiConfig, mode: WorkflowMode = "single_image"): CreativeWorkflow {
     const now = Date.now();
     const series = mode === "multi_image_series";
     return normalizeWorkflow({
         id: nanoid(),
-        scope: "private",
+        catalog: "personal",
+        publishStatus: "none",
         editable: true,
         name: series ? "多图系列生成" : "",
         category: series ? "多图创作" : "",
@@ -1717,58 +1811,6 @@ function createBlankWorkflow(config: AiConfig, mode: WorkflowMode = "single_imag
         variables: series ? [createVariable("topic", "主题", "textarea"), createVariable("style", "统一风格"), createVariable("platform", "发布平台")] : [createVariable("product_name", "产品名称"), createVariable("selling_points", "产品卖点", "textarea")],
         config: { ...createWorkflowConfig(config), ...(series ? { count: "1", promptTemplate: "围绕 {{topic}} 生成一组适合 {{platform}} 发布的连贯配图。\n统一风格：{{style}}\n要求：主题一致、画面重点各不相同、适合连续发布。" } : {}) },
         seriesConfig: createWorkflowSeriesConfig(config),
-        createdAt: now,
-        updatedAt: now,
-    });
-}
-
-function createStarterWorkflows(config: AiConfig) {
-    return [createStarterWorkflow(config), createStarterSeriesWorkflow(config)];
-}
-
-function createStarterWorkflow(config: AiConfig): CreativeWorkflow {
-    const now = Date.now();
-    return normalizeWorkflow({
-        id: nanoid(),
-        scope: "public",
-        editable: true,
-        name: "电商海报生成",
-        category: "电商海报",
-        description: "固定海报构图、商业摄影质感和营销文案结构，只替换产品与卖点。",
-        mode: "single_image",
-        variables: [createVariable("product_name", "产品名称"), createVariable("selling_points", "核心卖点", "textarea"), createVariable("campaign", "活动信息")],
-        config: {
-            ...createWorkflowConfig(config),
-            promptTemplate: "为 {{product_name}} 生成一张高端电商海报。\n核心卖点：{{selling_points}}\n活动信息：{{campaign}}\n要求：主体清晰、构图高级、商品有强烈质感，画面适合社交媒体和电商首图。",
-        },
-        seriesConfig: createWorkflowSeriesConfig(config),
-        createdAt: now,
-        updatedAt: now,
-    });
-}
-
-function createStarterSeriesWorkflow(config: AiConfig): CreativeWorkflow {
-    const now = Date.now();
-    return normalizeWorkflow({
-        id: nanoid(),
-        scope: "public",
-        editable: true,
-        name: "小红书文章配图组",
-        category: "多图创作",
-        description: "根据文章主题和内容生成多张风格统一的封面、步骤、要点和总结配图。",
-        mode: "multi_image_series",
-        variables: [createVariable("article_topic", "文章主题"), createVariable("article_content", "文章内容", "textarea"), createVariable("visual_style", "视觉风格")],
-        config: {
-            ...createWorkflowConfig(config),
-            count: "1",
-            promptTemplate: "为小红书/公众号文章《{{article_topic}}》生成系列配图。\n文章内容：{{article_content}}\n视觉风格：{{visual_style}}\n要求：画面适合移动端阅读，主题连贯，每张图表达一个清晰信息点。",
-        },
-        seriesConfig: {
-            ...createWorkflowSeriesConfig(config),
-            targetCount: "6",
-            promptInstruction: "拆成封面图、问题/痛点图、核心步骤图、细节说明图、对比/案例图和总结图；每张图都需要独立完整的图片提示词。",
-            concurrency: "3",
-        },
         createdAt: now,
         updatedAt: now,
     });
@@ -1808,10 +1850,6 @@ function createWorkflowSeriesConfig(config: AiConfig): WorkflowSeriesConfig {
 
 function describeModelSelection(config: AiConfig, modelName: string, channelId: string) {
     const selectedModel = modelName || "未选择模型";
-    if (config.channelMode === "local") {
-        const channel = localChannelForActiveModel({ ...config, model: selectedModel, activeChannelId: channelId });
-        return { channelName: channel?.name || "本地直连", modelName: selectedModel };
-    }
     const channel =
         config.publicChannels.find((item) => item.id === channelId && item.models?.includes(selectedModel)) ||
         config.publicChannels.find((item) => item.models?.includes(selectedModel)) ||
@@ -1824,11 +1862,12 @@ function createVariable(key = "", label = "", type: WorkflowVariableType = "text
     return normalizeVariable({ id: nanoid(), key, label, type, required: true, defaultValue: "", options: [] });
 }
 
-function normalizeAgentDraft(draft: Partial<CreativeWorkflow>, config: AiConfig, scope: "private" | "public"): CreativeWorkflow {
+function normalizeAgentDraft(draft: Partial<CreativeWorkflow>, config: AiConfig): CreativeWorkflow {
     const now = Date.now();
     return normalizeWorkflow({
         id: nanoid(),
-        scope: draft.scope === "public" ? "public" : scope,
+        catalog: "personal",
+        publishStatus: "none",
         editable: true,
         name: draft.name || "AI 创建工作流",
         category: draft.category || "",
@@ -1848,9 +1887,14 @@ function normalizeVariable(variable: WorkflowVariable): WorkflowVariable {
 }
 
 function normalizeWorkflow(workflow: CreativeWorkflow): CreativeWorkflow {
+    const catalog: WorkflowCatalog =
+        workflow.catalog === "official" || workflow.catalog === "community" || workflow.catalog === "personal"
+            ? workflow.catalog
+            : "personal";
     return {
         ...workflow,
-        scope: workflow.scope === "public" ? "public" : "private",
+        catalog,
+        publishStatus: workflow.publishStatus || "none",
         editable: workflow.editable !== false,
         mode: workflow.mode === "multi_image_series" ? "multi_image_series" : "single_image",
         variables: (workflow.variables || []).map(normalizeVariable),
@@ -1969,7 +2013,12 @@ function workflowToRecord(workflow: CreativeWorkflow): CreativeWorkflowRecord<Cr
     return {
         id: workflow.id,
         ownerUserId: workflow.ownerUserId,
-        scope: workflow.scope === "public" ? "public" : "private",
+        catalog: workflow.catalog,
+        publishStatus: workflow.publishStatus,
+        publishNote: workflow.publishNote,
+        publishedWorkflowId: workflow.publishedWorkflowId,
+        sourceWorkflowId: workflow.sourceWorkflowId,
+        sort: workflow.sort,
         name: workflow.name,
         category: workflow.category,
         description: workflow.description,
@@ -1987,7 +2036,14 @@ function recordToWorkflow(record: CreativeWorkflowRecord<CreativeWorkflow>): Cre
         ...data,
         id: record.id || data.id,
         ownerUserId: record.ownerUserId,
-        scope: record.scope === "public" ? "public" : "private",
+        ownerDisplayName: record.ownerDisplayName || data.ownerDisplayName,
+        enabled: record.enabled ?? data.enabled,
+        catalog: record.catalog || data.catalog,
+        publishStatus: record.publishStatus || data.publishStatus,
+        publishNote: record.publishNote || data.publishNote,
+        publishedWorkflowId: record.publishedWorkflowId || data.publishedWorkflowId,
+        sourceWorkflowId: record.sourceWorkflowId || data.sourceWorkflowId,
+        sort: record.sort ?? data.sort,
         editable: record.editable,
         name: record.name || data.name || "",
         category: record.category || data.category || "",
@@ -2003,16 +2059,14 @@ function resolveWorkflowRuntime(workflow: CreativeWorkflow, baseConfig: AiConfig
     const fallbackModel = baseConfig.imageModel || baseConfig.model;
     const fallbackChannelId = resolveWorkflowImageChannelId(baseConfig, fallbackModel, baseConfig.imageChannelId, baseConfig.activeChannelId);
     if (!workflowModel) return { model: fallbackModel, apiMode: baseConfig.apiMode, channelId: fallbackChannelId };
-    if (baseConfig.channelMode === "remote" && workflowModel !== fallbackModel && (!baseConfig.models.length || !baseConfig.models.includes(workflowModel))) {
+    if (workflowModel !== fallbackModel && (!baseConfig.models.length || !baseConfig.models.includes(workflowModel))) {
         return { model: fallbackModel, apiMode: baseConfig.apiMode, channelId: fallbackChannelId };
     }
     return { model: workflowModel, apiMode: workflow.config.apiMode || baseConfig.apiMode, channelId: resolveWorkflowImageChannelId(baseConfig, workflowModel, workflow.config.imageChannelId, baseConfig.imageChannelId, baseConfig.activeChannelId) };
 }
 
 function resolveWorkflowImageChannelId(config: AiConfig, model: string, ...preferredIds: Array<string | undefined>) {
-    const channels = config.channelMode === "remote"
-        ? config.publicChannels.map((channel) => ({ id: channel.id || "", models: channel.models || [] }))
-        : normalizeLocalChannels(config).map((channel) => ({ id: channel.id, models: channel.models }));
+    const channels = config.publicChannels.map((channel) => ({ id: channel.id || "", models: channel.models || [] }));
     for (const id of preferredIds) {
         const channelId = (id || "").trim();
         if (channelId && channels.some((channel) => channel.id === channelId && channel.models.includes(model))) return channelId;
@@ -2025,6 +2079,7 @@ function buildRunConfig(baseConfig: AiConfig, workflowConfig: WorkflowGeneration
     return {
         ...baseConfig,
         ...workflowConfig,
+        channelMode: "remote",
         model: runtime.model,
         imageModel: runtime.model,
         imageChannelId: runtime.channelId,

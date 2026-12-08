@@ -1,4 +1,4 @@
-import { FileText, ImagePlus, Images, Maximize2, Video } from "lucide-react";
+import { ImagePlus, Images, Lightbulb, Maximize2, Video } from "lucide-react";
 
 export const navigationTools = [
     {
@@ -17,9 +17,9 @@ export const navigationTools = [
         icon: Video,
     },
     {
-        slug: "prompts",
-        label: "提示词库",
-        icon: FileText,
+        slug: "inspiration",
+        label: "创作灵感",
+        icon: Lightbulb,
     },
     {
         slug: "assets",

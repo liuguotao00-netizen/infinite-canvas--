@@ -1,6 +1,6 @@
 "use client";
 
-import { PlusOutlined, SaveOutlined } from "@ant-design/icons";
+import { SaveOutlined } from "@ant-design/icons";
 import { Button, Card, Flex, Form, Segmented, Space, Typography } from "antd";
 import { useState } from "react";
 
@@ -12,8 +12,6 @@ import type { AdminSettings } from "@/services/api/admin";
 import { BasicSettingsSection } from "./basic/basic-settings-section";
 import { SmsSettingsSection } from "./sms/sms-settings-section";
 import { useSmsSettings } from "./sms/use-sms-settings";
-import { ChannelSettingsSection } from "./channels/channel-settings-section";
-import { useChannelSettings } from "./channels/use-channel-settings";
 import { StorageSettingsSection } from "./storage/storage-settings-section";
 import { PaymentSettingsSection } from "./payment/payment-settings-section";
 import { useSystemSettings, type PrivateSection } from "./use-system-settings";
@@ -21,7 +19,6 @@ import { useSystemSettings, type PrivateSection } from "./use-system-settings";
 export function SystemSettingsView() {
     const [form] = Form.useForm<AdminSettings>();
     const system = useSystemSettings(form);
-    const channels = useChannelSettings({ form, settings: system.settings, onSettingsChange: system.applySettings });
     const sms = useSmsSettings({ token: system.token, settings: system.settings, applySettings: system.applySettings });
     const { section, setSection, editorMode, toggleMode, jsonText, setJsonText, isSaving, saveSettings, formatJson } = system;
 
@@ -74,12 +71,10 @@ export function SystemSettingsView() {
                                 { label: "短信登录", value: "sms" },
                                 { label: "存储设置", value: "storage" },
                                 { label: "支付设置", value: "payment" },
-                                { label: "渠道设置", value: "channels" },
                             ]}
                         />
                         <Space>
-                            {section !== "channels" ? (
-                                <Button type="primary" icon={<SaveOutlined />} loading={activeIsSaving} onClick={handleSave}>
+                            <Button type="primary" icon={<SaveOutlined />} loading={activeIsSaving} onClick={handleSave}>
                                     {section === "basic"
                                         ? "保存基础设置"
                                         : section === "sms"
@@ -88,7 +83,6 @@ export function SystemSettingsView() {
                                             ? "保存支付设置"
                                             : "保存存储设置"}
                                 </Button>
-                            ) : null}
                         </Space>
                     </Flex>
                 </Card>
@@ -105,10 +99,6 @@ export function SystemSettingsView() {
                         />
                         {showJsonEditor ? (
                             <JsonEditorStatus value={activeJsonText} onFormat={handleFormatJson} />
-                        ) : section === "channels" ? (
-                            <Button type="primary" icon={<PlusOutlined />} onClick={() => channels.openChannelDrawer(null)}>
-                                新增渠道
-                            </Button>
                         ) : (
                             <Typography.Text type="secondary">
                                 {section === "sms" ? "短信页使用独立表单与专用保存接口" : "这些配置只会在后台保存"}
@@ -144,8 +134,6 @@ export function SystemSettingsView() {
                             <StorageSettingsSection form={form} onSettingsChange={system.applySettings} />
                         ) : section === "payment" ? (
                             <PaymentSettingsSection />
-                        ) : section === "channels" ? (
-                            <ChannelSettingsSection state={channels} form={form} />
                         ) : null}
                     </Form>
                 </Card>

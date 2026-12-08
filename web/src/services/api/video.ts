@@ -107,15 +107,17 @@ export type VideoReferenceInput = {
     lastFrame?: ReferenceImage | null;
 };
 
-export async function requestVideoGeneration(config: AiConfig, prompt: string, references: ReferenceImage[] | VideoReferenceInput = [], videoReferencesOrProgress?: ReferenceVideo[] | ((progress: number) => void), audioReferences: ReferenceAudio[] = []) {
-    const legacyVideoReferences = Array.isArray(videoReferencesOrProgress) ? videoReferencesOrProgress : undefined;
-    const onProgress = typeof videoReferencesOrProgress === "function" ? videoReferencesOrProgress : undefined;
-    const input = legacyVideoReferences ? { references: Array.isArray(references) ? references : references.references || [], videoReferences: legacyVideoReferences, audioReferences } : references;
-    const created = await createVideoGenerationTask(config, prompt, input, onProgress ? (progress) => onProgress(progress) : undefined);
-    return pollCreatedVideoGenerationTask(config, created.task, { startedAt: created.startedAt, requestBody: created.requestBody, onProgress: onProgress ? (progress) => onProgress(progress) : undefined });
+export async function requestVideoGeneration(
+    config: AiConfig,
+    prompt: string,
+    references: VideoReferenceInput = {},
+    onProgress?: (progress: number) => void,
+) {
+    const created = await createVideoGenerationTask(config, prompt, references, onProgress);
+    return pollCreatedVideoGenerationTask(config, created.task, { startedAt: created.startedAt, requestBody: created.requestBody, onProgress });
 }
 
-export async function createVideoGenerationTask(config: AiConfig, prompt: string, references: ReferenceImage[] | VideoReferenceInput = [], onProgress?: VideoProgressHandler, options?: string | VideoTaskCreateOptions): Promise<CreatedVideoGenerationTask> {
+export async function createVideoGenerationTask(config: AiConfig, prompt: string, references: VideoReferenceInput = {}, onProgress?: VideoProgressHandler, options?: VideoTaskCreateOptions): Promise<CreatedVideoGenerationTask> {
     const model = config.model || config.videoModel;
     const systemPrompt = (config.systemPrompts.video || config.systemPrompt).trim();
     const key = modelKey(model);
@@ -266,8 +268,8 @@ async function pollLocalTranslatedVideo(config: AiConfig, task: VideoResponse, s
     return { ...task, status: done ? "completed" : "processing", progress: done ? 100 : progress / snapshot.taskIds.length, video_url: done ? completed[snapshot.taskIds[0]].urls[0] : undefined, storageKey: done ? completed[snapshot.taskIds[0]].storageKey : task.storageKey, translationSnapshot: { ...snapshot, completed } };
 }
 
-function normalizeVideoTaskCreateOptions(options?: string | VideoTaskCreateOptions): VideoTaskCreateOptions {
-    return typeof options === "string" ? { clientTaskId: options } : options || {};
+function normalizeVideoTaskCreateOptions(options?: VideoTaskCreateOptions): VideoTaskCreateOptions {
+    return options || {};
 }
 
 export async function pollCreatedVideoGenerationTask(config: AiConfig, task: VideoResponse, { startedAt = Date.now(), requestBody, initialDelayMs = 0, onProgress, onPoll }: { startedAt?: number; requestBody?: unknown; initialDelayMs?: number; onProgress?: VideoProgressHandler; onPoll?: (task: VideoResponse) => void } = {}) {
@@ -1172,9 +1174,6 @@ function firstTaskId(value: unknown, depth = 0): string {
     return "";
 }
 
-// 兼容旧版 video/page.tsx 的导出名
-export type { VideoGenerationResult as VideoGenerationTask };
-
 export async function pollVideoGenerationTask(taskId: string): Promise<VideoResponse> {
     const config = { channelMode: "remote" as const, model: "", videoModel: "" } as AiConfig;
     const token = useUserStore.getState().token;
@@ -1183,6 +1182,3 @@ export async function pollVideoGenerationTask(taskId: string): Promise<VideoResp
     return unwrapVideoResponse(response.data);
 }
 
-export function storeGeneratedVideo(result: VideoGenerationResult) {
-    return result;
-}

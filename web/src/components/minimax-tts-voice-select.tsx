@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from "react";
 
 import type { MiniMaxTtsVoice } from "@/lib/minimax-tts";
 import { fetchMiniMaxTtsVoices } from "@/services/api/audio";
-import { channelIdForActiveModel, localChannelForActiveModel, type AiConfig } from "@/stores/use-config-store";
+import { channelIdForActiveModel, type AiConfig } from "@/stores/use-config-store";
 import { useUserStore } from "@/stores/use-user-store";
 
 export function MiniMaxTtsVoiceSelect({ config, model, value, onChange, enabled = true }: { config: AiConfig; model: string; value: string; onChange: (value: string) => void; enabled?: boolean }) {
@@ -18,7 +18,7 @@ export function MiniMaxTtsVoiceSelect({ config, model, value, onChange, enabled 
     configRef.current = config;
 
     const requestConfig = { ...config, model, audioModel: model };
-    const requestKey = `${config.channelMode}|${channelIdForActiveModel(requestConfig)}|${model}|${localChannelForActiveModel(requestConfig)?.baseUrl || config.baseUrl}|${token}`;
+    const requestKey = `${channelIdForActiveModel(requestConfig)}|${model}|${token}`;
 
     useEffect(() => {
         if (!enabled) return;
@@ -51,7 +51,7 @@ export function MiniMaxTtsVoiceSelect({ config, model, value, onChange, enabled 
             loading={loading}
             showSearch
             styles={{ popup: { root: { zIndex: 1300 } } }}
-            getPopupContainer={(trigger) => trigger.closest<HTMLElement>(".canvas-image-settings-popover") || document.body}
+            getPopupContainer={(trigger) => (trigger as HTMLElement).closest(".canvas-image-settings-popover") || document.body}
             optionFilterProp="label"
             notFoundContent={loading ? "正在读取音色…" : error || "暂无可用音色"}
             onOpenChange={(open) => {

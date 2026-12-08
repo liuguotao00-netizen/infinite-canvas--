@@ -30,7 +30,6 @@ function applyViewportToDom({
     horizontalGuideRef,
     guides,
     backgroundMode,
-    theme,
 }: {
     viewport: ViewportTransform;
     worldRef: React.RefObject<HTMLDivElement | null>;

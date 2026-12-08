@@ -16,7 +16,6 @@ import (
 const videoTaskPollInterval = 5 * time.Second
 const videoTaskFinishedRetention = 10 * time.Minute
 const videoTaskCleanupInterval = 10 * time.Minute
-const runningHubWorkflowPageSize = 200
 
 var (
 	videoTaskPollerOnce  sync.Once
@@ -230,7 +229,6 @@ func runVideoTaskPoller() {
 	lastCleanupAt := time.Time{}
 	lastImageCleanupAt := time.Time{}
 	lastAudioCleanupAt := time.Time{}
-	workflowCursorCreatedAt, workflowCursorID := "", ""
 	for range videoTaskPollWake {
 		for {
 			current := time.Now()
@@ -240,20 +238,6 @@ func runVideoTaskPoller() {
 				waitForNextVideoTaskPoll()
 				continue
 			}
-			workflowTasks, workflowErr := repository.ListDueRunningHubWorkflowTasks(workflowCursorCreatedAt, workflowCursorID, runningHubWorkflowPageSize)
-			if workflowErr == nil && len(workflowTasks) == 0 && workflowCursorCreatedAt != "" {
-				workflowCursorCreatedAt, workflowCursorID = "", ""
-				workflowTasks, workflowErr = repository.ListDueRunningHubWorkflowTasks("", "", runningHubWorkflowPageSize)
-			}
-			if workflowErr != nil {
-				log.Printf("list due RunningHub workflow tasks failed err=%v", workflowErr)
-				workflowTasks = nil
-			} else if len(workflowTasks) == runningHubWorkflowPageSize {
-				last := workflowTasks[len(workflowTasks)-1]
-				workflowCursorCreatedAt, workflowCursorID = last.CreatedAt, last.ID
-			} else {
-				workflowCursorCreatedAt, workflowCursorID = "", ""
-			}
 			hasImageTasks, imageErr := repository.HasActiveCanvasImageTasks()
 			if imageErr != nil {
 				log.Printf("check active canvas image tasks failed err=%v", imageErr)
@@ -262,8 +246,8 @@ func runVideoTaskPoller() {
 			if audioErr != nil {
 				log.Printf("check active canvas audio tasks failed err=%v", audioErr)
 			}
-			if len(tasks) == 0 && len(workflowTasks) == 0 && !hasImageTasks && !hasAudioTasks {
-				if workflowErr != nil || imageErr != nil || audioErr != nil {
+			if len(tasks) == 0 && !hasImageTasks && !hasAudioTasks {
+				if imageErr != nil || audioErr != nil {
 					waitForNextVideoTaskPoll()
 					continue
 				}
@@ -277,7 +261,7 @@ func runVideoTaskPoller() {
 				videoTaskRunningMu.Unlock()
 				break
 			}
-			if (len(tasks) > 0 || len(workflowTasks) > 0) && (lastCleanupAt.IsZero() || current.Sub(lastCleanupAt) >= videoTaskCleanupInterval) {
+			if len(tasks) > 0 && (lastCleanupAt.IsZero() || current.Sub(lastCleanupAt) >= videoTaskCleanupInterval) {
 				if err := repository.DeleteFinishedVideoTasksBefore(videoTaskTime(current.Add(-videoTaskFinishedRetention))); err != nil {
 					log.Printf("cleanup finished video tasks failed err=%v", err)
 				}
@@ -319,24 +303,6 @@ func runVideoTaskPoller() {
 					}
 					if err := UpdateVideoTaskFromPoll(task, update); err != nil {
 						log.Printf("update video task failed id=%s err=%v", task.ID, err)
-					}
-				}(task)
-			}
-			for _, task := range workflowTasks {
-				key := "workflow:" + task.ID
-				if _, loaded := inFlight.LoadOrStore(key, true); loaded {
-					continue
-				}
-				go func(task repository.RunningHubWorkflowTask) {
-					defer inFlight.Delete("workflow:" + task.ID)
-					kind := strings.SplitN(task.ID, "-", 3)[1]
-					ctx, cleanup, err := CanvasTaskContext(kind, task.UserID, task.ID)
-					if err != nil {
-						return
-					}
-					defer cleanup()
-					if err := pollRunningHubWorkflowTask(ctx, task); err != nil && ctx.Err() == nil {
-						log.Printf("poll RunningHub workflow task failed id=%s err=%v", task.ID, err)
 					}
 				}(task)
 			}

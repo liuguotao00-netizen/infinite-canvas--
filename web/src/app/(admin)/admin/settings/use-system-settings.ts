@@ -11,7 +11,7 @@ import { clearStorageConfigCache as clearImageStorageConfigCache } from "@/servi
 import { useConfigStore } from "@/stores/use-config-store";
 import { useUserStore } from "@/stores/use-user-store";
 
-export type PrivateSection = "basic" | "sms" | "storage" | "payment" | "channels";
+export type PrivateSection = "basic" | "sms" | "storage" | "payment";
 
 export function useSystemSettings(form: FormInstance<AdminSettings>) {
     const token = useUserStore((state) => state.token);

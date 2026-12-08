@@ -1088,8 +1088,9 @@ export default function ImagePage() {
     };
 
     const buildRequestSnapshot = ({ promptText = prompt, referenceItems = references, taskCount = generationCount, configOverride, workflowRef = config.imageWorkflowRef }: { promptText?: string; referenceItems?: ReferenceImage[]; taskCount?: number; configOverride?: Partial<GenerationLogConfig>; workflowRef?: WorkflowRef | null } = {}) => {
+        const activeWorkflowRef = workflowRef ?? undefined;
         const text = promptText.trim();
-        if (!text && !workflowRef) {
+        if (!text && !activeWorkflowRef) {
             message.error("请输入生图提示词");
             return null;
         }
@@ -1097,8 +1098,8 @@ export default function ImagePage() {
         const requestModel = configOverride?.imageModel || configOverride?.model || model;
         const requestChannelId = resolveImageChannelId(baseConfig, requestModel, configOverride?.imageChannelId, configOverride?.activeChannelId, baseConfig.imageChannelId, baseConfig.activeChannelId);
         const requestConfig = { ...baseConfig, model: requestModel, imageModel: requestModel, activeChannelId: requestChannelId, imageChannelId: requestChannelId, count: "1" };
-        if (workflowRef && !token) { message.warning("工作流生成请先登录"); return null; }
-        if (!workflowRef && !isAiConfigReady(requestConfig, requestModel)) {
+        if (activeWorkflowRef && !token) { message.warning("工作流生成请先登录"); return null; }
+        if (!activeWorkflowRef && !isAiConfigReady(requestConfig, requestModel)) {
             message.warning("请先完成配置");
             openConfigDialog(true);
             return null;
@@ -1108,7 +1109,7 @@ export default function ImagePage() {
             requestConfig,
             displayConfig: buildGenerationLogConfig({ ...requestConfig, count: String(taskCount) }),
             references: [...referenceItems],
-            workflowRef: workflowRef || undefined,
+            workflowRef: activeWorkflowRef,
         };
     };
 
@@ -1376,10 +1377,11 @@ export default function ImagePage() {
                 <WandSparkles className="size-4 text-sky-500 dark:text-sky-300" />
                 工作流
             </button>
-            <Drawer title="创作工作流" placement="right" size="min(1120px, 92vw)" open={workflowDrawerOpen}  onClose={() => setWorkflowDrawerOpen(false)} styles={{ body: { padding: 0 } }} destroyOnHidden={false}>
+            <Drawer title="我的工作流" placement="right" size="min(1120px, 92vw)" open={workflowDrawerOpen} onClose={() => setWorkflowDrawerOpen(false)} styles={{ body: { padding: 0 } }} destroyOnHidden={false}>
                 <CreativeWorkflowWorkspace
                     embedded
                     hideTaskList
+                    catalogScope="personal"
                     onWorkflowTaskStarted={handleWorkflowTaskStarted}
                     onWorkflowTaskSuccess={handleWorkflowTaskSuccess}
                     onWorkflowTaskFailure={handleWorkflowTaskFailure}
@@ -2896,7 +2898,7 @@ function persistableImageUrl(dataUrl?: string, storageKey?: string) {
 function normalizeLogConfig(log: Partial<GenerationLog>): GenerationLogConfig {
     const taskChannelId = imageTaskChannelId(log.task);
     return {
-        channelMode: log.config?.channelMode || "local",
+        channelMode: log.config?.channelMode || "remote",
         model: log.config?.model || log.model || "",
         imageModel: log.config?.imageModel || log.model || "",
         activeChannelId: taskChannelId || log.config?.activeChannelId || log.config?.imageChannelId || "",

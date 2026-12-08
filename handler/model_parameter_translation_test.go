@@ -39,7 +39,7 @@ func TestParameterTranslationChannelFlow(t *testing.T) {
 	connection, _ := db.DB()
 	connection.SetMaxOpenConns(1)
 	defer connection.Close()
-	user := model.User{ID: "custom-user", Username: "custom-user", Role: model.UserRoleAdmin, Status: model.UserStatusActive, Credits: 100}
+	user := model.User{ID: "custom-user", Username: "custom-user", Role: model.UserRoleAdmin, Status: model.UserStatusActive, Credits: 10000}
 	if err := db.Create(&user).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -140,34 +140,20 @@ func TestParameterTranslationChannelFlow(t *testing.T) {
 		if _, err := service.SaveCurrentUserModelConfig(ctx, raw); err != nil {
 			t.Fatal(err)
 		}
-		calls := 0
 		protocolMockHTTP(t, func(r *http.Request) (*http.Response, error) {
-			calls++
-			if r.URL.Path != "/v1/personal" || r.Header.Get("Authorization") != "Bearer personal-key" {
-				t.Fatalf("personal route/auth: %s %v", r.URL, r.Header)
-			}
-			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"url":"https://media.invalid/personal.png"}`))}, nil
+			t.Fatalf("unexpected personal channel upstream call: %s", r.URL)
+			return nil, nil
 		})
 		r := httptest.NewRequest("POST", "/images/generations", strings.NewReader(`{"model":"personal-model","_parameterTranslation":{"kind":"image","variables":{"prompt":"personal prompt"}}}`)).WithContext(ctx)
 		r.Header.Set("X-User-Model-Channel-ID", "personal")
 		w := httptest.NewRecorder()
 		proxyAIRequest(w, r, "/images/generations")
-		if w.Code != 200 || !strings.Contains(w.Body.String(), "https://media.invalid/personal.png") || calls != 1 {
-			t.Fatalf("personal response %s calls=%d", w.Body, calls)
+		body := w.Body.String()
+		if !strings.Contains(body, "用户本地渠道已关闭") {
+			t.Fatalf("personal response %s", body)
 		}
-		if _, err := service.SaveCurrentUserModelConfig(ctx, json.RawMessage(`{"localChannels":[{"id":"personal","protocol":"openai","baseUrl":"https://upstream.invalid/v1","apiKey":"personal-key","models":["personal-model"]}]}`)); err != nil {
-			t.Fatal(err)
-		}
-		preserved, err := service.SelectUserLocalModelChannelForModel(user.ID, "personal-model", "personal")
-		if err != nil || preserved.ParameterTranslation == "" {
-			t.Fatalf("omitted source lost: %v", err)
-		}
-		if _, err := service.SaveCurrentUserModelConfig(ctx, json.RawMessage(`{"localChannels":[{"id":"personal","protocol":"openai","baseUrl":"https://upstream.invalid/v1","apiKey":"personal-key","models":["personal-model"]}],"channelTranslations":[]}`)); err != nil {
-			t.Fatal(err)
-		}
-		channel, err := service.SelectUserLocalModelChannelForModel(user.ID, "personal-model", "personal")
-		if err != nil || channel.ParameterTranslation != "" {
-			t.Fatalf("personal clear failed: %v %s", err, channel.ParameterTranslation)
+		if _, err := service.SelectUserLocalModelChannelForModel(user.ID, "personal-model", "personal"); err == nil || !strings.Contains(err.Error(), "用户本地渠道已关闭") {
+			t.Fatalf("select local channel: %v", err)
 		}
 	})
 }

@@ -72,6 +72,14 @@ func GetUserByUsername(username string) (model.User, bool, error) {
 }
 
 // SaveUser 保存用户信息。
+func CreateRecord(record any) error {
+	db, err := DB()
+	if err != nil {
+		return err
+	}
+	return db.Create(record).Error
+}
+
 func SaveUser(user model.User) (model.User, error) {
 	db, err := DB()
 	if err != nil {

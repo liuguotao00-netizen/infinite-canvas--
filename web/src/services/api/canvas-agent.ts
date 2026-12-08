@@ -1,8 +1,8 @@
 import { mimoTextModels } from "@/lib/mimo-tts";
-import { dataUrlToGeminiInlineData, geminiActionUrl, geminiDirectHeaders, geminiErrorMessage, isGeminiConfig } from "@/lib/gemini";
+import { dataUrlToGeminiInlineData, geminiErrorMessage, isGeminiConfig } from "@/lib/gemini";
 import { aiApiUrl, aiHeaders, ImageRequestError, isEventStreamResponse, readJsonServerSentEvents, refreshRemoteUser } from "@/services/api/image";
 import { imageToDataUrl } from "@/services/image-storage";
-import { channelProtocolForConfig, localChannelForActiveModel, type AiConfig } from "@/stores/use-config-store";
+import { channelProtocolForConfig, type AiConfig } from "@/stores/use-config-store";
 import { tokenDanceRecoveryMessage } from "./protocols/tokendance";
 import type { CanvasAgentContextUsage, CanvasAgentProtocolMessage, CanvasAgentToolCall, CanvasAgentToolMode } from "@/app/(user)/canvas/types";
 import type { CanvasAgentToolDefinition } from "@/app/(user)/canvas/agent/canvas-agent-tools";
@@ -542,19 +542,18 @@ async function requestGeminiCompletion(config: CanvasAgentAiConfig, systemPrompt
         ...(jsonSchema ? { generationConfig: { responseFormat: { text: { mimeType: "application/json", schema: jsonSchema } } } } : {}),
     };
     applyCanvasAgentReasoning(body, config, "gemini");
-    const proxy = Boolean(aiApiUrl(config, "/chat/completions").startsWith("/api/"));
-    const channel = localChannelForActiveModel(config);
-    const { model: _model, stream: _stream, ...nativeBody } = body;
-    const response = await fetch(proxy ? aiApiUrl(config, "/chat/completions") : geminiActionUrl(channel?.baseUrl || config.baseUrl, config.model, config.textStreaming ? "streamGenerateContent" : "generateContent"), {
+    const proxyUrl = aiApiUrl(config, "/chat/completions");
+    if (!proxyUrl.startsWith("/api/")) throw new Error("请先登录后再使用云端渠道");
+    const response = await fetch(proxyUrl, {
         method: "POST",
-        headers: proxy ? {
+        headers: {
             ...aiHeaders(config, "application/json"),
             ...(config.canvasVideoAnalysisId ? {
                 "X-Canvas-Node-Request": "true",
                 "X-Canvas-Video-Analysis-ID": config.canvasVideoAnalysisId,
             } : {}),
-        } : geminiDirectHeaders(config),
-        body: JSON.stringify(proxy ? body : nativeBody),
+        },
+        body: JSON.stringify(body),
         signal,
     });
     let payload: Record<string, unknown>;
@@ -569,9 +568,9 @@ async function requestGeminiCompletion(config: CanvasAgentAiConfig, systemPrompt
             if (blockReason) throw new CanvasAgentRequestError(blockReason, response.status);
             const candidates = Array.isArray(event.candidates) ? event.candidates as Array<Record<string, unknown>> : [];
             for (const candidate of candidates) {
-                const content = candidate.content as { parts?: unknown } | undefined;
-                if (Array.isArray(content?.parts)) {
-                    for (const part of content.parts as Array<Record<string, unknown>>) {
+                const contentParts = (candidate.content as { parts?: unknown } | undefined)?.parts;
+                if (Array.isArray(contentParts)) {
+                    for (const part of contentParts as Array<Record<string, unknown>>) {
                         parts.push(part);
                         if (part.functionCall) config.onTextDelta?.(null);
                         if (part.thought === true && typeof part.text === "string") onReasoning?.(part.text);

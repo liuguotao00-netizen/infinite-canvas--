@@ -18,12 +18,12 @@ func CanvasTaskStopped(userID, id string, task any) (bool, error) {
 	return count > 0, err
 }
 
-func StopCanvasTask(userID, id, source string, task any, current time.Time) (bool, bool, error) {
+func StopCanvasTask(userID, id, source string, task any, current time.Time) (bool, error) {
 	db, err := DB()
 	if err != nil {
-		return false, false, err
+		return false, err
 	}
-	stopped, comfyCleanup := false, false
+	stopped := false
 	err = db.Transaction(func(tx *gorm.DB) error {
 		stamp := current.Format(time.RFC3339Nano)
 		if video, ok := task.(*model.VideoTask); ok && video.ID != "" {
@@ -44,16 +44,7 @@ func StopCanvasTask(userID, id, source string, task any, current time.Time) (boo
 			return err
 		}
 		stopped = true
-		if err := tx.Model(&model.ComfyBridgeRequest{}).
-			Where("task_id = ? AND status IN ?", id, []string{"pending", "claimed"}).
-			Updates(map[string]any{"status": "failed", "error": "用户停止", "updated_at": current, "completed_at": current}).Error; err != nil {
-			return err
-		}
-		cleanup := tx.Model(&model.ComfyBridgeRequest{}).
-			Where("task_id = ? AND status IN ? AND cleanup_ready_at IS NULL", id, []string{"failed", "succeeded"}).
-			Updates(map[string]any{"cleanup_ready_at": current, "updated_at": current})
-		comfyCleanup = cleanup.RowsAffected > 0
-		return cleanup.Error
+		return nil
 	})
-	return stopped, comfyCleanup, err
+	return stopped, err
 }

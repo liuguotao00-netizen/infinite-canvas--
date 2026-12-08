@@ -1,3 +1,4 @@
+import type { WorkflowCatalog, WorkflowPublishStatus } from "@/lib/workflow-catalog";
 import { apiDelete, apiGet, apiPost } from "@/services/api/request";
 import type { AiConfig } from "@/stores/use-config-store";
 import type { WorkflowChannelData } from "@/lib/workflow-channel";
@@ -10,7 +11,6 @@ export type UserConfigPayload = {
         s3?: Partial<UserS3StorageProvider>;
         webdav?: Partial<UserWebDAVStorageProvider>;
     };
-    imageHistory?: unknown;
     assetData?: unknown;
     syncCapabilities?: {
         userData?: boolean;
@@ -53,14 +53,6 @@ export async function measureUserStorageProvider(token: string, provider: UserSt
     return apiPost<StorageCapacityResult>("/api/v1/storage/measure", { provider: toProviderPayload(provider) }, token);
 }
 
-export async function fetchUserImageHistory<T>(token: string) {
-    return apiGet<T>("/api/v1/user-data/image-history", undefined, token);
-}
-
-export async function syncUserImageHistory<T>(token: string, data: T) {
-    return apiPost<T>("/api/v1/user-data/image-history", { data }, token);
-}
-
 export async function fetchUserAssetData<T>(token: string) {
     return apiGet<T>("/api/v1/user-data/assets", undefined, token);
 }
@@ -72,7 +64,17 @@ export async function syncUserAssetData<T>(token: string, data: T) {
 export type CreativeWorkflowRecord<T = unknown> = {
     id: string;
     ownerUserId?: string;
-    scope: "private" | "public";
+    ownerDisplayName?: string;
+    catalog?: WorkflowCatalog;
+    publishStatus?: WorkflowPublishStatus;
+    publishNote?: string;
+    submittedAt?: string;
+    reviewedAt?: string;
+    publishedWorkflowId?: string;
+    sourceWorkflowId?: string;
+    sourcePersonalWorkflowId?: string;
+    enabled?: boolean;
+    sort?: number;
     name: string;
     category: string;
     description: string;
@@ -83,12 +85,24 @@ export type CreativeWorkflowRecord<T = unknown> = {
     editable: boolean;
 };
 
-export async function fetchUserWorkflows<T>(token: string) {
-    return apiGet<Array<CreativeWorkflowRecord<T>>>("/api/v1/workflows", undefined, token);
+export async function fetchPublicWorkflows<T>(catalog: Extract<WorkflowCatalog, "official" | "community">) {
+    return apiGet<Array<CreativeWorkflowRecord<T>>>("/api/workflows", { catalog });
+}
+
+export async function fetchUserWorkflows<T>(token: string, catalog: WorkflowCatalog = "personal") {
+    return apiGet<Array<CreativeWorkflowRecord<T>>>("/api/v1/workflows", { catalog }, token);
 }
 
 export async function saveUserWorkflow<T>(token: string, workflow: CreativeWorkflowRecord<T>) {
     return apiPost<CreativeWorkflowRecord<T>>("/api/v1/workflows", workflow, token);
+}
+
+export async function forkUserWorkflow<T>(token: string, id: string) {
+    return apiPost<CreativeWorkflowRecord<T>>(`/api/v1/workflows/${encodeURIComponent(id)}/fork`, {}, token);
+}
+
+export async function submitUserWorkflow<T>(token: string, id: string) {
+    return apiPost<CreativeWorkflowRecord<T>>(`/api/v1/workflows/${encodeURIComponent(id)}/submit`, {}, token);
 }
 
 export async function deleteUserWorkflow(token: string, id: string) {
@@ -105,7 +119,6 @@ export async function draftUserWorkflow<T>(
     token: string,
     payload: {
         prompt: string;
-        scope: "private" | "public";
         model?: string;
         channelId?: string;
         channelMode?: "remote" | "local";

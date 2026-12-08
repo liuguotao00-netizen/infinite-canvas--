@@ -5,9 +5,6 @@ import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 
 import type { TokenDanceOAuthState } from "@/lib/tokendance-oauth";
-import { fetchUserConfig, syncUserModelConfig } from "@/services/api/user-config";
-import { normalizeLocalChannels, useConfigStore } from "@/stores/use-config-store";
-import { useUserStore } from "@/stores/use-user-store";
 
 export default function TokenDanceCallbackPage() {
     const { message } = App.useApp();
@@ -30,7 +27,7 @@ export default function TokenDanceCallbackPage() {
                 if (!code || !flow || !raw) throw new Error("授权信息已失效，请重新登录");
 
                 const state = JSON.parse(raw) as TokenDanceOAuthState;
-                if (!state.verifier || (state.target !== "local" && state.target !== "admin")) {
+                if (!state.verifier || state.target !== "admin") {
                     throw new Error("授权信息不完整，请重新登录");
                 }
 
@@ -62,58 +59,20 @@ export default function TokenDanceCallbackPage() {
 
                 const key = data.key.trim();
 
-                if (state.target === "admin") {
-                    if (!state.draft || typeof state.draft !== "object") {
-                        throw new Error("后台渠道信息不完整，请重新登录");
-                    }
-
-                    sessionStorage.setItem(`tokendance:oauth-result:${flow}`, JSON.stringify({
-                        key,
-                        draft: state.draft,
-                        editingChannelIndex: state.editingChannelIndex,
-                    }));
-                    sessionStorage.removeItem(storageKey);
-
-                    const returnUrl = new URL(safeReturnTo, window.location.origin);
-                    returnUrl.searchParams.set("tokendance_oauth", flow);
-                    router.replace(`${returnUrl.pathname}${returnUrl.search}${returnUrl.hash}`);
-                    return;
+                if (!state.draft || typeof state.draft !== "object") {
+                    throw new Error("后台渠道信息不完整，请重新登录");
                 }
 
-                if (!state.channelId) throw new Error("对应的 TokenDance 渠道不存在");
-
-                const store = useConfigStore.getState();
-                const channels = normalizeLocalChannels(store.config);
-                const target = channels.find((channel) =>
-                    channel.id === state.channelId && channel.protocol === "tokendance",
-                );
-                if (!target) throw new Error("对应的 TokenDance 渠道不存在");
-
-                const nextChannels = channels.map((channel) =>
-                    channel.id === state.channelId ? { ...channel, apiKey: key } : channel,
-                );
-                const nextConfig = {
-                    ...store.config,
-                    localChannels: nextChannels,
-                    ...(channels[0]?.id === state.channelId ? { apiKey: key } : {}),
-                };
-
-                const accountToken = useUserStore.getState().token;
-                if (accountToken) {
-                    const remote = await fetchUserConfig(accountToken);
-                    if (useUserStore.getState().token !== accountToken) {
-                        throw new Error("登录状态已变化，请重新登录");
-                    }
-                    await syncUserModelConfig(accountToken, nextConfig, remote.modelConfig?.workflowChannels);
-                }
-
-                store.updateConfig("localChannels", nextChannels);
-                if (channels[0]?.id === state.channelId) store.updateConfig("apiKey", key);
-
+                sessionStorage.setItem(`tokendance:oauth-result:${flow}`, JSON.stringify({
+                    key,
+                    draft: state.draft,
+                    editingChannelIndex: state.editingChannelIndex,
+                }));
                 sessionStorage.removeItem(storageKey);
-                message.success("TokenDance 登录成功，API Key 已填入");
-                store.openConfigDialog(false);
-                router.replace(safeReturnTo);
+
+                const returnUrl = new URL(safeReturnTo, window.location.origin);
+                returnUrl.searchParams.set("tokendance_oauth", flow);
+                router.replace(`${returnUrl.pathname}${returnUrl.search}${returnUrl.hash}`);
             } catch (reason) {
                 setError(reason instanceof Error ? reason.message : "TokenDance 授权失败");
             }

@@ -1,7 +1,7 @@
 "use client";
 
 import { SaveOutlined } from "@ant-design/icons";
-import { Button, Card, Flex, Form, Segmented, Space, Typography } from "antd";
+import { Button, Card, Flex, Form, Segmented, Space } from "antd";
 import { useSearchParams } from "next/navigation";
 import { useEffect, useState } from "react";
 
@@ -31,7 +31,8 @@ export function PublicSettingsView() {
         const next = parsePublicSection(searchParams.get("section"));
         if (next) setSection(next);
     }, [searchParams]);
-    const { token, editorMode, toggleMode, jsonText, setJsonText, channels, modelCosts, setModelCosts, site, setSite, isSaving, saveSettings, formatJson } = settings;
+
+    const { token, editorMode, toggleMode, jsonText, setJsonText, channels, site, setSite, isSaving, saveSettings, formatJson } = settings;
 
     return (
         <main className="p-3 md:p-6">
@@ -72,14 +73,14 @@ export function PublicSettingsView() {
                                     { label: "手动编辑 JSON", value: "json" },
                                 ]}
                             />
-                            {editorMode === "json" ? <JsonEditorStatus value={jsonText} onFormat={formatJson} /> : <Typography.Text type="secondary">这些配置会暴露给前端读取</Typography.Text>}
+                            {editorMode === "json" ? <JsonEditorStatus value={jsonText} onFormat={formatJson} /> : null}
                         </Flex>
 
                         {editorMode === "json" ? (
                             <JsonEditorPanel value={jsonText} onChange={setJsonText} />
                         ) : (
                             <Form form={form} layout="vertical" initialValues={emptySettings} requiredMark={false}>
-                                <PublicModelSection form={form} channels={channels} modelCosts={modelCosts} setModelCosts={setModelCosts} />
+                                <PublicModelSection form={form} channels={channels} />
                             </Form>
                         )}
                     </Card>

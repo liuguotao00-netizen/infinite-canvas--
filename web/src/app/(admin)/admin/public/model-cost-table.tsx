@@ -1,14 +1,13 @@
 "use client";
 
-import { DeleteOutlined, PlusOutlined } from "@ant-design/icons";
-import { Button, InputNumber, Select, Space, Table, Typography, type FormInstance } from "antd";
+import { DeleteOutlined, PlusOutlined, SaveOutlined } from "@ant-design/icons";
+import { Button, Flex, InputNumber, Select, Space, Table, Typography, type FormInstance } from "antd";
 import { useMemo } from "react";
 
 import { videoResolutionOptions } from "@/components/video-settings-panel";
 import { uniqueModels } from "@/components/admin-settings/settings-normalize";
-import { isWorkflowProtocol } from "@/lib/model-channel";
 import type { AdminModelChannel, AdminModelCost, AdminSettings } from "@/services/api/admin";
-import { filterChannelModelsByCapability } from "@/stores/use-config-store";
+import Link from "next/link";
 
 type ModelCostTableProps = {
     form: FormInstance<AdminSettings>;
@@ -19,6 +18,8 @@ type ModelCostTableProps = {
     publicWorkflows: string[];
     channels: AdminModelChannel[];
     modelLabel: (model: string, channel?: { protocol?: string; baseUrl?: string } | null) => string;
+    onSave?: () => void;
+    saving?: boolean;
 };
 
 type ModelCostRow = {
@@ -31,10 +32,15 @@ type ModelCostRow = {
     children?: ModelCostRow[];
 };
 
-export function ModelCostTable({ form, modelCosts, setModelCosts, publicModels, publicVideoModels, publicWorkflows, channels, modelLabel }: ModelCostTableProps) {
-    const orderedPublicModels = useMemo(
-        () => uniqueModels([...publicVideoModels, ...(["audio", "image", "text"] as const).flatMap((capability) => filterChannelModelsByCapability(channels, capability, publicModels)), ...publicModels]),
-        [channels, publicModels, publicVideoModels],
+export function ModelCostTable({ form, modelCosts, setModelCosts, publicModels, publicVideoModels, publicWorkflows, channels, modelLabel, onSave, saving }: ModelCostTableProps) {
+    const billableModels = useMemo(() => uniqueModels(publicModels), [publicModels]);
+    const billableWorkflows = useMemo(() => uniqueModels(publicWorkflows), [publicWorkflows]);
+    const billableItems = useMemo(
+        () => [
+            ...billableModels.map((model) => ({ key: `model:${model}`, model, kind: "model" as const })),
+            ...billableWorkflows.map((workflow) => ({ key: `workflow:${workflow}`, model: workflow, kind: "workflow" as const })),
+        ],
+        [billableModels, billableWorkflows],
     );
     const labelFor = (model: string) =>
         modelLabel(
@@ -44,42 +50,49 @@ export function ModelCostTable({ form, modelCosts, setModelCosts, publicModels, 
 
     return (
         <>
-            <Typography.Title level={5}>模型／工作流算力点</Typography.Title>
+            <Flex justify="space-between" align="center" gap={12} wrap className="mb-4">
+                <Typography.Title level={5} className="!mb-0">
+                    模型／工作流算力点
+                </Typography.Title>
+                {onSave ? (
+                    <Button type="primary" icon={<SaveOutlined />} loading={saving} onClick={onSave}>
+                        保存算力点
+                    </Button>
+                ) : null}
+            </Flex>
+            {!billableItems.length ? (
+                <Typography.Paragraph type="secondary" className="!mb-0">
+                    当前没有可配置项。请先在
+                    <Link href="/admin/open-models" className="mx-1">
+                        模型开放
+                    </Link>
+                    中配置并保存；仅在渠道里拉取模型不会自动出现在此列表。
+                </Typography.Paragraph>
+            ) : null}
             <Table
                 rowKey="key"
                 pagination={false}
                 size="small"
+                className={billableItems.length ? undefined : "hidden"}
                 dataSource={
-                    [
-                        ...orderedPublicModels.map((model) => {
-                            const video = publicVideoModels.has(model);
-                            return {
-                                key: model,
-                                model,
-                                label: labelFor(model),
-                                credits: modelCostCredits(modelCosts, model),
-                                kind: "model",
-                                children: video
-                                    ? [
-                                          ...modelCosts
-                                              .filter((cost) => cost.model === model && cost.resolution)
-                                              .map((cost, index) => ({ key: `${model}:${cost.resolution}:${index}`, model, label: "", resolution: cost.resolution || "", credits: cost.credits, kind: "resolution" })),
-                                          { key: `${model}:add`, model, label: "", resolution: "", credits: 0, kind: "add" },
-                                      ]
-                                    : undefined,
-                            };
-                        }),
-                        ...channels.flatMap((channel) =>
-                            isWorkflowProtocol(channel.protocol)
-                                ? (channel.workflows || [])
-                                      .filter((entry) => entry.enabled && publicWorkflows.includes(`workflow:system:${channel.id}:${entry.kind}:${entry.workflowId}`))
-                                      .map((entry) => {
-                                          const model = `workflow:system:${channel.id}:${entry.kind}:${entry.workflowId}`;
-                                          return { key: model, model, label: `${channel.name} · ${entry.title || entry.workflowId}（工作流）`, credits: modelCostCredits(modelCosts, model), kind: "workflow" };
-                                      })
-                                : [],
-                        ),
-                    ] as ModelCostRow[]
+                    billableItems.map((item) => {
+                        const video = item.kind === "model" && publicVideoModels.has(item.model);
+                        return {
+                            key: item.key,
+                            model: item.model,
+                            label: item.kind === "workflow" ? item.model : labelFor(item.model),
+                            credits: modelCostCredits(modelCosts, item.model),
+                            kind: item.kind,
+                            children: video
+                                ? [
+                                      ...modelCosts
+                                          .filter((cost) => cost.model === item.model && cost.resolution)
+                                          .map((cost, index) => ({ key: `${item.model}:${cost.resolution}:${index}`, model: item.model, label: "", resolution: cost.resolution || "", credits: cost.credits, kind: "resolution" as const })),
+                                      { key: `${item.model}:add`, model: item.model, label: "", resolution: "", credits: 0, kind: "add" as const },
+                                  ]
+                                : undefined,
+                        };
+                    }) as ModelCostRow[]
                 }
                 columns={[
                     {

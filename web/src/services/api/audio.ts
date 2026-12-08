@@ -1,5 +1,4 @@
 import axios from "axios";
-import { nanoid } from "nanoid";
 import { executeParameterTranslation, findParameterTranslation, translationBody, translationHeaders, translationMediaAddress, type TranslationInput } from "./channel-parameter-translation";
 
 import { audioMimeType, isGlmTtsModel, normalizeAudioFormatValue, normalizeAudioSpeedValue, normalizeAudioVoiceValue, normalizeGlmTtsFormat, normalizeGlmTtsSpeed, normalizeGlmTtsVoice } from "@/lib/audio-generation";
@@ -7,15 +6,15 @@ import { isAutoDLConfig } from "@/lib/autodl";
 import { isGrok2APITtsConfig, normalizeGrokTtsFormat, normalizeGrokTtsLanguage, normalizeGrokTtsSpeed, type GrokTtsVoice } from "@/lib/grok-tts";
 import { isMimoPresetTtsModel, isMimoTtsModel, isMimoVoiceCloneModel, isMimoVoiceDesignModel, normalizeMimoTtsFormat, normalizeMimoTtsVoice } from "@/lib/mimo-tts";
 import { modelChannelAttributionHeaders } from "@/lib/model-channel";
-import { geminiActionUrl, geminiDirectHeaders, geminiErrorMessage, isGeminiConfig, isGeminiTtsModel } from "@/lib/gemini";
+import { geminiErrorMessage, isGeminiConfig, isGeminiTtsModel } from "@/lib/gemini";
 import { geminiPcmBase64ToWav, normalizeGeminiTtsVoice } from "@/lib/gemini-tts";
 import { isMiniMaxTtsConfig, normalizeMiniMaxTtsFormat, normalizeMiniMaxTtsSpeed, normalizeMiniMaxTtsVoice, type MiniMaxTtsVoice } from "@/lib/minimax-tts";
 import { resolveMediaUrl, uploadMediaFile, uploadRemoteMediaToServer, type UploadedFile } from "@/services/file-storage";
 import { autoSyncToCloud } from "@/services/image-storage";
-import { buildApiUrl, channelIdForActiveModel, channelProtocolForConfig, localChannelForActiveModel, type AiConfig } from "@/stores/use-config-store";
+import { channelIdForActiveModel, type AiConfig } from "@/stores/use-config-store";
 import { useUserStore } from "@/stores/use-user-store";
 import type { ReferenceAudio } from "@/types/media";
-import { tokenDanceGatewayURL } from "./protocols/tokendance";
+import { autoDLReferenceURL } from "./autodl-reference";
 
 export type CanvasAudioTask = {
     id: string;
@@ -43,43 +42,27 @@ type MiniMaxVoicesResponse = { code?: number; msg?: string; system_voice?: MiniM
 const grokTtsVoiceRequests = new Map<string, Promise<GrokTtsVoice[]>>();
 const miniMaxTtsVoiceRequests = new Map<string, Promise<MiniMaxTtsVoice[]>>();
 
-function usesAccountProxy(config: AiConfig) {
-    const token = useUserStore.getState().token;
-    return config.channelMode === "remote" || (config.channelMode === "local" && Boolean(token));
+function usesAccountProxy() {
+    return Boolean(useUserStore.getState().token);
 }
 
-function aiApiUrl(config: AiConfig, path: string) {
-    if (usesAccountProxy(config)) return `/api/v1${path}`;
-    const channel = localChannelForActiveModel(config);
-    return buildApiUrl(channel?.baseUrl || config.baseUrl, path);
+function aiApiUrl(_config: AiConfig, path: string) {
+    if (usesAccountProxy()) return `/api/v1${path}`;
+    throw new Error("请先登录后再使用云端渠道");
 }
 
 function aiHeaders(config: AiConfig) {
     const token = useUserStore.getState().token;
-    if (config.channelMode === "remote") {
-        return {
-            ...(token ? { Authorization: `Bearer ${token}` } : {}),
-            ...(channelIdForActiveModel(config) ? { "X-Model-Channel-ID": channelIdForActiveModel(config) } : {}),
-            "Content-Type": "application/json",
-        };
-    }
-    if (token) {
-        return {
-            Authorization: `Bearer ${token}`,
-            ...(channelIdForActiveModel(config) ? { "X-User-Model-Channel-ID": channelIdForActiveModel(config) } : {}),
-            "Content-Type": "application/json",
-        };
-    }
-    if (isGeminiConfig(config)) return geminiDirectHeaders(config);
+    if (!token) throw new Error("请先登录后再使用云端渠道");
     return {
-        Authorization: `Bearer ${localChannelForActiveModel(config)?.apiKey || config.apiKey}`,
-        ...modelChannelAttributionHeaders(channelProtocolForConfig(config)),
+        Authorization: `Bearer ${token}`,
+        ...(channelIdForActiveModel(config) ? { "X-Model-Channel-ID": channelIdForActiveModel(config) } : {}),
         "Content-Type": "application/json",
     };
 }
 
 function refreshRemoteUser(config: AiConfig) {
-    if (usesAccountProxy(config)) void useUserStore.getState().hydrateUser();
+    if (usesAccountProxy()) void useUserStore.getState().hydrateUser();
 }
 
 export function fetchGrokTtsVoices(config: AiConfig, model: string) {
@@ -97,9 +80,9 @@ export function fetchGrokTtsVoices(config: AiConfig, model: string) {
 
 export function fetchMiniMaxTtsVoices(config: AiConfig, model: string) {
     const requestConfig = { ...config, model, audioModel: model };
-    const proxy = usesAccountProxy(requestConfig);
-    const channel = localChannelForActiveModel(requestConfig);
-    const url = proxy ? "/api/v1/tts/voices" : buildApiUrl(channel?.baseUrl || config.baseUrl, "/get_voice");
+    const proxy = usesAccountProxy();
+    const url = proxy ? "/api/v1/tts/voices" : "";
+    if (!url) throw new Error("请先登录后再使用云端渠道");
     const requestKey = `${url}|${channelIdForActiveModel(requestConfig)}|${model}`;
     const existing = miniMaxTtsVoiceRequests.get(requestKey);
     if (existing) return existing;
@@ -133,53 +116,13 @@ export async function requestAudioGeneration(config: AiConfig, prompt: string, r
         if (isGeminiTtsModel(model) && isGeminiConfig(config, model)) {
             if (referenceAudio) throw new Error("Gemini TTS 不支持参考音频");
             const nativeBody = buildGeminiTtsRequest(config, prompt);
-            const body = usesAccountProxy(config) ? { model, ...nativeBody } : nativeBody;
-            const channel = localChannelForActiveModel(config);
             const response = await axios.post<GeminiAudioResponse>(
-                usesAccountProxy(config) ? "/api/v1/audio/speech" : geminiActionUrl(channel?.baseUrl || config.baseUrl, model, "generateContent"),
-                body,
-                { headers: usesAccountProxy(config) ? { ...aiHeaders(config), ...(signal ? { "X-Canvas-Node-Request": "true" } : {}) } : geminiDirectHeaders(config), signal },
+                aiApiUrl(config, "/audio/speech"),
+                { model, ...nativeBody },
+                { headers: { ...aiHeaders(config), ...(signal ? { "X-Canvas-Node-Request": "true" } : {}) }, signal },
             );
             refreshRemoteUser(config);
             return decodeGeminiAudio(response.data);
-        }
-        if (!usesAccountProxy(config) && isMiniMaxTtsConfig(config, model)) {
-            if (referenceAudio) throw new Error("MiniMax TTS 不支持参考音频");
-            const requestConfig = { ...config, model, audioModel: model };
-            const channel = localChannelForActiveModel(requestConfig);
-            const baseUrl = channel?.baseUrl || config.baseUrl;
-            const url = channelProtocolForConfig(requestConfig) === "tokendance"
-                ? tokenDanceGatewayURL(baseUrl, "/minimax/v1/t2a_v2")
-                : buildApiUrl(baseUrl, "/t2a_v2");
-            const response = await axios.post<MiniMaxAudioResponse>(
-                url,
-                {
-                    model,
-                    text: prompt,
-                    stream: false,
-                    output_format: "hex",
-                    voice_setting: {
-                        voice_id: normalizeMiniMaxTtsVoice(requestConfig.miniMaxTtsVoice),
-                        speed: Number(normalizeMiniMaxTtsSpeed(requestConfig.miniMaxTtsSpeed)),
-                        vol: 1,
-                        pitch: 0,
-                    },
-                    audio_setting: {
-                        sample_rate: 32000,
-                        bitrate: 128000,
-                        format: normalizeMiniMaxTtsFormat(requestConfig.miniMaxTtsFormat),
-                        channel: 1,
-                    },
-                },
-                { headers: aiHeaders(requestConfig), signal },
-            );
-            return decodeMiniMaxAudio(response.data, normalizeMiniMaxTtsFormat(requestConfig.miniMaxTtsFormat));
-        }
-        if (isMimoTtsModel(model) && !usesAccountProxy(config)) {
-            const format = normalizeMimoTtsFormat(config.mimoTtsFormat);
-            const body = await buildMiMoNativeRequest(config, model, prompt, referenceAudio);
-            const response = await axios.post<MiMoAudioResponse>(aiApiUrl(config, "/chat/completions"), body, { headers: aiHeaders(config), signal });
-            return decodeMiMoAudio(response.data, format);
         }
 
         const format = audioResponseFormat(config, model);
@@ -200,39 +143,9 @@ export async function storeGeneratedAudio(blob: Blob, format = "mp3"): Promise<U
 
 export async function createCanvasAudioTask(config: AiConfig, prompt: string, options: CanvasAudioTaskOptions = {}, referenceAudio?: ReferenceAudio): Promise<CanvasAudioTask> {
     const model = (config.model || config.audioModel).trim();
-	const translation = await findParameterTranslation({...config,model});
-	if (!translation || !translation.accountProxy) {
-    if (!translation) assertAudioConfig(config, model);
-
-    if (!translation && !usesAccountProxy(config) && isAutoDLConfig(config, model)) {
-        const body = await buildAudioSpeechRequest(config, model, prompt, referenceAudio);
-        const result = await (await import("./direct-ai")).requestDirectAudioURL({ ...config, model }, "autodl", body, options.signal);
-        return syncGeneratedAudio({ id: options.clientTaskId || result.id, status: "completed", progress: 100, url: result.url, audio_url: result.url, mimeType: "audio/wav" }, result.id);
-    }
-    if (!usesAccountProxy(config) || isGeminiTtsModel(model) && isGeminiConfig(config, model)) {
-        const blob = await requestAudioGeneration(config, prompt, referenceAudio, options.signal);
-        options.signal?.throwIfAborted();
-        const format = audioResponseFormat(config, model);
-        const stored = await storeGeneratedAudio(blob, format);
-        const now = new Date().toISOString();
-        return {
-            id: options.clientTaskId || `local_audio_task_${nanoid()}`,
-            status: "completed",
-            progress: 100,
-            url: stored.url,
-            audio_url: stored.url,
-            storageKey: stored.storageKey,
-            mimeType: stored.mimeType,
-            bytes: stored.bytes,
-            started_at: now,
-            startedAt: now,
-            created_at: now,
-            createdAt: now,
-            completed_at: now,
-        };
-    }
-
-	}
+    if (!usesAccountProxy()) throw new Error("请先登录后再使用云端渠道");
+    assertAudioConfig(config, model);
+    const translation = await findParameterTranslation({ ...config, model });
     const request: RequestInit = {
         method: "POST",
         headers: translation ? translationHeaders(config,translation) : aiHeaders(config),
@@ -307,7 +220,6 @@ async function syncGeneratedAudio(task: CanvasAudioTask, resultId = task.started
 async function buildAudioSpeechRequest(config: AiConfig, model: string, prompt: string, referenceAudio?: ReferenceAudio) {
     if (isAutoDLConfig(config, model)) {
         if (!referenceAudio) throw new Error("请连接并选择参考音频节点");
-        const { autoDLReferenceURL } = await import("./direct-ai");
         return { model, input: prompt, reference_audio: await autoDLReferenceURL(referenceAudio) };
     }
     if (isGeminiTtsModel(model) && isGeminiConfig(config, model)) {
@@ -472,15 +384,6 @@ function decodeMiMoAudio(payload: MiMoAudioResponse, format: string) {
 
 function assertAudioConfig(config: AiConfig, model: string) {
     if (!model) throw new Error("请先配置音频模型");
-    if (config.channelMode !== "local") return;
-    if (!isMimoTtsModel(model) && !isGeminiConfig(config, model) && !isAutoDLConfig(config, model)) {
-        if (!config.baseUrl.trim()) throw new Error("请先配置 Base URL");
-        if (!config.apiKey.trim()) throw new Error("请先配置 API Key");
-        return;
-    }
-    const channel = localChannelForActiveModel(config);
-    if (!(channel?.baseUrl || config.baseUrl).trim()) throw new Error("请先配置 Base URL");
-    if (!(channel?.apiKey || config.apiKey).trim()) throw new Error("请先配置 API Key");
 }
 
 async function assertAudioBlob(blob: Blob) {

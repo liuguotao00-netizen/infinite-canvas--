@@ -1,16 +1,11 @@
 import { tokenDanceAppUrl } from "@/lib/model-channel";
 import { safeRandomUUID } from "@/lib/safe-random-uuid";
 
-export type TokenDanceOAuthContext =
-    | {
-        target: "local";
-        channelId: string;
-    }
-    | {
-        target: "admin";
-        draft: Record<string, unknown>;
-        editingChannelIndex: number | null;
-    };
+export type TokenDanceOAuthContext = {
+    target: "admin";
+    draft: Record<string, unknown>;
+    editingChannelIndex: number | null;
+};
 
 export type TokenDanceOAuthState = TokenDanceOAuthContext & {
     verifier: string;

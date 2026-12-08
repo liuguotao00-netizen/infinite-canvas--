@@ -125,7 +125,7 @@ export async function resetPassword(payload: ResetPasswordPayload) {
     return apiPost<boolean>("/api/auth/password/reset", payload);
 }
 
-export async function refreshSession(refreshToken: string, deviceId?: string) {
+export async function refreshSession(refreshToken: string, deviceId?: string): Promise<AuthSession> {
     return apiPost<AuthSession>("/api/auth/refresh", { refreshToken, deviceId });
 }
 
