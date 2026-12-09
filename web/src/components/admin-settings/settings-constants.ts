@@ -8,7 +8,6 @@ export const emptySettings: AdminSettings = {
         modelChannel: {
             availableModels: [],
             availableWorkflows: [],
-            modelCosts: [],
             channels: [],
             defaultModel: "",
             defaultImageModel: "",
@@ -35,13 +34,37 @@ export const emptySettings: AdminSettings = {
             mode: "local_indexeddb",
             allowUserGlobalProvider: false,
             serverPublicBaseUrl: "",
-            userStorageQuotaBytes: 0,
+            localOffloadBudgetBytes: 0,
+            offloadEnabled: true,
             autoSyncAllAssets: false,
             providers: [],
             legacyProviders: [],
-            roundRobinCursor: 0,
             capacityCheck: { enabled: false, cron: "0 */6 * * *" },
             capacityLimitBytes: 9 * 1024 * 1024 * 1024,
+        },
+        runtime: {
+            resource: {
+                resourceUploadMB: 50,
+                generatedFileMB: 64,
+                dailyUploadMB: 2048,
+                storedFileGB: 20,
+                structuredDataMB: 256,
+                taskDataGB: 1,
+                assetCount: 2000,
+                canvasCount: 1000,
+                taskCount: 20000,
+                apiCallLogCount: 100000,
+                recycleBinRetentionDays: 30,
+                agentHistoryMB: 64,
+                agentHistoryGlobalMB: 4096,
+            },
+            storage: {
+                transferTimeoutSeconds: 120,
+                accessURLTTLSeconds: 14400,
+                providerAccessURLTTLSeconds: 14400,
+                nonSeekableBufferMB: 64,
+                errorBodyKB: 1,
+            },
         },
         payment: {
             siteOrigin: "",
@@ -78,9 +101,6 @@ export const emptyS3StorageProvider: AdminStorageProvider = {
     pathStyle: false,
     publicBaseUrl: "",
     pathPrefix: "canvas",
-    username: "",
-    password: "",
-    weight: 1,
     enabled: true,
     ownerUserId: "",
     capacityBytes: 0,
@@ -89,7 +109,5 @@ export const emptyS3StorageProvider: AdminStorageProvider = {
     testedAt: "",
     testedDigest: "",
 };
-
-export const emptyWebDAVStorageProvider: AdminStorageProvider = { ...emptyS3StorageProvider, name: "", type: "webdav", region: "", allowPrivateNetwork: false };
 
 export type EditorMode = "visual" | "json";

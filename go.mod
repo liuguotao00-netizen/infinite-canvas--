@@ -15,7 +15,6 @@ require (
 	github.com/mojocn/base64Captcha v1.3.8
 	github.com/redis/go-redis/v9 v9.24.1
 	github.com/robfig/cron/v3 v3.0.1
-	github.com/studio-b12/gowebdav v0.13.0
 	github.com/tencentcloud/tencentcloud-sdk-go/tencentcloud/common v1.3.222
 	github.com/tencentcloud/tencentcloud-sdk-go/tencentcloud/sms v1.3.222
 	golang.org/x/crypto v0.53.0

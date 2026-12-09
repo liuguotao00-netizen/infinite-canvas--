@@ -1,15 +1,60 @@
 "use client";
 
-import { DeleteOutlined, ReloadOutlined, SearchOutlined } from "@ant-design/icons";
+import { DeleteOutlined, GiftOutlined, ReloadOutlined, SearchOutlined } from "@ant-design/icons";
 import { ProTable, type ProColumns } from "@ant-design/pro-components";
-import { Button, Card, Flex, Input, Select, Space, Typography } from "antd";
+import { App, Button, Card, Flex, Input, InputNumber, Select, Space, Typography } from "antd";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
 
 import { formatStorageBytes } from "@/components/admin-settings/settings-normalize";
-import type { AdminStorageObject } from "@/services/api/admin";
+import {
+    fetchAdminUserStorage,
+    grantAdminUserStorage,
+    revokeAdminUserStorageGrant,
+    type AdminStorageObject,
+    type AdminUserStorageGrant,
+} from "@/services/api/admin";
+import { useUserStore } from "@/stores/use-user-store";
 import { useAdminUserStorage } from "./use-admin-user-storage";
 
 export default function AdminUserStoragePage() {
+    const { message } = App.useApp();
+    const queryClient = useQueryClient();
+    const token = useUserStore((state) => state.token);
     const { items, total, bytes, users, userId, keyword, page, pageSize, isLoading, updateFilters, refresh, confirmDelete, deleting } = useAdminUserStorage();
+    const [grantGiB, setGrantGiB] = useState(10);
+    const [grantDays, setGrantDays] = useState(30);
+    const [grantNote, setGrantNote] = useState("");
+
+    const detailQuery = useQuery({
+        queryKey: ["admin", "user-storage-detail", token, userId],
+        queryFn: () => fetchAdminUserStorage(token, userId),
+        enabled: Boolean(token && userId),
+    });
+
+    const grantMutation = useMutation({
+        mutationFn: () =>
+            grantAdminUserStorage(token, userId, {
+                bytes: grantGiB * (1 << 30),
+                durationDays: grantDays,
+                note: grantNote,
+            }),
+        onSuccess: async () => {
+            message.success("已赠送存储空间");
+            setGrantNote("");
+            await queryClient.invalidateQueries({ queryKey: ["admin", "user-storage-detail"] });
+        },
+        onError: (error) => message.error(error instanceof Error ? error.message : "赠送失败"),
+    });
+
+    const revokeMutation = useMutation({
+        mutationFn: (grant: AdminUserStorageGrant) => revokeAdminUserStorageGrant(token, grant.id, "管理员撤销"),
+        onSuccess: async () => {
+            message.success("已撤销");
+            await queryClient.invalidateQueries({ queryKey: ["admin", "user-storage-detail"] });
+        },
+        onError: (error) => message.error(error instanceof Error ? error.message : "撤销失败"),
+    });
 
     const columns: ProColumns<AdminStorageObject>[] = [
         {
@@ -109,6 +154,48 @@ export default function AdminUserStoragePage() {
                         当前筛选已用容量：<Typography.Text strong>{formatStorageBytes(bytes)}</Typography.Text>
                     </Typography.Text>
                 </Flex>
+                {userId ? (
+                    <Card size="small" title="账号扩容赠送" loading={detailQuery.isLoading}>
+                        <Flex wrap gap={12} align="end" className="mb-3">
+                            <div>
+                                <div className="mb-1 text-xs text-stone-500">容量 (GiB)</div>
+                                <InputNumber min={1} max={100000} value={grantGiB} onChange={(v) => setGrantGiB(Number(v) || 1)} />
+                            </div>
+                            <div>
+                                <div className="mb-1 text-xs text-stone-500">有效天数（0=永久）</div>
+                                <InputNumber min={0} max={3650} value={grantDays} onChange={(v) => setGrantDays(Number(v) || 0)} />
+                            </div>
+                            <div className="min-w-[200px] flex-1">
+                                <div className="mb-1 text-xs text-stone-500">备注</div>
+                                <Input value={grantNote} onChange={(e) => setGrantNote(e.target.value)} placeholder="可选" />
+                            </div>
+                            <Button type="primary" icon={<GiftOutlined />} loading={grantMutation.isPending} onClick={() => grantMutation.mutate()}>
+                                赠送
+                            </Button>
+                        </Flex>
+                        <Space direction="vertical" className="w-full" size={8}>
+                            {(detailQuery.data?.grants || []).map((grant) => (
+                                <Flex key={grant.id} justify="space-between" align="center" className="rounded border border-stone-200 px-3 py-2 dark:border-stone-700">
+                                    <div className="text-sm">
+                                        <div className="font-medium">
+                                            {formatStorageBytes(grant.bytes)} · {grant.durationDays > 0 ? `${grant.durationDays} 天` : "永久"}
+                                            {grant.revokedAt ? <Typography.Text type="danger">（已撤销）</Typography.Text> : null}
+                                        </div>
+                                        <div className="text-xs text-stone-500">
+                                            {grant.source} · {grant.createdAt}
+                                            {grant.expiresAt ? ` · 到期 ${grant.expiresAt}` : ""}
+                                        </div>
+                                    </div>
+                                    {!grant.revokedAt ? (
+                                        <Button size="small" danger loading={revokeMutation.isPending} onClick={() => revokeMutation.mutate(grant)}>
+                                            撤销
+                                        </Button>
+                                    ) : null}
+                                </Flex>
+                            ))}
+                        </Space>
+                    </Card>
+                ) : null}
                 <ProTable<AdminStorageObject>
                     rowKey="id"
                     search={false}

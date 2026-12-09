@@ -4,7 +4,7 @@ import type { AdminModelChannel, AdminSettings, AdminStorageProvider } from "@/s
 import type { AdminSmsAuthSetting } from "@/services/api/admin";
 
 import { emptySmsAuth } from "./sms-auth-defaults";
-import { emptyS3StorageProvider, emptySettings, emptyWebDAVStorageProvider, type EditorMode } from "./settings-constants";
+import { emptyS3StorageProvider, emptySettings, type EditorMode } from "./settings-constants";
 
 export type SettingsTabKey = "public" | "private";
 
@@ -26,7 +26,6 @@ export function normalizePublicSetting(setting: Partial<AdminSettings["public"]>
             ...(setting.modelChannel || {}),
             availableModels: setting.modelChannel?.availableModels || [],
             availableWorkflows: setting.modelChannel?.availableWorkflows || [],
-            modelCosts: normalizeModelCosts(setting.modelChannel?.modelCosts || []),
             channels: setting.modelChannel?.channels || [],
             defaultAudioModel: setting.modelChannel?.defaultAudioModel || "",
             streamImages: setting.modelChannel?.streamImages === true,
@@ -58,10 +57,6 @@ export function normalizePublicSetting(setting: Partial<AdminSettings["public"]>
     };
 }
 
-export function normalizeModelCosts(items: Partial<AdminSettings["public"]["modelChannel"]["modelCosts"][number]>[]) {
-    return items.filter((item) => item.model).map((item) => ({ model: item.model || "", resolution: item.resolution || "", credits: Math.max(0, Number(item.credits) || 0) }));
-}
-
 function normalizeCanvasImageCount(value?: string) {
     const n = Math.floor(Math.abs(Number(value)) || 1);
     return String(Math.max(1, Math.min(15, n || 1)));
@@ -85,17 +80,18 @@ export function normalizePrivateSetting(setting: Partial<AdminSettings["private"
             mode: setting.storage?.mode || "local_indexeddb",
             allowUserGlobalProvider: false,
             serverPublicBaseUrl: setting.storage?.serverPublicBaseUrl?.trim() || "",
-            userStorageQuotaBytes: Number(setting.storage?.userStorageQuotaBytes) || 0,
+            localOffloadBudgetBytes: Number(setting.storage?.localOffloadBudgetBytes) || 0,
+            offloadEnabled: setting.storage?.offloadEnabled !== false,
             autoSyncAllAssets: setting.storage?.autoSyncAllAssets === true,
             providers: (setting.storage?.providers || []).map(normalizeStorageProvider).filter((item) => item.type === "s3"),
             legacyProviders: (setting.storage?.legacyProviders || []).map(normalizeStorageProvider).filter((item) => item.type === "s3"),
-            roundRobinCursor: Number(setting.storage?.roundRobinCursor) || 0,
             capacityCheck: {
                 enabled: setting.storage?.capacityCheck?.enabled === true,
                 cron: setting.storage?.capacityCheck?.cron || "0 */6 * * *",
             },
             capacityLimitBytes: Number(setting.storage?.capacityLimitBytes) || 9 * 1024 * 1024 * 1024,
         },
+        runtime: setting.runtime || emptySettings.private.runtime,
         payment: {
             siteOrigin: setting.payment?.siteOrigin?.trim() || "",
             alipay: {
@@ -111,15 +107,13 @@ export function normalizePrivateSetting(setting: Partial<AdminSettings["private"
 }
 
 export function normalizeStorageProvider(item: Partial<AdminStorageProvider> = {}): AdminStorageProvider {
-    const type = item.type === "webdav" ? "webdav" : "s3";
     return {
-        ...(type === "webdav" ? emptyWebDAVStorageProvider : emptyS3StorageProvider),
+        ...emptyS3StorageProvider,
         ...item,
         id: item.id || "",
         vendor: item.vendor || "",
-        type,
-        region: type === "s3" ? item.region || "auto" : "",
-        weight: Math.max(1, Number(item.weight) || 1),
+        type: "s3",
+        region: item.region || "auto",
         enabled: item.enabled !== false,
         capacityBytes: Number(item.capacityBytes) || 0,
         capacityCheckedAt: item.capacityCheckedAt || "",
@@ -132,11 +126,10 @@ export function normalizeStorageProvider(item: Partial<AdminStorageProvider> = {
     };
 }
 
-export function newAdminStorageProvider(type: AdminStorageProvider["type"], providers: AdminStorageProvider[]) {
-    const template = type === "webdav" ? emptyWebDAVStorageProvider : emptyS3StorageProvider;
+export function newAdminStorageProvider(_type: AdminStorageProvider["type"], providers: AdminStorageProvider[]) {
     return {
-        ...template,
-        enabled: !providers.some((provider) => provider.enabled && provider.type !== type),
+        ...emptyS3StorageProvider,
+        enabled: !providers.some((provider) => provider.enabled),
     };
 }
 
@@ -209,7 +202,7 @@ export function collectChannelWorkflows(channels: AdminModelChannel[]) {
 }
 
 export function collectKnownModels(settings: AdminSettings) {
-    return uniqueModels([...(settings.public.modelChannel.availableModels || []), ...(settings.public.modelChannel.modelCosts || []).map((item) => item.model), ...settings.private.channels.flatMap((channel) => channel.models || [])]);
+    return uniqueModels([...(settings.public.modelChannel.availableModels || []), ...settings.private.channels.flatMap((channel) => channel.models || [])]);
 }
 
 export function uniqueModels(models: string[]) {

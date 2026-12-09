@@ -8,6 +8,7 @@ import { createImageThumbnail } from "@/lib/image-thumbnail";
 import { detectedImageMime, imageMime, readImageMeta } from "@/lib/image-utils";
 import { apiGet } from "@/services/api/request";
 import { comfyOutputStorageKey } from "@/services/api/workflow-generation";
+import { uploadBlobViaServer } from "@/services/chunk-upload";
 import { useUserStore } from "@/stores/use-user-store";
 
 export type UploadedImage = {
@@ -389,14 +390,10 @@ export async function uploadRemoteImageToServer(url: string, basename: string, r
     if (!canUseGlobalStorage(config)) throw new Error("服务端对象存储未启用");
     const token = useUserStore.getState().token;
     if (!token) throw new Error("服务端存储需要先登录");
-    const formData = new FormData();
-    formData.append("file", blob, blob.name);
-    const uploadResponse = await fetch("/api/v1/files", { method: "POST", headers: { Authorization: "Bearer " + token }, body: formData });
-    const payload = (await uploadResponse.json().catch(() => null)) as { code?: number; msg?: string; data?: UploadedImage } | null;
-    if (!uploadResponse.ok || payload?.code !== 0 || !payload.data) throw new Error(payload?.msg || "服务端图片上传失败");
-    const meta = await readImageMeta(payload.data.url);
-    if (payload.data.storageKey?.startsWith("server:")) serverUrls.set(payload.data.storageKey.slice("server:".length), payload.data.url);
-    return { ...payload.data, width: payload.data.width || meta.width, height: payload.data.height || meta.height, mimeType: payload.data.mimeType || blob.type, bytes: payload.data.bytes || blob.size };
+    const uploaded = await uploadBlobViaServer(blob, blob.name, token);
+    const meta = await readImageMeta(uploaded.url);
+    if (uploaded.storageKey?.startsWith("server:")) serverUrls.set(uploaded.storageKey.slice("server:".length), uploaded.url);
+    return { ...uploaded, width: meta.width, height: meta.height, mimeType: uploaded.mimeType || blob.type, bytes: uploaded.bytes || blob.size };
 }
 
 export function clearStorageConfigCache() {
@@ -442,16 +439,10 @@ async function maybeUploadImageToServer(blob: Blob, tokenOverride?: string): Pro
     if (!token) {
         throw new Error("服务端存储需要先登录");
     }
-    const formData = new FormData();
-    formData.append("file", blob, `image-${nanoid()}.${imageExtension(blob.type)}`);
-    const response = await fetch("/api/v1/files", { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: formData });
-    const payload = (await response.json().catch(() => null)) as { code?: number; msg?: string; data?: UploadedImage } | null;
-    if (!response.ok || payload?.code !== 0 || !payload.data) {
-        throw new Error(payload?.msg || "服务端图片上传失败");
-    }
-    const meta = await readImageMeta(payload.data.url);
-    if (payload.data.storageKey?.startsWith("server:")) serverUrls.set(payload.data.storageKey.slice("server:".length), payload.data.url);
-    return { ...payload.data, width: payload.data.width || meta.width, height: payload.data.height || meta.height, mimeType: payload.data.mimeType || blob.type || "image/png", bytes: payload.data.bytes || blob.size };
+    const uploaded = await uploadBlobViaServer(blob, `image-${nanoid()}.${imageExtension(blob.type)}`, token);
+    const meta = await readImageMeta(uploaded.url);
+    if (uploaded.storageKey?.startsWith("server:")) serverUrls.set(uploaded.storageKey.slice("server:".length), uploaded.url);
+    return { ...uploaded, width: meta.width, height: meta.height, mimeType: uploaded.mimeType || blob.type || "image/png", bytes: uploaded.bytes || blob.size };
 }
 
 export async function loadStorageConfig() {

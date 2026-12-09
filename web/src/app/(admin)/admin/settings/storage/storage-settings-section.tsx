@@ -102,9 +102,19 @@ export function StorageSettingsSection({ form, storage, activeVendor, storagePro
                             <InputNumber min={1} className="!w-full" disabled={activeVendor === "local"} />
                         </Form.Item>
                     </Col>
+                    <Col xs={24}>
+                        <Typography.Paragraph type="secondary" className="!mb-0 text-sm">
+                            账号文件、画布与任务等配额请在「运行时配额」页配置。
+                        </Typography.Paragraph>
+                    </Col>
                     <Col xs={24} md={8}>
-                        <Form.Item name={["private", "storage", "userStorageQuotaBytes"]} label={<FieldLabel title="单用户上传配额(字节)" tip="0 表示不限制；上传前按在线占用账本校验。" />}>
+                        <Form.Item name={["private", "storage", "localOffloadBudgetBytes"]} label={<FieldLabel title="本地下沉预算(字节)" tip="0 表示使用系统默认。" />}>
                             <InputNumber min={0} className="!w-full" />
+                        </Form.Item>
+                    </Col>
+                    <Col xs={24} md={8}>
+                        <Form.Item name={["private", "storage", "offloadEnabled"]} label={<FieldLabel title="启用下沉" tip="关闭后不再将本地资源下沉到对象存储。" />} valuePropName="checked">
+                            <Switch />
                         </Form.Item>
                     </Col>
                 </Row>

@@ -40,7 +40,7 @@ func SumStorageBytesByUser(userID string) (int64, error) {
 		return 0, err
 	}
 	var total int64
-	query := db.Model(&model.StorageObject{})
+	query := db.Model(&model.StorageObject{}).Where("deleted_at = '' OR deleted_at IS NULL")
 	if userID != "" {
 		query = query.Where("created_by = ?", userID)
 	}
@@ -55,13 +55,19 @@ func ListStorageObjects(query model.Query) ([]model.StorageObject, int64, error)
 	if err != nil {
 		return nil, 0, err
 	}
-	tx := db.Model(&model.StorageObject{})
+	tx := db.Model(&model.StorageObject{}).Where("deleted_at = '' OR deleted_at IS NULL")
 	if query.UserID != "" {
 		tx = tx.Where("created_by = ?", query.UserID)
 	}
 	if query.Keyword != "" {
 		like := "%" + query.Keyword + "%"
 		tx = tx.Where("object_key LIKE ? OR id LIKE ? OR mime_type LIKE ?", like, like, like)
+	}
+	if query.Type != "" {
+		tx = tx.Where("kind = ?", query.Type)
+	}
+	if query.Provider != "" {
+		tx = tx.Where("vendor = ?", query.Provider)
 	}
 	var total int64
 	if err := tx.Count(&total).Error; err != nil {

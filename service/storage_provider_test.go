@@ -9,21 +9,19 @@ import (
 func TestValidateEnabledStorageProviderTypes(t *testing.T) {
 	if err := validateEnabledStorageProviderTypes([]model.StorageProvider{
 		{Type: model.StorageProviderTypeS3, Enabled: true},
-		{Type: model.StorageProviderTypeS3, Enabled: true},
 	}); err != nil {
-		t.Fatalf("same provider type should be allowed: %v", err)
-	}
-	if err := validateEnabledStorageProviderTypes([]model.StorageProvider{
-		{Type: model.StorageProviderTypeWebDAV, Enabled: true},
-		{Type: model.StorageProviderTypeWebDAV, Enabled: true},
-	}); err != nil {
-		t.Fatalf("same WebDAV type should be allowed: %v", err)
+		t.Fatalf("single S3 provider should be allowed: %v", err)
 	}
 	if err := validateEnabledStorageProviderTypes([]model.StorageProvider{
 		{Type: model.StorageProviderTypeS3, Enabled: true},
-		{Type: model.StorageProviderTypeWebDAV, Enabled: true},
+		{Type: model.StorageProviderTypeS3, Enabled: true},
 	}); err == nil {
-		t.Fatal("mixed enabled provider types should be rejected")
+		t.Fatal("two enabled object stores should be rejected")
+	}
+	if err := validateEnabledStorageProviderTypes([]model.StorageProvider{
+		{Type: "webdav", Enabled: true},
+	}); err == nil {
+		t.Fatal("WebDAV should be rejected")
 	}
 	if err := validateEnabledStorageProviderTypes([]model.StorageProvider{{Type: "unknown"}}); err == nil {
 		t.Fatal("unknown provider type should be rejected")
@@ -36,41 +34,15 @@ func TestStorageProviderConfigured(t *testing.T) {
 	}) {
 		t.Fatal("complete S3 provider should be configured")
 	}
-
-	webDAV := normalizeStorageProvider(model.StorageProvider{
-		Type: model.StorageProviderTypeWebDAV, Endpoint: "https://dav.example.com", Username: "user", Password: "password",
+	s3 := normalizeStorageProvider(model.StorageProvider{
+		Type: model.StorageProviderTypeS3, Endpoint: "https://s3.example.com",
 	})
-	if webDAV.PathPrefix != "canvas" {
-		t.Fatalf("WebDAV default path prefix = %q, want canvas", webDAV.PathPrefix)
-	}
-	if !storageProviderConfigured(webDAV) {
-		t.Fatal("complete WebDAV provider should be configured")
+	if s3.PathPrefix != "canvas" {
+		t.Fatalf("S3 default path prefix = %q, want canvas", s3.PathPrefix)
 	}
 	if storageProviderConfigured(model.StorageProvider{
-		Type: model.StorageProviderTypeWebDAV, Endpoint: "https://dav.example.com",
+		Type: model.StorageProviderTypeS3, Endpoint: "https://s3.example.com",
 	}) {
-		t.Fatal("WebDAV provider without credentials should be incomplete")
-	}
-}
-
-func TestCleanStoragePath(t *testing.T) {
-	if got, err := cleanStoragePath("/infinite-canvas/user/file.png/"); err != nil || got != "infinite-canvas/user/file.png" {
-		t.Fatalf("cleanStoragePath() = %q, %v", got, err)
-	}
-	for _, value := range []string{"", ".", "..", "a//b", "a/../b"} {
-		if _, err := cleanStoragePath(value); err == nil {
-			t.Fatalf("cleanStoragePath(%q) should fail", value)
-		}
-	}
-}
-
-func TestNewWebDAVClientValidatesEndpoint(t *testing.T) {
-	for _, endpoint := range []string{"", "ftp://dav.example.com", "https://user:pass@dav.example.com", "https://dav.example.com/#fragment"} {
-		if _, err := newWebDAVClient(model.StorageProvider{Endpoint: endpoint}); err == nil {
-			t.Fatalf("newWebDAVClient(%q) should fail", endpoint)
-		}
-	}
-	if _, err := newWebDAVClient(model.StorageProvider{Endpoint: "https://dav.example.com/webdav"}); err != nil {
-		t.Fatalf("valid WebDAV endpoint should be accepted: %v", err)
+		t.Fatal("S3 provider without credentials should be incomplete")
 	}
 }

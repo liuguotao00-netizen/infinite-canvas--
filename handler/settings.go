@@ -115,6 +115,38 @@ func AdminSaveBasicSettings(w http.ResponseWriter, r *http.Request) {
 	OK(w, result)
 }
 
+func AdminRuntimePolicy(w http.ResponseWriter, r *http.Request) {
+	policy, err := service.RuntimePolicy()
+	if err != nil {
+		FailError(w, err)
+		return
+	}
+	OK(w, policy)
+}
+
+func AdminSaveRuntimePolicy(w http.ResponseWriter, r *http.Request) {
+	var policy model.RuntimePolicySetting
+	if err := json.NewDecoder(r.Body).Decode(&policy); err != nil {
+		Fail(w, "请求体格式不正确")
+		return
+	}
+	result, err := service.SaveAdminRuntimePolicy(policy)
+	if err != nil {
+		FailError(w, err)
+		return
+	}
+	OK(w, result)
+}
+
+func AdminResetRuntimePolicy(w http.ResponseWriter, r *http.Request) {
+	result, err := service.ResetAdminRuntimePolicy()
+	if err != nil {
+		FailError(w, err)
+		return
+	}
+	OK(w, result)
+}
+
 func AdminSaveStorageSettings(w http.ResponseWriter, r *http.Request) {
 	var settings model.Settings
 	_ = json.NewDecoder(r.Body).Decode(&settings)

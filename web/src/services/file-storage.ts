@@ -5,6 +5,7 @@ import { nanoid } from "nanoid";
 
 import { LOGIN_REQUIRED_MESSAGE } from "@/lib/auth-gate";
 import { apiGet } from "@/services/api/request";
+import { uploadBlobViaServer } from "@/services/chunk-upload";
 import { autoSyncToCloud, canUseGlobalStorage, clearAutoSyncCache, getProxyUrl, type StorageConfig } from "@/services/image-storage";
 import { useUserStore } from "@/stores/use-user-store";
 
@@ -73,13 +74,9 @@ async function uploadMediaBlobToServer(blob: Blob, filename: string, metadataUrl
     if (!config || !canUseGlobalStorage(config)) throw new Error("服务端对象存储未启用");
     const token = tokenOverride === undefined ? useUserStore.getState().token : tokenOverride;
     if (!token) throw new Error(LOGIN_REQUIRED_MESSAGE);
-    const formData = new FormData();
-    formData.append("file", blob, filename);
-    const response = await fetch("/api/v1/files", { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: formData });
-    const payload = (await response.json().catch(() => null)) as { code?: number; msg?: string; data?: UploadedFile } | null;
-    if (!response.ok || payload?.code !== 0 || !payload.data) throw new Error(payload?.msg || "媒体同步失败");
-    const meta = metadataUrl || payload.data.mimeType?.startsWith("video/") ? await readVideoMeta(metadataUrl || payload.data.url) : {};
-    return { ...payload.data, bytes: payload.data.bytes || blob.size, mimeType: payload.data.mimeType || blob.type || "application/octet-stream", ...meta };
+    const uploaded = await uploadBlobViaServer(blob, filename, token);
+    const meta = metadataUrl || uploaded.mimeType?.startsWith("video/") ? await readVideoMeta(metadataUrl || uploaded.url) : {};
+    return { ...uploaded, bytes: uploaded.bytes || blob.size, mimeType: uploaded.mimeType || blob.type || "application/octet-stream", ...meta };
 }
 
 async function loadStorageConfig() {

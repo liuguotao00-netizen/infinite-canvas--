@@ -45,7 +45,38 @@ func AdminStorageUsage(w http.ResponseWriter, r *http.Request) {
 func AdminStorageObjects(w http.ResponseWriter, r *http.Request) {
 	query := parseQuery(r)
 	query.UserID = strings.TrimSpace(r.URL.Query().Get("userId"))
+	if kind := strings.TrimSpace(r.URL.Query().Get("kind")); kind != "" {
+		query.Type = kind
+	}
+	if vendor := strings.TrimSpace(r.URL.Query().Get("provider")); vendor != "" {
+		query.Provider = vendor
+	}
 	result, err := service.AdminListStorageObjects(query)
+	if err != nil {
+		FailError(w, err)
+		return
+	}
+	OK(w, result)
+}
+
+func AdminStorageStats(w http.ResponseWriter, r *http.Request) {
+	result, err := service.AdminStorageStats()
+	if err != nil {
+		FailError(w, err)
+		return
+	}
+	OK(w, result)
+}
+
+func AdminBatchDeleteStorageObjects(w http.ResponseWriter, r *http.Request) {
+	var request struct {
+		IDs []string `json:"ids"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+		Fail(w, "请求体格式不正确")
+		return
+	}
+	result, err := service.AdminDeleteStorageObjects(request.IDs)
 	if err != nil {
 		FailError(w, err)
 		return

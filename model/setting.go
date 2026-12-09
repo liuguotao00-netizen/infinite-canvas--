@@ -5,14 +5,14 @@ import "encoding/json"
 type SettingKey string
 
 const (
-	SettingKeyPublic                 SettingKey = "public"
-	SettingKeyPrivate                SettingKey = "private"
-	SettingKeyAgentSkillsInitialized           SettingKey = "agent-skills-initialized"
+	SettingKeyPublic                               SettingKey = "public"
+	SettingKeyPrivate                              SettingKey = "private"
+	SettingKeyCreditPolicy                         SettingKey = "credit_policy"
+	SettingKeyAgentSkillsInitialized               SettingKey = "agent-skills-initialized"
 	SettingKeyCreativeWorkflowsOfficialInitialized SettingKey = "creative-workflows-official-initialized"
 
-	StorageProviderTypeS3     = "s3"
-	StorageProviderTypeWebDAV = "webdav"
-	StorageProviderTypeLocal  = "local"
+	StorageProviderTypeS3    = "s3"
+	StorageProviderTypeLocal = "local"
 
 	StorageVendorLocal      = "local"
 	StorageVendorVolcengine = "volcengine"
@@ -94,7 +94,7 @@ type WorkflowSummary struct {
 	Enabled    bool   `json:"enabled"`
 }
 
-// ModelCost 模型算力点配置。
+// ModelCost 仅用于启动时从旧 public.modelCosts JSON 迁入 logical_models；写入一律清空。
 type ModelCost struct {
 	Model      string  `json:"model"`
 	Resolution string  `json:"resolution,omitempty"`
@@ -105,7 +105,7 @@ type ModelCost struct {
 type PublicModelChannelSetting struct {
 	AvailableModels        []string                 `json:"availableModels"`
 	AvailableWorkflows     []string                 `json:"availableWorkflows"`
-	ModelCosts             []ModelCost              `json:"modelCosts"`
+	ModelCosts             []ModelCost              `json:"modelCosts,omitempty"` // deprecated: migrate-only
 	Channels               []PublicModelChannelInfo `json:"channels"`
 	DefaultModel           string                   `json:"defaultModel"`
 	DefaultImageModel      string                   `json:"defaultImageModel"`
@@ -203,17 +203,20 @@ type PublicLegalSetting struct {
 
 // PrivateSetting 私有配置。
 type PrivateSetting struct {
-	Channels []ModelChannel         `json:"channels"`
-	AILog    AILogSetting           `json:"aiLog"`
-	Auth     PrivateAuthSetting     `json:"auth"`
-	Storage  PrivateStorageSetting  `json:"storage"`
-	Payment  PrivatePaymentSetting  `json:"payment"`
+	Channels []ModelChannel        `json:"channels"`
+	AILog    AILogSetting          `json:"aiLog"`
+	Auth     PrivateAuthSetting    `json:"auth"`
+	Storage  PrivateStorageSetting `json:"storage"`
+	Runtime  RuntimePolicySetting  `json:"runtime"`
+	Payment  PrivatePaymentSetting `json:"payment"`
 }
 
 // PrivatePaymentSetting 支付配置。
 type PrivatePaymentSetting struct {
-	SiteOrigin string               `json:"siteOrigin"`
-	Alipay     AlipayPaymentSetting `json:"alipay"`
+	SiteOrigin string                 `json:"siteOrigin"`
+	Alipay     AlipayPaymentSetting   `json:"alipay"`
+	Membership MembershipSalesSetting `json:"membership"`
+	Storage    StorageSalesSetting    `json:"storage"`
 }
 
 // AlipayPaymentSetting 支付宝参数。
@@ -241,11 +244,11 @@ type PrivateStorageSetting struct {
 	Mode                    string                      `json:"mode"`
 	AllowUserGlobalProvider bool                        `json:"allowUserGlobalProvider"`
 	ServerPublicBaseURL     string                      `json:"serverPublicBaseUrl"`
-	UserStorageQuotaBytes   int64                       `json:"userStorageQuotaBytes"`
+	LocalOffloadBudgetBytes int64                       `json:"localOffloadBudgetBytes"`
+	OffloadEnabled          *bool                       `json:"offloadEnabled"`
 	AutoSyncAllAssets       bool                        `json:"autoSyncAllAssets"`
 	Providers               []StorageProvider           `json:"providers"`
 	LegacyProviders         []StorageProvider           `json:"legacyProviders,omitempty"`
-	RoundRobinCursor        int                         `json:"roundRobinCursor"`
 	CapacityCheck           StorageCapacityCheckSetting `json:"capacityCheck"`
 	CapacityLimitBytes      int64                       `json:"capacityLimitBytes"`
 }
@@ -253,7 +256,7 @@ type PrivateStorageSetting struct {
 type StorageProvider struct {
 	ID                  string `json:"id"`
 	Name                string `json:"name"`
-	Vendor              string `json:"vendor,omitempty"` // local 不入 provider；云厂商：volcengine | aliyun | tencent | qiniu | s3 | webdav
+	Vendor              string `json:"vendor,omitempty"` // local 不入 provider；云厂商：volcengine | aliyun | tencent | qiniu | s3
 	Type                string `json:"type"`
 	Endpoint            string `json:"endpoint"`
 	AllowPrivateNetwork bool   `json:"allowPrivateNetwork,omitempty"`
@@ -267,9 +270,6 @@ type StorageProvider struct {
 	PathStyle           bool   `json:"pathStyle,omitempty"`
 	PublicBaseURL       string `json:"publicBaseUrl"`
 	PathPrefix          string `json:"pathPrefix"`
-	Username            string `json:"username"`
-	Password            string `json:"password"`
-	Weight              int    `json:"weight"`
 	Enabled             bool   `json:"enabled"`
 	OwnerUserID         string `json:"ownerUserId"`
 	CapacityBytes       int64  `json:"capacityBytes"`

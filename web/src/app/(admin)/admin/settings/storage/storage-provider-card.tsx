@@ -197,11 +197,6 @@ export function StorageProviderCard({
                         <Input placeholder="canvas" />
                     </Form.Item>
                 </Col>
-                <Col xs={24} md={3}>
-                    <Form.Item name={item("weight")} label="权重">
-                        <InputNumber min={1} className="!w-full" />
-                    </Form.Item>
-                </Col>
                 <Col xs={24} md={4}>
                     <Form.Item label="已用容量">
                         <Typography.Text>{formatStorageBytes(form.getFieldValue(item("capacityBytes")) || 0)}</Typography.Text>

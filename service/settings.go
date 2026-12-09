@@ -77,8 +77,8 @@ func SaveAdminSiteSettings(site model.PublicSiteSetting) (model.PublicSiteSettin
 	return settings.Public.Site, nil
 }
 
-// SaveAdminPublicSettings 只更新公开配置页负责的字段（模型、提示词、算力点），
-// 用户访问开关与站点展示保持原样。
+// SaveAdminPublicSettings 只更新公开配置页负责的字段（开放模型、默认模型、提示词等），
+// 用户访问开关与站点展示保持原样。售价在 logical_models，不写 modelCosts。
 func SaveAdminPublicSettings(public model.PublicSetting) (model.PublicSetting, error) {
 	settings, err := repository.GetSettings()
 	if err != nil {
@@ -89,7 +89,7 @@ func SaveAdminPublicSettings(public model.PublicSetting) (model.PublicSetting, e
 	input := public.ModelChannel
 	current.AvailableModels = input.AvailableModels
 	current.AvailableWorkflows = input.AvailableWorkflows
-	current.ModelCosts = input.ModelCosts
+	current.ModelCosts = nil
 	current.DefaultModel = input.DefaultModel
 	current.DefaultImageModel = input.DefaultImageModel
 	current.DefaultVideoModel = input.DefaultVideoModel
@@ -158,6 +158,7 @@ func SaveAdminStorageSettings(input model.Settings) (model.Settings, error) {
 	result, err := repository.SaveSettings(settings, now())
 	if err == nil {
 		RefreshStorageCapacityScheduler()
+		syncPlatformStorageLocation(result.Private.Storage)
 	}
 	return hidePrivateAPIKeys(result), err
 }
@@ -180,7 +181,12 @@ func SaveAdminChannelSettings(input model.Settings) (model.Settings, error) {
 	keepPrivateAPIKeys(&settings, saved)
 	settings.Public.ModelChannel.AvailableModels = filterEnabledModels(settings.Public.ModelChannel.AvailableModels, collectChannelModels(settings.Private.Channels))
 	result, err := repository.SaveSettings(settings, now())
-	return hidePrivateAPIKeys(result), err
+	if err != nil {
+		return hidePrivateAPIKeys(result), err
+	}
+	// 渠道保存后把新模型补进模型管理（只增不改价格）
+	_, _ = SyncLogicalModelsFromChannels()
+	return hidePrivateAPIKeys(result), nil
 }
 
 func SaveSettings(settings model.Settings) (model.Settings, error) {
@@ -369,9 +375,7 @@ func normalizePublicSettingWithChannels(setting model.PublicSetting, channels []
 	if setting.ModelChannel.AvailableWorkflows == nil {
 		setting.ModelChannel.AvailableWorkflows = []string{}
 	}
-	if setting.ModelChannel.ModelCosts == nil {
-		setting.ModelChannel.ModelCosts = []model.ModelCost{}
-	}
+	setting.ModelChannel.ModelCosts = nil
 	if setting.ModelChannel.Channels == nil {
 		setting.ModelChannel.Channels = []model.PublicModelChannelInfo{}
 	}
@@ -389,14 +393,6 @@ func normalizePublicSettingWithChannels(setting model.PublicSetting, channels []
 	}
 	if strings.TrimSpace(setting.ModelChannel.SystemPrompts.WorkflowAgent) == "" {
 		setting.ModelChannel.SystemPrompts.WorkflowAgent = DefaultSystemPrompts().WorkflowAgent
-	}
-	for i := range setting.ModelChannel.ModelCosts {
-		setting.ModelChannel.ModelCosts[i].Model = strings.TrimSpace(setting.ModelChannel.ModelCosts[i].Model)
-		setting.ModelChannel.ModelCosts[i].Resolution = strings.TrimSpace(setting.ModelChannel.ModelCosts[i].Resolution)
-		if setting.ModelChannel.ModelCosts[i].Credits < 0 {
-			setting.ModelChannel.ModelCosts[i].Credits = 0
-		}
-		setting.ModelChannel.ModelCosts[i].Credits = normalizeCredits(setting.ModelChannel.ModelCosts[i].Credits)
 	}
 	setting.Auth = normalizePublicAuthSetting(setting.Auth)
 	setting.ModelChannel.AvailableModels = filterEnabledModels(setting.ModelChannel.AvailableModels, enabledChannelModels(channels))
@@ -419,38 +415,13 @@ func normalizePublicSettingWithChannels(setting model.PublicSetting, channels []
 	return setting
 }
 
-func ModelCost(modelName string, resolutions ...string) (float64, error) {
-	settings, err := repository.GetSettings()
-	if err != nil {
-		return 0, err
-	}
-	modelName = strings.TrimSpace(modelName)
-	resolution := ""
-	if len(resolutions) > 0 {
-		resolution = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(resolutions[0])), "p")
-	}
-	defaultCredits := 0.0
-	for _, item := range normalizePublicSetting(settings.Public).ModelChannel.ModelCosts {
-		if item.Model != modelName {
-			continue
-		}
-		if item.Resolution == "" {
-			defaultCredits = item.Credits
-			continue
-		}
-		if strings.TrimSuffix(strings.ToLower(item.Resolution), "p") == resolution {
-			return item.Credits, nil
-		}
-	}
-	return defaultCredits, nil
-}
-
 func normalizePrivateSetting(setting model.PrivateSetting) model.PrivateSetting {
 	if setting.Channels == nil {
 		setting.Channels = []model.ModelChannel{}
 	}
 	setting.AILog = normalizeAILogSetting(setting.AILog)
 	setting.Storage = normalizePrivateStorageSetting(setting.Storage)
+	setting.Runtime = normalizeRuntimePolicy(setting.Runtime)
 	setting.Auth.Sms = normalizeSmsAuthSetting(setting.Auth.Sms)
 	setting.Payment = normalizePrivatePaymentSetting(setting.Payment)
 	for i := range setting.Channels {
@@ -480,7 +451,6 @@ func hidePrivateAPIKeys(settings model.Settings) model.Settings {
 	}
 	for i := range settings.Private.Storage.Providers {
 		settings.Private.Storage.Providers[i].SecretAccessKey = ""
-		settings.Private.Storage.Providers[i].Password = ""
 	}
 	settings = hidePrivateSmsSecrets(settings)
 	return hidePrivatePaymentSecrets(settings)
@@ -1184,15 +1154,12 @@ func (err safeMessageError) SafeMessage() string {
 func keepPrivateStorageSecrets(settings *model.Settings, saved model.Settings) {
 	for i := range settings.Private.Storage.Providers {
 		current := &settings.Private.Storage.Providers[i]
-		if strings.TrimSpace(current.SecretAccessKey) != "" && strings.TrimSpace(current.Password) != "" && strings.TrimSpace(current.SessionToken) != "" {
+		if strings.TrimSpace(current.SecretAccessKey) != "" && strings.TrimSpace(current.SessionToken) != "" {
 			continue
 		}
 		if provider, ok := findSavedStorageProvider(*current, saved.Private.Storage.Providers, i); ok {
 			if strings.TrimSpace(current.SecretAccessKey) == "" {
 				current.SecretAccessKey = provider.SecretAccessKey
-			}
-			if strings.TrimSpace(current.Password) == "" {
-				current.Password = provider.Password
 			}
 			if strings.TrimSpace(current.SessionToken) == "" {
 				current.SessionToken = provider.SessionToken
@@ -1206,7 +1173,7 @@ func findSavedStorageProvider(provider model.StorageProvider, saved []model.Stor
 		if provider.ID != "" && item.ID == provider.ID {
 			return item, true
 		}
-		if item.Type == provider.Type && item.Name == provider.Name && item.Endpoint == provider.Endpoint && item.Bucket == provider.Bucket && (provider.Type != model.StorageProviderTypeWebDAV || item.PathPrefix == provider.PathPrefix) {
+		if item.Type == provider.Type && item.Name == provider.Name && item.Endpoint == provider.Endpoint && item.Bucket == provider.Bucket {
 			return item, true
 		}
 	}
@@ -1220,7 +1187,7 @@ func validateEnabledStorageProviderTypes(providers []model.StorageProvider) erro
 	enabled := 0
 	for _, provider := range providers {
 		if provider.Type != model.StorageProviderTypeS3 {
-			return safeMessageError{message: "仅支持 S3 兼容对象存储，WebDAV 已下线"}
+			return safeMessageError{message: "仅支持 S3 兼容对象存储"}
 		}
 		if provider.Enabled {
 			enabled++
@@ -1282,6 +1249,13 @@ func normalizePrivateStorageSetting(setting model.PrivateStorageSetting) model.P
 	if setting.CapacityLimitBytes <= 0 {
 		setting.CapacityLimitBytes = 9 * 1024 * 1024 * 1024
 	}
+	if setting.LocalOffloadBudgetBytes <= 0 {
+		setting.LocalOffloadBudgetBytes = 10 << 30
+	}
+	if setting.OffloadEnabled == nil {
+		enabled := true
+		setting.OffloadEnabled = &enabled
+	}
 	setting.CapacityCheck = normalizeStorageCapacityCheckSetting(setting.CapacityCheck)
 	setting.ServerPublicBaseURL = strings.TrimRight(strings.TrimSpace(setting.ServerPublicBaseURL), "/")
 	if setting.Providers == nil {
@@ -1322,13 +1296,10 @@ func normalizeStorageProvider(provider model.StorageProvider) model.StorageProvi
 	provider.Endpoint = strings.TrimRight(strings.TrimSpace(provider.Endpoint), "/")
 	provider.Bucket = strings.TrimSpace(provider.Bucket)
 	provider.AccessKeyID = strings.TrimSpace(provider.AccessKeyID)
-	if provider.Type == model.StorageProviderTypeWebDAV {
-		provider.PathPrefix = strings.Trim(strings.TrimSpace(provider.PathPrefix), "/")
-		if provider.PathPrefix == "" {
-			provider.PathPrefix = "canvas"
-		}
+	provider.PathPrefix = strings.Trim(strings.TrimSpace(provider.PathPrefix), "/")
+	if provider.PathPrefix == "" {
+		provider.PathPrefix = "canvas"
 	}
-	provider.Username = strings.TrimSpace(provider.Username)
 	provider.SessionToken = strings.TrimSpace(provider.SessionToken)
 	provider.S3Preset = strings.ToLower(strings.TrimSpace(provider.S3Preset))
 	if provider.S3Preset == "" {
@@ -1343,18 +1314,11 @@ func normalizeStorageProvider(provider model.StorageProvider) model.StorageProvi
 	if provider.ID == "" {
 		provider.ID = stableStorageProviderID(provider)
 	}
-	if provider.Weight <= 0 {
-		provider.Weight = 1
-	}
 	return provider
 }
 
 func stableStorageProviderID(provider model.StorageProvider) string {
-	webDAVPath := ""
-	if provider.Type == model.StorageProviderTypeWebDAV {
-		webDAVPath = provider.PathPrefix
-	}
-	return "storage-" + providerSecureHash([]string{provider.OwnerUserID, provider.Type, provider.Name, provider.Endpoint, provider.Bucket, webDAVPath})
+	return "storage-" + providerSecureHash([]string{provider.OwnerUserID, provider.Type, provider.Name, provider.Endpoint, provider.Bucket, provider.PathPrefix})
 }
 
 func stableModelChannelID(channel model.ModelChannel) string {

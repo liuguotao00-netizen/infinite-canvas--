@@ -8,6 +8,11 @@ const LOW_REMAINING_RATIO = 0.05;
 type StorageCapacityBarProps = {
     usedBytes: number;
     quotaBytes: number;
+    grantedBytes?: number;
+    unlimited?: boolean;
+    overLimit?: boolean;
+    readOnly?: boolean;
+    readOnlyAt?: string;
     className?: string;
     variant?: "default" | "compact";
     loading?: boolean;
@@ -21,18 +26,24 @@ function capacityPercent(used: number, quota: number) {
 export function StorageCapacityBar({
     usedBytes,
     quotaBytes,
+    grantedBytes = 0,
+    unlimited = false,
+    overLimit = false,
+    readOnly = false,
+    readOnlyAt,
     className,
     variant = "default",
     loading = false,
 }: StorageCapacityBarProps) {
     const used = Math.max(0, Number(usedBytes) || 0);
-    const quota = Math.max(0, Number(quotaBytes) || 0);
+    const quota = unlimited ? 0 : Math.max(0, Number(quotaBytes) || 0);
+    const granted = Math.max(0, Number(grantedBytes) || 0);
     const hasQuota = quota > 0;
     const compact = variant === "compact";
     const percent = capacityPercent(used, quota);
     const remainingBytes = hasQuota ? Math.max(0, quota - used) : 0;
     const remainingRatio = hasQuota ? remainingBytes / quota : 1;
-    const isCritical = hasQuota && remainingRatio <= LOW_REMAINING_RATIO;
+    const isCritical = hasQuota && (overLimit || remainingRatio <= LOW_REMAINING_RATIO || readOnly);
     const barHeight = compact ? 6 : 8;
     const labelClass = compact ? "text-xs" : "text-sm";
     const mutedClass = "text-stone-400 dark:text-stone-500";
@@ -55,6 +66,7 @@ export function StorageCapacityBar({
     const usedLabel = formatStorageBytes(used);
     const totalLabel = hasQuota ? formatStorageBytes(quota) : "不限";
     const remainingLabel = hasQuota ? formatStorageBytes(remainingBytes) : "不限";
+    const baseBytes = hasQuota ? Math.max(0, quota - granted) : 0;
 
     return (
         <div
@@ -67,6 +79,14 @@ export function StorageCapacityBar({
                 </span>
                 <span className={cn("shrink-0", mutedClass)}>共 {totalLabel}</span>
             </div>
+            {hasQuota && !compact ? (
+                <div className={cn("flex flex-wrap gap-x-3 gap-y-0.5 text-[11px]", mutedClass)}>
+                    <span>基础 {formatStorageBytes(baseBytes)}</span>
+                    {granted > 0 ? <span>扩容 {formatStorageBytes(granted)}</span> : null}
+                    {overLimit ? <span className="text-amber-600 dark:text-amber-400">已超额</span> : null}
+                    {readOnly ? <span className="text-red-500">只读{readOnlyAt ? `（自 ${readOnlyAt.slice(0, 10)}）` : ""}</span> : null}
+                </div>
+            ) : null}
             <div className="flex items-center gap-2">
                 <div
                     className="min-w-0 flex-1 overflow-hidden rounded-full bg-stone-200/90 dark:bg-stone-700/80"
@@ -78,12 +98,10 @@ export function StorageCapacityBar({
                 >
                     <div
                         className={cn("h-full rounded-full transition-[width] duration-300", isCritical ? "bg-red-500" : "bg-blue-500")}
-                        style={{ width: `${hasQuota ? percent : 0}%` }}
+                        style={{ width: `${percent}%` }}
                     />
                 </div>
-                <span className={cn("shrink-0 tabular-nums", mutedClass, isCritical && "!text-red-500")}>
-                    剩余 {remainingLabel}
-                </span>
+                <span className={cn("shrink-0 tabular-nums", mutedClass)}>剩余 {remainingLabel}</span>
             </div>
         </div>
     );
