@@ -88,17 +88,27 @@ func proxyAIVideoTaskRequest(w http.ResponseWriter, r *http.Request) {
 		failAIChannelSelect(w, err, "AI 接口请求失败")
 		return
 	}
+	var billingOrder *model.BillingOrder
 	credits := 0.0
 	if userChannelID == "" {
-		credits, err = service.ModelCost(modelName, readAIRequestResolution(body, contentType))
-		if err != nil {
-			log.Printf("AI video read model cost failed: model=%s err=%v", modelName, err)
-			Fail(w, "AI 接口请求失败")
+		qty := int64(readAIRequestCount(body, contentType, true))
+		if qty <= 0 {
+			qty = 1
+		}
+		order, reserveErr := service.ReserveBillingForModel(user.ID, "", modelName, "video", qty, readAIRequestResolution(body, contentType), nil, 0, 0)
+		if reserveErr != nil {
+			log.Printf("AI video reserve billing failed: model=%s err=%v", modelName, reserveErr)
+			if service.IsBillingPriceError(reserveErr) {
+				Fail(w, "模型价格未配置或当前分组不可用")
+				return
+			}
+			FailError(w, reserveErr)
 			return
 		}
-		credits *= float64(readAIRequestCount(body, contentType, true))
+		billingOrder = order
+		credits = model.MicroToCredits(order.ReservedAmountMicrocredits)
 	}
-	if serveParameterTranslationVideo(w, r, body, channel, user, credits, startedAt) {
+	if serveParameterTranslationVideo(w, r, body, channel, user, credits, startedAt, billingOrder) {
 		return
 	}
 	upstreamPath := resolveAIProxyPath(channel, modelName, "/videos")
@@ -141,51 +151,52 @@ func proxyAIVideoTaskRequest(w http.ResponseWriter, r *http.Request) {
 		Credits:         credits,
 		RequestBody:     summarizeAIRequest(body, contentType),
 	}
-	if credits > 0 {
-		if err := service.ConsumeUserCredits(user.ID, modelName, credits, upstreamPath); err != nil {
-			FailError(w, err)
-			return
-		}
-	}
 	payload, status, err := doAIRequest(request, channel)
 	if taskContext.Err() != nil {
+		if billingOrder != nil {
+			_ = service.RefundBillingOrder(billingOrder.ID, "任务已停止")
+		}
 		Fail(w, "任务已停止")
 		return
 	}
-	if err != nil {
-		if credits > 0 {
-			refundVideoCredits(user.ID, modelName, credits, upstreamPath)
+	refundBilling := func(note string) {
+		if billingOrder != nil {
+			if err := service.RefundBillingOrder(billingOrder.ID, note); err != nil {
+				log.Printf("AI video refund billing failed: order=%s err=%v", billingOrder.ID, err)
+			}
 		}
+	}
+	if err != nil {
+		refundBilling("上游请求失败")
 		saveAIProxyLog(logContext, 0, "", err.Error())
 		Fail(w, "AI 接口请求失败")
 		return
 	}
 	if status >= http.StatusBadRequest {
 		message := readUpstreamAIErrorMessage(payload, status)
-		if credits > 0 {
-			refundVideoCredits(user.ID, modelName, credits, upstreamPath)
-		}
+		refundBilling("上游返回错误")
 		saveAIProxyLog(logContext, status, string(payload), strings.TrimSpace(string(payload)))
 		Fail(w, message)
 		return
 	}
 	transformed := transformVideoCreatePayload(payload, request, channel, modelName)
 	if message := readVideoCreateErrorMessage(payload, transformed, channel, modelName); message != "" {
-		if credits > 0 {
-			refundVideoCredits(user.ID, modelName, credits, upstreamPath)
-		}
+		refundBilling(message)
 		saveAIProxyLog(logContext, status, string(payload), message)
 		Fail(w, message)
 		return
 	}
 	parsed := parseVideoTaskPayload(transformed, modelName)
 	if parsed.UpstreamTaskID == "" && parsed.UpstreamVideoID == "" {
-		if credits > 0 {
-			refundVideoCredits(user.ID, modelName, credits, upstreamPath)
-		}
+		refundBilling("视频接口没有返回任务 ID")
 		saveAIProxyLog(logContext, status, string(transformed), "视频接口没有返回任务 ID")
 		Fail(w, "视频接口没有返回任务 ID")
 		return
+	}
+	billingOrderID := ""
+	if billingOrder != nil {
+		billingOrderID = billingOrder.ID
+		_ = service.MarkBillingRunning(billingOrder.ID, parsed.UpstreamTaskID)
 	}
 	task, err := service.CreateVideoTask(service.VideoTaskCreateInput{
 		UserID:          user.ID,
@@ -199,6 +210,7 @@ func proxyAIVideoTaskRequest(w http.ResponseWriter, r *http.Request) {
 		ClientTaskID:    readClientVideoTaskID(r),
 		UpstreamTaskID:  parsed.UpstreamTaskID,
 		UpstreamVideoID: parsed.UpstreamVideoID,
+		BillingOrderID:  billingOrderID,
 		Status:          parsed.Status,
 		Progress:        parsed.Progress,
 		Seconds:         parsed.Seconds,

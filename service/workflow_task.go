@@ -49,15 +49,27 @@ func CreateWorkflowTask(ctx context.Context, user model.AuthUser, input Workflow
 	}
 	billingName := workflowBillingName(input.Ref)
 	credits := 0.0
+	billingOrderID := ""
 	if input.Ref.Scope == "system" {
-		credits, err = ModelCost(billingName)
-		if err != nil {
-			return WorkflowTaskResult{}, err
+		qty := int64(1)
+		if resolved.Entry.Capability == "video" {
+			if seconds, scanErr := parseWorkflowVideoSeconds(input.VideoSeconds); scanErr == nil && seconds > 0 {
+				qty = seconds
+			}
 		}
+		order, reserveErr := ReserveBillingForModel(user.ID, taskID, billingName, resolved.Entry.Capability, qty, input.Size, nil, 0, qty)
+		if reserveErr != nil {
+			return WorkflowTaskResult{}, reserveErr
+		}
+		billingOrderID = order.ID
+		credits = model.MicroToCredits(order.ReservedAmountMicrocredits)
 	}
-	if err := createWorkflowTaskRecord(user, taskID, resolved, input, string(refJSON), billingName, credits); err != nil {
+	if err := createWorkflowTaskRecord(user, taskID, resolved, input, string(refJSON), billingOrderID, credits); err != nil {
 		if prior, found, lookupErr := workflowTaskSnapshot(user.ID, taskID); lookupErr == nil && found && prior.ref == string(refJSON) {
 			return prior.result, nil
+		}
+		if billingOrderID != "" {
+			_ = RefundBillingOrder(billingOrderID, "工作流任务创建失败")
 		}
 		return WorkflowTaskResult{}, err
 	}
@@ -251,7 +263,16 @@ func workflowBillingName(ref WorkflowRef) string {
 	return fmt.Sprintf("workflow:%s:%s:%s:%s", ref.Scope, ref.ChannelID, ref.Kind, ref.WorkflowID)
 }
 
-func createWorkflowTaskRecord(user model.AuthUser, id string, resolved ResolvedWorkflow, input WorkflowRunInput, ref, billingName string, credits float64) error {
+func parseWorkflowVideoSeconds(value string) (int64, error) {
+	var seconds int64
+	_, err := fmt.Sscan(strings.TrimSpace(value), &seconds)
+	if err != nil || seconds <= 0 {
+		return 0, err
+	}
+	return seconds, nil
+}
+
+func createWorkflowTaskRecord(user model.AuthUser, id string, resolved ResolvedWorkflow, input WorkflowRunInput, ref, billingOrderID string, credits float64) error {
 	channelID, userChannelID := "", ""
 	if input.Ref.Scope == "system" {
 		channelID = input.Ref.ChannelID
@@ -264,17 +285,17 @@ func createWorkflowTaskRecord(user model.AuthUser, id string, resolved ResolvedW
 		if input.Source == "image-workbench" || input.Source == "canvas" {
 			source = input.Source
 		}
-		_, err := CreateCanvasImageTask(CanvasImageTaskCreateInput{UserID: user.ID, UserDisplayName: user.Username, Source: source, SourceID: input.SourceID, NodeID: input.NodeID, ClientTaskID: id, Model: resolved.Entry.Title, ChannelID: channelID, UserChannelID: userChannelID, ChannelName: resolved.Channel.Name, WorkflowRef: ref, Credits: credits, BillingName: billingName, BillingPath: "/api/v1/workflow-tasks", Prompt: input.Prompt})
+		_, err := CreateCanvasImageTask(CanvasImageTaskCreateInput{UserID: user.ID, UserDisplayName: user.Username, Source: source, SourceID: input.SourceID, NodeID: input.NodeID, ClientTaskID: id, Model: resolved.Entry.Title, ChannelID: channelID, UserChannelID: userChannelID, ChannelName: resolved.Channel.Name, WorkflowRef: ref, Credits: credits, BillingOrderID: billingOrderID, Prompt: input.Prompt})
 		return err
 	case "video":
 		source := "workflow"
 		if input.Source == "video-workbench" || input.Source == "canvas" {
 			source = input.Source
 		}
-		_, err := CreateVideoTask(VideoTaskCreateInput{UserID: user.ID, UserDisplayName: user.Username, Source: source, SourceID: input.SourceID, ClientTaskID: id, Model: resolved.Entry.Title, ChannelID: channelID, UserChannelID: userChannelID, ChannelName: resolved.Channel.Name, WorkflowRef: ref, Credits: credits, BillingName: billingName, BillingPath: "/api/v1/workflow-tasks", Status: "queued", Seconds: input.VideoSeconds, Size: input.Size})
+		_, err := CreateVideoTask(VideoTaskCreateInput{UserID: user.ID, UserDisplayName: user.Username, Source: source, SourceID: input.SourceID, ClientTaskID: id, Model: resolved.Entry.Title, ChannelID: channelID, UserChannelID: userChannelID, ChannelName: resolved.Channel.Name, WorkflowRef: ref, Credits: credits, BillingOrderID: billingOrderID, Status: "queued", Seconds: input.VideoSeconds, Size: input.Size})
 		return err
 	case "audio":
-		_, err := CreateCanvasAudioTask(CanvasAudioTaskCreateInput{UserID: user.ID, UserDisplayName: user.Username, SourceID: input.SourceID, NodeID: input.NodeID, ClientTaskID: id, Model: resolved.Entry.Title, ChannelID: channelID, UserChannelID: userChannelID, ChannelName: resolved.Channel.Name, WorkflowRef: ref, Credits: credits, BillingName: billingName, BillingPath: "/api/v1/workflow-tasks", Prompt: input.Prompt})
+		_, err := CreateCanvasAudioTask(CanvasAudioTaskCreateInput{UserID: user.ID, UserDisplayName: user.Username, SourceID: input.SourceID, NodeID: input.NodeID, ClientTaskID: id, Model: resolved.Entry.Title, ChannelID: channelID, UserChannelID: userChannelID, ChannelName: resolved.Channel.Name, WorkflowRef: ref, Credits: credits, BillingOrderID: billingOrderID, Prompt: input.Prompt})
 		return err
 	}
 	return errors.New("工作流用途无效")
@@ -361,25 +382,29 @@ func finishWorkflowTask(taskID, status string, urls []string, failure string, ca
 	if !preserveDataURLs && len(urls) > 0 && strings.HasPrefix(urls[0], "data:") {
 		urls = nil
 	}
-	var newRefundLog func(string) model.CreditLog
-	if status == "failed" {
-		newRefundLog = func(rawRef string) model.CreditLog {
-			var ref WorkflowRef
-			_ = json.Unmarshal([]byte(rawRef), &ref)
-			modelName := workflowBillingName(ref)
-			extra, _ := json.Marshal(map[string]string{"model": modelName, "path": "/api/v1/workflow-tasks"})
-			return model.CreditLog{
-				ID:        newID("credit"),
-				Remark:    "模型调用失败返还 " + modelName,
-				Extra:     string(extra),
-				CreatedAt: now(),
-			}
-		}
-	}
-	changed, _, rawRef, userID, err := repository.CompleteWorkflowTask(taskID, status, urls, failure, newRefundLog)
+	changed, billingOrderID, rawRef, userID, err := repository.CompleteWorkflowTask(taskID, status, urls, failure)
 	finishedAt := time.Now()
 	if err != nil || !changed {
 		return err
+	}
+	if billingOrderID != "" {
+		if status == "failed" {
+			if refundErr := RefundBillingOrder(billingOrderID, firstNonEmpty(failure, "工作流任务失败退款")); refundErr != nil {
+				return refundErr
+			}
+		} else if status == "completed" {
+			actualSeconds := int64(0)
+			if strings.HasPrefix(taskID, "wf-video-") {
+				if task, found, lookupErr := repository.GetUserVideoTask(userID, taskID); lookupErr == nil && found {
+					if seconds, scanErr := parseWorkflowVideoSeconds(task.Seconds); scanErr == nil {
+						actualSeconds = seconds
+					}
+				}
+			}
+			if settleErr := SettleBillingOrder(billingOrderID, 0, nil, actualSeconds, 0); settleErr != nil {
+				return settleErr
+			}
+		}
 	}
 	var ref WorkflowRef
 	_ = json.Unmarshal([]byte(rawRef), &ref)

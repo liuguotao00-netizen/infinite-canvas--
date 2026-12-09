@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log"
 	"strings"
 	"sync"
@@ -51,8 +52,7 @@ type VideoTaskCreateInput struct {
 	RequestBody                  string
 	ResponseBody                 string
 	Credits                      float64
-	BillingName                  string
-	BillingPath                  string
+	BillingOrderID               string
 }
 
 type VideoTaskPollUpdate struct {
@@ -71,6 +71,9 @@ type VideoTaskPollUpdate struct {
 type VideoTaskPollFunc func(context.Context, model.VideoTask) (VideoTaskPollUpdate, error)
 
 func CreateVideoTask(input VideoTaskCreateInput) (model.VideoTask, error) {
+	if err := AdmitMediaTaskCreate(input.UserID, int64(len(input.RequestBody)+len(input.ParameterTranslationSnapshot)+4096)); err != nil {
+		return model.VideoTask{}, err
+	}
 	current := now()
 	status := NormalizeVideoTaskStatus(input.Status)
 	if status == "" {
@@ -101,6 +104,7 @@ func CreateVideoTask(input VideoTaskCreateInput) (model.VideoTask, error) {
 		ResponseBody:                 input.ResponseBody,
 		LastResponse:                 input.ResponseBody,
 		Credits:                      normalizeCredits(input.Credits),
+		BillingOrderID:               strings.TrimSpace(input.BillingOrderID),
 		CreatedAt:                    current,
 		UpdatedAt:                    current,
 	}
@@ -112,18 +116,29 @@ func CreateVideoTask(input VideoTaskCreateInput) (model.VideoTask, error) {
 		task.Status = "failed"
 		task.CompletedAt = videoTaskTime(time.Now())
 	}
-	var saved model.VideoTask
-	var err error
-	if input.WorkflowRef != "" {
-		saved = task
-		err = ConsumeUserCredits(saved.UserID, input.BillingName, saved.Credits, input.BillingPath, &saved)
-	} else {
-		saved, err = repository.SaveVideoTask(task)
+	saved, err := repository.SaveVideoTask(task)
+	if err != nil {
+		return saved, err
 	}
-	if err == nil && input.WorkflowRef == "" && !IsCompletedVideoTaskStatus(saved.Status) && !IsFailedVideoTaskStatus(saved.Status) {
+	if task.BillingOrderID != "" {
+		if IsCompletedVideoTaskStatus(task.Status) || task.VideoURL != "" {
+			actualSeconds := int64(0)
+			if _, scanErr := fmt.Sscan(strings.TrimSpace(task.Seconds), &actualSeconds); scanErr != nil || actualSeconds <= 0 {
+				actualSeconds = 0
+			}
+			if settleErr := SettleBillingOrder(task.BillingOrderID, 0, nil, actualSeconds, 0); settleErr != nil {
+				return saved, settleErr
+			}
+		} else if IsFailedVideoTaskStatus(task.Status) || task.Error != "" {
+			if refundErr := RefundBillingOrder(task.BillingOrderID, "视频任务创建失败退款"); refundErr != nil {
+				return saved, refundErr
+			}
+		}
+	}
+	if !IsCompletedVideoTaskStatus(task.Status) && !IsFailedVideoTaskStatus(task.Status) {
 		WakeVideoTaskPoller()
 	}
-	return saved, err
+	return saved, nil
 }
 
 func GetUserVideoTask(userID string, id string) (model.VideoTask, bool, error) {
@@ -364,8 +379,22 @@ func UpdateVideoTaskFromPoll(task model.VideoTask, update VideoTaskPollUpdate) e
 		task.CompletedAt = videoTaskTime(time.Now())
 	}
 	if task.Status == "failed" {
-		extra, _ := json.Marshal(map[string]string{"model": task.Model, "path": "/videos"})
-		return repository.SaveFailedTranslatedVideoTask(task, model.CreditLog{ID: newID("credit"), UserID: task.UserID, Type: model.CreditLogTypeAIRefund, Amount: task.Credits, Remark: "模型调用失败返还 " + task.Model, Extra: string(extra), CreatedAt: current})
+		if err := repository.SaveFailedTranslatedVideoTask(task, model.CreditLog{}); err != nil {
+			return err
+		}
+		if task.BillingOrderID != "" {
+			return RefundBillingOrder(task.BillingOrderID, "视频任务失败退款")
+		}
+		return nil
+	}
+	if task.Status == "completed" && task.BillingOrderID != "" {
+		actualSeconds := int64(0)
+		if _, err := fmt.Sscan(strings.TrimSpace(task.Seconds), &actualSeconds); err != nil || actualSeconds <= 0 {
+			actualSeconds = 0
+		}
+		if err := SettleBillingOrder(task.BillingOrderID, 0, nil, actualSeconds, 0); err != nil {
+			return err
+		}
 	}
 	return repository.UpdateVideoTask(task)
 }

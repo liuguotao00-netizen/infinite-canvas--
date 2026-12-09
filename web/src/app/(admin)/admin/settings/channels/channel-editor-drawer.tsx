@@ -1,6 +1,6 @@
 "use client";
 
-import { App, Button, Col, Form, Input, InputNumber, Modal, Row, Select, Space, Switch } from "antd";
+import { App, Button, Col, Drawer, Form, Input, InputNumber, Row, Select, Space, Switch } from "antd";
 import dynamic from "next/dynamic";
 import type { FormInstance } from "antd";
 
@@ -16,12 +16,12 @@ import type { ChannelSettingsState } from "./use-channel-settings";
 
 const WorkflowChannelPane = dynamic(() => import("@/components/workflow/workflow-channel-pane").then((module) => module.WorkflowChannelPane), { ssr: false });
 
-type ChannelEditorModalProps = {
+type ChannelEditorDrawerProps = {
     state: ChannelSettingsState;
     form: FormInstance<AdminSettings>;
 };
 
-export function ChannelEditorModal({ state, form }: ChannelEditorModalProps) {
+export function ChannelEditorDrawer({ state, form }: ChannelEditorDrawerProps) {
     const { message } = App.useApp();
     const {
         token,
@@ -59,15 +59,13 @@ export function ChannelEditorModal({ state, form }: ChannelEditorModalProps) {
 
     return (
         <>
-            <Modal
+            <Drawer
                 title={editingChannelIndex === null ? "新增渠道" : "编辑渠道"}
                 open={isChannelDrawerOpen}
-                width={workflow ? "85vw" : 1000}
-                onCancel={closeChannelDrawer}
+                size={workflow ? "min(1200px, 92vw)" : "min(880px, 92vw)"}
+                onClose={closeChannelDrawer}
                 destroyOnHidden
-                centered
-                styles={{ body: { maxHeight: "calc(100vh - 200px)", overflowY: "auto" } }}
-                footer={
+                extra={
                     <Space>
                         <Button onClick={closeChannelDrawer}>取消</Button>
                         <Button type="primary" onClick={() => void saveChannel()}>
@@ -199,7 +197,7 @@ export function ChannelEditorModal({ state, form }: ChannelEditorModalProps) {
                         </Col>
                     </Row>
                 </Form>
-            </Modal>
+            </Drawer>
             {isModelSelectorOpen ? (
                 <ChannelModelSelectorModal
                     channel={channelForm.getFieldsValue(true)}

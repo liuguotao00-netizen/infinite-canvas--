@@ -1249,8 +1249,37 @@ func normalizePrivateStorageSetting(setting model.PrivateStorageSetting) model.P
 	if setting.CapacityLimitBytes <= 0 {
 		setting.CapacityLimitBytes = 9 * 1024 * 1024 * 1024
 	}
+	const (
+		miB = int64(1) << 20
+		giB = int64(1) << 30
+	)
+	// 对齐 Yingce DefaultRuntimePolicy；0 仍表示「该维不限」仅适用于 userStorageQuotaBytes。
+	if setting.DailyUploadQuotaBytes <= 0 {
+		setting.DailyUploadQuotaBytes = 2048 * miB
+	}
+	if setting.MaxUploadFileBytes <= 0 {
+		setting.MaxUploadFileBytes = 50 * miB
+	}
+	if setting.MaxGeneratedFileBytes <= 0 {
+		setting.MaxGeneratedFileBytes = 64 * miB
+	}
+	if setting.StructuredDataQuotaBytes <= 0 {
+		setting.StructuredDataQuotaBytes = 256 * miB
+	}
+	if setting.TaskDataQuotaBytes <= 0 {
+		setting.TaskDataQuotaBytes = 1 * giB
+	}
+	if setting.CanvasCountLimit <= 0 {
+		setting.CanvasCountLimit = 1000
+	}
+	if setting.AssetCountLimit <= 0 {
+		setting.AssetCountLimit = 2000
+	}
+	if setting.TaskCountLimit <= 0 {
+		setting.TaskCountLimit = 20000
+	}
 	if setting.LocalOffloadBudgetBytes <= 0 {
-		setting.LocalOffloadBudgetBytes = 10 << 30
+		setting.LocalOffloadBudgetBytes = 10 * giB
 	}
 	if setting.OffloadEnabled == nil {
 		enabled := true
@@ -1267,13 +1296,10 @@ func normalizePrivateStorageSetting(setting model.PrivateStorageSetting) model.P
 	for i := range setting.Providers {
 		setting.Providers[i] = normalizeStorageProvider(setting.Providers[i])
 	}
-	for i := range setting.LegacyProviders {
-		setting.LegacyProviders[i] = normalizeStorageProvider(setting.LegacyProviders[i])
-		setting.LegacyProviders[i].Enabled = false
+	provider.PathPrefix = strings.Trim(strings.TrimSpace(provider.PathPrefix), "/")
+	if provider.PathPrefix == "" {
+		provider.PathPrefix = "canvas"
 	}
-	setting.Mode = storageEffectiveMode(setting)
-	return setting
-}
 
 func normalizeStorageCapacityCheckSetting(setting model.StorageCapacityCheckSetting) model.StorageCapacityCheckSetting {
 	if setting.Cron == "" {
@@ -1288,18 +1314,14 @@ func normalizeStorageCapacityCheckSetting(setting model.StorageCapacityCheckSett
 
 func normalizeStorageProvider(provider model.StorageProvider) model.StorageProvider {
 	provider.Name = strings.TrimSpace(provider.Name)
-	provider.Vendor = strings.ToLower(strings.TrimSpace(provider.Vendor))
-	provider.Type = strings.ToLower(strings.TrimSpace(provider.Type))
-	if provider.Type == "" {
-		provider.Type = model.StorageProviderTypeS3
+	return provider
+}
+
+func stableStorageProviderID(provider model.StorageProvider) string {
+	return "storage-" + providerSecureHash([]string{provider.OwnerUserID, provider.Type, provider.Name, provider.Endpoint, provider.Bucket, provider.PathPrefix})
+		}
 	}
-	provider.Endpoint = strings.TrimRight(strings.TrimSpace(provider.Endpoint), "/")
-	provider.Bucket = strings.TrimSpace(provider.Bucket)
-	provider.AccessKeyID = strings.TrimSpace(provider.AccessKeyID)
-	provider.PathPrefix = strings.Trim(strings.TrimSpace(provider.PathPrefix), "/")
-	if provider.PathPrefix == "" {
-		provider.PathPrefix = "canvas"
-	}
+	provider.Username = strings.TrimSpace(provider.Username)
 	provider.SessionToken = strings.TrimSpace(provider.SessionToken)
 	provider.S3Preset = strings.ToLower(strings.TrimSpace(provider.S3Preset))
 	if provider.S3Preset == "" {
@@ -1314,11 +1336,18 @@ func normalizeStorageProvider(provider model.StorageProvider) model.StorageProvi
 	if provider.ID == "" {
 		provider.ID = stableStorageProviderID(provider)
 	}
+	if provider.Weight <= 0 {
+		provider.Weight = 1
+	}
 	return provider
 }
 
 func stableStorageProviderID(provider model.StorageProvider) string {
-	return "storage-" + providerSecureHash([]string{provider.OwnerUserID, provider.Type, provider.Name, provider.Endpoint, provider.Bucket, provider.PathPrefix})
+	webDAVPath := ""
+	if provider.Type == model.StorageProviderTypeWebDAV {
+		webDAVPath = provider.PathPrefix
+	}
+	return "storage-" + providerSecureHash([]string{provider.OwnerUserID, provider.Type, provider.Name, provider.Endpoint, provider.Bucket, webDAVPath})
 }
 
 func stableModelChannelID(channel model.ModelChannel) string {

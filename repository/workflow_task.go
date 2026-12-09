@@ -55,13 +55,13 @@ func ListDueRunningHubWorkflowTasks(afterCreatedAt, afterID string, limit int) (
 	return tasks, err
 }
 
-func CompleteWorkflowTask(taskID, status string, urls []string, failure string, newRefundLog func(string) model.CreditLog) (bool, float64, string, string, error) {
+func CompleteWorkflowTask(taskID, status string, urls []string, failure string) (bool, string, string, string, error) {
 	db, err := DB()
 	if err != nil {
-		return false, 0, "", "", err
+		return false, "", "", "", err
 	}
 	changed := false
-	credits := 0.0
+	billingOrderID := ""
 	workflowRef := ""
 	userID := ""
 	err = db.Transaction(func(tx *gorm.DB) error {
@@ -90,7 +90,7 @@ func CompleteWorkflowTask(taskID, status string, urls []string, failure string, 
 			if update.RowsAffected == 0 {
 				return nil
 			}
-			credits, workflowRef, userID, changed = task.Credits, task.WorkflowRef, task.UserID, true
+			billingOrderID, workflowRef, userID, changed = task.BillingOrderID, task.WorkflowRef, task.UserID, true
 		case strings.HasPrefix(taskID, "wf-video-"):
 			var task model.VideoTask
 			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&task, "id = ?", taskID).Error; err != nil {
@@ -113,7 +113,7 @@ func CompleteWorkflowTask(taskID, status string, urls []string, failure string, 
 			if update.RowsAffected == 0 {
 				return nil
 			}
-			credits, workflowRef, userID, changed = task.Credits, task.WorkflowRef, task.UserID, true
+			billingOrderID, workflowRef, userID, changed = task.BillingOrderID, task.WorkflowRef, task.UserID, true
 		case strings.HasPrefix(taskID, "wf-audio-"):
 			var task model.CanvasAudioTask
 			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&task, "id = ?", taskID).Error; err != nil {
@@ -136,32 +136,11 @@ func CompleteWorkflowTask(taskID, status string, urls []string, failure string, 
 			if update.RowsAffected == 0 {
 				return nil
 			}
-			credits, workflowRef, userID, changed = task.Credits, task.WorkflowRef, task.UserID, true
+			billingOrderID, workflowRef, userID, changed = task.BillingOrderID, task.WorkflowRef, task.UserID, true
 		default:
 			return errors.New("工作流任务 ID 无效")
 		}
-		if status != "failed" || credits <= 0 {
-			return nil
-		}
-		if newRefundLog == nil {
-			return errors.New("工作流退款信息缺失")
-		}
-		refundLog := newRefundLog(workflowRef)
-		if refundLog.CreatedAt == "" {
-			return errors.New("工作流退款时间缺失")
-		}
-		user, ok, err := refundUserCredits(tx, userID, credits, refundLog.CreatedAt)
-		if err != nil {
-			return err
-		}
-		if !ok {
-			return errors.New("用户不存在")
-		}
-		refundLog.UserID = userID
-		refundLog.Type = model.CreditLogTypeAIRefund
-		refundLog.Amount = credits
-		refundLog.Balance = user.Credits
-		return tx.Save(&refundLog).Error
+		return nil
 	})
-	return changed, credits, workflowRef, userID, err
+	return changed, billingOrderID, workflowRef, userID, err
 }

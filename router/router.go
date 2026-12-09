@@ -84,6 +84,7 @@ func New() *gin.Engine {
 		handler.CloseCanvasVideoAnalysis(c.Writer, c.Request, c.Param("id"))
 	})
 	v1.POST("/ai-logs", gin.WrapF(handler.ClientAICallLog))
+	v1.POST("/billing/quote", gin.WrapF(handler.BillingQuote))
 	v1.POST("/videos", gin.WrapF(handler.AIVideos))
 	v1.GET("/video-tasks", gin.WrapF(handler.UserVideoTasks))
 	v1.DELETE("/video-tasks/:id", func(c *gin.Context) {
@@ -280,6 +281,15 @@ func New() *gin.Engine {
 	admin.GET("/site", gin.WrapF(handler.AdminSiteSettings))
 	admin.POST("/site", gin.WrapF(handler.AdminSaveSiteSettings))
 	admin.GET("/open-models/catalog", gin.WrapF(handler.AdminOpenCatalog))
+	admin.GET("/logical-models", gin.WrapF(handler.AdminLogicalModels))
+	admin.GET("/logical-models/:id", func(c *gin.Context) {
+		handler.AdminGetLogicalModel(c.Writer, c.Request, c.Param("id"))
+	})
+	admin.POST("/logical-models", gin.WrapF(handler.AdminSaveLogicalModel))
+	admin.POST("/logical-models/sync", gin.WrapF(handler.AdminSyncLogicalModels))
+	admin.DELETE("/logical-models/:id", func(c *gin.Context) {
+		handler.AdminDeleteLogicalModel(c.Writer, c.Request, c.Param("id"))
+	})
 	admin.GET("/credit-policy", gin.WrapF(handler.AdminCreditPolicy))
 	admin.POST("/credit-policy", gin.WrapF(handler.AdminSaveCreditPolicy))
 	admin.GET("/finance-kpi", gin.WrapF(handler.AdminFinanceKPI))

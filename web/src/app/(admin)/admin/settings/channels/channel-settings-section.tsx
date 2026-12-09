@@ -8,7 +8,7 @@ import { modelSummary } from "@/components/admin-settings/settings-normalize";
 import { isWorkflowProtocol } from "@/lib/model-channel";
 import type { AdminSettings } from "@/services/api/admin";
 
-import { ChannelEditorModal } from "./channel-editor-modal";
+import { ChannelEditorDrawer } from "./channel-editor-drawer";
 import { ChannelTestModal } from "./channel-test-modal";
 import type { ChannelSettingsState } from "./use-channel-settings";
 
@@ -75,7 +75,7 @@ export function ChannelSettingsSection({ state, form }: { state: ChannelSettings
                     },
                 ]}
             />
-            <ChannelEditorModal state={state} form={form} />
+            <ChannelEditorDrawer state={state} form={form} />
             <ChannelTestModal state={state} />
         </>
     );

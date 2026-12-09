@@ -33,13 +33,19 @@ func selectAIRequestChannel(user model.AuthUser, modelName string, channelID str
 		return model.ModelChannel{}, "", fmt.Errorf("%s", service.MsgLoginRequired)
 	}
 	channel, err := service.SelectModelChannelForModel(modelName, channelID, publicOnly)
-	return channel, "", err
+	if err != nil {
+		return channel, "", err
+	}
+	if err := service.RequireAuthUserChannelAccess(user, channel.ID); err != nil {
+		return model.ModelChannel{}, "", err
+	}
+	return channel, "", nil
 }
 
 func failAIChannelSelect(w http.ResponseWriter, err error, fallback string) {
 	message := strings.TrimSpace(err.Error())
 	switch message {
-	case service.MsgLocalChannelDenied, service.MsgLoginRequired, "缺少模型名称", "缺少模型渠道", "本地渠道不存在", "本地渠道配置不完整", "本地渠道不支持该模型", "指定模型渠道不可用", "模型未开放":
+	case service.MsgLocalChannelDenied, service.MsgLoginRequired, "缺少模型名称", "缺少模型渠道", "本地渠道不存在", "本地渠道配置不完整", "本地渠道不支持该模型", "指定模型渠道不可用", "模型未开放", "当前用户组不可使用该渠道":
 		Fail(w, message)
 	default:
 		Fail(w, fallback)
@@ -162,17 +168,40 @@ func proxyAIRequest(w http.ResponseWriter, r *http.Request, path string) {
 		failAIChannelSelect(w, err, "AI 接口请求失败")
 		return
 	}
+	var billingOrder *model.BillingOrder
 	credits := 0.0
+	requestBodyForBilling := body
+	requestContentTypeForBilling := contentType
 	if userChannelID == "" {
-		credits, err = service.ModelCost(modelName)
-		if err != nil {
-			log.Printf("AI proxy read model cost failed: model=%s err=%v", modelName, err)
-			Fail(w, "AI 接口请求失败")
+		qty := int64(readAIRequestCount(body, contentType, false))
+		if qty <= 0 {
+			qty = 1
+		}
+		capability := "text"
+		imageInputs, imageOutputs := int64(0), qty
+		if strings.Contains(path, "/images") {
+			capability = "image"
+			imageInputs = service.CountImageInputs(body, contentType)
+			imageOutputs = qty
+		} else if strings.Contains(path, "/videos") {
+			capability = "video"
+		} else if strings.Contains(path, "/audio") {
+			capability = "audio"
+		}
+		order, reserveErr := service.ReserveBillingForModel(user.ID, "", modelName, capability, qty, readAIRequestResolution(body, contentType), nil, imageInputs, imageOutputs)
+		if reserveErr != nil {
+			log.Printf("AI proxy reserve billing failed: model=%s err=%v", modelName, reserveErr)
+			if service.IsBillingPriceError(reserveErr) {
+				Fail(w, "模型价格未配置或当前分组不可用")
+				return
+			}
+			FailError(w, reserveErr)
 			return
 		}
-		credits *= float64(readAIRequestCount(body, contentType, false))
+		billingOrder = order
+		credits = model.MicroToCredits(order.ReservedAmountMicrocredits)
 	}
-	if serveParameterTranslation(w, r, body, path, channel, user, credits, startedAt) {
+	if serveParameterTranslation(w, r, body, path, channel, user, credits, startedAt, billingOrder) {
 		return
 	}
 	upstreamPath := resolveAIProxyPath(channel, modelName, path)
@@ -207,13 +236,8 @@ func proxyAIRequest(w http.ResponseWriter, r *http.Request, path string) {
 	if contentType != "" {
 		request.Header.Set("Content-Type", contentType)
 	}
-	if credits > 0 {
-		if err := service.ConsumeUserCredits(user.ID, modelName, credits, upstreamPath); err != nil {
-			FailError(w, err)
-			return
-		}
-	}
-	copyAIResponse(w, request, channel, aiLogContext{
+	billingFailed := false
+	responseBody := copyAIResponse(w, request, channel, aiLogContext{
 		StartedAt:       startedAt,
 		Endpoint:        path,
 		Method:          http.MethodPost,
@@ -224,12 +248,22 @@ func proxyAIRequest(w http.ResponseWriter, r *http.Request, path string) {
 		Credits:         credits,
 		RequestBody:     summarizeAIRequest(body, contentType, redactVideoFrames),
 	}, func() {
-		if credits > 0 && ctx.Err() == nil {
-			if err := service.RefundUserCredits(user.ID, modelName, credits, upstreamPath); err != nil {
-				log.Printf("AI proxy refund credits failed: user=%s model=%s credits=%g err=%v", user.ID, modelName, credits, err)
+		billingFailed = true
+		if billingOrder != nil && ctx.Err() == nil {
+			if err := service.RefundBillingOrder(billingOrder.ID, "上游失败退款"); err != nil {
+				log.Printf("AI proxy refund billing failed: user=%s model=%s order=%s err=%v", user.ID, modelName, billingOrder.ID, err)
 			}
 		}
 	})
+	if billingOrder != nil && !billingFailed {
+		var usage *model.ImageBillingUsage
+		if billingOrder.BillingMode == model.BillingModeImageUsage {
+			usage = service.BuildImageBillingUsage(requestBodyForBilling, requestContentTypeForBilling, responseBody, billingOrder.Quantity)
+		}
+		if err := service.SettleBillingOrder(billingOrder.ID, 0, usage, 0, 0); err != nil {
+			log.Printf("AI proxy settle billing failed: order=%s err=%v", billingOrder.ID, err)
+		}
+	}
 }
 
 func geminiStreamRequested(body []byte) bool {
@@ -252,7 +286,7 @@ type aiLogContext struct {
 	OutcomeKnown    bool
 }
 
-func copyAIResponse(w http.ResponseWriter, request *http.Request, channel model.ModelChannel, logContext aiLogContext, onFailure func()) {
+func copyAIResponse(w http.ResponseWriter, request *http.Request, channel model.ModelChannel, logContext aiLogContext, onFailure func()) string {
 	response, err := service.HTTPClientForChannel(channel).Do(request)
 	if err != nil {
 		log.Printf("AI proxy request failed: url=%s err=%v", request.URL.String(), err)
@@ -261,7 +295,7 @@ func copyAIResponse(w http.ResponseWriter, request *http.Request, channel model.
 		}
 		saveAIProxyLog(logContext, 0, "", err.Error())
 		Fail(w, "AI 接口请求失败")
-		return
+		return ""
 	}
 	defer response.Body.Close()
 
@@ -277,11 +311,11 @@ func copyAIResponse(w http.ResponseWriter, request *http.Request, channel model.
 			message = firstNonEmpty(service.TokenDanceRecoveryMessage(response.Header.Get("TokenDance-Recovery-Action")), message)
 		}
 		Fail(w, message)
-		return
+		return ""
 	}
 
 	if copyAIProtocolResponse(w, response, request, channel, logContext, onFailure) {
-		return
+		return ""
 	}
 
 	for key, values := range response.Header {
@@ -295,6 +329,7 @@ func copyAIResponse(w http.ResponseWriter, request *http.Request, channel model.
 	w.WriteHeader(response.StatusCode)
 	responseBody := copyAIResponseBody(w, response.Body, !strings.HasPrefix(strings.ToLower(response.Header.Get("Content-Type")), "video/"))
 	saveAIProxyLog(logContext, response.StatusCode, responseBody, "")
+	return responseBody
 }
 
 func copyAIResponseBody(w http.ResponseWriter, body io.Reader, capture bool) string {

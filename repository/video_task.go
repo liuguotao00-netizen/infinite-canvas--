@@ -19,15 +19,7 @@ func SaveFailedTranslatedVideoTask(task model.VideoTask, refundLog model.CreditL
 		if updated.RowsAffected == 0 || refundLog.Amount <= 0 {
 			return nil
 		}
-		user, found, err := refundUserCredits(tx, task.UserID, refundLog.Amount, refundLog.CreatedAt)
-		if err != nil {
-			return err
-		}
-		if !found {
-			return gorm.ErrRecordNotFound
-		}
-		refundLog.Balance = user.Credits
-		return tx.Create(&refundLog).Error
+		return nil
 	})
 }
 

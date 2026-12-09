@@ -781,6 +781,7 @@ export async function saveAdminPaymentSettings(token: string, settings: AdminSet
     return saveAdminSettings(token, settings);
 }
 
+
 export type TopupSaleStrategy = "unlimited" | "periodic" | "inventory" | "timed";
 export type TopupProductKind = "credits" | "storage" | "membership";
 export type AdminTopupProduct = {
@@ -1220,3 +1221,90 @@ export async function fetchAdminAuditEvents(token: string, query: AdminUserQuery
     return apiGet<{ items: AdminAuditEvent[]; total: number }>("/api/admin/audit-events", compactApiParams(query), token);
 }
 
+export type AdminImagePriceTier = {
+    maxPixels: number;
+    unitPriceMicrocredits: number;
+};
+
+export type AdminImagePricing = {
+    inputPriceMicrocredits: number;
+    freeInputImages: number;
+    outputTiers: AdminImagePriceTier[];
+};
+
+export type AdminLogicalModelPriceTier = {
+    id?: string;
+    modelId?: string;
+    name: string;
+    selectorJson?: string;
+    billingMode: string;
+    unitPriceMicrocredits: number;
+    inputTokenPriceMicrocredits?: number;
+    outputTokenPriceMicrocredits?: number;
+    cachedTokenPriceMicrocredits?: number;
+    cacheWriteTokenPriceMicrocredits?: number;
+    imagePricing?: AdminImagePricing | null;
+    priceConfigured?: boolean;
+    enabled: boolean;
+    sortOrder?: number;
+    costPricing?: {
+        configured?: boolean;
+        unitPriceMicrocredits?: number;
+        inputTokenPriceMicrocredits?: number;
+        outputTokenPriceMicrocredits?: number;
+    };
+};
+
+export type AdminLogicalModel = {
+    id?: string;
+    modelKey: string;
+    displayName: string;
+    capability: string;
+    priceCurrency: string;
+    billingMode: string;
+    enabled: boolean;
+    sortOrder?: number;
+    remark?: string;
+    priceTiers?: AdminLogicalModelPriceTier[];
+    createdAt?: string;
+    updatedAt?: string;
+};
+
+export type AdminCreditPolicy = {
+    defaultMultiplierBasisPoints: number;
+    modelMultiplierBasisPoints: Record<string, number>;
+    signupBonusMicrocredits?: number;
+    checkinBonusMicrocredits?: number;
+};
+
+export type AdminFinanceKPI = {
+    settledOrders: number;
+    revenueMicrocredits: number;
+    costMicrocredits: number;
+    profitMicrocredits?: number | null;
+    profitMargin?: number | null;
+};
+
+export async function fetchAdminLogicalModels(token: string, includeDisabled = true) {
+    return apiGet<AdminLogicalModel[]>("/api/admin/logical-models", { includeDisabled: includeDisabled ? "1" : "0" }, token);
+}
+
+export async function saveAdminLogicalModel(token: string, item: AdminLogicalModel) {
+    return apiPost<AdminLogicalModel>("/api/admin/logical-models", item, token);
+}
+
+export async function deleteAdminLogicalModel(token: string, id: string) {
+    return apiDelete<boolean>(`/api/admin/logical-models/${encodeURIComponent(id)}`, token);
+}
+
+export async function fetchAdminCreditPolicy(token: string) {
+    return apiGet<AdminCreditPolicy>("/api/admin/credit-policy", undefined, token);
+}
+
+export async function saveAdminCreditPolicy(token: string, policy: AdminCreditPolicy) {
+    return apiPost<AdminCreditPolicy>("/api/admin/credit-policy", policy, token);
+}
+
+export async function fetchAdminFinanceKPI(token: string, limit = 5000) {
+    return apiGet<AdminFinanceKPI>("/api/admin/finance-kpi", { limit }, token);
+}

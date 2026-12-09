@@ -40,7 +40,7 @@ func parameterTranslationLog(context aiLogContext, translation *service.Paramete
 	return context
 }
 
-func serveParameterTranslation(w http.ResponseWriter, r *http.Request, body []byte, path string, channel model.ModelChannel, user model.AuthUser, credits float64, startedAt time.Time) bool {
+func serveParameterTranslation(w http.ResponseWriter, r *http.Request, body []byte, path string, channel model.ModelChannel, user model.AuthUser, credits float64, startedAt time.Time, billingOrder *model.BillingOrder) bool {
 	input, err := service.ReadParameterTranslationInput(body)
 	if input == nil && err == nil {
 		return false
@@ -68,23 +68,23 @@ func serveParameterTranslation(w http.ResponseWriter, r *http.Request, body []by
 	if r.Header.Get("X-Canvas-Node-Request") == "true" && r.Context().Err() != nil {
 		return true
 	}
-	if credits > 0 {
-		if err := service.ConsumeUserCredits(user.ID, request.Model, credits, path); err != nil {
-			FailError(w, err)
-			return true
-		}
-	}
 	logContext := aiLogContext{StartedAt: startedAt, Endpoint: path, Method: http.MethodPost, Model: request.Model, Channel: channel, UserID: user.ID, UserDisplayName: user.Username, Credits: credits, RequestBody: summarizeAIRequest(body, "application/json")}
 	onProgress, _ := r.Context().Value(parameterTranslationProgressKey{}).(func(int))
 	result, err := translation.Execute(r.Context(), input.Kind, onProgress)
 	logContext = parameterTranslationLog(logContext, translation)
 	if err != nil {
-		if credits > 0 && (r.Header.Get("X-Canvas-Node-Request") != "true" || r.Context().Err() == nil) {
-			_ = service.RefundUserCredits(user.ID, request.Model, credits, path)
+		if billingOrder != nil && (r.Header.Get("X-Canvas-Node-Request") != "true" || r.Context().Err() == nil) {
+			_ = service.RefundBillingOrder(billingOrder.ID, "参数翻译失败退款")
 		}
 		saveAIProxyLog(logContext, result.StatusCode, result.ResponseBody, err.Error())
 		Fail(w, err.Error())
 		return true
+	}
+	if billingOrder != nil {
+		if settleErr := service.SettleBillingOrder(billingOrder.ID, 0, nil, 0, 0); settleErr != nil {
+			FailError(w, settleErr)
+			return true
+		}
 	}
 	saveAIProxyLog(logContext, result.StatusCode, result.ResponseBody, "")
 	if len(result.Body) > 0 {
@@ -105,7 +105,7 @@ func serveParameterTranslation(w http.ResponseWriter, r *http.Request, body []by
 	return true
 }
 
-func serveParameterTranslationVideo(w http.ResponseWriter, r *http.Request, body []byte, channel model.ModelChannel, user model.AuthUser, credits float64, startedAt time.Time) bool {
+func serveParameterTranslationVideo(w http.ResponseWriter, r *http.Request, body []byte, channel model.ModelChannel, user model.AuthUser, credits float64, startedAt time.Time, billingOrder *model.BillingOrder) bool {
 	input, err := service.ReadParameterTranslationInput(body)
 	if input == nil && err == nil {
 		return false
@@ -130,12 +130,6 @@ func serveParameterTranslationVideo(w http.ResponseWriter, r *http.Request, body
 		Fail(w, "当前渠道没有该模型的自定义配置，请刷新渠道设置")
 		return true
 	}
-	if credits > 0 {
-		if err := service.ConsumeUserCredits(user.ID, request.Model, credits, "/videos"); err != nil {
-			FailError(w, err)
-			return true
-		}
-	}
 	logContext := aiLogContext{StartedAt: startedAt, Endpoint: "/videos", Method: http.MethodPost, Model: request.Model, Channel: channel, UserID: user.ID, UserDisplayName: user.Username, Credits: credits, RequestBody: summarizeAIRequest(body, "application/json")}
 	result, err := translation.Send(r.Context(), "video", false, "")
 	logContext = parameterTranslationLog(logContext, translation)
@@ -146,8 +140,8 @@ func serveParameterTranslationVideo(w http.ResponseWriter, r *http.Request, body
 				return true
 			}
 		}
-		if credits > 0 {
-			refundVideoCredits(user.ID, request.Model, credits, "/videos")
+		if billingOrder != nil {
+			_ = service.RefundBillingOrder(billingOrder.ID, "参数翻译视频失败退款")
 		}
 		saveAIProxyLog(logContext, result.StatusCode, result.ResponseBody, err.Error())
 		Fail(w, err.Error())
@@ -165,18 +159,31 @@ func serveParameterTranslationVideo(w http.ResponseWriter, r *http.Request, body
 	if value, ok := input.Variables["size"]; ok {
 		size = fmt.Sprint(value)
 	}
+	billingOrderID := ""
+	if billingOrder != nil {
+		billingOrderID = billingOrder.ID
+		_ = service.MarkBillingRunning(billingOrder.ID, "")
+	}
 	task, err := service.CreateVideoTask(service.VideoTaskCreateInput{
 		UserID: user.ID, UserDisplayName: logContext.UserDisplayName, Model: request.Model, ChannelID: channel.ID, UserChannelID: userChannelID, ChannelName: channel.Name,
 		Source: readVideoTaskSource(r), SourceID: readVideoTaskSourceID(r), ClientTaskID: readClientVideoTaskID(r), Status: result.Status, Progress: result.Progress,
-		Seconds: seconds, Size: size,
+		Seconds: seconds, Size: size, BillingOrderID: billingOrderID,
 		VideoURL: videoURL, RequestBody: string(body), ResponseBody: result.ResponseBody, Credits: credits, ParameterTranslationSnapshot: translation.Snapshot(*input, result),
 	})
 	if err != nil {
-		if credits > 0 {
-			refundVideoCredits(user.ID, request.Model, credits, "/videos")
+		if billingOrder != nil {
+			_ = service.RefundBillingOrder(billingOrder.ID, "视频任务保存失败退款")
 		}
 		Fail(w, "视频任务保存失败")
 		return true
+	}
+	if billingOrder != nil && (task.Status == "completed" || task.VideoURL != "") {
+		actualSeconds := int64(0)
+		_, _ = fmt.Sscan(strings.TrimSpace(task.Seconds), &actualSeconds)
+		if settleErr := service.SettleBillingOrder(billingOrder.ID, 0, nil, actualSeconds, 0); settleErr != nil {
+			FailError(w, settleErr)
+			return true
+		}
 	}
 	saveAIProxyLog(logContext, result.StatusCode, result.ResponseBody, "")
 	if len(result.Body) > 0 {

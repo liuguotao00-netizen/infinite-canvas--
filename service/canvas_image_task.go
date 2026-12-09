@@ -21,8 +21,7 @@ type CanvasImageTaskCreateInput struct {
 	ChannelName     string
 	WorkflowRef     string
 	Credits         float64
-	BillingName     string
-	BillingPath     string
+	BillingOrderID  string
 	Prompt          string
 	GenerationType  string
 	Endpoint        string
@@ -31,6 +30,9 @@ type CanvasImageTaskCreateInput struct {
 }
 
 func CreateCanvasImageTask(input CanvasImageTaskCreateInput) (model.CanvasImageTask, error) {
+	if err := AdmitMediaTaskCreate(input.UserID, int64(len(input.RequestBody)+len(input.Prompt)+4096)); err != nil {
+		return model.CanvasImageTask{}, err
+	}
 	current := now()
 	task := model.CanvasImageTask{
 		ID:              firstVideoTaskValue(input.ClientTaskID, "canvas_image_task_"+uuid.NewString()),
@@ -45,6 +47,7 @@ func CreateCanvasImageTask(input CanvasImageTaskCreateInput) (model.CanvasImageT
 		ChannelName:     strings.TrimSpace(input.ChannelName),
 		WorkflowRef:     input.WorkflowRef,
 		Credits:         input.Credits,
+		BillingOrderID:  strings.TrimSpace(input.BillingOrderID),
 		Status:          "queued",
 		Progress:        0,
 		Prompt:          strings.TrimSpace(input.Prompt),
@@ -55,13 +58,7 @@ func CreateCanvasImageTask(input CanvasImageTaskCreateInput) (model.CanvasImageT
 		CreatedAt:       current,
 		UpdatedAt:       current,
 	}
-	saved := task
-	var err error
-	if input.WorkflowRef != "" {
-		err = ConsumeUserCredits(task.UserID, input.BillingName, task.Credits, input.BillingPath, &task)
-	} else {
-		saved, err = repository.SaveCanvasImageTask(task)
-	}
+	saved, err := repository.SaveCanvasImageTask(task)
 	if err == nil {
 		WakeVideoTaskPoller()
 	}

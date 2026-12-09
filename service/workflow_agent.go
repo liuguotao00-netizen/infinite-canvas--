@@ -40,16 +40,24 @@ func DraftCreativeWorkflow(ctx context.Context, request WorkflowAgentDraftReques
 		return WorkflowAgentDraftResponse{}, err
 	}
 
-	credits, _ := ModelCost(modelName)
-	chargedCredits := request.ChannelMode != "local"
-	if chargedCredits {
-		if err := ConsumeUserCredits(user.ID, modelName, credits, "/workflows/agent-draft"); err != nil {
-			return WorkflowAgentDraftResponse{}, err
+	credits := 0.0
+	var billingOrder *model.BillingOrder
+	if request.ChannelMode != "local" {
+		order, reserveErr := ReserveBillingForModel(user.ID, "", modelName, "text", 1, "", nil, 0, 0)
+		if reserveErr != nil {
+			return WorkflowAgentDraftResponse{}, reserveErr
 		}
+		billingOrder = order
+		credits = model.MicroToCredits(order.ReservedAmountMicrocredits)
 	}
 	refundCredits := func() {
-		if chargedCredits {
-			_ = RefundUserCredits(user.ID, modelName, credits, "/workflows/agent-draft")
+		if billingOrder != nil {
+			_ = RefundBillingOrder(billingOrder.ID, "工作流 Agent 失败退款")
+		}
+	}
+	settleCredits := func() {
+		if billingOrder != nil {
+			_ = SettleBillingOrder(billingOrder.ID, 0, nil, 0, 0)
 		}
 	}
 
@@ -150,6 +158,7 @@ func DraftCreativeWorkflow(ctx context.Context, request WorkflowAgentDraftReques
 		return WorkflowAgentDraftResponse{}, err
 	}
 
+	settleCredits()
 	SaveAICallLog(AICallLogInput{
 		UserID:          user.ID,
 		UserDisplayName: user.Username,

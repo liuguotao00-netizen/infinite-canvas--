@@ -66,6 +66,8 @@ const adminMenuGroups = [
         icon: <ClusterOutlined />,
         children: [
             { key: "/admin/channels", label: "渠道管理", icon: <ApiOutlined />, title: "渠道管理" },
+            { key: "/admin/models", label: "模型管理", icon: <ThunderboltOutlined />, title: "模型管理" },
+            { key: "/admin/open-models", label: "模型开放", icon: <UnorderedListOutlined />, title: "模型开放" },
             { key: "/admin/ai-logs", label: "请求明细", icon: <AuditOutlined />, title: "请求明细" },
         ],
     },

@@ -25,6 +25,7 @@ type VideoTask struct {
 	ResponseBody                 string  `json:"responseBody"`
 	LastResponse                 string  `json:"lastResponse"`
 	Credits                      float64 `json:"credits" gorm:"type:decimal(20,2)"`
+	BillingOrderID               string  `json:"billingOrderId,omitempty" gorm:"size:64;index"`
 	CreatedAt                    string  `json:"createdAt" gorm:"index;index:idx_video_tasks_status_created_at,priority:2;index:idx_video_tasks_user_source_status_created_at,priority:4"`
 	UpdatedAt                    string  `json:"updatedAt" gorm:"index"`
 	StartedAt                    string  `json:"startedAt" gorm:"size:64"`
