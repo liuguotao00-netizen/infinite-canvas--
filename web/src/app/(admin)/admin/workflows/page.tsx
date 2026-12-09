@@ -126,111 +126,113 @@ export default function AdminWorkflowsPage() {
     };
 
     return (
-        <Card title="工作流管理">
-            <Tabs
-                activeKey={tab}
-                onChange={(key) => setTab(key as AdminTab)}
-                items={[
-                    { key: "official", label: "官方工作流" },
-                    { key: "pending", label: "待审核" },
-                    { key: "community", label: "社区工作流" },
-                ]}
-            />
-            {tab === "official" ? (
-                <div className="mb-3">
-                    <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
-                        新建官方工作流
-                    </Button>
-                </div>
-            ) : null}
-            <Table
-                rowKey="id"
-                loading={query.isLoading}
-                dataSource={items}
-                pagination={{ pageSize: 20 }}
-                rowClassName={(row) => {
-                    const raw = query.data?.find((item) => item.id === row.id);
-                    return raw?.enabled === false && tab !== "pending" ? "opacity-50" : "";
-                }}
-                columns={[
-                    { title: "名称", dataIndex: "name" },
-                    { title: "分类", dataIndex: "category", width: 140 },
-                    {
-                        title: "作者",
-                        width: 120,
-                        render: (_, row) => {
-                            const raw = query.data?.find((item) => item.id === row.id);
-                            const name = raw?.ownerDisplayName?.trim();
-                            if (name) return name;
-                            if (raw?.ownerUserId) return raw.ownerUserId.slice(0, 8);
-                            return "—";
+        <main className="p-3 md:p-6">
+            <Card variant="borderless">
+                <Tabs
+                    activeKey={tab}
+                    onChange={(key) => setTab(key as AdminTab)}
+                    items={[
+                        { key: "official", label: "官方工作流" },
+                        { key: "pending", label: "待审核" },
+                        { key: "community", label: "社区工作流" },
+                    ]}
+                />
+                {tab === "official" ? (
+                    <div className="mb-3">
+                        <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
+                            新建官方工作流
+                        </Button>
+                    </div>
+                ) : null}
+                <Table
+                    rowKey="id"
+                    loading={query.isLoading}
+                    dataSource={items}
+                    pagination={{ pageSize: 20 }}
+                    rowClassName={(row) => {
+                        const raw = query.data?.find((item) => item.id === row.id);
+                        return raw?.enabled === false && tab !== "pending" ? "opacity-50" : "";
+                    }}
+                    columns={[
+                        { title: "名称", dataIndex: "name" },
+                        { title: "分类", dataIndex: "category", width: 140 },
+                        {
+                            title: "作者",
+                            width: 120,
+                            render: (_, row) => {
+                                const raw = query.data?.find((item) => item.id === row.id);
+                                const name = raw?.ownerDisplayName?.trim();
+                                if (name) return name;
+                                if (raw?.ownerUserId) return raw.ownerUserId.slice(0, 8);
+                                return "—";
+                            },
                         },
-                    },
-                    {
-                        title: "状态",
-                        width: 120,
-                        render: (_, row) => {
-                            const raw = query.data?.find((item) => item.id === row.id);
-                            if (tab === "pending") return <Tag color="processing">待审核</Tag>;
-                            if (raw?.enabled === false) return <Tag color="default">已下架</Tag>;
-                            return <Tag color={row.catalog === "official" ? "blue" : "geekblue"}>{row.catalog === "official" ? "官方" : "社区"}</Tag>;
+                        {
+                            title: "状态",
+                            width: 120,
+                            render: (_, row) => {
+                                const raw = query.data?.find((item) => item.id === row.id);
+                                if (tab === "pending") return <Tag color="processing">待审核</Tag>;
+                                if (raw?.enabled === false) return <Tag color="default">已下架</Tag>;
+                                return <Tag color={row.catalog === "official" ? "blue" : "geekblue"}>{row.catalog === "official" ? "官方" : "社区"}</Tag>;
+                            },
                         },
-                    },
-                    { title: "排序", dataIndex: "sort", width: 80 },
-                    {
-                        title: "操作",
-                        width: tab === "pending" ? 220 : 160,
-                        render: (_, row) =>
-                            tab === "pending" ? (
-                                <Space>
-                                    <Button
-                                        type="primary"
-                                        size="small"
-                                        icon={<CheckOutlined />}
-                                        onClick={() => reviewMutation.mutate({ id: row.id, action: "approve" })}
-                                    >
-                                        通过
-                                    </Button>
-                                    <Button
-                                        size="small"
-                                        danger
-                                        icon={<CloseOutlined />}
-                                        onClick={() => {
-                                            let note = "";
-                                            modal.confirm({
-                                                title: "驳回提报",
-                                                content: <Input.TextArea rows={3} placeholder="驳回原因（可选）" onChange={(event) => (note = event.target.value)} />,
-                                                onOk: () => reviewMutation.mutateAsync({ id: row.id, action: "reject", note }),
-                                            });
-                                        }}
-                                    >
-                                        驳回
-                                    </Button>
-                                </Space>
-                            ) : (
-                                <Space>
-                                    <Button size="small" icon={<EditOutlined />} onClick={() => openEdit(row)}>
-                                        编辑
-                                    </Button>
-                                    <Button
-                                        size="small"
-                                        danger
-                                        icon={<DeleteOutlined />}
-                                        onClick={() =>
-                                            modal.confirm({
-                                                title: "删除工作流",
-                                                content: `确定删除「${row.name}」吗？`,
-                                                onOk: () => deleteMutation.mutate(row.id),
-                                            })
-                                        }
-                                    >
-                                        删除
-                                    </Button>
-                                </Space>
-                            ),
-                    },
-                ]}
-            />
+                        { title: "排序", dataIndex: "sort", width: 80 },
+                        {
+                            title: "操作",
+                            width: tab === "pending" ? 220 : 160,
+                            render: (_, row) =>
+                                tab === "pending" ? (
+                                    <Space>
+                                        <Button
+                                            type="primary"
+                                            size="small"
+                                            icon={<CheckOutlined />}
+                                            onClick={() => reviewMutation.mutate({ id: row.id, action: "approve" })}
+                                        >
+                                            通过
+                                        </Button>
+                                        <Button
+                                            size="small"
+                                            danger
+                                            icon={<CloseOutlined />}
+                                            onClick={() => {
+                                                let note = "";
+                                                modal.confirm({
+                                                    title: "驳回提报",
+                                                    content: <Input.TextArea rows={3} placeholder="驳回原因（可选）" onChange={(event) => (note = event.target.value)} />,
+                                                    onOk: () => reviewMutation.mutateAsync({ id: row.id, action: "reject", note }),
+                                                });
+                                            }}
+                                        >
+                                            驳回
+                                        </Button>
+                                    </Space>
+                                ) : (
+                                    <Space>
+                                        <Button size="small" icon={<EditOutlined />} onClick={() => openEdit(row)}>
+                                            编辑
+                                        </Button>
+                                        <Button
+                                            size="small"
+                                            danger
+                                            icon={<DeleteOutlined />}
+                                            onClick={() =>
+                                                modal.confirm({
+                                                    title: "删除工作流",
+                                                    content: `确定删除「${row.name}」吗？`,
+                                                    onOk: () => deleteMutation.mutate(row.id),
+                                                })
+                                            }
+                                        >
+                                            删除
+                                        </Button>
+                                    </Space>
+                                ),
+                        },
+                    ]}
+                />
+            </Card>
             <WorkflowEditorModal
                 open={editorOpen}
                 workflow={editing}
@@ -253,6 +255,6 @@ export default function AdminWorkflowsPage() {
                 }}
                 onSave={(workflow) => saveMutation.mutate(workflow)}
             />
-        </Card>
+        </main>
     );
 }

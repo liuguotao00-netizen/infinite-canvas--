@@ -47,6 +47,18 @@ export async function apiPost<T>(url: string, body?: unknown, token?: string): P
     });
 }
 
+export async function apiPut<T>(url: string, body?: unknown, token?: string): Promise<T> {
+    return apiRequest<T>({
+        url,
+        method: "PUT",
+        data: body ?? {},
+        headers: {
+            "Content-Type": "application/json",
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+    });
+}
+
 export async function apiDelete<T>(url: string, token?: string): Promise<T> {
     return apiRequest<T>({
         url,
@@ -81,7 +93,7 @@ async function refreshAccessToken(): Promise<string> {
     return refreshPromise;
 }
 
-function withLatestToken(config: { url: string; method: "GET" | "POST" | "DELETE"; params?: ApiParams; data?: unknown; headers?: Record<string, string> }) {
+function withLatestToken(config: { url: string; method: "GET" | "POST" | "PUT" | "DELETE"; params?: ApiParams; data?: unknown; headers?: Record<string, string> }) {
     const headers = config.headers;
     if (!headers?.Authorization) return config;
     const token = useUserStore.getState().token || localStorage.getItem(AUTH_TOKEN_KEY) || "";
@@ -95,7 +107,7 @@ function withLatestToken(config: { url: string; method: "GET" | "POST" | "DELETE
     };
 }
 
-async function apiRequest<T>(config: { url: string; method: "GET" | "POST" | "DELETE"; params?: ApiParams; data?: unknown; headers?: Record<string, string> }, retried = false): Promise<T> {
+async function apiRequest<T>(config: { url: string; method: "GET" | "POST" | "PUT" | "DELETE"; params?: ApiParams; data?: unknown; headers?: Record<string, string> }, retried = false): Promise<T> {
     if (!isAuthEndpoint(config.url)) {
         await whenAuthReady();
         config = withLatestToken(config);
