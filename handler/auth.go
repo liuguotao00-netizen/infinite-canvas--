@@ -23,6 +23,7 @@ type saveUserRequest struct {
 	Role               model.UserRole   `json:"role"`
 	Status             model.UserStatus `json:"status"`
 	AllowCustomChannel bool             `json:"allowCustomChannel"`
+	UserGroup          string           `json:"userGroup"`
 }
 
 type adjustUserCreditsRequest struct {
@@ -84,12 +85,17 @@ func CurrentUser(w http.ResponseWriter, r *http.Request) {
 }
 
 func AdminUsers(w http.ResponseWriter, r *http.Request) {
-	users, err := service.ListUsers(parseQuery(r))
+	actor, ok := service.UserFromContext(r.Context())
+	if !ok {
+		FailWithStatus(w, http.StatusUnauthorized, "未登录")
+		return
+	}
+	result, err := service.ListAdminUsers(actor, parseQuery(r), r.URL.Query().Get("role"), r.URL.Query().Get("group"))
 	if err != nil {
 		FailError(w, err)
 		return
 	}
-	OK(w, users)
+	OK(w, result)
 }
 
 func AdminSaveUser(w http.ResponseWriter, r *http.Request) {
@@ -102,6 +108,7 @@ func AdminSaveUser(w http.ResponseWriter, r *http.Request) {
 		Role:               request.Role,
 		Status:             request.Status,
 		AllowCustomChannel: request.AllowCustomChannel,
+		UserGroup:          request.UserGroup,
 	}, request.Password)
 	if err != nil {
 		FailError(w, err)

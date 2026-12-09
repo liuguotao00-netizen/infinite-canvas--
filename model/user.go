@@ -23,8 +23,10 @@ type User struct {
 	Phone             string     `json:"phone" gorm:"size:32;index"`
 	AvatarURL         string     `json:"avatarUrl"`
 	Role               UserRole   `json:"role" gorm:"size:32"`
-	Credits            float64    `json:"credits" gorm:"type:decimal(20,2)"`
+	Credits            float64    `json:"credits" gorm:"type:decimal(20,2)"` // 展示兼容：由三池 general 汇总 / CreditScale
 	AllowCustomChannel bool       `json:"allowCustomChannel"`
+	UserGroup          string     `json:"userGroup" gorm:"size:40;index"` // 基础组 code；空=default
+	MembershipUntil    string     `json:"membershipUntil" gorm:"size:64"` // 会员权益链游标
 	WechatID           string     `json:"wechatId" gorm:"size:191"`
 	Status             UserStatus `json:"status" gorm:"size:32"`
 	LastLoginAt        string     `json:"lastLoginAt" gorm:"size:64"`
@@ -42,16 +44,17 @@ type UserList struct {
 
 // AuthUser 用户公开信息。
 type AuthUser struct {
-	ID                 string   `json:"id"`
-	Username           string   `json:"username"`
-	PhoneMasked        string   `json:"phoneMasked"`
-	AvatarURL          string   `json:"avatarUrl"`
-	Role               UserRole `json:"role"`
-	Credits            float64  `json:"credits"`
-	AllowCustomChannel bool     `json:"allowCustomChannel"`
-	HasPassword        bool     `json:"hasPassword"`
-	CreatedAt          string   `json:"createdAt"`
-	UpdatedAt          string   `json:"updatedAt"`
+	ID                 string          `json:"id"`
+	Username           string          `json:"username"`
+	PhoneMasked        string          `json:"phoneMasked"`
+	AvatarURL          string          `json:"avatarUrl"`
+	Role               UserRole        `json:"role"`
+	Credits            float64         `json:"credits"`
+	AllowCustomChannel bool            `json:"allowCustomChannel"`
+	HasPassword        bool            `json:"hasPassword"`
+	UserGroup          PublicUserGroup `json:"userGroup"`
+	CreatedAt          string          `json:"createdAt"`
+	UpdatedAt          string          `json:"updatedAt"`
 }
 
 // AuthSession 登录会话信息。
@@ -80,25 +83,29 @@ func PublicUser(user User) AuthUser {
 type CreditLogType string
 
 const (
-	CreditLogTypeAdminAdjust      CreditLogType = "admin_adjust"
-	CreditLogTypeAIConsume        CreditLogType = "ai_consume"
-	CreditLogTypeAIRefund         CreditLogType = "ai_refund"
-	CreditLogTypeRechargePackage  CreditLogType = "recharge_package"
-	CreditLogTypeRechargeBonus    CreditLogType = "recharge_bonus"
-	CreditLogTypeCreditExpire     CreditLogType = "credit_expire"
+	CreditLogTypeAdminAdjust     CreditLogType = "admin_adjust"
+	CreditLogTypeAdminGrant      CreditLogType = "admin_grant"
+	CreditLogTypeAIConsume       CreditLogType = "ai_consume"
+	CreditLogTypeAIRefund        CreditLogType = "ai_refund"
+	CreditLogTypeRechargePackage CreditLogType = "recharge_package"
+	CreditLogTypeRedeem          CreditLogType = "redeem"
+	CreditLogTypeCreditExpire    CreditLogType = "credit_expire"
 )
 
-// CreditLog 用户算力点变更流水。
+// CreditLog 用户算力变更流水（Amount/Balance 为 microcredits；展示层再换算）。
 type CreditLog struct {
-	ID        string        `json:"id" gorm:"primaryKey"`
-	UserID    string        `json:"userId" gorm:"index"`
-	Type      CreditLogType `json:"type" gorm:"size:32"`
-	Amount    float64       `json:"amount" gorm:"type:decimal(20,2)"`
-	Balance   float64       `json:"balance" gorm:"type:decimal(20,2)"`
-	RelatedID string        `json:"relatedId" gorm:"size:191"`
-	Remark    string        `json:"remark"`
-	Extra     string        `json:"extra" gorm:"type:text"`
-	CreatedAt string        `json:"createdAt" gorm:"size:64;index"`
+	ID                 string        `json:"id" gorm:"primaryKey"`
+	UserID             string        `json:"userId" gorm:"index"`
+	Type               CreditLogType `json:"type" gorm:"size:32"`
+	Amount             float64       `json:"amount" gorm:"type:decimal(20,2)"`  // 兼容旧列；新写入用 AmountMicrocredits
+	Balance            float64       `json:"balance" gorm:"type:decimal(20,2)"` // 兼容旧列
+	AmountMicrocredits int64         `json:"amountMicrocredits"`
+	BalanceMicrocredits int64        `json:"balanceMicrocredits"`
+	Pool               string        `json:"pool" gorm:"size:16"` // general|image|video
+	RelatedID          string        `json:"relatedId" gorm:"size:191"`
+	Remark             string        `json:"remark"`
+	Extra              string        `json:"extra" gorm:"type:text"`
+	CreatedAt          string        `json:"createdAt" gorm:"size:64;index"`
 
 	UserDisplayName string `json:"userDisplayName" gorm:"->;-:migration"`
 }

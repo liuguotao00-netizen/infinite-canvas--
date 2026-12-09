@@ -16,6 +16,14 @@ export type AuthUser = {
     credits: number;
     allowCustomChannel: boolean;
     hasPassword: boolean;
+    userGroup?: {
+        code: string;
+        name: string;
+        badgeLabel?: string;
+        badgeStyle?: string;
+        ratioBasisPoints?: number;
+        membershipEndsAt?: string;
+    };
     createdAt: string;
     updatedAt: string;
 };

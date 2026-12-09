@@ -193,26 +193,6 @@ func SaveCurrentUserModelConfig(ctx context.Context, raw json.RawMessage) (UserC
 	return CurrentUserConfig(ctx)
 }
 
-func CurrentUserAssetData(ctx context.Context) (json.RawMessage, error) {
-	config, err := currentUserConfig(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if strings.TrimSpace(config.AssetData) == "" {
-		return json.RawMessage(`{"assets":[]}`), nil
-	}
-	return json.RawMessage(config.AssetData), nil
-}
-
-func SaveCurrentUserAssetData(ctx context.Context, raw json.RawMessage) (json.RawMessage, error) {
-	config, err := saveCurrentUserConfigField(ctx, func(config *model.UserConfig) {
-		config.AssetData = string(raw)
-	})
-	if err != nil {
-		return nil, err
-	}
-	return json.RawMessage(config.AssetData), nil
-}
 
 func currentUserConfig(ctx context.Context) (model.UserConfig, error) {
 	user, ok := UserFromContext(ctx)

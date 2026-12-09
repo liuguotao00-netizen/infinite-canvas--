@@ -19,25 +19,77 @@ export async function fetchUserConfig(token: string) {
 }
 
 export type UserStorageUsage = {
-    bytes: number;
-    quotaBytes?: number;
+    file: {
+        used: number;
+        base: number;
+        granted: number;
+        total: number;
+        unlimited?: boolean;
+        overLimit?: boolean;
+        readOnly?: boolean;
+        overLimitSince?: string;
+        readOnlyAt?: string;
+    };
+    daily: { used: number; limit: number };
+    structured: {
+        used: number;
+        limit: number;
+        canvasCount: number;
+        canvasLimit: number;
+        assetCount: number;
+        assetLimit: number;
+    };
+    task: { bytes: number; bytesLimit: number; count: number; countLimit: number };
 };
 
 export async function fetchUserStorageUsage(token: string) {
     return apiGet<UserStorageUsage>("/api/v1/storage/usage", undefined, token);
 }
 
+export type UserAssetRow = {
+    id: string;
+    kind: string;
+    title: string;
+    coverUrl?: string;
+    category?: string;
+    tags?: string[];
+    payload: string;
+    createdAt: string;
+    updatedAt: string;
+};
+
+export async function fetchUserAssets(token: string, pageSize = 2000) {
+    return apiGet<{ items: UserAssetRow[]; total: number }>("/api/v1/assets", { pageSize }, token);
+}
+
+export async function saveUserAssetRow(token: string, body: {
+    id?: string;
+    kind: string;
+    title: string;
+    coverUrl?: string;
+    category?: string;
+    tags?: string[];
+    payload: unknown;
+}) {
+    let payload: unknown = body.payload;
+    if (typeof payload === "string") {
+        try {
+            payload = JSON.parse(payload);
+        } catch {
+            payload = { raw: payload };
+        }
+    }
+    return apiPost<UserAssetRow>("/api/v1/assets", { ...body, payload }, token);
+}
+
+export async function deleteUserAssetRows(token: string, ids: string[]) {
+    return apiPost<{ deleted: boolean }>("/api/v1/assets/delete", { ids }, token);
+}
+
 export async function syncUserModelConfig(token: string, config: AiConfig, workflowChannels?: WorkflowChannelData[], channelTranslations?: ChannelTranslation[]) {
     return apiPost<UserConfigPayload>("/api/v1/user-config/model", { config: { ...config, ...(workflowChannels === undefined ? {} : { workflowChannels }), ...(channelTranslations === undefined ? {} : { channelTranslations }) } }, token);
 }
 
-export async function fetchUserAssetData<T>(token: string) {
-    return apiGet<T>("/api/v1/user-data/assets", undefined, token);
-}
-
-export async function syncUserAssetData<T>(token: string, data: T) {
-    return apiPost<T>("/api/v1/user-data/assets", { data }, token);
-}
 
 export type CreativeWorkflowRecord<T = unknown> = {
     id: string;

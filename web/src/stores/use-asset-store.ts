@@ -7,7 +7,7 @@ import { collectGenerationLogStorageKeys, listGenerationLogStorageKeys } from "@
 import { localForageStorage } from "@/lib/localforage-storage";
 import { cleanupUnusedImages, resolveImageUrl, uploadImage } from "@/services/image-storage";
 import { cleanupUnusedMedia, resolveMediaUrl } from "@/services/file-storage";
-import { fetchUserAssetData, syncUserAssetData } from "@/services/api/user-config";
+import { deleteUserAssetRows, fetchUserAssets, saveUserAssetRow } from "@/services/api/user-config";
 import { useUserStore } from "@/stores/use-user-store";
 
 export type AssetKind = "text" | "image" | "video" | "audio";
@@ -48,7 +48,28 @@ let activeAssetSyncToken = "";
 let isHydratingAccountAssets = false;
 let syncTimer: number | null = null;
 
-type AssetSnapshot = { assets: Asset[] };
+function assetFromRowPayload(payload: string, fallback: { id: string; kind: string; title: string; coverUrl?: string; category?: string; tags?: string[]; createdAt: string; updatedAt: string }): Asset | null {
+    try {
+        const parsed = JSON.parse(payload) as Asset;
+        if (parsed && typeof parsed === "object" && parsed.kind) return parsed;
+    } catch {
+        /* ignore */
+    }
+    if (fallback.kind === "text") {
+        return {
+            id: fallback.id,
+            kind: "text",
+            title: fallback.title,
+            coverUrl: fallback.coverUrl || "",
+            tags: fallback.tags || [],
+            category: fallback.category,
+            createdAt: fallback.createdAt,
+            updatedAt: fallback.updatedAt,
+            data: { content: payload },
+        };
+    }
+    return null;
+}
 
 async function resolveStoredAsset(asset: Asset): Promise<Asset> {
     if (asset.kind === "video" && asset.data.storageKey) return { ...asset, data: { ...asset.data, url: await resolveMediaUrl(asset.data.storageKey, asset.data.url) } };
@@ -114,7 +135,12 @@ export const useAssetStore = create<AssetStore>((set, get) => ({
                 }, 0);
             }
 
-            window.setTimeout(() => scheduleAssetSync(get), 0);
+            window.setTimeout(() => {
+                if (activeAssetSyncToken) {
+                    void deleteUserAssetRows(activeAssetSyncToken, [id]).catch(() => {});
+                }
+                scheduleAssetSync(get);
+            }, 0);
             return { assets };
         }),
     hydrateAccountAssets: async (token) => {
@@ -122,14 +148,19 @@ export const useAssetStore = create<AssetStore>((set, get) => ({
         activeAssetSyncToken = token;
         isHydratingAccountAssets = true;
         set({ accountAssetsReady: false });
-        void localForageStorage.removeItem(LEGACY_ASSET_STORE_KEY).catch(() => undefined);
+        void Promise.resolve(localForageStorage.removeItem(LEGACY_ASSET_STORE_KEY)).catch(() => undefined);
         try {
-            const remote = await fetchUserAssetData<AssetSnapshot>(token);
-            const remoteAssets = await Promise.all(
-                (Array.isArray(remote?.assets) ? remote.assets : []).map((asset) =>
-                    asset.kind === "image" && asset.data.storageKey?.startsWith("image:") ? resolveStoredAsset(asset) : asset,
-                ),
-            );
+            const remote = await fetchUserAssets(token);
+            const remoteAssets = (
+                await Promise.all(
+                    (remote.items || []).map(async (row) => {
+                        const asset = assetFromRowPayload(row.payload, row);
+                        if (!asset) return null;
+                        if (asset.kind === "image" && asset.data.storageKey?.startsWith("image:")) return resolveStoredAsset(asset);
+                        return asset;
+                    }),
+                )
+            ).filter(Boolean) as Asset[];
             set({ assets: remoteAssets });
         } catch {
             set({ assets: [] });
@@ -143,7 +174,17 @@ export const useAssetStore = create<AssetStore>((set, get) => ({
     },
     syncAccountAssets: async (token) => {
         if (!token || token !== activeAssetSyncToken) return;
-        await syncUserAssetData(token, { assets: get().assets });
+        for (const asset of get().assets) {
+            await saveUserAssetRow(token, {
+                id: asset.id,
+                kind: asset.kind,
+                title: asset.title,
+                coverUrl: asset.coverUrl,
+                category: asset.category,
+                tags: asset.tags,
+                payload: asset,
+            });
+        }
     },
     stopAccountAssetSync: () => {
         activeAssetSyncToken = "";

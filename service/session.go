@@ -169,7 +169,7 @@ func AccessTokenUser(tokenText string) (model.AuthUser, TokenClaims, bool) {
 	if user.Status == model.UserStatusBan {
 		return model.AuthUser{}, TokenClaims{}, false
 	}
-	return model.PublicUser(user), claims, true
+	return ToAuthUser(user), claims, true
 }
 
 func buildAuthSession(user model.User, session model.UserSession, refreshToken string) (model.AuthSession, error) {
@@ -181,7 +181,7 @@ func buildAuthSession(user model.User, session model.UserSession, refreshToken s
 		Token:        token,
 		RefreshToken: refreshToken,
 		ExpiresIn:    int64(expiresIn.Seconds()),
-		User:         model.PublicUser(user),
+		User:         ToAuthUser(user),
 	}, nil
 }
 

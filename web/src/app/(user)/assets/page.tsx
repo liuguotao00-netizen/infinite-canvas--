@@ -150,7 +150,19 @@ export default function AssetsPage() {
                                 loading={storageUsageLoading}
                                 usedBytes={storageUsage?.bytes ?? 0}
                                 quotaBytes={storageUsage?.quotaBytes ?? 0}
+                                grantedBytes={storageUsage?.grantedBytes ?? 0}
+                                unlimited={storageUsage?.unlimited}
+                                overLimit={storageUsage?.overLimit}
+                                readOnly={storageUsage?.readOnly}
+                                readOnlyAt={storageUsage?.readOnlyAt}
                             />
+                            {storageUsage?.readOnly ? (
+                                <p className="mt-1 mb-0 text-xs text-red-600 dark:text-red-400">账号文件已超额且宽限期结束，当前为只读。请删除素材或购买存储。</p>
+                            ) : storageUsage?.overLimit ? (
+                                <p className="mt-1 mb-0 text-xs text-amber-700 dark:text-amber-400">
+                                    账号文件已超额，宽限期至 {storageUsage.readOnlyAt ? new Date(storageUsage.readOnlyAt).toLocaleString() : "到期"} 后将只读。
+                                </p>
+                            ) : null}
                         </div>
                         <div className="collection-toolbar-actions">
                         <Input.Search

@@ -86,6 +86,14 @@ func SaveCurrentUserCanvasProject(
 	if err != nil {
 		return nil, err
 	}
+	existing, found, err := repository.FindUserCanvasProject(user.ID, project.ID)
+	if err != nil {
+		return nil, err
+	}
+	isNew := !found || existing.DeletedAt != ""
+	if err := AdmitCanvasProjectSave(user.ID, project.ID, int64(len(project.ProjectData)), isNew); err != nil {
+		return nil, err
+	}
 	saved, err := repository.SaveUserCanvasProject(project)
 	if err != nil {
 		return nil, err

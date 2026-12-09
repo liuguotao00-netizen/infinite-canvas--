@@ -29,6 +29,7 @@ func main() {
 		log.Fatal(err)
 	}
 	service.StartCanvasProjectCleanupScheduler()
+	service.StartStorageOffloadWorker(context.Background())
 	handler.StartVideoTaskPoller()
 	go func() {
 		if _, err := service.PrepareCanvasVideoFFmpeg(context.Background()); err != nil {

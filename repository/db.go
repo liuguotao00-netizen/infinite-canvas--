@@ -73,18 +73,36 @@ func DB() (*gorm.DB, error) {
 			&model.LoginLog{},
 			&model.CreditLog{},
 			&model.CreditLot{},
-			&model.CreditPackage{},
+			&model.CreditAccount{},
+			&PoolReservation{},
+			&model.LogicalModel{},
+			&model.ModelPriceTier{},
+			&model.BillingOrder{},
+			&model.TopupProduct{},
 			&model.PaymentOrder{},
 			&model.PromptCategory{},
 			&model.Prompt{},
 			&model.AgentSkill{},
 			&model.AgentSkillFile{},
 			&model.Asset{},
+			&model.UserAsset{},
 			&model.Setting{},
 			&model.CreativeWorkflow{},
 			&model.UserConfig{},
 			&model.AICallLog{},
 			&model.StorageObject{},
+			&model.StorageLocation{},
+			&model.UserStorageGrant{},
+			&model.UserStorageState{},
+			&model.UserDailyUploadUsage{},
+			&model.UploadReservation{},
+			&model.StorageOffloadJob{},
+			&model.UserGroup{},
+			&model.UserGroupChannel{},
+			&model.MembershipPeriod{},
+			&model.RedeemBatch{},
+			&model.RedeemCode{},
+			&model.AdminAuditEvent{},
 			&model.VideoTask{},
 			&model.VideoGenerationLog{},
 			&model.ImageGenerationLog{},
@@ -94,6 +112,18 @@ func DB() (*gorm.DB, error) {
 			&model.ComfyBridge{},
 			&model.ComfyBridgeRequest{},
 		)
+		if dbErr == nil {
+			dbErr = ensureDefaultUserGroup(db)
+		}
+		if dbErr == nil {
+			dbErr = migrateLegacyCreditsToMicroPools(db)
+		}
+		if dbErr == nil {
+			dbErr = MigrateAssetDataHardCut(db)
+		}
+		if dbErr == nil {
+			dbErr = MigrateModelCostsToLogicalModels(db)
+		}
 	})
 	return db, dbErr
 }

@@ -9,6 +9,19 @@ import (
 	"gorm.io/gorm/clause"
 )
 
+func FindUserCanvasProject(userID, id string) (model.CanvasProject, bool, error) {
+	db, err := DB()
+	if err != nil {
+		return model.CanvasProject{}, false, err
+	}
+	var project model.CanvasProject
+	err = db.Where("user_id = ? AND id = ?", userID, id).First(&project).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return model.CanvasProject{}, false, nil
+	}
+	return project, err == nil, err
+}
+
 func ListUserCanvasProjects(userID string) ([]model.CanvasProject, error) {
 	db, err := DB()
 	if err != nil {
