@@ -1,13 +1,19 @@
 "use client";
 
 import { DeleteOutlined, PlusOutlined, ReloadOutlined, SaveOutlined } from "@ant-design/icons";
-import { App, Button, Card, Flex, Form, Input, InputNumber, Space, Typography } from "antd";
-import { useEffect, useState } from "react";
+import { App, Button, Card, Flex, Form, InputNumber, Select, Space, Typography } from "antd";
+import { useEffect, useMemo, useState } from "react";
 
-import { fetchAdminCreditPolicy, saveAdminCreditPolicy, type AdminCreditPolicy } from "@/services/api/admin";
+import {
+    fetchAdminCreditPolicy,
+    fetchAdminOpenCatalog,
+    fetchAdminSettings,
+    saveAdminCreditPolicy,
+    type AdminCreditPolicy,
+} from "@/services/api/admin";
 import { useUserStore } from "@/stores/use-user-store";
 
-const BPS = 10000;
+const BPS = 10_000;
 
 type PolicyOverrideForm = { modelKey: string; multiplier: number };
 
@@ -17,6 +23,7 @@ export default function AdminCreditPolicyPage() {
     const [loading, setLoading] = useState(false);
     const [saving, setSaving] = useState(false);
     const [policy, setPolicy] = useState<AdminCreditPolicy | null>(null);
+    const [modelOptions, setModelOptions] = useState<Array<{ label: string; value: string }>>([]);
     const [form] = Form.useForm<{
         defaultMultiplier: number;
         signupBonus: number;
@@ -24,11 +31,27 @@ export default function AdminCreditPolicyPage() {
         overrides: PolicyOverrideForm[];
     }>();
 
+    const loadModelOptions = async (accessToken: string) => {
+        const [settings, catalog] = await Promise.all([
+            fetchAdminSettings(accessToken),
+            fetchAdminOpenCatalog(accessToken, { type: "models", page: 1, pageSize: 500 }).catch(() => ({ items: [] as Array<{ key?: string; name?: string }> })),
+        ]);
+        const keys = new Set<string>();
+        for (const key of settings.public?.modelChannel?.availableModels || []) {
+            if (key?.trim()) keys.add(key.trim());
+        }
+        for (const item of catalog.items || []) {
+            const key = (item as { key?: string }).key?.trim();
+            if (key) keys.add(key);
+        }
+        setModelOptions([...keys].sort().map((value) => ({ label: value, value })));
+    };
+
     const load = async () => {
         if (!token) return;
         setLoading(true);
         try {
-            const saved = await fetchAdminCreditPolicy(token);
+            const [saved] = await Promise.all([fetchAdminCreditPolicy(token), loadModelOptions(token)]);
             setPolicy(saved);
             form.setFieldsValue({
                 defaultMultiplier: (saved.defaultMultiplierBasisPoints || BPS) / BPS,
@@ -50,6 +73,8 @@ export default function AdminCreditPolicyPage() {
         void load();
     }, [token]);
 
+    const overrideSelectOptions = useMemo(() => modelOptions, [modelOptions]);
+
     const save = async () => {
         if (!token) return;
         const values = await form.validateFields();
@@ -57,6 +82,10 @@ export default function AdminCreditPolicyPage() {
         for (const row of values.overrides || []) {
             const key = (row.modelKey || "").trim();
             if (!key) continue;
+            if (key in modelMultiplierBasisPoints) {
+                message.error(`模型 ${key} 重复配置`);
+                return;
+            }
             modelMultiplierBasisPoints[key] = Math.round((Number(row.multiplier) || 1) * BPS);
         }
         setSaving(true);
@@ -86,7 +115,7 @@ export default function AdminCreditPolicyPage() {
                                 算力设置
                             </Typography.Title>
                             <Typography.Paragraph type="secondary" className="!mb-0">
-                                全局与按模型倍率、注册/签到赠送。模型售价档在「模型管理」分支配置。
+                                注册/签到赠送与全局计费倍率。按模型覆盖仅改倍率，不改售价档。
                             </Typography.Paragraph>
                         </div>
                         <Space wrap>
@@ -100,42 +129,96 @@ export default function AdminCreditPolicyPage() {
                     </Flex>
                 </Card>
 
-                <Card variant="borderless">
+                <Card variant="borderless" title="基础规则">
+                    <Typography.Paragraph type="secondary" className="!mt-0">
+                        算力支持最多 6 位小数，倍率支持最多 4 位小数。1 = 不额外加价，会与用户组倍率叠加。
+                    </Typography.Paragraph>
                     <Form form={form} layout="vertical" initialValues={{ defaultMultiplier: 1, signupBonus: 0, checkinBonus: 0, overrides: [] }}>
-                        <Form.Item name="defaultMultiplier" label="默认倍率" extra="1 = 不额外加价；会与用户组倍率叠加。" rules={[{ required: true }]}>
-                            <InputNumber min={0.01} step={0.1} className="!w-full" />
-                        </Form.Item>
-                        <Form.Item name="signupBonus" label="注册赠送（算力点）">
-                            <InputNumber min={0} step={1} className="!w-full" />
-                        </Form.Item>
-                        <Form.Item name="checkinBonus" label="签到赠送（算力点）">
-                            <InputNumber min={0} step={1} className="!w-full" />
-                        </Form.Item>
+                        <div className="grid gap-3 md:grid-cols-3">
+                            <Form.Item
+                                name="signupBonus"
+                                label="注册赠送算力"
+                                rules={[{ required: true, type: "number", min: 0, max: 1_000_000, message: "0–1,000,000" }]}
+                            >
+                                <InputNumber className="!w-full" min={0} max={1_000_000} step={0.1} precision={6} />
+                            </Form.Item>
+                            <Form.Item
+                                name="checkinBonus"
+                                label="每日签到算力"
+                                rules={[{ required: true, type: "number", min: 0, max: 100_000, message: "0–100,000" }]}
+                            >
+                                <InputNumber className="!w-full" min={0} max={100_000} step={0.1} precision={6} />
+                            </Form.Item>
+                            <Form.Item
+                                name="defaultMultiplier"
+                                label="默认计费倍率"
+                                rules={[{ required: true, type: "number", min: 0.0001, max: 100, message: "0.0001–100" }]}
+                            >
+                                <InputNumber className="!w-full" min={0.0001} max={100} step={0.05} precision={4} />
+                            </Form.Item>
+                        </div>
 
-                        <Typography.Title level={5}>按模型覆盖</Typography.Title>
+                        <Flex align="center" justify="space-between" className="mb-3 mt-2" wrap gap={8}>
+                            <div>
+                                <Typography.Title level={5} className="!mb-0">
+                                    模型独立倍率
+                                </Typography.Title>
+                                <Typography.Paragraph type="secondary" className="!mb-0">
+                                    仅为需要覆盖默认倍率的模型添加规则；从已开放/可用模型中选择。
+                                </Typography.Paragraph>
+                            </div>
+                        </Flex>
+
                         <Form.List name="overrides">
                             {(fields, { add, remove }) => (
-                                <Space direction="vertical" className="w-full">
-                                    {fields.map((field) => (
-                                        <Flex key={field.key} gap={8} wrap="wrap" align="end">
-                                            <Form.Item {...field} name={[field.name, "modelKey"]} label="模型标识" className="min-w-[180px] flex-1" rules={[{ required: true }]}>
-                                                <Input placeholder="model key" />
+                                <Space direction="vertical" className="w-full" size="middle">
+                                    {fields.length > 0 ? (
+                                        <div className="grid grid-cols-[minmax(0,1.6fr)_minmax(120px,0.6fr)_auto] gap-2 px-1 text-xs text-stone-500">
+                                            <span>模型标识</span>
+                                            <span>倍率</span>
+                                            <span>操作</span>
+                                        </div>
+                                    ) : null}
+                                    {fields.map((field, index) => (
+                                        <div key={field.key} className="grid grid-cols-[minmax(0,1.6fr)_minmax(120px,0.6fr)_auto] items-start gap-2">
+                                            <Form.Item
+                                                {...field}
+                                                name={[field.name, "modelKey"]}
+                                                className="!mb-0"
+                                                rules={[{ required: true, whitespace: true, message: "请选择模型" }]}
+                                            >
+                                                <Select
+                                                    showSearch
+                                                    allowClear
+                                                    options={overrideSelectOptions}
+                                                    placeholder="选择模型标识"
+                                                    aria-label={`第 ${index + 1} 行模型标识`}
+                                                    optionFilterProp="label"
+                                                />
                                             </Form.Item>
-                                            <Form.Item {...field} name={[field.name, "multiplier"]} label="倍率" className="min-w-[120px]" rules={[{ required: true }]}>
-                                                <InputNumber min={0.01} step={0.1} className="!w-full" />
+                                            <Form.Item
+                                                {...field}
+                                                name={[field.name, "multiplier"]}
+                                                className="!mb-0"
+                                                rules={[
+                                                    { required: true, message: "请填写倍率" },
+                                                    { type: "number", min: 0.0001, max: 100, message: "0.0001–100" },
+                                                ]}
+                                            >
+                                                <InputNumber className="!w-full" min={0.0001} max={100} step={0.05} precision={4} aria-label={`第 ${index + 1} 行倍率`} />
                                             </Form.Item>
-                                            <Button danger type="text" icon={<DeleteOutlined />} onClick={() => remove(field.name)} />
-                                        </Flex>
+                                            <Button danger type="text" icon={<DeleteOutlined />} aria-label={`删除第 ${index + 1} 条`} onClick={() => remove(field.name)} />
+                                        </div>
                                     ))}
-                                    <Button type="dashed" block icon={<PlusOutlined />} onClick={() => add({ modelKey: "", multiplier: 1 })}>
-                                        添加模型倍率
+                                    <Button type="dashed" icon={<PlusOutlined />} onClick={() => add({ modelKey: "", multiplier: 1 })}>
+                                        添加模型
                                     </Button>
                                 </Space>
                             )}
                         </Form.List>
                     </Form>
                     {policy ? (
-                        <Typography.Paragraph type="secondary" className="!mt-4 !mb-0 text-xs">
+                        <Typography.Paragraph type="secondary" className="!mb-0 !mt-4 text-xs">
                             当前默认倍率基点：{policy.defaultMultiplierBasisPoints}
                         </Typography.Paragraph>
                     ) : null}
