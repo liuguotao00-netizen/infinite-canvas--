@@ -149,6 +149,28 @@ func FileInfo(w http.ResponseWriter, r *http.Request, id string) {
 	OK(w, object)
 }
 
+// AdminTestStorageProvider 管理员测试对象存储连接。
+func AdminTestStorageProvider(w http.ResponseWriter, r *http.Request) {
+	var request struct {
+		Index    int                    `json:"index"`
+		Provider *model.StorageProvider `json:"provider"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+		Fail(w, "配置内容格式错误")
+		return
+	}
+	result, err := service.TestAdminStorageProvider(request.Index, request.Provider)
+	if err != nil {
+		FailError(w, err)
+		return
+	}
+	if !result.OK {
+		Fail(w, result.Message)
+		return
+	}
+	OK(w, result)
+}
+
 // AdminMeasureStorageProvider 管理员统计存储容量。
 func AdminMeasureStorageProvider(w http.ResponseWriter, r *http.Request) {
 	var request struct {

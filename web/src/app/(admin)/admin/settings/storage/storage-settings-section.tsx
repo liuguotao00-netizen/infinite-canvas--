@@ -1,85 +1,135 @@
 "use client";
 
-import { PlusOutlined } from "@ant-design/icons";
-import { Button, Card, Col, Flex, Form, Input, InputNumber, Row, Switch, type FormInstance } from "antd";
+import { QuestionCircleOutlined } from "@ant-design/icons";
+import { Card, Col, Flex, Form, Input, InputNumber, Row, Switch, Tooltip, Typography, type FormInstance } from "antd";
+import { useEffect, useMemo } from "react";
 
 import { emptyS3StorageProvider } from "@/components/admin-settings/settings-constants";
-import { newAdminStorageProvider } from "@/components/admin-settings/settings-normalize";
+import { normalizeStorageProvider } from "@/components/admin-settings/settings-normalize";
+import { storageConnectionFieldsDirty } from "@/lib/storage-connection";
+import { storageVendorLabel, type StorageVendor } from "@/lib/storage-vendor";
 import type { AdminSettings, AdminStorageProvider } from "@/services/api/admin";
 
 import { StorageProviderCard } from "./storage-provider-card";
-import { useStorageSettings } from "./use-storage-settings";
+import type { useStorageSettings } from "./use-storage-settings";
+
+const CLOUD_PROVIDER_INDEX = 0;
+
+function FieldLabel({ title, tip }: { title: string; tip?: string }) {
+    if (!tip) return title;
+    return (
+        <Flex align="center" gap={6}>
+            <span>{title}</span>
+            <Tooltip title={tip}>
+                <QuestionCircleOutlined className="cursor-help text-sm font-normal text-stone-400" aria-label={`${title}说明`} />
+            </Tooltip>
+        </Flex>
+    );
+}
 
 type StorageSettingsSectionProps = {
     form: FormInstance<AdminSettings>;
-    onSettingsChange: (settings: AdminSettings) => void;
+    storage: ReturnType<typeof useStorageSettings>;
+    activeVendor: StorageVendor;
+    storageProviders: AdminStorageProvider[];
 };
 
-export function StorageSettingsSection({ form, onSettingsChange }: StorageSettingsSectionProps) {
-    const storageProviders = (Form.useWatch(["private", "storage", "providers"], form) || []) as AdminStorageProvider[];
-    const { measuringProviderIndex, measureProviderAt } = useStorageSettings({ form, onSettingsChange });
+export function StorageSettingsSection({ form, storage, activeVendor, storageProviders }: StorageSettingsSectionProps) {
+    const watchedProviders = (Form.useWatch(["private", "storage", "providers"], form) || []) as AdminStorageProvider[];
+    const providers = storageProviders.length > 0 ? storageProviders : watchedProviders;
+    const showCloudProvider = activeVendor !== "local" && providers.length > 0;
+
+    const providerField = useMemo(
+        () => ({
+            name: CLOUD_PROVIDER_INDEX,
+            key: `storage-provider-${activeVendor}`,
+            isListField: true as const,
+        }),
+        [activeVendor],
+    );
+
+    const { connectionTest, invalidateConnectionTest } = storage;
+
+    useEffect(() => {
+        if (!showCloudProvider || !connectionTest) return;
+        const provider = normalizeStorageProvider(providers[CLOUD_PROVIDER_INDEX]);
+        if (storageConnectionFieldsDirty(connectionTest.fingerprint, provider)) {
+            invalidateConnectionTest();
+        }
+    }, [providers, showCloudProvider, connectionTest, invalidateConnectionTest]);
+
+    const connectionOk = connectionTest?.ok === true;
+    const connectionMessage = connectionTest?.message;
+    const provider = providers[CLOUD_PROVIDER_INDEX] || emptyS3StorageProvider;
 
     return (
-        <Flex vertical gap={12}>
-            <Card size="small" title="数据存储">
+        <Flex vertical gap={16}>
+            <Card size="small" title={activeVendor === "local" ? "2. 平台存储策略" : `2. 配置 ${storageVendorLabel(activeVendor)} 接入`}>
                 <Row gutter={16}>
-                    <Col xs={24} md={6}>
-                        <Form.Item label="存储模式" extra="根据对象存储配置和启用状态自动识别。">
-                            <Input disabled value="自动识别 (动态切换)" />
+                    <Col xs={24} md={8}>
+                        <Form.Item label="当前模式">
+                            <Input disabled value={activeVendor === "local" ? "服务器本地 / 未启用对象存储" : `对象存储 · ${storageVendorLabel(activeVendor)}`} />
                         </Form.Item>
                     </Col>
-                    <Col xs={24} md={6}>
-                        <Form.Item name={["private", "storage", "allowUserGlobalProvider"]} label="允许用户使用全局配置渠道" valuePropName="checked">
-                            <Switch />
-                        </Form.Item>
-                    </Col>
-                    <Col xs={24} md={6}>
-                        <Form.Item name={["private", "storage", "autoSyncAllAssets"]} label="全部素材云端同步" extra="上传、导入及生成的图片、视频、音频自动同步到可用云存储；关闭保持原有行为" valuePropName="checked">
-                            <Switch />
+                    {activeVendor === "local" ? (
+                        <Col xs={24} md={16}>
+                            <Form.Item
+                                name={["private", "storage", "serverPublicBaseUrl"]}
+                                label={<FieldLabel title="站点根地址" tip="用于生成本地资源访问链接，填写站点根地址，不要带 /api。新增文件写入服务器 data/resources 目录。" />}
+                                rules={[{ required: true, message: "请填写站点根地址" }]}
+                            >
+                                <Input placeholder="https://canvas.example.com" />
+                            </Form.Item>
+                        </Col>
+                    ) : null}
+                    <Col xs={24} md={8}>
+                        <Form.Item name={["private", "storage", "autoSyncAllAssets"]} label={<FieldLabel title="全部素材云端同步" tip="开启后上传与生成结果优先写入系统云存储。" />} valuePropName="checked">
+                            <Switch disabled={activeVendor === "local"} />
                         </Form.Item>
                     </Col>
                     <Col xs={24} md={8}>
                         <Form.Item name={["private", "storage", "capacityCheck", "enabled"]} label="定时统计容量" valuePropName="checked">
-                            <Switch />
+                            <Switch disabled={activeVendor === "local"} />
                         </Form.Item>
                     </Col>
                     <Col xs={24} md={8}>
                         <Form.Item name={["private", "storage", "capacityCheck", "cron"]} label="容量统计 Cron">
-                            <Input placeholder="0 */6 * * *" />
+                            <Input placeholder="0 */6 * * *" disabled={activeVendor === "local"} />
                         </Form.Item>
                     </Col>
                     <Col xs={24} md={8}>
-                        <Form.Item name={["private", "storage", "capacityLimitBytes"]} label="容量上限(字节)" extra="默认 9GB，达到上限后会自动禁用该配置。">
-                            <InputNumber min={1} className="!w-full" />
+                        <Form.Item name={["private", "storage", "capacityLimitBytes"]} label={<FieldLabel title="容量上限(字节)" tip="默认 9GB，达到上限后会自动禁用该配置。" />}>
+                            <InputNumber min={1} className="!w-full" disabled={activeVendor === "local"} />
+                        </Form.Item>
+                    </Col>
+                    <Col xs={24} md={8}>
+                        <Form.Item name={["private", "storage", "userStorageQuotaBytes"]} label={<FieldLabel title="单用户上传配额(字节)" tip="0 表示不限制；上传前按在线占用账本校验。" />}>
+                            <InputNumber min={0} className="!w-full" />
                         </Form.Item>
                     </Col>
                 </Row>
-                <Form.List name={["private", "storage", "providers"]}>
-                    {(fields, { add, remove }) => (
-                        <Flex vertical gap={12}>
-                            <Button icon={<PlusOutlined />} onClick={() => add(newAdminStorageProvider("s3", storageProviders))}>
-                                新增 S3/R2 配置
-                            </Button>
-                            <Button icon={<PlusOutlined />} onClick={() => add(newAdminStorageProvider("webdav", storageProviders))}>
-                                新增 WebDAV 配置
-                            </Button>
-                            {fields.map((field) => {
-                                const provider = storageProviders[field.name] || emptyS3StorageProvider;
-                                return (
-                                    <StorageProviderCard
-                                        key={field.key}
-                                        field={field}
-                                        provider={provider}
-                                        form={form}
-                                        measuring={measuringProviderIndex === field.name}
-                                        onMeasure={() => void measureProviderAt(field.name)}
-                                        onRemove={() => remove(field.name)}
-                                    />
-                                );
-                            })}
-                        </Flex>
-                    )}
-                </Form.List>
+
+                {activeVendor === "local" ? (
+                    <Typography.Paragraph type="secondary" className="!mb-0 text-sm">
+                        当前使用服务器本地磁盘。登录用户的新上传写入部署目录；填写站点根地址后由后端代理读取。已有云对象仍按索引读取。
+                    </Typography.Paragraph>
+                ) : null}
+
+                {showCloudProvider ? (
+                    <StorageProviderCard
+                        key={providerField.key}
+                        field={providerField}
+                        provider={provider}
+                        form={form}
+                        measuring={storage.measuringProviderIndex === CLOUD_PROVIDER_INDEX}
+                        onMeasure={() => void storage.measureProviderAt(CLOUD_PROVIDER_INDEX)}
+                        testing={storage.testingProviderIndex === CLOUD_PROVIDER_INDEX}
+                        onTest={() => void storage.testProviderAt(CLOUD_PROVIDER_INDEX)}
+                        connectionOk={connectionOk}
+                        connectionMessage={connectionMessage}
+                        hideRemove
+                    />
+                ) : null}
             </Card>
         </Flex>
     );

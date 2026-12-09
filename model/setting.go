@@ -12,6 +12,14 @@ const (
 
 	StorageProviderTypeS3     = "s3"
 	StorageProviderTypeWebDAV = "webdav"
+	StorageProviderTypeLocal  = "local"
+
+	StorageVendorLocal      = "local"
+	StorageVendorVolcengine = "volcengine"
+	StorageVendorAliyun     = "aliyun"
+	StorageVendorTencent    = "tencent"
+	StorageVendorQiniu      = "qiniu"
+	StorageVendorS3         = "s3"
 )
 
 // ModelChannel 模型渠道配置。
@@ -232,8 +240,11 @@ type AILogCleanupSetting struct {
 type PrivateStorageSetting struct {
 	Mode                    string                      `json:"mode"`
 	AllowUserGlobalProvider bool                        `json:"allowUserGlobalProvider"`
+	ServerPublicBaseURL     string                      `json:"serverPublicBaseUrl"`
+	UserStorageQuotaBytes   int64                       `json:"userStorageQuotaBytes"`
 	AutoSyncAllAssets       bool                        `json:"autoSyncAllAssets"`
 	Providers               []StorageProvider           `json:"providers"`
+	LegacyProviders         []StorageProvider           `json:"legacyProviders,omitempty"`
 	RoundRobinCursor        int                         `json:"roundRobinCursor"`
 	CapacityCheck           StorageCapacityCheckSetting `json:"capacityCheck"`
 	CapacityLimitBytes      int64                       `json:"capacityLimitBytes"`
@@ -242,6 +253,7 @@ type PrivateStorageSetting struct {
 type StorageProvider struct {
 	ID                  string `json:"id"`
 	Name                string `json:"name"`
+	Vendor              string `json:"vendor,omitempty"` // local 不入 provider；云厂商：volcengine | aliyun | tencent | qiniu | s3 | webdav
 	Type                string `json:"type"`
 	Endpoint            string `json:"endpoint"`
 	AllowPrivateNetwork bool   `json:"allowPrivateNetwork,omitempty"`
@@ -250,6 +262,9 @@ type StorageProvider struct {
 	BucketInHost        bool   `json:"bucketInHost,omitempty"`
 	AccessKeyID         string `json:"accessKeyId"`
 	SecretAccessKey     string `json:"secretAccessKey"`
+	SessionToken        string `json:"sessionToken,omitempty"`
+	S3Preset            string `json:"s3Preset,omitempty"`
+	PathStyle           bool   `json:"pathStyle,omitempty"`
 	PublicBaseURL       string `json:"publicBaseUrl"`
 	PathPrefix          string `json:"pathPrefix"`
 	Username            string `json:"username"`
@@ -260,6 +275,8 @@ type StorageProvider struct {
 	CapacityBytes       int64  `json:"capacityBytes"`
 	CapacityCheckedAt   string `json:"capacityCheckedAt"`
 	CapacityExceeded    bool   `json:"capacityExceeded"`
+	TestedAt            string `json:"testedAt,omitempty"`
+	TestedDigest        string `json:"testedDigest,omitempty"`
 }
 
 type StorageCapacityCheckSetting struct {

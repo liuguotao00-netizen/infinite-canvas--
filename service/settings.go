@@ -18,6 +18,8 @@ import (
 
 	"mfncanvas/model"
 	"mfncanvas/repository"
+
+	"github.com/google/uuid"
 )
 
 var adminModelHTTPClient = &http.Client{Timeout: 30 * time.Second}
@@ -138,12 +140,21 @@ func SaveAdminStorageSettings(input model.Settings) (model.Settings, error) {
 	}
 	saved = normalizeSettings(saved)
 	settings := saved
-	settings.Private.Storage = input.Private.Storage
-	settings = normalizeSettings(settings)
-	if err := validateEnabledStorageProviderTypes(settings.Private.Storage.Providers); err != nil {
+	incoming := normalizePrivateStorageSetting(input.Private.Storage)
+	incoming.AllowUserGlobalProvider = false
+	incoming.Providers = hardCutPrivateStorageProviders(incoming.Providers)
+	incoming.LegacyProviders = archiveLegacyStorageProviders(saved.Private.Storage, incoming)
+	incoming.Mode = storageEffectiveMode(incoming)
+	if err := validateEnabledStorageProviderTypes(incoming.Providers); err != nil {
 		return model.Settings{}, err
 	}
+	if err := validateAdminStorageSettings(incoming); err != nil {
+		return model.Settings{}, err
+	}
+	settings.Private.Storage = incoming
+	settings = normalizeSettings(settings)
 	keepPrivateStorageSecrets(&settings, saved)
+	keepPrivateStorageTestState(&settings, saved)
 	result, err := repository.SaveSettings(settings, now())
 	if err == nil {
 		RefreshStorageCapacityScheduler()
@@ -1173,7 +1184,7 @@ func (err safeMessageError) SafeMessage() string {
 func keepPrivateStorageSecrets(settings *model.Settings, saved model.Settings) {
 	for i := range settings.Private.Storage.Providers {
 		current := &settings.Private.Storage.Providers[i]
-		if strings.TrimSpace(current.SecretAccessKey) != "" && strings.TrimSpace(current.Password) != "" {
+		if strings.TrimSpace(current.SecretAccessKey) != "" && strings.TrimSpace(current.Password) != "" && strings.TrimSpace(current.SessionToken) != "" {
 			continue
 		}
 		if provider, ok := findSavedStorageProvider(*current, saved.Private.Storage.Providers, i); ok {
@@ -1182,6 +1193,9 @@ func keepPrivateStorageSecrets(settings *model.Settings, saved model.Settings) {
 			}
 			if strings.TrimSpace(current.Password) == "" {
 				current.Password = provider.Password
+			}
+			if strings.TrimSpace(current.SessionToken) == "" {
+				current.SessionToken = provider.SessionToken
 			}
 		}
 	}
@@ -1203,23 +1217,61 @@ func findSavedStorageProvider(provider model.StorageProvider, saved []model.Stor
 }
 
 func validateEnabledStorageProviderTypes(providers []model.StorageProvider) error {
-	enabledType := ""
+	enabled := 0
 	for _, provider := range providers {
-		if provider.Type != model.StorageProviderTypeS3 && provider.Type != model.StorageProviderTypeWebDAV {
-			return safeMessageError{message: "存储类型不支持"}
+		if provider.Type != model.StorageProviderTypeS3 {
+			return safeMessageError{message: "仅支持 S3 兼容对象存储，WebDAV 已下线"}
+		}
+		if provider.Enabled {
+			enabled++
+		}
+	}
+	if enabled > 1 {
+		return safeMessageError{message: "只能启用一个对象存储配置"}
+	}
+	return nil
+}
+
+func hardCutPrivateStorageProviders(providers []model.StorageProvider) []model.StorageProvider {
+	result := make([]model.StorageProvider, 0, 1)
+	for _, provider := range providers {
+		if provider.Type != model.StorageProviderTypeS3 {
+			continue
 		}
 		if !provider.Enabled {
 			continue
 		}
-		if enabledType == "" {
-			enabledType = provider.Type
+		normalized := normalizeStorageProvider(provider)
+		if normalized.ID == "" {
+			normalized.ID = uuid.NewString()
+		}
+		result = append(result, normalized)
+	}
+	return result
+}
+
+func storageEffectiveMode(storage model.PrivateStorageSetting) string {
+	if HasAdminStorageProvider(storage) {
+		return "server_sqlite_s3"
+	}
+	if validateServerPublicBaseURL(storage.ServerPublicBaseURL) == nil {
+		return "server_local"
+	}
+	return "local_indexeddb"
+}
+
+func keepPrivateStorageTestState(next *model.Settings, saved model.Settings) {
+	for i := range next.Private.Storage.Providers {
+		current := next.Private.Storage.Providers[i]
+		if storageProviderTestMatches(current) {
 			continue
 		}
-		if enabledType != provider.Type {
-			return safeMessageError{message: "S3/R2 与 WebDAV 不能同时启用"}
+		if matched, ok := findSavedStorageProvider(current, saved.Private.Storage.Providers, i); ok && storageProviderTestMatches(matched) && storageConnectionLocationDigest(matched) == storageConnectionLocationDigest(current) {
+			current.TestedAt = matched.TestedAt
+			current.TestedDigest = matched.TestedDigest
+			next.Private.Storage.Providers[i] = current
 		}
 	}
-	return nil
 }
 
 func normalizePrivateStorageSetting(setting model.PrivateStorageSetting) model.PrivateStorageSetting {
@@ -1231,12 +1283,21 @@ func normalizePrivateStorageSetting(setting model.PrivateStorageSetting) model.P
 		setting.CapacityLimitBytes = 9 * 1024 * 1024 * 1024
 	}
 	setting.CapacityCheck = normalizeStorageCapacityCheckSetting(setting.CapacityCheck)
+	setting.ServerPublicBaseURL = strings.TrimRight(strings.TrimSpace(setting.ServerPublicBaseURL), "/")
 	if setting.Providers == nil {
 		setting.Providers = []model.StorageProvider{}
+	}
+	if setting.LegacyProviders == nil {
+		setting.LegacyProviders = []model.StorageProvider{}
 	}
 	for i := range setting.Providers {
 		setting.Providers[i] = normalizeStorageProvider(setting.Providers[i])
 	}
+	for i := range setting.LegacyProviders {
+		setting.LegacyProviders[i] = normalizeStorageProvider(setting.LegacyProviders[i])
+		setting.LegacyProviders[i].Enabled = false
+	}
+	setting.Mode = storageEffectiveMode(setting)
 	return setting
 }
 
@@ -1253,6 +1314,7 @@ func normalizeStorageCapacityCheckSetting(setting model.StorageCapacityCheckSett
 
 func normalizeStorageProvider(provider model.StorageProvider) model.StorageProvider {
 	provider.Name = strings.TrimSpace(provider.Name)
+	provider.Vendor = strings.ToLower(strings.TrimSpace(provider.Vendor))
 	provider.Type = strings.ToLower(strings.TrimSpace(provider.Type))
 	if provider.Type == "" {
 		provider.Type = model.StorageProviderTypeS3
@@ -1267,8 +1329,16 @@ func normalizeStorageProvider(provider model.StorageProvider) model.StorageProvi
 		}
 	}
 	provider.Username = strings.TrimSpace(provider.Username)
-	if provider.Type == model.StorageProviderTypeS3 && provider.Region == "" {
+	provider.SessionToken = strings.TrimSpace(provider.SessionToken)
+	provider.S3Preset = strings.ToLower(strings.TrimSpace(provider.S3Preset))
+	if provider.S3Preset == "" {
+		provider.S3Preset = "custom"
+	}
+	if provider.Type == model.StorageProviderTypeS3 && provider.Region == "" && provider.Vendor != model.StorageVendorVolcengine && provider.Vendor != model.StorageVendorTencent {
 		provider.Region = "auto"
+	}
+	if provider.Type == model.StorageProviderTypeS3 {
+		provider = applyVendorLocation(provider)
 	}
 	if provider.ID == "" {
 		provider.ID = stableStorageProviderID(provider)

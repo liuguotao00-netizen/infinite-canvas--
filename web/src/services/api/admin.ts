@@ -361,6 +361,7 @@ export type AdminRiskEvent = {
 export type AdminStorageProvider = {
     id: string;
     name: string;
+    vendor?: string;
     type: "s3" | "webdav";
     endpoint: string;
     allowPrivateNetwork?: boolean;
@@ -369,6 +370,9 @@ export type AdminStorageProvider = {
     bucketInHost: boolean;
     accessKeyId: string;
     secretAccessKey: string;
+    sessionToken?: string;
+    s3Preset?: string;
+    pathStyle?: boolean;
     publicBaseUrl: string;
     pathPrefix: string;
     username: string;
@@ -379,6 +383,8 @@ export type AdminStorageProvider = {
     capacityBytes: number;
     capacityCheckedAt: string;
     capacityExceeded: boolean;
+    testedAt?: string;
+    testedDigest?: string;
 };
 
 export type AdminPrivateSettings = {
@@ -397,8 +403,11 @@ export type AdminPrivateSettings = {
     storage: {
         mode: string;
         allowUserGlobalProvider: boolean;
+        serverPublicBaseUrl: string;
+        userStorageQuotaBytes: number;
         autoSyncAllAssets: boolean;
         providers: AdminStorageProvider[];
+        legacyProviders?: AdminStorageProvider[];
         roundRobinCursor: number;
         capacityCheck: {
             enabled: boolean;
@@ -606,6 +615,17 @@ export type StorageCapacityResult = {
 
 export async function measureAdminStorageProvider(token: string, payload: { index: number; provider: AdminStorageProvider }) {
     return apiPost<StorageCapacityResult>("/api/admin/storage/measure", payload, token);
+}
+
+export type StorageConnectionTestResult = {
+    ok: boolean;
+    message: string;
+    testedAt: string;
+    testedDigest?: string;
+};
+
+export async function testAdminStorageProvider(token: string, payload: { index: number; provider: AdminStorageProvider }) {
+    return apiPost<StorageConnectionTestResult>("/api/admin/storage/test", payload, token);
 }
 
 export type AdminStorageObject = {

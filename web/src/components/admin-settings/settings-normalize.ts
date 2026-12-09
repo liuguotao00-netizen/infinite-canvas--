@@ -83,9 +83,12 @@ export function normalizePrivateSetting(setting: Partial<AdminSettings["private"
         },
         storage: {
             mode: setting.storage?.mode || "local_indexeddb",
-            allowUserGlobalProvider: setting.storage?.allowUserGlobalProvider === true,
+            allowUserGlobalProvider: false,
+            serverPublicBaseUrl: setting.storage?.serverPublicBaseUrl?.trim() || "",
+            userStorageQuotaBytes: Number(setting.storage?.userStorageQuotaBytes) || 0,
             autoSyncAllAssets: setting.storage?.autoSyncAllAssets === true,
-            providers: (setting.storage?.providers || []).map(normalizeStorageProvider),
+            providers: (setting.storage?.providers || []).map(normalizeStorageProvider).filter((item) => item.type === "s3"),
+            legacyProviders: (setting.storage?.legacyProviders || []).map(normalizeStorageProvider).filter((item) => item.type === "s3"),
             roundRobinCursor: Number(setting.storage?.roundRobinCursor) || 0,
             capacityCheck: {
                 enabled: setting.storage?.capacityCheck?.enabled === true,
@@ -113,6 +116,7 @@ export function normalizeStorageProvider(item: Partial<AdminStorageProvider> = {
         ...(type === "webdav" ? emptyWebDAVStorageProvider : emptyS3StorageProvider),
         ...item,
         id: item.id || "",
+        vendor: item.vendor || "",
         type,
         region: type === "s3" ? item.region || "auto" : "",
         weight: Math.max(1, Number(item.weight) || 1),
@@ -120,6 +124,11 @@ export function normalizeStorageProvider(item: Partial<AdminStorageProvider> = {
         capacityBytes: Number(item.capacityBytes) || 0,
         capacityCheckedAt: item.capacityCheckedAt || "",
         capacityExceeded: item.capacityExceeded === true,
+        testedAt: item.testedAt || "",
+        testedDigest: item.testedDigest || "",
+        sessionToken: item.sessionToken || "",
+        s3Preset: item.s3Preset || "custom",
+        pathStyle: item.pathStyle === true,
     };
 }
 

@@ -272,7 +272,7 @@ function reportStorageSyncFailure(error: unknown) {
 
 export function canUseGlobalStorage(config: StorageConfig) {
     const user = useUserStore.getState().user;
-    return config.mode === "server_sqlite_s3" && Boolean(user && user.role !== "guest" && (user.role === "admin" || config.allowUserGlobalProvider));
+    return (config.mode === "server_sqlite_s3" || config.mode === "server_local") && Boolean(user && user.role !== "guest");
 }
 
 function isLocalNetworkHost(hostname: string) {

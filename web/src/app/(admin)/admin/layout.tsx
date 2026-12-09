@@ -1,6 +1,6 @@
 "use client";
 
-import { ApiOutlined, AppstoreOutlined, AuditOutlined, CloudServerOutlined, ClusterOutlined, FileTextOutlined, GiftOutlined, GlobalOutlined, HomeOutlined, LogoutOutlined, MessageOutlined, PictureOutlined, SettingOutlined, SafetyOutlined, ShoppingOutlined, ThunderboltOutlined, ToolOutlined, TransactionOutlined, UserOutlined, PartitionOutlined, UnorderedListOutlined } from "@ant-design/icons";
+import { ApiOutlined, AppstoreOutlined, AuditOutlined, CloudServerOutlined, ClusterOutlined, DatabaseOutlined, FileTextOutlined, GiftOutlined, GlobalOutlined, HomeOutlined, LogoutOutlined, MessageOutlined, PictureOutlined, SettingOutlined, SafetyOutlined, ShoppingOutlined, ThunderboltOutlined, ToolOutlined, TransactionOutlined, UserOutlined, PartitionOutlined, UnorderedListOutlined } from "@ant-design/icons";
 import { Button, Flex, Layout, Menu, Typography, theme } from "antd";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
@@ -63,6 +63,7 @@ const adminMenuGroups = [
         icon: <SettingOutlined />,
         children: [
             { key: "/admin/public", label: "公开配置", icon: <GlobalOutlined />, title: "公开配置" },
+            { key: "/admin/storage-settings", label: "存储设置", icon: <DatabaseOutlined />, title: "存储设置" },
             { key: "/admin/settings", label: "系统设置", icon: <SettingOutlined />, title: "系统设置" },
         ],
     },

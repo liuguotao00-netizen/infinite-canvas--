@@ -33,9 +33,12 @@ export const emptySettings: AdminSettings = {
         auth: { sms: emptySmsAuth() },
         storage: {
             mode: "local_indexeddb",
-            allowUserGlobalProvider: true,
+            allowUserGlobalProvider: false,
+            serverPublicBaseUrl: "",
+            userStorageQuotaBytes: 0,
             autoSyncAllAssets: false,
             providers: [],
+            legacyProviders: [],
             roundRobinCursor: 0,
             capacityCheck: { enabled: false, cron: "0 */6 * * *" },
             capacityLimitBytes: 9 * 1024 * 1024 * 1024,
@@ -70,6 +73,9 @@ export const emptyS3StorageProvider: AdminStorageProvider = {
     bucketInHost: false,
     accessKeyId: "",
     secretAccessKey: "",
+    sessionToken: "",
+    s3Preset: "custom",
+    pathStyle: false,
     publicBaseUrl: "",
     pathPrefix: "canvas",
     username: "",
@@ -80,6 +86,8 @@ export const emptyS3StorageProvider: AdminStorageProvider = {
     capacityBytes: 0,
     capacityCheckedAt: "",
     capacityExceeded: false,
+    testedAt: "",
+    testedDigest: "",
 };
 
 export const emptyWebDAVStorageProvider: AdminStorageProvider = { ...emptyS3StorageProvider, name: "", type: "webdav", region: "", allowPrivateNetwork: false };

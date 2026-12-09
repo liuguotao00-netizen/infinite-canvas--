@@ -1,9 +1,10 @@
 "use client";
 
-import { DeleteOutlined } from "@ant-design/icons";
-import { Button, Card, Col, Flex, Form, Input, InputNumber, Row, Switch, Typography, type FormInstance, type FormListFieldData } from "antd";
-
+import { DeleteOutlined, QuestionCircleOutlined } from "@ant-design/icons";
+import { Button, Card, Col, Flex, Form, Input, InputNumber, Row, Select, Switch, Tooltip, Typography, type FormInstance, type FormListFieldData } from "antd";
 import { formatStorageBytes } from "@/components/admin-settings/settings-normalize";
+import { inferProviderVendor, storageVendorLabel } from "@/lib/storage-vendor";
+import { accessKeyIdLabel, accessKeySecretLabel, S3_PRESET_HINTS, S3_PRESET_OPTIONS, VOLCENGINE_TOS_REGION_HINT, type S3Preset } from "@/lib/storage-vendor-fields";
 import type { AdminSettings, AdminStorageProvider } from "@/services/api/admin";
 
 type StorageProviderCardProps = {
@@ -12,145 +13,207 @@ type StorageProviderCardProps = {
     form: FormInstance<AdminSettings>;
     measuring: boolean;
     onMeasure: () => void;
-    onRemove: () => void;
+    testing?: boolean;
+    onTest?: () => void;
+    connectionOk?: boolean;
+    connectionMessage?: string;
+    onRemove?: () => void;
+    hideRemove?: boolean;
 };
 
-export function StorageProviderCard({ field, provider, form, measuring, onMeasure, onRemove }: StorageProviderCardProps) {
-    const isWebDAV = provider.type === "webdav";
-    const weightField = (
-        <Col xs={24} md={3}>
-            <Form.Item name={[field.name, "weight"]} label="权重">
-                <InputNumber min={1} className="!w-full" />
-            </Form.Item>
-        </Col>
+function FieldLabel({ title, tip }: { title: string; tip?: string }) {
+    if (!tip) return title;
+    return (
+        <Flex align="center" gap={6}>
+            <span>{title}</span>
+            <Tooltip title={tip}>
+                <QuestionCircleOutlined className="cursor-help text-sm font-normal text-stone-400" aria-label={`${title}说明`} />
+            </Tooltip>
+        </Flex>
     );
+}
+
+export function StorageProviderCard({
+    field,
+    provider,
+    form,
+    measuring,
+    onMeasure,
+    testing,
+    onTest,
+    connectionOk,
+    connectionMessage,
+    onRemove,
+    hideRemove,
+}: StorageProviderCardProps) {
+    const vendor = inferProviderVendor(provider) || "s3";
+    const cardTitle = storageVendorLabel(vendor);
+    const item = (key: keyof AdminStorageProvider) => ["private", "storage", "providers", field.name, key] as const;
+    const s3Preset = ((Form.useWatch(item("s3Preset"), form) as S3Preset | undefined) || provider.s3Preset || "custom") as S3Preset;
+    const endpointLabel = vendor === "qiniu" ? "上传 Endpoint" : "Endpoint";
+    const endpointPlaceholder =
+        vendor === "s3"
+            ? S3_PRESET_HINTS[s3Preset].endpoint
+            : vendor === "tencent"
+              ? "https://cos.ap-guangzhou.myqcloud.com"
+              : vendor === "qiniu"
+                ? "https://s3.cn-east-1.qiniucs.com"
+                : vendor === "volcengine"
+                  ? "https://tos-s3-cn-beijing.volces.com"
+                  : "https://oss-cn-hangzhou.aliyuncs.com";
+    const regionTip =
+        vendor === "volcengine"
+            ? `Endpoint 留空时由 Region 自动生成。可选地域：${VOLCENGINE_TOS_REGION_HINT}。`
+            : vendor === "tencent"
+              ? "Endpoint 留空时由 Region 自动生成。"
+              : undefined;
+    const endpointTip =
+        vendor === "tencent"
+            ? "可留空并由 Region 生成，也可填写完整 COS Endpoint。"
+            : vendor === "volcengine"
+              ? `可留空并由 Region 生成。可选地域：${VOLCENGINE_TOS_REGION_HINT}。`
+              : vendor === "s3"
+                ? S3_PRESET_HINTS[s3Preset].help
+                : "必须填写完整的 http/https 地址。";
+    const hasSavedSecret = Boolean(provider.testedDigest || provider.secretAccessKey);
 
     return (
         <Card
             size="small"
-            title={isWebDAV ? "WebDAV" : "S3/R2"}
+            title={cardTitle}
             extra={
-                <Flex gap={8}>
+                <Flex gap={8} wrap>
+                    {onTest ? (
+                        <Button size="small" type={connectionOk ? "default" : "primary"} loading={testing} onClick={onTest}>
+                            {connectionOk ? "重新测试" : "连接测试"}
+                        </Button>
+                    ) : null}
                     <Button size="small" loading={measuring} onClick={onMeasure}>
                         统计容量
                     </Button>
-                    <Button danger size="small" icon={<DeleteOutlined />} onClick={onRemove} />
+                    {!hideRemove && onRemove ? <Button danger size="small" icon={<DeleteOutlined />} onClick={onRemove} /> : null}
                 </Flex>
             }
         >
-            <Form.Item name={[field.name, "type"]} hidden>
+            {connectionMessage ? (
+                <Typography.Paragraph className="!mb-3 text-sm" type={connectionOk ? "success" : "secondary"}>
+                    {connectionMessage}
+                </Typography.Paragraph>
+            ) : provider.testedAt ? (
+                <Typography.Paragraph className="!mb-3 text-sm" type="success">
+                    已测通（{provider.testedAt}）· 修改接入信息后需重新测试再保存
+                </Typography.Paragraph>
+            ) : (
+                <Typography.Paragraph type="secondary" className="!mb-3 text-sm">
+                    保存前须通过连接测试（结果写入配置 digest；写入/读取/删除探针）。
+                </Typography.Paragraph>
+            )}
+            <Form.Item name={item("type")} hidden>
+                <Input />
+            </Form.Item>
+            <Form.Item name={item("vendor")} hidden>
                 <Input />
             </Form.Item>
             <Row gutter={12}>
+                {vendor === "s3" ? (
+                    <Col xs={24} md={6}>
+                        <Form.Item name={item("s3Preset")} label={<FieldLabel title="S3 预设" tip={S3_PRESET_HINTS[s3Preset].help} />}>
+                            <Select
+                                options={S3_PRESET_OPTIONS}
+                                onChange={(preset: S3Preset) => {
+                                    const hints = S3_PRESET_HINTS[preset];
+                                    form.setFieldValue(item("region"), hints.region);
+                                    form.setFieldValue(item("endpoint"), hints.endpoint);
+                                }}
+                            />
+                        </Form.Item>
+                    </Col>
+                ) : null}
                 <Col xs={24} md={6}>
-                    <Form.Item name={[field.name, "name"]} label="名称">
-                        <Input placeholder={isWebDAV ? "WebDAV" : "Cloudflare R2"} />
+                    <Form.Item name={item("name")} label="名称">
+                        <Input placeholder={cardTitle} />
                     </Form.Item>
                 </Col>
-                <Col xs={24} md={isWebDAV ? 8 : 6}>
-                    <Form.Item name={[field.name, "endpoint"]} label={isWebDAV ? "WebDAV 地址" : "Endpoint"}>
-                        <Input placeholder={isWebDAV ? "https://dav.example.com/webdav" : "https://<account>.r2.cloudflarestorage.com"} />
+                <Col xs={24} md={6}>
+                    <Form.Item name={item("region")} label={<FieldLabel title="Region" tip={regionTip} />}>
+                        <Input placeholder={vendor === "s3" ? S3_PRESET_HINTS[s3Preset].region : vendor === "volcengine" ? "cn-beijing" : vendor === "tencent" ? "ap-guangzhou" : vendor === "qiniu" ? "cn-east-1" : "oss-cn-hangzhou"} />
                     </Form.Item>
                 </Col>
-                {isWebDAV && (
-                    <Col xs={24} md={3}>
-                        <Form.Item name={[field.name, "allowPrivateNetwork"]} label="允许内网" valuePropName="checked">
-                            <Switch />
+                <Col xs={24} md={6}>
+                    <Form.Item name={item("bucket")} label="Bucket">
+                        <Input placeholder={vendor === "qiniu" ? "七牛云存储空间名称" : "对象存储 Bucket"} />
+                    </Form.Item>
+                </Col>
+                <Col xs={24} md={12}>
+                    <Form.Item name={item("endpoint")} label={<FieldLabel title={endpointLabel} tip={endpointTip} />}>
+                        <Input placeholder={endpointPlaceholder} />
+                    </Form.Item>
+                </Col>
+                {vendor === "s3" ? (
+                    <Col xs={24} md={4}>
+                        <Form.Item name={item("pathStyle")} label={<FieldLabel title="Path Style" tip="开启后强制 path-style。" />} valuePropName="checked">
+                            <Switch checkedChildren="强制" unCheckedChildren="自动" />
+                        </Form.Item>
+                    </Col>
+                ) : (
+                    <Col xs={24} md={4}>
+                        <Form.Item name={item("bucketInHost")} label="路径 / 子域名" valuePropName="checked">
+                            <Switch disabled={vendor === "volcengine" || vendor === "aliyun"} />
                         </Form.Item>
                     </Col>
                 )}
-                {!isWebDAV && (
-                    <>
-                        <Col xs={24} md={3}>
-                            <Form.Item name={[field.name, "region"]} label="Region">
-                                <Input placeholder="auto" />
-                            </Form.Item>
-                        </Col>
-                        <Col xs={24} md={3}>
-                            <Form.Item name={[field.name, "bucket"]} label="Bucket">
-                                <Input />
-                            </Form.Item>
-                        </Col>
-                        <Col xs={24} md={3}>
-                            <Form.Item name={[field.name, "bucketInHost"]} label="路径 / 子域名" valuePropName="checked">
-                                <Switch />
-                            </Form.Item>
-                        </Col>
-                    </>
-                )}
-                <Col xs={24} md={isWebDAV ? 4 : 3}>
-                    <Form.Item name={[field.name, "enabled"]} label="启用" valuePropName="checked">
-                        <Switch
-                            onChange={(checked) => {
-                                if (!checked) return;
-                                const providers = form.getFieldValue(["private", "storage", "providers"]) || [];
-                                const type = form.getFieldValue(["private", "storage", "providers", field.name, "type"]);
-                                providers.forEach((item: AdminStorageProvider, i: number) => {
-                                    if (i !== field.name && item.type !== type) {
-                                        form.setFieldValue(["private", "storage", "providers", i, "enabled"], false);
-                                    }
-                                });
-                            }}
-                        />
+                <Col xs={24} md={4}>
+                    <Form.Item name={item("enabled")} label="启用" valuePropName="checked">
+                        <Switch disabled />
                     </Form.Item>
                 </Col>
-                {isWebDAV && weightField}
-                {isWebDAV ? (
-                    <>
-                        <Col xs={24} md={6}>
-                            <Form.Item name={[field.name, "pathPrefix"]} label="远程目录">
-                                <Input placeholder="请输入远程目录" />
-                            </Form.Item>
-                        </Col>
-                        <Col xs={24} md={6}>
-                            <Form.Item name={[field.name, "username"]} label="用户名">
-                                <Input />
-                            </Form.Item>
-                        </Col>
-                        <Col xs={24} md={6}>
-                            <Form.Item name={[field.name, "password"]} label="密码 / 应用密码">
-                                <Input.Password placeholder="留空沿用已保存密码" />
-                            </Form.Item>
-                        </Col>
-                        <Col xs={0} md={6} />
-                    </>
-                ) : (
-                    <>
-                        <Col xs={24} md={6}>
-                            <Form.Item name={[field.name, "accessKeyId"]} label="Access Key ID">
-                                <Input />
-                            </Form.Item>
-                        </Col>
-                        <Col xs={24} md={6}>
-                            <Form.Item name={[field.name, "secretAccessKey"]} label="Secret Access Key">
-                                <Input.Password placeholder="留空沿用已保存密钥" />
-                            </Form.Item>
-                        </Col>
-                        <Col xs={24} md={6}>
-                            <Form.Item name={[field.name, "publicBaseUrl"]} label="公开访问域名">
-                                <Input placeholder="可选，不填则走后端代理读取" />
-                            </Form.Item>
-                        </Col>
-                        <Col xs={24} md={3}>
-                            <Form.Item name={[field.name, "pathPrefix"]} label="路径前缀">
-                                <Input placeholder="canvas" />
-                            </Form.Item>
-                        </Col>
-                        {weightField}
-                    </>
-                )}
+                <Col xs={24} md={6}>
+                    <Form.Item name={item("accessKeyId")} label={accessKeyIdLabel(vendor)}>
+                        <Input autoComplete="off" />
+                    </Form.Item>
+                </Col>
+                <Col xs={24} md={6}>
+                    <Form.Item
+                        name={item("secretAccessKey")}
+                        label={<FieldLabel title={hasSavedSecret ? `${accessKeySecretLabel(vendor)}（已保存）` : accessKeySecretLabel(vendor)} tip="只在新增或替换当前厂商密钥时填写。" />}
+                    >
+                        <Input.Password autoComplete="new-password" placeholder={hasSavedSecret ? "留空沿用已保存密钥" : accessKeySecretLabel(vendor)} />
+                    </Form.Item>
+                </Col>
+                {vendor === "s3" ? (
+                    <Col xs={24} md={6}>
+                        <Form.Item name={item("sessionToken")} label={<FieldLabel title="Session Token（可选）" tip="使用临时凭证时填写。" />}>
+                            <Input.Password autoComplete="new-password" placeholder="临时凭证 Session Token" />
+                        </Form.Item>
+                    </Col>
+                ) : null}
+                <Col xs={24} md={6}>
+                    <Form.Item name={item("publicBaseUrl")} label="公开访问域名">
+                        <Input placeholder="可选，不填则走后端代理读取" />
+                    </Form.Item>
+                </Col>
+                <Col xs={24} md={3}>
+                    <Form.Item name={item("pathPrefix")} label="路径前缀">
+                        <Input placeholder="canvas" />
+                    </Form.Item>
+                </Col>
+                <Col xs={24} md={3}>
+                    <Form.Item name={item("weight")} label="权重">
+                        <InputNumber min={1} className="!w-full" />
+                    </Form.Item>
+                </Col>
                 <Col xs={24} md={4}>
                     <Form.Item label="已用容量">
-                        <Typography.Text>{formatStorageBytes(form.getFieldValue(["private", "storage", "providers", field.name, "capacityBytes"]) || 0)}</Typography.Text>
+                        <Typography.Text>{formatStorageBytes(form.getFieldValue(item("capacityBytes")) || 0)}</Typography.Text>
                     </Form.Item>
                 </Col>
                 <Col xs={24} md={5}>
-                    <Form.Item name={[field.name, "capacityCheckedAt"]} label="统计时间">
+                    <Form.Item name={item("capacityCheckedAt")} label="统计时间">
                         <Input disabled />
                     </Form.Item>
                 </Col>
                 <Col xs={24} md={3}>
-                    <Form.Item name={[field.name, "capacityExceeded"]} label="超限" valuePropName="checked">
+                    <Form.Item name={item("capacityExceeded")} label="超限" valuePropName="checked">
                         <Switch disabled />
                     </Form.Item>
                 </Col>

@@ -1,16 +1,19 @@
 "use client";
 
-import { Copy, Download, PencilLine, Search, Trash2 } from "lucide-react";
+import { Copy, Download, PencilLine, Plus, Search, Trash2, Upload } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { App, Button, Card, Drawer, Empty, Image, Input, Modal, Pagination, Select, Space, Tag, Typography } from "antd";
+import { App, Button, Drawer, Empty, Image, Input, Modal, Pagination, Space, Spin, Tag, Typography } from "antd";
 import { saveAs } from "file-saver";
 
+import { AssetFilterGroup } from "@/components/assets/asset-filter-group";
+import { AssetFormModal } from "@/components/assets/asset-form-modal";
+import { StorageCapacityBar } from "@/components/storage/storage-capacity-bar";
 import { useCopyText } from "@/hooks/use-copy-text";
+import { useUserStorageUsage } from "@/hooks/use-user-storage-usage";
 import { formatBytes } from "@/lib/image-utils";
-import { cn } from "@/lib/utils";
 import { useAssetStore, type Asset, type AssetKind } from "@/stores/use-asset-store";
 import { exportAssets, readAssetPackage } from "./asset-transfer";
-import { AssetFormModal } from "@/components/assets/asset-form-modal";
+import "./assets-page.css";
 
 const kindOptions = [
     { label: "全部", value: "all" },
@@ -25,6 +28,8 @@ export default function AssetsPage() {
     const copyText = useCopyText();
     const assetInputRef = useRef<HTMLInputElement>(null);
     const assets = useAssetStore((state) => state.assets);
+    const accountAssetsReady = useAssetStore((state) => state.accountAssetsReady);
+    const { usage: storageUsage, loading: storageUsageLoading } = useUserStorageUsage(accountAssetsReady);
     const addAsset = useAssetStore((state) => state.addAsset);
     const removeAsset = useAssetStore((state) => state.removeAsset);
     const [keyword, setKeyword] = useState("");
@@ -117,18 +122,39 @@ export default function AssetsPage() {
         setDeletingAsset(null);
     };
 
+    const categoryOptions = useMemo(() => [{ label: "全部", value: "" }, ...categories.map((category) => ({ label: category, value: category }))], [categories]);
+    const tagOptions = useMemo(() => [{ label: "全部", value: "" }, ...tags.map((tag) => ({ label: tag, value: tag }))], [tags]);
+
+    const kindCounts = useMemo(() => buildFilterCounts(validAssets, keyword, kindFilter, categoryFilter, tagFilters, "kind", kindOptions), [validAssets, keyword, kindFilter, categoryFilter, tagFilters]);
+    const categoryCounts = useMemo(() => buildFilterCounts(validAssets, keyword, kindFilter, categoryFilter, tagFilters, "category", categoryOptions), [validAssets, keyword, kindFilter, categoryFilter, tagFilters, categoryOptions]);
+    const tagCounts = useMemo(() => buildFilterCounts(validAssets, keyword, kindFilter, categoryFilter, tagFilters, "tag", tagOptions), [validAssets, keyword, kindFilter, categoryFilter, tagFilters, tagOptions]);
+
+    if (!accountAssetsReady) {
+        return (
+            <div className="flex h-full items-center justify-center bg-background">
+                <Spin size="large" />
+            </div>
+        );
+    }
+
     return (
         <div className="flex h-full flex-col overflow-hidden bg-background text-stone-900 dark:text-stone-100">
-            <main className="min-h-0 flex-1 overflow-y-auto bg-[radial-gradient(#e5e7eb_1px,transparent_1px)] px-6 py-8 [background-size:16px_16px] dark:bg-[radial-gradient(rgba(245,245,244,.14)_1px,transparent_1px)]">
-                <div className="pb-8">
-                    <div className="mx-auto max-w-5xl text-center">
-                        <h1 className="text-4xl font-semibold tracking-tight text-stone-950 dark:text-stone-100">我的素材</h1>
-                        <p className="mt-3 text-sm text-stone-500 dark:text-stone-400">收藏和管理常用素材，按类型、标题、分类和标签快速查找。</p>
-                    </div>
+            <main className="assets-library-page min-h-0 flex-1 overflow-y-auto bg-[radial-gradient(#e5e7eb_1px,transparent_1px)] px-4 py-5 sm:px-6 [background-size:16px_16px] dark:bg-[radial-gradient(rgba(245,245,244,.14)_1px,transparent_1px)]">
+                <div className="mx-auto flex w-full max-w-7xl flex-col gap-5">
+                    <h1 className="assets-page-title">我的素材</h1>
 
-                    <div className="mx-auto mt-8 w-full max-w-2xl">
+                    <section className="collection-toolbar" aria-label="搜索与操作">
+                        <div className="collection-toolbar-storage">
+                            <StorageCapacityBar
+                                variant="compact"
+                                loading={storageUsageLoading}
+                                usedBytes={storageUsage?.bytes ?? 0}
+                                quotaBytes={storageUsage?.quotaBytes ?? 0}
+                            />
+                        </div>
+                        <div className="collection-toolbar-actions">
                         <Input.Search
-                            className="w-full"
+                            className="collection-toolbar-search"
                             size="large"
                             allowClear
                             prefix={<Search className="size-4 text-stone-400" />}
@@ -143,108 +169,82 @@ export default function AssetsPage() {
                                 setKeyword(value);
                             }}
                         />
-                    </div>
-
-                    <div className="mx-auto mt-6 grid max-w-6xl gap-3 text-left">
-                        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                            <div className="grid gap-2 sm:grid-cols-[56px_minmax(0,1fr)] sm:items-center">
-                                <div className="text-xs font-medium text-stone-500 dark:text-stone-400">类型</div>
-                                <div className="flex flex-wrap gap-2">
-                                    {kindOptions.map((option) => (
-                                        <Tag.CheckableTag
-                                            key={option.value}
-                                            checked={kindFilter === option.value}
-                                            className={cn("prompt-filter-tag", kindFilter === option.value && "is-active")}
-                                            onChange={() => {
-                                                setPage(1);
-                                                setKindFilter(option.value as AssetKind | "all");
-                                            }}
-                                        >
-                                            {option.label}
-                                        </Tag.CheckableTag>
-                                    ))}
-                                </div>
-                            </div>
-                            <div className="flex flex-wrap gap-4">
-                                <button
-                                    type="button"
-                                    className="cursor-pointer text-sm font-medium text-stone-700 underline-offset-4 hover:underline focus-visible:outline-none focus-visible:underline dark:text-stone-300"
-                                    onClick={() => void exportAllAssets()}
-                                >
-                                    导出素材
-                                </button>
-                                <button
-                                    type="button"
-                                    className="cursor-pointer text-sm font-medium text-stone-700 underline-offset-4 hover:underline focus-visible:outline-none focus-visible:underline dark:text-stone-300"
-                                    onClick={() => assetInputRef.current?.click()}
-                                >
-                                    导入素材
-                                </button>
-                                <button
-                                    type="button"
-                                    className="cursor-pointer text-sm font-medium text-stone-700 underline-offset-4 hover:underline focus-visible:outline-none focus-visible:underline dark:text-stone-300"
-                                    onClick={openCreate}
-                                >
-                                    新增素材
-                                </button>
-                            </div>
+                        <Button size="large" icon={<Upload className="size-4" />} onClick={() => assetInputRef.current?.click()}>
+                            导入素材
+                        </Button>
+                        <Button size="large" icon={<Download className="size-4" />} onClick={() => void exportAllAssets()}>
+                            导出素材
+                        </Button>
+                        <Button type="primary" size="large" icon={<Plus className="size-4" />} onClick={openCreate}>
+                            新增素材
+                        </Button>
                         </div>
-                        <div className="grid gap-2 sm:grid-cols-[56px_minmax(0,1fr)] sm:items-center">
-                            <div className="text-xs font-medium text-stone-500 dark:text-stone-400">分类</div>
-                            <div className="thin-scrollbar flex max-h-[112px] flex-wrap gap-2 overflow-y-auto pr-1">
-                                {["", ...categories].map((category) => (
-                                    <Tag.CheckableTag key={category || "all"} checked={categoryFilter === category} className={cn("prompt-filter-tag", categoryFilter === category && "is-active")} onChange={() => {
+                    </section>
+
+                    <div className="assets-collection-layout">
+                        <aside className="assets-collection-filters" aria-label="筛选">
+                            <div className="assets-collection-filter-scroll thin-scrollbar">
+                                <AssetFilterGroup
+                                    title="类型"
+                                    options={kindOptions}
+                                    value={kindFilter}
+                                    counts={kindCounts}
+                                    onChange={(value) => {
                                         setPage(1);
-                                        setCategoryFilter(category);
-                                    }}>
-                                        {category || "全部"}
-                                    </Tag.CheckableTag>
+                                        setKindFilter(value as AssetKind | "all");
+                                    }}
+                                />
+                                <AssetFilterGroup
+                                    title="分类"
+                                    options={categoryOptions}
+                                    value={categoryFilter}
+                                    counts={categoryCounts}
+                                    onChange={(value) => {
+                                        setPage(1);
+                                        setCategoryFilter(value);
+                                    }}
+                                />
+                                <AssetFilterGroup
+                                    title="标签"
+                                    options={tagOptions}
+                                    counts={tagCounts}
+                                    multi
+                                    selectedValues={tagFilters}
+                                    onToggleMulti={(value) => {
+                                        setPage(1);
+                                        if (!value) {
+                                            setTagFilters([]);
+                                            return;
+                                        }
+                                        setTagFilters((items) => (items.includes(value) ? items.filter((item) => item !== value) : [...items, value]));
+                                    }}
+                                />
+                            </div>
+                        </aside>
+
+                        <div className="assets-library-main flex flex-col gap-5">
+                            <div className="assets-library-grid">
+                                {visibleAssets.map((asset) => (
+                                    <AssetCard key={asset.id} asset={asset} onOpen={() => setPreviewAsset(asset)} onEdit={() => openEdit(asset)} onCopy={copyAssetText} onDownload={downloadAsset} onDelete={() => setDeletingAsset(asset)} />
                                 ))}
                             </div>
-                        </div>
-                        <div className="grid gap-2 sm:grid-cols-[56px_minmax(0,1fr)] sm:items-center">
-                            <div className="text-xs font-medium text-stone-500 dark:text-stone-400">标签</div>
-                            <div className="thin-scrollbar flex max-h-[112px] flex-wrap gap-2 overflow-y-auto pr-1">
-                                <Tag.CheckableTag checked={tagFilters.length === 0} className={cn("prompt-filter-tag", tagFilters.length === 0 && "is-active")} onChange={() => {
-                                    setPage(1);
-                                    setTagFilters([]);
-                                }}>
-                                    全部
-                                </Tag.CheckableTag>
-                                {tags.map((tag) => (
-                                    <Tag.CheckableTag key={tag} checked={tagFilters.includes(tag)} className={cn("prompt-filter-tag", tagFilters.includes(tag) && "is-active")} onChange={() => {
-                                        setPage(1);
-                                        setTagFilters((items) => items.includes(tag) ? items.filter((item) => item !== tag) : [...items, tag]);
-                                    }}>
-                                        {tag}
-                                    </Tag.CheckableTag>
-                                ))}
+
+                            {!visibleAssets.length ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有找到素材" className="py-20" /> : null}
+
+                            <div className="flex justify-center">
+                                <Pagination
+                                    current={page}
+                                    pageSize={pageSize}
+                                    total={filteredAssets.length}
+                                    showSizeChanger
+                                    pageSizeOptions={[12, 24, 48, 96]}
+                                    onChange={(nextPage, nextPageSize) => {
+                                        setPage(nextPage);
+                                        setPageSize(nextPageSize);
+                                    }}
+                                />
                             </div>
                         </div>
-                    </div>
-                </div>
-
-                <div className="mx-auto flex max-w-7xl flex-col gap-5">
-                    <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-                        {visibleAssets.map((asset) => (
-                            <AssetCard key={asset.id} asset={asset} onOpen={() => setPreviewAsset(asset)} onEdit={() => openEdit(asset)} onCopy={copyAssetText} onDownload={downloadAsset} onDelete={() => setDeletingAsset(asset)} />
-                        ))}
-                    </div>
-
-                    {!visibleAssets.length ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有找到素材" className="py-20" /> : null}
-
-                    <div className="flex justify-center">
-                        <Pagination
-                            current={page}
-                            pageSize={pageSize}
-                            total={filteredAssets.length}
-                            showSizeChanger
-                            pageSizeOptions={[12, 24, 48, 96]}
-                            onChange={(nextPage, nextPageSize) => {
-                                setPage(nextPage);
-                                setPageSize(nextPageSize);
-                            }}
-                        />
                     </div>
                 </div>
             </main>
@@ -266,22 +266,16 @@ function AssetCard({ asset, onOpen, onEdit, onCopy, onDownload, onDelete }: { as
     const cover = asset.coverUrl || (asset.kind === "image" ? asset.data.dataUrl : "");
     const summary = assetSummary(asset);
     return (
-        <Card
-            hoverable
-            className="overflow-hidden"
-            styles={{ body: { padding: 0 } }}
-            cover={
-                <button type="button" className="block w-full text-left" onClick={onOpen}>
-                    {cover ? (
-                        <img src={cover} alt={asset.title} className="aspect-[4/3] w-full object-cover" />
-                    ) : asset.kind === "video" ? (
-                        <video src={asset.data.url + "#t=0.1"} muted playsInline preload="metadata" className="aspect-[4/3] w-full object-cover" />
-                    ) : (
-                        <div className="flex aspect-[4/3] items-center justify-center bg-stone-100 p-5 text-center text-sm leading-6 text-stone-600 dark:bg-stone-900 dark:text-stone-300">{asset.kind === "text" ? asset.data.content : "暂无封面"}</div>
-                    )}
-                </button>
-            }
-        >
+        <article className="asset-library-card">
+            <button type="button" className="asset-library-card-media block w-full text-left" onClick={onOpen}>
+                {cover ? (
+                    <img src={cover} alt={asset.title} className="h-full w-full object-cover" />
+                ) : asset.kind === "video" ? (
+                    <video src={asset.data.url + "#t=0.1"} muted playsInline preload="metadata" className="h-full w-full object-cover" />
+                ) : (
+                    <div className="flex h-full items-center justify-center p-5 text-center text-sm leading-6 text-stone-600 dark:text-stone-300">{asset.kind === "text" ? asset.data.content : "暂无封面"}</div>
+                )}
+            </button>
             <button type="button" className="block w-full text-left" onClick={onOpen}>
                 <div className="p-4">
                     <div className="flex items-start justify-between gap-3">
@@ -327,7 +321,7 @@ function AssetCard({ asset, onOpen, onEdit, onCopy, onDownload, onDelete }: { as
                     删除
                 </Button>
             </div>
-        </Card>
+        </article>
     );
 }
 
@@ -408,4 +402,37 @@ function assetKindLabel(kind: AssetKind) {
     if (kind === "video") return "视频";
     if (kind === "audio") return "音频";
     return "文本";
+}
+
+function buildFilterCounts(
+    assets: Asset[],
+    keyword: string,
+    kindFilter: AssetKind | "all",
+    categoryFilter: string,
+    tagFilters: string[],
+    dimension: "kind" | "category" | "tag",
+    options: Array<{ label: string; value: string }>,
+) {
+    const query = keyword.trim().toLowerCase();
+    const matches = (asset: Asset, override: { kind?: AssetKind | "all"; category?: string; tag?: string }) => {
+        const kind = override.kind ?? kindFilter;
+        const category = override.category ?? categoryFilter;
+        if (kind !== "all" && asset.kind !== kind) return false;
+        if (category && asset.category !== category) return false;
+        if (dimension !== "tag" && tagFilters.length && !tagFilters.some((tag) => asset.tags.includes(tag))) return false;
+        if (dimension === "tag" && override.tag && !asset.tags.includes(override.tag)) return false;
+        if (query && !assetSearchText(asset).includes(query)) return false;
+        return true;
+    };
+    const counts = new Map<string, number>();
+    options.forEach((option) => {
+        if (dimension === "kind") {
+            counts.set(option.value, assets.filter((asset) => matches(asset, { kind: option.value as AssetKind | "all" })).length);
+        } else if (dimension === "category") {
+            counts.set(option.value, assets.filter((asset) => matches(asset, { category: option.value })).length);
+        } else {
+            counts.set(option.value, option.value === "" ? assets.filter((asset) => matches(asset, {})).length : assets.filter((asset) => matches(asset, { tag: option.value })).length);
+        }
+    });
+    return counts;
 }

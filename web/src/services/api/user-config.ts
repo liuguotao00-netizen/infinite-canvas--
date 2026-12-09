@@ -18,8 +18,13 @@ export async function fetchUserConfig(token: string) {
     return apiGet<UserConfigPayload>("/api/v1/user-config", undefined, token);
 }
 
+export type UserStorageUsage = {
+    bytes: number;
+    quotaBytes?: number;
+};
+
 export async function fetchUserStorageUsage(token: string) {
-    return apiGet<{ bytes: number }>("/api/v1/storage/usage", undefined, token);
+    return apiGet<UserStorageUsage>("/api/v1/storage/usage", undefined, token);
 }
 
 export async function syncUserModelConfig(token: string, config: AiConfig, workflowChannels?: WorkflowChannelData[], channelTranslations?: ChannelTranslation[]) {

@@ -86,7 +86,8 @@ func canUseGlobalStorage(ctx context.Context, storage model.PrivateStorageSettin
 	if !ok || user.ID == "" || user.Role == model.UserRoleGuest {
 		return false
 	}
-	return user.Role == model.UserRoleAdmin || storage.AllowUserGlobalProvider
+	_ = storage
+	return user.Role != model.UserRoleGuest
 }
 
 // HasActiveCloudStorage 判断当前请求是否有可用的系统云存储。
@@ -97,7 +98,7 @@ func HasActiveCloudStorage(ctx context.Context) (bool, error) {
 	}
 	settings = normalizeSettings(settings)
 	storage := normalizePrivateStorageSetting(settings.Private.Storage)
-	return canUseGlobalStorage(ctx, storage) && HasAdminStorageProvider(storage), nil
+	return canUseGlobalStorage(ctx, storage) && (HasAdminStorageProvider(storage) || validateServerPublicBaseURL(storage.ServerPublicBaseURL) == nil), nil
 }
 
 // PublicStorageConfig 返回公开存储配置。
@@ -112,6 +113,8 @@ func PublicStorageConfig() (model.PublicStorageConfig, error) {
 	mode := "local_indexeddb"
 	if HasAdminStorageProvider(storage) {
 		mode = "server_sqlite_s3"
+	} else if validateServerPublicBaseURL(storage.ServerPublicBaseURL) == nil {
+		mode = "server_local"
 	}
 
 	return model.PublicStorageConfig{PublicStorageSetting: model.PublicStorageSetting{Mode: mode, AllowUserGlobalProvider: storage.AllowUserGlobalProvider}, AutoSyncAllAssets: storage.AutoSyncAllAssets}, nil
@@ -132,7 +135,13 @@ func CurrentUserStorageUsage(ctx context.Context) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"bytes": bytes}, nil
+	settings, err := repository.GetSettings()
+	if err != nil {
+		return nil, err
+	}
+	settings = normalizeSettings(settings)
+	storage := normalizePrivateStorageSetting(settings.Private.Storage)
+	return map[string]any{"bytes": bytes, "quotaBytes": storage.UserStorageQuotaBytes}, nil
 }
 
 // AdminStorageUsage 返回指定用户（或全站）在线存储占用。
@@ -181,8 +190,8 @@ func AdminDeleteStorageObject(id string, mode string) error {
 	if err != nil {
 		return err
 	}
-	providers := normalizePrivateStorageSetting(settings.Private.Storage).Providers
-	provider, ok := findStorageProviderForObject(object, providers)
+	storage := normalizePrivateStorageSetting(settings.Private.Storage)
+	provider, ok := findStorageProviderForObject(object, storage.Providers, storage.LegacyProviders)
 	if !ok {
 		return errors.New("对象存储配置不存在")
 	}
@@ -238,6 +247,9 @@ func UploadStorageObjectWithProvider(ctx context.Context, filename string, conte
 	if !canUseGlobalStorage(ctx, storage) {
 		return UploadedStorageObject{}, errors.New("服务端对象存储未启用")
 	}
+	if err := admitStorageUpload(ctx, storage, int64(len(data))); err != nil {
+		return UploadedStorageObject{}, err
+	}
 	provider, err := selectStorageProvider(storage)
 	if err != nil {
 		return UploadedStorageObject{}, errors.New("服务端对象存储未启用")
@@ -292,8 +304,8 @@ func DeleteStorageObject(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	providers := normalizePrivateStorageSetting(settings.Private.Storage).Providers
-	provider, ok := findStorageProviderForObject(object, providers)
+	storage := normalizePrivateStorageSetting(settings.Private.Storage)
+	provider, ok := findStorageProviderForObject(object, storage.Providers, storage.LegacyProviders)
 	if !ok {
 		return errors.New("对象存储配置不存在")
 	}
@@ -425,11 +437,14 @@ func DownloadStorageObject(id string, rangeHeader string) (DownloadedStorageObje
 		return DownloadedStorageObject{}, err
 	}
 
-	providers := []model.StorageProvider{}
+	active := []model.StorageProvider{}
+	legacy := []model.StorageProvider{}
 	if settings, loadErr := repository.GetSettings(); loadErr == nil {
-		providers = append(providers, normalizePrivateStorageSetting(settings.Private.Storage).Providers...)
+		storage := normalizePrivateStorageSetting(settings.Private.Storage)
+		active = storage.Providers
+		legacy = storage.LegacyProviders
 	}
-	if provider, ok := findStorageProviderForObject(object, providers); ok && storageProviderConfigured(provider) {
+	if provider, ok := findStorageProviderForObject(object, active, legacy); ok && storageProviderConfigured(provider) {
 		var stream storageObjectStream
 		var readErr error
 		switch provider.Type {
@@ -437,6 +452,8 @@ func DownloadStorageObject(id string, rangeHeader string) (DownloadedStorageObje
 			stream, readErr = getS3ObjectStream(provider, object.ObjectKey, rangeHeader)
 		case model.StorageProviderTypeWebDAV:
 			stream, readErr = getWebDAVObjectStream(provider, object.ObjectKey, object.Bytes, rangeHeader)
+		case model.StorageProviderTypeLocal:
+			stream, readErr = getLocalObjectStream(object.ObjectKey, rangeHeader)
 		}
 		if readErr == nil && stream.Body != nil {
 			return downloadedStorageObject(object, stream), nil
@@ -529,20 +546,41 @@ func parseStorageByteRange(value string, size int64) (storageByteRange, bool) {
 	return storageByteRange{offset: start, length: end - start + 1}, true
 }
 
-// selectStorageProvider 按权重选择一个启用的存储提供商。
-func selectStorageProvider(storage model.PrivateStorageSetting) (model.StorageProvider, error) {
-	var candidates []model.StorageProvider
-	for _, provider := range storage.Providers {
-		if provider.Enabled && storageProviderConfigured(provider) {
-			for i := 0; i < provider.Weight; i++ {
-				candidates = append(candidates, provider)
-			}
+func admitStorageUpload(ctx context.Context, storage model.PrivateStorageSetting, incomingBytes int64) error {
+	if !HasAdminStorageProvider(storage) && validateServerPublicBaseURL(storage.ServerPublicBaseURL) != nil {
+		return errors.New("服务端对象存储未启用")
+	}
+	user, ok := UserFromContext(ctx)
+	if ok && user.ID != "" && storage.UserStorageQuotaBytes > 0 {
+		used, err := repository.SumStorageBytesByUser(user.ID)
+		if err != nil {
+			return err
+		}
+		if used+incomingBytes > storage.UserStorageQuotaBytes {
+			return safeMessageError{message: "已达到平台存储配额，无法继续上传"}
 		}
 	}
-	if len(candidates) == 0 {
-		return model.StorageProvider{}, errors.New("没有可用对象存储配置")
+	return nil
+}
+
+// selectStorageProvider 返回当前唯一已测通的启用对象存储。
+func selectStorageProvider(storage model.PrivateStorageSetting) (model.StorageProvider, error) {
+	for _, provider := range storage.Providers {
+		if !provider.Enabled || !storageProviderConfigured(provider) {
+			continue
+		}
+		if provider.CapacityExceeded {
+			return model.StorageProvider{}, safeMessageError{message: "对象存储已达到容量上限"}
+		}
+		if !storageProviderTestMatches(provider) {
+			return model.StorageProvider{}, safeMessageError{message: "对象存储尚未通过连接测试"}
+		}
+		return provider, nil
 	}
-	return candidates[int(time.Now().UnixNano())%len(candidates)], nil
+	if validateServerPublicBaseURL(storage.ServerPublicBaseURL) == nil {
+		return localDiskProvider(storage), nil
+	}
+	return model.StorageProvider{}, errors.New("没有可用对象存储配置")
 }
 
 func storageProviderConfigured(provider model.StorageProvider) bool {
@@ -565,6 +603,8 @@ func putStorageObject(provider model.StorageProvider, objectKey string, contentT
 		return putS3Object(provider, objectKey, contentType, data, payloadHash)
 	case model.StorageProviderTypeWebDAV:
 		return putWebDAVObject(provider, objectKey, data)
+	case model.StorageProviderTypeLocal:
+		return putLocalObject(objectKey, data)
 	default:
 		return errors.New("存储类型不支持")
 	}
@@ -576,6 +616,8 @@ func deleteStorageObjectData(provider model.StorageProvider, objectKey string) e
 		return deleteS3Object(provider, objectKey)
 	case model.StorageProviderTypeWebDAV:
 		return deleteWebDAVObject(provider, objectKey)
+	case model.StorageProviderTypeLocal:
+		return deleteLocalObject(objectKey)
 	default:
 		return errors.New("存储类型不支持")
 	}
@@ -587,6 +629,8 @@ func measureStorageProvider(provider model.StorageProvider) (int64, error) {
 		return measureS3Provider(provider)
 	case model.StorageProviderTypeWebDAV:
 		return measureWebDAVProvider(provider)
+	case model.StorageProviderTypeLocal:
+		return measureLocalStorage()
 	default:
 		return 0, errors.New("存储类型不支持")
 	}
@@ -703,7 +747,8 @@ func newS3RequestWithQuery(method string, provider model.StorageProvider, object
 	}
 	escapedKey := strings.TrimLeft(objectKey, "/")
 	basePath := strings.TrimRight(endpoint.Path, "/")
-	if provider.BucketInHost {
+	pathStyle := provider.PathStyle || !provider.BucketInHost
+	if !pathStyle {
 		endpoint.Host = provider.Bucket + "." + endpoint.Host
 		endpoint.Path = basePath + "/" + escapedKey
 	} else {
@@ -739,9 +784,14 @@ func signS3Request(request *http.Request, provider model.StorageProvider, payloa
 	request.Header.Set("Host", request.URL.Host)
 	request.Header.Set("X-Amz-Date", amzDate)
 	request.Header.Set("X-Amz-Content-Sha256", payloadHash)
-	canonicalURI := request.URL.EscapedPath()
 	canonicalHeaders := "host:" + request.URL.Host + "\n" + "x-amz-content-sha256:" + payloadHash + "\n" + "x-amz-date:" + amzDate + "\n"
 	signedHeaders := "host;x-amz-content-sha256;x-amz-date"
+	if token := strings.TrimSpace(provider.SessionToken); token != "" {
+		request.Header.Set("X-Amz-Security-Token", token)
+		canonicalHeaders += "x-amz-security-token:" + token + "\n"
+		signedHeaders += ";x-amz-security-token"
+	}
+	canonicalURI := request.URL.EscapedPath()
 	canonicalRequest := request.Method + "\n" + canonicalURI + "\n" + request.URL.RawQuery + "\n" + canonicalHeaders + "\n" + signedHeaders + "\n" + payloadHash
 	scope := dateStamp + "/" + region + "/s3/aws4_request"
 	stringToSign := "AWS4-HMAC-SHA256\n" + amzDate + "\n" + scope + "\n" + sha256Hex([]byte(canonicalRequest))
@@ -774,8 +824,8 @@ func objectURL(provider model.StorageProvider, objectKey string) string {
 	return strings.TrimRight(provider.PublicBaseURL, "/") + "/" + strings.TrimLeft(objectKey, "/")
 }
 
-func findStorageProviderForObject(object model.StorageObject, providers []model.StorageProvider) (model.StorageProvider, bool) {
-	for _, provider := range providers {
+func findStorageProviderForObject(object model.StorageObject, providers []model.StorageProvider, legacyProviders []model.StorageProvider) (model.StorageProvider, bool) {
+	for _, provider := range append(append([]model.StorageProvider{}, providers...), legacyProviders...) {
 		if object.ProviderID != "" && provider.ID == object.ProviderID {
 			return provider, true
 		}
@@ -784,6 +834,9 @@ func findStorageProviderForObject(object model.StorageObject, providers []model.
 				return provider, true
 			}
 		}
+	}
+	if object.ProviderID == localStorageProviderID {
+		return model.StorageProvider{ID: localStorageProviderID, Type: model.StorageProviderTypeLocal, Enabled: true}, true
 	}
 	return model.StorageProvider{}, false
 }

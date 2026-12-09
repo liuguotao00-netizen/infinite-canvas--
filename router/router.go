@@ -223,6 +223,7 @@ func New() *gin.Engine {
 	bridge.GET("/poll", gin.WrapF(handler.BridgeComfyPoll))
 	bridge.POST("/lease", gin.WrapF(handler.BridgeComfyLease))
 	bridge.POST("/result", gin.WrapF(handler.BridgeComfyResult))
+	admin.POST("/storage/test", gin.WrapF(handler.AdminTestStorageProvider))
 	admin.POST("/storage/measure", gin.WrapF(handler.AdminMeasureStorageProvider))
 	admin.GET("/storage/usage", gin.WrapF(handler.AdminStorageUsage))
 	admin.GET("/storage/objects", gin.WrapF(handler.AdminStorageObjects))

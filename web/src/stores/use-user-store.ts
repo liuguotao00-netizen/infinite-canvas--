@@ -44,6 +44,15 @@ function clearTokens() {
     localStorage.removeItem(AUTH_REFRESH_KEY);
 }
 
+function runAccountSessionSideEffects(action: "establish", token: string, userId: string): void;
+function runAccountSessionSideEffects(action: "clear"): void;
+function runAccountSessionSideEffects(action: "establish" | "clear", token?: string, userId?: string) {
+    void import("@/lib/account-session").then(({ establishAccountSession, clearAccountSession }) => {
+        if (action === "clear") clearAccountSession();
+        else if (token && userId) establishAccountSession(token, userId);
+    });
+}
+
 export const useUserStore = create<UserStore>()(
     persist(
         (set, get) => ({
@@ -56,10 +65,12 @@ export const useUserStore = create<UserStore>()(
             setSession: (token, refreshToken, user) => {
                 saveTokens(token, refreshToken);
                 set({ token, refreshToken, user, status: "authenticated", isReady: true, isLoading: false });
+                if (user?.id) runAccountSessionSideEffects("establish", token, user.id);
             },
             clearLocalSession: () => {
                 clearTokens();
                 set({ token: "", refreshToken: "", user: null, status: "anonymous", isReady: true, isLoading: false });
+                runAccountSessionSideEffects("clear");
             },
             clearSession: async () => {
                 const token = get().token;

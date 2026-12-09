@@ -11,7 +11,8 @@ import { clearStorageConfigCache as clearImageStorageConfigCache } from "@/servi
 import { useConfigStore } from "@/stores/use-config-store";
 import { useUserStore } from "@/stores/use-user-store";
 
-export type PrivateSection = "basic" | "sms" | "storage" | "payment";
+export type PrivateSection = "basic" | "sms" | "payment";
+export type PrivateSaveSection = PrivateSection | "storage";
 
 export function useSystemSettings(form: FormInstance<AdminSettings>) {
     const token = useUserStore((state) => state.token);
@@ -48,23 +49,24 @@ export function useSystemSettings(form: FormInstance<AdminSettings>) {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [token]);
 
-    const saveSettings = async () => {
+    const saveSettings = async (overrideSection?: PrivateSaveSection) => {
         if (!token) return;
+        const activeSection = overrideSection ?? section;
         const values = collectSettings(form, "private", editorMode, jsonText, message);
         if (!values) return;
         setIsSaving(true);
         try {
             const saved = normalizeSettings(
-                section === "basic"
+                activeSection === "basic"
                     ? await saveAdminBasicSettings(token, values)
-                    : section === "payment"
+                    : activeSection === "payment"
                       ? await saveAdminPaymentSettings(token, values)
                       : await saveAdminStorageSettings(token, values),
             );
             clearImageStorageConfigCache();
             clearMediaStorageConfigCache();
             let merged = mergeChannelApiKeys(values.private.channels, saved);
-            if (section === "payment") {
+            if (activeSection === "payment") {
                 merged = mergePaymentSecrets(values, merged);
             }
             applySettings(merged);
@@ -73,11 +75,11 @@ export function useSystemSettings(form: FormInstance<AdminSettings>) {
                 .loadPublicSettings()
                 .catch(() => undefined);
             message.success(
-                section === "basic"
+                activeSection === "basic"
                     ? "基础设置已保存"
-                    : section === "payment"
+                    : activeSection === "payment"
                       ? "支付设置已保存"
-                      : section === "storage"
+                      : activeSection === "storage"
                         ? "存储设置已保存"
                         : "设置已保存",
             );

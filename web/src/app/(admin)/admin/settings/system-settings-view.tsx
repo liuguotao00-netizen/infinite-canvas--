@@ -12,7 +12,6 @@ import type { AdminSettings } from "@/services/api/admin";
 import { BasicSettingsSection } from "./basic/basic-settings-section";
 import { SmsSettingsSection } from "./sms/sms-settings-section";
 import { useSmsSettings } from "./sms/use-sms-settings";
-import { StorageSettingsSection } from "./storage/storage-settings-section";
 import { PaymentSettingsSection } from "./payment/payment-settings-section";
 import { useSystemSettings, type PrivateSection } from "./use-system-settings";
 
@@ -69,7 +68,6 @@ export function SystemSettingsView() {
                             options={[
                                 { label: "基础设置", value: "basic" },
                                 { label: "短信登录", value: "sms" },
-                                { label: "存储设置", value: "storage" },
                                 { label: "支付设置", value: "payment" },
                             ]}
                         />
@@ -79,9 +77,7 @@ export function SystemSettingsView() {
                                         ? "保存基础设置"
                                         : section === "sms"
                                           ? "保存短信设置"
-                                          : section === "payment"
-                                            ? "保存支付设置"
-                                            : "保存存储设置"}
+                                          : "保存支付设置"}
                                 </Button>
                         </Space>
                     </Flex>
@@ -130,8 +126,6 @@ export function SystemSettingsView() {
                     >
                         {section === "basic" ? (
                             <BasicSettingsSection />
-                        ) : section === "storage" ? (
-                            <StorageSettingsSection form={form} onSettingsChange={system.applySettings} />
                         ) : section === "payment" ? (
                             <PaymentSettingsSection />
                         ) : null}

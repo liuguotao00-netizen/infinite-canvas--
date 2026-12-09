@@ -1,0 +1,267 @@
+/* 素材库页排版：对齐 open-ai-canvas 的侧栏筛选 + 顶栏搜索结构 */
+
+.assets-library-page .assets-page-title {
+    margin: 0;
+    font-size: 1.5rem;
+    font-weight: 600;
+    line-height: 1.3;
+    color: #0c0a09;
+}
+
+.dark .assets-library-page .assets-page-title {
+    color: #fafaf9;
+}
+
+.assets-library-page .collection-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px 8px;
+}
+
+.assets-library-page .collection-toolbar-storage {
+    flex: 0 1 280px;
+    min-width: min(100%, 240px);
+    max-width: 320px;
+    align-self: center;
+}
+
+.assets-library-page .collection-toolbar-actions {
+    display: flex;
+    flex: 1 1 320px;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-left: auto;
+}
+
+.assets-library-page .collection-toolbar-search {
+    width: min(100%, 280px);
+}
+
+/* 搜索框与按钮统一为大号控件高度（40px） */
+.assets-library-page .collection-toolbar {
+    --assets-toolbar-control-height: 40px;
+}
+
+.assets-library-page .collection-toolbar-actions > .ant-btn-lg {
+    height: var(--assets-toolbar-control-height);
+    padding-inline: 15px;
+}
+
+.assets-library-page .collection-toolbar-actions .collection-toolbar-search.ant-input-search {
+    height: var(--assets-toolbar-control-height);
+}
+
+.assets-library-page .collection-toolbar-actions .collection-toolbar-search .ant-input-wrapper,
+.assets-library-page .collection-toolbar-actions .collection-toolbar-search .ant-input-affix-wrapper,
+.assets-library-page .collection-toolbar-actions .collection-toolbar-search .ant-input-group-addon,
+.assets-library-page .collection-toolbar-actions .collection-toolbar-search .ant-input-search-button {
+    height: var(--assets-toolbar-control-height);
+}
+
+.assets-library-page .collection-toolbar-actions .collection-toolbar-search .ant-input-affix-wrapper {
+    display: flex;
+    align-items: center;
+}
+
+.assets-library-page .collection-toolbar-actions .collection-toolbar-search .ant-input-group-addon .ant-btn {
+    height: var(--assets-toolbar-control-height);
+    border-start-end-radius: 6px;
+    border-end-end-radius: 6px;
+}
+
+.assets-library-page .assets-collection-layout {
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+}
+
+@media (min-width: 1024px) {
+    .assets-library-page .assets-collection-layout {
+        flex-direction: row;
+        align-items: flex-start;
+        gap: 24px;
+    }
+}
+
+.assets-library-page .assets-collection-filters {
+    flex: 0 0 auto;
+    width: 100%;
+}
+
+@media (min-width: 1024px) {
+    .assets-library-page .assets-collection-filters {
+        position: sticky;
+        top: 16px;
+        width: 208px;
+    }
+}
+
+.assets-library-page .assets-collection-filter-scroll {
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+    max-height: min(70vh, 640px);
+    overflow-y: auto;
+}
+
+.assets-library-page .collection-filter-group {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.assets-library-page .collection-filter-label {
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: #78716c;
+}
+
+.dark .assets-library-page .collection-filter-label {
+    color: #a8a29e;
+}
+
+.assets-library-page .collection-filter-options {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+@media (min-width: 1024px) {
+    .assets-library-page .collection-filter-options {
+        flex-direction: column;
+        flex-wrap: nowrap;
+    }
+}
+
+.assets-library-page .assets-filter-item {
+    display: flex;
+    height: 32px;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    width: auto;
+    padding: 0 10px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: #57534e;
+    font-size: 0.8125rem;
+    cursor: pointer;
+    transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.dark .assets-library-page .assets-filter-item {
+    color: #d6d3d1;
+}
+
+@media (min-width: 1024px) {
+    .assets-library-page .assets-filter-item {
+        width: 100%;
+    }
+}
+
+.assets-library-page .assets-filter-item:hover {
+    background: rgba(28, 25, 23, 0.06);
+    color: #1c1917;
+}
+
+.dark .assets-library-page .assets-filter-item:hover {
+    background: rgba(255, 255, 255, 0.08);
+    color: #fafaf9;
+}
+
+.assets-library-page .assets-filter-item.is-active {
+    background: #1c1917;
+    color: #fafaf9;
+    font-weight: 600;
+}
+
+.dark .assets-library-page .assets-filter-item.is-active {
+    background: #fafaf9;
+    color: #0c0a09;
+}
+
+.assets-library-page .assets-filter-item-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    text-align: left;
+}
+
+.assets-library-page .assets-filter-count {
+    display: inline-grid;
+    min-width: 19px;
+    height: 18px;
+    place-items: center;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: rgba(28, 25, 23, 0.08);
+    font-size: 0.6875rem;
+    font-variant-numeric: tabular-nums;
+}
+
+.assets-library-page .assets-filter-item.is-active .assets-filter-count {
+    background: rgba(255, 255, 255, 0.2);
+    color: inherit;
+}
+
+.dark .assets-library-page .assets-filter-item.is-active .assets-filter-count {
+    background: rgba(12, 10, 9, 0.12);
+}
+
+.assets-library-page .assets-library-main {
+    min-width: 0;
+    flex: 1 1 auto;
+}
+
+.assets-library-page .assets-library-grid {
+    display: grid;
+    gap: 20px;
+    grid-template-columns: repeat(1, minmax(0, 1fr));
+}
+
+@media (min-width: 640px) {
+    .assets-library-page .assets-library-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+
+@media (min-width: 1280px) {
+    .assets-library-page .assets-library-grid {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+}
+
+.assets-library-page .asset-library-card {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    border: 1px solid #e7e5e4;
+    border-radius: 12px;
+    background: #fff;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+    transition: box-shadow 0.15s ease;
+}
+
+.dark .assets-library-page .asset-library-card {
+    border-color: #292524;
+    background: #0c0a09;
+}
+
+.assets-library-page .asset-library-card:hover {
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.08);
+}
+
+.assets-library-page .asset-library-card-media {
+    aspect-ratio: 4 / 3;
+    overflow: hidden;
+    background: #f5f5f4;
+}
+
+.dark .assets-library-page .asset-library-card-media {
+    background: #1c1917;
+}
