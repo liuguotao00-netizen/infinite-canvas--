@@ -184,8 +184,6 @@ func SaveAdminChannelSettings(input model.Settings) (model.Settings, error) {
 	if err != nil {
 		return hidePrivateAPIKeys(result), err
 	}
-	// 渠道保存后把新模型补进模型管理（只增不改价格）
-	_, _ = SyncLogicalModelsFromChannels()
 	return hidePrivateAPIKeys(result), nil
 }
 
@@ -442,6 +440,34 @@ func normalizePrivateSetting(setting model.PrivateSetting) model.PrivateSetting 
 		}
 	}
 	return setting
+}
+
+// ModelCost 读取旧 public.modelCosts（模型价格硬切前的临时扣费入口）。
+// 完整 logical_models 售价链路在 feat/model-pricing-catalog。
+func ModelCost(modelName string, resolutions ...string) (float64, error) {
+	settings, err := repository.GetSettings()
+	if err != nil {
+		return 0, err
+	}
+	modelName = strings.TrimSpace(modelName)
+	resolution := ""
+	if len(resolutions) > 0 {
+		resolution = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(resolutions[0])), "p")
+	}
+	defaultCredits := 0.0
+	for _, item := range normalizePublicSetting(settings.Public).ModelChannel.ModelCosts {
+		if item.Model != modelName {
+			continue
+		}
+		if item.Resolution == "" {
+			defaultCredits = item.Credits
+			continue
+		}
+		if strings.TrimSuffix(strings.ToLower(item.Resolution), "p") == resolution {
+			return item.Credits, nil
+		}
+	}
+	return defaultCredits, nil
 }
 
 func hidePrivateAPIKeys(settings model.Settings) model.Settings {

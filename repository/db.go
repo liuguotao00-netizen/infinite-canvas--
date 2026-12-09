@@ -75,9 +75,6 @@ func DB() (*gorm.DB, error) {
 			&model.CreditLot{},
 			&model.CreditAccount{},
 			&PoolReservation{},
-			&model.LogicalModel{},
-			&model.ModelPriceTier{},
-			&model.BillingOrder{},
 			&model.TopupProduct{},
 			&model.PaymentOrder{},
 			&model.PromptCategory{},
@@ -120,9 +117,6 @@ func DB() (*gorm.DB, error) {
 		}
 		if dbErr == nil {
 			dbErr = MigrateAssetDataHardCut(db)
-		}
-		if dbErr == nil {
-			dbErr = MigrateModelCostsToLogicalModels(db)
 		}
 	})
 	return db, dbErr
