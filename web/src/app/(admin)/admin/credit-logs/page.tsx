@@ -1,44 +1,50 @@
 "use client";
 
-import { DeleteOutlined, EditOutlined, PlusOutlined } from "@ant-design/icons";
 import { ProTable, type ProColumns } from "@ant-design/pro-components";
-import { Button, Card, Col, DatePicker, Form, Input, InputNumber, Modal, Row, Space, Tag, theme, Tooltip, Typography } from "antd";
+import { Button, Card, Col, DatePicker, Form, Input, Row, Space, Statistic, Tag, theme, Typography } from "antd";
 import dayjs from "dayjs";
 import { useEffect, useState } from "react";
 
-import type { AdminCreditLog } from "@/services/api/admin";
+import { ADMIN_CREDIT_SCALE, fetchAdminFinanceKPI, type AdminCreditLog, type AdminFinanceKPI } from "@/services/api/admin";
+import { useUserStore } from "@/stores/use-user-store";
 import { useAdminCreditLogs } from "./use-admin-credit-logs";
-
-type CreditLogFormValues = Partial<AdminCreditLog>;
 
 const creditLogTypeLabels: Record<string, string> = {
     admin_adjust: "后台调整",
+    admin_grant: "后台发放",
     ai_consume: "模型消费",
     ai_refund: "失败返还",
-    recharge_package: "套餐充值",
-    recharge_bonus: "套餐赠送",
+    recharge_package: "充值到账",
+    redeem: "兑换码",
     credit_expire: "过期清零",
 };
 
+const creditLogPoolLabels: Record<string, string> = {
+    general: "通用",
+    image: "图片",
+    video: "视频",
+};
+
+function formatMicrocredits(value?: number | null) {
+    if (value == null || !Number.isFinite(value)) return "-";
+    return value.toLocaleString("zh-CN");
+}
+
 export default function AdminCreditLogsPage() {
     const { token } = theme.useToken();
-    const { logs, keyword, date, page, pageSize, total, isLoading, searchLogs, changePage, changePageSize, resetFilters, refreshLogs, saveLog: saveAdminLog, deleteLog } = useAdminCreditLogs();
-    const [form] = Form.useForm<CreditLogFormValues>();
+    const authToken = useUserStore((state) => state.token);
+    const { logs, keyword, date, page, pageSize, total, isLoading, searchLogs, changePage, changePageSize, resetFilters, refreshLogs } = useAdminCreditLogs();
     const [keywordText, setKeywordText] = useState(keyword);
-    const [editingLog, setEditingLog] = useState<Partial<AdminCreditLog> | null>(null);
-    const [deletingLog, setDeletingLog] = useState<AdminCreditLog | null>(null);
+    const [kpi, setKpi] = useState<AdminFinanceKPI | null>(null);
 
     useEffect(() => setKeywordText(keyword), [keyword]);
 
     useEffect(() => {
-        if (editingLog) form.setFieldsValue({ type: "admin_adjust", amount: 0, balance: 0, ...editingLog });
-    }, [editingLog, form]);
-
-    const saveLog = async () => {
-        const value = await form.validateFields();
-        await saveAdminLog({ ...editingLog, ...value });
-        setEditingLog(null);
-    };
+        if (!authToken) return;
+        void fetchAdminFinanceKPI(authToken)
+            .then(setKpi)
+            .catch(() => setKpi(null));
+    }, [authToken]);
 
     const columns: ProColumns<AdminCreditLog>[] = [
         {
@@ -60,15 +66,33 @@ export default function AdminCreditLogsPage() {
             render: (_, item) => <Tag>{creditLogTypeLabels[item.type] || item.type || "-"}</Tag>,
         },
         {
+            title: "池",
+            dataIndex: "pool",
+            width: 90,
+            render: (_, item) => (item.pool ? <Tag>{creditLogPoolLabels[item.pool] || item.pool}</Tag> : "-"),
+        },
+        {
             title: "变动",
             dataIndex: "amount",
             width: 100,
             render: (_, item) => <Typography.Text type={item.amount >= 0 ? "success" : "danger"}>{item.amount}</Typography.Text>,
         },
         {
+            title: "微算力变动",
+            dataIndex: "amountMicrocredits",
+            width: 130,
+            render: (_, item) => formatMicrocredits(item.amountMicrocredits),
+        },
+        {
             title: "余额",
             dataIndex: "balance",
             width: 100,
+        },
+        {
+            title: "微算力余额",
+            dataIndex: "balanceMicrocredits",
+            width: 140,
+            render: (_, item) => formatMicrocredits(item.balanceMicrocredits),
         },
         {
             title: "备注",
@@ -82,26 +106,34 @@ export default function AdminCreditLogsPage() {
             width: 180,
             render: (_, item) => <Typography.Text type="secondary">{item.createdAt ? dayjs(item.createdAt).format("YYYY-MM-DD HH:mm:ss") : "-"}</Typography.Text>,
         },
-        {
-            title: "操作",
-            key: "actions",
-            width: 96,
-            render: (_, item) => (
-                <Space size={4}>
-                    <Tooltip title="编辑">
-                        <Button type="text" size="small" icon={<EditOutlined />} onClick={() => setEditingLog(item)} />
-                    </Tooltip>
-                    <Tooltip title="删除">
-                        <Button danger type="text" size="small" icon={<DeleteOutlined />} onClick={() => setDeletingLog(item)} />
-                    </Tooltip>
-                </Space>
-            ),
-        },
     ];
 
     return (
         <main style={{ padding: 24 }}>
             <Space direction="vertical" size={16} style={{ width: "100%" }}>
+                {kpi ? (
+                    <Card variant="borderless" title="账单结算 KPI（billing_orders）">
+                        <Row gutter={24}>
+                            <Col xs={12} md={6}>
+                                <Statistic title="已结算笔数" value={kpi.settledOrders} />
+                            </Col>
+                            <Col xs={12} md={6}>
+                                <Statistic title="收入（算力）" value={(kpi.revenueMicrocredits || 0) / ADMIN_CREDIT_SCALE} precision={2} />
+                            </Col>
+                            <Col xs={12} md={6}>
+                                <Statistic title="成本（算力）" value={(kpi.costMicrocredits || 0) / ADMIN_CREDIT_SCALE} precision={2} />
+                            </Col>
+                            <Col xs={12} md={6}>
+                                <Statistic
+                                    title="毛利 / 毛利率"
+                                    value={kpi.profitMicrocredits == null ? "-" : (kpi.profitMicrocredits || 0) / ADMIN_CREDIT_SCALE}
+                                    precision={kpi.profitMicrocredits == null ? 0 : 2}
+                                    suffix={kpi.profitMargin == null ? undefined : `（${kpi.profitMargin.toFixed(1)}%）`}
+                                />
+                            </Col>
+                        </Row>
+                    </Card>
+                ) : null}
                 <Card variant="borderless">
                     <Form layout="vertical">
                         <Row gutter={16} align="bottom">
@@ -146,14 +178,11 @@ export default function AdminCreditLogsPage() {
                         <Space>
                             <Typography.Text strong>算力点日志</Typography.Text>
                             <Tag>{total} 条</Tag>
+                            <Typography.Text type="secondary">只读流水，不可手工改删</Typography.Text>
                         </Space>
                     }
                     options={{ density: true, setting: true, reload: () => void refreshLogs() }}
-                    toolBarRender={() => [
-                        <Button key="add" type="primary" icon={<PlusOutlined />} onClick={() => setEditingLog({ type: "admin_adjust", amount: 0, balance: 0 })}>
-                            新增
-                        </Button>,
-                    ]}
+                    toolBarRender={() => []}
                     pagination={{
                         current: page,
                         pageSize,
@@ -165,69 +194,6 @@ export default function AdminCreditLogsPage() {
                     }}
                 />
             </Space>
-
-            <Modal title={editingLog?.id ? "编辑日志" : "新增日志"} open={Boolean(editingLog)} width={680} onCancel={() => setEditingLog(null)} onOk={() => void saveLog()} okText="保存" cancelText="取消" destroyOnHidden>
-                <Form form={form} layout="vertical" requiredMark={false}>
-                    <Row gutter={14}>
-                        <Col span={12}>
-                            <Form.Item name="userId" label="用户 ID" rules={[{ required: true, message: "请输入用户 ID" }]}>
-                                <Input />
-                            </Form.Item>
-                        </Col>
-                        <Col span={12}>
-                            <Form.Item name="type" label="类型" rules={[{ required: true, message: "请输入类型" }]}>
-                                <Input />
-                            </Form.Item>
-                        </Col>
-                        <Col span={12}>
-                            <Form.Item name="amount" label="变动数量" rules={[{ required: true, message: "请输入变动数量" }]}>
-                                <InputNumber step={0.01} precision={2} style={{ width: "100%" }} />
-                            </Form.Item>
-                        </Col>
-                        <Col span={12}>
-                            <Form.Item name="balance" label="变动后余额" rules={[{ required: true, message: "请输入变动后余额" }]}>
-                                <InputNumber min={0} step={0.01} precision={2} style={{ width: "100%" }} />
-                            </Form.Item>
-                        </Col>
-                        <Col span={12}>
-                            <Form.Item name="relatedId" label="关联 ID">
-                                <Input />
-                            </Form.Item>
-                        </Col>
-                        <Col span={12}>
-                            <Form.Item name="createdAt" label="创建时间">
-                                <Input placeholder="不填则新增时自动生成" />
-                            </Form.Item>
-                        </Col>
-                        <Col span={24}>
-                            <Form.Item name="remark" label="备注">
-                                <Input.TextArea rows={3} />
-                            </Form.Item>
-                        </Col>
-                        <Col span={24}>
-                            <Form.Item name="extra" label="扩展信息">
-                                <Input.TextArea rows={3} />
-                            </Form.Item>
-                        </Col>
-                    </Row>
-                </Form>
-            </Modal>
-
-            <Modal
-                title="删除日志"
-                open={Boolean(deletingLog)}
-                onCancel={() => setDeletingLog(null)}
-                onOk={async () => {
-                    if (!deletingLog) return;
-                    await deleteLog(deletingLog.id);
-                    setDeletingLog(null);
-                }}
-                okText="删除"
-                okButtonProps={{ danger: true }}
-                cancelText="取消"
-            >
-                确定删除这条算力点日志吗？
-            </Modal>
         </main>
     );
 }

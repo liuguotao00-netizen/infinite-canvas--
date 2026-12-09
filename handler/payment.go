@@ -9,11 +9,11 @@ import (
 )
 
 type createPaymentOrderRequest struct {
-	PackageID string `json:"packageId"`
+	ProductID string `json:"productId"`
 }
 
 func PaymentOrdersHint(w http.ResponseWriter, r *http.Request) {
-	Fail(w, "创建订单请使用 POST /api/payment/orders 并传入 packageId；我的订单列表请访问 GET /api/me/payment-orders")
+	Fail(w, "创建订单请使用 POST /api/payment/orders 并传入 productId；我的订单列表请访问 GET /api/me/payment-orders")
 }
 
 func CreatePaymentOrder(w http.ResponseWriter, r *http.Request) {
@@ -24,12 +24,12 @@ func CreatePaymentOrder(w http.ResponseWriter, r *http.Request) {
 	}
 	var request createPaymentOrderRequest
 	_ = json.NewDecoder(r.Body).Decode(&request)
-	request.PackageID = strings.TrimSpace(request.PackageID)
-	if request.PackageID == "" {
-		Fail(w, "请选择充值套餐（POST JSON：{\"packageId\":\"套餐 ID\"}）")
+	request.ProductID = strings.TrimSpace(request.ProductID)
+	if request.ProductID == "" {
+		Fail(w, "请选择充值商品（POST JSON：{\"productId\":\"商品 ID\"}）")
 		return
 	}
-	result, err := service.CreatePaymentOrder(user.ID, request.PackageID)
+	result, err := service.CreatePaymentOrder(user.ID, request.ProductID)
 	if err != nil {
 		FailError(w, err)
 		return
@@ -127,4 +127,22 @@ func AdminPaymentOrders(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	OK(w, result)
+}
+
+func AdminSyncPaymentOrder(w http.ResponseWriter, r *http.Request, orderID string) {
+	order, err := service.AdminSyncPaymentOrder(orderID)
+	if err != nil {
+		FailError(w, err)
+		return
+	}
+	OK(w, order)
+}
+
+func AdminClosePaymentOrder(w http.ResponseWriter, r *http.Request, orderID string) {
+	order, err := service.AdminClosePaymentOrder(orderID)
+	if err != nil {
+		FailError(w, err)
+		return
+	}
+	OK(w, order)
 }

@@ -9,6 +9,11 @@ import (
 
 func normalizePrivatePaymentSetting(setting model.PrivatePaymentSetting) model.PrivatePaymentSetting {
 	setting.SiteOrigin = strings.TrimRight(strings.TrimSpace(setting.SiteOrigin), "/")
+	setting.Membership = normalizeMembershipSalesSetting(setting.Membership)
+	return setting
+}
+
+func normalizeMembershipSalesSetting(setting model.MembershipSalesSetting) model.MembershipSalesSetting {
 	return setting
 }
 

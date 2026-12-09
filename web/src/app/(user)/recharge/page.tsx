@@ -1,15 +1,22 @@
 "use client";
 
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect } from "react";
 
-import { RechargeView } from "@/app/(user)/recharge/recharge-view";
+import { RechargeView, type RechargeTab } from "@/app/(user)/recharge/recharge-view";
 import { useUserStore } from "@/stores/use-user-store";
+
+function rechargeTabFromQuery(value: string | null): RechargeTab {
+    if (value === "storage" || value === "membership") return value;
+    return "credits";
+}
 
 export default function RechargePage() {
     const router = useRouter();
+    const searchParams = useSearchParams();
     const token = useUserStore((state) => state.token);
     const isReady = useUserStore((state) => state.isReady);
+    const initialTab = rechargeTabFromQuery(searchParams.get("tab"));
 
     useEffect(() => {
         if (!isReady) return;
@@ -20,7 +27,7 @@ export default function RechargePage() {
 
     return (
         <main>
-            <RechargeView />
+            <RechargeView key={initialTab} initialTab={initialTab} />
         </main>
     );
 }

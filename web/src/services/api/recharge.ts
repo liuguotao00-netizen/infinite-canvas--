@@ -1,17 +1,30 @@
 import { apiGet, apiPost } from "@/services/api/request";
 
-export type CreditPackage = {
+export type TopupProductKind = "credits" | "storage" | "membership";
+
+export type TopupProduct = {
     id: string;
     name: string;
-    credits: number;
-    bonusCredits: number;
-    originalPriceCents: number;
-    payPriceCents: number;
-    marketingText: string;
-    badgeText: string;
-    validDays: number;
-    sortOrder: number;
+    description?: string;
+    kind: TopupProductKind;
+    amountFen: number;
+    currency: string;
+    creditsMicrocredits: number;
+    storageBytes: number;
+    storageDurationDays: number;
+    membershipGroup?: string;
+    membershipDays?: number;
     enabled: boolean;
+    sortOrder: number;
+    saleStrategy?: string;
+    periodDays?: number;
+    periodPurchaseLimit?: number;
+    stockTotal?: number;
+    stockRemaining?: number;
+    saleStartAt?: string;
+    saleEndAt?: string;
+    saleStatus?: string;
+    canPurchase?: boolean;
 };
 
 export type PaymentOrderCreateResult = {
@@ -21,22 +34,54 @@ export type PaymentOrderCreateResult = {
 
 export type PaymentOrder = {
     id: string;
-    packageName: string;
+    productName: string;
+    productId?: string;
     credits: number;
-    bonusCredits: number;
     payPriceCents: number;
-    validDays: number;
     status: string;
     paidAt?: string;
     createdAt: string;
 };
 
-export async function fetchCreditPackages(token: string) {
-    return apiGet<CreditPackage[]>("/api/credit-packages", undefined, token);
+export async function fetchTopupProducts(token: string, kind?: TopupProductKind) {
+    return apiGet<TopupProduct[]>("/api/topup-products", kind ? { kind } : undefined, token);
 }
 
-export async function createPaymentOrder(token: string, packageId: string) {
-    return apiPost<PaymentOrderCreateResult>("/api/payment/orders", { packageId }, token);
+export type MembershipCard = {
+    term: string;
+    enabled: boolean;
+    currency: string;
+    amountFen: number;
+    membershipGroup: string;
+    creditsMicrocredits: number;
+    durationDays: number;
+    name: string;
+};
+
+export type MembershipStatus = {
+    salesEnabled: boolean;
+    storageSalesEnabled?: boolean;
+    baseGroup: string;
+    effectiveGroup: string;
+    endsAt: string;
+    cards: MembershipCard[] | null;
+    allCards?: MembershipCard[] | null;
+};
+
+export async function fetchMembershipStatus(token: string) {
+    return apiGet<MembershipStatus>("/api/payments/membership", undefined, token);
+}
+
+export function membershipPackageId(term: string) {
+    return `membership-${term}`;
+}
+
+export async function createPaymentOrder(token: string, productId: string) {
+    return apiPost<PaymentOrderCreateResult>("/api/payment/orders", { productId }, token);
+}
+
+export async function redeemCode(token: string, code: string) {
+    return apiPost<{ amountCredits: number; pool: string }>("/api/redeem", { code }, token);
 }
 
 export async function refreshPaymentOrderPay(token: string, orderId: string) {

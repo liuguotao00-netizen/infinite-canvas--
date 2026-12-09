@@ -35,11 +35,28 @@ func writeJSONWithStatus(w http.ResponseWriter, status int, value any) {
 
 func FailError(w http.ResponseWriter, err error) {
 	log.Printf("request failed: %v", err)
+	if coded, ok := err.(interface{ Code() string }); ok {
+		status := http.StatusForbidden
+		switch coded.Code() {
+		case "daily_upload_exceeded", "upload_session_limit":
+			status = http.StatusTooManyRequests
+		case "upload_file_too_large", "upload_reservation_expired", "redeem_invalid", "redeem_used", "redeem_expired", "redeem_batch_once", "user_group_in_use", "membership_group_missing", "asset_count_exceeded", "canvas_count_exceeded", "structured_capacity_exceeded", "structured_data_exceeded", "task_data_exceeded", "task_count_exceeded":
+			status = http.StatusBadRequest
+		case "insufficient_pool_credits":
+			status = http.StatusPaymentRequired
+		case "channel_not_allowed":
+			status = http.StatusForbidden
+		case "storage_offload_budget":
+			status = http.StatusServiceUnavailable
+		}
+		writeJSONWithStatus(w, status, map[string]any{"code": 1, "data": map[string]any{"errorCode": coded.Code()}, "msg": err.Error()})
+		return
+	}
 	if safe, ok := err.(interface{ SafeMessage() string }); ok {
 		Fail(w, safe.SafeMessage())
 		return
 	}
-	Fail(w, "操作失败")
+	Fail(w, err.Error())
 }
 
 func writeJSON(w http.ResponseWriter, value any) {

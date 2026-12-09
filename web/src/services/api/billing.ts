@@ -1,4 +1,4 @@
-import { apiGet, compactApiParams } from "@/services/api/request";
+import { apiGet, apiPost, compactApiParams } from "@/services/api/request";
 import type { PaymentOrder } from "@/services/api/recharge";
 
 export type UserCreditLog = {
@@ -46,3 +46,29 @@ export const creditLogTypeLabels: Record<string, string> = {
 };
 
 export const creditLogTypeOptions = Object.entries(creditLogTypeLabels).map(([value, label]) => ({ value, label }));
+
+export type BillingQuoteRequest = {
+    modelKey: string;
+    quantity?: number;
+    resolution?: string;
+    context?: Record<string, string>;
+    imageInputs?: number;
+    imageOutputs?: number;
+};
+
+export type BillingQuote = {
+    modelKey: string;
+    billingMode: string;
+    priceCurrency: string;
+    unitPriceMicrocredits: number;
+    multiplierBasisPoints: number;
+    quantity: number;
+    amountMicrocredits: number;
+    credits: number;
+    capability: string;
+    tierId?: string;
+};
+
+export async function quoteBilling(token: string, body: BillingQuoteRequest) {
+    return apiPost<BillingQuote>("/api/v1/billing/quote", body, token);
+}

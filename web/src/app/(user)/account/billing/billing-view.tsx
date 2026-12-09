@@ -55,10 +55,9 @@ export function BillingView({ compact = false }: BillingViewProps) {
 
     const orderColumns: ProColumns<PaymentOrder>[] = [
         { title: "下单时间", dataIndex: "createdAt", width: 170, render: (_, r) => dayjs(r.createdAt).format("YYYY-MM-DD HH:mm") },
-        { title: "套餐", dataIndex: "packageName" },
+        { title: "商品", dataIndex: "productName" },
         { title: "实付", dataIndex: "payPriceCents", width: 100, render: (_, r) => formatYuan(r.payPriceCents) },
-        { title: "到账算力", width: 120, render: (_, r) => `${r.credits}${r.bonusCredits > 0 ? ` + ${r.bonusCredits}` : ""}` },
-        { title: "有效期", dataIndex: "validDays", width: 100, render: (_, r) => (r.validDays > 0 ? `${r.validDays} 天` : "永久") },
+        { title: "到账算力", width: 120, dataIndex: "credits" },
         {
             title: "状态",
             dataIndex: "status",

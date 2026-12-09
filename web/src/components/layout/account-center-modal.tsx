@@ -14,20 +14,20 @@ import {
     LayoutDashboard,
 } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 
 import { SecurityView } from "@/app/(user)/account/security/security-view";
 import { BillingView } from "@/app/(user)/account/billing/billing-view";
 import { RechargeView } from "@/app/(user)/recharge/recharge-view";
-import { formatStorageBytes } from "@/components/admin-settings/settings-normalize";
 import { AppPreferencesPanel } from "@/components/layout/app-config-modal";
 import { VersionReleaseContent } from "@/components/layout/version-release-content";
+import { StorageCapacityBar } from "@/components/storage/storage-capacity-bar";
 import { AnimatedThemeToggler } from "@/components/ui/animated-theme-toggler";
 import { CreditSymbol } from "@/constant/credits";
 import { APP_VERSION } from "@/constant/env";
+import { useUserStorageUsage } from "@/hooks/use-user-storage-usage";
 import { cn } from "@/lib/utils";
-import { fetchUserStorageUsage } from "@/services/api/user-config";
-import { type AccountCenterSection, useAccountCenterStore } from "@/stores/use-account-center-store";
+import { type AccountCenterSection, type AccountRechargeTab, useAccountCenterStore } from "@/stores/use-account-center-store";
 import { useConfigStore } from "@/stores/use-config-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { useUserStore } from "@/stores/use-user-store";
@@ -39,6 +39,12 @@ type NavItem = {
     adminOnly?: boolean;
     shortcutsOnly?: boolean;
 };
+
+function formatMembershipEndsAt(value: string) {
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return value;
+    return date.toLocaleString("zh-CN", { hour12: false });
+}
 
 const navItems: NavItem[] = [
     { key: "overview", label: "概览", icon: LayoutDashboard },
@@ -60,15 +66,19 @@ export function AccountCenterModal() {
     const shortcutsHandler = useAccountCenterStore((state) => state.shortcutsHandler);
     const closeAccountCenter = useAccountCenterStore((state) => state.closeAccountCenter);
     const setSection = useAccountCenterStore((state) => state.setSection);
+    const rechargeTab = useAccountCenterStore((state) => state.rechargeTab);
+    const rechargeEntry = useAccountCenterStore((state) => state.rechargeEntry);
     const setConfigDialogOpen = useConfigStore((state) => state.setConfigDialogOpen);
     const theme = useThemeStore((state) => state.theme);
     const setTheme = useThemeStore((state) => state.setTheme);
     const user = useUserStore((state) => state.user);
-    const token = useUserStore((state) => state.token);
     const logout = useUserStore((state) => state.clearSession);
-    const [storageBytes, setStorageBytes] = useState<number | null>(null);
+    const { usage: storageUsage, loading: storageUsageLoading } = useUserStorageUsage(open && section === "overview");
 
     const allowCustomChannel = Boolean(user?.allowCustomChannel);
+    const membershipGroup = user?.userGroup;
+    const membershipName = membershipGroup?.name || membershipGroup?.code || "";
+    const membershipEndsAt = membershipGroup?.membershipEndsAt?.trim() || "";
 
     useEffect(() => {
         if (!open) {
@@ -83,21 +93,6 @@ export function AccountCenterModal() {
         setSection("overview");
     }, [open, user, allowCustomChannel, section, setSection]);
 
-    useEffect(() => {
-        if (!open || !token || section !== "overview") return;
-        let canceled = false;
-        void fetchUserStorageUsage(token)
-            .then((payload) => {
-                if (!canceled) setStorageBytes(Number(payload.bytes) || 0);
-            })
-            .catch(() => {
-                if (!canceled) setStorageBytes(0);
-            });
-        return () => {
-            canceled = true;
-        };
-    }, [open, section, token]);
-
     if (!user) return null;
 
     const userName = user.username || "";
@@ -110,6 +105,8 @@ export function AccountCenterModal() {
         if (item.key === "preferences" && !allowCustomChannel) return false;
         return true;
     });
+
+    const openRecharge = (tab: AccountRechargeTab) => setSection("recharge", tab);
 
     const selectSection = (key: AccountCenterSection) => {
         if (key === "admin") {
@@ -218,15 +215,40 @@ export function AccountCenterModal() {
                                                 <span className="font-medium tabular-nums">{credits.toLocaleString()}</span>
                                                 <span className="text-stone-500">算力</span>
                                             </span>
-                                            <span className="inline-flex items-center gap-1.5">
-                                                <span className="font-medium tabular-nums">{storageBytes === null ? "…" : formatStorageBytes(storageBytes)}</span>
-                                                <span className="text-stone-500">在线存储</span>
-                                            </span>
+                                            {membershipName ? (
+                                                <span>
+                                                    当前权益 <span className="font-medium">{membershipName}</span>
+                                                    {membershipEndsAt ? <span className="text-stone-500">，至 {formatMembershipEndsAt(membershipEndsAt)}</span> : null}
+                                                </span>
+                                            ) : null}
+                                        </div>
+                                        <div className="mt-3 max-w-md">
+                                            <StorageCapacityBar
+                                                loading={storageUsageLoading || !storageUsage}
+                                                usedBytes={storageUsage?.bytes ?? 0}
+                                                quotaBytes={storageUsage?.quotaBytes ?? 0}
+                                                grantedBytes={storageUsage?.grantedBytes ?? 0}
+                                                unlimited={storageUsage?.unlimited}
+                                                overLimit={storageUsage?.overLimit}
+                                                readOnly={storageUsage?.readOnly}
+                                                readOnlyAt={storageUsage?.readOnlyAt}
+                                            />
+                                            {storageUsage?.readOnly ? (
+                                                <p className="mt-1 mb-0 text-xs text-red-600 dark:text-red-400">账号文件已超额且宽限期结束，当前为只读。</p>
+                                            ) : storageUsage?.overLimit ? (
+                                                <p className="mt-1 mb-0 text-xs text-amber-700 dark:text-amber-400">
+                                                    账号文件已超额，宽限期至 {storageUsage.readOnlyAt ? formatMembershipEndsAt(storageUsage.readOnlyAt) : "到期"} 后将只读。
+                                                </p>
+                                            ) : null}
                                         </div>
                                     </div>
-                                    <Button type="primary" onClick={() => setSection("recharge")}>
-                                        去充值
-                                    </Button>
+                                    <div className="flex flex-col gap-2">
+                                        <Button type="primary" onClick={() => openRecharge("credits")}>
+                                            去充值
+                                        </Button>
+                                        <Button onClick={() => openRecharge("storage")}>存储扩容</Button>
+                                        <Button onClick={() => openRecharge("membership")}>{membershipEndsAt ? "续费会员" : "开通会员"}</Button>
+                                    </div>
                                 </div>
                                 <SecurityView hideTitle showSessions={false} />
                             </div>
@@ -258,7 +280,7 @@ export function AccountCenterModal() {
 
                         {section === "version" ? <VersionReleaseContent /> : null}
                         {section === "billing" ? <BillingView compact /> : null}
-                        {section === "recharge" ? <RechargeView compact /> : null}
+                        {section === "recharge" ? <RechargeView key={rechargeEntry} compact initialTab={rechargeTab} /> : null}
 
                         <div className={cn("min-h-0 w-full flex-1", section === "preferences" ? "flex" : "hidden")}>
                             <div className="flex h-full min-h-0 w-full flex-col">
