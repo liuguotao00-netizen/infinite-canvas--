@@ -46,6 +46,7 @@ export function modelCreditCost(modelCosts: ModelCreditCost[] | undefined, model
 }
 
 export function requestCreditCost(options: { channelMode: string; modelCosts?: ModelCreditCost[]; model: string; resolution?: string; count?: string | number; seconds?: string | number }) {
+    // channelMode 应由调用方按选中渠道 resolve 后传入；非云端不计费
     if (options.channelMode !== "remote") return 0;
     const seconds = Number(options.seconds);
     const count = options.seconds !== undefined && seconds === -1 ? 15 : Math.max(1, Math.floor(Math.abs(Number(options.seconds ?? options.count)) || 1));

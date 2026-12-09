@@ -45,8 +45,8 @@ func New() *gin.Engine {
 	api.GET("/files/:id/content", func(c *gin.Context) {
 		handler.FileContent(c.Writer, c.Request, c.Param("id"))
 	})
-	api.POST("/ai/direct-request", gin.WrapF(handler.PrepareDirectAIRequest))
-	api.POST("/ai/autodl/workflows", gin.WrapF(handler.AutoDLWorkflows))
+	api.POST("/ai/direct-request", middleware.UserAuth, gin.WrapF(handler.PrepareDirectAIRequest))
+	api.POST("/ai/autodl/workflows", middleware.UserAuth, gin.WrapF(handler.AutoDLWorkflows))
 	anonymousFiles := api.Group("/anonymous/files", middleware.AnonymousStorage)
 	anonymousFiles.POST("/session", func(c *gin.Context) { c.Status(http.StatusNoContent) })
 	anonymousFiles.POST("", gin.WrapF(handler.UploadFile))
@@ -116,14 +116,10 @@ func New() *gin.Engine {
 	v1.DELETE("/agent-skills/:id", func(c *gin.Context) {
 		handler.DeleteUserAgentSkill(c.Writer, c.Request, c.Param("id"))
 	})
-	v1.POST("/storage/measure", gin.WrapF(handler.MeasureUserStorageProvider))
+	v1.GET("/storage/usage", gin.WrapF(handler.CurrentUserStorageUsage))
 	v1.POST("/files", gin.WrapF(handler.UploadFile))
-	v1.POST("/files/direct", gin.WrapF(handler.RegisterDirectFile))
 	v1.DELETE("/files/:id", func(c *gin.Context) {
 		handler.DeleteFile(c.Writer, c.Request, c.Param("id"))
-	})
-	v1.DELETE("/files/:id/record", func(c *gin.Context) {
-		handler.DeleteDirectFileRecord(c.Writer, c.Request, c.Param("id"))
 	})
 	v1.GET("/user-config", gin.WrapF(handler.UserConfig))
 	v1.POST("/user-config/model", gin.WrapF(handler.SaveUserModelConfig))
@@ -134,7 +130,6 @@ func New() *gin.Engine {
 	v1.DELETE("/comfy-bridges/:id", func(c *gin.Context) {
 		handler.UserDeleteComfyBridge(c.Writer, c.Request, c.Param("id"))
 	})
-	v1.POST("/user-config/storage", gin.WrapF(handler.SaveUserStorageProvider))
 	v1.GET("/canvas/projects", gin.WrapF(handler.UserCanvasProjects))
 	v1.POST("/canvas/projects", gin.WrapF(handler.SaveUserCanvasProject))
 	v1.POST("/canvas/projects/sync", gin.WrapF(handler.SyncUserCanvasProjects))
@@ -229,6 +224,11 @@ func New() *gin.Engine {
 	bridge.POST("/lease", gin.WrapF(handler.BridgeComfyLease))
 	bridge.POST("/result", gin.WrapF(handler.BridgeComfyResult))
 	admin.POST("/storage/measure", gin.WrapF(handler.AdminMeasureStorageProvider))
+	admin.GET("/storage/usage", gin.WrapF(handler.AdminStorageUsage))
+	admin.GET("/storage/objects", gin.WrapF(handler.AdminStorageObjects))
+	admin.DELETE("/storage/objects/:id", func(c *gin.Context) {
+		handler.AdminDeleteStorageObject(c.Writer, c.Request, c.Param("id"))
+	})
 	admin.GET("/prompt-categories", gin.WrapF(handler.AdminPromptCategories))
 	admin.POST("/prompt-categories", gin.WrapF(handler.AdminCreatePromptCategory))
 	admin.DELETE("/prompt-categories/:category", func(c *gin.Context) {

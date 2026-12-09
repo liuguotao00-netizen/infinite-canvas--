@@ -9,6 +9,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ImageSettingsPanel } from "@/components/image-settings-panel";
 import { ModelPicker } from "@/components/model-picker";
 import { AssetPickerModal, type InsertAssetPayload } from "@/app/(user)/canvas/components/asset-picker-modal";
+import { LOGIN_REQUIRED_MESSAGE } from "@/lib/auth-gate";
 import { canvasThemes, type CanvasTheme } from "@/lib/canvas-theme";
 import { formatBytes, formatDuration } from "@/lib/image-utils";
 import { createCanvasImageTask, requestImageQuestion, type CanvasImageTask } from "@/services/api/image";
@@ -361,7 +362,7 @@ export function CreativeWorkflowWorkspace({
 
     const openRunner = (workflow: CreativeWorkflow) => {
         if (!token) {
-            message.warning("请先登录后运行工作流");
+            message.warning(LOGIN_REQUIRED_MESSAGE);
             return;
         }
         if (workflow.enabled === false) {
@@ -528,7 +529,7 @@ export function CreativeWorkflowWorkspace({
 
     const addWorkflowToPersonal = async (workflow: CreativeWorkflow) => {
         if (!token) {
-            message.warning("请先登录后再添加到我的工作流");
+            message.warning(LOGIN_REQUIRED_MESSAGE);
             return;
         }
         if (workflow.enabled === false) {
@@ -579,7 +580,7 @@ export function CreativeWorkflowWorkspace({
 
     const submitWorkflowForReview = async (workflow: CreativeWorkflow) => {
         if (!token) {
-            message.warning("请先登录后再提报社区");
+            message.warning(LOGIN_REQUIRED_MESSAGE);
             return;
         }
         modal.confirm({
@@ -632,7 +633,7 @@ export function CreativeWorkflowWorkspace({
             return;
         }
         if (!token) {
-            message.warning("请先登录后使用工作流创建 Agent");
+            message.warning(LOGIN_REQUIRED_MESSAGE);
             return;
         }
         setAgentLoading(true);
@@ -810,7 +811,7 @@ export function CreativeWorkflowWorkspace({
         ]);
         message.success(seriesTitle ? `${seriesTitle} 已开始生成` : "工作流任务已开始");
         if (!token) {
-            message.error("请先登录后再生成");
+            message.error(LOGIN_REQUIRED_MESSAGE);
             return;
         }
         return createWorkflowImageTasks({ taskId, workflow, prompt: promptSnapshot, inputSnapshot, references: referencesSnapshot, runConfig, taskConfig, model, count, startedAt, seriesDraftId, seriesTitle, seriesIndex });
@@ -962,13 +963,13 @@ export function CreativeWorkflowWorkspace({
                             onChange={(event) => setQuery(event.target.value)}
                         />
                         <div className="flex flex-wrap gap-2 sm:ml-auto">
-                            <Button icon={<Bot className="size-4" />} onClick={() => (token ? setAgentOpen(true) : message.warning("请先登录"))}>
+                            <Button icon={<Bot className="size-4" />} onClick={() => (token ? setAgentOpen(true) : message.warning(LOGIN_REQUIRED_MESSAGE))}>
                                 AI 创建
                             </Button>
-                            <Button icon={<Layers3 className="size-4" />} onClick={() => (token ? setEditingWorkflow(createBlankWorkflow(effectiveConfig, "multi_image_series")) : message.warning("请先登录"))}>
+                            <Button icon={<Layers3 className="size-4" />} onClick={() => (token ? setEditingWorkflow(createBlankWorkflow(effectiveConfig, "multi_image_series")) : message.warning(LOGIN_REQUIRED_MESSAGE))}>
                                 新建多图
                             </Button>
-                            <Button type="primary" icon={<Plus className="size-4" />} onClick={() => (token ? setEditingWorkflow(createBlankWorkflow(effectiveConfig)) : message.warning("请先登录"))}>
+                            <Button type="primary" icon={<Plus className="size-4" />} onClick={() => (token ? setEditingWorkflow(createBlankWorkflow(effectiveConfig)) : message.warning(LOGIN_REQUIRED_MESSAGE))}>
                                 新建工作流
                             </Button>
                         </div>

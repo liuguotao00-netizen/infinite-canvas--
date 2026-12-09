@@ -34,6 +34,7 @@ import ReactMarkdown, { type Components, type ExtraProps } from "react-markdown"
 import remarkGfm from "remark-gfm";
 
 import { useCopyText } from "@/hooks/use-copy-text";
+import { LOGIN_REQUIRED_MESSAGE } from "@/lib/auth-gate";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { cn } from "@/lib/utils";
 import { fetchSystemAgentSkillFile } from "@/services/api/agent-skills";
@@ -565,7 +566,7 @@ export function CanvasAssistantPanel({
                     }
                     const { token, user } = useUserStore.getState();
                     if (!token || !user || user.role === "guest") {
-                        return { ok: false, code: "login_required", message: "请先登录再分析视频" };
+                        return { ok: false, code: "login_required", message: LOGIN_REQUIRED_MESSAGE };
                     }
                     if (token !== initialToken) {
                         return { ok: false, code: "login_changed", message: "登录状态已变化，请重新发起视频分析" };

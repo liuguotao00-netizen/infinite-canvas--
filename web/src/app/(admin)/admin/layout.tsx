@@ -1,12 +1,13 @@
 "use client";
 
-import { ApiOutlined, AppstoreOutlined, AuditOutlined, ClusterOutlined, FileTextOutlined, GiftOutlined, GlobalOutlined, HomeOutlined, LogoutOutlined, MessageOutlined, PictureOutlined, SettingOutlined, SafetyOutlined, ShoppingOutlined, ThunderboltOutlined, ToolOutlined, TransactionOutlined, UserOutlined, PartitionOutlined, UnorderedListOutlined } from "@ant-design/icons";
+import { ApiOutlined, AppstoreOutlined, AuditOutlined, CloudServerOutlined, ClusterOutlined, FileTextOutlined, GiftOutlined, GlobalOutlined, HomeOutlined, LogoutOutlined, MessageOutlined, PictureOutlined, SettingOutlined, SafetyOutlined, ShoppingOutlined, ThunderboltOutlined, ToolOutlined, TransactionOutlined, UserOutlined, PartitionOutlined, UnorderedListOutlined } from "@ant-design/icons";
 import { Button, Flex, Layout, Menu, Typography, theme } from "antd";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import type { ReactNode } from "react";
 import { useEffect, useMemo, useState } from "react";
 
+import { AccountCenterModal } from "@/components/layout/account-center-modal";
 import { UserStatusActions } from "@/components/layout/user-status-actions";
 import { BRAND_LOGO_URL, BRAND_NAME } from "@/constant/brand";
 import { adminLayoutStyle } from "@/lib/app-theme";
@@ -19,6 +20,7 @@ const adminMenuGroups = [
         icon: <UserOutlined />,
         children: [
             { key: "/admin/users", label: "用户列表", icon: <UserOutlined />, title: "用户管理" },
+            { key: "/admin/user-storage", label: "用户存储", icon: <CloudServerOutlined />, title: "用户存储" },
             { key: "/admin/sms-logs", label: "短信记录", icon: <MessageOutlined />, title: "短信记录" },
             { key: "/admin/security-logs", label: "安全日志", icon: <SafetyOutlined />, title: "安全日志" },
         ],
@@ -161,11 +163,12 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
                         {pageTitle}
                     </Typography.Title>
                     <Flex align="center" gap={4}>
-                        <UserStatusActions showConfig={false} />
+                        <UserStatusActions />
                     </Flex>
                 </Layout.Header>
                 <Layout.Content style={{ minHeight: 0, overflow: "auto" }}>{children}</Layout.Content>
             </Layout>
+            <AccountCenterModal />
         </Layout>
     );
 }

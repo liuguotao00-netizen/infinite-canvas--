@@ -6,7 +6,9 @@ import { resolveImageUrl } from "@/services/image-storage";
 import { getStorageObjectInfo } from "@/services/api/storage";
 import type { ReferenceImage } from "@/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
+import { LOCAL_CHANNEL_DENIED_MESSAGE, LOGIN_REQUIRED_MESSAGE, canUseLocalChannel, isLoggedIn } from "@/lib/auth-gate";
 import { buildApiUrl, localChannelForActiveModel, type AiConfig, type DirectAIProvider } from "@/stores/use-config-store";
+import { useUserStore } from "@/stores/use-user-store";
 import { directProtocolAdapters } from "./protocols/direct-registry";
 import { isPlainRecord, readPath, readString } from "./protocols/shared";
 import { tokenDanceRecoveryMessage, tokenDanceTaskID } from "./protocols/tokendance";
@@ -43,7 +45,7 @@ export async function autoDLReferenceURL(reference: ReferenceImage | ReferenceVi
 }
 
 async function storedReferenceURL(storageKey?: string) {
-    if (!storageKey?.startsWith("server:") || storageKey.startsWith("server:webdav:")) return "";
+    if (!storageKey?.startsWith("server:")) return "";
     const info = await getStorageObjectInfo(storageKey.slice("server:".length));
     return publicReferenceURL(info.publicUrl);
 }
@@ -121,6 +123,9 @@ export async function requestDirectAudioURL(config: AiConfig, provider: DirectAI
 }
 
 async function prepareDirectRequest(config: AiConfig, provider: DirectAIProvider, endpoint: "/images/generations" | "/images/edits" | "/videos" | "/audio/speech", body: DirectRequestBody) {
+    if (!isLoggedIn()) throw new Error(LOGIN_REQUIRED_MESSAGE);
+    if (!canUseLocalChannel()) throw new Error(LOCAL_CHANNEL_DENIED_MESSAGE);
+    const token = useUserStore.getState().token!;
     const channel = requireDirectChannel(config);
     const serialized = await serializeDirectBody(body);
     assertSafeDirectBody(serialized.body);
@@ -129,7 +134,7 @@ async function prepareDirectRequest(config: AiConfig, provider: DirectAIProvider
         model: config.model || config.videoModel,
         endpoint,
         body: serialized.body,
-    });
+    }, token);
     if (plan.provider !== provider) throw new Error("前后端渠道识别结果不一致");
     const protocol = directProtocolAdapters[provider];
     const replaced = await uploadAndReplaceReferences(protocol, plan, serialized.references, channel.apiKey);

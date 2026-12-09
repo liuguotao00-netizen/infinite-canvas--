@@ -1,3 +1,4 @@
+import { LOGIN_REQUIRED_MESSAGE } from "@/lib/auth-gate";
 import { mimoTextModels } from "@/lib/mimo-tts";
 import { dataUrlToGeminiInlineData, geminiErrorMessage, isGeminiConfig } from "@/lib/gemini";
 import { aiApiUrl, aiHeaders, ImageRequestError, isEventStreamResponse, readJsonServerSentEvents, refreshRemoteUser } from "@/services/api/image";
@@ -543,7 +544,7 @@ async function requestGeminiCompletion(config: CanvasAgentAiConfig, systemPrompt
     };
     applyCanvasAgentReasoning(body, config, "gemini");
     const proxyUrl = aiApiUrl(config, "/chat/completions");
-    if (!proxyUrl.startsWith("/api/")) throw new Error("请先登录后再使用云端渠道");
+    if (!proxyUrl.startsWith("/api/")) throw new Error(LOGIN_REQUIRED_MESSAGE);
     const response = await fetch(proxyUrl, {
         method: "POST",
         headers: {

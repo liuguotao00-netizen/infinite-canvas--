@@ -17,7 +17,7 @@ cp .env.example .env
 
 - 后端端口是 `8080`
 - 前端端口是 `3000`
-- SQLite 数据库是 `data/mfncanvas.db`
+- 数据库是本机 PostgreSQL：`postgres://postgres:postgres@127.0.0.1:5432/infinite_canvas?sslmode=disable`（库不存在时会尝试自动创建）
 
 ## 2. 启动后端
 

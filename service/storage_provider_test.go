@@ -30,23 +30,6 @@ func TestValidateEnabledStorageProviderTypes(t *testing.T) {
 	}
 }
 
-func TestValidateUserStorageProviderTypes(t *testing.T) {
-	enabled := true
-	disabled := false
-	if err := validateUserStorageProviderTypes(UserStorageProviders{
-		S3:     &StorageObjectProviderInput{Enabled: &enabled},
-		WebDAV: &StorageObjectProviderInput{Enabled: &disabled},
-	}); err != nil {
-		t.Fatalf("only one enabled user provider should be allowed: %v", err)
-	}
-	if err := validateUserStorageProviderTypes(UserStorageProviders{
-		S3:     &StorageObjectProviderInput{Enabled: &enabled},
-		WebDAV: &StorageObjectProviderInput{Enabled: &enabled},
-	}); err == nil {
-		t.Fatal("two enabled user provider types should be rejected")
-	}
-}
-
 func TestStorageProviderConfigured(t *testing.T) {
 	if !storageProviderConfigured(model.StorageProvider{
 		Type: model.StorageProviderTypeS3, Endpoint: "https://s3.example.com", Bucket: "media", AccessKeyID: "key", SecretAccessKey: "secret",

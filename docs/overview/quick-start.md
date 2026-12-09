@@ -47,4 +47,4 @@ docker compose -f docker-compose.local.yml up -d --build
 ## 说明
 
 - 当前画布项目和“我的素材”主要保存在浏览器本地，不支持云同步。
-- 本地直连模式下，AI API Key 保存在浏览器本地，并由前端直接请求 OpenAI 兼容接口。
+- AI 创作须登录。云端渠道默认可用；本地直连须管理端开启用户权限，经后端代理调用。

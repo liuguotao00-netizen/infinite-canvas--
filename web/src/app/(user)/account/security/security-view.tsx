@@ -31,7 +31,15 @@ import { SecurityRow } from "./security-row";
 type CaptchaTarget = "bound-reset" | "bind-new";
 type SecurityModal = "password" | "phone" | "delete" | null;
 
-export function SecurityView() {
+export function SecurityView({
+    hideTitle = false,
+    showAccount = true,
+    showSessions = true,
+}: {
+    hideTitle?: boolean;
+    showAccount?: boolean;
+    showSessions?: boolean;
+} = {}) {
     const { message, modal } = App.useApp();
     const router = useRouter();
     const queryClient = useQueryClient();
@@ -211,67 +219,83 @@ export function SecurityView() {
     const sessions = sessionsQuery.data || [];
     return (
         <Flex vertical gap={20}>
-            <div>
-                <Typography.Title level={3} style={{ marginBottom: 4 }}>
-                    账号安全
-                </Typography.Title>
-                <Typography.Paragraph type="secondary" style={{ marginBottom: 0 }}>
-                    管理密码、手机号、登录设备与账号注销
-                </Typography.Paragraph>
-            </div>
+            {!hideTitle ? (
+                <div>
+                    <Typography.Title level={3} style={{ marginBottom: 4 }}>
+                        账号安全
+                    </Typography.Title>
+                    <Typography.Paragraph type="secondary" style={{ marginBottom: 0 }}>
+                        管理密码、手机号、登录设备与账号注销
+                    </Typography.Paragraph>
+                </div>
+            ) : null}
 
-            <div className="rounded-xl border border-stone-200 bg-white px-5 dark:border-stone-800 dark:bg-stone-950">
-                <SecurityRow label="昵称" value={user?.username || "-"} />
-                <SecurityRow
-                    label="登录密码"
-                    value={hasPassword ? "已设置" : "未设置"}
-                    actionLabel={hasPassword ? "修改" : "设置"}
-                    onAction={() => {
-                        passwordForm.resetFields();
-                        setActiveModal("password");
-                    }}
-                />
-                <SecurityRow
-                    label="手机号"
-                    value={user?.phoneMasked || "未绑定"}
-                    actionLabel={hasPhone ? "更换" : "绑定"}
-                    onAction={() => {
-                        bindForm.resetFields();
-                        setActiveModal("phone");
-                    }}
-                />
-                <SecurityRow
-                    label="注销账号"
-                    value={hasPhone ? "注销后不可恢复，请谨慎操作" : "请先绑定手机号后再申请注销"}
-                    actionLabel="注销"
-                    danger
-                    disabled={!hasPhone}
-                    onAction={() => {
-                        deleteForm.resetFields();
-                        setActiveModal("delete");
-                    }}
-                />
-                <div className="border-b border-stone-200 py-4 text-sm font-medium text-stone-950 dark:border-stone-800 dark:text-stone-100">登录设备</div>
-                <Spin spinning={sessionsQuery.isLoading}>
-                    {sessions.length === 0 && !sessionsQuery.isLoading ? (
-                        <div className="py-4 text-sm text-stone-500 dark:text-stone-400">暂无登录会话</div>
-                    ) : null}
-                    {sessions.map((session) => {
-                        const deviceLabel = session.deviceName || session.deviceId || "未知设备";
-                        const meta = [session.ip || "", session.lastSeenAt ? dayjs(session.lastSeenAt).format("YYYY-MM-DD HH:mm") : ""].filter(Boolean).join(" · ");
-                        return (
-                            <SecurityRow
-                                key={session.id}
-                                label={session.current ? `${deviceLabel}（当前设备）` : deviceLabel}
-                                value={meta || "—"}
-                                actionLabel="下线"
-                                danger
-                                onAction={() => void revokeSession(session)}
-                            />
-                        );
-                    })}
-                </Spin>
-            </div>
+            {showAccount ? (
+                <div className="rounded-xl border border-stone-200 bg-white px-5 dark:border-stone-800 dark:bg-stone-950">
+                    <SecurityRow label="昵称" value={user?.username || "-"} />
+                    <SecurityRow
+                        label="登录密码"
+                        value={hasPassword ? "已设置" : "未设置"}
+                        actionLabel={hasPassword ? "修改" : "设置"}
+                        onAction={() => {
+                            passwordForm.resetFields();
+                            setActiveModal("password");
+                        }}
+                    />
+                    <SecurityRow
+                        label="手机号"
+                        value={user?.phoneMasked || "未绑定"}
+                        actionLabel={hasPhone ? "更换" : "绑定"}
+                        onAction={() => {
+                            bindForm.resetFields();
+                            setActiveModal("phone");
+                        }}
+                    />
+                    <SecurityRow
+                        label="注销账号"
+                        value={hasPhone ? "注销后不可恢复，请谨慎操作" : "请先绑定手机号后再申请注销"}
+                        actionLabel="注销"
+                        danger
+                        disabled={!hasPhone}
+                        onAction={() => {
+                            deleteForm.resetFields();
+                            setActiveModal("delete");
+                        }}
+                    />
+                </div>
+            ) : null}
+
+            {showSessions ? (
+                <div className="rounded-xl border border-stone-200 bg-white px-5 dark:border-stone-800 dark:bg-stone-950">
+                    {!hideTitle || showAccount ? (
+                        <div className="border-b border-stone-200 py-4 text-sm font-medium text-stone-950 dark:border-stone-800 dark:text-stone-100">登录记录</div>
+                    ) : (
+                        <div className="mb-1 border-b border-stone-200 py-4 dark:border-stone-800">
+                            <div className="text-base font-semibold text-stone-950 dark:text-stone-100">登录记录</div>
+                            <div className="mt-1 text-xs text-stone-500">当前登录设备，可手动下线</div>
+                        </div>
+                    )}
+                    <Spin spinning={sessionsQuery.isLoading}>
+                        {sessions.length === 0 && !sessionsQuery.isLoading ? (
+                            <div className="py-4 text-sm text-stone-500 dark:text-stone-400">暂无登录记录</div>
+                        ) : null}
+                        {sessions.map((session) => {
+                            const deviceLabel = session.deviceName || session.deviceId || "未知设备";
+                            const meta = [session.ip || "", session.lastSeenAt ? dayjs(session.lastSeenAt).format("YYYY-MM-DD HH:mm") : ""].filter(Boolean).join(" · ");
+                            return (
+                                <SecurityRow
+                                    key={session.id}
+                                    label={session.current ? `${deviceLabel}（当前设备）` : deviceLabel}
+                                    value={meta || "—"}
+                                    actionLabel="下线"
+                                    danger
+                                    onAction={() => void revokeSession(session)}
+                                />
+                            );
+                        })}
+                    </Spin>
+                </div>
+            ) : null}
 
             <Modal
                 title={hasPassword ? "修改密码" : "设置密码"}

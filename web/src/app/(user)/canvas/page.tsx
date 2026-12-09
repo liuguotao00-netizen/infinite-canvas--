@@ -5,9 +5,11 @@ import { useRouter } from "next/navigation";
 import { App, Button } from "antd";
 import { Download, FileUp, Plus } from "lucide-react";
 
+import { LOGIN_REQUIRED_MESSAGE } from "@/lib/auth-gate";
 import { readZip } from "@/lib/zip";
 import { setMediaBlob } from "@/services/file-storage";
 import { setImageBlob } from "@/services/image-storage";
+import { useUserStore } from "@/stores/use-user-store";
 import { CanvasDeleteProjectsDialog } from "./components/canvas-delete-projects-dialog";
 import { CanvasProjectCard } from "./components/canvas-project-card";
 import type { CanvasExportFile } from "./export-types";
@@ -19,6 +21,7 @@ export default function CanvasPage() {
     const { message } = App.useApp();
     const router = useRouter();
     const inputRef = useRef<HTMLInputElement>(null);
+    const user = useUserStore((state) => state.user);
     const hydrated = useCanvasStore((state) => state.hydrated);
     const projects = useCanvasStore((state) => state.projects);
     const createProject = useCanvasStore((state) => state.createProject);
@@ -26,8 +29,19 @@ export default function CanvasPage() {
     const selectedIds = useCanvasUiStore((state) => state.selectedProjectIds);
     const setDeleteIds = useCanvasUiStore((state) => state.setDeleteProjectIds);
 
-    const enterProject = (id: string) => router.push(`/canvas/${id}`);
-    const createAndEnter = () => enterProject(createProject(`没烦恼创作 ${projects.length + 1}`));
+    const requireLogin = () => {
+        if (user) return true;
+        message.warning(LOGIN_REQUIRED_MESSAGE);
+        return false;
+    };
+    const enterProject = (id: string) => {
+        if (!requireLogin()) return;
+        router.push(`/canvas/${id}`);
+    };
+    const createAndEnter = () => {
+        if (!requireLogin()) return;
+        enterProject(createProject(`没烦恼创作 ${projects.length + 1}`));
+    };
 
     const importCanvas = async (file?: File) => {
         if (!file) return;

@@ -1,8 +1,9 @@
+import { LOCAL_CHANNEL_DENIED_MESSAGE, canUseLocalChannel, requireLoggedIn } from "@/lib/auth-gate";
 import { readFileAsDataUrl } from "@/lib/image-utils";
 import { audioMimeType } from "@/lib/audio-generation";
 import { modelChannelAttributionHeaders } from "@/lib/model-channel";
 import { translationPrograms, translationVariableNames, type TranslationVariables } from "@/lib/channel-parameter-translation";
-import { channelIdForActiveModel, localChannelForActiveModel, type AiConfig } from "@/stores/use-config-store";
+import { channelIdForActiveModel, localChannelForActiveModel, withResolvedChannelMode, type AiConfig } from "@/stores/use-config-store";
 import { useChannelTranslationStore } from "@/stores/use-channel-translation-store";
 import { useUserStore } from "@/stores/use-user-store";
 import { uploadMediaFile } from "@/services/file-storage";
@@ -36,22 +37,26 @@ export function normalizeTranslationAspectRatio(value: string) {
 }
 
 export async function findParameterTranslation(config: AiConfig): Promise<MatchedTranslation | null> {
-    const { user, token } = useUserStore.getState();
-    const channelId = config.channelMode === "remote" ? channelIdForActiveModel(config) : localChannelForActiveModel(config)?.id || "";
+    requireLoggedIn();
+    const resolved = withResolvedChannelMode(config);
+    const { user } = useUserStore.getState();
+    const channelId = resolved.channelMode === "remote" ? channelIdForActiveModel(resolved) : localChannelForActiveModel(resolved)?.id || "";
     if (!channelId) return null;
-    if (config.channelMode === "remote") {
-        const channel = config.publicChannels.find((item) => item.id === channelId);
-        return channel?.parameterTranslationModels?.includes(config.model) ? { channelId, source: "", timeout: channel.timeout || 600, accountProxy: true } : null;
+    if (resolved.channelMode === "remote") {
+        const channel = resolved.publicChannels.find((item) => item.id === channelId);
+        return channel?.parameterTranslationModels?.includes(resolved.model) ? { channelId, source: "", timeout: channel.timeout || 600, accountProxy: true } : null;
     }
-    const source = (await useChannelTranslationStore.getState().load(user?.id || "guest"))[channelId];
-    if (!source?.trim() || !(await translationPrograms(source))[config.model]) return null;
-    return { channelId, source, timeout: Number(config.timeout) || 600, accountProxy: Boolean(token) };
+    if (!canUseLocalChannel()) throw new Error(LOCAL_CHANNEL_DENIED_MESSAGE);
+    const source = (await useChannelTranslationStore.getState().load(user!.id))[channelId];
+    if (!source?.trim() || !(await translationPrograms(source))[resolved.model]) return null;
+    return { channelId, source, timeout: Number(resolved.timeout) || 600, accountProxy: true };
 }
 
 export function translationHeaders(config: AiConfig, match: MatchedTranslation): Record<string, string> {
-    const token = useUserStore.getState().token;
-    if (!token) throw new Error("请先登录后再使用账号渠道");
-    return { Authorization: `Bearer ${token}`, "Content-Type": "application/json", [config.channelMode === "remote" ? "X-Model-Channel-ID" : "X-User-Model-Channel-ID"]: match.channelId };
+    requireLoggedIn();
+    const resolved = withResolvedChannelMode(config);
+    const token = useUserStore.getState().token!;
+    return { Authorization: `Bearer ${token}`, "Content-Type": "application/json", [resolved.channelMode === "remote" ? "X-Model-Channel-ID" : "X-User-Model-Channel-ID"]: match.channelId };
 }
 
 export function translationBody(config: AiConfig, input: TranslationInput) {

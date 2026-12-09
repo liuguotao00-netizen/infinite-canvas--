@@ -22,7 +22,7 @@ func manageComfyBridges(w http.ResponseWriter, r *http.Request, scope, ownerID s
 	if scope == "personal" {
 		user, ok := service.UserFromContext(r.Context())
 		if !ok {
-			FailWithStatus(w, http.StatusUnauthorized, "请先登录")
+			FailWithStatus(w, http.StatusUnauthorized, service.MsgLoginRequired)
 			return
 		}
 		ownerID = user.ID
@@ -61,7 +61,7 @@ func AdminDeleteComfyBridge(w http.ResponseWriter, r *http.Request, id string) {
 func UserComfyBridgeInspect(w http.ResponseWriter, r *http.Request) {
 	user, ok := service.UserFromContext(r.Context())
 	if !ok {
-		FailWithStatus(w, http.StatusUnauthorized, "请先登录")
+		FailWithStatus(w, http.StatusUnauthorized, service.MsgLoginRequired)
 		return
 	}
 	inspectComfyBridge(w, r, "personal", user.ID)
@@ -89,7 +89,7 @@ func deleteComfyBridge(w http.ResponseWriter, r *http.Request, scope, ownerID, i
 	if scope == "personal" {
 		user, ok := service.UserFromContext(r.Context())
 		if !ok {
-			FailWithStatus(w, http.StatusUnauthorized, "请先登录")
+			FailWithStatus(w, http.StatusUnauthorized, service.MsgLoginRequired)
 			return
 		}
 		ownerID = user.ID

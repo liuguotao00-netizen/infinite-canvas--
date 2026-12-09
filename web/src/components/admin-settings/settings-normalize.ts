@@ -28,6 +28,13 @@ export function normalizePublicSetting(setting: Partial<AdminSettings["public"]>
             availableWorkflows: setting.modelChannel?.availableWorkflows || [],
             modelCosts: normalizeModelCosts(setting.modelChannel?.modelCosts || []),
             channels: setting.modelChannel?.channels || [],
+            defaultAudioModel: setting.modelChannel?.defaultAudioModel || "",
+            streamImages: setting.modelChannel?.streamImages === true,
+            responseFormatB64Json: setting.modelChannel?.responseFormatB64Json === true,
+            codexCli: setting.modelChannel?.codexCli === true,
+            videoGenerateAudio: setting.modelChannel?.videoGenerateAudio !== false,
+            canvasImageCount: normalizeCanvasImageCount(setting.modelChannel?.canvasImageCount),
+            nodeRegenerateBehavior: setting.modelChannel?.nodeRegenerateBehavior === "overwrite" ? "overwrite" : "new-node",
             systemPrompts: {
                 ...emptySettings.public.modelChannel.systemPrompts,
                 image: setting.modelChannel?.systemPrompts?.image || "",
@@ -47,13 +54,17 @@ export function normalizePublicSetting(setting: Partial<AdminSettings["public"]>
         },
         storage: {
             mode: setting.storage?.mode || "local_indexeddb",
-            allowUserProvider: setting.storage?.allowUserProvider === true,
         },
     };
 }
 
 export function normalizeModelCosts(items: Partial<AdminSettings["public"]["modelChannel"]["modelCosts"][number]>[]) {
     return items.filter((item) => item.model).map((item) => ({ model: item.model || "", resolution: item.resolution || "", credits: Math.max(0, Number(item.credits) || 0) }));
+}
+
+function normalizeCanvasImageCount(value?: string) {
+    const n = Math.floor(Math.abs(Number(value)) || 1);
+    return String(Math.max(1, Math.min(15, n || 1)));
 }
 
 export function normalizePrivateSetting(setting: Partial<AdminSettings["private"]> = {}): AdminSettings["private"] {
@@ -72,7 +83,6 @@ export function normalizePrivateSetting(setting: Partial<AdminSettings["private"
         },
         storage: {
             mode: setting.storage?.mode || "local_indexeddb",
-            allowUserProvider: setting.storage?.allowUserProvider === true,
             allowUserGlobalProvider: setting.storage?.allowUserGlobalProvider === true,
             autoSyncAllAssets: setting.storage?.autoSyncAllAssets === true,
             providers: (setting.storage?.providers || []).map(normalizeStorageProvider),

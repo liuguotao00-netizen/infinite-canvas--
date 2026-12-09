@@ -18,7 +18,7 @@ const generationLogLimit = 1000
 func CurrentUserVideoGenerationLogs(ctx context.Context) ([]json.RawMessage, error) {
 	user, ok := UserFromContext(ctx)
 	if !ok || user.ID == "" {
-		return nil, errors.New("请先登录")
+		return nil, errors.New(MsgLoginRequired)
 	}
 	cleanupGenerationLogs()
 	logs, err := repository.ListVideoGenerationLogs(user.ID, generationLogLimit)
@@ -31,7 +31,7 @@ func CurrentUserVideoGenerationLogs(ctx context.Context) ([]json.RawMessage, err
 func SaveCurrentUserVideoGenerationLogs(ctx context.Context, raws []json.RawMessage) ([]json.RawMessage, error) {
 	user, ok := UserFromContext(ctx)
 	if !ok || user.ID == "" {
-		return nil, errors.New("请先登录")
+		return nil, errors.New(MsgLoginRequired)
 	}
 	cleanupGenerationLogs()
 	logs := make([]model.VideoGenerationLog, 0, len(raws))
@@ -50,7 +50,7 @@ func SaveCurrentUserVideoGenerationLogs(ctx context.Context, raws []json.RawMess
 func DeleteCurrentUserVideoGenerationLog(ctx context.Context, id string) error {
 	user, ok := UserFromContext(ctx)
 	if !ok || user.ID == "" {
-		return errors.New("请先登录")
+		return errors.New(MsgLoginRequired)
 	}
 	cleanupGenerationLogs()
 	return repository.SoftDeleteVideoGenerationLog(user.ID, strings.TrimSpace(id), now())
@@ -59,7 +59,7 @@ func DeleteCurrentUserVideoGenerationLog(ctx context.Context, id string) error {
 func DeleteCurrentUserVideoGenerationLogs(ctx context.Context, ids []string) error {
 	user, ok := UserFromContext(ctx)
 	if !ok || user.ID == "" {
-		return errors.New("请先登录")
+		return errors.New(MsgLoginRequired)
 	}
 	cleanupGenerationLogs()
 	return repository.SoftDeleteVideoGenerationLogs(user.ID, ids, now())
@@ -68,7 +68,7 @@ func DeleteCurrentUserVideoGenerationLogs(ctx context.Context, ids []string) err
 func CurrentUserImageGenerationLogs(ctx context.Context) ([]json.RawMessage, error) {
 	user, ok := UserFromContext(ctx)
 	if !ok || user.ID == "" {
-		return nil, errors.New("请先登录")
+		return nil, errors.New(MsgLoginRequired)
 	}
 	cleanupGenerationLogs()
 	logs, err := repository.ListImageGenerationLogs(user.ID, generationLogLimit)
@@ -81,7 +81,7 @@ func CurrentUserImageGenerationLogs(ctx context.Context) ([]json.RawMessage, err
 func SaveCurrentUserImageGenerationLogs(ctx context.Context, raws []json.RawMessage) ([]json.RawMessage, error) {
 	user, ok := UserFromContext(ctx)
 	if !ok || user.ID == "" {
-		return nil, errors.New("请先登录")
+		return nil, errors.New(MsgLoginRequired)
 	}
 	cleanupGenerationLogs()
 	logs := make([]model.ImageGenerationLog, 0, len(raws))
@@ -100,7 +100,7 @@ func SaveCurrentUserImageGenerationLogs(ctx context.Context, raws []json.RawMess
 func DeleteCurrentUserImageGenerationLog(ctx context.Context, id string) error {
 	user, ok := UserFromContext(ctx)
 	if !ok || user.ID == "" {
-		return errors.New("请先登录")
+		return errors.New(MsgLoginRequired)
 	}
 	cleanupGenerationLogs()
 	return repository.SoftDeleteImageGenerationLog(user.ID, strings.TrimSpace(id), now())
@@ -109,7 +109,7 @@ func DeleteCurrentUserImageGenerationLog(ctx context.Context, id string) error {
 func DeleteCurrentUserImageGenerationLogs(ctx context.Context, ids []string) error {
 	user, ok := UserFromContext(ctx)
 	if !ok || user.ID == "" {
-		return errors.New("请先登录")
+		return errors.New(MsgLoginRequired)
 	}
 	cleanupGenerationLogs()
 	return repository.SoftDeleteImageGenerationLogs(user.ID, ids, now())

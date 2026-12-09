@@ -40,10 +40,17 @@ docker compose -f docker-compose.local.yml up -d --build
 
 ## 数据目录
 
-`docker-compose.yml` 会把本地 `./data` 挂载到容器内 `/app/data`，用于保存 SQLite 数据库、提示词数据和上传素材。
+`docker-compose.yml` 默认启动 PostgreSQL，数据落在 `./data/postgres`；同时把本地 `./data` 挂载到容器内 `/app/data`，用于提示词数据、上传素材等。
 
-Docker 部署时建议把 `.env` 中的 SQLite 路径设置为：
+Compose 会覆盖应用连接串为：
 
 ```text
-DATABASE_DSN=/app/data/mfncanvas.db
+STORAGE_DRIVER=postgres
+DATABASE_DSN=postgres://postgres:postgres@postgres:5432/infinite_canvas?sslmode=disable
+```
+
+若改用 SQLite，需自行设置 `STORAGE_DRIVER=sqlite`，并建议使用绝对路径：
+
+```text
+DATABASE_DSN=/app/data/infinite-canvas.db
 ```

@@ -2,7 +2,7 @@
 
 import { DeleteOutlined, EditOutlined, LogoutOutlined, PlusOutlined, ReloadOutlined, SearchOutlined } from "@ant-design/icons";
 import { ProTable, type ProColumns } from "@ant-design/pro-components";
-import { Avatar, Button, Card, Col, Divider, Flex, Form, Input, InputNumber, Modal, Row, Select, Space, Tag, Tooltip, Typography } from "antd";
+import { Avatar, Button, Card, Col, Divider, Flex, Form, Input, InputNumber, Modal, Row, Select, Space, Switch, Tag, Tooltip, Typography } from "antd";
 import dayjs from "dayjs";
 import { useEffect, useState } from "react";
 
@@ -35,6 +35,7 @@ export default function AdminUsersPage() {
             form.setFieldsValue({
                 role: "user",
                 status: "active",
+                allowCustomChannel: false,
                 ...editingUser,
                 username: editingUser.username,
                 password: "",
@@ -97,6 +98,12 @@ export default function AdminUsersPage() {
             dataIndex: "credits",
             width: 100,
             render: (_, item) => <Typography.Text>{item.credits}</Typography.Text>,
+        },
+        {
+            title: "本地直连",
+            dataIndex: "allowCustomChannel",
+            width: 100,
+            render: (_, item) => <Tag color={item.allowCustomChannel ? "blue" : "default"}>{item.allowCustomChannel ? "已开启" : "关闭"}</Tag>,
         },
         {
             title: "手机号",
@@ -245,6 +252,11 @@ export default function AdminUsersPage() {
                         <Col span={12}>
                             <Form.Item name="status" label="状态" rules={[{ required: true, message: "请选择状态" }]}>
                                 <Select options={statusOptions} />
+                            </Form.Item>
+                        </Col>
+                        <Col span={12}>
+                            <Form.Item name="allowCustomChannel" label="本地直连" valuePropName="checked" extra="开启后可配置本地渠道，并与云端模型在同一选模池中选用">
+                                <Switch />
                             </Form.Item>
                         </Col>
                     </Row>

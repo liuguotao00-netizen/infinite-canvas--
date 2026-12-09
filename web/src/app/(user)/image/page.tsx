@@ -36,6 +36,7 @@ import { ModelPicker } from "@/components/model-picker";
 import { PromptSelectDialog } from "@/components/prompts/prompt-select-dialog";
 import { AssetPickerModal, type InsertAssetPayload } from "@/app/(user)/canvas/components/asset-picker-modal";
 import { CanvasNodeMaskEditDialog, type CanvasImageMaskEditPayload } from "@/app/(user)/canvas/components/canvas-node-mask-edit-dialog";
+import { LOGIN_REQUIRED_MESSAGE } from "@/lib/auth-gate";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { IMAGE_MASK_EDIT_PROMPT_PREFIX } from "@/lib/image-reference-prompt";
 import {
@@ -44,7 +45,7 @@ import {
     type WorkflowExternalTaskStart,
     type WorkflowExternalTaskSuccess,
 } from "@/components/workflows/creative-workflow-workspace";
-import { normalizeLocalChannels, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
+import { normalizeLocalChannels, useConfigStore, useEffectiveConfig, withResolvedChannelMode, type AiConfig } from "@/stores/use-config-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { nanoid } from "nanoid";
 import { formatBytes, formatDuration, getDataUrlByteSize, imageMime, readImageMeta } from "@/lib/image-utils";
@@ -506,7 +507,7 @@ export default function ImagePage() {
         try {
             let task: CanvasImageTask;
             if (snapshot.workflowRef) {
-                if (!workflowToken) throw new Error("工作流生成需要先登录");
+                if (!workflowToken) throw new Error(LOGIN_REQUIRED_MESSAGE);
                 const referenceImages = await Promise.all(snapshot.references.map(imageToDataUrl));
                 if (!active()) throw new Error("登录状态已变化");
                 const created = await submitWorkflowTask(workflowToken, {
@@ -695,7 +696,7 @@ export default function ImagePage() {
             return { ...image, dataUrl: uploaded.url, storageKey: uploaded.storageKey, width: uploaded.width || image.width, height: uploaded.height || image.height, bytes: uploaded.bytes || image.bytes, mimeType: uploaded.mimeType || image.mimeType };
         } catch (error) {
             const errorMessage = error instanceof Error ? error.message : "";
-            if (errorMessage.includes("服务端对象存储未启用") || errorMessage.includes("用户对象存储配置不完整")) {
+            if (errorMessage.includes("服务端对象存储未启用")) {
                 message.error("未添加云存储");
             } else {
                 message.error(errorMessage || "图片同步失败");
@@ -1097,8 +1098,8 @@ export default function ImagePage() {
         const baseConfig = { ...effectiveConfig, ...configOverride };
         const requestModel = configOverride?.imageModel || configOverride?.model || model;
         const requestChannelId = resolveImageChannelId(baseConfig, requestModel, configOverride?.imageChannelId, configOverride?.activeChannelId, baseConfig.imageChannelId, baseConfig.activeChannelId);
-        const requestConfig = { ...baseConfig, model: requestModel, imageModel: requestModel, activeChannelId: requestChannelId, imageChannelId: requestChannelId, count: "1" };
-        if (activeWorkflowRef && !token) { message.warning("工作流生成请先登录"); return null; }
+        const requestConfig = withResolvedChannelMode({ ...baseConfig, model: requestModel, imageModel: requestModel, activeChannelId: requestChannelId, imageChannelId: requestChannelId, count: "1" });
+        if (activeWorkflowRef && !token) { message.warning(LOGIN_REQUIRED_MESSAGE); return null; }
         if (!activeWorkflowRef && !isAiConfigReady(requestConfig, requestModel)) {
             message.warning("请先完成配置");
             openConfigDialog(true);
@@ -2920,9 +2921,10 @@ function imageTaskChannelId(task?: CanvasImageTask | null) {
 }
 
 function resolveImageChannelId(config: AiConfig, model: string, ...preferredIds: Array<string | undefined>) {
-    const channels = config.channelMode === "remote"
-        ? config.publicChannels.map((channel) => ({ id: channel.id || "", models: channel.models || [] }))
-        : normalizeLocalChannels(config).map((channel) => ({ id: channel.id, models: channel.models }));
+    const channels = [
+        ...(config.publicChannels || []).map((channel) => ({ id: channel.id || "", models: channel.models || [] })),
+        ...normalizeLocalChannels(config).map((channel) => ({ id: channel.id, models: channel.models })),
+    ];
     for (const id of preferredIds) {
         const channelId = (id || "").trim();
         if (channelId && channels.some((channel) => channel.id === channelId && channel.models.includes(model))) return channelId;
@@ -2931,8 +2933,9 @@ function resolveImageChannelId(config: AiConfig, model: string, ...preferredIds:
 }
 
 function buildGenerationLogConfig(config: AiConfig): GenerationLogConfig {
+    const resolved = withResolvedChannelMode(config);
     return {
-        channelMode: config.channelMode,
+        channelMode: resolved.channelMode,
         model: config.model,
         imageModel: config.imageModel,
         activeChannelId: config.imageChannelId || config.activeChannelId,

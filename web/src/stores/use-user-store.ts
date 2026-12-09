@@ -6,7 +6,6 @@ import { persist } from "zustand/middleware";
 import {
     AUTH_REFRESH_KEY,
     AUTH_TOKEN_KEY,
-    fetchCurrentUser,
     login,
     logout,
     register,
@@ -17,13 +16,17 @@ import {
     type AuthUser,
 } from "@/services/api/auth";
 
+export type AuthStatus = "booting" | "anonymous" | "authenticated";
+
 type UserStore = {
     token: string;
     refreshToken: string;
     user: AuthUser | null;
+    status: AuthStatus;
     isReady: boolean;
     isLoading: boolean;
     setSession: (token: string, refreshToken: string, user: AuthUser) => void;
+    clearLocalSession: () => void;
     clearSession: () => Promise<void>;
     hydrateUser: () => Promise<void>;
     login: (payload: PasswordLoginPayload) => Promise<AuthUser>;
@@ -36,17 +39,27 @@ function saveTokens(token: string, refreshToken: string) {
     localStorage.setItem(AUTH_REFRESH_KEY, refreshToken);
 }
 
+function clearTokens() {
+    localStorage.removeItem(AUTH_TOKEN_KEY);
+    localStorage.removeItem(AUTH_REFRESH_KEY);
+}
+
 export const useUserStore = create<UserStore>()(
     persist(
         (set, get) => ({
             token: "",
             refreshToken: "",
             user: null,
+            status: "booting",
             isReady: false,
             isLoading: false,
             setSession: (token, refreshToken, user) => {
                 saveTokens(token, refreshToken);
-                set({ token, refreshToken, user, isReady: true });
+                set({ token, refreshToken, user, status: "authenticated", isReady: true, isLoading: false });
+            },
+            clearLocalSession: () => {
+                clearTokens();
+                set({ token: "", refreshToken: "", user: null, status: "anonymous", isReady: true, isLoading: false });
             },
             clearSession: async () => {
                 const token = get().token;
@@ -57,35 +70,17 @@ export const useUserStore = create<UserStore>()(
                         /* 本地仍清除会话 */
                     }
                 }
-                localStorage.removeItem(AUTH_TOKEN_KEY);
-                localStorage.removeItem(AUTH_REFRESH_KEY);
-                set({ token: "", refreshToken: "", user: null, isReady: true });
+                get().clearLocalSession();
             },
             hydrateUser: async () => {
-                const token = get().token;
-                if (!token) {
-                    set({ user: null, isReady: true });
-                    return;
-                }
-                set({ isLoading: true });
-                try {
-                    const user = await fetchCurrentUser(token);
-                    if (user.role === "guest") {
-                        get().clearSession();
-                        return;
-                    }
-                    set({ user, isReady: true, isLoading: false });
-                } catch {
-                    get().clearSession();
-                    set({ isLoading: false });
-                }
+                const { bootstrapAuthSession } = await import("@/lib/auth-session");
+                await bootstrapAuthSession();
             },
             login: async (payload) => {
                 set({ isLoading: true });
                 try {
                     const session = await login(payload);
-                    saveTokens(session.token, session.refreshToken);
-                    set({ token: session.token, refreshToken: session.refreshToken, user: session.user, isReady: true, isLoading: false });
+                    get().setSession(session.token, session.refreshToken, session.user);
                     return session.user;
                 } catch (error) {
                     set({ isLoading: false });
@@ -96,8 +91,7 @@ export const useUserStore = create<UserStore>()(
                 set({ isLoading: true });
                 try {
                     const session = await smsLogin(payload);
-                    saveTokens(session.token, session.refreshToken);
-                    set({ token: session.token, refreshToken: session.refreshToken, user: session.user, isReady: true, isLoading: false });
+                    get().setSession(session.token, session.refreshToken, session.user);
                     return session.user;
                 } catch (error) {
                     set({ isLoading: false });
@@ -108,8 +102,7 @@ export const useUserStore = create<UserStore>()(
                 set({ isLoading: true });
                 try {
                     const session = await register(payload);
-                    saveTokens(session.token, session.refreshToken);
-                    set({ token: session.token, refreshToken: session.refreshToken, user: session.user, isReady: true, isLoading: false });
+                    get().setSession(session.token, session.refreshToken, session.user);
                     return session.user;
                 } catch (error) {
                     set({ isLoading: false });
@@ -121,7 +114,10 @@ export const useUserStore = create<UserStore>()(
             name: "mfncanvas-user-store-v2",
             partialize: (state) => ({ token: state.token, refreshToken: state.refreshToken }),
             onRehydrateStorage: () => (state) => {
-                if (state) state.isReady = false;
+                if (state) {
+                    state.status = "booting";
+                    state.isReady = false;
+                }
             },
         },
     ),

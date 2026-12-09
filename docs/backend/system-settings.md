@@ -26,9 +26,16 @@ description: settings 表中 public 和 private 配置结构说明
     ],
     "defaultModel": "gpt-image-2",
     "defaultImageModel": "gpt-image-2",
+    "defaultVideoModel": "seedance-2.0",
     "defaultTextModel": "gpt-5.5",
-    "systemPrompt": "",
-    "allowCustomChannel": true
+    "defaultAudioModel": "gpt-4o-mini-tts",
+    "streamImages": false,
+    "responseFormatB64Json": false,
+    "codexCli": false,
+    "videoGenerateAudio": true,
+    "canvasImageCount": "1",
+    "nodeRegenerateBehavior": "new-node",
+    "systemPrompt": ""
   },
   "auth": {
     "allowRegister": true,
@@ -54,8 +61,14 @@ description: settings 表中 public 和 private 配置结构说明
 | `defaultImageModel` | string | 默认图片模型，从 `availableModels` 中选择；为空或失效时优先选择 `seedream`、`image`、`gpt-image` 模型 |
 | `defaultVideoModel` | string | 默认视频模型，从 `availableModels` 中选择；为空或失效时优先选择 `seedance`、`video` 模型 |
 | `defaultTextModel` | string | 默认文本模型，从 `availableModels` 中选择；为空或失效时优先选择非图片/视频模型 |
+| `defaultAudioModel` | string | 默认音频模型，从 `availableModels` 中选择；为空或失效时优先选择音频类模型 |
+| `streamImages` | bool | 云端生图是否默认流式传输 |
+| `responseFormatB64Json` | bool | 云端 Image API 是否默认返回 Base64 |
+| `codexCli` | bool | 云端是否默认开启 Codex CLI 兼容 |
+| `videoGenerateAudio` | bool | 云端视频是否默认生成同步音频 |
+| `canvasImageCount` | string | 云端画布默认生图张数，1–15 |
+| `nodeRegenerateBehavior` | string | 云端节点再生成：`new-node` 新建衍生 / `overwrite` 覆盖当前 |
 | `systemPrompt` | string | 系统提示词 |
-| `allowCustomChannel` | boolean | 是否允许用户在配置弹窗中切换为本地直连渠道，默认允许 |
 
 `modelCosts` 每项字段：
 
@@ -69,8 +82,8 @@ description: settings 表中 public 和 private 配置结构说明
 
 | 模式 | 说明 |
 | --- | --- |
-| 云端渠道 | 使用后端 `/api/v1/*` 代理接口，请求会按模型名匹配 `private.value.channels` 中的可用渠道 |
-| 本地直连 | 默认可选；`allowCustomChannel` 关闭后不可选，用户在浏览器本地配置 `baseUrl`、`apiKey` 和模型列表后直接请求模型接口 |
+| 云端渠道 | 登录后默认可用；使用后端 `/api/v1/*` 代理接口，请求会按模型名匹配 `private.value.channels` 中的可用渠道 |
+| 本地直连 | 须用户表 `allow_custom_channel` 为真（管理端用户编辑开关，管理员也不豁免）；与云端模型同池选用，选中本地渠道时经 `/api/v1` 与 `X-User-Model-Channel-ID` 代理，Key 可保存在浏览器 |
 
 `auth` 字段：
 

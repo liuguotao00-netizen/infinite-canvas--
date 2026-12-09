@@ -103,10 +103,15 @@ type PublicModelChannelSetting struct {
 	DefaultImageModel      string                   `json:"defaultImageModel"`
 	DefaultVideoModel      string                   `json:"defaultVideoModel"`
 	DefaultTextModel       string                   `json:"defaultTextModel"`
-	SystemPrompt           string                   `json:"systemPrompt"`
-	SystemPrompts          SystemPromptSetting      `json:"systemPrompts"`
-	AllowCustomChannel     *bool                    `json:"allowCustomChannel"`
-	AllowUserRemoteChannel *bool                    `json:"allowUserRemoteChannel"`
+	DefaultAudioModel      string                   `json:"defaultAudioModel"`
+	StreamImages             bool                `json:"streamImages"`
+	ResponseFormatB64Json    bool                `json:"responseFormatB64Json"`
+	CodexCli                 bool                `json:"codexCli"`
+	VideoGenerateAudio       bool                `json:"videoGenerateAudio"`
+	CanvasImageCount         string              `json:"canvasImageCount"`
+	NodeRegenerateBehavior   string              `json:"nodeRegenerateBehavior"`
+	SystemPrompt             string              `json:"systemPrompt"`
+	SystemPrompts            SystemPromptSetting `json:"systemPrompts"`
 }
 
 type SystemPromptSetting struct {
@@ -164,7 +169,6 @@ type SiteHomeBanner struct {
 
 type PublicStorageSetting struct {
 	Mode                    string `json:"mode"`
-	AllowUserProvider       bool   `json:"allowUserProvider"`
 	AllowUserGlobalProvider bool   `json:"allowUserGlobalProvider"`
 }
 
@@ -227,7 +231,6 @@ type AILogCleanupSetting struct {
 
 type PrivateStorageSetting struct {
 	Mode                    string                      `json:"mode"`
-	AllowUserProvider       bool                        `json:"allowUserProvider"`
 	AllowUserGlobalProvider bool                        `json:"allowUserGlobalProvider"`
 	AutoSyncAllAssets       bool                        `json:"autoSyncAllAssets"`
 	Providers               []StorageProvider           `json:"providers"`

@@ -6,7 +6,7 @@ import { usePathname } from "next/navigation";
 
 import { navigationTools, type NavigationToolSlug } from "@/constant/navigation-tools";
 import { BRAND_LOGO_URL, BRAND_NAME } from "@/constant/brand";
-import { AppConfigModal } from "@/components/layout/app-config-modal";
+import { AccountCenterModal } from "@/components/layout/account-center-modal";
 import { AnnouncementBanner } from "@/components/layout/announcement-banner";
 import { MobileNavDrawer } from "@/components/layout/mobile-nav-drawer";
 import { UserStatusActions } from "@/components/layout/user-status-actions";
@@ -73,7 +73,7 @@ export function AppTopNav() {
             ) : null}
 
             <MobileNavDrawer open={mobileNavOpen} activeToolSlug={activeToolSlug} onClose={() => setMobileNavOpen(false)} />
-            <AppConfigModal />
+            <AccountCenterModal />
         </>
     );
 }

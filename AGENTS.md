@@ -90,5 +90,8 @@
 ## 项目注意事项
 
 - 未登录时画布项目和“我的素材”保存在浏览器本地；登录且账号同步可用时会同步保存到账号/云端，文档中不要忽略未登录本地保存场景。
-- 当前 AI API Key 存在浏览器本地，并由前端直接请求 OpenAI 兼容接口；涉及安全说明时要写清楚。
+- AI 创作须登录；云端渠道登录后默认可用。本地直连由用户级 `allowCustomChannel` 控制（管理员也不豁免），Key 可存浏览器但请求经后端代理；有权限时云端与本地模型同池选用并按选中渠道分流，不要再做全局 channelMode 互斥或模式分段器；涉及安全说明时要写清楚。
+- 未登录可浏览画布卡片列表，进入画布详情与打开设置须登录（未登录点进仅 toast，不自动跳登录页）。
+- 登录 / 本地直连权限相关提示文案统一：前端用 `web/src/lib/auth-gate.ts` 的 `LOGIN_REQUIRED_MESSAGE` / `LOCAL_CHANNEL_DENIED_MESSAGE` / `CLOUD_CONFIG_MANAGED_MESSAGE` 与门禁函数；后端用 `service/auth_messages.go` 的 `MsgLoginRequired` / `MsgLocalChannelDenied`。不要在业务文件里再写散落的同义文案。
+- 云端默认模型、生成开关、画布默认张数与节点再生成行为只在管理端公开配置维护；纯云端用户不展示「AI 与偏好」。有本地直连权限则固定本地模式（无云端/本地切换）。工作台/画布仍可在开放池选模；remote 下云端字段由 `resolveEffectiveConfig` 强制取后台值。
 - Docker 静态资源路径目前仍是待办项，文档中不要过度承诺生产部署已经完全验证。

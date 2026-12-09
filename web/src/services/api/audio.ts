@@ -1,6 +1,7 @@
 import axios from "axios";
 import { executeParameterTranslation, findParameterTranslation, translationBody, translationHeaders, translationMediaAddress, type TranslationInput } from "./channel-parameter-translation";
 
+import { LOGIN_REQUIRED_MESSAGE, requireGenerationAuth, usesAccountProxy } from "@/lib/auth-gate";
 import { audioMimeType, isGlmTtsModel, normalizeAudioFormatValue, normalizeAudioSpeedValue, normalizeAudioVoiceValue, normalizeGlmTtsFormat, normalizeGlmTtsSpeed, normalizeGlmTtsVoice } from "@/lib/audio-generation";
 import { isAutoDLConfig } from "@/lib/autodl";
 import { isGrok2APITtsConfig, normalizeGrokTtsFormat, normalizeGrokTtsLanguage, normalizeGrokTtsSpeed, type GrokTtsVoice } from "@/lib/grok-tts";
@@ -11,7 +12,7 @@ import { geminiPcmBase64ToWav, normalizeGeminiTtsVoice } from "@/lib/gemini-tts"
 import { isMiniMaxTtsConfig, normalizeMiniMaxTtsFormat, normalizeMiniMaxTtsSpeed, normalizeMiniMaxTtsVoice, type MiniMaxTtsVoice } from "@/lib/minimax-tts";
 import { resolveMediaUrl, uploadMediaFile, uploadRemoteMediaToServer, type UploadedFile } from "@/services/file-storage";
 import { autoSyncToCloud } from "@/services/image-storage";
-import { channelIdForActiveModel, type AiConfig } from "@/stores/use-config-store";
+import { channelIdForActiveModel, withResolvedChannelMode, type AiConfig } from "@/stores/use-config-store";
 import { useUserStore } from "@/stores/use-user-store";
 import type { ReferenceAudio } from "@/types/media";
 import { autoDLReferenceURL } from "./autodl-reference";
@@ -42,21 +43,20 @@ type MiniMaxVoicesResponse = { code?: number; msg?: string; system_voice?: MiniM
 const grokTtsVoiceRequests = new Map<string, Promise<GrokTtsVoice[]>>();
 const miniMaxTtsVoiceRequests = new Map<string, Promise<MiniMaxTtsVoice[]>>();
 
-function usesAccountProxy() {
-    return Boolean(useUserStore.getState().token);
-}
-
-function aiApiUrl(_config: AiConfig, path: string) {
-    if (usesAccountProxy()) return `/api/v1${path}`;
-    throw new Error("请先登录后再使用云端渠道");
+function aiApiUrl(config: AiConfig, path: string) {
+    requireGenerationAuth(withResolvedChannelMode(config));
+    return `/api/v1${path}`;
 }
 
 function aiHeaders(config: AiConfig) {
-    const token = useUserStore.getState().token;
-    if (!token) throw new Error("请先登录后再使用云端渠道");
+    const resolved = withResolvedChannelMode(config);
+    requireGenerationAuth(resolved);
+    const token = useUserStore.getState().token!;
     return {
         Authorization: `Bearer ${token}`,
-        ...(channelIdForActiveModel(config) ? { "X-Model-Channel-ID": channelIdForActiveModel(config) } : {}),
+        ...(resolved.channelMode === "local"
+            ? channelIdForActiveModel(resolved) ? { "X-User-Model-Channel-ID": channelIdForActiveModel(resolved) } : {}
+            : channelIdForActiveModel(resolved) ? { "X-Model-Channel-ID": channelIdForActiveModel(resolved) } : {}),
         "Content-Type": "application/json",
     };
 }
@@ -82,7 +82,7 @@ export function fetchMiniMaxTtsVoices(config: AiConfig, model: string) {
     const requestConfig = { ...config, model, audioModel: model };
     const proxy = usesAccountProxy();
     const url = proxy ? "/api/v1/tts/voices" : "";
-    if (!url) throw new Error("请先登录后再使用云端渠道");
+    if (!url) throw new Error(LOGIN_REQUIRED_MESSAGE);
     const requestKey = `${url}|${channelIdForActiveModel(requestConfig)}|${model}`;
     const existing = miniMaxTtsVoiceRequests.get(requestKey);
     if (existing) return existing;
@@ -143,7 +143,7 @@ export async function storeGeneratedAudio(blob: Blob, format = "mp3"): Promise<U
 
 export async function createCanvasAudioTask(config: AiConfig, prompt: string, options: CanvasAudioTaskOptions = {}, referenceAudio?: ReferenceAudio): Promise<CanvasAudioTask> {
     const model = (config.model || config.audioModel).trim();
-    if (!usesAccountProxy()) throw new Error("请先登录后再使用云端渠道");
+    if (!usesAccountProxy()) throw new Error(LOGIN_REQUIRED_MESSAGE);
     assertAudioConfig(config, model);
     const translation = await findParameterTranslation({ ...config, model });
     const request: RequestInit = {
@@ -199,7 +199,7 @@ async function audioTranslationInput(config: AiConfig, model: string, prompt: st
 
 export async function pollCanvasAudioTaskStatus(taskId: string, signal?: AbortSignal): Promise<CanvasAudioTask> {
     const token = useUserStore.getState().token;
-    if (!token) throw new Error("请先登录后再使用云端渠道");
+    if (!token) throw new Error(LOGIN_REQUIRED_MESSAGE);
     const response = await fetch(`/api/v1/canvas/audio-tasks/${encodeURIComponent(taskId)}`, {
         signal,
         headers: { Authorization: `Bearer ${token}` },

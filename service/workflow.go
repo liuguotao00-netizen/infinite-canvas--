@@ -79,7 +79,7 @@ func ListPublicCreativeWorkflows(catalog string) ([]CreativeWorkflowPayload, err
 func ListCreativeWorkflows(ctx context.Context, catalog string) ([]CreativeWorkflowPayload, error) {
 	user, ok := UserFromContext(ctx)
 	if !ok || user.ID == "" {
-		return nil, errors.New("请先登录")
+		return nil, errors.New(MsgLoginRequired)
 	}
 	catalog = strings.ToLower(strings.TrimSpace(catalog))
 	if catalog == "" {
@@ -102,7 +102,7 @@ func ListCreativeWorkflows(ctx context.Context, catalog string) ([]CreativeWorkf
 func SaveCreativeWorkflow(ctx context.Context, payload CreativeWorkflowPayload) (CreativeWorkflowPayload, error) {
 	user, ok := UserFromContext(ctx)
 	if !ok || user.ID == "" {
-		return CreativeWorkflowPayload{}, errors.New("请先登录")
+		return CreativeWorkflowPayload{}, errors.New(MsgLoginRequired)
 	}
 	current := now()
 	id := strings.TrimSpace(payload.ID)
@@ -174,7 +174,7 @@ func SaveCreativeWorkflow(ctx context.Context, payload CreativeWorkflowPayload) 
 func ForkCreativeWorkflow(ctx context.Context, id string) (CreativeWorkflowPayload, error) {
 	user, ok := UserFromContext(ctx)
 	if !ok || user.ID == "" {
-		return CreativeWorkflowPayload{}, errors.New("请先登录")
+		return CreativeWorkflowPayload{}, errors.New(MsgLoginRequired)
 	}
 	source, found, err := repository.GetCreativeWorkflow(id)
 	if err != nil {
@@ -218,7 +218,7 @@ func ForkCreativeWorkflow(ctx context.Context, id string) (CreativeWorkflowPaylo
 func SubmitCreativeWorkflow(ctx context.Context, id string) (CreativeWorkflowPayload, error) {
 	user, ok := UserFromContext(ctx)
 	if !ok || user.ID == "" {
-		return CreativeWorkflowPayload{}, errors.New("请先登录")
+		return CreativeWorkflowPayload{}, errors.New(MsgLoginRequired)
 	}
 	record, found, err := repository.GetCreativeWorkflow(id)
 	if err != nil {
@@ -248,7 +248,7 @@ func SubmitCreativeWorkflow(ctx context.Context, id string) (CreativeWorkflowPay
 func DeleteCreativeWorkflow(ctx context.Context, id string) error {
 	user, ok := UserFromContext(ctx)
 	if !ok || user.ID == "" {
-		return errors.New("请先登录")
+		return errors.New(MsgLoginRequired)
 	}
 	record, found, err := repository.GetCreativeWorkflow(id)
 	if err != nil {

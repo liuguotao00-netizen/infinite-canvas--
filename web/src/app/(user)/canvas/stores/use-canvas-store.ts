@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { persist, type PersistStorage, type StorageValue } from "zustand/middleware";
 
 import { nanoid } from "nanoid";
+import { whenAuthReady } from "@/lib/auth-session";
 import { localForageStorage } from "@/lib/localforage-storage";
 import { deleteImagePreviews } from "@/services/image-storage";
 import { listCanvasProjects, saveCanvasProject, syncCanvasProjects } from "@/services/api/canvas-tasks";
@@ -60,21 +61,6 @@ const projectSaveTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const pendingProjectSaves = new Map<string, { token: string; project: CanvasProject }>();
 const savingProjects = new Set<string>();
 
-function waitForUserStoreHydration() {
-    if (useUserStore.persist.hasHydrated()) return Promise.resolve();
-
-    return new Promise<void>((resolve) => {
-        let unsubscribe = () => { };
-        unsubscribe = useUserStore.persist.onFinishHydration(() => {
-            unsubscribe();
-            resolve();
-        });
-        if (useUserStore.persist.hasHydrated()) {
-            unsubscribe();
-            resolve();
-        }
-    });
-}
 
 async function flushProjectSave(id: string) {
     if (savingProjects.has(id) || projectSaveTimers.has(id)) return;
@@ -160,7 +146,7 @@ async function reconcileCanvasProjects(
 
 const canvasStorage: PersistStorage<CanvasStore> = {
     getItem: async (name) => {
-        await waitForUserStoreHydration();
+        await whenAuthReady();
         const localValue = await localForageStorage.getItem(name);
         const token = useUserStore.getState().token;
         const localParsed = localValue
@@ -217,10 +203,10 @@ const canvasStorage: PersistStorage<CanvasStore> = {
                     return parsed;
                 }
             } catch (error) {
-                console.error(
-                    "Failed to hydrate canvas projects from remote",
-                    error,
-                );
+                const message = error instanceof Error ? error.message : "";
+                if (!message.includes("未登录") && !message.includes("权限不足") && !message.includes("登录状态无效")) {
+                    console.error("Failed to hydrate canvas projects from remote", error);
+                }
             }
         }
 

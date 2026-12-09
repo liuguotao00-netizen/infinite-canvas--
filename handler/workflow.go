@@ -129,7 +129,7 @@ func AdminReviewCreativeWorkflow(w http.ResponseWriter, r *http.Request, id stri
 func ClientAICallLog(w http.ResponseWriter, r *http.Request) {
 	user, ok := service.UserFromContext(r.Context())
 	if !ok || user.ID == "" {
-		Fail(w, "请先登录")
+		Fail(w, service.MsgLoginRequired)
 		return
 	}
 	var request service.AICallLogInput

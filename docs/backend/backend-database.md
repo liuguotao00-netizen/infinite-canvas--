@@ -13,11 +13,11 @@ description: 当前后端主要数据表与字段说明
 
 模型中的短字符串字段通过 `gorm:"size:N"` 明确最大长度，在 MySQL、PostgreSQL 中使用对应的 `varchar`；SQLite 仍使用 `text`。正文、JSON、URL 等长内容继续使用文本类型。
 
-支持的存储驱动：
+支持的存储驱动（默认 `postgres` / `postgresql`）：
 
-- `sqlite`
+- `postgres` / `postgresql`
 - `mysql`
-- `postgresql`
+- `sqlite`
 
 当前启动时执行 `AutoMigrate`，自动维护以下表：
 
@@ -53,6 +53,7 @@ description: 当前后端主要数据表与字段说明
 | `avatar_url` | string | 头像地址 |
 | `role` | string | 角色：`user`、`admin` |
 | `credits` | decimal(20,2) | 算力点余额 |
+| `allow_custom_channel` | bool | 是否允许该用户使用本地直连渠道，默认 `false`；管理员也不豁免 |
 | `phone` | string | 手机号（加密存储），唯一索引 |
 | `password_updated_at` | string | 密码最近更新时间 |
 | `github_id` | string | GitHub 用户 ID |
@@ -65,19 +66,17 @@ description: 当前后端主要数据表与字段说明
 
 ### user_configs
 
-用户级配置和同步数据表。每个用户一行，模型配置、用户存储配置及其他同步数据继续保存在原有 text 字段中。
+用户级配置和同步数据表。每个用户一行，模型配置及其他同步数据保存在 text 字段中。已不再支持用户自配 S3/WebDAV。
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
 | `user_id` | string | 用户 ID，主键 |
-| `model_config` | 大文本 | 模型与偏好配置 JSON，个人工作流的 `workflowChannels` 完整条目也暂存在这里；S3/R2 和 WebDAV 的自动同步开关分别为 `syncStorageConfig`、`syncWebDAVStorageConfig` |
-| `storage_provider` | text | 用户存储配置 JSON，内部结构为 `{ "s3": {...}, "webdav": {...} }`，两类配置可保留但不能同时启用 |
+| `model_config` | 大文本 | 模型与偏好配置 JSON，个人工作流的 `workflowChannels` 完整条目也暂存在这里 |
+| `storage_provider` | text | 遗留字段，当前业务不再读写 |
 | `image_history` | text | 用户图片历史同步数据 |
 | `asset_data` | text | 用户素材同步数据 |
 | `created_at` | string | 创建时间 |
 | `updated_at` | string | 更新时间 |
-
-`storage_provider.s3` 保存 Endpoint、Region、Bucket、Access Key、Secret、公开域名和路径前缀；`storage_provider.webdav` 保存 WebDAV 地址、远程目录、用户名和密码/应用密码。自动同步开关不重复写入 Provider；后端下载和删除旧媒体时仍会读取已保存但已停用的 Provider。
 
 ### storage_objects
 
@@ -88,14 +87,14 @@ S3/R2 与 WebDAV 共用的媒体文件索引表，不保存画布、素材列表
 | `id` | string | 文件 ID，前端存储 key 使用 `server:<id>` |
 | `provider_id` | string | 创建文件时使用的 S3/R2 或 WebDAV Provider ID |
 | `bucket` | string | S3/R2 Bucket；WebDAV 为空 |
-| `object_key` | string | Provider 内相对对象路径 |
+| `object_key` | string | Provider 内相对对象路径，格式一般为 `{pathPrefix}/{userId}/{yyyy/mm/dd}/{id}{ext}`；用户占用统计与管理端展示均以此为准 |
 | `public_url` | string | S3/R2 可选公开地址；WebDAV 为空并通过 `/api/files/:id/content` 读取 |
 | `mime_type` | string | 媒体 MIME 类型 |
-| `bytes` | number | 文件字节数 |
+| `bytes` | number | 文件字节数；用户在线占用 = 按 `created_by` 对未删除记录求和 |
 | `width` | number | 预留字段，当前上传链路未写入，默认 `0` |
 | `height` | number | 预留字段，当前上传链路未写入，默认 `0` |
 | `sha256` | string | 文件内容摘要 |
-| `direct` | boolean | 是否由登录用户的浏览器直接上传至 WebDAV |
+| `direct` | boolean | 遗留字段，浏览器直传 WebDAV 已移除 |
 | `created_by` | string | 创建用户 ID |
 | `created_at` | string | 创建时间 |
 | `deleted_at` | string | 预留字段；当前删除链路直接删除索引记录 |
@@ -401,7 +400,6 @@ Bridge 持久化请求队列表。普通执行请求由服务端按设备分配�
 | `defaultVideoModel` | string | 默认视频模型 |
 | `defaultTextModel` | string | 默认文本模型 |
 | `systemPrompt` | string | 系统提示词 |
-| `allowCustomChannel` | bool | 是否允许用户自定义渠道，默认允许，关闭后前端只提供走后端渠道的模式 |
 
 `modelCosts` 每项字段：
 

@@ -22,15 +22,16 @@ type User struct {
 	Password          string     `json:"password,omitempty" gorm:"size:60"`
 	Phone             string     `json:"phone" gorm:"size:32;index"`
 	AvatarURL         string     `json:"avatarUrl"`
-	Role              UserRole   `json:"role" gorm:"size:32"`
-	Credits           float64    `json:"credits" gorm:"type:decimal(20,2)"`
-	WechatID          string     `json:"wechatId" gorm:"size:191"`
-	Status            UserStatus `json:"status" gorm:"size:32"`
-	LastLoginAt       string     `json:"lastLoginAt" gorm:"size:64"`
-	PasswordUpdatedAt string     `json:"passwordUpdatedAt" gorm:"size:64"`
-	Extra             string     `json:"extra" gorm:"type:text"`
-	CreatedAt         string     `json:"createdAt" gorm:"size:64"`
-	UpdatedAt         string     `json:"updatedAt" gorm:"size:64"`
+	Role               UserRole   `json:"role" gorm:"size:32"`
+	Credits            float64    `json:"credits" gorm:"type:decimal(20,2)"`
+	AllowCustomChannel bool       `json:"allowCustomChannel"`
+	WechatID           string     `json:"wechatId" gorm:"size:191"`
+	Status             UserStatus `json:"status" gorm:"size:32"`
+	LastLoginAt        string     `json:"lastLoginAt" gorm:"size:64"`
+	PasswordUpdatedAt  string     `json:"passwordUpdatedAt" gorm:"size:64"`
+	Extra              string     `json:"extra" gorm:"type:text"`
+	CreatedAt          string     `json:"createdAt" gorm:"size:64"`
+	UpdatedAt          string     `json:"updatedAt" gorm:"size:64"`
 }
 
 // UserList 用户分页结果。
@@ -41,15 +42,16 @@ type UserList struct {
 
 // AuthUser 用户公开信息。
 type AuthUser struct {
-	ID          string   `json:"id"`
-	Username    string   `json:"username"`
-	PhoneMasked string   `json:"phoneMasked"`
-	AvatarURL   string   `json:"avatarUrl"`
-	Role        UserRole `json:"role"`
-	Credits     float64  `json:"credits"`
-	HasPassword bool     `json:"hasPassword"`
-	CreatedAt   string   `json:"createdAt"`
-	UpdatedAt   string   `json:"updatedAt"`
+	ID                 string   `json:"id"`
+	Username           string   `json:"username"`
+	PhoneMasked        string   `json:"phoneMasked"`
+	AvatarURL          string   `json:"avatarUrl"`
+	Role               UserRole `json:"role"`
+	Credits            float64  `json:"credits"`
+	AllowCustomChannel bool     `json:"allowCustomChannel"`
+	HasPassword        bool     `json:"hasPassword"`
+	CreatedAt          string   `json:"createdAt"`
+	UpdatedAt          string   `json:"updatedAt"`
 }
 
 // AuthSession 登录会话信息。
@@ -62,15 +64,16 @@ type AuthSession struct {
 
 func PublicUser(user User) AuthUser {
 	return AuthUser{
-		ID:          user.ID,
-		Username:    user.Username,
-		PhoneMasked: MaskPhone(user.Phone),
-		AvatarURL:   user.AvatarURL,
-		Role:        user.Role,
-		Credits:     user.Credits,
-		HasPassword: user.Password != "",
-		CreatedAt:   user.CreatedAt,
-		UpdatedAt:   user.UpdatedAt,
+		ID:                 user.ID,
+		Username:           user.Username,
+		PhoneMasked:        MaskPhone(user.Phone),
+		AvatarURL:          user.AvatarURL,
+		Role:               user.Role,
+		Credits:            user.Credits,
+		AllowCustomChannel: user.AllowCustomChannel,
+		HasPassword:        user.Password != "",
+		CreatedAt:          user.CreatedAt,
+		UpdatedAt:          user.UpdatedAt,
 	}
 }
 

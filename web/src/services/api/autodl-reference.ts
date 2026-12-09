@@ -15,7 +15,7 @@ function publicReferenceURL(value?: string) {
 }
 
 async function storedReferenceURL(storageKey?: string) {
-    if (!storageKey?.startsWith("server:") || storageKey.startsWith("server:webdav:")) return "";
+    if (!storageKey?.startsWith("server:")) return "";
     const info = await getStorageObjectInfo(storageKey.slice("server:".length));
     return publicReferenceURL(info.publicUrl);
 }

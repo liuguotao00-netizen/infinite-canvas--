@@ -18,6 +18,7 @@ import { collectImageStorageKeys, deleteImagePreviews, deleteStoredImages, delet
 import { uploadAnonymousTemporaryFile } from "@/services/anonymous-storage";
 import { downloadRemoteMedia, readVideoMeta, resolveMediaUrl, uploadMediaFile, uploadRemoteMediaToServer, type UploadedFile } from "@/services/file-storage";
 import { nanoid } from "nanoid";
+import { LOGIN_REQUIRED_MESSAGE } from "@/lib/auth-gate";
 import { getDataUrlByteSize, readImageMeta } from "@/lib/image-utils";
 import { canvasThemes, type CanvasBackgroundMode } from "@/lib/canvas-theme";
 import { UserStatusActions } from "@/components/layout/user-status-actions";
@@ -332,6 +333,8 @@ function NodeCreateMenu({
 
 function InfiniteCanvasPage({ projectId }: { projectId: string }) {
     const { message } = App.useApp();
+    const authReady = useUserStore((state) => state.isReady);
+    const authUser = useUserStore((state) => state.user);
     const router = useRouter();
     const containerRef = useRef<HTMLDivElement>(null);
     const imageInputRef = useRef<HTMLInputElement>(null);
@@ -626,7 +629,16 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
     }, [cleanupAssetImages]);
 
     useEffect(() => {
-        if (!hydrated) return;
+        if (!authReady) return;
+        if (!authUser) {
+            message.warning(LOGIN_REQUIRED_MESSAGE);
+            router.replace("/canvas");
+            return;
+        }
+    }, [authReady, authUser, message, router]);
+
+    useEffect(() => {
+        if (!hydrated || !authReady || !authUser) return;
         setProjectLoaded(false);
         setInitialAgentRequest(null);
         setReferencePickerNodeId(null);
@@ -690,7 +702,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
             setProjectLoaded(true);
         };
         void restore();
-    }, [hydrated, openProject, projectId, router]);
+    }, [authReady, authUser, hydrated, openProject, projectId, router]);
 
     useEffect(() => {
         if (!projectLoaded) return;
@@ -2696,7 +2708,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
             message.success(`${mediaName}已上传至云存储`);
         } catch (error) {
             const errorMessage = error instanceof Error ? error.message : "";
-            if (errorMessage.includes("服务端对象存储未启用") || errorMessage.includes("用户对象存储配置不完整")) {
+            if (errorMessage.includes("服务端对象存储未启用")) {
                 message.error("未添加云存储");
             } else {
                 message.error(errorMessage || `${mediaName}上传失败`);
@@ -2738,7 +2750,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
             message.success("图片已上传至云存储");
         } catch (error) {
             const errorMessage = error instanceof Error ? error.message : "";
-            if (errorMessage.includes("服务端对象存储未启用") || errorMessage.includes("用户对象存储配置不完整")) {
+            if (errorMessage.includes("服务端对象存储未启用")) {
                 message.error("未添加云存储");
             } else {
                 message.error(errorMessage || "图片上传失败");
@@ -3308,7 +3320,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
             if (draftTaskId) Object.assign(generationConfig, { videoMode: "normal", vquality: "1080p" });
             const workflowRef = mode === "text" ? undefined : sourceNode?.metadata?.workflowRef;
             if (workflowRef && !useUserStore.getState().token) {
-                message.error("工作流生成需要先登录");
+                message.error(LOGIN_REQUIRED_MESSAGE);
                 return;
             }
             if (!workflowRef && !isAiConfigReady(generationConfig, generationConfig.model)) {
@@ -4365,7 +4377,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                     }
                     : { ...buildGenerationConfig(effectiveConfig, sourceNode, node.type === CanvasNodeType.Text ? "text" : node.type === CanvasNodeType.Video ? "video" : node.type === CanvasNodeType.Audio ? "audio" : "image"), count: "1" };
             if (retryWorkflowRef && !useUserStore.getState().token) {
-                message.error("工作流生成需要先登录");
+                message.error(LOGIN_REQUIRED_MESSAGE);
                 return;
             }
             if (!retryWorkflowRef && !isAiConfigReady(generationConfig, generationConfig.model)) {
@@ -5493,8 +5505,6 @@ function CanvasTopBar({
     const colorTheme = useThemeStore((state) => state.theme);
     const theme = canvasThemes[colorTheme];
     const titleRef = useRef<HTMLDivElement>(null);
-    const accountRef = useRef<HTMLDivElement>(null);
-    const [accountOpen, setAccountOpen] = useState(false);
 
     useEffect(() => {
         if (!isTitleEditing) return;
@@ -5504,15 +5514,6 @@ function CanvasTopBar({
         document.addEventListener("pointerdown", close, true);
         return () => document.removeEventListener("pointerdown", close, true);
     }, [isTitleEditing, onFinishTitleEditing]);
-
-    useEffect(() => {
-        if (!accountOpen) return;
-        const close = (event: PointerEvent) => {
-            if (!accountRef.current?.contains(event.target as Node)) setAccountOpen(false);
-        };
-        document.addEventListener("pointerdown", close, true);
-        return () => document.removeEventListener("pointerdown", close, true);
-    }, [accountOpen]);
 
     return (
         <>
@@ -5570,14 +5571,7 @@ function CanvasTopBar({
                 <div className="pointer-events-auto flex items-center gap-1.5">
                     <UserStatusActions
                         variant="canvas"
-                        accountOpen={accountOpen}
-                        onAccountOpenChange={setAccountOpen}
-                        accountRef={accountRef}
-                        getPopupContainer={(node) => node.parentElement || document.body}
-                        onOpenShortcuts={() => {
-                            onShortcutsOpenChange(true);
-                            setAccountOpen(false);
-                        }}
+                        onOpenShortcuts={() => onShortcutsOpenChange(true)}
                     />
                     {assistantCollapsed ? (
                         <>
@@ -6411,7 +6405,7 @@ function canvasTaskFailed(status?: string) {
 
 async function submitCanvasWorkflowTask(ref: WorkflowRef, config: AiConfig, mode: "image" | "video" | "audio", prompt: string, images: ReferenceImage[], videos: ReferenceVideo[], audios: ReferenceAudio[], nodeId: string, projectId: string, clientTaskId: string, onServerTask?: () => void, signal?: AbortSignal) {
     const token = useUserStore.getState().token;
-    if (!token) throw new Error("工作流生成需要先登录");
+    if (!token) throw new Error(LOGIN_REQUIRED_MESSAGE);
     const [referenceImages, referenceVideos, referenceAudios] = await Promise.all([
         Promise.all(images.map((image) => workflowMediaSource(image.dataUrl))),
         Promise.all(videos.map((video) => workflowMediaSource(video.url, ref))),

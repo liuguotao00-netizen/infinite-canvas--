@@ -38,8 +38,7 @@ async function requestVideoAnalysis<T>(token: string, suffix: string, init: Requ
 
 export async function analyzeCanvasVideo(input: VideoAnalysisInput): Promise<CanvasAgentToolResult> {
     const { token, signal, question, nodeId, detailed = false } = input;
-    const legacyDirectKey = input.storageKey?.startsWith("server:webdav:");
-    const source = !legacyDirectKey && (/^https?:\/\//i.test(input.source) || input.source.startsWith("/api/files/"))
+    const source = /^https?:\/\//i.test(input.source) || input.source.startsWith("/api/files/")
         ? input.source
         : await resolveMediaUrl(input.storageKey, input.source);
     signal.throwIfAborted();

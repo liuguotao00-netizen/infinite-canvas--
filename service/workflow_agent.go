@@ -17,7 +17,7 @@ func DraftCreativeWorkflow(ctx context.Context, request WorkflowAgentDraftReques
 	startedAt := time.Now()
 	user, ok := UserFromContext(ctx)
 	if !ok || user.ID == "" {
-		return WorkflowAgentDraftResponse{}, safeMessageError{message: "请先登录"}
+		return WorkflowAgentDraftResponse{}, safeMessageError{message: MsgLoginRequired}
 	}
 	prompt := strings.TrimSpace(request.Prompt)
 	if prompt == "" {
@@ -28,10 +28,14 @@ func DraftCreativeWorkflow(ctx context.Context, request WorkflowAgentDraftReques
 	if err != nil {
 		return WorkflowAgentDraftResponse{}, err
 	}
-	if request.ChannelMode != "local" && !UserCanUseRemoteModelChannel(user) {
-		return WorkflowAgentDraftResponse{}, safeMessageError{message: "当前账号未开放云端渠道"}
+	if request.ChannelMode == "local" {
+		if !UserCanUseLocalModelChannel(user) {
+			return WorkflowAgentDraftResponse{}, safeMessageError{message: MsgLocalChannelDenied}
+		}
+	} else if !UserCanUseRemoteModelChannel(user) {
+		return WorkflowAgentDraftResponse{}, safeMessageError{message: MsgLoginRequired}
 	}
-	channel, err := workflowDraftChannel(request, modelName)
+	channel, err := workflowDraftChannel(user.ID, request, modelName)
 	if err != nil {
 		return WorkflowAgentDraftResponse{}, err
 	}
@@ -189,9 +193,9 @@ func workflowDraftModel(modelName string) (string, error) {
 	return "", safeMessageError{message: "请先配置文本模型"}
 }
 
-func workflowDraftChannel(request WorkflowAgentDraftRequest, modelName string) (model.ModelChannel, error) {
+func workflowDraftChannel(userID string, request WorkflowAgentDraftRequest, modelName string) (model.ModelChannel, error) {
 	if request.ChannelMode == "local" {
-		return model.ModelChannel{}, safeMessageError{message: "用户本地渠道已关闭"}
+		return SelectUserLocalModelChannelForModel(userID, modelName, strings.TrimSpace(request.ChannelID))
 	}
 	return SelectModelChannel(modelName)
 }

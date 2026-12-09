@@ -149,10 +149,10 @@ func TestParameterTranslationChannelFlow(t *testing.T) {
 		w := httptest.NewRecorder()
 		proxyAIRequest(w, r, "/images/generations")
 		body := w.Body.String()
-		if !strings.Contains(body, "用户本地渠道已关闭") {
+		if !strings.Contains(body, service.MsgLocalChannelDenied) {
 			t.Fatalf("personal response %s", body)
 		}
-		if _, err := service.SelectUserLocalModelChannelForModel(user.ID, "personal-model", "personal"); err == nil || !strings.Contains(err.Error(), "用户本地渠道已关闭") {
+		if _, err := service.SelectUserLocalModelChannelForModel(user.ID, "personal-model", "personal"); err == nil || !strings.Contains(err.Error(), service.MsgLocalChannelDenied) {
 			t.Fatalf("select local channel: %v", err)
 		}
 	})

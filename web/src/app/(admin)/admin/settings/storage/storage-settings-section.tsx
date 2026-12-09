@@ -29,11 +29,6 @@ export function StorageSettingsSection({ form, onSettingsChange }: StorageSettin
                         </Form.Item>
                     </Col>
                     <Col xs={24} md={6}>
-                        <Form.Item name={["private", "storage", "allowUserProvider"]} label="允许用户配置 S3/WebDAV" valuePropName="checked">
-                            <Switch />
-                        </Form.Item>
-                    </Col>
-                    <Col xs={24} md={6}>
                         <Form.Item name={["private", "storage", "allowUserGlobalProvider"]} label="允许用户使用全局配置渠道" valuePropName="checked">
                             <Switch />
                         </Form.Item>

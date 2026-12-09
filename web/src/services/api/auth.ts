@@ -14,6 +14,7 @@ export type AuthUser = {
     avatarUrl: string;
     role: UserRole;
     credits: number;
+    allowCustomChannel: boolean;
     hasPassword: boolean;
     createdAt: string;
     updatedAt: string;

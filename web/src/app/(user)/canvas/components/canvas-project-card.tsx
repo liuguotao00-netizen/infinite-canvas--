@@ -2,14 +2,18 @@
 
 import { Check, Download, Pencil, Trash2, X } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { Button, Input } from "antd";
+import { App, Button, Input } from "antd";
 
+import { LOGIN_REQUIRED_MESSAGE } from "@/lib/auth-gate";
+import { useUserStore } from "@/stores/use-user-store";
 import { useCanvasStore, type CanvasProject } from "../stores/use-canvas-store";
 import { useCanvasUiStore } from "../stores/use-canvas-ui-store";
 import { exportCanvasProjects } from "../utils/canvas-export";
 
 export function CanvasProjectCard({ project }: { project: CanvasProject }) {
+    const { message } = App.useApp();
     const router = useRouter();
+    const user = useUserStore((state) => state.user);
     const renameProject = useCanvasStore((state) => state.renameProject);
     const selectedIds = useCanvasUiStore((state) => state.selectedProjectIds);
     const editingId = useCanvasUiStore((state) => state.editingProjectId);
@@ -21,7 +25,13 @@ export function CanvasProjectCard({ project }: { project: CanvasProject }) {
     const setDeleteIds = useCanvasUiStore((state) => state.setDeleteProjectIds);
     const editing = editingId === project.id;
     const selected = selectedIds.includes(project.id);
-    const open = () => router.push(`/canvas/${project.id}`);
+    const open = () => {
+        if (!user) {
+            message.warning(LOGIN_REQUIRED_MESSAGE);
+            return;
+        }
+        router.push(`/canvas/${project.id}`);
+    };
     const saveTitle = () => {
         renameProject(project.id, editingTitle);
         stopEditing();

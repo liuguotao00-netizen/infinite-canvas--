@@ -6,7 +6,6 @@ import { saveAs } from "file-saver";
 import { nanoid } from "nanoid";
 import { createImageThumbnail } from "@/lib/image-thumbnail";
 import { detectedImageMime, imageMime, readImageMeta } from "@/lib/image-utils";
-import { deleteAnonymousStorageFile, uploadAnonymousStorageFile } from "@/services/anonymous-storage";
 import { apiGet } from "@/services/api/request";
 import { comfyOutputStorageKey } from "@/services/api/workflow-generation";
 import { useUserStore } from "@/stores/use-user-store";
@@ -20,32 +19,6 @@ export type UploadedImage = {
     mimeType: string;
 };
 
-type UserStorageProviderBase = {
-    enabled: boolean;
-    name: string;
-    endpoint: string;
-};
-
-export type UserS3StorageProvider = UserStorageProviderBase & {
-    type: "s3";
-    region: string;
-    bucket: string;
-    bucketInHost: boolean;
-    accessKeyId: string;
-    secretAccessKey: string;
-    publicBaseUrl: string;
-    pathPrefix: string;
-};
-
-export type UserWebDAVStorageProvider = UserStorageProviderBase & {
-    type: "webdav";
-    pathPrefix: string;
-    username: string;
-    password: string;
-};
-
-export type UserStorageProvider = UserS3StorageProvider | UserWebDAVStorageProvider;
-
 type UploadImageOptions = {
     localOnly?: boolean;
     token?: string;
@@ -53,7 +26,6 @@ type UploadImageOptions = {
 
 export type StorageConfig = {
     mode: string;
-    allowUserProvider: boolean;
     allowUserGlobalProvider: boolean;
     autoSyncAllAssets: boolean;
 };
@@ -73,8 +45,6 @@ const IMAGE_PREVIEW_VERSION = 1;
 const IMAGE_PREVIEW_CONCURRENCY = 2;
 let previewRevision = 0;
 let previewActive = 0;
-export const USER_STORAGE_PROVIDER_KEY = "mfncanvas:user_storage_provider";
-export const USER_WEBDAV_STORAGE_PROVIDER_KEY = "mfncanvas:user_webdav_storage_provider";
 let storageConfigPromise: Promise<StorageConfig> | null = null;
 export const STORAGE_SYNC_FAILED_EVENT = "mfncanvas:storage-sync-failed";
 const autoSyncRequests = new Map<string | Blob, Promise<{ storageKey: string } | null>>();
@@ -257,7 +227,7 @@ function notifyPreviewChange() {
 
 export async function autoSyncToCloud<T extends { storageKey: string }>(source: string | Blob, upload: () => Promise<T | null>): Promise<T | null> {
     const config = await loadStorageConfig().catch(() => null);
-    if (!config?.autoSyncAllAssets || (!canUseGlobalStorage(config) && !(config.allowUserProvider && loadUserStorageProvider()))) return null;
+    if (!config?.autoSyncAllAssets || !canUseGlobalStorage(config)) return null;
     const owner = useUserStore.getState().token;
     if (autoSyncOwner !== owner) {
         autoSyncRequests.clear();
@@ -416,21 +386,11 @@ export async function downloadGeneratedImage(url: string, basename: string, mime
 export async function uploadRemoteImageToServer(url: string, basename: string, reportedMime?: string): Promise<UploadedImage> {
     const blob = await readRemoteImageFile(url, basename, reportedMime);
     const config = await loadStorageConfig();
-    const userProvider = config.allowUserProvider ? loadUserStorageProvider() : null;
-    if (!canUseGlobalStorage(config) && !userProvider) throw new Error("服务端对象存储未启用");
+    if (!canUseGlobalStorage(config)) throw new Error("服务端对象存储未启用");
     const token = useUserStore.getState().token;
-    if (userProvider?.type === "webdav") {
-        const directUpload = await uploadWebDAVImageDirect(blob, blob.name, userProvider);
-        if (directUpload) return directUpload;
-    }
-    if (!token) {
-        if (!userProvider) throw new Error("服务端存储需要先登录");
-        const uploaded = await uploadAnonymousStorageFile<UploadedImage>(blob, blob.name, toProviderPayload(userProvider));
-        return cacheAnonymousImage(uploaded, blob);
-    }
+    if (!token) throw new Error("服务端存储需要先登录");
     const formData = new FormData();
     formData.append("file", blob, blob.name);
-    if (userProvider) formData.append("provider", JSON.stringify(toProviderPayload(userProvider)));
     const uploadResponse = await fetch("/api/v1/files", { method: "POST", headers: { Authorization: "Bearer " + token }, body: formData });
     const payload = (await uploadResponse.json().catch(() => null)) as { code?: number; msg?: string; data?: UploadedImage } | null;
     if (!uploadResponse.ok || payload?.code !== 0 || !payload.data) throw new Error(payload?.msg || "服务端图片上传失败");
@@ -445,18 +405,9 @@ export function clearStorageConfigCache() {
 
 export async function resolveImageUrl(storageKey?: string, fallback = "") {
     if (!storageKey) return fallback;
-    if (storageKey.startsWith("server:webdav:")) {
-        const localUrl = await resolveLocalImageUrl(storageKey).catch(() => "");
-        if (localUrl) return localUrl;
-        const provider = loadUserStorageProvider();
-        if (provider?.type !== "webdav") return fallback;
-        const direct = await import("@/services/webdav-direct-storage");
-        const blob = await direct.readDirectWebDAV(provider, direct.directWebDAVObjectKey(storageKey));
-        return setImageBlob(storageKey, blob);
-    }
     if (storageKey.startsWith("server:")) {
         const id = storageKey.slice("server:".length);
-        if (fallback && !fallback.startsWith("blob:") && !fallback.includes("direct=1")) return fallback;
+        if (fallback && !fallback.startsWith("blob:")) return fallback;
         const localUrl = await resolveLocalImageUrl(storageKey).catch(() => "");
         if (localUrl) return localUrl;
         const cachedUrl = serverUrls.get(id);
@@ -464,16 +415,6 @@ export async function resolveImageUrl(storageKey?: string, fallback = "") {
         const { getStorageObjectInfo } = await import("@/services/api/storage");
         const info = await getStorageObjectInfo(id).catch(() => null);
         if (!info) return fallback;
-        const provider = loadUserStorageProvider();
-        if (info.direct && provider?.type === "webdav") {
-            const direct = await import("@/services/webdav-direct-storage");
-            try {
-                const blob = await direct.readDirectWebDAV(provider, info.objectKey, info.mimeType);
-                return setImageBlob(storageKey, blob);
-            } catch (error) {
-                if (!useUserStore.getState().token || !direct.isWebDAVDirectUnavailable(error)) throw error;
-            }
-        }
         const url = info.publicUrl || `/api/files/${encodeURIComponent(id)}/content`;
         serverUrls.set(id, url);
         return url;
@@ -496,54 +437,21 @@ async function maybeUploadImageToServer(blob: Blob, tokenOverride?: string): Pro
     if (tokenOverride !== undefined && useUserStore.getState().token !== tokenOverride) {
         throw new Error("登录状态已变化");
     }
-    const userProvider = config?.allowUserProvider ? loadUserStorageProvider() : null;
-    const canUseGlobalProvider = config ? canUseGlobalStorage(config) : false;
-    const useServerStorage = canUseGlobalProvider || Boolean(userProvider);
-    if (!config || !useServerStorage) return null;
+    if (!config || !canUseGlobalStorage(config)) return null;
     const token = tokenOverride === undefined ? useUserStore.getState().token : tokenOverride;
-    if (userProvider?.type === "webdav") {
-        const directUpload = await uploadWebDAVImageDirect(blob, `image-${nanoid()}.${imageExtension(blob.type)}`, userProvider);
-        if (directUpload) return directUpload;
-    }
     if (!token) {
-        if (!userProvider) {
-            if (canUseGlobalProvider) throw new Error("服务端存储需要先登录");
-            return null;
-        }
-        try {
-            const uploaded = await uploadAnonymousStorageFile<UploadedImage>(blob, `image-${nanoid()}.${imageExtension(blob.type)}`, toProviderPayload(userProvider));
-            return cacheAnonymousImage(uploaded, blob);
-        } catch {
-            return null;
-        }
+        throw new Error("服务端存储需要先登录");
     }
     const formData = new FormData();
     formData.append("file", blob, `image-${nanoid()}.${imageExtension(blob.type)}`);
-    if (userProvider) formData.append("provider", JSON.stringify(toProviderPayload(userProvider)));
     const response = await fetch("/api/v1/files", { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: formData });
     const payload = (await response.json().catch(() => null)) as { code?: number; msg?: string; data?: UploadedImage } | null;
     if (!response.ok || payload?.code !== 0 || !payload.data) {
-        if (!canUseGlobalProvider) return null;
         throw new Error(payload?.msg || "服务端图片上传失败");
     }
     const meta = await readImageMeta(payload.data.url);
     if (payload.data.storageKey?.startsWith("server:")) serverUrls.set(payload.data.storageKey.slice("server:".length), payload.data.url);
     return { ...payload.data, width: payload.data.width || meta.width, height: payload.data.height || meta.height, mimeType: payload.data.mimeType || blob.type || "image/png", bytes: payload.data.bytes || blob.size };
-}
-
-async function uploadWebDAVImageDirect(blob: Blob, filename: string, provider: UserWebDAVStorageProvider): Promise<UploadedImage | null> {
-    const direct = await import("@/services/webdav-direct-storage");
-    const uploaded = await direct.persistDirectWebDAV(provider, blob, filename);
-    return uploaded ? cacheAnonymousImage({ ...uploaded, width: 0, height: 0 }, blob) : null;
-}
-
-async function cacheAnonymousImage(uploaded: UploadedImage, blob: Blob) {
-    await store.setItem(uploaded.storageKey, blob);
-    const url = URL.createObjectURL(blob);
-    objectUrls.set(uploaded.storageKey, url);
-    if (uploaded.storageKey.startsWith("server:") && uploaded.url && !uploaded.url.includes("direct=1")) serverUrls.set(uploaded.storageKey.slice("server:".length), uploaded.url);
-    const meta = await readImageMeta(url);
-    return { ...uploaded, url, width: uploaded.width || meta.width, height: uploaded.height || meta.height, mimeType: uploaded.mimeType || blob.type || meta.mimeType, bytes: uploaded.bytes || blob.size };
 }
 
 export async function loadStorageConfig() {
@@ -572,7 +480,6 @@ export async function setImageBlob(storageKey: string, blob: Blob) {
 
 export async function imageToDataUrl(image: { url?: string; dataUrl?: string; storageKey?: string }) {
     const serverObjectId = image.storageKey?.startsWith("server:") ? image.storageKey.slice("server:".length) : "";
-    const directGuestObject = image.storageKey?.startsWith("server:webdav:");
     const hasPersistedUrl = [image.dataUrl, image.url].some((url) => Boolean(url && !url.startsWith("blob:")));
     const localUrl = !useUserStore.getState().token && serverObjectId && image.storageKey && !hasPersistedUrl
         ? await resolveLocalImageUrl(image.storageKey).catch(() => "")
@@ -585,7 +492,7 @@ export async function imageToDataUrl(image: { url?: string; dataUrl?: string; st
         image.url && !image.url.startsWith("blob:") ? image.url : "",
         localUrl,
         resolvedUrl,
-        serverObjectId && !directGuestObject ? `/api/files/${encodeURIComponent(serverObjectId)}/content` : "",
+        serverObjectId ? `/api/files/${encodeURIComponent(serverObjectId)}/content` : "",
     ].filter((url, index, list): url is string => Boolean(url) && list.indexOf(url) === index);
     if (!urls.length) return "";
     let lastError = "";
@@ -659,138 +566,15 @@ export function collectImageStorageKeys(value: unknown, keys = new Set<string>()
     return keys;
 }
 
-export function defaultUserStorageProvider(): UserS3StorageProvider {
-    return {
-        enabled: false,
-        name: "我的 R2",
-        type: "s3",
-        endpoint: "",
-        region: "auto",
-        bucket: "",
-        bucketInHost: false,
-        accessKeyId: "",
-        secretAccessKey: "",
-        publicBaseUrl: "",
-        pathPrefix: "canvas",
-    };
-}
-
-export function defaultUserWebDAVStorageProvider(): UserWebDAVStorageProvider {
-    return {
-        enabled: false,
-        name: "我的 WebDAV",
-        type: "webdav",
-        endpoint: "",
-        pathPrefix: "canvas",
-        username: "",
-        password: "",
-    };
-}
-
-export function loadUserS3StorageProvider() {
-    if (typeof window === "undefined") return null;
-    try {
-        const parsed = JSON.parse(window.localStorage.getItem(USER_STORAGE_PROVIDER_KEY) || "null") as UserS3StorageProvider | null;
-        return parsed ? { ...defaultUserStorageProvider(), ...parsed, type: "s3" as const } : null;
-    } catch {
-        return null;
-    }
-}
-
-export function loadUserWebDAVStorageProvider() {
-    if (typeof window === "undefined") return null;
-    try {
-        const parsed = JSON.parse(window.localStorage.getItem(USER_WEBDAV_STORAGE_PROVIDER_KEY) || "null") as UserWebDAVStorageProvider | null;
-        return parsed ? { ...defaultUserWebDAVStorageProvider(), ...parsed, type: "webdav" as const } : null;
-    } catch {
-        return null;
-    }
-}
-
-export function loadUserStorageProvider(): UserStorageProvider | null {
-    const s3 = loadUserS3StorageProvider();
-    const webdav = loadUserWebDAVStorageProvider();
-    if (s3?.enabled && webdav?.enabled) return null;
-    if (s3?.enabled && validS3Provider(s3)) return s3;
-    if (webdav?.enabled && validWebDAVProvider(webdav)) return webdav;
-    return null;
-}
-
-export function saveUserStorageProvider(provider: UserS3StorageProvider) {
-    window.localStorage.setItem(USER_STORAGE_PROVIDER_KEY, JSON.stringify({ ...defaultUserStorageProvider(), ...provider, type: "s3" }));
-}
-
-export function saveUserWebDAVStorageProvider(provider: UserWebDAVStorageProvider) {
-    window.localStorage.setItem(USER_WEBDAV_STORAGE_PROVIDER_KEY, JSON.stringify({ ...defaultUserWebDAVStorageProvider(), ...provider, type: "webdav" }));
-}
-
-function validS3Provider(provider: UserS3StorageProvider) {
-    return Boolean(provider.endpoint && provider.bucket && provider.accessKeyId && provider.secretAccessKey);
-}
-
-function validWebDAVProvider(provider: UserWebDAVStorageProvider) {
-    return Boolean(provider.endpoint && provider.username && provider.password);
-}
-
-export function toProviderPayload(provider: UserStorageProvider) {
-    if (provider.type === "webdav") {
-        return {
-            enabled: provider.enabled,
-            name: provider.name,
-            type: "webdav" as const,
-            endpoint: provider.endpoint,
-            pathPrefix: provider.pathPrefix,
-            username: provider.username,
-            password: provider.password,
-        };
-    }
-    return {
-        enabled: provider.enabled,
-        name: provider.name,
-        type: "s3" as const,
-        endpoint: provider.endpoint,
-        region: provider.region || "auto",
-        bucket: provider.bucket,
-        bucketInHost: provider.bucketInHost,
-        accessKeyId: provider.accessKeyId,
-        secretAccessKey: provider.secretAccessKey,
-        publicBaseUrl: provider.publicBaseUrl,
-        pathPrefix: provider.pathPrefix,
-    };
-}
-
 async function deleteServerImage(storageKey: string) {
     const id = storageKey.slice("server:".length);
     if (!id) return;
     const token = useUserStore.getState().token;
     serverUrls.delete(id);
-    const provider = loadUserStorageProvider();
-    if (storageKey.startsWith("server:webdav:") && provider?.type !== "webdav") return;
-    if (provider?.type === "webdav") {
-        const direct = await import("@/services/webdav-direct-storage");
-        if (await direct.deletePersistedDirectWebDAV(provider, storageKey)) {
-            clearAutoSyncCache(storageKey);
-            const url = objectUrls.get(storageKey);
-            if (url) URL.revokeObjectURL(url);
-            objectUrls.delete(storageKey);
-            await store.removeItem(storageKey);
-            return;
-        }
-    }
-    if (!token) {
-        if (!provider) return;
-        await deleteAnonymousStorageFile(id, toProviderPayload(provider));
-        clearAutoSyncCache(storageKey);
-        const url = objectUrls.get(storageKey);
-        if (url) URL.revokeObjectURL(url);
-        objectUrls.delete(storageKey);
-        await store.removeItem(storageKey);
-        return;
-    }
+    if (!token) return;
     const response = await fetch(`/api/v1/files/${encodeURIComponent(id)}`, {
         method: "DELETE",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-        body: JSON.stringify(provider ? { provider: toProviderPayload(provider) } : {}),
+        headers: { Authorization: `Bearer ${token}` },
     });
     const payload = (await response.json().catch(() => null)) as { code?: number; msg?: string } | null;
     if (!response.ok || payload?.code !== 0) throw new Error(payload?.msg || "删除服务端图片失败");

@@ -63,7 +63,7 @@ func ReadEnabledSystemAgentSkillFile(id string, filePath string) (model.AgentSki
 func ListCurrentUserAgentSkills(ctx context.Context) ([]model.AgentSkill, error) {
 	user, ok := UserFromContext(ctx)
 	if !ok || user.ID == "" {
-		return nil, errors.New("请先登录")
+		return nil, errors.New(MsgLoginRequired)
 	}
 	return repository.ListUserAgentSkills(user.ID)
 }
@@ -71,7 +71,7 @@ func ListCurrentUserAgentSkills(ctx context.Context) ([]model.AgentSkill, error)
 func SaveCurrentUserAgentSkill(ctx context.Context, input model.AgentSkill) (model.AgentSkill, error) {
 	user, ok := UserFromContext(ctx)
 	if !ok || user.ID == "" {
-		return model.AgentSkill{}, errors.New("请先登录")
+		return model.AgentSkill{}, errors.New(MsgLoginRequired)
 	}
 	return saveAgentSkill(input, model.AgentSkillSourceUser, user.ID)
 }
@@ -83,7 +83,7 @@ func SaveSystemAgentSkill(input model.AgentSkill) (model.AgentSkill, error) {
 func DeleteCurrentUserAgentSkill(ctx context.Context, id string) error {
 	user, ok := UserFromContext(ctx)
 	if !ok || user.ID == "" {
-		return errors.New("请先登录")
+		return errors.New(MsgLoginRequired)
 	}
 	return repository.DeleteUserAgentSkill(strings.TrimSpace(id), user.ID)
 }

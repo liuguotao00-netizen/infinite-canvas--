@@ -13,16 +13,6 @@ export function BasicSettingsSection() {
                             <Switch />
                         </Form.Item>
                     </Col>
-                    <Col xs={24} md={8}>
-                        <Form.Item name={["public", "modelChannel", "allowCustomChannel"]} label="是否允许用户自定义渠道" extra="开启后，前端可提供用户自定义 baseUrl 直连模式" valuePropName="checked">
-                            <Switch />
-                        </Form.Item>
-                    </Col>
-                    <Col xs={24} md={8}>
-                        <Form.Item name={["public", "modelChannel", "allowUserRemoteChannel"]} label="是否允许普通用户使用云端渠道" extra="关闭后，普通用户只能使用本地直连；管理员仍可使用云端渠道" valuePropName="checked">
-                            <Switch />
-                        </Form.Item>
-                    </Col>
                 </Row>
             </Card>
             <Card

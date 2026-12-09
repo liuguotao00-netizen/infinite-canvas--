@@ -11,31 +11,9 @@ import (
 )
 
 type UserConfigPayload struct {
-	ModelConfig      json.RawMessage       `json:"modelConfig,omitempty"`
-	StorageProvider  *UserStorageProviders `json:"storageProvider,omitempty"`
-	AssetData        json.RawMessage       `json:"assetData,omitempty"`
-	SyncCapabilities map[string]bool       `json:"syncCapabilities,omitempty"`
-}
-
-type StorageObjectProviderInput struct {
-	Enabled         *bool  `json:"enabled,omitempty"`
-	Name            string `json:"name"`
-	Type            string `json:"type"`
-	Endpoint        string `json:"endpoint"`
-	Region          string `json:"region"`
-	Bucket          string `json:"bucket"`
-	BucketInHost    bool   `json:"bucketInHost,omitempty"`
-	AccessKeyID     string `json:"accessKeyId"`
-	SecretAccessKey string `json:"secretAccessKey"`
-	PublicBaseURL   string `json:"publicBaseUrl"`
-	PathPrefix      string `json:"pathPrefix"`
-	Username        string `json:"username"`
-	Password        string `json:"password"`
-}
-
-type UserStorageProviders struct {
-	S3     *StorageObjectProviderInput `json:"s3,omitempty"`
-	WebDAV *StorageObjectProviderInput `json:"webdav,omitempty"`
+	ModelConfig      json.RawMessage `json:"modelConfig,omitempty"`
+	AssetData        json.RawMessage `json:"assetData,omitempty"`
+	SyncCapabilities map[string]bool `json:"syncCapabilities,omitempty"`
 }
 
 type userModelConfigInput struct {
@@ -56,10 +34,74 @@ type userLocalModelChannelInput struct {
 }
 
 func SelectUserLocalModelChannelForModel(userID string, modelName string, channelID string) (model.ModelChannel, error) {
-	_ = userID
-	_ = modelName
-	_ = channelID
-	return model.ModelChannel{}, errors.New("用户本地渠道已关闭")
+	userID = strings.TrimSpace(userID)
+	modelName = strings.TrimSpace(modelName)
+	channelID = strings.TrimSpace(channelID)
+	if userID == "" {
+		return model.ModelChannel{}, errors.New(MsgLoginRequired)
+	}
+	user, ok, err := repository.GetUserByID(userID)
+	if err != nil {
+		return model.ModelChannel{}, err
+	}
+	if !ok || !UserCanUseLocalModelChannel(model.PublicUser(user)) {
+		return model.ModelChannel{}, errors.New(MsgLocalChannelDenied)
+	}
+	if modelName == "" {
+		return model.ModelChannel{}, errors.New("缺少模型名称")
+	}
+	if channelID == "" {
+		return model.ModelChannel{}, errors.New("缺少模型渠道")
+	}
+	config, ok, err := repository.GetUserConfig(userID)
+	if err != nil {
+		return model.ModelChannel{}, err
+	}
+	if !ok || strings.TrimSpace(config.ModelConfig) == "" {
+		return model.ModelChannel{}, errors.New("本地渠道不存在")
+	}
+	var modelConfig userModelConfigInput
+	if err := json.Unmarshal([]byte(config.ModelConfig), &modelConfig); err != nil {
+		return model.ModelChannel{}, err
+	}
+	for _, channel := range modelConfig.LocalChannels {
+		if strings.TrimSpace(channel.ID) != channelID {
+			continue
+		}
+		baseURL := strings.TrimSpace(channel.BaseURL)
+		apiKey := strings.TrimSpace(channel.APIKey)
+		if baseURL == "" || apiKey == "" {
+			return model.ModelChannel{}, errors.New("本地渠道配置不完整")
+		}
+		models := userLocalChannelModels(channel.Models)
+		if len(models) > 0 && !userLocalChannelHasModel(models, modelName) {
+			return model.ModelChannel{}, errors.New("本地渠道不支持该模型")
+		}
+		protocol := strings.ToLower(strings.TrimSpace(channel.Protocol))
+		if protocol == "" {
+			protocol = "openai"
+		}
+		parameterTranslation := ""
+		for _, translation := range modelConfig.ChannelTranslations {
+			if translation.ChannelID == channelID {
+				parameterTranslation = translation.ParameterTranslation
+				break
+			}
+		}
+		return model.ModelChannel{
+			ID:                   channelID,
+			Protocol:             protocol,
+			Name:                 firstNonEmpty(strings.TrimSpace(channel.Name), "本地直连"),
+			BaseURL:              baseURL,
+			APIKey:               apiKey,
+			Models:               models,
+			Weight:               1,
+			Timeout:              600,
+			Enabled:              true,
+			ParameterTranslation: parameterTranslation,
+		}, nil
+	}
+	return model.ModelChannel{}, errors.New("本地渠道不存在")
 }
 
 func userLocalChannelModels(models []string) []string {
@@ -88,7 +130,7 @@ func userLocalChannelHasModel(models []string, modelName string) bool {
 func CurrentUserConfig(ctx context.Context) (UserConfigPayload, error) {
 	user, ok := UserFromContext(ctx)
 	if !ok || user.ID == "" {
-		return UserConfigPayload{}, errors.New("请先登录")
+		return UserConfigPayload{}, errors.New(MsgLoginRequired)
 	}
 	config, ok, err := repository.GetUserConfig(user.ID)
 	if err != nil {
@@ -107,41 +149,16 @@ func CurrentUserConfig(ctx context.Context) (UserConfigPayload, error) {
 	if strings.TrimSpace(config.ModelConfig) != "" {
 		result.ModelConfig = json.RawMessage(config.ModelConfig)
 	}
-	if strings.TrimSpace(config.StorageProvider) != "" {
-		providers := readUserStorageProviders(config.StorageProvider)
-		var syncFlags struct {
-			SyncStorageConfig       bool `json:"syncStorageConfig"`
-			SyncWebDAVStorageConfig bool `json:"syncWebDAVStorageConfig"`
-		}
-		_ = json.Unmarshal(result.ModelConfig, &syncFlags)
-		if !syncFlags.SyncStorageConfig {
-			providers.S3 = nil
-		}
-		if !syncFlags.SyncWebDAVStorageConfig {
-			providers.WebDAV = nil
-		}
-		if providers.S3 != nil || providers.WebDAV != nil {
-			result.StorageProvider = &providers
-		}
-	}
 	if strings.TrimSpace(config.AssetData) != "" {
 		result.AssetData = json.RawMessage(config.AssetData)
 	}
 	return result, nil
 }
 
-func readUserStorageProviders(raw string) UserStorageProviders {
-	var providers UserStorageProviders
-	if strings.TrimSpace(raw) != "" {
-		_ = json.Unmarshal([]byte(raw), &providers)
-	}
-	return providers
-}
-
 func SaveCurrentUserModelConfig(ctx context.Context, raw json.RawMessage) (UserConfigPayload, error) {
 	user, ok := UserFromContext(ctx)
 	if !ok || user.ID == "" {
-		return UserConfigPayload{}, errors.New("请先登录")
+		return UserConfigPayload{}, errors.New(MsgLoginRequired)
 	}
 	config, _, err := repository.GetUserConfig(user.ID)
 	if err != nil {
@@ -200,7 +217,7 @@ func SaveCurrentUserAssetData(ctx context.Context, raw json.RawMessage) (json.Ra
 func currentUserConfig(ctx context.Context) (model.UserConfig, error) {
 	user, ok := UserFromContext(ctx)
 	if !ok || user.ID == "" {
-		return model.UserConfig{}, errors.New("请先登录")
+		return model.UserConfig{}, errors.New(MsgLoginRequired)
 	}
 	config, _, err := repository.GetUserConfig(user.ID)
 	if err != nil {
@@ -215,7 +232,7 @@ func currentUserConfig(ctx context.Context) (model.UserConfig, error) {
 func saveCurrentUserConfigField(ctx context.Context, patch func(config *model.UserConfig)) (model.UserConfig, error) {
 	user, ok := UserFromContext(ctx)
 	if !ok || user.ID == "" {
-		return model.UserConfig{}, errors.New("请先登录")
+		return model.UserConfig{}, errors.New(MsgLoginRequired)
 	}
 	config, _, err := repository.GetUserConfig(user.ID)
 	if err != nil {

@@ -46,6 +46,11 @@ type directAIUpload struct {
 }
 
 func PrepareDirectAIRequest(w http.ResponseWriter, r *http.Request) {
+	user, ok := service.UserFromContext(r.Context())
+	if !ok || !service.UserCanUseLocalModelChannel(user) {
+		Fail(w, service.MsgLocalChannelDenied)
+		return
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, directAIRequestBodyLimit)
 	var input directAIRequestInput
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {

@@ -6,6 +6,7 @@ import { useEffect, useState } from "react";
 import { emptyChannel } from "@/components/admin-settings/settings-constants";
 import { collectChannelModels, collectChannelWorkflows, collectKnownModels, filterModels, mergeChannelApiKeys, normalizeChannel, normalizeSettings, uniqueModels } from "@/components/admin-settings/settings-normalize";
 import { useChannelCatalog } from "@/components/admin-settings/use-channel-catalog";
+import { LOGIN_REQUIRED_MESSAGE } from "@/lib/auth-gate";
 import { isWorkflowProtocol, modelChannelApiKeyUrls } from "@/lib/model-channel";
 import { fetchChannelModels, saveAdminChannelSettings, testChannelModel, type AdminModelChannel, type AdminSettings } from "@/services/api/admin";
 import { clearStorageConfigCache as clearMediaStorageConfigCache } from "@/services/file-storage";
@@ -104,7 +105,7 @@ export function useChannelSettings({ form, settings, onSettingsChange }: UseChan
     };
 
     const persistChannels = async (nextChannels: AdminModelChannel[]) => {
-        if (!token) throw new Error("请先登录");
+        if (!token) throw new Error(LOGIN_REQUIRED_MESSAGE);
         const values = normalizeSettings(form.getFieldsValue(true) as AdminSettings);
         const nextChannelModels = collectChannelModels(nextChannels);
         const nextChannelWorkflows = collectChannelWorkflows(nextChannels);

@@ -11,7 +11,7 @@ import (
 func CreateWorkflowTask(w http.ResponseWriter, r *http.Request) {
 	user, ok := service.UserFromContext(r.Context())
 	if !ok {
-		FailWithStatus(w, http.StatusUnauthorized, "请先登录")
+		FailWithStatus(w, http.StatusUnauthorized, service.MsgLoginRequired)
 		return
 	}
 	var input service.WorkflowRunInput
@@ -30,7 +30,7 @@ func CreateWorkflowTask(w http.ResponseWriter, r *http.Request) {
 func GetWorkflowTask(w http.ResponseWriter, r *http.Request, id string) {
 	user, ok := service.UserFromContext(r.Context())
 	if !ok {
-		FailWithStatus(w, http.StatusUnauthorized, "请先登录")
+		FailWithStatus(w, http.StatusUnauthorized, service.MsgLoginRequired)
 		return
 	}
 	result, err := service.GetWorkflowTask(r.Context(), user, id)

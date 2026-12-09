@@ -1,4 +1,5 @@
 import type { CanvasProject } from "@/app/(user)/canvas/stores/use-canvas-store";
+import { LOGIN_REQUIRED_MESSAGE } from "@/lib/auth-gate";
 import { apiGet, apiPost } from "@/services/api/request";
 import { useUserStore } from "@/stores/use-user-store";
 
@@ -30,7 +31,7 @@ export async function syncCanvasProjects(
 
 export async function stopCanvasTask(kind: "image" | "video" | "audio", id: string, workflow: boolean, source: "canvas" | "video-workbench" = "canvas") {
     const token = useUserStore.getState().token;
-    if (!token) throw new Error("请先登录后再停止云端任务");
+    if (!token) throw new Error(LOGIN_REQUIRED_MESSAGE);
     return apiPost<{ stopped: boolean }>("/api/v1/canvas/tasks/stop", { kind, id, workflow, source }, token);
 }
 

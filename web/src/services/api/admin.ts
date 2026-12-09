@@ -15,6 +15,7 @@ export type AdminUser = {
     avatarUrl: string;
     role: "user" | "admin";
     credits: number;
+    allowCustomChannel: boolean;
     phone: string;
     status: "active" | "ban";
     lastLoginAt: string;
@@ -216,6 +217,13 @@ export type AdminPublicModelChannelSettings = {
     defaultImageModel: string;
     defaultVideoModel: string;
     defaultTextModel: string;
+    defaultAudioModel: string;
+    streamImages: boolean;
+    responseFormatB64Json: boolean;
+    codexCli: boolean;
+    videoGenerateAudio: boolean;
+    canvasImageCount: string;
+    nodeRegenerateBehavior: "new-node" | "overwrite";
     systemPrompt: string;
     systemPrompts: {
         image: string;
@@ -224,8 +232,6 @@ export type AdminPublicModelChannelSettings = {
         workflow: string;
         workflowAgent: string;
     };
-    allowCustomChannel: boolean;
-    allowUserRemoteChannel: boolean;
 };
 
 export type AdminModelCost = {
@@ -281,7 +287,6 @@ export type AdminPublicSettings = {
     };
     storage: {
         mode: string;
-        allowUserProvider: boolean;
     };
 };
 
@@ -391,7 +396,6 @@ export type AdminPrivateSettings = {
     };
     storage: {
         mode: string;
-        allowUserProvider: boolean;
         allowUserGlobalProvider: boolean;
         autoSyncAllAssets: boolean;
         providers: AdminStorageProvider[];
@@ -602,6 +606,36 @@ export type StorageCapacityResult = {
 
 export async function measureAdminStorageProvider(token: string, payload: { index: number; provider: AdminStorageProvider }) {
     return apiPost<StorageCapacityResult>("/api/admin/storage/measure", payload, token);
+}
+
+export type AdminStorageObject = {
+    id: string;
+    providerId: string;
+    bucket: string;
+    objectKey: string;
+    publicUrl: string;
+    mimeType: string;
+    bytes: number;
+    createdBy: string;
+    createdAt: string;
+};
+
+export type AdminStorageObjectListResponse = {
+    items: AdminStorageObject[];
+    total: number;
+    bytes: number;
+};
+
+export async function fetchAdminStorageObjects(token: string, query: { userId?: string; keyword?: string; page?: number; pageSize?: number } = {}) {
+    return apiGet<AdminStorageObjectListResponse>("/api/admin/storage/objects", compactApiParams(query), token);
+}
+
+export async function fetchAdminStorageUsage(token: string, userId?: string) {
+    return apiGet<{ bytes: number; userId?: string }>("/api/admin/storage/usage", compactApiParams({ userId }), token);
+}
+
+export async function deleteAdminStorageObject(token: string, id: string, mode: "remote" | "index") {
+    return apiDelete<boolean>(`/api/admin/storage/objects/${encodeURIComponent(id)}?mode=${encodeURIComponent(mode)}`, token);
 }
 
 export async function fetchAdminSmsLogs(token: string, query: AdminUserQuery & { scene?: string; status?: string; provider?: string } = {}) {

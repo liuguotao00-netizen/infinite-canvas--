@@ -158,6 +158,7 @@ func SaveUser(user model.User, password string) (model.User, error) {
 		user.Extra = saved.Extra
 		user.LastLoginAt = saved.LastLoginAt
 		user.PasswordUpdatedAt = saved.PasswordUpdatedAt
+		// AllowCustomChannel 由管理端请求显式传入，不做旧值兜底
 	}
 	if password != "" {
 		if err := ValidatePassword(password); err != nil {

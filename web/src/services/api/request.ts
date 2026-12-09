@@ -1,5 +1,6 @@
 import axios from "axios";
 
+import { isAuthEndpoint, invalidateLocalSession, whenAuthReady } from "@/lib/auth-session";
 import { AUTH_REFRESH_KEY, AUTH_TOKEN_KEY, refreshSession } from "@/services/api/auth";
 import { useUserStore } from "@/stores/use-user-store";
 
@@ -66,7 +67,7 @@ export function registerCreditInsufficientHandler(handler: (() => void) | null) 
 async function refreshAccessToken(): Promise<string> {
     if (!refreshPromise) {
         refreshPromise = (async () => {
-            const refreshToken = localStorage.getItem(AUTH_REFRESH_KEY) || "";
+            const refreshToken = localStorage.getItem(AUTH_REFRESH_KEY) || useUserStore.getState().refreshToken || "";
             if (!refreshToken) throw new Error("登录状态已失效");
             const session = await refreshSession(refreshToken);
             localStorage.setItem(AUTH_TOKEN_KEY, session.token);
@@ -80,7 +81,26 @@ async function refreshAccessToken(): Promise<string> {
     return refreshPromise;
 }
 
+function withLatestToken(config: { url: string; method: "GET" | "POST" | "DELETE"; params?: ApiParams; data?: unknown; headers?: Record<string, string> }) {
+    const headers = config.headers;
+    if (!headers?.Authorization) return config;
+    const token = useUserStore.getState().token || localStorage.getItem(AUTH_TOKEN_KEY) || "";
+    if (!token) return config;
+    return {
+        ...config,
+        headers: {
+            ...headers,
+            Authorization: `Bearer ${token}`,
+        },
+    };
+}
+
 async function apiRequest<T>(config: { url: string; method: "GET" | "POST" | "DELETE"; params?: ApiParams; data?: unknown; headers?: Record<string, string> }, retried = false): Promise<T> {
+    if (!isAuthEndpoint(config.url)) {
+        await whenAuthReady();
+        config = withLatestToken(config);
+    }
+
     let response;
     try {
         response = await axios.request<ApiResponse<T>>({
@@ -116,8 +136,7 @@ async function apiRequest<T>(config: { url: string; method: "GET" | "POST" | "DE
                 true,
             );
         } catch {
-            localStorage.removeItem(AUTH_TOKEN_KEY);
-            localStorage.removeItem(AUTH_REFRESH_KEY);
+            invalidateLocalSession();
         }
     }
     if (response.status < 200 || response.status >= 300 || payload.code !== 0) {

@@ -1,4 +1,17 @@
 services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: mfncanvas-postgres
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: infinite_canvas
+    volumes:
+      - ./data/postgres:/var/lib/postgresql/data
+    # 不映射宿主机 5432，避免与本机 Postgres 冲突；app 通过内部网络 postgres:5432 访问
+    expose:
+      - "5432"
+    restart: unless-stopped
   redis:
     image: redis:7-alpine
     container_name: mfncanvas-redis
@@ -19,7 +32,10 @@ services:
       - .env
     environment:
       REDIS_ADDR: redis:6379
+      STORAGE_DRIVER: postgres
+      DATABASE_DSN: postgres://postgres:postgres@postgres:5432/infinite_canvas?sslmode=disable
     depends_on:
+      - postgres
       - redis
     volumes:
       - ./data:/app/data

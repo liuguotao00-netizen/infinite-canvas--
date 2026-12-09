@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import { WorkflowFieldMappingEditor } from "@/components/workflow/workflow-field-mapping-editor";
 import { WorkflowGraphEditor } from "@/components/workflow/workflow-graph-editor";
 import { WorkflowTestWorkbench } from "@/components/workflow/workflow-test-workbench";
+import { LOGIN_REQUIRED_MESSAGE } from "@/lib/auth-gate";
 import { parseComfyWorkflowJSON } from "@/lib/comfy-workflow-json";
 import { mergeWorkflowFieldMappings, normalizeWorkflowFieldMappings, type WorkflowCapability, type WorkflowEntry, type WorkflowKind } from "@/lib/workflow-channel";
 import { createComfyBridge, deleteComfyBridge, inspectComfyBridge, listComfyBridges, type ComfyBridgeSummary } from "@/services/api/comfy-bridge";
@@ -92,10 +93,10 @@ export function WorkflowChannelPane({ channel, workflows, token, admin, onChanne
         try {
             let incoming: WorkflowEntry;
             if (channel.protocol === "runninghub") {
-                if (!token) throw new Error("拉取 RunningHub 参数请先登录");
+                if (!token) throw new Error(LOGIN_REQUIRED_MESSAGE);
                 incoming = await inspectRunningHub(token, { baseUrl: channel.baseUrl, apiKey: channel.apiKey, kind, workflowId: id, title, capability }, admin);
             } else {
-                if (!token) throw new Error("拉取 ComfyUI 参数请先登录");
+                if (!token) throw new Error(LOGIN_REQUIRED_MESSAGE);
                 if (!channel.bridgeId) throw new Error("请先选择 Bridge 设备");
                 const discovered = bridge?.capabilities?.workflows?.find((entry) => entry.workflowId === id);
                 const source = jsonText.trim() ? JSON.parse(jsonText) as Record<string, unknown> : undefined;
@@ -147,7 +148,7 @@ export function WorkflowChannelPane({ channel, workflows, token, admin, onChanne
     };
 
     const registerBridge = async () => {
-        if (!token) return message.warning("注册 Bridge 请先登录");
+        if (!token) return message.warning(LOGIN_REQUIRED_MESSAGE);
         try {
             const created = await createComfyBridge(token, bridgeName, Boolean(admin));
             setNewToken(created.token);
@@ -209,6 +210,6 @@ export function WorkflowChannelPane({ channel, workflows, token, admin, onChanne
         {mode === "fields" ? <>
             {selected?.kind === "app" ? <WorkflowFieldMappingEditor fields={selected.fields} onChange={(fields) => saveEntry({ ...selected, fields })} /> : <WorkflowGraphEditor workflowJson={selected?.workflowJson} workflowGraph={selected?.workflowGraph} fields={selected?.fields || []} onChange={(fields) => selected && saveEntry({ ...selected, fields })} disabled={!selected} emptyDescription={`请先拉取 ${channel.protocol === "runninghub" ? "RunningHub" : "ComfyUI"} 工作流`} />}
             {kind !== "app" ? <details className="rounded border border-[var(--ant-color-border)] p-2"><summary>查看或编辑 ComfyUI API JSON</summary><Input.TextArea className="!mt-2" rows={12} spellCheck={false} value={jsonText} disabled={busy} onChange={(event) => setJsonText(event.target.value)} onBlur={channel.protocol === "runninghub" ? () => void saveJson() : undefined} placeholder={'{"3":{"class_type":"...","inputs":{}}}'} />{channel.protocol === "comfyui" ? <div className="mt-2 flex justify-end"><Button size="small" loading={busy} disabled={busy || !selected} onClick={() => void saveJson()}>应用 JSON</Button></div> : null}</details> : null}
-        </> : <><WorkflowTestWorkbench key={`${admin ? "system" : "personal"}:${channel.id}:${selected?.kind || kind}:${selected?.workflowId || ""}`} workflowRef={{ scope: admin ? "system" : "personal", channelId: channel.id, kind: selected?.kind || kind, workflowId: selected?.workflowId || "" }} token={token} provider={channel.protocol} workflowId={selected?.workflowId || ""} workflowKind={selected?.kind || kind} title={selected?.title || ""} capability={selected?.capability || capability} fields={selected?.fields || []} disabled={!selected || !selected.enabled || !token} disabledReason={!selected ? "请先拉取或选择一个已保存的工作流" : !token ? "请先登录" : "此条工作流已停用"} onBeforeTest={onBeforeTest} /></>}
+        </> : <><WorkflowTestWorkbench key={`${admin ? "system" : "personal"}:${channel.id}:${selected?.kind || kind}:${selected?.workflowId || ""}`} workflowRef={{ scope: admin ? "system" : "personal", channelId: channel.id, kind: selected?.kind || kind, workflowId: selected?.workflowId || "" }} token={token} provider={channel.protocol} workflowId={selected?.workflowId || ""} workflowKind={selected?.kind || kind} title={selected?.title || ""} capability={selected?.capability || capability} fields={selected?.fields || []} disabled={!selected || !selected.enabled || !token} disabledReason={!selected ? "请先拉取或选择一个已保存的工作流" : !token ? LOGIN_REQUIRED_MESSAGE : "此条工作流已停用"} onBeforeTest={onBeforeTest} /></>}
     </div>;
 }

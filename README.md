@@ -55,7 +55,7 @@ docker compose up -d --build
 
 - `ADMIN_USERNAME` / `ADMIN_PASSWORD`：首次启动创建的管理员账号
 - `JWT_SECRET`：登录密钥，正式部署请修改
-- `STORAGE_DRIVER` / `DATABASE_DSN`：数据库类型与连接串，默认本地 SQLite
+- `STORAGE_DRIVER` / `DATABASE_DSN`：数据库类型与连接串，默认 PostgreSQL
 - `PORT`：后端监听端口，默认 8080
 
 ## 文档

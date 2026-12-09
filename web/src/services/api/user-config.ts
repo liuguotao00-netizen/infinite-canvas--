@@ -3,14 +3,9 @@ import { apiDelete, apiGet, apiPost } from "@/services/api/request";
 import type { AiConfig } from "@/stores/use-config-store";
 import type { WorkflowChannelData } from "@/lib/workflow-channel";
 import type { ChannelTranslation } from "@/lib/channel-parameter-translation";
-import { toProviderPayload, type UserS3StorageProvider, type UserStorageProvider, type UserWebDAVStorageProvider } from "@/services/image-storage";
 
 export type UserConfigPayload = {
     modelConfig?: Partial<AiConfig> & { workflowChannels?: WorkflowChannelData[]; channelTranslations?: ChannelTranslation[] };
-    storageProvider?: {
-        s3?: Partial<UserS3StorageProvider>;
-        webdav?: Partial<UserWebDAVStorageProvider>;
-    };
     assetData?: unknown;
     syncCapabilities?: {
         userData?: boolean;
@@ -19,38 +14,16 @@ export type UserConfigPayload = {
     };
 };
 
-export type StorageCapacityResult = {
-    bytes: number;
-    limitBytes: number;
-    overLimit: boolean;
-    checkedAt: string;
-    providerName: string;
-};
-
 export async function fetchUserConfig(token: string) {
     return apiGet<UserConfigPayload>("/api/v1/user-config", undefined, token);
 }
 
+export async function fetchUserStorageUsage(token: string) {
+    return apiGet<{ bytes: number }>("/api/v1/storage/usage", undefined, token);
+}
+
 export async function syncUserModelConfig(token: string, config: AiConfig, workflowChannels?: WorkflowChannelData[], channelTranslations?: ChannelTranslation[]) {
     return apiPost<UserConfigPayload>("/api/v1/user-config/model", { config: { ...config, ...(workflowChannels === undefined ? {} : { workflowChannels }), ...(channelTranslations === undefined ? {} : { channelTranslations }) } }, token);
-}
-
-export type UserStorageProviders = {
-    s3?: UserS3StorageProvider;
-    webdav?: UserWebDAVStorageProvider;
-};
-
-export async function syncUserStorageProvider(token: string, provider: UserStorageProviders) {
-    return apiPost<UserConfigPayload>("/api/v1/user-config/storage", {
-        provider: {
-            ...(provider.s3 ? { s3: toProviderPayload(provider.s3) } : {}),
-            ...(provider.webdav ? { webdav: toProviderPayload(provider.webdav) } : {}),
-        },
-    }, token);
-}
-
-export async function measureUserStorageProvider(token: string, provider: UserStorageProvider) {
-    return apiPost<StorageCapacityResult>("/api/v1/storage/measure", { provider: toProviderPayload(provider) }, token);
 }
 
 export async function fetchUserAssetData<T>(token: string) {

@@ -5,10 +5,11 @@ import { isMiniMaxChannel, miniMaxModels } from "@/lib/minimax-video";
 import { dataUrlToFile, detectedImageMime, imageMime } from "@/lib/image-utils";
 import { isKIESeedreamLayerDecompositionModel } from "@/lib/kie-models";
 import { isMimoChannel, mimoModels } from "@/lib/mimo-tts";
+import { LOGIN_REQUIRED_MESSAGE, requireGenerationAuth, usesAccountProxy } from "@/lib/auth-gate";
 import { modelChannelAttributionHeaders } from "@/lib/model-channel";
 import { dataUrlToGeminiInlineData, geminiActionUrl, geminiDirectHeaders, geminiErrorMessage, isGeminiConfig, normalizeGeminiBaseUrl } from "@/lib/gemini";
 import { autoSyncImage, imageToDataUrl, resolveImageUrl, type UploadedImage } from "@/services/image-storage";
-import { buildApiUrl, channelIdForActiveModel, channelProtocolForConfig, directAIProviderForConfig, localChannelForActiveModel, type AiConfig } from "@/stores/use-config-store";
+import { buildApiUrl, channelIdForActiveModel, channelProtocolForConfig, directAIProviderForConfig, localChannelForActiveModel, withResolvedChannelMode, type AiConfig } from "@/stores/use-config-store";
 import { useUserStore } from "@/stores/use-user-store";
 import { fetchAutoDLWorkflows } from "./autodl";
 import { tokenDanceRecoveryMessage } from "./protocols/tokendance";
@@ -538,39 +539,26 @@ function withPromptGuard(config: AiConfig, prompt: string) {
     return config.codexCli ? `${PROMPT_REWRITE_GUARD_PREFIX}\n${prompt}` : prompt;
 }
 
-function usesAccountProxy(config: AiConfig) {
-    const token = useUserStore.getState().token;
-    return config.channelMode === "remote" || (config.channelMode === "local" && Boolean(token));
-}
-
 export function aiApiUrl(config: AiConfig, path: string) {
-    if (usesAccountProxy(config)) return `/api/v1${path}`;
-    const channel = localChannelForActiveModel(config);
-    return buildApiUrl(channel?.baseUrl || config.baseUrl, path);
+    requireGenerationAuth(withResolvedChannelMode(config));
+    return `/api/v1${path}`;
 }
 
 export function aiHeaders(config: AiConfig, contentType?: string) {
-    const token = useUserStore.getState().token;
-    if (config.channelMode === "remote" && !token) throw new Error("请先登录后再使用云端渠道");
-    if (config.channelMode === "remote") {
-        return {
-            Authorization: `Bearer ${token}`,
-            ...(channelIdForActiveModel(config) ? { "X-Model-Channel-ID": channelIdForActiveModel(config) } : {}),
-            ...(contentType ? { "Content-Type": contentType } : {}),
-        };
-    }
-    if (token) {
-        const userChannelId = channelIdForActiveModel(config);
+    const resolved = withResolvedChannelMode(config);
+    requireGenerationAuth(resolved);
+    const token = useUserStore.getState().token!;
+    if (resolved.channelMode === "local") {
+        const userChannelId = channelIdForActiveModel(resolved);
         return {
             Authorization: `Bearer ${token}`,
             ...(userChannelId ? { "X-User-Model-Channel-ID": userChannelId } : {}),
             ...(contentType ? { "Content-Type": contentType } : {}),
         };
     }
-    if (isGeminiConfig(config)) return geminiDirectHeaders(config);
     return {
-        Authorization: `Bearer ${localChannelForActiveModel(config)?.apiKey || config.apiKey}`,
-        ...modelChannelAttributionHeaders(channelProtocolForConfig(config)),
+        Authorization: `Bearer ${token}`,
+        ...(channelIdForActiveModel(resolved) ? { "X-Model-Channel-ID": channelIdForActiveModel(resolved) } : {}),
         ...(contentType ? { "Content-Type": contentType } : {}),
     };
 }
@@ -1093,7 +1081,7 @@ export async function createCanvasImageTask(config: AiConfig & { seedIndex?: num
 
 export async function pollCanvasImageTaskStatus(taskId: string, signal?: AbortSignal): Promise<CanvasImageTask> {
     const token = useUserStore.getState().token;
-    if (!token) throw new Error("请先登录后再使用云端渠道");
+    if (!token) throw new Error(LOGIN_REQUIRED_MESSAGE);
     const response = await fetch(`/api/v1/canvas/image-tasks/${encodeURIComponent(taskId)}`, {
         signal,
         headers: { Authorization: `Bearer ${token}` },
@@ -1108,11 +1096,12 @@ export async function pollCanvasImageTaskStatus(taskId: string, signal?: AbortSi
 }
 
 async function createCanvasImageTaskRequest(config: AiConfig & { seedIndex?: number; seedCount?: number }, prompt: string, references: ReferenceImage[], params: ImageRequestParams, options: CanvasImageTaskOptions): Promise<RequestInit> {
-    assertImageReferencesSupported(config.model, references);
-    const taskChannelId = channelIdForActiveModel(config);
-    const taskChannelHeader: Record<string, string> = config.channelMode === "remote" && taskChannelId ? { "X-Model-Channel-ID": taskChannelId } : {};
-    const tokenHeaders = { ...aiHeaders(config), ...taskChannelHeader };
-    const jsonHeaders = { ...aiHeaders(config, "application/json"), ...taskChannelHeader };
+    const resolved = withResolvedChannelMode(config);
+    assertImageReferencesSupported(resolved.model, references);
+    const taskChannelId = channelIdForActiveModel(resolved);
+    const taskChannelHeader: Record<string, string> = resolved.channelMode === "remote" && taskChannelId ? { "X-Model-Channel-ID": taskChannelId } : {};
+    const tokenHeaders = { ...aiHeaders(resolved), ...taskChannelHeader };
+    const jsonHeaders = { ...aiHeaders(resolved, "application/json"), ...taskChannelHeader };
     const meta = { nodeId: options.nodeId || "", source: options.source || "canvas", sourceId: options.sourceId || "", clientTaskId: options.clientTaskId || "", prompt, channelId: taskChannelId };
     if (isGeminiConfig(config)) {
         const body = await createGeminiImageBody(config, prompt, references, params);
@@ -1277,8 +1266,9 @@ export async function requestImageQuestion(config: AiConfig, messages: ChatCompl
 }
 
 export async function fetchImageModels(config: AiConfig) {
-    if (config.channelMode === "remote") return config.models;
-    const channel = localChannelForActiveModel(config);
+    const resolved = withResolvedChannelMode(config);
+    if (resolved.channelMode === "remote") return resolved.models;
+    const channel = localChannelForActiveModel(resolved);
     if (channel?.protocol === "gemini") return fetchGeminiModels(channel.baseUrl, channel.apiKey);
     if (channel?.protocol === "autodl") return (await fetchAutoDLWorkflows(channel.baseUrl)).map((workflow) => workflow.uuid);
     if (isMiniMaxChannel(channel)) return [...miniMaxModels];
@@ -1320,6 +1310,7 @@ export async function fetchImageModels(config: AiConfig) {
 }
 
 async function requestGeminiImageSingle(config: AiConfig, prompt: string, references: ReferenceImage[], params: ImageRequestParams): Promise<GeneratedImage[]> {
+    requireGenerationAuth(withResolvedChannelMode(config));
     const body = await createGeminiImageBody(config, prompt, references, params);
     const proxy = usesAccountProxy(config);
     const channel = localChannelForActiveModel(config);

@@ -19,7 +19,7 @@ func PaymentOrdersHint(w http.ResponseWriter, r *http.Request) {
 func CreatePaymentOrder(w http.ResponseWriter, r *http.Request) {
 	user, ok := service.UserFromContext(r.Context())
 	if !ok {
-		FailWithStatus(w, http.StatusUnauthorized, "请先登录")
+		FailWithStatus(w, http.StatusUnauthorized, service.MsgLoginRequired)
 		return
 	}
 	var request createPaymentOrderRequest
@@ -40,7 +40,7 @@ func CreatePaymentOrder(w http.ResponseWriter, r *http.Request) {
 func RefreshPaymentOrderPay(w http.ResponseWriter, r *http.Request, orderID string) {
 	user, ok := service.UserFromContext(r.Context())
 	if !ok {
-		FailWithStatus(w, http.StatusUnauthorized, "请先登录")
+		FailWithStatus(w, http.StatusUnauthorized, service.MsgLoginRequired)
 		return
 	}
 	result, err := service.RefreshPaymentOrderPay(user.ID, orderID)
@@ -54,7 +54,7 @@ func RefreshPaymentOrderPay(w http.ResponseWriter, r *http.Request, orderID stri
 func GetPaymentOrder(w http.ResponseWriter, r *http.Request, orderID string) {
 	user, ok := service.UserFromContext(r.Context())
 	if !ok {
-		FailWithStatus(w, http.StatusUnauthorized, "请先登录")
+		FailWithStatus(w, http.StatusUnauthorized, service.MsgLoginRequired)
 		return
 	}
 	order, err := service.GetPaymentOrderForUser(user.ID, orderID)
@@ -81,7 +81,7 @@ func AlipayNotify(w http.ResponseWriter, r *http.Request) {
 func UserCreditsSummary(w http.ResponseWriter, r *http.Request) {
 	user, ok := service.UserFromContext(r.Context())
 	if !ok {
-		FailWithStatus(w, http.StatusUnauthorized, "请先登录")
+		FailWithStatus(w, http.StatusUnauthorized, service.MsgLoginRequired)
 		return
 	}
 	summary, err := service.UserCreditsSummary(user.ID)
@@ -95,7 +95,7 @@ func UserCreditsSummary(w http.ResponseWriter, r *http.Request) {
 func UserCreditLogs(w http.ResponseWriter, r *http.Request) {
 	user, ok := service.UserFromContext(r.Context())
 	if !ok {
-		FailWithStatus(w, http.StatusUnauthorized, "请先登录")
+		FailWithStatus(w, http.StatusUnauthorized, service.MsgLoginRequired)
 		return
 	}
 	result, err := service.ListMyCreditLogs(parseQuery(r), user.ID)
@@ -109,7 +109,7 @@ func UserCreditLogs(w http.ResponseWriter, r *http.Request) {
 func UserPaymentOrders(w http.ResponseWriter, r *http.Request) {
 	user, ok := service.UserFromContext(r.Context())
 	if !ok {
-		FailWithStatus(w, http.StatusUnauthorized, "请先登录")
+		FailWithStatus(w, http.StatusUnauthorized, service.MsgLoginRequired)
 		return
 	}
 	result, err := service.ListMyPaymentOrders(parseQuery(r), user.ID)

@@ -20,8 +20,8 @@ type Config struct {
 	AccessTokenMinutes int    `env:"ACCESS_TOKEN_MINUTES" envDefault:"120"`
 	RefreshTokenDays   int    `env:"REFRESH_TOKEN_DAYS" envDefault:"30"`
 	DataEncryptKey     string `env:"DATA_ENCRYPT_KEY"`
-	StorageDriver      string `env:"STORAGE_DRIVER" envDefault:"sqlite"`
-	DatabaseDSN        string `env:"DATABASE_DSN" envDefault:"data/infinite-canvas.db"`
+	StorageDriver      string `env:"STORAGE_DRIVER" envDefault:"postgres"`
+	DatabaseDSN        string `env:"DATABASE_DSN" envDefault:"postgres://postgres:postgres@127.0.0.1:5432/infinite_canvas?sslmode=disable"`
 	RedisAddr          string `env:"REDIS_ADDR" envDefault:"127.0.0.1:6379"`
 	RedisPassword      string `env:"REDIS_PASSWORD"`
 	RedisDB            int    `env:"REDIS_DB" envDefault:"0"`

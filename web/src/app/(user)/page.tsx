@@ -10,7 +10,9 @@ import { fetchPrompts, type Prompt } from "@/services/api/prompts";
 import { cn } from "@/lib/utils";
 import { uploadAssetMediaFile } from "@/services/file-storage";
 import { uploadImage } from "@/services/image-storage";
+import { LOGIN_REQUIRED_MESSAGE } from "@/lib/auth-gate";
 import { useConfigStore, useEffectiveConfig } from "@/stores/use-config-store";
+import { useUserStore } from "@/stores/use-user-store";
 import { AssetPickerModal } from "./canvas/components/asset-picker-modal";
 import { CanvasAssistantComposer } from "./canvas/components/canvas-assistant-composer";
 import { useCanvasStore } from "./canvas/stores/use-canvas-store";
@@ -43,6 +45,7 @@ function toPendingAgentAsset(payload: InsertAssetPayload, label: string): Pendin
 export default function IndexPage() {
     const { message } = App.useApp();
     const router = useRouter();
+    const user = useUserStore((state) => state.user);
     const effectiveConfig = useEffectiveConfig();
     const createProject = useCanvasStore((state) => state.createProject);
     const hydrated = useCanvasStore((state) => state.hydrated);
@@ -115,6 +118,10 @@ export default function IndexPage() {
     const submit = (nextPrompt = prompt, referenceIds = pendingAssets.map((asset) => asset.nodeId)) => {
         const text = nextPrompt.trim();
         if (!text || submitting) return;
+        if (!user) {
+            message.warning(LOGIN_REQUIRED_MESSAGE);
+            return;
+        }
         if (!hydrated) {
             message.info("画布数据正在加载，请稍后再试");
             return;

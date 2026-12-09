@@ -1,4 +1,16 @@
 services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: infinite-canvas-postgres
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: infinite_canvas
+    volumes:
+      - ./data/postgres:/var/lib/postgresql/data
+    expose:
+      - "5432"
+    restart: unless-stopped
   app:
     image: infinite-canvas:local
     build:
@@ -6,6 +18,11 @@ services:
       dockerfile: Dockerfile
     env_file:
       - .env
+    environment:
+      STORAGE_DRIVER: postgres
+      DATABASE_DSN: postgres://postgres:postgres@postgres:5432/infinite_canvas?sslmode=disable
+    depends_on:
+      - postgres
     volumes:
       - ./data:/app/data
     ports:

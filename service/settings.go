@@ -32,12 +32,14 @@ func PublicSettings() (model.PublicSetting, error) {
 	return settings.Public, err
 }
 
+// UserCanUseRemoteModelChannel 登录用户默认可使用云端渠道。
 func UserCanUseRemoteModelChannel(user model.AuthUser) bool {
-	if user.Role == model.UserRoleAdmin {
-		return true
-	}
-	settings, err := PublicSettings()
-	return err == nil && settings.ModelChannel.AllowUserRemoteChannel != nil && *settings.ModelChannel.AllowUserRemoteChannel
+	return user.ID != "" && user.Role != model.UserRoleGuest
+}
+
+// UserCanUseLocalModelChannel 仅当用户开启本地直连权限时可用（管理员不豁免）。
+func UserCanUseLocalModelChannel(user model.AuthUser) bool {
+	return user.ID != "" && user.Role != model.UserRoleGuest && user.AllowCustomChannel
 }
 
 func AdminSettings() (model.Settings, error) {
@@ -90,6 +92,13 @@ func SaveAdminPublicSettings(public model.PublicSetting) (model.PublicSetting, e
 	current.DefaultImageModel = input.DefaultImageModel
 	current.DefaultVideoModel = input.DefaultVideoModel
 	current.DefaultTextModel = input.DefaultTextModel
+	current.DefaultAudioModel = input.DefaultAudioModel
+	current.StreamImages = input.StreamImages
+	current.ResponseFormatB64Json = input.ResponseFormatB64Json
+	current.CodexCli = input.CodexCli
+	current.VideoGenerateAudio = input.VideoGenerateAudio
+	current.CanvasImageCount = input.CanvasImageCount
+	current.NodeRegenerateBehavior = input.NodeRegenerateBehavior
 	current.SystemPrompt = input.SystemPrompt
 	current.SystemPrompts = input.SystemPrompts
 	settings = normalizeSettings(settings)
@@ -112,8 +121,6 @@ func SaveAdminBasicSettings(input model.Settings) (model.Settings, error) {
 	settings.Private.AILog = input.Private.AILog
 	settings.Public.Auth.AllowRegister = input.Public.Auth.AllowRegister
 	settings.Public.Auth.Legal = input.Public.Auth.Legal
-	settings.Public.ModelChannel.AllowCustomChannel = input.Public.ModelChannel.AllowCustomChannel
-	settings.Public.ModelChannel.AllowUserRemoteChannel = input.Public.ModelChannel.AllowUserRemoteChannel
 	settings = normalizeSettings(settings)
 	keepPrivateAuthSecrets(&settings, saved)
 	result, err := repository.SaveSettings(settings, now())
@@ -379,14 +386,6 @@ func normalizePublicSettingWithChannels(setting model.PublicSetting, channels []
 			setting.ModelChannel.ModelCosts[i].Credits = 0
 		}
 		setting.ModelChannel.ModelCosts[i].Credits = normalizeCredits(setting.ModelChannel.ModelCosts[i].Credits)
-	}
-	if setting.ModelChannel.AllowCustomChannel == nil {
-		enabled := true
-		setting.ModelChannel.AllowCustomChannel = &enabled
-	}
-	if setting.ModelChannel.AllowUserRemoteChannel == nil {
-		enabled := false
-		setting.ModelChannel.AllowUserRemoteChannel = &enabled
 	}
 	setting.Auth = normalizePublicAuthSetting(setting.Auth)
 	setting.ModelChannel.AvailableModels = filterEnabledModels(setting.ModelChannel.AvailableModels, enabledChannelModels(channels))

@@ -16,12 +16,13 @@ type loginRequest struct {
 }
 
 type saveUserRequest struct {
-	ID          string           `json:"id"`
-	Username    string           `json:"username"`
-	Password    string           `json:"password"`
-	Phone       string           `json:"phone"`
-	Role        model.UserRole   `json:"role"`
-	Status      model.UserStatus `json:"status"`
+	ID                 string           `json:"id"`
+	Username           string           `json:"username"`
+	Password           string           `json:"password"`
+	Phone              string           `json:"phone"`
+	Role               model.UserRole   `json:"role"`
+	Status             model.UserStatus `json:"status"`
+	AllowCustomChannel bool             `json:"allowCustomChannel"`
 }
 
 type adjustUserCreditsRequest struct {
@@ -95,11 +96,12 @@ func AdminSaveUser(w http.ResponseWriter, r *http.Request) {
 	var request saveUserRequest
 	_ = json.NewDecoder(r.Body).Decode(&request)
 	user, err := service.SaveUser(model.User{
-		ID:          request.ID,
-		Username:    request.Username,
-		Phone:       request.Phone,
-		Role:        request.Role,
-		Status:      request.Status,
+		ID:                 request.ID,
+		Username:           request.Username,
+		Phone:              request.Phone,
+		Role:               request.Role,
+		Status:             request.Status,
+		AllowCustomChannel: request.AllowCustomChannel,
 	}, request.Password)
 	if err != nil {
 		FailError(w, err)

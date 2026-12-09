@@ -21,38 +21,53 @@ func StorageConfig(w http.ResponseWriter, r *http.Request) {
 	OK(w, config)
 }
 
-// SaveUserStorageProvider 保存用户配置的存储提供商。
-func SaveUserStorageProvider(w http.ResponseWriter, r *http.Request) {
-	var request struct {
-		Provider service.UserStorageProviders `json:"provider"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-		Fail(w, "配置内容格式错误")
-		return
-	}
-	config, err := service.SaveCurrentUserStorageProvider(r.Context(), request.Provider)
-	if err != nil {
-		FailError(w, err)
-		return
-	}
-	OK(w, config)
-}
-
-// MeasureUserStorageProvider 统计用户存储提供商的已用容量。
-func MeasureUserStorageProvider(w http.ResponseWriter, r *http.Request) {
-	var request struct {
-		Provider service.StorageObjectProviderInput `json:"provider"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-		Fail(w, "配置内容格式错误")
-		return
-	}
-	result, err := service.MeasureUserStorageProvider(r.Context(), request.Provider)
+// CurrentUserStorageUsage 返回当前用户在线存储占用。
+func CurrentUserStorageUsage(w http.ResponseWriter, r *http.Request) {
+	result, err := service.CurrentUserStorageUsage(r.Context())
 	if err != nil {
 		FailError(w, err)
 		return
 	}
 	OK(w, result)
+}
+
+// AdminStorageUsage 管理端查询用户在线存储占用。
+func AdminStorageUsage(w http.ResponseWriter, r *http.Request) {
+	result, err := service.AdminStorageUsage(r.URL.Query().Get("userId"))
+	if err != nil {
+		FailError(w, err)
+		return
+	}
+	OK(w, result)
+}
+
+// AdminStorageObjects 管理端分页列出存储对象。
+func AdminStorageObjects(w http.ResponseWriter, r *http.Request) {
+	query := parseQuery(r)
+	query.UserID = strings.TrimSpace(r.URL.Query().Get("userId"))
+	result, err := service.AdminListStorageObjects(query)
+	if err != nil {
+		FailError(w, err)
+		return
+	}
+	OK(w, result)
+}
+
+// AdminDeleteStorageObject 管理端删除存储对象。mode=remote|index，优先 query。
+func AdminDeleteStorageObject(w http.ResponseWriter, r *http.Request, id string) {
+	mode := strings.TrimSpace(r.URL.Query().Get("mode"))
+	if mode == "" && r.Body != nil {
+		var request struct {
+			Mode string `json:"mode"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&request)
+		mode = request.Mode
+	}
+	if err := service.AdminDeleteStorageObject(id, mode); err != nil {
+		FailError(w, err)
+		return
+	}
+	OK(w, true)
 }
 
 // UploadFile 上传文件到对象存储。
@@ -72,16 +87,7 @@ func UploadFile(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(contentType) == "" {
 		contentType = http.DetectContentType(data)
 	}
-	var provider *service.StorageObjectProviderInput
-	if raw := strings.TrimSpace(r.FormValue("provider")); raw != "" {
-		var parsed service.StorageObjectProviderInput
-		if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
-			Fail(w, "用户对象存储配置格式错误")
-			return
-		}
-		provider = &parsed
-	}
-	object, err := service.UploadStorageObjectWithProvider(r.Context(), header.Filename, contentType, data, provider)
+	object, err := service.UploadStorageObjectWithProvider(r.Context(), header.Filename, contentType, data)
 	if err != nil {
 		FailError(w, err)
 		return
@@ -99,39 +105,9 @@ func UploadTemporaryFile(w http.ResponseWriter, r *http.Request) {
 	OK(w, link)
 }
 
-// RegisterDirectFile 登记浏览器已直传至用户 WebDAV 的文件。
-func RegisterDirectFile(w http.ResponseWriter, r *http.Request) {
-	var request service.DirectStorageObjectInput
-	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-		Fail(w, "文件信息格式错误")
-		return
-	}
-	object, err := service.RegisterDirectStorageObject(r.Context(), request)
-	if err != nil {
-		FailError(w, err)
-		return
-	}
-	OK(w, object)
-}
-
 // DeleteFile 删除文件。
 func DeleteFile(w http.ResponseWriter, r *http.Request, id string) {
-	var request struct {
-		Provider *service.StorageObjectProviderInput `json:"provider"`
-	}
-	if r.Body != nil {
-		_ = json.NewDecoder(r.Body).Decode(&request)
-	}
-	if err := service.DeleteStorageObject(r.Context(), id, request.Provider); err != nil {
-		FailError(w, err)
-		return
-	}
-	OK(w, true)
-}
-
-// DeleteDirectFileRecord 删除浏览器已直接删除的 WebDAV 文件索引。
-func DeleteDirectFileRecord(w http.ResponseWriter, r *http.Request, id string) {
-	if err := service.DeleteDirectStorageObjectRecord(r.Context(), id); err != nil {
+	if err := service.DeleteStorageObject(r.Context(), id); err != nil {
 		FailError(w, err)
 		return
 	}

@@ -63,7 +63,7 @@ func CurrentUserCanvasProjects(
 ) ([]json.RawMessage, error) {
 	user, ok := UserFromContext(ctx)
 	if !ok || user.ID == "" {
-		return nil, errors.New("请先登录")
+		return nil, errors.New(MsgLoginRequired)
 	}
 
 	projects, err := repository.ListUserCanvasProjects(user.ID)
@@ -79,7 +79,7 @@ func SaveCurrentUserCanvasProject(
 ) (json.RawMessage, error) {
 	user, ok := UserFromContext(ctx)
 	if !ok || user.ID == "" {
-		return nil, errors.New("请先登录")
+		return nil, errors.New(MsgLoginRequired)
 	}
 
 	project, err := canvasProjectFromRaw(user.ID, raw)
@@ -102,7 +102,7 @@ func SyncCurrentUserCanvasProjects(
 ) ([]json.RawMessage, error) {
 	user, ok := UserFromContext(ctx)
 	if !ok || user.ID == "" {
-		return nil, errors.New("请先登录")
+		return nil, errors.New(MsgLoginRequired)
 	}
 
 	projects := make([]model.CanvasProject, 0, len(rawProjects))
@@ -127,7 +127,7 @@ func DeleteCurrentUserCanvasProjects(
 ) error {
 	user, ok := UserFromContext(ctx)
 	if !ok || user.ID == "" {
-		return errors.New("请先登录")
+		return errors.New(MsgLoginRequired)
 	}
 
 	for _, projectID := range projectIDs {
