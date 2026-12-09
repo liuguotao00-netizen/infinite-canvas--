@@ -923,6 +923,21 @@ export async function resetAdminRuntimePolicy(token: string) {
     return apiPost<AdminRuntimePolicy>("/api/admin/runtime-policy/reset", {}, token);
 }
 
+export type AdminCreditPolicy = {
+    defaultMultiplierBasisPoints: number;
+    modelMultiplierBasisPoints: Record<string, number>;
+    signupBonusMicrocredits?: number;
+    checkinBonusMicrocredits?: number;
+};
+
+export async function fetchAdminCreditPolicy(token: string) {
+    return apiGet<AdminCreditPolicy>("/api/admin/credit-policy", undefined, token);
+}
+
+export async function saveAdminCreditPolicy(token: string, policy: AdminCreditPolicy) {
+    return apiPost<AdminCreditPolicy>("/api/admin/credit-policy", policy, token);
+}
+
 export type AdminStorageObject = {
     id: string;
     locationId?: string;
