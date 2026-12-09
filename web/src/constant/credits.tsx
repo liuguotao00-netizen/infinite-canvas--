@@ -3,6 +3,7 @@
 import type { ComponentProps } from "react";
 import { useId } from "react";
 
+import { normalizeVideoResolutionValue } from "@/components/video-settings-panel";
 import { cn } from "@/lib/utils";
 
 /** 算力图标渐变 */
@@ -28,4 +29,34 @@ export function CreditSymbol({ className, ...props }: ComponentProps<"span">) {
             </svg>
         </span>
     );
+}
+
+export type ModelCreditCost = {
+    model: string;
+    resolution?: string;
+    credits: number;
+};
+
+export function modelCreditCost(modelCosts: ModelCreditCost[] | undefined, model: string, resolution = "") {
+    const items = modelCosts?.filter((item) => item.model === model) || [];
+    const value = normalizeVideoResolutionValue(resolution).toLowerCase();
+    const credits = items.find((item) => item.resolution && normalizeVideoResolutionValue(item.resolution).toLowerCase() === value)?.credits;
+    if (credits !== undefined) return credits;
+    return items.find((item) => !item.resolution)?.credits || 0;
+}
+
+export function requestCreditCost(options: {
+    channelMode: string;
+    modelCosts?: ModelCreditCost[];
+    model: string;
+    resolution?: string;
+    count?: string | number;
+    seconds?: string | number;
+}) {
+    // channelMode 应由调用方按选中渠道 resolve 后传入；非云端不计费
+    if (options.channelMode !== "remote") return 0;
+    const seconds = Number(options.seconds);
+    const count =
+        options.seconds !== undefined && seconds === -1 ? 15 : Math.max(1, Math.floor(Math.abs(Number(options.seconds ?? options.count)) || 1));
+    return Math.round(modelCreditCost(options.modelCosts, options.model, options.resolution) * count * 100) / 100;
 }
