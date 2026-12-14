@@ -2,6 +2,8 @@
 *.log
 *.tsbuildinfo
 .DS_Store
+._*
+# macOS AppleDouble sidecars on non-APFS volumes (e.g. /Volumes/DEV)
 .env*
 .idea
 .next/
