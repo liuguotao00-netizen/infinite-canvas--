@@ -138,42 +138,6 @@ func replaceUserGroupChannels(tx *gorm.DB, groupID string, channelIDs []string) 
 	return nil
 }
 
-func ActiveMembershipGroup(userID string, now time.Time) (groupCode string, endsAt string, ok bool) {
-	db, err := DB()
-	if err != nil {
-		return "", "", false
-	}
-	nowStr := now.UTC().Format(time.RFC3339)
-	var period model.MembershipPeriod
-	err = db.Where("user_id = ? AND starts_at <= ? AND ends_at > ?", userID, nowStr, nowStr).
-		Order("ends_at desc").First(&period).Error
-	if err != nil {
-		return "", "", false
-	}
-	return period.GroupCode, period.EndsAt, true
-}
-
-func CreateMembershipPeriod(period *model.MembershipPeriod) error {
-	db, err := DB()
-	if err != nil {
-		return err
-	}
-	return db.Create(period).Error
-}
-
-func ListMembershipPeriods(userID string, limit int) ([]model.MembershipPeriod, error) {
-	db, err := DB()
-	if err != nil {
-		return nil, err
-	}
-	if limit <= 0 {
-		limit = 50
-	}
-	var items []model.MembershipPeriod
-	err = db.Where("user_id = ?", userID).Order("ends_at desc").Limit(limit).Find(&items).Error
-	return items, err
-}
-
 func UpdateUserGroupCode(userID, code string) error {
 	db, err := DB()
 	if err != nil {
@@ -194,4 +158,29 @@ func UpdateUserMembershipUntil(userID, until string) error {
 		"membership_until": until,
 		"updated_at":       time.Now().UTC().Format(time.RFC3339),
 	}).Error
+}
+
+func ensureDefaultUserGroup(db *gorm.DB) error {
+	var existing model.UserGroup
+	err := db.Where("code = ?", model.DefaultUserGroupCode).First(&existing).Error
+	if err == nil {
+		return nil
+	}
+	if err != gorm.ErrRecordNotFound {
+		return err
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	group := model.UserGroup{
+		ID:               "ug-default",
+		Code:             model.DefaultUserGroupCode,
+		Name:             "默认组",
+		Description:      "系统内置默认用户组",
+		BadgeStyle:       "none",
+		SortOrder:        0,
+		RatioBasisPoints: 10000,
+		AllChannels:      true,
+		CreatedAt:        now,
+		UpdatedAt:        now,
+	}
+	return db.Create(&group).Error
 }

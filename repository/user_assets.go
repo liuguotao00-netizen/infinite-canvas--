@@ -1,12 +1,8 @@
 package repository
 
 import (
-	"encoding/json"
 	"errors"
-	"strings"
-	"time"
 
-	"github.com/google/uuid"
 	"mfncanvas/model"
 	"gorm.io/gorm"
 )
@@ -106,97 +102,4 @@ func CountCanvasProjects(userID string) (int64, error) {
 	var count int64
 	err = db.Model(&model.CanvasProject{}).Where("user_id = ?", userID).Count(&count).Error
 	return count, err
-}
-
-type legacyAssetSnapshot struct {
-	Assets []json.RawMessage `json:"assets"`
-}
-
-type legacyAssetRow struct {
-	ID        string          `json:"id"`
-	Kind      string          `json:"kind"`
-	Type      string          `json:"type"`
-	Title     string          `json:"title"`
-	Name      string          `json:"name"`
-	CoverURL  string          `json:"coverUrl"`
-	Category  string          `json:"category"`
-	Tags      []string        `json:"tags"`
-	CreatedAt string          `json:"createdAt"`
-	UpdatedAt string          `json:"updatedAt"`
-	Payload   json.RawMessage `json:"-"`
-}
-
-// MigrateAssetDataHardCut 一次性把 user_configs.asset_data 拆行写入 user_assets 后清空。
-func MigrateAssetDataHardCut(db *gorm.DB) error {
-	var configs []model.UserConfig
-	if err := db.Where("asset_data <> '' AND asset_data IS NOT NULL").Find(&configs).Error; err != nil {
-		return err
-	}
-	now := time.Now().UTC().Format(time.RFC3339)
-	for _, cfg := range configs {
-		raw := strings.TrimSpace(cfg.AssetData)
-		if raw == "" || raw == "{}" || raw == `{"assets":[]}` {
-			if err := db.Model(&model.UserConfig{}).Where("user_id = ?", cfg.UserID).Update("asset_data", "").Error; err != nil {
-				return err
-			}
-			continue
-		}
-		var existing int64
-		if err := db.Model(&model.UserAsset{}).Where("user_id = ?", cfg.UserID).Count(&existing).Error; err != nil {
-			return err
-		}
-		if existing == 0 {
-			var snap legacyAssetSnapshot
-			if err := json.Unmarshal([]byte(raw), &snap); err != nil {
-				// 非标准包：整包作为一条 payload
-				item := model.UserAsset{
-					ID: "ua-" + uuid.NewString(), UserID: cfg.UserID, Kind: "legacy",
-					Title: "迁移素材包", Payload: raw, CreatedAt: now, UpdatedAt: now,
-				}
-				if err := db.Create(&item).Error; err != nil {
-					return err
-				}
-			} else {
-				for _, assetRaw := range snap.Assets {
-					var row legacyAssetRow
-					_ = json.Unmarshal(assetRaw, &row)
-					id := strings.TrimSpace(row.ID)
-					if id == "" {
-						id = "ua-" + uuid.NewString()
-					}
-					kind := row.Kind
-					if kind == "" {
-						kind = row.Type
-					}
-					if kind == "" {
-						kind = "file"
-					}
-					title := row.Title
-					if title == "" {
-						title = row.Name
-					}
-					created := row.CreatedAt
-					if created == "" {
-						created = now
-					}
-					updated := row.UpdatedAt
-					if updated == "" {
-						updated = now
-					}
-					item := model.UserAsset{
-						ID: id, UserID: cfg.UserID, Kind: kind, Title: title,
-						CoverURL: row.CoverURL, Category: row.Category, Tags: row.Tags,
-						Payload: string(assetRaw), CreatedAt: created, UpdatedAt: updated,
-					}
-					if err := db.Create(&item).Error; err != nil {
-						return err
-					}
-				}
-			}
-		}
-		if err := db.Model(&model.UserConfig{}).Where("user_id = ?", cfg.UserID).Update("asset_data", "").Error; err != nil {
-			return err
-		}
-	}
-	return nil
 }

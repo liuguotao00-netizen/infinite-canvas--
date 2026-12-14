@@ -23,7 +23,7 @@ func TestAICallLogSaveListIsDatabaseOnly(t *testing.T) {
 	}
 	item := model.AICallLog{
 		ID: "log-1", UserID: user.ID, UserDisplayName: "ignored-on-write",
-		Endpoint: "/api/v1/images", Method: "POST", Model: "demo", Status: 500, Failed: true,
+		Endpoint: "/api/v1/images", Method: "POST", Model: "demo", RequestKind: model.AICallRequestKindCreate, Status: model.AICallStatusFailed, StatusCode: 500, Failed: true,
 		Error: "boom", CreatedAt: time.Now().Format(time.RFC3339),
 	}
 	if err := SaveAICallLog(item); err != nil {

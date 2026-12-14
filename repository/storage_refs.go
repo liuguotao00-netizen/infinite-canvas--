@@ -25,16 +25,14 @@ func ListStorageObjectReferences(objectID string) ([]StorageObjectRef, error) {
 			refs = append(refs, StorageObjectRef{Kind: "画布项目", ID: item.ID, Title: item.UserID})
 		}
 	}
-	var imageTasks []model.CanvasImageTask
-	if err := db.Select("id", "storage_key").Where("storage_key LIKE ?", like).Limit(20).Find(&imageTasks).Error; err == nil {
-		for _, item := range imageTasks {
-			refs = append(refs, StorageObjectRef{Kind: "画布图片任务", ID: item.ID, Title: item.StorageKey})
-		}
-	}
-	var audioTasks []model.CanvasAudioTask
-	if err := db.Select("id", "storage_key").Where("storage_key LIKE ?", like).Limit(20).Find(&audioTasks).Error; err == nil {
-		for _, item := range audioTasks {
-			refs = append(refs, StorageObjectRef{Kind: "画布音频任务", ID: item.ID, Title: item.StorageKey})
+	var tasks []model.Task
+	if err := db.Select("id", "type", "prompt").Where("input_json LIKE ? OR result_json LIKE ? OR text_draft LIKE ?", like, like, like).Limit(20).Find(&tasks).Error; err == nil {
+		for _, item := range tasks {
+			title := item.Type
+			if prompt := item.Prompt; prompt != "" {
+				title = prompt
+			}
+			refs = append(refs, StorageObjectRef{Kind: "生成任务", ID: item.ID, Title: title})
 		}
 	}
 	var assets []model.UserAsset

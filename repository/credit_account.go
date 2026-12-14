@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/google/uuid"
 	"mfncanvas/model"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -17,7 +16,7 @@ func GetOrCreateCreditAccount(userID string) (*model.CreditAccount, error) {
 		return nil, err
 	}
 	var account model.CreditAccount
-	err = db.Where("user_id = ?", userID).First(&account).Error
+	err = db.Where("user_id = ? AND (kind = ? OR kind = '' OR kind IS NULL)", userID, model.CreditAccountPersonal).First(&account).Error
 	if err == nil {
 		return &account, nil
 	}
@@ -26,7 +25,7 @@ func GetOrCreateCreditAccount(userID string) (*model.CreditAccount, error) {
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	account = model.CreditAccount{
-		ID: "ca-" + uuid.NewString(), UserID: userID, CreatedAt: now, UpdatedAt: now,
+		ID: model.PersonalAccountID(userID), UserID: userID, Kind: model.CreditAccountPersonal, CreatedAt: now, UpdatedAt: now,
 	}
 	if err := db.Create(&account).Error; err != nil {
 		return nil, err
@@ -34,7 +33,7 @@ func GetOrCreateCreditAccount(userID string) (*model.CreditAccount, error) {
 	return &account, nil
 }
 
-func AddPoolAvailable(userID string, pool model.CreditPool, micro int64, lot model.CreditLot) (*model.CreditAccount, error) {
+func AddPoolAvailable(userID string, pool model.CreditPool, micro int64) (*model.CreditAccount, error) {
 	if micro == 0 {
 		return GetOrCreateCreditAccount(userID)
 	}
@@ -44,12 +43,12 @@ func AddPoolAvailable(userID string, pool model.CreditPool, micro int64, lot mod
 	}
 	var account model.CreditAccount
 	err = db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("user_id = ?", userID).First(&account).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("user_id = ? AND (kind = ? OR kind = '' OR kind IS NULL)", userID, model.CreditAccountPersonal).First(&account).Error; err != nil {
 			if !errors.Is(err, gorm.ErrRecordNotFound) {
 				return err
 			}
 			now := time.Now().UTC().Format(time.RFC3339)
-			account = model.CreditAccount{ID: "ca-" + uuid.NewString(), UserID: userID, CreatedAt: now, UpdatedAt: now}
+			account = model.CreditAccount{ID: model.PersonalAccountID(userID), UserID: userID, Kind: model.CreditAccountPersonal, CreatedAt: now, UpdatedAt: now}
 			if err := tx.Create(&account).Error; err != nil {
 				return err
 			}
@@ -68,23 +67,7 @@ func AddPoolAvailable(userID string, pool model.CreditPool, micro int64, lot mod
 		}
 		account.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 		account.Version++
-		if err := tx.Save(&account).Error; err != nil {
-			return err
-		}
-		if lot.ID != "" || lot.AmountMicrocredits > 0 || lot.RemainingMicrocredits > 0 {
-			if lot.ID == "" {
-				lot.ID = "lot-" + uuid.NewString()
-			}
-			lot.UserID = userID
-			lot.Pool = string(pool)
-			if lot.CreatedAt == "" {
-				lot.CreatedAt = account.UpdatedAt
-			}
-			if err := tx.Create(&lot).Error; err != nil {
-				return err
-			}
-		}
-		return nil
+		return tx.Save(&account).Error
 	})
 	if err != nil {
 		return nil, err

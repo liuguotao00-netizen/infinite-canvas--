@@ -48,7 +48,29 @@ func SaveTopupProduct(item *model.TopupProduct) error {
 	if err != nil {
 		return err
 	}
-	return db.Save(item).Error
+	return db.Transaction(func(tx *gorm.DB) error {
+		if item.SaleStrategy == model.TopupSaleStrategyInventory && strings.TrimSpace(item.ID) != "" {
+			var locked model.TopupProduct
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", item.ID).First(&locked).Error; err != nil {
+				return err
+			}
+			var sold int64
+			if err := tx.Model(&model.PaymentOrder{}).Where("product_id = ? AND status IN ? AND stock_reserved = ?",
+				item.ID, []model.PaymentOrderStatus{
+					model.PaymentOrderStatusCreated,
+					model.PaymentOrderStatusPending,
+					model.PaymentOrderStatusClosing,
+					model.PaymentOrderStatusCredited,
+				}, true).Count(&sold).Error; err != nil {
+				return err
+			}
+			item.StockRemaining = item.StockTotal - sold
+			if item.StockRemaining < 0 {
+				item.StockRemaining = 0
+			}
+		}
+		return tx.Save(item).Error
+	})
 }
 
 func DeleteTopupProduct(id string) error {
@@ -68,12 +90,24 @@ func RestoreTopupStock(productID string) error {
 		Updates(map[string]any{"stock_remaining": gorm.Expr("stock_remaining + 1")}).Error
 }
 
-func CreatePaymentOrderWithProduct(order *model.PaymentOrder, payment model.PrivatePaymentSetting) error {
+func CreatePaymentOrderWithProduct(order *model.PaymentOrder, payment model.PrivatePaymentSetting) (*model.PaymentOrder, error) {
 	db, err := DB()
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return db.Transaction(func(tx *gorm.DB) error {
+	var saved *model.PaymentOrder
+	err = db.Transaction(func(tx *gorm.DB) error {
+		if key := strings.TrimSpace(order.IdempotencyKey); key != "" {
+			var existing model.PaymentOrder
+			err := tx.Where("user_id = ? AND idempotency_key = ?", order.UserID, key).First(&existing).Error
+			if err == nil {
+				saved = &existing
+				return nil
+			}
+			if !errors.Is(err, gorm.ErrRecordNotFound) {
+				return err
+			}
+		}
 		var product model.TopupProduct
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", order.ProductID).First(&product).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -98,11 +132,16 @@ func CreatePaymentOrderWithProduct(order *model.PaymentOrder, payment model.Priv
 		if strategy == model.TopupSaleStrategyTimed && ((product.SaleStartAt != nil && now.Before(*product.SaleStartAt)) || (product.SaleEndAt != nil && !now.Before(*product.SaleEndAt))) {
 			return errors.New("不在发售时间内")
 		}
+		order.ProductSnapshotAt = strings.TrimSpace(product.UpdatedAt)
 		if strategy == model.TopupSaleStrategyPeriodic && product.PeriodDays > 0 && product.PeriodPurchaseLimit > 0 {
 			cutoff := now.Add(-time.Duration(product.PeriodDays) * 24 * time.Hour).Format(time.RFC3339)
 			var count int64
 			if err := tx.Model(&model.PaymentOrder{}).Where("user_id = ? AND product_id = ? AND status IN ? AND created_at >= ?", order.UserID, order.ProductID, []model.PaymentOrderStatus{
-				model.PaymentOrderStatusPending, model.PaymentOrderStatusPaid,
+				model.PaymentOrderStatusCreated,
+				model.PaymentOrderStatusPending,
+				model.PaymentOrderStatusClosing,
+				model.PaymentOrderStatusCreateFailed,
+				model.PaymentOrderStatusCredited,
 			}, cutoff).Count(&count).Error; err != nil {
 				return err
 			}
@@ -120,6 +159,11 @@ func CreatePaymentOrderWithProduct(order *model.PaymentOrder, payment model.Priv
 			}
 			order.StockReserved = true
 		}
-		return tx.Create(order).Error
+		if err := tx.Create(order).Error; err != nil {
+			return err
+		}
+		saved = order
+		return nil
 	})
+	return saved, err
 }

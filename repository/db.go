@@ -14,11 +14,11 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/libtnb/sqlite"
-	"mfncanvas/config"
-	"mfncanvas/model"
 	gormmysql "gorm.io/driver/mysql"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
+	"mfncanvas/config"
+	"mfncanvas/model"
 )
 
 var (
@@ -65,19 +65,37 @@ func DB() (*gorm.DB, error) {
 		if dbErr != nil {
 			return
 		}
+		// 硬切：AICallLog.status 从 HTTP 整型改为 succeeded/failed，并增加 request_kind / status_code。
+		_ = db.Migrator().DropTable(&model.AICallLog{})
 		dbErr = db.AutoMigrate(
 			&model.User{},
 			&model.UserSession{},
 			&model.SmsSendRecord{},
 			&model.RiskEvent{},
 			&model.LoginLog{},
-			&model.CreditLog{},
-			&model.CreditLot{},
+			&model.CreditLedgerEntry{},
 			&model.CreditAccount{},
-			&PoolReservation{},
 			&model.LogicalModel{},
 			&model.ModelPriceTier{},
+			&model.LogicalModelRevision{},
+			&model.LogicalModelRoute{},
+			&model.ModelChannel{},
+			&model.ChannelCatalogSnapshot{},
+			&model.ChannelModel{},
+			&model.ChannelModelPriceTier{},
+			&model.ModelCapabilityTemplate{},
+			&model.ChannelProtocolSelection{},
+			&model.Task{},
+			&model.RouteAttempt{},
+			&model.TaskLog{},
 			&model.BillingOrder{},
+			&model.PaymentNotification{},
+			&model.PaymentProviderConfig{},
+			&model.PaymentReconciliationRun{},
+			&model.PaymentReconciliationItem{},
+			&model.Team{},
+			&model.TeamMembership{},
+			&model.CreditTransfer{},
 			&model.TopupProduct{},
 			&model.PaymentOrder{},
 			&model.PromptCategory{},
@@ -87,6 +105,7 @@ func DB() (*gorm.DB, error) {
 			&model.Asset{},
 			&model.UserAsset{},
 			&model.Setting{},
+			&model.BannerAnnouncement{},
 			&model.CreativeWorkflow{},
 			&model.UserConfig{},
 			&model.AICallLog{},
@@ -103,26 +122,23 @@ func DB() (*gorm.DB, error) {
 			&model.RedeemBatch{},
 			&model.RedeemCode{},
 			&model.AdminAuditEvent{},
-			&model.VideoTask{},
+			// 硬切：不再迁移 Canvas*/VideoTask 分表；统一走 tasks。
 			&model.VideoGenerationLog{},
 			&model.ImageGenerationLog{},
-			&model.CanvasImageTask{},
-			&model.CanvasAudioTask{},
+			&model.TaskTextDelta{},
 			&model.CanvasProject{},
 			&model.ComfyBridge{},
 			&model.ComfyBridgeRequest{},
+			&model.PluginPlatformState{},
+			&model.UserPluginState{},
+			&model.Tool{},
+			&model.ToolFavorite{},
 		)
 		if dbErr == nil {
 			dbErr = ensureDefaultUserGroup(db)
 		}
 		if dbErr == nil {
-			dbErr = migrateLegacyCreditsToMicroPools(db)
-		}
-		if dbErr == nil {
-			dbErr = MigrateAssetDataHardCut(db)
-		}
-		if dbErr == nil {
-			dbErr = MigrateModelCostsToLogicalModels(db)
+			dbErr = SeedBundledPluginPlatformStates(db)
 		}
 	})
 	return db, dbErr
@@ -141,6 +157,23 @@ func dialector(driver string, dsn string) gorm.Dialector {
 
 func isPostgresDriver(driver string) bool {
 	return driver == "postgres" || driver == "postgresql"
+}
+
+func isPostgres(db *gorm.DB) bool {
+	return db != nil && db.Dialector != nil && db.Dialector.Name() == "postgres"
+}
+
+func uniqueTrimmedValues(values ...string) []string {
+	result := make([]string, 0, len(values))
+	seen := map[string]bool{}
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value != "" && !seen[value] {
+			result = append(result, value)
+			seen[value] = true
+		}
+	}
+	return result
 }
 
 func ensureMySQLDatabase(dsn string) error {

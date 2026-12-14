@@ -24,14 +24,9 @@ func ListAICallLogs(q model.Query) ([]model.AICallLog, int64, error) {
 	tx := db.Model(&model.AICallLog{}).Joins("LEFT JOIN users ON users.id = ai_call_logs.user_id")
 	if keyword := strings.TrimSpace(q.Keyword); keyword != "" {
 		like := "%" + keyword + "%"
-		statusExpr := "CAST(ai_call_logs.status AS CHAR)"
-		switch db.Dialector.Name() {
-		case "sqlite", "postgres":
-			statusExpr = "CAST(ai_call_logs.status AS TEXT)"
-		}
 		tx = tx.Where(
-			"ai_call_logs.user_id LIKE ? OR users.username LIKE ? OR ai_call_logs.endpoint LIKE ? OR ai_call_logs.method LIKE ? OR ai_call_logs.model LIKE ? OR ai_call_logs.channel_id LIKE ? OR ai_call_logs.channel_name LIKE ? OR ai_call_logs.request_body LIKE ? OR ai_call_logs.response_body LIKE ? OR ai_call_logs.error LIKE ? OR "+statusExpr+" LIKE ?",
-			like, like, like, like, like, like, like, like, like, like, like,
+			"ai_call_logs.user_id LIKE ? OR users.username LIKE ? OR ai_call_logs.endpoint LIKE ? OR ai_call_logs.method LIKE ? OR ai_call_logs.model LIKE ? OR ai_call_logs.channel_id LIKE ? OR ai_call_logs.channel_name LIKE ? OR ai_call_logs.request_body LIKE ? OR ai_call_logs.response_body LIKE ? OR ai_call_logs.error LIKE ? OR ai_call_logs.status LIKE ? OR ai_call_logs.request_kind LIKE ?",
+			like, like, like, like, like, like, like, like, like, like, like, like,
 		)
 	}
 	if q.Date != "" {

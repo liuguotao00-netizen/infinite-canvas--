@@ -39,13 +39,13 @@ func ListUsersFiltered(q model.Query, role, group string) ([]model.User, int64, 
 	return users, total, err
 }
 
-func CountCreditLogsByUser(userID string) (int64, error) {
+func CountCreditLedgerByUser(userID string) (int64, error) {
 	db, err := DB()
 	if err != nil {
 		return 0, err
 	}
 	var total int64
-	err = db.Model(&model.CreditLog{}).Where("user_id = ?", userID).Count(&total).Error
+	err = db.Model(&model.CreditLedgerEntry{}).Where("user_id = ?", userID).Count(&total).Error
 	return total, err
 }
 

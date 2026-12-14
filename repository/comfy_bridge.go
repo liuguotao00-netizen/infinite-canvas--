@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"time"
 
-	"mfncanvas/model"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+	"mfncanvas/model"
 )
 
 var ErrComfyBridgeLeaseLost = errors.New("Bridge 请求租约已失效")
@@ -84,10 +84,9 @@ func clearComfyBridgeReference(raw []byte, channelsKey, bridgeID string) (json.R
 	}
 	changed := false
 	for _, channel := range channels {
-		var protocol, currentBridgeID string
-		_ = json.Unmarshal(channel["protocol"], &protocol)
+		var currentBridgeID string
 		_ = json.Unmarshal(channel["bridgeId"], &currentBridgeID)
-		if protocol == "comfyui" && currentBridgeID == bridgeID {
+		if currentBridgeID != "" && currentBridgeID == bridgeID {
 			delete(channel, "bridgeId")
 			changed = true
 		}
@@ -217,12 +216,11 @@ func SaveComfyBridgeRequest(request model.ComfyBridgeRequest) error {
 	}
 	return db.Transaction(func(tx *gorm.DB) error {
 		if request.TaskID != "" {
-			task := map[string]any{"image": &model.CanvasImageTask{}, "video": &model.VideoTask{}, "audio": &model.CanvasAudioTask{}}[request.Kind]
 			var state struct{ Status string }
-			if err := tx.Model(task).Clauses(clause.Locking{Strength: "UPDATE"}).Select("status").Where("id = ?", request.TaskID).Take(&state).Error; err != nil {
+			if err := tx.Model(&model.Task{}).Clauses(clause.Locking{Strength: "UPDATE"}).Select("status").Where("id = ?", request.TaskID).Take(&state).Error; err != nil {
 				return err
 			}
-			if state.Status == "cancelled" {
+			if state.Status == string(model.TaskStatusCancelled) {
 				current := time.Now()
 				request.Status, request.Error = "failed", "用户停止"
 				request.CompletedAt, request.CleanupReadyAt = &current, &current

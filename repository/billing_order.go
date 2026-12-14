@@ -2,10 +2,8 @@ package repository
 
 import (
 	"errors"
-	"strings"
 	"time"
 
-	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
@@ -44,46 +42,23 @@ func GetBillingOrderByIdempotency(key string) (*model.BillingOrder, error) {
 	return &item, nil
 }
 
-func CreateBillingOrder(order *model.BillingOrder) error {
-	db, err := DB()
-	if err != nil {
-		return err
-	}
-	now := time.Now().UTC().Format(time.RFC3339)
-	if order.ID == "" {
-		order.ID = "bo-" + uuid.NewString()
-	}
-	if strings.TrimSpace(order.IdempotencyKey) == "" {
-		order.IdempotencyKey = order.ID
-	}
-	order.CreatedAt = now
-	order.UpdatedAt = now
-	if order.Status == "" {
-		order.Status = model.BillingStatusReserved
-	}
-	return db.Create(order).Error
-}
-
-func UpdateBillingOrder(order *model.BillingOrder) error {
-	db, err := DB()
-	if err != nil {
-		return err
-	}
-	order.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
-	return db.Save(order).Error
-}
-
 func MarkBillingOrderStatus(id, status string, extra map[string]any) error {
 	db, err := DB()
 	if err != nil {
 		return err
 	}
-	if extra == nil {
-		extra = map[string]any{}
-	}
-	extra["status"] = status
-	extra["updated_at"] = time.Now().UTC().Format(time.RFC3339)
-	return db.Model(&model.BillingOrder{}).Where("id = ?", id).Updates(extra).Error
+	return db.Transaction(func(tx *gorm.DB) error {
+		order, err := LockBillingOrder(tx, id)
+		if err != nil {
+			return err
+		}
+		if extra == nil {
+			extra = map[string]any{}
+		}
+		extra["status"] = status
+		extra["updated_at"] = time.Now().UTC().Format(time.RFC3339)
+		return updateBillingOrderState(tx, order, extra)
+	})
 }
 
 func ListSettledBillingOrders(limit int) ([]model.BillingOrder, error) {

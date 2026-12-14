@@ -3,7 +3,6 @@ package repository
 import (
 	"errors"
 	"strings"
-	"time"
 
 	"mfncanvas/model"
 	"gorm.io/gorm"
@@ -88,151 +87,36 @@ func SaveUser(user model.User) (model.User, error) {
 	return user, db.Save(&user).Error
 }
 
-func ConsumeUserCredits(id string, credits float64, now string, log model.CreditLog, task any) (model.User, bool, error) {
+// SaveCreditLedgerEntry 保存算力流水。
+func SaveCreditLedgerEntry(entry model.CreditLedgerEntry) (model.CreditLedgerEntry, error) {
 	db, err := DB()
 	if err != nil {
-		return model.User{}, false, err
+		return entry, err
 	}
-	if credits <= 0 {
-		user, ok, err := GetUserByID(id)
-		return user, ok, err
+	if strings.TrimSpace(entry.AccountID) == "" {
+		return entry, errors.New("流水 account_id 不能为空")
 	}
-	credits = roundCredits(credits)
-	var user model.User
-	consumed := false
-	err = db.Transaction(func(tx *gorm.DB) error {
-		if _, err := ExpireUserLotsLazy(tx, id, now); err != nil {
-			return err
-		}
-		if err := deductLots(tx, id, credits, now); err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return gorm.ErrRecordNotFound
-			}
-			return err
-		}
-		balance, err := syncUserCreditsFromLots(tx, id, now)
-		if err != nil {
-			return err
-		}
-		current, found, err := findUser(tx, "id = ?", id)
-		if err != nil {
-			return err
-		}
-		if !found {
-			return gorm.ErrRecordNotFound
-		}
-		user, consumed = current, true
-		log.Balance = balance
-		if err := tx.Save(&log).Error; err != nil {
-			return err
-		}
-		if task != nil {
-			return tx.Create(task).Error
-		}
-		return nil
-	})
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return model.User{}, false, nil
-	}
-	return user, consumed, err
+	return entry, db.Save(&entry).Error
 }
 
-func RefundUserCredits(id string, credits float64, now string) (model.User, bool, error) {
-	db, err := DB()
-	if err != nil {
-		return model.User{}, false, err
+func ListUserWalletLedgerEntries(q model.Query) ([]model.CreditLedgerEntry, int64, error) {
+	accountID := strings.TrimSpace(q.AccountID)
+	if accountID == "" && strings.TrimSpace(q.UserID) != "" {
+		accountID = model.PersonalAccountID(q.UserID)
 	}
-	return refundUserCredits(db, id, credits, now)
+	if accountID == "" {
+		return nil, 0, errors.New("wallet account required")
+	}
+	return WalletHistory(accountID, q)
 }
 
-func refundUserCredits(db *gorm.DB, id string, credits float64, now string) (model.User, bool, error) {
-	if credits <= 0 {
-		return findUser(db, "id = ?", id)
+func hydrateLedgerDisplay(entry *model.CreditLedgerEntry) {
+	if entry == nil {
+		return
 	}
-	credits = roundCredits(credits)
-	var user model.User
-	ok := false
-	err := db.Transaction(func(tx *gorm.DB) error {
-		if _, err := ExpireUserLotsLazy(tx, id, now); err != nil {
-			return err
-		}
-		_, err := GrantCreditLot(tx, model.CreditLot{
-			UserID:    id,
-			Source:    model.CreditLotSourceAIRefund,
-			Amount:    credits,
-			Remaining: credits,
-		}, now)
-		if err != nil {
-			return err
-		}
-		current, found, err := findUser(tx, "id = ?", id)
-		if err != nil {
-			return err
-		}
-		if !found {
-			return gorm.ErrRecordNotFound
-		}
-		user, ok = current, true
-		return nil
-	})
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return model.User{}, false, nil
-	}
-	return user, ok, err
-}
-
-// SaveCreditLog 保存算力点变更流水。
-func SaveCreditLog(log model.CreditLog) (model.CreditLog, error) {
-	db, err := DB()
-	if err != nil {
-		return log, err
-	}
-	return log, db.Save(&log).Error
-}
-
-func ListCreditLogs(q model.Query) ([]model.CreditLog, int64, error) {
-	db, err := DB()
-	if err != nil {
-		return nil, 0, err
-	}
-	q.Normalize()
-	tx := db.Model(&model.CreditLog{}).Joins("LEFT JOIN users ON users.id = credit_logs.user_id")
-	if userID := strings.TrimSpace(q.UserID); userID != "" {
-		tx = tx.Where("credit_logs.user_id = ?", userID)
-	}
-	if typeFilter := strings.TrimSpace(q.Type); typeFilter != "" {
-		tx = tx.Where("credit_logs.type = ?", typeFilter)
-	}
-	if keyword := strings.TrimSpace(q.Keyword); keyword != "" {
-		like := "%" + keyword + "%"
-		tx = tx.Where("user_id LIKE ? OR type LIKE ? OR remark LIKE ? OR related_id LIKE ? OR users.username LIKE ?", like, like, like, like, like)
-	}
-	if q.Date != "" {
-		if date, parseErr := time.Parse(time.DateOnly, q.Date); parseErr == nil {
-			tx = tx.Where("credit_logs.created_at >= ? AND credit_logs.created_at < ?", q.Date, date.AddDate(0, 0, 1).Format(time.DateOnly))
-		} else {
-			tx = tx.Where("SUBSTR(credit_logs.created_at, 1, 10) = ?", q.Date)
-		}
-	}
-	var total int64
-	if err := tx.Count(&total).Error; err != nil {
-		return nil, 0, err
-	}
-	var logs []model.CreditLog
-	order := "credit_logs.created_at desc"
-	if db.Dialector.Name() == "sqlite" {
-		order += ", credit_logs.rowid desc"
-	}
-	err = tx.Select("credit_logs.*, users.username AS user_display_name").Order(order).Offset(q.Offset()).Limit(q.PageSize).Find(&logs).Error
-	return logs, total, err
-}
-
-func DeleteCreditLog(id string) error {
-	db, err := DB()
-	if err != nil {
-		return err
-	}
-	return db.Delete(&model.CreditLog{}, "id = ?", id).Error
+	entry.Amount = model.MicroToCredits(entry.AmountMicrocredits)
+	entry.BalanceMicrocredits = entry.AvailableAfterMicrocredits
+	entry.Balance = model.MicroToCredits(entry.BalanceMicrocredits)
 }
 
 // DeleteUser 删除指定用户。

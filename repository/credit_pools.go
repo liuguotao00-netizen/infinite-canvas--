@@ -7,104 +7,30 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
 	"mfncanvas/model"
+
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
-type PoolReservation struct {
-	ID                 string `json:"id" gorm:"primaryKey"`
-	UserID             string `json:"userId" gorm:"index;size:64"`
-	PreferredPool      string `json:"preferredPool" gorm:"size:16"`
-	AmountMicrocredits int64  `json:"amountMicrocredits"`
-	FromPreferredMicro int64  `json:"fromPreferredMicro"`
-	FromGeneralMicro   int64  `json:"fromGeneralMicro"`
-	Status             string `json:"status" gorm:"size:16;index"` // reserved|settled|released
-	CreatedAt          string `json:"createdAt" gorm:"size:64"`
-	UpdatedAt          string `json:"updatedAt" gorm:"size:64"`
-}
-
-func loadConsumableLotsByPool(tx *gorm.DB, userID string, pool model.CreditPool) ([]model.CreditLot, error) {
-	var lots []model.CreditLot
-	q := tx.Where("user_id = ? AND remaining_microcredits > 0", userID)
-	if pool == model.CreditPoolGeneral || pool == "" {
-		q = q.Where("(pool = ? OR pool = '' OR pool IS NULL)", model.CreditPoolGeneral)
-	} else {
-		q = q.Where("pool = ?", pool)
-	}
-	if err := q.Find(&lots).Error; err != nil {
-		return nil, err
-	}
-	// 兼容旧 float remaining
-	if len(lots) == 0 {
-		fallback := tx.Where("user_id = ? AND remaining > 0", userID)
-		if pool == model.CreditPoolGeneral || pool == "" {
-			fallback = fallback.Where("(pool = ? OR pool = '' OR pool IS NULL)", model.CreditPoolGeneral)
-		} else {
-			fallback = fallback.Where("pool = ?", pool)
-		}
-		if err := fallback.Find(&lots).Error; err != nil {
-			return nil, err
-		}
-		for i := range lots {
-			if lots[i].RemainingMicrocredits <= 0 && lots[i].Remaining > 0 {
-				lots[i].RemainingMicrocredits = model.CreditsToMicro(lots[i].Remaining)
-			}
-		}
-	}
-	sortLotsForConsume(lots)
-	return lots, nil
-}
-
-func deductLotsMicro(tx *gorm.DB, userID string, pool model.CreditPool, need int64, now string) error {
-	if need <= 0 {
-		return nil
-	}
-	lots, err := loadConsumableLotsByPool(tx, userID, pool)
-	if err != nil {
-		return err
-	}
-	left := need
-	for _, lot := range lots {
-		if left <= 0 {
-			break
-		}
-		if lotExpired(lot.ExpireAt, now) {
-			continue
-		}
-		avail := lot.RemainingMicrocredits
-		if avail <= 0 && lot.Remaining > 0 {
-			avail = model.CreditsToMicro(lot.Remaining)
-		}
-		if avail <= 0 {
-			continue
-		}
-		take := avail
-		if take > left {
-			take = left
-		}
-		newMicro := avail - take
-		newRemaining := model.MicroToCredits(newMicro)
-		res := tx.Model(&model.CreditLot{}).Where("id = ?", lot.ID).Updates(map[string]any{
-			"remaining_microcredits": newMicro,
-			"remaining":              newRemaining,
-			"pool":                   string(pool),
-		})
-		if res.Error != nil {
-			return res.Error
-		}
-		left -= take
-	}
-	if left > 0 {
-		return gorm.ErrRecordNotFound
-	}
-	return nil
+// PoolHold 预扣快照，写在 billing_order 上，不再单独落表。
+type PoolHold struct {
+	UserID        string
+	AccountID     string
+	Preferred     model.CreditPool
+	Amount        int64
+	FromPreferred int64
+	FromGeneral   int64
 }
 
 func lockCreditAccount(tx *gorm.DB, userID string) (*model.CreditAccount, error) {
 	var account model.CreditAccount
-	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("user_id = ?", userID).First(&account).Error
+	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("user_id = ? AND (kind = ? OR kind = '' OR kind IS NULL)", userID, model.CreditAccountPersonal).First(&account).Error
 	if err == nil {
+		if account.Kind == "" {
+			account.Kind = model.CreditAccountPersonal
+		}
 		return &account, nil
 	}
 	if !errors.Is(err, gorm.ErrRecordNotFound) {
@@ -112,7 +38,7 @@ func lockCreditAccount(tx *gorm.DB, userID string) (*model.CreditAccount, error)
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	account = model.CreditAccount{
-		ID: "ca-" + uuid.NewString(), UserID: userID, CreatedAt: now, UpdatedAt: now,
+		ID: model.PersonalAccountID(userID), UserID: userID, Kind: model.CreditAccountPersonal, CreatedAt: now, UpdatedAt: now,
 	}
 	if err := tx.Create(&account).Error; err != nil {
 		return nil, err
@@ -121,6 +47,10 @@ func lockCreditAccount(tx *gorm.DB, userID string) (*model.CreditAccount, error)
 }
 
 func applyPoolDelta(account *model.CreditAccount, pool model.CreditPool, availableDelta, reservedDelta int64) error {
+	return applyPoolDeltaOpts(account, pool, availableDelta, reservedDelta, false)
+}
+
+func applyPoolDeltaOpts(account *model.CreditAccount, pool model.CreditPool, availableDelta, reservedDelta int64, allowGeneralOverdraft bool) error {
 	switch pool {
 	case model.CreditPoolImage:
 		account.ImageAvailableMicrocredits += availableDelta
@@ -137,86 +67,174 @@ func applyPoolDelta(account *model.CreditAccount, pool model.CreditPool, availab
 	default:
 		account.AvailableMicrocredits += availableDelta
 		account.ReservedMicrocredits += reservedDelta
-		if account.AvailableMicrocredits < 0 || account.ReservedMicrocredits < 0 {
+		if account.ReservedMicrocredits < 0 {
+			return fmt.Errorf("general pool insufficient")
+		}
+		if !allowGeneralOverdraft && account.AvailableMicrocredits < 0 {
 			return fmt.Errorf("general pool insufficient")
 		}
 	}
 	return nil
 }
 
-// ReservePoolCredits 从 preferred→general 预留；返回 reservationID。
-func ReservePoolCredits(userID string, preferred model.CreditPool, micro int64) (string, error) {
-	if micro <= 0 {
-		return "", nil
+func reservePoolCreditsInTx(tx *gorm.DB, userID string, preferred model.CreditPool, micro int64) (PoolHold, *model.CreditAccount, error) {
+	hold := PoolHold{UserID: userID, Preferred: preferred, Amount: micro}
+	if preferred == "" {
+		preferred = model.CreditPoolGeneral
+		hold.Preferred = preferred
 	}
+	if micro <= 0 {
+		account, err := lockCreditAccount(tx, userID)
+		if err != nil {
+			return hold, nil, err
+		}
+		hold.AccountID = account.ID
+		return hold, account, nil
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	account, err := lockCreditAccount(tx, userID)
+	if err != nil {
+		return hold, nil, err
+	}
+	hold.AccountID = account.ID
+	need := micro
+	if preferred != model.CreditPoolGeneral {
+		avail := account.ImageAvailableMicrocredits
+		if preferred == model.CreditPoolVideo {
+			avail = account.VideoAvailableMicrocredits
+		}
+		hold.FromPreferred = need
+		if hold.FromPreferred > avail {
+			hold.FromPreferred = avail
+		}
+		need -= hold.FromPreferred
+	}
+	hold.FromGeneral = need
+	if hold.FromGeneral > account.AvailableMicrocredits {
+		return hold, nil, ErrInsufficientPoolCredits
+	}
+	if hold.FromPreferred > 0 {
+		if err := applyPoolDelta(account, preferred, -hold.FromPreferred, hold.FromPreferred); err != nil {
+			return hold, nil, ErrInsufficientPoolCredits
+		}
+	}
+	if hold.FromGeneral > 0 {
+		if err := applyPoolDelta(account, model.CreditPoolGeneral, -hold.FromGeneral, hold.FromGeneral); err != nil {
+			return hold, nil, ErrInsufficientPoolCredits
+		}
+	}
+	account.UpdatedAt = now
+	account.Version++
+	if err := tx.Save(account).Error; err != nil {
+		return hold, nil, err
+	}
+	return hold, account, nil
+}
+
+// ReservePoolCredits 从 preferred→general 预留，只改账户 available/reserved。
+func ReservePoolCredits(userID string, preferred model.CreditPool, micro int64) (PoolHold, error) {
+	if micro <= 0 {
+		return PoolHold{UserID: userID, Preferred: preferred}, nil
+	}
+	db, err := DB()
+	if err != nil {
+		return PoolHold{}, err
+	}
+	var hold PoolHold
+	err = db.Transaction(func(tx *gorm.DB) error {
+		var account *model.CreditAccount
+		var txErr error
+		hold, account, txErr = reservePoolCreditsInTx(tx, userID, preferred, micro)
+		_ = account
+		return txErr
+	})
+	return hold, err
+}
+
+func settlePoolHoldInTx(tx *gorm.DB, hold PoolHold, actualMicro int64, allowGeneralOverdraft bool) (*model.CreditAccount, error) {
+	if hold.FromPreferred == 0 && hold.FromGeneral == 0 {
+		account, err := lockHoldAccount(tx, hold)
+		return account, err
+	}
+	if actualMicro < 0 {
+		actualMicro = 0
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	account, err := lockHoldAccount(tx, hold)
+	if err != nil {
+		return nil, err
+	}
+	remainActual := actualMicro
+	usePref := hold.FromPreferred
+	if usePref > remainActual {
+		usePref = remainActual
+	}
+	remainActual -= usePref
+	useGen := hold.FromGeneral
+	if useGen > remainActual {
+		useGen = remainActual
+	}
+	remainActual -= useGen
+	supplement := remainActual
+	refundPref := hold.FromPreferred - usePref
+	refundGen := hold.FromGeneral - useGen
+	preferred := hold.Preferred
 	if preferred == "" {
 		preferred = model.CreditPoolGeneral
 	}
-	db, err := DB()
-	if err != nil {
-		return "", err
+	if usePref > 0 {
+		if err := applyPoolDelta(account, preferred, 0, -usePref); err != nil {
+			return nil, err
+		}
 	}
-	var reservationID string
-	now := time.Now().UTC().Format(time.RFC3339)
-	err = db.Transaction(func(tx *gorm.DB) error {
-		if _, err := ExpireUserLotsLazy(tx, userID, now); err != nil {
-			return err
+	if useGen > 0 {
+		if err := applyPoolDelta(account, model.CreditPoolGeneral, 0, -useGen); err != nil {
+			return nil, err
 		}
-		account, err := lockCreditAccount(tx, userID)
-		if err != nil {
-			return err
+	}
+	if refundPref > 0 {
+		if err := applyPoolDelta(account, preferred, refundPref, -refundPref); err != nil {
+			return nil, err
 		}
-		fromPreferred, fromGeneral := int64(0), int64(0)
-		need := micro
-		if preferred != model.CreditPoolGeneral {
-			avail := account.ImageAvailableMicrocredits
-			if preferred == model.CreditPoolVideo {
-				avail = account.VideoAvailableMicrocredits
-			}
-			fromPreferred = need
-			if fromPreferred > avail {
-				fromPreferred = avail
-			}
-			need -= fromPreferred
+	}
+	if refundGen > 0 {
+		if err := applyPoolDelta(account, model.CreditPoolGeneral, refundGen, -refundGen); err != nil {
+			return nil, err
 		}
-		fromGeneral = need
-		if fromGeneral > account.AvailableMicrocredits {
-			return ErrInsufficientPoolCredits
+	}
+	if supplement > 0 {
+		if !allowGeneralOverdraft && supplement > account.AvailableMicrocredits {
+			return nil, ErrInsufficientPoolCredits
 		}
-		if fromPreferred > 0 {
-			if err := applyPoolDelta(account, preferred, -fromPreferred, fromPreferred); err != nil {
-				return ErrInsufficientPoolCredits
-			}
-			if err := deductLotsMicro(tx, userID, preferred, fromPreferred, now); err != nil {
-				return ErrInsufficientPoolCredits
-			}
+		if err := applyPoolDeltaOpts(account, model.CreditPoolGeneral, -supplement, 0, allowGeneralOverdraft); err != nil {
+			return nil, err
 		}
-		if fromGeneral > 0 {
-			if err := applyPoolDelta(account, model.CreditPoolGeneral, -fromGeneral, fromGeneral); err != nil {
-				return ErrInsufficientPoolCredits
-			}
-			if err := deductLotsMicro(tx, userID, model.CreditPoolGeneral, fromGeneral, now); err != nil {
-				return ErrInsufficientPoolCredits
-			}
-		}
-		account.UpdatedAt = now
-		account.Version++
-		if err := tx.Save(account).Error; err != nil {
-			return err
-		}
-		reservationID = "rsv-" + uuid.NewString()
-		return tx.Create(&PoolReservation{
-			ID: reservationID, UserID: userID, PreferredPool: string(preferred),
-			AmountMicrocredits: micro, FromPreferredMicro: fromPreferred, FromGeneralMicro: fromGeneral,
-			Status: "reserved", CreatedAt: now, UpdatedAt: now,
-		}).Error
-	})
-	return reservationID, err
+	}
+	account.UpdatedAt = now
+	account.Version++
+	if err := tx.Save(account).Error; err != nil {
+		return nil, err
+	}
+	return account, nil
 }
 
-// SettlePoolReservation 按实际消费结算；actual < reserved 时退回差额。
-func SettlePoolReservation(reservationID string, actualMicro int64) error {
-	if reservationID == "" {
+func SettlePoolHold(hold PoolHold, actualMicro int64) error {
+	return SettlePoolHoldOpts(hold, actualMicro, false)
+}
+
+func SettlePoolHoldOpts(hold PoolHold, actualMicro int64, allowGeneralOverdraft bool) error {
+	db, err := DB()
+	if err != nil {
+		return err
+	}
+	return db.Transaction(func(tx *gorm.DB) error {
+		_, err := settlePoolHoldInTx(tx, hold, actualMicro, allowGeneralOverdraft)
+		return err
+	})
+}
+
+func ReleasePoolHold(hold PoolHold) error {
+	if hold.FromPreferred == 0 && hold.FromGeneral == 0 {
 		return nil
 	}
 	db, err := DB()
@@ -225,158 +243,85 @@ func SettlePoolReservation(reservationID string, actualMicro int64) error {
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	return db.Transaction(func(tx *gorm.DB) error {
-		var rsv PoolReservation
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", reservationID).First(&rsv).Error; err != nil {
-			return err
-		}
-		if rsv.Status != "reserved" {
-			return nil
-		}
-		if actualMicro < 0 {
-			actualMicro = 0
-		}
-		if actualMicro > rsv.AmountMicrocredits {
-			actualMicro = rsv.AmountMicrocredits
-		}
-		refund := rsv.AmountMicrocredits - actualMicro
-		account, err := lockCreditAccount(tx, rsv.UserID)
+		account, err := lockHoldAccount(tx, hold)
 		if err != nil {
 			return err
 		}
-		// 先从 reserved 扣实际：preferred 优先消耗 reserved
-		remainActual := actualMicro
-		fromPref := rsv.FromPreferredMicro
-		fromGen := rsv.FromGeneralMicro
-		usePref := fromPref
-		if usePref > remainActual {
-			usePref = remainActual
+		preferred := hold.Preferred
+		if preferred == "" {
+			preferred = model.CreditPoolGeneral
 		}
-		remainActual -= usePref
-		useGen := fromGen
-		if useGen > remainActual {
-			useGen = remainActual
-		}
-		refundPref := fromPref - usePref
-		refundGen := fromGen - useGen
-		_ = refund
-		preferred := model.CreditPool(rsv.PreferredPool)
-		if usePref > 0 {
-			if err := applyPoolDelta(account, preferred, 0, -usePref); err != nil {
+		if hold.FromPreferred > 0 {
+			if err := applyPoolDelta(account, preferred, hold.FromPreferred, -hold.FromPreferred); err != nil {
 				return err
 			}
 		}
-		if useGen > 0 {
-			if err := applyPoolDelta(account, model.CreditPoolGeneral, 0, -useGen); err != nil {
+		if hold.FromGeneral > 0 {
+			if err := applyPoolDelta(account, model.CreditPoolGeneral, hold.FromGeneral, -hold.FromGeneral); err != nil {
 				return err
 			}
-		}
-		if refundPref > 0 {
-			if err := applyPoolDelta(account, preferred, refundPref, -refundPref); err != nil {
-				return err
-			}
-			_, _ = GrantCreditLot(tx, model.CreditLot{
-				UserID: rsv.UserID, Pool: string(preferred), Source: model.CreditLotSourceAIRefund,
-				Amount: model.MicroToCredits(refundPref), Remaining: model.MicroToCredits(refundPref),
-				AmountMicrocredits: refundPref, RemainingMicrocredits: refundPref, CreatedAt: now,
-			}, now)
-		}
-		if refundGen > 0 {
-			if err := applyPoolDelta(account, model.CreditPoolGeneral, refundGen, -refundGen); err != nil {
-				return err
-			}
-			_, _ = GrantCreditLot(tx, model.CreditLot{
-				UserID: rsv.UserID, Pool: string(model.CreditPoolGeneral), Source: model.CreditLotSourceAIRefund,
-				Amount: model.MicroToCredits(refundGen), Remaining: model.MicroToCredits(refundGen),
-				AmountMicrocredits: refundGen, RemainingMicrocredits: refundGen, CreatedAt: now,
-			}, now)
 		}
 		account.UpdatedAt = now
 		account.Version++
-		if err := tx.Save(account).Error; err != nil {
-			return err
-		}
-		return tx.Model(&rsv).Updates(map[string]any{"status": "settled", "updated_at": now}).Error
+		return tx.Save(account).Error
 	})
 }
 
-// ReleasePoolReservation 失败全额退回预留。
-func ReleasePoolReservation(reservationID string) error {
-	if reservationID == "" {
-		return nil
-	}
-	db, err := DB()
-	if err != nil {
-		return err
-	}
-	now := time.Now().UTC().Format(time.RFC3339)
-	return db.Transaction(func(tx *gorm.DB) error {
-		var rsv PoolReservation
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", reservationID).First(&rsv).Error; err != nil {
-			return err
-		}
-		if rsv.Status != "reserved" {
-			return nil
-		}
-		account, err := lockCreditAccount(tx, rsv.UserID)
-		if err != nil {
-			return err
-		}
-		preferred := model.CreditPool(rsv.PreferredPool)
-		if rsv.FromPreferredMicro > 0 {
-			if err := applyPoolDelta(account, preferred, rsv.FromPreferredMicro, -rsv.FromPreferredMicro); err != nil {
-				return err
-			}
-			_, _ = GrantCreditLot(tx, model.CreditLot{
-				UserID: rsv.UserID, Pool: string(preferred), Source: model.CreditLotSourceAIRefund,
-				Amount: model.MicroToCredits(rsv.FromPreferredMicro), Remaining: model.MicroToCredits(rsv.FromPreferredMicro),
-				AmountMicrocredits: rsv.FromPreferredMicro, RemainingMicrocredits: rsv.FromPreferredMicro, CreatedAt: now,
-			}, now)
-		}
-		if rsv.FromGeneralMicro > 0 {
-			if err := applyPoolDelta(account, model.CreditPoolGeneral, rsv.FromGeneralMicro, -rsv.FromGeneralMicro); err != nil {
-				return err
-			}
-			_, _ = GrantCreditLot(tx, model.CreditLot{
-				UserID: rsv.UserID, Pool: string(model.CreditPoolGeneral), Source: model.CreditLotSourceAIRefund,
-				Amount: model.MicroToCredits(rsv.FromGeneralMicro), Remaining: model.MicroToCredits(rsv.FromGeneralMicro),
-				AmountMicrocredits: rsv.FromGeneralMicro, RemainingMicrocredits: rsv.FromGeneralMicro, CreatedAt: now,
-			}, now)
-		}
-		account.UpdatedAt = now
-		account.Version++
-		if err := tx.Save(account).Error; err != nil {
-			return err
-		}
-		return tx.Model(&rsv).Updates(map[string]any{"status": "released", "updated_at": now}).Error
-	})
-}
-
-// ConsumePoolCreditsAtomic 即时扣减（reserve+settle 合一），带 lot FIFO。
 func ConsumePoolCreditsAtomic(userID string, preferred model.CreditPool, micro int64) (*model.CreditAccount, error) {
-	rsvID, err := ReservePoolCredits(userID, preferred, micro)
+	account, err := ConsumePoolCreditsWithLedger(userID, preferred, micro, model.CreditLedgerEntry{})
 	if err != nil {
 		return nil, err
 	}
-	if err := SettlePoolReservation(rsvID, micro); err != nil {
-		_ = ReleasePoolReservation(rsvID)
-		return nil, err
-	}
-	return GetOrCreateCreditAccount(userID)
+	return account, nil
 }
 
-func SyncUserCreditsDisplayFromAccount(userID string, account *model.CreditAccount) error {
+// ConsumePoolCreditsWithLedger 预留→结算与 consume 账本同一事务。
+func ConsumePoolCreditsWithLedger(userID string, preferred model.CreditPool, micro int64, entry model.CreditLedgerEntry) (*model.CreditAccount, error) {
+	if micro <= 0 {
+		return GetOrCreateCreditAccount(userID)
+	}
+	db, err := DB()
+	if err != nil {
+		return nil, err
+	}
+	var account *model.CreditAccount
+	err = db.Transaction(func(tx *gorm.DB) error {
+		hold, _, txErr := reservePoolCreditsInTx(tx, userID, preferred, micro)
+		if txErr != nil {
+			return txErr
+		}
+		account, txErr = settlePoolHoldInTx(tx, hold, micro, false)
+		if txErr != nil {
+			return txErr
+		}
+		entry.UserID = userID
+		if entry.AccountID == "" {
+			entry.AccountID = hold.AccountID
+		}
+		if entry.Type == "" {
+			entry.Type = model.CreditLedgerConsume
+		}
+		if entry.AmountMicrocredits == 0 {
+			entry.AmountMicrocredits = -micro
+		}
+		model.FillCreditLedger(&entry, account, -micro, 0)
+		if entry.ID == "" {
+			entry.ID = "credit-" + uuid.NewString()
+		}
+		if entry.CreatedAt == "" {
+			entry.CreatedAt = time.Now().UTC().Format(time.RFC3339)
+		}
+		return tx.Create(&entry).Error
+	})
+	return account, err
+}
+
+func AccountAvailableCredits(account *model.CreditAccount) float64 {
 	if account == nil {
-		return nil
+		return 0
 	}
 	total := account.AvailableMicrocredits + account.ImageAvailableMicrocredits + account.VideoAvailableMicrocredits
-	db, err := DB()
-	if err != nil {
-		return err
-	}
-	return db.Model(&model.User{}).Where("id = ?", userID).Updates(map[string]any{
-		"credits":    model.MicroToCredits(total),
-		"updated_at": time.Now().UTC().Format(time.RFC3339),
-	}).Error
+	return model.MicroToCredits(total)
 }
 
 func NormalizePool(pool string) model.CreditPool {
@@ -387,5 +332,99 @@ func NormalizePool(pool string) model.CreditPool {
 		return model.CreditPoolVideo
 	default:
 		return model.CreditPoolGeneral
+	}
+}
+
+func ReserveAccountGeneral(accountID string, micro int64) (PoolHold, error) {
+	hold := PoolHold{AccountID: accountID, Preferred: model.CreditPoolGeneral, Amount: micro, FromGeneral: micro}
+	if micro <= 0 {
+		return hold, nil
+	}
+	db, err := DB()
+	if err != nil {
+		return hold, err
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	err = db.Transaction(func(tx *gorm.DB) error {
+		account, err := lockAccountByID(tx, accountID)
+		if err != nil {
+			return err
+		}
+		if err := applyPoolDelta(account, model.CreditPoolGeneral, -micro, micro); err != nil {
+			return ErrInsufficientPoolCredits
+		}
+		account.UpdatedAt = now
+		account.Version++
+		return tx.Save(account).Error
+	})
+	return hold, err
+}
+
+func lockHoldAccount(tx *gorm.DB, hold PoolHold) (*model.CreditAccount, error) {
+	if hold.AccountID != "" {
+		return lockAccountByID(tx, hold.AccountID)
+	}
+	return lockCreditAccount(tx, hold.UserID)
+}
+
+func lockAccountByID(tx *gorm.DB, id string) (*model.CreditAccount, error) {
+	var account model.CreditAccount
+	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&account, "id = ?", id).Error
+	return &account, err
+}
+
+func chargeBillingAvailableInTx(tx *gorm.DB, order *model.BillingOrder, micro int64) (*model.CreditAccount, error) {
+	if micro <= 0 {
+		return lockHoldAccount(tx, HoldFromOrder(order))
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	account, err := lockHoldAccount(tx, HoldFromOrder(order))
+	if err != nil {
+		return nil, err
+	}
+	need := micro
+	pool := NormalizePool(order.Pool)
+	if pool != model.CreditPoolGeneral {
+		avail := account.AvailableMicrocredits
+		if pool == model.CreditPoolImage {
+			avail = account.ImageAvailableMicrocredits
+		} else if pool == model.CreditPoolVideo {
+			avail = account.VideoAvailableMicrocredits
+		}
+		take := need
+		if take > avail {
+			take = avail
+		}
+		if take > 0 {
+			if err := applyPoolDelta(account, pool, -take, 0); err != nil {
+				return nil, err
+			}
+			need -= take
+		}
+	}
+	if need > 0 {
+		if err := applyPoolDeltaOpts(account, model.CreditPoolGeneral, -need, 0, true); err != nil {
+			return nil, err
+		}
+	}
+	account.UpdatedAt = now
+	account.Version++
+	if err := tx.Save(account).Error; err != nil {
+		return nil, err
+	}
+	return account, nil
+}
+
+func HoldFromOrder(order *model.BillingOrder) PoolHold {
+	if order == nil {
+		return PoolHold{}
+	}
+	return PoolHold{
+		UserID:        order.UserID,
+		AccountID:     order.BillingAccountID,
+		Preferred:     NormalizePool(order.Pool),
+		Amount:        order.ReservedAmountMicrocredits,
+		FromPreferred: order.FromPreferredMicro,
+		FromGeneral:   order.FromGeneralMicro,
 	}
 }

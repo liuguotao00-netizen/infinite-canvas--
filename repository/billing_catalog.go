@@ -82,7 +82,36 @@ func SaveLogicalModel(item *model.LogicalModel) error {
 	if item.BillingMode == "" {
 		item.BillingMode = model.BillingModeFixedRequest
 	}
-	return db.Session(&gorm.Session{FullSaveAssociations: true}).Save(item).Error
+	return db.Transaction(func(tx *gorm.DB) error {
+		if item.PricePolicy != model.PricePolicyUnified {
+			if err := tx.Where("model_id = ?", item.ID).Delete(&model.ModelPriceTier{}).Error; err != nil {
+				return err
+			}
+			item.PriceTiers = nil
+			return tx.Omit("PriceTiers", "Routes", "CapabilitySpec", "DefaultOptions").Save(item).Error
+		}
+		if err := tx.Where("model_id = ?", item.ID).Delete(&model.ModelPriceTier{}).Error; err != nil {
+			return err
+		}
+		for i := range item.PriceTiers {
+			tier := &item.PriceTiers[i]
+			if tier.ID == "" {
+				tier.ID = "tier-" + uuid.NewString()
+				tier.CreatedAt = now
+			}
+			tier.ModelID = item.ID
+			tier.UpdatedAt = now
+		}
+		tiers := item.PriceTiers
+		item.PriceTiers = nil
+		if err := tx.Omit("PriceTiers", "Routes", "CapabilitySpec", "DefaultOptions").Save(item).Error; err != nil {
+			return err
+		}
+		if len(tiers) == 0 {
+			return nil
+		}
+		return tx.Create(&tiers).Error
+	})
 }
 
 func DeleteLogicalModel(id string) error {
