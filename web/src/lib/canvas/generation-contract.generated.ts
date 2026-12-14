@@ -22,7 +22,6 @@ export type Options = {
     audioLanguage?: string;
     audioDialect?: string;
     audioInstructions?: string;
-    extra?: string;
 };
 
 export type ReferenceBinding = {
@@ -200,15 +199,5 @@ export const GENERATION_OPTION_FIELDS = [
         "name": "audioInstructions",
         "node": "audioInstructions",
         "task": "audioInstructions"
-    },
-    {
-        "kind": "string",
-        "modes": [
-            "image",
-            "video"
-        ],
-        "name": "extra",
-        "node": "extra",
-        "task": "extra"
     }
 ] as const;
