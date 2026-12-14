@@ -1,37 +1,62 @@
 "use client";
 
-import { DeleteOutlined, EditOutlined, PlusOutlined, QuestionCircleOutlined } from "@ant-design/icons";
+import { EditOutlined } from "@ant-design/icons";
 import { ProTable, type ProColumns } from "@ant-design/pro-components";
-import { App, Button, Drawer, Flex, Form, Input, InputNumber, Select, Space, Switch, Tag, Tooltip, Typography } from "antd";
-import { useEffect, useState } from "react";
+import { Alert, App, Button, Flex, Form, Input, InputNumber, Modal, Segmented, Select, Space, Switch, Tabs, Tag, Typography } from "antd";
+import { useEffect, useMemo, useState, type Key } from "react";
 
+import { fetchAdminSettings } from "@/services/api/admin";
 import {
-    ADMIN_CREDIT_SCALE,
-    deleteAdminLogicalModel,
-    fetchAdminCreditPolicy,
-    fetchAdminLogicalModels,
-    saveAdminCreditPolicy,
-    saveAdminLogicalModel,
-    type AdminCreditPolicy,
-    type AdminLogicalModel,
-    type AdminLogicalModelPriceTier,
-} from "@/services/api/admin";
+    fetchAdminChannelModelHealth,
+    getAdminChannelModel,
+    listAdminAllChannelModels,
+    saveAdminChannelModel,
+    setAdminChannelModelEnabled,
+    type AdminChannelModelBindableProtocol,
+    type AdminChannelModelHealth,
+    type AdminChannelModelListItem,
+} from "@/services/api/channel-models";
+import { clearAdminChannelModelProtocolCache, loadAdminChannelModelProtocols } from "@/services/api/plugin-catalog";
+import { listAdminRequestProtocols, type RequestProtocol } from "@/services/api/request-protocols";
+import { bindableProtocolSupportsCapability } from "@/lib/channel-model-protocol-options";
+import { isWorkflowProviderProtocol } from "@/lib/model-channel";
 import { useUserStore } from "@/stores/use-user-store";
 
-const BPS = 10_000;
+import { fetchAdminCapabilityDefaults } from "@/services/api/capability-templates";
+
+import { CapabilityConfigForm } from "./capability-config-form";
+import { manifestImageParametersFromProtocol } from "./admin-image-parameter-fields";
+import { ChannelModelBatchEditDialog } from "./channel-model-batch-edit-dialog";
+import { SectionHeading } from "./capability-field-chrome";
+import { detailToForm, emptyCapabilityConfig, emptyTier, tierToPayload } from "./model-editor-form";
+import type { EditorForm } from "./model-editor-types";
+import { ModelProtocolBrowser } from "./model-protocol-browser";
+import { PriceTierFields } from "./price-tier-fields";
+
+import "./model-editor-modal.css";
+import { TokenPriceRulesEditor } from "./token-price-rules-editor";
+
+type CapabilityFilter = "all" | "text" | "image" | "video";
+type EnabledFilter = "all" | "enabled" | "disabled";
 
 const capabilityOptions = [
     { label: "文本", value: "text" },
     { label: "图片", value: "image" },
     { label: "视频", value: "video" },
     { label: "音频", value: "audio" },
-    { label: "工作流", value: "workflow" },
 ];
 
-const currencyOptions = [
-    { label: "算力点", value: "credits" },
-    { label: "USD", value: "USD" },
-    { label: "CNY", value: "CNY" },
+const capabilityFilterOptions = [
+    { label: "全部能力", value: "all" },
+    { label: "文本", value: "text" },
+    { label: "图片", value: "image" },
+    { label: "视频", value: "video" },
+];
+
+const enabledFilterOptions = [
+    { label: "全部启停", value: "all" },
+    { label: "已启用", value: "enabled" },
+    { label: "已停用", value: "disabled" },
 ];
 
 const billingModeOptions = [
@@ -41,189 +66,90 @@ const billingModeOptions = [
     { label: "图片用量", value: "image_usage" },
 ];
 
-type ImageTierForm = { maxPixels: number; unitPrice: number };
+const currencyOptions = [
+    { label: "算力点", value: "credits" },
+    { label: "USD", value: "USD" },
+    { label: "CNY", value: "CNY" },
+];
 
-type TierForm = {
-    id?: string;
-    name: string;
-    resolution?: string;
-    billingMode: string;
-    unitPrice: number;
-    outputTokenPrice?: number;
-    enabled: boolean;
-    sortOrder: number;
-    costConfigured?: boolean;
-    costUnitPrice?: number;
-    costOutputTokenPrice?: number;
-    imageInputPrice?: number;
-    imageFreeInputs?: number;
-    imageOutputTiers?: ImageTierForm[];
-};
-
-type ModelForm = {
-    id?: string;
-    modelKey: string;
-    displayName: string;
-    capability: string;
-    priceCurrency: string;
-    billingMode: string;
-    enabled: boolean;
-    sortOrder: number;
-    remark?: string;
-    tiers: TierForm[];
-};
-
-type PolicyOverrideForm = { modelKey: string; multiplier: number };
-
-function emptyImageTier(): ImageTierForm {
-    return { maxPixels: 0, unitPrice: 0 };
+function healthKey(channelId: string, modelKey: string) {
+    return `${channelId}::${modelKey}`;
 }
 
-function emptyTier(): TierForm {
-    return {
-        name: "默认",
-        resolution: "",
-        billingMode: "fixed_request",
-        unitPrice: 0,
-        outputTokenPrice: 0,
-        enabled: true,
-        sortOrder: 0,
-        costConfigured: false,
-        costUnitPrice: 0,
-        costOutputTokenPrice: 0,
-        imageInputPrice: 0,
-        imageFreeInputs: 0,
-        imageOutputTiers: [emptyImageTier()],
-    };
-}
-
-function emptyModel(): ModelForm {
-    return {
-        modelKey: "",
-        displayName: "",
-        capability: "text",
-        priceCurrency: "credits",
-        billingMode: "fixed_request",
-        enabled: true,
-        sortOrder: 0,
-        remark: "",
-        tiers: [emptyTier()],
-    };
-}
-
-function parseResolution(selectorJson?: string) {
-    if (!selectorJson) return "";
+function parseCapabilityConfig(raw: string): Record<string, unknown> | null {
     try {
-        const raw = JSON.parse(selectorJson) as { resolution?: string };
-        return raw.resolution || "";
+        const parsed = JSON.parse(raw || "{}");
+        return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
     } catch {
-        return "";
+        return null;
     }
 }
 
-function toForm(item: AdminLogicalModel): ModelForm {
-    const tiers = (item.priceTiers || []).map((tier, index) => ({
-        id: tier.id,
-        name: tier.name || "默认",
-        resolution: parseResolution(tier.selectorJson),
-        billingMode: tier.billingMode || item.billingMode || "fixed_request",
-        unitPrice: (tier.unitPriceMicrocredits || 0) / ADMIN_CREDIT_SCALE,
-        outputTokenPrice: (tier.outputTokenPriceMicrocredits || 0) / ADMIN_CREDIT_SCALE,
-        enabled: tier.enabled !== false,
-        sortOrder: tier.sortOrder ?? index,
-        costConfigured: tier.costPricing?.configured === true,
-        costUnitPrice: (tier.costPricing?.unitPriceMicrocredits || 0) / ADMIN_CREDIT_SCALE,
-        costOutputTokenPrice: (tier.costPricing?.outputTokenPriceMicrocredits || 0) / ADMIN_CREDIT_SCALE,
-        imageInputPrice: (tier.imagePricing?.inputPriceMicrocredits || 0) / ADMIN_CREDIT_SCALE,
-        imageFreeInputs: tier.imagePricing?.freeInputImages || 0,
-        imageOutputTiers: (tier.imagePricing?.outputTiers || []).map((row) => ({
-            maxPixels: row.maxPixels || 0,
-            unitPrice: (row.unitPriceMicrocredits || 0) / ADMIN_CREDIT_SCALE,
-        })),
-    }));
-    return {
-        id: item.id,
-        modelKey: item.modelKey,
-        displayName: item.displayName || item.modelKey,
-        capability: item.capability || "text",
-        priceCurrency: item.priceCurrency || "credits",
-        billingMode: item.billingMode || "fixed_request",
-        enabled: item.enabled !== false,
-        sortOrder: item.sortOrder || 0,
-        remark: item.remark || "",
-        tiers: tiers.length ? tiers : [emptyTier()],
-    };
-}
-
-function toPayload(values: ModelForm): AdminLogicalModel {
-    const priceTiers: AdminLogicalModelPriceTier[] = values.tiers.map((tier, index) => {
-        const resolution = (tier.resolution || "").trim();
-        const billingMode = tier.billingMode || values.billingMode;
-        const payload: AdminLogicalModelPriceTier = {
-            id: tier.id,
-            name: (tier.name || resolution || "默认").trim(),
-            selectorJson: resolution ? JSON.stringify({ resolution }) : "",
-            billingMode,
-            unitPriceMicrocredits: Math.round((Number(tier.unitPrice) || 0) * ADMIN_CREDIT_SCALE),
-            outputTokenPriceMicrocredits: Math.round((Number(tier.outputTokenPrice) || 0) * ADMIN_CREDIT_SCALE),
-            priceConfigured: true,
-            enabled: tier.enabled !== false,
-            sortOrder: tier.sortOrder ?? index,
-            costPricing: {
-                configured: tier.costConfigured === true,
-                unitPriceMicrocredits: Math.round((Number(tier.costUnitPrice) || 0) * ADMIN_CREDIT_SCALE),
-                outputTokenPriceMicrocredits: Math.round((Number(tier.costOutputTokenPrice) || 0) * ADMIN_CREDIT_SCALE),
-            },
-        };
-        if (billingMode === "image_usage") {
-            const rows = (tier.imageOutputTiers || []).filter((row) => Number(row.unitPrice) >= 0);
-            payload.imagePricing = {
-                inputPriceMicrocredits: Math.round((Number(tier.imageInputPrice) || 0) * ADMIN_CREDIT_SCALE),
-                freeInputImages: Math.max(0, Math.floor(Number(tier.imageFreeInputs) || 0)),
-                outputTiers: (rows.length ? rows : [emptyImageTier()]).map((row) => ({
-                    maxPixels: Math.max(0, Math.floor(Number(row.maxPixels) || 0)),
-                    unitPriceMicrocredits: Math.round((Number(row.unitPrice) || 0) * ADMIN_CREDIT_SCALE),
-                })),
-            };
-        } else {
-            payload.imagePricing = null;
-        }
-        return payload;
-    });
-    return {
-        id: values.id,
-        modelKey: values.modelKey.trim(),
-        displayName: (values.displayName || values.modelKey).trim(),
-        capability: values.capability,
-        priceCurrency: values.priceCurrency,
-        billingMode: values.billingMode,
-        enabled: values.enabled !== false,
-        sortOrder: values.sortOrder || 0,
-        remark: values.remark || "",
-        priceTiers,
-    };
+function formatRate(rate: number | null | undefined) {
+    if (rate == null || Number.isNaN(rate)) return "—";
+    return `${Math.round(rate * 1000) / 10}%`;
 }
 
 export default function AdminModelsPage() {
-    const { message, modal } = App.useApp();
+    const { message } = App.useApp();
     const token = useUserStore((state) => state.token);
-    const [items, setItems] = useState<AdminLogicalModel[]>([]);
+    const [items, setItems] = useState<AdminChannelModelListItem[]>([]);
+    const [healthMap, setHealthMap] = useState<Map<string, AdminChannelModelHealth>>(new Map());
+    const [channels, setChannels] = useState<{ id: string; name: string }[]>([]);
+    const [bindableProtocols, setBindableProtocols] = useState<AdminChannelModelBindableProtocol[]>([]);
+    const [requestProtocols, setRequestProtocols] = useState<RequestProtocol[]>([]);
     const [loading, setLoading] = useState(false);
+    const [channelFilter, setChannelFilter] = useState("all");
+    const [capabilityFilter, setCapabilityFilter] = useState<CapabilityFilter>("all");
+    const [enabledFilter, setEnabledFilter] = useState<EnabledFilter>("all");
+    const [keyword, setKeyword] = useState("");
+    const [debouncedKeyword, setDebouncedKeyword] = useState("");
+    const [unhealthyOnly, setUnhealthyOnly] = useState(false);
     const [open, setOpen] = useState(false);
     const [saving, setSaving] = useState(false);
-    const [form] = Form.useForm<ModelForm>();
-    const [policy, setPolicy] = useState<AdminCreditPolicy | null>(null);
-    const [policyOpen, setPolicyOpen] = useState(false);
-    const [policyForm] = Form.useForm<{ defaultMultiplier: number; overrides: PolicyOverrideForm[] }>();
-    const watchedTiers = Form.useWatch("tiers", form) || [];
+    const [editing, setEditing] = useState<AdminChannelModelListItem | null>(null);
+    const [selectedRowKeys, setSelectedRowKeys] = useState<Key[]>([]);
+    const [batchEditItems, setBatchEditItems] = useState<AdminChannelModelListItem[]>([]);
+    const [capabilitySection, setCapabilitySection] = useState<"parameters" | "inputs" | "templates">("parameters");
+    const [capabilityNeedsReview, setCapabilityNeedsReview] = useState(false);
+    const [form] = Form.useForm<EditorForm>();
+    const watchedCapability = Form.useWatch("capability", form) || "text";
+    const watchedProtocol = Form.useWatch("protocol", form) || "";
+    const watchedReferenceVideoBilling = Form.useWatch("referenceVideoBilling", form) === true;
+    const watchedCapabilityConfigText = Form.useWatch("capabilityConfigText", form) || "{}";
+    const watchedProviderModelKey = Form.useWatch("providerModelKey", form) || "";
+
+    const listQuery = useMemo(() => {
+        const q = debouncedKeyword.trim();
+        return {
+            channelId: channelFilter !== "all" ? channelFilter : undefined,
+            capability: capabilityFilter !== "all" ? capabilityFilter : undefined,
+            enabled: enabledFilter === "enabled" ? ("1" as const) : enabledFilter === "disabled" ? ("0" as const) : undefined,
+            q: q || undefined,
+        };
+    }, [channelFilter, capabilityFilter, enabledFilter, debouncedKeyword]);
 
     const load = async () => {
         if (!token) return;
         setLoading(true);
         try {
-            const [models, creditPolicy] = await Promise.all([fetchAdminLogicalModels(token, true), fetchAdminCreditPolicy(token)]);
-            setItems(models || []);
-            setPolicy(creditPolicy);
+            clearAdminChannelModelProtocolCache();
+            const [modelsResult, healthResult, settings, bindableProtocolsResult, protocolResult] = await Promise.all([
+                listAdminAllChannelModels(token, listQuery),
+                fetchAdminChannelModelHealth(token),
+                fetchAdminSettings(token),
+                loadAdminChannelModelProtocols(token),
+                listAdminRequestProtocols(token),
+            ]);
+            setItems(modelsResult.models || []);
+            const nextHealth = new Map<string, AdminChannelModelHealth>();
+            for (const item of healthResult.items || []) {
+                nextHealth.set(healthKey(item.channelId, item.modelKey), item);
+            }
+            setHealthMap(nextHealth);
+            setChannels((settings.private?.channels || []).map((channel) => ({ id: channel.id, name: channel.name || channel.id })));
+            setBindableProtocols(bindableProtocolsResult || []);
+            setRequestProtocols(protocolResult || []);
         } catch (error) {
             message.error(error instanceof Error ? error.message : "加载失败");
         } finally {
@@ -232,30 +158,116 @@ export default function AdminModelsPage() {
     };
 
     useEffect(() => {
+        const timer = window.setTimeout(() => setDebouncedKeyword(keyword), 300);
+        return () => window.clearTimeout(timer);
+    }, [keyword]);
+
+    useEffect(() => {
         void load();
-    }, [token]);
+    }, [token, listQuery]);
 
-    const openCreate = () => {
-        form.setFieldsValue(emptyModel());
-        setOpen(true);
-    };
+    const filtered = useMemo(() => {
+        if (!unhealthyOnly) return items;
+        return items.filter((item) => {
+            const health = healthMap.get(healthKey(item.channelId, item.modelKey));
+            return health?.successRate24h != null && health.successRate24h < 0.8;
+        });
+    }, [items, unhealthyOnly, healthMap]);
 
-    const openEdit = (item: AdminLogicalModel) => {
-        form.setFieldsValue(toForm(item));
-        setOpen(true);
-    };
-
-    const onSave = async () => {
-        if (!token) return;
-        const values = await form.validateFields();
-        if (!values.tiers?.length) {
-            message.error("至少配置一个价格档");
+    const refreshCapabilityDefaults = (protocol: string, capability: string, modelKey?: string) => {
+        if (!token || !protocol) {
+            form.setFieldValue("capabilityConfigText", JSON.stringify(emptyCapabilityConfig(), null, 2));
+            setCapabilityNeedsReview(true);
             return;
         }
+        void fetchAdminCapabilityDefaults(protocol, capability, modelKey, token)
+            .then((result) => {
+                form.setFieldValue("capabilityConfigText", JSON.stringify(result.capabilityConfig || emptyCapabilityConfig(), null, 2));
+                setCapabilityNeedsReview(true);
+            })
+            .catch(() => form.setFieldValue("capabilityConfigText", JSON.stringify(emptyCapabilityConfig(), null, 2)));
+    };
+
+    const openEdit = async (row: AdminChannelModelListItem) => {
+        if (!token) return;
+        setEditing(row);
+        setOpen(true);
+        setCapabilitySection("parameters");
+        setCapabilityNeedsReview(false);
+        try {
+            const detail = await getAdminChannelModel(row.id, token);
+            form.setFieldsValue(detailToForm(detail));
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "读取失败");
+            setOpen(false);
+        }
+    };
+
+    const persistSave = async () => {
+        if (!token || !editing) return;
+        let values: EditorForm;
+        try {
+            values = await form.validateFields();
+        } catch {
+            return;
+        }
+        let capabilityConfig: Record<string, unknown> | null = null;
+        if (values.capability !== "audio") {
+            try {
+                const parsed = JSON.parse(values.capabilityConfigText || "{}");
+                if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+                    message.error("能力配置须为 JSON 对象");
+                    return;
+                }
+                capabilityConfig = parsed as Record<string, unknown>;
+            } catch {
+                message.error("能力配置 JSON 无法解析");
+                return;
+            }
+        }
+        if (values.enabled) {
+            const hasPrice = (values.tiers || []).some((tier) => tier.enabled !== false && tier.priceConfigured === true);
+            if (!hasPrice) {
+                message.error("启用前请先配置至少一个有效价档");
+                return;
+            }
+            if (!values.protocol) {
+                message.error("启用前请先选择请求协议");
+                return;
+            }
+        }
+        const priceTiers = (values.tiers || []).map((tier, index) => tierToPayload(tier, index, values.billingMode));
+        const tags = (values.tagLabels || [])
+            .map((label) => label.trim())
+            .filter(Boolean)
+            .slice(0, 5)
+            .map((label) => ({ label }));
         setSaving(true);
         try {
-            await saveAdminLogicalModel(token, toPayload(values));
+            await saveAdminChannelModel(
+                editing.id,
+                {
+                    displayName: values.displayName,
+                    description: values.description,
+                    providerModelKey: values.providerModelKey,
+                    channelLabel: values.channelLabel,
+                    icon: values.icon,
+                    sortOrder: Number(values.sortOrder) || 0,
+                    tags,
+                    capability: values.capability,
+                    protocol: values.protocol,
+                    protocolRelease: values.protocolRelease,
+                    enabled: values.enabled,
+                    referenceVideoBilling: values.capability === "video" && values.referenceVideoBilling === true,
+                    priceCurrency: values.priceCurrency,
+                    billingMode: values.billingMode,
+                    capabilityConfig,
+                    priceTiers,
+                },
+                token,
+            );
             message.success("已保存");
+            setCapabilityNeedsReview(false);
             setOpen(false);
             await load();
         } catch (error) {
@@ -265,99 +277,89 @@ export default function AdminModelsPage() {
         }
     };
 
-    const onDelete = (item: AdminLogicalModel) => {
-        if (!token || !item.id) return;
-        modal.confirm({
-            title: `删除模型 ${item.modelKey}？`,
-            content: "将同时删除该模型下全部价格档，且不可恢复。",
-            okButtonProps: { danger: true },
-            onOk: async () => {
-                await deleteAdminLogicalModel(token, item.id!);
-                message.success("已删除");
-                await load();
-            },
-        });
+    const onSave = async () => {
+        await persistSave();
     };
 
-    const openPolicy = () => {
-        const overrides = Object.entries(policy?.modelMultiplierBasisPoints || {}).map(([modelKey, bps]) => ({
-            modelKey,
-            multiplier: (bps || BPS) / BPS,
-        }));
-        policyForm.setFieldsValue({
-            defaultMultiplier: (policy?.defaultMultiplierBasisPoints || BPS) / BPS,
-            overrides,
-        });
-        setPolicyOpen(true);
-    };
-
-    const savePolicy = async () => {
+    const toggleEnabled = async (row: AdminChannelModelListItem, enabled: boolean) => {
         if (!token) return;
-        const values = await policyForm.validateFields();
-        const modelMultiplierBasisPoints: Record<string, number> = {};
-        for (const row of values.overrides || []) {
-            const key = (row.modelKey || "").trim();
-            if (!key) continue;
-            modelMultiplierBasisPoints[key] = Math.round((Number(row.multiplier) || 1) * BPS);
-        }
-        setSaving(true);
         try {
-            const saved = await saveAdminCreditPolicy(token, {
-                defaultMultiplierBasisPoints: Math.round((Number(values.defaultMultiplier) || 1) * BPS),
-                modelMultiplierBasisPoints,
-                signupBonusMicrocredits: policy?.signupBonusMicrocredits,
-                checkinBonusMicrocredits: policy?.checkinBonusMicrocredits,
-            });
-            setPolicy(saved);
-            message.success("倍率已保存");
-            setPolicyOpen(false);
+            await setAdminChannelModelEnabled(row.id, enabled, token);
+            await load();
         } catch (error) {
-            message.error(error instanceof Error ? error.message : "保存失败");
-        } finally {
-            setSaving(false);
+            message.error(error instanceof Error ? error.message : "更新启停失败");
         }
     };
 
-    const columns: ProColumns<AdminLogicalModel>[] = [
-        { title: "模型标识", dataIndex: "modelKey", copyable: true },
-        { title: "显示名", dataIndex: "displayName" },
+    const protocolReleases = useMemo(() => {
+        const protocol = open ? watchedProtocol : "";
+        if (!protocol) return [];
+        const item = requestProtocols.find((entry) => entry.providerId === protocol);
+        return item?.releases || [];
+    }, [requestProtocols, watchedProtocol, open]);
+
+    const protocolReleaseOptions = useMemo(
+        () =>
+            protocolReleases.map((release) => ({
+                value: release.sha256,
+                label: `v${release.version} · ${release.sha256.slice(0, 12)}${release.current ? "（当前）" : ""}`,
+            })),
+        [protocolReleases],
+    );
+
+    const channelFilterOptions = useMemo(
+        () => [{ label: "全部渠道", value: "all" }, ...channels.map((channel) => ({ label: channel.name, value: channel.id }))],
+        [channels],
+    );
+
+    const batchContextKey = `${channelFilter}|${capabilityFilter}|${enabledFilter}|${keyword}|${unhealthyOnly}`;
+    const selectedModels = useMemo(
+        () => filtered.filter((item) => selectedRowKeys.includes(item.id)),
+        [filtered, selectedRowKeys],
+    );
+
+    const columns: ProColumns<AdminChannelModelListItem>[] = [
+        { title: "渠道", dataIndex: "channelName", ellipsis: true, width: 140 },
+        { title: "模型标识", dataIndex: "modelKey", width: 160, ellipsis: true },
+        { title: "展示名", dataIndex: "displayName", ellipsis: true, render: (_, row) => row.displayName || row.modelKey },
         {
             title: "能力",
             dataIndex: "capability",
-            render: (_, row) => capabilityOptions.find((item) => item.value === row.capability)?.label || row.capability,
+            width: 80,
+            render: (_, row) => capabilityOptions.find((item) => item.value === row.capability)?.label || row.capability || "—",
         },
+        { title: "协议", dataIndex: "protocol", width: 140, ellipsis: true, render: (_, row) => row.protocol || "—" },
         {
-            title: "货币",
-            dataIndex: "priceCurrency",
+            title: "模型启停",
             width: 90,
-            render: (_, row) => <Tag>{row.priceCurrency || "credits"}</Tag>,
+            render: (_, row) => <Switch size="small" checked={row.enabled} onChange={(checked) => void toggleEnabled(row, checked)} />,
         },
         {
-            title: "计费",
-            dataIndex: "billingMode",
-            width: 110,
-            render: (_, row) => billingModeOptions.find((item) => item.value === row.billingMode)?.label || row.billingMode,
+            title: "渠道启用",
+            width: 96,
+            render: (_, row) => (row.channelEnabled ? <Tag color="success">是</Tag> : <Tag>停用</Tag>),
         },
         {
-            title: "价格档",
-            width: 90,
-            render: (_, row) => row.priceTiers?.length || 0,
-        },
-        {
-            title: "状态",
-            width: 90,
-            render: (_, row) => (row.enabled ? <Tag color="success">启用</Tag> : <Tag>停用</Tag>),
+            title: "24h 成功率",
+            width: 120,
+            render: (_, row) => {
+                const health = healthMap.get(healthKey(row.channelId, row.modelKey));
+                if (!health || health.successRate24h == null) return "—";
+                const tone = health.successRate24h < 0.8 ? "error" : "success";
+                return (
+                    <Tag color={tone}>
+                        {formatRate(health.successRate24h)} · {health.requests24h}
+                    </Tag>
+                );
+            },
         },
         {
             title: "操作",
-            width: 140,
+            width: 100,
             valueType: "option",
             render: (_, row) => [
-                <Button key="edit" type="link" icon={<EditOutlined />} onClick={() => openEdit(row)}>
+                <Button key="edit" type="link" icon={<EditOutlined />} onClick={() => void openEdit(row)}>
                     编辑
-                </Button>,
-                <Button key="delete" type="link" danger icon={<DeleteOutlined />} onClick={() => onDelete(row)}>
-                    删除
                 </Button>,
             ],
         },
@@ -365,199 +367,402 @@ export default function AdminModelsPage() {
 
     return (
         <main className="p-3 md:p-6">
-            <ProTable<AdminLogicalModel>
-                rowKey={(row) => row.id || row.modelKey}
-                loading={loading}
-                search={false}
-                options={false}
-                pagination={{ pageSize: 20 }}
-                dataSource={items}
-                columns={columns}
-                toolBarRender={() => [
-                    <Button key="policy" onClick={openPolicy}>
-                        全局/模型倍率
-                    </Button>,
-                    <Button key="create" type="primary" icon={<PlusOutlined />} onClick={openCreate}>
-                        新建模型
-                    </Button>,
-                ]}
-            />
+            <Flex vertical gap={12}>
+                <Typography.Paragraph type="secondary" className="!mb-0">
+                    按渠道管理库存、协议、能力与售价。健康度仅管理端可见。
+                </Typography.Paragraph>
+                <ProTable<AdminChannelModelListItem>
+                    rowKey="id"
+                    loading={loading}
+                    search={false}
+                    options={false}
+                    cardProps={{ variant: "borderless" }}
+                    headerTitle={
+                        <Space wrap>
+                            <Select
+                                className="min-w-[120px]"
+                                value={capabilityFilter}
+                                options={capabilityFilterOptions}
+                                onChange={(value) => setCapabilityFilter(value as CapabilityFilter)}
+                            />
+                            <Select
+                                className="min-w-[120px]"
+                                value={enabledFilter}
+                                options={enabledFilterOptions}
+                                onChange={(value) => setEnabledFilter(value as EnabledFilter)}
+                            />
+                            <Select
+                                showSearch
+                                optionFilterProp="label"
+                                className="min-w-[160px]"
+                                value={channelFilter}
+                                options={channelFilterOptions}
+                                onChange={setChannelFilter}
+                            />
+                        </Space>
+                    }
+                    rowSelection={{
+                        selectedRowKeys,
+                        onChange: (keys) => setSelectedRowKeys(keys),
+                        preserveSelectedRowKeys: true,
+                    }}
+                    tableAlertRender={({ selectedRowKeys: keys }) => (
+                        <Space>
+                            <span>已选 {keys.length} 项</span>
+                            <Button
+                                type="link"
+                                size="small"
+                                disabled={!keys.length || keys.length > 100}
+                                onClick={() => {
+                                    if (!selectedModels.length) {
+                                        message.warning("所选模型不在当前筛选结果中，请重新勾选");
+                                        return;
+                                    }
+                                    if (selectedModels.length > 100) {
+                                        message.warning("单次最多批量修改 100 个模型");
+                                        return;
+                                    }
+                                    setBatchEditItems(selectedModels);
+                                }}
+                            >
+                                批量修改
+                            </Button>
+                            <Button type="link" size="small" onClick={() => setSelectedRowKeys([])}>
+                                取消选择
+                            </Button>
+                        </Space>
+                    )}
+                    toolBarRender={() => [
+                        <Input.Search
+                            key="search"
+                            allowClear
+                            className="min-w-[220px]"
+                            placeholder="搜索模型标识或展示名"
+                            value={keyword}
+                            onChange={(event) => setKeyword(event.target.value)}
+                        />,
+                        <Button key="unhealthy" type={unhealthyOnly ? "primary" : "default"} onClick={() => setUnhealthyOnly((value) => !value)}>
+                            24h 成功率 &lt; 80%
+                        </Button>,
+                        <Button
+                            key="batch"
+                            disabled={!selectedModels.length || selectedModels.length > 100}
+                            onClick={() => setBatchEditItems(selectedModels)}
+                        >
+                            批量修改{selectedModels.length ? `（${selectedModels.length}）` : ""}
+                        </Button>,
+                        <Button key="reload" onClick={() => void load()}>
+                            刷新
+                        </Button>,
+                    ]}
+                    pagination={{ pageSize: 20, showTotal: (total) => `共 ${total} 条` }}
+                    dataSource={filtered}
+                    columns={columns}
+                />
+            </Flex>
 
-            <Drawer title="模型价格" width={860} open={open} onClose={() => setOpen(false)} destroyOnClose extra={<Button type="primary" loading={saving} onClick={() => void onSave()}>保存</Button>}>
-                <Form form={form} layout="vertical" initialValues={emptyModel()}>
-                    <Form.Item name="id" hidden>
-                        <Input />
-                    </Form.Item>
-                    <Flex gap={12}>
-                        <Form.Item name="modelKey" label="模型标识" className="flex-1" rules={[{ required: true, message: "必填" }]}>
-                            <Input placeholder="与渠道模型名一致，工作流用 workflow:…" />
-                        </Form.Item>
-                        <Form.Item name="displayName" label="显示名" className="flex-1">
-                            <Input />
-                        </Form.Item>
-                    </Flex>
-                    <Flex gap={12}>
-                        <Form.Item name="capability" label="能力" className="flex-1" rules={[{ required: true }]}>
-                            <Select options={capabilityOptions} />
-                        </Form.Item>
-                        <Form.Item name="priceCurrency" label="计价货币" className="flex-1" rules={[{ required: true }]}>
-                            <Select options={currencyOptions} />
-                        </Form.Item>
-                        <Form.Item name="billingMode" label="默认计费" className="flex-1" rules={[{ required: true }]}>
-                            <Select options={billingModeOptions} />
-                        </Form.Item>
-                    </Flex>
-                    <Flex gap={12} align="center">
-                        <Form.Item name="sortOrder" label="排序" className="w-32">
-                            <InputNumber className="w-full" />
-                        </Form.Item>
-                        <Form.Item name="enabled" label="启用" valuePropName="checked">
-                            <Switch />
-                        </Form.Item>
-                    </Flex>
-                    <Form.Item name="remark" label="备注">
-                        <Input.TextArea rows={2} />
-                    </Form.Item>
+            {batchEditItems.length > 0 ? (
+                <ChannelModelBatchEditDialog
+                    items={batchEditItems}
+                    currentItems={items}
+                    contextKey={batchContextKey}
+                    protocols={bindableProtocols}
+                    protocolLoading={loading}
+                    protocolError=""
+                    onClose={() => setBatchEditItems([])}
+                    onSaved={async () => {
+                        setSelectedRowKeys([]);
+                        await load();
+                    }}
+                />
+            ) : null}
 
-                    <Typography.Title level={5}>价格档</Typography.Title>
-                    <Form.List name="tiers">
-                        {(fields, { add, remove }) => (
-                            <Space direction="vertical" className="w-full" size="middle">
-                                {fields.map((field) => {
-                                    const billingMode = watchedTiers[field.name]?.billingMode || form.getFieldValue("billingMode");
-                                    return (
-                                        <div key={field.key} className="rounded border border-solid border-neutral-200 p-3">
-                                            <Flex gap={8} wrap="wrap">
-                                                <Form.Item {...field} name={[field.name, "id"]} hidden>
-                                                    <Input />
-                                                </Form.Item>
-                                                <Form.Item {...field} name={[field.name, "name"]} label="档名" className="min-w-[120px] flex-1" rules={[{ required: true }]}>
-                                                    <Input />
+            <Modal
+                title={editing ? "编辑模型" : "渠道模型"}
+                open={open}
+                centered
+                width={1120}
+                destroyOnHidden
+                rootClassName="admin-model-editor-modal"
+                maskClosable={!saving}
+                keyboard={!saving}
+                closable={!saving}
+                onCancel={() => setOpen(false)}
+                styles={{
+                    container: { padding: 0, overflow: "hidden" },
+                    body: { padding: 0, minHeight: 0, flex: 1 },
+                    header: { margin: 0 },
+                    footer: { margin: 0 },
+                }}
+                footer={
+                    <Flex justify="space-between" align="center" gap={12} wrap="wrap">
+                        <label className="admin-model-editor-footer-status">
+                            <Form form={form} component={false}>
+                                <Form.Item className="!mb-0" name="enabled" valuePropName="checked" rules={[{ required: true, message: "请选择启停状态" }]}>
+                                    <Switch disabled={saving} />
+                                </Form.Item>
+                            </Form>
+                            <span>
+                                <strong>启用模型</strong>
+                                <br />
+                                <small>保存后生效</small>
+                            </span>
+                        </label>
+                        <Space>
+                            <Button onClick={() => setOpen(false)} disabled={saving}>
+                                取消
+                            </Button>
+                            <Button type="primary" loading={saving} onClick={() => void onSave()}>
+                                保存修改
+                            </Button>
+                        </Space>
+                    </Flex>
+                }
+            >
+                <Form className="admin-model-editor-form" form={form} layout="vertical" disabled={saving}>
+                    <Tabs
+                        animated={false}
+                        items={[
+                            {
+                                key: "identity",
+                                label: "基本信息",
+                                forceRender: true,
+                                children: (
+                                    <div className="admin-model-editor-tab-content">
+                                        <section className="admin-model-editor-section">
+                                            <SectionHeading title="模型身份" description="区分产品侧展示标识与上游实际调用 ID。" />
+                                            <div className="admin-model-identity-grid is-three">
+                                                <Form.Item
+                                                    label="产品模型标识"
+                                                    tooltip="不同渠道使用相同标识时，创作端归为同一个产品模型。不同版本（例如 Fast）应使用不同标识；请勿为分组随意修改已有标识。"
+                                                >
+                                                    <Input value={editing?.modelKey} disabled />
                                                 </Form.Item>
                                                 <Form.Item
-                                                    {...field}
-                                                    name={[field.name, "resolution"]}
-                                                    label={
-                                                        <span>
-                                                            分辨率{" "}
-                                                            <Tooltip title="写入 selector.resolution，视频档常用">
-                                                                <QuestionCircleOutlined />
-                                                            </Tooltip>
-                                                        </span>
-                                                    }
-                                                    className="min-w-[120px] flex-1"
+                                                    name="providerModelKey"
+                                                    label="上游模型 ID"
+                                                    tooltip="实际发送给供应商；留空时使用产品模型标识。价格档可配置独立上游 ID，命中时优先于此处。"
                                                 >
-                                                    <Input placeholder="如 720p" />
+                                                    <Input placeholder="留空则使用产品模型标识" />
                                                 </Form.Item>
-                                                <Form.Item {...field} name={[field.name, "billingMode"]} label="计费" className="min-w-[140px]" rules={[{ required: true }]}>
+                                                <Form.Item
+                                                    name="displayName"
+                                                    label="展示名"
+                                                    tooltip="管理端与渠道内的展示名称；不改变产品模型标识，也不改变创作端按标识合并的逻辑。"
+                                                    rules={[{ required: true, message: "必填" }]}
+                                                >
+                                                    <Input />
+                                                </Form.Item>
+                                            </div>
+                                            <Form.Item name="sortOrder" hidden>
+                                                <InputNumber />
+                                            </Form.Item>
+                                            <div className="admin-model-identity-grid is-three">
+                                                <Form.Item name="channelLabel" label="渠道展示标签">
+                                                    <Input placeholder="二级渠道选项中的短标签" />
+                                                </Form.Item>
+                                                <Form.Item name="icon" label="图标">
+                                                    <Input placeholder="图标标识或 URL" />
+                                                </Form.Item>
+                                                <Form.Item name="capability" label="模型能力" rules={[{ required: true, message: "请选择能力" }]}>
+                                                    <Select
+                                                        options={capabilityOptions}
+                                                        onChange={(value) => {
+                                                            const capability = String(value);
+                                                            let protocol = String(form.getFieldValue("protocol") || "");
+                                                            const match = bindableProtocols.find((item) => item.providerId === protocol);
+                                                            if (match && !bindableProtocolSupportsCapability(match, capability)) {
+                                                                protocol = "";
+                                                                form.setFieldValue("protocol", undefined);
+                                                            }
+                                                            refreshCapabilityDefaults(protocol, capability, editing?.modelKey);
+                                                        }}
+                                                    />
+                                                </Form.Item>
+                                            </div>
+                                            <Form.Item name="tagLabels" label="展示标签">
+                                                <Select mode="tags" placeholder="输入后回车，最多 5 个" tokenSeparators={[","]} maxCount={5} />
+                                            </Form.Item>
+                                            <Form.Item name="description" label="描述" rules={[{ max: 500, message: "最多 500 字" }]}>
+                                                <Input.TextArea rows={3} maxLength={500} showCount />
+                                            </Form.Item>
+                                        </section>
+                                        <section className="admin-model-editor-section">
+                                            <SectionHeading title="能力与协议" description="能力决定合同字段；协议决定上游调用方式。" />
+                                            <div className="admin-model-protocol-grid">
+                                                {protocolReleases.length > 0 ? (
+                                                    <Form.Item
+                                                        name="protocolRelease"
+                                                        label="插件发行版本"
+                                                        tooltip="留空表示使用当前发行版"
+                                                        extra="保存后绑定所选版本；未选择时使用当前发行版。"
+                                                    >
+                                                        <Select allowClear placeholder="当前发行版" options={protocolReleaseOptions} />
+                                                    </Form.Item>
+                                                ) : null}
+                                                <Form.Item className="admin-model-protocol-field" name="protocol" label="调用协议" rules={[{ required: true, message: "请选择协议" }]}>
+                                                    <ProtocolBrowserField
+                                                        capability={watchedCapability}
+                                                        protocols={bindableProtocols}
+                                                        requestProtocols={requestProtocols}
+                                                        disabled={saving}
+                                                        onAfterChange={(protocol) => {
+                                                            form.setFieldValue("protocolRelease", undefined);
+                                                            if (!protocol) return;
+                                                            refreshCapabilityDefaults(protocol, String(form.getFieldValue("capability") || "text"), editing?.modelKey);
+                                                        }}
+                                                    />
+                                                </Form.Item>
+                                            </div>
+                                        </section>
+                                    </div>
+                                ),
+                            },
+                            {
+                                key: "capability",
+                                label: "能力与参数",
+                                forceRender: true,
+                                children: (
+                                    <div className="admin-model-editor-tab-content">
+                                        {capabilityNeedsReview ? (
+                                            <Alert
+                                                type="warning"
+                                                showIcon
+                                                title="能力或协议已变更"
+                                                description="引用与参数已恢复为新协议默认值。价格与计费方式保留，请在保存前核对。"
+                                            />
+                                        ) : null}
+                                        <Segmented
+                                            value={capabilitySection}
+                                            onChange={(value) => setCapabilitySection(value as typeof capabilitySection)}
+                                            options={[
+                                                { label: "生成参数", value: "parameters" },
+                                                { label: "输入素材", value: "inputs" },
+                                                { label: "能力模板", value: "templates" },
+                                            ]}
+                                        />
+                                        <Form.Item name="capabilityConfigText" hidden rules={[{ required: true, message: "必填" }]}>
+                                            <Input.TextArea />
+                                        </Form.Item>
+                                        <Form.Item shouldUpdate={(prev, next) => prev.capabilityConfigText !== next.capabilityConfigText || prev.capability !== next.capability || prev.protocol !== next.protocol || prev.providerModelKey !== next.providerModelKey} noStyle>
+                                            {() => {
+                                                const capability = String(form.getFieldValue("capability") || "text");
+                                                const protocol = String(form.getFieldValue("protocol") || "");
+                                                if (capability === "audio" && !isWorkflowProviderProtocol(protocol)) {
+                                                    return <Typography.Text type="secondary">音频模型不存能力合同；请配置调用协议与积分定价后启用。</Typography.Text>;
+                                                }
+                                                const providerModelKey = String(form.getFieldValue("providerModelKey") || "").trim();
+                                                const bound = bindableProtocols.find((item) => item.providerId === protocol);
+                                                return (
+                                                    <CapabilityConfigForm
+                                                        section={capabilitySection}
+                                                        capability={capability}
+                                                        protocol={protocol}
+                                                        modelKey={providerModelKey || editing?.modelKey}
+                                                        token={token || ""}
+                                                        valueText={form.getFieldValue("capabilityConfigText") || "{}"}
+                                                        videoModes={bound?.videoModes}
+                                                        videoOutputs={bound?.videoOutputs}
+                                                        protocolImageParameters={manifestImageParametersFromProtocol(bound?.imageParameters)}
+                                                        onChangeText={(next) => form.setFieldValue("capabilityConfigText", next)}
+                                                    />
+                                                );
+                                            }}
+                                        </Form.Item>
+                                    </div>
+                                ),
+                            },
+                            {
+                                key: "pricing",
+                                label: "积分定价",
+                                forceRender: true,
+                                children: (
+                                    <div className="admin-model-editor-tab-content">
+                                        {capabilityNeedsReview ? (
+                                            <Alert
+                                                type="warning"
+                                                showIcon
+                                                title="请核对定价"
+                                                description="能力或协议已变更。请重新检查规格条件、计费方式和金额；不会自动转换价格单位。"
+                                            />
+                                        ) : null}
+                                        <section className="admin-model-editor-section">
+                                            <SectionHeading title="用户积分价格" description="默认只需填写一个统一价格；需要区分规格时再添加价格档。" />
+                                            <div className="admin-model-editor-field-grid">
+                                                <Form.Item name="priceCurrency" label="计价货币" rules={[{ required: true }]}>
+                                                    <Select options={currencyOptions} />
+                                                </Form.Item>
+                                                <Form.Item name="billingMode" label="默认计费" rules={[{ required: true }]}>
                                                     <Select options={billingModeOptions} />
                                                 </Form.Item>
-                                                {billingMode !== "image_usage" ? (
-                                                    <>
-                                                        <Form.Item {...field} name={[field.name, "unitPrice"]} label="单价" className="min-w-[120px]" rules={[{ required: true }]}>
-                                                            <InputNumber min={0} step={0.01} className="w-full" />
-                                                        </Form.Item>
-                                                        <Form.Item {...field} name={[field.name, "outputTokenPrice"]} label="输出 Token 单价" className="min-w-[140px]">
-                                                            <InputNumber min={0} step={0.0001} className="w-full" />
-                                                        </Form.Item>
-                                                    </>
-                                                ) : null}
-                                                <Form.Item {...field} name={[field.name, "enabled"]} label="启用" valuePropName="checked">
+                                            </div>
+                                            {watchedCapability === "video" ? (
+                                                <Form.Item
+                                                    name="referenceVideoBilling"
+                                                    label="参考视频计费"
+                                                    valuePropName="checked"
+                                                    tooltip="开启后，按秒 / 视频 Token 档需另填带参考视频价格。"
+                                                >
                                                     <Switch />
                                                 </Form.Item>
-                                                <Button danger type="text" icon={<DeleteOutlined />} disabled={fields.length <= 1} onClick={() => remove(field.name)} />
-                                            </Flex>
-
-                                            {billingMode === "image_usage" ? (
-                                                <div className="mt-3 rounded bg-neutral-50 p-3">
-                                                    <Typography.Text strong>图片用量售价</Typography.Text>
-                                                    <Flex gap={8} wrap="wrap" className="mt-2">
-                                                        <Form.Item {...field} name={[field.name, "imageInputPrice"]} label="输入单价" className="min-w-[120px]" rules={[{ required: true }]}>
-                                                            <InputNumber min={0} step={0.01} className="w-full" />
-                                                        </Form.Item>
-                                                        <Form.Item {...field} name={[field.name, "imageFreeInputs"]} label="免费输入张数" className="min-w-[120px]">
-                                                            <InputNumber min={0} step={1} className="w-full" />
-                                                        </Form.Item>
-                                                    </Flex>
-                                                    <Form.List name={[field.name, "imageOutputTiers"]}>
-                                                        {(imageFields, imageOps) => (
-                                                            <Space direction="vertical" className="w-full">
-                                                                {imageFields.map((imageField) => (
-                                                                    <Flex key={imageField.key} gap={8} wrap="wrap" align="end">
-                                                                        <Form.Item {...imageField} name={[imageField.name, "maxPixels"]} label="像素上限(0=不限)" className="min-w-[140px]" rules={[{ required: true }]}>
-                                                                            <InputNumber min={0} className="w-full" />
-                                                                        </Form.Item>
-                                                                        <Form.Item {...imageField} name={[imageField.name, "unitPrice"]} label="输出单价" className="min-w-[120px]" rules={[{ required: true }]}>
-                                                                            <InputNumber min={0} step={0.01} className="w-full" />
-                                                                        </Form.Item>
-                                                                        <Button danger type="text" icon={<DeleteOutlined />} disabled={imageFields.length <= 1} onClick={() => imageOps.remove(imageField.name)} />
-                                                                    </Flex>
-                                                                ))}
-                                                                <Button type="dashed" icon={<PlusOutlined />} onClick={() => imageOps.add(emptyImageTier())}>
-                                                                    添加输出像素档
-                                                                </Button>
-                                                            </Space>
-                                                        )}
-                                                    </Form.List>
-                                                </div>
                                             ) : null}
-
-                                            <div className="mt-3 rounded bg-neutral-50 p-3">
-                                                <Flex gap={12} align="center">
-                                                    <Typography.Text strong>成本价（内部 KPI）</Typography.Text>
-                                                    <Form.Item {...field} name={[field.name, "costConfigured"]} valuePropName="checked" className="mb-0">
-                                                        <Switch checkedChildren="启用" unCheckedChildren="关闭" />
-                                                    </Form.Item>
-                                                </Flex>
-                                                <Flex gap={8} wrap="wrap" className="mt-2">
-                                                    <Form.Item {...field} name={[field.name, "costUnitPrice"]} label="成本单价" className="min-w-[120px]">
-                                                        <InputNumber min={0} step={0.01} className="w-full" />
-                                                    </Form.Item>
-                                                    <Form.Item {...field} name={[field.name, "costOutputTokenPrice"]} label="成本输出 Token" className="min-w-[140px]">
-                                                        <InputNumber min={0} step={0.0001} className="w-full" />
-                                                    </Form.Item>
-                                                </Flex>
-                                            </div>
-                                        </div>
-                                    );
-                                })}
-                                <Button type="dashed" block icon={<PlusOutlined />} onClick={() => add(emptyTier())}>
-                                    添加价格档
-                                </Button>
-                            </Space>
-                        )}
-                    </Form.List>
+                                            <Form.List name="tiers">
+                                                {(fields, { add, remove }) => (
+                                                    <Space orientation="vertical" className="w-full" size="middle">
+                                                        {fields.map((field) => (
+                                                            <PriceTierFields
+                                                                key={field.key}
+                                                                field={field}
+                                                                form={form}
+                                                                capability={watchedCapability}
+                                                                protocol={watchedProtocol}
+                                                                referenceVideoBilling={watchedReferenceVideoBilling}
+                                                                capabilityConfig={parseCapabilityConfig(watchedCapabilityConfigText)}
+                                                                modelUpstream={String(watchedProviderModelKey || "").trim()}
+                                                                onRemove={() => remove(field.name)}
+                                                            />
+                                                        ))}
+                                                        <Button type="dashed" block onClick={() => add(emptyTier(form.getFieldValue("billingMode") || "fixed_request"))}>
+                                                            添加价格档
+                                                        </Button>
+                                                    </Space>
+                                                )}
+                                            </Form.List>
+                                            <TokenPriceRulesEditor form={form} capability={watchedCapability} />
+                                        </section>
+                                    </div>
+                                ),
+                            },
+                        ]}
+                    />
                 </Form>
-            </Drawer>
-
-            <Drawer title="全局/模型倍率" width={520} open={policyOpen} onClose={() => setPolicyOpen(false)} extra={<Button type="primary" loading={saving} onClick={() => void savePolicy()}>保存</Button>}>
-                <Form form={policyForm} layout="vertical" initialValues={{ defaultMultiplier: 1, overrides: [] }}>
-                    <Form.Item name="defaultMultiplier" label="默认倍率" extra="1 = 不额外加价；会与用户组倍率叠加。" rules={[{ required: true }]}>
-                        <InputNumber min={0.01} step={0.1} className="w-full" />
-                    </Form.Item>
-                    <Typography.Title level={5}>按模型覆盖</Typography.Title>
-                    <Form.List name="overrides">
-                        {(fields, { add, remove }) => (
-                            <Space direction="vertical" className="w-full">
-                                {fields.map((field) => (
-                                    <Flex key={field.key} gap={8} wrap="wrap" align="end">
-                                        <Form.Item {...field} name={[field.name, "modelKey"]} label="模型标识" className="min-w-[180px] flex-1" rules={[{ required: true }]}>
-                                            <Input placeholder="model key" />
-                                        </Form.Item>
-                                        <Form.Item {...field} name={[field.name, "multiplier"]} label="倍率" className="min-w-[120px]" rules={[{ required: true }]}>
-                                            <InputNumber min={0.01} step={0.1} className="w-full" />
-                                        </Form.Item>
-                                        <Button danger type="text" icon={<DeleteOutlined />} onClick={() => remove(field.name)} />
-                                    </Flex>
-                                ))}
-                                <Button type="dashed" block icon={<PlusOutlined />} onClick={() => add({ modelKey: "", multiplier: 1 })}>
-                                    添加模型倍率
-                                </Button>
-                            </Space>
-                        )}
-                    </Form.List>
-                </Form>
-            </Drawer>
+            </Modal>
         </main>
+    );
+}
+
+function ProtocolBrowserField({
+    value,
+    onChange,
+    onAfterChange,
+    ...rest
+}: {
+    value?: string;
+    onChange?: (value: string) => void;
+    onAfterChange?: (value: string) => void;
+    capability?: string;
+    protocols: AdminChannelModelBindableProtocol[];
+    requestProtocols?: RequestProtocol[];
+    disabled?: boolean;
+}) {
+    return (
+        <ModelProtocolBrowser
+            {...rest}
+            value={value}
+            onChange={(next) => {
+                onChange?.(next);
+                onAfterChange?.(next);
+            }}
+        />
     );
 }

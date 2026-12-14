@@ -1,5 +1,5 @@
-import { redirect } from "next/navigation";
+import { AdminOverviewView } from "./admin-overview-view";
 
 export default function AdminPage() {
-    redirect("/admin/users");
+    return <AdminOverviewView />;
 }

@@ -1,18 +1,20 @@
 "use client";
 
 import { App, Form, type FormInstance } from "antd";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 import { emptyChannel } from "@/components/admin-settings/settings-constants";
-import { collectChannelModels, collectChannelWorkflows, collectKnownModels, filterModels, mergeChannelApiKeys, normalizeChannel, normalizeSettings, uniqueModels } from "@/components/admin-settings/settings-normalize";
+import { mergeChannelApiKeys, normalizeChannel, normalizeSettings } from "@/components/admin-settings/settings-normalize";
 import { useChannelCatalog } from "@/components/admin-settings/use-channel-catalog";
 import { LOGIN_REQUIRED_MESSAGE } from "@/lib/auth-gate";
-import { isWorkflowProtocol, modelChannelApiKeyUrls } from "@/lib/model-channel";
-import { fetchChannelModels, saveAdminChannelSettings, testChannelModel, type AdminModelChannel, type AdminSettings } from "@/services/api/admin";
+import { fetchAdminSettings, saveAdminChannelSettings, testChannelModel, type AdminModelChannel, type AdminSettings } from "@/services/api/admin";
+import { fetchAdminChannelCatalog, importAdminChannelModels, listAdminAllChannelModels, type ChannelModelCatalogItem } from "@/services/api/channel-models";
 import { clearStorageConfigCache as clearMediaStorageConfigCache } from "@/services/file-storage";
 import { clearStorageConfigCache as clearImageStorageConfigCache } from "@/services/image-storage";
 import { useConfigStore } from "@/stores/use-config-store";
 import { useUserStore } from "@/stores/use-user-store";
+
+import { buildChannelInventoryByChannelId, resolveChannelInventory, type ChannelInventoryByChannelId } from "./channel-inventory";
 
 type UseChannelSettingsOptions = {
     form: FormInstance<AdminSettings>;
@@ -27,75 +29,49 @@ export function useChannelSettings({ form, settings, onSettingsChange }: UseChan
     const [channelForm] = Form.useForm<AdminModelChannel>();
     const [editingChannelIndex, setEditingChannelIndex] = useState<number | null>(null);
     const [isChannelDrawerOpen, setIsChannelDrawerOpen] = useState(false);
-    const [workflowChannelDraft, setWorkflowChannelDraft] = useState<AdminModelChannel>(emptyChannel);
     const [testChannelIndex, setTestChannelIndex] = useState<number | null>(null);
     const [testKeyword, setTestKeyword] = useState("");
     const [selectedTestModels, setSelectedTestModels] = useState<string[]>([]);
     const [testingModels, setTestingModels] = useState<string[]>([]);
     const [testResults, setTestResults] = useState<Record<string, { status: "success" | "error"; duration?: string; message: string }>>({});
     const [isModelSelectorOpen, setIsModelSelectorOpen] = useState(false);
-    const [knownModels, setKnownModels] = useState<string[]>([]);
+    const [fetchedCatalogItems, setFetchedCatalogItems] = useState<ChannelModelCatalogItem[]>([]);
+    const [inventoryByChannelId, setInventoryByChannelId] = useState<ChannelInventoryByChannelId>({});
 
-    const channelProtocol = Form.useWatch("protocol", channelForm);
+    const refreshInventory = useCallback(async () => {
+        if (!token) return;
+        try {
+            const result = await listAdminAllChannelModels(token);
+            setInventoryByChannelId(buildChannelInventoryByChannelId(result.models || []));
+        } catch {
+            /* 保留上一轮统计 */
+        }
+    }, [token]);
+
+    const syncSettingsFromServer = useCallback(async () => {
+        if (!token) return;
+        const refreshed = normalizeSettings(await fetchAdminSettings(token));
+        setChannels(refreshed.private.channels);
+        onSettingsChange(refreshed);
+        form.setFieldsValue(refreshed);
+    }, [token, form, onSettingsChange]);
+
     const channelBaseUrl = Form.useWatch("baseUrl", channelForm);
-    const { modelLabel } = useChannelCatalog(channels, { protocol: channelProtocol, baseUrl: channelBaseUrl });
-    const channelApiKeyUrl = channelProtocol ? modelChannelApiKeyUrls[channelProtocol] : undefined;
+    const { modelLabel } = useChannelCatalog(channels);
 
-    // 设置加载/保存完成后，把渠道列表同步到本模块，避免渠道状态散落在页面壳里。
     useEffect(() => {
         setChannels(settings.private.channels);
-        setKnownModels((current) => uniqueModels([...current, ...collectKnownModels(settings)]));
     }, [settings]);
 
-    const rememberModels = (models: string[]) => {
-        setKnownModels((current) => uniqueModels([...current, ...models]));
-    };
-
-    const rememberKnownModels = (nextSettings: AdminSettings) => {
-        rememberModels(collectKnownModels(nextSettings));
-    };
-
-    // TokenDance OAuth 回调结果只影响渠道抽屉，放在渠道模块内处理。
     useEffect(() => {
-        if (!token) return;
-        const url = new URL(window.location.href);
-        const flow = url.searchParams.get("tokendance_oauth");
-        const storageKey = flow ? `tokendance:oauth-result:${flow}` : "";
-        const raw = storageKey ? sessionStorage.getItem(storageKey) : null;
-        if (!raw) return;
-
-        try {
-            const result = JSON.parse(raw) as {
-                key?: string;
-                draft?: Partial<AdminModelChannel>;
-                editingChannelIndex?: number | null;
-            };
-            if (!result.key || !result.draft) throw new Error("TokenDance 授权结果不完整");
-
-            const channel = normalizeChannel({ ...result.draft, apiKey: result.key });
-            setEditingChannelIndex(typeof result.editingChannelIndex === "number" ? result.editingChannelIndex : null);
-            channelForm.setFieldsValue(channel);
-            setWorkflowChannelDraft(channel);
-            setIsChannelDrawerOpen(true);
-            rememberModels(channel.models);
-            message.success("TokenDance 登录成功，API Key 已填入");
-        } catch (error) {
-            message.error(error instanceof Error ? error.message : "TokenDance 授权结果读取失败");
-        } finally {
-            sessionStorage.removeItem(storageKey);
-            url.searchParams.delete("tokendance_oauth");
-            window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
-        }
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [channelForm, message, token]);
+        void refreshInventory();
+    }, [refreshInventory]);
 
     const openChannelDrawer = (index: number | null) => {
         setEditingChannelIndex(index);
         setIsChannelDrawerOpen(true);
         const channel = index === null ? emptyChannel : normalizeChannel(channels[index]);
         channelForm.setFieldsValue(channel);
-        setWorkflowChannelDraft(channel);
-        rememberModels(channel.models);
     };
 
     const closeChannelDrawer = () => {
@@ -107,21 +83,8 @@ export function useChannelSettings({ form, settings, onSettingsChange }: UseChan
     const persistChannels = async (nextChannels: AdminModelChannel[]) => {
         if (!token) throw new Error(LOGIN_REQUIRED_MESSAGE);
         const values = normalizeSettings(form.getFieldsValue(true) as AdminSettings);
-        const nextChannelModels = collectChannelModels(nextChannels);
-        const nextChannelWorkflows = collectChannelWorkflows(nextChannels);
         const nextSettings = normalizeSettings({
             ...values,
-            public: {
-                ...values.public,
-                modelChannel: {
-                    ...values.public.modelChannel,
-                    availableModels: filterModels(values.public.modelChannel.availableModels, nextChannelModels),
-                    availableWorkflows: filterModels(
-                        values.public.modelChannel.availableWorkflows,
-                        nextChannelWorkflows.map((item) => item.value),
-                    ),
-                },
-            },
             private: { ...values.private, channels: nextChannels },
         });
         const saved = normalizeSettings(await saveAdminChannelSettings(token, nextSettings));
@@ -129,8 +92,8 @@ export function useChannelSettings({ form, settings, onSettingsChange }: UseChan
         clearMediaStorageConfigCache();
         const merged = mergeChannelApiKeys(nextChannels, saved);
         setChannels(merged.private.channels);
-        rememberKnownModels(merged);
         onSettingsChange(merged);
+        await refreshInventory();
         await useConfigStore
             .getState()
             .loadPublicSettings()
@@ -140,16 +103,7 @@ export function useChannelSettings({ form, settings, onSettingsChange }: UseChan
 
     const saveChannel = async () => {
         const values = await channelForm.validateFields();
-        const channel = normalizeChannel(
-            isWorkflowProtocol(values.protocol)
-                ? { ...workflowChannelDraft, ...channelForm.getFieldsValue(true), ...values }
-                : { ...values, modelCapabilities: channelForm.getFieldValue("modelCapabilities"), parameterTranslation: channelForm.getFieldValue("parameterTranslation") },
-        );
-        if (channel.protocol === "runninghub" && (!channel.baseUrl.trim() || (!channel.apiKey.trim() && editingChannelIndex === null))) {
-            message.error("请填写 RunningHub Base URL 和积分 API Key");
-            return;
-        }
-        rememberModels(channel.models);
+        const channel = normalizeChannel({ ...values, modelCapabilities: channelForm.getFieldValue("modelCapabilities") });
         const nextChannels = [...channels];
         if (editingChannelIndex === null) nextChannels.push(channel);
         else nextChannels[editingChannelIndex] = channel;
@@ -157,34 +111,64 @@ export function useChannelSettings({ form, settings, onSettingsChange }: UseChan
         closeChannelDrawer();
     };
 
+    const resolveEditingChannelId = () => {
+        const draft = normalizeChannel(channelForm.getFieldsValue(true));
+        if (draft.id) return draft.id;
+        if (editingChannelIndex !== null) {
+            return normalizeChannel(channels[editingChannelIndex]).id || "";
+        }
+        return "";
+    };
+
     const fetchChannelModelList = async () => {
         if (!token) return;
+        const channelId = resolveEditingChannelId();
+        if (!channelId) {
+            message.warning("请先保存渠道后再读取模型目录");
+            return;
+        }
         const channel = channelForm.getFieldsValue();
         if (!channel?.baseUrl) {
             message.warning("请先填写接口地址");
             return;
         }
-        if (editingChannelIndex === null && !channel?.apiKey) {
-            message.warning("请先填写 API Key");
-            return;
+        const diff = await fetchAdminChannelCatalog(channelId, token);
+        const items = diff?.items || [];
+        setFetchedCatalogItems(items);
+        const keys = items.map((item) => item.id).filter(Boolean);
+        await refreshInventory();
+        try {
+            await syncSettingsFromServer();
+        } catch {
+            /* 库存列已更新，渠道列表可稍后刷新 */
         }
-        return fetchChannelModels(token, { index: editingChannelIndex ?? undefined, channel: normalizeChannel(channel) });
+        return keys;
     };
 
     const openChannelModelSelector = () => setIsModelSelectorOpen(true);
-
     const closeChannelModelSelector = () => setIsModelSelectorOpen(false);
 
-    const confirmChannelModelSelector = (models: string[], modelCapabilities: AdminModelChannel["modelCapabilities"], parameterTranslation: string) => {
-        channelForm.setFieldsValue({ models, modelCapabilities, parameterTranslation });
-        rememberModels(models);
+    const confirmChannelModelSelector = async (models: string[]) => {
+        if (!token) return;
+        const channelId = resolveEditingChannelId();
+        if (!channelId) {
+            message.warning("请先保存渠道后再导入模型");
+            return;
+        }
+        const result = await importAdminChannelModels(channelId, models, token);
         closeChannelModelSelector();
+        await refreshInventory();
+        message.success(`已导入 ${result.added} 个模型到模型管理（默认停用，请配置协议/合同/价档后再启用）`);
     };
 
     const openTestDialog = (index: number) => {
         const channel = normalizeChannel(channels[index]);
-        if (!channel.baseUrl || channel.models.length === 0) {
-            message.warning("请先填写接口地址和至少一个模型");
+        if (!channel.baseUrl) {
+            message.warning("请先填写接口地址");
+            return;
+        }
+        if (resolveChannelInventory(inventoryByChannelId, channel).total === 0) {
+            message.warning("请先拉取模型目录");
             return;
         }
         setTestChannelIndex(index);
@@ -225,7 +209,8 @@ export function useChannelSettings({ form, settings, onSettingsChange }: UseChan
     };
 
     const testChannel = testChannelIndex === null ? null : normalizeChannel(channels[testChannelIndex]);
-    const testModels = (testChannel?.models || []).filter((model) => `${model} ${modelLabel(model, testChannel)}`.toLowerCase().includes(testKeyword.trim().toLowerCase()));
+    const testInventory = testChannel ? resolveChannelInventory(inventoryByChannelId, testChannel) : null;
+    const testModels = (testInventory?.modelKeys ?? []).filter((model) => model.toLowerCase().includes(testKeyword.trim().toLowerCase()));
 
     return {
         token,
@@ -233,8 +218,6 @@ export function useChannelSettings({ form, settings, onSettingsChange }: UseChan
         channelForm,
         editingChannelIndex,
         isChannelDrawerOpen,
-        workflowChannelDraft,
-        setWorkflowChannelDraft,
         testChannelIndex,
         testKeyword,
         setTestKeyword,
@@ -243,15 +226,14 @@ export function useChannelSettings({ form, settings, onSettingsChange }: UseChan
         testingModels,
         testResults,
         isModelSelectorOpen,
-        knownModels,
-        channelProtocol,
+        fetchedCatalogItems,
         channelBaseUrl,
-        channelApiKeyUrl,
         testChannel,
+        testInventory,
         testModels,
+        inventoryByChannelId,
         modelLabel,
         setChannels,
-        rememberModels,
         openChannelDrawer,
         closeChannelDrawer,
         saveChannel,

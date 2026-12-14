@@ -35,7 +35,7 @@ export function PromptCategoryPanel({ categories, selectedCategory, onSelect, on
             <Button block type={selectedCategory === "" ? "primary" : "default"} onClick={() => onSelect("")} style={{ textAlign: "left" }}>
                 全部分类
             </Button>
-            <div className="prompt-category-tree" style={{ flex: 1, minHeight: 0, overflow: "auto" }}>
+            <div className="prompt-category-tree hover-scrollbar" style={{ flex: 1, minHeight: 0, overflow: "auto" }}>
                 {treeData.length ? (
                     <Tree
                         blockNode

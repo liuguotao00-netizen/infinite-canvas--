@@ -1,4 +1,3 @@
-import { isWorkflowProtocol } from "@/lib/model-channel";
 import type { AdminModelChannel, AdminSettings, AdminStorageProvider } from "@/services/api/admin";
 
 import type { AdminSmsAuthSetting } from "@/services/api/admin";
@@ -23,10 +22,11 @@ export function normalizePublicSetting(setting: Partial<AdminSettings["public"]>
         ...emptySettings.public,
         modelChannel: {
             ...emptySettings.public.modelChannel,
-            ...(setting.modelChannel || {}),
-            availableModels: setting.modelChannel?.availableModels || [],
-            availableWorkflows: setting.modelChannel?.availableWorkflows || [],
             channels: setting.modelChannel?.channels || [],
+            defaultModel: setting.modelChannel?.defaultModel || "",
+            defaultImageModel: setting.modelChannel?.defaultImageModel || "",
+            defaultVideoModel: setting.modelChannel?.defaultVideoModel || "",
+            defaultTextModel: setting.modelChannel?.defaultTextModel || "",
             defaultAudioModel: setting.modelChannel?.defaultAudioModel || "",
             streamImages: setting.modelChannel?.streamImages === true,
             responseFormatB64Json: setting.modelChannel?.responseFormatB64Json === true,
@@ -34,6 +34,7 @@ export function normalizePublicSetting(setting: Partial<AdminSettings["public"]>
             videoGenerateAudio: setting.modelChannel?.videoGenerateAudio !== false,
             canvasImageCount: normalizeCanvasImageCount(setting.modelChannel?.canvasImageCount),
             nodeRegenerateBehavior: setting.modelChannel?.nodeRegenerateBehavior === "overwrite" ? "overwrite" : "new-node",
+            systemPrompt: setting.modelChannel?.systemPrompt || "",
             systemPrompts: {
                 ...emptySettings.public.modelChannel.systemPrompts,
                 image: setting.modelChannel?.systemPrompts?.image || "",
@@ -54,6 +55,7 @@ export function normalizePublicSetting(setting: Partial<AdminSettings["public"]>
         storage: {
             mode: setting.storage?.mode || "local_indexeddb",
         },
+        pluginCenterEnabled: setting.pluginCenterEnabled !== false,
     };
 }
 
@@ -84,7 +86,6 @@ export function normalizePrivateSetting(setting: Partial<AdminSettings["private"
             offloadEnabled: setting.storage?.offloadEnabled !== false,
             autoSyncAllAssets: setting.storage?.autoSyncAllAssets === true,
             providers: (setting.storage?.providers || []).map(normalizeStorageProvider).filter((item) => item.type === "s3"),
-            legacyProviders: (setting.storage?.legacyProviders || []).map(normalizeStorageProvider).filter((item) => item.type === "s3"),
             capacityCheck: {
                 enabled: setting.storage?.capacityCheck?.enabled === true,
                 cron: setting.storage?.capacityCheck?.cron || "0 */6 * * *",
@@ -93,14 +94,11 @@ export function normalizePrivateSetting(setting: Partial<AdminSettings["private"
         },
         runtime: setting.runtime || emptySettings.private.runtime,
         payment: {
-            siteOrigin: setting.payment?.siteOrigin?.trim() || "",
-            alipay: {
-                enabled: setting.payment?.alipay?.enabled === true,
-                sandbox: setting.payment?.alipay?.sandbox !== false,
-                appId: setting.payment?.alipay?.appId || "",
-                privateKey: setting.payment?.alipay?.privateKey || "",
-                alipayPublicKey: setting.payment?.alipay?.alipayPublicKey || "",
-                returnUrl: setting.payment?.alipay?.returnUrl || "/recharge",
+            membership: {
+                salesEnabled: setting.payment?.membership?.salesEnabled === true,
+            },
+            storage: {
+                salesEnabled: setting.payment?.storage?.salesEnabled === true,
             },
         },
     };
@@ -136,50 +134,30 @@ export function newAdminStorageProvider(_type: AdminStorageProvider["type"], pro
 export function normalizeChannel(item: Partial<AdminModelChannel> = {}): AdminModelChannel {
     return {
         id: item.id || "",
-        protocol: item.protocol || "openai",
+        apiFormat: item.apiFormat === "gemini" ? "gemini" : "openai",
         name: item.name || "",
         baseUrl: item.baseUrl || "",
         apiKey: item.apiKey || "",
         models: item.models || [],
+        inventoryModelCount:
+            typeof item.inventoryModelCount === "number" && Number.isFinite(item.inventoryModelCount)
+                ? item.inventoryModelCount
+                : undefined,
+        enabledModelCount:
+            typeof item.enabledModelCount === "number" && Number.isFinite(item.enabledModelCount)
+                ? item.enabledModelCount
+                : undefined,
         modelCapabilities: item.modelCapabilities || {},
-        parameterTranslation: item.parameterTranslation || "",
-        uploadApiKey: item.uploadApiKey || "",
-        bridgeId: item.bridgeId || "",
-        comfyUrl: item.comfyUrl || "",
-        workflowDir: item.workflowDir || "",
-        workflows: item.workflows || [],
-        weight: Math.max(1, Number(item.weight) || 1),
         timeout: Math.max(1, Number(item.timeout) || 600),
         enabled: item.enabled !== false,
         remark: item.remark || "",
     };
 }
 
-/** 保存后服务端会清空私钥，保留表单中用户刚填写的私钥展示。 */
-export function mergePaymentSecrets(values: AdminSettings, saved: AdminSettings): AdminSettings {
-    const draftKey = values.private.payment?.alipay?.privateKey?.trim() || "";
-    if (!draftKey || (saved.private.payment?.alipay?.privateKey?.trim() || "")) {
-        return saved;
-    }
-    return {
-        ...saved,
-        private: {
-            ...saved.private,
-            payment: {
-                ...saved.private.payment,
-                alipay: {
-                    ...saved.private.payment.alipay,
-                    privateKey: draftKey,
-                },
-            },
-        },
-    };
-}
-
 export function mergeChannelApiKeys(currentChannels: AdminModelChannel[], saved: AdminSettings): AdminSettings {
     const channels = saved.private.channels.map((item, index) => {
-        const source = isWorkflowProtocol(item.protocol) ? currentChannels.find((channel) => channel.id === item.id && channel.protocol === item.protocol) : currentChannels[index];
-        return { ...item, apiKey: source?.apiKey || item.apiKey, uploadApiKey: source?.uploadApiKey || item.uploadApiKey };
+        const source = currentChannels[index];
+        return { ...item, apiKey: source?.apiKey || item.apiKey };
     });
     return {
         public: saved.public,
@@ -188,21 +166,11 @@ export function mergeChannelApiKeys(currentChannels: AdminModelChannel[], saved:
 }
 
 export function collectChannelModels(channels: AdminModelChannel[]) {
-    return uniqueModels(channels.filter((channel) => channel.enabled && !isWorkflowProtocol(channel.protocol)).flatMap((channel) => channel.models || []));
-}
-
-export function collectChannelWorkflows(channels: AdminModelChannel[]) {
-    return channels.flatMap((channel) =>
-        isWorkflowProtocol(channel.protocol)
-            ? (channel.workflows || [])
-                  .filter((entry) => entry.enabled && entry.provider === channel.protocol)
-                  .map((entry) => ({ label: `${channel.name} · ${entry.title || entry.workflowId}（工作流）`, value: `workflow:system:${channel.id}:${entry.kind}:${entry.workflowId}` }))
-            : [],
-    );
+    return uniqueModels(channels.filter((channel) => channel.enabled).flatMap((channel) => channel.models || []));
 }
 
 export function collectKnownModels(settings: AdminSettings) {
-    return uniqueModels([...(settings.public.modelChannel.availableModels || []), ...settings.private.channels.flatMap((channel) => channel.models || [])]);
+    return uniqueModels(settings.private.channels.flatMap((channel) => channel.models || []));
 }
 
 export function uniqueModels(models: string[]) {
@@ -258,11 +226,6 @@ export function collectSettings(form: any, tab: SettingsTabKey, editorMode: Edit
         if (tab === "public") values.public = parsed as AdminSettings["public"];
         else values.private = parsed as AdminSettings["private"];
     }
-    values.public.modelChannel.availableModels = filterModels(values.public.modelChannel.availableModels, collectChannelModels(values.private.channels));
-    values.public.modelChannel.availableWorkflows = filterModels(
-        values.public.modelChannel.availableWorkflows,
-        collectChannelWorkflows(values.private.channels).map((item) => item.value),
-    );
     return normalizeSettings(values);
 }
 

@@ -104,8 +104,8 @@ export function useAdminUsers() {
     });
 
     const creditMutation = useMutation({
-        mutationFn: ({ id, credits, note }: { id: string; credits: number; note: string; pool?: AdminCreditPool }) =>
-            adjustAdminUserPoolCredits(token, id, { pool: "general", credits, deltaCredits: credits, note }),
+        mutationFn: ({ id, credits, note, pool }: { id: string; credits: number; note: string; pool?: AdminCreditPool }) =>
+            adjustAdminUserPoolCredits(token, id, { pool: pool || "general", credits, deltaCredits: credits, note }),
         onSuccess: async () => {
             await invalidateUsers();
             await queryClient.invalidateQueries({ queryKey: ["admin", "users", "detail"] });

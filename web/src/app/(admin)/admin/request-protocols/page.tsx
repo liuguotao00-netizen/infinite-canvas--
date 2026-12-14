@@ -1,0 +1,256 @@
+"use client";
+
+import { CopyOutlined, HistoryOutlined, LinkOutlined, PlusOutlined, ReloadOutlined } from "@ant-design/icons";
+import { useQuery } from "@tanstack/react-query";
+import { App, Button, Card, Input, Modal, Select, Space, Table, Tabs, Tag, Typography } from "antd";
+import type { ColumnsType } from "antd/es/table";
+import Link from "next/link";
+import { useMemo, useState } from "react";
+
+import { ProtocolEditor } from "@/app/(admin)/admin/request-protocols/protocol-editor";
+import { protocolCapabilities, shortReleaseDigest } from "@/app/(admin)/admin/request-protocols/protocol-form";
+import { listAdminRequestProtocols, type RequestProtocol, type RequestProtocolRelease } from "@/services/api/request-protocols";
+import { useUserStore } from "@/stores/use-user-store";
+
+import "./protocols.css";
+
+const scopeOptions = [
+    { key: "custom", label: "自定义协议" },
+    { key: "templates", label: "内置与插件模板" },
+];
+
+function currentReleaseFor(item: RequestProtocol): RequestProtocolRelease {
+    return (
+        item.releases.find((release) => release.current) ||
+        item.releases[0] || {
+            version: item.version,
+            sha256: item.sha256,
+            current: true,
+            manifest: item.manifest,
+            bindings: item.bindings,
+        }
+    );
+}
+
+function capabilityLabel(item: RequestProtocol) {
+    const cap = item.manifest.contributes?.providers?.[0]?.capabilities?.[0];
+    if (!cap) return "—";
+    return protocolCapabilities.find((row) => row.value === cap)?.label ?? cap;
+}
+
+export default function AdminRequestProtocolsPage() {
+    const { message } = App.useApp();
+    const token = useUserStore((state) => state.token);
+    const [scope, setScope] = useState<"custom" | "templates">("custom");
+    const [keyword, setKeyword] = useState("");
+    const [editor, setEditor] = useState<{ item?: RequestProtocol; baseRelease?: RequestProtocolRelease; copy?: boolean }>();
+    const [history, setHistory] = useState<RequestProtocol>();
+
+    const query = useQuery({
+        queryKey: ["admin", "request-protocols", token],
+        queryFn: async () => {
+            try {
+                return await listAdminRequestProtocols(token);
+            } catch (error) {
+                message.error(error instanceof Error ? error.message : "读取请求协议失败");
+                throw error;
+            }
+        },
+        enabled: Boolean(token),
+    });
+
+    const customCount = useMemo(() => (query.data ?? []).filter((item) => !item.readOnly).length, [query.data]);
+
+    const rows = useMemo(() => {
+        const q = keyword.trim().toLowerCase();
+        return (query.data ?? []).filter((item) => {
+            if (scope === "custom" && item.readOnly) return false;
+            if (scope === "templates" && !item.readOnly) return false;
+            if (!q) return true;
+            const provider = item.manifest.contributes?.providers?.[0];
+            const hay = [item.id, item.providerId, item.manifest.name, provider?.create?.path, provider?.poll?.path].filter(Boolean).join(" ").toLowerCase();
+            return hay.includes(q);
+        });
+    }, [keyword, query.data, scope]);
+
+    const columns: ColumnsType<RequestProtocol> = [
+        {
+            title: "协议",
+            key: "name",
+            render: (_, row) => (
+                <div className="min-w-0">
+                    <button type="button" className="protocol-name text-left" onClick={() => setEditor({ item: row })}>
+                        {row.manifest.name}
+                    </button>
+                    <Typography.Text type="secondary" className="text-xs font-mono">
+                        {row.providerId}
+                        {row.providerId !== row.id ? ` · ${row.id}` : ""}
+                    </Typography.Text>
+                </div>
+            ),
+        },
+        {
+            title: "能力",
+            width: 80,
+            render: (_, row) => capabilityLabel(row),
+        },
+        {
+            title: "接口",
+            width: 280,
+            render: (_, row) => {
+                const p = row.manifest.contributes?.providers?.[0];
+                if (!p?.create) return "—";
+                return (
+                    <div className="protocol-endpoints text-xs leading-5">
+                        <span>
+                            {p.create.method} {p.create.path}
+                        </span>
+                        <span>{p.poll?.path ? `${p.poll.method} ${p.poll.path}` : "同步返回"}</span>
+                    </div>
+                );
+            },
+        },
+        {
+            title: "发行版",
+            width: 130,
+            render: (_, row) => (
+                <Space orientation="vertical" size={0}>
+                    <span>v{row.version}</span>
+                    <Typography.Text type="secondary" className="text-xs">
+                        {row.releases.length > 1 ? `${row.releases.length} 个归档` : shortReleaseDigest(row.sha256) || "当前"}
+                    </Typography.Text>
+                </Space>
+            ),
+        },
+        {
+            title: "状态",
+            width: 100,
+            render: (_, row) => (
+                <Space wrap size={4}>
+                    <Tag color={row.enabled ? "success" : "default"}>{row.enabled ? "启用" : "停用"}</Tag>
+                    {row.readOnly ? <Tag>内置</Tag> : <Tag color="blue">可编辑</Tag>}
+                </Space>
+            ),
+        },
+        {
+            title: "模型绑定",
+            width: 88,
+            render: (_, row) => `${row.bindings?.length ?? 0} 处`,
+        },
+        {
+            title: "操作",
+            width: 220,
+            render: (_, row) => (
+                <Space wrap size={0}>
+                    <Button size="small" type="link" onClick={() => setEditor({ item: row })}>
+                        {row.readOnly ? "查看" : "编辑"}
+                    </Button>
+                    <Button size="small" type="link" icon={<CopyOutlined />} onClick={() => setEditor({ item: row, copy: true })}>
+                        复制
+                    </Button>
+                    {row.releases.length > 0 && (
+                        <Button size="small" type="link" icon={<HistoryOutlined />} onClick={() => setHistory(row)}>
+                            版本
+                        </Button>
+                    )}
+                </Space>
+            ),
+        },
+    ];
+
+    return (
+        <main className="request-protocol-page space-y-4 p-3 md:p-6">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                    <h1 className="text-lg font-semibold">请求协议</h1>
+                    <p className="mt-1 text-sm text-[var(--ant-color-text-secondary)]">
+                        在线配置声明式协议、离线校验后发布为 .yingce-plugin 发行版。渠道模型绑定后续与影策 batch 能力对齐；安装包亦可在
+                        <Link href="/admin/plugins" className="mx-1">
+                            插件管理
+                        </Link>
+                        上传。
+                    </p>
+                </div>
+                <Space wrap>
+                    <Button icon={<ReloadOutlined />} onClick={() => void query.refetch()} loading={query.isFetching}>
+                        刷新
+                    </Button>
+                    <Button type="primary" icon={<PlusOutlined />} onClick={() => setEditor({})}>
+                        新建协议
+                    </Button>
+                </Space>
+            </div>
+
+            <div className="protocol-page-summary">
+                <div>
+                    <strong>{customCount}</strong>
+                    <span>自定义协议</span>
+                </div>
+                <div>
+                    <strong>{(query.data ?? []).filter((item) => !item.readOnly).reduce((sum, item) => sum + item.releases.length, 0)}</strong>
+                    <span>归档发行版</span>
+                </div>
+                <p>先校验映射，再发布；旧版本保留，在途任务沿用原摘要。</p>
+            </div>
+
+            <Card size="small">
+                <Tabs activeKey={scope} onChange={(key) => setScope(key === "templates" ? "templates" : "custom")} items={scopeOptions} className="mb-2" />
+                <Space wrap className="mb-3 w-full">
+                    <Input.Search allowClear placeholder="搜索 ID、名称、路径" style={{ width: 280 }} value={keyword} onChange={(e) => setKeyword(e.target.value)} />
+                    <Typography.Text type="secondary">共 {rows.length} 项</Typography.Text>
+                </Space>
+                <Table<RequestProtocol> rowKey={(row) => `${row.id}:${row.providerId}`} loading={query.isLoading} columns={columns} dataSource={rows} pagination={{ pageSize: 20, showSizeChanger: true }} scroll={{ x: 1080 }} />
+            </Card>
+
+            {editor && (
+                <ProtocolEditor
+                    key={`${editor.item?.id || "new"}:${editor.baseRelease?.sha256 || editor.item?.sha256 || ""}:${Boolean(editor.copy)}`}
+                    item={editor.item}
+                    baseRelease={editor.baseRelease}
+                    copy={editor.copy}
+                    onClose={() => setEditor(undefined)}
+                    onSaved={async () => {
+                        await query.refetch();
+                        setScope("custom");
+                    }}
+                />
+            )}
+
+            <Modal
+                open={Boolean(history)}
+                title={history ? `发行版本 · ${history.manifest.name}` : "发行版本"}
+                footer={<Button onClick={() => setHistory(undefined)}>关闭</Button>}
+                onCancel={() => setHistory(undefined)}
+                width={720}
+            >
+                <p className="protocol-hint">可多版本归档；基于旧版编辑将递增新版本号。</p>
+                {history?.releases.map((release) => (
+                    <div className="protocol-version-row" key={release.sha256 || release.version}>
+                        <div>
+                            <strong>v{release.version}</strong>
+                            <Tag color={release.current ? "success" : "default"}>{release.current ? "当前" : "归档"}</Tag>
+                            {release.sha256 ? (
+                                <Typography.Text code className="text-xs">
+                                    {shortReleaseDigest(release.sha256)}
+                                </Typography.Text>
+                            ) : null}
+                            <Typography.Text type="secondary" className="text-xs">
+                                {release.bindings.length} 个绑定
+                            </Typography.Text>
+                        </div>
+                        <Button
+                            size="small"
+                            onClick={() => {
+                                const target = history;
+                                setHistory(undefined);
+                                setEditor({ item: target, baseRelease: release });
+                            }}
+                        >
+                            {history.readOnly ? "查看" : "基于此版编辑"}
+                        </Button>
+                    </div>
+                ))}
+            </Modal>
+        </main>
+    );
+}

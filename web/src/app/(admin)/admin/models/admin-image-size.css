@@ -1,0 +1,223 @@
+/* 管理端图片尺寸编辑器（影策 image-size-picker.css 精简，变量换为 color-mix） */
+
+.admin-model-editor-modal .image-size-picker,
+.admin-model-editor-modal .image-size-presets-editor {
+    display: grid;
+    min-width: 0;
+    gap: 8px;
+    width: 100%;
+}
+
+.admin-model-editor-modal .image-size-hint,
+.admin-model-editor-modal .image-size-error {
+    margin: 0;
+    font-size: 12px;
+    line-height: 1.6;
+    overflow-wrap: anywhere;
+}
+
+.admin-model-editor-modal .image-size-hint {
+    opacity: 0.65;
+}
+
+.admin-model-editor-modal .image-size-error {
+    color: #ff4d4f;
+}
+
+.admin-model-editor-modal .image-size-preset-group {
+    display: grid;
+    grid-template-columns: minmax(96px, 112px) minmax(0, 1fr);
+    min-width: 0;
+    gap: 16px;
+    padding: 16px;
+    border-radius: 8px;
+    background: color-mix(in srgb, currentColor 6%, transparent);
+}
+
+.admin-model-editor-modal .image-size-presets-editor {
+    container: image-presets / inline-size;
+}
+
+.admin-model-editor-modal .image-size-mappings > summary {
+    cursor: pointer;
+    padding-block: 8px;
+    font-size: 13px;
+    font-weight: 500;
+}
+
+.admin-model-editor-modal .image-size-mappings > summary span {
+    margin-inline-start: 8px;
+    opacity: 0.55;
+    font-size: 12px;
+    font-weight: 400;
+}
+
+.admin-model-editor-modal .image-size-preset-group.is-ungrouped {
+    grid-template-columns: minmax(0, 1fr);
+}
+
+.admin-model-editor-modal .image-size-editor-intro {
+    margin: 0 0 2px;
+    opacity: 0.65;
+    font-size: 12px;
+    line-height: 1.6;
+}
+
+.admin-model-editor-modal .image-size-preset-heading {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+    padding-top: 4px;
+}
+
+.admin-model-editor-modal .image-size-preset-heading-label {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+    min-width: 0;
+}
+
+.admin-model-editor-modal .image-size-preset-heading strong {
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.admin-model-editor-modal .image-size-preset-heading span,
+.admin-model-editor-modal .image-size-defaults-heading > span {
+    display: block;
+    opacity: 0.6;
+    font-size: 12px;
+    white-space: nowrap;
+}
+
+.admin-model-editor-modal .image-size-preset-body {
+    display: grid;
+    gap: 8px;
+    min-width: 0;
+}
+
+.admin-model-editor-modal .image-size-preset-options {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 168px), 1fr));
+    gap: 12px;
+}
+
+.admin-model-editor-modal .image-size-preset-option-wrap {
+    display: grid;
+    gap: 4px;
+    min-width: 0;
+}
+
+.admin-model-editor-modal .image-size-preset-dimensions {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    align-items: center;
+    gap: 8px;
+    opacity: 0.75;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+}
+
+.admin-model-editor-modal .image-size-preset-dimensions label {
+    display: grid;
+    gap: 2px;
+    min-width: 0;
+}
+
+.admin-model-editor-modal .image-size-preset-dimensions .ant-input-number {
+    width: 100%;
+    min-width: 0;
+}
+
+.admin-model-editor-modal .image-size-preset-option,
+.admin-model-editor-modal .image-size-default-options button {
+    min-width: 0;
+    border: 0;
+    border-radius: 8px;
+    background: color-mix(in srgb, currentColor 8%, transparent);
+    color: inherit;
+    font-size: 12px;
+    cursor: pointer;
+}
+
+.admin-model-editor-modal .image-size-preset-option {
+    display: grid;
+    gap: 4px;
+    padding: 8px;
+    text-align: left;
+    overflow-wrap: anywhere;
+}
+
+.admin-model-editor-modal .image-size-preset-option-label {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px;
+    font-weight: 600;
+}
+
+.admin-model-editor-modal .image-size-preset-option small {
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.admin-model-editor-modal .image-size-presets-editor button[aria-pressed="true"] {
+    background: color-mix(in srgb, currentColor 12%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 22%, transparent);
+}
+
+.admin-model-editor-modal .image-size-presets-editor button:disabled {
+    cursor: not-allowed;
+    opacity: 0.45;
+}
+
+.admin-model-editor-modal .image-size-preset-add {
+    display: flex;
+    gap: 8px;
+    width: min(100%, 304px);
+    min-width: 0;
+}
+
+.admin-model-editor-modal .image-size-defaults {
+    display: grid;
+    gap: 8px;
+    padding-block: 8px;
+    min-width: 0;
+}
+
+.admin-model-editor-modal .image-size-defaults-heading {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 8px;
+    font-size: 12px;
+}
+
+.admin-model-editor-modal .image-size-default-options {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.admin-model-editor-modal .image-size-default-options button {
+    padding: 8px;
+    overflow-wrap: anywhere;
+}
+
+.admin-model-editor-modal .image-size-ratios {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+@container image-presets (max-width: 560px) {
+    .admin-model-editor-modal .image-size-preset-group {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 8px;
+        padding: 12px;
+    }
+}

@@ -6,13 +6,14 @@ import { Button, Flex, Input, Modal, Space, Table, Tag, Typography } from "antd"
 import type { ChannelSettingsState } from "./use-channel-settings";
 
 export function ChannelTestModal({ state }: { state: ChannelSettingsState }) {
-    const { testChannelIndex, testChannel, testModels, testKeyword, setTestKeyword, selectedTestModels, setSelectedTestModels, testingModels, testResults, closeTestDialog, testModelOnline, batchTestModels, modelLabel } = state;
+    const { testChannelIndex, testChannel, testInventory, testModels, testKeyword, setTestKeyword, selectedTestModels, setSelectedTestModels, testingModels, testResults, closeTestDialog, testModelOnline, batchTestModels, modelLabel } = state;
 
     return (
         <Modal
             title={
                 <Space>
-                    {testChannel?.name || "渠道"} 渠道的模型测试<Typography.Text type="secondary">共 {testChannel?.models.length || 0} 个模型</Typography.Text>
+                    {testChannel?.name || "渠道"} 渠道的模型测试
+                    <Typography.Text type="secondary">共 {testInventory?.total ?? testModels.length} 个模型（含停用库存）</Typography.Text>
                 </Space>
             }
             open={testChannelIndex !== null}
@@ -46,7 +47,7 @@ export function ChannelTestModal({ state }: { state: ChannelSettingsState }) {
                             dataIndex: "model",
                             render: (value) => (
                                 <Typography.Text strong title={value}>
-                                    {modelLabel(value, testChannel)}
+                                    {modelLabel(value)}
                                 </Typography.Text>
                             ),
                         },

@@ -1,4 +1,3 @@
-import { modelChannelDefaultBaseUrls } from "@/lib/model-channel";
 import type { AdminModelChannel, AdminSettings, AdminStorageProvider } from "@/services/api/admin";
 
 import { emptySmsAuth } from "./sms-auth-defaults";
@@ -6,8 +5,6 @@ import { emptySmsAuth } from "./sms-auth-defaults";
 export const emptySettings: AdminSettings = {
     public: {
         modelChannel: {
-            availableModels: [],
-            availableWorkflows: [],
             channels: [],
             defaultModel: "",
             defaultImageModel: "",
@@ -25,6 +22,7 @@ export const emptySettings: AdminSettings = {
         },
         auth: { allowRegister: true, sms: { enabled: false }, legal: { termsUrl: "", privacyUrl: "" } },
         storage: { mode: "local_indexeddb" },
+        pluginCenterEnabled: true,
     },
     private: {
         channels: [],
@@ -38,7 +36,6 @@ export const emptySettings: AdminSettings = {
             offloadEnabled: true,
             autoSyncAllAssets: false,
             providers: [],
-            legacyProviders: [],
             capacityCheck: { enabled: false, cron: "0 */6 * * *" },
             capacityLimitBytes: 9 * 1024 * 1024 * 1024,
         },
@@ -67,20 +64,19 @@ export const emptySettings: AdminSettings = {
             },
         },
         payment: {
-            siteOrigin: "",
-            alipay: { enabled: false, sandbox: true, appId: "", privateKey: "", alipayPublicKey: "", returnUrl: "/recharge" },
+            membership: { salesEnabled: false },
+            storage: { salesEnabled: false },
         },
     },
 };
 
 export const emptyChannel: AdminModelChannel = {
     id: "",
-    protocol: "openai",
+    apiFormat: "openai",
     name: "",
-    baseUrl: modelChannelDefaultBaseUrls.openai,
+    baseUrl: "https://api.openai.com",
     apiKey: "",
     models: [],
-    weight: 1,
     timeout: 600,
     enabled: true,
     remark: "",

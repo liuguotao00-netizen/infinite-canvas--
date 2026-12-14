@@ -1,5 +1,5 @@
 import { redirect } from "next/navigation";
 
-export default function Page() {
-    redirect("/admin/billing?tab=storage");
+export default function StoragePackagesRedirect() {
+    redirect("/admin/payments?tab=storage");
 }

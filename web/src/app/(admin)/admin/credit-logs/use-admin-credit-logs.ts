@@ -15,12 +15,13 @@ export function useAdminCreditLogs() {
     const clearSession = useUserStore((state) => state.clearSession);
     const [keyword, setKeyword] = useState("");
     const [date, setDate] = useState("");
+    const [type, setType] = useState("");
     const [page, setPage] = useState(1);
     const [pageSize, setPageSize] = useState(defaultPageSize);
 
     const query = useQuery({
-        queryKey: ["admin", "credit-logs", token, keyword, date, page, pageSize],
-        queryFn: () => fetchAdminCreditLogs(token, { keyword, date, page, pageSize }),
+        queryKey: ["admin", "credit-logs", token, keyword, date, type, page, pageSize],
+        queryFn: () => fetchAdminCreditLogs(token, { keyword, date, type: type || undefined, page, pageSize }),
         enabled: Boolean(token),
         retry: false,
     });
@@ -33,11 +34,12 @@ export function useAdminCreditLogs() {
         }
     }, [clearSession, message, query.error, query.isError]);
 
-    const updateFilters = (next: Partial<{ keyword: string; date: string; page: number; pageSize: number }>) => {
-        const queryState = { keyword, date, page, pageSize, ...next };
-        if (next.keyword !== undefined || next.date !== undefined || next.pageSize !== undefined) queryState.page = 1;
+    const updateFilters = (next: Partial<{ keyword: string; date: string; type: string; page: number; pageSize: number }>) => {
+        const queryState = { keyword, date, type, page, pageSize, ...next };
+        if (next.keyword !== undefined || next.date !== undefined || next.type !== undefined || next.pageSize !== undefined) queryState.page = 1;
         setKeyword(queryState.keyword);
         setDate(queryState.date);
+        setType(queryState.type);
         setPage(queryState.page);
         setPageSize(queryState.pageSize);
     };
@@ -48,14 +50,16 @@ export function useAdminCreditLogs() {
         logs: data?.items || [],
         keyword,
         date,
+        type,
         page,
         pageSize,
         total: data?.total || 0,
         isLoading: query.isFetching,
         searchLogs: (value = keyword, selectedDate = date) => updateFilters({ keyword: value, date: selectedDate }),
+        setType: (value: string) => updateFilters({ type: value }),
         changePage: (value: number) => updateFilters({ page: value }),
         changePageSize: (value: number) => updateFilters({ pageSize: value }),
-        resetFilters: () => updateFilters({ keyword: "", date: "", page: 1, pageSize: defaultPageSize }),
+        resetFilters: () => updateFilters({ keyword: "", date: "", type: "", page: 1, pageSize: defaultPageSize }),
         refreshLogs: () => query.refetch(),
     };
 }

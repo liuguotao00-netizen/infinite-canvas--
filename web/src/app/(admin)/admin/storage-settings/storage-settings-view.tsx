@@ -1,8 +1,7 @@
 "use client";
 
 import { QuestionCircleOutlined, SaveOutlined } from "@ant-design/icons";
-
-import { App, Button, Card, Flex, Form, Space, Tooltip, Typography } from "antd";
+import { App, Button, Flex, Form, Tooltip, Typography } from "antd";
 
 import { emptySettings } from "@/components/admin-settings/settings-constants";
 import { normalizePrivateSetting } from "@/components/admin-settings/settings-normalize";
@@ -36,44 +35,36 @@ export function StorageSettingsView() {
     return (
         <main className="p-3 md:p-6">
             <Flex vertical gap={16}>
-                <Card variant="borderless">
-                    <Flex justify="space-between" align="center" gap={16} wrap>
-                        <Flex align="center" gap={8}>
-                            <Typography.Title level={5} className="!mb-0">
-                                存储设置
-                            </Typography.Title>
-                            <Tooltip title="保存后影响后续写入。历史文件按写入时的位置快照读取，不跟随当前配置。账号配额在「运行时配额」页。">
-                                <QuestionCircleOutlined className="cursor-help text-stone-400" aria-label="说明" />
-                            </Tooltip>
-                        </Flex>
-                        <Space wrap>
-                            <Button type="primary" icon={<SaveOutlined />} loading={system.isSaving} onClick={() => void saveStorageSettings()}>
-                                保存存储设置
-                            </Button>
-                        </Space>
+                <Flex justify="space-between" align="center" gap={16} wrap>
+                    <Flex align="center" gap={8}>
+                        <Typography.Title level={5} className="!mb-0">
+                            存储设置
+                        </Typography.Title>
+                        <Tooltip title="保存后影响后续写入。历史文件按写入时的位置快照读取，不跟随当前配置。账号配额在「运行时配额」页。">
+                            <QuestionCircleOutlined className="cursor-help text-stone-400" aria-label="说明" />
+                        </Tooltip>
                     </Flex>
-                </Card>
+                    <Button type="primary" icon={<SaveOutlined />} loading={system.isSaving} onClick={() => void saveStorageSettings()}>
+                        保存存储设置
+                    </Button>
+                </Flex>
 
-                <Card variant="borderless">
-                    <Flex vertical gap={16}>
-                        <StorageVendorPicker
-                            activeVendor={vendorSelection.activeVendor}
-                            configuredVendor={vendorSelection.configuredVendor}
-                            onSelectVendor={(vendor) => {
-                                vendorSelection.selectVendor(vendor);
-                                storage.invalidateConnectionTest();
-                            }}
-                        />
-                        <Form form={form} layout="vertical" initialValues={emptySettings} requiredMark={false} component="div">
-                            <StorageSettingsSection
-                                form={form}
-                                storage={storage}
-                                activeVendor={vendorSelection.activeVendor}
-                                storageProviders={vendorSelection.providers}
-                            />
-                        </Form>
-                    </Flex>
-                </Card>
+                <StorageVendorPicker
+                    activeVendor={vendorSelection.activeVendor}
+                    configuredVendor={vendorSelection.configuredVendor}
+                    onSelectVendor={(vendor) => {
+                        vendorSelection.selectVendor(vendor);
+                        storage.invalidateConnectionTest();
+                    }}
+                />
+                <Form form={form} layout="vertical" initialValues={emptySettings} requiredMark={false} component="div">
+                    <StorageSettingsSection
+                        form={form}
+                        storage={storage}
+                        activeVendor={vendorSelection.activeVendor}
+                        storageProviders={vendorSelection.providers}
+                    />
+                </Form>
             </Flex>
         </main>
     );

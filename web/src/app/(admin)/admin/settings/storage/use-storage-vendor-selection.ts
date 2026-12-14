@@ -21,12 +21,11 @@ export function useStorageVendorSelection(form: FormInstance<AdminSettings>, set
 
     useEffect(() => {
         const nextProviders = readProviders(form);
-        const legacyProviders = settings.private.storage.legacyProviders || [];
         setProviders(nextProviders);
         setActiveVendor(detectActiveStorageVendor(nextProviders));
         setDrafts((current) => {
             const next = { ...current };
-            for (const item of [...nextProviders, ...legacyProviders]) {
+            for (const item of nextProviders) {
                 const vendor = inferProviderVendor(item);
                 if (vendor && vendor !== "local" && !next[vendor]) next[vendor] = item;
             }
@@ -45,7 +44,6 @@ export function useStorageVendorSelection(form: FormInstance<AdminSettings>, set
             }
             const next = applyStorageVendorSelection(currentProviders, vendor, {
                 drafts: nextDrafts,
-                legacy: settings.private.storage.legacyProviders || [],
             });
             const storage = form.getFieldValue(["private", "storage"]) || {};
             form.setFieldsValue({

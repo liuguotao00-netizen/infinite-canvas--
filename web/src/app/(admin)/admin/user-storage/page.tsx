@@ -173,7 +173,7 @@ export default function AdminUserStoragePage() {
                                 赠送
                             </Button>
                         </Flex>
-                        <Space direction="vertical" className="w-full" size={8}>
+                        <Space orientation="vertical" className="w-full" size={8}>
                             {(detailQuery.data?.grants || []).map((grant) => (
                                 <Flex key={grant.id} justify="space-between" align="center" className="rounded border border-stone-200 px-3 py-2 dark:border-stone-700">
                                     <div className="text-sm">

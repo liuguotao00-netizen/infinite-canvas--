@@ -59,7 +59,7 @@ export default function AdminAuditEventsPage() {
 
     return (
         <main className="p-3 md:p-6">
-            <Space direction="vertical" size={16} style={{ width: "100%" }}>
+            <Space orientation="vertical" size={16} style={{ width: "100%" }}>
                 <Card variant="borderless">
                     <Form layout="vertical">
                         <Row gutter={16} align="bottom">

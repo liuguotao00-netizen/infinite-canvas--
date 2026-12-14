@@ -1,11 +1,7 @@
-import { Suspense } from "react";
+"use client";
 
 import { PublicSettingsView } from "./public-settings-view";
 
 export default function AdminPublicSettingsPage() {
-    return (
-        <Suspense fallback={null}>
-            <PublicSettingsView />
-        </Suspense>
-    );
+    return <PublicSettingsView />;
 }

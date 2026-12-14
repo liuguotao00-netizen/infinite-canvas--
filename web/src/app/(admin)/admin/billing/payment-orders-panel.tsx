@@ -2,7 +2,7 @@
 
 import { EyeOutlined, CloseCircleOutlined, ReloadOutlined } from "@ant-design/icons";
 import { ProTable, type ProColumns } from "@ant-design/pro-components";
-import { App, Button, Descriptions, Drawer, Space, Tag, Typography } from "antd";
+import { App, Button, Descriptions, Drawer, Flex, Select, Space, Tag, Typography } from "antd";
 import dayjs from "dayjs";
 import { useCallback, useEffect, useState } from "react";
 
@@ -10,6 +10,7 @@ import {
     closeAdminPaymentOrder,
     fetchAdminPaymentOrders,
     syncAdminPaymentOrder,
+    syncAdminPendingPaymentOrders,
     type AdminPaymentOrder,
 } from "@/services/api/admin";
 import { formatYuan } from "@/services/api/recharge";
@@ -17,9 +18,9 @@ import { useUserStore } from "@/stores/use-user-store";
 
 const statusTag: Record<string, { color: string; label: string }> = {
     pending: { color: "processing", label: "待支付" },
-    paid: { color: "success", label: "已支付" },
+    credited: { color: "success", label: "已入账" },
     closed: { color: "default", label: "已关闭" },
-    failed: { color: "error", label: "失败" },
+    create_failed: { color: "error", label: "创建失败" },
 };
 
 const kindLabel: Record<string, string> = {
@@ -28,9 +29,9 @@ const kindLabel: Record<string, string> = {
     membership: "会员",
 };
 
-const channelLabel: Record<string, string> = {
-    alipay: "支付宝",
-    wechat: "微信支付",
+const providerLabel: Record<string, string> = {
+    "alipay-page-pay": "支付宝电脑网站支付",
+    "wechat-native": "微信支付 Native",
 };
 
 function grantLabel(r: AdminPaymentOrder) {
@@ -61,7 +62,9 @@ export function PaymentOrdersPanel() {
     const [items, setItems] = useState<AdminPaymentOrder[]>([]);
     const [total, setTotal] = useState(0);
     const [page, setPage] = useState(1);
+    const [status, setStatus] = useState<string>("");
     const [loading, setLoading] = useState(false);
+    const [syncing, setSyncing] = useState(false);
     const [actionId, setActionId] = useState<string | null>(null);
     const [selected, setSelected] = useState<AdminPaymentOrder | null>(null);
 
@@ -69,7 +72,7 @@ export function PaymentOrdersPanel() {
         if (!token) return;
         setLoading(true);
         try {
-            const res = await fetchAdminPaymentOrders(token, { page, pageSize: 20 });
+            const res = await fetchAdminPaymentOrders(token, { page, pageSize: 20, status: status || undefined });
             setItems(res.items || []);
             setTotal(res.total || 0);
         } catch (error) {
@@ -77,7 +80,7 @@ export function PaymentOrdersPanel() {
         } finally {
             setLoading(false);
         }
-    }, [token, page, message]);
+    }, [token, page, status, message]);
 
     useEffect(() => {
         void load();
@@ -95,6 +98,22 @@ export function PaymentOrdersPanel() {
             message.error(error instanceof Error ? error.message : "同步失败");
         } finally {
             setActionId(null);
+        }
+    };
+
+    const syncPending = async () => {
+        if (!token) return;
+        setSyncing(true);
+        try {
+            const result = await syncAdminPendingPaymentOrders(token);
+            const failed = result.failedCount || 0;
+            if (failed > 0) message.warning(`扫描 ${result.scanned}，履约 ${result.paid}，关闭 ${result.closed}，失败 ${failed}`);
+            else message.success(`扫描 ${result.scanned}，履约 ${result.paid}，关闭 ${result.closed}`);
+            await load();
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "扫描待支付失败");
+        } finally {
+            setSyncing(false);
         }
     };
 
@@ -140,8 +159,8 @@ export function PaymentOrdersPanel() {
                         {r.productName || "-"}
                     </Button>
                     <div>
-                        <Typography.Text type="secondary" copyable={{ text: r.outTradeNo }} style={{ fontSize: 12, fontFamily: "monospace" }}>
-                            {shortTradeNo(r.outTradeNo)}
+                        <Typography.Text type="secondary" copyable={{ text: r.merchantOrderNo }} style={{ fontSize: 12, fontFamily: "monospace" }}>
+                            {shortTradeNo(r.merchantOrderNo)}
                         </Typography.Text>
                     </div>
                 </div>
@@ -161,10 +180,17 @@ export function PaymentOrdersPanel() {
             ),
         },
         {
-            title: "渠道",
-            dataIndex: "channel",
-            width: 100,
-            render: (_, r) => channelLabel[r.channel || ""] || r.channel || "-",
+            title: "渠道 / 插件",
+            key: "channel",
+            width: 140,
+            render: (_, r) => (
+                <div>
+                    <div>{providerLabel[r.providerId || ""] || r.providerId || "-"}</div>
+                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                        {r.pluginId || "-"}
+                    </Typography.Text>
+                </div>
+            ),
         },
         {
             title: "金额 / 权益",
@@ -173,7 +199,7 @@ export function PaymentOrdersPanel() {
             align: "right",
             render: (_, r) => (
                 <div>
-                    <div style={{ fontVariantNumeric: "tabular-nums", fontWeight: 500 }}>{formatYuan(r.payPriceCents)}</div>
+                    <div style={{ fontVariantNumeric: "tabular-nums", fontWeight: 500 }}>{formatYuan((r.chargeAmountFen ?? r.amountFen ?? 0))}</div>
                     <Typography.Text type="secondary" style={{ fontSize: 12 }}>
                         {grantLabel(r)}
                     </Typography.Text>
@@ -198,8 +224,8 @@ export function PaymentOrdersPanel() {
             align: "center",
             render: (_, r) => {
                 const busy = actionId === r.id;
-                const canSync = !["paid", "closed"].includes(r.status);
-                const canClose = r.status === "pending" || r.status === "failed";
+                const canSync = !["credited", "closed"].includes(r.status);
+                const canClose = r.status === "pending" || r.status === "create_failed";
                 return (
                     <Space size={4}>
                         <Button size="small" icon={<EyeOutlined />} onClick={() => setSelected(r)}>
@@ -223,6 +249,29 @@ export function PaymentOrdersPanel() {
 
     return (
         <>
+            <Flex gap={8} wrap style={{ marginBottom: 12 }}>
+                <Select
+                    style={{ width: 160 }}
+                    value={status || "all"}
+                    options={[
+                        { value: "all", label: "全部状态" },
+                        { value: "pending", label: "待支付" },
+                        { value: "credited", label: "已入账" },
+                        { value: "closed", label: "已关闭" },
+                        { value: "create_failed", label: "创建失败" },
+                    ]}
+                    onChange={(value) => {
+                        setStatus(value === "all" ? "" : value);
+                        setPage(1);
+                    }}
+                />
+                <Button icon={<ReloadOutlined />} onClick={() => void load()}>
+                    刷新
+                </Button>
+                <Button type="primary" loading={syncing} onClick={() => void syncPending()}>
+                    扫描待支付
+                </Button>
+            </Flex>
             <ProTable<AdminPaymentOrder>
                 rowKey="id"
                 loading={loading}
@@ -231,11 +280,8 @@ export function PaymentOrdersPanel() {
                 search={false}
                 scroll={{ x: 1100 }}
                 pagination={{ current: page, total, pageSize: 20, onChange: setPage }}
-                toolBarRender={() => [
-                    <Button key="reload" icon={<ReloadOutlined />} onClick={() => void load()}>
-                        刷新
-                    </Button>,
-                ]}
+                toolBarRender={false}
+                options={false}
             />
             <Drawer title="订单详情" open={Boolean(selected)} onClose={() => setSelected(null)} size={480} destroyOnHidden>
                 {selected ? (
@@ -243,14 +289,16 @@ export function PaymentOrdersPanel() {
                         <Descriptions.Item label="商品">{selected.productName}</Descriptions.Item>
                         <Descriptions.Item label="类型">{kindLabel[selected.productKind || "credits"] || selected.productKind}</Descriptions.Item>
                         <Descriptions.Item label="用户">{selected.userDisplayName || selected.userId}</Descriptions.Item>
-                        <Descriptions.Item label="渠道">{channelLabel[selected.channel || ""] || selected.channel || "-"}</Descriptions.Item>
-                        <Descriptions.Item label="金额">{formatYuan(selected.payPriceCents)}</Descriptions.Item>
+                        <Descriptions.Item label="渠道">{providerLabel[selected.providerId || ""] || selected.providerId || "-"}</Descriptions.Item>
+                        <Descriptions.Item label="插件">{selected.pluginId || "-"}{selected.pluginVersion ? ` · ${selected.pluginVersion}` : ""}</Descriptions.Item>
+                        <Descriptions.Item label="配置版本">{selected.configVersion || "-"}</Descriptions.Item>
+                        <Descriptions.Item label="金额">{formatYuan((selected.chargeAmountFen ?? selected.amountFen ?? 0))}</Descriptions.Item>
                         <Descriptions.Item label="权益">{grantLabel(selected)}</Descriptions.Item>
                         <Descriptions.Item label="状态">{(statusTag[selected.status] || { label: selected.status }).label}</Descriptions.Item>
                         <Descriptions.Item label="商户订单号">
-                            <Typography.Text copyable>{selected.outTradeNo}</Typography.Text>
+                            <Typography.Text copyable>{selected.merchantOrderNo}</Typography.Text>
                         </Descriptions.Item>
-                        <Descriptions.Item label="渠道交易号">{selected.tradeNo || "-"}</Descriptions.Item>
+                        <Descriptions.Item label="渠道交易号">{selected.providerTradeNo || "-"}</Descriptions.Item>
                         <Descriptions.Item label="创建时间">{selected.createdAt ? dayjs(selected.createdAt).format("YYYY-MM-DD HH:mm:ss") : "-"}</Descriptions.Item>
                         <Descriptions.Item label="支付时间">{selected.paidAt ? dayjs(selected.paidAt).format("YYYY-MM-DD HH:mm:ss") : "-"}</Descriptions.Item>
                     </Descriptions>

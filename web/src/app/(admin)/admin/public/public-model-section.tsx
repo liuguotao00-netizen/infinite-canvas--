@@ -1,36 +1,20 @@
 "use client";
 
-import { Col, Form, Input, InputNumber, Radio, Row, Select, Switch, Typography, type FormInstance } from "antd";
+import { Col, Form, Input, InputNumber, Radio, Row, Select, Switch, Typography } from "antd";
 
 import { useChannelCatalog } from "@/components/admin-settings/use-channel-catalog";
-import type { AdminModelChannel, AdminSettings } from "@/services/api/admin";
+import type { AdminModelChannel } from "@/services/api/admin";
 
 type PublicModelSectionProps = {
-    form: FormInstance<AdminSettings>;
     channels: AdminModelChannel[];
 };
 
-export function PublicModelSection({ form, channels }: PublicModelSectionProps) {
-    const { modelLabel } = useChannelCatalog(channels);
-    const publicModels = Form.useWatch(["public", "modelChannel", "availableModels"], form) || [];
-    const publicModelLabel = (model: string) =>
-        modelLabel(
-            model,
-            channels.find((channel) => channel.protocol === "autodl" && channel.models.includes(model)),
-        );
-
-    const openedModelOptions = publicModels.map((item) => ({ label: publicModelLabel(item), value: item }));
+export function PublicModelSection({ channels }: PublicModelSectionProps) {
+    const { models, modelLabel } = useChannelCatalog(channels);
+    const openedModelOptions = models.map((item) => ({ label: modelLabel(item), value: item }));
 
     return (
         <Row gutter={16}>
-            <Col span={24}>
-                <Form.Item name={["public", "modelChannel", "availableModels"]} hidden preserve>
-                    <Select mode="multiple" open={false} className="!hidden" options={[]} />
-                </Form.Item>
-                <Form.Item name={["public", "modelChannel", "availableWorkflows"]} hidden preserve>
-                    <Select mode="multiple" open={false} className="!hidden" options={[]} />
-                </Form.Item>
-            </Col>
             <Col xs={24} md={6}>
                 <Form.Item name={["public", "modelChannel", "defaultModel"]} label="默认模型">
                     <Select showSearch={{ optionFilterProp: ["label", "value"] }} allowClear options={openedModelOptions} />

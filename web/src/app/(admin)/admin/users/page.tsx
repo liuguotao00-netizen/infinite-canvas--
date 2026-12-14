@@ -31,6 +31,7 @@ import {
     type AdminUserStorageSummary,
     type AdminUserTask,
 } from "@/services/api/admin";
+import { billingLogSummary, creditLogPoolLabels as poolLabels, creditLogTypeLabels } from "@/lib/credit-ledger";
 import { useUserStore } from "@/stores/use-user-store";
 import { useAdminUsers } from "./use-admin-users";
 
@@ -48,23 +49,11 @@ const statusOptions = [
     { label: "禁用", value: "ban" },
 ];
 
-const poolOptions = [{ label: "通用可用算力", value: "general" as const }];
-
-const creditLogTypeLabels: Record<string, string> = {
-    admin_adjust: "后台调整",
-    admin_grant: "后台发放",
-    ai_consume: "模型消费",
-    ai_refund: "失败返还",
-    recharge_package: "充值到账",
-    redeem: "兑换码",
-    credit_expire: "过期清零",
-};
-
-const poolLabels: Record<string, string> = {
-    general: "通用",
-    image: "图片",
-    video: "视频",
-};
+const poolOptions = [
+    { label: "通用可用算力", value: "general" as const },
+    { label: "仅限图片算力", value: "image" as const },
+    { label: "仅限视频算力", value: "video" as const },
+];
 
 const poolTitleLabels: Record<string, string> = {
     general: "通用可用算力",
@@ -526,12 +515,12 @@ export default function AdminUsersPage() {
                                 </Descriptions>
                                 <Form form={creditForm} layout="vertical" requiredMark>
                                     <Form.Item name="pool" label="算力池" initialValue="general">
-                                        <Select options={poolOptions} disabled />
+                                        <Select options={poolOptions} />
                                     </Form.Item>
                                     <Form.Item
                                         name="credits"
                                         label="变动数量"
-                                        extra="正数为增加，负数为扣减。仅调整通用可用算力。"
+                                        extra="正数为增加，负数为扣减。按所选算力池调整可用余额。"
                                         rules={[
                                             { required: true, message: "请填写变动数量" },
                                             {
@@ -1103,11 +1092,19 @@ function UserDetailDrawer({ user, groups, onClose, onAdjust }: { user: AdminUser
                                         dataIndex: "amount",
                                         width: 100,
                                         render: (_, item) => {
+                                            if (item.type === "billing") {
+                                                return <Typography.Text type="secondary">—</Typography.Text>;
+                                            }
                                             const amount = creditLogAmount(item);
                                             return <Typography.Text type={amount >= 0 ? "success" : "danger"}>{amount > 0 ? "+" : ""}{formatAdminCredits(amount)}</Typography.Text>;
                                         },
                                     },
-                                    { title: "备注", dataIndex: "remark", ellipsis: true, render: (value: string) => value || "-" },
+                                    {
+                                        title: "备注",
+                                        dataIndex: "note",
+                                        ellipsis: true,
+                                        render: (_: string, item: AdminCreditLog) => billingLogSummary(item) || item.note || item.remark || "-",
+                                    },
                                 ]}
                             />
                         ),

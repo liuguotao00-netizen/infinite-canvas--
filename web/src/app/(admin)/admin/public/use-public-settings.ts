@@ -5,11 +5,9 @@ import { useEffect, useState } from "react";
 
 import { type EditorMode } from "@/components/admin-settings/settings-constants";
 import { collectSettings, getJsonError, normalizePublicSetting, normalizeSettings, parseTabJson } from "@/components/admin-settings/settings-normalize";
-import { fetchAdminSettings, fetchAdminSiteSetting, saveAdminPublicSettings, type AdminModelChannel, type AdminPublicSiteSettings, type AdminSettings } from "@/services/api/admin";
+import { fetchAdminSettings, saveAdminPublicSettings, type AdminModelChannel, type AdminSettings } from "@/services/api/admin";
 import { useConfigStore } from "@/stores/use-config-store";
 import { useUserStore } from "@/stores/use-user-store";
-
-import { normalizeSite } from "./site/site-normalize";
 
 export function usePublicSettings(form: FormInstance<AdminSettings>) {
     const token = useUserStore((state) => state.token);
@@ -17,7 +15,6 @@ export function usePublicSettings(form: FormInstance<AdminSettings>) {
     const [editorMode, setEditorMode] = useState<EditorMode>("visual");
     const [jsonText, setJsonText] = useState("");
     const [channels, setChannels] = useState<AdminModelChannel[]>([]);
-    const [site, setSite] = useState<AdminPublicSiteSettings>({ announcements: [], homeBanners: [] });
     const [isLoading, setIsLoading] = useState(false);
     const [isSaving, setIsSaving] = useState(false);
     const jsonError = editorMode === "json" ? getJsonError(jsonText) : "";
@@ -32,14 +29,7 @@ export function usePublicSettings(form: FormInstance<AdminSettings>) {
         if (!token) return;
         setIsLoading(true);
         try {
-            const [settings, siteSettings] = await Promise.allSettled([fetchAdminSettings(token), fetchAdminSiteSetting(token)]);
-            if (settings.status === "rejected") throw settings.reason;
-            applyPublicSettings(normalizeSettings(settings.value));
-            if (siteSettings.status === "fulfilled") {
-                setSite(normalizeSite(siteSettings.value));
-            } else {
-                message.error(siteSettings.reason instanceof Error ? siteSettings.reason.message : "读取站点配置失败");
-            }
+            applyPublicSettings(normalizeSettings(await fetchAdminSettings(token)));
         } catch (error) {
             message.error(error instanceof Error ? error.message : "读取设置失败");
         } finally {
@@ -104,8 +94,6 @@ export function usePublicSettings(form: FormInstance<AdminSettings>) {
         jsonText,
         setJsonText,
         channels,
-        site,
-        setSite,
         isLoading,
         isSaving,
         jsonError,

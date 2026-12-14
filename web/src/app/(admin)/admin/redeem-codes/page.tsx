@@ -1,8 +1,8 @@
 "use client";
 
-import { PlusOutlined } from "@ant-design/icons";
+import { PlusOutlined, QuestionCircleOutlined } from "@ant-design/icons";
 import { ProTable, type ProColumns } from "@ant-design/pro-components";
-import { App, Button, DatePicker, Form, Input, InputNumber, Modal, Select, Space, Switch, Tag, Typography } from "antd";
+import { App, Button, DatePicker, Drawer, Form, Input, InputNumber, Modal, Select, Space, Switch, Tag, Tooltip, Typography } from "antd";
 import dayjs, { type Dayjs } from "dayjs";
 import { useEffect, useState } from "react";
 
@@ -36,6 +36,73 @@ function formatCredits(micro: number) {
     return Number.isFinite(micro) ? micro / CREDIT_SCALE : 0;
 }
 
+function OnePerUserSwitch({
+    checked,
+    onChange,
+    description,
+}: {
+    checked?: boolean;
+    onChange?: (checked: boolean) => void;
+    description: string;
+}) {
+    return (
+        <div className="flex items-center justify-between gap-4 rounded-xl border border-stone-200 bg-stone-50 px-4 py-3 dark:border-stone-700 dark:bg-stone-900/40">
+            <div className="min-w-0">
+                <div className="text-sm font-medium text-stone-950 dark:text-stone-100">限制单账号兑换次数</div>
+                <div className="mt-1 text-xs text-stone-500 dark:text-stone-400">{description}</div>
+            </div>
+            <Switch checked={checked} onChange={onChange} />
+        </div>
+    );
+}
+
+function BatchPreview({
+    amountCredits,
+    count,
+    allowedCapability,
+    onePerUser,
+    expiresAt,
+}: {
+    amountCredits: number;
+    count: number;
+    allowedCapability: "all" | "image" | "video";
+    onePerUser: boolean;
+    expiresAt: Dayjs | null;
+}) {
+    const total = amountCredits * count;
+    const rangeLabel = capabilityLabel[allowedCapability === "all" ? "" : allowedCapability] || "无限制";
+    const cells = [
+        { label: "单码算力", value: String(amountCredits || 0) },
+        { label: "生成数量", value: `${count || 0} 个` },
+        { label: "批次总面值", value: String(Number.isFinite(total) ? total : 0), highlight: true },
+        { label: "可用范围", value: rangeLabel === "不限" ? "无限制" : rangeLabel },
+        { label: "账号限兑", value: onePerUser ? "每账号一次" : "不限次数" },
+        { label: "有效期", value: expiresAt ? expiresAt.format("YYYY-MM-DD HH:mm") : "永久有效" },
+    ];
+    return (
+        <div className="mt-2 overflow-hidden rounded-xl border border-stone-200 dark:border-stone-700">
+            <div className="grid grid-cols-3">
+                {cells.map((cell, index) => (
+                    <div
+                        key={cell.label}
+                        className={[
+                            "px-3 py-3",
+                            index < 3 ? "border-b border-stone-200 dark:border-stone-700" : "",
+                            index % 3 !== 2 ? "border-r border-stone-200 dark:border-stone-700" : "",
+                            cell.highlight ? "bg-emerald-50 dark:bg-emerald-950/30" : "bg-stone-50/80 dark:bg-stone-900/30",
+                        ].join(" ")}
+                    >
+                        <div className="text-xs text-stone-500 dark:text-stone-400">{cell.label}</div>
+                        <div className={["mt-1 text-base font-semibold tabular-nums", cell.highlight ? "text-emerald-600 dark:text-emerald-400" : "text-stone-950 dark:text-stone-100"].join(" ")}>
+                            {cell.value}
+                        </div>
+                    </div>
+                ))}
+            </div>
+        </div>
+    );
+}
+
 export default function AdminRedeemCodesPage() {
     const token = useUserStore((state) => state.token);
     const { message, modal } = App.useApp();
@@ -44,6 +111,11 @@ export default function AdminRedeemCodesPage() {
     const [creating, setCreating] = useState(false);
     const [createdCodes, setCreatedCodes] = useState<string[] | null>(null);
     const [form] = Form.useForm<RedeemFormValues>();
+    const onePerUser = Form.useWatch("onePerUser", form);
+    const amountCredits = Form.useWatch("amountCredits", form);
+    const count = Form.useWatch("count", form);
+    const allowedCapability = Form.useWatch("allowedCapability", form);
+    const expiresAt = Form.useWatch("expiresAt", form);
 
     const load = async () => {
         if (!token) return;
@@ -157,30 +229,70 @@ export default function AdminRedeemCodesPage() {
                     </Button>,
                 ]}
             />
-            <Modal title="新建兑换码批次" open={creating} onCancel={() => setCreating(false)} onOk={() => void save()} width={520} destroyOnHidden>
+            <Drawer
+                title="新建兑换码批次"
+                open={creating}
+                onClose={() => setCreating(false)}
+                width={520}
+                destroyOnHidden
+                footer={
+                    <div className="flex justify-end gap-2">
+                        <Button onClick={() => setCreating(false)}>取消</Button>
+                        <Button type="primary" onClick={() => void save()}>
+                            创建
+                        </Button>
+                    </div>
+                }
+            >
                 <Form form={form} layout="vertical">
                     <Space.Compact block>
                         <Form.Item name="amountCredits" label="每码额度（算力点）" rules={[{ required: true, message: "请填写额度" }]} style={{ width: "50%" }}>
                             <InputNumber min={0.01} precision={2} style={{ width: "100%" }} />
                         </Form.Item>
-                        <Form.Item name="count" label="生成数量" rules={[{ required: true, message: "请填写数量" }]} extra="最多 5000" style={{ width: "50%" }}>
+                        <Form.Item
+                            name="count"
+                            label={
+                                <span className="inline-flex items-center gap-1">
+                                    生成数量
+                                    <Tooltip title="最多 5000">
+                                        <QuestionCircleOutlined className="text-stone-400" />
+                                    </Tooltip>
+                                </span>
+                            }
+                            rules={[{ required: true, message: "请填写数量" }]}
+                            style={{ width: "50%" }}
+                        >
                             <InputNumber min={1} max={5000} precision={0} style={{ width: "100%" }} />
                         </Form.Item>
                     </Space.Compact>
-                    <Form.Item name="note" label="备注">
-                        <Input />
-                    </Form.Item>
                     <Form.Item name="allowedCapability" label="限定能力池">
                         <Select options={capabilityOptions} />
                     </Form.Item>
                     <Form.Item name="expiresAt" label="过期时间">
                         <DatePicker showTime style={{ width: "100%" }} placeholder="不填则不过期" />
                     </Form.Item>
-                    <Form.Item name="onePerUser" label="每用户限兑一次" valuePropName="checked">
-                        <Switch />
+                    <Form.Item name="onePerUser" valuePropName="checked" className="mb-4">
+                        <OnePerUserSwitch
+                            checked={onePerUser === true}
+                            description={
+                                onePerUser
+                                    ? "已开启：同一账号在本批次只能兑换一次"
+                                    : "未限制：同一账号可兑换本批次多个兑换码"
+                            }
+                        />
+                    </Form.Item>
+                    <Form.Item name="note" label="备注">
+                        <Input.TextArea rows={4} placeholder="可选，方便后续识别该批次" />
                     </Form.Item>
                 </Form>
-            </Modal>
+                <BatchPreview
+                    amountCredits={Number(amountCredits) || 0}
+                    count={Number(count) || 0}
+                    allowedCapability={allowedCapability || "all"}
+                    onePerUser={onePerUser === true}
+                    expiresAt={expiresAt || null}
+                />
+            </Drawer>
             <Modal
                 title="兑换码（仅显示一次）"
                 open={!!createdCodes}

@@ -102,29 +102,27 @@ export default function AdminRuntimePolicyPage() {
     return (
         <main className="p-3 md:p-6">
             <Flex vertical gap={16}>
-                <Card variant="borderless">
-                    <Flex justify="space-between" align="center" gap={16} wrap>
-                        <div>
-                            <Typography.Title level={5} className="!mb-0">
-                                运行时配额
-                            </Typography.Title>
-                            <Typography.Paragraph type="secondary" className="!mb-0">
-                                账号文件、画布素材、任务与对象存储传输边界。对象存储厂商配置在「存储服务」。
-                            </Typography.Paragraph>
-                        </div>
-                        <Space wrap>
-                            <Button icon={<ReloadOutlined />} loading={loading} onClick={() => void load()}>
-                                刷新
-                            </Button>
-                            <Button onClick={() => void reset()} loading={saving}>
-                                恢复默认
-                            </Button>
-                            <Button type="primary" icon={<SaveOutlined />} loading={saving} onClick={() => void save()}>
-                                保存
-                            </Button>
-                        </Space>
-                    </Flex>
-                </Card>
+                <Flex justify="space-between" align="center" gap={16} wrap>
+                    <div>
+                        <Typography.Title level={5} className="!mb-0">
+                            运行时配额
+                        </Typography.Title>
+                        <Typography.Paragraph type="secondary" className="!mb-0">
+                            账号文件、画布素材、任务与对象存储传输边界。对象存储厂商配置在「存储服务」。
+                        </Typography.Paragraph>
+                    </div>
+                    <Space wrap>
+                        <Button icon={<ReloadOutlined />} loading={loading} onClick={() => void load()}>
+                            刷新
+                        </Button>
+                        <Button onClick={() => void reset()} loading={saving}>
+                            恢复默认
+                        </Button>
+                        <Button type="primary" icon={<SaveOutlined />} loading={saving} onClick={() => void save()}>
+                            保存
+                        </Button>
+                    </Space>
+                </Flex>
                 <Form form={form} layout="vertical" initialValues={emptySettings.private.runtime} component="div">
                     <Card title="资源配额" loading={loading}>
                         <Row gutter={16}>

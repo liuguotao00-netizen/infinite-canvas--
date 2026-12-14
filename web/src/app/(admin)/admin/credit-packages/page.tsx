@@ -1,5 +1,5 @@
 import { redirect } from "next/navigation";
 
-export default function Page() {
-    redirect("/admin/billing?tab=credits");
+export default function CreditPackagesRedirect() {
+    redirect("/admin/payments?tab=credits");
 }
