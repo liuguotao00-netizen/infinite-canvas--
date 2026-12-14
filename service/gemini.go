@@ -9,10 +9,8 @@ import (
 	"mfncanvas/model"
 )
 
-const ModelChannelProtocolGemini = "gemini"
-
 func IsGeminiChannel(channel model.ModelChannel) bool {
-	return strings.EqualFold(strings.TrimSpace(channel.Protocol), ModelChannelProtocolGemini)
+	return normalizeChannelAPIFormat(channel.APIFormat) == ChannelAPIFormatGemini
 }
 
 func GeminiModelActionPath(modelName string, action string) string {
@@ -34,14 +32,7 @@ func BuildGeminiChannelURL(channel model.ModelChannel, path string) string {
 }
 
 func SetModelChannelAuthHeader(request *http.Request, channel model.ModelChannel) {
-	modelProtocolForChannel(channel).setAuth(request, channel)
-	if IsTokenDanceChannel(channel) {
-		request.Header.Set("X-App-URL", "https://infinite-canvas")
-		if request.Method == http.MethodPost &&
-			strings.HasSuffix(request.URL.Path, "/alibaba/happyhorse/v1/video-synthesis") {
-			request.Header.Set("X-DashScope-Async", "enable")
-		}
-	}
+	applyChannelCatalogAuth(request, channel)
 }
 
 func StripGeminiModelField(body []byte, contentType string) ([]byte, error) {

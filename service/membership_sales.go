@@ -25,7 +25,7 @@ func GetMembershipStatus(actor model.AuthUser) (map[string]any, error) {
 		if g := strings.TrimSpace(user.UserGroup); g != "" {
 			baseGroup = g
 		}
-		periods, _ = repository.ListMembershipPeriods(user.ID, 20)
+		periods, _ = repository.ListMembershipPeriodsFromPaymentOrders(user.ID, 20)
 	}
 	effective, endsAt := "", ""
 	if ok {
@@ -202,37 +202,3 @@ func membershipCardsFromProducts() []model.MembershipCard {
 	return out
 }
 
-func GrantMembershipFromPayment(userID, groupCode string, days int, orderID string, creditsMicro int64) error {
-	if days <= 0 || strings.TrimSpace(groupCode) == "" {
-		return nil
-	}
-	now := time.Now().UTC()
-	starts := now
-	if _, endsAt, ok := repository.ActiveMembershipGroup(userID, now); ok && endsAt != "" {
-		if t, err := time.Parse(time.RFC3339, endsAt); err == nil && t.After(starts) {
-			starts = t
-		}
-	}
-	ends := starts.Add(time.Duration(days) * 24 * time.Hour)
-	period := &model.MembershipPeriod{
-		ID: newID("mbr"), UserID: userID, GroupCode: groupCode,
-		StartsAt: starts.Format(time.RFC3339), EndsAt: ends.Format(time.RFC3339),
-		Source: "payment", OrderID: orderID, CreatedAt: now.Format(time.RFC3339),
-	}
-	if err := repository.CreateMembershipPeriod(period); err != nil {
-		return err
-	}
-	_ = repository.UpdateUserMembershipUntil(userID, ends.Format(time.RFC3339))
-	if creditsMicro > 0 {
-		_, err := repository.AddPoolAvailable(userID, model.CreditPoolGeneral, creditsMicro, model.CreditLot{
-			UserID: userID, Source: model.CreditLotSourceRechargePackage, SourceID: orderID,
-			Pool: string(model.CreditPoolGeneral), AmountMicrocredits: creditsMicro, RemainingMicrocredits: creditsMicro,
-			Amount: model.MicroToCredits(creditsMicro), Remaining: model.MicroToCredits(creditsMicro),
-			CreatedAt: now.Format(time.RFC3339),
-		})
-		if err != nil {
-			return err
-		}
-	}
-	return nil
-}

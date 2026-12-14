@@ -25,63 +25,59 @@ const workflowTaskTimeout = time.Hour
 
 var ErrWorkflowTaskNotFound = errors.New("工作流任务不存在")
 
-func CreateWorkflowTask(ctx context.Context, user model.AuthUser, input WorkflowRunInput) (result WorkflowTaskResult, err error) {
-	resolved, err := ResolveWorkflowForUser(user, input.Ref)
-	if err != nil {
-		return WorkflowTaskResult{}, err
+// ExecuteChannelModelWorkflow 按 channel_models 上的工作流协议提交任务。计费由 CreateTask 预先冻结。
+func ExecuteChannelModelWorkflow(ctx context.Context, actor model.AuthUser, channel model.ModelChannel, row model.ChannelModel, entry model.WorkflowEntry, input WorkflowRunInput, billingOrderID string, credits float64) (result WorkflowTaskResult, err error) {
+	provider := workflowProviderFromProtocol(row.Protocol)
+	if provider == "" {
+		provider = strings.ToLower(strings.TrimSpace(entry.Provider))
 	}
-	if input.ExpectedCapability != resolved.Entry.Capability {
+	entry.Provider = provider
+	if provider != "runninghub" && provider != "comfyui" {
+		return WorkflowTaskResult{}, BadAuthRequest("工作流协议无效")
+	}
+	if provider == "comfyui" && strings.ToLower(strings.TrimSpace(entry.Kind)) != "workflow" {
+		return WorkflowTaskResult{}, BadAuthRequest("ComfyUI 只支持 Workflow 类型")
+	}
+	if input.ExpectedCapability != "" && input.ExpectedCapability != entry.Capability {
 		return WorkflowTaskResult{}, safeMessageError{message: "工作流用途与当前生成入口不匹配"}
 	}
-	overrides, err := ResolveWorkflowFields(resolved.Entry, input)
+	overrides, err := ResolveWorkflowFields(entry, input)
 	if err != nil {
 		return WorkflowTaskResult{}, safeMessageError{message: err.Error()}
 	}
-	refJSON, _ := json.Marshal(input.Ref)
-	taskID := workflowTaskID(user.ID, resolved.Entry.Capability, input.ClientTaskID)
-	if prior, found, err := workflowTaskSnapshot(user.ID, taskID); err != nil {
-		return WorkflowTaskResult{}, err
+	modelKey := adminFirstNonEmpty(row.ModelKey, entry.WorkflowID)
+	modelName := adminFirstNonEmpty(modelKey, entry.Title)
+	taskID := workflowTaskID(actor.ID, entry.Capability, input.ClientTaskID)
+	if prior, found, lookupErr := workflowTaskSnapshot(actor.ID, taskID); lookupErr != nil {
+		return WorkflowTaskResult{}, lookupErr
 	} else if found {
-		if prior.ref != string(refJSON) {
+		if !storedWorkflowMatches(prior, channel.ID, modelName) {
 			return WorkflowTaskResult{}, errors.New("任务 ID 已用于其他工作流")
+		}
+		if billingOrderID != "" && prior.billingOrderID != billingOrderID {
+			_ = RefundBilling(billingOrderID, "工作流任务已存在")
 		}
 		return prior.result, nil
 	}
-	billingName := workflowBillingName(input.Ref)
-	credits := 0.0
-	billingOrderID := ""
-	if input.Ref.Scope == "system" {
-		qty := int64(1)
-		if resolved.Entry.Capability == "video" {
-			if seconds, scanErr := parseWorkflowVideoSeconds(input.VideoSeconds); scanErr == nil && seconds > 0 {
-				qty = seconds
+	if err := createWorkflowTaskRecord(actor, taskID, channel, entry, input, billingOrderID, credits, modelKey); err != nil {
+		if prior, found, lookupErr := workflowTaskSnapshot(actor.ID, taskID); lookupErr == nil && found && storedWorkflowMatches(prior, channel.ID, modelName) {
+			if billingOrderID != "" && prior.billingOrderID != billingOrderID {
+				_ = RefundBilling(billingOrderID, "工作流任务已存在")
 			}
-		}
-		order, reserveErr := ReserveBillingForModel(user.ID, taskID, billingName, resolved.Entry.Capability, qty, input.Size, nil, 0, qty)
-		if reserveErr != nil {
-			return WorkflowTaskResult{}, reserveErr
-		}
-		billingOrderID = order.ID
-		credits = model.MicroToCredits(order.ReservedAmountMicrocredits)
-	}
-	if err := createWorkflowTaskRecord(user, taskID, resolved, input, string(refJSON), billingOrderID, credits); err != nil {
-		if prior, found, lookupErr := workflowTaskSnapshot(user.ID, taskID); lookupErr == nil && found && prior.ref == string(refJSON) {
 			return prior.result, nil
-		}
-		if billingOrderID != "" {
-			_ = RefundBillingOrder(billingOrderID, "工作流任务创建失败")
 		}
 		return WorkflowTaskResult{}, err
 	}
+	_ = MarkBillingRunning(billingOrderID, taskID)
 	startedAt := time.Now()
-	logInput := AICallLogInput{UserID: user.ID, UserDisplayName: user.Username, Endpoint: "/api/v1/workflow-tasks", Method: "POST", Model: resolved.Entry.Title, ChannelID: resolved.Channel.ID, ChannelName: resolved.Channel.Name, Credits: credits}
+	logInput := AICallLogInput{UserID: actor.ID, UserDisplayName: actor.Username, Endpoint: "/api/v1/tasks", Method: "POST", Model: modelKey, ChannelID: channel.ID, ChannelName: channel.Name, Credits: credits}
 	defer func() {
-		upstreamStatus := logInput.Status
+		upstreamStatus := logInput.StatusCode
 		logInput.DurationMs = time.Since(startedAt).Milliseconds()
 		if err != nil {
-			logInput.Status, logInput.Error = 0, err.Error()
+			logInput.StatusCode, logInput.Error = 0, err.Error()
 		} else {
-			logInput.Status = 200
+			logInput.StatusCode = 200
 		}
 		response := map[string]any{"task": result}
 		if upstreamStatus != 0 {
@@ -97,28 +93,27 @@ func CreateWorkflowTask(ctx context.Context, user model.AuthUser, input Workflow
 		logInput.ResponseBody = string(encoded)
 		SaveAICallLog(logInput)
 	}()
-	if resolved.Channel.Protocol == "comfyui" {
-		payload := comfyWorkflowPayload(resolved.Entry, input, overrides)
+	if provider == "comfyui" {
+		payload := comfyWorkflowPayload(entry, input, overrides)
 		encoded, _ := json.Marshal(payload)
 		logInput.RequestBody = string(workflowLogJSON(string(encoded), ""))
-		request, queueErr := QueueComfyBridge(resolved.OwnerScope, resolved.OwnerID, resolved.Channel.BridgeID, taskID, resolved.Entry.Capability, payload)
+		request, queueErr := QueueComfyBridge("system", "system", channel.BridgeID, taskID, entry.Capability, payload)
 		if queueErr != nil {
 			return WorkflowTaskResult{}, errors.Join(queueErr, finishWorkflowTask(taskID, "failed", nil, queueErr.Error(), nil))
 		}
 		logInput.RequestBody = string(workflowLogJSON(request.PayloadJSON, ""))
 		return WorkflowTaskResult{ID: taskID, Status: "queued", Progress: 0}, nil
 	}
-	upstreamID, err := SubmitRunningHubTask(ctx, resolved.Channel, resolved.Entry, input, overrides, &logInput)
+	upstreamID, err := SubmitRunningHubTask(ctx, channel, entry, input, overrides, &logInput)
 	if err != nil {
 		if finishErr := finishWorkflowTask(taskID, "failed", nil, err.Error(), nil); finishErr != nil {
 			return WorkflowTaskResult{}, errors.Join(err, finishErr)
 		}
 		return WorkflowTaskResult{}, safeMessageError{message: err.Error()}
 	}
-	if err := markRunningHubTask(user.ID, taskID, upstreamID); err != nil {
+	if err := markRunningHubTask(actor.ID, taskID, upstreamID); err != nil {
 		return WorkflowTaskResult{}, errors.Join(err, finishWorkflowTask(taskID, "failed", nil, err.Error(), nil))
 	}
-	WakeVideoTaskPoller()
 	return WorkflowTaskResult{ID: taskID, Status: "running", Progress: 10}, nil
 }
 
@@ -144,6 +139,21 @@ func GetWorkflowTask(ctx context.Context, user model.AuthUser, taskID string) (W
 	}
 	if snapshot.result.Status == "failed" {
 		return snapshot.result, nil
+	}
+	if !hasBridge && snapshot.upstreamID != "" && snapshot.result.Status != "succeeded" {
+		if err := refreshRunningHubWorkflowTask(ctx, taskID, snapshot); err != nil {
+			return WorkflowTaskResult{}, err
+		}
+		snapshot, found, err = workflowTaskSnapshot(user.ID, taskID)
+		if err != nil {
+			return WorkflowTaskResult{}, err
+		}
+		if !found {
+			return WorkflowTaskResult{}, ErrWorkflowTaskNotFound
+		}
+		if snapshot.result.Status == "failed" || snapshot.result.Status == "succeeded" {
+			return snapshot.result, nil
+		}
 	}
 	if !hasBridge && snapshot.result.Status != "succeeded" && snapshot.upstreamID == "" {
 		if started, parseErr := time.Parse(time.RFC3339, snapshot.createdAt); parseErr == nil && time.Since(started) > workflowTaskTimeout {
@@ -200,43 +210,120 @@ func GetWorkflowTask(ctx context.Context, user model.AuthUser, taskID string) (W
 }
 
 type workflowSnapshot struct {
-	result     WorkflowTaskResult
-	ref        string
-	upstreamID string
-	createdAt  string
-	log        AICallLogInput
+	result         WorkflowTaskResult
+	upstreamID     string
+	billingOrderID string
+	createdAt      string
+	log            AICallLogInput
+}
+
+func refreshRunningHubWorkflowTask(ctx context.Context, taskID string, snapshot workflowSnapshot) error {
+	if snapshot.upstreamID == "" || snapshot.result.Status == "succeeded" || snapshot.result.Status == "failed" {
+		return nil
+	}
+	channelID := strings.TrimSpace(snapshot.log.ChannelID)
+	if channelID == "" {
+		return nil
+	}
+	channels, err := LoadSystemChannels()
+	if err != nil {
+		return err
+	}
+	var channel model.ModelChannel
+	found := false
+	for _, item := range channels {
+		if item.ID == channelID {
+			channel = item
+			found = true
+			break
+		}
+	}
+	if !found || strings.TrimSpace(channel.APIKey) == "" {
+		return nil
+	}
+	urls, done, err := PollRunningHubTask(ctx, channel, snapshot.upstreamID, nil)
+	if err != nil {
+		if errors.Is(err, errRunningHubTaskTerminal) {
+			return finishWorkflowTask(taskID, "failed", nil, err.Error(), nil)
+		}
+		return nil
+	}
+	if !done {
+		return nil
+	}
+	return finishWorkflowTask(taskID, "completed", urls, "", nil)
 }
 
 func workflowTaskSnapshot(userID, taskID string) (workflowSnapshot, bool, error) {
-	switch {
-	case strings.HasPrefix(taskID, "wf-image-"):
-		task, found, err := repository.GetUserCanvasImageTask(userID, taskID)
-		if !found || err != nil {
-			return workflowSnapshot{}, found, err
-		}
-		return workflowSnapshot{result: WorkflowTaskResult{ID: task.ID, Status: workflowPublicStatus(task.Status), Progress: task.Progress, URLs: append([]string{}, task.ImageURLs...), Error: task.Error}, ref: task.WorkflowRef, upstreamID: workflowUpstreamID(task.ResponseBody), createdAt: task.CreatedAt, log: AICallLogInput{UserDisplayName: task.UserDisplayName, Model: task.Model, ChannelID: firstNonEmpty(task.ChannelID, task.UserChannelID), ChannelName: task.ChannelName}}, true, nil
-	case strings.HasPrefix(taskID, "wf-video-"):
-		task, found, err := repository.GetUserVideoTask(userID, taskID)
-		if !found || err != nil {
-			return workflowSnapshot{}, found, err
-		}
-		urls := []string{}
-		if task.VideoURL != "" {
-			urls = append(urls, task.VideoURL)
-		}
-		return workflowSnapshot{result: WorkflowTaskResult{ID: task.ID, Status: workflowPublicStatus(task.Status), Progress: task.Progress, URLs: urls, Error: task.Error}, ref: task.WorkflowRef, upstreamID: task.UpstreamTaskID, createdAt: task.CreatedAt, log: AICallLogInput{UserDisplayName: task.UserDisplayName, Model: task.Model, ChannelID: firstNonEmpty(task.ChannelID, task.UserChannelID), ChannelName: task.ChannelName}}, true, nil
-	case strings.HasPrefix(taskID, "wf-audio-"):
-		task, found, err := repository.GetUserCanvasAudioTask(userID, taskID)
-		if !found || err != nil {
-			return workflowSnapshot{}, found, err
-		}
-		urls := []string{}
-		if task.AudioURL != "" {
-			urls = append(urls, task.AudioURL)
-		}
-		return workflowSnapshot{result: WorkflowTaskResult{ID: task.ID, Status: workflowPublicStatus(task.Status), Progress: task.Progress, URLs: urls, Error: task.Error}, ref: task.WorkflowRef, upstreamID: workflowUpstreamID(task.ResponseBody), createdAt: task.CreatedAt, log: AICallLogInput{UserDisplayName: task.UserDisplayName, Model: task.Model, ChannelID: firstNonEmpty(task.ChannelID, task.UserChannelID), ChannelName: task.ChannelName}}, true, nil
+	task, found, err := repository.GetTaskForUser(userID, taskID)
+	if err != nil {
+		return workflowSnapshot{}, false, err
 	}
-	return workflowSnapshot{}, false, nil
+	if !found || task == nil {
+		return workflowSnapshot{}, false, nil
+	}
+	exec := parseTaskExecEnvelope(task.InputJSON)
+	urls := workflowURLsFromResultJSON(task.ResultJSON)
+	createdAt := ""
+	if !task.CreatedAt.IsZero() {
+		createdAt = task.CreatedAt.UTC().Format(time.RFC3339Nano)
+	}
+	return workflowSnapshot{
+		result: WorkflowTaskResult{
+			ID:       task.ID,
+			Status:   workflowPublicStatus(string(task.Status)),
+			Progress: task.Progress,
+			URLs:     urls,
+			Error:    task.Error,
+		},
+		upstreamID:     firstNonEmpty(task.ProviderRequestID, workflowUpstreamID(task.ResultJSON)),
+		billingOrderID: task.BillingOrderID,
+		createdAt:      createdAt,
+		log: AICallLogInput{
+			Model:       task.Model,
+			ChannelID:   firstNonEmpty(exec.ChannelID, exec.UserChannelID),
+			ChannelName: exec.ChannelName,
+		},
+	}, true, nil
+}
+
+func workflowURLsFromResultJSON(raw string) []string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	var payload map[string]any
+	if json.Unmarshal([]byte(raw), &payload) != nil || payload == nil {
+		return nil
+	}
+	if items, ok := payload["urls"].([]any); ok {
+		out := make([]string, 0, len(items))
+		for _, item := range items {
+			if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
+				out = append(out, strings.TrimSpace(s))
+			}
+		}
+		if len(out) > 0 {
+			return out
+		}
+	}
+	if items, ok := payload["image_urls"].([]any); ok {
+		out := make([]string, 0, len(items))
+		for _, item := range items {
+			if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
+				out = append(out, strings.TrimSpace(s))
+			}
+		}
+		if len(out) > 0 {
+			return out
+		}
+	}
+	for _, key := range []string{"image_url", "video_url", "audio_url", "url"} {
+		if s, _ := payload[key].(string); strings.TrimSpace(s) != "" {
+			return []string{strings.TrimSpace(s)}
+		}
+	}
+	return nil
 }
 
 func workflowPublicStatus(status string) string {
@@ -259,80 +346,98 @@ func workflowTaskID(userID, capability, clientID string) string {
 	return "wf-" + capability + "-" + uuid.NewString()
 }
 
-func workflowBillingName(ref WorkflowRef) string {
-	return fmt.Sprintf("workflow:%s:%s:%s:%s", ref.Scope, ref.ChannelID, ref.Kind, ref.WorkflowID)
+func storedWorkflowMatches(prior workflowSnapshot, channelID, modelName string) bool {
+	return strings.TrimSpace(prior.log.ChannelID) == strings.TrimSpace(channelID) && strings.TrimSpace(prior.log.Model) == strings.TrimSpace(modelName)
 }
 
-func parseWorkflowVideoSeconds(value string) (int64, error) {
-	var seconds int64
-	_, err := fmt.Sscan(strings.TrimSpace(value), &seconds)
-	if err != nil || seconds <= 0 {
-		return 0, err
-	}
-	return seconds, nil
-}
-
-func createWorkflowTaskRecord(user model.AuthUser, id string, resolved ResolvedWorkflow, input WorkflowRunInput, ref, billingOrderID string, credits float64) error {
-	channelID, userChannelID := "", ""
-	if input.Ref.Scope == "system" {
-		channelID = input.Ref.ChannelID
-	} else {
-		userChannelID = input.Ref.ChannelID
-	}
-	switch resolved.Entry.Capability {
+func createWorkflowTaskRecord(user model.AuthUser, id string, channel model.ModelChannel, entry model.WorkflowEntry, input WorkflowRunInput, billingOrderID string, credits float64, modelKey string) error {
+	_ = credits
+	modelName := adminFirstNonEmpty(modelKey, entry.Title)
+	taskType := ""
+	source := strings.TrimSpace(input.Source)
+	switch entry.Capability {
 	case "image":
-		source := "workflow"
-		if input.Source == "image-workbench" || input.Source == "canvas" {
-			source = input.Source
+		taskType = "canvas_image"
+		if source == "" {
+			source = "canvas"
 		}
-		_, err := CreateCanvasImageTask(CanvasImageTaskCreateInput{UserID: user.ID, UserDisplayName: user.Username, Source: source, SourceID: input.SourceID, NodeID: input.NodeID, ClientTaskID: id, Model: resolved.Entry.Title, ChannelID: channelID, UserChannelID: userChannelID, ChannelName: resolved.Channel.Name, WorkflowRef: ref, Credits: credits, BillingOrderID: billingOrderID, Prompt: input.Prompt})
-		return err
 	case "video":
-		source := "workflow"
-		if input.Source == "video-workbench" || input.Source == "canvas" {
-			source = input.Source
+		taskType = "canvas_video"
+		if source == "" {
+			source = "video-workbench"
 		}
-		_, err := CreateVideoTask(VideoTaskCreateInput{UserID: user.ID, UserDisplayName: user.Username, Source: source, SourceID: input.SourceID, ClientTaskID: id, Model: resolved.Entry.Title, ChannelID: channelID, UserChannelID: userChannelID, ChannelName: resolved.Channel.Name, WorkflowRef: ref, Credits: credits, BillingOrderID: billingOrderID, Status: "queued", Seconds: input.VideoSeconds, Size: input.Size})
-		return err
 	case "audio":
-		_, err := CreateCanvasAudioTask(CanvasAudioTaskCreateInput{UserID: user.ID, UserDisplayName: user.Username, SourceID: input.SourceID, NodeID: input.NodeID, ClientTaskID: id, Model: resolved.Entry.Title, ChannelID: channelID, UserChannelID: userChannelID, ChannelName: resolved.Channel.Name, WorkflowRef: ref, Credits: credits, BillingOrderID: billingOrderID, Prompt: input.Prompt})
+		taskType = "canvas_audio"
+		if source == "" {
+			source = "canvas"
+		}
+	default:
+		return errors.New("工作流用途无效")
+	}
+	exec := taskExecEnvelope{
+		ChannelID:   channel.ID,
+		ChannelName: channel.Name,
+		ModelKey:    modelName,
+		Source:      source,
+		SourceID:    strings.TrimSpace(input.SourceID),
+		NodeID:      strings.TrimSpace(input.NodeID),
+		ClientTaskID: strings.TrimSpace(id),
+		Capability:  entry.Capability,
+		Protocol:    entry.Provider,
+		Mode:        entry.Capability,
+		Seconds:     strings.TrimSpace(input.VideoSeconds),
+		Size:        strings.TrimSpace(input.Size),
+	}
+	inputJSON, err := withTaskExecEnvelope(map[string]any{
+		"workflow": true,
+		"prompt":   input.Prompt,
+		"config":   map[string]any{"channelId": channel.ID, "model": modelName},
+	}, exec)
+	if err != nil {
 		return err
 	}
-	return errors.New("工作流用途无效")
+	task := &model.Task{
+		ID:             id,
+		UserID:         user.ID,
+		ProjectID:      strings.TrimSpace(input.SourceID),
+		Type:           taskType,
+		Status:         model.TaskStatusQueued,
+		Prompt:         input.Prompt,
+		Provider:       entry.Provider,
+		Model:          modelName,
+		BillingOrderID: billingOrderID,
+		InputJSON:      inputJSON,
+		RouteRun:       1,
+	}
+	if err := repository.CreateTask(task); err != nil {
+		return err
+	}
+	if strings.TrimSpace(billingOrderID) != "" {
+		linkBillingOrderTaskID(billingOrderID, task.ID)
+	}
+	return nil
 }
 
 func markRunningHubTask(userID, taskID, upstreamID string) error {
-	encoded, _ := json.Marshal(map[string]string{"upstreamTaskId": upstreamID})
-	switch {
-	case strings.HasPrefix(taskID, "wf-image-"):
-		task, found, err := repository.GetUserCanvasImageTask(userID, taskID)
-		if err != nil || !found {
-			return errors.New("图片任务不存在")
-		}
-		task.Status, task.Progress, task.ResponseBody = "running", 10, string(encoded)
-		_, err = SaveCanvasImageTask(task)
-		return err
-	case strings.HasPrefix(taskID, "wf-video-"):
-		task, found, err := repository.GetUserVideoTask(userID, taskID)
-		if err != nil || !found {
-			return errors.New("视频任务不存在")
-		}
-		task.Status, task.Progress, task.UpstreamTaskID, task.UpdatedAt = "running", 10, upstreamID, now()
-		if task.Source == "canvas" || task.Source == "video-workbench" {
-			return repository.UpdateVideoTask(task)
-		}
-		_, err = repository.SaveVideoTask(task)
-		return err
-	case strings.HasPrefix(taskID, "wf-audio-"):
-		task, found, err := repository.GetUserCanvasAudioTask(userID, taskID)
-		if err != nil || !found {
-			return errors.New("音频任务不存在")
-		}
-		task.Status, task.Progress, task.ResponseBody = "running", 10, string(encoded)
-		_, err = SaveCanvasAudioTask(task)
+	task, found, err := repository.GetTaskForUser(userID, taskID)
+	if err != nil {
 		return err
 	}
-	return errors.New("工作流任务 ID 无效")
+	if !found || task == nil {
+		return errors.New("工作流任务不存在")
+	}
+	task.Status = model.TaskStatusRunning
+	task.Progress = 10
+	task.Stage = "工作流执行中"
+	task.ProviderRequestID = strings.TrimSpace(upstreamID)
+	task.PollStage = "poll"
+	raw, _ := json.Marshal(map[string]any{"upstreamTaskId": upstreamID})
+	task.ResultJSON = string(raw)
+	now := time.Now()
+	if task.StartedAt == nil {
+		task.StartedAt = &now
+	}
+	return repository.SaveTask(task)
 }
 
 func workflowUpstreamID(value string) string {
@@ -343,80 +448,39 @@ func workflowUpstreamID(value string) string {
 	return data.UpstreamTaskID
 }
 
-func pollRunningHubWorkflowTask(ctx context.Context, task repository.RunningHubWorkflowTask) error {
-	if started, parseErr := time.Parse(time.RFC3339Nano, task.CreatedAt); parseErr == nil && time.Since(started) > workflowTaskTimeout {
-		return finishWorkflowTask(task.ID, "failed", nil, "RunningHub 任务超过 1 小时仍未完成")
-	}
-	upstreamID := task.UpstreamTaskID
-	if !strings.HasPrefix(task.ID, "wf-video-") {
-		upstreamID = workflowUpstreamID(upstreamID)
-	}
-	if strings.TrimSpace(upstreamID) == "" {
-		return finishWorkflowTask(task.ID, "failed", nil, "RunningHub 上游任务 ID 无效")
-	}
-	var ref WorkflowRef
-	if err := json.Unmarshal([]byte(task.WorkflowRef), &ref); err != nil {
-		return finishWorkflowTask(task.ID, "failed", nil, "工作流任务配置无效")
-	}
-	resolved, err := resolveWorkflowForUser(model.AuthUser{ID: task.UserID}, ref, false)
-	if err != nil {
-		return finishWorkflowTask(task.ID, "failed", nil, err.Error())
-	}
-	var capture AICallLogInput
-	urls, done, pollErr := PollRunningHubTask(ctx, resolved.Channel, upstreamID, &capture)
-	if errors.Is(pollErr, errRunningHubTaskTerminal) {
-		failure := strings.TrimSpace(strings.TrimPrefix(pollErr.Error(), errRunningHubTaskTerminal.Error()+":"))
-		if failure == "" {
-			failure = errRunningHubTaskTerminal.Error()
-		}
-		return finishWorkflowTask(task.ID, "failed", nil, failure, &capture)
-	}
-	if done {
-		return finishWorkflowTask(task.ID, "completed", urls, "", &capture)
-	}
-	return pollErr
-}
-
 func finishWorkflowTask(taskID, status string, urls []string, failure string, captures ...*AICallLogInput) error {
 	preserveDataURLs := len(captures) > 0 && captures[0] != nil && strings.HasSuffix(captures[0].Endpoint, "/task/openapi/outputs")
 	if !preserveDataURLs && len(urls) > 0 && strings.HasPrefix(urls[0], "data:") {
 		urls = nil
 	}
-	changed, billingOrderID, rawRef, userID, err := repository.CompleteWorkflowTask(taskID, status, urls, failure)
+	changed, billingOrderID, channelID, userID, err := repository.CompleteWorkflowTask(taskID, status, urls, failure)
 	finishedAt := time.Now()
 	if err != nil || !changed {
 		return err
 	}
 	if billingOrderID != "" {
 		if status == "failed" {
-			if refundErr := RefundBillingOrder(billingOrderID, firstNonEmpty(failure, "工作流任务失败退款")); refundErr != nil {
+			if refundErr := RefundBilling(billingOrderID, firstNonEmpty(failure, "工作流任务失败退款")); refundErr != nil {
 				return refundErr
 			}
 		} else if status == "completed" {
-			actualSeconds := int64(0)
-			if strings.HasPrefix(taskID, "wf-video-") {
-				if task, found, lookupErr := repository.GetUserVideoTask(userID, taskID); lookupErr == nil && found {
-					if seconds, scanErr := parseWorkflowVideoSeconds(task.Seconds); scanErr == nil {
-						actualSeconds = seconds
-					}
-				}
-			}
-			if settleErr := SettleBillingOrder(billingOrderID, 0, nil, actualSeconds, 0); settleErr != nil {
+			if settleErr := settleWorkflowBilling(userID, taskID, billingOrderID, ""); settleErr != nil {
 				return settleErr
 			}
 		}
 	}
-	var ref WorkflowRef
-	_ = json.Unmarshal([]byte(rawRef), &ref)
 	if len(captures) > 0 && captures[0] == nil {
 		return nil
 	}
-	logInput := AICallLogInput{UserID: userID, Endpoint: "/api/v1/workflow-tasks/" + taskID, Method: "TASK", ChannelID: ref.ChannelID, RequestBody: rawRef, Status: 200}
+	logInput := AICallLogInput{UserID: userID, Endpoint: "/api/v1/tasks/" + taskID, Method: "TASK", ChannelID: channelID, RequestKind: model.AICallRequestKindCreate, StatusCode: 200}
 	if status == "failed" {
-		logInput.Status, logInput.Error = 0, failure
+		logInput.StatusCode, logInput.Error = 0, failure
 	}
 	if snapshot, found, lookupErr := workflowTaskSnapshot(userID, taskID); lookupErr == nil && found {
 		logInput.UserDisplayName, logInput.Model, logInput.ChannelName = snapshot.log.UserDisplayName, snapshot.log.Model, snapshot.log.ChannelName
+		if strings.TrimSpace(snapshot.log.ChannelID) != "" {
+			logInput.ChannelID = snapshot.log.ChannelID
+		}
 		if createdAt, parseErr := time.Parse(time.RFC3339Nano, snapshot.createdAt); parseErr == nil {
 			logInput.DurationMs = max(0, finishedAt.Sub(createdAt).Milliseconds())
 		}
@@ -436,8 +500,8 @@ func finishWorkflowTask(taskID, status string, urls []string, failure string, ca
 		if capture.ResponseBody != "" {
 			response["responseBody"] = json.RawMessage(capture.ResponseBody)
 		}
-		if capture.Status != 0 {
-			response["upstreamHttpStatus"] = capture.Status
+		if capture.StatusCode != 0 {
+			response["upstreamHttpStatus"] = capture.StatusCode
 		}
 	} else if request, found, lookupErr := repository.GetComfyBridgeRequestByTaskID(taskID); lookupErr == nil && found {
 		logInput.RequestBody = string(workflowLogJSON(request.PayloadJSON, ""))

@@ -47,32 +47,3 @@ func validateAdminStorageSettings(storage model.PrivateStorageSetting) error {
 	}
 	return nil
 }
-
-func archiveLegacyStorageProviders(saved, next model.PrivateStorageSetting) []model.StorageProvider {
-	activeID := ""
-	for _, provider := range next.Providers {
-		if provider.Enabled {
-			activeID = provider.ID
-			break
-		}
-	}
-	legacy := append([]model.StorageProvider{}, saved.LegacyProviders...)
-	seen := map[string]struct{}{}
-	for _, item := range legacy {
-		if item.ID != "" {
-			seen[item.ID] = struct{}{}
-		}
-	}
-	for _, provider := range saved.Providers {
-		if provider.ID == "" || provider.ID == activeID {
-			continue
-		}
-		if _, ok := seen[provider.ID]; ok {
-			continue
-		}
-		provider.Enabled = false
-		legacy = append(legacy, normalizeStorageProvider(provider))
-		seen[provider.ID] = struct{}{}
-	}
-	return legacy
-}

@@ -6,8 +6,6 @@ import (
 	"mfncanvas/model"
 )
 
-const ModelChannelProtocolMiniMax = "minimax"
-
 var miniMaxModels = [...]string{
 	"MiniMax-H3",
 	"speech-2.8-hd", "speech-2.8-turbo",
@@ -21,7 +19,12 @@ func MiniMaxModels() []string {
 }
 
 func IsMiniMaxChannel(channel model.ModelChannel) bool {
-	return strings.EqualFold(strings.TrimSpace(channel.Protocol), ModelChannelProtocolMiniMax)
+	for _, key := range channel.Models {
+		if IsMiniMaxTTSModelName(key) || IsMiniMaxH3ModelName(key) {
+			return true
+		}
+	}
+	return false
 }
 
 func IsMiniMaxH3ModelName(modelName string) bool {

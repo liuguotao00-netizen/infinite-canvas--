@@ -1,18 +1,13 @@
 package service
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"math/rand"
 	"net/http"
 	"net/url"
-	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -22,16 +17,33 @@ import (
 	"github.com/google/uuid"
 )
 
-var adminModelHTTPClient = &http.Client{Timeout: 30 * time.Second}
-
 func PublicSettings() (model.PublicSetting, error) {
 	settings, err := repository.GetSettings()
-	settings = normalizeSettings(settings)
-	settings.Public.ModelChannel.Channels = publicChannelInfos(settings.Private.Channels, settings.Public.ModelChannel.AvailableModels, settings.Public.ModelChannel.AvailableWorkflows)
-	if len(settings.Public.ModelChannel.AvailableModels) == 0 {
-		settings.Public.ModelChannel.AvailableModels = enabledChannelModels(settings.Private.Channels)
+	if err != nil {
+		return model.PublicSetting{}, err
 	}
-	return settings.Public, err
+	settings = normalizeSettings(settings)
+	settings, err = AttachSystemChannels(settings)
+	if err != nil {
+		return model.PublicSetting{}, err
+	}
+	channels, hydrateErr := hydrateChannelsFromChannelModels(settings.Private.Channels)
+	if hydrateErr != nil {
+		return model.PublicSetting{}, hydrateErr
+	}
+	settings.Private.Channels = channels
+	settings.Public = restrictPublicCatalogToChannels(settings.Public, channels)
+	settings.Public.ModelChannel.Channels = publicChannelInfos(settings.Private.Channels)
+	features, err := GetFeatureAvailability()
+	if err != nil {
+		return model.PublicSetting{}, err
+	}
+	settings.Public.Features = model.PublicFeatureAvailability{
+		FrontendModelsEnabled: features.FrontendModelsEnabled,
+		CustomChannelsEnabled: features.CustomChannelsEnabled,
+		CreditsEnabled:        features.CreditsEnabled,
+	}
+	return settings.Public, nil
 }
 
 // UserCanUseRemoteModelChannel 登录用户默认可使用云端渠道。
@@ -46,10 +58,21 @@ func UserCanUseLocalModelChannel(user model.AuthUser) bool {
 
 func AdminSettings() (model.Settings, error) {
 	settings, err := repository.GetSettings()
-	return hidePrivateAPIKeys(normalizeSettings(settings)), err
+	if err != nil {
+		return model.Settings{}, err
+	}
+	settings = normalizeSettings(settings)
+	settings, err = AttachSystemChannels(settings)
+	if err != nil {
+		return model.Settings{}, err
+	}
+	if err := AttachChannelModelInventoryStats(settings.Private.Channels); err != nil {
+		return model.Settings{}, err
+	}
+	return hidePrivateAPIKeys(settings), nil
 }
 
-// AdminSiteSettings 读取站点公告与首页走马灯配置。
+// AdminSiteSettings 读取首页走马灯配置。
 func AdminSiteSettings() (model.PublicSiteSetting, error) {
 	settings, err := repository.GetSettings()
 	if err != nil {
@@ -64,9 +87,6 @@ func SaveAdminSiteSettings(site model.PublicSiteSetting) (model.PublicSiteSettin
 	if err != nil {
 		return model.PublicSiteSetting{}, err
 	}
-	if site.Announcements != nil {
-		settings.Public.Site.Announcements = site.Announcements
-	}
 	if site.HomeBanners != nil {
 		settings.Public.Site.HomeBanners = site.HomeBanners
 	}
@@ -77,8 +97,8 @@ func SaveAdminSiteSettings(site model.PublicSiteSetting) (model.PublicSiteSettin
 	return settings.Public.Site, nil
 }
 
-// SaveAdminPublicSettings 只更新公开配置页负责的字段（开放模型、默认模型、提示词等），
-// 用户访问开关与站点展示保持原样。售价在 logical_models，不写 modelCosts。
+// SaveAdminPublicSettings 只更新公开配置页负责的字段（默认模型、提示词等），
+// 用户访问开关与站点展示保持原样。模型库存与跟随渠道售价真相在 channel_models；统一定价仍用 logical_models。
 func SaveAdminPublicSettings(public model.PublicSetting) (model.PublicSetting, error) {
 	settings, err := repository.GetSettings()
 	if err != nil {
@@ -87,9 +107,6 @@ func SaveAdminPublicSettings(public model.PublicSetting) (model.PublicSetting, e
 	settings = normalizeSettings(settings)
 	current := &settings.Public.ModelChannel
 	input := public.ModelChannel
-	current.AvailableModels = input.AvailableModels
-	current.AvailableWorkflows = input.AvailableWorkflows
-	current.ModelCosts = nil
 	current.DefaultModel = input.DefaultModel
 	current.DefaultImageModel = input.DefaultImageModel
 	current.DefaultVideoModel = input.DefaultVideoModel
@@ -103,8 +120,20 @@ func SaveAdminPublicSettings(public model.PublicSetting) (model.PublicSetting, e
 	current.NodeRegenerateBehavior = input.NodeRegenerateBehavior
 	current.SystemPrompt = input.SystemPrompt
 	current.SystemPrompts = input.SystemPrompts
+	if public.PluginCenterEnabled != nil {
+		settings.Public.PluginCenterEnabled = public.PluginCenterEnabled
+	}
 	settings = normalizeSettings(settings)
-	settings.Public.ModelChannel.Channels = publicChannelInfos(settings.Private.Channels, settings.Public.ModelChannel.AvailableModels, settings.Public.ModelChannel.AvailableWorkflows)
+	channels, err := LoadSystemChannels()
+	if err != nil {
+		return model.PublicSetting{}, err
+	}
+	channels, err = hydrateChannelsFromChannelModels(channels)
+	if err != nil {
+		return model.PublicSetting{}, err
+	}
+	settings.Public = restrictPublicCatalogToChannels(settings.Public, channels)
+	settings.Public.ModelChannel.Channels = publicChannelInfos(channels)
 	result, err := repository.SaveSettings(settings, now())
 	if err != nil {
 		return model.PublicSetting{}, err
@@ -143,7 +172,6 @@ func SaveAdminStorageSettings(input model.Settings) (model.Settings, error) {
 	incoming := normalizePrivateStorageSetting(input.Private.Storage)
 	incoming.AllowUserGlobalProvider = false
 	incoming.Providers = hardCutPrivateStorageProviders(incoming.Providers)
-	incoming.LegacyProviders = archiveLegacyStorageProviders(saved.Private.Storage, incoming)
 	incoming.Mode = storageEffectiveMode(incoming)
 	if err := validateEnabledStorageProviderTypes(incoming.Providers); err != nil {
 		return model.Settings{}, err
@@ -163,28 +191,46 @@ func SaveAdminStorageSettings(input model.Settings) (model.Settings, error) {
 	return hidePrivateAPIKeys(result), err
 }
 
-// SaveAdminChannelSettings 只更新模型渠道，并同步清理已失效的公开可用模型。
+// SaveAdminChannelSettings 只更新模型渠道（写 model_channels）。
 func SaveAdminChannelSettings(input model.Settings) (model.Settings, error) {
 	saved, err := repository.GetSettings()
 	if err != nil {
 		return model.Settings{}, err
 	}
 	saved = normalizeSettings(saved)
+	saved, err = AttachSystemChannels(saved)
+	if err != nil {
+		return model.Settings{}, err
+	}
 	settings := saved
 	settings.Private.Channels = input.Private.Channels
 	settings = normalizeSettings(settings)
-	for _, channel := range settings.Private.Channels {
-		if _, err := ParameterTranslationModels(channel.ParameterTranslation); err != nil {
-			return model.Settings{}, fmt.Errorf("渠道 %s：%w", channel.Name, err)
-		}
+	for i := range settings.Private.Channels {
+		// 库存真相在 channel_models；保存渠道时忽略表单 models，避免覆盖。
+		settings.Private.Channels[i].Models = nil
+		settings.Private.Channels[i].ModelCapabilities = nil
 	}
 	keepPrivateAPIKeys(&settings, saved)
-	settings.Public.ModelChannel.AvailableModels = filterEnabledModels(settings.Public.ModelChannel.AvailableModels, collectChannelModels(settings.Private.Channels))
+	if err := repository.ReplaceModelChannels(settings.Private.Channels); err != nil {
+		return model.Settings{}, err
+	}
+	for _, channel := range settings.Private.Channels {
+		if err := refreshChannelModelsCache(channel.ID); err != nil {
+			return model.Settings{}, err
+		}
+	}
+	hydrated, err := LoadSystemChannels()
+	if err != nil {
+		return model.Settings{}, err
+	}
+	_ = AttachChannelModelInventoryStats(hydrated)
+	settings.Private.Channels = hydrated
+	settings.Public.ModelChannel.Channels = publicChannelInfos(settings.Private.Channels)
 	result, err := repository.SaveSettings(settings, now())
 	if err != nil {
 		return hidePrivateAPIKeys(result), err
 	}
-	// 渠道保存后把新模型补进模型管理（只增不改价格）
+	result.Private.Channels = settings.Private.Channels
 	_, _ = SyncLogicalModelsFromChannels()
 	return hidePrivateAPIKeys(result), nil
 }
@@ -195,18 +241,18 @@ func SaveSettings(settings model.Settings) (model.Settings, error) {
 		return model.Settings{}, err
 	}
 	saved = normalizeSettings(saved)
+	saved, err = AttachSystemChannels(saved)
+	if err != nil {
+		return model.Settings{}, err
+	}
 	// 公开配置与站点展示由独立的公开配置模块维护，系统设置保存时只更新私有配置。
 	settings.Public = saved.Public
+	// 渠道只走 SaveAdminChannelSettings / model_channels，通用 SaveSettings 不改渠道。
+	settings.Private.Channels = saved.Private.Channels
 	settings = normalizeSettings(settings)
 	keepPrivateAPIKeys(&settings, saved)
 	keepPrivateAuthSecrets(&settings, saved)
 	keepPrivateStorageSecrets(&settings, saved)
-	keepPrivatePaymentSecrets(&settings, saved)
-	for _, channel := range settings.Private.Channels {
-		if _, err := ParameterTranslationModels(channel.ParameterTranslation); err != nil {
-			return model.Settings{}, fmt.Errorf("渠道 %s：%w", channel.Name, err)
-		}
-	}
 	if err := validateEnabledStorageProviderTypes(settings.Private.Storage.Providers); err != nil {
 		return model.Settings{}, err
 	}
@@ -215,15 +261,8 @@ func SaveSettings(settings model.Settings) (model.Settings, error) {
 		RefreshStorageCapacityScheduler()
 		RefreshAILogCleanupScheduler()
 	}
+	result.Private.Channels = settings.Private.Channels
 	return hidePrivateAPIKeys(result), err
-}
-
-func AdminChannelModels(index *int, channel model.ModelChannel) ([]string, error) {
-	resolved, err := resolveAdminChannel(index, channel)
-	if err != nil {
-		return nil, err
-	}
-	return fetchAdminChannelModels(resolved)
 }
 
 func AdminTestChannelModel(index *int, channel model.ModelChannel, modelName string) (string, error) {
@@ -231,38 +270,17 @@ func AdminTestChannelModel(index *int, channel model.ModelChannel, modelName str
 	if err != nil {
 		return "", err
 	}
-	translation, err := NewParameterTranslation(resolved, modelName, map[string]any{"prompt": "test", "count": 1})
-	if err != nil {
-		return "", err
-	}
-	if translation != nil {
-		kind := resolved.ModelCapabilities[modelName]
-		if kind == "" {
-			kind = "image"
-		}
-		result, err := translation.Send(context.Background(), kind, false, "")
-		if err != nil {
-			return "", err
-		}
-		if len(result.TaskIDs) > 0 {
-			return "自定义请求已提交，接口返回任务 ID", nil
-		}
-		return "自定义请求调用成功", nil
-	}
-	if adapter, ok := matchModelProtocol(modelConfigTestRules, resolved, modelName); ok {
-		return adapter.testModel(resolved, modelName)
-	}
 	return testAdminChannelModel(resolved, modelName)
 }
 
 func normalizeSettings(settings model.Settings) model.Settings {
 	settings.Private = normalizePrivateSetting(settings.Private)
-	settings.Public = normalizePublicSettingWithChannels(settings.Public, settings.Private.Channels)
+	settings.Public = normalizePublicSetting(settings.Public)
 	return settings
 }
 
 func normalizePublicSetting(setting model.PublicSetting) model.PublicSetting {
-	return normalizePublicSettingWithChannels(setting, nil)
+	return normalizePublicSettingFields(setting)
 }
 
 func DefaultSystemPrompts() model.SystemPromptSetting {
@@ -313,15 +331,6 @@ func DefaultSystemPrompts() model.SystemPromptSetting {
 	}
 }
 
-func DefaultSiteAnnouncements() []model.SiteAnnouncement {
-	return []model.SiteAnnouncement{
-		{Content: "TokenDance X 百亿 Token 补贴，一键登录即可接入，SD 2 Mini 低至 0.09元/秒 [查看详情](https://tokendance.space/)", Enabled: true},
-		{Content: "没烦恼创作现已支持 RunningHub X ComfyUI 工作流", Enabled: true},
-		{Content: "微信交流群现已开放 [扫码加入](https://qr.tdeh.uk/ai)", Enabled: true},
-		{Content: "选生图、视频 API 前，先用 [模真真](https://mozhenzhen.com/go/mfncanvas) 免费查真假、比价格", Enabled: true},
-	}
-}
-
 func DefaultSiteHomeBanners() []model.SiteHomeBanner {
 	return []model.SiteHomeBanner{
 		{ImageURL: "/banners/88.webp", Alt: "没烦恼创作 1", Enabled: true},
@@ -329,22 +338,10 @@ func DefaultSiteHomeBanners() []model.SiteHomeBanner {
 	}
 }
 
-// normalizeSiteSetting 规整站点公告与首页走马灯；
-// 字段为 nil 表示从未配置过，使用内置默认值，显式保存空数组则表示清空。
+// normalizeSiteSetting 规整首页走马灯；
+// HomeBanners 为 nil 表示从未配置过，使用内置默认值，显式保存空数组则表示清空。
+// 旧 JSON 中的 announcements 字段在反序列化时被忽略。
 func normalizeSiteSetting(setting model.PublicSiteSetting) model.PublicSiteSetting {
-	if setting.Announcements == nil {
-		setting.Announcements = DefaultSiteAnnouncements()
-	} else {
-		announcements := make([]model.SiteAnnouncement, 0, len(setting.Announcements))
-		for _, item := range setting.Announcements {
-			content := strings.TrimSpace(item.Content)
-			if content == "" {
-				continue
-			}
-			announcements = append(announcements, model.SiteAnnouncement{Content: content, Enabled: item.Enabled})
-		}
-		setting.Announcements = announcements
-	}
 	if setting.HomeBanners == nil {
 		setting.HomeBanners = DefaultSiteHomeBanners()
 	} else {
@@ -367,15 +364,12 @@ func normalizeSiteSetting(setting model.PublicSiteSetting) model.PublicSiteSetti
 	return setting
 }
 
-func normalizePublicSettingWithChannels(setting model.PublicSetting, channels []model.ModelChannel) model.PublicSetting {
+func normalizePublicSettingFields(setting model.PublicSetting) model.PublicSetting {
+	if setting.PluginCenterEnabled == nil {
+		enabled := true
+		setting.PluginCenterEnabled = &enabled
+	}
 	setting.Site = normalizeSiteSetting(setting.Site)
-	if setting.ModelChannel.AvailableModels == nil {
-		setting.ModelChannel.AvailableModels = []string{}
-	}
-	if setting.ModelChannel.AvailableWorkflows == nil {
-		setting.ModelChannel.AvailableWorkflows = []string{}
-	}
-	setting.ModelChannel.ModelCosts = nil
 	if setting.ModelChannel.Channels == nil {
 		setting.ModelChannel.Channels = []model.PublicModelChannelInfo{}
 	}
@@ -395,24 +389,45 @@ func normalizePublicSettingWithChannels(setting model.PublicSetting, channels []
 		setting.ModelChannel.SystemPrompts.WorkflowAgent = DefaultSystemPrompts().WorkflowAgent
 	}
 	setting.Auth = normalizePublicAuthSetting(setting.Auth)
-	setting.ModelChannel.AvailableModels = filterEnabledModels(setting.ModelChannel.AvailableModels, enabledChannelModels(channels))
-	workflows := []string{}
+	if setting.PluginCenterEnabled == nil {
+		enabled := true
+		setting.PluginCenterEnabled = &enabled
+	}
+	return setting
+}
+
+// restrictPublicCatalogToChannels 用已装载的渠道库存收口默认模型。
+func restrictPublicCatalogToChannels(setting model.PublicSetting, channels []model.ModelChannel) model.PublicSetting {
+	setting.ModelChannel.DefaultTextModel = repairDefaultModel(setting.ModelChannel.DefaultTextModel, modelsWithCapability(channels, "text"), nil)
+	setting.ModelChannel.DefaultImageModel = repairDefaultModel(setting.ModelChannel.DefaultImageModel, modelsWithCapability(channels, "image"), nil)
+	setting.ModelChannel.DefaultVideoModel = repairDefaultModel(setting.ModelChannel.DefaultVideoModel, modelsWithCapability(channels, "video"), nil)
+	setting.ModelChannel.DefaultAudioModel = repairDefaultModel(setting.ModelChannel.DefaultAudioModel, modelsWithCapability(channels, "audio"), nil)
+	setting.ModelChannel.DefaultModel = repairDefaultModel(setting.ModelChannel.DefaultModel, modelsWithCapability(channels, "text"), nil)
+	return setting
+}
+
+func modelsWithCapability(channels []model.ModelChannel, capability string) []string {
+	capability = strings.ToLower(strings.TrimSpace(capability))
+	out := []string{}
 	for _, channel := range channels {
-		if !isWorkflowChannelProtocol(channel.Protocol) {
+		if !channel.Enabled {
 			continue
 		}
-		for _, entry := range channel.Workflows {
-			if entry.Enabled && entry.Provider == channel.Protocol {
-				workflows = append(workflows, workflowBillingName(WorkflowRef{Scope: "system", ChannelID: channel.ID, Kind: entry.Kind, WorkflowID: entry.WorkflowID}))
+		for _, key := range channel.Models {
+			key = strings.TrimSpace(key)
+			if key == "" {
+				continue
+			}
+			got := ""
+			if channel.ModelCapabilities != nil {
+				got = strings.ToLower(strings.TrimSpace(channel.ModelCapabilities[key]))
+			}
+			if got == capability {
+				out = append(out, key)
 			}
 		}
 	}
-	setting.ModelChannel.AvailableWorkflows = filterEnabledModels(setting.ModelChannel.AvailableWorkflows, workflows)
-	setting.ModelChannel.DefaultTextModel = repairDefaultModel(setting.ModelChannel.DefaultTextModel, setting.ModelChannel.AvailableModels, isTextModelName)
-	setting.ModelChannel.DefaultImageModel = repairDefaultModel(setting.ModelChannel.DefaultImageModel, setting.ModelChannel.AvailableModels, isImageModelName)
-	setting.ModelChannel.DefaultVideoModel = repairDefaultModel(setting.ModelChannel.DefaultVideoModel, setting.ModelChannel.AvailableModels, isVideoModelName)
-	setting.ModelChannel.DefaultModel = repairDefaultModel(setting.ModelChannel.DefaultModel, setting.ModelChannel.AvailableModels, isTextModelName)
-	return setting
+	return uniqueModelNames(out)
 }
 
 func normalizePrivateSetting(setting model.PrivateSetting) model.PrivateSetting {
@@ -425,21 +440,7 @@ func normalizePrivateSetting(setting model.PrivateSetting) model.PrivateSetting 
 	setting.Auth.Sms = normalizeSmsAuthSetting(setting.Auth.Sms)
 	setting.Payment = normalizePrivatePaymentSetting(setting.Payment)
 	for i := range setting.Channels {
-		if setting.Channels[i].Protocol == "" {
-			setting.Channels[i].Protocol = "openai"
-		}
-		if setting.Channels[i].ID == "" {
-			setting.Channels[i].ID = stableModelChannelID(setting.Channels[i])
-		}
-		if setting.Channels[i].Models == nil {
-			setting.Channels[i].Models = []string{}
-		}
-		if setting.Channels[i].Weight <= 0 {
-			setting.Channels[i].Weight = 1
-		}
-		if setting.Channels[i].Timeout <= 0 {
-			setting.Channels[i].Timeout = 600
-		}
+		setting.Channels[i] = normalizeModelChannel(setting.Channels[i])
 	}
 	return setting
 }
@@ -452,34 +453,39 @@ func hidePrivateAPIKeys(settings model.Settings) model.Settings {
 	for i := range settings.Private.Storage.Providers {
 		settings.Private.Storage.Providers[i].SecretAccessKey = ""
 	}
-	settings = hidePrivateSmsSecrets(settings)
-	return hidePrivatePaymentSecrets(settings)
+	return hidePrivateSmsSecrets(settings)
 }
 
 func keepPrivateAPIKeys(settings *model.Settings, saved model.Settings) {
 	for i := range settings.Private.Channels {
-		if !isWorkflowChannelProtocol(settings.Private.Channels[i].Protocol) {
-			if strings.TrimSpace(settings.Private.Channels[i].APIKey) != "" {
-				continue
-			}
-			if channel, ok := findSavedChannel(settings.Private.Channels[i], saved.Private.Channels, i); ok {
-				settings.Private.Channels[i].APIKey = channel.APIKey
-			}
+		current := &settings.Private.Channels[i]
+		savedChannel, ok := savedChannelByID(current.ID, saved.Private.Channels)
+		if !ok {
+			savedChannel, ok = findSavedChannel(*current, saved.Private.Channels, i)
+		}
+		if !ok {
 			continue
 		}
-		for _, channel := range saved.Private.Channels {
-			if channel.ID != settings.Private.Channels[i].ID || channel.Protocol != settings.Private.Channels[i].Protocol {
-				continue
-			}
-			if strings.TrimSpace(settings.Private.Channels[i].APIKey) == "" {
-				settings.Private.Channels[i].APIKey = channel.APIKey
-			}
-			if strings.TrimSpace(settings.Private.Channels[i].UploadAPIKey) == "" {
-				settings.Private.Channels[i].UploadAPIKey = channel.UploadAPIKey
-			}
-			break
+		if strings.TrimSpace(current.APIKey) == "" {
+			current.APIKey = savedChannel.APIKey
+		}
+		if strings.TrimSpace(current.UploadAPIKey) == "" {
+			current.UploadAPIKey = savedChannel.UploadAPIKey
 		}
 	}
+}
+
+func savedChannelByID(id string, saved []model.ModelChannel) (model.ModelChannel, bool) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return model.ModelChannel{}, false
+	}
+	for _, item := range saved {
+		if item.ID == id {
+			return item, true
+		}
+	}
+	return model.ModelChannel{}, false
 }
 
 func keepPrivateAuthSecrets(settings *model.Settings, saved model.Settings) {
@@ -503,41 +509,14 @@ func SelectModelChannel(modelName string) (model.ModelChannel, error) {
 }
 
 func SelectModelChannelForModel(modelName string, channelID string, publicOnly bool) (model.ModelChannel, error) {
-	settings, err := repository.GetSettings()
+	_ = publicOnly
+	modelName = strings.TrimSpace(modelName)
+	// 影策硬切：供应图选路；创作可见性由 model-catalog / channel_models 启用行决定。
+	routed, err := ResolveModelChannelViaSupplyGraph(modelName, channelID)
 	if err != nil {
 		return model.ModelChannel{}, err
 	}
-	privateChannels := normalizePrivateSetting(settings.Private).Channels
-	if publicOnly && len(settings.Public.ModelChannel.AvailableModels) > 0 {
-		selected := filterEnabledModels(settings.Public.ModelChannel.AvailableModels, enabledChannelModels(privateChannels))
-		if len(selected) > 0 && !slices.Contains(selected, modelName) {
-			return model.ModelChannel{}, safeMessageError{message: "模型未开放"}
-		}
-	}
-	channels := modelChannelsForModel(privateChannels, modelName)
-	if len(channels) == 0 {
-		return model.ModelChannel{}, errors.New("没有可用模型渠道")
-	}
-	if strings.TrimSpace(channelID) != "" {
-		for _, channel := range channels {
-			if channel.ID == channelID {
-				return channel, nil
-			}
-		}
-		return model.ModelChannel{}, errors.New("指定模型渠道不可用")
-	}
-	total := 0
-	for _, channel := range channels {
-		total += channel.Weight
-	}
-	hit := rand.Intn(total)
-	for _, channel := range channels {
-		hit -= channel.Weight
-		if hit < 0 {
-			return channel, nil
-		}
-	}
-	return channels[0], nil
+	return routed.Channel, nil
 }
 
 func HTTPClientForChannel(channel model.ModelChannel) *http.Client {
@@ -549,7 +528,10 @@ func HTTPClientForChannel(channel model.ModelChannel) *http.Client {
 }
 
 func BuildModelChannelURL(channel model.ModelChannel, path string) string {
-	return modelProtocolForChannel(channel).buildURL(channel, path)
+	if IsGeminiChannel(channel) {
+		return BuildGeminiChannelURL(channel, path)
+	}
+	return buildOpenAIModelChannelURL(channel, path)
 }
 
 func buildOpenAIModelChannelURL(channel model.ModelChannel, path string) string {
@@ -583,39 +565,6 @@ func normalizeModelChannelBaseURL(baseURL string) string {
 	return baseURL
 }
 
-func isArkAgentPlanChannel(channel model.ModelChannel) bool {
-	if !IsArkChannel(channel) {
-		return false
-	}
-	baseURL := strings.ToLower(normalizeModelChannelBaseURL(channel.BaseURL))
-	return strings.HasSuffix(baseURL, "/api/plan/v3")
-}
-
-func enabledChannelModels(channels []model.ModelChannel) []string {
-	models := []string{}
-	for _, channel := range channels {
-		if !channel.Enabled || isWorkflowChannelProtocol(channel.Protocol) {
-			continue
-		}
-		models = append(models, channel.Models...)
-	}
-	return uniqueModelNames(models)
-}
-
-func filterEnabledModels(models []string, options []string) []string {
-	allowed := map[string]bool{}
-	for _, modelName := range options {
-		allowed[modelName] = true
-	}
-	result := []string{}
-	for _, modelName := range uniqueModelNames(models) {
-		if allowed[modelName] {
-			result = append(result, modelName)
-		}
-	}
-	return result
-}
-
 func uniqueModelNames(models []string) []string {
 	result := []string{}
 	seen := map[string]bool{}
@@ -637,9 +586,11 @@ func repairDefaultModel(current string, models []string, preferred func(string) 
 			return current
 		}
 	}
-	for _, item := range models {
-		if preferred(item) {
-			return item
+	if preferred != nil {
+		for _, item := range models {
+			if preferred(item) {
+				return item
+			}
 		}
 	}
 	if len(models) > 0 {
@@ -648,38 +599,13 @@ func repairDefaultModel(current string, models []string, preferred func(string) 
 	return ""
 }
 
-func isVideoModelName(modelName string) bool {
-	name := strings.ToLower(strings.TrimSpace(modelName))
-	if kind := AutoDLModelKind(modelName); kind != "unsupported" {
-		return kind == "video"
-	}
-	return name == "magi-2" || name == "apimart-zoe" || name == "minimax-h3" || strings.Contains(name, "seedance") || strings.Contains(name, "video") || (strings.Contains(name, "sd") && !strings.Contains(name, "sdxl"))
-}
-
-func isImageModelName(modelName string) bool {
-	if AutoDLModelKind(modelName) != "unsupported" {
-		return false
-	}
-	name := strings.ToLower(strings.TrimSpace(modelName))
-	return strings.Contains(name, "seedream") || strings.Contains(name, "gpt-image") || strings.Contains(name, "image")
-}
-
-func isTextModelName(modelName string) bool {
-	return AutoDLModelKind(modelName) != "audio" && !isImageModelName(modelName) && !isVideoModelName(modelName)
-}
-
 func normalizeModelChannel(channel model.ModelChannel) model.ModelChannel {
-	if channel.Protocol == "" {
-		channel.Protocol = "openai"
-	}
+	channel.APIFormat = normalizeChannelAPIFormat(channel.APIFormat)
 	if channel.ID == "" {
 		channel.ID = stableModelChannelID(channel)
 	}
 	if channel.Models == nil {
 		channel.Models = []string{}
-	}
-	if channel.Weight <= 0 {
-		channel.Weight = 1
 	}
 	if channel.Timeout <= 0 {
 		channel.Timeout = 600
@@ -687,18 +613,13 @@ func normalizeModelChannel(channel model.ModelChannel) model.ModelChannel {
 	return channel
 }
 
-func isWorkflowChannelProtocol(protocol string) bool {
-	return protocol == "runninghub" || protocol == "comfyui"
-}
-
 func resolveAdminChannel(index *int, channel model.ModelChannel) (model.ModelChannel, error) {
 	resolved := normalizeModelChannel(channel)
 	if strings.TrimSpace(resolved.APIKey) == "" {
-		settings, err := repository.GetSettings()
+		saved, err := LoadSystemChannels()
 		if err != nil {
 			return model.ModelChannel{}, err
 		}
-		saved := normalizePrivateSetting(settings.Private).Channels
 		if index != nil && *index >= 0 && *index < len(saved) {
 			if resolved.APIKey == "" {
 				resolved.APIKey = saved[*index].APIKey
@@ -725,378 +646,7 @@ func resolveAdminChannel(index *int, channel model.ModelChannel) (model.ModelCha
 	return resolved, nil
 }
 
-func fetchAdminChannelModels(channel model.ModelChannel) ([]string, error) {
-	adapter, _ := matchModelProtocol(modelDiscoveryRules, channel, "")
-	return adapter.models(channel)
-}
-
-func fetchOpenAIAdminChannelModels(channel model.ModelChannel) ([]string, error) {
-	request, err := http.NewRequest(http.MethodGet, BuildModelChannelURL(channel, "/models"), nil)
-	if err != nil {
-		return nil, err
-	}
-	SetModelChannelAuthHeader(request, channel)
-	response, err := adminModelHTTPClient.Do(request)
-	if err != nil {
-		return nil, safeMessageError{message: "读取模型失败：上游接口无响应或网络不可达"}
-	}
-	defer response.Body.Close()
-	body, _ := io.ReadAll(response.Body)
-	if response.StatusCode >= http.StatusBadRequest {
-		if response.StatusCode == http.StatusNotFound && isArkAgentPlanChannel(channel) {
-			return nil, safeMessageError{message: "火山方舟 Agent Plan 未提供 OpenAI /models 模型列表接口，请手动填写模型名称，例如 doubao-seedance-2.0。"}
-		}
-		return nil, readAdminChannelError(body, response.StatusCode, "读取模型失败")
-	}
-	var payload struct {
-		Data []struct {
-			ID string `json:"id"`
-		} `json:"data"`
-	}
-	_ = json.Unmarshal(body, &payload)
-	result := make([]string, 0, len(payload.Data))
-	for _, item := range payload.Data {
-		if strings.TrimSpace(item.ID) != "" {
-			result = append(result, item.ID)
-		}
-	}
-	sort.Strings(result)
-	return result, nil
-}
-
-func isKIEAdminChannel(channel model.ModelChannel) bool {
-	protocol := strings.ToLower(strings.TrimSpace(channel.Protocol))
-	baseURL := strings.ToLower(strings.TrimSpace(channel.BaseURL))
-	return protocol == "kie" || strings.Contains(baseURL, "kie.ai")
-}
-
-func kieMarketModels() []string {
-	return []string{
-		"bytedance/seedream",
-		"bytedance/seedream-v4-text-to-image",
-		"bytedance/seedream-v4-edit",
-		"seedream/4.5-text-to-image",
-		"seedream/4.5-edit",
-		"seedream/5-lite-text-to-image",
-		"seedream/5-lite-image-to-image",
-		"seedream/5-pro-text-to-image",
-		"seedream/5-pro-image-to-image",
-		"seedream/5-pro-layer-decomposition",
-		"z-image",
-		"nano-banana-2",
-		"nano-banana-2-lite",
-		"google/imagen4-fast",
-		"google/imagen4-ultra",
-		"google/imagen4",
-		"google/nano-banana-edit",
-		"google/nano-banana",
-		"nano-banana-pro",
-		"flux-2/pro-image-to-image",
-		"flux-2/pro-text-to-image",
-		"flux-2/flex-image-to-image",
-		"flux-2/flex-text-to-image",
-		"grok-imagine-image-2-0/text-to-image",
-		"grok-imagine/text-to-image",
-		"grok-imagine/image-to-image",
-		"gpt-image/1.5-text-to-image",
-		"gpt-image/1.5-image-to-image",
-		"gpt-image-2-text-to-image",
-		"gpt-image-2-image-to-image",
-		"topaz/image-upscale",
-		"recraft/remove-background",
-		"recraft/crisp-upscale",
-		"ideogram/character-edit",
-		"ideogram/character-remix",
-		"ideogram/character",
-		"ideogram/v3-text-to-image",
-		"ideogram/v3-edit",
-		"ideogram/v3-remix",
-		"qwen/text-to-image",
-		"qwen/image-to-image",
-		"qwen/image-edit",
-		"qwen2/image-edit",
-		"qwen2/text-to-image",
-		"wan/2-7-image",
-		"wan/2-7-image-pro",
-		"grok-imagine/text-to-video",
-		"grok-imagine/image-to-video",
-		"grok-imagine/upscale",
-		"grok-imagine/extend",
-		"grok-imagine-video-1-5-preview",
-		"minimax-h3/text-to-video",
-		"minimax-h3/image-to-video",
-		"minimax-h3/reference-to-video",
-		"kling-2.6/text-to-video",
-		"kling-2.6/image-to-video",
-		"kling/v2-5-turbo-image-to-video-pro",
-		"kling/v2-5-turbo-text-to-video-pro",
-		"kling/ai-avatar-standard",
-		"kling/ai-avatar-pro",
-		"kling/v2-1-master-image-to-video",
-		"kling/v2-1-master-text-to-video",
-		"kling/v2-1-pro",
-		"kling/v2-1-standard",
-		"kling-2.6/motion-control",
-		"kling-3.0/motion-control",
-		"kling-3.0/video",
-		"kling-3.0-omni/text-to-video",
-		"kling-3.0-omni/image-to-video",
-		"kling-3.0-omni/reference-to-video",
-		"kling-3.0-omni/transformation",
-		"kling/v3-turbo-text-to-video",
-		"kling/v3-turbo-image-to-video",
-		"bytedance/seedance-2",
-		"bytedance/seedance-2-fast",
-		"bytedance/seedance-2-mini",
-		"bytedance/seedance-1.5-pro",
-		"bytedance/v1-pro-fast-image-to-video",
-		"bytedance/v1-pro-image-to-video",
-		"bytedance/v1-pro-text-to-video",
-		"bytedance/v1-lite-image-to-video",
-		"bytedance/v1-lite-text-to-video",
-		"hailuo/2-3-image-to-video-pro",
-		"hailuo/2-3-image-to-video-standard",
-		"hailuo/02-text-to-video-pro",
-		"hailuo/02-image-to-video-pro",
-		"hailuo/02-text-to-video-standard",
-		"hailuo/02-image-to-video-standard",
-		"wan/2-2-a14b-image-to-video-turbo",
-		"wan/2-2-a14b-speech-to-video-turbo",
-		"wan/2-2-a14b-text-to-video-turbo",
-		"wan/2-2-animate-move",
-		"wan/2-2-animate-replace",
-		"wan/2-6-image-to-video",
-		"wan/2-6-text-to-video",
-		"wan/2-6-video-to-video",
-		"wan/2-6-flash-image-to-video",
-		"wan/2-6-flash-video-to-video",
-		"wan/2-5-image-to-video",
-		"wan/2-5-text-to-video",
-		"wan/2-7-text-to-video",
-		"wan/2-7-image-to-video",
-		"wan/2-7-videoedit",
-		"wan/2-7-r2v",
-		"topaz/video-upscale",
-		"infinitalk/from-audio",
-		"happyhorse/text-to-video",
-		"happyhorse/image-to-video",
-		"happyhorse/reference-to-video",
-		"happyhorse/video-edit",
-		"happyhorse-1-1/text-to-video",
-		"happyhorse-1-1/image-to-video",
-		"happyhorse-1-1/reference-to-video",
-		"happyhorse-1-1/text-to-video",
-		"happyhorse-1-1/image-to-video",
-		"happyhorse-1-1/reference-to-video",
-		"gemini-omni-video",
-	}
-}
-
 func testAdminChannelModel(channel model.ModelChannel, modelName string) (string, error) {
-	if strings.TrimSpace(modelName) == "" {
-		return "", errors.New("缺少模型名称")
-	}
-	adapter, _ := matchModelProtocol(modelGenerationTestRules, channel, modelName)
-	return adapter.testModel(channel, modelName)
-}
-
-func testOpenAIChannelModel(channel model.ModelChannel, modelName string) (string, error) {
-	body, _ := json.Marshal(map[string]any{
-		"model": modelName,
-		"messages": []map[string]string{{
-			"role":    "user",
-			"content": "hi",
-		}},
-	})
-	request, err := http.NewRequest(http.MethodPost, BuildModelChannelURL(channel, "/chat/completions"), strings.NewReader(string(body)))
-	if err != nil {
-		return "", err
-	}
-	request.Header.Set("Authorization", "Bearer "+channel.APIKey)
-	request.Header.Set("Content-Type", "application/json")
-	response, err := adminModelHTTPClient.Do(request)
-	if err != nil {
-		return "", safeMessageError{message: "测试失败：上游接口无响应或网络不可达"}
-	}
-	defer response.Body.Close()
-	responseBody, _ := io.ReadAll(response.Body)
-	if response.StatusCode >= http.StatusBadRequest {
-		return "", readAdminChannelError(responseBody, response.StatusCode, "测试失败")
-	}
-	var payload struct {
-		Choices []struct {
-			Message struct {
-				Content string `json:"content"`
-			} `json:"message"`
-		} `json:"choices"`
-	}
-	_ = json.Unmarshal(responseBody, &payload)
-	if len(payload.Choices) > 0 && strings.TrimSpace(payload.Choices[0].Message.Content) != "" {
-		return payload.Choices[0].Message.Content, nil
-	}
-	return "ok", nil
-}
-
-func fetchGeminiAdminChannelModels(channel model.ModelChannel) ([]string, error) {
-	result := []string{}
-	pageToken := ""
-	for {
-		path := "/v1beta/models"
-		if pageToken != "" {
-			path += "?pageToken=" + url.QueryEscape(pageToken)
-		}
-		request, err := http.NewRequest(http.MethodGet, BuildGeminiChannelURL(channel, path), nil)
-		if err != nil {
-			return nil, err
-		}
-		SetModelChannelAuthHeader(request, channel)
-		response, err := adminModelHTTPClient.Do(request)
-		if err != nil {
-			return nil, safeMessageError{message: "读取模型失败：上游接口无响应或网络不可达"}
-		}
-		body, _ := io.ReadAll(response.Body)
-		response.Body.Close()
-		if response.StatusCode >= http.StatusBadRequest {
-			return nil, readAdminChannelError(body, response.StatusCode, "读取模型失败")
-		}
-		var payload struct {
-			Models []struct {
-				Name                       string   `json:"name"`
-				SupportedGenerationMethods []string `json:"supportedGenerationMethods"`
-			} `json:"models"`
-			NextPageToken string `json:"nextPageToken"`
-		}
-		if json.Unmarshal(body, &payload) != nil {
-			return nil, safeMessageError{message: "读取模型失败：上游响应无法解析"}
-		}
-		for _, item := range payload.Models {
-			name := strings.TrimPrefix(strings.TrimSpace(item.Name), "models/")
-			methods := strings.Join(item.SupportedGenerationMethods, ",")
-			if name != "" && !strings.Contains(strings.ToLower(name), "embed") && (strings.Contains(methods, "generateContent") || strings.Contains(methods, "predictLongRunning") || strings.HasPrefix(strings.ToLower(name), "veo-") || strings.HasPrefix(strings.ToLower(name), "imagen-")) {
-				result = append(result, name)
-			}
-		}
-		pageToken = strings.TrimSpace(payload.NextPageToken)
-		if pageToken == "" {
-			break
-		}
-	}
-	seen := map[string]bool{}
-	unique := result[:0]
-	for _, name := range result {
-		if !seen[name] {
-			seen[name] = true
-			unique = append(unique, name)
-		}
-	}
-	result = unique
-	sort.Strings(result)
-	if len(result) == 0 {
-		return nil, safeMessageError{message: "Gemini 模型列表为空"}
-	}
-	return result, nil
-}
-
-func testGeminiChannelModel(channel model.ModelChannel, modelName string) (string, error) {
-	lowerModel := strings.ToLower(strings.TrimSpace(modelName))
-	if strings.HasPrefix(lowerModel, "veo-") || strings.Contains(lowerModel, "image") || strings.Contains(lowerModel, "tts") {
-		return "模型列表与渠道配置有效；图片、视频和语音模型未执行付费生成测试。", nil
-	}
-	body := GeminiTextRequestBody(modelName, "hi")
-	body, _ = StripGeminiModelField(body, "application/json")
-	request, err := http.NewRequest(http.MethodPost, BuildGeminiChannelURL(channel, GeminiModelActionPath(modelName, "generateContent")), strings.NewReader(string(body)))
-	if err != nil {
-		return "", err
-	}
-	SetModelChannelAuthHeader(request, channel)
-	request.Header.Set("Content-Type", "application/json")
-	response, err := adminModelHTTPClient.Do(request)
-	if err != nil {
-		return "", safeMessageError{message: "测试失败：上游接口无响应或网络不可达"}
-	}
-	defer response.Body.Close()
-	responseBody, _ := io.ReadAll(response.Body)
-	if response.StatusCode >= http.StatusBadRequest {
-		return "", readAdminChannelError(responseBody, response.StatusCode, "测试失败")
-	}
-	if text := GeminiResponseText(responseBody); text != "" {
-		return text, nil
-	}
-	return "ok", nil
-}
-
-func testGLMTTSChannelModel(channel model.ModelChannel, modelName string) (string, error) {
-	body, _ := json.Marshal(map[string]any{
-		"model":           modelName,
-		"input":           "你好，这是语音模型测试。",
-		"voice":           "tongtong",
-		"response_format": "wav",
-		"speed":           1,
-	})
-	request, err := http.NewRequest(http.MethodPost, BuildModelChannelURL(channel, "/audio/speech"), strings.NewReader(string(body)))
-	if err != nil {
-		return "", err
-	}
-	request.Header.Set("Authorization", "Bearer "+channel.APIKey)
-	request.Header.Set("Content-Type", "application/json")
-	response, err := adminModelHTTPClient.Do(request)
-	if err != nil {
-		return "", safeMessageError{message: "测试失败：上游接口无响应或网络不可达"}
-	}
-	defer response.Body.Close()
-	responseBody, _ := io.ReadAll(response.Body)
-	if response.StatusCode >= http.StatusBadRequest {
-		return "", readAdminChannelError(responseBody, response.StatusCode, "测试失败")
-	}
-	if len(responseBody) == 0 {
-		return "", safeMessageError{message: "测试失败：GLM-TTS 未返回音频数据"}
-	}
-	return "ok", nil
-}
-
-func testMiMoTTSChannelModel(channel model.ModelChannel, modelName string) (string, error) {
-	if strings.EqualFold(strings.TrimSpace(modelName), "mimo-v2.5-tts-voiceclone") {
-		return "MiMo VoiceClone 需要画布连接 MP3/WAV 参考音频，后台不发送克隆样本，因此未执行上游生成测试。", nil
-	}
-	messages := []map[string]string{{"role": "assistant", "content": "你好，这是语音模型测试。"}}
-	audio := map[string]any{"format": "wav"}
-	if strings.EqualFold(strings.TrimSpace(modelName), "mimo-v2.5-tts-voicedesign") {
-		messages = append([]map[string]string{{"role": "user", "content": "自然清晰的年轻女声"}}, messages...)
-	} else {
-		audio["voice"] = "冰糖"
-	}
-	body, _ := json.Marshal(map[string]any{"model": modelName, "messages": messages, "audio": audio})
-	request, err := http.NewRequest(http.MethodPost, BuildModelChannelURL(channel, "/chat/completions"), strings.NewReader(string(body)))
-	if err != nil {
-		return "", err
-	}
-	request.Header.Set("Authorization", "Bearer "+channel.APIKey)
-	request.Header.Set("Content-Type", "application/json")
-	response, err := adminModelHTTPClient.Do(request)
-	if err != nil {
-		return "", safeMessageError{message: "测试失败：上游接口无响应或网络不可达"}
-	}
-	defer response.Body.Close()
-	responseBody, _ := io.ReadAll(response.Body)
-	if response.StatusCode >= http.StatusBadRequest {
-		return "", readAdminChannelError(responseBody, response.StatusCode, "测试失败")
-	}
-	var payload struct {
-		Choices []struct {
-			Message struct {
-				Audio *struct {
-					Data string `json:"data"`
-				} `json:"audio"`
-			} `json:"message"`
-		} `json:"choices"`
-	}
-	if json.Unmarshal(responseBody, &payload) != nil || len(payload.Choices) == 0 || payload.Choices[0].Message.Audio == nil || strings.TrimSpace(payload.Choices[0].Message.Audio.Data) == "" {
-		return "", safeMessageError{message: "测试失败：MiMo TTS 未返回音频数据"}
-	}
-	return "ok", nil
-}
-
-func testArkSeedanceChannelModel(channel model.ModelChannel, modelName string) (string, error) {
 	if strings.TrimSpace(modelName) == "" {
 		return "", errors.New("缺少模型名称")
 	}
@@ -1106,10 +656,11 @@ func testArkSeedanceChannelModel(channel model.ModelChannel, modelName string) (
 	if strings.TrimSpace(channel.APIKey) == "" {
 		return "", safeMessageError{message: "缺少 API Key"}
 	}
-	if !isArkAgentPlanChannel(channel) {
-		return "Seedance 视频模型不会发送 /chat/completions 文本测试。已检查 Base URL、API Key 和模型名非空；未调用视频生成接口，因此未验证套餐额度或模型权限。", nil
+	proto, _ := channelModelProtocolBinding(channel, modelName)
+	if strings.TrimSpace(proto) == "" {
+		return "渠道配置格式已通过。该模型尚未绑定请求协议，请在「请求协议」页绑定后再验证真实生成。", nil
 	}
-	return "Agent Plan / Seedance 视频模型配置格式已通过。后台测试不会调用视频生成接口，因此未验证 API Key、套餐额度或模型权限；请在画布中使用视频生成验证。", nil
+	return "渠道配置格式已通过。已绑定请求协议 " + proto + "；请在对应创作入口验证实际生成。", nil
 }
 
 func readAdminChannelError(body []byte, statusCode int, fallback string) error {
@@ -1249,37 +800,8 @@ func normalizePrivateStorageSetting(setting model.PrivateStorageSetting) model.P
 	if setting.CapacityLimitBytes <= 0 {
 		setting.CapacityLimitBytes = 9 * 1024 * 1024 * 1024
 	}
-	const (
-		miB = int64(1) << 20
-		giB = int64(1) << 30
-	)
-	// 对齐 Yingce DefaultRuntimePolicy；0 仍表示「该维不限」仅适用于 userStorageQuotaBytes。
-	if setting.DailyUploadQuotaBytes <= 0 {
-		setting.DailyUploadQuotaBytes = 2048 * miB
-	}
-	if setting.MaxUploadFileBytes <= 0 {
-		setting.MaxUploadFileBytes = 50 * miB
-	}
-	if setting.MaxGeneratedFileBytes <= 0 {
-		setting.MaxGeneratedFileBytes = 64 * miB
-	}
-	if setting.StructuredDataQuotaBytes <= 0 {
-		setting.StructuredDataQuotaBytes = 256 * miB
-	}
-	if setting.TaskDataQuotaBytes <= 0 {
-		setting.TaskDataQuotaBytes = 1 * giB
-	}
-	if setting.CanvasCountLimit <= 0 {
-		setting.CanvasCountLimit = 1000
-	}
-	if setting.AssetCountLimit <= 0 {
-		setting.AssetCountLimit = 2000
-	}
-	if setting.TaskCountLimit <= 0 {
-		setting.TaskCountLimit = 20000
-	}
 	if setting.LocalOffloadBudgetBytes <= 0 {
-		setting.LocalOffloadBudgetBytes = 10 * giB
+		setting.LocalOffloadBudgetBytes = 10 << 30
 	}
 	if setting.OffloadEnabled == nil {
 		enabled := true
@@ -1290,16 +812,12 @@ func normalizePrivateStorageSetting(setting model.PrivateStorageSetting) model.P
 	if setting.Providers == nil {
 		setting.Providers = []model.StorageProvider{}
 	}
-	if setting.LegacyProviders == nil {
-		setting.LegacyProviders = []model.StorageProvider{}
-	}
 	for i := range setting.Providers {
 		setting.Providers[i] = normalizeStorageProvider(setting.Providers[i])
 	}
-	provider.PathPrefix = strings.Trim(strings.TrimSpace(provider.PathPrefix), "/")
-	if provider.PathPrefix == "" {
-		provider.PathPrefix = "canvas"
-	}
+	setting.Mode = storageEffectiveMode(setting)
+	return setting
+}
 
 func normalizeStorageCapacityCheckSetting(setting model.StorageCapacityCheckSetting) model.StorageCapacityCheckSetting {
 	if setting.Cron == "" {
@@ -1314,14 +832,18 @@ func normalizeStorageCapacityCheckSetting(setting model.StorageCapacityCheckSett
 
 func normalizeStorageProvider(provider model.StorageProvider) model.StorageProvider {
 	provider.Name = strings.TrimSpace(provider.Name)
-	return provider
-}
-
-func stableStorageProviderID(provider model.StorageProvider) string {
-	return "storage-" + providerSecureHash([]string{provider.OwnerUserID, provider.Type, provider.Name, provider.Endpoint, provider.Bucket, provider.PathPrefix})
-		}
+	provider.Vendor = strings.ToLower(strings.TrimSpace(provider.Vendor))
+	provider.Type = strings.ToLower(strings.TrimSpace(provider.Type))
+	if provider.Type == "" {
+		provider.Type = model.StorageProviderTypeS3
 	}
-	provider.Username = strings.TrimSpace(provider.Username)
+	provider.Endpoint = strings.TrimRight(strings.TrimSpace(provider.Endpoint), "/")
+	provider.Bucket = strings.TrimSpace(provider.Bucket)
+	provider.AccessKeyID = strings.TrimSpace(provider.AccessKeyID)
+	provider.PathPrefix = strings.Trim(strings.TrimSpace(provider.PathPrefix), "/")
+	if provider.PathPrefix == "" {
+		provider.PathPrefix = "canvas"
+	}
 	provider.SessionToken = strings.TrimSpace(provider.SessionToken)
 	provider.S3Preset = strings.ToLower(strings.TrimSpace(provider.S3Preset))
 	if provider.S3Preset == "" {
@@ -1336,18 +858,11 @@ func stableStorageProviderID(provider model.StorageProvider) string {
 	if provider.ID == "" {
 		provider.ID = stableStorageProviderID(provider)
 	}
-	if provider.Weight <= 0 {
-		provider.Weight = 1
-	}
 	return provider
 }
 
 func stableStorageProviderID(provider model.StorageProvider) string {
-	webDAVPath := ""
-	if provider.Type == model.StorageProviderTypeWebDAV {
-		webDAVPath = provider.PathPrefix
-	}
-	return "storage-" + providerSecureHash([]string{provider.OwnerUserID, provider.Type, provider.Name, provider.Endpoint, provider.Bucket, webDAVPath})
+	return "storage-" + providerSecureHash([]string{provider.OwnerUserID, provider.Type, provider.Name, provider.Endpoint, provider.Bucket, provider.PathPrefix})
 }
 
 func stableModelChannelID(channel model.ModelChannel) string {
@@ -1359,106 +874,30 @@ func providerSecureHash(parts []string) string {
 	return hex.EncodeToString(sum[:])[:16]
 }
 
-func modelChannelsForModel(channels []model.ModelChannel, modelName string) []model.ModelChannel {
-	result := []model.ModelChannel{}
-	for _, channel := range channels {
-		if isWorkflowChannelProtocol(channel.Protocol) {
-			continue
-		}
-		if !channel.Enabled || channel.BaseURL == "" || channel.APIKey == "" {
-			continue
-		}
-		for _, item := range channel.Models {
-			if strings.TrimSpace(item) == modelName {
-				result = append(result, channel)
-				break
-			}
-		}
-	}
-	return result
-}
-
-func publicChannelInfos(channels []model.ModelChannel, availableModels, availableWorkflows []string) []model.PublicModelChannelInfo {
+func publicChannelInfos(channels []model.ModelChannel) []model.PublicModelChannelInfo {
 	result := []model.PublicModelChannelInfo{}
-	allowed := map[string]bool{}
-	for _, name := range availableWorkflows {
-		allowed[name] = true
-	}
 	for _, channel := range channels {
-		if isWorkflowChannelProtocol(channel.Protocol) {
-			workflows := []model.WorkflowSummary{}
-			for _, entry := range channel.Workflows {
-				if !entry.Enabled || entry.Provider != channel.Protocol {
-					continue
-				}
-				if len(availableWorkflows) > 0 && !allowed[workflowBillingName(WorkflowRef{Scope: "system", ChannelID: channel.ID, Kind: entry.Kind, WorkflowID: entry.WorkflowID})] {
-					continue
-				}
-				workflows = append(workflows, model.WorkflowSummary{
-					Provider: entry.Provider, Kind: entry.Kind, WorkflowID: entry.WorkflowID,
-					Title: entry.Title, Capability: entry.Capability, Enabled: true,
-				})
-			}
-			if len(workflows) > 0 {
-				result = append(result, model.PublicModelChannelInfo{
-					ID: channel.ID, Protocol: channel.Protocol, Name: channel.Name,
-					Models: []string{}, Workflows: workflows, Enabled: channel.Enabled,
-				})
-			}
-			continue
-		}
 		if !channel.Enabled || channel.BaseURL == "" || len(channel.Models) == 0 {
 			continue
 		}
 		models := append([]string{}, channel.Models...)
-		if len(availableModels) > 0 {
-			models = filterEnabledModels(models, availableModels)
-			if len(models) == 0 {
-				continue
-			}
-		}
 		modelCapabilities := map[string]string{}
 		for _, name := range models {
 			if capability, ok := channel.ModelCapabilities[name]; ok {
 				modelCapabilities[name] = capability
 			}
 		}
-		translated, _ := ParameterTranslationModels(channel.ParameterTranslation)
-		translated = filterEnabledModels(translated, models)
 		result = append(result, model.PublicModelChannelInfo{
-			ParameterTranslationModels: translated,
-			ID:                         channel.ID,
-			Protocol:                   channel.Protocol,
-			Name:                       channel.Name,
-			BaseURL:                    channel.BaseURL,
-			Models:                     models,
-			Weight:                     channel.Weight,
-			Timeout:                    channel.Timeout,
-			Enabled:                    channel.Enabled,
-			Remark:                     channel.Remark,
-
+			ID:                channel.ID,
+			APIFormat:         channel.APIFormat,
+			Name:              channel.Name,
+			BaseURL:           channel.BaseURL,
+			Models:            models,
+			Timeout:           channel.Timeout,
+			Enabled:           channel.Enabled,
+			Remark:            channel.Remark,
 			ModelCapabilities: modelCapabilities,
 		})
 	}
-	return result
-}
-
-func collectChannelModels(channels []model.ModelChannel) []string {
-	seen := map[string]bool{}
-	result := []string{}
-	for _, channel := range channels {
-		if !channel.Enabled || channel.BaseURL == "" {
-			continue
-		}
-		for _, item := range channel.Models {
-			modelName := strings.TrimSpace(item)
-			if modelName == "" || seen[modelName] {
-				continue
-			}
-			seen[modelName] = true
-			result = append(result, modelName)
-		}
-	}
-	sort.Strings(result)
 	return result
 }

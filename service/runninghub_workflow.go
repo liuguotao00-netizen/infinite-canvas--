@@ -26,9 +26,6 @@ type RunningHubInspectInput struct {
 }
 
 func InspectAdminRunningHub(ctx context.Context, index *int, channel model.ModelChannel, input RunningHubInspectInput) (model.WorkflowEntry, error) {
-	if channel.Protocol != "runninghub" {
-		return model.WorkflowEntry{}, errors.New("渠道不是 RunningHub")
-	}
 	resolved, err := resolveAdminChannel(index, channel)
 	if err != nil {
 		return model.WorkflowEntry{}, err
@@ -38,6 +35,11 @@ func InspectAdminRunningHub(ctx context.Context, index *int, channel model.Model
 }
 
 func InspectRunningHub(ctx context.Context, input RunningHubInspectInput) (model.WorkflowEntry, error) {
+	if user, ok := UserFromContext(ctx); ok && strings.TrimSpace(user.ID) != "" && user.Role != model.UserRoleAdmin {
+		if err := RequireWorkflowPluginForUser(user.ID, "runninghub-workflow-image"); err != nil {
+			return model.WorkflowEntry{}, err
+		}
+	}
 	input.WorkflowID = strings.TrimSpace(input.WorkflowID)
 	input.APIKey = strings.TrimSpace(input.APIKey)
 	if input.WorkflowID == "" || input.APIKey == "" {
@@ -115,7 +117,7 @@ func runningHubRequest(ctx context.Context, endpoint string, payload any, target
 	defer cancel()
 	if capture != nil {
 		capture.Endpoint, capture.Method = endpoint, http.MethodPost
-		capture.Status, capture.RequestBody, capture.ResponseBody = 0, "", ""
+		capture.StatusCode, capture.RequestBody, capture.ResponseBody = 0, "", ""
 	}
 	encoded, err := json.Marshal(payload)
 	if err != nil {
@@ -140,7 +142,7 @@ func runningHubRequest(ctx context.Context, endpoint string, payload any, target
 	defer response.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(response.Body, (8<<20)+1))
 	if capture != nil {
-		capture.Status = response.StatusCode
+		capture.StatusCode = response.StatusCode
 		capture.ResponseBody = string(workflowLogJSON(string(data), secret))
 	}
 	if err != nil || len(data) > 8<<20 {

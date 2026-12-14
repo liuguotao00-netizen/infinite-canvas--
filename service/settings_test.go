@@ -1,61 +1,37 @@
 package service
 
 import (
-	"net/http"
-	"net/http/httptest"
-	"reflect"
 	"strings"
 	"testing"
 
+	"mfncanvas/generation"
 	"mfncanvas/model"
 )
 
-func TestFetchAdminChannelModelsParsesOpenAIModels(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/models" {
-			t.Fatalf("unexpected path: %s", r.URL.Path)
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"data":[{"id":"z-model"},{"id":"a-model"},{"id":""}]}`))
-	}))
-	defer server.Close()
-
-	models, err := fetchAdminChannelModels(model.ModelChannel{
-		BaseURL: server.URL,
-		APIKey:  "test-key",
-	})
-	if err != nil {
-		t.Fatalf("fetchAdminChannelModels returned error: %v", err)
-	}
-	if want := []string{"a-model", "z-model"}; !reflect.DeepEqual(models, want) {
-		t.Fatalf("models = %#v, want %#v", models, want)
-	}
+func init() {
+	setProtocolRegistryForTest(generation.LoadBundledOfficialRegistryForTest())
 }
 
-func TestFetchAdminChannelModelsReportsArkPlanModelsUnsupported(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/plan/v3/models" {
-			t.Fatalf("unexpected path: %s", r.URL.Path)
-		}
-		http.NotFound(w, r)
-	}))
-	defer server.Close()
-
-	_, err := fetchAdminChannelModels(model.ModelChannel{
-		Protocol: "ark",
-		BaseURL: server.URL + "/api/plan/v3/contents/generations/tasks",
-		APIKey:  "test-key",
+func TestFetchAdminChannelModelsIgnoresLegacyWorkflowProtocol(t *testing.T) {
+	_, err := fetchAdminChannelModelCatalog(model.ModelChannel{
+		APIFormat: ChannelAPIFormatOpenAI,
+		BaseURL:   "https://api.example",
+		APIKey:    "test-key",
+		Models:    []string{"ignored"},
 	})
 	if err == nil {
-		t.Fatal("expected unsupported /models error")
+		t.Fatal("expected upstream catalog fetch to run")
 	}
-	if !strings.Contains(err.Error(), "Agent Plan 未提供 OpenAI /models") {
-		t.Fatalf("error = %q", err.Error())
+	if strings.Contains(err.Error(), "工作流渠道") {
+		t.Fatalf("channel protocol must not gate catalog fetch: %v", err)
 	}
 }
 
 func TestBuildModelChannelURLNormalizesArkPlanTaskPath(t *testing.T) {
-	got := BuildModelChannelURL(model.ModelChannel{BaseURL: "https://ark.cn-beijing.volces.com/api/plan/v3/contents/generations/tasks?debug=1"}, "/models")
+	got := BuildModelChannelURL(model.ModelChannel{
+		APIFormat: ChannelAPIFormatOpenAI,
+		BaseURL:   "https://ark.cn-beijing.volces.com/api/plan/v3/contents/generations/tasks?debug=1",
+	}, "/models")
 	want := "https://ark.cn-beijing.volces.com/api/plan/v3/models"
 	if got != want {
 		t.Fatalf("BuildModelChannelURL = %q, want %q", got, want)
@@ -74,8 +50,10 @@ func TestBuildModelChannelURLZhipuV4(t *testing.T) {
 		{"https://ark.cn-beijing.volces.com/api/plan/v3", "/chat/completions", "https://ark.cn-beijing.volces.com/api/plan/v3/chat/completions"},
 		{"https://api.openai.com", "/chat/completions", "https://api.openai.com/v1/chat/completions"},
 	}
+	channel := model.ModelChannel{APIFormat: ChannelAPIFormatOpenAI}
 	for _, tt := range tests {
-		got := BuildModelChannelURL(model.ModelChannel{BaseURL: tt.baseURL}, tt.path)
+		channel.BaseURL = tt.baseURL
+		got := BuildModelChannelURL(channel, tt.path)
 		if got != tt.want {
 			t.Fatalf("BuildModelChannelURL(%q, %q) = %q, want %q", tt.baseURL, tt.path, got, tt.want)
 		}

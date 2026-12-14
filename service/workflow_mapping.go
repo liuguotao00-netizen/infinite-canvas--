@@ -13,15 +13,7 @@ import (
 	"mfncanvas/model"
 )
 
-type WorkflowRef struct {
-	Scope      string `json:"scope"`
-	ChannelID  string `json:"channelId"`
-	Kind       string `json:"kind"`
-	WorkflowID string `json:"workflowId"`
-}
-
 type WorkflowRunInput struct {
-	Ref                   WorkflowRef    `json:"ref"`
 	ExpectedCapability    string         `json:"expectedCapability"`
 	Prompt                string         `json:"prompt"`
 	SystemPrompt          string         `json:"systemPrompt"`

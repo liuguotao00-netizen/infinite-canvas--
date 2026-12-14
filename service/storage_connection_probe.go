@@ -54,7 +54,6 @@ func persistStorageProviderConnectionTest(index int, provider model.StorageProvi
 	}
 	settings = normalizeSettings(settings)
 	storage := settings.Private.Storage
-	savedStorage := storage
 	provider = normalizeStorageProvider(provider)
 	if index < 0 || index >= len(storage.Providers) {
 		provider.Enabled = true
@@ -71,7 +70,6 @@ func persistStorageProviderConnectionTest(index int, provider model.StorageProvi
 		storage.Providers[index] = provider
 	}
 	storage.Providers = hardCutPrivateStorageProviders(storage.Providers)
-	storage.LegacyProviders = archiveLegacyStorageProviders(savedStorage, storage)
 	storage.Mode = storageEffectiveMode(storage)
 	settings.Private.Storage = storage
 	_, err = repository.SaveSettings(settings, now())

@@ -3,10 +3,13 @@ package service
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math/big"
+	"strconv"
 	"strings"
 	"time"
 
+	"mfncanvas/generation"
 	"mfncanvas/imagebilling"
 	"mfncanvas/model"
 	"mfncanvas/repository"
@@ -35,20 +38,38 @@ type QuotedPrice struct {
 	Credits               float64 `json:"credits"`
 	Capability            string `json:"capability"`
 	TierID                string `json:"tierId,omitempty"`
+	ChannelID             string `json:"channelId,omitempty"`
+	PriceVersion          int64  `json:"priceVersion,omitempty"`
+	GroupCode             string `json:"groupCode,omitempty"`
 	ImagePricing          *model.ImagePricing `json:"-"`
 	CostPricing           model.CreditCostPricing `json:"-"`
 	CostBillingMode       string `json:"-"`
+	InputTokenPriceMicrocredits      int64  `json:"-"`
+	OutputTokenPriceMicrocredits     int64  `json:"-"`
+	CachedTokenPriceMicrocredits     int64  `json:"-"`
+	CacheWriteTokenPriceMicrocredits int64  `json:"-"`
+	TokenPriceRulesJSON              string `json:"-"`
+	VideoFormulaTokens               int64  `json:"-"`
+	ChargeLimitMicrocredits          int64  `json:"-"`
+	ReservedHoldMicrocredits         int64  `json:"-"`
+	ImageInputImages                 int64  `json:"-"`
+	ImageMaxOutputImages             int64  `json:"-"`
+	PriceSelectorJSON                string `json:"-"`
+	CurrencyRateMicrocredits         int64  `json:"-"`
 }
 
 type QuoteRequest struct {
 	UserID       string
 	ModelKey     string
-	Quantity     int64 // fixed: count; per_second: seconds; token: estimated tokens
+	ChannelID    string // 跟随渠道售价时必填：按实际渠道模型取档
+	PriceTierID  string // admission 钉住的价档；创作路径必须非空
+	Quantity     int64  // fixed: count; per_second: seconds; token: estimated tokens
 	Resolution   string
 	Context      map[string]string
 	ImageInputs  int64
 	ImageOutputs int64
-	At           time.Time
+	ReferenceVideoCount   int64
+	ReferenceVideoSeconds int64
 }
 
 func normalizePriceCurrency(currency string) (string, error) {
@@ -173,134 +194,218 @@ func loadGroupPricing(userID, currency, modelKey string) (groupPricing, error) {
 	return result, nil
 }
 
-func selectPriceTier(tiers []model.ModelPriceTier, resolution string, at time.Time, context map[string]string) *model.ModelPriceTier {
-	var candidates []*model.ModelPriceTier
-	for i := range tiers {
-		tier := &tiers[i]
-		if !tier.Enabled || !tier.PriceConfigured {
+func decodePriceTierSelector(selectorJSON string) (map[string]string, bool) {
+	selectorJSON = strings.TrimSpace(selectorJSON)
+	if selectorJSON == "" || selectorJSON == "{}" {
+		return nil, true
+	}
+	var raw map[string]any
+	if err := json.Unmarshal([]byte(selectorJSON), &raw); err != nil {
+		// 非法选择器永不匹配（硬切：禁止当通配兜底）。
+		return nil, false
+	}
+	if len(raw) == 0 {
+		return nil, true
+	}
+	sel := map[string]string{}
+	for key, value := range raw {
+		text := strings.TrimSpace(fmt.Sprint(value))
+		if text == "" || text == "*" || text == "<nil>" {
 			continue
 		}
-		if resolution != "" && tier.SelectorJSON != "" {
-			var sel map[string]string
-			if json.Unmarshal([]byte(tier.SelectorJSON), &sel) == nil {
-				if want, ok := sel["resolution"]; ok && want != "" {
-					got := strings.TrimSuffix(strings.ToLower(resolution), "p")
-					wantN := strings.TrimSuffix(strings.ToLower(want), "p")
-					if got != wantN {
-						continue
-					}
-				}
-			}
+		key = strings.TrimSpace(key)
+		if key == "resolution" {
+			text = normalizeBillingResolution(text)
 		}
-		candidates = append(candidates, tier)
+		sel[key] = text
 	}
-	if len(candidates) == 0 {
-		for i := range tiers {
-			if tiers[i].Enabled && tiers[i].PriceConfigured && tiers[i].SelectorJSON == "" {
-				candidates = append(candidates, &tiers[i])
-			}
-		}
+	if len(sel) == 0 {
+		return nil, true
 	}
-	if len(candidates) == 0 {
-		return nil
-	}
-	chosen := candidates[0]
-	// 上下文规则：命中则覆盖单价（写回拷贝字段由调用方读 Alternate）
-	_ = at
-	_ = context
-	return chosen
+	return sel, true
 }
 
-func applyTimeAndContext(tier *model.ModelPriceTier, unit int64, at time.Time, context map[string]string) (int64, int64) {
-	extraBPS := int64(10000)
-	if tier.ContextRulesJSON != "" && len(context) > 0 {
-		var rules []model.PriceContextRule
-		if json.Unmarshal([]byte(tier.ContextRulesJSON), &rules) == nil {
-			for _, rule := range rules {
-				ok := true
-				for k, v := range rule.Match {
-					if context[k] != v {
-						ok = false
-						break
-					}
-				}
-				if ok {
-					if rule.UnitPriceMicrocredits > 0 {
-						unit = rule.UnitPriceMicrocredits
-					}
-					if rule.MultiplierBPS > 0 {
-						extraBPS = combineMultiplierBPS(extraBPS, rule.MultiplierBPS)
-					}
-					break
+func matchPriceTierSelector(sel map[string]string, resolution string, context map[string]string) (bool, int) {
+	if len(sel) == 0 {
+		return true, 0
+	}
+	score := 0
+	for key, want := range sel {
+		want = strings.TrimSpace(want)
+		if want == "" {
+			continue
+		}
+		got := ""
+		switch strings.ToLower(key) {
+		case "resolution":
+			got = normalizeBillingResolution(resolution)
+			if context != nil {
+				if alt := normalizeBillingResolution(context["resolution"]); alt != "" {
+					got = alt
 				}
 			}
-		}
-	}
-	if tier.TimeRulesJSON != "" {
-		var rules []model.PriceTimeRule
-		if json.Unmarshal([]byte(tier.TimeRulesJSON), &rules) == nil {
-			minute := at.Hour()*60 + at.Minute()
-			weekday := int(at.Weekday())
-			for _, rule := range rules {
-				dayOK := len(rule.DaysOfWeek) == 0
-				for _, d := range rule.DaysOfWeek {
-					if d == weekday {
-						dayOK = true
-						break
-					}
-				}
-				if !dayOK {
-					continue
-				}
-				start, end := rule.StartMinute, rule.EndMinute
-				inWindow := false
-				if end > start {
-					inWindow = minute >= start && minute < end
-				} else if end < start {
-					inWindow = minute >= start || minute < end
-				}
-				if !inWindow {
-					continue
-				}
-				if rule.AlternateUnitMicrocredits > 0 {
-					unit = rule.AlternateUnitMicrocredits
-				}
-				if rule.MultiplierBPS > 0 {
-					extraBPS = combineMultiplierBPS(extraBPS, rule.MultiplierBPS)
-				}
-				break
+			got = strings.TrimSuffix(strings.ToLower(got), "p")
+			want = strings.TrimSuffix(strings.ToLower(want), "p")
+		default:
+			if context != nil {
+				got = strings.TrimSpace(context[key])
 			}
 		}
+		if got != want {
+			return false, 0
+		}
+		score++
 	}
-	return unit, extraBPS
+	return true, score
 }
 
-// QuoteModelPrice 统一定价：模型价格档 × 货币兑换 × 全局/分组/模型倍率 × 分时/上下文。
+func parsePositiveInt64(value any) int64 {
+	if value == nil {
+		return 0
+	}
+	n, err := strconv.ParseInt(strings.TrimSpace(stringifyCatalogValue(value)), 10, 64)
+	if err != nil || n <= 0 {
+		return 0
+	}
+	return n
+}
+
+func billingQuantityFromMaps(input map[string]any, quoteContext map[string]string, key string) int64 {
+	if input != nil {
+		if v, ok := input[key]; ok {
+			if q := parsePositiveInt64(v); q > 0 {
+				return q
+			}
+		}
+	}
+	if quoteContext != nil {
+		if v := strings.TrimSpace(quoteContext[key]); v != "" {
+			if q := parsePositiveInt64(v); q > 0 {
+				return q
+			}
+		}
+	}
+	return 0
+}
+
+// RequestedBillingQuantity 预授权用量：与影策一致，视频缺秒数返回 0。
+func RequestedBillingQuantity(capability string, input map[string]any, quoteContext map[string]string) int64 {
+	capability = strings.ToLower(strings.TrimSpace(capability))
+	switch capability {
+	case "audio":
+		if q := billingQuantityFromMaps(input, quoteContext, "audioSeconds"); q > 0 {
+			return q
+		}
+		return 1
+	case "video":
+		for _, key := range []string{"videoSeconds", "seconds"} {
+			if q := billingQuantityFromMaps(input, quoteContext, key); q > 0 {
+				return q
+			}
+		}
+		return 0
+	default:
+		if input != nil {
+			for _, key := range []string{"n", "count"} {
+				if v, ok := input[key]; ok {
+					if q := parsePositiveInt64(v); q > 0 {
+						return q
+					}
+				}
+			}
+		}
+		return 1
+	}
+}
+
+// QuoteModelPrice 统一定价：模型价格档 × 货币兑换 × 全局/分组/模型倍率。
 func QuoteModelPrice(req QuoteRequest) (*QuotedPrice, error) {
 	modelKey := strings.TrimSpace(req.ModelKey)
 	if modelKey == "" {
 		return nil, ErrModelPriceNotConfigured
 	}
-	lm, err := repository.GetLogicalModelByKey(modelKey)
-	if err != nil {
-		return nil, err
+	at := time.Now()
+	preferredChannelID := strings.TrimSpace(req.ChannelID)
+	var tiers []model.ModelPriceTier
+	var channelModel *model.ChannelModel
+	var capability string
+	var defaultBillingMode string
+	var currency string
+	var priceVersion int64
+	channelID := ""
+	if preferredChannelID != "" {
+		row, found, err := repository.GetChannelModel(preferredChannelID, modelKey)
+		if err != nil {
+			return nil, err
+		}
+		if !found || !row.Enabled {
+			return nil, ErrModelPriceNotConfigured
+		}
+		if err := repository.AttachChannelModelPriceTiers(&row); err != nil {
+			return nil, err
+		}
+		if len(row.PriceTiers) == 0 {
+			return nil, ErrModelPriceNotConfigured
+		}
+		hasConfigured := false
+		for _, t := range row.PriceTiers {
+			if t.Enabled && t.PriceConfigured {
+				hasConfigured = true
+				break
+			}
+		}
+		if !hasConfigured {
+			return nil, ErrModelPriceNotConfigured
+		}
+		channelModel = &row
+		channelID = row.ChannelID
+		tiers = channelModelTiersToModelTiers(row.PriceTiers)
+		capability = strings.TrimSpace(row.Capability)
+		defaultBillingMode = row.BillingMode
+		currency = row.PriceCurrency
+		priceVersion = row.PriceVersion
+	} else {
+		lm, err := repository.GetLogicalModelByKey(modelKey)
+		if err != nil {
+			return nil, err
+		}
+		if lm == nil || !lm.Enabled {
+			return nil, ErrModelPriceNotConfigured
+		}
+		if strings.TrimSpace(lm.PricePolicy) != model.PricePolicyUnified {
+			return nil, ErrModelPriceNotConfigured
+		}
+		if len(lm.PriceTiers) == 0 {
+			return nil, ErrModelPriceNotConfigured
+		}
+		tiers = lm.PriceTiers
+		capability = lm.Capability
+		defaultBillingMode = lm.BillingMode
+		currency = lm.PriceCurrency
 	}
-	if lm == nil || !lm.Enabled {
+	id := strings.TrimSpace(req.PriceTierID)
+	if id == "" {
 		return nil, ErrModelPriceNotConfigured
 	}
-	at := req.At
-	if at.IsZero() {
-		at = time.Now()
+	var tier *model.ModelPriceTier
+	for i := range tiers {
+		if tiers[i].ID == id && tiers[i].Enabled && tiers[i].PriceConfigured {
+			tier = &tiers[i]
+			break
+		}
 	}
-	tier := selectPriceTier(lm.PriceTiers, req.Resolution, at, req.Context)
 	if tier == nil {
 		return nil, ErrModelPriceNotConfigured
 	}
 	billingMode := tier.BillingMode
 	if billingMode == "" {
-		billingMode = lm.BillingMode
+		billingMode = defaultBillingMode
 	}
-	pricing, err := loadGroupPricing(req.UserID, lm.PriceCurrency, modelKey)
+	pricedTier := tier
+	if referenceVideoBilled(channelModel, billingMode, req.ReferenceVideoCount) {
+		pricedTier = applyReferenceVideoModelTierPrices(tier, billingMode)
+	}
+	pricing, err := loadGroupPricing(req.UserID, currency, modelKey)
 	if err != nil {
 		return nil, err
 	}
@@ -312,20 +417,27 @@ func QuoteModelPrice(req QuoteRequest) (*QuotedPrice, error) {
 	if v := policy.ModelMultiplierBPS[modelKey]; v > 0 {
 		policyBPS = v
 	}
-	unit := tier.UnitPriceMicrocredits
-	unit, timeBPS := applyTimeAndContext(tier, unit, at, req.Context)
+	unit := pricedTier.UnitPriceMicrocredits
 	unit, err = pricing.convertPrice(unit)
 	if err != nil {
 		return nil, err
 	}
-	multiplier := combineMultiplierBPS(policyBPS, pricing.MultiplierBPS, timeBPS)
+	multiplier := combineMultiplierBPS(policyBPS, pricing.MultiplierBPS, 10_000)
 
 	qty := req.Quantity
 	if qty <= 0 {
 		qty = 1
 	}
+	if billingMode == model.BillingModePerSecond && referenceVideoBilled(channelModel, billingMode, req.ReferenceVideoCount) && req.ReferenceVideoSeconds > 0 {
+		if req.ReferenceVideoSeconds > (1<<62)-qty {
+			return nil, errors.New("计费参数无效")
+		}
+		qty += req.ReferenceVideoSeconds
+	}
 	var amount int64
 	var imagePricing *model.ImagePricing
+	var videoFormulaTokens int64
+	var imageInputs, imageMaxOutputs int64
 	switch billingMode {
 	case model.BillingModeImageUsage:
 		ip := tier.ImagePricing
@@ -345,22 +457,71 @@ func QuoteModelPrice(req QuoteRequest) (*QuotedPrice, error) {
 		if outputs <= 0 {
 			outputs = qty
 		}
+		if maxOut := channelModelImageMaxOutputs(capability, channelModel); maxOut > 0 && outputs > int64(maxOut) {
+			outputs = int64(maxOut)
+		}
 		amount, err = imagebilling.Reserve(mapped, inputs, outputs, multiplier)
 		if err != nil {
 			return nil, err
 		}
+		imageInputs, imageMaxOutputs = inputs, outputs
 		qty = outputs
 	case model.BillingModeToken:
-		// 预授权：按输出 token 单价 × 估算量（调用方可传 quantity）
-		outUnit, convErr := pricing.convertPrice(tier.OutputTokenPriceMicrocredits)
+		basePrices, convErr := convertTierTokenPrices(pricing, tierBaseTokenPrices(pricedTier, unit))
 		if convErr != nil {
 			return nil, convErr
 		}
-		if outUnit <= 0 {
-			outUnit = unit
+		if basePrices.Output <= 0 && basePrices.Input <= 0 {
+			return nil, ErrModelPriceNotConfigured
 		}
-		amount, err = creditAmount(outUnit, qty, multiplier)
-		unit = outUnit
+		tokenRules, ruleErr := tokenPriceRuleSnapshot(pricing, capability, pricedTier, at)
+		if ruleErr != nil {
+			return nil, ruleErr
+		}
+		holdPrices := basePrices
+		estimateInput := int64(0)
+		if req.Context != nil {
+			if v := strings.TrimSpace(req.Context["estimatedInputTokens"]); v != "" {
+				if n, parseErr := strconv.ParseInt(v, 10, 64); parseErr == nil && n >= 0 {
+					estimateInput = n
+				}
+			}
+		}
+		if rule, ok := model.MatchBillingTokenPriceRule(tokenRules, estimateInput); ok {
+			holdPrices = tierCreditPrices{Input: rule.Input, Output: rule.Output, Cached: rule.Cached, CacheWrite: rule.CacheWrite}
+		}
+		outputEst := qty
+		if outputEst <= 0 {
+			outputEst = 1
+		}
+		if capability == "video" {
+			videoFormulaTokens = outputEst
+		}
+		amount, err = tokenEstimateAmount(capability, holdPrices, estimateInput, outputEst, multiplier)
+		if err != nil {
+			return nil, err
+		}
+		chargeLimit := amount
+		reserved := amount
+		if capability == "video" {
+			reserved = applyVideoTokenHoldBuffer(amount)
+		}
+		tokenRulesJSON, encErr := model.EncodeBillingTokenPriceRules(tokenRules)
+		if encErr != nil {
+			return nil, encErr
+		}
+		return &QuotedPrice{
+			ModelKey: modelKey, BillingMode: billingMode, PriceCurrency: currency,
+			UnitPriceMicrocredits: unit, MultiplierBPS: multiplier, Quantity: outputEst,
+			AmountMicrocredits: chargeLimit, ReservedHoldMicrocredits: reserved,
+			ChargeLimitMicrocredits: chargeLimit, Credits: model.MicroToCredits(chargeLimit),
+			Capability: capability, TierID: tier.ID, ChannelID: channelID, PriceVersion: priceVersion, GroupCode: pricing.GroupCode,
+			ImagePricing: imagePricing, CostPricing: pricedTier.CostPricing, CostBillingMode: billingMode,
+			InputTokenPriceMicrocredits: basePrices.Input, OutputTokenPriceMicrocredits: basePrices.Output,
+			CachedTokenPriceMicrocredits: basePrices.Cached, CacheWriteTokenPriceMicrocredits: basePrices.CacheWrite,
+			TokenPriceRulesJSON: tokenRulesJSON, VideoFormulaTokens: videoFormulaTokens,
+			PriceSelectorJSON: tier.SelectorJSON, CurrencyRateMicrocredits: pricing.RateMicrocredits,
+		}, nil
 	default:
 		// fixed_request / per_second
 		amount, err = creditAmount(unit, qty, multiplier)
@@ -368,23 +529,62 @@ func QuoteModelPrice(req QuoteRequest) (*QuotedPrice, error) {
 	if err != nil {
 		return nil, err
 	}
-	if amount <= 0 && billingMode != model.BillingModeImageUsage {
-		return nil, ErrModelPriceNotConfigured
+	reserved := amount
+	chargeLimit := amount
+	if billingMode == model.BillingModeToken && capability == "video" {
+		reserved = applyVideoTokenHoldBuffer(amount)
+	}
+	tokenRulesJSON := ""
+	if billingMode == model.BillingModeToken {
+		rules, ruleErr := tokenPriceRuleSnapshot(pricing, capability, tier, at)
+		if ruleErr != nil {
+			return nil, ruleErr
+		}
+		tokenRulesJSON, _ = model.EncodeBillingTokenPriceRules(rules)
 	}
 	return &QuotedPrice{
-		ModelKey:              modelKey,
-		BillingMode:           billingMode,
-		PriceCurrency:         lm.PriceCurrency,
-		UnitPriceMicrocredits: unit,
-		MultiplierBPS:         multiplier,
-		Quantity:              qty,
-		AmountMicrocredits:    amount,
-		Credits:               model.MicroToCredits(amount),
-		Capability:            lm.Capability,
-		TierID:                tier.ID,
-		ImagePricing:          imagePricing,
-		CostPricing:           tier.CostPricing,
-		CostBillingMode:       billingMode,
+		ModelKey: modelKey, BillingMode: billingMode, PriceCurrency: currency,
+		UnitPriceMicrocredits: unit, MultiplierBPS: multiplier, Quantity: qty,
+		AmountMicrocredits: chargeLimit, ReservedHoldMicrocredits: reserved, ChargeLimitMicrocredits: chargeLimit,
+		Credits: model.MicroToCredits(chargeLimit), Capability: capability,
+		TierID: tier.ID, ChannelID: channelID, PriceVersion: priceVersion, GroupCode: pricing.GroupCode,
+		ImagePricing: imagePricing, CostPricing: pricedTier.CostPricing, CostBillingMode: billingMode,
+		ImageInputImages: imageInputs, ImageMaxOutputImages: imageMaxOutputs, VideoFormulaTokens: videoFormulaTokens,
+		TokenPriceRulesJSON: tokenRulesJSON,
+		PriceSelectorJSON: tier.SelectorJSON, CurrencyRateMicrocredits: pricing.RateMicrocredits,
 	}, nil
+}
+
+func channelModelImageMaxOutputs(capability string, cm *model.ChannelModel) int {
+	if cm == nil {
+		return 0
+	}
+	capName := strings.TrimSpace(cm.Capability)
+	if capName == "" {
+		capName = strings.TrimSpace(capability)
+	}
+	profile, err := generation.ResolveModelCapabilityConfigForProtocol(cm.Protocol, capName, cm.CapabilityConfig, cm.ModelKey)
+	if err != nil || profile == nil {
+		return 0
+	}
+	return generation.ImageMaxOutputs(profile)
+}
+
+func channelModelTiersToModelTiers(cmTiers []model.ChannelModelPriceTier) []model.ModelPriceTier {
+	tiers := make([]model.ModelPriceTier, 0, len(cmTiers))
+	for _, tier := range cmTiers {
+		tiers = append(tiers, model.ModelPriceTier{
+			ID: tier.ID, Name: tier.Name, SelectorJSON: tier.SelectorJSON, BillingMode: tier.BillingMode,
+			UnitPriceMicrocredits: tier.UnitPriceMicrocredits, InputTokenPriceMicrocredits: tier.InputTokenPriceMicrocredits,
+			OutputTokenPriceMicrocredits: tier.OutputTokenPriceMicrocredits, CachedTokenPriceMicrocredits: tier.CachedTokenPriceMicrocredits,
+			CacheWriteTokenPriceMicrocredits: tier.CacheWriteTokenPriceMicrocredits,
+			ReferenceVideoUnitPriceMicrocredits: tier.ReferenceVideoUnitPriceMicrocredits,
+			ReferenceVideoOutputTokenPriceMicrocredits: tier.ReferenceVideoOutputTokenPriceMicrocredits,
+			TokenPriceRulesEnabled: tier.TokenPriceRulesEnabled, TokenPriceRules: tier.TokenPriceRules,
+			ImagePricing: tier.ImagePricing, CostPricing: tier.CostPricing,
+			PriceConfigured: tier.PriceConfigured, Enabled: tier.Enabled, SortOrder: tier.SortOrder,
+		})
+	}
+	return tiers
 }
 

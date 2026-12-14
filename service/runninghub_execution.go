@@ -39,7 +39,7 @@ func SubmitRunningHubTask(ctx context.Context, channel model.ModelChannel, entry
 	for _, field := range overrides {
 		if capture != nil {
 			capture.Endpoint, capture.Method = "", ""
-			capture.Status, capture.RequestBody, capture.ResponseBody = 0, "", ""
+			capture.StatusCode, capture.RequestBody, capture.ResponseBody = 0, "", ""
 		}
 		mapping := fieldByID[field.NodeID+"::"+field.FieldName]
 		value := field.Value
@@ -147,7 +147,7 @@ func PollRunningHubTask(ctx context.Context, channel model.ModelChannel, taskID 
 	}
 	var response map[string]any
 	if err := runningHubRequest(ctx, root+"/task/openapi/outputs", map[string]any{"apiKey": channel.APIKey, "taskId": taskID}, &response, requestCapture); err != nil {
-		if requestCapture.Status >= 400 && requestCapture.Status < 500 && requestCapture.Status != http.StatusTooManyRequests {
+		if requestCapture.StatusCode >= 400 && requestCapture.StatusCode < 500 && requestCapture.StatusCode != http.StatusTooManyRequests {
 			return nil, false, fmt.Errorf("%w: %v", errRunningHubTaskTerminal, err)
 		}
 		return nil, false, err
@@ -293,7 +293,7 @@ func workflowMediaSource(input WorkflowRunInput, id string) (string, error) {
 func uploadRunningHubReference(ctx context.Context, root, apiKey, raw string, capture *AICallLogInput) (string, error) {
 	if capture != nil {
 		capture.Endpoint, capture.Method = root+"/task/openapi/upload", http.MethodPost
-		capture.Status, capture.RequestBody, capture.ResponseBody = 0, "", ""
+		capture.StatusCode, capture.RequestBody, capture.ResponseBody = 0, "", ""
 	}
 	if strings.TrimSpace(apiKey) == "" {
 		return "", errors.New("参考素材上传需要 RunningHub 企业级 API Key")
@@ -338,7 +338,7 @@ func uploadRunningHubReference(ctx context.Context, root, apiKey, raw string, ca
 	defer response.Body.Close()
 	encoded, err := io.ReadAll(io.LimitReader(response.Body, (2<<20)+1))
 	if capture != nil {
-		capture.Status = response.StatusCode
+		capture.StatusCode = response.StatusCode
 		capture.ResponseBody = string(workflowLogJSON(string(encoded), apiKey))
 	}
 	if err != nil || len(encoded) > 2<<20 || response.StatusCode < 200 || response.StatusCode >= 300 {

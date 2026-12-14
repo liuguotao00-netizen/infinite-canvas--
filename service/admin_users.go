@@ -46,7 +46,7 @@ func AdminUserDetail(actor model.AuthUser, userID string) (map[string]any, error
 	now := timeNowUTC()
 	usage, _ := ComputeAccountFileStorageUsage(user.ID, now, false)
 	metrics, _ := BuildUserStorageMetrics(user.ID, usage, now)
-	ledgerTotal, _ := repository.CountCreditLogsByUser(user.ID)
+	ledgerTotal, _ := repository.CountCreditLedgerByUser(user.ID)
 	taskCount, _ := repository.CountUserTasks(user.ID)
 	aiCount, _ := repository.CountAICallLogsByUser(user.ID)
 	auditCount, _ := repository.CountAdminAuditByTarget("user", user.ID)
@@ -104,7 +104,8 @@ func AdminUserLedger(actor model.AuthUser, userID string, query model.Query) (ma
 		return nil, err
 	}
 	query.UserID = userID
-	items, total, err := repository.ListCreditLogs(query)
+	query.AccountID = model.PersonalAccountID(userID)
+	items, total, err := repository.ListUserWalletLedgerEntries(query)
 	if err != nil {
 		return nil, err
 	}
@@ -115,8 +116,8 @@ func AdminUserTasks(actor model.AuthUser, userID string) (map[string]any, error)
 	if err := requireAdminAuth(actor); err != nil {
 		return nil, err
 	}
-	images, _ := repository.ListUserCanvasImageTasks(userID, nil, 50)
-	videos, _ := repository.ListUserVideoTasks(userID, "", 50)
+	images, _ := repository.ListUserTasksByTypes(userID, []string{"canvas_image"}, 50)
+	videos, _ := repository.ListUserTasksByTypes(userID, []string{"video", "canvas_video"}, 50)
 	return map[string]any{"imageTasks": images, "videoTasks": videos}, nil
 }
 

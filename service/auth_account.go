@@ -210,6 +210,10 @@ func RegisterAccount(username string, password string, phone string, code string
 	if err != nil {
 		return model.AuthSession{}, err
 	}
+	if err := EnsureSignupBonus(user.ID); err != nil {
+		_ = repository.DeleteUser(user.ID)
+		return model.AuthSession{}, err
+	}
 	ConsumeSmsTicket(model.SceneRegister, phone, ticket)
 	recordLoginLog(user.ID, username, "register", "success", "", meta)
 	return newSession(user, meta)
@@ -315,7 +319,7 @@ func SendSmsCodeToBoundUser(userID string, scene model.VerificationScene, captch
 func createAutoSmsUser(phone string) (model.User, error) {
 	username := "user_" + strings.ReplaceAll(strings.TrimPrefix(newID("tmp"), "tmp-"), "-", "")[:12]
 	timestamp := now()
-	return repository.SaveUser(model.User{
+	user, err := repository.SaveUser(model.User{
 		ID:          newID("user"),
 		Username:    username,
 		Phone:       phone,
@@ -324,4 +328,12 @@ func createAutoSmsUser(phone string) (model.User, error) {
 		CreatedAt:   timestamp,
 		UpdatedAt:   timestamp,
 	})
+	if err != nil {
+		return user, err
+	}
+	if err := EnsureSignupBonus(user.ID); err != nil {
+		_ = repository.DeleteUser(user.ID)
+		return model.User{}, err
+	}
+	return user, nil
 }

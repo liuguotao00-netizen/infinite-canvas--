@@ -36,6 +36,8 @@ var (
 )
 
 type AICallLogInput struct {
+	BillingOrderID  string  `json:"billingOrderId"`
+	Capability      string  `json:"capability"`
 	UserID          string  `json:"userId"`
 	UserDisplayName string  `json:"userDisplayName"`
 	Endpoint        string  `json:"endpoint"`
@@ -43,7 +45,8 @@ type AICallLogInput struct {
 	Model           string  `json:"model"`
 	ChannelID       string  `json:"channelId"`
 	ChannelName     string  `json:"channelName"`
-	Status          int     `json:"status"`
+	RequestKind     string  `json:"requestKind"`
+	StatusCode      int     `json:"statusCode"`
 	DurationMs      int64   `json:"durationMs"`
 	Credits         float64 `json:"credits"`
 	RequestBody     string  `json:"requestBody"`
@@ -54,29 +57,53 @@ type AICallLogInput struct {
 
 func SaveAICallLog(input AICallLogInput) {
 	responseBody := normalizeAICallResponseLog(input.ResponseBody, input.Error)
-	failed := strings.TrimSpace(input.Error) != ""
+	failed := strings.TrimSpace(input.Error) != "" || (input.StatusCode > 0 && input.StatusCode >= 400)
 	failure := &failed
 	if input.OutcomeKnown {
 		failure = nil
 	}
 	errorText := normalizeAICallErrorLog(input.Error, input.ResponseBody, failure)
+	if failure != nil {
+		failed = *failure
+	}
+	status := model.AICallStatusSucceeded
+	if failed {
+		status = model.AICallStatusFailed
+	}
+	requestKind := strings.TrimSpace(input.RequestKind)
+	if requestKind == "" {
+		requestKind = model.AICallRequestKindCreate
+	}
+	capability := strings.TrimSpace(input.Capability)
+	if capability == "" && strings.Contains(input.Endpoint, "/videos") {
+		capability = "video"
+	}
+	usage := ParseTokenUsageFromResponse([]byte(input.ResponseBody), capability)
 	item := model.AICallLog{
-		ID:              uuid.NewString(),
-		UserID:          strings.TrimSpace(input.UserID),
-		UserDisplayName: strings.TrimSpace(input.UserDisplayName),
-		Endpoint:        strings.TrimSpace(input.Endpoint),
-		Method:          strings.TrimSpace(input.Method),
-		Model:           strings.TrimSpace(input.Model),
-		ChannelID:       strings.TrimSpace(input.ChannelID),
-		ChannelName:     strings.TrimSpace(input.ChannelName),
-		Status:          input.Status,
-		Failed:          failed,
-		DurationMs:      input.DurationMs,
-		Credits:         normalizeCredits(input.Credits),
-		RequestBody:     truncateLogText(input.RequestBody, aiLogRequestTextLimit),
-		ResponseBody:    responseBody,
-		Error:           truncateLogText(errorText, aiLogErrorTextLimit),
-		CreatedAt:       now(),
+		ID:               uuid.NewString(),
+		BillingOrderID:   strings.TrimSpace(input.BillingOrderID),
+		UserID:           strings.TrimSpace(input.UserID),
+		UserDisplayName:  strings.TrimSpace(input.UserDisplayName),
+		Endpoint:         strings.TrimSpace(input.Endpoint),
+		Method:           strings.TrimSpace(input.Method),
+		Model:            strings.TrimSpace(input.Model),
+		ChannelID:        strings.TrimSpace(input.ChannelID),
+		ChannelName:      strings.TrimSpace(input.ChannelName),
+		RequestKind:      requestKind,
+		Status:           status,
+		StatusCode:       input.StatusCode,
+		Failed:           failed,
+		DurationMs:       input.DurationMs,
+		Credits:          normalizeCredits(input.Credits),
+		InputTokens:      usage.InputTokens,
+		OutputTokens:     usage.OutputTokens,
+		CachedTokens:     usage.CachedTokens,
+		CacheWriteTokens: usage.CacheWriteTokens,
+		UsageAvailable:   usage.Available,
+		RequestBody:      truncateLogText(input.RequestBody, aiLogRequestTextLimit),
+		ResponseBody:     responseBody,
+		Error:            truncateLogText(errorText, aiLogErrorTextLimit),
+		CreatedAt:        now(),
 	}
 	if item.UserID != "" {
 		policy := requireRuntimePolicy()

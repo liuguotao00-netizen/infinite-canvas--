@@ -95,11 +95,11 @@ func providerFromLocationID(id string) (model.StorageProvider, bool) {
 	return normalizeStorageProvider(provider), storageProviderConfigured(provider) || provider.Type == model.StorageProviderTypeLocal
 }
 
-func resolveProviderForObject(object model.StorageObject, active, legacy []model.StorageProvider) (model.StorageProvider, bool) {
+func resolveProviderForObject(object model.StorageObject, providers []model.StorageProvider) (model.StorageProvider, bool) {
 	if provider, ok := providerFromLocationID(object.LocationID); ok {
 		return provider, true
 	}
-	return findStorageProviderForObject(object, active, legacy)
+	return findStorageProviderForObject(object, providers)
 }
 
 func syncPlatformStorageLocation(storage model.PrivateStorageSetting) {

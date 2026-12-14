@@ -176,11 +176,6 @@ func findStorageProviderByID(storage model.PrivateStorageSetting, id string) (mo
 			return p, true
 		}
 	}
-	for _, p := range storage.LegacyProviders {
-		if p.ID == id {
-			return p, true
-		}
-	}
 	return model.StorageProvider{}, false
 }
 

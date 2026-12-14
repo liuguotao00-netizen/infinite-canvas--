@@ -154,7 +154,6 @@ func SaveUser(user model.User, password string) (model.User, error) {
 			user.Phone = saved.Phone
 		}
 		user.AvatarURL = saved.AvatarURL
-		user.Credits = saved.Credits
 		user.Extra = saved.Extra
 		user.LastLoginAt = saved.LastLoginAt
 		user.PasswordUpdatedAt = saved.PasswordUpdatedAt
@@ -187,117 +186,12 @@ func SaveUser(user model.User, password string) (model.User, error) {
 	return user, err
 }
 
-func AdjustUserCredits(id string, credits float64) (model.User, error) {
-	credits = normalizeCredits(credits)
-	user, ok, err := repository.GetUserByID(id)
-	if err != nil || !ok {
-		if err != nil {
-			return user, err
-		}
-		return user, safeMessageError{message: "用户不存在"}
-	}
-	account, err := repository.GetOrCreateCreditAccount(id)
+func ListAdminWalletLedger(q model.Query) (model.CreditLedgerList, error) {
+	logs, total, err := repository.AdminWalletHistory(q)
 	if err != nil {
-		return user, err
+		return model.CreditLedgerList{}, err
 	}
-	oldCredits := model.MicroToCredits(account.AvailableMicrocredits)
-	delta := normalizeCredits(credits - oldCredits)
-	if delta == 0 {
-		user.Password = ""
-		user.Credits = oldCredits
-		return user, nil
-	}
-	timestamp := now()
-	micro := model.CreditsToMicro(delta)
-	if micro >= 0 {
-		account, err = repository.AddPoolAvailable(id, model.CreditPoolGeneral, micro, model.CreditLot{
-			ID: newID("lot"), Source: model.CreditLotSourceAdminAdjust, Pool: string(model.CreditPoolGeneral),
-			AmountMicrocredits: micro, RemainingMicrocredits: micro,
-			Amount: delta, Remaining: delta, CreatedAt: timestamp,
-		})
-	} else {
-		account, err = repository.ConsumePoolCreditsAtomic(id, model.CreditPoolGeneral, -micro)
-	}
-	if err != nil {
-		return user, err
-	}
-	_ = repository.SyncUserCreditsDisplayFromAccount(id, account)
-	total := account.AvailableMicrocredits + account.ImageAvailableMicrocredits + account.VideoAvailableMicrocredits
-	_, err = repository.SaveCreditLog(model.CreditLog{
-		ID: newID("credit"), UserID: user.ID, Type: model.CreditLogTypeAdminAdjust,
-		Amount: delta, AmountMicrocredits: micro,
-		Balance: model.MicroToCredits(total), BalanceMicrocredits: total,
-		Pool: string(model.CreditPoolGeneral), Remark: "后台手动调整", CreatedAt: timestamp,
-	})
-	user, _, _ = repository.GetUserByID(id)
-	user.Password = ""
-	return user, err
-}
-
-func ConsumeUserCredits(userID string, modelName string, credits float64, path string, task ...any) error {
-	pool := ResolveConsumePoolFromPath(path)
-	return ConsumeUserCreditsFromPool(userID, pool, modelName, credits, task...)
-}
-
-func ResolveConsumePoolFromPath(path string) model.CreditPool {
-	lower := strings.ToLower(path)
-	switch {
-	case strings.Contains(lower, "/images"), strings.Contains(lower, "image"):
-		return model.CreditPoolImage
-	case strings.Contains(lower, "/videos"), strings.Contains(lower, "video"):
-		return model.CreditPoolVideo
-	default:
-		return model.CreditPoolGeneral
-	}
-}
-
-func RefundUserCredits(userID string, modelName string, credits float64, path string) error {
-	credits = normalizeCredits(credits)
-	if credits <= 0 {
-		return nil
-	}
-	pool := ResolveConsumePoolFromPath(path)
-	micro := model.CreditsToMicro(credits)
-	timestamp := now()
-	account, err := repository.AddPoolAvailable(userID, pool, micro, model.CreditLot{
-		ID: newID("lot"), Source: model.CreditLotSourceAIRefund, Pool: string(pool),
-		AmountMicrocredits: micro, RemainingMicrocredits: micro,
-		Amount: credits, Remaining: credits, CreatedAt: timestamp,
-	})
-	if err != nil {
-		return err
-	}
-	_ = repository.SyncUserCreditsDisplayFromAccount(userID, account)
-	total := account.AvailableMicrocredits + account.ImageAvailableMicrocredits + account.VideoAvailableMicrocredits
-	_, err = repository.SaveCreditLog(model.CreditLog{
-		ID: newID("credit"), UserID: userID, Type: model.CreditLogTypeAIRefund,
-		Amount: credits, AmountMicrocredits: micro,
-		Balance: model.MicroToCredits(total), BalanceMicrocredits: total,
-		Pool: string(pool), Remark: "模型调用失败返还 " + modelName, CreatedAt: timestamp,
-	})
-	return err
-}
-
-func ListCreditLogs(q model.Query) (model.CreditLogList, error) {
-	logs, total, err := repository.ListCreditLogs(q)
-	if err != nil {
-		return model.CreditLogList{}, err
-	}
-	return model.CreditLogList{Items: logs, Total: int(total)}, nil
-}
-
-func SaveCreditLog(log model.CreditLog) (model.CreditLog, error) {
-	log.Amount = normalizeCredits(log.Amount)
-	log.Balance = normalizeCredits(log.Balance)
-	if log.ID == "" {
-		log.ID = newID("credit")
-		log.CreatedAt = now()
-	}
-	return repository.SaveCreditLog(log)
-}
-
-func DeleteCreditLog(id string) error {
-	return repository.DeleteCreditLog(id)
+	return model.CreditLedgerList{Items: logs, Total: int(total)}, nil
 }
 
 func DeleteUser(id string) error {
@@ -327,6 +221,9 @@ func now() string {
 func ToAuthUser(user model.User) model.AuthUser {
 	auth := model.PublicUser(user)
 	auth.UserGroup = PublicUserGroupFor(user)
+	if account, err := repository.GetOrCreateCreditAccount(user.ID); err == nil {
+		auth.Credits = repository.AccountAvailableCredits(account)
+	}
 	return auth
 }
 

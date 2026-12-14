@@ -266,7 +266,7 @@ func AdminDeleteStorageObjects(ids []string) (map[string]any, error) {
 					return setErr
 				}
 				storage := normalizePrivateStorageSetting(settings.Private.Storage)
-				if provider, ok := findStorageProviderForObject(object, storage.Providers, storage.LegacyProviders); ok {
+				if provider, ok := findStorageProviderForObject(object, storage.Providers); ok {
 					_ = deleteStorageObjectData(provider, object.ObjectKey)
 				}
 			}
@@ -309,7 +309,7 @@ func AdminDeleteStorageObject(id string, mode string) error {
 		return err
 	}
 	storage := normalizePrivateStorageSetting(settings.Private.Storage)
-	provider, ok := resolveProviderForObject(object, storage.Providers, storage.LegacyProviders)
+	provider, ok := resolveProviderForObject(object, storage.Providers)
 	if !ok {
 		return errors.New("对象存储配置不存在")
 	}
@@ -448,7 +448,7 @@ func DeleteStorageObject(ctx context.Context, id string) error {
 		return err
 	}
 	storage := normalizePrivateStorageSetting(settings.Private.Storage)
-	provider, ok := resolveProviderForObject(object, storage.Providers, storage.LegacyProviders)
+	provider, ok := resolveProviderForObject(object, storage.Providers)
 	if !ok {
 		return errors.New("对象存储配置不存在")
 	}
@@ -576,14 +576,12 @@ func DownloadStorageObject(id string, rangeHeader string) (DownloadedStorageObje
 		return DownloadedStorageObject{}, err
 	}
 
-	active := []model.StorageProvider{}
-	legacy := []model.StorageProvider{}
+	providers := []model.StorageProvider{}
 	if settings, loadErr := repository.GetSettings(); loadErr == nil {
 		storage := normalizePrivateStorageSetting(settings.Private.Storage)
-		active = storage.Providers
-		legacy = storage.LegacyProviders
+		providers = storage.Providers
 	}
-	if provider, ok := resolveProviderForObject(object, active, legacy); ok && storageProviderConfigured(provider) {
+	if provider, ok := resolveProviderForObject(object, providers); ok && storageProviderConfigured(provider) {
 		var stream storageObjectStream
 		var readErr error
 		switch provider.Type {
@@ -943,11 +941,11 @@ func objectURL(provider model.StorageProvider, objectKey string) string {
 	return strings.TrimRight(provider.PublicBaseURL, "/") + "/" + strings.TrimLeft(objectKey, "/")
 }
 
-func findStorageProviderForObject(object model.StorageObject, providers []model.StorageProvider, legacyProviders []model.StorageProvider) (model.StorageProvider, bool) {
+func findStorageProviderForObject(object model.StorageObject, providers []model.StorageProvider) (model.StorageProvider, bool) {
 	if provider, ok := providerFromLocationID(object.LocationID); ok {
 		return provider, true
 	}
-	for _, provider := range append(append([]model.StorageProvider{}, providers...), legacyProviders...) {
+	for _, provider := range providers {
 		if object.ProviderID != "" && provider.ID == object.ProviderID {
 			return provider, true
 		}

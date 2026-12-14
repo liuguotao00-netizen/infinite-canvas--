@@ -1,57 +1,14 @@
 package service
 
 import (
-	"context"
 	"errors"
 	"strings"
-	"sync"
-	"time"
 
 	"mfncanvas/model"
 	"mfncanvas/repository"
 )
 
-var canvasTaskRuns sync.Map
-
-type canvasTaskRun struct {
-	cancel context.CancelFunc
-}
-
-func canvasTaskModel(kind string) (any, error) {
-	switch kind {
-	case "image":
-		return &model.CanvasImageTask{}, nil
-	case "video":
-		return &model.VideoTask{}, nil
-	case "audio":
-		return &model.CanvasAudioTask{}, nil
-	}
-	return nil, errors.New("不支持的任务类型")
-}
-
-func CanvasTaskContext(kind, userID, id string) (context.Context, func(), error) {
-	task, err := canvasTaskModel(kind)
-	if err != nil {
-		return nil, nil, err
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	key := kind + ":" + userID + ":" + id
-	run := &canvasTaskRun{cancel: cancel}
-	canvasTaskRuns.Store(key, run)
-	cleanup := func() {
-		canvasTaskRuns.CompareAndDelete(key, run)
-		cancel()
-	}
-	stopped, err := repository.CanvasTaskStopped(userID, id, task)
-	if err != nil || stopped {
-		cleanup()
-		if err == nil {
-			err = context.Canceled
-		}
-	}
-	return ctx, cleanup, err
-}
-
+// StopCanvasTask 取消统一任务。workflow=true 时把客户端 ID 换成工作流任务 ID。
 func StopCanvasTask(userID, kind, id string, workflow bool, source string) (bool, error) {
 	source = strings.TrimSpace(source)
 	if source == "" {
@@ -64,25 +21,23 @@ func StopCanvasTask(userID, kind, id string, workflow bool, source string) (bool
 	if id == "" {
 		return false, errors.New("缺少任务 ID")
 	}
-	task, err := canvasTaskModel(kind)
-	if err != nil {
-		return false, err
-	}
-	current := time.Now().UTC()
 	if workflow {
 		id = workflowTaskID(userID, kind, id)
-	} else if kind == "video" && strings.HasPrefix(id, "client_video_task_") {
-		stamp := current.Format(time.RFC3339Nano)
-		task = &model.VideoTask{ID: id, UserID: userID, Source: source, Status: "cancelled", CreatedAt: stamp, UpdatedAt: stamp, CompletedAt: stamp}
 	}
-	stopped, err := repository.StopCanvasTask(userID, id, source, task, current)
+	task, changed, err := repository.CancelTaskForUser(userID, id, userID)
 	if err != nil {
 		return false, err
 	}
-	if stopped {
-		if run, ok := canvasTaskRuns.Load(kind + ":" + userID + ":" + id); ok {
-			run.(*canvasTaskRun).cancel()
+	if task == nil {
+		return false, nil
+	}
+	if changed {
+		if orderID := strings.TrimSpace(task.BillingOrderID); orderID != "" {
+			_ = RefundBilling(orderID, "任务已取消")
+		}
+		if task.Type == "canvas_text" {
+			PublishCanvasTextTerminal(userID, task.ID)
 		}
 	}
-	return stopped, nil
+	return changed || task.Status == model.TaskStatusCancelled, nil
 }

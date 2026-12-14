@@ -158,24 +158,17 @@ func RedeemCode(actor model.AuthUser, plainCode, clientIP string) (map[string]an
 			pool = model.CreditPoolVideo
 		}
 	}
-	lot := model.CreditLot{
-		ID: newID("lot"), UserID: actor.ID, Pool: string(pool),
-		Source: model.CreditLotSourceRedeem, SourceID: code.ID,
-		AmountMicrocredits: code.AmountMicrocredits, RemainingMicrocredits: code.AmountMicrocredits,
-		Amount: model.MicroToCredits(code.AmountMicrocredits), Remaining: model.MicroToCredits(code.AmountMicrocredits),
-		CreatedAt: now.Format(time.RFC3339),
-	}
-	account, err := repository.AddPoolAvailable(actor.ID, pool, code.AmountMicrocredits, lot)
+	account, err := repository.AddPoolAvailable(actor.ID, pool, code.AmountMicrocredits)
 	if err != nil {
 		return nil, err
 	}
-	_, _ = repository.SaveCreditLog(model.CreditLog{
-		ID: newID("credit"), UserID: actor.ID, Type: model.CreditLogTypeRedeem,
-		Amount: model.MicroToCredits(code.AmountMicrocredits), AmountMicrocredits: code.AmountMicrocredits,
-		Balance: model.MicroToCredits(account.AvailableMicrocredits + account.ImageAvailableMicrocredits + account.VideoAvailableMicrocredits),
-		BalanceMicrocredits: account.AvailableMicrocredits + account.ImageAvailableMicrocredits + account.VideoAvailableMicrocredits,
-		Pool: string(pool), RelatedID: code.ID, Remark: "兑换码兑换", CreatedAt: now.Format(time.RFC3339),
-	})
+	entry := model.CreditLedgerEntry{
+		ID: newID("credit"), UserID: actor.ID, Type: model.CreditLedgerRedeem,
+		AmountMicrocredits: code.AmountMicrocredits, Pool: string(pool),
+		RedeemCodeID: code.ID, Note: "兑换码兑换", CreatedAt: now.Format(time.RFC3339),
+	}
+	model.FillCreditLedger(&entry, account, code.AmountMicrocredits, 0)
+	_, _ = repository.SaveCreditLedgerEntry(entry)
 	_ = syncUserCreditsDisplay(actor.ID, account)
 	return map[string]any{
 		"amountMicrocredits": code.AmountMicrocredits,

@@ -144,3 +144,30 @@ func BuildImageBillingUsage(requestBody []byte, contentType, responseBody string
 		Source:      "ai_proxy",
 	}
 }
+
+// BuildImageBillingUsageFromTask 从统一图片任务构造结算用量。
+func BuildImageBillingUsageFromTask(task *model.Task, reservedOutputs int64) *model.ImageBillingUsage {
+	if task == nil {
+		return nil
+	}
+	exec := parseTaskExecEnvelope(task.InputJSON)
+	responseBody := taskUpstreamBody(task)
+	usage := BuildImageBillingUsage([]byte(exec.RequestBody), exec.ContentType, responseBody, reservedOutputs)
+	if usage == nil {
+		return nil
+	}
+	outputs := int64(len(workflowURLsFromResultJSON(task.ResultJSON)))
+	if outputs <= 0 {
+		outputs = int64(countImageOutputsInResponse(responseBody))
+	}
+	if outputs > 0 {
+		w, h := readRequestImageSize([]byte(exec.RequestBody), exec.ContentType)
+		items := make([]model.ImageOutputUsage, 0, outputs)
+		for i := int64(0); i < outputs; i++ {
+			items = append(items, model.ImageOutputUsage{Index: int(i), Width: w, Height: h})
+		}
+		usage.Outputs = items
+	}
+	usage.Source = "workflow"
+	return usage
+}

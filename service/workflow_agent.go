@@ -43,7 +43,14 @@ func DraftCreativeWorkflow(ctx context.Context, request WorkflowAgentDraftReques
 	credits := 0.0
 	var billingOrder *model.BillingOrder
 	if request.ChannelMode != "local" {
-		order, reserveErr := ReserveBillingForModel(user.ID, "", modelName, "text", 1, "", nil, 0, 0)
+		actor := model.AuthUser{ID: user.ID, Role: user.Role}
+		resolved, resolveErr := resolveSystemChannelModelSelection(actor, map[string]any{"config": map[string]any{"channelId": channel.ID, "model": modelName}}, "text", "")
+		if resolveErr != nil {
+			return WorkflowAgentDraftResponse{}, resolveErr
+		}
+		config, _ := resolved["config"].(map[string]any)
+		priceTierID := taskConfigString(config, "priceTierId")
+		order, reserveErr := ReserveBillingForModel(user.ID, "", modelName, "text", channel.ID, 1, "", nil, 0, 0, 0, 0, "", "workflow_agent", priceTierID)
 		if reserveErr != nil {
 			return WorkflowAgentDraftResponse{}, reserveErr
 		}
@@ -52,13 +59,17 @@ func DraftCreativeWorkflow(ctx context.Context, request WorkflowAgentDraftReques
 	}
 	refundCredits := func() {
 		if billingOrder != nil {
-			_ = RefundBillingOrder(billingOrder.ID, "工作流 Agent 失败退款")
+			_ = RefundBilling(billingOrder.ID, "工作流 Agent 失败退款")
 		}
 	}
-	settleCredits := func() {
-		if billingOrder != nil {
-			_ = SettleBillingOrder(billingOrder.ID, 0, nil, 0, 0)
+	settleCredits := func(responseBody []byte) {
+		if billingOrder == nil {
+			return
 		}
+		if billingOrder.BillingMode == model.BillingModeToken {
+			_ = RecordBillingTokenUsage(billingOrder.ID, responseBody)
+		}
+		_ = SettleBillingOrder(billingOrder.ID)
 	}
 
 	messages := workflowAgentMessages(prompt, request.References)
@@ -102,7 +113,8 @@ func DraftCreativeWorkflow(ctx context.Context, request WorkflowAgentDraftReques
 			Model:           modelName,
 			ChannelID:       channel.ID,
 			ChannelName:     channel.Name,
-			Status:          0,
+			RequestKind:     model.AICallRequestKindCreate,
+			StatusCode:      0,
 			DurationMs:      time.Since(startedAt).Milliseconds(),
 			Credits:         credits,
 			RequestBody:     requestLogBody,
@@ -123,7 +135,8 @@ func DraftCreativeWorkflow(ctx context.Context, request WorkflowAgentDraftReques
 			Model:           modelName,
 			ChannelID:       channel.ID,
 			ChannelName:     channel.Name,
-			Status:          response.StatusCode,
+			RequestKind:     model.AICallRequestKindCreate,
+			StatusCode:      response.StatusCode,
 			DurationMs:      time.Since(startedAt).Milliseconds(),
 			Credits:         credits,
 			RequestBody:     requestLogBody,
@@ -148,7 +161,8 @@ func DraftCreativeWorkflow(ctx context.Context, request WorkflowAgentDraftReques
 			Model:           modelName,
 			ChannelID:       channel.ID,
 			ChannelName:     channel.Name,
-			Status:          response.StatusCode,
+			RequestKind:     model.AICallRequestKindCreate,
+			StatusCode:      response.StatusCode,
 			DurationMs:      time.Since(startedAt).Milliseconds(),
 			Credits:         credits,
 			RequestBody:     requestLogBody,
@@ -158,7 +172,7 @@ func DraftCreativeWorkflow(ctx context.Context, request WorkflowAgentDraftReques
 		return WorkflowAgentDraftResponse{}, err
 	}
 
-	settleCredits()
+	settleCredits(responseBody)
 	SaveAICallLog(AICallLogInput{
 		UserID:          user.ID,
 		UserDisplayName: user.Username,
@@ -167,7 +181,8 @@ func DraftCreativeWorkflow(ctx context.Context, request WorkflowAgentDraftReques
 		Model:           modelName,
 		ChannelID:       channel.ID,
 		ChannelName:     channel.Name,
-		Status:          response.StatusCode,
+		RequestKind:     model.AICallRequestKindCreate,
+		StatusCode:      response.StatusCode,
 		DurationMs:      time.Since(startedAt).Milliseconds(),
 		Credits:         credits,
 		RequestBody:     requestLogBody,
@@ -192,7 +207,15 @@ func workflowDraftModel(modelName string) (string, error) {
 	if strings.TrimSpace(normalized.Public.ModelChannel.DefaultModel) != "" {
 		return strings.TrimSpace(normalized.Public.ModelChannel.DefaultModel), nil
 	}
-	for _, channel := range normalized.Private.Channels {
+	channels, err := LoadSystemChannels()
+	if err != nil {
+		return "", err
+	}
+	channels, err = hydrateChannelsFromChannelModels(channels)
+	if err != nil {
+		return "", err
+	}
+	for _, channel := range channels {
 		for _, model := range channel.Models {
 			if strings.TrimSpace(model) != "" {
 				return strings.TrimSpace(model), nil

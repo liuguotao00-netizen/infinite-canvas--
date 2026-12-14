@@ -131,6 +131,16 @@ func DeleteUserGroup(actor model.AuthUser, id string) error {
 	if count > 0 {
 		return storageCapacityError{message: "用户组仍有用户，无法删除", code: "user_group_in_use"}
 	}
+	if cards, err := repository.CountMembershipProductsByGroup(group.Code); err != nil {
+		return err
+	} else if cards > 0 {
+		return errors.New("仍有启用的会员卡引用该用户组")
+	}
+	if activeOrders, err := repository.CountActiveMembershipPaymentOrdersByGroup(group.Code, time.Now().UTC()); err != nil {
+		return err
+	} else if activeOrders > 0 {
+		return errors.New("仍有未过期会员支付订单引用该用户组")
+	}
 	if err := repository.DeleteUserGroup(id); err != nil {
 		return err
 	}
@@ -144,13 +154,14 @@ func EffectiveUserGroupCode(user model.User, now time.Time) (string, string) {
 		code = model.DefaultUserGroupCode
 	}
 	endsAt := ""
+	if groupCode, groupEnd, ok := repository.ActiveMembershipFromPaymentOrders(user.ID, now); ok {
+		code = groupCode
+		endsAt = groupEnd
+		return code, endsAt
+	}
 	if user.MembershipUntil != "" {
-		until, err := time.Parse(time.RFC3339, user.MembershipUntil)
-		if err == nil && now.Before(until) {
-			if periodGroup, periodEnd, ok := repository.ActiveMembershipGroup(user.ID, now); ok {
-				code = periodGroup
-				endsAt = periodEnd
-			}
+		if until, err := time.Parse(time.RFC3339, user.MembershipUntil); err == nil && now.Before(until) && code != model.DefaultUserGroupCode {
+			endsAt = user.MembershipUntil
 		}
 	}
 	return code, endsAt

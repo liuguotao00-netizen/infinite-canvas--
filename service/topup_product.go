@@ -110,6 +110,12 @@ func AdminSaveTopupProduct(actor model.AuthUser, req TopupProductRequest) (*mode
 			consumed = 0
 		}
 	}
+	if req.Kind == model.TopupProductKindMembership {
+		return nil, errors.New("会员商品请使用「会员卡」管理接口保存")
+	}
+	if existing != nil && existing.Kind == model.TopupProductKindMembership {
+		return nil, errors.New("会员商品请使用「会员卡」管理接口保存")
+	}
 	if existing != nil && req.Kind != "" && existing.Kind != "" && req.Kind != existing.Kind {
 		return nil, errors.New("商品类型创建后不能修改，请新建商品")
 	}
@@ -213,10 +219,18 @@ func topupProductFromRequest(req TopupProductRequest, consumed int64) (*model.To
 	}
 	stockRemaining := int64(0)
 	if strategy == model.TopupSaleStrategyInventory {
-		if req.StockTotal < consumed {
+		sold, err := repository.CountProductInventorySold(strings.TrimSpace(req.ID))
+		if err != nil {
+			return nil, err
+		}
+		if sold > req.StockTotal {
+			return nil, errors.New("库存不能低于已占用数量")
+		}
+		if req.StockTotal < sold {
 			return nil, errors.New("库存不能低于已售数量")
 		}
-		stockRemaining = req.StockTotal - consumed
+		stockRemaining = req.StockTotal - sold
+		_ = consumed
 	}
 	return &model.TopupProduct{
 		ID: strings.TrimSpace(req.ID), Name: name, Description: strings.TrimSpace(req.Description),
