@@ -15,16 +15,12 @@ FROM golang:1.25-alpine AS api-build
 WORKDIR /app
 ENV GOTOOLCHAIN=auto
 COPY go.mod go.sum ./
-COPY config ./config
-COPY handler ./handler
-COPY middleware ./middleware
-COPY model ./model
-COPY repository ./repository
-COPY router ./router
-COPY service ./service
-COPY main.go ./
+COPY internal ./internal
+COPY cmd ./cmd
+COPY payment-sdk ./payment-sdk
+COPY payment-plugins ./payment-plugins
 # go.mod / 依赖要求 >=1.26：在 1.25 镜像内由 auto 自动下载工具链
-RUN go env -w GOTOOLCHAIN=auto && go version && go build -o /server .
+RUN go env -w GOTOOLCHAIN=auto && go version && go build -o /server ./cmd/server
 
 FROM node:22-bookworm-slim
 

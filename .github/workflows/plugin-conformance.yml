@@ -13,7 +13,7 @@ jobs:
         with:
           go-version-file: go.mod
       - name: Official plugin package conformance
-        run: go test -count=1 ./protocol -run 'TestOfficialProtocolPackagesAreSelfContainedDeclarativePlugins|TestPayment'
+        run: go test -count=1 ./internal/protocol -run 'TestOfficialProtocolPackagesAreSelfContainedDeclarativePlugins|TestPayment'
       - name: Plugin package archive lock
         shell: pwsh
         run: ./scripts/verify-plugin-packages-lock.ps1

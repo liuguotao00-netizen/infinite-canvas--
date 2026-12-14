@@ -72,7 +72,8 @@ docker compose up -d --build
 
 ```text
 .
-├── main.go              # 后端入口
+├── cmd/server           # 后端入口
+├── internal/            # Go 业务包（硬切自根目录）
 ├── config/              # 环境变量与配置
 ├── router/              # 路由注册
 ├── handler/             # HTTP 处理器

@@ -14,7 +14,7 @@ rm -rf "$OUT"
 mkdir -p "$OUT/bin" "$OUT/web" "$OUT/data"
 
 echo "==> 编译 Go 后端 ($GOOS/$GOARCH)"
-CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build -ldflags="-s -w" -o "$OUT/bin/mfncanvas-server" .
+CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build -ldflags="-s -w" -o "$OUT/bin/mfncanvas-server" ./cmd/server
 
 echo "==> 构建前端 (Next.js standalone)"
 cd "$ROOT/web"
