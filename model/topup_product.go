@@ -45,6 +45,3 @@ type TopupProduct struct {
 	UpdatedAt           string            `json:"updatedAt" gorm:"size:64"`
 }
 
-func (p TopupProduct) PayPriceCents() int {
-	return int(p.AmountFen)
-}

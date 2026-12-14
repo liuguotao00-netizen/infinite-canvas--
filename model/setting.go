@@ -8,6 +8,8 @@ const (
 	SettingKeyPublic                               SettingKey = "public"
 	SettingKeyPrivate                              SettingKey = "private"
 	SettingKeyCreditPolicy                         SettingKey = "credit_policy"
+	SettingKeyBillingAutoRefund                    SettingKey = "billing_auto_refund"
+	SettingKeyFeatureAvailability                  SettingKey = "feature_availability"
 	SettingKeyAgentSkillsInitialized               SettingKey = "agent-skills-initialized"
 	SettingKeyCreativeWorkflowsOfficialInitialized SettingKey = "creative-workflows-official-initialized"
 
@@ -21,28 +23,6 @@ const (
 	StorageVendorQiniu      = "qiniu"
 	StorageVendorS3         = "s3"
 )
-
-// ModelChannel 模型渠道配置。
-type ModelChannel struct {
-	ID           string          `json:"id"`
-	Protocol     string          `json:"protocol"`
-	Name         string          `json:"name"`
-	BaseURL      string          `json:"baseUrl"`
-	APIKey       string          `json:"apiKey"`
-	Models       []string        `json:"models"`
-	Weight       int             `json:"weight"`
-	Timeout      int             `json:"timeout"`
-	Enabled      bool            `json:"enabled"`
-	Remark       string          `json:"remark"`
-	UploadAPIKey string          `json:"uploadApiKey,omitempty"`
-	BridgeID     string          `json:"bridgeId,omitempty"`
-	ComfyURL     string          `json:"comfyUrl,omitempty"`
-	WorkflowDir  string          `json:"workflowDir,omitempty"`
-	Workflows    []WorkflowEntry `json:"workflows,omitempty"`
-
-	ModelCapabilities    map[string]string `json:"modelCapabilities,omitempty"`
-	ParameterTranslation string            `json:"parameterTranslation,omitempty"`
-}
 
 type WorkflowFieldMapping struct {
 	ID                 string `json:"id,omitempty"`
@@ -85,41 +65,22 @@ type WorkflowEntry struct {
 	WorkflowGraph map[string]any         `json:"workflowGraph,omitempty"`
 }
 
-type WorkflowSummary struct {
-	Provider   string `json:"provider"`
-	Kind       string `json:"kind"`
-	WorkflowID string `json:"workflowId"`
-	Title      string `json:"title"`
-	Capability string `json:"capability"`
-	Enabled    bool   `json:"enabled"`
-}
-
-// ModelCost 仅用于启动时从旧 public.modelCosts JSON 迁入 logical_models；写入一律清空。
-type ModelCost struct {
-	Model      string  `json:"model"`
-	Resolution string  `json:"resolution,omitempty"`
-	Credits    float64 `json:"credits"`
-}
-
-// PublicModelChannelSetting 公开模型渠道配置。
+// PublicModelChannelSetting 公开模型渠道配置。创作模型以 channel_models 为准。
 type PublicModelChannelSetting struct {
-	AvailableModels        []string                 `json:"availableModels"`
-	AvailableWorkflows     []string                 `json:"availableWorkflows"`
-	ModelCosts             []ModelCost              `json:"modelCosts,omitempty"` // deprecated: migrate-only
 	Channels               []PublicModelChannelInfo `json:"channels"`
 	DefaultModel           string                   `json:"defaultModel"`
 	DefaultImageModel      string                   `json:"defaultImageModel"`
 	DefaultVideoModel      string                   `json:"defaultVideoModel"`
 	DefaultTextModel       string                   `json:"defaultTextModel"`
 	DefaultAudioModel      string                   `json:"defaultAudioModel"`
-	StreamImages             bool                `json:"streamImages"`
-	ResponseFormatB64Json    bool                `json:"responseFormatB64Json"`
-	CodexCli                 bool                `json:"codexCli"`
-	VideoGenerateAudio       bool                `json:"videoGenerateAudio"`
-	CanvasImageCount         string              `json:"canvasImageCount"`
-	NodeRegenerateBehavior   string              `json:"nodeRegenerateBehavior"`
-	SystemPrompt             string              `json:"systemPrompt"`
-	SystemPrompts            SystemPromptSetting `json:"systemPrompts"`
+	StreamImages           bool                     `json:"streamImages"`
+	ResponseFormatB64Json  bool                     `json:"responseFormatB64Json"`
+	CodexCli               bool                     `json:"codexCli"`
+	VideoGenerateAudio     bool                     `json:"videoGenerateAudio"`
+	CanvasImageCount       string                   `json:"canvasImageCount"`
+	NodeRegenerateBehavior string                   `json:"nodeRegenerateBehavior"`
+	SystemPrompt           string                   `json:"systemPrompt"`
+	SystemPrompts          SystemPromptSetting      `json:"systemPrompts"`
 }
 
 type SystemPromptSetting struct {
@@ -131,39 +92,38 @@ type SystemPromptSetting struct {
 }
 
 type PublicModelChannelInfo struct {
-	ParameterTranslationModels []string          `json:"parameterTranslationModels,omitempty"`
-	ID                         string            `json:"id"`
-	Protocol                   string            `json:"protocol"`
-	Name                       string            `json:"name"`
-	BaseURL                    string            `json:"baseUrl"`
-	Models                     []string          `json:"models"`
-	Weight                     int               `json:"weight"`
-	Timeout                    int               `json:"timeout"`
-	Enabled                    bool              `json:"enabled"`
-	Remark                     string            `json:"remark"`
-	Workflows                  []WorkflowSummary `json:"workflows,omitempty"`
+	ID        string   `json:"id"`
+	APIFormat string   `json:"apiFormat,omitempty"`
+	Name      string   `json:"name"`
+	BaseURL   string   `json:"baseUrl"`
+	Models    []string `json:"models"`
+	Timeout   int      `json:"timeout"`
+	Enabled   bool     `json:"enabled"`
+	Remark    string   `json:"remark"`
 
 	ModelCapabilities map[string]string `json:"modelCapabilities,omitempty"`
 }
 
+// PublicFeatureAvailability 站点功能开关的公开投影。真相在 settings key=feature_availability，不写入 public 配置行。
+type PublicFeatureAvailability struct {
+	FrontendModelsEnabled bool `json:"frontendModelsEnabled"`
+	CustomChannelsEnabled bool `json:"customChannelsEnabled"`
+	CreditsEnabled        bool `json:"creditsEnabled"`
+}
+
 // PublicSetting 公开配置。
 type PublicSetting struct {
-	ModelChannel PublicModelChannelSetting `json:"modelChannel"`
-	Auth         PublicAuthSetting         `json:"auth"`
-	Storage      PublicStorageSetting      `json:"storage"`
-	Site         PublicSiteSetting         `json:"site"`
+	ModelChannel        PublicModelChannelSetting `json:"modelChannel"`
+	Auth                PublicAuthSetting         `json:"auth"`
+	Storage             PublicStorageSetting      `json:"storage"`
+	Site                PublicSiteSetting         `json:"site"`
+	PluginCenterEnabled *bool                     `json:"pluginCenterEnabled,omitempty"`
+	Features            PublicFeatureAvailability `json:"features,omitempty"`
 }
 
-// PublicSiteSetting 站点展示配置（公告与首页走马灯）。
+// PublicSiteSetting 站点展示配置（首页走马灯）。常驻通知已独立为 banner_announcements 表。
 type PublicSiteSetting struct {
-	Announcements []SiteAnnouncement `json:"announcements"`
-	HomeBanners   []SiteHomeBanner   `json:"homeBanners"`
-}
-
-// SiteAnnouncement 站点公告，Content 支持 [文字](链接) 形式的站内链接。
-type SiteAnnouncement struct {
-	Content string `json:"content"`
-	Enabled bool   `json:"enabled"`
+	HomeBanners []SiteHomeBanner `json:"homeBanners"`
 }
 
 // SiteHomeBanner 首页走马灯条目。
@@ -202,6 +162,7 @@ type PublicLegalSetting struct {
 }
 
 // PrivateSetting 私有配置。
+// Channels 仅 API/内存装配字段；落库时由 repository 剥离，真相源是 model_channels 表。
 type PrivateSetting struct {
 	Channels []ModelChannel        `json:"channels"`
 	AILog    AILogSetting          `json:"aiLog"`
@@ -211,22 +172,12 @@ type PrivateSetting struct {
 	Payment  PrivatePaymentSetting `json:"payment"`
 }
 
-// PrivatePaymentSetting 支付配置。
+// PrivatePaymentSetting 销售开关与充值结算汇率；渠道密钥走 PaymentProviderConfig。
 type PrivatePaymentSetting struct {
-	SiteOrigin string                 `json:"siteOrigin"`
-	Alipay     AlipayPaymentSetting   `json:"alipay"`
-	Membership MembershipSalesSetting `json:"membership"`
-	Storage    StorageSalesSetting    `json:"storage"`
-}
-
-// AlipayPaymentSetting 支付宝参数。
-type AlipayPaymentSetting struct {
-	Enabled         bool   `json:"enabled"`
-	Sandbox         bool   `json:"sandbox"`
-	AppID           string `json:"appId"`
-	PrivateKey      string `json:"privateKey"`
-	AlipayPublicKey string `json:"alipayPublicKey"`
-	ReturnURL       string `json:"returnUrl"`
+	DefaultCurrency string                 `json:"defaultCurrency"` // 商品默认币种，空则 CNY
+	UsdCnyRate      string                 `json:"usdCnyRate"`      // 1 USD = N CNY，如 7.25
+	Membership      MembershipSalesSetting `json:"membership"`
+	Storage         StorageSalesSetting    `json:"storage"`
 }
 
 type AILogSetting struct {
@@ -248,7 +199,6 @@ type PrivateStorageSetting struct {
 	OffloadEnabled          *bool                       `json:"offloadEnabled"`
 	AutoSyncAllAssets       bool                        `json:"autoSyncAllAssets"`
 	Providers               []StorageProvider           `json:"providers"`
-	LegacyProviders         []StorageProvider           `json:"legacyProviders,omitempty"`
 	CapacityCheck           StorageCapacityCheckSetting `json:"capacityCheck"`
 	CapacityLimitBytes      int64                       `json:"capacityLimitBytes"`
 }
@@ -290,7 +240,7 @@ type PrivateAuthSetting struct {
 
 // SmsAuthSetting 短信登录配置，各厂商保存凭据、签名与模板，运行时仅使用 Provider 指定的一家。
 type SmsAuthSetting struct {
-	Provider string `json:"provider"`
+	Provider            string           `json:"provider"`
 	CodeTTLSeconds      int              `json:"codeTtlSeconds"`
 	SendIntervalSeconds int              `json:"sendIntervalSeconds"`
 	PhoneHourlyLimit    int              `json:"phoneHourlyLimit"`

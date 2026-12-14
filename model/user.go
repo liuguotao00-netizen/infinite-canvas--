@@ -23,7 +23,7 @@ type User struct {
 	Phone             string     `json:"phone" gorm:"size:32;index"`
 	AvatarURL         string     `json:"avatarUrl"`
 	Role               UserRole   `json:"role" gorm:"size:32"`
-	Credits            float64    `json:"credits" gorm:"type:decimal(20,2)"` // 展示兼容：由三池 general 汇总 / CreditScale
+	Credits            float64    `json:"credits" gorm:"-"` // API 投影；持久余额见 CreditAccount
 	AllowCustomChannel bool       `json:"allowCustomChannel"`
 	UserGroup          string     `json:"userGroup" gorm:"size:40;index"` // 基础组 code；空=default
 	MembershipUntil    string     `json:"membershipUntil" gorm:"size:64"` // 会员权益链游标
@@ -80,39 +80,65 @@ func PublicUser(user User) AuthUser {
 	}
 }
 
-type CreditLogType string
+type CreditLedgerType string
 
 const (
-	CreditLogTypeAdminAdjust     CreditLogType = "admin_adjust"
-	CreditLogTypeAdminGrant      CreditLogType = "admin_grant"
-	CreditLogTypeAIConsume       CreditLogType = "ai_consume"
-	CreditLogTypeAIRefund        CreditLogType = "ai_refund"
-	CreditLogTypeRechargePackage CreditLogType = "recharge_package"
-	CreditLogTypeRedeem          CreditLogType = "redeem"
-	CreditLogTypeCreditExpire    CreditLogType = "credit_expire"
+	CreditLedgerAdminGrant      CreditLedgerType = "admin_grant"
+	CreditLedgerAdminAdjust     CreditLedgerType = "admin_adjustment"
+	CreditLedgerConsume         CreditLedgerType = "consume"
+	CreditLedgerRefund          CreditLedgerType = "refund"
+	CreditLedgerPaymentTopup    CreditLedgerType = "payment_topup"
+	CreditLedgerRedeem          CreditLedgerType = "redeem"
+	CreditLedgerSignupBonus     CreditLedgerType = "signup_bonus"
+	CreditLedgerCheckinBonus    CreditLedgerType = "checkin_bonus"
+	CreditLedgerMembershipBonus CreditLedgerType = "membership_bonus"
+	CreditLedgerTeamTransfer    CreditLedgerType = "team_transfer"
+	CreditLedgerReserve CreditLedgerType = "reserve"
+	CreditLedgerBilling CreditLedgerType = "billing"
 )
 
-// CreditLog 用户算力变更流水（Amount/Balance 为 microcredits；展示层再换算）。
-type CreditLog struct {
-	ID                 string        `json:"id" gorm:"primaryKey"`
-	UserID             string        `json:"userId" gorm:"index"`
-	Type               CreditLogType `json:"type" gorm:"size:32"`
-	Amount             float64       `json:"amount" gorm:"type:decimal(20,2)"`  // 兼容旧列；新写入用 AmountMicrocredits
-	Balance            float64       `json:"balance" gorm:"type:decimal(20,2)"` // 兼容旧列
-	AmountMicrocredits int64         `json:"amountMicrocredits"`
-	BalanceMicrocredits int64        `json:"balanceMicrocredits"`
-	Pool               string        `json:"pool" gorm:"size:16"` // general|image|video
-	RelatedID          string        `json:"relatedId" gorm:"size:191"`
-	Remark             string        `json:"remark"`
-	Extra              string        `json:"extra" gorm:"type:text"`
-	CreatedAt          string        `json:"createdAt" gorm:"size:64;index"`
+// CreditLedgerEntry 对齐影策 credit_ledger_entries；Amount/Balance 仅 API 展示，不落库。
+type CreditLedgerEntry struct {
+	ID                         string           `json:"id" gorm:"primaryKey;size:64"`
+	AccountID                  string           `json:"accountId" gorm:"size:80;index"`
+	UserID                     string           `json:"userId" gorm:"size:64;index;index:idx_credit_ledger_user_created,priority:1;index:idx_credit_ledger_user_type,priority:1"`
+	TeamID                     string           `json:"teamId,omitempty" gorm:"size:64;index"`
+	MembershipID               string           `json:"membershipId,omitempty" gorm:"size:64;index"`
+	TransferID                 string           `json:"transferId,omitempty" gorm:"size:64;index"`
+	Type                       CreditLedgerType `json:"type" gorm:"size:32;index;index:idx_credit_ledger_user_type,priority:2"`
+	AmountMicrocredits         int64            `json:"amountMicrocredits"`
+	AvailableDeltaMicrocredits int64            `json:"availableDeltaMicrocredits"`
+	ReservedDeltaMicrocredits  int64            `json:"reservedDeltaMicrocredits"`
+	AvailableAfterMicrocredits int64            `json:"availableAfterMicrocredits"`
+	ReservedAfterMicrocredits  int64            `json:"reservedAfterMicrocredits"`
+	BillingOrderID             string           `json:"billingOrderId,omitempty" gorm:"size:64;index"`
+	PaymentOrderID             string           `json:"paymentOrderId,omitempty" gorm:"size:64;index"`
+	RedeemCodeID               string           `json:"redeemCodeId,omitempty" gorm:"size:64;index"`
+	ActorUserID                string           `json:"actorUserId,omitempty" gorm:"size:64;index"`
+	Model                      string           `json:"model,omitempty" gorm:"size:120;index"`
+	ChannelID                  string           `json:"channelId,omitempty" gorm:"size:64;index"`
+	Scene                      string           `json:"scene,omitempty" gorm:"size:80;index"`
+	Pool                       string           `json:"pool,omitempty" gorm:"size:16"`
+	ReferenceKey               *string          `json:"referenceKey,omitempty" gorm:"size:180;uniqueIndex"`
+	Note                       string           `json:"note,omitempty" gorm:"size:500"`
+	CreatedAt                  string           `json:"createdAt" gorm:"size:64;index:idx_credit_ledger_user_created,priority:2"`
 
-	UserDisplayName string `json:"userDisplayName" gorm:"->;-:migration"`
+	Amount              float64 `json:"amount" gorm:"-"`
+	Balance             float64 `json:"balance" gorm:"-"`
+	BalanceMicrocredits int64   `json:"balanceMicrocredits" gorm:"-"`
+	UserDisplayName     string  `json:"userDisplayName,omitempty" gorm:"->;-:migration"`
+
+	BillingStatus        string `json:"billingStatus,omitempty" gorm:"-"`
+	ReservedMicrocredits int64  `json:"reservedMicrocredits,omitempty" gorm:"-"`
+	ChargedMicrocredits  int64  `json:"chargedMicrocredits,omitempty" gorm:"-"`
+	RefundedMicrocredits int64  `json:"refundedMicrocredits,omitempty" gorm:"-"`
 }
 
-type CreditLogList struct {
-	Items []CreditLog `json:"items"`
-	Total int         `json:"total"`
+func (CreditLedgerEntry) TableName() string { return "credit_ledger_entries" }
+
+type CreditLedgerList struct {
+	Items []CreditLedgerEntry `json:"items"`
+	Total int                 `json:"total"`
 }
 
 // MaskPhone 输出 138****8000 形式的脱敏手机号。

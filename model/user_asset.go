@@ -1,6 +1,6 @@
 package model
 
-// UserAsset 行化用户素材（硬切替代 user_configs.asset_data）。
+// UserAsset 用户素材行存储。
 type UserAsset struct {
 	ID        string   `json:"id" gorm:"primaryKey"`
 	UserID    string   `json:"userId" gorm:"index:idx_user_assets_user_updated,priority:1;size:64"`

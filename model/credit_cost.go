@@ -9,6 +9,8 @@ type CreditCostPricing struct {
 	OutputTokenPriceMicrocredits     int64         `json:"outputTokenPriceMicrocredits" gorm:"not null;default:0"`
 	CachedTokenPriceMicrocredits     int64         `json:"cachedTokenPriceMicrocredits" gorm:"not null;default:0"`
 	CacheWriteTokenPriceMicrocredits int64         `json:"cacheWriteTokenPriceMicrocredits" gorm:"not null;default:0"`
+	ReferenceVideoUnitPriceMicrocredits        int64 `json:"referenceVideoUnitPriceMicrocredits" gorm:"not null;default:0"`
+	ReferenceVideoOutputTokenPriceMicrocredits int64 `json:"referenceVideoOutputTokenPriceMicrocredits" gorm:"not null;default:0"`
 }
 
 // BillingCostSnapshot settle 时固化的成本快照。
