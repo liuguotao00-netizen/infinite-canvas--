@@ -1,6 +1,3 @@
-import { isGlmTtsModel } from "@/lib/audio-generation";
-import { isGrok2APITtsConfig } from "@/lib/grok-tts";
-import { isGeminiConfig, isGeminiTtsModel } from "@/lib/gemini";
 import { type AiConfig } from "@/stores/use-config-store";
 import { CanvasNodeType, type CanvasAgentState, type CanvasConnection, type CanvasNodeData } from "../types";
 
@@ -99,8 +96,6 @@ export function buildCanvasAgentContext(input: BuildCanvasAgentContextInput): Ca
     const includedIds = new Set(orderedNodes.map((node) => node.id));
     const videoModel = input.config.videoModel || input.config.model;
     const audioModel = input.config.audioModel;
-    const audioConfig = { ...input.config, model: audioModel, activeChannelId: input.config.audioChannelId || input.config.activeChannelId };
-    const grokTts = isGrok2APITtsConfig(audioConfig, audioModel);
 
     return {
         project: {
@@ -126,10 +121,10 @@ export function buildCanvasAgentContext(input: BuildCanvasAgentContextInput): Ca
             imageCount: input.config.canvasImageCount || input.config.count,
             videoSeconds: input.config.videoSeconds,
             videoGenerateAudio: input.config.videoGenerateAudio,
-            audioVoice: isGeminiTtsModel(audioModel) && isGeminiConfig(audioConfig, audioModel) ? input.config.geminiTtsVoice : isGlmTtsModel(audioModel) ? input.config.glmTtsVoice : grokTts ? input.config.grokTtsVoice : input.config.audioVoice,
-            audioLanguage: grokTts ? input.config.grokTtsLanguage : "",
-            audioFormat: isGlmTtsModel(audioModel) ? input.config.glmTtsFormat : grokTts ? input.config.grokTtsFormat : input.config.audioFormat,
-            audioSpeed: isGlmTtsModel(audioModel) ? input.config.glmTtsSpeed : grokTts ? input.config.grokTtsSpeed : input.config.audioSpeed,
+            audioVoice: input.config.audioVoice,
+            audioLanguage: "",
+            audioFormat: input.config.audioFormat,
+            audioSpeed: input.config.audioSpeed,
         },
         tasks: orderedNodes.flatMap((node) => {
             const taskId = mediaTaskId(node);

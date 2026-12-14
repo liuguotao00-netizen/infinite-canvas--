@@ -9,7 +9,27 @@ import { useThemeStore } from "@/stores/use-theme-store";
 import type { ContextMenuState } from "../types";
 import type { VideoFramePosition } from "../utils/canvas-video-frame";
 
-export function CanvasNodeContextMenu({ menu, canCaptureVideoFrame, onClose, onCaptureVideoFrame, onDuplicate, onCopyGenerationConfig, onDelete }: { menu: ContextMenuState; canCaptureVideoFrame: boolean; onClose: () => void; onCaptureVideoFrame: (position: VideoFramePosition) => void; onDuplicate: () => void; onCopyGenerationConfig?: () => void; onDelete: () => void }) {
+export function CanvasNodeContextMenu({
+    menu,
+    canCaptureVideoFrame,
+    onClose,
+    onCaptureVideoFrame,
+    onDuplicate,
+    onCopyGenerationConfig,
+    onDelete,
+    onDecomposeLayers,
+    onRegionEdit,
+}: {
+    menu: ContextMenuState;
+    canCaptureVideoFrame: boolean;
+    onClose: () => void;
+    onCaptureVideoFrame: (position: VideoFramePosition) => void;
+    onDuplicate: () => void;
+    onCopyGenerationConfig?: () => void;
+    onDelete: () => void;
+    onDecomposeLayers?: () => void;
+    onRegionEdit?: () => void;
+}) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
 
     useEffect(() => {
@@ -36,6 +56,8 @@ export function CanvasNodeContextMenu({ menu, canCaptureVideoFrame, onClose, onC
                     <div className="my-1 border-t" style={{ borderColor: theme.toolbar.border }} />
                 </>
             ) : null}
+            {onDecomposeLayers ? <MenuButton icon={<Plus className="size-4" />} label="分解图层" onClick={onDecomposeLayers} /> : null}
+            {onRegionEdit ? <MenuButton icon={<Plus className="size-4" />} label="区域编辑" onClick={onRegionEdit} /> : null}
             {menu.type === "node" ? <MenuButton icon={<Plus className="size-4" />} label="复制" onClick={onDuplicate} /> : null}
             {onCopyGenerationConfig ? <MenuButton icon={<Plus className="size-4" />} label="复制生成配置" onClick={onCopyGenerationConfig} /> : null}
             <MenuButton icon={<Trash2 className="size-4" />} label="删除" onClick={onDelete} danger />

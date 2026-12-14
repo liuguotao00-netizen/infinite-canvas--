@@ -22,6 +22,7 @@ export enum CanvasNodeType {
 
 export type CanvasNodeStatus = "idle" | "success" | "loading" | "stopping" | "stopped" | "error";
 export type CanvasGenerationMode = "text" | "image" | "video" | "audio";
+export type CanvasVideoEditOperation = "extend" | "inpaint" | "replace_element" | "camera_motion" | "style_transfer" | "reference_to_video" | "enhance" | "depth" | "segment";
 export type CanvasImageGenerationType = "generation" | "edit";
 
 export type CameraControlOptions = {
@@ -45,10 +46,12 @@ export type CanvasNodeMetadata = {
     generationType?: CanvasImageGenerationType;
     retryWithCurrentImageInputs?: boolean;
     model?: string;
-    workflowRef?: import("@/lib/workflow-channel").WorkflowRef;
     channelId?: string;
     size?: string;
     quality?: string;
+    imageResolution?: string;
+    imageParameters?: string;
+    transparentBackground?: string;
     imageOutputFormat?: string;
     count?: number;
     seconds?: string;
@@ -62,20 +65,23 @@ export type CanvasNodeMetadata = {
     audioFormat?: string;
     audioSpeed?: string;
     audioInstructions?: string;
-    grokTtsVoice?: string;
-    grokTtsLanguage?: string;
-    grokTtsFormat?: string;
-    grokTtsSpeed?: string;
-    glmTtsVoice?: string;
-    glmTtsFormat?: string;
-    glmTtsSpeed?: string;
-    mimoTtsVoice?: string;
-    mimoTtsFormat?: string;
+    audioMode?: string;
+    audioVoiceBindings?: Array<{ characterNodeId: string; audioNodeId: string }>;
+    generationSpec?: unknown;
+    imageLayerGroup?: {
+        width?: number;
+        height?: number;
+        layers: Array<{ nodeId: string; visible: boolean; x?: number; y?: number }>;
+        compositeSignature?: string;
+        compositeStatus?: "idle" | "ready" | "updating" | "error";
+        compositeError?: string;
+        incomplete?: { completed: number; total: number; failed: number; missingBackground?: boolean };
+    };
+    imageLayer?: { groupId?: string; outputIndex?: number; kind?: "base" | "transparent" };
+    imageLayerMaterials?: { status?: string; groupId?: string; error?: string };
+    regionMaskNodeId?: string;
+    regionBBox?: [number, number, number, number];
     mimoVoiceDesignPrompt?: string;
-    geminiTtsVoice?: string;
-    miniMaxTtsVoice?: string;
-    miniMaxTtsFormat?: string;
-    miniMaxTtsSpeed?: string;
     mimoVoiceCloneAudioNodeId?: string;
     referenceAudioNodeId?: string;
     references?: string[];
@@ -92,6 +98,7 @@ export type CanvasNodeMetadata = {
     mimeType?: string;
     bytes?: number;
     durationMs?: number;
+    waveform?: number[];
     startedAt?: number;
     progress?: number;
     clientTaskId?: string;
@@ -102,7 +109,10 @@ export type CanvasNodeMetadata = {
     audioTaskResultId?: string;
     videoTaskId?: string;
     videoDraft?: boolean;
+    videoDraftMode?: boolean;
     videoDraftTaskId?: string;
+    videoDraftSourceTaskId?: string;
+    extra?: string;
     videoTaskVideoId?: string;
     firstFrameNodeId?: string;
     lastFrameNodeId?: string;

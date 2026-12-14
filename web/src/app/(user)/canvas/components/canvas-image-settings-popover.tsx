@@ -7,13 +7,15 @@ import { Button } from "antd";
 
 import { ImageSettingsPanel, imageQualityLabel, imageSizeLabel } from "@/components/image-settings-panel";
 import { canvasThemes } from "@/lib/canvas-theme";
-import { isKIESeedreamLayerDecompositionModel } from "@/lib/kie-models";
+import { imageLayerDecomposition } from "@/lib/catalog-capability";
+import { catalogImageProfile } from "@/lib/model-image-capability";
+import { preservedImageSettingsView } from "@/lib/image-config-preserve";
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { AiConfig } from "@/stores/use-config-store";
 
 type CanvasImageSettingsPopoverProps = {
     config: AiConfig;
-    onConfigChange: (key: keyof AiConfig, value: string) => void;
+    onConfigChange: (key: "quality" | "size" | "count" | "imageResolution" | "imageParameters" | keyof AiConfig, value: AiConfig[keyof AiConfig]) => void;
     onMissingConfig?: () => void;
     onOpenChange?: (open: boolean) => void;
     buttonClassName?: string;
@@ -23,20 +25,52 @@ type CanvasImageSettingsPopoverProps = {
     showSize?: boolean;
     showCount?: boolean;
     buttonIcon?: ReactNode;
+    countLimit?: number;
 };
 
-export function CanvasImageSettingsPopover({ config, onConfigChange, onOpenChange, buttonClassName, placement = "topLeft", showSize = true, showCount = true, buttonIcon }: CanvasImageSettingsPopoverProps) {
+export function CanvasImageSettingsPopover({
+    config,
+    onConfigChange,
+    onOpenChange,
+    buttonClassName,
+    placement = "topLeft",
+    showSize = true,
+    showCount = true,
+    buttonIcon,
+    countLimit,
+}: CanvasImageSettingsPopoverProps) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const buttonRef = useRef<HTMLSpanElement>(null);
     const panelRef = useRef<HTMLDivElement>(null);
     const [open, setOpen] = useState(false);
     const [buttonRect, setButtonRect] = useState<DOMRect | null>(null);
-    const quality = config.quality || "auto";
-    const count = Math.max(1, Math.min(15, Math.floor(Math.abs(Number(config.count)) || 1)));
-    const activeSize = config.size || "auto";
-    const layerDecomposition = isKIESeedreamLayerDecompositionModel(config.model);
-    const effectiveShowSize = showSize && !layerDecomposition;
-    const effectiveShowCount = showCount && !layerDecomposition;
+
+    const view = preservedImageSettingsView(config);
+    const profile = view?.profile ?? null;
+    const current = view?.current;
+    const layerProfile = catalogImageProfile(config, config.imageModel || config.model, config.imageChannelId);
+    const layerDecomposition = imageLayerDecomposition(layerProfile);
+    const effectiveShowSize = showSize && !layerDecomposition && (!profile || profile.size.parameter !== "none" || Boolean(profile.parameters?.some((p) => p.name === "size" && p.enabled !== false)));
+    const effectiveShowCount =
+        showCount && !layerDecomposition && (!profile || (countLimit === undefined ? profile.maxOutputs > 1 : countLimit > 1));
+
+    const parts: string[] = [];
+    if (profile && current) {
+        if (effectiveShowSize && current.size && current.size !== "auto") parts.push(imageSizeLabel(current.size));
+        else if (effectiveShowSize && current.size) parts.push(imageSizeLabel(current.size));
+        if (current.imageResolution && current.imageResolution !== "auto") parts.push(current.imageResolution.toUpperCase());
+        if (profile.quality.supported || profile.parameters?.some((p) => p.name === "quality" && p.enabled !== false)) parts.push(imageQualityLabel(current.quality));
+        if (effectiveShowCount) {
+            const count =
+                countLimit === undefined
+                    ? current.count
+                    : String(Math.max(1, Math.min(15, countLimit, Math.floor(Number(config.count)) || 1)));
+            parts.push(`${count} 张`);
+        }
+        if (profile.transparentBackground.supported && current.transparentBackground === "true") parts.push("透明背景");
+    }
+    const summary = parts.filter(Boolean).join(" · ") || imageQualityLabel(current?.quality || config.quality || "auto");
+
     const updateOpen = (nextOpen: boolean) => {
         setOpen(nextOpen);
         onOpenChange?.(nextOpen);
@@ -65,25 +99,34 @@ export function CanvasImageSettingsPopover({ config, onConfigChange, onOpenChang
         };
     }, [onOpenChange, open]);
 
-    const panel = open && buttonRect ? <ImageSettingsPortal buttonRect={buttonRect} panelRef={panelRef} placement={placement} theme={theme} config={config} onConfigChange={onConfigChange} showSize={effectiveShowSize} showCount={effectiveShowCount} /> : null;
+    if (!profile) return null;
+
+    const panel = open && buttonRect ? (
+        <ImageSettingsPortal
+            buttonRect={buttonRect}
+            panelRef={panelRef}
+            placement={placement}
+            theme={theme}
+            config={config}
+            onConfigChange={onConfigChange}
+            showSize={effectiveShowSize}
+            showCount={effectiveShowCount}
+            countLimit={countLimit}
+        />
+    ) : null;
 
     return (
         <>
             <span ref={buttonRef} className="inline-flex min-w-0">
-                <Button size="small" type="text" className={buttonClassName || "!h-8 !max-w-[180px] !justify-start !rounded-full !px-2.5"} style={{ background: theme.node.fill, color: theme.node.text }} icon={buttonIcon || <Settings2 className="size-3.5" />} onClick={() => updateOpen(!open)}>
-                    <span className="truncate">
-                        {effectiveShowSize ? (
-                            <>
-                                {imageQualityLabel(quality)} · {imageSizeLabel(activeSize)}
-                                {effectiveShowCount ? <> · {count} 张</> : null}
-                            </>
-                        ) : (
-                            <>
-                                {imageQualityLabel(quality)}
-                                {effectiveShowCount ? <> · {count} 张</> : null}
-                            </>
-                        )}
-                    </span>
+                <Button
+                    size="small"
+                    type="text"
+                    className={buttonClassName || "!h-8 !max-w-[200px] !justify-start !rounded-full !px-2.5"}
+                    style={{ background: theme.node.fill, color: theme.node.text }}
+                    icon={buttonIcon || <Settings2 className="size-3.5" />}
+                    onClick={() => updateOpen(!open)}
+                >
+                    <span className="truncate">{summary}</span>
                 </Button>
             </span>
             {panel}
@@ -100,15 +143,17 @@ function ImageSettingsPortal({
     onConfigChange,
     showSize,
     showCount,
+    countLimit,
 }: {
     buttonRect: DOMRect;
     panelRef: RefObject<HTMLDivElement | null>;
     placement: CanvasImageSettingsPopoverProps["placement"];
     theme: (typeof canvasThemes)[keyof typeof canvasThemes];
     config: AiConfig;
-    onConfigChange: (key: keyof AiConfig, value: string) => void;
+    onConfigChange: CanvasImageSettingsPopoverProps["onConfigChange"];
     showSize: boolean;
     showCount: boolean;
+    countLimit?: number;
 }) {
     const width = 356;
     const gap = 8;
@@ -140,7 +185,16 @@ function ImageSettingsPortal({
             onMouseDown={(event) => event.stopPropagation()}
             onClick={(event) => event.stopPropagation()}
         >
-            <ImageSettingsPanel config={config} onConfigChange={(key, value) => onConfigChange(key, value)} theme={theme} className="space-y-4" showSize={showSize} showCount={showCount} />
+            <ImageSettingsPanel
+                config={config}
+                onConfigChange={(key, value) => onConfigChange(key, value)}
+                onImageParametersChange={(value) => onConfigChange("imageParameters", value)}
+                theme={theme}
+                className="space-y-4"
+                showSize={showSize}
+                showCount={showCount}
+                countLimit={countLimit}
+            />
         </div>,
         document.body,
     );

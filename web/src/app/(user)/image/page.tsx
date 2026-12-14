@@ -26,17 +26,19 @@ import {
     Upload,
     WandSparkles,
 } from "lucide-react";
-import { useEffect, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from "react";
 import { App, Button, Checkbox, Drawer, Empty, Image, Input, Modal, Segmented, Tag, Typography } from "antd";
 import localforage from "localforage";
 import { saveAs } from "file-saver";
 
-import { ImageSettingsPanel, imageFormatLabel, imageQualityLabel, imageSizeLabel, imageSizeOptions } from "@/components/image-settings-panel";
+import { ImageSettingsPanel, imageQualityLabel, imageSizeLabel } from "@/components/image-settings-panel";
+import { coalesceImageSettingsChange } from "@/components/image-profile-controls";
+import { preservedImageSettingsView } from "@/lib/image-config-preserve";
 import { ModelPicker } from "@/components/model-picker";
 import { PromptSelectDialog } from "@/components/prompts/prompt-select-dialog";
 import { AssetPickerModal, type InsertAssetPayload } from "@/app/(user)/canvas/components/asset-picker-modal";
 import { CanvasNodeMaskEditDialog, type CanvasImageMaskEditPayload } from "@/app/(user)/canvas/components/canvas-node-mask-edit-dialog";
-import { LOGIN_REQUIRED_MESSAGE } from "@/lib/auth-gate";
+import { LOGIN_REQUIRED_MESSAGE, usesAccountProxy } from "@/lib/auth-gate";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { IMAGE_MASK_EDIT_PROMPT_PREFIX } from "@/lib/image-reference-prompt";
 import {
@@ -45,13 +47,16 @@ import {
     type WorkflowExternalTaskStart,
     type WorkflowExternalTaskSuccess,
 } from "@/components/workflows/creative-workflow-workspace";
-import { normalizeLocalChannels, useConfigStore, useEffectiveConfig, withResolvedChannelMode, type AiConfig } from "@/stores/use-config-store";
+import { CreditSymbol } from "@/constant/credits";
+import { useBillingQuote } from "@/hooks/use-billing-quote";
+import { applyModelSelection, modelRequestOptions } from "@/lib/model-selection";
+import { catalogModelProtocol, channelIdForActiveModel, normalizeLocalChannels, resolveChannelMode, useConfigStore, useEffectiveConfig, withResolvedChannelMode, type AiConfig } from "@/stores/use-config-store";
+import { isWorkflowProviderProtocol, workflowProviderFromProtocol } from "@/lib/model-channel";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { nanoid } from "nanoid";
 import { formatBytes, formatDuration, getDataUrlByteSize, imageMime, readImageMeta } from "@/lib/image-utils";
 import { ImageRequestError, batchCanvasImageTaskStatus, createCanvasImageTask, deleteCanvasImageTask, listCanvasImageTasks, requestEdit, requestGeneration, type CanvasImageTask } from "@/services/api/image";
-import { comfyOutputStorageKey, getWorkflowTask, isRetryableWorkflowError, submitWorkflowTask } from "@/services/api/workflow-generation";
-import { parseWorkflowRef, type WorkflowRef } from "@/lib/workflow-channel";
+import { comfyOutputStorageKey, getWorkflowTask, isRetryableWorkflowError, isWorkflowTaskId, submitWorkflowTask, workflowMediaSource } from "@/services/api/workflow-generation";
 import { deleteImageGenerationLogs, fetchImageGenerationLogs, saveImageGenerationLogs } from "@/services/api/generation-logs";
 import { deleteImagePreviews, deleteStoredImages, deleteUnusedImagePreviews, ensureImagePreview, getImagePreviewRevision, imageToDataUrl, previewUrlFor, readRemoteImageFile, resolveImageUrl, subscribeImagePreviews, uploadImage, uploadRemoteImageToServer } from "@/services/image-storage";
 import { useAssetStore } from "@/stores/use-asset-store";
@@ -86,7 +91,7 @@ type GenerationResult = {
     workflowName?: string;
     workflowInputs?: Record<string, unknown>;
     workflowTaskId?: string;
-    providerWorkflowRef?: WorkflowRef;
+    taskBackend?: "account" | "workflow";
     task?: CanvasImageTask;
     progress?: number;
     lastPolledAt?: number;
@@ -117,19 +122,27 @@ type GenerationLog = {
     workflowName?: string;
     workflowInputs?: Record<string, unknown>;
     workflowTaskId?: string;
-    providerWorkflowRef?: WorkflowRef;
+    taskBackend?: "account" | "workflow";
     task?: CanvasImageTask;
     lastPolledAt?: number;
 };
 
 type GenerationLogConfig = Pick<AiConfig, "channelMode" | "model" | "imageModel" | "activeChannelId" | "imageChannelId" | "quality" | "imageOutputFormat" | "size" | "count" | "apiMode" | "streamImages" | "streamPartialImages" | "responseFormatB64Json" | "codexCli">;
-type RequestSnapshot = { text: string; requestConfig: AiConfig; displayConfig: GenerationLogConfig; references: ReferenceImage[]; workflowRef?: WorkflowRef };
+type RequestSnapshot = { text: string; requestConfig: AiConfig; displayConfig: GenerationLogConfig; references: ReferenceImage[]; workflow?: boolean };
 type GenerationCategory = { id: string; name: string; createdAt: number };
 type ResultViewMode = "all" | "category";
 type WorkflowPollContext = { token: string; signal: AbortSignal };
 
 type UpdateAiConfig = <K extends keyof AiConfig>(key: K, value: AiConfig[K]) => void;
 type WorkbenchLayout = "side" | "bottom";
+function imageUsesWorkflowProvider(config: AiConfig, model = config.imageModel || config.model) {
+    return isWorkflowProviderProtocol(catalogModelProtocol({ ...config, model, imageModel: model }, model, config.imageChannelId || config.activeChannelId));
+}
+
+function imageLogUsesWorkflow(log: { taskBackend?: string; task?: { id?: string } }) {
+    return log.taskBackend === "workflow" || isWorkflowTaskId(log.task?.id);
+}
+
 const LOG_STORE_KEY = "mfncanvas:image_generation_logs";
 const CATEGORY_STORE_KEY = "mfncanvas:image_generation_categories";
 const WORKBENCH_LAYOUT_KEY = "mfncanvas:image-workbench-layout";
@@ -180,11 +193,11 @@ export default function ImagePage() {
     const effectiveConfigRef = useRef(effectiveConfig);
 
     const model = effectiveConfig.imageModel || effectiveConfig.model;
-    const canGenerate = Boolean(prompt.trim() || config.imageWorkflowRef);
+    const canGenerate = Boolean(prompt.trim() || imageUsesWorkflowProvider(effectiveConfig, model));
     const generationCount = Math.max(1, Math.min(10, Number(config.count) || 1));
     const pendingCount = results.filter((item) => item.status === "pending").length;
     const pendingLogCount = logs.filter((log) => log.status === "生成中" && log.task && !log.images.length).length;
-    const usesBackendImageTasks = (value: AiConfig) => value.channelMode === "remote" || (value.channelMode === "local" && Boolean(token));
+    const usesBackendImageTasks = (value: AiConfig) => usesAccountProxy(value);
     const imageTaskConfig = () => effectiveConfigRef.current;
 
     const restorePendingLogResults = (sourceLogs: GenerationLog[]) => {
@@ -422,7 +435,7 @@ export default function ImagePage() {
 
     const retryLog = async (log: GenerationLog) => {
         const retryChannelId = imageTaskChannelId(log.task);
-        const snapshot = buildRequestSnapshot({ promptText: log.prompt, referenceItems: log.references, taskCount: Number(log.config.count) || 1, configOverride: { ...log.config, ...(retryChannelId ? { imageChannelId: retryChannelId, activeChannelId: retryChannelId } : {}) }, workflowRef: log.providerWorkflowRef || null });
+        const snapshot = buildRequestSnapshot({ promptText: log.prompt, referenceItems: log.references, taskCount: Number(log.config.count) || 1, configOverride: { ...log.config, ...(retryChannelId ? { imageChannelId: retryChannelId, activeChannelId: retryChannelId } : {}) } });
         if (!snapshot) return;
         await submitGenerationBatch(snapshot);
     };
@@ -452,7 +465,6 @@ export default function ImagePage() {
                     quality: target.quality,
                     size: target.size,
                 },
-                workflowRef: null,
             });
             if (!snapshot) return;
             setMaskEditTarget((value) => value ? { ...value, open: false } : value);
@@ -465,8 +477,8 @@ export default function ImagePage() {
     };
 
     const submitPersistentGenerationBatch = async (snapshot: RequestSnapshot) => {
-        const workflowToken = snapshot.workflowRef ? useUserStore.getState().token : "";
-        const active = () => !snapshot.workflowRef || useUserStore.getState().token === workflowToken;
+        const workflowToken = snapshot.workflow ? useUserStore.getState().token : "";
+        const active = () => !snapshot.workflow || useUserStore.getState().token === workflowToken;
         setPreviewLog(null);
         const taskCount = Math.max(1, Number(snapshot.displayConfig.count) || 1);
         const pendingLogs = Array.from({ length: taskCount }, (_, index) => {
@@ -487,7 +499,7 @@ export default function ImagePage() {
                 errors: [],
                 errorDetails: [],
                 categoryIds: activeResultCategoryId ? [activeResultCategoryId] : [],
-                providerWorkflowRef: snapshot.workflowRef,
+                taskBackend: snapshot.workflow ? "workflow" : undefined,
                 task,
                 lastPolledAt: Date.now(),
             });
@@ -503,15 +515,21 @@ export default function ImagePage() {
     };
 
     const createPersistentImageTask = async (pendingLog: GenerationLog, snapshot: RequestSnapshot, index: number, taskCount: number, workflowToken: string) => {
-        const active = () => !snapshot.workflowRef || useUserStore.getState().token === workflowToken;
+        const active = () => !snapshot.workflow || useUserStore.getState().token === workflowToken;
         try {
             let task: CanvasImageTask;
-            if (snapshot.workflowRef) {
+            if (snapshot.workflow) {
                 if (!workflowToken) throw new Error(LOGIN_REQUIRED_MESSAGE);
-                const referenceImages = await Promise.all(snapshot.references.map(imageToDataUrl));
+                const channelId = snapshot.requestConfig.imageChannelId || channelIdForActiveModel(snapshot.requestConfig);
+                const provider = workflowProviderFromProtocol(catalogModelProtocol(snapshot.requestConfig, snapshot.requestConfig.model, channelId));
+                const mediaProvider = provider === "comfyui" || provider === "runninghub" ? provider : undefined;
+                const referenceImages = await Promise.all(snapshot.references.map(async (image) => workflowMediaSource(await imageToDataUrl(image), mediaProvider)));
                 if (!active()) throw new Error("登录状态已变化");
                 const created = await submitWorkflowTask(workflowToken, {
-                    ref: snapshot.workflowRef,
+                    channelId,
+                    modelKey: snapshot.requestConfig.model,
+                    config: snapshot.requestConfig,
+                    surface: "canvas",
                     expectedCapability: "image",
                     prompt: snapshot.text,
                     systemPrompt: snapshot.requestConfig.systemPrompt,
@@ -548,7 +566,7 @@ export default function ImagePage() {
         }
     };
     const submitGenerationBatch = async (snapshot: RequestSnapshot) => {
-        if (snapshot.workflowRef) {
+        if (snapshot.workflow) {
             await submitPersistentGenerationBatch(snapshot);
             return;
         }
@@ -933,9 +951,9 @@ export default function ImagePage() {
         if (!ids.length) return;
         pendingLogs.forEach((log) => pollingLogIdsRef.current.add(log.id));
         try {
-            const normalLogs = pendingLogs.filter((log) => !log.providerWorkflowRef);
+            const normalLogs = pendingLogs.filter((log) => !imageLogUsesWorkflow(log));
             const normalTasks = normalLogs.length ? await batchCanvasImageTaskStatus(imageTaskConfig(), normalLogs.map(imageLogTaskId)) : [];
-            const workflowTasks = await Promise.all(pendingLogs.filter((log) => log.providerWorkflowRef).map(async (log): Promise<CanvasImageTask | null> => {
+            const workflowTasks = await Promise.all(pendingLogs.filter(imageLogUsesWorkflow).map(async (log): Promise<CanvasImageTask | null> => {
                 if (!context.token) return { ...log.task!, status: "running" };
                 if (!active()) return null;
                 try {
@@ -963,7 +981,7 @@ export default function ImagePage() {
             const taskById = new Map(tasks.map((task) => [task.id, task]));
             await Promise.all(
                 pendingLogs.map(async (log) => {
-                    const logActive = () => !log.providerWorkflowRef || active();
+                    const logActive = () => !imageLogUsesWorkflow(log) || active();
                     if (!logActive()) return;
                     const task = taskById.get(imageLogTaskId(log));
                     if (!task) {
@@ -1064,7 +1082,6 @@ export default function ImagePage() {
         setPreviewLog(log);
         setPrompt(log.prompt);
         setReferences(log.references || []);
-        updateConfig("imageWorkflowRef", log.providerWorkflowRef);
         const nextModel = log.config.imageModel || log.model;
         const nextChannelId = resolveImageChannelId(effectiveConfig, nextModel, imageTaskChannelId(log.task), log.config.imageChannelId, log.config.activeChannelId);
         if (nextModel) updateConfig("imageModel", nextModel);
@@ -1088,19 +1105,19 @@ export default function ImagePage() {
         message.success("提示词已复制");
     };
 
-    const buildRequestSnapshot = ({ promptText = prompt, referenceItems = references, taskCount = generationCount, configOverride, workflowRef = config.imageWorkflowRef }: { promptText?: string; referenceItems?: ReferenceImage[]; taskCount?: number; configOverride?: Partial<GenerationLogConfig>; workflowRef?: WorkflowRef | null } = {}) => {
-        const activeWorkflowRef = workflowRef ?? undefined;
+    const buildRequestSnapshot = ({ promptText = prompt, referenceItems = references, taskCount = generationCount, configOverride }: { promptText?: string; referenceItems?: ReferenceImage[]; taskCount?: number; configOverride?: Partial<GenerationLogConfig> } = {}) => {
         const text = promptText.trim();
-        if (!text && !activeWorkflowRef) {
-            message.error("请输入生图提示词");
-            return null;
-        }
         const baseConfig = { ...effectiveConfig, ...configOverride };
         const requestModel = configOverride?.imageModel || configOverride?.model || model;
         const requestChannelId = resolveImageChannelId(baseConfig, requestModel, configOverride?.imageChannelId, configOverride?.activeChannelId, baseConfig.imageChannelId, baseConfig.activeChannelId);
         const requestConfig = withResolvedChannelMode({ ...baseConfig, model: requestModel, imageModel: requestModel, activeChannelId: requestChannelId, imageChannelId: requestChannelId, count: "1" });
-        if (activeWorkflowRef && !token) { message.warning(LOGIN_REQUIRED_MESSAGE); return null; }
-        if (!activeWorkflowRef && !isAiConfigReady(requestConfig, requestModel)) {
+        const workflow = imageUsesWorkflowProvider(requestConfig, requestModel);
+        if (!text && !workflow) {
+            message.error("请输入生图提示词");
+            return null;
+        }
+        if (workflow && !token) { message.warning(LOGIN_REQUIRED_MESSAGE); return null; }
+        if (!isAiConfigReady(requestConfig, requestModel)) {
             message.warning("请先完成配置");
             openConfigDialog(true);
             return null;
@@ -1110,7 +1127,7 @@ export default function ImagePage() {
             requestConfig,
             displayConfig: buildGenerationLogConfig({ ...requestConfig, count: String(taskCount) }),
             references: [...referenceItems],
-            workflowRef: activeWorkflowRef,
+            workflow,
         };
     };
 
@@ -1132,7 +1149,7 @@ export default function ImagePage() {
 
     const retryResult = (result: GenerationResult) => {
         const retryChannelId = imageTaskChannelId(result.task);
-        const snapshot = buildRequestSnapshot({ promptText: result.prompt, referenceItems: result.references, taskCount: 1, configOverride: { ...result.config, ...(retryChannelId ? { imageChannelId: retryChannelId, activeChannelId: retryChannelId } : {}) }, workflowRef: result.providerWorkflowRef || null });
+        const snapshot = buildRequestSnapshot({ promptText: result.prompt, referenceItems: result.references, taskCount: 1, configOverride: { ...result.config, ...(retryChannelId ? { imageChannelId: retryChannelId, activeChannelId: retryChannelId } : {}) } });
         if (!snapshot) return;
         setResults((value) => value.filter((item) => item.id !== result.id));
         void submitGenerationBatch(snapshot);
@@ -1430,13 +1447,6 @@ export default function ImagePage() {
     );
 }
 
-const quickQualityOptions = [
-    { value: "auto", label: "自动" },
-    { value: "high", label: "高 · 4K" },
-    { value: "medium", label: "中 · 2K" },
-    { value: "low", label: "低 · 1K" },
-];
-
 function WorkbenchPanel({
     layout,
     currentLayout,
@@ -1483,6 +1493,29 @@ function WorkbenchPanel({
     uploadingCount: number;
 }) {
     const [bottomSettingsCollapsed, setBottomSettingsCollapsed] = useState(true);
+    const handleImageSettingsChange = useMemo(() => coalesceImageSettingsChange((key, value) => updateConfig(key, value)), [updateConfig]);
+    const theme = canvasThemes[useThemeStore((state) => state.theme)];
+    const workflowModel = imageUsesWorkflowProvider(config, model);
+    const generationCount = Math.max(1, Math.min(10, Number(config.count) || 1));
+    const billingQuote = useBillingQuote({
+        channelMode: resolveChannelMode(config),
+        config,
+        capability: "image",
+        model,
+        channelId: channelIdForActiveModel({ ...config, model, imageModel: model }),
+        count: generationCount,
+        size: config.size,
+        quality: config.quality,
+        imageResolution: config.imageResolution,
+    });
+    const credits = billingQuote.credits;
+    const generateLabel = pendingCount ? `${pendingCount} 生成中` : workflowModel ? "开始创作" : (
+        <span className="inline-flex items-center gap-1">
+            开始创作
+            <CreditSymbol />
+            {credits.toLocaleString()}
+        </span>
+    );
 
     if (layout === "bottom") {
         return (
@@ -1512,7 +1545,7 @@ function WorkbenchPanel({
                                 />
                                 <Button title="切换到侧边工作台" icon={<PanelLeft className="size-4" />} onClick={() => onLayoutChange("side")} />
                                 <Button type="primary" className="h-9 rounded-xl lg:!hidden font-medium px-4" icon={<Sparkles className="size-4" />} disabled={!canGenerate} onClick={onGenerate}>
-                                    {pendingCount ? `${pendingCount} 生成中` : "开始创作"}
+                                    {generateLabel}
                                 </Button>
                             </div>
                         </div>
@@ -1524,11 +1557,12 @@ function WorkbenchPanel({
                                     value={model}
                                     capability="image"
                                     channelId={config.imageChannelId}
-                                    workflowRef={config.imageWorkflowRef}
-                                    onWorkflowChange={(value) => updateConfig("imageWorkflowRef", value)}
+                                    requirements={{ capability: "image", imageSize: config.size, options: modelRequestOptions({ ...config, model }, "image") }}
                                     onChange={(value, channelId) => {
+                                        const defaults = applyModelSelection(config, value, channelId, "image");
                                         updateConfig("imageModel", value);
                                         if (channelId) updateConfig("imageChannelId", channelId);
+                                        (Object.entries(defaults) as [keyof AiConfig, AiConfig[keyof AiConfig]][]).forEach(([key, val]) => updateConfig(key, val));
                                     }}
                                     className="canvas-compact-control !h-11 !rounded-xl"
                                     onMissingConfig={() => openConfigDialog(false)}
@@ -1551,12 +1585,20 @@ function WorkbenchPanel({
                                     />
                                 </div>
                             </label>
-                            <QuickSelect label="尺寸" value={config.size || "auto"} options={imageSizeOptions} onChange={(value) => updateConfig("size", value)} />
-                            <QuickSelect label="质量" value={config.quality || "auto"} options={quickQualityOptions} onChange={(value) => updateConfig("quality", value)} />
-                            <QuickNumber label="数量" value={config.count || "1"} min={1} max={10} onChange={(value) => updateConfig("count", value)} />
+                            <div className="col-span-full">
+                                <ImageSettingsPanel
+                                    config={config}
+                                    onConfigChange={handleImageSettingsChange}
+                                    onImageParametersChange={(value) => updateConfig("imageParameters", value)}
+                                    theme={theme}
+                                    showTitle={false}
+                                    className="space-y-3"
+                                    maxCount={10}
+                                />
+                            </div>
                             <ReferenceQuickActions references={references} onUploadReferences={onUploadReferences} />
                             <Button type="primary" className="h-11 min-w-28 rounded-xl hidden lg:inline-flex" icon={<Sparkles className="size-4" />} disabled={!canGenerate} onClick={onGenerate}>
-                                {pendingCount ? `${pendingCount} 生成中` : "开始创作"}
+                                {generateLabel}
                             </Button>
                         </div>
                         {references.length || uploadingCount > 0 ? <ReferenceStrip className="mt-3" references={references} compact onRemoveReference={onRemoveReference} uploadingCount={uploadingCount} /> : null}
@@ -1608,7 +1650,7 @@ function WorkbenchPanel({
             </div>
             <div className="shrink-0 border-t border-stone-200 p-4 dark:border-stone-800">
                 <Button type="primary" size="large" block icon={<Sparkles className="size-4" />} disabled={!canGenerate} onClick={onGenerate}>
-                    {pendingCount ? `继续提交（${pendingCount} 个生成中）` : "开始生成"}
+                    {pendingCount ? `继续提交（${pendingCount} 个生成中）` : generateLabel}
                 </Button>
             </div>
         </div>
@@ -1679,44 +1721,14 @@ function ReferenceQuickActions({ references, onUploadReferences }: { references:
     );
 }
 
-function QuickSelect({ label, value, options, onChange }: { label: string; value: string; options: { value: string; label: string }[]; onChange: (value: string) => void }) {
-    return (
-        <label className="grid gap-1 text-xs text-stone-500 dark:text-stone-400">
-            {label}
-            <select className="h-11 min-w-0 rounded-xl border border-stone-200 bg-background px-3 text-sm text-stone-900 outline-none dark:border-stone-800 dark:text-stone-100" value={value} onChange={(event) => onChange(event.target.value)}>
-                {options.map((item) => (
-                    <option key={item.value} value={item.value}>
-                        {item.label}
-                    </option>
-                ))}
-            </select>
-        </label>
-    );
-}
-
-function QuickNumber({ label, value, min, max, disabled, onChange }: { label: string; value: string; min: number; max: number; disabled?: boolean; onChange: (value: string) => void }) {
-    return (
-        <label className="grid gap-1 text-xs text-stone-500 dark:text-stone-400">
-            {label}
-            <input
-                className="h-11 min-w-0 rounded-xl border border-stone-200 bg-background px-3 text-sm text-stone-900 outline-none disabled:opacity-50 dark:border-stone-800 dark:text-stone-100"
-                type="number"
-                min={min}
-                max={max}
-                disabled={disabled}
-                value={value}
-                onChange={(event) => onChange(String(Math.max(min, Math.min(max, Number(event.target.value) || min))))}
-            />
-        </label>
-    );
-}
-
 function settingsSummary(config: AiConfig, model: string) {
+    const view = preservedImageSettingsView({ ...config, model, imageModel: model });
+    const current = view?.current;
     return [
         model,
-        imageSizeLabel(config.size || "auto"),
-        imageQualityLabel(config.quality || "auto"),
-        `${config.count || "1"} 张`,
+        imageSizeLabel(current?.size || config.size || "auto"),
+        imageQualityLabel(current?.quality || config.quality || "auto"),
+        `${current?.count || config.count || "1"} 张`,
         config.apiMode !== "chat" && config.streamImages ? `流式 ${config.streamPartialImages || "1"}` : "非流式",
     ].join(" · ");
 }
@@ -1996,6 +2008,7 @@ function CategoryCard({
 
 function GenerationSettings({ config, model, updateConfig, openConfigDialog }: { config: AiConfig; model: string; updateConfig: UpdateAiConfig; openConfigDialog: (shouldPromptContinue?: boolean) => void }) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
+    const handleImageSettingsChange = useMemo(() => coalesceImageSettingsChange((key, value) => updateConfig(key, value)), [updateConfig]);
 
     return (
         <div className="space-y-3">
@@ -2004,7 +2017,21 @@ function GenerationSettings({ config, model, updateConfig, openConfigDialog }: {
                     <span className="font-medium text-sm">模型</span>
                 </div>
                 <div className="border-t border-stone-200 p-3 dark:border-stone-800 space-y-2">
-                    <ModelPicker config={config} value={model} capability="image" channelId={config.imageChannelId} workflowRef={config.imageWorkflowRef} onWorkflowChange={(value) => updateConfig("imageWorkflowRef", value)} onChange={(value, channelId) => { updateConfig("imageModel", value); if (channelId) updateConfig("imageChannelId", channelId); }} fullWidth onMissingConfig={() => openConfigDialog(false)} />
+                    <ModelPicker
+                        config={config}
+                        value={model}
+                        capability="image"
+                        channelId={config.imageChannelId}
+                        requirements={{ capability: "image", imageSize: config.size, options: modelRequestOptions({ ...config, model }, "image") }}
+                        onChange={(value, channelId) => {
+                            const defaults = applyModelSelection(config, value, channelId, "image");
+                            updateConfig("imageModel", value);
+                            if (channelId) updateConfig("imageChannelId", channelId);
+                            (Object.entries(defaults) as [keyof AiConfig, AiConfig[keyof AiConfig]][]).forEach(([key, val]) => updateConfig(key, val));
+                        }}
+                        fullWidth
+                        onMissingConfig={() => openConfigDialog(false)}
+                    />
                     <div className="flex items-center justify-between gap-3 pt-1">
                         <div className="text-xs opacity-75">接口模式</div>
                         <Segmented
@@ -2021,7 +2048,7 @@ function GenerationSettings({ config, model, updateConfig, openConfigDialog }: {
                     </div>
                 </div>
             </section>
-            <ImageSettingsPanel config={config} onConfigChange={(key, value) => updateConfig(key, value)} theme={theme} showTitle={false} className="space-y-3" maxCount={10} />
+            <ImageSettingsPanel config={config} onConfigChange={handleImageSettingsChange} onImageParametersChange={(value) => updateConfig("imageParameters", value)} theme={theme} showTitle={false} className="space-y-3" maxCount={10} />
         </div>
     );
 }
@@ -2499,7 +2526,6 @@ function mergeLogIdentityData(primary: GenerationLog, duplicate: GenerationLog) 
         failCount: primary.failCount || duplicate.failCount,
         errors: primary.errors.length ? primary.errors : duplicate.errors,
         errorDetails: primary.errorDetails?.length ? primary.errorDetails : duplicate.errorDetails,
-        providerWorkflowRef: primary.providerWorkflowRef || duplicate.providerWorkflowRef,
     };
 }
 
@@ -2563,7 +2589,7 @@ function createResultFromImageLog(log: GenerationLog, status: GenerationResult["
         workflowName: log.workflowName,
         workflowInputs: log.workflowInputs,
         workflowTaskId: log.workflowTaskId || log.workflowId,
-        providerWorkflowRef: log.providerWorkflowRef,
+        taskBackend: log.taskBackend,
         task: log.task,
         progress: log.task?.progress,
         lastPolledAt: log.lastPolledAt,
@@ -2595,8 +2621,7 @@ function mergeBackendImageTasks(logs: GenerationLog[], tasks: CanvasImageTask[],
         if (existing) {
             const index = nextLogs.findIndex((log) => log.id === existing.id);
             if (index >= 0) {
-                const providerWorkflowRef = existing.providerWorkflowRef || parseWorkflowRef(task.workflowRef);
-                const nextLog = { ...existing, providerWorkflowRef, task, lastPolledAt: existing.lastPolledAt || Date.now() };
+                const nextLog = { ...existing, taskBackend: existing.taskBackend || (isWorkflowTaskId(task.id) ? "workflow" : undefined), task, lastPolledAt: existing.lastPolledAt || Date.now() };
                 nextLogs[index] = nextLog;
                 imageLogIdentityKeys(nextLog).forEach((key) => byKey.set(key, nextLog));
             }
@@ -2604,7 +2629,6 @@ function mergeBackendImageTasks(logs: GenerationLog[], tasks: CanvasImageTask[],
         }
         const sourceId = imageTaskSourceId(task);
         const startedAt = parseImageTaskTime(task.started_at ?? task.startedAt ?? task.created_at ?? task.createdAt) || Date.now();
-        const providerWorkflowRef = parseWorkflowRef(task.workflowRef);
         const nextLog = buildLog({
             id: sourceId || task.id,
             prompt: task.prompt || "",
@@ -2619,7 +2643,7 @@ function mergeBackendImageTasks(logs: GenerationLog[], tasks: CanvasImageTask[],
             errors: [],
             errorDetails: [],
             categoryIds: [],
-            providerWorkflowRef,
+            taskBackend: isWorkflowTaskId(task.id) ? "workflow" : undefined,
             task,
             lastPolledAt: Date.now(),
             createdAt: startedAt,
@@ -2875,7 +2899,7 @@ async function normalizeLog(log: Partial<GenerationLog>): Promise<GenerationLog>
         workflowName: log.workflowName,
         workflowInputs: log.workflowInputs,
         workflowTaskId: log.workflowTaskId,
-        providerWorkflowRef: log.providerWorkflowRef,
+        taskBackend: log.taskBackend,
         task: log.task,
         lastPolledAt: log.lastPolledAt,
     };
@@ -2982,7 +3006,7 @@ function buildLog({
     workflowId,
     workflowName,
     workflowInputs,
-    providerWorkflowRef,
+    taskBackend,
     task,
     lastPolledAt,
     createdAt,
@@ -3004,7 +3028,7 @@ function buildLog({
     workflowId?: string;
     workflowName?: string;
     workflowInputs?: Record<string, unknown>;
-    providerWorkflowRef?: WorkflowRef;
+    taskBackend?: "account" | "workflow";
     task?: CanvasImageTask;
     lastPolledAt?: number;
     createdAt?: number;
@@ -3036,7 +3060,7 @@ function buildLog({
         workflowId,
         workflowName,
         workflowInputs,
-        providerWorkflowRef,
+        taskBackend,
         task,
         lastPolledAt,
     };

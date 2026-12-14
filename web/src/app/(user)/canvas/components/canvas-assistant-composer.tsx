@@ -124,6 +124,7 @@ export function CanvasAssistantComposer({
                             buttonIcon={<ImageIcon className="size-3.5" />}
                             buttonClassName={`!h-8 !min-w-0 !max-w-[116px] !justify-start !rounded-full !px-2.5 ${codexMode ? "@max-[440px]:[&>.truncate]:sr-only" : "@max-[440px]:[&>.truncate]:sr-only"}`}
                             onConfigChange={(key, value) => {
+                                if (typeof value !== "string") return;
                                 if (key === "quality") onAgentConfigChange({ imageQuality: value });
                                 else if (key === "size") onAgentConfigChange({ imageSize: value });
                             }}

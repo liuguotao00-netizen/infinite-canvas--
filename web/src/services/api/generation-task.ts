@@ -1,0 +1,578 @@
+import {
+    catalogVideoCapability,
+    clampVideoSeconds,
+    resolveVideoCapabilityRatio,
+    resolveVideoOperation,
+    videoGenerateAudioSupported,
+    videoProfileForOperation,
+} from "@/lib/catalog-capability";
+import { withPreservedImageConfig } from "@/lib/image-config-preserve";
+import { imageParameterRequest } from "@/lib/image-parameters";
+import { catalogImageProfile } from "@/lib/model-image-capability";
+import { boolConfig } from "@/lib/seedance-video";
+import { resolveVideoSettingsVariant } from "@/lib/video-settings-variant";
+import { apiDelete, apiGet, apiPost, type ApiParams } from "@/services/api/request";
+import { consumeTaskTextStream, createTaskTextStreamParser, type TaskTextStreamEvent } from "@/services/api/task-text-stream";
+import { AUTH_TOKEN_KEY } from "@/services/api/auth";
+import { catalogModelCostFor, catalogProtocol, channelIdForActiveModel, localChannelForActiveModel, resolveChannelMode, type AiConfig } from "@/stores/use-config-store";
+import { useUserStore } from "@/stores/use-user-store";
+
+/** 影策硬切：选模在 logicalModelId 或 input.config，禁止顶层 channelId / modelKey。 */
+export type CreateTaskBody = {
+    type: "canvas_image" | "canvas_video" | "video" | "canvas_audio" | "canvas_text";
+    operation?: string;
+    prompt?: string;
+    logicalModelId?: string;
+    input?: Record<string, unknown>;
+    source?: string;
+    sourceId?: string;
+    nodeId?: string;
+    clientTaskId?: string;
+    idempotencyKey?: string;
+    maxChargeMicrocredits?: number;
+};
+
+export type BackendGenerationMode = "image" | "video" | "audio";
+
+export type BackendMediaRef = {
+    url?: string;
+    storageKey?: string;
+    dataUrl?: string;
+};
+
+export type BackendVideoRefs = {
+    references?: BackendMediaRef[];
+    videoReferences?: BackendMediaRef[];
+    audioReferences?: BackendMediaRef[];
+    firstFrame?: BackendMediaRef | null;
+    lastFrame?: BackendMediaRef | null;
+};
+
+export type CreateTaskResult = {
+    type: string;
+    task: Record<string, unknown>;
+};
+
+function resolveToken(token?: string) {
+    return token || useUserStore.getState().token || (typeof localStorage !== "undefined" ? localStorage.getItem(AUTH_TOKEN_KEY) : "") || "";
+}
+
+export async function createGenerationTask(body: CreateTaskBody, token?: string) {
+    return apiPost<CreateTaskResult>("/api/v1/tasks", body, resolveToken(token));
+}
+
+export async function getGenerationTask(id: string, token?: string) {
+    return apiGet<CreateTaskResult>(`/api/v1/tasks/${encodeURIComponent(id)}`, undefined, resolveToken(token));
+}
+
+export type ListGenerationTasksParams = {
+    types?: Array<CreateTaskBody["type"] | string>;
+    sources?: string[];
+    limit?: number;
+};
+
+/** 列出当前用户统一任务；可选 type/source 过滤。 */
+export async function listGenerationTasks(params: ListGenerationTasksParams = {}, token?: string) {
+    const query: ApiParams = {
+        type: params.types,
+        source: params.sources,
+        limit: params.limit,
+    };
+    return apiGet<Record<string, unknown>[]>("/api/v1/tasks", query, resolveToken(token));
+}
+
+/** 按 ID 批量读取统一任务公开响应。 */
+export async function batchGenerationTasks(ids: string[], token?: string) {
+    const taskIds = Array.from(new Set(ids.map((id) => id.trim()).filter(Boolean)));
+    if (!taskIds.length) return [] as Record<string, unknown>[];
+    return apiPost<Record<string, unknown>[]>("/api/v1/tasks/status", { ids: taskIds }, resolveToken(token));
+}
+
+/** 删除当前用户统一任务记录。 */
+export async function deleteGenerationTask(id: string, token?: string) {
+    const taskId = id.trim();
+    if (!taskId) return;
+    return apiDelete<{ deleted?: boolean }>(`/api/v1/tasks/${encodeURIComponent(taskId)}`, resolveToken(token));
+}
+
+/** 支持 AbortSignal 的单任务读取（轮询用）。 */
+export async function fetchGenerationTask(id: string, token?: string, signal?: AbortSignal) {
+    const auth = resolveToken(token);
+    const response = await fetch(`/api/v1/tasks/${encodeURIComponent(id)}`, {
+        signal,
+        headers: auth ? { Authorization: `Bearer ${auth}` } : undefined,
+    });
+    if (!response.ok) {
+        const text = await response.text().catch(() => "");
+        throw new Error(text.trim() || `读取任务失败：${response.status}`);
+    }
+    const payload = (await response.json()) as { code?: number; msg?: string; data?: CreateTaskResult };
+    if (payload.code !== 0 || !payload.data?.task) throw new Error(payload.msg || "读取任务失败");
+    return payload.data;
+}
+
+const terminalGenerationStatus = new Set(["completed", "failed", "cancelled", "canceled"]);
+
+export type WaitGenerationTaskOptions = {
+    signal?: AbortSignal;
+    /** 累计正文。每次 SSE 增量后传入当前全文。 */
+    onTextDelta?: (text: string) => void;
+};
+
+export async function waitGenerationTask(created: CreateTaskResult, token?: string, options?: WaitGenerationTaskOptions) {
+    const initial = String((created.task as { status?: string })?.status || "");
+    if (terminalGenerationStatus.has(initial)) return created;
+    const taskId = String((created.task as { id?: string })?.id || "");
+    if (!taskId) return created;
+    const taskType = String(created.type || (created.task as { type?: string }).type || "");
+    if (taskType === "canvas_text") {
+        return waitCanvasTextTaskWithEvents(taskId, created, token || resolveToken(), options?.signal, options?.onTextDelta);
+    }
+    return pollGenerationTask(taskId, created, token, options?.signal, 120);
+}
+
+async function pollGenerationTask(taskId: string, created: CreateTaskResult, token?: string, signal?: AbortSignal, attempts = 120) {
+    for (let attempt = 0; attempt < attempts; attempt += 1) {
+        if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+        const current = await getGenerationTask(taskId, token);
+        const status = String((current.task as { status?: string })?.status || "");
+        if (terminalGenerationStatus.has(status)) return current;
+        await delay(2000, signal);
+    }
+    return created;
+}
+
+export type CanvasTextTaskRequest = {
+    config: AiConfig;
+    model?: string;
+    prompt: string;
+    textHistory?: unknown[];
+    agentRequests?: Record<string, unknown>;
+    thinkingLevel?: string;
+    systemPrompt?: string;
+    source?: string;
+    sourceId?: string;
+    nodeId?: string;
+    clientTaskId?: string;
+    signal?: AbortSignal;
+    /** 累计正文。每次文本增量后传入当前全文。 */
+    onTextDelta?: (text: string) => void;
+    /** false 时走同步 CreateTask，不订阅 text-events。默认 true。 */
+    stream?: boolean;
+};
+
+/** 文本生成：默认异步 + SSE text-events；stream=false 时同步返回全文。 */
+export async function runCanvasTextTask(input: CanvasTextTaskRequest) {
+    input.signal?.throwIfAborted();
+    const model = (input.model || input.config.textModel || input.config.model).trim();
+    const resolved = { ...input.config, model };
+    const channelMode = resolveChannelMode(resolved);
+    const token = resolveToken();
+    const stream = input.stream !== false;
+    let maxChargeMicrocredits: number | undefined;
+    if (channelMode !== "local") {
+        const { fetchBillingQuoteMicrocredits } = await import("@/hooks/use-billing-quote");
+        maxChargeMicrocredits = await fetchBillingQuoteMicrocredits(token, {
+            channelMode,
+            config: resolved,
+            capability: "text",
+            model,
+            channelId: channelIdForActiveModel(resolved),
+            count: 1,
+        });
+        if (maxChargeMicrocredits == null || maxChargeMicrocredits < 0) throw new Error("无法获取有效报价，请检查模型价档后重试");
+    }
+    const logicalModelId = logicalModelIdForConfig(resolved, model);
+    const generation: Record<string, unknown> = {};
+    if (input.systemPrompt?.trim()) generation.systemPrompt = input.systemPrompt.trim();
+    const created = await createGenerationTask({
+        type: "canvas_text",
+        operation: "text",
+        prompt: input.prompt,
+        ...(logicalModelId ? { logicalModelId } : {}),
+        ...(maxChargeMicrocredits != null ? { maxChargeMicrocredits } : {}),
+        ...(input.source ? { source: input.source } : {}),
+        ...(input.sourceId ? { sourceId: input.sourceId } : {}),
+        ...(input.nodeId ? { nodeId: input.nodeId } : {}),
+        ...(input.clientTaskId ? { clientTaskId: input.clientTaskId } : {}),
+        input: {
+            mode: "text",
+            prompt: input.prompt,
+            ...(input.textHistory ? { textHistory: input.textHistory } : {}),
+            ...(input.agentRequests ? { agentRequests: input.agentRequests } : {}),
+            textOptions: {
+                stream,
+                ...(input.thinkingLevel ? { thinkingLevel: input.thinkingLevel } : {}),
+            },
+            config: withTaskProvider(resolved, model, generation),
+        },
+    }, token);
+    input.signal?.throwIfAborted();
+    const finished = await waitGenerationTask(created, token, {
+        signal: input.signal,
+        ...(stream ? { onTextDelta: input.onTextDelta } : {}),
+    });
+    const status = String((finished.task as { status?: string })?.status || "");
+    if (status === "failed" || status === "cancelled" || status === "canceled") {
+        const error = (finished.task as { error?: { message?: string } }).error;
+        throw new Error(error?.message || "文本生成失败");
+    }
+    return finished.task;
+}
+
+async function waitCanvasTextTaskWithEvents(
+    taskId: string,
+    created: CreateTaskResult,
+    token: string,
+    signal?: AbortSignal,
+    onTextDelta?: (text: string) => void,
+) {
+    let fullText = "";
+    let lastSeq = 0;
+    let settled = false;
+    let resolveTerminal: (result: CreateTaskResult) => void = () => undefined;
+    let rejectTerminal: (error: unknown) => void = () => undefined;
+    const terminal = new Promise<CreateTaskResult>((resolve, reject) => {
+        resolveTerminal = resolve;
+        rejectTerminal = reject;
+    });
+    const finish = (result: CreateTaskResult) => {
+        if (settled) return;
+        settled = true;
+        const task = result.task as { text?: string };
+        if (typeof task.text === "string" && task.text && task.text !== fullText) {
+            fullText = task.text;
+            onTextDelta?.(fullText);
+        }
+        resolveTerminal(result);
+    };
+    const sseAbort = new AbortController();
+    const pollAbort = new AbortController();
+    const pollSignal = signal ? AbortSignal.any([signal, pollAbort.signal]) : pollAbort.signal;
+    const onUserAbort = () => sseAbort.abort();
+    signal?.addEventListener("abort", onUserAbort);
+
+    const poll = (async () => {
+        try {
+            const result = await pollGenerationTask(taskId, created, token, pollSignal, 450);
+            const status = String((result.task as { status?: string })?.status || "");
+            if (!terminalGenerationStatus.has(status)) {
+                rejectTerminal(new Error("文本生成超时"));
+                return;
+            }
+            finish(result);
+        } catch (error) {
+            if (!settled) rejectTerminal(error);
+        }
+    })();
+
+    const readEvents = (async () => {
+        try {
+            const response = await fetch(`/api/v1/tasks/${encodeURIComponent(taskId)}/text-events${lastSeq > 0 ? `?after=${lastSeq}` : ""}`, {
+                headers: {
+                    Accept: "text/event-stream",
+                    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+                },
+                signal: sseAbort.signal,
+            });
+            if (!response.ok || !response.body) return;
+            const reader = response.body.getReader();
+            const decoder = new TextDecoder();
+            const parser = createTaskTextStreamParser();
+            const onEvent = (event: TaskTextStreamEvent) => {
+                const payload = event.data && typeof event.data === "object" && !Array.isArray(event.data) ? event.data as Record<string, unknown> : {};
+                if (event.event === "delta") {
+                    const sequence = Number(payload.sequence) || event.id || 0;
+                    if (sequence && sequence <= lastSeq) return;
+                    if (sequence) lastSeq = sequence;
+                    const content = typeof payload.content === "string" ? payload.content : "";
+                    if (!content) return;
+                    fullText += content;
+                    onTextDelta?.(fullText);
+                    return;
+                }
+                if (event.event === "done" || event.event === "task") {
+                    const status = String(payload.status || "");
+                    if (terminalGenerationStatus.has(status)) {
+                        void getGenerationTask(taskId, token).then(finish).catch(() => finish({ type: "canvas_text", task: payload }));
+                    }
+                }
+            };
+            for (;;) {
+                const { done, value } = await reader.read();
+                if (done) {
+                    consumeTaskTextStream(parser, decoder.decode(), onEvent, true);
+                    break;
+                }
+                consumeTaskTextStream(parser, decoder.decode(value, { stream: true }), onEvent);
+            }
+        } catch {
+            // 文本流中断时由任务轮询收终态。
+        }
+    })();
+
+    try {
+        return await terminal;
+    } finally {
+        pollAbort.abort();
+        sseAbort.abort();
+        signal?.removeEventListener("abort", onUserAbort);
+        await Promise.allSettled([poll, readEvents]);
+    }
+}
+
+function delay(ms: number, signal?: AbortSignal) {
+    return new Promise<void>((resolve, reject) => {
+        if (signal?.aborted) {
+            reject(new DOMException("Aborted", "AbortError"));
+            return;
+        }
+        const timer = setTimeout(resolve, ms);
+        signal?.addEventListener("abort", () => {
+            clearTimeout(timer);
+            reject(new DOMException("Aborted", "AbortError"));
+        }, { once: true });
+    });
+}
+
+function normalizeVideoResolution(value: string) {
+    if (value === "low") return "480p";
+    if (value === "auto" || value === "high" || value === "medium") return "720p";
+    const resolution = String(value || "").trim().replace(/p$/i, "") || "720";
+    return /k$/i.test(resolution) ? resolution.toLowerCase() : `${resolution}p`;
+}
+
+function mediaRefValue(item?: BackendMediaRef | null) {
+    if (!item) return "";
+    return String(item.storageKey || item.url || item.dataUrl || "").trim();
+}
+
+function mediaRefList(items: BackendMediaRef[] | undefined) {
+    return (items || []).map(mediaRefValue).filter(Boolean);
+}
+
+function activeModel(config: AiConfig, mode: BackendGenerationMode) {
+    if (mode === "video") return config.model || config.videoModel;
+    if (mode === "image") return config.model || config.imageModel;
+    return config.model || config.audioModel;
+}
+
+function localApiFormat(channel: { apiFormat?: string }, interfaceType: string): "openai" | "gemini" {
+    if (channel.apiFormat === "gemini" || interfaceType === "gemini" || interfaceType.startsWith("gemini-")) return "gemini";
+    return "openai";
+}
+
+/**
+ * 供应商字段只进 input.config。
+ * 系统渠道：channelId + model + 创作参数。
+ * 本地直连：baseUrl / apiKey / apiFormat / interfaceType + model + 创作参数，不带 channelId。
+ */
+export function logicalModelIdForConfig(config: AiConfig, model: string) {
+    const name = model.trim();
+    if (!name) return "";
+    const scoped = { ...config, model: name };
+    return catalogModelCostFor(scoped, name, channelIdForActiveModel(scoped))?.logicalModelId || "";
+}
+
+export function withTaskProvider(config: AiConfig, model: string, generation: Record<string, unknown> = {}): Record<string, unknown> {
+    const name = model.trim();
+    if (resolveChannelMode(config) === "local") {
+        const channel = localChannelForActiveModel(config);
+        const baseUrl = channel?.baseUrl?.trim() || "";
+        const apiKey = channel?.apiKey?.trim() || "";
+        if (!channel || !baseUrl || !apiKey) throw new Error("本地渠道配置不完整");
+        const interfaceType = catalogProtocol(channel, name);
+        const cost = catalogModelCostFor(config, name, channel.id);
+        const options = { ...generation };
+        delete options.channelId;
+        return {
+            ...options,
+            baseUrl,
+            apiKey,
+            apiFormat: localApiFormat(channel, interfaceType),
+            interfaceType,
+            model: name,
+            ...(cost?.capabilityConfig ? { capabilityConfig: cost.capabilityConfig } : {}),
+        };
+    }
+    if (logicalModelIdForConfig(config, name)) {
+        const options = { ...generation };
+        delete options.channelId;
+        return { ...options, model: name };
+    }
+    const channelId = channelIdForActiveModel(config);
+    if (!channelId) throw new Error("缺少模型渠道");
+    return {
+        ...generation,
+        channelId,
+        model: name,
+    };
+}
+
+/** 创作参数。调用方把它放进 input.config，不单独作为 CreateTask 顶层。 */
+function generationOptions(config: AiConfig, mode: BackendGenerationMode, refs: BackendVideoRefs = {}): Record<string, unknown> {
+    if (mode === "video") {
+        const model = config.model || config.videoModel;
+        const baseVideo = catalogVideoCapability(config, model, config.videoChannelId || config.activeChannelId);
+        const imageCount = (refs.references?.length || 0) + (refs.firstFrame ? 1 : 0) + (refs.lastFrame ? 1 : 0);
+        const operation = resolveVideoOperation(
+            {
+                imageCount,
+                videoCount: refs.videoReferences?.length || 0,
+                audioCount: refs.audioReferences?.length || 0,
+                characterCount: 0,
+            },
+            config.videoMode,
+        );
+        const video = videoProfileForOperation(baseVideo, operation) || baseVideo;
+        const ratios = video?.ratios || [];
+        const size = ratios.length ? resolveVideoCapabilityRatio(video, config.size) : undefined;
+        const resolution = normalizeVideoResolution(config.vquality);
+        const input: Record<string, unknown> = {
+            seconds: clampVideoSeconds(video, config.videoSeconds),
+            resolution,
+            vquality: resolution,
+            operation,
+        };
+        if (size) input.size = size;
+        if (videoGenerateAudioSupported(video)) input.videoGenerateAudio = String(boolConfig(config.videoGenerateAudio, false));
+        if (video?.watermark?.supported) input.videoWatermark = String(boolConfig(config.videoWatermark, false));
+        if (config.videoNegativePrompt?.trim()) input.negative_prompt = config.videoNegativePrompt.trim();
+        const images = mediaRefList(refs.references);
+        if (images.length) input.input_reference = images;
+        const videos = mediaRefList(refs.videoReferences);
+        if (videos.length) input.video_reference = videos;
+        const audios = mediaRefList(refs.audioReferences);
+        if (audios.length) input.audio_reference = audios;
+        const first = mediaRefValue(refs.firstFrame);
+        if (first) input.first_frame_url = first;
+        const last = mediaRefValue(refs.lastFrame);
+        if (last) input.last_frame_url = last;
+        // Kling 专用字段：仅当协议 variant=kling 时写入，避免其它协议 silent 携带。
+        if (resolveVideoSettingsVariant(config, model) === "kling") {
+            if (config.videoMultiShot) input.multi_shot = config.videoMultiShot === "true" || config.videoMultiShot === "1";
+            if (config.videoShotType) input.shot_type = config.videoShotType;
+            if (Array.isArray(config.videoMultiPrompt) && config.videoMultiPrompt.length) {
+                input.multi_prompt = config.videoMultiPrompt;
+            }
+            if (Array.isArray(config.videoElementList) && config.videoElementList.length) {
+                input.element_list = config.videoElementList;
+            }
+        }
+        return input;
+    }
+
+    if (mode === "image") {
+        const resolved = withPreservedImageConfig(config);
+        const model = resolved.model || resolved.imageModel;
+        const profile = catalogImageProfile(resolved, model, resolved.imageChannelId);
+        const input: Record<string, unknown> = {
+            n: Math.max(1, Math.floor(Math.abs(Number(resolved.count)) || 1)),
+        };
+        if (profile?.size.parameter !== "none" && resolved.size) input.size = resolved.size;
+        const quality = omittedImageQuality(resolved.quality);
+        if (quality) input.quality = quality;
+        const imageResolution = omittedImageQuality(resolved.imageResolution);
+        if (imageResolution) input.imageResolution = imageResolution;
+        if (resolved.imageOutputFormat) input.imageOutputFormat = resolved.imageOutputFormat;
+        if (profile?.transparentBackground.supported && resolved.imageParameters?.transparentBackground) {
+            input.transparentBackground = resolved.imageParameters.transparentBackground;
+        }
+        const imageParameters = profile?.parameters
+            ? imageParameterRequest(
+                  profile,
+                  {
+                      size: resolved.size,
+                      quality: resolved.quality,
+                      imageResolution: resolved.imageResolution,
+                      count: resolved.count,
+                      transparentBackground: resolved.imageParameters?.transparentBackground,
+                      imageParameters: JSON.stringify(resolved.imageParameters || {}),
+                  },
+                  true,
+              )
+            : undefined;
+        if (imageParameters && Object.keys(imageParameters).length) input.imageParameters = imageParameters;
+        return input;
+    }
+
+    return {
+        input: config.systemPrompt || undefined,
+        voice: config.audioVoice,
+        format: config.audioFormat,
+        speed: config.audioSpeed,
+        instructions: config.audioInstructions,
+        audioMode: config.audioMode || "tts",
+    };
+}
+
+function omittedImageQuality(value: string | undefined) {
+    const normalized = String(value || "").trim().toLowerCase();
+    return !normalized || normalized === "auto" || normalized === "any" ? undefined : value;
+}
+
+/** input.config：系统渠道或本地直连凭证，加上当前模式的创作参数。 */
+export function backendProviderConfig(config: AiConfig, mode: BackendGenerationMode, refs: BackendVideoRefs = {}): Record<string, unknown> {
+    return withTaskProvider(config, activeModel(config, mode), generationOptions(config, mode, refs));
+}
+
+export function backendGenerationTaskInput(
+    config: AiConfig,
+    mode: BackendGenerationMode,
+    prompt: string,
+    options: {
+        type: CreateTaskBody["type"];
+        refs?: BackendVideoRefs;
+        source?: string;
+        sourceId?: string;
+        nodeId?: string;
+        clientTaskId?: string;
+        draft?: boolean;
+        draftTaskId?: string;
+        draftResolution?: string;
+        finalizeResolution?: string;
+        maxChargeMicrocredits?: number;
+    },
+): CreateTaskBody {
+    const model = activeModel(config, mode);
+    let generation: Record<string, unknown>;
+    if (options.draftTaskId) {
+        generation = {
+            draft_task_id: options.draftTaskId,
+            resolution: options.finalizeResolution || normalizeVideoResolution(config.vquality),
+            vquality: options.finalizeResolution || normalizeVideoResolution(config.vquality),
+            seconds: config.videoSeconds,
+            videoWatermark: String(boolConfig(config.videoWatermark, false)),
+        };
+    } else {
+        generation = generationOptions(config, mode, options.refs);
+        if (options.draft) {
+            generation.draft = true;
+            if (options.draftResolution) {
+                generation.resolution = options.draftResolution;
+                generation.vquality = options.draftResolution;
+            }
+        }
+    }
+    const operation = mode === "video" ? String(generation.operation || "video") : mode;
+    const logicalModelId = logicalModelIdForConfig(config, model);
+    const metadata: Record<string, unknown> = {};
+    if (mode === "video" && options.draft) metadata.videoDraft = true;
+    if (mode === "video" && options.draftTaskId) metadata.videoDraftSourceTaskId = options.draftTaskId;
+    return {
+        type: options.type,
+        operation,
+        prompt,
+        source: options.source,
+        sourceId: options.sourceId,
+        nodeId: options.nodeId,
+        clientTaskId: options.clientTaskId,
+        ...(logicalModelId ? { logicalModelId } : {}),
+        ...(options.maxChargeMicrocredits != null && options.maxChargeMicrocredits >= 0 ? { maxChargeMicrocredits: options.maxChargeMicrocredits } : {}),
+        input: {
+            mode,
+            config: withTaskProvider(config, model, generation),
+            ...(Object.keys(metadata).length ? { metadata } : {}),
+        },
+    };
+}

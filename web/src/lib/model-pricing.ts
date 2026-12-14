@@ -1,0 +1,215 @@
+import { catalogPriceTiersForModel } from "@/lib/catalog-capability";
+import { mediaSettingIssues, resolvedMediaConfig } from "@/lib/media-settings";
+import { modelRequestOptions, resolveVideoOperation, type ModelRequirements } from "@/lib/model-selection";
+import type { LogicalModelQuote, ModelQuoteRequest, ModelRequestIntent } from "@/services/api/logical-models";
+import type { PublicCatalogPriceTier } from "@/services/api/model-catalog";
+import { catalogModelCostFor, type AiConfig, type ModelCapability } from "@/stores/use-config-store";
+
+export type ModelPriceTier = PublicCatalogPriceTier & {
+    tokenPriceRules?: Array<{
+        weekdays?: number[];
+        start?: string;
+        end?: string;
+        minInputTokens?: number;
+        maxInputTokens?: number;
+        inputTokenPriceMicrocredits?: number;
+        outputTokenPriceMicrocredits?: number;
+        cachedTokenPriceMicrocredits?: number;
+    }>;
+    outputTokenPriceMicrocredits?: number;
+};
+
+export type LocalCreditCostInput = {
+    channelMode: string;
+    config: AiConfig;
+    model: string;
+    channelId?: string;
+    capability?: "image" | "video" | "text" | "audio";
+    count?: string | number;
+    seconds?: string | number;
+    size?: string;
+    quality?: string;
+    imageResolution?: string;
+    vquality?: string;
+    operation?: string;
+    videoGenerateAudio?: string;
+    requirements?: ModelRequirements;
+};
+
+export { modelRequestOptions };
+
+const CREDIT_SCALE = 1_000_000;
+const WEEKDAY_LABELS = ["", "一", "二", "三", "四", "五", "六", "日"];
+
+export function requestCreditCost(input: LocalCreditCostInput): number | null {
+    if (input.channelMode === "local") return 0;
+    if (input.channelMode !== "remote") return null;
+    const capability = input.capability || catalogModelCostFor(input.config, input.model, input.channelId)?.capability;
+    if (capability === "video" || capability === "audio" || capability === "token") return null;
+    const cost = catalogModelCostFor(input.config, input.model, input.channelId);
+    if (!cost) return null;
+    const tiers = priceTiersForCurrentSelection(input.config, input.model, input.channelId, capability as ModelCapability | undefined, priceSelectorFromInput(input));
+    if (!tiers.length) return null;
+    const first = tiers[0];
+    if (!first || first.billingMode === "token" || first.billingMode === "image_usage" || first.billingMode === "per_second") return null;
+    if (tiers.some((tier) => tier.billingMode !== first.billingMode || tier.unitPriceMicrocredits !== first.unitPriceMicrocredits)) return null;
+    const quantity = Math.max(1, Math.floor(Math.abs(Number(input.count)) || 1));
+    return (Number(first.unitPriceMicrocredits) * quantity) / CREDIT_SCALE;
+}
+
+export function priceTiersForCurrentSelection(config: AiConfig, model: string, channelId?: string, capability?: ModelCapability, selector: Record<string, string> = {}) {
+    const tiers = catalogPriceTiersForModel(config, model, channelId) as ModelPriceTier[];
+    let bestScore = -1;
+    let matched: ModelPriceTier[] = [];
+    for (const tier of tiers) {
+        const rules = Object.entries(tier.selector || {}).filter(([, value]) => value && value !== "*");
+        if (rules.some(([key, value]) => selector[key] !== value)) continue;
+        const score = rules.length;
+        if (score > bestScore) {
+            bestScore = score;
+            matched = [tier];
+        } else if (score === bestScore) {
+            matched.push(tier);
+        }
+    }
+    return matched;
+}
+
+export function priceTierSummaryLabel(tiers: ModelPriceTier[], capability?: ModelCapability, compactTokenUnit = false) {
+    if (tiers.some((tier) => tier.billingMode === "image_usage")) return "按图片输入张数及实际输出像素计费";
+    const unitPrices = (billingMode: string) =>
+        tiers
+            .filter((tier) => tier.billingMode === billingMode)
+            .map((tier) => tier.unitPriceMicrocredits / 1_000_000)
+            .filter((value) => Number.isFinite(value) && value >= 0);
+    const fixedRequestValues = unitPrices("fixed_request");
+    const perSecondValues = unitPrices("per_second");
+    const tokenTiers = tiers.filter((tier) => tier.billingMode === "token");
+    const tokenValues = tokenTiers
+        .flatMap((tier) => [tier.outputTokenPriceMicrocredits || 0, ...(tier.tokenPriceRules || []).map((rule) => rule.outputTokenPriceMicrocredits || 0)])
+        .map((value) => value / 1_000_000)
+        .filter((value) => Number.isFinite(value) && value >= 0);
+    const timeBased = tokenTiers.some((tier) => tier.tokenPriceRules?.length);
+    return (
+        [
+            fixedRequestValues.length ? formatPriceRange(fixedRequestValues, "积分") : "",
+            perSecondValues.length ? formatPriceRange(perSecondValues, "积分/秒") : "",
+            tokenValues.length ? `${capability === "video" ? "" : "输出 "}${formatPriceRange(tokenValues, compactTokenUnit ? "/M Token" : capability === "video" ? "积分/百万视频 Token" : "积分/百万 Token")}${timeBased ? " · 分时" : ""}` : "",
+        ]
+            .filter(Boolean)
+            .join(" · ") || "未配置"
+    );
+}
+
+export function tokenPriceRuleDescription(rule: NonNullable<ModelPriceTier["tokenPriceRules"]>[number]) {
+    const days = [...(rule.weekdays || [])].sort((a, b) => a - b);
+    const contiguous = days.length > 2 && days.every((day, index) => index === 0 || day === days[index - 1] + 1);
+    const dayLabel = days.length === 7 ? "每天" : contiguous ? `周${WEEKDAY_LABELS[days[0]]}至周${WEEKDAY_LABELS[days[days.length - 1]]}` : days.map((day) => `周${WEEKDAY_LABELS[day]}`).join("、");
+    const format = (value: number) => value.toLocaleString("zh-CN");
+    const context = (rule.maxInputTokens || 0) > 0 ? `输入 ${format(rule.minInputTokens || 0)}–${format(rule.maxInputTokens || 0)} Token` : (rule.minInputTokens || 0) > 0 ? `输入 ≥ ${format(rule.minInputTokens || 0)} Token` : "";
+    const price = (value: number) => ((value || 0) / 1_000_000).toLocaleString("zh-CN", { maximumFractionDigits: 6 });
+    return `${[`${dayLabel} ${rule.start || ""}–${rule.end || ""}`, context].filter(Boolean).join(" · ")}：输入 ${price(rule.inputTokenPriceMicrocredits || 0)} / 输出 ${price(rule.outputTokenPriceMicrocredits || 0)} / 缓存读取 ${price(rule.cachedTokenPriceMicrocredits || 0)} 积分/百万 Token`;
+}
+
+export function formatPriceRange(values: number[], suffix: string) {
+    const unique = Array.from(new Set(values)).sort((left, right) => left - right);
+    const format = (value: number) => value.toLocaleString("zh-CN", { maximumFractionDigits: 6 });
+    return unique.length === 1 ? `${format(unique[0])} ${suffix}` : `${format(unique[0])}-${format(unique[unique.length - 1])} ${suffix}`;
+}
+
+export function modelQuoteDescription(quote: LogicalModelQuote) {
+    const amount = (quote.amountMicrocredits / 1_000_000).toLocaleString("zh-CN", { maximumFractionDigits: 6 });
+    if (quote.billingMode === "image_usage") {
+        return `最多冻结 ${amount} 积分；输入 ${quote.imageUsage?.inputImages ?? 0} 张，最多输出 ${quote.imageUsage?.maxOutputImages ?? quote.quantity} 张；完成后按实际用量结算`;
+    }
+    const descriptions = [`${quote.estimated ? "预计" : "本次"}消耗 ${amount} 积分`];
+    const breakdown = referenceVideoQuoteBreakdown(quote.referenceVideo);
+    if (breakdown) descriptions.push(breakdown);
+    const estimate = quote.videoTokenEstimate;
+    if (estimate) {
+        descriptions.push(`公式预估 ${estimate.formulaTokens.toLocaleString("zh-CN")} 视频 Token，平台额外预留至 ${estimate.reservedTokens.toLocaleString("zh-CN")} Token`);
+        if (estimate.referenceDurationEstimated && !breakdown) descriptions.push("未知的参考视频时长按 15 秒估算");
+    }
+    if (quote.billingMode === "token") descriptions.push("预估金额并非费用上限，最终以成功任务返回的实际用量结算");
+    return descriptions.join("；");
+}
+
+export function referenceVideoQuoteBreakdown(reference: LogicalModelQuote["referenceVideo"]) {
+    if (!reference || reference.count <= 0) return "";
+    const seconds = reference.billedSeconds > 0 ? reference.billedSeconds : reference.referenceSeconds;
+    const referenceText = seconds > 0 ? `参考视频 ${seconds.toLocaleString("zh-CN", { maximumFractionDigits: 1 })} 秒` : `参考视频 ${reference.count} 个`;
+    const status = reference.billed ? (reference.estimated ? "参考视频另计费，时长未知按 15 秒预估" : "参考视频另计费") : "参考视频不计费";
+    return `生成 ${reference.generatedSeconds} 秒 + ${referenceText}（${status}）`;
+}
+
+export function modelQuoteRequest(config: AiConfig, model: string, capability?: ModelCapability, extra?: Partial<ModelRequestIntent>): ModelQuoteRequest | undefined {
+    const request = systemModelQuoteRequest(config, model, capability);
+    if (!request) return undefined;
+    if (!extra) return request;
+    return {
+        ...request,
+        intent: {
+            ...request.intent,
+            ...extra,
+            options: { ...(request.intent.options || {}), ...(extra.options || {}) },
+            inputs: extra.inputs || request.intent.inputs,
+        },
+    };
+}
+
+export function systemModelQuoteRequest(config: AiConfig, value: string, capability?: ModelCapability, requirements?: ModelRequirements): ModelQuoteRequest | undefined {
+    if (!capability || !value) return undefined;
+    config = requestPricingConfig(config, value, capability, requirements);
+    if (mediaSettingIssues(config, capability, value).length) return undefined;
+    const cost = catalogModelCostFor(config, value);
+    if (!cost) return undefined;
+    const input = requirements?.input;
+    const intent: ModelRequestIntent = {
+        capability,
+        operation: capability === "image" ? imagePriceOperation(requirements) : capability === "video" && input ? resolveVideoOperation(input, requirements?.videoOperation) : requirements?.videoOperation,
+        inputs: {
+            image: (input?.imageCount || 0) + (input?.characterCount || 0),
+            video: input?.videoCount || 0,
+            audio: input?.audioCount || 0,
+        },
+        options: {
+            ...modelRequestOptions(config, capability),
+            ...(capability === "image" ? { count: 1 } : {}),
+        },
+    };
+    const durations = referenceVideoQuoteDurations(input);
+    if (capability === "video" && durations) intent.referenceVideoDurationsMs = durations;
+    const channelId = capability === "video" ? config.videoChannelId : capability === "image" ? config.imageChannelId : config.activeChannelId;
+    return cost.logicalModelId ? { logicalModelID: cost.logicalModelId, intent } : { channelId: channelId || "", modelKey: value, intent };
+}
+
+function requestPricingConfig(config: AiConfig, value: string, capability: ModelCapability, requirements?: ModelRequirements) {
+    const requestedOptions = Object.fromEntries(
+        Object.entries(requirements?.options || {})
+            .filter(([key, item]) => ["size", "quality", "imageResolution", "count", "videoSeconds", "vquality", "videoGenerateAudio", "videoWatermark", "transparentBackground", "fpsBand"].includes(key) && item !== undefined)
+            .map(([key, item]) => [key, String(item)]),
+    );
+    return resolvedMediaConfig({ ...config, model: value, ...requestedOptions, ...(requirements?.imageSize ? { size: requirements.imageSize } : {}), ...(requirements?.videoSeconds ? { videoSeconds: requirements.videoSeconds } : {}) }, capability, value);
+}
+
+function referenceVideoQuoteDurations(input: ModelRequirements["input"]) {
+    const durations = input?.videoDurationsMs;
+    if (!input?.videoCount || durations?.length !== input.videoCount) return undefined;
+    return durations.every((value) => Number.isSafeInteger(value) && value > 0 && value <= 3_600_000) ? durations : undefined;
+}
+
+function imagePriceOperation(requirements?: ModelRequirements) {
+    const input = requirements?.input;
+    return (input?.imageCount || 0) + (input?.characterCount || 0) > 0 ? "image_to_image" : "text_to_image";
+}
+
+function priceSelectorFromInput(input: LocalCreditCostInput) {
+    const selector: Record<string, string> = {};
+    if (input.size) selector.size = String(input.size);
+    if (input.quality) selector.quality = String(input.quality);
+    if (input.imageResolution) selector.imageResolution = String(input.imageResolution);
+    if (input.vquality) selector.vquality = String(input.vquality);
+    if (input.operation) selector.operation = String(input.operation);
+    if (input.videoGenerateAudio) selector.videoGenerateAudio = String(input.videoGenerateAudio);
+    return selector;
+}
