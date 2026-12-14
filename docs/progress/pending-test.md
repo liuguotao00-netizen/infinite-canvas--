@@ -18,7 +18,7 @@ description: 当前版本已实现但仍需人工验证的变更项
 - 用户未开启「本地直连」时：设置无本地模式切换；选本地生成提示未开放
 - 管理端用户编辑开启「本地直连」后：该用户可切换本地渠道并配置 Key，生成走账号代理
 - 管理员账号同样需要用户级「本地直连」开关，角色不豁免
-- `POST /api/ai/direct-request`、`POST /api/ai/autodl/workflows` 无 token 或无本地权限时拒绝
+- `POST /api/ai/autodl/workflows` 无 token 或无本地权限时拒绝
 - 默认 / Compose 使用 PostgreSQL：无 `.env` 覆盖时能连上并完成迁移；改回 SQLite 仍可用
 - 点击头像打开账户中心左右栏弹窗（概览 / 外观 / 版本 / 安全 / 账单 / 充值等）；工具栏无独立配置齿轮、主题、版本按钮
 - 无本地直连权限：账户中心无「AI 与偏好」；`openConfigDialog` 仅 toast「云端渠道与默认由系统配置…」；选模池仅云端模型且不显示渠道名

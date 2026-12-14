@@ -19,25 +19,22 @@ description: 当前后端主要数据表与字段说明
 - `mysql`
 - `sqlite`
 
-当前启动时执行 `AutoMigrate`，自动维护以下表：
+当前启动时执行 `AutoMigrate`，自动维护以下表（与 `repository/db.go` 一致；**已不再迁移** `video_tasks`、`canvas_image_tasks`、`canvas_audio_tasks` 等分表）：
 
-- `users`
-- `credit_logs`
-- `prompts`
-- `agent_skills`
-- `agent_skill_files`
-- `assets`
-- `settings`
-- `video_tasks`
-- `video_generation_logs`
-- `image_generation_logs`
-- `canvas_image_tasks`
-- `canvas_audio_tasks`
-- `comfy_bridges`
-- `comfy_bridge_requests`
-- `canvas_projects`
-- `user_configs`
-- `storage_objects`
+- `users`、`user_sessions`、`login_logs`、`risk_events`、`sms_send_records`
+- `credit_ledger_entries`、`credit_accounts`
+- `logical_models`、`logical_model_revisions`、`logical_model_routes`、`model_price_tiers`
+- `model_channels`、`channel_models`（`protocol` 存注册表 **providerId**）、`channel_model_price_tiers`、`channel_catalog_snapshots`、`channel_protocol_selections`
+- `model_capability_templates`
+- **`tasks`**、**`route_attempts`**、**`task_logs`**、**`task_text_deltas`**（统一运行态：图/视/音/文）
+- `billing_orders`、`payment_orders`、`payment_notifications`、`payment_provider_configs`、`payment_reconciliation_runs`、`payment_reconciliation_items`
+- `video_generation_logs`、`image_generation_logs`（创作台成果历史，非轮询表）
+- `canvas_projects`、`user_configs`、`user_assets`、`assets`、`storage_objects` 及存储/配额相关表
+- `comfy_bridges`、`comfy_bridge_requests`
+- `prompts`、`prompt_categories`、`agent_skills`、`agent_skill_files`、`creative_workflows`
+- `settings`、`banner_announcements`、`admin_audit_events`、`teams`、`user_groups` 等
+
+完整列表以 `repository/db.go` 中 `AutoMigrate(...)` 为准。
 
 后续新增表时再同步补充本文档，未实际使用的规划表不提前写入。
 
@@ -71,10 +68,26 @@ description: 当前后端主要数据表与字段说明
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
 | `user_id` | string | 用户 ID，主键 |
-| `model_config` | 大文本 | 模型与偏好配置 JSON，个人工作流的 `workflowChannels` 完整条目也暂存在这里 |
+| `model_config` | 大文本 | 模型与偏好配置 JSON |
 | `storage_provider` | text | 遗留字段，当前业务不再读写 |
 | `image_history` | text | 用户图片历史同步数据 |
-| `asset_data` | text | 用户素材同步数据 |
+| `created_at` | string | 创建时间 |
+| `updated_at` | string | 更新时间 |
+
+### user_assets
+
+用户素材表。画布素材列表通过 `/api/v1/assets` 读写，按用户隔离。
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `id` | string | 主键 |
+| `user_id` | string | 所属用户 |
+| `kind` | string | 素材类型 |
+| `title` | string | 标题 |
+| `cover_url` | string | 封面 |
+| `category` | string | 分类 |
+| `tags` | json | 标签 |
+| `payload` | text | 业务 JSON |
 | `created_at` | string | 创建时间 |
 | `updated_at` | string | 更新时间 |
 
@@ -172,46 +185,17 @@ S3/R2 与 WebDAV 共用的媒体文件索引表，不保存画布、素材列表
 | `created_at` | string | 创建时间 |
 | `updated_at` | string | 更新时间 |
 
-### video_tasks
+### tasks
 
-视频生成任务表。后端创建视频任务后写入该表，后台轮询器每 5 秒统一查询未完成任务并更新进度、完成地址或失败详情；前端刷新、切换页面或关闭浏览器不会影响后端继续轮询。
+统一生成任务表（`model.Task`）。图片、视频、音频、画布节点、文本等运行态均写此表；`TaskWorker` 通过租约领取任务，并按协议声明式回查更新进度与结果。`type` 区分业务（如画布图片、视频协议类型等）。
 
-| 字段 | 类型 | 说明 |
-| --- | --- | --- |
-| `id` | string | 主键，本地任务 ID，优先使用上游 task ID |
-| `user_id` | string | 用户 ID |
-| `user_display_name` | string | 用户显示名 |
-| `model` | string | 模型名称 |
-| `channel_id` | string | 模型渠道 ID |
-| `channel_name` | string | 模型渠道名称 |
-| `source` | string | 任务来源：`video-workbench`、`canvas`、`workflow` |
-| `source_id` | string | 来源内 ID，画布任务记录画布节点 ID，视频创作台为空 |
-| `upstream_task_id` | string | 上游任务 ID |
-| `workflow_ref` | text | 仅新工作流任务使用的渠道/条目精确引用；旧视频任务为空 |
-| `upstream_video_id` | string | 上游视频 ID，例如 Agnes 的 `video_...` |
-| `status` | string | 状态：`queued`、`processing`、`completed`、`failed` |
-| `progress` | number | 生成进度，0-100 |
-| `seconds` | string | 视频秒数 |
-| `size` | string | 视频尺寸 |
-| `video_url` | text | 完成后的视频临时 URL |
-| `error` | text | 失败摘要 |
-| `error_detail` | text | 失败详情或最近一次轮询错误详情 |
-| `request_body` | text | 创建任务时的请求摘要 |
-| `parameter_translation_snapshot` | text | 自定义转译视频的规则原文、变量、任务 ID 和已完成结果快照；不保存渠道密钥，不通过 JSON 响应返回 |
-| `response_body` | text | 创建任务时的响应摘要 |
-| `last_response` | text | 最近一次状态响应摘要 |
-| `credits` | decimal(20,2) | 创建任务时预扣算力点 |
-| `created_at` | string | 创建时间 |
-| `updated_at` | string | 更新时间 |
-| `started_at` | string | 上游开始时间 |
-| `completed_at` | string | 完成时间 |
-| `last_polled_at` | string | 最近轮询时间 |
+主要字段见 `model/task.go`：`id`、`user_id`、`project_id`、`type`、`status`、`stage`、`progress`、`prompt`、`operation`、`model`、`logical_model_id`、`logical_model_revision_id`、`route_id`、`channel_model_id`、`provider_request_id`、`input_json`、`result_json`、`error`、`attempts`、`lease_owner`、`lease_expires_at`、`next_poll_at`、`billing_order_id`、`created_at`、`updated_at` 等。
 
-后台轮询器按 `status + created_at` 查询未完成任务；旧数据库中如果残留废弃列，不再参与代码查询。
+关联表：`route_attempts`（供应换路尝试快照）、`task_logs`（执行日志）、`task_text_deltas`（流式文本增量）。
 
 ### video_generation_logs
 
-视频创作台成果历史表。该表保存用户视频生成成果卡片的完整 JSON，并用独立字段做多设备去重、软删除和查询；它不是运行态轮询表，运行态仍由 `video_tasks` 负责。
+视频创作台成果历史表。该表保存用户视频生成成果卡片的完整 JSON，并用独立字段做多设备去重、软删除和查询；**不是**运行态轮询表，运行态由 **`tasks`** 负责。
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
@@ -242,64 +226,6 @@ S3/R2 与 WebDAV 共用的媒体文件索引表，不保存画布、素材列表
 | `created_at` | string | 创建时间 |
 | `updated_at` | string | 更新时间 |
 | `deleted_at` | string | 软删除时间，空字符串表示未删除 |
-
-### canvas_image_tasks
-
-画布图片生成任务表。只用于画布节点生成恢复，不影响生图工作台原接口。
-
-| 字段 | 类型 | 说明 |
-| --- | --- | --- |
-| `id` | string | 主键，本地任务 ID |
-| `user_id` | string | 用户 ID |
-| `source` | string | 固定为 `canvas` |
-| `source_id` | string | 画布来源 ID |
-| `node_id` | string | 画布节点 ID |
-| `model` | string | 模型名称 |
-| `channel_id` | string | 模型渠道 ID |
-| `workflow_ref` | text | 仅新工作流任务使用的渠道/条目精确引用；旧图片任务为空 |
-| `status` | string | 状态：`queued`、`processing`、`completed`、`failed` |
-| `progress` | number | 生成进度 |
-| `prompt` | text | 提示词 |
-| `generation_type` | string | `generation` 或 `edit` |
-| `image_url` | text | 完成后图片 URL或第一张图片 URL |
-| `image_urls` | JSON | 完成后全部图片 URL，第一项与 `image_url` 一致 |
-| `storage_key` | string | 存储对象 key |
-| `error` | text | 失败摘要 |
-| `error_detail` | text | 失败详情 |
-| `created_at` | string | 创建时间 |
-| `updated_at` | string | 更新时间 |
-| `started_at` | string | 开始时间 |
-| `completed_at` | string | 完成时间 |
-
-索引：`idx_canvas_image_tasks_user_source_node (user_id, source, source_id, node_id)`
-
-### canvas_audio_tasks
-
-画布音频生成任务表。只用于画布节点生成恢复，不影响原 `/audio/speech` 接口。
-
-| 字段 | 类型 | 说明 |
-| --- | --- | --- |
-| `id` | string | 主键，本地任务 ID |
-| `user_id` | string | 用户 ID |
-| `source` | string | 固定为 `canvas` |
-| `source_id` | string | 画布来源 ID |
-| `node_id` | string | 画布节点 ID |
-| `model` | string | 模型名称 |
-| `channel_id` | string | 模型渠道 ID |
-| `workflow_ref` | text | 仅新工作流任务使用的渠道/条目精确引用；旧音频任务为空 |
-| `status` | string | 状态：`queued`、`processing`、`completed`、`failed` |
-| `progress` | number | 生成进度 |
-| `prompt` | text | 提示词 |
-| `audio_url` | text | 完成后音频 URL |
-| `storage_key` | string | 存储对象 key |
-| `error` | text | 失败摘要 |
-| `error_detail` | text | 失败详情 |
-| `created_at` | string | 创建时间 |
-| `updated_at` | string | 更新时间 |
-| `started_at` | string | 开始时间 |
-| `completed_at` | string | 完成时间 |
-
-索引：`idx_canvas_audio_tasks_user_source_node (user_id, source, source_id, node_id)`
 
 ### comfy_bridges
 
@@ -392,22 +318,13 @@ Bridge 持久化请求队列表。普通执行请求由服务端按设备分配�
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
-| `availableModels` | string[] | 系统可用模型列表 |
-| `availableWorkflows` | string[] | 对用户开放的系统工作流标识列表；空列表表示开放全部已启用工作流，非空时只开放勾选项 |
-| `modelCosts` | object[] | 模型算力点配置 |
 | `defaultModel` | string | 默认模型 |
 | `defaultImageModel` | string | 默认图片模型 |
 | `defaultVideoModel` | string | 默认视频模型 |
 | `defaultTextModel` | string | 默认文本模型 |
 | `systemPrompt` | string | 系统提示词 |
 
-`modelCosts` 每项字段：
-
-| 字段 | 类型 | 说明 |
-| --- | --- | --- |
-| `model` | string | 模型名称 |
-| `resolution` | string | 可选，视频分辨率覆盖价；未匹配时使用同模型未设置分辨率的默认单价 |
-| `credits` | number | 图片每张、视频每秒、文本和音频每次调用预扣的算力点，最多保留两位小数；视频智能时长 `-1` 按 15 秒计算，未配置默认不扣除 |
+渠道模型计价真相源为 `channel_models` + `channel_model_price_tiers`（管理端「模型管理」；报价有 `channelId` 时直接读渠道档）。逻辑模型 `logical_models` / `model_price_tiers` 仅用于 `unified` 政策价与供给图，不是用户创作目录。不在 `public.modelChannel.modelCosts`。
 
 `auth.linuxDo` 当前字段：
 
@@ -430,8 +347,8 @@ Bridge 持久化请求队列表。普通执行请求由服务端按设备分配�
 | `name` | string | 渠道名称 |
 | `baseUrl` | string | 渠道接口地址 |
 | `apiKey` | string | 渠道密钥 |
-| `models` | string[] | 渠道可用模型列表 |
-| `modelCapabilities` | object | 当前渠道手动修改过的模型分类，键为模型名称，值为 `image`、`video`、`text`、`audio`；未设置的模型沿用系统识别。公开渠道同时下发可用模型的分类，个人渠道随用户模型配置保存 |
+| `models` | string[] | 已启用 `channel_models.modelKey` 的缓存列表，由后端在启停/保存渠道模型后回写 |
+| `modelCapabilities` | object | 由 `channel_models.capability` 生成的缓存映射（模型 key → 能力），供公开目录与创作端筛选 |
 | `weight` | number | 渠道权重，同一模型命中多个渠道时按权重随机 |
 | `enabled` | bool | 是否启用 |
 | `remark` | string | 备注 |
@@ -450,7 +367,7 @@ Bridge 持久化请求队列表。普通执行请求由服务端按设备分配�
 
 后端请求模型时，先按模型名筛选启用且包含该模型的渠道，再按 `weight` 加权随机选择一个渠道。
 
-RunningHub/ComfyUI 不加入上述普通模型筛选：系统工作流公开列表为空时下发全部已启用条目，非空时只下发已启用且已勾选条目的名称、ID 和用途；不会公开密钥、Bridge Token、字段映射或完整工作流 JSON。个人工作流在 `user_configs.model_config.workflowChannels` 中按账号隔离。
+RunningHub/ComfyUI 工作流是 `channel_models` 行，由 CreateTask 提交，不加入上述按模型名加权筛选。公开目录只包含已启用工作流的名称、模型 ID 和用途，不会公开密钥、Bridge Token、字段映射或完整工作流 JSON。
 
 ### credit_logs
 

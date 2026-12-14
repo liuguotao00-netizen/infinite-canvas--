@@ -118,44 +118,17 @@ description: 当前项目已实现的主要功能
 - 画布图片、视频、音频生成及视频创作台支持停止单条任务，停止状态可刷新恢复，停止失败可重试，并行任务互不影响
 - 图片、视频和音频终态任务记录按保留期由后台清理，已取消任务包含在清理范围内
 
-项目支持两种 AI 调用方式（均须登录）：
-- 云端渠道：登录后默认可用；前端请求本项目后端 `/api/v1/*` 代理接口，后端按模型选择管理后台配置的渠道
-- 本地直连：须在管理端为该用户开启「本地直连」权限；用户在「AI 与偏好」配置 Base URL、API Key 与本地模型后，可与云端模型在同一选模池中选用，请求按所选渠道分流（云端 `X-Model-Channel-ID` / 本地 `X-User-Model-Channel-ID`）。未登录不可配置 Key、不可生成
+项目支持两种 AI 调用方式：
+- 云端渠道（须登录）：选型只读 `model-catalog` / 前台逻辑模型；图 / 视频 / 音频 / 文本 / 工作流创作统一 `POST /api/v1/tasks`。选模硬切为 `logicalModelId` **或** `input.config`（系统 `channelId`+`model` / 自定义 `baseUrl`+`apiKey`），禁止顶层 `channelId`/`modelKey`。协议、能力合同与价档来自供应图或 `channel_models` 行；缺协议、非 audio 缺能力分支、价档 selector miss 直接失败。预扣用量按 `RequestedBillingQuantity`（视频秒 / 音频秒 / 张数）；自定义渠道不计系统 BillingOrder
+- 本地直连：须在管理端为该用户开启「本地直连」权限；未登录可直连渠道 Base URL。登录后账号创作仍走 CreateTask，不经已删除的 `/api/v1/images/*`、`POST /api/v1/videos`、`/api/v1/audio/speech`、`/chat/completions`、`/responses`、`/workflow-tasks`
 
-OpenAI 兼容图像和文本能力继续复用现有接口：
+文本生成走 `canvas_text` 任务：默认异步，客户端订阅 `GET /api/v1/tasks/:id/text-events` 收 SSE 增量；`textOptions.stream: false` 时 CreateTask 同步返回全文。任务查询/列表/批量/删除统一走 `/api/v1/tasks`；视频内容下载仍可用 `GET /api/v1/videos/:id/content`。上游声明式协议内部的 `/v1/chat/completions`、`/v1/images/generations` 等是供应商路径，不是本站用户创作 API。
 
-- `/v1/images/generations`：文生图
-- `/v1/images/edits`：图生图/参考图编辑
-- `/v1/chat/completions`：文本问答和带图问答
-- `/v1/models`：读取模型列表；火山方舟协议同样请求所填 Base URL 下的 `/models`，Agent Plan 返回 404 时需要手动填写模型名
+后台「拉取模型列表」拉取完整目录项（含上游 `model_type`→`modelType`），写入 catalog snapshot；导入时合法类型预填 `capability` 与 `catalogModelKey`，默认停用，仍须在模型管理配协议 / 合同 / 价档后再启用。前台创作目录只读 model-catalog / 逻辑模型，不按模型名猜能力；面板选项读 catalog 的 `capabilityConfig`。
 
-视频能力支持两类接口：
+工作流是 `channel_models.protocol = runninghub-workflow-* | comfyui-workflow-*` 的模型行（`capabilityConfig.workflow`），不是渠道级 Protocol / `availableWorkflows`。
 
-- OpenAI 风格视频：`POST /v1/videos`、`GET /v1/videos/{id}`、`GET /v1/videos/{id}/content`
-- 火山方舟 Seedance：选择独立的“火山方舟”协议，标准按量 API 使用 `https://ark.cn-beijing.volces.com/api/v3`，Agent Plan 使用 `https://ark.cn-beijing.volces.com/api/plan/v3`；创建任务为 `POST /contents/generations/tasks`，查询任务为 `GET /contents/generations/tasks/{id}`，成功结果读取 `content.video_url`
-
-Base URL 如果已经以 `/v1`、`/api/v3` 或 `/api/plan/v3` 结尾，系统不会再追加 `/v1`。OpenAI 与火山方舟按协议明确区分，不再根据 Seedance 模型名或 Base URL 猜测渠道
-
-后台“拉取模型列表”会真实请求渠道 Base URL 下的 `/models`，不会伪造方舟模型结果。如果火山方舟 Agent Plan 返回 404，请手动增加文档列出的可用模型名
-
-后台公开配置可以限制前台可用模型；如果系统可用模型为空，前台会按已启用渠道模型兜底展示
-
-模型分类：
-
-- 前台本地渠道和后台渠道的模型选择弹窗提供「模型分类设置」，可在原面板中为已选模型指定生图、视频、文本或音频类别
-- 未手动修改时沿用系统识别，手动分类优先用于模型筛选；不同渠道的同名模型分类互不影响
-- 分类随渠道配置保存，刷新、重新拉取模型列表和账号同步后保留；取消模型选择弹窗不保存本次修改
-
-渠道自定传参转译：
-
-- 前台个人渠道与后台渠道的模型选择弹窗提供「自定传参转译」，统一支持图片、视频和音频；配置按真实模型名称填写 `models`，空配置和未配置的模型沿用默认调用，命中配置后出错不回退重发
-- 共用编辑器支持代码高亮、变量与配置片段插入和保存校验；配置加载期间仍可选择、分类和拉取模型，取消编辑保留原配置
-- 「复制配置说明」包含外层当前渠道 Base URL、完整已选模型列表、全部可用变量、配置规则和结构示例；模型列表以普通文本显示，结构示例以首项演示，不附带右侧编辑器草稿
-- 请求可引用现有面板参数与参考素材，支持 JSON、普通 multipart 表单、URL 编码表单和原始内容，以及 JSON、文字和二进制响应；素材变量为 URL/Data URL，表单不会自动把 URL 转成文件，首尾帧与普通参考的互斥通过配置表达式处理
-- 相对请求地址追加到渠道 Base URL 的已有路径后，不自动补齐或去重 `/v1` 等前缀；鉴权复用渠道已有密钥，结果与错误支持字段路径或同步提取函数，二进制响应中的错误 JSON 会按错误处理
-- 异步接口支持任务 ID、状态、进度和结果提取，可查询多个任务；自定义视频按单次请求使用渠道超时，网络错误、超时或 HTTP 429 时保留任务继续查询，不重复提交生成
-- 视频任务保存查询快照，修改或清空渠道规则不改变在途任务；未登录画布同样支持刷新后恢复自定义查询，重试时使用新的快照；同站标准 `/content` 下载保留请求头与查询参数
-- 未登录直连在浏览器 Worker 执行配置，个人配置按账号和渠道隔离保存在 localforage；登录后的个人渠道与后台渠道由后端执行，复用费用、退款、任务和媒体存储链路，个人配置可随账号同步；公共配置只返回可匹配的模型名，不返回脚本或密钥
+已删除：站内 chat 代理（`/chat/completions`、`/responses`）、direct-ai、参数转译（ParameterTranslation）、渠道执行协议双轨、按名能力表与 open-models / model-config 第二目录；报价不再走独立 TimeRules/ContextRules 旁路（分时/上下文只认 TokenPriceRules）。
 
 可配置项：
 
@@ -329,7 +302,7 @@ Base URL 如果已经以 `/v1`、`/api/v3` 或 `/api/plan/v3` 结尾，系统不
 - 云端转存失败会提示“云端同步失败”，保留上游地址或已有文件；Base64/blob 图片可回退到浏览器本地保存，转存失败不改变生成结果的成功状态
 - 登录后可将本地 IndexedDB 中的画布、素材、生成记录和媒体文件迁移到云端存储
 - 管理员可控制是否允许普通用户注册；云端渠道登录后默认可用，本地直连由用户级 `allowCustomChannel` 控制（管理员也不豁免）
-- 云端默认模型（含音频）、流式/Base64/Codex/视频音频、画布默认生图张数与节点再生成行为在管理端公开配置中设置；纯云端用户不展示「AI 与偏好」，工作台与画布仍可在开放模型池内选模并记住上次选用
+- 云端默认模型（含音频）、流式/Base64/Codex/视频音频、画布默认生图张数与节点再生成行为在管理端公开配置中设置；纯云端用户不展示「AI 与偏好」，工作台与画布在前台模型目录内选模并记住上次选用
 - 有本地直连权限的用户可在「AI 与偏好」配置个人渠道与本地偏好；工作台选模池同时包含云端与本地模型（云端不标渠道名），按选中渠道分流，无全局模式切换
 - 登录用户可以同步本地直连模型渠道与画布偏好
 - 管理端「用户存储」可按用户查看系统云存储对象列表（路径为 `objectKey`），并支持删除文件与记录或仅删除索引；占用按 `storage_objects.bytes` 对 `created_by` 汇总

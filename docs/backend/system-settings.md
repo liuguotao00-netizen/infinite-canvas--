@@ -17,13 +17,6 @@ description: settings 表中 public 和 private 配置结构说明
 ```json
 {
   "modelChannel": {
-    "availableModels": ["gpt-5.5", "gpt-image-2", "seedance-2.0"],
-    "modelCosts": [
-      { "model": "gpt-5.5", "credits": 1 },
-      { "model": "gpt-image-2", "credits": 10 },
-      { "model": "seedance-2.0", "credits": 0.66 },
-      { "model": "seedance-2.0", "resolution": "720", "credits": 3 }
-    ],
     "defaultModel": "gpt-image-2",
     "defaultImageModel": "gpt-image-2",
     "defaultVideoModel": "seedance-2.0",
@@ -35,13 +28,19 @@ description: settings 表中 public 和 private 配置结构说明
     "videoGenerateAudio": true,
     "canvasImageCount": "1",
     "nodeRegenerateBehavior": "new-node",
-    "systemPrompt": ""
+    "systemPrompt": "",
+    "systemPrompts": {
+      "image": "",
+      "video": "",
+      "text": "",
+      "workflow": "",
+      "workflowAgent": ""
+    }
   },
   "auth": {
     "allowRegister": true,
-    "linuxDo": {
-      "enabled": false
-    }
+    "sms": { "enabled": false },
+    "legal": { "termsUrl": "", "privacyUrl": "" }
   }
 }
 ```
@@ -55,80 +54,58 @@ description: settings 表中 public 和 private 配置结构说明
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
-| `availableModels` | string[] | 系统可用模型；保存设置时会自动合并所有已启用私有渠道的模型 |
-| `modelCosts` | object[] | 模型算力点配置，视频模型可按分辨率设置每秒单价；图片按张、文本和音频按次预扣，上游失败时返还；视频智能时长 `-1` 按 15 秒计算，未配置默认不扣除 |
-| `defaultModel` | string | 默认模型，从 `availableModels` 中选择；为空或失效时优先选择文本模型 |
-| `defaultImageModel` | string | 默认图片模型，从 `availableModels` 中选择；为空或失效时优先选择 `seedream`、`image`、`gpt-image` 模型 |
-| `defaultVideoModel` | string | 默认视频模型，从 `availableModels` 中选择；为空或失效时优先选择 `seedance`、`video` 模型 |
-| `defaultTextModel` | string | 默认文本模型，从 `availableModels` 中选择；为空或失效时优先选择非图片/视频模型 |
-| `defaultAudioModel` | string | 默认音频模型，从 `availableModels` 中选择；为空或失效时优先选择音频类模型 |
+| `defaultModel` | string | 默认模型 key；须与 `channel_models.model_key` **完全一致**（含大小写），且落在 model-catalog 已发布行，否则前台会回退到目录首项 |
+| `defaultImageModel` | string | 默认图片模型 key（同上，例如渠道为 `GPT-Image-2` 时勿填 `gpt-image-2`） |
+| `defaultVideoModel` | string | 默认视频模型 key（同上） |
+| `defaultTextModel` | string | 默认文本模型 key（同上） |
+| `defaultAudioModel` | string | 默认音频模型 key（同上） |
 | `streamImages` | bool | 云端生图是否默认流式传输 |
 | `responseFormatB64Json` | bool | 云端 Image API 是否默认返回 Base64 |
 | `codexCli` | bool | 云端是否默认开启 Codex CLI 兼容 |
 | `videoGenerateAudio` | bool | 云端视频是否默认生成同步音频 |
 | `canvasImageCount` | string | 云端画布默认生图张数，1–15 |
 | `nodeRegenerateBehavior` | string | 云端节点再生成：`new-node` 新建衍生 / `overwrite` 覆盖当前 |
-| `systemPrompt` | string | 系统提示词 |
+| `systemPrompt` / `systemPrompts` | string / object | 系统提示词（总览与分能力） |
 
-`modelCosts` 每项字段：
-
-| 字段 | 类型 | 说明 |
-| --- | --- | --- |
-| `model` | string | 模型名称 |
-| `resolution` | string | 可选，视频分辨率；同一模型可配置多条分辨率覆盖单价，未匹配时使用该模型未设置分辨率的默认单价 |
-| `credits` | number | 图片每张、视频每秒、文本和音频每次调用预扣的算力点，最多保留两位小数 |
+渠道内模型的协议、能力合同与价档在管理端 **模型管理**（`channel_models`、`channel_model_price_tiers`）维护。`channels[].models` 仅为该渠道已启用模型 key 的反规范化缓存，真相源是 `channel_models`。
 
 用户侧请求模式：
 
 | 模式 | 说明 |
 | --- | --- |
-| 云端渠道 | 登录后默认可用；使用后端 `/api/v1/*` 代理接口，请求会按模型名匹配 `private.value.channels` 中的可用渠道 |
-| 本地直连 | 须用户表 `allow_custom_channel` 为真（管理端用户编辑开关，管理员也不豁免）；与云端模型同池选用，选中本地渠道时经 `/api/v1` 与 `X-User-Model-Channel-ID` 代理，Key 可保存在浏览器 |
+| 云端渠道 | 登录后默认可用；图/视频/音频/文本/工作流创作走 `POST /api/v1/tasks`（选模：`logicalModelId` 或 `input.config`，禁止顶层 `channelId`/`modelKey`），由 CreateTask 按供应图或渠道模型行协议/合同/价档准入 |
+| 本地直连 | 须用户表 `allow_custom_channel` 为真；本地渠道连接经用户配置，未登录可直连上游 Base URL；登录后账号创作仍走 CreateTask |
 
 `auth` 字段：
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
-| `allowRegister` | boolean | 是否允许用户注册，默认允许；关闭后注册入口隐藏，注册接口拒绝新用户创建 |
-| `linuxDo.enabled` | boolean | 是否开启 Linux.do 登录 |
+| `allowRegister` | boolean | 是否允许用户注册，默认允许；关闭后注册入口隐藏，注册接口拒绝新用户 |
+| `sms.enabled` | boolean | 是否开启短信登录 |
+| `legal.*` | string | 条款 / 隐私链接 |
 
 ## private.value
 
-```json
-{
-  "channels": [
-    {
-      "protocol": "openai",
-      "name": "默认渠道",
-      "baseUrl": "https://api.example.com",
-      "apiKey": "sk-xxx",
-      "models": ["gpt-5.5", "gpt-image-2"],
-      "weight": 1,
-      "enabled": true,
-      "remark": ""
-    }
-  ]
-}
-```
+系统渠道连接已硬切到表 `model_channels`（不再以 settings JSON 为真相源）。管理端读写渠道连接信息时仍可能经 settings API 投影；执行协议 **不** 写在渠道行上。
+
+渠道连接字段要点：
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
-| `channels` | object[] | 模型渠道列表 |
-
-`channels` 每项字段：
-
-| 字段 | 类型 | 说明 |
-| --- | --- | --- |
-| `protocol` | string | 协议，支持 OpenAI、Gemini、Grok2API、MiniMax、APIMart、KIE、MiMo |
-| `name` | string | 渠道名称 |
-| `baseUrl` | string | 渠道接口地址 |
-| `apiKey` | string | 渠道密钥 |
-| `models` | string[] | 该渠道可用模型 |
-| `parameterTranslation` | string | 渠道自定传参转译原文，按 `models` 中的真实模型名称配置；空值沿用默认调用 |
-| `weight` | number | 渠道权重；同一模型有多个可用渠道时按权重随机 |
+| `apiFormat` | string | 拉上游目录格式（如 openai / gemini）；**不是**执行协议 |
+| `protocol` | string | **已废弃**；保存时清空，不参与执行 |
+| `name` / `baseUrl` / `apiKey` | string | 连接名与鉴权 |
+| `models` | string[] | 缓存：该渠道在 `channel_models` 中已启用的 `modelKey` |
+| `bridgeId` / `comfyUrl` / `uploadApiKey` / `workflowDir` | string | 连接属性（Comfy / RunningHub 上传等） |
 | `enabled` | boolean | 是否启用 |
 | `remark` | string | 备注 |
 
-后端调用模型时，会从已启用、已配置 `baseUrl` 和 `apiKey`、且 `models` 包含目标模型的渠道中选择一个。
+执行协议、能力合同、价档只在 `channel_models`：
 
-公开渠道信息增加 `parameterTranslationModels: string[]`，只列出已配置生成请求且允许使用的模型名，供前端选择调用入口；不公开转译原文和密钥。个人渠道原文随用户 `modelConfig.channelTranslations` 保存，每项为 `{ channelId, parameterTranslation }`，与外部 `localChannels` 的 URL、密钥和模型配置分开。
+- `protocol` / `protocolRelease`：注册表 provider id（或 `runninghub-workflow-*` / `comfyui-workflow-*`）与插件发行版 SHA；空 digest 绑定当前发行版
+- `capabilityConfig`：合同（audio 强制空；text/image/video 须有对应分支；工作流协议须含 `workflow`）
+- `priceTiers`：价档（含 TokenPriceRules、ImagePricing 多档、CostPricing、可选 ReferenceVideo 价）；「可供用户使用」同时控制 enabled+priceConfigured；启用前至少一个有效档
+- `referenceVideoBilling`：仅 video；开启后报价/预扣按参考视频加价
+- `catalogModelKey`：目录导入溯源；不进公有 model-catalog
+
+已删除：`availableWorkflows`、渠道级 `workflows` 库存、`parameterTranslation` / 参数转译公开字段。工作流与图/视频一样经 model-catalog 选型与 CreateTask 创建。
