@@ -11,7 +11,7 @@ import (
 // 只读豁免：GET/HEAD/OPTIONS/DELETE 全放行；下列写路径放行以便腾空间/自救。
 var storageReadOnlyExemptExact = map[string]struct{}{
 	"/api/v1/canvas/tasks/stop":           {},
-	"/api/v1/canvas/image-tasks/status":   {},
+	"/api/v1/tasks/status":                {},
 	"/api/v1/canvas/projects/delete":      {},
 	"/api/v1/generation-logs/images/delete": {},
 	"/api/v1/generation-logs/videos/delete": {},

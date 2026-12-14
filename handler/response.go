@@ -2,10 +2,12 @@ package handler
 
 import (
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"strconv"
 
+	"mfncanvas/kernel"
 	"mfncanvas/model"
 )
 
@@ -35,6 +37,19 @@ func writeJSONWithStatus(w http.ResponseWriter, status int, value any) {
 
 func FailError(w http.ResponseWriter, err error) {
 	log.Printf("request failed: %v", err)
+	var appErr *kernel.AppError
+	if errors.As(err, &appErr) && appErr != nil {
+		status := appErr.Status
+		if status < 400 || status > 599 {
+			status = http.StatusBadRequest
+		}
+		payload := map[string]any{"code": 1, "data": nil, "msg": appErr.Error()}
+		if appErr.Details != nil {
+			payload["data"] = appErr.Details
+		}
+		writeJSONWithStatus(w, status, payload)
+		return
+	}
 	if coded, ok := err.(interface{ Code() string }); ok {
 		status := http.StatusForbidden
 		switch coded.Code() {

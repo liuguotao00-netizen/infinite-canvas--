@@ -16,10 +16,11 @@ func AdminAdjustUserPoolCredits(w http.ResponseWriter, r *http.Request, userID s
 		return
 	}
 	var req struct {
-		Pool         string  `json:"pool"`
-		Credits      float64 `json:"credits"`
-		DeltaCredits float64 `json:"deltaCredits"`
-		Note         string  `json:"note"`
+		Pool               string  `json:"pool"`
+		Credits            float64 `json:"credits"`
+		DeltaCredits       float64 `json:"deltaCredits"`
+		AmountMicrocredits *int64  `json:"amountMicrocredits"`
+		Note               string  `json:"note"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		Fail(w, "请求参数无效")
@@ -29,7 +30,7 @@ func AdminAdjustUserPoolCredits(w http.ResponseWriter, r *http.Request, userID s
 	if req.DeltaCredits != 0 {
 		delta = req.DeltaCredits
 	}
-	result, err := service.AdminAdjustUserPoolCredits(actor, userID, model.CreditPool(strings.TrimSpace(req.Pool)), delta, req.Note)
+	result, err := service.AdminAdjustUserPoolCredits(actor, userID, model.CreditPool(strings.TrimSpace(req.Pool)), delta, req.AmountMicrocredits, req.Note)
 	if err != nil {
 		FailError(w, err)
 		return

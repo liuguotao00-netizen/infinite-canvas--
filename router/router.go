@@ -38,6 +38,7 @@ func New() *gin.Engine {
 	})
 	api.GET("/auth/me", middleware.OptionalAuth, gin.WrapF(handler.CurrentUser))
 	api.GET("/settings", gin.WrapF(handler.Settings))
+	api.GET("/banner-announcements", gin.WrapF(handler.ActiveBannerAnnouncements))
 	api.GET("/storage/config", gin.WrapF(handler.StorageConfig))
 	api.GET("/files/:id", func(c *gin.Context) {
 		handler.FileInfo(c.Writer, c.Request, c.Param("id"))
@@ -45,8 +46,6 @@ func New() *gin.Engine {
 	api.GET("/files/:id/content", func(c *gin.Context) {
 		handler.FileContent(c.Writer, c.Request, c.Param("id"))
 	})
-	api.POST("/ai/direct-request", middleware.UserAuth, gin.WrapF(handler.PrepareDirectAIRequest))
-	api.POST("/ai/autodl/workflows", middleware.UserAuth, gin.WrapF(handler.AutoDLWorkflows))
 	anonymousFiles := api.Group("/anonymous/files", middleware.AnonymousStorage)
 	anonymousFiles.POST("/session", func(c *gin.Context) { c.Status(http.StatusNoContent) })
 	anonymousFiles.POST("", gin.WrapF(handler.UploadFile))
@@ -55,25 +54,22 @@ func New() *gin.Engine {
 		handler.DeleteFile(c.Writer, c.Request, c.Param("id"))
 	})
 	v1 := api.Group("/v1", middleware.UserAuth, middleware.StorageReadOnly())
-	v1.POST("/images/generations", gin.WrapF(handler.AIImagesGenerations))
-	v1.POST("/images/edits", gin.WrapF(handler.AIImagesEdits))
-	v1.POST("/responses", gin.WrapF(handler.AIResponses))
-	v1.POST("/chat/completions", gin.WrapF(handler.AIChatCompletions))
-	v1.POST("/audio/speech", gin.WrapF(handler.AIAudioSpeech))
 	v1.GET("/tts/voices", gin.WrapF(handler.AITTSVoices))
 	v1.POST("/canvas/tasks/stop", gin.WrapF(handler.StopCanvasTask))
-	v1.POST("/canvas/image-tasks", gin.WrapF(handler.CreateCanvasImageTask))
-	v1.GET("/canvas/image-tasks", gin.WrapF(handler.UserCanvasImageTasks))
-	v1.POST("/canvas/image-tasks/status", gin.WrapF(handler.BatchCanvasImageTasks))
-	v1.GET("/canvas/image-tasks/:id", func(c *gin.Context) {
-		handler.GetCanvasImageTask(c.Writer, c.Request, c.Param("id"))
+	v1.POST("/tasks", gin.WrapF(handler.CreateTask))
+	v1.GET("/tasks", gin.WrapF(handler.ListTasks))
+	v1.POST("/tasks/status", gin.WrapF(handler.BatchTasks))
+	v1.GET("/tasks/:id/text-events", func(c *gin.Context) {
+		handler.TaskTextEvents(c.Writer, c.Request, c.Param("id"))
 	})
-	v1.DELETE("/canvas/image-tasks/:id", func(c *gin.Context) {
-		handler.DeleteUserCanvasImageTask(c.Writer, c.Request, c.Param("id"))
+	v1.GET("/tasks/:id", func(c *gin.Context) {
+		handler.GetTask(c.Writer, c.Request, c.Param("id"))
 	})
-	v1.POST("/canvas/audio-tasks", gin.WrapF(handler.CreateCanvasAudioTask))
-	v1.GET("/canvas/audio-tasks/:id", func(c *gin.Context) {
-		handler.GetCanvasAudioTask(c.Writer, c.Request, c.Param("id"))
+	v1.DELETE("/tasks/:id", func(c *gin.Context) {
+		handler.DeleteTask(c.Writer, c.Request, c.Param("id"))
+	})
+	v1.POST("/tasks/:id/cancel", func(c *gin.Context) {
+		handler.CancelTask(c.Writer, c.Request, c.Param("id"))
 	})
 	videoAnalysis := v1.Group("/canvas/video-analysis")
 	videoAnalysis.POST("", gin.WrapF(handler.StartCanvasVideoAnalysis))
@@ -85,10 +81,23 @@ func New() *gin.Engine {
 	})
 	v1.POST("/ai-logs", gin.WrapF(handler.ClientAICallLog))
 	v1.POST("/billing/quote", gin.WrapF(handler.BillingQuote))
-	v1.POST("/videos", gin.WrapF(handler.AIVideos))
-	v1.GET("/video-tasks", gin.WrapF(handler.UserVideoTasks))
-	v1.DELETE("/video-tasks/:id", func(c *gin.Context) {
-		handler.DeleteUserVideoTask(c.Writer, c.Request, c.Param("id"))
+	v1.GET("/tools", gin.WrapF(handler.ListTools))
+	v1.GET("/tools/:id", func(c *gin.Context) {
+		handler.ToolDetail(c.Writer, c.Request, c.Param("id"))
+	})
+	v1.POST("/tools/:id/favorite", func(c *gin.Context) {
+		handler.SetToolFavorite(c.Writer, c.Request, c.Param("id"), true)
+	})
+	v1.DELETE("/tools/:id/favorite", func(c *gin.Context) {
+		handler.SetToolFavorite(c.Writer, c.Request, c.Param("id"), false)
+	})
+	v1.GET("/model-catalog", gin.WrapF(handler.ModelCatalog))
+	v1.POST("/model-catalog", gin.WrapF(handler.ModelCatalog))
+	v1.POST("/model-catalog/quote", gin.WrapF(handler.ModelCatalogQuote))
+	v1.GET("/models", gin.WrapF(handler.PublicLogicalModels))
+	v1.POST("/models/available", gin.WrapF(handler.PublicLogicalModelsAvailable))
+	v1.POST("/models/:id/quote", func(c *gin.Context) {
+		handler.LogicalModelQuote(c.Writer, c.Request, c.Param("id"))
 	})
 	v1.GET("/videos/:id", func(c *gin.Context) {
 		handler.AIVideo(c.Writer, c.Request, c.Param("id"))
@@ -107,10 +116,6 @@ func New() *gin.Engine {
 	})
 	v1.DELETE("/workflows/:id", func(c *gin.Context) {
 		handler.DeleteUserWorkflow(c.Writer, c.Request, c.Param("id"))
-	})
-	v1.POST("/workflow-tasks", gin.WrapF(handler.CreateWorkflowTask))
-	v1.GET("/workflow-tasks/:id", func(c *gin.Context) {
-		handler.GetWorkflowTask(c.Writer, c.Request, c.Param("id"))
 	})
 	v1.GET("/agent-skills", gin.WrapF(handler.UserAgentSkills))
 	v1.POST("/agent-skills", gin.WrapF(handler.SaveUserAgentSkill))
@@ -168,11 +173,18 @@ func New() *gin.Engine {
 	api.GET("/assets", middleware.OptionalAuth, gin.WrapF(handler.Assets))
 	api.GET("/topup-products", middleware.UserAuth, gin.WrapF(handler.PublicTopupProducts))
 	api.POST("/redeem", middleware.UserAuth, gin.WrapF(handler.RedeemCode))
-	api.POST("/wallet/redeem", middleware.UserAuth, gin.WrapF(handler.RedeemCode))
+	api.GET("/wallet", middleware.UserAuth, gin.WrapF(handler.GetWallet))
+	api.POST("/wallet/checkin", middleware.UserAuth, gin.WrapF(handler.WalletCheckin))
 	api.GET("/payments/membership", middleware.UserAuth, gin.WrapF(handler.MembershipStatus))
-	api.POST("/payment/alipay/notify", gin.WrapF(handler.AlipayNotify))
+	api.POST("/payments/notify/:providerId/:configId", func(c *gin.Context) {
+		handler.PaymentNotify(c.Writer, c.Request, c.Param("providerId"), c.Param("configId"))
+	})
+	api.GET("/payments/notify/:providerId/:configId", func(c *gin.Context) {
+		handler.PaymentNotify(c.Writer, c.Request, c.Param("providerId"), c.Param("configId"))
+	})
 	payment := api.Group("/payment", middleware.UserAuth)
-	payment.GET("/orders", gin.WrapF(handler.PaymentOrdersHint))
+	payment.GET("/providers", gin.WrapF(handler.ListPaymentProviders))
+	payment.GET("/settings", gin.WrapF(handler.PublicPaymentSettings))
 	payment.POST("/orders", gin.WrapF(handler.CreatePaymentOrder))
 	payment.GET("/orders/:id", func(c *gin.Context) {
 		handler.GetPaymentOrder(c.Writer, c.Request, c.Param("id"))
@@ -181,8 +193,9 @@ func New() *gin.Engine {
 		handler.RefreshPaymentOrderPay(c.Writer, c.Request, c.Param("id"))
 	})
 	api.GET("/credits/summary", middleware.UserAuth, gin.WrapF(handler.UserCreditsSummary))
-	api.GET("/me/credit-logs", middleware.UserAuth, gin.WrapF(handler.UserCreditLogs))
 	api.GET("/me/payment-orders", middleware.UserAuth, gin.WrapF(handler.UserPaymentOrders))
+	pluginRoutes := api.Group("", middleware.UserAuth)
+	handler.RegisterPluginRoutes(pluginRoutes)
 	api.POST("/admin/login", gin.WrapF(handler.AdminLogin))
 
 	admin := api.Group("/admin", middleware.AdminAuth)
@@ -200,12 +213,6 @@ func New() *gin.Engine {
 	})
 	admin.GET("/users/:id/audit-events", func(c *gin.Context) {
 		handler.AdminUserAuditEvents(c.Writer, c.Request, c.Param("id"))
-	})
-	admin.POST("/users/:id/credits", func(c *gin.Context) {
-		handler.AdminAdjustUserCredits(c.Writer, c.Request, c.Param("id"))
-	})
-	admin.POST("/users/:id/credits/pool", func(c *gin.Context) {
-		handler.AdminAdjustUserPoolCredits(c.Writer, c.Request, c.Param("id"))
 	})
 	admin.POST("/users/:id/credits/adjust", func(c *gin.Context) {
 		handler.AdminAdjustUserPoolCredits(c.Writer, c.Request, c.Param("id"))
@@ -257,6 +264,58 @@ func New() *gin.Engine {
 	admin.GET("/security-logs/login", gin.WrapF(handler.AdminLoginLogs))
 	admin.GET("/security-logs/risk", gin.WrapF(handler.AdminRiskEvents))
 	admin.GET("/payment-orders", gin.WrapF(handler.AdminPaymentOrders))
+	admin.GET("/plugins", gin.WrapF(handler.AdminListPlugins))
+	admin.PUT("/plugins/:id/availability", func(c *gin.Context) {
+		handler.AdminSetPluginAvailability(c.Writer, c.Request, c.Param("id"))
+	})
+	handler.RegisterRequestProtocolAdminRoutes(admin)
+	admin.GET("/channels/models/bindable-protocols", gin.WrapF(handler.AdminChannelModelBindableProtocols))
+	admin.GET("/channels/models", gin.WrapF(handler.AdminAllChannelModels))
+	admin.GET("/channels/models/health", gin.WrapF(handler.AdminChannelModelsHealth))
+	admin.POST("/channels/models/batch-update", gin.WrapF(handler.AdminBatchUpdateAllChannelModels))
+	admin.GET("/channels/model-capability-defaults", gin.WrapF(handler.AdminCapabilityDefaults))
+	admin.GET("/channels/model-capability-templates", gin.WrapF(handler.AdminCapabilityTemplates))
+	admin.POST("/channels/model-capability-templates", gin.WrapF(handler.AdminCapabilityTemplates))
+	admin.PUT("/channels/model-capability-templates/:id", func(c *gin.Context) {
+		handler.AdminCapabilityTemplateByID(c.Writer, c.Request, c.Param("id"))
+	})
+	admin.PATCH("/channels/model-capability-templates/:id", func(c *gin.Context) {
+		handler.AdminCapabilityTemplateByID(c.Writer, c.Request, c.Param("id"))
+	})
+	admin.DELETE("/channels/model-capability-templates/:id", func(c *gin.Context) {
+		handler.AdminCapabilityTemplateByID(c.Writer, c.Request, c.Param("id"))
+	})
+	admin.GET("/channels/:id/catalog-status", func(c *gin.Context) {
+		handler.AdminChannelCatalogStatus(c.Writer, c.Request, c.Param("id"))
+	})
+	admin.POST("/channels/:id/models/fetch", func(c *gin.Context) {
+		handler.AdminFetchChannelCatalog(c.Writer, c.Request, c.Param("id"))
+	})
+	admin.POST("/channels/:id/models/import", func(c *gin.Context) {
+		handler.AdminImportChannelModels(c.Writer, c.Request, c.Param("id"))
+	})
+	admin.PUT("/channels/:id/retired-models", func(c *gin.Context) {
+		handler.AdminSetChannelRetiredModels(c.Writer, c.Request, c.Param("id"))
+	})
+	admin.GET("/channels/models/:id", func(c *gin.Context) {
+		handler.AdminGetChannelModel(c.Writer, c.Request, c.Param("id"))
+	})
+	admin.PUT("/channels/models/:id", func(c *gin.Context) {
+		handler.AdminSaveChannelModel(c.Writer, c.Request, c.Param("id"))
+	})
+	admin.PATCH("/channels/models/:id/enabled", func(c *gin.Context) {
+		handler.AdminSetChannelModelEnabled(c.Writer, c.Request, c.Param("id"))
+	})
+	admin.GET("/payment-providers", gin.WrapF(handler.AdminPaymentProviders))
+	admin.PUT("/payment-providers/:id/config", func(c *gin.Context) {
+		handler.AdminUpdatePaymentProviderConfig(c.Writer, c.Request, c.Param("id"))
+	})
+	admin.POST("/payment-orders/sync-pending", gin.WrapF(handler.AdminSyncPendingPaymentOrders))
+	admin.POST("/payment-reconcile/trade-bill", gin.WrapF(handler.AdminRunPaymentTradeBillReconciliation))
+	admin.GET("/payment-reconcile/runs", gin.WrapF(handler.AdminPaymentReconciliationRuns))
+	admin.GET("/payment-reconcile/:id/items", func(c *gin.Context) {
+		handler.AdminPaymentReconciliationItems(c.Writer, c.Request, c.Param("id"))
+	})
 	admin.POST("/payment-orders/:id/sync", func(c *gin.Context) {
 		handler.AdminSyncPaymentOrder(c.Writer, c.Request, c.Param("id"))
 	})
@@ -280,20 +339,38 @@ func New() *gin.Engine {
 	admin.POST("/settings/channels", gin.WrapF(handler.AdminSaveChannelSettings))
 	admin.GET("/site", gin.WrapF(handler.AdminSiteSettings))
 	admin.POST("/site", gin.WrapF(handler.AdminSaveSiteSettings))
-	admin.GET("/open-models/catalog", gin.WrapF(handler.AdminOpenCatalog))
+	admin.GET("/banner-announcements", gin.WrapF(handler.AdminBannerAnnouncements))
+	admin.POST("/banner-announcements", gin.WrapF(handler.AdminCreateBannerAnnouncement))
+	admin.PUT("/banner-announcements/:id", func(c *gin.Context) {
+		handler.AdminUpdateBannerAnnouncement(c.Writer, c.Request, c.Param("id"))
+	})
+	admin.DELETE("/banner-announcements/:id", func(c *gin.Context) {
+		handler.AdminDeleteBannerAnnouncement(c.Writer, c.Request, c.Param("id"))
+	})
 	admin.GET("/logical-models", gin.WrapF(handler.AdminLogicalModels))
 	admin.GET("/logical-models/:id", func(c *gin.Context) {
 		handler.AdminGetLogicalModel(c.Writer, c.Request, c.Param("id"))
+	})
+	admin.POST("/logical-models/:id/simulate", func(c *gin.Context) {
+		handler.AdminSimulateLogicalModel(c.Writer, c.Request, c.Param("id"))
 	})
 	admin.POST("/logical-models", gin.WrapF(handler.AdminSaveLogicalModel))
 	admin.POST("/logical-models/sync", gin.WrapF(handler.AdminSyncLogicalModels))
 	admin.DELETE("/logical-models/:id", func(c *gin.Context) {
 		handler.AdminDeleteLogicalModel(c.Writer, c.Request, c.Param("id"))
 	})
+	admin.GET("/billing-orders", gin.WrapF(handler.AdminBillingOrders))
+	admin.POST("/billing-orders/batch-resolve", gin.WrapF(handler.AdminBatchResolveBillingOrders))
+	admin.POST("/billing-orders/:id/resolve", func(c *gin.Context) {
+		handler.AdminResolveBillingOrder(c.Writer, c.Request, c.Param("id"))
+	})
 	admin.GET("/credit-policy", gin.WrapF(handler.AdminCreditPolicy))
 	admin.POST("/credit-policy", gin.WrapF(handler.AdminSaveCreditPolicy))
+	admin.GET("/settings/billing-auto-refund", gin.WrapF(handler.AdminBillingAutoRefundSetting))
+	admin.POST("/settings/billing-auto-refund", gin.WrapF(handler.AdminSaveBillingAutoRefundSetting))
+	admin.GET("/settings/features", gin.WrapF(handler.AdminFeatureAvailability))
+	admin.PUT("/settings/features", gin.WrapF(handler.AdminSaveFeatureAvailability))
 	admin.GET("/finance-kpi", gin.WrapF(handler.AdminFinanceKPI))
-	admin.POST("/settings/channel-models", gin.WrapF(handler.AdminChannelModels))
 	admin.POST("/settings/channel-test", gin.WrapF(handler.AdminTestChannelModel))
 	admin.POST("/workflow-providers/runninghub/inspect", gin.WrapF(handler.AdminRunningHubInspect))
 	admin.GET("/comfy-bridges", gin.WrapF(handler.AdminComfyBridges))

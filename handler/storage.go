@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -153,6 +154,20 @@ func FileContent(w http.ResponseWriter, r *http.Request, id string) {
 		return
 	}
 	defer download.Stream.Close()
+	targetFormat := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("format")))
+	if targetFormat == "jpeg" && r.Header.Get("Range") == "" && imageTranscodeEligible(download.Object.MimeType, download.Object.Bytes, targetFormat) {
+		body, readErr := io.ReadAll(io.LimitReader(download.Stream, convertibleSourceSize+1))
+		if readErr == nil && int64(len(body)) <= convertibleSourceSize && tryServeImageTranscoded(w, bytes.NewReader(body), download.Object.MimeType, int64(len(body)), targetFormat) {
+			return
+		}
+		w.Header().Set("Content-Type", download.Object.MimeType)
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		if download.ContentLength >= 0 {
+			w.Header().Set("Content-Length", strconv.FormatInt(int64(len(body)), 10))
+		}
+		_, _ = w.Write(body)
+		return
+	}
 	w.Header().Set("Content-Type", download.Object.MimeType)
 	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 	if download.AcceptRanges {

@@ -26,10 +26,6 @@ type saveUserRequest struct {
 	UserGroup          string           `json:"userGroup"`
 }
 
-type adjustUserCreditsRequest struct {
-	Credits float64 `json:"credits"`
-}
-
 func Register(w http.ResponseWriter, r *http.Request) {
 	var request registerAccountRequest
 	_ = json.NewDecoder(r.Body).Decode(&request)
@@ -117,43 +113,13 @@ func AdminSaveUser(w http.ResponseWriter, r *http.Request) {
 	OK(w, user)
 }
 
-func AdminAdjustUserCredits(w http.ResponseWriter, r *http.Request, id string) {
-	var request adjustUserCreditsRequest
-	_ = json.NewDecoder(r.Body).Decode(&request)
-	user, err := service.AdjustUserCredits(id, request.Credits)
-	if err != nil {
-		FailError(w, err)
-		return
-	}
-	OK(w, user)
-}
-
 func AdminCreditLogs(w http.ResponseWriter, r *http.Request) {
-	logs, err := service.ListCreditLogs(parseQuery(r))
+	logs, err := service.ListAdminWalletLedger(parseQuery(r))
 	if err != nil {
 		FailError(w, err)
 		return
 	}
 	OK(w, logs)
-}
-
-func AdminSaveCreditLog(w http.ResponseWriter, r *http.Request) {
-	var log model.CreditLog
-	_ = json.NewDecoder(r.Body).Decode(&log)
-	result, err := service.SaveCreditLog(log)
-	if err != nil {
-		FailError(w, err)
-		return
-	}
-	OK(w, result)
-}
-
-func AdminDeleteCreditLog(w http.ResponseWriter, r *http.Request, id string) {
-	if err := service.DeleteCreditLog(id); err != nil {
-		FailError(w, err)
-		return
-	}
-	OK(w, true)
 }
 
 func AdminDeleteUser(w http.ResponseWriter, r *http.Request, id string) {
