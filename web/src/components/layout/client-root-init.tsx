@@ -2,29 +2,27 @@
 
 import type { ReactNode } from "react";
 import { useEffect, useLayoutEffect, useRef } from "react";
-import { usePathname } from "next/navigation";
 import { App } from "antd";
 
 import { LOCAL_CHANNEL_DENIED_MESSAGE } from "@/lib/auth-gate";
 import { bootstrapAuthSession } from "@/lib/auth-session";
 import { fetchUserConfig } from "@/services/api/user-config";
-import { replaceWorkflowChannels } from "@/services/workflow-channel-storage";
 import { STORAGE_SYNC_FAILED_EVENT } from "@/services/image-storage";
 import { defaultConfig, useConfigStore, type AiConfig } from "@/stores/use-config-store";
 import { useUserStore } from "@/stores/use-user-store";
-import { useChannelTranslationStore } from "@/stores/use-channel-translation-store";
+import { usePluginStore } from "@/stores/use-plugin-store";
+import { fetchPluginRuntimeState } from "@/services/api/plugins";
+import "@/lib/plugins/builtin";
 
 export function ClientRootInit({ children }: { children: ReactNode }) {
     const { message } = App.useApp();
     const handledConfigParams = useRef(false);
-    const pathname = usePathname();
     const token = useUserStore((state) => state.token);
     const user = useUserStore((state) => state.user);
     const loadPublicSettings = useConfigStore((state) => state.loadPublicSettings);
     const publicSettings = useConfigStore((state) => state.publicSettings);
     const updateConfig = useConfigStore((state) => state.updateConfig);
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
-    const isTokenDanceCallback = pathname === "/tokendance/callback";
     const accountSessionRef = useRef({ token, userId: user?.id || "" });
 
     useEffect(() => {
@@ -44,48 +42,55 @@ export function ClientRootInit({ children }: { children: ReactNode }) {
         void bootstrapAuthSession();
     }, []);
 
-    useLayoutEffect(() => {
-        const previous = accountSessionRef.current;
-        const userId = user?.id || "";
-        if ((previous.token && !token) || (previous.userId && userId && previous.userId !== userId)) {
-            useConfigStore.setState({ config: defaultConfig });
-        } else {
-            updateConfig("workflowSyncTouched", false);
-        }
-        accountSessionRef.current = { token, userId };
-    }, [token, updateConfig, user?.id]);
-
     useEffect(() => {
-        if (isTokenDanceCallback || !token || !user?.id) return;
-        const accountToken = token;
-        const accountId = user.id;
-        const translationRevision = useChannelTranslationStore.getState().revisions[accountId] || 0;
+        if (!token) {
+            usePluginStore.getState().setRuntimeStatuses({});
+            usePluginStore.getState().setPluginStates({});
+            return;
+        }
         let canceled = false;
-        void fetchUserConfig(accountToken)
-            .then(async (payload) => {
-                if (canceled || useUserStore.getState().token !== accountToken || useUserStore.getState().user?.id !== accountId) return;
-                let workflowsReady = true;
-                if (payload.modelConfig) {
-                    const { workflowChannels, channelTranslations, ...modelConfig } = payload.modelConfig;
-                    await useChannelTranslationStore.getState().replace(accountId, channelTranslations || [], translationRevision);
-                    if (canceled || useUserStore.getState().token !== accountToken || useUserStore.getState().user?.id !== accountId) return;
-                    if (workflowChannels !== undefined) {
-                        try {
-                            await replaceWorkflowChannels(accountId, workflowChannels);
-                        } catch {
-                            workflowsReady = false;
-                        }
-                    }
-                    if (canceled || useUserStore.getState().token !== accountToken || useUserStore.getState().user?.id !== accountId) return;
-                    Object.entries(modelConfig).forEach(([key, value]) => updateConfig(key as keyof AiConfig, value as never));
-                }
-                updateConfig("workflowSyncTouched", workflowsReady);
+        void fetchPluginRuntimeState(token)
+            .then((payload) => {
+                if (canceled) return;
+                usePluginStore.getState().setRuntimeStatuses(payload.statuses || {});
+                usePluginStore.getState().setPluginStates(payload.states || {});
             })
             .catch(() => {});
         return () => {
             canceled = true;
         };
-    }, [isTokenDanceCallback, token, updateConfig, user?.id]);
+    }, [token]);
+
+    useLayoutEffect(() => {
+        const previous = accountSessionRef.current;
+        const userId = user?.id || "";
+        if ((previous.token && !token) || (previous.userId && userId && previous.userId !== userId)) {
+            useConfigStore.setState({ config: defaultConfig });
+        }
+        accountSessionRef.current = { token, userId };
+    }, [token, user?.id]);
+
+    useEffect(() => {
+        if (!token || !user?.id) return;
+        const accountToken = token;
+        const accountId = user.id;
+        let canceled = false;
+        void fetchUserConfig(accountToken)
+            .then(async (payload) => {
+                if (canceled || useUserStore.getState().token !== accountToken || useUserStore.getState().user?.id !== accountId) return;
+                if (payload.modelConfig) {
+                    const modelConfig = { ...payload.modelConfig };
+                    delete (modelConfig as { channelTranslations?: unknown }).channelTranslations;
+                    delete (modelConfig as { workflowSyncTouched?: unknown }).workflowSyncTouched;
+                    if (canceled || useUserStore.getState().token !== accountToken || useUserStore.getState().user?.id !== accountId) return;
+                    Object.entries(modelConfig).forEach(([key, value]) => updateConfig(key as keyof AiConfig, value as never));
+                }
+            })
+            .catch(() => {});
+        return () => {
+            canceled = true;
+        };
+    }, [token, updateConfig, user?.id]);
 
     useEffect(() => {
         if (handledConfigParams.current) return;

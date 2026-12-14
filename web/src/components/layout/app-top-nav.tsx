@@ -9,13 +9,16 @@ import { BRAND_LOGO_URL, BRAND_NAME } from "@/constant/brand";
 import { AccountCenterModal } from "@/components/layout/account-center-modal";
 import { AnnouncementBanner } from "@/components/layout/announcement-banner";
 import { MobileNavDrawer } from "@/components/layout/mobile-nav-drawer";
+import { DailyCheckinButton } from "@/components/layout/daily-checkin-button";
 import { UserStatusActions } from "@/components/layout/user-status-actions";
 import { cn } from "@/lib/utils";
+import { useConfigStore } from "@/stores/use-config-store";
 import { useState } from "react";
 
 export function AppTopNav() {
     const pathname = usePathname();
     const [mobileNavOpen, setMobileNavOpen] = useState(false);
+    const pluginCenterEnabled = useConfigStore((state) => state.publicSettings?.pluginCenterEnabled);
     const hideHeader = /^\/canvas\/[^/]+/.test(pathname);
     const slug = pathname.split("/").filter(Boolean)[0];
     const activeToolSlug = navigationTools.some((tool) => tool.slug === slug) ? (slug as NavigationToolSlug) : undefined;
@@ -43,7 +46,9 @@ export function AppTopNav() {
                             </button>
 
                             <nav className="hide-scrollbar ml-8 hidden h-16 min-w-0 items-center gap-7 overflow-x-auto md:flex">
-                                {navigationTools.map((tool) => {
+                                {navigationTools
+                                    .filter((tool) => tool.slug !== "plugins" || pluginCenterEnabled !== false)
+                                    .map((tool) => {
                                     const Icon = tool.icon;
                                     const active = tool.slug === activeToolSlug;
                                     return (
@@ -66,6 +71,7 @@ export function AppTopNav() {
                         </div>
 
                         <div className="my-auto flex h-9 min-w-0 items-center justify-end gap-2 justify-self-end whitespace-nowrap">
+                            <DailyCheckinButton />
                             <UserStatusActions />
                         </div>
                     </div>

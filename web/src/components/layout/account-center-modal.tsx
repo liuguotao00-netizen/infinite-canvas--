@@ -1,6 +1,6 @@
 "use client";
 
-import { App, Avatar, Button, Modal } from "antd";
+import { App, Avatar, Modal } from "antd";
 import {
     History,
     Keyboard,
@@ -27,7 +27,7 @@ import { CreditSymbol } from "@/constant/credits";
 import { APP_VERSION } from "@/constant/env";
 import { useUserStorageUsage } from "@/hooks/use-user-storage-usage";
 import { cn } from "@/lib/utils";
-import { type AccountCenterSection, type AccountRechargeTab, useAccountCenterStore } from "@/stores/use-account-center-store";
+import { type AccountCenterSection, useAccountCenterStore } from "@/stores/use-account-center-store";
 import { useConfigStore } from "@/stores/use-config-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { useUserStore } from "@/stores/use-user-store";
@@ -66,8 +66,6 @@ export function AccountCenterModal() {
     const shortcutsHandler = useAccountCenterStore((state) => state.shortcutsHandler);
     const closeAccountCenter = useAccountCenterStore((state) => state.closeAccountCenter);
     const setSection = useAccountCenterStore((state) => state.setSection);
-    const rechargeTab = useAccountCenterStore((state) => state.rechargeTab);
-    const rechargeEntry = useAccountCenterStore((state) => state.rechargeEntry);
     const setConfigDialogOpen = useConfigStore((state) => state.setConfigDialogOpen);
     const theme = useThemeStore((state) => state.theme);
     const setTheme = useThemeStore((state) => state.setTheme);
@@ -76,9 +74,6 @@ export function AccountCenterModal() {
     const { usage: storageUsage, loading: storageUsageLoading } = useUserStorageUsage(open && section === "overview");
 
     const allowCustomChannel = Boolean(user?.allowCustomChannel);
-    const membershipGroup = user?.userGroup;
-    const membershipName = membershipGroup?.name || membershipGroup?.code || "";
-    const membershipEndsAt = membershipGroup?.membershipEndsAt?.trim() || "";
 
     useEffect(() => {
         if (!open) {
@@ -105,8 +100,6 @@ export function AccountCenterModal() {
         if (item.key === "preferences" && !allowCustomChannel) return false;
         return true;
     });
-
-    const openRecharge = (tab: AccountRechargeTab) => setSection("recharge", tab);
 
     const selectSection = (key: AccountCenterSection) => {
         if (key === "admin") {
@@ -160,7 +153,7 @@ export function AccountCenterModal() {
                         <div className="text-sm font-semibold text-stone-950 dark:text-stone-100">账户中心</div>
                         <div className="mt-0.5 truncate text-xs text-stone-500">{userName}</div>
                     </div>
-                    <nav className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto p-2">
+                    <nav className="hover-scrollbar flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto p-2">
                         {visibleNav.map((item) => {
                             const Icon = item.icon;
                             const active = section === item.key;
@@ -195,7 +188,7 @@ export function AccountCenterModal() {
                 </aside>
 
                 <section className="relative flex min-w-0 flex-1 flex-col">
-                    <div className={cn("min-h-0 flex-1 p-5", section === "preferences" ? "flex flex-col overflow-hidden" : "overflow-y-auto")}>
+                    <div className={cn("hover-scrollbar min-h-0 flex-1 p-5", section === "preferences" ? "flex flex-col overflow-hidden" : "overflow-y-auto")}>
                         {section === "overview" ? (
                             <div className="space-y-4">
                                 <div className="flex flex-wrap items-center gap-4 rounded-xl border border-stone-200 p-4 dark:border-stone-800">
@@ -215,12 +208,6 @@ export function AccountCenterModal() {
                                                 <span className="font-medium tabular-nums">{credits.toLocaleString()}</span>
                                                 <span className="text-stone-500">算力</span>
                                             </span>
-                                            {membershipName ? (
-                                                <span>
-                                                    当前权益 <span className="font-medium">{membershipName}</span>
-                                                    {membershipEndsAt ? <span className="text-stone-500">，至 {formatMembershipEndsAt(membershipEndsAt)}</span> : null}
-                                                </span>
-                                            ) : null}
                                         </div>
                                         <div className="mt-3 max-w-md">
                                             <StorageCapacityBar
@@ -241,13 +228,6 @@ export function AccountCenterModal() {
                                                 </p>
                                             ) : null}
                                         </div>
-                                    </div>
-                                    <div className="flex flex-col gap-2">
-                                        <Button type="primary" onClick={() => openRecharge("credits")}>
-                                            去充值
-                                        </Button>
-                                        <Button onClick={() => openRecharge("storage")}>存储扩容</Button>
-                                        <Button onClick={() => openRecharge("membership")}>{membershipEndsAt ? "续费会员" : "开通会员"}</Button>
                                     </div>
                                 </div>
                                 <SecurityView hideTitle showSessions={false} />
@@ -280,8 +260,7 @@ export function AccountCenterModal() {
 
                         {section === "version" ? <VersionReleaseContent /> : null}
                         {section === "billing" ? <BillingView compact /> : null}
-                        {section === "recharge" ? <RechargeView key={rechargeEntry} compact initialTab={rechargeTab} /> : null}
-
+                        {section === "recharge" ? <RechargeView compact /> : null}
                         <div className={cn("min-h-0 w-full flex-1", section === "preferences" ? "flex" : "hidden")}>
                             <div className="flex h-full min-h-0 w-full flex-col">
                                 <AppPreferencesPanel active={open && section === "preferences"} />

@@ -4,11 +4,15 @@ import { useEffect, useId, useMemo, useState } from "react";
 import { Cpu } from "lucide-react";
 
 import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
-import { useAutoDLWorkflowNames } from "@/hooks/use-autodl-workflow";
-import { isWorkflowProtocol } from "@/lib/model-channel";
+import { catalogPriceTiersForModel, catalogVideoCapability, videoSupportsDraftFinalize } from "@/lib/catalog-capability";
+import { isWorkflowProviderProtocol } from "@/lib/model-channel";
+import { resolveCompatibleModel, type ModelRequirements } from "@/lib/model-selection";
+import { modelQuoteDescription, priceTierSummaryLabel, systemModelQuoteRequest, tokenPriceRuleDescription, type ModelPriceTier } from "@/lib/model-pricing";
+import { workflowProviderPluginEnabled } from "@/lib/plugins/builtin/workflows";
+import { quoteModel, type LogicalModelQuote } from "@/services/api/logical-models";
 import { cn } from "@/lib/utils";
-import type { WorkflowRef } from "@/lib/workflow-channel";
-import { filterModelsByCapability, normalizeLocalChannels, useConfigStore, type AiConfig, type ModelCapability } from "@/stores/use-config-store";
+import { filterModelsByCapability, isGeminiLikeChannel, normalizeLocalChannels, useConfigStore, type AiConfig, type ModelCapability } from "@/stores/use-config-store";
+import { usePluginStore } from "@/stores/use-plugin-store";
 import { useUserStore } from "@/stores/use-user-store";
 
 type ModelPickerProps = {
@@ -17,108 +21,123 @@ type ModelPickerProps = {
     channelId?: string;
     capability?: ModelCapability;
     onChange: (model: string, channelId?: string) => void;
-    workflowRef?: WorkflowRef;
-    onWorkflowChange?: (ref?: WorkflowRef) => void;
     className?: string;
     fullWidth?: boolean;
     placeholder?: string;
     onMissingConfig?: () => void;
+    showSelectedPrice?: boolean;
+    requirements?: ModelRequirements;
+    videoDraftMode?: boolean;
+    onVideoDraftModeChange?: (enabled: boolean) => void;
 };
 
-type PickerBase = { key: string; channelId?: string; channelName: string; protocol?: string; baseUrl?: string; source: "remote" | "local" };
-type PickerOption = (PickerBase & { model: string }) | (PickerBase & { model: ""; workflowRef: WorkflowRef; label: string });
+type PickerOption = {
+    key: string;
+    model: string;
+    label?: string;
+    channelId?: string;
+    channelName: string;
+    protocol?: string;
+    baseUrl?: string;
+    source: "remote" | "local";
+    priceSummary?: string;
+};
 
-export function ModelPicker({ config, value, channelId, capability, onChange, workflowRef, onWorkflowChange, className, fullWidth = false, placeholder = "选择模型", onMissingConfig }: ModelPickerProps) {
+export function ModelPicker({ config, value, channelId, capability, onChange, className, fullWidth = false, placeholder = "选择模型", onMissingConfig, showSelectedPrice = true, requirements, videoDraftMode = false, onVideoDraftModeChange }: ModelPickerProps) {
     const pickerId = useId();
     const [open, setOpen] = useState(false);
+    const [routeQuote, setRouteQuote] = useState<LogicalModelQuote | undefined>();
     const token = useUserStore((state) => state.token);
     const user = useUserStore((state) => state.user);
-    const userReady = useUserStore((state) => state.isReady);
-    const publicSettings = useConfigStore((state) => state.publicSettings);
-    const canUseLocal = Boolean(token && user?.allowCustomChannel);
-    const workflowEnabled = Boolean(onWorkflowChange && capability && capability !== "text");
+    const features = useConfigStore((state) => state.publicSettings?.features);
+    const pluginStatuses = usePluginStore((state) => state.runtimeStatuses);
+    const creditsEnabled = features?.creditsEnabled !== false;
+    const canUseLocal = Boolean(token && user?.allowCustomChannel && features?.customChannelsEnabled !== false);
     const channelOptions = useMemo<PickerOption[]>(() => {
         const remoteChannels = (config.publicChannels || []).map((channel) => ({
             id: channel.id,
             protocol: channel.protocol,
+            apiFormat: channel.apiFormat,
             name: channel.name || "云端渠道",
             baseUrl: channel.baseUrl,
             models: channel.models,
             modelCapabilities: channel.modelCapabilities,
-            workflows: channel.workflows || [],
+            modelCosts: channel.modelCosts,
             source: "remote" as const,
         }));
         const localChannels = canUseLocal
             ? normalizeLocalChannels(config).map((channel) => ({
                   id: channel.id,
                   protocol: channel.protocol,
+                  apiFormat: channel.apiFormat,
                   name: channel.name || "本地渠道",
                   baseUrl: channel.baseUrl,
                   models: channel.models,
                   modelCapabilities: channel.modelCapabilities,
-                  workflows: channel.workflowSummaries || [],
+                  modelCosts: channel.modelCosts as typeof remoteChannels[number]["modelCosts"],
                   source: "local" as const,
               }))
             : [];
-        const channels = [...remoteChannels, ...localChannels];
-        const filtered = channels
-            .filter((channel) => !isWorkflowProtocol(channel.protocol || ""))
-            .flatMap((channel) =>
-                filterModelsByCapability(channel.models ?? [], capability, channel.protocol || "", channel.modelCapabilities).map((model) => ({
+        return [...remoteChannels, ...localChannels].flatMap((channel) =>
+            filterModelsByCapability(channel.models ?? [], capability, isGeminiLikeChannel(channel) ? "gemini" : "openai", channel.modelCapabilities).flatMap((model) => {
+                const protocol = channel.modelCosts?.find((item) => item.model === model)?.protocol || "";
+                if (protocol.startsWith("runninghub-workflow-") && !workflowProviderPluginEnabled(pluginStatuses, "runninghub")) return [];
+                const named = channel.modelCosts?.find((item) => item.model === model)?.displayName?.trim();
+                const priceSummary = channel.source === "remote" ? priceTierSummaryLabel(catalogPriceTiersForModel(config, model, channel.id), capability) : "";
+                return [{
                     key: `${channel.source}:${channel.id}::${model}`,
                     channelId: channel.id,
                     channelName: channel.source === "local" ? channel.name : "",
-                    protocol: channel.protocol,
+                    protocol,
                     baseUrl: channel.baseUrl,
                     source: channel.source,
                     model,
-                })),
-            );
-        if (!workflowEnabled || !token) return filtered;
-        return [
-            ...filtered,
-            ...channels.flatMap((channel) =>
-                isWorkflowProtocol(channel.protocol || "")
-                    ? channel.workflows
-                          .filter((entry) => entry.enabled && entry.capability === capability && entry.provider === channel.protocol)
-                          .map((entry) => {
-                              const ref: WorkflowRef = { scope: channel.source === "remote" ? "system" : "personal", channelId: channel.id || "", kind: entry.kind, workflowId: entry.workflowId };
-                              return {
-                                  key: `workflow:${JSON.stringify([ref.scope, ref.channelId, ref.kind, ref.workflowId])}`,
-                                  channelId: channel.id,
-                                  channelName: channel.source === "local" ? channel.name : "",
-                                  protocol: channel.protocol,
-                                  baseUrl: channel.baseUrl,
-                                  source: channel.source,
-                                  model: "" as const,
-                                  workflowRef: ref,
-                                  label: entry.title || entry.workflowId,
-                              };
-                          })
-                    : [],
-            ),
-        ];
-    }, [capability, canUseLocal, config, token, workflowEnabled]);
-    const modelLabel = useAutoDLWorkflowNames(channelOptions);
+                    label: named || model,
+                    priceSummary: priceSummary && priceSummary !== "未配置" ? priceSummary : "",
+                }];
+            }),
+        );
+    }, [capability, canUseLocal, config, pluginStatuses]);
+    const storedCurrent = value || "";
+    const selectionRequirements = requirements ? { ...requirements, videoSeconds: undefined, imageSize: undefined, options: undefined } : capability ? { capability } : undefined;
+    const resolvedCurrent = resolveCompatibleModel(config, storedCurrent, selectionRequirements) || storedCurrent;
     const currentOption = useMemo<PickerOption | undefined>(() => {
-        if (workflowRef && workflowEnabled) return channelOptions.find((item) => "workflowRef" in item && item.key === `workflow:${JSON.stringify([workflowRef.scope, workflowRef.channelId, workflowRef.kind, workflowRef.workflowId])}`);
-        if (!value) return undefined;
-        return channelOptions.find((item) => item.model === value && item.channelId === channelId) || channelOptions.find((item) => item.model === value);
-    }, [channelId, channelOptions, value, workflowEnabled, workflowRef]);
+        if (!resolvedCurrent) return undefined;
+        return channelOptions.find((item) => item.model === resolvedCurrent && item.channelId === channelId) || channelOptions.find((item) => item.model === resolvedCurrent);
+    }, [channelId, channelOptions, resolvedCurrent]);
     const options = channelOptions;
-    const current = workflowRef && workflowEnabled ? (currentOption && "label" in currentOption ? currentOption.label : "") : value || "";
+    const current = resolvedCurrent;
+    const draftCapable = Boolean(capability === "video" && current && videoSupportsDraftFinalize(catalogVideoCapability(config, current, channelId || currentOption?.channelId)));
+    const currentLabel = currentOption?.label || current;
     const currentValue = current && currentOption ? currentOption.key : "";
+    const quoteRequest = useMemo(() => (showSelectedPrice && creditsEnabled && current ? systemModelQuoteRequest({ ...config, model: current, ...(capability === "image" ? { imageModel: current, imageChannelId: channelId || config.imageChannelId } : capability === "video" ? { videoModel: current, videoChannelId: channelId || config.videoChannelId } : {}) }, current, capability) : undefined), [capability, channelId, config, creditsEnabled, current, showSelectedPrice]);
+    const currentTiers = useMemo(() => (current ? (catalogPriceTiersForModel(config, current, channelId || currentOption?.channelId) as ModelPriceTier[]) : []), [channelId, config, current, currentOption?.channelId]);
+    const selectedPriceLabel = routeQuote ? `${(routeQuote.amountMicrocredits / 1_000_000).toLocaleString("zh-CN", { maximumFractionDigits: 6 })} 积分` : currentOption?.priceSummary || "";
+    const tokenRuleTitle = currentTiers.flatMap((tier) => (tier.tokenPriceRules || []).map((rule) => tokenPriceRuleDescription(rule))).filter(Boolean).join("；");
+    const selectedPriceTitle = [currentLabel || placeholder, routeQuote ? modelQuoteDescription(routeQuote) : selectedPriceLabel, tokenRuleTitle].filter(Boolean).join(" · ");
 
     useEffect(() => {
-        if (workflowRef && workflowEnabled) {
-            const workflowOptionsReady = workflowRef.scope === "system" ? publicSettings !== null : config.workflowSyncTouched === true;
-            if (token && userReady && workflowOptionsReady && !currentOption && channelOptions.some((item) => !("workflowRef" in item))) {
-                onWorkflowChange?.(undefined);
-            }
+        if (value && currentOption?.channelId && channelId !== currentOption.channelId) onChange(value, currentOption.channelId);
+    }, [channelId, currentOption, onChange, value]);
+
+    useEffect(() => {
+        if (!token || !showSelectedPrice || !creditsEnabled || !quoteRequest) {
+            setRouteQuote(undefined);
             return;
         }
-        if (value && currentOption?.channelId && !("workflowRef" in currentOption) && channelId !== currentOption.channelId) onChange(value, currentOption.channelId);
-    }, [channelId, channelOptions, config.workflowSyncTouched, currentOption, onChange, onWorkflowChange, publicSettings, token, userReady, value, workflowEnabled, workflowRef]);
+        let cancelled = false;
+        setRouteQuote(undefined);
+        quoteModel(quoteRequest, token)
+            .then((payload) => {
+                if (!cancelled) setRouteQuote(payload.quote);
+            })
+            .catch(() => {
+                if (!cancelled) setRouteQuote(undefined);
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [creditsEnabled, quoteRequest, showSelectedPrice, token]);
 
     useEffect(() => {
         const closeOtherPicker = (event: Event) => {
@@ -143,11 +162,7 @@ export function ModelPicker({ config, value, channelId, capability, onChange, wo
             onValueChange={(nextValue) => {
                 const option = options.find((item) => item.key === nextValue);
                 if (!option) return;
-                if ("workflowRef" in option) onWorkflowChange?.(option.workflowRef);
-                else {
-                    onChange(option.model, option.channelId);
-                    if (workflowRef) onWorkflowChange?.(undefined);
-                }
+                onChange(option.model, option.channelId);
             }}
         >
             <SelectTrigger
@@ -159,10 +174,27 @@ export function ModelPicker({ config, value, channelId, capability, onChange, wo
                 )}
                 onMouseDown={(event) => event.stopPropagation()}
                 onPointerDown={(event) => event.stopPropagation()}
-                title={workflowRef && workflowEnabled && !currentOption ? "工作流已停用、未公开或删除，请重新选择" : current || placeholder}
+                title={selectedPriceTitle}
             >
                 <ModelIcon model={current} />
-                <span className="canvas-model-picker-text min-w-0 flex-1 truncate text-left">{workflowRef && workflowEnabled ? current || "工作流已停用、未公开或删除，请重新选择" : modelLabel(current, currentOption) || placeholder}</span>
+                <span className="canvas-model-picker-text min-w-0 flex-1 truncate text-left">{currentLabel || placeholder}</span>
+                {showSelectedPrice && selectedPriceLabel ? <span className="max-w-28 shrink-0 truncate text-[11px] opacity-60">{selectedPriceLabel}</span> : null}
+                {draftCapable && onVideoDraftModeChange ? (
+                    <span
+                        role="button"
+                        tabIndex={0}
+                        className={cn("shrink-0 rounded-full px-1.5 text-[10px]", videoDraftMode ? "bg-amber-500/20 text-amber-600" : "opacity-55")}
+                        title={videoDraftMode ? "样片模式已开" : "样片模式"}
+                        onMouseDown={(event) => event.stopPropagation()}
+                        onClick={(event) => {
+                            event.preventDefault();
+                            event.stopPropagation();
+                            onVideoDraftModeChange(!videoDraftMode);
+                        }}
+                    >
+                        样片
+                    </span>
+                ) : null}
             </SelectTrigger>
             <SelectContent
                 data-canvas-no-zoom
@@ -176,13 +208,13 @@ export function ModelPicker({ config, value, channelId, capability, onChange, wo
             >
                 {options.length ? (
                     options.map((option) => (
-                        <SelectItem key={option.key} value={option.key} textValue={`${"workflowRef" in option ? option.label : modelLabel(option.model, option)} ${option.model} ${option.channelName}`}>
-                            <ModelLabel model={"workflowRef" in option ? option.workflowRef.workflowId : option.model} label={"workflowRef" in option ? `工作流 · ${option.label}` : modelLabel(option.model, option)} channelName={option.channelName} />
+                        <SelectItem key={option.key} value={option.key} textValue={`${option.label || option.model} ${option.channelName} ${option.priceSummary || ""}`}>
+                            <ModelLabel model={option.model} label={isWorkflowProviderProtocol(option.protocol || "") ? `工作流 · ${option.label || option.model}` : option.label || option.model} channelName={option.channelName} priceSummary={option.priceSummary} />
                         </SelectItem>
                     ))
                 ) : (
                     <SelectItem value="__empty__" disabled>
-                        {canUseLocal ? "请先配置云端开放模型或到偏好里拉取本地模型" : "暂无可用模型"}
+                        {canUseLocal ? "请先在前台模型中启用可用模型，或到偏好里拉取本地模型" : "暂无可用模型"}
                     </SelectItem>
                 )}
             </SelectContent>
@@ -190,12 +222,13 @@ export function ModelPicker({ config, value, channelId, capability, onChange, wo
     );
 }
 
-function ModelLabel({ model, label, channelName }: { model: string; label?: string; channelName?: string }) {
+function ModelLabel({ model, label, channelName, priceSummary }: { model: string; label?: string; channelName?: string; priceSummary?: string }) {
     return (
         <span className="flex min-w-0 items-center gap-2">
             <ModelIcon model={model} />
-            <span className="truncate" title={model}>
+            <span className="min-w-0 flex-1 truncate" title={[label || model, priceSummary].filter(Boolean).join(" · ")}>
                 {label || model}
+                {priceSummary ? <span className="ml-2 text-[11px] opacity-50">{priceSummary}</span> : null}
             </span>
             {channelName ? <span className="ml-auto max-w-24 shrink-0 truncate text-xs opacity-50">{channelName}</span> : null}
         </span>

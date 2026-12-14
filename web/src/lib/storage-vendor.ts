@@ -61,12 +61,12 @@ export function findProviderForVendor(providers: AdminStorageProvider[], vendor:
 export function applyStorageVendorSelection(
     providers: AdminStorageProvider[],
     vendor: StorageVendor,
-    extras: { drafts?: Partial<Record<StorageVendor, AdminStorageProvider>>; legacy?: AdminStorageProvider[] } = {},
+    extras: { drafts?: Partial<Record<StorageVendor, AdminStorageProvider>> } = {},
 ): AdminStorageProvider[] {
     if (vendor === "local") {
         return [];
     }
-    const existing = extras.drafts?.[vendor] || findProviderForVendor(providers, vendor) || findProviderForVendor(extras.legacy || [], vendor);
+    const existing = extras.drafts?.[vendor] || findProviderForVendor(providers, vendor);
     const preset = vendorPreset(vendor);
     if (existing) {
         return [

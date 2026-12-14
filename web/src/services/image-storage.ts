@@ -373,8 +373,13 @@ export async function readRemoteImageFile(source: string | Response, basename: s
     return new File([blob], ext ? basename + "." + ext : basename, { type: type || blob.type });
 }
 
-export async function downloadGeneratedImage(url: string, basename: string, mimeType?: string) {
-    const ext = imageExtension(imageMime(url) || imageMime(mimeType), true);
+export async function downloadGeneratedImage(url: string, basename: string, mimeType?: string, options?: { jpeg?: boolean }) {
+    const sourceMime = imageMime(url) || imageMime(mimeType);
+    if (options?.jpeg && /\/api\/v1\/files\//.test(url) && (sourceMime === "image/png" || sourceMime === "image/webp" || !sourceMime)) {
+        const joiner = url.includes("?") ? "&" : "?";
+        return saveAs(`${url}${joiner}format=jpeg`, `${basename}.jpg`);
+    }
+    const ext = imageExtension(sourceMime, true);
     if (ext) return saveAs(url, basename + "." + ext);
     try {
         const file = await readRemoteImageFile(url, basename);

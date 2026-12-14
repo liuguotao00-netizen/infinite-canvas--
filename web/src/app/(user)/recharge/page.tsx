@@ -26,7 +26,7 @@ export default function RechargePage() {
     if (!token) return null;
 
     return (
-        <main>
+        <main className="hover-scrollbar h-full overflow-y-auto">
             <RechargeView key={initialTab} initialTab={initialTab} />
         </main>
     );

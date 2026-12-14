@@ -6,26 +6,56 @@ import { create } from "zustand";
 import { persist } from "zustand/middleware";
 
 import { CLOUD_CONFIG_MANAGED_MESSAGE } from "@/lib/auth-gate";
-import { directAIProviderForProtocol, isWorkflowProtocol, type DirectAIProvider, type ModelChannelProtocol } from "@/lib/model-channel";
-import type { WorkflowRef, WorkflowSummary } from "@/lib/workflow-channel";
-import type { PublicSettings } from "@/services/api/admin";
+import type { ModelChannelProtocol } from "@/lib/model-channel";
+import type { AdminPublicModelChannelInfo, PublicSettings } from "@/services/api/admin";
+import {
+    listPublicLogicalModels,
+    stringDefaultOptions,
+    type CapabilitySpec,
+    type PublicLogicalModel,
+    type PublicLogicalModelPriceTier,
+} from "@/services/api/logical-models";
+import { defaultImageParamsForModel } from "@/lib/model-image-capability";
+import { enrichImageCapabilitySpec, projectCapabilityConfigFromSpec } from "@/lib/project-capability-config";
+import { fetchModelCatalog, type ModelCatalogResponse, type PublicCatalogPriceTier } from "@/services/api/model-catalog";
+
+export type CatalogModelCost = {
+    model: string;
+    capability: string;
+    protocol?: string;
+    capabilityConfig?: Record<string, unknown>;
+    /** 仅 frontendModelsEnabled 时存在；渠道目录 SKU 走 capabilityConfig（影策 A）。 */
+    logicalCapabilitySpec?: CapabilitySpec;
+    logicalCapabilityProfiles?: CapabilitySpec[];
+    defaultOptions?: Record<string, string>;
+    logicalPriceTiers?: Array<PublicLogicalModelPriceTier | PublicCatalogPriceTier>;
+    displayPrice?: number;
+    priceLabel?: string;
+    available?: boolean;
+    displayName?: string;
+    channelLabel?: string;
+    logicalModelId?: string;
+    pricePolicy?: string;
+    billingMode?: string;
+    referenceVideoBilling?: boolean;
+};
 import { apiGet } from "@/services/api/request";
 import { useAccountCenterStore } from "@/stores/use-account-center-store";
 import { useUserStore } from "@/stores/use-user-store";
 
 export type LocalModelChannel = {
     id: string;
-    protocol: ModelChannelProtocol;
+    /** 渠道只做连接。执行协议在 channel_models，这里保持为空。 */
+    protocol: ModelChannelProtocol | "";
+    /** 模型目录格式：OpenAI /models 或 Gemini /v1beta/models */
+    apiFormat?: "openai" | "gemini";
     name: string;
     baseUrl: string;
     apiKey: string;
     models: string[];
     modelCapabilities?: ModelCapabilities;
-    uploadApiKey?: string;
-    bridgeId?: string;
-    comfyUrl?: string;
-    workflowDir?: string;
-    workflowSummaries?: WorkflowSummary[];
+    /** 每模型协议/能力真相源（硬切，对齐影策 modelCosts）。 */
+    modelCosts?: CatalogModelCost[];
 };
 
 export type VideoMultiPromptItem = { prompt: string; duration: string };
@@ -41,28 +71,12 @@ export type AiConfig = {
     videoModel: string;
     textModel: string;
     audioModel: string;
-    imageWorkflowRef?: WorkflowRef;
-    videoWorkflowRef?: WorkflowRef;
-    audioWorkflowRef?: WorkflowRef;
-    workflowSyncTouched?: boolean;
     audioVoice: string;
     audioFormat: string;
     audioSpeed: string;
     audioInstructions: string;
-    grokTtsVoice: string;
-    grokTtsLanguage: string;
-    grokTtsFormat: string;
-    grokTtsSpeed: string;
-    glmTtsVoice: string;
-    glmTtsFormat: string;
-    glmTtsSpeed: string;
-    mimoTtsVoice: string;
-    mimoTtsFormat: string;
+    audioMode?: "tts" | "unified_edit" | string;
     mimoVoiceDesignPrompt: string;
-    geminiTtsVoice: string;
-    miniMaxTtsVoice: string;
-    miniMaxTtsFormat: string;
-    miniMaxTtsSpeed: string;
     videoSeconds: string;
     videoMode: string;
     videoNegativePrompt: string;
@@ -73,6 +87,7 @@ export type AiConfig = {
     vquality: string;
     videoGenerateAudio: string;
     videoWatermark: string;
+    fpsBand?: string;
     videoCharacterOrientation: string;
     systemPrompt: string;
     models: string[];
@@ -81,6 +96,10 @@ export type AiConfig = {
     textModels: string[];
     audioModels: string[];
     quality: string;
+    /** 合同 imageResolution / 宿主参数（硬切与影策 preserveImageSettings 对齐）。 */
+    imageResolution?: string;
+    /** 合同 image.parameters 当前值（硬切写入 CreateTask input.imageParameters）。 */
+    imageParameters: Record<string, string>;
     imageOutputFormat?: string;
     size: string;
     videoSize: string;
@@ -103,14 +122,14 @@ export type AiConfig = {
     localChannels: LocalModelChannel[];
     publicChannels: Array<{
         id?: string;
-        protocol?: LocalModelChannel["protocol"];
+        protocol?: LocalModelChannel["protocol"] | "";
+        apiFormat?: "openai" | "gemini";
         name?: string;
         baseUrl?: string;
         models?: string[];
         modelCapabilities?: ModelCapabilities;
-        parameterTranslationModels?: string[];
-        workflows?: WorkflowSummary[];
-        weight?: number;
+        /** 目录模型单行真相源（硬切）。 */
+        modelCosts?: CatalogModelCost[];
         timeout?: number;
         enabled?: boolean;
         remark?: string;
@@ -139,30 +158,19 @@ export const defaultConfig: AiConfig = {
     audioFormat: "mp3",
     audioSpeed: "1",
     audioInstructions: "",
-    grokTtsVoice: "eve",
-    grokTtsLanguage: "auto",
-    grokTtsFormat: "mp3",
-    grokTtsSpeed: "1",
-    glmTtsVoice: "tongtong",
-    glmTtsFormat: "wav",
-    glmTtsSpeed: "1",
-    mimoTtsVoice: "冰糖",
-    mimoTtsFormat: "wav",
+    audioMode: "tts",
     mimoVoiceDesignPrompt: "",
-    geminiTtsVoice: "Kore",
-    miniMaxTtsVoice: "female-yujie",
-    miniMaxTtsFormat: "mp3",
-    miniMaxTtsSpeed: "1",
     videoSeconds: "6",
-    videoMode: "std",
+    videoMode: "",
     videoNegativePrompt: "",
     videoMultiShot: "false",
     videoShotType: "intelligence",
     videoMultiPrompt: [{ prompt: "", duration: "1" }],
     videoElementList: [{ name: "", description: "", references: [] }],
-    vquality: "720",
+    vquality: "720p",
     videoGenerateAudio: "true",
     videoWatermark: "false",
+    fpsBand: "",
     videoCharacterOrientation: "video",
     systemPrompt: "",
     models: [],
@@ -171,8 +179,10 @@ export const defaultConfig: AiConfig = {
     textModels: [],
     audioModels: [],
     quality: "auto",
+    imageResolution: "",
+    imageParameters: {},
     size: "1:1",
-    videoSize: "1280x720",
+    videoSize: "16:9",
     count: "1",
     canvasImageCount: "1",
     nodeRegenerateBehavior: "new-node",
@@ -212,16 +222,153 @@ type ConfigStore = {
     clearPromptContinue: () => void;
 };
 
+export const FRONTEND_MODELS_CHANNEL_ID = "frontend-models";
+
+function mergeLogicalModelsIntoSettings(
+    modelChannel: PublicSettings["modelChannel"],
+    models: PublicLogicalModel[],
+): PublicSettings["modelChannel"] {
+    const modelCosts: CatalogModelCost[] = [];
+    const modelCapabilities: ModelCapabilities = {};
+    for (const item of models || []) {
+        if (!item?.available || !item.modelKey) continue;
+        const defaults = stringDefaultOptions(item.defaultOptions);
+        const logicalCapabilitySpec = enrichImageCapabilitySpec(item.capabilitySpec, item.capabilityProfiles);
+        const projected = projectCapabilityConfigFromSpec(logicalCapabilitySpec, defaults);
+        // Spec 投影优先；仅当 Spec 缺失/投影为空时回退渠道侧 capabilityConfig。
+        const capabilityConfig =
+            projected ||
+            (item.capabilityConfig && typeof item.capabilityConfig === "object" ? item.capabilityConfig : undefined);
+        modelCapabilities[item.modelKey] = item.capability as ModelCapability;
+        modelCosts.push({
+            model: item.modelKey,
+            capability: item.capability,
+            protocol: item.protocol || "",
+            capabilityConfig,
+            logicalCapabilitySpec,
+            logicalCapabilityProfiles: item.capabilityProfiles || [],
+            defaultOptions: defaults,
+            logicalPriceTiers: item.priceTiers || [],
+            displayPrice: item.displayPrice,
+            priceLabel: item.priceLabel,
+            available: item.available,
+            displayName: item.displayName,
+            logicalModelId: item.id,
+            pricePolicy: item.pricePolicy,
+            billingMode: item.billingMode,
+            referenceVideoBilling: item.referenceVideoBilling,
+        });
+    }
+    return {
+        ...modelChannel,
+        channels: modelCosts.length
+            ? [{
+                id: FRONTEND_MODELS_CHANNEL_ID,
+                apiFormat: "openai",
+                name: "",
+                baseUrl: "",
+                models: modelCosts.map((item) => item.model),
+                modelCapabilities,
+                modelCosts,
+                timeout: 600,
+                enabled: true,
+                remark: "",
+            }]
+            : [],
+    };
+}
+
+function mergeModelCatalogIntoSettings(
+    modelChannel: PublicSettings["modelChannel"],
+    catalog: ModelCatalogResponse,
+): PublicSettings["modelChannel"] {
+    const catalogChannels = (catalog.channels || []).map((channel) => {
+        const modelCosts: CatalogModelCost[] = [];
+        const modelCapabilities: ModelCapabilities = {};
+        for (const item of channel.models || []) {
+            if (!item.available || !item.modelKey) continue;
+            modelCapabilities[item.modelKey] = item.capability as ModelCapability;
+            modelCosts.push({
+                model: item.modelKey,
+                capability: item.capability,
+                protocol: item.protocol || "",
+                capabilityConfig: item.capabilityConfig && typeof item.capabilityConfig === "object" ? item.capabilityConfig : undefined,
+                defaultOptions: stringDefaultOptions(item.defaultOptions),
+                logicalPriceTiers: item.priceTiers || [],
+                displayPrice: item.displayPrice,
+                priceLabel: item.priceLabel,
+                available: item.available,
+                displayName: item.displayName,
+                channelLabel: item.channelLabel,
+            });
+        }
+        return {
+            id: channel.id,
+            apiFormat: (channel.apiFormat === "gemini" ? "gemini" : "openai") as "openai" | "gemini",
+            name: channel.displayName || channel.name || "",
+            baseUrl: "",
+            models: modelCosts.map((item) => item.model),
+            modelCapabilities,
+            modelCosts,
+            timeout: 600,
+            enabled: true,
+            remark: "",
+        };
+    });
+    return {
+        ...modelChannel,
+        channels: catalogChannels,
+    };
+}
+
+export function catalogModelCostFor(config: AiConfig, modelKey: string, channelId?: string): CatalogModelCost | null {
+    const key = String(modelKey || "").trim();
+    if (!key) return null;
+    const channels = [...(config.publicChannels || []), ...normalizeLocalChannels(config)];
+    const preferred = channelId ? channels.find((channel) => channel.id === channelId) : undefined;
+    const ordered = preferred ? [preferred, ...channels.filter((channel) => channel !== preferred)] : channels;
+    for (const channel of ordered) {
+        const cost = (channel.modelCosts || []).find((item) => item.model === key);
+        if (cost) return cost;
+    }
+    return null;
+}
+
+/** 选模时用合同 defaultOptions 覆盖脏全局默认（硬切，不做读时兼容换算）。 */
+export function applyCatalogDefaultOptions(config: AiConfig, modelKey: string, channelId?: string): Partial<AiConfig> {
+    const cost = catalogModelCostFor(config, modelKey, channelId);
+    const defaults = cost?.defaultOptions || {};
+    const patch: Partial<AiConfig> = {};
+    if (defaults.size) {
+        patch.size = defaults.size;
+        if (cost?.capability === "video") patch.videoSize = defaults.size;
+    }
+    if (defaults.vquality) patch.vquality = defaults.vquality;
+    if (defaults.resolution && !defaults.vquality) patch.vquality = defaults.resolution;
+    if (defaults.videoSeconds) patch.videoSeconds = defaults.videoSeconds;
+    if (defaults.seconds && !defaults.videoSeconds) patch.videoSeconds = defaults.seconds;
+    if (defaults.videoGenerateAudio) patch.videoGenerateAudio = defaults.videoGenerateAudio;
+    if (defaults.quality) patch.quality = defaults.quality;
+    if (defaults.count) patch.count = defaults.count;
+    if (cost?.capability === "image") Object.assign(patch, defaultImageParamsForModel(config, modelKey, channelId));
+    if (defaults.operation && defaults.operation !== "std" && defaults.operation !== "normal") {
+        patch.videoMode = defaults.operation;
+    } else if (cost?.capability === "video") {
+        patch.videoMode = "";
+    }
+    return patch;
+}
+
 function resolveEffectiveConfig(config: AiConfig, modelChannel: PublicSettings["modelChannel"] | null, canUseLocalChannel: boolean, loggedIn: boolean) {
     const publicChannels = modelChannel?.channels || [];
     const localChannels = normalizeLocalChannels(config);
-    const localModelChannels = localChannels.filter((channel) => !isWorkflowProtocol(channel.protocol));
+    const localModelChannels = localChannels;
     const canLocal = loggedIn && canUseLocalChannel;
-    const remoteModels = modelChannel?.availableModels || [];
-    const remoteTextModels = modelChannel ? filterChannelModelsByCapability(publicChannels, "text", remoteModels) : [];
-    const remoteImageModels = modelChannel ? filterChannelModelsByCapability(publicChannels, "image", remoteModels) : [];
-    const remoteVideoModels = modelChannel ? filterChannelModelsByCapability(publicChannels, "video", remoteModels) : [];
-    const remoteAudioModels = modelChannel ? filterChannelModelsByCapability(publicChannels, "audio", remoteModels) : [];
+    const remoteModels = normalizeModelList(publicChannels.flatMap((channel) => channel.models || []));
+    const remoteTextModels = modelChannel ? filterChannelModelsByCapability(publicChannels, "text") : [];
+    const remoteImageModels = modelChannel ? filterChannelModelsByCapability(publicChannels, "image") : [];
+    const remoteVideoModels = modelChannel ? filterChannelModelsByCapability(publicChannels, "video") : [];
+    const remoteAudioModels = modelChannel ? filterChannelModelsByCapability(publicChannels, "audio") : [];
     const localTextModels = filterChannelModelsByCapability(localModelChannels, "text");
     const localImageModels = filterChannelModelsByCapability(localModelChannels, "image");
     const localVideoModels = filterChannelModelsByCapability(localModelChannels, "video");
@@ -231,15 +378,15 @@ function resolveEffectiveConfig(config: AiConfig, modelChannel: PublicSettings["
     const videoModels = canLocal ? normalizeModelList([...remoteVideoModels, ...localVideoModels]) : remoteVideoModels;
     const audioModels = canLocal ? normalizeModelList([...remoteAudioModels, ...localAudioModels]) : remoteAudioModels;
     const models = canLocal ? normalizeModelList([...remoteModels, ...localModelChannels.flatMap((channel) => channel.models)]) : remoteModels;
-    const fallbackTextModel = validDefault(modelChannel?.defaultTextModel || "", remoteTextModels) || preferredModel(remoteTextModels, isTextModelName) || remoteTextModels[0] || (canLocal ? localTextModels[0] || "" : "");
+    const fallbackTextModel = validDefault(modelChannel?.defaultTextModel || "", remoteTextModels) || remoteTextModels[0] || (canLocal ? localTextModels[0] || "" : "");
     const fallbackModel = validDefault(modelChannel?.defaultModel || "", remoteTextModels) || fallbackTextModel;
-    const fallbackImageModel = validDefault(modelChannel?.defaultImageModel || "", remoteImageModels) || preferredModel(remoteImageModels, isImageModelName) || remoteImageModels[0] || (canLocal ? localImageModels[0] || "" : "");
-    const fallbackVideoModel = validDefault(modelChannel?.defaultVideoModel || "", remoteVideoModels) || preferredModel(remoteVideoModels, isVideoModelName) || remoteVideoModels[0] || (canLocal ? localVideoModels[0] || "" : "");
-    const fallbackAudioModel = validDefault(modelChannel?.defaultAudioModel || "", remoteAudioModels) || preferredModel(remoteAudioModels, isAudioModelName) || remoteAudioModels[0] || (canLocal ? localAudioModels[0] || "" : "");
+    const fallbackImageModel = validDefault(modelChannel?.defaultImageModel || "", remoteImageModels) || remoteImageModels[0] || (canLocal ? localImageModels[0] || "" : "");
+    const fallbackVideoModel = validDefault(modelChannel?.defaultVideoModel || "", remoteVideoModels) || remoteVideoModels[0] || (canLocal ? localVideoModels[0] || "" : "");
+    const fallbackAudioModel = validDefault(modelChannel?.defaultAudioModel || "", remoteAudioModels) || remoteAudioModels[0] || (canLocal ? localAudioModels[0] || "" : "");
     const next: AiConfig = {
         ...config,
         localChannels,
-        publicChannels,
+        publicChannels: publicChannels as AiConfig["publicChannels"],
         models,
         imageModels,
         videoModels,
@@ -276,17 +423,17 @@ function resolveEffectiveConfig(config: AiConfig, modelChannel: PublicSettings["
 }
 
 function preferPublicChannelId(config: AiConfig, model: string, currentId: string, capability: ModelCapability) {
-    const channels = (config.publicChannels || []).filter((channel) => !isWorkflowProtocol(channel.protocol || ""));
-    const matching = channels.filter((channel) => filterModelsByCapability(channel.models || [], capability, channel.protocol || "", channel.modelCapabilities).includes(model));
+    const channels = config.publicChannels || [];
+    const matching = channels.filter((channel) => filterModelsByCapability(channel.models || [], capability, catalogProtocol(channel, model), channel.modelCapabilities).includes(model));
     return matching.find((channel) => channel.id === currentId)?.id || matching[0]?.id || currentId || "";
 }
 
 function preferUnifiedChannelId(config: AiConfig, model: string, currentId: string, capability: ModelCapability) {
-    const publicChannels = (config.publicChannels || []).filter((channel) => !isWorkflowProtocol(channel.protocol || ""));
-    const localChannels = normalizeLocalChannels(config).filter((channel) => !isWorkflowProtocol(channel.protocol));
+    const publicChannels = config.publicChannels || [];
+    const localChannels = normalizeLocalChannels(config);
     const matching = [
-        ...publicChannels.filter((channel) => filterModelsByCapability(channel.models || [], capability, channel.protocol || "", channel.modelCapabilities).includes(model)),
-        ...localChannels.filter((channel) => filterModelsByCapability(channel.models || [], capability, channel.protocol || "", channel.modelCapabilities).includes(model)),
+        ...publicChannels.filter((channel) => filterModelsByCapability(channel.models || [], capability, catalogProtocol(channel, model), channel.modelCapabilities).includes(model)),
+        ...localChannels.filter((channel) => filterModelsByCapability(channel.models || [], capability, catalogProtocol(channel, model), channel.modelCapabilities).includes(model)),
     ];
     return matching.find((channel) => channel.id === currentId)?.id || matching[0]?.id || currentId || "";
 }
@@ -297,9 +444,9 @@ export function resolveChannelMode(config: AiConfig): "remote" | "local" {
     if (channelId && (config.publicChannels || []).some((channel) => channel.id === channelId)) return "remote";
     if (channelId && normalizeLocalChannels(config).some((channel) => channel.id === channelId)) return "local";
     if (config.model) {
-        const inPublic = (config.publicChannels || []).some((channel) => !isWorkflowProtocol(channel.protocol || "") && (channel.models || []).includes(config.model));
+        const inPublic = (config.publicChannels || []).some((channel) => (channel.models || []).includes(config.model));
         if (inPublic) return "remote";
-        const inLocal = normalizeLocalChannels(config).some((channel) => !isWorkflowProtocol(channel.protocol) && channel.models.includes(config.model));
+        const inLocal = normalizeLocalChannels(config).some((channel) => channel.models.includes(config.model));
         if (inLocal) return "local";
     }
     return config.channelMode === "local" ? "local" : "remote";
@@ -319,157 +466,35 @@ function validDefault(model: string, models: string[]) {
     return models.includes(model) ? model : "";
 }
 
-function preferredModel(models: string[], predicate: (model: string) => boolean) {
-    return models.find(predicate) || "";
-}
-
-function isVideoModelName(model: string) {
-    const value = model.toLowerCase();
-    return (
-        value === "wan2.2animate-v4-motion_retargeting" ||
-        value === "magi-2" ||
-        value === "apimart-zoe" ||
-        value.includes("video") ||
-        value.includes("seedance") ||
-        value.includes("sora") ||
-        value.includes("veo") ||
-        value.includes("kling") ||
-        value.includes("hailuo") ||
-        value.includes("minimax-h3") ||
-        value.includes("skyreels") ||
-        value.includes("happyhorse") ||
-        value.includes("runway") ||
-        value.includes("aleph") ||
-        value.includes("vidu") ||
-        value.includes("pixverse") ||
-        value.includes("omni-flash") ||
-        value.includes("gemini-omni-video") ||
-        value.includes("veo3.1") ||
-        value.includes("veo-3.1") ||
-        value.includes("infinitalk") ||
-        value.includes("wan2-5") ||
-        value.includes("wan2.5") ||
-        value.includes("wan2-6") ||
-        value.includes("wan2.6") ||
-        value.includes("wan2-7") ||
-        value.includes("wan2.7") ||
-        value.includes("wan2-7-r2v") ||
-        value.includes("wan2.7-r2v") ||
-        value.includes("wan2-7-videoedit") ||
-        value.includes("wan2.7-videoedit") ||
-        value.includes("wan/2-5") ||
-        value.includes("wan/2-6") ||
-        value.includes("wan/2-7-text-to-video") ||
-        value.includes("wan/2-7-image-to-video") ||
-        value.includes("wan/2-7-videoedit") ||
-        value.includes("wan/2-7-r2v") ||
-        (value.includes("sd") && !value.includes("sdxl")) ||
-        (value.includes("grok-imagine") && (value.includes("/upscale") || value.includes("/extend")))
-    );
-}
-
-function isImageModelName(model: string) {
-    const value = model.toLowerCase();
-    return (
-        !isVideoModelName(model) &&
-        !isAudioModelName(model) &&
-        (value.includes("image") ||
-            value.includes("nano-banana") ||
-            value.includes("seedream") ||
-            value.includes("gpt-image") ||
-            value.includes("cogview") ||
-            value.includes("dall-e") ||
-            value.includes("dalle") ||
-            value.includes("imagen") ||
-            value.includes("gemini-2.5-flash") ||
-            value.includes("gemini-3-pro") ||
-            value.includes("gemini-3.1-flash") ||
-            value.includes("flux") ||
-            value.includes("kontext") ||
-            value.includes("4o-image") ||
-            value.includes("4o image") ||
-            value.includes("gpt-4o-image") ||
-            value.includes("z-image") ||
-            value.includes("qwen/image") ||
-            value.includes("qwen2/image") ||
-            value.includes("qwen/text-to-image") ||
-            value.includes("qwen2/text-to-image") ||
-            value.includes("ideogram") ||
-            value.includes("recraft") ||
-            value.includes("sdxl") ||
-            value.includes("stable-diffusion") ||
-            value.includes("midjourney") ||
-            value.includes("wan2-7-image") ||
-            value.includes("wan2.7-image") ||
-            value.includes("wan/2-7-image") ||
-            value.includes("topaz/image") ||
-            value.includes("gemini-omni-character") ||
-            (value.includes("grok-imagine") && !value.includes("video")))
-    );
-}
-
-function isAudioModelName(model: string) {
-    const value = model.toLowerCase();
-    return (
-        value.includes("audio") ||
-        value.includes("tts") ||
-        value.includes("speech") ||
-        value.includes("voice") ||
-        value.includes("music") ||
-        value.includes("sound") ||
-        value.includes("elevenlabs") ||
-        value.includes("suno") ||
-        value.includes("lyrics") ||
-        value.includes("vocal") ||
-        value.includes("midi") ||
-        value.includes("wav")
-    );
-}
-
-function isTextModelName(model: string) {
-    return !isImageModelName(model) && !isVideoModelName(model) && !isAudioModelName(model);
-}
-
-export function modelMatchesCapability(model: string, capability?: ModelCapability, protocol = "", modelCapabilities: ModelCapabilities = {}) {
+export function modelMatchesCapability(model: string, capability?: ModelCapability, _protocol = "", modelCapabilities: ModelCapabilities = {}) {
     if (!capability) return true;
+    // 硬切：只认行上/目录下发的 capability，禁止按模型名猜测。
     if (Object.hasOwn(modelCapabilities, model)) return modelCapabilities[model] === capability;
-    if (protocol === "autodl") {
-        if (capability === "audio") return model === "indextts2-v1";
-        return capability === "video" && (model.startsWith("minimax_h3_") || model === "wan2.2animate-v4-motion_retargeting");
-    }
-    if (protocol === "gemini") {
-        const value = model.toLowerCase();
-        const video = /^models\/veo-|^veo-/.test(value);
-        const audio = value.includes("tts");
-        const image = !video && !audio && value.includes("image");
-        if (capability === "video") return video;
-        if (capability === "audio") return audio;
-        if (capability === "image") return image;
-        return !video && !audio && !image;
-    }
-    if (capability === "image") return isImageModelName(model);
-    if (capability === "video") return isVideoModelName(model);
-    if (capability === "audio") return isAudioModelName(model);
-    return isTextModelName(model);
+    return false;
 }
 
 export function filterModelsByCapability(models: string[], capability?: ModelCapability, protocol = "", modelCapabilities: ModelCapabilities = {}) {
     return capability ? models.filter((model) => modelMatchesCapability(model, capability, protocol, modelCapabilities)) : models;
 }
 
-export function filterChannelModelsByCapability(channels: Array<{ protocol?: LocalModelChannel["protocol"]; models: string[]; modelCapabilities?: ModelCapabilities }>, capability: ModelCapability, allowedModels?: string[]) {
+export function filterChannelModelsByCapability(
+    channels: Array<{ protocol?: LocalModelChannel["protocol"]; apiFormat?: "openai" | "gemini"; models: string[]; modelCapabilities?: ModelCapabilities }>,
+    capability: ModelCapability,
+    allowedModels?: string[],
+) {
     const allowed = allowedModels ? new Set(allowedModels) : null;
-    return normalizeModelList(channels.flatMap((channel) => (isWorkflowProtocol(channel.protocol || "") ? [] : filterModelsByCapability(channel.models, capability, channel.protocol || "", channel.modelCapabilities)))).filter(
+    return normalizeModelList(channels.flatMap((channel) => filterModelsByCapability(channel.models, capability, catalogProtocol(channel), channel.modelCapabilities))).filter(
         (model) => !allowed || allowed.has(model),
     );
 }
 
+export function configuredModelMatchesCapability(config: AiConfig, model: string, capability: ModelCapability) {
+    return selectableModelsByCapability(config, capability).includes(model);
+}
+
 export function selectableModelsByCapability(config: AiConfig, capability?: ModelCapability) {
     if (!capability) return config.models;
-    const channels = [
-        ...(config.publicChannels || []).map((channel) => ({ ...channel, models: channel.models || [] })),
-        ...normalizeLocalChannels(config),
-    ];
+    const channels = [...(config.publicChannels || []).map((channel) => ({ ...channel, models: channel.models || [] })), ...normalizeLocalChannels(config)];
     return filterChannelModelsByCapability(channels, capability, config.models);
 }
 
@@ -511,7 +536,29 @@ export const useConfigStore = create<ConfigStore>()(
                 if (get().isPublicSettingsLoading) return;
                 set({ isPublicSettingsLoading: true });
                 try {
-                    set({ publicSettings: await apiGet<PublicSettings>("/api/settings") });
+                    const settings = await apiGet<PublicSettings>("/api/settings");
+                    // 影策 A：默认 false，创作端读系统渠道 model-catalog + capabilityConfig。
+                    const frontendModelsEnabled = settings.features?.frontendModelsEnabled ?? false;
+                    if (frontendModelsEnabled) {
+                        try {
+                            const listed = await listPublicLogicalModels();
+                            settings.modelChannel = mergeLogicalModelsIntoSettings(settings.modelChannel, listed.models || []);
+                        } catch {
+                            settings.modelChannel = { ...settings.modelChannel, channels: [] };
+                        }
+                    } else {
+                        // 显式关闭时才走系统渠道目录。
+                        let catalog: ModelCatalogResponse | null = null;
+                        try {
+                            catalog = await fetchModelCatalog();
+                        } catch {
+                            catalog = null;
+                        }
+                        if (catalog) {
+                            settings.modelChannel = mergeModelCatalogIntoSettings(settings.modelChannel, catalog);
+                        }
+                    }
+                    set({ publicSettings: settings });
                 } finally {
                     set({ isPublicSettingsLoading: false });
                 }
@@ -544,7 +591,7 @@ export const useConfigStore = create<ConfigStore>()(
                 const persistedConfig = (persistedState.config || {}) as Partial<AiConfig>;
                 const config = { ...defaultConfig, ...persistedConfig };
                 const localChannels = normalizeLocalChannels(config);
-                const modelChannels = localChannels.filter((channel) => !isWorkflowProtocol(channel.protocol));
+                const modelChannels = localChannels;
                 const localModels = normalizeModelList(modelChannels.flatMap((channel) => channel.models));
                 return {
                     ...current,
@@ -567,27 +614,31 @@ export const useConfigStore = create<ConfigStore>()(
                         audioVoice: config.audioVoice || defaultConfig.audioVoice,
                         audioFormat: config.audioFormat || defaultConfig.audioFormat,
                         audioSpeed: config.audioSpeed || defaultConfig.audioSpeed,
-                        grokTtsVoice: config.grokTtsVoice || defaultConfig.grokTtsVoice,
-                        grokTtsLanguage: config.grokTtsLanguage || defaultConfig.grokTtsLanguage,
-                        grokTtsFormat: config.grokTtsFormat || defaultConfig.grokTtsFormat,
-                        grokTtsSpeed: config.grokTtsSpeed || defaultConfig.grokTtsSpeed,
-                        glmTtsVoice: config.glmTtsVoice || defaultConfig.glmTtsVoice,
-                        glmTtsFormat: config.glmTtsFormat || defaultConfig.glmTtsFormat,
-                        glmTtsSpeed: config.glmTtsSpeed || defaultConfig.glmTtsSpeed,
-                        geminiTtsVoice: config.geminiTtsVoice || defaultConfig.geminiTtsVoice,
+                        mimoVoiceDesignPrompt: config.mimoVoiceDesignPrompt || defaultConfig.mimoVoiceDesignPrompt,
                         systemPrompts: { ...defaultConfig.systemPrompts, ...(config.systemPrompts || {}) },
                         audioInstructions: config.audioInstructions || "",
                         videoSeconds: config.videoSeconds || "6",
-                        videoMode: config.videoMode || "std",
+                        videoMode: config.videoMode === "std" || config.videoMode === "normal" ? "" : (config.videoMode || ""),
                         videoNegativePrompt: config.videoNegativePrompt || "",
                         videoMultiShot: config.videoMultiShot || "false",
                         videoShotType: config.videoShotType || "intelligence",
                         videoMultiPrompt: Array.isArray(config.videoMultiPrompt) && config.videoMultiPrompt.length ? config.videoMultiPrompt : defaultConfig.videoMultiPrompt,
                         videoElementList: Array.isArray(config.videoElementList) && config.videoElementList.length ? config.videoElementList : defaultConfig.videoElementList,
-                        vquality: config.vquality || "720",
+                        vquality: (() => {
+                            const raw = String(config.vquality || "").trim();
+                            if (!raw || raw === "720") return "720p";
+                            if (/^\d+$/.test(raw)) return `${raw}p`;
+                            return raw;
+                        })(),
                         videoGenerateAudio: config.videoGenerateAudio || defaultConfig.videoGenerateAudio,
                         videoWatermark: config.videoWatermark || "false",
+                        fpsBand: config.fpsBand || "",
                         videoCharacterOrientation: config.videoCharacterOrientation === "image" ? "image" : "video",
+                        videoSize: (() => {
+                            const raw = String(config.videoSize || "").trim();
+                            if (!raw || /^\d+x\d+$/i.test(raw)) return defaultConfig.videoSize;
+                            return raw;
+                        })(),
                         canvasImageCount: config.canvasImageCount || "1",
                         imageModels: filterChannelModelsByCapability(modelChannels, "image"),
                         videoModels: filterChannelModelsByCapability(modelChannels, "video"),
@@ -647,39 +698,40 @@ export function normalizeLocalChannels(config: Partial<AiConfig>): LocalModelCha
     const channels = Array.isArray(config.localChannels) ? config.localChannels : [];
     const normalized: LocalModelChannel[] = channels.map((channel, index) => ({
         id: channel.id || `local-${index + 1}`,
-        protocol: channel.protocol || "openai",
         name: typeof channel.name === "string" ? channel.name : `本地渠道 ${index + 1}`,
         baseUrl: channel.baseUrl || "",
         apiKey: channel.apiKey || "",
         models: Array.isArray(channel.models) ? channel.models.filter(Boolean) : [],
         modelCapabilities: channel.modelCapabilities || {},
-        ...(isWorkflowProtocol(channel.protocol || "")
-            ? {
-                  uploadApiKey: channel.uploadApiKey || "",
-                  bridgeId: channel.bridgeId || "",
-                  comfyUrl: channel.comfyUrl || "",
-                  workflowDir: channel.workflowDir || "",
-                  workflowSummaries: Array.isArray(channel.workflowSummaries) ? channel.workflowSummaries : [],
-              }
-            : {}),
+        modelCosts: Array.isArray(channel.modelCosts) ? channel.modelCosts.filter((item) => item?.model) : undefined,
+        protocol: "" as const,
+        apiFormat: channel.apiFormat === "gemini" ? "gemini" : "openai",
     }));
     if (!normalized.length) {
-        normalized.push({ id: "local-default", protocol: "openai", name: "本地直连", baseUrl: config.baseUrl || defaultConfig.baseUrl, apiKey: config.apiKey || "", models: Array.isArray(config.models) ? config.models.filter(Boolean) : [] });
+        normalized.push({
+            id: "local-default",
+            protocol: "",
+            apiFormat: "openai",
+            name: "本地直连",
+            baseUrl: config.baseUrl || defaultConfig.baseUrl,
+            apiKey: config.apiKey || "",
+            models: Array.isArray(config.models) ? config.models.filter(Boolean) : [],
+        });
     }
     return normalized;
 }
 
 export function channelIdForActiveModel(config: AiConfig) {
-    const publicChannels = (config.publicChannels || []).filter((channel) => !isWorkflowProtocol(channel.protocol || ""));
-    const localChannels = normalizeLocalChannels(config).filter((channel) => !isWorkflowProtocol(channel.protocol));
+    const publicChannels = config.publicChannels || [];
+    const localChannels = normalizeLocalChannels(config);
     const channels = [...publicChannels, ...localChannels];
     const selectedChannelId =
         config.model === config.imageModel ? config.imageChannelId : config.model === config.videoModel ? config.videoChannelId : config.model === config.audioModel ? config.audioChannelId : config.model === config.textModel ? config.textChannelId : "";
     const selectedChannel = channels.find((channel) => channel.id === selectedChannelId);
     if (config.activeChannelId && channels.some((channel) => channel.id === config.activeChannelId && channel.models?.includes(config.model))) return config.activeChannelId;
-    if (selectedChannel?.protocol === "gemini" || selectedChannel?.protocol === "autodl") return selectedChannelId;
+    if (selectedChannel && isGeminiLikeChannel(selectedChannel)) return selectedChannelId;
     if (!selectedChannel) {
-        const geminiChannel = channels.find((channel) => channel.protocol === "gemini" && (channel.models || []).includes(config.model));
+        const geminiChannel = channels.find((channel) => isGeminiLikeChannel(channel) && (channel.models || []).includes(config.model));
         if (geminiChannel) return geminiChannel.id || "";
     }
     if (modelMatchesCapability(config.model, "image") && config.imageChannelId) return config.imageChannelId;
@@ -694,20 +746,42 @@ export function channelIdForActiveModel(config: AiConfig) {
 }
 
 export function localChannelForActiveModel(config: AiConfig) {
-    const channels = normalizeLocalChannels(config).filter((channel) => !isWorkflowProtocol(channel.protocol));
+    const channels = normalizeLocalChannels(config);
     const preferredId = channelIdForActiveModel(config);
     return channels.find((channel) => channel.id === preferredId && channel.models.includes(config.model)) || channels.find((channel) => channel.models.includes(config.model)) || channels.find((channel) => channel.id === preferredId) || channels[0];
 }
 
-export function channelProtocolForConfig(config: AiConfig): LocalModelChannel["protocol"] {
+export function channelProtocolForConfig(config: AiConfig): ModelChannelProtocol {
     const channelId = channelIdForActiveModel(config);
-    const publicChannel = (config.publicChannels || []).find((item) => item.id === channelId) || (resolveChannelMode(config) === "remote" ? (config.publicChannels || []).find((item) => !isWorkflowProtocol(item.protocol || "")) : undefined);
-    if (publicChannel?.protocol) return publicChannel.protocol;
-    return localChannelForActiveModel(config)?.protocol || "openai";
+    const publicChannel = (config.publicChannels || []).find((item) => item.id === channelId) || (resolveChannelMode(config) === "remote" ? (config.publicChannels || [])[0] : undefined);
+    if (publicChannel) {
+        return isGeminiLikeChannel(publicChannel) ? "gemini" : "openai";
+    }
+    const local = localChannelForActiveModel(config);
+    if (!local) return "openai";
+    return isGeminiLikeChannel(local) ? "gemini" : "openai";
 }
 
-export type { DirectAIProvider } from "@/lib/model-channel";
+export function catalogModelProtocol(config: AiConfig, model: string, channelId?: string) {
+    const key = model.trim();
+    const cost = catalogModelCostFor(config, key, channelId);
+    if (cost?.protocol) return cost.protocol;
+    const channels = [...(config.publicChannels || []), ...normalizeLocalChannels(config)];
+    const preferred = channelId ? channels.find((channel) => channel.id === channelId) : undefined;
+    const fallback = preferred || channels.find((channel) => (channel.models || []).includes(key));
+    return fallback ? catalogProtocol(fallback, key) : "openai";
+}
 
-export function directAIProviderForConfig(config: AiConfig): DirectAIProvider | null {
-    return directAIProviderForProtocol(channelProtocolForConfig(config));
+export function isGeminiLikeChannel(channel: { protocol?: string; apiFormat?: string }) {
+    return channel.apiFormat === "gemini";
+}
+
+/** 只认 modelCosts[].protocol；无则按 apiFormat。不读 modelProtocols。 */
+export function catalogProtocol(channel: { protocol?: string; apiFormat?: string; modelCosts?: CatalogModelCost[] }, model = "") {
+    if (model) {
+        const fromCost = (channel.modelCosts || []).find((item) => item.model === model)?.protocol;
+        if (fromCost) return fromCost;
+    }
+    if (isGeminiLikeChannel(channel)) return "gemini";
+    return "openai";
 }

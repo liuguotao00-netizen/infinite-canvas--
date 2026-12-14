@@ -1700,6 +1700,7 @@ export function WorkflowEditorModal({
                     <ImageSettingsPanel
                         config={{ ...defaultConfig, ...workflow.config, model: workflow.config.model || defaultConfig.model, imageModel: workflow.config.imageModel || workflow.config.model || defaultConfig.imageModel }}
                         onConfigChange={(key, value) => patchConfig({ [key]: value } as Partial<WorkflowGenerationConfig>)}
+                        onImageParametersChange={(imageParameters) => patchConfig({ imageParameters } as Partial<WorkflowGenerationConfig>)}
                         onOutputFormatChange={(imageOutputFormat) => patchConfig({ imageOutputFormat })}
                         theme={theme}
                         showTitle={false}

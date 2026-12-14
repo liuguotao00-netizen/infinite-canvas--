@@ -59,6 +59,18 @@ export async function apiPut<T>(url: string, body?: unknown, token?: string): Pr
     });
 }
 
+export async function apiPatch<T>(url: string, body?: unknown, token?: string): Promise<T> {
+    return apiRequest<T>({
+        url,
+        method: "PATCH" as "PUT",
+        data: body ?? {},
+        headers: {
+            "Content-Type": "application/json",
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+    });
+}
+
 export async function apiDelete<T>(url: string, token?: string): Promise<T> {
     return apiRequest<T>({
         url,
@@ -93,7 +105,9 @@ async function refreshAccessToken(): Promise<string> {
     return refreshPromise;
 }
 
-function withLatestToken(config: { url: string; method: "GET" | "POST" | "PUT" | "DELETE"; params?: ApiParams; data?: unknown; headers?: Record<string, string> }) {
+type ApiMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+
+function withLatestToken(config: { url: string; method: ApiMethod; params?: ApiParams; data?: unknown; headers?: Record<string, string> }) {
     const headers = config.headers;
     if (!headers?.Authorization) return config;
     const token = useUserStore.getState().token || localStorage.getItem(AUTH_TOKEN_KEY) || "";

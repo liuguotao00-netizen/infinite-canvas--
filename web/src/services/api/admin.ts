@@ -1,11 +1,12 @@
 import type { ModelChannelProtocol } from "@/lib/model-channel";
 import type { ModelCapabilities } from "@/stores/use-config-store";
-import type { WorkflowEntry, WorkflowSummary } from "@/lib/workflow-channel";
 import { apiDelete, apiGet, apiPost, apiPut, compactApiParams } from "@/services/api/request";
 import type { Prompt, PromptCategory, PromptListResponse } from "@/services/api/prompts";
 import type { AgentSkill, AgentSkillFile } from "@/services/api/agent-skills";
 import type { CreativeWorkflowRecord } from "@/services/api/user-config";
 import type { WorkflowCatalog } from "@/lib/workflow-catalog";
+
+export type { ChannelCatalogDiff, ChannelCatalogStatus, ChannelModelCatalogItem } from "@/services/api/channel-models";
 
 export type AdminPromptCategory = PromptCategory;
 
@@ -59,10 +60,16 @@ export type AdminCreditLog = {
     balance: number;
     amountMicrocredits?: number;
     balanceMicrocredits?: number;
+    availableAfterMicrocredits?: number;
     pool?: string;
-    relatedId: string;
-    remark: string;
-    extra: string;
+    model?: string;
+    billingOrderId?: string;
+    billingStatus?: string;
+    reservedMicrocredits?: number;
+    chargedMicrocredits?: number;
+    refundedMicrocredits?: number;
+    note?: string;
+    remark?: string;
     createdAt: string;
 };
 
@@ -76,6 +83,8 @@ export type AdminUserQuery = {
     role?: string;
     status?: string;
     group?: string;
+    type?: string;
+    date?: string;
     page?: number;
     pageSize?: number;
 };
@@ -265,18 +274,16 @@ export async function saveAdminUser(token: string, user: Partial<AdminUser> & { 
     return apiPost<AdminUser>("/api/admin/users", user, token);
 }
 
-export async function adjustAdminUserCredits(token: string, id: string, credits: number, note?: string) {
-    return apiPost<AdminUser>(`/api/admin/users/${encodeURIComponent(id)}/credits`, { credits, note }, token);
-}
-
-export async function adjustAdminUserPoolCredits(token: string, id: string, body: { pool?: AdminCreditPool; credits?: number; deltaCredits?: number; note: string }) {
+export async function adjustAdminUserPoolCredits(token: string, id: string, body: { pool?: AdminCreditPool; credits?: number; deltaCredits?: number; amountMicrocredits?: number; note: string }) {
     const delta = body.deltaCredits ?? body.credits ?? 0;
-    return apiPost<{ userId?: string; account?: AdminCreditAccount }>(
+    const amountMicrocredits = body.amountMicrocredits != null ? Math.round(body.amountMicrocredits) : Math.round(delta * ADMIN_CREDIT_SCALE);
+    return apiPost<{ userId?: string; account?: AdminCreditAccount; pool?: AdminCreditPool; amountMicrocredits?: number }>(
         `/api/admin/users/${encodeURIComponent(id)}/credits/adjust`,
         {
             pool: body.pool || "general",
             credits: delta,
             deltaCredits: delta,
+            amountMicrocredits,
             note: body.note,
         },
         token,
@@ -425,29 +432,27 @@ export async function deleteAdminAsset(token: string, id: string) {
     return apiDelete<boolean>(`/api/admin/assets/${encodeURIComponent(id)}`, token);
 }
 
+export type ChannelAPIFormat = "openai" | "gemini";
+
 export type AdminModelChannel = {
     id: string;
-    protocol: ModelChannelProtocol;
+    /** 模型目录格式（影策同构） */
+    apiFormat?: ChannelAPIFormat;
     name: string;
     baseUrl: string;
     apiKey: string;
     models: string[];
+    /** channel_models 库存总数（管理端统计，含停用） */
+    inventoryModelCount?: number;
+    /** channel_models 已启用数 */
+    enabledModelCount?: number;
     modelCapabilities?: ModelCapabilities;
-    parameterTranslation?: string;
-    weight: number;
     timeout: number;
     enabled: boolean;
     remark: string;
-    uploadApiKey?: string;
-    bridgeId?: string;
-    comfyUrl?: string;
-    workflowDir?: string;
-    workflows?: WorkflowEntry[];
 };
 
 export type AdminPublicModelChannelSettings = {
-    availableModels: string[];
-    availableWorkflows: string[];
     channels: AdminPublicModelChannelInfo[];
     defaultModel: string;
     defaultImageModel: string;
@@ -471,23 +476,28 @@ export type AdminPublicModelChannelSettings = {
 };
 
 export type AdminPublicModelChannelInfo = {
-    parameterTranslationModels?: string[];
     id: string;
-    protocol: AdminModelChannel["protocol"];
+    apiFormat?: ChannelAPIFormat;
     name: string;
     baseUrl: string;
     models: string[];
     modelCapabilities?: ModelCapabilities;
-    weight: number;
+    modelCosts?: Array<{
+        model: string;
+        capability: string;
+        protocol?: string;
+        capabilityConfig?: Record<string, unknown>;
+        logicalPriceTiers?: Array<{ id: string; selector?: Record<string, string>; billingMode: string; unitPriceMicrocredits: number; priceCurrency?: string }>;
+        displayPrice?: number;
+        priceLabel?: string;
+        available?: boolean;
+        displayName?: string;
+        channelLabel?: string;
+        logicalModelId?: string;
+    }>;
     timeout: number;
     enabled: boolean;
     remark: string;
-    workflows?: WorkflowSummary[];
-};
-
-export type AdminSiteAnnouncement = {
-    content: string;
-    enabled: boolean;
 };
 
 export type AdminSiteHomeBanner = {
@@ -499,7 +509,6 @@ export type AdminSiteHomeBanner = {
 };
 
 export type AdminPublicSiteSettings = {
-    announcements: AdminSiteAnnouncement[];
     homeBanners: AdminSiteHomeBanner[];
 };
 
@@ -517,6 +526,13 @@ export type AdminPublicSettings = {
     };
     storage: {
         mode: string;
+    };
+    /** 普通用户插件中心；缺省 true。管理员不受限。 */
+    pluginCenterEnabled?: boolean;
+    features?: {
+        frontendModelsEnabled: boolean;
+        customChannelsEnabled: boolean;
+        creditsEnabled: boolean;
     };
 };
 
@@ -635,7 +651,6 @@ export type AdminPrivateSettings = {
         offloadEnabled: boolean;
         autoSyncAllAssets: boolean;
         providers: AdminStorageProvider[];
-        legacyProviders?: AdminStorageProvider[];
         capacityCheck: {
             enabled: boolean;
             cron: string;
@@ -644,15 +659,10 @@ export type AdminPrivateSettings = {
     };
     runtime: AdminRuntimePolicy;
     payment: {
-        siteOrigin: string;
-        alipay: {
-            enabled: boolean;
-            sandbox: boolean;
-            appId: string;
-            privateKey: string;
-            alipayPublicKey: string;
-            returnUrl: string;
-        };
+        defaultCurrency?: string;
+        usdCnyRate?: string;
+        membership?: { salesEnabled?: boolean };
+        storage?: { salesEnabled?: boolean };
     };
 };
 
@@ -668,13 +678,19 @@ export type AdminPaymentOrder = {
     storageDurationDays?: number;
     membershipDays?: number;
     membershipGroup?: string;
-    payPriceCents: number;
+    amountFen?: number;
+    chargeAmountFen?: number;
     currency?: string;
+    chargeCurrency?: string;
     status: string;
-    channel?: string;
-    outTradeNo: string;
-    tradeNo?: string;
+    providerId?: string;
+    pluginId?: string;
+    pluginVersion?: string;
+    configVersion?: string;
+    merchantOrderNo: string;
+    providerTradeNo?: string;
     paidAt?: string;
+    creditedAt?: string;
     createdAt: string;
     updatedAt?: string;
 };
@@ -693,7 +709,9 @@ export type AdminAICallLog = {
     model: string;
     channelId: string;
     channelName: string;
-    status: number;
+    requestKind?: string;
+    status: "succeeded" | "failed" | string;
+    statusCode?: number;
     failed: boolean;
     durationMs: number;
     credits: number;
@@ -714,29 +732,6 @@ export async function fetchAdminAICallLogs(token: string, query: AdminUserQuery 
 
 export async function deleteAdminAICallLogs(token: string, olderThanDays = 7) {
     return apiDelete<{ removedFiles: number }>(`/api/admin/ai-logs?olderThanDays=${encodeURIComponent(String(olderThanDays))}`, token);
-}
-
-export type AdminOpenCatalogItem = {
-    key: string;
-    label: string;
-    source: string;
-    channelIds?: string[];
-    enabled: boolean;
-};
-
-export type AdminOpenCatalogListResponse = {
-    items: AdminOpenCatalogItem[];
-    total: number;
-    matchedKeys: string[];
-};
-
-export type AdminOpenCatalogQuery = AdminUserQuery & {
-    type?: "models" | "workflows";
-    channelId?: string;
-};
-
-export async function fetchAdminOpenCatalog(token: string, query: AdminOpenCatalogQuery = {}) {
-    return apiGet<AdminOpenCatalogListResponse>("/api/admin/open-models/catalog", compactApiParams(query), token);
 }
 
 export type AdminSettings = {
@@ -778,9 +773,8 @@ export async function saveAdminChannelSettings(token: string, settings: AdminSet
 }
 
 export async function saveAdminPaymentSettings(token: string, settings: AdminSettings) {
-    return saveAdminSettings(token, settings);
+    return apiPost<AdminSettings>("/api/admin/settings/payment", settings, token);
 }
-
 
 export type TopupSaleStrategy = "unlimited" | "periodic" | "inventory" | "timed";
 export type TopupProductKind = "credits" | "storage" | "membership";
@@ -825,6 +819,111 @@ export async function fetchAdminPaymentOrders(token: string, query: AdminUserQue
     return apiGet<AdminPaymentOrderList>("/api/admin/payment-orders", compactApiParams(query), token);
 }
 
+export type AdminPaymentConfigField = {
+    name: string;
+    type: string;
+    label: string;
+    required?: boolean;
+    secret?: boolean;
+    default?: string;
+    description?: string;
+};
+
+export type AdminPaymentProviderView = {
+    id: string;
+    pluginId: string;
+    name: string;
+    icon?: string;
+    checkoutMode?: string;
+    enabled: boolean;
+    configured: boolean;
+    closeAfterMinutes: number;
+    configId?: string;
+    version: number;
+    notifyUrl?: string;
+    values: Record<string, string>;
+    secretConfigured: Record<string, boolean>;
+    configFields: AdminPaymentConfigField[];
+    updatedAt?: string;
+};
+
+export type AdminPaymentReconcileRun = {
+    id: string;
+    providerId: string;
+    configId?: string;
+    billDate: string;
+    kind?: string;
+    status: "running" | "completed" | "failed" | string;
+    matchItems: number;
+    recoveredItems: number;
+    errorItems: number;
+    scanned?: number;
+    error?: string;
+    startedAt?: string;
+    completedAt?: string;
+    createdAt: string;
+};
+
+export type AdminPaymentReconcileItem = {
+    id: string;
+    runId: string;
+    paymentOrderId?: string;
+    merchantOrderNo: string;
+    providerId?: string;
+    providerTradeNo?: string;
+    amountFen?: number;
+    currency?: string;
+    result: string;
+    detail?: string;
+    createdAt: string;
+};
+
+export type AdminPaymentReconciliationQuery = {
+    providerId?: string;
+    status?: string;
+    from?: string;
+    to?: string;
+    page?: number;
+    pageSize?: number;
+};
+
+export type AdminPaymentSyncPendingResult = {
+    scanned: number;
+    synced: number;
+    paid: number;
+    closed: number;
+    failedCount: number;
+    failed?: { id: string; message: string }[];
+};
+
+export async function fetchAdminPaymentProviders(token: string) {
+    return apiGet<AdminPaymentProviderView[]>("/api/admin/payment-providers", undefined, token);
+}
+
+export async function updateAdminPaymentProviderConfig(token: string, providerId: string, body: { enabled: boolean; closeAfterMinutes: number; values: Record<string, string> }) {
+    return apiPut<AdminPaymentProviderView>(`/api/admin/payment-providers/${encodeURIComponent(providerId)}/config`, body, token);
+}
+
+export async function syncAdminPendingPaymentOrders(token: string) {
+    return apiPost<AdminPaymentSyncPendingResult>("/api/admin/payment-orders/sync-pending", {}, token);
+}
+
+export async function runAdminPaymentTradeBillReconciliation(token: string, payload: { providerId: string; billDate: string }) {
+    return apiPost<AdminPaymentReconcileRun>("/api/admin/payment-reconcile/trade-bill", payload, token);
+}
+
+export async function fetchAdminPaymentReconciliations(token: string, query: AdminPaymentReconciliationQuery = {}) {
+    return apiGet<{ runs: AdminPaymentReconcileRun[]; total: number; page: number; pageSize: number }>("/api/admin/payment-reconcile/runs", compactApiParams(query), token);
+}
+
+export async function fetchAdminPaymentReconcileItems(token: string, runId: string, result?: string) {
+    return apiGet<{ run: AdminPaymentReconcileRun; items: AdminPaymentReconcileItem[]; total: number }>(
+        `/api/admin/payment-reconcile/${encodeURIComponent(runId)}/items`,
+        compactApiParams({ result: result && result !== "all" ? result : undefined }),
+        token,
+    );
+}
+
 export async function syncAdminPaymentOrder(token: string, orderId: string) {
     return apiPost<AdminPaymentOrder>(`/api/admin/payment-orders/${encodeURIComponent(orderId)}/sync`, {}, token);
 }
@@ -834,7 +933,6 @@ export async function closeAdminPaymentOrder(token: string, orderId: string) {
 }
 
 export type AdminSiteSettingPayload = {
-    announcements?: AdminSiteAnnouncement[];
     homeBanners?: AdminSiteHomeBanner[];
 };
 
@@ -851,10 +949,6 @@ export type AdminChannelActionRequest = {
     channel: AdminModelChannel;
     model?: string;
 };
-
-export async function fetchChannelModels(token: string, payload: AdminChannelActionRequest) {
-    return apiPost<string[]>("/api/admin/settings/channel-models", payload, token);
-}
 
 export async function testChannelModel(token: string, payload: AdminChannelActionRequest) {
     return apiPost<string>("/api/admin/settings/channel-test", payload, token);
@@ -946,10 +1040,7 @@ export type AdminStorageObjectListResponse = {
     bytes: number;
 };
 
-export async function fetchAdminStorageObjects(
-    token: string,
-    query: { userId?: string; keyword?: string; kind?: string; provider?: string; page?: number; pageSize?: number } = {},
-) {
+export async function fetchAdminStorageObjects(token: string, query: { userId?: string; keyword?: string; kind?: string; provider?: string; page?: number; pageSize?: number } = {}) {
     return apiGet<AdminStorageObjectListResponse>("/api/admin/storage/objects", compactApiParams(query), token);
 }
 
@@ -1232,49 +1323,33 @@ export type AdminImagePricing = {
     outputTiers: AdminImagePriceTier[];
 };
 
-export type AdminLogicalModelPriceTier = {
-    id?: string;
-    modelId?: string;
-    name: string;
-    selectorJson?: string;
-    billingMode: string;
-    unitPriceMicrocredits: number;
-    inputTokenPriceMicrocredits?: number;
-    outputTokenPriceMicrocredits?: number;
-    cachedTokenPriceMicrocredits?: number;
-    cacheWriteTokenPriceMicrocredits?: number;
-    imagePricing?: AdminImagePricing | null;
-    priceConfigured?: boolean;
-    enabled: boolean;
-    sortOrder?: number;
-    costPricing?: {
-        configured?: boolean;
-        unitPriceMicrocredits?: number;
-        inputTokenPriceMicrocredits?: number;
-        outputTokenPriceMicrocredits?: number;
-    };
-};
+import {
+    normalizeAdminLogicalModel,
+    type AdminLogicalModel,
+    type ModelRequestIntent,
+    type RouteSimulationResult,
+} from "@/services/api/logical-models";
 
-export type AdminLogicalModel = {
-    id?: string;
-    modelKey: string;
-    displayName: string;
-    capability: string;
-    priceCurrency: string;
-    billingMode: string;
-    enabled: boolean;
-    sortOrder?: number;
-    remark?: string;
-    priceTiers?: AdminLogicalModelPriceTier[];
-    createdAt?: string;
-    updatedAt?: string;
-};
+export type {
+    AdminLogicalModel,
+    AdminLogicalModelPriceTier,
+    AdminLogicalRoute as AdminLogicalModelRoute,
+    CapabilitySpec,
+    ModelRequestIntent as LogicalModelSimulateIntent,
+    RouteSimulationCandidate,
+    RouteSimulationResult,
+} from "@/services/api/logical-models";
 
 export type AdminCreditPolicy = {
     defaultMultiplierBasisPoints: number;
     modelMultiplierBasisPoints: Record<string, number>;
     signupBonusMicrocredits?: number;
     checkinBonusMicrocredits?: number;
+};
+
+export type AdminBillingAutoRefundSetting = {
+    enabled: boolean;
+    updatedAt?: string;
 };
 
 export type AdminFinanceKPI = {
@@ -1286,23 +1361,111 @@ export type AdminFinanceKPI = {
 };
 
 export async function fetchAdminLogicalModels(token: string, includeDisabled = true) {
-    return apiGet<AdminLogicalModel[]>("/api/admin/logical-models", { includeDisabled: includeDisabled ? "1" : "0" }, token);
+    const items = await apiGet<AdminLogicalModel[]>("/api/admin/logical-models", { includeDisabled: includeDisabled ? "1" : "0" }, token);
+    return Array.isArray(items) ? items.filter(Boolean).map(normalizeAdminLogicalModel) : [];
+}
+
+export async function fetchAdminLogicalModel(token: string, id: string) {
+    const item = await apiGet<AdminLogicalModel>(`/api/admin/logical-models/${encodeURIComponent(id)}`, undefined, token);
+    return normalizeAdminLogicalModel(item);
 }
 
 export async function saveAdminLogicalModel(token: string, item: AdminLogicalModel) {
-    return apiPost<AdminLogicalModel>("/api/admin/logical-models", item, token);
+    const saved = await apiPost<AdminLogicalModel>("/api/admin/logical-models", item, token);
+    return normalizeAdminLogicalModel(saved);
 }
 
 export async function deleteAdminLogicalModel(token: string, id: string) {
     return apiDelete<boolean>(`/api/admin/logical-models/${encodeURIComponent(id)}`, token);
 }
 
+/** 影策硬切后为 no-op：仅失效路由目录缓存，不再按渠道聚合新建前台模型。 */
+export async function syncAdminLogicalModels(token: string) {
+    const result = await apiPost<{ created: number; items: AdminLogicalModel[] }>("/api/admin/logical-models/sync", {}, token);
+    return {
+        created: Number(result?.created) || 0,
+        items: Array.isArray(result?.items) ? result.items.filter(Boolean).map(normalizeAdminLogicalModel) : [],
+    };
+}
+
+export async function simulateAdminLogicalModel(token: string, id: string, intent: ModelRequestIntent) {
+    return apiPost<RouteSimulationResult>(`/api/admin/logical-models/${encodeURIComponent(id)}/simulate`, intent, token);
+}
+
 export async function fetchAdminCreditPolicy(token: string) {
     return apiGet<AdminCreditPolicy>("/api/admin/credit-policy", undefined, token);
 }
 
+export type FeatureAvailability = {
+    frontendModelsEnabled: boolean;
+    customChannelsEnabled: boolean;
+    creditsEnabled: boolean;
+};
+
+export async function fetchAdminFeatureAvailability(token: string) {
+    return apiGet<{ features: FeatureAvailability }>("/api/admin/settings/features", undefined, token);
+}
+
+export async function saveAdminFeatureAvailability(token: string, features: FeatureAvailability) {
+    return apiPut<{ features: FeatureAvailability }>("/api/admin/settings/features", { features }, token);
+}
+
+export async function fetchAdminBillingAutoRefund(token: string) {
+    return apiGet<{ setting: AdminBillingAutoRefundSetting }>("/api/admin/settings/billing-auto-refund", {}, token);
+}
+
+export async function saveAdminBillingAutoRefund(token: string, enabled: boolean) {
+    return apiPost<{ setting: AdminBillingAutoRefundSetting }>("/api/admin/settings/billing-auto-refund", { enabled }, token);
+}
+
 export async function saveAdminCreditPolicy(token: string, policy: AdminCreditPolicy) {
     return apiPost<AdminCreditPolicy>("/api/admin/credit-policy", policy, token);
+}
+
+export type AdminBillingImageUsage = {
+    inputImages: number;
+    outputs: { index: number; width: number; height: number }[];
+    source?: string;
+};
+
+export type AdminBillingOrder = {
+    id: string;
+    userId: string;
+    modelKey?: string;
+    model?: string;
+    scene?: string;
+    capability?: string;
+    billingMode?: string;
+    status: string;
+    quantity?: number;
+    amountMicrocredits?: number;
+    reservedAmountMicrocredits: number;
+    actualAmountMicrocredits?: number;
+    inputTokens?: number;
+    outputTokens?: number;
+    cachedTokens?: number;
+    cacheWriteTokens?: number;
+    usageSource?: string;
+    providerRequestId?: string;
+    error?: string;
+    note?: string;
+    createdAt: string;
+    userAccount?: string;
+    userDisplayName?: string;
+    imageUsage?: AdminBillingImageUsage | null;
+    imageMaxOutputImages?: number;
+};
+
+export async function fetchAdminBillingOrders(token: string, query: { status?: string; keyword?: string; page?: number; pageSize?: number } = {}) {
+    return apiGet<{ orders: AdminBillingOrder[]; total: number }>("/api/admin/billing-orders", { status: query.status || "review", keyword: query.keyword, page: query.page || 1, pageSize: query.pageSize || 20 }, token);
+}
+
+export async function resolveAdminBillingOrder(token: string, id: string, action: "settle" | "refund", note?: string) {
+    return apiPost<boolean>(`/api/admin/billing-orders/${encodeURIComponent(id)}/resolve`, { action, note }, token);
+}
+
+export async function resolveAdminBillingOrders(token: string, ids: string[], action: "settle" | "refund", note: string) {
+    return apiPost<{ resolvedCount: number; failed: { id: string; message: string }[] }>("/api/admin/billing-orders/batch-resolve", { ids, action, note }, token);
 }
 
 export async function fetchAdminFinanceKPI(token: string, limit = 5000) {

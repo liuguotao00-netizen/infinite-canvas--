@@ -1,12 +1,9 @@
 import type { WorkflowCatalog, WorkflowPublishStatus } from "@/lib/workflow-catalog";
 import { apiDelete, apiGet, apiPost } from "@/services/api/request";
 import type { AiConfig } from "@/stores/use-config-store";
-import type { WorkflowChannelData } from "@/lib/workflow-channel";
-import type { ChannelTranslation } from "@/lib/channel-parameter-translation";
 
 export type UserConfigPayload = {
-    modelConfig?: Partial<AiConfig> & { workflowChannels?: WorkflowChannelData[]; channelTranslations?: ChannelTranslation[] };
-    assetData?: unknown;
+    modelConfig?: Partial<AiConfig>;
     syncCapabilities?: {
         userData?: boolean;
         workflows?: boolean;
@@ -86,8 +83,8 @@ export async function deleteUserAssetRows(token: string, ids: string[]) {
     return apiPost<{ deleted: boolean }>("/api/v1/assets/delete", { ids }, token);
 }
 
-export async function syncUserModelConfig(token: string, config: AiConfig, workflowChannels?: WorkflowChannelData[], channelTranslations?: ChannelTranslation[]) {
-    return apiPost<UserConfigPayload>("/api/v1/user-config/model", { config: { ...config, ...(workflowChannels === undefined ? {} : { workflowChannels }), ...(channelTranslations === undefined ? {} : { channelTranslations }) } }, token);
+export async function syncUserModelConfig(token: string, config: AiConfig) {
+    return apiPost<UserConfigPayload>("/api/v1/user-config/model", { config }, token);
 }
 
 

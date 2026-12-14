@@ -1,38 +1,27 @@
 "use client";
 
-import { App, Button, Form, Input, Modal, Radio, Select, Switch } from "antd";
-import dynamic from "next/dynamic";
+import { App, Button, Form, Input, Radio, Select, Switch } from "antd";
 import { useEffect, useRef, useState } from "react";
 
 import { ChannelModelSelectorModal } from "@/components/channel-model-selector-modal";
-import type { WorkflowChannelSettings } from "@/components/workflow/workflow-channel-pane";
 import { GrokTtsVoiceSelect } from "@/components/grok-tts-voice-select";
 import { MiniMaxTtsVoiceSelect } from "@/components/minimax-tts-voice-select";
 import { ModelPicker } from "@/components/model-picker";
+import { useUserProtocolCatalog } from "@/hooks/use-user-protocol-catalog";
+import { channelModelProtocolSelectOptions } from "@/lib/channel-model-protocol-options";
 import { fetchImageModels } from "@/services/api/image";
 import { fetchUserConfig, syncUserModelConfig } from "@/services/api/user-config";
 import { clearStorageConfigCache as clearFileStorageCache } from "@/services/file-storage";
 import { clearStorageConfigCache as clearImageStorageCache } from "@/services/image-storage";
-import { audioFormatOptions, audioVoiceOptions, glmTtsFormatOptions, glmTtsVoiceOptions, isGlmTtsModel, normalizeAudioSpeedValue, normalizeGlmTtsFormat, normalizeGlmTtsSpeed, normalizeGlmTtsVoice } from "@/lib/audio-generation";
-import { grokTtsFormatOptions, grokTtsLanguageOptions, isGrok2APITtsConfig, normalizeGrokTtsFormat, normalizeGrokTtsLanguage, normalizeGrokTtsSpeed } from "@/lib/grok-tts";
-import { isGeminiConfig, isGeminiTtsModel } from "@/lib/gemini";
-import { geminiTtsVoiceOptions, normalizeGeminiTtsVoice } from "@/lib/gemini-tts";
-import { isMiniMaxTtsConfig, miniMaxTtsFormatOptions, normalizeMiniMaxTtsFormat, normalizeMiniMaxTtsSpeed, normalizeMiniMaxTtsVoice } from "@/lib/minimax-tts";
-import { miniMaxTtsVoiceOptions } from "@/lib/minimax-tts-voices";
-import { isMimoPresetTtsModel, isMimoTtsModel, isMimoVoiceCloneModel, isMimoVoiceDesignModel, mimoTtsFormatOptions, mimoTtsVoiceOptions } from "@/lib/mimo-tts";
-import { LOGIN_REQUIRED_MESSAGE } from "@/lib/auth-gate";
-import { isWorkflowProtocol, modelChannelApiKeyUrls, modelChannelDefaultBaseUrls, modelChannelProtocolOptions } from "@/lib/model-channel";
-import { startTokenDanceOAuth } from "@/lib/tokendance-oauth";
-import type { WorkflowChannelData, WorkflowEntry } from "@/lib/workflow-channel";
-import { listWorkflowChannels, readWorkflowChannel, replaceWorkflowChannels, saveWorkflowChannel } from "@/services/workflow-channel-storage";
-import { channelProtocolForConfig, filterChannelModelsByCapability, normalizeLocalChannels, useConfigStore, useEffectiveConfig, type AiConfig, type LocalModelChannel, type ModelCapabilities, type ModelCapability } from "@/stores/use-config-store";
+import { audioFormatOptions, audioVoiceOptions, normalizeAudioSpeedValue } from "@/lib/audio-generation";
+import { isMimoVoiceDesignModel } from "@/lib/mimo-tts";
+import { localApiFormatOptions, modelChannelDefaultBaseUrls, type LocalApiFormat } from "@/lib/model-channel";
+import { catalogModelProtocol, filterChannelModelsByCapability, normalizeLocalChannels, useConfigStore, useEffectiveConfig, type AiConfig, type CatalogModelCost, type LocalModelChannel, type ModelCapabilities, type ModelCapability } from "@/stores/use-config-store";
 import { useUserStore } from "@/stores/use-user-store";
-import { useChannelTranslationStore } from "@/stores/use-channel-translation-store";
 
 type ModelGroup = {
     capability: ModelCapability;
     modelKey: "imageModel" | "videoModel" | "textModel" | "audioModel";
-    workflowKey?: "imageWorkflowRef" | "videoWorkflowRef" | "audioWorkflowRef";
     channelKey: "imageChannelId" | "videoChannelId" | "textChannelId" | "audioChannelId";
     modelsKey: "imageModels" | "videoModels" | "textModels" | "audioModels";
     defaultLabel: string;
@@ -40,25 +29,22 @@ type ModelGroup = {
 };
 
 const modelGroups: ModelGroup[] = [
-    { capability: "image", modelKey: "imageModel", workflowKey: "imageWorkflowRef", channelKey: "imageChannelId", modelsKey: "imageModels", defaultLabel: "默认生图模型", optionsLabel: "生图模型可选项" },
-    { capability: "video", modelKey: "videoModel", workflowKey: "videoWorkflowRef", channelKey: "videoChannelId", modelsKey: "videoModels", defaultLabel: "默认视频模型", optionsLabel: "视频模型可选项" },
+    { capability: "image", modelKey: "imageModel", channelKey: "imageChannelId", modelsKey: "imageModels", defaultLabel: "默认生图模型", optionsLabel: "生图模型可选项" },
+    { capability: "video", modelKey: "videoModel", channelKey: "videoChannelId", modelsKey: "videoModels", defaultLabel: "默认视频模型", optionsLabel: "视频模型可选项" },
     { capability: "text", modelKey: "textModel", channelKey: "textChannelId", modelsKey: "textModels", defaultLabel: "默认文本模型", optionsLabel: "文本模型可选项" },
-    { capability: "audio", modelKey: "audioModel", workflowKey: "audioWorkflowRef", channelKey: "audioChannelId", modelsKey: "audioModels", defaultLabel: "默认音频模型", optionsLabel: "音频模型可选项" },
+    { capability: "audio", modelKey: "audioModel", channelKey: "audioChannelId", modelsKey: "audioModels", defaultLabel: "默认音频模型", optionsLabel: "音频模型可选项" },
 ];
-
-const WorkflowChannelPane = dynamic(() => import("@/components/workflow/workflow-channel-pane").then((module) => module.WorkflowChannelPane), { ssr: false });
 
 export function AppPreferencesPanel({ active }: { active: boolean }) {
     const { message } = App.useApp();
     const [loadingModels, setLoadingModels] = useState(false);
     const [savingConfig, setSavingConfig] = useState(false);
     const [modelSelectChannelId, setModelSelectChannelId] = useState("");
-    const [parameterTranslation, setParameterTranslation] = useState<string>();
-    const [workflowEntries, setWorkflowEntries] = useState<WorkflowEntry[]>([]);
-    const accountConfigRef = useRef<{ ready: boolean; workflowChannels?: WorkflowChannelData[] }>({ ready: false });
+    const accountConfigRef = useRef<{ ready: boolean }>({ ready: false });
     const config = useConfigStore((state) => state.config);
     const effectiveConfig = useEffectiveConfig();
     const updateConfig = useConfigStore((state) => state.updateConfig);
+    const { protocols: userProtocols, loading: userProtocolsLoading } = useUserProtocolCatalog(active);
     const isConfigOpen = active;
     const shouldPromptContinue = useConfigStore((state) => state.shouldPromptContinue);
     const setConfigDialogOpen = useConfigStore((state) => state.setConfigDialogOpen);
@@ -66,80 +52,30 @@ export function AppPreferencesPanel({ active }: { active: boolean }) {
     const token = useUserStore((state) => state.token);
     const user = useUserStore((state) => state.user);
     const modelConfig = { ...config, publicChannels: effectiveConfig.publicChannels, models: effectiveConfig.models };
-    const glmTts = isGlmTtsModel(config.audioModel);
     const audioConfig = { ...modelConfig, model: config.audioModel, audioModel: config.audioModel, activeChannelId: modelConfig.audioChannelId || modelConfig.activeChannelId };
-    const grokTts = isGrok2APITtsConfig(audioConfig, config.audioModel);
-    const geminiTts = isGeminiTtsModel(config.audioModel) && isGeminiConfig(audioConfig, config.audioModel);
-    const miniMaxTts = isMiniMaxTtsConfig(audioConfig, config.audioModel);
-    const officialMiniMaxTts = miniMaxTts && channelProtocolForConfig(audioConfig) === "minimax";
+    const audioProtocol = catalogModelProtocol(audioConfig, config.audioModel, audioConfig.audioChannelId || audioConfig.activeChannelId);
+    const useGrokVoices = audioProtocol.toLowerCase().includes("grok");
+    const useMiniMaxVoices = audioProtocol.toLowerCase().includes("minimax");
     const modelSelectChannel = normalizeLocalChannels(config).find((channel) => channel.id === modelSelectChannelId);
-
-    useEffect(() => {
-        setParameterTranslation(undefined);
-        if (!modelSelectChannelId) return;
-        let canceled = false;
-        void useChannelTranslationStore
-            .getState()
-            .load(user?.id || "guest")
-            .then((records) => {
-                if (!canceled) setParameterTranslation(records[modelSelectChannelId] || "");
-            })
-            .catch((error) => {
-                if (!canceled) message.error(error instanceof Error ? error.message : "读取传参配置失败");
-            });
-        return () => {
-            canceled = true;
-        };
-    }, [modelSelectChannelId, user?.id, message]);
-
-    useEffect(() => {
-        setWorkflowEntries([]);
-        if (!modelSelectChannel || !isWorkflowProtocol(modelSelectChannel.protocol)) return;
-        const protocol = modelSelectChannel.protocol;
-        let canceled = false;
-        void readWorkflowChannel(user?.id || "guest", protocol, modelSelectChannel.id)
-            .then((items) => {
-                if (!canceled) setWorkflowEntries(items);
-            })
-            .catch((error) => {
-                if (!canceled) message.error(error instanceof Error ? error.message : "读取工作流配置失败");
-            });
-        return () => {
-            canceled = true;
-        };
-    }, [modelSelectChannelId, modelSelectChannel?.protocol, user?.id]);
 
     useEffect(() => {
         accountConfigRef.current = { ready: false };
         if (!isConfigOpen || !token || !user?.id) return;
         const accountToken = token;
         const accountId = user.id;
-        const translationRevision = useChannelTranslationStore.getState().revisions[accountId] || 0;
         let canceled = false;
         void fetchUserConfig(accountToken)
-            .then(async (payload) => {
+            .then((payload) => {
                 if (canceled || useUserStore.getState().token !== accountToken || useUserStore.getState().user?.id !== accountId) return;
                 const remoteConfig = payload.modelConfig;
-                const remoteWorkflowChannels = remoteConfig?.workflowChannels;
                 if (remoteConfig) {
-                    const { workflowChannels, channelTranslations, ...modelFields } = remoteConfig;
-                    delete modelFields.workflowSyncTouched;
-                    await useChannelTranslationStore.getState().replace(accountId, channelTranslations || [], translationRevision);
-                    if (canceled || useUserStore.getState().token !== accountToken || useUserStore.getState().user?.id !== accountId) return;
-                    if (workflowChannels !== undefined) {
-                        try {
-                            await replaceWorkflowChannels(accountId, workflowChannels);
-                            if (canceled || useUserStore.getState().token !== accountToken || useUserStore.getState().user?.id !== accountId) return;
-                            updateConfig("workflowSyncTouched", true);
-                        } catch {
-                            if (canceled || useUserStore.getState().token !== accountToken || useUserStore.getState().user?.id !== accountId) return;
-                            updateConfig("workflowSyncTouched", false);
-                        }
-                    }
+                    const modelFields = { ...remoteConfig };
+                    delete (modelFields as { channelTranslations?: unknown }).channelTranslations;
+                    delete (modelFields as { workflowSyncTouched?: unknown }).workflowSyncTouched;
                     if (canceled || useUserStore.getState().token !== accountToken || useUserStore.getState().user?.id !== accountId) return;
                     Object.entries(modelFields).forEach(([key, value]) => updateConfig(key as keyof AiConfig, value as never));
                 }
-                accountConfigRef.current = { ready: true, workflowChannels: remoteWorkflowChannels };
+                accountConfigRef.current = { ready: true };
             })
             .catch(() => {});
         return () => {
@@ -148,9 +84,7 @@ export function AppPreferencesPanel({ active }: { active: boolean }) {
     }, [isConfigOpen, token, updateConfig, user?.id]);
 
     const finishConfig = async () => {
-        const localIncomplete = normalizeLocalChannels(config)
-            .filter((channel) => !isWorkflowProtocol(channel.protocol))
-            .some((channel) => !channel.baseUrl.trim() || !channel.apiKey.trim());
+        const localIncomplete = normalizeLocalChannels(config).some((channel) => !channel.baseUrl.trim() || !channel.apiKey.trim());
         const modelIncomplete = !modelConfig.imageModel.trim() || !modelConfig.videoModel.trim() || !modelConfig.textModel.trim();
         if (token && !accountConfigRef.current.ready) {
             message.warning("账号配置仍在加载，请稍后再保存");
@@ -159,22 +93,7 @@ export function AppPreferencesPanel({ active }: { active: boolean }) {
         setSavingConfig(true);
         try {
             if (token) {
-                const configToSave = config;
-                const workflowChannels = normalizeLocalChannels(config).filter((channel) => isWorkflowProtocol(channel.protocol));
-                let workflowData = accountConfigRef.current.workflowChannels;
-                if (config.workflowSyncTouched) {
-                    const stored = user?.id ? await listWorkflowChannels(user.id) : [];
-                    const activeKeys = new Set(workflowChannels.map((channel) => `${channel.protocol}:${channel.id}`));
-                    workflowData = stored.filter((channel) => activeKeys.has(`${channel.protocol}:${channel.channelId}`));
-                }
-                const translations =
-                    user?.id && accountConfigRef.current.ready
-                        ? await useChannelTranslationStore.getState().list(
-                              user.id,
-                              normalizeLocalChannels(configToSave).map((channel) => channel.id),
-                          )
-                        : undefined;
-                await syncUserModelConfig(token, configToSave, workflowData, translations);
+                await syncUserModelConfig(token, config);
             }
             clearImageStorageCache();
             clearFileStorageCache();
@@ -191,7 +110,7 @@ export function AppPreferencesPanel({ active }: { active: boolean }) {
 
     const refreshModels = async () => {
         const allChannels = normalizeLocalChannels(config);
-        const channels = allChannels.filter((channel) => !isWorkflowProtocol(channel.protocol));
+        const channels = allChannels;
         if (channels.some((channel) => !channel.baseUrl.trim() || !channel.apiKey.trim())) {
             message.error("请先填写所有本地渠道的 Base URL 和 API Key");
             return;
@@ -215,8 +134,8 @@ export function AppPreferencesPanel({ active }: { active: boolean }) {
     };
 
     const updateLocalChannels = (channels: LocalModelChannel[]) => {
-        const normalized = channels.length ? channels : normalizeLocalChannels({ baseUrl: config.baseUrl, apiKey: config.apiKey, models: config.models });
-        const modelChannels = normalized.filter((channel) => !isWorkflowProtocol(channel.protocol));
+        const normalized = normalizeLocalChannels({ ...config, localChannels: channels });
+        const modelChannels = normalized;
         const models = uniqueModels(modelChannels.flatMap((channel) => channel.models));
         const nextImageModels = filterChannelModelsByCapability(modelChannels, "image");
         const nextVideoModels = filterChannelModelsByCapability(modelChannels, "video");
@@ -249,93 +168,42 @@ export function AppPreferencesPanel({ active }: { active: boolean }) {
     };
 
     const addLocalChannel = () => {
-        updateLocalChannels([...normalizeLocalChannels(config), { id: "local-" + Date.now(), protocol: "openai", name: "新渠道", baseUrl: modelChannelDefaultBaseUrls.openai, apiKey: "", models: [] }]);
+        updateLocalChannels([...normalizeLocalChannels(config), { id: "local-" + Date.now(), protocol: "", apiFormat: "openai", name: "新渠道", baseUrl: modelChannelDefaultBaseUrls.openai, apiKey: "", models: [] }]);
     };
 
     const removeLocalChannel = (id: string) => {
         updateLocalChannels(normalizeLocalChannels(config).filter((channel) => channel.id !== id));
-        void useChannelTranslationStore
-            .getState()
-            .save(user?.id || "guest", id, "")
-            .catch((error) => message.error(error instanceof Error ? error.message : "删除传参配置失败"));
-    };
-
-    const loginTokenDance = (channelId: string) => {
-        void startTokenDanceOAuth({ target: "local", channelId }).catch((error) => message.error(error instanceof Error ? error.message : "TokenDance 登录失败"));
     };
 
     const openLocalModelSelector = (channel: LocalModelChannel) => setModelSelectChannelId(channel.id);
 
     const closeLocalModelSelector = () => setModelSelectChannelId("");
 
-    const confirmLocalModelSelector = async (models: string[], modelCapabilities: ModelCapabilities, source: string) => {
+    const confirmLocalModelSelector = (models: string[], modelCapabilities: ModelCapabilities) => {
         if (!modelSelectChannelId) return;
-        const accountId = user?.id || "guest";
-        if (parameterTranslation !== undefined && source !== parameterTranslation) {
-            if (token && !accountConfigRef.current.ready) throw new Error("账号配置尚未加载成功，请重新打开设置后保存传参配置");
-            const latest = (await useChannelTranslationStore.getState().load(accountId))[modelSelectChannelId] || "";
-            if (latest !== parameterTranslation) throw new Error("渠道传参配置已更新，请重新打开模型设置后保存");
-            await useChannelTranslationStore.getState().save(accountId, modelSelectChannelId, source);
-            if ((useUserStore.getState().user?.id || "guest") !== accountId) throw new Error("登录状态已变化");
-        }
-        patchLocalChannel(modelSelectChannelId, { models, modelCapabilities });
+        const channel = normalizeLocalChannels(config).find((item) => item.id === modelSelectChannelId);
+        const previousCosts = channel?.modelCosts || [];
+        const modelCosts: CatalogModelCost[] = models.map((model) => {
+            const existing = previousCosts.find((item) => item.model === model);
+            return {
+                model,
+                capability: modelCapabilities[model] || existing?.capability || "",
+                protocol: existing?.protocol || "",
+                ...(existing?.capabilityConfig ? { capabilityConfig: existing.capabilityConfig } : {}),
+                ...(existing?.defaultOptions ? { defaultOptions: existing.defaultOptions } : {}),
+            };
+        });
+        patchLocalChannel(modelSelectChannelId, { models, modelCapabilities, modelCosts });
         closeLocalModelSelector();
     };
 
-    const changePersonalWorkflows = (items: WorkflowEntry[]) => {
-        if (!modelSelectChannel || !isWorkflowProtocol(modelSelectChannel.protocol)) return;
-        const protocol = modelSelectChannel.protocol;
-        setWorkflowEntries(items);
-        patchLocalChannel(modelSelectChannel.id, { workflowSummaries: items.map(({ provider, kind, workflowId, title, capability, enabled }) => ({ provider, kind, workflowId, title, capability, enabled })) });
-        void saveWorkflowChannel(user?.id || "guest", protocol, modelSelectChannel.id, items).catch((error) => {
-            message.error(error instanceof Error ? error.message : "保存工作流配置失败");
-        });
-    };
-
-    const syncPersonalWorkflows = async () => {
-        if (!token || !user || !modelSelectChannel || !isWorkflowProtocol(modelSelectChannel.protocol)) {
-            throw new Error(LOGIN_REQUIRED_MESSAGE);
-        }
-        const accountToken = token;
-        const accountId = user.id;
-        const channelId = modelSelectChannel.id;
-        const protocol = modelSelectChannel.protocol;
-        const entries = workflowEntries;
-        if (useUserStore.getState().token !== accountToken || useUserStore.getState().user?.id !== accountId) {
-            throw new Error("登录状态已变化");
-        }
-        const current = useConfigStore.getState().config;
-        if (!current.workflowSyncTouched) throw new Error("账号配置仍在加载");
-        await saveWorkflowChannel(accountId, protocol, channelId, entries);
-        if (useUserStore.getState().token !== accountToken || useUserStore.getState().user?.id !== accountId) {
-            throw new Error("登录状态已变化");
-        }
-        const channels = normalizeLocalChannels(current).filter((item) => isWorkflowProtocol(item.protocol));
-        const keys = new Set(channels.map((item) => `${item.protocol}:${item.id}`));
-        if (!keys.has(`${protocol}:${channelId}`)) throw new Error("工作流渠道已变化");
-        const saved = (await listWorkflowChannels(accountId)).filter((item) => keys.has(`${item.protocol}:${item.channelId}`));
-        if (useUserStore.getState().token !== accountToken || useUserStore.getState().user?.id !== accountId) {
-            throw new Error("登录状态已变化");
-        }
-        const translations = await useChannelTranslationStore.getState().list(
-            accountId,
-            normalizeLocalChannels(current).map((channel) => channel.id),
-        );
-        await syncUserModelConfig(accountToken, current, saved, translations);
-        if (useUserStore.getState().token !== accountToken || useUserStore.getState().user?.id !== accountId) {
-            throw new Error("登录状态已变化");
-        }
-        return channelId;
-    };
-
-    const finishWorkflowChannel = () => {
-        if (!token || !user) {
-            closeLocalModelSelector();
-            return;
-        }
-        void syncPersonalWorkflows()
-            .then(closeLocalModelSelector)
-            .catch((error) => message.error(error instanceof Error ? error.message : "同步工作流配置失败"));
+    const patchLocalModelCost = (channelId: string, model: string, patch: Partial<CatalogModelCost>) => {
+        const channel = normalizeLocalChannels(config).find((item) => item.id === channelId);
+        if (!channel) return;
+        const capability = channel.modelCapabilities?.[model] || "";
+        const current = channel.modelCosts?.find((item) => item.model === model) || { model, capability, protocol: "" };
+        const modelCosts = [...(channel.modelCosts || []).filter((item) => item.model !== model), { ...current, ...patch, model }];
+        patchLocalChannel(channelId, { modelCosts: modelCosts.filter((item) => channel.models.includes(item.model)) });
     };
 
     const fetchLocalModelList = async () => {
@@ -347,51 +215,21 @@ export function AppPreferencesPanel({ active }: { active: boolean }) {
         return uniqueModels(await fetchImageModels(configForLocalChannel(config, modelSelectChannel)));
     };
 
-    const nestedSelectors =
-        modelSelectChannel && isWorkflowProtocol(modelSelectChannel.protocol) ? (
-            <Modal
-                title={`${modelSelectChannel.name || "工作流渠道"} · ${modelSelectChannel.protocol === "runninghub" ? "RunningHub" : "ComfyUI"} 工作流`}
-                open
-                width="75vw"
-                centered
-                onCancel={finishWorkflowChannel}
-                footer={
-                    <Button type="primary" onClick={finishWorkflowChannel}>
-                        完成
-                    </Button>
-                }
-                styles={{ body: { maxHeight: "76vh", overflowY: "auto" } }}
-            >
-                <WorkflowChannelPane
-                    key={`${user?.id || "guest"}:${modelSelectChannel.protocol}:${modelSelectChannel.id}`}
-                    channel={modelSelectChannel as WorkflowChannelSettings}
-                    workflows={workflowEntries}
-                    token={token || ""}
-                    onChannelChange={(patch) => patchLocalChannel(modelSelectChannel.id, patch)}
-                    onBridgeDeleted={(bridgeId) => {
-                        const current = useConfigStore.getState().config;
-                        updateLocalChannels(normalizeLocalChannels(current).map((channel) => (channel.protocol === "comfyui" && channel.bridgeId === bridgeId ? { ...channel, bridgeId: "" } : channel)));
-                    }}
-                    onWorkflowsChange={changePersonalWorkflows}
-                    onBeforeTest={syncPersonalWorkflows}
-                />
-            </Modal>
-        ) : modelSelectChannel ? (
-            <ChannelModelSelectorModal
-                key={`${user?.id || "guest"}:${modelSelectChannel.id}`}
-                channel={modelSelectChannel}
-                parameterTranslation={parameterTranslation}
-                models={modelSelectChannel.models}
-                onCancel={closeLocalModelSelector}
-                onConfirm={confirmLocalModelSelector}
-                onFetchModels={fetchLocalModelList}
-            />
-        ) : null;
+    const nestedSelectors = modelSelectChannel ? (
+        <ChannelModelSelectorModal
+            key={`${user?.id || "guest"}:${modelSelectChannel.id}`}
+            channel={modelSelectChannel}
+            models={modelSelectChannel.models}
+            onCancel={closeLocalModelSelector}
+            onConfirm={confirmLocalModelSelector}
+            onFetchModels={fetchLocalModelList}
+        />
+    ) : null;
 
     return (
         <>
             <div className={active ? "flex h-full min-h-0 flex-col" : "hidden"}>
-                <div className="min-h-0 flex-1 overflow-y-auto pr-1">
+                <div className="hover-scrollbar min-h-0 flex-1 overflow-y-auto pr-1">
                     <div className="mb-4">
                         <div className="text-base font-semibold text-stone-950 dark:text-stone-100">AI 与偏好</div>
                         <div className="mt-1 text-xs text-stone-500">本地渠道、模型与画布默认行为</div>
@@ -410,47 +248,70 @@ export function AppPreferencesPanel({ active }: { active: boolean }) {
                                 </div>
                                 {normalizeLocalChannels(config).map((channel, index) => (
                                     <div key={channel.id} className="space-y-2 rounded-md bg-stone-50 p-2 dark:bg-stone-900">
-                                        <div className="grid gap-2 md:grid-cols-[130px_150px_minmax(0,1fr)_minmax(0,1fr)_auto]">
+                                        <div className="grid gap-2 md:grid-cols-[130px_minmax(0,1fr)_auto]">
                                             <Input value={channel.name} placeholder="渠道名称" onChange={(event) => patchLocalChannel(channel.id, { name: event.target.value })} />
-                                            <Select
-                                                value={channel.protocol}
-                                                options={modelChannelProtocolOptions}
-                                                onChange={(protocol: LocalModelChannel["protocol"]) => patchLocalChannel(channel.id, { protocol, baseUrl: modelChannelDefaultBaseUrls[protocol] })}
-                                            />
-                                            {isWorkflowProtocol(channel.protocol) ? (
-                                                <div className="flex h-8 items-center justify-center rounded-md border border-dashed border-[var(--ant-color-border)] px-3 text-xs text-[var(--ant-color-text-secondary)] md:col-span-2">
-                                                    连接信息和工作流在「选择」里配置
-                                                </div>
-                                            ) : (
-                                                <>
-                                                    <Input value={channel.baseUrl} placeholder="Base URL" onChange={(event) => patchLocalChannel(channel.id, { baseUrl: event.target.value })} />
-                                                    <Input.Password value={channel.apiKey} placeholder="API Key" onChange={(event) => patchLocalChannel(channel.id, { apiKey: event.target.value })} />
-                                                </>
-                                            )}
-                                            <div className="relative flex flex-wrap gap-2 md:flex-nowrap">
+                                            <div className="grid gap-2 md:grid-cols-[160px_minmax(0,1fr)_minmax(0,1fr)]">
+                                                <Select
+                                                    value={channel.apiFormat === "gemini" ? "gemini" : "openai"}
+                                                    options={[...localApiFormatOptions]}
+                                                    onChange={(apiFormat: LocalApiFormat) => {
+                                                        const current = channel.baseUrl.trim().replace(/\/+$/, "");
+                                                        const stock = current === "" || current === modelChannelDefaultBaseUrls.openai.replace(/\/+$/, "") || current === modelChannelDefaultBaseUrls.gemini.replace(/\/+$/, "");
+                                                        patchLocalChannel(channel.id, { protocol: "", apiFormat, ...(stock ? { baseUrl: modelChannelDefaultBaseUrls[apiFormat] } : {}) });
+                                                    }}
+                                                />
+                                                <Input value={channel.baseUrl} placeholder="Base URL" onChange={(event) => patchLocalChannel(channel.id, { baseUrl: event.target.value })} />
+                                                <Input.Password value={channel.apiKey} placeholder="API Key" onChange={(event) => patchLocalChannel(channel.id, { apiKey: event.target.value })} />
+                                            </div>
+                                            <div className="flex flex-wrap gap-2 md:flex-nowrap">
                                                 <Button size="small" onClick={() => openLocalModelSelector(channel)}>
                                                     选择
                                                 </Button>
                                                 <Button size="small" danger disabled={index === 0 && normalizeLocalChannels(config).length === 1} onClick={() => removeLocalChannel(channel.id)}>
                                                     删除
                                                 </Button>
-                                                {channel.protocol === "tokendance" || modelChannelApiKeyUrls[channel.protocol] ? (
-                                                    <div className="w-full md:absolute md:left-0 md:top-8">
-                                                        <Button
-                                                            block
-                                                            type="primary"
-                                                            size="small"
-                                                            href={channel.protocol === "tokendance" ? undefined : modelChannelApiKeyUrls[channel.protocol]}
-                                                            target={channel.protocol === "tokendance" ? undefined : "_blank"}
-                                                            onClick={channel.protocol === "tokendance" ? () => void loginTokenDance(channel.id) : undefined}
-                                                        >
-                                                            {channel.protocol === "tokendance" ? "登录" : "获取 API Key"}
-                                                        </Button>
-                                                    </div>
-                                                ) : null}
                                             </div>
                                         </div>
-                                        <div className="text-xs text-stone-500">{isWorkflowProtocol(channel.protocol) ? `已保存 ${channel.workflowSummaries?.length || 0} 条工作流` : `已保存 ${channel.models.length} 个模型`}</div>
+                                        <div className="text-xs text-stone-500">{`已保存 ${channel.models.length} 个模型；每个模型须绑定 user.custom-channel 协议`}</div>
+                                        {channel.models.length ? (
+                                            <div className="space-y-2 border-t border-stone-200 pt-2 dark:border-stone-800">
+                                                {channel.models.map((modelName) => {
+                                                    const cost = channel.modelCosts?.find((item) => item.model === modelName);
+                                                    const capability = (channel.modelCapabilities?.[modelName] || cost?.capability || "") as ModelCapability | "";
+                                                    return (
+                                                        <div key={modelName} className="grid gap-2 md:grid-cols-[minmax(0,1fr)_160px_minmax(220px,1.2fr)] md:items-center">
+                                                            <div className="truncate text-xs font-medium text-stone-800 dark:text-stone-200" title={modelName}>{modelName}</div>
+                                                            <Select
+                                                                size="small"
+                                                                value={capability || undefined}
+                                                                placeholder="能力"
+                                                                options={[
+                                                                    { value: "image", label: "图片" },
+                                                                    { value: "video", label: "视频" },
+                                                                    { value: "text", label: "文本" },
+                                                                    { value: "audio", label: "音频" },
+                                                                ]}
+                                                                onChange={(value: ModelCapability) => {
+                                                                    patchLocalChannel(channel.id, {
+                                                                        modelCapabilities: { ...(channel.modelCapabilities || {}), [modelName]: value },
+                                                                    });
+                                                                    patchLocalModelCost(channel.id, modelName, { capability: value });
+                                                                }}
+                                                            />
+                                                            <Select
+                                                                size="small"
+                                                                showSearch
+                                                                loading={userProtocolsLoading}
+                                                                value={cost?.protocol || undefined}
+                                                                placeholder="执行协议"
+                                                                options={channelModelProtocolSelectOptions(userProtocols, capability)}
+                                                                onChange={(protocol: string) => patchLocalModelCost(channel.id, modelName, { protocol, capability: capability || cost?.capability || "" })}
+                                                            />
+                                                        </div>
+                                                    );
+                                                })}
+                                            </div>
+                                        ) : null}
                                     </div>
                                 ))}
                             </div>
@@ -472,8 +333,6 @@ export function AppPreferencesPanel({ active }: { active: boolean }) {
                                             config={modelConfig}
                                             value={modelConfig[group.modelKey]}
                                             channelId={modelConfig[group.channelKey]}
-                                            workflowRef={group.workflowKey ? modelConfig[group.workflowKey] : undefined}
-                                            onWorkflowChange={group.workflowKey ? (ref) => updateConfig(group.workflowKey!, ref) : undefined}
                                             onChange={(model, channelId) => {
                                                 updateConfig(group.modelKey, model);
                                                 if (channelId) updateConfig(group.channelKey, channelId);
@@ -495,91 +354,34 @@ export function AppPreferencesPanel({ active }: { active: boolean }) {
                                         onBlur={(event) => updateConfig("canvasImageCount", normalizeImageCount(event.target.value))}
                                     />
                                 </Form.Item>
-                                {geminiTts ? (
-                                    <Form.Item label="默认 Gemini 音色" className="mb-4">
-                                        <Select showSearch optionFilterProp="label" value={normalizeGeminiTtsVoice(config.geminiTtsVoice)} options={geminiTtsVoiceOptions} onChange={(value) => updateConfig("geminiTtsVoice", value)} />
-                                    </Form.Item>
-                                ) : isMimoPresetTtsModel(config.audioModel) ? (
-                                    <Form.Item label="默认 MiMo 音色" className="mb-4">
-                                        <Select value={config.mimoTtsVoice} options={[...mimoTtsVoiceOptions]} onChange={(value) => updateConfig("mimoTtsVoice", value)} />
-                                    </Form.Item>
-                                ) : isMimoVoiceDesignModel(config.audioModel) ? (
+                                <Form.Item label="默认音频声音" className="mb-4">
+                                    {useGrokVoices ? (
+                                        <GrokTtsVoiceSelect config={audioConfig} model={config.audioModel} value={config.audioVoice || "eve"} enabled={isConfigOpen} onChange={(value) => updateConfig("audioVoice", value)} />
+                                    ) : useMiniMaxVoices ? (
+                                        <MiniMaxTtsVoiceSelect config={audioConfig} model={config.audioModel} value={config.audioVoice || "female-yujie"} enabled={isConfigOpen} onChange={(value) => updateConfig("audioVoice", value)} />
+                                    ) : (
+                                        <Select showSearch optionFilterProp="label" value={config.audioVoice} options={audioVoiceOptions} onChange={(value) => updateConfig("audioVoice", value)} />
+                                    )}
+                                </Form.Item>
+                                {isMimoVoiceDesignModel(config.audioModel) ? (
                                     <Form.Item label="默认音色描述" className="mb-4">
                                         <Input value={config.mimoVoiceDesignPrompt} placeholder="例如：年轻女性，声音清亮自然，有亲和力。" onChange={(event) => updateConfig("mimoVoiceDesignPrompt", event.target.value)} />
                                     </Form.Item>
-                                ) : isMimoTtsModel(config.audioModel) ? null : (
-                                    <Form.Item label="默认音频声音" className="mb-4">
-                                        {grokTts ? (
-                                            <GrokTtsVoiceSelect config={audioConfig} model={config.audioModel} value={config.grokTtsVoice} enabled={isConfigOpen} onChange={(value) => updateConfig("grokTtsVoice", value)} />
-                                        ) : officialMiniMaxTts ? (
-                                            <MiniMaxTtsVoiceSelect
-                                                config={audioConfig}
-                                                model={config.audioModel}
-                                                value={normalizeMiniMaxTtsVoice(config.miniMaxTtsVoice)}
-                                                enabled={isConfigOpen}
-                                                onChange={(value) => updateConfig("miniMaxTtsVoice", value)}
-                                            />
-                                        ) : (
-                                            <Select
-                                                showSearch={miniMaxTts}
-                                                optionFilterProp="label"
-                                                value={glmTts ? normalizeGlmTtsVoice(config.glmTtsVoice) : miniMaxTts ? normalizeMiniMaxTtsVoice(config.miniMaxTtsVoice) : config.audioVoice}
-                                                options={glmTts ? glmTtsVoiceOptions : miniMaxTts ? miniMaxTtsVoiceOptions : audioVoiceOptions}
-                                                onChange={(value) => updateConfig(glmTts ? "glmTtsVoice" : miniMaxTts ? "miniMaxTtsVoice" : "audioVoice", value)}
-                                            />
-                                        )}
-                                    </Form.Item>
-                                )}
-                                {grokTts ? (
-                                    <Form.Item label="默认音频语言" className="mb-4">
-                                        <Select value={normalizeGrokTtsLanguage(config.grokTtsLanguage)} options={grokTtsLanguageOptions} showSearch optionFilterProp="label" onChange={(value) => updateConfig("grokTtsLanguage", value)} />
-                                    </Form.Item>
                                 ) : null}
-                                {!geminiTts ? (
-                                    <Form.Item label="默认音频格式" className="mb-4">
-                                        <Select
-                                            value={
-                                                isMimoTtsModel(config.audioModel)
-                                                    ? config.mimoTtsFormat
-                                                    : glmTts
-                                                      ? normalizeGlmTtsFormat(config.glmTtsFormat)
-                                                      : miniMaxTts
-                                                        ? normalizeMiniMaxTtsFormat(config.miniMaxTtsFormat)
-                                                        : grokTts
-                                                          ? normalizeGrokTtsFormat(config.grokTtsFormat)
-                                                          : config.audioFormat
-                                            }
-                                            options={isMimoTtsModel(config.audioModel) ? [...mimoTtsFormatOptions] : glmTts ? glmTtsFormatOptions : miniMaxTts ? miniMaxTtsFormatOptions : grokTts ? grokTtsFormatOptions : audioFormatOptions}
-                                            onChange={(value) =>
-                                                isMimoTtsModel(config.audioModel) ? updateConfig("mimoTtsFormat", value) : updateConfig(glmTts ? "glmTtsFormat" : miniMaxTts ? "miniMaxTtsFormat" : grokTts ? "grokTtsFormat" : "audioFormat", value)
-                                            }
-                                        />
-                                    </Form.Item>
-                                ) : null}
-                                {!geminiTts && !isMimoTtsModel(config.audioModel) ? (
-                                    <Form.Item label="默认音频语速" className="mb-4">
-                                        <Input
-                                            type="number"
-                                            min={glmTts || miniMaxTts ? 0.5 : grokTts ? 0.7 : 0.25}
-                                            max={glmTts || miniMaxTts ? 2 : grokTts ? 1.5 : 4}
-                                            step={0.05}
-                                            value={glmTts ? config.glmTtsSpeed : miniMaxTts ? config.miniMaxTtsSpeed : grokTts ? config.grokTtsSpeed : config.audioSpeed}
-                                            onChange={(event) => updateConfig(glmTts ? "glmTtsSpeed" : miniMaxTts ? "miniMaxTtsSpeed" : grokTts ? "grokTtsSpeed" : "audioSpeed", event.target.value)}
-                                            onBlur={(event) =>
-                                                updateConfig(
-                                                    glmTts ? "glmTtsSpeed" : miniMaxTts ? "miniMaxTtsSpeed" : grokTts ? "grokTtsSpeed" : "audioSpeed",
-                                                    glmTts
-                                                        ? normalizeGlmTtsSpeed(event.target.value)
-                                                        : miniMaxTts
-                                                          ? normalizeMiniMaxTtsSpeed(event.target.value)
-                                                          : grokTts
-                                                            ? normalizeGrokTtsSpeed(event.target.value)
-                                                            : normalizeAudioSpeedValue(event.target.value),
-                                                )
-                                            }
-                                        />
-                                    </Form.Item>
-                                ) : null}
+                                <Form.Item label="默认音频格式" className="mb-4">
+                                    <Select value={config.audioFormat} options={audioFormatOptions} onChange={(value) => updateConfig("audioFormat", value)} />
+                                </Form.Item>
+                                <Form.Item label="默认音频语速" className="mb-4">
+                                    <Input
+                                        type="number"
+                                        min={0.25}
+                                        max={4}
+                                        step={0.05}
+                                        value={config.audioSpeed}
+                                        onChange={(event) => updateConfig("audioSpeed", event.target.value)}
+                                        onBlur={(event) => updateConfig("audioSpeed", normalizeAudioSpeedValue(event.target.value))}
+                                    />
+                                </Form.Item>
                             </div>
                             <Form.Item label="已有内容的节点再次生成时" className="mb-4">
                                 <Radio.Group
@@ -608,11 +410,9 @@ export function AppPreferencesPanel({ active }: { active: boolean }) {
                                 <FeatureSwitch title="Codex CLI 兼容模式" description="开启后减少不兼容参数，并追加防提示词改写前缀。" checked={Boolean(config.codexCli)} onChange={(checked) => updateConfig("codexCli", checked ? "1" : "")} />
                                 <FeatureSwitch title="视频音频生成" description="视频默认生成同步音频。" checked={config.videoGenerateAudio === "true"} onChange={(checked) => updateConfig("videoGenerateAudio", String(checked))} />
                             </div>
-                            {(!isMimoTtsModel(config.audioModel) || isMimoPresetTtsModel(config.audioModel) || isMimoVoiceCloneModel(config.audioModel)) && !glmTts && !grokTts && !miniMaxTts ? (
-                                <Form.Item label="默认音频指令" className="mb-4">
-                                    <Input.TextArea rows={2} value={config.audioInstructions} placeholder="例如：自然、温暖、适合旁白。" onChange={(event) => updateConfig("audioInstructions", event.target.value)} />
-                                </Form.Item>
-                            ) : null}
+                            <Form.Item label="默认音频指令" className="mb-4">
+                                <Input.TextArea rows={2} value={config.audioInstructions} placeholder="例如：自然、温暖、适合旁白。" onChange={(event) => updateConfig("audioInstructions", event.target.value)} />
+                            </Form.Item>
                             <Form.Item label="系统提示词" className="mb-0">
                                 <Input.TextArea rows={3} value={config.systemPrompt} placeholder="例如：你是一位擅长电影感写实摄影的视觉导演。" onChange={(event) => updateConfig("systemPrompt", event.target.value)} />
                             </Form.Item>
@@ -628,11 +428,6 @@ export function AppPreferencesPanel({ active }: { active: boolean }) {
             {nestedSelectors}
         </>
     );
-}
-
-/** @deprecated 使用账户中心内的 AppPreferencesPanel */
-export function AppConfigModal() {
-    return null;
 }
 
 function FeatureSwitch({ title, description, checked, onChange }: { title: string; description: string; checked: boolean; onChange: (checked: boolean) => void }) {

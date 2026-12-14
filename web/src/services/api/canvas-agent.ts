@@ -1,10 +1,7 @@
-import { LOGIN_REQUIRED_MESSAGE } from "@/lib/auth-gate";
-import { mimoTextModels } from "@/lib/mimo-tts";
-import { dataUrlToGeminiInlineData, geminiErrorMessage, isGeminiConfig } from "@/lib/gemini";
-import { aiApiUrl, aiHeaders, ImageRequestError, isEventStreamResponse, readJsonServerSentEvents, refreshRemoteUser } from "@/services/api/image";
+import { dataUrlToGeminiInlineData, isGeminiConfig } from "@/lib/gemini";
+import { refreshRemoteUser } from "@/services/api/image";
 import { imageToDataUrl } from "@/services/image-storage";
-import { channelProtocolForConfig, type AiConfig } from "@/stores/use-config-store";
-import { tokenDanceRecoveryMessage } from "./protocols/tokendance";
+import type { AiConfig } from "@/stores/use-config-store";
 import type { CanvasAgentContextUsage, CanvasAgentProtocolMessage, CanvasAgentToolCall, CanvasAgentToolMode } from "@/app/(user)/canvas/types";
 import type { CanvasAgentToolDefinition } from "@/app/(user)/canvas/agent/canvas-agent-tools";
 import { CANVAS_AGENT_COMPACTION_PREFIX, calibrateCanvasAgentTokenEstimate, estimateCanvasAgentInputTokens } from "@/app/(user)/canvas/agent/canvas-agent-memory";
@@ -34,62 +31,6 @@ type RequestCanvasAgentTurnInput = {
     signal?: AbortSignal;
 };
 
-type AiErrorPayload = {
-    code?: number | string;
-    msg?: string;
-    error?: { code?: string; type?: string; message?: string };
-};
-
-type ChatCompletionPayload = AiErrorPayload & {
-    usage?: { prompt_tokens?: number };
-    choices?: Array<{
-        finish_reason?: string | null;
-        message?: {
-            content?: string | null;
-            reasoning_content?: string | null;
-            tool_calls?: Array<{
-                id?: string;
-                function?: { name?: string; arguments?: unknown };
-            }>;
-        };
-    }>;
-    data?: {
-        usage?: { prompt_tokens?: number };
-        choices?: Array<{
-            finish_reason?: string | null;
-            message?: {
-                content?: string | null;
-                reasoning_content?: string | null;
-                tool_calls?: Array<{
-                    id?: string;
-                    function?: { name?: string; arguments?: unknown };
-                }>;
-            };
-        }>;
-    };
-};
-
-type ResponsesOutputItem = Record<string, unknown> & {
-    type?: string;
-    id?: string;
-    call_id?: string;
-    name?: string;
-    arguments?: unknown;
-    content?: Array<{ type?: string; text?: string }>;
-    summary?: Array<{ type?: string; text?: string }>;
-};
-
-type ResponsesResult = {
-    id?: string;
-    status?: string;
-    incomplete_details?: { reason?: string } | null;
-    output_text?: string;
-    output?: ResponsesOutputItem[];
-    usage?: { input_tokens?: number };
-};
-
-type ResponsesPayload = AiErrorPayload & ResponsesResult & { data?: ResponsesResult };
-
 class CanvasAgentRequestError extends Error {
     status: number;
     code?: string;
@@ -103,19 +44,6 @@ class CanvasAgentRequestError extends Error {
 }
 
 type CanvasAgentAiConfig = AiConfig & { textReasoningEnabled?: boolean; textStreaming?: boolean; skipTokenCalibration?: boolean; canvasVideoAnalysisId?: string; onTextDelta?: (delta: string | null) => void };
-
-function applyCanvasAgentReasoning(body: Record<string, unknown>, config: CanvasAgentAiConfig, mode: "chat" | "responses" | "gemini") {
-    if (!config.textReasoningEnabled) {
-        if (mode === "chat" && config.model.toLowerCase().includes("deepseek")) {
-            body.thinking = { type: "disabled" };
-        }
-        return;
-    }
-    if (mode === "responses") body.reasoning = { effort: "high" };
-    else if (mode === "gemini") body.generationConfig = { ...((body.generationConfig as Record<string, unknown> | undefined) || {}), thinkingConfig: config.model.toLowerCase().includes("2.5") ? { thinkingBudget: -1 } : { thinkingLevel: "high" } };
-    else if (channelProtocolForConfig(config) === "mimo") body.thinking = { type: "enabled" };
-    else body.reasoning_effort = "high";
-}
 
 export async function requestCanvasAgentTurn(input: RequestCanvasAgentTurnInput): Promise<CanvasAgentModelTurn> {
     const requestConfig = {
@@ -284,236 +212,119 @@ export async function requestCanvasAgentCheckpoint(input: {
 }
 
 async function requestCompletion(config: CanvasAgentAiConfig, systemPrompt: string, messages: CanvasAgentProtocolMessage[], tools: CanvasAgentToolDefinition[], jsonSchema?: Record<string, unknown>, signal?: AbortSignal, onReasoning?: RequestCanvasAgentTurnInput["onReasoning"]) {
-    if (config.apiMode === "responses") return requestResponsesCompletion(config, systemPrompt, messages, tools, jsonSchema, signal, onReasoning);
-    if (isGeminiConfig(config)) return requestGeminiCompletion(config, systemPrompt, messages, tools, jsonSchema, signal, onReasoning);
-    const body: Record<string, unknown> = {
-        model: config.model,
-        messages: [{ role: "system", content: systemPrompt }, ...messages.map(toRequestMessage)],
-        ...(config.textStreaming === true ? { stream: true } : {}),
+    signal?.throwIfAborted();
+    const model = (config.textModel || config.model).trim();
+    const resolved = {
+        ...config,
+        model,
+        activeChannelId: config.textChannelId || config.activeChannelId,
+        textChannelId: config.textChannelId,
     };
-    if (config.textStreaming) body.stream_options = { include_usage: true };
-    if (tools.length) {
-        body.tools = tools;
-        body.tool_choice = "auto";
-    }
-    if (jsonSchema) body.response_format = { type: "json_schema", json_schema: { name: "canvas_agent_actions", schema: jsonSchema } };
-    applyCanvasAgentReasoning(body, config, "chat");
-
-    const url = aiApiUrl(config, "/chat/completions");
-    const response = await fetch(url, {
-        method: "POST",
-        headers: {
-            ...aiHeaders(config, "application/json"),
-            ...(config.canvasVideoAnalysisId && url.startsWith("/api/v1/") ? { "X-Canvas-Node-Request": "true" } : {}),
-        },
-        body: JSON.stringify(body),
-        signal,
-    });
-    let payload: ChatCompletionPayload;
-    let rawText = "";
-    const streaming = config.textStreaming && response.ok && isEventStreamResponse(response);
-    if (streaming) {
-        let content = "";
-        let reasoningContent = "";
-        let finishReason = "";
-        let usage: ChatCompletionPayload["usage"];
-        const toolCalls: Array<{ id?: string; function: { name: string; arguments: string } }> = [];
-        await readCanvasAgentStream(response, (event) => {
-            if (event.usage) usage = event.usage as ChatCompletionPayload["usage"];
-            const choice = (event.choices as Array<{
-                delta?: {
-                    content?: string;
-                    reasoning_content?: string;
-                    tool_calls?: Array<{ index?: number; id?: string; function?: { name?: string; arguments?: string } }>;
-                };
-                finish_reason?: string | null;
-            }> | undefined)?.[0];
-            if (!choice) return;
-            if (choice.delta?.tool_calls?.length) config.onTextDelta?.(null);
-            if (typeof choice.delta?.content === "string") {
-                content += choice.delta.content;
-                config.onTextDelta?.(choice.delta.content);
-            }
-            if (typeof choice.delta?.reasoning_content === "string") {
-                reasoningContent += choice.delta.reasoning_content;
-                onReasoning?.(choice.delta.reasoning_content);
-            }
-            if (typeof choice.finish_reason === "string") finishReason = choice.finish_reason;
-            for (const fragment of choice.delta?.tool_calls || []) {
-                const index = typeof fragment.index === "number" ? fragment.index : toolCalls.length;
-                const call: (typeof toolCalls)[number] = toolCalls[index] || { function: { name: "", arguments: "" } };
-                if (fragment.id) call.id = fragment.id;
-                if (fragment.function?.name) call.function.name += fragment.function.name;
-                if (fragment.function?.arguments) call.function.arguments += fragment.function.arguments;
-                toolCalls[index] = call;
-            }
+    const chatMessages = [{ role: "system", content: systemPrompt }, ...messages.map(toRequestMessage)];
+    const prompt = promptFromAgentMessages(chatMessages) || systemPrompt.slice(0, 200) || "文本生成";
+    const needsAgent = tools.length > 0 || Boolean(jsonSchema);
+    const thinkingLevel = config.textReasoningEnabled ? "high" : "off";
+    try {
+        const { runCanvasTextTask } = await import("@/services/api/generation-task");
+        let streamed = "";
+        const task = await runCanvasTextTask({
+            config: resolved,
+            model,
+            prompt,
+            systemPrompt,
+            textHistory: chatMessages,
+            thinkingLevel,
+            ...(needsAgent ? { agentRequests: await buildCanvasTextAgentRequests(resolved, systemPrompt, messages, tools, jsonSchema) } : {}),
+            signal,
+            onTextDelta: config.onTextDelta
+                ? (text) => {
+                    const next = text || "";
+                    const delta = next.startsWith(streamed) ? next.slice(streamed.length) : next;
+                    streamed = next;
+                    if (delta) config.onTextDelta?.(delta);
+                }
+                : undefined,
         });
-        if (!finishReason) throw new CanvasAgentRequestError("文本模型流式响应未完成", response.status);
-        payload = {
-            usage,
-            choices: [{
-                finish_reason: finishReason,
-                message: { content, reasoning_content: reasoningContent || undefined, tool_calls: toolCalls },
-            }],
+        const content = typeof task.text === "string" ? task.text : "";
+        const reasoning = typeof task.reasoning === "string" ? task.reasoning : "";
+        const parsedTools = toolCallsFromTask(task.toolCalls);
+        if (parsedTools.toolCalls.length) config.onTextDelta?.(null);
+        else if (content && content !== streamed) {
+            const delta = content.startsWith(streamed) ? content.slice(streamed.length) : content;
+            if (delta) config.onTextDelta?.(delta);
+        }
+        if (reasoning) onReasoning?.(reasoning + "\n\n");
+        const usage = task.usage && typeof task.usage === "object" ? task.usage as { prompt_tokens?: number; input_tokens?: number } : undefined;
+        const inputTokens = usage?.prompt_tokens || usage?.input_tokens;
+        if (!config.skipTokenCalibration) calibrateCanvasAgentTokenEstimate(canvasAgentTokenCalibrationKey(resolved), { systemPrompt, messages, tools }, inputTokens);
+        if (!config.canvasVideoAnalysisId) refreshRemoteUser(resolved);
+        return {
+            content,
+            ...(reasoning ? { reasoningContent: reasoning } : {}),
+            ...(parsedTools.toolError ? { toolError: parsedTools.toolError } : {}),
+            toolCalls: parsedTools.toolCalls,
         };
-    } else {
-        ({ payload, rawText } = await readResponsePayload<ChatCompletionPayload>(response));
+    } catch (error) {
+        if (error instanceof DOMException && error.name === "AbortError") throw error;
+        throw asCanvasAgentError(error);
     }
-    const choice = payload.choices?.[0] || payload.data?.choices?.[0];
-    const message = choice?.message;
-    if (!response.ok || (typeof payload.code === "number" && payload.code !== 0) || (typeof payload.code === "string" && payload.code !== "0" && !message)) {
-        throw new CanvasAgentRequestError(
-            tokenDanceRecoveryMessage(channelProtocolForConfig(config) === "tokendance" ? response.headers.get("TokenDance-Recovery-Action") : null)
-                || readError(payload, response.status, rawText),
-            response.status,
-            readErrorCode(payload),
-        );
-    }
-    if (!message) throw new CanvasAgentRequestError(readError(payload, response.status) || "文本模型没有返回内容", response.status);
-    if (choice?.finish_reason && /^(?:length|content_filter|max_tokens)$/i.test(choice.finish_reason)) {
-        throw new CanvasAgentRequestError("文本模型输出未完成：" + choice.finish_reason, response.status);
-    }
-    if (message.reasoning_content) onReasoning?.(streaming ? "\n\n" : message.reasoning_content + "\n\n");
-    const normalizedModel = config.model.trim().toLowerCase();
-    const preservesReasoningContent = normalizedModel.startsWith("glm-") || mimoTextModels.some((model) => model === normalizedModel);
-    const reasoningContent = preservesReasoningContent && typeof message.reasoning_content === "string" ? message.reasoning_content : undefined;
-
-    const inputTokens = payload.usage?.prompt_tokens || payload.data?.usage?.prompt_tokens;
-    if (!config.skipTokenCalibration) calibrateCanvasAgentTokenEstimate(canvasAgentTokenCalibrationKey(config), { systemPrompt, messages, tools }, inputTokens);
-    if (!config.canvasVideoAnalysisId) refreshRemoteUser(config);
-    let toolError: string | undefined;
-    const toolCalls = (message.tool_calls || []).flatMap((toolCall, index) => {
-        const name = toolCall.function?.name?.trim();
-        if (!name) {
-            toolError = MISSING_TOOL_NAME_ERROR;
-            return [];
-        }
-        return [
-            {
-                id: toolCall.id || "tool-call-" + index,
-                name,
-                ...parseToolArguments(toolCall.function?.arguments),
-            },
-        ];
-    });
-    return {
-        content: typeof message.content === "string" ? message.content : "",
-        ...(reasoningContent !== undefined ? { reasoningContent } : {}),
-        ...(toolError ? { toolError } : {}),
-        toolCalls,
-    };
 }
 
-async function requestResponsesCompletion(config: CanvasAgentAiConfig, systemPrompt: string, messages: CanvasAgentProtocolMessage[], tools: CanvasAgentToolDefinition[], jsonSchema?: Record<string, unknown>, signal?: AbortSignal, onReasoning?: RequestCanvasAgentTurnInput["onReasoning"]) {
-    const body: Record<string, unknown> = {
-        model: config.model,
-        instructions: systemPrompt,
-        input: messages.flatMap(toResponsesInput),
-        store: false,
-        include: ["reasoning.encrypted_content"],
-    };
-    if (config.textStreaming) body.stream = true;
+function asCanvasAgentError(error: unknown) {
+    if (error instanceof CanvasAgentRequestError) return error;
+    const message = error instanceof Error ? error.message : "文本模型请求失败";
+    const status = Number(/HTTP\s+(\d+)/.exec(message)?.[1] || 400);
+    return new CanvasAgentRequestError(message, Number.isFinite(status) ? status : 400);
+}
+
+function promptFromAgentMessages(messages: Array<{ role?: string; content?: unknown }>) {
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+        if (messages[index].role === "system") continue;
+        const content = messages[index].content;
+        if (typeof content === "string" && content.trim()) return content.trim();
+        if (Array.isArray(content)) {
+            const text = content.map((part) => part && typeof part === "object" && "text" in part ? String((part as { text?: string }).text || "") : "").join("").trim();
+            if (text) return text;
+        }
+    }
+    return "";
+}
+
+async function buildCanvasTextAgentRequests(config: CanvasAgentAiConfig, systemPrompt: string, messages: CanvasAgentProtocolMessage[], tools: CanvasAgentToolDefinition[], jsonSchema?: Record<string, unknown>) {
+    const chatMessages = [{ role: "system", content: systemPrompt }, ...messages.map(toRequestMessage)];
+    const chatCompletion: Record<string, unknown> = { messages: chatMessages };
     if (tools.length) {
-        body.tools = tools.map((tool) => ({ type: "function", ...tool.function }));
-        body.tool_choice = "auto";
+        chatCompletion.tools = tools;
+        chatCompletion.tool_choice = "auto";
     }
-    if (jsonSchema) body.text = { format: { type: "json_schema", name: "canvas_agent_actions", schema: jsonSchema } };
-    applyCanvasAgentReasoning(body, config, "responses");
-
-    const url = aiApiUrl(config, "/responses");
-    const response = await fetch(url, {
-        method: "POST",
-        headers: {
-            ...aiHeaders(config, "application/json"),
-            ...(config.canvasVideoAnalysisId && url.startsWith("/api/v1/") ? { "X-Canvas-Node-Request": "true" } : {}),
+    if (jsonSchema) chatCompletion.response_format = { type: "json_schema", json_schema: { name: "canvas_agent_actions", schema: jsonSchema } };
+    const requests: Record<string, unknown> = {
+        canonical: {
+            messages: chatMessages,
+            tools: tools.map((tool) => tool.function),
+            toolChoice: tools.length ? "auto" : undefined,
+            systemPrompt,
         },
-        body: JSON.stringify(body),
-        signal,
-    });
-    let payload: ResponsesPayload;
-    let rawText = "";
-    const streamedReasoning = new Set<string>();
-    let reasoningPart = "";
-    if (config.textStreaming && response.ok && isEventStreamResponse(response)) {
-        let terminal: ResponsesPayload | undefined;
-        await readCanvasAgentStream(response, (event) => {
-            if (event.type === "response.output_item.added" && (event.item as ResponsesOutputItem | undefined)?.type === "function_call") config.onTextDelta?.(null);
-            if (event.type === "response.output_text.delta" && typeof event.delta === "string") config.onTextDelta?.(event.delta);
-            if (onReasoning && typeof event.delta === "string" && event.delta &&
-                (event.type === "response.reasoning_summary_text.delta" || event.type === "response.reasoning_text.delta")) {
-                const source = event.type === "response.reasoning_summary_text.delta" ? "summary" : "content";
-                const part = `${event.output_index}:${source}:${event.summary_index ?? event.content_index ?? 0}`;
-                onReasoning((reasoningPart && reasoningPart !== part ? "\n\n" : "") + event.delta);
-                streamedReasoning.add(part);
-                reasoningPart = part;
-            }
-            if (
-                ["response.completed", "response.incomplete", "response.failed"].includes(String(event.type))
-                && event.response && typeof event.response === "object"
-            ) terminal = event.response as ResponsesPayload;
-        });
-        if (!terminal) throw new CanvasAgentRequestError("文本模型流式响应未完成", response.status);
-        payload = terminal;
-    } else {
-        ({ payload, rawText } = await readResponsePayload<ResponsesPayload>(response));
-    }
-    const result = payload.output ? payload : payload.data;
-    if (!response.ok || (typeof payload.code === "number" && payload.code !== 0) || (typeof payload.code === "string" && payload.code !== "0" && !result)) {
-        throw new CanvasAgentRequestError(
-            tokenDanceRecoveryMessage(channelProtocolForConfig(config) === "tokendance" ? response.headers.get("TokenDance-Recovery-Action") : null)
-                || readError(payload, response.status, rawText),
-            response.status,
-            readErrorCode(payload),
-        );
-    }
-    if (payload.error) {
-        const error = new CanvasAgentRequestError(readError(payload, response.status), response.status, readErrorCode(payload));
-        if (isCanvasAgentContextLimitError(error)) throw error;
-    }
-    if (!result) throw new CanvasAgentRequestError(readError(payload, response.status) || "文本模型没有返回内容", response.status);
-    const responseStatus = result.status?.toLowerCase();
-    const incompleteReason = result.incomplete_details?.reason;
-    if (incompleteReason || (responseStatus && ["incomplete", "failed", "cancelled", "in_progress", "queued"].includes(responseStatus))) {
-        throw new CanvasAgentRequestError("文本模型输出未完成：" + (responseStatus || incompleteReason) + (responseStatus && incompleteReason ? "（" + incompleteReason + "）" : ""), response.status);
-    }
-    const output = result.output || [];
-    if (onReasoning) {
-        const reasoning = output.flatMap((item, index) => item.type === "reasoning" ? [
-            ...(item.summary || []).map((part, partIndex) =>
-                streamedReasoning.has(`${index}:summary:${partIndex}`) ? undefined : part.text),
-            ...(item.content || []).map((part, partIndex) =>
-                streamedReasoning.has(`${index}:content:${partIndex}`) ? undefined : part.text),
-        ] : []).filter(Boolean).join("\n\n");
-        if (reasoningPart) onReasoning("\n\n");
-        if (reasoning) onReasoning(reasoning + "\n\n");
-    }
-    const toolCalls: CanvasAgentToolCall[] = [];
-    let toolError: string | undefined;
-    const responseItems = output.flatMap((item, index) => {
-        if (item.type !== "function_call") return [item];
-        const name = typeof item.name === "string" ? item.name.trim() : "";
-        if (!name) {
-            toolError = MISSING_TOOL_NAME_ERROR;
-            return [];
-        }
-        const parsedArguments = parseToolArguments(item.arguments);
-        toolCalls.push({ id: item.call_id || item.id || `response-tool-${index}`, name, ...parsedArguments });
-        return [parsedArguments.argumentsError || typeof item.arguments !== "string"
-            ? { ...item, arguments: JSON.stringify(parsedArguments.arguments) }
-            : item];
-    });
-    const inputTokens = result.usage?.input_tokens;
-    if (!config.skipTokenCalibration) calibrateCanvasAgentTokenEstimate(canvasAgentTokenCalibrationKey(config), { systemPrompt, messages, tools }, inputTokens);
-    if (!config.canvasVideoAnalysisId) refreshRemoteUser(config);
-    return {
-        content: typeof result.output_text === "string" ? result.output_text : output.flatMap((item) => item.type === "message" ? item.content || [] : []).map((item) => item.type === "output_text" && typeof item.text === "string" ? item.text : "").join(""),
-        responseItems,
-        toolCalls,
-        ...(toolError ? { toolError } : {}),
+        chatCompletion,
     };
+    if (config.apiMode === "responses") {
+        const responses: Record<string, unknown> = {
+            instructions: systemPrompt,
+            input: messages.flatMap(toResponsesInput),
+            store: false,
+        };
+        if (tools.length) {
+            responses.tools = tools.map((tool) => ({ type: "function", ...tool.function }));
+            responses.tool_choice = "auto";
+        }
+        if (jsonSchema) responses.text = { format: { type: "json_schema", name: "canvas_agent_actions", schema: jsonSchema } };
+        requests.responses = responses;
+    }
+    if (isGeminiConfig(config)) requests.gemini = await buildGeminiAgentBody(config, systemPrompt, messages, tools, jsonSchema);
+    return requests;
 }
 
-async function requestGeminiCompletion(config: CanvasAgentAiConfig, systemPrompt: string, messages: CanvasAgentProtocolMessage[], tools: CanvasAgentToolDefinition[], jsonSchema?: Record<string, unknown>, signal?: AbortSignal, onReasoning?: RequestCanvasAgentTurnInput["onReasoning"]) {
+async function buildGeminiAgentBody(config: CanvasAgentAiConfig, systemPrompt: string, messages: CanvasAgentProtocolMessage[], tools: CanvasAgentToolDefinition[], jsonSchema?: Record<string, unknown>) {
     const contents = await Promise.all(messages.filter((message) => message.role !== "system").map(async (message) => {
         if (message.role === "assistant") {
             return {
@@ -534,94 +345,29 @@ async function requestGeminiCompletion(config: CanvasAgentAiConfig, systemPrompt
         return { role: "user", parts };
     }));
     const extraSystemParts = messages.flatMap((message) => message.role !== "system" ? [] : typeof message.content === "string" ? [{ text: message.content }] : message.content.flatMap((part) => part.type === "text" ? [{ text: part.text }] : []));
-    const body = {
+    return {
         model: config.model,
-        ...(config.textStreaming === true ? { stream: true } : {}),
         systemInstruction: { parts: [{ text: systemPrompt }, ...extraSystemParts] },
         contents,
         ...(tools.length ? { tools: [{ functionDeclarations: tools.map((tool) => tool.function) }] } : {}),
         ...(jsonSchema ? { generationConfig: { responseFormat: { text: { mimeType: "application/json", schema: jsonSchema } } } } : {}),
     };
-    applyCanvasAgentReasoning(body, config, "gemini");
-    const proxyUrl = aiApiUrl(config, "/chat/completions");
-    if (!proxyUrl.startsWith("/api/")) throw new Error(LOGIN_REQUIRED_MESSAGE);
-    const response = await fetch(proxyUrl, {
-        method: "POST",
-        headers: {
-            ...aiHeaders(config, "application/json"),
-            ...(config.canvasVideoAnalysisId ? {
-                "X-Canvas-Node-Request": "true",
-                "X-Canvas-Video-Analysis-ID": config.canvasVideoAnalysisId,
-            } : {}),
-        },
-        body: JSON.stringify(body),
-        signal,
-    });
-    let payload: Record<string, unknown>;
-    let rawText = "";
-    const streaming = config.textStreaming && response.ok && isEventStreamResponse(response);
-    if (streaming) {
-        const parts: Array<Record<string, unknown>> = [];
-        let finishReason: string | undefined;
-        let usageMetadata: unknown;
-        await readCanvasAgentStream(response, (event) => {
-            const blockReason = (event.promptFeedback as { blockReason?: string } | undefined)?.blockReason;
-            if (blockReason) throw new CanvasAgentRequestError(blockReason, response.status);
-            const candidates = Array.isArray(event.candidates) ? event.candidates as Array<Record<string, unknown>> : [];
-            for (const candidate of candidates) {
-                const contentParts = (candidate.content as { parts?: unknown } | undefined)?.parts;
-                if (Array.isArray(contentParts)) {
-                    for (const part of contentParts as Array<Record<string, unknown>>) {
-                        parts.push(part);
-                        if (part.functionCall) config.onTextDelta?.(null);
-                        if (part.thought === true && typeof part.text === "string") onReasoning?.(part.text);
-                        else if (typeof part.text === "string") config.onTextDelta?.(part.text);
-                    }
-                }
-                if (typeof candidate.finishReason === "string") finishReason = candidate.finishReason;
-            }
-            if (event.usageMetadata) usageMetadata = event.usageMetadata;
-        });
-        if (!finishReason) throw new CanvasAgentRequestError("文本模型流式响应未完成", response.status);
-        payload = { candidates: [{ content: { parts }, finishReason }], usageMetadata };
-    } else {
-        ({ payload, rawText } = await readResponsePayload<Record<string, unknown>>(response));
-    }
-    if (!response.ok) throw new CanvasAgentRequestError(geminiErrorMessage(payload, rawText || "文本模型请求失败"), response.status, geminiErrorCode(payload));
-    const candidates = Array.isArray(payload.candidates) ? payload.candidates as Array<Record<string, unknown>> : [];
-    const incompleteReason = candidates.map((candidate) => candidate.finishReason).find((reason) => typeof reason === "string" && /^(?:MAX_TOKENS|SAFETY|RECITATION|BLOCKLIST|PROHIBITED_CONTENT|SPII|MALFORMED_FUNCTION_CALL|UNEXPECTED_TOOL_CALL|TOO_MANY_TOOL_CALLS)$/i.test(reason));
-    if (typeof incompleteReason === "string") {
-        throw new CanvasAgentRequestError("文本模型输出未完成：" + incompleteReason, response.status);
-    }
-    const parts = candidates.flatMap((candidate) => {
-        const content = candidate.content && typeof candidate.content === "object" ? candidate.content as Record<string, unknown> : {};
-        return Array.isArray(content.parts) ? content.parts as Array<Record<string, unknown>> : [];
-    });
-    if (!parts.length) throw new CanvasAgentRequestError(geminiErrorMessage(payload, "文本模型没有返回内容"), response.status);
-    if (onReasoning) {
-        const reasoning = parts.map((part) => part.thought === true && typeof part.text === "string" ? part.text : "").join("");
-        if (reasoning) onReasoning(streaming ? "\n\n" : reasoning + "\n\n");
-    }
-    const usageMetadata = payload.usageMetadata && typeof payload.usageMetadata === "object" ? payload.usageMetadata as Record<string, unknown> : {};
-    const inputTokens = typeof usageMetadata.promptTokenCount === "number" ? usageMetadata.promptTokenCount : undefined;
-    if (!config.skipTokenCalibration) calibrateCanvasAgentTokenEstimate(canvasAgentTokenCalibrationKey(config), { systemPrompt, messages, tools }, inputTokens);
-    if (!config.canvasVideoAnalysisId) refreshRemoteUser(config);
+}
+
+function toolCallsFromTask(value: unknown) {
+    if (!Array.isArray(value)) return { toolCalls: [] as CanvasAgentToolCall[] };
     let toolError: string | undefined;
-    const toolCalls = parts.flatMap((part, index) => {
-        const call = part.functionCall && typeof part.functionCall === "object" ? part.functionCall as Record<string, unknown> : null;
-        if (!call) return [];
-        const name = typeof call.name === "string" ? call.name.trim() : "";
+    const toolCalls = value.flatMap((item, index) => {
+        if (!item || typeof item !== "object") return [];
+        const call = item as { id?: string; name?: string; arguments?: unknown; function?: { name?: string; arguments?: unknown } };
+        const name = (call.name || call.function?.name || "").trim();
         if (!name) {
             toolError = MISSING_TOOL_NAME_ERROR;
             return [];
         }
-        return [{ id: `gemini-tool-${index}`, name, ...parseToolArguments(call.args) }];
+        return [{ id: call.id || "tool-call-" + index, name, ...parseToolArguments(call.arguments ?? call.function?.arguments) }];
     });
-    return {
-        content: parts.map((part) => typeof part.text === "string" && (!onReasoning || part.thought !== true) ? part.text : "").join(""),
-        ...(toolError ? { toolError } : {}),
-        toolCalls,
-    };
+    return { toolCalls, ...(toolError ? { toolError } : {}) };
 }
 
 function canvasAgentJsonSchema(tools: CanvasAgentToolDefinition[]): Record<string, unknown> {
@@ -709,45 +455,6 @@ function parseToolArguments(value: unknown): Pick<CanvasAgentToolCall, "argument
             : { arguments: {}, argumentsError: "工具 arguments 必须是 JSON 对象" };
     } catch {
         return { arguments: {}, argumentsError: "工具 arguments 不是合法 JSON" };
-    }
-}
-
-function readError(payload: AiErrorPayload, status: number, rawText = "") {
-    return payload.error?.message || payload.msg || rawText || (status ? "文本模型请求失败：" + status : "文本模型请求失败");
-}
-
-function readErrorCode(payload: AiErrorPayload) {
-    return payload.error?.code || payload.error?.type || (typeof payload.code === "string" ? payload.code : undefined);
-}
-
-function geminiErrorCode(payload: Record<string, unknown>) {
-    const error = payload.error && typeof payload.error === "object" ? payload.error as Record<string, unknown> : {};
-    return typeof error.code === "string" ? error.code : typeof error.status === "string" ? error.status : undefined;
-}
-
-async function readCanvasAgentStream(response: Response, onEvent: (event: Record<string, unknown>) => void) {
-    try {
-        await readJsonServerSentEvents(response, onEvent);
-    } catch (error) {
-        if (error instanceof Error && error.name === "AbortError") throw error;
-        if (error instanceof CanvasAgentRequestError) throw error;
-        let code: string | undefined;
-        if (error instanceof ImageRequestError && error.detail) {
-            try {
-                const detail = JSON.parse(error.detail) as AiErrorPayload & Record<string, unknown>;
-                code = readErrorCode(detail) || geminiErrorCode(detail);
-            } catch { /* 保留原始错误信息 */ }
-        }
-        throw new CanvasAgentRequestError(error instanceof Error ? error.message : "流式响应读取失败", response.status, code);
-    }
-}
-
-async function readResponsePayload<T extends object>(response: Response) {
-    const rawText = await response.text();
-    try {
-        return { payload: (rawText ? JSON.parse(rawText) : {}) as T, rawText };
-    } catch {
-        return { payload: {} as T, rawText };
     }
 }
 

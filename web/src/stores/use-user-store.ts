@@ -69,19 +69,15 @@ export const useUserStore = create<UserStore>()(
             },
             clearLocalSession: () => {
                 clearTokens();
-                set({ token: "", refreshToken: "", user: null, status: "anonymous", isReady: true, isLoading: false });
+                set({
+                    token: "",
+                    refreshToken: "",
+                    user: null,
+                    status: "anonymous",
+                    isReady: true,
+                    isLoading: false,
+                });
                 runAccountSessionSideEffects("clear");
-            },
-            clearSession: async () => {
-                const token = get().token;
-                if (token) {
-                    try {
-                        await logout(token);
-                    } catch {
-                        /* 本地仍清除会话 */
-                    }
-                }
-                get().clearLocalSession();
             },
             hydrateUser: async () => {
                 const { bootstrapAuthSession } = await import("@/lib/auth-session");

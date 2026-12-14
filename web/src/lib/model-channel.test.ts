@@ -1,53 +1,32 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { directAIProviderForProtocol, modelChannelApiKeyUrls, modelChannelDefaultBaseUrls, modelChannelProtocolOptions } from "./model-channel";
 
-test("built-in protocol options retain both settings panels' labels and order", () => {
+import { isWorkflowProviderProtocol, localApiFormatOptions, modelChannelDefaultBaseUrls, modelChannelProtocolOptions, workflowProviderFromProtocol } from "./model-channel";
+
+test("model channel protocols are connection catalog formats", () => {
     assert.deepEqual(modelChannelProtocolOptions, [
         { label: "OpenAI", value: "openai" },
         { label: "Gemini", value: "gemini" },
-        { label: "Grok2API", value: "grok2api" },
-        { label: "MiniMax & METASO", value: "minimax" },
-        { label: "APIMart", value: "apimart" },
-        { label: "TokenDance", value: "tokendance" },
-        { label: "RunningHub", value: "runninghub" },
-        { label: "ComfyUI", value: "comfyui" },
-        { label: "AutoDL", value: "autodl" },
-        { label: "火山方舟", value: "ark" },
-        { label: "KIE", value: "kie" },
-        { label: "MiMo", value: "mimo" },
     ]);
+    assert.equal(modelChannelDefaultBaseUrls.openai, "https://api.openai.com");
+    assert.equal(modelChannelDefaultBaseUrls.gemini, "https://generativelanguage.googleapis.com");
 });
 
-test("built-in protocols retain all existing default URLs and API Key links", () => {
-    assert.deepEqual(modelChannelDefaultBaseUrls, {
-        openai: "https://api.openai.com",
-        gemini: "https://generativelanguage.googleapis.com",
-        grok2api: "",
-        minimax: "https://metaso.cn/api/minimax",
-        apimart: "https://api.apimart.ai/v1",
-        runninghub: "https://www.runninghub.cn",
-        comfyui: "",
-        autodl: "https://autodl.art",
-        ark: "https://ark.cn-beijing.volces.com/api/v3",
-        kie: "https://api.kie.ai/api/v1",
-        mimo: "https://api.xiaomimimo.com",
-        tokendance: "https://tokendance.space/gateway/v1",
-    });
-    assert.deepEqual(modelChannelApiKeyUrls, {
-        minimax: "https://metaso.cn/minimax-h3/?s=tt",
-        apimart: "https://apimart.ai/register?aff=fWMrEv",
-        mimo: "https://platform.xiaomimimo.com/?ref=JFZQR2",
-    });
+test("local apiFormat options", () => {
+    assert.deepEqual(localApiFormatOptions.map((item) => item.value), ["openai", "gemini"]);
 });
 
-test("public parameter translation eligibility keeps exact protocol matching", () => {
-    assert.equal(directAIProviderForProtocol("kie"), "kie");
-    assert.equal(directAIProviderForProtocol("apimart"), "apimart");
-    assert.equal(directAIProviderForProtocol("autodl"), "autodl");
-    assert.equal(directAIProviderForProtocol("ark"), "ark");
-    assert.equal(directAIProviderForProtocol("tokendance"), "tokendance");
-    for (const protocol of ["openai", "gemini", "grok2api", "minimax", "mimo", "KIE", " kie ", "APIMart", "ARK", " ark ", "", "unknown"]) {
-        assert.equal(directAIProviderForProtocol(protocol), null, protocol);
-    }
+test("workflow provider protocols are model execution protocols", () => {
+    assert.equal(isWorkflowProviderProtocol("runninghub-workflow-image"), true);
+    assert.equal(isWorkflowProviderProtocol("runninghub-workflow-video"), true);
+    assert.equal(isWorkflowProviderProtocol("runninghub-workflow-audio"), true);
+    assert.equal(isWorkflowProviderProtocol("comfyui-workflow-image"), true);
+    assert.equal(isWorkflowProviderProtocol("comfyui-workflow-video"), true);
+    assert.equal(isWorkflowProviderProtocol("comfyui-workflow-audio"), true);
+    assert.equal(isWorkflowProviderProtocol("runninghub"), false);
+    assert.equal(isWorkflowProviderProtocol("comfyui"), false);
+    assert.equal(isWorkflowProviderProtocol("openai-image"), false);
+    assert.equal(workflowProviderFromProtocol("comfyui-workflow-audio"), "comfyui");
+    assert.equal(workflowProviderFromProtocol("runninghub-workflow-image"), "runninghub");
+    assert.equal(workflowProviderFromProtocol("openai"), "");
 });

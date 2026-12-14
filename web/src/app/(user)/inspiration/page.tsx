@@ -25,7 +25,7 @@ export default function InspirationPage() {
     return (
         <div className="flex h-full flex-col overflow-hidden bg-background text-stone-950 dark:text-stone-50">
             <div
-                className="min-h-0 flex-1 overflow-y-auto bg-background bg-[radial-gradient(#e5e7eb_1px,transparent_1px)] [background-size:16px_16px] dark:bg-[radial-gradient(rgba(245,245,244,.16)_1px,transparent_1px)]"
+                className="hover-scrollbar min-h-0 flex-1 overflow-y-auto bg-background bg-[radial-gradient(#e5e7eb_1px,transparent_1px)] [background-size:16px_16px] dark:bg-[radial-gradient(rgba(245,245,244,.16)_1px,transparent_1px)]"
                 onScroll={(event) => {
                     if (segment === "prompts") promptScrollHandler?.(event);
                 }}

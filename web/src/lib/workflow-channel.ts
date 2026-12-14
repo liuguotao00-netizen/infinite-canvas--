@@ -1,28 +1,6 @@
 export type WorkflowCapability = "image" | "video" | "audio";
 export type WorkflowKind = "workflow" | "app";
 
-export type WorkflowRef = {
-    scope: "personal" | "system";
-    channelId: string;
-    kind: WorkflowKind;
-    workflowId: string;
-};
-
-export function parseWorkflowRef(value?: string): WorkflowRef | undefined {
-    if (!value) return undefined;
-    try {
-        const ref = JSON.parse(value) as WorkflowRef;
-        return (ref.scope === "system" || ref.scope === "personal") &&
-            typeof ref.channelId === "string" &&
-            (ref.kind === "workflow" || ref.kind === "app") &&
-            typeof ref.workflowId === "string"
-            ? ref
-            : undefined;
-    } catch {
-        return undefined;
-    }
-}
-
 export type WorkflowFieldMapping = {
     id?: string;
     nodeId: string;
@@ -67,14 +45,6 @@ export type WorkflowEntry = {
     fields: WorkflowFieldMapping[];
     workflowJson?: Record<string, unknown>;
     workflowGraph?: WorkflowGraphPreview;
-};
-
-export type WorkflowSummary = Pick<WorkflowEntry, "provider" | "kind" | "workflowId" | "title" | "capability" | "enabled">;
-
-export type WorkflowChannelData = {
-    channelId: string;
-    protocol: "runninghub" | "comfyui";
-    workflows: WorkflowEntry[];
 };
 
 function workflowFieldSource(field: WorkflowFieldMapping) {

@@ -30,11 +30,11 @@ const neutral = {
 };
 
 export const adminLayoutStyle = {
-    siderWidth: 232,
-    headerHeight: 56,
-    brandHeight: 56,
-    menu: { borderInlineEnd: 0, padding: "18px 12px", fontSize: 15 } satisfies CSSProperties,
-    menuItem: { height: 44, lineHeight: "44px", marginBlock: 4, borderRadius: 8 } satisfies CSSProperties,
+    siderWidth: 200,
+    headerHeight: 48,
+    brandHeight: 48,
+    menu: { borderInlineEnd: 0, padding: "8px 8px 72px", fontSize: 13 } satisfies CSSProperties,
+    menuItem: { height: 34, lineHeight: "34px", marginBlock: 1, borderRadius: 6 } satisfies CSSProperties,
 };
 
 export function getAntThemeConfig(dark: boolean): ThemeConfig {
@@ -60,9 +60,11 @@ export function getAntThemeConfig(dark: boolean): ThemeConfig {
                 itemHoverBg: color.menuBg,
                 itemSelectedBg: color.menuBg,
                 itemSelectedColor: color.menuText,
+                subMenuItemBg: "transparent",
                 darkItemHoverBg: neutral.dark.menuBg,
                 darkItemSelectedBg: neutral.dark.menuBg,
                 darkItemSelectedColor: neutral.dark.menuText,
+                darkSubMenuItemBg: "transparent",
             },
             Select: {
                 optionActiveBg: color.selectActiveBg,

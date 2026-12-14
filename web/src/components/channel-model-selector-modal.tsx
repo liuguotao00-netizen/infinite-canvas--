@@ -1,14 +1,12 @@
 "use client";
 
 import { ReloadOutlined } from "@ant-design/icons";
-import { App, Button, Checkbox, Flex, Input, Modal, Segmented, Space, Tabs, Typography } from "antd";
-import dynamic from "next/dynamic";
+import { App, Button, Checkbox, Flex, Input, Modal, Segmented, Space, Tag, Tabs, Typography } from "antd";
 import { useMemo, useState } from "react";
-import { useAutoDLWorkflowNames } from "@/hooks/use-autodl-workflow";
-import { modelMatchesCapability, type ModelCapabilities, type ModelCapability } from "@/stores/use-config-store";
+import type { ChannelModelCatalogItem } from "@/services/api/channel-models";
+import { isGeminiLikeChannel, modelMatchesCapability, type ModelCapabilities, type ModelCapability } from "@/stores/use-config-store";
 
 type ModelSelectTabKey = "new" | "current";
-const ChannelParameterTranslationEditor = dynamic(() => import("@/components/channel-parameter-translation-editor").then((module) => module.ChannelParameterTranslationEditor), { ssr: false });
 const capabilityOptions: Array<{ label: string; value: ModelCapability }> = [
     { label: "生图", value: "image" },
     { label: "视频", value: "video" },
@@ -16,20 +14,26 @@ const capabilityOptions: Array<{ label: string; value: ModelCapability }> = [
     { label: "音频", value: "audio" },
 ];
 
+const capabilityBadgeLabels: Record<ModelCapability, string> = {
+    image: "生图",
+    video: "视频",
+    text: "文本",
+    audio: "音频",
+};
+
 type ChannelModelSelectorModalProps = {
-    channel?: { name?: string; protocol?: string; baseUrl?: string; modelCapabilities?: ModelCapabilities };
-    parameterTranslation?: string;
+    channel?: { name?: string; protocol?: string; apiFormat?: "openai" | "gemini"; baseUrl?: string; modelCapabilities?: ModelCapabilities };
     models: string[];
     sourceModels?: string[];
+    catalogItems?: ChannelModelCatalogItem[];
     onCancel: () => void;
-    onConfirm: (models: string[], modelCapabilities: ModelCapabilities, parameterTranslation: string) => void | Promise<void>;
+    onConfirm: (models: string[], modelCapabilities: ModelCapabilities) => void | Promise<void>;
     onFetchModels: () => Promise<string[] | undefined>;
     onModelsFetched?: (models: string[]) => void;
 };
 
-export function ChannelModelSelectorModal({ channel, parameterTranslation, models, sourceModels = [], onCancel, onConfirm, onFetchModels, onModelsFetched }: ChannelModelSelectorModalProps) {
+export function ChannelModelSelectorModal({ channel, models, sourceModels = [], catalogItems = [], onCancel, onConfirm, onFetchModels, onModelsFetched }: ChannelModelSelectorModalProps) {
     const { message } = App.useApp();
-    const modelLabel = useAutoDLWorkflowNames(channel ? [channel] : []);
     const [source, setSource] = useState(() => uniqueModels(sourceModels));
     const [existing, setExisting] = useState(() => uniqueModels(models));
     const [selected, setSelected] = useState(() => uniqueModels(models));
@@ -38,15 +42,23 @@ export function ChannelModelSelectorModal({ channel, parameterTranslation, model
     const [activeTab, setActiveTab] = useState<ModelSelectTabKey | "classification">("current");
     const [fetching, setFetching] = useState(false);
     const [saving, setSaving] = useState(false);
-    const [translation, setTranslation] = useState<string>();
-    const [isTranslationOpen, setIsTranslationOpen] = useState(false);
     const [modelCapabilities, setModelCapabilities] = useState<ModelCapabilities>(() => ({ ...channel?.modelCapabilities }));
     const isClassifying = activeTab === "classification";
+    const catalogTypeByModel = useMemo(() => {
+        const map = new Map<string, ModelCapability>();
+        for (const item of catalogItems) {
+            const id = item.id?.trim();
+            const modelType = item.modelType?.trim() as ModelCapability | undefined;
+            if (!id || !modelType || !capabilityOptions.some((option) => option.value === modelType)) continue;
+            map.set(id, modelType);
+        }
+        return map;
+    }, [catalogItems]);
     const groups = useMemo(() => buildModelGroups(source, existing), [source, existing]);
     const activeModels = useMemo(() => {
         const normalizedKeyword = keyword.trim().toLowerCase();
-        return (activeTab === "classification" ? selected : groups[activeTab]).filter((model) => `${model} ${modelLabel(model, channel)}`.toLowerCase().includes(normalizedKeyword));
-    }, [activeTab, channel, groups, keyword, modelLabel, selected]);
+        return (activeTab === "classification" ? selected : groups[activeTab]).filter((model) => model.toLowerCase().includes(normalizedKeyword));
+    }, [activeTab, groups, keyword, selected]);
     const activeSelectedCount = activeModels.filter((model) => selected.includes(model)).length;
 
     const fetchModels = async () => {
@@ -96,7 +108,7 @@ export function ChannelModelSelectorModal({ channel, parameterTranslation, model
     const confirm = async () => {
         setSaving(true);
         try {
-            await onConfirm(uniqueModels(selected), modelCapabilities, translation ?? parameterTranslation ?? "");
+            await onConfirm(uniqueModels(selected), modelCapabilities);
         } catch (error) {
             message.error(error instanceof Error ? error.message : "保存渠道配置失败");
         } finally {
@@ -105,13 +117,12 @@ export function ChannelModelSelectorModal({ channel, parameterTranslation, model
     };
 
     return (
-        <>
         <Modal
             title={
                 <Space size={12}>
                     选择渠道模型
                     <Typography.Text type="secondary">
-                        已选择 {selected.length} / {uniqueModels([...source, ...existing]).length}
+                        已选择 {selected.length} / {uniqueModels([...source, ...existing]).length}（写入模型管理默认停用；能力/协议在「模型管理」）
                     </Typography.Text>
                 </Space>
             }
@@ -132,7 +143,7 @@ export function ChannelModelSelectorModal({ channel, parameterTranslation, model
                 <Flex gap={12} wrap>
                     <Input.Search placeholder="搜索模型" allowClear value={keyword} onChange={(event) => setKeyword(event.target.value)} style={{ flex: "1 1 260px" }} />
                     <Space.Compact style={{ flex: "1 1 320px" }}>
-                        <Input value={newModel} placeholder={channel?.protocol === "autodl" ? "输入工作流 ID" : "输入模型名称"} onChange={(event) => setNewModel(event.target.value)} onPressEnter={addModel} />
+                        <Input value={newModel} placeholder="输入模型名称" onChange={(event) => setNewModel(event.target.value)} onPressEnter={addModel} />
                         <Button onClick={addModel}>增加模型</Button>
                         <Button icon={<ReloadOutlined />} loading={fetching} onClick={() => void fetchModels()}>
                             拉取模型列表
@@ -156,9 +167,6 @@ export function ChannelModelSelectorModal({ channel, parameterTranslation, model
                         <Button size="small" type={isClassifying ? "primary" : "default"} disabled={!selected.length} onClick={() => { setActiveTab("classification"); setKeyword(""); }}>
                             模型分类设置
                         </Button>
-                        <Button size="small" disabled={parameterTranslation === undefined} onClick={() => setIsTranslationOpen(true)}>
-                            自定传参转译
-                        </Button>
                         <Button size="small" disabled={isClassifying || !activeModels.length || activeSelectedCount === activeModels.length} onClick={selectActiveModels}>
                             全选当前列表
                         </Button>
@@ -170,24 +178,45 @@ export function ChannelModelSelectorModal({ channel, parameterTranslation, model
                 <div style={{ maxHeight: 420, overflowY: "auto", scrollbarGutter: "stable", borderTop: "1px solid var(--ant-color-border-secondary)", paddingTop: 12 }}>
                     {activeModels.length ? (
                         <div style={{ display: "grid", gridTemplateColumns: isClassifying ? "1fr" : "repeat(2, minmax(0, 1fr))", columnGap: 24, rowGap: 12, paddingRight: isClassifying ? 5 : 0 }}>
-                            {activeModels.map((model) => isClassifying ? (
+                            {activeModels.map((model) => {
+                                const catalogType = catalogTypeByModel.get(model);
+                                const capabilityBadge = catalogType ? (
+                                    <Tag color="blue" style={{ marginInlineStart: 8, flexShrink: 0 }}>
+                                        {capabilityBadgeLabels[catalogType]}
+                                    </Tag>
+                                ) : null;
+                                return isClassifying ? (
                                 <Flex key={model} justify="space-between" align="center" gap={16}>
-                                    <Typography.Text title={model} style={{ flex: 1, minWidth: 0, wordBreak: "break-all" }}>
-                                        {modelLabel(model, channel)}
-                                    </Typography.Text>
+                                    <Flex align="center" gap={8} style={{ flex: 1, minWidth: 0 }}>
+                                        <Typography.Text title={model} style={{ minWidth: 0, wordBreak: "break-all" }}>
+                                            {model}
+                                        </Typography.Text>
+                                        {capabilityBadge}
+                                    </Flex>
                                     <Segmented
                                         size="small"
                                         options={capabilityOptions}
-                                        value={capabilityOptions.find((option) => modelMatchesCapability(model, option.value, channel?.protocol, modelCapabilities))?.value ?? ""}
+                                        value={
+                                            modelCapabilities[model] ||
+                                            catalogType ||
+                                            capabilityOptions.find((option) =>
+                                                modelMatchesCapability(model, option.value, channel && isGeminiLikeChannel(channel) ? "gemini" : channel?.protocol || "openai", modelCapabilities),
+                                            )?.value ||
+                                            ""
+                                        }
                                         onChange={(value) => setModelCapabilities((current) => ({ ...current, [model]: value as ModelCapability }))}
                                         style={{ flexShrink: 0 }}
                                     />
                                 </Flex>
                             ) : (
                                 <Checkbox key={model} checked={selected.includes(model)} onChange={(event) => toggleModel(model, event.target.checked)}>
-                                    <Typography.Text title={model} style={{ wordBreak: "break-all" }}>{modelLabel(model, channel)}</Typography.Text>
+                                    <span style={{ display: "inline-flex", alignItems: "center", flexWrap: "wrap", gap: 4 }}>
+                                        <Typography.Text title={model} style={{ wordBreak: "break-all" }}>{model}</Typography.Text>
+                                        {capabilityBadge}
+                                    </span>
                                 </Checkbox>
-                            ))}
+                            );
+                            })}
                         </div>
                     ) : (
                         <div style={{ padding: "48px 0", textAlign: "center" }}>
@@ -197,8 +226,6 @@ export function ChannelModelSelectorModal({ channel, parameterTranslation, model
                 </div>
             </Flex>
         </Modal>
-        {isTranslationOpen && <ChannelParameterTranslationEditor name={channel?.name} baseUrl={channel?.baseUrl} models={selected} value={translation ?? parameterTranslation ?? ""} onSave={setTranslation} onClose={() => setIsTranslationOpen(false)} />}
-        </>
     );
 }
 

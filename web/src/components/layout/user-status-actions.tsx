@@ -49,17 +49,20 @@ export function UserStatusActions({ variant = "default", onOpenShortcuts }: User
                     )}
                     style={variant === "canvas" ? { borderColor: canvasTheme.toolbar.border } : undefined}
                 >
-                    <Tooltip title="当前算力点余额" placement="bottom">
-                        <div
+                    <Tooltip title="查看账单" placement="bottom">
+                        <button
+                            type="button"
+                            onClick={() => openAccountCenter("billing")}
                             className={cn(
-                                "flex h-full cursor-default items-center gap-1 px-2.5 tabular-nums",
-                                variant === "default" && "text-stone-600 dark:text-stone-300",
+                                "flex h-full items-center gap-1 px-2.5 tabular-nums",
+                                variant === "default" && "text-stone-600 hover:bg-stone-100 hover:text-stone-950 dark:text-stone-300 dark:hover:bg-stone-800 dark:hover:text-white",
                             )}
                             style={variant === "canvas" ? { color: canvasTheme.node.text } : undefined}
+                            aria-label="查看账单"
                         >
                             <CreditSymbol className="text-sm leading-none" />
                             <span>{credits.toLocaleString()}</span>
-                        </div>
+                        </button>
                     </Tooltip>
                     <button
                         type="button"

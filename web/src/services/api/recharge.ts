@@ -37,9 +37,13 @@ export type PaymentOrder = {
     productName: string;
     productId?: string;
     credits: number;
-    payPriceCents: number;
+    amountFen?: number;
+    chargeAmountFen?: number;
+    merchantOrderNo?: string;
+    providerId?: string;
     status: string;
     paidAt?: string;
+    creditedAt?: string;
     createdAt: string;
 };
 
@@ -76,8 +80,53 @@ export function membershipPackageId(term: string) {
     return `membership-${term}`;
 }
 
-export async function createPaymentOrder(token: string, productId: string) {
-    return apiPost<PaymentOrderCreateResult>("/api/payment/orders", { productId }, token);
+export type PaymentMethodOption = {
+    id: string;
+    name: string;
+    icon?: string;
+};
+
+export type PaymentProviderOption = {
+    providerId: string;
+    pluginId?: string;
+    version?: string;
+    name: string;
+    icon?: string;
+    enabled?: boolean;
+    checkoutMode?: string;
+    settlementCurrency?: string;
+    methods?: PaymentMethodOption[];
+};
+
+export type PublicPaymentSettings = {
+    defaultCurrency: string;
+    usdCnyRate: string;
+};
+
+export async function fetchPaymentProviders(token: string) {
+    return apiGet<PaymentProviderOption[]>("/api/payment/providers", undefined, token);
+}
+
+export async function fetchPublicPaymentSettings(token: string) {
+    return apiGet<PublicPaymentSettings>("/api/payment/settings", undefined, token);
+}
+
+export async function createPaymentOrder(
+    token: string,
+    productId: string,
+    providerId: string,
+    idempotencyKey: string,
+    method?: string,
+) {
+    return apiPost<PaymentOrderCreateResult>(
+        "/api/payment/orders",
+        { productId, providerId, idempotencyKey, method: method || undefined },
+        token,
+    );
+}
+
+export async function checkinCredits(token: string) {
+    return apiPost<{ granted: boolean }>("/api/wallet/checkin", {}, token);
 }
 
 export async function redeemCode(token: string, code: string) {
@@ -95,6 +144,8 @@ export async function fetchPaymentOrder(token: string, orderId: string) {
 export type CreditsSummary = {
     credits: number;
     expiringWithin7Days: number;
+    checkinBonusMicrocredits?: number;
+    checkedInToday?: boolean;
 };
 
 export async function fetchCreditsSummary(token: string) {

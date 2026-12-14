@@ -8,7 +8,7 @@ import { useUserStore } from "@/stores/use-user-store";
 
 import { useAccountCanvasSync } from "./use-account-canvas-sync";
 
-const protectedPrefixes = ["/assets", "/asset-library", "/account", "/recharge"];
+const protectedPrefixes = ["/assets", "/asset-library", "/account", "/recharge", "/plugins"];
 
 export default function UserLayout({ children }: { children: ReactNode }) {
     const pathname = usePathname();
