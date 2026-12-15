@@ -277,7 +277,7 @@ func workflowTaskSnapshot(userID, taskID string) (workflowSnapshot, bool, error)
 			URLs:     urls,
 			Error:    task.Error,
 		},
-		upstreamID:     firstNonEmpty(task.ProviderRequestID, workflowUpstreamID(task.ResultJSON)),
+		upstreamID:     task.ProviderRequestID,
 		billingOrderID: task.BillingOrderID,
 		createdAt:      createdAt,
 		log: AICallLogInput{
@@ -319,10 +319,8 @@ func workflowURLsFromResultJSON(raw string) []string {
 			return out
 		}
 	}
-	for _, key := range []string{"image_url", "video_url", "audio_url", "url"} {
-		if s, _ := payload[key].(string); strings.TrimSpace(s) != "" {
-			return []string{strings.TrimSpace(s)}
-		}
+	if s, _ := payload["url"].(string); strings.TrimSpace(s) != "" {
+		return []string{strings.TrimSpace(s)}
 	}
 	return nil
 }
@@ -386,7 +384,7 @@ func createWorkflowTaskRecord(user model.AuthUser, id string, channel model.Mode
 		Capability:   entry.Capability,
 		Protocol:     entry.Provider,
 		Mode:         entry.Capability,
-		Seconds:      strings.TrimSpace(input.VideoSeconds),
+		VideoSeconds: strings.TrimSpace(input.VideoSeconds),
 		Size:         strings.TrimSpace(input.Size),
 	}
 	inputJSON, err := withTaskExecEnvelope(map[string]any{
@@ -432,21 +430,11 @@ func markRunningHubTask(userID, taskID, upstreamID string) error {
 	task.Stage = "工作流执行中"
 	task.ProviderRequestID = strings.TrimSpace(upstreamID)
 	task.PollStage = "poll"
-	raw, _ := json.Marshal(map[string]any{"upstreamTaskId": upstreamID})
-	task.ResultJSON = string(raw)
 	now := time.Now()
 	if task.StartedAt == nil {
 		task.StartedAt = &now
 	}
 	return repository.SaveTask(task)
-}
-
-func workflowUpstreamID(value string) string {
-	var data struct {
-		UpstreamTaskID string `json:"upstreamTaskId"`
-	}
-	_ = json.Unmarshal([]byte(value), &data)
-	return data.UpstreamTaskID
 }
 
 func finishWorkflowTask(taskID, status string, urls []string, failure string, captures ...*AICallLogInput) error {
@@ -486,7 +474,7 @@ func finishWorkflowTask(taskID, status string, urls []string, failure string, ca
 			logInput.DurationMs = max(0, finishedAt.Sub(createdAt).Milliseconds())
 		}
 	}
-	response := map[string]any{"taskId": taskID, "status": workflowPublicStatus(status)}
+	response := map[string]any{"id": taskID, "status": workflowPublicStatus(status)}
 	if failure != "" {
 		response["error"] = failure
 	}

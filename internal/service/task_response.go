@@ -7,41 +7,34 @@ import (
 	"mfncanvas/internal/model"
 )
 
-// UnifiedTaskPublicResponse 把统一 Task 投影成前端既有 CreateTaskResult.task 形状。
+// UnifiedTaskPublicResponse 把统一 Task 投影成公开任务 JSON（id、providerRequestId、字符串 error 等）。
 func UnifiedTaskPublicResponse(task *model.Task) map[string]any {
 	if task == nil {
 		return map[string]any{}
 	}
 	status := publicTaskStatus(task.Status)
 	result := map[string]any{
-		"id":           task.ID,
-		"type":         task.Type,
-		"model":        task.Model,
-		"status":       status,
-		"progress":     task.Progress,
-		"prompt":       task.Prompt,
-		"created_at":   task.CreatedAt,
-		"updated_at":   task.UpdatedAt,
-		"createdAt":    task.CreatedAt,
-		"updatedAt":    task.UpdatedAt,
-		"started_at":   task.StartedAt,
-		"startedAt":    task.StartedAt,
-		"completed_at": task.CompletedAt,
-		"completedAt":  task.CompletedAt,
+		"id":          task.ID,
+		"type":        task.Type,
+		"model":       task.Model,
+		"status":      status,
+		"progress":    task.Progress,
+		"prompt":      task.Prompt,
+		"createdAt":   task.CreatedAt,
+		"updatedAt":   task.UpdatedAt,
+		"startedAt":   task.StartedAt,
+		"completedAt": task.CompletedAt,
 	}
 	exec := parseTaskExecEnvelope(task.InputJSON)
 	if exec.Source != "" {
 		result["source"] = exec.Source
-		result["source_id"] = exec.SourceID
 		result["sourceId"] = exec.SourceID
 	}
 	if exec.NodeID != "" {
-		result["node_id"] = exec.NodeID
 		result["nodeId"] = exec.NodeID
 	}
 	if task.ProviderRequestID != "" {
-		result["upstreamTaskId"] = task.ProviderRequestID
-		result["task_id"] = task.ProviderRequestID
+		result["providerRequestId"] = task.ProviderRequestID
 	}
 	switch strings.TrimSpace(task.Type) {
 	case "canvas_image":
@@ -62,8 +55,8 @@ func UnifiedTaskPublicResponse(task *model.Task) map[string]any {
 		if exec.ChannelName != "" {
 			result["channelName"] = exec.ChannelName
 		}
-		if exec.Seconds != "" {
-			result["seconds"] = exec.Seconds
+		if exec.VideoSeconds != "" {
+			result["videoSeconds"] = exec.VideoSeconds
 		}
 		if exec.Size != "" {
 			result["size"] = exec.Size
@@ -76,8 +69,7 @@ func UnifiedTaskPublicResponse(task *model.Task) map[string]any {
 		}
 	}
 	if strings.TrimSpace(task.Error) != "" {
-		result["error"] = map[string]any{"message": task.Error}
-		result["error_detail"] = task.Error
+		result["error"] = task.Error
 	}
 	if task.Status == model.TaskStatusFailed && strings.TrimSpace(task.MediaRecoveryJSON) != "" {
 		result["canRecoverMedia"] = true
@@ -116,24 +108,23 @@ func mergeTaskResultFields(dst map[string]any, resultJSON string) {
 		return
 	}
 	for key, value := range payload {
-		if value == nil {
+		if value == nil || taskResultFieldBlocked(key) {
 			continue
 		}
 		dst[key] = value
 	}
 	if url, _ := payload["url"].(string); strings.TrimSpace(url) != "" {
 		dst["url"] = url
-		object, _ := dst["object"].(string)
-		object = strings.ToLower(strings.TrimSpace(object))
-		if _, ok := dst["image_url"]; !ok && strings.Contains(object, "image") {
-			dst["image_url"] = url
-		}
-		if _, ok := dst["audio_url"]; !ok && strings.Contains(object, "audio") {
-			dst["audio_url"] = url
-		}
-		if _, ok := dst["video_url"]; !ok && object == "video" {
-			dst["video_url"] = url
-			dst["data"] = []map[string]any{{"url": url}}
-		}
+	}
+}
+
+// taskResultFieldBlocked 拒绝把协议/上游中间键合并进对外统一任务 JSON。
+func taskResultFieldBlocked(key string) bool {
+	switch key {
+	case "upstreamTaskId", "taskId", "task_id", "requestId", "request_id",
+		"response", "image_url", "video_url", "audio_url", "data":
+		return true
+	default:
+		return false
 	}
 }

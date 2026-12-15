@@ -146,8 +146,8 @@ func videoGenerationLogFromPayload(raw json.RawMessage) model.VideoGenerationLog
 	}
 	return model.VideoGenerationLog{
 		ID:          generationLogString(record["id"]),
-		TaskID:      firstGenerationLogValue(generationLogString(task["id"]), generationLogString(task["task_id"]), generationLogString(record["taskId"])),
-		VideoID:     firstGenerationLogValue(generationLogString(task["video_id"]), generationLogString(video["id"]), generationLogString(record["videoId"])),
+		TaskID:      generationLogString(task["id"]),
+		VideoID:     firstGenerationLogValue(generationLogString(task["video_id"]), generationLogString(video["id"])),
 		Status:      generationLogString(record["status"]),
 		PayloadJSON: string(raw),
 		CreatedAt:   createdAt,
@@ -167,8 +167,8 @@ func imageGenerationLogFromPayload(raw json.RawMessage) model.ImageGenerationLog
 	}
 	return model.ImageGenerationLog{
 		ID:          generationLogString(record["id"]),
-		TaskID:      firstGenerationLogValue(generationLogString(task["id"]), generationLogString(task["task_id"]), generationLogString(record["taskId"])),
-		ImageID:     firstGenerationLogValue(generationLogString(image["id"]), generationLogString(image["storageKey"]), generationLogString(image["url"]), generationLogString(record["imageId"])),
+		TaskID:      generationLogString(task["id"]),
+		ImageID:     firstGenerationLogValue(generationLogString(image["id"]), generationLogString(image["storageKey"]), generationLogString(image["url"])),
 		Status:      generationLogString(record["status"]),
 		PayloadJSON: string(raw),
 		CreatedAt:   createdAt,
@@ -219,7 +219,7 @@ func generationLogString(value any) string {
 }
 
 func generationLogCreatedAt(record map[string]any) string {
-	for _, key := range []string{"createdAt", "created_at", "time"} {
+	for _, key := range []string{"createdAt", "time"} {
 		value := generationLogString(record[key])
 		if value != "" {
 			return value
@@ -242,5 +242,3 @@ func cleanupGenerationLogs() {
 	_ = repository.CleanupDeletedVideoGenerationLogs(before)
 	_ = repository.CleanupDeletedImageGenerationLogs(before)
 }
-
-
