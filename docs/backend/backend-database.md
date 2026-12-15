@@ -191,6 +191,10 @@ S3/R2 与 WebDAV 共用的媒体文件索引表，不保存画布、素材列表
 
 主要字段见 `model/task.go`：`id`、`user_id`、`project_id`、`type`、`status`、`stage`、`progress`、`prompt`、`operation`、`model`、`logical_model_id`、`logical_model_revision_id`、`route_id`、`channel_model_id`、`provider_request_id`、`input_json`、`result_json`、`error`、`attempts`、`lease_owner`、`lease_expires_at`、`next_poll_at`、`billing_order_id`、`created_at`、`updated_at` 等。
 
+对外统一任务 JSON（工作台轮询、画布任务查询等）使用 **`id`** 表示本系统任务主键，上游回执 ID 写在 **`providerRequestId`**；**不再**对外暴露 `task_id` 或 `errorDetail`。协议层与供应商原始 JSON 中的 `task_id` 仅在解析/回查时使用。
+
+下文成果历史表、Bridge 队列表里的列名 **`task_id`** 是数据库外键列，值对应 **`tasks.id`**（本系统任务），不是对外 API 字段名。
+
 关联表：`route_attempts`（供应换路尝试快照）、`task_logs`（执行日志）、`task_text_deltas`（流式文本增量）。
 
 ### video_generation_logs
@@ -201,7 +205,7 @@ S3/R2 与 WebDAV 共用的媒体文件索引表，不保存画布、素材列表
 | --- | --- | --- |
 | `id` | string | 主键，对应前端生成记录 ID |
 | `user_id` | string | 用户 ID，多用户数据隔离 |
-| `task_id` | string | 后端或上游视频任务 ID |
+| `task_id` | string | 关联的 `tasks.id`（运行态任务主键），非对外 JSON 字段 |
 | `video_id` | string | 上游视频 ID 或生成结果 ID |
 | `status` | string | 记录状态：`生成中`、`成功`、`失败` |
 | `payload_json` | text | 完整成果卡片 JSON。删除记录会清空该字段 |
@@ -211,6 +215,8 @@ S3/R2 与 WebDAV 共用的媒体文件索引表，不保存画布、素材列表
 
 删除成果记录时只软删除当前用户对应记录，并清空该行 `payload_json`；软删除记录保留 7 天用于阻止旧浏览器缓存把已删除记录恢复回来。
 
+入库解析 `task_id` / `video_id` / `image_id` 列时只读 `payload_json` 内嵌的 `task.id`、`task.video_id`、`video.id`、`image.*`；不再读取根级 `taskId` / `videoId` / `imageId`。
+
 ### image_generation_logs
 
 生图工作台成果历史表。当前先提供后端表和接口，前端生图工作台后续再接入；字段设计和软删除策略与 `video_generation_logs` 一致。
@@ -219,7 +225,7 @@ S3/R2 与 WebDAV 共用的媒体文件索引表，不保存画布、素材列表
 | --- | --- | --- |
 | `id` | string | 主键，对应前端生成记录 ID |
 | `user_id` | string | 用户 ID，多用户数据隔离 |
-| `task_id` | string | 图片任务 ID，可为空 |
+| `task_id` | string | 关联的 `tasks.id`，可为空 |
 | `image_id` | string | 图片结果 ID、存储 key 或 URL |
 | `status` | string | 记录状态 |
 | `payload_json` | text | 完整成果卡片 JSON。删除记录会清空该字段 |
@@ -256,7 +262,7 @@ Bridge 持久化请求队列表。普通执行请求由服务端按设备分配�
 | `bridge_id` | string | 目标 Bridge ID |
 | `owner_scope` | string | `system` 或 `personal` |
 | `owner_id` | string | 系统或用户归属 ID |
-| `task_id` | string | 对应图片、视频或音频任务 ID；检查请求为空 |
+| `task_id` | string | 对应 `tasks.id`；`inspect_workflow` 检查请求为空 |
 | `kind` | string | 输出用途：`image`、`video`、`audio`，或按需读取工作流的 `inspect_workflow` |
 | `status` | string | `pending`、`claimed`、`succeeded`、`failed` |
 | `payload_json` | 大文本 | 执行请求的工作流、字段覆盖及媒体输入，或检查请求的工作流 ID/JSON |
@@ -324,7 +330,15 @@ Bridge 持久化请求队列表。普通执行请求由服务端按设备分配�
 | `defaultTextModel` | string | 默认文本模型 |
 | `systemPrompt` | string | 系统提示词 |
 
-渠道模型计价真相源为 `channel_models` + `channel_model_price_tiers`（管理端「模型管理」；报价有 `channelId` 时直接读渠道档）。逻辑模型 `logical_models` / `model_price_tiers` 仅用于 `unified` 政策价与供给图，不是用户创作目录。不在 `public.modelChannel.modelCosts`。
+渠道模型计价真相源为 `channel_models` + `channel_model_price_tiers`（管理端「模型管理」；报价走 `POST /api/v1/model-catalog/quote`）。**硬切**：快照 `channel_catalog_snapshots.models_json` 仅 `[]string`；旧 object 格式须管理员重新拉目录。
+
+### logical_models（前台模型）
+
+产品模型家族：用户只见 `logicalModelId`，供应线路在 `logical_model_routes` 指向系统 `channel_models`。表：`logical_models`（当前 revision 指针）、`logical_model_revisions`（不可变 `capabilitySpec` / `defaultOptions`）、`logical_model_routes`（priority/weight）。**不含** `legacyModelIdsJson`。
+
+功能开关 `feature_availability.frontendModelsEnabled`（默认关）：开时远程 CreateTask 须 `logicalModelId` 且 `GET /api/v1/models` 与 catalog 合并展示；关时禁止 `logicalModelId`。公开 catalog 形状不变，逻辑目录仅经合并层注入虚拟渠道 `logical`。
+
+报价：`POST /api/v1/models/:id/quote`（逻辑）与 `model-catalog/quote`（系统渠道）两路。画布 `generationSpec.modelSelection` 为 `logical` 或 `channel` 互斥；不读旧 metadata 推断。
 
 `auth.linuxDo` 当前字段：
 

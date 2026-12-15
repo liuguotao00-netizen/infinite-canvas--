@@ -77,7 +77,10 @@ description: settings 表中 public 和 private 配置结构说明
 | 管理端导入 | 新 `channel_models` 行：`display_name=未分类`，`capability` 为空；能力/协议/价档仅在 **模型管理** 配置 |
 | 用户本地渠道拉目录 | 仅 `POST /api/v1/ai/models`（后端代拉，需登录且 `allow_custom_channel`）；前端 **不** 直连上游 `/models` |
 | 用户 merge | `mergeFetchedChannelModelCosts` 写入 `modelCosts` 的 `capability` / `displayName` / `capabilityConfig`；**不** 自动写 `protocol`（用户手选执行协议） |
+| 前台模型开关开 | `GET /api/v1/models` 合并为虚拟渠道 `logical`；`CreateTask` 远程须 `logicalModelId`（无 `input.config.channelId`） |
+| 前台模型开关关 | 仅系统 `GET /api/v1/model-catalog`；带 `logicalModelId` 的 CreateTask 返回目录不匹配 |
 | 用户能力筛选 | 只读 `modelCosts[].capability`；不再使用 `modelCapabilities` map |
+| 画布合同 | 只认 `generationSpec`（`modelSelection` 为 `logical` \| `channel`）；无 spec 不推断 |
 | 目录插件 | 环境变量 `ENABLE_PROVIDER_PLUGINS=true` 时启用百炼等 enrich（见 `.env.example`） |
 
 用户侧请求模式：
