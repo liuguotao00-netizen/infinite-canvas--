@@ -24,10 +24,9 @@ const (
 )
 
 type ModelSelection struct {
-	Kind           string `json:"kind" enum:"logical,channel"`
-	LogicalModelID string `json:"logicalModelId,omitempty"`
-	ChannelID      string `json:"channelId,omitempty"`
-	ModelKey       string `json:"modelKey,omitempty"`
+	Kind      string `json:"kind" enum:"channel"`
+	ChannelID string `json:"channelId,omitempty"`
+	ModelKey  string `json:"modelKey,omitempty"`
 }
 
 // Options contains public user choices, not resolved provider configuration.
@@ -79,17 +78,11 @@ func (e *FieldError) Error() string      { return e.Path + ": " + e.Message }
 func invalid(path, message string) error { return &FieldError{Path: path, Message: message} }
 
 func (s ModelSelection) Validate() error {
-	switch s.Kind {
-	case "logical":
-		if strings.TrimSpace(s.LogicalModelID) == "" || s.ChannelID != "" || s.ModelKey != "" {
-			return invalid("modelSelection", "逻辑模型必须且只能指定 logicalModelId")
-		}
-	case "channel":
-		if strings.TrimSpace(s.ChannelID) == "" || strings.TrimSpace(s.ModelKey) == "" || s.LogicalModelID != "" {
-			return invalid("modelSelection", "渠道模型必须且只能指定 channelId 和 modelKey")
-		}
-	default:
-		return invalid("modelSelection.kind", "未知模型选择类型")
+	if s.Kind != "channel" {
+		return invalid("modelSelection.kind", "仅支持渠道模型")
+	}
+	if strings.TrimSpace(s.ChannelID) == "" || strings.TrimSpace(s.ModelKey) == "" {
+		return invalid("modelSelection", "渠道模型必须指定 channelId 和 modelKey")
 	}
 	return nil
 }
@@ -305,12 +298,8 @@ func (s GenerationSpec) NodeMetadata() (map[string]any, error) {
 		result[typ.Field(i).Tag.Get("node")] = fieldValue
 	}
 	if selection := s.ModelSelection; selection != nil {
-		if selection.Kind == "logical" {
-			result["logicalModelId"] = selection.LogicalModelID
-		} else {
-			result["channelId"], result["channelModelKey"] = selection.ChannelID, selection.ModelKey
-			result["model"] = selection.ChannelID + "::" + selection.ModelKey
-		}
+		result["channelId"], result["channelModelKey"] = selection.ChannelID, selection.ModelKey
+		result["model"] = selection.ChannelID + "::" + selection.ModelKey
 	}
 	return result, nil
 }
@@ -338,7 +327,7 @@ func NodeGenerationProjection(metadata map[string]any) (map[string]any, error) {
 	}
 	known := map[string]struct{}{
 		"generationSpec": {}, "prompt": {}, "composerContent": {}, "model": {},
-		"logicalModelId": {}, "channelId": {}, "channelModelKey": {},
+		"channelId": {}, "channelModelKey": {},
 		"videoStartFrameNodeId": {}, "videoEndFrameNodeId": {},
 		"videoEditOperation": {}, "referenceNodeIds": {},
 	}
