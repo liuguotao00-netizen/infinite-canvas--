@@ -5,7 +5,6 @@ import (
 	"strings"
 
 	"mfncanvas/internal/model"
-	"mfncanvas/internal/repository"
 )
 
 // taskInputUsesCustomChannel 用户自带 baseUrl 与 apiKey，且不是系统渠道或工作流协议。
@@ -45,99 +44,20 @@ func taskInputUsesWorkflowProvider(input map[string]any) bool {
 	return model.IsWorkflowProviderProtocol(taskConfigString(config, "interfaceType"))
 }
 
-// resolveTaskModelSelection 按请求实际携带的模型选择决定路由。
-// 前台逻辑模型、系统渠道、自定义渠道互斥。自定义渠道不选路，输入原样返回（计费稍后跳过）。
-func resolveTaskModelSelection(actor model.AuthUser, input map[string]any, logicalModelID, taskType, operation string, frontendEnabled bool) (*RoutedChannelSelection, map[string]any, error) {
+// resolveTaskModelSelection 只认系统渠道或自定义渠道。
+func resolveTaskModelSelection(actor model.AuthUser, input map[string]any, taskType, operation string) (map[string]any, error) {
 	if input == nil {
 		input = map[string]any{}
 	}
 	custom := taskInputUsesCustomChannel(input)
-	if frontendEnabled && !taskInputUsesSystemChannel(input) && !custom {
-		logicalModelID = strings.TrimSpace(logicalModelID)
-		if logicalModelID == "" {
-			return nil, input, BadAuthRequest("前台模型模式下必须指定 logicalModelId")
-		}
-		user, ok, err := repository.GetUserByID(actor.ID)
-		if err != nil {
-			return nil, input, err
-		}
-		if !ok {
-			return nil, input, BadAuthRequest("用户不存在")
-		}
-		intent := ModelRequestIntentFromTaskInput(input, taskType, operation)
-		routedModel, err := ResolveLogicalModel(user, actor.Role == model.UserRoleAdmin, logicalModelID, intent)
-		if err != nil {
-			return nil, input, err
-		}
-		if err := ensureSelectionCapability(routedModel.LogicalModel.Capability, taskType, operation); err != nil {
-			return nil, input, err
-		}
-		if err := ensureSelectionCapability(routedModel.ChannelModel.Capability, taskType, operation); err != nil {
-			return nil, input, err
-		}
-		if err := validateChannelModelProtocol(routedModel.ChannelModel); err != nil {
-			return nil, input, err
-		}
-		channel, found, err := repository.GetModelChannel(routedModel.ChannelModel.ChannelID)
-		if err != nil {
-			return nil, input, err
-		}
-		if !found || !channel.Enabled {
-			return nil, input, BadAuthRequest("指定模型渠道不可用")
-		}
-		picked := RoutedChannelSelection{
-			LogicalModel: routedModel.LogicalModel,
-			Revision:     routedModel.Revision,
-			Route:        routedModel.Route,
-			ChannelModel: routedModel.ChannelModel,
-			Channel:      channel,
-			PriceTier:    routedModel.PriceTier,
-		}
-		return &picked, applyRoutedProviderSelection(input, &picked), nil
-	}
-	if strings.TrimSpace(logicalModelID) != "" {
-		return nil, input, BadAuthRequest("模型目录已更新，请重新选择")
-	}
 	if !custom {
 		resolved, err := resolveSystemChannelModelSelection(actor, input, taskType, operation)
 		if err != nil {
-			return nil, input, err
+			return input, err
 		}
-		return nil, resolved, nil
+		return resolved, nil
 	}
-	return nil, input, nil
-}
-
-// applyRoutedProviderSelection 用供应图选中的渠道模型覆盖 config 里的渠道、模型与协议。
-func applyRoutedProviderSelection(input map[string]any, routed *RoutedChannelSelection) map[string]any {
-	if input == nil {
-		input = map[string]any{}
-	}
-	config, _ := input["config"].(map[string]any)
-	next := cloneTaskConfig(config)
-	if routed != nil {
-		channelID := strings.TrimSpace(routed.ChannelModel.ChannelID)
-		if channelID == "" {
-			channelID = strings.TrimSpace(routed.Channel.ID)
-		}
-		modelKey := strings.TrimSpace(routed.ChannelModel.ModelKey)
-		next["channelId"] = channelID
-		next["model"] = modelKey
-		next["channelModelKey"] = modelKey
-		next["interfaceType"] = strings.TrimSpace(routed.ChannelModel.Protocol)
-		next["providerModelKey"] = firstNonEmpty(routed.ChannelModel.ProviderModelKey, modelKey)
-		if routed.PriceTier != nil {
-			next["priceTierId"] = routed.PriceTier.ID
-			next["providerModelKey"] = firstNonEmpty(routed.PriceTier.ProviderModelKey, routed.ChannelModel.ProviderModelKey, modelKey)
-		}
-	}
-	input["config"] = next
-	return input
-}
-
-// resolveSystemChannelFromInput 保留给旧调用；系统渠道一律走 admission。
-func resolveSystemChannelFromInput(actor model.AuthUser, input map[string]any) (map[string]any, error) {
-	return resolveSystemChannelModelSelection(actor, input, "", "")
+	return input, nil
 }
 
 func selectionRouteError(err error) error {

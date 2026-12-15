@@ -8,70 +8,6 @@ import (
 	"mfncanvas/internal/service"
 )
 
-func PublicLogicalModels(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		FailWithStatus(w, http.StatusMethodNotAllowed, "方法不允许")
-		return
-	}
-	user, ok := service.UserFromContext(r.Context())
-	if !ok {
-		Fail(w, "未登录或权限不足")
-		return
-	}
-	models, err := service.PublicLogicalModelsForUser(user, nil)
-	if err != nil {
-		FailError(w, err)
-		return
-	}
-	OK(w, map[string]any{"models": models})
-}
-
-func PublicLogicalModelsAvailable(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		FailWithStatus(w, http.StatusMethodNotAllowed, "方法不允许")
-		return
-	}
-	user, ok := service.UserFromContext(r.Context())
-	if !ok {
-		Fail(w, "未登录或权限不足")
-		return
-	}
-	var intent service.ModelRequestIntent
-	if err := json.NewDecoder(r.Body).Decode(&intent); err != nil {
-		Fail(w, "模型能力请求格式错误")
-		return
-	}
-	models, err := service.PublicLogicalModelsForUser(user, &intent)
-	if err != nil {
-		FailError(w, err)
-		return
-	}
-	OK(w, map[string]any{"models": models})
-}
-
-func LogicalModelQuote(w http.ResponseWriter, r *http.Request, id string) {
-	if r.Method != http.MethodPost {
-		FailWithStatus(w, http.StatusMethodNotAllowed, "方法不允许")
-		return
-	}
-	user, ok := service.UserFromContext(r.Context())
-	if !ok {
-		Fail(w, "未登录或权限不足")
-		return
-	}
-	var intent service.ModelRequestIntent
-	if err := json.NewDecoder(r.Body).Decode(&intent); err != nil {
-		Fail(w, "模型报价请求格式错误")
-		return
-	}
-	quote, err := service.QuoteLogicalModel(user.ID, id, intent)
-	if err != nil {
-		FailError(w, err)
-		return
-	}
-	OK(w, map[string]any{"quote": quote})
-}
-
 func AdminFeatureAvailability(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		FailWithStatus(w, http.StatusMethodNotAllowed, "方法不允许")
@@ -106,7 +42,7 @@ func AdminSaveFeatureAvailability(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	patch, ok := decodeFeatureAvailabilityPatch(payload)
-	if !ok || (patch.FrontendModelsEnabled == nil && patch.CustomChannelsEnabled == nil && patch.CreditsEnabled == nil) {
+	if !ok || (patch.CustomChannelsEnabled == nil && patch.CreditsEnabled == nil) {
 		Fail(w, "请求参数无效")
 		return
 	}
