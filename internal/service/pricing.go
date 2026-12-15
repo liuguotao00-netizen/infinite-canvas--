@@ -333,56 +333,39 @@ func QuoteModelPrice(req QuoteRequest) (*QuotedPrice, error) {
 	var currency string
 	var priceVersion int64
 	channelID := ""
-	if preferredChannelID != "" {
-		row, found, err := repository.GetChannelModel(preferredChannelID, modelKey)
-		if err != nil {
-			return nil, err
-		}
-		if !found || !row.Enabled {
-			return nil, ErrModelPriceNotConfigured
-		}
-		if err := repository.AttachChannelModelPriceTiers(&row); err != nil {
-			return nil, err
-		}
-		if len(row.PriceTiers) == 0 {
-			return nil, ErrModelPriceNotConfigured
-		}
-		hasConfigured := false
-		for _, t := range row.PriceTiers {
-			if t.Enabled && t.PriceConfigured {
-				hasConfigured = true
-				break
-			}
-		}
-		if !hasConfigured {
-			return nil, ErrModelPriceNotConfigured
-		}
-		channelModel = &row
-		channelID = row.ChannelID
-		tiers = channelModelTiersToModelTiers(row.PriceTiers)
-		capability = strings.TrimSpace(row.Capability)
-		defaultBillingMode = row.BillingMode
-		currency = row.PriceCurrency
-		priceVersion = row.PriceVersion
-	} else {
-		lm, err := repository.GetLogicalModelByKey(modelKey)
-		if err != nil {
-			return nil, err
-		}
-		if lm == nil || !lm.Enabled {
-			return nil, ErrModelPriceNotConfigured
-		}
-		if strings.TrimSpace(lm.PricePolicy) != model.PricePolicyUnified {
-			return nil, ErrModelPriceNotConfigured
-		}
-		if len(lm.PriceTiers) == 0 {
-			return nil, ErrModelPriceNotConfigured
-		}
-		tiers = lm.PriceTiers
-		capability = lm.Capability
-		defaultBillingMode = lm.BillingMode
-		currency = lm.PriceCurrency
+	if preferredChannelID == "" {
+		return nil, ErrModelPriceNotConfigured
 	}
+	row, found, err := repository.GetChannelModel(preferredChannelID, modelKey)
+	if err != nil {
+		return nil, err
+	}
+	if !found || !row.Enabled {
+		return nil, ErrModelPriceNotConfigured
+	}
+	if err := repository.AttachChannelModelPriceTiers(&row); err != nil {
+		return nil, err
+	}
+	if len(row.PriceTiers) == 0 {
+		return nil, ErrModelPriceNotConfigured
+	}
+	hasConfigured := false
+	for _, t := range row.PriceTiers {
+		if t.Enabled && t.PriceConfigured {
+			hasConfigured = true
+			break
+		}
+	}
+	if !hasConfigured {
+		return nil, ErrModelPriceNotConfigured
+	}
+	channelModel = &row
+	channelID = row.ChannelID
+	tiers = channelModelTiersToModelTiers(row.PriceTiers)
+	capability = strings.TrimSpace(row.Capability)
+	defaultBillingMode = row.BillingMode
+	currency = row.PriceCurrency
+	priceVersion = row.PriceVersion
 	id := strings.TrimSpace(req.PriceTierID)
 	if id == "" {
 		return nil, ErrModelPriceNotConfigured
@@ -563,7 +546,7 @@ func channelModelImageMaxOutputs(capability string, cm *model.ChannelModel) int 
 	if capName == "" {
 		capName = strings.TrimSpace(capability)
 	}
-	profile, err := generation.ResolveModelCapabilityConfigForProtocol(cm.Protocol, capName, cm.CapabilityConfig, cm.ModelKey)
+	profile, err := resolveStoredChannelModelCapability(*cm)
 	if err != nil || profile == nil {
 		return 0
 	}

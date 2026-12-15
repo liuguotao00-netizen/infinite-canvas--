@@ -62,6 +62,22 @@ func CountImageInputs(body []byte, contentType string) int64 {
 	return count
 }
 
+// countBillingImageInputs 从已准入的创作输入统计参考图，不解析上游 body。
+func countBillingImageInputs(input map[string]any) int64 {
+	bill := generationInputForBilling(input)
+	count := int64(0)
+	switch images := bill["referenceImages"].(type) {
+	case []any:
+		count += int64(len(images))
+	}
+	if mask, ok := bill["mask"]; ok && mask != nil {
+		if text, isString := mask.(string); !isString || strings.TrimSpace(text) != "" {
+			count++
+		}
+	}
+	return count
+}
+
 func parseImageSize(size string) (width, height int64) {
 	size = strings.ToLower(strings.TrimSpace(size))
 	size = strings.ReplaceAll(size, "*", "x")
@@ -152,16 +168,33 @@ func BuildImageBillingUsageFromTask(task *model.Task, reservedOutputs int64) *mo
 	}
 	exec := parseTaskExecEnvelope(task.InputJSON)
 	responseBody := taskUpstreamBody(task)
-	usage := BuildImageBillingUsage([]byte(exec.RequestBody), exec.ContentType, responseBody, reservedOutputs)
+	billInput := generationInputForBilling(parseTaskInputMap(task.InputJSON))
+	// 硬切后 RequestBody 不再是出站合同；计费尺寸/参考图以 typed InputJSON 为准。
+	usage := BuildImageBillingUsage(nil, "", responseBody, reservedOutputs)
 	if usage == nil {
 		return nil
+	}
+	if usage.InputImages == 0 {
+		usage.InputImages = countBillingImageInputs(parseTaskInputMap(task.InputJSON))
+	}
+	if len(usage.Outputs) > 0 && usage.Outputs[0].Width == 0 {
+		w, h := parseImageSize(fmt.Sprint(billInput["size"]))
+		if w > 0 && h > 0 {
+			for i := range usage.Outputs {
+				usage.Outputs[i].Width = w
+				usage.Outputs[i].Height = h
+			}
+		}
 	}
 	outputs := int64(len(workflowURLsFromResultJSON(task.ResultJSON)))
 	if outputs <= 0 {
 		outputs = int64(countImageOutputsInResponse(responseBody))
 	}
 	if outputs > 0 {
-		w, h := readRequestImageSize([]byte(exec.RequestBody), exec.ContentType)
+		w, h := parseImageSize(fmt.Sprint(billInput["size"]))
+		if (w == 0 || h == 0) && strings.TrimSpace(exec.RequestBody) != "" && exec.RequestBody != "{}" {
+			w, h = readRequestImageSize([]byte(exec.RequestBody), exec.ContentType)
+		}
 		items := make([]model.ImageOutputUsage, 0, outputs)
 		for i := int64(0); i < outputs; i++ {
 			items = append(items, model.ImageOutputUsage{Index: int(i), Width: w, Height: h})
