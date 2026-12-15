@@ -1,6 +1,7 @@
 package service
 
 import (
+	"encoding/json"
 	"strings"
 
 	"mfncanvas/internal/generation"
@@ -23,7 +24,7 @@ func ValidateTaskCapability(input map[string]any) error {
 		return InvalidModelSelection("必须指定系统渠道和模型")
 	}
 	if strings.EqualFold(channelID, "custom") {
-		return nil
+		return validateCustomTaskCapability(input)
 	}
 	channelModel, found, err := repository.GetChannelModel(channelID, modelKey)
 	if err != nil {
@@ -39,8 +40,7 @@ func ValidateTaskCapability(input map[string]any) error {
 	if IsWorkflowProviderProtocol(channelModel.Protocol) {
 		return nil
 	}
-	identity := adminFirstNonEmpty(channelModel.ProviderModelKey, channelModel.ModelKey)
-	capabilityConfig, err := generation.ResolveModelCapabilityConfigForProtocol(channelModel.Protocol, channelModel.Capability, channelModelCapabilityJSON(channelModel), identity)
+	capabilityConfig, err := resolveStoredChannelModelCapability(channelModel)
 	if err != nil {
 		return InvalidModelSelection("指定的模型能力配置无效，请联系管理员")
 	}
@@ -61,60 +61,74 @@ func ValidateTaskCapability(input map[string]any) error {
 		return ModelCapabilityNotSupported("所选模型与任务能力不匹配")
 	}
 	if match := MatchCapability(spec, intent); !match.Matched {
-		return modelCapabilityMismatchError(match)
+		return capabilityMismatchError(match)
 	}
-	if capability == "text" {
-		return validateTextTaskReferences(input, capabilityConfig)
+	protocolID := strings.TrimSpace(channelModel.Protocol)
+	switch capability {
+	case "image":
+		return admitImageTaskInput(input, protocolID, capabilityConfig)
+	case "video":
+		return admitVideoTaskInput(input, protocolID, capabilityConfig)
+	case "text":
+		gen, err := generationInputFromTaskMap(input)
+		if err != nil {
+			return err
+		}
+		gen.Mode = "text"
+		generation.AttachCapabilityToInput(&gen, capabilityConfig)
+		gen.Config.InterfaceType = protocolID
+		if err := generation.ValidateTaskAgainstCapability(&gen); err != nil {
+			return BadAuthRequest(err.Error())
+		}
+		return nil
+	default:
+		return nil
 	}
-	return nil
 }
 
-func validateTextTaskReferences(input map[string]any, profile *generation.ModelCapabilityConfig) error {
-	refs := countTaskMediaReferences(input)
-	maxImages, maxVideos := 0, 0
-	if profile != nil && profile.Text != nil {
-		maxImages = profile.Text.References.MaxImages
-		maxVideos = profile.Text.References.MaxVideos
+func validateCustomTaskCapability(input map[string]any) error {
+	mode := strings.TrimSpace(stringValue(input["mode"]))
+	config, _ := input["config"].(map[string]any)
+	if config == nil {
+		return InvalidModelSelection("缺少模型配置")
 	}
-	if refs.images > maxImages {
-		return ModelCapabilityNotSupported("所选文本模型不支持当前图片参考数量")
+	profile, err := capabilityConfigFromTaskConfig(config)
+	if err != nil || profile == nil {
+		return InvalidModelSelection("本地渠道缺少有效的能力配置")
 	}
-	if refs.videos > maxVideos {
-		return ModelCapabilityNotSupported("所选文本模型不支持当前视频参考数量")
+	protocolID := taskConfigString(config, "interfaceType")
+	switch normalizeCapability(mode) {
+	case "image":
+		return admitImageTaskInput(input, protocolID, profile)
+	case "video":
+		return admitVideoTaskInput(input, protocolID, profile)
+	case "text":
+		gen, err := generationInputFromTaskMap(input)
+		if err != nil {
+			return err
+		}
+		gen.Mode = "text"
+		generation.AttachCapabilityToInput(&gen, profile)
+		gen.Config.InterfaceType = protocolID
+		if err := generation.ValidateTaskAgainstCapability(&gen); err != nil {
+			return BadAuthRequest(err.Error())
+		}
+		return nil
+	case "audio":
+		return nil
+	default:
+		return nil
 	}
-	return nil
 }
 
-type taskMediaRefCounts struct{ images, videos, audio int }
-
-func countTaskMediaReferences(input map[string]any) taskMediaRefCounts {
-	var counts taskMediaRefCounts
-	if input == nil {
-		return counts
+func capabilityConfigFromTaskConfig(config map[string]any) (*generation.ModelCapabilityConfig, error) {
+	raw, ok := config["capabilityConfig"]
+	if !ok || raw == nil {
+		return nil, nil
 	}
-	for _, key := range []string{"images", "image", "referenceImages", "files"} {
-		switch typed := input[key].(type) {
-		case []any:
-			counts.images += len(typed)
-		case []string:
-			counts.images += len(typed)
-		case string:
-			if strings.TrimSpace(typed) != "" {
-				counts.images++
-			}
-		}
+	encoded, err := json.Marshal(raw)
+	if err != nil {
+		return nil, err
 	}
-	for _, key := range []string{"videos", "video", "referenceVideos"} {
-		switch typed := input[key].(type) {
-		case []any:
-			counts.videos += len(typed)
-		case []string:
-			counts.videos += len(typed)
-		case string:
-			if strings.TrimSpace(typed) != "" {
-				counts.videos++
-			}
-		}
-	}
-	return counts
+	return generation.DecodeModelCapabilityConfig(encoded)
 }

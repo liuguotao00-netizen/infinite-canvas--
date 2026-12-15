@@ -1,10 +1,6 @@
 package generation
 
 import (
-	"fmt"
-	"net/http"
-	"time"
-
 	"mfncanvas/internal/model"
 	"mfncanvas/internal/outbound"
 )
@@ -28,6 +24,10 @@ type Input struct {
 	MaxOutputTokens int                    `json:"-"`
 	OnTextDelta     func(string)           `json:"-"`
 	VideoCapability *VideoCapabilityConfig `json:"-"`
+	// ProtocolPinned 为真时，上游模型键和能力合同来自任务准入时的协议绑定。
+	ProtocolPinned bool `json:"-"`
+	// ReleaseWithdrawn 为真时，绑定的发行包已不能用来新建上游任务。
+	ReleaseWithdrawn bool `json:"-"`
 }
 
 type TextOptions struct {
@@ -82,21 +82,28 @@ type Config struct {
 	AudioFormat           string                    `json:"audioFormat"`
 	AudioSpeed            string                    `json:"audioSpeed"`
 	AudioInstructions     string                    `json:"audioInstructions"`
+	AudioMode             string                    `json:"audioMode"`
+	AudioLanguage         string                    `json:"audioLanguage"`
+	AudioDialect          string                    `json:"audioDialect"`
+	ImageParameters       map[string]any            `json:"imageParameters,omitempty"`
 	SystemPrompt          string                    `json:"systemPrompt"`
 	CapabilityConfig      *ModelCapabilityConfig    `json:"capabilityConfig"`
-	WorkflowID            string                    `json:"workflowId"`
-	WebappID              string                    `json:"webappId"`
-	WorkflowJSON          map[string]interface{}    `json:"workflowJson"`
-	WorkflowFields        []WorkflowField           `json:"workflowFields"`
-	RunningHubUseWallet   bool                      `json:"runningHubUseWallet"`
-	RunningHubWalletKey   string                    `json:"runningHubWalletApiKey"`
-	RunningHubUploadKey   string                    `json:"runningHubUploadApiKey"`
+	// ResolvedMediaTransport 由渠道设置和模型能力合成，任务 JSON 不能覆盖。
+	ResolvedMediaTransport ReferenceMediaTransport `json:"-"`
+	WorkflowID             string                  `json:"workflowId"`
+	WebappID               string                  `json:"webappId"`
+	WorkflowJSON           map[string]interface{}  `json:"workflowJson"`
+	WorkflowFields         []WorkflowField         `json:"workflowFields"`
+	RunningHubUseWallet    bool                    `json:"runningHubUseWallet"`
+	RunningHubWalletKey    string                  `json:"runningHubWalletApiKey"`
+	RunningHubUploadKey    string                  `json:"runningHubUploadApiKey"`
 }
 
 type Media struct {
 	ID         string `json:"id"`
 	Name       string `json:"name"`
 	Type       string `json:"type"`
+	Role       string `json:"role,omitempty"`
 	DataURL    string `json:"dataUrl"`
 	URL        string `json:"url"`
 	StorageKey string `json:"storageKey"`
@@ -365,66 +372,3 @@ type VideoBooleanConfig struct {
 	Supported bool `json:"supported"`
 	Default   bool `json:"default"`
 }
-
-type imageResponse struct {
-	Data  []map[string]interface{} `json:"data"`
-	Error *UpstreamError           `json:"error"`
-	Code  *int                     `json:"code"`
-	Msg   string                   `json:"msg"`
-}
-
-type UpstreamError struct {
-	Message string `json:"message"`
-}
-
-// PayloadError 在进程内保留上游原始原因；对调用方只暴露归类后的稳定文案。
-type PayloadError struct {
-	raw     string
-	message string
-}
-
-func (e PayloadError) Error() string { return e.message }
-func (e PayloadError) Raw() string   { return e.raw }
-
-// HTTPError 是上游 HTTP 失败的结构化错误。
-type HTTPError struct {
-	StatusCode int
-	Status     string
-	Body       string
-	RetryAfter time.Duration
-}
-
-func (e HTTPError) Error() string {
-	switch e.StatusCode {
-	case 524:
-		return "上游网关超时（524）：模型请求可能仍在服务端执行并产生费用，请勿立即重试，请先到供应商后台核对任务或账单"
-	case http.StatusBadRequest, http.StatusUnprocessableEntity:
-		return "模型服务拒绝了请求，请检查模型和参数"
-	case http.StatusUnauthorized, http.StatusForbidden:
-		return "模型服务鉴权失败，请检查 API Key 和模型权限"
-	case http.StatusPaymentRequired:
-		return "模型服务余额不足（HTTP 402），请到渠道供应商充值或更换渠道后重试"
-	case http.StatusNotFound:
-		return "模型或模型接口不存在，请检查渠道配置"
-	case http.StatusRequestTimeout, http.StatusGatewayTimeout:
-		return "模型服务响应超时，请稍后重试"
-	case http.StatusTooManyRequests:
-		return "模型服务请求过于频繁或额度不足，请稍后重试"
-	}
-	if e.StatusCode >= http.StatusInternalServerError {
-		return fmt.Sprintf("模型服务暂时不可用（HTTP %d）", e.StatusCode)
-	}
-	return fmt.Sprintf("模型服务请求失败（HTTP %d）", e.StatusCode)
-}
-
-// StatePendingError 表示上游任务状态尚未同步，应继续查询原任务。
-type StatePendingError struct {
-	TaskID string
-	Cause  error
-}
-
-func (e StatePendingError) Error() string {
-	return fmt.Sprintf("上游任务状态尚未同步，将继续查询原任务（任务 %s）", e.TaskID)
-}
-
-func (e StatePendingError) Unwrap() error { return e.Cause }

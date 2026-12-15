@@ -6,7 +6,19 @@ import (
 	"mfncanvas/internal/protocol"
 )
 
-// effectiveImageParameterSpec 将供应线路上的 imageParameters 合并进前台产品 Spec（影策读路径）。
+// capabilitySpecWithRoutePresets 合并多线路能力画像；图片走 imageParameters 专用合并。
+func capabilitySpecWithRoutePresets(spec CapabilitySpec, routes []CapabilitySpec) CapabilitySpec {
+	if normalizeCapability(spec.Capability) == "image" {
+		for _, route := range routes {
+			if len(route.ImageParameters) > 0 {
+				return effectiveImageParameterSpec(spec, routes)
+			}
+		}
+	}
+	return spec
+}
+
+// effectiveImageParameterSpec 将供应线路上的 imageParameters 合并进产品 Spec。
 // 管理员在产品 Spec 里省略的字段从线路声明补齐；显式禁用仍保留。
 func effectiveImageParameterSpec(spec CapabilitySpec, routes []CapabilitySpec) CapabilitySpec {
 	if normalizeCapability(spec.Capability) != "image" {
@@ -122,6 +134,41 @@ func effectiveImageParameterSpec(spec CapabilitySpec, routes []CapabilitySpec) C
 	result.ImageSize = mergeCapabilityImageSize(routes)
 	if _, ok := result.Options["size"]; !ok {
 		result.ImageSize = nil
+	}
+	return result
+}
+
+func mergeCapabilityImageSize(specs []CapabilitySpec) *CapabilityImageSize {
+	var result *CapabilityImageSize
+	seen := map[string]bool{}
+	for _, spec := range specs {
+		part := spec.ImageSize
+		if part == nil {
+			continue
+		}
+		if result == nil {
+			copied := *part
+			result = &copied
+			for _, preset := range part.Presets {
+				key := preset.Tier + ":" + preset.Ratio + ":" + preset.Size
+				seen[key] = true
+			}
+			continue
+		}
+		if result.Parameter != "aspect_ratio" && part.Parameter == "aspect_ratio" {
+			result.Parameter = "aspect_ratio"
+		} else if result.Parameter == "" {
+			result.Parameter = part.Parameter
+		}
+		result.AllowCustom = result.AllowCustom || part.AllowCustom
+		for _, preset := range part.Presets {
+			key := preset.Tier + ":" + preset.Ratio + ":" + preset.Size
+			if key == "::" || seen[key] {
+				continue
+			}
+			seen[key] = true
+			result.Presets = append(result.Presets, preset)
+		}
 	}
 	return result
 }

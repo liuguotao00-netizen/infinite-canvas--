@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 
+	"mfncanvas/internal/model"
 	"mfncanvas/internal/protocol"
 )
 
@@ -33,6 +34,37 @@ func ProtocolAdapterForContext(ctx context.Context, id string) (protocol.Adapter
 		registry = emptyProtocolRegistry
 	}
 	return registry.Resolve(strings.TrimSpace(id))
+}
+
+// OfficialDeclarativeVideoInterface 报告该协议是否属于必须由官方声明式插件执行的视频接口。
+// 插件未安装时调用方应失败关闭，不能退回手写客户端。
+func OfficialDeclarativeVideoInterface(interfaceType string) (string, bool) {
+	switch strings.TrimSpace(interfaceType) {
+	case string(model.ChannelInterfaceAgnesVideo):
+		return "Agnes", true
+	case string(model.ChannelInterfaceMiniMaxVideo):
+		return "MiniMax", true
+	case string(model.ChannelInterfaceGeminiVeo):
+		return "Gemini Veo", true
+	case string(model.ChannelInterfaceNovitaVideo):
+		return "Novita", true
+	case string(model.ChannelInterfaceNewAPIChannel2):
+		return "NewAPI Video Generations", true
+	case string(model.ChannelInterfaceNewAPIChannel1):
+		return "NewAPI 媒体任务", true
+	case string(model.ChannelInterfaceXAIVideo):
+		return "xAI", true
+	case string(model.ChannelInterfaceVolcengineArkVideo), string(model.ChannelInterfaceVolcengineArkAgentPlanVideo), "volcengine-ark-seedance-25":
+		return "火山方舟", true
+	case "wenew-h3-video":
+		return "WeNew H3", true
+	case string(model.ChannelInterfaceVolcengineJiMengVideo):
+		return "即梦", true
+	case string(model.ChannelInterfaceNewAPIVideo):
+		return "OpenAI Videos", true
+	default:
+		return "", false
+	}
 }
 
 func DeclarativeProtocolAdapterForContext(ctx context.Context, id string) (protocol.Adapter, bool) {
@@ -101,7 +133,6 @@ func LoadBundledOfficialRegistryForTest() *protocol.Registry {
 	}
 	return bundledOfficialRegistry
 }
-
 
 func OfficialPluginPackageDir() (string, error) {
 	if configured := strings.TrimSpace(os.Getenv("CANVAS_OFFICIAL_PLUGIN_DIR")); configured != "" {

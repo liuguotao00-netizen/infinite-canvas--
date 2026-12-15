@@ -13,10 +13,8 @@ import (
 	"math"
 	"strconv"
 	"strings"
-	"time"
 
 	"mfncanvas/internal/generation"
-	"mfncanvas/internal/model"
 	"mfncanvas/internal/protocol"
 )
 
@@ -51,7 +49,7 @@ type OptionConstraint struct {
 }
 
 // ModelRequestIntentFromTaskInput 从统一任务输入推导路由意图；它只统计实际输入和显式参数，不假设任何固定图片数或视频时长。
-// ModelRequestIntent 定义在 logical_models_public.go，报价与路由共用同一结构。
+// ModelRequestIntent 定义在 channel_model_quote.go，报价与能力匹配共用同一结构。
 func ModelRequestIntentFromTaskInput(input map[string]any, taskType string, operation string) ModelRequestIntent {
 	capability := normalizeCapability(fmt.Sprint(input["mode"]))
 	if capability == "" {
@@ -158,39 +156,6 @@ type CapabilityMatch struct {
 	Matched bool              `json:"matched"`
 	Reasons []string          `json:"reasons,omitempty"`
 	Issues  []CapabilityIssue `json:"issues,omitempty"`
-}
-
-type cachedLogicalModel struct {
-	Model       model.LogicalModel
-	Revision    model.LogicalModelRevision
-	ProductSpec CapabilitySpec
-	Defaults    map[string]any
-	Routes      []cachedLogicalRoute
-}
-
-type cachedLogicalRoute struct {
-	Route          model.LogicalModelRoute
-	CapabilitySpec CapabilitySpec
-	ChannelModel   model.ChannelModel
-}
-
-type routeCatalogSnapshot struct {
-	LoadedAt       time.Time
-	CatalogVersion int64
-	Models         map[string]cachedLogicalModel
-	Ordered        []string
-}
-
-type RoutedModel struct {
-	LogicalModel   model.LogicalModel
-	Revision       model.LogicalModelRevision
-	Route          model.LogicalModelRoute
-	ChannelModel   model.ChannelModel
-	CapabilitySpec CapabilitySpec
-	PriceTier      *model.ChannelModelPriceTier
-	Defaults       map[string]any
-	// Intent 是已归一的公开生成意图（比例口径），与线路执行编码分离。
-	Intent ModelRequestIntent
 }
 
 func DecodeCapabilitySpec(raw string) (CapabilitySpec, error) {

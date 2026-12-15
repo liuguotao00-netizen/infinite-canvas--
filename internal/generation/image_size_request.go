@@ -26,23 +26,15 @@ func BindDeclaredImageFields(input *Input, profile *ModelCapabilityConfig) {
 	}
 }
 
-// FinishMediaRequest 按已保存的图片、视频合同完成出网前换算和校验。
-func FinishMediaRequest(input *Input) error {
-	if input == nil || input.Config.CapabilityConfig == nil {
-		return nil
-	}
-	switch strings.ToLower(strings.TrimSpace(input.Mode)) {
-	case "image":
-		return finishImageRequest(input)
-	case "video":
-		ApplyFixedVideoResolution(input)
-		return validateVideoTask(input)
-	default:
-		return ValidateTaskAgainstCapability(input)
-	}
+// AdmitImageRequest 创建任务准入时解析图片尺寸与参数；执行阶段不再重复换算。
+func AdmitImageRequest(input *Input) error {
+	return finishImageRequest(input)
 }
 
 func finishImageRequest(input *Input) error {
+	if input == nil || input.Config.CapabilityConfig == nil {
+		return fmt.Errorf("当前图片模型能力参数无效")
+	}
 	image := input.Config.CapabilityConfig.Image
 	if image == nil {
 		return fmt.Errorf("当前图片模型能力参数无效")
@@ -55,6 +47,9 @@ func finishImageRequest(input *Input) error {
 		if err := applyDeclaredImageParameters(input); err != nil {
 			return err
 		}
+		if err := validateGPTImage2CustomSize(image, input.Config.Model, input.Config.Size); err != nil {
+			return err
+		}
 		return validateImageTask(input)
 	}
 	if image.Size.Parameter != "size" && imageSizePixelOutbound(image, protocolID) {
@@ -63,10 +58,50 @@ func finishImageRequest(input *Input) error {
 		}
 		return applyImageSizeResolution(input)
 	}
+	if err := validateGPTImage2CustomSize(image, input.Config.Model, input.Config.Size); err != nil {
+		return err
+	}
 	if err := applyImageSizeResolution(input); err != nil {
 		return err
 	}
 	return validateImageTask(input)
+}
+
+func validateGPTImage2CustomSize(image *ImageCapabilityConfig, model, size string) error {
+	if image == nil || image.Parameters != nil || image.Size.Parameter != "size" || !image.Size.AllowCustom {
+		return nil
+	}
+	modelName := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(model), "models/")))
+	if !strings.HasPrefix(modelName, "gpt-image-2") {
+		return nil
+	}
+	size = strings.ToLower(strings.TrimSpace(strings.ReplaceAll(size, "×", "x")))
+	if size == "" || size == "auto" || containsCapabilityString(image.Size.Values, size) {
+		return nil
+	}
+	parts := strings.Split(size, "x")
+	if len(parts) != 2 {
+		return fmt.Errorf("自定义图片尺寸请使用宽x高，例如 3840x1920")
+	}
+	width, widthErr := strconv.Atoi(parts[0])
+	height, heightErr := strconv.Atoi(parts[1])
+	if widthErr != nil || heightErr != nil || width <= 0 || height <= 0 {
+		return fmt.Errorf("图片尺寸必须是正整数")
+	}
+	if width%16 != 0 || height%16 != 0 {
+		return fmt.Errorf("图片尺寸宽高必须是 16 的倍数")
+	}
+	if max(width, height) > 3840 {
+		return fmt.Errorf("图片尺寸最长边不能超过 3840px")
+	}
+	if max(width, height) > min(width, height)*3 {
+		return fmt.Errorf("图片宽高比不能超过 3:1")
+	}
+	pixels := int64(width) * int64(height)
+	if pixels < 655360 || pixels > 8294400 {
+		return fmt.Errorf("图片总像素需在 655360 到 8294400 之间")
+	}
+	return nil
 }
 
 func applyDeclaredImageParameters(input *Input) error {
@@ -486,4 +521,19 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
+}
+
+// ResolveImageTaskSizeForContract 供准入阶段把比例/分辨率换算为出站像素。
+func ResolveImageTaskSizeForContract(image *ImageCapabilityConfig, protocolID, size, tier string) (string, error) {
+	return resolveImageTaskSize(image, protocolID, size, tier)
+}
+
+// ImageSizeRatioForContract 把像素尺寸反查为声明比例。
+func ImageSizeRatioForContract(image *ImageCapabilityConfig, size, tier string) string {
+	return imageSizeRatioForDeclaredPreset(image, size, tier)
+}
+
+// ImageSizePixelOutboundForContract 判断图片是否按像素出站。
+func ImageSizePixelOutboundForContract(image *ImageCapabilityConfig, protocolID string) bool {
+	return imageSizePixelOutbound(image, protocolID)
 }

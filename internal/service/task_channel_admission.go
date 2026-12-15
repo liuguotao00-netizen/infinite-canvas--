@@ -69,8 +69,7 @@ func resolveSystemChannelModelSelection(actor model.AuthUser, input map[string]a
 		}
 	}
 
-	identity := adminFirstNonEmpty(channelModel.ProviderModelKey, channelModel.ModelKey)
-	capabilityConfig, err := generation.ResolveModelCapabilityConfigForProtocol(channelModel.Protocol, channelModel.Capability, channelModelCapabilityJSON(channelModel), identity)
+	capabilityConfig, err := resolveStoredChannelModelCapability(channelModel)
 	if err != nil {
 		return input, InvalidModelSelection("指定的模型能力配置无效，请联系管理员")
 	}
@@ -97,32 +96,21 @@ func resolveSystemChannelModelSelection(actor model.AuthUser, input map[string]a
 	if err := applyVideoProcessingAdmission(input, nextConfig, capabilityConfig); err != nil {
 		return input, err
 	}
-	if capabilityConfig != nil && capabilityConfig.Image != nil && capabilityConfig.Image.Parameters != nil {
-		parameters := generationImageParametersToProtocol(capabilityConfig.Image.Parameters)
-		values := declaredImageParameterValues(nextConfig, parameters)
-		if explicit, ok := input["capabilityOptions"].(map[string]any); ok {
-			values = explicit
+	input["config"] = nextConfig
+	if capabilityConfig != nil && capabilityConfig.Image != nil {
+		if err := admitImageTaskInput(input, channelModel.Protocol, capabilityConfig); err != nil {
+			return input, err
 		}
-		if value, ok := values["size"]; ok && capabilitySpec != nil && capabilityImageSizePresetMatches(*capabilitySpec, value, values) {
-			values = maps.Clone(values)
-			if encoded := imageSizeValueForDeclaredPreset(capabilityConfig.Image, fmt.Sprint(value), stringifyCatalogValue(values["imageResolution"])); encoded != "" {
-				values["size"] = encoded
-			}
+		if cfg, ok := input["config"].(map[string]any); ok {
+			nextConfig = cfg
 		}
-		resolved, parameterErr := resolveImageParameterValues(parameters, values)
-		if parameterErr != nil {
-			return input, parameterErr
+	}
+	if capabilityConfig != nil && capabilityConfig.Video != nil {
+		if err := admitVideoTaskInput(input, channelModel.Protocol, capabilityConfig); err != nil {
+			return input, err
 		}
-		nextConfig["imageParameters"] = resolved
-		for _, p := range parameters {
-			if value, ok := resolved[p.Name]; ok && isCapabilityOptionFor("image", p.Name) {
-				nextConfig[p.Name] = providerConfigOptionValue(value)
-			}
-		}
-		for _, name := range []string{"size", "quality", "imageResolution", "transparentBackground"} {
-			if _, ok := resolved[name]; !ok {
-				delete(nextConfig, name)
-			}
+		if cfg, ok := input["config"].(map[string]any); ok {
+			nextConfig = cfg
 		}
 	}
 	input["config"] = nextConfig
@@ -247,7 +235,7 @@ func applyChannelCapabilityDefaults(config map[string]any, capability string, pr
 func capabilityOptionsFromConfig(capability string, config map[string]any, declared map[string]OptionConstraint) map[string]any {
 	options := map[string]any{}
 	if capability == "image" {
-		if parameters, ok := config["imageParameters"].(map[string]any); ok {
+		if parameters, ok := config["imageParameters"].(map[string]any); ok && len(parameters) > 0 {
 			return maps.Clone(parameters)
 		}
 	}

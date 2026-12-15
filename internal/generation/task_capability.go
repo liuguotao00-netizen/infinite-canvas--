@@ -50,6 +50,13 @@ func matchVideoResolution(video *VideoCapabilityConfig, value string) string {
 	if requested == "2160" || requested == "2160p" {
 		candidates = append(candidates, "4k")
 	}
+	if !strings.HasSuffix(requested, "p") {
+		if numeric, err := strconv.Atoi(requested); err == nil && numeric > 0 {
+			candidates = append(candidates, strconv.Itoa(numeric)+"p")
+		}
+	} else if bare := strings.TrimSuffix(requested, "p"); bare != "" {
+		candidates = append(candidates, bare)
+	}
 	for _, supported := range video.Resolutions {
 		for _, candidate := range candidates {
 			if strings.EqualFold(strings.TrimSpace(supported), candidate) {
@@ -212,6 +219,12 @@ func validateVideoTask(input *Input) error {
 	if len(input.ReferenceAudios) > video.References.MaxAudios {
 		return fmt.Errorf("参考音频最多支持 %d 段", video.References.MaxAudios)
 	}
+	protocolID := strings.TrimSpace(input.Config.InterfaceType)
+	if protocolID == "volcengine-ark-video" || protocolID == "volcengine-ark-agent-plan-video" {
+		if len(input.ReferenceAudios) > 0 && len(input.ReferenceImages) == 0 && len(input.ReferenceVideos) == 0 {
+			return fmt.Errorf("火山方舟全模态参考不支持纯音频或文本+音频，请同时添加参考图片或参考视频")
+		}
+	}
 	if len(input.ReferenceImages) < video.References.MinImages {
 		return fmt.Errorf("当前视频模型至少需要 %d 张参考图", video.References.MinImages)
 	}
@@ -252,6 +265,12 @@ func validateVideoTask(input *Input) error {
 	return nil
 }
 
+// AdmitVideoRequest 创建任务准入时校验视频参数并写入固定分辨率；执行阶段不再重复。
+func AdmitVideoRequest(input *Input) error {
+	ApplyFixedVideoResolution(input)
+	return validateVideoTask(input)
+}
+
 func validateVideoDraftTask(video *VideoCapabilityConfig, input *Input, draft *protocol.VideoDraftRequest) error {
 	if video.Draft == nil {
 		return fmt.Errorf("当前视频模型不支持草稿")
@@ -267,10 +286,6 @@ func validateVideoDraftTask(video *VideoCapabilityConfig, input *Input, draft *p
 		return fmt.Errorf("成片分辨率不在当前草稿型号支持范围内")
 	}
 	return nil
-}
-
-func VideoDraftFromInput(input *Input) *protocol.VideoDraftRequest {
-	return videoDraftRequest(input)
 }
 
 // ApplyDraftRequestResolution 创建草稿时使用协议声明的预览分辨率。

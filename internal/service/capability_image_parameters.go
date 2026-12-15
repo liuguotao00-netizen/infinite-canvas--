@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	"mfncanvas/internal/generation"
 	"mfncanvas/internal/protocol"
 )
 
@@ -164,4 +165,118 @@ func normalizeLogicalDefaults(spec CapabilitySpec, defaults map[string]any) (map
 		result[name] = value
 	}
 	return result, nil
+}
+
+// syncConfigImageParameters 以 Config.ImageParameters 为准；仅当它为空时从顶层 ImageParameters 补上。
+func syncConfigImageParameters(input *generation.Input) {
+	if input == nil {
+		return
+	}
+	if len(input.Config.ImageParameters) == 0 && len(input.ImageParameters) > 0 {
+		input.Config.ImageParameters = input.ImageParameters
+	}
+	if len(input.Config.ImageParameters) > 0 {
+		input.ImageParameters = input.Config.ImageParameters
+	}
+}
+
+// applyImageParameterValues 把尺寸、质量、数量和透明背景并入已声明参数并校验。
+// 未声明的键（包括 admission 信封）会失败，不会进入出站 ImageParameters。
+func applyImageParameterValues(input *generation.Input) error {
+	if input == nil || strings.TrimSpace(input.Mode) != "image" {
+		return nil
+	}
+	profile := input.ImageCapability
+	if profile == nil && input.Config.CapabilityConfig != nil {
+		profile = input.Config.CapabilityConfig.Image
+	}
+	if profile == nil || profile.Parameters == nil {
+		return nil
+	}
+	syncConfigImageParameters(input)
+	parameters := generationImageParametersToProtocol(profile.Parameters)
+	values := declaredImageParameterValues(map[string]any{
+		"size": input.Config.Size, "imageResolution": input.Config.ImageResolution, "quality": input.Config.Quality,
+		"count": input.Config.Count, "transparentBackground": input.Config.TransparentBackground,
+		"imageParameters": input.Config.ImageParameters,
+	}, parameters)
+	protocolID := strings.TrimSpace(input.Config.InterfaceType)
+	for _, field := range profile.Parameters {
+		if field.Name == "size" && imageProtocolParameterAccepts(field, values["size"]) {
+			continue
+		}
+		if field.Name != "size" {
+			continue
+		}
+		sizeText := fmt.Sprint(values["size"])
+		if pixels, err := generation.ResolveImageTaskSizeForContract(profile, protocolID, sizeText, input.Config.ImageResolution); err == nil && field.Encoding == "pixels" && imageProtocolParameterAccepts(field, pixels) {
+			values["size"] = pixels
+		} else if ratio := generation.ImageSizeRatioForContract(profile, sizeText, input.Config.ImageResolution); ratio != "" && imageProtocolParameterAccepts(field, ratio) {
+			values["size"] = ratio
+		}
+	}
+	resolved, err := resolveImageParameterValues(parameters, values)
+	if err != nil {
+		return err
+	}
+	input.Config.ImageParameters = resolved
+	input.ImageParameters = resolved
+	assignResolvedImageField := func(name string, dest *string) {
+		value, ok := resolved[name]
+		if !ok || value == nil {
+			return
+		}
+		text := strings.TrimSpace(fmt.Sprint(value))
+		if text == "" || text == "<nil>" {
+			return
+		}
+		*dest = text
+	}
+	assignResolvedImageField("size", &input.Config.Size)
+	assignResolvedImageField("imageResolution", &input.Config.ImageResolution)
+	assignResolvedImageField("quality", &input.Config.Quality)
+	assignResolvedImageField("count", &input.Config.Count)
+	assignResolvedImageField("transparentBackground", &input.Config.TransparentBackground)
+	if generation.ImageSizePixelOutboundForContract(profile, protocolID) {
+		pixels, err := generation.ResolveImageTaskSizeForContract(profile, protocolID, input.Config.Size, input.Config.ImageResolution)
+		if err != nil {
+			return err
+		}
+		input.Config.Size = pixels
+		if strings.Contains(pixels, ":") {
+			return fmt.Errorf("当前比例与分辨率缺少明确的像素尺寸映射")
+		}
+		for _, field := range profile.Parameters {
+			if field.Name == "size" && imageProtocolParameterAccepts(field, input.Config.Size) {
+				input.Config.ImageParameters["size"] = input.Config.Size
+				input.ImageParameters["size"] = input.Config.Size
+			}
+		}
+	} else {
+		for _, field := range profile.Parameters {
+			if field.Name == "size" && imageProtocolParameterEnabled(field) && field.Encoding == "ratio" && strings.Contains(input.Config.Size, "x") {
+				ratio := generation.ImageSizeRatioForContract(profile, input.Config.Size, input.Config.ImageResolution)
+				if ratio == "" {
+					return fmt.Errorf("当前像素尺寸缺少明确的比例映射")
+				}
+				input.Config.Size = ratio
+			}
+		}
+	}
+	return nil
+}
+
+func imageProtocolParameterEnabled(field generation.ImageProtocolParameter) bool {
+	return field.Enabled == nil || *field.Enabled
+}
+
+func imageProtocolParameterAccepts(field generation.ImageProtocolParameter, value any) bool {
+	wire := protocol.ImageParameter{
+		Name: field.Name, Type: field.Type, Values: field.Values,
+		Min: field.Min, Max: field.Max, Step: field.Step, MaxLength: field.MaxLength,
+	}
+	if wire.Type == "" {
+		wire.Type = "string"
+	}
+	return wire.Accepts(value)
 }

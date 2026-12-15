@@ -310,10 +310,11 @@ func protocolImageParametersToGeneration(items []protocol.ImageParameter) []gene
 
 var (
 	videoPriceSelectorKeys = map[string]bool{
-		"resolution": true, "ratio": true, "operation": true, "videoGenerateAudio": true,
+		"vquality": true, "size": true, "operation": true, "videoGenerateAudio": true,
+		"videoSeconds": true, "imageCount": true, "fpsBand": true,
 	}
 	imageLeafPriceSelectorKeys = map[string]bool{
-		"size": true, "quality": true, "imageResolution": true,
+		"size": true, "quality": true, "imageResolution": true, "operation": true,
 	}
 )
 
@@ -337,12 +338,17 @@ func normalizePriceTierSelectorJSON(capability string, raw json.RawMessage, sele
 		if key == "" || valueText == "" || valueText == "*" || valueText == "<nil>" {
 			continue
 		}
-		if key == "resolution" {
+		if capability == "video" && key == "resolution" {
+			key = "vquality"
 			valueText = normalizeBillingResolution(valueText)
-			normalized[key] = valueText
-			continue
 		}
-		normalized[key] = value
+		if capability == "video" && key == "ratio" {
+			key = "size"
+		}
+		if key == "vquality" {
+			valueText = normalizeBillingResolution(valueText)
+		}
+		normalized[key] = valueText
 	}
 	if err := validatePriceTierSelector(capability, raw, normalized); err != nil {
 		return "", nil, err
@@ -379,21 +385,24 @@ func validatePriceTierSelector(capability string, raw json.RawMessage, selector 
 		}
 		for key := range selector {
 			if !videoPriceSelectorKeys[key] {
-				return BadAuthRequest("价格档条件键 " + key + " 不受支持（视频仅允许 resolution/ratio/operation/videoGenerateAudio）")
+				return BadAuthRequest("价格档条件键 " + key + " 不受支持（视频仅允许 vquality/size/operation/videoGenerateAudio/videoSeconds/imageCount/fpsBand）")
 			}
 		}
-		if text, ok := specific(selector["resolution"]); ok {
+		if text, ok := specific(selector["vquality"]); ok {
 			text = normalizeBillingResolution(text)
-			selector["resolution"] = text
+			selector["vquality"] = text
 			if len(profile.Video.Resolutions) > 0 && !containsString(profile.Video.Resolutions, text) {
 				return BadAuthRequest("价格档分辨率 " + text + " 不在当前视频能力的分辨率列表中")
 			}
+		}
+		if text, ok := specific(selector["fpsBand"]); ok && text != "le30" && text != "le60" && text != "le120" {
+			return BadAuthRequest("价格档 fpsBand 仅支持 le30/le60/le120")
 		}
 		operation, hasOperation := specific(selector["operation"])
 		if hasOperation && len(profile.Video.Operations) > 0 && !containsString(profile.Video.Operations, operation) {
 			return BadAuthRequest("价格档生成方式 " + operation + " 不在当前视频能力中")
 		}
-		if text, ok := specific(selector["ratio"]); ok {
+		if text, ok := specific(selector["size"]); ok {
 			ratios := profile.Video.Ratios
 			if hasOperation && profile.Video.ModeLimits != nil {
 				if mode, ok := profile.Video.ModeLimits[operation]; ok && len(mode.Ratios) > 0 {
@@ -442,8 +451,11 @@ func validatePriceTierSelector(capability string, raw json.RawMessage, selector 
 		}
 		for key := range selector {
 			if !imageLeafPriceSelectorKeys[key] {
-				return BadAuthRequest("价格档条件键 " + key + " 不受支持（图片仅允许 size/quality/imageResolution）")
+				return BadAuthRequest("价格档条件键 " + key + " 不受支持（图片仅允许 size/quality/imageResolution/operation）")
 			}
+		}
+		if text, ok := specific(selector["operation"]); ok && text != "text_to_image" && text != "image_to_image" {
+			return BadAuthRequest("图片价格档 operation 仅支持 text_to_image 或 image_to_image")
 		}
 		if text, ok := specific(selector["size"]); ok && len(profile.Image.Size.Values) > 0 && !profile.Image.Size.AllowCustom && !containsString(profile.Image.Size.Values, text) {
 			return BadAuthRequest("价格档尺寸 " + text + " 不在当前图片能力中")

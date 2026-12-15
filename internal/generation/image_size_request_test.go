@@ -12,7 +12,7 @@ func TestFinishImageRequestResolvesDeclaredPixels(t *testing.T) {
 		Size:             "16:9",
 		Quality:          "4k",
 	}}
-	if err := FinishMediaRequest(input); err != nil {
+	if err := AdmitImageRequest(input); err != nil {
 		t.Fatal(err)
 	}
 	if input.Config.Size != "3840x2160" {
@@ -29,7 +29,7 @@ func TestFinishImageRequestRejectsUnmappedRatio(t *testing.T) {
 		Size:             "7:5",
 		Quality:          "2k",
 	}}
-	if err := FinishMediaRequest(input); err == nil {
+	if err := AdmitImageRequest(input); err == nil {
 		t.Fatal("expected unmapped ratio to be rejected")
 	}
 }
@@ -43,7 +43,7 @@ func TestFinishImageRequestRejectsMissingPresetTable(t *testing.T) {
 		Size:             "16:9",
 		Quality:          "2k",
 	}}
-	if err := FinishMediaRequest(input); err == nil {
+	if err := AdmitImageRequest(input); err == nil {
 		t.Fatal("expected missing pixel presets to be rejected")
 	}
 }
@@ -66,7 +66,7 @@ func TestFinishVideoRequestUsesSingleDeclaredResolution(t *testing.T) {
 		Size:             "16:9",
 		VQuality:         "1080p",
 	}}
-	if err := FinishMediaRequest(input); err != nil {
+	if err := AdmitVideoRequest(input); err != nil {
 		t.Fatal(err)
 	}
 	if input.Config.VQuality != "720p" {

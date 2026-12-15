@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"strings"
 
-	"mfncanvas/internal/generation"
 	"mfncanvas/internal/model"
 	"mfncanvas/internal/repository"
 )
@@ -67,14 +66,7 @@ func requireCustomChannelsForTaskInput(actor model.AuthUser, input map[string]an
 
 // resolveCreateTaskChannelModel 在选模之后解析可执行渠道与渠道模型行。
 // custom=true 时渠道凭证来自 input.config，不计系统供应图。
-func resolveCreateTaskChannelModel(actor model.AuthUser, input map[string]any, routed *RoutedChannelSelection, mode string) (model.ModelChannel, model.ChannelModel, bool, error) {
-	if routed != nil {
-		row := routed.ChannelModel
-		if strings.ToLower(strings.TrimSpace(row.Capability)) != mode && strings.ToLower(strings.TrimSpace(row.Capability)) != "workflow" {
-			return model.ModelChannel{}, model.ChannelModel{}, false, BadAuthRequest("模型能力与任务类型不匹配")
-		}
-		return routed.Channel, row, false, nil
-	}
+func resolveCreateTaskChannelModel(actor model.AuthUser, input map[string]any, mode string) (model.ModelChannel, model.ChannelModel, bool, error) {
 	if taskInputUsesCustomChannel(input) {
 		channel, row, err := customChannelModelFromInput(input, mode)
 		if err != nil {
@@ -185,14 +177,11 @@ func customChannelModelFromInput(input map[string]any, mode string) (model.Model
 		// SecretKey 字段若模型有则写入；当前 ModelChannel 用 APIKey 为主。
 		_ = secret
 	}
-	capJSON := ""
-	if raw := customCapabilityConfigJSON(input); len(raw) > 0 {
-		capJSON = string(raw)
-	} else if cfg := generation.DefaultModelCapabilityConfigForProtocol(protocol, mode, modelKey); cfg != nil {
-		if encoded, marshalErr := json.Marshal(cfg); marshalErr == nil {
-			capJSON = string(encoded)
-		}
+	raw := customCapabilityConfigJSON(input)
+	if len(raw) == 0 && mode != "audio" {
+		return model.ModelChannel{}, model.ChannelModel{}, BadAuthRequest("自定义渠道必须提供能力合同 capabilityConfig")
 	}
+	capJSON := string(raw)
 	row := model.ChannelModel{
 		ChannelID:            channel.ID,
 		ModelKey:             modelKey,
@@ -234,24 +223,16 @@ func customCapabilityConfigJSON(input map[string]any) []byte {
 	}
 }
 
-// generationInputForBilling 计费用量读创作字段：优先 input 顶层，其次合并 config 中的创作参数。
+// generationInputForBilling 计费用量只读 config 中的创作参数（与影策准入后写回一致）。
 func generationInputForBilling(input map[string]any) map[string]any {
 	out := map[string]any{}
-	for key, value := range input {
-		if key == "config" {
-			continue
-		}
-		out[key] = value
-	}
 	config, _ := input["config"].(map[string]any)
 	for key, value := range config {
 		switch key {
-		case "channelId", "channelModelKey", "model", "interfaceType", "protocol", "apiKey", "secretKey", "baseUrl", "headers", "apiFormat", "providerModelKey", "capabilityConfig", "priceTierId":
+		case "channelId", "channelModelKey", "model", "interfaceType", "protocol", "apiKey", "secretKey", "baseUrl", "headers", "apiFormat", "providerModelKey", "capabilityConfig", "priceTierId", "protocolRelease", "priceRevision", "profileRevision":
 			continue
 		default:
-			if _, exists := out[key]; !exists {
-				out[key] = value
-			}
+			out[key] = value
 		}
 	}
 	return out
