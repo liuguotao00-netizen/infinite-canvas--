@@ -75,6 +75,7 @@ import type { CanvasVideoResourceOption } from "../components/canvas-video-setti
 import { CanvasToolbar } from "../components/canvas-toolbar";
 import { AssetPickerModal, type AssetPickerTab } from "../components/asset-picker-modal";
 import { CanvasFloatingNav, type CanvasFloatingNavTab } from "../components/canvas-floating-nav";
+import { CanvasSyncStatus } from "../components/canvas-sync-status";
 import { CanvasZoomControls } from "../components/canvas-zoom-controls";
 import { CANVAS_ASSET_DRAG_TYPE, CanvasSidePanel } from "../components/canvas-side-panel";
 import { DEFAULT_CANVAS_AGENT_PANEL, DEFAULT_CANVAS_SIDE_PANEL, useCanvasStore } from "../stores/use-canvas-store";
@@ -4708,6 +4709,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
         >
             <section className="relative min-w-0 flex-1 overflow-hidden">
                 <CanvasTopBar
+                    projectId={projectId}
                     title={currentProject?.title || "未命名画布"}
                     titleDraft={titleDraft}
                     isTitleEditing={titleEditing}
@@ -4737,10 +4739,14 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                     activeTab={sidePanelTab}
                     panelOpen={sidePanel.open}
                     hideNodeConnections={hideNodeConnections}
+                    backgroundMode={backgroundMode}
+                    showImageInfo={showImageInfo}
                     onSelectTab={toggleSidePanelTab}
                     onResetView={resetViewport}
                     onOpenShortcuts={() => setShortcutsOpen(true)}
                     onHideNodeConnectionsChange={setHideNodeConnections}
+                    onBackgroundModeChange={setBackgroundMode}
+                    onShowImageInfoChange={setShowImageInfo}
                 />
 
                 <CanvasSidePanel
@@ -5021,8 +5027,6 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                     canvasTool={canvasTool}
                     canUndo={historyState.canUndo}
                     canRedo={historyState.canRedo}
-                    backgroundMode={backgroundMode}
-                    showImageInfo={showImageInfo}
                     onAddImage={() => createNode(CanvasNodeType.Image)}
                     onAddVideo={() => createNode(CanvasNodeType.Video)}
                     onAddAudio={() => createNode(CanvasNodeType.Audio)}
@@ -5037,12 +5041,6 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                     onDelete={() => deleteNodes(new Set(selectedNodeIds))}
                     onClear={() => setClearConfirmOpen(true)}
                     onCanvasToolChange={setCanvasTool}
-                    onBackgroundModeChange={setBackgroundMode}
-                    onShowImageInfoChange={setShowImageInfo}
-                    onOpenMyAssets={() => {
-                        setAssetPickerTab("my-assets");
-                        setAssetPickerOpen(true);
-                    }}
                 />
 
                 <CanvasZoomControls scale={viewport.k} onScaleChange={setZoomScale} />
@@ -5553,6 +5551,7 @@ function FullscreenPreview({ src, alt, isVideo, isPanorama, proxyGeneratedPanora
 }
 
 function CanvasTopBar({
+    projectId,
     title,
     titleDraft,
     isTitleEditing,
@@ -5574,6 +5573,7 @@ function CanvasTopBar({
     assistantCollapsed,
     onExpandAssistant,
 }: {
+    projectId: string;
     title: string;
     titleDraft: string;
     isTitleEditing: boolean;
@@ -5612,12 +5612,32 @@ function CanvasTopBar({
         <>
             <div className="pointer-events-none absolute left-0 right-0 top-0 z-50 flex h-16 items-center justify-between px-4">
                 <div className="pointer-events-auto flex min-w-0 items-center gap-3">
+                    <button
+                        type="button"
+                        className="grid size-9 place-items-center rounded-full transition hover:bg-black/5 dark:hover:bg-white/10"
+                        style={{ color: theme.node.text }}
+                        aria-label="返回主页"
+                        title="主页"
+                        onClick={onHome}
+                    >
+                        <Home className="size-5" />
+                    </button>
+
+                    <button
+                        type="button"
+                        className="grid size-9 place-items-center rounded-full transition hover:bg-black/5 dark:hover:bg-white/10"
+                        style={{ color: theme.node.text }}
+                        aria-label="返回无限画布"
+                        title="返回无限画布"
+                        onClick={onProjects}
+                    >
+                        <Undo2 className="size-5" />
+                    </button>
+
                     <Dropdown
                         trigger={["click"]}
                         menu={{
                             items: [
-                                { key: "projects", icon: <Images className="size-4" />, label: "无限画布", onClick: onProjects },
-                                { type: "divider" },
                                 { key: "new", icon: <Plus className="size-4" />, label: "新建画布", onClick: onCreateProject },
                                 { key: "delete", danger: true, icon: <Trash2 className="size-4" />, label: "删除当前画布", onClick: onDeleteProject },
                                 { type: "divider" },
@@ -5633,17 +5653,6 @@ function CanvasTopBar({
                         </button>
                     </Dropdown>
 
-                    <button
-                        type="button"
-                        className="grid size-9 place-items-center rounded-full transition hover:bg-black/5 dark:hover:bg-white/10"
-                        style={{ color: theme.node.text }}
-                        aria-label="返回主页"
-                        title="主页"
-                        onClick={onHome}
-                    >
-                        <Home className="size-5" />
-                    </button>
-
                     <div ref={titleRef} className="flex min-w-0 items-center gap-2">
                         {isTitleEditing ? (
                             <input
@@ -5657,6 +5666,7 @@ function CanvasTopBar({
                                 }}
                                 className="max-w-[280px] bg-transparent p-0 text-left text-lg font-semibold tracking-normal outline-none"
                                 style={{ color: theme.node.text }}
+                                aria-label="画布名称"
                             />
                         ) : (
                             <button
@@ -5668,6 +5678,7 @@ function CanvasTopBar({
                                 {title}
                             </button>
                         )}
+                        <CanvasSyncStatus projectId={projectId} />
                     </div>
                 </div>
 

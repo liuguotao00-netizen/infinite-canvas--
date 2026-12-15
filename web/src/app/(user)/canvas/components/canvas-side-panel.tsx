@@ -99,6 +99,71 @@ const STATUS_COLOR: Record<string, string> = {
     error: "#ef4444",
 };
 
+function CanvasNodeListThumbnail({ node, theme }: { node: CanvasNodeData; theme: CanvasTheme }) {
+    const [failed, setFailed] = useState(false);
+    const Icon = NODE_TYPE_ICON[node.type] || FileText;
+    const mediaSource =
+        node.type === CanvasNodeType.Image || node.type === CanvasNodeType.Panorama
+            ? node.metadata?.content
+            : node.type === CanvasNodeType.Video
+              ? node.metadata?.content
+              : undefined;
+    const shellStyle = {
+        borderColor: theme.node.stroke,
+        background: theme.toolbar.itemHover,
+        color: theme.toolbar.item,
+    };
+    const mediaClass = "h-9 w-11 shrink-0 rounded-md border object-cover";
+
+    if (mediaSource && !failed) {
+        if (node.type === CanvasNodeType.Video) {
+            return (
+                <video
+                    src={mediaSource}
+                    muted
+                    playsInline
+                    preload="metadata"
+                    className={mediaClass}
+                    style={shellStyle}
+                    onError={() => setFailed(true)}
+                />
+            );
+        }
+        return (
+            <img
+                src={mediaSource}
+                alt=""
+                width={44}
+                height={36}
+                loading="lazy"
+                decoding="async"
+                className={mediaClass}
+                style={shellStyle}
+                onError={() => setFailed(true)}
+            />
+        );
+    }
+
+    const textPreview = node.metadata?.composerContent || node.metadata?.prompt || node.metadata?.content;
+    if (textPreview && (node.type === CanvasNodeType.Text || node.type === CanvasNodeType.Config)) {
+        return (
+            <span
+                aria-hidden="true"
+                className="line-clamp-3 h-9 w-11 shrink-0 overflow-hidden rounded-md border px-1 py-0.5 text-[7px] leading-[10px] opacity-70"
+                style={shellStyle}
+            >
+                {textPreview}
+            </span>
+        );
+    }
+
+    return (
+        <span aria-hidden="true" className="grid h-9 w-11 shrink-0 place-items-center rounded-md border opacity-70" style={shellStyle}>
+            <Icon className="size-3.5" />
+        </span>
+    );
+}
+
 export function CanvasSidePanel({ nodes, selectedNodeIds, open, tab, width, onWidthChange, onFocusNode, onAssetDragStart, onAssetDragEnd, onInsertAsset }: Props) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const [mounted, setMounted] = useState(open);
@@ -228,7 +293,6 @@ function CanvasNodesTab({ nodes, selectedNodeIds, onFocusNode, theme }: { nodes:
                 {treeRows.length ? (
                     <div className="space-y-1.5">
                         {treeRows.map(({ node, depth, hasChildren }) => {
-                            const Icon = NODE_TYPE_ICON[node.type] || FileText;
                             const active = selectedNodeIds.has(node.id);
                             return (
                                 <div key={node.id} className={cn("relative flex items-center rounded-lg transition", depth && "ml-5", active ? "" : "hover:bg-black/5 dark:hover:bg-white/5")} style={active ? { background: theme.toolbar.activeBg } : undefined}>
@@ -246,9 +310,7 @@ function CanvasNodesTab({ nodes, selectedNodeIds, onFocusNode, theme }: { nodes:
                                         onClick={() => onFocusNode(node.id)}
                                         className={cn("flex min-w-0 flex-1 items-center gap-3 py-2 pr-2 text-left", node.type === CanvasNodeType.Group && hasChildren ? "pl-0" : "pl-2")}
                                     >
-                                        <span className="grid size-9 shrink-0 place-items-center rounded-md">
-                                            <Icon className="size-4.5 opacity-60" />
-                                        </span>
+                                        <CanvasNodeListThumbnail node={node} theme={theme} />
                                         <span className="min-w-0 flex-1 space-y-0.5">
                                             <span className="block truncate text-sm font-medium leading-snug">{node.title || NODE_TYPE_LABEL[node.type] || "未命名节点"}</span>
                                             <span className="block truncate text-xs leading-snug opacity-50">{node.type === CanvasNodeType.Text ? node.metadata?.content || node.metadata?.prompt || "" : NODE_TYPE_LABEL[node.type] || node.type}</span>

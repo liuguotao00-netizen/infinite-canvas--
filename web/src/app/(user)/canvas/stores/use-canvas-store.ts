@@ -38,9 +38,12 @@ export type CanvasProject = {
     agentPanel: CanvasSidePanelState;
 };
 
+export type CanvasProjectSaveStatus = "idle" | "pending" | "saving" | "saved" | "error";
+
 type CanvasStore = {
     hydrated: boolean;
     projects: CanvasProject[];
+    saveStatusById: Record<string, CanvasProjectSaveStatus>;
     createProject: (title?: string, options?: { agentConfig?: CanvasAgentConfig; pendingAgentRequest?: CanvasPendingAgentRequest }) => string;
     importProject: (project: Partial<CanvasProject>) => string;
     openProject: (id: string) => CanvasProject | null;
@@ -60,18 +63,53 @@ let accountCanvasSyncEnabled = false;
 const projectSaveTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const pendingProjectSaves = new Map<string, { token: string; project: CanvasProject }>();
 const savingProjects = new Set<string>();
+const localSaveTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
+function setProjectSaveStatus(id: string, status: CanvasProjectSaveStatus) {
+    useCanvasStore.setState((state) => {
+        if (state.saveStatusById[id] === status) return state;
+        return { saveStatusById: { ...state.saveStatusById, [id]: status } };
+    });
+}
+
+function markLocalProjectSaved(id: string) {
+    const previous = localSaveTimers.get(id);
+    if (previous) clearTimeout(previous);
+    setProjectSaveStatus(id, "pending");
+    localSaveTimers.set(
+        id,
+        setTimeout(() => {
+            localSaveTimers.delete(id);
+            if (savingProjects.has(id) || projectSaveTimers.has(id) || pendingProjectSaves.has(id)) return;
+            setProjectSaveStatus(id, "saved");
+        }, 450),
+    );
+}
 
 async function flushProjectSave(id: string) {
     if (savingProjects.has(id) || projectSaveTimers.has(id)) return;
     const pending = pendingProjectSaves.get(id);
     pendingProjectSaves.delete(id);
-    if (!pending || !accountCanvasSyncEnabled || useUserStore.getState().token !== pending.token) return;
+    if (!pending || !accountCanvasSyncEnabled || useUserStore.getState().token !== pending.token) {
+        if (!pendingProjectSaves.has(id) && !projectSaveTimers.has(id)) setProjectSaveStatus(id, "saved");
+        return;
+    }
 
     savingProjects.add(id);
-    await saveCanvasProject(pending.token, pending.project).catch(() => undefined);
+    setProjectSaveStatus(id, "saving");
+    const ok = await saveCanvasProject(pending.token, pending.project)
+        .then(() => true)
+        .catch(() => false);
     savingProjects.delete(id);
-    void flushProjectSave(id);
+    if (!ok) {
+        setProjectSaveStatus(id, "error");
+        return;
+    }
+    if (pendingProjectSaves.has(id) || projectSaveTimers.has(id)) {
+        void flushProjectSave(id);
+        return;
+    }
+    setProjectSaveStatus(id, "saved");
 }
 
 function queueProjectSave(project: CanvasProject) {
@@ -79,11 +117,13 @@ function queueProjectSave(project: CanvasProject) {
     const previous = projectSaveTimers.get(project.id);
     if (previous) clearTimeout(previous);
     projectSaveTimers.delete(project.id);
+    markLocalProjectSaved(project.id);
     if (!token || !accountCanvasSyncEnabled) {
         pendingProjectSaves.delete(project.id);
         return;
     }
     pendingProjectSaves.set(project.id, { token, project });
+    setProjectSaveStatus(project.id, "pending");
     projectSaveTimers.set(
         project.id,
         setTimeout(() => {
@@ -97,9 +137,15 @@ function cancelProjectSaves(ids: string[]) {
     ids.forEach((id) => {
         pendingProjectSaves.delete(id);
         const timer = projectSaveTimers.get(id);
-        if (!timer) return;
-        clearTimeout(timer);
-        projectSaveTimers.delete(id);
+        if (timer) {
+            clearTimeout(timer);
+            projectSaveTimers.delete(id);
+        }
+        const localTimer = localSaveTimers.get(id);
+        if (localTimer) {
+            clearTimeout(localTimer);
+            localSaveTimers.delete(id);
+        }
     });
 }
 
@@ -238,6 +284,7 @@ export const useCanvasStore = create<CanvasStore>()(
         (set, get) => ({
             hydrated: false,
             projects: [],
+            saveStatusById: {},
             createProject: (title = "未命名画布", options) => {
                 const now = new Date().toISOString();
                 const id = nanoid();
@@ -317,11 +364,14 @@ export const useCanvasStore = create<CanvasStore>()(
                         .filter((project) => ids.includes(project.id))
                         .flatMap((project) => project.nodes.map((node) => `canvas-node:${project.id}:${node.id}`)),
                 );
-                set((state) => ({
-                    projects: state.projects.filter(
-                        (project) => !ids.includes(project.id),
-                    ),
-                }));
+                set((state) => {
+                    const saveStatusById = { ...state.saveStatusById };
+                    ids.forEach((id) => delete saveStatusById[id]);
+                    return {
+                        projects: state.projects.filter((project) => !ids.includes(project.id)),
+                        saveStatusById,
+                    };
+                });
             },
             updateProject: (id, patch) => {
                 const project = get().projects.find(
@@ -359,7 +409,7 @@ export const useCanvasStore = create<CanvasStore>()(
                 }
                 const nextState = { projects };
                 queuedPersistState = nextState;
-                set(nextState);
+                set({ projects });
                 await localForageStorage.setItem(
                     CANVAS_STORE_KEY,
                     JSON.stringify({ state: nextState, version: 0 }),

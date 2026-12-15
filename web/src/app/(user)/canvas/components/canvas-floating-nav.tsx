@@ -1,12 +1,13 @@
 "use client";
 
-import type { ReactNode } from "react";
-import { BookOpen, Eye, EyeOff, Focus, Folder, HelpCircle, Layers3, type LucideIcon } from "lucide-react";
-import { Tooltip } from "antd";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { BookOpen, CircleDot, Eye, EyeOff, Focus, Folder, Grid2x2, HelpCircle, Info, Layers3, Moon, Palette, Square, Sun, type LucideIcon } from "lucide-react";
+import { Segmented, Switch, Tooltip } from "antd";
 
-import { canvasThemes } from "@/lib/canvas-theme";
+import { canvasThemes, type CanvasBackgroundMode, type CanvasColorTheme } from "@/lib/canvas-theme";
 import { cn } from "@/lib/utils";
 import { useThemeStore } from "@/stores/use-theme-store";
+import { AnimatedThemeToggler } from "@/components/ui/animated-theme-toggler";
 
 import type { CanvasSidePanelTab } from "./canvas-side-panel";
 
@@ -16,10 +17,14 @@ type CanvasFloatingNavProps = {
     activeTab: CanvasFloatingNavTab;
     panelOpen: boolean;
     hideNodeConnections?: boolean;
+    backgroundMode: CanvasBackgroundMode;
+    showImageInfo: boolean;
     onSelectTab: (tab: CanvasFloatingNavTab) => void;
     onResetView: () => void;
     onOpenShortcuts: () => void;
     onHideNodeConnectionsChange?: (hide: boolean) => void;
+    onBackgroundModeChange: (mode: CanvasBackgroundMode) => void;
+    onShowImageInfoChange: (show: boolean) => void;
 };
 
 const PANEL_ITEMS: Array<{ tab: CanvasFloatingNavTab; label: string; icon: LucideIcon }> = [
@@ -37,13 +42,20 @@ export function CanvasFloatingNav({
     activeTab,
     panelOpen,
     hideNodeConnections = false,
+    backgroundMode,
+    showImageInfo,
     onSelectTab,
     onResetView,
     onOpenShortcuts,
     onHideNodeConnectionsChange,
+    onBackgroundModeChange,
+    onShowImageInfoChange,
 }: CanvasFloatingNavProps) {
     const colorTheme = useThemeStore((state) => state.theme);
+    const setTheme = useThemeStore((state) => state.setTheme);
     const theme = canvasThemes[colorTheme];
+    const rootRef = useRef<HTMLDivElement>(null);
+    const [appearanceOpen, setAppearanceOpen] = useState(false);
     const shellStyle = {
         background: colorTheme === "dark" ? "rgba(28,25,23,.88)" : "rgba(251,250,247,.92)",
         borderColor: theme.toolbar.border,
@@ -52,10 +64,20 @@ export function CanvasFloatingNav({
     };
     const connectionLabel = hideNodeConnections ? "显示全部连线" : "隐藏节点连线";
 
+    useEffect(() => {
+        if (!appearanceOpen) return;
+        const close = (event: PointerEvent) => {
+            if (rootRef.current?.contains(event.target as Node)) return;
+            setAppearanceOpen(false);
+        };
+        document.addEventListener("pointerdown", close, true);
+        return () => document.removeEventListener("pointerdown", close, true);
+    }, [appearanceOpen]);
+
     return (
-        <div className="pointer-events-none absolute inset-y-0 left-0 z-[70] flex items-center pl-4" data-canvas-no-zoom>
+        <div ref={rootRef} className="pointer-events-none absolute inset-y-0 left-0 z-[70] flex items-center pl-4" data-canvas-no-zoom>
             <nav
-                className="pointer-events-auto flex w-14 flex-col items-center gap-1 rounded-full border px-1.5 py-2 backdrop-blur-xl"
+                className="pointer-events-auto relative flex w-14 flex-col items-center gap-1 rounded-full border px-1.5 py-2 backdrop-blur-xl"
                 style={shellStyle}
                 onMouseDown={(event) => event.stopPropagation()}
                 onPointerDown={(event) => event.stopPropagation()}
@@ -69,7 +91,10 @@ export function CanvasFloatingNav({
                             active={panelOpen && activeTab === item.tab}
                             activeBg={theme.toolbar.activeBg}
                             activeColor={theme.toolbar.activeText}
-                            onClick={() => onSelectTab(item.tab)}
+                            onClick={() => {
+                                setAppearanceOpen(false);
+                                onSelectTab(item.tab);
+                            }}
                         >
                             <Icon className="size-5" />
                         </NavIconButton>
@@ -90,6 +115,16 @@ export function CanvasFloatingNav({
                     </NavIconButton>
                 ) : null}
 
+                <NavIconButton
+                    label="画布外观"
+                    active={appearanceOpen}
+                    activeBg={theme.toolbar.activeBg}
+                    activeColor={theme.toolbar.activeText}
+                    onClick={() => setAppearanceOpen((open) => !open)}
+                >
+                    <Palette className="size-5" />
+                </NavIconButton>
+
                 {ACTION_ITEMS.map((item) => {
                     const Icon = item.icon;
                     return (
@@ -98,12 +133,78 @@ export function CanvasFloatingNav({
                             label={item.label}
                             activeBg={theme.toolbar.activeBg}
                             activeColor={theme.toolbar.activeText}
-                            onClick={item.id === "reset" ? onResetView : onOpenShortcuts}
+                            onClick={() => {
+                                setAppearanceOpen(false);
+                                if (item.id === "reset") onResetView();
+                                else onOpenShortcuts();
+                            }}
                         >
                             <Icon className="size-5" />
                         </NavIconButton>
                     );
                 })}
+
+                {appearanceOpen ? (
+                    <div
+                        className="absolute left-[calc(100%+12px)] top-1/2 z-30 w-[248px] -translate-y-1/2 rounded-xl border p-2.5 shadow-xl backdrop-blur"
+                        style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.toolbar.item }}
+                        onMouseDown={(event) => event.stopPropagation()}
+                        onPointerDown={(event) => event.stopPropagation()}
+                    >
+                        <div className="px-1 pb-2 text-sm font-medium opacity-65">画布外观</div>
+                        <div className="px-1 pb-1.5 text-[11px] font-medium opacity-50">主题模式</div>
+                        <div className="grid grid-cols-2 gap-1 rounded-lg p-1" style={{ background: theme.toolbar.itemHover }}>
+                            <CanvasThemeButton colorTheme={colorTheme} targetTheme="light" onThemeChange={setTheme}>
+                                <Sun className="size-4" />
+                                浅色
+                            </CanvasThemeButton>
+                            <CanvasThemeButton colorTheme={colorTheme} targetTheme="dark" onThemeChange={setTheme}>
+                                <Moon className="size-4" />
+                                深色
+                            </CanvasThemeButton>
+                        </div>
+                        <div className="mt-3 px-1 pb-1.5 text-[11px] font-medium opacity-50">网格样式</div>
+                        <Segmented
+                            className="w-full !p-1 [&_.ant-segmented-group]:!flex [&_.ant-segmented-item]:!min-h-8 [&_.ant-segmented-item]:!flex-1 [&_.ant-segmented-item-label]:!min-h-8 [&_.ant-segmented-item-label]:!leading-8"
+                            value={backgroundMode}
+                            onChange={(value) => onBackgroundModeChange(value as CanvasBackgroundMode)}
+                            options={[
+                                {
+                                    value: "dots",
+                                    label: (
+                                        <span className="inline-flex items-center gap-1.5">
+                                            <CircleDot className="size-4" />点
+                                        </span>
+                                    ),
+                                },
+                                {
+                                    value: "lines",
+                                    label: (
+                                        <span className="inline-flex items-center gap-1.5">
+                                            <Grid2x2 className="size-4" />线
+                                        </span>
+                                    ),
+                                },
+                                {
+                                    value: "blank",
+                                    label: (
+                                        <span className="inline-flex items-center gap-1.5">
+                                            <Square className="size-4" />
+                                            空白
+                                        </span>
+                                    ),
+                                },
+                            ]}
+                        />
+                        <div className="mt-3 flex items-center justify-between gap-3 rounded-lg px-1.5 py-1">
+                            <span className="inline-flex min-w-0 items-center gap-1.5 text-[11px] font-medium opacity-65">
+                                <Info className="size-3.5" />
+                                图片信息
+                            </span>
+                            <Switch size="small" checked={showImageInfo} onChange={onShowImageInfoChange} />
+                        </div>
+                    </div>
+                ) : null}
             </nav>
         </div>
     );
@@ -136,5 +237,25 @@ function NavIconButton({
                 {children}
             </button>
         </Tooltip>
+    );
+}
+
+function CanvasThemeButton({ colorTheme, targetTheme, onThemeChange, children }: { colorTheme: CanvasColorTheme; targetTheme: CanvasColorTheme; onThemeChange: (theme: CanvasColorTheme) => void; children: ReactNode }) {
+    const theme = canvasThemes[colorTheme];
+    const active = colorTheme === targetTheme;
+    const activeStyle = colorTheme === "light" ? { background: "#111111", color: "#ffffff" } : { background: theme.toolbar.activeBg, color: theme.toolbar.activeText };
+
+    return (
+        <AnimatedThemeToggler
+            theme={colorTheme}
+            targetTheme={targetTheme}
+            onThemeChange={onThemeChange}
+            className="inline-flex h-8 min-w-0 items-center justify-center gap-1.5 rounded-md px-2 text-sm transition"
+            style={active ? activeStyle : { color: theme.toolbar.item }}
+            aria-label={`切换到${targetTheme === "dark" ? "深色" : "浅色"}主题`}
+            title={`切换到${targetTheme === "dark" ? "深色" : "浅色"}主题`}
+        >
+            {children}
+        </AnimatedThemeToggler>
     );
 }

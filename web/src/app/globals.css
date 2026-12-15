@@ -789,3 +789,31 @@
         animation: none;
     }
 }
+
+.canvas-sync-status-trigger {
+    color: color-mix(in srgb, currentColor 45%, transparent);
+}
+
+.canvas-sync-status-trigger--done {
+    color: #16a34a;
+}
+
+.canvas-sync-status-trigger--pending {
+    color: #d97706;
+}
+
+.canvas-sync-status-trigger--error {
+    color: #dc2626;
+}
+
+html.dark .canvas-sync-status-trigger--done {
+    color: #4ade80;
+}
+
+html.dark .canvas-sync-status-trigger--pending {
+    color: #fbbf24;
+}
+
+html.dark .canvas-sync-status-trigger--error {
+    color: #f87171;
+}
