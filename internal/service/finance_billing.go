@@ -39,14 +39,14 @@ func RecordBillingTokenUsage(orderID string, responseBody []byte) error {
 }
 
 // ReserveBillingForModel 按报价预授权并落 billing_order。channelID 在跟随渠道售价时必填。
-func ReserveBillingForModel(userID, idempotencyKey, modelKey, capability, channelID string, quantity int64, resolution string, context map[string]string, imageInputs, imageOutputs int64, refVideoCount, refVideoSeconds int64, taskID, scene string, priceTierID ...string) (*model.BillingOrder, error) {
+func ReserveBillingForModel(userID, idempotencyKey, modelKey, capability, channelID string, quantity int64, context map[string]string, imageInputs, imageOutputs int64, refVideoCount, refVideoSeconds int64, taskID, scene string, priceTierID ...string) (*model.BillingOrder, error) {
 	idempotencyKey = strings.TrimSpace(idempotencyKey)
 	pinnedTier := ""
 	if len(priceTierID) > 0 {
 		pinnedTier = strings.TrimSpace(priceTierID[0])
 	}
 	quote, err := QuoteModelPrice(QuoteRequest{
-		UserID: userID, ModelKey: modelKey, ChannelID: channelID, PriceTierID: pinnedTier, Quantity: quantity, Resolution: resolution,
+		UserID: userID, ModelKey: modelKey, ChannelID: channelID, PriceTierID: pinnedTier, Quantity: quantity,
 		Context: context, ImageInputs: imageInputs, ImageOutputs: imageOutputs,
 		ReferenceVideoCount: refVideoCount, ReferenceVideoSeconds: refVideoSeconds,
 	})

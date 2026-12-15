@@ -15,19 +15,28 @@ import (
 const (
 	FeatureCustomChannels = "customChannels"
 	FeatureCredits        = "credits"
+	FeatureFrontendModels = "frontendModels"
+	FeaturePluginCenter   = "pluginCenter"
+	FeatureSystemPlugins  = "systemPluginsVisibleToUsers"
 )
 
 // FeatureAvailability 功能开放开关，存 settings key=feature_availability。
 type FeatureAvailability struct {
-	CustomChannelsEnabled bool `json:"customChannelsEnabled"`
-	CreditsEnabled        bool `json:"creditsEnabled"`
+	CustomChannelsEnabled       bool `json:"customChannelsEnabled"`
+	CreditsEnabled              bool `json:"creditsEnabled"`
+	FrontendModelsEnabled       bool `json:"frontendModelsEnabled"`
+	PluginCenterEnabled         bool `json:"pluginCenterEnabled"`
+	SystemPluginsVisibleToUsers bool `json:"systemPluginsVisibleToUsers"`
 }
 
 // DefaultFeatureAvailability 缺配置时的产品默认值。
 func DefaultFeatureAvailability() FeatureAvailability {
 	return FeatureAvailability{
-		CustomChannelsEnabled: true,
-		CreditsEnabled:        true,
+		CustomChannelsEnabled:       true,
+		CreditsEnabled:              true,
+		FrontendModelsEnabled:       false,
+		PluginCenterEnabled:         false,
+		SystemPluginsVisibleToUsers: true,
 	}
 }
 
@@ -71,6 +80,12 @@ func (value FeatureAvailability) Enabled(name string) (bool, error) {
 		return value.CustomChannelsEnabled, nil
 	case FeatureCredits, "creditsEnabled":
 		return value.CreditsEnabled, nil
+	case FeatureFrontendModels, "frontendModelsEnabled":
+		return value.FrontendModelsEnabled, nil
+	case FeaturePluginCenter, "pluginCenterEnabled":
+		return value.PluginCenterEnabled, nil
+	case FeatureSystemPlugins:
+		return value.SystemPluginsVisibleToUsers, nil
 	default:
 		return false, errors.New("未知功能开放配置")
 	}
@@ -78,8 +93,11 @@ func (value FeatureAvailability) Enabled(name string) (bool, error) {
 
 // FeatureAvailabilityPatch 只覆盖出现的字段，避免 PUT 把缺省布尔写成 false。
 type FeatureAvailabilityPatch struct {
-	CustomChannelsEnabled *bool `json:"customChannelsEnabled"`
-	CreditsEnabled        *bool `json:"creditsEnabled"`
+	CustomChannelsEnabled       *bool `json:"customChannelsEnabled"`
+	CreditsEnabled              *bool `json:"creditsEnabled"`
+	FrontendModelsEnabled       *bool `json:"frontendModelsEnabled"`
+	PluginCenterEnabled         *bool `json:"pluginCenterEnabled"`
+	SystemPluginsVisibleToUsers *bool `json:"systemPluginsVisibleToUsers"`
 }
 
 // ApplyFeatureAvailabilityPatch 在当前配置上覆盖传入字段。
@@ -89,6 +107,15 @@ func ApplyFeatureAvailabilityPatch(current FeatureAvailability, patch FeatureAva
 	}
 	if patch.CreditsEnabled != nil {
 		current.CreditsEnabled = *patch.CreditsEnabled
+	}
+	if patch.FrontendModelsEnabled != nil {
+		current.FrontendModelsEnabled = *patch.FrontendModelsEnabled
+	}
+	if patch.PluginCenterEnabled != nil {
+		current.PluginCenterEnabled = *patch.PluginCenterEnabled
+	}
+	if patch.SystemPluginsVisibleToUsers != nil {
+		current.SystemPluginsVisibleToUsers = *patch.SystemPluginsVisibleToUsers
 	}
 	return current
 }

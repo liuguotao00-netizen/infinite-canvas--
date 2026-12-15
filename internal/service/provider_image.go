@@ -171,7 +171,7 @@ func runGeminiImageTask(ctx context.Context, input generation.Input) (map[string
 		GenerationConfig: geminiImageGenerationConfig{
 			ResponseModalities: []string{"TEXT", "IMAGE"},
 			ImageConfig:        geminiImageConfigFor(input.Config),
-			ThinkingConfig:     geminiThinkingConfigFor(input.Config),
+			ThinkingConfig:     geminiThinkingConfigFor(input.ImageParameters),
 		},
 	}
 	if systemPrompt := strings.TrimSpace(input.Config.SystemPrompt); systemPrompt != "" {
@@ -213,14 +213,14 @@ func geminiImageConfigFor(config generation.Config) *geminiImageConfig {
 	return imageConfig
 }
 
-func geminiThinkingConfigFor(config generation.Config) *geminiThinkingConfig {
-	if config.ImageParameters == nil {
+func geminiThinkingConfigFor(imageParameters map[string]any) *geminiThinkingConfig {
+	if imageParameters == nil {
 		return nil
 	}
 	var level string
-	if raw, ok := config.ImageParameters["thinkingLevel"]; ok && strings.TrimSpace(fmt.Sprint(raw)) != "" {
+	if raw, ok := imageParameters["thinkingLevel"]; ok && strings.TrimSpace(fmt.Sprint(raw)) != "" {
 		level = fmt.Sprint(raw)
-	} else if raw, ok := config.ImageParameters["thinking_level"]; ok && strings.TrimSpace(fmt.Sprint(raw)) != "" {
+	} else if raw, ok := imageParameters["thinking_level"]; ok && strings.TrimSpace(fmt.Sprint(raw)) != "" {
 		level = fmt.Sprint(raw)
 	}
 	if level == "" {
@@ -339,7 +339,7 @@ func grokImageRequestBody(input generation.Input) (grokImageRequest, string, err
 		ResponseFormat: grokImageResponseFormat(input.ImageCapability),
 		// Grok 图片协议用 aspect_ratio 表达画布比例；同时发送 size 会被上游按 OpenAI 枚举校验并拒绝。
 		AspectRatio: normalizeGrokImageAspectRatio(input.Config.Size),
-		Resolution:  normalizeGrokImageResolution(firstNonEmpty(input.Config.ImageResolution, input.Config.Quality)),
+		Resolution:  normalizeGrokImageResolution(input.Config.ImageResolution),
 	}
 	if len(input.ReferenceImages) == 0 {
 		return body, "/images/generations", nil

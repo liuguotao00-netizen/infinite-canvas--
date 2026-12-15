@@ -166,10 +166,8 @@ func BuildImageBillingUsageFromTask(task *model.Task, reservedOutputs int64) *mo
 	if task == nil {
 		return nil
 	}
-	exec := parseTaskExecEnvelope(task.InputJSON)
 	responseBody := taskUpstreamBody(task)
 	billInput := generationInputForBilling(parseTaskInputMap(task.InputJSON))
-	// 硬切后 RequestBody 不再是出站合同；计费尺寸/参考图以 typed InputJSON 为准。
 	usage := BuildImageBillingUsage(nil, "", responseBody, reservedOutputs)
 	if usage == nil {
 		return nil
@@ -192,9 +190,6 @@ func BuildImageBillingUsageFromTask(task *model.Task, reservedOutputs int64) *mo
 	}
 	if outputs > 0 {
 		w, h := parseImageSize(fmt.Sprint(billInput["size"]))
-		if (w == 0 || h == 0) && strings.TrimSpace(exec.RequestBody) != "" && exec.RequestBody != "{}" {
-			w, h = readRequestImageSize([]byte(exec.RequestBody), exec.ContentType)
-		}
 		items := make([]model.ImageOutputUsage, 0, outputs)
 		for i := int64(0); i < outputs; i++ {
 			items = append(items, model.ImageOutputUsage{Index: int(i), Width: w, Height: h})

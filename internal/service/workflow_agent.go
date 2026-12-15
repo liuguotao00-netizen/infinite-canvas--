@@ -50,7 +50,7 @@ func DraftCreativeWorkflow(ctx context.Context, request WorkflowAgentDraftReques
 		}
 		config, _ := resolved["config"].(map[string]any)
 		priceTierID := taskConfigString(config, "priceTierId")
-		order, reserveErr := ReserveBillingForModel(user.ID, "", modelName, "text", channel.ID, 1, "", nil, 0, 0, 0, 0, "", "workflow_agent", priceTierID)
+		order, reserveErr := ReserveBillingForModel(user.ID, "", modelName, "text", channel.ID, 1, nil, 0, 0, 0, 0, "", "workflow_agent", priceTierID)
 		if reserveErr != nil {
 			return WorkflowAgentDraftResponse{}, reserveErr
 		}
@@ -360,5 +360,3 @@ func maxInt(a, b int) int {
 	}
 	return b
 }
-
-

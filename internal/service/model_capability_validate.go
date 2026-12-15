@@ -19,7 +19,7 @@ func ValidateTaskCapability(input map[string]any) error {
 		return InvalidModelSelection("缺少模型配置")
 	}
 	channelID := taskConfigString(config, "channelId")
-	modelKey := strings.TrimPrefix(firstNonEmpty(taskConfigString(config, "model"), taskConfigString(config, "channelModelKey")), "models/")
+	modelKey := strings.TrimPrefix(taskConfigString(config, "model"), "models/")
 	if channelID == "" || modelKey == "" {
 		return InvalidModelSelection("必须指定系统渠道和模型")
 	}

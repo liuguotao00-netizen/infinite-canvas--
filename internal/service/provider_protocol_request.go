@@ -10,7 +10,7 @@ import (
 )
 
 // protocolRequestFromInput 按已校验的 generation.Input 组装声明式请求。
-// 图像参数只来自 Config.ImageParameters；admission 信封字段不会进入出站 map。
+// 图像参数只来自 Input.ImageParameters；admission 信封字段不会进入出站 map。
 func protocolRequestFromInput(input generation.Input) protocol.GenerationRequest {
 	resolution := strings.TrimSpace(input.Config.VQuality)
 	if input.Mode == "image" {
@@ -38,7 +38,7 @@ func protocolRequestFromInput(input generation.Input) protocol.GenerationRequest
 		}
 	}
 	request := protocol.GenerationRequest{
-		ImageParameters: protocolImageParameterValues(input.Config.ImageParameters),
+		ImageParameters: protocolImageParameterValues(input.ImageParameters),
 		Capability:      protocol.Capability(input.Mode),
 		Model:           input.Config.Model,
 		Prompt:          input.Prompt,
@@ -71,11 +71,7 @@ func protocolRequestFromInput(input generation.Input) protocol.GenerationRequest
 		if role != "user" && role != "assistant" && role != "system" {
 			continue
 		}
-		content, ok := message.Content.(string)
-		if !ok {
-			continue
-		}
-		if content = strings.TrimSpace(content); content != "" {
+		if content := strings.TrimSpace(message.Content); content != "" {
 			request.Messages = append(request.Messages, protocol.Message{Role: role, Content: content})
 		}
 	}
@@ -98,7 +94,7 @@ func protocolRequestFromInput(input generation.Input) protocol.GenerationRequest
 		Watermark: request.Watermark, Format: input.Config.AudioFormat,
 	}
 	request.ProviderOptions = make(map[string]map[string]any)
-	if configured, ok := input.Metadata["providerOptions"].(map[string]any); ok && input.Config.ImageParameters == nil {
+	if configured, ok := input.Metadata["providerOptions"].(map[string]any); ok && input.ImageParameters == nil {
 		for namespace, raw := range configured {
 			if options, ok := raw.(map[string]any); ok {
 				request.ProviderOptions[strings.TrimSpace(namespace)] = options

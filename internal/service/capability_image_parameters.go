@@ -1,6 +1,7 @@
 package service
 
 import (
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
@@ -167,16 +168,24 @@ func normalizeLogicalDefaults(spec CapabilitySpec, defaults map[string]any) (map
 	return result, nil
 }
 
-// syncConfigImageParameters 以 Config.ImageParameters 为准；仅当它为空时从顶层 ImageParameters 补上。
-func syncConfigImageParameters(input *generation.Input) {
-	if input == nil {
+// hoistConfigImageParameters 从任务 config.imageParameters 还原到 Input 顶层（硬切后不再挂在 generation.Config 上）。
+func hoistConfigImageParameters(input *generation.Input, root map[string]any) {
+	if input == nil || len(input.ImageParameters) > 0 || root == nil {
 		return
 	}
-	if len(input.Config.ImageParameters) == 0 && len(input.ImageParameters) > 0 {
-		input.Config.ImageParameters = input.ImageParameters
+	config, _ := root["config"].(map[string]any)
+	if config == nil {
+		return
 	}
-	if len(input.Config.ImageParameters) > 0 {
-		input.ImageParameters = input.Config.ImageParameters
+	if params, ok := config["imageParameters"].(map[string]any); ok && len(params) > 0 {
+		input.ImageParameters = params
+		return
+	}
+	if encoded, ok := config["imageParameters"].(string); ok && strings.TrimSpace(encoded) != "" {
+		var params map[string]any
+		if json.Unmarshal([]byte(encoded), &params) == nil && len(params) > 0 {
+			input.ImageParameters = params
+		}
 	}
 }
 
@@ -193,12 +202,11 @@ func applyImageParameterValues(input *generation.Input) error {
 	if profile == nil || profile.Parameters == nil {
 		return nil
 	}
-	syncConfigImageParameters(input)
 	parameters := generationImageParametersToProtocol(profile.Parameters)
 	values := declaredImageParameterValues(map[string]any{
 		"size": input.Config.Size, "imageResolution": input.Config.ImageResolution, "quality": input.Config.Quality,
 		"count": input.Config.Count, "transparentBackground": input.Config.TransparentBackground,
-		"imageParameters": input.Config.ImageParameters,
+		"imageParameters": input.ImageParameters,
 	}, parameters)
 	protocolID := strings.TrimSpace(input.Config.InterfaceType)
 	for _, field := range profile.Parameters {
@@ -219,7 +227,6 @@ func applyImageParameterValues(input *generation.Input) error {
 	if err != nil {
 		return err
 	}
-	input.Config.ImageParameters = resolved
 	input.ImageParameters = resolved
 	assignResolvedImageField := func(name string, dest *string) {
 		value, ok := resolved[name]
@@ -248,7 +255,6 @@ func applyImageParameterValues(input *generation.Input) error {
 		}
 		for _, field := range profile.Parameters {
 			if field.Name == "size" && imageProtocolParameterAccepts(field, input.Config.Size) {
-				input.Config.ImageParameters["size"] = input.Config.Size
 				input.ImageParameters["size"] = input.Config.Size
 			}
 		}

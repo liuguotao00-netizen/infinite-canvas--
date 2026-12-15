@@ -97,7 +97,7 @@ func ModelRequestIntentFromTaskInput(input map[string]any, taskType string, oper
 			case "channelId", "apiFormat", "interfaceType", "baseUrl", "apiKey", "secretKey", "headers", "model", "capabilityConfig":
 				continue
 			default:
-				canonical := canonicalCapabilityOptionName(key)
+				canonical := strings.TrimSpace(key)
 				if isCapabilityOptionFor(capability, canonical) && value != nil && strings.TrimSpace(fmt.Sprint(value)) != "" {
 					intent.Options[canonical] = normalizeModelRequestOption(canonical, value)
 				}
@@ -108,7 +108,7 @@ func ModelRequestIntentFromTaskInput(input map[string]any, taskType string, oper
 }
 
 func normalizeModelRequestOption(name string, value any) any {
-	canonicalName := canonicalCapabilityOptionName(name)
+	canonicalName := strings.TrimSpace(name)
 	if canonicalName == "quality" || canonicalName == "size" || canonicalName == "imageResolution" {
 		if text, ok := value.(string); ok {
 			return strings.ToLower(strings.TrimSpace(text))
@@ -489,7 +489,7 @@ func capabilityInputLabel(name string) string {
 }
 
 func capabilityOptionLabel(name string) string {
-	switch canonicalCapabilityOptionName(name) {
+	switch strings.TrimSpace(name) {
 	case "size":
 		return "画面尺寸"
 	case "quality":
@@ -553,7 +553,7 @@ func matchOptionConstraint(name string, constraint OptionConstraint, value any) 
 func capabilityOptionValuesEqual(name string, candidate any, value any) bool {
 	left := normalizedScalar(candidate)
 	right := normalizedScalar(value)
-	if canonicalCapabilityOptionName(name) == "vquality" {
+	if strings.TrimSpace(name) == "vquality" {
 		// Compare using the same aliases as request intents and price tiers.
 		left = strings.TrimSuffix(normalizedScalar(normalizeModelRequestOption(name, left)), "p")
 		right = strings.TrimSuffix(normalizedScalar(normalizeModelRequestOption(name, right)), "p")
@@ -615,25 +615,8 @@ func normalizeCapabilityValue(value string) string {
 	return strings.ToLower(strings.TrimSpace(value))
 }
 
-func canonicalCapabilityOptionName(value string) string {
-	name := strings.TrimSpace(value)
-	switch name {
-	case "duration":
-		return "videoSeconds"
-	case "aspectRatio":
-		return "size"
-	case "resolution":
-		return "vquality"
-	default:
-		return name
-	}
-}
-
-func canonicalModelOptionName(capability, value string) string {
-	if capability == "image" {
-		return strings.TrimSpace(value)
-	}
-	return canonicalCapabilityOptionName(value)
+func canonicalModelOptionName(_, value string) string {
+	return strings.TrimSpace(value)
 }
 
 func isCapabilityOptionFor(capability string, name string) bool {

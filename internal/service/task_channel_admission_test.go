@@ -88,27 +88,6 @@ func TestResolveSystemChannelModelSelectionPricesImageResolutionAndQualityIndepe
 	}
 }
 
-func TestResolveSystemChannelModelSelectionImportsLegacyGrokResolutionWithCanonicalPrice(t *testing.T) {
-	profile := generation.DefaultModelCapabilityConfigForProtocol("grok-image", "image", "grok-image")
-	profile.Image.Resolution = generation.ImageResolutionConfig{}
-	profile.Image.Quality = generation.ImageQualityConfig{Supported: true, Values: []string{"1k", "2k"}, Default: "2k"}
-	_, channel, channelModel := createSystemChannelSelectionFixture(t, "image", "grok-image", profile, []model.ChannelModelPriceTier{
-		newSelectionPriceTier(t, "legacy-2k", `{"imageResolution":"2k"}`, "provider-2k", "fixed_request"),
-	})
-
-	resolved, err := resolveSystemChannelModelSelection(admissionTestActor(t), map[string]any{
-		"mode":   "image",
-		"config": map[string]any{"channelId": channel.ID, "model": channelModel.ModelKey, "quality": "2k", "size": "16:9"},
-	}, "canvas_image", "")
-	if err != nil {
-		t.Fatalf("legacy request was rejected: %v", err)
-	}
-	cfg := resolved["config"].(map[string]any)
-	if cfg["imageResolution"] != "2k" || cfg["priceTierId"] != wantTier(t, "legacy-2k") || cfg["providerModelKey"] != "provider-2k" {
-		t.Fatalf("legacy request did not preserve its execution and pricing semantics: %#v", cfg)
-	}
-}
-
 func TestResolveSystemChannelModelSelectionMatchesMiniMax768PTier(t *testing.T) {
 	profile := generation.DefaultModelCapabilityConfigForProtocol("minimax-video", "video", "MiniMax-H3")
 	profile.Video.Resolutions = []string{"768p", "1440p"}
@@ -208,10 +187,10 @@ func TestResolveSystemChannelModelSelectionRejectsUnsupportedRequest(t *testing.
 			},
 		},
 		{
-			name: "unsupported quality",
+			name: "unsupported imageResolution",
 			input: map[string]any{
 				"mode": "image", "config": map[string]any{"channelId": channel.ID, "model": channelModel.ModelKey},
-				"capabilityOptions": map[string]any{"quality": "4k", "size": "1:1"},
+				"capabilityOptions": map[string]any{"imageResolution": "4k", "size": "1:1"},
 			},
 		},
 	}
@@ -310,6 +289,17 @@ func createSystemChannelSelectionFixture(t *testing.T, capability string, protoc
 	}
 	for index := range tiers {
 		tiers[index].ChannelModelID = channelModel.ID
+		if strings.TrimSpace(tiers[index].SelectorKey) == "" {
+			selector := model.DecodeSKUSelector(tiers[index].SelectorJSON)
+			_, key, keyErr := model.CanonicalSKUSelector(selector)
+			if keyErr != nil {
+				t.Fatal(keyErr)
+			}
+			tiers[index].SelectorKey = key
+			if strings.TrimSpace(tiers[index].SelectorJSON) == "" {
+				tiers[index].SelectorJSON = key
+			}
+		}
 		if err := db.Create(&tiers[index]).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -319,8 +309,16 @@ func createSystemChannelSelectionFixture(t *testing.T, capability string, protoc
 
 func newSelectionPriceTier(t *testing.T, id string, selector string, providerModelKey string, billingMode string) model.ChannelModelPriceTier {
 	t.Helper()
+	decoded := model.DecodeSKUSelector(selector)
+	_, key, err := model.CanonicalSKUSelector(decoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(selector) == "" {
+		selector = key
+	}
 	return model.ChannelModelPriceTier{
-		ID: wantTier(t, id), SelectorJSON: selector, ProviderModelKey: providerModelKey,
+		ID: wantTier(t, id), SelectorJSON: selector, SelectorKey: key, Resolution: "*", ProviderModelKey: providerModelKey,
 		BillingMode: billingMode, UnitPriceMicrocredits: 10, PriceConfigured: true, Enabled: true,
 	}
 }

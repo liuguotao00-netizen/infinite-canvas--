@@ -326,28 +326,44 @@ func prepareBatchModelUpdate(row *model.ChannelModel, changes BatchChannelModelC
 		row.PriceCurrency = currency
 		row.ReferenceVideoBilling = template.ReferenceVideoBilling && capability == "video"
 		tiers := make([]model.ChannelModelPriceTier, 0, len(template.PriceTiers))
+		seenSelectorKeys := make(map[string]bool, len(template.PriceTiers))
+		prepared := row.CapabilityConfig
 		for i, tier := range template.PriceTiers {
 			billingMode := adminFirstNonEmpty(tier.BillingMode, row.BillingMode)
 			if err := validateAdminChannelModelTierPricing(capability, protocol, billingMode, tier); err != nil {
 				return fmt.Errorf("价格档 %d：%s", i+1, err.Error())
 			}
+			selectorJSON := ""
+			if len(tier.Selector) > 0 {
+				encoded, err := json.Marshal(tier.Selector)
+				if err != nil {
+					return fmt.Errorf("价格档 %d：选择器无法序列化", i+1)
+				}
+				selectorJSON = string(encoded)
+			}
+			_, parsed, err := normalizePriceTierSelectorJSON(capability, prepared, selectorJSON)
+			if err != nil {
+				return fmt.Errorf("价格档 %d：%s", i+1, err.Error())
+			}
+			legacyResolution, legacyVideoSeconds := priceTierLegacyColumns(capability, parsed)
 			item := model.ChannelModelPriceTier{
-				Name:                           tier.Name,
-				SelectorJSON:                   strings.TrimSpace(tier.SelectorJSON),
-				BillingMode:                    billingMode,
-				UnitPriceMicrocredits:          tier.UnitPriceMicrocredits,
-				InputTokenPriceMicrocredits:    tier.InputTokenPriceMicrocredits,
-				OutputTokenPriceMicrocredits:   tier.OutputTokenPriceMicrocredits,
-				CachedTokenPriceMicrocredits:   tier.CachedTokenPriceMicrocredits,
-				CacheWriteTokenPriceMicrocredits: tier.CacheWriteTokenPriceMicrocredits,
+				Name:                                       tier.Name,
+				Resolution:                                 legacyResolution,
+				VideoSeconds:                               legacyVideoSeconds,
+				BillingMode:                                billingMode,
+				UnitPriceMicrocredits:                      tier.UnitPriceMicrocredits,
+				InputTokenPriceMicrocredits:                tier.InputTokenPriceMicrocredits,
+				OutputTokenPriceMicrocredits:               tier.OutputTokenPriceMicrocredits,
+				CachedTokenPriceMicrocredits:               tier.CachedTokenPriceMicrocredits,
+				CacheWriteTokenPriceMicrocredits:           tier.CacheWriteTokenPriceMicrocredits,
 				ReferenceVideoUnitPriceMicrocredits:        tier.ReferenceVideoUnitPriceMicrocredits,
 				ReferenceVideoOutputTokenPriceMicrocredits: tier.ReferenceVideoOutputTokenPriceMicrocredits,
-				TokenPriceRulesEnabled:         tier.TokenPriceRulesEnabled,
-				TokenPriceRules:                tier.TokenPriceRules,
-				ImagePricing:                   tier.ImagePricing,
-				Enabled:                        tier.Enabled,
-				PriceConfigured:                tier.PriceConfigured,
-				SortOrder:                      i,
+				TokenPriceRulesEnabled:                     tier.TokenPriceRulesEnabled,
+				TokenPriceRules:                            tier.TokenPriceRules,
+				ImagePricing:                               tier.ImagePricing,
+				Enabled:                                    tier.Enabled,
+				PriceConfigured:                            tier.PriceConfigured,
+				SortOrder:                                  i,
 			}
 			if capability != "video" {
 				item.ReferenceVideoUnitPriceMicrocredits = 0
@@ -356,9 +372,13 @@ func prepareBatchModelUpdate(row *model.ChannelModel, changes BatchChannelModelC
 			if tier.CostPricing != nil {
 				item.CostPricing = *tier.CostPricing
 			}
-			if strings.TrimSpace(item.SelectorJSON) == "" {
-				item.SelectorJSON = "{}"
+			if err := applyCanonicalPriceTierSelector(&item, parsed); err != nil {
+				return fmt.Errorf("价格档 %d：%s", i+1, err.Error())
 			}
+			if seenSelectorKeys[item.SelectorKey] {
+				return fmt.Errorf("价格档 %d：同一个操作和规格组合只能配置一个价格档", i+1)
+			}
+			seenSelectorKeys[item.SelectorKey] = true
 			tiers = append(tiers, item)
 		}
 		row.PriceTiers = tiers

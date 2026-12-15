@@ -8,9 +8,9 @@ import (
 
 func TestModelRequestIntentFromTaskInputImageCount(t *testing.T) {
 	intent := ModelRequestIntentFromTaskInput(map[string]any{
-		"mode":             "image",
-		"referenceImages":  []any{"a", "b"},
-		"capabilityOptions": map[string]any{"size": "1024x1024", "n": "2"},
+		"mode":              "image",
+		"referenceImages":   []any{"a", "b"},
+		"capabilityOptions": map[string]any{"size": "1024x1024", "count": "2"},
 	}, "canvas_image", "generations")
 	if intent.Capability != "image" {
 		t.Fatalf("capability=%s", intent.Capability)

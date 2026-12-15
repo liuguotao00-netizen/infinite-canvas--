@@ -173,7 +173,7 @@ func validateQuoteIntent(intent ModelRequestIntent) error {
 
 func requireVideoQuoteQuantity(intent ModelRequestIntent, req QuoteRequest) error {
 	if strings.EqualFold(intent.Capability, "video") && req.Quantity <= 0 {
-		return BadAuthRequest("缺少视频时长（seconds）")
+		return BadAuthRequest("缺少视频时长（videoSeconds）")
 	}
 	return nil
 }
@@ -181,7 +181,7 @@ func requireVideoQuoteQuantity(intent ModelRequestIntent, req QuoteRequest) erro
 func quoteRequestFromAdmittedConfig(userID string, intent ModelRequestIntent, admittedConfig map[string]any) QuoteRequest {
 	capability := strings.ToLower(strings.TrimSpace(intent.Capability))
 	billInput := generationInputForBilling(map[string]any{"config": admittedConfig})
-	ctx := BuildBillingQuoteContext(capability, billInput)
+	ctx := BuildBillingQuoteContext(billInput)
 	if intent.Options != nil {
 		if text := strings.TrimSpace(stringifyCatalogValue(intent.Options["estimatedInputTokens"])); text != "" {
 			ctx["estimatedInputTokens"] = text
@@ -204,7 +204,6 @@ func quoteRequestFromAdmittedConfig(userID string, intent ModelRequestIntent, ad
 	return QuoteRequest{
 		UserID:                userID,
 		Quantity:              qty,
-		Resolution:            billingResolutionLabel(capability, ctx),
 		Context:               ctx,
 		ImageInputs:           imageInputs,
 		ImageOutputs:          imageOutputs,

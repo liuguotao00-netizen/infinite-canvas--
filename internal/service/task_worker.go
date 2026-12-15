@@ -267,7 +267,7 @@ func submitUnifiedDeclarativeTask(ctx context.Context, task *model.Task, owner s
 				Hold:           true,
 			})
 		}
-		return completeUnifiedDeclarativeResult(task, owner, mode, out, handwrittenUpstreamTaskID(out))
+		return completeUnifiedDeclarativeResult(task, owner, mode, out)
 	}
 	if mode == "video" {
 		return finishUnifiedVideoSubmit(task, owner, out, submitErr)
@@ -279,7 +279,7 @@ func submitUnifiedDeclarativeTask(ctx context.Context, task *model.Task, owner s
 	if hold.Hold {
 		return deferUnifiedProviderPoll(task, owner, hold)
 	}
-	return completeUnifiedDeclarativeResult(task, owner, mode, out, hold.UpstreamTaskID)
+	return completeUnifiedDeclarativeResult(task, owner, mode, out)
 }
 
 func finishUnifiedVideoSubmit(task *model.Task, owner string, out map[string]interface{}, submitErr error) error {
@@ -301,7 +301,7 @@ func finishUnifiedVideoSubmit(task *model.Task, owner string, out map[string]int
 	}
 	if videoURL != "" || IsCompletedVideoTaskStatus(status) {
 		raw, _ := json.Marshal(out)
-		result := map[string]any{"url": videoURL, "video_url": videoURL, "data": []map[string]any{{"url": videoURL}}, "response": json.RawMessage(raw)}
+		result := map[string]any{"url": videoURL, "response": json.RawMessage(raw)}
 		return succeedUnifiedTask(task, owner, result, 100)
 	}
 	return deferUnifiedProviderPoll(task, owner, declarativeSubmitHold{
@@ -351,7 +351,7 @@ func pollUnifiedTaskUpstream(ctx context.Context, task *model.Task, owner string
 			_ = repository.UpdateTaskProgressForLease(task.ID, owner, stage, bumpCanvasPollProgress(task.Progress))
 			return repository.DeferRunningTaskForProviderPoll(task.ID, owner, stage, detachedProviderPollDelay)
 		}
-		return completeUnifiedDeclarativeResult(task, owner, mode, handwrittenOut, task.ProviderRequestID)
+		return completeUnifiedDeclarativeResult(task, owner, mode, handwrittenOut)
 	}
 	if err != nil {
 		var pending ProviderStatePendingError
@@ -372,10 +372,10 @@ func pollUnifiedTaskUpstream(ctx context.Context, task *model.Task, owner string
 			return failUnifiedTask(task, owner, urlErr)
 		}
 		raw, _ := json.Marshal(out)
-		result := map[string]any{"url": url, "video_url": url, "data": []map[string]any{{"url": url}}, "response": json.RawMessage(raw)}
+		result := map[string]any{"url": url, "response": json.RawMessage(raw)}
 		return succeedUnifiedTask(task, owner, result, 100)
 	}
-	return completeUnifiedDeclarativeResult(task, owner, mode, out, task.ProviderRequestID)
+	return completeUnifiedDeclarativeResult(task, owner, mode, out)
 }
 
 func deferUnifiedProviderPoll(task *model.Task, owner string, hold declarativeSubmitHold) error {
@@ -399,21 +399,18 @@ func deferUnifiedProviderPoll(task *model.Task, owner string, hold declarativeSu
 	return nil
 }
 
-func completeUnifiedDeclarativeResult(task *model.Task, owner, mode string, out map[string]interface{}, upstreamID string) error {
-	result, err := declarativeTaskResult(mode, out, upstreamID)
+func completeUnifiedDeclarativeResult(task *model.Task, owner, mode string, out map[string]interface{}) error {
+	result, err := declarativeTaskResult(mode, out)
 	if err != nil {
 		return failUnifiedTask(task, owner, err)
 	}
 	return succeedUnifiedTask(task, owner, result, 100)
 }
 
-func declarativeTaskResult(mode string, out map[string]any, upstreamID string) (map[string]any, error) {
+func declarativeTaskResult(mode string, out map[string]any) (map[string]any, error) {
 	result := map[string]any{}
 	raw, _ := json.Marshal(out)
 	result["response"] = json.RawMessage(raw)
-	if upstreamID != "" {
-		result["upstreamTaskId"] = upstreamID
-	}
 	switch mode {
 	case "image":
 		urls, mimeType, size, err := imageURLsFromDeclarativeResult(out)
@@ -421,7 +418,6 @@ func declarativeTaskResult(mode string, out map[string]any, upstreamID string) (
 			return nil, err
 		}
 		result["url"] = urls[0]
-		result["image_url"] = urls[0]
 		if len(urls) > 1 {
 			result["image_urls"] = urls
 		}
@@ -437,7 +433,6 @@ func declarativeTaskResult(mode string, out map[string]any, upstreamID string) (
 			return nil, err
 		}
 		result["url"] = url
-		result["audio_url"] = url
 		if mimeType != "" {
 			result["mimeType"] = mimeType
 		}
@@ -450,8 +445,6 @@ func declarativeTaskResult(mode string, out map[string]any, upstreamID string) (
 			return nil, err
 		}
 		result["url"] = url
-		result["video_url"] = url
-		result["data"] = []map[string]any{{"url": url}}
 	default:
 		return nil, BadAuthRequest("不支持的回查类型")
 	}

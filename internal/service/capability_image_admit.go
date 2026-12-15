@@ -19,6 +19,7 @@ func generationInputFromTaskMap(task map[string]any) (generation.Input, error) {
 	if err := json.Unmarshal(encoded, &input); err != nil {
 		return generation.Input{}, BadAuthRequest("任务输入格式无效")
 	}
+	hoistConfigImageParameters(&input, task)
 	if mode, _ := task["mode"].(string); strings.TrimSpace(mode) != "" {
 		input.Mode = strings.TrimSpace(mode)
 	}
@@ -52,8 +53,8 @@ func writeAdmittedImageConfig(task map[string]any, gen generation.Input) {
 		config = map[string]any{}
 		task["config"] = config
 	}
-	if len(gen.Config.ImageParameters) > 0 {
-		config["imageParameters"] = gen.Config.ImageParameters
+	if len(gen.ImageParameters) > 0 {
+		config["imageParameters"] = gen.ImageParameters
 	} else {
 		delete(config, "imageParameters")
 	}

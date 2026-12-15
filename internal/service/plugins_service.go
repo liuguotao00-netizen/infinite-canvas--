@@ -52,8 +52,24 @@ func AdminListPlugins() (map[string]any, error) {
 }
 
 func PluginsForUser(actor model.AuthUser) ([]AdminPluginListItem, error) {
-	_ = actor
-	return Plugins(), nil
+	items := Plugins()
+	if actor.Role == model.UserRoleAdmin {
+		return items, nil
+	}
+	visible, err := FeatureEnabled(FeatureSystemPlugins)
+	if err != nil {
+		return nil, err
+	}
+	if visible {
+		return items, nil
+	}
+	filtered := make([]AdminPluginListItem, 0, len(items))
+	for _, item := range items {
+		if item.Management.ActivationScope == PluginScopeUser {
+			filtered = append(filtered, item)
+		}
+	}
+	return filtered, nil
 }
 
 type providerReleaseOption struct {
@@ -317,21 +333,14 @@ func RequirePluginCenterAccess(actor model.AuthUser) error {
 }
 
 func pluginCenterEnabled() (bool, error) {
-	settings, err := PublicSettings()
-	if err != nil {
-		return false, err
-	}
-	if settings.PluginCenterEnabled == nil {
-		return true, nil
-	}
-	return *settings.PluginCenterEnabled, nil
+	return FeatureEnabled(FeaturePluginCenter)
 }
 
-// PluginCenterEnabledForPublic 对外公开开关（默认 true）。
+// PluginCenterEnabledForPublic 对外公开开关（默认 false）。
 func PluginCenterEnabledForPublic() bool {
 	enabled, err := pluginCenterEnabled()
 	if err != nil {
-		return true
+		return false
 	}
 	return enabled
 }

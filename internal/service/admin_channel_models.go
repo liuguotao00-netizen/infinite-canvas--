@@ -12,6 +12,13 @@ import (
 	"mfncanvas/internal/repository"
 )
 
+func adminChannelModelDisplayName(value string) string {
+	if strings.TrimSpace(value) == "" {
+		return "未分类"
+	}
+	return strings.TrimSpace(value)
+}
+
 // AdminChannelModelListItem 跨渠道模型视图（GET /admin/channels/models；真相源 channel_models 表）。
 type AdminChannelModelListItem struct {
 	ID                string `json:"id"`
@@ -86,7 +93,7 @@ func AdminAllChannelModels(actor model.AuthUser, query AdminChannelModelsListQue
 		ch := channelByID[row.ChannelID]
 		channelName := ch.Name
 		if keyword != "" {
-			haystack := strings.ToLower(strings.TrimSpace(row.ModelKey + " " + adminFirstNonEmpty(row.DisplayName, row.ModelKey) + " " + channelName))
+			haystack := strings.ToLower(strings.TrimSpace(row.ModelKey + " " + adminChannelModelDisplayName(row.DisplayName) + " " + channelName))
 			if !strings.Contains(haystack, keyword) {
 				continue
 			}
@@ -95,7 +102,7 @@ func AdminAllChannelModels(actor model.AuthUser, query AdminChannelModelsListQue
 			ID:                row.ID,
 			ChannelID:         row.ChannelID,
 			ModelKey:          row.ModelKey,
-			DisplayName:       adminFirstNonEmpty(row.DisplayName, row.ModelKey),
+			DisplayName:       adminChannelModelDisplayName(row.DisplayName),
 			Capability:        row.Capability,
 			Protocol:          row.Protocol,
 			ProtocolRelease:   row.ProtocolRelease,
@@ -119,53 +126,85 @@ func AdminAllChannelModels(actor model.AuthUser, query AdminChannelModelsListQue
 	return out, nil
 }
 
+// adminChannelModelPriceTier 管理员接口显式投影成本字段（模型层 CostPricing 不对外序列化）。
+type adminChannelModelPriceTier struct {
+	model.ChannelModelPriceTier
+	CostPricing model.CreditCostPricing `json:"costPricing,omitempty"`
+}
+
+func adminMapPriceTiers(tiers []model.ChannelModelPriceTier) []adminChannelModelPriceTier {
+	out := make([]adminChannelModelPriceTier, 0, len(tiers))
+	for i := range tiers {
+		model.HydrateChannelModelPriceTier(&tiers[i])
+		out = append(out, adminChannelModelPriceTier{
+			ChannelModelPriceTier: tiers[i],
+			CostPricing:           tiers[i].CostPricing,
+		})
+	}
+	return out
+}
+
+func applyCanonicalPriceTierSelector(item *model.ChannelModelPriceTier, selector map[string]any) error {
+	if item == nil {
+		return BadAuthRequest("价格档无效")
+	}
+	canonical, key, err := model.CanonicalSKUSelector(selectorStringMapFromAny(selector))
+	if err != nil {
+		return BadAuthRequest("价格档选择器无法规范化")
+	}
+	item.Selector = canonical
+	item.SelectorKey = key
+	item.SelectorJSON = key
+	return nil
+}
+
 type AdminChannelModelPriceTierInput struct {
-	ID                               string                   `json:"id"`
-	Name                             string                   `json:"name"`
-	SelectorJSON                     string                   `json:"selectorJson"`
-	ProviderModelKey                 string                   `json:"providerModelKey,omitempty"`
-	BillingMode                      string                   `json:"billingMode"`
-	UnitPriceMicrocredits            int64                    `json:"unitPriceMicrocredits"`
-	InputTokenPriceMicrocredits      int64                    `json:"inputTokenPriceMicrocredits"`
-	OutputTokenPriceMicrocredits     int64                    `json:"outputTokenPriceMicrocredits"`
-	CachedTokenPriceMicrocredits     int64                    `json:"cachedTokenPriceMicrocredits"`
-	CacheWriteTokenPriceMicrocredits int64                    `json:"cacheWriteTokenPriceMicrocredits"`
-	ReferenceVideoUnitPriceMicrocredits        int64        `json:"referenceVideoUnitPriceMicrocredits"`
-	ReferenceVideoOutputTokenPriceMicrocredits int64        `json:"referenceVideoOutputTokenPriceMicrocredits"`
-	TokenPriceRulesEnabled           bool                     `json:"tokenPriceRulesEnabled"`
-	TokenPriceRules                  []model.TokenPriceRule   `json:"tokenPriceRules"`
-	ImagePricing                     *model.ImagePricing      `json:"imagePricing,omitempty"`
-	CostPricing                      *model.CreditCostPricing `json:"costPricing,omitempty"`
-	Enabled                          bool                     `json:"enabled"`
-	PriceConfigured                  bool                     `json:"priceConfigured"`
-	SortOrder                        int                      `json:"sortOrder"`
+	ID                                         string                   `json:"id"`
+	Name                                       string                   `json:"name"`
+	Selector                                   map[string]string        `json:"selector"`
+	ProviderModelKey                           string                   `json:"providerModelKey,omitempty"`
+	BillingMode                                string                   `json:"billingMode"`
+	UnitPriceMicrocredits                      int64                    `json:"unitPriceMicrocredits"`
+	InputTokenPriceMicrocredits                int64                    `json:"inputTokenPriceMicrocredits"`
+	OutputTokenPriceMicrocredits               int64                    `json:"outputTokenPriceMicrocredits"`
+	CachedTokenPriceMicrocredits               int64                    `json:"cachedTokenPriceMicrocredits"`
+	CacheWriteTokenPriceMicrocredits           int64                    `json:"cacheWriteTokenPriceMicrocredits"`
+	ReferenceVideoUnitPriceMicrocredits        int64                    `json:"referenceVideoUnitPriceMicrocredits"`
+	ReferenceVideoOutputTokenPriceMicrocredits int64                    `json:"referenceVideoOutputTokenPriceMicrocredits"`
+	TokenPriceRulesEnabled                     bool                     `json:"tokenPriceRulesEnabled"`
+	TokenPriceRules                            []model.TokenPriceRule   `json:"tokenPriceRules"`
+	ImagePricing                               *model.ImagePricing      `json:"imagePricing,omitempty"`
+	CostPricing                                *model.CreditCostPricing `json:"costPricing,omitempty"`
+	Enabled                                    bool                     `json:"enabled"`
+	PriceConfigured                            bool                     `json:"priceConfigured"`
+	SortOrder                                  int                      `json:"sortOrder"`
 }
 
 type AdminChannelModelDetail struct {
-	ID                string                        `json:"id"`
-	ChannelID         string                        `json:"channelId"`
-	ModelKey          string                        `json:"modelKey"`
-	DisplayName       string                        `json:"displayName"`
-	Description       string                        `json:"description,omitempty"`
-	Capability        string                        `json:"capability"`
-	Protocol          string                        `json:"protocol"`
-	ProtocolRelease   string                        `json:"protocolRelease,omitempty"`
-	Enabled           bool                          `json:"enabled"`
-	ChannelEnabled    bool                          `json:"channelEnabled"`
-	PriceConfigured   bool                          `json:"priceConfigured"`
-	PriceCurrency     string                        `json:"priceCurrency"`
-	BillingMode       string                        `json:"billingMode"`
-	PriceVersion      int64                         `json:"priceVersion"`
-	CapabilityVersion int64                         `json:"capabilityVersion"`
-	ProviderModelKey  string                        `json:"providerModelKey,omitempty"`
-	ChannelLabel      string                        `json:"channelLabel,omitempty"`
-	Icon              string                        `json:"icon,omitempty"`
-	SortOrder         int                           `json:"sortOrder"`
-	Tags              []model.ChannelModelTag       `json:"tags"`
-	ReferenceVideoBilling bool                      `json:"referenceVideoBilling"`
-	ChannelName       string                        `json:"channelName,omitempty"`
-	CapabilityConfig  json.RawMessage               `json:"capabilityConfig,omitempty"`
-	PriceTiers        []model.ChannelModelPriceTier `json:"priceTiers"`
+	ID                    string                       `json:"id"`
+	ChannelID             string                       `json:"channelId"`
+	ModelKey              string                       `json:"modelKey"`
+	DisplayName           string                       `json:"displayName"`
+	Description           string                       `json:"description,omitempty"`
+	Capability            string                       `json:"capability"`
+	Protocol              string                       `json:"protocol"`
+	ProtocolRelease       string                       `json:"protocolRelease,omitempty"`
+	Enabled               bool                         `json:"enabled"`
+	ChannelEnabled        bool                         `json:"channelEnabled"`
+	PriceConfigured       bool                         `json:"priceConfigured"`
+	PriceCurrency         string                       `json:"priceCurrency"`
+	BillingMode           string                       `json:"billingMode"`
+	PriceVersion          int64                        `json:"priceVersion"`
+	CapabilityVersion     int64                        `json:"capabilityVersion"`
+	ProviderModelKey      string                       `json:"providerModelKey,omitempty"`
+	ChannelLabel          string                       `json:"channelLabel,omitempty"`
+	Icon                  string                       `json:"icon,omitempty"`
+	SortOrder             int                          `json:"sortOrder"`
+	Tags                  []model.ChannelModelTag      `json:"tags"`
+	ReferenceVideoBilling bool                         `json:"referenceVideoBilling"`
+	ChannelName           string                       `json:"channelName,omitempty"`
+	CapabilityConfig      json.RawMessage              `json:"capabilityConfig,omitempty"`
+	PriceTiers            []adminChannelModelPriceTier `json:"priceTiers"`
 }
 
 type AdminChannelModelSaveInput struct {
@@ -213,7 +252,7 @@ func AdminGetChannelModel(actor model.AuthUser, id string) (AdminChannelModelDet
 	}
 	return AdminChannelModelDetail{
 		ID: row.ID, ChannelID: row.ChannelID, ModelKey: row.ModelKey,
-		DisplayName: adminFirstNonEmpty(row.DisplayName, row.ModelKey), Description: row.Description,
+		DisplayName: adminChannelModelDisplayName(row.DisplayName), Description: row.Description,
 		Capability: row.Capability, Protocol: row.Protocol, ProtocolRelease: row.ProtocolRelease,
 		Enabled: row.Enabled, ChannelEnabled: channelEnabled,
 		PriceConfigured: row.PriceConfigured, PriceCurrency: adminFirstNonEmpty(row.PriceCurrency, "credits"),
@@ -221,7 +260,7 @@ func AdminGetChannelModel(actor model.AuthUser, id string) (AdminChannelModelDet
 		ProviderModelKey: adminFirstNonEmpty(row.ProviderModelKey, row.ModelKey),
 		ChannelLabel:     row.ChannelLabel, Icon: row.Icon, SortOrder: row.SortOrder, Tags: row.Tags,
 		ReferenceVideoBilling: row.ReferenceVideoBilling,
-		ChannelName:           channelName, CapabilityConfig: row.CapabilityConfig, PriceTiers: row.PriceTiers,
+		ChannelName:           channelName, CapabilityConfig: row.CapabilityConfig, PriceTiers: adminMapPriceTiers(row.PriceTiers),
 	}, nil
 }
 
@@ -285,13 +324,19 @@ func AdminSaveChannelModel(actor model.AuthUser, id string, input AdminChannelMo
 	}
 
 	selectors := make([]map[string]any, 0, len(input.PriceTiers))
-	normalizedSelectors := make([]string, len(input.PriceTiers))
-	for i, tier := range input.PriceTiers {
-		normalized, parsed, err := normalizePriceTierSelectorJSON(capability, prepared, tier.SelectorJSON)
+	for _, tier := range input.PriceTiers {
+		selectorJSON := ""
+		if len(tier.Selector) > 0 {
+			encoded, err := json.Marshal(tier.Selector)
+			if err != nil {
+				return AdminChannelModelDetail{}, BadAuthRequest("价格档选择器无法序列化")
+			}
+			selectorJSON = string(encoded)
+		}
+		_, parsed, err := normalizePriceTierSelectorJSON(capability, prepared, selectorJSON)
 		if err != nil {
 			return AdminChannelModelDetail{}, err
 		}
-		normalizedSelectors[i] = normalized
 		selectors = append(selectors, parsed)
 	}
 	if err := validatePriceTierSelectorOverlap(selectors); err != nil {
@@ -305,29 +350,32 @@ func AdminSaveChannelModel(actor model.AuthUser, id string, input AdminChannelMo
 	}
 
 	priceConfigured := false
+	seenSelectorKeys := make(map[string]bool, len(input.PriceTiers))
 	row.PriceTiers = make([]model.ChannelModelPriceTier, 0, len(input.PriceTiers))
 	for i, tier := range input.PriceTiers {
 		billingMode := adminFirstNonEmpty(tier.BillingMode, strings.TrimSpace(input.BillingMode))
 		if err := validateAdminChannelModelTierPricing(capability, protocol, billingMode, tier); err != nil {
 			return AdminChannelModelDetail{}, err
 		}
+		legacyResolution, legacyVideoSeconds := priceTierLegacyColumns(capability, selectors[i])
 		item := model.ChannelModelPriceTier{
-			ID: strings.TrimSpace(tier.ID), Name: tier.Name, SelectorJSON: normalizedSelectors[i],
-			ProviderModelKey:                 strings.TrimSpace(tier.ProviderModelKey),
-			BillingMode:                      billingMode,
-			UnitPriceMicrocredits:            tier.UnitPriceMicrocredits,
-			InputTokenPriceMicrocredits:      tier.InputTokenPriceMicrocredits,
-			OutputTokenPriceMicrocredits:     tier.OutputTokenPriceMicrocredits,
-			CachedTokenPriceMicrocredits:     tier.CachedTokenPriceMicrocredits,
-			CacheWriteTokenPriceMicrocredits: tier.CacheWriteTokenPriceMicrocredits,
+			ID: strings.TrimSpace(tier.ID), Name: tier.Name,
+			Resolution: legacyResolution, VideoSeconds: legacyVideoSeconds,
+			ProviderModelKey:                           strings.TrimSpace(tier.ProviderModelKey),
+			BillingMode:                                billingMode,
+			UnitPriceMicrocredits:                      tier.UnitPriceMicrocredits,
+			InputTokenPriceMicrocredits:                tier.InputTokenPriceMicrocredits,
+			OutputTokenPriceMicrocredits:               tier.OutputTokenPriceMicrocredits,
+			CachedTokenPriceMicrocredits:               tier.CachedTokenPriceMicrocredits,
+			CacheWriteTokenPriceMicrocredits:           tier.CacheWriteTokenPriceMicrocredits,
 			ReferenceVideoUnitPriceMicrocredits:        tier.ReferenceVideoUnitPriceMicrocredits,
 			ReferenceVideoOutputTokenPriceMicrocredits: tier.ReferenceVideoOutputTokenPriceMicrocredits,
-			TokenPriceRulesEnabled:           tier.TokenPriceRulesEnabled,
-			TokenPriceRules:                  tier.TokenPriceRules,
-			ImagePricing:                     tier.ImagePricing,
-			Enabled:                          tier.Enabled,
-			PriceConfigured:                  tier.PriceConfigured,
-			SortOrder:                        i,
+			TokenPriceRulesEnabled:                     tier.TokenPriceRulesEnabled,
+			TokenPriceRules:                            tier.TokenPriceRules,
+			ImagePricing:                               tier.ImagePricing,
+			Enabled:                                    tier.Enabled,
+			PriceConfigured:                            tier.PriceConfigured,
+			SortOrder:                                  i,
 		}
 		if capability != "video" {
 			item.ReferenceVideoUnitPriceMicrocredits = 0
@@ -340,6 +388,13 @@ func AdminSaveChannelModel(actor model.AuthUser, id string, input AdminChannelMo
 				item.CostPricing.ReferenceVideoOutputTokenPriceMicrocredits = 0
 			}
 		}
+		if err := applyCanonicalPriceTierSelector(&item, selectors[i]); err != nil {
+			return AdminChannelModelDetail{}, err
+		}
+		if seenSelectorKeys[item.SelectorKey] {
+			return AdminChannelModelDetail{}, BadAuthRequest("同一个操作和规格组合只能配置一个价格档")
+		}
+		seenSelectorKeys[item.SelectorKey] = true
 		if item.Enabled && item.PriceConfigured {
 			priceConfigured = true
 		}
@@ -352,7 +407,7 @@ func AdminSaveChannelModel(actor model.AuthUser, id string, input AdminChannelMo
 		return AdminChannelModelDetail{}, BadAuthRequest("启用前请先配置至少一个有效价档")
 	}
 
-	row.DisplayName = adminFirstNonEmpty(strings.TrimSpace(input.DisplayName), row.ModelKey)
+	row.DisplayName = adminChannelModelDisplayName(input.DisplayName)
 	row.Description = strings.TrimSpace(input.Description)
 	if len([]rune(row.Description)) > 500 {
 		return AdminChannelModelDetail{}, BadAuthRequest("模型描述不能超过 500 字")

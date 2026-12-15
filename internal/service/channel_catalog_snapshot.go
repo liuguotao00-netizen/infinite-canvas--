@@ -201,9 +201,24 @@ func ReadAdminChannelCatalog(actor model.AuthUser, channelID string) (*ChannelCa
 	if err != nil {
 		return nil, err
 	}
-	for _, item := range channelModels {
+	for i := range channelModels {
+		if err := repository.AttachChannelModelPriceTiers(&channelModels[i]); err != nil {
+			return nil, err
+		}
+		item := channelModels[i]
 		upstream := adminFirstNonEmpty(item.ProviderModelKey, item.ModelKey)
-		if available[upstream] {
+		removed := !available[upstream]
+		for _, tier := range item.PriceTiers {
+			if !tier.Enabled {
+				continue
+			}
+			tierUpstream := adminFirstNonEmpty(tier.ProviderModelKey, upstream)
+			if !available[tierUpstream] {
+				removed = true
+				break
+			}
+		}
+		if !removed {
 			continue
 		}
 		result.Unavailable = append(result.Unavailable, item.ModelKey)
@@ -241,20 +256,21 @@ func ImportAdminChannelModels(actor model.AuthUser, channelID string, selected [
 	if err != nil {
 		return nil, err
 	}
-	catalog, err := fetchAdminChannelModelCatalog(channel, nil)
+	diff, err := ReadAdminChannelCatalog(actor, channelID)
 	if err != nil {
 		return nil, err
 	}
+	catalogIDs := diff.Models
 	if len(selected) == 0 {
 		return nil, BadAuthRequest("请至少选择一个要导入的模型")
 	}
 	if len(selected) > 500 {
 		return nil, BadAuthRequest("单次最多导入 500 个模型")
 	}
-	available := make(map[string]string, len(catalog))
-	for _, item := range catalog {
-		key := channelModelCatalogKey(item.ID)
-		available[key] = item.ID
+	available := make(map[string]string, len(catalogIDs))
+	for _, name := range catalogIDs {
+		key := channelModelCatalogKey(name)
+		available[key] = name
 	}
 	chosen := make([]string, 0, len(selected))
 	seen := map[string]struct{}{}

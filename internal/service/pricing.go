@@ -28,46 +28,45 @@ type groupPricing struct {
 }
 
 type QuotedPrice struct {
-	ModelKey              string `json:"modelKey"`
-	BillingMode           string `json:"billingMode"`
-	PriceCurrency         string `json:"priceCurrency"`
-	UnitPriceMicrocredits int64  `json:"unitPriceMicrocredits"`
-	MultiplierBPS         int64  `json:"multiplierBasisPoints"`
-	Quantity              int64  `json:"quantity"`
-	AmountMicrocredits    int64  `json:"amountMicrocredits"`
-	Credits               float64 `json:"credits"`
-	Capability            string `json:"capability"`
-	TierID                string `json:"tierId,omitempty"`
-	ChannelID             string `json:"channelId,omitempty"`
-	PriceVersion          int64  `json:"priceVersion,omitempty"`
-	GroupCode             string `json:"groupCode,omitempty"`
-	ImagePricing          *model.ImagePricing `json:"-"`
-	CostPricing           model.CreditCostPricing `json:"-"`
-	CostBillingMode       string `json:"-"`
-	InputTokenPriceMicrocredits      int64  `json:"-"`
-	OutputTokenPriceMicrocredits     int64  `json:"-"`
-	CachedTokenPriceMicrocredits     int64  `json:"-"`
-	CacheWriteTokenPriceMicrocredits int64  `json:"-"`
-	TokenPriceRulesJSON              string `json:"-"`
-	VideoFormulaTokens               int64  `json:"-"`
-	ChargeLimitMicrocredits          int64  `json:"-"`
-	ReservedHoldMicrocredits         int64  `json:"-"`
-	ImageInputImages                 int64  `json:"-"`
-	ImageMaxOutputImages             int64  `json:"-"`
-	PriceSelectorJSON                string `json:"-"`
-	CurrencyRateMicrocredits         int64  `json:"-"`
+	ModelKey                         string                  `json:"modelKey"`
+	BillingMode                      string                  `json:"billingMode"`
+	PriceCurrency                    string                  `json:"priceCurrency"`
+	UnitPriceMicrocredits            int64                   `json:"unitPriceMicrocredits"`
+	MultiplierBPS                    int64                   `json:"multiplierBasisPoints"`
+	Quantity                         int64                   `json:"quantity"`
+	AmountMicrocredits               int64                   `json:"amountMicrocredits"`
+	Credits                          float64                 `json:"credits"`
+	Capability                       string                  `json:"capability"`
+	TierID                           string                  `json:"tierId,omitempty"`
+	ChannelID                        string                  `json:"channelId,omitempty"`
+	PriceVersion                     int64                   `json:"priceVersion,omitempty"`
+	GroupCode                        string                  `json:"groupCode,omitempty"`
+	ImagePricing                     *model.ImagePricing     `json:"-"`
+	CostPricing                      model.CreditCostPricing `json:"-"`
+	CostBillingMode                  string                  `json:"-"`
+	InputTokenPriceMicrocredits      int64                   `json:"-"`
+	OutputTokenPriceMicrocredits     int64                   `json:"-"`
+	CachedTokenPriceMicrocredits     int64                   `json:"-"`
+	CacheWriteTokenPriceMicrocredits int64                   `json:"-"`
+	TokenPriceRulesJSON              string                  `json:"-"`
+	VideoFormulaTokens               int64                   `json:"-"`
+	ChargeLimitMicrocredits          int64                   `json:"-"`
+	ReservedHoldMicrocredits         int64                   `json:"-"`
+	ImageInputImages                 int64                   `json:"-"`
+	ImageMaxOutputImages             int64                   `json:"-"`
+	PriceSelectorJSON                string                  `json:"-"`
+	CurrencyRateMicrocredits         int64                   `json:"-"`
 }
 
 type QuoteRequest struct {
-	UserID       string
-	ModelKey     string
-	ChannelID    string // 跟随渠道售价时必填：按实际渠道模型取档
-	PriceTierID  string // admission 钉住的价档；创作路径必须非空
-	Quantity     int64  // fixed: count; per_second: seconds; token: estimated tokens
-	Resolution   string
-	Context      map[string]string
-	ImageInputs  int64
-	ImageOutputs int64
+	UserID                string
+	ModelKey              string
+	ChannelID             string // 跟随渠道售价时必填：按实际渠道模型取档
+	PriceTierID           string // admission 钉住的价档；创作路径必须非空
+	Quantity              int64  // fixed: count; per_second: seconds; token: estimated tokens
+	Context               map[string]string
+	ImageInputs           int64
+	ImageOutputs          int64
 	ReferenceVideoCount   int64
 	ReferenceVideoSeconds int64
 }
@@ -214,7 +213,7 @@ func decodePriceTierSelector(selectorJSON string) (map[string]string, bool) {
 			continue
 		}
 		key = strings.TrimSpace(key)
-		if key == "resolution" {
+		if key == "vquality" {
 			text = normalizeBillingResolution(text)
 		}
 		sel[key] = text
@@ -223,40 +222,6 @@ func decodePriceTierSelector(selectorJSON string) (map[string]string, bool) {
 		return nil, true
 	}
 	return sel, true
-}
-
-func matchPriceTierSelector(sel map[string]string, resolution string, context map[string]string) (bool, int) {
-	if len(sel) == 0 {
-		return true, 0
-	}
-	score := 0
-	for key, want := range sel {
-		want = strings.TrimSpace(want)
-		if want == "" {
-			continue
-		}
-		got := ""
-		switch strings.ToLower(key) {
-		case "resolution":
-			got = normalizeBillingResolution(resolution)
-			if context != nil {
-				if alt := normalizeBillingResolution(context["resolution"]); alt != "" {
-					got = alt
-				}
-			}
-			got = strings.TrimSuffix(strings.ToLower(got), "p")
-			want = strings.TrimSuffix(strings.ToLower(want), "p")
-		default:
-			if context != nil {
-				got = strings.TrimSpace(context[key])
-			}
-		}
-		if got != want {
-			return false, 0
-		}
-		score++
-	}
-	return true, score
 }
 
 func parsePositiveInt64(value any) int64 {
@@ -298,21 +263,13 @@ func RequestedBillingQuantity(capability string, input map[string]any, quoteCont
 		}
 		return 1
 	case "video":
-		for _, key := range []string{"videoSeconds", "seconds"} {
-			if q := billingQuantityFromMaps(input, quoteContext, key); q > 0 {
-				return q
-			}
+		if q := billingQuantityFromMaps(input, quoteContext, "videoSeconds"); q > 0 {
+			return q
 		}
 		return 0
 	default:
-		if input != nil {
-			for _, key := range []string{"n", "count"} {
-				if v, ok := input[key]; ok {
-					if q := parsePositiveInt64(v); q > 0 {
-						return q
-					}
-				}
-			}
+		if q := billingQuantityFromMaps(input, quoteContext, "count"); q > 0 {
+			return q
 		}
 		return 1
 	}
@@ -503,7 +460,7 @@ func QuoteModelPrice(req QuoteRequest) (*QuotedPrice, error) {
 			InputTokenPriceMicrocredits: basePrices.Input, OutputTokenPriceMicrocredits: basePrices.Output,
 			CachedTokenPriceMicrocredits: basePrices.Cached, CacheWriteTokenPriceMicrocredits: basePrices.CacheWrite,
 			TokenPriceRulesJSON: tokenRulesJSON, VideoFormulaTokens: videoFormulaTokens,
-			PriceSelectorJSON: tier.SelectorJSON, CurrencyRateMicrocredits: pricing.RateMicrocredits,
+			PriceSelectorJSON: modelPriceTierSelectorKey(*tier), CurrencyRateMicrocredits: pricing.RateMicrocredits,
 		}, nil
 	default:
 		// fixed_request / per_second
@@ -534,7 +491,7 @@ func QuoteModelPrice(req QuoteRequest) (*QuotedPrice, error) {
 		ImagePricing: imagePricing, CostPricing: pricedTier.CostPricing, CostBillingMode: billingMode,
 		ImageInputImages: imageInputs, ImageMaxOutputImages: imageMaxOutputs, VideoFormulaTokens: videoFormulaTokens,
 		TokenPriceRulesJSON: tokenRulesJSON,
-		PriceSelectorJSON: tier.SelectorJSON, CurrencyRateMicrocredits: pricing.RateMicrocredits,
+		PriceSelectorJSON:   modelPriceTierSelectorKey(*tier), CurrencyRateMicrocredits: pricing.RateMicrocredits,
 	}, nil
 }
 
@@ -553,21 +510,34 @@ func channelModelImageMaxOutputs(capability string, cm *model.ChannelModel) int 
 	return generation.ImageMaxOutputs(profile)
 }
 
+func modelPriceTierSelectorKey(tier model.ModelPriceTier) string {
+	if key := strings.TrimSpace(tier.SelectorKey); key != "" {
+		return key
+	}
+	_, key, err := model.CanonicalSKUSelector(tier.Selector)
+	if err != nil || key == "" {
+		return "{}"
+	}
+	return key
+}
+
 func channelModelTiersToModelTiers(cmTiers []model.ChannelModelPriceTier) []model.ModelPriceTier {
 	tiers := make([]model.ModelPriceTier, 0, len(cmTiers))
-	for _, tier := range cmTiers {
+	for i := range cmTiers {
+		tier := cmTiers[i]
+		model.HydrateChannelModelPriceTier(&tier)
 		tiers = append(tiers, model.ModelPriceTier{
-			ID: tier.ID, Name: tier.Name, SelectorJSON: tier.SelectorJSON, BillingMode: tier.BillingMode,
+			ID: tier.ID, Name: tier.Name, SelectorKey: tier.SelectorKey,
+			Selector: model.ChannelModelPriceTierSelector(tier), BillingMode: tier.BillingMode,
 			UnitPriceMicrocredits: tier.UnitPriceMicrocredits, InputTokenPriceMicrocredits: tier.InputTokenPriceMicrocredits,
 			OutputTokenPriceMicrocredits: tier.OutputTokenPriceMicrocredits, CachedTokenPriceMicrocredits: tier.CachedTokenPriceMicrocredits,
-			CacheWriteTokenPriceMicrocredits: tier.CacheWriteTokenPriceMicrocredits,
-			ReferenceVideoUnitPriceMicrocredits: tier.ReferenceVideoUnitPriceMicrocredits,
+			CacheWriteTokenPriceMicrocredits:           tier.CacheWriteTokenPriceMicrocredits,
+			ReferenceVideoUnitPriceMicrocredits:        tier.ReferenceVideoUnitPriceMicrocredits,
 			ReferenceVideoOutputTokenPriceMicrocredits: tier.ReferenceVideoOutputTokenPriceMicrocredits,
-			TokenPriceRulesEnabled: tier.TokenPriceRulesEnabled, TokenPriceRules: tier.TokenPriceRules,
+			TokenPriceRulesEnabled:                     tier.TokenPriceRulesEnabled, TokenPriceRules: tier.TokenPriceRules,
 			ImagePricing: tier.ImagePricing, CostPricing: tier.CostPricing,
 			PriceConfigured: tier.PriceConfigured, Enabled: tier.Enabled, SortOrder: tier.SortOrder,
 		})
 	}
 	return tiers
 }
-

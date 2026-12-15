@@ -153,12 +153,6 @@ func imageSizeOptionConstraint(size generation.ImageSizeConfig) OptionConstraint
 		values = append(values, value)
 	}
 	if size.AllowCustom {
-		if len(values) == 0 {
-			for _, value := range legacyImageSizeValues() {
-				seen[value] = struct{}{}
-				values = append(values, value)
-			}
-		}
 		values = append(values, "*")
 	}
 	return anyValues(values)
@@ -188,10 +182,6 @@ func addInputConstraint(inputs map[string]InputConstraint, name string, min int,
 		return
 	}
 	inputs[name] = InputConstraint{Min: min, Max: max}
-}
-
-func legacyImageSizeValues() []string {
-	return []string{"1:1", "16:9", "9:16", "4:3", "3:4"}
 }
 
 func capabilityActiveImageSizePresets(image *generation.ImageCapabilityConfig) []generation.ImageSizePreset {
@@ -322,8 +312,7 @@ func capabilitySpecWithPriceTiers(spec CapabilitySpec, channelModel model.Channe
 	seenResolutions := make(map[string]bool, len(tiers))
 	seenDurations := make(map[int]bool, len(tiers))
 	for _, tier := range tiers {
-		selector := skuSelectorForTier(tier)
-		// SelectorJSON 是价档真相。视频分辨率可能写在 vquality，存量档也可能写在 resolution。
+		selector := skuSelectorForTier(&tier)
 		resolution := videoTierResolution(selector)
 		if resolution == "*" {
 			hasResolutionWildcard = true
@@ -368,8 +357,7 @@ func capabilitySpecWithPriceTiers(spec CapabilitySpec, channelModel model.Channe
 
 // videoTierResolution 从价档选择器取出视频输出分辨率。画幅比例不是分辨率，不能收进 vquality。
 func videoTierResolution(selector map[string]string) string {
-	raw := adminFirstNonEmpty(selector["vquality"], selector["resolution"])
-	resolution := normalizeChannelModelTierResolution(raw)
+	resolution := normalizeChannelModelTierResolution(selector["vquality"])
 	if resolution == "*" || strings.HasSuffix(resolution, "p") {
 		return resolution
 	}

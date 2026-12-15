@@ -13,10 +13,7 @@ import (
 const taskExecEnvelopeKey = "_exec"
 
 // taskExecEnvelope 存在 InputJSON 里，供 worker 重建提交/回查所需字段。
-// RequestBody/ContentType 仅为旧任务兼容占位，画布执行以 typed InputJSON 为准。
 type taskExecEnvelope struct {
-	ContentType    string `json:"contentType,omitempty"`
-	RequestBody    string `json:"requestBody,omitempty"`
 	ChannelID      string `json:"channelId,omitempty"`
 	UserChannelID  string `json:"userChannelId,omitempty"`
 	ChannelName    string `json:"channelName,omitempty"`
@@ -30,7 +27,7 @@ type taskExecEnvelope struct {
 	Stream         bool   `json:"stream,omitempty"`
 	Capability     string `json:"capability,omitempty"`
 	Protocol       string `json:"protocol,omitempty"`
-	Seconds        string `json:"seconds,omitempty"`
+	VideoSeconds   string `json:"videoSeconds,omitempty"`
 	Size           string `json:"size,omitempty"`
 	Mode           string `json:"mode,omitempty"`
 }
@@ -89,6 +86,7 @@ type enqueueUnifiedTaskInput struct {
 	Row      model.ChannelModel
 	Input    map[string]any
 	Custom   bool
+	Routed   *RoutedTaskSelection
 }
 
 func enqueueUnifiedGenerationTask(in enqueueUnifiedTaskInput) (*model.Task, error) {
@@ -129,7 +127,7 @@ func enqueueUnifiedGenerationTask(in enqueueUnifiedTaskInput) (*model.Task, erro
 		Stream:         in.TaskType == "canvas_text" && canvasTextInputWantsStream(in.Input),
 		Capability:     strings.TrimSpace(in.Row.Capability),
 		Protocol:       strings.TrimSpace(in.Row.Protocol),
-		Seconds:        stringifyCatalogValue(billInput["seconds"]),
+		VideoSeconds:   stringifyCatalogValue(billInput["videoSeconds"]),
 		Size:           stringifyCatalogValue(billInput["size"]),
 		Mode:           in.Mode,
 	}
@@ -145,6 +143,12 @@ func enqueueUnifiedGenerationTask(in enqueueUnifiedTaskInput) (*model.Task, erro
 		}
 	}
 	taskID := firstNonEmpty(in.Req.ClientTaskID, "task_"+uuid.NewString())
+	provider := strings.TrimSpace(in.Row.Protocol)
+	modelName := in.ModelKey
+	if in.Routed != nil && in.Routed.Routed != nil {
+		provider = "managed"
+		modelName = in.Routed.Routed.LogicalModel.Code
+	}
 	task := &model.Task{
 		ID:                  taskID,
 		UserID:              in.Actor.ID,
@@ -153,13 +157,18 @@ func enqueueUnifiedGenerationTask(in enqueueUnifiedTaskInput) (*model.Task, erro
 		Status:              model.TaskStatusQueued,
 		Prompt:              in.Req.Prompt,
 		Operation:           strings.TrimSpace(in.Req.Operation),
-		Provider:            strings.TrimSpace(in.Row.Protocol),
-		Model:               in.ModelKey,
+		Provider:            provider,
+		Model:               modelName,
 		BillingOrderID:      in.OrderID,
 		ChannelModelID:      in.Row.ID,
 		ProtocolBindingJSON: binding,
 		InputJSON:           inputJSON,
 		RouteRun:            1,
+	}
+	if in.Routed != nil && in.Routed.Routed != nil {
+		task.LogicalModelID = in.Routed.Routed.LogicalModel.ID
+		task.LogicalModelRevisionID = in.Routed.Routed.Revision.ID
+		task.RouteID = in.Routed.Routed.Route.ID
 	}
 	if err := repository.CreateTask(task); err != nil {
 		return nil, err

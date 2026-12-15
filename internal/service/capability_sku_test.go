@@ -26,19 +26,32 @@ func TestMatchSKUSelectorExactAndWildcard(t *testing.T) {
 	}
 }
 
-func TestMatchSKUSelectorRejects15kFallback(t *testing.T) {
+func TestMatchSKUSelectorAllows15kFallback(t *testing.T) {
 	matched, _ := matchSKUSelector(map[string]string{"imageResolution": "1k"}, map[string]string{"imageResolution": "1.5k"})
-	if matched {
-		t.Fatal("1.5k must not fall back to 1k")
+	if !matched {
+		t.Fatal("1.5k should match 1k tier per yingce")
+	}
+	matched, _ = matchSKUSelector(map[string]string{"imageResolution": "2k"}, map[string]string{"imageResolution": "1.5k"})
+	if !matched {
+		t.Fatal("1.5k should match 2k tier per yingce")
 	}
 }
 
-func TestImageResolutionTierForSize(t *testing.T) {
-	if got := imageResolutionTierForSize(1024, 1024); got != "1k" {
-		t.Fatalf("1024x1024 = %s", got)
+func TestImageResolutionTierSelectorAdmissionMatch(t *testing.T) {
+	tier := model.ChannelModelPriceTier{SelectorJSON: `{"operation":"text_to_image","imageResolution":"2k","quality":"max"}`, Enabled: true, PriceConfigured: true}
+	tierSel := skuSelectorForTier(&tier)
+	req := skuSelectorForIntent(ModelRequestIntent{Capability: "image", Options: map[string]any{"imageResolution": "2k", "quality": "max", "size": "1:1"}})
+	matched, score := matchSKUSelector(tierSel, req)
+	if !matched || score < 2 {
+		t.Fatalf("tier=%#v requested=%#v matched=%v score=%d", tierSel, req, matched, score)
 	}
-	if got := imageResolutionTierForSize(1536, 1536); got != "2k" {
-		t.Fatalf("1536x1536 should archive to 2k, got %s", got)
+}
+
+func TestSkuSelectorForTierLegacyResolutionAndSeconds(t *testing.T) {
+	tier := model.ChannelModelPriceTier{SelectorJSON: "{}", Resolution: "720p", VideoSeconds: 10}
+	selector := skuSelectorForTier(&tier)
+	if selector["vquality"] != "720p" || selector["videoSeconds"] != "10" {
+		t.Fatalf("legacy columns fallback = %#v", selector)
 	}
 }
 

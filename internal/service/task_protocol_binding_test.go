@@ -51,7 +51,6 @@ func TestEnqueueCapturesProtocolBinding(t *testing.T) {
 		"config": map[string]any{
 			"channelId":        channel.ID,
 			"model":            row.ModelKey,
-			"channelModelKey":  row.ModelKey,
 			"interfaceType":    providerID,
 			"protocolRelease":  oldDigest,
 			"priceRevision":    row.PriceVersion,

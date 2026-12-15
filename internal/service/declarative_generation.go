@@ -68,7 +68,6 @@ func attachResolvedChannelModel(input *generation.Input, row model.ChannelModel,
 	if input == nil {
 		return nil
 	}
-	syncConfigImageParameters(input)
 	modelKey = strings.TrimSpace(firstNonEmpty(modelKey, row.ModelKey))
 	capability := strings.TrimSpace(input.Mode)
 	if c := strings.TrimSpace(row.Capability); c != "" && !strings.EqualFold(c, capability) {
@@ -103,9 +102,6 @@ func attachResolvedChannelModel(input *generation.Input, row model.ChannelModel,
 	}
 	generation.BindDeclaredImageFields(input, profile)
 	generation.AttachCapabilityToInput(input, profile)
-	if input.ImageCapability != nil && input.ImageCapability.Parameters != nil && input.ImageParameters != nil {
-		input.Config.ImageParameters = input.ImageParameters
-	}
 	return nil
 }
 
@@ -121,6 +117,7 @@ func generationInputFromTaskJSON(rawJSON, mode string) (generation.Input, error)
 	if err := json.Unmarshal(encoded, &input); err != nil {
 		return generation.Input{}, BadAuthRequest("任务参数无效")
 	}
+	hoistConfigImageParameters(&input, payload)
 	if strings.TrimSpace(mode) != "" {
 		input.Mode = strings.TrimSpace(mode)
 	}

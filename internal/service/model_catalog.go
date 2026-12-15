@@ -6,6 +6,7 @@ import (
 
 	"mfncanvas/internal/generation"
 	"mfncanvas/internal/model"
+	"mfncanvas/internal/protocol"
 	"mfncanvas/internal/repository"
 )
 
@@ -26,39 +27,39 @@ type PublicChannelCatalog struct {
 }
 
 type PublicChannelModel struct {
-	ID               string                   `json:"id"`
-	ModelKey         string                   `json:"modelKey"`
-	ChannelLabel     string                   `json:"channelLabel"`
-	Tags             []model.ChannelModelTag  `json:"tags"`
-	Description      string                   `json:"description"`
-	DisplayName      string                   `json:"displayName"`
-	SortOrder        int                      `json:"sortOrder"`
-	Icon             string                   `json:"icon"`
-	Capability       string                   `json:"capability"`
-	Protocol         string                   `json:"protocol"`
-	CapabilityConfig map[string]any           `json:"capabilityConfig,omitempty"`
-	DefaultOptions   map[string]string        `json:"defaultOptions,omitempty"`
-	PriceTiers       []PublicCatalogPriceTier `json:"priceTiers"`
-	PricingMode      string                   `json:"pricingMode"`
-	DisplayPrice     *int64                   `json:"displayPrice,omitempty"`
-	PriceLabel       string                   `json:"priceLabel"`
+	ID                    string                   `json:"id"`
+	ModelKey              string                   `json:"modelKey"`
+	ChannelLabel          string                   `json:"channelLabel"`
+	Tags                  []model.ChannelModelTag  `json:"tags"`
+	Description           string                   `json:"description"`
+	DisplayName           string                   `json:"displayName"`
+	SortOrder             int                      `json:"sortOrder"`
+	Icon                  string                   `json:"icon"`
+	Capability            string                   `json:"capability"`
+	Protocol              string                   `json:"protocol"`
+	CapabilityConfig      map[string]any           `json:"capabilityConfig,omitempty"`
+	DefaultOptions        map[string]string        `json:"defaultOptions,omitempty"`
+	PriceTiers            []PublicCatalogPriceTier `json:"priceTiers"`
+	PricingMode           string                   `json:"pricingMode"`
+	DisplayPrice          *int64                   `json:"displayPrice,omitempty"`
+	PriceLabel            string                   `json:"priceLabel"`
 	Available             bool                     `json:"available"`
 	ReferenceVideoBilling bool                     `json:"referenceVideoBilling"`
 }
 
 type PublicCatalogPriceTier struct {
-	ID                               string              `json:"id"`
-	Selector                         map[string]string   `json:"selector,omitempty"`
-	BillingMode                      string              `json:"billingMode"`
-	PriceCurrency                    string              `json:"priceCurrency"`
-	UnitPriceMicrocredits            int64               `json:"unitPriceMicrocredits"`
-	InputTokenPriceMicrocredits      int64               `json:"inputTokenPriceMicrocredits"`
-	OutputTokenPriceMicrocredits     int64               `json:"outputTokenPriceMicrocredits"`
-	CachedTokenPriceMicrocredits     int64               `json:"cachedTokenPriceMicrocredits"`
-	CacheWriteTokenPriceMicrocredits             int64               `json:"cacheWriteTokenPriceMicrocredits"`
-	ReferenceVideoUnitPriceMicrocredits          int64               `json:"referenceVideoUnitPriceMicrocredits"`
-	ReferenceVideoOutputTokenPriceMicrocredits   int64               `json:"referenceVideoOutputTokenPriceMicrocredits"`
-	ImagePricing                                 *model.ImagePricing `json:"imagePricing,omitempty"`
+	ID                                         string              `json:"id"`
+	Selector                                   map[string]string   `json:"selector,omitempty"`
+	BillingMode                                string              `json:"billingMode"`
+	PriceCurrency                              string              `json:"priceCurrency"`
+	UnitPriceMicrocredits                      int64               `json:"unitPriceMicrocredits"`
+	InputTokenPriceMicrocredits                int64               `json:"inputTokenPriceMicrocredits"`
+	OutputTokenPriceMicrocredits               int64               `json:"outputTokenPriceMicrocredits"`
+	CachedTokenPriceMicrocredits               int64               `json:"cachedTokenPriceMicrocredits"`
+	CacheWriteTokenPriceMicrocredits           int64               `json:"cacheWriteTokenPriceMicrocredits"`
+	ReferenceVideoUnitPriceMicrocredits        int64               `json:"referenceVideoUnitPriceMicrocredits"`
+	ReferenceVideoOutputTokenPriceMicrocredits int64               `json:"referenceVideoOutputTokenPriceMicrocredits"`
+	ImagePricing                               *model.ImagePricing `json:"imagePricing,omitempty"`
 }
 
 type ModelCatalogIntent struct {
@@ -131,13 +132,13 @@ func sanitizePublicChannelModel(userID string, cm *model.ChannelModel) (PublicCh
 		return PublicChannelModel{}, BadAuthRequest("渠道模型为空")
 	}
 	capability := strings.ToLower(strings.TrimSpace(cm.Capability))
-	protocol := strings.TrimSpace(cm.Protocol)
-	if capability == "" || protocol == "" {
+	channelProtocol := strings.TrimSpace(cm.Protocol)
+	if capability == "" || channelProtocol == "" {
 		return PublicChannelModel{}, BadAuthRequest("模型未配置能力或协议")
 	}
 
 	var capabilityConfig map[string]any
-	if IsWorkflowProviderProtocol(protocol) {
+	if IsWorkflowProviderProtocol(channelProtocol) {
 		raw := strings.TrimSpace(cm.CapabilityConfigJSON)
 		if raw == "" {
 			return PublicChannelModel{}, BadAuthRequest("工作流合同缺失")
@@ -183,6 +184,15 @@ func sanitizePublicChannelModel(userID string, cm *model.ChannelModel) (PublicCh
 		}
 	}
 
+	var imagePriceParameters []protocol.ImageParameter
+	if capability == "image" {
+		if raw := strings.TrimSpace(cm.CapabilityConfigJSON); raw != "" {
+			if profile, err := generation.DecodeModelCapabilityConfig([]byte(raw)); err == nil && profile != nil && profile.Image != nil && profile.Image.Parameters != nil {
+				imagePriceParameters = generationImageParametersToProtocol(profile.Image.Parameters)
+			}
+		}
+	}
+
 	currency := adminFirstNonEmpty(cm.PriceCurrency, "credits")
 	referenceVideoBilling := capability == "video" && cm.ReferenceVideoBilling
 	pricing, pricingErr := loadGroupPricing(userID, currency, cm.ModelKey)
@@ -213,15 +223,23 @@ func sanitizePublicChannelModel(userID string, cm *model.ChannelModel) (PublicCh
 		return amount
 	}
 	publicTiers := make([]PublicCatalogPriceTier, 0, len(cm.PriceTiers))
-	for _, tier := range cm.PriceTiers {
+	for i := range cm.PriceTiers {
+		tier := cm.PriceTiers[i]
 		if !tier.Enabled || !tier.PriceConfigured {
 			continue
 		}
 		if tier.UnitPriceMicrocredits < 0 || tier.InputTokenPriceMicrocredits < 0 || tier.OutputTokenPriceMicrocredits < 0 {
 			continue
 		}
+		model.HydrateChannelModelPriceTier(&tier)
+		selector := publicCatalogTierSelector(tier)
+		if imagePriceParameters != nil {
+			if validateImageParameterPriceSelector(imagePriceParameters, selector) != nil {
+				continue
+			}
+		}
 		publicTier := PublicCatalogPriceTier{
-			ID: tier.ID, Selector: decodeCatalogSelector(tier.SelectorJSON), BillingMode: adminFirstNonEmpty(tier.BillingMode, cm.BillingMode),
+			ID: tier.ID, Selector: selector, BillingMode: adminFirstNonEmpty(tier.BillingMode, cm.BillingMode),
 			PriceCurrency: model.PriceCurrencyCredits, UnitPriceMicrocredits: effective(tier.UnitPriceMicrocredits),
 			InputTokenPriceMicrocredits: effective(tier.InputTokenPriceMicrocredits), OutputTokenPriceMicrocredits: effective(tier.OutputTokenPriceMicrocredits),
 			CachedTokenPriceMicrocredits: effective(tier.CachedTokenPriceMicrocredits), CacheWriteTokenPriceMicrocredits: effective(tier.CacheWriteTokenPriceMicrocredits),
@@ -247,9 +265,9 @@ func sanitizePublicChannelModel(userID string, cm *model.ChannelModel) (PublicCh
 		ChannelLabel: adminFirstNonEmpty(cm.ChannelLabel, cm.ModelKey),
 		Tags:         cm.Tags, Description: cm.Description,
 		DisplayName: adminFirstNonEmpty(cm.DisplayName, cm.ModelKey), SortOrder: cm.SortOrder, Icon: cm.Icon,
-		Capability: capability, Protocol: protocol, CapabilityConfig: capabilityConfig,
+		Capability: capability, Protocol: channelProtocol, CapabilityConfig: capabilityConfig,
 		DefaultOptions: catalogDefaultOptions(capability, capabilityConfig),
-		PriceTiers: publicTiers, PricingMode: pricingMode, DisplayPrice: displayPrice, PriceLabel: priceLabel,
+		PriceTiers:     publicTiers, PricingMode: pricingMode, DisplayPrice: displayPrice, PriceLabel: priceLabel,
 		Available: len(publicTiers) > 0, ReferenceVideoBilling: referenceVideoBilling,
 	}, nil
 }
@@ -306,22 +324,18 @@ func catalogDefaultOptions(capability string, capabilityConfig map[string]any) m
 	return out
 }
 
-func decodeCatalogSelector(raw string) map[string]string {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
+func publicCatalogTierSelector(tier model.ChannelModelPriceTier) map[string]string {
+	selector := model.ChannelModelPriceTierSelector(tier)
+	if len(selector) == 0 {
 		return nil
 	}
-	var anyMap map[string]any
-	if err := json.Unmarshal([]byte(raw), &anyMap); err != nil {
-		return nil
-	}
-	out := map[string]string{}
-	for key, value := range anyMap {
-		text := strings.TrimSpace(strings.TrimSpace(stringifyCatalogValue(value)))
+	out := make(map[string]string, len(selector))
+	for key, value := range selector {
+		text := strings.TrimSpace(value)
 		if text == "" || text == "*" {
 			continue
 		}
-		if key == "resolution" {
+		if key == "vquality" {
 			text = normalizeBillingResolution(text)
 		}
 		out[key] = text

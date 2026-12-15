@@ -2,9 +2,11 @@ package service
 
 import (
 	"fmt"
+	"maps"
 	"strings"
 
 	"mfncanvas/internal/model"
+	"mfncanvas/internal/repository"
 )
 
 // taskInputUsesCustomChannel 用户自带 baseUrl 与 apiKey，且不是系统渠道或工作流协议。
@@ -44,20 +46,60 @@ func taskInputUsesWorkflowProvider(input map[string]any) bool {
 	return model.IsWorkflowProviderProtocol(taskConfigString(config, "interfaceType"))
 }
 
-// resolveTaskModelSelection 只认系统渠道或自定义渠道。
-func resolveTaskModelSelection(actor model.AuthUser, input map[string]any, taskType, operation string) (map[string]any, error) {
+// RoutedTaskSelection 逻辑模型路由成功时的快照。
+type RoutedTaskSelection struct {
+	Routed *RoutedModel
+	Input  map[string]any
+}
+
+// resolveTaskModelSelection 系统渠道、前台逻辑模型或自定义渠道三分支。
+func resolveTaskModelSelection(actor model.AuthUser, input map[string]any, taskType, operation, logicalModelID string, frontendEnabled bool) (*RoutedTaskSelection, map[string]any, error) {
 	if input == nil {
 		input = map[string]any{}
 	}
 	custom := taskInputUsesCustomChannel(input)
+	if frontendEnabled && !taskInputUsesSystemChannel(input) && !custom {
+		logicalModelID = strings.TrimSpace(logicalModelID)
+		if logicalModelID == "" {
+			return nil, input, InvalidModelSelection("前台模型模式下必须指定 logicalModelId")
+		}
+		access, err := logicalGroupAccessForUserID(actor.ID)
+		if err != nil {
+			return nil, input, err
+		}
+		intent := ModelRequestIntentFromTaskInput(input, taskType, operation)
+		routed, err := ResolveLogicalModel(access, logicalModelID, intent)
+		if err != nil {
+			return nil, input, err
+		}
+		if normalizeCapability(routed.Intent.Capability) == "image" && routed.Intent.Options != nil {
+			input["capabilityOptions"] = maps.Clone(routed.Intent.Options)
+		}
+		resolved := applyRoutedProviderSelection(input, routed)
+		return &RoutedTaskSelection{Routed: routed, Input: resolved}, resolved, nil
+	}
+	if strings.TrimSpace(logicalModelID) != "" {
+		return nil, input, ModelCatalogMismatch("模型目录已更新，请重新选择")
+	}
 	if !custom {
 		resolved, err := resolveSystemChannelModelSelection(actor, input, taskType, operation)
 		if err != nil {
-			return input, err
+			return nil, input, err
 		}
-		return resolved, nil
+		return nil, resolved, nil
 	}
-	return input, nil
+	return nil, input, nil
+}
+
+func logicalGroupAccessForUserID(userID string) (*logicalGroupAccess, error) {
+	user, ok, err := repository.GetUserByID(userID)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, BadAuthRequest("用户不存在")
+	}
+	return logicalGroupAccessForUser(user)
 }
 
 func selectionRouteError(err error) error {

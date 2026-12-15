@@ -77,7 +77,7 @@ func resolveCreateTaskChannelModel(actor model.AuthUser, input map[string]any, m
 	}
 	config, _ := input["config"].(map[string]any)
 	channelID := taskConfigString(config, "channelId")
-	modelKey := strings.TrimPrefix(firstNonEmpty(taskConfigString(config, "model"), taskConfigString(config, "channelModelKey")), "models/")
+	modelKey := strings.TrimPrefix(taskConfigString(config, "model"), "models/")
 	if channelID == "" || modelKey == "" {
 		return model.ModelChannel{}, model.ChannelModel{}, false, BadAuthRequest("必须指定系统渠道和模型")
 	}
@@ -135,8 +135,8 @@ func customChannelModelFromInput(input map[string]any, mode string) (model.Model
 	}
 	baseURL := taskConfigString(config, "baseUrl")
 	apiKey := taskConfigString(config, "apiKey")
-	modelKey := strings.TrimPrefix(firstNonEmpty(taskConfigString(config, "model"), taskConfigString(config, "channelModelKey")), "models/")
-	protocol := firstNonEmpty(taskConfigString(config, "interfaceType"), taskConfigString(config, "protocol"))
+	modelKey := strings.TrimPrefix(taskConfigString(config, "model"), "models/")
+	protocol := taskConfigString(config, "interfaceType")
 	if baseURL == "" || apiKey == "" {
 		return model.ModelChannel{}, model.ChannelModel{}, BadAuthRequest("本地渠道配置不完整")
 	}
@@ -229,7 +229,7 @@ func generationInputForBilling(input map[string]any) map[string]any {
 	config, _ := input["config"].(map[string]any)
 	for key, value := range config {
 		switch key {
-		case "channelId", "channelModelKey", "model", "interfaceType", "protocol", "apiKey", "secretKey", "baseUrl", "headers", "apiFormat", "providerModelKey", "capabilityConfig", "priceTierId", "protocolRelease", "priceRevision", "profileRevision":
+		case "channelId", "channelModelKey", "model", "interfaceType", "apiKey", "secretKey", "baseUrl", "headers", "apiFormat", "providerModelKey", "capabilityConfig", "priceTierId", "protocolRelease", "priceRevision", "profileRevision":
 			continue
 		default:
 			out[key] = value

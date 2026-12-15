@@ -82,7 +82,7 @@ func captureTaskProtocolBinding(input map[string]any, selected *model.ChannelMod
 	}
 	var err error
 	if selected == nil {
-		modelKey := strings.TrimPrefix(firstNonEmpty(stringValue(config["channelModelKey"]), stringValue(config["model"])), "models/")
+		modelKey := strings.TrimPrefix(stringValue(config["model"]), "models/")
 		row, found, lookupErr := repository.GetChannelModel(channelID, modelKey)
 		if lookupErr != nil {
 			return "", lookupErr

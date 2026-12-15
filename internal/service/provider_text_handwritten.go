@@ -244,10 +244,7 @@ func validatedHandwrittenTextHistory(history []generation.TextMessage) []map[str
 	result := make([]map[string]interface{}, 0, len(history))
 	for _, message := range history {
 		role := strings.ToLower(strings.TrimSpace(message.Role))
-		content := strings.TrimSpace(fmt.Sprint(message.Content))
-		if content == "<nil>" {
-			content = ""
-		}
+		content := strings.TrimSpace(message.Content)
 		if (role != "user" && role != "assistant") || content == "" {
 			continue
 		}

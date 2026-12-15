@@ -39,8 +39,11 @@ func PublicSettings() (model.PublicSetting, error) {
 		return model.PublicSetting{}, err
 	}
 	settings.Public.Features = model.PublicFeatureAvailability{
-		CustomChannelsEnabled: features.CustomChannelsEnabled,
-		CreditsEnabled:        features.CreditsEnabled,
+		CustomChannelsEnabled:       features.CustomChannelsEnabled,
+		CreditsEnabled:              features.CreditsEnabled,
+		FrontendModelsEnabled:       features.FrontendModelsEnabled,
+		PluginCenterEnabled:         features.PluginCenterEnabled,
+		SystemPluginsVisibleToUsers: features.SystemPluginsVisibleToUsers,
 	}
 	return settings.Public, nil
 }
@@ -119,9 +122,6 @@ func SaveAdminPublicSettings(public model.PublicSetting) (model.PublicSetting, e
 	current.NodeRegenerateBehavior = input.NodeRegenerateBehavior
 	current.SystemPrompt = input.SystemPrompt
 	current.SystemPrompts = input.SystemPrompts
-	if public.PluginCenterEnabled != nil {
-		settings.Public.PluginCenterEnabled = public.PluginCenterEnabled
-	}
 	settings = normalizeSettings(settings)
 	channels, err := LoadSystemChannels()
 	if err != nil {
@@ -362,10 +362,6 @@ func normalizeSiteSetting(setting model.PublicSiteSetting) model.PublicSiteSetti
 }
 
 func normalizePublicSettingFields(setting model.PublicSetting) model.PublicSetting {
-	if setting.PluginCenterEnabled == nil {
-		enabled := true
-		setting.PluginCenterEnabled = &enabled
-	}
 	setting.Site = normalizeSiteSetting(setting.Site)
 	if setting.ModelChannel.Channels == nil {
 		setting.ModelChannel.Channels = []model.PublicModelChannelInfo{}
@@ -386,10 +382,6 @@ func normalizePublicSettingFields(setting model.PublicSetting) model.PublicSetti
 		setting.ModelChannel.SystemPrompts.WorkflowAgent = DefaultSystemPrompts().WorkflowAgent
 	}
 	setting.Auth = normalizePublicAuthSetting(setting.Auth)
-	if setting.PluginCenterEnabled == nil {
-		enabled := true
-		setting.PluginCenterEnabled = &enabled
-	}
 	return setting
 }
 

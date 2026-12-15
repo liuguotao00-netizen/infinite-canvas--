@@ -338,13 +338,6 @@ func normalizePriceTierSelectorJSON(capability string, raw json.RawMessage, sele
 		if key == "" || valueText == "" || valueText == "*" || valueText == "<nil>" {
 			continue
 		}
-		if capability == "video" && key == "resolution" {
-			key = "vquality"
-			valueText = normalizeBillingResolution(valueText)
-		}
-		if capability == "video" && key == "ratio" {
-			key = "size"
-		}
 		if key == "vquality" {
 			valueText = normalizeBillingResolution(valueText)
 		}
@@ -361,6 +354,36 @@ func normalizePriceTierSelectorJSON(capability string, raw json.RawMessage, sele
 		return "", nil, BadAuthRequest("价格档选择器无法序列化")
 	}
 	return string(out), normalized, nil
+}
+
+// priceTierLegacyColumns 从规范化选择器提取视频价档 legacy 列（与影策 normalizeChannelModelTierSelector 一致）。
+func priceTierLegacyColumns(capability string, selector map[string]any) (resolution string, videoSeconds int) {
+	resolution = "*"
+	if capability != "video" || len(selector) == 0 {
+		return resolution, 0
+	}
+	if value, ok := selector["vquality"]; ok {
+		if text := strings.TrimSpace(fmt.Sprint(value)); text != "" && text != "*" {
+			resolution = normalizeBillingResolution(text)
+		}
+	}
+	if value, ok := selector["videoSeconds"]; ok {
+		videoSeconds, _ = strconv.Atoi(strings.TrimSpace(fmt.Sprint(value)))
+	}
+	return resolution, videoSeconds
+}
+
+func selectorStringMapFromAny(selector map[string]any) map[string]string {
+	out := make(map[string]string, len(selector))
+	for key, value := range selector {
+		key = strings.TrimSpace(key)
+		valueText := strings.TrimSpace(fmt.Sprint(value))
+		if key == "" || valueText == "" {
+			continue
+		}
+		out[key] = valueText
+	}
+	return out
 }
 
 func validatePriceTierSelector(capability string, raw json.RawMessage, selector map[string]any) error {

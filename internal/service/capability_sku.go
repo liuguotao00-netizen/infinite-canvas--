@@ -23,6 +23,9 @@ func channelModelHasActivePriceTier(channelModel model.ChannelModel) bool {
 func channelModelPriceTierForIntent(channelModel model.ChannelModel, intent ModelRequestIntent, specs ...CapabilitySpec) *model.ChannelModelPriceTier {
 	selector := skuSelectorForIntent(intent)
 	parameters := imagePriceParametersForChannel(channelModel, specs...)
+	if len(parameters) == 0 {
+		parameters = nil
+	}
 	if parameters != nil {
 		selector = imagePriceSelectorForParameters(parameters, intent)
 	}
@@ -33,9 +36,9 @@ func channelModelPriceTierForIntent(channelModel model.ChannelModel, intent Mode
 		if !tier.Enabled || !tier.PriceConfigured {
 			continue
 		}
-		tierSelector := skuSelectorForTier(*tier)
+		tierSelector := skuSelectorForTier(tier)
 		if parameters != nil {
-			tierSelector = model.DecodeSKUSelector(tier.SelectorJSON)
+			tierSelector = model.ChannelModelPriceTierSelector(*tier)
 			if validateImageParameterPriceSelector(parameters, tierSelector) != nil {
 				continue
 			}
@@ -54,6 +57,9 @@ func channelModelPriceTierForIntent(channelModel model.ChannelModel, intent Mode
 func channelModelHasCompatiblePriceTier(channelModel model.ChannelModel, intent ModelRequestIntent, specs ...CapabilitySpec) bool {
 	requested := skuSelectorForIntent(intent)
 	parameters := imagePriceParametersForChannel(channelModel, specs...)
+	if len(parameters) == 0 {
+		parameters = nil
+	}
 	if parameters != nil {
 		requested = imagePriceSelectorForParameters(parameters, intent)
 	}
@@ -62,9 +68,9 @@ func channelModelHasCompatiblePriceTier(channelModel model.ChannelModel, intent 
 			continue
 		}
 		compatible := true
-		tierSelector := skuSelectorForTier(tier)
+		tierSelector := skuSelectorForTier(&tier)
 		if parameters != nil {
-			tierSelector = model.DecodeSKUSelector(tier.SelectorJSON)
+			tierSelector = model.ChannelModelPriceTierSelector(tier)
 			if validateImageParameterPriceSelector(parameters, tierSelector) != nil {
 				continue
 			}
@@ -104,27 +110,15 @@ func skuSelectorForIntent(intent ModelRequestIntent) map[string]string {
 		if count := intent.Inputs["image"]; count > 0 {
 			selector["imageCount"] = strconv.Itoa(count)
 		}
-		rawResolution := intent.Options["vquality"]
-		if rawResolution == nil {
-			rawResolution = intent.Options["resolution"]
-		}
-		if rawResolution != nil {
+		if rawResolution := intent.Options["vquality"]; rawResolution != nil {
 			text := strings.TrimSpace(fmt.Sprint(rawResolution))
 			if value := normalizeChannelModelTierResolution(text); value != "*" {
 				selector["vquality"] = value
 			}
-			// 图片档位名（2k/4k）在价档里仍可能写在 resolution 上。
-			if isImageResolutionTier(text) {
-				selector["resolution"] = strings.ToLower(text)
-			}
 		}
-		rawRatio := intent.Options["ratio"]
-		if rawRatio == nil {
-			rawRatio = intent.Options["size"]
-		}
-		if rawRatio != nil {
-			if value := strings.TrimSpace(fmt.Sprint(rawRatio)); value != "" && !strings.EqualFold(value, "auto") && !strings.EqualFold(value, "any") {
-				selector["ratio"] = value
+		if rawSize := intent.Options["size"]; rawSize != nil {
+			if value := strings.TrimSpace(fmt.Sprint(rawSize)); value != "" && !strings.EqualFold(value, "auto") && !strings.EqualFold(value, "any") {
+				selector["size"] = value
 			}
 		}
 		if seconds, err := strconv.Atoi(strings.TrimSpace(fmt.Sprint(intent.Options["videoSeconds"]))); err == nil && seconds > 0 {
@@ -172,66 +166,40 @@ func skuSelectorForIntent(intent ModelRequestIntent) map[string]string {
 	return selector
 }
 
-func imageResolutionTierForSize(width, height int64) string {
-	pixels := width * height
-	switch {
-	case pixels <= 2_000_000:
-		return "1k"
-	case pixels <= 5_000_000:
-		return "2k"
-	case pixels <= 8_294_400:
-		return "4k"
-	default:
-		return ""
+func skuSelectorForTier(tier *model.ChannelModelPriceTier) map[string]string {
+	if tier == nil {
+		return map[string]string{}
 	}
-}
-
-func normalizeImagePriceQuality(rawQuality string, rawSize string) string {
-	quality := strings.ToLower(strings.TrimSpace(rawQuality))
-	if quality != "" && quality != "auto" && quality != "any" {
-		return quality
-	}
-	parts := strings.Split(strings.ToLower(strings.TrimSpace(rawSize)), "x")
-	if len(parts) != 2 {
-		return ""
-	}
-	width, widthErr := strconv.ParseInt(strings.TrimSpace(parts[0]), 10, 64)
-	height, heightErr := strconv.ParseInt(strings.TrimSpace(parts[1]), 10, 64)
-	if widthErr != nil || heightErr != nil || width <= 0 || height <= 0 || width > (1<<32)/height {
-		return ""
-	}
-	return imageResolutionTierForSize(width, height)
-}
-
-func imageResolutionFromSize(rawSize string) string {
-	parts := strings.Split(strings.ToLower(strings.TrimSpace(rawSize)), "x")
-	if len(parts) != 2 {
-		return ""
-	}
-	width, widthErr := strconv.ParseInt(strings.TrimSpace(parts[0]), 10, 64)
-	height, heightErr := strconv.ParseInt(strings.TrimSpace(parts[1]), 10, 64)
-	if widthErr != nil || heightErr != nil || width <= 0 || height <= 0 || width > (1<<32)/height {
-		return ""
-	}
-	return imageResolutionTierForSize(width, height)
-}
-
-func isImageResolutionTier(value string) bool {
-	switch strings.ToLower(strings.TrimSpace(value)) {
-	case "1k", "2k", "4k":
-		return true
-	default:
-		return false
-	}
-}
-
-func skuSelectorForTier(tier model.ChannelModelPriceTier) map[string]string {
-	selector := model.DecodeSKUSelector(tier.SelectorJSON)
+	selector := model.ChannelModelPriceTierSelector(*tier)
 	if quality := strings.ToLower(strings.TrimSpace(selector["quality"])); isImageResolutionTier(quality) && strings.TrimSpace(selector["resolution"]) == "" {
 		selector["resolution"] = quality
 		delete(selector, "quality")
 	}
+	if len(selector) == 0 {
+		if resolution := normalizeChannelModelTierResolution(tier.Resolution); resolution != "*" {
+			selector["vquality"] = resolution
+		}
+		if tier.VideoSeconds > 0 {
+			selector["videoSeconds"] = strconv.Itoa(tier.VideoSeconds)
+		}
+	}
 	return selector
+}
+
+func tierSelectorResolution(tier model.ChannelModelPriceTier) string {
+	return normalizeChannelModelTierResolution(skuSelectorForTier(&tier)["vquality"])
+}
+
+func tierSelectorVideoSeconds(tier model.ChannelModelPriceTier) int {
+	raw := strings.TrimSpace(skuSelectorForTier(&tier)["videoSeconds"])
+	if raw == "" {
+		return 0
+	}
+	seconds, err := strconv.Atoi(raw)
+	if err != nil || seconds <= 0 {
+		return 0
+	}
+	return seconds
 }
 
 func matchSKUSelector(tier map[string]string, requested map[string]string) (bool, int) {
@@ -241,59 +209,17 @@ func matchSKUSelector(tier map[string]string, requested map[string]string) (bool
 		if expected == "" || expected == "*" {
 			continue
 		}
-		actual := requested[key]
-		if skuSelectorValueMatches(key, expected, actual) {
-			score++
-			continue
+		if requested[key] != expected {
+			// 1.5K 请求在只配置了 1K / 2K 价格档时按相邻档命中，保证旧定价继续可用。
+			if (key == "quality" || key == "resolution" || key == "imageResolution") && strings.ToLower(strings.TrimSpace(requested[key])) == "1.5k" && (expected == "2k" || expected == "1k") {
+				score++
+				continue
+			}
+			return false, 0
 		}
-		alias := aliasedSKUSelectorValue(requested, key, expected)
-		if alias != "" && alias != actual && skuSelectorValueMatches(key, expected, alias) {
-			score++
-			continue
-		}
-		return false, 0
+		score++
 	}
 	return true, score
-}
-
-func skuSelectorValueMatches(key, expected, actual string) bool {
-	actual = strings.TrimSpace(actual)
-	if actual == "" {
-		return false
-	}
-	if actual == expected {
-		return true
-	}
-	if key != "vquality" && key != "resolution" {
-		return false
-	}
-	if isImageResolutionTier(expected) || isImageResolutionTier(actual) {
-		return strings.EqualFold(actual, expected)
-	}
-	left := normalizeChannelModelTierResolution(expected)
-	right := normalizeChannelModelTierResolution(actual)
-	return left != "*" && left == right
-}
-
-func aliasedSKUSelectorValue(requested map[string]string, key, expected string) string {
-	switch key {
-	case "vquality":
-		if isImageResolutionTier(expected) || isImageResolutionTier(requested["resolution"]) {
-			return ""
-		}
-		return requested["resolution"]
-	case "resolution":
-		if isImageResolutionTier(expected) || isImageResolutionTier(requested["vquality"]) {
-			return ""
-		}
-		return requested["vquality"]
-	case "ratio":
-		return requested["size"]
-	case "size":
-		return requested["ratio"]
-	default:
-		return ""
-	}
 }
 
 func normalizeChannelModelTierResolution(raw string) string {

@@ -27,7 +27,7 @@ type WorkflowRunInput struct {
 	TransparentBackground bool           `json:"transparentBackground"`
 	Count                 int            `json:"count"`
 	VideoSeconds          string         `json:"videoSeconds"`
-	VideoQuality          string         `json:"videoQuality"`
+	VideoQuality          string         `json:"vquality"`
 	VideoGenerateAudio    bool           `json:"videoGenerateAudio"`
 	VideoWatermark        bool           `json:"videoWatermark"`
 	AudioVoice            string         `json:"audioVoice"`
@@ -235,12 +235,6 @@ func workflowFieldValue(field model.WorkflowFieldMapping, input WorkflowRunInput
 		}
 	case "size":
 		value = input.Size
-	case "resolution":
-		if capability == "video" {
-			value = workflowVideoFieldValue(field, input.VideoQuality, normalizeWorkflowResolutionToken)
-		} else {
-			value = input.Size
-		}
 	case "aspectRatio":
 		value = workflowAspectRatioValue(field, input.Size)
 	case "width", "height":

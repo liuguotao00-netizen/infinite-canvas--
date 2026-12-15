@@ -23,7 +23,7 @@ func resolveSystemChannelModelSelection(actor model.AuthUser, input map[string]a
 		return input, InvalidModelSelection("缺少模型配置")
 	}
 	channelID := taskConfigString(config, "channelId")
-	modelKey := strings.TrimPrefix(firstNonEmpty(taskConfigString(config, "model"), taskConfigString(config, "channelModelKey")), "models/")
+	modelKey := strings.TrimPrefix(taskConfigString(config, "model"), "models/")
 	if channelID == "" || modelKey == "" {
 		return input, InvalidModelSelection("必须指定系统渠道和模型")
 	}
@@ -73,13 +73,6 @@ func resolveSystemChannelModelSelection(actor model.AuthUser, input map[string]a
 	if err != nil {
 		return input, InvalidModelSelection("指定的模型能力配置无效，请联系管理员")
 	}
-	if generation.LegacyImageResolutionProtocol(channelModel.Protocol) && capabilityConfig != nil && capabilityConfig.Image != nil && capabilityConfig.Image.Resolution.Supported {
-		legacyQuality := strings.ToLower(strings.TrimSpace(fmt.Sprint(nextConfig["quality"])))
-		if legacyQuality != "" && legacyQuality != "<nil>" && legacyQuality != "auto" && legacyQuality != "any" && !containsString(capabilityConfig.Image.Resolution.Values, legacyQuality) {
-			return input, ModelCapabilityNotSupported("所选模型不支持当前图片分辨率：" + legacyQuality)
-		}
-	}
-	legacyImageResolutionTier := generation.NormalizeLegacyImageResolutionRequest(channelModel.Protocol, capabilityConfig, nextConfig)
 	if capabilityConfig != nil && capabilityConfig.Video != nil && capabilityConfig.Video.FixedScreenSpec != nil {
 		applyAutoDLVideoScreenSpec(nextConfig, capabilityConfig.Video)
 	}
@@ -142,13 +135,9 @@ func resolveSystemChannelModelSelection(actor model.AuthUser, input map[string]a
 			pricingOptions[k] = v
 		}
 		rawQuality := strings.ToLower(strings.TrimSpace(fmt.Sprint(nextConfig["quality"])))
-		if legacyImageResolutionTier != "" {
-			pricingOptions["quality"] = strings.ToLower(legacyImageResolutionTier)
-		} else if capabilityConfig == nil || capabilityConfig.Image == nil || !capabilityConfig.Image.Resolution.Supported {
+		if capabilityConfig == nil || capabilityConfig.Image == nil || !capabilityConfig.Image.Resolution.Supported {
 			if rawQuality != "" && rawQuality != "<nil>" && rawQuality != "auto" && rawQuality != "any" {
 				pricingOptions["quality"] = rawQuality
-			} else if pricingOptions["quality"] == nil || pricingOptions["quality"] == "" || pricingOptions["quality"] == "auto" {
-				pricingOptions["quality"] = "1k"
 			}
 		}
 		if rawResolution := strings.ToLower(strings.TrimSpace(fmt.Sprint(nextConfig["imageResolution"]))); rawResolution != "" && rawResolution != "<nil>" && rawResolution != "auto" {
@@ -174,7 +163,6 @@ func resolveSystemChannelModelSelection(actor model.AuthUser, input map[string]a
 
 	nextConfig["channelId"] = channel.ID
 	nextConfig["model"] = channelModel.ModelKey
-	nextConfig["channelModelKey"] = channelModel.ModelKey
 	nextConfig["priceTierId"] = priceTier.ID
 	nextConfig["providerModelKey"] = firstNonEmpty(priceTier.ProviderModelKey, channelModel.ProviderModelKey, channelModel.ModelKey)
 	nextConfig["interfaceType"] = strings.TrimSpace(channelModel.Protocol)
@@ -236,11 +224,16 @@ func capabilityOptionsFromConfig(capability string, config map[string]any, decla
 	options := map[string]any{}
 	if capability == "image" {
 		if parameters, ok := config["imageParameters"].(map[string]any); ok && len(parameters) > 0 {
-			return maps.Clone(parameters)
+			for name, value := range parameters {
+				options[name] = value
+			}
 		}
 	}
 	for key, value := range config {
-		canonical := canonicalCapabilityOptionName(key)
+		if capability == "image" && key == "imageParameters" {
+			continue
+		}
+		canonical := strings.TrimSpace(key)
 		if !isCapabilityOptionFor(capability, canonical) || value == nil || strings.TrimSpace(fmt.Sprint(value)) == "" {
 			continue
 		}

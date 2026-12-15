@@ -227,7 +227,7 @@ func validateSeedream55Input(input generation.Input) error {
 	if input.Config.Count != "" && input.Config.Count != "1" {
 		return BadAuthRequest("Seedream 5.5 普通生图每次只支持一张，请分别提交生成任务")
 	}
-	options := input.Config.ImageParameters
+	options := input.ImageParameters
 	if options["layerDecomposition"] == true {
 		if len(input.ReferenceImages) != 1 {
 			return BadAuthRequest("Seedream 5.5 图层拆分必须输入一张图片")

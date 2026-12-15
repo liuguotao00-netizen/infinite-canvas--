@@ -401,7 +401,7 @@ func AdminPublishRequestProtocol(ctx context.Context, actor model.AuthUser, requ
 			return nil, BadAuthRequest("期望的协议包摘要格式无效")
 		}
 	}
-	if false {
+	if _, err := mustPluginCenter(); err != nil {
 		return nil, fmt.Errorf("协议运行时未初始化")
 	}
 	installed, err := publishDeclarativeProtocol(request.ID, expectedSHA256, func(nextVersion string) ([]byte, error) {
@@ -464,6 +464,11 @@ func AdminPublishRequestProtocol(ctx context.Context, actor model.AuthUser, requ
 	if err := repository.SavePluginPlatformState(state); err != nil {
 		return nil, fmt.Errorf("保存插件平台状态：%w", err)
 	}
+	invalidateRouteCatalog()
+	_ = AppendAdminAudit(actor.ID, "request_protocol.publish", "plugin", request.ID, "发布请求协议版本", map[string]any{
+		"version": installed.Manifest.Version,
+		"sha256":  installed.SHA256,
+	})
 	items, err := AdminRequestProtocols(actor)
 	if err != nil {
 		return nil, err

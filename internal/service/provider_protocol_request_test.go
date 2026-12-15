@@ -44,7 +44,7 @@ func TestProtocolRequestFromInputDropsEnvelopeFields(t *testing.T) {
 		t.Fatalf("size must stay on aspect ratio, got %#v", request.ImageParameters)
 	}
 
-	input.Config.ImageParameters["transparentBackground"] = "true"
+	input.ImageParameters["transparentBackground"] = "true"
 	err = applyImageParameterValues(&input)
 	if err == nil {
 		t.Fatal("undeclared transparentBackground should fail")

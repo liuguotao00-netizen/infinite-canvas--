@@ -26,6 +26,18 @@ func normalizeChannelAPIFormat(value string) string {
 	}
 }
 
+// channelAPIFormatForCatalog 拉目录只接受 openai / gemini；空值视为 openai。
+func channelAPIFormatForCatalog(value string) (string, error) {
+	raw := strings.ToLower(strings.TrimSpace(value))
+	if raw == "" {
+		return ChannelAPIFormatOpenAI, nil
+	}
+	if raw == ChannelAPIFormatOpenAI || raw == ChannelAPIFormatGemini {
+		return raw, nil
+	}
+	return "", safeMessageError{message: "接口协议不支持拉取模型"}
+}
+
 func applyChannelCatalogAuth(request *http.Request, channel model.ModelChannel) {
 	apiKey := strings.TrimSpace(channel.APIKey)
 	if apiKey == "" {

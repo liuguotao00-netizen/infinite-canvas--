@@ -14,6 +14,7 @@ import (
 
 // CreateTaskRequest 选模只在 input.config（channelId+model）。
 type CreateTaskRequest struct {
+	LogicalModelID        string         `json:"logicalModelId,omitempty"`
 	Type                  string         `json:"type"`
 	Operation             string         `json:"operation,omitempty"`
 	Prompt                string         `json:"prompt"`
@@ -46,7 +47,11 @@ func CreateTask(ctx context.Context, actor model.AuthUser, req CreateTaskRequest
 		return nil, err
 	}
 
-	input, err = resolveTaskModelSelection(actor, input, taskType, req.Operation)
+	frontendEnabled, err := FeatureEnabled("frontendModels")
+	if err != nil {
+		return nil, err
+	}
+	routedSelection, input, err := resolveTaskModelSelection(actor, input, taskType, req.Operation, strings.TrimSpace(req.LogicalModelID), frontendEnabled)
 	if err != nil {
 		return nil, err
 	}
@@ -118,10 +123,10 @@ func CreateTask(ctx context.Context, actor model.AuthUser, req CreateTaskRequest
 	}
 	if !custom && creditsEnabled {
 		billInput := generationInputForBilling(input)
-		quoteContext := BuildBillingQuoteContext(row.Capability, billInput)
+		quoteContext := BuildBillingQuoteContext(billInput)
 		qty := RequestedBillingQuantity(row.Capability, billInput, quoteContext)
 		if qty <= 0 && strings.TrimSpace(row.Capability) == "video" {
-			return nil, BadAuthRequest("缺少视频时长（seconds）")
+			return nil, BadAuthRequest("缺少视频时长（videoSeconds）")
 		}
 		refUsage := ReferenceVideoUsageFromInput(billInput)
 		if err := validateReferenceVideoUsageForReserve(row.ReferenceVideoBilling, refUsage); err != nil {
@@ -132,7 +137,6 @@ func CreateTask(ctx context.Context, actor model.AuthUser, req CreateTaskRequest
 			imageOutputs = qty
 			imageInputs = countBillingImageInputs(input)
 		}
-		resolution := billingResolutionLabel(row.Capability, quoteContext)
 		priceTierID := ""
 		if cfg, ok := input["config"].(map[string]any); ok {
 			priceTierID = taskConfigString(cfg, "priceTierId")
@@ -142,7 +146,7 @@ func CreateTask(ctx context.Context, actor model.AuthUser, req CreateTaskRequest
 		}
 		quoted, err := QuoteModelPrice(QuoteRequest{
 			UserID: actor.ID, ModelKey: modelKey, ChannelID: channel.ID, PriceTierID: priceTierID, Quantity: qty,
-			Resolution: resolution, Context: quoteContext,
+			Context:     quoteContext,
 			ImageInputs: imageInputs, ImageOutputs: imageOutputs,
 			ReferenceVideoCount: refUsage.Count, ReferenceVideoSeconds: refUsage.Seconds,
 		})
@@ -152,7 +156,7 @@ func CreateTask(ctx context.Context, actor model.AuthUser, req CreateTaskRequest
 		if req.MaxChargeMicrocredits > 0 && quoted.AmountMicrocredits > req.MaxChargeMicrocredits {
 			return nil, BadAuthRequest("预估费用超过上限")
 		}
-		order, err := ReserveBillingForModel(actor.ID, req.IdempotencyKey, modelKey, row.Capability, channel.ID, qty, resolution, quoteContext, imageInputs, imageOutputs, refUsage.Count, refUsage.Seconds, "", "create_task:"+taskType, priceTierID)
+		order, err := ReserveBillingForModel(actor.ID, req.IdempotencyKey, modelKey, row.Capability, channel.ID, qty, quoteContext, imageInputs, imageOutputs, refUsage.Count, refUsage.Seconds, "", "create_task:"+taskType, priceTierID)
 		if err != nil {
 			return nil, err
 		}
@@ -182,7 +186,7 @@ func CreateTask(ctx context.Context, actor model.AuthUser, req CreateTaskRequest
 	case "canvas_image", "canvas_audio", "canvas_video", "video", "canvas_text":
 		task, err := enqueueUnifiedGenerationTask(enqueueUnifiedTaskInput{
 			Actor: actor, Req: req, TaskType: taskType, Mode: mode, ModelKey: modelKey, OrderID: orderID,
-			Channel: channel, Row: row, Input: input, Custom: custom,
+			Channel: channel, Row: row, Input: input, Custom: custom, Routed: routedSelection,
 		})
 		if err != nil {
 			refund(err.Error())
@@ -313,10 +317,7 @@ func workflowRunInputFromCreateTask(req CreateTaskRequest, capability string) Wo
 	if prompt == "" {
 		prompt = workflowInputString(in["prompt"])
 	}
-	seconds := workflowInputString(in["seconds"])
-	if seconds == "" {
-		seconds = workflowInputString(in["videoSeconds"])
-	}
+	seconds := workflowInputString(in["videoSeconds"])
 	fieldValues, _ := in["fieldValues"].(map[string]any)
 	return WorkflowRunInput{
 		ExpectedCapability:    strings.ToLower(strings.TrimSpace(capability)),
@@ -332,11 +333,11 @@ func workflowRunInputFromCreateTask(req CreateTaskRequest, capability string) Wo
 		TransparentBackground: workflowInputBool(in["transparentBackground"]),
 		Count:                 workflowInputInt(in["count"]),
 		VideoSeconds:          seconds,
-		VideoQuality:          adminFirstNonEmpty(workflowInputString(in["videoQuality"]), workflowInputString(in["vquality"]), workflowInputString(in["resolution"])),
-		VideoGenerateAudio:    workflowInputBool(firstWorkflowInput(in, "videoGenerateAudio", "generateAudio")),
-		VideoWatermark:        workflowInputBool(firstWorkflowInput(in, "videoWatermark", "watermark")),
-		AudioVoice:            adminFirstNonEmpty(workflowInputString(in["audioVoice"]), workflowInputString(in["voice"])),
-		AudioFormat:           adminFirstNonEmpty(workflowInputString(in["audioFormat"]), workflowInputString(in["format"])),
+		VideoQuality:          workflowInputString(in["vquality"]),
+		VideoGenerateAudio:    workflowInputBool(in["videoGenerateAudio"]),
+		VideoWatermark:        workflowInputBool(in["videoWatermark"]),
+		AudioVoice:            workflowInputString(in["audioVoice"]),
+		AudioFormat:           workflowInputString(in["audioFormat"]),
 		AudioSpeed:            workflowInputFloat(in["audioSpeed"]),
 		AudioInstructions:     workflowInputString(in["audioInstructions"]),
 		Source:                source,
@@ -344,15 +345,6 @@ func workflowRunInputFromCreateTask(req CreateTaskRequest, capability string) Wo
 		NodeID:                req.NodeID,
 		ClientTaskID:          req.ClientTaskID,
 	}
-}
-
-func firstWorkflowInput(in map[string]any, keys ...string) any {
-	for _, key := range keys {
-		if value, ok := in[key]; ok {
-			return value
-		}
-	}
-	return nil
 }
 
 func workflowInputString(value any) string {

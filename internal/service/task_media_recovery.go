@@ -316,7 +316,7 @@ func resumeUnifiedTaskMedia(ctx context.Context, task *model.Task, owner string)
 		return handleMediaRecoveryFailure(task, owner, err)
 	}
 	out = wrapDeclarativeMediaOutput(checkpoint.Mode, out)
-	result, err := declarativeTaskResult(checkpoint.Mode, out, task.ProviderRequestID)
+	result, err := declarativeTaskResult(checkpoint.Mode, out)
 	if err != nil {
 		return handleMediaRecoveryFailure(task, owner, &mediaRecoveryError{stage: "download", cause: err})
 	}

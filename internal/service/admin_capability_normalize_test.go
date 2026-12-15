@@ -66,16 +66,16 @@ func TestNormalizeVideoCapabilityOnSaveHealsEmptyDurationSelection(t *testing.T)
 	raw, err := json.Marshal(map[string]any{
 		"version": 1,
 		"video": map[string]any{
-			"references":       map[string]any{"promptMaxChars": 8000, "maxImages": 1},
-			"duration":         map[string]any{"selection": "", "values": []int{5, 10}, "default": 5, "min": 1, "max": 10},
+			"references":        map[string]any{"promptMaxChars": 8000, "maxImages": 1},
+			"duration":          map[string]any{"selection": "", "values": []int{5, 10}, "default": 5, "min": 1, "max": 10},
 			"ratios":            []string{"16:9"},
-			"defaultRatio":     "16:9",
-			"resolutions":      []string{"720p"},
+			"defaultRatio":      "16:9",
+			"resolutions":       []string{"720p"},
 			"defaultResolution": "720p",
-			"generateAudio":    map[string]any{"supported": false, "default": false},
-			"watermark":        map[string]any{"supported": false, "default": false},
-			"operations":       []string{"text_to_video", "image_to_video"},
-			"defaultOperation": "text_to_video",
+			"generateAudio":     map[string]any{"supported": false, "default": false},
+			"watermark":         map[string]any{"supported": false, "default": false},
+			"operations":        []string{"text_to_video", "image_to_video"},
+			"defaultOperation":  "text_to_video",
 		},
 	})
 	if err != nil {
@@ -99,8 +99,8 @@ func TestNormalizeVideoCapabilityOnSaveHealsEmptyDurationSelection(t *testing.T)
 
 func TestPriceTierSelectorOverlap(t *testing.T) {
 	err := validatePriceTierSelectorOverlap([]map[string]any{
-		{"resolution": "720p", "operation": "text_to_video"},
-		{"operation": "text_to_video", "resolution": "720p"},
+		{"vquality": "720p", "operation": "text_to_video"},
+		{"operation": "text_to_video", "vquality": "720p"},
 	})
 	if err == nil {
 		t.Fatal("expected overlapping price tiers to be rejected")
@@ -113,7 +113,7 @@ func TestNormalizePriceTierSelectorRejectsUnknownVideoKey(t *testing.T) {
 		"video": map[string]any{
 			"references":        map[string]any{"promptMaxChars": 100},
 			"duration":          map[string]any{"selection": "enum", "values": []int{5}, "default": 5},
-			"ratios":             []string{"16:9"},
+			"ratios":            []string{"16:9"},
 			"defaultRatio":      "16:9",
 			"resolutions":       []string{"720p"},
 			"defaultResolution": "720p",

@@ -215,5 +215,10 @@ func AdminSetPluginPlatformAvailability(actor model.AuthUser, pluginID string, a
 	if err != nil {
 		return AdminPluginStateView{}, err
 	}
-	return states[pluginID], nil
+	view := states[pluginID]
+	_ = AppendAdminAudit(actor.ID, "plugin.availability.update", "plugin", pluginID, "更新插件平台可用性", map[string]any{
+		"available": available,
+		"source":    source,
+	})
+	return view, nil
 }

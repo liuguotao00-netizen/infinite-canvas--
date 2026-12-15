@@ -148,69 +148,157 @@ func uniqueSortedCatalogItems(items []ChannelModelCatalogItem) []ChannelModelCat
 	return out
 }
 
+type channelModelsPagePayload struct {
+	Complete      *bool                          `json:"complete"`
+	HasMoreCamel  bool                           `json:"hasMore"`
+	NextPage      json.RawMessage                `json:"next_page"`
+	NextCursor    string                         `json:"next_cursor"`
+	Pagination    json.RawMessage                `json:"pagination"`
+	HasMore       bool                           `json:"has_more"`
+	NextPageToken string                         `json:"nextPageToken"`
+	Next          string                         `json:"next"`
+	Total         *int                           `json:"total"`
+	Data          []channelModelsPageItem        `json:"data"`
+	Models        []channelModelsPageItem        `json:"models"`
+	Code          *int                           `json:"code"`
+	Msg           string                         `json:"msg"`
+}
+
+type channelModelsPageItem struct {
+	ID                     string                         `json:"id"`
+	Name                   string                         `json:"name"`
+	DisplayName            string                         `json:"display_name"`
+	ModelType              string                         `json:"model_type"`
+	SupportedEndpointTypes []string                       `json:"supported_endpoint_types"`
+	DefaultParameters      channelModelCatalogParameters  `json:"default_parameters"`
+	Options                channelModelCatalogOptionsRaw  `json:"options"`
+	SupportsImages         *bool                          `json:"supports_images"`
+	MinImages              *int                           `json:"min_images"`
+	MaxImages              *int                           `json:"max_images"`
+}
+
+type channelModelCatalogParameters struct {
+	AspectRatio     string `json:"aspect_ratio"`
+	DurationSeconds string `json:"duration_seconds"`
+	Resolution      string `json:"resolution"`
+}
+
+type channelModelCatalogOptionsRaw struct {
+	AspectRatio     []channelModelCatalogOptionRaw `json:"aspect_ratio"`
+	DurationSeconds []channelModelCatalogOptionRaw `json:"duration_seconds"`
+	Resolution      []channelModelCatalogOptionRaw `json:"resolution"`
+}
+
+func catalogIncompleteError(detail string) error {
+	return safeMessageError{message: detail}
+}
+
 func fetchAdminChannelModelCatalog(channel model.ModelChannel, extraHeaders []outbound.OutboundHeader) ([]ChannelModelCatalogItem, error) {
-	var (
-		catalog []ChannelModelCatalogItem
-		err     error
-	)
-	switch normalizeChannelAPIFormat(channel.APIFormat) {
-	case ChannelAPIFormatGemini:
-		catalog, err = fetchGeminiAdminChannelModelCatalog(channel)
-	default:
-		catalog, err = fetchOpenAICompatibleAdminChannelModelCatalog(channel)
+	apiFormat, err := channelAPIFormatForCatalog(channel.APIFormat)
+	if err != nil {
+		return nil, err
 	}
+	channel.APIFormat = apiFormat
+	catalog, err := fetchPaginatedAdminChannelModelCatalog(channel, extraHeaders)
 	if err != nil {
 		return nil, err
 	}
 	return finalizeChannelModelCatalog(channel, extraHeaders, catalog), nil
 }
 
-func fetchOpenAICompatibleAdminChannelModelCatalog(channel model.ModelChannel) ([]ChannelModelCatalogItem, error) {
-	request, err := http.NewRequest(http.MethodGet, buildOpenAIModelChannelURL(channel, "/models"), nil)
+func catalogListTargetURL(channel model.ModelChannel, apiFormat string) string {
+	if apiFormat == ChannelAPIFormatGemini {
+		return BuildGeminiChannelURL(channel, "/v1beta/models")
+	}
+	return buildOpenAIModelChannelURL(channel, "/models")
+}
+
+func fetchPaginatedAdminChannelModelCatalog(channel model.ModelChannel, extraHeaders []outbound.OutboundHeader) ([]ChannelModelCatalogItem, error) {
+	apiFormat, err := channelAPIFormatForCatalog(channel.APIFormat)
 	if err != nil {
 		return nil, err
 	}
-	applyChannelCatalogAuth(request, channel)
-	response, err := adminModelHTTPClient.Do(request)
-	if err != nil {
-		return nil, safeMessageError{message: "读取模型失败：上游接口无响应或网络不可达"}
+	target := catalogListTargetURL(channel, apiFormat)
+	allItems := []channelModelsPageItem{}
+	pageURL := target
+	seenPages := map[string]bool{}
+	for page := 0; ; page++ {
+		if page >= 20 || seenPages[pageURL] {
+			return nil, catalogIncompleteError("模型目录分页未完整结束，本次未更新读取结果")
+		}
+		seenPages[pageURL] = true
+		request, err := http.NewRequest(http.MethodGet, pageURL, nil)
+		if err != nil {
+			return nil, err
+		}
+		applyChannelCatalogAuth(request, channel)
+		outbound.ApplyOutboundHeaders(request, extraHeaders)
+		response, err := adminModelHTTPClient.Do(request)
+		if err != nil {
+			return nil, safeMessageError{message: "读取模型失败：上游接口无响应或网络不可达"}
+		}
+		body, _ := io.ReadAll(response.Body)
+		response.Body.Close()
+		if response.StatusCode >= http.StatusBadRequest {
+			return nil, readAdminChannelError(body, response.StatusCode, "读取模型失败")
+		}
+		var payload channelModelsPagePayload
+		if json.Unmarshal(body, &payload) != nil {
+			return nil, safeMessageError{message: "读取模型失败：上游响应无法解析"}
+		}
+		if payload.Code != nil && *payload.Code != 0 {
+			return nil, catalogIncompleteError("模型服务返回失败，请检查渠道配置")
+		}
+		if (payload.Complete != nil && !*payload.Complete) || payload.HasMoreCamel || payload.NextCursor != "" ||
+			(len(payload.NextPage) > 0 && string(payload.NextPage) != "null") ||
+			(len(payload.Pagination) > 0 && string(payload.Pagination) != "null") {
+			return nil, catalogIncompleteError("模型目录未声明完整结束或使用不支持的分页格式，本次未更新读取结果")
+		}
+		pageItems := payload.Data
+		if apiFormat == ChannelAPIFormatGemini {
+			pageItems = payload.Models
+		}
+		if pageItems == nil {
+			return nil, catalogIncompleteError("模型服务未返回完整目录数组，本次未更新读取结果")
+		}
+		for _, item := range pageItems {
+			if strings.TrimSpace(firstNonEmpty(item.ID, item.Name)) == "" {
+				return nil, catalogIncompleteError("模型目录存在缺少标识的条目，本次未更新读取结果")
+			}
+		}
+		allItems = append(allItems, pageItems...)
+		if len(allItems) > 5000 {
+			return nil, catalogIncompleteError("模型目录超过 5000 条，本次未更新读取结果")
+		}
+		if payload.NextPageToken == "" && !payload.HasMore && payload.Next == "" {
+			if payload.Total != nil && *payload.Total > len(allItems) {
+				return nil, catalogIncompleteError("模型目录条数不完整，本次未更新读取结果")
+			}
+			break
+		}
+		next, parseErr := url.Parse(target)
+		if parseErr != nil {
+			return nil, catalogIncompleteError("模型目录使用不支持的分页格式，本次未更新读取结果")
+		}
+		query := next.Query()
+		if apiFormat == ChannelAPIFormatGemini && payload.NextPageToken != "" {
+			query.Set("pageToken", payload.NextPageToken)
+		} else if apiFormat == ChannelAPIFormatOpenAI && payload.HasMore && len(pageItems) > 0 {
+			query.Set("after", firstNonEmpty(pageItems[len(pageItems)-1].ID, pageItems[len(pageItems)-1].Name))
+		} else {
+			return nil, catalogIncompleteError("模型目录使用不支持的分页格式，本次未更新读取结果")
+		}
+		next.RawQuery = query.Encode()
+		pageURL = next.String()
 	}
-	defer response.Body.Close()
-	body, _ := io.ReadAll(response.Body)
-	if response.StatusCode >= http.StatusBadRequest {
-		return nil, readAdminChannelError(body, response.StatusCode, "读取模型失败")
-	}
-	var payload struct {
-		Data []struct {
-			ID                     string `json:"id"`
-			Name                   string `json:"name"`
-			DisplayName            string `json:"display_name"`
-			ModelType              string `json:"model_type"`
-			SupportedEndpointTypes []string `json:"supported_endpoint_types"`
-			DefaultParameters      struct {
-				AspectRatio     string `json:"aspect_ratio"`
-				DurationSeconds string `json:"duration_seconds"`
-				Resolution      string `json:"resolution"`
-			} `json:"default_parameters"`
-			Options struct {
-				AspectRatio     []channelModelCatalogOptionRaw `json:"aspect_ratio"`
-				DurationSeconds []channelModelCatalogOptionRaw `json:"duration_seconds"`
-				Resolution      []channelModelCatalogOptionRaw `json:"resolution"`
-			} `json:"options"`
-			SupportsImages *bool `json:"supports_images"`
-			MinImages      *int  `json:"min_images"`
-			MaxImages      *int  `json:"max_images"`
-		} `json:"data"`
-	}
-	if json.Unmarshal(body, &payload) != nil {
-		return nil, safeMessageError{message: "读取模型失败：上游响应无法解析"}
-	}
-	result := make([]ChannelModelCatalogItem, 0, len(payload.Data))
-	for _, item := range payload.Data {
-		id := strings.TrimSpace(firstNonEmpty(item.ID, item.Name))
-		if id == "" {
+	result := make([]ChannelModelCatalogItem, 0, len(allItems))
+	seen := map[string]bool{}
+	for _, item := range allItems {
+		id := strings.TrimPrefix(strings.TrimSpace(firstNonEmpty(item.ID, item.Name)), "models/")
+		if id == "" || seen[id] {
 			continue
 		}
+		seen[id] = true
 		entry := catalogItemFromUpstream(id, item.DisplayName, item.ModelType, item.SupportedEndpointTypes)
 		entry.DefaultParameters = ChannelModelCatalogDefaultParameters{
 			AspectRatio:     strings.TrimSpace(item.DefaultParameters.AspectRatio),
@@ -227,74 +315,5 @@ func fetchOpenAICompatibleAdminChannelModelCatalog(channel model.ModelChannel) (
 		entry.MaxImages = item.MaxImages
 		result = append(result, entry)
 	}
-	result = uniqueSortedCatalogItems(result)
-	if len(result) == 0 {
-		return nil, safeMessageError{message: "上游模型列表为空"}
-	}
-	return result, nil
-}
-
-func fetchGeminiAdminChannelModelCatalog(channel model.ModelChannel) ([]ChannelModelCatalogItem, error) {
-	result := []ChannelModelCatalogItem{}
-	pageToken := ""
-	for {
-		path := "/v1beta/models"
-		if pageToken != "" {
-			path += "?pageToken=" + url.QueryEscape(pageToken)
-		}
-		request, err := http.NewRequest(http.MethodGet, BuildGeminiChannelURL(channel, path), nil)
-		if err != nil {
-			return nil, err
-		}
-		applyChannelCatalogAuth(request, channel)
-		response, err := adminModelHTTPClient.Do(request)
-		if err != nil {
-			return nil, safeMessageError{message: "读取模型失败：上游接口无响应或网络不可达"}
-		}
-		body, _ := io.ReadAll(response.Body)
-		response.Body.Close()
-		if response.StatusCode >= http.StatusBadRequest {
-			return nil, readAdminChannelError(body, response.StatusCode, "读取模型失败")
-		}
-		var payload struct {
-			Models []struct {
-				Name                       string   `json:"name"`
-				DisplayName                string   `json:"display_name"`
-				ModelType                  string   `json:"model_type"`
-				SupportedGenerationMethods []string `json:"supportedGenerationMethods"`
-				SupportedEndpointTypes     []string `json:"supported_endpoint_types"`
-			} `json:"models"`
-			NextPageToken string `json:"nextPageToken"`
-		}
-		if json.Unmarshal(body, &payload) != nil {
-			return nil, safeMessageError{message: "读取模型失败：上游响应无法解析"}
-		}
-		for _, item := range payload.Models {
-			name := strings.TrimPrefix(strings.TrimSpace(item.Name), "models/")
-			if name == "" {
-				continue
-			}
-			if strings.Contains(strings.ToLower(name), "embed") {
-				continue
-			}
-			methods := strings.Join(item.SupportedGenerationMethods, ",")
-			if !strings.Contains(methods, "generateContent") && !strings.Contains(methods, "predictLongRunning") {
-				continue
-			}
-			endpoints := item.SupportedEndpointTypes
-			if len(endpoints) == 0 {
-				endpoints = item.SupportedGenerationMethods
-			}
-			result = append(result, catalogItemFromUpstream(name, item.DisplayName, item.ModelType, endpoints))
-		}
-		pageToken = strings.TrimSpace(payload.NextPageToken)
-		if pageToken == "" {
-			break
-		}
-	}
-	result = uniqueSortedCatalogItems(result)
-	if len(result) == 0 {
-		return nil, safeMessageError{message: "Gemini 模型列表为空"}
-	}
-	return result, nil
+	return uniqueSortedCatalogItems(result), nil
 }

@@ -54,7 +54,7 @@ func prepareVideoDraftTask(actor model.AuthUser, req *CreateTaskRequest, input m
 	if config == nil || originalConfig == nil {
 		return InvalidModelSelection("缺少模型配置")
 	}
-	for _, key := range []string{"size", "videoSeconds", "videoGenerateAudio", "videoWatermark", "channelId", "model"} {
+	for _, key := range []string{"size", "videoSeconds", "videoGenerateAudio", "videoWatermark"} {
 		delete(config, key)
 		if value, ok := originalConfig[key]; ok {
 			config[key] = value
