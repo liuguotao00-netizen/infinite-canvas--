@@ -1,7 +1,6 @@
 package service
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -93,15 +92,6 @@ func bumpCanvasPollProgress(progress int) int {
 		progress = 10
 	}
 	return progress
-}
-
-func canvasDeclarativePollBody(requestBody, contentType string) ([]byte, string) {
-	ct := strings.ToLower(strings.TrimSpace(strings.Split(contentType, ";")[0]))
-	body := []byte(strings.TrimSpace(requestBody))
-	if (ct == "" || ct == "application/json" || ct == "text/json") && len(body) > 0 && json.Valid(body) {
-		return body, "application/json"
-	}
-	return []byte("{}"), "application/json"
 }
 
 func imageURLsFromDeclarativeResult(result map[string]interface{}) ([]string, string, int64, error) {

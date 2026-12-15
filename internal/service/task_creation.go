@@ -12,12 +12,11 @@ import (
 	"mfncanvas/internal/repository"
 )
 
-// CreateTaskRequest 影策硬切合同：选模在 logicalModelId 或 input.config。
+// CreateTaskRequest 选模只在 input.config（channelId+model）。
 type CreateTaskRequest struct {
 	Type                  string         `json:"type"`
 	Operation             string         `json:"operation,omitempty"`
 	Prompt                string         `json:"prompt"`
-	LogicalModelID        string         `json:"logicalModelId,omitempty"`
 	Input                 map[string]any `json:"input"`
 	Source                string         `json:"source,omitempty"`
 	SourceID              string         `json:"sourceId,omitempty"`
@@ -47,11 +46,7 @@ func CreateTask(ctx context.Context, actor model.AuthUser, req CreateTaskRequest
 		return nil, err
 	}
 
-	features, err := GetFeatureAvailability()
-	if err != nil {
-		return nil, err
-	}
-	routed, input, err := resolveTaskModelSelection(actor, input, req.LogicalModelID, taskType, req.Operation, features.FrontendModelsEnabled)
+	input, err = resolveTaskModelSelection(actor, input, taskType, req.Operation)
 	if err != nil {
 		return nil, err
 	}
@@ -69,7 +64,7 @@ func CreateTask(ctx context.Context, actor model.AuthUser, req CreateTaskRequest
 		return nil, err
 	}
 
-	channel, row, custom, err := resolveCreateTaskChannelModel(actor, input, routed, mode)
+	channel, row, custom, err := resolveCreateTaskChannelModel(actor, input, mode)
 	if err != nil {
 		return nil, err
 	}
@@ -96,28 +91,32 @@ func CreateTask(ctx context.Context, actor model.AuthUser, req CreateTaskRequest
 		}
 	}
 	modelKey := strings.TrimSpace(row.ModelKey)
-	identity := adminFirstNonEmpty(row.ProviderModelKey, modelKey)
-	capJSON := []byte(row.CapabilityConfigJSON)
-	if custom && len(capJSON) == 0 {
-		if raw := customCapabilityConfigJSON(input); len(raw) > 0 {
-			capJSON = raw
+	var profile *generation.ModelCapabilityConfig
+	if custom {
+		identity := adminFirstNonEmpty(row.ProviderModelKey, modelKey)
+		capJSON := []byte(row.CapabilityConfigJSON)
+		if len(capJSON) == 0 {
+			if raw := customCapabilityConfigJSON(input); len(raw) > 0 {
+				capJSON = raw
+			}
 		}
+		profile, err = generation.ResolveModelCapabilityConfigForProtocol(protocol, row.Capability, capJSON, identity)
+	} else {
+		profile, err = resolveStoredChannelModelCapability(row)
 	}
-	profile, err := generation.ResolveModelCapabilityConfigForProtocol(protocol, row.Capability, capJSON, identity)
 	if err != nil {
 		return nil, BadAuthRequest(err.Error())
-	}
-
-	body, contentType, err := buildCreateTaskRequestBody(req, modelKey)
-	if err != nil {
-		return nil, err
 	}
 
 	var orderID string
 	var credits float64
 	refund := func(note string) { _ = RefundBilling(orderID, note) }
 
-	if !custom && features.CreditsEnabled {
+	creditsEnabled, err := FeatureEnabled(FeatureCredits)
+	if err != nil {
+		return nil, err
+	}
+	if !custom && creditsEnabled {
 		billInput := generationInputForBilling(input)
 		quoteContext := BuildBillingQuoteContext(row.Capability, billInput)
 		qty := RequestedBillingQuantity(row.Capability, billInput, quoteContext)
@@ -131,7 +130,7 @@ func CreateTask(ctx context.Context, actor model.AuthUser, req CreateTaskRequest
 		var imageInputs, imageOutputs int64
 		if strings.TrimSpace(row.Capability) == "image" {
 			imageOutputs = qty
-			imageInputs = CountImageInputs(body, contentType)
+			imageInputs = countBillingImageInputs(input)
 		}
 		resolution := billingResolutionLabel(row.Capability, quoteContext)
 		priceTierID := ""
@@ -183,7 +182,7 @@ func CreateTask(ctx context.Context, actor model.AuthUser, req CreateTaskRequest
 	case "canvas_image", "canvas_audio", "canvas_video", "video", "canvas_text":
 		task, err := enqueueUnifiedGenerationTask(enqueueUnifiedTaskInput{
 			Actor: actor, Req: req, TaskType: taskType, Mode: mode, ModelKey: modelKey, OrderID: orderID,
-			Routed: routed, Channel: channel, Row: row, Input: input, Body: body, ContentType: contentType, Custom: custom,
+			Channel: channel, Row: row, Input: input, Custom: custom,
 		})
 		if err != nil {
 			refund(err.Error())
@@ -209,26 +208,6 @@ func createTaskMode(taskType string) (string, error) {
 	default:
 		return "", BadAuthRequest("不支持的任务类型")
 	}
-}
-
-func buildCreateTaskRequestBody(req CreateTaskRequest, modelKey string) ([]byte, string, error) {
-	// 上游 body 只带创作字段；凭证与选模字段留在 input.config，不发给供应商。
-	payload := generationInputForBilling(req.Input)
-	delete(payload, "config")
-	payload["model"] = modelKey
-	if strings.TrimSpace(req.Prompt) != "" {
-		if _, ok := payload["prompt"]; !ok {
-			payload["prompt"] = req.Prompt
-		}
-		if _, ok := payload["input"]; !ok && strings.TrimSpace(req.Type) == "canvas_audio" {
-			payload["input"] = req.Prompt
-		}
-	}
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		return nil, "", BadAuthRequest("任务参数无效")
-	}
-	return raw, "application/json", nil
 }
 
 func GetTask(ctx context.Context, actor model.AuthUser, id string) (*CreateTaskResult, error) {

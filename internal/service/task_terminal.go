@@ -115,7 +115,7 @@ func handleSuccess(task *model.Task) error {
 	if task == nil {
 		return nil
 	}
-	if err := taskBilling().SettleBilling(task.BillingOrderID, task.ProviderRequestID); err != nil {
+	if err := settleSuccessfulTaskBilling(task); err != nil {
 		message := "生成成功但积分结算失败：" + err.Error()
 		uncertainErr := taskBilling().MarkBillingUncertain(task.BillingOrderID, message)
 		completionErr := fmt.Errorf("积分结算失败：%w", err)
@@ -125,6 +125,47 @@ func handleSuccess(task *model.Task) error {
 		return completionErr
 	}
 	return nil
+}
+
+func settleSuccessfulTaskBilling(task *model.Task) error {
+	if task == nil {
+		return nil
+	}
+	orderID := strings.TrimSpace(task.BillingOrderID)
+	if orderID == "" {
+		return nil
+	}
+	order, err := repository.GetBillingOrder(orderID)
+	if err != nil {
+		return err
+	}
+	if skipRefundedMediaCharge(task, order) {
+		return nil
+	}
+	if order != nil && order.Capability == "audio" && order.BillingMode == model.BillingModePerSecond {
+		durationMs, measureErr := measuredAudioOutput(*task)
+		if measureErr != nil {
+			return measureErr
+		}
+		return SettleBillingWithAudioDuration(orderID, task.ProviderRequestID, durationMs)
+	}
+	return taskBilling().SettleBilling(orderID, task.ProviderRequestID)
+}
+
+// skipRefundedMediaCharge 已退款订单在作品恢复后不自动补扣。
+// 只有管理员恢复时写入 charge 才走补扣；waive 或未标记都跳过。
+func skipRefundedMediaCharge(task *model.Task, order *model.BillingOrder) bool {
+	if task == nil || order == nil || strings.TrimSpace(task.MediaRecoveryJSON) == "" {
+		return false
+	}
+	if order.Status != model.BillingStatusRefunded {
+		return false
+	}
+	checkpoint, err := decodeMediaCheckpoint(task)
+	if err != nil {
+		return true
+	}
+	return checkpoint.RefundedBilling != refundedBillingCharge
 }
 
 func markTerminalState(task *model.Task) error {

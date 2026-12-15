@@ -43,27 +43,25 @@ type TaskExecutionDiagnostic struct {
 
 // Task 统一生成任务。图片、音频、文本、视频都写这张表。
 type Task struct {
-	ExecutionDiagnosticJSON      string                   `json:"-" gorm:"type:text"`
-	Diagnostic                   *TaskExecutionDiagnostic `json:"diagnostic,omitempty" gorm:"-"`
-	CancellationSource           string                   `json:"cancellationSource,omitempty" gorm:"size:40"`
-	CancellationActorID          string                   `json:"cancellationActorId,omitempty" gorm:"size:36"`
-	CancellationRequestedAt      *time.Time               `json:"cancellationRequestedAt,omitempty"`
-	ID                           string                   `json:"id" gorm:"primaryKey;size:36"`
-	UserID                       string                   `json:"userId" gorm:"index;size:36;index:idx_tasks_user_created,priority:1;index:idx_tasks_user_project_created,priority:1"`
-	ProjectID                    string                   `json:"projectId" gorm:"index;size:80;index:idx_tasks_user_project_created,priority:2"`
-	Type                         string                   `json:"type" gorm:"index;size:64"`
-	Status                       TaskStatus               `json:"status" gorm:"index;size:24;index:idx_tasks_status_created,priority:1;index:idx_tasks_claim,priority:1;index:idx_tasks_provider_cancel,priority:1"`
-	Stage                        string                   `json:"stage" gorm:"size:80"`
-	Progress                     int                      `json:"progress"`
-	Prompt                       string                   `json:"prompt" gorm:"type:text"`
-	Operation                    string                   `json:"operation" gorm:"size:64"`
-	Provider                     string                   `json:"provider" gorm:"size:64"`
-	Model                        string                   `json:"model" gorm:"size:120"`
-	LogicalModelID               string                   `json:"logicalModelId,omitempty" gorm:"size:36;index"`
-	LogicalModelRevisionID       string                   `json:"logicalModelRevisionId,omitempty" gorm:"size:36;index"`
-	RouteID                      string                   `json:"routeId,omitempty" gorm:"size:36;index"`
-	ChannelModelID               string                   `json:"channelModelId,omitempty" gorm:"size:36;index"`
-	ProtocolBindingJSON          string                   `json:"-" gorm:"type:text"`
+	ExecutionDiagnosticJSON string                   `json:"-" gorm:"type:text"`
+	Diagnostic              *TaskExecutionDiagnostic `json:"diagnostic,omitempty" gorm:"-"`
+	CancellationSource      string                   `json:"cancellationSource,omitempty" gorm:"size:40"`
+	CancellationActorID     string                   `json:"cancellationActorId,omitempty" gorm:"size:36"`
+	CancellationRequestedAt *time.Time               `json:"cancellationRequestedAt,omitempty"`
+	ID                      string                   `json:"id" gorm:"primaryKey;size:36"`
+	UserID                  string                   `json:"userId" gorm:"index;size:36;index:idx_tasks_user_created,priority:1;index:idx_tasks_user_project_created,priority:1"`
+	ProjectID               string                   `json:"projectId" gorm:"index;size:80;index:idx_tasks_user_project_created,priority:2"`
+	Type                    string                   `json:"type" gorm:"index;size:64"`
+	Status                  TaskStatus               `json:"status" gorm:"index;size:24;index:idx_tasks_status_created,priority:1;index:idx_tasks_claim,priority:1;index:idx_tasks_provider_cancel,priority:1"`
+	Stage                   string                   `json:"stage" gorm:"size:80"`
+	Progress                int                      `json:"progress"`
+	Prompt                  string                   `json:"prompt" gorm:"type:text"`
+	Operation               string                   `json:"operation" gorm:"size:64"`
+	Provider                string                   `json:"provider" gorm:"size:64"`
+	Model                   string                   `json:"model" gorm:"size:120"`
+	RouteID                 string                   `json:"routeId,omitempty" gorm:"size:36;index"`
+	ChannelModelID          string                   `json:"channelModelId,omitempty" gorm:"size:36;index"`
+	ProtocolBindingJSON     string                   `json:"-" gorm:"type:text"`
 	// RouteRun 只在用户主动重试时递增；worker 租约恢复不应创建新的路由选择世代。
 	RouteRun                  int                  `json:"-" gorm:"index"`
 	BillingOrderID            string               `json:"billingOrderId,omitempty" gorm:"index;size:36"`
@@ -106,23 +104,21 @@ func (t *Task) BeforeCreate(tx *gorm.DB) error {
 
 // RouteAttempt 记录一次供应线路尝试；失败换路时追加，不改写既有快照。
 type RouteAttempt struct {
-	ID                     string     `json:"id" gorm:"primaryKey;size:36"`
-	TaskID                 string     `json:"taskId" gorm:"size:36;index;uniqueIndex:idx_route_attempt_run_number,priority:1"`
-	RouteRun               int        `json:"routeRun" gorm:"index;uniqueIndex:idx_route_attempt_run_number,priority:2"`
-	AttemptNumber          int        `json:"attemptNumber" gorm:"uniqueIndex:idx_route_attempt_run_number,priority:3"`
-	LogicalModelID         string     `json:"logicalModelId" gorm:"size:36;index"`
-	LogicalModelRevisionID string     `json:"logicalModelRevisionId" gorm:"size:36;index"`
-	RouteID                string     `json:"routeId" gorm:"size:36;index"`
-	ChannelModelID         string     `json:"channelModelId" gorm:"size:36;index"`
-	ChannelID              string     `json:"channelId" gorm:"size:36;index"`
-	Status                 string     `json:"status" gorm:"size:32;index"`
-	DispatchState          string     `json:"dispatchState" gorm:"size:32;index"`
-	ProviderRequestID      string     `json:"providerRequestId" gorm:"size:160;index"`
-	ProtocolBindingJSON    string     `json:"-" gorm:"type:text"`
-	FailureCode            string     `json:"failureCode" gorm:"size:80"`
-	FailureMessage         string     `json:"failureMessage" gorm:"size:1000"`
-	StartedAt              time.Time  `json:"startedAt"`
-	CompletedAt            *time.Time `json:"completedAt"`
+	ID                  string     `json:"id" gorm:"primaryKey;size:36"`
+	TaskID              string     `json:"taskId" gorm:"size:36;index;uniqueIndex:idx_route_attempt_run_number,priority:1"`
+	RouteRun            int        `json:"routeRun" gorm:"index;uniqueIndex:idx_route_attempt_run_number,priority:2"`
+	AttemptNumber       int        `json:"attemptNumber" gorm:"uniqueIndex:idx_route_attempt_run_number,priority:3"`
+	RouteID             string     `json:"routeId" gorm:"size:36;index"`
+	ChannelModelID      string     `json:"channelModelId" gorm:"size:36;index"`
+	ChannelID           string     `json:"channelId" gorm:"size:36;index"`
+	Status              string     `json:"status" gorm:"size:32;index"`
+	DispatchState       string     `json:"dispatchState" gorm:"size:32;index"`
+	ProviderRequestID   string     `json:"providerRequestId" gorm:"size:160;index"`
+	ProtocolBindingJSON string     `json:"-" gorm:"type:text"`
+	FailureCode         string     `json:"failureCode" gorm:"size:80"`
+	FailureMessage      string     `json:"failureMessage" gorm:"size:1000"`
+	StartedAt           time.Time  `json:"startedAt"`
+	CompletedAt         *time.Time `json:"completedAt"`
 }
 
 // TaskLog 任务执行日志行。

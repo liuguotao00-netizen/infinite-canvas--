@@ -19,14 +19,13 @@ type CanvasTextStream struct {
 	TaskID      string
 }
 
-// ExecuteCanvasText 同步跑完文本。有工具或结构化输出时走声明式 Agent；其余优先 RunDeclarativeGeneration。
+// ExecuteCanvasText 同步跑完文本。有工具或结构化输出时走声明式 Agent；其余用已经准备好的 generation.Input。
 // stream 非空且模型允许流式时，已知文本线会在生成过程中调用 OnTextDelta。
-func ExecuteCanvasText(ctx context.Context, channel model.ModelChannel, row model.ChannelModel, profile *generation.ModelCapabilityConfig, body []byte, contentType string, stream *CanvasTextStream) (map[string]interface{}, []byte, error) {
-	input, err := canvasTextGenerationInput(channel, row, profile, body, contentType)
-	if err != nil {
-		return nil, nil, err
+func ExecuteCanvasText(ctx context.Context, row model.ChannelModel, input generation.Input, stream *CanvasTextStream) (map[string]interface{}, []byte, error) {
+	if strings.TrimSpace(input.Mode) == "" {
+		input.Mode = "text"
 	}
-	ctx, err = ContextWithProtocolRegistry(ctx)
+	ctx, err := ContextWithProtocolRegistry(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -40,34 +39,7 @@ func ExecuteCanvasText(ctx context.Context, channel model.ModelChannel, row mode
 		}
 		return runCanvasTextAgent(ctx, input, agent)
 	}
-	if strings.TrimSpace(channel.ID) != "custom" {
-		if input.StreamText {
-			out, runErr := runPreparedDeclarativeText(ctx, input)
-			if runErr != nil {
-				return nil, nil, canvasTextClientError(runErr)
-			}
-			if err := requireCanvasTextResult(out); err != nil {
-				return nil, nil, err
-			}
-			return out, textUsageBody(out), nil
-		}
-		out, handled, runErr := RunDeclarativeGeneration(ctx, "text", channel, row.ModelKey, body, contentType)
-		if runErr != nil {
-			return nil, nil, canvasTextClientError(runErr)
-		}
-		if !handled {
-			return nil, nil, BadAuthRequest("文本协议不可执行")
-		}
-		if err := requireCanvasTextResult(out); err != nil {
-			return nil, nil, err
-		}
-		return out, textUsageBody(out), nil
-	}
-	adapter, found := generation.DeclarativeProtocolAdapterForContext(ctx, protocolID)
-	if !found || adapter == nil {
-		return nil, nil, BadAuthRequest("文本协议不可执行")
-	}
-	out, runErr := RunDeclarativeProtocolTask(ctx, input, adapter)
+	out, runErr := runPreparedDeclarativeText(ctx, input)
 	if runErr != nil {
 		return nil, nil, canvasTextClientError(runErr)
 	}
@@ -118,43 +90,12 @@ func runPreparedDeclarativeText(ctx context.Context, input generation.Input) (ma
 	protocolID := strings.TrimSpace(input.Config.InterfaceType)
 	adapter, found := generation.DeclarativeProtocolAdapterForContext(ctx, protocolID)
 	if !found || adapter == nil {
-		return nil, BadAuthRequest("文本协议不可执行")
+		return runHandwrittenTextTask(ctx, input)
 	}
 	if protocolDetachedPolling(adapter, "text") {
 		return SubmitDeclarativeProtocolTask(ctx, input, adapter)
 	}
 	return RunDeclarativeProtocolTask(ctx, input, adapter)
-}
-
-func canvasTextGenerationInput(channel model.ModelChannel, row model.ChannelModel, profile *generation.ModelCapabilityConfig, body []byte, contentType string) (generation.Input, error) {
-	protocolID := strings.TrimSpace(row.Protocol)
-	input, err := generationInputFromChannelRequest("text", channel, row.ModelKey, protocolID, body, contentType)
-	if err == nil || strings.TrimSpace(channel.ID) != "custom" {
-		return input, err
-	}
-	cfg := generation.Config{
-		ChannelID:        channel.ID,
-		ChannelModelKey:  row.ModelKey,
-		InterfaceType:    protocolID,
-		APIFormat:        normalizeChannelAPIFormat(channel.APIFormat),
-		BaseURL:          strings.TrimSpace(channel.BaseURL),
-		APIKey:           strings.TrimSpace(channel.APIKey),
-		Model:            adminFirstNonEmpty(row.ProviderModelKey, row.ModelKey),
-		ProviderModelKey: adminFirstNonEmpty(row.ProviderModelKey, row.ModelKey),
-	}
-	input = generation.Input{Mode: "text", Config: cfg}
-	var payload map[string]interface{}
-	if len(body) > 0 {
-		if unmarshalErr := json.Unmarshal(body, &payload); unmarshalErr != nil {
-			return generation.Input{}, BadAuthRequest("任务参数无效")
-		}
-	}
-	applyGenerationPayload(&input, payload)
-	generation.AttachCapabilityToInput(&input, profile)
-	if finishErr := generation.FinishMediaRequest(&input); finishErr != nil {
-		return generation.Input{}, BadAuthRequest(finishErr.Error())
-	}
-	return input, nil
 }
 
 func canvasTextNeedsAgent(input generation.Input) bool {

@@ -106,28 +106,67 @@ func processClaimedUnifiedTask(task *model.Task, owner string) error {
 	if strings.TrimSpace(task.MediaRecoveryJSON) != "" {
 		return resumeUnifiedTaskMedia(ctx, task, owner)
 	}
+	return processCanvasGenerationTask(ctx, task, owner)
+}
 
+// processCanvasGenerationTask 是画布统一任务的执行壳：还原类型化输入、钉扎协议发行包，再提交或回查。
+func processCanvasGenerationTask(ctx context.Context, task *model.Task, owner string) error {
+	if task == nil {
+		return nil
+	}
+	switch strings.TrimSpace(task.Type) {
+	case "canvas_text", "canvas_image", "canvas_audio", "canvas_video", "video":
+	default:
+		return failUnifiedTask(task, owner, BadAuthRequest("不支持的任务类型"))
+	}
 	exec := parseTaskExecEnvelope(task.InputJSON)
-	input := parseTaskInputMap(task.InputJSON)
-	channel, row, err := resolveUnifiedTaskChannel(task.UserID, input, exec)
+	mode := strings.TrimSpace(exec.Mode)
+	if mode == "" {
+		var modeErr error
+		mode, modeErr = createTaskMode(task.Type)
+		if modeErr != nil {
+			return failUnifiedTask(task, owner, modeErr)
+		}
+	}
+	// 声明式适配器缺失时：官方视频失败关闭；其余 image/audio/非官方视频走手写协议。
+	// 不在此移植 drama 参考计划、agent 工具循环、Gemini cache。文本仍走 ExecuteCanvasText。
+	channel, row, err := resolveUnifiedTaskChannel(task.UserID, parseTaskInputMap(task.InputJSON), exec)
 	if err != nil {
 		return failUnifiedTask(task, owner, err)
 	}
-
-	mode := strings.TrimSpace(exec.Mode)
-	if mode == "" {
-		mode, _ = createTaskMode(task.Type)
+	ctx = withCanvasPromptPrecreate(ctx)
+	ctx, input, row, err := preparePinnedCanvasInput(ctx, task, channel, row, mode)
+	if err != nil {
+		return failUnifiedTask(task, owner, err)
 	}
-
+	if IsWorkflowProviderProtocol(firstNonEmpty(input.Config.InterfaceType, row.Protocol)) {
+		workflowConfig := input.Config
+		if strings.TrimSpace(workflowConfig.InterfaceType) == "" {
+			workflowConfig.InterfaceType = row.Protocol
+		}
+		if err := validateWorkflowProviderConfig(mode, workflowConfig); err != nil {
+			return failUnifiedTask(task, owner, err)
+		}
+		// 工作流在 CreateTask 里同步走 ExecuteChannelModelWorkflow，不进入统一生成队列。
+		return failUnifiedTask(task, owner, BadAuthRequest("工作流协议不在统一生成队列执行"))
+	}
+	if input.ReleaseWithdrawn && strings.TrimSpace(task.ProviderRequestID) == "" {
+		return failUnifiedTask(task, owner, errors.New("原任务的插件已撤下，无法创建新的上游任务"))
+	}
 	if strings.TrimSpace(task.ProviderRequestID) != "" {
-		return pollUnifiedTaskUpstream(ctx, task, owner, channel, exec, mode)
+		return pollUnifiedTaskUpstream(ctx, task, owner, channel, exec, mode, input)
 	}
-
+	if err := applyGenerationStyleProfile(&input); err != nil {
+		return failUnifiedTask(task, owner, err)
+	}
+	if err := prepareCanvasGenerationMedia(ctx, task.UserID, &input); err != nil {
+		return failUnifiedTask(task, owner, err)
+	}
 	switch strings.TrimSpace(task.Type) {
 	case "canvas_text":
-		return executeUnifiedTextTask(ctx, task, owner, channel, row, exec)
+		return executeUnifiedTextTask(ctx, task, owner, row, input, exec)
 	case "canvas_image", "canvas_audio", "canvas_video", "video":
-		return submitUnifiedDeclarativeTask(ctx, task, owner, channel, exec, mode)
+		return submitUnifiedDeclarativeTask(ctx, task, owner, exec, mode, input)
 	default:
 		return failUnifiedTask(task, owner, BadAuthRequest("不支持的任务类型"))
 	}
@@ -175,25 +214,16 @@ func resolveUnifiedTaskChannel(userID string, input map[string]any, exec taskExe
 	return channel, row, nil
 }
 
-func executeUnifiedTextTask(ctx context.Context, task *model.Task, owner string, channel model.ModelChannel, row model.ChannelModel, exec taskExecEnvelope) error {
+func executeUnifiedTextTask(ctx context.Context, task *model.Task, owner string, row model.ChannelModel, input generation.Input, exec taskExecEnvelope) error {
 	_ = repository.UpdateTaskProgressForLease(task.ID, owner, "调用生成模型", 20)
-	identity := adminFirstNonEmpty(row.ProviderModelKey, row.ModelKey, exec.ModelKey)
-	capJSON := []byte(row.CapabilityConfigJSON)
-	if exec.Custom && len(capJSON) == 0 {
-		if raw := customCapabilityConfigJSON(parseTaskInputMap(task.InputJSON)); len(raw) > 0 {
-			capJSON = raw
-		}
-	}
-	protocol := firstNonEmpty(row.Protocol, exec.Protocol)
-	profile, err := generation.ResolveModelCapabilityConfigForProtocol(protocol, firstNonEmpty(row.Capability, "text"), capJSON, identity)
-	if err != nil {
-		return failUnifiedTask(task, owner, BadAuthRequest(err.Error()))
-	}
 	var stream *CanvasTextStream
 	if exec.Stream {
 		stream = &CanvasTextStream{UserID: task.UserID, TaskID: task.ID}
 	}
-	out, raw, runErr := ExecuteCanvasText(ctx, channel, row, profile, []byte(exec.RequestBody), exec.ContentType, stream)
+	if strings.TrimSpace(row.Protocol) == "" {
+		row.Protocol = firstNonEmpty(input.Config.InterfaceType, exec.Protocol)
+	}
+	out, raw, runErr := ExecuteCanvasText(ctx, row, input, stream)
 	if runErr != nil {
 		PublishCanvasTextTerminal(task.UserID, task.ID)
 		return failUnifiedTask(task, owner, runErr)
@@ -206,11 +236,38 @@ func executeUnifiedTextTask(ctx context.Context, task *model.Task, owner string,
 	return nil
 }
 
-func submitUnifiedDeclarativeTask(ctx context.Context, task *model.Task, owner string, channel model.ModelChannel, exec taskExecEnvelope, mode string) error {
+func submitUnifiedDeclarativeTask(ctx context.Context, task *model.Task, owner string, exec taskExecEnvelope, mode string, input generation.Input) error {
 	_ = repository.UpdateTaskProgressForLease(task.ID, owner, "调用生成模型", 15)
-	out, handled, submitErr := SubmitDeclarativeGeneration(ctx, mode, channel, exec.ModelKey, []byte(exec.RequestBody), exec.ContentType)
-	if !handled {
-		return failUnifiedTask(task, owner, BadAuthRequest("模型协议不可执行"))
+	channel := model.ModelChannel{ID: input.Config.ChannelID, BaseURL: input.Config.BaseURL, APIKey: input.Config.APIKey, APIFormat: input.Config.APIFormat}
+	out, handled, submitErr := SubmitDeclarativeGenerationFromInput(ctx, mode, channel, exec.ModelKey, input)
+	if !handled || isDeclarativeAdapterMissing(submitErr) {
+		handwrittenOut, handwrittenErr := submitHandwrittenGeneration(ctx, mode, input)
+		if handwrittenErr != nil {
+			var pending ProviderStatePendingError
+			if errors.As(handwrittenErr, &pending) && strings.TrimSpace(pending.TaskID) != "" {
+				return deferUnifiedProviderPoll(task, owner, declarativeSubmitHold{
+					UpstreamTaskID: pending.TaskID,
+					Stage:          firstNonEmpty(pending.Stage, "等待上游任务同步"),
+					PollDelay:      declarativePendingDelay(pending),
+					Hold:           true,
+				})
+			}
+			return failUnifiedTask(task, owner, handwrittenErr)
+		}
+		out = handwrittenOut
+		submitErr = nil
+		if mode == "video" {
+			return finishUnifiedVideoSubmit(task, owner, out, nil)
+		}
+		if upstreamID := handwrittenUpstreamTaskID(out); upstreamID != "" && !handwrittenResultReady(mode, out) {
+			return deferUnifiedProviderPoll(task, owner, declarativeSubmitHold{
+				UpstreamTaskID: upstreamID,
+				Stage:          "后台仍在生成",
+				PollDelay:      detachedProviderPollDelay,
+				Hold:           true,
+			})
+		}
+		return completeUnifiedDeclarativeResult(task, owner, mode, out, handwrittenUpstreamTaskID(out))
 	}
 	if mode == "video" {
 		return finishUnifiedVideoSubmit(task, owner, out, submitErr)
@@ -238,7 +295,7 @@ func finishUnifiedVideoSubmit(task *model.Task, owner string, out map[string]int
 		}
 		return failUnifiedTask(task, owner, submitErr)
 	}
-	upstreamTaskID, status, videoURL, _ := VideoTaskCreateFromDeclarativeSubmit(out, task.Model)
+	upstreamTaskID, status, videoURL, _ := VideoTaskCreateFromDeclarativeSubmit(out)
 	if upstreamTaskID == "" && videoURL == "" {
 		return failUnifiedTask(task, owner, BadAuthRequest("视频接口没有返回任务 ID"))
 	}
@@ -255,15 +312,46 @@ func finishUnifiedVideoSubmit(task *model.Task, owner string, out map[string]int
 	})
 }
 
-func pollUnifiedTaskUpstream(ctx context.Context, task *model.Task, owner string, channel model.ModelChannel, exec taskExecEnvelope, mode string) error {
-	body, contentType := canvasDeclarativePollBody(exec.RequestBody, exec.ContentType)
-	out, handled, err := PollDeclarativeGenerationOnce(ctx, mode, channel, exec.ModelKey, body, contentType, task.ProviderRequestID)
+func pollUnifiedTaskUpstream(ctx context.Context, task *model.Task, owner string, channel model.ModelChannel, exec taskExecEnvelope, mode string, input generation.Input) error {
+	if strings.TrimSpace(channel.ID) == "" {
+		channel.ID = input.Config.ChannelID
+	}
+	if strings.TrimSpace(channel.BaseURL) == "" {
+		channel.BaseURL = input.Config.BaseURL
+	}
+	if strings.TrimSpace(channel.APIKey) == "" {
+		channel.APIKey = input.Config.APIKey
+	}
+	out, handled, err := PollDeclarativeGenerationFromInput(ctx, mode, channel, exec.ModelKey, input, task.ProviderRequestID)
 	if ctx.Err() != nil {
 		_ = repository.DeferRunningTaskForProviderPoll(task.ID, owner, "等待继续回查", detachedProviderPollDelay)
 		return nil
 	}
-	if !handled {
-		return failUnifiedTask(task, owner, BadAuthRequest("声明式协议未绑定，无法继续查询"))
+	if !handled || isDeclarativeAdapterMissing(err) {
+		resumeCtx := withHandwrittenResumeID(ctx, task.ProviderRequestID)
+		handwrittenOut, handwrittenErr := submitHandwrittenGeneration(resumeCtx, mode, input)
+		if handwrittenErr != nil {
+			var pending ProviderStatePendingError
+			if errors.As(handwrittenErr, &pending) {
+				delay := declarativePendingDelay(pending)
+				if delay <= 0 {
+					delay = detachedProviderPollDelay
+				}
+				stage := firstNonEmpty(pending.Stage, "等待上游任务同步")
+				_ = repository.UpdateTaskProgressForLease(task.ID, owner, stage, bumpCanvasPollProgress(task.Progress))
+				return repository.DeferRunningTaskForProviderPoll(task.ID, owner, stage, delay)
+			}
+			return failUnifiedTask(task, owner, handwrittenErr)
+		}
+		if mode == "video" {
+			return finishUnifiedVideoSubmit(task, owner, handwrittenOut, nil)
+		}
+		if !handwrittenResultReady(mode, handwrittenOut) {
+			stage := "等待上游任务同步"
+			_ = repository.UpdateTaskProgressForLease(task.ID, owner, stage, bumpCanvasPollProgress(task.Progress))
+			return repository.DeferRunningTaskForProviderPoll(task.ID, owner, stage, detachedProviderPollDelay)
+		}
+		return completeUnifiedDeclarativeResult(task, owner, mode, handwrittenOut, task.ProviderRequestID)
 	}
 	if err != nil {
 		var pending ProviderStatePendingError
@@ -420,9 +508,6 @@ func failUnifiedTask(task *model.Task, owner string, cause error) error {
 	if errors.Is(cause, context.Canceled) {
 		task.LeaseOwner = owner
 		return handleExecutionFailure(task, cause, false, false)
-	}
-	if trySwitchUnifiedTaskRoute(task, owner, cause) {
-		return nil
 	}
 	message := "任务失败"
 	if cause != nil && strings.TrimSpace(cause.Error()) != "" {

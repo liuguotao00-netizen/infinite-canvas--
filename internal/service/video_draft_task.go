@@ -49,9 +49,6 @@ func prepareVideoDraftTask(actor model.AuthUser, req *CreateTaskRequest, input m
 	if draft, _ := originalMetadata["videoDraft"].(bool); !draft {
 		return BadAuthRequest("原任务没有使用当前协议创建样片，请重新生成样片")
 	}
-	if source.LogicalModelID != "" && req.LogicalModelID != "" && source.LogicalModelID != req.LogicalModelID {
-		return BadAuthRequest("生成成片必须使用原样片的模型")
-	}
 	config, _ := input["config"].(map[string]any)
 	originalConfig, _ := originalFields["config"].(map[string]any)
 	if config == nil || originalConfig == nil {

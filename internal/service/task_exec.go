@@ -13,9 +13,10 @@ import (
 const taskExecEnvelopeKey = "_exec"
 
 // taskExecEnvelope 存在 InputJSON 里，供 worker 重建提交/回查所需字段。
+// RequestBody/ContentType 仅为旧任务兼容占位，画布执行以 typed InputJSON 为准。
 type taskExecEnvelope struct {
-	ContentType    string `json:"contentType"`
-	RequestBody    string `json:"requestBody"`
+	ContentType    string `json:"contentType,omitempty"`
+	RequestBody    string `json:"requestBody,omitempty"`
 	ChannelID      string `json:"channelId,omitempty"`
 	UserChannelID  string `json:"userChannelId,omitempty"`
 	ChannelName    string `json:"channelName,omitempty"`
@@ -78,23 +79,24 @@ func withTaskExecEnvelope(input map[string]any, exec taskExecEnvelope) (string, 
 }
 
 type enqueueUnifiedTaskInput struct {
-	Actor     model.AuthUser
-	Req       CreateTaskRequest
-	TaskType  string
-	Mode      string
-	ModelKey  string
-	OrderID   string
-	Routed    *RoutedChannelSelection
-	Channel   model.ModelChannel
-	Row       model.ChannelModel
-	Input     map[string]any
-	Body      []byte
-	ContentType string
-	Custom    bool
+	Actor    model.AuthUser
+	Req      CreateTaskRequest
+	TaskType string
+	Mode     string
+	ModelKey string
+	OrderID  string
+	Channel  model.ModelChannel
+	Row      model.ChannelModel
+	Input    map[string]any
+	Custom   bool
 }
 
 func enqueueUnifiedGenerationTask(in enqueueUnifiedTaskInput) (*model.Task, error) {
-	if err := AdmitMediaTaskCreate(in.Actor.ID, int64(len(in.Body)+len(in.Req.Prompt)+4096)); err != nil {
+	encoded, err := json.Marshal(in.Input)
+	if err != nil {
+		return nil, BadAuthRequest("任务参数无效")
+	}
+	if err := AdmitMediaTaskCreate(in.Actor.ID, int64(len(encoded)+len(in.Req.Prompt)+4096)); err != nil {
 		return nil, err
 	}
 	source := strings.TrimSpace(in.Req.Source)
@@ -114,8 +116,6 @@ func enqueueUnifiedGenerationTask(in enqueueUnifiedTaskInput) (*model.Task, erro
 	}
 	billInput := generationInputForBilling(in.Input)
 	exec := taskExecEnvelope{
-		ContentType:    in.ContentType,
-		RequestBody:    string(in.Body),
 		ChannelID:      channelID,
 		UserChannelID:  userChannelID,
 		ChannelName:    in.Channel.Name,
@@ -137,27 +137,29 @@ func enqueueUnifiedGenerationTask(in enqueueUnifiedTaskInput) (*model.Task, erro
 	if err != nil {
 		return nil, BadAuthRequest("任务参数无效")
 	}
+	binding := ""
+	if !in.Custom && !IsWorkflowProviderProtocol(in.Row.Protocol) {
+		binding, err = captureTaskProtocolBinding(in.Input, &in.Row)
+		if err != nil {
+			return nil, err
+		}
+	}
 	taskID := firstNonEmpty(in.Req.ClientTaskID, "task_"+uuid.NewString())
 	task := &model.Task{
-		ID:             taskID,
-		UserID:         in.Actor.ID,
-		ProjectID:      strings.TrimSpace(in.Req.SourceID),
-		Type:           in.TaskType,
-		Status:         model.TaskStatusQueued,
-		Prompt:         in.Req.Prompt,
-		Operation:      strings.TrimSpace(in.Req.Operation),
-		Provider:       strings.TrimSpace(in.Row.Protocol),
-		Model:          in.ModelKey,
-		BillingOrderID: in.OrderID,
-		ChannelModelID: in.Row.ID,
-		InputJSON:      inputJSON,
-		RouteRun:       1,
-	}
-	if in.Routed != nil {
-		task.LogicalModelID = in.Routed.LogicalModel.ID
-		task.LogicalModelRevisionID = in.Routed.Revision.ID
-		task.RouteID = in.Routed.Route.ID
-		task.ChannelModelID = in.Routed.ChannelModel.ID
+		ID:                  taskID,
+		UserID:              in.Actor.ID,
+		ProjectID:           strings.TrimSpace(in.Req.SourceID),
+		Type:                in.TaskType,
+		Status:              model.TaskStatusQueued,
+		Prompt:              in.Req.Prompt,
+		Operation:           strings.TrimSpace(in.Req.Operation),
+		Provider:            strings.TrimSpace(in.Row.Protocol),
+		Model:               in.ModelKey,
+		BillingOrderID:      in.OrderID,
+		ChannelModelID:      in.Row.ID,
+		ProtocolBindingJSON: binding,
+		InputJSON:           inputJSON,
+		RouteRun:            1,
 	}
 	if err := repository.CreateTask(task); err != nil {
 		return nil, err
@@ -165,22 +167,6 @@ func enqueueUnifiedGenerationTask(in enqueueUnifiedTaskInput) (*model.Task, erro
 	if strings.TrimSpace(in.OrderID) != "" {
 		_ = repository.UpdateBillingOrderTaskID(in.OrderID, task.ID)
 		_ = MarkBillingRunning(in.OrderID, task.ID)
-	}
-	if in.Routed != nil {
-		attempt := &model.RouteAttempt{
-			ID:                     "ra-" + uuid.NewString(),
-			TaskID:                 task.ID,
-			RouteRun:               1,
-			AttemptNumber:          1,
-			LogicalModelID:         in.Routed.LogicalModel.ID,
-			LogicalModelRevisionID: in.Routed.Revision.ID,
-			RouteID:                in.Routed.Route.ID,
-			ChannelModelID:         in.Routed.ChannelModel.ID,
-			ChannelID:              in.Routed.ChannelModel.ChannelID,
-			Status:                 "dispatched",
-			DispatchState:          "queued",
-		}
-		_ = repository.CreateRouteAttempt(attempt)
 	}
 	wakeTaskDispatcher()
 	return task, nil

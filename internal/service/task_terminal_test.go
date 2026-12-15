@@ -1,12 +1,14 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	"mfncanvas/internal/config"
+	"mfncanvas/internal/generation"
 	"mfncanvas/internal/model"
 	"mfncanvas/internal/protocol"
 )
@@ -42,24 +44,92 @@ func TestRecordTaskDiagnosticRedactsSecrets(t *testing.T) {
 
 func TestClassifyProviderCancellation(t *testing.T) {
 	declarative := &declarativeProtocolStub{meta: protocol.Metadata{DetachedPolling: true, Cancel: "POST /v1/tasks/{{taskId}}/cancel", Poll: "GET /v1/tasks/{{taskId}}"}}
-	if got := classifyProviderCancellation(declarative, "custom-video"); got != providerCancelDeclarative {
+	if got := classifyProviderCancellation(declarative, "custom-video", false); got != providerCancelDeclarative {
 		t.Fatalf("declarative=%s", got)
 	}
-	if got := classifyProviderCancellation(declarative, string(model.ChannelInterfaceVolcengineArkVideo)); got != providerCancelDeclarative {
-		t.Fatalf("volc declarative=%s", got)
+	if got := classifyProviderCancellation(declarative, string(model.ChannelInterfaceVolcengineArkVideo), true); got != providerCancelDeclarative {
+		t.Fatalf("pinned volc declarative=%s", got)
 	}
-	if got := classifyProviderCancellation(nil, string(model.ChannelInterfaceGeminiVeo)); got != providerCancelHandwrittenMissing {
+	if got := classifyProviderCancellation(declarative, string(model.ChannelInterfaceVolcengineArkVideo), false); got != providerCancelHandwritten {
+		t.Fatalf("unpinned volc handwritten=%s", got)
+	}
+	if got := classifyProviderCancellation(nil, string(model.ChannelInterfaceGeminiVeo), false); got != providerCancelHandwritten {
 		t.Fatalf("gemini=%s", got)
 	}
-	if got := classifyProviderCancellation(nil, string(model.ChannelInterfaceVolcengineArkSeedance25)); got != providerCancelHandwrittenMissing {
+	if got := classifyProviderCancellation(nil, string(model.ChannelInterfaceGeminiVeo), true); got != providerCancelUnsupported {
+		t.Fatalf("pinned gemini without adapter=%s", got)
+	}
+	if got := classifyProviderCancellation(nil, string(model.ChannelInterfaceVolcengineArkSeedance25), false); got != providerCancelHandwritten {
 		t.Fatalf("seedance=%s", got)
 	}
-	if got := classifyProviderCancellation(nil, "chat-completion"); got != providerCancelUnsupported {
+	if got := classifyProviderCancellation(nil, "chat-completion", false); got != providerCancelUnsupported {
 		t.Fatalf("chat=%s", got)
 	}
 	pollOnly := &declarativeProtocolStub{meta: protocol.Metadata{DetachedPolling: true, Poll: "GET /poll"}}
-	if got := classifyProviderCancellation(pollOnly, "custom-video"); got != providerCancelUnsupported {
+	if got := classifyProviderCancellation(pollOnly, "custom-video", false); got != providerCancelUnsupported {
 		t.Fatalf("poll only=%s", got)
+	}
+}
+
+func TestSubmitHandwrittenGenerationFailClosed(t *testing.T) {
+	_, err := submitHandwrittenGeneration(context.Background(), "video", generation.Input{
+		Mode:   "video",
+		Config: generation.Config{InterfaceType: string(model.ChannelInterfaceGeminiVeo), Model: "veo"},
+	})
+	if err == nil || !strings.Contains(err.Error(), "Gemini Veo") || !strings.Contains(err.Error(), "视频插件未安装") {
+		t.Fatalf("official video=%v", err)
+	}
+	_, err = submitHandwrittenGeneration(context.Background(), "audio", generation.Input{
+		Mode:   "audio",
+		Config: generation.Config{InterfaceType: string(model.ChannelInterfaceMiniMaxSpeech), Model: "speech"},
+	})
+	if err == nil || !strings.Contains(err.Error(), "不支持手写回退") {
+		t.Fatalf("minimax audio=%v", err)
+	}
+}
+
+func TestProviderRequestIsBillable(t *testing.T) {
+	cases := []struct {
+		method string
+		kind   string
+		want   bool
+	}{
+		{method: "POST", kind: "create", want: true},
+		{method: "post", kind: "poll", want: true},
+		{method: "POST", kind: "cancel", want: false},
+		{method: "POST", kind: "upload", want: false},
+		{method: "POST", kind: "cache-create", want: false},
+		{method: "POST", kind: "cache-delete", want: false},
+		{method: "GET", kind: "poll", want: false},
+		{method: "DELETE", kind: "cancel", want: false},
+		{method: "TASK", kind: "create", want: false},
+	}
+	for _, tc := range cases {
+		if got := providerRequestIsBillable(tc.method, tc.kind); got != tc.want {
+			t.Fatalf("providerRequestIsBillable(%q, %q)=%v want %v", tc.method, tc.kind, got, tc.want)
+		}
+	}
+}
+
+func TestMeasuredAudioOutputUsesDurationMsWithoutBytes(t *testing.T) {
+	ms, err := measuredAudioOutput(model.Task{ResultJSON: `{"audio":{"durationMs":90000}}`})
+	if err != nil || ms != 90000 {
+		t.Fatalf("ms=%d err=%v", ms, err)
+	}
+	if _, err := measuredAudioOutput(model.Task{ResultJSON: `{"audio":{"url":"https://cdn.example/a.mp3"}}`}); err == nil {
+		t.Fatal("missing duration should be uncertain")
+	}
+}
+
+func TestAdminRefundedBillingAction(t *testing.T) {
+	if got, err := adminRefundedBillingAction(model.BillingStatusSettled, "charge"); err != nil || got != "" {
+		t.Fatalf("settled got=%q err=%v", got, err)
+	}
+	if got, err := adminRefundedBillingAction(model.BillingStatusRefunded, "waive"); err != nil || got != refundedBillingWaive {
+		t.Fatalf("waive got=%q err=%v", got, err)
+	}
+	if _, err := adminRefundedBillingAction(model.BillingStatusRefunded, ""); err == nil {
+		t.Fatal("refunded order requires charge or waive")
 	}
 }
 
@@ -94,6 +164,20 @@ func TestMediaCheckpointRoundTripAndRetryDelay(t *testing.T) {
 	}
 	if decoded.Mode != "image" || len(decoded.Items) != 1 || decoded.Items[0].Reference.URL != checkpoint.Items[0].Reference.URL {
 		t.Fatalf("decoded=%+v", decoded)
+	}
+	checkpoint.RefundedBilling = refundedBillingCharge
+	checkpoint.Items[0].ResourceID = "tasks/task-1/result-abc"
+	checkpoint.Items[0].TempName = "result-abc"
+	encoded, err = encodeMediaCheckpoint(checkpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err = decodeMediaCheckpoint(&model.Task{MediaRecoveryJSON: encoded})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if decoded.RefundedBilling != refundedBillingCharge || decoded.Items[0].ResourceID != "tasks/task-1/result-abc" || decoded.Items[0].TempName != "result-abc" {
+		t.Fatalf("checkpoint fields=%+v", decoded)
 	}
 	failure := &mediaRecoveryError{stage: "download", retryable: true, cause: errors.New("connection reset")}
 	delay, ok := mediaRecoveryRetryDelay(decoded, failure, failure.cause)

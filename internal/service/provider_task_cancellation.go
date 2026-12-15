@@ -31,9 +31,9 @@ const (
 )
 
 const (
-	providerCancelDeclarative        = "declarative"
-	providerCancelHandwrittenMissing = "handwritten_missing"
-	providerCancelUnsupported        = "unsupported"
+	providerCancelDeclarative = "declarative"
+	providerCancelHandwritten = "handwritten"
+	providerCancelUnsupported = "unsupported"
 )
 
 var providerCancellationOnce sync.Once
@@ -79,21 +79,27 @@ func requestProviderCancellation(ctx context.Context, task *model.Task) error {
 		return markProviderCancellationUncertain(task, "上游未返回任务 ID，无法发送取消请求，费用待核对")
 	}
 	execCtx, input, adapter, protocolID, rebuildErr := rebuildTaskProtocolExecution(ctx, task)
-	mode := classifyProviderCancellation(adapter, protocolID)
-	if mode == providerCancelHandwrittenMissing {
-		return markProviderCancellationUncertain(task, "当前上游协议的专用取消客户端未接入，费用待核对")
+	mode := classifyProviderCancellation(adapter, protocolID, input.ProtocolPinned)
+	if rebuildErr != nil {
+		return markProviderCancellationUncertain(task, "读取上游取消配置失败，费用待核对："+truncateRunes(rebuildErr.Error(), 240))
 	}
-	if rebuildErr != nil || mode != providerCancelDeclarative {
-		message := "当前上游协议不支持取消，费用待核对"
-		if rebuildErr != nil {
-			message = "读取上游取消配置失败，费用待核对：" + truncateRunes(rebuildErr.Error(), 240)
-		}
-		return markProviderCancellationUncertain(task, message)
+	config := input.Config
+	if strings.TrimSpace(config.InterfaceType) == "" {
+		config.InterfaceType = protocolID
 	}
 	requestCtx, cancel := context.WithTimeout(context.WithoutCancel(execCtx), 30*time.Second)
 	defer cancel()
-	if err := cancelDeclarativeProviderTask(requestCtx, input, adapter, task.ProviderRequestID); err != nil {
-		return markProviderCancellationUncertain(task, "上游取消请求结果不明确，费用待核对："+truncateRunes(err.Error(), 240))
+	var cancelErr error
+	switch mode {
+	case providerCancelHandwritten:
+		cancelErr = cancelHandwrittenProviderTask(requestCtx, config, task.ProviderRequestID)
+	case providerCancelDeclarative:
+		cancelErr = cancelDeclarativeProviderTask(requestCtx, input, adapter, task.ProviderRequestID)
+	default:
+		return markProviderCancellationUncertain(task, "当前上游协议不支持取消，费用待核对")
+	}
+	if cancelErr != nil {
+		return markProviderCancellationUncertain(task, "上游取消请求结果不明确，费用待核对："+truncateRunes(cancelErr.Error(), 240))
 	}
 	log.Printf("provider cancellation requested id=%s upstream=%s", task.ID, task.ProviderRequestID)
 	return nil
@@ -107,18 +113,25 @@ func reconcileProviderCancellation(ctx context.Context, task *model.Task) error 
 		return markProviderCancellationUncertain(task, "上游取消状态长时间未确认，费用待核对")
 	}
 	execCtx, input, adapter, protocolID, err := rebuildTaskProtocolExecution(ctx, task)
-	mode := classifyProviderCancellation(adapter, protocolID)
-	if mode == providerCancelHandwrittenMissing {
-		return markProviderCancellationUncertain(task, "当前上游协议的专用取消客户端未接入，费用待核对")
+	mode := classifyProviderCancellation(adapter, protocolID, input.ProtocolPinned)
+	if err != nil {
+		return markProviderCancellationUncertain(task, "读取上游对账配置失败，费用待核对："+truncateRunes(err.Error(), 240))
 	}
-	if err != nil || mode != providerCancelDeclarative {
-		message := "读取上游对账配置失败，费用待核对"
-		if err != nil {
-			message += "：" + truncateRunes(err.Error(), 240)
-		}
-		return markProviderCancellationUncertain(task, message)
+	config := input.Config
+	if strings.TrimSpace(config.InterfaceType) == "" {
+		config.InterfaceType = protocolID
 	}
-	outcome, providerStatus, queryErr := queryDeclarativeProviderCancellation(execCtx, input, adapter, task.ProviderRequestID)
+	var outcome providerCancellationOutcome
+	var providerStatus string
+	var queryErr error
+	switch mode {
+	case providerCancelHandwritten:
+		outcome, providerStatus, queryErr = queryHandwrittenProviderCancellation(execCtx, config, task.ProviderRequestID)
+	case providerCancelDeclarative:
+		outcome, providerStatus, queryErr = queryDeclarativeProviderCancellation(execCtx, input, adapter, task.ProviderRequestID)
+	default:
+		return markProviderCancellationUncertain(task, "读取上游对账配置失败，费用待核对")
+	}
 	if queryErr != nil {
 		if task.ProviderCancelAttempts >= providerCancellationMaxAttempts-1 {
 			return markProviderCancellationUncertain(task, "连续查询上游取消状态失败，费用待核对："+truncateRunes(queryErr.Error(), 240))
@@ -185,27 +198,21 @@ func markProviderCancellationUncertain(task *model.Task, errorText string) error
 	return nil
 }
 
-func missingHandwrittenProviderCancel(protocolID string) bool {
-	switch model.ChannelInterfaceType(strings.ToLower(strings.TrimSpace(protocolID))) {
-	case model.ChannelInterfaceGeminiVeo,
-		model.ChannelInterfaceVolcengineArkVideo,
-		model.ChannelInterfaceVolcengineArkSeedance25,
-		model.ChannelInterfaceVolcengineArkAgentPlanVideo:
-		return true
-	default:
-		return false
-	}
+func supportsHandwrittenProviderCancellation(protocolID string) bool {
+	id := model.ChannelInterfaceType(strings.ToLower(strings.TrimSpace(protocolID)))
+	return id == model.ChannelInterfaceGeminiVeo || model.IsVolcengineArkVideoProtocol(id)
 }
 
-func classifyProviderCancellation(adapter protocol.Adapter, protocolID string) string {
+// classifyProviderCancellation：钉扎发行包优先走声明式 Cancel+Poll；未钉扎的 Gemini Veo / 方舟视频走手写取消。
+func classifyProviderCancellation(adapter protocol.Adapter, protocolID string, pinned bool) string {
+	if !pinned && supportsHandwrittenProviderCancellation(protocolID) {
+		return providerCancelHandwritten
+	}
 	if adapter != nil {
 		meta := adapter.Metadata()
-		if strings.TrimSpace(meta.Cancel) != "" && strings.TrimSpace(meta.Poll) != "" && (meta.DetachedPolling || missingHandwrittenProviderCancel(protocolID)) {
+		if strings.TrimSpace(meta.Cancel) != "" && strings.TrimSpace(meta.Poll) != "" && (meta.DetachedPolling || supportsHandwrittenProviderCancellation(protocolID)) {
 			return providerCancelDeclarative
 		}
-	}
-	if missingHandwrittenProviderCancel(protocolID) {
-		return providerCancelHandwrittenMissing
 	}
 	return providerCancelUnsupported
 }
@@ -231,46 +238,31 @@ func rebuildTaskProtocolExecution(ctx context.Context, task *model.Task) (contex
 	if err != nil {
 		return ctx, generation.Input{}, nil, protocolID, err
 	}
-	regCtx, regErr := ContextWithProtocolRegistry(ctx)
-	if regErr != nil {
-		return ctx, generation.Input{}, nil, protocolID, regErr
-	}
-	ctx = regCtx
+	// preparePinnedCanvasInput 经 resolveProviderConfig 重建渠道凭据与钉扎发行包。
+	ctx, genInput, row, genErr := preparePinnedCanvasInput(ctx, task, channel, row, mode)
+	protocolID = firstNonEmpty(strings.TrimSpace(genInput.Config.InterfaceType), strings.TrimSpace(row.Protocol), protocolID)
 	adapter, found := generation.DeclarativeProtocolAdapterForContext(ctx, protocolID)
 	if !found {
 		adapter = nil
 	}
-	genInput, genErr := generationInputForStoredTask(mode, channel, protocolID, exec)
+	if genErr != nil && adapter == nil {
+		if regCtx, regErr := ContextWithProtocolRegistry(context.Background()); regErr == nil {
+			if live, ok := generation.DeclarativeProtocolAdapterForContext(regCtx, protocolID); ok {
+				adapter = live
+			}
+		}
+	}
 	if genErr != nil {
 		return ctx, generation.Input{}, adapter, protocolID, genErr
 	}
 	return ctx, genInput, adapter, protocolID, nil
 }
 
-func generationInputForStoredTask(mode string, channel model.ModelChannel, protocolID string, exec taskExecEnvelope) (generation.Input, error) {
-	modelKey := strings.TrimSpace(exec.ModelKey)
-	input, err := generationInputFromChannelRequest(mode, channel, modelKey, protocolID, []byte(exec.RequestBody), exec.ContentType)
-	if err == nil {
-		return input, nil
-	}
-	return generation.Input{
-		Mode: mode,
-		Config: generation.Config{
-			ChannelID:       channel.ID,
-			ChannelModelKey: modelKey,
-			InterfaceType:   protocolID,
-			BaseURL:         strings.TrimSpace(channel.BaseURL),
-			APIKey:          strings.TrimSpace(channel.APIKey),
-			Model:           modelKey,
-		},
-	}, nil
-}
-
 func cancelDeclarativeProviderTask(ctx context.Context, input generation.Input, adapter protocol.Adapter, providerRequestID string) error {
 	if adapter == nil {
 		return errors.New("当前上游协议不支持取消")
 	}
-	request := generationInputToRequest(input)
+	request := protocolRequestFromInput(input)
 	transport := protocolTransportFromInput(input)
 	spec, err := adapter.BuildCancel(ctx, protocol.PollContext{
 		BaseURL: transport.BaseURL, Model: request.Model, Request: request, TaskID: providerRequestID,
@@ -286,7 +278,7 @@ func queryDeclarativeProviderCancellation(ctx context.Context, input generation.
 	if adapter == nil {
 		return "", "", errors.New("当前上游协议不支持取消状态查询")
 	}
-	state, err := pollDeclarativeProtocolTask(ctx, input, adapter, generationInputToRequest(input), providerRequestID)
+	state, err := pollDeclarativeProtocolTask(ctx, input, adapter, protocolRequestFromInput(input), providerRequestID)
 	if err != nil {
 		return "", "", err
 	}

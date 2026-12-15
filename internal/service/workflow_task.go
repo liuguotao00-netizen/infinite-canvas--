@@ -91,6 +91,7 @@ func ExecuteChannelModelWorkflow(ctx context.Context, actor model.AuthUser, chan
 		}
 		encoded, _ := json.Marshal(response)
 		logInput.ResponseBody = string(encoded)
+		logInput.TaskID = result.ID
 		SaveAICallLog(logInput)
 	}()
 	if provider == "comfyui" {
@@ -375,18 +376,18 @@ func createWorkflowTaskRecord(user model.AuthUser, id string, channel model.Mode
 		return errors.New("工作流用途无效")
 	}
 	exec := taskExecEnvelope{
-		ChannelID:   channel.ID,
-		ChannelName: channel.Name,
-		ModelKey:    modelName,
-		Source:      source,
-		SourceID:    strings.TrimSpace(input.SourceID),
-		NodeID:      strings.TrimSpace(input.NodeID),
+		ChannelID:    channel.ID,
+		ChannelName:  channel.Name,
+		ModelKey:     modelName,
+		Source:       source,
+		SourceID:     strings.TrimSpace(input.SourceID),
+		NodeID:       strings.TrimSpace(input.NodeID),
 		ClientTaskID: strings.TrimSpace(id),
-		Capability:  entry.Capability,
-		Protocol:    entry.Provider,
-		Mode:        entry.Capability,
-		Seconds:     strings.TrimSpace(input.VideoSeconds),
-		Size:        strings.TrimSpace(input.Size),
+		Capability:   entry.Capability,
+		Protocol:     entry.Provider,
+		Mode:         entry.Capability,
+		Seconds:      strings.TrimSpace(input.VideoSeconds),
+		Size:         strings.TrimSpace(input.Size),
 	}
 	inputJSON, err := withTaskExecEnvelope(map[string]any{
 		"workflow": true,
@@ -472,7 +473,7 @@ func finishWorkflowTask(taskID, status string, urls []string, failure string, ca
 	if len(captures) > 0 && captures[0] == nil {
 		return nil
 	}
-	logInput := AICallLogInput{UserID: userID, Endpoint: "/api/v1/tasks/" + taskID, Method: "TASK", ChannelID: channelID, RequestKind: model.AICallRequestKindCreate, StatusCode: 200}
+	logInput := AICallLogInput{UserID: userID, TaskID: taskID, Endpoint: "/api/v1/tasks/" + taskID, Method: "TASK", ChannelID: channelID, RequestKind: model.AICallRequestKindCreate, StatusCode: 200}
 	if status == "failed" {
 		logInput.StatusCode, logInput.Error = 0, failure
 	}

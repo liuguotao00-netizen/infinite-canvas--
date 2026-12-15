@@ -2,11 +2,16 @@ package service
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"math/rand/v2"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/google/uuid"
 
 	"mfncanvas/internal/model"
 	"mfncanvas/internal/protocol"
@@ -22,10 +27,20 @@ type mediaCheckpoint struct {
 	Attempts       int                   `json:"attempts"`
 	ManualAttempts int                   `json:"manualAttempts"`
 	LastManualAt   time.Time             `json:"lastManualAt"`
+	// RefundedBilling 是管理员恢复已退款订单时的计费决定：charge 补扣，waive 免除。
+	// 为空时，已退款订单交付成功后也不会自动补扣。
+	RefundedBilling string `json:"refundedBilling,omitempty"`
 }
 
+const (
+	refundedBillingCharge = "charge"
+	refundedBillingWaive  = "waive"
+)
+
 type mediaCheckpointItem struct {
-	Reference protocol.MediaReference `json:"reference"`
+	Reference  protocol.MediaReference `json:"reference"`
+	TempName   string                  `json:"tempName,omitempty"`
+	ResourceID string                  `json:"resourceId,omitempty"`
 }
 
 type mediaRecoveryError struct {
@@ -151,7 +166,10 @@ func saveDeclarativeMediaCheckpoint(task *model.Task, mode string, refs []protoc
 		if !remoteMediaURL(ref.URL) {
 			continue
 		}
-		checkpoint.Items = append(checkpoint.Items, mediaCheckpointItem{Reference: checkpointReference(ref)})
+		checkpoint.Items = append(checkpoint.Items, mediaCheckpointItem{
+			Reference:  checkpointReference(ref),
+			ResourceID: strings.TrimSpace(ref.ID),
+		})
 	}
 	if len(checkpoint.Items) == 0 {
 		return errors.New("上游没有可重新下载的地址")
@@ -293,7 +311,7 @@ func resumeUnifiedTaskMedia(ctx context.Context, task *model.Task, owner string)
 	for _, item := range checkpoint.Items {
 		refs = append(refs, item.Reference)
 	}
-	out, err := finishDeclarativeMediaResult(ctx, transport, checkpoint.Mode, task.ID, refs)
+	out, err := finishDeclarativeMediaResult(ctx, transport, checkpoint.Mode, refs)
 	if err != nil {
 		return handleMediaRecoveryFailure(task, owner, err)
 	}
@@ -370,4 +388,238 @@ func RecoverTaskMedia(userID, id string) (*model.Task, error) {
 		return nil, BadAuthRequest("任务不存在")
 	}
 	return next, nil
+}
+
+// AdminRecoverTaskMedia 由管理员把“作品已生成但保存失败”的任务重新排队保存。
+// 与用户重试不同：不受手动次数限制，重新给满自动重试窗口，并且可以处理已退款订单。
+// 订单已退款时必须明确选择补扣（charge）或免除（waive）。用户恢复不会重新扣费。
+func AdminRecoverTaskMedia(actor model.AuthUser, logID, refundedBilling string) (*model.Task, error) {
+	if err := requireAdminAuth(actor); err != nil {
+		return nil, err
+	}
+	logItem, err := repository.GetAICallLog(strings.TrimSpace(logID))
+	if err != nil {
+		return nil, err
+	}
+	if logItem == nil || strings.TrimSpace(logItem.TaskID) == "" {
+		return nil, BadAuthRequest("该请求没有关联任务")
+	}
+	task, err := repository.GetTask(logItem.TaskID)
+	if err != nil {
+		return nil, err
+	}
+	if task == nil {
+		return nil, BadAuthRequest("任务不存在")
+	}
+	if task.UserID != logItem.UserID {
+		return nil, BadAuthRequest("请求与任务归属不一致")
+	}
+	if strings.TrimSpace(task.MediaRecoveryJSON) == "" {
+		return nil, BadAuthRequest("该任务没有作品恢复信息，请改用查询上游或 URL 转存")
+	}
+	switch task.Status {
+	case model.TaskStatusQueued, model.TaskStatusRunning, model.TaskStatusSucceeded:
+		return task, nil
+	case model.TaskStatusFailed:
+	default:
+		return nil, BadAuthRequest("仅保存失败的作品可以恢复")
+	}
+	refundedBilling = strings.TrimSpace(refundedBilling)
+	if strings.TrimSpace(task.BillingOrderID) != "" {
+		order, orderErr := repository.GetBillingOrder(task.BillingOrderID)
+		if orderErr != nil {
+			return nil, orderErr
+		}
+		if order == nil || order.UserID != task.UserID || (order.TaskID != "" && order.TaskID != task.ID) {
+			return nil, BadAuthRequest("任务与计费订单归属不一致")
+		}
+		action, actionErr := adminRefundedBillingAction(order.Status, refundedBilling)
+		if actionErr != nil {
+			return nil, actionErr
+		}
+		refundedBilling = action
+	} else {
+		refundedBilling = ""
+	}
+	checkpoint, err := decodeMediaCheckpoint(task)
+	if err != nil {
+		return nil, err
+	}
+	checkpoint.Attempts = 0
+	checkpoint.StartedAt = time.Now()
+	checkpoint.RefundedBilling = refundedBilling
+	encoded, err := encodeMediaCheckpoint(checkpoint)
+	if err != nil {
+		return nil, err
+	}
+	if err := repository.RequeueTaskMediaRecovery(task, encoded); err != nil {
+		if errors.Is(err, repository.ErrTaskStateConflict) {
+			if latest, readErr := repository.GetTask(task.ID); readErr == nil && latest != nil && (latest.Status == model.TaskStatusQueued || latest.Status == model.TaskStatusRunning || latest.Status == model.TaskStatusSucceeded) {
+				return latest, nil
+			}
+			return nil, BadAuthRequest("任务状态已变化，请刷新后重试")
+		}
+		return nil, err
+	}
+	next, err := repository.GetTask(task.ID)
+	if err != nil {
+		return nil, err
+	}
+	if next == nil {
+		return nil, BadAuthRequest("任务不存在")
+	}
+	wakeTaskDispatcher()
+	return next, nil
+}
+
+func adminRefundedBillingAction(orderStatus, requested string) (string, error) {
+	if orderStatus != model.BillingStatusRefunded {
+		return "", nil
+	}
+	switch strings.TrimSpace(requested) {
+	case refundedBillingCharge, refundedBillingWaive:
+		return strings.TrimSpace(requested), nil
+	default:
+		return "", BadAuthRequest("原订单已退款，请选择恢复后补扣或免除扣费")
+	}
+}
+
+func mediaStagingDir() string {
+	return filepath.Join(filepath.Dir(localStorageDataDir()), "media-staging")
+}
+
+func mediaTempPath(name string) string {
+	name = strings.TrimSpace(name)
+	if !strings.HasPrefix(name, "result-") || filepath.Base(name) != name || strings.ContainsAny(name, `/\\`) {
+		return ""
+	}
+	return filepath.Join(mediaStagingDir(), name)
+}
+
+func stageTaskMediaBytes(data []byte) (string, error) {
+	if len(data) == 0 {
+		return "", errors.New("作品内容为空")
+	}
+	name := "result-" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	dir := mediaStagingDir()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, data, 0o640); err != nil {
+		return "", err
+	}
+	return name, nil
+}
+
+func materializeStagedMedia(taskID, tempName string, data []byte) (string, error) {
+	taskID = strings.TrimSpace(taskID)
+	tempName = strings.TrimSpace(tempName)
+	if taskID == "" || mediaTempPath(tempName) == "" {
+		return "", errors.New("暂存作品无效")
+	}
+	key := "tasks/" + taskID + "/" + tempName
+	if err := putLocalObject(key, data); err != nil {
+		return "", err
+	}
+	return key, nil
+}
+
+func removeStagedMedia(name string) {
+	if path := mediaTempPath(name); path != "" {
+		_ = os.Remove(path)
+	}
+}
+
+func readStagedOrStoredMedia(item mediaCheckpointItem) ([]byte, string, bool) {
+	if id := strings.TrimSpace(item.ResourceID); id != "" {
+		if path, err := localObjectPath(id); err == nil {
+			if data, readErr := os.ReadFile(path); readErr == nil && len(data) > 0 && len(data) <= maxProtocolResponseBytes {
+				return data, id, true
+			}
+		}
+	}
+	if path := mediaTempPath(item.TempName); path != "" {
+		if data, err := os.ReadFile(path); err == nil && len(data) > 0 && len(data) <= maxProtocolResponseBytes {
+			return data, item.ResourceID, true
+		}
+	}
+	return nil, "", false
+}
+
+func mediaItemFromCheckpoint(task *model.Task, rawURL string) (map[string]interface{}, bool) {
+	if task == nil || strings.TrimSpace(task.MediaRecoveryJSON) == "" {
+		return nil, false
+	}
+	checkpoint, err := decodeMediaCheckpoint(task)
+	if err != nil {
+		return nil, false
+	}
+	rawURL = strings.TrimSpace(rawURL)
+	for _, item := range checkpoint.Items {
+		if strings.TrimSpace(item.Reference.URL) != rawURL {
+			continue
+		}
+		data, resourceID, ok := readStagedOrStoredMedia(item)
+		if !ok {
+			return nil, false
+		}
+		mimeType := strings.TrimSpace(item.Reference.MIMEType)
+		if mimeType == "" {
+			mimeType = "application/octet-stream"
+		}
+		result := map[string]interface{}{
+			"dataUrl":  "data:" + mimeType + ";base64," + base64.StdEncoding.EncodeToString(data),
+			"url":      item.Reference.URL,
+			"mimeType": mimeType,
+			"bytes":    len(data),
+		}
+		if resourceID != "" {
+			result["resourceId"] = resourceID
+		}
+		if item.TempName != "" && resourceID == "" {
+			result["tempName"] = item.TempName
+		}
+		return result, true
+	}
+	return nil, false
+}
+
+func rememberRecoveredMedia(task *model.Task, items []interface{}) {
+	if task == nil || strings.TrimSpace(task.MediaRecoveryJSON) == "" || len(items) == 0 {
+		return
+	}
+	checkpoint, err := decodeMediaCheckpoint(task)
+	if err != nil {
+		return
+	}
+	changed := false
+	for index := range checkpoint.Items {
+		targetURL := strings.TrimSpace(checkpoint.Items[index].Reference.URL)
+		for _, raw := range items {
+			item, ok := raw.(map[string]interface{})
+			if !ok {
+				continue
+			}
+			if mapString(item, "url") != targetURL && mapString(item, "dataUrl") != targetURL {
+				continue
+			}
+			if id := strings.TrimSpace(mapString(item, "resourceId")); id != "" {
+				checkpoint.Items[index].ResourceID = id
+				if name := checkpoint.Items[index].TempName; name != "" {
+					removeStagedMedia(name)
+				}
+				checkpoint.Items[index].TempName = ""
+				changed = true
+			} else if name := strings.TrimSpace(mapString(item, "tempName")); name != "" && checkpoint.Items[index].TempName != name {
+				checkpoint.Items[index].TempName = name
+				changed = true
+			}
+			break
+		}
+	}
+	if !changed {
+		return
+	}
+	_ = saveMediaCheckpoint(task, checkpoint, firstNonEmpty(task.MediaStage, "download"))
 }
