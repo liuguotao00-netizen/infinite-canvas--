@@ -96,6 +96,11 @@ func New() *gin.Engine {
 	v1.GET("/model-catalog", gin.WrapF(handler.ModelCatalog))
 	v1.POST("/model-catalog", gin.WrapF(handler.ModelCatalog))
 	v1.POST("/model-catalog/quote", gin.WrapF(handler.ModelCatalogQuote))
+	v1.GET("/models", gin.WrapF(handler.PublicLogicalModels))
+	v1.POST("/models/available", gin.WrapF(handler.PublicLogicalModelsAvailable))
+	v1.POST("/models/:id/quote", func(c *gin.Context) {
+		handler.QuoteLogicalModel(c.Writer, c.Request, c.Param("id"))
+	})
 	v1.GET("/videos/:id", func(c *gin.Context) {
 		handler.AIVideo(c.Writer, c.Request, c.Param("id"))
 	})
@@ -267,6 +272,19 @@ func New() *gin.Engine {
 		handler.AdminSetPluginAvailability(c.Writer, c.Request, c.Param("id"))
 	})
 	handler.RegisterRequestProtocolAdminRoutes(admin)
+	admin.GET("/logical-models", gin.WrapF(handler.AdminLogicalModels))
+	admin.POST("/logical-models", func(c *gin.Context) {
+		handler.AdminSaveLogicalModel(c.Writer, c.Request, "")
+	})
+	admin.PATCH("/logical-models/:id", func(c *gin.Context) {
+		handler.AdminSaveLogicalModel(c.Writer, c.Request, c.Param("id"))
+	})
+	admin.DELETE("/logical-models/:id", func(c *gin.Context) {
+		handler.AdminDeleteLogicalModel(c.Writer, c.Request, c.Param("id"))
+	})
+	admin.POST("/logical-models/:id/simulate", func(c *gin.Context) {
+		handler.AdminSimulateLogicalModelRoute(c.Writer, c.Request, c.Param("id"))
+	})
 	admin.GET("/channels/models/bindable-protocols", gin.WrapF(handler.AdminChannelModelBindableProtocols))
 	admin.GET("/channels/models", gin.WrapF(handler.AdminAllChannelModels))
 	admin.GET("/channels/models/health", gin.WrapF(handler.AdminChannelModelsHealth))
@@ -282,6 +300,9 @@ func New() *gin.Engine {
 	})
 	admin.DELETE("/channels/model-capability-templates/:id", func(c *gin.Context) {
 		handler.AdminCapabilityTemplateByID(c.Writer, c.Request, c.Param("id"))
+	})
+	admin.GET("/channels/:id/protocol-suggestion", func(c *gin.Context) {
+		handler.AdminChannelProtocolSuggestion(c.Writer, c.Request, c.Param("id"))
 	})
 	admin.GET("/channels/:id/catalog-status", func(c *gin.Context) {
 		handler.AdminChannelCatalogStatus(c.Writer, c.Request, c.Param("id"))

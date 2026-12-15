@@ -26,6 +26,24 @@ func AdminChannelModelsHealth(w http.ResponseWriter, r *http.Request) {
 	OK(w, report)
 }
 
+func AdminChannelProtocolSuggestion(w http.ResponseWriter, r *http.Request, channelID string) {
+	if r.Method != http.MethodGet {
+		FailWithStatus(w, http.StatusMethodNotAllowed, "方法不允许")
+		return
+	}
+	user, ok := service.UserFromContext(r.Context())
+	if !ok {
+		Fail(w, "未登录或权限不足")
+		return
+	}
+	result, err := service.AdminChannelProtocolSuggestion(user, strings.TrimSpace(channelID), r.URL.Query().Get("providerModelKey"), r.URL.Query().Get("capability"))
+	if err != nil {
+		FailError(w, err)
+		return
+	}
+	OK(w, result)
+}
+
 func AdminChannelModelBindableProtocols(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		FailWithStatus(w, http.StatusMethodNotAllowed, "方法不允许")
