@@ -62,65 +62,68 @@ export function useSmsSettings({ token, settings, applySettings }: UseSmsSetting
         });
     };
 
-    const save = async (editorMode: EditorMode) => {
-        if (!token) return;
-        let payload: AdminSmsSettingsSavePayload | null = null;
-        if (editorMode === "json") {
-            try {
-                const parsed = JSON.parse(jsonText) as Partial<AdminSmsSettingsSavePayload>;
-                if (typeof parsed.enabled !== "boolean" || !parsed.sms) {
-                    message.error("JSON 须包含 enabled（布尔）与 sms 对象");
+    const save = useCallback(
+        async (editorMode: EditorMode) => {
+            if (!token || isSaving) return;
+            let payload: AdminSmsSettingsSavePayload | null = null;
+            if (editorMode === "json") {
+                try {
+                    const parsed = JSON.parse(jsonText) as Partial<AdminSmsSettingsSavePayload>;
+                    if (typeof parsed.enabled !== "boolean" || !parsed.sms) {
+                        message.error("JSON 须包含 enabled（布尔）与 sms 对象");
+                        return;
+                    }
+                    payload = {
+                        enabled: parsed.enabled,
+                        sms: normalizeAdminSmsAuth(parsed.sms),
+                    };
+                } catch {
+                    message.error("短信配置 JSON 格式不正确");
                     return;
                 }
-                payload = {
-                    enabled: parsed.enabled,
-                    sms: normalizeAdminSmsAuth(parsed.sms),
-                };
-            } catch {
-                message.error("短信配置 JSON 格式不正确");
-                return;
+            } else {
+                try {
+                    const values = await smsForm.validateFields();
+                    payload = toSavePayload(values);
+                } catch {
+                    message.error("请检查表单填写");
+                    return;
+                }
             }
-        } else {
-            try {
-                const values = await smsForm.validateFields();
-                payload = toSavePayload(values);
-            } catch {
-                message.error("请检查表单填写");
-                return;
-            }
-        }
 
-        const draftSms = payload.sms;
-        setIsSaving(true);
-        try {
-            const saved = normalizeSettings(await saveAdminSmsSettings(token, payload));
-            const mergedSms = mergeSmsAuthAfterSave(draftSms, saved.private.auth.sms);
-            const nextValues: AdminSmsSettingsFormValues = {
-                enabled: saved.public.auth.sms.enabled === true,
-                sms: mergedSms,
-            };
-            smsForm.setFieldsValue(nextValues);
-            setJsonText(JSON.stringify(toSavePayload(nextValues), null, 2));
-            applySettings(
-                normalizeSettings({
-                    ...saved,
-                    private: {
-                        ...saved.private,
-                        auth: { sms: mergedSms },
-                    },
-                }),
-            );
-            await useConfigStore
-                .getState()
-                .loadPublicSettings()
-                .catch(() => undefined);
-            message.success("短信设置已保存");
-        } catch (error) {
-            message.error(error instanceof Error ? error.message : "保存失败");
-        } finally {
-            setIsSaving(false);
-        }
-    };
+            const draftSms = payload.sms;
+            setIsSaving(true);
+            try {
+                const saved = normalizeSettings(await saveAdminSmsSettings(token, payload));
+                const mergedSms = mergeSmsAuthAfterSave(draftSms, saved.private.auth.sms);
+                const nextValues: AdminSmsSettingsFormValues = {
+                    enabled: saved.public.auth.sms.enabled === true,
+                    sms: mergedSms,
+                };
+                smsForm.setFieldsValue(nextValues);
+                setJsonText(JSON.stringify(toSavePayload(nextValues), null, 2));
+                applySettings(
+                    normalizeSettings({
+                        ...saved,
+                        private: {
+                            ...saved.private,
+                            auth: { sms: mergedSms },
+                        },
+                    }),
+                );
+                await useConfigStore
+                    .getState()
+                    .loadPublicSettings()
+                    .catch(() => undefined);
+                message.success("短信设置已保存");
+            } catch (error) {
+                message.error(error instanceof Error ? error.message : "保存失败");
+            } finally {
+                setIsSaving(false);
+            }
+        },
+        [applySettings, isSaving, jsonText, message, smsForm, token],
+    );
 
     const toggleMode = (nextMode: EditorMode, currentMode: EditorMode) => {
         if (nextMode === "json") {

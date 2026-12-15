@@ -1,7 +1,7 @@
 "use client";
 
 import { Button, Input, InputNumber } from "antd";
-import { Check, Plus } from "lucide-react";
+import { Check, Plus, X } from "lucide-react";
 import { useId, useState } from "react";
 
 import type { AdminImageCapabilityConfig } from "@/lib/admin-image-capability";
@@ -63,10 +63,6 @@ export function AdminImageSizePresetsEditor({
             return { tier, ratio, width: 0, height: 0, size: "" };
         }
     };
-    const toggleTier = (tier: ImageResolutionTier, ratios: string[], enabled: boolean) => {
-        if (disabled) return;
-        update(tier, enabled ? ratios : []);
-    };
     const update = (tier: ImageResolutionTier, ratios: string[]) => {
         if (disabled) return false;
         try {
@@ -117,20 +113,20 @@ export function AdminImageSizePresetsEditor({
         }
     };
     const mappings = (
-        <details className="image-size-mappings" open={presets.some((preset) => !preset.width || !preset.height || !preset.size) || undefined}>
-            <summary>
-                配置画幅与精确像素 <span>{presets.length} 项映射</span>
-            </summary>
-            <p className="image-size-editor-intro">点选支持的比例，再次点击可移除。已有精确尺寸保持不变，有换算规则时自动填入。</p>
+        <section className="image-size-mappings" aria-labelledby={`${id}-mappings-title`}>
+            <header className="image-size-mappings-heading" id={`${id}-mappings-title`}>
+                <strong>配置画幅与精确像素</strong>
+                <span>{presets.length} 项映射</span>
+            </header>
             {IMAGE_RESOLUTIONS.map((tier) => {
                 const items = presets.filter((preset) => preset.tier === tier);
                 const ratios = [...new Set([...(allowedRatios ?? IMAGE_RATIOS), ...items.map((item) => item.ratio)])];
                 return (
                     <section key={tier} className={`image-size-preset-group${grouped ? "" : " is-ungrouped"}`} aria-labelledby={grouped ? `${id}-${tier}-title` : undefined}>
                         {grouped ? (
-                            <header className="image-size-preset-heading">
-                                <div className="image-size-preset-heading-label">
-                                    <strong id={`${id}-${tier}-title`}>{tier.toUpperCase()}</strong>
+                            <header className="image-size-tier-bar">
+                                <div className="image-size-tier-bar-title" id={`${id}-${tier}-title`}>
+                                    <strong>{tier.toUpperCase()}</strong>
                                     <span>{items.length ? `${items.length} 个比例` : "未启用"}</span>
                                 </div>
                                 {!items.length && DEFAULT_IMAGE_RATIOS.some((ratio) => ratios.includes(ratio)) ? (
@@ -156,18 +152,24 @@ export function AdminImageSizePresetsEditor({
                                 </p>
                             ) : null}
                             {imageResolutionUsesQuality(profile) && !imageTierAvailable(profile, tier) ? <p className="image-size-hint">需先配置此档位对应的质量值，用户端才会开放。</p> : null}
-                            <div className="image-size-preset-options" role="group" aria-label={grouped ? `${tier.toUpperCase()} 支持的宽高比` : "支持的宽高比"}>
-                                {ratios.map((ratio) => {
-                                    const selected = items.find((item) => item.ratio === ratio);
-                                    const dimensions = selected || candidate(tier, ratio);
-                                    return (
-                                        <div key={ratio} className="image-size-preset-option-wrap">
+                            <div className="image-size-field image-size-field--ratios">
+                                <div className="image-size-field-label">画幅</div>
+                                <div className="image-size-ratio-chips" role="group" aria-label={grouped ? `${tier.toUpperCase()} 支持的宽高比` : "支持的宽高比"}>
+                                    {ratios.map((ratio) => {
+                                        const selected = items.some((item) => item.ratio === ratio);
+                                        const preview = candidate(tier, ratio);
+                                        return (
                                             <button
+                                                key={ratio}
                                                 type="button"
                                                 disabled={disabled}
-                                                aria-pressed={Boolean(selected)}
-                                                className="image-size-preset-option"
-                                                title={`${ratio}${dimensions.width && dimensions.height ? ` · ${dimensions.width} × ${dimensions.height} px` : ""}`}
+                                                aria-pressed={selected}
+                                                className="image-size-ratio-chip"
+                                                title={
+                                                    preview.width && preview.height
+                                                        ? `${ratio} · ${preview.width}×${preview.height}px${selected ? " · 点击取消" : " · 点击启用"}`
+                                                        : `${ratio}${selected ? " · 点击取消" : " · 点击启用"}`
+                                                }
                                                 onClick={() =>
                                                     update(
                                                         tier as ImageResolutionTier,
@@ -175,31 +177,68 @@ export function AdminImageSizePresetsEditor({
                                                     )
                                                 }
                                             >
-                                                <span className="image-size-preset-option-label">
-                                                    <span>{ratio}</span>
-                                                    {selected ? <Check size={12} aria-hidden /> : <Plus size={12} aria-hidden />}
-                                                </span>
-                                                <small>{dimensions.width && dimensions.height ? `${dimensions.width} × ${dimensions.height}` : "设置尺寸"}</small>
+                                                <span>{ratio}</span>
+                                                {selected ? <Check size={12} aria-hidden /> : null}
                                             </button>
-                                            {selected ? (
-                                                <div className="image-size-preset-dimensions">
-                                                    <label>
-                                                        <span>宽</span>
-                                                        <InputNumber controls={false} min={1} precision={0} value={selected.width || null} disabled={disabled} onChange={(value) => editDimensions(tier as ImageResolutionTier, ratio, "width", value)} />
-                                                    </label>
-                                                    <span aria-hidden>×</span>
-                                                    <label>
-                                                        <span>高</span>
-                                                        <InputNumber controls={false} min={1} precision={0} value={selected.height || null} disabled={disabled} onChange={(value) => editDimensions(tier as ImageResolutionTier, ratio, "height", value)} />
-                                                    </label>
-                                                </div>
-                                            ) : null}
-                                        </div>
-                                    );
-                                })}
+                                        );
+                                    })}
+                                </div>
                             </div>
+                            {items.length ? (
+                                <div className="image-size-field image-size-field--pixels">
+                                    <div className="image-size-field-label">精确像素</div>
+                                    <div className="image-size-pixel-table" role="table" aria-label={grouped ? `${tier.toUpperCase()} 画幅像素` : "画幅像素"}>
+                                        <div className="image-size-pixel-row image-size-pixel-row--head" role="row">
+                                            <span role="columnheader">画幅</span>
+                                            <span role="columnheader">宽</span>
+                                            <span role="columnheader">高</span>
+                                            <span className="image-size-pixel-row-action" role="columnheader" aria-hidden />
+                                        </div>
+                                        {items.map((item) => (
+                                            <div key={item.ratio} className="image-size-pixel-row" role="row">
+                                                <span className="image-size-pixel-ratio" role="rowheader">
+                                                    {item.ratio}
+                                                </span>
+                                                <InputNumber
+                                                    className="image-size-pixel-input"
+                                                    controls={false}
+                                                    min={1}
+                                                    precision={0}
+                                                    value={item.width || null}
+                                                    disabled={disabled}
+                                                    aria-label={`${grouped ? tier.toUpperCase() + " " : ""}${item.ratio} 宽度像素`}
+                                                    onChange={(value) => editDimensions(tier as ImageResolutionTier, item.ratio, "width", value)}
+                                                />
+                                                <InputNumber
+                                                    className="image-size-pixel-input"
+                                                    controls={false}
+                                                    min={1}
+                                                    precision={0}
+                                                    value={item.height || null}
+                                                    disabled={disabled}
+                                                    aria-label={`${grouped ? tier.toUpperCase() + " " : ""}${item.ratio} 高度像素`}
+                                                    onChange={(value) => editDimensions(tier as ImageResolutionTier, item.ratio, "height", value)}
+                                                />
+                                                <button
+                                                    type="button"
+                                                    className="image-size-pixel-remove"
+                                                    disabled={disabled}
+                                                    aria-label={`移除 ${item.ratio}`}
+                                                    onClick={() => update(tier as ImageResolutionTier, items.filter((row) => row.ratio !== item.ratio).map((row) => row.ratio))}
+                                                >
+                                                    <X size={14} aria-hidden />
+                                                </button>
+                                            </div>
+                                        ))}
+                                    </div>
+                                </div>
+                            ) : (
+                                <p className="image-size-hint image-size-hint--inline">尚未勾选画幅，可点「选择常用比例」快速开始。</p>
+                            )}
                             {allowCustomRatio ? (
-                                <div className="image-size-preset-add">
+                                <div className="image-size-field image-size-field--add image-size-preset-add">
+                                    <div className="image-size-field-label">自定义</div>
+                                    <div className="image-size-preset-add-controls">
                                     <Input
                                         aria-invalid={Boolean(errors[tier as ImageResolutionTier])}
                                         disabled={disabled}
@@ -218,6 +257,7 @@ export function AdminImageSizePresetsEditor({
                                     <Button disabled={disabled || !drafts[tier as ImageResolutionTier]?.trim()} icon={<Plus size={14} />} onClick={() => addRatio(tier as ImageResolutionTier)} aria-label={`添加 ${tier} 比例`}>
                                         添加
                                     </Button>
+                                    </div>
                                 </div>
                             ) : null}
                             {errors[tier as ImageResolutionTier] ? (
@@ -229,7 +269,7 @@ export function AdminImageSizePresetsEditor({
                     </section>
                 );
             })}
-        </details>
+        </section>
     );
     return (
         <div className="image-size-presets-editor">

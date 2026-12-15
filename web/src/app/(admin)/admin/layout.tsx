@@ -18,7 +18,6 @@ import {
     KeyOutlined,
     LogoutOutlined,
     MessageOutlined,
-    MobileOutlined,
     NotificationOutlined,
     PartitionOutlined,
     PictureOutlined,
@@ -38,7 +37,7 @@ import { usePathname, useRouter } from "next/navigation";
 import type { ReactNode } from "react";
 import { useEffect, useMemo, useState } from "react";
 
-import { AccountCenterModal } from "@/components/layout/account-center-modal";
+import { AccountCenterModal } from "@/components/layout/account-center-modal-lazy";
 import { UserStatusActions } from "@/components/layout/user-status-actions";
 import { BRAND_LOGO_URL, BRAND_NAME } from "@/constant/brand";
 import { adminLayoutStyle } from "@/lib/app-theme";
@@ -87,6 +86,7 @@ const adminMenuGroups = [
         children: [
             { key: "/admin/channels", label: "渠道管理", icon: <ApiOutlined />, title: "渠道管理" },
             { key: "/admin/models", label: "模型管理", icon: <ThunderboltOutlined />, title: "模型管理" },
+            { key: "/admin/logical-models", label: "前台模型", icon: <PartitionOutlined />, title: "前台模型" },
             { key: "/admin/plugins", label: "插件管理", icon: <ClusterOutlined />, title: "插件管理" },
             { key: "/admin/request-protocols", label: "请求协议", icon: <ApiOutlined />, title: "请求协议" },
         ],
@@ -106,9 +106,8 @@ const adminMenuGroups = [
         key: "system",
         label: "登录管理",
         children: [
-            { key: "/admin/settings", label: "登录设置", icon: <SettingOutlined />, title: "登录设置" },
-            { key: "/admin/features", label: "功能开关", icon: <SafetyOutlined />, title: "功能开关" },
-            { key: "/admin/sms-login", label: "短信登录", icon: <MobileOutlined />, title: "短信登录" },
+            { key: "/admin/settings", label: "登录与注册", icon: <SettingOutlined />, title: "登录与注册" },
+            { key: "/admin/features", label: "功能开放", icon: <SafetyOutlined />, title: "功能开放" },
             { key: "/admin/audit-events", label: "审计日志", icon: <FileSearchOutlined />, title: "审计日志" },
         ],
     },

@@ -5,6 +5,15 @@ import type { EditorForm, ImageOutputTierForm, TierForm, TokenRuleForm } from ".
 
 const defaultImageOutputTier = (): ImageOutputTierForm => ({ maxPixels: 1024 * 1024, unitPrice: 0 });
 
+function normalizeTierSelector(selector?: Record<string, string>): Record<string, string> {
+    const out: Record<string, string> = {};
+    for (const [key, value] of Object.entries(selector || {})) {
+        const text = String(value ?? "").trim();
+        if (text) out[key] = text;
+    }
+    return out;
+}
+
 function imageOutputTiersFromPricing(
     tiers: { maxPixels?: number; unitPriceMicrocredits?: number }[] | undefined,
     fallbackUnitPrice = 0,
@@ -27,7 +36,7 @@ function imageOutputTiersToPayload(tiers: ImageOutputTierForm[] | undefined) {
 export function emptyTier(billingMode = "fixed_request"): TierForm {
     return {
         name: "默认",
-        selectorJson: "",
+        selector: {},
         providerModelKey: "",
         billingMode,
         unitPrice: 0,
@@ -67,7 +76,7 @@ function tierFromDetail(tier: AdminChannelModelPriceTier, defaultBilling: string
     return {
         id: tier.id,
         name: tier.name || "默认",
-        selectorJson: tier.selectorJson || "",
+        selector: normalizeTierSelector(tier.selector),
         providerModelKey: tier.providerModelKey || "",
         billingMode,
         unitPrice: (tier.unitPriceMicrocredits || 0) / ADMIN_CREDIT_SCALE,
@@ -119,7 +128,7 @@ export function detailToForm(detail: AdminChannelModelDetail): EditorForm {
             ? detail.capabilityConfig
             : emptyCapabilityConfig();
     return {
-        displayName: detail.displayName || detail.modelKey,
+        displayName: detail.displayName?.trim() || "未分类",
         description: detail.description || "",
         providerModelKey: detail.providerModelKey || "",
         channelLabel: detail.channelLabel || "",
@@ -143,7 +152,7 @@ export function tierToPayload(tier: TierForm, index: number, defaultBilling: str
     const item: AdminChannelModelPriceTier = {
         ...(tier.id ? { id: tier.id } : {}),
         name: (tier.name || "默认").trim(),
-        selectorJson: (tier.selectorJson || "").trim(),
+        selector: normalizeTierSelector(tier.selector),
         providerModelKey: (tier.providerModelKey || "").trim(),
         billingMode,
         unitPriceMicrocredits: Math.round((Number(tier.unitPrice) || 0) * ADMIN_CREDIT_SCALE),

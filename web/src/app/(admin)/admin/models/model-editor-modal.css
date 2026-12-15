@@ -83,8 +83,188 @@
 
 .admin-model-editor-tab-content {
     display: grid;
-    gap: 16px;
+    gap: 20px;
     padding: 16px 24px 24px;
+}
+
+/* —— 能力与参数（对齐影策 CapabilitySections） —— */
+
+.admin-capability-sections-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 12px;
+    margin-bottom: 12px;
+    padding-bottom: 12px;
+    border-bottom: 1px solid color-mix(in srgb, currentColor 10%, transparent);
+}
+
+.admin-capability-sections-protocol {
+    max-width: 100%;
+    font-size: 12px;
+    line-height: 1.45;
+    opacity: 0.65;
+    overflow-wrap: anywhere;
+}
+
+.admin-capability-sections-protocol code {
+    margin-inline-start: 8px;
+    font-size: 11px;
+    opacity: 0.85;
+}
+
+.admin-model-editor-section-content {
+    display: grid;
+    min-width: 0;
+    gap: 12px;
+}
+
+.admin-model-editor-section-stacked.admin-model-editor-parameters {
+    gap: 8px;
+}
+
+.admin-capability-block-heading {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 600;
+    line-height: 1.35;
+}
+
+.admin-capability-block-hint {
+    margin: 0;
+    font-size: 12px;
+    line-height: 1.5;
+    opacity: 0.55;
+}
+
+.admin-capability-lead {
+    margin: 0;
+    font-size: 13px;
+    line-height: 1.55;
+    opacity: 0.62;
+}
+
+.admin-capability-workspace {
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+    min-width: 0;
+}
+
+.admin-capability-workspace--solo {
+    max-width: 920px;
+}
+
+.admin-capability-workspace__main {
+    min-width: 0;
+}
+
+.admin-capability-workspace__aside {
+    min-width: 0;
+}
+
+@media (min-width: 1080px) {
+    .admin-capability-workspace {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(420px, 480px);
+        gap: 0;
+        align-items: start;
+    }
+
+    .admin-capability-workspace__main {
+        padding-right: 28px;
+        border-right: 1px solid color-mix(in srgb, currentColor 10%, transparent);
+    }
+
+    .admin-capability-workspace__aside {
+        padding-left: 24px;
+    }
+}
+
+.admin-capability-inline-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px 16px;
+}
+
+.admin-capability-step-stack,
+.admin-capability-panel-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    min-width: 0;
+}
+
+.admin-capability-panel {
+    border: 1px solid color-mix(in srgb, currentColor 11%, transparent);
+    border-radius: 12px;
+    background: color-mix(in srgb, currentColor 2.5%, transparent);
+    overflow: hidden;
+}
+
+.admin-capability-panel__head {
+    padding: 14px 16px 10px;
+    border-bottom: 1px solid color-mix(in srgb, currentColor 8%, transparent);
+}
+
+.admin-capability-panel__head h3 {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 650;
+    line-height: 1.35;
+}
+
+.admin-capability-panel__head p {
+    margin: 4px 0 0;
+    font-size: 12px;
+    line-height: 1.45;
+    opacity: 0.55;
+}
+
+.admin-capability-panel__body {
+    display: grid;
+    gap: 14px;
+    padding: 14px 16px 16px;
+    min-width: 0;
+}
+
+.admin-capability-step-badge {
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    border-radius: 7px;
+    background: color-mix(in srgb, var(--ant-color-primary, #1677ff) 18%, transparent);
+    color: var(--ant-color-primary, #1677ff);
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 1;
+}
+
+.admin-model-capability-preview {
+    min-width: 0;
+}
+
+.admin-model-capability-preview__title {
+    align-items: center;
+    gap: 8px;
+    margin: 0 0 12px;
+    font-size: 13px;
+    font-weight: 650;
+    line-height: 1.35;
+    opacity: 0.88;
+}
+
+.admin-model-capability-preview__frame {
+    min-width: 0;
+    border-radius: 12px;
+    border: 1px solid;
+    padding: 14px;
 }
 
 .admin-model-editor-modal .admin-model-capability-preview fieldset:disabled .ant-input,
@@ -165,37 +345,59 @@
 
 .admin-capability-reference-card {
     min-width: 0;
-    border: 1px solid color-mix(in srgb, currentColor 12%, transparent);
-    border-radius: 8px;
+    border: 1px solid color-mix(in srgb, currentColor 11%, transparent);
+    border-radius: 12px;
     background: color-mix(in srgb, currentColor 2.5%, transparent);
-    padding: 10px 12px;
+    padding: 14px 16px 16px;
 }
 
 .admin-capability-reference-card-heading {
     min-width: 0;
-    margin-bottom: 6px;
-    padding-bottom: 6px;
+    margin-bottom: 12px;
+    padding-bottom: 10px;
     border-bottom: 1px solid color-mix(in srgb, currentColor 8%, transparent);
 }
 
-.admin-capability-reference-card-heading h3 {
+.admin-capability-reference-card-title,
+.admin-capability-protocol-card-title {
+    display: inline-flex;
+    min-width: 0;
+    max-width: 100%;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 8px;
     margin: 0;
-    font-size: 12px;
+    font-size: 14px;
     font-weight: 650;
-    line-height: 1.4;
+    line-height: 1.35;
 }
 
-.admin-capability-reference-card-heading p {
-    margin: 2px 0 0;
-    opacity: 0.55;
-    font-size: 11px;
-    line-height: 1.45;
+.admin-capability-card-help {
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    margin: 0;
+    margin-inline-start: 2px;
+    padding: 2px;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font-size: 15px;
+    line-height: 1;
+    cursor: help;
+    opacity: 0.45;
+}
+
+.admin-capability-card-help:hover,
+.admin-capability-card-help:focus-visible {
+    opacity: 0.85;
 }
 
 .admin-capability-reference-fields {
     display: grid;
     min-width: 0;
-    gap: 6px;
+    gap: 10px;
 }
 
 .admin-capability-field {

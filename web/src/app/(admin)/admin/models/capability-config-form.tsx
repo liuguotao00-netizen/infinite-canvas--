@@ -9,7 +9,6 @@ import { BooleanField, Field, NumberField, ParameterField, ReferenceCard, Sectio
 import { JsonTextModalButton } from "./json-text-modal";
 import { AdminImageParametersPanel, emptyAdminImageCapability } from "./admin-image-parameter-fields";
 import { mergeImageCapabilityIntoRecord, imageCapabilityFromRecord } from "@/lib/admin-image-capability-bridge";
-import { normalizeLegacyImageResolutionConfig } from "@/lib/admin-image-capability-normalize";
 import { imageSizeConfigWithPresets, imageSizePresets } from "@/lib/image-size-presets";
 import { resolveImageParameters, type ImageParameter } from "@/lib/image-parameters";
 import { officialVideoCapabilityPreset } from "@/lib/official-video-capability-preset";
@@ -235,7 +234,7 @@ function buildImageStringList(values: unknown, currentDefault: unknown): { value
     return { values: list, default: list.includes(fallback) ? fallback : list[0] };
 }
 
-function sanitizeImageCapabilityConfig(config: Record<string, any>, protocol?: string): Record<string, any> {
+function sanitizeImageCapabilityConfig(config: Record<string, any>): Record<string, any> {
     if (!config.image || typeof config.image !== "object") return config;
     const stored = imageCapabilityFromRecord(config);
     if (!stored) return config;
@@ -249,20 +248,20 @@ function sanitizeImageCapabilityConfig(config: Record<string, any>, protocol?: s
         });
         return next as Record<string, any>;
     }
-    let normalized = normalizeLegacyImageResolutionConfig(protocol, { ...stored, parameters: undefined });
+    const image = { ...stored, parameters: undefined };
     const size =
-        normalized.size.parameter === "none"
-            ? { ...normalized.size, values: [], presets: undefined, default: "auto", allowCustom: false }
-            : imageSizeConfigWithPresets(normalized, imageSizePresets(normalized));
-    const quality = buildImageStringList(normalized.quality.values, normalized.quality.default);
-    const resolution = buildImageStringList(normalized.resolution.values, normalized.resolution.default);
-    const maxOutputs = Math.max(1, Math.min(15, Math.floor(Number(normalized.maxOutputs) || 1)));
+        image.size.parameter === "none"
+            ? { ...image.size, values: [], presets: undefined, default: "auto", allowCustom: false }
+            : imageSizeConfigWithPresets(image, imageSizePresets(image));
+    const quality = buildImageStringList(image.quality.values, image.quality.default);
+    const resolution = buildImageStringList(image.resolution.values, image.resolution.default);
+    const maxOutputs = Math.max(1, Math.min(15, Math.floor(Number(image.maxOutputs) || 1)));
     return mergeImageCapabilityIntoRecord(config, {
-        ...normalized,
+        ...image,
         parameters: undefined,
         size,
-        quality: { supported: normalized.quality.supported, values: quality.values, default: quality.default || "auto" },
-        resolution: { supported: normalized.resolution.supported, values: resolution.values, default: resolution.default || "auto" },
+        quality: { supported: image.quality.supported, values: quality.values, default: quality.default || "auto" },
+        resolution: { supported: image.resolution.supported, values: resolution.values, default: resolution.default || "auto" },
         maxOutputs,
     }) as Record<string, any>;
 }
@@ -280,13 +279,12 @@ function sanitizeCapabilityConfig(
     config: Record<string, any>,
     modelKey?: string,
     videoModes?: Record<string, Record<string, VideoModeSpec>>,
-    protocol?: string,
 ): Record<string, any> {
     switch (capability) {
         case "video":
             return sanitizeVideoCapabilityConfig(config, modelKey, videoModes);
         case "image":
-            return sanitizeImageCapabilityConfig(config, protocol);
+            return sanitizeImageCapabilityConfig(config);
         case "text":
             return sanitizeTextCapabilityConfig(config);
         default:
@@ -332,7 +330,7 @@ export function CapabilityConfigForm({ section, capability, protocol, modelKey, 
     const patch = (mutator: (draft: Record<string, any>) => void) => {
         const draft = parseConfig(valueText);
         mutator(draft);
-        const next = sanitizeCapabilityConfig(capability, draft, modelKey, videoModes, protocol);
+        const next = sanitizeCapabilityConfig(capability, draft, modelKey, videoModes);
         onChangeText(JSON.stringify(next, null, 2));
     };
 
@@ -354,7 +352,7 @@ export function CapabilityConfigForm({ section, capability, protocol, modelKey, 
         if (healingRef.current) return;
         if (capability !== "video" && capability !== "image" && capability !== "text") return;
         const raw = parseConfig(valueText);
-        const sanitized = sanitizeCapabilityConfig(capability, raw, modelKey, videoModes, protocol);
+        const sanitized = sanitizeCapabilityConfig(capability, raw, modelKey, videoModes);
         if (JSON.stringify(raw) === JSON.stringify(sanitized)) return;
         healingRef.current = true;
         onChangeText(JSON.stringify(sanitized, null, 2));
@@ -367,7 +365,7 @@ export function CapabilityConfigForm({ section, capability, protocol, modelKey, 
         // 整支替换模板内容；仅在模板未带 workflow 时保留当前 workflow。
         let merged: Record<string, any> = { ...next };
         if (current.workflow && !Object.prototype.hasOwnProperty.call(next, "workflow")) merged.workflow = current.workflow;
-        merged = sanitizeCapabilityConfig(capability, merged, modelKey, videoModes, protocol);
+        merged = sanitizeCapabilityConfig(capability, merged, modelKey, videoModes);
         onChangeText(JSON.stringify(merged, null, 2));
     };
 
@@ -423,7 +421,7 @@ export function CapabilityConfigForm({ section, capability, protocol, modelKey, 
             return;
         }
         try {
-            const sanitized = sanitizeCapabilityConfig(capability, parseConfig(valueText), modelKey, videoModes, protocol);
+            const sanitized = sanitizeCapabilityConfig(capability, parseConfig(valueText), modelKey, videoModes);
             await createAdminCapabilityTemplate(
                 {
                     name,
@@ -640,31 +638,31 @@ export function CapabilityConfigForm({ section, capability, protocol, modelKey, 
     }
 
     return (
-        <div className="admin-capability-editor space-y-4">
+        <div className="admin-capability-editor admin-capability-panel-stack">
             {isWorkflowProviderProtocol(protocol) ? <WorkflowContractEditor key={JSON.stringify(config.workflow ?? null)} valueText={valueText} onChangeText={onChangeText} /> : null}
-            {capability !== "text" ? (
-                <Flex justify="space-between" align="center" wrap="wrap" gap={8}>
-                    <SectionHeading title="生成参数" description="生成参数只影响当前渠道模型。" />
-                    {capability === "image" ? (
-                        <Button size="small" onClick={() => void syncProtocolParameters()}>
+            {capability === "text" ? null : capability === "image" || capability === "video" ? null : (
+                <SectionHeading title="生成参数" description="生成参数只影响当前渠道模型。" />
+            )}
+            {capability === "image" ? (
+                <section className="admin-model-editor-section admin-model-editor-section-stacked admin-model-editor-parameters">
+                    <Flex justify="flex-end" className="mb-1">
+                        <Button size="small" type="link" className="!px-0" onClick={() => void syncProtocolParameters()}>
                             从协议同步参数
                         </Button>
-                    ) : null}
-                </Flex>
-            ) : null}
-            {capability === "image" ? (
-                <>
-                    <AdminImageParametersPanel
-                        config={config}
-                        protocol={protocol}
-                        modelKey={modelKey}
-                        protocolImageParameters={protocolImageParameters}
-                        onPatchRoot={(next) => {
-                            const merged = sanitizeCapabilityConfig(capability, next as Record<string, any>, modelKey, videoModes, protocol);
-                            onChangeText(JSON.stringify(merged, null, 2));
-                        }}
-                    />
-                </>
+                    </Flex>
+                    <div className="admin-model-editor-section-content">
+                        <AdminImageParametersPanel
+                            config={config}
+                            protocol={protocol}
+                            modelKey={modelKey}
+                            protocolImageParameters={protocolImageParameters}
+                            onPatchRoot={(next) => {
+                                const merged = sanitizeCapabilityConfig(capability, next as Record<string, any>, modelKey, videoModes);
+                                onChangeText(JSON.stringify(merged, null, 2));
+                            }}
+                        />
+                    </div>
+                </section>
             ) : null}
             {capability === "video" ? (
                 <>
@@ -1049,7 +1047,7 @@ export function CapabilityConfigForm({ section, capability, protocol, modelKey, 
                     value={valueText}
                     help="整支替换当前配置并按能力合同规范化；禁止半截字段。视频不臆造 operations。"
                     onCommit={(text) => {
-                        const sanitized = sanitizeCapabilityConfig(capability, parseConfig(text), modelKey, videoModes, protocol);
+                        const sanitized = sanitizeCapabilityConfig(capability, parseConfig(text), modelKey, videoModes);
                         onChangeText(JSON.stringify(sanitized, null, 2));
                     }}
                 />

@@ -22,7 +22,6 @@ export const emptySettings: AdminSettings = {
         },
         auth: { allowRegister: true, sms: { enabled: false }, legal: { termsUrl: "", privacyUrl: "" } },
         storage: { mode: "local_indexeddb" },
-        pluginCenterEnabled: true,
     },
     private: {
         channels: [],

@@ -55,7 +55,6 @@ export function normalizePublicSetting(setting: Partial<AdminSettings["public"]>
         storage: {
             mode: setting.storage?.mode || "local_indexeddb",
         },
-        pluginCenterEnabled: setting.pluginCenterEnabled !== false,
     };
 }
 

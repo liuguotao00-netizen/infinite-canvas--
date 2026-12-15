@@ -98,6 +98,23 @@ export type AdminChannelModelBindableProtocol = {
 };
 
 /** 模型绑定合法协议列表（channel_models.protocol 仅存 providerId）。 */
+export type ChannelProtocolSuggestion = {
+    protocol?: string;
+    source: "none" | "selection" | "history" | "conflict" | "invalid" | string;
+    reason?: string;
+    candidates?: string[];
+    selectedAt?: string;
+};
+
+export async function fetchAdminChannelProtocolSuggestion(channelId: string, providerModelKey: string, capability: string, token?: string) {
+    const auth = resolveToken(token);
+    return apiGet<ChannelProtocolSuggestion>(
+        `/api/admin/channels/${encodeURIComponent(channelId)}/protocol-suggestion`,
+        { providerModelKey, capability },
+        auth,
+    );
+}
+
 export async function listAdminChannelModelBindableProtocols(capability?: string, token?: string) {
     const auth = resolveToken(token);
     return apiGet<{ protocols: AdminChannelModelBindableProtocol[] }>(
@@ -187,7 +204,8 @@ export type AdminChannelModelTag = {
 export type AdminChannelModelPriceTier = {
     id?: string;
     name: string;
-    selectorJson?: string;
+    selector?: Record<string, string>;
+    selectorKey?: string;
     providerModelKey?: string;
     billingMode: ChannelModelBillingMode | string;
     unitPriceMicrocredits: number;

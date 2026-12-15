@@ -23,6 +23,7 @@ import { ImageProfileControls } from "@/components/image-profile-controls";
 
 import { AdminImageCapabilityPreview } from "./admin-image-capability-preview";
 import { AdminImageProtocolPanel } from "./admin-image-protocol-fields";
+import { AdminCapabilityWorkspace } from "./admin-capability-workspace";
 import { AdminModelCapabilityPreview } from "./admin-model-capability-preview";
 import { AdminImageSizePresetsEditor } from "./admin-image-size-presets-editor";
 
@@ -226,7 +227,7 @@ function ImageParameterSchemaEditor({
                 const offersChoices = field.type === "string" || Boolean(definition.values?.length || field.values?.length);
                 const suggestions = declared.values?.length ? declared.values : field.name === "imageResolution" ? ["1k", "2k", "4k"] : [];
                 return (
-                    <section key={field.name} aria-label={field.label} className="min-w-0 space-y-2 border-b border-neutral-200 pb-4 dark:border-white/10">
+                    <section key={field.name} aria-label={field.label} className="min-w-0 space-y-2 border-b border-neutral-200 pb-4 last:border-0 dark:border-white/10">
                         <Flex justify="space-between" align="center" gap={12} wrap="wrap">
                             <div>
                                 <Typography.Text strong>{field.label}</Typography.Text>
@@ -437,26 +438,34 @@ export function AdminImageParametersPanel({
 
     const protocolProfile = useMemo(() => imageCapabilityFromRecord(config) ?? emptyAdminImageCapability(), [config]);
 
+    const preview = (
+        <AdminModelCapabilityPreview capability="image" model={modelKey || ""} detail={protocol ? `协议 · ${protocol}` : undefined}>
+            {(theme) =>
+                definitions.length && profile ? (
+                    <AdminImageCapabilityPreview profile={profile} theme={theme} />
+                ) : (
+                    <ImageProfileControls
+                        profile={protocolProfile}
+                        protocol={protocol}
+                        config={{}}
+                        sourceConfig={{ model: modelKey || "", imageModel: modelKey || "" } as import("@/stores/use-config-store").AiConfig}
+                        theme={theme}
+                        showTitle={false}
+                        className="min-w-0 space-y-3"
+                        onConfigChange={() => {}}
+                        bypassPriceGuard
+                    />
+                )
+            }
+        </AdminModelCapabilityPreview>
+    );
+
     if (!definitions.length) {
         return (
-            <div className="grid min-w-0 items-start gap-5 lg:grid-cols-[minmax(0,3fr)_minmax(240px,2fr)]">
-                <AdminImageProtocolPanel config={config} protocol={protocol} disabled={disabled} onPatchRoot={onPatchRoot} />
-                <AdminModelCapabilityPreview capability="image" model={modelKey || ""} detail={protocol ? `协议 · ${protocol}` : undefined}>
-                    {(theme) => (
-                        <ImageProfileControls
-                            profile={protocolProfile}
-                            protocol={protocol}
-                            config={{}}
-                            sourceConfig={{ model: modelKey || "", imageModel: modelKey || "" } as import("@/stores/use-config-store").AiConfig}
-                            theme={theme}
-                            showTitle={false}
-                            className="min-w-0 space-y-3"
-                            onConfigChange={() => {}}
-                            bypassPriceGuard
-                        />
-                    )}
-                </AdminModelCapabilityPreview>
-            </div>
+            <AdminCapabilityWorkspace
+                main={<AdminImageProtocolPanel config={config} protocol={protocol} disabled={disabled} onPatchRoot={onPatchRoot} />}
+                preview={preview}
+            />
         );
     }
     if (!profile?.parameters?.length) {
@@ -483,16 +492,16 @@ export function AdminImageParametersPanel({
     };
 
     const editor = (
-        <Flex vertical gap={12} className="min-w-0">
-            <Flex justify="space-between" align="center" wrap="wrap" gap={8}>
-                <Typography.Text type="secondary">与影策一致：点选支持值，星标设为默认；关闭启用则请求与创作端均不携带该项。</Typography.Text>
-                <Button size="small" type="link" onClick={enableCommon}>
+        <span className="min-w-0">
+            <Flex justify="flex-end" className="mb-2">
+                <Button size="small" type="link" className="!px-0" onClick={enableCommon}>
                     一键启用画幅 / 分辨率 / 画质 / 数量
                 </Button>
             </Flex>
             {specs.length > 0 || size ? (
-                <section className="space-y-3">
-                    <Typography.Text strong>画面规格</Typography.Text>
+                <section className="min-w-0 space-y-3">
+                    <h3 className="admin-capability-block-heading">画面规格</h3>
+                    <p className="admin-capability-block-hint">点选支持值，星标设为默认；关闭启用则不携带该项。</p>
                     <ImageParameterSchemaEditor definitions={defsForSchema} parameters={specs} disabled={disabled} onChange={changeParameters} />
                     {size ? (
                         <ImageParameterSizeEditor
@@ -506,20 +515,13 @@ export function AdminImageParametersPanel({
                 </section>
             ) : null}
             {outputs.length > 0 ? (
-                <section className="space-y-3">
-                    <Typography.Text strong>输出与扩展</Typography.Text>
+                <section className="mt-4 min-w-0 space-y-3">
+                    <h3 className="admin-capability-block-heading">输出与扩展</h3>
                     <ImageParameterSchemaEditor definitions={defsForSchema} parameters={outputs} disabled={disabled} onChange={changeParameters} />
                 </section>
             ) : null}
-        </Flex>
+        </span>
     );
 
-    return (
-        <div className="grid min-w-0 items-start gap-5 lg:grid-cols-[minmax(0,3fr)_minmax(240px,2fr)]">
-            {editor}
-            <AdminModelCapabilityPreview capability="image" model={modelKey || ""} detail={protocol ? `协议 · ${protocol}` : undefined}>
-                {(theme) => <AdminImageCapabilityPreview profile={profile} theme={theme} />}
-            </AdminModelCapabilityPreview>
-        </div>
-    );
+  return <AdminCapabilityWorkspace main={editor} preview={preview} />;
 }

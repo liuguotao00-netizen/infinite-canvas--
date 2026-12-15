@@ -21,6 +21,8 @@ export function buildChannelInventoryByChannelId(rows: AdminChannelModelListItem
         entry.total += 1;
         if (row.enabled) entry.enabled += 1;
         if (modelKey) entry.modelKeys.push(modelKey);
+        const providerKey = row.providerModelKey?.trim();
+        if (providerKey && providerKey !== modelKey) entry.modelKeys.push(providerKey);
         map[channelId] = entry;
     }
     return map;

@@ -131,12 +131,65 @@ export function BooleanField({
     );
 }
 
-export function ReferenceCard({ title, description, children }: { title: string; description: string; children: ReactNode }) {
+export function ProtocolParameterCard({
+    step,
+    title,
+    description,
+    children,
+    className = "",
+}: {
+    step: string;
+    title: string;
+    description: string;
+    children: ReactNode;
+    className?: string;
+}) {
+    return (
+        <section className={`admin-capability-protocol-card${className ? ` ${className}` : ""}`}>
+            <header className="admin-capability-protocol-card-heading">
+                <span>{step}</span>
+                <div className="min-w-0 flex-1">
+                    <h3 className="admin-capability-protocol-card-title">
+                        <span>{title}</span>
+                        <CardHeadingHelp description={description} />
+                    </h3>
+                </div>
+            </header>
+            <div className="admin-capability-protocol-fields">{children}</div>
+        </section>
+    );
+}
+
+function CardHeadingHelp({ description }: { description: string }) {
+    if (!description.trim()) return null;
+    return (
+        <Tooltip title={description}>
+            <button type="button" className="admin-capability-card-help" aria-label={description}>
+                <QuestionCircleOutlined />
+            </button>
+        </Tooltip>
+    );
+}
+
+export function ReferenceCard({
+    step,
+    title,
+    description,
+    children,
+}: {
+    step?: number;
+    title: string;
+    description: string;
+    children: ReactNode;
+}) {
     return (
         <section className="admin-capability-reference-card">
             <header className="admin-capability-reference-card-heading">
-                <h3>{title}</h3>
-                <p>{description}</p>
+                <h3 className="admin-capability-reference-card-title">
+                    {step != null ? <span className="admin-capability-step-badge">{step}</span> : null}
+                    <span>{title}</span>
+                    <CardHeadingHelp description={description} />
+                </h3>
             </header>
             <div className="admin-capability-reference-fields">{children}</div>
         </section>

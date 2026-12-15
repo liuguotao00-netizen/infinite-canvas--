@@ -8,7 +8,7 @@ import type { AdminChannelModelListItem } from "@/services/api/channel-models";
 const capabilityNames: Record<string, string> = { text: "文本", image: "图片", video: "视频", audio: "音频", "": "待配置" };
 
 export function ChannelModelIdentity({ item }: { item: AdminChannelModelListItem }) {
-    const name = item.displayName || item.modelKey;
+    const name = item.displayName?.trim() || "未分类";
     const secondary = [
         name !== item.modelKey ? item.modelKey : "",
         item.providerModelKey && item.providerModelKey !== item.modelKey ? `上游 ${item.providerModelKey}` : "",

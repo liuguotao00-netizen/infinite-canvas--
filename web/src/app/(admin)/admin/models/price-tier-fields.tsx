@@ -36,25 +36,7 @@ const VIDEO_OPERATIONS = [
     { label: "深度估计", value: "depth" },
 ];
 
-function parseSelectorJson(raw: unknown): SelectorDraft {
-    const text = String(raw || "").trim();
-    if (!text) return {};
-    try {
-        const parsed = JSON.parse(text);
-        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
-        const out: SelectorDraft = {};
-        for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
-            const next = String(value ?? "").trim();
-            if (!next) continue;
-            out[key] = next;
-        }
-        return out;
-    } catch {
-        return {};
-    }
-}
-
-function serializeSelector(capability: string, draft: SelectorDraft, extraKeys: string[] = []) {
+function buildTierSelector(capability: string, draft: SelectorDraft, extraKeys: string[] = []): Record<string, string> {
     const out: Record<string, string> = {};
     const allowed = capability === "video" ? VIDEO_KEYS : new Set([...IMAGE_HOST_KEYS, ...extraKeys]);
     for (const [key, value] of Object.entries(draft)) {
@@ -65,7 +47,16 @@ function serializeSelector(capability: string, draft: SelectorDraft, extraKeys: 
         if (capability !== "video" && capability !== "image") continue;
         out[key] = text;
     }
-    return Object.keys(out).length ? JSON.stringify(out) : "";
+    return out;
+}
+
+function selectorDraftFromRecord(selector?: Record<string, string>): SelectorDraft {
+    const out: SelectorDraft = {};
+    for (const [key, value] of Object.entries(selector || {})) {
+        const text = String(value ?? "").trim();
+        if (text) out[key] = text;
+    }
+    return out;
 }
 
 function asStringList(value: unknown): string[] {
@@ -85,20 +76,20 @@ function PriceTierSelectorFields({
     capabilityConfig?: Record<string, unknown> | null;
     modelUpstream?: string;
 }) {
-    const selectorJson = Form.useWatch(["tiers", index, "selectorJson"], form) || "";
+    const selectorRecord = Form.useWatch(["tiers", index, "selector"], form) || {};
     const providerModelKey = Form.useWatch(["tiers", index, "providerModelKey"], form) || "";
-    const draft = parseSelectorJson(selectorJson);
+    const draft = selectorDraftFromRecord(selectorRecord as Record<string, string>);
     const matchMode = Object.keys(draft).length ? "advanced" : "default";
     const video = (capabilityConfig?.video || {}) as Record<string, any>;
     const image = (capabilityConfig?.image || {}) as Record<string, any>;
     const pricingFields = ((image.parameters || []) as ImageParameter[]).filter((field) => field.enabled !== false && field.pricing);
     const extraKeys = pricingFields.map((field) => field.name);
     const commit = (patch: Partial<SelectorDraft>) => {
-        form.setFieldValue(["tiers", index, "selectorJson"], serializeSelector(capability, { ...draft, ...patch }, extraKeys));
+        form.setFieldValue(["tiers", index, "selector"], buildTierSelector(capability, { ...draft, ...patch }, extraKeys));
     };
     const setMatchMode = (mode: string) => {
-        if (mode === "default") form.setFieldValue(["tiers", index, "selectorJson"], "");
-        else if (!Object.keys(draft).length) form.setFieldValue(["tiers", index, "selectorJson"], JSON.stringify({ operation: "*" }));
+        if (mode === "default") form.setFieldValue(["tiers", index, "selector"], {});
+        else if (!Object.keys(draft).length) form.setFieldValue(["tiers", index, "selector"], { operation: "*" });
     };
     const staleUpstream = matchMode === "default" && providerModelKey && modelUpstream && providerModelKey !== modelUpstream ? providerModelKey : "";
     const videoResolutions = asStringList(video.resolutions);
@@ -133,10 +124,10 @@ function PriceTierSelectorFields({
                             <Select className="min-w-[160px]" value={draft.operation || "*"} options={videoOperations.length ? optionStar(videoOperations) : VIDEO_OPERATIONS} onChange={(value) => commit({ operation: value })} />
                         </Form.Item>
                         <Form.Item label="分辨率" className="min-w-[140px] mb-0">
-                            <Select className="min-w-[140px]" value={draft.vquality || draft.resolution || "*"} options={optionStar(videoResolutions, "任意分辨率")} onChange={(value) => commit({ vquality: value === "*" ? "" : value, resolution: "" })} />
+                            <Select className="min-w-[140px]" value={draft.vquality || "*"} options={optionStar(videoResolutions, "任意分辨率")} onChange={(value) => commit({ vquality: value === "*" ? "" : value })} />
                         </Form.Item>
                         <Form.Item label="画幅" className="min-w-[140px] mb-0">
-                            <Select className="min-w-[140px]" value={draft.size || draft.ratio || "*"} options={optionStar(videoRatios, "任意画幅")} onChange={(value) => commit({ size: value === "*" ? "" : value, ratio: "" })} />
+                            <Select className="min-w-[140px]" value={draft.size || "*"} options={optionStar(videoRatios, "任意画幅")} onChange={(value) => commit({ size: value === "*" ? "" : value })} />
                         </Form.Item>
                         <Form.Item label="生成音频" className="min-w-[140px] mb-0">
                             <Select
@@ -258,9 +249,6 @@ export function PriceTierFields({ field, form, capability, protocol, referenceVi
             </Form.Item>
             <Form.Item name={[index, "priceConfigured"]} hidden valuePropName="checked">
                 <Switch />
-            </Form.Item>
-            <Form.Item name={[index, "selectorJson"]} hidden>
-                <Input />
             </Form.Item>
             <Flex justify="space-between" align="center" wrap="wrap" gap={8} className="mb-3">
                 <Typography.Text strong>价格档 {index + 1}</Typography.Text>

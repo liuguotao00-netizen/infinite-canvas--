@@ -170,7 +170,6 @@ export type AdminUserTask = {
     prompt?: string;
     source?: string;
     createdAt?: string;
-    created_at?: string;
 };
 
 export type AdminUserTasksResponse = {
@@ -257,7 +256,7 @@ export function normalizeAdminUserTasks(res: AdminUserTasksResponse): AdminUserT
         ...item,
         type: item.type || type,
         error: taskErrorText(item.error),
-        createdAt: item.createdAt || item.created_at,
+        createdAt: item.createdAt,
     });
     if (res.items?.length) return res.items.map((item) => mapTask(item, item.type || "image"));
     const images = (res.imageTasks || []).map((item) => mapTask(item, "image"));
@@ -523,11 +522,12 @@ export type AdminPublicSettings = {
     storage: {
         mode: string;
     };
-    /** 普通用户插件中心；缺省 true。管理员不受限。 */
-    pluginCenterEnabled?: boolean;
     features?: {
         customChannelsEnabled: boolean;
         creditsEnabled: boolean;
+        frontendModelsEnabled?: boolean;
+        pluginCenterEnabled?: boolean;
+        systemPluginsVisibleToUsers?: boolean;
     };
 };
 
@@ -1345,6 +1345,9 @@ export async function fetchAdminCreditPolicy(token: string) {
 export type FeatureAvailability = {
     customChannelsEnabled: boolean;
     creditsEnabled: boolean;
+    frontendModelsEnabled: boolean;
+    pluginCenterEnabled: boolean;
+    systemPluginsVisibleToUsers: boolean;
 };
 
 export async function fetchAdminFeatureAvailability(token: string) {

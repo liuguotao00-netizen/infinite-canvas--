@@ -30,6 +30,8 @@ export function ChannelEditorDrawer({ state }: ChannelEditorDrawerProps) {
         confirmChannelModelSelector,
         fetchChannelModelList,
         fetchedCatalogModelIds,
+        catalogDiff,
+        existingImportKeys,
         closeChannelDrawer,
         saveChannel,
     } = state;
@@ -113,6 +115,8 @@ export function ChannelEditorDrawer({ state }: ChannelEditorDrawerProps) {
                     models={channelForm.getFieldValue("models") || []}
                     variant="admin"
                     sourceModels={fetchedCatalogModelIds}
+                    catalogDiff={catalogDiff}
+                    existingImportKeys={existingImportKeys}
                     onCancel={closeChannelModelSelector}
                     onConfirm={(models) => void confirmChannelModelSelector(models)}
                     onFetchModels={fetchChannelModelList}

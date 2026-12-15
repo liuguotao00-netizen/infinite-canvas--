@@ -13,7 +13,14 @@ import { SmsVendorFieldRegistry } from "./sms-vendor-field-registry";
 import type { AdminSmsSettingsFormValues } from "./sms-settings-types";
 import { SMS_VENDOR_HINTS, SMS_VENDOR_LABELS, isSmsVendorConfigured, type SmsVendorKey } from "./sms-vendor-types";
 
-export function SmsSettingsSection() {
+type SmsSettingsSectionProps = {
+    /** 嵌在「登录与注册」分组内时去掉外层 Card。 */
+    embedded?: boolean;
+    /** 厂商弹窗或「设为当前」后通知父级立即保存。 */
+    onRequestSave?: () => void;
+};
+
+export function SmsSettingsSection({ embedded = false, onRequestSave }: SmsSettingsSectionProps) {
     const form = Form.useFormInstance<AdminSmsSettingsFormValues>();
     const smsEnabled = Form.useWatch("enabled", form) === true;
     const smsAuth = (Form.useWatch("sms", form) as AdminSmsAuthSetting | undefined) || emptySmsAuth();
@@ -34,35 +41,32 @@ export function SmsSettingsSection() {
     const setActiveProvider = (key: SmsVendorKey) => {
         const current = (form.getFieldValue("sms") as AdminSmsAuthSetting) || emptySmsAuth();
         form.setFieldValue("sms", { ...current, provider: key });
+        onRequestSave?.();
     };
 
     const saveVendor = (key: SmsVendorKey, values: AdminSmsVendorSetting) => {
         form.setFieldValue(["sms", key], { ...values, region: "" });
         setEditingVendor(null);
+        onRequestSave?.();
     };
 
-    return (
-        <Card
-            size="small"
-            title={
-                <Flex align="center" gap={8}>
-                    <SettingOutlined />
-                    <span>短信登录</span>
-                </Flex>
-            }
-        >
+    const body = (
+        <>
             <SmsVendorFieldRegistry />
 
             <Form.Item name={["sms", "provider"]} hidden>
                 <Input />
             </Form.Item>
 
-            <AdminSectionTitle tooltip="关闭后前端隐藏短信入口，仅账号密码可登录">功能开关</AdminSectionTitle>
-            <Form.Item name="enabled" valuePropName="checked" className="!mb-0">
-                <Switch checkedChildren="已开启" unCheckedChildren="已关闭" />
-            </Form.Item>
-
-            <Divider className="!my-5" />
+            {!embedded ? (
+                <>
+                    <AdminSectionTitle tooltip="关闭后前端隐藏短信入口，仅账号密码可登录">功能开关</AdminSectionTitle>
+                    <Form.Item name="enabled" valuePropName="checked" className="!mb-0">
+                        <Switch checkedChildren="已开启" unCheckedChildren="已关闭" />
+                    </Form.Item>
+                    <Divider className="!my-5" />
+                </>
+            ) : null}
 
             <AdminSectionTitle tooltip="验证码写入 Redis 的有效期、同号码同场景冷却时间与全站日发送上限。">发送策略</AdminSectionTitle>
             <Row gutter={[16, 8]}>
@@ -86,7 +90,7 @@ export function SmsSettingsSection() {
             <Divider className="!my-5" />
 
             <AdminSectionTitle
-                tooltip="两家厂商配置可并存，仅「当前使用」的一家参与发送。弹窗确定后修改本页表单，再点「保存短信设置」写入服务端。"
+                tooltip="两家厂商配置可并存，仅「当前使用」的一家参与发送。弹窗确定或切换厂商后会自动写入服务端。"
                 extra={
                     smsEnabled ? null : (
                         <Typography.Text type="warning" className="text-xs">
@@ -207,6 +211,24 @@ export function SmsSettingsSection() {
                 onCancel={() => setEditingVendor(null)}
                 onSave={saveVendor}
             />
+        </>
+    );
+
+    if (embedded) {
+        return <div className="aas-sms-body">{body}</div>;
+    }
+
+    return (
+        <Card
+            size="small"
+            title={
+                <Flex align="center" gap={8}>
+                    <SettingOutlined />
+                    <span>短信登录</span>
+                </Flex>
+            }
+        >
+            {body}
         </Card>
     );
 }

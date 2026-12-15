@@ -8,6 +8,7 @@ import { useEffect, useMemo, useState, type Key } from "react";
 import { fetchAdminSettings } from "@/services/api/admin";
 import {
     fetchAdminChannelModelHealth,
+    fetchAdminChannelProtocolSuggestion,
     getAdminChannelModel,
     listAdminAllChannelModels,
     saveAdminChannelModel,
@@ -18,6 +19,7 @@ import {
 } from "@/services/api/channel-models";
 import { clearAdminChannelModelProtocolCache, loadAdminChannelModelProtocols } from "@/services/api/plugin-catalog";
 import { listAdminRequestProtocols, type RequestProtocol } from "@/services/api/request-protocols";
+import { priceSelectorIssueMessages } from "@/lib/channel-model-price-selector";
 import { bindableProtocolSupportsCapability } from "@/lib/channel-model-protocol-options";
 import { isWorkflowProviderProtocol } from "@/lib/model-channel";
 import { useUserStore } from "@/stores/use-user-store";
@@ -25,6 +27,7 @@ import { useUserStore } from "@/stores/use-user-store";
 import { fetchAdminCapabilityDefaults } from "@/services/api/capability-templates";
 
 import { CapabilityConfigForm } from "./capability-config-form";
+import { CapabilitySectionsBar } from "./capability-sections-bar";
 import { manifestImageParametersFromProtocol } from "./admin-image-parameter-fields";
 import { ChannelModelBatchEditDialog } from "./channel-model-batch-edit-dialog";
 import { SectionHeading } from "./capability-field-chrome";
@@ -32,6 +35,7 @@ import { detailToForm, emptyCapabilityConfig, emptyTier, tierToPayload } from ".
 import type { EditorForm } from "./model-editor-types";
 import { ModelProtocolBrowser } from "./model-protocol-browser";
 import { PriceTierFields } from "./price-tier-fields";
+import { PricingTemplatePanel } from "./pricing-template-panel";
 
 import "./model-editor-modal.css";
 import { TokenPriceRulesEditor } from "./token-price-rules-editor";
@@ -198,7 +202,29 @@ export default function AdminModelsPage() {
         setCapabilityNeedsReview(false);
         try {
             const detail = await getAdminChannelModel(row.id, token);
-            form.setFieldsValue(detailToForm(detail));
+            const formValues = detailToForm(detail);
+            form.setFieldsValue(formValues);
+            const providerKey = (detail.providerModelKey || detail.modelKey || "").trim();
+            if (!detail.protocol && providerKey) {
+                try {
+                    const suggestion = await fetchAdminChannelProtocolSuggestion(row.channelId, providerKey, detail.capability, token);
+                    if (suggestion.protocol) {
+                        form.setFieldValue("protocol", suggestion.protocol);
+                        refreshCapabilityDefaults(suggestion.protocol, detail.capability, detail.modelKey);
+                        message.info(
+                            suggestion.source === "selection"
+                                ? "已根据历史绑定恢复调用协议"
+                                : "已根据同渠道历史配置建议调用协议，保存前请核对",
+                        );
+                    } else if (suggestion.source === "conflict") {
+                        message.warning(suggestion.reason || "存在多个历史协议候选，请手动选择");
+                    } else if (suggestion.source === "invalid") {
+                        message.warning(suggestion.reason || "历史协议已不可用，请重新选择");
+                    }
+                } catch {
+                    // 协议建议失败不阻塞编辑
+                }
+            }
         } catch (error) {
             message.error(error instanceof Error ? error.message : "读取失败");
             setOpen(false);
@@ -226,6 +252,15 @@ export default function AdminModelsPage() {
                 message.error("能力配置 JSON 无法解析");
                 return;
             }
+        }
+        const selectorIssues = priceSelectorIssueMessages({
+            capability: values.capability,
+            capabilityConfig,
+            tiers: values.tiers || [],
+        });
+        if (selectorIssues.length) {
+            message.error(selectorIssues[0]);
+            return;
         }
         if (values.enabled) {
             const hasPrice = (values.tiers || []).some((tier) => tier.enabled !== false && tier.priceConfigured === true);
@@ -488,7 +523,7 @@ export default function AdminModelsPage() {
                 title={editing ? "编辑模型" : "渠道模型"}
                 open={open}
                 centered
-                width={1120}
+                width={1280}
                 destroyOnHidden
                 rootClassName="admin-model-editor-modal"
                 maskClosable={!saving}
@@ -554,8 +589,8 @@ export default function AdminModelsPage() {
                                                 </Form.Item>
                                                 <Form.Item
                                                     name="displayName"
-                                                    label="展示名"
-                                                    tooltip="管理端与渠道内的展示名称；不改变产品模型标识，也不改变创作端按标识合并的逻辑。"
+                                                    label="模型展示名（一级目录）"
+                                                    tooltip="创作端按展示名分组的一级目录；留空保存为「未分类」，不回落 modelKey。"
                                                     rules={[{ required: true, message: "必填" }]}
                                                 >
                                                     <Input />
@@ -631,23 +666,16 @@ export default function AdminModelsPage() {
                                 forceRender: true,
                                 children: (
                                     <div className="admin-model-editor-tab-content">
-                                        {capabilityNeedsReview ? (
-                                            <Alert
-                                                type="warning"
-                                                showIcon
-                                                title="能力或协议已变更"
-                                                description="引用与参数已恢复为新协议默认值。价格与计费方式保留，请在保存前核对。"
-                                            />
-                                        ) : null}
-                                        <Segmented
-                                            value={capabilitySection}
-                                            onChange={(value) => setCapabilitySection(value as typeof capabilitySection)}
-                                            options={[
-                                                { label: "生成参数", value: "parameters" },
-                                                { label: "输入素材", value: "inputs" },
-                                                { label: "能力模板", value: "templates" },
-                                            ]}
-                                        />
+                                        <Form.Item shouldUpdate noStyle>
+                                            {() => {
+                                                const issues = priceSelectorIssueMessages({
+                                                    capability: String(form.getFieldValue("capability") || ""),
+                                                    capabilityConfig: parseCapabilityConfig(String(form.getFieldValue("capabilityConfigText") || "")),
+                                                    tiers: form.getFieldValue("tiers") || [],
+                                                });
+                                                return issues.length ? <Alert type="error" showIcon title="价档条件存在问题" description={issues[0]} /> : null;
+                                            }}
+                                        </Form.Item>
                                         <Form.Item name="capabilityConfigText" hidden rules={[{ required: true, message: "必填" }]}>
                                             <Input.TextArea />
                                         </Form.Item>
@@ -661,7 +689,15 @@ export default function AdminModelsPage() {
                                                 const providerModelKey = String(form.getFieldValue("providerModelKey") || "").trim();
                                                 const bound = bindableProtocols.find((item) => item.providerId === protocol);
                                                 return (
-                                                    <CapabilityConfigForm
+                                                    <>
+                                                        <CapabilitySectionsBar
+                                                            capability={capability}
+                                                            view={capabilitySection}
+                                                            onViewChange={setCapabilitySection}
+                                                            protocolLabel={bound?.label}
+                                                            protocolVersion={bound?.version}
+                                                        />
+                                                        <CapabilityConfigForm
                                                         section={capabilitySection}
                                                         capability={capability}
                                                         protocol={protocol}
@@ -673,6 +709,7 @@ export default function AdminModelsPage() {
                                                         protocolImageParameters={manifestImageParametersFromProtocol(bound?.imageParameters)}
                                                         onChangeText={(next) => form.setFieldValue("capabilityConfigText", next)}
                                                     />
+                                                    </>
                                                 );
                                             }}
                                         </Form.Item>
@@ -693,6 +730,7 @@ export default function AdminModelsPage() {
                                                 description="能力或协议已变更。请重新检查规格条件、计费方式和金额；不会自动转换价格单位。"
                                             />
                                         ) : null}
+                                        <PricingTemplatePanel form={form} disabled={saving} />
                                         <section className="admin-model-editor-section">
                                             <SectionHeading title="用户积分价格" description="默认只需填写一个统一价格；需要区分规格时再添加价格档。" />
                                             <div className="admin-model-editor-field-grid">

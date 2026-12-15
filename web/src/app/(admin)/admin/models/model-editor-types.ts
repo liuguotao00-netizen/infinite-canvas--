@@ -19,7 +19,7 @@ export type TokenRuleForm = {
 export type TierForm = {
     id?: string;
     name: string;
-    selectorJson?: string;
+    selector?: Record<string, string>;
     providerModelKey?: string;
     billingMode: string;
     unitPrice: number;
