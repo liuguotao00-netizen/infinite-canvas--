@@ -29,6 +29,9 @@ func AttachChannelModelPriceTiers(item *model.ChannelModel) error {
 	if err != nil {
 		return err
 	}
+	for i := range tiers {
+		model.HydrateChannelModelPriceTier(&tiers[i])
+	}
 	item.PriceTiers = tiers
 	return nil
 }

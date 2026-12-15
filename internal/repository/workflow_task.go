@@ -45,12 +45,12 @@ func CompleteWorkflowTask(taskID, status string, urls []string, failure string) 
 		}
 		now := time.Now()
 		updates := map[string]any{
-			"updated_at":   now,
-			"completed_at": now,
-			"progress":     100,
-			"lease_owner":  "",
+			"updated_at":       now,
+			"completed_at":     now,
+			"progress":         100,
+			"lease_owner":      "",
 			"lease_expires_at": nil,
-			"next_poll_at": nil,
+			"next_poll_at":     nil,
 		}
 		normalized := strings.TrimSpace(status)
 		if normalized == "completed" || normalized == "succeeded" {
@@ -64,17 +64,10 @@ func CompleteWorkflowTask(taskID, status string, urls []string, failure string) 
 			}
 			if len(urls) > 0 {
 				result["url"] = urls[0]
-				switch {
-				case strings.HasPrefix(taskID, "wf-image-") || task.Type == "canvas_image":
-					result["image_url"] = urls[0]
-					result["image_urls"] = urls
-				case strings.HasPrefix(taskID, "wf-video-") || task.Type == "canvas_video" || task.Type == "video":
-					result["video_url"] = urls[0]
-					result["data"] = []map[string]any{{"url": urls[0]}}
-				case strings.HasPrefix(taskID, "wf-audio-") || task.Type == "canvas_audio":
-					result["audio_url"] = urls[0]
-				}
 				result["urls"] = urls
+				if (strings.HasPrefix(taskID, "wf-image-") || task.Type == "canvas_image") && len(urls) > 1 {
+					result["image_urls"] = urls
+				}
 			}
 			raw, _ := json.Marshal(result)
 			updates["result_json"] = string(raw)

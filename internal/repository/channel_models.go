@@ -265,6 +265,27 @@ func RecordChannelProtocolSelection(channelID, actorID string, item *model.Chann
 	}).Error
 }
 
+func ChannelProtocolHistory(channelID, key, capability string) ([]string, error) {
+	db, err := DB()
+	if err != nil {
+		return nil, err
+	}
+	channelID = strings.TrimSpace(channelID)
+	key = strings.TrimSpace(key)
+	capability = strings.TrimSpace(capability)
+	var protocols []string
+	err = db.Model(&model.ChannelModel{}).
+		Where("channel_id = ? AND capability = ? AND protocol <> '' AND deleted_at IS NULL", channelID, capability).
+		Where("provider_model_key = ? OR model_key = ?", key, key).
+		Distinct("protocol").
+		Order("protocol ASC").
+		Pluck("protocol", &protocols).Error
+	if err != nil {
+		return nil, err
+	}
+	return protocols, nil
+}
+
 func LatestChannelProtocolSelection(channelID, key, capability string) (*model.ChannelProtocolSelection, error) {
 	db, err := DB()
 	if err != nil {

@@ -53,14 +53,17 @@ func secondsFromTaskInput(raw string) int64 {
 		return 0
 	}
 	if exec, ok := payload["_exec"].(map[string]any); ok {
-		if seconds := positiveInt64(exec["seconds"]); seconds > 0 {
+		if seconds := positiveInt64(exec["videoSeconds"]); seconds > 0 {
 			return seconds
 		}
 	}
-	for _, key := range []string{"seconds", "videoSeconds"} {
-		if seconds := positiveInt64(payload[key]); seconds > 0 {
+	if config, ok := payload["config"].(map[string]any); ok {
+		if seconds := positiveInt64(config["videoSeconds"]); seconds > 0 {
 			return seconds
 		}
+	}
+	if seconds := positiveInt64(payload["videoSeconds"]); seconds > 0 {
+		return seconds
 	}
 	return 0
 }

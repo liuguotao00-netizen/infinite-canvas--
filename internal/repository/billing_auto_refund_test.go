@@ -25,7 +25,7 @@ func TestAutoRefundableBillingOrdersSkipsDeliveredVideo(t *testing.T) {
 		UserID:     user.ID,
 		Type:       "video",
 		Status:     model.TaskStatusFailed,
-		ResultJSON: `{"url":"https://cdn.example/video.mp4","video_url":"https://cdn.example/video.mp4"}`,
+		ResultJSON: `{"url":"https://cdn.example/video.mp4"}`,
 		Error:      "upstream failed after delivery",
 		CreatedAt:  time.Now().UTC(),
 		UpdatedAt:  time.Now().UTC(),

@@ -59,6 +59,8 @@ type Task struct {
 	Operation               string                   `json:"operation" gorm:"size:64"`
 	Provider                string                   `json:"provider" gorm:"size:64"`
 	Model                   string                   `json:"model" gorm:"size:120"`
+	LogicalModelID           string                   `json:"logicalModelId,omitempty" gorm:"size:36;index"`
+	LogicalModelRevisionID   string                   `json:"logicalModelRevisionId,omitempty" gorm:"size:36;index"`
 	RouteID                 string                   `json:"routeId,omitempty" gorm:"size:36;index"`
 	ChannelModelID          string                   `json:"channelModelId,omitempty" gorm:"size:36;index"`
 	ProtocolBindingJSON     string                   `json:"-" gorm:"type:text"`

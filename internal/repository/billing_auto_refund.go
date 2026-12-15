@@ -76,10 +76,7 @@ const billingAutoRefundNoteDefault = "系统自动退回：已开启冻结算力
 // 已有作品 URL 视为交付证据，不自动退回（含失败但已落成片）。
 const billingOrderWithoutDeliveredEvidenceSQL = `NOT (
 	EXISTS (SELECT 1 FROM tasks t WHERE t.id = billing_orders.task_id AND (
-		LOWER(COALESCE(t.result_json, '')) LIKE '%"url"%' OR
-		LOWER(COALESCE(t.result_json, '')) LIKE '%"image_url"%' OR
-		LOWER(COALESCE(t.result_json, '')) LIKE '%"audio_url"%' OR
-		LOWER(COALESCE(t.result_json, '')) LIKE '%"video_url"%'
+		LOWER(COALESCE(t.result_json, '')) LIKE '%"url"%'
 	))
 )`
 

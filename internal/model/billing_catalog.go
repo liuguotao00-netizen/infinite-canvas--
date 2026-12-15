@@ -17,7 +17,8 @@ type ModelPriceTier struct {
 	ID                                         string            `json:"id"`
 	ModelID                                    string            `json:"modelId,omitempty"`
 	Name                                       string            `json:"name"`
-	SelectorJSON                               string            `json:"selectorJson,omitempty"`
+	SelectorKey                                string            `json:"selectorKey,omitempty"`
+	Selector                                   map[string]string `json:"selector,omitempty"`
 	BillingMode                                string            `json:"billingMode"`
 	UnitPriceMicrocredits                      int64             `json:"unitPriceMicrocredits"`
 	InputTokenPriceMicrocredits                int64             `json:"inputTokenPriceMicrocredits"`

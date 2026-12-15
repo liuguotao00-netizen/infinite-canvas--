@@ -104,8 +104,11 @@ type PublicModelChannelInfo struct {
 
 // PublicFeatureAvailability 站点功能开关的公开投影。真相在 settings key=feature_availability，不写入 public 配置行。
 type PublicFeatureAvailability struct {
-	CustomChannelsEnabled bool `json:"customChannelsEnabled"`
-	CreditsEnabled        bool `json:"creditsEnabled"`
+	CustomChannelsEnabled       bool `json:"customChannelsEnabled"`
+	CreditsEnabled              bool `json:"creditsEnabled"`
+	FrontendModelsEnabled       bool `json:"frontendModelsEnabled"`
+	PluginCenterEnabled         bool `json:"pluginCenterEnabled"`
+	SystemPluginsVisibleToUsers bool `json:"systemPluginsVisibleToUsers"`
 }
 
 // PublicSetting 公开配置。
@@ -113,9 +116,8 @@ type PublicSetting struct {
 	ModelChannel        PublicModelChannelSetting `json:"modelChannel"`
 	Auth                PublicAuthSetting         `json:"auth"`
 	Storage             PublicStorageSetting      `json:"storage"`
-	Site                PublicSiteSetting         `json:"site"`
-	PluginCenterEnabled *bool                     `json:"pluginCenterEnabled,omitempty"`
-	Features            PublicFeatureAvailability `json:"features,omitempty"`
+	Site     PublicSiteSetting         `json:"site"`
+	Features PublicFeatureAvailability `json:"features,omitempty"`
 }
 
 // PublicSiteSetting 站点展示配置（首页走马灯）。常驻通知已独立为 banner_announcements 表。
