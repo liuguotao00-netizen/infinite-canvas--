@@ -35,6 +35,8 @@ import { PriceTierFields } from "./price-tier-fields";
 
 import "./model-editor-modal.css";
 import { TokenPriceRulesEditor } from "./token-price-rules-editor";
+import { ChannelModelIdentity } from "./channel-model-identity";
+import { ModelIconPicker } from "@/components/model-logo";
 
 type CapabilityFilter = "all" | "text" | "image" | "video";
 type EnabledFilter = "all" | "enabled" | "disabled";
@@ -319,9 +321,14 @@ export default function AdminModelsPage() {
     );
 
     const columns: ProColumns<AdminChannelModelListItem>[] = [
-        { title: "渠道", dataIndex: "channelName", ellipsis: true, width: 140 },
-        { title: "模型标识", dataIndex: "modelKey", width: 160, ellipsis: true },
-        { title: "展示名", dataIndex: "displayName", ellipsis: true, render: (_, row) => row.displayName || row.modelKey },
+        { title: "渠道", dataIndex: "channelName", ellipsis: true, width: 120 },
+        {
+            title: "模型",
+            dataIndex: "modelKey",
+            ellipsis: true,
+            width: 280,
+            render: (_, row) => <ChannelModelIdentity item={row} />,
+        },
         {
             title: "能力",
             dataIndex: "capability",
@@ -562,7 +569,7 @@ export default function AdminModelsPage() {
                                                     <Input placeholder="二级渠道选项中的短标签" />
                                                 </Form.Item>
                                                 <Form.Item name="icon" label="图标">
-                                                    <Input placeholder="图标标识或 URL" />
+                                                    <ModelIconPicker />
                                                 </Form.Item>
                                                 <Form.Item name="capability" label="模型能力" rules={[{ required: true, message: "请选择能力" }]}>
                                                     <Select

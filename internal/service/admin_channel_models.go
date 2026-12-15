@@ -29,6 +29,7 @@ type AdminChannelModelListItem struct {
 	ChannelEnabled    bool   `json:"channelEnabled"`
 	ProviderModelKey  string `json:"providerModelKey,omitempty"`
 	PricingEnabled    bool   `json:"pricingEnabled"`
+	Icon              string `json:"icon,omitempty"`
 }
 
 type BatchChannelModelChanges struct {
@@ -106,6 +107,7 @@ func AdminAllChannelModels(actor model.AuthUser, query AdminChannelModelsListQue
 			ChannelEnabled:    ch.Enabled,
 			ProviderModelKey:  adminFirstNonEmpty(row.ProviderModelKey, row.ModelKey),
 			PricingEnabled:    channelModelPricingEnabled(row),
+			Icon:              strings.TrimSpace(row.Icon),
 		})
 	}
 	sort.Slice(out, func(i, j int) bool {

@@ -18,6 +18,7 @@ export type AdminChannelModelListItem = {
     channelEnabled: boolean;
     providerModelKey?: string;
     pricingEnabled: boolean;
+    icon?: string;
 };
 
 export type AdminChannelModelHealth = {
@@ -271,16 +272,29 @@ export type ChannelModelCatalogItem = {
     displayName?: string;
     modelType?: string;
     supportedEndpointTypes?: string[];
+    defaultParameters?: {
+        aspectRatio?: string;
+        durationSeconds?: string;
+        resolution?: string;
+    };
+    options?: {
+        aspectRatio?: Array<{ value: string; label?: string }>;
+        durationSeconds?: Array<{ value: string; label?: string }>;
+        resolution?: Array<{ value: string; label?: string }>;
+    };
+    supportsImages?: boolean;
+    minImages?: number;
+    maxImages?: number;
 };
 
 export type ChannelCatalogStatus = {
-    items: ChannelModelCatalogItem[];
+    models: string[];
     readAt?: string;
     stale: boolean;
 };
 
 export type ChannelCatalogDiff = {
-    items: ChannelModelCatalogItem[];
+    models: string[];
     added: string[];
     retained: string[];
     missing: string[];

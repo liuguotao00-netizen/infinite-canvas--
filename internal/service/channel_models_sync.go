@@ -69,14 +69,10 @@ func ensureChannelModelRow(channel model.ModelChannel, modelKey string) error {
 	if found {
 		return nil
 	}
-	capability := ""
-	if channel.ModelCapabilities != nil {
-		capability = strings.TrimSpace(channel.ModelCapabilities[modelKey])
-	}
 	now := time.Now()
 	item := model.ChannelModel{
 		ID: uuid.NewString(), ChannelID: channelID, ModelKey: modelKey,
-		ProviderModelKey: modelKey, DisplayName: "未分类", Capability: capability,
+		ProviderModelKey: modelKey, DisplayName: "未分类", Capability: "",
 		Protocol: "", Enabled: false, PriceConfigured: false, BillingMode: "fixed_request",
 		PriceVersion: 1, CreatedAt: now, UpdatedAt: now,
 	}
@@ -207,7 +203,6 @@ func refreshChannelModelsCache(channelID string) error {
 		return err
 	}
 	channel.Models = hydrated[0].Models
-	channel.ModelCapabilities = hydrated[0].ModelCapabilities
 	return repository.UpsertModelChannel(channel)
 }
 

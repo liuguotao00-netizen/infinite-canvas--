@@ -14,14 +14,14 @@ import (
 )
 
 type ChannelCatalogStatus struct {
-	Items  []ChannelModelCatalogItem `json:"items"`
-	ReadAt *time.Time                `json:"readAt,omitempty"`
-	Stale  bool                      `json:"stale"`
+	Models []string   `json:"models"`
+	ReadAt *time.Time `json:"readAt,omitempty"`
+	Stale  bool       `json:"stale"`
 }
 
 type ChannelCatalogDiff struct {
-	Items          []ChannelModelCatalogItem `json:"items"`
-	Added          []string                  `json:"added"`
+	Models         []string   `json:"models"`
+	Added          []string   `json:"added"`
 	Retained       []string   `json:"retained"`
 	Missing        []string   `json:"missing"`
 	Disabled       []string   `json:"disabled"`
@@ -84,6 +84,19 @@ func uniqueNonEmptySorted(values []string) []string {
 	return out
 }
 
+// parseSnapshotModelIDs 快照仅存 []string。
+func parseSnapshotModelIDs(raw string) ([]string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return []string{}, nil
+	}
+	var names []string
+	if err := json.Unmarshal([]byte(raw), &names); err != nil {
+		return nil, err
+	}
+	return uniqueNonEmptySorted(names), nil
+}
+
 func loadAdminSystemChannel(channelID string) (model.ModelChannel, error) {
 	channelID = strings.TrimSpace(channelID)
 	if channelID == "" {
@@ -107,7 +120,7 @@ func AdminChannelCatalogStatus(actor model.AuthUser, channelID string) (*Channel
 	if err != nil {
 		return nil, err
 	}
-	result := &ChannelCatalogStatus{Items: []ChannelModelCatalogItem{}}
+	result := &ChannelCatalogStatus{Models: []string{}}
 	snapshot, err := repository.GetChannelCatalogSnapshot(channel.ID)
 	if err != nil {
 		return nil, err
@@ -115,12 +128,11 @@ func AdminChannelCatalogStatus(actor model.AuthUser, channelID string) (*Channel
 	if snapshot == nil {
 		return result, nil
 	}
-	if err := json.Unmarshal([]byte(snapshot.ModelsJSON), &result.Items); err != nil {
+	models, err := parseSnapshotModelIDs(snapshot.ModelsJSON)
+	if err != nil {
 		return nil, err
 	}
-	if result.Items == nil {
-		result.Items = []ChannelModelCatalogItem{}
-	}
+	result.Models = models
 	readAt := snapshot.ReadAt
 	result.ReadAt = &readAt
 	result.Stale = snapshot.SourceDigest != channelCatalogDigest(channel)
@@ -136,13 +148,13 @@ func ReadAdminChannelCatalog(actor model.AuthUser, channelID string) (*ChannelCa
 		return nil, err
 	}
 	started := time.Now().UTC()
-	catalogItems, err := fetchAdminChannelModelCatalog(channel)
+	catalog, err := fetchAdminChannelModelCatalog(channel, nil)
 	if err != nil {
 		return nil, err
 	}
-	catalogItems = uniqueSortedCatalogItems(catalogItems)
+	models := ChannelModelIDs(catalog)
 	result := &ChannelCatalogDiff{
-		Items: catalogItems, Added: []string{}, Retained: []string{}, Missing: []string{},
+		Models: models, Added: []string{}, Retained: []string{}, Missing: []string{},
 		Disabled: []string{}, Unavailable: []string{}, ReadAt: time.Now().UTC(),
 	}
 	digest := channelCatalogDigest(channel)
@@ -161,26 +173,23 @@ func ReadAdminChannelCatalog(actor model.AuthUser, channelID string) (*ChannelCa
 		result.PreviousReadAt = &prevReadAt
 		result.BaselineReset = previous.SourceDigest != digest
 		if !result.BaselineReset {
-			var prevItems []ChannelModelCatalogItem
-			if err := json.Unmarshal([]byte(previous.ModelsJSON), &prevItems); err != nil {
-				return nil, err
+			prevNames, parseErr := parseSnapshotModelIDs(previous.ModelsJSON)
+			if parseErr != nil {
+				return nil, parseErr
 			}
-			for _, item := range prevItems {
-				if id := strings.TrimSpace(item.ID); id != "" {
-					old[id] = true
-				}
+			for _, name := range prevNames {
+				old[name] = true
 			}
 		}
 	}
-	available := make(map[string]bool, len(catalogItems))
-	for _, item := range catalogItems {
-		id := item.ID
-		available[id] = true
-		if old[id] {
-			result.Retained = append(result.Retained, id)
-			delete(old, id)
+	available := make(map[string]bool, len(models))
+	for _, name := range models {
+		available[name] = true
+		if old[name] {
+			result.Retained = append(result.Retained, name)
+			delete(old, name)
 		} else {
-			result.Added = append(result.Added, id)
+			result.Added = append(result.Added, name)
 		}
 	}
 	for name := range old {
@@ -209,7 +218,7 @@ func ReadAdminChannelCatalog(actor model.AuthUser, channelID string) (*ChannelCa
 		result.Disabled = append(result.Disabled, item.ModelKey)
 	}
 
-	encoded, err := json.Marshal(catalogItems)
+	encoded, err := json.Marshal(models)
 	if err != nil {
 		return nil, err
 	}
@@ -232,7 +241,7 @@ func ImportAdminChannelModels(actor model.AuthUser, channelID string, selected [
 	if err != nil {
 		return nil, err
 	}
-	diff, err := ReadAdminChannelCatalog(actor, channel.ID)
+	catalog, err := fetchAdminChannelModelCatalog(channel, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -242,12 +251,10 @@ func ImportAdminChannelModels(actor model.AuthUser, channelID string, selected [
 	if len(selected) > 500 {
 		return nil, BadAuthRequest("单次最多导入 500 个模型")
 	}
-	catalogByKey := make(map[string]ChannelModelCatalogItem, len(diff.Items))
-	available := make(map[string]string, len(diff.Items))
-	for _, item := range diff.Items {
+	available := make(map[string]string, len(catalog))
+	for _, item := range catalog {
 		key := channelModelCatalogKey(item.ID)
 		available[key] = item.ID
-		catalogByKey[key] = item
 	}
 	chosen := make([]string, 0, len(selected))
 	seen := map[string]struct{}{}
@@ -288,20 +295,10 @@ func ImportAdminChannelModels(actor model.AuthUser, channelID string, selected [
 		if _, ok := known[key]; ok || retired[key] {
 			continue
 		}
-		displayName := "未分类"
-		capability := ""
-		catalogModelKey := name
-		if cat, ok := catalogByKey[key]; ok {
-			catalogModelKey = cat.ID
-			if strings.TrimSpace(cat.DisplayName) != "" {
-				displayName = strings.TrimSpace(cat.DisplayName)
-			}
-			capability = cat.ModelType
-		}
 		missing = append(missing, model.ChannelModel{
 			ID: uuid.NewString(), ChannelID: channel.ID, ModelKey: name, ProviderModelKey: name,
-			DisplayName: displayName, CatalogModelKey: catalogModelKey, BillingMode: "fixed_request",
-			Enabled: false, PriceConfigured: false, PriceVersion: 1, Capability: capability, Protocol: "",
+			DisplayName: "未分类", CatalogModelKey: name, BillingMode: "fixed_request",
+			Enabled: false, PriceConfigured: false, PriceVersion: 1, Capability: "", Protocol: "",
 			CreatedAt: now, UpdatedAt: now,
 		})
 		known[key] = struct{}{}

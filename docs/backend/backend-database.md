@@ -348,7 +348,6 @@ Bridge 持久化请求队列表。普通执行请求由服务端按设备分配�
 | `baseUrl` | string | 渠道接口地址 |
 | `apiKey` | string | 渠道密钥 |
 | `models` | string[] | 已启用 `channel_models.modelKey` 的缓存列表，由后端在启停/保存渠道模型后回写 |
-| `modelCapabilities` | object | 由 `channel_models.capability` 生成的缓存映射（模型 key → 能力），供公开目录与创作端筛选 |
 | `weight` | number | 渠道权重，同一模型命中多个渠道时按权重随机 |
 | `enabled` | bool | 是否启用 |
 | `remark` | string | 备注 |

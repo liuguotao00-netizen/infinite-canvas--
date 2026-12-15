@@ -8,7 +8,7 @@ import { mergeChannelApiKeys, normalizeChannel, normalizeSettings } from "@/comp
 import { useChannelCatalog } from "@/components/admin-settings/use-channel-catalog";
 import { LOGIN_REQUIRED_MESSAGE } from "@/lib/auth-gate";
 import { fetchAdminSettings, saveAdminChannelSettings, testChannelModel, type AdminModelChannel, type AdminSettings } from "@/services/api/admin";
-import { fetchAdminChannelCatalog, importAdminChannelModels, listAdminAllChannelModels, type ChannelModelCatalogItem } from "@/services/api/channel-models";
+import { fetchAdminChannelCatalog, importAdminChannelModels, listAdminAllChannelModels } from "@/services/api/channel-models";
 import { clearStorageConfigCache as clearMediaStorageConfigCache } from "@/services/file-storage";
 import { clearStorageConfigCache as clearImageStorageConfigCache } from "@/services/image-storage";
 import { useConfigStore } from "@/stores/use-config-store";
@@ -35,7 +35,7 @@ export function useChannelSettings({ form, settings, onSettingsChange }: UseChan
     const [testingModels, setTestingModels] = useState<string[]>([]);
     const [testResults, setTestResults] = useState<Record<string, { status: "success" | "error"; duration?: string; message: string }>>({});
     const [isModelSelectorOpen, setIsModelSelectorOpen] = useState(false);
-    const [fetchedCatalogItems, setFetchedCatalogItems] = useState<ChannelModelCatalogItem[]>([]);
+    const [fetchedCatalogModelIds, setFetchedCatalogModelIds] = useState<string[]>([]);
     const [inventoryByChannelId, setInventoryByChannelId] = useState<ChannelInventoryByChannelId>({});
 
     const refreshInventory = useCallback(async () => {
@@ -103,7 +103,7 @@ export function useChannelSettings({ form, settings, onSettingsChange }: UseChan
 
     const saveChannel = async () => {
         const values = await channelForm.validateFields();
-        const channel = normalizeChannel({ ...values, modelCapabilities: channelForm.getFieldValue("modelCapabilities") });
+        const channel = normalizeChannel(values);
         const nextChannels = [...channels];
         if (editingChannelIndex === null) nextChannels.push(channel);
         else nextChannels[editingChannelIndex] = channel;
@@ -133,9 +133,8 @@ export function useChannelSettings({ form, settings, onSettingsChange }: UseChan
             return;
         }
         const diff = await fetchAdminChannelCatalog(channelId, token);
-        const items = diff?.items || [];
-        setFetchedCatalogItems(items);
-        const keys = items.map((item) => item.id).filter(Boolean);
+        const keys = diff?.models || [];
+        setFetchedCatalogModelIds(keys);
         await refreshInventory();
         try {
             await syncSettingsFromServer();
@@ -226,7 +225,7 @@ export function useChannelSettings({ form, settings, onSettingsChange }: UseChan
         testingModels,
         testResults,
         isModelSelectorOpen,
-        fetchedCatalogItems,
+        fetchedCatalogModelIds,
         channelBaseUrl,
         testChannel,
         testInventory,

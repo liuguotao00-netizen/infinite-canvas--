@@ -769,3 +769,23 @@
 .admin-banner-type-card[data-banner-type="warning"] .admin-banner-type-card-preview {
     background: var(--notice-banner-surface-warning);
 }
+
+/* 画布连线选中/悬停：彗星光束沿路径流动（对齐影策） */
+.canvas-connection-comet {
+    animation: canvas-connection-comet 1.5s linear infinite;
+}
+
+@keyframes canvas-connection-comet {
+    from {
+        stroke-dashoffset: var(--canvas-beam-offset);
+    }
+    to {
+        stroke-dashoffset: calc(var(--canvas-beam-offset) - 100px);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .canvas-connection-comet {
+        animation: none;
+    }
+}

@@ -238,6 +238,23 @@
     font-size: var(--fs-label, 12px);
 }
 
+.protocol-panel-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.protocol-panel-title-tip {
+    color: var(--admin-text-muted);
+    font-size: 13px;
+    cursor: help;
+    opacity: 0.55;
+}
+
+.protocol-panel-title-tip:hover {
+    opacity: 0.9;
+}
+
 .protocol-editor-fields,
 .protocol-check-grid {
     display: grid;
@@ -247,6 +264,11 @@
 
 .protocol-editor-fields > .ant-alert {
     grid-column: 1 / -1;
+}
+
+.protocol-description-field {
+    margin-top: calc(var(--admin-space) * 0.5);
+    margin-bottom: 0;
 }
 
 .protocol-panel .ant-form-item:last-child,

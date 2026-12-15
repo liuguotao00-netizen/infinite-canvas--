@@ -18,7 +18,7 @@ func TestFetchAdminChannelModelsIgnoresLegacyWorkflowProtocol(t *testing.T) {
 		BaseURL:   "https://api.example",
 		APIKey:    "test-key",
 		Models:    []string{"ignored"},
-	})
+	}, nil)
 	if err == nil {
 		t.Fatal("expected upstream catalog fetch to run")
 	}

@@ -26,7 +26,8 @@ type ModelChannel struct {
 	BridgeID            string            `json:"bridgeId,omitempty" gorm:"size:64"`
 	ComfyURL            string            `json:"comfyUrl,omitempty" gorm:"size:512"`
 	WorkflowDir         string            `json:"workflowDir,omitempty" gorm:"size:512"`
-	ModelCapabilities   map[string]string `json:"modelCapabilities,omitempty" gorm:"serializer:json;type:text"`
+	// ModelCapabilities 运行时由 channel_models 填充，供 modelsWithCapability 等内部逻辑；不落库。
+	ModelCapabilities map[string]string `json:"-" gorm:"-"`
 	// RetiredModelsJSON 已被吸收/退役的上游 SKU，fetch/import 时跳过，防止重复建行。
 	RetiredModelsJSON string         `json:"retiredModels,omitempty" gorm:"type:text"`
 	SortOrder         int            `json:"sortOrder" gorm:"not null;default:0"`

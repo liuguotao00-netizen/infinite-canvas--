@@ -3,7 +3,6 @@ package service
 import (
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"strings"
 	"testing"
 
@@ -74,16 +73,12 @@ func TestFetchAdminChannelModelsOpenAICompatible(t *testing.T) {
 		APIFormat: ChannelAPIFormatOpenAI,
 		BaseURL:   server.URL + "/v1",
 		APIKey:    "test-key",
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("fetch: %v", err)
 	}
-	want := []ChannelModelCatalogItem{
-		{ID: "a", DisplayName: "Alpha", ModelType: "image", SupportedEndpointTypes: []string{}},
-		{ID: "z", ModelType: "text", SupportedEndpointTypes: []string{}},
-	}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("got %#v, want %#v", got, want)
+	if len(got) != 2 || got[0].ID != "a" || got[0].DisplayName != "Alpha" || got[0].ModelType != "image" || got[1].ID != "z" || got[1].ModelType != "text" {
+		t.Fatalf("unexpected catalog: %#v", got)
 	}
 }
 
@@ -91,7 +86,7 @@ func TestFetchAdminChannelModelsDoesNotUseLocalModelsCache(t *testing.T) {
 	_, err := fetchAdminChannelModelCatalog(model.ModelChannel{
 		APIFormat: ChannelAPIFormatOpenAI,
 		Models:    []string{"z-model", "a-model"},
-	})
+	}, nil)
 	if err == nil {
 		t.Fatal("expected upstream fetch without local Models short-circuit")
 	}

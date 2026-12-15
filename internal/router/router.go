@@ -134,6 +134,7 @@ func New() *gin.Engine {
 	})
 	v1.GET("/user-config", gin.WrapF(handler.UserConfig))
 	v1.POST("/user-config/model", gin.WrapF(handler.SaveUserModelConfig))
+	v1.POST("/ai/models", gin.WrapF(handler.UserChannelModels))
 	v1.POST("/workflow-providers/runninghub/inspect", gin.WrapF(handler.RunningHubInspect))
 	v1.GET("/comfy-bridges", gin.WrapF(handler.UserComfyBridges))
 	v1.POST("/comfy-bridges", gin.WrapF(handler.UserComfyBridges))

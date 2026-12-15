@@ -9,14 +9,16 @@ import { MiniMaxTtsVoiceSelect } from "@/components/minimax-tts-voice-select";
 import { ModelPicker } from "@/components/model-picker";
 import { useUserProtocolCatalog } from "@/hooks/use-user-protocol-catalog";
 import { channelModelProtocolSelectOptions } from "@/lib/channel-model-protocol-options";
-import { fetchImageModels } from "@/services/api/image";
+import { mergeFetchedLocalChannelCatalog } from "@/lib/channel-model-catalog";
+import type { ChannelModelCatalogItem } from "@/services/api/channel-models";
+import { fetchChannelModels } from "@/services/api/image";
 import { fetchUserConfig, syncUserModelConfig } from "@/services/api/user-config";
 import { clearStorageConfigCache as clearFileStorageCache } from "@/services/file-storage";
 import { clearStorageConfigCache as clearImageStorageCache } from "@/services/image-storage";
 import { audioFormatOptions, audioVoiceOptions, normalizeAudioSpeedValue } from "@/lib/audio-generation";
 import { isMimoVoiceDesignModel } from "@/lib/mimo-tts";
 import { localApiFormatOptions, modelChannelDefaultBaseUrls, type LocalApiFormat } from "@/lib/model-channel";
-import { catalogModelProtocol, filterChannelModelsByCapability, normalizeLocalChannels, useConfigStore, useEffectiveConfig, type AiConfig, type CatalogModelCost, type LocalModelChannel, type ModelCapabilities, type ModelCapability } from "@/stores/use-config-store";
+import { catalogModelProtocol, filterChannelModelsByCapability, normalizeLocalChannels, useConfigStore, useEffectiveConfig, type AiConfig, type CatalogModelCost, type LocalModelChannel, type ModelCapability } from "@/stores/use-config-store";
 import { useUserStore } from "@/stores/use-user-store";
 
 type ModelGroup = {
@@ -40,6 +42,7 @@ export function AppPreferencesPanel({ active }: { active: boolean }) {
     const [loadingModels, setLoadingModels] = useState(false);
     const [savingConfig, setSavingConfig] = useState(false);
     const [modelSelectChannelId, setModelSelectChannelId] = useState("");
+    const [localSelectorCatalogItems, setLocalSelectorCatalogItems] = useState<ChannelModelCatalogItem[]>([]);
     const accountConfigRef = useRef<{ ready: boolean }>({ ready: false });
     const config = useConfigStore((state) => state.config);
     const effectiveConfig = useEffectiveConfig();
@@ -117,12 +120,14 @@ export function AppPreferencesPanel({ active }: { active: boolean }) {
         }
         setLoadingModels(true);
         try {
-            const results = await Promise.allSettled(channels.map(async (channel) => fetchImageModels(configForLocalChannel(config, channel))));
+            const results = await Promise.allSettled(channels.map(async (channel) => fetchChannelModels(channel)));
             const updated = new Map(channels.map((channel, index) => [channel.id, results[index]] as const));
             updateLocalChannels(
                 allChannels.map((channel) => {
                     const result = updated.get(channel.id);
-                    return result?.status === "fulfilled" ? { ...channel, models: result.value } : channel;
+                    if (result?.status !== "fulfilled") return channel;
+                    const merged = mergeFetchedLocalChannelCatalog({ ...channel, models: result.value.models }, result.value.catalog);
+                    return { ...merged, models: result.value.models };
                 }),
             );
             const failedCount = results.filter((result) => result.status === "rejected").length;
@@ -175,32 +180,31 @@ export function AppPreferencesPanel({ active }: { active: boolean }) {
         updateLocalChannels(normalizeLocalChannels(config).filter((channel) => channel.id !== id));
     };
 
-    const openLocalModelSelector = (channel: LocalModelChannel) => setModelSelectChannelId(channel.id);
+    const openLocalModelSelector = (channel: LocalModelChannel) => {
+        setModelSelectChannelId(channel.id);
+        setLocalSelectorCatalogItems([]);
+    };
 
-    const closeLocalModelSelector = () => setModelSelectChannelId("");
+    const closeLocalModelSelector = () => {
+        setModelSelectChannelId("");
+        setLocalSelectorCatalogItems([]);
+    };
 
-    const confirmLocalModelSelector = (models: string[], modelCapabilities: ModelCapabilities) => {
+    const confirmLocalModelSelector = (models: string[], costsFromSelector?: CatalogModelCost[]) => {
         if (!modelSelectChannelId) return;
         const channel = normalizeLocalChannels(config).find((item) => item.id === modelSelectChannelId);
-        const previousCosts = channel?.modelCosts || [];
-        const modelCosts: CatalogModelCost[] = models.map((model) => {
-            const existing = previousCosts.find((item) => item.model === model);
-            return {
-                model,
-                capability: modelCapabilities[model] || existing?.capability || "",
-                protocol: existing?.protocol || "",
-                ...(existing?.capabilityConfig ? { capabilityConfig: existing.capabilityConfig } : {}),
-                ...(existing?.defaultOptions ? { defaultOptions: existing.defaultOptions } : {}),
-            };
-        });
-        patchLocalChannel(modelSelectChannelId, { models, modelCapabilities, modelCosts });
+        if (!channel) return;
+        const merged = mergeFetchedLocalChannelCatalog({ ...channel, models }, localSelectorCatalogItems);
+        const costByModel = new Map((costsFromSelector || merged.modelCosts || []).map((cost) => [cost.model, cost]));
+        const modelCosts = models.map((model) => costByModel.get(model) || merged.modelCosts?.find((cost) => cost.model === model) || { model, capability: "", protocol: "" });
+        patchLocalChannel(modelSelectChannelId, { models, modelCosts });
         closeLocalModelSelector();
     };
 
     const patchLocalModelCost = (channelId: string, model: string, patch: Partial<CatalogModelCost>) => {
         const channel = normalizeLocalChannels(config).find((item) => item.id === channelId);
         if (!channel) return;
-        const capability = channel.modelCapabilities?.[model] || "";
+        const capability = channel.modelCosts?.find((item) => item.model === model)?.capability || "";
         const current = channel.modelCosts?.find((item) => item.model === model) || { model, capability, protocol: "" };
         const modelCosts = [...(channel.modelCosts || []).filter((item) => item.model !== model), { ...current, ...patch, model }];
         patchLocalChannel(channelId, { modelCosts: modelCosts.filter((item) => channel.models.includes(item.model)) });
@@ -212,7 +216,9 @@ export function AppPreferencesPanel({ active }: { active: boolean }) {
             message.error("请先填写该渠道的 Base URL 和 API Key");
             return;
         }
-        return uniqueModels(await fetchImageModels(configForLocalChannel(config, modelSelectChannel)));
+        const { models, catalog } = await fetchChannelModels(modelSelectChannel);
+        setLocalSelectorCatalogItems(catalog);
+        return uniqueModels(models);
     };
 
     const nestedSelectors = modelSelectChannel ? (
@@ -220,6 +226,8 @@ export function AppPreferencesPanel({ active }: { active: boolean }) {
             key={`${user?.id || "guest"}:${modelSelectChannel.id}`}
             channel={modelSelectChannel}
             models={modelSelectChannel.models}
+            variant="user"
+            catalogItems={localSelectorCatalogItems}
             onCancel={closeLocalModelSelector}
             onConfirm={confirmLocalModelSelector}
             onFetchModels={fetchLocalModelList}
@@ -277,7 +285,7 @@ export function AppPreferencesPanel({ active }: { active: boolean }) {
                                             <div className="space-y-2 border-t border-stone-200 pt-2 dark:border-stone-800">
                                                 {channel.models.map((modelName) => {
                                                     const cost = channel.modelCosts?.find((item) => item.model === modelName);
-                                                    const capability = (channel.modelCapabilities?.[modelName] || cost?.capability || "") as ModelCapability | "";
+                                                    const capability = (cost?.capability || "") as ModelCapability | "";
                                                     return (
                                                         <div key={modelName} className="grid gap-2 md:grid-cols-[minmax(0,1fr)_160px_minmax(220px,1.2fr)] md:items-center">
                                                             <div className="truncate text-xs font-medium text-stone-800 dark:text-stone-200" title={modelName}>{modelName}</div>
@@ -291,12 +299,7 @@ export function AppPreferencesPanel({ active }: { active: boolean }) {
                                                                     { value: "text", label: "文本" },
                                                                     { value: "audio", label: "音频" },
                                                                 ]}
-                                                                onChange={(value: ModelCapability) => {
-                                                                    patchLocalChannel(channel.id, {
-                                                                        modelCapabilities: { ...(channel.modelCapabilities || {}), [modelName]: value },
-                                                                    });
-                                                                    patchLocalModelCost(channel.id, modelName, { capability: value });
-                                                                }}
+                                                                onChange={(value: ModelCapability) => patchLocalModelCost(channel.id, modelName, { capability: value })}
                                                             />
                                                             <Select
                                                                 size="small"

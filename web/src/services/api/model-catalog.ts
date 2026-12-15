@@ -19,6 +19,7 @@ export type PublicCatalogModel = {
     modelKey: string;
     channelLabel?: string;
     displayName?: string;
+    icon?: string;
     capability: string;
     protocol: string;
     capabilityConfig?: Record<string, unknown>;

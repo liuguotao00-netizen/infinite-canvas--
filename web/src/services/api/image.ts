@@ -1,9 +1,9 @@
 import axios from "axios";
 import { isMimoChannel, mimoModels } from "@/lib/mimo-tts";
 import { LOGIN_REQUIRED_MESSAGE, requireGenerationAuth, usesAccountProxy } from "@/lib/auth-gate";
-import { geminiErrorMessage, normalizeGeminiBaseUrl } from "@/lib/gemini";
 import { autoSyncImage, type UploadedImage } from "@/services/image-storage";
-import { buildApiUrl, channelIdForActiveModel, isGeminiLikeChannel, localChannelForActiveModel, resolveChannelMode, withResolvedChannelMode, type AiConfig } from "@/stores/use-config-store";
+import { channelModelsAuthErrorMessage, fetchChannelModelsViaBackend } from "@/services/api/channel-models-user";
+import { buildApiUrl, channelIdForActiveModel, isGeminiLikeChannel, localChannelForActiveModel, resolveChannelMode, withResolvedChannelMode, type AiConfig, type LocalModelChannel } from "@/stores/use-config-store";
 import { useUserStore } from "@/stores/use-user-store";
 import type { ReferenceImage } from "@/types/image";
 import { nanoid } from "nanoid";
@@ -423,46 +423,27 @@ function chatPromptText(messages: ChatCompletionMessage[]) {
     return "文本生成";
 }
 
+export type { ChannelModelFetchResult } from "@/services/api/channel-models-user";
+
+export async function fetchChannelModels(channel: Pick<LocalModelChannel, "baseUrl" | "apiKey" | "apiFormat">) {
+    if (isMimoChannel(channel)) {
+        const models = [...mimoModels];
+        return { models, catalog: models.map((id) => ({ id })) };
+    }
+    const token = useUserStore.getState().token;
+    try {
+        return await fetchChannelModelsViaBackend(channel, token || "");
+    } catch (error) {
+        throw new Error(channelModelsAuthErrorMessage(error));
+    }
+}
+
 export async function fetchImageModels(config: AiConfig) {
     const resolved = withResolvedChannelMode(config);
     if (resolved.channelMode === "remote") return resolved.models;
     const channel = localChannelForActiveModel(resolved);
-    if (channel && isGeminiLikeChannel(channel)) return fetchGeminiModels(channel.baseUrl, channel.apiKey);
-    if (isMimoChannel(channel || { baseUrl: config.baseUrl })) return [...mimoModels];
-    try {
-        const response = await axios.get<{ data?: Array<{ id?: string }>; error?: { message?: string } }>(buildApiUrl(config.baseUrl, "/models"), {
-            headers: {
-                Authorization: `Bearer ${config.apiKey}`,
-            },
-            timeout: IMAGE_REQUEST_TIMEOUT_SECONDS * 1000,
-        });
-        return (response.data.data || [])
-            .map((model) => model.id)
-            .filter((id): id is string => Boolean(id))
-            .sort((a, b) => a.localeCompare(b));
-    } catch (error) {
-        throw new Error(readAxiosError(error, "读取模型失败"));
-    }
-}
-
-async function fetchGeminiModels(baseUrl: string, apiKey: string) {
-    const result: string[] = [];
-    let pageToken = "";
-    do {
-        const url = new URL(`${normalizeGeminiBaseUrl(baseUrl)}/v1beta/models`);
-        if (pageToken) url.searchParams.set("pageToken", pageToken);
-        const response = await fetch(url, { headers: { "x-goog-api-key": apiKey } });
-        if (!response.ok) throw new Error(geminiErrorMessage(await response.json().catch(() => ({})), `读取模型失败（${response.status}）`));
-        const payload = await response.json() as { models?: Array<{ name?: string; supportedGenerationMethods?: string[] }>; nextPageToken?: string };
-        for (const item of payload.models || []) {
-            const name = item.name?.replace(/^models\//, "") || "";
-            const methods = item.supportedGenerationMethods || [];
-            if (name && !/embed|embedding/i.test(name) && (methods.includes("generateContent") || methods.includes("predictLongRunning") || /^(veo-|imagen-)/i.test(name))) result.push(name);
-        }
-        pageToken = payload.nextPageToken || "";
-    } while (pageToken);
-    if (!result.length) throw new Error("Gemini 模型列表为空");
-    return Array.from(new Set(result)).sort((a, b) => a.localeCompare(b));
+    if (!channel) return fetchChannelModels({ baseUrl: config.baseUrl, apiKey: config.apiKey, apiFormat: config.apiFormat === "gemini" ? "gemini" : "openai" }).then((r) => r.models);
+    return fetchChannelModels(channel).then((r) => r.models);
 }
 
 export async function listCanvasImageTasks(config: AiConfig, sources: Array<"image-workbench" | "workflow" | "canvas"> = []) {

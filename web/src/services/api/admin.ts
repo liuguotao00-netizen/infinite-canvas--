@@ -1,5 +1,4 @@
 import type { ModelChannelProtocol } from "@/lib/model-channel";
-import type { ModelCapabilities } from "@/stores/use-config-store";
 import { apiDelete, apiGet, apiPost, apiPut, compactApiParams } from "@/services/api/request";
 import type { Prompt, PromptCategory, PromptListResponse } from "@/services/api/prompts";
 import type { AgentSkill, AgentSkillFile } from "@/services/api/agent-skills";
@@ -446,7 +445,6 @@ export type AdminModelChannel = {
     inventoryModelCount?: number;
     /** channel_models 已启用数 */
     enabledModelCount?: number;
-    modelCapabilities?: ModelCapabilities;
     timeout: number;
     enabled: boolean;
     remark: string;
@@ -481,7 +479,6 @@ export type AdminPublicModelChannelInfo = {
     name: string;
     baseUrl: string;
     models: string[];
-    modelCapabilities?: ModelCapabilities;
     modelCosts?: Array<{
         model: string;
         capability: string;

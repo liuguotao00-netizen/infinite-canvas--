@@ -33,9 +33,8 @@ type userLocalModelChannelInput struct {
 	Name              string                     `json:"name"`
 	BaseURL           string                     `json:"baseUrl"`
 	APIKey            string                     `json:"apiKey"`
-	Models            []string                   `json:"models"`
-	ModelCapabilities map[string]string          `json:"modelCapabilities"`
-	ModelCosts        []userLocalModelCostInput  `json:"modelCosts"`
+	Models     []string                  `json:"models"`
+	ModelCosts []userLocalModelCostInput `json:"modelCosts"`
 }
 
 func SelectUserLocalModelChannelForModel(userID string, modelName string, channelID string) (model.ModelChannel, error) {
@@ -215,9 +214,6 @@ func syncUserLocalChannelModels(previousRaw, nextRaw string) error {
 				return errors.New("协议不在用户渠道目录内：" + protocolID)
 			}
 			capability := strings.TrimSpace(cost.Capability)
-			if capability == "" && channel.ModelCapabilities != nil {
-				capability = strings.TrimSpace(channel.ModelCapabilities[modelKey])
-			}
 			if err := upsertUserLocalChannelModel(stored, modelKey, protocolID, capability); err != nil {
 				return err
 			}

@@ -1,8 +1,7 @@
 "use client";
 
 import { useEffect, useId, useMemo, useState } from "react";
-import { Cpu } from "lucide-react";
-
+import { ModelLogo } from "@/components/model-logo";
 import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
 import { catalogPriceTiersForModel, catalogVideoCapability, videoSupportsDraftFinalize } from "@/lib/catalog-capability";
 import { isWorkflowProviderProtocol } from "@/lib/model-channel";
@@ -11,7 +10,7 @@ import { modelQuoteDescription, priceTierSummaryLabel, systemModelQuoteRequest, 
 import { workflowProviderPluginEnabled } from "@/lib/plugins/builtin/workflows";
 import { quoteModel, type LogicalModelQuote } from "@/services/api/logical-models";
 import { cn } from "@/lib/utils";
-import { filterModelsByCapability, isGeminiLikeChannel, normalizeLocalChannels, useConfigStore, type AiConfig, type ModelCapability } from "@/stores/use-config-store";
+import { filterModelsByCapability, modelIcon, normalizeLocalChannels, useConfigStore, type AiConfig, type ModelCapability } from "@/stores/use-config-store";
 import { usePluginStore } from "@/stores/use-plugin-store";
 import { useUserStore } from "@/stores/use-user-store";
 
@@ -35,6 +34,7 @@ type PickerOption = {
     key: string;
     model: string;
     label?: string;
+    icon?: string;
     channelId?: string;
     channelName: string;
     protocol?: string;
@@ -61,7 +61,6 @@ export function ModelPicker({ config, value, channelId, capability, onChange, cl
             name: channel.name || "云端渠道",
             baseUrl: channel.baseUrl,
             models: channel.models,
-            modelCapabilities: channel.modelCapabilities,
             modelCosts: channel.modelCosts,
             source: "remote" as const,
         }));
@@ -73,16 +72,16 @@ export function ModelPicker({ config, value, channelId, capability, onChange, cl
                   name: channel.name || "本地渠道",
                   baseUrl: channel.baseUrl,
                   models: channel.models,
-                  modelCapabilities: channel.modelCapabilities,
                   modelCosts: channel.modelCosts as typeof remoteChannels[number]["modelCosts"],
                   source: "local" as const,
               }))
             : [];
         return [...remoteChannels, ...localChannels].flatMap((channel) =>
-            filterModelsByCapability(channel.models ?? [], capability, isGeminiLikeChannel(channel) ? "gemini" : "openai", channel.modelCapabilities).flatMap((model) => {
+            filterModelsByCapability(channel.models ?? [], capability, "", channel.modelCosts || []).flatMap((model) => {
                 const protocol = channel.modelCosts?.find((item) => item.model === model)?.protocol || "";
                 if (protocol.startsWith("runninghub-workflow-") && !workflowProviderPluginEnabled(pluginStatuses, "runninghub")) return [];
-                const named = channel.modelCosts?.find((item) => item.model === model)?.displayName?.trim();
+                const cost = channel.modelCosts?.find((item) => item.model === model);
+                const named = cost?.displayName?.trim();
                 const priceSummary = channel.source === "remote" ? priceTierSummaryLabel(catalogPriceTiersForModel(config, model, channel.id), capability) : "";
                 return [{
                     key: `${channel.source}:${channel.id}::${model}`,
@@ -92,6 +91,7 @@ export function ModelPicker({ config, value, channelId, capability, onChange, cl
                     baseUrl: channel.baseUrl,
                     source: channel.source,
                     model,
+                    icon: cost?.icon,
                     label: named || model,
                     priceSummary: priceSummary && priceSummary !== "未配置" ? priceSummary : "",
                 }];
@@ -194,7 +194,7 @@ export function ModelPicker({ config, value, channelId, capability, onChange, cl
                 onPointerDown={(event) => event.stopPropagation()}
                 title={selectedPriceTitle}
             >
-                <ModelIcon model={current} />
+                <ModelIcon icon={currentOption?.icon || modelIcon(config, current, channelId || currentOption?.channelId)} model={current} />
                 <span className="canvas-model-picker-text min-w-0 flex-1 truncate text-left">{currentLabel || placeholder}</span>
                 {showSelectedPrice && selectedPriceLabel ? <span className="max-w-28 shrink-0 truncate text-[11px] opacity-60">{selectedPriceLabel}</span> : null}
                 {draftCapable && onVideoDraftModeChange ? (
@@ -227,7 +227,13 @@ export function ModelPicker({ config, value, channelId, capability, onChange, cl
                 {options.length ? (
                     options.map((option) => (
                         <SelectItem key={option.key} value={option.key} textValue={`${option.label || option.model} ${option.channelName} ${option.priceSummary || ""}`}>
-                            <ModelLabel model={option.model} label={isWorkflowProviderProtocol(option.protocol || "") ? `工作流 · ${option.label || option.model}` : option.label || option.model} channelName={option.channelName} priceSummary={option.priceSummary} />
+                            <ModelLabel
+                                icon={option.icon}
+                                model={option.model}
+                                label={isWorkflowProviderProtocol(option.protocol || "") ? `工作流 · ${option.label || option.model}` : option.label || option.model}
+                                channelName={option.channelName}
+                                priceSummary={option.priceSummary}
+                            />
                         </SelectItem>
                     ))
                 ) : (
@@ -240,10 +246,14 @@ export function ModelPicker({ config, value, channelId, capability, onChange, cl
     );
 }
 
-function ModelLabel({ model, label, channelName, priceSummary }: { model: string; label?: string; channelName?: string; priceSummary?: string }) {
+export function ModelIcon({ icon, model: _model }: { icon?: string; model?: string }) {
+    return <ModelLogo icon={icon} size={16} className="size-4" />;
+}
+
+function ModelLabel({ icon, model, label, channelName, priceSummary }: { icon?: string; model: string; label?: string; channelName?: string; priceSummary?: string }) {
     return (
         <span className="flex min-w-0 items-center gap-2">
-            <ModelIcon model={model} />
+            <ModelIcon icon={icon} model={model} />
             <span className="min-w-0 flex-1 truncate" title={[label || model, priceSummary].filter(Boolean).join(" · ")}>
                 {label || model}
                 {priceSummary ? <span className="ml-2 text-[11px] opacity-50">{priceSummary}</span> : null}
@@ -251,20 +261,4 @@ function ModelLabel({ model, label, channelName, priceSummary }: { model: string
             {channelName ? <span className="ml-auto max-w-24 shrink-0 truncate text-xs opacity-50">{channelName}</span> : null}
         </span>
     );
-}
-
-function ModelIcon({ model }: { model: string }) {
-    const icon = resolveModelIcon(model);
-    return icon ? <img src={icon} alt="" className="size-4 shrink-0 dark:invert" /> : <Cpu className="size-4 shrink-0 opacity-70" />;
-}
-
-function resolveModelIcon(model: string) {
-    const name = model.toLowerCase();
-    if (name.includes("claude") || name.includes("anthropic")) return "/icons/claude.svg";
-    if (name.includes("gemini") || name.includes("google")) return "/icons/gemini.svg";
-    if (name.includes("gpt") || name.includes("openai")) return "/icons/openai.svg";
-    if (name.includes("grok") || name.includes("grok")) return "/icons/grok.svg";
-    if (name.includes("deepseek") || name.includes("deepseek")) return "/icons/deepseek.svg";
-    if (name.includes("glm") || name.includes("glm")) return "/icons/glm.svg";
-    return "";
 }

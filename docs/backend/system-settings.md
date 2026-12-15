@@ -69,6 +69,17 @@ description: settings 表中 public 和 private 配置结构说明
 
 渠道内模型的协议、能力合同与价档在管理端 **模型管理**（`channel_models`、`channel_model_price_tiers`）维护。`channels[].models` 仅为该渠道已启用模型 key 的反规范化缓存，真相源是 `channel_models`。
 
+### 模型目录硬切（影策同构）
+
+| 场景 | 行为 |
+| --- | --- |
+| 管理端拉目录 | `POST /api/admin/channels/:id/models/fetch` → 快照 `channel_catalog_snapshots.models_json` 仅存 **`[]string` 模型 ID** |
+| 管理端导入 | 新 `channel_models` 行：`display_name=未分类`，`capability` 为空；能力/协议/价档仅在 **模型管理** 配置 |
+| 用户本地渠道拉目录 | 仅 `POST /api/v1/ai/models`（后端代拉，需登录且 `allow_custom_channel`）；前端 **不** 直连上游 `/models` |
+| 用户 merge | `mergeFetchedChannelModelCosts` 写入 `modelCosts` 的 `capability` / `displayName` / `capabilityConfig`；**不** 自动写 `protocol`（用户手选执行协议） |
+| 用户能力筛选 | 只读 `modelCosts[].capability`；不再使用 `modelCapabilities` map |
+| 目录插件 | 环境变量 `ENABLE_PROVIDER_PLUGINS=true` 时启用百炼等 enrich（见 `.env.example`） |
+
 用户侧请求模式：
 
 | 模式 | 说明 |

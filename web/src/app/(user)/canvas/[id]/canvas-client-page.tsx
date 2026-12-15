@@ -32,6 +32,7 @@ import { fitNodeSize, nodeSizeFromRatio } from "../utils/canvas-node-size";
 import { captureVideoFrame, type VideoFramePosition } from "../utils/canvas-video-frame";
 import { PANORAMA_IMAGE_SIZE, PANORAMA_NODE_SIZE, buildPanoramaPrompt, isCanvasImageNodeType, isPanoramaNodeType } from "../utils/canvas-panorama";
 import { applyCameraPrompt } from "../utils/canvas-camera";
+import { filterCanvasDisplayConnections, persistCanvasHideNodeConnections, readCanvasHideNodeConnections } from "../utils/canvas-connection-visibility";
 import { canvasVideoOperation, canvasVideoReferenceMode } from "../utils/canvas-video-reference-mode";
 import { GROUP_PADDING, findContainingGroupId, findGroupDropTarget, getNodeBounds, snapNodesIntoGroup } from "../utils/canvas-group";
 import {
@@ -416,6 +417,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
     const [runningNodeId, setRunningNodeId] = useState<string | null>(null);
     const [backgroundMode, setBackgroundMode] = useState<CanvasBackgroundMode>("lines");
     const [showImageInfo, setShowImageInfo] = useState(false);
+    const [hideNodeConnections, setHideNodeConnections] = useState(readCanvasHideNodeConnections);
     const [sidePanel, setSidePanel] = useState(() => DEFAULT_CANVAS_SIDE_PANEL);
     const [sidePanelTab, setSidePanelTab] = useState<CanvasFloatingNavTab>("canvas");
     const [shortcutsOpen, setShortcutsOpen] = useState(false);
@@ -1185,6 +1187,22 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
 
         return { nodeIds, connectionIds };
     }, [activeNodeId, connections]);
+
+    const visibleConnections = useMemo(
+        () =>
+            filterCanvasDisplayConnections(connections, {
+                enabled: hideNodeConnections,
+                hoveredNodeId,
+                selectedNodeIds,
+                activeNodeId,
+                selectedConnectionId,
+            }),
+        [activeNodeId, connections, hideNodeConnections, hoveredNodeId, selectedConnectionId, selectedNodeIds],
+    );
+
+    useEffect(() => {
+        persistCanvasHideNodeConnections(hideNodeConnections);
+    }, [hideNodeConnections]);
 
     const configInputsById = useMemo(() => {
         const map = new Map<string, NodeGenerationInput[]>();
@@ -4718,9 +4736,11 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                 <CanvasFloatingNav
                     activeTab={sidePanelTab}
                     panelOpen={sidePanel.open}
+                    hideNodeConnections={hideNodeConnections}
                     onSelectTab={toggleSidePanelTab}
                     onResetView={resetViewport}
                     onOpenShortcuts={() => setShortcutsOpen(true)}
+                    onHideNodeConnectionsChange={setHideNodeConnections}
                 />
 
                 <CanvasSidePanel
@@ -4761,7 +4781,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                     onDrop={handleDrop}
                 >
                     <svg className="absolute left-0 top-0 h-[10000px] w-[10000px] overflow-visible" style={{ pointerEvents: "none", transform: "translateZ(0)", zIndex: 6 }}>
-                        {connections
+                        {visibleConnections
                             .filter((connection) => {
                                 const from = nodeById.get(connection.fromNodeId);
                                 const to = nodeById.get(connection.toNodeId);

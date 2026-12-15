@@ -1,5 +1,6 @@
 import { useRef, useState, type ReactNode } from "react";
-import { Alert, App, Button, Drawer, Form, Input, Modal, Select, Switch, Tabs } from "antd";
+import { QuestionCircleOutlined } from "@ant-design/icons";
+import { Alert, App, Button, Drawer, Form, Input, Modal, Select, Switch, Tabs, Tooltip } from "antd";
 import { Check, Code2, Plus, Trash2 } from "lucide-react";
 import { useUserStore } from "@/stores/use-user-store";
 import {
@@ -37,6 +38,20 @@ const tabLabel = (step: number, label: string) => (
         <span>{label}</span>
     </span>
 );
+
+function ProtocolPanelTitle({ title, tip, as = "h3" }: { title: string; tip?: string; as?: "h3" | "h4" }) {
+    const Heading = as;
+    return (
+        <Heading className="protocol-panel-title">
+            <span>{title}</span>
+            {tip ? (
+                <Tooltip title={tip}>
+                    <QuestionCircleOutlined className="protocol-panel-title-tip" aria-label={tip} />
+                </Tooltip>
+            ) : null}
+        </Heading>
+    );
+}
 
 export function ProtocolEditor({ item, baseRelease, copy, onClose, onSaved }: { item?: RequestProtocol; baseRelease?: RequestProtocolRelease; copy?: boolean; onClose: () => void; onSaved: (item: RequestProtocol) => Promise<void> }) {
     const { message, modal } = App.useApp();
@@ -137,8 +152,7 @@ export function ProtocolEditor({ item, baseRelease, copy, onClose, onSaved }: { 
             <section className={"protocol-panel protocol-operation-panel" + (value ? "" : " is-disabled")} key={key}>
                 <div className="protocol-panel-heading">
                     <div>
-                        <h3>{title}</h3>
-                        <p>{description}</p>
+                        <ProtocolPanelTitle title={title} tip={description} />
                     </div>
                     {optional && (
                         <label className="protocol-switch-label">
@@ -249,8 +263,7 @@ export function ProtocolEditor({ item, baseRelease, copy, onClose, onSaved }: { 
                                         <section className="protocol-panel">
                                             <div className="protocol-panel-heading">
                                                 <div>
-                                                    <h3>基础信息</h3>
-                                                    <p>发布后会注册为统一插件体系中的声明式协议插件，与插件管理共享版本归档。</p>
+                                                    <ProtocolPanelTitle title="基础信息" tip="发布后会注册为统一插件体系中的声明式协议插件，与插件管理共享版本归档。" />
                                                 </div>
                                             </div>
                                             <div className="protocol-editor-fields">
@@ -280,16 +293,18 @@ export function ProtocolEditor({ item, baseRelease, copy, onClose, onSaved }: { 
                                                         }}
                                                     />
                                                 </Form.Item>
-                                                <Form.Item label="说明">
-                                                    <Input.TextArea aria-label="协议说明" rows={3} value={manifest.description} onChange={(event) => change({ ...manifest, description: event.target.value })} />
-                                                </Form.Item>
                                             </div>
+                                            <Form.Item className="protocol-description-field" label="说明">
+                                                <Input.TextArea aria-label="协议说明" rows={3} value={manifest.description} onChange={(event) => change({ ...manifest, description: event.target.value })} />
+                                            </Form.Item>
                                         </section>
                                         <section className="protocol-panel">
                                             <div className="protocol-panel-heading">
                                                 <div>
-                                                    <h3>鉴权方式</h3>
-                                                    <p>密钥由渠道在运行时注入，协议中不保存真实凭据。</p>
+                                                    <ProtocolPanelTitle
+                                                        title="鉴权方式"
+                                                        tip="密钥由渠道在运行时注入，协议中不保存真实凭据。复杂签名、动态请求头或刷新令牌等规则，在高级 JSON 中配置。"
+                                                    />
                                                 </div>
                                             </div>
                                             <div className="protocol-editor-fields">
@@ -317,7 +332,6 @@ export function ProtocolEditor({ item, baseRelease, copy, onClose, onSaved }: { 
                                                     </Form.Item>
                                                 )}
                                             </div>
-                                            <p className="protocol-hint">复杂签名、动态请求头或刷新令牌等规则，在高级 JSON 中配置。</p>
                                         </section>
                                     </div>
                                 ),
@@ -360,8 +374,7 @@ export function ProtocolEditor({ item, baseRelease, copy, onClose, onSaved }: { 
                                         <section className="protocol-panel">
                                             <div className="protocol-panel-heading">
                                                 <div>
-                                                    <h3>结果字段</h3>
-                                                    <p>填写供应商响应中的字段路径。多个候选路径按顺序取第一个有效值。</p>
+                                                    <ProtocolPanelTitle title="结果字段" tip="填写供应商响应中的字段路径。多个候选路径按顺序取第一个有效值。" />
                                                 </div>
                                             </div>
                                             <div className="protocol-editor-fields">
@@ -383,8 +396,7 @@ export function ProtocolEditor({ item, baseRelease, copy, onClose, onSaved }: { 
                                         <section className="protocol-panel">
                                             <div className="protocol-panel-heading">
                                                 <div>
-                                                    <h3>校验上下文</h3>
-                                                    <p>选择要核对的响应阶段，并提供一个示例任务 ID。</p>
+                                                    <ProtocolPanelTitle title="校验上下文" tip="选择要核对的响应阶段，并提供一个示例任务 ID。" />
                                                 </div>
                                             </div>
                                             <div className="protocol-editor-fields">
@@ -417,8 +429,7 @@ export function ProtocolEditor({ item, baseRelease, copy, onClose, onSaved }: { 
                                             <section className="protocol-panel protocol-sample-panel">
                                                 <div className="protocol-panel-heading">
                                                     <div>
-                                                        <h3>统一请求示例</h3>
-                                                        <p>填写业务字段，校验时会构造成供应商请求。</p>
+                                                        <ProtocolPanelTitle title="统一请求示例" tip="填写业务字段，校验时会构造成供应商请求。" />
                                                     </div>
                                                 </div>
                                                 <Form.Item>
@@ -438,8 +449,7 @@ export function ProtocolEditor({ item, baseRelease, copy, onClose, onSaved }: { 
                                             <section className="protocol-panel protocol-sample-panel">
                                                 <div className="protocol-panel-heading">
                                                     <div>
-                                                        <h3>供应商响应示例</h3>
-                                                        <p>粘贴真实响应结构，用来说明任务状态和作品地址。</p>
+                                                        <ProtocolPanelTitle title="供应商响应示例" tip="粘贴真实响应结构，用来说明任务状态和作品地址。" />
                                                     </div>
                                                 </div>
                                                 <Form.Item>
@@ -471,8 +481,7 @@ export function ProtocolEditor({ item, baseRelease, copy, onClose, onSaved }: { 
                                                 ))}
                                                 <div className="protocol-panel-heading">
                                                     <div>
-                                                        <h3>构造与解析结果</h3>
-                                                        <p>确认请求字段和作品地址都落在预期位置后，再发布新版本。</p>
+                                                        <ProtocolPanelTitle title="构造与解析结果" tip="确认请求字段和作品地址都落在预期位置后，再发布新版本。" />
                                                     </div>
                                                 </div>
                                                 <pre>{pretty(result)}</pre>
@@ -530,8 +539,7 @@ function RequestMappings({ operation, onChange, disabled, onAdvanced }: { operat
         <div className="protocol-mapping-block">
             <div className="protocol-section-heading">
                 <div>
-                    <h4>请求参数映射</h4>
-                    <p>左侧填写供应商字段名，右侧选择业务数据来源。</p>
+                    <ProtocolPanelTitle as="h4" title="请求参数映射" tip="左侧填写供应商字段名，右侧选择业务数据来源。参考素材映射为地址列表；对象、条件、固定值和嵌套结构可在高级 JSON 中设置。" />
                 </div>
                 <Button
                     size="small"
@@ -564,7 +572,6 @@ function RequestMappings({ operation, onChange, disabled, onAdvanced }: { operat
                     <Button type="text" aria-label={"删除参数 " + (index + 1)} disabled={disabled} icon={<Trash2 size={15} />} onClick={() => onChange({ ...operation, body: Object.fromEntries(entries.filter((_, at) => at !== index)) })} />
                 </div>
             ))}
-            <p className="protocol-hint">参考素材映射为地址列表；对象、条件、固定值和嵌套结构可在高级 JSON 中设置。</p>
         </div>
     );
 }

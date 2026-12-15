@@ -207,7 +207,6 @@ func SaveAdminChannelSettings(input model.Settings) (model.Settings, error) {
 	for i := range settings.Private.Channels {
 		// 库存真相在 channel_models；保存渠道时忽略表单 models，避免覆盖。
 		settings.Private.Channels[i].Models = nil
-		settings.Private.Channels[i].ModelCapabilities = nil
 	}
 	keepPrivateAPIKeys(&settings, saved)
 	if err := repository.ReplaceModelChannels(settings.Private.Channels); err != nil {
@@ -914,22 +913,15 @@ func publicChannelInfos(channels []model.ModelChannel) []model.PublicModelChanne
 			continue
 		}
 		models := append([]string{}, channel.Models...)
-		modelCapabilities := map[string]string{}
-		for _, name := range models {
-			if capability, ok := channel.ModelCapabilities[name]; ok {
-				modelCapabilities[name] = capability
-			}
-		}
 		result = append(result, model.PublicModelChannelInfo{
-			ID:                channel.ID,
-			APIFormat:         channel.APIFormat,
-			Name:              channel.Name,
-			BaseURL:           channel.BaseURL,
-			Models:            models,
-			Timeout:           channel.Timeout,
-			Enabled:           channel.Enabled,
-			Remark:            channel.Remark,
-			ModelCapabilities: modelCapabilities,
+			ID:        channel.ID,
+			APIFormat: channel.APIFormat,
+			Name:      channel.Name,
+			BaseURL:   channel.BaseURL,
+			Models:    models,
+			Timeout:   channel.Timeout,
+			Enabled:   channel.Enabled,
+			Remark:    channel.Remark,
 		})
 	}
 	return result

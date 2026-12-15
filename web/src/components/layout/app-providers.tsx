@@ -8,6 +8,7 @@ import { App, ConfigProvider } from "antd";
 import zhCN from "antd/locale/zh_CN";
 
 import { ClientRootInit } from "@/components/layout/client-root-init";
+import { ThemeInitScript } from "@/components/layout/theme-init-script";
 import { CreditInsufficientGuard } from "@/components/layout/credit-insufficient-guard";
 import { getAntThemeConfig } from "@/lib/app-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
@@ -32,7 +33,9 @@ export function AppProviders({ children }: { children: ReactNode }) {
     }, [dark, theme]);
 
     return (
-        <ConfigProvider locale={zhCN} theme={getAntThemeConfig(dark)}>
+        <>
+            <ThemeInitScript />
+            <ConfigProvider locale={zhCN} theme={getAntThemeConfig(dark)}>
             <ProConfigProvider dark={dark}>
                 <App>
                     <CreditInsufficientGuard />
@@ -42,5 +45,6 @@ export function AppProviders({ children }: { children: ReactNode }) {
                 </App>
             </ProConfigProvider>
         </ConfigProvider>
+        </>
     );
 }

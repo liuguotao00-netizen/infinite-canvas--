@@ -99,9 +99,7 @@ type PublicModelChannelInfo struct {
 	Models    []string `json:"models"`
 	Timeout   int      `json:"timeout"`
 	Enabled   bool     `json:"enabled"`
-	Remark    string   `json:"remark"`
-
-	ModelCapabilities map[string]string `json:"modelCapabilities,omitempty"`
+	Remark string `json:"remark"`
 }
 
 // PublicFeatureAvailability 站点功能开关的公开投影。真相在 settings key=feature_availability，不写入 public 配置行。

@@ -24,6 +24,7 @@ export type CatalogModelCost = {
     available?: boolean;
     displayName?: string;
     channelLabel?: string;
+    icon?: string;
 };
 import { apiGet } from "@/services/api/request";
 import { useAccountCenterStore } from "@/stores/use-account-center-store";
@@ -39,7 +40,6 @@ export type LocalModelChannel = {
     baseUrl: string;
     apiKey: string;
     models: string[];
-    modelCapabilities?: ModelCapabilities;
     /** 每模型协议/能力真相源（硬切，对齐影策 modelCosts）。 */
     modelCosts?: CatalogModelCost[];
 };
@@ -113,7 +113,6 @@ export type AiConfig = {
         name?: string;
         baseUrl?: string;
         models?: string[];
-        modelCapabilities?: ModelCapabilities;
         /** 目录模型单行真相源（硬切）。 */
         modelCosts?: CatalogModelCost[];
         timeout?: number;
@@ -129,7 +128,6 @@ export type AiConfig = {
 
 export const CONFIG_STORE_KEY = "mfncanvas:ai_config_store";
 export type ModelCapability = "image" | "video" | "text" | "audio";
-export type ModelCapabilities = Partial<Record<string, ModelCapability>>;
 
 export const defaultConfig: AiConfig = {
     channelMode: "local",
@@ -214,10 +212,8 @@ function mergeModelCatalogIntoSettings(
 ): PublicSettings["modelChannel"] {
     const catalogChannels = (catalog.channels || []).map((channel) => {
         const modelCosts: CatalogModelCost[] = [];
-        const modelCapabilities: ModelCapabilities = {};
         for (const item of channel.models || []) {
             if (!item.available || !item.modelKey) continue;
-            modelCapabilities[item.modelKey] = item.capability as ModelCapability;
             modelCosts.push({
                 model: item.modelKey,
                 capability: item.capability,
@@ -230,6 +226,7 @@ function mergeModelCatalogIntoSettings(
                 available: item.available,
                 displayName: item.displayName,
                 channelLabel: item.channelLabel,
+                icon: item.icon,
             });
         }
         return {
@@ -238,7 +235,6 @@ function mergeModelCatalogIntoSettings(
             name: channel.displayName || channel.name || "",
             baseUrl: "",
             models: modelCosts.map((item) => item.model),
-            modelCapabilities,
             modelCosts,
             timeout: 600,
             enabled: true,
@@ -249,6 +245,10 @@ function mergeModelCatalogIntoSettings(
         ...modelChannel,
         channels: catalogChannels,
     };
+}
+
+export function modelIcon(config: AiConfig, model: string, channelId?: string) {
+    return catalogModelCostFor(config, model, channelId)?.icon?.trim() || "";
 }
 
 export function catalogModelCostFor(config: AiConfig, modelKey: string, channelId?: string): CatalogModelCost | null {
@@ -354,7 +354,7 @@ function resolveEffectiveConfig(config: AiConfig, modelChannel: PublicSettings["
 
 function preferPublicChannelId(config: AiConfig, model: string, currentId: string, capability: ModelCapability) {
     const channels = config.publicChannels || [];
-    const matching = channels.filter((channel) => filterModelsByCapability(channel.models || [], capability, catalogProtocol(channel, model), channel.modelCapabilities).includes(model));
+    const matching = channels.filter((channel) => filterModelsByCapability(channel.models || [], capability, "", channel.modelCosts).includes(model));
     return matching.find((channel) => channel.id === currentId)?.id || matching[0]?.id || currentId || "";
 }
 
@@ -362,8 +362,8 @@ function preferUnifiedChannelId(config: AiConfig, model: string, currentId: stri
     const publicChannels = config.publicChannels || [];
     const localChannels = normalizeLocalChannels(config);
     const matching = [
-        ...publicChannels.filter((channel) => filterModelsByCapability(channel.models || [], capability, catalogProtocol(channel, model), channel.modelCapabilities).includes(model)),
-        ...localChannels.filter((channel) => filterModelsByCapability(channel.models || [], capability, catalogProtocol(channel, model), channel.modelCapabilities).includes(model)),
+        ...publicChannels.filter((channel) => filterModelsByCapability(channel.models || [], capability, "", channel.modelCosts).includes(model)),
+        ...localChannels.filter((channel) => filterModelsByCapability(channel.models || [], capability, "", channel.modelCosts).includes(model)),
     ];
     return matching.find((channel) => channel.id === currentId)?.id || matching[0]?.id || currentId || "";
 }
@@ -396,26 +396,28 @@ function validDefault(model: string, models: string[]) {
     return models.includes(model) ? model : "";
 }
 
-export function modelMatchesCapability(model: string, capability?: ModelCapability, _protocol = "", modelCapabilities: ModelCapabilities = {}) {
+export function modelMatchesCapability(model: string, capability?: ModelCapability, _protocol = "", modelCosts: CatalogModelCost[] = []) {
     if (!capability) return true;
-    // 硬切：只认行上/目录下发的 capability，禁止按模型名猜测。
-    if (Object.hasOwn(modelCapabilities, model)) return modelCapabilities[model] === capability;
-    return false;
+    const row = modelCosts.find((item) => item.model === model);
+    return row?.capability === capability;
 }
 
-export function filterModelsByCapability(models: string[], capability?: ModelCapability, protocol = "", modelCapabilities: ModelCapabilities = {}) {
-    return capability ? models.filter((model) => modelMatchesCapability(model, capability, protocol, modelCapabilities)) : models;
+export function filterModelsByCapability(models: string[], capability?: ModelCapability, _protocol = "", modelCosts: CatalogModelCost[] = []) {
+    return capability ? models.filter((model) => modelMatchesCapability(model, capability, "", modelCosts)) : models;
 }
 
 export function filterChannelModelsByCapability(
-    channels: Array<{ protocol?: LocalModelChannel["protocol"]; apiFormat?: "openai" | "gemini"; models: string[]; modelCapabilities?: ModelCapabilities }>,
+    channels: Array<{ models: string[]; modelCosts?: CatalogModelCost[] }>,
     capability: ModelCapability,
     allowedModels?: string[],
 ) {
     const allowed = allowedModels ? new Set(allowedModels) : null;
-    return normalizeModelList(channels.flatMap((channel) => filterModelsByCapability(channel.models, capability, catalogProtocol(channel), channel.modelCapabilities))).filter(
-        (model) => !allowed || allowed.has(model),
-    );
+    return normalizeModelList(channels.flatMap((channel) => filterModelsByCapability(channel.models, capability, "", channel.modelCosts || []))).filter((model) => !allowed || allowed.has(model));
+}
+
+function configIncludesModelCapability(config: AiConfig, model: string, capability: ModelCapability) {
+    const channels = [...(config.publicChannels || []), ...normalizeLocalChannels(config)];
+    return channels.some((channel) => (channel.models || []).includes(model) && modelMatchesCapability(model, capability, "", channel.modelCosts || []));
 }
 
 export function configuredModelMatchesCapability(config: AiConfig, model: string, capability: ModelCapability) {
@@ -432,9 +434,7 @@ export function resolveModelForCapability(config: AiConfig, currentModel: string
     const configuredModel = capability === "image" ? config.imageModel : capability === "video" ? config.videoModel : capability === "audio" ? config.audioModel : config.textModel;
     const fallbackModel = capability === "image" ? defaultConfig.imageModel : capability === "video" ? defaultConfig.videoModel : capability === "audio" ? defaultConfig.audioModel : defaultConfig.textModel;
     const selectableModels = selectableModelsByCapability(config, capability);
-    const channels = [...(config.publicChannels || []), ...config.localChannels];
-    const matches = (model: string | undefined) =>
-        Boolean(model && (selectableModels.length || channels.some((channel) => channel.models?.includes(model) && channel.modelCapabilities?.[model]) ? selectableModels.includes(model) : modelMatchesCapability(model, capability)));
+    const matches = (model: string | undefined) => Boolean(model && (selectableModels.includes(model) || configIncludesModelCapability(config, model, capability)));
     if (matches(currentModel)) return currentModel!;
     if (matches(configuredModel)) return configuredModel;
     return selectableModels[0] || (matches(fallbackModel) ? fallbackModel : "");
@@ -614,17 +614,19 @@ function normalizeVersionedBaseUrl(baseUrl: string) {
 
 export function normalizeLocalChannels(config: Partial<AiConfig>): LocalModelChannel[] {
     const channels = Array.isArray(config.localChannels) ? config.localChannels : [];
-    const normalized: LocalModelChannel[] = channels.map((channel, index) => ({
-        id: channel.id || `local-${index + 1}`,
-        name: typeof channel.name === "string" ? channel.name : `本地渠道 ${index + 1}`,
-        baseUrl: channel.baseUrl || "",
-        apiKey: channel.apiKey || "",
-        models: Array.isArray(channel.models) ? channel.models.filter(Boolean) : [],
-        modelCapabilities: channel.modelCapabilities || {},
-        modelCosts: Array.isArray(channel.modelCosts) ? channel.modelCosts.filter((item) => item?.model) : undefined,
-        protocol: "" as const,
-        apiFormat: channel.apiFormat === "gemini" ? "gemini" : "openai",
-    }));
+    const normalized: LocalModelChannel[] = channels.map((channel, index) => {
+        const models = Array.isArray(channel.models) ? channel.models.filter(Boolean) : [];
+        return {
+            id: channel.id || `local-${index + 1}`,
+            name: typeof channel.name === "string" ? channel.name : `本地渠道 ${index + 1}`,
+            baseUrl: channel.baseUrl || "",
+            apiKey: channel.apiKey || "",
+            models,
+            modelCosts: Array.isArray(channel.modelCosts) ? channel.modelCosts.filter((item) => item?.model) : undefined,
+            protocol: "" as const,
+            apiFormat: channel.apiFormat === "gemini" ? "gemini" : "openai",
+        };
+    });
     if (!normalized.length) {
         normalized.push({
             id: "local-default",
@@ -652,10 +654,10 @@ export function channelIdForActiveModel(config: AiConfig) {
         const geminiChannel = channels.find((channel) => isGeminiLikeChannel(channel) && (channel.models || []).includes(config.model));
         if (geminiChannel) return geminiChannel.id || "";
     }
-    if (modelMatchesCapability(config.model, "image") && config.imageChannelId) return config.imageChannelId;
-    if (modelMatchesCapability(config.model, "video") && config.videoChannelId) return config.videoChannelId;
-    if (modelMatchesCapability(config.model, "audio") && config.audioChannelId) return config.audioChannelId;
-    if (modelMatchesCapability(config.model, "text") && config.textChannelId) return config.textChannelId;
+    if (configIncludesModelCapability(config, config.model, "image") && config.imageChannelId) return config.imageChannelId;
+    if (configIncludesModelCapability(config, config.model, "video") && config.videoChannelId) return config.videoChannelId;
+    if (configIncludesModelCapability(config, config.model, "audio") && config.audioChannelId) return config.audioChannelId;
+    if (configIncludesModelCapability(config, config.model, "text") && config.textChannelId) return config.textChannelId;
     if (config.activeChannelId) return config.activeChannelId;
     if (config.model === config.videoModel) return config.videoChannelId;
     if (config.model === config.textModel) return config.textChannelId;

@@ -1,7 +1,7 @@
 "use client";
 
 import type { ReactNode } from "react";
-import { BookOpen, Focus, Folder, HelpCircle, Layers3, type LucideIcon } from "lucide-react";
+import { BookOpen, Eye, EyeOff, Focus, Folder, HelpCircle, Layers3, type LucideIcon } from "lucide-react";
 import { Tooltip } from "antd";
 
 import { canvasThemes } from "@/lib/canvas-theme";
@@ -15,9 +15,11 @@ export type CanvasFloatingNavTab = CanvasSidePanelTab;
 type CanvasFloatingNavProps = {
     activeTab: CanvasFloatingNavTab;
     panelOpen: boolean;
+    hideNodeConnections?: boolean;
     onSelectTab: (tab: CanvasFloatingNavTab) => void;
     onResetView: () => void;
     onOpenShortcuts: () => void;
+    onHideNodeConnectionsChange?: (hide: boolean) => void;
 };
 
 const PANEL_ITEMS: Array<{ tab: CanvasFloatingNavTab; label: string; icon: LucideIcon }> = [
@@ -31,7 +33,15 @@ const ACTION_ITEMS: Array<{ id: "reset" | "shortcuts"; label: string; icon: Luci
     { id: "shortcuts", label: "快捷键", icon: HelpCircle },
 ];
 
-export function CanvasFloatingNav({ activeTab, panelOpen, onSelectTab, onResetView, onOpenShortcuts }: CanvasFloatingNavProps) {
+export function CanvasFloatingNav({
+    activeTab,
+    panelOpen,
+    hideNodeConnections = false,
+    onSelectTab,
+    onResetView,
+    onOpenShortcuts,
+    onHideNodeConnectionsChange,
+}: CanvasFloatingNavProps) {
     const colorTheme = useThemeStore((state) => state.theme);
     const theme = canvasThemes[colorTheme];
     const shellStyle = {
@@ -40,6 +50,7 @@ export function CanvasFloatingNav({ activeTab, panelOpen, onSelectTab, onResetVi
         boxShadow: colorTheme === "dark" ? "0 18px 48px rgba(0,0,0,.42)" : "0 16px 40px rgba(28,25,23,.14)",
         color: theme.toolbar.item,
     };
+    const connectionLabel = hideNodeConnections ? "显示全部连线" : "隐藏节点连线";
 
     return (
         <div className="pointer-events-none absolute inset-y-0 left-0 z-[70] flex items-center pl-4" data-canvas-no-zoom>
@@ -66,6 +77,18 @@ export function CanvasFloatingNav({ activeTab, panelOpen, onSelectTab, onResetVi
                 })}
 
                 <div className="my-1.5 h-px w-7" style={{ background: theme.toolbar.border }} />
+
+                {onHideNodeConnectionsChange ? (
+                    <NavIconButton
+                        label={connectionLabel}
+                        active={hideNodeConnections}
+                        activeBg={theme.toolbar.activeBg}
+                        activeColor={theme.toolbar.activeText}
+                        onClick={() => onHideNodeConnectionsChange(!hideNodeConnections)}
+                    >
+                        {hideNodeConnections ? <EyeOff className="size-5" /> : <Eye className="size-5" />}
+                    </NavIconButton>
+                ) : null}
 
                 {ACTION_ITEMS.map((item) => {
                     const Icon = item.icon;

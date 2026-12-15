@@ -2,9 +2,9 @@
 
 import { ReloadOutlined } from "@ant-design/icons";
 import { App, Button, Checkbox, Flex, Input, Modal, Segmented, Space, Tag, Tabs, Typography } from "antd";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { ChannelModelCatalogItem } from "@/services/api/channel-models";
-import { isGeminiLikeChannel, modelMatchesCapability, type ModelCapabilities, type ModelCapability } from "@/stores/use-config-store";
+import type { CatalogModelCost, ModelCapability } from "@/stores/use-config-store";
 
 type ModelSelectTabKey = "new" | "current";
 const capabilityOptions: Array<{ label: string; value: ModelCapability }> = [
@@ -22,17 +22,18 @@ const capabilityBadgeLabels: Record<ModelCapability, string> = {
 };
 
 type ChannelModelSelectorModalProps = {
-    channel?: { name?: string; protocol?: string; apiFormat?: "openai" | "gemini"; baseUrl?: string; modelCapabilities?: ModelCapabilities };
+    variant?: "admin" | "user";
+    channel?: { name?: string; modelCosts?: CatalogModelCost[] };
     models: string[];
     sourceModels?: string[];
     catalogItems?: ChannelModelCatalogItem[];
     onCancel: () => void;
-    onConfirm: (models: string[], modelCapabilities: ModelCapabilities) => void | Promise<void>;
+    onConfirm: (models: string[], modelCosts?: CatalogModelCost[]) => void | Promise<void>;
     onFetchModels: () => Promise<string[] | undefined>;
     onModelsFetched?: (models: string[]) => void;
 };
 
-export function ChannelModelSelectorModal({ channel, models, sourceModels = [], catalogItems = [], onCancel, onConfirm, onFetchModels, onModelsFetched }: ChannelModelSelectorModalProps) {
+export function ChannelModelSelectorModal({ variant = "user", channel, models, sourceModels = [], catalogItems = [], onCancel, onConfirm, onFetchModels, onModelsFetched }: ChannelModelSelectorModalProps) {
     const { message } = App.useApp();
     const [source, setSource] = useState(() => uniqueModels(sourceModels));
     const [existing, setExisting] = useState(() => uniqueModels(models));
@@ -42,8 +43,13 @@ export function ChannelModelSelectorModal({ channel, models, sourceModels = [], 
     const [activeTab, setActiveTab] = useState<ModelSelectTabKey | "classification">("current");
     const [fetching, setFetching] = useState(false);
     const [saving, setSaving] = useState(false);
-    const [modelCapabilities, setModelCapabilities] = useState<ModelCapabilities>(() => ({ ...channel?.modelCapabilities }));
-    const isClassifying = activeTab === "classification";
+    const [modelCosts, setModelCosts] = useState<CatalogModelCost[]>(() => [...(channel?.modelCosts || [])]);
+    const isClassifying = variant === "user" && activeTab === "classification";
+    const showClassification = variant === "user";
+
+    useEffect(() => {
+        setModelCosts([...(channel?.modelCosts || [])]);
+    }, [channel?.modelCosts]);
     const catalogTypeByModel = useMemo(() => {
         const map = new Map<string, ModelCapability>();
         for (const item of catalogItems) {
@@ -108,7 +114,9 @@ export function ChannelModelSelectorModal({ channel, models, sourceModels = [], 
     const confirm = async () => {
         setSaving(true);
         try {
-            await onConfirm(uniqueModels(selected), modelCapabilities);
+            const costsByModel = new Map(modelCosts.map((cost) => [cost.model, cost]));
+            const nextCosts = uniqueModels(selected).map((model) => costsByModel.get(model) || { model, capability: "", protocol: "" });
+            await onConfirm(uniqueModels(selected), variant === "user" ? nextCosts : undefined);
         } catch (error) {
             message.error(error instanceof Error ? error.message : "保存渠道配置失败");
         } finally {
@@ -164,9 +172,11 @@ export function ChannelModelSelectorModal({ channel, models, sourceModels = [], 
                         当前列表已选择 {activeSelectedCount} / {activeModels.length}
                     </Typography.Text>
                     <Space size={8}>
-                        <Button size="small" type={isClassifying ? "primary" : "default"} disabled={!selected.length} onClick={() => { setActiveTab("classification"); setKeyword(""); }}>
-                            模型分类设置
-                        </Button>
+                        {showClassification ? (
+                            <Button size="small" type={isClassifying ? "primary" : "default"} disabled={!selected.length} onClick={() => { setActiveTab("classification"); setKeyword(""); }}>
+                                模型分类设置
+                            </Button>
+                        ) : null}
                         <Button size="small" disabled={isClassifying || !activeModels.length || activeSelectedCount === activeModels.length} onClick={selectActiveModels}>
                             全选当前列表
                         </Button>
@@ -196,15 +206,15 @@ export function ChannelModelSelectorModal({ channel, models, sourceModels = [], 
                                     <Segmented
                                         size="small"
                                         options={capabilityOptions}
-                                        value={
-                                            modelCapabilities[model] ||
-                                            catalogType ||
-                                            capabilityOptions.find((option) =>
-                                                modelMatchesCapability(model, option.value, channel && isGeminiLikeChannel(channel) ? "gemini" : channel?.protocol || "openai", modelCapabilities),
-                                            )?.value ||
-                                            ""
+                                        value={(modelCosts.find((cost) => cost.model === model)?.capability as ModelCapability) || catalogType || ""}
+                                        onChange={(value) =>
+                                            setModelCosts((current) => {
+                                                const existing = current.find((cost) => cost.model === model);
+                                                const next = current.filter((cost) => cost.model !== model);
+                                                next.push({ model, capability: value, protocol: existing?.protocol || "" });
+                                                return next;
+                                            })
                                         }
-                                        onChange={(value) => setModelCapabilities((current) => ({ ...current, [model]: value as ModelCapability }))}
                                         style={{ flexShrink: 0 }}
                                     />
                                 </Flex>

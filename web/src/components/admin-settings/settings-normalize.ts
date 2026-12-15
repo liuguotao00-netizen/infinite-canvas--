@@ -147,7 +147,6 @@ export function normalizeChannel(item: Partial<AdminModelChannel> = {}): AdminMo
             typeof item.enabledModelCount === "number" && Number.isFinite(item.enabledModelCount)
                 ? item.enabledModelCount
                 : undefined,
-        modelCapabilities: item.modelCapabilities || {},
         timeout: Math.max(1, Number(item.timeout) || 600),
         enabled: item.enabled !== false,
         remark: item.remark || "",
