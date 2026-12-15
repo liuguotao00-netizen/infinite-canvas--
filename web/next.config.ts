@@ -16,6 +16,9 @@ export default function nextConfig(phase: string): NextConfig {
     return {
         output: "standalone",
         allowedDevOrigins: isDev ? ["*.*.*.*"] : [],
+        experimental: {
+            optimizePackageImports: ["antd", "@ant-design/icons", "@ant-design/pro-components", "lucide-react"],
+        },
         typescript: {
             ignoreBuildErrors: true,
         },
