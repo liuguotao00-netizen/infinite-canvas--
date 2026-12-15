@@ -2,7 +2,7 @@
 export const GENERATION_CONTRACT_VERSION = 1;
 export const GENERATION_LIMITS = { nodeTitle: 240, prompt: 16000, canvasOperations: 20 } as const;
 
-export type ModelSelection = { kind: "channel"; channelId: string; modelKey: string };
+export type ModelSelection = { kind: "logical"; logicalModelId: string } | { kind: "channel"; channelId: string; modelKey: string };
 
 export type Options = {
     size?: string;

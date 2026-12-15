@@ -53,7 +53,7 @@ type CanonicalAgentRequest struct {
 
 type TextMessage struct {
 	Role    string `json:"role"`
-	Content any    `json:"content"`
+	Content string `json:"content"`
 }
 
 type Config struct {
@@ -85,7 +85,6 @@ type Config struct {
 	AudioMode             string                    `json:"audioMode"`
 	AudioLanguage         string                    `json:"audioLanguage"`
 	AudioDialect          string                    `json:"audioDialect"`
-	ImageParameters       map[string]any            `json:"imageParameters,omitempty"`
 	SystemPrompt          string                    `json:"systemPrompt"`
 	CapabilityConfig      *ModelCapabilityConfig    `json:"capabilityConfig"`
 	// ResolvedMediaTransport 由渠道设置和模型能力合成，任务 JSON 不能覆盖。

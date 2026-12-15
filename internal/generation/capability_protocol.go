@@ -83,7 +83,6 @@ func ResolveModelCapabilityConfigForProtocol(protocol, capability string, raw []
 		if parsed.Image == nil {
 			return nil, fmt.Errorf("请配置图片模型能力参数")
 		}
-		NormalizeLegacyImageResolutionConfig(protocol, parsed.Image)
 	case "video":
 		if parsed.Video == nil {
 			return nil, fmt.Errorf("请配置视频模型能力参数")

@@ -24,9 +24,10 @@ const (
 )
 
 type ModelSelection struct {
-	Kind      string `json:"kind" enum:"channel"`
-	ChannelID string `json:"channelId,omitempty"`
-	ModelKey  string `json:"modelKey,omitempty"`
+	Kind           string `json:"kind" enum:"logical,channel"`
+	LogicalModelID string `json:"logicalModelId,omitempty"`
+	ChannelID      string `json:"channelId,omitempty"`
+	ModelKey       string `json:"modelKey,omitempty"`
 }
 
 // Options contains public user choices, not resolved provider configuration.
@@ -78,11 +79,23 @@ func (e *FieldError) Error() string      { return e.Path + ": " + e.Message }
 func invalid(path, message string) error { return &FieldError{Path: path, Message: message} }
 
 func (s ModelSelection) Validate() error {
-	if s.Kind != "channel" {
-		return invalid("modelSelection.kind", "仅支持渠道模型")
-	}
-	if strings.TrimSpace(s.ChannelID) == "" || strings.TrimSpace(s.ModelKey) == "" {
-		return invalid("modelSelection", "渠道模型必须指定 channelId 和 modelKey")
+	switch strings.TrimSpace(s.Kind) {
+	case "channel":
+		if strings.TrimSpace(s.LogicalModelID) != "" {
+			return invalid("modelSelection", "渠道选择与逻辑模型互斥")
+		}
+		if strings.TrimSpace(s.ChannelID) == "" || strings.TrimSpace(s.ModelKey) == "" {
+			return invalid("modelSelection", "渠道模型必须指定 channelId 和 modelKey")
+		}
+	case "logical":
+		if strings.TrimSpace(s.ChannelID) != "" || strings.TrimSpace(s.ModelKey) != "" {
+			return invalid("modelSelection", "逻辑模型选择与渠道字段互斥")
+		}
+		if strings.TrimSpace(s.LogicalModelID) == "" {
+			return invalid("modelSelection", "逻辑模型必须指定 logicalModelId")
+		}
+	default:
+		return invalid("modelSelection.kind", "未知模型选择类型")
 	}
 	return nil
 }
@@ -181,24 +194,6 @@ func Decode(data []byte) (GenerationSpec, error) {
 	return spec, spec.Validate()
 }
 
-// DecodeCanvasGenerationSpec accepts the string form written by older canvas
-// clients, while keeping the execution contract strict for every other field.
-func DecodeCanvasGenerationSpec(data []byte) (GenerationSpec, error) {
-	var raw map[string]any
-	if err := json.Unmarshal(data, &raw); err != nil {
-		return Decode(data)
-	}
-	if version, ok := raw["version"].(string); ok {
-		if parsed, err := strconv.Atoi(strings.TrimSpace(version)); err == nil {
-			raw["version"] = parsed
-			if normalized, err := json.Marshal(raw); err == nil {
-				return Decode(normalized)
-			}
-		}
-	}
-	return Decode(data)
-}
-
 // OptionsFromTaskConfig only copies public fields declared above. Credentials and
 // provider routing fields cannot be admitted by adding a task config key.
 func OptionsFromTaskConfig(mode string, config map[string]any) (Options, error) {
@@ -271,8 +266,7 @@ func (o Options) TaskConfig() map[string]any {
 	return result
 }
 
-// NodeMetadata projects the editable specification into the existing canvas wire
-// format. The mirror fields keep existing renderers working; all conversions live here.
+// NodeMetadata projects the specification onto canvas node fields used by the editor.
 func (s GenerationSpec) NodeMetadata() (map[string]any, error) {
 	if err := s.Validate(); err != nil {
 		return nil, err
@@ -298,8 +292,13 @@ func (s GenerationSpec) NodeMetadata() (map[string]any, error) {
 		result[typ.Field(i).Tag.Get("node")] = fieldValue
 	}
 	if selection := s.ModelSelection; selection != nil {
-		result["channelId"], result["channelModelKey"] = selection.ChannelID, selection.ModelKey
-		result["model"] = selection.ChannelID + "::" + selection.ModelKey
+		switch selection.Kind {
+		case "channel":
+			result["channelId"] = selection.ChannelID
+			result["model"] = selection.ModelKey
+		case "logical":
+			result["logicalModelId"] = selection.LogicalModelID
+		}
 	}
 	return result, nil
 }
@@ -318,16 +317,15 @@ func NodeGenerationProjection(metadata map[string]any) (map[string]any, error) {
 		if err != nil {
 			return nil, err
 		}
-		spec, err := DecodeCanvasGenerationSpec(encoded)
-		if err == nil {
-			result["generationSpec"] = spec
-		} else if !strings.HasPrefix(err.Error(), "generationSpec.version:") {
+		spec, err := Decode(encoded)
+		if err != nil {
 			return nil, err
 		}
+		result["generationSpec"] = spec
 	}
 	known := map[string]struct{}{
 		"generationSpec": {}, "prompt": {}, "composerContent": {}, "model": {},
-		"channelId": {}, "channelModelKey": {},
+		"channelId": {}, "logicalModelId": {},
 		"videoStartFrameNodeId": {}, "videoEndFrameNodeId": {},
 		"videoEditOperation": {}, "referenceNodeIds": {},
 	}
