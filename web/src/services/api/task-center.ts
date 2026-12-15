@@ -19,7 +19,7 @@ function asTask(value: Record<string, unknown>): GenerationTask {
         type: String(value.type || ""),
         status: String(value.status || ""),
         projectId: String(value.sourceId || value.projectId || ""),
-        createdAt: String(value.createdAt || value.created_at || ""),
+        createdAt: String(value.createdAt || ""),
         inputJson: typeof value.inputJson === "string" ? value.inputJson : JSON.stringify(input || {}),
         resultJson: typeof value.resultJson === "string" ? value.resultJson : JSON.stringify(value.result || value.output || {}),
         model: String(value.model || ""),

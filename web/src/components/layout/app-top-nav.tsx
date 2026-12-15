@@ -6,7 +6,7 @@ import { usePathname } from "next/navigation";
 
 import { navigationTools, type NavigationToolSlug } from "@/constant/navigation-tools";
 import { BRAND_LOGO_URL, BRAND_NAME } from "@/constant/brand";
-import { AccountCenterModal } from "@/components/layout/account-center-modal";
+import { AccountCenterModal } from "@/components/layout/account-center-modal-lazy";
 import { AnnouncementBanner } from "@/components/layout/announcement-banner";
 import { MobileNavDrawer } from "@/components/layout/mobile-nav-drawer";
 import { DailyCheckinButton } from "@/components/layout/daily-checkin-button";
@@ -18,7 +18,7 @@ import { useState } from "react";
 export function AppTopNav() {
     const pathname = usePathname();
     const [mobileNavOpen, setMobileNavOpen] = useState(false);
-    const pluginCenterEnabled = useConfigStore((state) => state.publicSettings?.pluginCenterEnabled);
+    const pluginCenterEnabled = useConfigStore((state) => state.publicSettings?.features?.pluginCenterEnabled);
     const hideHeader = /^\/canvas\/[^/]+/.test(pathname);
     const slug = pathname.split("/").filter(Boolean)[0];
     const activeToolSlug = navigationTools.some((tool) => tool.slug === slug) ? (slug as NavigationToolSlug) : undefined;
@@ -47,7 +47,7 @@ export function AppTopNav() {
 
                             <nav className="hide-scrollbar ml-8 hidden h-16 min-w-0 items-center gap-7 overflow-x-auto md:flex">
                                 {navigationTools
-                                    .filter((tool) => tool.slug !== "plugins" || pluginCenterEnabled !== false)
+                                    .filter((tool) => tool.slug !== "plugins" || pluginCenterEnabled === true)
                                     .map((tool) => {
                                     const Icon = tool.icon;
                                     const active = tool.slug === activeToolSlug;

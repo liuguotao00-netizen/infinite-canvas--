@@ -5,7 +5,7 @@ import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
 import type { VideoElementItem, VideoElementReference, VideoMultiPromptItem } from "@/stores/use-config-store";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "../types";
 import { isCanvasImageNodeType } from "../utils/canvas-panorama";
-import { getGenerationResourceNodes } from "../utils/canvas-resource-references";
+import { canvasNodePrompt, getGenerationResourceNodes } from "../utils/canvas-resource-references";
 import { canvasVideoFrameIssue, canvasVideoReferenceMode, videoMediaMentionIssue } from "../utils/canvas-video-reference-mode";
 
 export type NodeGenerationContext = {
@@ -245,8 +245,7 @@ export async function hydrateNodeGenerationContext(context: NodeGenerationContex
 }
 
 function readNodeTextInput(node: CanvasNodeData) {
-    if (node.type === CanvasNodeType.Text) return node.metadata?.content || node.metadata?.prompt || "";
-    return node.metadata?.prompt || "";
+    return canvasNodePrompt(node);
 }
 
 function generationLabel(type: NodeGenerationInput["type"], index: number) {

@@ -7,7 +7,6 @@ export type AccountCenterSection =
     | "appearance"
     | "version"
     | "billing"
-    | "recharge"
     | "shortcuts"
     | "admin";
 

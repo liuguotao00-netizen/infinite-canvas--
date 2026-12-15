@@ -3,7 +3,8 @@
 import { ReloadOutlined } from "@ant-design/icons";
 import { App, Button, Checkbox, Flex, Input, Modal, Segmented, Space, Tag, Tabs, Typography } from "antd";
 import { useEffect, useMemo, useState } from "react";
-import type { ChannelModelCatalogItem } from "@/services/api/channel-models";
+import { deselectVisibleModels, filterImportModels, selectExistingImportModels, selectVisibleModels } from "@/lib/channel-model-import-selection";
+import type { ChannelCatalogDiff, ChannelModelCatalogItem } from "@/services/api/channel-models";
 import type { CatalogModelCost, ModelCapability } from "@/stores/use-config-store";
 
 type ModelSelectTabKey = "new" | "current";
@@ -27,13 +28,15 @@ type ChannelModelSelectorModalProps = {
     models: string[];
     sourceModels?: string[];
     catalogItems?: ChannelModelCatalogItem[];
+    catalogDiff?: ChannelCatalogDiff | null;
+    existingImportKeys?: string[];
     onCancel: () => void;
     onConfirm: (models: string[], modelCosts?: CatalogModelCost[]) => void | Promise<void>;
     onFetchModels: () => Promise<string[] | undefined>;
     onModelsFetched?: (models: string[]) => void;
 };
 
-export function ChannelModelSelectorModal({ variant = "user", channel, models, sourceModels = [], catalogItems = [], onCancel, onConfirm, onFetchModels, onModelsFetched }: ChannelModelSelectorModalProps) {
+export function ChannelModelSelectorModal({ variant = "user", channel, models, sourceModels = [], catalogItems = [], catalogDiff = null, existingImportKeys = [], onCancel, onConfirm, onFetchModels, onModelsFetched }: ChannelModelSelectorModalProps) {
     const { message } = App.useApp();
     const [source, setSource] = useState(() => uniqueModels(sourceModels));
     const [existing, setExisting] = useState(() => uniqueModels(models));
@@ -62,9 +65,10 @@ export function ChannelModelSelectorModal({ variant = "user", channel, models, s
     }, [catalogItems]);
     const groups = useMemo(() => buildModelGroups(source, existing), [source, existing]);
     const activeModels = useMemo(() => {
-        const normalizedKeyword = keyword.trim().toLowerCase();
-        return (activeTab === "classification" ? selected : groups[activeTab]).filter((model) => model.toLowerCase().includes(normalizedKeyword));
+        const pool = activeTab === "classification" ? selected : groups[activeTab];
+        return filterImportModels(pool, keyword);
     }, [activeTab, groups, keyword, selected]);
+    const isAdmin = variant === "admin";
     const activeSelectedCount = activeModels.filter((model) => selected.includes(model)).length;
 
     const fetchModels = async () => {
@@ -81,7 +85,11 @@ export function ChannelModelSelectorModal({ variant = "user", channel, models, s
             const current = uniqueModels(selected);
             setExisting(current);
             setSource(uniqueModels(fetchedModels));
-            setSelected(uniqueModels([...fetchedModels, ...current]));
+            if (isAdmin) {
+                setSelected(selectExistingImportModels(uniqueModels(fetchedModels), existingImportKeys));
+            } else {
+                setSelected(uniqueModels([...fetchedModels, ...current]));
+            }
             setKeyword("");
             setNewModel("");
             setActiveTab("new");
@@ -106,11 +114,8 @@ export function ChannelModelSelectorModal({ variant = "user", channel, models, s
         setSelected((current) => (checked ? uniqueModels([...current, model]) : current.filter((item) => item !== model)));
     };
 
-    const selectActiveModels = () => setSelected((current) => uniqueModels([...current, ...activeModels]));
-    const clearActiveModels = () => {
-        const active = new Set(activeModels);
-        setSelected((current) => current.filter((model) => !active.has(model)));
-    };
+    const selectActiveModels = () => setSelected((current) => selectVisibleModels(current, activeModels));
+    const clearActiveModels = () => setSelected((current) => deselectVisibleModels(current, activeModels));
     const confirm = async () => {
         setSaving(true);
         try {
@@ -148,6 +153,16 @@ export function ChannelModelSelectorModal({ variant = "user", channel, models, s
             destroyOnHidden
         >
             <Flex vertical gap={14}>
+                {isAdmin && catalogDiff ? (
+                    <Flex gap={8} wrap>
+                        {catalogDiff.added.length ? <Tag color="green">新增 {catalogDiff.added.length}</Tag> : null}
+                        {catalogDiff.missing.length ? <Tag color="orange">上游消失 {catalogDiff.missing.length}</Tag> : null}
+                        {catalogDiff.disabled.length ? <Tag color="red">已停用 {catalogDiff.disabled.length}</Tag> : null}
+                        {catalogDiff.unavailable.length ? <Tag>不可用 {catalogDiff.unavailable.length}</Tag> : null}
+                        {catalogDiff.baselineReset ? <Tag color="purple">连接配置变更，diff 已重置</Tag> : null}
+                        {catalogDiff.firstRead ? <Tag>首次读取</Tag> : null}
+                    </Flex>
+                ) : null}
                 <Flex gap={12} wrap>
                     <Input.Search placeholder="搜索模型" allowClear value={keyword} onChange={(event) => setKeyword(event.target.value)} style={{ flex: "1 1 260px" }} />
                     <Space.Compact style={{ flex: "1 1 320px" }}>

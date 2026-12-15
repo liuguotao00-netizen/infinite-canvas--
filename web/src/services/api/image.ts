@@ -16,11 +16,10 @@ export type ChatCompletionMessage = {
 type GeneratedImage = { id: string; dataUrl: string; seed?: number } & Partial<UploadedImage>;
 export type CanvasImageTask = {
     id: string;
-    parent_task_id?: string;
     object?: string;
     source?: string;
-    source_id?: string;
-    node_id?: string;
+    sourceId?: string;
+    nodeId?: string;
     channelId?: string;
     userChannelId?: string;
     channelName?: string;
@@ -29,7 +28,6 @@ export type CanvasImageTask = {
     status: "queued" | "processing" | "completed" | "failed" | string;
     progress?: number;
     url?: string;
-    image_url?: string;
     image_urls?: string[];
     imageStorage?: Array<UploadedImage | null>;
     storageKey?: string;
@@ -37,14 +35,27 @@ export type CanvasImageTask = {
     height?: number;
     mimeType?: string;
     bytes?: number;
-    started_at?: string;
     startedAt?: string;
-    created_at?: string;
     createdAt?: string;
-    completed_at?: string;
-    error?: { message?: string };
-    error_detail?: string;
+    completedAt?: string;
+    error?: { message?: string } | string;
 };
+
+export { generationTaskErrorMessage as canvasImageTaskErrorMessage } from "@/lib/workbench-error";
+
+function canvasImageTaskError(record: Record<string, unknown>): CanvasImageTask["error"] | undefined {
+    const raw = record.error;
+    if (typeof raw === "string" && raw.trim()) return { message: raw.trim() };
+    if (raw && typeof raw === "object") return raw as CanvasImageTask["error"];
+    return undefined;
+}
+
+function normalizeCanvasImageTask(task: CanvasImageTask): CanvasImageTask {
+    const record = task as unknown as Record<string, unknown>;
+    const error = canvasImageTaskError(record);
+    if (!error) return task;
+    return { ...task, error };
+}
 export type CanvasImageTaskOptions = { nodeId?: string; source?: "canvas" | "image-workbench" | "workflow"; sourceId?: string; clientTaskId?: string; signal?: AbortSignal; onServerTask?: () => void; mask?: ReferenceImage };
 
 export class ImageRequestError extends Error {
@@ -83,7 +94,7 @@ function normalizeQuality(quality: string) {
     const value = quality.trim().toLowerCase();
     if (!value || value === "auto") return "auto";
     const normalized = QUALITY_ALIASES[value] || value;
-    return QUALITY_BASE[normalized] ? normalized : "auto";
+    return QUALITY_BASE[normalized] ? normalized : "";
 }
 
 function normalizeBoundedInteger(value: string | number, fallback: number, min: number, max: number) {
@@ -205,7 +216,7 @@ function withSystemMessage(config: AiConfig, messages: ChatCompletionMessage[]) 
 }
 
 function imagesFromCanvasTask(task: CanvasImageTask): GeneratedImage[] {
-    const urls = [...new Set([...(task.image_urls || []), task.image_url || "", task.url || ""].map((url) => url.trim()).filter(Boolean))];
+    const urls = [...new Set([...(task.image_urls || []), task.url || ""].map((url) => url.trim()).filter(Boolean))];
     if (!urls.length) throw new ImageRequestError("接口没有返回图片", task);
     return urls.map((dataUrl, index) => ({
         id: nanoid(),
@@ -220,7 +231,7 @@ async function waitForCanvasImageTask(task: CanvasImageTask, signal?: AbortSigna
     for (;;) {
         signal?.throwIfAborted();
         const status = (current.status || "").toLowerCase();
-        if (IMAGE_TASK_FAILED.has(status)) throw new ImageRequestError(current.error?.message || current.error_detail || "图片生成失败", current);
+        if (IMAGE_TASK_FAILED.has(status)) throw new ImageRequestError(canvasImageTaskErrorMessage(current) || "图片生成失败", current);
         if (IMAGE_TASK_DONE.has(status)) return current;
         if (Date.now() - started > IMAGE_REQUEST_TIMEOUT_SECONDS * 1000) throw new ImageRequestError("图片任务超时", current);
         await new Promise((resolve) => setTimeout(resolve, 2000));
@@ -256,14 +267,15 @@ async function syncGeneratedImages(images: GeneratedImage[]) {
     }));
 }
 
-async function syncCanvasImageTask(task: CanvasImageTask, resultId = task.started_at): Promise<CanvasImageTask> {
+async function syncCanvasImageTask(task: CanvasImageTask, resultId = task.startedAt): Promise<CanvasImageTask> {
+    task = normalizeCanvasImageTask(task);
     if (!["completed", "complete", "done", "succeeded", "success"].includes((task.status || "").toLowerCase())) return task;
-    const urls = [...new Set([...(task.image_urls || []), task.image_url || task.url || ""].map((url) => url.trim()).filter(Boolean))];
+    const urls = [...new Set([...(task.image_urls || []), task.url || ""].map((url) => url.trim()).filter(Boolean))];
     const imageStorage = await Promise.all(urls.map((url, index) => autoSyncImage(url, `${task.id}:${resultId}:${index}`, index === 0 ? task.storageKey : undefined, index === 0 ? task.mimeType : undefined)));
     if (!imageStorage.some(Boolean)) return task;
     const syncedUrls = urls.map((url, index) => imageStorage[index]?.url || url);
     const stored = imageStorage[0];
-    return { ...task, ...(stored ? { storageKey: stored.storageKey, bytes: stored.bytes, mimeType: stored.mimeType } : {}), url: syncedUrls[0], image_url: syncedUrls[0], ...(task.image_urls?.length ? { image_urls: syncedUrls } : {}), imageStorage };
+    return { ...task, ...(stored ? { storageKey: stored.storageKey, bytes: stored.bytes, mimeType: stored.mimeType } : {}), url: syncedUrls[0], ...(task.image_urls?.length ? { image_urls: syncedUrls } : {}), imageStorage };
 }
 
 export async function requestGeneration(config: AiConfig & { seedIndex?: number; seedCount?: number }, prompt: string) {

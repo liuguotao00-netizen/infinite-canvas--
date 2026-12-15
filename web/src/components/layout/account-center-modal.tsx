@@ -10,7 +10,6 @@ import {
     ScrollText,
     Settings2,
     Shield,
-    Wallet,
     LayoutDashboard,
 } from "lucide-react";
 import { useRouter } from "next/navigation";
@@ -18,7 +17,6 @@ import { useEffect } from "react";
 
 import { SecurityView } from "@/app/(user)/account/security/security-view";
 import { BillingView } from "@/app/(user)/account/billing/billing-view";
-import { RechargeView } from "@/app/(user)/recharge/recharge-view";
 import { AppPreferencesPanel } from "@/components/layout/app-config-modal";
 import { VersionReleaseContent } from "@/components/layout/version-release-content";
 import { StorageCapacityBar } from "@/components/storage/storage-capacity-bar";
@@ -53,7 +51,6 @@ const navItems: NavItem[] = [
     { key: "appearance", label: "外观", icon: Palette },
     { key: "version", label: "版本说明", icon: ScrollText },
     { key: "billing", label: "账单", icon: Receipt },
-    { key: "recharge", label: "算力充值", icon: Wallet },
     { key: "shortcuts", label: "快捷键", icon: Keyboard, shortcutsOnly: true },
     { key: "admin", label: "管理后台", icon: Shield, adminOnly: true },
 ];
@@ -260,7 +257,6 @@ export function AccountCenterModal() {
 
                         {section === "version" ? <VersionReleaseContent /> : null}
                         {section === "billing" ? <BillingView compact /> : null}
-                        {section === "recharge" ? <RechargeView compact /> : null}
                         <div className={cn("min-h-0 w-full flex-1", section === "preferences" ? "flex" : "hidden")}>
                             <div className="flex h-full min-h-0 w-full flex-col">
                                 <AppPreferencesPanel active={open && section === "preferences"} />

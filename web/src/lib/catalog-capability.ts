@@ -1,3 +1,4 @@
+import { defaultModelCapabilityConfig } from "@/lib/model-capability-defaults";
 import { catalogModelCostFor, type AiConfig } from "@/stores/use-config-store";
 import type { PublicCatalogPriceTier } from "@/services/api/model-catalog";
 
@@ -61,8 +62,9 @@ const FRAME_INPUT_ROLES = new Set(["first_frame", "last_frame"]);
 export function catalogCapabilityConfigForModel(config: AiConfig, modelKey: string, channelId?: string): CatalogCapabilityConfig | null {
     const cost = catalogModelCostFor(config, modelKey, channelId);
     const raw = cost?.capabilityConfig;
-    if (raw && typeof raw === "object") return raw as CatalogCapabilityConfig;
-    return null;
+    if (raw && typeof raw === "object" && Object.keys(raw).length > 0) return raw as CatalogCapabilityConfig;
+    const defaults = defaultModelCapabilityConfig(cost?.protocol || "", modelKey);
+    return defaults as CatalogCapabilityConfig;
 }
 
 export function catalogVideoCapability(config: AiConfig, model: string, channelId?: string): CatalogVideoCapability | null {
@@ -245,8 +247,11 @@ export function catalogHasPricedSelector(tiers: PublicCatalogPriceTier[], select
             const wantRaw = selector[key];
             if (wantRaw === undefined || wantRaw === null || wantRaw === "") return false;
             const want = String(wantRaw);
-            if (key === "resolution" || key === "vquality") {
+            if (key === "vquality") {
                 return normalizeCatalogResolution(want) === normalizeCatalogResolution(need);
+            }
+            if ((key === "quality" || key === "resolution" || key === "imageResolution") && want.toLowerCase() === "1.5k" && (need === "2k" || need === "1k")) {
+                return true;
             }
             return want === need;
         });

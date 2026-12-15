@@ -217,16 +217,16 @@ export function resolveModelGenerationDefaults(
         const normalized = preserveVideoSettings(
             video,
             {
-                seconds: source("videoSeconds"),
-                ratio: source("size"),
-                resolution: source("vquality"),
+                videoSeconds: source("videoSeconds"),
+                size: source("size"),
+                vquality: source("vquality"),
             },
             protocol,
         );
         return {
-            videoSeconds: normalized.seconds,
-            size: normalized.ratio,
-            vquality: normalized.resolution.replace(/p$/i, ""),
+            videoSeconds: normalized.videoSeconds,
+            size: normalized.size,
+            vquality: normalized.vquality.replace(/p$/i, ""),
             videoGenerateAudio: preserveVideoBoolean(video.generateAudio?.supported, video.generateAudio?.default, source("videoGenerateAudio")),
             videoWatermark: preserveVideoBoolean(video.watermark?.supported, video.watermark?.default, source("videoWatermark")),
         };
@@ -262,8 +262,8 @@ export function applyModelSelection(config: AiConfig, model: string, channelId: 
             size: fallback.size,
             quality: fallback.quality,
             count: fallback.count,
-            vquality: fallback.vquality || fallback.resolution,
-            videoSeconds: fallback.videoSeconds || fallback.seconds,
+            vquality: fallback.vquality,
+            videoSeconds: fallback.videoSeconds,
             videoGenerateAudio: fallback.videoGenerateAudio,
         },
     );

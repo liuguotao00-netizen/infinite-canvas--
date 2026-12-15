@@ -16,10 +16,15 @@ export type CanvasResourceReference = {
     active: boolean;
 };
 
+export function canvasNodePrompt(node: CanvasNodeData) {
+    if (node.type === CanvasNodeType.Text) return String(node.metadata?.content || "").trim();
+    return String(node.metadata?.composerContent || "").trim();
+}
+
 export function assistantReferenceContentFromNode(node: CanvasNodeData): Partial<CanvasAssistantReference> | null {
     const content = node.metadata?.content;
     if (node.type === CanvasNodeType.Text) {
-        const text = content || node.metadata?.prompt;
+        const text = canvasNodePrompt(node);
         return text ? { text } : null;
     }
     if (!content) return null;
@@ -98,7 +103,7 @@ function labelResourceNodes(nodes: CanvasNodeData[], active: boolean) {
                 title: node.title || label,
                 previewUrl: node.metadata?.content,
                 previewSource: `${node.metadata?.primaryImageId || ""}:${node.metadata?.imageTaskResultId || ""}:${node.metadata?.storageKey || node.metadata?.content || ""}`,
-                text: node.type === CanvasNodeType.Text ? node.metadata?.content || node.metadata?.prompt : undefined,
+                text: node.type === CanvasNodeType.Text ? canvasNodePrompt(node) || undefined : undefined,
                 active,
             },
         ];
@@ -120,6 +125,6 @@ function resourceKind(node: CanvasNodeData): CanvasResourceKind | null {
     if (isCanvasImageNodeType(node.type) && node.metadata?.content) return "image";
     if (node.type === CanvasNodeType.Video && node.metadata?.content) return "video";
     if (node.type === CanvasNodeType.Audio && node.metadata?.content) return "audio";
-    if (node.type === CanvasNodeType.Text && (node.metadata?.content || node.metadata?.prompt)) return "text";
+    if (node.type === CanvasNodeType.Text && canvasNodePrompt(node)) return "text";
     return null;
 }

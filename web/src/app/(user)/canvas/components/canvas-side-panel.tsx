@@ -17,6 +17,7 @@ import { useAssetStore, type Asset } from "@/stores/use-asset-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 
 import { CanvasNodeType, type CanvasNodeData } from "../types";
+import { canvasNodePrompt } from "../utils/canvas-resource-references";
 import type { InsertAssetPayload } from "./asset-picker-modal";
 
 export const CANVAS_ASSET_DRAG_TYPE = "application/x-mfncanvas-asset";
@@ -144,7 +145,7 @@ function CanvasNodeListThumbnail({ node, theme }: { node: CanvasNodeData; theme:
         );
     }
 
-    const textPreview = node.metadata?.composerContent || node.metadata?.prompt || node.metadata?.content;
+    const textPreview = node.metadata?.composerContent || node.metadata?.content;
     if (textPreview && (node.type === CanvasNodeType.Text || node.type === CanvasNodeType.Config)) {
         return (
             <span
@@ -254,7 +255,7 @@ function CanvasNodesTab({ nodes, selectedNodeIds, onFocusNode, theme }: { nodes:
         const query = keyword.trim().toLowerCase();
         return nodes.filter((node) => {
             if (typeFilter !== "all" && node.type !== typeFilter) return false;
-            return !query || [node.title, NODE_TYPE_LABEL[node.type], node.metadata?.content, node.metadata?.prompt].filter(Boolean).join(" ").toLowerCase().includes(query);
+            return !query || [node.title, NODE_TYPE_LABEL[node.type], node.metadata?.content, canvasNodePrompt(node)].filter(Boolean).join(" ").toLowerCase().includes(query);
         });
     }, [keyword, nodes, typeFilter]);
     const treeRows = useMemo(() => {
@@ -313,7 +314,7 @@ function CanvasNodesTab({ nodes, selectedNodeIds, onFocusNode, theme }: { nodes:
                                         <CanvasNodeListThumbnail node={node} theme={theme} />
                                         <span className="min-w-0 flex-1 space-y-0.5">
                                             <span className="block truncate text-sm font-medium leading-snug">{node.title || NODE_TYPE_LABEL[node.type] || "未命名节点"}</span>
-                                            <span className="block truncate text-xs leading-snug opacity-50">{node.type === CanvasNodeType.Text ? node.metadata?.content || node.metadata?.prompt || "" : NODE_TYPE_LABEL[node.type] || node.type}</span>
+                                            <span className="block truncate text-xs leading-snug opacity-50">{node.type === CanvasNodeType.Text ? canvasNodePrompt(node) : NODE_TYPE_LABEL[node.type] || node.type}</span>
                                         </span>
                                         {node.metadata?.status && node.metadata.status !== "idle" ? <span className="size-1.5 shrink-0 rounded-full" style={{ background: STATUS_COLOR[node.metadata.status] || "transparent" }} /> : null}
                                     </button>

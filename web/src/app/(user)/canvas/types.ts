@@ -48,6 +48,7 @@ export type CanvasNodeMetadata = {
     retryWithCurrentImageInputs?: boolean;
     model?: string;
     channelId?: string;
+    logicalModelId?: string;
     size?: string;
     quality?: string;
     imageResolution?: string;
@@ -109,6 +110,7 @@ export type CanvasNodeMetadata = {
     audioTaskId?: string;
     audioTaskResultId?: string;
     videoTaskId?: string;
+    videoProviderRequestId?: string;
     videoDraft?: boolean;
     videoDraftMode?: boolean;
     videoDraftTaskId?: string;
@@ -239,7 +241,7 @@ export type CanvasAgentConfig = {
     autoGenerateMedia: boolean;
     imageQuality: string;
     imageSize: string;
-    videoQuality: string;
+    vquality: string;
     videoSize: string;
 };
 

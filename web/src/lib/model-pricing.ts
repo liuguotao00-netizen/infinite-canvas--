@@ -26,7 +26,7 @@ export type LocalCreditCostInput = {
     channelId?: string;
     capability?: "image" | "video" | "text" | "audio";
     count?: string | number;
-    seconds?: string | number;
+    videoSeconds?: string | number;
     size?: string;
     quality?: string;
     imageResolution?: string;
@@ -156,6 +156,9 @@ export function modelQuoteRequest(config: AiConfig, value: string, capability?: 
                 ? config.audioChannelId || config.activeChannelId
                 : config.textChannelId || config.activeChannelId;
     const cost = catalogModelCostFor(config, value, channelId);
+    if (cost?.logicalModelId) {
+        return systemModelQuoteRequest(config, value, capability, requirements);
+    }
     if (
         config.channelMode === "remote" &&
         cost &&
@@ -176,8 +179,27 @@ export function systemModelQuoteRequest(config: AiConfig, value: string, capabil
     if (mediaSettingIssues(config, capability, value).length) return undefined;
     const channelId = capability === "video" ? config.videoChannelId : capability === "image" ? config.imageChannelId : capability === "audio" ? config.audioChannelId || config.activeChannelId : config.textChannelId || config.activeChannelId;
     const cost = catalogModelCostFor(config, value, channelId);
-    if (!cost || !channelId) return undefined;
+    if (!cost) return undefined;
     const input = requirements?.input;
+    if (cost.logicalModelId) {
+        const intent: ModelRequestIntent = {
+            capability,
+            operation: capability === "image" ? imagePriceOperation(requirements) : capability === "video" && input ? resolveVideoOperation(input, requirements?.videoOperation) : requirements?.videoOperation,
+            inputs: {
+                image: (input?.imageCount || 0) + (input?.characterCount || 0),
+                video: input?.videoCount || 0,
+                audio: input?.audioCount || 0,
+            },
+            options: {
+                ...modelRequestOptions(config, capability),
+                ...(capability === "image" ? { count: 1 } : {}),
+            },
+        };
+        const durations = referenceVideoQuoteDurations(input);
+        if (capability === "video" && durations) intent.referenceVideoDurationsMs = durations;
+        return { logicalModelId: cost.logicalModelId, intent };
+    }
+    if (!channelId) return undefined;
     const intent: ModelRequestIntent = {
         capability,
         operation: capability === "image" ? imagePriceOperation(requirements) : capability === "video" && input ? resolveVideoOperation(input, requirements?.videoOperation) : requirements?.videoOperation,

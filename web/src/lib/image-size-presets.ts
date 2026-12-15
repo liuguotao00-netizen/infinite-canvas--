@@ -80,12 +80,7 @@ export function imageQualityForTier(profile: ImageCapabilityConfig, tier: ImageR
 
 export function imageResolutionUsesQuality(profile: ImageCapabilityConfig) {
     if (profile.parameters) return false;
-    return (
-        !profile.resolution.supported &&
-        profile.size.parameter === "aspect_ratio" &&
-        profile.quality.supported &&
-        Boolean(profile.resolutionUsesQuality || profile.quality.values.some((value) => IMAGE_RESOLUTIONS.includes(value.toLowerCase() as ImageResolutionTier)))
-    );
+    return Boolean(profile.resolutionUsesQuality) && !profile.resolution.supported && profile.size.parameter === "aspect_ratio" && profile.quality.supported;
 }
 
 export function imageTierAvailable(profile: ImageCapabilityConfig, tier: ImageResolutionTier) {

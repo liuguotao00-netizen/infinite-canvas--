@@ -14,12 +14,12 @@ type MobileNavDrawerProps = {
 };
 
 export function MobileNavDrawer({ open, activeToolSlug, onClose }: MobileNavDrawerProps) {
-    const pluginCenterEnabled = useConfigStore((state) => state.publicSettings?.pluginCenterEnabled);
+    const pluginCenterEnabled = useConfigStore((state) => state.publicSettings?.features?.pluginCenterEnabled);
     return (
         <Drawer title="导航" placement="left" size={280} open={open} onClose={onClose} className="md:hidden">
             <div className="space-y-1">
                 {navigationTools
-                    .filter((tool) => tool.slug !== "plugins" || pluginCenterEnabled !== false)
+                    .filter((tool) => tool.slug !== "plugins" || pluginCenterEnabled === true)
                     .map((tool) => {
                     const Icon = tool.icon;
                     const active = tool.slug === activeToolSlug;

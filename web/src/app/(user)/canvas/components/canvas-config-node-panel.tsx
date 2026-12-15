@@ -44,13 +44,12 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, videoFram
         capability: mode,
         model: config.model,
         channelId: channelIdForActiveModel(config),
-        resolution: mode === "video" ? config.vquality : undefined,
         vquality: mode === "video" ? config.vquality : undefined,
         size: config.size,
         quality: mode === "image" ? config.quality : undefined,
         imageResolution: mode === "image" ? config.imageResolution : undefined,
         count: mode === "image" ? count : 1,
-        seconds: mode === "video" ? config.videoSeconds : undefined,
+        videoSeconds: mode === "video" ? config.videoSeconds : undefined,
         operation: mode === "video"
             ? resolveVideoOperation(
                 {
@@ -68,7 +67,7 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, videoFram
     const handleImageConfigChange = useMemo(() => coalesceCanvasImageConfigChange((patch) => onConfigChange(node.id, patch)), [node.id, onConfigChange]);
     const chipStyle = { background: theme.node.fill, borderColor: theme.node.stroke, color: theme.node.text };
     const hasAnyInput = Boolean(inputSummary.textCount || inputSummary.imageCount || inputSummary.videoCount || inputSummary.audioCount);
-    const hasComposerContent = Boolean((node.metadata?.composerContent ?? node.metadata?.prompt ?? "").trim());
+    const hasComposerContent = Boolean(node.metadata?.composerContent?.trim());
     const workflowModel = mode !== "text" && isWorkflowProviderProtocol(catalogModelProtocol(config, config.model, modelChannelId(config, mode)));
     const canGenerate = workflowModel || hasComposerContent || (mode === "audio" ? inputSummary.textCount > 0 : hasAnyInput);
 

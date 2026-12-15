@@ -8,17 +8,23 @@ import { persist } from "zustand/middleware";
 import { CLOUD_CONFIG_MANAGED_MESSAGE } from "@/lib/auth-gate";
 import type { ModelChannelProtocol } from "@/lib/model-channel";
 import type { AdminPublicModelChannelInfo, PublicSettings } from "@/services/api/admin";
-import { stringDefaultOptions } from "@/services/api/logical-models";
+import { logicalModelToCatalogCost } from "@/lib/model-capability-from-logical";
+import { fetchPublicLogicalModels, stringDefaultOptions, type PublicLogicalModel } from "@/services/api/logical-models";
 import { defaultImageParamsForModel } from "@/lib/model-image-capability";
 import { fetchModelCatalog, type ModelCatalogResponse, type PublicCatalogPriceTier } from "@/services/api/model-catalog";
+
+export const PUBLIC_LOGICAL_CHANNEL_ID = "logical";
 
 export type CatalogModelCost = {
     model: string;
     capability: string;
     protocol?: string;
     capabilityConfig?: Record<string, unknown>;
+    logicalCapabilitySpec?: Record<string, unknown>;
+    logicalModelId?: string;
     defaultOptions?: Record<string, string>;
     logicalPriceTiers?: PublicCatalogPriceTier[];
+    billingMode?: string;
     displayPrice?: number;
     priceLabel?: string;
     available?: boolean;
@@ -206,6 +212,26 @@ type ConfigStore = {
     clearPromptContinue: () => void;
 };
 
+function mergeLogicalModelsIntoModelChannel(modelChannel: PublicSettings["modelChannel"], models: PublicLogicalModel[]): PublicSettings["modelChannel"] {
+    const rest = (modelChannel?.channels || []).filter((channel) => channel.id !== PUBLIC_LOGICAL_CHANNEL_ID);
+    const available = (models || []).filter((item) => item.available);
+    if (!available.length) {
+        return { ...modelChannel, channels: rest };
+    }
+    const modelCosts = available.map(logicalModelToCatalogCost);
+    const logicalChannel = {
+        id: PUBLIC_LOGICAL_CHANNEL_ID,
+        name: "前台模型",
+        baseUrl: "",
+        models: modelCosts.map((item) => item.model),
+        modelCosts,
+        timeout: 600,
+        enabled: true,
+        remark: "",
+    };
+    return { ...modelChannel, channels: [logicalChannel, ...rest] };
+}
+
 function mergeModelCatalogIntoSettings(
     modelChannel: PublicSettings["modelChannel"],
     catalog: ModelCatalogResponse,
@@ -251,6 +277,13 @@ export function modelIcon(config: AiConfig, model: string, channelId?: string) {
     return catalogModelCostFor(config, model, channelId)?.icon?.trim() || "";
 }
 
+export function logicalModelIDForConfig(config: AiConfig, model = config.model, channelId?: string): string {
+    const key = String(model || "").trim();
+    if (!key) return "";
+    const cost = catalogModelCostFor(config, key, channelId || channelIdForActiveModel({ ...config, model: key }));
+    return cost?.logicalModelId?.trim() || "";
+}
+
 export function catalogModelCostFor(config: AiConfig, modelKey: string, channelId?: string): CatalogModelCost | null {
     const key = String(modelKey || "").trim();
     if (!key) return null;
@@ -274,9 +307,7 @@ export function applyCatalogDefaultOptions(config: AiConfig, modelKey: string, c
         if (cost?.capability === "video") patch.videoSize = defaults.size;
     }
     if (defaults.vquality) patch.vquality = defaults.vquality;
-    if (defaults.resolution && !defaults.vquality) patch.vquality = defaults.resolution;
     if (defaults.videoSeconds) patch.videoSeconds = defaults.videoSeconds;
-    if (defaults.seconds && !defaults.videoSeconds) patch.videoSeconds = defaults.seconds;
     if (defaults.videoGenerateAudio) patch.videoGenerateAudio = defaults.videoGenerateAudio;
     if (defaults.quality) patch.quality = defaults.quality;
     if (defaults.count) patch.count = defaults.count;
@@ -466,16 +497,29 @@ export const useConfigStore = create<ConfigStore>()(
                 if (get().isPublicSettingsLoading) return;
                 set({ isPublicSettingsLoading: true });
                 try {
-                    const settings = await apiGet<PublicSettings>("/api/settings");
+                    let settings = await apiGet<PublicSettings>("/api/settings");
                     let catalog: ModelCatalogResponse | null = null;
                     try {
                         catalog = await fetchModelCatalog();
                     } catch {
                         catalog = null;
                     }
+                    let modelChannel = settings.modelChannel;
                     if (catalog) {
-                        settings.modelChannel = mergeModelCatalogIntoSettings(settings.modelChannel, catalog);
+                        modelChannel = mergeModelCatalogIntoSettings(modelChannel, catalog);
                     }
+                    if (settings.features?.frontendModelsEnabled) {
+                        try {
+                            const token = useUserStore.getState().token || undefined;
+                            const logical = await fetchPublicLogicalModels(token);
+                            modelChannel = mergeLogicalModelsIntoModelChannel(modelChannel, logical.models || []);
+                        } catch {
+                            modelChannel = mergeLogicalModelsIntoModelChannel(modelChannel, []);
+                        }
+                    } else {
+                        modelChannel = mergeLogicalModelsIntoModelChannel(modelChannel, []);
+                    }
+                    settings = { ...settings, modelChannel };
                     set({ publicSettings: settings });
                 } finally {
                     set({ isPublicSettingsLoading: false });

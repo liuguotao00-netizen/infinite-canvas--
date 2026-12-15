@@ -25,7 +25,7 @@ export type WorkflowRunInput = {
     transparentBackground?: boolean;
     count?: number;
     videoSeconds?: string;
-    videoQuality?: string;
+    vquality?: string;
     videoGenerateAudio?: boolean;
     videoWatermark?: boolean;
     audioVoice?: string;
@@ -116,9 +116,7 @@ function generationInput(input: WorkflowRunInput): Record<string, unknown> {
     if (input.transparentBackground) body.transparentBackground = true;
     if (typeof input.count === "number") body.count = input.count;
     assign("videoSeconds", input.videoSeconds);
-    assign("seconds", input.videoSeconds);
-    assign("videoQuality", input.videoQuality);
-    assign("vquality", input.videoQuality);
+    assign("vquality", input.vquality);
     if (typeof input.videoGenerateAudio === "boolean") body.videoGenerateAudio = input.videoGenerateAudio;
     if (typeof input.videoWatermark === "boolean") body.videoWatermark = input.videoWatermark;
     assign("audioVoice", input.audioVoice);
@@ -193,11 +191,10 @@ export async function submitWorkflowTask(token: string, input: WorkflowRunInput,
                 model: modelKey,
                 channelId: input.channelId,
                 count: input.count ?? 1,
-                seconds: input.videoSeconds,
+                videoSeconds: input.videoSeconds,
                 size: input.size,
                 quality: input.quality,
-                vquality: input.videoQuality,
-                resolution: input.videoQuality,
+                vquality: input.vquality,
                 videoGenerateAudio: input.videoGenerateAudio == null ? undefined : String(input.videoGenerateAudio),
                 referenceVideoCount: input.referenceVideos?.length || undefined,
             });

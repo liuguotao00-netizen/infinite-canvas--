@@ -869,7 +869,7 @@ export function CreativeWorkflowWorkspace({
                 seriesTitle,
                 seriesIndex,
                 status: "生成中",
-                task: { id: clientTaskId, status: "queued", progress: 0, source: "workflow", source_id: id, createdAt: startedAt.toString(), created_at: startedAt.toString() },
+                task: { id: clientTaskId, status: "queued", progress: 0, source: "workflow", sourceId: id, createdAt: startedAt.toString() },
             });
         });
         const settled = await Promise.allSettled(

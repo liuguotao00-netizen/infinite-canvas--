@@ -2,7 +2,6 @@ import type { AdminImageCapabilityConfig } from "@/lib/admin-image-capability";
 import { imageCapabilityFromRecord } from "@/lib/admin-image-capability-bridge";
 import { catalogCapabilityConfigForModel } from "@/lib/catalog-capability";
 import { imageParameterDefaults, imageParameterRequest, normalizeImageParameters } from "@/lib/image-parameters";
-import type { ImageResolutionTier } from "@/lib/image-resolution-tiers";
 import type { AiConfig } from "@/stores/use-config-store";
 
 export type CatalogImageProfile = AdminImageCapabilityConfig;
@@ -28,11 +27,6 @@ export function imageSizeRequest(profile: CatalogImageProfile, value?: string) {
     return { parameter, value: normalized };
 }
 
-function imagePresetTierForSelection(profile: CatalogImageProfile, size: string): ImageResolutionTier | undefined {
-    if (profile.size.parameter !== "aspect_ratio" || !size || size === "auto") return undefined;
-    return profile.size.presets?.find((preset) => preset.ratio === size)?.tier as ImageResolutionTier | undefined;
-}
-
 /** 影策 normalizeImageValue：有 parameters 走参数合同，否则走 size/quality/resolution 合同。 */
 export function normalizeImageValue(
     profile: CatalogImageProfile,
@@ -44,7 +38,7 @@ export function normalizeImageValue(
         count?: string;
         transparentBackground?: string;
     },
-    protocol?: string,
+    _protocol?: string,
 ) {
     if (profile.parameters?.length) {
         const values = imageParameterRequest(profile, value) || {};
@@ -61,27 +55,20 @@ export function normalizeImageValue(
     const requestedQuality = String(value.quality || "")
         .trim()
         .toLowerCase();
-    const presetTier = !profile.quality.supported && !profile.resolution.supported ? imagePresetTierForSelection(profile, size) : undefined;
     const quality = profile.quality.supported
         ? requestedQuality === "auto" || requestedQuality === "any"
             ? "auto"
             : value.quality && profile.quality.values.includes(value.quality)
               ? value.quality
               : profile.quality.default || "auto"
-        : profile.resolution.supported
-          ? profile.quality.default || "auto"
-          : requestedQuality === "1k" || requestedQuality === "2k" || requestedQuality === "4k"
-            ? requestedQuality
-            : presetTier || profile.quality.default || "auto";
+        : profile.quality.default || "auto";
     const count = String(Math.max(1, Math.min(profile.maxOutputs, Math.floor(Math.abs(Number(value.count)) || 1))));
     const transparentBackground = profile.transparentBackground.supported && value.transparentBackground === "true" ? "true" : "false";
     const requestedResolution = String(value.imageResolution || "")
         .trim()
         .toLowerCase();
     const configuredResolution = profile.resolution.values.find((item) => item.trim().toLowerCase() === requestedResolution);
-    const legacyResolutionProtocols = protocol === "grok-image" || protocol === "agnes-image";
-    const legacyResolution = legacyResolutionProtocols && !profile.quality.supported ? profile.resolution.values.find((item) => item.trim().toLowerCase() === requestedQuality) : undefined;
-    const imageResolution = profile.resolution.supported ? configuredResolution || legacyResolution || profile.resolution.default || "auto" : "auto";
+    const imageResolution = profile.resolution.supported ? configuredResolution || profile.resolution.default || "auto" : "auto";
     return {
         size,
         quality,

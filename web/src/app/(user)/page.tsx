@@ -74,7 +74,7 @@ export default function IndexPage() {
         autoGenerateMedia: false,
         imageQuality: effectiveConfig.quality,
         imageSize: effectiveConfig.size,
-        videoQuality: effectiveConfig.vquality,
+        vquality: effectiveConfig.vquality,
         videoSize: effectiveConfig.videoSize,
     }));
     const uploadInputRef = useRef<HTMLInputElement>(null);

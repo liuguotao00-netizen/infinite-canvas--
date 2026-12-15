@@ -17,9 +17,8 @@ export type UseBillingQuoteInput = {
     channelId?: string;
     config?: AiConfig;
     capability?: "image" | "video" | "text" | "audio";
-    resolution?: string;
     count?: string | number;
-    seconds?: string | number;
+    videoSeconds?: string | number;
     size?: string;
     quality?: string;
     imageResolution?: string;
@@ -53,7 +52,7 @@ function quoteConfig(input: UseBillingQuoteInput): AiConfig | undefined {
         imageResolution: input.imageResolution || input.config.imageResolution,
         count: input.count === undefined ? input.config.count : String(input.count),
         vquality: input.vquality || input.config.vquality,
-        videoSeconds: input.seconds === undefined ? input.config.videoSeconds : String(input.seconds),
+        videoSeconds: input.videoSeconds === undefined ? input.config.videoSeconds : String(input.videoSeconds),
         videoGenerateAudio: input.videoGenerateAudio || input.config.videoGenerateAudio,
     };
 }
@@ -77,7 +76,7 @@ function quoteRequirements(input: UseBillingQuoteInput): ModelRequirements | und
         options: {
             ...modelRequestOptions(config, input.capability),
             ...(input.count !== undefined ? { count: String(input.count) } : {}),
-            ...(input.seconds !== undefined ? { videoSeconds: String(input.seconds === -1 ? 15 : input.seconds) } : {}),
+            ...(input.videoSeconds !== undefined ? { videoSeconds: String(input.videoSeconds === -1 ? 15 : input.videoSeconds) } : {}),
         },
     };
 }
@@ -93,7 +92,7 @@ function localCreditInput(input: UseBillingQuoteInput): LocalCreditCostInput | n
         channelId: input.channelId,
         capability: input.capability,
         count: input.count,
-        seconds: input.seconds,
+        videoSeconds: input.videoSeconds,
         size: input.size || (typeof quoted.size === "string" ? quoted.size : undefined),
         quality: input.quality,
         imageResolution: input.imageResolution,
@@ -118,7 +117,8 @@ export async function fetchBillingQuoteMicrocredits(token: string, input: UseBil
         const amount = Math.round(credits * ADMIN_CREDIT_SCALE);
         return isValidQuotedMicrocredits(amount) ? amount : undefined;
     }
-    if (!token || !input.model.trim() || !input.channelId?.trim()) return undefined;
+    if (!token || !input.model.trim()) return undefined;
+    if (!serverQuote.logicalModelId && !serverQuote.channelId?.trim()) return undefined;
     const quoted = await quoteModel(serverQuote, token);
     const amount = Math.round(Number(quoted.quote.amountMicrocredits));
     return isValidQuotedMicrocredits(amount) ? amount : undefined;

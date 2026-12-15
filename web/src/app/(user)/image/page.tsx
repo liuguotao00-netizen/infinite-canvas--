@@ -55,7 +55,8 @@ import { isWorkflowProviderProtocol, workflowProviderFromProtocol } from "@/lib/
 import { useThemeStore } from "@/stores/use-theme-store";
 import { nanoid } from "nanoid";
 import { formatBytes, formatDuration, getDataUrlByteSize, imageMime, readImageMeta } from "@/lib/image-utils";
-import { ImageRequestError, batchCanvasImageTaskStatus, createCanvasImageTask, deleteCanvasImageTask, listCanvasImageTasks, requestEdit, requestGeneration, type CanvasImageTask } from "@/services/api/image";
+import { formatWorkbenchErrorDiagnostics } from "@/lib/workbench-error";
+import { ImageRequestError, batchCanvasImageTaskStatus, canvasImageTaskErrorMessage, createCanvasImageTask, deleteCanvasImageTask, listCanvasImageTasks, requestEdit, requestGeneration, type CanvasImageTask } from "@/services/api/image";
 import { comfyOutputStorageKey, getWorkflowTask, isRetryableWorkflowError, isWorkflowTaskId, submitWorkflowTask, workflowMediaSource } from "@/services/api/workflow-generation";
 import { deleteImageGenerationLogs, fetchImageGenerationLogs, saveImageGenerationLogs } from "@/services/api/generation-logs";
 import { deleteImagePreviews, deleteStoredImages, deleteUnusedImagePreviews, ensureImagePreview, getImagePreviewRevision, imageToDataUrl, previewUrlFor, readRemoteImageFile, resolveImageUrl, subscribeImagePreviews, uploadImage, uploadRemoteImageToServer } from "@/services/image-storage";
@@ -85,7 +86,6 @@ type GenerationResult = {
     references: ReferenceImage[];
     image?: GeneratedImage;
     error?: string;
-    errorDetail?: string;
     durationMs?: number;
     workflowId?: string;
     workflowName?: string;
@@ -484,7 +484,7 @@ export default function ImagePage() {
         const pendingLogs = Array.from({ length: taskCount }, (_, index) => {
             const id = nanoid();
             const clientTaskId = `client_image_task_${id}`;
-            const task: CanvasImageTask = { id: clientTaskId, status: "queued", progress: 0, createdAt: Date.now().toString(), created_at: Date.now().toString() };
+            const task: CanvasImageTask = { id: clientTaskId, status: "queued", progress: 0, createdAt: Date.now().toString() };
             return buildLog({
                 id,
                 prompt: snapshot.text,
@@ -542,7 +542,7 @@ export default function ImagePage() {
                     clientTaskId: imageLogTaskId(pendingLog),
                 });
                 if (!active()) throw new Error("登录状态已变化");
-                task = { id: created.id, status: created.status, progress: created.progress, source: "workflow", source_id: pendingLog.id };
+                task = { id: created.id, status: created.status, progress: created.progress, source: "workflow", sourceId: pendingLog.id };
             } else {
                 task = await createCanvasImageTask(
                     { ...snapshot.requestConfig, seedIndex: index, seedCount: taskCount, count: "1" } as AiConfig & { seedIndex?: number; seedCount?: number },
@@ -558,10 +558,10 @@ export default function ImagePage() {
             return nextLog;
         } catch (error) {
             if (!active()) throw error;
-            const nextLog = { ...pendingLog, status: "失败" as const, durationMs: Date.now() - pendingLog.createdAt, failCount: 1, errors: [errorMessage(error)], errorDetails: [errorDetail(error)], lastPolledAt: Date.now() };
+            const nextLog = { ...pendingLog, status: "失败" as const, durationMs: Date.now() - pendingLog.createdAt, failCount: 1, errors: [errorMessage(error)], errorDetails: [formatWorkbenchErrorDiagnostics(error)], lastPolledAt: Date.now() };
             await saveLog(nextLog, active);
             if (!active()) throw error;
-            setResults((value) => updateResultByLogId(value, pendingLog.id, { status: "failed", error: nextLog.errors[0], errorDetail: nextLog.errorDetails?.[0], durationMs: nextLog.durationMs, lastPolledAt: nextLog.lastPolledAt }));
+            setResults((value) => updateResultByLogId(value, pendingLog.id, { status: "failed", error: nextLog.errors[0], durationMs: nextLog.durationMs, lastPolledAt: nextLog.lastPolledAt }));
             throw error;
         }
     };
@@ -625,7 +625,7 @@ export default function ImagePage() {
                 message.success("图片已生成");
             } catch (err) {
                 const errMsg = errorMessage(err);
-                const errDetail = errorDetail(err);
+                const errDetail = formatWorkbenchErrorDiagnostics(err);
                 
                 // 立即保存单张失败日志
                 await saveLog(
@@ -791,7 +791,7 @@ export default function ImagePage() {
         const tasks = Array.from(
             new Map(
                 items.flatMap((item) => {
-                    const taskId = item.task?.parent_task_id || item.task?.id;
+                    const taskId = canvasImageTaskDeleteId(item.task);
                     return item.task && taskId
                         ? [[taskId, { ...item.task, id: taskId }] as const]
                         : [];
@@ -968,7 +968,7 @@ export default function ImagePage() {
                                 : uploadImage(url, { token: context.token });
                         }));
                         if (!active()) return null;
-                        return { ...log.task!, id: current.id, status: "completed", progress: 100, url: stored[0].url, image_url: stored[0].url, image_urls: stored.map((item) => item.url), imageStorage: stored, storageKey: stored[0].storageKey };
+                        return { ...log.task!, id: current.id, status: "completed", progress: 100, url: stored[0].url, image_urls: stored.map((item) => item.url), imageStorage: stored, storageKey: stored[0].storageKey };
                     }
                     return { ...log.task!, id: current.id, status: current.status, progress: current.progress, error: current.error ? { message: current.error } : undefined };
                 } catch (error) {
@@ -988,7 +988,7 @@ export default function ImagePage() {
                         const nextLog = { ...log, status: "失败" as const, durationMs: Date.now() - log.createdAt, failCount: 1, errors: ["图片任务不存在或未创建成功"], errorDetails: ["后端没有找到对应的图片任务"], lastPolledAt: Date.now() };
                         await saveLog(nextLog, logActive);
                         if (!logActive()) return;
-                        setResults((value) => updateResultByLogId(value, log.id, { status: "failed", error: nextLog.errors[0], errorDetail: nextLog.errorDetails?.[0], durationMs: nextLog.durationMs, lastPolledAt: nextLog.lastPolledAt }));
+                        setResults((value) => updateResultByLogId(value, log.id, { status: "failed", error: nextLog.errors[0], durationMs: nextLog.durationMs, lastPolledAt: nextLog.lastPolledAt }));
                         return;
                     }
                     if ((task.image_urls?.length || 0) > 1) {
@@ -1142,7 +1142,7 @@ export default function ImagePage() {
             setResults((value) => updateResult(value, resultId, { status: "success", image: nextImage, durationMs: nextImage.durationMs }));
             return nextImage;
         } catch (error) {
-            setResults((value) => updateResult(value, resultId, { status: "failed", error: errorMessage(error), errorDetail: errorDetail(error), durationMs: performance.now() - itemStartedAt }));
+            setResults((value) => updateResult(value, resultId, { status: "failed", error: errorMessage(error), durationMs: performance.now() - itemStartedAt }));
             throw error;
         }
     };
@@ -2130,7 +2130,7 @@ function PendingImageCard({ result, now, onCopyPrompt }: { result: GenerationRes
 
 function FailedImageCard({ result, error, onCopyPrompt, onRetry }: { result: GenerationResult; error: string; onCopyPrompt: (text: string) => void | Promise<void>; onRetry: () => void }) {
     const [detailOpen, setDetailOpen] = useState(false);
-    const detail = result.errorDetail || error;
+    const detail = result.error || error;
     return (
         <div className="overflow-hidden rounded-lg border border-red-200 bg-red-50 dark:border-red-950 dark:bg-red-950/20">
             <div className="relative flex aspect-[4/3] flex-col items-center justify-center gap-3 p-5 text-center">
@@ -2474,11 +2474,11 @@ function uniqueStrings(values: Array<string | undefined>) {
 }
 
 function imageTaskSourceId(task?: CanvasImageTask) {
-    return stringRecordValue(task, "source_id") || stringRecordValue(task, "sourceId");
+    return task?.sourceId?.trim() || "";
 }
 
 function imageTaskIdentityKeys(task?: CanvasImageTask) {
-    return uniqueStrings([task?.id, imageTaskSourceId(task), stringRecordValue(task, "task_id"), stringRecordValue(task, "taskId"), stringRecordValue(task, "image_id"), stringRecordValue(task, "imageId"), stringRecordValue(task, "result_id"), stringRecordValue(task, "resultId")]);
+    return uniqueStrings([task?.id, imageTaskSourceId(task)]);
 }
 
 function imageLogIdentityKeys(log: GenerationLog) {
@@ -2607,7 +2607,7 @@ function isRecoverableImageTask(task: CanvasImageTask) {
 }
 
 function isCompletedImageTask(task: CanvasImageTask) {
-    return Boolean(task.image_url || task.url) || ["completed", "complete", "done", "succeeded", "success"].includes((task.status || "").toLowerCase());
+    return Boolean(task.url) || ["completed", "complete", "done", "succeeded", "success"].includes((task.status || "").toLowerCase());
 }
 
 function isFailedImageTask(task: CanvasImageTask) {
@@ -2630,7 +2630,7 @@ function mergeBackendImageTasks(logs: GenerationLog[], tasks: CanvasImageTask[],
             return;
         }
         const sourceId = imageTaskSourceId(task);
-        const startedAt = parseImageTaskTime(task.started_at ?? task.startedAt ?? task.created_at ?? task.createdAt) || Date.now();
+        const startedAt = parseImageTaskTime(task.startedAt ?? task.createdAt) || Date.now();
         const nextLog = buildLog({
             id: sourceId || task.id,
             prompt: task.prompt || "",
@@ -2657,10 +2657,17 @@ function mergeBackendImageTasks(logs: GenerationLog[], tasks: CanvasImageTask[],
     return dedupeGenerationLogs(nextLogs);
 }
 
+function canvasImageTaskDeleteId(task?: CanvasImageTask | null) {
+    const id = task?.id?.trim() || "";
+    if (!id) return "";
+    const split = id.indexOf(":");
+    return split > 0 ? id.slice(0, split) : id;
+}
+
 function imageLogsFromTask(log: GenerationLog, task: CanvasImageTask): GenerationLog[] {
     const urls = uniqueStrings(task.image_urls || []);
     if (urls.length <= 1) return [imageLogFromTask(log, task)];
-    const parentTaskId = task.parent_task_id || task.id;
+    const parentTaskId = task.id;
 
     return urls.map((url, index) => {
         const stored = task.imageStorage?.find((image) => image?.url === url);
@@ -2672,9 +2679,7 @@ function imageLogsFromTask(log: GenerationLog, task: CanvasImageTask): Generatio
             {
                 ...task,
                 id: index === 0 ? task.id : `${parentTaskId}:${index}`,
-                parent_task_id: parentTaskId,
                 url,
-                image_url: url,
                 storageKey: stored?.storageKey,
                 bytes: stored?.bytes || 0,
                 mimeType: stored?.mimeType || task.mimeType,
@@ -2692,14 +2697,14 @@ function imageLogsFromTask(log: GenerationLog, task: CanvasImageTask): Generatio
 }
 
 function imageLogFromTask(log: GenerationLog, task: CanvasImageTask): GenerationLog {
-    const startedAt = parseImageTaskTime(task.started_at ?? task.startedAt ?? task.created_at ?? task.createdAt) || log.createdAt;
+    const startedAt = parseImageTaskTime(task.startedAt ?? task.createdAt) || log.createdAt;
     const durationMs = Date.now() - startedAt;
     if (isFailedImageTask(task)) {
-        const message = task.error?.message || task.error_detail || "图片生成失败";
-        return { ...log, task, status: "失败", durationMs, failCount: 1, errors: [message], errorDetails: [task.error_detail || message], lastPolledAt: Date.now() };
+        const message = canvasImageTaskErrorMessage(task) || "图片生成失败";
+        return { ...log, task, status: "失败", durationMs, failCount: 1, errors: [message], errorDetails: [message], lastPolledAt: Date.now() };
     }
     if (isCompletedImageTask(task)) {
-        const url = task.image_url || task.url || "";
+        const url = task.url || "";
         if (!url) {
             return { ...log, task, status: "失败", durationMs, failCount: 1, errors: ["图片生成完成但没有返回图片地址"], errorDetails: [JSON.stringify(task, null, 2)], lastPolledAt: Date.now() };
         }
@@ -2721,16 +2726,6 @@ function parseImageTaskTime(value: unknown) {
 
 function errorMessage(error: unknown) {
     return error instanceof Error ? error.message : "生成失败";
-}
-
-function errorDetail(error: unknown) {
-    if (error instanceof ImageRequestError && error.detail) return error.detail;
-    if (error instanceof Error) return error.stack || error.message;
-    try {
-        return JSON.stringify(error, null, 2);
-    } catch {
-        return String(error || "生成失败");
-    }
 }
 
 async function readStoredLogs() {
@@ -2809,7 +2804,7 @@ function isClientImageTaskId(value?: string) {
 }
 
 function isLocalOnlyImageLog(log: GenerationLog) {
-    if (isClientImageTaskId(log.task?.id) && !log.task?.source && !log.task?.source_id) return true;
+    if (isClientImageTaskId(log.task?.id) && !log.task?.source && !log.task?.sourceId) return true;
     if (log.config.channelMode === "remote" || log.task) return false;
     return log.status !== "成功" || log.images.length > 0;
 }
@@ -2855,7 +2850,7 @@ async function normalizeLog(log: Partial<GenerationLog>): Promise<GenerationLog>
     );
     const visibleImages = images.filter((image) => Boolean(image.dataUrl));
     if (!visibleImages.length && log.status === "成功") {
-        const taskImageUrl = log.task?.image_url || log.task?.url || "";
+        const taskImageUrl = log.task?.url || "";
         const dataUrl = await resolveImageUrl(log.task?.storageKey, taskImageUrl);
         if (dataUrl) {
             visibleImages.push({

@@ -64,9 +64,8 @@ export function UserStatusActions({ variant = "default", onOpenShortcuts }: User
                             <span>{credits.toLocaleString()}</span>
                         </button>
                     </Tooltip>
-                    <button
-                        type="button"
-                        onClick={() => openAccountCenter("recharge")}
+                    <Link
+                        href="/recharge"
                         className={cn(
                             "flex h-full items-center border-l px-2.5 transition",
                             variant === "default" &&
@@ -80,7 +79,7 @@ export function UserStatusActions({ variant = "default", onOpenShortcuts }: User
                         }
                     >
                         充值
-                    </button>
+                    </Link>
                 </div>
             ) : null}
             {!user && onOpenShortcuts ? (

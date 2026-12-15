@@ -1,43 +1,13 @@
-import { useState, type CSSProperties, type MouseEvent as ReactMouseEvent } from "react";
+import { useState, type MouseEvent as ReactMouseEvent } from "react";
 
 import { canvasThemes } from "@/lib/canvas-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { CanvasConnection, CanvasNodeData, ConnectionHandle, Position } from "../types";
 
-const CONNECTION_STROKE_WIDTH = 2;
-
-const BEAM_LAYERS = [0.35, 0.6, 0.9, 1.2, CONNECTION_STROKE_WIDTH, 1.65, 1.9, 2.1].map((width, index) => ({
-    length: 36 - index * 4,
-    offset: -index * 4,
-    width,
-    opacity: 0.14 + index * 0.07,
-}));
+import { CANVAS_BEAM_STROKE_WIDTH, CanvasConnectionBeam } from "./canvas-beam-outline";
 
 function connectionBeamColor(theme: (typeof canvasThemes)[keyof typeof canvasThemes]) {
     return theme.node.activeStroke;
-}
-
-export function CanvasConnectionBeam({ pathD, color }: { pathD: string; color: string }) {
-    return (
-        <g data-connection-beam aria-hidden="true" style={{ pointerEvents: "none" }}>
-            {BEAM_LAYERS.map(({ length, offset, width, opacity }) => (
-                <path
-                    key={length}
-                    className="canvas-connection-comet"
-                    d={pathD}
-                    pathLength={300}
-                    stroke={color}
-                    strokeWidth={width}
-                    strokeOpacity={opacity}
-                    strokeDasharray={`${length} ${100 - length}`}
-                    strokeDashoffset={offset}
-                    strokeLinecap="round"
-                    fill="none"
-                    style={{ "--canvas-beam-offset": `${offset}px` } as CSSProperties}
-                />
-            ))}
-        </g>
-    );
 }
 
 export function ConnectionPath({
@@ -91,7 +61,7 @@ export function ConnectionPath({
             <path
                 d={pathD}
                 stroke={theme.node.muted}
-                strokeWidth={CONNECTION_STROKE_WIDTH}
+                strokeWidth={CANVAS_BEAM_STROKE_WIDTH}
                 strokeOpacity={0.82}
                 fill="none"
                 strokeLinecap="round"
@@ -123,7 +93,7 @@ export function ActiveConnectionPath({ node, handle, mouseWorld, target }: { nod
 
     return (
         <g style={{ pointerEvents: "none" }}>
-            <path d={pathD} stroke={theme.node.muted} strokeWidth={CONNECTION_STROKE_WIDTH} strokeOpacity={0.72} fill="none" strokeLinecap="round" />
+            <path d={pathD} stroke={theme.node.muted} strokeWidth={CANVAS_BEAM_STROKE_WIDTH} strokeOpacity={0.72} fill="none" strokeLinecap="round" />
             <CanvasConnectionBeam pathD={pathD} color={beam} />
         </g>
     );

@@ -10,7 +10,9 @@ import { useUserStore } from "@/stores/use-user-store";
 import type { ReferenceImage } from "@/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
 
-export type VideoResponse = { id: string; task_id?: string; draft?: boolean; draft_task_id?: string; video_id?: string; source_id?: string; sourceId?: string; channelId?: string; userChannelId?: string; channelName?: string; channel_id?: string; user_channel_id?: string; channel_name?: string; status?: string; video_url?: string; url?: string; storageKey?: string; progress?: number; error?: { message?: string }; size?: string; seconds?: string; model?: string; created_at?: string | number; createdAt?: string | number; started_at?: string | number; startedAt?: string | number; request_body?: string };
+export type VideoResponse = { id: string; providerRequestId?: string; draft?: boolean; video_id?: string; sourceId?: string; channelId?: string; userChannelId?: string; channelName?: string; object?: string; status?: string; url?: string; storageKey?: string; progress?: number; error?: { message?: string }; size?: string; videoSeconds?: string; model?: string; createdAt?: string | number; startedAt?: string | number };
+
+export { generationTaskErrorMessage as videoTaskErrorMessage } from "@/lib/workbench-error";
 type ApiVideoEnvelope = { code: number; data?: VideoResponse | VideoResponse[] | null; msg?: string; message?: string };
 type ApiVideoResponse = VideoResponse | ApiVideoEnvelope;
 export type VideoGenerationResult = { id: string; url: string; durationMs: number; width: number; height: number; bytes: number; mimeType: string; task: VideoResponse };
@@ -130,10 +132,9 @@ export async function createVideoGenerationTask(config: AiConfig, prompt: string
                 capability: "video",
                 model,
                 channelId,
-                seconds: resolvedConfig.videoSeconds,
+                videoSeconds: resolvedConfig.videoSeconds,
                 size: catalogVideoCapability(resolvedConfig, model, channelId)?.ratios?.length ? resolvedConfig.size : undefined,
                 vquality: resolvedConfig.vquality,
-                resolution: resolvedConfig.vquality,
                 videoGenerateAudio: resolvedConfig.videoGenerateAudio,
                 operation: resolveVideoOperation({
                     imageCount: (refs.references?.length || 0) + (refs.firstFrame ? 1 : 0) + (refs.lastFrame ? 1 : 0),
@@ -181,7 +182,7 @@ export async function createVideoGenerationTask(config: AiConfig, prompt: string
         const created = unwrapVideoResponseForConfig(config, model, createdTask.task as ApiVideoResponse);
         if (!created.id && !created.video_id) throw new Error("视频接口没有返回任务 ID");
         refreshRemoteUser(config);
-        const task = { ...await syncGeneratedVideo(created, config), draft, draft_task_id: draft ? created.task_id || created.id : undefined };
+        const task = { ...await syncGeneratedVideo(created, config), draft };
         if (typeof task.progress === "number") onProgress?.(task.progress, task);
         return { task, pollId: videoPollId(model, task), startedAt, requestBody };
     } catch (error) {
@@ -214,15 +215,15 @@ export async function pollCreatedVideoGenerationTask(config: AiConfig, task: Vid
             const polled: VideoResponse = await pollOnce();
             const video = await cacheProtectedVideo(config, model, await cacheProtectedGeminiVideo(config, model, polled));
             onPoll?.(video);
-            if (isFailedVideoStatus(video.status)) throw new VideoRequestError(video.error?.message || "视频生成失败", video);
+            if (isFailedVideoStatus(video.status)) throw new VideoRequestError(videoTaskErrorMessage(video) || "视频生成失败", video);
             if (typeof video.progress === "number") onProgress?.(video.progress, video);
-            if (isCompletedVideoStatus(video.status) || video.video_url || video.url) {
+            if (isCompletedVideoStatus(video.status) || video.url) {
                 completed = video;
                 break;
             }
             await new Promise((resolve) => setTimeout(resolve, VIDEO_POLL_INTERVAL_MS));
         }
-        const videoUrl = completed?.video_url || completed?.url || "";
+        const videoUrl = completed?.url || "";
         if (!videoUrl) throw new VideoRequestError("视频生成完成但没有返回视频地址", completed);
         const result = buildVideoGenerationResult(completed, videoUrl, Date.now() - startedAt);
         refreshRemoteUser(config);
@@ -244,19 +245,19 @@ export async function pollVideoGenerationTaskStatus(config: AiConfig, task: Vide
 function videoSyncKey(config: AiConfig, task: VideoResponse) {
     const resolved = withResolvedChannelMode(config);
     const channelId = resolved.channelMode === "remote" ? channelIdForActiveModel(resolved) : localChannelForActiveModel(resolved)?.id;
-    return `${resolved.channelMode}:${channelId || resolved.baseUrl}:${task.id}:${task.task_id || ""}:${task.video_id || ""}`;
+    return `${resolved.channelMode}:${channelId || resolved.baseUrl}:${task.id}:${task.providerRequestId || ""}:${task.video_id || ""}`;
 }
 
 async function syncGeneratedVideo(task: VideoResponse, config: AiConfig, contentResolved = false): Promise<VideoResponse> {
-    const url = task.video_url || task.url || "";
+    const url = task.url || "";
     if (task.storageKey || isFailedVideoStatus(task.status) || (!isCompletedVideoStatus(task.status) && !url)) return task;
     const media = await autoSyncToCloud(`video:${videoSyncKey(config, task)}`, async () => {
             const model = config.model || config.videoModel;
             const cached = contentResolved ? task : await cacheProtectedGeminiVideo(config, model, await cacheProtectedVideo(config, model, task));
-            if (cached.storageKey) return { url: cached.video_url || cached.url || url, storageKey: cached.storageKey };
+            if (cached.storageKey) return { url: cached.url || url, storageKey: cached.storageKey };
             return url ? uploadRemoteMediaToServer(url, "video") : null;
     });
-    return media ? { ...task, url: media.url, video_url: media.url, storageKey: media.storageKey } : task;
+    return media ? { ...task, url: media.url, storageKey: media.storageKey } : task;
 }
 
 export async function listVideoGenerationTasks(config: AiConfig) {
@@ -277,7 +278,7 @@ export async function listVideoGenerationTasks(config: AiConfig) {
 
 export async function deleteVideoGenerationTask(config: AiConfig, task?: VideoResponse | null) {
     if (!usesAccountProxy(config) || !task) return;
-    const id = task.id || task.task_id || task.video_id;
+    const id = task.id || task.video_id;
     if (!id) return;
     try {
         const { deleteGenerationTask } = await import("@/services/api/generation-task");
@@ -289,11 +290,11 @@ export async function deleteVideoGenerationTask(config: AiConfig, task?: VideoRe
 }
 
 export async function cacheProtectedVideo(config: AiConfig, model: string, task: VideoResponse, contentRequest?: RequestInit, contentResponse?: Response) {
-    const url = task.video_url || task.url || "";
+    const url = task.url || "";
     const needsTaskContent = !url && ("object" in task && task.object === "video");
     const needsContentURL = /\/videos\/[^/?]+\/content(?:[?#]|$)/.test(contentRequest ? new URL(url).pathname : url);
     if (!isCompletedVideoStatus(task.status) || task.storageKey || (!needsTaskContent && !needsContentURL)) return task;
-    const taskId = task.task_id || task.id || task.video_id || "";
+    const taskId = task.providerRequestId || task.id || task.video_id || "";
     if (!usesAccountProxy(config)) throw new VideoRequestError(LOGIN_REQUIRED_MESSAGE, task);
     const contentUrl = `${aiApiUrl(config, `/videos/${encodeURIComponent(taskId)}/content`)}?model=${encodeURIComponent(model)}`;
     const response = contentResponse ?? await fetch(contentRequest ? url : contentUrl, contentRequest || { headers: videoReadHeaders(config, model) });
@@ -301,7 +302,7 @@ export async function cacheProtectedVideo(config: AiConfig, model: string, task:
     const blob = await response.blob();
     if (contentRequest && (!blob.size || /json|^text\//i.test(blob.type))) throw new VideoRequestError("视频内容接口没有返回媒体文件", task);
     const media = await uploadMediaFile(contentRequest && !blob.type.startsWith("video/") ? new Blob([blob], { type: "video/mp4" }) : blob, "generated-video", `video-content:${videoSyncKey(config, task)}`);
-    return { ...task, url: media.url, video_url: media.url, storageKey: media.storageKey };
+    return { ...task, url: media.url, storageKey: media.storageKey };
 }
 
 function normalizeVideoReferenceInput(input: ReferenceImage[] | VideoReferenceInput): Required<VideoReferenceInput> {
@@ -310,7 +311,7 @@ function normalizeVideoReferenceInput(input: ReferenceImage[] | VideoReferenceIn
 }
 
 function videoPollId(_model: string, task: VideoResponse) {
-    return task.id || task.task_id || task.video_id || "";
+    return task.id || task.video_id || "";
 }
 
 function normalizeVideoResolution(value: string) {
@@ -329,6 +330,7 @@ function unwrapVideoResponse(payload: ApiVideoResponse): VideoResponse {
     }
     const error = videoPayloadErrorMessage(payload);
     if (error) throw new VideoRequestError(error, payload);
+    if (typeof payload.error === "string" && payload.error.trim()) throw new VideoRequestError(payload.error.trim(), payload);
     if (payload.error?.message) throw new VideoRequestError(payload.error.message, payload);
     return normalizeVideoResponse(payload);
 }
@@ -343,10 +345,10 @@ function unwrapVideoResponseForConfig(config: AiConfig, model: string, payload: 
             const content = task.content && typeof task.content === "object" ? task.content as Record<string, unknown> : {};
             return normalizeVideoResponse({
                 ...task,
-                task_id: firstString(task.id),
+                providerRequestId: firstString(task.id),
                 video_url: firstString(content.url, task.video_url),
-                seconds: task.duration == null ? undefined : String(task.duration),
-                size: firstString(task.resolution, task.size),
+                videoSeconds: task.duration == null ? undefined : String(task.duration),
+                size: firstString(task.size),
             });
         }
     }
@@ -363,7 +365,7 @@ function normalizeGeminiVideoResponse(payload: ApiVideoResponse): VideoResponse 
     return normalizeVideoResponse({
         ...root,
         id: name,
-        task_id: name,
+        providerRequestId: name,
         status: Object.keys(error).length ? "failed" : done && videoUrl ? "completed" : done ? "failed" : "processing",
         progress: done ? 100 : 0,
         video_url: videoUrl,
@@ -387,17 +389,17 @@ function geminiVideoUri(value: unknown, depth = 0): string {
 }
 
 async function cacheProtectedGeminiVideo(config: AiConfig, model: string, task: VideoResponse) {
-    const url = task.video_url || task.url || "";
+    const url = task.url || "";
     if (!isGeminiConfig(config, model) || !isCompletedVideoStatus(task.status) || task.storageKey || !url) return task;
     if (!usesAccountProxy(config)) throw new VideoRequestError(LOGIN_REQUIRED_MESSAGE, task);
-    const localTaskId = task.id || task.task_id || "";
+    const localTaskId = task.id || "";
     const response = await fetch(
         `${aiApiUrl(config, `/videos/${encodeURIComponent(localTaskId)}/content`)}?model=${encodeURIComponent(model)}`,
         { headers: aiHeaders(config) },
     );
     if (!response.ok) throw new VideoRequestError(`视频内容下载失败：${response.status}`, task);
     const media = await uploadMediaFile(await response.blob(), "generated-video", `video-content:${videoSyncKey(config, task)}`);
-    return { ...task, url: media.url, video_url: media.url, storageKey: media.storageKey };
+    return { ...task, url: media.url, storageKey: media.storageKey };
 }
 
 function isVideoEnvelope(payload: ApiVideoResponse): payload is ApiVideoEnvelope {
@@ -423,22 +425,37 @@ function formatErrorDetail(detail: unknown) {
     }
 }
 
+function videoTaskError(record: Record<string, unknown>): VideoResponse["error"] | undefined {
+    const raw = record.error;
+    if (typeof raw === "string" && raw.trim()) return { message: raw.trim() };
+    if (raw && typeof raw === "object") return raw as VideoResponse["error"];
+    return undefined;
+}
+
 function normalizeVideoResponse(value: unknown): VideoResponse {
     const record = typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
-    const id = firstString(record.id, record.request_id, record.task_id, record.video_id, firstTaskId(record));
+    const id = firstString(record.id, record.providerRequestId);
+    const error = videoTaskError(record);
     return {
-        ...(record as VideoResponse),
         id,
-        task_id: firstString(record.task_id, record.id),
+        providerRequestId: firstString(record.providerRequestId),
+        draft: record.draft === true,
         video_id: firstString(record.video_id),
-        source_id: firstString(record.source_id, record.sourceId),
-        sourceId: firstString(record.sourceId, record.source_id),
-        channelId: firstString(record.channelId, record.channel_id),
-        userChannelId: firstString(record.userChannelId, record.user_channel_id),
-        channelName: firstString(record.channelName, record.channel_name),
+        sourceId: firstString(record.sourceId),
+        channelId: firstString(record.channelId),
+        userChannelId: firstString(record.userChannelId),
+        channelName: firstString(record.channelName),
+        object: firstString(record.object),
         status: firstString(record.status, record.state, record.task_status),
-        video_url: firstString(record.video_url, record.videoUrl, record.remixed_from_video_id, record.output_url, record.download_url, firstVideoUrl(record)),
+        url: firstString(record.url, record.video_url, record.videoUrl, record.remixed_from_video_id, record.output_url, record.download_url, firstVideoUrl(record)),
+        storageKey: firstString(record.storageKey),
         progress: typeof record.progress === "number" ? record.progress : (typeof record.progress === "string" ? parseFloat(record.progress) : undefined),
+        error,
+        size: firstString(record.size),
+        videoSeconds: firstString(record.videoSeconds),
+        model: firstString(record.model),
+        createdAt: record.createdAt as VideoResponse["createdAt"],
+        startedAt: record.startedAt as VideoResponse["startedAt"],
     };
 }
 
@@ -498,23 +515,4 @@ function firstVideoUrl(value: unknown, depth = 0): string {
     return "";
 }
 
-function firstTaskId(value: unknown, depth = 0): string {
-    if (depth > 4 || value == null) return "";
-    if (Array.isArray(value)) {
-        for (const item of value) {
-            const found = firstTaskId(item, depth + 1);
-            if (found) return found;
-        }
-        return "";
-    }
-    if (typeof value !== "object") return "";
-    const record = value as Record<string, unknown>;
-    const direct = firstString(record.id, record.request_id, record.task_id, record.video_id);
-    if (direct) return direct;
-    for (const key of ["data", "result", "output", "video"]) {
-        const found = firstTaskId(record[key], depth + 1);
-        if (found) return found;
-    }
-    return "";
-}
 

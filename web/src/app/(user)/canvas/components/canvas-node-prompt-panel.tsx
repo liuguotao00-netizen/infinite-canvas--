@@ -63,7 +63,7 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
     const showStop = canStop || isStopping;
     const hasTextContent = node.type === CanvasNodeType.Text && Boolean(node.metadata?.content?.trim());
     const hasImageContent = isCanvasImageNodeType(node.type) && Boolean(node.metadata?.content);
-    const sourcePrompt = isPanorama ? node.metadata?.panoramaSourcePrompt || "" : node.metadata?.prompt || "";
+    const sourcePrompt = isPanorama ? node.metadata?.panoramaSourcePrompt || "" : node.metadata?.composerContent || "";
     const [prompt, setPrompt] = useState(sourcePrompt);
     const [expanded, setExpanded] = useState(false);
     const imageCount = mentionReferences.filter((item) => item.kind === "image").length
@@ -85,13 +85,12 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
         capability: mode,
         model: config.model,
         channelId: channelIdForActiveModel(config),
-        resolution: mode === "video" ? config.vquality : undefined,
         vquality: mode === "video" ? config.vquality : undefined,
         size: config.size,
         quality: mode === "image" ? config.quality : undefined,
         imageResolution: mode === "image" ? config.imageResolution : undefined,
         count: mode === "image" ? config.count : 1,
-        seconds: mode === "video" ? config.videoSeconds : undefined,
+        videoSeconds: mode === "video" ? config.videoSeconds : undefined,
         operation: videoOperation,
         videoGenerateAudio: mode === "video" ? config.videoGenerateAudio : undefined,
     });

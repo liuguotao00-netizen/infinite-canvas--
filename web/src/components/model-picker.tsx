@@ -10,7 +10,17 @@ import { modelQuoteDescription, priceTierSummaryLabel, systemModelQuoteRequest, 
 import { workflowProviderPluginEnabled } from "@/lib/plugins/builtin/workflows";
 import { quoteModel, type LogicalModelQuote } from "@/services/api/logical-models";
 import { cn } from "@/lib/utils";
-import { filterModelsByCapability, modelIcon, normalizeLocalChannels, useConfigStore, type AiConfig, type ModelCapability } from "@/stores/use-config-store";
+import { groupPickerOptions, pickerOptionDisplayName, type PickerOptionLike } from "@/lib/model-picker-groups";
+import {
+    applyCatalogDefaultOptions,
+    filterModelsByCapability,
+    modelIcon,
+    normalizeLocalChannels,
+    PUBLIC_LOGICAL_CHANNEL_ID,
+    useConfigStore,
+    type AiConfig,
+    type ModelCapability,
+} from "@/stores/use-config-store";
 import { usePluginStore } from "@/stores/use-plugin-store";
 import { useUserStore } from "@/stores/use-user-store";
 
@@ -52,9 +62,12 @@ export function ModelPicker({ config, value, channelId, capability, onChange, cl
     const features = useConfigStore((state) => state.publicSettings?.features);
     const pluginStatuses = usePluginStore((state) => state.runtimeStatuses);
     const creditsEnabled = features?.creditsEnabled !== false;
+    const frontendModelsEnabled = features?.frontendModelsEnabled === true;
     const canUseLocal = Boolean(token && user?.allowCustomChannel && features?.customChannelsEnabled !== false);
     const channelOptions = useMemo<PickerOption[]>(() => {
-        const remoteChannels = (config.publicChannels || []).map((channel) => ({
+        const remoteChannels = (config.publicChannels || [])
+            .filter((channel) => (frontendModelsEnabled ? channel.id === PUBLIC_LOGICAL_CHANNEL_ID : channel.id !== PUBLIC_LOGICAL_CHANNEL_ID))
+            .map((channel) => ({
             id: channel.id,
             protocol: channel.protocol,
             apiFormat: channel.apiFormat,
@@ -82,11 +95,15 @@ export function ModelPicker({ config, value, channelId, capability, onChange, cl
                 if (protocol.startsWith("runninghub-workflow-") && !workflowProviderPluginEnabled(pluginStatuses, "runninghub")) return [];
                 const cost = channel.modelCosts?.find((item) => item.model === model);
                 const named = cost?.displayName?.trim();
-                const priceSummary = channel.source === "remote" ? priceTierSummaryLabel(catalogPriceTiersForModel(config, model, channel.id), capability) : "";
+                const priceSummary =
+                    channel.source === "remote"
+                        ? cost?.priceLabel ||
+                          priceTierSummaryLabel(catalogPriceTiersForModel(config, model, channel.id), capability)
+                        : "";
                 return [{
                     key: `${channel.source}:${channel.id}::${model}`,
                     channelId: channel.id,
-                    channelName: channel.source === "local" ? channel.name : "",
+                    channelName: channel.source === "local" ? channel.name : channel.id === PUBLIC_LOGICAL_CHANNEL_ID ? "" : channel.name,
                     protocol,
                     baseUrl: channel.baseUrl,
                     source: channel.source,
@@ -97,7 +114,8 @@ export function ModelPicker({ config, value, channelId, capability, onChange, cl
                 }];
             }),
         );
-    }, [capability, canUseLocal, config, pluginStatuses]);
+    }, [capability, canUseLocal, config, frontendModelsEnabled, pluginStatuses]);
+    const pickerGroups = useMemo(() => groupPickerOptions(config, channelOptions), [channelOptions, config]);
     const storedCurrent = value || "";
     const selectionRequirements = requirements ? { ...requirements, videoSeconds: undefined, imageSize: undefined, options: undefined } : capability ? { capability } : undefined;
     const resolvedCurrent = resolveCompatibleModel(config, storedCurrent, selectionRequirements) || storedCurrent;
@@ -180,6 +198,11 @@ export function ModelPicker({ config, value, channelId, capability, onChange, cl
             onValueChange={(nextValue) => {
                 const option = options.find((item) => item.key === nextValue);
                 if (!option) return;
+                const patch = applyCatalogDefaultOptions(config, option.model, option.channelId);
+                if (Object.keys(patch).length) {
+                    const store = useConfigStore.getState();
+                    for (const [key, value] of Object.entries(patch)) store.updateConfig(key as keyof AiConfig, value as AiConfig[keyof AiConfig]);
+                }
                 onChange(option.model, option.channelId);
             }}
         >
@@ -225,16 +248,27 @@ export function ModelPicker({ config, value, channelId, capability, onChange, cl
                 onMouseDown={(event) => event.stopPropagation()}
             >
                 {options.length ? (
-                    options.map((option) => (
-                        <SelectItem key={option.key} value={option.key} textValue={`${option.label || option.model} ${option.channelName} ${option.priceSummary || ""}`}>
-                            <ModelLabel
-                                icon={option.icon}
-                                model={option.model}
-                                label={isWorkflowProviderProtocol(option.protocol || "") ? `工作流 · ${option.label || option.model}` : option.label || option.model}
-                                channelName={option.channelName}
-                                priceSummary={option.priceSummary}
-                            />
-                        </SelectItem>
+                    pickerGroups.map((group) => (
+                        <div key={group.key} className="px-1 py-0.5">
+                            {group.kind === "product" || pickerGroups.length > 1 ? (
+                                <div className="px-2 py-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">{group.label}</div>
+                            ) : null}
+                            {group.options.map((option: PickerOptionLike) => (
+                                <SelectItem key={option.key} value={option.key} textValue={`${pickerOptionDisplayName(config, option)} ${option.channelName} ${option.priceSummary || ""}`}>
+                                    <ModelLabel
+                                        icon={option.icon}
+                                        model={option.model}
+                                        label={
+                                            isWorkflowProviderProtocol(option.protocol || "")
+                                                ? `工作流 · ${pickerOptionDisplayName(config, option)}`
+                                                : pickerOptionDisplayName(config, option)
+                                        }
+                                        channelName={option.channelName}
+                                        priceSummary={option.priceSummary}
+                                    />
+                                </SelectItem>
+                            ))}
+                        </div>
                     ))
                 ) : (
                     <SelectItem value="__empty__" disabled>

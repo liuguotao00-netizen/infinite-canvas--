@@ -1,5 +1,6 @@
 import { type AiConfig } from "@/stores/use-config-store";
 import { CanvasNodeType, type CanvasAgentState, type CanvasConnection, type CanvasNodeData } from "../types";
+import { canvasNodePrompt } from "../utils/canvas-resource-references";
 
 export type CanvasAgentContextNode = {
     id: string;
@@ -38,7 +39,7 @@ export type CanvasAgentContext = {
         audioModel: string;
         imageQuality: string;
         imageSize: string;
-        videoQuality: string;
+        vquality: string;
         videoSize: string;
         imageCount: string;
         videoSeconds: string;
@@ -116,7 +117,7 @@ export function buildCanvasAgentContext(input: BuildCanvasAgentContextInput): Ca
             audioModel,
             imageQuality: input.config.quality,
             imageSize: input.config.size,
-            videoQuality: input.config.vquality,
+            vquality: input.config.vquality,
             videoSize: input.config.videoSize,
             imageCount: input.config.canvasImageCount || input.config.count,
             videoSeconds: input.config.videoSeconds,
@@ -159,7 +160,7 @@ function summarizeNode(node: CanvasNodeData): CanvasAgentContextNode {
         mediaUrl,
         hasMedia: !isText ? Boolean(content) : undefined,
         status: node.metadata?.status,
-        prompt: node.metadata?.prompt?.slice(0, MAX_TEXT_LENGTH),
+        prompt: canvasNodePrompt(node).slice(0, MAX_TEXT_LENGTH) || undefined,
         model: node.metadata?.model,
         size: node.metadata?.size,
         seconds: node.metadata?.seconds,

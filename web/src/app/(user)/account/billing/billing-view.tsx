@@ -5,9 +5,9 @@ import dayjs from "dayjs";
 import { useEffect, useState } from "react";
 
 import { WalletHistoryRow } from "@/components/wallet/wallet-history-row";
-import { formatMicroCredits, walletHistoryTypeOptions } from "@/lib/credit-ledger";
+import { walletHistoryTypeOptions } from "@/lib/credit-ledger";
 import { formatYuan, type PaymentOrder } from "@/services/api/recharge";
-import { getWallet, listMyPaymentOrders, totalAvailableMicrocredits, totalReservedMicrocredits, type CreditAccount, type WalletHistoryEntry } from "@/services/api/wallet";
+import { getWallet, listMyPaymentOrders, type WalletHistoryEntry } from "@/services/api/wallet";
 import { useUserStore } from "@/stores/use-user-store";
 
 type BillingViewProps = {
@@ -61,7 +61,6 @@ export function BillingView({ compact = false }: BillingViewProps) {
     const [logPage, setLogPage] = useState(1);
     const [incomePage, setIncomePage] = useState(1);
     const [orderPage, setOrderPage] = useState(1);
-    const [account, setAccount] = useState<CreditAccount | null>(null);
     const [loading, setLoading] = useState(false);
 
     useEffect(() => {
@@ -77,7 +76,6 @@ export function BillingView({ compact = false }: BillingViewProps) {
         })
             .then((res) => {
                 if (cancelled) return;
-                setAccount(res.account);
                 const entries = res.entries || [];
                 if (income) {
                     setIncomeLogs(entries);
@@ -132,13 +130,6 @@ export function BillingView({ compact = false }: BillingViewProps) {
                     <div className="mt-1 text-xs text-stone-500">算力明细与充值到账记录</div>
                 </div>
             )}
-            {account ? (
-                <p className="mb-3 text-sm text-stone-600 dark:text-stone-300">
-                    可用 {formatMicroCredits(totalAvailableMicrocredits(account))} 算力
-                    <span className="text-stone-400"> · </span>
-                    冻结 {formatMicroCredits(totalReservedMicrocredits(account))} 算力
-                </p>
-            ) : null}
             <Tabs
                 activeKey={activeTab}
                 onChange={(key) => setActiveTab(key as BillingTab)}

@@ -19,6 +19,7 @@ import {
     videoSizeOptions,
 } from "@/components/video-settings-panel";
 import { LOGIN_REQUIRED_MESSAGE } from "@/lib/auth-gate";
+import { formatWorkbenchErrorDiagnostics } from "@/lib/workbench-error";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { formatBytes, formatDuration } from "@/lib/image-utils";
 import { catalogVideoCapability, clampVideoSeconds, resolveVideoOperation, videoDurationOptions, videoGenerateAudioSupported, videoReferenceLimits, videoSupportsDraftFinalize, videoSupportsFrameReferences } from "@/lib/catalog-capability";
@@ -26,7 +27,7 @@ import { boolConfig } from "@/lib/seedance-video";
 import { deleteStoredMedia, downloadRemoteMedia, resolveMediaUrl, uploadMediaFile, uploadRemoteMediaToServer } from "@/services/file-storage";
 import { deleteStoredImages, resolveImageUrl, uploadImage } from "@/services/image-storage";
 import { deleteVideoGenerationLogs, fetchVideoGenerationLogs, saveVideoGenerationLogs } from "@/services/api/generation-logs";
-import { createVideoGenerationTask, deleteVideoGenerationTask, listVideoGenerationTasks, pollVideoGenerationTaskStatus, VIDEO_POLL_INTERVAL_MS, VideoRequestError, type VideoResponse } from "@/services/api/video";
+import { createVideoGenerationTask, deleteVideoGenerationTask, listVideoGenerationTasks, pollVideoGenerationTaskStatus, VIDEO_POLL_INTERVAL_MS, VideoRequestError, videoTaskErrorMessage, type VideoResponse } from "@/services/api/video";
 import { stopCanvasTask } from "@/services/api/canvas-tasks";
 import { comfyOutputStorageKey, getWorkflowTask, isRetryableWorkflowError, isWorkflowTaskId, submitWorkflowTask, workflowMediaSource } from "@/services/api/workflow-generation";
 import { isWorkflowProviderProtocol, workflowProviderFromProtocol } from "@/lib/model-channel";
@@ -74,8 +75,9 @@ type GenerationResult = {
     progress?: number;
     task?: VideoResponse;
     video?: GeneratedVideo;
+    requestBody?: string;
     error?: string;
-    errorDetail?: string;
+    errorDiagnostics?: string;
     lastPolledAt?: number;
 };
 
@@ -94,15 +96,13 @@ type GenerationLog = {
     audioReferences: ReferenceAudio[];
     taskCount?: number;
     durationMs: number;
-    size: string;
-    resolution: string;
-    seconds: string;
     status: "生成中" | "停止中" | "已停止" | "成功" | "失败";
     taskBackend?: "account" | "workflow";
     task?: VideoResponse;
     video?: GeneratedVideo;
+    requestBody?: string;
     error?: string;
-    errorDetail?: string;
+    errorDiagnostics?: string;
     lastPolledAt?: number;
 };
 
@@ -687,7 +687,7 @@ export default function VideoPage() {
         setNow(Date.now());
         const pendingLogs = Array.from({ length: snapshot.taskCount }, (): GenerationLog => {
             const clientTaskId = `client_video_task_${nanoid()}`;
-            const task: VideoResponse = { id: clientTaskId, task_id: clientTaskId, model: snapshot.model, status: "queued", progress: 0, created_at: Date.now(), size: snapshot.config.size, seconds: snapshot.config.videoSeconds };
+            const task: VideoResponse = { id: clientTaskId, model: snapshot.model, status: "queued", progress: 0, createdAt: Date.now(), size: snapshot.config.size, videoSeconds: snapshot.config.videoSeconds };
             return { ...buildLog({ prompt: snapshot.text, model: snapshot.model, config: snapshot.config, references: snapshot.references, firstFrame: snapshot.firstFrame, lastFrame: snapshot.lastFrame, videoReferences: snapshot.videoReferences, audioReferences: snapshot.audioReferences, durationMs: 0, status: "生成中", task, taskCount: snapshot.taskCount, lastPolledAt: Date.now() }), taskBackend: snapshot.workflow ? "workflow" : usesBackendVideoTasks(snapshot.config) ? "account" : undefined };
         });
         try {
@@ -751,7 +751,7 @@ export default function VideoPage() {
                     referenceAudios: workflowAudios,
                     size: snapshot.config.size,
                     videoSeconds: snapshot.config.videoSeconds,
-                    videoQuality: snapshot.config.vquality,
+                    vquality: snapshot.config.vquality,
                     videoGenerateAudio: boolConfig(snapshot.config.videoGenerateAudio, false),
                     videoWatermark: boolConfig(snapshot.config.videoWatermark, false),
                     source: "video-workbench",
@@ -759,7 +759,7 @@ export default function VideoPage() {
                     clientTaskId: pendingLog.task?.id,
                 }, signal);
                 if (!active()) throw new Error("登录状态已变化");
-                const task: VideoResponse = { id: submitted.id, task_id: submitted.id, status: submitted.status, progress: submitted.progress, model: snapshot.model, size: snapshot.config.size, seconds: snapshot.config.videoSeconds };
+                const task: VideoResponse = { id: submitted.id, status: submitted.status, progress: submitted.progress, model: snapshot.model, size: snapshot.config.size, videoSeconds: snapshot.config.videoSeconds };
                 const nextLog = { ...pendingLog, taskBackend: run.backend, task, lastPolledAt: Date.now() };
                 await saveGenerationLog(nextLog, active);
                 if (!active()) throw new Error("登录状态已变化");
@@ -774,12 +774,12 @@ export default function VideoPage() {
                 signal, onServerTask, clientTaskId: pendingLog.task?.id, source: "video-workbench", sourceId: sourceDraftSourceId || pendingLog.id, draftTaskId: sourceDraftTaskId,
                 onRequest: async (requestBody) => {
                     signal.throwIfAborted();
-                    pendingLog.task = { ...pendingLog.task!, request_body: requestBody };
+                    pendingLog.requestBody = requestBody;
                     await saveGenerationLog(pendingLog, active);
                 },
             });
             if (!active()) throw signal.reason || new Error("登录状态已变化");
-            const nextLog = { ...pendingLog, taskBackend: run.backend, task: { ...created.task, request_body: created.task.request_body || pendingLog.task?.request_body }, lastPolledAt: Date.now() };
+            const nextLog = { ...pendingLog, taskBackend: run.backend, task: created.task, requestBody: pendingLog.requestBody, lastPolledAt: Date.now() };
             await saveGenerationLog(nextLog, active);
             if (!active()) throw signal.reason || new Error("登录状态已变化");
             setResults((value) => updateResultByLogId(value, pendingLog.id, { progress: created.task.progress, task: nextLog.task, taskLogId: nextLog.id, lastPolledAt: nextLog.lastPolledAt }));
@@ -787,12 +787,12 @@ export default function VideoPage() {
         } catch (error) {
             if (!active()) throw error;
             const durationMs = Date.now() - pendingLog.createdAt;
-            const nextLog = { ...pendingLog, status: "失败" as const, durationMs, lastPolledAt: Date.now(), error: errorMessage(error), errorDetail: errorDetail(error) };
+            const nextLog = { ...pendingLog, status: "失败" as const, durationMs, lastPolledAt: Date.now(), error: errorMessage(error), errorDiagnostics: formatWorkbenchErrorDiagnostics(error) };
             await saveGenerationLog(nextLog, active);
             if (!active()) throw error;
             await persistVideoLog(nextLog);
             if (!active()) throw error;
-            setResults((value) => updateResultByLogId(value, pendingLog.id, { status: "failed", task: nextLog.task, taskLogId: nextLog.id, error: nextLog.error, errorDetail: nextLog.errorDetail, durationMs }));
+            setResults((value) => updateResultByLogId(value, pendingLog.id, { status: "failed", task: nextLog.task, taskLogId: nextLog.id, error: nextLog.error, errorDiagnostics: nextLog.errorDiagnostics, durationMs }));
             return nextLog;
         }
     };
@@ -804,10 +804,10 @@ export default function VideoPage() {
         if (run.stopping) return;
         run.stopping = true;
         videoTaskRunsRef.current.set(logId, run);
-        const stoppingLog: GenerationLog = { ...log, status: "停止中", durationMs: Math.max(0, Date.now() - log.createdAt), error: undefined, errorDetail: undefined };
+        const stoppingLog: GenerationLog = { ...log, status: "停止中", durationMs: Math.max(0, Date.now() - log.createdAt), error: undefined, errorDiagnostics: undefined };
         logsRef.current = sortVideoLogs([stoppingLog, ...logsRef.current.filter((item) => item.id !== logId)]);
         setLogs((value) => sortVideoLogs([stoppingLog, ...value.filter((item) => item.id !== logId)]));
-        setResults((value) => updateResultByLogId(value, logId, { status: "stopping", durationMs: stoppingLog.durationMs, error: undefined, errorDetail: undefined }));
+        setResults((value) => updateResultByLogId(value, logId, { status: "stopping", durationMs: stoppingLog.durationMs, error: undefined, errorDiagnostics: undefined }));
         const active = () => videoTaskRunsRef.current.get(logId) === run;
         const savingStop = saveGenerationLog(stoppingLog, active).catch(() => undefined);
         try {
@@ -829,16 +829,16 @@ export default function VideoPage() {
                         if (submittedLog?.status === "失败") {
                             setResults((value) => value.map((item) =>
                                 (item.taskLogId === logId || item.id === logId) && item.status === "stopping"
-                                    ? { ...item, status: "failed" as const, durationMs: submittedLog.durationMs, error: submittedLog.error, errorDetail: submittedLog.errorDetail }
+                                    ? { ...item, status: "failed" as const, durationMs: submittedLog.durationMs, error: submittedLog.error, errorDiagnostics: submittedLog.errorDiagnostics }
                                     : item,
                             ));
                             await saveGenerationLog(submittedLog, active);
                             return;
                         }
-                        const resumedLog: GenerationLog = { ...(submittedLog ?? log), status: "生成中", error: undefined, errorDetail: undefined };
+                        const resumedLog: GenerationLog = { ...(submittedLog ?? log), status: "生成中", error: undefined, errorDiagnostics: undefined };
                         setResults((value) => value.map((item) =>
                             (item.taskLogId === logId || item.id === logId) && item.status === "stopping"
-                                ? { ...item, status: "pending" as const, error: undefined, errorDetail: undefined }
+                                ? { ...item, status: "pending" as const, error: undefined, errorDiagnostics: undefined }
                                 : item,
                         ));
                         await saveGenerationLog(resumedLog, active);
@@ -846,15 +846,15 @@ export default function VideoPage() {
                     }
                 }
                 run.controller.abort();
-                nextLog = { ...(submittedLog ?? stoppingLog), status: "已停止", durationMs: stoppingLog.durationMs, error: undefined, errorDetail: undefined };
+                nextLog = { ...(submittedLog ?? stoppingLog), status: "已停止", durationMs: stoppingLog.durationMs, error: undefined, errorDiagnostics: undefined };
             } catch (error) {
-                nextLog = { ...(submittedLog ?? stoppingLog), status: "停止中", durationMs: stoppingLog.durationMs, error: errorMessage(error), errorDetail: errorDetail(error) };
+                nextLog = { ...(submittedLog ?? stoppingLog), status: "停止中", durationMs: stoppingLog.durationMs, error: errorMessage(error), errorDiagnostics: formatWorkbenchErrorDiagnostics(error) };
             }
             await Promise.allSettled([run.submission, run.poll, historySyncRef.current, savingStop]);
             if (!active()) return;
             logsRef.current = sortVideoLogs([nextLog, ...logsRef.current.filter((item) => item.id !== logId)]);
             setLogs((value) => sortVideoLogs([nextLog, ...value.filter((item) => item.id !== logId)]));
-            setResults((value) => updateResultByLogId(value, logId, { status: nextLog.status === "已停止" ? "stopped" : "stopping", durationMs: nextLog.durationMs, error: nextLog.error, errorDetail: nextLog.errorDetail }));
+            setResults((value) => updateResultByLogId(value, logId, { status: nextLog.status === "已停止" ? "stopped" : "stopping", durationMs: nextLog.durationMs, error: nextLog.error, errorDiagnostics: nextLog.errorDiagnostics }));
             if (nextLog.error) message.error(nextLog.error);
             await saveGenerationLog(nextLog, active).catch((error) => { message.error(`${nextLog.status === "已停止" ? "任务已停止，但记录保存失败" : "停止记录保存失败"}：${errorMessage(error)}`); });
             if (active()) await persistVideoLog(nextLog);
@@ -866,7 +866,7 @@ export default function VideoPage() {
 
     const retryResult = (result: GenerationResult) => {
         const log = logsRef.current.find((item) => item.id === result.taskLogId);
-        if (log && parseBackendVideoRequest(log.task?.request_body, log.task).sourceDraftId) {
+        if (log && parseBackendVideoRequest(log.requestBody, log.task).sourceDraftId) {
             setResults((value) => value.filter((item) => item.id !== result.id));
             return retryGenerationLog(log);
         }
@@ -1165,34 +1165,33 @@ export default function VideoPage() {
             const workflowTask = workflowPoll ? await getWorkflowTask(context.token, videoLogTaskId(log), context.signal) : null;
             if (!active()) return;
             const workflowURL = workflowTask?.urls?.[0] || "";
-            const task = workflowTask ? { ...log.task!, status: workflowTask.status, progress: workflowTask.progress, video_url: workflowURL, url: workflowURL, storageKey: comfyOutputStorageKey(workflowURL) || undefined, error: workflowTask.error ? { message: workflowTask.error } : undefined } : await pollVideoGenerationTaskStatus(resumeConfig, log.task!, context.signal);
+            const task = workflowTask ? { ...log.task!, status: workflowTask.status, progress: workflowTask.progress, url: workflowURL, storageKey: comfyOutputStorageKey(workflowURL) || undefined, error: workflowTask.error ? { message: workflowTask.error } : undefined } : await pollVideoGenerationTaskStatus(resumeConfig, log.task!, context.signal);
             if (!active()) return;
             const durationMs = Date.now() - startedAt;
-            task.request_body ||= log.task?.request_body;
             task.draft ??= log.task?.draft;
-            task.draft_task_id ||= log.task?.draft_task_id;
-            const baseLog = { ...log, task, durationMs, lastPolledAt: Date.now() };
+            const baseLog = { ...log, task, requestBody: log.requestBody, durationMs, lastPolledAt: Date.now() };
             if (isFailedVideoTask(task)) {
-                const nextLog = { ...baseLog, status: "失败" as const, error: task.error?.message || "视频生成失败", errorDetail: errorDetail(new VideoRequestError(task.error?.message || "视频生成失败", task)) };
+                const failMessage = videoTaskErrorMessage(task) || "视频生成失败";
+                const nextLog = { ...baseLog, status: "失败" as const, error: failMessage, errorDiagnostics: formatWorkbenchErrorDiagnostics(new VideoRequestError(failMessage, task)) };
                 await finalizeGenerationLog(nextLog, active);
                 if (!active()) return;
-                setResults((value) => updateResultByLogId(value, log.id, { status: "failed", task, error: nextLog.error, errorDetail: nextLog.errorDetail, durationMs: nextLog.durationMs, lastPolledAt: nextLog.lastPolledAt }));
+                setResults((value) => updateResultByLogId(value, log.id, { status: "failed", task, error: nextLog.error, errorDiagnostics: nextLog.errorDiagnostics, durationMs: nextLog.durationMs, lastPolledAt: nextLog.lastPolledAt }));
                 return;
             }
             if (isCompletedVideoTask(task)) {
-                if (!task.video_url && !task.url) {
-                    const nextLog = { ...baseLog, status: "失败" as const, error: "视频生成完成但没有返回视频地址", errorDetail: errorDetail(new VideoRequestError("视频生成完成但没有返回视频地址", task)) };
+                if (!task.url) {
+                    const nextLog = { ...baseLog, status: "失败" as const, error: "视频生成完成但没有返回视频地址", errorDiagnostics: formatWorkbenchErrorDiagnostics(new VideoRequestError("视频生成完成但没有返回视频地址", task)) };
                     await finalizeGenerationLog(nextLog, active);
                     if (!active()) return;
-                    setResults((value) => updateResultByLogId(value, log.id, { status: "failed", task, error: nextLog.error, errorDetail: nextLog.errorDetail, durationMs: nextLog.durationMs, lastPolledAt: nextLog.lastPolledAt }));
+                    setResults((value) => updateResultByLogId(value, log.id, { status: "failed", task, error: nextLog.error, errorDiagnostics: nextLog.errorDiagnostics, durationMs: nextLog.durationMs, lastPolledAt: nextLog.lastPolledAt }));
                     return;
                 }
-                const workflowVideo = workflowTask && !comfyOutputStorageKey(task.video_url || task.url || "") ? await downloadRemoteMedia(task.video_url || task.url || "") : null;
+                const workflowVideo = workflowTask && !comfyOutputStorageKey(task.url || "") ? await downloadRemoteMedia(task.url || "") : null;
                 if (!active()) return;
                 const uploaded = workflowVideo ? await uploadMediaFile(workflowVideo, "workflow-video", undefined, context.token) : null;
                 if (!active()) return;
                 const video = uploaded ? { ...videoFromTaskResponse(task, durationMs), url: uploaded.url, storageKey: uploaded.storageKey, bytes: uploaded.bytes, mimeType: uploaded.mimeType, width: uploaded.width || 1280, height: uploaded.height || 720 } : videoFromTaskResponse(task, durationMs);
-                const nextLog = { ...baseLog, status: "成功" as const, video, error: undefined, errorDetail: undefined };
+                const nextLog = { ...baseLog, status: "成功" as const, video, error: undefined, errorDiagnostics: undefined };
                 await finalizeGenerationLog(nextLog, active);
                 if (!active()) return;
                 setResults((value) => active() ? value.filter((item) => item.taskLogId !== log.id && item.id !== log.id) : value);
@@ -1203,16 +1202,16 @@ export default function VideoPage() {
             setResults((value) => updateResultByLogId(value, log.id, { task, progress: task.progress, durationMs, lastPolledAt: baseLog.lastPolledAt }));
         } catch (error) {
             if (!active() || error instanceof Error && error.name === "AbortError") return;
-            const nextLog = { ...log, durationMs: Date.now() - startedAt, lastPolledAt: Date.now(), error: errorMessage(error), errorDetail: errorDetail(error) };
+            const nextLog = { ...log, durationMs: Date.now() - startedAt, lastPolledAt: Date.now(), error: errorMessage(error), errorDiagnostics: formatWorkbenchErrorDiagnostics(error) };
             if (isTransientVideoPollError(error)) {
                 await saveGenerationLog({ ...nextLog, status: "生成中" }, active);
                 if (!active()) return;
-                setResults((value) => updateResultByLogId(value, log.id, { error: nextLog.error, errorDetail: nextLog.errorDetail, durationMs: nextLog.durationMs, lastPolledAt: nextLog.lastPolledAt }));
+                setResults((value) => updateResultByLogId(value, log.id, { error: nextLog.error, errorDiagnostics: nextLog.errorDiagnostics, durationMs: nextLog.durationMs, lastPolledAt: nextLog.lastPolledAt }));
                 return;
             }
             await finalizeGenerationLog({ ...nextLog, status: "失败" }, active);
             if (!active()) return;
-            setResults((value) => updateResultByLogId(value, log.id, { status: "failed", error: nextLog.error, errorDetail: nextLog.errorDetail, durationMs: nextLog.durationMs, lastPolledAt: nextLog.lastPolledAt }));
+            setResults((value) => updateResultByLogId(value, log.id, { status: "failed", error: nextLog.error, errorDiagnostics: nextLog.errorDiagnostics, durationMs: nextLog.durationMs, lastPolledAt: nextLog.lastPolledAt }));
         } finally {
             pollingLogIdsRef.current.delete(log.id);
         }
@@ -1247,7 +1246,7 @@ export default function VideoPage() {
         updateConfig("videoCharacterOrientation", normalizeCharacterOrientation(log.config.videoCharacterOrientation));
     };
 
-    const retryGenerationLog = (log: GenerationLog, draftTaskId = parseBackendVideoRequest(log.task?.request_body, log.task).sourceDraftId) => {
+    const retryGenerationLog = (log: GenerationLog, draftTaskId = parseBackendVideoRequest(log.requestBody, log.task).sourceDraftId) => {
         if (draftTaskId) {
             const config = { ...videoConfig, ...normalizeLogConfig(log), model: log.model, videoModel: log.model, videoMode: "normal", vquality: "1080p" };
             void submitGenerationSnapshot({ text: log.prompt, model: log.model, config, references: [], videoReferences: [], audioReferences: [], taskCount: 1 }, draftTaskId, log.id);
@@ -1564,10 +1563,9 @@ function WorkbenchPanel({
         capability: "video",
         model,
         channelId: channelIdForActiveModel({ ...config, model, videoModel: model }),
-        seconds: config.videoSeconds,
+        videoSeconds: config.videoSeconds,
         size: videoCapability?.ratios?.length ? config.size : undefined,
         vquality: config.vquality,
-        resolution: config.vquality,
         videoGenerateAudio: config.videoGenerateAudio,
         operation: quoteOperation,
         referenceVideoCount: videoReferences.length || undefined,
@@ -2020,7 +2018,7 @@ function ResultsPanel({
                 <div className="grid gap-3 md:grid-cols-2 2xl:grid-cols-3">
                     {visibleResults.map((result, index) => (result.status === "success" && result.video ? <ResultVideoCard key={result.id} result={result} video={result.video} index={index} syncing={syncingVideoIds.includes(result.video.id)} onCopyPrompt={onCopyPrompt} onDownload={onDownload} onSync={(video) => onSyncResult(result.id, video, index)} onSaveAsset={onSaveAsset} /> : result.status === "failed" ? <FailedVideoCard key={result.id} result={result} error={result.error || "生成失败"} onCopyPrompt={onCopyPrompt} onPreview={() => onPreviewResult(result)} onRetry={() => onRetryResult(result)} /> : <PendingVideoCard key={result.id} result={result} now={now} onCopyPrompt={onCopyPrompt} onStop={() => onStopResult(result)} onRetry={() => onRetryResult(result)} onDelete={() => { const log = logs.find((item) => item.id === (result.taskLogId || result.id)); if (log) onDeleteLog(log); }} />))}
                     {visibleLogs.map((log, index) => {
-                        const draftTaskId = log.task?.draft_task_id || log.task?.task_id || log.task?.id;
+                        const draftTaskId = log.task?.draft && log.task?.id && !isClientVideoTaskId(log.task.id) ? log.task.id : "";
                         const catalog = useConfigStore.getState().config;
                         const supportsDraft = videoSupportsDraftFinalize(catalogVideoCapability(catalog, log.model, log.config?.videoChannelId || log.config?.activeChannelId || catalog.videoChannelId));
                         return (
@@ -2101,7 +2099,7 @@ function PendingVideoCard({ result, now, onCopyPrompt, onStop, onRetry, onDelete
 
 function FailedVideoCard({ result, error, onCopyPrompt, onPreview, onRetry }: { result: GenerationResult; error: string; onCopyPrompt: (text: string) => void | Promise<void>; onPreview: () => void; onRetry: () => void }) {
     const [detailOpen, setDetailOpen] = useState(false);
-    const detail = result.errorDetail || error;
+    const detail = result.errorDiagnostics || error;
     return (
         <div className="overflow-hidden rounded-lg border border-red-200 bg-red-50 dark:border-red-950 dark:bg-red-950/20">
             <div className="relative flex aspect-video flex-col items-center justify-center gap-3 p-5 text-center">
@@ -2153,9 +2151,9 @@ function HistoryLogCard({ log, index, selected, active, syncing, onSelectedChang
                 <div className="flex flex-wrap gap-1">
                     <Tag className="m-0 text-[10px]">{formatLogTime(log.createdAt)}</Tag>
                     <Tag className="m-0 text-[10px]">{log.model}</Tag>
-                    <Tag className="m-0 text-[10px]">{log.size}</Tag>
-                    <Tag className="m-0 text-[10px]">{log.resolution}p</Tag>
-                    <Tag className="m-0 text-[10px]">{log.seconds}s</Tag>
+                    <Tag className="m-0 text-[10px]">{log.config.size || "auto"}</Tag>
+                    <Tag className="m-0 text-[10px]">{log.config.vquality || "720"}p</Tag>
+                    <Tag className="m-0 text-[10px]">{log.config.videoSeconds || "6"}s</Tag>
                     <Tag className="m-0 text-[10px]">数量 {log.taskCount || 1}</Tag>
                     <Tag className="m-0 text-[10px]">{formatDuration(log.durationMs)}</Tag>
                 </div>
@@ -2170,7 +2168,7 @@ function HistoryLogCard({ log, index, selected, active, syncing, onSelectedChang
                 {log.video ? <div className="flex shrink-0 gap-1"><Button size="small" title="同步到云端存储" icon={<CloudUpload className="size-3.5" />} loading={syncing} disabled={isCloudVideo(log.video)} onClick={() => onSync(log.video!)} /><Button size="small" icon={<FolderPlus className="size-3.5" />} onClick={() => onSaveAsset(log.video!)} /><Button size="small" icon={<Download className="size-3.5" />} onClick={() => onDownload(log.video!)} /></div> : null}
             </div>
             <Modal title="失败详情" open={detailOpen} width={760} onCancel={() => setDetailOpen(false)} footer={null}>
-                <pre className="max-h-[60vh] overflow-auto whitespace-pre-wrap rounded-md bg-stone-950 p-3 text-xs text-stone-100">{log.errorDetail || log.error || "没有详情"}</pre>
+                <pre className="max-h-[60vh] overflow-auto whitespace-pre-wrap rounded-md bg-stone-950 p-3 text-xs text-stone-100">{log.errorDiagnostics || log.error || "没有详情"}</pre>
             </Modal>
         </div>
     );
@@ -2273,7 +2271,7 @@ function createResultFromLog(log: GenerationLog, status: GenerationResult["statu
         task: log.task,
         video: log.video,
         error: log.error,
-        errorDetail: log.errorDetail,
+        errorDiagnostics: log.errorDiagnostics,
         lastPolledAt: log.lastPolledAt,
     };
 }
@@ -2384,10 +2382,11 @@ function mergeDuplicateVideoLog(existing: GenerationLog, incoming: GenerationLog
         lastFrame: preferred.lastFrame || fallback.lastFrame,
         videoReferences: preferred.videoReferences?.length ? preferred.videoReferences : fallback.videoReferences,
         audioReferences: preferred.audioReferences?.length ? preferred.audioReferences : fallback.audioReferences,
-        task: task ? { ...task, request_body: task.request_body || preferred.task?.request_body || fallback.task?.request_body, draft: task.draft ?? preferred.task?.draft ?? fallback.task?.draft, draft_task_id: task.draft_task_id || preferred.task?.draft_task_id || fallback.task?.draft_task_id } : undefined,
+        task: task ? { ...task, draft: task.draft ?? preferred.task?.draft ?? fallback.task?.draft } : undefined,
+        requestBody: preferred.requestBody || fallback.requestBody,
         video: preferred.video || fallback.video,
         error: preferred.error || fallback.error,
-        errorDetail: preferred.errorDetail || fallback.errorDetail,
+        errorDiagnostics: preferred.errorDiagnostics || fallback.errorDiagnostics,
         durationMs: Math.max(preferred.durationMs || 0, fallback.durationMs || 0),
         lastPolledAt: Math.max(preferred.lastPolledAt || 0, fallback.lastPolledAt || 0) || undefined,
     };
@@ -2409,7 +2408,7 @@ function mergeBackendVideoTasks(localLogs: GenerationLog[], tasks: VideoResponse
     const merged = [...localLogs];
     for (const task of tasks) {
         const incoming = backendTaskToLog(task, fallbackConfig);
-        const existing = byKey.get(task.source_id || task.sourceId || "") || videoTaskIdentityKeys(task).map((key) => byKey.get(key)).find(Boolean);
+        const existing = byKey.get(task.sourceId || "") || videoTaskIdentityKeys(task).map((key) => byKey.get(key)).find(Boolean);
         const nextLog = mergeBackendTaskIntoLog(existing, incoming, task);
         if (existing) {
             const index = merged.findIndex((item) => item.id === existing.id);
@@ -2425,7 +2424,7 @@ function mergeBackendVideoTasks(localLogs: GenerationLog[], tasks: VideoResponse
 function videoLogBackendMergeKeys(log: GenerationLog) {
     const keys = videoLogIdentityKeys(log);
     if (isLocalClientVideoLog(log)) {
-        [log.task?.id, log.task?.task_id].forEach((id) => {
+        [log.task?.id].forEach((id) => {
             if (isClientVideoTaskId(id)) keys.push(id);
         });
     }
@@ -2433,19 +2432,19 @@ function videoLogBackendMergeKeys(log: GenerationLog) {
 }
 
 function backendTaskToLog(task: VideoResponse, fallbackConfig: AiConfig): GenerationLog {
-    const request = parseBackendVideoRequest(task.request_body);
+    const request = parseBackendVideoRequest(undefined);
     const model = task.model || request.model || fallbackConfig.videoModel || fallbackConfig.model || "";
     const taskChannelId = videoTaskChannelId(task);
-    const config = buildVideoConfig({ ...fallbackConfig, model, videoModel: model, activeChannelId: taskChannelId || fallbackConfig.activeChannelId, videoChannelId: taskChannelId || fallbackConfig.videoChannelId, size: request.size || fallbackConfig.size, vquality: request.resolution || fallbackConfig.vquality, videoSeconds: request.seconds || fallbackConfig.videoSeconds, videoMode: request.mode || fallbackConfig.videoMode, videoNegativePrompt: request.negativePrompt || fallbackConfig.videoNegativePrompt, videoCharacterOrientation: request.characterOrientation || fallbackConfig.videoCharacterOrientation, videoMultiShot: request.multiShot || fallbackConfig.videoMultiShot, videoShotType: request.shotType || fallbackConfig.videoShotType, videoMultiPrompt: request.multiPrompt.length ? request.multiPrompt : fallbackConfig.videoMultiPrompt, videoElementList: request.elementList.length ? request.elementList : fallbackConfig.videoElementList }, model);
+    const config = buildVideoConfig({ ...fallbackConfig, model, videoModel: model, activeChannelId: taskChannelId || fallbackConfig.activeChannelId, videoChannelId: taskChannelId || fallbackConfig.videoChannelId, size: task.size || request.size || fallbackConfig.size, vquality: request.vquality || fallbackConfig.vquality, videoSeconds: task.videoSeconds || request.videoSeconds || fallbackConfig.videoSeconds, videoMode: request.videoMode || fallbackConfig.videoMode, videoNegativePrompt: request.negativePrompt || fallbackConfig.videoNegativePrompt, videoCharacterOrientation: request.characterOrientation || fallbackConfig.videoCharacterOrientation, videoMultiShot: request.multiShot || fallbackConfig.videoMultiShot, videoShotType: request.shotType || fallbackConfig.videoShotType, videoMultiPrompt: request.multiPrompt.length ? request.multiPrompt : fallbackConfig.videoMultiPrompt, videoElementList: request.elementList.length ? request.elementList : fallbackConfig.videoElementList }, model);
     if (videoSupportsDraftFinalize(catalogVideoCapability(fallbackConfig, model, taskChannelId || fallbackConfig.videoChannelId))) {
         task.draft = Boolean(request.draft && !request.sourceDraftId);
         if (task.draft) config.videoMode = "draft";
     }
-    const createdAt = parseTaskTimestamp(task.createdAt ?? task.created_at) || Date.now();
+    const createdAt = parseTaskTimestamp(task.createdAt) || Date.now();
     const status = isFailedVideoTask(task) ? "失败" : isCompletedVideoTask(task) ? "成功" : "生成中";
     const durationMs = Math.max(0, Date.now() - createdAt);
-    const video = status === "成功" && (task.video_url || task.url) ? videoFromTaskResponse(task, durationMs) : undefined;
-    const workflowTask = isWorkflowTaskId(task.id || task.task_id);
+    const video = status === "成功" && task.url ? videoFromTaskResponse(task, durationMs) : undefined;
+    const workflowTask = isWorkflowTaskId(task.id);
     return {
         id: `backend-${videoTaskIdentityKeys(task)[0] || nanoid()}`,
         createdAt,
@@ -2461,14 +2460,11 @@ function backendTaskToLog(task: VideoResponse, fallbackConfig: AiConfig): Genera
         videoReferences: [],
         audioReferences: [],
         durationMs,
-        size: task.size || request.size || config.size,
-        resolution: request.resolution || config.vquality,
-        seconds: task.seconds || request.seconds || config.videoSeconds,
         status,
         task,
         video,
-        error: status === "失败" ? task.error?.message || "视频生成失败" : undefined,
-        errorDetail: status === "失败" ? errorDetail(new VideoRequestError(task.error?.message || "视频生成失败", task)) : undefined,
+        error: status === "失败" ? videoTaskErrorMessage(task) || "视频生成失败" : undefined,
+        errorDiagnostics: status === "失败" ? formatWorkbenchErrorDiagnostics(new VideoRequestError(videoTaskErrorMessage(task) || "视频生成失败", task)) : undefined,
         lastPolledAt: Date.now(),
     };
 }
@@ -2480,44 +2476,40 @@ function mergeBackendTaskIntoLog(existing: GenerationLog | undefined, incoming: 
     const baseConfig = { ...existing.config, videoChannelId: incoming.config.videoChannelId || existing.config.videoChannelId, activeChannelId: incoming.config.activeChannelId || existing.config.activeChannelId };
     const base = { ...existing, taskBackend: existing.taskBackend || incoming.taskBackend, task, config: baseConfig, durationMs, lastPolledAt: Date.now() };
     if (existing.status === "成功" || existing.video) {
-        return { ...base, status: "成功", video: existing.video || incoming.video, error: undefined, errorDetail: undefined };
+        return { ...base, status: "成功", video: existing.video || incoming.video, error: undefined, errorDiagnostics: undefined };
     }
     if (incoming.status === "失败") {
-        return { ...base, status: "失败", error: incoming.error, errorDetail: incoming.errorDetail };
+        return { ...base, status: "失败", error: incoming.error, errorDiagnostics: incoming.errorDiagnostics };
     }
     if (incoming.status === "成功" && incoming.video) {
-        return { ...base, status: "成功", video: existing.video || incoming.video, error: undefined, errorDetail: undefined };
+        return { ...base, status: "成功", video: existing.video || incoming.video, error: undefined, errorDiagnostics: undefined };
     }
-    return { ...base, status: "生成中", error: undefined, errorDetail: undefined };
+    return { ...base, status: "生成中", error: undefined, errorDiagnostics: undefined };
 }
 
 function parseBackendVideoRequest(value?: string, _task?: VideoResponse) {
     const parsed = parseJsonRecord(value);
     const draftContent = Array.isArray(parsed.content) ? parsed.content.map(parseRecord).find((item) => item?.type === "draft_task") : undefined;
     const fields = parseRecord(parsed.fields);
-    const pick = (...keys: string[]) => {
-        for (const key of keys) {
-            const source = fields && key in fields ? fields[key] : parsed[key];
-            const value = fieldString(source);
-            if (value) return value;
-        }
-        return "";
+    const pick = (key: string) => {
+        const source = fields && key in fields ? fields[key] : parsed[key];
+        return fieldString(source);
     };
     return {
-        draft: pick("draft") === "true" || pick("mode", "videoMode") === "draft",
-        sourceDraftId: pick("draft_task_id", "draftTaskId") || fieldString(parseRecord(draftContent?.draft_task)?.id),
+        draft: pick("draft") === "true" || pick("videoMode") === "draft",
+        sourceDraftId: fieldString(parseRecord(parsed.metadata)?.videoDraftSourceTaskId) || fieldString(parseRecord(draftContent?.draft_task)?.id),
         prompt: pick("prompt"),
         model: pick("model"),
-        size: pick("size", "aspect_ratio"),
-        resolution: normalizeResolution(pick("resolution_name", "vquality", "quality")),
-        seconds: pick("seconds", "duration", "videoSeconds"),
-        mode: pick("mode", "videoMode"),
-        negativePrompt: pick("negative_prompt", "videoNegativePrompt"),
-        characterOrientation: pick("character_orientation", "videoCharacterOrientation"),
-        multiShot: pick("multi_shot", "multi_shots", "videoMultiShot"),
-        shotType: pick("shot_type", "videoShotType"),
-        multiPrompt: parseRequestMultiPrompt(fields?.multi_prompt ?? parsed.multi_prompt),
-        elementList: parseRequestElementList(fields?.element_list ?? fields?.kling_elements ?? parsed.element_list ?? parsed.kling_elements),
+        size: pick("size"),
+        vquality: normalizeResolution(pick("vquality")),
+        videoSeconds: pick("videoSeconds"),
+        videoMode: pick("videoMode"),
+        negativePrompt: pick("videoNegativePrompt"),
+        characterOrientation: pick("videoCharacterOrientation"),
+        multiShot: pick("videoMultiShot"),
+        shotType: pick("videoShotType"),
+        multiPrompt: parseRequestMultiPrompt(fields?.videoMultiPrompt ?? parsed.videoMultiPrompt),
+        elementList: parseRequestElementList(fields?.videoElementList ?? parsed.videoElementList),
     };
 }
 
@@ -2568,28 +2560,23 @@ function videoTaskIdentityKeys(task?: VideoResponse | null) {
         const value = typeof key === "string" ? key.trim() : "";
         return value && (allowClientTaskId || !isClientVideoTaskId(value)) ? value : "";
     };
-    return Array.from(new Set([normalizeTaskKey(task?.id), normalizeTaskKey(task?.task_id), normalizeTaskKey(task?.video_id)].filter((key): key is string => Boolean(key))));
+    return Array.from(new Set([normalizeTaskKey(task?.id), normalizeTaskKey(task?.providerRequestId), normalizeTaskKey(task?.video_id)].filter((key): key is string => Boolean(key))));
 }
 
 function hasBackendVideoTaskBinding(task?: VideoResponse | null) {
     if (!task) return false;
-    const record = task as Record<string, unknown>;
-    const taskId = typeof task.task_id === "string" ? task.task_id.trim() : "";
+    const providerId = typeof task.providerRequestId === "string" ? task.providerRequestId.trim() : "";
     const videoId = typeof task.video_id === "string" ? task.video_id.trim() : "";
     return Boolean(
-        (taskId && !isClientVideoTaskId(taskId)) ||
+        (providerId && !isClientVideoTaskId(providerId)) ||
         (videoId && !isClientVideoTaskId(videoId)) ||
-        task.video_url ||
         task.url ||
-        record.response_body ||
-        record.responseBody ||
-        record.last_response ||
-        record.lastResponse
+        (task.id && !isClientVideoTaskId(task.id))
     );
 }
 
 function isLocalClientVideoTask(task?: VideoResponse | null) {
-    return Boolean(task && [task.id, task.task_id].some(isClientVideoTaskId) && !hasBackendVideoTaskBinding(task));
+    return Boolean(task && isClientVideoTaskId(task.id) && !hasBackendVideoTaskBinding(task));
 }
 
 function isLocalClientVideoLog(log: GenerationLog) {
@@ -2605,11 +2592,11 @@ function videoResultIdentityKeys(result: GenerationResult) {
 }
 
 function videoLogDeleteKeys(log: GenerationLog) {
-    return Array.from(new Set([log.id, log.task?.id, log.task?.task_id, log.task?.video_id, log.video?.id].filter((key): key is string => Boolean(typeof key === "string" && key.trim())).map((key) => key.trim())));
+    return Array.from(new Set([log.id, log.task?.id, log.task?.providerRequestId, log.task?.video_id, log.video?.id].filter((key): key is string => Boolean(typeof key === "string" && key.trim())).map((key) => key.trim())));
 }
 
 function videoLogScore(log: GenerationLog) {
-    return (log.status === "已停止" ? 30 : log.status === "停止中" ? 20 : log.status === "成功" ? 4 : 0) + (log.video ? 4 : 0) + (log.video?.storageKey ? 2 : 0) + (log.task && !isLocalClientVideoTask(log.task) ? 2 : 0) + (log.errorDetail ? 1 : 0);
+    return (log.status === "已停止" ? 30 : log.status === "停止中" ? 20 : log.status === "成功" ? 4 : 0) + (log.video ? 4 : 0) + (log.video?.storageKey ? 2 : 0) + (log.task && !isLocalClientVideoTask(log.task) ? 2 : 0) + (log.errorDiagnostics ? 1 : 0);
 }
 
 function referenceUsedByGeneration(reference: ReferenceImage, logs: GenerationLog[], results: GenerationResult[]) {
@@ -2705,8 +2692,8 @@ function sortVideoLogs(logs: GenerationLog[]) {
 function videoFromTaskResponse(task: VideoResponse, durationMs: number): GeneratedVideo {
     const size = parseTaskVideoSize((task as Record<string, unknown>).size);
     return {
-        id: task.id || task.video_id || task.task_id || nanoid(),
-        url: task.video_url || task.url || "",
+        id: task.id || task.video_id || nanoid(),
+        url: task.url || "",
         storageKey: task.storageKey || "",
         durationMs,
         width: size.width,
@@ -2722,7 +2709,7 @@ function parseTaskVideoSize(value: unknown) {
 }
 
 function isCompletedVideoTask(task: VideoResponse) {
-    return Boolean(task.video_url || task.url) || ["completed", "complete", "done", "succeeded", "success"].includes((task.status || "").toLowerCase());
+    return Boolean(task.url) || ["completed", "complete", "done", "succeeded", "success"].includes((task.status || "").toLowerCase());
 }
 
 function isFailedVideoTask(task: VideoResponse) {
@@ -2746,16 +2733,6 @@ function isCloudVideo(video: GeneratedVideo) {
 
 function errorMessage(error: unknown) {
     return error instanceof Error ? error.message : "生成失败";
-}
-
-function errorDetail(error: unknown) {
-    if (error instanceof VideoRequestError && error.detail) return error.detail;
-    if (error instanceof Error) return error.stack || error.message;
-    try {
-        return JSON.stringify(error, null, 2);
-    } catch {
-        return String(error || "生成失败");
-    }
 }
 
 async function readStoredLogs() {
@@ -2826,7 +2803,7 @@ async function normalizeLog(log: Partial<GenerationLog>): Promise<GenerationLog>
     let task = log.task;
     const catalog = useConfigStore.getState().config;
     if (task && task.draft === undefined && videoSupportsDraftFinalize(catalogVideoCapability(catalog, log.model || config.videoModel, config.videoChannelId || catalog.videoChannelId))) {
-        const request = parseBackendVideoRequest(task.request_body, task);
+        const request = parseBackendVideoRequest(log.requestBody, task);
         task = { ...task, draft: request.draft && !request.sourceDraftId };
     }
     return {
@@ -2844,15 +2821,13 @@ async function normalizeLog(log: Partial<GenerationLog>): Promise<GenerationLog>
         audioReferences,
         taskCount: log.taskCount,
         durationMs: log.durationMs || 0,
-        size: log.size || config.size || "",
-        resolution: normalizeResolution(log.resolution || config.vquality || ""),
-        seconds: log.seconds || config.videoSeconds || "",
         status: log.status || "成功",
         taskBackend: log.taskBackend,
         task,
+        requestBody: log.requestBody,
         video,
         error: log.error,
-        errorDetail: log.errorDetail,
+        errorDiagnostics: log.errorDiagnostics,
         lastPolledAt: log.lastPolledAt,
     };
 }
@@ -2923,9 +2898,9 @@ function normalizeLogConfig(log: Partial<GenerationLog>): GenerationLogConfig {
         videoChannelId: taskChannelId || log.config?.videoChannelId || log.config?.activeChannelId || "",
         model: log.config?.model || log.model || "",
         videoModel: log.config?.videoModel || log.model || "",
-        size: log.config?.size || log.size || "",
-        vquality: normalizeResolution(log.config?.vquality || log.resolution || ""),
-        videoSeconds: log.config?.videoSeconds || log.seconds || "",
+        size: log.config?.size || "",
+        vquality: normalizeResolution(log.config?.vquality || ""),
+        videoSeconds: log.config?.videoSeconds || "",
         videoMode: log.config?.videoMode || "std",
         videoNegativePrompt: log.config?.videoNegativePrompt || "",
         videoMultiShot: log.config?.videoMultiShot || "false",
@@ -2938,7 +2913,7 @@ function normalizeLogConfig(log: Partial<GenerationLog>): GenerationLogConfig {
     };
 }
 
-function buildLog({ prompt, model, config, references, firstFrame, lastFrame, videoReferences, audioReferences, taskCount, durationMs, status, task, video, error, errorDetail, lastPolledAt }: { prompt: string; model: string; config: AiConfig; references: ReferenceImage[]; firstFrame?: ReferenceImage | null; lastFrame?: ReferenceImage | null; videoReferences: ReferenceVideo[]; audioReferences: ReferenceAudio[]; taskCount?: number; durationMs: number; status: GenerationLog["status"]; task?: VideoResponse; video?: GeneratedVideo; error?: string; errorDetail?: string; lastPolledAt?: number }): GenerationLog {
+function buildLog({ prompt, model, config, references, firstFrame, lastFrame, videoReferences, audioReferences, taskCount, durationMs, status, task, video, error, errorDiagnostics, lastPolledAt }: { prompt: string; model: string; config: AiConfig; references: ReferenceImage[]; firstFrame?: ReferenceImage | null; lastFrame?: ReferenceImage | null; videoReferences: ReferenceVideo[]; audioReferences: ReferenceAudio[]; taskCount?: number; durationMs: number; status: GenerationLog["status"]; task?: VideoResponse; video?: GeneratedVideo; error?: string; errorDiagnostics?: string; lastPolledAt?: number }): GenerationLog {
     const resolved = withResolvedChannelMode(config);
     const logConfig = {
         channelMode: resolved.channelMode,
@@ -2974,14 +2949,11 @@ function buildLog({ prompt, model, config, references, firstFrame, lastFrame, vi
         audioReferences,
         taskCount,
         durationMs,
-        size: logConfig.size,
-        resolution: logConfig.vquality,
-        seconds: logConfig.videoSeconds,
         status,
         task,
         video,
         error,
-        errorDetail,
+        errorDiagnostics,
         lastPolledAt,
     };
 }
@@ -3140,5 +3112,5 @@ function buildResumeVideoConfig(config: AiConfig, log: GenerationLog): AiConfig 
 }
 
 function videoLogTaskId(log: GenerationLog) {
-    return log.task?.id || log.task?.video_id || log.task?.task_id || "";
+    return log.task?.id || log.task?.video_id || "";
 }

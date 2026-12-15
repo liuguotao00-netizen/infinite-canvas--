@@ -63,13 +63,6 @@ export function preserveImageSettings(profile: AdminImageCapabilityConfig, value
     const defaults = normalizeImageValue(profile, {}, protocol);
     const fields = ["size", "quality", "imageResolution", "imageParameters", "count", "transparentBackground"] as const;
     const result = { ...defaults, ...Object.fromEntries(fields.filter((field) => present(value[field])).map((field) => [field, value[field]])) } as typeof defaults & ImageSettings;
-    if (!profile.parameters && !profile.quality.supported && profile.resolution.supported && (protocol === "grok-image" || protocol === "agnes-image")) {
-        const legacyResolution = profile.resolution.values.find((item) => item.trim().toLowerCase() === value.quality?.trim().toLowerCase());
-        if (legacyResolution) {
-            result.quality = defaults.quality;
-            if (neutral(value.imageResolution?.trim().toLowerCase())) result.imageResolution = legacyResolution;
-        }
-    }
     const resolution = profile.parameters?.find((field) => field.name === "imageResolution" && field.enabled !== false);
     if (resolution) result.imageResolution = String(adaptParameter(resolution, result.imageResolution || undefined) ?? "");
     else if (!profile.parameters && profile.resolution.supported && profile.resolution.values.length)

@@ -19,18 +19,30 @@ export type CanvasAudioTask = {
     status: "queued" | "processing" | "completed" | "failed" | string;
     progress?: number;
     url?: string;
-    audio_url?: string;
     storageKey?: string;
     mimeType?: string;
     bytes?: number;
-    started_at?: string;
     startedAt?: string;
-    created_at?: string;
     createdAt?: string;
-    completed_at?: string;
-    error?: { message?: string };
-    error_detail?: string;
+    completedAt?: string;
+    error?: { message?: string } | string;
 };
+
+export { generationTaskErrorMessage as canvasAudioTaskErrorMessage } from "@/lib/workbench-error";
+
+function canvasAudioTaskError(record: Record<string, unknown>): CanvasAudioTask["error"] | undefined {
+    const raw = record.error;
+    if (typeof raw === "string" && raw.trim()) return { message: raw.trim() };
+    if (raw && typeof raw === "object") return raw as CanvasAudioTask["error"];
+    return undefined;
+}
+
+function normalizeCanvasAudioTask(task: CanvasAudioTask): CanvasAudioTask {
+    const record = task as unknown as Record<string, unknown>;
+    const error = canvasAudioTaskError(record);
+    if (!error) return task;
+    return { ...task, error };
+}
 export type CanvasAudioTaskOptions = {
     nodeId?: string;
     sourceId?: string;
@@ -190,7 +202,7 @@ export async function createCanvasAudioTask(config: AiConfig, prompt: string, op
         input,
     });
     refreshRemoteUser(config);
-    return syncGeneratedAudio(created.task as CanvasAudioTask);
+    return syncGeneratedAudio(normalizeCanvasAudioTask(created.task as CanvasAudioTask));
 }
 
 export async function pollCanvasAudioTaskStatus(taskId: string, signal?: AbortSignal): Promise<CanvasAudioTask> {
@@ -198,14 +210,15 @@ export async function pollCanvasAudioTaskStatus(taskId: string, signal?: AbortSi
     if (!token) throw new Error(LOGIN_REQUIRED_MESSAGE);
     const { fetchGenerationTask } = await import("@/services/api/generation-task");
     const result = await fetchGenerationTask(taskId, token, signal);
-    return syncGeneratedAudio(result.task as CanvasAudioTask);
+    return syncGeneratedAudio(normalizeCanvasAudioTask(result.task as CanvasAudioTask));
 }
 
-async function syncGeneratedAudio(task: CanvasAudioTask, resultId = task.started_at): Promise<CanvasAudioTask> {
-    const url = task.audio_url || task.url || "";
+async function syncGeneratedAudio(task: CanvasAudioTask, resultId = task.startedAt): Promise<CanvasAudioTask> {
+    task = normalizeCanvasAudioTask(task);
+    const url = task.url || "";
     if (task.status !== "completed" || !url || task.storageKey) return task;
     const media = await autoSyncToCloud(`audio:${task.id}:${resultId}`, () => uploadRemoteMediaToServer(url, "media"));
-    return media ? { ...task, url: media.url, audio_url: media.url, storageKey: media.storageKey, bytes: media.bytes, mimeType: media.mimeType } : task;
+    return media ? { ...task, url: media.url, storageKey: media.storageKey, bytes: media.bytes, mimeType: media.mimeType } : task;
 }
 
 function assertAudioConfig(config: AiConfig, model: string) {

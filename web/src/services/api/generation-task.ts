@@ -13,7 +13,16 @@ import { boolConfig } from "@/lib/seedance-video";
 import { apiDelete, apiGet, apiPost, type ApiParams } from "@/services/api/request";
 import { consumeTaskTextStream, createTaskTextStreamParser, type TaskTextStreamEvent } from "@/services/api/task-text-stream";
 import { AUTH_TOKEN_KEY } from "@/services/api/auth";
-import { catalogModelCostFor, catalogProtocol, channelIdForActiveModel, localChannelForActiveModel, resolveChannelMode, type AiConfig } from "@/stores/use-config-store";
+import { modelCapabilityConfigFor } from "@/lib/model-capabilities";
+import {
+    catalogModelCostFor,
+    catalogProtocol,
+    channelIdForActiveModel,
+    localChannelForActiveModel,
+    logicalModelIDForConfig,
+    resolveChannelMode,
+    type AiConfig,
+} from "@/stores/use-config-store";
 import { useUserStore } from "@/stores/use-user-store";
 
 /** 选模只进 input.config：系统渠道 channelId + model，本地直连凭证 + model。 */
@@ -21,6 +30,7 @@ export type CreateTaskBody = {
     type: "canvas_image" | "canvas_video" | "video" | "canvas_audio" | "canvas_text";
     operation?: string;
     prompt?: string;
+    logicalModelId?: string;
     input?: Record<string, unknown>;
     source?: string;
     sourceId?: string;
@@ -184,10 +194,12 @@ export async function runCanvasTextTask(input: CanvasTextTaskRequest) {
     }
     const generation: Record<string, unknown> = {};
     if (input.systemPrompt?.trim()) generation.systemPrompt = input.systemPrompt.trim();
+    const logicalModelId = logicalModelIDForConfig(resolved, model);
     const created = await createGenerationTask({
         type: "canvas_text",
         operation: "text",
         prompt: input.prompt,
+        ...(logicalModelId ? { logicalModelId } : {}),
         ...(maxChargeMicrocredits != null ? { maxChargeMicrocredits } : {}),
         ...(input.source ? { source: input.source } : {}),
         ...(input.sourceId ? { sourceId: input.sourceId } : {}),
@@ -380,12 +392,40 @@ export function withTaskProvider(config: AiConfig, model: string, generation: Re
         };
     }
     const channelId = channelIdForActiveModel(config);
+    const cost = catalogModelCostFor(config, name, channelId);
+    const logicalModelId = cost?.logicalModelId?.trim() || logicalModelIDForConfig(config, name, channelId);
+    if (logicalModelId) {
+        return {
+            ...generation,
+            ...(cost?.capabilityConfig ? { capabilityConfig: cost.capabilityConfig } : {}),
+        };
+    }
     if (!channelId) throw new Error("缺少模型渠道");
     return {
         ...generation,
         channelId,
         model: name,
+        ...(cost?.capabilityConfig ? { capabilityConfig: cost.capabilityConfig } : {}),
     };
+}
+
+function logicalCapabilityOptions(config: AiConfig, mode: BackendGenerationMode) {
+    const channelId = channelIdForActiveModel(config);
+    const cost = catalogModelCostFor(config, config.model, channelId);
+    const spec = cost?.logicalCapabilitySpec as { options?: Record<string, unknown> } | undefined;
+    if (mode === "image") {
+        const values = imageParameterRequest(modelCapabilityConfigFor(config, config.model, channelId).image!, config, true);
+        if (values) return values;
+    }
+    const candidates: Record<string, unknown> =
+        mode === "image"
+            ? { size: config.size, quality: omittedImageQuality(config.quality), transparentBackground: config.transparentBackground === "true", count: Number(config.count) }
+            : mode === "video"
+              ? { size: config.size, videoSeconds: Number(config.videoSeconds), vquality: config.vquality, videoGenerateAudio: config.videoGenerateAudio === "true", videoWatermark: config.videoWatermark === "true" }
+              : mode === "audio"
+                ? { audioVoice: config.audioVoice, audioFormat: config.audioFormat, audioSpeed: Number(config.audioSpeed), audioLanguage: config.audioLanguage, audioDialect: config.audioDialect }
+                : {};
+    return Object.fromEntries(Object.entries(candidates).filter(([key]) => Boolean(spec?.options?.[key])));
 }
 
 /** 创作参数。调用方把它放进 input.config，不单独作为 CreateTask 顶层。 */
@@ -415,7 +455,7 @@ function generationOptions(config: AiConfig, mode: BackendGenerationMode, refs: 
         if (size) input.size = size;
         if (videoGenerateAudioSupported(video)) input.videoGenerateAudio = String(boolConfig(config.videoGenerateAudio, false));
         if (video?.watermark?.supported) input.videoWatermark = String(boolConfig(config.videoWatermark, false));
-        if (config.videoNegativePrompt?.trim()) input.negative_prompt = config.videoNegativePrompt.trim();
+        if (config.videoNegativePrompt?.trim()) input.videoNegativePrompt = config.videoNegativePrompt.trim();
         return input;
     }
 
@@ -519,10 +559,8 @@ export function backendGenerationTaskInput(
     let generation: Record<string, unknown>;
     if (options.draftTaskId) {
         generation = {
-            draft_task_id: options.draftTaskId,
-            resolution: options.finalizeResolution || normalizeVideoResolution(config.vquality),
             vquality: options.finalizeResolution || normalizeVideoResolution(config.vquality),
-            seconds: config.videoSeconds,
+            videoSeconds: config.videoSeconds,
             videoWatermark: String(boolConfig(config.videoWatermark, false)),
         };
     } else {
@@ -530,7 +568,6 @@ export function backendGenerationTaskInput(
         if (options.draft) {
             generation.draft = true;
             if (options.draftResolution) {
-                generation.resolution = options.draftResolution;
                 generation.vquality = options.draftResolution;
             }
         }
@@ -547,10 +584,12 @@ export function backendGenerationTaskInput(
             : mode === "image"
               ? { referenceImages: [], referenceVideos: [], referenceAudios: [] }
               : { referenceImages: [], referenceVideos: [], referenceAudios: [] };
+    const logicalModelId = logicalModelIDForConfig(config, model);
     return {
         type: options.type,
         operation,
         prompt,
+        ...(logicalModelId ? { logicalModelId } : {}),
         source: options.source,
         sourceId: options.sourceId,
         nodeId: options.nodeId,
@@ -560,6 +599,7 @@ export function backendGenerationTaskInput(
             mode,
             prompt,
             config: withTaskProvider(config, model, generation),
+            ...(logicalModelId ? { capabilityOptions: logicalCapabilityOptions(config, mode) } : {}),
             ...media,
             ...(Object.keys(metadata).length ? { metadata } : {}),
         },

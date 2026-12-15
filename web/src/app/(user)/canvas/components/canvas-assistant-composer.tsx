@@ -75,7 +75,7 @@ export function CanvasAssistantComposer({
         contextUsage && contextLimit ? Math.max(0, contextLimit - contextUsage.tokens) : undefined,
     ].map((value) => value == null ? "—" : value.toLocaleString("en-US", { notation: "compact", maximumFractionDigits: 1 }));
     const imageConfig = useMemo(() => ({ ...effectiveConfig, quality: agentConfig.imageQuality, size: agentConfig.imageSize }), [agentConfig.imageQuality, agentConfig.imageSize, effectiveConfig]);
-    const videoConfig = useMemo(() => ({ ...effectiveConfig, activeChannelId: effectiveConfig.videoChannelId || effectiveConfig.activeChannelId, vquality: agentConfig.videoQuality, size: agentConfig.videoSize }), [agentConfig.videoQuality, agentConfig.videoSize, effectiveConfig]);
+    const videoConfig = useMemo(() => ({ ...effectiveConfig, activeChannelId: effectiveConfig.videoChannelId || effectiveConfig.activeChannelId, vquality: agentConfig.vquality, size: agentConfig.videoSize }), [agentConfig.vquality, agentConfig.videoSize, effectiveConfig]);
     const promptReferences = useMemo(() => {
         const seen = new Set<string>();
         return [...(availableReferences || []), ...references.map(assistantToPromptReference)].filter((reference) => {
@@ -139,7 +139,7 @@ export function CanvasAssistantComposer({
                             buttonIcon={<Video className="size-3.5" />}
                             buttonClassName={`!h-8 !min-w-0 !max-w-[124px] !justify-start !rounded-full !px-2.5 ${codexMode ? "@max-[440px]:[&>.truncate]:sr-only" : "@max-[440px]:[&>.truncate]:sr-only"}`}
                             onConfigChange={(key, value) => {
-                                if (key === "vquality") onAgentConfigChange({ videoQuality: value });
+                                if (key === "vquality") onAgentConfigChange({ vquality: value });
                                 else if (key === "size") onAgentConfigChange({ videoSize: value });
                             }}
                         />

@@ -59,7 +59,7 @@ export function ContractVideoSettingsPanel({ config, modelName, onConfigChange, 
     }
 
     const protocol = catalogModelProtocol(config, model, config.videoChannelId) || undefined;
-    const preserved = preserveVideoSettings(contract, { seconds: config.videoSeconds, ratio: config.size, resolution: config.vquality }, protocol);
+    const preserved = preserveVideoSettings(contract, { videoSeconds: config.videoSeconds, size: config.size, vquality: config.vquality }, protocol);
     const ratios = contract.ratios || [];
     const resolutions = (contract.resolutions || []).map((item) => String(item));
     const durationValues = videoDurationOptions(contract);
@@ -70,12 +70,9 @@ export function ContractVideoSettingsPanel({ config, modelName, onConfigChange, 
     const fpsOptions = processing?.fpsPolicy === "user_select" ? processing.fpsOptions || [] : [];
     const baseSelector = {
         operation,
-        resolution: preserved.resolution,
-        vquality: preserved.resolution,
-        ratio: preserved.ratio,
-        size: preserved.ratio,
-        videoSeconds: preserved.seconds,
-        seconds: preserved.seconds,
+        vquality: preserved.vquality,
+        size: preserved.size,
+        videoSeconds: preserved.videoSeconds,
         videoGenerateAudio: config.videoGenerateAudio,
         fpsBand: config.fpsBand,
     };
@@ -85,7 +82,7 @@ export function ContractVideoSettingsPanel({ config, modelName, onConfigChange, 
         <ImageSettingsTheme theme={theme}>
             <div className={className} style={{ color: theme.node.text }} onMouseDown={(event) => event.stopPropagation()}>
                 {showTitle ? <div className="text-lg font-semibold">视频设置</div> : null}
-                <MediaSettingsNotice config={{ ...config, size: preserved.ratio, videoSeconds: preserved.seconds, vquality: preserved.resolution }} capability="video" onChange={(field, value) => onConfigChange(field as VideoSettingKey, value)} />
+                <MediaSettingsNotice config={{ ...config, size: preserved.size, videoSeconds: preserved.videoSeconds, vquality: preserved.vquality }} capability="video" onChange={(field, value) => onConfigChange(field as VideoSettingKey, value)} />
                 {resolutions.length ? (
                     <div className="space-y-2">
                         <div className="text-sm opacity-70">分辨率</div>
@@ -93,9 +90,9 @@ export function ContractVideoSettingsPanel({ config, modelName, onConfigChange, 
                             {resolutions.map((value) => (
                                 <OptionPill
                                     key={value}
-                                    selected={preserved.resolution === value}
+                                    selected={preserved.vquality === value}
                                     theme={theme}
-                                    disabled={!priced({ resolution: value, vquality: value })}
+                                    disabled={!priced({ vquality: value })}
                                     onClick={() => onConfigChange("vquality", value)}
                                 >
                                     {value}
@@ -109,7 +106,7 @@ export function ContractVideoSettingsPanel({ config, modelName, onConfigChange, 
                         <div className="text-sm opacity-70">画幅</div>
                         <div className="grid grid-cols-3 gap-2.5">
                             {ratios.map((value) => (
-                                <OptionPill key={value} selected={preserved.ratio === value} theme={theme} disabled={!priced({ ratio: value, size: value })} onClick={() => onConfigChange("size", value)}>
+                                <OptionPill key={value} selected={preserved.size === value} theme={theme} disabled={!priced({ size: value })} onClick={() => onConfigChange("size", value)}>
                                     {value}
                                 </OptionPill>
                             ))}
@@ -126,14 +123,14 @@ export function ContractVideoSettingsPanel({ config, modelName, onConfigChange, 
                                     min={durationValues[0]}
                                     max={durationValues[durationValues.length - 1]}
                                     step={contract.duration?.step || 1}
-                                    value={Number(preserved.seconds) || durationValues[0]}
+                                    value={Number(preserved.videoSeconds) || durationValues[0]}
                                     onChange={(value) => onConfigChange("videoSeconds", String(value))}
                                 />
                                 <InputNumber
                                     min={durationValues[0]}
                                     max={durationValues[durationValues.length - 1]}
                                     step={contract.duration?.step || 1}
-                                    value={Number(preserved.seconds) || durationValues[0]}
+                                    value={Number(preserved.videoSeconds) || durationValues[0]}
                                     onChange={(value) => onConfigChange("videoSeconds", String(value || durationValues[0]))}
                                 />
                             </div>
@@ -144,9 +141,9 @@ export function ContractVideoSettingsPanel({ config, modelName, onConfigChange, 
                                     return (
                                         <OptionPill
                                             key={text}
-                                            selected={preserved.seconds === text}
+                                            selected={preserved.videoSeconds === text}
                                             theme={theme}
-                                            disabled={!priced({ videoSeconds: text, seconds: text })}
+                                            disabled={!priced({ videoSeconds: text })}
                                             onClick={() => onConfigChange("videoSeconds", text)}
                                         >
                                             {text}s

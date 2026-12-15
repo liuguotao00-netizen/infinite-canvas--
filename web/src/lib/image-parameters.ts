@@ -1,4 +1,5 @@
 import type { AdminImageCapabilityConfig as ImageCapabilityConfig } from "@/lib/admin-image-capability";
+import type { OptionConstraint } from "@/services/api/logical-models";
 import { DEFAULT_IMAGE_RATIOS, imagePresetForRatio, imageSizeConfigWithPresets, imageSizeValueForDeclaredPreset } from "./image-size-presets";
 import { protocolImageSizePresets } from "./protocol-image-presets";
 
@@ -381,4 +382,21 @@ export function resolveImageParameters(profile: ImageCapabilityConfig, definitio
         );
     }
     return { ...resolved, size: { ...resolved.size, presets } };
+}
+
+export function imageParameterConstraints(parameters: ImageParameter[]) {
+    return Object.fromEntries(
+        parameters
+            .filter((p) => p.enabled !== false)
+            .map((p): [string, OptionConstraint] => [
+                p.name,
+                p.values?.length
+                    ? { values: p.values }
+                    : p.type === "boolean"
+                      ? { values: [false, true] }
+                      : p.type === "string" || p.min === undefined || p.max === undefined
+                        ? { values: ["*"] }
+                        : { min: p.min, max: p.max, step: p.step },
+            ]),
+    );
 }

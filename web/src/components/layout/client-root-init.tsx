@@ -36,7 +36,7 @@ export function ClientRootInit({ children }: { children: ReactNode }) {
 
     useEffect(() => {
         void loadPublicSettings();
-    }, [loadPublicSettings]);
+    }, [loadPublicSettings, token]);
 
     useEffect(() => {
         void bootstrapAuthSession();
