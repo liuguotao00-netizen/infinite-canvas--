@@ -1,11 +1,34 @@
 package repository
 
 import (
+	"errors"
 	"strings"
 	"time"
 
 	"mfncanvas/internal/model"
+
+	"gorm.io/gorm"
 )
+
+func GetAICallLog(id string) (*model.AICallLog, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return nil, nil
+	}
+	db, err := DB()
+	if err != nil {
+		return nil, err
+	}
+	var item model.AICallLog
+	err = db.Where("id = ?", id).First(&item).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &item, nil
+}
 
 func SaveAICallLog(item model.AICallLog) error {
 	db, err := DB()

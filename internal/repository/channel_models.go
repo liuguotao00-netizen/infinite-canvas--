@@ -86,9 +86,6 @@ func softDeleteChannelModelsNotInTx(tx *gorm.DB, channelID string, keepKeys []st
 		if err := tx.Unscoped().Where("channel_model_id = ?", item.ID).Delete(&model.ChannelModelPriceTier{}).Error; err != nil {
 			return err
 		}
-		if err := deleteLogicalModelRoutesByChannelModelIDTx(tx, item.ID); err != nil {
-			return err
-		}
 		if err := tx.Delete(&item).Error; err != nil {
 			return err
 		}

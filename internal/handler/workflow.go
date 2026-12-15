@@ -167,3 +167,30 @@ func AdminDeleteAICallLogs(w http.ResponseWriter, r *http.Request) {
 	}
 	OK(w, map[string]int{"removedFiles": removed})
 }
+
+func AdminRecoverTaskMedia(w http.ResponseWriter, r *http.Request, id string) {
+	if r.Method != http.MethodPost {
+		FailWithStatus(w, http.StatusMethodNotAllowed, "方法不允许")
+		return
+	}
+	actor, ok := service.UserFromContext(r.Context())
+	if !ok {
+		FailWithStatus(w, http.StatusUnauthorized, "未登录")
+		return
+	}
+	var req struct {
+		RefundedBilling string `json:"refundedBilling"`
+	}
+	if r.ContentLength != 0 {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			Fail(w, "请求参数无效")
+			return
+		}
+	}
+	task, err := service.AdminRecoverTaskMedia(actor, id, req.RefundedBilling)
+	if err != nil {
+		FailError(w, err)
+		return
+	}
+	OK(w, map[string]any{"task": service.UnifiedTaskPublicResponse(task)})
+}

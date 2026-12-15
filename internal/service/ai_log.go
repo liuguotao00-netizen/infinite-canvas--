@@ -53,6 +53,9 @@ type AICallLogInput struct {
 	ResponseBody    string  `json:"responseBody"`
 	Error           string  `json:"error"`
 	OutcomeKnown    bool    `json:"-"`
+	TaskID          string  `json:"taskId"`
+	// Billable 非空时覆盖 providerRequestIsBillable 的推导。
+	Billable *bool `json:"-"`
 }
 
 func SaveAICallLog(input AICallLogInput) {
@@ -78,6 +81,10 @@ func SaveAICallLog(input AICallLogInput) {
 	if capability == "" && strings.Contains(input.Endpoint, "/videos") {
 		capability = "video"
 	}
+	billable := providerRequestIsBillable(input.Method, requestKind)
+	if input.Billable != nil {
+		billable = *input.Billable
+	}
 	item := model.AICallLog{
 		ID:              uuid.NewString(),
 		BillingOrderID:  strings.TrimSpace(input.BillingOrderID),
@@ -95,6 +102,8 @@ func SaveAICallLog(input AICallLogInput) {
 		DurationMs:      input.DurationMs,
 		Credits:         normalizeCredits(input.Credits),
 		Capability:      capability,
+		TaskID:          strings.TrimSpace(input.TaskID),
+		Billable:        billable,
 		RequestBody:     truncateLogText(input.RequestBody, aiLogRequestTextLimit),
 		ResponseBody:    responseBody,
 		Error:           truncateLogText(errorText, aiLogErrorTextLimit),

@@ -13,22 +13,19 @@ import (
 )
 
 const (
-	FeatureFrontendModels = "frontendModels"
 	FeatureCustomChannels = "customChannels"
 	FeatureCredits        = "credits"
 )
 
 // FeatureAvailability 功能开放开关，存 settings key=feature_availability。
 type FeatureAvailability struct {
-	FrontendModelsEnabled bool `json:"frontendModelsEnabled"`
 	CustomChannelsEnabled bool `json:"customChannelsEnabled"`
 	CreditsEnabled        bool `json:"creditsEnabled"`
 }
 
-// DefaultFeatureAvailability 缺配置时的产品默认值。与影策一致：创作端默认系统渠道目录。
+// DefaultFeatureAvailability 缺配置时的产品默认值。
 func DefaultFeatureAvailability() FeatureAvailability {
 	return FeatureAvailability{
-		FrontendModelsEnabled: false,
 		CustomChannelsEnabled: true,
 		CreditsEnabled:        true,
 	}
@@ -70,8 +67,6 @@ func FeatureEnabled(name string) (bool, error) {
 // Enabled 解析功能名。未知名称返回错误。
 func (value FeatureAvailability) Enabled(name string) (bool, error) {
 	switch strings.TrimSpace(name) {
-	case FeatureFrontendModels, "frontendModelsEnabled":
-		return value.FrontendModelsEnabled, nil
 	case FeatureCustomChannels, "customChannelsEnabled":
 		return value.CustomChannelsEnabled, nil
 	case FeatureCredits, "creditsEnabled":
@@ -83,16 +78,12 @@ func (value FeatureAvailability) Enabled(name string) (bool, error) {
 
 // FeatureAvailabilityPatch 只覆盖出现的字段，避免 PUT 把缺省布尔写成 false。
 type FeatureAvailabilityPatch struct {
-	FrontendModelsEnabled *bool `json:"frontendModelsEnabled"`
 	CustomChannelsEnabled *bool `json:"customChannelsEnabled"`
 	CreditsEnabled        *bool `json:"creditsEnabled"`
 }
 
 // ApplyFeatureAvailabilityPatch 在当前配置上覆盖传入字段。
 func ApplyFeatureAvailabilityPatch(current FeatureAvailability, patch FeatureAvailabilityPatch) FeatureAvailability {
-	if patch.FrontendModelsEnabled != nil {
-		current.FrontendModelsEnabled = *patch.FrontendModelsEnabled
-	}
 	if patch.CustomChannelsEnabled != nil {
 		current.CustomChannelsEnabled = *patch.CustomChannelsEnabled
 	}

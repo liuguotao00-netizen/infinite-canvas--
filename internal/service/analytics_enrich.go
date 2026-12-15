@@ -1,6 +1,7 @@
 package service
 
 import (
+	"net/http"
 	"strings"
 
 	"mfncanvas/internal/model"
@@ -33,8 +34,26 @@ func EnrichAICallLog(log *model.AICallLog, responseBody []byte, capability strin
 	estimateAICallCost(log)
 }
 
+// providerRequestIsBillable 只把会新建上游生成的 POST 记为可计费。
+// 取消、上传和 cache-* 不产生生成费用；其余方法（GET 回查、DELETE 取消）也不计费。
+func providerRequestIsBillable(method, requestKind string) bool {
+	if !strings.EqualFold(strings.TrimSpace(method), http.MethodPost) {
+		return false
+	}
+	kind := strings.ToLower(strings.TrimSpace(requestKind))
+	switch {
+	case kind == "cancel", kind == "upload", strings.HasPrefix(kind, "cache-"):
+		return false
+	default:
+		return true
+	}
+}
+
 func estimateAICallCost(log *model.AICallLog) {
 	if log == nil {
+		return
+	}
+	if !log.Billable && !log.UsageAvailable {
 		return
 	}
 	if log.Status == model.AICallStatusFailed && !log.UsageAvailable {
@@ -66,7 +85,10 @@ func estimateAICallCost(log *model.AICallLog) {
 	if !tier.Enabled || !tier.PriceConfigured {
 		return
 	}
-	cost := tier.UnitPriceMicrocredits
+	var cost int64
+	if log.Billable {
+		cost = tier.UnitPriceMicrocredits
+	}
 	if log.UsageAvailable {
 		cost += log.InputTokens * tier.InputTokenPriceMicrocredits / 1_000_000
 		cost += log.OutputTokens * tier.OutputTokenPriceMicrocredits / 1_000_000

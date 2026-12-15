@@ -83,7 +83,6 @@ func New() *gin.Engine {
 		handler.CloseCanvasVideoAnalysis(c.Writer, c.Request, c.Param("id"))
 	})
 	v1.POST("/ai-logs", gin.WrapF(handler.ClientAICallLog))
-	v1.POST("/billing/quote", gin.WrapF(handler.BillingQuote))
 	v1.GET("/tools", gin.WrapF(handler.ListTools))
 	v1.GET("/tools/:id", func(c *gin.Context) {
 		handler.ToolDetail(c.Writer, c.Request, c.Param("id"))
@@ -97,11 +96,6 @@ func New() *gin.Engine {
 	v1.GET("/model-catalog", gin.WrapF(handler.ModelCatalog))
 	v1.POST("/model-catalog", gin.WrapF(handler.ModelCatalog))
 	v1.POST("/model-catalog/quote", gin.WrapF(handler.ModelCatalogQuote))
-	v1.GET("/models", gin.WrapF(handler.PublicLogicalModels))
-	v1.POST("/models/available", gin.WrapF(handler.PublicLogicalModelsAvailable))
-	v1.POST("/models/:id/quote", func(c *gin.Context) {
-		handler.LogicalModelQuote(c.Writer, c.Request, c.Param("id"))
-	})
 	v1.GET("/videos/:id", func(c *gin.Context) {
 		handler.AIVideo(c.Writer, c.Request, c.Param("id"))
 	})
@@ -330,6 +324,9 @@ func New() *gin.Engine {
 
 	admin.GET("/ai-logs", gin.WrapF(handler.AdminAICallLogs))
 	admin.DELETE("/ai-logs", gin.WrapF(handler.AdminDeleteAICallLogs))
+	admin.POST("/ai-logs/:id/recover-media", func(c *gin.Context) {
+		handler.AdminRecoverTaskMedia(c.Writer, c.Request, c.Param("id"))
+	})
 	admin.GET("/settings", gin.WrapF(handler.AdminSettings))
 	admin.POST("/settings", gin.WrapF(handler.AdminSaveSettings))
 	admin.POST("/settings/public", gin.WrapF(handler.AdminSavePublicSettings))
@@ -349,18 +346,6 @@ func New() *gin.Engine {
 	})
 	admin.DELETE("/banner-announcements/:id", func(c *gin.Context) {
 		handler.AdminDeleteBannerAnnouncement(c.Writer, c.Request, c.Param("id"))
-	})
-	admin.GET("/logical-models", gin.WrapF(handler.AdminLogicalModels))
-	admin.GET("/logical-models/:id", func(c *gin.Context) {
-		handler.AdminGetLogicalModel(c.Writer, c.Request, c.Param("id"))
-	})
-	admin.POST("/logical-models/:id/simulate", func(c *gin.Context) {
-		handler.AdminSimulateLogicalModel(c.Writer, c.Request, c.Param("id"))
-	})
-	admin.POST("/logical-models", gin.WrapF(handler.AdminSaveLogicalModel))
-	admin.POST("/logical-models/sync", gin.WrapF(handler.AdminSyncLogicalModels))
-	admin.DELETE("/logical-models/:id", func(c *gin.Context) {
-		handler.AdminDeleteLogicalModel(c.Writer, c.Request, c.Param("id"))
 	})
 	admin.GET("/billing-orders", gin.WrapF(handler.AdminBillingOrders))
 	admin.POST("/billing-orders/batch-resolve", gin.WrapF(handler.AdminBatchResolveBillingOrders))

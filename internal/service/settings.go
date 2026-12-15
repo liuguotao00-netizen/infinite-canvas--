@@ -39,7 +39,6 @@ func PublicSettings() (model.PublicSetting, error) {
 		return model.PublicSetting{}, err
 	}
 	settings.Public.Features = model.PublicFeatureAvailability{
-		FrontendModelsEnabled: features.FrontendModelsEnabled,
 		CustomChannelsEnabled: features.CustomChannelsEnabled,
 		CreditsEnabled:        features.CreditsEnabled,
 	}
@@ -98,7 +97,7 @@ func SaveAdminSiteSettings(site model.PublicSiteSetting) (model.PublicSiteSettin
 }
 
 // SaveAdminPublicSettings 只更新公开配置页负责的字段（默认模型、提示词等），
-// 用户访问开关与站点展示保持原样。模型库存与跟随渠道售价真相在 channel_models；统一定价仍用 logical_models。
+// 用户访问开关与站点展示保持原样。模型库存与售价真相在 channel_models。
 func SaveAdminPublicSettings(public model.PublicSetting) (model.PublicSetting, error) {
 	settings, err := repository.GetSettings()
 	if err != nil {
@@ -231,7 +230,6 @@ func SaveAdminChannelSettings(input model.Settings) (model.Settings, error) {
 		return hidePrivateAPIKeys(result), err
 	}
 	result.Private.Channels = settings.Private.Channels
-	_, _ = SyncLogicalModelsFromChannels()
 	return hidePrivateAPIKeys(result), nil
 }
 
@@ -511,12 +509,47 @@ func SelectModelChannel(modelName string) (model.ModelChannel, error) {
 func SelectModelChannelForModel(modelName string, channelID string, publicOnly bool) (model.ModelChannel, error) {
 	_ = publicOnly
 	modelName = strings.TrimSpace(modelName)
-	// 影策硬切：供应图选路；创作可见性由 model-catalog / channel_models 启用行决定。
-	routed, err := ResolveModelChannelViaSupplyGraph(modelName, channelID)
+	channelID = strings.TrimSpace(channelID)
+	if channelID != "" {
+		channel, found, err := repository.GetModelChannel(channelID)
+		if err != nil {
+			return model.ModelChannel{}, err
+		}
+		if !found || !channel.Enabled {
+			return model.ModelChannel{}, errors.New("指定模型渠道不可用")
+		}
+		if modelName != "" {
+			row, ok, err := repository.GetChannelModel(channel.ID, modelName)
+			if err != nil {
+				return model.ModelChannel{}, err
+			}
+			if !ok || !row.Enabled {
+				return model.ModelChannel{}, errors.New("指定模型渠道不可用")
+			}
+		}
+		return channel, nil
+	}
+	if modelName == "" {
+		return model.ModelChannel{}, errors.New("缺少模型")
+	}
+	enabled := true
+	rows, err := repository.ListChannelModels(repository.ChannelModelListFilter{Enabled: &enabled})
 	if err != nil {
 		return model.ModelChannel{}, err
 	}
-	return routed.Channel, nil
+	for _, row := range rows {
+		if strings.TrimSpace(row.ModelKey) != modelName {
+			continue
+		}
+		channel, found, err := repository.GetModelChannel(row.ChannelID)
+		if err != nil {
+			return model.ModelChannel{}, err
+		}
+		if found && channel.Enabled {
+			return channel, nil
+		}
+	}
+	return model.ModelChannel{}, errors.New("没有可用供应线路")
 }
 
 func HTTPClientForChannel(channel model.ModelChannel) *http.Client {

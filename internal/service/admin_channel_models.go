@@ -390,7 +390,6 @@ func AdminSaveChannelModel(actor model.AuthUser, id string, input AdminChannelMo
 		return AdminChannelModelDetail{}, err
 	}
 	_ = refreshChannelModelsCache(row.ChannelID)
-	invalidateRouteCatalog()
 	return AdminGetChannelModel(actor, row.ID)
 }
 
@@ -418,7 +417,6 @@ func AdminSetChannelModelEnabled(actor model.AuthUser, id string, enabled bool) 
 		return AdminChannelModelDetail{}, BadAuthRequest("渠道模型不存在")
 	}
 	_ = refreshChannelModelsCache(row.ChannelID)
-	invalidateRouteCatalog()
 	return AdminGetChannelModel(actor, row.ID)
 }
 

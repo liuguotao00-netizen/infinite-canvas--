@@ -106,7 +106,6 @@ type PublicModelChannelInfo struct {
 
 // PublicFeatureAvailability 站点功能开关的公开投影。真相在 settings key=feature_availability，不写入 public 配置行。
 type PublicFeatureAvailability struct {
-	FrontendModelsEnabled bool `json:"frontendModelsEnabled"`
 	CustomChannelsEnabled bool `json:"customChannelsEnabled"`
 	CreditsEnabled        bool `json:"creditsEnabled"`
 }

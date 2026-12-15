@@ -82,9 +82,6 @@ func BatchUpdateAdminAllChannelModels(actor model.AuthUser, updates []BatchChann
 	for channelID := range touchedChannels {
 		_ = refreshChannelModelsCache(channelID)
 	}
-	if len(touchedChannels) > 0 {
-		invalidateRouteCatalog()
-	}
 	return changed, nil
 }
 

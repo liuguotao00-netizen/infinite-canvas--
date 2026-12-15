@@ -30,9 +30,5 @@ func AttachSystemChannels(settings model.Settings) (model.Settings, error) {
 
 // BootstrapModelChannels 硬切：只同步已有 channel_models / 供应图，不从 settings 导入渠道。
 func BootstrapModelChannels() error {
-	if err := EnsureChannelModelsSynced(); err != nil {
-		return err
-	}
-	_, err := SyncLogicalModelsFromChannels()
-	return err
+	return EnsureChannelModelsSynced()
 }
