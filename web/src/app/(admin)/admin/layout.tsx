@@ -87,7 +87,6 @@ const adminMenuGroups = [
         children: [
             { key: "/admin/channels", label: "渠道管理", icon: <ApiOutlined />, title: "渠道管理" },
             { key: "/admin/models", label: "模型管理", icon: <ThunderboltOutlined />, title: "模型管理" },
-            { key: "/admin/logical-models", label: "前台模型", icon: <AppstoreOutlined />, title: "前台模型" },
             { key: "/admin/plugins", label: "插件管理", icon: <ClusterOutlined />, title: "插件管理" },
             { key: "/admin/request-protocols", label: "请求协议", icon: <ApiOutlined />, title: "请求协议" },
         ],

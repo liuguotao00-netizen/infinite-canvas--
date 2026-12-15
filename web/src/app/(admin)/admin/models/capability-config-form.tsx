@@ -13,6 +13,8 @@ import { normalizeLegacyImageResolutionConfig } from "@/lib/admin-image-capabili
 import { imageSizeConfigWithPresets, imageSizePresets } from "@/lib/image-size-presets";
 import { resolveImageParameters, type ImageParameter } from "@/lib/image-parameters";
 import { officialVideoCapabilityPreset } from "@/lib/official-video-capability-preset";
+import { buildTextThinkingConfig } from "./text-thinking-presets";
+import { TextThinkingEditor } from "./text-thinking-editor";
 
 import {
     createAdminCapabilityTemplate,
@@ -317,34 +319,6 @@ function parseIntCsv(text: string) {
     return parseCsv(text)
         .map((item) => Number(item))
         .filter((item) => Number.isFinite(item));
-}
-
-const thinkingPresets: Array<{ id: string; label: string; config: Record<string, unknown> }> = [
-    { id: "openai-gpt5", label: "OpenAI GPT-5.x", config: { mode: "levels", levels: ["off", "minimal", "low", "medium", "high", "max"], switch: { kind: "effort-none" }, intensity: { kind: "effort", values: { max: "xhigh" } } } },
-    { id: "openai-o", label: "OpenAI o 系列", config: { mode: "always", levels: ["low", "medium", "high"], default: "medium", switch: { kind: "none" }, intensity: { kind: "effort" } } },
-    { id: "claude-adaptive", label: "Claude 自适应", config: { mode: "always", levels: ["low", "medium", "high", "max"], switch: { kind: "none" }, intensity: { kind: "effort", field: "output_config.effort" } } },
-    { id: "claude-budget", label: "Claude 预算", config: { mode: "levels", levels: ["off", "low", "medium", "high"], default: "off", switch: { kind: "omit" }, intensity: { kind: "budget", field: "thinking.budget_tokens" } } },
-    { id: "gemini-3-pro", label: "Gemini 3 Pro", config: { mode: "always", levels: ["low", "high"], switch: { kind: "none" }, intensity: { kind: "gemini-level" } } },
-    { id: "gemini-3-flash", label: "Gemini 3 Flash", config: { mode: "always", levels: ["minimal", "low", "medium", "high"], switch: { kind: "none" }, intensity: { kind: "gemini-level" } } },
-    { id: "gemini-2.5", label: "Gemini 2.5", config: { mode: "levels", levels: ["off", "low", "medium", "high"], switch: { kind: "budget-zero" }, intensity: { kind: "budget" } } },
-    { id: "deepseek", label: "DeepSeek", config: { mode: "levels", levels: ["off", "low", "high", "max"], switch: { kind: "thinking-type" }, intensity: { kind: "effort", field: "reasoning_effort" } } },
-    { id: "qwen-hybrid", label: "Qwen 混合思考", config: { mode: "toggle", levels: ["off", "medium"], switch: { kind: "enable-flag" }, intensity: { kind: "none" } } },
-    { id: "qwen-budget", label: "Qwen 预算", config: { mode: "levels", levels: ["off", "low", "medium", "high"], switch: { kind: "enable-flag" }, intensity: { kind: "budget", field: "thinking_budget" } } },
-    { id: "thinking-type-toggle", label: "豆包 / Kimi / GLM 开关", config: { mode: "toggle", levels: ["off", "medium"], switch: { kind: "thinking-type" }, intensity: { kind: "none" } } },
-    { id: "openrouter", label: "OpenRouter", config: { mode: "levels", levels: ["off", "minimal", "low", "medium", "high", "max"], switch: { kind: "effort-none" }, intensity: { kind: "effort", field: "reasoning.effort" } } },
-    { id: "model-suffix", label: "模型名后缀", config: { mode: "toggle", levels: ["off", "medium"], default: "off", switch: { kind: "omit" }, intensity: { kind: "model-suffix", values: { medium: "-thinking" } } } },
-];
-
-function buildTextThinkingConfig(current: Record<string, any> | undefined): Record<string, any> | undefined {
-    if (!current || typeof current !== "object") return undefined;
-    const presetId = String(current.preset || "").trim();
-    const preset = thinkingPresets.find((item) => item.id === presetId);
-    if (preset) {
-        return { preset: preset.id, ...preset.config, ...Object.fromEntries(Object.entries(current).filter(([key]) => key !== "preset")) };
-    }
-    const mode = String(current.mode || "").trim();
-    if (!mode) return undefined;
-    return { ...current, mode };
 }
 
 export function CapabilityConfigForm({ section, capability, protocol, modelKey, token, valueText, videoModes, videoOutputs, protocolImageParameters, onChangeText }: Props) {
@@ -1054,18 +1028,13 @@ export function CapabilityConfigForm({ section, capability, protocol, modelKey, 
                                 onChange={(value) => patch((draft) => setPath(draft, ["text", "maxOutputTokens"], value))}
                             />
                             <div className="admin-model-editor-field-span">
-                                <Field label="思考预设">
-                                    <Select
-                                        allowClear
-                                        placeholder="不启用思考"
-                                        value={(getPath(config, ["text", "thinking", "preset"], "") as string) || undefined}
-                                        options={thinkingPresets.map((item) => ({ label: item.label, value: item.id }))}
-                                        onChange={(value) => {
-                                            const preset = thinkingPresets.find((item) => item.id === value);
-                                            patch((draft) => setPath(draft, ["text", "thinking"], buildTextThinkingConfig(preset ? { preset: preset.id, ...preset.config } : undefined)));
-                                        }}
-                                    />
-                                </Field>
+                                <TextThinkingEditor
+                                    value={getPath(config, ["text", "thinking"], undefined) as import("./text-thinking-presets").TextThinkingConfig | undefined}
+                                    onChange={(thinking) => patch((draft) => {
+                                        if (thinking) setPath(draft, ["text", "thinking"], buildTextThinkingConfig(thinking));
+                                        else setPath(draft, ["text", "thinking"], undefined);
+                                    })}
+                                />
                             </div>
                         </div>
                     </div>

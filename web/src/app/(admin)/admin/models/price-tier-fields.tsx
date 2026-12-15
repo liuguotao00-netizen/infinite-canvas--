@@ -23,7 +23,7 @@ type Props = {
 
 type SelectorDraft = Record<string, string | undefined>;
 
-const VIDEO_KEYS = new Set(["resolution", "ratio", "operation", "videoGenerateAudio", "fpsBand"]);
+const VIDEO_KEYS = new Set(["vquality", "size", "operation", "videoGenerateAudio", "fpsBand", "videoSeconds", "imageCount"]);
 const IMAGE_HOST_KEYS = new Set(["size", "quality", "imageResolution"]);
 const VIDEO_OPERATIONS = [
     { label: "任意方式", value: "*" },
@@ -133,10 +133,10 @@ function PriceTierSelectorFields({
                             <Select className="min-w-[160px]" value={draft.operation || "*"} options={videoOperations.length ? optionStar(videoOperations) : VIDEO_OPERATIONS} onChange={(value) => commit({ operation: value })} />
                         </Form.Item>
                         <Form.Item label="分辨率" className="min-w-[140px] mb-0">
-                            <Select className="min-w-[140px]" value={draft.resolution || "*"} options={optionStar(videoResolutions, "任意分辨率")} onChange={(value) => commit({ resolution: value === "*" ? "" : value })} />
+                            <Select className="min-w-[140px]" value={draft.vquality || draft.resolution || "*"} options={optionStar(videoResolutions, "任意分辨率")} onChange={(value) => commit({ vquality: value === "*" ? "" : value, resolution: "" })} />
                         </Form.Item>
                         <Form.Item label="画幅" className="min-w-[140px] mb-0">
-                            <Select className="min-w-[140px]" value={draft.ratio || "*"} options={optionStar(videoRatios, "任意画幅")} onChange={(value) => commit({ ratio: value === "*" ? "" : value })} />
+                            <Select className="min-w-[140px]" value={draft.size || draft.ratio || "*"} options={optionStar(videoRatios, "任意画幅")} onChange={(value) => commit({ size: value === "*" ? "" : value, ratio: "" })} />
                         </Form.Item>
                         <Form.Item label="生成音频" className="min-w-[140px] mb-0">
                             <Select
@@ -195,9 +195,23 @@ function PriceTierSelectorFields({
                             </Form.Item>
                         ) : null}
                         {!pricingFields.length ? (
-                            <Form.Item label="图片分辨率" className="min-w-[140px] mb-0">
-                                <Select className="min-w-[140px]" value={draft.imageResolution || "*"} options={optionStar(imageResolutions.length ? imageResolutions : [...IMAGE_RESOLUTIONS], "任意分辨率")} onChange={(value) => commit({ imageResolution: value === "*" ? "" : value })} />
-                            </Form.Item>
+                            <>
+                                <Form.Item label="图片分辨率" className="min-w-[140px] mb-0">
+                                    <Select className="min-w-[140px]" value={draft.imageResolution || "*"} options={optionStar(imageResolutions.length ? imageResolutions : [...IMAGE_RESOLUTIONS], "任意分辨率")} onChange={(value) => commit({ imageResolution: value === "*" ? "" : value })} />
+                                </Form.Item>
+                                <Form.Item label="生成方式" className="min-w-[160px] mb-0">
+                                    <Select
+                                        className="min-w-[160px]"
+                                        value={draft.operation || "*"}
+                                        options={[
+                                            { label: "任意", value: "*" },
+                                            { label: "文生图", value: "text_to_image" },
+                                            { label: "图生图", value: "image_to_image" },
+                                        ]}
+                                        onChange={(value) => commit({ operation: value === "*" ? "" : value })}
+                                    />
+                                </Form.Item>
+                            </>
                         ) : null}
                     </Flex>
                 )

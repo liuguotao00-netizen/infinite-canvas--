@@ -7,10 +7,16 @@ import { fetchAdminFeatureAvailability, saveAdminFeatureAvailability, type Featu
 import { useUserStore } from "@/stores/use-user-store";
 
 const emptyFeatures: FeatureAvailability = {
-    frontendModelsEnabled: false,
     customChannelsEnabled: true,
     creditsEnabled: true,
 };
+
+function featureState(features: FeatureAvailability): FeatureAvailability {
+    return {
+        customChannelsEnabled: features.customChannelsEnabled,
+        creditsEnabled: features.creditsEnabled,
+    };
+}
 
 export default function AdminFeaturesPage() {
     const { message } = App.useApp();
@@ -24,7 +30,7 @@ export default function AdminFeaturesPage() {
         let active = true;
         void fetchAdminFeatureAvailability(token)
             .then(({ features: next }) => {
-                if (active) setFeatures(next);
+                if (active) setFeatures(featureState(next));
             })
             .catch((error) => {
                 if (active) message.error(error instanceof Error ? error.message : "读取功能开关失败");
@@ -42,7 +48,7 @@ export default function AdminFeaturesPage() {
         setSaving(true);
         try {
             const { features: next } = await saveAdminFeatureAvailability(token, features);
-            setFeatures(next);
+            setFeatures(featureState(next));
             message.success("功能开关已保存");
         } catch (error) {
             message.error(error instanceof Error ? error.message : "保存功能开关失败");
@@ -55,12 +61,8 @@ export default function AdminFeaturesPage() {
         <Card title="功能开关" style={{ maxWidth: 720 }}>
             <Space direction="vertical" size={16} style={{ width: "100%" }}>
                 <Typography.Paragraph type="secondary" style={{ marginBottom: 0 }}>
-                    默认关闭「前台模型」：创作端与影策一致，读取系统渠道 model-catalog 及整包 capabilityConfig。开启后改为逻辑模型目录。自定义渠道和算力计费关闭后，对应请求会被拒绝。
+                    创作端读取系统渠道 model-catalog。自定义渠道和算力计费关闭后，对应请求会被拒绝。
                 </Typography.Paragraph>
-                <label style={{ display: "flex", justifyContent: "space-between", gap: 16 }}>
-                    <span>前台模型</span>
-                    <Switch checked={features.frontendModelsEnabled} disabled={loading || saving} onChange={(checked) => setFeatures((current) => ({ ...current, frontendModelsEnabled: checked }))} />
-                </label>
                 <label style={{ display: "flex", justifyContent: "space-between", gap: 16 }}>
                     <span>自定义渠道</span>
                     <Switch checked={features.customChannelsEnabled} disabled={loading || saving} onChange={(checked) => setFeatures((current) => ({ ...current, customChannelsEnabled: checked }))} />
