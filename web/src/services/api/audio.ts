@@ -3,13 +3,16 @@ import axios from "axios";
 import { LOGIN_REQUIRED_MESSAGE, requireGenerationAuth, usesAccountProxy } from "@/lib/auth-gate";
 import { audioMimeType } from "@/lib/audio-generation";
 import { type GrokTtsVoice } from "@/lib/grok-tts";
-import { isMimoVoiceCloneModel, isMimoVoiceDesignModel } from "@/lib/mimo-tts";
 import { type MiniMaxTtsVoice } from "@/lib/minimax-tts";
-import { resolveMediaUrl, uploadMediaFile, uploadRemoteMediaToServer, type UploadedFile } from "@/services/file-storage";
+import { uploadMediaFile, uploadRemoteMediaToServer, type UploadedFile } from "@/services/file-storage";
 import { autoSyncToCloud } from "@/services/image-storage";
+import { isMimoVoiceCloneModel } from "@/lib/mimo-tts";
+import { isDoubaoAudioModel } from "@/lib/model-selection";
+import type { CanvasNodeMetadata } from "@/app/(user)/canvas/types";
 import { channelIdForActiveModel, withResolvedChannelMode, type AiConfig } from "@/stores/use-config-store";
 import { useUserStore } from "@/stores/use-user-store";
 import type { ReferenceAudio } from "@/types/media";
+import type { ReferenceImage } from "@/types/image";
 
 export type CanvasAudioTask = {
     id: string;
@@ -28,7 +31,16 @@ export type CanvasAudioTask = {
     error?: { message?: string };
     error_detail?: string;
 };
-export type CanvasAudioTaskOptions = { nodeId?: string; sourceId?: string; clientTaskId?: string; signal?: AbortSignal; onServerTask?: () => void };
+export type CanvasAudioTaskOptions = {
+    nodeId?: string;
+    sourceId?: string;
+    clientTaskId?: string;
+    signal?: AbortSignal;
+    onServerTask?: () => void;
+    referenceImages?: ReferenceImage[];
+    referenceAudios?: ReferenceAudio[];
+    metadata?: Pick<CanvasNodeMetadata, "referenceAudioNodeId" | "mimoVoiceCloneAudioNodeId">;
+};
 
 type MiniMaxVoicesResponse = { code?: number; msg?: string; system_voice?: MiniMaxTtsVoice[]; base_resp?: { status_code?: number; status_msg?: string } };
 const grokTtsVoiceRequests = new Map<string, Promise<GrokTtsVoice[]>>();
@@ -93,7 +105,45 @@ export async function storeGeneratedAudio(blob: Blob, format = "mp3"): Promise<U
     return uploadMediaFile(audio, "audio");
 }
 
-export async function createCanvasAudioTask(config: AiConfig, prompt: string, options: CanvasAudioTaskOptions = {}, referenceAudio?: ReferenceAudio): Promise<CanvasAudioTask> {
+function taskMediaPayload(item: { url?: string; dataUrl?: string; storageKey?: string }) {
+    return { url: item.url, dataUrl: item.dataUrl, storageKey: item.storageKey };
+}
+
+/** 与影策 canvasAudioTaskInput 一致的提示词整理（豆包参考音频 / 参考图片）。 */
+export function canvasAudioSubmitPrompt(config: AiConfig, prompt: string, imageCount: number, audioCount: number) {
+    if ((config.audioMode || "tts") === "tts") return prompt;
+    const model = (config.model || config.audioModel).trim();
+    if (!isDoubaoAudioModel(config, model)) return prompt;
+    if (imageCount > 0) {
+        return prompt
+            .replace(/@(图片|音频|视频|绘图|角色|文本)\d+/g, " ")
+            .replace(/[ \t]{2,}/g, " ")
+            .trim();
+    }
+    if (audioCount <= 0) return prompt;
+    const next = prompt.replace(/@音频(\d+)/g, "@Audio$1");
+    const missing = Array.from({ length: audioCount }, (_, index) => `@Audio${index + 1}`).filter((marker) => !next.includes(marker));
+    return missing.length ? `${missing.join(" ")} ${next}` : next;
+}
+
+/** 多路参考时按节点 metadata 选定；MiMo 克隆仅允许一路参考。 */
+export function resolveCanvasAudioReferences(config: AiConfig, metadata: Pick<CanvasNodeMetadata, "referenceAudioNodeId" | "mimoVoiceCloneAudioNodeId"> | undefined, references: ReferenceAudio[]) {
+    if (!references.length) return [];
+    const model = (config.model || config.audioModel).trim();
+    const selectedId = metadata?.referenceAudioNodeId || metadata?.mimoVoiceCloneAudioNodeId || "";
+    if (selectedId) {
+        const selected = references.find((item) => item.id === selectedId);
+        if (selected) return [selected];
+    }
+    if (references.length === 1) return references;
+    if (isMimoVoiceCloneModel(model)) {
+        if (!references.length) throw new Error("请连接参考音频节点");
+        throw new Error("已连接多个音频节点，请在音频设置中选择参考音频");
+    }
+    return references;
+}
+
+export async function createCanvasAudioTask(config: AiConfig, prompt: string, options: CanvasAudioTaskOptions = {}): Promise<CanvasAudioTask> {
     const model = (config.model || config.audioModel).trim();
     if (!usesAccountProxy()) throw new Error(LOGIN_REQUIRED_MESSAGE);
     assertAudioConfig(config, model);
@@ -102,7 +152,7 @@ export async function createCanvasAudioTask(config: AiConfig, prompt: string, op
     const channelMode = resolveChannelMode(resolved);
     options.signal?.throwIfAborted();
     options.onServerTask?.();
-    const { backendProviderConfig, createGenerationTask, logicalModelIdForConfig } = await import("@/services/api/generation-task");
+    const { backendProviderConfig, createGenerationTask } = await import("@/services/api/generation-task");
     const token = useUserStore.getState().token || "";
     let maxChargeMicrocredits: number | undefined;
     if (channelMode !== "local") {
@@ -117,23 +167,22 @@ export async function createCanvasAudioTask(config: AiConfig, prompt: string, op
         });
         if (maxChargeMicrocredits == null || maxChargeMicrocredits < 0) throw new Error("无法获取有效报价，请检查模型价档后重试");
     }
-    // 朗读文本留在 input 顶层；供应商凭证与音色参数在 input.config。
+    const audioMode = resolved.audioMode || "tts";
+    const referenceImages = (options.referenceImages || []).map(taskMediaPayload).filter((item) => item.storageKey || item.url || item.dataUrl);
+    let referenceAudios = resolveCanvasAudioReferences(resolved, options.metadata, options.referenceAudios || []).map(taskMediaPayload).filter((item) => item.storageKey || item.url || item.dataUrl);
+    if (audioMode === "tts") referenceAudios = [];
+    const submitPrompt = canvasAudioSubmitPrompt(resolved, prompt, referenceImages.length, referenceAudios.length);
     const input: Record<string, unknown> = {
-        input: prompt,
+        mode: "audio",
+        prompt: submitPrompt,
         config: backendProviderConfig(resolved, "audio"),
+        ...(referenceImages.length ? { referenceImages } : {}),
+        ...(referenceAudios.length ? { referenceAudios } : {}),
     };
-    if (isMimoVoiceCloneModel(model)) {
-        input.mimo_voice_clone_audio = await referenceAudioDataUrl(referenceAudio);
-    }
-    if (isMimoVoiceDesignModel(model) && resolved.mimoVoiceDesignPrompt?.trim()) {
-        input.mimo_voice_design_prompt = resolved.mimoVoiceDesignPrompt.trim();
-    }
-    const logicalModelId = logicalModelIdForConfig(resolved, model);
     const created = await createGenerationTask({
         type: "canvas_audio",
         operation: "audio",
-        ...(logicalModelId ? { logicalModelId } : {}),
-        prompt,
+        prompt: submitPrompt,
         sourceId: options.sourceId || "",
         nodeId: options.nodeId || "",
         clientTaskId: options.clientTaskId || "",
@@ -157,40 +206,6 @@ async function syncGeneratedAudio(task: CanvasAudioTask, resultId = task.started
     if (task.status !== "completed" || !url || task.storageKey) return task;
     const media = await autoSyncToCloud(`audio:${task.id}:${resultId}`, () => uploadRemoteMediaToServer(url, "media"));
     return media ? { ...task, url: media.url, audio_url: media.url, storageKey: media.storageKey, bytes: media.bytes, mimeType: media.mimeType } : task;
-}
-
-async function referenceAudioDataUrl(referenceAudio?: ReferenceAudio) {
-    if (!referenceAudio) throw new Error("请连接并选择参考音频节点");
-    const url = await resolveMediaUrl(referenceAudio.storageKey, referenceAudio.url);
-    if (!url) throw new Error("参考音频不可用");
-    const response = await fetch(url);
-    if (!response.ok) throw new Error(`读取参考音频失败（${response.status}）`);
-    const blob = await response.blob();
-    const mimeType = normalizeCloneMimeType(blob.type) || normalizeCloneMimeType(referenceAudio.type);
-    if (!mimeType) throw new Error("参考音频仅支持 MP3 或 WAV");
-    const base64 = await blobToBase64(blob);
-    if (base64.length > 10 * 1024 * 1024) throw new Error("参考音频 Base64 编码后不能超过 10MB");
-    return `data:${mimeType};base64,${base64}`;
-}
-
-function normalizeCloneMimeType(value: string) {
-    const type = value.trim().toLowerCase().split(";")[0];
-    if (type === "audio/mpeg" || type === "audio/mp3") return "audio/mpeg";
-    if (type === "audio/wav" || type === "audio/x-wav" || type === "audio/wave") return "audio/wav";
-    return "";
-}
-
-function blobToBase64(blob: Blob) {
-    return new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onerror = () => reject(new Error("读取参考音频失败"));
-        reader.onload = () => {
-            const value = typeof reader.result === "string" ? reader.result : "";
-            const separator = value.indexOf(",");
-            resolve(separator >= 0 ? value.slice(separator + 1) : value);
-        };
-        reader.readAsDataURL(blob);
-    });
 }
 
 function assertAudioConfig(config: AiConfig, model: string) {

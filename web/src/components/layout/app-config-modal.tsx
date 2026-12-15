@@ -365,7 +365,7 @@ export function AppPreferencesPanel({ active }: { active: boolean }) {
                                 </Form.Item>
                                 {isMimoVoiceDesignModel(config.audioModel) ? (
                                     <Form.Item label="默认音色描述" className="mb-4">
-                                        <Input value={config.mimoVoiceDesignPrompt} placeholder="例如：年轻女性，声音清亮自然，有亲和力。" onChange={(event) => updateConfig("mimoVoiceDesignPrompt", event.target.value)} />
+                                        <Input value={config.audioInstructions} placeholder="例如：年轻女性，声音清亮自然，有亲和力。" onChange={(event) => updateConfig("audioInstructions", event.target.value)} />
                                     </Form.Item>
                                 ) : null}
                                 <Form.Item label="默认音频格式" className="mb-4">

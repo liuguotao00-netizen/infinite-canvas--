@@ -493,7 +493,6 @@ export type AdminPublicModelChannelInfo = {
         available?: boolean;
         displayName?: string;
         channelLabel?: string;
-        logicalModelId?: string;
     }>;
     timeout: number;
     enabled: boolean;
@@ -530,7 +529,6 @@ export type AdminPublicSettings = {
     /** 普通用户插件中心；缺省 true。管理员不受限。 */
     pluginCenterEnabled?: boolean;
     features?: {
-        frontendModelsEnabled: boolean;
         customChannelsEnabled: boolean;
         creditsEnabled: boolean;
     };
@@ -1323,23 +1321,6 @@ export type AdminImagePricing = {
     outputTiers: AdminImagePriceTier[];
 };
 
-import {
-    normalizeAdminLogicalModel,
-    type AdminLogicalModel,
-    type ModelRequestIntent,
-    type RouteSimulationResult,
-} from "@/services/api/logical-models";
-
-export type {
-    AdminLogicalModel,
-    AdminLogicalModelPriceTier,
-    AdminLogicalRoute as AdminLogicalModelRoute,
-    CapabilitySpec,
-    ModelRequestIntent as LogicalModelSimulateIntent,
-    RouteSimulationCandidate,
-    RouteSimulationResult,
-} from "@/services/api/logical-models";
-
 export type AdminCreditPolicy = {
     defaultMultiplierBasisPoints: number;
     modelMultiplierBasisPoints: Record<string, number>;
@@ -1360,44 +1341,11 @@ export type AdminFinanceKPI = {
     profitMargin?: number | null;
 };
 
-export async function fetchAdminLogicalModels(token: string, includeDisabled = true) {
-    const items = await apiGet<AdminLogicalModel[]>("/api/admin/logical-models", { includeDisabled: includeDisabled ? "1" : "0" }, token);
-    return Array.isArray(items) ? items.filter(Boolean).map(normalizeAdminLogicalModel) : [];
-}
-
-export async function fetchAdminLogicalModel(token: string, id: string) {
-    const item = await apiGet<AdminLogicalModel>(`/api/admin/logical-models/${encodeURIComponent(id)}`, undefined, token);
-    return normalizeAdminLogicalModel(item);
-}
-
-export async function saveAdminLogicalModel(token: string, item: AdminLogicalModel) {
-    const saved = await apiPost<AdminLogicalModel>("/api/admin/logical-models", item, token);
-    return normalizeAdminLogicalModel(saved);
-}
-
-export async function deleteAdminLogicalModel(token: string, id: string) {
-    return apiDelete<boolean>(`/api/admin/logical-models/${encodeURIComponent(id)}`, token);
-}
-
-/** 影策硬切后为 no-op：仅失效路由目录缓存，不再按渠道聚合新建前台模型。 */
-export async function syncAdminLogicalModels(token: string) {
-    const result = await apiPost<{ created: number; items: AdminLogicalModel[] }>("/api/admin/logical-models/sync", {}, token);
-    return {
-        created: Number(result?.created) || 0,
-        items: Array.isArray(result?.items) ? result.items.filter(Boolean).map(normalizeAdminLogicalModel) : [],
-    };
-}
-
-export async function simulateAdminLogicalModel(token: string, id: string, intent: ModelRequestIntent) {
-    return apiPost<RouteSimulationResult>(`/api/admin/logical-models/${encodeURIComponent(id)}/simulate`, intent, token);
-}
-
 export async function fetchAdminCreditPolicy(token: string) {
     return apiGet<AdminCreditPolicy>("/api/admin/credit-policy", undefined, token);
 }
 
 export type FeatureAvailability = {
-    frontendModelsEnabled: boolean;
     customChannelsEnabled: boolean;
     creditsEnabled: boolean;
 };

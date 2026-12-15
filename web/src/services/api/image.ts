@@ -295,7 +295,7 @@ export async function createCanvasImageTask(config: AiConfig & { seedIndex?: num
     const channelMode = resolveChannelMode(resolved);
     options.signal?.throwIfAborted();
     options.onServerTask?.();
-    const { backendProviderConfig, createGenerationTask, logicalModelIdForConfig } = await import("@/services/api/generation-task");
+    const { backendProviderConfig, createGenerationTask } = await import("@/services/api/generation-task");
     const token = useUserStore.getState().token || "";
     let maxChargeMicrocredits: number | undefined;
     if (channelMode !== "local") {
@@ -314,11 +314,11 @@ export async function createCanvasImageTask(config: AiConfig & { seedIndex?: num
         });
         if (maxChargeMicrocredits == null || maxChargeMicrocredits < 0) throw new ImageRequestError("无法获取有效报价，请检查模型价档后重试", null);
     }
-    const logicalModelId = logicalModelIdForConfig(resolved, resolved.model);
+    const contentRefs = references.filter((item) => item.role !== "mask");
+    const maskItem = options.mask || references.find((item) => item.role === "mask");
     const created = await createGenerationTask({
         type: "canvas_image",
-        operation: "image",
-        ...(logicalModelId ? { logicalModelId } : {}),
+        operation: contentRefs.length ? "image_to_image" : "text_to_image",
         prompt,
         source: options.source || "canvas",
         sourceId: options.sourceId || "",
@@ -326,14 +326,16 @@ export async function createCanvasImageTask(config: AiConfig & { seedIndex?: num
         clientTaskId: options.clientTaskId || "",
         ...(maxChargeMicrocredits != null ? { maxChargeMicrocredits } : {}),
         input: {
-            references: references.filter((item) => item.role !== "mask").map((item) => ({
+            mode: "image",
+            prompt,
+            referenceImages: contentRefs.map((item) => ({
                 url: item.url,
                 dataUrl: item.dataUrl,
                 storageKey: item.storageKey,
             })),
-            ...(options.mask || references.find((item) => item.role === "mask")
+            ...(maskItem
                 ? {
-                      mask: ((item) => ({ url: item.url, dataUrl: item.dataUrl, storageKey: item.storageKey }))(options.mask || references.find((item) => item.role === "mask")!),
+                      mask: { url: maskItem.url, dataUrl: maskItem.dataUrl, storageKey: maskItem.storageKey },
                   }
                 : {}),
             config: backendProviderConfig({ ...resolved, count: "1" }, "image"),
@@ -357,7 +359,20 @@ export async function pollCanvasImageTaskStatus(taskId: string, signal?: AbortSi
 }
 
 
-export async function requestImageQuestion(config: AiConfig, messages: ChatCompletionMessage[], onDelta: (text: string) => void, signal?: AbortSignal) {
+type CanvasTextTaskExtras = {
+    referenceImages?: Array<{ url?: string; dataUrl?: string; storageKey?: string }>;
+    referenceVideos?: Array<{ url?: string; dataUrl?: string; storageKey?: string }>;
+    source?: string;
+    sourceId?: string;
+    nodeId?: string;
+    clientTaskId?: string;
+};
+
+function taskMediaReferencePayload(ref: { url?: string; dataUrl?: string; storageKey?: string }) {
+    return { url: ref.url, dataUrl: ref.dataUrl, storageKey: ref.storageKey };
+}
+
+export async function requestImageQuestion(config: AiConfig, messages: ChatCompletionMessage[], onDelta: (text: string) => void, signal?: AbortSignal, extras?: CanvasTextTaskExtras) {
     signal?.throwIfAborted();
     const history = withSystemMessage(config, messages);
     const system = history.find((message) => message.role === "system");
@@ -372,6 +387,12 @@ export async function requestImageQuestion(config: AiConfig, messages: ChatCompl
             systemPrompt,
             textHistory: history,
             signal,
+            ...(extras?.referenceImages?.length ? { referenceImages: extras.referenceImages.map(taskMediaReferencePayload) } : {}),
+            ...(extras?.referenceVideos?.length ? { referenceVideos: extras.referenceVideos.map(taskMediaReferencePayload) } : {}),
+            ...(extras?.source ? { source: extras.source } : {}),
+            ...(extras?.sourceId ? { sourceId: extras.sourceId } : {}),
+            ...(extras?.nodeId ? { nodeId: extras.nodeId } : {}),
+            ...(extras?.clientTaskId ? { clientTaskId: extras.clientTaskId } : {}),
             // runCanvasTextTask 回调是累计全文。
             onTextDelta: (fullText) => {
                 streamed = fullText || "";

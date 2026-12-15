@@ -1632,7 +1632,7 @@ function WorkbenchPanel({
                                     if (channelId) updateConfig("videoChannelId", channelId);
                                     const defaults = applyModelSelection(config, value, channelId, "video");
                                     (Object.entries(defaults) as Array<[keyof AiConfig, AiConfig[keyof AiConfig]]>).forEach(([key, next]) => updateConfig(key, next));
-                                }} capability="video" className="canvas-compact-control !h-11 !rounded-xl" onMissingConfig={() => openConfigDialog(false)} fullWidth />
+                                }} capability="video" className="canvas-compact-control !h-11 !rounded-xl" showSelectedPrice={false} onMissingConfig={() => openConfigDialog(false)} fullWidth />
                             </label>
                             <QuickSelect label="清晰度" value={normalizeVideoResolutionValue(config.vquality)} options={resolutionChoices} onChange={(value) => {
                                 updateConfig("vquality", value.endsWith("p") || /k$/i.test(value) ? value : `${value}p`);
@@ -1937,7 +1937,7 @@ function GenerationSettings({ config, model, updateConfig, openConfigDialog }: {
                     if (channelId) updateConfig("videoChannelId", channelId);
                     const defaults = applyModelSelection(config, value, channelId, "video");
                     (Object.entries(defaults) as Array<[keyof AiConfig, AiConfig[keyof AiConfig]]>).forEach(([key, next]) => updateConfig(key, next));
-                }} capability="video" fullWidth onMissingConfig={() => openConfigDialog(false)} />
+                }} capability="video" fullWidth showSelectedPrice={false} onMissingConfig={() => openConfigDialog(false)} />
             </WorkbenchSection>
             <VideoSettingsPanel config={config} modelName={model} onConfigChange={(key, value) => updateConfig(key, value)} theme={theme} showTitle={false} className="space-y-3" />
         </div>

@@ -4,7 +4,7 @@ import { ContractAudioSettingsPanel } from "@/components/contract-audio-settings
 import { type CanvasTheme } from "@/lib/canvas-theme";
 import type { AiConfig } from "@/stores/use-config-store";
 
-export type AudioSettingKey = "audioVoice" | "audioFormat" | "audioSpeed" | "audioInstructions" | "audioMode" | "mimoVoiceDesignPrompt";
+export type AudioSettingKey = "audioVoice" | "audioFormat" | "audioSpeed" | "audioInstructions" | "audioMode";
 
 type VoiceBinding = { characterNodeId: string; audioNodeId: string };
 

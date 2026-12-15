@@ -35,7 +35,7 @@ export async function apiGet<T>(url: string, params?: ApiParams, token?: string)
     });
 }
 
-export async function apiPost<T>(url: string, body?: unknown, token?: string): Promise<T> {
+export async function apiPost<T>(url: string, body?: unknown, token?: string, signal?: AbortSignal): Promise<T> {
     return apiRequest<T>({
         url,
         method: "POST",
@@ -44,6 +44,7 @@ export async function apiPost<T>(url: string, body?: unknown, token?: string): P
             "Content-Type": "application/json",
             ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
+        signal,
     });
 }
 
@@ -107,7 +108,7 @@ async function refreshAccessToken(): Promise<string> {
 
 type ApiMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
-function withLatestToken(config: { url: string; method: ApiMethod; params?: ApiParams; data?: unknown; headers?: Record<string, string> }) {
+function withLatestToken(config: { url: string; method: ApiMethod; params?: ApiParams; data?: unknown; headers?: Record<string, string>; signal?: AbortSignal }) {
     const headers = config.headers;
     if (!headers?.Authorization) return config;
     const token = useUserStore.getState().token || localStorage.getItem(AUTH_TOKEN_KEY) || "";
@@ -121,7 +122,7 @@ function withLatestToken(config: { url: string; method: ApiMethod; params?: ApiP
     };
 }
 
-async function apiRequest<T>(config: { url: string; method: "GET" | "POST" | "PUT" | "DELETE"; params?: ApiParams; data?: unknown; headers?: Record<string, string> }, retried = false): Promise<T> {
+async function apiRequest<T>(config: { url: string; method: "GET" | "POST" | "PUT" | "DELETE"; params?: ApiParams; data?: unknown; headers?: Record<string, string>; signal?: AbortSignal }, retried = false): Promise<T> {
     if (!isAuthEndpoint(config.url)) {
         await whenAuthReady();
         config = withLatestToken(config);
@@ -136,9 +137,13 @@ async function apiRequest<T>(config: { url: string; method: "GET" | "POST" | "PU
             paramsSerializer: { serialize: (params) => serializeApiParams(params as ApiParams).toString() },
             data: config.data,
             headers: config.headers,
+            signal: config.signal,
             validateStatus: () => true,
         });
-    } catch {
+    } catch (err) {
+        if (config.signal?.aborted || axios.isCancel(err) || (axios.isAxiosError(err) && err.code === "ERR_CANCELED")) {
+            throw err;
+        }
         throw new Error("接口连接失败，请确认后端服务已启动");
     }
 

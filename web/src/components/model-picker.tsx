@@ -110,7 +110,27 @@ export function ModelPicker({ config, value, channelId, capability, onChange, cl
     const draftCapable = Boolean(capability === "video" && current && videoSupportsDraftFinalize(catalogVideoCapability(config, current, channelId || currentOption?.channelId)));
     const currentLabel = currentOption?.label || current;
     const currentValue = current && currentOption ? currentOption.key : "";
-    const quoteRequest = useMemo(() => (showSelectedPrice && creditsEnabled && current ? systemModelQuoteRequest({ ...config, model: current, ...(capability === "image" ? { imageModel: current, imageChannelId: channelId || config.imageChannelId } : capability === "video" ? { videoModel: current, videoChannelId: channelId || config.videoChannelId } : {}) }, current, capability) : undefined), [capability, channelId, config, creditsEnabled, current, showSelectedPrice]);
+    const quoteRequest = useMemo(() => {
+        if (!showSelectedPrice || !creditsEnabled || !current) return undefined;
+        const selectedChannelId = channelId || (capability === "image" ? config.imageChannelId : capability === "video" ? config.videoChannelId : capability === "audio" ? config.audioChannelId : config.textChannelId);
+        return systemModelQuoteRequest(
+            {
+                ...config,
+                model: current,
+                ...(capability === "image"
+                    ? { imageModel: current, imageChannelId: selectedChannelId }
+                    : capability === "video"
+                      ? { videoModel: current, videoChannelId: selectedChannelId }
+                      : capability === "audio"
+                        ? { audioModel: current, audioChannelId: selectedChannelId }
+                        : { textModel: current, textChannelId: selectedChannelId }),
+            },
+            current,
+            capability,
+        );
+    }, [capability, channelId, config, creditsEnabled, current, showSelectedPrice]);
+    // 与影策对齐：用序列化 key 挡掉 config 对象引用抖动，避免每帧重报。
+    const quoteRequestKey = JSON.stringify(quoteRequest || null);
     const currentTiers = useMemo(() => (current ? (catalogPriceTiersForModel(config, current, channelId || currentOption?.channelId) as ModelPriceTier[]) : []), [channelId, config, current, currentOption?.channelId]);
     const selectedPriceLabel = routeQuote ? `${(routeQuote.amountMicrocredits / 1_000_000).toLocaleString("zh-CN", { maximumFractionDigits: 6 })} 积分` : currentOption?.priceSummary || "";
     const tokenRuleTitle = currentTiers.flatMap((tier) => (tier.tokenPriceRules || []).map((rule) => tokenPriceRuleDescription(rule))).filter(Boolean).join("；");
@@ -125,19 +145,17 @@ export function ModelPicker({ config, value, channelId, capability, onChange, cl
             setRouteQuote(undefined);
             return;
         }
-        let cancelled = false;
+        const controller = new AbortController();
         setRouteQuote(undefined);
-        quoteModel(quoteRequest, token)
-            .then((payload) => {
-                if (!cancelled) setRouteQuote(payload.quote);
-            })
+        quoteModel(quoteRequest, token, controller.signal)
+            .then((payload) => setRouteQuote(payload.quote))
             .catch(() => {
-                if (!cancelled) setRouteQuote(undefined);
+                if (!controller.signal.aborted) setRouteQuote(undefined);
             });
-        return () => {
-            cancelled = true;
-        };
-    }, [creditsEnabled, quoteRequest, showSelectedPrice, token]);
+        return () => controller.abort();
+        // quoteRequestKey 捕获完整规范化请求，避免对象引用变化重复报价。
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [creditsEnabled, quoteRequestKey, showSelectedPrice, token]);
 
     useEffect(() => {
         const closeOtherPicker = (event: Event) => {

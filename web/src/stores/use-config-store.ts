@@ -8,15 +8,8 @@ import { persist } from "zustand/middleware";
 import { CLOUD_CONFIG_MANAGED_MESSAGE } from "@/lib/auth-gate";
 import type { ModelChannelProtocol } from "@/lib/model-channel";
 import type { AdminPublicModelChannelInfo, PublicSettings } from "@/services/api/admin";
-import {
-    listPublicLogicalModels,
-    stringDefaultOptions,
-    type CapabilitySpec,
-    type PublicLogicalModel,
-    type PublicLogicalModelPriceTier,
-} from "@/services/api/logical-models";
+import { stringDefaultOptions } from "@/services/api/logical-models";
 import { defaultImageParamsForModel } from "@/lib/model-image-capability";
-import { enrichImageCapabilitySpec, projectCapabilityConfigFromSpec } from "@/lib/project-capability-config";
 import { fetchModelCatalog, type ModelCatalogResponse, type PublicCatalogPriceTier } from "@/services/api/model-catalog";
 
 export type CatalogModelCost = {
@@ -24,20 +17,13 @@ export type CatalogModelCost = {
     capability: string;
     protocol?: string;
     capabilityConfig?: Record<string, unknown>;
-    /** 仅 frontendModelsEnabled 时存在；渠道目录 SKU 走 capabilityConfig（影策 A）。 */
-    logicalCapabilitySpec?: CapabilitySpec;
-    logicalCapabilityProfiles?: CapabilitySpec[];
     defaultOptions?: Record<string, string>;
-    logicalPriceTiers?: Array<PublicLogicalModelPriceTier | PublicCatalogPriceTier>;
+    logicalPriceTiers?: PublicCatalogPriceTier[];
     displayPrice?: number;
     priceLabel?: string;
     available?: boolean;
     displayName?: string;
     channelLabel?: string;
-    logicalModelId?: string;
-    pricePolicy?: string;
-    billingMode?: string;
-    referenceVideoBilling?: boolean;
 };
 import { apiGet } from "@/services/api/request";
 import { useAccountCenterStore } from "@/stores/use-account-center-store";
@@ -221,62 +207,6 @@ type ConfigStore = {
     setConfigDialogOpen: (isOpen: boolean) => void;
     clearPromptContinue: () => void;
 };
-
-export const FRONTEND_MODELS_CHANNEL_ID = "frontend-models";
-
-function mergeLogicalModelsIntoSettings(
-    modelChannel: PublicSettings["modelChannel"],
-    models: PublicLogicalModel[],
-): PublicSettings["modelChannel"] {
-    const modelCosts: CatalogModelCost[] = [];
-    const modelCapabilities: ModelCapabilities = {};
-    for (const item of models || []) {
-        if (!item?.available || !item.modelKey) continue;
-        const defaults = stringDefaultOptions(item.defaultOptions);
-        const logicalCapabilitySpec = enrichImageCapabilitySpec(item.capabilitySpec, item.capabilityProfiles);
-        const projected = projectCapabilityConfigFromSpec(logicalCapabilitySpec, defaults);
-        // Spec 投影优先；仅当 Spec 缺失/投影为空时回退渠道侧 capabilityConfig。
-        const capabilityConfig =
-            projected ||
-            (item.capabilityConfig && typeof item.capabilityConfig === "object" ? item.capabilityConfig : undefined);
-        modelCapabilities[item.modelKey] = item.capability as ModelCapability;
-        modelCosts.push({
-            model: item.modelKey,
-            capability: item.capability,
-            protocol: item.protocol || "",
-            capabilityConfig,
-            logicalCapabilitySpec,
-            logicalCapabilityProfiles: item.capabilityProfiles || [],
-            defaultOptions: defaults,
-            logicalPriceTiers: item.priceTiers || [],
-            displayPrice: item.displayPrice,
-            priceLabel: item.priceLabel,
-            available: item.available,
-            displayName: item.displayName,
-            logicalModelId: item.id,
-            pricePolicy: item.pricePolicy,
-            billingMode: item.billingMode,
-            referenceVideoBilling: item.referenceVideoBilling,
-        });
-    }
-    return {
-        ...modelChannel,
-        channels: modelCosts.length
-            ? [{
-                id: FRONTEND_MODELS_CHANNEL_ID,
-                apiFormat: "openai",
-                name: "",
-                baseUrl: "",
-                models: modelCosts.map((item) => item.model),
-                modelCapabilities,
-                modelCosts,
-                timeout: 600,
-                enabled: true,
-                remark: "",
-            }]
-            : [],
-    };
-}
 
 function mergeModelCatalogIntoSettings(
     modelChannel: PublicSettings["modelChannel"],
@@ -537,26 +467,14 @@ export const useConfigStore = create<ConfigStore>()(
                 set({ isPublicSettingsLoading: true });
                 try {
                     const settings = await apiGet<PublicSettings>("/api/settings");
-                    // 影策 A：默认 false，创作端读系统渠道 model-catalog + capabilityConfig。
-                    const frontendModelsEnabled = settings.features?.frontendModelsEnabled ?? false;
-                    if (frontendModelsEnabled) {
-                        try {
-                            const listed = await listPublicLogicalModels();
-                            settings.modelChannel = mergeLogicalModelsIntoSettings(settings.modelChannel, listed.models || []);
-                        } catch {
-                            settings.modelChannel = { ...settings.modelChannel, channels: [] };
-                        }
-                    } else {
-                        // 显式关闭时才走系统渠道目录。
-                        let catalog: ModelCatalogResponse | null = null;
-                        try {
-                            catalog = await fetchModelCatalog();
-                        } catch {
-                            catalog = null;
-                        }
-                        if (catalog) {
-                            settings.modelChannel = mergeModelCatalogIntoSettings(settings.modelChannel, catalog);
-                        }
+                    let catalog: ModelCatalogResponse | null = null;
+                    try {
+                        catalog = await fetchModelCatalog();
+                    } catch {
+                        catalog = null;
+                    }
+                    if (catalog) {
+                        settings.modelChannel = mergeModelCatalogIntoSettings(settings.modelChannel, catalog);
                     }
                     set({ publicSettings: settings });
                 } finally {
@@ -614,9 +532,9 @@ export const useConfigStore = create<ConfigStore>()(
                         audioVoice: config.audioVoice || defaultConfig.audioVoice,
                         audioFormat: config.audioFormat || defaultConfig.audioFormat,
                         audioSpeed: config.audioSpeed || defaultConfig.audioSpeed,
-                        mimoVoiceDesignPrompt: config.mimoVoiceDesignPrompt || defaultConfig.mimoVoiceDesignPrompt,
                         systemPrompts: { ...defaultConfig.systemPrompts, ...(config.systemPrompts || {}) },
-                        audioInstructions: config.audioInstructions || "",
+                        audioInstructions: config.audioInstructions || config.mimoVoiceDesignPrompt || "",
+                        mimoVoiceDesignPrompt: "",
                         videoSeconds: config.videoSeconds || "6",
                         videoMode: config.videoMode === "std" || config.videoMode === "normal" ? "" : (config.videoMode || ""),
                         videoNegativePrompt: config.videoNegativePrompt || "",

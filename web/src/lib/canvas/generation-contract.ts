@@ -1,4 +1,4 @@
-import { catalogModelCostFor, type AiConfig } from "@/stores/use-config-store";
+import { channelIdForActiveModel, type AiConfig } from "@/stores/use-config-store";
 import type { CanvasNodeData, CanvasNodeMetadata } from "@/app/(user)/canvas/types";
 import { GENERATION_CONTRACT_VERSION, GENERATION_LIMITS, GENERATION_OPTION_FIELDS, type GenerationSpec, type ModelSelection, type Options, type ReferenceBinding } from "./generation-contract.generated";
 
@@ -49,11 +49,7 @@ export function validateGenerationSpec(value: unknown): GenerationSpec {
     let modelSelection: ModelSelection | undefined;
     if (raw.modelSelection !== undefined) {
         const selection = object(raw.modelSelection, "modelSelection");
-        if (selection.kind === "logical") {
-            allowKeys(selection, ["kind", "logicalModelId"], "modelSelection");
-            if (typeof selection.logicalModelId !== "string" || !selection.logicalModelId.trim()) fieldError("modelSelection.logicalModelId", "不能为空");
-            modelSelection = { kind: "logical", logicalModelId: selection.logicalModelId };
-        } else if (selection.kind === "channel") {
+        if (selection.kind === "channel") {
             allowKeys(selection, ["kind", "channelId", "modelKey"], "modelSelection");
             if (typeof selection.channelId !== "string" || !selection.channelId.trim() || typeof selection.modelKey !== "string" || !selection.modelKey.trim()) fieldError("modelSelection", "渠道与模型标识不能为空");
             modelSelection = { kind: "channel", channelId: selection.channelId, modelKey: selection.modelKey };
@@ -153,10 +149,9 @@ export function canonicalGenerationMetadata(node: CanvasNodeData, mode: string):
 
 export function selectionForConfig(config: AiConfig): ModelSelection | undefined {
     const model = String(config.model || "").trim();
-    const channelId = String(config.activeChannelId || config.imageChannelId || config.videoChannelId || config.audioChannelId || "").trim();
+    const channelId = channelIdForActiveModel(config).trim();
     if (!model || !channelId) return undefined;
-    const logicalModelId = catalogModelCostFor(config, model, channelId)?.logicalModelId;
-    return logicalModelId ? { kind: "logical", logicalModelId } : { kind: "channel", channelId, modelKey: model };
+    return { kind: "channel", channelId, modelKey: model };
 }
 
 export function specFromConfig(mode: GenerationSpec["mode"], prompt: string, config: AiConfig, referenceBindings: ReferenceBinding[] = [], textInputMode: GenerationSpec["textInputMode"] = "prompt-only", extra?: string): GenerationSpec {

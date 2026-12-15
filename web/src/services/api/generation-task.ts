@@ -10,19 +10,17 @@ import { withPreservedImageConfig } from "@/lib/image-config-preserve";
 import { imageParameterRequest } from "@/lib/image-parameters";
 import { catalogImageProfile } from "@/lib/model-image-capability";
 import { boolConfig } from "@/lib/seedance-video";
-import { resolveVideoSettingsVariant } from "@/lib/video-settings-variant";
 import { apiDelete, apiGet, apiPost, type ApiParams } from "@/services/api/request";
 import { consumeTaskTextStream, createTaskTextStreamParser, type TaskTextStreamEvent } from "@/services/api/task-text-stream";
 import { AUTH_TOKEN_KEY } from "@/services/api/auth";
 import { catalogModelCostFor, catalogProtocol, channelIdForActiveModel, localChannelForActiveModel, resolveChannelMode, type AiConfig } from "@/stores/use-config-store";
 import { useUserStore } from "@/stores/use-user-store";
 
-/** 影策硬切：选模在 logicalModelId 或 input.config，禁止顶层 channelId / modelKey。 */
+/** 选模只进 input.config：系统渠道 channelId + model，本地直连凭证 + model。 */
 export type CreateTaskBody = {
     type: "canvas_image" | "canvas_video" | "video" | "canvas_audio" | "canvas_text";
     operation?: string;
     prompt?: string;
-    logicalModelId?: string;
     input?: Record<string, unknown>;
     source?: string;
     sourceId?: string;
@@ -147,6 +145,8 @@ export type CanvasTextTaskRequest = {
     model?: string;
     prompt: string;
     textHistory?: unknown[];
+    referenceImages?: Array<{ url?: string; dataUrl?: string; storageKey?: string }>;
+    referenceVideos?: Array<{ url?: string; dataUrl?: string; storageKey?: string }>;
     agentRequests?: Record<string, unknown>;
     thinkingLevel?: string;
     systemPrompt?: string;
@@ -182,14 +182,12 @@ export async function runCanvasTextTask(input: CanvasTextTaskRequest) {
         });
         if (maxChargeMicrocredits == null || maxChargeMicrocredits < 0) throw new Error("无法获取有效报价，请检查模型价档后重试");
     }
-    const logicalModelId = logicalModelIdForConfig(resolved, model);
     const generation: Record<string, unknown> = {};
     if (input.systemPrompt?.trim()) generation.systemPrompt = input.systemPrompt.trim();
     const created = await createGenerationTask({
         type: "canvas_text",
         operation: "text",
         prompt: input.prompt,
-        ...(logicalModelId ? { logicalModelId } : {}),
         ...(maxChargeMicrocredits != null ? { maxChargeMicrocredits } : {}),
         ...(input.source ? { source: input.source } : {}),
         ...(input.sourceId ? { sourceId: input.sourceId } : {}),
@@ -199,6 +197,8 @@ export async function runCanvasTextTask(input: CanvasTextTaskRequest) {
             mode: "text",
             prompt: input.prompt,
             ...(input.textHistory ? { textHistory: input.textHistory } : {}),
+            ...(input.referenceImages?.length ? { referenceImages: input.referenceImages } : {}),
+            ...(input.referenceVideos?.length ? { referenceVideos: input.referenceVideos } : {}),
             ...(input.agentRequests ? { agentRequests: input.agentRequests } : {}),
             textOptions: {
                 stream,
@@ -342,15 +342,6 @@ function normalizeVideoResolution(value: string) {
     return /k$/i.test(resolution) ? resolution.toLowerCase() : `${resolution}p`;
 }
 
-function mediaRefValue(item?: BackendMediaRef | null) {
-    if (!item) return "";
-    return String(item.storageKey || item.url || item.dataUrl || "").trim();
-}
-
-function mediaRefList(items: BackendMediaRef[] | undefined) {
-    return (items || []).map(mediaRefValue).filter(Boolean);
-}
-
 function activeModel(config: AiConfig, mode: BackendGenerationMode) {
     if (mode === "video") return config.model || config.videoModel;
     if (mode === "image") return config.model || config.imageModel;
@@ -367,13 +358,6 @@ function localApiFormat(channel: { apiFormat?: string }, interfaceType: string):
  * 系统渠道：channelId + model + 创作参数。
  * 本地直连：baseUrl / apiKey / apiFormat / interfaceType + model + 创作参数，不带 channelId。
  */
-export function logicalModelIdForConfig(config: AiConfig, model: string) {
-    const name = model.trim();
-    if (!name) return "";
-    const scoped = { ...config, model: name };
-    return catalogModelCostFor(scoped, name, channelIdForActiveModel(scoped))?.logicalModelId || "";
-}
-
 export function withTaskProvider(config: AiConfig, model: string, generation: Record<string, unknown> = {}): Record<string, unknown> {
     const name = model.trim();
     if (resolveChannelMode(config) === "local") {
@@ -394,11 +378,6 @@ export function withTaskProvider(config: AiConfig, model: string, generation: Re
             model: name,
             ...(cost?.capabilityConfig ? { capabilityConfig: cost.capabilityConfig } : {}),
         };
-    }
-    if (logicalModelIdForConfig(config, name)) {
-        const options = { ...generation };
-        delete options.channelId;
-        return { ...options, model: name };
     }
     const channelId = channelIdForActiveModel(config);
     if (!channelId) throw new Error("缺少模型渠道");
@@ -429,8 +408,7 @@ function generationOptions(config: AiConfig, mode: BackendGenerationMode, refs: 
         const size = ratios.length ? resolveVideoCapabilityRatio(video, config.size) : undefined;
         const resolution = normalizeVideoResolution(config.vquality);
         const input: Record<string, unknown> = {
-            seconds: clampVideoSeconds(video, config.videoSeconds),
-            resolution,
+            videoSeconds: String(clampVideoSeconds(video, config.videoSeconds)),
             vquality: resolution,
             operation,
         };
@@ -438,27 +416,6 @@ function generationOptions(config: AiConfig, mode: BackendGenerationMode, refs: 
         if (videoGenerateAudioSupported(video)) input.videoGenerateAudio = String(boolConfig(config.videoGenerateAudio, false));
         if (video?.watermark?.supported) input.videoWatermark = String(boolConfig(config.videoWatermark, false));
         if (config.videoNegativePrompt?.trim()) input.negative_prompt = config.videoNegativePrompt.trim();
-        const images = mediaRefList(refs.references);
-        if (images.length) input.input_reference = images;
-        const videos = mediaRefList(refs.videoReferences);
-        if (videos.length) input.video_reference = videos;
-        const audios = mediaRefList(refs.audioReferences);
-        if (audios.length) input.audio_reference = audios;
-        const first = mediaRefValue(refs.firstFrame);
-        if (first) input.first_frame_url = first;
-        const last = mediaRefValue(refs.lastFrame);
-        if (last) input.last_frame_url = last;
-        // Kling 专用字段：仅当协议 variant=kling 时写入，避免其它协议 silent 携带。
-        if (resolveVideoSettingsVariant(config, model) === "kling") {
-            if (config.videoMultiShot) input.multi_shot = config.videoMultiShot === "true" || config.videoMultiShot === "1";
-            if (config.videoShotType) input.shot_type = config.videoShotType;
-            if (Array.isArray(config.videoMultiPrompt) && config.videoMultiPrompt.length) {
-                input.multi_prompt = config.videoMultiPrompt;
-            }
-            if (Array.isArray(config.videoElementList) && config.videoElementList.length) {
-                input.element_list = config.videoElementList;
-            }
-        }
         return input;
     }
 
@@ -467,7 +424,7 @@ function generationOptions(config: AiConfig, mode: BackendGenerationMode, refs: 
         const model = resolved.model || resolved.imageModel;
         const profile = catalogImageProfile(resolved, model, resolved.imageChannelId);
         const input: Record<string, unknown> = {
-            n: Math.max(1, Math.floor(Math.abs(Number(resolved.count)) || 1)),
+            count: String(Math.max(1, Math.floor(Math.abs(Number(resolved.count)) || 1))),
         };
         if (profile?.size.parameter !== "none" && resolved.size) input.size = resolved.size;
         const quality = omittedImageQuality(resolved.quality);
@@ -497,13 +454,36 @@ function generationOptions(config: AiConfig, mode: BackendGenerationMode, refs: 
     }
 
     return {
-        input: config.systemPrompt || undefined,
-        voice: config.audioVoice,
-        format: config.audioFormat,
-        speed: config.audioSpeed,
-        instructions: config.audioInstructions,
         audioMode: config.audioMode || "tts",
+        audioVoice: config.audioVoice,
+        audioFormat: config.audioFormat,
+        audioSpeed: config.audioSpeed,
+        audioInstructions: config.audioInstructions,
+        audioLanguage: config.audioLanguage,
+        audioDialect: config.audioDialect,
+        systemPrompt: config.systemPrompt || undefined,
     };
+}
+
+function inputMediaPayload(item: BackendMediaRef, role?: string) {
+    const payload: Record<string, unknown> = {};
+    const storageKey = String(item.storageKey || "").trim();
+    const url = String(item.url || item.dataUrl || "").trim();
+    if (storageKey) payload.storageKey = storageKey;
+    if (url) payload.url = url;
+    if (role) payload.role = role;
+    return payload;
+}
+
+function videoTaskReferencePayload(refs: BackendVideoRefs = {}) {
+    const referenceImages = [
+        ...(refs.references || []).map((item) => inputMediaPayload(item)),
+        ...(refs.firstFrame ? [inputMediaPayload(refs.firstFrame, "first_frame")] : []),
+        ...(refs.lastFrame ? [inputMediaPayload(refs.lastFrame, "last_frame")] : []),
+    ].filter((item) => item.storageKey || item.url);
+    const referenceVideos = (refs.videoReferences || []).map((item) => inputMediaPayload(item)).filter((item) => item.storageKey || item.url);
+    const referenceAudios = (refs.audioReferences || []).map((item) => inputMediaPayload(item)).filter((item) => item.storageKey || item.url);
+    return { referenceImages, referenceVideos, referenceAudios };
 }
 
 function omittedImageQuality(value: string | undefined) {
@@ -532,6 +512,7 @@ export function backendGenerationTaskInput(
         draftResolution?: string;
         finalizeResolution?: string;
         maxChargeMicrocredits?: number;
+        taskMetadata?: Record<string, unknown>;
     },
 ): CreateTaskBody {
     const model = activeModel(config, mode);
@@ -555,10 +536,17 @@ export function backendGenerationTaskInput(
         }
     }
     const operation = mode === "video" ? String(generation.operation || "video") : mode;
-    const logicalModelId = logicalModelIdForConfig(config, model);
     const metadata: Record<string, unknown> = {};
     if (mode === "video" && options.draft) metadata.videoDraft = true;
     if (mode === "video" && options.draftTaskId) metadata.videoDraftSourceTaskId = options.draftTaskId;
+    if (mode === "video") metadata.videoEditOperation = operation;
+    if (options.taskMetadata) Object.assign(metadata, options.taskMetadata);
+    const media =
+        mode === "video"
+            ? videoTaskReferencePayload(options.refs)
+            : mode === "image"
+              ? { referenceImages: [], referenceVideos: [], referenceAudios: [] }
+              : { referenceImages: [], referenceVideos: [], referenceAudios: [] };
     return {
         type: options.type,
         operation,
@@ -567,11 +555,12 @@ export function backendGenerationTaskInput(
         sourceId: options.sourceId,
         nodeId: options.nodeId,
         clientTaskId: options.clientTaskId,
-        ...(logicalModelId ? { logicalModelId } : {}),
         ...(options.maxChargeMicrocredits != null && options.maxChargeMicrocredits >= 0 ? { maxChargeMicrocredits: options.maxChargeMicrocredits } : {}),
         input: {
             mode,
+            prompt,
             config: withTaskProvider(config, model, generation),
+            ...media,
             ...(Object.keys(metadata).length ? { metadata } : {}),
         },
     };

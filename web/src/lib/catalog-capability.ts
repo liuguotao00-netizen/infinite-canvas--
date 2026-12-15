@@ -1,6 +1,4 @@
 import { catalogModelCostFor, type AiConfig } from "@/stores/use-config-store";
-import { enrichImageCapabilitySpec, projectCapabilityConfigFromSpec } from "@/lib/project-capability-config";
-import type { PublicLogicalModelPriceTier } from "@/services/api/logical-models";
 import type { PublicCatalogPriceTier } from "@/services/api/model-catalog";
 
 export type CatalogVideoModeLimit = {
@@ -62,29 +60,20 @@ const FRAME_INPUT_ROLES = new Set(["first_frame", "last_frame"]);
 
 export function catalogCapabilityConfigForModel(config: AiConfig, modelKey: string, channelId?: string): CatalogCapabilityConfig | null {
     const cost = catalogModelCostFor(config, modelKey, channelId);
-    if (!cost) return null;
-    const raw = cost.capabilityConfig;
-    // 影策 A：系统渠道 SKU 整包 capabilityConfig；仅前台逻辑模型（有 logicalModelId）走 Spec 投影。
-    if (raw && typeof raw === "object" && !cost.logicalModelId) {
-        return raw as CatalogCapabilityConfig;
-    }
-    if (cost.logicalModelId && cost.logicalCapabilitySpec) {
-        const spec = enrichImageCapabilitySpec(cost.logicalCapabilitySpec, cost.logicalCapabilityProfiles);
-        return projectCapabilityConfigFromSpec(spec, cost.defaultOptions) as CatalogCapabilityConfig | null;
-    }
+    const raw = cost?.capabilityConfig;
     if (raw && typeof raw === "object") return raw as CatalogCapabilityConfig;
-    if (cost.logicalCapabilitySpec) {
-        const spec = enrichImageCapabilitySpec(cost.logicalCapabilitySpec, cost.logicalCapabilityProfiles);
-        return projectCapabilityConfigFromSpec(spec, cost.defaultOptions) as CatalogCapabilityConfig | null;
-    }
     return null;
 }
-
-export { projectCapabilityConfigFromSpec } from "@/lib/project-capability-config";
 
 export function catalogVideoCapability(config: AiConfig, model: string, channelId?: string): CatalogVideoCapability | null {
     const video = catalogCapabilityConfigForModel(config, model, channelId || config.videoChannelId)?.video;
     return video && typeof video === "object" ? video : null;
+}
+
+export function catalogTextContextWindowTokens(config: AiConfig, model: string, channelId?: string): number | undefined {
+    const raw = catalogCapabilityConfigForModel(config, model, channelId || config.textChannelId)?.text?.contextWindowTokens;
+    const tokens = Number(raw);
+    return Number.isFinite(tokens) && tokens > 0 ? tokens : undefined;
 }
 
 export function imageLayerDecomposition(profile: { parameters?: Array<{ name?: string; enabled?: boolean; default?: unknown }> } | null | undefined) {
@@ -236,11 +225,7 @@ export function videoSupportsDraftFinalize(video: CatalogVideoCapability | null 
 }
 
 export function catalogPriceTiersForModel(config: AiConfig, modelKey: string, channelId?: string): PublicCatalogPriceTier[] {
-    const cost = catalogModelCostFor(config, modelKey, channelId);
-    return (cost?.logicalPriceTiers || []).map((tier: PublicLogicalModelPriceTier | PublicCatalogPriceTier) => ({
-        ...tier,
-        priceCurrency: tier.priceCurrency || "",
-    }));
+    return catalogModelCostFor(config, modelKey, channelId)?.logicalPriceTiers || [];
 }
 
 function normalizeCatalogResolution(value: string) {

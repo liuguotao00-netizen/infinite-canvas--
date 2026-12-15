@@ -1565,6 +1565,7 @@ function WorkbenchPanel({
                                         (Object.entries(defaults) as [keyof AiConfig, AiConfig[keyof AiConfig]][]).forEach(([key, val]) => updateConfig(key, val));
                                     }}
                                     className="canvas-compact-control !h-11 !rounded-xl"
+                                    showSelectedPrice={false}
                                     onMissingConfig={() => openConfigDialog(false)}
                                     fullWidth
                                 />
@@ -2030,6 +2031,7 @@ function GenerationSettings({ config, model, updateConfig, openConfigDialog }: {
                             (Object.entries(defaults) as [keyof AiConfig, AiConfig[keyof AiConfig]][]).forEach(([key, val]) => updateConfig(key, val));
                         }}
                         fullWidth
+                        showSelectedPrice={false}
                         onMissingConfig={() => openConfigDialog(false)}
                     />
                     <div className="flex items-center justify-between gap-3 pt-1">

@@ -1,5 +1,5 @@
 import { readFileAsDataUrl } from "@/lib/image-utils";
-import { createGenerationTask, getGenerationTask, logicalModelIdForConfig, withTaskProvider, type CreateTaskBody, type CreateTaskResult } from "@/services/api/generation-task";
+import { createGenerationTask, getGenerationTask, withTaskProvider, type CreateTaskBody, type CreateTaskResult } from "@/services/api/generation-task";
 import { resolveChannelMode, withResolvedChannelMode, type AiConfig } from "@/stores/use-config-store";
 
 export type WorkflowCapability = "image" | "video" | "audio";
@@ -177,8 +177,7 @@ export async function submitWorkflowTask(token: string, input: WorkflowRunInput,
         })
         : undefined;
     const channelMode = scoped ? resolveChannelMode(scoped) : input.channelMode === "local" ? "local" : "remote";
-    const logicalModelId = scoped ? logicalModelIdForConfig(scoped, modelKey) : "";
-    if (channelMode !== "local" && !input.channelId.trim() && !logicalModelId) {
+    if (channelMode !== "local" && !input.channelId.trim()) {
         throw new WorkflowRequestError("请重新选择模型配置");
     }
     try {
@@ -210,7 +209,6 @@ export async function submitWorkflowTask(token: string, input: WorkflowRunInput,
         const created = await createGenerationTask({
             type: taskTypeFor(input),
             operation: input.expectedCapability,
-            ...(logicalModelId ? { logicalModelId } : {}),
             prompt: input.prompt,
             source: input.source,
             sourceId: input.sourceId,

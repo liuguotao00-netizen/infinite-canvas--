@@ -1,9 +1,8 @@
 import { catalogVideoCapability, inferVideoOperation, resolveVideoOperation, videoProfileForOperation, videoSecondsAllowed } from "@/lib/catalog-capability";
-import { imageParameterAccepts, imageParameterDefaults, imageParameterRequest, parseImageParameters } from "@/lib/image-parameters";
+import { imageParameterDefaults, imageParameterRequest, parseImageParameters } from "@/lib/image-parameters";
 import { catalogImageProfile } from "@/lib/model-image-capability";
 import { groupModelsByDisplayName, mergedImageCapabilityConfig } from "@/lib/model-image-selection";
 import { preserveImageSettings, preserveVideoBoolean, preserveVideoSettings, resolvedMediaConfig } from "@/lib/media-settings";
-import type { CapabilitySpec } from "@/services/api/logical-models";
 import { catalogModelCostFor, catalogModelProtocol, selectableModelsByCapability, type AiConfig, type ModelCapability } from "@/stores/use-config-store";
 
 export type { DisplayModelGroup } from "@/lib/model-image-selection";
@@ -89,7 +88,6 @@ export function modelCompatibilityError(config: AiConfig, model: string, require
     if (!capability) return "";
     const input = requirements?.input;
     const visualInputCount = input ? input.imageCount + input.characterCount : 0;
-    const cost = catalogModelCostFor(config, model, capability === "video" ? config.videoChannelId : config.imageChannelId);
     if (capability === "video" && requirements.videoOperation) {
         const video = catalogVideoCapability(config, model, config.videoChannelId);
         const limit = video?.modeLimits?.[requirements.videoOperation];
@@ -100,16 +98,6 @@ export function modelCompatibilityError(config: AiConfig, model: string, require
             const ratio = requirements.options?.size;
             if (typeof ratio === "string" && ratio && (limit.ratios || []).length && !(profile?.ratios || []).includes(ratio)) return `${videoOperationLabel(requirements.videoOperation)}不支持 ${ratio} 画幅`;
         }
-    }
-    const logicalSpecs = cost?.logicalCapabilityProfiles?.length ? cost.logicalCapabilityProfiles : cost?.logicalCapabilitySpec ? [cost.logicalCapabilitySpec] : [];
-    if (logicalSpecs.length) {
-        const publicOptionNames = cost?.logicalCapabilitySpec?.options || {};
-        const logicalRequirements = {
-            ...requirements,
-            options: Object.fromEntries(Object.entries(requirements.options || {}).filter(([name]) => Boolean(publicOptionNames[name]))),
-        };
-        const errors = logicalSpecs.map((spec) => logicalModelCompatibilityError(spec, logicalRequirements, visualInputCount));
-        return errors.some((error) => !error) ? "" : errors[0] || "当前输入不受支持";
     }
 
     if (capability === "image") {
@@ -149,75 +137,6 @@ export function modelCompatibilityError(config: AiConfig, model: string, require
         return maxAudios > 0 ? `当前音频模型最多支持 ${maxAudios} 个参考音频` : "当前音频模型不支持参考音频";
     }
     return "";
-}
-
-function logicalModelCompatibilityError(spec: CapabilitySpec, requirements: ModelRequirements, visualInputCount: number) {
-    if (requirements.capability && spec.capability !== requirements.capability) return "不支持当前生成类型";
-    const input = requirements.input;
-    const counts: Record<string, number> = {
-        text: 0,
-        image: visualInputCount,
-        video: input?.videoCount || 0,
-        audio: input?.audioCount || 0,
-    };
-    for (const [kind, count] of Object.entries(counts)) {
-        const constraint = spec.inputs?.[kind];
-        if (!constraint && count > 0) return `不支持${kind}输入`;
-        if (constraint && (count < constraint.min || count > constraint.max)) return `${kind}输入需为 ${constraint.min}-${constraint.max} 个`;
-    }
-    const operation = requirements.capability === "video" && input ? resolveVideoOperation(input, requirements.videoOperation) : requirements.videoOperation;
-    if (operation && spec.operations?.length && !spec.operations.includes(operation)) return "不支持当前生成模式";
-    const options = {
-        ...requirements.options,
-        ...(requirements.capability === "video" && requirements.videoSeconds ? { videoSeconds: requirements.videoSeconds } : {}),
-        ...(requirements.capability === "image" && requirements.imageSize ? { size: requirements.imageSize } : {}),
-    };
-    for (const [name, value] of Object.entries(options)) {
-        if (value === undefined || value === null || value === "") continue;
-        const field = (spec.imageParameters as Array<{ name?: string; label?: string }> | undefined)?.find((item) => item.name === name);
-        if (field && name !== "size" && !imageParameterAccepts(field as never, value)) return `不支持当前${field.label || name}`;
-        if ((name === "quality" || name === "imageResolution") && /^(auto|any)$/i.test(String(value).trim())) continue;
-        const constraint = spec.options?.[name];
-        if (!constraint || !logicalOptionMatches(name, constraint, value)) return logicalOptionError(name);
-    }
-    return "";
-}
-
-function logicalOptionMatches(name: string, constraint: { values?: unknown[]; min?: number; max?: number; step?: number }, value: unknown) {
-    if (constraint.values?.length) {
-        if (constraint.values.includes("*")) return true;
-        const requested = normalizeLogicalOptionValue(name, value);
-        return constraint.values.some((candidate) => normalizeLogicalOptionValue(name, candidate) === requested);
-    }
-    const numeric = Number(value);
-    if (!Number.isFinite(numeric)) return false;
-    if (constraint.min !== undefined && numeric < constraint.min) return false;
-    if (constraint.max !== undefined && numeric > constraint.max) return false;
-    if (constraint.step !== undefined && constraint.min !== undefined) return Math.abs((numeric - constraint.min) / constraint.step - Math.round((numeric - constraint.min) / constraint.step)) < 1e-9;
-    return true;
-}
-
-function normalizeLogicalOptionValue(name: string, value: unknown) {
-    const normalized = String(value).trim().toLowerCase();
-    if (name !== "vquality" && name !== "resolution") return normalized;
-    return normalized.replace(/^(\d+)p$/, "$1");
-}
-
-function logicalOptionError(name: string) {
-    const label: Record<string, string> = {
-        size: "尺寸",
-        quality: "质量",
-        transparentBackground: "透明背景",
-        count: "输出数量",
-        videoSeconds: "时长",
-        vquality: "分辨率",
-        videoGenerateAudio: "同步音频",
-        videoWatermark: "水印设置",
-        audioVoice: "音色",
-        audioFormat: "音频格式",
-        audioSpeed: "语速",
-    };
-    return `不支持当前${label[name] || name}`;
 }
 
 export function compatibleModelInGroup(config: AiConfig, models: string[], requirements?: ModelRequirements, preferred?: string) {
@@ -266,7 +185,7 @@ export function resolveModelGenerationDefaults(
 ): Partial<ModelGenerationDefaults> {
     if (!capability) return {};
     const cost = catalogModelCostFor(config, model, capability === "video" ? config.videoChannelId : config.imageChannelId);
-    const hasModelCapabilityProfile = Boolean(cost?.capabilityConfig || cost?.logicalModelId || cost?.logicalCapabilitySpec);
+    const hasModelCapabilityProfile = Boolean(cost?.capabilityConfig);
     const source = (key: keyof ModelGenerationDefaults) => explicit[key] ?? (hasModelCapabilityProfile ? undefined : fallback[key]);
     const protocol = catalogModelProtocol(config, model, capability === "video" ? config.videoChannelId : config.imageChannelId) || undefined;
 

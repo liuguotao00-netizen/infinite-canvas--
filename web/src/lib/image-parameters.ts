@@ -1,5 +1,4 @@
 import type { AdminImageCapabilityConfig as ImageCapabilityConfig } from "@/lib/admin-image-capability";
-import type { CapabilitySpec, OptionConstraint } from "@/services/api/logical-models";
 import { DEFAULT_IMAGE_RATIOS, imagePresetForRatio, imageSizeConfigWithPresets, imageSizeValueForDeclaredPreset } from "./image-size-presets";
 import { protocolImageSizePresets } from "./protocol-image-presets";
 
@@ -382,24 +381,4 @@ export function resolveImageParameters(profile: ImageCapabilityConfig, definitio
         );
     }
     return { ...resolved, size: { ...resolved.size, presets } };
-}
-
-export function imageParameterConstraints(parameters: ImageParameter[]) {
-    return Object.fromEntries(
-        parameters
-            .filter((p) => p.enabled !== false)
-            .map((p): [string, OptionConstraint] => [
-                p.name,
-                p.values?.length ? { values: p.values } : p.type === "boolean" ? { values: [false, true] } : p.type === "string" || p.min === undefined || p.max === undefined ? { values: ["*"] } : { min: p.min, max: p.max, step: p.step },
-            ]),
-    );
-}
-
-export function imageParametersForSpec(spec: CapabilitySpec): ImageParameter[] {
-    return (spec.imageParameters || []).map((p) => {
-        const constraint = spec.options?.[p.name];
-        if (!constraint) return { ...p, enabled: false };
-        const values = constraint.values?.filter((v): v is ImageParameterValue => v !== "*" && (typeof v === "string" || typeof v === "number" || typeof v === "boolean"));
-        return { ...p, enabled: true, ...(constraint.values?.includes("*") ? { values: [] } : values?.length ? { values } : {}), min: constraint.min ?? p.min, max: constraint.max ?? p.max, step: constraint.step ?? p.step };
-    });
 }

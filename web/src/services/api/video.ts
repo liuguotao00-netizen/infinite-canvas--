@@ -25,6 +25,9 @@ export type VideoTaskCreateOptions = {
     sourceId?: string;
     nodeId?: string;
     draftTaskId?: string;
+    videoStartFrameNodeId?: string;
+    videoEndFrameNodeId?: string;
+    videoEditOperation?: string;
 };
 export const VIDEO_POLL_INTERVAL_MS = 5000;
 
@@ -165,6 +168,11 @@ export async function createVideoGenerationTask(config: AiConfig, prompt: string
                 draftResolution,
                 finalizeResolution,
                 maxChargeMicrocredits,
+                taskMetadata: {
+                    ...(createOptions.videoStartFrameNodeId ? { videoStartFrameNodeId: createOptions.videoStartFrameNodeId } : {}),
+                    ...(createOptions.videoEndFrameNodeId ? { videoEndFrameNodeId: createOptions.videoEndFrameNodeId } : {}),
+                    ...(createOptions.videoEditOperation ? { videoEditOperation: createOptions.videoEditOperation } : {}),
+                },
             },
         );
         requestBody = loggedTaskInput(taskBody.input);

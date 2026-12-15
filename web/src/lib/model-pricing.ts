@@ -142,27 +142,41 @@ export function referenceVideoQuoteBreakdown(reference: LogicalModelQuote["refer
     return `生成 ${reference.generatedSeconds} 秒 + ${referenceText}（${status}）`;
 }
 
-export function modelQuoteRequest(config: AiConfig, model: string, capability?: ModelCapability, extra?: Partial<ModelRequestIntent>): ModelQuoteRequest | undefined {
-    const request = systemModelQuoteRequest(config, model, capability);
-    if (!request) return undefined;
-    if (!extra) return request;
-    return {
-        ...request,
-        intent: {
-            ...request.intent,
-            ...extra,
-            options: { ...(request.intent.options || {}), ...(extra.options || {}) },
-            inputs: extra.inputs || request.intent.inputs,
-        },
-    };
+/**
+ * 系统渠道图文 fixed_request 在本地按价档展示，不打服务端报价；视频 / Token / image_usage / per_second 才需要服务端。
+ */
+export function modelQuoteRequest(config: AiConfig, value: string, capability?: ModelCapability, requirements?: ModelRequirements): ModelQuoteRequest | undefined {
+    if (!capability || !value) return undefined;
+    const channelId =
+        capability === "video"
+            ? config.videoChannelId
+            : capability === "image"
+              ? config.imageChannelId
+              : capability === "audio"
+                ? config.audioChannelId || config.activeChannelId
+                : config.textChannelId || config.activeChannelId;
+    const cost = catalogModelCostFor(config, value, channelId);
+    if (
+        config.channelMode === "remote" &&
+        cost &&
+        channelId &&
+        capability !== "video" &&
+        cost.billingMode !== "token" &&
+        cost.billingMode !== "image_usage" &&
+        cost.billingMode !== "per_second"
+    ) {
+        return undefined;
+    }
+    return systemModelQuoteRequest(config, value, capability, requirements);
 }
 
 export function systemModelQuoteRequest(config: AiConfig, value: string, capability?: ModelCapability, requirements?: ModelRequirements): ModelQuoteRequest | undefined {
     if (!capability || !value) return undefined;
     config = requestPricingConfig(config, value, capability, requirements);
     if (mediaSettingIssues(config, capability, value).length) return undefined;
-    const cost = catalogModelCostFor(config, value);
-    if (!cost) return undefined;
+    const channelId = capability === "video" ? config.videoChannelId : capability === "image" ? config.imageChannelId : capability === "audio" ? config.audioChannelId || config.activeChannelId : config.textChannelId || config.activeChannelId;
+    const cost = catalogModelCostFor(config, value, channelId);
+    if (!cost || !channelId) return undefined;
     const input = requirements?.input;
     const intent: ModelRequestIntent = {
         capability,
@@ -179,8 +193,7 @@ export function systemModelQuoteRequest(config: AiConfig, value: string, capabil
     };
     const durations = referenceVideoQuoteDurations(input);
     if (capability === "video" && durations) intent.referenceVideoDurationsMs = durations;
-    const channelId = capability === "video" ? config.videoChannelId : capability === "image" ? config.imageChannelId : config.activeChannelId;
-    return cost.logicalModelId ? { logicalModelID: cost.logicalModelId, intent } : { channelId: channelId || "", modelKey: value, intent };
+    return { channelId, modelKey: value, intent };
 }
 
 function requestPricingConfig(config: AiConfig, value: string, capability: ModelCapability, requirements?: ModelRequirements) {
