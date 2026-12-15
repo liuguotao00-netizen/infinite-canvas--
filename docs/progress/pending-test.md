@@ -31,3 +31,15 @@ description: 当前版本已实现但仍需人工验证的变更项
 - 账户中心概览显示「在线存储」已用容量（无云文件时为 0）
 - 管理端「用户存储」可按用户/路径筛选，列表路径为 objectKey，与上传规则一致
 - 管理端删除「删文件」会删远端+索引；「仅删记录」只删索引；画布引用可能断链
+
+
+## 千问办公 QWAPP
+
+- 独立站（无 `embed=1`）画布右侧助手与 Codex 连接仍可用
+- `http://127.0.0.1:3000/?embed=1`：顶栏仍在，画布无 Agent 按钮、不挂助手、忽略 hash `agentUrl`/`agentToken`
+- 点顶栏跳到素材/首页后再进画布，仍保持 embed（不重新打开助手）
+- 安装 `qwapp/dist/com.mfncanvas.infinite-canvas-*.qwapp` 后，应用内 iframe 打开完整站点
+- 未打开画布时，Dock 让千问读画布应得到「当前没有打开的画布」
+- 打开一张 `/canvas/[id]` 后，「读一下当前画布」会调用 `get_canvas_summary` 并返回节点摘要
+- 千问可创建文本节点、生图（本机 Go 8080 + Next 3000 已启动）
+- iframe 地址必须是 `127.0.0.1`，`localhost` 会被 QWAPP CSP 拒绝

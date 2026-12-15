@@ -4,6 +4,7 @@ import { useEffect, type ReactNode } from "react";
 import { usePathname, useRouter } from "next/navigation";
 
 import { AppTopNav } from "@/components/layout/app-top-nav";
+import { captureQwappEmbedFlag } from "@/lib/qwapp-embed";
 import { useUserStore } from "@/stores/use-user-store";
 
 import { useAccountCanvasSync } from "./use-account-canvas-sync";
@@ -18,6 +19,10 @@ export default function UserLayout({ children }: { children: ReactNode }) {
     const isProtectedPage = protectedPrefixes.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`));
 
     useAccountCanvasSync();
+
+    useEffect(() => {
+        captureQwappEmbedFlag();
+    }, []);
 
     useEffect(() => {
         if (!isReady || !isProtectedPage || user) return;

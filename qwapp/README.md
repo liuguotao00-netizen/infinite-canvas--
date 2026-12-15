@@ -1,0 +1,20 @@
+# 没烦恼创作 QWAPP
+
+千问办公应用壳：iframe 打开本机 Next 站点（`http://127.0.0.1:3000/?embed=1`），千问 Agent Dock 通过画布工具操作当前打开的项目。站点顶栏保留，内置助手在 embed 模式下关闭。
+
+## 本机联调
+
+1. 仓库根目录启动 Go（默认 8080）。
+2. `web/` 启动 Next：`pnpm dev`（iframe 必须用 `127.0.0.1`，不要用 `localhost`）。
+3. 本目录安装并构建：
+
+```bash
+npm ci --ignore-scripts --no-audit --no-fund
+npm run validate
+npm run build
+```
+
+4. 千问办公写入 `~/.qwenworkcn/qwapps-state/qwapp-enabled.flag` 后重启，安装 `dist/*.qwapp`。
+5. 打开应用 → 用顶栏进入一张画布 → 在右侧 Dock 说「读一下当前画布」。
+
+未打开画布时工具会返回「当前没有打开的画布」。独立浏览器访问站点（无 `embed=1`）时内置助手仍可用。

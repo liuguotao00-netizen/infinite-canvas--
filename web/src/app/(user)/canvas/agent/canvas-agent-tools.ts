@@ -119,6 +119,7 @@ export const CANVAS_AGENT_TOOLS: CanvasAgentToolDefinition[] = [
         type: { type: "string", enum: NODE_TYPES },
         page: { type: "integer", minimum: 1 },
         pageSize: { type: "integer", minimum: 1, maximum: 50 },
+        limit: { type: "integer", minimum: 1, maximum: 50 },
     }),
     defineTool("get_node", "按真实节点 ID 读取节点。", { nodeId: STRING }, ["nodeId"]),
     defineTool("get_upstream_nodes", "读取指定节点的所有直接上游节点。", { nodeId: STRING }, ["nodeId"]),
@@ -160,7 +161,7 @@ export const CANVAS_AGENT_TOOLS: CanvasAgentToolDefinition[] = [
     defineTool("arrange_nodes", "整理指定节点；不传 nodeIds 时整理当前画布顶层节点。", { nodeIds: STRING_ARRAY }),
     defineTool(
         "generate_image",
-        "创建图片节点和来源连线，并按 Agent 自动生成设置决定是否提交现有图片任务链路。sourceNodeIds 只放真实直接来源，独立生成必须传空数组；其中图片按数组顺序编号为图片1、图片2。",
+        "创建图片节点和来源连线，并按 Agent 自动生成设置决定是否提交现有图片任务链路。独立文生图只需 prompt；有上游时传 sourceNodeIds（真实直接来源），图片按数组顺序编号为图片1、图片2。",
         {
             prompt: STRING,
             title: STRING,
@@ -168,7 +169,7 @@ export const CANVAS_AGENT_TOOLS: CanvasAgentToolDefinition[] = [
             size: STRING,
             count: { type: "integer", minimum: 1, maximum: 15 },
         },
-        ["prompt", "sourceNodeIds"],
+        ["prompt"],
     ),
     defineTool(
         "edit_image",
@@ -188,13 +189,13 @@ export const CANVAS_AGENT_TOOLS: CanvasAgentToolDefinition[] = [
             seconds: { type: "integer", minimum: -1, maximum: 30, description: "本次视频任务的总时长（秒），不是每个内部镜头的时长。按 videoDuration 的合法范围或离散值填写已确认时长；仅省略时使用当前 videoSeconds 默认值，不得把默认值当成上限。-1 仅用于支持智能时长的模型。" },
             generateAudio: { type: "boolean", description: "仅在用户明确要求本次启用视频音频或将整个视频静音时传入。其余情况省略，沿用全局视频音频设置。无背景音乐和无字幕要求写入 prompt。" },
         },
-        ["prompt", "sourceNodeIds"],
+        ["prompt"],
     ),
     defineTool(
         "generate_audio",
         "创建音频节点和来源连线，并按 Agent 自动生成设置决定是否提交现有音频任务链路。prompt 是实际朗读文本，instructions 是音色/演绎说明；sourceNodeIds 只放真实直接来源，独立生成必须传空数组。",
         { prompt: STRING, title: STRING, sourceNodeIds: STRING_ARRAY, voice: STRING, instructions: STRING },
-        ["prompt", "sourceNodeIds"],
+        ["prompt"],
     ),
     defineTool("get_media_task_status", "读取图片、视频或音频节点的生成状态。", { nodeId: STRING }, ["nodeId"]),
 ];
@@ -230,12 +231,14 @@ export function normalizeCanvasAgentAction(name: unknown, args: unknown, id = na
         case "query_canvas_nodes": {
             const nodeType = optionalString(input.type);
             if (nodeType && !NODE_TYPES.includes(nodeType)) throw new Error("无效的节点类型");
+            const pageSizeFromLimit = boundedInteger(input.limit, 1, 50);
+            const pageSize = boundedInteger(input.pageSize, 1, 50) || pageSizeFromLimit || 20;
             normalized = {
                 ...(optionalString(input.nodeId) ? { nodeId: optionalString(input.nodeId) } : {}),
                 ...(optionalString(input.keyword) ? { keyword: optionalString(input.keyword) } : {}),
                 ...(nodeType ? { type: nodeType } : {}),
                 page: boundedInteger(input.page, 1, Number.MAX_SAFE_INTEGER) || 1,
-                pageSize: boundedInteger(input.pageSize, 1, 50) || 20,
+                pageSize,
             };
             break;
         }
@@ -328,25 +331,27 @@ export function normalizeCanvasAgentAction(name: unknown, args: unknown, id = na
             break;
         case "generate_image":
         case "edit_image": {
-            const sourceNodeIds = optionalStringArray(input.sourceNodeIds, "sourceNodeIds");
+            const sourceNodeIds = actionName === "generate_image"
+                ? generationSourceNodeIds(input.sourceNodeIds)
+                : stringArray(input.sourceNodeIds, "sourceNodeIds");
             normalized = {
                 prompt: requiredString(input.prompt, "prompt"),
-                ...(sourceNodeIds ? { sourceNodeIds } : {}),
+                sourceNodeIds,
                 ...(optionalString(input.title) ? { title: optionalString(input.title) } : {}),
                 ...(optionalString(input.size) ? { size: optionalString(input.size) } : {}),
                 ...(boundedInteger(input.count, 1, 15) ? { count: boundedInteger(input.count, 1, 15) } : {}),
             };
-            if (actionName === "edit_image" && sourceNodeIds && !sourceNodeIds.length) throw new Error("edit_image 缺少图片来源节点");
+            if (actionName === "edit_image" && !sourceNodeIds.length) throw new Error("edit_image 缺少图片来源节点");
             break;
         }
         case "generate_video": {
-            const sourceNodeIds = optionalStringArray(input.sourceNodeIds, "sourceNodeIds");
+            const sourceNodeIds = generationSourceNodeIds(input.sourceNodeIds);
             const seconds = boundedInteger(input.seconds, -1, 30);
             if (input.model !== undefined) optionalString(input.model);
             if (input.generateAudio !== undefined && typeof input.generateAudio !== "boolean") throw new Error("generateAudio 必须是布尔值");
             normalized = {
                 prompt: requiredString(input.prompt, "prompt"),
-                ...(sourceNodeIds ? { sourceNodeIds } : {}),
+                sourceNodeIds,
                 ...(optionalString(input.title) ? { title: optionalString(input.title) } : {}),
                 ...(optionalString(input.size) ? { size: optionalString(input.size) } : {}),
                 ...(seconds !== undefined ? { seconds } : {}),
@@ -355,10 +360,10 @@ export function normalizeCanvasAgentAction(name: unknown, args: unknown, id = na
             break;
         }
         case "generate_audio": {
-            const sourceNodeIds = optionalStringArray(input.sourceNodeIds, "sourceNodeIds");
+            const sourceNodeIds = generationSourceNodeIds(input.sourceNodeIds);
             normalized = {
                 prompt: requiredString(input.prompt, "prompt"),
-                ...(sourceNodeIds ? { sourceNodeIds } : {}),
+                sourceNodeIds,
                 ...(optionalString(input.title) ? { title: optionalString(input.title) } : {}),
                 ...(optionalString(input.voice) ? { voice: optionalString(input.voice) } : {}),
                 ...(optionalString(input.instructions) ? { instructions: optionalString(input.instructions) } : {}),
@@ -534,8 +539,13 @@ function optionalString(value: unknown) {
     return value.trim();
 }
 
+function generationSourceNodeIds(value: unknown): string[] {
+    if (value === undefined || value === null) return [];
+    return stringArray(value, "sourceNodeIds");
+}
+
 function stringArray(value: unknown, key = "节点 ID") {
-    if (value === undefined) return [];
+    if (value === undefined || value === null) return [];
     if (!Array.isArray(value)) throw new Error(key + " 必须是字符串数组");
     if (value.length > 50) throw new Error("节点 ID 数组最多允许 50 项，请拆分调用");
     return [...new Set(value.map((item) => {
