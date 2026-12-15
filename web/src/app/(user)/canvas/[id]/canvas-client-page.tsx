@@ -32,6 +32,7 @@ import { fitNodeSize, nodeSizeFromRatio } from "../utils/canvas-node-size";
 import { captureVideoFrame, type VideoFramePosition } from "../utils/canvas-video-frame";
 import { PANORAMA_IMAGE_SIZE, PANORAMA_NODE_SIZE, buildPanoramaPrompt, isCanvasImageNodeType, isPanoramaNodeType } from "../utils/canvas-panorama";
 import { applyCameraPrompt } from "../utils/canvas-camera";
+import { canvasVideoOperation, canvasVideoReferenceMode } from "../utils/canvas-video-reference-mode";
 import { GROUP_PADDING, findContainingGroupId, findGroupDropTarget, getNodeBounds, snapNodesIntoGroup } from "../utils/canvas-group";
 import {
     calculateCanvasAlignment,
@@ -44,7 +45,6 @@ import { catalogVideoCapability, imageLayerDecomposition, videoDurationHint, vid
 import { metadataFromConfig, synchronizeGenerationSpec } from "@/lib/canvas/generation-contract";
 import { useCanvasImageLayerGroups } from "../use-canvas-image-layer-groups";
 import { catalogImageProfile } from "@/lib/model-image-capability";
-import { isMimoVoiceCloneModel } from "@/lib/mimo-tts";
 import { IMAGE_MASK_EDIT_PROMPT_PREFIX } from "@/lib/image-reference-prompt";
 import { NODE_DEFAULT_SIZE, getNodeSpec } from "../constants";
 import { ActiveConnectionPath, ConnectionPath } from "../components/canvas-connections";
@@ -1448,8 +1448,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                 "generationMode", "model", "channelId", "size", "quality", "imageOutputFormat", "count",
                 "cameraControl", "excludeUpstreamText", "seconds", "vquality", "mode", "negativePrompt",
                 "multiShot", "shotType", "generateAudio", "characterOrientation", "watermark",
-                "audioVoice", "audioFormat", "audioSpeed", "audioInstructions",
-                "mimoVoiceDesignPrompt",
+                "audioVoice", "audioFormat", "audioSpeed", "audioInstructions", "audioMode",
             ] as const satisfies readonly (keyof CanvasNodeMetadata)[];
             configMetadata = {
                 ...Object.fromEntries(keys.map((key) => [key, metadata[key]])),
@@ -1621,7 +1620,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
             const nextGroupId = groupId ? idMap.get(groupId) : undefined;
             const metadata = node.metadata;
             if (metadata) {
-                for (const key of ["firstFrameNodeId", "lastFrameNodeId", "referenceAudioNodeId", "mimoVoiceCloneAudioNodeId"] as const) {
+                for (const key of ["firstFrameNodeId", "lastFrameNodeId", "videoStartFrameNodeId", "videoEndFrameNodeId", "referenceAudioNodeId", "mimoVoiceCloneAudioNodeId"] as const) {
                     const id = metadata[key];
                     if (id) metadata[key] = remapId(id);
                 }
@@ -3311,11 +3310,14 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
         setTitleEditing(false);
     }, [projectId, renameProject, titleDraft]);
 
-    const handleCanvasContextMenu = useCallback(
+    const handleCanvasContextMenu = useCallback((event: ReactMouseEvent) => {
+        const target = event.target as HTMLElement;
+        if (target.closest("[data-node-id],[data-connection-id]")) return;
+        event.preventDefault();
+    }, []);
+
+    const handleCanvasDoubleClick = useCallback(
         (event: ReactMouseEvent) => {
-            const target = event.target as HTMLElement;
-            if (target.closest("[data-node-id],[data-connection-id]")) return;
-            event.preventDefault();
             if (referencePickerNodeId) return;
             setContextMenu(null);
             setNodeCreatePosition(screenToCanvas(event.clientX, event.clientY));
@@ -3356,7 +3358,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
             );
             const effectivePrompt = generationContext.prompt.trim();
             const requestPrompt =
-                mode === "video" || (mode === "image" && !isPanoramaNodeType(sourceNode?.type))
+                mode === "image" && !isPanoramaNodeType(sourceNode?.type)
                     ? applyCameraPrompt(effectivePrompt, sourceNode?.metadata?.cameraControl)
                     : effectivePrompt;
             const markSourceStatus = !isCanvasImageNodeType(sourceNode?.type) && !editingTextNode;
@@ -3755,8 +3757,20 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                 }
 
                 if (mode === "video") {
-                    const videoGenerationConfig = workflowRun ? generationConfig : withCanvasVideoAdvancedConfig(generationConfig, generationContext);
-                    const frameReferencesEnabled = Boolean(workflowRun) || videoSupportsFrameReferences(catalogVideoCapability(videoGenerationConfig, videoGenerationConfig.model, videoGenerationConfig.videoChannelId));
+                    const videoOperation = canvasVideoOperation(sourceNode, {
+                        textCount: generationContext.textCount,
+                        imageCount: generationContext.imageCount + (generationContext.firstFrame ? 1 : 0) + (generationContext.lastFrame ? 1 : 0),
+                        referenceImageCount: generationContext.referenceImages.length,
+                        videoCount: generationContext.videoCount,
+                        audioCount: generationContext.audioCount,
+                        characterCount: 0,
+                    });
+                    const videoGenerationConfig = {
+                        ...(workflowRun ? generationConfig : withCanvasVideoAdvancedConfig(generationConfig, generationContext)),
+                        ...(videoOperation ? { videoMode: videoOperation } : {}),
+                    };
+                    const videoRefMode = canvasVideoReferenceMode(sourceNode, generationContext.imageCount + generationContext.videoCount + generationContext.audioCount > 0 || Boolean(generationContext.firstFrame || generationContext.lastFrame));
+                    const frameReferencesEnabled = videoRefMode === "frames" && (Boolean(workflowRun) || videoSupportsFrameReferences(catalogVideoCapability(videoGenerationConfig, videoGenerationConfig.model, videoGenerationConfig.videoChannelId)));
                     const firstFrame = frameReferencesEnabled ? generationContext.firstFrame : null;
                     const lastFrame = frameReferencesEnabled ? generationContext.lastFrame : null;
                     const videoReferenceImages = frameReferencesEnabled ? generationContext.referenceImages : [...generationContext.referenceImages, ...[generationContext.firstFrame, generationContext.lastFrame].filter((image): image is ReferenceImage => Boolean(image))];
@@ -3780,7 +3794,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                     submittedTask = { nodeId: videoId, id: clientTaskId };
                     const videoTask = await submitNodeTask(videoId, clientTaskId, async (signal, onServerTask) => workflowRun
                         ? await workflowVideoTask(await submitCanvasWorkflowTask(videoGenerationConfig, "video", requestPrompt, [firstFrame, ...videoReferenceImages, lastFrame].filter((image): image is ReferenceImage => Boolean(image)), generationContext.referenceVideos, generationContext.referenceAudios, videoId, projectId, clientTaskId, () => onServerTask("workflow"), signal))
-                        : (await createVideoGenerationTask(videoGenerationConfig, requestPrompt, { references: videoReferenceImages, firstFrame, lastFrame, videoReferences: generationContext.referenceVideos, audioReferences: generationContext.referenceAudios }, undefined, { signal, onServerTask, clientTaskId, source: "canvas", sourceId: projectId, nodeId: videoId, draftTaskId })).task, overwriteExisting ? runningRequest : undefined);
+                        : (await createVideoGenerationTask(videoGenerationConfig, requestPrompt, { references: videoReferenceImages, firstFrame, lastFrame, videoReferences: generationContext.referenceVideos, audioReferences: generationContext.referenceAudios }, undefined, { signal, onServerTask, clientTaskId, source: "canvas", sourceId: projectId, nodeId: videoId, draftTaskId, videoStartFrameNodeId: sourceNode?.metadata?.videoStartFrameNodeId || sourceNode?.metadata?.firstFrameNodeId, videoEndFrameNodeId: sourceNode?.metadata?.videoEndFrameNodeId || sourceNode?.metadata?.lastFrameNodeId, videoEditOperation: videoOperation })).task, overwriteExisting ? runningRequest : undefined);
                     if (!isNodeTaskActive(videoId, clientTaskId)) return;
                     setNodes((prev) => applyCanvasVideoTaskUpdate(prev, videoId, videoTask, videoGenerationConfig, generationStartedAt, spec, clientTaskId));
                     return;
@@ -3788,7 +3802,6 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
 
                 if (mode === "audio") {
                     const workflowAudios = workflowRun ? generationContext.referenceAudios : [];
-                    const referenceAudio = workflowRun ? undefined : selectAudioReference(generationConfig, sourceNode?.metadata, generationContext.referenceAudios);
                     if (preparingRun?.preparing === runningRequest) delete preparingRun.preparing;
                     const spec = NODE_DEFAULT_SIZE[CanvasNodeType.Audio];
                     const isEmptyAudioNode = sourceNode?.type === CanvasNodeType.Audio && (overwriteExisting || !sourceNode.metadata?.content);
@@ -3810,7 +3823,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                     submittedTask = { nodeId: audioId, id: clientAudioTaskId };
                     const task = await submitNodeTask(audioId, clientAudioTaskId, async (signal, onServerTask) => workflowRun
                         ? await workflowAudioTask(await submitCanvasWorkflowTask(generationConfig, "audio", effectivePrompt, [], [], workflowAudios, audioId, projectId, clientAudioTaskId, () => onServerTask("workflow"), signal))
-                        : await createCanvasAudioTask(generationConfig, effectivePrompt, { signal, onServerTask, nodeId: audioId, sourceId: projectId, clientTaskId: clientAudioTaskId }, referenceAudio), overwriteExisting ? runningRequest : undefined);
+                        : await createCanvasAudioTask(generationConfig, effectivePrompt, { signal, onServerTask, nodeId: audioId, sourceId: projectId, clientTaskId: clientAudioTaskId, referenceImages: generationContext.referenceImages, referenceAudios: generationContext.referenceAudios, metadata: sourceNode?.metadata }), overwriteExisting ? runningRequest : undefined);
                     if (!isNodeTaskActive(audioId, clientAudioTaskId)) return;
                     setNodes((prev) => applyCanvasAudioTaskUpdate(prev, audioId, task, generationStartedAt, clientAudioTaskId));
                     return;
@@ -3848,7 +3861,14 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                             localStreamed = text;
                             streamed = text;
                             setNodes((prev) => isNodeTaskActive(targetNodeId, textTaskId) && prev.some((node) => node.id === targetNodeId && node.metadata?.clientTaskId === textTaskId) ? prev.map((node) => (node.id === targetNodeId ? { ...node, type: CanvasNodeType.Text, metadata: { ...node.metadata, content: text, status: NODE_STATUS_LOADING } } : node)) : prev);
-                        }, signal) }), overwriteExisting ? runningRequest : undefined).then((task) => ({ nodeId: targetNodeId, content: task.text || localStreamed })).catch((error) => {
+                        }, signal, {
+                            referenceImages: generationContext.referenceImages,
+                            referenceVideos: generationContext.referenceVideos,
+                            source: "canvas",
+                            sourceId: projectId,
+                            nodeId: targetNodeId,
+                            clientTaskId: textTaskId,
+                        }) }), overwriteExisting ? runningRequest : undefined).then((task) => ({ nodeId: targetNodeId, content: task.text || localStreamed })).catch((error) => {
                             if (!isNodeTaskActive(targetNodeId, textTaskId)) return { nodeId: targetNodeId, content: "" };
                             throw error;
                         });
@@ -4387,7 +4407,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                 return null;
             });
             const prompt = (isPanorama ? savedImageMetadata?.panoramaFinalPrompt || "" : savedImageMetadata?.prompt || (useCurrentImageInputs ? "" : context?.prompt) || "").trim();
-            const requestPrompt = isPanorama ? prompt : applyCameraPrompt(prompt, savedImageMetadata?.cameraControl || node.metadata?.cameraControl);
+            const requestPrompt = isPanorama || !isCanvasImageNodeType(node.type) ? prompt : applyCameraPrompt(prompt, savedImageMetadata?.cameraControl || node.metadata?.cameraControl);
             if (!prompt && !retryWorkflow) {
                 message.warning("找不到提示词，无法重试");
                 return;
@@ -4424,7 +4444,14 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                     const task = await submitNodeTask(node.id, retryClientTaskId, async (signal) => ({ id: retryClientTaskId, status: "completed", text: await requestImageQuestion(generationConfig, buildNodeChatMessages({ ...context, prompt }), (text) => {
                         streamed = text;
                         setNodes((prev) => isNodeTaskActive(node.id, retryClientTaskId) && prev.some((item) => item.id === node.id && item.metadata?.clientTaskId === retryClientTaskId) ? prev.map((item) => (item.id === node.id ? { ...item, type: CanvasNodeType.Text, metadata: { ...item.metadata, content: text, status: NODE_STATUS_LOADING } } : item)) : prev);
-                    }, signal) }));
+                    }, signal, {
+                        referenceImages: context.referenceImages,
+                        referenceVideos: context.referenceVideos,
+                        source: "canvas",
+                        sourceId: projectId,
+                        nodeId: node.id,
+                        clientTaskId: retryClientTaskId,
+                    }) }));
                     setNodes((prev) => isNodeTaskActive(node.id, retryClientTaskId) && prev.some((item) => item.id === node.id && item.metadata?.clientTaskId === retryClientTaskId) ? prev.map((item) => (item.id === node.id ? { ...item, type: CanvasNodeType.Text, metadata: { ...item.metadata, content: task.text || streamed, prompt, status: NODE_STATUS_SUCCESS } } : item)) : prev);
                     return;
                 }
@@ -4443,10 +4470,9 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                 }
                 if (node.type === CanvasNodeType.Audio) {
                     const workflowAudios = retryWorkflow ? context?.referenceAudios || [] : [];
-                    const referenceAudio = retryWorkflow ? undefined : selectAudioReference(generationConfig, sourceNode?.metadata, context?.referenceAudios || []);
                     const task = await submitNodeTask(node.id, retryAudioTaskId, async (signal, onServerTask) => retryWorkflow
                         ? await workflowAudioTask(await submitCanvasWorkflowTask(generationConfig, "audio", prompt, [], [], workflowAudios, node.id, projectId, retryAudioTaskId, () => onServerTask("workflow"), signal))
-                        : await createCanvasAudioTask(generationConfig, prompt, { signal, onServerTask, nodeId: node.id, sourceId: projectId, clientTaskId: retryAudioTaskId }, referenceAudio));
+                        : await createCanvasAudioTask(generationConfig, prompt, { signal, onServerTask, nodeId: node.id, sourceId: projectId, clientTaskId: retryAudioTaskId, referenceImages: context?.referenceImages, referenceAudios: context?.referenceAudios, metadata: sourceNode?.metadata }));
                     if (!isNodeTaskActive(node.id, retryAudioTaskId)) return;
                     setNodes((prev) => applyCanvasAudioTaskUpdate(prev.map((item) => (item.id === node.id ? { ...item, metadata: { ...item.metadata, prompt, ...buildAudioGenerationMetadata(generationConfig, sourceNode?.metadata) } } : item)), node.id, task, retryStartedAt, retryAudioTaskId));
                     return;
@@ -4730,6 +4756,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                         if (!referencePickerNodeId) handleCanvasMouseDown(event);
                     }}
                     onCanvasDeselect={referencePickerNodeId ? undefined : deselectCanvas}
+                    onCanvasDoubleClick={handleCanvasDoubleClick}
                     onContextMenu={handleCanvasContextMenu}
                     onDrop={handleDrop}
                 >
@@ -5569,7 +5596,6 @@ function CanvasTopBar({
                         trigger={["click"]}
                         menu={{
                             items: [
-                                { key: "home", icon: <Home className="size-4" />, label: "主页", onClick: onHome },
                                 { key: "projects", icon: <Images className="size-4" />, label: "无限画布", onClick: onProjects },
                                 { type: "divider" },
                                 { key: "new", icon: <Plus className="size-4" />, label: "新建画布", onClick: onCreateProject },
@@ -5586,6 +5612,17 @@ function CanvasTopBar({
                             <Menu className="size-5" />
                         </button>
                     </Dropdown>
+
+                    <button
+                        type="button"
+                        className="grid size-9 place-items-center rounded-full transition hover:bg-black/5 dark:hover:bg-white/10"
+                        style={{ color: theme.node.text }}
+                        aria-label="返回主页"
+                        title="主页"
+                        onClick={onHome}
+                    >
+                        <Home className="size-5" />
+                    </button>
 
                     <div ref={titleRef} className="flex min-w-0 items-center gap-2">
                         {isTitleEditing ? (
@@ -5641,7 +5678,7 @@ function CanvasTopBar({
                     <Shortcut keys={["中键拖动"]} value="移动画布" />
                     <Shortcut keys={["滚轮"]} value="缩放画布" />
                     <Shortcut keys={["拖动"]} value="使用当前工具操作画布" />
-                    <Shortcut keys={["右键空白处"]} value="添加节点" />
+                    <Shortcut keys={["双击空白处"]} value="添加节点" />
                     <Shortcut keys={["Shift / Ctrl / Cmd", "点击"]} value="追加选择节点" />
                     <Shortcut keys={["Ctrl / Cmd", "G"]} value="创建组" />
                     <Shortcut keys={["Ctrl / Cmd", "C / V"]} value="复制 / 粘贴节点，或粘贴剪切板文本/图片" />
@@ -5756,22 +5793,8 @@ function buildAudioGenerationMetadata(config: AiConfig, sourceMetadata?: CanvasN
         audioSpeed: config.audioSpeed,
         audioInstructions: config.audioInstructions,
         audioMode: config.audioMode,
-        mimoVoiceDesignPrompt: config.mimoVoiceDesignPrompt,
-        mimoVoiceCloneAudioNodeId: sourceMetadata?.mimoVoiceCloneAudioNodeId,
-        referenceAudioNodeId: sourceMetadata?.referenceAudioNodeId,
+        referenceAudioNodeId: sourceMetadata?.referenceAudioNodeId || sourceMetadata?.mimoVoiceCloneAudioNodeId,
     };
-}
-
-function selectAudioReference(config: AiConfig, metadata: CanvasNodeMetadata | undefined, references: ReferenceAudio[]) {
-    if (!isMimoVoiceCloneModel(config.model || config.audioModel)) return undefined;
-    const selectedId = metadata?.mimoVoiceCloneAudioNodeId || "";
-    if (selectedId) {
-        const selected = references.find((item) => item.id === selectedId);
-        if (selected) return selected;
-    }
-    if (references.length === 1) return references[0];
-    if (!references.length) throw new Error("请连接参考音频节点");
-    throw new Error("已连接多个音频节点，请在音频设置中选择参考音频");
 }
 
 function referenceUrl(image: ReferenceImage) {

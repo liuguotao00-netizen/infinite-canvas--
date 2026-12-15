@@ -9,6 +9,8 @@ import { useEffectiveConfig } from "@/stores/use-config-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { CanvasNodeType, type CanvasAgentConfig, type CanvasAgentContextUsage, type CanvasAgentSkillSelection, type CanvasAssistantReference } from "../types";
 import { canvasAgentInputBudget } from "../agent/canvas-agent-memory";
+import { catalogTextContextWindowTokens } from "@/lib/catalog-capability";
+import { channelIdForActiveModel } from "@/stores/use-config-store";
 import type { CanvasResourceReference } from "../utils/canvas-resource-references";
 import { CanvasAgentSkillPopover } from "./canvas-agent-skill-popover";
 import { CanvasImageSettingsPopover } from "./canvas-image-settings-popover";
@@ -63,7 +65,8 @@ export function CanvasAssistantComposer({
     const reasoningEnabled = agentConfig.textReasoningEnabled === true;
     const [contextOpen, setContextOpen] = useState(false);
     const codexMode = agentConfig.mode === "codex";
-    const contextWindow = codexMode ? contextUsage?.contextWindow : canvasAgentInputBudget(effectiveConfig.textModel || effectiveConfig.model);
+    const textModel = effectiveConfig.textModel || effectiveConfig.model;
+    const contextWindow = codexMode ? contextUsage?.contextWindow : canvasAgentInputBudget(textModel, catalogTextContextWindowTokens(effectiveConfig, textModel, channelIdForActiveModel(effectiveConfig)));
     const contextLimit = typeof contextWindow === "number" && Number.isFinite(contextWindow) && contextWindow > 0 ? contextWindow : undefined;
     const contextPercent = contextUsage && contextLimit ? Math.round(contextUsage.tokens / contextLimit * 100) : undefined;
     const contextLabel = contextPercent === undefined ? "—" : contextPercent + "%";

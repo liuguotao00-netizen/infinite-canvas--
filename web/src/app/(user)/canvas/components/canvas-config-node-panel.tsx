@@ -144,6 +144,7 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, videoFram
                     onChange={(model, channelId) => onConfigChange(node.id, { model, channelId, ...(mode === "image" || mode === "video" ? canvasModelSelectionPatch(config, model, channelId, mode) : {}) })}
                     requirements={mode === "image" ? { capability: "image", imageSize: config.size, options: modelRequestOptions(config, "image") } : undefined}
                     capability={mode}
+                    showSelectedPrice={false}
                     onMissingConfig={() => openConfigDialog(true)}
                     fullWidth
                 />
@@ -154,7 +155,7 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, videoFram
                 ) : mode === "audio" ? (
                     <CanvasAudioSettingsPopover config={config} resourceOptions={videoResourceOptions} metadata={node.metadata} onMetadataChange={(patch) => onConfigChange(node.id, patch)} placement="topRight" buttonClassName="canvas-compact-control !h-10 !w-full !justify-start !rounded-lg !px-2" onConfigChange={(key, value) => onConfigChange(node.id, audioConfigPatch(key, value))} />
                 ) : null}
-                {mode === "image" || mode === "video" ? (
+                {mode === "image" ? (
                     <CanvasCameraControl value={node.metadata?.cameraControl} onChange={(cameraControl) => onConfigChange(node.id, { cameraControl })} buttonClassName="canvas-compact-control !h-10 !w-full !justify-start !rounded-lg !px-2" />
                 ) : null}
             </div>

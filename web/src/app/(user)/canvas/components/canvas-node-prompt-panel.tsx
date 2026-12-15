@@ -2,10 +2,10 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { ArrowUp, LoaderCircle, Maximize2, Square } from "lucide-react";
-import { Button, Modal, Tooltip } from "antd";
+import { Button, Modal, Segmented, Tooltip } from "antd";
 
 import { ModelPicker } from "@/components/model-picker";
-import { catalogVideoCapability, resolveVideoOperation, videoSupportsFrameReferences } from "@/lib/catalog-capability";
+import { catalogVideoCapability, videoProfileForOperation, videoSupportsFrameReferences } from "@/lib/catalog-capability";
 import { canvasModelSelectionPatch, modelRequestOptions, type ModelRequirements } from "@/lib/model-selection";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { channelIdForActiveModel, resolveChannelMode, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
@@ -23,6 +23,8 @@ import { CanvasVideoSettingsPopover, FrameReferencePicker, type CanvasVideoFrame
 import { CanvasImageLayerControls } from "./canvas-image-layer-controls";
 import { CanvasNodeType, type CanvasNodeData, type CanvasNodeMetadata } from "../types";
 import { isCanvasImageNodeType, isPanoramaNodeType } from "../utils/canvas-panorama";
+import { canvasVideoOperation, canvasVideoReferenceMode, videoMediaMentionIssue, videoReferenceOperation } from "../utils/canvas-video-reference-mode";
+import type { CanvasVideoReferenceMode } from "../types";
 import type { CanvasResourceReference } from "../utils/canvas-resource-references";
 
 export type { CanvasVideoFrameOption, CanvasNodeGenerationMode };
@@ -70,6 +72,13 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
         + connectedNodes.filter((item) => item.type === CanvasNodeType.Video).length;
     const audioCount = mentionReferences.filter((item) => item.kind === "audio").length
         + connectedNodes.filter((item) => item.type === CanvasNodeType.Audio).length;
+    const characterCount = 0;
+    const videoCapability = mode === "video" ? catalogVideoCapability(config, config.model, config.videoChannelId) : null;
+    const hasVideoMedia = imageCount + videoCount + audioCount > 0;
+    const videoReferenceModeValue = mode === "video" ? canvasVideoReferenceMode(node, hasVideoMedia) : undefined;
+    const videoOperation = mode === "video"
+        ? canvasVideoOperation(node, { textCount: 0, imageCount, referenceImageCount: imageCount, videoCount, audioCount, characterCount })
+        : undefined;
     const billingQuote = useBillingQuote({
         channelMode: resolveChannelMode(config),
         config,
@@ -83,9 +92,7 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
         imageResolution: mode === "image" ? config.imageResolution : undefined,
         count: mode === "image" ? config.count : 1,
         seconds: mode === "video" ? config.videoSeconds : undefined,
-        operation: mode === "video"
-            ? resolveVideoOperation({ imageCount, videoCount, audioCount, characterCount: 0 }, config.videoMode)
-            : undefined,
+        operation: videoOperation,
         videoGenerateAudio: mode === "video" ? config.videoGenerateAudio : undefined,
     });
     const credits = billingQuote.credits;
@@ -104,7 +111,41 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
         onPromptChange(node.id, value);
     };
 
-    const canSubmit = node.metadata?.status === "stopped" || Boolean(prompt.trim()) || (isPanorama && (hasImageContent || mentionReferences.length > 0));
+    const mediaMentionIds = useMemo(() => Array.from(prompt.matchAll(/@\[node:([^\]]+)\]/g), (match) => match[1]), [prompt]);
+    const frameNodeIds = [node.metadata?.videoStartFrameNodeId, node.metadata?.videoEndFrameNodeId, node.metadata?.firstFrameNodeId, node.metadata?.lastFrameNodeId].filter((id): id is string => Boolean(id));
+    const videoMentionIssue =
+        mode === "video" && (videoReferenceModeValue === "text" || videoReferenceModeValue === "frames")
+        && mediaMentionIds.some((id) => videoReferenceModeValue === "text" || !frameNodeIds.includes(id))
+            ? videoMediaMentionIssue(videoReferenceModeValue === "frames" ? "frames" : "text")
+            : "";
+    const canSubmit = !videoMentionIssue && (node.metadata?.status === "stopped" || Boolean(prompt.trim()) || (isPanorama && (hasImageContent || mentionReferences.length > 0)));
+
+    const changeVideoReferenceMode = (next: CanvasVideoReferenceMode) => {
+        if (next === videoReferenceModeValue) return;
+        const operation = videoReferenceOperation(next, imageCount + videoCount > 0);
+        const nextProfile = videoCapability ? videoProfileForOperation(videoCapability, operation) : null;
+        onConfigChange(node.id, {
+            videoReferenceMode: next,
+            videoEditOperation: operation,
+            ...(nextProfile?.ratios?.length && !nextProfile.ratios.includes(config.size) ? { size: nextProfile.defaultRatio } : {}),
+            ...(next === "frames" ? {
+                videoStartFrameNodeId: videoFrameOptions[0]?.nodeId,
+                firstFrameNodeId: videoFrameOptions[0]?.nodeId,
+                videoEndFrameNodeId: videoFrameOptions[1]?.nodeId,
+                lastFrameNodeId: videoFrameOptions[1]?.nodeId,
+            } : {
+                videoStartFrameNodeId: undefined,
+                videoEndFrameNodeId: undefined,
+            }),
+        });
+    };
+
+    const setFrameNode = (patch: { first?: string; last?: string }) => {
+        onConfigChange(node.id, {
+            ...(patch.first !== undefined ? { firstFrameNodeId: patch.first || undefined, videoStartFrameNodeId: patch.first || undefined } : {}),
+            ...(patch.last !== undefined ? { lastFrameNodeId: patch.last || undefined, videoEndFrameNodeId: patch.last || undefined } : {}),
+        });
+    };
 
     const submit = () => {
         const text = prompt.trim();
@@ -140,7 +181,7 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
                     <CanvasPromptLibrary onSelect={updatePrompt} />
                     {mode === "image" ? (
                         <>
-                            <ModelPicker className="!w-[180px] !min-w-0 !shrink-0" config={config} value={config.model} channelId={config.imageChannelId} requirements={imageRequirements} onChange={(model, channelId) => onConfigChange(node.id, { model, channelId, ...canvasModelSelectionPatch(config, model, channelId, "image") })} capability="image" onMissingConfig={() => openConfigDialog(true)} />
+                            <ModelPicker className="!w-[180px] !min-w-0 !shrink-0" config={config} value={config.model} channelId={config.imageChannelId} requirements={imageRequirements} onChange={(model, channelId) => onConfigChange(node.id, { model, channelId, ...canvasModelSelectionPatch(config, model, channelId, "image") })} capability="image" showSelectedPrice={false} onMissingConfig={() => openConfigDialog(true)} />
                             <CanvasImageSettingsPopover
                                 config={config}
                                 placement="topLeft"
@@ -154,26 +195,40 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
                         </>
                     ) : mode === "video" ? (
                         <>
-                            <ModelPicker className="!w-[180px] !min-w-0 !shrink-0" config={config} value={config.model} channelId={config.videoChannelId} requirements={{ capability: "video", videoOperation: resolveVideoOperation({ imageCount, videoCount, audioCount, characterCount: 0 }, config.videoMode) } satisfies ModelRequirements} videoDraftMode={Boolean(node.metadata?.videoDraftMode || node.metadata?.videoDraft || config.videoMode === "draft")} onVideoDraftModeChange={(enabled) => onConfigChange(node.id, { videoDraftMode: enabled, videoDraft: enabled, mode: enabled ? "draft" : undefined })} onChange={(model, channelId) => onConfigChange(node.id, { model, channelId, ...canvasModelSelectionPatch(config, model, channelId, "video") })} capability="video" onMissingConfig={() => openConfigDialog(true)} />
-                            {videoSupportsFrameReferences(catalogVideoCapability(config, config.model, config.videoChannelId)) ? (
+                            <ModelPicker className="!w-[180px] !min-w-0 !shrink-0" config={config} value={config.model} channelId={config.videoChannelId} requirements={{ capability: "video", videoOperation: videoOperation } satisfies ModelRequirements} videoDraftMode={Boolean(node.metadata?.videoDraftMode || node.metadata?.videoDraft || config.videoMode === "draft")} onVideoDraftModeChange={(enabled) => onConfigChange(node.id, { videoDraftMode: enabled, videoDraft: enabled, mode: enabled ? "draft" : undefined })} onChange={(model, channelId) => onConfigChange(node.id, { model, channelId, ...canvasModelSelectionPatch(config, model, channelId, "video") })} capability="video" showSelectedPrice={false} onMissingConfig={() => openConfigDialog(true)} />
+                            {videoReferenceModeValue ? (
+                                <Segmented
+                                    size="small"
+                                    className="shrink-0"
+                                    value={videoReferenceModeValue}
+                                    disabled={generating}
+                                    options={[
+                                        { label: "文生", value: "text" },
+                                        { label: "全能", value: "all", disabled: !hasVideoMedia },
+                                        { label: "首尾帧", value: "frames", disabled: !videoFrameOptions.length && videoReferenceModeValue !== "frames" },
+                                    ]}
+                                    onChange={(value) => changeVideoReferenceMode(value as CanvasVideoReferenceMode)}
+                                />
+                            ) : null}
+                            {videoReferenceModeValue === "frames" && videoSupportsFrameReferences(videoCapability) ? (
                                 <div className="flex min-w-0 items-center gap-1">
-                                    <FrameReferencePicker label="首帧" value={node.metadata?.firstFrameNodeId && videoFrameOptions.some((item) => item.nodeId === node.metadata?.firstFrameNodeId) ? node.metadata.firstFrameNodeId : ""} options={videoFrameOptions} theme={theme} onChange={(value) => onConfigChange(node.id, { firstFrameNodeId: value || undefined })} />
-                                    <FrameReferencePicker label="尾帧" value={node.metadata?.lastFrameNodeId && videoFrameOptions.some((item) => item.nodeId === node.metadata?.lastFrameNodeId) ? node.metadata.lastFrameNodeId : ""} options={videoFrameOptions} theme={theme} onChange={(value) => onConfigChange(node.id, { lastFrameNodeId: value || undefined })} />
+                                    <FrameReferencePicker label="首帧" value={(() => { const id = node.metadata?.videoStartFrameNodeId || node.metadata?.firstFrameNodeId; return id && videoFrameOptions.some((item) => item.nodeId === id) ? id : ""; })()} options={videoFrameOptions} theme={theme} onChange={(value) => setFrameNode({ first: value || "" })} />
+                                    <FrameReferencePicker label="尾帧" value={(() => { const id = node.metadata?.videoEndFrameNodeId || node.metadata?.lastFrameNodeId; return id && videoFrameOptions.some((item) => item.nodeId === id) ? id : ""; })()} options={videoFrameOptions} theme={theme} onChange={(value) => setFrameNode({ last: value || "" })} />
                                 </div>
                             ) : null}
                             <CanvasVideoSettingsPopover config={config} visualOnly buttonClassName="!h-10 !w-[148px] !shrink-0 !justify-start !rounded-full !px-3" resourceOptions={videoResourceOptions} metadata={node.metadata} onMetadataChange={(patch) => onConfigChange(node.id, patch)} onConfigChange={(key, value) => onConfigChange(node.id, videoConfigPatch(key, value))} />
                         </>
                     ) : mode === "audio" ? (
                         <>
-                            <ModelPicker className="!w-[180px] !min-w-0 !shrink-0" config={config} value={config.model} channelId={config.audioChannelId || config.activeChannelId} onChange={(model, channelId) => onConfigChange(node.id, { model, channelId })} capability="audio" onMissingConfig={() => openConfigDialog(true)} />
+                            <ModelPicker className="!w-[180px] !min-w-0 !shrink-0" config={config} value={config.model} channelId={config.audioChannelId || config.activeChannelId} onChange={(model, channelId) => onConfigChange(node.id, { model, channelId })} capability="audio" showSelectedPrice={false} onMissingConfig={() => openConfigDialog(true)} />
                             <CanvasAudioSettingsPopover config={config} resourceOptions={videoResourceOptions} metadata={node.metadata} onMetadataChange={(patch) => onConfigChange(node.id, patch)} buttonClassName="!h-10 !w-[148px] !shrink-0 !justify-start !rounded-full !px-3" onConfigChange={(key, value) => onConfigChange(node.id, audioConfigPatch(key, value))} />
                         </>
                     ) : (
-                        <ModelPicker config={config} value={config.model} channelId={config.textChannelId} onChange={(model, channelId) => onConfigChange(node.id, { model, channelId })} capability="text" onMissingConfig={() => openConfigDialog(true)} />
+                        <ModelPicker config={config} value={config.model} channelId={config.textChannelId} onChange={(model, channelId) => onConfigChange(node.id, { model, channelId })} capability="text" showSelectedPrice={false} onMissingConfig={() => openConfigDialog(true)} />
                     )}
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
-                    {mode === "video" || (mode === "image" && !isPanorama) ? (
+                    {mode === "image" && !isPanorama ? (
                         <CanvasCameraControl value={node.metadata?.cameraControl} onChange={(cameraControl) => onConfigChange(node.id, { cameraControl })} buttonClassName="!h-10 !min-w-[92px] !justify-start !rounded-full !px-3" />
                     ) : null}
                 <Button
@@ -181,6 +236,7 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
                     danger={showStop}
                     className="!h-10 !min-w-16 shrink-0 !rounded-full !px-3"
                     disabled={(isStopping && !stopFailed) || (!canStop && (generating || !canSubmit))}
+                    title={videoMentionIssue || undefined}
                     onClick={canStop ? () => onStop(node.id) : submit}
                     aria-label={canStop ? stopFailed ? "重试停止" : "停止" : isStopping ? "停止中" : "生成"}
                 >

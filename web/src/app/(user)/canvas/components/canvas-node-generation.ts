@@ -6,6 +6,7 @@ import type { VideoElementItem, VideoElementReference, VideoMultiPromptItem } fr
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "../types";
 import { isCanvasImageNodeType } from "../utils/canvas-panorama";
 import { getGenerationResourceNodes } from "../utils/canvas-resource-references";
+import { canvasVideoFrameIssue, canvasVideoReferenceMode, videoMediaMentionIssue } from "../utils/canvas-video-reference-mode";
 
 export type NodeGenerationContext = {
     prompt: string;
@@ -55,7 +56,7 @@ export function buildNodeGenerationContext(nodeId: string, nodes: CanvasNodeData
     const frameNodeIds = new Set([frameReferences.firstFrame?.id, frameReferences.lastFrame?.id].filter((id): id is string => Boolean(id)));
     const effectiveReferenceImages = referenceImages.filter((image) => !frameNodeIds.has(image.id));
 
-    return {
+    return applyVideoReferenceModeFilter(sourceNode, {
         prompt: upstreamText ? `${prompt}\n\n${upstreamText}` : prompt,
         referenceImages: [...advanced.klingImageReferences, ...effectiveReferenceImages],
         firstFrame: frameReferences.firstFrame,
@@ -68,7 +69,7 @@ export function buildNodeGenerationContext(nodeId: string, nodes: CanvasNodeData
         imageCount: referenceImages.length,
         videoCount: referenceVideos.length,
         audioCount: referenceAudios.length,
-    };
+    });
 }
 
 function buildComposerGenerationContext(inputs: NodeGenerationInput[], prompt: string, videoOptionsNode: CanvasNodeData | undefined, useConnectedImages: boolean, useReferenceOrder: boolean): NodeGenerationContext {
@@ -86,9 +87,13 @@ function buildComposerGenerationContext(inputs: NodeGenerationInput[], prompt: s
         ? inputs.filter((input) => referencedIds.has(input.nodeId))
         : Array.from(referencedIds, (id) => inputByNodeId.get(id));
 
+    const videoRefMode = videoOptionsNode?.type === CanvasNodeType.Video ? canvasVideoReferenceMode(videoOptionsNode, false) : undefined;
+    const frameOnlyIds = [frameReferences.firstFrame?.id, frameReferences.lastFrame?.id].filter((id): id is string => Boolean(id));
     for (const input of referencedInputs) {
         if (!input) continue;
         const id = input.nodeId;
+        if (videoRefMode === "text" && input.type !== "text") throw new Error(videoMediaMentionIssue("text"));
+        if (videoRefMode === "frames" && input.type !== "text" && !frameOnlyIds.includes(id)) throw new Error(videoMediaMentionIssue("frames"));
         if (labelByNodeId.has(id) || advanced.textNodeIds.has(id) || advanced.referenceNodeIds.has(id)) continue;
         if (useReferenceOrder && (id === frameReferences.firstFrame?.id || id === frameReferences.lastFrame?.id)) {
             labelByNodeId.set(id, id === frameReferences.firstFrame?.id ? "首帧" : "尾帧");
@@ -112,7 +117,7 @@ function buildComposerGenerationContext(inputs: NodeGenerationInput[], prompt: s
     const effectiveReferenceImages = referenceImages.filter((image) => !frameNodeIds.has(image.id));
 
     if (!referencedIds.size && !useConnectedImages) {
-        return {
+        return applyVideoReferenceModeFilter(videoOptionsNode, {
             prompt,
             referenceImages: advanced.klingImageReferences,
             firstFrame: frameReferences.firstFrame,
@@ -125,10 +130,10 @@ function buildComposerGenerationContext(inputs: NodeGenerationInput[], prompt: s
             imageCount: 0,
             videoCount: 0,
             audioCount: 0,
-        };
+        });
     }
 
-    return {
+    return applyVideoReferenceModeFilter(videoOptionsNode, {
         prompt: nextPrompt,
         referenceImages: [...advanced.klingImageReferences, ...effectiveReferenceImages],
         firstFrame: frameReferences.firstFrame,
@@ -141,7 +146,7 @@ function buildComposerGenerationContext(inputs: NodeGenerationInput[], prompt: s
         imageCount: referenceImages.length,
         videoCount: referenceVideos.length,
         audioCount: referenceAudios.length,
-    };
+    });
 }
 
 type CanvasVideoAdvancedContext = {
@@ -209,14 +214,18 @@ export function buildNodeGenerationInputs(nodeId: string, nodes: CanvasNodeData[
 }
 
 export function buildNodeChatMessages(context: NodeGenerationContext): ChatCompletionMessage[] {
-    if (!context.referenceImages.length) {
+    const mediaParts = [
+        ...context.referenceImages.map((image) => ({ type: "image_url" as const, image_url: { url: image.dataUrl || image.url || "" } })),
+        ...context.referenceVideos.map((video) => ({ type: "text" as const, text: `[参考视频] ${video.url || video.name || ""}`.trim() })),
+    ].filter((part) => (part.type === "image_url" ? Boolean(part.image_url.url) : Boolean(part.text)));
+    if (!mediaParts.length) {
         return [{ role: "user", content: context.prompt }];
     }
 
     return [
         {
             role: "user",
-            content: [{ type: "text" as const, text: context.prompt }, ...context.referenceImages.map((image) => ({ type: "image_url" as const, image_url: { url: image.dataUrl } }))],
+            content: [{ type: "text" as const, text: context.prompt }, ...mediaParts],
         },
     ];
 }
@@ -260,9 +269,45 @@ function readReferenceImage(node: CanvasNodeData): ReferenceImage | null {
 
 function readFrameReferences(node: CanvasNodeData | undefined, inputs: NodeGenerationInput[]) {
     const imageByNodeId = new Map(inputs.filter((input) => input.image).map((input) => [input.nodeId, input.image as ReferenceImage]));
+    const startId = node?.metadata?.videoStartFrameNodeId || node?.metadata?.firstFrameNodeId;
+    const endId = node?.metadata?.videoEndFrameNodeId || node?.metadata?.lastFrameNodeId;
     return {
-        firstFrame: node?.metadata?.firstFrameNodeId ? imageByNodeId.get(node.metadata.firstFrameNodeId) || null : null,
-        lastFrame: node?.metadata?.lastFrameNodeId ? imageByNodeId.get(node.metadata.lastFrameNodeId) || null : null,
+        firstFrame: startId ? imageByNodeId.get(startId) || null : null,
+        lastFrame: endId ? imageByNodeId.get(endId) || null : null,
+    };
+}
+
+function applyVideoReferenceModeFilter(node: CanvasNodeData | undefined, context: NodeGenerationContext): NodeGenerationContext {
+    if (node?.type !== CanvasNodeType.Video) return context;
+    const hasMedia = context.imageCount + context.videoCount + context.audioCount > 0 || Boolean(context.firstFrame || context.lastFrame);
+    const mode = canvasVideoReferenceMode(node, hasMedia);
+    if (mode === "frames") {
+        const imageIds = [context.firstFrame?.id, context.lastFrame?.id].filter((id): id is string => Boolean(id));
+        const issue = canvasVideoFrameIssue(node.metadata, imageIds);
+        if (issue) throw new Error(issue);
+    }
+    if (!mode || mode === "all") return context;
+    if (mode === "text") {
+        return {
+            ...context,
+            referenceImages: [],
+            firstFrame: null,
+            lastFrame: null,
+            referenceVideos: [],
+            referenceAudios: [],
+            imageCount: 0,
+            videoCount: 0,
+            audioCount: 0,
+        };
+    }
+    return {
+        ...context,
+        referenceImages: [],
+        referenceVideos: [],
+        referenceAudios: [],
+        videoCount: 0,
+        audioCount: 0,
+        imageCount: (context.firstFrame ? 1 : 0) + (context.lastFrame ? 1 : 0),
     };
 }
 

@@ -286,8 +286,16 @@ export function describeAperture(f: number): string {
 
 export function applyCameraPrompt(prompt: string, control?: CameraControlOptions): string {
   if (!control?.enabled) return prompt;
-  const camera = CAMERA_PROFILES.find((item) => item.id === control.camera) ?? CAMERA_PROFILES[0];
-  const lens = LENS_PROFILES.find((item) => item.id === control.lens) ?? LENS_PROFILES[0];
+  const camera = CAMERA_PROFILES.find((item) => item.id === control.camera);
+  const lens = LENS_PROFILES.find((item) => item.id === control.lens);
+  if (!camera) throw new Error(`不支持的相机配置：${control.camera}`);
+  if (!lens) throw new Error(`不支持的镜头配置：${control.lens}`);
+  if (!FOCAL_LENGTHS.includes(control.focalLength as FocalLengthValue)) {
+    throw new Error(`不支持的焦距：${control.focalLength}mm`);
+  }
+  if (!APERTURES.includes(control.aperture as ApertureValue)) {
+    throw new Error(`不支持的光圈：f/${control.aperture}`);
+  }
   const cameraPrompt = [
     'the following parameters describe the virtual camera, lens, and exposure used to render this image — they are camera direction, NOT objects to add inside the frame, do not add any physical camera, lens, tripod, viewfinder, or photography equipment into the image',
     camera.profilePrompt,

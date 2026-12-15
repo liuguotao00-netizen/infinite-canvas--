@@ -90,7 +90,9 @@ export function createCanvasAgentState(): CanvasAgentState {
 }
 
 export async function runCanvasAgent(input: RunCanvasAgentInput): Promise<RunCanvasAgentResult> {
-    const maxInputTokens = canvasAgentInputBudget(input.config.textModel || input.config.model);
+    const model = input.config.textModel || input.config.model;
+    const { catalogTextContextWindowTokens } = await import("@/lib/catalog-capability");
+    const maxInputTokens = canvasAgentInputBudget(model, catalogTextContextWindowTokens(input.config, model));
     let state = input.initialState;
     let toolMode: CanvasAgentToolMode = input.preferredJsonMode || "native";
     let usedJsonFallbackMode = input.preferredJsonMode;

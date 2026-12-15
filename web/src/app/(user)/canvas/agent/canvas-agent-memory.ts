@@ -3,7 +3,8 @@ import type { CanvasAgentToolDefinition } from "./canvas-agent-tools";
 
 export const MAX_AGENT_INPUT_TOKENS = 128_000;
 
-export function canvasAgentInputBudget(model: string) {
+export function canvasAgentInputBudget(model: string, contextWindowTokens?: number) {
+    if (contextWindowTokens && contextWindowTokens > 0) return contextWindowTokens;
     const name = model.toLowerCase();
     if (name.includes("gpt")) return 922_000;
     if (name.includes("deepseek")) return 1_048_576;

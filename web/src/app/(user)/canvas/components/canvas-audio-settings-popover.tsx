@@ -9,6 +9,7 @@ import { AudioSettingsPanel, type AudioSettingKey } from "@/components/audio-set
 import { audioFormatLabel, audioSpeedLabel, audioVoiceLabel } from "@/lib/audio-generation";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { isMimoVoiceCloneModel } from "@/lib/mimo-tts";
+import { audioReferenceCapacity } from "@/lib/model-selection";
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { AiConfig } from "@/stores/use-config-store";
 import { ResourceSinglePicker, type CanvasVideoResourceOption } from "./canvas-video-settings-popover";
@@ -55,14 +56,14 @@ export function CanvasAudioSettingsPopover({ config, onConfigChange, resourceOpt
     }, [open]);
 
     const audioOptions = useMemo(() => resourceOptions.filter((item) => item.kind === "audio"), [resourceOptions]);
-    const cloneAudioNodeId = validCloneAudioNodeId(metadata?.mimoVoiceCloneAudioNodeId, audioOptions);
-    const panel = open && buttonRect ? <AudioSettingsPortal buttonRect={buttonRect} panelRef={panelRef} placement={placement} theme={theme} config={config} onConfigChange={onConfigChange} audioOptions={audioOptions} cloneAudioNodeId={cloneAudioNodeId} metadata={metadata} onMetadataChange={onMetadataChange} /> : null;
+    const selectedAudioNodeId = validSelectedAudioNodeId(metadata?.referenceAudioNodeId || metadata?.mimoVoiceCloneAudioNodeId, audioOptions);
+    const panel = open && buttonRect ? <AudioSettingsPortal buttonRect={buttonRect} panelRef={panelRef} placement={placement} theme={theme} config={config} onConfigChange={onConfigChange} audioOptions={audioOptions} selectedAudioNodeId={selectedAudioNodeId} metadata={metadata} onMetadataChange={onMetadataChange} /> : null;
 
     return (
         <>
             <span ref={buttonRef} className="inline-flex min-w-0">
                 <Button size="small" type="text" className={buttonClassName || "!h-8 !max-w-[170px] !justify-start !rounded-full !px-2.5"} style={{ background: theme.node.fill, color: theme.node.text }} icon={<Settings2 className="size-3.5" />} onClick={() => setOpen((current) => !current)}>
-                    <span className="truncate">{audioSettingsSummary(config, cloneAudioNodeId, audioOptions)}</span>
+                    <span className="truncate">{audioSettingsSummary(config, selectedAudioNodeId, audioOptions)}</span>
                 </Button>
             </span>
             {panel}
@@ -70,7 +71,7 @@ export function CanvasAudioSettingsPopover({ config, onConfigChange, resourceOpt
     );
 }
 
-function AudioSettingsPortal({ buttonRect, panelRef, placement, theme, config, onConfigChange, audioOptions, cloneAudioNodeId, metadata, onMetadataChange }: { buttonRect: DOMRect; panelRef: RefObject<HTMLDivElement | null>; placement: CanvasAudioSettingsPopoverProps["placement"]; theme: (typeof canvasThemes)[keyof typeof canvasThemes]; config: AiConfig; onConfigChange: CanvasAudioSettingsPopoverProps["onConfigChange"]; audioOptions: CanvasVideoResourceOption[]; cloneAudioNodeId: string; metadata?: CanvasNodeMetadata; onMetadataChange?: CanvasAudioSettingsPopoverProps["onMetadataChange"] }) {
+function AudioSettingsPortal({ buttonRect, panelRef, placement, theme, config, onConfigChange, audioOptions, selectedAudioNodeId, metadata, onMetadataChange }: { buttonRect: DOMRect; panelRef: RefObject<HTMLDivElement | null>; placement: CanvasAudioSettingsPopoverProps["placement"]; theme: (typeof canvasThemes)[keyof typeof canvasThemes]; config: AiConfig; onConfigChange: CanvasAudioSettingsPopoverProps["onConfigChange"]; audioOptions: CanvasVideoResourceOption[]; selectedAudioNodeId: string; metadata?: CanvasNodeMetadata; onMetadataChange?: CanvasAudioSettingsPopoverProps["onMetadataChange"] }) {
     const width = 356;
     const gap = 8;
     const margin = 12;
@@ -97,15 +98,15 @@ function AudioSettingsPortal({ buttonRect, panelRef, placement, theme, config, o
         <div ref={panelRef} className="canvas-image-settings-popover" style={style} onPointerDown={(event) => event.stopPropagation()} onMouseDown={(event) => event.stopPropagation()} onClick={(event) => event.stopPropagation()}>
             <div className="space-y-4">
                 <div className="text-lg font-semibold">音频设置</div>
-                {isMimoVoiceCloneModel(model) ? (
+                {needsPrimaryAudioReference(model, config, audioOptions.length) ? (
                     <ResourceSinglePicker
                         label="参考音频"
-                        value={cloneAudioNodeId}
+                        value={selectedAudioNodeId}
                         options={audioOptions}
                         placeholder="请选择音频节点"
                         emptyText={audioOptions.length ? "请选择已连接音频" : "暂无已连接音频节点"}
                         theme={theme}
-                        onChange={(value) => onMetadataChange?.({ mimoVoiceCloneAudioNodeId: value || undefined })}
+                        onChange={(value) => onMetadataChange?.({ referenceAudioNodeId: value || undefined, mimoVoiceCloneAudioNodeId: undefined })}
                     />
                 ) : null}
                 <AudioSettingsPanel
@@ -124,15 +125,20 @@ function AudioSettingsPortal({ buttonRect, panelRef, placement, theme, config, o
     );
 }
 
-function validCloneAudioNodeId(value: string | undefined, options: CanvasVideoResourceOption[]) {
+function validSelectedAudioNodeId(value: string | undefined, options: CanvasVideoResourceOption[]) {
     if (value && options.some((item) => item.nodeId === value)) return value;
     return options.length === 1 ? options[0].nodeId : "";
 }
 
-function audioSettingsSummary(config: AiConfig, cloneAudioNodeId: string, audioOptions: CanvasVideoResourceOption[]) {
+function needsPrimaryAudioReference(model: string, config: AiConfig, audioCount: number) {
+    if (audioCount <= 1) return isMimoVoiceCloneModel(model);
+    return isMimoVoiceCloneModel(model) || (config.audioMode === "unified_edit" && audioReferenceCapacity(config, model) > 0);
+}
+
+function audioSettingsSummary(config: AiConfig, selectedAudioNodeId: string, audioOptions: CanvasVideoResourceOption[]) {
     const model = config.model || config.audioModel || "";
-    if (isMimoVoiceCloneModel(model)) {
-        return `${audioOptions.find((item) => item.nodeId === cloneAudioNodeId)?.label || "参考音频"} · ${audioFormatLabel(config.audioFormat)} · ${audioSpeedLabel(config.audioSpeed)}`;
+    if (needsPrimaryAudioReference(model, config, audioOptions.length) && selectedAudioNodeId) {
+        return `${audioOptions.find((item) => item.nodeId === selectedAudioNodeId)?.label || "参考音频"} · ${audioFormatLabel(config.audioFormat)} · ${audioSpeedLabel(config.audioSpeed)}`;
     }
     return `${audioVoiceLabel(config.audioVoice)} · ${audioFormatLabel(config.audioFormat)} · ${audioSpeedLabel(config.audioSpeed)}`;
 }

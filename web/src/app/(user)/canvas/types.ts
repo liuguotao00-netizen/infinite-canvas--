@@ -24,6 +24,7 @@ export type CanvasNodeStatus = "idle" | "success" | "loading" | "stopping" | "st
 export type CanvasGenerationMode = "text" | "image" | "video" | "audio";
 export type CanvasVideoEditOperation = "extend" | "inpaint" | "replace_element" | "camera_motion" | "style_transfer" | "reference_to_video" | "enhance" | "depth" | "segment";
 export type CanvasImageGenerationType = "generation" | "edit";
+export type CanvasVideoReferenceMode = "text" | "all" | "frames";
 
 export type CameraControlOptions = {
     enabled: boolean;
@@ -116,6 +117,10 @@ export type CanvasNodeMetadata = {
     videoTaskVideoId?: string;
     firstFrameNodeId?: string;
     lastFrameNodeId?: string;
+    videoReferenceMode?: CanvasVideoReferenceMode;
+    videoEditOperation?: string;
+    videoStartFrameNodeId?: string;
+    videoEndFrameNodeId?: string;
     multiShot?: string;
     shotType?: string;
     klingImageNodeIds?: string[];
