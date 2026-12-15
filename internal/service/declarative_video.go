@@ -35,7 +35,7 @@ func videoURLFromDeclarativeResult(result map[string]interface{}) (string, error
 }
 
 // VideoTaskCreateFromDeclarativeSubmit 从声明式视频提交结果里取出上游任务 ID、状态和成片地址。
-func VideoTaskCreateFromDeclarativeSubmit(out map[string]interface{}, modelName string) (upstreamTaskID, status, videoURL string, progress int) {
+func VideoTaskCreateFromDeclarativeSubmit(out map[string]interface{}) (upstreamTaskID, status, videoURL string, progress int) {
 	upstreamTaskID = mapString(out, "taskId")
 	status = strings.ToLower(mapString(out, "status"))
 	if status == "" {
@@ -51,6 +51,5 @@ func VideoTaskCreateFromDeclarativeSubmit(out map[string]interface{}, modelName 
 	if status == "succeeded" || status == "completed" {
 		status = "processing"
 	}
-	_ = modelName
 	return
 }

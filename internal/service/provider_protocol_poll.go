@@ -32,6 +32,18 @@ func pollDeclarativeProtocolTask(ctx context.Context, input generation.Input, ad
 	if err != nil {
 		return protocol.PollResult{}, err
 	}
+	if alt := pinnedVideoPollAdapter(ctx); alt != nil && strings.TrimSpace(input.Mode) == "video" && state.Status == protocol.StatusSucceeded && !protocolResultReady("video", state.Result, adapter) {
+		reparsed, parseErr := alt.ParsePoll(ctx, poll, body)
+		if parseErr != nil {
+			return protocol.PollResult{}, parseErr
+		}
+		if reparsed.TaskID == taskID && reparsed.Status == protocol.StatusSucceeded && protocolResultHasOutput("video", reparsed.Result) {
+			if state.Result == nil {
+				state.Result = &protocol.Result{}
+			}
+			state.Result.Videos = reparsed.Result.Videos
+		}
+	}
 	if state.TaskID != "" && state.TaskID != taskID {
 		return protocol.PollResult{}, errors.New("上游回查返回了不匹配的任务 ID")
 	}

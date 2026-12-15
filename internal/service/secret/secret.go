@@ -3,9 +3,11 @@ package secret
 import (
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"io"
 	"strings"
@@ -21,6 +23,14 @@ func key() []byte {
 	}
 	sum := sha256.Sum256([]byte(source))
 	return sum[:]
+}
+
+// HMACHex 用与 Encrypt 相同的密钥对 payload 做 HMAC-SHA256，返回十六进制。
+// 渠道连接指纹必须可重复计算，不能用带随机 nonce 的 Encrypt。
+func HMACHex(payload []byte) string {
+	mac := hmac.New(sha256.New, key())
+	_, _ = mac.Write(payload)
+	return hex.EncodeToString(mac.Sum(nil))
 }
 
 // Encrypt 使用 AES-GCM 加密，返回 base64(nonce + ciphertext)。

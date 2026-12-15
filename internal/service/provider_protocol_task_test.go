@@ -84,7 +84,7 @@ func TestRunDeclarativeProtocolTaskAsyncPoll(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	request := generationInputToRequest(generation.Input{
+	request := protocolRequestFromInput(generation.Input{
 		Mode:   "image",
 		Prompt: "a cat",
 		Config: generation.Config{BaseURL: server.URL, APIKey: "k", Model: "m"},
@@ -102,7 +102,7 @@ func TestRunDeclarativeProtocolTaskAsyncPoll(t *testing.T) {
 		}
 		switch state.Status {
 		case protocol.StatusSucceeded:
-			result, err := finishDeclarativeProtocolResult(ctx, input, "image", "task-1", state.Result)
+			result, err := finishDeclarativeProtocolResult(ctx, input, "image", state.Result)
 			return declarativePollOutcome{Done: true, Result: result}, err
 		default:
 			return declarativePollOutcome{Delay: policy.Interval}, nil

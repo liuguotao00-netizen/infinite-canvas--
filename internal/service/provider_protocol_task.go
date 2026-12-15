@@ -14,7 +14,7 @@ func executeDeclarativeProtocolCreate(ctx context.Context, input generation.Inpu
 	if adapter == nil {
 		return protocol.GenerationRequest{}, protocol.CreateResult{}, errors.New("声明式适配器无效")
 	}
-	request := generationInputToRequest(input)
+	request := protocolRequestFromInput(input)
 	transport := protocolTransportFromInput(input)
 	lookup, hasLookup := protocolReceiptAdapter(adapter)
 	if hasLookup {
@@ -25,6 +25,9 @@ func executeDeclarativeProtocolCreate(ctx context.Context, input generation.Inpu
 	}
 	spec, err := adapter.BuildCreate(ctx, protocol.RequestContext{BaseURL: transport.BaseURL, Request: request})
 	if err != nil {
+		return request, protocol.CreateResult{}, err
+	}
+	if err := validateMediaTransportRequest(spec, input); err != nil {
 		return request, protocol.CreateResult{}, err
 	}
 	applyDeclarativeTextThinking(input, &spec)
@@ -99,7 +102,7 @@ func PollDeclarativeProtocolTaskOnce(ctx context.Context, input generation.Input
 	if upstreamTaskID == "" {
 		return nil, errors.New("缺少上游任务 ID")
 	}
-	request := generationInputToRequest(input)
+	request := protocolRequestFromInput(input)
 	mode := strings.TrimSpace(input.Mode)
 	state, err := pollDeclarativeProtocolTask(ctx, input, adapter, request, upstreamTaskID)
 	if err != nil {

@@ -29,11 +29,11 @@ func finishProtocolAdapterResult(ctx context.Context, input generation.Input, ad
 	mode = strings.TrimSpace(mode)
 	transport := protocolTransportFromInput(input)
 	if protocolResultHasOutput(mode, result) {
-		return finishDeclarativeProtocolResult(ctx, input, mode, taskID, result)
+		return finishDeclarativeProtocolResult(ctx, input, mode, result)
 	}
 	resultAdapter, ok := protocolResultEndpoint(adapter)
 	if !ok {
-		return finishDeclarativeProtocolResult(ctx, input, mode, taskID, result)
+		return finishDeclarativeProtocolResult(ctx, input, mode, result)
 	}
 	poll := protocol.PollContext{BaseURL: transport.BaseURL, Model: request.Model, Request: request, TaskID: taskID}
 	spec, err := resultAdapter.BuildResult(ctx, poll)
@@ -83,7 +83,7 @@ func finishProtocolAdapterResult(ctx context.Context, input generation.Input, ad
 				media[index].URL = base.ResolveReference(reference).String()
 			}
 		}
-		return finishDeclarativeProtocolResult(ctx, input, mode, taskID, state.Result)
+		return finishDeclarativeProtocolResult(ctx, input, mode, state.Result)
 	}
 	if mimeType == "" {
 		mimeType = "application/octet-stream"
@@ -103,10 +103,10 @@ func finishProtocolAdapterResult(ctx context.Context, input generation.Input, ad
 	default:
 		return nil, fmt.Errorf("声明式协议结果下载不支持生成模式 %s", mode)
 	}
-	return finishDeclarativeProtocolResult(ctx, input, mode, taskID, downloaded)
+	return finishDeclarativeProtocolResult(ctx, input, mode, downloaded)
 }
 
-func finishDeclarativeProtocolResult(ctx context.Context, input generation.Input, mode, taskID string, result *protocol.Result) (map[string]interface{}, error) {
+func finishDeclarativeProtocolResult(ctx context.Context, input generation.Input, mode string, result *protocol.Result) (map[string]interface{}, error) {
 	if result == nil {
 		return nil, errProtocolResultNotReady
 	}
@@ -123,15 +123,15 @@ func finishDeclarativeProtocolResult(ctx context.Context, input generation.Input
 		}
 		return out, nil
 	case "image":
-		return finishDeclarativeMediaResult(ctx, transport, mode, taskID, result.Images)
+		return finishDeclarativeMediaResult(ctx, transport, mode, result.Images)
 	case "video":
-		out, err := finishDeclarativeMediaResult(ctx, transport, mode, taskID, result.Videos)
+		out, err := finishDeclarativeMediaResult(ctx, transport, mode, result.Videos)
 		if err != nil {
 			return nil, err
 		}
 		return wrapDeclarativeMediaOutput(mode, out), nil
 	case "audio":
-		out, err := finishDeclarativeMediaResult(ctx, transport, mode, taskID, result.Audios)
+		out, err := finishDeclarativeMediaResult(ctx, transport, mode, result.Audios)
 		if err != nil {
 			return nil, err
 		}
@@ -141,7 +141,7 @@ func finishDeclarativeProtocolResult(ctx context.Context, input generation.Input
 	}
 }
 
-func finishDeclarativeMediaResult(ctx context.Context, transport protocolTransportConfig, mode, taskID string, refs []protocol.MediaReference) (map[string]interface{}, error) {
+func finishDeclarativeMediaResult(ctx context.Context, transport protocolTransportConfig, mode string, refs []protocol.MediaReference) (map[string]interface{}, error) {
 	if len(refs) == 0 {
 		return nil, errProtocolResultNotReady
 	}
@@ -169,7 +169,9 @@ func finishDeclarativeMediaResult(ctx context.Context, transport protocolTranspo
 		}
 		items = append(items, item)
 	}
-	_ = taskID
+	if tracked {
+		rememberRecoveredMedia(task, items)
+	}
 	return map[string]interface{}{"mode": mode, "images": items}, nil
 }
 
@@ -215,6 +217,9 @@ func declarativeMediaItem(ctx context.Context, transport protocolTransportConfig
 	if url == "" {
 		return nil, errors.New("声明式协议返回的媒体缺少地址")
 	}
+	if item, ok := mediaItemFromCheckpoint(mediaTaskFromContext(ctx), url); ok {
+		return item, nil
+	}
 	if strings.HasPrefix(url, "data:") {
 		return map[string]interface{}{"dataUrl": url, "url": url, "mimeType": ref.MIMEType}, nil
 	}
@@ -251,7 +256,16 @@ func declarativeMediaItem(ctx context.Context, transport protocolTransportConfig
 		mimeType = http.DetectContentType(data)
 	}
 	dataURL := "data:" + mimeType + ";base64," + base64.StdEncoding.EncodeToString(data)
-	return map[string]interface{}{"dataUrl": dataURL, "url": url, "mimeType": mimeType, "bytes": len(data)}, nil
+	item := map[string]interface{}{"dataUrl": dataURL, "url": url, "mimeType": mimeType, "bytes": len(data)}
+	if task := mediaTaskFromContext(ctx); task != nil && strings.TrimSpace(task.MediaRecoveryJSON) != "" {
+		if tempName, stageErr := stageTaskMediaBytes(data); stageErr == nil {
+			item["tempName"] = tempName
+			if resourceID, matErr := materializeStagedMedia(task.ID, tempName, data); matErr == nil {
+				item["resourceId"] = resourceID
+			}
+		}
+	}
+	return item, nil
 }
 
 func protocolResultEndpoint(adapter protocol.Adapter) (protocol.ResultAdapter, bool) {

@@ -128,7 +128,7 @@ func TestMapDeclarativeCreateResultKeepsPollingWhenManifestEmpty(t *testing.T) {
 		t.Fatal(err)
 	}
 	input := generation.Input{Mode: "video", Config: generation.Config{BaseURL: server.URL, APIKey: "k", Model: "m"}}
-	out, err := mapDeclarativeCreateResult(context.Background(), input, adapter, generationInputToRequest(input), protocol.CreateResult{
+	out, err := mapDeclarativeCreateResult(context.Background(), input, adapter, protocolRequestFromInput(input), protocol.CreateResult{
 		TaskID: "job-1",
 		Status: protocol.StatusSucceeded,
 	})
@@ -164,7 +164,7 @@ func TestFinishProtocolAdapterResultJSONManifest(t *testing.T) {
 			}
 		}))
 		input := generation.Input{Mode: "video", Config: generation.Config{BaseURL: server.URL, APIKey: "k", Model: "m"}}
-		result, err := finishProtocolAdapterResult(context.Background(), input, adapter, generationInputToRequest(input), "video", "job-1", nil)
+		result, err := finishProtocolAdapterResult(context.Background(), input, adapter, protocolRequestFromInput(input), "video", "job-1", nil)
 		server.Close()
 		if body == `{"status":"succeeded","outputs":[]}` {
 			if !errors.Is(err, errProtocolResultNotReady) || downloads != 0 {
@@ -192,7 +192,7 @@ func TestFinishProtocolAdapterResultKeepsInlineMedia(t *testing.T) {
 		t.Fatal(err)
 	}
 	input := generation.Input{Mode: "image", Config: generation.Config{BaseURL: server.URL, APIKey: "k", Model: "m"}}
-	out, err := finishProtocolAdapterResult(context.Background(), input, adapter, generationInputToRequest(input), "image", "job-1", &protocol.Result{
+	out, err := finishProtocolAdapterResult(context.Background(), input, adapter, protocolRequestFromInput(input), "image", "job-1", &protocol.Result{
 		Images: []protocol.MediaReference{{DataURL: "data:image/png;base64,iVBORw0KGgo=", MIMEType: "image/png"}},
 	})
 	if err != nil || hits != 0 || out["mode"] != "image" {
