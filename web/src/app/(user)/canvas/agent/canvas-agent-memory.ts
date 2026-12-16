@@ -2,6 +2,17 @@ import type { CanvasAgentProtocolMessage } from "../types";
 import type { CanvasAgentToolDefinition } from "./canvas-agent-tools";
 
 export const MAX_AGENT_INPUT_TOKENS = 128_000;
+const DEFAULT_AGENT_HISTORY_MB = 256;
+
+/** 画布 Agent 协议历史字节预算（对齐运行时策略 agentHistoryMB）。 */
+export function canvasAgentHistoryBudgetBytes(agentHistoryMB?: number) {
+    const mb = typeof agentHistoryMB === "number" && agentHistoryMB > 0 ? agentHistoryMB : DEFAULT_AGENT_HISTORY_MB;
+    return mb << 20;
+}
+
+export function estimateCanvasAgentHistoryBytes(messages: CanvasAgentProtocolMessage[], contextCheckpoint?: string) {
+    return encoder.encode(JSON.stringify({ messages, contextCheckpoint: contextCheckpoint || "" })).length;
+}
 
 export function canvasAgentInputBudget(model: string, contextWindowTokens?: number) {
     if (contextWindowTokens && contextWindowTokens > 0) return contextWindowTokens;

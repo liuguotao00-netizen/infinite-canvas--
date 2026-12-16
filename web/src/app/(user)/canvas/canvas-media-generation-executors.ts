@@ -66,6 +66,7 @@ async function commitVideoResult(host: CanvasGenerationHost, input: { nodeId: st
     if (!host.isNodeTaskActive(input.nodeId, input.clientTaskId)) return;
     await applyGenerationTaskResultToNodes({
         nodeId: input.nodeId,
+        canvasId: host.projectId,
         task: input.task,
         kind: "video",
         commit: (ready) => {
@@ -154,6 +155,7 @@ export async function executeAudioGeneration(host: CanvasGenerationHost, run: Ca
     if (!host.isNodeTaskActive(audioId, clientAudioTaskId)) return;
     await applyGenerationTaskResultToNodes({
         nodeId: audioId,
+        canvasId: host.projectId,
         task,
         kind: "audio",
         commit: (ready) => {
@@ -201,6 +203,7 @@ export async function executeAudioRetry(host: CanvasGenerationHost, input: {
     if (!host.isNodeTaskActive(input.node.id, input.retryAudioTaskId)) return;
     await applyGenerationTaskResultToNodes({
         nodeId: input.node.id,
+        canvasId: host.projectId,
         task,
         kind: "audio",
         commit: (ready) => {

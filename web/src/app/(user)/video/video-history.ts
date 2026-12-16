@@ -585,14 +585,14 @@ export function videoLogRejectsDurableSuccess(log: { status?: GenerationLog["sta
     if (log.status !== "成功" || !log.video) return false;
     const url = log.video.url?.trim() || "";
     const key = log.video.storageKey?.trim() || "";
-    if (key.startsWith("server:") || key.startsWith("file:") || key.startsWith("resource:")) return false;
+    if (key.startsWith("file:") || key.startsWith("resource:")) return false;
     if (url.startsWith("data:")) return true;
     if (!key && url.startsWith("blob:")) return true;
     return false;
 }
 
 export function isCloudVideo(video: GeneratedVideo) {
-    return typeof video.storageKey === "string" && video.storageKey.startsWith("server:");
+    return typeof video.storageKey === "string" && video.storageKey.startsWith("resource:");
 }
 
 export async function readStoredLogs() {
@@ -621,9 +621,9 @@ export async function normalizeLogsSafely(logs: Array<Partial<GenerationLog>>) {
     return normalized.filter((log): log is GenerationLog => Boolean(log));
 }
 
-export async function safeResolveMediaUrl(storageKey: string, fallback: string) {
+export async function safeResolveMediaUrl(storageKey: string, fallback: string, mimeType?: string) {
     try {
-        return await resolveMediaUrl(storageKey, fallback);
+        return await resolveMediaUrl(storageKey, fallback, mimeType);
     } catch {
         return fallback;
     }
@@ -638,19 +638,19 @@ export async function safeResolveImageUrl(storageKey: string | undefined, fallba
 }
 
 export async function normalizeLog(log: Partial<GenerationLog>): Promise<GenerationLog> {
-    const resolvedVideo = log.video?.storageKey ? { ...log.video, url: await safeResolveMediaUrl(log.video.storageKey, log.video.url) } : log.video;
+    const resolvedVideo = log.video?.storageKey ? { ...log.video, url: await safeResolveMediaUrl(log.video.storageKey, log.video.url, log.video.mimeType || "video/mp4") } : log.video;
     const rejectDataUrl = (log.status || "成功") === "成功" && videoLogRejectsDurableSuccess({ status: "成功", video: resolvedVideo });
     const video = rejectDataUrl ? undefined : resolvedVideo;
     const videoReferences = await Promise.all(
         (log.videoReferences || []).map(async (item) => ({
             ...item,
-            url: item.storageKey ? await safeResolveMediaUrl(item.storageKey, item.url) : item.url,
+            url: item.storageKey ? await safeResolveMediaUrl(item.storageKey, item.url, item.type || "video/mp4") : item.url,
         })),
     );
     const audioReferences = await Promise.all(
         (log.audioReferences || []).map(async (item) => ({
             ...item,
-            url: item.storageKey ? await safeResolveMediaUrl(item.storageKey, item.url) : item.url,
+            url: item.storageKey ? await safeResolveMediaUrl(item.storageKey, item.url, item.type) : item.url,
         })),
     );
     const references = await Promise.all(

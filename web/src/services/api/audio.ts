@@ -220,13 +220,10 @@ function canvasAudioTaskFromGeneration(task: GenerationTask): CanvasAudioTask {
     const media = mediaFromGenerationTask(task, "audio");
     const outputs = task.outputs?.length
         ? task.outputs
-        : media.urls.map((url, outputIndex) => ({
+        : media.media.map((item, outputIndex) => ({
             outputIndex,
             mediaType: "audio" as const,
-            url,
-            storageKey: outputIndex === 0 ? media.storageKey : undefined,
-            mimeType: outputIndex === 0 ? media.mimeType : undefined,
-            bytes: outputIndex === 0 ? media.bytes : undefined,
+            providerArtifactRef: item.storageKey,
         }));
     return {
         id: task.id,
@@ -250,10 +247,20 @@ async function syncGeneratedAudio(task: CanvasAudioTask, resultId = task.started
     const url = audioTaskURL(task);
     if (!["succeeded", "completed", "complete", "done", "success"].includes((task.status || "").toLowerCase()) || !url || task.storageKey) return task;
     const media = await autoSyncToCloud(`audio:${task.id}:${resultId}`, () => uploadRemoteMediaToServer(url, "media"));
-    return media ? { ...task, url: media.url, storageKey: media.storageKey, bytes: media.bytes, mimeType: media.mimeType, outputs: [{ outputIndex: 0, mediaType: "audio" as const, url: media.url, storageKey: media.storageKey, mimeType: media.mimeType, bytes: media.bytes }] } : task;
+    // url 仅为展示缓存；不得把地址写回 outputs。
+    return media
+        ? {
+              ...task,
+              url: media.url,
+              storageKey: media.storageKey,
+              bytes: media.bytes,
+              mimeType: media.mimeType,
+              outputs: task.outputs?.length ? task.outputs : [{ outputIndex: 0, mediaType: "audio" as const, providerArtifactRef: media.storageKey }],
+          }
+        : task;
 }
 
-/** 音频地址只来自 outputs / resultJson。url 只是 sync 写下的缓存。 */
+/** 音频地址只认 resultJson.media[]。 */
 function audioTaskURL(task: CanvasAudioTask) {
     return mediaFromGenerationTask({ outputs: task.outputs, resultJson: task.resultJson }, "audio").urls[0] || "";
 }

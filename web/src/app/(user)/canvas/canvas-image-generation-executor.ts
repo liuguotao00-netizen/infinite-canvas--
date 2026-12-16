@@ -108,6 +108,7 @@ async function commitImageResult(host: CanvasGenerationHost, input: {
     if (!input.active()) return;
     await applyGenerationTaskResultToNodes({
         nodeId: input.nodeId,
+        canvasId: host.projectId,
         task: input.task,
         kind: "image",
         commit: (ready) => {
@@ -621,6 +622,7 @@ export async function executeImageRetry(host: CanvasGenerationHost, input: Canva
     }
     await applyGenerationTaskResultToNodes({
         nodeId: input.retryTargetId,
+        canvasId: host.projectId,
         task,
         kind: "image",
         commit: (ready) => {

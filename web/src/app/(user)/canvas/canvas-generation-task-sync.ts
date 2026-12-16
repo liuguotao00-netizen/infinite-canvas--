@@ -5,10 +5,11 @@ import { isWorkflowProviderProtocol, workflowProviderFromProtocol } from "@/lib/
 import { resolvedMediaConfig } from "@/lib/media-settings";
 import { comfyOutputStorageKey, submitWorkflowTask, workflowMediaSource, type WorkflowGenerationTask } from "@/services/api/workflow-generation";
 import type { CanvasAudioTask } from "@/services/api/audio";
-import { mediaFromGenerationTask, type GenerationTask } from "@/services/api/generation-task";
+import { generationMediaItem, mediaFromGenerationTask, stringifyGenerationResultJson, type GenerationTask } from "@/services/api/generation-task";
 import type { CanvasImageTask } from "@/services/api/image";
 import type { VideoResponse } from "@/services/api/video";
-import { consumeGenerationTaskNode, materializeImageOutputs, type MaterializeOutput, type MaterializeTask } from "@/services/generation-task-materializer";
+import { consumeGenerationTaskNode, ensureCanvasNodeAsset, materializeImageOutputs } from "@/services/generation-task-assets";
+import type { MaterializeOutput, MaterializeTask } from "@/services/generation-task-materializer";
 import { downloadRemoteMedia, uploadMediaFile } from "@/services/file-storage";
 import type { UploadedImage } from "@/services/image-storage";
 import { catalogModelProtocol, channelIdForActiveModel, defaultConfig, type AiConfig } from "@/stores/use-config-store";
@@ -126,21 +127,19 @@ function taskMediaKind(task: CanvasSummaryCarrier): "image" | "video" | "audio" 
 }
 
 export function canvasTaskMedia(task: CanvasSummaryCarrier, kind: "image" | "video" | "audio") {
-    const outputsPresent = Boolean(task.outputs?.length || task.resultJson?.trim());
     const summary = mediaFromGenerationTask({ outputs: task.outputs, resultJson: task.resultJson, text: task.text }, kind);
-    let urls = uniqueUrls(summary.urls);
-    let storageKey = summary.storageKey || (outputsPresent ? "" : task.storageKey || "");
-    let mimeType = summary.mimeType || (outputsPresent ? undefined : task.mimeType);
-    let bytes = summary.bytes ?? (outputsPresent ? undefined : task.bytes);
-    // 合同已有 outputs/resultJson 时只读合同。imageStorage 仅作无合同字段的旧任务兜底。
-    if (!outputsPresent && !urls.length && task.imageStorage?.length) {
-        const stored = task.imageStorage.filter((item): item is UploadedImage => Boolean(item && (item.url || item.storageKey)));
-        urls = uniqueUrls(stored.map((item) => item.url));
-        if (!storageKey) storageKey = stored[0]?.storageKey || "";
-        if (!mimeType) mimeType = stored[0]?.mimeType;
-        if (bytes == null) bytes = stored[0]?.bytes;
-    }
-    return { urls, storageKey: storageKey || undefined, mimeType, bytes, text: summary.text };
+    const fallbackUrls = kind === "image" ? (task.imageStorage || []).map((image) => image?.url || "") : [];
+    return {
+        urls: uniqueUrls(summary.urls.length ? summary.urls : fallbackUrls),
+        media: summary.media,
+        storageKey: summary.storageKey,
+        mimeType: summary.mimeType,
+        bytes: summary.bytes,
+        width: summary.width,
+        height: summary.height,
+        durationMs: summary.durationMs,
+        text: summary.text,
+    };
 }
 
 export function canvasTaskHasMedia(task: CanvasSummaryCarrier, kind: "image" | "video" | "audio") {
@@ -156,6 +155,10 @@ export function canvasStoredTaskCompleted(task: CanvasSummaryCarrier & { status?
     return canvasTaskHasMedia(task, taskMediaKind(task)) || canvasTaskCompleted(task.status);
 }
 
+export function canvasNodeHasDurableGenerationResult(metadata?: CanvasNodeMetadata) {
+    return Boolean((metadata?.content?.trim() || metadata?.storageKey?.trim()) && metadata?.assetId?.trim());
+}
+
 function imageTaskURLs(task: CanvasImageApplyTask) {
     return canvasTaskMedia(task, "image").urls;
 }
@@ -165,28 +168,16 @@ function imageTaskChildIds(nodeId: string, task: CanvasImageApplyTask) {
 }
 
 function imageFileAt(task: CanvasImageApplyTask, url: string, index: number) {
-    const output = task.outputs?.find((item) => item.outputIndex === index) || task.outputs?.[index];
-    const outputsPresent = Boolean(task.outputs?.length);
-    const outputUrl = output?.url?.trim() || "";
-    // 有 outputs 时只按该槽位的 url/storageKey 匹配物化缓存；不按 index 盲取根字段。
-    const stored = outputsPresent
-        ? task.imageStorage?.find((image) => image && ((outputUrl && image.url === outputUrl) || (output?.storageKey && image.storageKey === output.storageKey))) || null
-        : (url ? task.imageStorage?.find((image) => image?.url === url) : null) || task.imageStorage?.[index] || null;
-    if (outputsPresent) {
-        return {
-            storageKey: output?.storageKey || stored?.storageKey || "",
-            mimeType: output?.mimeType || stored?.mimeType,
-            bytes: output?.bytes || stored?.bytes || 0,
-            width: stored?.width,
-            height: stored?.height,
-        };
-    }
+    const media = canvasTaskMedia(task, "image");
+    const item = media.media[index];
+    const stored = (url ? task.imageStorage?.find((image) => image?.url === url) : null) || task.imageStorage?.[index] || null;
+    const output = task.outputs?.find((candidate) => candidate.outputIndex === index) || task.outputs?.[index];
     return {
-        storageKey: stored?.storageKey || (index === 0 ? task.storageKey || "" : ""),
-        mimeType: stored?.mimeType || (index === 0 ? task.mimeType : undefined),
-        bytes: stored?.bytes || (index === 0 ? task.bytes || 0 : 0),
-        width: stored?.width || (index === 0 ? task.width : undefined),
-        height: stored?.height || (index === 0 ? task.height : undefined),
+        storageKey: item?.storageKey || output?.providerArtifactRef || stored?.storageKey || (index === 0 ? task.storageKey || "" : ""),
+        mimeType: item?.mimeType || stored?.mimeType || (index === 0 ? task.mimeType : undefined),
+        bytes: item?.bytes || stored?.bytes || (index === 0 ? task.bytes || 0 : 0),
+        width: item?.width || stored?.width || (index === 0 ? task.width : undefined),
+        height: item?.height || stored?.height || (index === 0 ? task.height : undefined),
     };
 }
 
@@ -234,6 +225,8 @@ export function applyCanvasVideoTaskUpdate(nodes: CanvasNodeData[], nodeId: stri
             videoDraftMode: draft,
             videoDraftTaskId: draft ? task.id || node.metadata?.videoDraftTaskId : node.metadata?.videoDraftTaskId,
             videoDraftSourceTaskId: draft ? task.id || node.metadata?.videoDraftSourceTaskId : node.metadata?.videoDraftSourceTaskId,
+            taskId: task.id || node.metadata?.taskId,
+            assetId: task.outputs?.find((output) => output.materializedAssetId)?.materializedAssetId || node.metadata?.assetId,
         };
         if (!completed || !hasMedia) return { ...node, metadata };
         const taskSize = task.mediaSize?.content === url ? task.mediaSize : parseCanvasVideoTaskSize(task.size, fallbackSize);
@@ -280,6 +273,8 @@ export function applyCanvasImageTaskUpdate(nodes: CanvasNodeData[], nodeId: stri
             durationMs: Date.now() - taskStartedAt,
             progress,
             imageTaskId: task.id || node.metadata?.imageTaskId,
+            taskId: task.id || node.metadata?.taskId,
+            assetId: task.outputs?.find((output) => output.materializedAssetId)?.materializedAssetId || node.metadata?.assetId,
         };
         if (!completed || !hasMedia) return { ...node, metadata };
         const isPanorama = isPanoramaNodeType(node.type);
@@ -505,6 +500,8 @@ export function applyCanvasAudioTaskUpdate(nodes: CanvasNodeData[], nodeId: stri
             durationMs: Date.now() - taskStartedAt,
             progress,
             audioTaskId: task.id || node.metadata?.audioTaskId,
+            taskId: task.id || node.metadata?.taskId,
+            assetId: task.outputs?.find((output) => output.materializedAssetId)?.materializedAssetId || node.metadata?.assetId,
         };
         if (!completed || !hasMedia) return { ...node, metadata };
         return {
@@ -525,56 +522,42 @@ export function applyCanvasAudioTaskUpdate(nodes: CanvasNodeData[], nodeId: stri
 
 function materializeTaskFromCanvas(task: CanvasSummaryCarrier & { id: string }, kind: "image" | "video" | "audio"): MaterializeTask {
     const media = canvasTaskMedia(task, kind);
-    const outputsPresent = Boolean(task.outputs?.length || task.resultJson?.trim());
     let outputs: MaterializeOutput[] = (task.outputs || [])
         .filter((output) => !output.mediaType || output.mediaType === kind)
         .map((output, index) => {
-            const outputUrl = output.url?.trim() || "";
-            const stored = task.imageStorage?.find((image) => image && ((outputUrl && image.url === outputUrl) || (output.storageKey && image.storageKey === output.storageKey))) || null;
+            const item = media.media[index];
             return {
                 outputIndex: output.outputIndex ?? index,
                 mediaType: output.mediaType || kind,
-                url: output.url,
-                storageKey: output.storageKey || stored?.storageKey,
-                mimeType: output.mimeType || stored?.mimeType,
-                bytes: output.bytes ?? stored?.bytes,
-                width: stored?.width,
-                height: stored?.height,
+                providerArtifactRef: output.providerArtifactRef || item?.storageKey,
+                storageKey: item?.storageKey || output.providerArtifactRef,
+                materializedAssetId: output.materializedAssetId,
+                mimeType: item?.mimeType,
+                bytes: item?.bytes,
+                width: item?.width,
+                height: item?.height,
+                url: media.urls[index],
             };
         });
-    // 无合同 outputs 时才用 imageStorage / 根字段兜底旧任务。
-    if (!outputsPresent && !outputs.length && task.imageStorage?.length) {
-        outputs = task.imageStorage.flatMap((image, index) => image ? [{
+    if (!outputs.length && media.media.length) {
+        outputs = media.media.map((item, index) => ({
             outputIndex: index,
-            mediaType: kind,
-            url: image.url,
-            storageKey: image.storageKey,
-            mimeType: image.mimeType,
-            bytes: image.bytes,
-            width: image.width,
-            height: image.height,
-        }] : []);
+            mediaType: item.mediaType || kind,
+            providerArtifactRef: item.storageKey,
+            storageKey: item.storageKey,
+            mimeType: item.mimeType,
+            bytes: item.bytes,
+            width: item.width,
+            height: item.height,
+            url: media.urls[index],
+        }));
     }
-    if (!outputs.length && (media.urls.length || media.storageKey)) {
-        const urls = media.urls.length ? media.urls : [""];
-        outputs = urls.flatMap((url, index) => {
-            const storageKey = index === 0 ? media.storageKey || (!outputsPresent ? task.storageKey : undefined) : undefined;
-            if (!url && !storageKey) return [];
-            return [{
-                outputIndex: index,
-                mediaType: kind,
-                url: url || undefined,
-                storageKey,
-                mimeType: index === 0 ? media.mimeType : undefined,
-                bytes: index === 0 ? media.bytes : undefined,
-            }];
-        });
-    }
-    return { id: task.id, status: "succeeded", prompt: task.prompt, outputs };
+    return { id: task.id, status: "succeeded", prompt: task.prompt, resultJson: task.resultJson, outputs };
 }
 
 export async function applyGenerationTaskResultToNodes<T extends CanvasSummaryCarrier & { id: string; status?: string }>(input: {
     nodeId: string;
+    canvasId?: string;
     task: T;
     kind: "image" | "video" | "audio";
     signal?: AbortSignal;
@@ -585,8 +568,9 @@ export async function applyGenerationTaskResultToNodes<T extends CanvasSummaryCa
         input.commit(input.task);
         return "applied";
     }
+    let committed = false;
     try {
-        await consumeGenerationTaskNode(materializeTaskFromCanvas(input.task, input.kind), input.nodeId, 0, async ({ task: done, output }) => {
+        await consumeGenerationTaskNode(materializeTaskFromCanvas(input.task, input.kind), input.nodeId, 0, async ({ task: done, output, signal }) => {
             const outputs = (done.outputs?.length ? done.outputs : [output]).map((item) => ({ ...item }));
             const imageStorage = input.kind === "image"
                 ? outputs.map((item, index) => {
@@ -607,10 +591,39 @@ export async function applyGenerationTaskResultToNodes<T extends CanvasSummaryCa
                 storageKey: output.storageKey || input.task.storageKey,
                 ...(input.kind === "image" ? { imageStorage } : {}),
             });
+            committed = true;
+            if (input.canvasId && output.materializedAssetId) {
+                const nodeType = input.kind === "video" ? CanvasNodeType.Video : input.kind === "audio" ? CanvasNodeType.Audio : CanvasNodeType.Image;
+                try {
+                    await ensureCanvasNodeAsset({
+                        canvasId: input.canvasId,
+                        node: {
+                            id: input.nodeId,
+                            type: nodeType,
+                            title: "",
+                            position: { x: 0, y: 0 },
+                            width: 0,
+                            height: 0,
+                            metadata: {
+                                content: output.url,
+                                storageKey: output.storageKey,
+                                assetId: output.materializedAssetId,
+                                taskId: done.id,
+                            },
+                        },
+                        source: "canvas-generation",
+                        taskId: done.id,
+                        signal,
+                    });
+                } catch (error) {
+                    if (input.signal?.aborted || (error instanceof DOMException && error.name === "AbortError")) throw error;
+                }
+            }
         }, { signal: input.signal });
         return "applied";
     } catch (error) {
         if (input.signal?.aborted || (error instanceof DOMException && error.name === "AbortError")) return "aborted";
+        if (committed) return "applied";
         if (input.onError) {
             input.onError(error);
             return "failed";
@@ -667,9 +680,9 @@ export async function workflowImageTask(task: WorkflowGenerationTask, token = us
     const images = task.status === "succeeded" ? await materializeImageOutputs({
         taskId: task.id,
         token,
-        outputs: (task.urls || []).map((url) => {
+        outputs: (task.urls || []).map((url, outputIndex) => {
             const storageKey = comfyOutputStorageKey(url);
-            return storageKey ? { url, storageKey } : { url };
+            return { outputIndex, providerArtifactRef: storageKey || undefined, storageKey: storageKey || undefined, url };
         }),
     }) : [];
     if (useUserStore.getState().token !== token) throw new Error("登录状态已变化");
@@ -679,20 +692,20 @@ export async function workflowImageTask(task: WorkflowGenerationTask, token = us
         status: task.status === "succeeded" ? "completed" : task.status,
         progress: task.progress,
         url: images[0]?.url,
-        image_urls: images.map((image) => image.url),
         imageStorage: images,
         storageKey: images[0]?.storageKey,
         width: images[0]?.width,
         height: images[0]?.height,
         mimeType: images[0]?.mimeType,
         bytes: images[0]?.bytes,
+        resultJson: images.length
+            ? stringifyGenerationResultJson({ mode: "image", media: images.map((image) => generationMediaItem("image", image)) })
+            : undefined,
         outputs: images.map((image, outputIndex) => ({
             outputIndex,
             mediaType: "image" as const,
-            url: image.url,
-            storageKey: image.storageKey,
-            mimeType: image.mimeType,
-            bytes: image.bytes,
+            providerArtifactRef: image.storageKey,
+            materializedAssetId: image.assetId,
         })),
         error: task.error ? { message: task.error } : undefined,
     };
@@ -706,13 +719,16 @@ export async function workflowVideoTask(task: WorkflowGenerationTask, token = us
     if (useUserStore.getState().token !== token) throw new Error("登录状态已变化");
     const url = video?.url || sourceUrl;
     const key = video?.storageKey || storageKey;
+    const media = key || url ? [generationMediaItem("video", { storageKey: key, url })] : [];
+    if (url && media[0] && !media[0].dataUrl) media[0] = { ...media[0], dataUrl: url };
     return {
         id: task.id,
         status: task.status === "succeeded" ? "completed" : task.status,
         progress: task.progress,
         url,
         storageKey: key,
-        outputs: url || key ? [{ outputIndex: 0, mediaType: "video", url, storageKey: key, mimeType: video?.mimeType || "video/mp4", bytes: video?.bytes }] : undefined,
+        resultJson: media.length ? stringifyGenerationResultJson({ mode: "video", media }) : undefined,
+        outputs: key ? [{ outputIndex: 0, mediaType: "video", providerArtifactRef: key }] : undefined,
         error: task.error ? { message: task.error } : undefined,
     };
 }
@@ -725,6 +741,8 @@ export async function workflowAudioTask(task: WorkflowGenerationTask, token = us
     if (useUserStore.getState().token !== token) throw new Error("登录状态已变化");
     const url = audio?.url || sourceUrl;
     const key = audio?.storageKey || storageKey;
+    const media = key || url ? [generationMediaItem("audio", { storageKey: key, url, mimeType: audio?.mimeType || "audio/mpeg", bytes: audio?.bytes || 0 })] : [];
+    if (url && media[0] && !media[0].dataUrl) media[0] = { ...media[0], dataUrl: url };
     return {
         id: task.id,
         status: task.status === "succeeded" ? "completed" : task.status,
@@ -733,7 +751,8 @@ export async function workflowAudioTask(task: WorkflowGenerationTask, token = us
         storageKey: key,
         mimeType: audio?.mimeType || "audio/mpeg",
         bytes: audio?.bytes || 0,
-        outputs: url || key ? [{ outputIndex: 0, mediaType: "audio", url, storageKey: key, mimeType: audio?.mimeType || "audio/mpeg", bytes: audio?.bytes }] : undefined,
+        resultJson: media.length ? stringifyGenerationResultJson({ mode: "audio", media }) : undefined,
+        outputs: key ? [{ outputIndex: 0, mediaType: "audio", providerArtifactRef: key }] : undefined,
         error: task.error ? { message: task.error } : undefined,
     };
 }

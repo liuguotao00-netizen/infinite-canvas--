@@ -10,14 +10,16 @@ import { LOGIN_REQUIRED_MESSAGE } from "@/lib/auth-gate";
 import { formatWorkbenchErrorDiagnostics } from "@/lib/workbench-error";
 import { catalogVideoCapability, videoSupportsFrameReferences } from "@/lib/catalog-capability";
 import { boolConfig } from "@/lib/seedance-video";
-import { deleteStoredMedia, downloadRemoteMedia, uploadMediaFile, uploadRemoteMediaToServer } from "@/services/file-storage";
+import { deleteStoredMedia, downloadRemoteMedia, uploadMediaFile } from "@/services/file-storage";
 import { deleteStoredImages, uploadImage } from "@/services/image-storage";
 import { deleteVideoGenerationLogs, fetchVideoGenerationLogs, saveVideoGenerationLogs } from "@/services/api/generation-logs";
 import { createVideoGenerationTask, deleteVideoGenerationTask, listVideoGenerationTasks, pollVideoGenerationTaskStatus, VIDEO_POLL_INTERVAL_MS, VideoRequestError, videoTaskErrorMessage, videoTaskMediaURL, type VideoResponse } from "@/services/api/video";
 import { stopCanvasTask } from "@/services/api/canvas-tasks";
 import { comfyOutputStorageKey, getWorkflowTask, isWorkflowTaskId, submitWorkflowTask, workflowMediaSource } from "@/services/api/workflow-generation";
 import { workflowProviderFromProtocol } from "@/lib/model-channel";
-import { useAssetStore } from "@/stores/use-asset-store";
+import { generationMediaItem, stringifyGenerationResultJson } from "@/services/api/generation-task";
+import { insertOrReturnAsset, materializeGenerationTask } from "@/services/generation-task-assets";
+import { materializeEffectKey } from "@/services/generation-task-materializer";
 import { catalogModelProtocol, channelIdForActiveModel, useConfigStore, useEffectiveConfig, type AiConfig, type VideoElementItem, type VideoElementReference } from "@/stores/use-config-store";
 import { useUserStore } from "@/stores/use-user-store";
 import type { ReferenceImage } from "@/types/image";
@@ -34,7 +36,6 @@ import {
     disposableLogStorageKeys,
     filterAudioReferencesByDuration,
     isClientVideoTaskId,
-    isCloudVideo,
     isCompletedVideoTask,
     isFailedVideoTask,
     isLocalClientVideoLog,
@@ -101,7 +102,6 @@ export default function VideoPage() {
     );
     const isAiConfigReady = useConfigStore((state) => state.isAiConfigReady);
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
-    const addAsset = useAssetStore((state) => state.addAsset);
     const token = useUserStore((state) => state.token);
     const userId = useUserStore((state) => state.user?.id || "");
     const isUserReady = useUserStore((state) => state.isReady);
@@ -127,7 +127,6 @@ export default function VideoPage() {
     const [previewLog, setPreviewLog] = useState<GenerationLog | null>(null);
     const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
     const [taskCount, setTaskCount] = useState(1);
-    const [syncingVideoIds, setSyncingVideoIds] = useState<string[]>([]);
     const pollingLogIdsRef = useRef(new Set<string>());
     const videoTaskRunsRef = useRef(new Map<string, VideoTaskRun>());
     const historySyncRef = useRef<Promise<GenerationLog[] | undefined>>(Promise.resolve(undefined));
@@ -979,49 +978,23 @@ export default function VideoPage() {
         }
     };
 
-    const syncVideo = async (video: GeneratedVideo, index = 0) => {
-        if (isCloudVideo(video)) return video;
-        setSyncingVideoIds((ids) => Array.from(new Set([...ids, video.id])));
-        const hideLoading = message.loading("正在同步视频到云端存储...", 0);
-        try {
-            const uploaded = await uploadRemoteMediaToServer(video.url, `video-${index + 1}.mp4`);
-            message.success("视频已同步到云端存储");
-            return { ...video, url: uploaded.url, storageKey: uploaded.storageKey, width: uploaded.width || video.width, height: uploaded.height || video.height, bytes: uploaded.bytes || video.bytes, mimeType: uploaded.mimeType || video.mimeType };
-        } catch (error) {
-            message.error(error instanceof Error ? error.message : "视频同步失败");
-            return null;
-        } finally {
-            hideLoading();
-            setSyncingVideoIds((ids) => ids.filter((id) => id !== video.id));
-        }
-    };
-
-    const syncResultVideo = async (resultId: string, video: GeneratedVideo, index: number) => {
-        const synced = await syncVideo(video, index);
-        if (!synced) return;
-        setResults((value) => updateResult(value, resultId, { video: synced }));
-    };
-
-    const syncLogVideo = async (log: GenerationLog, video: GeneratedVideo, index: number) => {
-        const synced = await syncVideo(video, index);
-        if (!synced) return;
-        const nextLog = { ...log, video: synced };
-        await saveGenerationLog(nextLog);
-        await persistVideoLog(nextLog);
-        if (previewLog?.id === log.id) setPreviewLog(nextLog);
-    };
-
     const saveResultToAssets = (video: GeneratedVideo) => {
-        addAsset({
-            kind: "video",
-            title: "生成视频",
-            coverUrl: "",
-            tags: [],
-            source: "视频创作台",
-            data: { url: video.url, storageKey: video.storageKey, width: video.width, height: video.height, bytes: video.bytes, mimeType: video.mimeType },
-            metadata: { source: "video-page", prompt },
-        });
-        message.success("已加入我的素材");
+        const result = results.find((item) => item.video?.id === video.id);
+        const log = logs.find((item) => item.video?.id === video.id);
+        const taskId = result?.task?.id || log?.task?.id || video.id;
+        const effectKey = materializeEffectKey(taskId, 0);
+        const output = result?.task?.outputs?.[0] || log?.task?.outputs?.[0];
+        void insertOrReturnAsset({
+            task: { id: taskId, status: "succeeded", prompt, outputs: output ? [output] : undefined },
+            output: {
+                outputIndex: 0,
+                mediaType: "video",
+                providerArtifactRef: output?.providerArtifactRef || video.storageKey,
+                storageKey: video.storageKey,
+                materializedAssetId: output?.materializedAssetId,
+            },
+            effectKey,
+        }).then(() => message.success("已加入我的素材"), (error) => message.error(error instanceof Error ? error.message : "生成结果没有写入素材库"));
     };
 
     const insertPickedAsset = async (payload: InsertAssetPayload) => {
@@ -1250,11 +1223,19 @@ export default function VideoPage() {
                     url: workflowURL,
                     storageKey: workflowStorageKey,
                     outputs: workflowSucceeded
-                        ? workflowURL
-                            ? [{ outputIndex: 0, mediaType: "video" as const, url: workflowURL, storageKey: workflowStorageKey, mimeType: "video/mp4" }]
+                        ? workflowStorageKey
+                            ? [{ outputIndex: 0, mediaType: "video" as const, providerArtifactRef: workflowStorageKey }]
                             : []
                         : log.task?.outputs,
-                    resultJson: workflowSucceeded ? undefined : log.task?.resultJson,
+                    resultJson: workflowSucceeded
+                        ? stringifyGenerationResultJson({
+                            mode: "video",
+                            media: [{
+                                ...generationMediaItem("video", { storageKey: workflowStorageKey, url: workflowURL }),
+                                ...(workflowURL ? { dataUrl: workflowURL } : {}),
+                            }],
+                        })
+                        : log.task?.resultJson,
                     error: workflowTask.error ? { message: workflowTask.error } : undefined,
                 }
                 : await pollVideoGenerationTaskStatus(resumeConfig, log.task!, context.signal);
@@ -1288,13 +1269,33 @@ export default function VideoPage() {
                         ...task,
                         url: uploaded.url,
                         storageKey: uploaded.storageKey,
-                        outputs: [{ outputIndex: 0, mediaType: "video" as const, url: uploaded.url, storageKey: uploaded.storageKey, mimeType: uploaded.mimeType || "video/mp4", bytes: uploaded.bytes }],
+                        outputs: [{ outputIndex: 0, mediaType: "video" as const, providerArtifactRef: uploaded.storageKey }],
+                        resultJson: stringifyGenerationResultJson({
+                            mode: "video",
+                            media: [generationMediaItem("video", uploaded)],
+                        }),
                     }
                     : task;
                 const video = uploaded
                     ? { ...videoFromTaskResponse(storedTask, durationMs), url: uploaded.url, storageKey: uploaded.storageKey, bytes: uploaded.bytes, mimeType: uploaded.mimeType, width: uploaded.width || 1280, height: uploaded.height || 720 }
                     : videoFromTaskResponse(storedTask, durationMs);
                 const nextLog = { ...baseLog, task: storedTask, status: "成功" as const, video, error: undefined, errorDiagnostics: undefined };
+                try {
+                    await materializeGenerationTask({
+                        id: storedTask.id,
+                        status: "succeeded",
+                        prompt: log.prompt,
+                        uploadToken: context.token,
+                        resultJson: storedTask.resultJson,
+                        outputs: storedTask.outputs?.length
+                            ? storedTask.outputs
+                            : video.storageKey
+                              ? [{ outputIndex: 0, mediaType: "video", providerArtifactRef: video.storageKey }]
+                              : [],
+                    });
+                } catch (error) {
+                    console.warn("视频结果写入素材库失败", error);
+                }
                 await finalizeGenerationLog(nextLog, active);
                 if (!active()) return;
                 setResults((value) => (active() ? value.filter((item) => item.taskLogId !== log.id && item.id !== log.id) : value));
@@ -1437,10 +1438,7 @@ export default function VideoPage() {
                             onStopResult={(result) => void stopVideoTask(result.taskLogId || result.id)}
                             onCopyPrompt={(value) => void copyPrompt(value, (content) => message.success(content))}
                             onDownload={downloadVideo}
-                            onSyncResult={syncResultVideo}
-                            onSyncLog={syncLogVideo}
                             onSaveAsset={saveResultToAssets}
-                            syncingVideoIds={syncingVideoIds}
                         />
                     </>
                 ) : (
@@ -1467,10 +1465,7 @@ export default function VideoPage() {
                             onStopResult={(result) => void stopVideoTask(result.taskLogId || result.id)}
                             onCopyPrompt={(value) => void copyPrompt(value, (content) => message.success(content))}
                             onDownload={downloadVideo}
-                            onSyncResult={syncResultVideo}
-                            onSyncLog={syncLogVideo}
                             onSaveAsset={saveResultToAssets}
-                            syncingVideoIds={syncingVideoIds}
                         />
                         <WorkbenchPanel
                             layout="bottom"

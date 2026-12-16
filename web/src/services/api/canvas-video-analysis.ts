@@ -38,7 +38,7 @@ async function requestVideoAnalysis<T>(token: string, suffix: string, init: Requ
 
 export async function analyzeCanvasVideo(input: VideoAnalysisInput): Promise<CanvasAgentToolResult> {
     const { token, signal, question, nodeId, detailed = false } = input;
-    const source = /^https?:\/\//i.test(input.source) || input.source.startsWith("/api/files/")
+    const source = /^https?:\/\//i.test(input.source) || input.source.startsWith("/api/resources/")
         ? input.source
         : await resolveMediaUrl(input.storageKey, input.source);
     signal.throwIfAborted();
@@ -50,11 +50,13 @@ export async function analyzeCanvasVideo(input: VideoAnalysisInput): Promise<Can
     const useURL = remote;
     let session: VideoAnalysisSession | undefined;
     let sentFrames = 0;
+    const sameOriginResourcePath = url.origin === window.location.origin
+        && /^\/api\/resources\/[\w-]+\/file$/.test(url.pathname);
 
     try {
         if (useURL) {
-            form.set("url", url.origin === window.location.origin && !url.search && /^\/api\/files\/[\w-]+\/content$/.test(url.pathname)
-                ? url.pathname : url.href);
+            form.set("url", sameOriginResourcePath
+                ? `${url.pathname}${url.search}` : url.href);
         } else {
             if (!remote && url.protocol !== "blob:") throw new Error("视频地址无效");
             form.set("file", await downloadRemoteMedia(source, { signal, direct: true }), "video");

@@ -331,7 +331,7 @@ function normalizeVideoReferenceInput(input: ReferenceImage[] | VideoReferenceIn
     return { references: input.references || [], videoReferences: input.videoReferences || [], audioReferences: input.audioReferences || [], firstFrame: input.firstFrame || null, lastFrame: input.lastFrame || null };
 }
 
-/** 视频地址只来自 outputs / resultJson。url 是 videoFromGenerationTask 写下的缓存，读取不走它。 */
+/** 视频地址只认 resultJson.media[]。 */
 export function videoTaskMediaURL(task: Pick<VideoResponse, "outputs" | "resultJson">) {
     return mediaFromGenerationTask(task, "video").urls[0] || "";
 }
@@ -342,11 +342,14 @@ function videoPollId(_model: string, task: VideoResponse) {
 }
 
 function withStoredVideo(task: VideoResponse, media: { url: string; storageKey: string; bytes?: number; mimeType?: string }): VideoResponse {
+    // url 仅为展示缓存；outputs 保持指针，不回写媒体地址。
     return {
         ...task,
         url: media.url,
         storageKey: media.storageKey,
-        outputs: [{ outputIndex: 0, mediaType: "video", url: media.url, storageKey: media.storageKey, mimeType: media.mimeType || "video/mp4", bytes: media.bytes }],
+        outputs: task.outputs?.length
+            ? task.outputs
+            : [{ outputIndex: 0, mediaType: "video", providerArtifactRef: media.storageKey }],
     };
 }
 
@@ -354,13 +357,10 @@ function videoFromGenerationTask(task: GenerationTask): VideoResponse {
     const media = mediaFromGenerationTask(task, "video");
     const outputs = task.outputs?.length
         ? task.outputs
-        : media.urls.map((url, outputIndex) => ({
+        : media.media.map((item, outputIndex) => ({
               outputIndex,
               mediaType: "video" as const,
-              url,
-              storageKey: outputIndex === 0 ? media.storageKey : undefined,
-              mimeType: outputIndex === 0 ? media.mimeType : undefined,
-              bytes: outputIndex === 0 ? media.bytes : undefined,
+              providerArtifactRef: item.storageKey,
           }));
     return {
         id: task.id,

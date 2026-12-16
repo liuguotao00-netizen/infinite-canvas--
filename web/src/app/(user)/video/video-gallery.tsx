@@ -1,8 +1,9 @@
 "use client";
 
-import { AlertCircle, CheckSquare, ChevronDown, ChevronUp, CloudUpload, Copy, Download, FolderPlus, History, LoaderCircle, Plus, RotateCcw, Square, Trash2, VideoIcon } from "lucide-react";
+import { AlertCircle, CheckSquare, ChevronDown, ChevronUp, Copy, Download, FolderPlus, History, LoaderCircle, Plus, RotateCcw, Square, Trash2, VideoIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { Button, Checkbox, Empty, Modal, Tag, Typography } from "antd";
+import { resourceStorageLabel, resourceStorageTagColor, resourceStorageTitle } from "@/lib/canvas/resource-storage-status";
 import { formatBytes, formatDuration } from "@/lib/image-utils";
 import { catalogVideoCapability, videoSupportsDraftFinalize } from "@/lib/catalog-capability";
 import { useConfigStore } from "@/stores/use-config-store";
@@ -30,10 +31,7 @@ export function ResultsPanel({
     onStopResult,
     onCopyPrompt,
     onDownload,
-    onSyncResult,
-    onSyncLog,
     onSaveAsset,
-    syncingVideoIds,
 }: {
     className?: string;
     results: GenerationResult[];
@@ -53,10 +51,7 @@ export function ResultsPanel({
     onStopResult: (result: GenerationResult) => void;
     onCopyPrompt: (text: string) => void | Promise<void>;
     onDownload: (video: GeneratedVideo) => void;
-    onSyncResult: (resultId: string, video: GeneratedVideo, index: number) => void;
-    onSyncLog: (log: GenerationLog, video: GeneratedVideo, index: number) => void;
     onSaveAsset: (video: GeneratedVideo) => void;
-    syncingVideoIds: string[];
 }) {
     const visibleResults = results.filter((result) => result.status !== "failed" || pendingCount > 0);
     const liveResultKeys = new Set(visibleResults.flatMap(videoResultIdentityKeys));
@@ -100,10 +95,8 @@ export function ResultsPanel({
                                 result={result}
                                 video={result.video}
                                 index={index}
-                                syncing={syncingVideoIds.includes(result.video.id)}
                                 onCopyPrompt={onCopyPrompt}
                                 onDownload={onDownload}
-                                onSync={(video) => onSyncResult(result.id, video, index)}
                                 onSaveAsset={onSaveAsset}
                             />
                         ) : result.status === "failed" ? (
@@ -134,14 +127,12 @@ export function ResultsPanel({
                                 index={index}
                                 selected={selectedLogIds.includes(log.id)}
                                 active={activeLogId === log.id}
-                                syncing={Boolean(log.video && syncingVideoIds.includes(log.video.id))}
                                 onSelectedChange={(checked) => onSelectedLogIdsChange(checked ? [...selectedLogIds, log.id] : selectedLogIds.filter((id) => id !== log.id))}
                                 onDelete={() => onDeleteLog(log)}
                                 onPreview={() => onPreviewLog(log)}
                                 onRetry={() => onRetryLog(log)}
                                 onCopyPrompt={onCopyPrompt}
                                 onDownload={onDownload}
-                                onSync={(video) => onSyncLog(log, video, index)}
                                 onSaveAsset={onSaveAsset}
                                 draftAction={
                                     log.taskBackend !== "workflow" && supportsDraft && log.status === "成功" && log.video && log.task?.draft && draftTaskId && !isClientVideoTaskId(draftTaskId) ? (
@@ -172,19 +163,15 @@ export function ResultVideoCard({
     result,
     video,
     index,
-    syncing,
     onCopyPrompt,
     onDownload,
-    onSync,
     onSaveAsset,
 }: {
     result: GenerationResult;
     video: GeneratedVideo;
     index: number;
-    syncing: boolean;
     onCopyPrompt: (text: string) => void | Promise<void>;
     onDownload: (video: GeneratedVideo) => void;
-    onSync: (video: GeneratedVideo) => void;
     onSaveAsset: (video: GeneratedVideo) => void;
 }) {
     return (
@@ -200,7 +187,7 @@ export function ResultVideoCard({
                 <video src={video.url} controls className="size-full object-contain" />
             </div>
             <TaskInfo item={result} onCopyPrompt={onCopyPrompt} />
-            <VideoMetaBar video={video} index={index} syncing={syncing} onDownload={onDownload} onSync={onSync} onSaveAsset={onSaveAsset} />
+            <VideoMetaBar video={video} index={index} onDownload={onDownload} onSaveAsset={onSaveAsset} />
         </div>
     );
 }
@@ -287,7 +274,6 @@ export function HistoryLogCard({
     index,
     selected,
     active,
-    syncing,
     onSelectedChange,
     onDelete,
     onPreview,
@@ -295,14 +281,12 @@ export function HistoryLogCard({
     draftAction,
     onCopyPrompt,
     onDownload,
-    onSync,
     onSaveAsset,
 }: {
     log: GenerationLog;
     index: number;
     selected: boolean;
     active: boolean;
-    syncing: boolean;
     onSelectedChange: (checked: boolean) => void;
     onDelete: () => void;
     onPreview: () => void;
@@ -310,7 +294,6 @@ export function HistoryLogCard({
     draftAction?: ReactNode;
     onCopyPrompt: (text: string) => void | Promise<void>;
     onDownload: (video: GeneratedVideo) => void;
-    onSync: (video: GeneratedVideo) => void;
     onSaveAsset: (video: GeneratedVideo) => void;
 }) {
     const [expanded, setExpanded] = useState(false);
@@ -383,7 +366,6 @@ export function HistoryLogCard({
                 </div>
                 {log.video ? (
                     <div className="flex shrink-0 gap-1">
-                        <Button size="small" title="同步到云端存储" icon={<CloudUpload className="size-3.5" />} loading={syncing} disabled={isCloudVideo(log.video)} onClick={() => onSync(log.video!)} />
                         <Button size="small" icon={<FolderPlus className="size-3.5" />} onClick={() => onSaveAsset(log.video!)} />
                         <Button size="small" icon={<Download className="size-3.5" />} onClick={() => onDownload(log.video!)} />
                     </div>
@@ -398,16 +380,12 @@ export function HistoryLogCard({
 
 export function VideoMetaBar({
     video,
-    syncing,
     onDownload,
-    onSync,
     onSaveAsset,
 }: {
     video: GeneratedVideo;
     index: number;
-    syncing: boolean;
     onDownload: (video: GeneratedVideo) => void;
-    onSync: (video: GeneratedVideo) => void;
     onSaveAsset: (video: GeneratedVideo) => void;
 }) {
     return (
@@ -420,7 +398,6 @@ export function VideoMetaBar({
                 <span>{formatDuration(video.durationMs)}</span>
             </div>
             <div className="flex shrink-0 gap-1">
-                <Button size="small" title="同步到云端存储" icon={<CloudUpload className="size-3.5" />} loading={syncing} disabled={isCloudVideo(video)} onClick={() => onSync(video)} />
                 <Button size="small" icon={<FolderPlus className="size-3.5" />} onClick={() => onSaveAsset(video)} />
                 <Button size="small" icon={<Download className="size-3.5" />} onClick={() => onDownload(video)} />
             </div>
@@ -430,8 +407,8 @@ export function VideoMetaBar({
 
 export function VideoSourceTag({ video }: { video: GeneratedVideo }) {
     return (
-        <Tag className="m-0 text-[10px]" color={video.storageKey ? "default" : "gold"}>
-            {video.storageKey ? "本地缓存" : "AI 临时URL"}
+        <Tag className="m-0 text-[10px]" color={resourceStorageTagColor(video.storageKey)} title={resourceStorageTitle(video.storageKey)}>
+            {resourceStorageLabel(video.storageKey)}
         </Tag>
     );
 }

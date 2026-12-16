@@ -1,13 +1,16 @@
 export type MaterializeOutput = {
     outputIndex: number;
     mediaType: string;
-    url?: string;
+    providerArtifactRef?: string;
     storageKey?: string;
+    materializedAssetId?: string;
+    /** 仅用于本地 imageStorage 展示，不得写入 outputs 合同 */
+    url?: string;
     mimeType?: string;
     bytes?: number;
     width?: number;
     height?: number;
-    materializedAssetId?: string;
+    durationMs?: number;
 };
 
 /** 物化只依赖任务 id、状态和输出引用。页面上的 GenerationTask 可以直接传入。 */
@@ -16,8 +19,18 @@ export type MaterializeTask = {
     status: string;
     prompt?: string;
     uploadToken?: string;
+    resultJson?: string;
     resultState?: string;
     outputs?: MaterializeOutput[];
+    clientContext?: {
+        nodeId?: string;
+        batchId?: string;
+        batchIndex?: number;
+        batchCount?: number;
+        conversationId?: string;
+        messageId?: string;
+        assetTitle?: string;
+    };
 };
 
 export type GenerationTaskEffectResult = {
@@ -47,16 +60,15 @@ type EffectRecord = {
     result?: GenerationTaskEffectResult;
 };
 
-type StoredImage = {
+export type MaterializedImage = {
     url: string;
     storageKey: string;
     width: number;
     height: number;
     bytes: number;
     mimeType: string;
+    assetId: string;
 };
-
-export type MaterializedImage = StoredImage & { assetId: string };
 
 const EFFECT_LEASE_MS = 30_000;
 const EFFECT_HEARTBEAT_MS = 10_000;
@@ -86,16 +98,9 @@ function isHttpUrl(url?: string) {
 export function isDurableMediaReference(value?: string) {
     const text = value?.trim() || "";
     if (!text || isDataOrBlob(text)) return false;
-    // localOnly 落盘的 image: 键不算持久成功；生成结果必须是可拉取引用。
     if (text.startsWith("image:")) return false;
-    if (isHttpUrl(text) || text.startsWith("/api/files/")) return true;
-    return ["server:", "file:", "video:", "resource:", "comfy:"].some((prefix) => text.startsWith(prefix));
-}
-
-function displayUrl(url: string, storageKey: string) {
-    if (url && !isDataOrBlob(url)) return url;
-    if (storageKey.startsWith("server:")) return `/api/files/${encodeURIComponent(storageKey.slice("server:".length))}/content`;
-    return url;
+    if (isHttpUrl(text) || text.startsWith("/api/resources/")) return true;
+    return ["file:", "video:", "resource:", "comfy:"].some((prefix) => text.startsWith(prefix));
 }
 
 function sameResult(left: GenerationTaskEffectResult | undefined, right: GenerationTaskEffectResult) {
@@ -216,6 +221,10 @@ export function attachMessageEffectKey(taskId: string, messageId: string, output
     return `attach-message:${taskId}:${messageId}:${outputIndex}`;
 }
 
+export function agentResumeEffectKey(taskId: string, continuationId: string) {
+    return `agent-resume:${taskId}:${continuationId}`;
+}
+
 export function createGenerationTaskMaterializer(dependencies: {
     effects: GenerationTaskEffectStore;
     materializeOutput: MaterializeGenerationTaskOutput;
@@ -294,14 +303,21 @@ export function createGenerationTaskMaterializer(dependencies: {
         throw original;
     }
 
-    async function consumeEffect(effectKey: string, task: MaterializeTask, consumer: GenerationTaskEffectConsumer, output: MaterializeOutput | undefined, signal?: AbortSignal) {
+    async function consumeEffect(
+        effectKey: string,
+        task: MaterializeTask,
+        consumer: GenerationTaskEffectConsumer,
+        output: MaterializeOutput | undefined,
+        signal?: AbortSignal,
+        options: { consumerResolveCommits?: boolean } = {},
+    ) {
         const claim = await claimWhenAvailable(effectKey, task.id, signal);
         if (claim.status === "completed") return "completed" as const;
         const heartbeat = startLeaseHeartbeat(effectKey, task.id, claim.binding, signal);
         try {
             throwIfAborted(heartbeat.signal);
             await consumer({ task, output, effectKey, signal: heartbeat.signal });
-            throwIfAborted(heartbeat.signal);
+            if (!options.consumerResolveCommits) throwIfAborted(heartbeat.signal);
             await heartbeat.stop();
             await dependencies.effects.complete(effectKey, task.id, {}, claim.binding);
             return "applied" as const;
@@ -327,7 +343,6 @@ export function createGenerationTaskMaterializer(dependencies: {
                     const effectKey = materializeEffectKey(task.id, output.outputIndex);
                     const claim = await claimWhenAvailable(effectKey, task.id, signal);
                     if (claim.status === "completed") {
-                        if (!claim.result.materializedAssetId) throw new Error("生成结果物化记录无效");
                         output.materializedAssetId = claim.result.materializedAssetId;
                     } else {
                         const heartbeat = startLeaseHeartbeat(effectKey, task.id, claim.binding, signal);
@@ -356,179 +371,8 @@ export function createGenerationTaskMaterializer(dependencies: {
             const output = requireMaterializedOutput(task, outputIndex);
             return consumeEffect(attachMessageEffectKey(task.id, messageId, outputIndex), task, consumer, output, signal);
         },
-    };
-}
-
-type AssetWriter = {
-    uploadImage(input: string | Blob, options?: { token?: string }): Promise<StoredImage>;
-    uploadMediaFile(input: string | Blob, prefix?: string, syncId?: string, token?: string): Promise<{ url: string; storageKey: string; bytes: number; mimeType: string; width?: number; height?: number }>;
-    findAssetId(effectKey: string): string | undefined;
-    addImageAsset(asset: { title: string; url: string; storageKey?: string; width: number; height: number; bytes: number; mimeType: string; effectKey: string; taskId: string; outputIndex: number }): string;
-    addMediaAsset(asset: { kind: "video" | "audio"; title: string; url: string; storageKey?: string; width?: number; height?: number; bytes: number; mimeType: string; effectKey: string; taskId: string; outputIndex: number }): string;
-    readAsset(assetId: string): { kind: string; url: string; storageKey: string; width: number; height: number; bytes: number; mimeType: string } | undefined;
-};
-
-async function defaultAssetWriter(): Promise<AssetWriter> {
-    const [{ uploadImage }, { uploadMediaFile }, { useAssetStore }] = await Promise.all([
-        import("@/services/image-storage"),
-        import("@/services/file-storage"),
-        import("@/stores/use-asset-store"),
-    ]);
-    return {
-        uploadImage,
-        uploadMediaFile,
-        findAssetId(effectKey) {
-            return useAssetStore.getState().assets.find((asset) => asset.metadata?.generationEffectKey === effectKey)?.id;
-        },
-        addImageAsset(asset) {
-            return useAssetStore.getState().addAsset({
-                kind: "image",
-                title: asset.title,
-                coverUrl: asset.url,
-                tags: ["生成"],
-                source: "生成任务",
-                metadata: { source: "generation-task", generationEffectKey: asset.effectKey, taskId: asset.taskId, outputIndex: asset.outputIndex },
-                data: { dataUrl: asset.url, storageKey: asset.storageKey, width: asset.width, height: asset.height, bytes: asset.bytes, mimeType: asset.mimeType || "image/png" },
-            });
-        },
-        addMediaAsset(asset) {
-            const data = asset.kind === "video"
-                ? { url: asset.url, storageKey: asset.storageKey, width: asset.width || 0, height: asset.height || 0, bytes: asset.bytes, mimeType: asset.mimeType || "video/mp4" }
-                : { url: asset.url, storageKey: asset.storageKey, bytes: asset.bytes, mimeType: asset.mimeType || "audio/mpeg" };
-            return useAssetStore.getState().addAsset({
-                kind: asset.kind,
-                title: asset.title,
-                coverUrl: asset.kind === "video" ? asset.url : "",
-                tags: ["生成"],
-                source: "生成任务",
-                metadata: { source: "generation-task", generationEffectKey: asset.effectKey, taskId: asset.taskId, outputIndex: asset.outputIndex },
-                data,
-            });
-        },
-        readAsset(assetId) {
-            const asset = useAssetStore.getState().assets.find((item) => item.id === assetId);
-            if (!asset || asset.kind === "text") return undefined;
-            if (asset.kind === "image") {
-                return { kind: asset.kind, url: asset.data.dataUrl, storageKey: asset.data.storageKey || "", width: asset.data.width, height: asset.data.height, bytes: asset.data.bytes, mimeType: asset.data.mimeType };
-            }
-            return { kind: asset.kind, url: asset.data.url, storageKey: asset.data.storageKey || "", width: asset.kind === "video" ? asset.data.width : 0, height: asset.kind === "video" ? asset.data.height : 0, bytes: asset.data.bytes || 0, mimeType: asset.data.mimeType };
+        resumeAgent(task: MaterializeTask, continuationId: string, consumer: GenerationTaskEffectConsumer, signal?: AbortSignal) {
+            return consumeEffect(agentResumeEffectKey(task.id, continuationId), task, consumer, undefined, signal, { consumerResolveCommits: true });
         },
     };
-}
-
-function assetTitle(task: MaterializeTask, output: MaterializeOutput) {
-    const label = output.mediaType === "video" ? "视频" : output.mediaType === "audio" ? "音频" : "图片";
-    const prompt = task.prompt?.trim();
-    return (prompt ? prompt.slice(0, 24) : `生成${label}`) + (output.outputIndex ? ` ${output.outputIndex + 1}` : "");
-}
-
-async function storedImageReference(output: MaterializeOutput, token: string | undefined, writer: AssetWriter): Promise<StoredImage> {
-    const storageKey = output.storageKey?.trim() || "";
-    const url = output.url?.trim() || "";
-    if (isDurableMediaReference(storageKey)) {
-        const shown = displayUrl(url, storageKey);
-        if (!shown || shown.startsWith("data:")) throw new Error("生成图片没有可保存的引用");
-        return { url: shown, storageKey, width: output.width || 0, height: output.height || 0, bytes: output.bytes || 0, mimeType: output.mimeType || "" };
-    }
-    if (!url) throw new Error("生成图片没有可保存的引用");
-    if (!isDataOrBlob(url) && isDurableMediaReference(url)) {
-        try {
-            const uploaded = await writer.uploadImage(url, token ? { token } : {});
-            if (!isDurableMediaReference(uploaded.storageKey) || uploaded.url.startsWith("data:")) throw new Error("生成图片没有可保存的引用");
-            return uploaded;
-        } catch (error) {
-            if (isHttpUrl(url) || url.startsWith("/api/files/")) {
-                return { url, storageKey: "", width: output.width || 0, height: output.height || 0, bytes: output.bytes || 0, mimeType: output.mimeType || "" };
-            }
-            throw error;
-        }
-    }
-    const stored = await writer.uploadImage(url, token ? { token } : {});
-    if (!isDurableMediaReference(stored.storageKey) || stored.url.startsWith("data:")) throw new Error("生成图片没有可保存的引用");
-    return stored;
-}
-
-/** 按 effectKey 复用已有素材；没有时走 uploadImage / uploadMediaFile 和素材库，失败不会把 data URL 当成成功。 */
-export async function insertOrReturnAsset(input: { task: MaterializeTask; output: MaterializeOutput; effectKey: string; signal?: AbortSignal }, writer?: AssetWriter) {
-    throwIfAborted(input.signal);
-    const assets = writer ?? (await defaultAssetWriter());
-    const existing = assets.findAssetId(input.effectKey);
-    if (existing) return existing;
-    const title = assetTitle(input.task, input.output);
-    const token = input.task.uploadToken;
-    if (input.output.mediaType === "video" || input.output.mediaType === "audio") {
-        const kind = input.output.mediaType;
-        const storageKey = input.output.storageKey?.trim() || "";
-        const url = input.output.url?.trim() || "";
-        const label = kind === "video" ? "视频" : "音频";
-        let stored = { url: displayUrl(url, storageKey), storageKey, bytes: input.output.bytes || 0, mimeType: input.output.mimeType || "", width: input.output.width, height: input.output.height };
-        if (!isDurableMediaReference(storageKey)) {
-            if (!url) throw new Error(`生成${label}没有可保存的引用`);
-            try {
-                const uploaded = await assets.uploadMediaFile(url, kind, undefined, token);
-                stored = { url: uploaded.url, storageKey: uploaded.storageKey, bytes: uploaded.bytes, mimeType: uploaded.mimeType, width: uploaded.width, height: uploaded.height };
-            } catch (error) {
-                if (!isHttpUrl(url)) throw error;
-                stored = { url, storageKey: "", bytes: input.output.bytes || 0, mimeType: input.output.mimeType || "", width: input.output.width, height: input.output.height };
-            }
-        }
-        if (!stored.url || stored.url.startsWith("data:") || (!isDurableMediaReference(stored.storageKey) && isDataOrBlob(stored.url))) throw new Error(`生成${label}没有可保存的引用`);
-        throwIfAborted(input.signal);
-        return assets.addMediaAsset({ kind, title, url: stored.url, storageKey: stored.storageKey, width: stored.width, height: stored.height, bytes: stored.bytes, mimeType: stored.mimeType, effectKey: input.effectKey, taskId: input.task.id, outputIndex: input.output.outputIndex });
-    }
-    const stored = await storedImageReference(input.output, token, assets);
-    throwIfAborted(input.signal);
-    return assets.addImageAsset({ title, url: stored.url, storageKey: stored.storageKey, width: stored.width, height: stored.height, bytes: stored.bytes, mimeType: stored.mimeType, effectKey: input.effectKey, taskId: input.task.id, outputIndex: input.output.outputIndex });
-}
-
-const sharedEffects = createMemoryGenerationTaskEffectStore();
-const sharedMaterializer = createGenerationTaskMaterializer({
-    effects: sharedEffects,
-    materializeOutput: createIdempotentMaterializeOutput({ insertOrReturnAsset }),
-});
-
-export function materializeGenerationTask(task: MaterializeTask, signal?: AbortSignal) {
-    return sharedMaterializer.materialize(task, signal);
-}
-
-export function attachGenerationTaskNode(task: MaterializeTask, nodeId: string, outputIndex: number, consumer: GenerationTaskEffectConsumer, signal?: AbortSignal) {
-    return sharedMaterializer.attachNode(task, nodeId, outputIndex, consumer, signal);
-}
-
-export function attachGenerationTaskMessage(task: MaterializeTask, messageId: string, outputIndex: number, consumer: GenerationTaskEffectConsumer, signal?: AbortSignal) {
-    return sharedMaterializer.attachMessage(task, messageId, outputIndex, consumer, signal);
-}
-
-export async function consumeGenerationTaskNode(
-    task: MaterializeTask,
-    nodeId: string,
-    outputIndex: number,
-    consumer: (input: { task: MaterializeTask; output: MaterializeOutput; effectKey: string; signal?: AbortSignal }) => Promise<void> | void,
-    options: { signal?: AbortSignal } = {},
-) {
-    const materialized = await materializeGenerationTask(task, options.signal);
-    const output = materialized.outputs?.find((candidate) => candidate.outputIndex === outputIndex);
-    if (!output?.materializedAssetId) throw new Error("生成任务输出尚未物化");
-    await attachGenerationTaskNode(materialized, nodeId, outputIndex, async ({ effectKey, signal }) => {
-        await consumer({ task: materialized, output, effectKey, signal });
-    }, options.signal);
-    return materialized;
-}
-
-export async function materializeImageOutputs(input: { taskId: string; prompt?: string; token?: string; signal?: AbortSignal; outputs: Array<{ url: string; storageKey?: string; mimeType?: string; bytes?: number; width?: number; height?: number }> }): Promise<MaterializedImage[]> {
-    const task: MaterializeTask = {
-        id: input.taskId,
-        status: "succeeded",
-        prompt: input.prompt,
-        uploadToken: input.token,
-        outputs: input.outputs.map((output, outputIndex) => ({ outputIndex, mediaType: "image", ...output })),
-    };
-    const materialized = await materializeGenerationTask(task, input.signal);
-    const writer = await defaultAssetWriter();
-    return (materialized.outputs || []).map((output) => {
-        const asset = output.materializedAssetId ? writer.readAsset(output.materializedAssetId) : undefined;
-        if (!asset || asset.kind !== "image") throw new Error("生成图片没有写入素材库");
-        if (!asset.storageKey && isDataOrBlob(asset.url)) throw new Error("生成图片没有可保存的引用");
-        return { assetId: output.materializedAssetId || "", url: asset.url, storageKey: asset.storageKey, width: asset.width, height: asset.height, bytes: asset.bytes, mimeType: asset.mimeType };
-    });
 }

@@ -410,6 +410,7 @@ export function useCanvasGenerationExecutor(input: CanvasGenerationExecutorInput
                     if (!isNodeTaskActive(node.id, node.metadata?.clientTaskId)) return;
                     await applyGenerationTaskResultToNodes({
                         nodeId: node.id,
+                        canvasId: projectId,
                         task,
                         kind: "video",
                         signal: controller.signal,
@@ -441,6 +442,7 @@ export function useCanvasGenerationExecutor(input: CanvasGenerationExecutorInput
                     if (!node.metadata?.isBatchRoot && !isNodeTaskActive(node.id, node.metadata?.clientTaskId)) return;
                     await applyGenerationTaskResultToNodes({
                         nodeId: node.id,
+                        canvasId: projectId,
                         task,
                         kind: "image",
                         signal: controller.signal,
@@ -478,6 +480,7 @@ export function useCanvasGenerationExecutor(input: CanvasGenerationExecutorInput
                     if (!isNodeTaskActive(node.id, node.metadata?.clientTaskId)) return;
                     await applyGenerationTaskResultToNodes({
                         nodeId: node.id,
+                        canvasId: projectId,
                         task,
                         kind: "audio",
                         signal: controller.signal,

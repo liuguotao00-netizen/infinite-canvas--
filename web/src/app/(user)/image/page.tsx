@@ -13,14 +13,15 @@ import { CreativeWorkflowWorkspace, type WorkflowExternalTaskFailure, type Workf
 import { catalogModelProtocol, channelIdForActiveModel, useConfigStore, useEffectiveConfig, withResolvedChannelMode, type AiConfig } from "@/stores/use-config-store";
 import { workflowProviderFromProtocol } from "@/lib/model-channel";
 import { nanoid } from "nanoid";
-import { getDataUrlByteSize, imageMime, readImageMeta } from "@/lib/image-utils";
+import { getDataUrlByteSize, readImageMeta } from "@/lib/image-utils";
 import { formatWorkbenchErrorDiagnostics } from "@/lib/workbench-error";
 import { batchCanvasImageTaskStatus, createCanvasImageTask, deleteCanvasImageTask, imageTaskMediaURLs, listCanvasImageTasks, requestEdit, requestGeneration, type CanvasImageTask } from "@/services/api/image";
-import { materializeImageOutputs } from "@/services/generation-task-materializer";
+import { generationMediaItem, stringifyGenerationResultJson } from "@/services/api/generation-task";
+import { insertOrReturnAsset, materializeImageOutputs } from "@/services/generation-task-assets";
+import { materializeEffectKey } from "@/services/generation-task-materializer";
 import { comfyOutputStorageKey, getWorkflowTask, isRetryableWorkflowError, submitWorkflowTask, workflowMediaSource } from "@/services/api/workflow-generation";
 import { deleteImageGenerationLogs, fetchImageGenerationLogs, saveImageGenerationLogs } from "@/services/api/generation-logs";
-import { deleteImagePreviews, deleteStoredImages, imageToDataUrl, readRemoteImageFile, resolveImageUrl, uploadImage, uploadRemoteImageToServer } from "@/services/image-storage";
-import { useAssetStore } from "@/stores/use-asset-store";
+import { deleteImagePreviews, deleteStoredImages, imageToDataUrl, readRemoteImageFile, resolveImageUrl, uploadImage } from "@/services/image-storage";
 import { useUserStore } from "@/stores/use-user-store";
 import type { ReferenceImage } from "@/types/image";
 import type { GeneratedImage, GenerationCategory, GenerationLog, GenerationLogConfig, GenerationResult, RequestSnapshot, ResultViewMode, WorkbenchLayout, WorkflowPollContext } from "./image-workbench-types";
@@ -75,7 +76,6 @@ export default function ImagePage() {
     const updateConfig = useConfigStore((state) => state.updateConfig);
     const isAiConfigReady = useConfigStore((state) => state.isAiConfigReady);
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
-    const addAsset = useAssetStore((state) => state.addAsset);
     const token = useUserStore((state) => state.token);
     const userId = useUserStore((state) => state.user?.id || "");
     const isUserReady = useUserStore((state) => state.isReady);
@@ -84,7 +84,6 @@ export default function ImagePage() {
     const [uploadingCount, setUploadingCount] = useState(0);
     const [results, setResults] = useState<GenerationResult[]>([]);
     const [logs, setLogs] = useState<GenerationLog[]>([]);
-    const [syncingImageIds, setSyncingImageIds] = useState<string[]>([]);
     const [categories, setCategories] = useState<GenerationCategory[]>([]);
     const [resultViewMode, setResultViewModeState] = useState<ResultViewMode>("all");
     const [activeResultCategoryId, setActiveResultCategoryId] = useState<string | null>(null);
@@ -602,65 +601,28 @@ export default function ImagePage() {
     };
 
     const saveResultToAssets = async (image: GeneratedImage, index: number) => {
-        const stored = image.storageKey
-            ? {
-                  url: await resolveImageUrl(image.storageKey, image.dataUrl),
-                  storageKey: image.storageKey,
-                  width: image.width,
-                  height: image.height,
-                  bytes: image.bytes,
-                  mimeType: image.mimeType || imageMime(image.dataUrl),
-              }
-            : await uploadImage(await imageToDataUrl(image));
-        addAsset({
-            kind: "image",
-            title: `生成结果 ${index + 1}`,
-            coverUrl: stored.url,
-            tags: [],
-            source: "生图工作台",
-            data: { dataUrl: stored.url, storageKey: stored.storageKey, width: stored.width, height: stored.height, bytes: stored.bytes, mimeType: stored.mimeType },
-            metadata: { source: "image-page", prompt },
-        });
-        message.success("已加入我的素材");
-    };
-
-    const syncImage = async (image: GeneratedImage, index: number) => {
-        if (image.storageKey?.startsWith("server:") || syncingImageIds.includes(image.id)) return null;
-        setSyncingImageIds((ids) => Array.from(new Set([...ids, image.id])));
-        const hideLoading = message.loading("正在同步图片到云端存储...", 0);
+        const log = logs.find((item) => item.images.some((candidate) => candidate.id === image.id));
+        const result = results.find((item) => item.image?.id === image.id);
+        const taskId = result?.task?.id || log?.task?.id || image.id;
+        const outputIndex = log ? Math.max(0, log.images.findIndex((candidate) => candidate.id === image.id)) : index;
+        const effectKey = materializeEffectKey(taskId, outputIndex);
+        const output = result?.task?.outputs?.[outputIndex] || log?.task?.outputs?.[outputIndex];
         try {
-            const uploaded = await uploadRemoteImageToServer(image.dataUrl, "image-" + (index + 1), image.mimeType);
-            message.success("图片已同步到云端存储");
-            return { ...image, dataUrl: uploaded.url, storageKey: uploaded.storageKey, width: uploaded.width || image.width, height: uploaded.height || image.height, bytes: uploaded.bytes || image.bytes, mimeType: uploaded.mimeType || image.mimeType };
+            await insertOrReturnAsset({
+                task: { id: taskId, status: "succeeded", prompt, uploadToken: token || undefined, outputs: output ? [output] : undefined },
+                output: {
+                    outputIndex,
+                    mediaType: "image",
+                    providerArtifactRef: output?.providerArtifactRef || image.storageKey,
+                    storageKey: image.storageKey,
+                    materializedAssetId: output?.materializedAssetId,
+                },
+                effectKey,
+            });
+            message.success("已加入我的素材");
         } catch (error) {
-            const errorMessage = error instanceof Error ? error.message : "";
-            if (errorMessage.includes("服务端对象存储未启用")) {
-                message.error("未添加云存储");
-            } else {
-                message.error(errorMessage || "图片同步失败");
-            }
-            return null;
-        } finally {
-            hideLoading();
-            setSyncingImageIds((ids) => ids.filter((id) => id !== image.id));
+            message.error(error instanceof Error ? error.message : "生成结果没有写入素材库");
         }
-    };
-
-    const syncResultImage = async (resultId: string, image: GeneratedImage, index: number) => {
-        const synced = await syncImage(image, index);
-        if (!synced) return;
-        setResults((value) => updateResult(value, resultId, { image: synced }));
-    };
-
-    const syncLogImage = async (log: GenerationLog, image: GeneratedImage, index: number) => {
-        const synced = await syncImage(image, index);
-        if (!synced) return;
-        const nextLog = { ...log, images: log.images.map((item) => (item.id === image.id ? synced : item)) };
-        await logStore.setItem(log.id, serializeLog(nextLog));
-        const nextLogs = logs.map((item) => (item.id === log.id ? nextLog : item));
-        setLogs(nextLogs);
-        await persistImageHistory(nextLogs, categories);
-        if (previewLog?.id === log.id) setPreviewLog(nextLog);
     };
 
     const insertPickedAsset = async (payload: InsertAssetPayload) => {
@@ -870,19 +832,17 @@ export default function ImagePage() {
                             const stored = await materializeImageOutputs({
                                 taskId: current.id,
                                 token: context.token,
-                                outputs: current.urls.map((url) => {
+                                outputs: current.urls.map((url, outputIndex) => {
                                     const storageKey = comfyOutputStorageKey(url);
-                                    return storageKey ? { url, storageKey } : { url };
+                                    return { outputIndex, providerArtifactRef: storageKey || undefined, storageKey: storageKey || undefined, url };
                                 }),
                             });
                             if (!active()) return null;
                             const outputs = stored.map((image, outputIndex) => ({
                                 outputIndex,
                                 mediaType: "image" as const,
-                                url: image.url,
-                                storageKey: image.storageKey,
-                                mimeType: image.mimeType,
-                                bytes: image.bytes,
+                                providerArtifactRef: image.storageKey,
+                                materializedAssetId: image.assetId,
                             }));
                             return {
                                 ...log.task!,
@@ -890,7 +850,6 @@ export default function ImagePage() {
                                 status: "completed",
                                 progress: 100,
                                 url: stored[0]?.url || "",
-                                image_urls: stored.map((item) => item.url),
                                 imageStorage: stored,
                                 storageKey: stored[0]?.storageKey,
                                 mimeType: stored[0]?.mimeType,
@@ -898,7 +857,10 @@ export default function ImagePage() {
                                 width: stored[0]?.width,
                                 height: stored[0]?.height,
                                 outputs,
-                                resultJson: undefined,
+                                resultJson: stringifyGenerationResultJson({
+                                    mode: "image",
+                                    media: stored.map((item) => generationMediaItem("image", item)),
+                                }),
                             };
                         }
                         return { ...log.task!, id: current.id, status: current.status, progress: current.progress, error: current.error ? { message: current.error } : undefined };
@@ -1256,9 +1218,6 @@ export default function ImagePage() {
                             onMaskEdit={openMaskEdit}
                             onDownload={downloadImage}
                             onSaveAsset={saveResultToAssets}
-                            syncingImageIds={syncingImageIds}
-                            onSyncResult={syncResultImage}
-                            onSyncLog={syncLogImage}
                             onRetry={retryResult}
                         />
                     </>
@@ -1293,9 +1252,6 @@ export default function ImagePage() {
                             onMaskEdit={openMaskEdit}
                             onDownload={downloadImage}
                             onSaveAsset={saveResultToAssets}
-                            syncingImageIds={syncingImageIds}
-                            onSyncResult={syncResultImage}
-                            onSyncLog={syncLogImage}
                             onRetry={retryResult}
                         />
                         <WorkbenchPanel

@@ -1,8 +1,9 @@
 "use client";
 
-import { AlertCircle, Brush, CheckSquare, ChevronDown, ChevronUp, CloudUpload, Copy, Download, FolderPlus, History, ImagePlus, LoaderCircle, PenLine, Plus, RotateCcw, Trash2 } from "lucide-react";
+import { AlertCircle, Brush, CheckSquare, ChevronDown, ChevronUp, Copy, Download, FolderPlus, History, ImagePlus, LoaderCircle, PenLine, Plus, RotateCcw, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { App, Button, Checkbox, Empty, Image, Input, Modal, Tag, Typography } from "antd";
+import { resourceStorageLabel, resourceStorageTagColor, resourceStorageTitle } from "@/lib/canvas/resource-storage-status";
 import { formatBytes, formatDuration } from "@/lib/image-utils";
 import { ensureImagePreview, getImagePreviewRevision, previewUrlFor, subscribeImagePreviews } from "@/services/image-storage";
 import type { ReferenceImage } from "@/types/image";
@@ -39,9 +40,6 @@ export function ResultsPanel({
     onMaskEdit,
     onDownload,
     onSaveAsset,
-    syncingImageIds,
-    onSyncResult,
-    onSyncLog,
     onRetry,
 }: {
     className?: string;
@@ -72,9 +70,6 @@ export function ResultsPanel({
     onMaskEdit: (log: GenerationLog, image: GeneratedImage) => void;
     onDownload: (image: GeneratedImage, index: number) => void;
     onSaveAsset: (image: GeneratedImage, index: number) => void;
-    syncingImageIds: string[];
-    onSyncResult: (resultId: string, image: GeneratedImage, index: number) => void;
-    onSyncLog: (log: GenerationLog, image: GeneratedImage, index: number) => void;
     onRetry: (result: GenerationResult) => void;
 }) {
     const { message } = App.useApp();
@@ -169,8 +164,6 @@ export function ResultsPanel({
                                 onEdit={onEdit}
                                 onDownload={onDownload}
                                 onSaveAsset={onSaveAsset}
-                                syncing={syncingImageIds.includes(result.image.id)}
-                                onSync={(image) => onSyncResult(result.id, image, index)}
                             />
                         ) : result.status === "failed" ? (
                             <FailedImageCard key={result.id} result={result} error={result.error || "生成失败"} onCopyPrompt={onCopyPrompt} onRetry={() => onRetry(result)} />
@@ -207,8 +200,6 @@ export function ResultsPanel({
                             onMaskEdit={(image) => onMaskEdit(log, image)}
                             onDownload={onDownload}
                             onSaveAsset={onSaveAsset}
-                            syncing={syncingImageIds.includes(log.images.find((image) => Boolean(image.dataUrl))?.id || "")}
-                            onSync={(image) => onSyncLog(log, image, index)}
                         />
                     ))}
                 </div>
@@ -301,8 +292,6 @@ export function ResultImageCard({
     onEdit,
     onDownload,
     onSaveAsset,
-    syncing,
-    onSync,
 }: {
     result: GenerationResult;
     image: GeneratedImage;
@@ -311,18 +300,14 @@ export function ResultImageCard({
     onEdit: (image: GeneratedImage, index: number) => void;
     onDownload: (image: GeneratedImage, index: number) => void;
     onSaveAsset: (image: GeneratedImage, index: number) => void;
-    syncing: boolean;
-    onSync: (image: GeneratedImage) => void;
 }) {
     return (
         <div className="overflow-hidden rounded-lg border border-stone-200 bg-background dark:border-stone-800">
             <div className="relative aspect-[4/3] bg-stone-100 dark:bg-stone-900">
                 <div className="absolute right-1.5 top-1.5 z-10 flex gap-1">
-                    {!image.storageKey?.startsWith("server:") ? (
-                        <Tag className="m-0 text-[10px]" color="gold">
-                            临时URL
-                        </Tag>
-                    ) : null}
+                    <Tag className="m-0 text-[10px]" color={resourceStorageTagColor(image.storageKey)} title={resourceStorageTitle(image.storageKey)}>
+                        {resourceStorageLabel(image.storageKey)}
+                    </Tag>
                     <Tag className="m-0 text-[10px]" color="blue">
                         新生成
                     </Tag>
@@ -340,7 +325,6 @@ export function ResultImageCard({
                     <span>{formatDuration(image.durationMs)}</span>
                 </div>
                 <div className="flex shrink-0 gap-1">
-                    <Button size="small" title="同步到云端存储" icon={<CloudUpload className="size-3.5" />} loading={syncing} disabled={image.storageKey?.startsWith("server:")} onClick={() => onSync(image)} />
                     <Button size="small" icon={<FolderPlus className="size-3.5" />} onClick={() => void onSaveAsset(image, index)} />
                     <Button size="small" icon={<PenLine className="size-3.5" />} onClick={() => void onEdit(image, index)} />
                     <Button size="small" icon={<Download className="size-3.5" />} onClick={() => onDownload(image, index)} />
@@ -454,8 +438,6 @@ export function HistoryLogCard({
     onMaskEdit,
     onDownload,
     onSaveAsset,
-    syncing,
-    onSync,
 }: {
     log: GenerationLog;
     categories: GenerationCategory[];
@@ -474,8 +456,6 @@ export function HistoryLogCard({
     onMaskEdit: (image: GeneratedImage) => void;
     onDownload: (image: GeneratedImage, index: number) => void;
     onSaveAsset: (image: GeneratedImage, index: number) => void;
-    syncing: boolean;
-    onSync: (image: GeneratedImage) => void;
 }) {
     const displayImages = log.images.filter((image) => Boolean(image.dataUrl));
     const firstImage = displayImages[0];
@@ -514,9 +494,9 @@ export function HistoryLogCard({
                     {selected ? <Button size="small" danger type="text" icon={<Trash2 className="size-3.5" />} onClick={onDelete} /> : null}
                 </div>
                 <div className="absolute right-1.5 top-1.5 z-10 flex gap-1">
-                    {firstImage && !firstImage.storageKey?.startsWith("server:") ? (
-                        <Tag className="m-0 text-[10px]" color="gold">
-                            临时URL
+                    {firstImage ? (
+                        <Tag className="m-0 text-[10px]" color={resourceStorageTagColor(firstImage.storageKey)} title={resourceStorageTitle(firstImage.storageKey)}>
+                            {resourceStorageLabel(firstImage.storageKey)}
                         </Tag>
                     ) : null}
                     <Tag className="m-0 text-[10px]" color={log.status === "生成中" ? "processing" : log.failCount ? "red" : "blue"}>
@@ -627,7 +607,6 @@ export function HistoryLogCard({
                 </div>
                 {firstImage ? (
                     <div className="flex shrink-0 gap-1">
-                        <Button size="small" title="同步到云端存储" icon={<CloudUpload className="size-3.5" />} loading={syncing} disabled={firstImage.storageKey?.startsWith("server:")} onClick={() => closeThen(() => onSync(firstImage))} />
                         <Button size="small" icon={<FolderPlus className="size-3.5" />} onClick={() => closeThen(() => void onSaveAsset(firstImage, index))} />
                         <Button size="small" icon={<PenLine className="size-3.5" />} onClick={() => closeThen(() => void onEdit(firstImage, index))} />
                         <Button size="small" icon={<Download className="size-3.5" />} onClick={() => closeThen(() => onDownload(firstImage, index))} />

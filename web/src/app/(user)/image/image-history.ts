@@ -3,6 +3,7 @@ import { catalogModelProtocol, normalizeLocalChannels, withResolvedChannelMode, 
 import { isWorkflowProviderProtocol } from "@/lib/model-channel";
 import { createScopedLocalforageStore } from "@/lib/scoped-localforage";
 import { nanoid } from "nanoid";
+import { generationMediaItem, mediaFromGenerationTask, sliceGenerationResultJson, stringifyGenerationResultJson } from "@/services/api/generation-task";
 import { canvasImageTaskErrorMessage, imageTaskMediaURLs, type CanvasImageTask } from "@/services/api/image";
 import { isWorkflowTaskId } from "@/services/api/workflow-generation";
 import { deleteUnusedImagePreviews, ensureImagePreview, resolveImageUrl } from "@/services/image-storage";
@@ -283,13 +284,27 @@ export function canvasImageTaskDeleteId(task?: CanvasImageTask | null) {
 }
 
 export function imageLogsFromTask(log: GenerationLog, task: CanvasImageTask): GenerationLog[] {
-    const urls = imageTaskMediaURLs(task);
+    const media = mediaFromGenerationTask(task, "image");
+    const urls = media.urls;
     if (urls.length <= 1) return [imageLogFromTask(log, task)];
     const parentTaskId = task.id;
 
     return urls.map((url, index) => {
         const output = task.outputs?.find((item) => item.outputIndex === index) || task.outputs?.[index];
+        const item = media.media[index];
         const stored = task.imageStorage?.[index] || task.imageStorage?.find((image) => image?.url === url) || null;
+        const resultJson = sliceGenerationResultJson(task.resultJson, index, "image")
+            || stringifyGenerationResultJson({
+                mode: "image",
+                media: [generationMediaItem("image", {
+                    storageKey: item?.storageKey || stored?.storageKey,
+                    url,
+                    width: item?.width || stored?.width,
+                    height: item?.height || stored?.height,
+                    bytes: item?.bytes || stored?.bytes,
+                    mimeType: item?.mimeType || stored?.mimeType,
+                })],
+            });
         const nextLog = imageLogFromTask(
             {
                 ...log,
@@ -299,21 +314,18 @@ export function imageLogsFromTask(log: GenerationLog, task: CanvasImageTask): Ge
                 ...task,
                 id: index === 0 ? task.id : `${parentTaskId}:${index}`,
                 url,
-                image_urls: [url],
-                resultJson: undefined,
+                resultJson,
                 outputs: [{
-                    outputIndex: 0,
+                    outputIndex: index,
                     mediaType: "image",
-                    url,
-                    storageKey: output?.storageKey || stored?.storageKey,
-                    mimeType: output?.mimeType || stored?.mimeType || task.mimeType,
-                    bytes: output?.bytes || stored?.bytes,
+                    providerArtifactRef: output?.providerArtifactRef || item?.storageKey || stored?.storageKey,
+                    materializedAssetId: output?.materializedAssetId,
                 }],
-                storageKey: output?.storageKey || stored?.storageKey,
-                bytes: output?.bytes || stored?.bytes || 0,
-                mimeType: output?.mimeType || stored?.mimeType || task.mimeType,
-                width: stored?.width || (index === 0 ? task.width : undefined),
-                height: stored?.height || (index === 0 ? task.height : undefined),
+                storageKey: item?.storageKey || stored?.storageKey,
+                bytes: item?.bytes || stored?.bytes || 0,
+                mimeType: item?.mimeType || stored?.mimeType || task.mimeType,
+                width: item?.width || stored?.width || (index === 0 ? task.width : undefined),
+                height: item?.height || stored?.height || (index === 0 ? task.height : undefined),
                 imageStorage: stored ? [stored] : undefined,
             },
         );
@@ -336,21 +348,23 @@ export function imageLogFromTask(log: GenerationLog, task: CanvasImageTask): Gen
         return { ...log, task, status: "失败", durationMs, failCount: 1, errors: [message], errorDetails: [message], lastPolledAt: Date.now() };
     }
     if (isCompletedImageTask(task)) {
-        const url = imageTaskMediaURLs(task)[0] || "";
+        const url = imageTaskMediaURLs(task)[0] || task.imageStorage?.[0]?.url || "";
         if (!url) {
             return { ...log, task, status: "失败", durationMs, failCount: 1, errors: ["图片生成完成但没有返回图片地址"], errorDetails: [JSON.stringify(task, null, 2)], lastPolledAt: Date.now() };
         }
-        const output = task.outputs?.find((item) => item.outputIndex === 0) || task.outputs?.[0];
-        const stored = task.imageStorage?.find((image) => image && (image.url === url || (output?.storageKey && image.storageKey === output.storageKey))) || task.imageStorage?.[0] || null;
+        const media = mediaFromGenerationTask(task, "image");
+        const item = media.media[0];
+        const output = task.outputs?.find((candidate) => candidate.outputIndex === 0) || task.outputs?.[0];
+        const stored = task.imageStorage?.find((image) => image && (image.url === url || (item?.storageKey && image.storageKey === item.storageKey))) || task.imageStorage?.[0] || null;
         const image: GeneratedImage = {
             id: task.id,
             dataUrl: url,
-            storageKey: output?.storageKey || stored?.storageKey,
+            storageKey: item?.storageKey || output?.providerArtifactRef || stored?.storageKey,
             durationMs,
-            width: stored?.width || 0,
-            height: stored?.height || 0,
-            bytes: output?.bytes || stored?.bytes || 0,
-            mimeType: output?.mimeType || stored?.mimeType,
+            width: item?.width || stored?.width || 0,
+            height: item?.height || stored?.height || 0,
+            bytes: item?.bytes || stored?.bytes || 0,
+            mimeType: item?.mimeType || stored?.mimeType,
         };
         if (!isDurableGeneratedImage(image)) {
             return { ...log, task, status: "失败", durationMs, failCount: 1, successCount: 0, imageCount: 0, images: [], thumbnails: [], errors: ["生成图片没有可保存的引用"], errorDetails: ["生成图片没有可保存的引用"], lastPolledAt: Date.now() };
@@ -441,7 +455,7 @@ export function isDurableGeneratedImage(image: { dataUrl?: string; storageKey?: 
     const key = image.storageKey?.trim() || "";
     const url = (image.dataUrl || "").trim();
     if (key.startsWith("image:")) return false;
-    if (key.startsWith("server:") || key.startsWith("file:") || key.startsWith("resource:") || key.startsWith("comfy:")) return true;
+    if (key.startsWith("file:") || key.startsWith("resource:") || key.startsWith("comfy:")) return true;
     if (url.startsWith("data:") || url.startsWith("blob:")) return false;
     if (!key && !url) return false;
     return true;

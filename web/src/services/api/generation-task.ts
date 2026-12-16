@@ -61,10 +61,25 @@ export type GenerationTaskResultState = "NOT_AVAILABLE" | "PENDING_MATERIALIZATI
 export type GenerationTaskOutput = {
     outputIndex: number;
     mediaType: "image" | "video" | "audio" | string;
-    url?: string;
-    mimeType?: string;
-    bytes?: number;
+    providerArtifactRef?: string;
+    materializedAssetId?: string;
+};
+
+export type GenerationMediaRef = {
+    mediaType?: string;
+    dataUrl?: string;
     storageKey?: string;
+    width?: number;
+    height?: number;
+    durationMs?: number;
+    bytes?: number;
+    mimeType?: string;
+};
+
+export type BackendGenerationResult = {
+    mode?: "image" | "video" | "audio" | "text" | string;
+    media?: GenerationMediaRef[];
+    text?: string;
 };
 
 export type GenerationTaskBilling = {
@@ -80,9 +95,12 @@ export type GenerationTaskClientContext = {
     batchId?: string;
     batchIndex?: number;
     batchCount?: number;
+    conversationId?: string;
+    messageId?: string;
+    assetTitle?: string;
 };
 
-/** 与 TaskSummary 对齐。媒体在 outputs / resultJson，根上没有 url。 */
+/** 与 TaskSummary 对齐。媒体只在 resultJson.media[]；outputs 为指针。 */
 export type GenerationTask = {
     id: string;
     projectId?: string;
@@ -118,51 +136,93 @@ export type CreateTaskResult = {
     task: GenerationTask;
 };
 
-/** 从 outputs 或 resultJson 取媒体。不读任务根上的 url。 */
-export function mediaFromGenerationTask(task: Pick<GenerationTask, "outputs" | "resultJson" | "text">, kind?: "image" | "video" | "audio") {
-    const urls: string[] = [];
-    const push = (value: unknown) => {
-        if (typeof value !== "string") return;
-        const url = value.trim();
-        if (!url || urls.includes(url)) return;
-        urls.push(url);
-    };
-    let mimeType = "";
-    let bytes: number | undefined;
-    let storageKey = "";
-    for (const output of task.outputs || []) {
-        if (kind && output.mediaType && output.mediaType !== kind) continue;
-        push(output.url);
-        if (!mimeType && output.mimeType) mimeType = output.mimeType;
-        if (bytes == null && typeof output.bytes === "number" && output.bytes > 0) bytes = output.bytes;
-        if (!storageKey && output.storageKey) storageKey = output.storageKey;
-    }
+/** 只认 resultJson.media[]；不读 outputs.url / 根散键 / images 备用。 */
+export function parseBackendGenerationResult(task: Pick<GenerationTask, "resultJson" | "text">): BackendGenerationResult {
     let text = typeof task.text === "string" ? task.text : "";
-    if (task.resultJson?.trim()) {
-        try {
-            const parsed = JSON.parse(task.resultJson) as Record<string, unknown>;
-            if (!text && typeof parsed.text === "string") text = parsed.text;
-            if (!urls.length) {
-                const lists = kind === "video"
-                    ? [parsed.video_url, parsed.url, parsed.urls]
-                    : kind === "audio"
-                      ? [parsed.audio_url, parsed.url, parsed.urls]
-                      : kind === "image"
-                        ? [parsed.image_urls, parsed.url, parsed.image_url, parsed.urls]
-                        : [parsed.image_urls, parsed.urls, parsed.url, parsed.image_url, parsed.video_url, parsed.audio_url];
-                for (const item of lists) {
-                    if (Array.isArray(item)) item.forEach(push);
-                    else push(item);
-                }
-            }
-            if (!mimeType && typeof parsed.mimeType === "string") mimeType = parsed.mimeType;
-            if (bytes == null && typeof parsed.bytes === "number" && parsed.bytes > 0) bytes = parsed.bytes;
-            if (!storageKey && typeof parsed.storageKey === "string") storageKey = parsed.storageKey;
-        } catch {
-            // resultJson 不是对象时没有可展示的媒体。
-        }
+    if (!task.resultJson?.trim()) {
+        return text ? { text, mode: "text" } : {};
     }
-    return { urls, mimeType: mimeType || undefined, bytes, storageKey: storageKey || undefined, text };
+    try {
+        const parsed = JSON.parse(task.resultJson) as BackendGenerationResult;
+        if (!text && typeof parsed.text === "string") text = parsed.text;
+        const media = Array.isArray(parsed.media) ? parsed.media.filter((item) => item && typeof item === "object") : [];
+        return { ...(parsed.mode ? { mode: parsed.mode } : {}), media, text: text || parsed.text };
+    } catch {
+        return text ? { text, mode: "text" } : {};
+    }
+}
+
+export function isDurableGenerationMediaUrl(url: string) {
+    const value = url.trim();
+    if (!value || value.startsWith("blob:") || value.startsWith("data:")) return false;
+    return /^(https?:)?\/\//i.test(value) || value.startsWith("/api/resources/");
+}
+
+export function stringifyGenerationResultJson(result: Pick<BackendGenerationResult, "media" | "mode" | "text">): string {
+    return JSON.stringify({
+        ...(result.mode ? { mode: result.mode } : {}),
+        ...(result.text ? { text: result.text } : {}),
+        media: result.media || [],
+    });
+}
+
+export function generationMediaItem(
+    mediaType: string,
+    stored: { storageKey?: string; url?: string; dataUrl?: string; width?: number; height?: number; bytes?: number; mimeType?: string; durationMs?: number },
+): GenerationMediaRef {
+    const url = (stored.dataUrl || stored.url || "").trim();
+    return {
+        mediaType,
+        ...(stored.storageKey ? { storageKey: stored.storageKey } : {}),
+        ...(url && isDurableGenerationMediaUrl(url) ? { dataUrl: url } : {}),
+        ...(typeof stored.width === "number" ? { width: stored.width } : {}),
+        ...(typeof stored.height === "number" ? { height: stored.height } : {}),
+        ...(typeof stored.bytes === "number" ? { bytes: stored.bytes } : {}),
+        ...(stored.mimeType ? { mimeType: stored.mimeType } : {}),
+        ...(typeof stored.durationMs === "number" ? { durationMs: stored.durationMs } : {}),
+    };
+}
+
+export function sliceGenerationResultJson(resultJson: string | undefined, index: number, kind?: "image" | "video" | "audio"): string | undefined {
+    const parsed = parseBackendGenerationResult({ resultJson, text: undefined });
+    const media = (parsed.media || []).filter((item) => !kind || item.mediaType === kind || !item.mediaType);
+    const item = media[index];
+    if (!item) return undefined;
+    return stringifyGenerationResultJson({ media: [item], mode: parsed.mode, text: parsed.text });
+}
+
+function mediaDisplayUrl(item: GenerationMediaRef) {
+    const dataUrl = String(item.dataUrl || "").trim();
+    if (dataUrl) return dataUrl;
+    const key = String(item.storageKey || "").trim();
+    if (key.startsWith("resource:")) {
+        const id = key.slice("resource:".length).trim();
+        if (id) return `/api/resources/${id}/file`;
+    }
+    return "";
+}
+
+/** 从 resultJson.media[] 取展示地址与规格。 */
+export function mediaFromGenerationTask(task: Pick<GenerationTask, "outputs" | "resultJson" | "text">, kind?: "image" | "video" | "audio") {
+    const parsed = parseBackendGenerationResult(task);
+    const media = (parsed.media || []).filter((item) => !kind || item.mediaType === kind);
+    const urls: string[] = [];
+    for (const item of media) {
+        const url = mediaDisplayUrl(item);
+        if (url && !urls.includes(url)) urls.push(url);
+    }
+    const first = media[0];
+    return {
+        urls,
+        media,
+        mimeType: first?.mimeType,
+        bytes: typeof first?.bytes === "number" && first.bytes > 0 ? first.bytes : undefined,
+        storageKey: first?.storageKey,
+        width: typeof first?.width === "number" ? first.width : undefined,
+        height: typeof first?.height === "number" ? first.height : undefined,
+        durationMs: typeof first?.durationMs === "number" ? first.durationMs : undefined,
+        text: typeof parsed.text === "string" ? parsed.text : typeof task.text === "string" ? task.text : "",
+    };
 }
 
 function resolveToken(token?: string) {

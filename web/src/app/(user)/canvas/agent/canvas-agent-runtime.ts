@@ -20,11 +20,14 @@ import type {
 import { serializeCanvasAgentContext, type CanvasAgentContext } from "./canvas-agent-context";
 import { buildCanvasAgentSkillPrompt } from "./canvas-agent-skills";
 import {
+    canvasAgentHistoryBudgetBytes,
     compactCanvasAgentHistory,
+    estimateCanvasAgentHistoryBytes,
     estimateCanvasAgentInputTokens,
     canvasAgentInputBudget,
     serializeCanvasAgentMessagesForCheckpoint,
 } from "./canvas-agent-memory";
+import { loadStorageConfig } from "@/services/image-storage";
 import {
     CANVAS_AGENT_SKILL_FILE_TOOL,
     CANVAS_AGENT_TOOLS,
@@ -151,9 +154,22 @@ export async function runCanvasAgent(input: RunCanvasAgentInput): Promise<RunCan
         return compactHistory(true);
     };
 
+    const enforceHistoryByteBudget = async () => {
+        const config = await loadStorageConfig().catch(() => null);
+        const budget = canvasAgentHistoryBudgetBytes(config?.agentHistoryMB);
+        for (let attempt = 0; attempt < 4; attempt += 1) {
+            if (estimateCanvasAgentHistoryBytes(protocolMessages, contextCheckpoint) <= budget) return;
+            if (!(await compactHistory(attempt > 0))) break;
+        }
+        if (estimateCanvasAgentHistoryBytes(protocolMessages, contextCheckpoint) > budget) {
+            throw new Error(`Agent 历史超过容量上限（${Math.max(1, Math.round(budget / (1 << 20)))} MiB），请新开对话或清理上下文`);
+        }
+    };
+
     for (let step = 0; step < MAX_AGENT_STEPS; step++) {
         throwIfAborted(input.signal);
         input.onEvent?.({ status: "thinking", label: step ? "正在根据画布结果继续" : "" });
+        await enforceHistoryByteBudget();
         const context = input.getContext(state);
         const canvasContext = serializeCanvasAgentContext(context);
         const buildPrompt = () => buildCanvasAgentSkillPrompt(state.phase, input.userText, context, activeSkillContents, contextCheckpoint, skillFileToolAvailable, false)
