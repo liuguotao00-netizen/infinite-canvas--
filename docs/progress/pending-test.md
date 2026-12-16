@@ -5,6 +5,19 @@ description: 当前版本已实现但仍需人工验证的变更项
 
 # 待测试
 
+## 管理端渠道模型（硬切影册）
+
+- 模型管理「新建」：`POST /admin/channels/:id/models`，填写 `modelKey`；重复 modelKey 被拒
+- 保存仅 `PATCH`；旧 `PUT /admin/channels/models/:id` 与 `saveAdminChannelModel` 应已不可用
+- 标签仅 `text` + `color`（purple|blue|green|gold|orange|pink）；无 `label` 字段
+- 删除 / 批量删除：被 logical_model_route 或进行中 task 占用时整批失败并提示
+- 单模型试跑 `POST …/models/test` 返回 `durationMs`；无价档/无协议配置时失败；无库存行渠道测试按钮禁用
+- 上游 `providerModelKey` 改名后，「跟随模型默认」价档自动级联
+- 渠道编辑保存 `mediaTransport` 三列（protocol/url/base64）；空配置后模型 inherit 显示协议默认
+- 退役 SKU 保存后 fetch/import 跳过该上游名，不删已有库存行
+- 文本模型「输入素材」：识图/识视频 Checkbox 与 MB 上限写入 capabilityConfig
+- Import 仍 catalog 严格；离目录模型只能手工新建
+
 ## 生成合同长期方向
 
 - 单档视频：客户端传非合同分辨率时，选模仍能选到唯一价档；创建/报价经 `ValidateTaskCapability` 后 config 才写成合同档
@@ -99,3 +112,4 @@ description: 当前版本已实现但仍需人工验证的变更项
 - 画布节点右上角常驻规格（宽高/体积）；新画布默认打开「图片信息」
 - `/assets` 支持 Shift 连选、上传图片到当前文件夹、导出选中、卡片重命名、自适应卡片宽度
 - 素材详情展示基础规格：类型/分类/清晰度/画幅/尺寸/时长/大小/格式/存储/来源/创建更新
+- 新生成/上传的视频：本机有 ffprobe 时清晰度/画幅/尺寸/时长来自入库探测；无 ffprobe 仍显示未知（旧素材不回填）

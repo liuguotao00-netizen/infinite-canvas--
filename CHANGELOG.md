@@ -2,6 +2,10 @@
 
 ## Unreleased
 
++ [调整] 生成/上传视频与音频入库时用 ffprobe 写入宽高与时长；探测不可用则保持未知，不伪造尺寸
++ [调整] 管理端渠道模型硬切影册：POST/PATCH/DELETE/batch-delete/真上游试跑；标签仅 text+color；移除 PUT 保存与占位 channel-test
++ [新增] 渠道设置支持参考素材 mediaTransport（写入 settings）与退役上游 SKU；模型合同 inherit 展示渠道默认
++ [新增] 模型管理新建/删除/试跑；文本能力输入素材 Tab（识图/识视频 MB 上限）
 + [调整] 前端从 Next.js 切到 Vite + React Router SPA；开发用 Vite proxy `/api`，生产由 Go 同进程托管 `web/dist`
 + [优化] 前端方案 1：默认 Turbopack；ProConfigProvider 仅挂管理端；根布局懒加载通知守卫；画布详情 CSR 分包；扩大 optimizePackageImports
 + [修复] Turbopack 在 exFAT 上因 `._*` 崩溃：仅将 turbopack 持久化缓存链到本机 APFS，并禁用 COPYFILE AppleDouble
