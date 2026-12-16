@@ -1,6 +1,6 @@
 "use client";
 
-import { useRouter, useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "@/lib/rr-compat/navigation";
 import { useEffect } from "react";
 
 import { RechargeView, type RechargeTab } from "@/app/(user)/recharge/recharge-view";

@@ -4,7 +4,7 @@ import { CheckCircleOutlined, FormatPainterOutlined } from "@ant-design/icons";
 import { json } from "@codemirror/lang-json";
 import { EditorView } from "@uiw/react-codemirror";
 import { Button, Space, Tag } from "antd";
-import dynamic from "next/dynamic";
+import dynamic from "@/lib/rr-compat/dynamic";
 
 import { getJsonError } from "./settings-normalize";
 

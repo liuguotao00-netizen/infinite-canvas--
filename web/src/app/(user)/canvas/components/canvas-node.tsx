@@ -2,8 +2,8 @@
 
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
-import dynamic from "next/dynamic";
-import { useParams } from "next/navigation";
+import dynamic from "@/lib/rr-compat/dynamic";
+import { useParams } from "@/lib/rr-compat/navigation";
 import { Tooltip } from "antd";
 import { ChevronRight, Image as ImageIcon, Maximize2, Music2, Pause, Play, RefreshCw, Star, Video } from "lucide-react";
 

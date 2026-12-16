@@ -1,7 +1,7 @@
 "use client";
 
 import { Checkbox } from "antd";
-import Link from "next/link";
+import Link from "@/lib/rr-compat/link";
 
 import { cn } from "@/lib/utils";
 

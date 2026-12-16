@@ -1,4 +1,4 @@
-import { redirect } from "next/navigation";
+import { redirect } from "@/lib/rr-compat/navigation";
 
 type Props = { searchParams: Promise<{ tab?: string }> };
 

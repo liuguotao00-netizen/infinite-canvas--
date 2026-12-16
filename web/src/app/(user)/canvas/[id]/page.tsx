@@ -1,5 +1,5 @@
-import CanvasClientPage from "./canvas-client-page";
+import CanvasPageClient from "./canvas-page-client";
 
 export default function CanvasPage() {
-    return <CanvasClientPage />;
+    return <CanvasPageClient />;
 }

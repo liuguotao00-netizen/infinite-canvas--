@@ -4,7 +4,7 @@ import { ArrowRight } from "lucide-react";
 import { type ChangeEvent, useEffect, useMemo, useRef, useState } from "react";
 import { App, Button, Image, Tag } from "antd";
 import { nanoid } from "nanoid";
-import { useRouter } from "next/navigation";
+import { useRouter } from "@/lib/rr-compat/navigation";
 
 import { fetchPrompts, type Prompt } from "@/services/api/prompts";
 import { cn } from "@/lib/utils";

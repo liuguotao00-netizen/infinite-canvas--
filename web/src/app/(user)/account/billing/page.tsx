@@ -1,6 +1,6 @@
 "use client";
 
-import { useRouter } from "next/navigation";
+import { useRouter } from "@/lib/rr-compat/navigation";
 import { useEffect } from "react";
 
 import { BillingView } from "@/app/(user)/account/billing/billing-view";

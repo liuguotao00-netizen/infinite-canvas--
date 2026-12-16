@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useSyncExternalStore, type HTMLAttributes } from "react";
-import { useParams } from "next/navigation";
+import { useParams } from "@/lib/rr-compat/navigation";
 import { FileText, Image as ImageIcon, Music2, Plus, Video, X } from "lucide-react";
 import { Popover } from "antd";
 

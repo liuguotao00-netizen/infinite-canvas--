@@ -1,6 +1,6 @@
 "use client";
 
-import dynamic from "next/dynamic";
+import dynamic from "@/lib/rr-compat/dynamic";
 
 /** Lazy-loaded so admin / top-nav shells do not pull billing & security views into every route compile. */
 export const AccountCenterModal = dynamic(

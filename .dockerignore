@@ -7,8 +7,13 @@ docs/.source
 docs/node_modules
 docs/out
 web/.next
+web/dist
 web/node_modules
 web/out
 *.log
 .env*
 !.env.example
+.DS_Store
+._*
+**/._*
+# macOS AppleDouble sidecars on exFAT — dangerous when named ._*.go for the Go compiler

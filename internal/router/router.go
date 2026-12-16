@@ -6,6 +6,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"mfncanvas/internal/handler"
 	"mfncanvas/internal/middleware"
+	"mfncanvas/internal/webdist"
 )
 
 func New() *gin.Engine {
@@ -455,7 +456,7 @@ func New() *gin.Engine {
 		handler.AdminDeleteAsset(c.Writer, c.Request, c.Param("id"))
 	})
 
-	router.NoRoute(middleware.NotFoundJSON)
+	webdist.Mount(router, webdist.ResolveDir(), middleware.NotFoundJSON)
 
 	return router
 }

@@ -3,7 +3,7 @@
 import { DeleteOutlined, DownloadOutlined, EyeOutlined, ReloadOutlined, SearchOutlined } from "@ant-design/icons";
 import { ProTable, type ProColumns } from "@ant-design/pro-components";
 import { Alert, App, Button, Card, Col, Flex, Input, Modal, Row, Select, Space, Statistic, Tag, Typography } from "antd";
-import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "@/lib/rr-compat/navigation";
 import { useEffect, useState } from "react";
 
 import { formatStorageBytes } from "@/components/admin-settings/settings-normalize";

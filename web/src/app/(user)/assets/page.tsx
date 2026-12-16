@@ -1,7 +1,7 @@
 "use client";
 
 import { Copy, Download, FolderPlus, PencilLine, Plus, RotateCcw, Search, Trash2, Upload } from "lucide-react";
-import { useRouter } from "next/navigation";
+import { useRouter } from "@/lib/rr-compat/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { App, Button, Checkbox, Drawer, Empty, Input, Modal, Pagination, Space, Spin, Tag, Typography } from "antd";

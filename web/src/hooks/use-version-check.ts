@@ -5,7 +5,7 @@ import { parseChangelog, type ReleaseInfo } from "@/lib/release";
 
 function readLocalReleases(): ReleaseInfo[] {
     try {
-        return JSON.parse(process.env.NEXT_PUBLIC_APP_RELEASES || "[]");
+        return JSON.parse(import.meta.env.VITE_APP_RELEASES || "[]");
     } catch {
         return [];
     }

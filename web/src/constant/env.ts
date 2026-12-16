@@ -1,2 +1,1 @@
-export const APP_VERSION = process.env.NEXT_PUBLIC_APP_VERSION || "dev";
-
+export const APP_VERSION = import.meta.env.VITE_APP_VERSION || "dev";

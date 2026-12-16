@@ -1,7 +1,7 @@
 "use client";
 
 import { App, Button } from "antd";
-import { useRouter } from "next/navigation";
+import { useRouter } from "@/lib/rr-compat/navigation";
 import { useEffect, useRef } from "react";
 
 import { registerStorageLimitHandler } from "@/services/api/request";

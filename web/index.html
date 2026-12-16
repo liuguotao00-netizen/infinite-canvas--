@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="zh-CN" class="font-sans dark">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <meta name="description" content="一个没烦恼创作创作工具" />
+        <link rel="icon" href="/brand-logo.png" />
+        <title>没烦恼创作</title>
+        <script>
+            try {
+                var s = JSON.parse(localStorage.getItem("mfncanvas:theme_store") || "{}");
+                var t = s.state && s.state.theme === "light" ? "light" : "dark";
+                document.documentElement.classList.toggle("dark", t === "dark");
+                document.documentElement.style.colorScheme = t;
+            } catch (e) {}
+        </script>
+    </head>
+    <body
+        class="bg-background text-foreground antialiased"
+        style="font-family: 'SF Pro Display', 'SF Pro Text', 'PingFang SC', 'Microsoft YaHei', 'Helvetica Neue', sans-serif"
+    >
+        <div id="root"></div>
+        <script type="module" src="/src/main.tsx"></script>
+    </body>
+</html>

@@ -12,7 +12,7 @@ import {
     Shield,
     LayoutDashboard,
 } from "lucide-react";
-import { useRouter } from "next/navigation";
+import { useRouter } from "@/lib/rr-compat/navigation";
 import { useEffect } from "react";
 
 import { SecurityView } from "@/app/(user)/account/security/security-view";

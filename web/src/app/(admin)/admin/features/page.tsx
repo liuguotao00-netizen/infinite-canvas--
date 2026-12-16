@@ -2,7 +2,7 @@
 
 import { App, Button, Skeleton, Switch } from "antd";
 import { AlertTriangle, ArrowUpRight, Boxes, Coins, CornerDownRight, PlugZap, RadioTower, RefreshCw, ShieldCheck, Wallet } from "lucide-react";
-import Link from "next/link";
+import Link from "@/lib/rr-compat/link";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
 import { fetchAdminFeatureAvailability, saveAdminFeatureAvailability, type FeatureAvailability } from "@/services/api/admin";

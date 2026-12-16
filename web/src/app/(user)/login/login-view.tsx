@@ -2,7 +2,7 @@
 
 import { LockOutlined, MobileOutlined, UserOutlined } from "@ant-design/icons";
 import { App, Button, Checkbox, Flex, Form, Input, Typography } from "antd";
-import { useRouter } from "next/navigation";
+import { useRouter } from "@/lib/rr-compat/navigation";
 import { useMemo, useRef, useState } from "react";
 
 import { LegalAgreementCheckbox, LegalAgreementLabel } from "@/components/auth/legal-agreement";

@@ -1,7 +1,7 @@
 "use client";
 
 import { Check, Download, Pencil, Trash2, X } from "lucide-react";
-import { useRouter } from "next/navigation";
+import { useRouter } from "@/lib/rr-compat/navigation";
 import { App, Button, Input } from "antd";
 
 import { LOGIN_REQUIRED_MESSAGE } from "@/lib/auth-gate";

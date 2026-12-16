@@ -1,7 +1,7 @@
 "use client";
 
 import { Tabs, Typography } from "antd";
-import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "@/lib/rr-compat/navigation";
 import { Suspense, useMemo } from "react";
 
 import { MembershipPanel } from "../billing/membership-panel";

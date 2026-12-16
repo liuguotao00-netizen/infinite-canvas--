@@ -4,7 +4,7 @@ import { CloudUploadOutlined, CopyOutlined, ReloadOutlined } from "@ant-design/i
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { App, Button, Card, Input, Select, Space, Switch, Table, Tag, Tooltip, Typography, Upload } from "antd";
 import type { ColumnsType } from "antd/es/table";
-import Link from "next/link";
+import Link from "@/lib/rr-compat/link";
 import { useMemo, useState } from "react";
 
 import {

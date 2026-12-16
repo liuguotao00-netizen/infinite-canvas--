@@ -31,16 +31,19 @@ import {
     TransactionOutlined,
     UserOutlined,
 } from "@ant-design/icons";
+import { ProConfigProvider } from "@ant-design/pro-components";
 import { Button, Flex, Layout, Menu, Typography, theme } from "antd";
-import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
-import type { ReactNode } from "react";
+import { Outlet } from "react-router";
 import { useEffect, useMemo, useState } from "react";
+
+import Link from "@/lib/rr-compat/link";
+import { usePathname, useRouter } from "@/lib/rr-compat/navigation";
 
 import { AccountCenterModal } from "@/components/layout/account-center-modal-lazy";
 import { UserStatusActions } from "@/components/layout/user-status-actions";
 import { BRAND_LOGO_URL, BRAND_NAME } from "@/constant/brand";
 import { adminLayoutStyle } from "@/lib/app-theme";
+import { useThemeStore } from "@/stores/use-theme-store";
 import { useUserStore } from "@/stores/use-user-store";
 
 // 分组：运营监控 / 用户与运营 / 存储管理 / 模型与渠道 / 创作与扩展 / 登录管理。
@@ -119,10 +122,11 @@ function matchAdminNavItem(pathname: string) {
     return adminNavItems.filter((item) => pathname === item.key || pathname.startsWith(`${item.key}/`)).sort((a, b) => b.key.length - a.key.length)[0];
 }
 
-export default function AdminLayout({ children }: { children: ReactNode }) {
+export default function AdminLayout() {
     const { token: antToken } = theme.useToken();
     const router = useRouter();
     const pathname = usePathname();
+    const dark = useThemeStore((state) => state.theme) === "dark";
     const token = useUserStore((state) => state.token);
     const user = useUserStore((state) => state.user);
     const isReady = useUserStore((state) => state.isReady);
@@ -163,63 +167,65 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
     }
 
     return (
-        <Layout hasSider style={{ height: "100vh", overflow: "hidden", background: antToken.colorBgLayout }}>
-            <Layout.Sider width={adminLayoutStyle.siderWidth} style={{ height: "100vh", overflow: "hidden", background: antToken.colorBgContainer, borderRight: `1px solid ${antToken.colorBorder}` }}>
-                <Flex align="center" gap={8} style={{ height: adminLayoutStyle.brandHeight, padding: "0 12px", borderBottom: `1px solid ${antToken.colorBorderSecondary}` }}>
-                    <img src={BRAND_LOGO_URL} alt={BRAND_NAME} style={{ display: "inline-block", width: 22, height: 22, objectFit: "contain" }} />
-                    <Typography.Text strong style={{ fontSize: 14, letterSpacing: 0 }}>
-                        没烦恼创作
-                    </Typography.Text>
-                </Flex>
-                <div className="hover-scrollbar" style={{ height: `calc(100vh - ${adminLayoutStyle.brandHeight}px)`, overflow: "auto" }}>
-                    <Menu
-                        mode="inline"
-                        className="admin-sider-menu"
-                        selectedKeys={activeKey ? [activeKey] : []}
-                        openKeys={menuOpenKeys}
-                        onOpenChange={setMenuOpenKeys}
-                        style={adminLayoutStyle.menu}
-                        items={adminMenuGroups.map((group) => ({
-                            key: group.key,
-                            label: group.label,
-                            children: group.children.map((item) => ({
-                                key: item.key,
-                                icon: item.icon,
-                                label: (
-                                    <Link href={item.key} style={{ color: "inherit" }}>
-                                        {item.label}
-                                    </Link>
-                                ),
-                                style: adminLayoutStyle.menuItem,
-                            })),
-                        }))}
-                    />
-                </div>
-                <Flex vertical gap={6} style={{ position: "absolute", bottom: 0, insetInline: 0, padding: 8, borderTop: `1px solid ${antToken.colorBorder}`, background: antToken.colorBgContainer }}>
-                    <Button size="small" block icon={<HomeOutlined />} href="/canvas" target="_blank" rel="noreferrer">
-                        前往画布
-                    </Button>
-                    <Button size="small" block icon={<LogoutOutlined />} onClick={logout}>
-                        退出登录
-                    </Button>
-                </Flex>
-            </Layout.Sider>
-            <Layout style={{ background: antToken.colorBgLayout }}>
-                <Layout.Header
-                    style={{ display: "flex", alignItems: "center", justifyContent: "space-between", height: adminLayoutStyle.headerHeight, padding: "0 16px", background: antToken.colorBgContainer, borderBottom: `1px solid ${antToken.colorBorder}` }}
-                >
-                    <Typography.Title level={5} style={{ margin: 0 }}>
-                        {pageTitle}
-                    </Typography.Title>
-                    <Flex align="center" gap={4}>
-                        <UserStatusActions />
+        <ProConfigProvider dark={dark}>
+            <Layout hasSider style={{ height: "100vh", overflow: "hidden", background: antToken.colorBgLayout }}>
+                <Layout.Sider width={adminLayoutStyle.siderWidth} style={{ height: "100vh", overflow: "hidden", background: antToken.colorBgContainer, borderRight: `1px solid ${antToken.colorBorder}` }}>
+                    <Flex align="center" gap={8} style={{ height: adminLayoutStyle.brandHeight, padding: "0 12px", borderBottom: `1px solid ${antToken.colorBorderSecondary}` }}>
+                        <img src={BRAND_LOGO_URL} alt={BRAND_NAME} style={{ display: "inline-block", width: 22, height: 22, objectFit: "contain" }} />
+                        <Typography.Text strong style={{ fontSize: 14, letterSpacing: 0 }}>
+                            没烦恼创作
+                        </Typography.Text>
                     </Flex>
-                </Layout.Header>
-                <Layout.Content className="admin-scroll-main hover-scrollbar" style={{ minHeight: 0, overflow: "auto" }}>
-                    {children}
-                </Layout.Content>
+                    <div className="hover-scrollbar" style={{ height: `calc(100vh - ${adminLayoutStyle.brandHeight}px)`, overflow: "auto" }}>
+                        <Menu
+                            mode="inline"
+                            className="admin-sider-menu"
+                            selectedKeys={activeKey ? [activeKey] : []}
+                            openKeys={menuOpenKeys}
+                            onOpenChange={setMenuOpenKeys}
+                            style={adminLayoutStyle.menu}
+                            items={adminMenuGroups.map((group) => ({
+                                key: group.key,
+                                label: group.label,
+                                children: group.children.map((item) => ({
+                                    key: item.key,
+                                    icon: item.icon,
+                                    label: (
+                                        <Link href={item.key} style={{ color: "inherit" }}>
+                                            {item.label}
+                                        </Link>
+                                    ),
+                                    style: adminLayoutStyle.menuItem,
+                                })),
+                            }))}
+                        />
+                    </div>
+                    <Flex vertical gap={6} style={{ position: "absolute", bottom: 0, insetInline: 0, padding: 8, borderTop: `1px solid ${antToken.colorBorder}`, background: antToken.colorBgContainer }}>
+                        <Button size="small" block icon={<HomeOutlined />} href="/canvas" target="_blank" rel="noreferrer">
+                            前往画布
+                        </Button>
+                        <Button size="small" block icon={<LogoutOutlined />} onClick={logout}>
+                            退出登录
+                        </Button>
+                    </Flex>
+                </Layout.Sider>
+                <Layout style={{ background: antToken.colorBgLayout }}>
+                    <Layout.Header
+                        style={{ display: "flex", alignItems: "center", justifyContent: "space-between", height: adminLayoutStyle.headerHeight, padding: "0 16px", background: antToken.colorBgContainer, borderBottom: `1px solid ${antToken.colorBorder}` }}
+                    >
+                        <Typography.Title level={5} style={{ margin: 0 }}>
+                            {pageTitle}
+                        </Typography.Title>
+                        <Flex align="center" gap={4}>
+                            <UserStatusActions />
+                        </Flex>
+                    </Layout.Header>
+                    <Layout.Content className="admin-scroll-main hover-scrollbar" style={{ minHeight: 0, overflow: "auto" }}>
+                        <Outlet />
+                    </Layout.Content>
+                </Layout>
+                <AccountCenterModal />
             </Layout>
-            <AccountCenterModal />
-        </Layout>
+        </ProConfigProvider>
     );
 }

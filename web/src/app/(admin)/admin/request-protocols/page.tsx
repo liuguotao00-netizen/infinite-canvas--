@@ -4,7 +4,7 @@ import { CopyOutlined, HistoryOutlined, LinkOutlined, PlusOutlined, ReloadOutlin
 import { useQuery } from "@tanstack/react-query";
 import { App, Button, Card, Input, Modal, Select, Space, Table, Tabs, Tag, Typography } from "antd";
 import type { ColumnsType } from "antd/es/table";
-import Link from "next/link";
+import Link from "@/lib/rr-compat/link";
 import { useMemo, useState } from "react";
 
 import { ProtocolEditor } from "@/app/(admin)/admin/request-protocols/protocol-editor";

@@ -1,8 +1,8 @@
 "use client";
 
 import { Menu } from "lucide-react";
-import Link from "next/link";
-import { usePathname } from "next/navigation";
+import Link from "@/lib/rr-compat/link";
+import { usePathname } from "@/lib/rr-compat/navigation";
 
 import { navigationTools, type NavigationToolSlug } from "@/constant/navigation-tools";
 import { BRAND_LOGO_URL, BRAND_NAME } from "@/constant/brand";

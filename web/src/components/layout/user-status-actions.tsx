@@ -3,7 +3,7 @@
 import type { CSSProperties } from "react";
 import { Avatar, Tooltip } from "antd";
 import { Keyboard } from "lucide-react";
-import Link from "next/link";
+import Link from "@/lib/rr-compat/link";
 import { useEffect } from "react";
 
 import { CreditSymbol } from "@/constant/credits";

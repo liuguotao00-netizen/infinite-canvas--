@@ -2,6 +2,9 @@
 
 ## Unreleased
 
++ [调整] 前端从 Next.js 切到 Vite + React Router SPA；开发用 Vite proxy `/api`，生产由 Go 同进程托管 `web/dist`
++ [优化] 前端方案 1：默认 Turbopack；ProConfigProvider 仅挂管理端；根布局懒加载通知守卫；画布详情 CSR 分包；扩大 optimizePackageImports
++ [修复] Turbopack 在 exFAT 上因 `._*` 崩溃：仅将 turbopack 持久化缓存链到本机 APFS，并禁用 COPYFILE AppleDouble
 + [调整] 生成结果硬切影策单轨：`resultJson.media[]` 为媒体真相，outputs 仅指针；生成素材由前端 `addGenerationAsset` 主写，后端只在媒体恢复路径补登
 + [调整] 个人库表改名 `assets`/`asset_folders`，公开库让名 `official_assets`
 + [调整] 我的素材对齐影策目录合同：分页/文件夹/回收站、生成自动入库、刷新后保留账号目录

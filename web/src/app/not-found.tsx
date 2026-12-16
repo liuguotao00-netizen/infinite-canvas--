@@ -1,5 +1,5 @@
 import { Home, LogIn } from "lucide-react";
-import Link from "next/link";
+import Link from "@/lib/rr-compat/link";
 import { AnnouncementBanner } from "@/components/layout/announcement-banner";
 
 export default function NotFound() {

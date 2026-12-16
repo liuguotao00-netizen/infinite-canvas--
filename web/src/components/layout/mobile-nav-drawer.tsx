@@ -1,7 +1,7 @@
 "use client";
 
 import { Drawer } from "antd";
-import Link from "next/link";
+import Link from "@/lib/rr-compat/link";
 
 import { navigationTools, type NavigationToolSlug } from "@/constant/navigation-tools";
 import { cn } from "@/lib/utils";

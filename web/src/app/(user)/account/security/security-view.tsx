@@ -3,7 +3,7 @@
 import { MobileOutlined } from "@ant-design/icons";
 import { App, Button, Flex, Form, Input, Modal, Spin, Typography } from "antd";
 import dayjs from "dayjs";
-import { useRouter } from "next/navigation";
+import { useRouter } from "@/lib/rr-compat/navigation";
 import { useCallback, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 

@@ -1,7 +1,7 @@
 "use client";
 
 import { Suspense, useEffect } from "react";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "@/lib/rr-compat/navigation";
 import { App } from "antd";
 
 import { fetchCurrentUser } from "@/services/api/auth";

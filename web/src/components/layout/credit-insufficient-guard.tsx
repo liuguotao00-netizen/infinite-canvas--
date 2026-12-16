@@ -1,7 +1,7 @@
 "use client";
 
 import { App } from "antd";
-import { useRouter } from "next/navigation";
+import { useRouter } from "@/lib/rr-compat/navigation";
 import { useEffect } from "react";
 
 import { registerCreditInsufficientHandler } from "@/services/api/request";
