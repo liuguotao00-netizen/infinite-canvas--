@@ -44,6 +44,9 @@ func pluginManagementFromView(item pluginruntime.PluginView) PluginManagementVie
 }
 
 func AdminListPlugins() (map[string]any, error) {
+	if err := pluginruntime.ResyncBundledPluginsIfStale(); err != nil {
+		return nil, err
+	}
 	states, err := AdminPluginStates()
 	if err != nil {
 		return nil, err

@@ -176,7 +176,8 @@ func (c *Center) bootstrapBundled() error {
 			continue
 		}
 		for _, entry := range entries {
-			if entry.IsDir() || !strings.HasSuffix(strings.ToLower(entry.Name()), ".yingce-plugin") {
+			name := entry.Name()
+			if entry.IsDir() || strings.HasPrefix(name, "._") || !strings.HasSuffix(strings.ToLower(name), ".yingce-plugin") {
 				continue
 			}
 			official, err := inspectOfficialPluginPackage(filepath.Join(root, entry.Name()))
@@ -238,7 +239,7 @@ func (c *Center) bootstrapBundled() error {
 			continue
 		}
 		for _, entry := range entries {
-			if !entry.IsDir() {
+			if !entry.IsDir() || strings.HasPrefix(entry.Name(), "._") {
 				continue
 			}
 			manifestPath := filepath.Join(root, entry.Name(), manifestFileName)
