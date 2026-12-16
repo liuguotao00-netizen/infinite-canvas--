@@ -87,7 +87,8 @@ export function applyVendorDraft(provider: AdminStorageProvider): AdminStoragePr
 
 export function validateServerPublicBaseURL(value: string) {
     const trimmed = value.trim();
-    if (!trimmed) return "服务器本地模式需要填写站点根地址";
+    // 本机模式可空：生成走 Resource /api/resources/{id}/file，站点根仅用于可选绝对外链。
+    if (!trimmed) return "";
     try {
         const parsed = new URL(trimmed);
         if (!parsed.hostname || !["http:", "https:"].includes(parsed.protocol)) return "站点根地址必须是完整的 http/https 地址";

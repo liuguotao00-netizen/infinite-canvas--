@@ -40,6 +40,15 @@ func New() *gin.Engine {
 	api.GET("/settings", gin.WrapF(handler.Settings))
 	api.GET("/banner-announcements", gin.WrapF(handler.ActiveBannerAnnouncements))
 	api.GET("/storage/config", gin.WrapF(handler.StorageConfig))
+	api.GET("/resources/:id", middleware.OptionalAuth, func(c *gin.Context) {
+		handler.ResourceInfo(c.Writer, c.Request, c.Param("id"))
+	})
+	api.GET("/resources/:id/file", middleware.OptionalAuth, func(c *gin.Context) {
+		handler.ResourceFile(c.Writer, c.Request, c.Param("id"))
+	})
+	api.HEAD("/resources/:id/file", middleware.OptionalAuth, func(c *gin.Context) {
+		handler.ResourceFile(c.Writer, c.Request, c.Param("id"))
+	})
 	api.GET("/files/:id", func(c *gin.Context) {
 		handler.FileInfo(c.Writer, c.Request, c.Param("id"))
 	})

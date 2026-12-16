@@ -4,6 +4,7 @@ import localforage from "localforage";
 import { nanoid } from "nanoid";
 
 import { LOGIN_REQUIRED_MESSAGE } from "@/lib/auth-gate";
+import { getActiveUserScope } from "@/lib/user-scope";
 import { apiGet } from "@/services/api/request";
 import { uploadBlobViaServer } from "@/services/chunk-upload";
 import { autoSyncToCloud, canUseGlobalStorage, clearAutoSyncCache, getProxyUrl, type StorageConfig } from "@/services/image-storage";
@@ -26,7 +27,7 @@ export async function uploadMediaFile(input: string | Blob, prefix = "file", syn
         }
     });
     if (uploaded) return uploaded;
-    const storageKey = `${prefix}:${nanoid()}`;
+    const storageKey = `${prefix}:${getActiveUserScope()}:${nanoid()}`;
     await store.setItem(storageKey, blob);
     const url = URL.createObjectURL(blob);
     objectUrls.set(storageKey, url);
@@ -102,6 +103,11 @@ export async function resolveMediaUrl(storageKey?: string, fallback = "") {
         objectUrls.set(storageKey, url);
         return url;
     }
+    if (storageKey.startsWith("resource:")) {
+        const id = storageKey.slice("resource:".length);
+        if (fallback && !fallback.startsWith("blob:") && (fallback.startsWith("/api/resources/") || fallback.startsWith("http"))) return fallback;
+        return `/api/resources/${encodeURIComponent(id)}/file`;
+    }
     if (storageKey.startsWith("server:")) {
         const id = storageKey.slice("server:".length);
         if (fallback && !fallback.startsWith("blob:")) return fallback;
@@ -162,12 +168,19 @@ export async function deleteStoredMedia(keys: Iterable<string>) {
 }
 
 export async function cleanupUnusedMedia(usedData: unknown) {
+    const scope = getActiveUserScope();
     const usedKeys = collectMediaStorageKeys(usedData);
     const unused: string[] = [];
     await store.iterate((_value, key) => {
-        if (!usedKeys.has(key)) unused.push(key);
+        if (key.includes(`:${scope}:`) && !usedKeys.has(key)) unused.push(key);
     });
     await Promise.all(unused.map((key) => store.removeItem(key)));
+}
+
+/** 切换账号时回收本页 object URL，避免串号引用。 */
+export function clearLocalMediaObjectUrls() {
+    objectUrls.forEach((url) => URL.revokeObjectURL(url));
+    objectUrls.clear();
 }
 
 export function collectMediaStorageKeys(value: unknown, keys = new Set<string>()) {

@@ -21,14 +21,14 @@ export const emptySettings: AdminSettings = {
             systemPrompts: { image: "", video: "", text: "", workflow: "", workflowAgent: "" },
         },
         auth: { allowRegister: true, sms: { enabled: false }, legal: { termsUrl: "", privacyUrl: "" } },
-        storage: { mode: "local_indexeddb" },
+        storage: { mode: "server_local" },
     },
     private: {
         channels: [],
         aiLog: { localDirectReportEnabled: false, cleanup: { enabled: false, retentionDays: 14, cron: "0 3 * * *" } },
         auth: { sms: emptySmsAuth() },
         storage: {
-            mode: "local_indexeddb",
+            mode: "server_local",
             allowUserGlobalProvider: false,
             serverPublicBaseUrl: "",
             localOffloadBudgetBytes: 0,

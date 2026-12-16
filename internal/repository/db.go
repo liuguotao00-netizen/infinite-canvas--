@@ -110,6 +110,7 @@ func DB() (*gorm.DB, error) {
 			&model.UserConfig{},
 			&model.AICallLog{},
 			&model.StorageObject{},
+			&model.Resource{},
 			&model.StorageLocation{},
 			&model.UserStorageGrant{},
 			&model.UserStorageState{},

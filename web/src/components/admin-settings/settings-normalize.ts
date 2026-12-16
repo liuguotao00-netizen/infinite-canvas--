@@ -53,7 +53,7 @@ export function normalizePublicSetting(setting: Partial<AdminSettings["public"]>
             },
         },
         storage: {
-            mode: setting.storage?.mode || "local_indexeddb",
+            mode: setting.storage?.mode || "server_local",
         },
     };
 }
@@ -78,7 +78,7 @@ export function normalizePrivateSetting(setting: Partial<AdminSettings["private"
             sms: normalizeAdminSmsAuth(setting.auth?.sms),
         },
         storage: {
-            mode: setting.storage?.mode || "local_indexeddb",
+            mode: setting.storage?.mode || "server_local",
             allowUserGlobalProvider: false,
             serverPublicBaseUrl: setting.storage?.serverPublicBaseUrl?.trim() || "",
             localOffloadBudgetBytes: Number(setting.storage?.localOffloadBudgetBytes) || 0,

@@ -6,6 +6,8 @@ import { saveAs } from "file-saver";
 import { nanoid } from "nanoid";
 import { createImageThumbnail } from "@/lib/image-thumbnail";
 import { detectedImageMime, imageMime, readImageMeta } from "@/lib/image-utils";
+import { createScopedLocalforageStore } from "@/lib/scoped-localforage";
+import { getActiveUserScope } from "@/lib/user-scope";
 import { apiGet } from "@/services/api/request";
 import { comfyOutputStorageKey } from "@/services/api/workflow-generation";
 import { uploadBlobViaServer } from "@/services/chunk-upload";
@@ -32,7 +34,7 @@ export type StorageConfig = {
 };
 
 const store = localforage.createInstance({ name: "mfncanvas", storeName: "image_files" });
-const previewStore = localforage.createInstance({ name: "mfncanvas", storeName: "image_previews" });
+const previewStore = createScopedLocalforageStore(localforage.createInstance({ name: "mfncanvas", storeName: "image_previews" }));
 const objectUrls = new Map<string, string>();
 const previewUrls = new Map<string, { source: string; url: string }>();
 const previewSources = new Map<string, string>();
@@ -256,15 +258,7 @@ export function clearAutoSyncCache(storageKey: string) {
 
 export async function autoSyncImage(url: string, resultId: string, storageKey?: string, mimeType?: string) {
     if (!url || storageKey) return null;
-    return autoSyncToCloud(`image:${resultId}`, async () => {
-        try {
-            return await uploadRemoteImageToServer(url, "image", mimeType);
-        } catch (error) {
-            if (!url.startsWith("data:") && !url.startsWith("blob:")) throw error;
-            reportStorageSyncFailure(error);
-            return uploadImage(url, { localOnly: true });
-        }
-    });
+    return autoSyncToCloud(`image:${resultId}`, () => uploadRemoteImageToServer(url, "image", mimeType));
 }
 
 function reportStorageSyncFailure(error: unknown) {
@@ -353,7 +347,7 @@ export async function uploadImage(input: string | Blob, options: UploadImageOpti
         const serverUpload = await maybeUploadImageToServer(blob, options.token);
         if (serverUpload) return serverUpload;
     }
-    const storageKey = `image:${nanoid()}`;
+    const storageKey = `image:${getActiveUserScope()}:${nanoid()}`;
     await store.setItem(storageKey, blob);
     const urlObj = URL.createObjectURL(blob);
     objectUrls.set(storageKey, urlObj);
@@ -407,6 +401,15 @@ export function clearStorageConfigCache() {
 
 export async function resolveImageUrl(storageKey?: string, fallback = "") {
     if (!storageKey) return fallback;
+    if (storageKey.startsWith("resource:")) {
+        const id = storageKey.slice("resource:".length);
+        if (fallback && !fallback.startsWith("blob:") && (fallback.startsWith("/api/resources/") || fallback.startsWith("http"))) return fallback;
+        const cachedUrl = serverUrls.get(`resource:${id}`);
+        if (cachedUrl) return cachedUrl;
+        const url = `/api/resources/${encodeURIComponent(id)}/file`;
+        serverUrls.set(`resource:${id}`, url);
+        return url;
+    }
     if (storageKey.startsWith("server:")) {
         const id = storageKey.slice("server:".length);
         if (fallback && !fallback.startsWith("blob:")) return fallback;
@@ -533,12 +536,27 @@ export async function deleteStoredImages(keys: Iterable<string>, ownerToken?: st
 }
 
 export async function cleanupUnusedImages(usedData: unknown, storageKeys: ReadonlyMap<string, string> = new Map(), ownerToken?: string) {
+    const scope = getActiveUserScope();
+    const localPrefix = `image:${scope}:`;
     const usedKeys = collectImageStorageKeys(usedData, new Set(), storageKeys);
     const unused = Array.from(new Set(storageKeys.values())).filter((key) => key.startsWith("server:") && !usedKeys.has(key));
     await store.iterate((_value, key) => {
-        if (!usedKeys.has(key)) unused.push(key);
+        if (key.startsWith(localPrefix) && !usedKeys.has(key)) unused.push(key);
     });
     await deleteStoredImages(unused, ownerToken);
+}
+
+/** 切换账号时回收本页 object URL，避免串号引用。 */
+export function clearLocalImageObjectUrls() {
+    objectUrls.forEach((url) => URL.revokeObjectURL(url));
+    objectUrls.clear();
+    serverUrls.clear();
+    previewUrls.forEach((entry) => URL.revokeObjectURL(entry.url));
+    previewUrls.clear();
+    previewSources.clear();
+    previewRequests.clear();
+    previewDeletes.clear();
+    previewEpochs.clear();
 }
 
 export function collectImageStorageKeys(value: unknown, keys = new Set<string>(), knownUrls?: ReadonlyMap<string, string>, capturedUrls?: Map<string, string>) {

@@ -90,7 +90,7 @@ func canUseGlobalStorage(ctx context.Context, storage model.PrivateStorageSettin
 	return user.Role != model.UserRoleGuest
 }
 
-// HasActiveCloudStorage 判断当前请求是否有可用的系统云存储。
+// HasActiveCloudStorage 判断当前请求是否有可用的系统存储（含本机 Resource / 本地盘）。
 func HasActiveCloudStorage(ctx context.Context) (bool, error) {
 	settings, err := repository.GetSettings()
 	if err != nil {
@@ -98,7 +98,8 @@ func HasActiveCloudStorage(ctx context.Context) (bool, error) {
 	}
 	settings = normalizeSettings(settings)
 	storage := normalizePrivateStorageSetting(settings.Private.Storage)
-	return canUseGlobalStorage(ctx, storage) && (HasAdminStorageProvider(storage) || validateServerPublicBaseURL(storage.ServerPublicBaseURL) == nil), nil
+	// 影策同构：登录用户始终可写服务端存储（无 OSS 时本机 Resource）。
+	return canUseGlobalStorage(ctx, storage), nil
 }
 
 // PublicStorageConfig 返回公开存储配置。
@@ -110,11 +111,9 @@ func PublicStorageConfig() (model.PublicStorageConfig, error) {
 	settings = normalizeSettings(settings)
 	storage := normalizePrivateStorageSetting(settings.Private.Storage)
 
-	mode := "local_indexeddb"
+	mode := "server_local"
 	if HasAdminStorageProvider(storage) {
 		mode = "server_sqlite_s3"
-	} else if validateServerPublicBaseURL(storage.ServerPublicBaseURL) == nil {
-		mode = "server_local"
 	}
 
 	return model.PublicStorageConfig{PublicStorageSetting: model.PublicStorageSetting{Mode: mode, AllowUserGlobalProvider: storage.AllowUserGlobalProvider}, AutoSyncAllAssets: storage.AutoSyncAllAssets}, nil
@@ -682,13 +681,12 @@ func parseStorageByteRange(value string, size int64) (storageByteRange, bool) {
 }
 
 func admitStorageUpload(ctx context.Context, storage model.PrivateStorageSetting, incomingBytes int64) error {
-	if !HasAdminStorageProvider(storage) && validateServerPublicBaseURL(storage.ServerPublicBaseURL) != nil {
-		return errors.New("服务端对象存储未启用")
-	}
+	// 影策同构：无云存储时默认本机落盘，不再要求 ServerPublicBaseURL。
+	_ = storage
 	return AdmitFileUpload(ctx, incomingBytes, false)
 }
 
-// selectStorageProvider 返回当前唯一已测通的启用对象存储。
+// selectStorageProvider 返回当前唯一已测通的启用对象存储；否则本机盘。
 func selectStorageProvider(storage model.PrivateStorageSetting) (model.StorageProvider, error) {
 	for _, provider := range storage.Providers {
 		if !provider.Enabled || !storageProviderConfigured(provider) {
@@ -702,10 +700,7 @@ func selectStorageProvider(storage model.PrivateStorageSetting) (model.StoragePr
 		}
 		return provider, nil
 	}
-	if validateServerPublicBaseURL(storage.ServerPublicBaseURL) == nil {
-		return localDiskProvider(storage), nil
-	}
-	return model.StorageProvider{}, errors.New("没有可用对象存储配置")
+	return localDiskProvider(storage), nil
 }
 
 func storageProviderConfigured(provider model.StorageProvider) bool {

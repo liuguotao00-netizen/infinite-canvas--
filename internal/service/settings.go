@@ -796,10 +796,8 @@ func storageEffectiveMode(storage model.PrivateStorageSetting) string {
 	if HasAdminStorageProvider(storage) {
 		return "server_sqlite_s3"
 	}
-	if validateServerPublicBaseURL(storage.ServerPublicBaseURL) == nil {
-		return "server_local"
-	}
-	return "local_indexeddb"
+	// 影策同构：无云存储时默认本机 Resource / 本地盘，不再卡在 local_indexeddb。
+	return "server_local"
 }
 
 func keepPrivateStorageTestState(next *model.Settings, saved model.Settings) {
@@ -818,7 +816,7 @@ func keepPrivateStorageTestState(next *model.Settings, saved model.Settings) {
 
 func normalizePrivateStorageSetting(setting model.PrivateStorageSetting) model.PrivateStorageSetting {
 	if setting.Mode == "" {
-		setting.Mode = "local_indexeddb"
+		setting.Mode = "server_local"
 		setting.AllowUserGlobalProvider = true
 	}
 	if setting.CapacityLimitBytes <= 0 {

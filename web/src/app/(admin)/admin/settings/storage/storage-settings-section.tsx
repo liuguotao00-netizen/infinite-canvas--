@@ -75,10 +75,9 @@ export function StorageSettingsSection({ form, storage, activeVendor, storagePro
                         <Col xs={24} md={16}>
                             <Form.Item
                                 name={["private", "storage", "serverPublicBaseUrl"]}
-                                label={<FieldLabel title="站点根地址" tip="用于生成本地资源访问链接，填写站点根地址，不要带 /api。新增文件写入服务器 data/resources 目录。" />}
-                                rules={[{ required: true, message: "请填写站点根地址" }]}
+                                label={<FieldLabel title="站点根地址（可选）" tip="默认可空：生成结果走 Resource（/api/resources/{id}/file）写入 data/resources。仅在需要绝对外链时填写站点根，不要带 /api。" />}
                             >
-                                <Input placeholder="https://canvas.example.com" />
+                                <Input placeholder="https://canvas.example.com（可空）" />
                             </Form.Item>
                         </Col>
                     ) : null}
@@ -121,7 +120,7 @@ export function StorageSettingsSection({ form, storage, activeVendor, storagePro
 
                 {activeVendor === "local" ? (
                     <Typography.Paragraph type="secondary" className="!mb-0 text-sm">
-                        当前使用服务器本地磁盘。登录用户的新上传写入部署目录；填写站点根地址后由后端代理读取。已有云对象仍按索引读取。
+                        当前使用服务器本地 Resource（对齐影策）：无对象存储也可生成与上传，取回走 /api/resources/{"{id}"}/file。站点根地址可选。已有云对象仍按索引读取。
                     </Typography.Paragraph>
                 ) : null}
 

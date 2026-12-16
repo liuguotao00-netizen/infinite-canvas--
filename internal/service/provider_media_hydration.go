@@ -85,6 +85,22 @@ func openGenerationMedia(object generationMediaObject) (io.ReadCloser, error) {
 }
 
 func defaultLoadGenerationMediaObject(userID, resourceID string) (generationMediaObject, error) {
+	if resource, err := repository.GetResource(resourceID); err == nil {
+		if resource.Status != model.ResourceStatusReady {
+			return generationMediaObject{}, errors.New("任务参考资源尚未上传完成")
+		}
+		owner := strings.TrimSpace(resource.UserID)
+		if owner != "" && owner != strings.TrimSpace(userID) {
+			return generationMediaObject{}, errors.New("读取任务参考资源失败：无权访问")
+		}
+		return generationMediaObject{
+			ID: resource.ID, OwnerID: owner, MimeType: resource.MimeType, Size: resource.Size,
+			Width: resource.Width, Height: resource.Height, DurationMs: resource.DurationMs, Ready: true,
+			ObjectStorage: resourceUsesObjectStorage(resource), PublicURL: resource.PublicURL,
+		}, nil
+	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return generationMediaObject{}, fmt.Errorf("读取任务参考资源失败：%w", err)
+	}
 	object, err := repository.GetStorageObject(resourceID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -107,6 +123,16 @@ func defaultLoadGenerationMediaObject(userID, resourceID string) (generationMedi
 }
 
 func defaultOpenGenerationMediaObject(object generationMediaObject) (io.ReadCloser, error) {
+	if resource, err := repository.GetResource(object.ID); err == nil {
+		stream, openErr := OpenResourceRange(resource, "")
+		if openErr != nil {
+			return nil, openErr
+		}
+		if stream.Body == nil {
+			return nil, errors.New("读取任务参考资源失败")
+		}
+		return stream.Body, nil
+	}
 	downloaded, err := DownloadStorageObject(object.ID, "")
 	if err != nil {
 		return nil, err
@@ -115,6 +141,11 @@ func defaultOpenGenerationMediaObject(object generationMediaObject) (io.ReadClos
 		return nil, errors.New("读取任务参考资源失败")
 	}
 	return downloaded.Stream, nil
+}
+
+func resourceUsesObjectStorage(resource model.Resource) bool {
+	provider := strings.ToLower(strings.TrimSpace(resource.Provider))
+	return provider != "" && provider != "local" && provider != model.StorageProviderTypeLocal && provider != localStorageProviderID
 }
 
 func storageObjectUsesObjectStorage(object model.StorageObject) bool {

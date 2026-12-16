@@ -32,6 +32,10 @@ func validateServerPublicBaseURL(value string) error {
 func validateAdminStorageSettings(storage model.PrivateStorageSetting) error {
 	storage = normalizePrivateStorageSetting(storage)
 	if len(storage.Providers) == 0 {
+		// 影策同构：本机模式可空配置；若填写了站点根地址则校验格式。
+		if strings.TrimSpace(storage.ServerPublicBaseURL) == "" {
+			return nil
+		}
 		return validateServerPublicBaseURL(storage.ServerPublicBaseURL)
 	}
 	for _, provider := range storage.Providers {
