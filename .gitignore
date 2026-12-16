@@ -18,3 +18,6 @@ web/public/MfnCanvas-ComfyBridge*
 # local Go build caches
 .gocache/
 .gotmp/
+
+# local compiled backend binary
+/server
