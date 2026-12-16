@@ -2,22 +2,37 @@ package service
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
 	"mfncanvas/internal/model"
 )
 
-func TestUnifiedTaskPublicResponseMapsSucceededToCompleted(t *testing.T) {
-	now := time.Now()
-	input, err := withTaskExecEnvelope(map[string]any{"prompt": "hi"}, taskExecEnvelope{
+func TestTaskSummaryKeepsSucceededAndHidesRootMedia(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	input, err := withTaskExecEnvelope(map[string]any{
+		"prompt": "hi",
+		"metadata": map[string]any{
+			"chapterId":  "ch-1",
+			"shotId":     "shot-1",
+			"batchId":    "batch-1",
+			"batchIndex": 1,
+			"batchCount": 3,
+		},
+	}, taskExecEnvelope{
 		Source: "canvas", SourceID: "p1", NodeID: "n1", Mode: "image", ModelKey: "m1",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	resultRaw, _ := json.Marshal(map[string]any{"url": "https://example.com/a.png"})
-	task := &model.Task{
+	resultRaw, _ := json.Marshal(map[string]any{
+		"url":        "https://example.com/a.png",
+		"bytes":      1200,
+		"image_urls": []string{"https://example.com/a.png", "https://example.com/b.png"},
+		"mimeType":   "image/png",
+	})
+	task := model.Task{
 		ID:         "task_1",
 		Type:       "canvas_image",
 		Status:     model.TaskStatusSucceeded,
@@ -29,45 +44,40 @@ func TestUnifiedTaskPublicResponseMapsSucceededToCompleted(t *testing.T) {
 		CreatedAt:  now,
 		UpdatedAt:  now,
 	}
-	out := UnifiedTaskPublicResponse(task)
-	if out["status"] != "completed" {
-		t.Fatalf("status=%v want completed", out["status"])
+	summary := taskSummaryForOutput(task, nil)
+	if summary.Status != model.TaskStatusSucceeded {
+		t.Fatalf("status=%s want succeeded", summary.Status)
 	}
-	if out["object"] != "canvas.image.task" {
-		t.Fatalf("object=%v", out["object"])
+	if summary.Source != "canvas" || summary.SourceID != "p1" {
+		t.Fatalf("source=%q sourceId=%q", summary.Source, summary.SourceID)
 	}
-	if out["url"] != "https://example.com/a.png" {
-		t.Fatalf("url=%v", out["url"])
+	if summary.ClientContext == nil || summary.ClientContext.NodeID != "n1" || summary.ClientContext.BatchID != "batch-1" || summary.ClientContext.BatchIndex != 1 || summary.ClientContext.BatchCount != 3 {
+		t.Fatalf("clientContext=%+v", summary.ClientContext)
 	}
-	if _, ok := out["image_url"]; ok {
-		t.Fatalf("image_url must not be mirrored: %#v", out)
+	if summary.ResultState != taskResultPendingMaterialize {
+		t.Fatalf("resultState=%s", summary.ResultState)
 	}
-	if _, ok := out["video_url"]; ok {
-		t.Fatalf("video_url must not be mirrored: %#v", out)
+	if len(summary.Outputs) != 2 || summary.Outputs[0].URL != "https://example.com/a.png" || summary.Outputs[0].MediaType != "image" || summary.Outputs[0].Bytes != 1200 {
+		t.Fatalf("outputs=%+v", summary.Outputs)
 	}
-	if _, ok := out["audio_url"]; ok {
-		t.Fatalf("audio_url must not be mirrored: %#v", out)
+	payload := mustSummaryJSON(t, summary)
+	for _, key := range []string{"url", "bytes", "image_urls", "image_url", "video_url", "audio_url", "task_id", "taskId", "video_id", "videoId", "chapterId", "shotId", "errorDetail", "object"} {
+		if _, ok := payload[key]; ok {
+			t.Fatalf("root %s must be absent: %#v", key, payload)
+		}
 	}
-	if _, ok := out["upstreamTaskId"]; ok {
-		t.Fatalf("upstreamTaskId must not be mirrored: %#v", out)
+	result := mustResultJSON(t, summary.ResultJSON)
+	if result["url"] != "https://example.com/a.png" {
+		t.Fatalf("resultJson url=%v", result["url"])
 	}
-	if out["source"] != "canvas" || out["sourceId"] != "p1" || out["nodeId"] != "n1" {
-		t.Fatalf("source/node missing: %#v", out)
-	}
-	if _, ok := out["created_at"]; ok {
-		t.Fatalf("created_at must not be mirrored: %#v", out)
-	}
-	if _, ok := out["task_id"]; ok {
-		t.Fatalf("task_id must not be exposed: %#v", out)
-	}
-	if _, ok := out["taskId"]; ok {
-		t.Fatalf("taskId must not be exposed: %#v", out)
+	if _, ok := result["bytes"]; !ok {
+		t.Fatal("bytes must stay inside resultJson")
 	}
 }
 
-func TestUnifiedTaskPublicResponseProviderRequestIdAndError(t *testing.T) {
-	now := time.Now()
-	task := &model.Task{
+func TestTaskSummaryProviderRequestIdAndFailedError(t *testing.T) {
+	now := time.Now().UTC()
+	task := model.Task{
 		ID:                "task_up",
 		Type:              "video",
 		Status:            model.TaskStatusFailed,
@@ -76,53 +86,157 @@ func TestUnifiedTaskPublicResponseProviderRequestIdAndError(t *testing.T) {
 		CreatedAt:         now,
 		UpdatedAt:         now,
 	}
-	out := UnifiedTaskPublicResponse(task)
-	if out["providerRequestId"] != "prov-123" {
-		t.Fatalf("providerRequestId=%v", out["providerRequestId"])
+	summary := taskSummaryForOutput(task, nil)
+	if summary.ProviderRequestID != "prov-123" {
+		t.Fatalf("providerRequestId=%q", summary.ProviderRequestID)
 	}
-	if out["error"] != "upstream failed" {
-		t.Fatalf("error=%#v want string", out["error"])
+	if summary.Error != "upstream failed" {
+		t.Fatalf("error=%q", summary.Error)
 	}
-	if _, ok := out["errorDetail"]; ok {
-		t.Fatalf("errorDetail must not be exposed: %#v", out)
+	if summary.ResultState != taskResultFailedPermanent {
+		t.Fatalf("resultState=%s", summary.ResultState)
+	}
+	payload := mustSummaryJSON(t, summary)
+	if payload["error"] != "upstream failed" {
+		t.Fatalf("error json=%#v", payload["error"])
+	}
+	if _, ok := payload["errorDetail"]; ok {
+		t.Fatalf("errorDetail must not be exposed: %#v", payload)
+	}
+	if payload["status"] != "failed" {
+		t.Fatalf("status=%v", payload["status"])
 	}
 }
 
-func TestUnifiedTaskPublicResponseDropsLeftoverResultMirrors(t *testing.T) {
-	now := time.Now()
+func TestTaskSummaryDropsIdentityKeysFromResult(t *testing.T) {
+	now := time.Now().UTC()
 	resultRaw, _ := json.Marshal(map[string]any{
 		"url":            "https://example.com/a.mp4",
 		"video_url":      "https://example.com/a.mp4",
 		"image_url":      "https://example.com/a.png",
 		"audio_url":      "https://example.com/a.mp3",
-		"data":           []map[string]any{{"url": "https://example.com/a.mp4"}},
+		"bytes":          9,
+		"data":           []any{map[string]any{"url": "https://example.com/nested.mp4"}},
 		"upstreamTaskId": "up-1",
 		"taskId":         "proto-task-1",
 		"task_id":        "proto-task-snake",
+		"video_id":       "vid-1",
+		"videoId":        "vid-camel",
 		"requestId":      "req-camel",
 		"request_id":     "req-snake",
-		"response":       map[string]any{"ok": true},
+		"response":       map[string]any{"task_id": "inside", "ok": true},
 	})
-	task := &model.Task{
-		ID:         "task_2",
-		Type:       "video",
-		Status:     model.TaskStatusSucceeded,
-		Progress:   100,
-		ResultJSON: string(resultRaw),
-		CreatedAt:  now,
-		UpdatedAt:  now,
+	task := model.Task{
+		ID:                "task_2",
+		Type:              "video",
+		Status:            model.TaskStatusSucceeded,
+		Progress:          100,
+		ProviderRequestID: "prov-keep",
+		ResultJSON:        string(resultRaw),
+		CreatedAt:         now,
+		UpdatedAt:         now,
 	}
-	out := UnifiedTaskPublicResponse(task)
-	if out["url"] != "https://example.com/a.mp4" {
-		t.Fatalf("url=%v", out["url"])
+	summary := taskSummaryForOutput(task, nil)
+	if summary.ProviderRequestID != "prov-keep" {
+		t.Fatalf("providerRequestId=%q", summary.ProviderRequestID)
 	}
+	if len(summary.Outputs) != 1 || summary.Outputs[0].URL != "https://example.com/a.mp4" || summary.Outputs[0].MediaType != "video" {
+		t.Fatalf("outputs=%+v", summary.Outputs)
+	}
+	payload := mustSummaryJSON(t, summary)
 	for _, key := range []string{
-		"video_url", "image_url", "audio_url", "data",
-		"upstreamTaskId", "taskId", "task_id", "requestId", "request_id", "response",
+		"url", "bytes", "image_urls", "video_url", "image_url", "audio_url", "data",
+		"upstreamTaskId", "taskId", "task_id", "video_id", "videoId", "requestId", "request_id", "response",
 	} {
-		if _, ok := out[key]; ok {
-			t.Fatalf("%s must not be mirrored: %#v", key, out)
+		if _, ok := payload[key]; ok {
+			t.Fatalf("root %s must be absent: %#v", key, payload)
 		}
+	}
+	encoded, _ := json.Marshal(payload)
+	if strings.Contains(string(encoded), "vid-1") || strings.Contains(string(encoded), "proto-task") || strings.Contains(string(encoded), "req-snake") {
+		t.Fatalf("identity leaked into public json: %s", encoded)
+	}
+	result := mustResultJSON(t, summary.ResultJSON)
+	if result["url"] != "https://example.com/a.mp4" {
+		t.Fatalf("result url=%v", result["url"])
+	}
+	for _, key := range []string{"task_id", "taskId", "video_id", "videoId", "upstreamTaskId", "requestId", "request_id", "response"} {
+		if _, ok := result[key]; ok {
+			t.Fatalf("resultJson kept %s: %#v", key, result)
+		}
+	}
+}
+
+func TestTaskSummaryOmitsErrorUnlessFailed(t *testing.T) {
+	now := time.Now().UTC()
+	summary := taskSummaryForOutput(model.Task{
+		ID: "task-ok", Type: "canvas_image", Status: model.TaskStatusSucceeded, Error: "upstream timeout 504",
+		CreatedAt: now, UpdatedAt: now,
+	}, nil)
+	if summary.Error != "" {
+		t.Fatalf("succeeded error=%q", summary.Error)
+	}
+	payload := mustSummaryJSON(t, summary)
+	if _, ok := payload["error"]; ok {
+		t.Fatalf("succeeded marshaled error: %#v", payload["error"])
+	}
+	blank := taskSummaryForOutput(model.Task{
+		ID: "task-empty", Type: "canvas_image", Status: model.TaskStatusFailed, Error: "   ",
+		CreatedAt: now, UpdatedAt: now,
+	}, nil)
+	if blank.Error != "" {
+		t.Fatalf("blank error=%q", blank.Error)
+	}
+	if _, ok := mustSummaryJSON(t, blank)["error"]; ok {
+		t.Fatal("blank failed error was marshaled")
+	}
+}
+
+func TestTaskSummaryBillingAndClientContext(t *testing.T) {
+	now := time.Now().UTC()
+	charged := int64(1_500_000)
+	order := &model.BillingOrder{
+		AmountMicrocredits:         2_000_000,
+		ReservedAmountMicrocredits: 2_000_000,
+		ActualAmountMicrocredits:   charged,
+		RefundedAmountMicrocredits: 500_000,
+		Status:                     model.BillingStatusSettled,
+		ProviderRequestID:          "from-order",
+	}
+	input := `{"nodeId":"node-2","source":"workflow","sourceId":"proj-2","metadata":{"chapterId":"nope","domainProjectId":"drama"}}`
+	summary := taskSummaryForOutput(model.Task{
+		ID: "task-bill", Type: "canvas_image", Status: model.TaskStatusSucceeded, InputJSON: input,
+		CreatedAt: now, UpdatedAt: now,
+	}, order)
+	if summary.ProviderRequestID != "from-order" {
+		t.Fatalf("providerRequestId=%q", summary.ProviderRequestID)
+	}
+	if summary.Billing == nil || summary.Billing.Status != model.BillingStatusSettled || summary.Billing.ChargedMicrocredits == nil || *summary.Billing.ChargedMicrocredits != charged {
+		t.Fatalf("billing=%+v", summary.Billing)
+	}
+	if summary.Billing.ReservedMicrocredits != 2_000_000 || summary.Billing.RefundedMicrocredits != 500_000 {
+		t.Fatalf("billing amounts=%+v", summary.Billing)
+	}
+	if summary.Source != "workflow" || summary.SourceID != "proj-2" || summary.ClientContext == nil || summary.ClientContext.NodeID != "node-2" {
+		t.Fatalf("source/context source=%q id=%q ctx=%+v", summary.Source, summary.SourceID, summary.ClientContext)
+	}
+	encoded, err := json.Marshal(summary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), "chapterId") || strings.Contains(string(encoded), "domainProjectId") || strings.Contains(string(encoded), "drama") {
+		t.Fatalf("drama fields leaked: %s", encoded)
+	}
+	running := taskBillingSummary(model.BillingOrder{Status: model.BillingStatusRunning, ReservedAmountMicrocredits: 10})
+	if running.ChargedMicrocredits != nil {
+		t.Fatal("running order must not expose charged amount")
+	}
+}
+
+func TestTaskSummaryForOutputNil(t *testing.T) {
+	summary := TaskSummaryForOutput(nil)
+	if summary.ID != "" || summary.Status != "" {
+		t.Fatalf("nil summary=%+v", summary)
 	}
 }
 
@@ -147,4 +261,26 @@ func TestParseTaskExecEnvelopeRoundTrip(t *testing.T) {
 	if cfg, _ := input["config"].(map[string]any); cfg["model"] != "x" {
 		t.Fatalf("config=%v", input["config"])
 	}
+}
+
+func mustSummaryJSON(t *testing.T, summary TaskSummary) map[string]any {
+	t.Helper()
+	raw, err := json.Marshal(summary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		t.Fatal(err)
+	}
+	return payload
+}
+
+func mustResultJSON(t *testing.T, raw string) map[string]any {
+	t.Helper()
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
+		t.Fatalf("resultJson: %v", err)
+	}
+	return payload
 }

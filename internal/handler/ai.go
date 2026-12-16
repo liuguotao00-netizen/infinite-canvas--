@@ -56,7 +56,7 @@ func AIVideo(w http.ResponseWriter, r *http.Request, id string) {
 		return
 	}
 	if isClientVideoTaskID(id) {
-		OK(w, map[string]any{"id": id, "object": "video", "status": "queued", "progress": 0})
+		OK(w, service.TaskSummary{ID: id, Type: "video", Status: model.TaskStatusQueued})
 		return
 	}
 	proxyAIGetRequest(w, r, "/videos/"+id)
@@ -82,7 +82,7 @@ func serveAIVideoTask(w http.ResponseWriter, r *http.Request, id string) bool {
 	}
 	switch task.Type {
 	case "video", "canvas_video":
-		OK(w, service.UnifiedTaskPublicResponse(task))
+		OK(w, service.TaskSummaryForOutput(task))
 		return true
 	default:
 		return false

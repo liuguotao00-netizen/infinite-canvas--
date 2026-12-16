@@ -1,5 +1,5 @@
 import { readFileAsDataUrl } from "@/lib/image-utils";
-import { createGenerationTask, getGenerationTask, withTaskProvider, type CreateTaskBody, type CreateTaskResult } from "@/services/api/generation-task";
+import { createGenerationTask, getGenerationTask, mediaFromGenerationTask, withTaskProvider, type CreateTaskBody, type CreateTaskResult } from "@/services/api/generation-task";
 import { resolveChannelMode, withResolvedChannelMode, type AiConfig } from "@/stores/use-config-store";
 
 export type WorkflowCapability = "image" | "video" | "audio";
@@ -143,16 +143,16 @@ function taskErrorMessage(value: unknown) {
 }
 
 export function workflowTaskFromCreateResult(result: CreateTaskResult): WorkflowGenerationTask {
-    const task = result?.task && typeof result.task === "object" ? result.task : {};
-    const raw = String(task.status || "queued").trim().toLowerCase();
+    const task = result?.task;
+    const raw = String(task?.status || "queued").trim().toLowerCase();
     const success = workflowSuccessStatuses.has(raw);
     const failed = workflowFailureStatuses.has(raw);
     const status: WorkflowGenerationTask["status"] = success ? "succeeded" : failed ? "failed" : raw === "running" || raw === "processing" ? "running" : "queued";
-    const urls = Array.isArray(task.urls) ? task.urls.map((item) => String(item || "").trim()).filter(Boolean) : [];
-    const error = taskErrorMessage(task.error);
-    const progress = Number(task.progress);
+    const urls = task ? mediaFromGenerationTask(task).urls : [];
+    const error = taskErrorMessage(task?.error);
+    const progress = Number(task?.progress);
     return {
-        id: String(task.id || ""),
+        id: String(task?.id || ""),
         status,
         progress: Number.isFinite(progress) ? progress : status === "succeeded" ? 100 : 0,
         ...(urls.length ? { urls } : {}),

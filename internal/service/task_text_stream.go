@@ -24,7 +24,7 @@ type TaskTextDeltaEvent struct {
 	CreatedAt time.Time
 	Terminal  bool
 	Status    string
-	Task      map[string]any
+	Task      TaskSummary
 }
 
 type taskTextStreamHub struct {
@@ -114,10 +114,10 @@ func PublishCanvasTextTerminal(userID, taskID string) {
 		return
 	}
 	status := ""
-	var snapshot map[string]any
+	var snapshot TaskSummary
 	if task, found, err := repository.GetTaskForUser(userID, taskID); err == nil && found && task != nil {
-		snapshot = UnifiedTaskPublicResponse(task)
-		status, _ = snapshot["status"].(string)
+		snapshot = TaskSummaryForOutput(task)
+		status = string(snapshot.Status)
 	}
 	textStreamHub.publish(TaskTextDeltaEvent{
 		TaskID:   taskID,

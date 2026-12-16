@@ -1,6 +1,5 @@
 import {
     catalogVideoCapability,
-    clampVideoSeconds,
     resolveVideoCapabilityRatio,
     resolveVideoOperation,
     videoGenerateAudioSupported,
@@ -56,10 +55,115 @@ export type BackendVideoRefs = {
     lastFrame?: BackendMediaRef | null;
 };
 
+export type GenerationTaskStatus = "queued" | "running" | "succeeded" | "failed" | "cancelled";
+export type GenerationTaskResultState = "NOT_AVAILABLE" | "PENDING_MATERIALIZATION" | "MATERIALIZING" | "READY" | "FAILED_RETRYABLE" | "FAILED_PERMANENT";
+
+export type GenerationTaskOutput = {
+    outputIndex: number;
+    mediaType: "image" | "video" | "audio" | string;
+    url?: string;
+    mimeType?: string;
+    bytes?: number;
+    storageKey?: string;
+};
+
+export type GenerationTaskBilling = {
+    amountMicrocredits: number;
+    reservedMicrocredits: number;
+    chargedMicrocredits?: number;
+    refundedMicrocredits: number;
+    status: "reserved" | "running" | "settled" | "refunded" | "uncertain" | string;
+};
+
+export type GenerationTaskClientContext = {
+    nodeId?: string;
+    batchId?: string;
+    batchIndex?: number;
+    batchCount?: number;
+};
+
+/** 与 TaskSummary 对齐。媒体在 outputs / resultJson，根上没有 url。 */
+export type GenerationTask = {
+    id: string;
+    projectId?: string;
+    type?: string;
+    status: GenerationTaskStatus | string;
+    stage?: string;
+    mediaStage?: string;
+    canRecoverMedia?: boolean;
+    progress?: number;
+    prompt?: string;
+    operation?: string;
+    provider?: string;
+    model?: string;
+    providerRequestId?: string;
+    error?: string;
+    source?: string;
+    sourceId?: string;
+    text?: string;
+    resultJson?: string;
+    resultState?: GenerationTaskResultState;
+    outputs?: GenerationTaskOutput[];
+    attempts?: number;
+    startedAt?: string;
+    completedAt?: string;
+    createdAt?: string;
+    updatedAt?: string;
+    billing?: GenerationTaskBilling;
+    clientContext?: GenerationTaskClientContext;
+};
+
 export type CreateTaskResult = {
     type: string;
-    task: Record<string, unknown>;
+    task: GenerationTask;
 };
+
+/** 从 outputs 或 resultJson 取媒体。不读任务根上的 url。 */
+export function mediaFromGenerationTask(task: Pick<GenerationTask, "outputs" | "resultJson" | "text">, kind?: "image" | "video" | "audio") {
+    const urls: string[] = [];
+    const push = (value: unknown) => {
+        if (typeof value !== "string") return;
+        const url = value.trim();
+        if (!url || urls.includes(url)) return;
+        urls.push(url);
+    };
+    let mimeType = "";
+    let bytes: number | undefined;
+    let storageKey = "";
+    for (const output of task.outputs || []) {
+        if (kind && output.mediaType && output.mediaType !== kind) continue;
+        push(output.url);
+        if (!mimeType && output.mimeType) mimeType = output.mimeType;
+        if (bytes == null && typeof output.bytes === "number" && output.bytes > 0) bytes = output.bytes;
+        if (!storageKey && output.storageKey) storageKey = output.storageKey;
+    }
+    let text = typeof task.text === "string" ? task.text : "";
+    if (task.resultJson?.trim()) {
+        try {
+            const parsed = JSON.parse(task.resultJson) as Record<string, unknown>;
+            if (!text && typeof parsed.text === "string") text = parsed.text;
+            if (!urls.length) {
+                const lists = kind === "video"
+                    ? [parsed.video_url, parsed.url, parsed.urls]
+                    : kind === "audio"
+                      ? [parsed.audio_url, parsed.url, parsed.urls]
+                      : kind === "image"
+                        ? [parsed.image_urls, parsed.url, parsed.image_url, parsed.urls]
+                        : [parsed.image_urls, parsed.urls, parsed.url, parsed.image_url, parsed.video_url, parsed.audio_url];
+                for (const item of lists) {
+                    if (Array.isArray(item)) item.forEach(push);
+                    else push(item);
+                }
+            }
+            if (!mimeType && typeof parsed.mimeType === "string") mimeType = parsed.mimeType;
+            if (bytes == null && typeof parsed.bytes === "number" && parsed.bytes > 0) bytes = parsed.bytes;
+            if (!storageKey && typeof parsed.storageKey === "string") storageKey = parsed.storageKey;
+        } catch {
+            // resultJson 不是对象时没有可展示的媒体。
+        }
+    }
+    return { urls, mimeType: mimeType || undefined, bytes, storageKey: storageKey || undefined, text };
+}
 
 function resolveToken(token?: string) {
     return token || useUserStore.getState().token || (typeof localStorage !== "undefined" ? localStorage.getItem(AUTH_TOKEN_KEY) : "") || "";
@@ -86,14 +190,14 @@ export async function listGenerationTasks(params: ListGenerationTasksParams = {}
         source: params.sources,
         limit: params.limit,
     };
-    return apiGet<Record<string, unknown>[]>("/api/v1/tasks", query, resolveToken(token));
+    return apiGet<GenerationTask[]>("/api/v1/tasks", query, resolveToken(token));
 }
 
 /** 按 ID 批量读取统一任务公开响应。 */
 export async function batchGenerationTasks(ids: string[], token?: string) {
     const taskIds = Array.from(new Set(ids.map((id) => id.trim()).filter(Boolean)));
-    if (!taskIds.length) return [] as Record<string, unknown>[];
-    return apiPost<Record<string, unknown>[]>("/api/v1/tasks/status", { ids: taskIds }, resolveToken(token));
+    if (!taskIds.length) return [] as GenerationTask[];
+    return apiPost<GenerationTask[]>("/api/v1/tasks/status", { ids: taskIds }, resolveToken(token));
 }
 
 /** 删除当前用户统一任务记录。 */
@@ -119,7 +223,7 @@ export async function fetchGenerationTask(id: string, token?: string, signal?: A
     return payload.data;
 }
 
-const terminalGenerationStatus = new Set(["completed", "failed", "cancelled", "canceled"]);
+const terminalGenerationStatus = new Set(["succeeded", "failed", "cancelled", "canceled"]);
 
 export type WaitGenerationTaskOptions = {
     signal?: AbortSignal;
@@ -128,11 +232,11 @@ export type WaitGenerationTaskOptions = {
 };
 
 export async function waitGenerationTask(created: CreateTaskResult, token?: string, options?: WaitGenerationTaskOptions) {
-    const initial = String((created.task as { status?: string })?.status || "");
+    const initial = String(created.task?.status || "");
     if (terminalGenerationStatus.has(initial)) return created;
-    const taskId = String((created.task as { id?: string })?.id || "");
+    const taskId = String(created.task?.id || "");
     if (!taskId) return created;
-    const taskType = String(created.type || (created.task as { type?: string }).type || "");
+    const taskType = String(created.type || created.task?.type || "");
     if (taskType === "canvas_text") {
         return waitCanvasTextTaskWithEvents(taskId, created, token || resolveToken(), options?.signal, options?.onTextDelta);
     }
@@ -143,7 +247,7 @@ async function pollGenerationTask(taskId: string, created: CreateTaskResult, tok
     for (let attempt = 0; attempt < attempts; attempt += 1) {
         if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
         const current = await getGenerationTask(taskId, token);
-        const status = String((current.task as { status?: string })?.status || "");
+        const status = String(current.task?.status || "");
         if (terminalGenerationStatus.has(status)) return current;
         await delay(2000, signal);
     }
@@ -224,10 +328,9 @@ export async function runCanvasTextTask(input: CanvasTextTaskRequest) {
         signal: input.signal,
         ...(stream ? { onTextDelta: input.onTextDelta } : {}),
     });
-    const status = String((finished.task as { status?: string })?.status || "");
+    const status = String(finished.task?.status || "");
     if (status === "failed" || status === "cancelled" || status === "canceled") {
-        const error = (finished.task as { error?: { message?: string } }).error;
-        throw new Error(error?.message || "文本生成失败");
+        throw new Error(finished.task?.error || "文本生成失败");
     }
     return finished.task;
 }
@@ -251,9 +354,9 @@ async function waitCanvasTextTaskWithEvents(
     const finish = (result: CreateTaskResult) => {
         if (settled) return;
         settled = true;
-        const task = result.task as { text?: string };
-        if (typeof task.text === "string" && task.text && task.text !== fullText) {
-            fullText = task.text;
+        const text = mediaFromGenerationTask(result.task).text;
+        if (text && text !== fullText) {
+            fullText = text;
             onTextDelta?.(fullText);
         }
         resolveTerminal(result);
@@ -267,7 +370,7 @@ async function waitCanvasTextTaskWithEvents(
     const poll = (async () => {
         try {
             const result = await pollGenerationTask(taskId, created, token, pollSignal, 450);
-            const status = String((result.task as { status?: string })?.status || "");
+            const status = String(result.task?.status || "");
             if (!terminalGenerationStatus.has(status)) {
                 rejectTerminal(new Error("文本生成超时"));
                 return;
@@ -306,7 +409,7 @@ async function waitCanvasTextTaskWithEvents(
                 if (event.event === "done" || event.event === "task") {
                     const status = String(payload.status || "");
                     if (terminalGenerationStatus.has(status)) {
-                        void getGenerationTask(taskId, token).then(finish).catch(() => finish({ type: "canvas_text", task: payload }));
+                        void getGenerationTask(taskId, token).then(finish).catch(() => finish({ type: "canvas_text", task: payload as GenerationTask }));
                     }
                 }
             };
@@ -347,11 +450,13 @@ function delay(ms: number, signal?: AbortSignal) {
     });
 }
 
-function normalizeVideoResolution(value: string) {
-    if (value === "low") return "480p";
-    if (value === "auto" || value === "high" || value === "medium") return "720p";
-    const resolution = String(value || "").trim().replace(/p$/i, "") || "720";
-    return /k$/i.test(resolution) ? resolution.toLowerCase() : `${resolution}p`;
+function normalizeVideoResolution(value: string | undefined) {
+    const resolution = String(value || "").trim();
+    if (!resolution || resolution.toLowerCase() === "auto") return resolution;
+    if (/k$/i.test(resolution)) return resolution.toLowerCase();
+    if (/^\d+p$/i.test(resolution)) return resolution.toLowerCase();
+    if (/^\d+$/.test(resolution)) return `${resolution}p`;
+    return resolution;
 }
 
 function activeModel(config: AiConfig, mode: BackendGenerationMode) {
@@ -448,7 +553,7 @@ function generationOptions(config: AiConfig, mode: BackendGenerationMode, refs: 
         const size = ratios.length ? resolveVideoCapabilityRatio(video, config.size) : undefined;
         const resolution = normalizeVideoResolution(config.vquality);
         const input: Record<string, unknown> = {
-            videoSeconds: String(clampVideoSeconds(video, config.videoSeconds)),
+            videoSeconds: config.videoSeconds ?? "",
             vquality: resolution,
             operation,
         };

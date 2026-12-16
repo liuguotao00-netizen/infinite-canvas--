@@ -28,8 +28,8 @@ type CreateTaskRequest struct {
 }
 
 type CreateTaskResult struct {
-	Type string `json:"type"`
-	Task any    `json:"task"`
+	Type string      `json:"type"`
+	Task TaskSummary `json:"task"`
 }
 
 func CreateTask(ctx context.Context, actor model.AuthUser, req CreateTaskRequest) (*CreateTaskResult, error) {
@@ -179,7 +179,7 @@ func CreateTask(ctx context.Context, actor model.AuthUser, req CreateTaskRequest
 			refund(execErr.Error())
 			return nil, execErr
 		}
-		return &CreateTaskResult{Type: taskType, Task: task}, nil
+		return summaryForStoredTask(actor.ID, taskType, task.ID)
 	}
 
 	switch taskType {
@@ -192,7 +192,7 @@ func CreateTask(ctx context.Context, actor model.AuthUser, req CreateTaskRequest
 			refund(err.Error())
 			return nil, err
 		}
-		return &CreateTaskResult{Type: taskType, Task: UnifiedTaskPublicResponse(task)}, nil
+		return &CreateTaskResult{Type: taskType, Task: TaskSummaryForOutput(task)}, nil
 	default:
 		refund("不支持的任务类型")
 		return nil, BadAuthRequest("不支持的任务类型")
@@ -231,7 +231,18 @@ func GetTask(ctx context.Context, actor model.AuthUser, id string) (*CreateTaskR
 	if !found || task == nil {
 		return nil, BadAuthRequest("任务不存在")
 	}
-	return &CreateTaskResult{Type: task.Type, Task: UnifiedTaskPublicResponse(task)}, nil
+	return &CreateTaskResult{Type: task.Type, Task: TaskSummaryForOutput(task)}, nil
+}
+
+func summaryForStoredTask(userID, taskType, id string) (*CreateTaskResult, error) {
+	stored, found, err := repository.GetTaskForUser(userID, id)
+	if err != nil {
+		return nil, err
+	}
+	if !found || stored == nil {
+		return &CreateTaskResult{Type: taskType, Task: TaskSummary{ID: id, Type: taskType, Status: model.TaskStatusQueued}}, nil
+	}
+	return &CreateTaskResult{Type: firstNonEmpty(stored.Type, taskType), Task: TaskSummaryForOutput(stored)}, nil
 }
 
 func isWorkflowTaskID(id string) bool {

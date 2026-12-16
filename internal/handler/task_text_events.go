@@ -103,9 +103,8 @@ func TaskTextEvents(w http.ResponseWriter, r *http.Request, id string) {
 		}
 		return true
 	}
-	writeDone := func(current map[string]any) bool {
-		status, _ := current["status"].(string)
-		if !canvasTextTerminal(status) {
+	writeDone := func(current service.TaskSummary) bool {
+		if !canvasTextTerminal(string(current.Status)) {
 			return false
 		}
 		if !writeDeltas() {
@@ -114,7 +113,7 @@ func TaskTextEvents(w http.ResponseWriter, r *http.Request, id string) {
 		_ = writeSSE("done", 0, current)
 		return true
 	}
-	snapshot := service.UnifiedTaskPublicResponse(task)
+	snapshot := service.TaskSummaryForOutput(task)
 	if !writeDeltas() {
 		return
 	}
@@ -141,7 +140,7 @@ func TaskTextEvents(w http.ResponseWriter, r *http.Request, id string) {
 					_ = writeSSE("error", 0, map[string]any{"message": "任务已消失"})
 					return
 				}
-				if writeDone(service.UnifiedTaskPublicResponse(current)) {
+				if writeDone(service.TaskSummaryForOutput(current)) {
 					return
 				}
 				continue
@@ -163,7 +162,7 @@ func TaskTextEvents(w http.ResponseWriter, r *http.Request, id string) {
 			if !writeDeltas() {
 				return
 			}
-			if writeDone(service.UnifiedTaskPublicResponse(current)) {
+			if writeDone(service.TaskSummaryForOutput(current)) {
 				return
 			}
 		}
@@ -172,7 +171,7 @@ func TaskTextEvents(w http.ResponseWriter, r *http.Request, id string) {
 
 func canvasTextTerminal(status string) bool {
 	switch strings.ToLower(strings.TrimSpace(status)) {
-	case "completed", "failed", "cancelled", "canceled":
+	case "succeeded", "failed", "cancelled", "canceled":
 		return true
 	default:
 		return false

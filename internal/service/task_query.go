@@ -10,8 +10,8 @@ import (
 	"gorm.io/gorm"
 )
 
-// ListTasksPublic 按类型/来源列出当前用户统一任务（公开响应形状）。
-func ListTasksPublic(userID string, types []string, sources []string, limit int) ([]map[string]any, error) {
+// ListTasksPublic 按类型/来源列出当前用户统一任务。
+func ListTasksPublic(userID string, types []string, sources []string, limit int) ([]TaskSummary, error) {
 	userID = strings.TrimSpace(userID)
 	cleanedTypes := cleanTaskQueryValues(types)
 	if len(cleanedTypes) == 0 {
@@ -28,12 +28,10 @@ func ListTasksPublic(userID string, types []string, sources []string, limit int)
 	for _, source := range cleanTaskQueryValues(sources) {
 		wantSources[source] = true
 	}
-	result := make([]map[string]any, 0, len(rows))
-	for i := range rows {
-		item := UnifiedTaskPublicResponse(&rows[i])
+	result := make([]TaskSummary, 0, len(rows))
+	for _, item := range TaskSummariesForOutput(rows) {
 		if len(wantSources) > 0 {
-			src, _ := item["source"].(string)
-			src = strings.TrimSpace(src)
+			src := strings.TrimSpace(item.Source)
 			// 无 source 的历史行仍返回；有 source 时必须命中过滤集。
 			if src != "" && !wantSources[src] {
 				continue
@@ -45,16 +43,12 @@ func ListTasksPublic(userID string, types []string, sources []string, limit int)
 }
 
 // BatchTasksPublic 按 ID 批量读取当前用户统一任务。
-func BatchTasksPublic(userID string, ids []string) ([]map[string]any, error) {
+func BatchTasksPublic(userID string, ids []string) ([]TaskSummary, error) {
 	rows, err := repository.BatchUserTasks(strings.TrimSpace(userID), ids)
 	if err != nil {
 		return nil, err
 	}
-	result := make([]map[string]any, 0, len(rows))
-	for i := range rows {
-		result = append(result, UnifiedTaskPublicResponse(&rows[i]))
-	}
-	return result, nil
+	return TaskSummariesForOutput(rows), nil
 }
 
 // GetUserTask 读取当前用户的统一任务。

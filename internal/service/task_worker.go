@@ -472,7 +472,11 @@ func completeUnifiedTextTask(task *model.Task, owner string, out map[string]inte
 }
 
 func succeedUnifiedTask(task *model.Task, owner string, result map[string]any, progress int) error {
-	raw, err := json.Marshal(result)
+	durable, err := taskResultReferencesOnly(task, result, storeTaskResultMedia)
+	if err != nil {
+		return failUnifiedTask(task, owner, err)
+	}
+	raw, err := json.Marshal(durable)
 	if err != nil {
 		return err
 	}

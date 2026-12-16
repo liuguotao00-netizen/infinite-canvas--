@@ -13,6 +13,7 @@ import { channelIdForActiveModel, withResolvedChannelMode, type AiConfig } from 
 import { useUserStore } from "@/stores/use-user-store";
 import type { ReferenceAudio } from "@/types/media";
 import type { ReferenceImage } from "@/types/image";
+import { mediaFromGenerationTask, type GenerationTask } from "@/services/api/generation-task";
 
 export type CanvasAudioTask = {
     id: string;
@@ -20,6 +21,8 @@ export type CanvasAudioTask = {
     progress?: number;
     url?: string;
     storageKey?: string;
+    outputs?: GenerationTask["outputs"];
+    resultJson?: string;
     mimeType?: string;
     bytes?: number;
     startedAt?: string;
@@ -202,7 +205,7 @@ export async function createCanvasAudioTask(config: AiConfig, prompt: string, op
         input,
     });
     refreshRemoteUser(config);
-    return syncGeneratedAudio(normalizeCanvasAudioTask(created.task as CanvasAudioTask));
+    return syncGeneratedAudio(canvasAudioTaskFromGeneration(created.task));
 }
 
 export async function pollCanvasAudioTaskStatus(taskId: string, signal?: AbortSignal): Promise<CanvasAudioTask> {
@@ -210,15 +213,49 @@ export async function pollCanvasAudioTaskStatus(taskId: string, signal?: AbortSi
     if (!token) throw new Error(LOGIN_REQUIRED_MESSAGE);
     const { fetchGenerationTask } = await import("@/services/api/generation-task");
     const result = await fetchGenerationTask(taskId, token, signal);
-    return syncGeneratedAudio(normalizeCanvasAudioTask(result.task as CanvasAudioTask));
+    return syncGeneratedAudio(canvasAudioTaskFromGeneration(result.task));
+}
+
+function canvasAudioTaskFromGeneration(task: GenerationTask): CanvasAudioTask {
+    const media = mediaFromGenerationTask(task, "audio");
+    const outputs = task.outputs?.length
+        ? task.outputs
+        : media.urls.map((url, outputIndex) => ({
+            outputIndex,
+            mediaType: "audio" as const,
+            url,
+            storageKey: outputIndex === 0 ? media.storageKey : undefined,
+            mimeType: outputIndex === 0 ? media.mimeType : undefined,
+            bytes: outputIndex === 0 ? media.bytes : undefined,
+        }));
+    return {
+        id: task.id,
+        status: task.status,
+        progress: task.progress,
+        url: media.urls[0] || "",
+        storageKey: media.storageKey,
+        outputs,
+        resultJson: task.resultJson,
+        mimeType: media.mimeType,
+        bytes: media.bytes,
+        startedAt: task.startedAt,
+        createdAt: task.createdAt,
+        completedAt: task.completedAt,
+        error: task.error,
+    };
 }
 
 async function syncGeneratedAudio(task: CanvasAudioTask, resultId = task.startedAt): Promise<CanvasAudioTask> {
     task = normalizeCanvasAudioTask(task);
-    const url = task.url || "";
-    if (task.status !== "completed" || !url || task.storageKey) return task;
+    const url = audioTaskURL(task);
+    if (!["succeeded", "completed", "complete", "done", "success"].includes((task.status || "").toLowerCase()) || !url || task.storageKey) return task;
     const media = await autoSyncToCloud(`audio:${task.id}:${resultId}`, () => uploadRemoteMediaToServer(url, "media"));
-    return media ? { ...task, url: media.url, storageKey: media.storageKey, bytes: media.bytes, mimeType: media.mimeType } : task;
+    return media ? { ...task, url: media.url, storageKey: media.storageKey, bytes: media.bytes, mimeType: media.mimeType, outputs: [{ outputIndex: 0, mediaType: "audio" as const, url: media.url, storageKey: media.storageKey, mimeType: media.mimeType, bytes: media.bytes }] } : task;
+}
+
+/** 音频地址只来自 outputs / resultJson。url 只是 sync 写下的缓存。 */
+function audioTaskURL(task: CanvasAudioTask) {
+    return mediaFromGenerationTask({ outputs: task.outputs, resultJson: task.resultJson }, "audio").urls[0] || "";
 }
 
 function assertAudioConfig(config: AiConfig, model: string) {
