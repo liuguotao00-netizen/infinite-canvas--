@@ -7,22 +7,22 @@ import (
 	"mfncanvas/internal/repository"
 )
 
-func ListAssets(q model.Query) (model.AssetList, error) {
+func ListAssets(q model.Query) (model.OfficialAssetList, error) {
 	items, total, err := repository.ListAssets(q)
 	if err != nil {
-		return model.AssetList{}, err
+		return model.OfficialAssetList{}, err
 	}
 	tags, categories, err := repository.ListAssetFilters(q)
 	if err != nil {
-		return model.AssetList{}, err
+		return model.OfficialAssetList{}, err
 	}
-	return model.AssetList{Items: items, Tags: tags, Categories: categories, Total: int(total)}, nil
+	return model.OfficialAssetList{Items: items, Tags: tags, Categories: categories, Total: int(total)}, nil
 }
 
-func SaveAsset(item model.Asset) (model.Asset, error) {
+func SaveAsset(item model.OfficialAsset) (model.OfficialAsset, error) {
 	now := time.Now().Format(time.RFC3339)
 	if item.Type == "" {
-		item.Type = model.AssetTypeText
+		item.Type = model.OfficialAssetTypeText
 	}
 	if item.ID == "" {
 		item.ID = newID("asset")
@@ -30,7 +30,7 @@ func SaveAsset(item model.Asset) (model.Asset, error) {
 	}
 	item.UpdatedAt = now
 	if item.CoverURL == "" {
-		item.CoverURL = assetCoverURL(item)
+		item.CoverURL = officialAssetCoverURL(item)
 	}
 	return repository.SaveAsset(item)
 }
@@ -39,11 +39,11 @@ func DeleteAsset(id string) error {
 	return repository.DeleteAsset(id)
 }
 
-func assetCoverURL(item model.Asset) string {
+func officialAssetCoverURL(item model.OfficialAsset) string {
 	if item.CoverURL != "" {
 		return item.CoverURL
 	}
-	if item.Type == model.AssetTypeImage {
+	if item.Type == model.OfficialAssetTypeImage {
 		return item.URL
 	}
 	return ""

@@ -27,7 +27,7 @@ func AdminAssets(w http.ResponseWriter, r *http.Request) {
 }
 
 func AdminSaveAsset(w http.ResponseWriter, r *http.Request) {
-	var item model.Asset
+	var item model.OfficialAsset
 	_ = json.NewDecoder(r.Body).Decode(&item)
 	result, err := service.SaveAsset(item)
 	if err != nil {

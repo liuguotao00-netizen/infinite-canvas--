@@ -4,29 +4,30 @@ import (
 	"errors"
 
 	"mfncanvas/internal/model"
+
 	"gorm.io/gorm"
 )
 
-// ListAssets 按查询条件返回素材分页列表。
-func ListAssets(q model.Query) ([]model.Asset, int64, error) {
+// ListAssets 按查询条件返回公开素材分页列表。
+func ListAssets(q model.Query) ([]model.OfficialAsset, int64, error) {
 	db, err := DB()
 	if err != nil {
 		return nil, 0, err
 	}
 	q.Normalize()
-	tx := applyAssetFilters(db.Model(&model.Asset{}), q)
+	tx := applyAssetFilters(db.Model(&model.OfficialAsset{}), q)
 
 	var total int64
 	if err := tx.Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
 
-	var items []model.Asset
+	var items []model.OfficialAsset
 	err = tx.Order("updated_at desc").Offset(q.Offset()).Limit(q.PageSize).Find(&items).Error
 	return items, total, err
 }
 
-// ListAssetFilters 返回当前素材查询条件下的全部标签和分类。
+// ListAssetFilters 返回当前公开素材查询条件下的全部标签和分类。
 func ListAssetFilters(q model.Query) ([]string, []string, error) {
 	db, err := DB()
 	if err != nil {
@@ -35,9 +36,9 @@ func ListAssetFilters(q model.Query) ([]string, []string, error) {
 	q.Normalize()
 	q.Tags = nil
 	q.Category = ""
-	tx := applyAssetFilters(db.Model(&model.Asset{}), q)
+	tx := applyAssetFilters(db.Model(&model.OfficialAsset{}), q)
 
-	var items []model.Asset
+	var items []model.OfficialAsset
 	if err := tx.Select("tags", "category").Find(&items).Error; err != nil {
 		return nil, nil, err
 	}
@@ -52,13 +53,13 @@ func ListAssetFilters(q model.Query) ([]string, []string, error) {
 	return assetTagsFromItems(items), categories, nil
 }
 
-// SaveAsset 保存素材，并在更新时保留原创建时间。
-func SaveAsset(item model.Asset) (model.Asset, error) {
+// SaveAsset 保存公开素材，并在更新时保留原创建时间。
+func SaveAsset(item model.OfficialAsset) (model.OfficialAsset, error) {
 	db, err := DB()
 	if err != nil {
 		return item, err
 	}
-	if saved, ok, err := findAsset(db, item.ID); err != nil {
+	if saved, ok, err := findOfficialAsset(db, item.ID); err != nil {
 		return item, err
 	} else if ok && item.CreatedAt == "" {
 		item.CreatedAt = saved.CreatedAt
@@ -66,16 +67,15 @@ func SaveAsset(item model.Asset) (model.Asset, error) {
 	return item, db.Save(&item).Error
 }
 
-// DeleteAsset 删除指定素材。
+// DeleteAsset 删除指定公开素材。
 func DeleteAsset(id string) error {
 	db, err := DB()
 	if err != nil {
 		return err
 	}
-	return db.Delete(&model.Asset{}, "id = ?", id).Error
+	return db.Delete(&model.OfficialAsset{}, "id = ?", id).Error
 }
 
-// applyAssetFilters 应用素材列表的搜索条件。
 func applyAssetFilters(tx *gorm.DB, q model.Query) *gorm.DB {
 	if q.Keyword != "" {
 		like := "%" + q.Keyword + "%"
@@ -94,17 +94,15 @@ func applyAssetFilters(tx *gorm.DB, q model.Query) *gorm.DB {
 	return applyAssetTagsFilter(tx, q.Tags)
 }
 
-// findAsset 根据 ID 查询素材。
-func findAsset(db *gorm.DB, id string) (model.Asset, bool, error) {
-	item := model.Asset{}
+func findOfficialAsset(db *gorm.DB, id string) (model.OfficialAsset, bool, error) {
+	item := model.OfficialAsset{}
 	err := db.Where("id = ?", id).First(&item).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return model.Asset{}, false, nil
+		return model.OfficialAsset{}, false, nil
 	}
 	return item, err == nil, err
 }
 
-// applyAssetTagsFilter 应用 JSON 标签条件。
 func applyAssetTagsFilter(tx *gorm.DB, tags []string) *gorm.DB {
 	if len(tags) == 0 {
 		return tx
@@ -116,7 +114,7 @@ func applyAssetTagsFilter(tx *gorm.DB, tags []string) *gorm.DB {
 	return tx.Where(condition)
 }
 
-func assetTagsFromItems(items []model.Asset) []string {
+func assetTagsFromItems(items []model.OfficialAsset) []string {
 	seen := map[string]bool{}
 	tags := []string{}
 	for _, item := range items {
@@ -130,7 +128,6 @@ func assetTagsFromItems(items []model.Asset) []string {
 	return tags
 }
 
-// assetJSONTagsContains 返回素材 tags 的 JSON 包含条件。
 func assetJSONTagsContains(tx *gorm.DB) string {
 	switch tx.Dialector.Name() {
 	case "mysql":
@@ -142,7 +139,6 @@ func assetJSONTagsContains(tx *gorm.DB) string {
 	}
 }
 
-// isActiveAssetOption 判断素材筛选项有效状态。
 func isActiveAssetOption(value string) bool {
 	return value != "" && value != "全部" && value != "all"
 }

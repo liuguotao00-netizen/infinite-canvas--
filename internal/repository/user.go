@@ -52,6 +52,48 @@ func HasAdmin() (bool, error) {
 	return total > 0, err
 }
 
+// UserIDsMatchingKeyword 按用户名/手机号模糊匹配，返回最多 limit 个用户 ID。
+func UserIDsMatchingKeyword(keyword string, limit int) ([]string, error) {
+	keyword = strings.TrimSpace(keyword)
+	if keyword == "" {
+		return nil, nil
+	}
+	if limit <= 0 {
+		limit = 50
+	}
+	db, err := DB()
+	if err != nil {
+		return nil, err
+	}
+	like := "%" + keyword + "%"
+	var ids []string
+	err = db.Model(&model.User{}).
+		Where("id = ? OR username LIKE ? OR phone LIKE ?", keyword, like, like).
+		Limit(limit).
+		Pluck("id", &ids).Error
+	return ids, err
+}
+
+// UsersByIDs 按 ID 批量取用户，供管理端解析显示名。
+func UsersByIDs(ids []string) (map[string]model.User, error) {
+	result := map[string]model.User{}
+	if len(ids) == 0 {
+		return result, nil
+	}
+	db, err := DB()
+	if err != nil {
+		return nil, err
+	}
+	var users []model.User
+	if err := db.Select("id", "username", "extra").Where("id IN ?", ids).Find(&users).Error; err != nil {
+		return nil, err
+	}
+	for _, user := range users {
+		result[user.ID] = user
+	}
+	return result, nil
+}
+
 // GetUserByID 根据 ID 查询用户。
 func GetUserByID(id string) (model.User, bool, error) {
 	db, err := DB()

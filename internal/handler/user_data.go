@@ -32,22 +32,48 @@ func SaveUserModelConfig(w http.ResponseWriter, r *http.Request) {
 	OK(w, config)
 }
 
-func DeleteUserCanvasProjects(w http.ResponseWriter, r *http.Request) {
-	var request struct {
-		IDs []string `json:"ids"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&request); err != nil ||
-		len(request.IDs) == 0 {
-		Fail(w, "画布项目参数无效")
+func UserDataSnapshot(w http.ResponseWriter, r *http.Request) {
+	snapshot, err := service.CurrentUserDataSnapshot(r.Context())
+	if err != nil {
+		FailError(w, err)
 		return
 	}
-	if err := service.DeleteCurrentUserCanvasProjects(
-		r.Context(),
-		request.IDs,
-	); err != nil {
-		Fail(w, err.Error())
-		return
-	}
-	OK(w, map[string]bool{"deleted": true})
+	OK(w, snapshot)
 }
 
+func CanvasProjectSyncStatus(w http.ResponseWriter, r *http.Request, canvasID string) {
+	status, err := service.CanvasSyncStatus(r.Context(), canvasID)
+	if err != nil {
+		FailError(w, err)
+		return
+	}
+	OK(w, status)
+}
+
+func ChangeCanvasEditLease(w http.ResponseWriter, r *http.Request, canvasID string) {
+	var req service.CanvasEditLeaseRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		Fail(w, "租约参数无效")
+		return
+	}
+	result, err := service.ChangeCanvasEditLease(r.Context(), canvasID, req)
+	if err != nil {
+		FailError(w, err)
+		return
+	}
+	OK(w, result)
+}
+
+func ApplyCanvasOperations(w http.ResponseWriter, r *http.Request, canvasID string) {
+	var req service.CanvasOperationsRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		Fail(w, "画布操作参数无效")
+		return
+	}
+	result, err := service.ApplyCanvasOperations(r.Context(), canvasID, req)
+	if err != nil {
+		FailError(w, err)
+		return
+	}
+	OK(w, result)
+}
