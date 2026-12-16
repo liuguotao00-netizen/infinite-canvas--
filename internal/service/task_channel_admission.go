@@ -281,7 +281,11 @@ func providerConfigOptionValue(value any) string {
 func quoteInput(intent ModelRequestIntent, modelKey string) map[string]any {
 	config := make(map[string]any, len(intent.Options)+1)
 	for key, value := range intent.Options {
-		config[key] = value
+		if isCapabilityOptionFor(intent.Capability, key) {
+			config[key] = normalizedScalar(value)
+		} else {
+			config[key] = value
+		}
 	}
 	config["model"] = modelKey
 	input := map[string]any{"mode": intent.Capability, "config": config}
