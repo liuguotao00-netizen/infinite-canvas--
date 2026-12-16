@@ -12,8 +12,9 @@ description: 画布本地存储、节点结构、媒体文件与清理机制
 当前画布项目主要保存在浏览器本地（IndexedDB 库名 `mfncanvas`）。**硬切为账号隔离**（`scope` 为用户 ID 或 `guest`；团队预留读 `workspaceTeamId`，未接入前恒空）。不迁移旧键。
 
 - 画布 / 素材 / 插件等 Zustand 状态：`storeName=app_state`，经 `localForageStorageForScope`，键形如 `mfncanvas:canvas_store:user:<scope>`。
-- 图片 Blob：`storeName=image_files`，键形如 `image:<scope>:<nanoid>`。
+- 图片 Blob：`storeName=image_files`，键形如 `image:<scope>:<nanoid>`（亦作云端上传幂等键）。
 - 视频等媒体 Blob：`storeName=media_files`，键形如 `file:<scope>:<nanoid>`。
+- 云端真相源：`resource:{id}`（`/api/resources/{id}/file`）；用户上传与生成均硬切写入 Resource，不再新写 `server:`。
 - 生图/生视频日志、工作流草稿、游客 Skill、图片预览：裸 localforage 实例，业务键前缀 `<scope>:<bareKey>`。
 
 画布 JSON 不直接长期保存大体积 base64 图片或视频。图片节点、视频节点、助手图片和素材媒体只保存展示 URL、`storageKey` 和元信息，真实 Blob 通过 `storageKey` 读取。
@@ -28,6 +29,7 @@ type CanvasProject = {
   title: string;
   createdAt: string;
   updatedAt: string;
+  revision?: number;
   nodes: CanvasNodeData[];
   connections: CanvasConnection[];
   chatSessions: CanvasAssistantSession[];
@@ -42,12 +44,17 @@ type CanvasProject = {
 - `id`：画布项目 ID，当前前端生成。
 - `title`：画布名称。
 - `createdAt` / `updatedAt`：ISO 字符串。
+- `revision`：云端版本；ops journal 的 `baseRevision` 来源。
 - `nodes`：画布节点列表。
 - `connections`：节点连线列表。
 - `chatSessions`：右侧 Agent 会话。
 - `activeChatId`：当前选中的助手会话 ID。
 - `backgroundMode`：画布背景模式。
-- `viewport`：视口变换，`x/y` 是屏幕平移，`k` 是缩放比例。
+- `viewport`：视口变换（仅本地，不进云端 ops）。
+
+## 远端同步合同（L3）
+
+登录后由 `user-data-sync` 建立会话：`GET /api/v1/user-data/snapshot` 建基线；编辑入 scoped journal；`saveRemoteUserDataNow` 顺序为媒体 ensure → 素材 upsert → `POST /api/v1/canvas/projects/:id/operations`（细粒度 ops + revision）。租约见 `edit-lease` / `sync-status`。硬切后已移除整包 `POST /canvas/projects` 与 `/sync`，只认 `/operations`。
 
 ## 节点结构
 

@@ -29,7 +29,8 @@ description: 当前后端主要数据表与字段说明
 - **`tasks`**、**`route_attempts`**、**`task_logs`**、**`task_text_deltas`**（统一运行态：图/视/音/文）
 - `billing_orders`、`payment_orders`、`payment_notifications`、`payment_provider_configs`、`payment_reconciliation_runs`、`payment_reconciliation_items`
 - `video_generation_logs`、`image_generation_logs`（创作台成果历史，非轮询表）
-- `canvas_projects`、`user_configs`、`user_assets`、`assets`、`storage_objects` 及存储/配额相关表
+- `canvas_projects`、`canvas_edit_leases`、`canvas_mutation_receipts`、`user_configs`、`assets`、`asset_folders`、`official_assets`
+- **`resources`**（媒体真相源）及存储/配额相关表（遗留 `storage_objects` 表若仍存在于库中则忽略，代码已不再迁移/读写）
 - `comfy_bridges`、`comfy_bridge_requests`
 - `prompts`、`prompt_categories`、`agent_skills`、`agent_skill_files`、`creative_workflows`
 - `settings`、`banner_announcements`、`admin_audit_events`、`teams`、`user_groups` 等
@@ -74,34 +75,68 @@ description: 当前后端主要数据表与字段说明
 | `created_at` | string | 创建时间 |
 | `updated_at` | string | 更新时间 |
 
-### user_assets
+### assets
 
-用户素材表。画布素材列表通过 `/api/v1/assets` 读写，按用户隔离。
+用户素材目录（个人库）。完整客户端 Asset JSON 在 `payload`。回收站是 `status=archived`，不是独立表。生成任务成功时由后端 `registerGenerationAssets` 写入 `generation_`+sha256 行。
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
 | `id` | string | 主键 |
 | `user_id` | string | 所属用户 |
-| `kind` | string | 素材类型 |
+| `folder_id` | string | 自定义文件夹，空为未分类 |
+| `kind` | string | text / image / video / audio |
 | `title` | string | 标题 |
 | `cover_url` | string | 封面 |
-| `category` | string | 分类 |
+| `category` | string | 业务分类（生成默认 material） |
+| `status` | string | confirmed 默认；archived 为回收站 |
 | `tags` | json | 标签 |
-| `payload` | text | 业务 JSON |
+| `payload` | text | 客户端 Asset JSON |
 | `created_at` | string | 创建时间 |
-| `updated_at` | string | 更新时间 |
+| `updated_at` | string | 更新时间；进回收站时刷新，用于到期清理 |
 
-### storage_objects
+### asset_folders
 
-S3/R2 与 WebDAV 共用的媒体文件索引表，不保存画布、素材列表或生成记录。
+用户素材库一层自定义文件夹。
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
-| `id` | string | 文件 ID，前端存储 key 使用 `server:<id>` |
+| `id` | string | 主键 |
+| `user_id` | string | 所属用户 |
+| `name` | string | 显示名 |
+| `name_key` | string | 同用户小写唯一 |
+| `position` | int | 排序 |
+| `created_at` | string | 创建时间 |
+| `updated_at` | string | 更新时间 |
+
+### resources
+
+用户媒体与生成结果的云端真相源（硬切）。前端键为 `resource:{id}`，经 `/api/resources/{id}/file` 取回；配额 `usedBytes` 汇总本表 `status=ready` 的 `size`。
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `id` | string | 资源 ID |
+| `user_id` | string | 所属用户 |
+| `kind` | string | image / video / audio / file 等 |
+| `status` | string | pending / ready / failed / deleted |
+| `provider` | string | local 或云厂商 |
+| `object_key` | string | 对象路径 |
+| `public_url` | string | 可选公开 URL |
+| `mime_type` | string | MIME |
+| `size` | number | 字节数（配额） |
+| `upload_key` | string\|null | 幂等键（`X-Idempotency-Key`） |
+| `created_at` / `updated_at` | time | 时间戳 |
+
+### storage_objects（已下线）
+
+遗留媒体索引表；**硬切后不再 AutoMigrate / 读写**。管理端列表、用量与删除只认 `resources` + `resource_deletion_jobs`。库中旧表可手工丢弃。
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `id` | string | 历史文件 ID；旧前端键曾用 `server:<id>` |
 | `provider_id` | string | 创建文件时使用的 S3/R2 或 WebDAV Provider ID |
 | `bucket` | string | S3/R2 Bucket；WebDAV 为空 |
 | `object_key` | string | Provider 内相对对象路径，格式一般为 `{pathPrefix}/{userId}/{yyyy/mm/dd}/{id}{ext}`；用户占用统计与管理端展示均以此为准 |
-| `public_url` | string | S3/R2 可选公开地址；WebDAV 为空并通过 `/api/files/:id/content` 读取 |
+| `public_url` | string | 历史字段；新媒体读回走 `/api/resources/:id/file` |
 | `mime_type` | string | 媒体 MIME 类型 |
 | `bytes` | number | 文件字节数；用户在线占用 = 按 `created_by` 对未删除记录求和 |
 | `width` | number | 预留字段，当前上传链路未写入，默认 `0` |
@@ -167,21 +202,21 @@ S3/R2 与 WebDAV 共用的媒体文件索引表，不保存画布、素材列表
 
 后台保存系统 Skill 时会在同一数据库事务中替换该 Skill 的附属目录记录；普通用户 Skill 仍然只允许单文件内容，不写入本表。Agent 只在当前激活的系统 Skill 明确引用附属文件时按路径读取，不会把整个目录每轮注入模型上下文。
 
-### assets
+### official_assets
 
-素材表。当前用于后台素材库。
+管理端公开素材库（原表名 `assets` 已让给个人库）。
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
 | `id` | string | 主键 |
 | `title` | string | 标题 |
-| `type` | string | 素材类型：`text`、`image`、`video` 等 |
+| `type` | string | 素材类型：`text`、`image` 等 |
 | `cover_url` | string | 封面图 |
 | `tags` | json | 标签列表 |
 | `category` | string | 分类标识 |
 | `description` | string | 描述 |
 | `content` | text | 文本或 Markdown 内容 |
-| `url` | string | 图片、视频等媒体地址 |
+| `url` | string | 图片等媒体地址 |
 | `created_at` | string | 创建时间 |
 | `updated_at` | string | 更新时间 |
 
@@ -282,18 +317,46 @@ Bridge 持久化请求队列表。普通执行请求由服务端按设备分配�
 
 ### canvas_projects
 
-画布项目表。一条画布项目对应一行，完整项目 JSON 保存在 `project_data`，包含节点、连线、聊天会话、画布设置和视口；不拆节点表。
+画布项目表。一条画布项目对应一行，完整项目 JSON 保存在 `project_data`，包含节点、连线、聊天会话、画布设置和视口；不拆节点表。  
+**写入真相路径**：`POST /api/v1/canvas/projects/:id/operations`（journal ops + `baseRevision`）；旧整包 `POST /canvas/projects` 与 `/sync` 已硬切移除。
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
 | `user_id` | string | 所属用户，与 `id` 组成主键 |
 | `id` | string | 画布项目 ID |
 | `project_data` | text | 完整 `CanvasProject` JSON |
+| `revision` | int64 | 云端版本；ops 冲突检测用，默认 `1` |
 | `created_at` | string | 项目创建时间 |
 | `updated_at` | string | 项目更新时间 |
 | `deleted_at` | string | 软删除时间，空字符串表示未删除；超过 7 天由启动时和每天定时任务物理清理 |
 
 索引：`idx_canvas_projects_user_deleted_updated (user_id, deleted_at, updated_at)`、`idx_canvas_projects_deleted_at (deleted_at)`
+
+### canvas_edit_leases
+
+节点级编辑租约（影策同构）。`POST .../edit-lease` 获取/续期/释放；提交 ops 可附带 `editProofs`。
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `user_id` | string | 主键之一 |
+| `canvas_id` | string | 画布 ID |
+| `node_id` | string | 节点 ID |
+| `session_id` | string | 浏览器会话 |
+| `token` | string | 租约令牌 |
+| `expires_at` | time | 过期时间 |
+
+### canvas_mutation_receipts
+
+ops `mutationId` 幂等回执；相同 mutation 重放返回缓存结果，不二次改文档。
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `id` | string | 主键 |
+| `user_id` / `canvas_id` / `mutation_id` | string | 唯一身份 |
+| `payload_digest` | string | 请求摘要 |
+| `result_json` | text | 成功响应缓存 |
+| `revision` | int64 | 落库后 revision |
+| `created_at` | time | 创建时间 |
 
 
 ### settings
@@ -309,7 +372,7 @@ Bridge 持久化请求队列表。普通执行请求由服务端按设备分配�
 
 `public.value` 常放前端展示和可公开读取的配置，例如模型列表、登录开关等。  
 `private.value` 常放渠道密钥、登录密钥、后台内部开关等。
-`private.value.storage.autoSyncAllAssets` 为“全部素材云端同步”开关，默认 `false`，控制前端新增媒体和生成结果的自动转存；使用现有配置 JSON 保存，不增加数据表。
+用户媒体与生成结果硬切以表 `resources`（`resource:{id}`）为真相源；配额 `usedBytes` 汇总 `resources.size`（playback 副本不计）。`storage_objects` / `server:` 不再作为新写入路径。补传队列为 `resource_offload_jobs`。原 `autoSyncAllAssets` 配置项废弃（前端恒云端优先）。无匿名上传。
 
 当前系统设置接口会按后端结构体序列化和反序列化已知字段；数据库 JSON 中额外存在的旧字段会被忽略。
 
