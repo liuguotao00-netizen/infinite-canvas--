@@ -7,7 +7,6 @@ export type UserConfigPayload = {
     syncCapabilities?: {
         userData?: boolean;
         workflows?: boolean;
-        assets?: boolean;
     };
 };
 
@@ -37,50 +36,11 @@ export type UserStorageUsage = {
         assetLimit: number;
     };
     task: { bytes: number; bytesLimit: number; count: number; countLimit: number };
+    recycleBinRetentionDays?: number;
 };
 
 export async function fetchUserStorageUsage(token: string) {
     return apiGet<UserStorageUsage>("/api/v1/storage/usage", undefined, token);
-}
-
-export type UserAssetRow = {
-    id: string;
-    kind: string;
-    title: string;
-    coverUrl?: string;
-    category?: string;
-    tags?: string[];
-    payload: string;
-    createdAt: string;
-    updatedAt: string;
-};
-
-export async function fetchUserAssets(token: string, pageSize = 2000) {
-    return apiGet<{ items: UserAssetRow[]; total: number }>("/api/v1/assets", { pageSize }, token);
-}
-
-export async function saveUserAssetRow(token: string, body: {
-    id?: string;
-    kind: string;
-    title: string;
-    coverUrl?: string;
-    category?: string;
-    tags?: string[];
-    payload: unknown;
-}) {
-    let payload: unknown = body.payload;
-    if (typeof payload === "string") {
-        try {
-            payload = JSON.parse(payload);
-        } catch {
-            payload = { raw: payload };
-        }
-    }
-    return apiPost<UserAssetRow>("/api/v1/assets", { ...body, payload }, token);
-}
-
-export async function deleteUserAssetRows(token: string, ids: string[]) {
-    return apiPost<{ deleted: boolean }>("/api/v1/assets/delete", { ids }, token);
 }
 
 export async function syncUserModelConfig(token: string, config: AiConfig) {

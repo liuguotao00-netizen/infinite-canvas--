@@ -80,9 +80,16 @@ export type PluginTextRequest = {
     onDelta?: (text: string) => void;
 };
 
+export type PluginStorage = {
+    get<T>(key: string): Promise<T | null>;
+    set<T>(key: string, value: T): Promise<void>;
+    remove(key: string): Promise<void>;
+};
+
 export type PluginHostContext = {
     manifest: PluginManifest;
     permissions?: ReadonlySet<string>;
+    storage?: PluginStorage;
     config: Readonly<PluginInstallation["config"]>;
     services?: {
         ai?: {

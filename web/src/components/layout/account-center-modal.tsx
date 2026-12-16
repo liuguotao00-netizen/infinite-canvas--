@@ -1,6 +1,6 @@
 "use client";
 
-import { App, Avatar, Modal } from "antd";
+import { App, Avatar, Button, Modal } from "antd";
 import {
     History,
     Keyboard,
@@ -58,10 +58,10 @@ const navItems: NavItem[] = [
 export function AccountCenterModal() {
     const { modal } = App.useApp();
     const router = useRouter();
+    const closeAccountCenter = useAccountCenterStore((state) => state.closeAccountCenter);
     const open = useAccountCenterStore((state) => state.open);
     const section = useAccountCenterStore((state) => state.section);
     const shortcutsHandler = useAccountCenterStore((state) => state.shortcutsHandler);
-    const closeAccountCenter = useAccountCenterStore((state) => state.closeAccountCenter);
     const setSection = useAccountCenterStore((state) => state.setSection);
     const setConfigDialogOpen = useConfigStore((state) => state.setConfigDialogOpen);
     const theme = useThemeStore((state) => state.theme);
@@ -224,6 +224,27 @@ export function AccountCenterModal() {
                                                     账号文件已超额，宽限期至 {storageUsage.readOnlyAt ? formatMembershipEndsAt(storageUsage.readOnlyAt) : "到期"} 后将只读。
                                                 </p>
                                             ) : null}
+                                            <div className="mt-2 flex flex-wrap gap-2">
+                                                <Button
+                                                    size="small"
+                                                    onClick={() => {
+                                                        closeAccountCenter();
+                                                        router.push("/assets");
+                                                    }}
+                                                >
+                                                    清理素材
+                                                </Button>
+                                                <Button
+                                                    size="small"
+                                                    type="primary"
+                                                    onClick={() => {
+                                                        closeAccountCenter();
+                                                        router.push("/recharge?tab=storage");
+                                                    }}
+                                                >
+                                                    购买空间
+                                                </Button>
+                                            </div>
                                         </div>
                                     </div>
                                 </div>

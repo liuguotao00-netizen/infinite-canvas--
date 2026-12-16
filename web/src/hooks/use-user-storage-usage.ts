@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 
+import { STORAGE_USAGE_REFRESH_EVENT } from "@/components/layout/storage-limit-notice";
 import { fetchUserStorageUsage, type UserStorageUsage } from "@/services/api/user-config";
 import { useUserStore } from "@/stores/use-user-store";
 
@@ -62,6 +63,13 @@ export function useUserStorageUsage(enabled = true) {
         }
         void refresh();
     }, [enabled, refresh, token]);
+
+    useEffect(() => {
+        if (!enabled) return;
+        const onRefresh = () => void refresh();
+        window.addEventListener(STORAGE_USAGE_REFRESH_EVENT, onRefresh);
+        return () => window.removeEventListener(STORAGE_USAGE_REFRESH_EVENT, onRefresh);
+    }, [enabled, refresh]);
 
     return { usage, loading, refresh };
 }

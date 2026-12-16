@@ -12,6 +12,7 @@ import { defaultConfig, useConfigStore, type AiConfig } from "@/stores/use-confi
 import { useUserStore } from "@/stores/use-user-store";
 import { usePluginStore } from "@/stores/use-plugin-store";
 import { fetchPluginRuntimeState } from "@/services/api/plugins";
+import { listRegisteredPlugins } from "@/lib/plugins/plugin-registry";
 import "@/lib/plugins/builtin";
 
 export function ClientRootInit({ children }: { children: ReactNode }) {
@@ -52,8 +53,14 @@ export function ClientRootInit({ children }: { children: ReactNode }) {
         void fetchPluginRuntimeState(token)
             .then((payload) => {
                 if (canceled) return;
-                usePluginStore.getState().setRuntimeStatuses(payload.statuses || {});
-                usePluginStore.getState().setPluginStates(payload.states || {});
+                const store = usePluginStore.getState();
+                store.setRuntimeStatuses(payload.statuses || {});
+                store.setPluginStates(payload.states || {});
+                for (const plugin of listRegisteredPlugins()) {
+                    store.ensurePlugin(plugin.manifest);
+                    const enabled = payload.states?.[plugin.manifest.id]?.effectiveEnabled;
+                    if (typeof enabled === "boolean") store.setEnabled(plugin.manifest.id, enabled);
+                }
             })
             .catch(() => {});
         return () => {

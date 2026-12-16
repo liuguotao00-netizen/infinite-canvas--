@@ -6,7 +6,7 @@ import { App, Button, Card, Col, Form, Popconfirm, Row, Select, Space, Tag, Typo
 import dayjs from "dayjs";
 import { useEffect, useState } from "react";
 
-import { cancelAdminOffloadJob, fetchAdminOffloadJobs, type AdminStorageOffloadJob } from "@/services/api/admin";
+import { cancelAdminOffloadJob, fetchAdminOffloadJobs, type AdminResourceOffloadJob } from "@/services/api/admin";
 import { useUserStore } from "@/stores/use-user-store";
 
 const statusOptions = [
@@ -34,7 +34,7 @@ function formatTime(value: string) {
 export default function AdminOffloadJobsPage() {
     const token = useUserStore((state) => state.token);
     const { message } = App.useApp();
-    const [items, setItems] = useState<AdminStorageOffloadJob[]>([]);
+    const [items, setItems] = useState<AdminResourceOffloadJob[]>([]);
     const [status, setStatus] = useState("");
     const [page, setPage] = useState(1);
     const [pageSize, setPageSize] = useState(20);
@@ -79,8 +79,9 @@ export default function AdminOffloadJobsPage() {
         }
     };
 
-    const columns: ProColumns<AdminStorageOffloadJob>[] = [
+    const columns: ProColumns<AdminResourceOffloadJob>[] = [
         { title: "任务 ID", dataIndex: "id", width: 180, ellipsis: true },
+        { title: "资源 ID", dataIndex: "resourceId", width: 180, ellipsis: true },
         { title: "用户 ID", dataIndex: "userId", width: 180, ellipsis: true },
         {
             title: "状态",
@@ -150,7 +151,7 @@ export default function AdminOffloadJobsPage() {
                         </Row>
                     </Form>
                 </Card>
-                <ProTable<AdminStorageOffloadJob>
+                <ProTable<AdminResourceOffloadJob>
                     rowKey="id"
                     loading={loading}
                     dataSource={items}

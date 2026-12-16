@@ -6,6 +6,16 @@ export type ChunkUploadedObject = {
     storageKey: string;
     bytes: number;
     mimeType: string;
+    width?: number;
+    height?: number;
+    durationMs?: number;
+};
+
+export type UploadMediaMeta = {
+    width?: number;
+    height?: number;
+    durationMs?: number;
+    idempotencyKey?: string;
 };
 
 type ApiEnvelope<T> = { code?: number; msg?: string; data?: T };
@@ -14,13 +24,23 @@ export function shouldUseChunkUpload(size: number) {
     return size >= CHUNK_THRESHOLD;
 }
 
-export async function uploadBlobViaServer(blob: Blob, filename: string, token: string): Promise<ChunkUploadedObject> {
+export async function uploadBlobViaServer(
+    blob: Blob,
+    filename: string,
+    token: string,
+    options?: UploadMediaMeta,
+): Promise<ChunkUploadedObject> {
+    const headers: Record<string, string> = { Authorization: `Bearer ${token}` };
+    if (options?.idempotencyKey) headers["X-Idempotency-Key"] = options.idempotencyKey;
     if (shouldUseChunkUpload(blob.size)) {
-        return uploadBlobInChunks(blob, filename, blob.type || "application/octet-stream", token);
+        return uploadBlobInChunks(blob, filename, blob.type || "application/octet-stream", token, options);
     }
     const formData = new FormData();
     formData.append("file", blob, filename);
-    const response = await fetch("/api/v1/files", { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: formData });
+    if (options?.width && options.width > 0) formData.append("width", String(Math.round(options.width)));
+    if (options?.height && options.height > 0) formData.append("height", String(Math.round(options.height)));
+    if (options?.durationMs && options.durationMs > 0) formData.append("durationMs", String(Math.round(options.durationMs)));
+    const response = await fetch("/api/v1/files", { method: "POST", headers, body: formData });
     const payload = (await response.json().catch(() => null)) as ApiEnvelope<ChunkUploadedObject> | null;
     if (!response.ok || payload?.code !== 0 || !payload.data) {
         throw new Error(payload?.msg || "服务端上传失败");
@@ -28,11 +48,19 @@ export async function uploadBlobViaServer(blob: Blob, filename: string, token: s
     return payload.data;
 }
 
-async function uploadBlobInChunks(blob: Blob, filename: string, contentType: string, token: string): Promise<ChunkUploadedObject> {
+async function uploadBlobInChunks(blob: Blob, filename: string, contentType: string, token: string, options?: UploadMediaMeta) {
+    const auth = { Authorization: `Bearer ${token}` };
     const createRes = await fetch("/api/v1/uploads", {
         method: "POST",
-        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ size: blob.size, filename, contentType }),
+        headers: { ...auth, "Content-Type": "application/json" },
+        body: JSON.stringify({
+            size: blob.size,
+            filename,
+            contentType,
+            width: options?.width || 0,
+            height: options?.height || 0,
+            durationMs: options?.durationMs || 0,
+        }),
     });
     const createPayload = (await createRes.json().catch(() => null)) as ApiEnvelope<{
         uploadId: string;
@@ -49,7 +77,7 @@ async function uploadBlobInChunks(blob: Blob, filename: string, contentType: str
         const chunk = blob.slice(start, end);
         const putRes = await fetch(`/api/v1/uploads/${encodeURIComponent(uploadId)}/chunks/${index}`, {
             method: "PUT",
-            headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/octet-stream" },
+            headers: { ...auth, "Content-Type": "application/octet-stream" },
             body: chunk,
         });
         const putPayload = (await putRes.json().catch(() => null)) as ApiEnvelope<unknown> | null;
@@ -57,9 +85,11 @@ async function uploadBlobInChunks(blob: Blob, filename: string, contentType: str
             throw new Error(putPayload?.msg || `分片 ${index + 1}/${chunkCount} 上传失败`);
         }
     }
+    const completeHeaders: Record<string, string> = { ...auth };
+    if (options?.idempotencyKey) completeHeaders["X-Idempotency-Key"] = options.idempotencyKey;
     const completeRes = await fetch(`/api/v1/uploads/${encodeURIComponent(uploadId)}/complete`, {
         method: "POST",
-        headers: { Authorization: `Bearer ${token}` },
+        headers: completeHeaders,
     });
     const completePayload = (await completeRes.json().catch(() => null)) as ApiEnvelope<ChunkUploadedObject> | null;
     if (!completeRes.ok || completePayload?.code !== 0 || !completePayload.data) {

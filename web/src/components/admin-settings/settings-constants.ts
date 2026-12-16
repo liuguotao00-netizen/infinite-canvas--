@@ -29,11 +29,9 @@ export const emptySettings: AdminSettings = {
         auth: { sms: emptySmsAuth() },
         storage: {
             mode: "server_local",
-            allowUserGlobalProvider: false,
             serverPublicBaseUrl: "",
             localOffloadBudgetBytes: 0,
             offloadEnabled: true,
-            autoSyncAllAssets: false,
             providers: [],
             capacityCheck: { enabled: false, cron: "0 */6 * * *" },
             capacityLimitBytes: 9 * 1024 * 1024 * 1024,
@@ -51,8 +49,8 @@ export const emptySettings: AdminSettings = {
                 taskCount: 20000,
                 apiCallLogCount: 100000,
                 recycleBinRetentionDays: 30,
-                agentHistoryMB: 64,
-                agentHistoryGlobalMB: 4096,
+                agentHistoryMB: 256,
+                agentHistoryGlobalMB: 8192,
             },
             storage: {
                 transferTimeoutSeconds: 120,

@@ -4,12 +4,15 @@ import { App, Card, Col, Input, Row, Space, Switch, Tag, Typography } from "antd
 import { PlugZap, RefreshCw, Search } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
+import { getRegisteredPlugin } from "@/lib/plugins/plugin-registry";
+import type { PluginField } from "@/lib/plugins/plugin-types";
 import {
     fetchUserPlugins,
     setUserPluginEnabled,
     type UserBackendPlugin,
     type UserPluginState,
 } from "@/services/api/user-plugins";
+import { usePluginStore } from "@/stores/use-plugin-store";
 import { useUserStore } from "@/stores/use-user-store";
 
 export default function UserPluginsPage() {
@@ -21,19 +24,33 @@ export default function UserPluginsPage() {
     const [search, setSearch] = useState("");
     const [toggling, setToggling] = useState<string | null>(null);
 
+    const syncInstallations = useCallback((list: UserBackendPlugin[], nextStates: Record<string, UserPluginState>) => {
+        const store = usePluginStore.getState();
+        store.setPluginStates(nextStates);
+        for (const plugin of list) {
+            const registered = getRegisteredPlugin(plugin.manifest.id);
+            if (registered) store.ensurePlugin(registered.manifest);
+            const enabled = nextStates[plugin.manifest.id]?.effectiveEnabled ?? false;
+            store.setEnabled(plugin.manifest.id, enabled);
+        }
+    }, []);
+
     const load = useCallback(async () => {
         if (!token) return;
         setLoading(true);
         try {
             const data = await fetchUserPlugins(token);
-            setPlugins(data.plugins || []);
-            setStates(data.states || {});
+            const list = data.plugins || [];
+            const nextStates = data.states || {};
+            setPlugins(list);
+            setStates(nextStates);
+            syncInstallations(list, nextStates);
         } catch (error) {
             message.error(error instanceof Error ? error.message : "加载插件中心失败");
         } finally {
             setLoading(false);
         }
-    }, [token, message]);
+    }, [token, message, syncInstallations]);
 
     useEffect(() => {
         void load();
@@ -58,7 +75,13 @@ export default function UserPluginsPage() {
         setToggling(plugin.manifest.id);
         try {
             const next = await setUserPluginEnabled(plugin.manifest.id, enabled, token);
-            setStates((prev) => ({ ...prev, [plugin.manifest.id]: next }));
+            const nextStates = { ...states, [plugin.manifest.id]: next };
+            setStates(nextStates);
+            const store = usePluginStore.getState();
+            const registered = getRegisteredPlugin(plugin.manifest.id);
+            if (registered) store.ensurePlugin(registered.manifest);
+            store.setPluginStates(nextStates);
+            store.setEnabled(plugin.manifest.id, enabled);
             message.success(enabled ? "已启用" : "已关闭");
         } catch (error) {
             message.error(error instanceof Error ? error.message : "操作失败");
@@ -76,7 +99,7 @@ export default function UserPluginsPage() {
                         插件中心
                     </Typography.Title>
                     <Typography.Paragraph type="secondary" style={{ marginBottom: 0, marginTop: 8 }}>
-                        启用平台已开放的插件；配置与画布节点扩展将随后端运行时逐步接入。
+                        启用平台已开放的插件；配置会写入本机插件安装，生成结果的 Eagle 自动写回等能力据此生效。
                     </Typography.Paragraph>
                 </div>
                 <Space>
@@ -106,6 +129,8 @@ export default function UserPluginsPage() {
                     const state = states[m.id];
                     const enabled = state?.effectiveEnabled ?? false;
                     const kind = plugin.management?.kind || "application";
+                    const registered = getRegisteredPlugin(m.id);
+                    const fields = registered?.manifest.configuration?.fields || [];
                     return (
                         <Col key={m.id} xs={24} md={12} lg={8}>
                             <Card loading={loading} title={m.name} extra={<Tag>{kind}</Tag>}>
@@ -127,6 +152,7 @@ export default function UserPluginsPage() {
                                         onChange={(checked) => void onToggle(plugin, checked)}
                                     />
                                 </div>
+                                {enabled && fields.length ? <PluginConfigFields pluginId={m.id} fields={fields} /> : null}
                             </Card>
                         </Col>
                     );
@@ -136,5 +162,45 @@ export default function UserPluginsPage() {
                 <Typography.Text type="secondary">暂无可用插件或未匹配搜索条件。</Typography.Text>
             ) : null}
         </main>
+    );
+}
+
+function PluginConfigFields({ pluginId, fields }: { pluginId: string; fields: PluginField[] }) {
+    const config = usePluginStore((state) => state.installations.find((item) => item.manifest.id === pluginId)?.config || {});
+    const updateConfig = usePluginStore((state) => state.updateConfig);
+    return (
+        <div className="mt-3 space-y-2 border-t border-stone-100 pt-3 dark:border-stone-800">
+            {fields.map((field) => {
+                const value = config[field.name] ?? field.default;
+                if (field.type === "boolean") {
+                    return (
+                        <div key={field.name} className="flex items-center justify-between gap-2">
+                            <span className="text-xs text-stone-500">{field.label || field.name}</span>
+                            <Switch
+                                size="small"
+                                checked={value === true || value === "true"}
+                                onChange={(checked) => updateConfig(pluginId, { [field.name]: checked })}
+                            />
+                        </div>
+                    );
+                }
+                return (
+                    <div key={field.name}>
+                        <div className="mb-1 text-xs text-stone-500">{field.label || field.name}</div>
+                        <Input
+                            size="small"
+                            type={field.type === "number" ? "number" : "text"}
+                            value={value === undefined || value === null ? "" : String(value)}
+                            placeholder={field.description}
+                            onChange={(event) =>
+                                updateConfig(pluginId, {
+                                    [field.name]: field.type === "number" ? Number(event.target.value) : event.target.value,
+                                })
+                            }
+                        />
+                    </div>
+                );
+            })}
+        </div>
     );
 }

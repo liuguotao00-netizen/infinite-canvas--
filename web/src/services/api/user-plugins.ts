@@ -36,20 +36,8 @@ export async function fetchUserPlugins(token?: string) {
     return apiGet<{ plugins: UserBackendPlugin[]; states: Record<string, UserPluginState> }>("/api/plugins", undefined, token);
 }
 
-export async function fetchUserPluginStatus(token?: string) {
-    return apiGet<{ statuses: Record<string, string>; states: Record<string, UserPluginState> }>(
-        "/api/plugins/status",
-        undefined,
-        token,
-    );
-}
-
 export async function setUserPluginEnabled(id: string, enabled: boolean, token?: string) {
     return apiPut<{ state: UserPluginState }>(`/api/plugins/${encodeURIComponent(id)}/activation`, { enabled }, token).then(
         (res) => res.state,
     );
-}
-
-export async function fetchUserPluginCatalog(token?: string) {
-    return apiGet<{ plugins: UserBackendPlugin[] }>("/api/plugins/catalog", undefined, token);
 }

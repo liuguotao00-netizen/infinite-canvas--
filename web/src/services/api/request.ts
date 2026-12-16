@@ -12,6 +12,21 @@ type ApiResponse<T> = {
     msg: string;
 };
 
+/** 带 HTTP 状态与业务 reason 的 API 错误（对齐影策冲突恢复）。 */
+export class ApiError extends Error {
+    readonly status: number;
+    readonly reason?: string;
+    readonly data?: unknown;
+
+    constructor(message: string, status = 400, reason?: string, data?: unknown) {
+        super(message);
+        this.name = "ApiError";
+        this.status = status;
+        this.reason = reason;
+        this.data = data;
+    }
+}
+
 export function compactApiParams(params: ApiParams) {
     return Object.fromEntries(Object.entries(params).filter(([, value]) => value !== "" && value !== undefined && (!Array.isArray(value) || value.length > 0))) as ApiParams;
 }
@@ -26,12 +41,13 @@ export function serializeApiParams(params?: ApiParams) {
     return queryParams;
 }
 
-export async function apiGet<T>(url: string, params?: ApiParams, token?: string): Promise<T> {
+export async function apiGet<T>(url: string, params?: ApiParams, token?: string, signal?: AbortSignal): Promise<T> {
     return apiRequest<T>({
         url,
         method: "GET",
         params: params || undefined,
         headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+        signal,
     });
 }
 
@@ -83,10 +99,18 @@ export async function apiDelete<T>(url: string, token?: string): Promise<T> {
 let refreshPromise: Promise<string> | null = null;
 
 let onCreditInsufficient: (() => void) | null = null;
+let onStorageLimit: ((reason: string) => void) | null = null;
+
+const STORAGE_LIMIT_REASONS = new Set(["storage_capacity_exceeded", "storage_read_only"]);
 
 /** 注册算力不足时的 UI 引导（如弹窗跳转充值）。 */
 export function registerCreditInsufficientHandler(handler: (() => void) | null) {
     onCreditInsufficient = handler;
+}
+
+/** 注册存储容量不足或只读时的 UI 引导。 */
+export function registerStorageLimitHandler(handler: ((reason: string) => void) | null) {
+    onStorageLimit = handler;
 }
 
 async function refreshAccessToken(): Promise<string> {
@@ -175,7 +199,12 @@ async function apiRequest<T>(config: { url: string; method: "GET" | "POST" | "PU
         if (msg === "算力点不足") {
             onCreditInsufficient?.();
         }
-        throw new Error(msg);
+        const data = payload.data as { reason?: string; errorCode?: string } | null;
+        const reason = data?.reason || data?.errorCode;
+        if (reason && STORAGE_LIMIT_REASONS.has(reason)) {
+            onStorageLimit?.(reason);
+        }
+        throw new ApiError(msg, response.status || 400, reason, payload.data);
     }
 
     return payload.data;

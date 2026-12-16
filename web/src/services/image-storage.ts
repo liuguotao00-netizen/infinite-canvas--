@@ -11,6 +11,9 @@ import { getActiveUserScope } from "@/lib/user-scope";
 import { apiGet } from "@/services/api/request";
 import { comfyOutputStorageKey } from "@/services/api/workflow-generation";
 import { uploadBlobViaServer } from "@/services/chunk-upload";
+import { resourceIdFromStorageKey } from "@/services/api/resources";
+import { assertLocalMediaSession, clearLocalMediaObjectUrls, localMediaSession, peekLocalMediaObjectUrl, releaseLocalMediaObjectUrls, storeLocalMediaObjectUrl } from "@/services/local-media-object-urls";
+import { getCachedResourceBlob, primeResourceBlobCache } from "@/services/resource-blob-cache";
 import { useUserStore } from "@/stores/use-user-store";
 
 export type UploadedImage = {
@@ -20,6 +23,8 @@ export type UploadedImage = {
     height: number;
     bytes: number;
     mimeType: string;
+    pendingRemoteUpload?: boolean;
+    remoteUploadError?: string;
 };
 
 type UploadImageOptions = {
@@ -29,20 +34,17 @@ type UploadImageOptions = {
 
 export type StorageConfig = {
     mode: string;
-    allowUserGlobalProvider: boolean;
-    autoSyncAllAssets: boolean;
+    agentHistoryMB?: number;
 };
 
 const store = localforage.createInstance({ name: "mfncanvas", storeName: "image_files" });
 const previewStore = createScopedLocalforageStore(localforage.createInstance({ name: "mfncanvas", storeName: "image_previews" }));
-const objectUrls = new Map<string, string>();
 const previewUrls = new Map<string, { source: string; url: string }>();
 const previewSources = new Map<string, string>();
 const previewRequests = new Map<string, { source: string; promise: Promise<string | undefined> }>();
 const previewDeletes = new Map<string, Promise<void>>();
 const previewEpochs = new Map<string, number>();
 const previewListeners = new Set<() => void>();
-const serverUrls = new Map<string, string>();
 const previewQueue: Array<() => void> = [];
 const IMAGE_PREVIEW_VERSION = 1;
 const IMAGE_PREVIEW_CONCURRENCY = 2;
@@ -230,7 +232,7 @@ function notifyPreviewChange() {
 
 export async function autoSyncToCloud<T extends { storageKey: string }>(source: string | Blob, upload: () => Promise<T | null>): Promise<T | null> {
     const config = await loadStorageConfig().catch(() => null);
-    if (!config?.autoSyncAllAssets || !canUseGlobalStorage(config)) return null;
+    if (!config || !canUseGlobalStorage(config)) return null;
     const owner = useUserStore.getState().token;
     if (autoSyncOwner !== owner) {
         autoSyncRequests.clear();
@@ -254,11 +256,6 @@ export function clearAutoSyncCache(storageKey: string) {
             if (result?.storageKey === storageKey && autoSyncRequests.get(source) === request) autoSyncRequests.delete(source);
         });
     }
-}
-
-export async function autoSyncImage(url: string, resultId: string, storageKey?: string, mimeType?: string) {
-    if (!url || storageKey) return null;
-    return autoSyncToCloud(`image:${resultId}`, () => uploadRemoteImageToServer(url, "image", mimeType));
 }
 
 function reportStorageSyncFailure(error: unknown) {
@@ -343,16 +340,37 @@ export async function uploadImage(input: string | Blob, options: UploadImageOpti
     } else {
         blob = url;
     }
-    if (!options.localOnly) {
-        const serverUpload = await maybeUploadImageToServer(blob, options.token);
-        if (serverUpload) return serverUpload;
-    }
+    // 预先分配本地键，作云端幂等键（对齐影策）。
     const storageKey = `image:${getActiveUserScope()}:${nanoid()}`;
+    let remoteUploadError = "";
+    if (!options.localOnly) {
+        try {
+            const serverUpload = await maybeUploadImageToServer(blob, options.token, storageKey);
+            if (serverUpload) return serverUpload;
+        } catch (error) {
+            if (isPermanentUploadError(error)) throw error;
+            remoteUploadError = error instanceof Error ? error.message : "图片直传失败";
+        }
+    }
     await store.setItem(storageKey, blob);
-    const urlObj = URL.createObjectURL(blob);
-    objectUrls.set(storageKey, urlObj);
+    const session = localMediaSession();
+    const urlObj = storeLocalMediaObjectUrl("image", storageKey, blob, session, { replace: true });
     const meta = await readImageMeta(urlObj);
-    return { url: urlObj, storageKey, width: meta.width, height: meta.height, bytes: blob.size, mimeType: blob.type || meta.mimeType };
+    return {
+        url: urlObj,
+        storageKey,
+        width: meta.width,
+        height: meta.height,
+        bytes: blob.size,
+        mimeType: blob.type || meta.mimeType,
+        pendingRemoteUpload: remoteUploadError ? true : undefined,
+        remoteUploadError: remoteUploadError || undefined,
+    };
+}
+
+function isPermanentUploadError(error: unknown) {
+    const message = error instanceof Error ? error.message : String(error || "");
+    return /登录|权限|未启用|超限|过大|只读|配额|禁止|无权/.test(message);
 }
 
 export async function readRemoteImageFile(source: string | Response, basename: string, reportedMime?: string) {
@@ -389,10 +407,21 @@ export async function uploadRemoteImageToServer(url: string, basename: string, r
     if (!canUseGlobalStorage(config)) throw new Error("服务端对象存储未启用");
     const token = useUserStore.getState().token;
     if (!token) throw new Error("服务端存储需要先登录");
-    const uploaded = await uploadBlobViaServer(blob, blob.name, token);
-    const meta = await readImageMeta(uploaded.url);
-    if (uploaded.storageKey?.startsWith("server:")) serverUrls.set(uploaded.storageKey.slice("server:".length), uploaded.url);
-    return { ...uploaded, width: meta.width, height: meta.height, mimeType: uploaded.mimeType || blob.type, bytes: uploaded.bytes || blob.size };
+    const previewUrl = URL.createObjectURL(blob);
+    let meta: { width: number; height: number; mimeType: string };
+    try {
+        meta = await readImageMeta(previewUrl);
+    } finally {
+        URL.revokeObjectURL(previewUrl);
+    }
+    const uploaded = await uploadBlobViaServer(blob, blob.name, token, { width: meta.width, height: meta.height });
+    return {
+        ...uploaded,
+        width: uploaded.width || meta.width,
+        height: uploaded.height || meta.height,
+        mimeType: uploaded.mimeType || blob.type,
+        bytes: uploaded.bytes || blob.size,
+    };
 }
 
 export function clearStorageConfigCache() {
@@ -402,42 +431,24 @@ export function clearStorageConfigCache() {
 export async function resolveImageUrl(storageKey?: string, fallback = "") {
     if (!storageKey) return fallback;
     if (storageKey.startsWith("resource:")) {
-        const id = storageKey.slice("resource:".length);
-        if (fallback && !fallback.startsWith("blob:") && (fallback.startsWith("/api/resources/") || fallback.startsWith("http"))) return fallback;
-        const cachedUrl = serverUrls.get(`resource:${id}`);
-        if (cachedUrl) return cachedUrl;
-        const url = `/api/resources/${encodeURIComponent(id)}/file`;
-        serverUrls.set(`resource:${id}`, url);
-        return url;
+        const { resolveResourceUrl, isResourceUrl } = await import("@/services/api/resources");
+        if (fallback && !fallback.startsWith("blob:") && (isResourceUrl(fallback) || fallback.startsWith("http"))) return fallback;
+        return resolveResourceUrl(storageKey, fallback) || fallback;
     }
-    if (storageKey.startsWith("server:")) {
-        const id = storageKey.slice("server:".length);
-        if (fallback && !fallback.startsWith("blob:")) return fallback;
-        const localUrl = await resolveLocalImageUrl(storageKey).catch(() => "");
-        if (localUrl) return localUrl;
-        const cachedUrl = serverUrls.get(id);
-        if (cachedUrl) return cachedUrl;
-        const { getStorageObjectInfo } = await import("@/services/api/storage");
-        const info = await getStorageObjectInfo(id).catch(() => null);
-        if (!info) return fallback;
-        const url = info.publicUrl || `/api/files/${encodeURIComponent(id)}/content`;
-        serverUrls.set(id, url);
-        return url;
-    }
-    return await resolveLocalImageUrl(storageKey) || fallback;
+    return (await resolveLocalImageUrl(storageKey)) || fallback;
 }
 
 async function resolveLocalImageUrl(storageKey: string) {
-    const cached = objectUrls.get(storageKey);
+    const session = localMediaSession();
+    const cached = peekLocalMediaObjectUrl("image", storageKey);
     if (cached) return cached;
     const blob = await store.getItem<Blob>(storageKey);
+    assertLocalMediaSession(session);
     if (!blob) return "";
-    const url = URL.createObjectURL(blob);
-    objectUrls.set(storageKey, url);
-    return url;
+    return storeLocalMediaObjectUrl("image", storageKey, blob, session);
 }
 
-async function maybeUploadImageToServer(blob: Blob, tokenOverride?: string): Promise<UploadedImage | null> {
+async function maybeUploadImageToServer(blob: Blob, tokenOverride?: string, idempotencyKey?: string): Promise<UploadedImage | null> {
     const config = await loadStorageConfig().catch(() => null);
     if (tokenOverride !== undefined && useUserStore.getState().token !== tokenOverride) {
         throw new Error("登录状态已变化");
@@ -447,10 +458,25 @@ async function maybeUploadImageToServer(blob: Blob, tokenOverride?: string): Pro
     if (!token) {
         throw new Error("服务端存储需要先登录");
     }
-    const uploaded = await uploadBlobViaServer(blob, `image-${nanoid()}.${imageExtension(blob.type)}`, token);
-    const meta = await readImageMeta(uploaded.url);
-    if (uploaded.storageKey?.startsWith("server:")) serverUrls.set(uploaded.storageKey.slice("server:".length), uploaded.url);
-    return { ...uploaded, width: meta.width, height: meta.height, mimeType: uploaded.mimeType || blob.type || "image/png", bytes: uploaded.bytes || blob.size };
+    const previewUrl = URL.createObjectURL(blob);
+    let meta: { width: number; height: number; mimeType: string };
+    try {
+        meta = await readImageMeta(previewUrl);
+    } finally {
+        URL.revokeObjectURL(previewUrl);
+    }
+    const uploaded = await uploadBlobViaServer(blob, `image-${nanoid()}.${imageExtension(blob.type)}`, token, {
+        width: meta.width,
+        height: meta.height,
+        idempotencyKey,
+    });
+    return {
+        ...uploaded,
+        width: uploaded.width || meta.width,
+        height: uploaded.height || meta.height,
+        mimeType: uploaded.mimeType || blob.type || "image/png",
+        bytes: uploaded.bytes || blob.size,
+    };
 }
 
 export async function loadStorageConfig() {
@@ -467,31 +493,25 @@ function imageExtension(mimeType: string, generated = false) {
 }
 
 export async function getImageBlob(storageKey: string) {
+    if (resourceIdFromStorageKey(storageKey)) return getCachedResourceBlob(storageKey);
     return store.getItem<Blob>(storageKey);
 }
 
 export async function setImageBlob(storageKey: string, blob: Blob) {
+    if (resourceIdFromStorageKey(storageKey)) return primeResourceBlobCache(storageKey, blob);
+    const session = localMediaSession();
     await store.setItem(storageKey, blob);
-    const url = URL.createObjectURL(blob);
-    objectUrls.set(storageKey, url);
-    return url;
+    return storeLocalMediaObjectUrl("image", storageKey, blob, session, { replace: true });
 }
 
 export async function imageToDataUrl(image: { url?: string; dataUrl?: string; storageKey?: string }) {
-    const serverObjectId = image.storageKey?.startsWith("server:") ? image.storageKey.slice("server:".length) : "";
-    const hasPersistedUrl = [image.dataUrl, image.url].some((url) => Boolean(url && !url.startsWith("blob:")));
-    const localUrl = !useUserStore.getState().token && serverObjectId && image.storageKey && !hasPersistedUrl
-        ? await resolveLocalImageUrl(image.storageKey).catch(() => "")
-        : "";
     const resolvedUrl = image.storageKey
         ? await resolveImageUrl(image.storageKey, image.url || image.dataUrl || "")
         : "";
     const urls = [
         image.dataUrl && !image.dataUrl.startsWith("blob:") ? image.dataUrl : "",
         image.url && !image.url.startsWith("blob:") ? image.url : "",
-        localUrl,
         resolvedUrl,
-        serverObjectId ? `/api/files/${encodeURIComponent(serverObjectId)}/content` : "",
     ].filter((url, index, list): url is string => Boolean(url) && list.indexOf(url) === index);
     if (!urls.length) return "";
     let lastError = "";
@@ -522,13 +542,8 @@ export async function deleteStoredImages(keys: Iterable<string>, ownerToken?: st
     await Promise.all(
         Array.from(new Set(keys)).map(async (key) => {
             if (assetKeys.has(key) || (ownerToken !== undefined && useUserStore.getState().token !== ownerToken)) return;
-            if (key.startsWith("server:")) {
-                await deleteServerImage(key);
-                return;
-            }
-            const url = objectUrls.get(key);
-            if (url) URL.revokeObjectURL(url);
-            objectUrls.delete(key);
+            if (key.startsWith("resource:")) return;
+            releaseLocalMediaObjectUrls("image", key);
             await store.removeItem(key);
             clearAutoSyncCache(key);
         }),
@@ -539,7 +554,7 @@ export async function cleanupUnusedImages(usedData: unknown, storageKeys: Readon
     const scope = getActiveUserScope();
     const localPrefix = `image:${scope}:`;
     const usedKeys = collectImageStorageKeys(usedData, new Set(), storageKeys);
-    const unused = Array.from(new Set(storageKeys.values())).filter((key) => key.startsWith("server:") && !usedKeys.has(key));
+    const unused: string[] = [];
     await store.iterate((_value, key) => {
         if (key.startsWith(localPrefix) && !usedKeys.has(key)) unused.push(key);
     });
@@ -548,9 +563,7 @@ export async function cleanupUnusedImages(usedData: unknown, storageKeys: Readon
 
 /** 切换账号时回收本页 object URL，避免串号引用。 */
 export function clearLocalImageObjectUrls() {
-    objectUrls.forEach((url) => URL.revokeObjectURL(url));
-    objectUrls.clear();
-    serverUrls.clear();
+    clearLocalMediaObjectUrls();
     previewUrls.forEach((entry) => URL.revokeObjectURL(entry.url));
     previewUrls.clear();
     previewSources.clear();
@@ -561,13 +574,13 @@ export function clearLocalImageObjectUrls() {
 
 export function collectImageStorageKeys(value: unknown, keys = new Set<string>(), knownUrls?: ReadonlyMap<string, string>, capturedUrls?: Map<string, string>) {
     if (typeof value === "string") {
-        if (value.startsWith("image:") || value.startsWith("server:")) keys.add(value);
+        if (value.startsWith("image:") || value.startsWith("resource:")) keys.add(value);
         const referencedKey = knownUrls?.get(value);
         if (referencedKey) keys.add(referencedKey);
         return keys;
     }
     if (!value || typeof value !== "object") return keys;
-    if ("storageKey" in value && typeof value.storageKey === "string" && (value.storageKey.startsWith("image:") || value.storageKey.startsWith("server:"))) {
+    if ("storageKey" in value && typeof value.storageKey === "string" && (value.storageKey.startsWith("image:") || value.storageKey.startsWith("resource:"))) {
         keys.add(value.storageKey);
         if (capturedUrls) {
             for (const field of ["content", "url", "dataUrl"]) {
@@ -578,21 +591,6 @@ export function collectImageStorageKeys(value: unknown, keys = new Set<string>()
     }
     Object.values(value).forEach((item) => (Array.isArray(item) ? item.forEach((child) => collectImageStorageKeys(child, keys, knownUrls, capturedUrls)) : collectImageStorageKeys(item, keys, knownUrls, capturedUrls)));
     return keys;
-}
-
-async function deleteServerImage(storageKey: string) {
-    const id = storageKey.slice("server:".length);
-    if (!id) return;
-    const token = useUserStore.getState().token;
-    serverUrls.delete(id);
-    if (!token) return;
-    const response = await fetch(`/api/v1/files/${encodeURIComponent(id)}`, {
-        method: "DELETE",
-        headers: { Authorization: `Bearer ${token}` },
-    });
-    const payload = (await response.json().catch(() => null)) as { code?: number; msg?: string } | null;
-    if (!response.ok || payload?.code !== 0) throw new Error(payload?.msg || "删除服务端图片失败");
-    clearAutoSyncCache(storageKey);
 }
 
 function blobToDataUrl(blob: Blob) {

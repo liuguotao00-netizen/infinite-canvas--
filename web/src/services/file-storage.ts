@@ -4,35 +4,62 @@ import localforage from "localforage";
 import { nanoid } from "nanoid";
 
 import { LOGIN_REQUIRED_MESSAGE } from "@/lib/auth-gate";
+import { readImageMeta } from "@/lib/image-utils";
 import { getActiveUserScope } from "@/lib/user-scope";
-import { apiGet } from "@/services/api/request";
 import { uploadBlobViaServer } from "@/services/chunk-upload";
-import { autoSyncToCloud, canUseGlobalStorage, clearAutoSyncCache, getProxyUrl, type StorageConfig } from "@/services/image-storage";
+import { autoSyncToCloud, canUseGlobalStorage, clearAutoSyncCache, getProxyUrl, loadStorageConfig } from "@/services/image-storage";
+import { resourceIdFromStorageKey } from "@/services/api/resources";
+import { assertLocalMediaSession, localMediaSession, peekLocalMediaObjectUrl, releaseLocalMediaObjectUrls, storeLocalMediaObjectUrl } from "@/services/local-media-object-urls";
+import { getCachedResourceBlob, primeResourceBlobCache } from "@/services/resource-blob-cache";
 import { useUserStore } from "@/stores/use-user-store";
 
-export type UploadedFile = { url: string; storageKey: string; bytes: number; mimeType: string; width?: number; height?: number; durationMs?: number };
+export type UploadedFile = {
+    url: string;
+    storageKey: string;
+    bytes: number;
+    mimeType: string;
+    width?: number;
+    height?: number;
+    durationMs?: number;
+    pendingRemoteUpload?: boolean;
+    remoteUploadError?: string;
+};
 
 const store = localforage.createInstance({ name: "mfncanvas", storeName: "media_files" });
-const objectUrls = new Map<string, string>();
-let storageConfigPromise: Promise<StorageConfig> | null = null;
 
 export async function uploadMediaFile(input: string | Blob, prefix = "file", syncId?: string, tokenOverride?: string): Promise<UploadedFile> {
     const blob = typeof input === "string" ? await (await fetch(input)).blob() : input;
-    const uploaded = await autoSyncToCloud(syncId || blob, async () => {
-        const metadataUrl = blob.type.startsWith("video/") ? URL.createObjectURL(blob) : undefined;
-        try {
-            return await uploadMediaBlobToServer(blob, input instanceof File ? input.name : prefix, metadataUrl, tokenOverride);
-        } finally {
-            if (metadataUrl) URL.revokeObjectURL(metadataUrl);
-        }
-    });
-    if (uploaded) return uploaded;
     const storageKey = `${prefix}:${getActiveUserScope()}:${nanoid()}`;
-    await store.setItem(storageKey, blob);
-    const url = URL.createObjectURL(blob);
-    objectUrls.set(storageKey, url);
-    const meta = blob.type.startsWith("video/") ? await readVideoMeta(url) : {};
-    return { url, storageKey, bytes: blob.size, mimeType: blob.type || "application/octet-stream", ...meta };
+    const previewUrl = URL.createObjectURL(blob);
+    let retainPreview = false;
+    try {
+        const meta = await probeUploadMediaMeta(blob, previewUrl);
+        let remoteUploadError = "";
+        try {
+            const uploaded = await autoSyncToCloud(syncId || blob, async () =>
+                uploadMediaBlobToServer(blob, input instanceof File ? input.name : prefix, tokenOverride, storageKey, meta),
+            );
+            if (uploaded) return { ...uploaded, ...preferMeta(uploaded, meta) };
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error || "");
+            if (/登录|权限|未启用|超限|过大|只读|配额|禁止|无权/.test(message)) throw error;
+            remoteUploadError = message || "媒体直传失败";
+        }
+        await store.setItem(storageKey, blob);
+        storeLocalMediaObjectUrl("media", storageKey, blob, localMediaSession(), { replace: true, url: previewUrl });
+        retainPreview = true;
+        return {
+            url: previewUrl,
+            storageKey,
+            bytes: blob.size,
+            mimeType: blob.type || "application/octet-stream",
+            ...meta,
+            pendingRemoteUpload: remoteUploadError ? true : undefined,
+            remoteUploadError: remoteUploadError || undefined,
+        };
+    } finally {
+        if (!retainPreview) URL.revokeObjectURL(previewUrl);
+    }
 }
 
 export async function uploadAssetMediaFile(file: File, prefix = "asset-media"): Promise<UploadedFile> {
@@ -67,7 +94,13 @@ export async function uploadRemoteMediaToServer(url: string, filename: string): 
     return uploadMediaBlobToServer(blob, filename);
 }
 
-async function uploadMediaBlobToServer(blob: Blob, filename: string, metadataUrl?: string, tokenOverride?: string): Promise<UploadedFile> {
+async function uploadMediaBlobToServer(
+    blob: Blob,
+    filename: string,
+    tokenOverride?: string,
+    idempotencyKey?: string,
+    knownMeta?: { width?: number; height?: number; durationMs?: number },
+): Promise<UploadedFile> {
     const config = await loadStorageConfig().catch(() => null);
     if (tokenOverride !== undefined && useUserStore.getState().token !== tokenOverride) {
         throw new Error("登录状态已变化");
@@ -75,73 +108,99 @@ async function uploadMediaBlobToServer(blob: Blob, filename: string, metadataUrl
     if (!config || !canUseGlobalStorage(config)) throw new Error("服务端对象存储未启用");
     const token = tokenOverride === undefined ? useUserStore.getState().token : tokenOverride;
     if (!token) throw new Error(LOGIN_REQUIRED_MESSAGE);
-    const uploaded = await uploadBlobViaServer(blob, filename, token);
-    const meta = metadataUrl || uploaded.mimeType?.startsWith("video/") ? await readVideoMeta(metadataUrl || uploaded.url) : {};
-    return { ...uploaded, bytes: uploaded.bytes || blob.size, mimeType: uploaded.mimeType || blob.type || "application/octet-stream", ...meta };
+    let meta = knownMeta;
+    if (!meta) {
+        const previewUrl = URL.createObjectURL(blob);
+        try {
+            meta = await probeUploadMediaMeta(blob, previewUrl);
+        } finally {
+            URL.revokeObjectURL(previewUrl);
+        }
+    }
+    const uploaded = await uploadBlobViaServer(blob, filename, token, { ...meta, idempotencyKey });
+    return {
+        ...uploaded,
+        bytes: uploaded.bytes || blob.size,
+        mimeType: uploaded.mimeType || blob.type || "application/octet-stream",
+        ...preferMeta(uploaded, meta),
+    };
 }
 
-async function loadStorageConfig() {
-    storageConfigPromise ||= apiGet<StorageConfig>("/api/storage/config");
-    return storageConfigPromise;
+function preferMeta(
+    uploaded: { width?: number; height?: number; durationMs?: number },
+    meta?: { width?: number; height?: number; durationMs?: number },
+) {
+    return {
+        width: uploaded.width || meta?.width,
+        height: uploaded.height || meta?.height,
+        durationMs: uploaded.durationMs || meta?.durationMs,
+    };
 }
 
-export function clearStorageConfigCache() {
-    storageConfigPromise = null;
+/** 上传前探测规格（对齐影策）：图片宽高 / 视频宽高+时长 / 音频时长。 */
+export async function probeUploadMediaMeta(blob: Blob, previewUrl?: string) {
+    const url = previewUrl || URL.createObjectURL(blob);
+    const revoke = !previewUrl;
+    try {
+        if (blob.type.startsWith("image/")) {
+            const { width, height } = await readImageMeta(url);
+            return { width, height };
+        }
+        if (blob.type.startsWith("video/")) return readVideoMeta(url);
+        if (blob.type.startsWith("audio/")) return readAudioMeta(url);
+        return {};
+    } finally {
+        if (revoke) URL.revokeObjectURL(url);
+    }
 }
 
 export async function uploadMediaBlob(blob: Blob, filename: string): Promise<UploadedFile> {
     return uploadMediaBlobToServer(blob, filename);
 }
 
-export async function resolveMediaUrl(storageKey?: string, fallback = "") {
+export async function resolveMediaUrl(storageKey?: string, fallback = "", mimeType?: string) {
     if (!storageKey) return fallback;
-    const cached = objectUrls.get(storageKey);
+    const session = localMediaSession();
+    const cached = peekLocalMediaObjectUrl("media", storageKey);
     if (cached) return cached;
     const blob = await store.getItem<Blob>(storageKey).catch(() => null);
     if (blob) {
-        const url = URL.createObjectURL(blob);
-        objectUrls.set(storageKey, url);
-        return url;
+        assertLocalMediaSession(session);
+        return storeLocalMediaObjectUrl("media", storageKey, blob, session);
     }
     if (storageKey.startsWith("resource:")) {
-        const id = storageKey.slice("resource:".length);
-        if (fallback && !fallback.startsWith("blob:") && (fallback.startsWith("/api/resources/") || fallback.startsWith("http"))) return fallback;
-        return `/api/resources/${encodeURIComponent(id)}/file`;
-    }
-    if (storageKey.startsWith("server:")) {
-        const id = storageKey.slice("server:".length);
-        if (fallback && !fallback.startsWith("blob:")) return fallback;
-        const { getStorageObjectInfo } = await import("@/services/api/storage");
-        const info = await getStorageObjectInfo(id).catch(() => null);
-        if (!info) return fallback;
-        return info.publicUrl || `/api/files/${encodeURIComponent(id)}/content`;
+        const { resolveResourceUrl, resolveResourceVariantUrl, isResourceUrl } = await import("@/services/api/resources");
+        const playback = wantsPlaybackVariant(storageKey, mimeType);
+        if (fallback && !fallback.startsWith("blob:") && (isResourceUrl(fallback) || fallback.startsWith("http"))) {
+            return playback ? appendPlaybackVariant(fallback) : fallback;
+        }
+        return playback ? resolveResourceVariantUrl(storageKey, "playback", fallback) : resolveResourceUrl(storageKey, fallback);
     }
     return fallback;
 }
 
+function wantsPlaybackVariant(storageKey: string, mimeType?: string) {
+    const mime = mimeType?.trim().toLowerCase() || "";
+    if (mime.startsWith("video/")) return true;
+    const prefix = storageKey.slice(0, Math.max(0, storageKey.indexOf(":"))).toLowerCase();
+    return prefix === "video" || prefix.startsWith("video-") || prefix.endsWith("-video");
+}
+
+function appendPlaybackVariant(url: string) {
+    if (!url.startsWith("/api/resources/") || /[?&]variant=/.test(url)) return url;
+    return `${url}${url.includes("?") ? "&" : "?"}variant=playback`;
+}
+
 export async function getMediaBlob(storageKey: string) {
+    if (resourceIdFromStorageKey(storageKey)) return getCachedResourceBlob(storageKey);
     return store.getItem<Blob>(storageKey);
 }
 
 export async function setMediaBlob(storageKey: string, blob: Blob) {
+    if (resourceIdFromStorageKey(storageKey)) return primeResourceBlobCache(storageKey, blob);
+    const session = localMediaSession();
     await store.setItem(storageKey, blob);
-    const url = URL.createObjectURL(blob);
-    objectUrls.set(storageKey, url);
-    return url;
-}
-
-async function deleteServerMedia(storageKey: string) {
-    const id = storageKey.slice("server:".length);
-    if (!id) return;
-    const token = useUserStore.getState().token;
-    if (!token) return;
-    const response = await fetch(`/api/v1/files/${encodeURIComponent(id)}`, {
-        method: "DELETE",
-        headers: { Authorization: `Bearer ${token}` },
-    });
-    const payload = (await response.json().catch(() => null)) as { code?: number; msg?: string } | null;
-    if (!response.ok || payload?.code !== 0) throw new Error(payload?.msg || "删除服务端视频失败");
-    clearAutoSyncCache(storageKey);
+    return storeLocalMediaObjectUrl("media", storageKey, blob, session, { replace: true });
 }
 
 export async function deleteStoredMedia(keys: Iterable<string>) {
@@ -153,14 +212,8 @@ export async function deleteStoredMedia(keys: Iterable<string>) {
     );
     await Promise.all(
         Array.from(new Set(keys)).map(async (key) => {
-            if (assetKeys.has(key)) return;
-            if (key.startsWith("server:")) {
-                await deleteServerMedia(key);
-                return;
-            }
-            const url = objectUrls.get(key);
-            if (url) URL.revokeObjectURL(url);
-            objectUrls.delete(key);
+            if (assetKeys.has(key) || key.startsWith("resource:")) return;
+            releaseLocalMediaObjectUrls("media", key);
             await store.removeItem(key);
             clearAutoSyncCache(key);
         }),
@@ -177,12 +230,6 @@ export async function cleanupUnusedMedia(usedData: unknown) {
     await Promise.all(unused.map((key) => store.removeItem(key)));
 }
 
-/** 切换账号时回收本页 object URL，避免串号引用。 */
-export function clearLocalMediaObjectUrls() {
-    objectUrls.forEach((url) => URL.revokeObjectURL(url));
-    objectUrls.clear();
-}
-
 export function collectMediaStorageKeys(value: unknown, keys = new Set<string>()) {
     if (!value || typeof value !== "object") return keys;
     if ("storageKey" in value && typeof value.storageKey === "string" && value.storageKey.includes(":")) keys.add(value.storageKey);
@@ -191,11 +238,27 @@ export function collectMediaStorageKeys(value: unknown, keys = new Set<string>()
 }
 
 export function readVideoMeta(url: string) {
-    return new Promise<{ width: number; height: number }>((resolve) => {
+    return new Promise<{ width: number; height: number; durationMs?: number }>((resolve) => {
         const video = document.createElement("video");
-        const done = () => resolve({ width: video.videoWidth || 1280, height: video.videoHeight || 720 });
+        const done = () => {
+            const durationMs = Number.isFinite(video.duration) && video.duration > 0 ? Math.round(video.duration * 1000) : undefined;
+            resolve({ width: video.videoWidth || 1280, height: video.videoHeight || 720, durationMs });
+        };
         video.onloadedmetadata = done;
         video.onerror = done;
         video.src = url;
+    });
+}
+
+export function readAudioMeta(url: string) {
+    return new Promise<{ durationMs?: number }>((resolve) => {
+        const audio = document.createElement("audio");
+        const done = () => {
+            const durationMs = Number.isFinite(audio.duration) && audio.duration > 0 ? Math.round(audio.duration * 1000) : undefined;
+            resolve({ durationMs });
+        };
+        audio.onloadedmetadata = done;
+        audio.onerror = done;
+        audio.src = url;
     });
 }

@@ -79,11 +79,9 @@ export function normalizePrivateSetting(setting: Partial<AdminSettings["private"
         },
         storage: {
             mode: setting.storage?.mode || "server_local",
-            allowUserGlobalProvider: false,
             serverPublicBaseUrl: setting.storage?.serverPublicBaseUrl?.trim() || "",
             localOffloadBudgetBytes: Number(setting.storage?.localOffloadBudgetBytes) || 0,
             offloadEnabled: setting.storage?.offloadEnabled !== false,
-            autoSyncAllAssets: setting.storage?.autoSyncAllAssets === true,
             providers: (setting.storage?.providers || []).map(normalizeStorageProvider).filter((item) => item.type === "s3"),
             capacityCheck: {
                 enabled: setting.storage?.capacityCheck?.enabled === true,

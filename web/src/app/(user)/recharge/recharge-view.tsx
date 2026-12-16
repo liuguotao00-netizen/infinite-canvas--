@@ -4,6 +4,8 @@ import { App, Button, Input, Modal, QRCode, Spin } from "antd";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { formatStorageBytes } from "@/components/admin-settings/settings-normalize";
+import { StorageCapacityBar } from "@/components/storage/storage-capacity-bar";
+import { useUserStorageUsage } from "@/hooks/use-user-storage-usage";
 import { CreditSymbol } from "@/constant/credits";
 import { cn } from "@/lib/utils";
 import { fetchCurrentUser } from "@/services/api/auth";
@@ -22,6 +24,7 @@ import {
     type PaymentProviderOption,
     type TopupProduct,
 } from "@/services/api/recharge";
+import { fetchUserStorageGrants, storageGrantActive, storageGrantSourceLabel, type UserStorageGrant } from "@/services/api/storage";
 import { useUserStore } from "@/stores/use-user-store";
 
 const POLL_MS = 2000;
@@ -86,6 +89,7 @@ export function RechargeView({ compact = false, initialTab = "credits" }: Rechar
     const [providers, setProviders] = useState<PaymentProviderOption[]>([]);
     const [usdCnyRate, setUsdCnyRate] = useState("");
     const [selectedPayKey, setSelectedPayKey] = useState<string>("");
+    const [storageGrants, setStorageGrants] = useState<UserStorageGrant[]>([]);
 
     const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
     const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -249,7 +253,9 @@ export function RechargeView({ compact = false, initialTab = "credits" }: Rechar
     useEffect(() => () => stopTimers(), [stopTimers]);
 
     const membershipCards = membershipProducts;
-    const storageOpen = membership?.storageSalesEnabled === true;
+    const forceStorageTab = initialTab === "storage";
+    const storageOpen = forceStorageTab || membership?.storageSalesEnabled === true;
+    const { usage: storageUsage, loading: storageUsageLoading } = useUserStorageUsage(tab === "storage");
     const membershipOpen = membership?.salesEnabled === true;
     const tabs = useMemo(() => {
         const items: { key: RechargeTab; label: string }[] = [{ key: "credits", label: "算力" }];
@@ -265,6 +271,21 @@ export function RechargeView({ compact = false, initialTab = "credits" }: Rechar
     useEffect(() => {
         if (!tabs.some((item) => item.key === tab)) setTab("credits");
     }, [tabs, tab]);
+
+    useEffect(() => {
+        if (!token || tab !== "storage") return;
+        let cancelled = false;
+        void fetchUserStorageGrants(token)
+            .then((items) => {
+                if (!cancelled) setStorageGrants(items);
+            })
+            .catch(() => {
+                if (!cancelled) setStorageGrants([]);
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [token, tab]);
 
     return (
         <div className={compact ? undefined : "mx-auto max-w-7xl p-4 md:p-8"}>
@@ -377,9 +398,12 @@ export function RechargeView({ compact = false, initialTab = "credits" }: Rechar
                 ) : null}
 
                 {tab === "storage" ? (
+                    <div className="space-y-4">
+                        <StorageGrantSummary usage={storageUsage} loading={storageUsageLoading} grants={storageGrants} />
                     <PackageGrid
                         compact={compact}
                         empty={!packagesLoading && storagePackages.length === 0}
+                        emptyText="暂无存储套餐"
                         buyingId={buyingId}
                         items={storagePackages.map((pkg) => ({
                             id: pkg.id,
@@ -398,6 +422,7 @@ export function RechargeView({ compact = false, initialTab = "credits" }: Rechar
                             buyDisabled: !selectedPay || !chargeFor(pkg.amountFen, pkg.currency, selectedPay),
                         }))}
                     />
+                    </div>
                 ) : null}
 
                 {tab === "membership" ? (
@@ -463,6 +488,43 @@ export function RechargeView({ compact = false, initialTab = "credits" }: Rechar
             </Modal>
         </div>
     );
+}
+
+function StorageGrantSummary({ usage, loading, grants }: { usage: ReturnType<typeof useUserStorageUsage>["usage"]; loading: boolean; grants: UserStorageGrant[] }) {
+    const active = grants.filter((grant) => storageGrantActive(grant));
+    const shown = active.slice(0, 4);
+    return (
+        <div className="rounded-xl border border-stone-200 bg-white px-5 py-4 dark:border-stone-800 dark:bg-stone-950">
+            <StorageCapacityBar
+                loading={loading}
+                usedBytes={usage?.bytes ?? 0}
+                quotaBytes={usage?.quotaBytes ?? 0}
+                grantedBytes={usage?.grantedBytes ?? 0}
+                unlimited={usage?.unlimited}
+                overLimit={usage?.overLimit}
+                readOnly={usage?.readOnly}
+                readOnlyAt={usage?.readOnlyAt}
+            />
+            {shown.length ? (
+                <ul className="mt-3 mb-0 space-y-1 text-xs text-stone-600 dark:text-stone-300" aria-label="生效中的扩容">
+                    {shown.map((grant) => (
+                        <li key={grant.id}>
+                            +{formatStorageBytes(grant.bytes)} · {grant.expiresAt ? `${formatGrantDate(grant.expiresAt)} 到期` : "永久"} · {storageGrantSourceLabel(grant)}
+                        </li>
+                    ))}
+                    {active.length > 4 ? <li>另有 {active.length - 4} 条生效扩容</li> : null}
+                </ul>
+            ) : (
+                <p className="mt-3 mb-0 text-xs text-stone-400">暂无生效中的扩容</p>
+            )}
+        </div>
+    );
+}
+
+function formatGrantDate(value: string) {
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return value;
+    return date.toLocaleString("zh-CN", { hour12: false });
 }
 
 type GridItem = {

@@ -13,8 +13,7 @@ import { mergeFetchedLocalChannelCatalog } from "@/lib/channel-model-catalog";
 import type { ChannelModelCatalogItem } from "@/services/api/channel-models";
 import { fetchChannelModels } from "@/services/api/image";
 import { fetchUserConfig, syncUserModelConfig } from "@/services/api/user-config";
-import { clearStorageConfigCache as clearFileStorageCache } from "@/services/file-storage";
-import { clearStorageConfigCache as clearImageStorageCache } from "@/services/image-storage";
+import { clearStorageConfigCache } from "@/services/image-storage";
 import { audioFormatOptions, audioVoiceOptions, normalizeAudioSpeedValue } from "@/lib/audio-generation";
 import { isMimoVoiceDesignModel } from "@/lib/mimo-tts";
 import { localApiFormatOptions, modelChannelDefaultBaseUrls, type LocalApiFormat } from "@/lib/model-channel";
@@ -98,8 +97,7 @@ export function AppPreferencesPanel({ active }: { active: boolean }) {
             if (token) {
                 await syncUserModelConfig(token, config);
             }
-            clearImageStorageCache();
-            clearFileStorageCache();
+            clearStorageConfigCache();
             setConfigDialogOpen(false);
             if (localIncomplete || modelIncomplete) message.warning("部分模型或本地渠道密钥尚未配置完整，配置已保存");
             else message.success(shouldPromptContinue ? "配置已保存，请继续刚才的请求" : "配置已保存");

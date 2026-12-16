@@ -82,11 +82,6 @@ export function StorageSettingsSection({ form, storage, activeVendor, storagePro
                         </Col>
                     ) : null}
                     <Col xs={24} md={8}>
-                        <Form.Item name={["private", "storage", "autoSyncAllAssets"]} label={<FieldLabel title="全部素材云端同步" tip="开启后上传与生成结果优先写入系统云存储。" />} valuePropName="checked">
-                            <Switch disabled={activeVendor === "local"} />
-                        </Form.Item>
-                    </Col>
-                    <Col xs={24} md={8}>
                         <Form.Item name={["private", "storage", "capacityCheck", "enabled"]} label="定时统计容量" valuePropName="checked">
                             <Switch disabled={activeVendor === "local"} />
                         </Form.Item>

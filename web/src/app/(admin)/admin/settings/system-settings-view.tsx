@@ -7,8 +7,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { emptySmsAuth } from "@/components/admin-settings/sms-auth-defaults";
 import { mergeChannelApiKeys, normalizeSettings } from "@/components/admin-settings/settings-normalize";
 import { fetchAdminSettings, saveAdminBasicSettings, type AdminSettings } from "@/services/api/admin";
-import { clearStorageConfigCache as clearMediaStorageConfigCache } from "@/services/file-storage";
-import { clearStorageConfigCache as clearImageStorageConfigCache } from "@/services/image-storage";
+import { clearStorageConfigCache } from "@/services/image-storage";
 import { useConfigStore } from "@/stores/use-config-store";
 import { useUserStore } from "@/stores/use-user-store";
 
@@ -95,8 +94,7 @@ export function SystemSettingsView() {
         setSaveError("");
         try {
             const saved = normalizeSettings(await saveAdminBasicSettings(token, next));
-            clearImageStorageConfigCache();
-            clearMediaStorageConfigCache();
+            clearStorageConfigCache();
             applyLoaded(mergeChannelApiKeys(next.private.channels, saved));
             await useConfigStore
                 .getState()

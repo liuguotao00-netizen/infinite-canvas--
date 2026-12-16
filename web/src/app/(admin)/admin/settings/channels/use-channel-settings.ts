@@ -9,8 +9,7 @@ import { useChannelCatalog } from "@/components/admin-settings/use-channel-catal
 import { LOGIN_REQUIRED_MESSAGE } from "@/lib/auth-gate";
 import { fetchAdminSettings, saveAdminChannelSettings, testChannelModel, type AdminModelChannel, type AdminSettings } from "@/services/api/admin";
 import { fetchAdminChannelCatalog, importAdminChannelModels, listAdminAllChannelModels, type ChannelCatalogDiff } from "@/services/api/channel-models";
-import { clearStorageConfigCache as clearMediaStorageConfigCache } from "@/services/file-storage";
-import { clearStorageConfigCache as clearImageStorageConfigCache } from "@/services/image-storage";
+import { clearStorageConfigCache } from "@/services/image-storage";
 import { useConfigStore } from "@/stores/use-config-store";
 import { useUserStore } from "@/stores/use-user-store";
 
@@ -89,8 +88,7 @@ export function useChannelSettings({ form, settings, onSettingsChange }: UseChan
             private: { ...values.private, channels: nextChannels },
         });
         const saved = normalizeSettings(await saveAdminChannelSettings(token, nextSettings));
-        clearImageStorageConfigCache();
-        clearMediaStorageConfigCache();
+        clearStorageConfigCache();
         const merged = mergeChannelApiKeys(nextChannels, saved);
         setChannels(merged.private.channels);
         onSettingsChange(merged);

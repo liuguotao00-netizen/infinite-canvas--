@@ -6,8 +6,7 @@ import { useEffect, useState } from "react";
 import { emptySettings, type EditorMode } from "@/components/admin-settings/settings-constants";
 import { collectSettings, getJsonError, mergeChannelApiKeys, normalizePrivateSetting, normalizeSettings, parseTabJson } from "@/components/admin-settings/settings-normalize";
 import { fetchAdminSettings, saveAdminBasicSettings, saveAdminStorageSettings, type AdminSettings } from "@/services/api/admin";
-import { clearStorageConfigCache as clearMediaStorageConfigCache } from "@/services/file-storage";
-import { clearStorageConfigCache as clearImageStorageConfigCache } from "@/services/image-storage";
+import { clearStorageConfigCache } from "@/services/image-storage";
 import { useConfigStore } from "@/stores/use-config-store";
 import { useUserStore } from "@/stores/use-user-store";
 
@@ -58,8 +57,7 @@ export function useSystemSettings(form: FormInstance<AdminSettings>) {
                     ? await saveAdminBasicSettings(token, values)
                     : await saveAdminStorageSettings(token, values),
             );
-            clearImageStorageConfigCache();
-            clearMediaStorageConfigCache();
+            clearStorageConfigCache();
             applySettings(mergeChannelApiKeys(values.private.channels, saved));
             await useConfigStore
                 .getState()

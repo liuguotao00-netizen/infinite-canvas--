@@ -640,11 +640,9 @@ export type AdminPrivateSettings = {
     };
     storage: {
         mode: string;
-        allowUserGlobalProvider: boolean;
         serverPublicBaseUrl: string;
         localOffloadBudgetBytes: number;
         offloadEnabled: boolean;
-        autoSyncAllAssets: boolean;
         providers: AdminStorageProvider[];
         capacityCheck: {
             enabled: boolean;
@@ -1016,17 +1014,47 @@ export async function resetAdminRuntimePolicy(token: string) {
 export type AdminStorageObject = {
     id: string;
     locationId?: string;
-    providerId: string;
+    providerId?: string;
+    provider?: string;
     vendor?: string;
     endpoint?: string;
-    bucket: string;
-    objectKey: string;
+    bucket?: string;
+    objectKey?: string;
     kind?: string;
-    publicUrl: string;
-    mimeType: string;
-    bytes: number;
-    createdBy: string;
-    createdAt: string;
+    status?: string;
+    publicUrl?: string;
+    fileUrl?: string;
+    mimeType?: string;
+    bytes?: number;
+    size?: number;
+    width?: number;
+    height?: number;
+    durationMs?: number;
+    createdBy?: string;
+    userId?: string;
+    userName?: string;
+    createdAt?: string;
+};
+
+export type AdminStorageStats = {
+    objectCount?: number;
+    resourceCount?: number;
+    readyCount?: number;
+    bytes?: number;
+    logicalBytes?: number;
+    physicalBytes?: number;
+    localBytes?: number;
+    remoteBytes?: number;
+    byKind?: Array<{ key: string; count: number; bytes: number }>;
+    byProvider?: Array<{ key: string; count: number; bytes: number }>;
+    offload?: {
+        pending?: number;
+        processing?: number;
+        failed?: number;
+        pendingBytes?: number;
+        oldestPending?: string;
+        lastErrorCode?: string;
+    };
 };
 
 export type AdminStorageObjectListResponse = {
@@ -1035,18 +1063,12 @@ export type AdminStorageObjectListResponse = {
     bytes: number;
 };
 
-export async function fetchAdminStorageObjects(token: string, query: { userId?: string; keyword?: string; kind?: string; provider?: string; page?: number; pageSize?: number } = {}) {
+export async function fetchAdminStorageObjects(token: string, query: { userId?: string; user?: string; keyword?: string; kind?: string; status?: string; provider?: string; page?: number; pageSize?: number } = {}) {
     return apiGet<AdminStorageObjectListResponse>("/api/admin/storage/objects", compactApiParams(query), token);
 }
 
 export async function fetchAdminStorageStats(token: string) {
-    return apiGet<{
-        objectCount: number;
-        bytes: number;
-        byKind: Array<{ key: string; count: number; bytes: number }>;
-        byProvider: Array<{ key: string; count: number; bytes: number }>;
-        offload: Record<string, number>;
-    }>("/api/admin/storage/stats", undefined, token);
+    return apiGet<AdminStorageStats>("/api/admin/storage/stats", undefined, token);
 }
 
 export async function deleteAdminStorageObjects(token: string, ids: string[]) {
@@ -1056,20 +1078,12 @@ export async function deleteAdminStorageObjects(token: string, ids: string[]) {
     }>("/api/admin/storage/objects/delete", { ids }, token);
 }
 
-export async function fetchAdminStorageUsage(token: string, userId?: string) {
-    return apiGet<{ bytes: number; userId?: string }>("/api/admin/storage/usage", compactApiParams({ userId }), token);
-}
-
-export async function deleteAdminStorageObject(token: string, id: string, mode: "remote" | "index") {
-    return apiDelete<boolean>(`/api/admin/storage/objects/${encodeURIComponent(id)}?mode=${encodeURIComponent(mode)}`, token);
-}
-
-export type AdminStorageOffloadJob = {
+export type AdminResourceOffloadJob = {
     id: string;
-    objectId: string;
+    resourceId: string;
     userId: string;
-    localKey: string;
-    targetProviderId: string;
+    localObjectKey: string;
+    targetProvider: string;
     status: string;
     attempts: number;
     lastErrorCode: string;
@@ -1079,11 +1093,11 @@ export type AdminStorageOffloadJob = {
 };
 
 export async function fetchAdminOffloadJobs(token: string, query: AdminUserQuery & { status?: string } = {}) {
-    return apiGet<{ items: AdminStorageOffloadJob[]; total: number }>("/api/admin/storage/offload-jobs", compactApiParams(query), token);
+    return apiGet<{ items: AdminResourceOffloadJob[]; total: number }>("/api/admin/storage/offload-jobs", compactApiParams(query), token);
 }
 
 export async function cancelAdminOffloadJob(token: string, id: string) {
-    return apiPost<AdminStorageOffloadJob>(`/api/admin/storage/offload-jobs/${encodeURIComponent(id)}/cancel`, {}, token);
+    return apiPost<AdminResourceOffloadJob>(`/api/admin/storage/offload-jobs/${encodeURIComponent(id)}/cancel`, {}, token);
 }
 
 export type AdminUserStorageGrant = {

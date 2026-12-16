@@ -10,6 +10,7 @@ import zhCN from "antd/locale/zh_CN";
 import { ClientRootInit } from "@/components/layout/client-root-init";
 import { ThemeInitScript } from "@/components/layout/theme-init-script";
 import { CreditInsufficientGuard } from "@/components/layout/credit-insufficient-guard";
+import { StorageLimitNotice } from "@/components/layout/storage-limit-notice";
 import { getAntThemeConfig } from "@/lib/app-theme";
 import { appQueryClient } from "@/lib/query-client";
 import { useThemeStore } from "@/stores/use-theme-store";
@@ -30,6 +31,7 @@ export function AppProviders({ children }: { children: ReactNode }) {
             <ProConfigProvider dark={dark}>
                 <App>
                     <CreditInsufficientGuard />
+                    <StorageLimitNotice />
                     <QueryClientProvider client={appQueryClient}>
                         <ClientRootInit>{children}</ClientRootInit>
                     </QueryClientProvider>
