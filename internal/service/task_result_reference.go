@@ -76,7 +76,7 @@ func storeTaskResultMedia(task *model.Task, mime string, data []byte, meta resul
 	if mime == "" {
 		mime = http.DetectContentType(data)
 	}
-	// 影策同构：生成结果走 Resource；缺尺寸由 StoreGeneratedResource 探测。
+	// 影策同构：生成结果走 Resource；缺规格由 StoreGeneratedResource 探测（图 DecodeConfig，视频/音频 ffprobe）。
 	stored, err := StoreGeneratedResource(task.UserID, mime, data, meta.Width, meta.Height, meta.DurationMs)
 	if err != nil {
 		return storedResultRef{}, err

@@ -37,7 +37,7 @@ type StoredResource struct {
 }
 
 // StoreGeneratedResource 将生成字节落入 Resource（无 OSS 时默认本机）。
-// 对齐影策：图片缺宽高时 DecodeConfig 探测后再落库。
+// 对齐影策：图片缺宽高时 DecodeConfig；视频/音频缺规格时 ffprobe，探测不到保持未知。
 func StoreGeneratedResource(userID, mimeType string, data []byte, width, height int, durationMs int64) (StoredResource, error) {
 	userID = strings.TrimSpace(userID)
 	if userID == "" {
@@ -64,7 +64,7 @@ func StoreGeneratedResource(userID, mimeType string, data []byte, width, height 
 }
 
 // UploadUserResource 用户上传硬切进 Resource；idempotencyKey 非空时按 UploadKey 幂等。
-// width/height/durationMs 对齐影策：由前端上报；图片缺失时后端再 DecodeConfig 探测。
+// width/height/durationMs 对齐影策：由前端上报；图片缺失时 DecodeConfig，视频/音频缺失时 ffprobe。
 func UploadUserResource(userID, fileName, mimeType string, data []byte, idempotencyKey string, width, height int, durationMs int64) (StoredResource, error) {
 	userID = strings.TrimSpace(userID)
 	if userID == "" {
@@ -214,6 +214,7 @@ func storeResourceBytes(userID, kind, fileName, mimeType string, data []byte, wi
 	}
 	resource.Status = model.ResourceStatusReady
 	resource.Error = ""
+	applyStoredMediaProbe(resource, data)
 	if err := repository.SaveResource(resource); err != nil {
 		return nil, err
 	}
