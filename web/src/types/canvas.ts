@@ -1,1 +1,1 @@
-export type { CanvasNodeData, CanvasNodeMetadata } from "@/app/(user)/canvas/types";
+export { CanvasNodeType, type CanvasNodeData, type CanvasNodeMetadata, type CanvasNodeTypeId } from "@/app/(user)/canvas/types";

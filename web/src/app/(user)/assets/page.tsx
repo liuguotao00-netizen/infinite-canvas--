@@ -1,19 +1,43 @@
 "use client";
 
-import { Copy, Download, PencilLine, Plus, Search, Trash2, Upload } from "lucide-react";
+import { Copy, Download, FolderPlus, PencilLine, Plus, RotateCcw, Search, Trash2, Upload } from "lucide-react";
+import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { App, Button, Drawer, Empty, Image, Input, Modal, Pagination, Space, Spin, Tag, Typography } from "antd";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { App, Button, Checkbox, Drawer, Empty, Input, Modal, Pagination, Space, Spin, Tag, Typography } from "antd";
 import { saveAs } from "file-saver";
 
+import { AssetMediaPreview } from "@/components/asset-media-preview";
 import { AssetFilterGroup } from "@/components/assets/asset-filter-group";
 import { AssetFormModal } from "@/components/assets/asset-form-modal";
 import { StorageCapacityBar } from "@/components/storage/storage-capacity-bar";
 import { useCopyText } from "@/hooks/use-copy-text";
 import { useUserStorageUsage } from "@/hooks/use-user-storage-usage";
+import { resourceStorageLabel, resourceStorageTagColor, resourceStorageTitle } from "@/lib/canvas/resource-storage-status";
+import { assetCategoryLabel } from "@/lib/asset-category";
 import { formatBytes } from "@/lib/image-utils";
-import { useAssetStore, type Asset, type AssetKind } from "@/stores/use-asset-store";
+import {
+    assetSizeLabel,
+    audioAverageBitrateKbps,
+    formatAssetClock,
+    formatAssetDateTime,
+    imageResolutionTierLabel,
+    isLosslessAudioMimeType,
+    mediaAspectRatioLabel,
+    mediaFormatLabel,
+    videoResolutionTierLabel,
+} from "@/lib/media-spec";
+import { cn } from "@/lib/utils";
+import { createAssetFolder, deleteAssetFolder, listAssetFolders, moveRemoteAssetsToFolder, updateAssetFolder, type AssetFolder } from "@/services/api/user-data";
+import { uploadImage } from "@/services/image-storage";
+import { deleteAssetsWithRemoteSync, loadAssetLibraryPage, localSavedRemotePendingMessage, localUnsyncedAssets, rememberAssetsForUse, saveRemoteUserDataNow } from "@/services/user-data-sync";
+import { flushAssetStorePersistence, useAssetStore, type Asset, type AssetKind, type AssetStatus } from "@/stores/use-asset-store";
+import { useUserStore } from "@/stores/use-user-store";
 import { exportAssets, readAssetPackage } from "./asset-transfer";
 import "./assets-page.css";
+
+const ASSET_LIBRARY_QUERY_KEY = ["asset-library"] as const;
+const ASSET_FOLDER_QUERY_KEY = ["asset-folders"] as const;
 
 const kindOptions = [
     { label: "全部", value: "all" },
@@ -24,76 +48,242 @@ const kindOptions = [
 ];
 
 export default function AssetsPage() {
+    const router = useRouter();
     const { message } = App.useApp();
     const copyText = useCopyText();
+    const queryClient = useQueryClient();
     const assetInputRef = useRef<HTMLInputElement>(null);
+    const imageInputRef = useRef<HTMLInputElement>(null);
+    const lastClickedIdRef = useRef<string | null>(null);
+    const token = useUserStore((state) => state.token);
     const assets = useAssetStore((state) => state.assets);
     const accountAssetsReady = useAssetStore((state) => state.accountAssetsReady);
-    const { usage: storageUsage, loading: storageUsageLoading } = useUserStorageUsage(accountAssetsReady);
     const addAsset = useAssetStore((state) => state.addAsset);
-    const removeAsset = useAssetStore((state) => state.removeAsset);
+    const updateAsset = useAssetStore((state) => state.updateAsset);
+    const { usage: storageUsage, loading: storageUsageLoading } = useUserStorageUsage(accountAssetsReady);
+    const retentionDays = storageUsage?.raw?.recycleBinRetentionDays ?? 30;
+    const [viewMode, setViewMode] = useState<"library" | "trash">("library");
     const [keyword, setKeyword] = useState("");
     const [kindFilter, setKindFilter] = useState<AssetKind | "all">("all");
     const [categoryFilter, setCategoryFilter] = useState("");
-    const [tagFilters, setTagFilters] = useState<string[]>([]);
+    const [folderFilter, setFolderFilter] = useState<"all" | "uncategorized" | string>("all");
     const [page, setPage] = useState(1);
-    const [pageSize, setPageSize] = useState(12);
+    const [pageSize, setPageSize] = useState(40);
     const [editingAsset, setEditingAsset] = useState<Asset | null>(null);
     const [isAssetOpen, setIsAssetOpen] = useState(false);
     const [previewAsset, setPreviewAsset] = useState<Asset | null>(null);
     const [deletingAsset, setDeletingAsset] = useState<Asset | null>(null);
-    const validAssets = useMemo(() => assets.filter((asset) => asset.kind === "text" || asset.kind === "image" || asset.kind === "video" || asset.kind === "audio"), [assets]);
-    const categories = useMemo(() => Array.from(new Set(validAssets.flatMap((asset) => asset.category ? [asset.category] : []))), [validAssets]);
-    const tags = useMemo(() => Array.from(new Set(validAssets.flatMap((asset) => asset.tags))), [validAssets]);
+    const [archivingAsset, setArchivingAsset] = useState<Asset | null>(null);
+    const [selecting, setSelecting] = useState(false);
+    const [selectedIds, setSelectedIds] = useState<string[]>([]);
+    const [batchWorking, setBatchWorking] = useState(false);
+    const [folderEditor, setFolderEditor] = useState<AssetFolder | "new" | null>(null);
+    const [folderName, setFolderName] = useState("");
+    const [renamingAsset, setRenamingAsset] = useState<Asset | null>(null);
+    const [renameTitle, setRenameTitle] = useState("");
+    const currentFolderId = folderFilter !== "all" && folderFilter !== "uncategorized" ? folderFilter : "";
 
-    const filteredAssets = useMemo(() => {
+    const foldersQuery = useQuery({
+        queryKey: ASSET_FOLDER_QUERY_KEY,
+        queryFn: () => listAssetFolders(),
+        enabled: Boolean(token),
+    });
+    const folders = foldersQuery.data?.folders || [];
+
+    const assetPageQuery = useQuery({
+        queryKey: [...ASSET_LIBRARY_QUERY_KEY, token, page, pageSize, viewMode, kindFilter, categoryFilter, folderFilter, keyword],
+        queryFn: ({ signal }) =>
+            loadAssetLibraryPage({
+                page,
+                pageSize,
+                status: viewMode === "trash" ? "archived" : "active",
+                kind: kindFilter === "all" ? undefined : kindFilter,
+                category: categoryFilter || undefined,
+                folderId: folderFilter !== "all" && folderFilter !== "uncategorized" ? folderFilter : undefined,
+                uncategorized: folderFilter === "uncategorized",
+                query: keyword.trim() || undefined,
+                signal,
+            }),
+        enabled: Boolean(token),
+        placeholderData: (previous) => previous,
+    });
+
+    const localPool = useMemo(() => {
         const query = keyword.trim().toLowerCase();
-        return validAssets.filter((asset) => {
+        const source = token ? localUnsyncedAssets(assets) : assets;
+        return source.filter((asset) => {
+            const archived = asset.status === "archived";
+            if (viewMode === "trash" ? !archived : archived) return false;
             if (kindFilter !== "all" && asset.kind !== kindFilter) return false;
             if (categoryFilter && asset.category !== categoryFilter) return false;
-            if (tagFilters.length && !tagFilters.some((tag) => asset.tags.includes(tag))) return false;
-            if (!query) return true;
-            return assetSearchText(asset).includes(query);
+            if (folderFilter === "uncategorized" && asset.folderId) return false;
+            if (folderFilter !== "all" && folderFilter !== "uncategorized" && asset.folderId !== folderFilter) return false;
+            if (query && !assetSearchText(asset).includes(query)) return false;
+            return true;
         });
-    }, [validAssets, keyword, kindFilter, categoryFilter, tagFilters]);
+    }, [assets, viewMode, keyword, kindFilter, categoryFilter, folderFilter, token]);
 
-    const visibleAssets = useMemo(() => {
-        const start = (page - 1) * pageSize;
-        return filteredAssets.slice(start, start + pageSize);
-    }, [filteredAssets, page, pageSize]);
+    const remoteAssets = assetPageQuery.data?.assets || [];
+    const useLocalFallback = Boolean(token) && assetPageQuery.isSuccess && (assetPageQuery.data?.total || 0) === 0 && localPool.length > 0;
+    const visibleAssets = token && !useLocalFallback ? remoteAssets : localPool.slice((page - 1) * pageSize, page * pageSize);
+    const total = token && !useLocalFallback ? assetPageQuery.data?.total || 0 : localPool.length;
+    const categories = useMemo(() => {
+        const remote = Object.keys(assetPageQuery.data?.categoryCounts || {}).filter(Boolean);
+        const local = localPool.flatMap((asset) => (asset.category ? [asset.category] : []));
+        return Array.from(new Set([...remote, ...local]));
+    }, [assetPageQuery.data?.categoryCounts, localPool]);
+    const categoryOptions = useMemo(() => [{ label: "全部", value: "" }, ...categories.map((category) => ({ label: category, value: category }))], [categories]);
+    const folderOptions = useMemo(
+        () => [
+            { label: "全部", value: "all" },
+            { label: "未分类", value: "uncategorized" },
+            ...folders.map((folder) => ({ label: folder.name, value: folder.id })),
+        ],
+        [folders],
+    );
+    const kindCounts = useMemo(() => facetCounts(kindOptions, assetPageQuery.data?.kindCounts, localPool, (asset) => asset.kind), [assetPageQuery.data?.kindCounts, localPool]);
+    const categoryCounts = useMemo(() => facetCounts(categoryOptions, assetPageQuery.data?.categoryCounts, localPool, (asset) => asset.category || ""), [assetPageQuery.data?.categoryCounts, categoryOptions, localPool]);
+    const folderCounts = useMemo(
+        () => facetCounts(folderOptions, assetPageQuery.data?.folderCounts, localPool, (asset) => asset.folderId || "uncategorized"),
+        [assetPageQuery.data?.folderCounts, folderOptions, localPool],
+    );
 
     useEffect(() => {
-        const maxPage = Math.max(1, Math.ceil(filteredAssets.length / pageSize));
+        const maxPage = Math.max(1, Math.ceil(total / pageSize) || 1);
         setPage((value) => Math.min(value, maxPage));
-    }, [filteredAssets.length, pageSize]);
+    }, [total, pageSize]);
 
-    const openCreate = () => {
-        setEditingAsset(null);
-        setIsAssetOpen(true);
+    const invalidateLibrary = () => {
+        void queryClient.invalidateQueries({ queryKey: ASSET_LIBRARY_QUERY_KEY });
+        void queryClient.invalidateQueries({ queryKey: ASSET_FOLDER_QUERY_KEY });
     };
 
-    const openEdit = (asset: Asset) => {
-        setEditingAsset(asset);
-        setIsAssetOpen(true);
+    const toggleSelect = (id: string, shiftKey = false) => {
+        const ids = visibleAssets.map((asset) => asset.id);
+        if (shiftKey && lastClickedIdRef.current) {
+            const from = ids.indexOf(lastClickedIdRef.current);
+            const to = ids.indexOf(id);
+            if (from >= 0 && to >= 0) {
+                const [start, end] = from < to ? [from, to] : [to, from];
+                setSelectedIds(ids.slice(start, end + 1));
+                lastClickedIdRef.current = id;
+                return;
+            }
+        }
+        lastClickedIdRef.current = id;
+        setSelectedIds((current) => (current.includes(id) ? current.filter((item) => item !== id) : [...current, id]));
     };
 
-    const copyAssetText = async (asset: Asset) => {
-        if (asset.kind !== "text") return;
-        copyText(asset.data.content, "文本已复制");
-    };
-
-    const downloadAsset = (asset: Asset) => {
-        if (asset.kind !== "image" && asset.kind !== "video" && asset.kind !== "audio") return;
-        const url = asset.kind === "image" ? asset.data.dataUrl : asset.data.url;
-        saveAs(url, `${asset.title || "asset"}.${asset.data.mimeType.split("/")[1] || "png"}`);
-    };
-
-    const exportAllAssets = async () => {
-        if (!validAssets.length) {
-            message.warning("暂无素材可导出");
+    const importImageFiles = async (files?: FileList | null) => {
+        if (!files?.length) return;
+        const images = [...files].filter((file) => file.type.startsWith("image/"));
+        if (!images.length) {
+            message.error("请选择图片文件");
             return;
         }
-        await exportAssets(validAssets);
+        try {
+            for (const file of images) {
+                const image = await uploadImage(file);
+                addAsset({
+                    kind: "image",
+                    title: file.name.replace(/\.[^.]+$/, "") || "未命名图片",
+                    coverUrl: image.url,
+                    tags: [],
+                    ...(currentFolderId ? { folderId: currentFolderId } : {}),
+                    source: "上传",
+                    data: { dataUrl: image.url, storageKey: image.storageKey, width: image.width, height: image.height, bytes: image.bytes, mimeType: image.mimeType },
+                });
+            }
+            message.success(`已上传 ${images.length} 张图片`);
+            invalidateLibrary();
+            void saveRemoteUserDataNow().catch((error) => message.warning(localSavedRemotePendingMessage("已保存到本地", error)));
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "上传失败");
+        } finally {
+            if (imageInputRef.current) imageInputRef.current.value = "";
+        }
+    };
+
+    const saveRename = async () => {
+        const title = renameTitle.trim();
+        if (!renamingAsset || !title) {
+            message.error("请输入名称");
+            return;
+        }
+        rememberAssetsForUse([renamingAsset]);
+        updateAsset(renamingAsset.id, { title });
+        setRenamingAsset(null);
+        try {
+            await saveRemoteUserDataNow();
+        } catch (error) {
+            message.warning(localSavedRemotePendingMessage("已在本地重命名", error));
+        }
+        invalidateLibrary();
+    };
+
+    const changeStatus = async (ids: string[], status: AssetStatus) => {
+        if (!ids.length || batchWorking) return;
+        setBatchWorking(true);
+        let locallyUpdated = false;
+        try {
+            rememberAssetsForUse(visibleAssets.filter((asset) => ids.includes(asset.id)));
+            for (const id of ids) updateAsset(id, { status });
+            await flushAssetStorePersistence();
+            locallyUpdated = true;
+            await saveRemoteUserDataNow();
+            setSelectedIds((current) => current.filter((id) => !ids.includes(id)));
+            setArchivingAsset(null);
+            message.success(status === "archived" ? `已移入回收站 ${ids.length} 个` : `已恢复 ${ids.length} 个`);
+            invalidateLibrary();
+        } catch (error) {
+            if (locallyUpdated) message.warning(localSavedRemotePendingMessage(status === "archived" ? "已在本地移入回收站" : "已在本地恢复", error));
+            else message.error(error instanceof Error ? error.message : "操作失败");
+        } finally {
+            setBatchWorking(false);
+        }
+    };
+
+    const purgeIds = async (ids: string[]) => {
+        if (!ids.length || batchWorking) return;
+        setBatchWorking(true);
+        try {
+            await deleteAssetsWithRemoteSync(ids);
+            setSelectedIds((current) => current.filter((id) => !ids.includes(id)));
+            setDeletingAsset(null);
+            message.success(`已永久删除 ${ids.length} 个素材`);
+            invalidateLibrary();
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "删除失败");
+        } finally {
+            setBatchWorking(false);
+        }
+    };
+
+    const saveFolder = async () => {
+        const name = folderName.trim();
+        if (!name) {
+            message.error("请输入分类名称");
+            return;
+        }
+        try {
+            if (folderEditor === "new") await createAssetFolder(name);
+            else if (folderEditor) await updateAssetFolder(folderEditor.id, name);
+            setFolderEditor(null);
+            setFolderName("");
+            invalidateLibrary();
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "保存分类失败");
+        }
+    };
+
+    const removeFolder = async (folder: AssetFolder) => {
+        try {
+            await deleteAssetFolder(folder.id);
+            if (folderFilter === folder.id) setFolderFilter("all");
+            invalidateLibrary();
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "删除分类失败");
+        }
     };
 
     const importAssetZip = async (file?: File) => {
@@ -105,29 +295,17 @@ export default function AssetsPage() {
                 delete payload.id;
                 delete payload.createdAt;
                 delete payload.updatedAt;
+                if (currentFolderId) payload.folderId = currentFolderId;
                 addAsset(payload as Parameters<typeof addAsset>[0]);
             });
             message.success(`已导入 ${importedAssets.length} 个素材`);
+            void saveRemoteUserDataNow().catch((error) => message.warning(localSavedRemotePendingMessage("已导入到本地", error)));
         } catch {
             message.error("导入失败，请选择有效的素材压缩包");
         } finally {
             if (assetInputRef.current) assetInputRef.current.value = "";
         }
     };
-
-    const confirmDelete = () => {
-        if (!deletingAsset) return;
-        removeAsset(deletingAsset.id);
-        message.success("素材已删除");
-        setDeletingAsset(null);
-    };
-
-    const categoryOptions = useMemo(() => [{ label: "全部", value: "" }, ...categories.map((category) => ({ label: category, value: category }))], [categories]);
-    const tagOptions = useMemo(() => [{ label: "全部", value: "" }, ...tags.map((tag) => ({ label: tag, value: tag }))], [tags]);
-
-    const kindCounts = useMemo(() => buildFilterCounts(validAssets, keyword, kindFilter, categoryFilter, tagFilters, "kind", kindOptions), [validAssets, keyword, kindFilter, categoryFilter, tagFilters]);
-    const categoryCounts = useMemo(() => buildFilterCounts(validAssets, keyword, kindFilter, categoryFilter, tagFilters, "category", categoryOptions), [validAssets, keyword, kindFilter, categoryFilter, tagFilters, categoryOptions]);
-    const tagCounts = useMemo(() => buildFilterCounts(validAssets, keyword, kindFilter, categoryFilter, tagFilters, "tag", tagOptions), [validAssets, keyword, kindFilter, categoryFilter, tagFilters, tagOptions]);
 
     if (!accountAssetsReady) {
         return (
@@ -141,7 +319,24 @@ export default function AssetsPage() {
         <div className="flex h-full flex-col overflow-hidden bg-background text-stone-900 dark:text-stone-100">
             <main className="assets-library-page hover-scrollbar min-h-0 flex-1 overflow-y-auto bg-[radial-gradient(#e5e7eb_1px,transparent_1px)] px-4 py-5 sm:px-6 [background-size:16px_16px] dark:bg-[radial-gradient(rgba(245,245,244,.14)_1px,transparent_1px)]">
                 <div className="mx-auto flex w-full max-w-7xl flex-col gap-5">
-                    <h1 className="assets-page-title">我的素材</h1>
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                        <h1 className="assets-page-title">{viewMode === "trash" ? "回收站" : "我的素材"}</h1>
+                        {viewMode === "trash" ? (
+                            <Button icon={<RotateCcw className="size-4" />} onClick={() => { setViewMode("library"); setPage(1); setSelectedIds([]); }}>
+                                返回素材库
+                            </Button>
+                        ) : (
+                            <Button icon={<Trash2 className="size-4" />} onClick={() => { setViewMode("trash"); setPage(1); setSelectedIds([]); }}>
+                                回收站
+                            </Button>
+                        )}
+                    </div>
+
+                    {viewMode === "trash" ? (
+                        <p className="m-0 text-sm text-stone-500 dark:text-stone-400">
+                            {retentionDays > 0 ? `回收站素材保留 ${retentionDays} 天，到期后永久删除。仍占用存储。` : "回收站素材不会自动清理，仍占用存储。"}
+                        </p>
+                    ) : null}
 
                     <section className="collection-toolbar" aria-label="搜索与操作">
                         <div className="collection-toolbar-storage">
@@ -163,35 +358,95 @@ export default function AssetsPage() {
                                     账号文件已超额，宽限期至 {storageUsage.readOnlyAt ? new Date(storageUsage.readOnlyAt).toLocaleString() : "到期"} 后将只读。
                                 </p>
                             ) : null}
+                            <div className="mt-1 flex flex-wrap gap-3 text-xs">
+                                <button type="button" className="text-stone-700 underline dark:text-stone-300" onClick={() => router.push("/recharge?tab=storage")}>
+                                    购买空间
+                                </button>
+                            </div>
                         </div>
                         <div className="collection-toolbar-actions">
-                        <Input.Search
-                            className="collection-toolbar-search"
-                            size="large"
-                            allowClear
-                            prefix={<Search className="size-4 text-stone-400" />}
-                            value={keyword}
-                            placeholder="搜索标题、内容、分类、标签或来源"
-                            onChange={(event) => {
-                                setPage(1);
-                                setKeyword(event.target.value);
-                            }}
-                            onSearch={(value) => {
-                                setPage(1);
-                                setKeyword(value);
-                            }}
-                        />
-                        <Button size="large" icon={<Upload className="size-4" />} onClick={() => assetInputRef.current?.click()}>
-                            导入素材
-                        </Button>
-                        <Button size="large" icon={<Download className="size-4" />} onClick={() => void exportAllAssets()}>
-                            导出素材
-                        </Button>
-                        <Button type="primary" size="large" icon={<Plus className="size-4" />} onClick={openCreate}>
-                            新增素材
-                        </Button>
+                            <Input.Search
+                                className="collection-toolbar-search"
+                                size="large"
+                                allowClear
+                                prefix={<Search className="size-4 text-stone-400" />}
+                                value={keyword}
+                                placeholder="搜索标题、内容、分类、标签或来源"
+                                onChange={(event) => {
+                                    setPage(1);
+                                    setKeyword(event.target.value);
+                                }}
+                            />
+                            {viewMode === "library" ? (
+                                <>
+                                    <Button size="large" icon={<Upload className="size-4" />} onClick={() => imageInputRef.current?.click()}>
+                                        上传图片
+                                    </Button>
+                                    <Button size="large" icon={<Upload className="size-4" />} onClick={() => assetInputRef.current?.click()}>
+                                        导入 ZIP
+                                    </Button>
+                                    <Button size="large" icon={<Download className="size-4" />} onClick={() => void exportAssets(token && !useLocalFallback ? visibleAssets : localPool)}>
+                                        导出素材
+                                    </Button>
+                                    <Button type="primary" size="large" icon={<Plus className="size-4" />} onClick={() => { setEditingAsset(null); setIsAssetOpen(true); }}>
+                                        新增素材
+                                    </Button>
+                                </>
+                            ) : (
+                                <Button danger size="large" disabled={!visibleAssets.length || batchWorking} onClick={() => void purgeIds(visibleAssets.map((asset) => asset.id))}>
+                                    清空本页
+                                </Button>
+                            )}
+                            <Button size="large" onClick={() => { setSelecting((value) => !value); setSelectedIds([]); }}>
+                                {selecting ? "退出选择" : "批量"}
+                            </Button>
                         </div>
                     </section>
+
+                    {selecting ? (
+                        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-stone-200 px-3 py-2 text-sm dark:border-stone-700">
+                            <Checkbox
+                                checked={visibleAssets.length > 0 && visibleAssets.every((asset) => selectedIds.includes(asset.id))}
+                                onChange={(event) => setSelectedIds(event.target.checked ? visibleAssets.map((asset) => asset.id) : [])}
+                            >
+                                本页全选
+                            </Checkbox>
+                            <span>已选 {selectedIds.length}</span>
+                            {viewMode === "library" ? (
+                                <Button size="small" disabled={!selectedIds.length} onClick={() => void exportAssets(visibleAssets.filter((asset) => selectedIds.includes(asset.id)))}>
+                                    导出选中
+                                </Button>
+                            ) : null}
+                            {viewMode === "library" ? (
+                                <Button size="small" disabled={!selectedIds.length || batchWorking} onClick={() => void changeStatus(selectedIds, "archived")}>
+                                    移入回收站
+                                </Button>
+                            ) : (
+                                <Button size="small" disabled={!selectedIds.length || batchWorking} onClick={() => void changeStatus(selectedIds, "confirmed")}>
+                                    恢复
+                                </Button>
+                            )}
+                            <Button size="small" danger disabled={!selectedIds.length || batchWorking} onClick={() => void purgeIds(selectedIds)}>
+                                永久删除
+                            </Button>
+                            {viewMode === "library" && folders.length ? (
+                                <Button
+                                    size="small"
+                                    disabled={!selectedIds.length}
+                                    onClick={() => {
+                                        const folderId = folderFilter !== "all" && folderFilter !== "uncategorized" ? folderFilter : folders[0]?.id || "";
+                                        void moveRemoteAssetsToFolder(selectedIds, folderId).then(() => {
+                                            rememberAssetsForUse(visibleAssets.filter((asset) => selectedIds.includes(asset.id)));
+                                            for (const id of selectedIds) updateAsset(id, { folderId });
+                                            invalidateLibrary();
+                                        }).catch((error) => message.error(error instanceof Error ? error.message : "移动失败"));
+                                    }}
+                                >
+                                    移到当前分类
+                                </Button>
+                            ) : null}
+                        </div>
+                    ) : null}
 
                     <div className="assets-collection-layout">
                         <aside className="assets-collection-filters" aria-label="筛选">
@@ -216,79 +471,157 @@ export default function AssetsPage() {
                                         setCategoryFilter(value);
                                     }}
                                 />
-                                <AssetFilterGroup
-                                    title="标签"
-                                    options={tagOptions}
-                                    counts={tagCounts}
-                                    multi
-                                    selectedValues={tagFilters}
-                                    onToggleMulti={(value) => {
-                                        setPage(1);
-                                        if (!value) {
-                                            setTagFilters([]);
-                                            return;
-                                        }
-                                        setTagFilters((items) => (items.includes(value) ? items.filter((item) => item !== value) : [...items, value]));
-                                    }}
-                                />
+                                <div className="collection-filter-group">
+                                    <div className="flex items-center justify-between gap-2">
+                                        <span className="collection-filter-label">文件夹</span>
+                                        <Button size="small" type="text" icon={<FolderPlus className="size-3.5" />} onClick={() => { setFolderEditor("new"); setFolderName(""); }} />
+                                    </div>
+                                    <AssetFilterGroup
+                                        title=""
+                                        options={folderOptions}
+                                        value={folderFilter}
+                                        counts={folderCounts}
+                                        onChange={(value) => {
+                                            setPage(1);
+                                            setFolderFilter(value);
+                                        }}
+                                    />
+                                    {folders.map((folder) => (
+                                        <div key={folder.id} className="flex items-center gap-1 text-xs text-stone-500">
+                                            <button type="button" className="underline" onClick={() => { setFolderEditor(folder); setFolderName(folder.name); }}>
+                                                重命名 {folder.name}
+                                            </button>
+                                            <button type="button" className="underline text-red-500" onClick={() => void removeFolder(folder)}>
+                                                删除
+                                            </button>
+                                        </div>
+                                    ))}
+                                </div>
                             </div>
                         </aside>
 
                         <div className="assets-library-main flex flex-col gap-5">
-                            <div className="assets-library-grid">
-                                {visibleAssets.map((asset) => (
-                                    <AssetCard key={asset.id} asset={asset} onOpen={() => setPreviewAsset(asset)} onEdit={() => openEdit(asset)} onCopy={copyAssetText} onDownload={downloadAsset} onDelete={() => setDeletingAsset(asset)} />
-                                ))}
-                            </div>
-
-                            {!visibleAssets.length ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有找到素材" className="py-20" /> : null}
-
-                            <div className="flex justify-center">
-                                <Pagination
-                                    current={page}
-                                    pageSize={pageSize}
-                                    total={filteredAssets.length}
-                                    showSizeChanger
-                                    pageSizeOptions={[12, 24, 48, 96]}
-                                    onChange={(nextPage, nextPageSize) => {
-                                        setPage(nextPage);
-                                        setPageSize(nextPageSize);
-                                    }}
-                                />
-                            </div>
+                            {assetPageQuery.isLoading && token ? (
+                                <div className="flex justify-center py-20">
+                                    <Spin />
+                                </div>
+                            ) : (
+                                <>
+                                    <div className="assets-library-grid">
+                                        {visibleAssets.map((asset) => (
+                                            <AssetCard
+                                                key={asset.id}
+                                                asset={asset}
+                                                selecting={selecting}
+                                                selected={selectedIds.includes(asset.id)}
+                                                trash={viewMode === "trash"}
+                                                onToggleSelect={(shiftKey) => toggleSelect(asset.id, shiftKey)}
+                                                onOpen={() => setPreviewAsset(asset)}
+                                                onRename={() => { setRenamingAsset(asset); setRenameTitle(asset.title); }}
+                                                onEdit={() => { setEditingAsset(asset); setIsAssetOpen(true); }}
+                                                onCopy={copyAssetText}
+                                                onDownload={downloadAsset}
+                                                onArchive={() => setArchivingAsset(asset)}
+                                                onRestore={() => void changeStatus([asset.id], "confirmed")}
+                                                onDelete={() => setDeletingAsset(asset)}
+                                            />
+                                        ))}
+                                    </div>
+                                    {!visibleAssets.length ? (
+                                        <Empty
+                                            image={Empty.PRESENTED_IMAGE_SIMPLE}
+                                            description={viewMode === "trash" ? "回收站是空的" : keyword || kindFilter !== "all" || categoryFilter || folderFilter !== "all" ? "没有符合筛选的素材" : "素材库是空的。生成结果会自动入库；也可手动新增。"}
+                                            className="py-20"
+                                        />
+                                    ) : null}
+                                    <div className="flex justify-center">
+                                        <Pagination
+                                            current={page}
+                                            pageSize={pageSize}
+                                            total={total}
+                                            showSizeChanger
+                                            pageSizeOptions={[12, 24, 40, 48, 96]}
+                                            onChange={(nextPage, nextPageSize) => {
+                                                setPage(nextPage);
+                                                setPageSize(nextPageSize);
+                                            }}
+                                        />
+                                    </div>
+                                </>
+                            )}
                         </div>
                     </div>
                 </div>
             </main>
 
-            <AssetFormModal open={isAssetOpen} asset={editingAsset} onClose={() => setIsAssetOpen(false)} />
-
+            <AssetFormModal open={isAssetOpen} asset={editingAsset} onClose={() => { setIsAssetOpen(false); invalidateLibrary(); }} />
             <AssetDrawer asset={previewAsset} onClose={() => setPreviewAsset(null)} onCopy={copyAssetText} onDownload={downloadAsset} />
-
             <input ref={assetInputRef} type="file" accept="application/zip,.zip" className="hidden" onChange={(event) => void importAssetZip(event.target.files?.[0])} />
+            <input ref={imageInputRef} type="file" accept="image/*" multiple className="hidden" onChange={(event) => void importImageFiles(event.target.files)} />
+            <Modal title="重命名素材" open={Boolean(renamingAsset)} onCancel={() => setRenamingAsset(null)} onOk={() => void saveRename()} okText="保存" cancelText="取消">
+                <Input value={renameTitle} maxLength={80} onChange={(event) => setRenameTitle(event.target.value)} placeholder="素材名称" onPressEnter={() => void saveRename()} />
+            </Modal>
 
-            <Modal title="删除素材" open={Boolean(deletingAsset)} onCancel={() => setDeletingAsset(null)} onOk={confirmDelete} okText="删除" okButtonProps={{ danger: true }} cancelText="取消">
-                确定删除「{deletingAsset?.title}」吗？删除后会从我的素材中移除。
+            <Modal title="移入回收站" open={Boolean(archivingAsset)} onCancel={() => setArchivingAsset(null)} onOk={() => archivingAsset && void changeStatus([archivingAsset.id], "archived")} okText="移入回收站" cancelText="取消">
+                确定把「{archivingAsset?.title}」移入回收站吗？文件仍占用存储，可随时恢复。
+            </Modal>
+            <Modal title="永久删除" open={Boolean(deletingAsset)} onCancel={() => setDeletingAsset(null)} onOk={() => deletingAsset && void purgeIds([deletingAsset.id])} okText="永久删除" okButtonProps={{ danger: true }} cancelText="取消">
+                确定永久删除「{deletingAsset?.title}」吗？此操作不能恢复。
+            </Modal>
+            <Modal title={folderEditor === "new" ? "新建文件夹" : "重命名文件夹"} open={Boolean(folderEditor)} onCancel={() => setFolderEditor(null)} onOk={() => void saveFolder()} okText="保存" cancelText="取消">
+                <Input value={folderName} maxLength={40} onChange={(event) => setFolderName(event.target.value)} placeholder="分类名称" />
             </Modal>
         </div>
     );
+
+    function copyAssetText(asset: Asset) {
+        if (asset.kind !== "text") return;
+        copyText(asset.data.content, "文本已复制");
+    }
+
+    function downloadAsset(asset: Asset) {
+        if (asset.kind !== "image" && asset.kind !== "video" && asset.kind !== "audio") return;
+        const url = asset.kind === "image" ? asset.data.dataUrl : asset.data.url;
+        saveAs(url, `${asset.title || "asset"}.${asset.data.mimeType.split("/")[1] || "png"}`);
+    }
 }
 
-function AssetCard({ asset, onOpen, onEdit, onCopy, onDownload, onDelete }: { asset: Asset; onOpen: () => void; onEdit: () => void; onCopy: (asset: Asset) => void; onDownload: (asset: Asset) => void; onDelete: () => void }) {
-    const cover = asset.coverUrl || (asset.kind === "image" ? asset.data.dataUrl : "");
+function AssetCard({
+    asset, selecting, selected, trash, onToggleSelect, onOpen, onRename, onEdit, onCopy, onDownload, onArchive, onRestore, onDelete,
+}: {
+    asset: Asset;
+    selecting: boolean;
+    selected: boolean;
+    trash: boolean;
+    onToggleSelect: (shiftKey: boolean) => void;
+    onOpen: () => void;
+    onRename: () => void;
+    onEdit: () => void;
+    onCopy: (asset: Asset) => void;
+    onDownload: (asset: Asset) => void;
+    onArchive: () => void;
+    onRestore: () => void;
+    onDelete: () => void;
+}) {
     const summary = assetSummary(asset);
+    const emptyCover = (
+        <div className="flex h-full items-center justify-center p-5 text-center text-sm leading-6 text-stone-600 dark:text-stone-300">
+            {asset.kind === "text" ? asset.data.content : "暂无封面"}
+        </div>
+    );
+    const loadingCover = <div className="h-full w-full bg-stone-100 dark:bg-stone-900" />;
+    const onSelectClick = (event: { shiftKey: boolean }) => onToggleSelect(event.shiftKey);
     return (
-        <article className="asset-library-card">
-            <button type="button" className="asset-library-card-media block w-full text-left" onClick={onOpen}>
-                {cover ? (
-                    <img src={cover} alt={asset.title} className="h-full w-full object-cover" />
-                ) : asset.kind === "video" ? (
-                    <video src={asset.data.url + "#t=0.1"} muted playsInline preload="metadata" className="h-full w-full object-cover" />
-                ) : (
-                    <div className="flex h-full items-center justify-center p-5 text-center text-sm leading-6 text-stone-600 dark:text-stone-300">{asset.kind === "text" ? asset.data.content : "暂无封面"}</div>
-                )}
+        <article className={cn("asset-library-card", selected && "ring-2 ring-stone-900 dark:ring-stone-100")}>
+            {selecting ? (
+                <div className="absolute z-10 p-2">
+                    <Checkbox checked={selected} onChange={(event) => onToggleSelect((event.nativeEvent as MouseEvent).shiftKey)} />
+                </div>
+            ) : null}
+            <button type="button" className="asset-library-card-media block w-full text-left" onClick={selecting ? onSelectClick : onOpen}>
+                {asset.kind === "text" ? emptyCover : <AssetMediaPreview asset={asset} alt={asset.title} className="h-full w-full object-cover" fallback={emptyCover} loadingFallback={loadingCover} />}
             </button>
-            <button type="button" className="block w-full text-left" onClick={onOpen}>
+            <button type="button" className="block w-full text-left" onClick={selecting ? onSelectClick : onOpen}>
                 <div className="p-4">
                     <div className="flex items-start justify-between gap-3">
                         <div className="min-w-0">
@@ -297,96 +630,81 @@ function AssetCard({ asset, onOpen, onEdit, onCopy, onDownload, onDelete }: { as
                                 {asset.source || "未标注来源"}
                             </Typography.Text>
                         </div>
-                        <Tag className="m-0 shrink-0 text-[11px]">{assetKindLabel(asset.kind)}</Tag>
+                        <span className="flex shrink-0 flex-col items-end gap-1">
+                            <Tag className="m-0 text-[11px]">{assetKindLabel(asset.kind)}</Tag>
+                            <AssetStorageTag asset={asset} />
+                        </span>
                     </div>
                     <Typography.Paragraph type="secondary" ellipsis={{ rows: 3 }} className="!mb-0 !mt-2 !text-xs !leading-5">
                         {summary}
                     </Typography.Paragraph>
-                    <div className="mt-3 flex flex-wrap gap-1.5">
-                        {(asset.tags || []).slice(0, 3).map((tag) => (
-                            <Tag key={tag} className="m-0 text-[11px]">
-                                {tag}
-                            </Tag>
-                        ))}
-                        {!asset.tags?.length ? <Tag className="m-0 text-[11px]">无标签</Tag> : null}
-                    </div>
                 </div>
             </button>
-            <div className="flex items-center gap-2 px-4 pb-4">
-                <Button size="small" onClick={onOpen}>
-                    查看
-                </Button>
-                <Button size="small" icon={<PencilLine className="size-3.5" />} onClick={onEdit}>
-                    编辑
-                </Button>
-                {asset.kind === "text" ? (
-                    <Button size="small" icon={<Copy className="size-3.5" />} onClick={() => void onCopy(asset)}>
-                        复制
-                    </Button>
-                ) : null}
-                {asset.kind === "image" || asset.kind === "video" || asset.kind === "audio" ? (
-                    <Button size="small" icon={<Download className="size-3.5" />} onClick={() => onDownload(asset)}>
-                        下载
-                    </Button>
-                ) : null}
-                <Button size="small" danger icon={<Trash2 className="size-3.5" />} onClick={onDelete}>
-                    删除
-                </Button>
+            <div className="flex flex-wrap items-center gap-2 px-4 pb-4">
+                <Button size="small" onClick={onOpen}>查看</Button>
+                {trash ? (
+                    <>
+                        <Button size="small" icon={<RotateCcw className="size-3.5" />} onClick={onRestore}>恢复</Button>
+                        <Button size="small" danger icon={<Trash2 className="size-3.5" />} onClick={onDelete}>永久删除</Button>
+                    </>
+                ) : (
+                    <>
+                        <Button size="small" icon={<PencilLine className="size-3.5" />} onClick={onEdit}>编辑</Button>
+                        <Button size="small" onClick={onRename}>重命名</Button>
+                        {asset.kind === "text" ? <Button size="small" icon={<Copy className="size-3.5" />} onClick={() => void onCopy(asset)}>复制</Button> : null}
+                        {asset.kind === "image" || asset.kind === "video" || asset.kind === "audio" ? <Button size="small" icon={<Download className="size-3.5" />} onClick={() => onDownload(asset)}>下载</Button> : null}
+                        <Button size="small" danger icon={<Trash2 className="size-3.5" />} onClick={onArchive}>删除</Button>
+                    </>
+                )}
             </div>
         </article>
     );
 }
 
 function AssetDrawer({ asset, onClose, onCopy, onDownload }: { asset: Asset | null; onClose: () => void; onCopy: (asset: Asset) => void; onDownload: (asset: Asset) => void }) {
-    const cover = asset ? asset.coverUrl || (asset.kind === "image" ? asset.data.dataUrl : "") : "";
+    const facts = asset ? assetArchiveFacts(asset) : [];
     return (
         <Drawer title="素材详情" open={Boolean(asset)} size="large" onClose={onClose}>
             {asset ? (
                 <div className="space-y-5">
-                    {cover ? (
-                        <Image src={cover} alt={asset.title} className="rounded-lg" />
-                    ) : (
-                        <div className="rounded-lg border border-stone-200 bg-stone-50 p-5 text-sm leading-6 text-stone-600 dark:border-stone-800 dark:bg-stone-900 dark:text-stone-300">{asset.kind === "text" ? asset.data.content : "暂无封面"}</div>
-                    )}
                     <div>
-                        <Typography.Title level={4} className="!mb-2">
-                            {asset.title}
-                        </Typography.Title>
-                        <Space size={[4, 4]} wrap>
-                            <Tag>{assetKindLabel(asset.kind)}</Tag>
-                            {(asset.tags || []).map((tag) => (
-                                <Tag key={tag}>{tag}</Tag>
-                            ))}
-                        </Space>
+                        <Typography.Title level={4} className="!mb-1">{asset.title}</Typography.Title>
+                        <p className="m-0 text-sm text-stone-500 dark:text-stone-400">
+                            {asset.category || "未分类"} · {formatAssetDateTime(asset.createdAt)} 创建
+                        </p>
                     </div>
-                    <div className="rounded-lg border border-stone-200 p-4 dark:border-stone-800">
-                        <Typography.Text type="secondary" className="block text-xs">
-                            内容
-                        </Typography.Text>
-                        {asset.kind === "text" ? (
-                            <Typography.Paragraph className="mt-2 whitespace-pre-wrap">{asset.data.content}</Typography.Paragraph>
-                        ) : asset.kind === "video" ? (
-                            <video src={asset.data.url} controls className="mt-2 aspect-video w-full rounded-lg bg-black" />
-                        ) : asset.kind === "audio" ? (
-                            <audio src={asset.data.url} controls className="mt-2 w-full" />
-                        ) : (
-                            <Typography.Text className="mt-2 block">
-                                {asset.data.width}x{asset.data.height} · {formatBytes(asset.data.bytes)} · {asset.data.mimeType}
-                            </Typography.Text>
-                        )}
+                    {asset.kind === "text" ? (
+                        <div className="rounded-lg border border-stone-200 bg-stone-50 p-5 text-sm leading-6 text-stone-600 dark:border-stone-800 dark:bg-stone-900 dark:text-stone-300">{asset.data.content}</div>
+                    ) : asset.kind === "audio" ? (
+                        <audio src={asset.data.url} controls className="w-full" />
+                    ) : asset.kind === "video" ? (
+                        <video src={asset.data.url} controls className="max-h-[65vh] w-full rounded-lg bg-black object-contain" />
+                    ) : (
+                        <div className="overflow-hidden rounded-lg border border-stone-200 dark:border-stone-800">
+                            <AssetMediaPreview asset={asset} alt={asset.title} className="max-h-[65vh] w-full object-contain" fallback={<div className="p-5 text-sm text-stone-500">暂无封面</div>} />
+                        </div>
+                    )}
+                    <Space size={[4, 4]} wrap>
+                        <Tag>{assetKindLabel(asset.kind)}</Tag>
+                        {(asset.tags || []).map((tag) => <Tag key={tag}>{tag}</Tag>)}
+                        <AssetStorageTag asset={asset} />
+                    </Space>
+                    <div className="grid grid-cols-2 gap-x-4 gap-y-3">
+                        {facts.map((fact) => (
+                            <div key={fact.label} className="min-w-0">
+                                <div className="text-xs text-stone-400">{fact.label}</div>
+                                <div className="truncate text-sm text-stone-800 dark:text-stone-200" title={fact.value}>{fact.value}</div>
+                            </div>
+                        ))}
                     </div>
-                    {asset.category ? (
+                    {asset.note ? (
                         <div>
-                            <Typography.Text type="secondary">分类</Typography.Text>
-                            <Typography.Paragraph className="mt-1">{asset.category}</Typography.Paragraph>
+                            <div className="mb-1 text-xs text-stone-400">备注</div>
+                            <p className="m-0 text-sm leading-6 text-stone-600 dark:text-stone-300">{asset.note}</p>
                         </div>
                     ) : null}
                     <Space>
-                        {asset.kind === "text" ? (
-                            <Button type="primary" icon={<Copy className="size-4" />} onClick={() => onCopy(asset)}>
-                                复制文本
-                            </Button>
-                        ) : null}
+                        {asset.kind === "text" ? <Button type="primary" icon={<Copy className="size-4" />} onClick={() => onCopy(asset)}>复制文本</Button> : null}
                         {asset.kind === "image" || asset.kind === "video" || asset.kind === "audio" ? (
                             <Button type="primary" icon={<Download className="size-4" />} onClick={() => onDownload(asset)}>
                                 {asset.kind === "video" ? "下载视频" : asset.kind === "audio" ? "下载音频" : "下载图片"}
@@ -399,10 +717,53 @@ function AssetDrawer({ asset, onClose, onCopy, onDownload }: { asset: Asset | nu
     );
 }
 
+function AssetStorageTag({ asset }: { asset: Asset }) {
+    if (asset.kind !== "image" && asset.kind !== "video" && asset.kind !== "audio") return null;
+    const storageKey = asset.data.storageKey;
+    return (
+        <Tag className="m-0 text-[11px]" color={resourceStorageTagColor(storageKey)} title={resourceStorageTitle(storageKey)}>
+            {resourceStorageLabel(storageKey)}
+        </Tag>
+    );
+}
+
 function assetSummary(asset: Asset) {
     if (asset.kind === "text") return asset.data.content;
-    if (asset.kind === "audio") return `${formatBytes(asset.data.bytes || 0)} · ${asset.data.mimeType}`;
-    return `${asset.data.width}x${asset.data.height} · ${formatBytes(asset.data.bytes)} · ${asset.data.mimeType}`;
+    if (asset.kind === "audio") {
+        return [formatAssetClock(asset.data.durationMs) || formatBytes(asset.data.bytes || 0), mediaFormatLabel(asset.data.mimeType)].filter(Boolean).join(" · ");
+    }
+    const tier = asset.kind === "video" ? videoResolutionTierLabel(asset.data.width, asset.data.height) : imageResolutionTierLabel(asset.data.width, asset.data.height);
+    const spec = [tier, mediaAspectRatioLabel(asset.data.width, asset.data.height)].filter(Boolean).join(" · ");
+    return spec || `${assetSizeLabel(asset.data.width, asset.data.height)} · ${formatBytes(asset.data.bytes)}`;
+}
+
+function assetArchiveFacts(asset: Asset) {
+    const facts: Array<{ label: string; value: string }> = [
+        { label: "类型", value: assetKindLabel(asset.kind) },
+        { label: "分类", value: assetCategoryLabel(asset.category) },
+    ];
+    if (asset.kind === "image" || asset.kind === "video") {
+        const tier = asset.kind === "video" ? videoResolutionTierLabel(asset.data.width, asset.data.height) : imageResolutionTierLabel(asset.data.width, asset.data.height);
+        facts.push({ label: "清晰度", value: tier || "未知" });
+        facts.push({ label: "画幅", value: mediaAspectRatioLabel(asset.data.width, asset.data.height) || "未知" });
+        facts.push({ label: "尺寸", value: assetSizeLabel(asset.data.width, asset.data.height) });
+    }
+    if (asset.kind === "video" || asset.kind === "audio") {
+        facts.push({ label: "时长", value: formatAssetClock(asset.data.durationMs) || "未知" });
+    }
+    if (asset.kind === "audio") {
+        const bitrate = audioAverageBitrateKbps(asset.data.bytes, asset.data.durationMs);
+        if (bitrate) facts.push({ label: isLosslessAudioMimeType(asset.data.mimeType) ? "码率（无损）" : "平均码率", value: `${bitrate} kbps` });
+    }
+    if (asset.kind !== "text") {
+        facts.push({ label: "大小", value: formatBytes(asset.data.bytes || 0) || "未知" });
+        facts.push({ label: "格式", value: mediaFormatLabel(asset.data.mimeType) || "未知" });
+        facts.push({ label: "存储", value: resourceStorageLabel(asset.data.storageKey) });
+    }
+    facts.push({ label: "来源", value: asset.source || "未标注" });
+    facts.push({ label: "创建", value: formatAssetDateTime(asset.createdAt) });
+    facts.push({ label: "更新", value: formatAssetDateTime(asset.updatedAt) });
+    return facts;
 }
 
 function assetSearchText(asset: Asset) {
@@ -416,35 +777,16 @@ function assetKindLabel(kind: AssetKind) {
     return "文本";
 }
 
-function buildFilterCounts(
-    assets: Asset[],
-    keyword: string,
-    kindFilter: AssetKind | "all",
-    categoryFilter: string,
-    tagFilters: string[],
-    dimension: "kind" | "category" | "tag",
-    options: Array<{ label: string; value: string }>,
-) {
-    const query = keyword.trim().toLowerCase();
-    const matches = (asset: Asset, override: { kind?: AssetKind | "all"; category?: string; tag?: string }) => {
-        const kind = override.kind ?? kindFilter;
-        const category = override.category ?? categoryFilter;
-        if (kind !== "all" && asset.kind !== kind) return false;
-        if (category && asset.category !== category) return false;
-        if (dimension !== "tag" && tagFilters.length && !tagFilters.some((tag) => asset.tags.includes(tag))) return false;
-        if (dimension === "tag" && override.tag && !asset.tags.includes(override.tag)) return false;
-        if (query && !assetSearchText(asset).includes(query)) return false;
-        return true;
-    };
+function facetCounts(options: Array<{ label: string; value: string }>, remote: Record<string, number> | undefined, local: Asset[], keyOf: (asset: Asset) => string) {
     const counts = new Map<string, number>();
     options.forEach((option) => {
-        if (dimension === "kind") {
-            counts.set(option.value, assets.filter((asset) => matches(asset, { kind: option.value as AssetKind | "all" })).length);
-        } else if (dimension === "category") {
-            counts.set(option.value, assets.filter((asset) => matches(asset, { category: option.value })).length);
-        } else {
-            counts.set(option.value, option.value === "" ? assets.filter((asset) => matches(asset, {})).length : assets.filter((asset) => matches(asset, { tag: option.value })).length);
+        if (remote) {
+            if (option.value === "all" || option.value === "") counts.set(option.value, Object.values(remote).reduce((sum, value) => sum + value, 0));
+            else counts.set(option.value, remote[option.value === "uncategorized" ? "" : option.value] || 0);
+            return;
         }
+        if (option.value === "all" || option.value === "") counts.set(option.value, local.length);
+        else counts.set(option.value, local.filter((asset) => keyOf(asset) === option.value).length);
     });
     return counts;
 }

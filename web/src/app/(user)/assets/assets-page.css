@@ -221,22 +221,19 @@
 .assets-library-page .assets-library-grid {
     display: grid;
     gap: 20px;
-    grid-template-columns: repeat(1, minmax(0, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
 }
 
-@media (min-width: 640px) {
-    .assets-library-page .assets-library-grid {
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-}
-
-@media (min-width: 1280px) {
-    .assets-library-page .assets-library-grid {
-        grid-template-columns: repeat(3, minmax(0, 1fr));
-    }
+.assets-library-page .cached-resource-image-shell,
+.assets-library-page .cached-resource-image-shell > img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
 }
 
 .assets-library-page .asset-library-card {
+    position: relative;
     display: flex;
     flex-direction: column;
     overflow: hidden;

@@ -1,20 +1,25 @@
 "use client";
 
 import { memo, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-import { Empty, Input, Pagination, Select, Spin } from "antd";
+import { Empty, Input, Pagination, Select, Spin, Tag } from "antd";
 import { useQuery } from "@tanstack/react-query";
 import { BookOpen, ChevronRight, Clapperboard, Eye, FileText, Group, Image as ImageIcon, Music2, Plus, Search, Settings2, Type, Video } from "lucide-react";
 import { motion } from "motion/react";
 
+import { AssetMediaPreview } from "@/components/asset-media-preview";
 import { AssetFormModal } from "@/components/assets/asset-form-modal";
 import { PromptDetailDialog } from "@/components/prompts/prompt-detail-dialog";
 import { useCopyText } from "@/hooks/use-copy-text";
+import { resourceStorageLabel, resourceStorageTagColor, resourceStorageTitle } from "@/lib/canvas/resource-storage-status";
 import { canvasThemes, type CanvasTheme } from "@/lib/canvas-theme";
 import { cn } from "@/lib/utils";
 import { fetchAssetLibrary, type AssetLibraryItem } from "@/services/api/assets";
 import { buildPromptCategoryTree, fetchPrompts, type Prompt } from "@/services/api/prompts";
+import { resolveResourceUrl } from "@/services/api/resources";
+import { loadAssetLibraryPage, localUnsyncedAssets } from "@/services/user-data-sync";
 import { useAssetStore, type Asset } from "@/stores/use-asset-store";
 import { useThemeStore } from "@/stores/use-theme-store";
+import { useUserStore } from "@/stores/use-user-store";
 
 import { CanvasNodeType, type CanvasNodeData } from "../types";
 import { canvasNodePrompt } from "../utils/canvas-resource-references";
@@ -360,21 +365,46 @@ function AssetSourceTab({ label, active, theme, onClick }: { label: string; acti
 }
 
 function MyAssetsTab({ theme, onAdd, onAssetDragStart, onAssetDragEnd }: { theme: CanvasTheme; onAdd: () => void; onAssetDragStart: (payload: InsertAssetPayload) => void; onAssetDragEnd: () => void }) {
+    const token = useUserStore((state) => state.token);
     const assets = useAssetStore((state) => state.assets);
     const [keyword, setKeyword] = useState("");
     const [type, setType] = useState("");
     const [category, setCategory] = useState("");
     const [selectedTags, setSelectedTags] = useState<string[]>([]);
     const [page, setPage] = useState(1);
-    const categories = useMemo(() => Array.from(new Set(assets.flatMap((asset) => asset.category ? [asset.category] : []))), [assets]);
-    const tags = useMemo(() => Array.from(new Set(assets.flatMap((asset) => asset.tags || []))), [assets]);
+    const localSource = useMemo(() => (token ? localUnsyncedAssets(assets) : assets), [assets, token]);
+    const tags = useMemo(() => Array.from(new Set(localSource.flatMap((asset) => asset.tags || []))), [localSource]);
+    const remoteQuery = useQuery({
+        queryKey: ["canvas-side-my-assets", token, page, type, category, keyword],
+        queryFn: ({ signal }) =>
+            loadAssetLibraryPage({
+                page,
+                pageSize: ASSET_PAGE_SIZE,
+                status: "active",
+                kind: type || undefined,
+                category: category || undefined,
+                query: keyword.trim() || undefined,
+                signal,
+            }),
+        enabled: Boolean(token),
+        placeholderData: (previous) => previous,
+    });
+    const categories = useMemo(() => {
+        const remote = Object.keys(remoteQuery.data?.categoryCounts || {}).filter(Boolean);
+        return Array.from(new Set([...remote, ...localSource.flatMap((asset) => (asset.category ? [asset.category] : []))]));
+    }, [localSource, remoteQuery.data?.categoryCounts]);
     const filtered = useMemo(() => {
         const query = keyword.trim().toLowerCase();
-        return assets.filter((asset) => (!type || asset.kind === type) && (!category || asset.category === category) && (!selectedTags.length || selectedTags.some((tag) => asset.tags.includes(tag))) && (!query || [asset.title, asset.category || "", ...(asset.tags || [])].join(" ").toLowerCase().includes(query)));
-    }, [assets, keyword, type, category, selectedTags]);
-    const items = filtered.slice((page - 1) * ASSET_PAGE_SIZE, page * ASSET_PAGE_SIZE);
+        return localSource
+            .filter((asset) => asset.status !== "archived")
+            .filter((asset) => (!type || asset.kind === type) && (!category || asset.category === category) && (!selectedTags.length || selectedTags.some((tag) => asset.tags.includes(tag))) && (!query || [asset.title, asset.category || "", ...(asset.tags || [])].join(" ").toLowerCase().includes(query)));
+    }, [localSource, keyword, type, category, selectedTags]);
+    const remoteAssets = remoteQuery.data?.assets || [];
+    const useLocalFallback = Boolean(token) && remoteQuery.isSuccess && (remoteQuery.data?.total || 0) === 0 && filtered.length > 0;
+    const items = token && !useLocalFallback ? remoteAssets : filtered.slice((page - 1) * ASSET_PAGE_SIZE, page * ASSET_PAGE_SIZE);
+    const filteredCount = token && !useLocalFallback ? remoteQuery.data?.total || 0 : filtered.length;
 
-    useEffect(() => setPage((value) => Math.min(value, Math.max(1, Math.ceil(filtered.length / ASSET_PAGE_SIZE)))), [filtered.length]);
+    useEffect(() => setPage((value) => Math.min(value, Math.max(1, Math.ceil(filteredCount / ASSET_PAGE_SIZE)))), [filteredCount]);
     useEffect(() => setPage(1), [keyword, type, category, selectedTags]);
 
     return (
@@ -400,8 +430,14 @@ function MyAssetsTab({ theme, onAdd, onAssetDragStart, onAssetDragEnd }: { theme
                 </button>
             </div>
             <div className="hover-scrollbar min-h-0 flex-1 overflow-y-auto px-2 pb-3">
-                {filtered.length ? <div className="grid grid-cols-2 gap-2 px-1 pt-1">{items.map((asset) => <AssetDragCard key={asset.id} asset={asset} theme={theme} onAssetDragStart={onAssetDragStart} onAssetDragEnd={onAssetDragEnd} />)}</div> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无素材" className="pt-16" />}
-                {filtered.length > ASSET_PAGE_SIZE ? <Pagination className="!mt-3 flex justify-center" size="small" current={page} pageSize={ASSET_PAGE_SIZE} total={filtered.length} showSizeChanger={false} onChange={setPage} /> : null}
+                {token && remoteQuery.isLoading ? (
+                    <div className="flex justify-center pt-16"><Spin /></div>
+                ) : items.length ? (
+                    <div className="grid grid-cols-2 gap-2 px-1 pt-1">{items.map((asset) => <AssetDragCard key={asset.id} asset={asset} theme={theme} onAssetDragStart={onAssetDragStart} onAssetDragEnd={onAssetDragEnd} />)}</div>
+                ) : (
+                    <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无素材" className="pt-16" />
+                )}
+                {filteredCount > ASSET_PAGE_SIZE ? <Pagination className="!mt-3 flex justify-center" size="small" current={page} pageSize={ASSET_PAGE_SIZE} total={filteredCount} showSizeChanger={false} onChange={setPage} /> : null}
             </div>
         </>
     );
@@ -449,7 +485,53 @@ function LibraryAssetsTab({ theme, onAssetDragStart, onAssetDragEnd }: { theme: 
 }
 
 function AssetDragCard({ asset, theme, onAssetDragStart, onAssetDragEnd }: { asset: Asset; theme: CanvasTheme; onAssetDragStart: (payload: InsertAssetPayload) => void; onAssetDragEnd: () => void }) {
-    return <DraggableAssetCard theme={theme} title={asset.title} payload={assetPayload(asset)} kind={asset.kind} imageUrl={asset.kind === "text" ? asset.coverUrl : asset.kind === "image" ? asset.coverUrl || asset.data.dataUrl : asset.kind === "video" ? asset.coverUrl || asset.data.url : ""} text={asset.kind === "text" ? asset.data.content : ""} onAssetDragStart={onAssetDragStart} onAssetDragEnd={onAssetDragEnd} />;
+    const payload = assetPayload(asset);
+    const storageKey = payload.kind === "text" ? undefined : payload.storageKey;
+    return (
+        <div
+            draggable
+            title={asset.title}
+            onDragStart={(event) => {
+                event.dataTransfer.setData(CANVAS_ASSET_DRAG_TYPE, "asset");
+                event.dataTransfer.effectAllowed = "copy";
+                onAssetDragStart(payload);
+            }}
+            onDragEnd={onAssetDragEnd}
+            className="group relative aspect-square cursor-grab overflow-hidden rounded-xl border transition duration-200 hover:-translate-y-0.5 hover:shadow-lg active:cursor-grabbing"
+            style={{ borderColor: theme.node.stroke, background: theme.node.panel }}
+        >
+            {asset.kind === "text" ? (
+                asset.coverUrl ? (
+                    <div className="flex size-full flex-col">
+                        <img src={asset.coverUrl} alt={asset.title} className="h-1/2 w-full object-cover" />
+                        <div className="h-1/2 overflow-hidden whitespace-pre-wrap break-words p-2.5 text-[11px] leading-snug opacity-80">{asset.data.content}</div>
+                    </div>
+                ) : (
+                    <div className="size-full overflow-hidden whitespace-pre-wrap break-words p-2.5 text-[11px] leading-snug opacity-80">{asset.data.content}</div>
+                )
+            ) : asset.kind === "audio" ? (
+                <span className="grid size-full place-items-center">
+                    <Music2 className="size-8 opacity-45" />
+                </span>
+            ) : (
+                <AssetMediaPreview
+                    asset={asset}
+                    alt={asset.title}
+                    className="size-full object-cover transition duration-300 group-hover:scale-[1.04]"
+                    fallback={
+                        <span className="grid size-full place-items-center">
+                            <FileText className="size-8 opacity-45" />
+                        </span>
+                    }
+                />
+            )}
+            {asset.kind !== "text" ? (
+                <Tag className="absolute bottom-1.5 left-1.5 z-10 m-0 text-[10px]" color={resourceStorageTagColor(storageKey)} title={resourceStorageTitle(storageKey)}>
+                    {resourceStorageLabel(storageKey)}
+                </Tag>
+            ) : null}
+        </div>
+    );
 }
 
 function LibraryAssetDragCard({ asset, theme, onAssetDragStart, onAssetDragEnd }: { asset: AssetLibraryItem; theme: CanvasTheme; onAssetDragStart: (payload: InsertAssetPayload) => void; onAssetDragEnd: () => void }) {
@@ -457,6 +539,7 @@ function LibraryAssetDragCard({ asset, theme, onAssetDragStart, onAssetDragEnd }
 }
 
 function DraggableAssetCard({ theme, title, payload, kind, imageUrl, text, onAssetDragStart, onAssetDragEnd }: { theme: CanvasTheme; title: string; payload: InsertAssetPayload; kind: "text" | "image" | "video" | "audio"; imageUrl: string; text: string; onAssetDragStart: (payload: InsertAssetPayload) => void; onAssetDragEnd: () => void }) {
+    const storageKey = payload.kind === "text" ? undefined : payload.storageKey;
     return (
         <div
             draggable
@@ -471,15 +554,27 @@ function DraggableAssetCard({ theme, title, payload, kind, imageUrl, text, onAss
             style={{ borderColor: theme.node.stroke, background: theme.node.panel }}
         >
             {kind === "text" ? imageUrl ? <div className="flex size-full flex-col"><img src={imageUrl} alt={title} className="h-1/2 w-full object-cover" /><div className="h-1/2 overflow-hidden whitespace-pre-wrap break-words p-2.5 text-[11px] leading-snug opacity-80">{text}</div></div> : <div className="size-full overflow-hidden whitespace-pre-wrap break-words p-2.5 text-[11px] leading-snug opacity-80">{text}</div> : kind === "audio" ? <span className="grid size-full place-items-center"><Music2 className="size-8 opacity-45" /></span> : imageUrl ? kind === "video" ? <video src={imageUrl + "#t=0.1"} muted playsInline preload="metadata" className="size-full object-cover transition duration-300 group-hover:scale-[1.04]" /> : <img src={imageUrl} alt={title} className="size-full object-cover transition duration-300 group-hover:scale-[1.04]" /> : <span className="grid size-full place-items-center"><FileText className="size-8 opacity-45" /></span>}
+            {kind !== "text" && payload.source !== "library" ? (
+                <Tag className="absolute bottom-1.5 left-1.5 z-10 m-0 text-[10px]" color={resourceStorageTagColor(storageKey)} title={resourceStorageTitle(storageKey)}>
+                    {resourceStorageLabel(storageKey)}
+                </Tag>
+            ) : null}
         </div>
     );
 }
 
 function assetPayload(asset: Asset): InsertAssetPayload {
     if (asset.kind === "text") return { kind: "text", content: asset.data.content, title: asset.title, assetId: asset.id, source: "asset" };
-    if (asset.kind === "image") return { kind: "image", dataUrl: asset.data.dataUrl, storageKey: asset.data.storageKey, title: asset.title, assetId: asset.id, width: asset.data.width, height: asset.data.height, bytes: asset.data.bytes, mimeType: asset.data.mimeType, source: "asset" };
-    if (asset.kind === "video") return { kind: "video", url: asset.data.url, storageKey: asset.data.storageKey, title: asset.title, assetId: asset.id, width: asset.data.width, height: asset.data.height, bytes: asset.data.bytes, mimeType: asset.data.mimeType, source: "asset" };
-    return { kind: "audio", url: asset.data.url, storageKey: asset.data.storageKey, title: asset.title, assetId: asset.id, bytes: asset.data.bytes, mimeType: asset.data.mimeType, durationMs: asset.data.durationMs, source: "asset" };
+    if (asset.kind === "image") {
+        const dataUrl = asset.data.dataUrl || resolveResourceUrl(asset.data.storageKey, asset.coverUrl);
+        return { kind: "image", dataUrl, storageKey: asset.data.storageKey, title: asset.title, assetId: asset.id, width: asset.data.width, height: asset.data.height, bytes: asset.data.bytes, mimeType: asset.data.mimeType, source: "asset" };
+    }
+    if (asset.kind === "video") {
+        const url = asset.data.url || resolveResourceUrl(asset.data.storageKey, "");
+        return { kind: "video", url, storageKey: asset.data.storageKey, title: asset.title, assetId: asset.id, width: asset.data.width, height: asset.data.height, bytes: asset.data.bytes, mimeType: asset.data.mimeType, source: "asset" };
+    }
+    const url = asset.data.url || resolveResourceUrl(asset.data.storageKey, "");
+    return { kind: "audio", url, storageKey: asset.data.storageKey, title: asset.title, assetId: asset.id, bytes: asset.data.bytes, mimeType: asset.data.mimeType, durationMs: asset.data.durationMs, source: "asset" };
 }
 
 function libraryPayload(asset: AssetLibraryItem): InsertAssetPayload {

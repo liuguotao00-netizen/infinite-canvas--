@@ -20,6 +20,8 @@ export enum CanvasNodeType {
     Group = "group",
 }
 
+export type CanvasNodeTypeId = CanvasNodeType | `${CanvasNodeType}`;
+
 export type CanvasNodeStatus = "idle" | "success" | "loading" | "stopping" | "stopped" | "error";
 export type CanvasGenerationMode = "text" | "image" | "video" | "audio";
 export type CanvasVideoEditOperation = "extend" | "inpaint" | "replace_element" | "camera_motion" | "style_transfer" | "reference_to_video" | "enhance" | "depth" | "segment";
@@ -100,6 +102,19 @@ export type CanvasNodeMetadata = {
     mimeType?: string;
     bytes?: number;
     durationMs?: number;
+    hasAudio?: boolean;
+    assetId?: string;
+    assetCategory?: import("@/lib/asset-category").AssetCategory;
+    assetTags?: string[];
+    originalFileName?: string;
+    taskId?: string;
+    workflowKind?: "character" | "scene" | "styleboard" | string;
+    layerExtraction?: { sourceResultStorageKey?: string; rejectedTaskId?: string };
+    emotionEdit?: { editRegion?: unknown };
+    videoPreview?: { content?: string; storageKey?: string };
+    previewContent?: string;
+    agentGenerationContinuation?: string;
+    manualTitle?: boolean;
     waveform?: number[];
     startedAt?: number;
     progress?: number;

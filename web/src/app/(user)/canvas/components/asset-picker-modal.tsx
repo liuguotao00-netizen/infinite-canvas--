@@ -3,14 +3,18 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { App, Button, Empty, Input, Modal, Pagination, Spin, Tabs, Tag } from "antd";
-import { ImagePlus, Plus, Search, Upload } from "lucide-react";
+import { ImagePlus, Plus, Search } from "lucide-react";
 
+import { AssetMediaPreview } from "@/components/asset-media-preview";
+import { isLoggedIn, LOGIN_REQUIRED_MESSAGE } from "@/lib/auth-gate";
 import { cn } from "@/lib/utils";
-import { useAssetStore, type Asset } from "@/stores/use-asset-store";
 import { fetchAssetLibrary, type AssetLibraryItem } from "@/services/api/assets";
-import { uploadAnonymousTemporaryFile } from "@/services/anonymous-storage";
+import { resolveResourceUrl } from "@/services/api/resources";
+import { loadAssetLibraryPage, localUnsyncedAssets, saveRemoteUserDataNow } from "@/services/user-data-sync";
 import { uploadAssetMediaFile } from "@/services/file-storage";
 import { uploadImage } from "@/services/image-storage";
+import { useAssetStore, type Asset, type ImageAsset } from "@/stores/use-asset-store";
+import { useUserStore } from "@/stores/use-user-store";
 import type { InsertAssetPayload } from "../types";
 
 export type { InsertAssetPayload } from "../types";
@@ -191,7 +195,10 @@ function LibraryTab({ onInsert }: { onInsert: (payload: InsertAssetPayload) => v
     );
 }
 
-function PickerCard({ title, kind, cover, loading, onClick }: { title: string; kind: string; cover: string; loading?: boolean; onClick: () => void }) {
+function PickerCard({ title, kind, cover, asset, loading, onClick }: { title: string; kind: string; cover?: string; asset?: Asset; loading?: boolean; onClick: () => void }) {
+    const empty = (
+        <div className="flex aspect-[4/3] items-center justify-center bg-stone-100 p-3 text-center text-xs leading-5 text-stone-500 dark:bg-stone-800 dark:text-stone-400">{title}</div>
+    );
     return (
         <button
             type="button"
@@ -199,10 +206,14 @@ function PickerCard({ title, kind, cover, loading, onClick }: { title: string; k
             onClick={onClick}
             disabled={loading}
         >
-            {cover ? (
+            {asset && asset.kind !== "text" ? (
+                <div className="aspect-[4/3] w-full overflow-hidden">
+                    <AssetMediaPreview asset={asset} alt={title} className="h-full w-full object-cover" fallback={empty} />
+                </div>
+            ) : cover ? (
                 <img src={cover} alt={title} className="aspect-[4/3] w-full object-cover" />
             ) : (
-                <div className="flex aspect-[4/3] items-center justify-center bg-stone-100 p-3 text-center text-xs leading-5 text-stone-500 dark:bg-stone-800 dark:text-stone-400">{title}</div>
+                empty
             )}
             <div className="p-2.5">
                 <div className="flex items-center justify-between gap-2">
@@ -222,6 +233,7 @@ function PickerCard({ title, kind, cover, loading, onClick }: { title: string; k
 
 function MyAssetsTab({ onInsert }: { onInsert: (payload: InsertAssetPayload) => void }) {
     const { message } = App.useApp();
+    const token = useUserStore((state) => state.token);
     const assets = useAssetStore((state) => state.assets);
     const addAsset = useAssetStore((state) => state.addAsset);
     const [keyword, setKeyword] = useState("");
@@ -236,41 +248,103 @@ function MyAssetsTab({ onInsert }: { onInsert: (payload: InsertAssetPayload) => 
     const [createUrl, setCreateUrl] = useState("");
     const [saving, setSaving] = useState(false);
     const fileInputRef = useRef<HTMLInputElement>(null);
-    const anonymousInputRef = useRef<HTMLInputElement>(null);
     const [selectedFile, setSelectedFile] = useState<File | null>(null);
 
-    const categories = useMemo(() => Array.from(new Set(assets.flatMap((asset) => asset.category ? [asset.category] : []))), [assets]);
-    const tags = useMemo(() => Array.from(new Set(assets.flatMap((asset) => asset.tags || []))), [assets]);
+    const localSource = useMemo(() => (token ? localUnsyncedAssets(assets) : assets), [assets, token]);
+    const tags = useMemo(() => Array.from(new Set(localSource.flatMap((asset) => asset.tags || []))), [localSource]);
+
+    const remoteQuery = useQuery({
+        queryKey: ["asset-picker", token, page, kindFilter, category, keyword],
+        queryFn: ({ signal }) =>
+            loadAssetLibraryPage({
+                page,
+                pageSize: PAGE_SIZE,
+                status: "active",
+                kind: kindFilter === "all" ? undefined : kindFilter,
+                category: category || undefined,
+                query: keyword.trim() || undefined,
+                signal,
+            }),
+        enabled: Boolean(token),
+        placeholderData: (previous) => previous,
+    });
+
+    const categories = useMemo(() => {
+        const remote = Object.keys(remoteQuery.data?.categoryCounts || {}).filter(Boolean);
+        return Array.from(new Set([...remote, ...localSource.flatMap((asset) => (asset.category ? [asset.category] : []))]));
+    }, [localSource, remoteQuery.data?.categoryCounts]);
 
     const filtered = useMemo(() => {
         const query = keyword.trim().toLowerCase();
-        return assets
+        return localSource
+            .filter((a) => a.status !== "archived")
             .filter((a) => a.kind === "text" || a.kind === "image" || a.kind === "video" || a.kind === "audio")
             .filter((a) => kindFilter === "all" || a.kind === kindFilter)
             .filter((a) => !category || a.category === category)
             .filter((a) => !selectedTags.length || selectedTags.some((tag) => (a.tags || []).includes(tag)))
             .filter((a) => !query || [a.title, ...(a.tags || [])].join(" ").toLowerCase().includes(query));
-    }, [assets, keyword, kindFilter, category, selectedTags]);
+    }, [localSource, keyword, kindFilter, category, selectedTags]);
 
-    const visible = useMemo(() => filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE), [filtered, page]);
+    const remoteAssets = remoteQuery.data?.assets || [];
+    const useLocalFallback = Boolean(token) && remoteQuery.isSuccess && (remoteQuery.data?.total || 0) === 0 && filtered.length > 0;
+    const visible = token && !useLocalFallback ? remoteAssets : filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+    const filteredCount = token && !useLocalFallback ? remoteQuery.data?.total || 0 : filtered.length;
 
     useEffect(() => {
-        const maxPage = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+        const maxPage = Math.max(1, Math.ceil(filteredCount / PAGE_SIZE));
         setPage((v) => Math.min(v, maxPage));
-    }, [filtered.length]);
+    }, [filteredCount]);
 
     const handleInsert = (asset: Asset) => {
+        if (asset.status === "archived") {
+            message.warning("此素材已在回收站，请先恢复");
+            return;
+        }
         if (asset.kind === "text") {
             onInsert({ kind: "text", content: asset.data.content, title: asset.title, assetId: asset.id, source: "asset" });
-        } else {
-            onInsert(
-                asset.kind === "video"
-                    ? { kind: "video", url: asset.data.url, storageKey: asset.data.storageKey, title: asset.title, assetId: asset.id, width: asset.data.width, height: asset.data.height, bytes: asset.data.bytes, mimeType: asset.data.mimeType, source: "asset" }
-                    : asset.kind === "audio"
-                      ? { kind: "audio", url: asset.data.url, storageKey: asset.data.storageKey, title: asset.title, assetId: asset.id, bytes: asset.data.bytes, mimeType: asset.data.mimeType, durationMs: asset.data.durationMs, source: "asset" }
-                      : { kind: "image", dataUrl: asset.data.dataUrl, storageKey: asset.data.storageKey, title: asset.title, assetId: asset.id, width: asset.data.width, height: asset.data.height, bytes: asset.data.bytes, mimeType: asset.data.mimeType, source: "asset" },
-            );
+            return;
         }
+        if (asset.kind === "video") {
+            onInsert({
+                kind: "video",
+                url: asset.data.url || resolveResourceUrl(asset.data.storageKey, ""),
+                storageKey: asset.data.storageKey,
+                title: asset.title,
+                assetId: asset.id,
+                width: asset.data.width,
+                height: asset.data.height,
+                bytes: asset.data.bytes,
+                mimeType: asset.data.mimeType,
+                source: "asset",
+            });
+            return;
+        }
+        if (asset.kind === "audio") {
+            onInsert({
+                kind: "audio",
+                url: asset.data.url || resolveResourceUrl(asset.data.storageKey, ""),
+                storageKey: asset.data.storageKey,
+                title: asset.title,
+                assetId: asset.id,
+                bytes: asset.data.bytes,
+                mimeType: asset.data.mimeType,
+                durationMs: asset.data.durationMs,
+                source: "asset",
+            });
+            return;
+        }
+        onInsert({
+            kind: "image",
+            dataUrl: asset.data.dataUrl || resolveResourceUrl(asset.data.storageKey, asset.coverUrl),
+            storageKey: asset.data.storageKey,
+            title: asset.title,
+            assetId: asset.id,
+            width: asset.data.width,
+            height: asset.data.height,
+            bytes: asset.data.bytes,
+            mimeType: asset.data.mimeType,
+            source: "asset",
+        });
     };
 
     const resetCreateForm = () => {
@@ -287,6 +361,10 @@ function MyAssetsTab({ onInsert }: { onInsert: (payload: InsertAssetPayload) => 
             message.error("请输入素材名称");
             return;
         }
+        if (createKind !== "text" && selectedFile && !isLoggedIn()) {
+            message.warning(LOGIN_REQUIRED_MESSAGE);
+            return;
+        }
         setSaving(true);
         try {
             if (createKind === "text") {
@@ -301,14 +379,34 @@ function MyAssetsTab({ onInsert }: { onInsert: (payload: InsertAssetPayload) => 
                     message.error("请选择图片或填写图片 URL");
                     return;
                 }
-                const stored = selectedFile ? await uploadImage(selectedFile) : null;
+                let data: ImageAsset["data"];
+                if (selectedFile) {
+                    const stored = await uploadImage(selectedFile);
+                    data = { dataUrl: stored.url, storageKey: stored.storageKey, width: stored.width, height: stored.height, bytes: stored.bytes, mimeType: stored.mimeType };
+                } else {
+                    const url = createUrl.trim();
+                    try {
+                        const blob = await (await fetch(url)).blob();
+                        const bitmap = await createImageBitmap(blob);
+                        const mimeType = blob.type && blob.type !== "image/*" ? blob.type : "image/png";
+                        data = { dataUrl: url, width: bitmap.width, height: bitmap.height, bytes: blob.size, mimeType };
+                        bitmap.close();
+                    } catch {
+                        message.error("无法读取图片，请直接上传文件");
+                        return;
+                    }
+                    if (!data.width || !data.height) {
+                        message.error("图片缺少有效尺寸，请直接上传文件");
+                        return;
+                    }
+                }
                 addAsset({
                     kind: "image",
                     title,
-                    coverUrl: stored?.url || createUrl.trim(),
+                    coverUrl: data.dataUrl,
                     tags: [],
                     source: "素材选择器",
-                    data: stored ? { dataUrl: stored.url, storageKey: stored.storageKey, width: stored.width, height: stored.height, bytes: stored.bytes, mimeType: stored.mimeType } : { dataUrl: createUrl.trim(), width: 0, height: 0, bytes: 0, mimeType: "image/*" },
+                    data,
                 });
             } else if (createKind === "video") {
                 if (!selectedFile && !createUrl.trim()) {
@@ -342,6 +440,7 @@ function MyAssetsTab({ onInsert }: { onInsert: (payload: InsertAssetPayload) => 
                 });
             }
             message.success("素材已新增");
+            void saveRemoteUserDataNow().catch((error) => message.warning(error instanceof Error ? error.message : "已保存到本地，远端同步失败"));
             setCreateOpen(false);
             resetCreateForm();
         } catch (error) {
@@ -387,19 +486,23 @@ function MyAssetsTab({ onInsert }: { onInsert: (payload: InsertAssetPayload) => 
             </div>
             <AssetFilters categories={categories} tags={tags} category={category} selectedTags={selectedTags} onCategoryChange={(value) => { setPage(1); setCategory(value); }} onTagsChange={(values) => { setPage(1); setSelectedTags(values); }} />
 
-            {visible.length ? (
+            {token && remoteQuery.isLoading ? (
+                <div className="flex justify-center py-16">
+                    <Spin />
+                </div>
+            ) : visible.length ? (
                 <div className="grid grid-cols-4 gap-3">
                     {visible.map((asset) => (
-                        <PickerCard key={asset.id} title={asset.title} kind={asset.kind} cover={asset.coverUrl || (asset.kind === "image" ? asset.data.dataUrl : "")} onClick={() => handleInsert(asset)} />
+                        <PickerCard key={asset.id} title={asset.title} kind={asset.kind} asset={asset} onClick={() => handleInsert(asset)} />
                     ))}
                 </div>
             ) : (
                 <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有素材" className="py-12" />
             )}
 
-            {filtered.length > PAGE_SIZE && (
+            {filteredCount > PAGE_SIZE && (
                 <div className="flex justify-center">
-                    <Pagination size="small" current={page} pageSize={PAGE_SIZE} total={filtered.length} onChange={setPage} showSizeChanger={false} />
+                    <Pagination size="small" current={page} pageSize={PAGE_SIZE} total={filteredCount} onChange={setPage} showSizeChanger={false} />
                 </div>
             )}
             <Modal
@@ -433,33 +536,18 @@ function MyAssetsTab({ onInsert }: { onInsert: (payload: InsertAssetPayload) => 
                     ) : (
                         <div className="space-y-2">
                             <input ref={fileInputRef} type="file" accept={createKind === "image" ? "image/*" : createKind === "video" ? "video/*" : "audio/mpeg,audio/wav,audio/x-wav,.mp3,.wav"} className="hidden" onChange={(event) => setSelectedFile(event.target.files?.[0] || null)} />
-                            <input ref={anonymousInputRef} type="file" accept={`${createKind}/*`} className="hidden" onChange={async (event) => {
-                                const file = event.target.files?.[0];
-                                event.target.value = "";
-                                if (!file) return;
-                                setSaving(true);
-                                try {
-                                    setCreateUrl(await uploadAnonymousTemporaryFile(file));
-                                    message.success("匿名上传成功，文件将在 7 天后自动删除");
-                                    setSelectedFile(null);
-                                    if (fileInputRef.current) fileInputRef.current.value = "";
-                                } catch (error) {
-                                    message.error((error as Error).message);
-                                } finally {
-                                    setSaving(false);
-                                }
-                            }} />
                             <Input value={createUrl} placeholder={createKind === "image" ? "图片 URL" : createKind === "video" ? "视频 URL" : "音频 URL"} onChange={(event) => setCreateUrl(event.target.value)} />
-                            <div className="grid grid-cols-2">
-                                <Button className="!h-8 !min-w-0 !w-full !overflow-hidden !rounded-r-none" icon={<ImagePlus className="size-4" />} onClick={() => fileInputRef.current?.click()}>
-                                    <span className="min-w-0 truncate">
-                                        {selectedFile ? selectedFile.name : createKind === "image" ? "选择图片" : createKind === "video" ? "选择视频" : "选择音频"}
-                                    </span>
-                                </Button>
-                                <Button className="!h-8 !w-full !rounded-l-none !border-l-0 !whitespace-nowrap" loading={saving} icon={<Upload className="size-4" />} onClick={() => anonymousInputRef.current?.click()}>
-                                    匿名公网上传
-                                </Button>
-                            </div>
+                            <Button className="!h-8 !w-full" icon={<ImagePlus className="size-4" />} onClick={() => {
+                                if (!isLoggedIn()) {
+                                    message.warning(LOGIN_REQUIRED_MESSAGE);
+                                    return;
+                                }
+                                fileInputRef.current?.click();
+                            }}>
+                                <span className="min-w-0 truncate">
+                                    {selectedFile ? selectedFile.name : createKind === "image" ? "选择图片" : createKind === "video" ? "选择视频" : "选择音频"}
+                                </span>
+                            </Button>
                         </div>
                     )}
                 </div>

@@ -1,12 +1,14 @@
 "use client";
 
-import { ChevronDown, Upload } from "lucide-react";
+import { Upload } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
-import { App, AutoComplete, Button, Form, Input, Modal, Select, Space, Tag, Typography } from "antd";
+import { App, Button, Form, Input, Modal, Select, Space, Tag, Typography } from "antd";
 
+import { assignableAssetCategories, assetCategoryLabel, defaultAssetCategoryForKind } from "@/lib/asset-category";
 import { formatBytes, readFileAsDataUrl } from "@/lib/image-utils";
 import { uploadAssetMediaFile } from "@/services/file-storage";
 import { uploadImage } from "@/services/image-storage";
+import { rememberAssetsForUse, saveRemoteUserDataNow } from "@/services/user-data-sync";
 import { useAssetStore, type Asset, type AssetKind, type AudioAsset, type ImageAsset, type VideoAsset } from "@/stores/use-asset-store";
 
 type AssetFormValues = {
@@ -34,7 +36,6 @@ export function AssetFormModal({ open, asset = null, onClose }: AssetFormModalPr
     const coverInputRef = useRef<HTMLInputElement>(null);
     const imageInputRef = useRef<HTMLInputElement>(null);
     const mediaInputRef = useRef<HTMLInputElement>(null);
-    const assets = useAssetStore((state) => state.assets);
     const addAsset = useAssetStore((state) => state.addAsset);
     const updateAsset = useAssetStore((state) => state.updateAsset);
     const [formKind, setFormKind] = useState<AssetKind>("text");
@@ -58,7 +59,7 @@ export function AssetFormModal({ open, asset = null, onClose }: AssetFormModalPr
             category: asset.category,
             source: asset.source,
             content: asset.kind === "text" ? asset.data.content : asset.kind === "image" ? asset.data.dataUrl : asset.data.url,
-        } : { kind: "text", title: "", coverUrl: "", tags: [], category: "", source: "手动添加", content: "" });
+        } : { kind: "text", title: "", coverUrl: "", tags: [], category: defaultAssetCategoryForKind("text"), source: "手动添加", content: "" });
     }, [asset, form, open]);
 
     const saveAsset = async () => {
@@ -67,11 +68,12 @@ export function AssetFormModal({ open, asset = null, onClose }: AssetFormModalPr
             title: values.title.trim(),
             coverUrl: values.coverUrl?.trim() || (values.kind === "image" && imageDraft ? imageDraft.dataUrl : ""),
             tags: values.tags || [],
-            category: values.category?.trim(),
+            category: values.category?.trim() || defaultAssetCategoryForKind(values.kind),
             source: values.source?.trim(),
             metadata: asset?.metadata || { source: "manual" },
         };
 
+        if (asset) rememberAssetsForUse([asset]);
         if (values.kind === "text") {
             const nextAsset = { ...base, kind: "text" as const, data: { content: (values.content || "").trim() } };
             asset ? updateAsset(asset.id, nextAsset) : addAsset(nextAsset);
@@ -81,14 +83,22 @@ export function AssetFormModal({ open, asset = null, onClose }: AssetFormModalPr
                 message.error("请选择图片文件或填写图片 URL");
                 return;
             }
-            let data = imageDraft || { dataUrl: url, width: 0, height: 0, bytes: 0, mimeType: "image/*" };
-            if (!imageDraft) {
+            let data = imageDraft;
+            if (!data) {
                 try {
                     const blob = await (await fetch(url)).blob();
                     const bitmap = await createImageBitmap(blob);
-                    data = { dataUrl: url, width: bitmap.width, height: bitmap.height, bytes: blob.size, mimeType: blob.type || "image/*" };
+                    const mimeType = blob.type && blob.type !== "image/*" ? blob.type : "image/png";
+                    data = { dataUrl: url, width: bitmap.width, height: bitmap.height, bytes: blob.size, mimeType };
                     bitmap.close();
-                } catch {}
+                } catch {
+                    message.error("无法读取图片，请直接上传文件");
+                    return;
+                }
+            }
+            if (!data.width || !data.height) {
+                message.error("图片缺少有效尺寸，请直接上传文件");
+                return;
             }
             const nextAsset = { ...base, coverUrl: base.coverUrl || data.dataUrl, kind: "image" as const, data };
             asset ? updateAsset(asset.id, nextAsset) : addAsset(nextAsset);
@@ -113,6 +123,11 @@ export function AssetFormModal({ open, asset = null, onClose }: AssetFormModalPr
         }
 
         message.success(asset ? "素材已更新" : "素材已保存");
+        try {
+            await saveRemoteUserDataNow();
+        } catch (error) {
+            message.warning(error instanceof Error ? error.message : "已保存到本地，远端同步失败");
+        }
         onClose();
     };
 
@@ -160,6 +175,7 @@ export function AssetFormModal({ open, asset = null, onClose }: AssetFormModalPr
                                     setImageDraft(null);
                                     setMediaDraft(null);
                                     form.setFieldValue("content", "");
+                                    form.setFieldValue("category", defaultAssetCategoryForKind(value));
                                 }}
                             />
                         </Form.Item>
@@ -179,7 +195,11 @@ export function AssetFormModal({ open, asset = null, onClose }: AssetFormModalPr
                         </Form.Item>
                         <div className="grid gap-4 sm:grid-cols-2">
                             <Form.Item name="category" label="分类">
-                                <AutoComplete allowClear suffixIcon={<ChevronDown className="size-3.5" />} options={Array.from(new Set(assets.flatMap((item) => item.category ? [item.category] : []))).map((value) => ({ value }))} placeholder="选择或输入分类" />
+                                <Select
+                                    allowClear
+                                    options={assignableAssetCategories().map((value) => ({ value, label: assetCategoryLabel(value) }))}
+                                    placeholder="选择分类"
+                                />
                             </Form.Item>
                             <Form.Item name="source" label="来源">
                                 <Input placeholder="手动添加 / 画布 / 素材库" />

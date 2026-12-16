@@ -356,7 +356,7 @@ export function CanvasAssistantPanel({
                 throw new Error("请选择当前画布上已有视频的节点");
             }
             const token = useUserStore.getState().token;
-            const source = await resolveMediaUrl(metadata.storageKey, metadata.content || "");
+            const source = await resolveMediaUrl(metadata.storageKey, metadata.content || "", metadata.mimeType || "video/mp4");
             signal.throwIfAborted();
             if (!source) throw new Error("找不到原视频");
             const video = await downloadRemoteMedia(source, { signal, direct: true }).catch((error) => {

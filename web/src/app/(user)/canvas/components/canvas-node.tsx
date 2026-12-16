@@ -7,6 +7,7 @@ import { useParams } from "next/navigation";
 import { Tooltip } from "antd";
 import { ChevronRight, Image as ImageIcon, Maximize2, Music2, Pause, Play, RefreshCw, Star, Video } from "lucide-react";
 
+import { resourceStorageLabel, resourceStorageLocation, resourceStorageTitle } from "@/lib/canvas/resource-storage-status";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { pickImageSource } from "@/lib/image-thumbnail";
 import { formatBytes, formatDuration } from "@/lib/image-utils";
@@ -98,7 +99,7 @@ export const CanvasNode = React.memo(function CanvasNode({
     isConnecting,
     referenceSelectionState,
     showPanel,
-    showImageInfo,
+    showImageInfo: _showImageInfo,
     mentionReferences = [],
     now,
     renderPanel,
@@ -133,9 +134,10 @@ export const CanvasNode = React.memo(function CanvasNode({
     const [isEditingTitle, setIsEditingTitle] = useState(false);
     const [titleDraft, setTitleDraft] = useState(data.title || "");
     const isGroup = data.type === CanvasNodeType.Group;
-    const hasImageContent = isCanvasImageNodeType(data.type) && Boolean(data.metadata?.content);
-    const hasVideoContent = data.type === CanvasNodeType.Video && Boolean(data.metadata?.content);
-    const hasAudioContent = data.type === CanvasNodeType.Audio && Boolean(data.metadata?.content);
+    const hasImageContent = isCanvasImageNodeType(data.type) && Boolean(data.metadata?.content || data.metadata?.storageKey);
+    const hasVideoContent = data.type === CanvasNodeType.Video && Boolean(data.metadata?.content || data.metadata?.storageKey);
+    const hasAudioContent = data.type === CanvasNodeType.Audio && Boolean(data.metadata?.content || data.metadata?.storageKey);
+    const hasMediaContent = hasImageContent || hasVideoContent || hasAudioContent;
     const isBatchRoot = isCanvasImageNodeType(data.type) && Boolean(data.metadata?.isBatchRoot) && batchCount > 1;
     const isBatchChild = isCanvasImageNodeType(data.type) && Boolean(data.metadata?.batchRootId);
     const isActive = isConnectionTarget || isSelected || isFocusRelated;
@@ -365,7 +367,6 @@ export const CanvasNode = React.memo(function CanvasNode({
                     {groupChildCount} 个节点
                 </div>
             ) : null}
-
             <div
                 className={`relative h-full w-full overflow-visible border ${isGroup ? "rounded-xl" : "rounded-3xl border-2"}`}
                 style={{
@@ -458,9 +459,19 @@ export const CanvasNode = React.memo(function CanvasNode({
                     ) : null}
                 </div>
 
-                {showImageInfo && hasImageContent ? <ImageInfoBar node={data} /> : null}
+                {/* 规格角标常驻右上角；「图片信息」开关只控制更详细的附加信息。 */}
+                {hasMediaContent && !referenceSelectionState ? (
+                    <div className={`pointer-events-none absolute right-3 z-40 max-w-[calc(100%-24px)] ${hasVideoContent ? "top-12" : "top-3"}`}>
+                        <MediaSizeBadge node={data} />
+                    </div>
+                ) : null}
+                {hasMediaContent && !referenceSelectionState ? (
+                    <div className={`pointer-events-none absolute right-3 z-40 max-w-[calc(100%-24px)] ${hasVideoContent ? "bottom-14" : "bottom-3"}`}>
+                        <ResourceStorageBadge storageKey={data.metadata?.storageKey} />
+                    </div>
+                ) : null}
 
-                {!isGroup && !hasImageContent && !hasVideoContent && !hasAudioContent ? <div className="pointer-events-none absolute inset-x-0 bottom-0 h-12" style={{ background: `linear-gradient(to top, ${theme.canvas.background}66, transparent)` }} /> : null}
+                {!isGroup && !hasMediaContent ? <div className="pointer-events-none absolute inset-x-0 bottom-0 h-12" style={{ background: `linear-gradient(to top, ${theme.canvas.background}66, transparent)` }} /> : null}
 
                 {referenceSelectionState && (referenceSelectionState !== "available" || hovered) ? (
                     <div className="pointer-events-none absolute inset-0 z-[60] grid place-items-center rounded-[inherit]" style={{ background: `color-mix(in srgb, ${theme.canvas.background} ${referenceSelectionState === "target" ? 78 : referenceSelectionState === "disabled" ? 60 : 34}%, transparent)`, boxShadow: referenceSelectionState === "available" ? `inset 0 0 0 2px ${selectionBeam}` : undefined }}>
@@ -907,17 +918,33 @@ function ImageContent({
     );
 }
 
-function ImageInfoBar({ node }: { node: CanvasNodeData }) {
+function ResourceStorageBadge({ storageKey }: { storageKey?: string }) {
+    const location = resourceStorageLocation(storageKey);
+    const background = location === "oss" ? "#16a34a" : location === "local" ? "#d97706" : "rgba(120,113,108,.55)";
+    return (
+        <span className="inline-flex max-w-28 truncate rounded-md px-2 py-1 text-[11px] font-medium leading-none text-white" style={{ background }} title={resourceStorageTitle(storageKey)}>
+            {resourceStorageLabel(storageKey)}
+        </span>
+    );
+}
+
+function MediaSizeBadge({ node }: { node: CanvasNodeData }) {
+    const bytes = formatBytes(node.metadata?.bytes || 0);
+    if (node.type === CanvasNodeType.Audio) {
+        const duration = node.metadata?.durationMs ? formatDuration(node.metadata.durationMs) : "";
+        const label = [duration, bytes].filter(Boolean).join(" · ");
+        if (!label) return null;
+        return <span className="max-w-full truncate rounded-md bg-black/55 px-2 py-1 text-[11px] font-medium leading-none text-white backdrop-blur-sm">{label}</span>;
+    }
     const width = Math.round(node.metadata?.naturalWidth || node.width);
     const height = Math.round(node.metadata?.naturalHeight || node.height);
-    const size = formatBytes(node.metadata?.bytes || 0);
+    if (!(width > 0 && height > 0) && !bytes) return null;
     return (
-        <div className="pointer-events-none absolute bottom-3 right-3 z-40 max-w-[calc(100%-24px)]">
-            <span className="max-w-full truncate rounded-md bg-black/55 px-2 py-1 text-[11px] font-medium leading-none text-white backdrop-blur-sm">
-                {width} x {height}
-                {size ? ` · ${size}` : ""}
-            </span>
-        </div>
+        <span className="max-w-full truncate rounded-md bg-black/55 px-2 py-1 text-[11px] font-medium leading-none text-white backdrop-blur-sm">
+            {width > 0 && height > 0 ? `${width} x ${height}` : ""}
+            {width > 0 && height > 0 && bytes ? " · " : ""}
+            {bytes || ""}
+        </span>
     );
 }
 
