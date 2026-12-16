@@ -1,7 +1,8 @@
-import { canonicalGenerationMetadata } from "@/lib/canvas/generation-contract";
+import { canonicalGenerationMetadata, readNodeGenerationSpec } from "@/lib/canvas/generation-contract";
+import { GENERATION_OPTION_FIELDS } from "@/lib/canvas/generation-contract.generated";
 import { parseImageParameters } from "@/lib/image-parameters";
 import { resolvedMediaConfig } from "@/lib/media-settings";
-import { resolveModelGenerationDefaults } from "@/lib/model-selection";
+import { resolveCompatibleModel, resolveModelGenerationDefaults, type ModelRequirements } from "@/lib/model-selection";
 import { defaultConfig, resolveModelForCapability, type AiConfig } from "@/stores/use-config-store";
 import { CanvasNodeType, type CanvasGenerationMode, type CanvasNodeData, type CanvasNodeMetadata } from "../types";
 import { PANORAMA_IMAGE_SIZE, isPanoramaNodeType } from "../utils/canvas-panorama";
@@ -55,8 +56,22 @@ export function coalesceCanvasImageConfigChange(onPatch: (patch: Partial<CanvasN
     };
 }
 
+/** spec 没写的选项不沿用扁平 metadata，避免旧 size/quality 盖住合同。 */
+function nodeForGenerationConfig(node: CanvasNodeData, mode: CanvasNodeGenerationMode): CanvasNodeData {
+    const metadata: CanvasNodeMetadata = { ...canonicalGenerationMetadata(node, mode) };
+    const spec = readNodeGenerationSpec({ ...node, metadata });
+    if (!spec || spec.mode !== mode) return { ...node, metadata };
+    const options = spec.options as Record<string, unknown>;
+    for (const field of GENERATION_OPTION_FIELDS) {
+        if (!(field.modes as readonly string[]).includes(spec.mode)) continue;
+        if (!Object.prototype.hasOwnProperty.call(options, field.name)) delete (metadata as Record<string, unknown>)[field.node];
+    }
+    return { ...node, metadata };
+}
+
 export function buildNodeConfig(globalConfig: AiConfig, node: CanvasNodeData, mode: CanvasNodeGenerationMode): AiConfig {
-    node = { ...node, metadata: canonicalGenerationMetadata(node, mode) };
+    // 本仓库没有参考图尺寸助手，尺寸只取 generationSpec（全景仍固定 PANORAMA_IMAGE_SIZE）。
+    node = nodeForGenerationConfig(node, mode);
     const defaultModel = mode === "image" ? globalConfig.imageModel : mode === "video" ? globalConfig.videoModel : mode === "audio" ? globalConfig.audioModel : globalConfig.textModel;
     const channelId = node.metadata?.channelId || "";
     const imageChannelId = mode === "image" ? channelId || globalConfig.imageChannelId : globalConfig.imageChannelId;
@@ -64,9 +79,18 @@ export function buildNodeConfig(globalConfig: AiConfig, node: CanvasNodeData, mo
     const textChannelId = mode === "text" ? channelId || globalConfig.textChannelId : globalConfig.textChannelId;
     const audioChannelId = mode === "audio" ? channelId || globalConfig.audioChannelId : globalConfig.audioChannelId;
     const activeChannelId = mode === "image" ? imageChannelId : mode === "video" ? videoChannelId : mode === "text" ? textChannelId : mode === "audio" ? audioChannelId || globalConfig.activeChannelId : globalConfig.activeChannelId;
-    const model = mode === "text" ? resolveModelForCapability(globalConfig, node.metadata?.model, "text") : node.metadata?.model || defaultModel || (mode === "audio" ? defaultConfig.audioModel : globalConfig.model || defaultConfig.model);
+    const preferredModel = mode === "text" ? resolveModelForCapability(globalConfig, node.metadata?.model, "text") : node.metadata?.model || defaultModel || (mode === "audio" ? defaultConfig.audioModel : globalConfig.model || defaultConfig.model);
+    const routingConfig = { ...globalConfig, model: preferredModel, imageChannelId, videoChannelId, activeChannelId };
+    const requirements: ModelRequirements | undefined = mode === "image" || mode === "video"
+        ? {
+            capability: mode,
+            ...(mode === "image" && node.metadata?.size ? { imageSize: String(node.metadata.size) } : {}),
+            ...(mode === "video" && node.metadata?.seconds ? { videoSeconds: String(node.metadata.seconds) } : {}),
+        }
+        : undefined;
+    const model = (mode === "image" || mode === "video" ? resolveCompatibleModel(routingConfig, preferredModel, requirements) : preferredModel) || preferredModel;
     const defaults = resolveModelGenerationDefaults(
-        { ...globalConfig, model, imageChannelId, videoChannelId, activeChannelId },
+        { ...routingConfig, model },
         model,
         mode === "image" ? "image" : mode === "video" ? "video" : undefined,
         mode === "image"
@@ -86,14 +110,14 @@ export function buildNodeConfig(globalConfig: AiConfig, node: CanvasNodeData, mo
                   videoWatermark: node.metadata?.watermark,
               },
         {
-            size: isPanoramaNodeType(node.type) ? PANORAMA_IMAGE_SIZE : globalConfig.size || defaultConfig.size,
-            imageResolution: globalConfig.imageResolution || defaultConfig.imageResolution,
+            size: isPanoramaNodeType(node.type) ? PANORAMA_IMAGE_SIZE : defaultConfig.size,
+            imageResolution: defaultConfig.imageResolution,
             imageParameters: JSON.stringify(globalConfig.imageParameters || {}),
-            quality: globalConfig.quality || defaultConfig.quality,
+            quality: defaultConfig.quality,
             transparentBackground: globalConfig.imageParameters?.transparentBackground,
             count: String(globalConfig.canvasImageCount || globalConfig.count || defaultConfig.count),
-            videoSeconds: globalConfig.videoSeconds || defaultConfig.videoSeconds,
-            vquality: globalConfig.vquality || defaultConfig.vquality,
+            videoSeconds: defaultConfig.videoSeconds,
+            vquality: defaultConfig.vquality,
             videoGenerateAudio: globalConfig.videoGenerateAudio || defaultConfig.videoGenerateAudio,
             videoWatermark: globalConfig.videoWatermark || defaultConfig.videoWatermark,
         },
@@ -106,12 +130,12 @@ export function buildNodeConfig(globalConfig: AiConfig, node: CanvasNodeData, mo
         videoChannelId,
         textChannelId,
         audioChannelId,
-        quality: defaults.quality ?? node.metadata?.quality ?? globalConfig.quality ?? defaultConfig.quality,
-        imageResolution: defaults.imageResolution ?? node.metadata?.imageResolution ?? globalConfig.imageResolution ?? defaultConfig.imageResolution ?? "",
+        quality: defaults.quality ?? node.metadata?.quality ?? defaultConfig.quality,
+        imageResolution: defaults.imageResolution ?? node.metadata?.imageResolution ?? defaultConfig.imageResolution ?? "",
         imageParameters: imageParametersRecord(defaults.imageParameters ?? nodeImageParametersText(node.metadata) ?? globalConfig.imageParameters),
-        size: isPanoramaNodeType(node.type) ? PANORAMA_IMAGE_SIZE : defaults.size ?? node.metadata?.size ?? (mode === "video" ? globalConfig.videoSize || defaultConfig.videoSize : globalConfig.size || defaultConfig.size),
-        videoSeconds: defaults.videoSeconds ?? node.metadata?.seconds ?? globalConfig.videoSeconds ?? defaultConfig.videoSeconds,
-        vquality: defaults.vquality ?? node.metadata?.vquality ?? globalConfig.vquality ?? defaultConfig.vquality,
+        size: isPanoramaNodeType(node.type) ? PANORAMA_IMAGE_SIZE : defaults.size ?? node.metadata?.size ?? (mode === "video" ? defaultConfig.videoSize : defaultConfig.size),
+        videoSeconds: defaults.videoSeconds ?? node.metadata?.seconds ?? defaultConfig.videoSeconds,
+        vquality: defaults.vquality ?? node.metadata?.vquality ?? defaultConfig.vquality,
         videoMode: node.metadata?.mode || globalConfig.videoMode || defaultConfig.videoMode,
         videoNegativePrompt: node.metadata?.negativePrompt || globalConfig.videoNegativePrompt || defaultConfig.videoNegativePrompt,
         videoMultiShot: node.metadata?.multiShot || globalConfig.videoMultiShot || defaultConfig.videoMultiShot,

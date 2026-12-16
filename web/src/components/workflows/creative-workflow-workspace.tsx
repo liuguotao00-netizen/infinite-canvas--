@@ -11,6 +11,7 @@ import { ModelPicker } from "@/components/model-picker";
 import { AssetPickerModal, type InsertAssetPayload } from "@/app/(user)/canvas/components/asset-picker-modal";
 import { LOGIN_REQUIRED_MESSAGE } from "@/lib/auth-gate";
 import { canvasThemes, type CanvasTheme } from "@/lib/canvas-theme";
+import { createScopedLocalforageStore } from "@/lib/scoped-localforage";
 import { formatBytes, formatDuration } from "@/lib/image-utils";
 import { createCanvasImageTask, requestImageQuestion, type CanvasImageTask } from "@/services/api/image";
 import { saveImageGenerationLogs } from "@/services/api/generation-logs";
@@ -203,9 +204,9 @@ type GenerationCategory = { id: string; name: string; createdAt: number };
 const WORKFLOW_STORE_KEY = "mfncanvas:creative-workflows";
 const SERIES_DRAFT_STORE_PREFIX = "mfncanvas:series-drafts:";
 const CATEGORY_STORE_KEY = "mfncanvas:image_generation_categories";
-const workflowStore = localforage.createInstance({ name: "mfncanvas", storeName: "creative_workflows" });
-const imageLogStore = localforage.createInstance({ name: "mfncanvas", storeName: "image_generation_logs" });
-const categoryStore = localforage.createInstance({ name: "mfncanvas", storeName: "image_generation_categories" });
+const workflowStore = createScopedLocalforageStore(localforage.createInstance({ name: "mfncanvas", storeName: "creative_workflows" }));
+const imageLogStore = createScopedLocalforageStore(localforage.createInstance({ name: "mfncanvas", storeName: "image_generation_logs" }));
+const categoryStore = createScopedLocalforageStore(localforage.createInstance({ name: "mfncanvas", storeName: "image_generation_categories" }));
 
 const variableTypeOptions: Array<{ value: WorkflowVariableType; label: string }> = [
     { value: "text", label: "短文本" },

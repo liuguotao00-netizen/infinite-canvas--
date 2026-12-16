@@ -116,7 +116,6 @@ export type CanvasNodeMetadata = {
     videoDraftTaskId?: string;
     videoDraftSourceTaskId?: string;
     extra?: string;
-    videoTaskVideoId?: string;
     firstFrameNodeId?: string;
     lastFrameNodeId?: string;
     videoReferenceMode?: CanvasVideoReferenceMode;

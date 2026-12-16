@@ -55,7 +55,7 @@ type CanvasStore = {
 };
 
 const initialViewport: ViewportTransform = { x: 0, y: 0, k: 1 };
-const CANVAS_STORE_KEY = "mfncanvas:canvas_store";
+export const CANVAS_STORE_KEY = "mfncanvas:canvas_store";
 type PersistedCanvasState = Pick<CanvasStore, "projects">;
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 let queuedPersistState: PersistedCanvasState | null = null;
@@ -278,6 +278,23 @@ const canvasStorage: PersistStorage<CanvasStore> = {
     },
     removeItem: (name) => localForageStorage.removeItem(name),
 };
+
+/** 切号前刷出防抖队列，避免旧账号数据落到新 scope。 */
+export async function flushCanvasStorePersistence() {
+    if (!queuedPersistState) {
+        if (saveTimer) {
+            clearTimeout(saveTimer);
+            saveTimer = null;
+        }
+        return;
+    }
+    if (saveTimer) {
+        clearTimeout(saveTimer);
+        saveTimer = null;
+    }
+    const snapshot = queuedPersistState;
+    await localForageStorage.setItem(CANVAS_STORE_KEY, JSON.stringify({ state: snapshot, version: 0 }));
+}
 
 export const useCanvasStore = create<CanvasStore>()(
     persist(

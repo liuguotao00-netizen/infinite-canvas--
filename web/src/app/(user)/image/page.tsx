@@ -1,156 +1,72 @@
 "use client";
 
-import {
-    AlertCircle,
-    BookOpen,
-    Brush,
-    CheckSquare,
-    ChevronDown,
-    ChevronUp,
-    ClipboardPaste,
-    CloudUpload,
-    Copy,
-    Download,
-    FolderPlus,
-    History,
-    ImagePlus,
-    LoaderCircle,
-    PanelBottom,
-    PanelLeft,
-    PenLine,
-    Plus,
-    RotateCcw,
-    Sparkles,
-    SlidersHorizontal,
-    Trash2,
-    Upload,
-    WandSparkles,
-} from "lucide-react";
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from "react";
-import { App, Button, Checkbox, Drawer, Empty, Image, Input, Modal, Segmented, Tag, Typography } from "antd";
-import localforage from "localforage";
+import { WandSparkles } from "lucide-react";
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { App, Drawer, Modal } from "antd";
 import { saveAs } from "file-saver";
-
-import { ImageSettingsPanel, imageQualityLabel, imageSizeLabel } from "@/components/image-settings-panel";
-import { coalesceImageSettingsChange } from "@/components/image-profile-controls";
-import { preservedImageSettingsView } from "@/lib/image-config-preserve";
-import { ModelPicker } from "@/components/model-picker";
 import { PromptSelectDialog } from "@/components/prompts/prompt-select-dialog";
 import { AssetPickerModal, type InsertAssetPayload } from "@/app/(user)/canvas/components/asset-picker-modal";
 import { CanvasNodeMaskEditDialog, type CanvasImageMaskEditPayload } from "@/app/(user)/canvas/components/canvas-node-mask-edit-dialog";
 import { LOGIN_REQUIRED_MESSAGE, usesAccountProxy } from "@/lib/auth-gate";
-import { canvasThemes } from "@/lib/canvas-theme";
 import { IMAGE_MASK_EDIT_PROMPT_PREFIX } from "@/lib/image-reference-prompt";
-import {
-    CreativeWorkflowWorkspace,
-    type WorkflowExternalTaskFailure,
-    type WorkflowExternalTaskStart,
-    type WorkflowExternalTaskSuccess,
-} from "@/components/workflows/creative-workflow-workspace";
-import { CreditSymbol } from "@/constant/credits";
-import { useBillingQuote } from "@/hooks/use-billing-quote";
-import { applyModelSelection, modelRequestOptions } from "@/lib/model-selection";
-import { catalogModelProtocol, channelIdForActiveModel, normalizeLocalChannels, resolveChannelMode, useConfigStore, useEffectiveConfig, withResolvedChannelMode, type AiConfig } from "@/stores/use-config-store";
-import { isWorkflowProviderProtocol, workflowProviderFromProtocol } from "@/lib/model-channel";
-import { useThemeStore } from "@/stores/use-theme-store";
+import { CreativeWorkflowWorkspace, type WorkflowExternalTaskFailure, type WorkflowExternalTaskStart, type WorkflowExternalTaskSuccess } from "@/components/workflows/creative-workflow-workspace";
+import { catalogModelProtocol, channelIdForActiveModel, useConfigStore, useEffectiveConfig, withResolvedChannelMode, type AiConfig } from "@/stores/use-config-store";
+import { workflowProviderFromProtocol } from "@/lib/model-channel";
 import { nanoid } from "nanoid";
-import { formatBytes, formatDuration, getDataUrlByteSize, imageMime, readImageMeta } from "@/lib/image-utils";
+import { getDataUrlByteSize, imageMime, readImageMeta } from "@/lib/image-utils";
 import { formatWorkbenchErrorDiagnostics } from "@/lib/workbench-error";
-import { ImageRequestError, batchCanvasImageTaskStatus, canvasImageTaskErrorMessage, createCanvasImageTask, deleteCanvasImageTask, listCanvasImageTasks, requestEdit, requestGeneration, type CanvasImageTask } from "@/services/api/image";
-import { comfyOutputStorageKey, getWorkflowTask, isRetryableWorkflowError, isWorkflowTaskId, submitWorkflowTask, workflowMediaSource } from "@/services/api/workflow-generation";
+import { batchCanvasImageTaskStatus, createCanvasImageTask, deleteCanvasImageTask, imageTaskMediaURLs, listCanvasImageTasks, requestEdit, requestGeneration, type CanvasImageTask } from "@/services/api/image";
+import { materializeImageOutputs } from "@/services/generation-task-materializer";
+import { comfyOutputStorageKey, getWorkflowTask, isRetryableWorkflowError, submitWorkflowTask, workflowMediaSource } from "@/services/api/workflow-generation";
 import { deleteImageGenerationLogs, fetchImageGenerationLogs, saveImageGenerationLogs } from "@/services/api/generation-logs";
-import { deleteImagePreviews, deleteStoredImages, deleteUnusedImagePreviews, ensureImagePreview, getImagePreviewRevision, imageToDataUrl, previewUrlFor, readRemoteImageFile, resolveImageUrl, subscribeImagePreviews, uploadImage, uploadRemoteImageToServer } from "@/services/image-storage";
+import { deleteImagePreviews, deleteStoredImages, imageToDataUrl, readRemoteImageFile, resolveImageUrl, uploadImage, uploadRemoteImageToServer } from "@/services/image-storage";
 import { useAssetStore } from "@/stores/use-asset-store";
 import { useUserStore } from "@/stores/use-user-store";
 import type { ReferenceImage } from "@/types/image";
+import type { GeneratedImage, GenerationCategory, GenerationLog, GenerationLogConfig, GenerationResult, RequestSnapshot, ResultViewMode, WorkbenchLayout, WorkflowPollContext } from "./image-workbench-types";
+import {
+    buildGenerationLogConfig,
+    buildLog,
+    canvasImageTaskDeleteId,
+    CATEGORY_STORE_KEY,
+    categoryStore,
+    createPendingResult,
+    createWorkflowResultId,
+    dedupeGenerationLogs,
+    disposableLogStorageKeys,
+    generationLogRejectsDurableSuccess,
+    IMAGE_TASK_POLL_INTERVAL_MS,
+    imageLogFromTask,
+    imageLogIdentityKeys,
+    imageLogsFromTask,
+    imageLogTaskId,
+    imageLogUsesWorkflow,
+    imageResultMatchesLog,
+    imageTaskChannelId,
+    imageTaskIdentityKeys,
+    imageUsesWorkflowProvider,
+    isDurableGeneratedImage,
+    isRecoverableImageTask,
+    logStore,
+    mergeBackendImageTasks,
+    mergeGenerationLogs,
+    mergePendingLogResults,
+    readStoredCategories,
+    readStoredLogs,
+    replaceStoredImageHistory,
+    resolveImageChannelId,
+    RESULT_VIEW_MODE_KEY,
+    serializeLog,
+    shouldDeleteReferenceFile,
+    updateResultByLogId,
+    withWorkflowLogCategories,
+    WORKBENCH_LAYOUT_KEY,
+    WORKFLOW_BUTTON_POSITION_KEY,
+} from "./image-history";
+import { WorkbenchPanel } from "./image-composer";
+import { ResultsPanel } from "./image-gallery";
+import { errorMessage, updateResult } from "../workbench/workbench-shared";
 
-type GeneratedImage = {
-    id: string;
-    dataUrl: string;
-    storageKey?: string;
-    durationMs: number;
-    width: number;
-    height: number;
-    bytes: number;
-    mimeType?: string;
-};
-
-type GenerationResult = {
-    id: string;
-    taskLogId?: string;
-    status: "pending" | "success" | "failed";
-    createdAt: number;
-    prompt: string;
-    model: string;
-    config: GenerationLogConfig;
-    references: ReferenceImage[];
-    image?: GeneratedImage;
-    error?: string;
-    durationMs?: number;
-    workflowId?: string;
-    workflowName?: string;
-    workflowInputs?: Record<string, unknown>;
-    workflowTaskId?: string;
-    taskBackend?: "account" | "workflow";
-    task?: CanvasImageTask;
-    progress?: number;
-    lastPolledAt?: number;
-};
-
-type GenerationLog = {
-    id: string;
-    createdAt: number;
-    title: string;
-    prompt: string;
-    time: string;
-    model: string;
-    config: GenerationLogConfig;
-    references: ReferenceImage[];
-    durationMs: number;
-    successCount: number;
-    failCount: number;
-    imageCount: number;
-    size: string;
-    quality: string;
-    status: "生成中" | "成功" | "失败";
-    images: GeneratedImage[];
-    thumbnails: string[];
-    errors: string[];
-    errorDetails?: string[];
-    categoryIds: string[];
-    workflowId?: string;
-    workflowName?: string;
-    workflowInputs?: Record<string, unknown>;
-    workflowTaskId?: string;
-    taskBackend?: "account" | "workflow";
-    task?: CanvasImageTask;
-    lastPolledAt?: number;
-};
-
-type GenerationLogConfig = Pick<AiConfig, "channelMode" | "model" | "imageModel" | "activeChannelId" | "imageChannelId" | "quality" | "imageOutputFormat" | "size" | "count" | "apiMode" | "streamImages" | "streamPartialImages" | "responseFormatB64Json" | "codexCli">;
-type RequestSnapshot = { text: string; requestConfig: AiConfig; displayConfig: GenerationLogConfig; references: ReferenceImage[]; workflow?: boolean };
-type GenerationCategory = { id: string; name: string; createdAt: number };
-type ResultViewMode = "all" | "category";
-type WorkflowPollContext = { token: string; signal: AbortSignal };
-
-type UpdateAiConfig = <K extends keyof AiConfig>(key: K, value: AiConfig[K]) => void;
-type WorkbenchLayout = "side" | "bottom";
-function imageUsesWorkflowProvider(config: AiConfig, model = config.imageModel || config.model) {
-    return isWorkflowProviderProtocol(catalogModelProtocol({ ...config, model, imageModel: model }, model, config.imageChannelId || config.activeChannelId));
-}
-
-function imageLogUsesWorkflow(log: { taskBackend?: string; task?: { id?: string } }) {
-    return log.taskBackend === "workflow" || isWorkflowTaskId(log.task?.id);
-}
-
-const LOG_STORE_KEY = "mfncanvas:image_generation_logs";
-const CATEGORY_STORE_KEY = "mfncanvas:image_generation_categories";
-const WORKBENCH_LAYOUT_KEY = "mfncanvas:image-workbench-layout";
-const RESULT_VIEW_MODE_KEY = "mfncanvas:image-result-view-mode";
-const IMAGE_TASK_POLL_INTERVAL_MS = 10000;
-const WORKFLOW_BUTTON_POSITION_KEY = "mfncanvas:workflow-button-position";
-const logStore = localforage.createInstance({ name: "mfncanvas", storeName: "image_generation_logs" });
-const categoryStore = localforage.createInstance({ name: "mfncanvas", storeName: "image_generation_categories" });
 export default function ImagePage() {
     const { message, modal } = App.useApp();
     const fileInputRef = useRef<HTMLInputElement>(null);
@@ -322,7 +238,7 @@ export default function ImagePage() {
         const dy = event.clientY - drag.startY;
         if (!drag.moved && Math.abs(dx) <= 4 && Math.abs(dy) <= 4) return;
         drag.moved = true;
-        
+
         // 直接更新 DOM 样式，免去顶层 React State 的庞大整页重绘 Layout 卡顿！
         const nextPos = clampWorkflowButtonPosition({ x: drag.originX + dx, y: drag.originY + dy });
         if (workflowButtonRef.current) {
@@ -435,7 +351,12 @@ export default function ImagePage() {
 
     const retryLog = async (log: GenerationLog) => {
         const retryChannelId = imageTaskChannelId(log.task);
-        const snapshot = buildRequestSnapshot({ promptText: log.prompt, referenceItems: log.references, taskCount: Number(log.config.count) || 1, configOverride: { ...log.config, ...(retryChannelId ? { imageChannelId: retryChannelId, activeChannelId: retryChannelId } : {}) } });
+        const snapshot = buildRequestSnapshot({
+            promptText: log.prompt,
+            referenceItems: log.references,
+            taskCount: Number(log.config.count) || 1,
+            configOverride: { ...log.config, ...(retryChannelId ? { imageChannelId: retryChannelId, activeChannelId: retryChannelId } : {}) },
+        });
         if (!snapshot) return;
         await submitGenerationBatch(snapshot);
     };
@@ -467,7 +388,7 @@ export default function ImagePage() {
                 },
             });
             if (!snapshot) return;
-            setMaskEditTarget((value) => value ? { ...value, open: false } : value);
+            setMaskEditTarget((value) => (value ? { ...value, open: false } : value));
             const stored = await uploadImage(payload.markedDataUrl);
             const markedReference = { id: nanoid(), name: "mask-edit.png", type: stored.mimeType, dataUrl: stored.url, storageKey: stored.storageKey, temporary: true };
             await submitGenerationBatch({ ...snapshot, references: [markedReference] });
@@ -544,12 +465,11 @@ export default function ImagePage() {
                 if (!active()) throw new Error("登录状态已变化");
                 task = { id: created.id, status: created.status, progress: created.progress, source: "workflow", sourceId: pendingLog.id };
             } else {
-                task = await createCanvasImageTask(
-                    { ...snapshot.requestConfig, seedIndex: index, seedCount: taskCount, count: "1" } as AiConfig & { seedIndex?: number; seedCount?: number },
-                    snapshot.text,
-                    snapshot.references,
-                    { source: "image-workbench", sourceId: pendingLog.id, clientTaskId: imageLogTaskId(pendingLog) },
-                );
+                task = await createCanvasImageTask({ ...snapshot.requestConfig, seedIndex: index, seedCount: taskCount, count: "1" } as AiConfig & { seedIndex?: number; seedCount?: number }, snapshot.text, snapshot.references, {
+                    source: "image-workbench",
+                    sourceId: pendingLog.id,
+                    clientTaskId: imageLogTaskId(pendingLog),
+                });
             }
             const nextLog = { ...pendingLog, task, lastPolledAt: Date.now() };
             await saveLog(nextLog, active);
@@ -601,10 +521,10 @@ export default function ImagePage() {
                     ...image,
                     storageKey: image.storageKey || "",
                 };
-                
+
                 // 更新结果状态
                 setResults((value) => updateResult(value, id, { image: durableImage }));
-                
+
                 // 立即保存单张成功日志
                 await saveLog(
                     buildLog({
@@ -626,7 +546,7 @@ export default function ImagePage() {
             } catch (err) {
                 const errMsg = errorMessage(err);
                 const errDetail = formatWorkbenchErrorDiagnostics(err);
-                
+
                 // 立即保存单张失败日志
                 await saveLog(
                     buildLog({
@@ -735,9 +655,9 @@ export default function ImagePage() {
     const syncLogImage = async (log: GenerationLog, image: GeneratedImage, index: number) => {
         const synced = await syncImage(image, index);
         if (!synced) return;
-        const nextLog = { ...log, images: log.images.map((item) => item.id === image.id ? synced : item) };
+        const nextLog = { ...log, images: log.images.map((item) => (item.id === image.id ? synced : item)) };
         await logStore.setItem(log.id, serializeLog(nextLog));
-        const nextLogs = logs.map((item) => item.id === log.id ? nextLog : item);
+        const nextLogs = logs.map((item) => (item.id === log.id ? nextLog : item));
         setLogs(nextLogs);
         await persistImageHistory(nextLogs, categories);
         if (previewLog?.id === log.id) setPreviewLog(nextLog);
@@ -770,7 +690,10 @@ export default function ImagePage() {
                 setReferences((value) => [...value, reference]);
             } else {
                 const stored = await uploadImage(payload.dataUrl);
-                setReferences((value) => [...value, { id: nanoid(), name: payload.title, type: stored.mimeType, dataUrl: stored.url, storageKey: stored.storageKey, source: payload.source === "library" ? "library" : "upload", temporary: payload.source !== "library" }]);
+                setReferences((value) => [
+                    ...value,
+                    { id: nanoid(), name: payload.title, type: stored.mimeType, dataUrl: stored.url, storageKey: stored.storageKey, source: payload.source === "library" ? "library" : "upload", temporary: payload.source !== "library" },
+                ]);
             }
         } else {
             message.warning("视频素材不能作为生图参考图");
@@ -792,9 +715,7 @@ export default function ImagePage() {
             new Map(
                 items.flatMap((item) => {
                     const taskId = canvasImageTaskDeleteId(item.task);
-                    return item.task && taskId
-                        ? [[taskId, { ...item.task, id: taskId }] as const]
-                        : [];
+                    return item.task && taskId ? [[taskId, { ...item.task, id: taskId }] as const] : [];
                 }),
             ).values(),
         );
@@ -849,26 +770,10 @@ export default function ImagePage() {
         });
     };
 
-    const persistLoggedOutLogImages = async (log: GenerationLog): Promise<GenerationLog> => {
-        const images = log.images || [];
-        if (!images.some((image) => !image.storageKey && image.dataUrl?.startsWith("data:image/"))) return log;
-        const persistedImages = await Promise.all(
-            images.map(async (image) => {
-                if (image.storageKey || !image.dataUrl?.startsWith("data:image/")) return image;
-                try {
-                    const stored = await uploadImage(image.dataUrl, { localOnly: true });
-                    return { ...image, dataUrl: stored.url, storageKey: stored.storageKey, width: stored.width || image.width, height: stored.height || image.height, bytes: stored.bytes || image.bytes, mimeType: stored.mimeType || image.mimeType };
-                } catch {
-                    return image;
-                }
-            }),
-        );
-        return { ...log, images: persistedImages };
-    };
-
     const saveLog = async (log: GenerationLog, active: () => boolean = () => true) => {
         if (!active()) return;
-        const persistedLog = token ? log : await persistLoggedOutLogImages(log);
+        if (generationLogRejectsDurableSuccess(log)) throw new Error("生成图片没有可保存的引用");
+        const persistedLog = log;
         if (!active()) return;
         const prevChain = saveLogChainRef.current;
         const nextChain = (async () => {
@@ -953,30 +858,57 @@ export default function ImagePage() {
         try {
             const normalLogs = pendingLogs.filter((log) => !imageLogUsesWorkflow(log));
             const normalTasks = normalLogs.length ? await batchCanvasImageTaskStatus(imageTaskConfig(), normalLogs.map(imageLogTaskId)) : [];
-            const workflowTasks = await Promise.all(pendingLogs.filter(imageLogUsesWorkflow).map(async (log): Promise<CanvasImageTask | null> => {
-                if (!context.token) return { ...log.task!, status: "running" };
-                if (!active()) return null;
-                try {
-                    const current = await getWorkflowTask(context.token, imageLogTaskId(log), context.signal);
+            const workflowTasks = await Promise.all(
+                pendingLogs.filter(imageLogUsesWorkflow).map(async (log): Promise<CanvasImageTask | null> => {
+                    if (!context.token) return { ...log.task!, status: "running" };
                     if (!active()) return null;
-                    if (current.status === "succeeded") {
-                        if (!current.urls?.length) return { ...log.task!, id: current.id, status: "failed", progress: 100, error: { message: "工作流完成但没有返回图片" } };
-                        const stored = await Promise.all(current.urls.map((url) => {
-                            const storageKey = comfyOutputStorageKey(url);
-                            return storageKey
-                                ? Promise.resolve({ url, storageKey, width: 0, height: 0, bytes: 0, mimeType: "" })
-                                : uploadImage(url, { token: context.token });
-                        }));
+                    try {
+                        const current = await getWorkflowTask(context.token, imageLogTaskId(log), context.signal);
                         if (!active()) return null;
-                        return { ...log.task!, id: current.id, status: "completed", progress: 100, url: stored[0].url, image_urls: stored.map((item) => item.url), imageStorage: stored, storageKey: stored[0].storageKey };
+                        if (current.status === "succeeded") {
+                            if (!current.urls?.length) return { ...log.task!, id: current.id, status: "failed", progress: 100, error: { message: "工作流完成但没有返回图片" } };
+                            const stored = await materializeImageOutputs({
+                                taskId: current.id,
+                                token: context.token,
+                                outputs: current.urls.map((url) => {
+                                    const storageKey = comfyOutputStorageKey(url);
+                                    return storageKey ? { url, storageKey } : { url };
+                                }),
+                            });
+                            if (!active()) return null;
+                            const outputs = stored.map((image, outputIndex) => ({
+                                outputIndex,
+                                mediaType: "image" as const,
+                                url: image.url,
+                                storageKey: image.storageKey,
+                                mimeType: image.mimeType,
+                                bytes: image.bytes,
+                            }));
+                            return {
+                                ...log.task!,
+                                id: current.id,
+                                status: "completed",
+                                progress: 100,
+                                url: stored[0]?.url || "",
+                                image_urls: stored.map((item) => item.url),
+                                imageStorage: stored,
+                                storageKey: stored[0]?.storageKey,
+                                mimeType: stored[0]?.mimeType,
+                                bytes: stored[0]?.bytes,
+                                width: stored[0]?.width,
+                                height: stored[0]?.height,
+                                outputs,
+                                resultJson: undefined,
+                            };
+                        }
+                        return { ...log.task!, id: current.id, status: current.status, progress: current.progress, error: current.error ? { message: current.error } : undefined };
+                    } catch (error) {
+                        if (!active() || (error instanceof Error && error.name === "AbortError")) return null;
+                        message.error(error instanceof Error ? error.message : "查询工作流任务失败");
+                        return { ...log.task!, status: isRetryableWorkflowError(error) ? "running" : "failed", error: { message: error instanceof Error ? error.message : "查询工作流任务失败" } };
                     }
-                    return { ...log.task!, id: current.id, status: current.status, progress: current.progress, error: current.error ? { message: current.error } : undefined };
-                } catch (error) {
-                    if (!active() || error instanceof Error && error.name === "AbortError") return null;
-                    message.error(error instanceof Error ? error.message : "查询工作流任务失败");
-                    return { ...log.task!, status: isRetryableWorkflowError(error) ? "running" : "failed", error: { message: error instanceof Error ? error.message : "查询工作流任务失败" } };
-                }
-            }));
+                }),
+            );
             const tasks = [...normalTasks, ...workflowTasks.filter((task): task is CanvasImageTask => task !== null)];
             const taskById = new Map(tasks.map((task) => [task.id, task]));
             await Promise.all(
@@ -991,7 +923,7 @@ export default function ImagePage() {
                         setResults((value) => updateResultByLogId(value, log.id, { status: "failed", error: nextLog.errors[0], durationMs: nextLog.durationMs, lastPolledAt: nextLog.lastPolledAt }));
                         return;
                     }
-                    if ((task.image_urls?.length || 0) > 1) {
+                    if (imageTaskMediaURLs(task).length > 1) {
                         const nextLogs = imageLogsFromTask(log, task);
                         await Promise.all(nextLogs.map((nextLog) => saveLog(nextLog, logActive)));
                         if (!logActive()) return;
@@ -1105,7 +1037,12 @@ export default function ImagePage() {
         message.success("提示词已复制");
     };
 
-    const buildRequestSnapshot = ({ promptText = prompt, referenceItems = references, taskCount = generationCount, configOverride }: { promptText?: string; referenceItems?: ReferenceImage[]; taskCount?: number; configOverride?: Partial<GenerationLogConfig> } = {}) => {
+    const buildRequestSnapshot = ({
+        promptText = prompt,
+        referenceItems = references,
+        taskCount = generationCount,
+        configOverride,
+    }: { promptText?: string; referenceItems?: ReferenceImage[]; taskCount?: number; configOverride?: Partial<GenerationLogConfig> } = {}) => {
         const text = promptText.trim();
         const baseConfig = { ...effectiveConfig, ...configOverride };
         const requestModel = configOverride?.imageModel || configOverride?.model || model;
@@ -1116,7 +1053,10 @@ export default function ImagePage() {
             message.error("请输入生图提示词");
             return null;
         }
-        if (workflow && !token) { message.warning(LOGIN_REQUIRED_MESSAGE); return null; }
+        if (workflow && !token) {
+            message.warning(LOGIN_REQUIRED_MESSAGE);
+            return null;
+        }
         if (!isAiConfigReady(requestConfig, requestModel)) {
             message.warning("请先完成配置");
             openConfigDialog(true);
@@ -1137,8 +1077,16 @@ export default function ImagePage() {
             const result = snapshot.references.length ? await requestEdit(snapshot.requestConfig, snapshot.text, snapshot.references) : await requestGeneration(snapshot.requestConfig, snapshot.text);
             const image = result[0];
             if (!image) throw new Error("接口没有返回图片");
+            if (!isDurableGeneratedImage(image)) throw new Error("生成图片没有可保存的引用");
             const meta = image.width && image.height && image.mimeType ? { width: image.width, height: image.height, mimeType: image.mimeType } : await readImageMeta(image.dataUrl);
-            const nextImage: GeneratedImage = { ...image, durationMs: performance.now() - itemStartedAt, width: meta.width, height: meta.height, bytes: image.bytes || getDataUrlByteSize(image.dataUrl), mimeType: image.mimeType || (image.dataUrl.startsWith("data:") ? meta.mimeType : undefined) };
+            const nextImage: GeneratedImage = {
+                ...image,
+                durationMs: performance.now() - itemStartedAt,
+                width: meta.width,
+                height: meta.height,
+                bytes: image.bytes || getDataUrlByteSize(image.dataUrl),
+                mimeType: image.mimeType || (image.dataUrl.startsWith("data:") ? meta.mimeType : undefined),
+            };
             setResults((value) => updateResult(value, resultId, { status: "success", image: nextImage, durationMs: nextImage.durationMs }));
             return nextImage;
         } catch (error) {
@@ -1149,7 +1097,12 @@ export default function ImagePage() {
 
     const retryResult = (result: GenerationResult) => {
         const retryChannelId = imageTaskChannelId(result.task);
-        const snapshot = buildRequestSnapshot({ promptText: result.prompt, referenceItems: result.references, taskCount: 1, configOverride: { ...result.config, ...(retryChannelId ? { imageChannelId: retryChannelId, activeChannelId: retryChannelId } : {}) } });
+        const snapshot = buildRequestSnapshot({
+            promptText: result.prompt,
+            referenceItems: result.references,
+            taskCount: 1,
+            configOverride: { ...result.config, ...(retryChannelId ? { imageChannelId: retryChannelId, activeChannelId: retryChannelId } : {}) },
+        });
         if (!snapshot) return;
         setResults((value) => value.filter((item) => item.id !== result.id));
         void submitGenerationBatch(snapshot);
@@ -1377,7 +1330,7 @@ export default function ImagePage() {
                 className="fixed z-50 inline-flex touch-none select-none items-center gap-2 rounded-full border border-sky-300/70 bg-white/90 px-4 py-3 text-sm font-semibold text-stone-950 shadow-[0_18px_50px_rgba(14,165,233,0.28),0_8px_18px_rgba(0,0,0,0.14)] ring-1 ring-white/70 backdrop-blur-xl transition hover:-translate-y-0.5 hover:border-sky-300 hover:bg-white hover:shadow-[0_22px_64px_rgba(14,165,233,0.36),0_10px_22px_rgba(0,0,0,0.18)] dark:border-sky-400/40 dark:bg-stone-900/88 dark:text-stone-100 dark:ring-white/10 dark:hover:bg-stone-900"
                 style={{
                     left: (typeof window === "undefined" ? defaultWorkflowButtonPosition() : clampWorkflowButtonPosition(workflowButtonPosition.x || workflowButtonPosition.y ? workflowButtonPosition : defaultWorkflowButtonPosition())).x,
-                    top: (typeof window === "undefined" ? defaultWorkflowButtonPosition() : clampWorkflowButtonPosition(workflowButtonPosition.x || workflowButtonPosition.y ? workflowButtonPosition : defaultWorkflowButtonPosition())).y
+                    top: (typeof window === "undefined" ? defaultWorkflowButtonPosition() : clampWorkflowButtonPosition(workflowButtonPosition.x || workflowButtonPosition.y ? workflowButtonPosition : defaultWorkflowButtonPosition())).y,
                 }}
                 onPointerDown={handleWorkflowButtonPointerDown}
                 onPointerMove={handleWorkflowButtonPointerMove}
@@ -1434,9 +1387,9 @@ export default function ImagePage() {
                     config={effectiveConfig}
                     model={maskEditTarget.model}
                     channelId={maskEditTarget.channelId}
-                    onModelChange={(nextModel, channelId) => setMaskEditTarget((value) => value ? { ...value, model: nextModel, channelId: channelId || "" } : value)}
+                    onModelChange={(nextModel, channelId) => setMaskEditTarget((value) => (value ? { ...value, model: nextModel, channelId: channelId || "" } : value))}
                     onMissingConfig={() => openConfigDialog(true)}
-                    onClose={() => setMaskEditTarget((value) => value ? { ...value, open: false } : value)}
+                    onClose={() => setMaskEditTarget((value) => (value ? { ...value, open: false } : value))}
                     onConfirm={(payload) => void submitMaskEdit(payload)}
                 />
             ) : null}
@@ -1445,1532 +1398,6 @@ export default function ImagePage() {
             </Modal>
         </div>
     );
-}
-
-function WorkbenchPanel({
-    layout,
-    currentLayout,
-    prompt,
-    references,
-    config,
-    model,
-    canGenerate,
-    pendingCount,
-    updateConfig,
-    openConfigDialog,
-    onLayoutChange,
-    onPromptChange,
-    onOpenPromptLibrary,
-    onOpenAssetPicker,
-    onPastePrompt,
-    onClearPrompt,
-    onPasteReferences,
-    onUploadReferences,
-    onRemoveReference,
-    onGenerate,
-    uploadingCount,
-}: {
-    layout: WorkbenchLayout;
-    currentLayout: WorkbenchLayout;
-    prompt: string;
-    references: ReferenceImage[];
-    config: AiConfig;
-    model: string;
-    canGenerate: boolean;
-    pendingCount: number;
-    updateConfig: UpdateAiConfig;
-    openConfigDialog: (shouldPromptContinue?: boolean) => void;
-    onLayoutChange: (layout: WorkbenchLayout) => void;
-    onPromptChange: (value: string) => void;
-    onOpenPromptLibrary: () => void;
-    onOpenAssetPicker: () => void;
-    onPastePrompt: () => void;
-    onClearPrompt: () => void;
-    onPasteReferences: () => void;
-    onUploadReferences: () => void;
-    onRemoveReference: (id: string) => void;
-    onGenerate: () => void;
-    uploadingCount: number;
-}) {
-    const [bottomSettingsCollapsed, setBottomSettingsCollapsed] = useState(true);
-    const handleImageSettingsChange = useMemo(() => coalesceImageSettingsChange((key, value) => updateConfig(key, value)), [updateConfig]);
-    const theme = canvasThemes[useThemeStore((state) => state.theme)];
-    const workflowModel = imageUsesWorkflowProvider(config, model);
-    const generationCount = Math.max(1, Math.min(10, Number(config.count) || 1));
-    const billingQuote = useBillingQuote({
-        channelMode: resolveChannelMode(config),
-        config,
-        capability: "image",
-        model,
-        channelId: channelIdForActiveModel({ ...config, model, imageModel: model }),
-        count: generationCount,
-        size: config.size,
-        quality: config.quality,
-        imageResolution: config.imageResolution,
-    });
-    const credits = billingQuote.credits;
-    const generateLabel = pendingCount ? `${pendingCount} 生成中` : workflowModel ? "开始创作" : (
-        <span className="inline-flex items-center gap-1">
-            开始创作
-            <CreditSymbol />
-            {credits.toLocaleString()}
-        </span>
-    );
-
-    if (layout === "bottom") {
-        return (
-            <div className="pointer-events-none fixed inset-x-0 bottom-5 z-40 flex justify-center px-5 sm:bottom-7 sm:px-10 lg:px-16">
-                <div className="pointer-events-auto w-full max-w-5xl rounded-[24px] bg-white/65 p-4 shadow-[0_32px_100px_rgba(15,23,42,.22),0_10px_34px_rgba(15,23,42,.10)] ring-1 ring-white/50 backdrop-blur-2xl dark:bg-stone-950/60 dark:ring-white/10 dark:shadow-[0_34px_110px_rgba(0,0,0,.58)]">
-                    <div className="flex flex-col gap-3">
-                        <div className="grid gap-2 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-start">
-                            <Input.TextArea
-                                value={prompt}
-                                onChange={(event) => onPromptChange(event.target.value)}
-                                placeholder="描述你想生成的图片，可输入 @ 来指定参考图..."
-                                autoSize={{ minRows: 2, maxRows: 4 }}
-                                className="rounded-2xl"
-                                onPressEnter={(event) => {
-                                    if (!event.shiftKey && canGenerate) onGenerate();
-                                }}
-                            />
-                            <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
-                                <Button title="清空输入" icon={<Trash2 className="size-4" />} onClick={onClearPrompt} />
-                                <Button title="提示词库" icon={<BookOpen className="size-4" />} onClick={onOpenPromptLibrary} />
-                                <Button title="我的素材" icon={<FolderPlus className="size-4" />} onClick={onOpenAssetPicker} />
-                                <Button
-                                    title="参数配置"
-                                    className={`lg:hidden ${!bottomSettingsCollapsed ? "!bg-sky-500/10 !text-sky-500 !border-sky-500/30" : ""}`}
-                                    icon={<SlidersHorizontal className="size-4" />}
-                                    onClick={() => setBottomSettingsCollapsed(!bottomSettingsCollapsed)}
-                                />
-                                <Button title="切换到侧边工作台" icon={<PanelLeft className="size-4" />} onClick={() => onLayoutChange("side")} />
-                                <Button type="primary" className="h-9 rounded-xl lg:!hidden font-medium px-4" icon={<Sparkles className="size-4" />} disabled={!canGenerate} onClick={onGenerate}>
-                                    {generateLabel}
-                                </Button>
-                            </div>
-                        </div>
-                        <div className={`grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-[1.3fr_1.1fr_0.9fr_0.9fr_0.9fr_0.85fr_0.8fr_0.8fr_auto_auto] ${bottomSettingsCollapsed ? "hidden lg:grid" : "grid"}`}>
-                            <label className="grid gap-1 text-xs text-stone-500 dark:text-stone-400">
-                                模型
-                                <ModelPicker
-                                    config={config}
-                                    value={model}
-                                    capability="image"
-                                    channelId={config.imageChannelId}
-                                    requirements={{ capability: "image", imageSize: config.size, options: modelRequestOptions({ ...config, model }, "image") }}
-                                    onChange={(value, channelId) => {
-                                        const defaults = applyModelSelection(config, value, channelId, "image");
-                                        updateConfig("imageModel", value);
-                                        if (channelId) updateConfig("imageChannelId", channelId);
-                                        (Object.entries(defaults) as [keyof AiConfig, AiConfig[keyof AiConfig]][]).forEach(([key, val]) => updateConfig(key, val));
-                                    }}
-                                    className="canvas-compact-control !h-11 !rounded-xl"
-                                    showSelectedPrice={false}
-                                    onMissingConfig={() => openConfigDialog(false)}
-                                    fullWidth
-                                />
-                            </label>
-                            <label className="grid gap-1 text-xs text-stone-500 dark:text-stone-400">
-                                接口模式
-                                <div className="flex h-11 items-center rounded-xl border border-stone-200 bg-background px-2.5 dark:border-stone-800">
-                                    <Segmented
-                                        size="small"
-                                        className="canvas-config-mode !rounded-md !p-0.5 w-full"
-                                        value={config.apiMode}
-                                        onChange={(value) => updateConfig("apiMode", value as "images" | "responses" | "chat")}
-                                        options={[
-                                            { value: "images", label: "images" },
-                                            { value: "responses", label: "responses" },
-                                            { value: "chat", label: "chat" },
-                                        ]}
-                                    />
-                                </div>
-                            </label>
-                            <div className="col-span-full">
-                                <ImageSettingsPanel
-                                    config={config}
-                                    onConfigChange={handleImageSettingsChange}
-                                    onImageParametersChange={(value) => updateConfig("imageParameters", value)}
-                                    theme={theme}
-                                    showTitle={false}
-                                    className="space-y-3"
-                                    maxCount={10}
-                                />
-                            </div>
-                            <ReferenceQuickActions references={references} onUploadReferences={onUploadReferences} />
-                            <Button type="primary" className="h-11 min-w-28 rounded-xl hidden lg:inline-flex" icon={<Sparkles className="size-4" />} disabled={!canGenerate} onClick={onGenerate}>
-                                {generateLabel}
-                            </Button>
-                        </div>
-                        {references.length || uploadingCount > 0 ? <ReferenceStrip className="mt-3" references={references} compact onRemoveReference={onRemoveReference} uploadingCount={uploadingCount} /> : null}
-                    </div>
-                </div>
-            </div>
-        );
-    }
-
-    return (
-        <div className="flex min-h-[420px] flex-col overflow-hidden rounded-lg border border-stone-200 bg-card shadow-sm dark:border-stone-800 lg:min-h-0">
-            <div className="shrink-0 p-4 pb-3">
-                <WorkbenchHeader currentLayout={currentLayout} onLayoutChange={onLayoutChange} />
-            </div>
-            <div className="thin-scrollbar min-h-0 flex-1 space-y-3 overflow-y-auto px-4 pb-3">
-                <section className="overflow-hidden rounded-lg border border-stone-200 bg-background dark:border-stone-800">
-                    <div className="px-3 py-2">
-                        <span className="font-medium text-sm">提示词</span>
-                    </div>
-                    <div className="border-t border-stone-200 p-3 dark:border-stone-800 space-y-2">
-                        <div className="flex flex-wrap gap-1">
-                            <Button size="small" icon={<ClipboardPaste className="size-3.5" />} onClick={onPastePrompt}>读取剪贴板</Button>
-                            <Button size="small" icon={<Trash2 className="size-3.5" />} onClick={onClearPrompt}>清空</Button>
-                            <Button size="small" icon={<BookOpen className="size-3.5" />} onClick={onOpenPromptLibrary}>提示词库</Button>
-                            <Button size="small" icon={<FolderPlus className="size-3.5" />} onClick={onOpenAssetPicker}>我的素材</Button>
-                        </div>
-                        <Input.TextArea value={prompt} onChange={(event) => onPromptChange(event.target.value)} rows={6} placeholder="描述画面主体、风格、构图、光线和用途" />
-                    </div>
-                </section>
-
-                <section className="overflow-hidden rounded-lg border border-stone-200 bg-background dark:border-stone-800">
-                    <div className="flex items-center gap-2 px-3 py-2">
-                        <span className="font-medium text-sm">参考图</span>
-                        <Tag className="m-0 text-xs">{references.length}</Tag>
-                    </div>
-                    <div className="border-t border-stone-200 p-3 dark:border-stone-800 space-y-2">
-                        <div className="flex flex-wrap gap-1">
-                            <Button size="small" icon={<ClipboardPaste className="size-3.5" />} onClick={onPasteReferences}>剪切板</Button>
-                            <Button size="small" icon={<Upload className="size-3.5" />} onClick={onUploadReferences}>上传</Button>
-                            <Button size="small" icon={<FolderPlus className="size-3.5" />} onClick={onOpenAssetPicker}>从素材库选择</Button>
-                        </div>
-                        <ReferenceStrip references={references} onRemoveReference={onRemoveReference} uploadingCount={uploadingCount} />
-                    </div>
-                </section>
-
-                <div className="space-y-3">
-                    <GenerationSettings config={config} model={model} updateConfig={updateConfig} openConfigDialog={openConfigDialog} />
-                </div>
-            </div>
-            <div className="shrink-0 border-t border-stone-200 p-4 dark:border-stone-800">
-                <Button type="primary" size="large" block icon={<Sparkles className="size-4" />} disabled={!canGenerate} onClick={onGenerate}>
-                    {pendingCount ? `继续提交（${pendingCount} 个生成中）` : generateLabel}
-                </Button>
-            </div>
-        </div>
-    );
-}
-
-function WorkbenchHeader({ currentLayout, onLayoutChange, compact = false }: { currentLayout: WorkbenchLayout; onLayoutChange: (layout: WorkbenchLayout) => void; compact?: boolean }) {
-    return (
-        <div className="flex items-center justify-between gap-3">
-            <div className="min-w-0">
-                <h1 className={`${compact ? "text-base" : "text-2xl"} font-semibold text-stone-950 dark:text-stone-100`}>生图工作台</h1>
-            </div>
-            <div className="flex shrink-0 rounded-lg border border-stone-200 bg-stone-50 p-1 dark:border-stone-800 dark:bg-stone-900">
-                <Button size="small" type={currentLayout === "side" ? "primary" : "text"} icon={<PanelLeft className="size-3.5" />} onClick={() => onLayoutChange("side")}>
-                    侧边
-                </Button>
-                <Button size="small" type={currentLayout === "bottom" ? "primary" : "text"} icon={<PanelBottom className="size-3.5" />} onClick={() => onLayoutChange("bottom")}>
-                    底部
-                </Button>
-            </div>
-        </div>
-    );
-}
-
-function ReferenceStrip({ references, compact = false, className = "", onRemoveReference, uploadingCount = 0 }: { references: ReferenceImage[]; compact?: boolean; className?: string; onRemoveReference: (id: string) => void; uploadingCount?: number }) {
-    return (
-        <div
-            className={`hover-scrollbar hover-scrollbar-hint flex w-full min-w-0 max-w-full gap-2 overflow-x-scroll overflow-y-hidden rounded-lg border border-dashed border-stone-300 p-2 overscroll-x-contain dark:border-stone-700 ${compact ? "min-h-14" : "min-h-24 pb-3"} ${className}`}
-            onWheel={(event) => {
-                if (event.currentTarget.scrollWidth <= event.currentTarget.clientWidth) return;
-                event.preventDefault();
-                event.currentTarget.scrollLeft += event.deltaY;
-            }}
-        >
-            {references.map((item) => (
-                <div key={item.id} className={`${compact ? "size-12" : "size-20"} group relative shrink-0 overflow-hidden rounded-md border border-stone-200 dark:border-stone-800`}>
-                    <Image
-                        src={item.dataUrl || undefined}
-                        alt={item.name}
-                        className="size-full object-cover cursor-pointer"
-                        style={{ width: "100%", height: "100%", objectFit: "cover" }}
-                        preview={{
-                            mask: "点击预览",
-                        }}
-                    />
-                    <button type="button" className="absolute right-1 top-1 hidden z-10 size-6 items-center justify-center rounded bg-black/60 text-white group-hover:flex" onClick={() => onRemoveReference(item.id)} aria-label="移除参考图">
-                        <Trash2 className="size-3.5" />
-                    </button>
-                </div>
-            ))}
-            {Array.from({ length: uploadingCount }).map((_, i) => (
-                <div key={`loading-${i}`} className={`${compact ? "size-12" : "size-20"} shrink-0 flex items-center justify-center rounded-md border border-stone-200 dark:border-stone-800 bg-stone-100/50 dark:bg-stone-900/50`}>
-                    <LoaderCircle className="size-5 animate-spin text-stone-400" />
-                </div>
-            ))}
-            {!references.length && !uploadingCount ? <div className="flex min-w-full items-center justify-center text-sm text-stone-500">暂无参考图</div> : null}
-        </div>
-    );
-}
-
-function ReferenceQuickActions({ references, onUploadReferences }: { references: ReferenceImage[]; onUploadReferences: () => void }) {
-    return (
-        <div className="flex h-11 items-center gap-1 rounded-xl border border-stone-200 bg-background px-2 dark:border-stone-800">
-            {references[0] ? <img src={references[0].dataUrl || undefined} alt={references[0].name} className="size-7 rounded object-cover" /> : null}
-            {references.length ? <span className="min-w-7 text-xs text-stone-500">{references.length} 张</span> : null}
-            <Button size="small" type="text" icon={<Upload className="size-3.5" />} onClick={onUploadReferences} />
-        </div>
-    );
-}
-
-function settingsSummary(config: AiConfig, model: string) {
-    const view = preservedImageSettingsView({ ...config, model, imageModel: model });
-    const current = view?.current;
-    return [
-        model,
-        imageSizeLabel(current?.size || config.size || "auto"),
-        imageQualityLabel(current?.quality || config.quality || "auto"),
-        `${current?.count || config.count || "1"} 张`,
-        config.apiMode !== "chat" && config.streamImages ? `流式 ${config.streamPartialImages || "1"}` : "非流式",
-    ].join(" · ");
-}
-
-function ResultsPanel({
-    className = "",
-    results,
-    logs,
-    categories,
-    resultViewMode,
-    activeCategoryId,
-    pendingCount,
-    now,
-    selectedLogIds,
-    activeLogId,
-    onSelectedLogIdsChange,
-    onCreateSession,
-    onResultViewModeChange,
-    onActiveCategoryChange,
-    onCreateCategory,
-    onRenameCategory,
-    onDeleteCategory,
-    onToggleLogCategory,
-    onClearLogCategories,
-    onDeleteSelected,
-    onDeleteLog,
-    onPreviewLog,
-    onRetryLog,
-    onCopyPrompt,
-    onEdit,
-    onMaskEdit,
-    onDownload,
-    onSaveAsset,
-    syncingImageIds,
-    onSyncResult,
-    onSyncLog,
-    onRetry,
-}: {
-    className?: string;
-    results: GenerationResult[];
-    logs: GenerationLog[];
-    categories: GenerationCategory[];
-    resultViewMode: ResultViewMode;
-    activeCategoryId: string | null;
-    pendingCount: number;
-    now: number;
-    selectedLogIds: string[];
-    activeLogId?: string;
-    onSelectedLogIdsChange: (ids: string[]) => void;
-    onCreateSession: () => void;
-    onResultViewModeChange: (mode: ResultViewMode) => void;
-    onActiveCategoryChange: (id: string | null) => void;
-    onCreateCategory: (name: string) => Promise<GenerationCategory | null>;
-    onRenameCategory: (category: GenerationCategory, name: string) => void;
-    onDeleteCategory: (category: GenerationCategory) => void;
-    onToggleLogCategory: (log: GenerationLog, categoryId: string) => void;
-    onClearLogCategories: (log: GenerationLog) => void;
-    onDeleteSelected: () => void;
-    onDeleteLog: (log: GenerationLog) => void;
-    onPreviewLog: (log: GenerationLog) => void;
-    onRetryLog: (log: GenerationLog) => void;
-    onCopyPrompt: (text: string) => void | Promise<void>;
-    onEdit: (image: GeneratedImage, index: number) => void;
-    onMaskEdit: (log: GenerationLog, image: GeneratedImage) => void;
-    onDownload: (image: GeneratedImage, index: number) => void;
-    onSaveAsset: (image: GeneratedImage, index: number) => void;
-    syncingImageIds: string[];
-    onSyncResult: (resultId: string, image: GeneratedImage, index: number) => void;
-    onSyncLog: (log: GenerationLog, image: GeneratedImage, index: number) => void;
-    onRetry: (result: GenerationResult) => void;
-}) {
-    const { message } = App.useApp();
-    const [creatingCategory, setCreatingCategory] = useState(false);
-    const [categoryName, setCategoryName] = useState("");
-    useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision, getImagePreviewRevision);
-    const liveImageIds = new Set(results.map((result) => result.image?.id).filter((id): id is string => Boolean(id)));
-    const liveLogIds = new Set(results.flatMap(imageResultIdentityKeys));
-    const baseVisibleLogs = logs.filter((log) => !imageLogIdentityKeys(log).some((key) => liveLogIds.has(key)) && !log.images.some((image) => liveImageIds.has(image.id)));
-    const categoryGroups = categories.map((category) => ({ category, logs: baseVisibleLogs.filter((log) => log.categoryIds.includes(category.id)) }));
-    const activeCategory = activeCategoryId ? categories.find((category) => category.id === activeCategoryId) : null;
-    const visibleLogs = resultViewMode === "category" ? (activeCategoryId ? baseVisibleLogs.filter((log) => log.categoryIds.includes(activeCategoryId)) : baseVisibleLogs.filter((log) => !log.categoryIds.length)) : baseVisibleLogs;
-    const totalCount = results.length + (resultViewMode === "category" ? (activeCategoryId ? visibleLogs.length : categories.length + visibleLogs.length) : visibleLogs.length);
-    const shouldShowGrid = totalCount > 0;
-    const allVisibleLogsSelected = Boolean(visibleLogs.length) && visibleLogs.every((log) => selectedLogIds.includes(log.id));
-    const selectedImages = visibleLogs.flatMap((log) => selectedLogIds.includes(log.id) ? log.images.filter((image) => Boolean(image.dataUrl)) : []);
-    const toggleVisibleLogs = () => onSelectedLogIdsChange(allVisibleLogsSelected ? selectedLogIds.filter((id) => !visibleLogs.some((log) => log.id === id)) : Array.from(new Set([...selectedLogIds, ...visibleLogs.map((log) => log.id)])));
-    const createCategory = async () => {
-        const name = categoryName.trim();
-        if (!name) {
-            message.error("请输入分类名称");
-            return;
-        }
-        const category = await onCreateCategory(name);
-        if (!category) return;
-        setCategoryName("");
-        setCreatingCategory(false);
-    };
-
-    useEffect(() => {
-        if (activeCategoryId && !categories.some((category) => category.id === activeCategoryId)) onActiveCategoryChange(null);
-    }, [activeCategoryId, categories, onActiveCategoryChange]);
-
-    useEffect(() => {
-        [...results.flatMap((result) => result.image ? [result.image] : []), ...logs.flatMap((log) => log.images)]
-            .forEach((image) => void ensureImagePreview(`image-result:${image.id}`, image.dataUrl, image.storageKey));
-    }, [logs, results]);
-
-    return (
-        <div className={`thin-scrollbar rounded-lg border border-stone-200 bg-card p-4 shadow-sm dark:border-stone-800 lg:min-h-0 lg:overflow-y-auto lg:p-5 ${className}`}>
-            <div className="mb-4 flex items-center justify-between gap-3">
-                <div className="flex min-w-0 items-center gap-2">
-                    <History className="size-4 text-stone-400" />
-                    <h2 className="truncate text-xl font-semibold">{activeCategory ? activeCategory.name : "全部结果"}</h2>
-                    <Tag className="m-0">{totalCount}</Tag>
-                    {pendingCount ? <Tag className="m-0 px-2 py-1">{pendingCount} 个生成中</Tag> : null}
-                </div>
-                <div className="flex shrink-0 items-center gap-2">
-                    {activeCategory ? (
-                        <Button size="small" onClick={() => onActiveCategoryChange(null)}>
-                            返回分类
-                        </Button>
-                    ) : null}
-                    <div className="flex shrink-0 rounded-lg border border-stone-200 bg-stone-50 p-1 dark:border-stone-800 dark:bg-stone-900">
-                        <Button
-                            size="small"
-                            type={resultViewMode === "all" ? "primary" : "text"}
-                            onClick={() => {
-                                onActiveCategoryChange(null);
-                                onResultViewModeChange("all");
-                            }}
-                        >
-                            全部展示
-                        </Button>
-                        <Button size="small" type={resultViewMode === "category" ? "primary" : "text"} onClick={() => onResultViewModeChange("category")}>
-                            分类展示
-                        </Button>
-                    </div>
-                    <Button size="small" icon={<Plus className="size-3.5" />} onClick={resultViewMode === "category" ? () => setCreatingCategory(true) : onCreateSession}>
-                        {resultViewMode === "category" ? "新建分类" : "新建"}
-                    </Button>
-                    <Button size="small" icon={<CheckSquare className="size-3.5" />} disabled={!visibleLogs.length} onClick={toggleVisibleLogs}>
-                        {allVisibleLogsSelected ? "取消" : "全选"}
-                    </Button>
-                    <Button size="small" icon={<Download className="size-3.5" />} disabled={!selectedImages.length} onClick={() => selectedImages.forEach(onDownload)}>
-                        下载
-                    </Button>
-                    <Button size="small" danger icon={<Trash2 className="size-3.5" />} disabled={!selectedLogIds.length} onClick={onDeleteSelected}>
-                        删除
-                    </Button>
-                </div>
-            </div>
-            {shouldShowGrid ? (
-                <div className="grid gap-3 sm:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
-                    {results.map((result, index) =>
-                        result.status === "success" && result.image ? (
-                            <ResultImageCard key={result.id} result={result} image={result.image} index={index} onCopyPrompt={onCopyPrompt} onEdit={onEdit} onDownload={onDownload} onSaveAsset={onSaveAsset} syncing={syncingImageIds.includes(result.image.id)} onSync={(image) => onSyncResult(result.id, image, index)} />
-                        ) : result.status === "failed" ? (
-                            <FailedImageCard key={result.id} result={result} error={result.error || "生成失败"} onCopyPrompt={onCopyPrompt} onRetry={() => onRetry(result)} />
-                        ) : (
-                            <PendingImageCard key={result.id} result={result} now={now} onCopyPrompt={onCopyPrompt} />
-                        ),
-                    )}
-                    {resultViewMode === "category" ? (
-                        <>
-                            {!activeCategoryId
-                                ? categoryGroups.map(({ category, logs: categoryLogs }) => (
-                                      <CategoryCard key={category.id} category={category} logs={categoryLogs} onRename={onRenameCategory} onDelete={onDeleteCategory} onOpen={() => onActiveCategoryChange(category.id)} />
-                                  ))
-                                : null}
-                        </>
-                    ) : null}
-                    {visibleLogs.map((log, index) => (
-                        <HistoryLogCard
-                            key={log.id}
-                            log={log}
-                            categories={categories}
-                            index={index}
-                            selected={selectedLogIds.includes(log.id)}
-                            active={activeLogId === log.id}
-                            onSelectedChange={(checked) => onSelectedLogIdsChange(checked ? [...selectedLogIds, log.id] : selectedLogIds.filter((id) => id !== log.id))}
-                            onDelete={() => onDeleteLog(log)}
-                            onToggleCategory={(categoryId) => onToggleLogCategory(log, categoryId)}
-                            onClearCategories={() => onClearLogCategories(log)}
-                            onCreateCategory={onCreateCategory}
-                            onPreview={() => onPreviewLog(log)}
-                            onRetry={() => onRetryLog(log)}
-                            onCopyPrompt={onCopyPrompt}
-                            onEdit={onEdit}
-                            onMaskEdit={(image) => onMaskEdit(log, image)}
-                            onDownload={onDownload}
-                            onSaveAsset={onSaveAsset}
-                            syncing={syncingImageIds.includes(log.images.find((image) => Boolean(image.dataUrl))?.id || "")}
-                            onSync={(image) => onSyncLog(log, image, index)}
-                        />
-                    ))}
-                </div>
-            ) : (
-                <div className="flex min-h-[320px] flex-col items-center justify-center rounded-lg border border-dashed border-stone-300 text-center dark:border-stone-700 lg:min-h-[560px]">
-                    <ImagePlus className="mb-4 size-11 text-stone-400" />
-                    <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="还没有生成图片" />
-                </div>
-            )}
-            <Modal title="新建分类" open={creatingCategory} onCancel={() => setCreatingCategory(false)} onOk={() => void createCategory()} okText="创建" cancelText="取消" destroyOnHidden>
-                <Input value={categoryName} autoFocus placeholder="输入分类名称" onChange={(event) => setCategoryName(event.target.value)} onPressEnter={() => void createCategory()} />
-            </Modal>
-        </div>
-    );
-}
-
-function CategoryCard({
-    category,
-    logs,
-    onRename,
-    onDelete,
-    onOpen,
-}: {
-    category: GenerationCategory;
-    logs: GenerationLog[];
-    onRename: (category: GenerationCategory, name: string) => void;
-    onDelete: (category: GenerationCategory) => void;
-    onOpen: () => void;
-}) {
-    const [editing, setEditing] = useState(false);
-    const [name, setName] = useState(category.name);
-    const images = logs.flatMap((log) => log.images).slice(0, 6);
-
-    useEffect(() => {
-        setName(category.name);
-    }, [category.name]);
-
-    const saveName = () => {
-        const value = name.trim();
-        if (!value) return;
-        onRename(category, value);
-        setEditing(false);
-    };
-
-    return (
-        <div className="group relative min-h-[360px] overflow-hidden rounded-lg border border-stone-200 bg-stone-100/60 dark:border-stone-800 dark:bg-stone-900/60 sm:min-h-[420px]">
-            <button type="button" className="absolute inset-0 z-0 text-left" onClick={onOpen} aria-label={`打开分类 ${category.name}`} />
-            <div className="pointer-events-none absolute inset-0 overflow-hidden">
-                {images.length ? (
-                    <>
-                        {images.map((image, index) => (
-                            <img
-                                key={`${image.id}-${index}`}
-                                src={previewUrlFor(`image-result:${image.id}`, image.storageKey || image.dataUrl) || image.dataUrl}
-                                alt=""
-                                className={`${images.length === 1 ? "inset-0 size-full rounded-none border-0" : "h-[92%] w-[86%] rounded-lg border border-white/80 dark:border-stone-900"} absolute object-cover shadow-xl transition-transform duration-200 group-hover:scale-[1.02]`}
-                                style={{
-                                    left: images.length === 1 ? 0 : `${3 + index * 4}%`,
-                                    top: images.length === 1 ? 0 : `${4 + index * 3}%`,
-                                    transform: images.length === 1 ? "none" : `rotate(${(index - 2) * 4}deg)`,
-                                    zIndex: index + 1,
-                                }}
-                            />
-                        ))}
-                    </>
-                ) : (
-                    <div className="flex size-full items-center justify-center text-sm text-stone-500">暂无图片</div>
-                )}
-            </div>
-            <div className="absolute inset-x-0 bottom-0 z-10 bg-gradient-to-t from-black/80 via-black/45 to-transparent p-3 pt-10 text-white">
-                {editing ? <Input value={name} autoFocus onChange={(event) => setName(event.target.value)} onPressEnter={saveName} onBlur={saveName} /> : <div className="truncate text-sm font-semibold">{category.name}</div>}
-            </div>
-            <div className="absolute right-1.5 top-1.5 z-10 flex gap-1">
-                <Tag className="m-0 text-[10px]">{logs.length} 条</Tag>
-                <Tag className="m-0 text-[10px]">{images.length} 图</Tag>
-            </div>
-            <div className="absolute bottom-2 right-2 z-20 flex gap-1">
-                <Button title="改名" size="small" icon={<PenLine className="size-3.5" />} onClick={() => setEditing(true)} />
-                <Button title="删除" size="small" danger icon={<Trash2 className="size-3.5" />} onClick={() => onDelete(category)} />
-            </div>
-        </div>
-    );
-}
-
-function GenerationSettings({ config, model, updateConfig, openConfigDialog }: { config: AiConfig; model: string; updateConfig: UpdateAiConfig; openConfigDialog: (shouldPromptContinue?: boolean) => void }) {
-    const theme = canvasThemes[useThemeStore((state) => state.theme)];
-    const handleImageSettingsChange = useMemo(() => coalesceImageSettingsChange((key, value) => updateConfig(key, value)), [updateConfig]);
-
-    return (
-        <div className="space-y-3">
-            <section className="overflow-hidden rounded-lg border border-stone-200 bg-background dark:border-stone-800">
-                <div className="px-3 py-2">
-                    <span className="font-medium text-sm">模型</span>
-                </div>
-                <div className="border-t border-stone-200 p-3 dark:border-stone-800 space-y-2">
-                    <ModelPicker
-                        config={config}
-                        value={model}
-                        capability="image"
-                        channelId={config.imageChannelId}
-                        requirements={{ capability: "image", imageSize: config.size, options: modelRequestOptions({ ...config, model }, "image") }}
-                        onChange={(value, channelId) => {
-                            const defaults = applyModelSelection(config, value, channelId, "image");
-                            updateConfig("imageModel", value);
-                            if (channelId) updateConfig("imageChannelId", channelId);
-                            (Object.entries(defaults) as [keyof AiConfig, AiConfig[keyof AiConfig]][]).forEach(([key, val]) => updateConfig(key, val));
-                        }}
-                        fullWidth
-                        showSelectedPrice={false}
-                        onMissingConfig={() => openConfigDialog(false)}
-                    />
-                    <div className="flex items-center justify-between gap-3 pt-1">
-                        <div className="text-xs opacity-75">接口模式</div>
-                        <Segmented
-                            size="small"
-                            className="canvas-config-mode !rounded-md !p-0.5"
-                            value={config.apiMode}
-                            onChange={(value) => updateConfig("apiMode", value as "images" | "responses" | "chat")}
-                            options={[
-                                { value: "images", label: "images" },
-                                { value: "responses", label: "responses" },
-                                { value: "chat", label: "chat" },
-                            ]}
-                        />
-                    </div>
-                </div>
-            </section>
-            <ImageSettingsPanel config={config} onConfigChange={handleImageSettingsChange} onImageParametersChange={(value) => updateConfig("imageParameters", value)} theme={theme} showTitle={false} className="space-y-3" maxCount={10} />
-        </div>
-    );
-}
-
-function ResultImageCard({
-    result,
-    image,
-    index,
-    onCopyPrompt,
-    onEdit,
-    onDownload,
-    onSaveAsset,
-    syncing,
-    onSync,
-}: {
-    result: GenerationResult;
-    image: GeneratedImage;
-    index: number;
-    onCopyPrompt: (text: string) => void | Promise<void>;
-    onEdit: (image: GeneratedImage, index: number) => void;
-    onDownload: (image: GeneratedImage, index: number) => void;
-    onSaveAsset: (image: GeneratedImage, index: number) => void;
-    syncing: boolean;
-    onSync: (image: GeneratedImage) => void;
-}) {
-    return (
-        <div className="overflow-hidden rounded-lg border border-stone-200 bg-background dark:border-stone-800">
-            <div className="relative aspect-[4/3] bg-stone-100 dark:bg-stone-900">
-                <div className="absolute right-1.5 top-1.5 z-10 flex gap-1">
-                    {!image.storageKey?.startsWith("server:") ? <Tag className="m-0 text-[10px]" color="gold">临时URL</Tag> : null}
-                    <Tag className="m-0 text-[10px]" color="blue">新生成</Tag>
-                </div>
-                <ReferenceThumbnailOverlay references={result.references} className="left-1.5 top-1.5" />
-                <Image src={previewUrlFor(`image-result:${image.id}`, image.storageKey || image.dataUrl) || image.dataUrl} preview={{ src: image.dataUrl }} alt={`生成结果 ${index + 1}`} className="aspect-[4/3] object-cover" />
-            </div>
-            <TaskInfo result={result} onCopyPrompt={onCopyPrompt} />
-            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-2 border-t border-stone-200 px-2.5 py-2 dark:border-stone-800">
-                <div className="flex min-w-0 flex-wrap gap-x-1.5 gap-y-1 text-[10px] text-stone-500 dark:text-stone-400">
-                    <span>
-                        {image.width}x{image.height}
-                    </span>
-                    <span>{formatBytes(image.bytes)}</span>
-                    <span>{formatDuration(image.durationMs)}</span>
-                </div>
-                <div className="flex shrink-0 gap-1">
-                    <Button size="small" title="同步到云端存储" icon={<CloudUpload className="size-3.5" />} loading={syncing} disabled={image.storageKey?.startsWith("server:")} onClick={() => onSync(image)} />
-                    <Button size="small" icon={<FolderPlus className="size-3.5" />} onClick={() => void onSaveAsset(image, index)} />
-                    <Button size="small" icon={<PenLine className="size-3.5" />} onClick={() => void onEdit(image, index)} />
-                    <Button size="small" icon={<Download className="size-3.5" />} onClick={() => onDownload(image, index)} />
-                </div>
-            </div>
-        </div>
-    );
-}
-
-function PendingImageCard({ result, now, onCopyPrompt }: { result: GenerationResult; now: number; onCopyPrompt: (text: string) => void | Promise<void> }) {
-    return (
-        <div className="overflow-hidden rounded-lg border border-dashed border-stone-300 bg-stone-50 dark:border-stone-700 dark:bg-stone-900">
-            <div className="relative aspect-[4/3]">
-                <div
-                    className="absolute inset-0 opacity-60"
-                    style={{
-                        backgroundImage: "radial-gradient(circle, rgba(120,113,108,0.35) 1.4px, transparent 1.6px)",
-                        backgroundSize: "16px 16px",
-                    }}
-                />
-                <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-sm text-stone-500 dark:text-stone-400">
-                    <LoaderCircle className="size-6 animate-spin" />
-                    <span>生成中</span>
-                    <span className="rounded-full bg-white/80 px-2 py-1 text-xs text-stone-600 shadow-sm dark:bg-stone-950/70 dark:text-stone-300">{formatDuration(Math.max(0, now - result.createdAt))}</span>
-                </div>
-            </div>
-            <TaskInfo result={{ ...result, durationMs: Math.max(0, now - result.createdAt) }} onCopyPrompt={onCopyPrompt} />
-        </div>
-    );
-}
-
-function FailedImageCard({ result, error, onCopyPrompt, onRetry }: { result: GenerationResult; error: string; onCopyPrompt: (text: string) => void | Promise<void>; onRetry: () => void }) {
-    const [detailOpen, setDetailOpen] = useState(false);
-    const detail = result.error || error;
-    return (
-        <div className="overflow-hidden rounded-lg border border-red-200 bg-red-50 dark:border-red-950 dark:bg-red-950/20">
-            <div className="relative flex aspect-[4/3] flex-col items-center justify-center gap-3 p-5 text-center">
-                <ReferenceThumbnailOverlay references={result.references} className="left-1.5 top-1.5" />
-                <AlertCircle className="size-7 text-red-500" />
-                <div className="text-sm font-medium text-red-600 dark:text-red-300">生成失败</div>
-                <Typography.Paragraph ellipsis={{ rows: 4 }} className="!mb-0 !text-xs !text-red-500 dark:!text-red-300">
-                    {error}
-                </Typography.Paragraph>
-            </div>
-            <TaskInfo result={result} error={error} onCopyPrompt={onCopyPrompt} />
-            <div className="flex justify-end gap-2 border-t border-red-200 p-3 dark:border-red-950">
-                <Button size="small" onClick={() => setDetailOpen(true)}>
-                    详情
-                </Button>
-                <Button size="small" danger onClick={onRetry}>
-                    重试
-                </Button>
-            </div>
-            <Modal title="失败详情" open={detailOpen} width={760} onCancel={() => setDetailOpen(false)} footer={null}>
-                <pre className="max-h-[60vh] overflow-auto whitespace-pre-wrap rounded-md bg-stone-950 p-3 text-xs text-stone-100">{detail}</pre>
-            </Modal>
-        </div>
-    );
-}
-
-function TaskInfo({ result, error, onCopyPrompt }: { result: GenerationResult; error?: string; onCopyPrompt: (text: string) => void | Promise<void> }) {
-    const [expanded, setExpanded] = useState(false);
-
-    return (
-        <div className="space-y-2 border-t border-stone-200 px-3 py-2.5 text-xs text-stone-500 dark:border-stone-800 dark:text-stone-400">
-            <div className="rounded-md bg-stone-50 p-2 dark:bg-stone-900">
-                <div className={`${expanded ? "" : "line-clamp-2"} whitespace-pre-wrap text-stone-700 dark:text-stone-200`}>{result.prompt}</div>
-                <div className="mt-2 flex justify-end gap-1">
-                    <Button size="small" type="text" icon={<Copy className="size-3.5" />} onClick={() => void onCopyPrompt(result.prompt)}>
-                        复制
-                    </Button>
-                    <Button size="small" type="text" icon={expanded ? <ChevronUp className="size-3.5" /> : <ChevronDown className="size-3.5" />} onClick={() => setExpanded((value) => !value)}>
-                        {expanded ? "收起" : "展开"}
-                    </Button>
-                </div>
-            </div>
-            <div className="flex flex-wrap gap-1.5">
-                {result.workflowName ? (
-                    <Tag className="m-0" color="cyan">
-                        工作流 {result.workflowName}
-                    </Tag>
-                ) : null}
-                <Tag className="m-0">{formatLogTime(result.createdAt)}</Tag>
-                <Tag className="m-0">{result.model}</Tag>
-                <Tag className="m-0">{result.config.apiMode === "chat" ? "Chat" : result.config.apiMode === "responses" ? "Responses" : "Images"}</Tag>
-                <Tag className="m-0">{result.config.size || "auto"}</Tag>
-                <Tag className="m-0">{result.config.quality || "auto"}</Tag>
-                {result.config.apiMode !== "chat" && result.config.streamImages ? <Tag className="m-0">流式 {result.config.streamPartialImages || "1"}</Tag> : null}
-                {result.durationMs ? <Tag className="m-0">{formatDuration(result.durationMs)}</Tag> : null}
-            </div>
-            {error ? <div className="rounded-md bg-red-100 px-2 py-1.5 text-red-600 dark:bg-red-950/40 dark:text-red-300">{error}</div> : null}
-        </div>
-    );
-}
-
-function HistoryLogCard({
-    log,
-    categories,
-    index,
-    selected,
-    active,
-    onSelectedChange,
-    onDelete,
-    onToggleCategory,
-    onClearCategories,
-    onCreateCategory,
-    onPreview,
-    onRetry,
-    onCopyPrompt,
-    onEdit,
-    onMaskEdit,
-    onDownload,
-    onSaveAsset,
-    syncing,
-    onSync,
-}: {
-    log: GenerationLog;
-    categories: GenerationCategory[];
-    index: number;
-    selected: boolean;
-    active: boolean;
-    onSelectedChange: (checked: boolean) => void;
-    onDelete: () => void;
-    onToggleCategory: (categoryId: string) => void;
-    onClearCategories: () => void;
-    onCreateCategory: (name: string) => Promise<GenerationCategory | null>;
-    onPreview: () => void;
-    onRetry: () => void;
-    onCopyPrompt: (text: string) => void | Promise<void>;
-    onEdit: (image: GeneratedImage, index: number) => void;
-    onMaskEdit: (image: GeneratedImage) => void;
-    onDownload: (image: GeneratedImage, index: number) => void;
-    onSaveAsset: (image: GeneratedImage, index: number) => void;
-    syncing: boolean;
-    onSync: (image: GeneratedImage) => void;
-}) {
-    const displayImages = log.images.filter((image) => Boolean(image.dataUrl));
-    const firstImage = displayImages[0];
-    const [expanded, setExpanded] = useState(false);
-    const [categoryOpen, setCategoryOpen] = useState(false);
-    const [categoryName, setCategoryName] = useState("");
-    const [detailOpen, setDetailOpen] = useState(false);
-    const categoryMenuRef = useRef<HTMLDivElement>(null);
-    const logCategories = categories.filter((category) => log.categoryIds.includes(category.id));
-    const createCategory = async () => {
-        const category = await onCreateCategory(categoryName);
-        if (!category) return;
-        setCategoryName("");
-        onToggleCategory(category.id);
-        setCategoryOpen(false);
-    };
-    const closeThen = (action: () => void) => {
-        setCategoryOpen(false);
-        action();
-    };
-
-    useEffect(() => {
-        if (!categoryOpen) return;
-        const closeOnOutsidePointer = (event: PointerEvent) => {
-            if (!categoryMenuRef.current?.contains(event.target as Node)) setCategoryOpen(false);
-        };
-        document.addEventListener("pointerdown", closeOnOutsidePointer);
-        return () => document.removeEventListener("pointerdown", closeOnOutsidePointer);
-    }, [categoryOpen]);
-
-    return (
-        <div className={`overflow-hidden rounded-lg border bg-background dark:bg-stone-950 ${active ? "border-stone-900 dark:border-stone-100" : "border-stone-200 dark:border-stone-800"}`}>
-            <div className="relative aspect-[4/3] bg-stone-100 dark:bg-stone-900">
-                <div className="absolute left-1.5 top-1.5 z-10 flex items-center gap-1 rounded-md bg-white/85 px-1.5 py-1 shadow-sm dark:bg-stone-950/80">
-                    <Checkbox checked={selected} onChange={(event) => onSelectedChange(event.target.checked)} />
-                    {selected ? <Button size="small" danger type="text" icon={<Trash2 className="size-3.5" />} onClick={onDelete} /> : null}
-                </div>
-                <div className="absolute right-1.5 top-1.5 z-10 flex gap-1">
-                    {firstImage && !firstImage.storageKey?.startsWith("server:") ? <Tag className="m-0 text-[10px]" color="gold">临时URL</Tag> : null}
-                    <Tag className="m-0 text-[10px]" color={log.status === "生成中" ? "processing" : log.failCount ? "red" : "blue"}>
-                        {log.status === "生成中" ? "生成中" : log.failCount ? `失败 ${log.failCount}` : "成功"}
-                    </Tag>
-                    <Tag className="m-0 text-[10px]">{log.imageCount} 张</Tag>
-                </div>
-                {firstImage ? (
-                    <Image src={previewUrlFor(`image-result:${firstImage.id}`, firstImage.storageKey || firstImage.dataUrl) || firstImage.dataUrl} preview={{ src: firstImage.dataUrl }} alt={`历史结果 ${index + 1}`} className="aspect-[4/3] object-cover" />
-                ) : (
-                    <div className="flex size-full flex-col items-center justify-center gap-2 p-5 text-center text-sm text-red-500">
-                        <AlertCircle className="size-7" />
-                        <span>{log.errors[0] || "没有可显示的图片"}</span>
-                    </div>
-                )}
-                {displayImages.length > 1 ? (
-                    <div className="absolute bottom-1.5 left-1.5 right-1.5 flex gap-1 overflow-hidden">
-                        {displayImages.slice(0, 4).map((image) => (
-                            <img key={image.id} src={previewUrlFor(`image-result:${image.id}`, image.storageKey || image.dataUrl) || image.dataUrl} alt="" className="size-8 shrink-0 rounded border border-white/80 object-cover shadow-sm dark:border-stone-900/80" />
-                        ))}
-                    </div>
-                ) : null}
-                <ReferenceThumbnailOverlay references={log.references} className="bottom-1.5 right-1.5" />
-            </div>
-            <div className="space-y-2 border-t border-stone-200 p-2.5 text-xs dark:border-stone-800">
-                <div className={`${expanded ? "" : "line-clamp-2"} whitespace-pre-wrap text-stone-700 dark:text-stone-200`}>{log.prompt}</div>
-                <div className="flex items-center justify-end gap-1">
-                    <Button size="small" type="text" icon={<Copy className="size-3.5" />} onClick={() => closeThen(() => void onCopyPrompt(log.prompt))}>
-                        复制
-                    </Button>
-                    <Button size="small" type="text" icon={expanded ? <ChevronUp className="size-3.5" /> : <ChevronDown className="size-3.5" />} onClick={() => closeThen(() => setExpanded((value) => !value))}>
-                        {expanded ? "收起" : "展开"}
-                    </Button>
-                </div>
-                <div className="flex flex-wrap gap-1">
-                    {logCategories.length ? (
-                        logCategories.map((category) => (
-                            <Tag key={category.id} className="m-0 text-[10px]" color="purple">
-                                {category.name}
-                            </Tag>
-                        ))
-                    ) : (
-                        <Tag className="m-0 text-[10px]">未分类</Tag>
-                    )}
-                    {log.workflowName ? (
-                        <Tag className="m-0 text-[10px]" color="cyan">
-                            工作流 {log.workflowName}
-                        </Tag>
-                    ) : null}
-                    <Tag className="m-0 text-[10px]">{formatLogTime(log.createdAt)}</Tag>
-                    <Tag className="m-0 text-[10px]">{log.model}</Tag>
-                    <Tag className="m-0 text-[10px]">{log.config.apiMode === "chat" ? "Chat" : log.config.apiMode === "responses" ? "Responses" : "Images"}</Tag>
-                    <Tag className="m-0 text-[10px]">{log.config.size || "auto"}</Tag>
-                    <Tag className="m-0 text-[10px]">{log.config.quality || "auto"}</Tag>
-                    {log.config.apiMode !== "chat" && log.config.streamImages ? <Tag className="m-0 text-[10px]">流式 {log.config.streamPartialImages || "1"}</Tag> : null}
-                    <Tag className="m-0 text-[10px]">{formatDuration(log.durationMs)}</Tag>
-                </div>
-                {log.errors[0] ? (
-                    <div className="flex items-start justify-between gap-2 rounded-md bg-red-100 px-2 py-1 text-red-600 dark:bg-red-950/40 dark:text-red-300">
-                        <span className="line-clamp-2 min-w-0">{log.errors[0]}</span>
-                        <Button size="small" type="text" className="!h-auto !p-0 text-xs" onClick={() => setDetailOpen(true)}>
-                            详情
-                        </Button>
-                    </div>
-                ) : null}
-            </div>
-            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-2 border-t border-stone-200 px-2.5 py-2 dark:border-stone-800">
-                <div ref={categoryMenuRef} className="relative flex flex-wrap gap-1 2xl:w-full 2xl:flex-nowrap 2xl:[&>.ant-btn]:!gap-1 2xl:[&>.ant-btn]:!px-1">
-                    <Button size="small" onClick={() => closeThen(onPreview)}>
-                        载入
-                    </Button>
-                    <Button size="small" icon={<RotateCcw className="size-3.5" />} onClick={() => closeThen(onRetry)}>
-                        重试
-                    </Button>
-                    {firstImage ? (
-                        <Button size="small" icon={<Brush className="size-3.5" />} onClick={() => closeThen(() => onMaskEdit(firstImage))}>
-                            局部重绘
-                        </Button>
-                    ) : null}
-                    <Button size="small" icon={<FolderPlus className="size-3.5" />} onClick={() => setCategoryOpen((value) => !value)}>
-                        分类
-                    </Button>
-                    {categoryOpen ? (
-                        <div className="absolute bottom-full left-0 z-20 mb-2 w-56 rounded-lg border border-stone-200 bg-background p-2 shadow-xl dark:border-stone-800 dark:bg-stone-950">
-                            <div className="max-h-44 space-y-1 overflow-y-auto">
-                                {categories.map((category) => (
-                                    <label key={category.id} className="flex cursor-pointer items-center gap-2 rounded px-2 py-1 text-xs hover:bg-stone-100 dark:hover:bg-stone-900">
-                                        <Checkbox checked={log.categoryIds.includes(category.id)} onChange={() => closeThen(() => onToggleCategory(category.id))} />
-                                        <span className="truncate">{category.name}</span>
-                                    </label>
-                                ))}
-                                {!categories.length ? <div className="px-2 py-3 text-center text-xs text-stone-500">暂无分类</div> : null}
-                            </div>
-                            <div className="mt-2 flex gap-1 border-t border-stone-200 pt-2 dark:border-stone-800">
-                                <Input size="small" value={categoryName} placeholder="新分类" onChange={(event) => setCategoryName(event.target.value)} onPressEnter={() => void createCategory()} />
-                                <Button size="small" icon={<Plus className="size-3.5" />} onClick={() => void createCategory()} />
-                            </div>
-                            <Button size="small" type="link" className="!mt-1 !h-auto !p-0 text-xs" onClick={() => closeThen(onClearCategories)}>
-                                移至未分类
-                            </Button>
-                        </div>
-                    ) : null}
-                </div>
-                {firstImage ? (
-                    <div className="flex shrink-0 gap-1">
-                        <Button size="small" title="同步到云端存储" icon={<CloudUpload className="size-3.5" />} loading={syncing} disabled={firstImage.storageKey?.startsWith("server:")} onClick={() => closeThen(() => onSync(firstImage))} />
-                        <Button size="small" icon={<FolderPlus className="size-3.5" />} onClick={() => closeThen(() => void onSaveAsset(firstImage, index))} />
-                        <Button size="small" icon={<PenLine className="size-3.5" />} onClick={() => closeThen(() => void onEdit(firstImage, index))} />
-                        <Button size="small" icon={<Download className="size-3.5" />} onClick={() => closeThen(() => onDownload(firstImage, index))} />
-                    </div>
-                ) : null}
-            </div>
-            <Modal title="失败详情" open={detailOpen} width={760} onCancel={() => setDetailOpen(false)} footer={null}>
-                <pre className="max-h-[60vh] overflow-auto whitespace-pre-wrap rounded-md bg-stone-950 p-3 text-xs text-stone-100">{log.errorDetails?.[0] || log.errors[0] || "没有详情"}</pre>
-            </Modal>
-        </div>
-    );
-}
-
-function ReferenceThumbnailOverlay({ references, className = "" }: { references?: ReferenceImage[]; className?: string }) {
-    const visibleReferences = (references || []).filter((item) => Boolean(item.dataUrl)).slice(0, 3);
-    if (!visibleReferences.length) return null;
-    return (
-        <div className={`absolute z-10 flex items-center gap-1 rounded-md bg-black/55 p-1 shadow-sm backdrop-blur ${className}`}>
-            {visibleReferences.map((item) => (
-                <img key={item.id} src={item.dataUrl} alt={item.name} className="size-7 rounded border border-white/60 object-cover" />
-            ))}
-            {(references || []).length > visibleReferences.length ? <span className="px-1 text-[10px] text-white">+{(references || []).length - visibleReferences.length}</span> : null}
-        </div>
-    );
-}
-
-function createPendingResult(id: string, snapshot: RequestSnapshot): GenerationResult {
-    return {
-        id,
-        status: "pending",
-        createdAt: Date.now(),
-        prompt: snapshot.text,
-        model: snapshot.displayConfig.imageModel || snapshot.displayConfig.model,
-        config: snapshot.displayConfig,
-        references: snapshot.references,
-    };
-}
-
-function generationLogStorageKeys(log: GenerationLog) {
-    return [...log.images.map((image) => image.storageKey), ...log.references.filter(isDisposableReferenceFile).map((image) => image.storageKey)].filter((key): key is string => Boolean(key));
-}
-
-function referenceUsedByGeneration(reference: ReferenceImage, logs: GenerationLog[], results: GenerationResult[]) {
-    if (!reference.storageKey) return false;
-    return logs.some((log) => log.references.some((item) => item.storageKey === reference.storageKey)) || results.some((result) => result.references.some((item) => item.storageKey === reference.storageKey));
-}
-
-function shouldDeleteReferenceFile(reference: ReferenceImage, logs: GenerationLog[], results: GenerationResult[]) {
-    if (!reference.storageKey) return false;
-    if (!isDisposableReferenceFile(reference)) return false;
-    return !referenceUsedByGeneration(reference, logs, results);
-}
-
-function isDisposableReferenceFile(reference: ReferenceImage) {
-    const item = reference as ReferenceImage & { temporary?: boolean; source?: string };
-    return item.temporary === true || item.source === "upload" || item.source === "clipboard";
-}
-
-function disposableLogStorageKeys(deletedLogs: GenerationLog[], remainingLogs: GenerationLog[]) {
-    const deletedKeys = new Set(deletedLogs.flatMap(generationLogStorageKeys));
-    const retainedKeys = new Set(remainingLogs.flatMap(generationLogStorageKeys));
-    return [...deletedKeys].filter((key) => !retainedKeys.has(key));
-}
-
-function createWorkflowResultId(taskId: string, index: number) {
-    return `${taskId}:${index}`;
-}
-
-function updateResult(results: GenerationResult[], id: string, next: Partial<GenerationResult>) {
-    return results.map((item) => (item.id === id ? { ...item, ...next } : item));
-}
-
-function updateResultByLogId(results: GenerationResult[], logId: string, next: Partial<GenerationResult>) {
-    const keys = new Set(uniqueStrings([logId, ...imageTaskIdentityKeys(next.task)]));
-    return results.map((item) => (imageResultIdentityKeys(item).some((key) => keys.has(key)) ? { ...item, ...next } : item));
-}
-
-function mergePendingLogResults(results: GenerationResult[], logs: GenerationLog[]) {
-    const updatedResults = results.map((result) => {
-        const resultKeys = new Set(imageResultIdentityKeys(result));
-        const log = logs.find((item) => imageLogIdentityKeys(item).some((key) => resultKeys.has(key)));
-        return log ? { ...result, id: log.id, taskLogId: log.id, task: log.task, progress: log.task?.progress ?? result.progress, durationMs: log.durationMs || result.durationMs, lastPolledAt: log.lastPolledAt || result.lastPolledAt } : result;
-    });
-    const existingIds = new Set(updatedResults.flatMap(imageResultIdentityKeys));
-    const pendingResults = logs.filter((log) => !imageLogIdentityKeys(log).some((key) => existingIds.has(key))).map((log) => createResultFromImageLog(log, "pending"));
-    return dedupeGenerationResults([...pendingResults, ...updatedResults]).sort((a, b) => b.createdAt - a.createdAt);
-}
-
-function stringRecordValue(record: unknown, key: string) {
-    if (!record || typeof record !== "object") return "";
-    const value = (record as Record<string, unknown>)[key];
-    return typeof value === "string" ? value.trim() : "";
-}
-
-function uniqueStrings(values: Array<string | undefined>) {
-    return Array.from(new Set(values.map((value) => value?.trim()).filter((value): value is string => Boolean(value))));
-}
-
-function imageTaskSourceId(task?: CanvasImageTask) {
-    return task?.sourceId?.trim() || "";
-}
-
-function imageTaskIdentityKeys(task?: CanvasImageTask) {
-    return uniqueStrings([task?.id, imageTaskSourceId(task)]);
-}
-
-function imageLogIdentityKeys(log: GenerationLog) {
-    const taskKeys = (log.task?.image_urls?.length || 0) > 1
-        ? []
-        : imageTaskIdentityKeys(log.task);
-    return uniqueStrings([
-        log.id,
-        ...taskKeys,
-        ...log.images.flatMap((image) => [image.id, image.storageKey]),
-    ]);
-}
-
-function imageResultIdentityKeys(result: GenerationResult) {
-    return uniqueStrings([result.id, result.taskLogId, ...imageTaskIdentityKeys(result.task), result.image?.id, result.image?.storageKey]);
-}
-
-function imageResultMatchesLog(result: GenerationResult, log: GenerationLog) {
-    const keys = new Set(imageLogIdentityKeys(log));
-    return imageResultIdentityKeys(result).some((key) => keys.has(key));
-}
-
-function generationLogRank(log: GenerationLog) {
-    return (log.status === "成功" ? 1000 : log.status === "失败" ? 700 : 0) + log.images.length * 100 + log.successCount * 20 + log.failCount * 10 + (log.task ? 5 : 0) + (imageTaskSourceId(log.task) === log.id ? 8 : 0);
-}
-
-function preferGenerationLog(next: GenerationLog, current: GenerationLog) {
-    const nextSourceId = imageTaskSourceId(next.task);
-    const currentSourceId = imageTaskSourceId(current.task);
-    if (current.id && nextSourceId === current.id) return false;
-    if (next.id && currentSourceId === next.id) return true;
-    const nextRank = generationLogRank(next);
-    const currentRank = generationLogRank(current);
-    if (nextRank !== currentRank) return nextRank > currentRank;
-    return next.createdAt >= current.createdAt;
-}
-
-function mergeLogIdentityData(primary: GenerationLog, duplicate: GenerationLog) {
-    return {
-        ...primary,
-        task: primary.task || duplicate.task,
-        lastPolledAt: primary.lastPolledAt || duplicate.lastPolledAt,
-        images: primary.images.length ? primary.images : duplicate.images,
-        thumbnails: primary.thumbnails.length ? primary.thumbnails : duplicate.thumbnails,
-        successCount: primary.successCount || duplicate.successCount,
-        imageCount: primary.imageCount || duplicate.imageCount,
-        failCount: primary.failCount || duplicate.failCount,
-        errors: primary.errors.length ? primary.errors : duplicate.errors,
-        errorDetails: primary.errorDetails?.length ? primary.errorDetails : duplicate.errorDetails,
-    };
-}
-
-function dedupeGenerationLogs(logs: GenerationLog[]) {
-    const merged: GenerationLog[] = [];
-    const byKey = new Map<string, number>();
-    logs.forEach((log) => {
-        const keys = imageLogIdentityKeys(log);
-        const index = keys.map((key) => byKey.get(key)).find((value): value is number => value !== undefined);
-        if (index === undefined) {
-            merged.push(log);
-            keys.forEach((key) => byKey.set(key, merged.length - 1));
-            return;
-        }
-        const current = merged[index];
-        const primary = preferGenerationLog(log, current) ? log : current;
-        const duplicate = primary === log ? current : log;
-        const nextLog = mergeLogIdentityData(primary, duplicate);
-        merged[index] = nextLog;
-        uniqueStrings([...imageLogIdentityKeys(current), ...imageLogIdentityKeys(log), ...imageLogIdentityKeys(nextLog)]).forEach((key) => byKey.set(key, index));
-    });
-    return merged.sort((a, b) => b.createdAt - a.createdAt);
-}
-
-function generationResultRank(result: GenerationResult) {
-    return (result.status === "success" ? 1000 : result.status === "failed" ? 700 : 0) + (result.image ? 100 : 0) + (result.task ? 5 : 0) + (imageTaskSourceId(result.task) === result.id ? 8 : 0);
-}
-
-function dedupeGenerationResults(results: GenerationResult[]) {
-    const merged: GenerationResult[] = [];
-    const byKey = new Map<string, number>();
-    results.forEach((result) => {
-        const keys = imageResultIdentityKeys(result);
-        const index = keys.map((key) => byKey.get(key)).find((value): value is number => value !== undefined);
-        if (index === undefined) {
-            merged.push(result);
-            keys.forEach((key) => byKey.set(key, merged.length - 1));
-            return;
-        }
-        const current = merged[index];
-        const resultSourceId = imageTaskSourceId(result.task);
-        const currentSourceId = imageTaskSourceId(current.task);
-        const next = current.id && resultSourceId === current.id ? current : result.id && currentSourceId === result.id ? result : generationResultRank(result) >= generationResultRank(current) ? result : current;
-        merged[index] = next;
-        uniqueStrings([...imageResultIdentityKeys(current), ...imageResultIdentityKeys(result), ...imageResultIdentityKeys(next)]).forEach((key) => byKey.set(key, index));
-    });
-    return merged;
-}
-
-function createResultFromImageLog(log: GenerationLog, status: GenerationResult["status"]): GenerationResult {
-    return {
-        id: log.id,
-        taskLogId: log.id,
-        status,
-        createdAt: log.createdAt,
-        prompt: log.prompt,
-        model: log.model,
-        config: log.config,
-        references: log.references,
-        workflowId: log.workflowId,
-        workflowName: log.workflowName,
-        workflowInputs: log.workflowInputs,
-        workflowTaskId: log.workflowTaskId || log.workflowId,
-        taskBackend: log.taskBackend,
-        task: log.task,
-        progress: log.task?.progress,
-        lastPolledAt: log.lastPolledAt,
-    };
-}
-
-function imageLogTaskId(log: GenerationLog) {
-    return log.task?.id || "";
-}
-
-function isRecoverableImageTask(task: CanvasImageTask) {
-    return !isCompletedImageTask(task) && !isFailedImageTask(task);
-}
-
-function isCompletedImageTask(task: CanvasImageTask) {
-    return Boolean(task.url) || ["completed", "complete", "done", "succeeded", "success"].includes((task.status || "").toLowerCase());
-}
-
-function isFailedImageTask(task: CanvasImageTask) {
-    return ["failed", "fail", "error", "cancelled", "canceled"].includes((task.status || "").toLowerCase());
-}
-
-function mergeBackendImageTasks(logs: GenerationLog[], tasks: CanvasImageTask[], config: AiConfig) {
-    const nextLogs = [...logs];
-    const byKey = new Map<string, GenerationLog>();
-    nextLogs.forEach((log) => imageLogIdentityKeys(log).forEach((key) => byKey.set(key, log)));
-    tasks.forEach((task) => {
-        const existing = imageTaskIdentityKeys(task).map((key) => byKey.get(key)).find(Boolean);
-        if (existing) {
-            const index = nextLogs.findIndex((log) => log.id === existing.id);
-            if (index >= 0) {
-                const nextLog = { ...existing, taskBackend: existing.taskBackend || (isWorkflowTaskId(task.id) ? "workflow" : undefined), task, lastPolledAt: existing.lastPolledAt || Date.now() };
-                nextLogs[index] = nextLog;
-                imageLogIdentityKeys(nextLog).forEach((key) => byKey.set(key, nextLog));
-            }
-            return;
-        }
-        const sourceId = imageTaskSourceId(task);
-        const startedAt = parseImageTaskTime(task.startedAt ?? task.createdAt) || Date.now();
-        const nextLog = buildLog({
-            id: sourceId || task.id,
-            prompt: task.prompt || "",
-            model: task.model || config.imageModel || config.model,
-            config: buildGenerationLogConfig({ ...config, model: task.model || config.imageModel || config.model, imageOutputFormat: "", count: "1" }),
-            references: [],
-            durationMs: 0,
-            successCount: 0,
-            failCount: 0,
-            status: "生成中",
-            images: [],
-            errors: [],
-            errorDetails: [],
-            categoryIds: [],
-            taskBackend: isWorkflowTaskId(task.id) ? "workflow" : undefined,
-            task,
-            lastPolledAt: Date.now(),
-            createdAt: startedAt,
-            time: formatLogTime(startedAt),
-        });
-        nextLogs.unshift(nextLog);
-        imageLogIdentityKeys(nextLog).forEach((key) => byKey.set(key, nextLog));
-    });
-    return dedupeGenerationLogs(nextLogs);
-}
-
-function canvasImageTaskDeleteId(task?: CanvasImageTask | null) {
-    const id = task?.id?.trim() || "";
-    if (!id) return "";
-    const split = id.indexOf(":");
-    return split > 0 ? id.slice(0, split) : id;
-}
-
-function imageLogsFromTask(log: GenerationLog, task: CanvasImageTask): GenerationLog[] {
-    const urls = uniqueStrings(task.image_urls || []);
-    if (urls.length <= 1) return [imageLogFromTask(log, task)];
-    const parentTaskId = task.id;
-
-    return urls.map((url, index) => {
-        const stored = task.imageStorage?.find((image) => image?.url === url);
-        const nextLog = imageLogFromTask(
-            {
-                ...log,
-                id: index === 0 ? log.id : `${log.id}:${index}`,
-            },
-            {
-                ...task,
-                id: index === 0 ? task.id : `${parentTaskId}:${index}`,
-                url,
-                storageKey: stored?.storageKey,
-                bytes: stored?.bytes || 0,
-                mimeType: stored?.mimeType || task.mimeType,
-            },
-        );
-
-        return {
-            ...nextLog,
-            images: nextLog.images.map((image) => ({
-                ...image,
-                id: index === 0 ? task.id : `${parentTaskId}:${index}`,
-            })),
-        };
-    });
-}
-
-function imageLogFromTask(log: GenerationLog, task: CanvasImageTask): GenerationLog {
-    const startedAt = parseImageTaskTime(task.startedAt ?? task.createdAt) || log.createdAt;
-    const durationMs = Date.now() - startedAt;
-    if (isFailedImageTask(task)) {
-        const message = canvasImageTaskErrorMessage(task) || "图片生成失败";
-        return { ...log, task, status: "失败", durationMs, failCount: 1, errors: [message], errorDetails: [message], lastPolledAt: Date.now() };
-    }
-    if (isCompletedImageTask(task)) {
-        const url = task.url || "";
-        if (!url) {
-            return { ...log, task, status: "失败", durationMs, failCount: 1, errors: ["图片生成完成但没有返回图片地址"], errorDetails: [JSON.stringify(task, null, 2)], lastPolledAt: Date.now() };
-        }
-        const stored = task.imageStorage?.find((image) => image?.url === url);
-        const image: GeneratedImage = { id: task.id, dataUrl: url, storageKey: task.storageKey, durationMs, width: stored?.width || task.width || 0, height: stored?.height || task.height || 0, bytes: task.bytes || 0, mimeType: task.mimeType || stored?.mimeType };
-        return { ...log, task, status: "成功", durationMs, successCount: 1, failCount: 0, imageCount: 1, images: [image], thumbnails: [url], errors: [], errorDetails: [], lastPolledAt: Date.now() };
-    }
-    return { ...log, task, durationMs, lastPolledAt: Date.now() };
-}
-
-function parseImageTaskTime(value: unknown) {
-    if (typeof value === "number") return value > 100000000000 ? value : value * 1000;
-    if (typeof value !== "string" || !value.trim()) return 0;
-    const numeric = Number(value);
-    if (Number.isFinite(numeric)) return numeric > 100000000000 ? numeric : numeric * 1000;
-    const parsed = Date.parse(value);
-    return Number.isFinite(parsed) ? parsed : 0;
-}
-
-function errorMessage(error: unknown) {
-    return error instanceof Error ? error.message : "生成失败";
-}
-
-async function readStoredLogs() {
-    if (typeof window === "undefined") return [];
-    try {
-        const values: GenerationLog[] = [];
-        await logStore.iterate<GenerationLog, void>((value) => {
-            values.push(value);
-        });
-        const logs = await Promise.all(values.map(normalizeLog));
-        return dedupeGenerationLogs(logs);
-    } catch {
-        return [];
-    }
-}
-
-async function readStoredCategories() {
-    if (typeof window === "undefined") return [];
-    try {
-        const value = await categoryStore.getItem<GenerationCategory[]>(CATEGORY_STORE_KEY);
-        return Array.isArray(value) ? value.filter((item) => item.id && item.name).sort((a, b) => a.createdAt - b.createdAt) : [];
-    } catch {
-        return [];
-    }
-}
-
-async function replaceStoredImageHistory(logs: GenerationLog[], categories: GenerationCategory[]) {
-    if (typeof window === "undefined") return;
-    await logStore.clear();
-    await Promise.all(logs.map((log) => logStore.setItem(log.id, serializeLog(log))));
-    await categoryStore.setItem(CATEGORY_STORE_KEY, categories);
-    await deleteUnusedImagePreviews(
-        "image-result:",
-        new Set(logs.flatMap((log) => log.images.map((image) => `image-result:${image.id}`))),
-    );
-}
-
-function withWorkflowLogCategories(logs: GenerationLog[], categories: GenerationCategory[]) {
-    const byName = new Map(categories.map((category) => [category.name, category]));
-    const byId = new Map(categories.map((category) => [category.id, category]));
-    let nextCategories = categories;
-    let categoriesChanged = false;
-    let logsChanged = false;
-    const ensureCategory = (name: string, preferredId?: string) => {
-        const trimmed = name.trim();
-        if (!trimmed) return null;
-        const existing = byName.get(trimmed);
-        if (existing) return existing;
-        const id = preferredId && !byId.has(preferredId) ? preferredId : nanoid();
-        const category = { id, name: trimmed, createdAt: Date.now() };
-        if (!categoriesChanged) nextCategories = [...categories];
-        categoriesChanged = true;
-        nextCategories.push(category);
-        byName.set(trimmed, category);
-        byId.set(id, category);
-        return category;
-    };
-    const nextLogs = logs.map((log) => {
-        const workflowName = log.workflowName?.trim();
-        if (!workflowName) return log;
-        const missingCategoryId = log.categoryIds.find((id) => !byId.has(id));
-        const category = ensureCategory(workflowName, missingCategoryId);
-        if (!category || log.categoryIds.includes(category.id)) return log;
-        logsChanged = true;
-        return { ...log, categoryIds: [...log.categoryIds, category.id] };
-    });
-    return { logs: logsChanged ? nextLogs : logs, categories: categoriesChanged ? nextCategories : categories };
-}
-
-function hasInlineImageData(log: Partial<GenerationLog>) {
-    return [...(log.images || []), ...(log.references || [])].some((item) => item.dataUrl?.startsWith("data:image/"));
-}
-
-function isClientImageTaskId(value?: string) {
-    return typeof value === "string" && value.startsWith("client_image_task_");
-}
-
-function isLocalOnlyImageLog(log: GenerationLog) {
-    if (isClientImageTaskId(log.task?.id) && !log.task?.source && !log.task?.sourceId) return true;
-    if (log.config.channelMode === "remote" || log.task) return false;
-    return log.status !== "成功" || log.images.length > 0;
-}
-
-function shouldSyncImageLog(log: GenerationLog) {
-    return !isLocalOnlyImageLog(log);
-}
-
-function shouldPreserveLocalImageLogDuringRemoteMerge(log: GenerationLog, remoteKeys: Set<string>) {
-    if (!isLocalOnlyImageLog(log) && !(log.status === "生成中" && !log.images.length && !log.task)) return false;
-    const keys = imageLogIdentityKeys(log);
-    return !keys.length || !keys.some((key) => remoteKeys.has(key));
-}
-
-async function mergeGenerationLogs(remoteLogs: GenerationLog[], localLogs: GenerationLog[]) {
-    const normalizedRemote = await Promise.all(remoteLogs.map(normalizeLog));
-    const normalizedLocal = await Promise.all(localLogs.map(normalizeLog));
-    const remoteKeys = new Set(normalizedRemote.flatMap(imageLogIdentityKeys));
-    const preservedLocal = normalizedLocal.filter((log) => shouldPreserveLocalImageLogDuringRemoteMerge(log, remoteKeys));
-    return dedupeGenerationLogs([...normalizedRemote, ...preservedLocal]);
-}
-
-function mergeGenerationCategories(remoteCategories: GenerationCategory[], localCategories: GenerationCategory[]) {
-    const byId = new Map<string, GenerationCategory>();
-    [...remoteCategories, ...localCategories].forEach((category) => {
-        if (category.id && category.name) byId.set(category.id, category);
-    });
-    return [...byId.values()].sort((a, b) => a.createdAt - b.createdAt);
-}
-
-async function normalizeLog(log: Partial<GenerationLog>): Promise<GenerationLog> {
-    const references = await Promise.all(
-        (log.references || []).map(async (item) => ({
-            ...item,
-            dataUrl: await resolveImageUrl(item.storageKey, item.dataUrl),
-        })),
-    );
-    const images = await Promise.all(
-        (log.images || []).map(async (item) => {
-            const dataUrl = await resolveImageUrl(item.storageKey, item.dataUrl);
-            return { ...item, dataUrl };
-        }),
-    );
-    const visibleImages = images.filter((image) => Boolean(image.dataUrl));
-    if (!visibleImages.length && log.status === "成功") {
-        const taskImageUrl = log.task?.url || "";
-        const dataUrl = await resolveImageUrl(log.task?.storageKey, taskImageUrl);
-        if (dataUrl) {
-            visibleImages.push({
-                id: log.task?.id || log.id || nanoid(),
-                dataUrl,
-                storageKey: log.task?.storageKey,
-                durationMs: log.durationMs || 0,
-                width: log.task?.width || 0,
-                height: log.task?.height || 0,
-                bytes: log.task?.bytes || 0,
-                mimeType: log.task?.mimeType,
-            });
-        }
-    }
-    await Promise.all(
-        visibleImages.map((image) =>
-            ensureImagePreview(`image-result:${image.id}`, image.dataUrl, image.storageKey, image.storageKey || image.dataUrl, true),
-        ),
-    );
-    const config = normalizeLogConfig(log);
-    return {
-        id: log.id || nanoid(),
-        createdAt: log.createdAt || Date.now(),
-        title: log.title || log.model || "未命名",
-        prompt: log.prompt || log.title || "",
-        time: log.time || new Date().toLocaleString("zh-CN", { hour12: false }),
-        model: log.model || config.imageModel || "",
-        config,
-        references,
-        durationMs: log.durationMs || 0,
-        successCount: log.successCount ?? log.imageCount ?? 0,
-        failCount: log.failCount || 0,
-        imageCount: log.imageCount || log.successCount || 0,
-        size: log.size || config.size || "",
-        quality: log.quality || config.quality || "",
-        status: log.status || "成功",
-        images: visibleImages,
-        thumbnails: visibleImages.map((image) => image.dataUrl),
-        errors: log.errors || [],
-        errorDetails: log.errorDetails || [],
-        categoryIds: Array.isArray(log.categoryIds) ? log.categoryIds : [],
-        workflowId: log.workflowId,
-        workflowName: log.workflowName,
-        workflowInputs: log.workflowInputs,
-        workflowTaskId: log.workflowTaskId,
-        taskBackend: log.taskBackend,
-        task: log.task,
-        lastPolledAt: log.lastPolledAt,
-    };
-}
-
-function serializeLog(log: GenerationLog): GenerationLog {
-    return {
-        ...log,
-        references: log.references.map((item) => ({ ...item, dataUrl: persistableImageUrl(item.dataUrl, item.storageKey) })),
-        images: log.images.map((image) => ({ ...image, dataUrl: persistableImageUrl(image.dataUrl, image.storageKey) })),
-        thumbnails: log.images.map((image) => persistableImageUrl(image.dataUrl, image.storageKey)),
-    };
-}
-
-function persistableImageUrl(dataUrl?: string, storageKey?: string) {
-    if (storageKey) return "";
-    if (!dataUrl?.startsWith("data:image/")) return dataUrl || "";
-    return "";
-}
-
-function normalizeLogConfig(log: Partial<GenerationLog>): GenerationLogConfig {
-    const taskChannelId = imageTaskChannelId(log.task);
-    return {
-        channelMode: log.config?.channelMode || "remote",
-        model: log.config?.model || log.model || "",
-        imageModel: log.config?.imageModel || log.model || "",
-        activeChannelId: taskChannelId || log.config?.activeChannelId || log.config?.imageChannelId || "",
-        imageChannelId: taskChannelId || log.config?.imageChannelId || log.config?.activeChannelId || "",
-        quality: log.config?.quality || log.quality || "",
-        imageOutputFormat: log.config?.imageOutputFormat || "",
-        size: log.config?.size || log.size || "",
-        count: log.config?.count || String(log.imageCount || log.successCount || 1),
-        apiMode: log.config?.apiMode || "images",
-        streamImages: typeof log.config?.streamImages === "string" ? log.config.streamImages : log.config?.streamImages ? "1" : "",
-        streamPartialImages: typeof log.config?.streamPartialImages === "string" ? log.config.streamPartialImages : "1",
-        responseFormatB64Json: typeof log.config?.responseFormatB64Json === "string" ? log.config.responseFormatB64Json : log.config?.responseFormatB64Json === false ? "" : "1",
-        codexCli: typeof log.config?.codexCli === "string" ? log.config.codexCli : log.config?.codexCli ? "1" : "",
-    };
-}
-
-function imageTaskChannelId(task?: CanvasImageTask | null) {
-    return task?.userChannelId || task?.channelId || "";
-}
-
-function resolveImageChannelId(config: AiConfig, model: string, ...preferredIds: Array<string | undefined>) {
-    const channels = [
-        ...(config.publicChannels || []).map((channel) => ({ id: channel.id || "", models: channel.models || [] })),
-        ...normalizeLocalChannels(config).map((channel) => ({ id: channel.id, models: channel.models })),
-    ];
-    for (const id of preferredIds) {
-        const channelId = (id || "").trim();
-        if (channelId && channels.some((channel) => channel.id === channelId && channel.models.includes(model))) return channelId;
-    }
-    return channels.find((channel) => channel.models.includes(model))?.id || "";
-}
-
-function buildGenerationLogConfig(config: AiConfig): GenerationLogConfig {
-    const resolved = withResolvedChannelMode(config);
-    return {
-        channelMode: resolved.channelMode,
-        model: config.model,
-        imageModel: config.imageModel,
-        activeChannelId: config.imageChannelId || config.activeChannelId,
-        imageChannelId: config.imageChannelId,
-        quality: config.quality,
-        imageOutputFormat: config.imageOutputFormat || "",
-        size: config.size,
-        count: config.count,
-        apiMode: config.apiMode,
-        streamImages: config.streamImages,
-        streamPartialImages: config.streamPartialImages,
-        responseFormatB64Json: config.responseFormatB64Json,
-        codexCli: config.codexCli,
-    };
 }
 
 function defaultWorkflowButtonPosition() {
@@ -2985,101 +1412,3 @@ function clampWorkflowButtonPosition(position: { x?: number; y?: number }) {
         y: Math.min(Math.max(72, Number(position.y) || 72), Math.max(72, window.innerHeight - 64)),
     };
 }
-
-function buildLog({
-    id,
-    prompt,
-    model,
-    config,
-    references,
-    durationMs,
-    successCount,
-    failCount,
-    status,
-    images,
-    errors,
-    errorDetails,
-    categoryIds,
-    workflowId,
-    workflowName,
-    workflowInputs,
-    taskBackend,
-    task,
-    lastPolledAt,
-    createdAt,
-    time,
-}: {
-    id?: string;
-    prompt: string;
-    model: string;
-    config: GenerationLogConfig;
-    references: ReferenceImage[];
-    durationMs: number;
-    successCount: number;
-    failCount: number;
-    status: GenerationLog["status"];
-    images: GeneratedImage[];
-    errors: string[];
-    errorDetails?: string[];
-    categoryIds?: string[];
-    workflowId?: string;
-    workflowName?: string;
-    workflowInputs?: Record<string, unknown>;
-    taskBackend?: "account" | "workflow";
-    task?: CanvasImageTask;
-    lastPolledAt?: number;
-    createdAt?: number;
-    time?: string;
-}): GenerationLog {
-    const logConfig = config;
-    const logCreatedAt = createdAt || Date.now();
-    return {
-        id: id || nanoid(),
-        createdAt: logCreatedAt,
-        title: prompt.slice(0, 12) || "未命名",
-        prompt,
-        time: time || formatLogTime(logCreatedAt),
-        model,
-        config: logConfig,
-        references,
-        durationMs,
-        successCount,
-        failCount,
-        imageCount: status === "生成中" ? 0 : Number(logConfig.count) || successCount,
-        size: logConfig.size,
-        quality: logConfig.quality,
-        status,
-        images,
-        thumbnails: images.map((image) => image.dataUrl),
-        errors,
-        errorDetails,
-        categoryIds: categoryIds || [],
-        workflowId,
-        workflowName,
-        workflowInputs,
-        taskBackend,
-        task,
-        lastPolledAt,
-    };
-}
-
-function formatLogTime(value: number) {
-    return new Date(value).toLocaleString("zh-CN", { hour12: false });
-}
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
