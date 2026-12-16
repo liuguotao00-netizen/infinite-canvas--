@@ -211,7 +211,7 @@ export function AssetFormModal({ open, asset = null, onClose }: AssetFormModalPr
                             </Form.Item>
                         ) : (
                             <Form.Item name="content" label={formKind === "image" ? "图片内容" : formKind === "video" ? "视频内容" : "音频内容"} required>
-                                <div className="rounded-lg border border-dashed border-stone-300 p-4 dark:border-stone-700">
+                                <div className="rounded-lg border border-dashed border-zinc-300 p-4 dark:border-zinc-700">
                                     <Space.Compact className="w-full">
                                         <Input placeholder={formKind === "image" ? "填写图片 URL，或选择本地图片文件" : formKind === "video" ? "填写视频 URL，或选择本地视频文件" : "填写音频 URL，或选择本地音频文件"} />
                                         <Button icon={<Upload className="size-4" />} onClick={() => (formKind === "image" ? imageInputRef.current?.click() : mediaInputRef.current?.click())}>
@@ -237,17 +237,17 @@ export function AssetFormModal({ open, asset = null, onClose }: AssetFormModalPr
                             </Form.Item>
                         )}
                     </Form>
-                    <div className="rounded-xl border border-stone-200 bg-stone-50 p-4 dark:border-stone-800 dark:bg-stone-950">
+                    <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-4 dark:border-zinc-800 dark:bg-zinc-950">
                         <Typography.Text strong>预览</Typography.Text>
-                        <div className="mt-3 overflow-hidden rounded-lg border border-stone-200 bg-background dark:border-stone-800">
+                        <div className="mt-3 overflow-hidden rounded-lg border border-zinc-200 bg-background dark:border-zinc-800">
                             {coverUrl || imageDraft?.dataUrl ? (
                                 <img src={coverUrl || imageDraft?.dataUrl} alt="" className="aspect-[4/3] w-full object-cover" />
                             ) : formKind === "video" && (mediaDraft?.url || content) ? (
                                 <video src={mediaDraft?.url || content} className="aspect-[4/3] w-full bg-black object-contain" controls />
                             ) : formKind === "audio" && (mediaDraft?.url || content) ? (
-                                <div className="flex aspect-[4/3] items-center justify-center bg-stone-100 p-5 dark:bg-stone-900"><audio src={mediaDraft?.url || content} controls className="w-full" /></div>
+                                <div className="flex aspect-[4/3] items-center justify-center bg-zinc-100 p-5 dark:bg-zinc-900"><audio src={mediaDraft?.url || content} controls className="w-full" /></div>
                             ) : (
-                                <div className="flex aspect-[4/3] items-center justify-center bg-stone-100 p-5 text-center text-sm text-stone-500 dark:bg-stone-900">{content || "暂无封面"}</div>
+                                <div className="flex aspect-[4/3] items-center justify-center bg-zinc-100 p-5 text-center text-sm text-zinc-500 dark:bg-zinc-900">{content || "暂无封面"}</div>
                             )}
                             <div className="p-4">
                                 <Typography.Text strong ellipsis className="block">

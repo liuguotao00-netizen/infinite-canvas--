@@ -237,23 +237,23 @@ export function AppPreferencesPanel({ active }: { active: boolean }) {
             <div className={active ? "flex h-full min-h-0 flex-col" : "hidden"}>
                 <div className="hover-scrollbar min-h-0 flex-1 overflow-y-auto pr-1">
                     <div className="mb-4">
-                        <div className="text-base font-semibold text-stone-950 dark:text-stone-100">AI 与偏好</div>
-                        <div className="mt-1 text-xs text-stone-500">本地渠道、模型与画布默认行为</div>
+                        <div className="text-base font-semibold text-zinc-950 dark:text-zinc-100">AI 与偏好</div>
+                        <div className="mt-1 text-xs text-zinc-500">本地渠道、模型与画布默认行为</div>
                     </div>
                     <Form layout="vertical" requiredMark={false}>
                         <>
-                            <div className="mb-5 space-y-3 rounded-lg border border-stone-200 p-3 dark:border-stone-800">
+                            <div className="mb-5 space-y-3 rounded-lg border border-zinc-200 p-3 dark:border-zinc-800">
                                 <div className="flex items-center justify-between gap-3">
                                     <div>
                                         <div className="text-sm font-medium">本地模型渠道</div>
-                                        <div className="mt-1 text-xs text-stone-500">可为生图、视频、文本、音频分别选择不同渠道的模型。</div>
+                                        <div className="mt-1 text-xs text-zinc-500">可为生图、视频、文本、音频分别选择不同渠道的模型。</div>
                                     </div>
                                     <Button size="small" onClick={addLocalChannel}>
                                         新增渠道
                                     </Button>
                                 </div>
                                 {normalizeLocalChannels(config).map((channel, index) => (
-                                    <div key={channel.id} className="space-y-2 rounded-md bg-stone-50 p-2 dark:bg-stone-900">
+                                    <div key={channel.id} className="space-y-2 rounded-md bg-zinc-50 p-2 dark:bg-zinc-900">
                                         <div className="grid gap-2 md:grid-cols-[130px_minmax(0,1fr)_auto]">
                                             <Input value={channel.name} placeholder="渠道名称" onChange={(event) => patchLocalChannel(channel.id, { name: event.target.value })} />
                                             <div className="grid gap-2 md:grid-cols-[160px_minmax(0,1fr)_minmax(0,1fr)]">
@@ -278,15 +278,15 @@ export function AppPreferencesPanel({ active }: { active: boolean }) {
                                                 </Button>
                                             </div>
                                         </div>
-                                        <div className="text-xs text-stone-500">{`已保存 ${channel.models.length} 个模型；每个模型须绑定 user.custom-channel 协议`}</div>
+                                        <div className="text-xs text-zinc-500">{`已保存 ${channel.models.length} 个模型；每个模型须绑定 user.custom-channel 协议`}</div>
                                         {channel.models.length ? (
-                                            <div className="space-y-2 border-t border-stone-200 pt-2 dark:border-stone-800">
+                                            <div className="space-y-2 border-t border-zinc-200 pt-2 dark:border-zinc-800">
                                                 {channel.models.map((modelName) => {
                                                     const cost = channel.modelCosts?.find((item) => item.model === modelName);
                                                     const capability = (cost?.capability || "") as ModelCapability | "";
                                                     return (
                                                         <div key={modelName} className="grid gap-2 md:grid-cols-[minmax(0,1fr)_160px_minmax(220px,1.2fr)] md:items-center">
-                                                            <div className="truncate text-xs font-medium text-stone-800 dark:text-stone-200" title={modelName}>{modelName}</div>
+                                                            <div className="truncate text-xs font-medium text-zinc-800 dark:text-zinc-200" title={modelName}>{modelName}</div>
                                                             <Select
                                                                 size="small"
                                                                 value={capability || undefined}
@@ -316,10 +316,10 @@ export function AppPreferencesPanel({ active }: { active: boolean }) {
                                     </div>
                                 ))}
                             </div>
-                            <div className="mb-5 flex items-center justify-between gap-3 rounded-lg border border-stone-200 px-3 py-2 dark:border-stone-800">
+                            <div className="mb-5 flex items-center justify-between gap-3 rounded-lg border border-zinc-200 px-3 py-2 dark:border-zinc-800">
                                 <div className="min-w-0">
                                     <div className="text-sm font-medium">模型列表</div>
-                                    <div className="mt-1 text-xs text-stone-500">当前已保存 {config.models.length} 个模型</div>
+                                    <div className="mt-1 text-xs text-zinc-500">当前已保存 {config.models.length} 个模型</div>
                                 </div>
                                 <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
                                     <Button size="small" loading={loadingModels} onClick={() => void refreshModels()}>
@@ -420,7 +420,7 @@ export function AppPreferencesPanel({ active }: { active: boolean }) {
                         </>
                     </Form>
                 </div>
-                <div className="mt-4 flex shrink-0 justify-end border-t border-stone-200 pt-3 dark:border-stone-800">
+                <div className="mt-4 flex shrink-0 justify-end border-t border-zinc-200 pt-3 dark:border-zinc-800">
                     <Button type="primary" loading={savingConfig} onClick={() => void finishConfig()}>
                         完成
                     </Button>
@@ -433,12 +433,12 @@ export function AppPreferencesPanel({ active }: { active: boolean }) {
 
 function FeatureSwitch({ title, description, checked, onChange }: { title: string; description: string; checked: boolean; onChange: (checked: boolean) => void }) {
     return (
-        <div className="rounded-lg border border-stone-200 px-3 py-2 dark:border-stone-800">
+        <div className="rounded-lg border border-zinc-200 px-3 py-2 dark:border-zinc-800">
             <div className="flex items-center justify-between gap-3">
                 <div className="text-sm font-medium">{title}</div>
                 <Switch checked={checked} onChange={onChange} />
             </div>
-            <div className="mt-1 text-xs leading-5 text-stone-500">{description}</div>
+            <div className="mt-1 text-xs leading-5 text-zinc-500">{description}</div>
         </div>
     );
 }

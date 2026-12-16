@@ -4928,7 +4928,7 @@ function CanvasTopBar({
                             <Button
                                 type="text"
                                 className="!h-10 !rounded-xl !px-3 !font-medium"
-                                style={{ background: theme.toolbar.panel, color: theme.node.text, boxShadow: "0 10px 30px rgba(28,25,23,.10)" }}
+                                style={{ background: theme.toolbar.panel, color: theme.node.text, boxShadow: "0 10px 30px rgba(24,24,27,.10)" }}
                                 icon={<Bot className="size-4" />}
                                 onClick={onExpandAssistant}
                             >

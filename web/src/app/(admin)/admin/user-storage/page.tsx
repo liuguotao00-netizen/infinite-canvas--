@@ -64,7 +64,7 @@ export default function AdminUserStoragePage() {
             title: `撤销 ${formatStorageBytes(grant.bytes)} 扩容？`,
             content: (
                 <div className="space-y-2">
-                    <p className="mb-0 text-sm text-stone-500">撤销后立即减少该用户的有效容量。如已用超出新容量，将进入宽限期后只读。</p>
+                    <p className="mb-0 text-sm text-zinc-500">撤销后立即减少该用户的有效容量。如已用超出新容量，将进入宽限期后只读。</p>
                     <Input.TextArea rows={3} maxLength={500} placeholder="撤销原因（必填），例如：线下退款" onChange={(event) => (reason = event.target.value)} />
                 </div>
             ),
@@ -173,15 +173,15 @@ export default function AdminUserStoragePage() {
                     <Card size="small" title="账号扩容赠送">
                         <Flex wrap gap={12} align="end" className="mb-3">
                             <div>
-                                <div className="mb-1 text-xs text-stone-500">容量（GB）</div>
+                                <div className="mb-1 text-xs text-zinc-500">容量（GB）</div>
                                 <InputNumber min={1} max={100000} precision={0} value={grantGiB} onChange={(value) => setGrantGiB(Number(value) || 1)} />
                             </div>
                             <div>
-                                <div className="mb-1 text-xs text-stone-500">有效天数（0=永久）</div>
+                                <div className="mb-1 text-xs text-zinc-500">有效天数（0=永久）</div>
                                 <InputNumber min={0} max={3650} precision={0} value={grantDays} onChange={(value) => setGrantDays(Number(value) || 0)} />
                             </div>
                             <div className="min-w-[200px] flex-1">
-                                <div className="mb-1 text-xs text-stone-500">备注</div>
+                                <div className="mb-1 text-xs text-zinc-500">备注</div>
                                 <Input value={grantNote} maxLength={500} onChange={(event) => setGrantNote(event.target.value)} placeholder="可选" />
                             </div>
                             <Button type="primary" icon={<GiftOutlined />} loading={grantMutation.isPending} onClick={() => grantMutation.mutate()}>

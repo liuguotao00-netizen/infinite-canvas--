@@ -57,9 +57,9 @@ export function CanvasFloatingNav({
     const rootRef = useRef<HTMLDivElement>(null);
     const [appearanceOpen, setAppearanceOpen] = useState(false);
     const shellStyle = {
-        background: colorTheme === "dark" ? "rgba(28,25,23,.88)" : "rgba(251,250,247,.92)",
+        background: colorTheme === "dark" ? "rgba(24,24,27,.88)" : "rgba(251,250,247,.92)",
         borderColor: theme.toolbar.border,
-        boxShadow: colorTheme === "dark" ? "0 18px 48px rgba(0,0,0,.42)" : "0 16px 40px rgba(28,25,23,.14)",
+        boxShadow: colorTheme === "dark" ? "0 18px 48px rgba(0,0,0,.42)" : "0 16px 40px rgba(24,24,27,.14)",
         color: theme.toolbar.item,
     };
     const connectionLabel = hideNodeConnections ? "显示全部连线" : "隐藏节点连线";

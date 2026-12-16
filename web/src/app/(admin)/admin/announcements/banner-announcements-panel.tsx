@@ -381,7 +381,7 @@ export function BannerAnnouncementsPanel({ createOpen, onCreateOpenChange }: { c
                             <span className="inline-flex items-center gap-1">
                                 通知标题
                                 <Tooltip title="选中文字后调整样式；未选中时设置后续输入的文字样式。「图标」可在光标处插入 emoji 素材，位置与个数不限。默认字号 12px、字重 600，与通知条一致。可用 [文字](https://…) 写行内链接。">
-                                    <QuestionCircleOutlined className="text-stone-400" />
+                                    <QuestionCircleOutlined className="text-zinc-400" />
                                 </Tooltip>
                             </span>
                         }
@@ -410,7 +410,7 @@ export function BannerAnnouncementsPanel({ createOpen, onCreateOpenChange }: { c
                             <span className="inline-flex items-center gap-1">
                                 跳转链接（可选）
                                 <Tooltip title="支持 https:// 外链或以 / 开头的站内路径；留空表示整条不可点击（行内链接仍可点）">
-                                    <QuestionCircleOutlined className="text-stone-400" />
+                                    <QuestionCircleOutlined className="text-zinc-400" />
                                 </Tooltip>
                             </span>
                         }
@@ -428,7 +428,7 @@ export function BannerAnnouncementsPanel({ createOpen, onCreateOpenChange }: { c
                             <span className="inline-flex items-center gap-1">
                                 展示顺序
                                 <Tooltip title="数字越小越靠前；相同顺序按创建时间倒序">
-                                    <QuestionCircleOutlined className="text-stone-400" />
+                                    <QuestionCircleOutlined className="text-zinc-400" />
                                 </Tooltip>
                             </span>
                         }
@@ -441,7 +441,7 @@ export function BannerAnnouncementsPanel({ createOpen, onCreateOpenChange }: { c
                             <span className="inline-flex items-center gap-1">
                                 有效期（可选）
                                 <Tooltip title="留空表示长期有效；设置时间段后仅在有效期内于前台展示">
-                                    <QuestionCircleOutlined className="text-stone-400" />
+                                    <QuestionCircleOutlined className="text-zinc-400" />
                                 </Tooltip>
                             </span>
                         }

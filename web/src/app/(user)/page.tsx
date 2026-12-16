@@ -145,7 +145,7 @@ export default function IndexPage() {
     };
 
     return (
-        <main className="hover-scrollbar relative h-full overflow-x-hidden overflow-y-auto bg-background bg-[radial-gradient(#e5e7eb_1px,transparent_1px)] [background-size:16px_16px] text-stone-950 dark:bg-[radial-gradient(rgba(245,245,244,.18)_1px,transparent_1px)] dark:text-stone-100">
+        <main className="hover-scrollbar relative h-full overflow-x-hidden overflow-y-auto bg-background bg-[radial-gradient(#e5e7eb_1px,transparent_1px)] [background-size:16px_16px] text-zinc-950 dark:bg-[radial-gradient(rgba(245,245,244,.18)_1px,transparent_1px)] dark:text-zinc-100">
             <section className="relative mx-auto min-h-[calc(100vh-4rem)] max-w-7xl px-6">
                 <section className="relative flex min-h-[620px] flex-col items-center justify-center py-10 sm:py-14">
                     <HomeBannerCarousel banners={homeBanners} />
@@ -170,12 +170,12 @@ export default function IndexPage() {
                     <input ref={uploadInputRef} hidden type="file" accept="image/*,video/*,audio/*" onChange={onUploadInputChange} />
                 </section>
 
-                <section className="relative mx-auto mb-20 max-w-6xl border-t border-stone-200 pt-12 dark:border-stone-800">
+                <section className="relative mx-auto mb-20 max-w-6xl border-t border-zinc-200 pt-12 dark:border-zinc-800">
                     <div className="mb-8 grid gap-4 md:grid-cols-[1fr_auto_1fr] md:items-start">
                         <div />
                         <div className="max-w-2xl text-center">
-                            <h2 className="text-3xl font-semibold text-stone-950 dark:text-stone-100">没烦恼创作</h2>
-                            <p className="mt-3 text-base leading-7 text-stone-500 dark:text-stone-400">没烦恼创作，让创作没烦恼，创作有灵感，创作更简单。</p>
+                            <h2 className="text-3xl font-semibold text-zinc-950 dark:text-zinc-100">没烦恼创作</h2>
+                            <p className="mt-3 text-base leading-7 text-zinc-500 dark:text-zinc-400">没烦恼创作，让创作没烦恼，创作有灵感，创作更简单。</p>
                         </div>
                         <Button type="link" href="/inspiration" className="justify-self-center md:justify-self-end" icon={<ArrowRight className="size-4" />} iconPlacement="end">
                             创作灵感
@@ -191,7 +191,7 @@ export default function IndexPage() {
                                     setPreviewOpen(true);
                                 }}
                                 className={cn(
-                                    "group relative cursor-pointer overflow-hidden border border-stone-200 bg-stone-100 text-left dark:border-stone-800 dark:bg-stone-900",
+                                    "group relative cursor-pointer overflow-hidden border border-zinc-200 bg-zinc-100 text-left dark:border-zinc-800 dark:bg-zinc-900",
                                     index === 0 && "md:col-span-2 md:row-span-2",
                                     index === 3 && "md:col-span-2",
                                 )}

@@ -30,14 +30,14 @@ const orderStatusLabels: Record<string, string> = {
 function PaymentOrderRow({ order }: { order: PaymentOrder }) {
     const amountFen = order.chargeAmountFen ?? order.amountFen ?? 0;
     return (
-        <article className="flex flex-wrap items-start justify-between gap-2 border-b border-stone-200 py-3 dark:border-stone-800">
+        <article className="flex flex-wrap items-start justify-between gap-2 border-b border-zinc-200 py-3 dark:border-zinc-800">
             <div className="min-w-0 flex-1">
                 <Typography.Text strong>{order.productName || "支付订单"}</Typography.Text>
-                <div className="mt-0.5 text-xs text-stone-500 dark:text-stone-400">
+                <div className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
                     {[orderStatusLabels[order.status] || order.status, order.merchantOrderNo].filter(Boolean).join(" · ")}
                 </div>
             </div>
-            <time className="shrink-0 text-xs text-stone-500" dateTime={order.createdAt}>
+            <time className="shrink-0 text-xs text-zinc-500" dateTime={order.createdAt}>
                 {order.createdAt ? dayjs(order.createdAt).format("YYYY-MM-DD HH:mm:ss") : ""}
             </time>
             <Typography.Text className="shrink-0 tabular-nums">{formatYuan(amountFen)}</Typography.Text>
@@ -121,13 +121,13 @@ export function BillingView({ compact = false }: BillingViewProps) {
         <div className={compact ? undefined : "mx-auto max-w-5xl p-4 md:p-8"}>
             {!compact ? (
                 <div className="mb-5">
-                    <h1 className="m-0 text-xl font-semibold tracking-tight text-stone-950 dark:text-stone-100">账单</h1>
-                    <p className="mt-1 mb-0 text-sm text-stone-500 dark:text-stone-400">按订单展示实际消耗，预留、释放与补扣见明细。</p>
+                    <h1 className="m-0 text-xl font-semibold tracking-tight text-zinc-950 dark:text-zinc-100">账单</h1>
+                    <p className="mt-1 mb-0 text-sm text-zinc-500 dark:text-zinc-400">按订单展示实际消耗，预留、释放与补扣见明细。</p>
                 </div>
             ) : (
                 <div className="mb-4">
-                    <div className="text-base font-semibold text-stone-950 dark:text-stone-100">账单</div>
-                    <div className="mt-1 text-xs text-stone-500">算力明细与充值到账记录</div>
+                    <div className="text-base font-semibold text-zinc-950 dark:text-zinc-100">账单</div>
+                    <div className="mt-1 text-xs text-zinc-500">算力明细与充值到账记录</div>
                 </div>
             )}
             <Tabs
@@ -172,7 +172,7 @@ export function BillingView({ compact = false }: BillingViewProps) {
                         label: "充值记录",
                         children: (
                             <Flex vertical gap={12}>
-                                <p className="m-0 text-sm text-stone-500">查看已入账的充值、兑换码、后台调整与奖励来源。</p>
+                                <p className="m-0 text-sm text-zinc-500">查看已入账的充值、兑换码、后台调整与奖励来源。</p>
                                 <DatePicker
                                     onChange={(d) => {
                                         setIncomeDate(d ? d.format("YYYY-MM-DD") : "");
@@ -195,7 +195,7 @@ export function BillingView({ compact = false }: BillingViewProps) {
                         label: "支付订单",
                         children: (
                             <Flex vertical gap={12}>
-                                <p className="m-0 text-sm text-stone-500">查看本账号的充值与会员支付订单。</p>
+                                <p className="m-0 text-sm text-zinc-500">查看本账号的充值与会员支付订单。</p>
                                 <Spin spinning={loading && activeTab === "orders"}>
                                     {orders.length === 0 ? (
                                         <Empty description="还没有支付订单" />

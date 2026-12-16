@@ -28,7 +28,7 @@ export function UserStatusActions({ variant = "default", onOpenShortcuts }: User
     const credits = user?.credits ?? 0;
     const avatarUrl = user?.avatarUrl?.trim();
     const avatarText = (userName.trim()[0] || "U").toUpperCase();
-    const naturalIconClass = "inline-flex size-7 shrink-0 items-center justify-center text-stone-600 transition hover:text-stone-950 dark:text-stone-300 dark:hover:text-white [&_svg]:size-4";
+    const naturalIconClass = "inline-flex size-7 shrink-0 items-center justify-center text-zinc-600 transition hover:text-zinc-950 dark:text-zinc-300 dark:hover:text-white [&_svg]:size-4";
     const iconStyle: CSSProperties | undefined = variant === "canvas" ? { color: canvasTheme.node.text } : undefined;
     const avatarStyle: CSSProperties | undefined = variant === "canvas" ? { borderColor: canvasTheme.toolbar.border, color: canvasTheme.node.text, background: "transparent" } : undefined;
 
@@ -44,7 +44,7 @@ export function UserStatusActions({ variant = "default", onOpenShortcuts }: User
                 <div
                     className={cn(
                         "inline-flex h-8 shrink-0 overflow-hidden rounded-full border text-xs font-medium",
-                        variant === "default" && "border-stone-300 bg-stone-50/80 dark:border-stone-600 dark:bg-stone-900/40",
+                        variant === "default" && "border-zinc-300 bg-zinc-50/80 dark:border-zinc-600 dark:bg-zinc-900/40",
                         variant === "canvas" && "opacity-90",
                     )}
                     style={variant === "canvas" ? { borderColor: canvasTheme.toolbar.border } : undefined}
@@ -55,7 +55,7 @@ export function UserStatusActions({ variant = "default", onOpenShortcuts }: User
                             onClick={() => openAccountCenter("billing")}
                             className={cn(
                                 "flex h-full items-center gap-1 px-2.5 tabular-nums",
-                                variant === "default" && "text-stone-600 hover:bg-stone-100 hover:text-stone-950 dark:text-stone-300 dark:hover:bg-stone-800 dark:hover:text-white",
+                                variant === "default" && "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-950 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-white",
                             )}
                             style={variant === "canvas" ? { color: canvasTheme.node.text } : undefined}
                             aria-label="查看账单"
@@ -69,7 +69,7 @@ export function UserStatusActions({ variant = "default", onOpenShortcuts }: User
                         className={cn(
                             "flex h-full items-center border-l px-2.5 transition",
                             variant === "default" &&
-                                "border-stone-300 text-stone-700 hover:bg-stone-100 hover:text-stone-950 dark:border-stone-600 dark:text-stone-200 dark:hover:bg-stone-800 dark:hover:text-white",
+                                "border-zinc-300 text-zinc-700 hover:bg-zinc-100 hover:text-zinc-950 dark:border-zinc-600 dark:text-zinc-200 dark:hover:bg-zinc-800 dark:hover:text-white",
                             variant === "canvas" && "hover:opacity-100",
                         )}
                         style={
@@ -88,7 +88,7 @@ export function UserStatusActions({ variant = "default", onOpenShortcuts }: User
                 </button>
             ) : null}
             {!user ? (
-                <Link href="/login" className="px-1.5 text-sm font-medium text-stone-600 underline-offset-4 transition hover:text-stone-950 hover:underline dark:text-stone-300 dark:hover:text-stone-100" style={iconStyle}>
+                <Link href="/login" className="px-1.5 text-sm font-medium text-zinc-600 underline-offset-4 transition hover:text-zinc-950 hover:underline dark:text-zinc-300 dark:hover:text-zinc-100" style={iconStyle}>
                     登录
                 </Link>
             ) : null}
@@ -104,7 +104,7 @@ export function UserStatusActions({ variant = "default", onOpenShortcuts }: User
                         size={24}
                         src={avatarUrl ? <img src={avatarUrl} alt={userName} referrerPolicy="no-referrer" /> : undefined}
                         alt={userName}
-                        className="!flex !items-center !justify-center border border-stone-300 bg-transparent text-[11px] font-semibold text-stone-800 transition hover:border-stone-500 hover:text-stone-950 dark:border-stone-700 dark:text-stone-100 dark:hover:border-stone-400 dark:hover:text-white"
+                        className="!flex !items-center !justify-center border border-zinc-300 bg-transparent text-[11px] font-semibold text-zinc-800 transition hover:border-zinc-500 hover:text-zinc-950 dark:border-zinc-700 dark:text-zinc-100 dark:hover:border-zinc-400 dark:hover:text-white"
                         style={avatarStyle}
                     >
                         {avatarText}

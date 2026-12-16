@@ -35,14 +35,14 @@ export function StorageVendorPicker({ activeVendor, configuredVendor, onSelectVe
                             aria-checked={selected}
                             className={clsx(
                                 "flex w-full cursor-pointer flex-col items-start gap-2 rounded-xl border p-4 text-left outline-none transition-colors focus-visible:ring-2 focus-visible:ring-blue-500",
-                                selected ? "border-blue-500 bg-blue-50/60 dark:border-blue-400 dark:bg-blue-950/30" : "border-stone-200 hover:border-stone-300 dark:border-stone-700 dark:hover:border-stone-600",
+                                selected ? "border-blue-500 bg-blue-50/60 dark:border-blue-400 dark:bg-blue-950/30" : "border-zinc-200 hover:border-zinc-300 dark:border-zinc-700 dark:hover:border-zinc-600",
                             )}
                             onClick={() => onSelectVendor(item.id)}
                             onKeyDown={(event) => handleKeyDown(item.id, event)}
                         >
                             <div className="flex w-full items-center gap-2">
                                 {item.id === "local" ? <DatabaseOutlined className="text-lg" /> : <CloudOutlined className="text-lg" />}
-                                <span className="font-medium text-stone-900 dark:text-stone-100">{item.label}</span>
+                                <span className="font-medium text-zinc-900 dark:text-zinc-100">{item.label}</span>
                                 <span className="ml-auto inline-flex items-center gap-2">
                                     {configured ? <span className="text-xs font-medium text-emerald-600 dark:text-emerald-400">当前配置</span> : null}
                                     {selected ? (
@@ -51,7 +51,7 @@ export function StorageVendorPicker({ activeVendor, configuredVendor, onSelectVe
                                             已选择
                                         </span>
                                     ) : configured ? null : (
-                                        <span className="text-xs text-stone-400">{item.short}</span>
+                                        <span className="text-xs text-zinc-400">{item.short}</span>
                                     )}
                                 </span>
                             </div>

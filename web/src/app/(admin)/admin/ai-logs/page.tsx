@@ -147,7 +147,7 @@ export default function AdminAICallLogsPage() {
                             <Button icon={<ReloadOutlined />} onClick={() => { setKeyword(""); if (page === 1) void loadLogs(""); else setPage(1); }}>
                                 重置
                             </Button>
-                            <div className="flex h-8 items-center gap-2 rounded-md border border-stone-200 px-3 dark:border-stone-800">
+                            <div className="flex h-8 items-center gap-2 rounded-md border border-zinc-200 px-3 dark:border-zinc-800">
                                 <Typography.Text className="whitespace-nowrap text-sm">本地直连日志</Typography.Text>
                                 <Switch size="small" checked={localDirectReportEnabled} loading={savingLocalDirectReport} onChange={(checked) => void updateLocalDirectReport(checked)} />
                             </div>
@@ -192,7 +192,7 @@ export default function AdminAICallLogsPage() {
 
 function LogBlock({ value }: { value: string }) {
     return (
-        <pre className="max-h-[72vh] whitespace-pre-wrap break-words overflow-auto rounded-lg border border-stone-200 bg-stone-50 p-3 text-xs leading-5 text-stone-700 dark:border-stone-800 dark:bg-stone-950 dark:text-stone-200">{value || "-"}</pre>
+        <pre className="max-h-[72vh] whitespace-pre-wrap break-words overflow-auto rounded-lg border border-zinc-200 bg-zinc-50 p-3 text-xs leading-5 text-zinc-700 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-200">{value || "-"}</pre>
     );
 }
 

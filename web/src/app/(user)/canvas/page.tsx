@@ -70,9 +70,9 @@ export default function CanvasPage() {
     };
 
     return (
-        <main className="hover-scrollbar h-full overflow-auto bg-background text-stone-950 dark:text-stone-100">
+        <main className="hover-scrollbar h-full overflow-auto bg-background text-zinc-950 dark:text-zinc-100">
             <div className="mx-auto flex w-full max-w-6xl flex-col gap-4 px-6 py-5">
-                <header className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-200 pb-3 dark:border-stone-800">
+                <header className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-200 pb-3 dark:border-zinc-800">
                     <h1 className="text-xl font-semibold">没烦恼创作</h1>
                     <div className="flex items-center gap-2">
                         {selectedIds.length ? (
@@ -97,7 +97,7 @@ export default function CanvasPage() {
                 </header>
 
                 {!hydrated ? (
-                    <section className="flex min-h-40 items-center justify-center border-y border-stone-200 text-sm text-stone-500 dark:border-stone-800">正在加载画布...</section>
+                    <section className="flex min-h-40 items-center justify-center border-y border-zinc-200 text-sm text-zinc-500 dark:border-zinc-800">正在加载画布...</section>
                 ) : (
                     <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
                         <CreateCanvasCard disabled={!hydrated} onClick={createAndEnter} />
@@ -120,7 +120,7 @@ function CreateCanvasCard({ disabled, onClick }: { disabled: boolean; onClick: (
             type="button"
             disabled={disabled}
             onClick={onClick}
-            className="flex min-h-32 flex-col items-center justify-center gap-1.5 rounded-xl border border-dashed border-stone-300 bg-transparent px-3.5 py-4 text-stone-500 transition hover:border-stone-400 hover:bg-stone-100 hover:text-stone-950 disabled:cursor-not-allowed disabled:opacity-50 dark:border-stone-700 dark:hover:border-stone-500 dark:hover:bg-white/5 dark:hover:text-stone-100"
+            className="flex min-h-32 flex-col items-center justify-center gap-1.5 rounded-xl border border-dashed border-zinc-300 bg-transparent px-3.5 py-4 text-zinc-500 transition hover:border-zinc-400 hover:bg-zinc-100 hover:text-zinc-950 disabled:cursor-not-allowed disabled:opacity-50 dark:border-zinc-700 dark:hover:border-zinc-500 dark:hover:bg-white/5 dark:hover:text-zinc-100"
         >
             <span className="grid size-7 place-items-center rounded-full border border-current/20">
                 <Plus className="size-3.5" />

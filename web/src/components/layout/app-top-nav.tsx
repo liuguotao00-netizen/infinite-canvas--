@@ -27,17 +27,17 @@ export function AppTopNav() {
         <>
             {!hideHeader && <AnnouncementBanner />}
             {!hideHeader ? (
-                <header className="sticky top-0 z-20 h-16 shrink-0 border-b border-stone-200 bg-background/90 backdrop-blur-xl dark:border-stone-800">
+                <header className="sticky top-0 z-20 h-16 shrink-0 border-b border-zinc-200 bg-background/90 backdrop-blur-xl dark:border-zinc-800">
                     <div className="mx-auto flex h-full max-w-7xl items-stretch justify-between gap-5 px-6">
                         <div className="flex min-w-0 items-center">
-                            <Link href="/" className="flex h-full shrink-0 items-center gap-2 text-sm font-semibold leading-none tracking-tight text-stone-950 transition hover:text-stone-600 dark:text-stone-100 dark:hover:text-stone-300">
+                            <Link href="/" className="flex h-full shrink-0 items-center gap-2 text-sm font-semibold leading-none tracking-tight text-zinc-950 transition hover:text-zinc-600 dark:text-zinc-100 dark:hover:text-zinc-300">
                                 <img src={BRAND_LOGO_URL} alt={BRAND_NAME} className="size-5 shrink-0 object-contain" />
                                 <span className="text-base font-medium">没烦恼创作</span>
                             </Link>
 
                             <button
                                 type="button"
-                                className="ml-3 inline-flex size-8 shrink-0 items-center justify-center text-stone-600 transition hover:text-stone-950 md:hidden dark:text-stone-300 dark:hover:text-white"
+                                className="ml-3 inline-flex size-8 shrink-0 items-center justify-center text-zinc-600 transition hover:text-zinc-950 md:hidden dark:text-zinc-300 dark:hover:text-white"
                                 onClick={() => setMobileNavOpen(true)}
                                 aria-label="打开导航菜单"
                                 title="导航菜单"
@@ -58,8 +58,8 @@ export function AppTopNav() {
                                             className={cn(
                                                 "relative flex h-16 shrink-0 items-center gap-2 text-sm leading-6 transition after:absolute after:inset-x-0 after:bottom-0 after:h-px",
                                                 active
-                                                    ? "font-medium text-stone-950 after:bg-stone-950 dark:text-stone-100 dark:after:bg-stone-100"
-                                                    : "text-stone-500 after:bg-transparent hover:text-stone-950 dark:text-stone-400 dark:hover:text-stone-100",
+                                                    ? "font-medium text-zinc-950 after:bg-zinc-950 dark:text-zinc-100 dark:after:bg-zinc-100"
+                                                    : "text-zinc-500 after:bg-transparent hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-zinc-100",
                                             )}
                                         >
                                             <Icon className="size-4" />

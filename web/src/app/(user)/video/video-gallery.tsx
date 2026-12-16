@@ -63,7 +63,7 @@ export function ResultsPanel({
     const toggleVisibleLogs = () => onSelectedLogIdsChange(allSelected ? selectedLogIds.filter((id) => !visibleLogs.some((log) => log.id === id)) : Array.from(new Set([...selectedLogIds, ...visibleLogs.map((log) => log.id)])));
 
     return (
-        <section className={`thin-scrollbar rounded-lg border border-stone-200 bg-card p-4 shadow-sm dark:border-stone-800 lg:min-h-0 lg:overflow-y-auto lg:p-5 ${className}`}>
+        <section className={`thin-scrollbar rounded-lg border border-zinc-200 bg-card p-4 shadow-sm dark:border-zinc-800 lg:min-h-0 lg:overflow-y-auto lg:p-5 ${className}`}>
             <div className="mb-4 flex items-center justify-between gap-3">
                 <div className="flex min-w-0 items-center gap-2">
                     <HistoryIcon />
@@ -146,8 +146,8 @@ export function ResultsPanel({
                     })}
                 </div>
             ) : (
-                <div className="flex min-h-[320px] flex-col items-center justify-center rounded-lg border border-dashed border-stone-300 text-center dark:border-stone-700 lg:min-h-[560px]">
-                    <VideoIcon className="mb-4 size-11 text-stone-400" />
+                <div className="flex min-h-[320px] flex-col items-center justify-center rounded-lg border border-dashed border-zinc-300 text-center dark:border-zinc-700 lg:min-h-[560px]">
+                    <VideoIcon className="mb-4 size-11 text-zinc-400" />
                     <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="还没有生成视频" />
                 </div>
             )}
@@ -156,7 +156,7 @@ export function ResultsPanel({
 }
 
 export function HistoryIcon() {
-    return <History className="size-4 shrink-0 text-stone-400" />;
+    return <History className="size-4 shrink-0 text-zinc-400" />;
 }
 
 export function ResultVideoCard({
@@ -175,7 +175,7 @@ export function ResultVideoCard({
     onSaveAsset: (video: GeneratedVideo) => void;
 }) {
     return (
-        <div className="overflow-hidden rounded-lg border border-stone-200 bg-background dark:border-stone-800">
+        <div className="overflow-hidden rounded-lg border border-zinc-200 bg-background dark:border-zinc-800">
             <div className="relative aspect-video bg-black">
                 <div className="absolute right-1.5 top-1.5 z-10 flex gap-1">
                     <VideoSourceTag video={video} />
@@ -198,13 +198,13 @@ export function PendingVideoCard({ result, now, onCopyPrompt, onStop, onRetry, o
     const stopped = result.status === "stopped";
     const durationMs = stopping || stopped ? result.durationMs || 0 : Math.max(0, now - result.createdAt);
     return (
-        <div className="overflow-hidden rounded-lg border border-dashed border-stone-300 bg-stone-50 dark:border-stone-700 dark:bg-stone-900">
+        <div className="overflow-hidden rounded-lg border border-dashed border-zinc-300 bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900">
             <div className="relative aspect-video">
                 <div className="absolute inset-0 opacity-60" style={{ backgroundImage: "radial-gradient(circle, rgba(120,113,108,0.35) 1.4px, transparent 1.6px)", backgroundSize: "16px 16px" }} />
-                <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-sm text-stone-500 dark:text-stone-400">
+                <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-sm text-zinc-500 dark:text-zinc-400">
                     {stopped ? <Square className="size-6" /> : <LoaderCircle className="size-6 animate-spin" />}
                     {stopped || stopping ? <span>{stopped ? "已停止" : result.error ? "停止未确认" : "停止中"}</span> : progress !== null ? <span className="animate-pulse font-semibold text-sky-500">正在创作 {progress}%</span> : <span>生成中</span>}
-                    <span className="rounded-full bg-white/80 px-2 py-1 text-xs text-stone-600 shadow-sm dark:bg-stone-950/70 dark:text-stone-300">{formatDuration(durationMs)}</span>
+                    <span className="rounded-full bg-white/80 px-2 py-1 text-xs text-zinc-600 shadow-sm dark:bg-zinc-950/70 dark:text-zinc-300">{formatDuration(durationMs)}</span>
                     <Button
                         type={stopped ? "default" : "primary"}
                         danger={!stopped}
@@ -219,11 +219,11 @@ export function PendingVideoCard({ result, now, onCopyPrompt, onStop, onRetry, o
                 </div>
                 {progress !== null && !stopped ? (
                     <div className="absolute inset-x-4 bottom-4 z-10 flex flex-col gap-1">
-                        <div className="flex items-center justify-between text-[10px] font-medium text-stone-500 dark:text-stone-400">
+                        <div className="flex items-center justify-between text-[10px] font-medium text-zinc-500 dark:text-zinc-400">
                             <span>当前创作进度</span>
                             <span>{progress}%</span>
                         </div>
-                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-stone-200 dark:bg-stone-800">
+                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800">
                             <div className="h-full rounded-full bg-sky-500 shadow-[0_0_8px_rgba(14,165,233,0.5)] transition-all duration-300" style={{ width: `${progress}%` }} />
                         </div>
                     </div>
@@ -263,7 +263,7 @@ export function FailedVideoCard({ result, error, onCopyPrompt, onPreview, onRetr
                 </div>
             </div>
             <Modal title="失败详情" open={detailOpen} width={760} onCancel={() => setDetailOpen(false)} footer={null}>
-                <pre className="max-h-[60vh] overflow-auto whitespace-pre-wrap rounded-md bg-stone-950 p-3 text-xs text-stone-100">{detail}</pre>
+                <pre className="max-h-[60vh] overflow-auto whitespace-pre-wrap rounded-md bg-zinc-950 p-3 text-xs text-zinc-100">{detail}</pre>
             </Modal>
         </div>
     );
@@ -299,9 +299,9 @@ export function HistoryLogCard({
     const [expanded, setExpanded] = useState(false);
     const [detailOpen, setDetailOpen] = useState(false);
     return (
-        <div className={`overflow-hidden rounded-lg border bg-background dark:bg-stone-950 ${active ? "border-stone-900 dark:border-stone-100" : "border-stone-200 dark:border-stone-800"}`}>
-            <div className="relative aspect-video bg-stone-100 dark:bg-stone-900">
-                <div className="absolute left-1.5 top-1.5 z-10 flex items-center gap-1 rounded-md bg-white/85 px-1.5 py-1 shadow-sm dark:bg-stone-950/80">
+        <div className={`overflow-hidden rounded-lg border bg-background dark:bg-zinc-950 ${active ? "border-zinc-900 dark:border-zinc-100" : "border-zinc-200 dark:border-zinc-800"}`}>
+            <div className="relative aspect-video bg-zinc-100 dark:bg-zinc-900">
+                <div className="absolute left-1.5 top-1.5 z-10 flex items-center gap-1 rounded-md bg-white/85 px-1.5 py-1 shadow-sm dark:bg-zinc-950/80">
                     <Checkbox checked={selected} onChange={(event) => onSelectedChange(event.target.checked)} />
                     <Button size="small" type="text" danger title="删除" className="!h-6 !w-6 !p-0" icon={<Trash2 className="size-3.5" />} onClick={onDelete} />
                 </div>
@@ -326,8 +326,8 @@ export function HistoryLogCard({
                 )}
                 <ReferenceThumbnailOverlay references={log.references} className="bottom-1.5 right-1.5" />
             </div>
-            <div className="space-y-2 border-t border-stone-200 p-2.5 text-xs dark:border-stone-800">
-                <div className={`${expanded ? "" : "line-clamp-2"} whitespace-pre-wrap text-stone-700 dark:text-stone-200`}>{log.prompt}</div>
+            <div className="space-y-2 border-t border-zinc-200 p-2.5 text-xs dark:border-zinc-800">
+                <div className={`${expanded ? "" : "line-clamp-2"} whitespace-pre-wrap text-zinc-700 dark:text-zinc-200`}>{log.prompt}</div>
                 <div className="flex items-center justify-end gap-1">
                     <Button size="small" type="text" icon={<Copy className="size-3.5" />} onClick={() => void onCopyPrompt(log.prompt)}>
                         复制
@@ -354,7 +354,7 @@ export function HistoryLogCard({
                     </div>
                 ) : null}
             </div>
-            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-2 border-t border-stone-200 px-2.5 py-2 dark:border-stone-800">
+            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-2 border-t border-zinc-200 px-2.5 py-2 dark:border-zinc-800">
                 <div className="flex flex-wrap gap-1">
                     <Button size="small" onClick={onPreview}>
                         载入
@@ -372,7 +372,7 @@ export function HistoryLogCard({
                 ) : null}
             </div>
             <Modal title="失败详情" open={detailOpen} width={760} onCancel={() => setDetailOpen(false)} footer={null}>
-                <pre className="max-h-[60vh] overflow-auto whitespace-pre-wrap rounded-md bg-stone-950 p-3 text-xs text-stone-100">{log.errorDiagnostics || log.error || "没有详情"}</pre>
+                <pre className="max-h-[60vh] overflow-auto whitespace-pre-wrap rounded-md bg-zinc-950 p-3 text-xs text-zinc-100">{log.errorDiagnostics || log.error || "没有详情"}</pre>
             </Modal>
         </div>
     );
@@ -389,8 +389,8 @@ export function VideoMetaBar({
     onSaveAsset: (video: GeneratedVideo) => void;
 }) {
     return (
-        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-2 border-t border-stone-200 px-2.5 py-2 dark:border-stone-800">
-            <div className="flex min-w-0 flex-wrap gap-x-1.5 gap-y-1 text-[10px] text-stone-500 dark:text-stone-400">
+        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-2 border-t border-zinc-200 px-2.5 py-2 dark:border-zinc-800">
+            <div className="flex min-w-0 flex-wrap gap-x-1.5 gap-y-1 text-[10px] text-zinc-500 dark:text-zinc-400">
                 <span>
                     {video.width}x{video.height}
                 </span>
@@ -416,9 +416,9 @@ export function VideoSourceTag({ video }: { video: GeneratedVideo }) {
 export function TaskInfo({ item, error, onCopyPrompt }: { item: GenerationResult; error?: string; onCopyPrompt: (text: string) => void | Promise<void> }) {
     const [expanded, setExpanded] = useState(false);
     return (
-        <div className="space-y-2 border-t border-stone-200 px-3 py-2.5 text-xs text-stone-500 dark:border-stone-800 dark:text-stone-400">
-            <div className="rounded-md bg-stone-50 p-2 dark:bg-stone-900">
-                <div className={`${expanded ? "" : "line-clamp-2"} whitespace-pre-wrap text-stone-700 dark:text-stone-200`}>{item.prompt}</div>
+        <div className="space-y-2 border-t border-zinc-200 px-3 py-2.5 text-xs text-zinc-500 dark:border-zinc-800 dark:text-zinc-400">
+            <div className="rounded-md bg-zinc-50 p-2 dark:bg-zinc-900">
+                <div className={`${expanded ? "" : "line-clamp-2"} whitespace-pre-wrap text-zinc-700 dark:text-zinc-200`}>{item.prompt}</div>
                 <div className="mt-2 flex justify-end gap-1">
                     <Button size="small" type="text" icon={<Copy className="size-3.5" />} onClick={() => void onCopyPrompt(item.prompt)}>
                         复制

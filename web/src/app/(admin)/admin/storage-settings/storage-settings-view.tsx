@@ -41,7 +41,7 @@ export function StorageSettingsView() {
                             存储设置
                         </Typography.Title>
                         <Tooltip title="保存后影响后续写入。历史文件按写入时的位置快照读取，不跟随当前配置。账号配额在「运行时配额」页。">
-                            <QuestionCircleOutlined className="cursor-help text-stone-400" aria-label="说明" />
+                            <QuestionCircleOutlined className="cursor-help text-zinc-400" aria-label="说明" />
                         </Tooltip>
                     </Flex>
                     <Button type="primary" icon={<SaveOutlined />} loading={system.isSaving} onClick={() => void saveStorageSettings()}>

@@ -31,8 +31,8 @@ export function MobileNavDrawer({ open, activeToolSlug, onClose }: MobileNavDraw
                             className={cn(
                                 "flex items-center gap-3 rounded-lg px-3 py-3 text-base transition",
                                 active
-                                    ? "bg-stone-100 font-medium text-stone-950 dark:bg-stone-800 dark:text-stone-100"
-                                    : "text-stone-600 hover:bg-stone-100 hover:text-stone-950 dark:text-stone-300 dark:hover:bg-stone-800 dark:hover:text-stone-100",
+                                    ? "bg-zinc-100 font-medium text-zinc-950 dark:bg-zinc-800 dark:text-zinc-100"
+                                    : "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-950 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-zinc-100",
                             )}
                         >
                             <Icon className="size-5" />

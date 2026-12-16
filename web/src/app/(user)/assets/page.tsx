@@ -316,7 +316,7 @@ export default function AssetsPage() {
     }
 
     return (
-        <div className="flex h-full flex-col overflow-hidden bg-background text-stone-900 dark:text-stone-100">
+        <div className="flex h-full flex-col overflow-hidden bg-background text-zinc-900 dark:text-zinc-100">
             <main className="assets-library-page hover-scrollbar min-h-0 flex-1 overflow-y-auto bg-[radial-gradient(#e5e7eb_1px,transparent_1px)] px-4 py-5 sm:px-6 [background-size:16px_16px] dark:bg-[radial-gradient(rgba(245,245,244,.14)_1px,transparent_1px)]">
                 <div className="mx-auto flex w-full max-w-7xl flex-col gap-5">
                     <div className="flex flex-wrap items-center justify-between gap-3">
@@ -333,7 +333,7 @@ export default function AssetsPage() {
                     </div>
 
                     {viewMode === "trash" ? (
-                        <p className="m-0 text-sm text-stone-500 dark:text-stone-400">
+                        <p className="m-0 text-sm text-zinc-500 dark:text-zinc-400">
                             {retentionDays > 0 ? `回收站素材保留 ${retentionDays} 天，到期后永久删除。仍占用存储。` : "回收站素材不会自动清理，仍占用存储。"}
                         </p>
                     ) : null}
@@ -359,7 +359,7 @@ export default function AssetsPage() {
                                 </p>
                             ) : null}
                             <div className="mt-1 flex flex-wrap gap-3 text-xs">
-                                <button type="button" className="text-stone-700 underline dark:text-stone-300" onClick={() => router.push("/recharge?tab=storage")}>
+                                <button type="button" className="text-zinc-700 underline dark:text-zinc-300" onClick={() => router.push("/recharge?tab=storage")}>
                                     购买空间
                                 </button>
                             </div>
@@ -369,7 +369,7 @@ export default function AssetsPage() {
                                 className="collection-toolbar-search"
                                 size="large"
                                 allowClear
-                                prefix={<Search className="size-4 text-stone-400" />}
+                                prefix={<Search className="size-4 text-zinc-400" />}
                                 value={keyword}
                                 placeholder="搜索标题、内容、分类、标签或来源"
                                 onChange={(event) => {
@@ -404,7 +404,7 @@ export default function AssetsPage() {
                     </section>
 
                     {selecting ? (
-                        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-stone-200 px-3 py-2 text-sm dark:border-stone-700">
+                        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-zinc-200 px-3 py-2 text-sm dark:border-zinc-700">
                             <Checkbox
                                 checked={visibleAssets.length > 0 && visibleAssets.every((asset) => selectedIds.includes(asset.id))}
                                 onChange={(event) => setSelectedIds(event.target.checked ? visibleAssets.map((asset) => asset.id) : [])}
@@ -487,7 +487,7 @@ export default function AssetsPage() {
                                         }}
                                     />
                                     {folders.map((folder) => (
-                                        <div key={folder.id} className="flex items-center gap-1 text-xs text-stone-500">
+                                        <div key={folder.id} className="flex items-center gap-1 text-xs text-zinc-500">
                                             <button type="button" className="underline" onClick={() => { setFolderEditor(folder); setFolderName(folder.name); }}>
                                                 重命名 {folder.name}
                                             </button>
@@ -605,14 +605,14 @@ function AssetCard({
 }) {
     const summary = assetSummary(asset);
     const emptyCover = (
-        <div className="flex h-full items-center justify-center p-5 text-center text-sm leading-6 text-stone-600 dark:text-stone-300">
+        <div className="flex h-full items-center justify-center p-5 text-center text-sm leading-6 text-zinc-600 dark:text-zinc-300">
             {asset.kind === "text" ? asset.data.content : "暂无封面"}
         </div>
     );
-    const loadingCover = <div className="h-full w-full bg-stone-100 dark:bg-stone-900" />;
+    const loadingCover = <div className="h-full w-full bg-zinc-100 dark:bg-zinc-900" />;
     const onSelectClick = (event: { shiftKey: boolean }) => onToggleSelect(event.shiftKey);
     return (
-        <article className={cn("asset-library-card", selected && "ring-2 ring-stone-900 dark:ring-stone-100")}>
+        <article className={cn("asset-library-card", selected && "ring-2 ring-zinc-900 dark:ring-zinc-100")}>
             {selecting ? (
                 <div className="absolute z-10 p-2">
                     <Checkbox checked={selected} onChange={(event) => onToggleSelect((event.nativeEvent as MouseEvent).shiftKey)} />
@@ -625,7 +625,7 @@ function AssetCard({
                 <div className="p-4">
                     <div className="flex items-start justify-between gap-3">
                         <div className="min-w-0">
-                            <h2 className="line-clamp-1 text-sm font-semibold text-stone-950 dark:text-stone-100">{asset.title}</h2>
+                            <h2 className="line-clamp-1 text-sm font-semibold text-zinc-950 dark:text-zinc-100">{asset.title}</h2>
                             <Typography.Text type="secondary" className="mt-1 block text-xs">
                                 {asset.source || "未标注来源"}
                             </Typography.Text>
@@ -669,19 +669,19 @@ function AssetDrawer({ asset, onClose, onCopy, onDownload }: { asset: Asset | nu
                 <div className="space-y-5">
                     <div>
                         <Typography.Title level={4} className="!mb-1">{asset.title}</Typography.Title>
-                        <p className="m-0 text-sm text-stone-500 dark:text-stone-400">
+                        <p className="m-0 text-sm text-zinc-500 dark:text-zinc-400">
                             {asset.category || "未分类"} · {formatAssetDateTime(asset.createdAt)} 创建
                         </p>
                     </div>
                     {asset.kind === "text" ? (
-                        <div className="rounded-lg border border-stone-200 bg-stone-50 p-5 text-sm leading-6 text-stone-600 dark:border-stone-800 dark:bg-stone-900 dark:text-stone-300">{asset.data.content}</div>
+                        <div className="rounded-lg border border-zinc-200 bg-zinc-50 p-5 text-sm leading-6 text-zinc-600 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300">{asset.data.content}</div>
                     ) : asset.kind === "audio" ? (
                         <audio src={asset.data.url} controls className="w-full" />
                     ) : asset.kind === "video" ? (
                         <video src={asset.data.url} controls className="max-h-[65vh] w-full rounded-lg bg-black object-contain" />
                     ) : (
-                        <div className="overflow-hidden rounded-lg border border-stone-200 dark:border-stone-800">
-                            <AssetMediaPreview asset={asset} alt={asset.title} className="max-h-[65vh] w-full object-contain" fallback={<div className="p-5 text-sm text-stone-500">暂无封面</div>} />
+                        <div className="overflow-hidden rounded-lg border border-zinc-200 dark:border-zinc-800">
+                            <AssetMediaPreview asset={asset} alt={asset.title} className="max-h-[65vh] w-full object-contain" fallback={<div className="p-5 text-sm text-zinc-500">暂无封面</div>} />
                         </div>
                     )}
                     <Space size={[4, 4]} wrap>
@@ -692,15 +692,15 @@ function AssetDrawer({ asset, onClose, onCopy, onDownload }: { asset: Asset | nu
                     <div className="grid grid-cols-2 gap-x-4 gap-y-3">
                         {facts.map((fact) => (
                             <div key={fact.label} className="min-w-0">
-                                <div className="text-xs text-stone-400">{fact.label}</div>
-                                <div className="truncate text-sm text-stone-800 dark:text-stone-200" title={fact.value}>{fact.value}</div>
+                                <div className="text-xs text-zinc-400">{fact.label}</div>
+                                <div className="truncate text-sm text-zinc-800 dark:text-zinc-200" title={fact.value}>{fact.value}</div>
                             </div>
                         ))}
                     </div>
                     {asset.note ? (
                         <div>
-                            <div className="mb-1 text-xs text-stone-400">备注</div>
-                            <p className="m-0 text-sm leading-6 text-stone-600 dark:text-stone-300">{asset.note}</p>
+                            <div className="mb-1 text-xs text-zinc-400">备注</div>
+                            <p className="m-0 text-sm leading-6 text-zinc-600 dark:text-zinc-300">{asset.note}</p>
                         </div>
                     ) : null}
                     <Space>

@@ -46,10 +46,10 @@ function OnePerUserSwitch({
     description: string;
 }) {
     return (
-        <div className="flex items-center justify-between gap-4 rounded-xl border border-stone-200 bg-stone-50 px-4 py-3 dark:border-stone-700 dark:bg-stone-900/40">
+        <div className="flex items-center justify-between gap-4 rounded-xl border border-zinc-200 bg-zinc-50 px-4 py-3 dark:border-zinc-700 dark:bg-zinc-900/40">
             <div className="min-w-0">
-                <div className="text-sm font-medium text-stone-950 dark:text-stone-100">限制单账号兑换次数</div>
-                <div className="mt-1 text-xs text-stone-500 dark:text-stone-400">{description}</div>
+                <div className="text-sm font-medium text-zinc-950 dark:text-zinc-100">限制单账号兑换次数</div>
+                <div className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">{description}</div>
             </div>
             <Switch checked={checked} onChange={onChange} />
         </div>
@@ -80,20 +80,20 @@ function BatchPreview({
         { label: "有效期", value: expiresAt ? expiresAt.format("YYYY-MM-DD HH:mm") : "永久有效" },
     ];
     return (
-        <div className="mt-2 overflow-hidden rounded-xl border border-stone-200 dark:border-stone-700">
+        <div className="mt-2 overflow-hidden rounded-xl border border-zinc-200 dark:border-zinc-700">
             <div className="grid grid-cols-3">
                 {cells.map((cell, index) => (
                     <div
                         key={cell.label}
                         className={[
                             "px-3 py-3",
-                            index < 3 ? "border-b border-stone-200 dark:border-stone-700" : "",
-                            index % 3 !== 2 ? "border-r border-stone-200 dark:border-stone-700" : "",
-                            cell.highlight ? "bg-emerald-50 dark:bg-emerald-950/30" : "bg-stone-50/80 dark:bg-stone-900/30",
+                            index < 3 ? "border-b border-zinc-200 dark:border-zinc-700" : "",
+                            index % 3 !== 2 ? "border-r border-zinc-200 dark:border-zinc-700" : "",
+                            cell.highlight ? "bg-emerald-50 dark:bg-emerald-950/30" : "bg-zinc-50/80 dark:bg-zinc-900/30",
                         ].join(" ")}
                     >
-                        <div className="text-xs text-stone-500 dark:text-stone-400">{cell.label}</div>
-                        <div className={["mt-1 text-base font-semibold tabular-nums", cell.highlight ? "text-emerald-600 dark:text-emerald-400" : "text-stone-950 dark:text-stone-100"].join(" ")}>
+                        <div className="text-xs text-zinc-500 dark:text-zinc-400">{cell.label}</div>
+                        <div className={["mt-1 text-base font-semibold tabular-nums", cell.highlight ? "text-emerald-600 dark:text-emerald-400" : "text-zinc-950 dark:text-zinc-100"].join(" ")}>
                             {cell.value}
                         </div>
                     </div>
@@ -255,7 +255,7 @@ export default function AdminRedeemCodesPage() {
                                 <span className="inline-flex items-center gap-1">
                                     生成数量
                                     <Tooltip title="最多 5000">
-                                        <QuestionCircleOutlined className="text-stone-400" />
+                                        <QuestionCircleOutlined className="text-zinc-400" />
                                     </Tooltip>
                                 </span>
                             }

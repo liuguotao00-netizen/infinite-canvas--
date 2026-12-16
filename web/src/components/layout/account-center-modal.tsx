@@ -145,10 +145,10 @@ export function AccountCenterModal() {
             closable
         >
             <div className="relative flex h-full min-h-0 overflow-hidden">
-                <aside className="flex w-[200px] shrink-0 flex-col border-r border-stone-200 bg-stone-50/80 dark:border-stone-800 dark:bg-stone-900/40">
-                    <div className="border-b border-stone-200 px-4 py-4 dark:border-stone-800">
-                        <div className="text-sm font-semibold text-stone-950 dark:text-stone-100">账户中心</div>
-                        <div className="mt-0.5 truncate text-xs text-stone-500">{userName}</div>
+                <aside className="flex w-[200px] shrink-0 flex-col border-r border-zinc-200 bg-zinc-50/80 dark:border-zinc-800 dark:bg-zinc-900/40">
+                    <div className="border-b border-zinc-200 px-4 py-4 dark:border-zinc-800">
+                        <div className="text-sm font-semibold text-zinc-950 dark:text-zinc-100">账户中心</div>
+                        <div className="mt-0.5 truncate text-xs text-zinc-500">{userName}</div>
                     </div>
                     <nav className="hover-scrollbar flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto p-2">
                         {visibleNav.map((item) => {
@@ -162,8 +162,8 @@ export function AccountCenterModal() {
                                     className={cn(
                                         "flex items-center gap-2 rounded-md px-2.5 py-2 text-left text-sm transition",
                                         active
-                                            ? "bg-stone-200/80 font-medium text-stone-950 dark:bg-stone-800 dark:text-stone-100"
-                                            : "text-stone-600 hover:bg-stone-200/50 hover:text-stone-950 dark:text-stone-400 dark:hover:bg-stone-800/60 dark:hover:text-stone-100",
+                                            ? "bg-zinc-200/80 font-medium text-zinc-950 dark:bg-zinc-800 dark:text-zinc-100"
+                                            : "text-zinc-600 hover:bg-zinc-200/50 hover:text-zinc-950 dark:text-zinc-400 dark:hover:bg-zinc-800/60 dark:hover:text-zinc-100",
                                     )}
                                 >
                                     <Icon className="size-4 shrink-0 opacity-80" />
@@ -172,11 +172,11 @@ export function AccountCenterModal() {
                             );
                         })}
                     </nav>
-                    <div className="border-t border-stone-200 p-2 dark:border-stone-800">
+                    <div className="border-t border-zinc-200 p-2 dark:border-zinc-800">
                         <button
                             type="button"
                             onClick={confirmLogout}
-                            className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-sm text-stone-600 transition hover:bg-red-50 hover:text-red-600 dark:text-stone-400 dark:hover:bg-red-950/40 dark:hover:text-red-400"
+                            className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-sm text-zinc-600 transition hover:bg-red-50 hover:text-red-600 dark:text-zinc-400 dark:hover:bg-red-950/40 dark:hover:text-red-400"
                         >
                             <LogOut className="size-4 shrink-0" />
                             退出登录
@@ -188,22 +188,22 @@ export function AccountCenterModal() {
                     <div className={cn("hover-scrollbar min-h-0 flex-1 p-5", section === "preferences" ? "flex flex-col overflow-hidden" : "overflow-y-auto")}>
                         {section === "overview" ? (
                             <div className="space-y-4">
-                                <div className="flex flex-wrap items-center gap-4 rounded-xl border border-stone-200 p-4 dark:border-stone-800">
+                                <div className="flex flex-wrap items-center gap-4 rounded-xl border border-zinc-200 p-4 dark:border-zinc-800">
                                     <Avatar
                                         size={56}
                                         src={avatarUrl ? <img src={avatarUrl} alt={userName} referrerPolicy="no-referrer" /> : undefined}
-                                        className="!flex !items-center !justify-center border border-stone-300 bg-transparent text-lg font-semibold dark:border-stone-700"
+                                        className="!flex !items-center !justify-center border border-zinc-300 bg-transparent text-lg font-semibold dark:border-zinc-700"
                                     >
                                         {avatarText}
                                     </Avatar>
                                     <div className="min-w-0 flex-1">
-                                        <div className="truncate text-lg font-semibold text-stone-950 dark:text-stone-100">{userName}</div>
-                                        <div className="mt-1 text-xs text-stone-500">{user.role === "admin" ? "管理员" : "用户"} · v{APP_VERSION}</div>
-                                        <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-stone-700 dark:text-stone-300">
+                                        <div className="truncate text-lg font-semibold text-zinc-950 dark:text-zinc-100">{userName}</div>
+                                        <div className="mt-1 text-xs text-zinc-500">{user.role === "admin" ? "管理员" : "用户"} · v{APP_VERSION}</div>
+                                        <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-zinc-700 dark:text-zinc-300">
                                             <span className="inline-flex items-center gap-1.5">
                                                 <CreditSymbol className="text-base" />
                                                 <span className="font-medium tabular-nums">{credits.toLocaleString()}</span>
-                                                <span className="text-stone-500">算力</span>
+                                                <span className="text-zinc-500">算力</span>
                                             </span>
                                         </div>
                                         <div className="mt-3 max-w-md">
@@ -257,18 +257,18 @@ export function AccountCenterModal() {
                         {section === "appearance" ? (
                             <div>
                                 <div className="mb-4">
-                                    <div className="text-base font-semibold text-stone-950 dark:text-stone-100">外观</div>
-                                    <div className="mt-1 text-xs text-stone-500">切换浅色 / 深色主题</div>
+                                    <div className="text-base font-semibold text-zinc-950 dark:text-zinc-100">外观</div>
+                                    <div className="mt-1 text-xs text-zinc-500">切换浅色 / 深色主题</div>
                                 </div>
-                                <div className="flex items-center justify-between gap-4 rounded-xl border border-stone-200 px-4 py-3 dark:border-stone-800">
+                                <div className="flex items-center justify-between gap-4 rounded-xl border border-zinc-200 px-4 py-3 dark:border-zinc-800">
                                     <div>
-                                        <div className="text-sm font-medium text-stone-950 dark:text-stone-100">当前主题</div>
-                                        <div className="mt-1 text-xs text-stone-500">{theme === "dark" ? "深色" : "浅色"}</div>
+                                        <div className="text-sm font-medium text-zinc-950 dark:text-zinc-100">当前主题</div>
+                                        <div className="mt-1 text-xs text-zinc-500">{theme === "dark" ? "深色" : "浅色"}</div>
                                     </div>
                                     <AnimatedThemeToggler
                                         theme={theme}
                                         onThemeChange={setTheme}
-                                        className="inline-flex size-9 items-center justify-center rounded-md border border-stone-200 text-stone-700 transition hover:bg-stone-100 dark:border-stone-700 dark:text-stone-200 dark:hover:bg-stone-800"
+                                        className="inline-flex size-9 items-center justify-center rounded-md border border-zinc-200 text-zinc-700 transition hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
                                         aria-label={theme === "dark" ? "切换到浅色主题" : "切换到深色主题"}
                                         title={theme === "dark" ? "切换到浅色主题" : "切换到深色主题"}
                                     />

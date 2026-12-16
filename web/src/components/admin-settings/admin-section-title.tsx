@@ -22,7 +22,7 @@ export function AdminSectionTitle({ children, tooltip, extra, className }: Admin
                 {extra}
                 {tooltip ? (
                     <Tooltip title={tooltip}>
-                        <QuestionCircleOutlined className="cursor-help text-base text-stone-400 transition-colors hover:text-stone-600 dark:hover:text-stone-300" />
+                        <QuestionCircleOutlined className="cursor-help text-base text-zinc-400 transition-colors hover:text-zinc-600 dark:hover:text-zinc-300" />
                     </Tooltip>
                 ) : null}
             </Space>

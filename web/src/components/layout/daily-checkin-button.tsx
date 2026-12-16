@@ -57,7 +57,7 @@ export function DailyCheckinButton() {
             type="button"
             disabled={loading || checkedIn}
             onClick={() => void onCheckin()}
-            className="inline-flex h-8 shrink-0 items-center rounded-full border border-stone-300 bg-stone-50/80 px-2.5 text-xs font-medium text-stone-700 transition hover:bg-stone-100 disabled:cursor-default disabled:opacity-60 dark:border-stone-600 dark:bg-stone-900/40 dark:text-stone-200 dark:hover:bg-stone-800"
+            className="inline-flex h-8 shrink-0 items-center rounded-full border border-zinc-300 bg-zinc-50/80 px-2.5 text-xs font-medium text-zinc-700 transition hover:bg-zinc-100 disabled:cursor-default disabled:opacity-60 dark:border-zinc-600 dark:bg-zinc-900/40 dark:text-zinc-200 dark:hover:bg-zinc-800"
         >
             {loading ? "签到中" : checkedIn ? "已签到" : "每日签到"}
         </button>

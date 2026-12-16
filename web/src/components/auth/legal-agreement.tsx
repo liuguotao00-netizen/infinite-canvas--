@@ -12,10 +12,10 @@ export type AuthLegalLinks = {
 
 export function LegalAgreementLabel({ legal }: { legal?: AuthLegalLinks }) {
     return (
-        <span className="text-sm leading-relaxed text-stone-600 dark:text-stone-400">
+        <span className="text-sm leading-relaxed text-zinc-600 dark:text-zinc-400">
             我已阅读并同意
             {legal?.termsUrl ? (
-                <Link href={legal.termsUrl} target="_blank" className="mx-1 text-stone-800 underline-offset-2 hover:underline dark:text-stone-200" onClick={(event) => event.stopPropagation()}>
+                <Link href={legal.termsUrl} target="_blank" className="mx-1 text-zinc-800 underline-offset-2 hover:underline dark:text-zinc-200" onClick={(event) => event.stopPropagation()}>
                     用户协议
                 </Link>
             ) : (
@@ -23,7 +23,7 @@ export function LegalAgreementLabel({ legal }: { legal?: AuthLegalLinks }) {
             )}
             与
             {legal?.privacyUrl ? (
-                <Link href={legal.privacyUrl} target="_blank" className="mx-1 text-stone-800 underline-offset-2 hover:underline dark:text-stone-200" onClick={(event) => event.stopPropagation()}>
+                <Link href={legal.privacyUrl} target="_blank" className="mx-1 text-zinc-800 underline-offset-2 hover:underline dark:text-zinc-200" onClick={(event) => event.stopPropagation()}>
                     隐私政策
                 </Link>
             ) : (

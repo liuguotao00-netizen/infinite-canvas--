@@ -60,7 +60,7 @@ export function HomeBannerSection({ token, value, onSaved }: HomeBannerSectionPr
                             <Flex align="center" gap={6}>
                                 <span>首页走马灯</span>
                                 <Tooltip title="图片可填写站内路径（如 /banners/xxx.webp）或完整图片地址；关闭的条目不会展示">
-                                    <ExclamationCircleOutlined className="cursor-help text-stone-400" />
+                                    <ExclamationCircleOutlined className="cursor-help text-zinc-400" />
                                 </Tooltip>
                             </Flex>
                         }
@@ -150,7 +150,7 @@ export function HomeBannerSection({ token, value, onSaved }: HomeBannerSectionPr
 function BannerImagePreview({ form, name }: { form: FormInstance<{ homeBanners: AdminSiteHomeBanner[] }>; name: number }) {
     const imageUrl = Form.useWatch(["homeBanners", name, "imageUrl"], form) as string | undefined;
     if (!imageUrl) {
-        return <div className="flex h-14 w-24 items-center justify-center rounded border border-dashed border-stone-300 text-xs text-stone-400 dark:border-stone-700">暂无预览</div>;
+        return <div className="flex h-14 w-24 items-center justify-center rounded border border-dashed border-zinc-300 text-xs text-zinc-400 dark:border-zinc-700">暂无预览</div>;
     }
-    return <img src={imageUrl} alt="" className="h-14 w-24 rounded border border-stone-200 object-cover dark:border-stone-700" />;
+    return <img src={imageUrl} alt="" className="h-14 w-24 rounded border border-zinc-200 object-cover dark:border-zinc-700" />;
 }

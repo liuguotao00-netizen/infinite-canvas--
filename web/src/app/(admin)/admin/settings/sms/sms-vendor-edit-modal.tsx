@@ -35,7 +35,7 @@ export function SmsVendorEditModal({ open, vendor, initialValues, onCancel, onSa
                 <span className="inline-flex items-center gap-2">
                     配置{SMS_VENDOR_LABELS[vendor]}短信
                     <Tooltip title="修改后需点击页面右上角「保存短信设置」才会生效；密钥留空表示不修改已保存值。">
-                        <QuestionCircleOutlined className="cursor-help text-sm font-normal text-stone-400" />
+                        <QuestionCircleOutlined className="cursor-help text-sm font-normal text-zinc-400" />
                     </Tooltip>
                 </span>
             }

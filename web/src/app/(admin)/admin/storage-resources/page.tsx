@@ -205,7 +205,7 @@ export default function AdminStorageResourcesPage() {
                         <div className="truncate font-medium" title={item.objectKey || item.id}>
                             {name || item.id}
                         </div>
-                        {name ? <div className="truncate text-xs text-stone-500">{item.id}</div> : null}
+                        {name ? <div className="truncate text-xs text-zinc-500">{item.id}</div> : null}
                     </div>
                 );
             },
@@ -225,7 +225,7 @@ export default function AdminStorageResourcesPage() {
                 return (
                     <div className="min-w-0">
                         <div className="truncate">{name || id || "-"}</div>
-                        {name && id ? <div className="truncate text-xs text-stone-500">{id}</div> : null}
+                        {name && id ? <div className="truncate text-xs text-zinc-500">{id}</div> : null}
                     </div>
                 );
             },
@@ -370,11 +370,11 @@ function DeleteBlockedSummary({ blocked }: { blocked: Array<{ id: string; reason
     return (
         <div className="max-h-72 space-y-3 overflow-y-auto pr-1 text-sm">
             {blocked.map((item) => (
-                <div key={item.id} className="rounded-md border border-stone-200 px-3 py-2 dark:border-stone-700">
-                    <div className="break-all text-stone-700 dark:text-stone-200">{item.id}</div>
-                    {item.reason ? <div className="mt-1 text-stone-500">{item.reason}</div> : null}
+                <div key={item.id} className="rounded-md border border-zinc-200 px-3 py-2 dark:border-zinc-700">
+                    <div className="break-all text-zinc-700 dark:text-zinc-200">{item.id}</div>
+                    {item.reason ? <div className="mt-1 text-zinc-500">{item.reason}</div> : null}
                     {(item.references || []).length > 0 ? (
-                        <div className="mt-1 text-xs text-stone-400">
+                        <div className="mt-1 text-xs text-zinc-400">
                             {(item.references || [])
                                 .slice(0, 4)
                                 .map((reference) => `${reference.kind || "引用"}「${reference.title || reference.id || ""}」`)
@@ -392,7 +392,7 @@ function ResourcePreview({ resource }: { resource: AdminStorageObject }) {
     const url = resourceFileUrl(resource);
     const mime = resource.mimeType || "";
     const kind = resource.kind || "";
-    if (!url) return <div className="py-10 text-center text-sm text-stone-500">没有可预览的地址。</div>;
+    if (!url) return <div className="py-10 text-center text-sm text-zinc-500">没有可预览的地址。</div>;
     if (kind === "image" || mime.startsWith("image/")) return <img className="mx-auto max-h-[65vh] max-w-full object-contain" src={url} alt={fileName(resource.objectKey) || "资源预览"} />;
     if (kind === "video" || mime.startsWith("video/")) return <video className="mx-auto max-h-[65vh] max-w-full bg-black" src={url} controls playsInline />;
     if (kind === "audio" || mime.startsWith("audio/")) {
@@ -402,7 +402,7 @@ function ResourcePreview({ resource }: { resource: AdminStorageObject }) {
             </div>
         );
     }
-    return <div className="rounded-md border border-stone-200 px-5 py-10 text-center text-sm text-stone-500 dark:border-stone-700">该文件类型不支持内嵌预览，请下载后查看。</div>;
+    return <div className="rounded-md border border-zinc-200 px-5 py-10 text-center text-sm text-zinc-500 dark:border-zinc-700">该文件类型不支持内嵌预览，请下载后查看。</div>;
 }
 
 function OffloadAlert({ offload, pending, failed }: { offload?: AdminStorageStats["offload"]; pending: number; failed: number }) {

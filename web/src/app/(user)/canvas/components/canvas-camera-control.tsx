@@ -106,7 +106,7 @@ export function CanvasCameraControl({ value, onChange, buttonClassName }: Canvas
             background: theme.toolbar.panel,
             border: "1px solid " + theme.toolbar.border,
             borderRadius: 18,
-            boxShadow: "0 18px 54px rgba(28, 25, 23, 0.16)",
+            boxShadow: "0 18px 54px rgba(24, 24, 27, 0.16)",
             color: theme.node.text,
         } as const
         : undefined;

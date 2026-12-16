@@ -5,11 +5,11 @@
     font-size: 1.5rem;
     font-weight: 600;
     line-height: 1.3;
-    color: #0c0a09;
+    color: #09090b;
 }
 
 .dark .assets-library-page .assets-page-title {
-    color: #fafaf9;
+    color: #fafafa;
 }
 
 .assets-library-page .collection-toolbar {
@@ -116,11 +116,11 @@
 .assets-library-page .collection-filter-label {
     font-size: 0.75rem;
     font-weight: 600;
-    color: #78716c;
+    color: #71717a;
 }
 
 .dark .assets-library-page .collection-filter-label {
-    color: #a8a29e;
+    color: #a1a1aa;
 }
 
 .assets-library-page .collection-filter-options {
@@ -147,14 +147,14 @@
     border: 0;
     border-radius: 8px;
     background: transparent;
-    color: #57534e;
+    color: #52525b;
     font-size: 0.8125rem;
     cursor: pointer;
     transition: background-color 0.15s ease, color 0.15s ease;
 }
 
 .dark .assets-library-page .assets-filter-item {
-    color: #d6d3d1;
+    color: #d4d4d8;
 }
 
 @media (min-width: 1024px) {
@@ -164,24 +164,24 @@
 }
 
 .assets-library-page .assets-filter-item:hover {
-    background: rgba(28, 25, 23, 0.06);
-    color: #1c1917;
+    background: rgba(24, 24, 27, 0.06);
+    color: #18181b;
 }
 
 .dark .assets-library-page .assets-filter-item:hover {
     background: rgba(255, 255, 255, 0.08);
-    color: #fafaf9;
+    color: #fafafa;
 }
 
 .assets-library-page .assets-filter-item.is-active {
-    background: #1c1917;
-    color: #fafaf9;
+    background: #18181b;
+    color: #fafafa;
     font-weight: 600;
 }
 
 .dark .assets-library-page .assets-filter-item.is-active {
-    background: #fafaf9;
-    color: #0c0a09;
+    background: #fafafa;
+    color: #09090b;
 }
 
 .assets-library-page .assets-filter-item-label {
@@ -199,7 +199,7 @@
     place-items: center;
     padding: 0 5px;
     border-radius: 999px;
-    background: rgba(28, 25, 23, 0.08);
+    background: rgba(24, 24, 27, 0.08);
     font-size: 0.6875rem;
     font-variant-numeric: tabular-nums;
 }
@@ -210,7 +210,7 @@
 }
 
 .dark .assets-library-page .assets-filter-item.is-active .assets-filter-count {
-    background: rgba(12, 10, 9, 0.12);
+    background: rgba(9, 9, 11, 0.12);
 }
 
 .assets-library-page .assets-library-main {
@@ -237,7 +237,7 @@
     display: flex;
     flex-direction: column;
     overflow: hidden;
-    border: 1px solid #e7e5e4;
+    border: 1px solid #e4e4e7;
     border-radius: 12px;
     background: #fff;
     box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
@@ -245,8 +245,8 @@
 }
 
 .dark .assets-library-page .asset-library-card {
-    border-color: #292524;
-    background: #0c0a09;
+    border-color: #27272a;
+    background: #09090b;
 }
 
 .assets-library-page .asset-library-card:hover {
@@ -256,9 +256,9 @@
 .assets-library-page .asset-library-card-media {
     aspect-ratio: 4 / 3;
     overflow: hidden;
-    background: #f5f5f4;
+    background: #f4f4f5;
 }
 
 .dark .assets-library-page .asset-library-card-media {
-    background: #1c1917;
+    background: #18181b;
 }

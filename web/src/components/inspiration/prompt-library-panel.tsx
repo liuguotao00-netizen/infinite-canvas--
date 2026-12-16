@@ -77,7 +77,7 @@ export function PromptLibraryPanel({
                 <>
                     <div className="grid gap-3 text-left">
                         <div className="grid gap-2 sm:grid-cols-[56px_minmax(0,1fr)] sm:items-start">
-                            <div className="pt-2 text-xs font-medium text-stone-500 dark:text-stone-400">分类</div>
+                            <div className="pt-2 text-xs font-medium text-zinc-500 dark:text-zinc-400">分类</div>
                             <div className="flex flex-wrap gap-2">
                                 {promptCategoryOptions.map((category) => (
                                     <Tag.CheckableTag
@@ -93,7 +93,7 @@ export function PromptLibraryPanel({
                             </div>
                         </div>
                         <div className="grid gap-2 sm:grid-cols-[56px_minmax(0,1fr)] sm:items-start">
-                            <div className="pt-2 text-xs font-medium text-stone-500 dark:text-stone-400">标签</div>
+                            <div className="pt-2 text-xs font-medium text-zinc-500 dark:text-zinc-400">标签</div>
                             <div className="thin-scrollbar flex max-h-[112px] flex-wrap gap-2 overflow-y-auto pr-1">
                                 {promptTags.map((tag) => (
                                     <Tag.CheckableTag
@@ -124,7 +124,7 @@ export function PromptLibraryPanel({
                         ))}
                     </div>
                     {promptItems.length === 0 ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有找到匹配的提示词" className="py-16" /> : null}
-                    <div className="text-center text-xs text-stone-500 dark:text-stone-400">
+                    <div className="text-center text-xs text-zinc-500 dark:text-zinc-400">
                         {query.isFetchingNextPage ? "加载中..." : query.hasNextPage ? "继续向下滚动加载更多" : promptItems.length > 0 ? "已经到底了" : null}
                     </div>
                 </>

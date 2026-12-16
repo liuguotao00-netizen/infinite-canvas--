@@ -105,7 +105,7 @@ export default function UserPluginsPage() {
                 <Space>
                     <Input
                         allowClear
-                        prefix={<Search className="size-4 text-stone-400" />}
+                        prefix={<Search className="size-4 text-zinc-400" />}
                         placeholder="搜索插件"
                         value={search}
                         onChange={(e) => setSearch(e.target.value)}
@@ -113,7 +113,7 @@ export default function UserPluginsPage() {
                     />
                     <button
                         type="button"
-                        className="inline-flex items-center gap-1 rounded-md border border-stone-200 px-3 py-1.5 text-sm dark:border-stone-700"
+                        className="inline-flex items-center gap-1 rounded-md border border-zinc-200 px-3 py-1.5 text-sm dark:border-zinc-700"
                         onClick={() => void load()}
                         disabled={loading}
                     >
@@ -169,13 +169,13 @@ function PluginConfigFields({ pluginId, fields }: { pluginId: string; fields: Pl
     const config = usePluginStore((state) => state.installations.find((item) => item.manifest.id === pluginId)?.config || {});
     const updateConfig = usePluginStore((state) => state.updateConfig);
     return (
-        <div className="mt-3 space-y-2 border-t border-stone-100 pt-3 dark:border-stone-800">
+        <div className="mt-3 space-y-2 border-t border-zinc-100 pt-3 dark:border-zinc-800">
             {fields.map((field) => {
                 const value = config[field.name] ?? field.default;
                 if (field.type === "boolean") {
                     return (
                         <div key={field.name} className="flex items-center justify-between gap-2">
-                            <span className="text-xs text-stone-500">{field.label || field.name}</span>
+                            <span className="text-xs text-zinc-500">{field.label || field.name}</span>
                             <Switch
                                 size="small"
                                 checked={value === true || value === "true"}
@@ -186,7 +186,7 @@ function PluginConfigFields({ pluginId, fields }: { pluginId: string; fields: Pl
                 }
                 return (
                     <div key={field.name}>
-                        <div className="mb-1 text-xs text-stone-500">{field.label || field.name}</div>
+                        <div className="mb-1 text-xs text-zinc-500">{field.label || field.name}</div>
                         <Input
                             size="small"
                             type={field.type === "number" ? "number" : "text"}

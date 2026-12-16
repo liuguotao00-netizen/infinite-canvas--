@@ -23,7 +23,7 @@ export default function InspirationPage() {
     };
 
     return (
-        <div className="flex h-full flex-col overflow-hidden bg-background text-stone-950 dark:text-stone-50">
+        <div className="flex h-full flex-col overflow-hidden bg-background text-zinc-950 dark:text-zinc-50">
             <div
                 className="hover-scrollbar min-h-0 flex-1 overflow-y-auto bg-background bg-[radial-gradient(#e5e7eb_1px,transparent_1px)] [background-size:16px_16px] dark:bg-[radial-gradient(rgba(245,245,244,.16)_1px,transparent_1px)]"
                 onScroll={(event) => {
@@ -46,7 +46,7 @@ export default function InspirationPage() {
                             size="large"
                             allowClear
                             className="w-full"
-                            prefix={<Search className="size-4 text-stone-400" />}
+                            prefix={<Search className="size-4 text-zinc-400" />}
                             value={searchDraft}
                             placeholder="搜索提示词或工作流，按 Enter"
                             onChange={(event) => {

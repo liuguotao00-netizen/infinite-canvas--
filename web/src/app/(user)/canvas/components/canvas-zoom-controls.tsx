@@ -15,7 +15,7 @@ export function CanvasZoomControls({ scale, onScaleChange }: CanvasZoomControlsP
         background: theme.toolbar.panel,
         borderColor: theme.toolbar.border,
         color: theme.toolbar.item,
-        boxShadow: colorTheme === "dark" ? "0 18px 45px rgba(0,0,0,.32)" : "0 16px 40px rgba(28,25,23,.12)",
+        boxShadow: colorTheme === "dark" ? "0 18px 45px rgba(0,0,0,.32)" : "0 16px 40px rgba(24,24,27,.12)",
     };
 
     return (

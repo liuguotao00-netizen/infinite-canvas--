@@ -36,14 +36,14 @@ export function WalletHistoryRow({ entry }: Props) {
     const amount = ledgerAmount(entry);
 
     return (
-        <article className="flex flex-wrap items-start justify-between gap-2 border-b border-stone-200 py-3 dark:border-stone-800">
+        <article className="flex flex-wrap items-start justify-between gap-2 border-b border-zinc-200 py-3 dark:border-zinc-800">
             <div className="min-w-0 flex-1">
                 <Typography.Text strong>{title}</Typography.Text>
                 {descriptionParts.length > 0 ? (
-                    <div className="mt-0.5 text-xs text-stone-500 dark:text-stone-400">{descriptionParts.join(" · ")}</div>
+                    <div className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">{descriptionParts.join(" · ")}</div>
                 ) : null}
             </div>
-            <time className="shrink-0 text-xs text-stone-500" dateTime={entry.createdAt}>
+            <time className="shrink-0 text-xs text-zinc-500" dateTime={entry.createdAt}>
                 {dayjs(entry.createdAt).format("YYYY-MM-DD HH:mm:ss")}
             </time>
             {!billing ? (

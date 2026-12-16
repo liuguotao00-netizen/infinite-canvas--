@@ -108,10 +108,10 @@ export function ResultsPanel({
     }, [logs, results]);
 
     return (
-        <div className={`thin-scrollbar rounded-lg border border-stone-200 bg-card p-4 shadow-sm dark:border-stone-800 lg:min-h-0 lg:overflow-y-auto lg:p-5 ${className}`}>
+        <div className={`thin-scrollbar rounded-lg border border-zinc-200 bg-card p-4 shadow-sm dark:border-zinc-800 lg:min-h-0 lg:overflow-y-auto lg:p-5 ${className}`}>
             <div className="mb-4 flex items-center justify-between gap-3">
                 <div className="flex min-w-0 items-center gap-2">
-                    <History className="size-4 text-stone-400" />
+                    <History className="size-4 text-zinc-400" />
                     <h2 className="truncate text-xl font-semibold">{activeCategory ? activeCategory.name : "全部结果"}</h2>
                     <Tag className="m-0">{totalCount}</Tag>
                     {pendingCount ? <Tag className="m-0 px-2 py-1">{pendingCount} 个生成中</Tag> : null}
@@ -122,7 +122,7 @@ export function ResultsPanel({
                             返回分类
                         </Button>
                     ) : null}
-                    <div className="flex shrink-0 rounded-lg border border-stone-200 bg-stone-50 p-1 dark:border-stone-800 dark:bg-stone-900">
+                    <div className="flex shrink-0 rounded-lg border border-zinc-200 bg-zinc-50 p-1 dark:border-zinc-800 dark:bg-zinc-900">
                         <Button
                             size="small"
                             type={resultViewMode === "all" ? "primary" : "text"}
@@ -204,8 +204,8 @@ export function ResultsPanel({
                     ))}
                 </div>
             ) : (
-                <div className="flex min-h-[320px] flex-col items-center justify-center rounded-lg border border-dashed border-stone-300 text-center dark:border-stone-700 lg:min-h-[560px]">
-                    <ImagePlus className="mb-4 size-11 text-stone-400" />
+                <div className="flex min-h-[320px] flex-col items-center justify-center rounded-lg border border-dashed border-zinc-300 text-center dark:border-zinc-700 lg:min-h-[560px]">
+                    <ImagePlus className="mb-4 size-11 text-zinc-400" />
                     <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="还没有生成图片" />
                 </div>
             )}
@@ -245,7 +245,7 @@ export function CategoryCard({
     };
 
     return (
-        <div className="group relative min-h-[360px] overflow-hidden rounded-lg border border-stone-200 bg-stone-100/60 dark:border-stone-800 dark:bg-stone-900/60 sm:min-h-[420px]">
+        <div className="group relative min-h-[360px] overflow-hidden rounded-lg border border-zinc-200 bg-zinc-100/60 dark:border-zinc-800 dark:bg-zinc-900/60 sm:min-h-[420px]">
             <button type="button" className="absolute inset-0 z-0 text-left" onClick={onOpen} aria-label={`打开分类 ${category.name}`} />
             <div className="pointer-events-none absolute inset-0 overflow-hidden">
                 {images.length ? (
@@ -255,7 +255,7 @@ export function CategoryCard({
                                 key={`${image.id}-${index}`}
                                 src={previewUrlFor(`image-result:${image.id}`, image.storageKey || image.dataUrl) || image.dataUrl}
                                 alt=""
-                                className={`${images.length === 1 ? "inset-0 size-full rounded-none border-0" : "h-[92%] w-[86%] rounded-lg border border-white/80 dark:border-stone-900"} absolute object-cover shadow-xl transition-transform duration-200 group-hover:scale-[1.02]`}
+                                className={`${images.length === 1 ? "inset-0 size-full rounded-none border-0" : "h-[92%] w-[86%] rounded-lg border border-white/80 dark:border-zinc-900"} absolute object-cover shadow-xl transition-transform duration-200 group-hover:scale-[1.02]`}
                                 style={{
                                     left: images.length === 1 ? 0 : `${3 + index * 4}%`,
                                     top: images.length === 1 ? 0 : `${4 + index * 3}%`,
@@ -266,7 +266,7 @@ export function CategoryCard({
                         ))}
                     </>
                 ) : (
-                    <div className="flex size-full items-center justify-center text-sm text-stone-500">暂无图片</div>
+                    <div className="flex size-full items-center justify-center text-sm text-zinc-500">暂无图片</div>
                 )}
             </div>
             <div className="absolute inset-x-0 bottom-0 z-10 bg-gradient-to-t from-black/80 via-black/45 to-transparent p-3 pt-10 text-white">
@@ -302,8 +302,8 @@ export function ResultImageCard({
     onSaveAsset: (image: GeneratedImage, index: number) => void;
 }) {
     return (
-        <div className="overflow-hidden rounded-lg border border-stone-200 bg-background dark:border-stone-800">
-            <div className="relative aspect-[4/3] bg-stone-100 dark:bg-stone-900">
+        <div className="overflow-hidden rounded-lg border border-zinc-200 bg-background dark:border-zinc-800">
+            <div className="relative aspect-[4/3] bg-zinc-100 dark:bg-zinc-900">
                 <div className="absolute right-1.5 top-1.5 z-10 flex gap-1">
                     <Tag className="m-0 text-[10px]" color={resourceStorageTagColor(image.storageKey)} title={resourceStorageTitle(image.storageKey)}>
                         {resourceStorageLabel(image.storageKey)}
@@ -316,8 +316,8 @@ export function ResultImageCard({
                 <Image src={previewUrlFor(`image-result:${image.id}`, image.storageKey || image.dataUrl) || image.dataUrl} preview={{ src: image.dataUrl }} alt={`生成结果 ${index + 1}`} className="aspect-[4/3] object-cover" />
             </div>
             <TaskInfo result={result} onCopyPrompt={onCopyPrompt} />
-            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-2 border-t border-stone-200 px-2.5 py-2 dark:border-stone-800">
-                <div className="flex min-w-0 flex-wrap gap-x-1.5 gap-y-1 text-[10px] text-stone-500 dark:text-stone-400">
+            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-2 border-t border-zinc-200 px-2.5 py-2 dark:border-zinc-800">
+                <div className="flex min-w-0 flex-wrap gap-x-1.5 gap-y-1 text-[10px] text-zinc-500 dark:text-zinc-400">
                     <span>
                         {image.width}x{image.height}
                     </span>
@@ -336,7 +336,7 @@ export function ResultImageCard({
 
 export function PendingImageCard({ result, now, onCopyPrompt }: { result: GenerationResult; now: number; onCopyPrompt: (text: string) => void | Promise<void> }) {
     return (
-        <div className="overflow-hidden rounded-lg border border-dashed border-stone-300 bg-stone-50 dark:border-stone-700 dark:bg-stone-900">
+        <div className="overflow-hidden rounded-lg border border-dashed border-zinc-300 bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900">
             <div className="relative aspect-[4/3]">
                 <div
                     className="absolute inset-0 opacity-60"
@@ -345,10 +345,10 @@ export function PendingImageCard({ result, now, onCopyPrompt }: { result: Genera
                         backgroundSize: "16px 16px",
                     }}
                 />
-                <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-sm text-stone-500 dark:text-stone-400">
+                <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-sm text-zinc-500 dark:text-zinc-400">
                     <LoaderCircle className="size-6 animate-spin" />
                     <span>生成中</span>
-                    <span className="rounded-full bg-white/80 px-2 py-1 text-xs text-stone-600 shadow-sm dark:bg-stone-950/70 dark:text-stone-300">{formatDuration(Math.max(0, now - result.createdAt))}</span>
+                    <span className="rounded-full bg-white/80 px-2 py-1 text-xs text-zinc-600 shadow-sm dark:bg-zinc-950/70 dark:text-zinc-300">{formatDuration(Math.max(0, now - result.createdAt))}</span>
                 </div>
             </div>
             <TaskInfo result={{ ...result, durationMs: Math.max(0, now - result.createdAt) }} onCopyPrompt={onCopyPrompt} />
@@ -379,7 +379,7 @@ export function FailedImageCard({ result, error, onCopyPrompt, onRetry }: { resu
                 </Button>
             </div>
             <Modal title="失败详情" open={detailOpen} width={760} onCancel={() => setDetailOpen(false)} footer={null}>
-                <pre className="max-h-[60vh] overflow-auto whitespace-pre-wrap rounded-md bg-stone-950 p-3 text-xs text-stone-100">{detail}</pre>
+                <pre className="max-h-[60vh] overflow-auto whitespace-pre-wrap rounded-md bg-zinc-950 p-3 text-xs text-zinc-100">{detail}</pre>
             </Modal>
         </div>
     );
@@ -389,9 +389,9 @@ export function TaskInfo({ result, error, onCopyPrompt }: { result: GenerationRe
     const [expanded, setExpanded] = useState(false);
 
     return (
-        <div className="space-y-2 border-t border-stone-200 px-3 py-2.5 text-xs text-stone-500 dark:border-stone-800 dark:text-stone-400">
-            <div className="rounded-md bg-stone-50 p-2 dark:bg-stone-900">
-                <div className={`${expanded ? "" : "line-clamp-2"} whitespace-pre-wrap text-stone-700 dark:text-stone-200`}>{result.prompt}</div>
+        <div className="space-y-2 border-t border-zinc-200 px-3 py-2.5 text-xs text-zinc-500 dark:border-zinc-800 dark:text-zinc-400">
+            <div className="rounded-md bg-zinc-50 p-2 dark:bg-zinc-900">
+                <div className={`${expanded ? "" : "line-clamp-2"} whitespace-pre-wrap text-zinc-700 dark:text-zinc-200`}>{result.prompt}</div>
                 <div className="mt-2 flex justify-end gap-1">
                     <Button size="small" type="text" icon={<Copy className="size-3.5" />} onClick={() => void onCopyPrompt(result.prompt)}>
                         复制
@@ -487,9 +487,9 @@ export function HistoryLogCard({
     }, [categoryOpen]);
 
     return (
-        <div className={`overflow-hidden rounded-lg border bg-background dark:bg-stone-950 ${active ? "border-stone-900 dark:border-stone-100" : "border-stone-200 dark:border-stone-800"}`}>
-            <div className="relative aspect-[4/3] bg-stone-100 dark:bg-stone-900">
-                <div className="absolute left-1.5 top-1.5 z-10 flex items-center gap-1 rounded-md bg-white/85 px-1.5 py-1 shadow-sm dark:bg-stone-950/80">
+        <div className={`overflow-hidden rounded-lg border bg-background dark:bg-zinc-950 ${active ? "border-zinc-900 dark:border-zinc-100" : "border-zinc-200 dark:border-zinc-800"}`}>
+            <div className="relative aspect-[4/3] bg-zinc-100 dark:bg-zinc-900">
+                <div className="absolute left-1.5 top-1.5 z-10 flex items-center gap-1 rounded-md bg-white/85 px-1.5 py-1 shadow-sm dark:bg-zinc-950/80">
                     <Checkbox checked={selected} onChange={(event) => onSelectedChange(event.target.checked)} />
                     {selected ? <Button size="small" danger type="text" icon={<Trash2 className="size-3.5" />} onClick={onDelete} /> : null}
                 </div>
@@ -519,15 +519,15 @@ export function HistoryLogCard({
                                 key={image.id}
                                 src={previewUrlFor(`image-result:${image.id}`, image.storageKey || image.dataUrl) || image.dataUrl}
                                 alt=""
-                                className="size-8 shrink-0 rounded border border-white/80 object-cover shadow-sm dark:border-stone-900/80"
+                                className="size-8 shrink-0 rounded border border-white/80 object-cover shadow-sm dark:border-zinc-900/80"
                             />
                         ))}
                     </div>
                 ) : null}
                 <ReferenceThumbnailOverlay references={log.references} className="bottom-1.5 right-1.5" />
             </div>
-            <div className="space-y-2 border-t border-stone-200 p-2.5 text-xs dark:border-stone-800">
-                <div className={`${expanded ? "" : "line-clamp-2"} whitespace-pre-wrap text-stone-700 dark:text-stone-200`}>{log.prompt}</div>
+            <div className="space-y-2 border-t border-zinc-200 p-2.5 text-xs dark:border-zinc-800">
+                <div className={`${expanded ? "" : "line-clamp-2"} whitespace-pre-wrap text-zinc-700 dark:text-zinc-200`}>{log.prompt}</div>
                 <div className="flex items-center justify-end gap-1">
                     <Button size="small" type="text" icon={<Copy className="size-3.5" />} onClick={() => closeThen(() => void onCopyPrompt(log.prompt))}>
                         复制
@@ -568,7 +568,7 @@ export function HistoryLogCard({
                     </div>
                 ) : null}
             </div>
-            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-2 border-t border-stone-200 px-2.5 py-2 dark:border-stone-800">
+            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-2 border-t border-zinc-200 px-2.5 py-2 dark:border-zinc-800">
                 <div ref={categoryMenuRef} className="relative flex flex-wrap gap-1 2xl:w-full 2xl:flex-nowrap 2xl:[&>.ant-btn]:!gap-1 2xl:[&>.ant-btn]:!px-1">
                     <Button size="small" onClick={() => closeThen(onPreview)}>
                         载入
@@ -585,17 +585,17 @@ export function HistoryLogCard({
                         分类
                     </Button>
                     {categoryOpen ? (
-                        <div className="absolute bottom-full left-0 z-20 mb-2 w-56 rounded-lg border border-stone-200 bg-background p-2 shadow-xl dark:border-stone-800 dark:bg-stone-950">
+                        <div className="absolute bottom-full left-0 z-20 mb-2 w-56 rounded-lg border border-zinc-200 bg-background p-2 shadow-xl dark:border-zinc-800 dark:bg-zinc-950">
                             <div className="max-h-44 space-y-1 overflow-y-auto">
                                 {categories.map((category) => (
-                                    <label key={category.id} className="flex cursor-pointer items-center gap-2 rounded px-2 py-1 text-xs hover:bg-stone-100 dark:hover:bg-stone-900">
+                                    <label key={category.id} className="flex cursor-pointer items-center gap-2 rounded px-2 py-1 text-xs hover:bg-zinc-100 dark:hover:bg-zinc-900">
                                         <Checkbox checked={log.categoryIds.includes(category.id)} onChange={() => closeThen(() => onToggleCategory(category.id))} />
                                         <span className="truncate">{category.name}</span>
                                     </label>
                                 ))}
-                                {!categories.length ? <div className="px-2 py-3 text-center text-xs text-stone-500">暂无分类</div> : null}
+                                {!categories.length ? <div className="px-2 py-3 text-center text-xs text-zinc-500">暂无分类</div> : null}
                             </div>
-                            <div className="mt-2 flex gap-1 border-t border-stone-200 pt-2 dark:border-stone-800">
+                            <div className="mt-2 flex gap-1 border-t border-zinc-200 pt-2 dark:border-zinc-800">
                                 <Input size="small" value={categoryName} placeholder="新分类" onChange={(event) => setCategoryName(event.target.value)} onPressEnter={() => void createCategory()} />
                                 <Button size="small" icon={<Plus className="size-3.5" />} onClick={() => void createCategory()} />
                             </div>
@@ -614,7 +614,7 @@ export function HistoryLogCard({
                 ) : null}
             </div>
             <Modal title="失败详情" open={detailOpen} width={760} onCancel={() => setDetailOpen(false)} footer={null}>
-                <pre className="max-h-[60vh] overflow-auto whitespace-pre-wrap rounded-md bg-stone-950 p-3 text-xs text-stone-100">{log.errorDetails?.[0] || log.errors[0] || "没有详情"}</pre>
+                <pre className="max-h-[60vh] overflow-auto whitespace-pre-wrap rounded-md bg-zinc-950 p-3 text-xs text-zinc-100">{log.errorDetails?.[0] || log.errors[0] || "没有详情"}</pre>
             </Modal>
         </div>
     );

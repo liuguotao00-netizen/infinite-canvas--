@@ -292,8 +292,8 @@ export function RechargeView({ compact = false, initialTab = "credits" }: Rechar
             {!compact ? (
                 <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
                     <div className="min-w-0">
-                        <h1 className="m-0 text-xl font-semibold tracking-tight text-stone-950 dark:text-stone-100">充值中心</h1>
-                        <p className="mt-1 mb-0 text-sm text-stone-500 dark:text-stone-400">算力、存储扩容与会员，扫码支付即时到账</p>
+                        <h1 className="m-0 text-xl font-semibold tracking-tight text-zinc-950 dark:text-zinc-100">充值中心</h1>
+                        <p className="mt-1 mb-0 text-sm text-zinc-500 dark:text-zinc-400">算力、存储扩容与会员，扫码支付即时到账</p>
                     </div>
                     {tab === "credits" ? (
                         <div className="flex min-w-[240px] gap-2">
@@ -307,8 +307,8 @@ export function RechargeView({ compact = false, initialTab = "credits" }: Rechar
             ) : (
                 <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
                     <div className="min-w-0">
-                        <div className="text-base font-semibold text-stone-950 dark:text-stone-100">充值中心</div>
-                        <div className="mt-1 text-xs text-stone-500">选择支付方式后扫码支付</div>
+                        <div className="text-base font-semibold text-zinc-950 dark:text-zinc-100">充值中心</div>
+                        <div className="mt-1 text-xs text-zinc-500">选择支付方式后扫码支付</div>
                     </div>
                     {tab === "credits" ? (
                         <div className="flex min-w-[240px] gap-2">
@@ -322,14 +322,14 @@ export function RechargeView({ compact = false, initialTab = "credits" }: Rechar
             )}
 
             {tabs.length > 1 ? (
-                <div className="mb-4 flex gap-1 rounded-lg border border-stone-200 bg-stone-50 p-1 dark:border-stone-800 dark:bg-stone-900">
+                <div className="mb-4 flex gap-1 rounded-lg border border-zinc-200 bg-zinc-50 p-1 dark:border-zinc-800 dark:bg-zinc-900">
                     {tabs.map((item) => (
                         <button
                             key={item.key}
                             type="button"
                             className={cn(
                                 "flex-1 rounded-md px-3 py-2 text-sm font-medium transition",
-                                tab === item.key ? "bg-white text-stone-950 shadow-sm dark:bg-stone-950 dark:text-stone-100" : "text-stone-500 hover:text-stone-800 dark:hover:text-stone-200",
+                                tab === item.key ? "bg-white text-zinc-950 shadow-sm dark:bg-zinc-950 dark:text-zinc-100" : "text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200",
                             )}
                             onClick={() => setTab(item.key)}
                         >
@@ -348,8 +348,8 @@ export function RechargeView({ compact = false, initialTab = "credits" }: Rechar
                             className={cn(
                                 "rounded-lg border px-3 py-2 text-sm transition",
                                 selectedPay?.key === option.key
-                                    ? "border-stone-900 bg-stone-900 text-white dark:border-stone-100 dark:bg-stone-100 dark:text-stone-950"
-                                    : "border-stone-200 bg-white text-stone-700 hover:border-stone-400 dark:border-stone-800 dark:bg-stone-950 dark:text-stone-300",
+                                    ? "border-zinc-900 bg-zinc-900 text-white dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-950"
+                                    : "border-zinc-200 bg-white text-zinc-700 hover:border-zinc-400 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-300",
                             )}
                             onClick={() => setSelectedPayKey(option.key)}
                         >
@@ -360,14 +360,14 @@ export function RechargeView({ compact = false, initialTab = "credits" }: Rechar
             ) : null}
 
             {tab === "membership" && membershipOpen ? (
-                <div className="mb-5 flex flex-wrap items-baseline gap-x-6 gap-y-1 rounded-xl border border-stone-200 bg-white px-5 py-4 text-sm dark:border-stone-800 dark:bg-stone-950">
+                <div className="mb-5 flex flex-wrap items-baseline gap-x-6 gap-y-1 rounded-xl border border-zinc-200 bg-white px-5 py-4 text-sm dark:border-zinc-800 dark:bg-zinc-950">
                     {membership?.endsAt ? (
-                        <div className="text-stone-950 dark:text-stone-100">
+                        <div className="text-zinc-950 dark:text-zinc-100">
                             当前会员
-                            <span className="text-stone-500 dark:text-stone-400">，至 {formatMembershipEndsAt(membership.endsAt)}</span>
+                            <span className="text-zinc-500 dark:text-zinc-400">，至 {formatMembershipEndsAt(membership.endsAt)}</span>
                         </div>
                     ) : (
-                        <div className="text-stone-500 dark:text-stone-400">尚未开通会员</div>
+                        <div className="text-zinc-500 dark:text-zinc-400">尚未开通会员</div>
                     )}
                 </div>
             ) : null}
@@ -414,7 +414,7 @@ export function RechargeView({ compact = false, initialTab = "credits" }: Rechar
                             detail: (
                                 <>
                                     <span className="font-medium tabular-nums">{formatStorageBytes(pkg.storageBytes)}</span>
-                                    <span className="text-stone-500">{pkg.storageDurationDays > 0 ? `${pkg.storageDurationDays} 天` : "永久"}</span>
+                                    <span className="text-zinc-500">{pkg.storageDurationDays > 0 ? `${pkg.storageDurationDays} 天` : "永久"}</span>
                                 </>
                             ),
                             footer: pkg.canPurchase === false ? SALE_STATUS_TEXT[pkg.saleStatus || ""] || "当前不可购买" : "购买后立即扩容账号文件容量",
@@ -443,7 +443,7 @@ export function RechargeView({ compact = false, initialTab = "credits" }: Rechar
                                 detail: (
                                     <>
                                         <span className="font-medium">{days > 0 ? `${days} 天` : "会员"}</span>
-                                        {pkg.membershipGroup ? <span className="text-stone-500">{pkg.membershipGroup}</span> : null}
+                                        {pkg.membershipGroup ? <span className="text-zinc-500">{pkg.membershipGroup}</span> : null}
                                     </>
                                 ),
                                 footer:
@@ -472,12 +472,12 @@ export function RechargeView({ compact = false, initialTab = "credits" }: Rechar
             >
                 {payModal ? (
                     <div className="flex flex-col items-center gap-4 py-2">
-                        <div className="text-center text-sm text-stone-600 dark:text-stone-300">
-                            <div className="font-medium text-stone-950 dark:text-stone-100">{payModal.productName}</div>
-                            <div className="mt-1 text-base font-semibold tabular-nums text-stone-950 dark:text-stone-100">{formatYuan(payModal.amountFen)}</div>
+                        <div className="text-center text-sm text-zinc-600 dark:text-zinc-300">
+                            <div className="font-medium text-zinc-950 dark:text-zinc-100">{payModal.productName}</div>
+                            <div className="mt-1 text-base font-semibold tabular-nums text-zinc-950 dark:text-zinc-100">{formatYuan(payModal.amountFen)}</div>
                         </div>
                         <QRCode value={payModal.qrCode} size={200} status={secondsLeft > 0 ? "active" : "expired"} />
-                        <p className="m-0 text-sm text-stone-500 dark:text-stone-400">{secondsLeft > 0 ? `二维码 ${formatQrCountdown(secondsLeft)} 内有效，请扫码支付` : "二维码已过期"}</p>
+                        <p className="m-0 text-sm text-zinc-500 dark:text-zinc-400">{secondsLeft > 0 ? `二维码 ${formatQrCountdown(secondsLeft)} 内有效，请扫码支付` : "二维码已过期"}</p>
                         {secondsLeft === 0 ? (
                             <Button type="primary" loading={refreshingQr} onClick={() => void refreshQr()}>
                                 刷新二维码
@@ -494,7 +494,7 @@ function StorageGrantSummary({ usage, loading, grants }: { usage: ReturnType<typ
     const active = grants.filter((grant) => storageGrantActive(grant));
     const shown = active.slice(0, 4);
     return (
-        <div className="rounded-xl border border-stone-200 bg-white px-5 py-4 dark:border-stone-800 dark:bg-stone-950">
+        <div className="rounded-xl border border-zinc-200 bg-white px-5 py-4 dark:border-zinc-800 dark:bg-zinc-950">
             <StorageCapacityBar
                 loading={loading}
                 usedBytes={usage?.bytes ?? 0}
@@ -506,7 +506,7 @@ function StorageGrantSummary({ usage, loading, grants }: { usage: ReturnType<typ
                 readOnlyAt={usage?.readOnlyAt}
             />
             {shown.length ? (
-                <ul className="mt-3 mb-0 space-y-1 text-xs text-stone-600 dark:text-stone-300" aria-label="生效中的扩容">
+                <ul className="mt-3 mb-0 space-y-1 text-xs text-zinc-600 dark:text-zinc-300" aria-label="生效中的扩容">
                     {shown.map((grant) => (
                         <li key={grant.id}>
                             +{formatStorageBytes(grant.bytes)} · {grant.expiresAt ? `${formatGrantDate(grant.expiresAt)} 到期` : "永久"} · {storageGrantSourceLabel(grant)}
@@ -515,7 +515,7 @@ function StorageGrantSummary({ usage, loading, grants }: { usage: ReturnType<typ
                     {active.length > 4 ? <li>另有 {active.length - 4} 条生效扩容</li> : null}
                 </ul>
             ) : (
-                <p className="mt-3 mb-0 text-xs text-stone-400">暂无生效中的扩容</p>
+                <p className="mt-3 mb-0 text-xs text-zinc-400">暂无生效中的扩容</p>
             )}
         </div>
     );
@@ -541,20 +541,20 @@ type GridItem = {
 
 function PackageGrid({ compact, empty, emptyText = "暂无可用商品", buyingId, items }: { compact: boolean; empty: boolean; emptyText?: string; buyingId: string | null; items: GridItem[] }) {
     if (empty) {
-        return <div className="rounded-xl border border-stone-200 bg-white px-5 py-10 text-center text-sm text-stone-500 dark:border-stone-800 dark:bg-stone-950 dark:text-stone-400">{emptyText}</div>;
+        return <div className="rounded-xl border border-zinc-200 bg-white px-5 py-10 text-center text-sm text-zinc-500 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-400">{emptyText}</div>;
     }
     return (
         <div className={cn("grid grid-cols-1 gap-4 sm:grid-cols-2", compact ? "lg:grid-cols-2" : "lg:grid-cols-4")}>
             {items.map((pkg) => {
                 return (
-                    <article key={pkg.id} className="relative flex h-full flex-col rounded-xl border border-stone-200 bg-white p-5 dark:border-stone-800 dark:bg-stone-950">
-                        <h2 className="m-0 text-base font-semibold text-stone-950 dark:text-stone-100">{pkg.name}</h2>
+                    <article key={pkg.id} className="relative flex h-full flex-col rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-zinc-950">
+                        <h2 className="m-0 text-base font-semibold text-zinc-950 dark:text-zinc-100">{pkg.name}</h2>
                         <div className="mt-4 flex items-baseline gap-2">
-                            <span className="text-2xl font-semibold tabular-nums tracking-tight text-stone-950 dark:text-stone-100">{formatYuan(pkg.amountFen)}</span>
+                            <span className="text-2xl font-semibold tabular-nums tracking-tight text-zinc-950 dark:text-zinc-100">{formatYuan(pkg.amountFen)}</span>
                         </div>
-                        <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-stone-700 dark:text-stone-300">{pkg.detail}</div>
-                        {pkg.marketingText ? <p className="mt-3 mb-0 flex-1 whitespace-pre-wrap text-xs leading-5 text-stone-500 dark:text-stone-400">{pkg.marketingText}</p> : <div className="flex-1" />}
-                        <p className="mt-3 mb-0 text-xs text-stone-400 dark:text-stone-500">{pkg.footer}</p>
+                        <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-zinc-700 dark:text-zinc-300">{pkg.detail}</div>
+                        {pkg.marketingText ? <p className="mt-3 mb-0 flex-1 whitespace-pre-wrap text-xs leading-5 text-zinc-500 dark:text-zinc-400">{pkg.marketingText}</p> : <div className="flex-1" />}
+                        <p className="mt-3 mb-0 text-xs text-zinc-400 dark:text-zinc-500">{pkg.footer}</p>
                         <Button
                             type="primary"
                             block

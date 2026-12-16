@@ -21,7 +21,7 @@ function FieldLabel({ title, tip }: { title: string; tip?: string }) {
         <Flex align="center" gap={6}>
             <span>{title}</span>
             <Tooltip title={tip}>
-                <QuestionCircleOutlined className="cursor-help text-sm font-normal text-stone-400" aria-label={`${title}说明`} />
+                <QuestionCircleOutlined className="cursor-help text-sm font-normal text-zinc-400" aria-label={`${title}说明`} />
             </Tooltip>
         </Flex>
     );

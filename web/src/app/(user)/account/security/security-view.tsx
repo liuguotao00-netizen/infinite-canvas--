@@ -231,7 +231,7 @@ export function SecurityView({
             ) : null}
 
             {showAccount ? (
-                <div className="rounded-xl border border-stone-200 bg-white px-5 dark:border-stone-800 dark:bg-stone-950">
+                <div className="rounded-xl border border-zinc-200 bg-white px-5 dark:border-zinc-800 dark:bg-zinc-950">
                     <SecurityRow label="昵称" value={user?.username || "-"} />
                     <SecurityRow
                         label="登录密码"
@@ -266,18 +266,18 @@ export function SecurityView({
             ) : null}
 
             {showSessions ? (
-                <div className="rounded-xl border border-stone-200 bg-white px-5 dark:border-stone-800 dark:bg-stone-950">
+                <div className="rounded-xl border border-zinc-200 bg-white px-5 dark:border-zinc-800 dark:bg-zinc-950">
                     {!hideTitle || showAccount ? (
-                        <div className="border-b border-stone-200 py-4 text-sm font-medium text-stone-950 dark:border-stone-800 dark:text-stone-100">登录记录</div>
+                        <div className="border-b border-zinc-200 py-4 text-sm font-medium text-zinc-950 dark:border-zinc-800 dark:text-zinc-100">登录记录</div>
                     ) : (
-                        <div className="mb-1 border-b border-stone-200 py-4 dark:border-stone-800">
-                            <div className="text-base font-semibold text-stone-950 dark:text-stone-100">登录记录</div>
-                            <div className="mt-1 text-xs text-stone-500">当前登录设备，可手动下线</div>
+                        <div className="mb-1 border-b border-zinc-200 py-4 dark:border-zinc-800">
+                            <div className="text-base font-semibold text-zinc-950 dark:text-zinc-100">登录记录</div>
+                            <div className="mt-1 text-xs text-zinc-500">当前登录设备，可手动下线</div>
                         </div>
                     )}
                     <Spin spinning={sessionsQuery.isLoading}>
                         {sessions.length === 0 && !sessionsQuery.isLoading ? (
-                            <div className="py-4 text-sm text-stone-500 dark:text-stone-400">暂无登录记录</div>
+                            <div className="py-4 text-sm text-zinc-500 dark:text-zinc-400">暂无登录记录</div>
                         ) : null}
                         {sessions.map((session) => {
                             const deviceLabel = session.deviceName || session.deviceId || "未知设备";

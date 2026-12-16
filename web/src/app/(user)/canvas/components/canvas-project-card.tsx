@@ -38,14 +38,14 @@ export function CanvasProjectCard({ project }: { project: CanvasProject }) {
     };
 
     return (
-        <article className="group flex min-h-32 cursor-pointer flex-col justify-between rounded-xl bg-[#f1eee8] px-3.5 py-4 transition hover:bg-[#ebe6dc] dark:bg-white/5 dark:hover:bg-white/10" onClick={() => !editing && open()}>
+        <article className="group flex min-h-32 cursor-pointer flex-col justify-between rounded-xl bg-zinc-100 px-3.5 py-4 transition hover:bg-zinc-200/80 dark:bg-white/5 dark:hover:bg-white/10" onClick={() => !editing && open()}>
             <div className="flex items-start gap-2.5">
                 <input
                     type="checkbox"
                     checked={selected}
                     onClick={(event) => event.stopPropagation()}
                     onChange={(event) => toggleSelected(project.id, event.target.checked)}
-                    className="mt-0.5 size-3.5 accent-stone-950 dark:accent-stone-100"
+                    className="mt-0.5 size-3.5 accent-zinc-950 dark:accent-zinc-100"
                     aria-label={`选择 ${project.title}`}
                 />
                 {editing ? (
@@ -60,14 +60,14 @@ export function CanvasProjectCard({ project }: { project: CanvasProject }) {
                         }}
                     >
                         <h2 className="truncate text-base font-semibold leading-snug">{project.title}</h2>
-                        <p className="mt-1 text-xs leading-4 text-stone-600 dark:text-stone-400">
+                        <p className="mt-1 text-xs leading-4 text-zinc-600 dark:text-zinc-400">
                             {project.nodes.length} 个节点 · {project.connections.length} 条连线
                         </p>
                     </button>
                 )}
             </div>
             <div className="mt-3 flex items-end justify-between gap-2">
-                <p className="text-[11px] text-stone-500">更新于 {new Date(project.updatedAt).toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })}</p>
+                <p className="text-[11px] text-zinc-500">更新于 {new Date(project.updatedAt).toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })}</p>
                 <div className="flex items-center gap-0.5" onClick={(event) => event.stopPropagation()}>
                     {editing ? (
                         <>

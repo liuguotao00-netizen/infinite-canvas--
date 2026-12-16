@@ -123,9 +123,9 @@ export function SmsSettingsSection({ embedded = false, onRequestSave }: SmsSetti
                                     </Space>
                                 </Flex>
                                 <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-sm">
-                                    <dt className="text-stone-500">签名</dt>
+                                    <dt className="text-zinc-500">签名</dt>
                                     <dd className="m-0 truncate">{vendor?.signName?.trim() || "—"}</dd>
-                                    <dt className="text-stone-500">AccessKey</dt>
+                                    <dt className="text-zinc-500">AccessKey</dt>
                                     <dd className="m-0 truncate">{vendor?.accessKeyId?.trim() ? "已填写" : "—"}</dd>
                                 </dl>
                                 <Flex gap={8} wrap>
@@ -158,7 +158,7 @@ export function SmsSettingsSection({ embedded = false, onRequestSave }: SmsSetti
                                     限流与黑名单
                                 </Typography.Text>
                                 <Tooltip title="按手机号、IP 限制发送频率；黑名单内的号码或 IP 将拒绝发码。">
-                                    <QuestionCircleOutlined className="cursor-help text-stone-400 hover:text-stone-600" onClick={(event) => event.stopPropagation()} />
+                                    <QuestionCircleOutlined className="cursor-help text-zinc-400 hover:text-zinc-600" onClick={(event) => event.stopPropagation()} />
                                 </Tooltip>
                             </Flex>
                         ),

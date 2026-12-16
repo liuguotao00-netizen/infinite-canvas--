@@ -94,7 +94,7 @@ export function WorkbenchPanel({
     if (layout === "bottom") {
         return (
             <div className="pointer-events-none fixed inset-x-0 bottom-5 z-40 flex justify-center px-5 sm:bottom-7 sm:px-10 lg:px-16">
-                <div className="pointer-events-auto w-full max-w-5xl rounded-[24px] bg-white/65 p-4 shadow-[0_32px_100px_rgba(15,23,42,.22),0_10px_34px_rgba(15,23,42,.10)] ring-1 ring-white/50 backdrop-blur-2xl dark:bg-stone-950/60 dark:ring-white/10 dark:shadow-[0_34px_110px_rgba(0,0,0,.58)]">
+                <div className="pointer-events-auto w-full max-w-5xl rounded-[24px] bg-white/65 p-4 shadow-[0_32px_100px_rgba(15,23,42,.22),0_10px_34px_rgba(15,23,42,.10)] ring-1 ring-white/50 backdrop-blur-2xl dark:bg-zinc-950/60 dark:ring-white/10 dark:shadow-[0_34px_110px_rgba(0,0,0,.58)]">
                     <div className="flex flex-col gap-3">
                         <div className="grid gap-2 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-start">
                             <Input.TextArea
@@ -124,7 +124,7 @@ export function WorkbenchPanel({
                             </div>
                         </div>
                         <div className={`grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-[1.3fr_1.1fr_0.9fr_0.9fr_0.9fr_0.85fr_0.8fr_0.8fr_auto_auto] ${bottomSettingsCollapsed ? "hidden lg:grid" : "grid"}`}>
-                            <label className="grid gap-1 text-xs text-stone-500 dark:text-stone-400">
+                            <label className="grid gap-1 text-xs text-zinc-500 dark:text-zinc-400">
                                 模型
                                 <ModelPicker
                                     config={config}
@@ -144,9 +144,9 @@ export function WorkbenchPanel({
                                     fullWidth
                                 />
                             </label>
-                            <label className="grid gap-1 text-xs text-stone-500 dark:text-stone-400">
+                            <label className="grid gap-1 text-xs text-zinc-500 dark:text-zinc-400">
                                 接口模式
-                                <div className="flex h-11 items-center rounded-xl border border-stone-200 bg-background px-2.5 dark:border-stone-800">
+                                <div className="flex h-11 items-center rounded-xl border border-zinc-200 bg-background px-2.5 dark:border-zinc-800">
                                     <Segmented
                                         size="small"
                                         className="canvas-config-mode !rounded-md !p-0.5 w-full"
@@ -184,16 +184,16 @@ export function WorkbenchPanel({
     }
 
     return (
-        <div className="flex min-h-[420px] flex-col overflow-hidden rounded-lg border border-stone-200 bg-card shadow-sm dark:border-stone-800 lg:min-h-0">
+        <div className="flex min-h-[420px] flex-col overflow-hidden rounded-lg border border-zinc-200 bg-card shadow-sm dark:border-zinc-800 lg:min-h-0">
             <div className="shrink-0 p-4 pb-3">
                 <WorkbenchHeader currentLayout={currentLayout} onLayoutChange={onLayoutChange} />
             </div>
             <div className="thin-scrollbar min-h-0 flex-1 space-y-3 overflow-y-auto px-4 pb-3">
-                <section className="overflow-hidden rounded-lg border border-stone-200 bg-background dark:border-stone-800">
+                <section className="overflow-hidden rounded-lg border border-zinc-200 bg-background dark:border-zinc-800">
                     <div className="px-3 py-2">
                         <span className="font-medium text-sm">提示词</span>
                     </div>
-                    <div className="border-t border-stone-200 p-3 dark:border-stone-800 space-y-2">
+                    <div className="border-t border-zinc-200 p-3 dark:border-zinc-800 space-y-2">
                         <div className="flex flex-wrap gap-1">
                             <Button size="small" icon={<ClipboardPaste className="size-3.5" />} onClick={onPastePrompt}>
                                 读取剪贴板
@@ -212,12 +212,12 @@ export function WorkbenchPanel({
                     </div>
                 </section>
 
-                <section className="overflow-hidden rounded-lg border border-stone-200 bg-background dark:border-stone-800">
+                <section className="overflow-hidden rounded-lg border border-zinc-200 bg-background dark:border-zinc-800">
                     <div className="flex items-center gap-2 px-3 py-2">
                         <span className="font-medium text-sm">参考图</span>
                         <Tag className="m-0 text-xs">{references.length}</Tag>
                     </div>
-                    <div className="border-t border-stone-200 p-3 dark:border-stone-800 space-y-2">
+                    <div className="border-t border-zinc-200 p-3 dark:border-zinc-800 space-y-2">
                         <div className="flex flex-wrap gap-1">
                             <Button size="small" icon={<ClipboardPaste className="size-3.5" />} onClick={onPasteReferences}>
                                 剪切板
@@ -237,7 +237,7 @@ export function WorkbenchPanel({
                     <GenerationSettings config={config} model={model} updateConfig={updateConfig} openConfigDialog={openConfigDialog} />
                 </div>
             </div>
-            <div className="shrink-0 border-t border-stone-200 p-4 dark:border-stone-800">
+            <div className="shrink-0 border-t border-zinc-200 p-4 dark:border-zinc-800">
                 <Button type="primary" size="large" block icon={<Sparkles className="size-4" />} disabled={!canGenerate} onClick={onGenerate}>
                     {pendingCount ? `继续提交（${pendingCount} 个生成中）` : generateLabel}
                 </Button>
@@ -250,9 +250,9 @@ export function WorkbenchHeader({ currentLayout, onLayoutChange, compact = false
     return (
         <div className="flex items-center justify-between gap-3">
             <div className="min-w-0">
-                <h1 className={`${compact ? "text-base" : "text-2xl"} font-semibold text-stone-950 dark:text-stone-100`}>生图工作台</h1>
+                <h1 className={`${compact ? "text-base" : "text-2xl"} font-semibold text-zinc-950 dark:text-zinc-100`}>生图工作台</h1>
             </div>
-            <div className="flex shrink-0 rounded-lg border border-stone-200 bg-stone-50 p-1 dark:border-stone-800 dark:bg-stone-900">
+            <div className="flex shrink-0 rounded-lg border border-zinc-200 bg-zinc-50 p-1 dark:border-zinc-800 dark:bg-zinc-900">
                 <Button size="small" type={currentLayout === "side" ? "primary" : "text"} icon={<PanelLeft className="size-3.5" />} onClick={() => onLayoutChange("side")}>
                     侧边
                 </Button>
@@ -279,7 +279,7 @@ export function ReferenceStrip({
 }) {
     return (
         <div
-            className={`hover-scrollbar hover-scrollbar-hint flex w-full min-w-0 max-w-full gap-2 overflow-x-scroll overflow-y-hidden rounded-lg border border-dashed border-stone-300 p-2 overscroll-x-contain dark:border-stone-700 ${compact ? "min-h-14" : "min-h-24 pb-3"} ${className}`}
+            className={`hover-scrollbar hover-scrollbar-hint flex w-full min-w-0 max-w-full gap-2 overflow-x-scroll overflow-y-hidden rounded-lg border border-dashed border-zinc-300 p-2 overscroll-x-contain dark:border-zinc-700 ${compact ? "min-h-14" : "min-h-24 pb-3"} ${className}`}
             onWheel={(event) => {
                 if (event.currentTarget.scrollWidth <= event.currentTarget.clientWidth) return;
                 event.preventDefault();
@@ -287,7 +287,7 @@ export function ReferenceStrip({
             }}
         >
             {references.map((item) => (
-                <div key={item.id} className={`${compact ? "size-12" : "size-20"} group relative shrink-0 overflow-hidden rounded-md border border-stone-200 dark:border-stone-800`}>
+                <div key={item.id} className={`${compact ? "size-12" : "size-20"} group relative shrink-0 overflow-hidden rounded-md border border-zinc-200 dark:border-zinc-800`}>
                     <Image
                         src={item.dataUrl || undefined}
                         alt={item.name}
@@ -303,20 +303,20 @@ export function ReferenceStrip({
                 </div>
             ))}
             {Array.from({ length: uploadingCount }).map((_, i) => (
-                <div key={`loading-${i}`} className={`${compact ? "size-12" : "size-20"} shrink-0 flex items-center justify-center rounded-md border border-stone-200 dark:border-stone-800 bg-stone-100/50 dark:bg-stone-900/50`}>
-                    <LoaderCircle className="size-5 animate-spin text-stone-400" />
+                <div key={`loading-${i}`} className={`${compact ? "size-12" : "size-20"} shrink-0 flex items-center justify-center rounded-md border border-zinc-200 dark:border-zinc-800 bg-zinc-100/50 dark:bg-zinc-900/50`}>
+                    <LoaderCircle className="size-5 animate-spin text-zinc-400" />
                 </div>
             ))}
-            {!references.length && !uploadingCount ? <div className="flex min-w-full items-center justify-center text-sm text-stone-500">暂无参考图</div> : null}
+            {!references.length && !uploadingCount ? <div className="flex min-w-full items-center justify-center text-sm text-zinc-500">暂无参考图</div> : null}
         </div>
     );
 }
 
 export function ReferenceQuickActions({ references, onUploadReferences }: { references: ReferenceImage[]; onUploadReferences: () => void }) {
     return (
-        <div className="flex h-11 items-center gap-1 rounded-xl border border-stone-200 bg-background px-2 dark:border-stone-800">
+        <div className="flex h-11 items-center gap-1 rounded-xl border border-zinc-200 bg-background px-2 dark:border-zinc-800">
             {references[0] ? <img src={references[0].dataUrl || undefined} alt={references[0].name} className="size-7 rounded object-cover" /> : null}
-            {references.length ? <span className="min-w-7 text-xs text-stone-500">{references.length} 张</span> : null}
+            {references.length ? <span className="min-w-7 text-xs text-zinc-500">{references.length} 张</span> : null}
             <Button size="small" type="text" icon={<Upload className="size-3.5" />} onClick={onUploadReferences} />
         </div>
     );
@@ -340,11 +340,11 @@ export function GenerationSettings({ config, model, updateConfig, openConfigDial
 
     return (
         <div className="space-y-3">
-            <section className="overflow-hidden rounded-lg border border-stone-200 bg-background dark:border-stone-800">
+            <section className="overflow-hidden rounded-lg border border-zinc-200 bg-background dark:border-zinc-800">
                 <div className="px-3 py-2">
                     <span className="font-medium text-sm">模型</span>
                 </div>
-                <div className="border-t border-stone-200 p-3 dark:border-stone-800 space-y-2">
+                <div className="border-t border-zinc-200 p-3 dark:border-zinc-800 space-y-2">
                     <ModelPicker
                         config={config}
                         value={model}

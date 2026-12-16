@@ -231,9 +231,14 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
                         <CanvasCameraControl value={node.metadata?.cameraControl} onChange={(cameraControl) => onConfigChange(node.id, { cameraControl })} buttonClassName="!h-10 !min-w-[92px] !justify-start !rounded-full !px-3" />
                     ) : null}
                 <Button
-                    type="primary"
+                    type={showStop ? "primary" : "default"}
                     danger={showStop}
-                    className="!h-10 !min-w-16 shrink-0 !rounded-full !px-3"
+                    className="!h-10 !min-w-16 shrink-0 !rounded-full !px-3 !shadow-none"
+                    style={showStop ? undefined : {
+                        background: theme.node.fill,
+                        borderColor: theme.node.stroke,
+                        color: theme.node.text,
+                    }}
                     disabled={(isStopping && !stopFailed) || (!canStop && (generating || !canSubmit))}
                     title={videoMentionIssue || undefined}
                     onClick={canStop ? () => onStop(node.id) : submit}

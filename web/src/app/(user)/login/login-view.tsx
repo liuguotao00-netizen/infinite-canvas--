@@ -243,12 +243,12 @@ export function LoginView({ redirect }: { redirect: string }) {
 
     return (
         <section className="auth-panel relative z-10 w-full max-w-[520px]">
-            <div className="overflow-hidden rounded-3xl border border-stone-200/80 bg-white/90 px-8 py-8 shadow-[0_24px_80px_-12px_rgba(28,25,23,0.18)] backdrop-blur-md dark:border-white/10 dark:bg-stone-900/85 dark:shadow-[0_24px_80px_-12px_rgba(0,0,0,0.55)]">
+            <div className="overflow-hidden rounded-3xl border border-zinc-200/80 bg-white/90 px-8 py-8 shadow-[0_24px_80px_-12px_rgba(24,24,27,0.18)] backdrop-blur-md dark:border-white/10 dark:bg-zinc-900/85 dark:shadow-[0_24px_80px_-12px_rgba(0,0,0,0.55)]">
                 <div className="mb-6 text-center">
                     <img src={BRAND_LOGO_URL} alt={BRAND_NAME} className="mx-auto mb-5 size-12 object-contain" width={48} height={48} />
-                    {title ? <h1 className="text-2xl font-semibold tracking-tight text-stone-900 dark:text-stone-50">{title}</h1> : null}
+                    {title ? <h1 className="text-2xl font-semibold tracking-tight text-zinc-900 dark:text-zinc-50">{title}</h1> : null}
                     {smsEnabled && isLoginFamily ? (
-                        <div className={cn("flex rounded-xl bg-stone-100 p-1 dark:bg-white/8", title ? "mt-6" : "mt-2")}>
+                        <div className={cn("flex rounded-xl bg-zinc-100 p-1 dark:bg-white/8", title ? "mt-6" : "mt-2")}>
                             {(
                                 [
                                     { key: "password" as const, label: "账号密码" },
@@ -261,8 +261,8 @@ export function LoginView({ redirect }: { redirect: string }) {
                                     className={cn(
                                         "flex-1 rounded-lg py-2 text-sm font-medium transition",
                                         mode === item.key
-                                            ? "bg-white text-stone-900 shadow-sm dark:bg-stone-800 dark:text-stone-50"
-                                            : "text-stone-500 hover:text-stone-800 dark:text-stone-400 dark:hover:text-stone-200",
+                                            ? "bg-white text-zinc-900 shadow-sm dark:bg-zinc-800 dark:text-zinc-50"
+                                            : "text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200",
                                     )}
                                     onClick={() => setMode(item.key)}
                                 >
@@ -277,17 +277,17 @@ export function LoginView({ redirect }: { redirect: string }) {
             {mode === "password" ? (
                 <Form<PasswordValues> layout="vertical" size="large" requiredMark={false} onFinish={submitPassword}>
                     <Form.Item name="username" label="昵称" rules={[{ required: true, message: "请输入昵称" }]}>
-                        <Input prefix={<UserOutlined className="text-stone-400" />} autoComplete="username" placeholder="注册时填写的昵称" />
+                        <Input prefix={<UserOutlined className="text-zinc-400" />} autoComplete="username" placeholder="注册时填写的昵称" />
                     </Form.Item>
                     <Form.Item name="password" label="密码" rules={[{ required: true, message: "请输入密码" }]}>
-                        <Input.Password prefix={<LockOutlined className="text-stone-400" />} autoComplete="current-password" placeholder="请输入密码" />
+                        <Input.Password prefix={<LockOutlined className="text-zinc-400" />} autoComplete="current-password" placeholder="请输入密码" />
                     </Form.Item>
                     <Flex justify="space-between" align="center" className="mb-1">
-                        <button type="button" className="text-sm text-stone-500 transition hover:text-stone-900 dark:text-stone-400 dark:hover:text-stone-100" onClick={() => setMode("reset")}>
+                        <button type="button" className="text-sm text-zinc-500 transition hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100" onClick={() => setMode("reset")}>
                             忘记密码
                         </button>
                         {allowRegister ? (
-                            <button type="button" className="text-sm font-medium text-stone-700 transition hover:text-stone-950 dark:text-stone-300 dark:hover:text-white" onClick={() => setMode("register")}>
+                            <button type="button" className="text-sm font-medium text-zinc-700 transition hover:text-zinc-950 dark:text-zinc-300 dark:hover:text-white" onClick={() => setMode("register")}>
                                 注册账号
                             </button>
                         ) : null}
@@ -302,7 +302,7 @@ export function LoginView({ redirect }: { redirect: string }) {
             {mode === "sms" ? (
                 <Form<SmsValues> form={smsForm} layout="vertical" size="large" requiredMark={false} onFinish={submitSms}>
                     <Form.Item name="phone" label="手机号" rules={[{ required: true, message: "请输入手机号" }]}>
-                        <Input prefix={<MobileOutlined className="text-stone-400" />} inputMode="numeric" placeholder="11 位手机号" onChange={(event) => (event.target.value = formatPhoneInput(event.target.value))} />
+                        <Input prefix={<MobileOutlined className="text-zinc-400" />} inputMode="numeric" placeholder="11 位手机号" onChange={(event) => (event.target.value = formatPhoneInput(event.target.value))} />
                     </Form.Item>
                     <Form.Item name="code" label="验证码" rules={[{ required: true, len: 6, message: "请输入 6 位验证码" }]}>
                         <Input
@@ -316,7 +316,7 @@ export function LoginView({ redirect }: { redirect: string }) {
                                     disabled={loginCooldown.disabled}
                                     className={cn(
                                         "text-sm font-medium transition",
-                                        loginCooldown.disabled ? "cursor-not-allowed text-stone-400" : "text-stone-700 hover:text-stone-950 dark:text-stone-300",
+                                        loginCooldown.disabled ? "cursor-not-allowed text-zinc-400" : "text-zinc-700 hover:text-zinc-950 dark:text-zinc-300",
                                     )}
                                     onClick={() => void openCaptcha("login", smsPhone)}
                                 >
@@ -344,10 +344,10 @@ export function LoginView({ redirect }: { redirect: string }) {
                             { pattern: /^\S+$/, message: "昵称不能包含空格" },
                         ]}
                     >
-                        <Input prefix={<UserOutlined className="text-stone-400" />} placeholder="请输入昵称" maxLength={32} />
+                        <Input prefix={<UserOutlined className="text-zinc-400" />} placeholder="请输入昵称" maxLength={32} />
                     </Form.Item>
                     <Form.Item name="phone" label="手机号" rules={[{ required: true, message: "请输入手机号" }]}>
-                        <Input prefix={<MobileOutlined className="text-stone-400" />} inputMode="numeric" placeholder="11 位手机号" onChange={(event) => (event.target.value = formatPhoneInput(event.target.value))} />
+                        <Input prefix={<MobileOutlined className="text-zinc-400" />} inputMode="numeric" placeholder="11 位手机号" onChange={(event) => (event.target.value = formatPhoneInput(event.target.value))} />
                     </Form.Item>
                     <Form.Item name="code" label="验证码" rules={[{ required: true, len: 6, message: "请输入验证码" }]}>
                         <Input
@@ -361,7 +361,7 @@ export function LoginView({ redirect }: { redirect: string }) {
                                     disabled={registerCooldown.disabled}
                                     className={cn(
                                         "text-sm font-medium transition",
-                                        registerCooldown.disabled ? "cursor-not-allowed text-stone-400" : "text-stone-700 hover:text-stone-950 dark:text-stone-300",
+                                        registerCooldown.disabled ? "cursor-not-allowed text-zinc-400" : "text-zinc-700 hover:text-zinc-950 dark:text-zinc-300",
                                     )}
                                     onClick={() => void openCaptcha("register", registerPhone)}
                                 >
@@ -371,10 +371,10 @@ export function LoginView({ redirect }: { redirect: string }) {
                         />
                     </Form.Item>
                     <Form.Item name="password" label="密码" rules={[{ required: true, message: "请输入密码" }]}>
-                        <Input.Password prefix={<LockOutlined className="text-stone-400" />} placeholder="设置登录密码" />
+                        <Input.Password prefix={<LockOutlined className="text-zinc-400" />} placeholder="设置登录密码" />
                     </Form.Item>
                     <Form.Item name="confirmPassword" label="确认密码" rules={[{ required: true, message: "请再次输入密码" }]}>
-                        <Input.Password prefix={<LockOutlined className="text-stone-400" />} placeholder="再次输入密码" />
+                        <Input.Password prefix={<LockOutlined className="text-zinc-400" />} placeholder="再次输入密码" />
                     </Form.Item>
                     <Form.Item
                         name="agreed"
@@ -398,7 +398,7 @@ export function LoginView({ redirect }: { redirect: string }) {
             {mode === "reset" ? (
                 <Form<ResetValues> form={resetForm} layout="vertical" size="large" requiredMark={false} onFinish={submitReset}>
                     <Form.Item name="phone" label="手机号" rules={[{ required: true, message: "请输入手机号" }]}>
-                        <Input prefix={<MobileOutlined className="text-stone-400" />} inputMode="numeric" placeholder="绑定的手机号" onChange={(event) => (event.target.value = formatPhoneInput(event.target.value))} />
+                        <Input prefix={<MobileOutlined className="text-zinc-400" />} inputMode="numeric" placeholder="绑定的手机号" onChange={(event) => (event.target.value = formatPhoneInput(event.target.value))} />
                     </Form.Item>
                     <Form.Item name="code" label="验证码" rules={[{ required: true, len: 6, message: "请输入验证码" }]}>
                         <Input
@@ -412,7 +412,7 @@ export function LoginView({ redirect }: { redirect: string }) {
                                     disabled={resetCooldown.disabled}
                                     className={cn(
                                         "text-sm font-medium transition",
-                                        resetCooldown.disabled ? "cursor-not-allowed text-stone-400" : "text-stone-700 hover:text-stone-950 dark:text-stone-300",
+                                        resetCooldown.disabled ? "cursor-not-allowed text-zinc-400" : "text-zinc-700 hover:text-zinc-950 dark:text-zinc-300",
                                     )}
                                     onClick={() => void openCaptcha("reset", resetPhone)}
                                 >
@@ -422,10 +422,10 @@ export function LoginView({ redirect }: { redirect: string }) {
                         />
                     </Form.Item>
                     <Form.Item name="newPassword" label="新密码" rules={[{ required: true, message: "请输入新密码" }]}>
-                        <Input.Password prefix={<LockOutlined className="text-stone-400" />} placeholder="新密码" />
+                        <Input.Password prefix={<LockOutlined className="text-zinc-400" />} placeholder="新密码" />
                     </Form.Item>
                     <Form.Item name="confirmPassword" label="确认新密码" rules={[{ required: true, message: "请再次输入新密码" }]}>
-                        <Input.Password prefix={<LockOutlined className="text-stone-400" />} placeholder="再次输入新密码" />
+                        <Input.Password prefix={<LockOutlined className="text-zinc-400" />} placeholder="再次输入新密码" />
                     </Form.Item>
                     <Button block type="primary" htmlType="submit" loading={isLoading} className={submitButtonClass}>
                         重置密码

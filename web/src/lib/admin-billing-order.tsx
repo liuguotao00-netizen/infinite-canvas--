@@ -19,13 +19,13 @@ export function renderBillingOrderUsage(order: AdminBillingOrder) {
                         ? `${formatAdminCredits(microToCredits(order.actualAmountMicrocredits || 0))} 算力`
                         : "等待图片用量结算"}
                 </div>
-                <div className="text-stone-500">
+                <div className="text-zinc-500">
                     {order.imageUsage
                         ? `输入 ${order.imageUsage.inputImages} 张 · 输出 ${order.imageUsage.outputs?.length || 0} 张`
                         : `预留最多 ${order.imageMaxOutputImages ?? order.quantity ?? 0} 张`}
                 </div>
                 {order.imageUsage?.outputs?.length ? (
-                    <div className="text-stone-500">
+                    <div className="text-zinc-500">
                         {order.imageUsage.outputs
                             .slice(0, 3)
                             .map((image) => `${image.width}×${image.height}`)
@@ -67,7 +67,7 @@ function TokenUsageDetail({ order }: { order: AdminBillingOrder }) {
             order.cacheWriteTokens ? ` · 缓存写入 ${order.cacheWriteTokens}` : ""
         }`;
     }
-    return <div className="text-stone-500">{detail}</div>;
+    return <div className="text-zinc-500">{detail}</div>;
 }
 
 export function renderBillingReviewReason(order: AdminBillingOrder) {

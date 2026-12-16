@@ -148,7 +148,7 @@ export function BannerTitleEditor({ value, onChange }: { value: BannerTitleRun[]
                         }}
                     />
                 </Tooltip>
-                <span className={`ml-auto font-mono text-xs ${tooLong ? "text-red-500" : "text-stone-400"}`}>
+                <span className={`ml-auto font-mono text-xs ${tooLong ? "text-red-500" : "text-zinc-400"}`}>
                     {charCount}/{BANNER_TITLE_MAX_CHARS}
                 </span>
             </div>

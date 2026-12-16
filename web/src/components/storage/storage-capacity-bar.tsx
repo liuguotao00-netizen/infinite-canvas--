@@ -46,18 +46,18 @@ export function StorageCapacityBar({
     const isCritical = hasQuota && (overLimit || remainingRatio <= LOW_REMAINING_RATIO || readOnly);
     const barHeight = compact ? 6 : 8;
     const labelClass = compact ? "text-xs" : "text-sm";
-    const mutedClass = "text-stone-400 dark:text-stone-500";
+    const mutedClass = "text-zinc-400 dark:text-zinc-500";
 
     if (loading) {
         return (
             <div className={cn("flex w-full min-w-0 flex-col gap-1.5", className)} aria-hidden>
                 <div className={cn("flex justify-between gap-2", labelClass)}>
-                    <div className="h-3.5 w-16 animate-pulse rounded bg-stone-200/80 dark:bg-stone-800/60" />
-                    <div className="h-3.5 w-14 animate-pulse rounded bg-stone-200/80 dark:bg-stone-800/60" />
+                    <div className="h-3.5 w-16 animate-pulse rounded bg-zinc-200/80 dark:bg-zinc-800/60" />
+                    <div className="h-3.5 w-14 animate-pulse rounded bg-zinc-200/80 dark:bg-zinc-800/60" />
                 </div>
                 <div className="flex items-center gap-2">
-                    <div className="h-1.5 flex-1 animate-pulse rounded-full bg-stone-200/80 dark:bg-stone-800/60" />
-                    <div className="h-3.5 w-16 animate-pulse rounded bg-stone-200/80 dark:bg-stone-800/60" />
+                    <div className="h-1.5 flex-1 animate-pulse rounded-full bg-zinc-200/80 dark:bg-zinc-800/60" />
+                    <div className="h-3.5 w-16 animate-pulse rounded bg-zinc-200/80 dark:bg-zinc-800/60" />
                 </div>
             </div>
         );
@@ -74,7 +74,7 @@ export function StorageCapacityBar({
             aria-label={hasQuota ? `已用 ${usedLabel}，共 ${totalLabel}，剩余 ${remainingLabel}` : `已用 ${usedLabel}，不限容量`}
         >
             <div className="flex items-baseline justify-between gap-2 tabular-nums">
-                <span className="text-stone-800 dark:text-stone-200">
+                <span className="text-zinc-800 dark:text-zinc-200">
                     已用 <span className={cn("font-semibold", isCritical && "text-red-500")}>{usedLabel}</span>
                 </span>
                 <span className={cn("shrink-0", mutedClass)}>共 {totalLabel}</span>
@@ -89,7 +89,7 @@ export function StorageCapacityBar({
             ) : null}
             <div className="flex items-center gap-2">
                 <div
-                    className="min-w-0 flex-1 overflow-hidden rounded-full bg-stone-200/90 dark:bg-stone-700/80"
+                    className="min-w-0 flex-1 overflow-hidden rounded-full bg-zinc-200/90 dark:bg-zinc-700/80"
                     style={{ height: barHeight }}
                     role="progressbar"
                     aria-valuenow={Math.round(percent)}
