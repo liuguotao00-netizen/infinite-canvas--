@@ -7,9 +7,9 @@ import {
 
 export default defineQwenWorkApp({
   runtime: { minVersion: "2.2.0" },
-  id: "com.mfncanvas.infinite-canvas",
+  id: "com.meifannao.canvas",
   name: "没烦恼创作",
-  version: "1.0.1",
+  version: "1.2.2",
   description: "在千问办公中打开没烦恼创作完整站点，由千问 Agent 通过工具操作画布。",
   author: "没烦恼创作",
   sdk: {

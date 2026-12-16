@@ -16,7 +16,7 @@ npm run validate
 npm run build
 ```
 
-4. 千问办公写入 `~/.qwenworkcn/qwapps-state/qwapp-enabled.flag` 后重启，安装 `dist/*.qwapp`。
+4. 千问办公写入 `~/.qwenworkcn/qwapps-state/qwapp-enabled.flag` 后重启，安装 `dist/com.meifannao.canvas-*.qwapp`（应用 ID：`com.meifannao.canvas`）。
 5. 打开应用 → 用顶栏进入一张画布 → 在右侧 Dock 说「读一下当前画布」。
 
 未打开画布时工具会返回「当前没有打开的画布」。独立浏览器访问站点（无 `embed=1`）时内置助手仍可用。

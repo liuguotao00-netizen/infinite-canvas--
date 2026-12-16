@@ -12,7 +12,7 @@ description: 没烦恼创作嵌入千问办公 Agent Dock 的联调与验收清�
 | Go API | 仓库根目录，默认 `8080` |
 | 生产站点 | `https://ai.meifannao.cn`（QWAPP iframe：`/?embed=1`） |
 | 本地 Next | 仅改 `SITE_ORIGIN` 联调时：`http://127.0.0.1:3000`，勿用 `localhost` |
-| QWAPP 包 | `qwapp/dist/com.mfncanvas.infinite-canvas-1.0.0.qwapp`（`npm run build` 后安装） |
+| QWAPP 包 | `qwapp/dist/com.meifannao.canvas-1.2.2.qwapp`（`npm run build` 后安装） |
 | 千问办公 | `~/.qwenworkcn/qwapps-state/qwapp-enabled.flag` 已开时重启客户端 |
 
 ## 安装与桥接
@@ -23,8 +23,8 @@ description: 没烦恼创作嵌入千问办公 Agent Dock 的联调与验收清�
 - [ ] `get_canvas_summary` 在 30s 内成功，QWAPP 日志有 `Canvas tool finished`（`operation`: `get_canvas_summary`）
 - [ ] `create_text_node` / `generate_image` 在超时时间内完成，日志有对应 `Canvas tool finished`（非仅 `get_generation_config`）
 
-日志路径：`~/.qwenworkcn/app-data/com.mfncanvas.infinite-canvas/logs/`  
-会话事件：`~/.qwenworkcn/app-data/com.mfncanvas.infinite-canvas/host/agent.db` → `agent_response_events`
+日志路径：`~/.qwenworkcn/app-data/com.meifannao.canvas/logs/`  
+会话事件：`~/.qwenworkcn/app-data/com.meifannao.canvas/host/agent.db` → `agent_response_events`
 
 ## Agent Dock 工具
 

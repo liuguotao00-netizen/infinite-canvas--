@@ -38,7 +38,7 @@ description: 当前版本已实现但仍需人工验证的变更项
 - 独立站（无 `embed=1`）画布右侧助手与 Codex 连接仍可用
 - `http://127.0.0.1:3000/?embed=1`：顶栏仍在，画布无 Agent 按钮、不挂助手、忽略 hash `agentUrl`/`agentToken`
 - 点顶栏跳到素材/首页后再进画布，仍保持 embed（不重新打开助手）
-- 安装 `qwapp/dist/com.mfncanvas.infinite-canvas-*.qwapp` 后，应用内 iframe 打开完整站点
+- 安装 `qwapp/dist/com.meifannao.canvas-*.qwapp` 后，应用内 iframe 打开完整站点
 - 未打开画布时，Dock 让千问读画布应得到「当前没有打开的画布」
 - 打开一张 `/canvas/[id]` 后，「读一下当前画布」会调用 `get_canvas_summary` 并返回节点摘要
 - 千问可创建文本节点、生图（本机 Go 8080 + Next 3000 已启动）
