@@ -1,10 +1,15 @@
 package service
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
 	"io"
 	"net/http"
 	"path"
@@ -15,6 +20,7 @@ import (
 	"mfncanvas/internal/repository"
 
 	"github.com/google/uuid"
+	"golang.org/x/image/webp"
 	"gorm.io/gorm"
 )
 
@@ -31,6 +37,7 @@ type StoredResource struct {
 }
 
 // StoreGeneratedResource 将生成字节落入 Resource（无 OSS 时默认本机）。
+// 对齐影策：图片缺宽高时 DecodeConfig 探测后再落库。
 func StoreGeneratedResource(userID, mimeType string, data []byte, width, height int, durationMs int64) (StoredResource, error) {
 	userID = strings.TrimSpace(userID)
 	if userID == "" {
@@ -44,14 +51,92 @@ func StoreGeneratedResource(userID, mimeType string, data []byte, width, height 
 		mimeType = http.DetectContentType(data)
 	}
 	kind := normalizeResourceKind("", mimeType)
+	if kind == "image" && (width <= 0 || height <= 0) {
+		if decodedWidth, decodedHeight := imageDimensions(data); decodedWidth > 0 && decodedHeight > 0 {
+			width, height = decodedWidth, decodedHeight
+		}
+	}
 	resource, err := storeResourceBytes(userID, kind, "generated"+extensionForContentType(mimeType), mimeType, data, width, height, durationMs, nil)
 	if err != nil {
 		return StoredResource{}, err
 	}
+	return toStoredResource(resource), nil
+}
+
+// UploadUserResource 用户上传硬切进 Resource；idempotencyKey 非空时按 UploadKey 幂等。
+// width/height/durationMs 对齐影策：由前端上报；图片缺失时后端再 DecodeConfig 探测。
+func UploadUserResource(userID, fileName, mimeType string, data []byte, idempotencyKey string, width, height int, durationMs int64) (StoredResource, error) {
+	userID = strings.TrimSpace(userID)
+	if userID == "" {
+		return StoredResource{}, errors.New(MsgLoginRequired)
+	}
+	if len(data) == 0 {
+		return StoredResource{}, errors.New("请选择要上传的文件")
+	}
+	mimeType = strings.TrimSpace(strings.Split(mimeType, ";")[0])
+	if mimeType == "" {
+		mimeType = http.DetectContentType(data)
+	}
+	kind := normalizeResourceKind("", mimeType)
+	if strings.TrimSpace(fileName) == "" {
+		fileName = "upload" + extensionForContentType(mimeType)
+	}
+	if kind == "image" && (width <= 0 || height <= 0) {
+		if decodedWidth, decodedHeight := imageDimensions(data); decodedWidth > 0 && decodedHeight > 0 {
+			width, height = decodedWidth, decodedHeight
+		}
+	}
+	uploadKey := normalizedResourceUploadKey(idempotencyKey)
+	if uploadKey != nil {
+		existing, err := repository.GetResourceByUploadKey(userID, *uploadKey)
+		if err == nil {
+			if existing.Status == model.ResourceStatusPending {
+				return StoredResource{}, errors.New("相同文件正在上传，请稍后重试")
+			}
+			if existing.Status == model.ResourceStatusReady {
+				return toStoredResource(&existing), nil
+			}
+			// failed / 其它：允许同键重试，清掉旧行再写
+			_ = repository.DeleteResourceRow(existing.ID)
+		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return StoredResource{}, err
+		}
+	}
+	resource, err := storeResourceBytes(userID, kind, fileName, mimeType, data, width, height, durationMs, uploadKey)
+	if err != nil {
+		return StoredResource{}, err
+	}
+	return toStoredResource(resource), nil
+}
+
+// imageDimensions 对齐影策：从图片字节探测宽高；失败返回 0,0。
+func imageDimensions(data []byte) (int, int) {
+	config, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		// webp 不在标准库，单独尝试。
+		if cfg, err := webp.DecodeConfig(bytes.NewReader(data)); err == nil {
+			return cfg.Width, cfg.Height
+		}
+		return 0, 0
+	}
+	return config.Width, config.Height
+}
+
+func toStoredResource(resource *model.Resource) StoredResource {
 	return StoredResource{
 		ID: resource.ID, URL: ResourceFileURL(resource.ID), StorageKey: ResourceStorageKey(resource.ID),
 		Bytes: resource.Size, MimeType: resource.MimeType, Width: resource.Width, Height: resource.Height, DurationMs: resource.DurationMs,
-	}, nil
+	}
+}
+
+func normalizedResourceUploadKey(identity string) *string {
+	identity = strings.TrimSpace(identity)
+	if identity == "" {
+		return nil
+	}
+	digest := sha256.Sum256([]byte(identity))
+	value := hex.EncodeToString(digest[:])
+	return &value
 }
 
 func storeResourceBytes(userID, kind, fileName, mimeType string, data []byte, width, height int, durationMs int64, uploadKey *string) (*model.Resource, error) {
@@ -108,7 +193,7 @@ func storeResourceBytes(userID, kind, fileName, mimeType string, data []byte, wi
 					resource.ObjectKey = localKey
 					resource.PublicURL = ""
 					writeErr = nil
-					_ = EnqueueStorageOffload(resource.ID, userID, localKey, cloudProvider.ID, locationID, cloudProvider.Endpoint, cloudProvider.Bucket, targetKey)
+					_ = EnqueueResourceOffload(resource.ID, userID, localKey, cloudProvider.ID, locationID, cloudProvider.Endpoint, cloudProvider.Bucket, targetKey, int64(len(data)))
 				}
 			}
 		} else {
@@ -132,6 +217,9 @@ func storeResourceBytes(userID, kind, fileName, mimeType string, data []byte, wi
 	if err := repository.SaveResource(resource); err != nil {
 		return nil, err
 	}
+	if resource.Kind == "video" {
+		schedulePlaybackTranscode(resource.ID)
+	}
 	return resource, nil
 }
 
@@ -146,7 +234,7 @@ func localResourceObjectKey(userID, kind, fileName, mimeType string, now time.Ti
 func safeResourceSegment(value string) string {
 	value = strings.TrimSpace(value)
 	if value == "" {
-		return "anonymous"
+		return "unknown"
 	}
 	var b strings.Builder
 	for _, char := range value {
@@ -194,6 +282,30 @@ func GetReadyResource(userID, id string) (model.Resource, error) {
 		return model.Resource{}, errors.New("无权访问该资源")
 	}
 	return resource, nil
+}
+
+// OpenResourceFile 按 variant 打开资源；playback 未就绪时回退原件。
+func OpenResourceFile(resource model.Resource, variant, rangeHeader string) (storageObjectStream, error) {
+	if strings.TrimSpace(variant) == "playback" {
+		stream, err := OpenResourcePlaybackRange(resource, rangeHeader)
+		if err == nil {
+			if stream.MimeType == "" {
+				stream.MimeType = "video/mp4"
+			}
+			return stream, nil
+		}
+		if !errors.Is(err, ErrPlaybackNotReady) {
+			return storageObjectStream{}, err
+		}
+	}
+	stream, err := OpenResourceRange(resource, rangeHeader)
+	if err != nil {
+		return storageObjectStream{}, err
+	}
+	if stream.MimeType == "" {
+		stream.MimeType = resource.MimeType
+	}
+	return stream, nil
 }
 
 // OpenResourceRange 打开资源字节流（本机或对象存储）。

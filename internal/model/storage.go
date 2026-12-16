@@ -1,6 +1,7 @@
 package model
 
-// StorageObject 存储对象索引。读取走 LocationID 指向的位置快照，不依赖当前一份配置。
+// StorageObject 仅作 in-memory 定位辅助（如按 LocationID/ProviderID 匹配厂商）。
+// 媒体真相源是 Resource；不再迁移/写入 storage_objects 表。
 type StorageObject struct {
 	ID         string `json:"id" gorm:"primaryKey"`
 	LocationID string `json:"locationId" gorm:"index;size:64"`

@@ -25,6 +25,11 @@ func key() []byte {
 	return sum[:]
 }
 
+// SigningKey 返回与 Encrypt 相同的派生密钥，供公共资源 HMAC 签名使用。
+func SigningKey() []byte {
+	return key()
+}
+
 // HMACHex 用与 Encrypt 相同的密钥对 payload 做 HMAC-SHA256，返回十六进制。
 // 渠道连接指纹必须可重复计算，不能用带随机 nonce 的 Encrypt。
 func HMACHex(payload []byte) string {

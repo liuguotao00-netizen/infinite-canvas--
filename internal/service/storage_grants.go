@@ -77,9 +77,9 @@ func BuildUserStorageMetrics(userID string, fileUsage *AccountFileStorageUsage, 
 	day := now.UTC().Format("2006-01-02")
 	dailyUsed, _ := repository.GetDailyUploadBytes(userID, day)
 	canvasBytes, _ := repository.SumCanvasProjectDataBytes(userID)
-	assetBytes, _ := repository.SumUserAssetPayloadBytes(userID)
+	assetBytes, _ := repository.SumAssetPayloadBytes(userID)
 	canvasCount, _ := repository.CountCanvasProjects(userID)
-	assetCount, _ := repository.CountUserAssets(userID)
+	assetCount, _ := repository.CountAssets(userID)
 	taskBytes, _ := repository.SumUserTaskBytes(userID)
 	taskCount, _ := repository.CountUserTasks(userID)
 	fileLabel := "资源与附件"

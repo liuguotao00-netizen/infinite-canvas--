@@ -135,13 +135,12 @@ type SiteHomeBanner struct {
 }
 
 type PublicStorageSetting struct {
-	Mode                    string `json:"mode"`
-	AllowUserGlobalProvider bool   `json:"allowUserGlobalProvider"`
+	Mode string `json:"mode"`
 }
 
 type PublicStorageConfig struct {
 	PublicStorageSetting
-	AutoSyncAllAssets bool `json:"autoSyncAllAssets"`
+	AgentHistoryMB int64 `json:"agentHistoryMB"`
 }
 
 type PublicAuthSetting struct {
@@ -192,11 +191,9 @@ type AILogCleanupSetting struct {
 
 type PrivateStorageSetting struct {
 	Mode                    string                      `json:"mode"`
-	AllowUserGlobalProvider bool                        `json:"allowUserGlobalProvider"`
 	ServerPublicBaseURL     string                      `json:"serverPublicBaseUrl"`
 	LocalOffloadBudgetBytes int64                       `json:"localOffloadBudgetBytes"`
 	OffloadEnabled          *bool                       `json:"offloadEnabled"`
-	AutoSyncAllAssets       bool                        `json:"autoSyncAllAssets"`
 	Providers               []StorageProvider           `json:"providers"`
 	CapacityCheck           StorageCapacityCheckSetting `json:"capacityCheck"`
 	CapacityLimitBytes      int64                       `json:"capacityLimitBytes"`

@@ -39,7 +39,8 @@ func main() {
 		log.Fatal(err)
 	}
 	service.StartCanvasProjectCleanupScheduler()
-	service.StartStorageOffloadWorker(context.Background())
+	service.StartResourceOffloadWorker(context.Background())
+	service.StartResourceDeletionWorker(context.Background())
 	// 硬切：统一 Task worker 负责声明式回查；多表 PlatformTask poller 已下线。
 	service.StartTaskWorker()
 	go func() {

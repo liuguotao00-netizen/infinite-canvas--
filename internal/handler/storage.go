@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"bytes"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -11,6 +10,30 @@ import (
 	"mfncanvas/internal/model"
 	"mfncanvas/internal/service"
 )
+
+func formInt(r *http.Request, key string) int {
+	value := strings.TrimSpace(r.FormValue(key))
+	if value == "" {
+		return 0
+	}
+	n, _ := strconv.Atoi(value)
+	if n < 0 {
+		return 0
+	}
+	return n
+}
+
+func formInt64(r *http.Request, key string) int64 {
+	value := strings.TrimSpace(r.FormValue(key))
+	if value == "" {
+		return 0
+	}
+	n, _ := strconv.ParseInt(value, 10, 64)
+	if n < 0 {
+		return 0
+	}
+	return n
+}
 
 // StorageConfig 返回公开存储配置。
 func StorageConfig(w http.ResponseWriter, r *http.Request) {
@@ -25,16 +48,6 @@ func StorageConfig(w http.ResponseWriter, r *http.Request) {
 // CurrentUserStorageUsage 返回当前用户在线存储占用。
 func CurrentUserStorageUsage(w http.ResponseWriter, r *http.Request) {
 	result, err := service.CurrentUserStorageUsage(r.Context())
-	if err != nil {
-		FailError(w, err)
-		return
-	}
-	OK(w, result)
-}
-
-// AdminStorageUsage 管理端查询用户在线存储占用。
-func AdminStorageUsage(w http.ResponseWriter, r *http.Request) {
-	result, err := service.AdminStorageUsage(r.URL.Query().Get("userId"))
 	if err != nil {
 		FailError(w, err)
 		return
@@ -85,22 +98,6 @@ func AdminBatchDeleteStorageObjects(w http.ResponseWriter, r *http.Request) {
 	OK(w, result)
 }
 
-// AdminDeleteStorageObject 管理端删除存储对象。mode=remote|index，优先 query。
-func AdminDeleteStorageObject(w http.ResponseWriter, r *http.Request, id string) {
-	mode := strings.TrimSpace(r.URL.Query().Get("mode"))
-	if mode == "" && r.Body != nil {
-		var request struct {
-			Mode string `json:"mode"`
-		}
-		_ = json.NewDecoder(r.Body).Decode(&request)
-		mode = request.Mode
-	}
-	if err := service.AdminDeleteStorageObject(id, mode); err != nil {
-		FailError(w, err)
-		return
-	}
-	OK(w, true)
-}
 
 // UploadFile 上传文件到对象存储。
 func UploadFile(w http.ResponseWriter, r *http.Request) {
@@ -119,75 +116,13 @@ func UploadFile(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(contentType) == "" {
 		contentType = http.DetectContentType(data)
 	}
-	object, err := service.UploadStorageObjectWithProvider(r.Context(), header.Filename, contentType, data)
-	if err != nil {
-		FailError(w, err)
-		return
+	ctx := service.WithIdempotencyKey(r.Context(), r.Header.Get("X-Idempotency-Key"))
+	meta := service.UploadMediaMeta{
+		Width:      formInt(r, "width"),
+		Height:     formInt(r, "height"),
+		DurationMs: formInt64(r, "durationMs"),
 	}
-	OK(w, object)
-}
-
-// UploadTemporaryFile 匿名上传临时素材。
-func UploadTemporaryFile(w http.ResponseWriter, r *http.Request) {
-	link, err := service.UploadTemporaryFile(r.Context(), r.Body, r.Header.Get("Content-Type"), r.ContentLength)
-	if err != nil {
-		FailError(w, err)
-		return
-	}
-	OK(w, link)
-}
-
-// DeleteFile 删除文件。
-func DeleteFile(w http.ResponseWriter, r *http.Request, id string) {
-	if err := service.DeleteStorageObject(r.Context(), id); err != nil {
-		FailError(w, err)
-		return
-	}
-	OK(w, true)
-}
-
-// FileContent 获取文件内容。
-func FileContent(w http.ResponseWriter, r *http.Request, id string) {
-	download, err := service.DownloadStorageObject(id, r.Header.Get("Range"))
-	if err != nil {
-		FailError(w, err)
-		return
-	}
-	defer download.Stream.Close()
-	targetFormat := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("format")))
-	if targetFormat == "jpeg" && r.Header.Get("Range") == "" && imageTranscodeEligible(download.Object.MimeType, download.Object.Bytes, targetFormat) {
-		body, readErr := io.ReadAll(io.LimitReader(download.Stream, convertibleSourceSize+1))
-		if readErr == nil && int64(len(body)) <= convertibleSourceSize && tryServeImageTranscoded(w, bytes.NewReader(body), download.Object.MimeType, int64(len(body)), targetFormat) {
-			return
-		}
-		w.Header().Set("Content-Type", download.Object.MimeType)
-		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-		if download.ContentLength >= 0 {
-			w.Header().Set("Content-Length", strconv.FormatInt(int64(len(body)), 10))
-		}
-		_, _ = w.Write(body)
-		return
-	}
-	w.Header().Set("Content-Type", download.Object.MimeType)
-	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-	if download.AcceptRanges {
-		w.Header().Set("Accept-Ranges", "bytes")
-	}
-	if download.ContentRange != "" {
-		w.Header().Set("Content-Range", download.ContentRange)
-	}
-	if download.ContentLength >= 0 {
-		w.Header().Set("Content-Length", strconv.FormatInt(download.ContentLength, 10))
-	}
-	if download.StatusCode != 0 {
-		w.WriteHeader(download.StatusCode)
-	}
-	_, _ = io.Copy(w, download.Stream)
-}
-
-// FileInfo 获取文件元数据。
-func FileInfo(w http.ResponseWriter, r *http.Request, id string) {
-	object, err := service.StorageObjectInfo(id)
+	object, err := service.UploadStorageObjectWithProvider(ctx, header.Filename, contentType, data, meta)
 	if err != nil {
 		FailError(w, err)
 		return

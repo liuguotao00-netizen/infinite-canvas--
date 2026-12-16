@@ -54,6 +54,10 @@ func getLocalObjectStream(objectKey string, rangeHeader string) (storageObjectSt
 	if err != nil {
 		return storageObjectStream{}, err
 	}
+	return openLocalFileStream(path, rangeHeader)
+}
+
+func openLocalFileStream(path string, rangeHeader string) (storageObjectStream, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return storageObjectStream{}, err

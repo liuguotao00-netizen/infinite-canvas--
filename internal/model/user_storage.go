@@ -4,12 +4,6 @@ const (
 	UserStorageGrantSourceAdmin   = "admin"
 	UserStorageGrantSourcePayment = "payment"
 
-	StorageOffloadPending    = "pending"
-	StorageOffloadProcessing = "processing"
-	StorageOffloadDone       = "done"
-	StorageOffloadFailed     = "failed"
-	StorageOffloadCancelled  = "cancelled"
-
 	UploadReservationWhole = "whole"
 	UploadReservationChunk = "chunk"
 )
@@ -60,28 +54,5 @@ type UploadReservation struct {
 	ExpiresAt  string `json:"expiresAt" gorm:"size:64;index"`
 	ConsumedAt string `json:"consumedAt" gorm:"size:64"`
 	CreatedAt  string `json:"createdAt" gorm:"size:64"`
-}
-
-// StorageOffloadJob S3 失败后的本地补传任务。
-type StorageOffloadJob struct {
-	ID               string `json:"id" gorm:"primaryKey"`
-	ObjectID         string `json:"objectId" gorm:"uniqueIndex;size:64"`
-	UserID           string `json:"userId" gorm:"index;size:64"`
-	LocalKey         string `json:"localKey" gorm:"size:1024"`
-	TargetProviderID   string `json:"targetProviderId" gorm:"size:64"`
-	TargetLocationID   string `json:"targetLocationId" gorm:"size:64"`
-	TargetEndpoint     string `json:"targetEndpoint" gorm:"size:512"`
-	TargetBucket     string `json:"targetBucket" gorm:"size:191"`
-	TargetObjectKey  string `json:"targetObjectKey" gorm:"size:1024"`
-	Status           string `json:"status" gorm:"size:32;index"`
-	Attempts         int    `json:"attempts"`
-	LeaseOwner       string `json:"leaseOwner" gorm:"size:64"`
-	LeaseUntil       string `json:"leaseUntil" gorm:"size:64"`
-	RunAfter         string `json:"runAfter" gorm:"size:64;index"`
-	LastErrorCode    string `json:"lastErrorCode" gorm:"size:64"`
-	LastError        string `json:"lastError" gorm:"type:text"`
-	LocalDeleteAfter string `json:"localDeleteAfter" gorm:"size:64"`
-	CreatedAt        string `json:"createdAt" gorm:"size:64"`
-	UpdatedAt        string `json:"updatedAt" gorm:"size:64"`
 }
 

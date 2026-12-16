@@ -15,7 +15,7 @@ func ListStorageObjectReferences(objectID string) ([]StorageObjectRef, error) {
 	if err != nil {
 		return nil, err
 	}
-	key := "server:" + objectID
+	key := "resource:" + objectID
 	like := "%" + key + "%"
 	var refs []StorageObjectRef
 
@@ -35,7 +35,7 @@ func ListStorageObjectReferences(objectID string) ([]StorageObjectRef, error) {
 			refs = append(refs, StorageObjectRef{Kind: "生成任务", ID: item.ID, Title: title})
 		}
 	}
-	var assets []model.UserAsset
+	var assets []model.Asset
 	if err := db.Select("id", "title", "payload", "cover_url").Where("payload LIKE ? OR cover_url LIKE ?", like, like).Limit(20).Find(&assets).Error; err == nil {
 		for _, item := range assets {
 			refs = append(refs, StorageObjectRef{Kind: "素材", ID: item.ID, Title: item.Title})

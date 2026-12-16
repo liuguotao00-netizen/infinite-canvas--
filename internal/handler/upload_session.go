@@ -36,7 +36,8 @@ func PutUploadChunk(w http.ResponseWriter, r *http.Request, uploadID string, ind
 }
 
 func CompleteUploadSession(w http.ResponseWriter, r *http.Request, uploadID string) {
-	result, err := service.CompleteUploadSession(r.Context(), uploadID)
+	ctx := service.WithIdempotencyKey(r.Context(), r.Header.Get("X-Idempotency-Key"))
+	result, err := service.CompleteUploadSession(ctx, uploadID)
 	if err != nil {
 		FailError(w, err)
 		return

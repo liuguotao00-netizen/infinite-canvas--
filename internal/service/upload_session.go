@@ -28,6 +28,9 @@ type CreateUploadSessionRequest struct {
 	Size        int64  `json:"size"`
 	Filename    string `json:"filename"`
 	ContentType string `json:"contentType"`
+	Width       int    `json:"width"`
+	Height      int    `json:"height"`
+	DurationMs  int64  `json:"durationMs"`
 }
 
 type CreateUploadSessionResult struct {
@@ -82,7 +85,11 @@ func CreateUploadSession(ctx context.Context, req CreateUploadSessionRequest) (*
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
-	meta := fmt.Sprintf("%s\n%s\n%d\n", strings.TrimSpace(req.Filename), strings.TrimSpace(req.ContentType), req.Size)
+	// meta.txt：filename / contentType / size / width / height / durationMs（对齐影策会话落规格）
+	meta := fmt.Sprintf("%s\n%s\n%d\n%d\n%d\n%d\n",
+		strings.TrimSpace(req.Filename), strings.TrimSpace(req.ContentType), req.Size,
+		req.Width, req.Height, req.DurationMs,
+	)
 	_ = os.WriteFile(filepath.Join(dir, "meta.txt"), []byte(meta), 0o644)
 	chunkCount := int((req.Size + uploadChunkSizeBytes - 1) / uploadChunkSizeBytes)
 	return &CreateUploadSessionResult{
@@ -202,6 +209,7 @@ func CompleteUploadSession(ctx context.Context, uploadID string) (UploadedStorag
 		return UploadedStorageObject{}, err
 	}
 	filename, contentType := "upload.bin", "application/octet-stream"
+	media := UploadMediaMeta{}
 	if meta, err := os.ReadFile(filepath.Join(dir, "meta.txt")); err == nil {
 		lines := strings.Split(string(meta), "\n")
 		if len(lines) > 0 && strings.TrimSpace(lines[0]) != "" {
@@ -210,8 +218,18 @@ func CompleteUploadSession(ctx context.Context, uploadID string) (UploadedStorag
 		if len(lines) > 1 && strings.TrimSpace(lines[1]) != "" {
 			contentType = strings.TrimSpace(lines[1])
 		}
+		if len(lines) > 3 {
+			fmt.Sscanf(strings.TrimSpace(lines[3]), "%d", &media.Width)
+		}
+		if len(lines) > 4 {
+			fmt.Sscanf(strings.TrimSpace(lines[4]), "%d", &media.Height)
+		}
+		if len(lines) > 5 {
+			fmt.Sscanf(strings.TrimSpace(lines[5]), "%d", &media.DurationMs)
+		}
 	}
-	result, err := UploadStorageObjectWithProvider(WithAdmitSkipped(ctx), filename, contentType, data)
+	// 分片创建时已预留配额，合并时跳过二次 admit；幂等键仍从 ctx 读取。
+	result, err := UploadStorageObjectWithProvider(WithAdmitSkipped(ctx), filename, contentType, data, media)
 	if err != nil {
 		return UploadedStorageObject{}, err
 	}

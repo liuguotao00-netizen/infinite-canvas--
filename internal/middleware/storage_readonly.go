@@ -12,7 +12,8 @@ import (
 var storageReadOnlyExemptExact = map[string]struct{}{
 	"/api/v1/canvas/tasks/stop":           {},
 	"/api/v1/tasks/status":                {},
-	"/api/v1/canvas/projects/delete":      {},
+	"/api/v1/canvas/projects/delete":        {},
+	"/api/v1/assets/batch-delete":           {},
 	"/api/v1/generation-logs/images/delete": {},
 	"/api/v1/generation-logs/videos/delete": {},
 }

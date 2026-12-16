@@ -21,7 +21,7 @@ func DefaultRuntimePolicy() model.RuntimePolicySetting {
 			ResourceUploadMB: 50, GeneratedFileMB: 64, DailyUploadMB: 2048, StoredFileGB: 20,
 			StructuredDataMB: 256, TaskDataGB: 1, AssetCount: 2_000, CanvasCount: 1_000,
 			TaskCount: 20_000, APICallLogCount: 100_000, RecycleBinRetentionDays: 30,
-			AgentHistoryMB: 64, AgentHistoryGlobalMB: 4096,
+			AgentHistoryMB: 256, AgentHistoryGlobalMB: 8192,
 		},
 		Storage: model.RuntimeStoragePolicy{
 			TransferTimeoutSeconds: 120, AccessURLTTLSeconds: 14_400, ProviderAccessURLTTLSeconds: 14_400,

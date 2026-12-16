@@ -169,7 +169,6 @@ func SaveAdminStorageSettings(input model.Settings) (model.Settings, error) {
 	saved = normalizeSettings(saved)
 	settings := saved
 	incoming := normalizePrivateStorageSetting(input.Private.Storage)
-	incoming.AllowUserGlobalProvider = false
 	incoming.Providers = hardCutPrivateStorageProviders(incoming.Providers)
 	incoming.Mode = storageEffectiveMode(incoming)
 	if err := validateEnabledStorageProviderTypes(incoming.Providers); err != nil {
@@ -817,7 +816,6 @@ func keepPrivateStorageTestState(next *model.Settings, saved model.Settings) {
 func normalizePrivateStorageSetting(setting model.PrivateStorageSetting) model.PrivateStorageSetting {
 	if setting.Mode == "" {
 		setting.Mode = "server_local"
-		setting.AllowUserGlobalProvider = true
 	}
 	if setting.CapacityLimitBytes <= 0 {
 		setting.CapacityLimitBytes = 9 * 1024 * 1024 * 1024
