@@ -3,7 +3,7 @@
 import type { ReactNode } from "react";
 import { useEffect } from "react";
 import { ProConfigProvider } from "@ant-design/pro-components";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { App, ConfigProvider } from "antd";
 import zhCN from "antd/locale/zh_CN";
 
@@ -11,17 +11,8 @@ import { ClientRootInit } from "@/components/layout/client-root-init";
 import { ThemeInitScript } from "@/components/layout/theme-init-script";
 import { CreditInsufficientGuard } from "@/components/layout/credit-insufficient-guard";
 import { getAntThemeConfig } from "@/lib/app-theme";
+import { appQueryClient } from "@/lib/query-client";
 import { useThemeStore } from "@/stores/use-theme-store";
-
-const queryClient = new QueryClient({
-    defaultOptions: {
-        queries: {
-            staleTime: 30_000,
-            retry: false,
-            refetchOnWindowFocus: false,
-        },
-    },
-});
 
 export function AppProviders({ children }: { children: ReactNode }) {
     const theme = useThemeStore((state) => state.theme);
@@ -39,7 +30,7 @@ export function AppProviders({ children }: { children: ReactNode }) {
             <ProConfigProvider dark={dark}>
                 <App>
                     <CreditInsufficientGuard />
-                    <QueryClientProvider client={queryClient}>
+                    <QueryClientProvider client={appQueryClient}>
                         <ClientRootInit>{children}</ClientRootInit>
                     </QueryClientProvider>
                 </App>

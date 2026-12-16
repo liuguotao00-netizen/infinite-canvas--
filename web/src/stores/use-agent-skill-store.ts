@@ -4,6 +4,7 @@ import localforage from "localforage";
 import { nanoid } from "nanoid";
 import { create } from "zustand";
 
+import { createScopedLocalforageStore } from "@/lib/scoped-localforage";
 import { AGENT_SKILL_CONTENT_MAX_LENGTH, deleteUserAgentSkill, fetchSystemAgentSkills, fetchUserAgentSkills, saveUserAgentSkill, type AgentSkill } from "@/services/api/agent-skills";
 import { deleteStoredImages } from "@/services/image-storage";
 import { useUserStore } from "@/stores/use-user-store";
@@ -18,7 +19,7 @@ type AgentSkillStore = {
     deleteSkill: (id: string) => Promise<void>;
 };
 
-const localSkillStore = localforage.createInstance({ name: "mfncanvas", storeName: "agent_skills" });
+const localSkillStore = createScopedLocalforageStore(localforage.createInstance({ name: "mfncanvas", storeName: "agent_skills" }));
 const localSkillKey = "items";
 let loadedSkillsKey = "";
 let loadSkillsPromise: Promise<void> | null = null;

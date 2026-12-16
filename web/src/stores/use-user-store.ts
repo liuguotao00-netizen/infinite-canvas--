@@ -47,9 +47,9 @@ function clearTokens() {
 function runAccountSessionSideEffects(action: "establish", token: string, userId: string): void;
 function runAccountSessionSideEffects(action: "clear"): void;
 function runAccountSessionSideEffects(action: "establish" | "clear", token?: string, userId?: string) {
-    void import("@/lib/account-session").then(({ establishAccountSession, clearAccountSession }) => {
-        if (action === "clear") clearAccountSession();
-        else if (token && userId) establishAccountSession(token, userId);
+    void import("@/lib/account-session").then(({ applyAccountSession }) => {
+        if (action === "clear") void applyAccountSession(null);
+        else if (token && userId) void applyAccountSession({ token, userId });
     });
 }
 

@@ -1,12 +1,15 @@
-/** 从 localForage 生图/生视频日志里收集仍被引用的 storageKey */
+import localforage from "localforage";
+
+import { createScopedLocalforageStore } from "@/lib/scoped-localforage";
+
+/** 从 localForage 生图/生视频日志里收集仍被引用的 storageKey（仅当前账号 scope）。 */
 export async function collectGenerationLogStorageKeys(target: Set<string>) {
     try {
-        const localforage = (await import("localforage")).default;
-        const imageLogStore = localforage.createInstance({ name: "mfncanvas", storeName: "image_generation_logs" });
+        const imageLogStore = createScopedLocalforageStore(localforage.createInstance({ name: "mfncanvas", storeName: "image_generation_logs" }));
         await imageLogStore.iterate((log: unknown) => {
             appendLogStorageKeys(log, target);
         });
-        const videoLogStore = localforage.createInstance({ name: "mfncanvas", storeName: "video_generation_logs" });
+        const videoLogStore = createScopedLocalforageStore(localforage.createInstance({ name: "mfncanvas", storeName: "video_generation_logs" }));
         await videoLogStore.iterate((log: unknown) => {
             appendLogStorageKeys(log, target);
         });
