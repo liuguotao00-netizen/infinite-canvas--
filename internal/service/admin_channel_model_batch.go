@@ -345,11 +345,10 @@ func prepareBatchModelUpdate(row *model.ChannelModel, changes BatchChannelModelC
 			if err != nil {
 				return fmt.Errorf("价格档 %d：%s", i+1, err.Error())
 			}
-			legacyResolution, legacyVideoSeconds := priceTierLegacyColumns(capability, parsed)
 			item := model.ChannelModelPriceTier{
 				Name:                                       tier.Name,
-				Resolution:                                 legacyResolution,
-				VideoSeconds:                               legacyVideoSeconds,
+				Resolution:                                 "*",
+				VideoSeconds:                               0,
 				BillingMode:                                billingMode,
 				UnitPriceMicrocredits:                      tier.UnitPriceMicrocredits,
 				InputTokenPriceMicrocredits:                tier.InputTokenPriceMicrocredits,

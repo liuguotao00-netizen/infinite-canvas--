@@ -59,7 +59,8 @@ export function ContractVideoSettingsPanel({ config, modelName, onConfigChange, 
     }
 
     const protocol = catalogModelProtocol(config, model, config.videoChannelId) || undefined;
-    const preserved = preserveVideoSettings(contract, { videoSeconds: config.videoSeconds, size: config.size, vquality: config.vquality }, protocol);
+    const preservedVideo = preserveVideoSettings(contract, { seconds: config.videoSeconds, ratio: config.size, resolution: config.vquality }, protocol);
+    const preserved = { videoSeconds: preservedVideo.seconds, size: preservedVideo.ratio, vquality: preservedVideo.resolution };
     const ratios = contract.ratios || [];
     const resolutions = (contract.resolutions || []).map((item) => String(item));
     const durationValues = videoDurationOptions(contract);

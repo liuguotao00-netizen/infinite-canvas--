@@ -12,8 +12,8 @@ import (
 	"mfncanvas/internal/repository"
 )
 
-// resolveSystemChannelModelSelection 是系统渠道任务的 admission 边界。
-// 客户端只表达创作参数；协议、能力合同、价档和上游模型键由服务端重建。
+// resolveSystemChannelModelSelection 选择系统渠道、价档，并写入协议绑定与能力默认值。
+// 图片/视频尺寸准入只在 ValidateTaskCapability 发生一次。
 func resolveSystemChannelModelSelection(actor model.AuthUser, input map[string]any, taskType string, operation string) (map[string]any, error) {
 	if input == nil {
 		input = map[string]any{}
@@ -73,9 +73,6 @@ func resolveSystemChannelModelSelection(actor model.AuthUser, input map[string]a
 	if err != nil {
 		return input, InvalidModelSelection("指定的模型能力配置无效，请联系管理员")
 	}
-	if capabilityConfig != nil && capabilityConfig.Video != nil && capabilityConfig.Video.FixedScreenSpec != nil {
-		applyAutoDLVideoScreenSpec(nextConfig, capabilityConfig.Video)
-	}
 
 	var capabilitySpec *CapabilitySpec
 	if normalizeCapability(channelModel.Capability) != "audio" {
@@ -89,23 +86,7 @@ func resolveSystemChannelModelSelection(actor model.AuthUser, input map[string]a
 	if err := applyVideoProcessingAdmission(input, nextConfig, capabilityConfig); err != nil {
 		return input, err
 	}
-	input["config"] = nextConfig
-	if capabilityConfig != nil && capabilityConfig.Image != nil {
-		if err := admitImageTaskInput(input, channelModel.Protocol, capabilityConfig); err != nil {
-			return input, err
-		}
-		if cfg, ok := input["config"].(map[string]any); ok {
-			nextConfig = cfg
-		}
-	}
-	if capabilityConfig != nil && capabilityConfig.Video != nil {
-		if err := admitVideoTaskInput(input, channelModel.Protocol, capabilityConfig); err != nil {
-			return input, err
-		}
-		if cfg, ok := input["config"].(map[string]any); ok {
-			nextConfig = cfg
-		}
-	}
+	nextConfig["channelId"] = channel.ID
 	input["config"] = nextConfig
 	var declaredOptions map[string]OptionConstraint
 	if capabilitySpec != nil {
@@ -126,7 +107,7 @@ func resolveSystemChannelModelSelection(actor model.AuthUser, input map[string]a
 	if normalizeCapability(intent.Capability) != normalizeCapability(channelModel.Capability) {
 		return input, ModelCapabilityNotSupported("所选模型与任务能力不匹配")
 	}
-	// 能力合同 MatchCapability 硬切到 ValidateTaskCapability（CreateTask 单入口）。
+	// 图片/视频准入不在选模里做。创建与报价只调用一次 ValidateTaskCapability。
 
 	pricingIntent := intent
 	if normalizeCapability(channelModel.Capability) == "image" && (capabilityConfig == nil || capabilityConfig.Image == nil || capabilityConfig.Image.Parameters == nil) {
@@ -147,6 +128,19 @@ func resolveSystemChannelModelSelection(actor model.AuthUser, input map[string]a
 			pricingOptions["size"] = rawSize
 		}
 		pricingIntent.Options = pricingOptions
+	}
+	// 单档视频：只在计价意图里用合同档匹配价档，不写回 config。画幅/分辨率写回只在 ValidateTaskCapability。
+	if normalizeCapability(channelModel.Capability) == "video" && capabilityConfig != nil && capabilityConfig.Video != nil && len(capabilityConfig.Video.Resolutions) == 1 {
+		fixed := generation.Input{Config: generation.Config{VQuality: taskConfigString(nextConfig, "vquality")}}
+		generation.ApplyFixedVideoResolution(&fixed, capabilityConfig.Video)
+		if quality := strings.TrimSpace(fixed.Config.VQuality); quality != "" {
+			pricingOptions := make(map[string]any, len(pricingIntent.Options)+1)
+			for k, v := range pricingIntent.Options {
+				pricingOptions[k] = v
+			}
+			pricingOptions["vquality"] = quality
+			pricingIntent.Options = pricingOptions
+		}
 	}
 
 	var pricingSpecs []CapabilitySpec
@@ -210,7 +204,7 @@ func applyChannelCapabilityDefaults(config map[string]any, capability string, pr
 		if profile == nil || profile.Video == nil {
 			return
 		}
-		if videoDurationSupported(profile.Video) {
+		if generation.VideoDurationSupported(profile.Video) {
 			setDefault("videoSeconds", profile.Video.Duration.Default)
 		}
 		setDefault("size", profile.Video.DefaultRatio)
@@ -303,34 +297,6 @@ func quoteInput(intent ModelRequestIntent, modelKey string) map[string]any {
 		}
 	}
 	return input
-}
-
-func applyAutoDLVideoScreenSpec(config map[string]any, video *generation.VideoCapabilityConfig) {
-	if config == nil || video == nil || video.FixedScreenSpec == nil {
-		return
-	}
-	config["size"] = ""
-	raw := strings.TrimSpace(fmt.Sprint(config["vquality"]))
-	if raw == "<nil>" {
-		raw = ""
-	}
-	resolutions := video.FixedScreenSpec.Resolutions
-	if len(resolutions) == 0 {
-		resolutions = video.Resolutions
-	}
-	for _, resolution := range resolutions {
-		if strings.EqualFold(resolution, raw) {
-			config["vquality"] = resolution
-			return
-		}
-	}
-	defaultResolution := strings.TrimSpace(video.FixedScreenSpec.DefaultResolution)
-	if defaultResolution == "" {
-		defaultResolution = strings.TrimSpace(video.DefaultResolution)
-	}
-	if defaultResolution != "" {
-		config["vquality"] = defaultResolution
-	}
 }
 
 func channelModelCapabilityJSON(row model.ChannelModel) []byte {

@@ -2,7 +2,6 @@ package model
 
 import (
 	"encoding/json"
-	"strconv"
 	"strings"
 )
 
@@ -42,7 +41,8 @@ func ChannelModelPriceTierSelector(tier ChannelModelPriceTier) map[string]string
 	return DecodeSKUSelector(tier.SelectorJSON)
 }
 
-// HydrateChannelModelPriceTier 填充 API 用 selector/selectorKey，并从 selector 回填 legacy 列。
+// HydrateChannelModelPriceTier 只填充存储用的 selector / selectorKey / selectorJSON。
+// Resolution 与 VideoSeconds 是数据库占位列，不从 selector 回填。
 func HydrateChannelModelPriceTier(tier *ChannelModelPriceTier) {
 	if tier == nil {
 		return
@@ -57,21 +57,6 @@ func HydrateChannelModelPriceTier(tier *ChannelModelPriceTier) {
 	}
 	if strings.TrimSpace(tier.SelectorJSON) == "" && tier.SelectorKey != "" {
 		tier.SelectorJSON = tier.SelectorKey
-	}
-	if len(tier.Selector) == 0 {
-		return
-	}
-	if strings.TrimSpace(tier.Resolution) == "" || tier.Resolution == "*" {
-		if value := strings.TrimSpace(tier.Selector["vquality"]); value != "" && value != "*" {
-			tier.Resolution = value
-		}
-	}
-	if tier.VideoSeconds == 0 {
-		if value := strings.TrimSpace(tier.Selector["videoSeconds"]); value != "" {
-			if seconds, err := strconv.Atoi(value); err == nil {
-				tier.VideoSeconds = seconds
-			}
-		}
 	}
 }
 

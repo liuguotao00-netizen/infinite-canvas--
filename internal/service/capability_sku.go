@@ -170,20 +170,7 @@ func skuSelectorForTier(tier *model.ChannelModelPriceTier) map[string]string {
 	if tier == nil {
 		return map[string]string{}
 	}
-	selector := model.ChannelModelPriceTierSelector(*tier)
-	if quality := strings.ToLower(strings.TrimSpace(selector["quality"])); isImageResolutionTier(quality) && strings.TrimSpace(selector["resolution"]) == "" {
-		selector["resolution"] = quality
-		delete(selector, "quality")
-	}
-	if len(selector) == 0 {
-		if resolution := normalizeChannelModelTierResolution(tier.Resolution); resolution != "*" {
-			selector["vquality"] = resolution
-		}
-		if tier.VideoSeconds > 0 {
-			selector["videoSeconds"] = strconv.Itoa(tier.VideoSeconds)
-		}
-	}
-	return selector
+	return model.ChannelModelPriceTierSelector(*tier)
 }
 
 func tierSelectorResolution(tier model.ChannelModelPriceTier) string {

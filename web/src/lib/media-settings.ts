@@ -40,21 +40,9 @@ function preserveBoolean(supported: boolean, defaultValue: boolean, raw?: string
 }
 
 function imageSizeForSelection(profile: CatalogImageProfile, size: string, resolution?: string) {
-    const remapped = imageSizeValueForDeclaredPreset(profile, size, resolution);
-    if (remapped) return remapped;
     if (profile.size.values.includes(size)) return size;
-    const declaredRatio = profile.size.presets?.find((preset) => preset.size === size)?.ratio;
-    const pixels = /^(\d+)x(\d+)$/i.exec(size);
-    const ratioMatches = (ratio: string) => {
-        if (ratio === size || ratio === declaredRatio) return true;
-        const pair = /^(\d+):(\d+)$/.exec(ratio);
-        return Boolean(pixels && pair && Number(pixels[1]) * Number(pair[2]) === Number(pixels[2]) * Number(pair[1]));
-    };
-    const ratio = profile.size.values.find((candidate) => candidate.includes(":") && ratioMatches(candidate));
-    if (ratio) return ratio;
-    const tier = neutral(resolution) ? profile.size.defaultTier || profile.resolution.default : resolution;
-    const preset = profile.size.presets?.find((item) => ratioMatches(item.ratio) && (!tier || tier === "auto" || item.tier.toLowerCase() === tier.toLowerCase()));
-    if (preset && (profile.size.allowCustom || profile.size.values.includes(preset.size))) return preset.size;
+    const encoded = imageSizeValueForDeclaredPreset(profile, size, neutral(resolution) ? "" : resolution);
+    if (encoded && (profile.size.allowCustom || profile.size.values.includes(encoded))) return encoded;
     return size;
 }
 
@@ -63,6 +51,14 @@ export function preserveImageSettings(profile: AdminImageCapabilityConfig, value
     const defaults = normalizeImageValue(profile, {}, protocol);
     const fields = ["size", "quality", "imageResolution", "imageParameters", "count", "transparentBackground"] as const;
     const result = { ...defaults, ...Object.fromEntries(fields.filter((field) => present(value[field])).map((field) => [field, value[field]])) } as typeof defaults & ImageSettings;
+    // 这两个既有协议曾用 quality 保存分辨率；只迁移合同中确实存在的档位。显式的新分辨率优先。
+    if (!profile.parameters && !profile.quality.supported && profile.resolution.supported && (protocol === "grok-image" || protocol === "agnes-image")) {
+        const legacyResolution = profile.resolution.values.find((item) => item.trim().toLowerCase() === value.quality?.trim().toLowerCase());
+        if (legacyResolution) {
+            result.quality = defaults.quality;
+            if (neutral(value.imageResolution?.trim().toLowerCase())) result.imageResolution = legacyResolution;
+        }
+    }
     const resolution = profile.parameters?.find((field) => field.name === "imageResolution" && field.enabled !== false);
     if (resolution) result.imageResolution = String(adaptParameter(resolution, result.imageResolution || undefined) ?? "");
     else if (!profile.parameters && profile.resolution.supported && profile.resolution.values.length)
@@ -142,13 +138,17 @@ type VideoSettings = { seconds?: string; ratio?: string; resolution?: string };
 export type MediaSettingIssue = { field: string; label: string; value: string; message: string; suggested?: string; extension?: boolean };
 
 function videoDurationSupported(profile: CatalogVideoCapability) {
-    return profile.durationSupported !== false && Boolean(profile.duration);
+    return profile.durationSupported !== false;
 }
 
 function omitsVideoResolution(value: string | undefined, protocol?: string) {
+    // These request adapters explicitly omit an automatic resolution. Other
+    // protocols still adapt an unsupported value to their configured default.
     return value === "auto" && (protocol === "newapi" || protocol === "openai-video" || protocol === "newapi-channel-2");
 }
 
+// Only the numeric p suffix is a legacy representation of the same resolution.
+// 2K and 1440p (and 4K and 2160p) are not interchangeable without a protocol contract.
 export function compatibleVideoResolution(profile: CatalogVideoCapability, value: string) {
     const key = (input: string) =>
         input
@@ -167,7 +167,7 @@ export function preserveVideoSettings(profile: CatalogVideoCapability, value: Vi
     const seconds = present(value.seconds) ? value.seconds : String(profile.duration?.default ?? "");
     const ratios = profile.ratios || [];
     return {
-        seconds: videoDurationSupported(profile) && /^-?\d+$/.test(seconds) && !videoSecondsAllowed(profile, Number(seconds)) ? String(profile.duration?.default ?? seconds) : seconds,
+        seconds: profile.durationSupported !== false && /^-?\d+$/.test(seconds) && !videoSecondsAllowed(profile, Number(seconds)) ? String(profile.duration?.default ?? seconds) : seconds,
         ratio: present(value.ratio) && (!ratios.length || ratios.includes(value.ratio)) ? value.ratio : profile.defaultRatio || "",
         resolution: omitsVideoResolution(value.resolution, protocol)
             ? "auto"

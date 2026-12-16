@@ -217,7 +217,7 @@ func applyImageParameterValues(input *generation.Input) error {
 			continue
 		}
 		sizeText := fmt.Sprint(values["size"])
-		if pixels, err := generation.ResolveImageTaskSizeForContract(profile, protocolID, sizeText, input.Config.ImageResolution); err == nil && field.Encoding == "pixels" && imageProtocolParameterAccepts(field, pixels) {
+		if pixels := generation.ResolveImageTaskSizeForContract(profile, protocolID, sizeText, input.Config.ImageResolution); field.Encoding == "pixels" && imageProtocolParameterAccepts(field, pixels) {
 			values["size"] = pixels
 		} else if ratio := generation.ImageSizeRatioForContract(profile, sizeText, input.Config.ImageResolution); ratio != "" && imageProtocolParameterAccepts(field, ratio) {
 			values["size"] = ratio
@@ -245,10 +245,7 @@ func applyImageParameterValues(input *generation.Input) error {
 	assignResolvedImageField("count", &input.Config.Count)
 	assignResolvedImageField("transparentBackground", &input.Config.TransparentBackground)
 	if generation.ImageSizePixelOutboundForContract(profile, protocolID) {
-		pixels, err := generation.ResolveImageTaskSizeForContract(profile, protocolID, input.Config.Size, input.Config.ImageResolution)
-		if err != nil {
-			return err
-		}
+		pixels := generation.ResolveImageTaskSizeForContract(profile, protocolID, input.Config.Size, input.Config.ImageResolution)
 		input.Config.Size = pixels
 		if strings.Contains(pixels, ":") {
 			return fmt.Errorf("当前比例与分辨率缺少明确的像素尺寸映射")

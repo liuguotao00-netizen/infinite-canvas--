@@ -37,32 +37,13 @@ func admitImageTaskInput(task map[string]any, protocolID string, profile *genera
 	gen.Mode = "image"
 	generation.AttachCapabilityToInput(&gen, profile)
 	gen.Config.InterfaceType = strings.TrimSpace(protocolID)
-	if err := applyImageParameterValues(&gen); err != nil {
-		return err
-	}
-	if err := generation.AdmitImageRequest(&gen); err != nil {
+	if err := generation.ImageSizePresetReadyError(profile.Image, gen.Config.InterfaceType); err != nil {
 		return BadAuthRequest(err.Error())
 	}
-	writeAdmittedImageConfig(task, gen)
+	if err := generation.ValidateImageTaskWithResolvedSize(task, &gen, profile.Image); err != nil {
+		return BadAuthRequest(err.Error())
+	}
 	return nil
-}
-
-func writeAdmittedImageConfig(task map[string]any, gen generation.Input) {
-	config, _ := task["config"].(map[string]any)
-	if config == nil {
-		config = map[string]any{}
-		task["config"] = config
-	}
-	if len(gen.ImageParameters) > 0 {
-		config["imageParameters"] = gen.ImageParameters
-	} else {
-		delete(config, "imageParameters")
-	}
-	config["size"] = gen.Config.Size
-	config["quality"] = gen.Config.Quality
-	config["imageResolution"] = gen.Config.ImageResolution
-	config["count"] = gen.Config.Count
-	config["transparentBackground"] = gen.Config.TransparentBackground
 }
 
 func admitVideoTaskInput(task map[string]any, protocolID string, profile *generation.ModelCapabilityConfig) error {
@@ -77,7 +58,15 @@ func admitVideoTaskInput(task map[string]any, protocolID string, profile *genera
 	generation.AttachCapabilityToInput(&gen, profile)
 	gen.Config.InterfaceType = strings.TrimSpace(protocolID)
 	generation.ApplyDraftRequestResolution(&gen)
-	if err := generation.AdmitVideoRequest(&gen); err != nil {
+	generation.ApplyAutoDLVideoScreenSpec(&gen, profile.Video)
+	if channelID := strings.TrimSpace(gen.Config.ChannelID); channelID != "" && !strings.EqualFold(channelID, "custom") {
+		generation.ApplyFixedVideoResolution(&gen, profile.Video)
+	}
+	if config, ok := task["config"].(map[string]any); ok {
+		config["size"] = gen.Config.Size
+		config["vquality"] = gen.Config.VQuality
+	}
+	if err := generation.ValidateVideoTask(profile.Video, &gen); err != nil {
 		return BadAuthRequest(err.Error())
 	}
 	writeAdmittedVideoConfig(task, gen)

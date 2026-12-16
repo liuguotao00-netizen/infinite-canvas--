@@ -17,7 +17,8 @@ func containsCapabilityString(values []string, want string) bool {
 	return false
 }
 
-func durationSupported(value *VideoCapabilityConfig) bool {
+// VideoDurationSupported 报告视频合同是否校验时长。未声明时视为支持。
+func VideoDurationSupported(value *VideoCapabilityConfig) bool {
 	return value == nil || value.DurationSupported == nil || *value.DurationSupported
 }
 
@@ -196,7 +197,7 @@ func ValidateVideoCapabilityConfig(value *VideoCapabilityConfig) error {
 	if limit := value.References.MaxTotalAudioDuration; limit != nil && (*limit < 0 || int64(*limit) > math.MaxInt64/1000) {
 		return fmt.Errorf("参考音频总时长上限无效")
 	}
-	if durationSupported(value) {
+	if VideoDurationSupported(value) {
 		if err := validateVideoDuration(value.Duration); err != nil {
 			return err
 		}

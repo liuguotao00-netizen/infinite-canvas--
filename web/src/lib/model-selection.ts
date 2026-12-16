@@ -217,16 +217,16 @@ export function resolveModelGenerationDefaults(
         const normalized = preserveVideoSettings(
             video,
             {
-                videoSeconds: source("videoSeconds"),
-                size: source("size"),
-                vquality: source("vquality"),
+                seconds: source("videoSeconds"),
+                ratio: source("size"),
+                resolution: source("vquality"),
             },
             protocol,
         );
         return {
-            videoSeconds: normalized.videoSeconds,
-            size: normalized.size,
-            vquality: normalized.vquality.replace(/p$/i, ""),
+            videoSeconds: normalized.seconds,
+            size: normalized.ratio,
+            vquality: (normalized.resolution || "").replace(/p$/i, ""),
             videoGenerateAudio: preserveVideoBoolean(video.generateAudio?.supported, video.generateAudio?.default, source("videoGenerateAudio")),
             videoWatermark: preserveVideoBoolean(video.watermark?.supported, video.watermark?.default, source("videoWatermark")),
         };

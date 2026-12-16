@@ -8,8 +8,8 @@ import (
 	"mfncanvas/internal/repository"
 )
 
-// ValidateTaskCapability 影策硬切：创建任务唯一能力合同入口。
-// 调用方须先完成选模（resolveTaskModelSelection）；本函数只校验能力/参数是否可承接，并拒绝非法意图。
+// ValidateTaskCapability 是创建任务与报价的唯一能力准入入口。
+// 调用方须先完成选模；本函数只校验能力/参数是否可承接，并拒绝非法意图。
 func ValidateTaskCapability(input map[string]any) error {
 	if input == nil {
 		return BadAuthRequest("任务输入不能为空")
@@ -60,15 +60,28 @@ func ValidateTaskCapability(input map[string]any) error {
 	if normalizeCapability(intent.Capability) != "" && normalizeCapability(intent.Capability) != capability {
 		return ModelCapabilityNotSupported("所选模型与任务能力不匹配")
 	}
-	if match := MatchCapability(spec, intent); !match.Matched {
-		return capabilityMismatchError(match)
-	}
 	protocolID := strings.TrimSpace(channelModel.Protocol)
+	// 视频先改写画幅再匹配，否则单档分辨率会被改写前的取值拒绝。
+	if capability != "video" {
+		if match := MatchCapability(spec, intent); !match.Matched {
+			return capabilityMismatchError(match)
+		}
+	}
 	switch capability {
 	case "image":
 		return admitImageTaskInput(input, protocolID, capabilityConfig)
 	case "video":
-		return admitVideoTaskInput(input, protocolID, capabilityConfig)
+		if err := admitVideoTaskInput(input, protocolID, capabilityConfig); err != nil {
+			return err
+		}
+		if cfg, ok := input["config"].(map[string]any); ok {
+			input["capabilityOptions"] = capabilityOptionsFromConfig(capability, cfg, spec.Options)
+		}
+		intent = ModelRequestIntentFromTaskInput(input, taskType, operation)
+		if match := MatchCapability(spec, intent); !match.Matched {
+			return capabilityMismatchError(match)
+		}
+		return nil
 	case "text":
 		gen, err := generationInputFromTaskMap(input)
 		if err != nil {

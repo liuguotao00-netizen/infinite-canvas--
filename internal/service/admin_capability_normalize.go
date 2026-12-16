@@ -356,23 +356,6 @@ func normalizePriceTierSelectorJSON(capability string, raw json.RawMessage, sele
 	return string(out), normalized, nil
 }
 
-// priceTierLegacyColumns 从规范化选择器提取视频价档 legacy 列（与影策 normalizeChannelModelTierSelector 一致）。
-func priceTierLegacyColumns(capability string, selector map[string]any) (resolution string, videoSeconds int) {
-	resolution = "*"
-	if capability != "video" || len(selector) == 0 {
-		return resolution, 0
-	}
-	if value, ok := selector["vquality"]; ok {
-		if text := strings.TrimSpace(fmt.Sprint(value)); text != "" && text != "*" {
-			resolution = normalizeBillingResolution(text)
-		}
-	}
-	if value, ok := selector["videoSeconds"]; ok {
-		videoSeconds, _ = strconv.Atoi(strings.TrimSpace(fmt.Sprint(value)))
-	}
-	return resolution, videoSeconds
-}
-
 func selectorStringMapFromAny(selector map[string]any) map[string]string {
 	out := make(map[string]string, len(selector))
 	for key, value := range selector {

@@ -24,10 +24,24 @@ func QuoteLogicalModel(userID string, logicalModelID string, intent ModelRequest
 	if err != nil {
 		return nil, err
 	}
-	input := applyRoutedProviderSelection(map[string]any{"config": map[string]any{}}, routed)
+	seed := map[string]any{}
+	for key, value := range routed.Intent.Options {
+		seed[key] = value
+	}
+	input := map[string]any{"config": seed}
+	if capability := strings.ToLower(strings.TrimSpace(routed.Intent.Capability)); capability != "" {
+		input["mode"] = capability
+	}
+	if operation := strings.TrimSpace(routed.Intent.Operation); operation != "" {
+		input["operation"] = operation
+	}
+	input = applyRoutedProviderSelection(input, routed)
 	taskType := "canvas_" + strings.ToLower(strings.TrimSpace(routed.Intent.Capability))
 	input, err = resolveSystemChannelModelSelection(actor, input, taskType, routed.Intent.Operation)
 	if err != nil {
+		return nil, err
+	}
+	if err := ValidateTaskCapability(input); err != nil {
 		return nil, err
 	}
 	config, _ := input["config"].(map[string]any)

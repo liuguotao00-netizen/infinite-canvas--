@@ -97,23 +97,6 @@ export function videoDurationOptions(video: CatalogVideoCapability | null | unde
     return (duration.values || []).map((value) => Number(value)).filter((value) => Number.isFinite(value));
 }
 
-export function clampVideoSeconds(video: CatalogVideoCapability | null | undefined, value: string) {
-    const trimmed = String(value ?? "").trim();
-    const options = videoDurationOptions(video);
-    if (!options.length) {
-        if (trimmed === "-1") return "-1";
-        const seconds = Math.floor(Number(trimmed));
-        return Number.isFinite(seconds) ? String(seconds) : trimmed;
-    }
-    if (trimmed === "-1" && options.includes(-1)) return "-1";
-    const seconds = Math.floor(Number(trimmed));
-    const allowed = options.filter((item) => item !== -1);
-    if (!allowed.length) return trimmed === "-1" ? "-1" : String(Number.isFinite(seconds) ? seconds : "");
-    if (allowed.includes(seconds)) return String(seconds);
-    const nearest = allowed.reduce((best, item) => (Math.abs(item - seconds) < Math.abs(best - seconds) ? item : best), allowed[0]);
-    return String(nearest);
-}
-
 export function videoDurationHint(video: CatalogVideoCapability | null | undefined) {
     const options = videoDurationOptions(video);
     if (!options.length) return { values: [] as number[], range: "当前模型未配置时长" };

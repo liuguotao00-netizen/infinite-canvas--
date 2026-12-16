@@ -17,7 +17,7 @@ func protocolRequestFromInput(input generation.Input) protocol.GenerationRequest
 		resolution = strings.TrimSpace(input.Config.ImageResolution)
 	}
 	if input.Mode == "video" {
-		if input.VideoCapability != nil && !videoDurationSupported(input.VideoCapability) && input.VideoCapability.Processing == nil {
+		if input.VideoCapability != nil && !generation.VideoDurationSupported(input.VideoCapability) && input.VideoCapability.Processing == nil {
 			input.Config.VideoSeconds = ""
 		}
 		if declared := videoResolutionNameRequest(input.VideoCapability, resolution); declared != "" {

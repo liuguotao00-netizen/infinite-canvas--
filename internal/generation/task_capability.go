@@ -38,24 +38,20 @@ func AssignVideoDraft(video *VideoCapabilityConfig, draft protocol.VideoDraftCap
 	}
 }
 
+// matchVideoResolution 只把纯数字和 p 后缀当成同一分辨率。2K 与 1440p、4K 与 2160p 不能互换。
 func matchVideoResolution(video *VideoCapabilityConfig, value string) string {
 	requested := strings.ToLower(strings.TrimSpace(value))
 	if requested == "" || requested == "auto" || video == nil || len(video.Resolutions) == 0 {
 		return ""
 	}
 	candidates := []string{requested}
-	if requested == "4k" {
-		candidates = append(candidates, "2160p")
-	}
-	if requested == "2160" || requested == "2160p" {
-		candidates = append(candidates, "4k")
-	}
-	if !strings.HasSuffix(requested, "p") {
-		if numeric, err := strconv.Atoi(requested); err == nil && numeric > 0 {
-			candidates = append(candidates, strconv.Itoa(numeric)+"p")
+	if strings.HasSuffix(requested, "p") {
+		bare := strings.TrimSuffix(requested, "p")
+		if numeric, err := strconv.Atoi(bare); err == nil && numeric > 0 && strconv.Itoa(numeric) == bare {
+			candidates = append(candidates, bare)
 		}
-	} else if bare := strings.TrimSuffix(requested, "p"); bare != "" {
-		candidates = append(candidates, bare)
+	} else if numeric, err := strconv.Atoi(requested); err == nil && numeric > 0 && strconv.Itoa(numeric) == requested {
+		candidates = append(candidates, requested+"p")
 	}
 	for _, supported := range video.Resolutions {
 		for _, candidate := range candidates {
@@ -76,9 +72,16 @@ func ValidateTaskAgainstCapability(input *Input) error {
 	case "text":
 		return validateTextTask(input)
 	case "image":
-		return validateImageTask(input)
+		if input.Config.CapabilityConfig.Image == nil {
+			return fmt.Errorf("当前图片模型能力参数无效")
+		}
+		return validateImageTask(input.Config.CapabilityConfig.Image, *input)
 	case "video":
-		return validateVideoTask(input)
+		var video *VideoCapabilityConfig
+		if input.Config.CapabilityConfig != nil {
+			video = input.Config.CapabilityConfig.Video
+		}
+		return ValidateVideoTask(video, input)
 	default:
 		return nil
 	}
@@ -120,54 +123,6 @@ func validateTextTask(input *Input) error {
 	return nil
 }
 
-func validateImageTask(input *Input) error {
-	image := input.Config.CapabilityConfig.Image
-	if image == nil {
-		return fmt.Errorf("当前图片模型能力参数无效")
-	}
-	if limit := image.References.PromptMaxChars; limit > 0 && utf8.RuneCountInString(input.Prompt) > limit {
-		return fmt.Errorf("提示词超过当前图片模型 %d 字符上限", limit)
-	}
-	if len(input.ReferenceImages) > image.References.MaxImages {
-		return fmt.Errorf("当前图片模型最多支持 %d 张参考图", image.References.MaxImages)
-	}
-	for _, media := range input.ReferenceImages {
-		if image.References.MaxImageBytes > 0 && media.Bytes > image.References.MaxImageBytes {
-			return fmt.Errorf("参考图片文件超过当前模型大小限制")
-		}
-	}
-	if input.Mask != nil && !image.References.MaskSupported {
-		return fmt.Errorf("当前图片模型不支持蒙版编辑")
-	}
-	if err := validateImageParameterValues(image, input.ImageParameters); err != nil {
-		return err
-	}
-	quality := strings.TrimSpace(input.Config.Quality)
-	resolution := strings.TrimSpace(input.Config.ImageResolution)
-	if image.Resolution.Supported && resolution != "" && !strings.EqualFold(resolution, "auto") && !strings.EqualFold(resolution, "any") && !containsCapabilityString(image.Resolution.Values, resolution) {
-		return fmt.Errorf("图片分辨率不在当前模型支持范围内")
-	}
-	selection := quality
-	if image.Resolution.Supported {
-		selection = resolution
-	}
-	size := strings.TrimSpace(input.Config.Size)
-	resolvedRatio := imageSizeRatioForDeclaredPreset(image, size, imageSelectionValue(image, selection))
-	if image.Size.Parameter != "none" && !image.Size.AllowCustom && size != "" && !containsCapabilityString(image.Size.Values, size) && resolvedRatio == "" {
-		return fmt.Errorf("图片尺寸不在当前模型支持范围内")
-	}
-	if err := validateImagePresetSelection(image, imageSelectionValue(image, selection), firstNonEmpty(resolvedRatio, size)); err != nil {
-		return err
-	}
-	if image.Quality.Supported && len(image.Quality.Values) > 0 && quality != "" && !strings.EqualFold(quality, "auto") && !strings.EqualFold(quality, "any") && !containsCapabilityString(image.Quality.Values, quality) {
-		return fmt.Errorf("图片质量不在当前模型支持范围内")
-	}
-	if count, err := strconv.Atoi(strings.TrimSpace(input.Config.Count)); err == nil && image.MaxOutputs > 0 && count > image.MaxOutputs {
-		return fmt.Errorf("当前图片模型单次最多生成 %d 张", image.MaxOutputs)
-	}
-	return nil
-}
-
 func validateImageParameterValues(image *ImageCapabilityConfig, values map[string]any) error {
 	if image == nil || image.Parameters == nil || len(values) == 0 {
 		return nil
@@ -195,11 +150,15 @@ func validateImageParameterValues(image *ImageCapabilityConfig, values map[strin
 	return nil
 }
 
-func validateVideoTask(input *Input) error {
-	video := input.Config.CapabilityConfig.Video
-	if video == nil {
+// ValidateVideoTask 按视频能力合同拒绝不合规请求。不改时长，也不把未声明的分辨率就近改写。
+func ValidateVideoTask(profile *VideoCapabilityConfig, input *Input) error {
+	if profile == nil {
 		return fmt.Errorf("当前视频模型能力参数无效")
 	}
+	if input == nil {
+		return fmt.Errorf("任务输入不能为空")
+	}
+	video := profile
 	if draft := videoDraftRequest(input); draft != nil && video.Draft != nil {
 		return validateVideoDraftTask(video, input, draft)
 	}
@@ -239,10 +198,13 @@ func validateVideoTask(input *Input) error {
 	if err := checkReferenceDuration(input.ReferenceAudios, video.References.MaxAudioBytes, video.References.MaxTotalAudioDuration, "音频"); err != nil {
 		return err
 	}
-	if durationSupported(video) {
+	if VideoDurationSupported(video) {
 		seconds, err := strconv.Atoi(strings.TrimSpace(input.Config.VideoSeconds))
-		if err != nil || !videoDurationAllowed(video.Duration, seconds) {
+		if err != nil {
 			return fmt.Errorf("视频时长不在当前模型支持范围内（%s）", videoDurationLabel(video.Duration))
+		}
+		if !videoDurationAllowed(video.Duration, seconds) {
+			return fmt.Errorf("视频时长 %d 秒不在当前模型支持范围内（%s）", seconds, videoDurationLabel(video.Duration))
 		}
 	}
 	size := strings.TrimSpace(input.Config.Size)
@@ -263,12 +225,6 @@ func validateVideoTask(input *Input) error {
 		return fmt.Errorf("当前视频模型不支持该生成模式")
 	}
 	return nil
-}
-
-// AdmitVideoRequest 创建任务准入时校验视频参数并写入固定分辨率；执行阶段不再重复。
-func AdmitVideoRequest(input *Input) error {
-	ApplyFixedVideoResolution(input)
-	return validateVideoTask(input)
 }
 
 func validateVideoDraftTask(video *VideoCapabilityConfig, input *Input, draft *protocol.VideoDraftRequest) error {
@@ -432,20 +388,30 @@ func videoDurationLabel(value VideoDurationConfig) string {
 	return fmt.Sprintf("%d–%d 秒，步长 %d", value.Min, value.Max, value.Step)
 }
 
-// ApplyFixedVideoResolution 单档位视频只使用声明的那一档分辨率。
-func ApplyFixedVideoResolution(input *Input) {
-	if input == nil || input.Config.CapabilityConfig == nil || input.Config.CapabilityConfig.Video == nil {
+// ApplyAutoDLVideoScreenSpec 清空独立画幅，并把分辨率收成合同里的写法。
+// 显式且不受支持的分辨率保持原值，交给 ValidateVideoTask 拒绝。
+func ApplyAutoDLVideoScreenSpec(input *Input, profile *VideoCapabilityConfig) {
+	if input == nil || profile == nil || profile.FixedScreenSpec == nil {
 		return
 	}
-	resolutions := input.Config.CapabilityConfig.Video.Resolutions
-	if len(resolutions) != 1 {
+	input.Config.Size = ""
+	if resolution := matchVideoResolution(profile, input.Config.VQuality); resolution != "" {
+		input.Config.VQuality = resolution
 		return
 	}
-	resolution := strings.TrimSpace(resolutions[0])
-	if resolution == "" {
+	if isAutomaticVideoResolution(input.Config.VQuality) {
+		input.Config.VQuality = profile.DefaultResolution
+	}
+}
+
+// ApplyFixedVideoResolution 让单档位视频的预扣和上游请求使用声明的那一档分辨率。
+func ApplyFixedVideoResolution(input *Input, profile *VideoCapabilityConfig) {
+	if input == nil || profile == nil || len(profile.Resolutions) != 1 {
 		return
 	}
-	input.Config.VQuality = resolution
+	if resolution := matchVideoResolution(profile, profile.Resolutions[0]); resolution != "" {
+		input.Config.VQuality = resolution
+	}
 }
 
 func isAutomaticVideoResolution(value string) bool {

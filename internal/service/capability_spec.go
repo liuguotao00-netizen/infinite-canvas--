@@ -401,7 +401,7 @@ func normalizeImageSizeIntent(spec CapabilitySpec, intent ModelRequestIntent) Mo
 	} else if spec.ImageParameters == nil {
 		tier = stringValue(intent.Options["quality"])
 	}
-	preset, ok := declaredImageSizePreset(spec.ImageSize.Presets, value, tier, "")
+	preset, ok := generation.DeclaredImageSizePreset(spec.ImageSize.Presets, value, tier, "")
 	if !ok {
 		return intent
 	}
@@ -443,7 +443,7 @@ func capabilityImageSizePresetMatches(spec CapabilitySpec, value any, options ma
 		}
 		tier = resolution
 	}
-	_, matched := declaredImageSizePreset(size.Presets, text, stringValue(tier), "")
+	_, matched := generation.DeclaredImageSizePreset(size.Presets, text, stringValue(tier), "")
 	return matched
 }
 

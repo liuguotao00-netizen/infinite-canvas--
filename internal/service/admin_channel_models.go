@@ -357,10 +357,9 @@ func AdminSaveChannelModel(actor model.AuthUser, id string, input AdminChannelMo
 		if err := validateAdminChannelModelTierPricing(capability, protocol, billingMode, tier); err != nil {
 			return AdminChannelModelDetail{}, err
 		}
-		legacyResolution, legacyVideoSeconds := priceTierLegacyColumns(capability, selectors[i])
 		item := model.ChannelModelPriceTier{
 			ID: strings.TrimSpace(tier.ID), Name: tier.Name,
-			Resolution: legacyResolution, VideoSeconds: legacyVideoSeconds,
+			Resolution: "*", VideoSeconds: 0,
 			ProviderModelKey:                           strings.TrimSpace(tier.ProviderModelKey),
 			BillingMode:                                billingMode,
 			UnitPriceMicrocredits:                      tier.UnitPriceMicrocredits,

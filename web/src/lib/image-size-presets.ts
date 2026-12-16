@@ -182,26 +182,91 @@ export function imagePresetValue(profile: ImageCapabilityConfig, preset: ImageRe
     return profile.size.parameter === "aspect_ratio" ? preset.ratio : preset.size;
 }
 
-/** 按所选 imageResolution 把 size 换成对应档位像素/比例。旧节点 1024x1024 + 4k → 2880x2880。 */
-export function imageSizeValueForDeclaredPreset(profile: ImageCapabilityConfig, size: string, resolution?: string) {
-    const presets = profile.size.presets;
-    if (!presets?.length) return "";
-    const requested = (resolution || "").trim();
-    const tier = !requested || requested.toLowerCase() === "auto" ? (profile.size.defaultTier || (profile.resolution.supported ? profile.resolution.default : "") || "").trim() : requested;
-    const matchTier = (preset: { tier: string }) => !tier || tier.toLowerCase() === "auto" || preset.tier.toLowerCase() === tier.toLowerCase();
-    const encoded = (preset: { size: string; ratio: string }) => (profile.size.parameter === "aspect_ratio" ? preset.ratio : preset.size);
-    const allowed = (value: string, preset: { size: string; ratio: string }) => profile.size.allowCustom || profile.size.values.includes(value) || profile.size.values.includes(preset.size) || profile.size.values.includes(preset.ratio);
-    const exact = presets.find((preset) => matchTier(preset) && (preset.size === size || preset.ratio === size));
-    if (exact) {
-        const value = encoded(exact);
-        return allowed(value, exact) ? value : "";
+function imageDimensionGcd(left: number, right: number) {
+    let a = Math.abs(left);
+    let b = Math.abs(right);
+    while (b) [a, b] = [b, a % b];
+    return a < 1 ? 1 : a;
+}
+
+/** 只约分比例文本（16:9）。像素尺寸不参与，避免用面积或公约数猜预设。 */
+function normalizeDeclaredImageRatio(value: string) {
+    const ratio = value.trim().toLowerCase().replaceAll("×", "x");
+    const cut = ratio.indexOf(":");
+    if (cut < 0) return ratio;
+    const width = Number(ratio.slice(0, cut).trim());
+    const height = Number(ratio.slice(cut + 1).trim());
+    if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0) return ratio;
+    const divisor = imageDimensionGcd(width, height);
+    return `${width / divisor}:${height / divisor}`;
+}
+
+function declaredImageResolutionTier(value: string) {
+    const tier = value.trim().toLowerCase();
+    return tier === "1k" || tier === "1.5k" || tier === "2k" || tier === "4k" ? tier : "";
+}
+
+function imageResolutionTier(quality: string) {
+    switch (quality.trim().toLowerCase()) {
+        case "1k":
+        case "low":
+            return "1k";
+        case "1.5k":
+            return "1.5k";
+        case "2k":
+        case "medium":
+            return "2k";
+        case "4k":
+        case "high":
+            return "4k";
+        default:
+            return "";
     }
-    const source = presets.find((preset) => preset.size === size || preset.ratio === size);
-    if (!source) return "";
-    const remapped = presets.find((preset) => matchTier(preset) && preset.ratio === source.ratio);
-    if (!remapped) return "";
-    const value = encoded(remapped);
-    return allowed(value, remapped) ? value : "";
+}
+
+/** 普通 low/medium/high 不选像素档。只有声明了分辨率档，或质量值本身就是 1k/2k/4k，才当档位。 */
+function imagePresetSelectionTier(profile: ImageCapabilityConfig, value: string) {
+    if (profile.parameters) {
+        if (profile.resolution.supported && profile.resolution.values.includes(value)) return value;
+        if (!profile.resolution.supported) {
+            const tier = imageSingleSizeTier(profile);
+            if (tier) return tier;
+        }
+        return "";
+    }
+    const declared = declaredImageResolutionTier(value);
+    if (declared) return declared;
+    if (profile.resolution.supported || (profile.quality.supported && profile.resolutionUsesQuality)) return imageResolutionTier(value);
+    if (profile.quality.values.some((quality) => declaredImageResolutionTier(quality))) return imageResolutionTier(value);
+    return "";
+}
+
+function imagePresetDefaultTier(profile: ImageCapabilityConfig) {
+    if (profile.resolution.supported) return imagePresetSelectionTier(profile, profile.resolution.default);
+    return imagePresetSelectionTier(profile, profile.quality.default);
+}
+
+/** 与 generation declaredImageSizePreset 同一循环：显式档位 + 精确比例/像素。不跨档改写。 */
+function declaredImageSizePreset(presets: ImageResolutionOption[] | undefined, value: string, quality: string, fallbackQuality: string) {
+    const trimmed = value.trim();
+    if (!trimmed || trimmed.toLowerCase() === "auto" || !presets?.length) return undefined;
+    let tier = quality.trim();
+    if (!tier) tier = fallbackQuality.trim();
+    const ratio = trimmed.includes(":") ? normalizeDeclaredImageRatio(trimmed) : "";
+    for (const preset of presets) {
+        if (tier && preset.tier.trim().toLowerCase() !== tier.toLowerCase()) continue;
+        if ((ratio && normalizeDeclaredImageRatio(preset.ratio) === ratio) || preset.size.trim().toLowerCase() === trimmed.toLowerCase()) return preset;
+    }
+    return undefined;
+}
+
+/** 按 generation imageSizeValueForDeclaredPreset 编码。质量 low 不会把 2496x1664 改成别的档。 */
+export function imageSizeValueForDeclaredPreset(profile: ImageCapabilityConfig, size: string, resolution?: string) {
+    let quality = (resolution || "").trim();
+    if (/^(auto|any)$/i.test(quality)) quality = "";
+    const preset = declaredImageSizePreset(profile.size.presets, size, quality, imagePresetDefaultTier(profile));
+    if (!preset) return "";
+    return profile.size.parameter === "size" ? preset.size.trim() : preset.ratio.trim();
 }
 
 export function imageSizeConfigWithPresets(profile: ImageCapabilityConfig, presets: ImageResolutionOption[]): ImageCapabilityConfig["size"] {

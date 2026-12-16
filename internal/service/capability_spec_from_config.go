@@ -90,7 +90,7 @@ func CapabilitySpecFromModelCapabilityConfig(config *generation.ModelCapabilityC
 		if len(video.Resolutions) > 0 {
 			spec.Options["vquality"] = anyValues(video.Resolutions)
 		}
-		if videoDurationSupported(video) {
+		if generation.VideoDurationSupported(video) {
 			if video.Duration.Selection == "enum" || len(video.Duration.Values) > 0 {
 				values := make([]any, 0, len(video.Duration.Values))
 				for _, value := range video.Duration.Values {
@@ -126,16 +126,6 @@ func CapabilitySpecFromModelCapabilityConfig(config *generation.ModelCapabilityC
 		return spec, BadAuthRequest("未知模型能力类型")
 	}
 	return spec, nil
-}
-
-func videoDurationSupported(value *generation.VideoCapabilityConfig) bool {
-	if value == nil {
-		return false
-	}
-	if value.DurationSupported != nil {
-		return *value.DurationSupported
-	}
-	return len(value.Duration.Values) > 0 || value.Duration.Min > 0 || value.Duration.Max > 0 || value.Duration.Default > 0
 }
 
 func imageSizeOptionConstraint(size generation.ImageSizeConfig) OptionConstraint {

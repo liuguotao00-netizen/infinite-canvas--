@@ -119,6 +119,78 @@ func TestResolveSystemChannelModelSelectionMatchesMiniMax768PTier(t *testing.T) 
 	}
 }
 
+func TestResolveSystemChannelModelSelectionRejectsUndeclaredVideoDurationAndResolutionAlias(t *testing.T) {
+	profile := generation.DefaultModelCapabilityConfigForProtocol("gemini-veo", "video", "veo-3")
+	profile.Video.Resolutions = []string{"720p", "1440p"}
+	profile.Video.DefaultResolution = "720p"
+	_, channel, channelModel := createSystemChannelSelectionFixture(t, "video", "gemini-veo", profile, []model.ChannelModelPriceTier{
+		newSelectionPriceTier(t, "tier-720", `{"vquality":"720p"}`, "veo", "per_second"),
+		newSelectionPriceTier(t, "tier-1440", `{"vquality":"1440p"}`, "veo", "per_second"),
+	})
+	actor := admissionTestActor(t)
+	base := map[string]any{"channelId": channel.ID, "model": channelModel.ModelKey, "size": "16:9", "vquality": "720p"}
+	rejectedDuration := map[string]any{"mode": "video", "config": map[string]any{}}
+	for key, value := range base {
+		rejectedDuration["config"].(map[string]any)[key] = value
+	}
+	rejectedDuration["config"].(map[string]any)["videoSeconds"] = "5"
+	resolvedDuration, err := resolveSystemChannelModelSelection(actor, rejectedDuration, "canvas_video", "text_to_video")
+	if err != nil {
+		t.Fatalf("resolveSystemChannelModelSelection() error = %v, want size admit to be the rejection", err)
+	}
+	resolvedDuration["operation"] = "text_to_video"
+	if err := ValidateTaskCapability(resolvedDuration); err == nil {
+		t.Fatal("duration 5 is outside the declared 4/6/8 list")
+	}
+	rejectedResolution := map[string]any{"mode": "video", "config": map[string]any{}}
+	for key, value := range base {
+		rejectedResolution["config"].(map[string]any)[key] = value
+	}
+	rejectedResolution["config"].(map[string]any)["videoSeconds"] = "6"
+	rejectedResolution["config"].(map[string]any)["vquality"] = "2K"
+	resolvedResolution, err := resolveSystemChannelModelSelection(actor, rejectedResolution, "canvas_video", "text_to_video")
+	if err != nil {
+		t.Fatalf("resolveSystemChannelModelSelection() error = %v, want size admit to be the rejection", err)
+	}
+	resolvedResolution["operation"] = "text_to_video"
+	if err := ValidateTaskCapability(resolvedResolution); err == nil {
+		t.Fatal("2K must not match 1440p")
+	}
+}
+
+func TestResolveSystemChannelModelSelectionPricesFixedVideoResolutionWithoutRewritingConfig(t *testing.T) {
+	profile := generation.DefaultModelCapabilityConfigForProtocol("gemini-veo", "video", "veo-3")
+	profile.Video.Resolutions = []string{"720p"}
+	profile.Video.DefaultResolution = "720p"
+	_, channel, channelModel := createSystemChannelSelectionFixture(t, "video", "gemini-veo", profile, []model.ChannelModelPriceTier{
+		newSelectionPriceTier(t, "tier-720", `{"vquality":"720p"}`, "veo", "per_second"),
+	})
+	resolved, err := resolveSystemChannelModelSelection(admissionTestActor(t), map[string]any{
+		"mode": "video",
+		"config": map[string]any{
+			"channelId": channel.ID, "model": channelModel.ModelKey,
+			"size": "16:9", "videoSeconds": "6", "vquality": "1080p",
+		},
+	}, "canvas_video", "text_to_video")
+	if err != nil {
+		t.Fatalf("resolveSystemChannelModelSelection() error = %v", err)
+	}
+	cfg := resolved["config"].(map[string]any)
+	if cfg["vquality"] != "1080p" {
+		t.Fatalf("resolve must not rewrite screen; vquality = %#v", cfg["vquality"])
+	}
+	if cfg["priceTierId"] != wantTier(t, "tier-720") {
+		t.Fatalf("pricing intent should still select the single-tier price: %#v", cfg)
+	}
+	resolved["operation"] = "text_to_video"
+	if err := ValidateTaskCapability(resolved); err != nil {
+		t.Fatalf("ValidateTaskCapability() error = %v", err)
+	}
+	if cfg["vquality"] != "720p" {
+		t.Fatalf("admit gate should rewrite to the contract resolution: %#v", cfg["vquality"])
+	}
+}
+
 func TestResolveSystemChannelModelSelectionAppliesServerDefaults(t *testing.T) {
 	profile := generation.DefaultModelCapabilityConfigForProtocol("grok-image", "image", "grok-image")
 	_, channel, channelModel := createSystemChannelSelectionFixture(t, "image", "grok-image", profile, []model.ChannelModelPriceTier{

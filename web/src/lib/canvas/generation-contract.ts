@@ -100,6 +100,7 @@ export function validateGenerationSpec(value: unknown): GenerationSpec {
     return { version: GENERATION_CONTRACT_VERSION, mode, prompt: raw.prompt, options, modelSelection, referenceBindings, textInputMode: raw.textInputMode } as GenerationSpec;
 }
 
+/** 只读已写入的 generationSpec。缺失或校验失败返回 undefined，不从扁平 metadata 回填。 */
 export function readNodeGenerationSpec(node: Pick<CanvasNodeData, "type" | "metadata">): GenerationSpec | undefined {
     const mode = nodeCanvasGenerationMode(node);
     if (!mode) return undefined;
@@ -111,6 +112,13 @@ export function readNodeGenerationSpec(node: Pick<CanvasNodeData, "type" | "meta
     } catch {
         return undefined;
     }
+}
+
+/** 图/视/音节点缺少有效 generationSpec 时，生成入口必须停，不能创建任务。 */
+export function missingNodeGenerationSpec(node: Pick<CanvasNodeData, "type" | "metadata"> | undefined): string | undefined {
+    if (!node || !nodeCanvasGenerationMode(node)) return undefined;
+    if (readNodeGenerationSpec(node)) return undefined;
+    return "缺少有效的生成参数，无法创建任务";
 }
 
 function emptyGenerationSpec(mode: GenerationSpec["mode"], prompt = ""): GenerationSpec {
@@ -185,9 +193,9 @@ export function synchronizeGenerationSpec(node: CanvasNodeData, patch: Partial<C
     const mode = nodeCanvasGenerationMode({ ...node, metadata });
     if (!mode) return { ...node, metadata };
     let current = readNodeGenerationSpec({ ...node, metadata: node.metadata });
-    if (!current) {
+    if (!current || current.mode !== mode) {
         try {
-            const prompt = typeof patch.composerContent === "string" ? patch.composerContent : typeof node.metadata?.composerContent === "string" ? node.metadata.composerContent : "";
+            const prompt = typeof patch.composerContent === "string" ? patch.composerContent : current?.prompt || (typeof node.metadata?.composerContent === "string" ? node.metadata.composerContent : "");
             current = emptyGenerationSpec(mode, prompt);
         } catch {
             return { ...node, metadata };

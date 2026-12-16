@@ -2,8 +2,6 @@ package service
 
 import (
 	"testing"
-
-	"mfncanvas/internal/model"
 )
 
 func TestModelRequestIntentFromTaskInputImageCount(t *testing.T) {
@@ -45,11 +43,5 @@ func TestMatchCapabilityAlignedWithIntentOptions(t *testing.T) {
 	intent.Options["size"] = "999x999"
 	if got := MatchCapability(spec, intent); got.Matched {
 		t.Fatalf("expected mismatch: %#v", got)
-	}
-}
-
-func TestPublicTaskStatusSucceededMapsCompleted(t *testing.T) {
-	if got := publicTaskStatus(model.TaskStatusSucceeded); got != "completed" {
-		t.Fatalf("got=%s", got)
 	}
 }

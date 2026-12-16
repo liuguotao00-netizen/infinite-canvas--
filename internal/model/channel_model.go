@@ -54,7 +54,7 @@ type ChannelModelPriceTier struct {
 	SelectorJSON                               string            `json:"-" gorm:"type:text;not null;default:{}"`
 	Selector                                   map[string]string `json:"selector,omitempty" gorm:"-"`
 	Name                                       string            `json:"name" gorm:"size:120"`
-	// Resolution / VideoSeconds 为历史价档列；SelectorJSON 为空时供 SKU 回落。
+	// Resolution / VideoSeconds 仅为数据库占位列。规格只存在 SelectorJSON；保存时固定为 "*" / 0。
 	Resolution                                 string            `json:"resolution" gorm:"size:24;not null;default:*"`
 	VideoSeconds                               int               `json:"videoSeconds" gorm:"not null;default:0"`
 	ProviderModelKey                           string            `json:"providerModelKey,omitempty" gorm:"size:120"`

@@ -47,11 +47,25 @@ func TestImageResolutionTierSelectorAdmissionMatch(t *testing.T) {
 	}
 }
 
-func TestSkuSelectorForTierLegacyResolutionAndSeconds(t *testing.T) {
+func TestSkuSelectorForTierEmptyDoesNotSynthesize(t *testing.T) {
+	hydrated := model.ChannelModelPriceTier{SelectorJSON: `{"vquality":"720p","videoSeconds":"10"}`, Resolution: "*", VideoSeconds: 0}
+	model.HydrateChannelModelPriceTier(&hydrated)
+	if hydrated.Resolution != "*" || hydrated.VideoSeconds != 0 {
+		t.Fatalf("hydrate must not backfill legacy columns, resolution=%q seconds=%d", hydrated.Resolution, hydrated.VideoSeconds)
+	}
+	if hydrated.Selector["vquality"] != "720p" || hydrated.Selector["videoSeconds"] != "10" {
+		t.Fatalf("hydrate selector = %#v", hydrated.Selector)
+	}
+
 	tier := model.ChannelModelPriceTier{SelectorJSON: "{}", Resolution: "720p", VideoSeconds: 10}
 	selector := skuSelectorForTier(&tier)
-	if selector["vquality"] != "720p" || selector["videoSeconds"] != "10" {
-		t.Fatalf("legacy columns fallback = %#v", selector)
+	if len(selector) != 0 || selector["vquality"] != "" || selector["videoSeconds"] != "" {
+		t.Fatalf("empty selector must stay empty, got %#v", selector)
+	}
+	qualityTier := model.ChannelModelPriceTier{SelectorJSON: `{"quality":"2k"}`}
+	qualitySelector := skuSelectorForTier(&qualityTier)
+	if qualitySelector["quality"] != "2k" || qualitySelector["resolution"] != "" {
+		t.Fatalf("quality must not be rewritten into resolution, got %#v", qualitySelector)
 	}
 }
 
