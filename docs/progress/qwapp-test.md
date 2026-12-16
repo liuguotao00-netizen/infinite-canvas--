@@ -10,7 +10,8 @@ description: 没烦恼创作嵌入千问办公 Agent Dock 的联调与验收清�
 | 项 | 要求 |
 |----|------|
 | Go API | 仓库根目录，默认 `8080` |
-| Next | `web/` 下 `pnpm dev`，iframe **必须** `http://127.0.0.1:3000`（勿用 `localhost`） |
+| 生产站点 | `https://ai.meifannao.cn`（QWAPP iframe：`/?embed=1`） |
+| 本地 Next | 仅改 `SITE_ORIGIN` 联调时：`http://127.0.0.1:3000`，勿用 `localhost` |
 | QWAPP 包 | `qwapp/dist/com.mfncanvas.infinite-canvas-1.0.0.qwapp`（`npm run build` 后安装） |
 | 千问办公 | `~/.qwenworkcn/qwapps-state/qwapp-enabled.flag` 已开时重启客户端 |
 

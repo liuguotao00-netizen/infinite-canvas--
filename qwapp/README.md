@@ -1,6 +1,8 @@
 # 没烦恼创作 QWAPP
 
-千问办公应用壳：iframe 打开本机 Next 站点（`http://127.0.0.1:3000/?embed=1`），千问 Agent Dock 通过画布工具操作当前打开的项目。站点顶栏保留，内置助手在 embed 模式下关闭。
+千问办公应用壳：iframe 打开生产站点（`https://ai.meifannao.cn/?embed=1`），千问 Agent Dock 通过画布工具操作当前打开的项目。站点顶栏保留，内置助手在 embed 模式下关闭。
+
+本地联调时把 `src/bridge-protocol.ts` 里 `SITE_ORIGIN` 临时改为 `http://127.0.0.1:3000` 并重新 `npm run build`；`frameDomains` 已保留 `http://127.0.0.1:*`。
 
 ## 本机联调
 

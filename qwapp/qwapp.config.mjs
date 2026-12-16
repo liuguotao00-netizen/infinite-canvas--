@@ -28,7 +28,10 @@ export default defineQwenWorkApp({
       title: "没烦恼创作",
       security: {
         csp: {
-          frameDomains: ["http://127.0.0.1:*"],
+          frameDomains: [
+            "https://ai.meifannao.cn",
+            "http://127.0.0.1:*",
+          ],
         },
       },
     },
