@@ -22,7 +22,7 @@ func protocolUpstreamKind(pluginID, source string) string {
 		switch pluginID {
 		case "adobe-firefly", "agnes-image", "agnes-video-25", "agnes-video-v20", "anthropic-messages",
 			"baichuan-chat", "baidu-qianfan-image", "baidu-video", "bfl-flux", "cohere-chat-v2",
-			"dashscope-qwen-image", "dashscope-qwen-native", "dashscope-wan-video", "dashscope-wan3-video", "dashscope-wanx-image",
+			"dashscope-happywan-video", "dashscope-qwen-image", "dashscope-qwen-native", "dashscope-wan-video", "dashscope-wan3-video", "dashscope-wanx-image",
 			"deepseek-chat", "doubao-streaming-tts", "google-gemini-generate-content", "google-gemini-image", "google-gemini-veo",
 			"ideogram-image", "kimi-chat", "kling-image", "kling-v4-official", "kling-video", "luma-dream-machine",
 			"minimax-h3-image", "minimax-hailuo-video-v2", "minimax-image", "minimax-speech", "minimax-text-native", "mistral-chat",

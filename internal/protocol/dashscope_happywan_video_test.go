@@ -109,7 +109,11 @@ func TestDashscopeHappywanVideoCreateAndLifecycle(t *testing.T) {
 }
 
 func TestDashscopeHappywanOfficialInputModes(t *testing.T) {
-	const provider = "dashscope-happywan-video"
+	testHappywanOfficialInputModes(t, "dashscope-happywan-video")
+}
+
+func testHappywanOfficialInputModes(t *testing.T, provider string) {
+	t.Helper()
 	adapter := officialPackageAdapter(t, provider+".yingce-plugin", provider)
 	image := MediaReference{Kind: "image", Role: "reference_image", URL: "https://media.example/item.jpg"}
 	first, last := image, image
