@@ -5,17 +5,22 @@ import { ProTable, type ProColumns } from "@ant-design/pro-components";
 import { Alert, App, Button, Flex, Form, Input, InputNumber, Modal, Segmented, Select, Space, Switch, Tabs, Tag, Typography } from "antd";
 import { useEffect, useMemo, useState, type Key } from "react";
 
-import { fetchAdminSettings } from "@/services/api/admin";
+import { fetchAdminSettings, type AdminModelChannel } from "@/services/api/admin";
 import {
+    CHANNEL_MODEL_TAG_COLORS,
+    createAdminChannelModel,
+    deleteAdminChannelModel,
     fetchAdminChannelModelHealth,
     fetchAdminChannelProtocolSuggestion,
     getAdminChannelModel,
     listAdminAllChannelModels,
-    saveAdminChannelModel,
+    patchAdminChannelModel,
     setAdminChannelModelEnabled,
+    testAdminChannelModel,
     type AdminChannelModelBindableProtocol,
     type AdminChannelModelHealth,
     type AdminChannelModelListItem,
+    type SaveAdminChannelModelBody,
 } from "@/services/api/channel-models";
 import { clearAdminChannelModelProtocolCache, loadAdminChannelModelProtocols } from "@/services/api/plugin-catalog";
 import { listAdminRequestProtocols, type RequestProtocol } from "@/services/api/request-protocols";
@@ -102,6 +107,7 @@ export default function AdminModelsPage() {
     const [items, setItems] = useState<AdminChannelModelListItem[]>([]);
     const [healthMap, setHealthMap] = useState<Map<string, AdminChannelModelHealth>>(new Map());
     const [channels, setChannels] = useState<{ id: string; name: string }[]>([]);
+    const [channelById, setChannelById] = useState<Record<string, AdminModelChannel>>({});
     const [bindableProtocols, setBindableProtocols] = useState<AdminChannelModelBindableProtocol[]>([]);
     const [requestProtocols, setRequestProtocols] = useState<RequestProtocol[]>([]);
     const [loading, setLoading] = useState(false);
@@ -153,7 +159,9 @@ export default function AdminModelsPage() {
                 nextHealth.set(healthKey(item.channelId, item.modelKey), item);
             }
             setHealthMap(nextHealth);
-            setChannels((settings.private?.channels || []).map((channel) => ({ id: channel.id, name: channel.name || channel.id })));
+            const privateChannels = settings.private?.channels || [];
+            setChannels(privateChannels.map((channel) => ({ id: channel.id, name: channel.name || channel.id })));
+            setChannelById(Object.fromEntries(privateChannels.map((channel) => [channel.id, channel])));
             setBindableProtocols(bindableProtocolsResult || []);
             setRequestProtocols(protocolResult || []);
         } catch (error) {
@@ -231,8 +239,68 @@ export default function AdminModelsPage() {
         }
     };
 
+    const buildSaveBody = (values: EditorForm, capabilityConfig: Record<string, unknown> | null, priceTiers: ReturnType<typeof tierToPayload>): SaveAdminChannelModelBody => {
+        const tagColor = CHANNEL_MODEL_TAG_COLORS.includes((values.tagColor || "blue") as (typeof CHANNEL_MODEL_TAG_COLORS)[number])
+            ? (values.tagColor || "blue")
+            : "blue";
+        const tags = (values.tagLabels || [])
+            .map((text) => text.trim())
+            .filter(Boolean)
+            .slice(0, 5)
+            .map((text) => ({ text, color: tagColor }));
+        return {
+            ...(values.modelKey?.trim() ? { modelKey: values.modelKey.trim() } : {}),
+            displayName: values.displayName,
+            description: values.description,
+            providerModelKey: values.providerModelKey,
+            channelLabel: values.channelLabel,
+            icon: values.icon,
+            sortOrder: Number(values.sortOrder) || 0,
+            tags,
+            capability: values.capability,
+            protocol: values.protocol,
+            protocolRelease: values.protocolRelease,
+            enabled: values.enabled,
+            referenceVideoBilling: values.capability === "video" && values.referenceVideoBilling === true,
+            priceCurrency: values.priceCurrency,
+            billingMode: values.billingMode,
+            capabilityConfig,
+            priceTiers,
+        };
+    };
+
+    const openCreate = () => {
+        setEditing(null);
+        setOpen(true);
+        setCapabilitySection("parameters");
+        setCapabilityNeedsReview(false);
+        const defaultChannel = channelFilter !== "all" ? channelFilter : channels[0]?.id || "";
+        form.resetFields();
+        form.setFieldsValue({
+            channelId: defaultChannel,
+            modelKey: "",
+            displayName: "未分类",
+            capability: "text",
+            enabled: false,
+            priceCurrency: "credits",
+            billingMode: "fixed_request",
+            tagLabels: [],
+            tagColor: "blue",
+            capabilityConfigText: JSON.stringify(emptyCapabilityConfig(), null, 2),
+            tiers: [emptyTier()],
+        });
+    };
+
     const persistSave = async () => {
-        if (!token || !editing) return;
+        if (!token) return;
+        if (!editing) {
+            const channelId = String(form.getFieldValue("channelId") || "").trim();
+            const modelKey = String(form.getFieldValue("modelKey") || "").trim();
+            if (!channelId || !modelKey) {
+                message.error("新建时请填写渠道与模型键");
+                return;
+            }
+        }
         let values: EditorForm;
         try {
             values = await form.validateFields();
@@ -274,35 +342,14 @@ export default function AdminModelsPage() {
             }
         }
         const priceTiers = (values.tiers || []).map((tier, index) => tierToPayload(tier, index, values.billingMode));
-        const tags = (values.tagLabels || [])
-            .map((label) => label.trim())
-            .filter(Boolean)
-            .slice(0, 5)
-            .map((label) => ({ label }));
+        const body = buildSaveBody(values, capabilityConfig, priceTiers);
         setSaving(true);
         try {
-            await saveAdminChannelModel(
-                editing.id,
-                {
-                    displayName: values.displayName,
-                    description: values.description,
-                    providerModelKey: values.providerModelKey,
-                    channelLabel: values.channelLabel,
-                    icon: values.icon,
-                    sortOrder: Number(values.sortOrder) || 0,
-                    tags,
-                    capability: values.capability,
-                    protocol: values.protocol,
-                    protocolRelease: values.protocolRelease,
-                    enabled: values.enabled,
-                    referenceVideoBilling: values.capability === "video" && values.referenceVideoBilling === true,
-                    priceCurrency: values.priceCurrency,
-                    billingMode: values.billingMode,
-                    capabilityConfig,
-                    priceTiers,
-                },
-                token,
-            );
+            if (editing) {
+                await patchAdminChannelModel(editing.channelId, editing.id, body, token);
+            } else {
+                await createAdminChannelModel(String(values.channelId || "").trim(), body, token);
+            }
             message.success("已保存");
             setCapabilityNeedsReview(false);
             setOpen(false);
@@ -316,6 +363,52 @@ export default function AdminModelsPage() {
 
     const onSave = async () => {
         await persistSave();
+    };
+
+    const onDelete = async () => {
+        if (!token || !editing) return;
+        setSaving(true);
+        try {
+            await deleteAdminChannelModel(editing.channelId, editing.id, token);
+            message.success("已删除");
+            setOpen(false);
+            await load();
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "删除失败");
+        } finally {
+            setSaving(false);
+        }
+    };
+
+    const onTestModel = async () => {
+        if (!token || !editing) return;
+        let values: EditorForm;
+        try {
+            values = await form.validateFields();
+        } catch {
+            return;
+        }
+        let capabilityConfig: Record<string, unknown> | null = null;
+        if (values.capability !== "audio") {
+            try {
+                capabilityConfig = JSON.parse(values.capabilityConfigText || "{}") as Record<string, unknown>;
+            } catch {
+                message.error("能力配置 JSON 无法解析");
+                return;
+            }
+        }
+        const priceTiers = (values.tiers || []).map((tier, index) => tierToPayload(tier, index, values.billingMode));
+        const body = buildSaveBody(values, capabilityConfig, priceTiers);
+        body.modelKey = editing.modelKey;
+        setSaving(true);
+        try {
+            const result = await testAdminChannelModel(editing.channelId, body, token);
+            message.success(`测试成功，耗时 ${(result.durationMs / 1000).toFixed(2)}s`);
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "测试失败");
+        } finally {
+            setSaving(false);
+        }
     };
 
     const toggleEnabled = async (row: AdminChannelModelListItem, enabled: boolean) => {
@@ -496,6 +589,9 @@ export default function AdminModelsPage() {
                         <Button key="reload" onClick={() => void load()}>
                             刷新
                         </Button>,
+                        <Button key="create" type="primary" onClick={openCreate}>
+                            新建模型
+                        </Button>,
                     ]}
                     pagination={{ pageSize: 20, showTotal: (total) => `共 ${total} 条` }}
                     dataSource={filtered}
@@ -520,7 +616,7 @@ export default function AdminModelsPage() {
             ) : null}
 
             <Modal
-                title={editing ? "编辑模型" : "渠道模型"}
+                title={editing ? "编辑模型" : "新建模型"}
                 open={open}
                 centered
                 width={1280}
@@ -551,11 +647,21 @@ export default function AdminModelsPage() {
                             </span>
                         </label>
                         <Space>
+                            {editing ? (
+                                <>
+                                    <Button danger disabled={saving} onClick={() => void onDelete()}>
+                                        删除
+                                    </Button>
+                                    <Button disabled={saving} onClick={() => void onTestModel()}>
+                                        测试模型
+                                    </Button>
+                                </>
+                            ) : null}
                             <Button onClick={() => setOpen(false)} disabled={saving}>
                                 取消
                             </Button>
                             <Button type="primary" loading={saving} onClick={() => void onSave()}>
-                                保存修改
+                                {editing ? "保存修改" : "创建模型"}
                             </Button>
                         </Space>
                     </Flex>
@@ -574,12 +680,28 @@ export default function AdminModelsPage() {
                                         <section className="admin-model-editor-section">
                                             <SectionHeading title="模型身份" description="区分产品侧展示标识与上游实际调用 ID。" />
                                             <div className="admin-model-identity-grid is-three">
-                                                <Form.Item
-                                                    label="产品模型标识"
-                                                    tooltip="不同渠道使用相同标识时，创作端归为同一个产品模型。不同版本（例如 Fast）应使用不同标识；请勿为分组随意修改已有标识。"
-                                                >
-                                                    <Input value={editing?.modelKey} disabled />
-                                                </Form.Item>
+                                                {editing ? (
+                                                    <Form.Item
+                                                        label="产品模型标识"
+                                                        tooltip="不同渠道使用相同标识时，创作端归为同一个产品模型。"
+                                                    >
+                                                        <Input value={editing.modelKey} disabled />
+                                                    </Form.Item>
+                                                ) : (
+                                                    <>
+                                                        <Form.Item name="channelId" label="所属渠道" rules={[{ required: true, message: "请选择渠道" }]}>
+                                                            <Select options={channels.map((c) => ({ label: c.name, value: c.id }))} />
+                                                        </Form.Item>
+                                                        <Form.Item
+                                                            name="modelKey"
+                                                            label="产品模型标识"
+                                                            rules={[{ required: true, message: "请填写模型键" }]}
+                                                            tooltip="渠道内唯一；创建后不可修改。"
+                                                        >
+                                                            <Input placeholder="例如 happywan" />
+                                                        </Form.Item>
+                                                    </>
+                                                )}
                                                 <Form.Item
                                                     name="providerModelKey"
                                                     label="上游模型 ID"
@@ -622,9 +744,16 @@ export default function AdminModelsPage() {
                                                     />
                                                 </Form.Item>
                                             </div>
-                                            <Form.Item name="tagLabels" label="展示标签">
-                                                <Select mode="tags" placeholder="输入后回车，最多 5 个" tokenSeparators={[","]} maxCount={5} />
-                                            </Form.Item>
+                                            <div className="admin-model-identity-grid is-two">
+                                                <Form.Item name="tagLabels" label="展示标签">
+                                                    <Select mode="tags" placeholder="输入后回车，最多 5 个" tokenSeparators={[","]} maxCount={5} />
+                                                </Form.Item>
+                                                <Form.Item name="tagColor" label="标签颜色">
+                                                    <Select
+                                                        options={CHANNEL_MODEL_TAG_COLORS.map((color) => ({ value: color, label: color }))}
+                                                    />
+                                                </Form.Item>
+                                            </div>
                                             <Form.Item name="description" label="描述" rules={[{ max: 500, message: "最多 500 字" }]}>
                                                 <Input.TextArea rows={3} maxLength={500} showCount />
                                             </Form.Item>
@@ -687,6 +816,7 @@ export default function AdminModelsPage() {
                                                     return <Typography.Text type="secondary">音频模型不存能力合同；请配置调用协议与积分定价后启用。</Typography.Text>;
                                                 }
                                                 const providerModelKey = String(form.getFieldValue("providerModelKey") || "").trim();
+                                                const channelId = String(form.getFieldValue("channelId") || editing?.channelId || "").trim();
                                                 const bound = bindableProtocols.find((item) => item.providerId === protocol);
                                                 return (
                                                     <>
@@ -707,6 +837,7 @@ export default function AdminModelsPage() {
                                                         videoModes={bound?.videoModes}
                                                         videoOutputs={bound?.videoOutputs}
                                                         protocolImageParameters={manifestImageParametersFromProtocol(bound?.imageParameters)}
+                                                        channelMediaTransport={channelById[channelId]?.mediaTransport}
                                                         onChangeText={(next) => form.setFieldValue("capabilityConfigText", next)}
                                                     />
                                                     </>

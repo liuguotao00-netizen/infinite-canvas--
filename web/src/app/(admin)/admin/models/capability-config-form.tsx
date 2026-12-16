@@ -11,6 +11,7 @@ import { AdminImageParametersPanel, emptyAdminImageCapability } from "./admin-im
 import { mergeImageCapabilityIntoRecord, imageCapabilityFromRecord } from "@/lib/admin-image-capability-bridge";
 import { imageSizeConfigWithPresets, imageSizePresets } from "@/lib/image-size-presets";
 import { resolveImageParameters, type ImageParameter } from "@/lib/image-parameters";
+import { mediaTransportLabel, type ReferenceMediaTransport } from "@/lib/media-transport";
 import { officialVideoCapabilityPreset } from "@/lib/official-video-capability-preset";
 import { buildTextThinkingConfig } from "./text-thinking-presets";
 import { TextThinkingEditor } from "./text-thinking-editor";
@@ -24,12 +25,18 @@ import {
     type AdminCapabilityTemplate,
 } from "@/services/api/capability-templates";
 
-const transportOptions = [
+const BASE_TRANSPORT_OPTIONS = [
     { label: "协议默认", value: "protocol" },
     { label: "URL", value: "url" },
     { label: "Base64", value: "base64" },
-    { label: "跟随上级", value: "inherit" },
 ];
+
+function transportOptionsForKind(kind: "image" | "video" | "audio", channelMediaTransport?: ReferenceMediaTransport) {
+    return [
+        { label: `跟随渠道（${mediaTransportLabel(channelMediaTransport?.[kind])}）`, value: "inherit" },
+        ...BASE_TRANSPORT_OPTIONS,
+    ];
+}
 
 const VIDEO_OPERATION_OPTIONS = [
     { label: "文生视频", value: "text_to_video" },
@@ -56,6 +63,7 @@ type Props = {
     videoModes?: Record<string, Record<string, VideoModeSpec>>;
     videoOutputs?: Record<string, VideoOutputSpec>;
     protocolImageParameters?: ImageParameter[];
+    channelMediaTransport?: ReferenceMediaTransport;
     onChangeText: (next: string) => void;
 };
 
@@ -319,7 +327,19 @@ function parseIntCsv(text: string) {
         .filter((item) => Number.isFinite(item));
 }
 
-export function CapabilityConfigForm({ section, capability, protocol, modelKey, token, valueText, videoModes, videoOutputs, protocolImageParameters, onChangeText }: Props) {
+export function CapabilityConfigForm({
+    section,
+    capability,
+    protocol,
+    modelKey,
+    token,
+    valueText,
+    videoModes,
+    videoOutputs,
+    protocolImageParameters,
+    channelMediaTransport,
+    onChangeText,
+}: Props) {
     const { message, modal } = App.useApp();
     const config = parseConfig(valueText);
     const [templates, setTemplates] = useState<AdminCapabilityTemplate[]>([]);
@@ -539,22 +559,22 @@ export function CapabilityConfigForm({ section, capability, protocol, modelKey, 
                 <div className="admin-capability-transport-grid">
                     <Field label="图片发送方式">
                         <Select
-                            options={transportOptions}
-                            value={getPath(config, ["mediaTransport", "image"], "protocol")}
+                            options={transportOptionsForKind("image", channelMediaTransport)}
+                            value={getPath(config, ["mediaTransport", "image"], "inherit")}
                             onChange={(value) => patch((draft) => setPath(draft, ["mediaTransport", "image"], value))}
                         />
                     </Field>
                     <Field label="视频发送方式">
                         <Select
-                            options={transportOptions}
-                            value={getPath(config, ["mediaTransport", "video"], "protocol")}
+                            options={transportOptionsForKind("video", channelMediaTransport)}
+                            value={getPath(config, ["mediaTransport", "video"], "inherit")}
                             onChange={(value) => patch((draft) => setPath(draft, ["mediaTransport", "video"], value))}
                         />
                     </Field>
                     <Field label="音频发送方式">
                         <Select
-                            options={transportOptions}
-                            value={getPath(config, ["mediaTransport", "audio"], "protocol")}
+                            options={transportOptionsForKind("audio", channelMediaTransport)}
+                            value={getPath(config, ["mediaTransport", "audio"], "inherit")}
                             onChange={(value) => patch((draft) => setPath(draft, ["mediaTransport", "audio"], value))}
                         />
                     </Field>
@@ -566,11 +586,21 @@ export function CapabilityConfigForm({ section, capability, protocol, modelKey, 
                             value={Number(getPath(config, [refsRoot, "references", "maxImages"], 0))}
                             onChange={(value) => patch((draft) => setPath(draft, [refsRoot, "references", "maxImages"], value))}
                         />
-                        <NumberField
-                            label="单图最大字节"
-                            value={Number(getPath(config, [refsRoot, "references", "maxImageBytes"], 0))}
-                            onChange={(value) => patch((draft) => setPath(draft, [refsRoot, "references", "maxImageBytes"], value))}
-                        />
+                        {capability === "text" ? (
+                            <NumberField
+                                label="单张图片上限 MB"
+                                value={Math.round((Number(getPath(config, [refsRoot, "references", "maxImageBytes"], 0)) / (1024 * 1024)) * 100) / 100}
+                                onChange={(value) =>
+                                    patch((draft) => setPath(draft, [refsRoot, "references", "maxImageBytes"], Math.round((value || 0) * 1024 * 1024)))
+                                }
+                            />
+                        ) : (
+                            <NumberField
+                                label="单图最大字节"
+                                value={Number(getPath(config, [refsRoot, "references", "maxImageBytes"], 0))}
+                                onChange={(value) => patch((draft) => setPath(draft, [refsRoot, "references", "maxImageBytes"], value))}
+                            />
+                        )}
                         {capability === "image" ? (
                             <ParameterField
                                 label="蒙版编辑"
@@ -582,11 +612,51 @@ export function CapabilityConfigForm({ section, capability, protocol, modelKey, 
                     </ReferenceCard>
                     {capability === "video" || capability === "text" ? (
                         <ReferenceCard title={capability === "text" ? "视频识别" : "视频引用"} description="参考视频数量与时长上限。">
-                            <NumberField
-                                label="最大参考视频数"
-                                value={Number(getPath(config, [refsRoot, "references", "maxVideos"], 0))}
-                                onChange={(value) => patch((draft) => setPath(draft, [refsRoot, "references", "maxVideos"], value))}
-                            />
+                            {capability === "text" ? (
+                                <>
+                                    <Checkbox
+                                        checked={Number(getPath(config, ["text", "references", "maxVideos"], 0)) > 0}
+                                        onChange={(event) =>
+                                            patch((draft) => {
+                                                const current = Number(getPath(draft, ["text", "references", "maxVideos"], 0));
+                                                setPath(
+                                                    draft,
+                                                    ["text", "references", "maxVideos"],
+                                                    event.target.checked ? Math.max(1, current) : 0,
+                                                );
+                                            })
+                                        }
+                                    >
+                                        支持视频识别
+                                    </Checkbox>
+                                    {Number(getPath(config, ["text", "references", "maxVideos"], 0)) > 0 ? (
+                                        <>
+                                            <NumberField
+                                                label="最多识别视频数"
+                                                value={Number(getPath(config, ["text", "references", "maxVideos"], 0))}
+                                                onChange={(value) =>
+                                                    patch((draft) => setPath(draft, ["text", "references", "maxVideos"], Math.max(1, value || 1)))
+                                                }
+                                            />
+                                            <NumberField
+                                                label="单个视频上限 MB"
+                                                value={Math.round((Number(getPath(config, ["text", "references", "maxVideoBytes"], 0)) / (1024 * 1024)) * 100) / 100}
+                                                onChange={(value) =>
+                                                    patch((draft) =>
+                                                        setPath(draft, ["text", "references", "maxVideoBytes"], Math.round((value || 0) * 1024 * 1024)),
+                                                    )
+                                                }
+                                            />
+                                        </>
+                                    ) : null}
+                                </>
+                            ) : (
+                                <NumberField
+                                    label="最大参考视频数"
+                                    value={Number(getPath(config, [refsRoot, "references", "maxVideos"], 0))}
+                                    onChange={(value) => patch((draft) => setPath(draft, [refsRoot, "references", "maxVideos"], value))}
+                                />
+                            )}
                             {capability === "video" ? (
                                 <NumberField
                                     label="参考视频总时长上限（秒）"

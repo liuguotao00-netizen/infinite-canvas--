@@ -1,4 +1,4 @@
-import { apiGet, apiPatch, apiPost, apiPut } from "@/services/api/request";
+import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from "@/services/api/request";
 import { AUTH_TOKEN_KEY } from "@/services/api/auth";
 import { useUserStore } from "@/stores/use-user-store";
 
@@ -198,8 +198,11 @@ export type AdminTokenPriceRule = {
 
 export type AdminChannelModelTag = {
     id?: string;
-    label?: string;
+    text: string;
+    color: string;
 };
+
+export const CHANNEL_MODEL_TAG_COLORS = ["purple", "blue", "green", "gold", "orange", "pink"] as const;
 
 export type AdminChannelModelPriceTier = {
     id?: string;
@@ -252,6 +255,7 @@ export type AdminChannelModelDetail = {
 };
 
 export type SaveAdminChannelModelBody = {
+    modelKey?: string;
     displayName: string;
     description?: string;
     providerModelKey?: string;
@@ -275,9 +279,33 @@ export async function getAdminChannelModel(id: string, token?: string) {
     return apiGet<AdminChannelModelDetail>(`/api/admin/channels/models/${encodeURIComponent(id)}`, undefined, auth);
 }
 
-export async function saveAdminChannelModel(id: string, body: SaveAdminChannelModelBody, token?: string) {
+export async function createAdminChannelModel(channelId: string, body: SaveAdminChannelModelBody, token?: string) {
     const auth = resolveToken(token);
-    return apiPut<AdminChannelModelDetail>(`/api/admin/channels/models/${encodeURIComponent(id)}`, body, auth);
+    return apiPost<AdminChannelModelDetail>(`/api/admin/channels/${encodeURIComponent(channelId)}/models`, body, auth);
+}
+
+export async function patchAdminChannelModel(channelId: string, modelId: string, body: SaveAdminChannelModelBody, token?: string) {
+    const auth = resolveToken(token);
+    return apiPatch<AdminChannelModelDetail>(
+        `/api/admin/channels/${encodeURIComponent(channelId)}/models/${encodeURIComponent(modelId)}`,
+        body,
+        auth,
+    );
+}
+
+export async function deleteAdminChannelModel(channelId: string, modelId: string, token?: string) {
+    const auth = resolveToken(token);
+    return apiDelete<{ deleted: number }>(`/api/admin/channels/${encodeURIComponent(channelId)}/models/${encodeURIComponent(modelId)}`, auth);
+}
+
+export async function batchDeleteAdminChannelModels(channelId: string, modelIds: string[], token?: string) {
+    const auth = resolveToken(token);
+    return apiPost<{ deleted: number }>(`/api/admin/channels/${encodeURIComponent(channelId)}/models/batch-delete`, { modelIds }, auth);
+}
+
+export async function testAdminChannelModel(channelId: string, body: SaveAdminChannelModelBody, token?: string) {
+    const auth = resolveToken(token);
+    return apiPost<{ durationMs: number }>(`/api/admin/channels/${encodeURIComponent(channelId)}/models/test`, body, auth);
 }
 
 export async function setAdminChannelModelEnabled(id: string, enabled: boolean, token?: string) {

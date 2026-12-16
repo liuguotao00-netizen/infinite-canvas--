@@ -1,12 +1,13 @@
 "use client";
 
-import { Button, Col, Drawer, Form, Input, InputNumber, Row, Select, Space, Switch } from "antd";
+import { Button, Col, Drawer, Form, Input, InputNumber, Row, Select, Space, Switch, Typography } from "antd";
 import type { FormInstance } from "antd";
 
 import { emptyChannel } from "@/components/admin-settings/settings-constants";
 import { ChannelModelSelectorModal } from "@/components/channel-model-selector-modal";
 import type { AdminSettings, ChannelAPIFormat } from "@/services/api/admin";
 
+import { ChannelMediaTransportFields } from "./channel-media-transport-fields";
 import type { ChannelSettingsState } from "./use-channel-settings";
 
 const apiFormatOptions: { value: ChannelAPIFormat; label: string }[] = [
@@ -102,9 +103,28 @@ export function ChannelEditorDrawer({ state }: ChannelEditorDrawerProps) {
                             </Form.Item>
                         </Col>
                         <Col span={24}>
+                            <Form.Item name="mediaTransport" label="参考素材发送方式">
+                                <ChannelMediaTransportFields />
+                            </Form.Item>
+                        </Col>
+                        <Col span={24}>
+                            <Form.Item
+                                name="retiredModels"
+                                label="退役上游 SKU"
+                                extra="标记后拉取目录与导入会跳过这些上游模型名；不会删除已有库存行。"
+                            >
+                                <Select mode="tags" tokenSeparators={[",", " "]} placeholder="输入上游模型 ID 后回车" />
+                            </Form.Item>
+                        </Col>
+                        <Col span={24}>
                             <Form.Item name="remark" label="备注">
                                 <Input.TextArea rows={3} />
                             </Form.Item>
+                        </Col>
+                        <Col span={24}>
+                            <Typography.Text type="secondary" className="text-xs">
+                                渠道 ID（只读）：{channelForm.getFieldValue("id") || "保存后分配"}
+                            </Typography.Text>
                         </Col>
                     </Row>
                 </Form>

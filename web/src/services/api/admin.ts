@@ -432,6 +432,12 @@ export async function deleteAdminAsset(token: string, id: string) {
 
 export type ChannelAPIFormat = "openai" | "gemini";
 
+export type AdminReferenceMediaTransport = {
+    image?: string;
+    video?: string;
+    audio?: string;
+};
+
 export type AdminModelChannel = {
     id: string;
     /** 模型目录格式（影策同构） */
@@ -440,6 +446,8 @@ export type AdminModelChannel = {
     baseUrl: string;
     apiKey: string;
     models: string[];
+    mediaTransport?: AdminReferenceMediaTransport;
+    retiredModels?: string[];
     /** channel_models 库存总数（管理端统计，含停用） */
     inventoryModelCount?: number;
     /** channel_models 已启用数 */
@@ -943,9 +951,6 @@ export type AdminChannelActionRequest = {
     model?: string;
 };
 
-export async function testChannelModel(token: string, payload: AdminChannelActionRequest) {
-    return apiPost<string>("/api/admin/settings/channel-test", payload, token);
-}
 
 export type StorageCapacityResult = {
     bytes: number;

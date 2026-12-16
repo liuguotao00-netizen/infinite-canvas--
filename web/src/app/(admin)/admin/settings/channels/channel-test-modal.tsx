@@ -6,7 +6,32 @@ import { Button, Flex, Input, Modal, Space, Table, Tag, Typography } from "antd"
 import type { ChannelSettingsState } from "./use-channel-settings";
 
 export function ChannelTestModal({ state }: { state: ChannelSettingsState }) {
-    const { testChannelIndex, testChannel, testInventory, testModels, testKeyword, setTestKeyword, selectedTestModels, setSelectedTestModels, testingModels, testResults, closeTestDialog, testModelOnline, batchTestModels, modelLabel } = state;
+    const {
+        testChannelIndex,
+        testChannel,
+        testInventory,
+        testModels,
+        testKeyword,
+        setTestKeyword,
+        selectedTestModels,
+        setSelectedTestModels,
+        testingModels,
+        testResults,
+        closeTestDialog,
+        testModelOnline,
+        batchTestModels,
+        modelLabel,
+        inventoryRows,
+    } = state;
+
+    const canTestModel = (model: string) => {
+        if (!testChannel?.id) return false;
+        return inventoryRows.some(
+            (item) =>
+                item.channelId === testChannel.id &&
+                (item.modelKey === model || item.providerModelKey === model),
+        );
+    };
 
     return (
         <Modal
@@ -30,7 +55,9 @@ export function ChannelTestModal({ state }: { state: ChannelSettingsState }) {
             destroyOnHidden
         >
             <Flex vertical gap={12}>
-                <Typography.Text type="secondary">测试会向选中模型发送最小测试请求，用于确认渠道是否有响应。</Typography.Text>
+                <Typography.Text type="secondary">
+                    测试会向选中模型发送最小上游探针请求。须在「模型管理」中已创建对应库存行并配置协议与价档。
+                </Typography.Text>
                 <Input.Search placeholder="搜索模型..." allowClear value={testKeyword} onChange={(event) => setTestKeyword(event.target.value)} />
                 <Table
                     rowKey="model"
@@ -74,11 +101,20 @@ export function ChannelTestModal({ state }: { state: ChannelSettingsState }) {
                             title: "操作",
                             key: "actions",
                             width: 120,
-                            render: (_, item) => (
-                                <Button size="small" loading={testingModels.includes(item.model)} onClick={() => void testModelOnline(item.model)}>
-                                    测试
-                                </Button>
-                            ),
+                            render: (_, item) => {
+                                const ready = canTestModel(item.model);
+                                return (
+                                    <Button
+                                        size="small"
+                                        disabled={!ready}
+                                        title={ready ? undefined : "请先在模型管理创建库存行"}
+                                        loading={testingModels.includes(item.model)}
+                                        onClick={() => void testModelOnline(item.model)}
+                                    >
+                                        测试
+                                    </Button>
+                                );
+                            },
                         },
                     ]}
                 />

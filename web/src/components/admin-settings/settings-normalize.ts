@@ -1,3 +1,4 @@
+import { normalizeReferenceMediaTransport } from "@/lib/media-transport";
 import type { AdminModelChannel, AdminSettings, AdminStorageProvider } from "@/services/api/admin";
 
 import type { AdminSmsAuthSetting } from "@/services/api/admin";
@@ -147,6 +148,8 @@ export function normalizeChannel(item: Partial<AdminModelChannel> = {}): AdminMo
         timeout: Math.max(1, Number(item.timeout) || 600),
         enabled: item.enabled !== false,
         remark: item.remark || "",
+        mediaTransport: normalizeReferenceMediaTransport(item.mediaTransport),
+        retiredModels: Array.isArray(item.retiredModels) ? item.retiredModels.map((sku) => String(sku).trim()).filter(Boolean) : [],
     };
 }
 

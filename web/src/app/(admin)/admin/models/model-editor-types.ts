@@ -54,6 +54,8 @@ export type ChannelModelTagForm = {
 };
 
 export type EditorForm = {
+    channelId?: string;
+    modelKey?: string;
     displayName: string;
     description?: string;
     providerModelKey?: string;
@@ -61,6 +63,7 @@ export type EditorForm = {
     icon?: string;
     sortOrder?: number;
     tagLabels: string[];
+    tagColor?: string;
     capability: string;
     protocol: string;
     protocolRelease?: string;

@@ -18,11 +18,13 @@ export function CapabilitySectionsBar({
     protocolLabel?: string;
     protocolVersion?: string;
 }) {
-    if (capability !== "image" && capability !== "video") return null;
+    if (capability !== "text" && capability !== "image" && capability !== "video") return null;
+    const aria =
+        capability === "image" ? "图片能力分组" : capability === "video" ? "视频能力分组" : "文本能力分组";
     return (
         <div className="admin-capability-sections-bar">
             <Segmented
-                aria-label={capability === "image" ? "图片能力分组" : "视频能力分组"}
+                aria-label={aria}
                 value={view}
                 onChange={(key) => onViewChange(key as CapabilitySectionView)}
                 options={[

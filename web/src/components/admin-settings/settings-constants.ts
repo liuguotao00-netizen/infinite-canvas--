@@ -67,6 +67,8 @@ export const emptySettings: AdminSettings = {
     },
 };
 
+const defaultMediaTransport = { image: "protocol", video: "protocol", audio: "protocol" };
+
 export const emptyChannel: AdminModelChannel = {
     id: "",
     apiFormat: "openai",
@@ -77,6 +79,8 @@ export const emptyChannel: AdminModelChannel = {
     timeout: 600,
     enabled: true,
     remark: "",
+    mediaTransport: { ...defaultMediaTransport },
+    retiredModels: [],
 };
 
 export const emptyS3StorageProvider: AdminStorageProvider = {

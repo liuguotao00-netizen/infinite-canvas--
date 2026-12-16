@@ -7,8 +7,18 @@ import { emptyChannel } from "@/components/admin-settings/settings-constants";
 import { mergeChannelApiKeys, normalizeChannel, normalizeSettings } from "@/components/admin-settings/settings-normalize";
 import { useChannelCatalog } from "@/components/admin-settings/use-channel-catalog";
 import { LOGIN_REQUIRED_MESSAGE } from "@/lib/auth-gate";
-import { fetchAdminSettings, saveAdminChannelSettings, testChannelModel, type AdminModelChannel, type AdminSettings } from "@/services/api/admin";
-import { fetchAdminChannelCatalog, importAdminChannelModels, listAdminAllChannelModels, type ChannelCatalogDiff } from "@/services/api/channel-models";
+import { fetchAdminSettings, saveAdminChannelSettings, type AdminModelChannel, type AdminSettings } from "@/services/api/admin";
+import {
+    fetchAdminChannelCatalog,
+    getAdminChannelModel,
+    importAdminChannelModels,
+    listAdminAllChannelModels,
+    setAdminChannelRetiredModels,
+    testAdminChannelModel,
+    type AdminChannelModelListItem,
+    type ChannelCatalogDiff,
+} from "@/services/api/channel-models";
+import { detailToForm, tierToPayload } from "@/app/(admin)/admin/models/model-editor-form";
 import { clearStorageConfigCache } from "@/services/image-storage";
 import { useConfigStore } from "@/stores/use-config-store";
 import { useUserStore } from "@/stores/use-user-store";
@@ -37,12 +47,15 @@ export function useChannelSettings({ form, settings, onSettingsChange }: UseChan
     const [fetchedCatalogModelIds, setFetchedCatalogModelIds] = useState<string[]>([]);
     const [catalogDiff, setCatalogDiff] = useState<ChannelCatalogDiff | null>(null);
     const [inventoryByChannelId, setInventoryByChannelId] = useState<ChannelInventoryByChannelId>({});
+    const [inventoryRows, setInventoryRows] = useState<AdminChannelModelListItem[]>([]);
 
     const refreshInventory = useCallback(async () => {
         if (!token) return;
         try {
             const result = await listAdminAllChannelModels(token);
-            setInventoryByChannelId(buildChannelInventoryByChannelId(result.models || []));
+            const rows = result.models || [];
+            setInventoryRows(rows);
+            setInventoryByChannelId(buildChannelInventoryByChannelId(rows));
         } catch {
             /* 保留上一轮统计 */
         }
@@ -98,15 +111,24 @@ export function useChannelSettings({ form, settings, onSettingsChange }: UseChan
             .loadPublicSettings()
             .catch(() => undefined);
         message.success("已保存");
+        return merged.private.channels;
     };
 
     const saveChannel = async () => {
         const values = await channelForm.validateFields();
         const channel = normalizeChannel(values);
+        const retiredModels = channel.retiredModels || [];
         const nextChannels = [...channels];
-        if (editingChannelIndex === null) nextChannels.push(channel);
-        else nextChannels[editingChannelIndex] = channel;
-        await persistChannels(nextChannels);
+        const targetIndex = editingChannelIndex;
+        if (targetIndex === null) nextChannels.push(channel);
+        else nextChannels[targetIndex] = channel;
+        const savedChannels = await persistChannels(nextChannels);
+        const savedChannel =
+            targetIndex === null ? savedChannels[savedChannels.length - 1] : savedChannels[targetIndex];
+        if (savedChannel?.id) {
+            await setAdminChannelRetiredModels(savedChannel.id, retiredModels, token);
+            await syncSettingsFromServer();
+        }
         closeChannelDrawer();
     };
 
@@ -202,11 +224,55 @@ export function useChannelSettings({ form, settings, onSettingsChange }: UseChan
         if (testChannelIndex === null) return;
         if (!token) return;
         const channel = normalizeChannel(channels[testChannelIndex]);
+        const row = inventoryRows.find(
+            (item) =>
+                item.channelId === channel.id &&
+                (item.modelKey === model || item.providerModelKey === model),
+        );
+        if (!row) {
+            message.warning("请先在「模型管理」为该渠道创建并配置库存行");
+            return;
+        }
         setTestingModels((current) => [...current, model]);
         try {
-            const startedAt = performance.now();
-            const result = await testChannelModel(token, { index: testChannelIndex, channel, model });
-            setTestResults((current) => ({ ...current, [model]: { status: "success", duration: `${((performance.now() - startedAt) / 1000).toFixed(2)}s`, message: result } }));
+            const detail = await getAdminChannelModel(row.id, token);
+            const values = detailToForm(detail);
+            let capabilityConfig: Record<string, unknown> | null = null;
+            if (values.capability !== "audio") {
+                capabilityConfig = JSON.parse(values.capabilityConfigText || "{}") as Record<string, unknown>;
+            }
+            const priceTiers = (values.tiers || []).map((tier, index) => tierToPayload(tier, index, values.billingMode));
+            const result = await testAdminChannelModel(
+                channel.id,
+                {
+                    modelKey: detail.modelKey,
+                    displayName: values.displayName,
+                    description: values.description,
+                    providerModelKey: values.providerModelKey,
+                    channelLabel: values.channelLabel,
+                    icon: values.icon,
+                    sortOrder: values.sortOrder,
+                    tags: (detail.tags || []).map((tag) => ({ text: tag.text, color: tag.color })),
+                    capability: values.capability,
+                    protocol: values.protocol,
+                    protocolRelease: values.protocolRelease,
+                    enabled: values.enabled,
+                    referenceVideoBilling: values.referenceVideoBilling,
+                    priceCurrency: values.priceCurrency,
+                    billingMode: values.billingMode,
+                    capabilityConfig,
+                    priceTiers,
+                },
+                token,
+            );
+            setTestResults((current) => ({
+                ...current,
+                [model]: {
+                    status: "success",
+                    duration: `${(result.durationMs / 1000).toFixed(2)}s`,
+                    message: "上游响应成功",
+                },
+            }));
         } catch (error) {
             setTestResults((current) => ({ ...current, [model]: { status: "error", message: error instanceof Error ? error.message : "测试失败" } }));
         } finally {
@@ -246,6 +312,7 @@ export function useChannelSettings({ form, settings, onSettingsChange }: UseChan
         testInventory,
         testModels,
         inventoryByChannelId,
+        inventoryRows,
         modelLabel,
         setChannels,
         openChannelDrawer,
