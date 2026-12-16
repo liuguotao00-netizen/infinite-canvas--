@@ -7,10 +7,11 @@ import (
 	"gorm.io/gorm"
 )
 
-// ChannelModelTag 扩展位，对齐影策 tags JSON。
+// ChannelModelTag 渠道模型标签（text + color）。
 type ChannelModelTag struct {
 	ID    string `json:"id,omitempty"`
-	Label string `json:"label,omitempty"`
+	Text  string `json:"text"`
+	Color string `json:"color"`
 }
 
 // ChannelModel 渠道内可执行模型（影策 channel_models 硬切真相源）。

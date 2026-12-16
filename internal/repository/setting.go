@@ -92,3 +92,16 @@ func SaveSettingByKey(key string, value json.RawMessage, updatedAt string) error
 		DoUpdates: clause.AssignmentColumns([]string{"value", "updated_at"}),
 	}).Create(&item).Error
 }
+
+// DeleteSettingByKey removes a single settings row by key.
+func DeleteSettingByKey(key string) error {
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return errors.New("设置键不能为空")
+	}
+	db, err := DB()
+	if err != nil {
+		return err
+	}
+	return db.Where("key = ?", key).Delete(&model.Setting{}).Error
+}

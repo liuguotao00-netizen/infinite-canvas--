@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"mfncanvas/internal/model"
+	"mfncanvas/internal/pluginruntime"
 	"mfncanvas/internal/protocol"
 )
 
@@ -24,6 +25,9 @@ type ChannelModelBindableProtocol struct {
 
 // ListChannelModelBindableProtocols 影策同构：从 PluginProviderCatalog 投影，再补工作流协议。
 func ListChannelModelBindableProtocols(capability string) ([]ChannelModelBindableProtocol, error) {
+	if err := pluginruntime.ResyncBundledPluginsIfStale(); err != nil {
+		return nil, err
+	}
 	catalog := PluginProviderCatalog(string(protocol.SurfaceAdminSystemChannel), capability, true)
 	byID := make(map[string]ChannelModelBindableProtocol, len(catalog))
 	for _, item := range catalog {

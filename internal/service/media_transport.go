@@ -7,9 +7,24 @@ import (
 	"strings"
 
 	"mfncanvas/internal/generation"
+	"mfncanvas/internal/model"
 	"mfncanvas/internal/protocol"
 	"mfncanvas/internal/repository"
 )
+
+func generationTransportFromModel(value *model.ReferenceMediaTransport) *generation.ReferenceMediaTransport {
+	if value == nil {
+		return nil
+	}
+	return &generation.ReferenceMediaTransport{Image: value.Image, Video: value.Video, Audio: value.Audio}
+}
+
+func modelTransportFromGeneration(value *generation.ReferenceMediaTransport) *model.ReferenceMediaTransport {
+	if value == nil {
+		return nil
+	}
+	return &model.ReferenceMediaTransport{Image: value.Image, Video: value.Video, Audio: value.Audio}
+}
 
 const channelMediaTransportSettingPrefix = "channel_media_transport:"
 
@@ -54,6 +69,25 @@ func resolveReferenceMediaTransport(channel, override *generation.ReferenceMedia
 		Audio: resolve(channel.Audio, override.Audio),
 		Video: resolve(channel.Video, override.Video),
 	}
+}
+
+func saveChannelMediaTransportSetting(channelID string, value *model.ReferenceMediaTransport) error {
+	channelID = strings.TrimSpace(channelID)
+	if channelID == "" {
+		return BadAuthRequest("渠道 ID 无效")
+	}
+	normalized, err := normalizeReferenceMediaTransport(generationTransportFromModel(value))
+	if err != nil {
+		return err
+	}
+	if normalized == nil {
+		return repository.DeleteSettingByKey(channelMediaTransportSettingKey(channelID))
+	}
+	raw, err := json.Marshal(normalized)
+	if err != nil {
+		return err
+	}
+	return repository.SaveSettingByKey(channelMediaTransportSettingKey(channelID), raw, now())
 }
 
 func channelMediaTransport(id string) (*generation.ReferenceMediaTransport, error) {

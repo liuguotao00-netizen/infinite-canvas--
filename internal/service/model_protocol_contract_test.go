@@ -3,7 +3,6 @@ package service
 import (
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"mfncanvas/internal/model"
@@ -89,19 +88,5 @@ func TestFetchAdminChannelModelsDoesNotUseLocalModelsCache(t *testing.T) {
 	}, nil)
 	if err == nil {
 		t.Fatal("expected upstream fetch without local Models short-circuit")
-	}
-}
-
-func TestModelProtocolConfigTestMentionsBinding(t *testing.T) {
-	got, err := AdminTestChannelModel(nil, model.ModelChannel{
-		APIFormat: ChannelAPIFormatOpenAI,
-		BaseURL:   "https://api.example/v1",
-		APIKey:    "test-key",
-	}, "gpt-image-1")
-	if err != nil {
-		t.Fatalf("AdminTestChannelModel: %v", err)
-	}
-	if !strings.Contains(got, "尚未绑定请求协议") {
-		t.Fatalf("got %q", got)
 	}
 }

@@ -115,8 +115,8 @@ func AdminGetChannelModel(w http.ResponseWriter, r *http.Request, id string) {
 	OK(w, item)
 }
 
-func AdminSaveChannelModel(w http.ResponseWriter, r *http.Request, id string) {
-	if r.Method != http.MethodPut && r.Method != http.MethodPost {
+func AdminCreateChannelModel(w http.ResponseWriter, r *http.Request, channelID string) {
+	if r.Method != http.MethodPost {
 		FailWithStatus(w, http.StatusMethodNotAllowed, "方法不允许")
 		return
 	}
@@ -130,12 +130,101 @@ func AdminSaveChannelModel(w http.ResponseWriter, r *http.Request, id string) {
 		Fail(w, "请求体格式不正确")
 		return
 	}
-	item, err := service.AdminSaveChannelModel(user, id, body)
+	item, err := service.AdminCreateChannelModel(user, channelID, body)
 	if err != nil {
 		FailError(w, err)
 		return
 	}
 	OK(w, item)
+}
+
+func AdminPatchChannelModel(w http.ResponseWriter, r *http.Request, channelID, modelID string) {
+	if r.Method != http.MethodPatch {
+		FailWithStatus(w, http.StatusMethodNotAllowed, "方法不允许")
+		return
+	}
+	user, ok := service.UserFromContext(r.Context())
+	if !ok {
+		Fail(w, "未登录或权限不足")
+		return
+	}
+	var body service.AdminChannelModelSaveInput
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		Fail(w, "请求体格式不正确")
+		return
+	}
+	item, err := service.AdminPatchChannelModel(user, channelID, modelID, body)
+	if err != nil {
+		FailError(w, err)
+		return
+	}
+	OK(w, item)
+}
+
+func AdminDeleteChannelModel(w http.ResponseWriter, r *http.Request, channelID, modelID string) {
+	if r.Method != http.MethodDelete {
+		FailWithStatus(w, http.StatusMethodNotAllowed, "方法不允许")
+		return
+	}
+	user, ok := service.UserFromContext(r.Context())
+	if !ok {
+		Fail(w, "未登录或权限不足")
+		return
+	}
+	deleted, err := service.DeleteAdminChannelModels(user, channelID, []string{modelID})
+	if err != nil {
+		FailError(w, err)
+		return
+	}
+	OK(w, map[string]any{"deleted": deleted})
+}
+
+func AdminBatchDeleteChannelModels(w http.ResponseWriter, r *http.Request, channelID string) {
+	if r.Method != http.MethodPost {
+		FailWithStatus(w, http.StatusMethodNotAllowed, "方法不允许")
+		return
+	}
+	user, ok := service.UserFromContext(r.Context())
+	if !ok {
+		Fail(w, "未登录或权限不足")
+		return
+	}
+	var body struct {
+		ModelIDs []string `json:"modelIds"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		Fail(w, "请求体格式不正确")
+		return
+	}
+	deleted, err := service.DeleteAdminChannelModels(user, channelID, body.ModelIDs)
+	if err != nil {
+		FailError(w, err)
+		return
+	}
+	OK(w, map[string]any{"deleted": deleted})
+}
+
+func AdminTestChannelModel(w http.ResponseWriter, r *http.Request, channelID string) {
+	if r.Method != http.MethodPost {
+		FailWithStatus(w, http.StatusMethodNotAllowed, "方法不允许")
+		return
+	}
+	user, ok := service.UserFromContext(r.Context())
+	if !ok {
+		Fail(w, "未登录或权限不足")
+		return
+	}
+	var body service.AdminChannelModelSaveInput
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		Fail(w, "请求体格式不正确")
+		return
+	}
+	result, err := service.TestAdminChannelModel(r.Context(), user, channelID, body)
+	if err != nil {
+		FailError(w, err)
+		return
+	}
+	OK(w, result)
 }
 
 func AdminSetChannelModelEnabled(w http.ResponseWriter, r *http.Request, id string) {

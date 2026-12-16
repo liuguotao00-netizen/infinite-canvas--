@@ -339,8 +339,20 @@ func New() *gin.Engine {
 	admin.GET("/channels/models/:id", func(c *gin.Context) {
 		handler.AdminGetChannelModel(c.Writer, c.Request, c.Param("id"))
 	})
-	admin.PUT("/channels/models/:id", func(c *gin.Context) {
-		handler.AdminSaveChannelModel(c.Writer, c.Request, c.Param("id"))
+	admin.POST("/channels/:id/models", func(c *gin.Context) {
+		handler.AdminCreateChannelModel(c.Writer, c.Request, c.Param("id"))
+	})
+	admin.PATCH("/channels/:id/models/:modelId", func(c *gin.Context) {
+		handler.AdminPatchChannelModel(c.Writer, c.Request, c.Param("id"), c.Param("modelId"))
+	})
+	admin.DELETE("/channels/:id/models/:modelId", func(c *gin.Context) {
+		handler.AdminDeleteChannelModel(c.Writer, c.Request, c.Param("id"), c.Param("modelId"))
+	})
+	admin.POST("/channels/:id/models/batch-delete", func(c *gin.Context) {
+		handler.AdminBatchDeleteChannelModels(c.Writer, c.Request, c.Param("id"))
+	})
+	admin.POST("/channels/:id/models/test", func(c *gin.Context) {
+		handler.AdminTestChannelModel(c.Writer, c.Request, c.Param("id"))
 	})
 	admin.PATCH("/channels/models/:id/enabled", func(c *gin.Context) {
 		handler.AdminSetChannelModelEnabled(c.Writer, c.Request, c.Param("id"))
@@ -401,7 +413,6 @@ func New() *gin.Engine {
 	admin.GET("/settings/features", gin.WrapF(handler.AdminFeatureAvailability))
 	admin.PUT("/settings/features", gin.WrapF(handler.AdminSaveFeatureAvailability))
 	admin.GET("/finance-kpi", gin.WrapF(handler.AdminFinanceKPI))
-	admin.POST("/settings/channel-test", gin.WrapF(handler.AdminTestChannelModel))
 	admin.POST("/workflow-providers/runninghub/inspect", gin.WrapF(handler.AdminRunningHubInspect))
 	admin.GET("/comfy-bridges", gin.WrapF(handler.AdminComfyBridges))
 	admin.POST("/comfy-bridges", gin.WrapF(handler.AdminComfyBridges))

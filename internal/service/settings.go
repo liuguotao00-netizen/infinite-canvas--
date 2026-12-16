@@ -212,6 +212,15 @@ func SaveAdminChannelSettings(input model.Settings) (model.Settings, error) {
 		return model.Settings{}, err
 	}
 	for _, channel := range settings.Private.Channels {
+		if channel.MediaTransport != nil {
+			if err := saveChannelMediaTransportSetting(channel.ID, channel.MediaTransport); err != nil {
+				return model.Settings{}, err
+			}
+		} else {
+			if err := saveChannelMediaTransportSetting(channel.ID, nil); err != nil {
+				return model.Settings{}, err
+			}
+		}
 		if err := refreshChannelModelsCache(channel.ID); err != nil {
 			return model.Settings{}, err
 		}
@@ -261,13 +270,7 @@ func SaveSettings(settings model.Settings) (model.Settings, error) {
 	return hidePrivateAPIKeys(result), err
 }
 
-func AdminTestChannelModel(index *int, channel model.ModelChannel, modelName string) (string, error) {
-	resolved, err := resolveAdminChannel(index, channel)
-	if err != nil {
-		return "", err
-	}
-	return testAdminChannelModel(resolved, modelName)
-}
+// AdminTestChannelModel is removed; use TestAdminChannelModel with channel inventory rows.
 
 func normalizeSettings(settings model.Settings) model.Settings {
 	settings.Private = normalizePrivateSetting(settings.Private)
@@ -633,6 +636,15 @@ func normalizeModelChannel(channel model.ModelChannel) model.ModelChannel {
 	if channel.Timeout <= 0 {
 		channel.Timeout = 600
 	}
+	if strings.TrimSpace(channel.RetiredModelsJSON) != "" {
+		var retired []string
+		if err := json.Unmarshal([]byte(channel.RetiredModelsJSON), &retired); err == nil {
+			channel.RetiredModels = retired
+		}
+	}
+	if channel.MediaTransport == nil {
+		channel.MediaTransport = &model.ReferenceMediaTransport{}
+	}
 	return channel
 }
 
@@ -669,22 +681,6 @@ func resolveAdminChannel(index *int, channel model.ModelChannel) (model.ModelCha
 	return resolved, nil
 }
 
-func testAdminChannelModel(channel model.ModelChannel, modelName string) (string, error) {
-	if strings.TrimSpace(modelName) == "" {
-		return "", errors.New("缺少模型名称")
-	}
-	if strings.TrimSpace(channel.BaseURL) == "" {
-		return "", safeMessageError{message: "缺少接口地址"}
-	}
-	if strings.TrimSpace(channel.APIKey) == "" {
-		return "", safeMessageError{message: "缺少 API Key"}
-	}
-	proto, _ := channelModelProtocolBinding(channel, modelName)
-	if strings.TrimSpace(proto) == "" {
-		return "渠道配置格式已通过。该模型尚未绑定请求协议，请在「请求协议」页绑定后再验证真实生成。", nil
-	}
-	return "渠道配置格式已通过。已绑定请求协议 " + proto + "；请在对应创作入口验证实际生成。", nil
-}
 
 func readAdminChannelError(body []byte, statusCode int, fallback string) error {
 	var payload struct {

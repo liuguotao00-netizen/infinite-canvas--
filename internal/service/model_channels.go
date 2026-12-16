@@ -13,7 +13,11 @@ func LoadSystemChannels() ([]model.ModelChannel, error) {
 	}
 	out := make([]model.ModelChannel, 0, len(channels))
 	for _, channel := range channels {
-		out = append(out, normalizeModelChannel(channel))
+		item := normalizeModelChannel(channel)
+		if transport, err := channelMediaTransport(item.ID); err == nil && transport != nil {
+			item.MediaTransport = modelTransportFromGeneration(transport)
+		}
+		out = append(out, item)
 	}
 	return out, nil
 }

@@ -169,13 +169,3 @@ func AdminSaveChannelSettings(w http.ResponseWriter, r *http.Request) {
 	OK(w, result)
 }
 
-func AdminTestChannelModel(w http.ResponseWriter, r *http.Request) {
-	var request adminChannelActionRequest
-	_ = json.NewDecoder(r.Body).Decode(&request)
-	result, err := service.AdminTestChannelModel(request.Index, request.Channel, request.Model)
-	if err != nil {
-		FailError(w, err)
-		return
-	}
-	OK(w, result)
-}

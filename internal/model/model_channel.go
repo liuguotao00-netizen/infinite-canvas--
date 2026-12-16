@@ -30,6 +30,10 @@ type ModelChannel struct {
 	ModelCapabilities map[string]string `json:"-" gorm:"-"`
 	// RetiredModelsJSON 已被吸收/退役的上游 SKU，fetch/import 时跳过，防止重复建行。
 	RetiredModelsJSON string         `json:"retiredModels,omitempty" gorm:"type:text"`
+	// MediaTransport 渠道默认参考素材发送方式（持久化在 settings，不落 model_channels 表）。
+	MediaTransport *ReferenceMediaTransport `json:"mediaTransport,omitempty" gorm:"-"`
+	// RetiredModels 由 RetiredModelsJSON 解析，供管理端展示。
+	RetiredModels []string `json:"retiredModels,omitempty" gorm:"-"`
 	SortOrder         int            `json:"sortOrder" gorm:"not null;default:0"`
 	CreatedAt         time.Time      `json:"createdAt"`
 	UpdatedAt         time.Time      `json:"updatedAt"`
