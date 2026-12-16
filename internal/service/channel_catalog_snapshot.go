@@ -84,15 +84,26 @@ func uniqueNonEmptySorted(values []string) []string {
 	return out
 }
 
-// parseSnapshotModelIDs 快照仅存 []string。
+// parseSnapshotModelIDs 快照真相源是 []string；旧版若存了 [{id}]，一次性抽出 id。
 func parseSnapshotModelIDs(raw string) ([]string, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return []string{}, nil
 	}
 	var names []string
-	if err := json.Unmarshal([]byte(raw), &names); err != nil {
+	if err := json.Unmarshal([]byte(raw), &names); err == nil {
+		return uniqueNonEmptySorted(names), nil
+	}
+	var legacy []struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal([]byte(raw), &legacy); err != nil {
 		return nil, err
+	}
+	for _, item := range legacy {
+		if id := strings.TrimSpace(item.ID); id != "" {
+			names = append(names, id)
+		}
 	}
 	return uniqueNonEmptySorted(names), nil
 }

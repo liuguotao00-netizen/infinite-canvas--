@@ -329,6 +329,24 @@ export type AdminChannelModelImportResult = {
     added: number;
 };
 
+/** 影策合同是 models:string[]。旧后端若仍返回 items:{id}[]，收成同一形状。 */
+function normalizeChannelCatalogDiff(value: ChannelCatalogDiff & { items?: Array<{ id?: string }> }): ChannelCatalogDiff {
+    const fromModels = Array.isArray(value?.models) ? value.models.map((item) => String(item || "").trim()).filter(Boolean) : [];
+    const fromItems = Array.isArray(value?.items) ? value.items.map((item) => String(item?.id || "").trim()).filter(Boolean) : [];
+    return {
+        models: fromModels.length ? fromModels : fromItems,
+        added: Array.isArray(value?.added) ? value.added : [],
+        retained: Array.isArray(value?.retained) ? value.retained : [],
+        missing: Array.isArray(value?.missing) ? value.missing : [],
+        disabled: Array.isArray(value?.disabled) ? value.disabled : [],
+        unavailable: Array.isArray(value?.unavailable) ? value.unavailable : [],
+        firstRead: Boolean(value?.firstRead),
+        baselineReset: Boolean(value?.baselineReset),
+        readAt: value?.readAt || "",
+        previousReadAt: value?.previousReadAt,
+    };
+}
+
 export async function fetchAdminChannelCatalogStatus(channelId: string, token?: string) {
     const auth = resolveToken(token);
     return apiGet<ChannelCatalogStatus>(`/api/admin/channels/${encodeURIComponent(channelId)}/catalog-status`, undefined, auth);
@@ -336,7 +354,8 @@ export async function fetchAdminChannelCatalogStatus(channelId: string, token?: 
 
 export async function fetchAdminChannelCatalog(channelId: string, token?: string) {
     const auth = resolveToken(token);
-    return apiPost<ChannelCatalogDiff>(`/api/admin/channels/${encodeURIComponent(channelId)}/models/fetch`, {}, auth);
+    const diff = await apiPost<ChannelCatalogDiff & { items?: Array<{ id?: string }> }>(`/api/admin/channels/${encodeURIComponent(channelId)}/models/fetch`, {}, auth);
+    return normalizeChannelCatalogDiff(diff);
 }
 
 export async function importAdminChannelModels(channelId: string, models: string[], token?: string) {
