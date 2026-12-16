@@ -5,6 +5,19 @@ description: 当前版本已实现但仍需人工验证的变更项
 
 # 待测试
 
+## 生成合同长期方向
+
+- 单档视频：客户端传非合同分辨率时，选模仍能选到唯一价档；创建/报价经 `ValidateTaskCapability` 后 config 才写成合同档
+- 选模路径不把 `ApplyFixedVideoResolution` / screen_spec 写回执行 config
+- 画布/工作台媒体只认 `outputs`（其次 `resultJson`），不靠根级 `url` / `image_urls`
+
+## 生成结果物化
+
+- 图片生成成功后只显示已保存引用（http(s)、`/api/files/` 或 `server:` / `image:` 等存储键）；上传失败时结果变为失败，不再把 data URL / 本地 blob 当成成功
+- 同一任务输出重复进入画布或工作台时只登记一次素材
+- 任务 `result_json` 里不再出现 data URL 或大段 base64；只有内联结果且对象存储不可用时任务失败
+- 导演截图、把画布 blob 加入素材、打开旧画布里的 data URL 仍走本地 `localOnly` 上传，不作为生成成功
+
 ## 鉴权收敛与画布卡片层
 
 - 冷启动已登录：画布列表 hydrate 不再出现「未登录或权限不足」控制台红错；远端同步在会话引导完成后才发起
@@ -31,3 +44,12 @@ description: 当前版本已实现但仍需人工验证的变更项
 - 账户中心概览显示「在线存储」已用容量（无云文件时为 0）
 - 管理端「用户存储」可按用户/路径筛选，列表路径为 objectKey，与上传规则一致
 - 管理端删除「删文件」会删远端+索引；「仅删记录」只删索引；画布引用可能断链
+
+## IndexedDB 账号隔离（硬切）
+
+- 未登录写画布/素材/本地图后，换账号登录看不到上一账号或游客数据
+- 账号 A 与账号 B 在同一浏览器交替登录，画布列表、我的素材、生图/生视频历史、RQ 缓存互不串号
+- 本地图片键为 `image:<userId>:<id>`；次级日志/预览键为 `<scope>:<bareKey>`；云端仍为 `server:<id>`
+- 登出回到游客后，只看到当前 guest scope 新数据（旧无 scope / 旧 `:user:` wrapper 键不再读取）
+- 切号前会 flush 画布防抖写入；无快照 scope hydrate 后画布/插件为空
+- `workspaceTeamId` 已预留（恒 undefined）；未接团队 UI 前个人空间行为不变

@@ -87,6 +87,17 @@
 - 提交完成后，给当前提交打最新版本号对应的 tag，例如 `v0.0.5`。
 - 发版本流程中不要执行编译、测试或构建，除非用户明确要求。
 
+## 生成合同（长期方向）
+
+对标影策时只学合同与切法，不整文件搬页、不合 `internal/app`。**例外：Resource 媒体持久化按影策同构迁入**（`model.Resource`、`resource:{id}`、`/api/resources/{id}/file`、无 OSS 默认本机落盘）。
+
+- **准入单入口**：图片/视频尺寸与画幅写回只在 `ValidateTaskCapability` → `admit*TaskInput` / `Validate*`。选模 `resolveSystemChannelModelSelection` 可填空默认值、可用计价意图匹配价档，但不得把 `ApplyFixedVideoResolution` / `ApplyAutoDLVideoScreenSpec` 写回执行 config。
+- **媒体读模型**：公开任务用 `TaskSummary` / `GenerationTask`；展示与落盘只读 `outputs`，其次 `resultJson`。禁止读任务根上的 `url` / `image_urls` / `video_id` 当真相源（本地缓存字段可以写，不可以读）。
+- **Resource 落盘**：生成结果经 `StoreGeneratedResource` 写成 `resource:{id}`；无对象存储时 `provider=local` 写 `data/resources`。旧 `server:` / `/api/files` 仍可读，新生成不走该门禁。
+- **generationSpec**：坏或缺失禁止生成；不从扁平 metadata 迁回。
+- **壳与包**：工作台/画布按影策切法拆我们自己的文件；不换影策 `WorkbenchPage` / `pages/*`，不合并 `generation`+`service`。
+- **KEEP**：`QUALITY_ALIASES`、协议 unwrap `task_id`、canvas `errorDetails`、Comfy FieldName、`seconds`/`videoSeconds` 字段名。
+
 ## 项目注意事项
 
 - 未登录时画布项目和“我的素材”保存在浏览器本地；登录且账号同步可用时会同步保存到账号/云端，文档中不要忽略未登录本地保存场景。

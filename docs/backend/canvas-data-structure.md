@@ -9,12 +9,12 @@ description: 画布本地存储、节点结构、媒体文件与清理机制
 
 ## 当前存储位置
 
-当前画布项目主要保存在浏览器本地：
+当前画布项目主要保存在浏览器本地（IndexedDB 库名 `mfncanvas`）。**硬切为账号隔离**（`scope` 为用户 ID 或 `guest`；团队预留读 `workspaceTeamId`，未接入前恒空）。不迁移旧键。
 
-- 画布项目 JSON：`localForage`，数据库名 `mfncanvas`，storeName `app_state`，key 为 `mfncanvas:canvas_store`。
-- 我的素材 JSON：`localForage`，数据库名 `mfncanvas`，storeName `app_state`，key 为 `mfncanvas:asset_store`。
-- 图片 Blob：单独存到 `localForage` 实例，数据库名 `mfncanvas`，storeName `image_files`。
-- 视频等媒体 Blob：单独存到 `localForage` 实例，数据库名 `mfncanvas`，storeName `media_files`。
+- 画布 / 素材 / 插件等 Zustand 状态：`storeName=app_state`，经 `localForageStorageForScope`，键形如 `mfncanvas:canvas_store:user:<scope>`。
+- 图片 Blob：`storeName=image_files`，键形如 `image:<scope>:<nanoid>`。
+- 视频等媒体 Blob：`storeName=media_files`，键形如 `file:<scope>:<nanoid>`。
+- 生图/生视频日志、工作流草稿、游客 Skill、图片预览：裸 localforage 实例，业务键前缀 `<scope>:<bareKey>`。
 
 画布 JSON 不直接长期保存大体积 base64 图片或视频。图片节点、视频节点、助手图片和素材媒体只保存展示 URL、`storageKey` 和元信息，真实 Blob 通过 `storageKey` 读取。
 
