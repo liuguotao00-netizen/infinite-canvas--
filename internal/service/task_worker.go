@@ -408,7 +408,7 @@ func completeUnifiedDeclarativeResult(task *model.Task, owner, mode string, out 
 }
 
 func declarativeTaskResult(mode string, out map[string]any) (map[string]any, error) {
-	result := map[string]any{}
+	result := map[string]any{"mode": mode}
 	raw, _ := json.Marshal(out)
 	result["response"] = json.RawMessage(raw)
 	switch mode {
@@ -417,34 +417,37 @@ func declarativeTaskResult(mode string, out map[string]any) (map[string]any, err
 		if err != nil {
 			return nil, err
 		}
-		result["url"] = urls[0]
-		if len(urls) > 1 {
-			result["image_urls"] = urls
+		media := make([]any, 0, len(urls))
+		for _, url := range urls {
+			item := map[string]any{"mediaType": "image", "dataUrl": url}
+			if mimeType != "" {
+				item["mimeType"] = mimeType
+			}
+			if size > 0 {
+				item["bytes"] = size
+			}
+			media = append(media, item)
 		}
-		if mimeType != "" {
-			result["mimeType"] = mimeType
-		}
-		if size > 0 {
-			result["bytes"] = size
-		}
+		result["media"] = media
 	case "audio":
 		url, mimeType, size, err := audioURLFromDeclarativeResult(out)
 		if err != nil {
 			return nil, err
 		}
-		result["url"] = url
+		item := map[string]any{"mediaType": "audio", "dataUrl": url}
 		if mimeType != "" {
-			result["mimeType"] = mimeType
+			item["mimeType"] = mimeType
 		}
 		if size > 0 {
-			result["bytes"] = size
+			item["bytes"] = size
 		}
+		result["media"] = []any{item}
 	case "video":
 		url, err := videoURLFromDeclarativeResult(out)
 		if err != nil {
 			return nil, err
 		}
-		result["url"] = url
+		result["media"] = []any{map[string]any{"mediaType": "video", "dataUrl": url}}
 	default:
 		return nil, BadAuthRequest("不支持的回查类型")
 	}
@@ -472,9 +475,26 @@ func completeUnifiedTextTask(task *model.Task, owner string, out map[string]inte
 }
 
 func succeedUnifiedTask(task *model.Task, owner string, result map[string]any, progress int) error {
+	return finishUnifiedTask(task, owner, result, progress, false)
+}
+
+func succeedUnifiedTaskWithAssetRecovery(task *model.Task, owner string, result map[string]any, progress int) error {
+	return finishUnifiedTask(task, owner, result, progress, true)
+}
+
+func finishUnifiedTask(task *model.Task, owner string, result map[string]any, progress int, recoverAssets bool) error {
 	durable, err := taskResultReferencesOnly(task, result, storeTaskResultMedia)
 	if err != nil {
 		return failUnifiedTask(task, owner, err)
+	}
+	durable, err = normalizeGenerationResult(task, durable)
+	if err != nil {
+		return failUnifiedTask(task, owner, err)
+	}
+	if recoverAssets {
+		if err := registerGenerationAssets(task, durable); err != nil {
+			return failUnifiedTask(task, owner, err)
+		}
 	}
 	raw, err := json.Marshal(durable)
 	if err != nil {

@@ -320,7 +320,7 @@ func resumeUnifiedTaskMedia(ctx context.Context, task *model.Task, owner string)
 	if err != nil {
 		return handleMediaRecoveryFailure(task, owner, &mediaRecoveryError{stage: "download", cause: err})
 	}
-	return succeedUnifiedTask(task, owner, result, 100)
+	return succeedUnifiedTaskWithAssetRecovery(task, owner, result, 100)
 }
 
 // RecoverTaskMedia 把保存失败且仍有地址检查点的任务重新排队下载。

@@ -19,7 +19,7 @@ import (
 	"gorm.io/gorm"
 )
 
-// 生成输入媒体的准备：把 resource:/server: 引用换成供应商可读的签名 URL 或 data URL。
+// 生成输入媒体的准备：把 resource: 引用换成供应商可读的 PurposeProvider 签名 URL 或 data URL。
 // 遮罩强制走字节。看图压缩仍未接入。
 
 type providerMediaHydrationPolicy struct {
@@ -85,79 +85,45 @@ func openGenerationMedia(object generationMediaObject) (io.ReadCloser, error) {
 }
 
 func defaultLoadGenerationMediaObject(userID, resourceID string) (generationMediaObject, error) {
-	if resource, err := repository.GetResource(resourceID); err == nil {
-		if resource.Status != model.ResourceStatusReady {
-			return generationMediaObject{}, errors.New("任务参考资源尚未上传完成")
-		}
-		owner := strings.TrimSpace(resource.UserID)
-		if owner != "" && owner != strings.TrimSpace(userID) {
-			return generationMediaObject{}, errors.New("读取任务参考资源失败：无权访问")
-		}
-		return generationMediaObject{
-			ID: resource.ID, OwnerID: owner, MimeType: resource.MimeType, Size: resource.Size,
-			Width: resource.Width, Height: resource.Height, DurationMs: resource.DurationMs, Ready: true,
-			ObjectStorage: resourceUsesObjectStorage(resource), PublicURL: resource.PublicURL,
-		}, nil
-	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
-		return generationMediaObject{}, fmt.Errorf("读取任务参考资源失败：%w", err)
-	}
-	object, err := repository.GetStorageObject(resourceID)
+	resource, err := repository.GetResource(resourceID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return generationMediaObject{}, fmt.Errorf("读取任务参考资源失败：%w", err)
 		}
 		return generationMediaObject{}, fmt.Errorf("读取任务参考资源失败：%w", err)
 	}
-	if strings.TrimSpace(object.DeletedAt) != "" {
+	if resource.Status != model.ResourceStatusReady {
 		return generationMediaObject{}, errors.New("任务参考资源尚未上传完成")
 	}
-	owner := strings.TrimSpace(object.CreatedBy)
+	owner := strings.TrimSpace(resource.UserID)
 	if owner != "" && owner != strings.TrimSpace(userID) {
 		return generationMediaObject{}, errors.New("读取任务参考资源失败：无权访问")
 	}
 	return generationMediaObject{
-		ID: object.ID, OwnerID: owner, MimeType: object.MimeType, Size: object.Bytes,
-		Width: object.Width, Height: object.Height, Ready: true,
-		ObjectStorage: storageObjectUsesObjectStorage(object), PublicURL: object.PublicURL,
+		ID: resource.ID, OwnerID: owner, MimeType: resource.MimeType, Size: resource.Size,
+		Width: resource.Width, Height: resource.Height, DurationMs: resource.DurationMs, Ready: true,
+		ObjectStorage: resourceUsesObjectStorage(resource), PublicURL: resource.PublicURL,
 	}, nil
 }
 
 func defaultOpenGenerationMediaObject(object generationMediaObject) (io.ReadCloser, error) {
-	if resource, err := repository.GetResource(object.ID); err == nil {
-		stream, openErr := OpenResourceRange(resource, "")
-		if openErr != nil {
-			return nil, openErr
-		}
-		if stream.Body == nil {
-			return nil, errors.New("读取任务参考资源失败")
-		}
-		return stream.Body, nil
-	}
-	downloaded, err := DownloadStorageObject(object.ID, "")
+	resource, err := repository.GetResource(object.ID)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("读取任务参考资源失败：%w", err)
 	}
-	if downloaded.Stream == nil {
+	stream, openErr := OpenResourceRange(resource, "")
+	if openErr != nil {
+		return nil, openErr
+	}
+	if stream.Body == nil {
 		return nil, errors.New("读取任务参考资源失败")
 	}
-	return downloaded.Stream, nil
+	return stream.Body, nil
 }
 
 func resourceUsesObjectStorage(resource model.Resource) bool {
 	provider := strings.ToLower(strings.TrimSpace(resource.Provider))
 	return provider != "" && provider != "local" && provider != model.StorageProviderTypeLocal && provider != localStorageProviderID
-}
-
-func storageObjectUsesObjectStorage(object model.StorageObject) bool {
-	provider := strings.ToLower(strings.TrimSpace(object.ProviderID))
-	vendor := strings.ToLower(strings.TrimSpace(object.Vendor))
-	if provider == "" || provider == localStorageProviderID || provider == model.StorageProviderTypeLocal {
-		return false
-	}
-	if vendor == model.StorageVendorLocal || vendor == model.StorageProviderTypeLocal {
-		return false
-	}
-	return true
 }
 
 func prepareCanvasGenerationMedia(ctx context.Context, userID string, input *generation.Input) error {
@@ -383,16 +349,18 @@ func hydrateProviderMedia(userID string, media *generation.Media, policy provide
 
 func generationMediaResourceID(storageKey string) (string, bool) {
 	storageKey = strings.TrimSpace(storageKey)
-	for _, prefix := range []string{"resource:", "server:"} {
-		if strings.HasPrefix(storageKey, prefix) {
-			id := strings.TrimSpace(strings.TrimPrefix(storageKey, prefix))
-			return id, id != ""
-		}
+	if strings.HasPrefix(storageKey, "resource:") {
+		id := strings.TrimSpace(strings.TrimPrefix(storageKey, "resource:"))
+		return id, id != ""
 	}
 	return "", false
 }
 
 func providerStorageMediaURL(object generationMediaObject) (string, bool) {
+	// PurposeProvider：优先签发带过期签名的公共代理 URL，供应商拉取不依赖长期 PublicURL。
+	if signed, err := SignedProviderResourceURL(object.ID); err == nil && strings.TrimSpace(signed) != "" {
+		return signed, true
+	}
 	value := strings.TrimSpace(object.PublicURL)
 	parsed, err := url.Parse(value)
 	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {

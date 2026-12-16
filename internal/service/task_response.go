@@ -46,14 +46,12 @@ type TaskSummary struct {
 	ClientContext             *TaskClientContext         `json:"clientContext,omitempty"`
 }
 
-// TaskOutputSummary 是一条可展示的媒体输出。地址在这里或 resultJson，不在任务根上。
+// TaskOutputSummary 是物化指针；媒体地址与规格只在 resultJson.media[]。
 type TaskOutputSummary struct {
-	OutputIndex int    `json:"outputIndex"`
-	MediaType   string `json:"mediaType"`
-	URL         string `json:"url,omitempty"`
-	MimeType    string `json:"mimeType,omitempty"`
-	Bytes       int64  `json:"bytes,omitempty"`
-	StorageKey  string `json:"storageKey,omitempty"`
+	OutputIndex         int    `json:"outputIndex"`
+	MediaType           string `json:"mediaType"`
+	ProviderArtifactRef string `json:"providerArtifactRef,omitempty"`
+	MaterializedAssetId string `json:"materializedAssetId,omitempty"`
 }
 
 // TaskClientContext 只暴露画布恢复需要的节点和批次。不含章节、分镜或短剧字段。
@@ -280,7 +278,7 @@ func taskResultState(status model.TaskStatus, taskType, text string, outputs []T
 			return taskResultNotAvailable
 		}
 		for _, output := range outputs {
-			if strings.TrimSpace(output.URL) != "" && strings.TrimSpace(output.StorageKey) == "" {
+			if strings.TrimSpace(output.ProviderArtifactRef) == "" {
 				return taskResultPendingMaterialize
 			}
 		}
@@ -294,26 +292,26 @@ func taskOutputsFromResult(taskType string, result map[string]any) []TaskOutputS
 	if len(result) == 0 {
 		return nil
 	}
-	kind := taskOutputMediaType(taskType)
-	urls, kindFromURLs := taskResultMediaURLs(result, kind)
-	if kindFromURLs != "" {
-		kind = kindFromURLs
-	}
-	if len(urls) == 0 || kind == "" {
+	rawMedia, _ := result["media"].([]any)
+	if len(rawMedia) == 0 {
 		return nil
 	}
-	mimeType := taskResultString(result, "mimeType")
-	storageKey := taskResultString(result, "storageKey")
-	size := taskJSONInt64(result["bytes"])
-	outputs := make([]TaskOutputSummary, 0, len(urls))
-	for index, url := range urls {
-		item := TaskOutputSummary{OutputIndex: index, MediaType: kind, URL: url}
-		if index == 0 {
-			item.MimeType = mimeType
-			item.StorageKey = storageKey
-			item.Bytes = size
+	fallbackKind := taskOutputMediaType(taskType)
+	outputs := make([]TaskOutputSummary, 0, len(rawMedia))
+	for index, entry := range rawMedia {
+		item, _ := entry.(map[string]any)
+		if item == nil {
+			continue
 		}
-		outputs = append(outputs, item)
+		kind := firstNonEmpty(taskResultString(item, "mediaType"), fallbackKind)
+		if kind == "" {
+			continue
+		}
+		outputs = append(outputs, TaskOutputSummary{
+			OutputIndex:         index,
+			MediaType:           kind,
+			ProviderArtifactRef: taskResultString(item, "storageKey"),
+		})
 	}
 	return outputs
 }
@@ -365,6 +363,9 @@ func publicResultMap(raw string) map[string]any {
 	cleaned, _ := sanitizePublicResultValue(payload).(map[string]any)
 	if len(cleaned) == 0 {
 		return nil
+	}
+	for _, key := range []string{"url", "urls", "image_urls", "image_url", "video_url", "audio_url"} {
+		delete(cleaned, key)
 	}
 	return cleaned
 }

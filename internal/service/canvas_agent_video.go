@@ -31,7 +31,7 @@ var (
 	ErrCanvasVideoSourceForm        = errors.New("每次分析只提交一个视频来源")
 	ErrCanvasVideoNoDecoder         = errors.New("服务端未能准备视频分析所需的精简 FFmpeg")
 	canvasVideoAnalyses             sync.Map
-	canvasVideoContentPath          = regexp.MustCompile(`^/api/files/([a-zA-Z0-9_-]+)/content$`)
+	canvasVideoResourcePath = regexp.MustCompile(`^/api/resources/([a-zA-Z0-9_-]+)/file(?:\?.*)?$`)
 )
 
 type CanvasVideoAnalysis struct {
@@ -140,12 +140,16 @@ func StartCanvasVideoAnalysis(
 }
 
 func openCanvasVideoAnalysisURL(ctx context.Context, raw string) (io.ReadCloser, error) {
-	if match := canvasVideoContentPath.FindStringSubmatch(raw); match != nil {
-		object, err := DownloadStorageObject(match[1], "")
+	if match := canvasVideoResourcePath.FindStringSubmatch(raw); match != nil {
+		resource, err := GetReadyResource("", match[1])
 		if err != nil {
 			return nil, ErrCanvasVideoSourceUnavailable
 		}
-		return object.Stream, nil
+		stream, err := OpenResourceRange(resource, "")
+		if err != nil || stream.Body == nil {
+			return nil, ErrCanvasVideoSourceUnavailable
+		}
+		return stream.Body, nil
 	}
 
 	address, err := url.Parse(raw)

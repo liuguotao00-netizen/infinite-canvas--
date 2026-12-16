@@ -37,7 +37,7 @@ func AdmitMediaTaskCreate(userID string, estimatedTaskBytes int64) error {
 			return storageCapacityError{message: "今日上传额度不足以容纳生成结果", code: "daily_upload_exceeded"}
 		}
 		if policy.Resource.AssetCount > 0 {
-			count, err := repository.CountUserAssets(userID)
+			count, err := repository.CountAssets(userID)
 			if err != nil {
 				return err
 			}

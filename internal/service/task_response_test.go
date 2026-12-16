@@ -27,10 +27,15 @@ func TestTaskSummaryKeepsSucceededAndHidesRootMedia(t *testing.T) {
 		t.Fatal(err)
 	}
 	resultRaw, _ := json.Marshal(map[string]any{
-		"url":        "https://example.com/a.png",
-		"bytes":      1200,
-		"image_urls": []string{"https://example.com/a.png", "https://example.com/b.png"},
-		"mimeType":   "image/png",
+		"mode": "image",
+		"media": []any{
+			map[string]any{"mediaType": "image", "dataUrl": "/api/resources/a/file", "storageKey": "resource:a", "width": 1920, "height": 1080, "bytes": 1200, "mimeType": "image/png"},
+			map[string]any{"mediaType": "image", "dataUrl": "/api/resources/b/file", "storageKey": "resource:b", "width": 1280, "height": 720, "bytes": 800, "mimeType": "image/png"},
+		},
+		"images": []any{
+			map[string]any{"dataUrl": "/api/resources/a/file", "storageKey": "resource:a", "width": 1920, "height": 1080, "bytes": 1200, "mimeType": "image/png"},
+			map[string]any{"dataUrl": "/api/resources/b/file", "storageKey": "resource:b", "width": 1280, "height": 720, "bytes": 800, "mimeType": "image/png"},
+		},
 	})
 	task := model.Task{
 		ID:         "task_1",
@@ -54,11 +59,14 @@ func TestTaskSummaryKeepsSucceededAndHidesRootMedia(t *testing.T) {
 	if summary.ClientContext == nil || summary.ClientContext.NodeID != "n1" || summary.ClientContext.BatchID != "batch-1" || summary.ClientContext.BatchIndex != 1 || summary.ClientContext.BatchCount != 3 {
 		t.Fatalf("clientContext=%+v", summary.ClientContext)
 	}
-	if summary.ResultState != taskResultPendingMaterialize {
+	if summary.ResultState != taskResultReady {
 		t.Fatalf("resultState=%s", summary.ResultState)
 	}
-	if len(summary.Outputs) != 2 || summary.Outputs[0].URL != "https://example.com/a.png" || summary.Outputs[0].MediaType != "image" || summary.Outputs[0].Bytes != 1200 {
+	if len(summary.Outputs) != 2 || summary.Outputs[0].MediaType != "image" || summary.Outputs[0].ProviderArtifactRef != "resource:a" {
 		t.Fatalf("outputs=%+v", summary.Outputs)
+	}
+	if summary.Outputs[0].MaterializedAssetId != "" {
+		t.Fatalf("materializedAssetId=%q", summary.Outputs[0].MaterializedAssetId)
 	}
 	payload := mustSummaryJSON(t, summary)
 	for _, key := range []string{"url", "bytes", "image_urls", "image_url", "video_url", "audio_url", "task_id", "taskId", "video_id", "videoId", "chapterId", "shotId", "errorDetail", "object"} {
@@ -67,11 +75,12 @@ func TestTaskSummaryKeepsSucceededAndHidesRootMedia(t *testing.T) {
 		}
 	}
 	result := mustResultJSON(t, summary.ResultJSON)
-	if result["url"] != "https://example.com/a.png" {
-		t.Fatalf("resultJson url=%v", result["url"])
+	if _, ok := result["url"]; ok {
+		t.Fatalf("resultJson root url must be absent: %#v", result)
 	}
-	if _, ok := result["bytes"]; !ok {
-		t.Fatal("bytes must stay inside resultJson")
+	media, _ := result["media"].([]any)
+	if len(media) != 2 {
+		t.Fatalf("resultJson media=%#v", media)
 	}
 }
 
@@ -111,6 +120,11 @@ func TestTaskSummaryProviderRequestIdAndFailedError(t *testing.T) {
 func TestTaskSummaryDropsIdentityKeysFromResult(t *testing.T) {
 	now := time.Now().UTC()
 	resultRaw, _ := json.Marshal(map[string]any{
+		"mode": "video",
+		"media": []any{
+			map[string]any{"mediaType": "video", "dataUrl": "https://example.com/a.mp4", "storageKey": "resource:v1", "bytes": 9},
+		},
+		"video":          map[string]any{"dataUrl": "https://example.com/a.mp4", "storageKey": "resource:v1", "bytes": 9},
 		"url":            "https://example.com/a.mp4",
 		"video_url":      "https://example.com/a.mp4",
 		"image_url":      "https://example.com/a.png",
@@ -140,7 +154,7 @@ func TestTaskSummaryDropsIdentityKeysFromResult(t *testing.T) {
 	if summary.ProviderRequestID != "prov-keep" {
 		t.Fatalf("providerRequestId=%q", summary.ProviderRequestID)
 	}
-	if len(summary.Outputs) != 1 || summary.Outputs[0].URL != "https://example.com/a.mp4" || summary.Outputs[0].MediaType != "video" {
+	if len(summary.Outputs) != 1 || summary.Outputs[0].MediaType != "video" || summary.Outputs[0].ProviderArtifactRef != "resource:v1" {
 		t.Fatalf("outputs=%+v", summary.Outputs)
 	}
 	payload := mustSummaryJSON(t, summary)
@@ -157,8 +171,8 @@ func TestTaskSummaryDropsIdentityKeysFromResult(t *testing.T) {
 		t.Fatalf("identity leaked into public json: %s", encoded)
 	}
 	result := mustResultJSON(t, summary.ResultJSON)
-	if result["url"] != "https://example.com/a.mp4" {
-		t.Fatalf("result url=%v", result["url"])
+	if _, ok := result["url"]; ok {
+		t.Fatalf("result root url must be stripped: %#v", result)
 	}
 	for _, key := range []string{"task_id", "taskId", "video_id", "videoId", "upstreamTaskId", "requestId", "request_id", "response"} {
 		if _, ok := result[key]; ok {
