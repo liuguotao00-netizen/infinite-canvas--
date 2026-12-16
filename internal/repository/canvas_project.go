@@ -64,6 +64,12 @@ func SaveUserCanvasProject(
 		return current, nil
 	}
 
+	if project.Revision < 1 {
+		project.Revision = current.Revision + 1
+		if project.Revision < 1 {
+			project.Revision = 1
+		}
+	}
 	result := db.Model(&model.CanvasProject{}).
 		Where(
 			"user_id = ? AND id = ? AND deleted_at = '' AND updated_at <= ?",
@@ -74,6 +80,7 @@ func SaveUserCanvasProject(
 		Updates(map[string]any{
 			"project_data": project.ProjectData,
 			"updated_at":   project.UpdatedAt,
+			"revision":     project.Revision,
 		})
 	if result.Error != nil {
 		return project, result.Error
@@ -90,19 +97,6 @@ func SaveUserCanvasProject(
 		return current, nil
 	}
 	return project, nil
-}
-
-func SaveUserCanvasProjects(
-	userID string,
-	projects []model.CanvasProject,
-) ([]model.CanvasProject, error) {
-	for _, project := range projects {
-		project.UserID = userID
-		if _, err := SaveUserCanvasProject(project); err != nil {
-			return nil, err
-		}
-	}
-	return ListUserCanvasProjects(userID)
 }
 
 func SoftDeleteUserCanvasProjects(

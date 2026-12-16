@@ -7,52 +7,17 @@ import (
 	"mfncanvas/internal/service"
 )
 
-func UserCanvasProjects(w http.ResponseWriter, r *http.Request) {
-	projects, err := service.CurrentUserCanvasProjects(r.Context())
-	if err != nil {
-		FailError(w, err)
-		return
-	}
-	OK(w, projects)
-}
-
-func SaveUserCanvasProject(w http.ResponseWriter, r *http.Request) {
+func DeleteUserCanvasProjects(w http.ResponseWriter, r *http.Request) {
 	var request struct {
-		Data json.RawMessage `json:"data"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&request); err != nil ||
-		len(request.Data) == 0 {
-		Fail(w, "数据内容不能为空")
-		return
-	}
-
-	project, err := service.SaveCurrentUserCanvasProject(
-		r.Context(),
-		request.Data,
-	)
-	if err != nil {
-		FailError(w, err)
-		return
-	}
-	OK(w, project)
-}
-
-func SyncUserCanvasProjects(w http.ResponseWriter, r *http.Request) {
-	var request struct {
-		Projects []json.RawMessage `json:"projects"`
+		IDs []string `json:"ids"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 		Fail(w, "画布项目参数无效")
 		return
 	}
-
-	projects, err := service.SyncCurrentUserCanvasProjects(
-		r.Context(),
-		request.Projects,
-	)
-	if err != nil {
+	if err := service.DeleteCurrentUserCanvasProjects(r.Context(), request.IDs); err != nil {
 		FailError(w, err)
 		return
 	}
-	OK(w, projects)
+	OK(w, map[string]any{"deleted": true})
 }

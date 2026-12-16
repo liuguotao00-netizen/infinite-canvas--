@@ -21,7 +21,10 @@ func StartCanvasProjectCleanupScheduler() {
 		canvasProjectCron = cron.New()
 		if _, err := canvasProjectCron.AddFunc(
 			canvasProjectCleanupCron,
-			cleanupExpiredCanvasProjects,
+			func() {
+				cleanupExpiredCanvasProjects()
+				CleanupExpiredArchivedAssets()
+			},
 		); err != nil {
 			log.Printf(
 				"add canvas project cleanup cron failed err=%v",
@@ -33,6 +36,7 @@ func StartCanvasProjectCleanupScheduler() {
 	})
 
 	cleanupExpiredCanvasProjects()
+	CleanupExpiredArchivedAssets()
 }
 
 func cleanupExpiredCanvasProjects() {

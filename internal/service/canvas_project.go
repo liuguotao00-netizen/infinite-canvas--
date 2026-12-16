@@ -48,14 +48,33 @@ func canvasProjectData(
 ) []json.RawMessage {
 	result := make([]json.RawMessage, 0, len(projects))
 	for _, project := range projects {
-		if strings.TrimSpace(project.ProjectData) != "" {
-			result = append(
-				result,
-				json.RawMessage(project.ProjectData),
-			)
+		if raw := withCanvasProjectRevision(project); len(raw) > 0 {
+			result = append(result, raw)
 		}
 	}
 	return result
+}
+
+// withCanvasProjectRevision 把服务端 revision 注入项目 JSON，供前端冲突校验。
+func withCanvasProjectRevision(project model.CanvasProject) json.RawMessage {
+	raw := strings.TrimSpace(project.ProjectData)
+	if raw == "" {
+		return nil
+	}
+	revision := project.Revision
+	if revision < 1 {
+		revision = 1
+	}
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(raw), &doc); err != nil || doc == nil {
+		return json.RawMessage(raw)
+	}
+	doc["revision"] = revision
+	encoded, err := json.Marshal(doc)
+	if err != nil {
+		return json.RawMessage(raw)
+	}
+	return encoded
 }
 
 func CurrentUserCanvasProjects(
@@ -71,62 +90,6 @@ func CurrentUserCanvasProjects(
 		return nil, err
 	}
 	return canvasProjectData(projects), nil
-}
-
-func SaveCurrentUserCanvasProject(
-	ctx context.Context,
-	raw json.RawMessage,
-) (json.RawMessage, error) {
-	user, ok := UserFromContext(ctx)
-	if !ok || user.ID == "" {
-		return nil, errors.New(MsgLoginRequired)
-	}
-
-	project, err := canvasProjectFromRaw(user.ID, raw)
-	if err != nil {
-		return nil, err
-	}
-	existing, found, err := repository.FindUserCanvasProject(user.ID, project.ID)
-	if err != nil {
-		return nil, err
-	}
-	isNew := !found || existing.DeletedAt != ""
-	if err := AdmitCanvasProjectSave(user.ID, project.ID, int64(len(project.ProjectData)), isNew); err != nil {
-		return nil, err
-	}
-	saved, err := repository.SaveUserCanvasProject(project)
-	if err != nil {
-		return nil, err
-	}
-	if saved.DeletedAt != "" {
-		return nil, errors.New("画布项目已删除")
-	}
-	return json.RawMessage(saved.ProjectData), nil
-}
-
-func SyncCurrentUserCanvasProjects(
-	ctx context.Context,
-	rawProjects []json.RawMessage,
-) ([]json.RawMessage, error) {
-	user, ok := UserFromContext(ctx)
-	if !ok || user.ID == "" {
-		return nil, errors.New(MsgLoginRequired)
-	}
-
-	projects := make([]model.CanvasProject, 0, len(rawProjects))
-	for _, raw := range rawProjects {
-		project, err := canvasProjectFromRaw(user.ID, raw)
-		if err != nil {
-			return nil, err
-		}
-		projects = append(projects, project)
-	}
-
-	saved, err := repository.SaveUserCanvasProjects(user.ID, projects)
-	if err != nil {
-		return nil, err
-	}
-	return canvasProjectData(saved), nil
 }
 
 func DeleteCurrentUserCanvasProjects(
