@@ -75,6 +75,14 @@ func withProviderRequestKind(ctx context.Context, requestKind string) context.Co
 	return context.WithValue(ctx, handwrittenRequestKindKey{}, strings.TrimSpace(requestKind))
 }
 
+func providerRequestKindFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	kind, _ := ctx.Value(handwrittenRequestKindKey{}).(string)
+	return strings.TrimSpace(kind)
+}
+
 func apiURL(baseURL, path string) string {
 	return apiURLWithDefaultPrefix(baseURL, path, "/v1")
 }
@@ -178,7 +186,7 @@ func mediaBytes(media generation.Media) ([]byte, string, error) {
 	if _, err := outbound.ValidateOutboundURL(value); err != nil {
 		return nil, "", err
 	}
-	req, err := http.NewRequest(http.MethodGet, value, nil)
+	req, err := http.NewRequestWithContext(withProviderRequestKind(context.Background(), model.AICallRequestKindDownload), http.MethodGet, value, nil)
 	if err != nil {
 		return nil, "", err
 	}

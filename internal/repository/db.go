@@ -65,8 +65,6 @@ func DB() (*gorm.DB, error) {
 		if dbErr != nil {
 			return
 		}
-		// 硬切：AICallLog.status 从 HTTP 整型改为 succeeded/failed，并增加 request_kind / status_code。
-		_ = db.Migrator().DropTable(&model.AICallLog{})
 		dbErr = db.AutoMigrate(
 			&model.User{},
 			&model.UserSession{},

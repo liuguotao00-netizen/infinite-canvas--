@@ -31,6 +31,9 @@ func postJSON(ctx context.Context, config generation.Config, path string, body a
 	if err != nil {
 		return err
 	}
+	req.GetBody = func() (io.ReadCloser, error) {
+		return io.NopCloser(bytes.NewReader(data)), nil
+	}
 	applyProviderAuth(req, config)
 	req.Header.Set("Content-Type", "application/json")
 	outbound.ApplyOutboundHeaders(req, config.Headers)
@@ -48,9 +51,18 @@ func getJSON(ctx context.Context, config generation.Config, path string, target 
 }
 
 func postForm(ctx context.Context, config generation.Config, path string, contentType string, body io.Reader, target any) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, apiURL(config.BaseURL, path), body)
+	var data []byte
+	if body != nil {
+		if raw, readErr := io.ReadAll(io.LimitReader(body, maxProtocolResponseBytes+1)); readErr == nil {
+			data = raw
+		}
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, apiURL(config.BaseURL, path), bytes.NewReader(data))
 	if err != nil {
 		return err
+	}
+	req.GetBody = func() (io.ReadCloser, error) {
+		return io.NopCloser(bytes.NewReader(data)), nil
 	}
 	req.Header.Set("Authorization", "Bearer "+config.APIKey)
 	req.Header.Set("Content-Type", contentType)
@@ -66,6 +78,9 @@ func postBinary(ctx context.Context, config generation.Config, path string, body
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, apiURL(config.BaseURL, path), bytes.NewReader(data))
 	if err != nil {
 		return nil, "", err
+	}
+	req.GetBody = func() (io.ReadCloser, error) {
+		return io.NopCloser(bytes.NewReader(data)), nil
 	}
 	applyProviderAuth(req, config)
 	req.Header.Set("Content-Type", "application/json")
@@ -185,6 +200,9 @@ func postGeminiJSON(ctx context.Context, config generation.Config, path string, 
 	if err != nil {
 		return err
 	}
+	req.GetBody = func() (io.ReadCloser, error) {
+		return io.NopCloser(bytes.NewReader(data)), nil
+	}
 	req.Header.Set("x-goog-api-key", config.APIKey)
 	req.Header.Set("Content-Type", "application/json")
 	outbound.ApplyOutboundHeaders(req, config.Headers)
@@ -234,35 +252,79 @@ func doHandwrittenJSON(req *http.Request, target any) error {
 	return nil
 }
 
-// doHandwrittenBinary 只发出站请求，不写 AICallLog。
-// 生成费用记在任务账单上；这里再按 providerRequestIsBillable 记一笔 POST，会把同一次生成算两次。
+// doHandwrittenBinary 只发出站请求，同时把每次调用写入 ai_call_logs。
+// 生成费用记在任务账单上；日志里的 billable 固定为 false，避免同一次生成重复计费。
 func doHandwrittenBinary(req *http.Request) ([]byte, error) {
 	if req == nil || req.URL == nil {
 		return nil, errors.New("上游请求无效")
 	}
+	startedAt := time.Now()
+	requestBody := ""
+	if req.GetBody != nil {
+		if body, bodyErr := req.GetBody(); bodyErr == nil {
+			if raw, readErr := io.ReadAll(io.LimitReader(body, aiLogRequestTextLimit+1)); readErr == nil {
+				requestBody = summarizeAICallRequestText(string(raw))
+			}
+			_ = body.Close()
+		}
+	}
+	ctx := req.Context()
+	method := strings.ToUpper(strings.TrimSpace(req.Method))
+	endpoint := req.URL.Path
+	if endpoint == "" {
+		endpoint = req.URL.String()
+	}
+	emit := func(statusCode int, responseBody []byte, err error) {
+		requestKind := providerRequestKindFromContext(ctx)
+		if requestKind == "" {
+			requestKind = aiCallRequestKindFromMethod(method)
+		}
+		record := AICallLogInput{
+			Endpoint:     endpoint,
+			Method:       method,
+			RequestKind:  requestKind,
+			StatusCode:   statusCode,
+			DurationMs:   time.Since(startedAt).Milliseconds(),
+			RequestBody:  requestBody,
+			ResponseBody: summarizeAICallResponseBody(responseBody),
+			Billable:     boolPtr(false),
+		}
+		if err != nil {
+			record.Error = err.Error()
+		}
+		EmitAICallLog(ctx, record)
+	}
 	if _, err := outbound.ValidateOutboundURL(req.URL.String()); err != nil {
+		emit(0, nil, err)
 		return nil, err
 	}
 	client := outbound.OutboundHTTPClient(2 * time.Minute)
 	resp, err := client.Do(req)
 	if err != nil {
+		emit(0, nil, err)
 		return nil, err
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxProtocolResponseBytes+1))
 	if err != nil {
+		emit(resp.StatusCode, nil, err)
 		return nil, err
 	}
 	if int64(len(data)) > maxProtocolResponseBytes {
-		return nil, fmt.Errorf("上游响应超过 %d MB 限制", maxProtocolResponseBytes>>20)
+		limitErr := fmt.Errorf("上游响应超过 %d MB 限制", maxProtocolResponseBytes>>20)
+		emit(resp.StatusCode, nil, limitErr)
+		return nil, limitErr
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, providerHTTPError{
+		statusErr := providerHTTPError{
 			StatusCode: resp.StatusCode,
 			Status:     resp.Status,
 			Body:       truncateRunes(string(data), 240),
 		}
+		emit(resp.StatusCode, data, statusErr)
+		return nil, statusErr
 	}
+	emit(resp.StatusCode, data, nil)
 	return data, nil
 }
 

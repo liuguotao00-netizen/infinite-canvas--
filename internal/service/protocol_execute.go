@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"mfncanvas/internal/model"
 	"mfncanvas/internal/outbound"
 	"mfncanvas/internal/protocol"
 )
@@ -96,23 +97,55 @@ func executeProtocolBinaryRequest(ctx context.Context, cfg protocolTransportConf
 // executeProtocolBinaryRequestWithConsumer 在读取成功响应时把每个片段交给 consume。
 // 文本 SSE 必须在响应结束前看到增量；consume 为 nil 时仍一次性读完整响应。
 func executeProtocolBinaryRequestWithConsumer(ctx context.Context, cfg protocolTransportConfig, spec protocol.RequestSpec, consume func(string, []byte)) ([]byte, string, error) {
+	startedAt := time.Now()
+	method := strings.ToUpper(strings.TrimSpace(spec.Method))
+	emit := func(statusCode int, responseBody []byte, err error) {
+		requestKind := providerRequestKindFromContext(ctx)
+		if requestKind == "" {
+			requestKind = aiCallRequestKindFromMethod(method)
+		}
+		record := AICallLogInput{
+			Endpoint:     strings.TrimSpace(spec.Path),
+			Method:       method,
+			RequestKind:  requestKind,
+			StatusCode:   statusCode,
+			DurationMs:   time.Since(startedAt).Milliseconds(),
+			RequestBody:  summarizeAICallRequestBody(spec.Body),
+			ResponseBody: summarizeAICallResponseBody(responseBody),
+			Billable:     boolPtr(false),
+		}
+		if err != nil {
+			record.Error = err.Error()
+			if statusCode == 0 {
+				var httpErr protocolHTTPStatusError
+				if errors.As(err, &httpErr) {
+					record.StatusCode = httpErr.StatusCode
+				}
+			}
+		}
+		EmitAICallLog(ctx, record)
+	}
 	if err := spec.Validate(); err != nil {
+		emit(0, nil, err)
 		return nil, "", err
 	}
-	method := strings.ToUpper(strings.TrimSpace(spec.Method))
 	body, contentType, err := protocolRequestBody(ctx, cfg, spec)
 	if err != nil {
+		emit(0, nil, err)
 		return nil, "", err
 	}
 	requestURL, err := protocolRequestURL(cfg.BaseURL, spec)
 	if err != nil {
+		emit(0, nil, err)
 		return nil, "", err
 	}
 	if _, err := outbound.ValidateOutboundURL(requestURL); err != nil {
+		emit(0, nil, err)
 		return nil, "", err
 	}
 	req, err := http.NewRequestWithContext(ctx, method, requestURL, body)
 	if err != nil {
+		emit(0, nil, err)
 		return nil, "", err
 	}
 	if contentType != "" {
@@ -124,6 +157,7 @@ func executeProtocolBinaryRequestWithConsumer(ctx context.Context, cfg protocolT
 	outbound.ApplyOutboundHeaders(req, cfg.Headers)
 	pcfg := protocolChannelConfig{APIKey: cfg.APIKey, SecretKey: cfg.SecretKey}
 	if err := applyProtocolAuth(req, pcfg, spec.Auth); err != nil {
+		emit(0, nil, err)
 		return nil, "", err
 	}
 	if consume != nil {
@@ -132,6 +166,7 @@ func executeProtocolBinaryRequestWithConsumer(ctx context.Context, cfg protocolT
 	client := outbound.OutboundHTTPClient(10 * time.Minute)
 	resp, err := client.Do(req)
 	if err != nil {
+		emit(0, nil, err)
 		return nil, "", err
 	}
 	defer resp.Body.Close()
@@ -144,15 +179,19 @@ func executeProtocolBinaryRequestWithConsumer(ctx context.Context, cfg protocolT
 		data, readErr = readLimitedProtocolBody(resp.Body)
 	}
 	if readErr != nil {
+		emit(resp.StatusCode, data, readErr)
 		return nil, "", readErr
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, "", protocolHTTPStatusError{
+		statusErr := protocolHTTPStatusError{
 			StatusCode: resp.StatusCode,
 			Body:       string(data),
 			RetryAfter: parseProtocolRetryAfter(resp.Header.Get("Retry-After")),
 		}
+		emit(resp.StatusCode, data, statusErr)
+		return nil, "", statusErr
 	}
+	emit(resp.StatusCode, data, nil)
 	return data, ct, nil
 }
 
@@ -357,6 +396,7 @@ func protocolMediaBytes(ctx context.Context, cfg protocolTransportConfig, refere
 	if _, err := outbound.ValidateOutboundURL(resolved); err != nil {
 		return nil, "", err
 	}
+	startedAt := time.Now()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, resolved, nil)
 	if err != nil {
 		return nil, "", err
@@ -371,18 +411,24 @@ func protocolMediaBytes(ctx context.Context, cfg protocolTransportConfig, refere
 	client := outbound.OutboundHTTPClient(10 * time.Minute)
 	resp, err := client.Do(req)
 	if err != nil {
+		emitDownloadLog(ctx, resolved, startedAt, 0, nil, err)
 		return nil, "", err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, "", fmt.Errorf("下载参考素材失败 HTTP %d", resp.StatusCode)
+		statusErr := fmt.Errorf("下载参考素材失败 HTTP %d", resp.StatusCode)
+		emitDownloadLog(ctx, resolved, startedAt, resp.StatusCode, nil, statusErr)
+		return nil, "", statusErr
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxProtocolResponseBytes+1))
 	if err != nil {
+		emitDownloadLog(ctx, resolved, startedAt, resp.StatusCode, nil, err)
 		return nil, "", err
 	}
 	if int64(len(data)) > maxProtocolResponseBytes {
-		return nil, "", fmt.Errorf("参考素材超过 %d MB 限制", maxProtocolResponseBytes>>20)
+		limitErr := fmt.Errorf("参考素材超过 %d MB 限制", maxProtocolResponseBytes>>20)
+		emitDownloadLog(ctx, resolved, startedAt, resp.StatusCode, nil, limitErr)
+		return nil, "", limitErr
 	}
 	mimeType := strings.TrimSpace(strings.Split(resp.Header.Get("Content-Type"), ";")[0])
 	if mimeType == "" {
@@ -391,7 +437,29 @@ func protocolMediaBytes(ctx context.Context, cfg protocolTransportConfig, refere
 	if mimeType == "" {
 		mimeType = strings.TrimSpace(strings.Split(http.DetectContentType(data), ";")[0])
 	}
+	emitDownloadLog(ctx, resolved, startedAt, resp.StatusCode, nil, nil)
 	return data, mimeType, nil
+}
+
+// emitDownloadLog 记录 GET 媒体下载（参考素材 / 结果文件）。
+func emitDownloadLog(ctx context.Context, rawURL string, startedAt time.Time, statusCode int, responseBody []byte, err error) {
+	endpoint := rawURL
+	if parsed, parseErr := url.Parse(rawURL); parseErr == nil && parsed.Path != "" {
+		endpoint = parsed.Path
+	}
+	record := AICallLogInput{
+		Endpoint:     endpoint,
+		Method:       http.MethodGet,
+		RequestKind:  model.AICallRequestKindDownload,
+		StatusCode:   statusCode,
+		DurationMs:   time.Since(startedAt).Milliseconds(),
+		ResponseBody: summarizeAICallResponseBody(responseBody),
+		Billable:     boolPtr(false),
+	}
+	if err != nil {
+		record.Error = err.Error()
+	}
+	EmitAICallLog(ctx, record)
 }
 
 func decodeProtocolDataURL(value string) (string, []byte, error) {

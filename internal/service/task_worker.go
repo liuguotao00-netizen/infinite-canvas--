@@ -134,10 +134,21 @@ func processCanvasGenerationTask(ctx context.Context, task *model.Task, owner st
 	if err != nil {
 		return failUnifiedTask(task, owner, err)
 	}
+	meta := taskAICallLogMeta(task, channel, exec.ModelKey, firstNonEmpty(exec.Mode, exec.Capability), 0)
+	ctx = withAICallLogMeta(ctx, meta)
 	ctx = withCanvasPromptPrecreate(ctx)
 	ctx, input, row, err := preparePinnedCanvasInput(ctx, task, channel, row, mode)
 	if err != nil {
 		return failUnifiedTask(task, owner, err)
+	}
+	ctx = withAICallLogMeta(ctx, AICallLogMeta{
+		ChannelID:   firstNonEmpty(input.Config.ChannelID, meta.ChannelID),
+		ChannelName: firstNonEmpty(channel.Name, meta.ChannelName),
+		Model:       firstNonEmpty(exec.ModelKey, input.Config.Model, meta.Model),
+		Capability:  firstNonEmpty(mode, meta.Capability),
+	})
+	if strings.TrimSpace(channel.Name) == "" && strings.TrimSpace(row.ChannelLabel) != "" {
+		ctx = withAICallLogMeta(ctx, AICallLogMeta{ChannelName: row.ChannelLabel})
 	}
 	if IsWorkflowProviderProtocol(firstNonEmpty(input.Config.InterfaceType, row.Protocol)) {
 		workflowConfig := input.Config

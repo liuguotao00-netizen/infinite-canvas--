@@ -82,7 +82,6 @@ func New() *gin.Engine {
 	videoAnalysis.DELETE("/:id", func(c *gin.Context) {
 		handler.CloseCanvasVideoAnalysis(c.Writer, c.Request, c.Param("id"))
 	})
-	v1.POST("/ai-logs", gin.WrapF(handler.ClientAICallLog))
 	v1.GET("/tools", gin.WrapF(handler.ListTools))
 	v1.GET("/tools/:id", func(c *gin.Context) {
 		handler.ToolDetail(c.Writer, c.Request, c.Param("id"))
@@ -100,9 +99,6 @@ func New() *gin.Engine {
 	v1.POST("/models/available", gin.WrapF(handler.PublicLogicalModelsAvailable))
 	v1.POST("/models/:id/quote", func(c *gin.Context) {
 		handler.QuoteLogicalModel(c.Writer, c.Request, c.Param("id"))
-	})
-	v1.GET("/videos/:id", func(c *gin.Context) {
-		handler.AIVideo(c.Writer, c.Request, c.Param("id"))
 	})
 	v1.GET("/videos/:id/content", func(c *gin.Context) {
 		handler.AIVideoContent(c.Writer, c.Request, c.Param("id"))

@@ -52,7 +52,7 @@ func uploadProtocolMedia(ctx context.Context, input generation.Input, transport 
 				if err != nil {
 					return err
 				}
-				body, err := executeProtocolRequest(ctx, uploadTransport, spec)
+				body, err := executeProtocolRequest(withProviderRequestKind(ctx, "upload"), uploadTransport, spec)
 				if err != nil {
 					return fmt.Errorf("上传参考素材失败：%w", err)
 				}

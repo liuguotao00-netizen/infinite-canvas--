@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"html"
@@ -58,6 +59,52 @@ type AICallLogInput struct {
 	Billable *bool `json:"-"`
 }
 
+// EmitAICallLog 统一出站调用日志入口：用 ctx 中的任务/用户/渠道归属补全字段，再走 SaveAICallLog。
+func EmitAICallLog(ctx context.Context, record AICallLogInput) {
+	meta := aiLogMetaFromContext(ctx)
+	if record.UserID == "" {
+		record.UserID = meta.UserID
+	}
+	if record.UserDisplayName == "" {
+		record.UserDisplayName = meta.UserDisplayName
+	}
+	if record.TaskID == "" {
+		record.TaskID = meta.TaskID
+	}
+	if record.BillingOrderID == "" {
+		record.BillingOrderID = meta.BillingOrderID
+	}
+	if record.ChannelID == "" {
+		record.ChannelID = meta.ChannelID
+	}
+	if record.ChannelName == "" {
+		record.ChannelName = meta.ChannelName
+	}
+	if record.Model == "" {
+		record.Model = meta.Model
+	}
+	if record.Capability == "" {
+		record.Capability = meta.Capability
+	}
+	if record.Credits <= 0 {
+		record.Credits = meta.Credits
+	}
+	if strings.TrimSpace(record.RequestKind) == "" {
+		record.RequestKind = providerRequestKindFromContext(ctx)
+	}
+	SaveAICallLog(record)
+}
+
+// EmitWorkflowAICallLog 把工作流/代理等非出站层的调用日志收敛到统一入口（缺 ctx 元信息时用显式字段）。
+func EmitWorkflowAICallLog(ctx context.Context, record AICallLogInput) {
+	if record.Billable == nil {
+		billable := false
+		record.Billable = &billable
+	}
+	EmitAICallLog(ctx, record)
+}
+
+// SaveAICallLog 是唯一写入口；出站层通过 EmitAICallLog 带入上下文后调用这里。
 func SaveAICallLog(input AICallLogInput) {
 	responseBody := normalizeAICallResponseLog(input.ResponseBody, input.Error)
 	failed := strings.TrimSpace(input.Error) != "" || (input.StatusCode > 0 && input.StatusCode >= 400)
@@ -201,21 +248,7 @@ func normalizeAILogCleanupSetting(setting model.AILogCleanupSetting) model.AILog
 
 func normalizeAILogSetting(setting model.AILogSetting) model.AILogSetting {
 	setting.Cleanup = normalizeAILogCleanupSetting(setting.Cleanup)
-	if setting.LocalDirectReportEnabled == nil {
-		enabled := false
-		setting.LocalDirectReportEnabled = &enabled
-	}
 	return setting
-}
-
-func LocalDirectAILogEnabled() bool {
-	settings, err := repository.GetSettings()
-	if err != nil {
-		log.Printf("load local direct ai log setting failed err=%v", err)
-		return false
-	}
-	setting := normalizeAILogSetting(settings.Private.AILog)
-	return setting.LocalDirectReportEnabled != nil && *setting.LocalDirectReportEnabled
 }
 
 func normalizeAICallResponseLog(responseBody string, errorMessage string) string {

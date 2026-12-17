@@ -125,25 +125,6 @@ func AdminReviewCreativeWorkflow(w http.ResponseWriter, r *http.Request, id stri
 	OK(w, workflow)
 }
 
-// ClientAICallLog 接收前端本地直连渠道的 AI 调用日志上报。
-func ClientAICallLog(w http.ResponseWriter, r *http.Request) {
-	user, ok := service.UserFromContext(r.Context())
-	if !ok || user.ID == "" {
-		Fail(w, service.MsgLoginRequired)
-		return
-	}
-	var request service.AICallLogInput
-	_ = json.NewDecoder(r.Body).Decode(&request)
-	if !service.LocalDirectAILogEnabled() {
-		OK(w, true)
-		return
-	}
-	request.UserID = user.ID
-	request.UserDisplayName = user.Username
-	service.SaveAICallLog(request)
-	OK(w, true)
-}
-
 func AdminAICallLogs(w http.ResponseWriter, r *http.Request) {
 	list, err := service.ListAICallLogs(parseQuery(r))
 	if err != nil {

@@ -231,6 +231,7 @@ func rebuildTaskProtocolExecution(ctx context.Context, task *model.Task) (contex
 	if mode == "" {
 		mode, _ = createTaskMode(task.Type)
 	}
+	ctx = withAICallLogMeta(ctx, taskAICallLogMeta(task, channel, exec.ModelKey, firstNonEmpty(mode, exec.Capability), 0))
 	protocolID := firstNonEmpty(strings.TrimSpace(row.Protocol), strings.TrimSpace(exec.Protocol))
 	if protocolID == "" && err == nil {
 		protocolID, _ = channelModelProtocolBinding(channel, exec.ModelKey)
@@ -240,6 +241,12 @@ func rebuildTaskProtocolExecution(ctx context.Context, task *model.Task) (contex
 	}
 	// preparePinnedCanvasInput 经 resolveProviderConfig 重建渠道凭据与钉扎发行包。
 	ctx, genInput, row, genErr := preparePinnedCanvasInput(ctx, task, channel, row, mode)
+	ctx = withAICallLogMeta(ctx, AICallLogMeta{
+		ChannelID:   firstNonEmpty(genInput.Config.ChannelID, channel.ID),
+		ChannelName: firstNonEmpty(channel.Name, row.ChannelLabel),
+		Model:       firstNonEmpty(exec.ModelKey, genInput.Config.Model),
+		Capability:  firstNonEmpty(mode, row.Capability),
+	})
 	protocolID = firstNonEmpty(strings.TrimSpace(genInput.Config.InterfaceType), strings.TrimSpace(row.Protocol), protocolID)
 	adapter, found := generation.DeclarativeProtocolAdapterForContext(ctx, protocolID)
 	if !found {

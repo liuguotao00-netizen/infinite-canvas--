@@ -101,11 +101,12 @@ func DraftCreativeWorkflow(ctx context.Context, request WorkflowAgentDraftReques
 	SetModelChannelAuthHeader(httpRequest, channel)
 	httpRequest.Header.Set("Content-Type", "application/json")
 
+	traceCtx := withWorkflowAgentLogMeta(ctx, user, channel, modelName, billingOrder, credits)
 	client := &http.Client{Timeout: time.Duration(maxInt(channel.Timeout, 600)) * time.Second}
-	response, err := client.Do(httpRequest)
+	response, err := client.Do(httpRequest.WithContext(traceCtx))
 	if err != nil {
 		refundCredits()
-		SaveAICallLog(AICallLogInput{
+		EmitWorkflowAICallLog(traceCtx, AICallLogInput{
 			UserID:          user.ID,
 			UserDisplayName: user.Username,
 			Endpoint:        "/workflows/agent-draft",
@@ -127,7 +128,7 @@ func DraftCreativeWorkflow(ctx context.Context, request WorkflowAgentDraftReques
 	responseBody, _ := io.ReadAll(response.Body)
 	if response.StatusCode >= http.StatusBadRequest {
 		refundCredits()
-		SaveAICallLog(AICallLogInput{
+		EmitWorkflowAICallLog(traceCtx, AICallLogInput{
 			UserID:          user.ID,
 			UserDisplayName: user.Username,
 			Endpoint:        "/workflows/agent-draft",
@@ -153,7 +154,7 @@ func DraftCreativeWorkflow(ctx context.Context, request WorkflowAgentDraftReques
 	draft, warnings, err := normalizeWorkflowDraft(content)
 	if err != nil {
 		refundCredits()
-		SaveAICallLog(AICallLogInput{
+		EmitWorkflowAICallLog(traceCtx, AICallLogInput{
 			UserID:          user.ID,
 			UserDisplayName: user.Username,
 			Endpoint:        "/workflows/agent-draft",
@@ -173,7 +174,7 @@ func DraftCreativeWorkflow(ctx context.Context, request WorkflowAgentDraftReques
 	}
 
 	settleCredits(responseBody)
-	SaveAICallLog(AICallLogInput{
+	EmitWorkflowAICallLog(traceCtx, AICallLogInput{
 		UserID:          user.ID,
 		UserDisplayName: user.Username,
 		Endpoint:        "/workflows/agent-draft",
@@ -189,6 +190,22 @@ func DraftCreativeWorkflow(ctx context.Context, request WorkflowAgentDraftReques
 		ResponseBody:    string(responseBody),
 	})
 	return WorkflowAgentDraftResponse{Draft: draft, Warnings: warnings, Model: modelName}, nil
+}
+
+func withWorkflowAgentLogMeta(ctx context.Context, user model.AuthUser, channel model.ModelChannel, modelName string, order *model.BillingOrder, credits float64) context.Context {
+	meta := AICallLogMeta{
+		UserID:          user.ID,
+		UserDisplayName: user.Username,
+		ChannelID:       channel.ID,
+		ChannelName:     channel.Name,
+		Model:           modelName,
+		Capability:      "text",
+		Credits:         credits,
+	}
+	if order != nil {
+		meta.BillingOrderID = order.ID
+	}
+	return WithAICallLogMeta(ctx, meta)
 }
 
 func workflowDraftModel(modelName string) (string, error) {

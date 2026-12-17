@@ -90,9 +90,9 @@ func ExecuteChannelModelWorkflow(ctx context.Context, actor model.AuthUser, chan
 			response["error"] = err.Error()
 		}
 		encoded, _ := json.Marshal(response)
-		logInput.ResponseBody = string(encoded)
-		logInput.TaskID = result.ID
-		SaveAICallLog(logInput)
+			logInput.ResponseBody = string(encoded)
+			logInput.TaskID = result.ID
+			EmitWorkflowAICallLog(ctx, logInput)
 	}()
 	if provider == "comfyui" {
 		payload := comfyWorkflowPayload(entry, input, overrides)
@@ -500,7 +500,7 @@ func finishWorkflowTask(taskID, status string, urls []string, failure string, ca
 	}
 	encoded, _ := json.Marshal(response)
 	logInput.ResponseBody = string(encoded)
-	SaveAICallLog(logInput)
+	EmitWorkflowAICallLog(context.Background(), logInput)
 	return nil
 }
 

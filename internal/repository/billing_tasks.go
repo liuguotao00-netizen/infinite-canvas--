@@ -8,33 +8,12 @@ import (
 	"time"
 
 	"mfncanvas/internal/model"
-
-	"gorm.io/gorm"
 )
-
-func GetAICallLogByBillingOrderID(billingOrderID string) (*model.AICallLog, error) {
-	db, err := DB()
-	if err != nil {
-		return nil, err
-	}
-	var item model.AICallLog
-	err = db.Where("billing_order_id = ?", billingOrderID).Order("created_at desc").First(&item).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	return &item, nil
-}
 
 func videoSecondsForTaskID(taskID string) (int64, error) {
 	task, err := GetTask(taskID)
 	if err != nil {
 		return 0, err
-	}
-	if task == nil {
-		return 0, errors.New("缺少视频秒数")
 	}
 	seconds := secondsFromTaskInput(task.InputJSON)
 	if seconds <= 0 {

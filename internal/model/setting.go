@@ -179,8 +179,7 @@ type PrivatePaymentSetting struct {
 }
 
 type AILogSetting struct {
-	LocalDirectReportEnabled *bool               `json:"localDirectReportEnabled"`
-	Cleanup                  AILogCleanupSetting `json:"cleanup"`
+	Cleanup AILogCleanupSetting `json:"cleanup"`
 }
 
 type AILogCleanupSetting struct {

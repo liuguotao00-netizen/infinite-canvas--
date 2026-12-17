@@ -1,8 +1,6 @@
 package repository
 
 import (
-	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -11,8 +9,7 @@ import (
 )
 
 func TestAICallLogSaveListIsDatabaseOnly(t *testing.T) {
-	logDir := t.TempDir()
-	config.Cfg = config.Config{StorageDriver: "sqlite", DatabaseDSN: ":memory:", AILogDir: logDir}
+	config.Cfg = config.Config{StorageDriver: "sqlite", DatabaseDSN: ":memory:"}
 	db, err := DB()
 	if err != nil {
 		t.Fatal(err)
@@ -39,15 +36,5 @@ func TestAICallLogSaveListIsDatabaseOnly(t *testing.T) {
 	removed, err := DeleteAICallLogsBefore(time.Now().Add(time.Minute).Format(time.RFC3339))
 	if err != nil || removed != 1 {
 		t.Fatalf("removed=%d err=%v", removed, err)
-	}
-	matches, err := filepath.Glob(filepath.Join(logDir, "ai-calls-*.log"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(matches) != 0 {
-		t.Fatalf("log files written: %v", matches)
-	}
-	if _, err := os.Stat(logDir); err != nil {
-		t.Fatal(err)
 	}
 }

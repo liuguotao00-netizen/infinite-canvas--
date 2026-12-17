@@ -43,6 +43,7 @@ func main() {
 	service.StartResourceDeletionWorker(context.Background())
 	// 硬切：统一 Task worker 负责声明式回查；多表 PlatformTask poller 已下线。
 	service.StartTaskWorker()
+	service.StartAILogCleanupScheduler()
 	go func() {
 		if _, err := service.PrepareCanvasVideoFFmpeg(context.Background()); err != nil {
 			log.Printf("准备视频分析 FFmpeg 失败: %v", err)

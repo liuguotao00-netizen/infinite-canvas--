@@ -2,6 +2,7 @@ package handler
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -51,48 +52,6 @@ func failAIChannelSelect(w http.ResponseWriter, err error, fallback string) {
 	}
 }
 
-func AIVideo(w http.ResponseWriter, r *http.Request, id string) {
-	if serveAIVideoTask(w, r, id) {
-		return
-	}
-	if isClientVideoTaskID(id) {
-		OK(w, service.TaskSummary{ID: id, Type: "video", Status: model.TaskStatusQueued})
-		return
-	}
-	proxyAIGetRequest(w, r, "/videos/"+id)
-}
-
-func isClientVideoTaskID(id string) bool {
-	return strings.HasPrefix(strings.TrimSpace(id), "client_video_task_")
-}
-
-func serveAIVideoTask(w http.ResponseWriter, r *http.Request, id string) bool {
-	user, ok := service.UserFromContext(r.Context())
-	if !ok {
-		return false
-	}
-	task, found, err := service.GetUserTask(user.ID, id)
-	if err != nil {
-		log.Printf("read video task failed: id=%s user=%s err=%v", id, user.ID, err)
-		Fail(w, "AI 接口请求失败")
-		return true
-	}
-	if !found || task == nil {
-		return false
-	}
-	switch task.Type {
-	case "video", "canvas_video":
-		OK(w, service.TaskSummaryForOutput(task))
-		return true
-	default:
-		return false
-	}
-}
-
-func AIVideoContent(w http.ResponseWriter, r *http.Request, id string) {
-	proxyAIGetRequest(w, r, "/videos/"+id+"/content")
-}
-
 func AITTSVoices(w http.ResponseWriter, r *http.Request) {
 	modelName := strings.TrimSpace(r.URL.Query().Get("model"))
 	if modelName == "" {
@@ -100,6 +59,10 @@ func AITTSVoices(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	proxyAIGetRequest(w, r, "/tts/voices?model="+url.QueryEscape(modelName))
+}
+
+func AIVideoContent(w http.ResponseWriter, r *http.Request, id string) {
+	proxyAIGetRequest(w, r, "/videos/"+id+"/content")
 }
 
 func proxyAIGetRequest(w http.ResponseWriter, r *http.Request, path string) {
@@ -141,10 +104,13 @@ func proxyAIGetRequest(w http.ResponseWriter, r *http.Request, path string) {
 	if method == http.MethodPost {
 		request.Header.Set("Content-Type", "application/json")
 	}
-	copyAIResponse(w, request, channel, aiLogContext{StartedAt: startedAt, Endpoint: path, Method: method, Model: modelName, Channel: channel, UserID: user.ID, UserDisplayName: user.Username, RequestBody: summarizeQueryParams(r.URL.Query())}, nil)
+	replyCtx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
+	defer cancel()
+	copyAIResponse(w, request.WithContext(replyCtx), channel, aiLogContext{Context: replyCtx, StartedAt: startedAt, Endpoint: path, Method: method, Model: modelName, Channel: channel, UserID: user.ID, UserDisplayName: user.Username, RequestBody: summarizeQueryParams(r.URL.Query())}, nil)
 }
 
 type aiLogContext struct {
+	Context         context.Context
 	StartedAt       time.Time
 	Endpoint        string
 	Method          string
@@ -159,14 +125,14 @@ type aiLogContext struct {
 	Capability      string
 }
 
-func copyAIResponse(w http.ResponseWriter, request *http.Request, channel model.ModelChannel, logContext aiLogContext, onFailure func()) string {
+func copyAIResponse(w http.ResponseWriter, request *http.Request, channel model.ModelChannel, logCtx aiLogContext, onFailure func()) string {
 	response, err := service.HTTPClientForChannel(channel).Do(request)
 	if err != nil {
 		log.Printf("AI proxy request failed: url=%s err=%v", request.URL.String(), err)
 		if onFailure != nil {
 			onFailure()
 		}
-		saveAIProxyLog(logContext, 0, "", err.Error())
+		saveAIProxyLog(logCtx, 0, "", err.Error())
 		Fail(w, "AI 接口请求失败")
 		return ""
 	}
@@ -178,7 +144,7 @@ func copyAIResponse(w http.ResponseWriter, request *http.Request, channel model.
 		if onFailure != nil {
 			onFailure()
 		}
-		saveAIProxyLog(logContext, response.StatusCode, string(payload), strings.TrimSpace(string(payload)))
+		saveAIProxyLog(logCtx, response.StatusCode, string(payload), strings.TrimSpace(string(payload)))
 		message := firstNonEmpty(
 			service.TokenDanceRecoveryMessage(response.Header.Get("TokenDance-Recovery-Action")),
 			readUpstreamAIErrorMessage(payload, response.StatusCode),
@@ -197,7 +163,7 @@ func copyAIResponse(w http.ResponseWriter, request *http.Request, channel model.
 	}
 	w.WriteHeader(response.StatusCode)
 	responseBody := copyAIResponseBody(w, response.Body, !strings.HasPrefix(strings.ToLower(response.Header.Get("Content-Type")), "video/"))
-	saveAIProxyLog(logContext, response.StatusCode, responseBody, "")
+	saveAIProxyLog(logCtx, response.StatusCode, responseBody, "")
 	return responseBody
 }
 
@@ -224,12 +190,22 @@ func copyAIResponseBody(w http.ResponseWriter, body io.Reader, capture bool) str
 	}
 }
 
-func saveAIProxyLog(context aiLogContext, statusCode int, responseBody string, errorMessage string, requestKinds ...string) {
-	if context.StartedAt.IsZero() {
-		context.StartedAt = time.Now()
+func saveAIProxyLog(aiLog aiLogContext, statusCode int, responseBody string, errorMessage string, requestKinds ...string) {
+	if aiLog.StartedAt.IsZero() {
+		aiLog.StartedAt = time.Now()
 	}
-	if service.IsGeminiChannel(context.Channel) {
-		if context.Endpoint == "/images/generations" || context.Endpoint == "/images/edits" || context.Endpoint == "/audio/speech" {
+	meta := service.AICallLogMeta{
+		UserID:          aiLog.UserID,
+		UserDisplayName: aiLog.UserDisplayName,
+		Model:           aiLog.Model,
+		ChannelID:       aiLog.Channel.ID,
+		ChannelName:     aiLog.Channel.Name,
+		BillingOrderID:  aiLog.BillingOrderID,
+		Capability:      aiLog.Capability,
+		Credits:         aiLog.Credits,
+	}
+	if service.IsGeminiChannel(aiLog.Channel) {
+		if aiLog.Endpoint == "/images/generations" || aiLog.Endpoint == "/images/edits" || aiLog.Endpoint == "/audio/speech" {
 			responseBody = "[redacted Gemini media response]"
 		} else if strings.TrimSpace(responseBody) != "" {
 			responseBody = summarizeAIRequest([]byte(responseBody), "application/json")
@@ -239,26 +215,23 @@ func saveAIProxyLog(context aiLogContext, statusCode int, responseBody string, e
 	if len(requestKinds) > 0 && strings.TrimSpace(requestKinds[0]) != "" {
 		requestKind = strings.TrimSpace(requestKinds[0])
 	}
-	input := service.AICallLogInput{
-		UserID:          context.UserID,
-		UserDisplayName: context.UserDisplayName,
-		Endpoint:        context.Endpoint,
-		Method:          context.Method,
-		Model:           context.Model,
-		ChannelID:       context.Channel.ID,
-		ChannelName:     context.Channel.Name,
+	billable := false
+	ctx := aiLog.Context
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	service.EmitAICallLog(service.WithAICallLogMeta(ctx, meta), service.AICallLogInput{
+		Endpoint:        aiLog.Endpoint,
+		Method:          aiLog.Method,
 		RequestKind:     requestKind,
 		StatusCode:      statusCode,
-		DurationMs:      time.Since(context.StartedAt).Milliseconds(),
-		Credits:         context.Credits,
-		RequestBody:     context.RequestBody,
+		DurationMs:      time.Since(aiLog.StartedAt).Milliseconds(),
+		RequestBody:     aiLog.RequestBody,
 		ResponseBody:    responseBody,
 		Error:           errorMessage,
-		BillingOrderID:  context.BillingOrderID,
-		Capability:      context.Capability,
-		OutcomeKnown:    context.OutcomeKnown,
-	}
-	service.SaveAICallLog(input)
+		OutcomeKnown:    aiLog.OutcomeKnown,
+		Billable:        &billable,
+	})
 }
 
 func firstNonEmpty(values ...string) string {

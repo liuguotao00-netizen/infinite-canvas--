@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"mfncanvas/internal/generation"
+	"mfncanvas/internal/model"
 	"mfncanvas/internal/outbound"
 	"mfncanvas/internal/protocol"
 )
@@ -40,7 +41,7 @@ func finishProtocolAdapterResult(ctx context.Context, input generation.Input, ad
 	if err != nil {
 		return nil, err
 	}
-	data, mimeType, err := executeProtocolBinaryRequest(ctx, transport, spec)
+	data, mimeType, err := executeProtocolBinaryRequest(withProviderRequestKind(ctx, model.AICallRequestKindDownload), transport, spec)
 	if err != nil {
 		return nil, fmt.Errorf("声明式协议结果下载失败：%w", err)
 	}
@@ -226,6 +227,7 @@ func declarativeMediaItem(ctx context.Context, transport protocolTransportConfig
 	if _, err := outbound.ValidateOutboundURL(url); err != nil {
 		return nil, err
 	}
+	startedAt := time.Now()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
@@ -238,16 +240,21 @@ func declarativeMediaItem(ctx context.Context, transport protocolTransportConfig
 	client := outbound.OutboundHTTPClient(10 * time.Minute)
 	resp, err := client.Do(req)
 	if err != nil {
+		emitDownloadLog(ctx, url, startedAt, 0, nil, err)
 		return nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("下载媒体失败 HTTP %d", resp.StatusCode)
+		statusErr := fmt.Errorf("下载媒体失败 HTTP %d", resp.StatusCode)
+		emitDownloadLog(ctx, url, startedAt, resp.StatusCode, nil, statusErr)
+		return nil, statusErr
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxProtocolResponseBytes+1))
 	if err != nil {
+		emitDownloadLog(ctx, url, startedAt, resp.StatusCode, nil, err)
 		return nil, err
 	}
+	emitDownloadLog(ctx, url, startedAt, resp.StatusCode, nil, nil)
 	mimeType := strings.TrimSpace(strings.Split(resp.Header.Get("Content-Type"), ";")[0])
 	if mimeType == "" {
 		mimeType = strings.TrimSpace(ref.MIMEType)
