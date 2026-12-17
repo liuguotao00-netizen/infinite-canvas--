@@ -11,7 +11,7 @@ import { AssetFormModal } from "@/components/assets/asset-form-modal";
 import { PromptDetailDialog } from "@/components/prompts/prompt-detail-dialog";
 import { useCopyText } from "@/hooks/use-copy-text";
 import { resourceStorageLabel, resourceStorageTagColor, resourceStorageTitle } from "@/lib/canvas/resource-storage-status";
-import { canvasThemes, type CanvasTheme } from "@/lib/canvas-theme";
+import { canvasGlassPanelSurface, CANVAS_GLASS_BACKDROP_CLASS, canvasThemes, type CanvasTheme } from "@/lib/canvas-theme";
 import { cn } from "@/lib/utils";
 import { fetchAssetLibrary, type AssetLibraryItem } from "@/services/api/assets";
 import { buildPromptCategoryTree, fetchPrompts, type Prompt } from "@/services/api/prompts";
@@ -171,7 +171,8 @@ function CanvasNodeListThumbnail({ node, theme }: { node: CanvasNodeData; theme:
 }
 
 export function CanvasSidePanel({ nodes, selectedNodeIds, open, tab, width, onWidthChange, onFocusNode, onAssetDragStart, onAssetDragEnd, onInsertAsset }: Props) {
-    const theme = canvasThemes[useThemeStore((state) => state.theme)];
+    const colorTheme = useThemeStore((state) => state.theme);
+    const theme = canvasThemes[colorTheme];
     const [mounted, setMounted] = useState(open);
     const [closing, setClosing] = useState(false);
     const [resizing, setResizing] = useState(false);
@@ -216,15 +217,13 @@ export function CanvasSidePanel({ nodes, selectedNodeIds, open, tab, width, onWi
             transition={{ duration: resizing ? 0 : PANEL_MOTION_SECONDS, ease: PANEL_EASE }}
         >
             <motion.aside
-                className="pointer-events-auto relative flex shrink-0 flex-col overflow-hidden rounded-2xl border shadow-2xl backdrop-blur-xl"
+                className={`pointer-events-auto relative flex shrink-0 flex-col overflow-hidden rounded-2xl border shadow-2xl ${CANVAS_GLASS_BACKDROP_CLASS}`}
                 transition={{ duration: resizing ? 0 : PANEL_MOTION_SECONDS, ease: PANEL_EASE }}
                 style={{
                     width,
                     height: PANEL_HEIGHT,
                     maxHeight: PANEL_HEIGHT,
-                    background: theme.toolbar.panel,
-                    borderColor: theme.toolbar.border,
-                    color: theme.node.text,
+                    ...canvasGlassPanelSurface(colorTheme),
                 }}
                 data-canvas-no-zoom
                 onMouseDown={(event) => event.stopPropagation()}

@@ -817,3 +817,9 @@ html.dark .canvas-sync-status-trigger--pending {
 html.dark .canvas-sync-status-trigger--error {
     color: #f87171;
 }
+
+/* 画布液态玻璃：支持 SVG 位移滤镜时用折射，否则回退到 Tailwind backdrop-blur */
+.canvas-liquid-refract {
+    -webkit-backdrop-filter: blur(16px) saturate(1.5) url(#canvas-liquid-glass);
+    backdrop-filter: blur(16px) saturate(1.5) url(#canvas-liquid-glass);
+}

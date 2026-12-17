@@ -1,16 +1,15 @@
 "use client";
 
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import React, { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
-import dynamic from "@/lib/rr-compat/dynamic";
-import { useParams } from "@/lib/rr-compat/navigation";
+import { useParams } from "react-router";
 import { Tooltip } from "antd";
-import { ChevronRight, Image as ImageIcon, Maximize2, Music2, Pause, Play, RefreshCw, Star, Video } from "lucide-react";
+import { ChevronRight, FolderOpen, Globe2, Image as ImageIcon, Layers3, Maximize2, Music2, Pause, Play, RefreshCw, Settings2, Star, Type, Video } from "lucide-react";
 
 import { resourceStorageLabel, resourceStorageLocation, resourceStorageTitle } from "@/lib/canvas/resource-storage-status";
-import { canvasThemes } from "@/lib/canvas-theme";
+import { CANVAS_GLASS_BACKDROP_CLASS, canvasThemes, type CanvasTheme } from "@/lib/canvas-theme";
 import { pickImageSource } from "@/lib/image-thumbnail";
-import { formatBytes, formatDuration } from "@/lib/image-utils";
+import { formatDuration } from "@/lib/image-utils";
 import { getImagePreviewRevision, previewUrlFor, subscribeImagePreviews } from "@/services/image-storage";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { CanvasResourceMentionTextarea } from "./canvas-resource-mention-textarea";
@@ -20,7 +19,7 @@ import { isCanvasImageNodeType } from "../utils/canvas-panorama";
 import type { CanvasResourceReference } from "../utils/canvas-resource-references";
 
 type ResizeCorner = "top-left" | "top-right" | "bottom-left" | "bottom-right";
-const CanvasPanoramaViewer = dynamic(() => import("./canvas-panorama-viewer"), { ssr: false, loading: () => null });
+const CanvasPanoramaViewer = lazy(() => import("./canvas-panorama-viewer"));
 
 type CanvasNodeProps = {
     data: CanvasNodeData;
@@ -326,16 +325,17 @@ export const CanvasNode = React.memo(function CanvasNode({
             }}
         >
             {!referenceSelectionState ? <div
-                className="absolute left-3 top-[-28px] z-[65] max-w-[calc(100%-24px)]"
+                className="absolute left-3 top-[-28px] z-[65] flex max-w-[calc(100%-24px)] items-center gap-1.5"
                 onMouseDown={(event) => event.stopPropagation()}
                 onPointerDown={(event) => event.stopPropagation()}
             >
+                <NodeTypeIcon type={data.type} theme={theme} />
                 {isEditingTitle ? (
                     <input
                         ref={titleInputRef}
                         value={titleDraft}
                         maxLength={64}
-                        className="h-6 max-w-full border-0 border-b border-dashed bg-transparent px-0 text-left text-xs font-medium outline-none"
+                        className="h-6 min-w-0 max-w-full flex-1 border-0 border-b border-dashed bg-transparent px-0 text-left text-xs font-medium outline-none"
                         style={{ borderColor: theme.node.muted, color: theme.node.text }}
                         onChange={(event) => setTitleDraft(event.target.value)}
                         onBlur={finishTitleEditing}
@@ -350,7 +350,7 @@ export const CanvasNode = React.memo(function CanvasNode({
                 ) : (
                     <button
                         type="button"
-                        className="block max-w-full truncate border-b border-dashed border-transparent px-0 py-0.5 text-left text-xs font-medium opacity-75 transition hover:border-current hover:opacity-100"
+                        className="block min-w-0 max-w-full truncate border-b border-dashed border-transparent px-0 py-0.5 text-left text-xs font-medium opacity-75 transition hover:border-current hover:opacity-100"
                         style={{ color: theme.node.text }}
                         title="双击修改节点名称"
                         onDoubleClick={(event) => {
@@ -368,7 +368,7 @@ export const CanvasNode = React.memo(function CanvasNode({
                 </div>
             ) : null}
             <div
-                className={`relative h-full w-full overflow-visible border ${isGroup ? "rounded-xl" : "rounded-3xl border-2"}`}
+                className={`relative h-full w-full overflow-visible border ${isGroup ? "rounded-lg" : "rounded-2xl border-2"}`}
                 style={{
                     background: isGroup ? theme.node.panel : hasImageContent || hasVideoContent ? "transparent" : theme.node.fill,
                     borderColor: selectionEmphasized
@@ -459,18 +459,6 @@ export const CanvasNode = React.memo(function CanvasNode({
                     ) : null}
                 </div>
 
-                {/* 规格角标常驻右上角；「图片信息」开关只控制更详细的附加信息。 */}
-                {hasMediaContent && !referenceSelectionState ? (
-                    <div className={`pointer-events-none absolute right-3 z-40 max-w-[calc(100%-24px)] ${hasVideoContent ? "top-12" : "top-3"}`}>
-                        <MediaSizeBadge node={data} />
-                    </div>
-                ) : null}
-                {hasMediaContent && !referenceSelectionState ? (
-                    <div className={`pointer-events-none absolute right-3 z-40 max-w-[calc(100%-24px)] ${hasVideoContent ? "bottom-14" : "bottom-3"}`}>
-                        <ResourceStorageBadge storageKey={data.metadata?.storageKey} />
-                    </div>
-                ) : null}
-
                 {!isGroup && !hasMediaContent ? <div className="pointer-events-none absolute inset-x-0 bottom-0 h-12" style={{ background: `linear-gradient(to top, ${theme.canvas.background}66, transparent)` }} /> : null}
 
                 {referenceSelectionState && (referenceSelectionState !== "available" || hovered) ? (
@@ -484,6 +472,12 @@ export const CanvasNode = React.memo(function CanvasNode({
                 {!referenceSelectionState ? <ResizeHandle corner="bottom-left" onMouseDown={handleResizeMouseDown} /> : null}
                 {!referenceSelectionState ? <ResizeHandle corner="bottom-right" onMouseDown={handleResizeMouseDown} /> : null}
             </div>
+
+            {hasMediaContent && !referenceSelectionState ? (
+                <div className="pointer-events-none absolute right-3 top-[-30px] z-[65] max-w-[min(calc(100%+24px),280px)] text-right">
+                    <MediaInfoBadge node={data} theme={theme} />
+                </div>
+            ) : null}
 
             {!referenceSelectionState && !isGroup ? (
                 <>
@@ -698,7 +692,11 @@ function PanoramaNodeContent(props: NodeContentRendererProps) {
             batchRecovering={props.batchRecovering}
             onToggleBatch={props.onToggleBatch}
             onSetBatchPrimary={props.onSetBatchPrimary}
-            media={<CanvasPanoramaViewer src={src} alt={props.node.title} proxyGeneratedPanorama={proxyGeneratedPanorama} expandOnDoubleClick={!props.isBatchRoot} onMoveStart={props.onMoveStart} onOpen={props.onViewImage ? () => props.onViewImage?.(props.node) : undefined} />}
+            media={
+                <Suspense fallback={null}>
+                    <CanvasPanoramaViewer src={src} alt={props.node.title} proxyGeneratedPanorama={proxyGeneratedPanorama} expandOnDoubleClick={!props.isBatchRoot} onMoveStart={props.onMoveStart} onOpen={props.onViewImage ? () => props.onViewImage?.(props.node) : undefined} />
+                </Suspense>
+            }
         />
     );
 }
@@ -747,17 +745,17 @@ function VideoNodeContent({ node, theme, isSelected, onViewImage, onResize, onCo
                 <span className="text-sm">空视频节点</span>
             </div>
         );
-    const controlStyle = { background: theme.toolbar.panel, color: theme.toolbar.item };
-    const controlClassName = "absolute bottom-2 z-20 flex size-7 items-center justify-center rounded-md opacity-70 backdrop-blur transition-opacity hover:opacity-100";
+    const controlStyle = { background: theme.toolbar.glass, borderColor: theme.toolbar.glassBorder, color: theme.toolbar.item };
+    const controlClassName = `absolute bottom-2 z-20 flex size-7 items-center justify-center rounded-full border opacity-90 ${CANVAS_GLASS_BACKDROP_CLASS} transition-opacity hover:opacity-100`;
     const keepVideoFocus = (event: React.MouseEvent<HTMLButtonElement>) => {
         event.preventDefault();
         event.stopPropagation();
         if (isSelected) videoRef.current?.focus({ preventScroll: true });
     };
     return (
-        <div className="relative h-full w-full overflow-hidden rounded-[18px] bg-black">
+        <div className="relative h-full w-full overflow-hidden rounded-[inherit] bg-black">
             <video ref={videoRef} src={node.metadata.content} tabIndex={-1} playsInline className="h-full w-full object-contain outline-none" onLoadStart={() => { setVideoTime(0); setMediaDurationMs(0); }} onLoadedMetadata={(event) => { const video = event.currentTarget; setMediaDurationMs(Number.isFinite(video.duration) ? video.duration * 1000 : 0); if (video.currentSrc === video.src) onResize(node.id, video.videoWidth, video.videoHeight, undefined, node); }} onTimeUpdate={(event) => setVideoTime(event.currentTarget.currentTime)} onPlay={() => setIsPlaying(true)} onPause={() => setIsPlaying(false)} onKeyDown={(event) => { if (isSelected && event.code === "Space") { event.preventDefault(); event.stopPropagation(); togglePlayback(); } }} />
-            {mediaDurationMs > 0 ? <span className="pointer-events-none absolute left-2 top-2 z-20 flex h-7 items-center justify-center rounded-md px-2 text-[11px] font-medium opacity-70 backdrop-blur" style={controlStyle}>{new Date(mediaDurationMs).toISOString().slice(mediaDurationMs >= 3_600_000 ? 11 : 14, 19)}</span> : null}
+            {mediaDurationMs > 0 ? <span className={`pointer-events-none absolute left-2 top-2 z-20 flex h-7 items-center justify-center rounded-full border px-2 text-[11px] font-medium ${CANVAS_GLASS_BACKDROP_CLASS}`} style={controlStyle}>{new Date(mediaDurationMs).toISOString().slice(mediaDurationMs >= 3_600_000 ? 11 : 14, 19)}</span> : null}
             {onConvertDraft ? (
                 <Tooltip title="生成正片 1080P，样片具有时效性，逾期需重新生成" placement="bottom" mouseEnterDelay={0.2} color={theme.node.panel} styles={{ container: { color: theme.node.text } }}>
                     <button type="button" aria-label="生成正片（1080p）" disabled={convertingDraft} className="absolute right-2 top-2 z-20 flex h-7 cursor-pointer items-center justify-center rounded-md bg-foreground/70 px-2 text-[11px] font-medium transition-colors enabled:hover:bg-foreground disabled:cursor-wait" style={{ color: controlStyle.background }} onMouseDown={keepVideoFocus} onPointerDown={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()} onClick={async (event) => {
@@ -866,7 +864,7 @@ function ImageContent({
 
     return (
         <BatchFrame batchCount={isBatchRoot ? batchCount : 0} batchExpanded={batchExpanded} batchOpening={batchOpening} batchRecovering={batchRecovering} onToggleBatch={onToggleBatch}>
-            <div className="h-full w-full overflow-hidden rounded-3xl">
+            <div className="h-full w-full overflow-hidden rounded-[inherit]">
                 {media ?? (
                     <img
                         src={imageSource}
@@ -918,33 +916,63 @@ function ImageContent({
     );
 }
 
-function ResourceStorageBadge({ storageKey }: { storageKey?: string }) {
-    const location = resourceStorageLocation(storageKey);
-    const background = location === "oss" ? "#16a34a" : location === "local" ? "#d97706" : "rgba(120,113,108,.55)";
+function NodeTypeIcon({ type, theme }: { type: CanvasNodeType; theme: CanvasTheme }) {
+    const Icon =
+        type === CanvasNodeType.Text
+            ? Type
+            : type === CanvasNodeType.Video
+              ? Video
+              : type === CanvasNodeType.Audio
+                ? Music2
+                : type === CanvasNodeType.Config
+                  ? Settings2
+                  : type === CanvasNodeType.Director
+                    ? Layers3
+                    : type === CanvasNodeType.Group
+                      ? FolderOpen
+                      : type === CanvasNodeType.Panorama
+                        ? Globe2
+                        : ImageIcon;
+    return <Icon className="size-3.5 shrink-0" style={{ color: theme.node.muted }} aria-hidden="true" />;
+}
+
+function NodeGlassChip({ theme, title, children, className = "" }: { theme: CanvasTheme; title?: string; children: ReactNode; className?: string }) {
     return (
-        <span className="inline-flex max-w-28 truncate rounded-md px-2 py-1 text-[11px] font-medium leading-none text-white" style={{ background }} title={resourceStorageTitle(storageKey)}>
-            {resourceStorageLabel(storageKey)}
+        <span
+            className={`inline-flex max-w-full truncate rounded-full border px-2.5 py-1 text-[11px] font-medium leading-none ${CANVAS_GLASS_BACKDROP_CLASS} ${className}`}
+            style={{ background: theme.toolbar.glass, borderColor: theme.toolbar.glassBorder, color: theme.node.text }}
+            title={title}
+        >
+            {children}
         </span>
     );
 }
 
-function MediaSizeBadge({ node }: { node: CanvasNodeData }) {
-    const bytes = formatBytes(node.metadata?.bytes || 0);
+function mediaSpecLabel(node: CanvasNodeData) {
     if (node.type === CanvasNodeType.Audio) {
-        const duration = node.metadata?.durationMs ? formatDuration(node.metadata.durationMs) : "";
-        const label = [duration, bytes].filter(Boolean).join(" · ");
-        if (!label) return null;
-        return <span className="max-w-full truncate rounded-md bg-black/55 px-2 py-1 text-[11px] font-medium leading-none text-white backdrop-blur-sm">{label}</span>;
+        return node.metadata?.durationMs ? formatDuration(node.metadata.durationMs) : "";
     }
     const width = Math.round(node.metadata?.naturalWidth || node.width);
     const height = Math.round(node.metadata?.naturalHeight || node.height);
-    if (!(width > 0 && height > 0) && !bytes) return null;
+    return width > 0 && height > 0 ? `${width} x ${height}` : "";
+}
+
+function MediaInfoBadge({ node, theme }: { node: CanvasNodeData; theme: CanvasTheme }) {
+    const storageKey = node.metadata?.storageKey;
+    const location = resourceStorageLocation(storageKey);
+    const accent = location === "oss" ? "#16a34a" : location === "local" ? "#d97706" : theme.node.muted;
+    const specLabel = mediaSpecLabel(node);
+    if (!specLabel && location === "none") return null;
+
+    const title = [resourceStorageTitle(storageKey), specLabel].filter(Boolean).join(" · ");
+
     return (
-        <span className="max-w-full truncate rounded-md bg-black/55 px-2 py-1 text-[11px] font-medium leading-none text-white backdrop-blur-sm">
-            {width > 0 && height > 0 ? `${width} x ${height}` : ""}
-            {width > 0 && height > 0 && bytes ? " · " : ""}
-            {bytes || ""}
-        </span>
+        <NodeGlassChip theme={theme} title={title}>
+            <span className="inline-flex max-w-full items-center gap-1.5">
+                <span className="size-1.5 shrink-0 rounded-full" style={{ background: accent }} aria-label={resourceStorageLabel(storageKey)} />
+                {specLabel ? <span className="truncate">{specLabel}</span> : null}
+            </span>
+        </NodeGlassChip>
     );
 }
 

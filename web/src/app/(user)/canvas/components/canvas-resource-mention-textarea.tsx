@@ -5,7 +5,7 @@ import type { CSSProperties, MouseEvent, PointerEvent, TextareaHTMLAttributes } 
 import { createPortal } from "react-dom";
 import { FileText, Image as ImageIcon, Music2, Video } from "lucide-react";
 
-import { canvasThemes } from "@/lib/canvas-theme";
+import { canvasThemes, CANVAS_GLASS_BACKDROP_CLASS } from "@/lib/canvas-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { CanvasResourceReference } from "../utils/canvas-resource-references";
 
@@ -219,8 +219,8 @@ function MentionMenu({ textarea, references, activeIndex, theme, onSelect }: { t
     return createPortal(
         <div
             data-canvas-resource-mention-menu="true"
-            className="fixed z-[120] max-h-56 w-64 overflow-y-auto rounded-xl border p-1 shadow-2xl backdrop-blur-md"
-            style={{ left, top, background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
+            className={`fixed z-[120] max-h-56 w-64 overflow-y-auto rounded-xl border p-1 shadow-2xl ${CANVAS_GLASS_BACKDROP_CLASS}`}
+            style={{ left, top, background: theme.toolbar.glass, borderColor: theme.toolbar.glassBorder, color: theme.node.text }}
             onPointerDown={stopCanvasInteraction}
             onMouseDown={stopCanvasInteraction}
             onClick={(event) => event.stopPropagation()}

@@ -44,7 +44,7 @@ function applyViewportToDom({
         worldRef.current.style.setProperty("--canvas-inverse-scale", String(1 / viewport.k));
     }
     if (gridRef.current && backgroundMode !== "blank") {
-        const gridSize = 48 * viewport.k;
+        const gridSize = 32 * viewport.k;
         const x = viewport.x % gridSize;
         const y = viewport.y % gridSize;
         gridRef.current.style.backgroundPosition = `${x}px ${y}px`;
@@ -298,7 +298,7 @@ export function InfiniteCanvas({ containerRef, viewport, tool, backgroundMode = 
     const temporaryTool = isSpacePressed;
     const activeTool = temporaryTool ? (tool === "select" ? "pan" : "select") : tool;
     const cursor = isPanning ? "grabbing" : activeTool === "pan" ? "grab" : undefined;
-    const gridSize = 48 * viewport.k;
+    const gridSize = 32 * viewport.k;
     const gridX = viewport.x % gridSize;
     const gridY = viewport.y % gridSize;
     const dotSize = viewport.k < 0.12 ? 0.8 : 1.15;

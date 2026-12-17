@@ -5,7 +5,7 @@ import { createPortal } from "react-dom";
 import { Camera, ChevronDown, ChevronUp, X } from "lucide-react";
 import { Button, Switch, Tooltip } from "antd";
 
-import { canvasThemes, type CanvasTheme } from "@/lib/canvas-theme";
+import { canvasThemes, CANVAS_GLASS_BACKDROP_CLASS, type CanvasTheme } from "@/lib/canvas-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
 import {
     APERTURES,
@@ -23,6 +23,7 @@ type CanvasCameraControlProps = {
     value?: CameraControlOptions;
     onChange: (value: CameraControlOptions) => void;
     buttonClassName?: string;
+    iconOnly?: boolean;
 };
 
 const DEFAULT_CAMERA_CONTROL: CameraControlOptions = {
@@ -36,7 +37,7 @@ const DEFAULT_CAMERA_CONTROL: CameraControlOptions = {
 const CAMERA_IDS = CAMERA_PROFILES.map((item) => item.id);
 const LENS_IDS = LENS_PROFILES.map((item) => item.id);
 
-export function CanvasCameraControl({ value, onChange, buttonClassName }: CanvasCameraControlProps) {
+export function CanvasCameraControl({ value, onChange, buttonClassName, iconOnly = false }: CanvasCameraControlProps) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const buttonRef = useRef<HTMLSpanElement>(null);
     const panelRef = useRef<HTMLDivElement>(null);
@@ -103,36 +104,55 @@ export function CanvasCameraControl({ value, onChange, buttonClassName }: Canvas
             transform: "translateX(-50%) scale(0.75)",
             transformOrigin: "center bottom",
             overflowY: "auto",
-            background: theme.toolbar.panel,
-            border: "1px solid " + theme.toolbar.border,
+            background: theme.toolbar.glass,
+            border: "1px solid " + theme.toolbar.glassBorder,
             borderRadius: 18,
             boxShadow: "0 18px 54px rgba(24, 24, 27, 0.16)",
             color: theme.node.text,
         } as const
         : undefined;
 
+    const triggerButton = (
+        <Button
+            type="text"
+            icon={<Camera className={iconOnly ? "size-3.5" : "size-4"} />}
+            className={
+                buttonClassName ||
+                (iconOnly
+                    ? "!h-8 !w-8 !min-w-8 shrink-0 !rounded-full !bg-transparent !p-0"
+                    : "!h-10 !min-w-[92px] !justify-start !rounded-full !px-3")
+            }
+            style={
+                iconOnly
+                    ? {
+                          color: value?.enabled ? theme.toolbar.activeText : theme.node.text,
+                          background: value?.enabled ? theme.toolbar.activeBg : "transparent",
+                      }
+                    : {
+                          background: value?.enabled ? theme.toolbar.activeBg : theme.node.fill,
+                          borderColor: value?.enabled ? theme.node.activeStroke : theme.node.stroke,
+                          color: value?.enabled ? theme.toolbar.activeText : theme.node.text,
+                      }
+            }
+            aria-expanded={open}
+            aria-label="摄像机"
+            onClick={() => setOpen((current) => !current)}
+        >
+            {iconOnly ? null : "摄像机"}
+        </Button>
+    );
+
     return (
         <>
             <span ref={buttonRef} className="inline-flex min-w-0" onMouseDown={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()}>
-                <Button
-                    icon={<Camera className="size-4" />}
-                    className={buttonClassName || "!h-10 !min-w-[92px] !justify-start !rounded-full !px-3"}
-                    style={{
-                        background: value?.enabled ? theme.toolbar.activeBg : theme.node.fill,
-                        borderColor: value?.enabled ? theme.node.activeStroke : theme.node.stroke,
-                        color: value?.enabled ? theme.toolbar.activeText : theme.node.text,
-                    }}
-                    aria-expanded={open}
-                    onClick={() => setOpen((current) => !current)}
-                >
-                    摄像机
-                </Button>
+                {iconOnly ? <Tooltip title="摄像机">{triggerButton}</Tooltip> : triggerButton}
             </span>
 
             {open && buttonRect && panelStyle
                 ? createPortal(
                       <div
                           ref={panelRef}
+                          className={CANVAS_GLASS_BACKDROP_CLASS}
                           style={panelStyle}
                           onPointerDown={(event) => event.stopPropagation()}
                           onMouseDown={(event) => event.stopPropagation()}

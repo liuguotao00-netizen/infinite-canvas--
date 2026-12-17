@@ -7,7 +7,7 @@ import { Button } from "antd";
 
 import { AudioSettingsPanel, type AudioSettingKey } from "@/components/audio-settings-panel";
 import { audioFormatLabel, audioSpeedLabel, audioVoiceLabel } from "@/lib/audio-generation";
-import { canvasThemes } from "@/lib/canvas-theme";
+import { canvasThemes, CANVAS_GLASS_BACKDROP_CLASS } from "@/lib/canvas-theme";
 import { isMimoVoiceCloneModel } from "@/lib/mimo-tts";
 import { audioReferenceCapacity } from "@/lib/model-selection";
 import { useThemeStore } from "@/stores/use-theme-store";
@@ -62,7 +62,7 @@ export function CanvasAudioSettingsPopover({ config, onConfigChange, resourceOpt
     return (
         <>
             <span ref={buttonRef} className="inline-flex min-w-0">
-                <Button size="small" type="text" className={buttonClassName || "!h-8 !max-w-[170px] !justify-start !rounded-full !px-2.5"} style={{ background: theme.node.fill, color: theme.node.text }} icon={<Settings2 className="size-3.5" />} onClick={() => setOpen((current) => !current)}>
+                <Button size="small" type="text" className={buttonClassName || "!h-8 !max-w-[170px] !justify-start !rounded-full !px-2.5"} style={{ background: theme.toolbar.glass, color: theme.node.text }} icon={<Settings2 className="size-3.5" />} onClick={() => setOpen((current) => !current)}>
                     <span className="truncate">{audioSettingsSummary(config, selectedAudioNodeId, audioOptions)}</span>
                 </Button>
             </span>
@@ -85,7 +85,8 @@ function AudioSettingsPortal({ buttonRect, panelRef, placement, theme, config, o
         width,
         left: Math.max(margin, Math.min(window.innerWidth - width - margin, left)),
         ...(topPlacement ? { bottom: window.innerHeight - buttonRect.top + gap, maxHeight: Math.max(260, buttonRect.top - margin * 2) } : { top: buttonRect.bottom + gap, maxHeight: Math.max(260, window.innerHeight - buttonRect.bottom - margin * 2) }),
-        background: theme.toolbar.panel,
+        background: theme.toolbar.glass,
+        border: `1px solid ${theme.toolbar.glassBorder}`,
         borderRadius: 18,
         boxShadow: "0 18px 54px rgba(24, 24, 27, 0.16)",
         padding: 18,
@@ -95,7 +96,7 @@ function AudioSettingsPortal({ buttonRect, panelRef, placement, theme, config, o
     const model = config.model || config.audioModel || "";
 
     return createPortal(
-        <div ref={panelRef} className="canvas-image-settings-popover" style={style} onPointerDown={(event) => event.stopPropagation()} onMouseDown={(event) => event.stopPropagation()} onClick={(event) => event.stopPropagation()}>
+        <div ref={panelRef} className={`canvas-image-settings-popover ${CANVAS_GLASS_BACKDROP_CLASS}`} style={style} onPointerDown={(event) => event.stopPropagation()} onMouseDown={(event) => event.stopPropagation()} onClick={(event) => event.stopPropagation()}>
             <div className="space-y-4">
                 <div className="text-lg font-semibold">音频设置</div>
                 {needsPrimaryAudioReference(model, config, audioOptions.length) ? (

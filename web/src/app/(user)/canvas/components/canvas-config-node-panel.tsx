@@ -8,10 +8,10 @@ import { ModelPicker } from "@/components/model-picker";
 import { resolveVideoOperation } from "@/lib/catalog-capability";
 import { canvasModelSelectionPatch, modelRequestOptions } from "@/lib/model-selection";
 import { isWorkflowProviderProtocol } from "@/lib/model-channel";
-import { catalogModelProtocol, channelIdForActiveModel, resolveChannelMode, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
+import { catalogModelProtocol, channelIdForActiveModel, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
 import { buildNodeConfig, coalesceCanvasImageConfigChange } from "./canvas-node-prompt-config";
 import { CreditSymbol } from "@/constant/credits";
-import { useBillingQuote } from "@/hooks/use-billing-quote";
+import { billingQuoteLabel, useBillingQuote } from "@/hooks/use-billing-quote";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { CanvasImageSettingsPopover } from "./canvas-image-settings-popover";
@@ -38,32 +38,34 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, videoFram
     const mode = node.metadata?.generationMode || "image";
     const config = buildNodeConfig(globalConfig, node, mode);
     const count = Math.max(1, Math.min(15, Math.floor(Math.abs(Number(config.count)) || 1)));
+    const videoOperation = mode === "video"
+        ? resolveVideoOperation(
+            {
+                imageCount: inputSummary.imageCount,
+                videoCount: inputSummary.videoCount,
+                audioCount: inputSummary.audioCount,
+                characterCount: 0,
+            },
+            config.videoMode,
+        )
+        : undefined;
     const billingQuote = useBillingQuote({
-        channelMode: resolveChannelMode(config),
         config,
         capability: mode,
         model: config.model,
         channelId: channelIdForActiveModel(config),
         vquality: mode === "video" ? config.vquality : undefined,
-        size: config.size,
-        quality: mode === "image" ? config.quality : undefined,
-        imageResolution: mode === "image" ? config.imageResolution : undefined,
         count: mode === "image" ? count : 1,
         videoSeconds: mode === "video" ? config.videoSeconds : undefined,
-        operation: mode === "video"
-            ? resolveVideoOperation(
-                {
-                    imageCount: inputSummary.imageCount,
-                    videoCount: inputSummary.videoCount,
-                    audioCount: inputSummary.audioCount,
-                    characterCount: 0,
-                },
-                config.videoMode,
-            )
-            : undefined,
+        operation: mode === "image"
+            ? (inputSummary.imageCount > 0 ? "image_to_image" : "text_to_image")
+            : videoOperation,
+        imageCount: inputSummary.imageCount,
+        videoCount: inputSummary.videoCount,
+        audioCount: inputSummary.audioCount,
         videoGenerateAudio: mode === "video" ? config.videoGenerateAudio : undefined,
     });
-    const credits = billingQuote.credits;
+    const quoteLabel = billingQuoteLabel(billingQuote);
     const handleImageConfigChange = useMemo(() => coalesceCanvasImageConfigChange((patch) => onConfigChange(node.id, patch)), [node.id, onConfigChange]);
     const chipStyle = { background: theme.node.fill, borderColor: theme.node.stroke, color: theme.node.text };
     const hasAnyInput = Boolean(inputSummary.textCount || inputSummary.imageCount || inputSummary.videoCount || inputSummary.audioCount);
@@ -148,7 +150,7 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, videoFram
                     fullWidth
                 />
                 {mode === "video" ? (
-                    <CanvasVideoSettingsPopover config={config} placement="topRight" buttonClassName="canvas-compact-control !h-10 !w-full !justify-start !rounded-lg !px-2" frameOptions={videoFrameOptions} resourceOptions={videoResourceOptions} metadata={node.metadata} firstFrameNodeId={node.metadata?.firstFrameNodeId} lastFrameNodeId={node.metadata?.lastFrameNodeId} onFrameChange={(patch) => onConfigChange(node.id, patch)} onMetadataChange={(patch) => onConfigChange(node.id, patch)} onConfigChange={(key, value) => onConfigChange(node.id, videoConfigPatch(key, value))} />
+                    <CanvasVideoSettingsPopover config={config} operation={videoOperation} placement="topRight" buttonClassName="canvas-compact-control !h-10 !w-full !justify-start !rounded-lg !px-2" frameOptions={videoFrameOptions} resourceOptions={videoResourceOptions} metadata={node.metadata} firstFrameNodeId={node.metadata?.firstFrameNodeId} lastFrameNodeId={node.metadata?.lastFrameNodeId} onFrameChange={(patch) => onConfigChange(node.id, patch)} onMetadataChange={(patch) => onConfigChange(node.id, patch)} onConfigChange={(key, value) => onConfigChange(node.id, videoConfigPatch(key, value))} />
                 ) : mode === "image" ? (
                     <CanvasImageSettingsPopover config={config} placement="topRight" autoAdjustOverflow={false} buttonClassName="canvas-compact-control !h-10 !w-full !justify-start !rounded-lg !px-2" onConfigChange={handleImageConfigChange} />
                 ) : mode === "audio" ? (
@@ -168,7 +170,7 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, videoFram
             >
                 <span className="inline-flex items-center gap-1.5">
                     <span className="inline-flex items-center gap-1">
-                        {workflowModel ? "工作流" : <><CreditSymbol />{credits.toLocaleString()}</>}
+                        {workflowModel ? "工作流" : <><CreditSymbol />{quoteLabel}</>}
                     </span>
                     {isRunning ? <LoaderCircle className="size-4 animate-spin" /> : <Play className="size-4" />}
                     <span>开始生成</span>

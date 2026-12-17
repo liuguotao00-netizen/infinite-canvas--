@@ -6,7 +6,7 @@ import { Settings2 } from "lucide-react";
 import { Button } from "antd";
 
 import { ImageSettingsPanel, imageQualityLabel, imageSizeLabel } from "@/components/image-settings-panel";
-import { canvasThemes } from "@/lib/canvas-theme";
+import { canvasThemes, CANVAS_GLASS_BACKDROP_CLASS } from "@/lib/canvas-theme";
 import { imageLayerDecomposition } from "@/lib/catalog-capability";
 import { catalogImageProfile } from "@/lib/model-image-capability";
 import { preservedImageSettingsView } from "@/lib/image-config-preserve";
@@ -122,7 +122,7 @@ export function CanvasImageSettingsPopover({
                     size="small"
                     type="text"
                     className={buttonClassName || "!h-8 !max-w-[200px] !justify-start !rounded-full !px-2.5"}
-                    style={{ background: theme.node.fill, color: theme.node.text }}
+                    style={{ background: theme.toolbar.glass, color: theme.node.text }}
                     icon={buttonIcon || <Settings2 className="size-3.5" />}
                     onClick={() => updateOpen(!open)}
                 >
@@ -155,7 +155,7 @@ function ImageSettingsPortal({
     showCount: boolean;
     countLimit?: number;
 }) {
-    const width = 356;
+    const width = 400;
     const gap = 8;
     const margin = 12;
     const alignRight = placement?.endsWith("Right");
@@ -168,7 +168,8 @@ function ImageSettingsPortal({
         width,
         left: Math.max(margin, Math.min(window.innerWidth - width - margin, left)),
         ...(topPlacement ? { bottom: window.innerHeight - buttonRect.top + gap, maxHeight: Math.max(260, buttonRect.top - margin * 2) } : { top: buttonRect.bottom + gap, maxHeight: Math.max(260, window.innerHeight - buttonRect.bottom - margin * 2) }),
-        background: theme.toolbar.panel,
+        background: theme.toolbar.glass,
+        border: `1px solid ${theme.toolbar.glassBorder}`,
         borderRadius: 18,
         boxShadow: "0 18px 54px rgba(24, 24, 27, 0.16)",
         padding: 18,
@@ -179,7 +180,7 @@ function ImageSettingsPortal({
     return createPortal(
         <div
             ref={panelRef}
-            className="canvas-image-settings-popover"
+            className={`canvas-image-settings-popover ${CANVAS_GLASS_BACKDROP_CLASS}`}
             style={style}
             onPointerDown={(event) => event.stopPropagation()}
             onMouseDown={(event) => event.stopPropagation()}

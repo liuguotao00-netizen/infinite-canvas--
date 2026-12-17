@@ -5,7 +5,7 @@ import { FileUp, Pencil, Search, Trash2, Wrench } from "lucide-react";
 import { App, Button, Empty, Form, Input, Modal, Popover, Spin } from "antd";
 
 import { AgentSkillCover, AgentSkillCoverEditor } from "@/components/agent-skill-cover";
-import { canvasThemes } from "@/lib/canvas-theme";
+import { canvasGlassOverlayStyle, canvasThemes } from "@/lib/canvas-theme";
 import { AGENT_SKILL_CONTENT_MAX_LENGTH, type AgentSkill } from "@/services/api/agent-skills";
 import { useAgentSkillStore } from "@/stores/use-agent-skill-store";
 import { useThemeStore } from "@/stores/use-theme-store";
@@ -19,7 +19,8 @@ type CanvasAgentSkillPopoverProps = {
 };
 
 export function CanvasAgentSkillPopover({ selectedSkills, onSelect, onDeleteSelected }: CanvasAgentSkillPopoverProps) {
-    const theme = canvasThemes[useThemeStore((state) => state.theme)];
+    const colorTheme = useThemeStore((state) => state.theme);
+    const theme = canvasThemes[colorTheme];
     const token = useUserStore((state) => state.token);
     const systemSkills = useAgentSkillStore((state) => state.systemSkills);
     const userSkills = useAgentSkillStore((state) => state.userSkills);
@@ -159,7 +160,7 @@ export function CanvasAgentSkillPopover({ selectedSkills, onSelect, onDeleteSele
                 open={open}
                 onOpenChange={setOpen}
                 content={content}
-                styles={{ container: { padding: 14, background: theme.toolbar.panel, color: theme.node.text, border: `1px solid ${theme.node.stroke}`, borderRadius: 16 } }}
+                styles={{ container: { padding: 14, ...canvasGlassOverlayStyle(colorTheme), color: theme.node.text, borderRadius: 16 } }}
             >
                 <Button type="text" shape="circle" className="!h-8 !w-8 !min-w-8" style={{ color: theme.node.text }} icon={<Wrench className="size-4" />} title="Skill" aria-label="Skill" />
             </Popover>

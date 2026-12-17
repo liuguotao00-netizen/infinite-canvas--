@@ -4,7 +4,7 @@ import { useEffect } from "react";
 import type { ReactNode } from "react";
 import { BetweenHorizontalStart, GalleryHorizontal, GalleryHorizontalEnd, Plus, Trash2 } from "lucide-react";
 
-import { canvasThemes } from "@/lib/canvas-theme";
+import { canvasGlassChrome, CANVAS_GLASS_BACKDROP_CLASS, canvasThemes } from "@/lib/canvas-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { ContextMenuState } from "../types";
 import type { VideoFramePosition } from "../utils/canvas-video-frame";
@@ -30,7 +30,8 @@ export function CanvasNodeContextMenu({
     onDecomposeLayers?: () => void;
     onRegionEdit?: () => void;
 }) {
-    const theme = canvasThemes[useThemeStore((state) => state.theme)];
+    const colorTheme = useThemeStore((state) => state.theme);
+    const theme = canvasThemes[colorTheme];
 
     useEffect(() => {
         const close = (event: PointerEvent) => {
@@ -44,8 +45,8 @@ export function CanvasNodeContextMenu({
 
     return (
         <div
-            className="fixed z-[80] min-w-44 overflow-hidden rounded-xl border py-1 shadow-2xl"
-            style={{ left: menu.x, top: menu.y, background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
+            className={`fixed z-[80] min-w-44 overflow-hidden rounded-xl border py-1 shadow-2xl ${CANVAS_GLASS_BACKDROP_CLASS}`}
+            style={{ left: menu.x, top: menu.y, ...canvasGlassChrome(colorTheme), color: theme.node.text }}
             onPointerDown={(event) => event.stopPropagation()}
         >
             {canCaptureVideoFrame ? (

@@ -1,10 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ChangeEvent as ReactChangeEvent, DragEvent as ReactDragEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from "react";
-import dynamic from "@/lib/rr-compat/dynamic";
-import { useParams, useRouter } from "@/lib/rr-compat/navigation";
-import { ChevronLeft, ChevronRight, Download, Globe2, Home, ImageIcon, Images, Layers3, List, Maximize, Menu, Bot, Music2, Pause, Play, Plus, Redo2, Settings2, Trash2, Undo2, Upload, Video, Volume2, VolumeX, X } from "lucide-react";
+import { useNavigate, useParams } from "react-router";
+import { ChevronLeft, ChevronRight, Download, Globe2, Home, ImageIcon, Images, Layers3, Maximize, Menu, Bot, Music2, Pause, Play, Plus, Redo2, Settings2, Sparkles, Trash2, Type, Undo2, Upload, Video, Volume2, VolumeX, X } from "lucide-react";
 import { saveAs } from "file-saver";
 
 import { stopCanvasTask } from "@/services/api/canvas-tasks";
@@ -40,7 +39,7 @@ import { nanoid } from "nanoid";
 import { LOGIN_REQUIRED_MESSAGE } from "@/lib/auth-gate";
 import { consumeGenerationTaskAgent, ensureCanvasNodeAsset, retryCanvasAssetSyncAfterRateLimit } from "@/services/generation-task-assets";
 import { getDataUrlByteSize, readImageMeta } from "@/lib/image-utils";
-import { canvasThemes, type CanvasBackgroundMode } from "@/lib/canvas-theme";
+import { canvasGlassPanelSurface, canvasGlassSurface, CANVAS_GLASS_BACKDROP_CLASS, canvasThemes, type CanvasBackgroundMode } from "@/lib/canvas-theme";
 import { DailyCheckinButton } from "@/components/layout/daily-checkin-button";
 import { UserStatusActions } from "@/components/layout/user-status-actions";
 import { useAssetStore } from "@/stores/use-asset-store";
@@ -89,6 +88,7 @@ import { CanvasToolbar } from "../components/canvas-toolbar";
 import { AssetPickerModal, type AssetPickerTab } from "../components/asset-picker-modal";
 import { CanvasFloatingNav, type CanvasFloatingNavTab } from "../components/canvas-floating-nav";
 import { CanvasSyncStatus } from "../components/canvas-sync-status";
+import { CanvasMinimap } from "../components/canvas-minimap";
 import { CanvasZoomControls } from "../components/canvas-zoom-controls";
 import { CANVAS_ASSET_DRAG_TYPE, CanvasSidePanel } from "../components/canvas-side-panel";
 import { DEFAULT_CANVAS_AGENT_PANEL, DEFAULT_CANVAS_SIDE_PANEL, useCanvasStore } from "../stores/use-canvas-store";
@@ -118,7 +118,7 @@ import {
     type ViewportTransform,
 } from "../types";
 
-const CanvasPanoramaViewer = dynamic(() => import("../components/canvas-panorama-viewer"), { ssr: false, loading: () => null });
+const CanvasPanoramaViewer = lazy(() => import("../components/canvas-panorama-viewer"));
 
 type CanvasClipboard = {
     token: string;
@@ -223,7 +223,7 @@ export default function CanvasPage() {
 
     if (!mounted) return <CanvasRefreshShell />;
 
-    return <InfiniteCanvasPage key={params.id} projectId={params.id} />;
+    return <InfiniteCanvasPage key={params.id} projectId={params.id ?? ""} />;
 }
 
 function CanvasRefreshShell() {
@@ -237,7 +237,7 @@ function CanvasRefreshShell() {
                 }}
             />
 
-            <div className="absolute bottom-5 left-1/2 z-50 flex h-14 -translate-x-1/2 items-center gap-1 rounded-xl border px-2 shadow-lg backdrop-blur" style={{ background: "var(--background)", borderColor: "var(--border)" }} aria-hidden="true">
+            <div className="absolute bottom-5 left-1/2 z-50 flex -translate-x-1/2 items-center gap-1 rounded-full border px-1.5 py-2 shadow-lg backdrop-blur" style={{ background: "var(--background)", borderColor: "var(--border)" }} aria-hidden="true">
                 {Array.from({ length: 7 }).map((_, index) => (
                     <div key={index} className="size-8 rounded-md bg-current opacity-10" />
                 ))}
@@ -250,7 +250,7 @@ function CanvasRefreshShell() {
                 <div className="absolute inset-5 rounded border border-current opacity-15" />
             </div>
 
-            <div className="absolute bottom-5 left-5 z-50 flex h-14 w-[260px] items-center gap-2 rounded-xl border px-2 shadow-lg backdrop-blur" style={{ background: "var(--background)", borderColor: "var(--border)" }} aria-hidden="true">
+            <div className="absolute bottom-5 left-20 z-50 flex w-[260px] items-center gap-2 rounded-full border px-3 py-2 shadow-lg backdrop-blur" style={{ background: "var(--background)", borderColor: "var(--border)" }} aria-hidden="true">
                 <div className="size-8 rounded-md bg-current opacity-10" />
                 <div className="size-8 rounded-md bg-current opacity-10" />
                 <div className="h-1 flex-1 rounded-full bg-current opacity-10" />
@@ -262,12 +262,13 @@ function CanvasRefreshShell() {
 }
 
 function ConnectionCreateMenu({ pending, onCreate, onClose }: { pending: PendingConnectionCreate; onCreate: (type: CanvasNodeType) => void; onClose: () => void }) {
-    const theme = canvasThemes[useThemeStore((state) => state.theme)];
+    const colorTheme = useThemeStore((state) => state.theme);
+    const theme = canvasThemes[colorTheme];
     return (
         <div
-            className="absolute z-[120] w-[300px] rounded-[18px] border p-3 shadow-2xl backdrop-blur"
+            className={`absolute z-[120] w-[300px] rounded-[18px] border p-3 shadow-2xl ${CANVAS_GLASS_BACKDROP_CLASS}`}
             data-connection-create-menu
-            style={{ left: pending.position.x, top: pending.position.y, background: theme.node.panel, borderColor: theme.node.stroke, color: theme.node.text }}
+            style={{ left: pending.position.x, top: pending.position.y, ...canvasGlassPanelSurface(colorTheme) }}
             onMouseDown={(event) => event.stopPropagation()}
             onPointerDown={(event) => event.stopPropagation()}
         >
@@ -280,7 +281,7 @@ function ConnectionCreateMenu({ pending, onCreate, onClose }: { pending: Pending
                 </button>
             </div>
             <div className="grid gap-1">
-                <ConnectionCreateOption theme={theme} icon={<List className="size-5" />} title="文本生成" description="脚本、广告词、品牌文案" onClick={() => onCreate(CanvasNodeType.Text)} />
+                <ConnectionCreateOption theme={theme} icon={<Type className="size-5" />} title="文本生成" onClick={() => onCreate(CanvasNodeType.Text)} />
                 <ConnectionCreateOption theme={theme} icon={<ImageIcon className="size-5" />} title="图片生成" onClick={() => onCreate(CanvasNodeType.Image)} />
                 <ConnectionCreateOption theme={theme} icon={<Video className="size-5" />} title="视频生成" onClick={() => onCreate(CanvasNodeType.Video)} />
                 <ConnectionCreateOption theme={theme} icon={<Music2 className="size-5" />} title="音频参考" onClick={() => onCreate(CanvasNodeType.Audio)} />
@@ -319,8 +320,10 @@ function NodeCreateMenu({
     onOpenAssetLibrary: () => void;
     onClose: () => void;
 }) {
-    const theme = canvasThemes[useThemeStore((state) => state.theme)];
+    const colorTheme = useThemeStore((state) => state.theme);
+    const theme = canvasThemes[colorTheme];
     const menuRef = useRef<HTMLDivElement>(null);
+    const [generateOpen, setGenerateOpen] = useState(false);
 
     useEffect(() => {
         const handlePointerDown = (event: PointerEvent) => {
@@ -331,15 +334,43 @@ function NodeCreateMenu({
     }, [onClose]);
 
     return (
-        <div ref={menuRef} className="absolute z-[120] w-[300px] rounded-[18px] border p-3 shadow-2xl backdrop-blur" data-canvas-no-zoom style={{ left: position.x, top: position.y, transform: "scale(calc(var(--canvas-inverse-scale) * 0.9))", transformOrigin: "top left", background: theme.node.panel, borderColor: theme.node.stroke, color: theme.node.text }} onPointerDown={(event) => event.stopPropagation()}>
+        <div ref={menuRef} className={`absolute z-[120] w-[300px] rounded-[18px] border p-3 shadow-2xl ${CANVAS_GLASS_BACKDROP_CLASS}`} data-canvas-no-zoom style={{ left: position.x, top: position.y, transform: "scale(calc(var(--canvas-inverse-scale) * 0.9))", transformOrigin: "top left", ...canvasGlassPanelSurface(colorTheme) }} onPointerDown={(event) => event.stopPropagation()}>
             <div className="mb-2 flex items-center justify-between px-1">
                 <span className="text-sm font-medium" style={{ color: theme.node.muted }}>添加节点</span>
                 <button type="button" className="grid size-7 place-items-center rounded-lg opacity-55 transition hover:opacity-100" onClick={onClose} aria-label="关闭">×</button>
             </div>
             <div className="grid gap-1">
-                <ConnectionCreateOption theme={theme} icon={<List className="size-5" />} title="文本生成" description="脚本、广告词、品牌文案" onClick={() => onCreate(CanvasNodeType.Text)} />
-                <ConnectionCreateOption theme={theme} icon={<ImageIcon className="size-5" />} title="图片生成" onClick={() => onCreate(CanvasNodeType.Image)} />
-                <ConnectionCreateOption theme={theme} icon={<Video className="size-5" />} title="视频生成" onClick={() => onCreate(CanvasNodeType.Video)} />
+                <div className="relative" onMouseEnter={() => setGenerateOpen(true)} onMouseLeave={() => setGenerateOpen(false)}>
+                    <button
+                        type="button"
+                        className="flex h-16 w-full cursor-pointer items-center gap-3 rounded-2xl px-3 text-left transition"
+                        style={{ color: theme.node.text, background: generateOpen ? theme.node.fill : "transparent" }}
+                        aria-haspopup="menu"
+                        aria-expanded={generateOpen}
+                        onClick={() => setGenerateOpen((current) => !current)}
+                    >
+                        <span className="grid size-11 shrink-0 place-items-center rounded-xl" style={{ background: theme.node.fill, color: theme.node.muted }}>
+                            <Sparkles className="size-5" />
+                        </span>
+                        <span className="min-w-0 flex-1">
+                            <span className="flex items-center gap-2 text-base font-semibold leading-5">创建节点</span>
+                            <span className="mt-1 block truncate text-sm" style={{ color: theme.node.muted }}>文本、图片、视频</span>
+                        </span>
+                        <ChevronRight className="size-4 shrink-0" style={{ color: theme.node.muted }} />
+                    </button>
+                    {generateOpen ? (
+                        <div
+                            className="absolute left-full top-0 z-10 w-[280px] pl-2"
+                            role="menu"
+                        >
+                            <div className={`grid gap-1 rounded-[18px] border p-3 shadow-2xl ${CANVAS_GLASS_BACKDROP_CLASS}`} style={canvasGlassPanelSurface(colorTheme)} onPointerDown={(event) => event.stopPropagation()}>
+                                <ConnectionCreateOption theme={theme} icon={<Type className="size-5" />} title="文本生成" onClick={() => onCreate(CanvasNodeType.Text)} />
+                                <ConnectionCreateOption theme={theme} icon={<ImageIcon className="size-5" />} title="图片生成" onClick={() => onCreate(CanvasNodeType.Image)} />
+                                <ConnectionCreateOption theme={theme} icon={<Video className="size-5" />} title="视频生成" onClick={() => onCreate(CanvasNodeType.Video)} />
+                            </div>
+                        </div>
+                    ) : null}
+                </div>
                 <ConnectionCreateOption theme={theme} icon={<Music2 className="size-5" />} title="音频参考" onClick={() => onCreate(CanvasNodeType.Audio)} />
                 <ConnectionCreateOption theme={theme} icon={<Globe2 className="size-5" />} title="全景图" description="文生全景、图生全景" onClick={() => onCreate(CanvasNodeType.Panorama)} />
                 <ConnectionCreateOption theme={theme} icon={<Layers3 className="size-5" />} title="3D 导演台" description="3D场景、角色、机位" onClick={() => onCreate(CanvasNodeType.Director)} />
@@ -358,7 +389,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
     const { message } = App.useApp();
     const authReady = useUserStore((state) => state.isReady);
     const authUser = useUserStore((state) => state.user);
-    const router = useRouter();
+    const navigate = useNavigate();
     const containerRef = useRef<HTMLDivElement>(null);
     const imageInputRef = useRef<HTMLInputElement>(null);
     const assetInsertPositionRef = useRef<Position | null>(null);
@@ -420,6 +451,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
     const [viewport, setViewport] = useState<ViewportTransform>({ x: 0, y: 0, k: 1 });
     const [canvasTool, setCanvasTool] = useState<"select" | "pan">("select");
     const [size, setSize] = useState({ width: 1200, height: 720 });
+    const [miniMapOpen, setMiniMapOpen] = useState(true);
     const [selectedNodeIds, setSelectedNodeIds] = useState<Set<string>>(new Set());
     const [agentReferenceNodeClick, setAgentReferenceNodeClick] = useState<{ nodeId: string | null; version: number }>({ nodeId: null, version: 0 });
     const [selectedConnectionId, setSelectedConnectionId] = useState<string | null>(null);
@@ -681,10 +713,10 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
         if (!authReady) return;
         if (!authUser) {
             message.warning(LOGIN_REQUIRED_MESSAGE);
-            router.replace("/canvas");
+            navigate("/canvas", { replace: true });
             return;
         }
-    }, [authReady, authUser, message, router]);
+    }, [authReady, authUser, message, navigate]);
 
     useEffect(() => {
         if (!hydrated || !authReady || !authUser) return;
@@ -694,7 +726,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
         consumedAgentRequestProjectRef.current = null;
         const project = openProject(projectId);
         if (!project) {
-            router.replace("/canvas");
+            navigate("/canvas", { replace: true });
             return;
         }
 
@@ -751,7 +783,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
             setProjectLoaded(true);
         };
         void restore();
-    }, [authReady, authUser, hydrated, openProject, projectId, router]);
+    }, [authReady, authUser, hydrated, openProject, projectId, navigate]);
 
     useEffect(() => {
         if (!projectLoaded) return;
@@ -1098,6 +1130,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
         return nodes.filter((node) => !isHiddenBatchChild(node, nodes, collapsingBatchIds) && node.position.x + node.width > viewLeft && node.position.x < viewRight && node.position.y + node.height > viewTop && node.position.y < viewBottom);
     }, [collapsingBatchIds, nodes, size.height, size.width, viewport?.k, viewport?.x, viewport?.y]);
     const visibleNodeIds = useMemo(() => new Set(visibleNodes.map((node) => node.id)), [visibleNodes]);
+    const minimapNodes = useMemo(() => nodes.filter((node) => !isHiddenBatchChild(node, nodes, collapsingBatchIds)), [collapsingBatchIds, nodes]);
 
     const nodeById = useMemo(() => new Map(nodes.map((node) => [node.id, node])), [nodes]);
     const toolbarNode = toolbarNodeId ? nodeById.get(toolbarNodeId) || null : null;
@@ -1723,6 +1756,32 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
         setContextMenu(null);
     }, [size.height, size.width]);
 
+    const fitCanvasContent = useCallback(() => {
+        const currentNodes = nodesRef.current.filter((node) => !isHiddenBatchChild(node, nodesRef.current));
+        if (!currentNodes.length) {
+            resetViewport();
+            return;
+        }
+        let minX = Infinity;
+        let minY = Infinity;
+        let maxX = -Infinity;
+        let maxY = -Infinity;
+        for (const node of currentNodes) {
+            minX = Math.min(minX, node.position.x);
+            minY = Math.min(minY, node.position.y);
+            maxX = Math.max(maxX, node.position.x + node.width);
+            maxY = Math.max(maxY, node.position.y + node.height);
+        }
+        const padding = 80;
+        const contentWidth = Math.max(maxX - minX + padding * 2, 1);
+        const contentHeight = Math.max(maxY - minY + padding * 2, 1);
+        const k = Math.min(Math.max(Math.min(size.width / contentWidth, size.height / contentHeight), 0.05), 2);
+        const centerX = (minX + maxX) / 2;
+        const centerY = (minY + maxY) / 2;
+        setViewport({ x: size.width / 2 - centerX * k, y: size.height / 2 - centerY * k, k });
+        setContextMenu(null);
+    }, [resetViewport, size.height, size.width]);
+
     const toggleSidePanelTab = useCallback((tab: CanvasFloatingNavTab) => {
         if (sidePanel.open && sidePanelTab === tab) {
             setSidePanel((current) => ({ ...current, open: false }));
@@ -1854,14 +1913,14 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
 
     const createAndOpenProject = useCallback(() => {
         const id = createProject(`没烦恼创作 ${useCanvasStore.getState().projects.length + 1}`);
-        router.push(`/canvas/${id}`);
-    }, [createProject, router]);
+        navigate(`/canvas/${id}`);
+    }, [createProject, navigate]);
 
     const deleteCurrentProject = useCallback(() => {
         deleteProjects([projectId]);
         cleanupAssetImages();
-        router.push("/canvas");
-    }, [cleanupAssetImages, deleteProjects, projectId, router]);
+        navigate("/canvas");
+    }, [cleanupAssetImages, deleteProjects, projectId, navigate]);
 
     const handleCanvasMouseDown = useCallback(
         (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -3949,8 +4008,8 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                     onCancelTitleEditing={() => setTitleEditing(false)}
                     canUndo={historyState.canUndo}
                     canRedo={historyState.canRedo}
-                    onHome={() => router.push("/")}
-                    onProjects={() => router.push("/canvas")}
+                    onHome={() => navigate("/")}
+                    onProjects={() => navigate("/canvas")}
                     onCreateProject={createAndOpenProject}
                     onDeleteProject={deleteCurrentProject}
                     onImportImage={() => handleUploadRequest()}
@@ -3968,15 +4027,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                 <CanvasFloatingNav
                     activeTab={sidePanelTab}
                     panelOpen={sidePanel.open}
-                    hideNodeConnections={hideNodeConnections}
-                    backgroundMode={backgroundMode}
-                    showImageInfo={showImageInfo}
                     onSelectTab={toggleSidePanelTab}
-                    onResetView={resetViewport}
-                    onOpenShortcuts={() => setShortcutsOpen(true)}
-                    onHideNodeConnectionsChange={setHideNodeConnections}
-                    onBackgroundModeChange={setBackgroundMode}
-                    onShowImageInfoChange={setShowImageInfo}
                 />
 
                 <CanvasSidePanel
@@ -4116,6 +4167,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                                             setNodeImageSettingsOpen(open);
                                             if (open) setToolbarNodeId(null);
                                         }}
+                                        onClose={() => setDialogNodeId(null)}
                                     />
                                 )
                             }
@@ -4209,7 +4261,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                     </div>
                 ) : null}
 
-                {referencePickerNodeId ? <button type="button" className="absolute left-1/2 top-4 z-[90] -translate-x-1/2 rounded-full border px-4 py-2 text-sm font-medium shadow-lg backdrop-blur" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border }} onClick={exitNodeReferenceSelection}>从画布选择参考 · ESC 返回输入框</button> : null}
+                {referencePickerNodeId ? <button type="button" className={`absolute left-1/2 top-4 z-[90] -translate-x-1/2 rounded-full border px-4 py-2 text-sm font-medium shadow-lg ${CANVAS_GLASS_BACKDROP_CLASS}`} style={{ ...canvasGlassSurface(colorTheme), color: theme.node.text }} onClick={exitNodeReferenceSelection}>从画布选择参考 · ESC 返回输入框</button> : null}
 
                 {openDirectorNode?.type === CanvasNodeType.Director ? (
                     <CanvasDirector
@@ -4280,7 +4332,34 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                     onCanvasToolChange={setCanvasTool}
                 />
 
-                <CanvasZoomControls scale={viewport.k} onScaleChange={setZoomScale} />
+                <CanvasZoomControls
+                    scale={viewport.k}
+                    onScaleChange={setZoomScale}
+                    onFitContent={fitCanvasContent}
+                    isMiniMapOpen={miniMapOpen}
+                    onToggleMiniMap={() => setMiniMapOpen((current) => !current)}
+                    hideNodeConnections={hideNodeConnections}
+                    onHideNodeConnectionsChange={setHideNodeConnections}
+                    backgroundMode={backgroundMode}
+                    showImageInfo={showImageInfo}
+                    onResetView={resetViewport}
+                    onOpenShortcuts={() => setShortcutsOpen(true)}
+                    onBackgroundModeChange={setBackgroundMode}
+                    onShowImageInfoChange={setShowImageInfo}
+                />
+
+                {miniMapOpen ? (
+                    <CanvasMinimap
+                        nodes={minimapNodes}
+                        viewport={viewport}
+                        viewportSize={size}
+                        onViewportPreviewChange={setViewport}
+                        onViewportChange={(next) => {
+                            setViewport(next);
+                            setContextMenu(null);
+                        }}
+                    />
+                ) : null}
 
                 {contextMenu ? (
                     <CanvasNodeContextMenu
@@ -4333,8 +4412,8 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
 
                 {pendingPanoramaImport ? (
                     <div
-                        className="fixed left-1/2 top-1/2 z-[130] w-56 -translate-x-1/2 -translate-y-1/2 overflow-hidden rounded-lg border shadow-xl backdrop-blur"
-                        style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border }}
+                        className={`fixed left-1/2 top-1/2 z-[130] w-56 -translate-x-1/2 -translate-y-1/2 overflow-hidden rounded-lg border shadow-xl ${CANVAS_GLASS_BACKDROP_CLASS}`}
+                        style={canvasGlassSurface(colorTheme)}
                         onMouseDown={(event) => event.stopPropagation()}
                         onPointerDown={(event) => event.stopPropagation()}
                     >
@@ -4685,7 +4764,9 @@ function FullscreenPreview({ src, alt, isVideo, isPanorama, proxyGeneratedPanora
             ) : null}
             {isPanorama ? (
                 <div className="h-[85vh] w-[85vw] supports-[height:round(1px,1px)]:h-[round(85vh,1px)] supports-[height:round(1px,1px)]:w-[round(85vw,1px)] overflow-hidden rounded-2xl shadow-[0_24px_72px_rgba(0,0,0,0.4)]" onClick={(event) => event.stopPropagation()}>
-                    <CanvasPanoramaViewer src={src} alt={alt} proxyGeneratedPanorama={proxyGeneratedPanorama} immersive />
+                    <Suspense fallback={null}>
+                        <CanvasPanoramaViewer src={src} alt={alt} proxyGeneratedPanorama={proxyGeneratedPanorama} immersive />
+                    </Suspense>
                 </div>
             ) : isVideo ? (
                 <div
@@ -4927,8 +5008,8 @@ function CanvasTopBar({
                             <span className="h-6 w-px" style={{ background: theme.toolbar.border }} />
                             <Button
                                 type="text"
-                                className="!h-10 !rounded-xl !px-3 !font-medium"
-                                style={{ background: theme.toolbar.panel, color: theme.node.text, boxShadow: "0 10px 30px rgba(24,24,27,.10)" }}
+                                className={`!h-10 !rounded-xl !px-3 !font-medium ${CANVAS_GLASS_BACKDROP_CLASS}`}
+                                style={{ ...canvasGlassSurface(colorTheme), color: theme.node.text }}
                                 icon={<Bot className="size-4" />}
                                 onClick={onExpandAssistant}
                             >

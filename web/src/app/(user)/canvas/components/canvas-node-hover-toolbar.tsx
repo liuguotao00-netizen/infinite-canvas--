@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { App, Modal, Segmented, Tooltip } from "antd";
 import { Download, Ellipsis, FolderPlus, Image as ImageIcon, Info, MessageSquare, Minus, Music2, Plus, RefreshCw, Scissors, Settings2, Trash2, Upload, Video } from "lucide-react";
 
-import { canvasThemes } from "@/lib/canvas-theme";
+import { canvasGlassSurface, CANVAS_GLASS_BACKDROP_CLASS, canvasThemes } from "@/lib/canvas-theme";
 import { formatBytes, getDataUrlByteSize } from "@/lib/image-utils";
 import { useCopyText } from "@/hooks/use-copy-text";
 import { useThemeStore } from "@/stores/use-theme-store";
@@ -123,7 +123,8 @@ export function CanvasNodeHoverToolbar({
         setImageToolSettingsOpen(false);
     }, [node?.id]);
 
-    const theme = canvasThemes[useThemeStore((state) => state.theme)];
+    const colorTheme = useThemeStore((state) => state.theme);
+    const theme = canvasThemes[colorTheme];
 
     if (!node) return null;
 
@@ -224,13 +225,12 @@ export function CanvasNodeHoverToolbar({
     return (
         <>
             <div
-                className="absolute z-[70] flex flex-wrap -translate-x-1/2 -translate-y-full items-center justify-center gap-x-2 overflow-visible rounded-xl border px-2 text-[13px] shadow-[0_8px_28px_rgba(0,0,0,.12)] dark:shadow-[0_8px_28px_rgba(0,0,0,.28)]"
+                className={`absolute z-[70] flex flex-wrap -translate-x-1/2 -translate-y-full items-center justify-center gap-x-2 overflow-visible rounded-xl border px-2 text-[13px] shadow-[0_8px_28px_rgba(0,0,0,.12)] dark:shadow-[0_8px_28px_rgba(0,0,0,.28)] ${CANVAS_GLASS_BACKDROP_CLASS}`}
                 style={{
                     left,
                     top,
                     maxWidth: "min(800px, calc(100vw - 32px))",
-                    background: theme.toolbar.panel,
-                    borderColor: theme.toolbar.border,
+                    ...canvasGlassSurface(colorTheme),
                     color: theme.node.text,
                 }}
                 onMouseEnter={() => onKeep(node.id)}

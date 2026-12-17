@@ -4,7 +4,7 @@ import { useMemo, useState, type ReactNode } from "react";
 import { ArrowUp, Brain, FolderOpen, ImageIcon, Menu, Square, Upload, Video } from "lucide-react";
 import { Button, Dropdown, Popover, Progress, Tooltip } from "antd";
 
-import { canvasThemes } from "@/lib/canvas-theme";
+import { canvasGlassOverlayStyle, canvasGlassPanelSurface, CANVAS_GLASS_BACKDROP_CLASS, canvasThemes } from "@/lib/canvas-theme";
 import { useEffectiveConfig } from "@/stores/use-config-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { CanvasNodeType, type CanvasAgentConfig, type CanvasAgentContextUsage, type CanvasAgentSkillSelection, type CanvasAssistantReference } from "../types";
@@ -60,7 +60,8 @@ export function CanvasAssistantComposer({
     onOpenAssets,
     onPasteImage,
 }: CanvasAssistantComposerProps) {
-    const theme = canvasThemes[useThemeStore((state) => state.theme)];
+    const colorTheme = useThemeStore((state) => state.theme);
+    const theme = canvasThemes[colorTheme];
     const effectiveConfig = useEffectiveConfig();
     const reasoningEnabled = agentConfig.textReasoningEnabled === true;
     const [contextOpen, setContextOpen] = useState(false);
@@ -88,7 +89,7 @@ export function CanvasAssistantComposer({
 
     return (
         <div className="px-2 pb-2" onWheelCapture={(event) => event.stopPropagation()}>
-            <div className="rounded-2xl border px-3 pb-3 pt-3" style={{ background: theme.toolbar.panel, borderColor: theme.node.stroke }}>
+            <div className={`rounded-2xl border px-3 pb-3 pt-3 ${CANVAS_GLASS_BACKDROP_CLASS}`} style={canvasGlassPanelSurface(colorTheme)}>
                 <CanvasPromptChipInput
                     value={prompt}
                     references={promptReferences}
@@ -164,7 +165,7 @@ export function CanvasAssistantComposer({
                             arrow={false}
                             open={contextOpen}
                             onOpenChange={setContextOpen}
-                            styles={{ container: { padding: 0, background: theme.toolbar.panel, border: "1px solid " + theme.node.stroke, borderRadius: 16 } }}
+                            styles={{ container: { padding: 0, ...canvasGlassOverlayStyle(colorTheme), borderRadius: 16 } }}
                             content={
                                 <div data-canvas-no-zoom tabIndex={-1} className="w-[348px] p-4 text-xs leading-5 outline-none" style={{ color: theme.node.muted }}>
                                     <div className="opacity-65">当前会话 · 上下文{codexMode ? "窗口" : "预算"}占用</div>

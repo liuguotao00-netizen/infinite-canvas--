@@ -5,7 +5,7 @@ import type { CSSProperties, KeyboardEvent, MouseEvent, PointerEvent, ReactNode 
 import { Button, Image } from "antd";
 import { FileText, Image as ImageIcon, Music2, Video, X } from "lucide-react";
 
-import { canvasThemes } from "@/lib/canvas-theme";
+import { canvasGlassPanelSurface, CANVAS_GLASS_BACKDROP_CLASS, canvasThemes } from "@/lib/canvas-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { NodeGenerationInput } from "./canvas-node-generation";
 
@@ -28,7 +28,8 @@ type MentionState = {
 export const CONFIG_REFERENCE_PATTERN = /@\[node:([^\]]+)\]/g;
 
 export function CanvasConfigComposer({ value, inputs, children, onChange, onClose }: CanvasConfigComposerProps) {
-    const theme = canvasThemes[useThemeStore((state) => state.theme)];
+    const colorTheme = useThemeStore((state) => state.theme);
+    const theme = canvasThemes[colorTheme];
     const editorRef = useRef<HTMLDivElement>(null);
     const composingRef = useRef(false);
     const [mention, setMention] = useState<MentionState | null>(null);
@@ -121,8 +122,8 @@ export function CanvasConfigComposer({ value, inputs, children, onChange, onClos
     return (
         <div
             data-canvas-no-zoom
-            className="rounded-2xl border p-3 shadow-2xl backdrop-blur"
-            style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
+            className={`rounded-2xl border p-3 shadow-2xl ${CANVAS_GLASS_BACKDROP_CLASS}`}
+            style={canvasGlassPanelSurface(colorTheme)}
             onMouseDown={stopCanvasInteraction}
             onPointerDown={stopCanvasInteraction}
             onWheel={(event) => event.stopPropagation()}
@@ -219,7 +220,7 @@ function MentionMenu({ inputs, allInputs, activeIndex, theme, onSelect }: { inpu
     };
 
     return (
-        <div className="absolute z-[90] max-h-56 w-64 overflow-y-auto rounded-xl border p-1 shadow-2xl" style={{ left: "var(--mention-left)", top: "var(--mention-top)", background: theme.toolbar.panel, borderColor: theme.toolbar.border }}>
+        <div className={`absolute z-[90] max-h-56 w-64 overflow-y-auto rounded-xl border p-1 shadow-2xl ${CANVAS_GLASS_BACKDROP_CLASS}`} style={{ left: "var(--mention-left)", top: "var(--mention-top)", background: theme.toolbar.glass, borderColor: theme.toolbar.glassBorder }}>
             {inputs.map((input, index) => (
                 <button
                     key={input.nodeId}
@@ -404,5 +405,5 @@ function resourceLabel(input: NodeGenerationInput, inputs: NodeGenerationInput[]
 }
 
 function chipStyle(theme: (typeof canvasThemes)[keyof typeof canvasThemes]): CSSProperties {
-    return { background: theme.toolbar.panel, borderColor: theme.node.stroke, color: theme.node.text };
+    return { background: theme.toolbar.glass, borderColor: theme.toolbar.glassBorder, color: theme.node.text };
 }
