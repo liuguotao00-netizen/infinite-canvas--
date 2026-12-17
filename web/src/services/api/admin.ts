@@ -636,7 +636,6 @@ export type AdminStorageProvider = {
 export type AdminPrivateSettings = {
     channels: AdminModelChannel[];
     aiLog: {
-        localDirectReportEnabled: boolean;
         cleanup: {
             enabled: boolean;
             retentionDays: number;
@@ -705,6 +704,7 @@ export type AdminAICallLog = {
     id: string;
     userId: string;
     userDisplayName: string;
+    taskId?: string;
     endpoint: string;
     method: string;
     model: string;

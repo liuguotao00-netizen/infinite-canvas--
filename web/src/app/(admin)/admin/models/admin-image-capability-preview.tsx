@@ -23,7 +23,7 @@ function PreviewPill({ selected, theme, children }: { selected: boolean; theme: 
 
 function formatOption(field: ImageParameter, value: unknown) {
     if (value === "auto") {
-        if (field.name === "size") return "自动尺寸";
+        if (field.name === "size") return "自动";
         if (field.name === "quality") return "自动质量";
         return "自动";
     }

@@ -68,7 +68,6 @@ export function normalizePrivateSetting(setting: Partial<AdminSettings["private"
     return {
         channels: (setting.channels || []).map(normalizeChannel),
         aiLog: {
-            localDirectReportEnabled: setting.aiLog?.localDirectReportEnabled === true,
             cleanup: {
                 enabled: setting.aiLog?.cleanup?.enabled === true,
                 retentionDays: Number(setting.aiLog?.cleanup?.retentionDays) || 14,

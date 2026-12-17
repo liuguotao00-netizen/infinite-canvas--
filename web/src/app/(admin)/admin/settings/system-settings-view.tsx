@@ -19,7 +19,6 @@ type SavingKey =
     | "allowRegister"
     | "termsUrl"
     | "privacyUrl"
-    | "localDirectReportEnabled"
     | "cleanupEnabled"
     | "retentionDays"
     | "cron"
@@ -130,7 +129,6 @@ export function SystemSettingsView() {
     };
 
     const patchAiLog = (patch: {
-        localDirectReportEnabled?: boolean;
         cleanup?: Partial<AdminSettings["private"]["aiLog"]["cleanup"]>;
     }) => {
         if (!settings) return settings;
@@ -223,7 +221,6 @@ type LoadedProps = {
     persist: (key: Exclude<SavingKey, null>, next: AdminSettings, successMessage: string) => Promise<void>;
     patchPublicAuth: (patch: Partial<AdminSettings["public"]["auth"]>) => AdminSettings | null;
     patchAiLog: (patch: {
-        localDirectReportEnabled?: boolean;
         cleanup?: Partial<AdminSettings["private"]["aiLog"]["cleanup"]>;
     }) => AdminSettings | null;
     onRefresh: () => void;
@@ -472,34 +469,10 @@ function SystemSettingsLoaded({
                     </span>
                     <div className="aas-section-copy">
                         <h2 id="aas-ailog">4. AI 调用日志</h2>
-                        <p>控制本地直连日志上报与按天清理策略。开关立即生效，保留天数与 Cron 失焦后保存。</p>
+                        <p>控制日志按天清理策略。保留天数与 Cron 失焦后保存。</p>
                     </div>
                     <StatusBadge label={settings.private.aiLog.cleanup.enabled ? "清理已开启" : "清理已关闭"} tone={settings.private.aiLog.cleanup.enabled ? "success" : "neutral"} />
                 </header>
-                <div className="aas-policy">
-                    <div className="aas-policy-main">
-                        <div className="aas-policy-copy">
-                            <div className="aas-policy-title">
-                                <strong>本地直连日志上报</strong>
-                                <StatusBadge label="切换即保存" tone="info" />
-                            </div>
-                            <p>关闭后本地直连不上报；云端渠道仍默认记录。</p>
-                        </div>
-                    </div>
-                    <div className="aas-policy-control">
-                        <Switch
-                            checked={settings.private.aiLog.localDirectReportEnabled === true}
-                            loading={savingKey === "localDirectReportEnabled"}
-                            disabled={anyBusy || refreshing}
-                            onChange={(checked) => {
-                                const next = patchAiLog({ localDirectReportEnabled: checked });
-                                if (!next) return;
-                                setSettings(next);
-                                void persist("localDirectReportEnabled", next, checked ? "已开启本地直连日志上报" : "已关闭本地直连日志上报");
-                            }}
-                        />
-                    </div>
-                </div>
                 <div className="aas-policy">
                     <div className="aas-policy-main">
                         <div className="aas-policy-copy">

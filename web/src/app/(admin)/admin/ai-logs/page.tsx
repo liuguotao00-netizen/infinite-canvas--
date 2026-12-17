@@ -1,10 +1,10 @@
 "use client";
 
 import { DeleteOutlined, EyeOutlined, ReloadOutlined, SearchOutlined } from "@ant-design/icons";
-import { App, Button, Card, Flex, Form, Input, InputNumber, Modal, Space, Switch, Table, Tag, Typography } from "antd";
+import { App, Button, Card, Flex, Form, Input, InputNumber, Modal, Space, Table, Tag, Typography } from "antd";
 import { useEffect, useMemo, useState } from "react";
 
-import { deleteAdminAICallLogs, fetchAdminAICallLogs, fetchAdminSettings, saveAdminSettings, type AdminAICallLog } from "@/services/api/admin";
+import { deleteAdminAICallLogs, fetchAdminAICallLogs, type AdminAICallLog } from "@/services/api/admin";
 import { useUserStore } from "@/stores/use-user-store";
 
 export default function AdminAICallLogsPage() {
@@ -19,8 +19,6 @@ export default function AdminAICallLogsPage() {
     const [clearDays, setClearDays] = useState(7);
     const [clearing, setClearing] = useState(false);
     const [detail, setDetail] = useState<{ title: string; value: string } | null>(null);
-    const [localDirectReportEnabled, setLocalDirectReportEnabled] = useState(false);
-    const [savingLocalDirectReport, setSavingLocalDirectReport] = useState(false);
 
     const loadLogs = async (nextKeyword = keyword) => {
         if (!token) return;
@@ -40,13 +38,6 @@ export default function AdminAICallLogsPage() {
         void loadLogs();
     }, [token, page, pageSize]);
 
-    useEffect(() => {
-        if (!token) return;
-        fetchAdminSettings(token)
-            .then((settings) => setLocalDirectReportEnabled(settings.private.aiLog?.localDirectReportEnabled === true))
-            .catch(() => undefined);
-    }, [token]);
-
     const clearLogs = async () => {
         if (!token) return;
         setClearing(true);
@@ -62,36 +53,12 @@ export default function AdminAICallLogsPage() {
         }
     };
 
-    const updateLocalDirectReport = async (checked: boolean) => {
-        if (!token) return;
-        const previous = localDirectReportEnabled;
-        setLocalDirectReportEnabled(checked);
-        setSavingLocalDirectReport(true);
-        try {
-            const settings = await fetchAdminSettings(token);
-            await saveAdminSettings(token, {
-                ...settings,
-                private: {
-                    ...settings.private,
-                    aiLog: {
-                        ...settings.private.aiLog,
-                        localDirectReportEnabled: checked,
-                    },
-                },
-            });
-            message.success(checked ? "已开启本地直连日志上报" : "已关闭本地直连日志上报");
-        } catch (error) {
-            setLocalDirectReportEnabled(previous);
-            message.error(error instanceof Error ? error.message : "保存本地直连日志设置失败");
-        } finally {
-            setSavingLocalDirectReport(false);
-        }
-    };
-
     const columns = useMemo(
         () => [
             { title: "时间", dataIndex: "createdAt", width: 170, render: (value: string) => formatTime(value) },
             { title: "用户", dataIndex: "userDisplayName", width: 150, render: (_: string, item: AdminAICallLog) => item.userDisplayName || item.userId || "-" },
+            { title: "任务", dataIndex: "taskId", width: 150, ellipsis: true, render: (value?: string) => value || "-" },
+            { title: "类型", dataIndex: "requestKind", width: 90, render: (value?: string) => formatRequestKind(value) },
             { title: "接口", dataIndex: "endpoint", width: 170 },
             { title: "模型", dataIndex: "model", width: 180, ellipsis: true },
             { title: "渠道", dataIndex: "channelName", width: 150, ellipsis: true, render: (_: string, item: AdminAICallLog) => item.channelName || item.channelId || "-" },
@@ -147,10 +114,6 @@ export default function AdminAICallLogsPage() {
                             <Button icon={<ReloadOutlined />} onClick={() => { setKeyword(""); if (page === 1) void loadLogs(""); else setPage(1); }}>
                                 重置
                             </Button>
-                            <div className="flex h-8 items-center gap-2 rounded-md border border-zinc-200 px-3 dark:border-zinc-800">
-                                <Typography.Text className="whitespace-nowrap text-sm">本地直连日志</Typography.Text>
-                                <Switch size="small" checked={localDirectReportEnabled} loading={savingLocalDirectReport} onChange={(checked) => void updateLocalDirectReport(checked)} />
-                            </div>
                             <div className="flex h-8 items-center gap-2">
                                 <Typography.Text className="whitespace-nowrap text-sm">清理超过</Typography.Text>
                                 <InputNumber min={1} value={clearDays} className="!w-24" onChange={(value) => setClearDays(Number(value) || 7)} />
@@ -194,6 +157,23 @@ function LogBlock({ value }: { value: string }) {
     return (
         <pre className="max-h-[72vh] whitespace-pre-wrap break-words overflow-auto rounded-lg border border-zinc-200 bg-zinc-50 p-3 text-xs leading-5 text-zinc-700 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-200">{value || "-"}</pre>
     );
+}
+
+function formatRequestKind(value?: string) {
+    switch ((value || "").trim().toLowerCase()) {
+        case "create":
+            return "创建";
+        case "poll":
+            return "轮询";
+        case "download":
+            return "下载";
+        case "upload":
+            return "上传";
+        case "cancel":
+            return "取消";
+        default:
+            return value || "-";
+    }
 }
 
 function formatTime(value: string) {
