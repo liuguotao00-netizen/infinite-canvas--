@@ -6,6 +6,7 @@ import { nanoid } from "nanoid";
 
 import { collectGenerationLogStorageKeys, listGenerationLogStorageKeys } from "@/lib/asset-storage-refs";
 import { parseAssetRecord } from "@/lib/asset-record";
+import type { AssetGenerationInfo } from "@/lib/asset-generation";
 import { parseAssetStorageDocumentRecovering, rebaseAssetSnapshot, serializeAssetStorageDocument, type AssetStorageDocument } from "@/lib/asset-storage-revision";
 import { localForageStorageForScope } from "@/lib/localforage-storage";
 import { getActiveUserScope } from "@/lib/user-scope";
@@ -41,6 +42,7 @@ type AssetBase<T extends AssetKind> = {
     status?: AssetStatus;
     source?: string;
     note?: string;
+    generation?: AssetGenerationInfo;
     createdAt: string;
     updatedAt: string;
     metadata?: Record<string, unknown>;
@@ -193,7 +195,8 @@ async function normalizePersistedAsset(asset: Asset): Promise<Asset> {
     const resourceId = resourceIdFromStorageKey(storageKey);
     if (resourceId) {
         const url = resourceFileUrl(resourceId);
-        if (asset.kind === "video" || asset.kind === "audio") return { ...asset, data: { ...asset.data, url } };
+        if (asset.kind === "video") return { ...asset, data: { ...asset.data, url } };
+        if (asset.kind === "audio") return { ...asset, data: { ...asset.data, url } };
         if (asset.kind === "image") {
             return {
                 ...asset,

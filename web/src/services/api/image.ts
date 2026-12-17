@@ -2,9 +2,10 @@ import axios from "axios";
 import { isMimoChannel, mimoModels } from "@/lib/mimo-tts";
 import { LOGIN_REQUIRED_MESSAGE, requireGenerationAuth, usesAccountProxy } from "@/lib/auth-gate";
 import { materializeImageOutputs } from "@/services/generation-task-assets";
+import { buildAssetGenerationInfo, sanitizeAssetGenerationInfo, type AssetGenerationInfo } from "@/lib/asset-generation";
 import type { UploadedImage } from "@/services/image-storage";
 import { channelModelsAuthErrorMessage, fetchChannelModelsViaBackend } from "@/services/api/channel-models-user";
-import { buildApiUrl, channelIdForActiveModel, isGeminiLikeChannel, localChannelForActiveModel, resolveChannelMode, withResolvedChannelMode, type AiConfig, type LocalModelChannel } from "@/stores/use-config-store";
+import { buildApiUrl, channelIdForActiveModel, isGeminiLikeChannel, localChannelForActiveModel, withResolvedChannelMode, type AiConfig, type LocalModelChannel } from "@/stores/use-config-store";
 import { useUserStore } from "@/stores/use-user-store";
 import type { ReferenceImage } from "@/types/image";
 import { nanoid } from "nanoid";
@@ -44,6 +45,7 @@ export type CanvasImageTask = {
     createdAt?: string;
     completedAt?: string;
     error?: { message?: string } | string;
+    generation?: AssetGenerationInfo;
 };
 
 export { generationTaskErrorMessage as canvasImageTaskErrorMessage };
@@ -61,7 +63,7 @@ function normalizeCanvasImageTask(task: CanvasImageTask): CanvasImageTask {
     if (!error) return task;
     return { ...task, error };
 }
-export type CanvasImageTaskOptions = { nodeId?: string; source?: "canvas" | "image-workbench" | "workflow"; sourceId?: string; clientTaskId?: string; signal?: AbortSignal; onServerTask?: () => void; mask?: ReferenceImage };
+export type CanvasImageTaskOptions = { nodeId?: string; source?: "canvas" | "image-workbench" | "workflow"; sourceId?: string; clientTaskId?: string; signal?: AbortSignal; onServerTask?: () => void; mask?: ReferenceImage; generation?: AssetGenerationInfo };
 
 export class ImageRequestError extends Error {
     detail?: string;
@@ -190,8 +192,9 @@ export function imageTaskMediaURLs(task: Pick<CanvasImageTask, "outputs" | "resu
     return mediaFromGenerationTask(task, "image").urls;
 }
 
-function canvasImageTaskFromGeneration(task: GenerationTask): CanvasImageTask {
+function canvasImageTaskFromGeneration(task: GenerationTask, generation?: AssetGenerationInfo): CanvasImageTask {
     const media = mediaFromGenerationTask(task, "image");
+    const normalized = sanitizeAssetGenerationInfo(generation);
     return {
         id: task.id,
         source: task.source,
@@ -213,6 +216,7 @@ function canvasImageTaskFromGeneration(task: GenerationTask): CanvasImageTask {
         createdAt: task.createdAt,
         completedAt: task.completedAt,
         error: task.error,
+        ...(normalized ? { generation: normalized } : {}),
     };
 }
 
@@ -244,12 +248,14 @@ async function waitForCanvasImageTask(task: CanvasImageTask, signal?: AbortSigna
         if (IMAGE_TASK_DONE.has(status)) return current;
         if (Date.now() - started > IMAGE_REQUEST_TIMEOUT_SECONDS * 1000) throw new ImageRequestError("图片任务超时", current);
         await new Promise((resolve) => setTimeout(resolve, 2000));
-        current = await pollCanvasImageTaskStatus(current.id, signal);
+        const generation = current.generation;
+        const next = await pollCanvasImageTaskStatus(current.id, signal);
+        current = generation ? { ...next, generation } : next;
     }
 }
 
 async function requestAccountImages(config: AiConfig & { seedIndex?: number; seedCount?: number }, prompt: string, references: ReferenceImage[], signal?: AbortSignal) {
-    const task = await createCanvasImageTask(config, prompt, references, { signal });
+    const task = await createCanvasImageTask(config, prompt, references, { signal, generation: buildAssetGenerationInfo(config) });
     if (!task.id) throw new ImageRequestError("图片任务没有返回 ID", task);
     return imagesFromCanvasTask(await waitForCanvasImageTask(task, signal));
 }
@@ -289,6 +295,7 @@ export function canvasImageGenerationTask(task: CanvasImageTask) {
               mediaType: "image" as const,
               providerArtifactRef: item.storageKey,
           }));
+    const generation = sanitizeAssetGenerationInfo(task.generation);
     return {
         id: task.id,
         status: completed ? "succeeded" : task.status,
@@ -296,20 +303,23 @@ export function canvasImageGenerationTask(task: CanvasImageTask) {
         prompt: task.prompt,
         outputs,
         resultJson: task.resultJson,
+        ...(generation ? { generation } : {}),
         clientContext: task.nodeId ? { nodeId: task.nodeId } : undefined,
     };
 }
 
-async function syncCanvasImageTask(task: CanvasImageTask): Promise<CanvasImageTask> {
+async function syncCanvasImageTask(task: CanvasImageTask, fallbackGeneration?: AssetGenerationInfo): Promise<CanvasImageTask> {
     task = normalizeCanvasImageTask(task);
-    if (!["completed", "complete", "done", "succeeded", "success"].includes((task.status || "").toLowerCase())) return task;
+    const generation = sanitizeAssetGenerationInfo(task.generation) ?? sanitizeAssetGenerationInfo(fallbackGeneration);
+    if (!["completed", "complete", "done", "succeeded", "success"].includes((task.status || "").toLowerCase())) return generation ? { ...task, generation } : task;
     const media = mediaFromGenerationTask(task, "image");
-    if (!media.urls.length || !task.id) return task;
+    if (!media.urls.length || !task.id) return generation ? { ...task, generation } : task;
     const imageStorage = await materializeImageOutputs({
         taskId: task.id,
         prompt: task.prompt,
         token: useUserStore.getState().token || undefined,
         resultJson: task.resultJson,
+        ...(generation ? { generation } : {}),
         outputs: media.media.map((item, index) => {
             const output = task.outputs?.find((candidate) => candidate.outputIndex === index) || task.outputs?.[index];
             return {
@@ -333,7 +343,7 @@ async function syncCanvasImageTask(task: CanvasImageTask): Promise<CanvasImageTa
         providerArtifactRef: image.storageKey,
         materializedAssetId: image.assetId,
     }));
-    return { ...task, ...(stored ? { storageKey: stored.storageKey, bytes: stored.bytes, mimeType: stored.mimeType, width: stored.width, height: stored.height } : {}), url: syncedUrls[0] || "", imageStorage, outputs };
+    return { ...task, ...(generation ? { generation } : {}), ...(stored ? { storageKey: stored.storageKey, bytes: stored.bytes, mimeType: stored.mimeType, width: stored.width, height: stored.height } : {}), url: syncedUrls[0] || "", imageStorage, outputs };
 }
 
 export async function requestGeneration(config: AiConfig & { seedIndex?: number; seedCount?: number }, prompt: string) {
@@ -362,28 +372,9 @@ export async function createCanvasImageTask(config: AiConfig & { seedIndex?: num
     if (!usesAccountProxy(config)) throw new ImageRequestError(LOGIN_REQUIRED_MESSAGE, null);
     if (config.imageOutputFormat === "gif" || config.imageOutputFormat === "svg") config = { ...config, streamImages: "" };
     const resolved = withResolvedChannelMode({ ...config, count: "1" });
-    const channelMode = resolveChannelMode(resolved);
     options.signal?.throwIfAborted();
     options.onServerTask?.();
     const { backendProviderConfig, createGenerationTask } = await import("@/services/api/generation-task");
-    const token = useUserStore.getState().token || "";
-    let maxChargeMicrocredits: number | undefined;
-    if (channelMode !== "local") {
-        const { fetchBillingQuoteMicrocredits } = await import("@/hooks/use-billing-quote");
-        const channelId = channelIdForActiveModel(resolved);
-        maxChargeMicrocredits = await fetchBillingQuoteMicrocredits(token, {
-            channelMode,
-            config: resolved,
-            capability: "image",
-            model: resolved.model,
-            channelId,
-            count: 1,
-            size: resolved.size,
-            quality: resolved.quality,
-            imageResolution: resolved.imageResolution,
-        });
-        if (maxChargeMicrocredits == null || maxChargeMicrocredits < 0) throw new ImageRequestError("无法获取有效报价，请检查模型价档后重试", null);
-    }
     const contentRefs = references.filter((item) => item.role !== "mask");
     const maskItem = options.mask || references.find((item) => item.role === "mask");
     const created = await createGenerationTask({
@@ -394,7 +385,6 @@ export async function createCanvasImageTask(config: AiConfig & { seedIndex?: num
         sourceId: options.sourceId || "",
         nodeId: options.nodeId || "",
         clientTaskId: options.clientTaskId || "",
-        ...(maxChargeMicrocredits != null ? { maxChargeMicrocredits } : {}),
         input: {
             mode: "image",
             prompt,
@@ -412,16 +402,18 @@ export async function createCanvasImageTask(config: AiConfig & { seedIndex?: num
         },
     });
     refreshRemoteUser(config);
-    return syncCanvasImageTask(canvasImageTaskFromGeneration(created.task));
+    const generation = sanitizeAssetGenerationInfo(options.generation) ?? buildAssetGenerationInfo({ ...resolved, model: resolved.model });
+    return syncCanvasImageTask(canvasImageTaskFromGeneration(created.task, generation), generation);
 }
 
-export async function pollCanvasImageTaskStatus(taskId: string, signal?: AbortSignal): Promise<CanvasImageTask> {
+export async function pollCanvasImageTaskStatus(taskId: string, signal?: AbortSignal, fallbackGeneration?: AssetGenerationInfo): Promise<CanvasImageTask> {
     const token = useUserStore.getState().token;
-    if (!token) throw new Error(LOGIN_REQUIRED_MESSAGE);
+    if (!token) throw new ImageRequestError(LOGIN_REQUIRED_MESSAGE, null);
     try {
         const { fetchGenerationTask } = await import("@/services/api/generation-task");
         const result = await fetchGenerationTask(taskId, token, signal);
-        return syncCanvasImageTask(canvasImageTaskFromGeneration(result.task));
+        const generation = sanitizeAssetGenerationInfo(fallbackGeneration);
+        return syncCanvasImageTask(canvasImageTaskFromGeneration(result.task, generation), generation);
     } catch (error) {
         if (error instanceof DOMException && error.name === "AbortError") throw error;
         throw new ImageRequestError(error instanceof Error ? error.message : "读取图片任务失败", error);
@@ -525,19 +517,25 @@ export async function listCanvasImageTasks(config: AiConfig, sources: Array<"ima
             ...(sources.length ? { sources } : {}),
             limit: 100,
         });
-        return tasks.map(canvasImageTaskFromGeneration);
+        return tasks.map((task) => canvasImageTaskFromGeneration(task));
     } catch (error) {
         throw new ImageRequestError(error instanceof Error ? error.message : "读取图片任务失败", error);
     }
 }
 
-export async function batchCanvasImageTaskStatus(config: AiConfig, ids: string[]) {
+export async function batchCanvasImageTaskStatus(config: AiConfig, ids: string[], generation?: AssetGenerationInfo | ((taskId: string) => AssetGenerationInfo | undefined)) {
     const taskIds = Array.from(new Set(ids.map((id) => id.trim()).filter(Boolean)));
     if (!usesAccountProxy(config) || !taskIds.length) return [];
     try {
         const { batchGenerationTasks } = await import("@/services/api/generation-task");
         const tasks = await batchGenerationTasks(taskIds);
-        return Promise.all(tasks.map((task) => syncCanvasImageTask(canvasImageTaskFromGeneration(task))));
+        return Promise.all(
+            tasks.map((task) => {
+                const fallback = typeof generation === "function" ? generation(task.id) : generation;
+                const normalized = sanitizeAssetGenerationInfo(fallback);
+                return syncCanvasImageTask(canvasImageTaskFromGeneration(task, normalized), normalized);
+            }),
+        );
     } catch (error) {
         throw new ImageRequestError(error instanceof Error ? error.message : "读取图片任务失败", error);
     }

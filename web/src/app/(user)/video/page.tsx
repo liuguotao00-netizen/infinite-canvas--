@@ -8,6 +8,7 @@ import { AssetPickerModal, type InsertAssetPayload } from "@/app/(user)/canvas/c
 import { PromptSelectDialog } from "@/components/prompts/prompt-select-dialog";
 import { LOGIN_REQUIRED_MESSAGE } from "@/lib/auth-gate";
 import { formatWorkbenchErrorDiagnostics } from "@/lib/workbench-error";
+import { generationFromLog } from "@/lib/asset-generation";
 import { catalogVideoCapability, videoSupportsFrameReferences } from "@/lib/catalog-capability";
 import { boolConfig } from "@/lib/seedance-video";
 import { deleteStoredMedia, downloadRemoteMedia, uploadMediaFile } from "@/services/file-storage";
@@ -985,7 +986,7 @@ export default function VideoPage() {
         const effectKey = materializeEffectKey(taskId, 0);
         const output = result?.task?.outputs?.[0] || log?.task?.outputs?.[0];
         void insertOrReturnAsset({
-            task: { id: taskId, status: "succeeded", prompt, outputs: output ? [output] : undefined },
+            task: { id: taskId, status: "succeeded", prompt, outputs: output ? [output] : undefined, ...(result || log ? { generation: generationFromLog((result || log) as GenerationLog) } : {}) },
             output: {
                 outputIndex: 0,
                 mediaType: "video",
@@ -1287,6 +1288,7 @@ export default function VideoPage() {
                         prompt: log.prompt,
                         uploadToken: context.token,
                         resultJson: storedTask.resultJson,
+                        generation: generationFromLog(nextLog),
                         outputs: storedTask.outputs?.length
                             ? storedTask.outputs
                             : video.storageKey

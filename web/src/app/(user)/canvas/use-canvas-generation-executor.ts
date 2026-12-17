@@ -7,6 +7,7 @@ import { nanoid } from "nanoid";
 import { LOGIN_REQUIRED_MESSAGE } from "@/lib/auth-gate";
 import { imageLayerDecomposition } from "@/lib/catalog-capability";
 import { missingNodeGenerationSpec } from "@/lib/canvas/generation-contract";
+import { generationFromConfig } from "@/lib/asset-generation";
 import { catalogImageProfile } from "@/lib/model-image-capability";
 import { pollCanvasAudioTaskStatus, type CanvasAudioTask } from "@/services/api/audio";
 import { pollCanvasImageTaskStatus, type CanvasImageTask } from "@/services/api/image";
@@ -398,6 +399,7 @@ export function useCanvasGenerationExecutor(input: CanvasGenerationExecutorInput
             const workflowTask = node.metadata?.taskBackend === "workflow" || isWorkflowTaskId(taskId);
             const workflowToken = workflowTask ? useUserStore.getState().token : "";
             const generationConfig = buildGenerationConfig(effectiveConfig, node, "video");
+            const generation = generationFromConfig(generationConfig, Date.now() - (node.metadata?.startedAt || Date.now()));
             if (!taskId || (!workflowTask && !isAiConfigReady(generationConfig, generationConfig.model))) return;
             const controller = new AbortController();
             pollingVideoNodeIdsRef.current.set(node.id, controller);
@@ -413,6 +415,7 @@ export function useCanvasGenerationExecutor(input: CanvasGenerationExecutorInput
                         canvasId: projectId,
                         task,
                         kind: "video",
+                        generation,
                         signal: controller.signal,
                         onError: (error) => {
                             const errorDetails = error instanceof Error ? error.message : "生成结果保存失败";
@@ -431,11 +434,13 @@ export function useCanvasGenerationExecutor(input: CanvasGenerationExecutorInput
             const imageTaskId = node.metadata.imageTaskId;
             const workflowTask = node.metadata.taskBackend === "workflow" || isWorkflowTaskId(imageTaskId);
             const workflowToken = workflowTask ? useUserStore.getState().token : "";
+            const generationConfig = buildGenerationConfig(effectiveConfig, node, "image");
+            const generation = generationFromConfig(generationConfig, Date.now() - (node.metadata?.startedAt || Date.now()));
             const controller = new AbortController();
             pollingImageNodeIdsRef.current.set(node.id, controller);
             void (workflowTask
-                ? getWorkflowTask(workflowToken, imageTaskId, controller.signal).then((task) => workflowImageTask(task, workflowToken))
-                : pollCanvasImageTaskStatus(imageTaskId, controller.signal))
+                ? getWorkflowTask(workflowToken, imageTaskId, controller.signal).then((task) => workflowImageTask(task, workflowToken, generation))
+                : pollCanvasImageTaskStatus(imageTaskId, controller.signal, generation))
                 .then(async (result) => {
                     if (controller.signal.aborted) return;
                     const task = rememberNodeTask(node.metadata?.clientTaskId ? node.id : node.metadata?.primaryImageId || node.id, node.metadata?.clientTaskId || imageTaskId, result);
@@ -445,6 +450,7 @@ export function useCanvasGenerationExecutor(input: CanvasGenerationExecutorInput
                         canvasId: projectId,
                         task,
                         kind: "image",
+                        generation,
                         signal: controller.signal,
                         onError: (error) => {
                             const errorDetails = error instanceof Error ? error.message : "生成结果保存失败";
@@ -469,6 +475,8 @@ export function useCanvasGenerationExecutor(input: CanvasGenerationExecutorInput
             const audioTaskId = node.metadata.audioTaskId;
             const workflowTask = node.metadata.taskBackend === "workflow" || isWorkflowTaskId(audioTaskId);
             const workflowToken = workflowTask ? useUserStore.getState().token : "";
+            const generationConfig = buildGenerationConfig(effectiveConfig, node, "audio");
+            const generation = generationFromConfig(generationConfig, Date.now() - (node.metadata?.startedAt || Date.now()));
             const controller = new AbortController();
             pollingAudioNodeIdsRef.current.set(node.id, controller);
             void (workflowTask
@@ -483,6 +491,7 @@ export function useCanvasGenerationExecutor(input: CanvasGenerationExecutorInput
                         canvasId: projectId,
                         task,
                         kind: "audio",
+                        generation,
                         signal: controller.signal,
                         onError: (error) => {
                             const errorDetails = error instanceof Error ? error.message : "生成结果保存失败";

@@ -15,6 +15,7 @@ import { workflowProviderFromProtocol } from "@/lib/model-channel";
 import { nanoid } from "nanoid";
 import { getDataUrlByteSize, readImageMeta } from "@/lib/image-utils";
 import { formatWorkbenchErrorDiagnostics } from "@/lib/workbench-error";
+import { generationFromLog } from "@/lib/asset-generation";
 import { batchCanvasImageTaskStatus, createCanvasImageTask, deleteCanvasImageTask, imageTaskMediaURLs, listCanvasImageTasks, requestEdit, requestGeneration, type CanvasImageTask } from "@/services/api/image";
 import { generationMediaItem, stringifyGenerationResultJson } from "@/services/api/generation-task";
 import { insertOrReturnAsset, materializeImageOutputs } from "@/services/generation-task-assets";
@@ -468,6 +469,7 @@ export default function ImagePage() {
                     source: "image-workbench",
                     sourceId: pendingLog.id,
                     clientTaskId: imageLogTaskId(pendingLog),
+                    generation: generationFromLog(pendingLog),
                 });
             }
             const nextLog = { ...pendingLog, task, lastPolledAt: Date.now() };
@@ -609,7 +611,7 @@ export default function ImagePage() {
         const output = result?.task?.outputs?.[outputIndex] || log?.task?.outputs?.[outputIndex];
         try {
             await insertOrReturnAsset({
-                task: { id: taskId, status: "succeeded", prompt, uploadToken: token || undefined, outputs: output ? [output] : undefined },
+                task: { id: taskId, status: "succeeded", prompt, uploadToken: token || undefined, outputs: output ? [output] : undefined, ...(log ? { generation: generationFromLog(log) } : {}) },
                 output: {
                     outputIndex,
                     mediaType: "image",
@@ -819,7 +821,13 @@ export default function ImagePage() {
         pendingLogs.forEach((log) => pollingLogIdsRef.current.add(log.id));
         try {
             const normalLogs = pendingLogs.filter((log) => !imageLogUsesWorkflow(log));
-            const normalTasks = normalLogs.length ? await batchCanvasImageTaskStatus(imageTaskConfig(), normalLogs.map(imageLogTaskId)) : [];
+            const normalLogById = new Map(normalLogs.map((log) => [imageLogTaskId(log), log]));
+            const normalTasks = normalLogs.length
+                ? await batchCanvasImageTaskStatus(imageTaskConfig(), normalLogs.map(imageLogTaskId), (taskId) => {
+                      const log = normalLogById.get(taskId);
+                      return log ? generationFromLog({ ...log, durationMs: Date.now() - log.createdAt }) : undefined;
+                  })
+                : [];
             const workflowTasks = await Promise.all(
                 pendingLogs.filter(imageLogUsesWorkflow).map(async (log): Promise<CanvasImageTask | null> => {
                     if (!context.token) return { ...log.task!, status: "running" };
@@ -832,6 +840,7 @@ export default function ImagePage() {
                             const stored = await materializeImageOutputs({
                                 taskId: current.id,
                                 token: context.token,
+                                generation: generationFromLog({ ...log, durationMs: Date.now() - log.createdAt }),
                                 outputs: current.urls.map((url, outputIndex) => {
                                     const storageKey = comfyOutputStorageKey(url);
                                     return { outputIndex, providerArtifactRef: storageKey || undefined, storageKey: storageKey || undefined, url };

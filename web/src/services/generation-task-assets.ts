@@ -1,5 +1,6 @@
 import { canvasNodeToAsset, declaredCanvasNodeAssetCategory, findCanvasNodeAsset, requiresMaterializedCanvasAsset, type CanvasAssetSource } from "@/lib/canvas/canvas-node-asset";
 import { canvasVideoAssetPreviewUrl } from "@/lib/canvas/canvas-media-preview";
+import { sanitizeAssetGenerationInfo, type AssetGenerationInfo } from "@/lib/asset-generation";
 import { readImageMeta } from "@/lib/image-utils";
 import { parseAssetStorageDocumentRecovering } from "@/lib/asset-storage-revision";
 import { parseBackendGenerationResult, stringifyGenerationResultJson, type BackendGenerationResult, type GenerationMediaRef } from "@/services/api/generation-task";
@@ -301,10 +302,12 @@ async function generationOutputAsset(input: Parameters<MaterializeGenerationTask
         generationEffectKey: input.effectKey,
         taskId: input.task.id,
         outputIndex: input.output.outputIndex,
+        prompt: input.task.prompt,
         conversationId: input.task.clientContext?.conversationId,
         messageId: input.task.clientContext?.messageId,
         batchIndex: input.task.clientContext?.batchIndex,
     };
+    const generation = sanitizeAssetGenerationInfo(input.task.generation);
 
     if (input.output.mediaType === "image" || !input.output.mediaType) {
         if (!item) throw new Error("生成任务缺少图片输出");
@@ -317,6 +320,7 @@ async function generationOutputAsset(input: Parameters<MaterializeGenerationTask
             tags: ["生成"],
             status: "confirmed",
             source: "生成任务",
+            ...(generation ? { generation } : {}),
             metadata,
             data: {
                 dataUrl: stored.url,
@@ -356,6 +360,7 @@ async function generationOutputAsset(input: Parameters<MaterializeGenerationTask
             tags: ["生成"],
             status: "confirmed",
             source: "生成任务",
+            ...(generation ? { generation } : {}),
             metadata,
             data: {
                 url: stored.url,
@@ -399,6 +404,7 @@ async function generationOutputAsset(input: Parameters<MaterializeGenerationTask
         tags: ["生成"],
         status: "confirmed",
         source: "生成任务",
+        ...(generation ? { generation } : {}),
         metadata,
         data: {
             url: stored.url,
@@ -600,6 +606,7 @@ export async function materializeImageOutputs(input: {
     prompt?: string;
     token?: string;
     resultJson?: string;
+    generation?: AssetGenerationInfo;
     signal?: AbortSignal;
     outputs: Array<{
         outputIndex?: number;
@@ -619,6 +626,7 @@ export async function materializeImageOutputs(input: {
         prompt: input.prompt,
         uploadToken: input.token,
         resultJson: input.resultJson,
+        ...(input.generation ? { generation: input.generation } : {}),
         outputs: input.outputs.map((output, outputIndex) => ({
             outputIndex: output.outputIndex ?? outputIndex,
             mediaType: "image",

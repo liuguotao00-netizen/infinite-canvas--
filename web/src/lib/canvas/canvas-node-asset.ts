@@ -1,5 +1,6 @@
 import { getDataUrlByteSize } from "@/lib/image-utils";
 import { canvasNodeVideoPreviewUrl } from "@/lib/canvas/canvas-media-preview";
+import { buildAssetGenerationInfo } from "@/lib/asset-generation";
 import type { AssetCategory } from "@/lib/asset-category";
 import type { Asset, NewAsset } from "@/stores/use-asset-store";
 import { CanvasNodeType, type CanvasNodeData, type CanvasNodeTypeId } from "@/app/(user)/canvas/types";
@@ -33,6 +34,18 @@ export function canvasNodeToAsset(node: CanvasNodeData, options: CanvasNodeAsset
         originalFileName: node.metadata?.originalFileName,
         resourceKey: storageKey,
     };
+    const generation = buildAssetGenerationInfo({
+        model: node.metadata?.model,
+        size: node.metadata?.size,
+        quality: node.metadata?.quality,
+        imageResolution: node.metadata?.imageResolution,
+        vquality: node.metadata?.vquality,
+        seconds: node.metadata?.seconds,
+        generateAudio: node.metadata?.generateAudio,
+        watermark: node.metadata?.watermark,
+        count: node.metadata?.count,
+        durationMs: node.metadata?.durationMs,
+    });
     const base = {
         title,
         coverUrl: node.type === CanvasNodeType.Image ? content : node.type === CanvasNodeType.Video ? canvasNodeVideoPreviewUrl(node) : "",
@@ -40,6 +53,7 @@ export function canvasNodeToAsset(node: CanvasNodeData, options: CanvasNodeAsset
         category: canvasNodeAssetCategory(node),
         status: "confirmed" as const,
         source: "Canvas",
+        ...(Object.keys(generation).length ? { generation } : {}),
         metadata,
     };
 

@@ -1,6 +1,7 @@
 import { nanoid } from "nanoid";
 
 import { metadataFromConfig } from "@/lib/canvas/generation-contract";
+import { generationFromConfig } from "@/lib/asset-generation";
 import { catalogVideoCapability, videoSupportsFrameReferences } from "@/lib/catalog-capability";
 import { createCanvasAudioTask, type CanvasAudioTask } from "@/services/api/audio";
 import { createVideoGenerationTask, type VideoResponse } from "@/services/api/video";
@@ -69,6 +70,7 @@ async function commitVideoResult(host: CanvasGenerationHost, input: { nodeId: st
         canvasId: host.projectId,
         task: input.task,
         kind: "video",
+        generation: generationFromConfig(input.config, Date.now() - input.startedAt),
         commit: (ready) => {
             if (!host.isNodeTaskActive(input.nodeId, input.clientTaskId)) return;
             host.setNodes((prev) => applyCanvasVideoTaskUpdate(prev, input.nodeId, ready, input.config, input.startedAt, input.fallbackSize, input.clientTaskId));
@@ -158,6 +160,7 @@ export async function executeAudioGeneration(host: CanvasGenerationHost, run: Ca
         canvasId: host.projectId,
         task,
         kind: "audio",
+        generation: generationFromConfig(generationConfig, Date.now() - generationStartedAt),
         commit: (ready) => {
             if (!host.isNodeTaskActive(audioId, clientAudioTaskId)) return;
             host.setNodes((prev) => applyCanvasAudioTaskUpdate(prev, audioId, ready, generationStartedAt, clientAudioTaskId));
@@ -206,6 +209,7 @@ export async function executeAudioRetry(host: CanvasGenerationHost, input: {
         canvasId: host.projectId,
         task,
         kind: "audio",
+        generation: generationFromConfig(input.generationConfig, Date.now() - input.retryStartedAt),
         commit: (ready) => {
             if (!host.isNodeTaskActive(input.node.id, input.retryAudioTaskId)) return;
             host.setNodes((prev) => applyCanvasAudioTaskUpdate(prev.map((item) => (item.id === input.node.id ? { ...item, metadata: { ...item.metadata, prompt: input.prompt, ...buildAudioGenerationMetadata(input.generationConfig, input.sourceNode.metadata) } } : item)), input.node.id, ready, input.retryStartedAt, input.retryAudioTaskId));

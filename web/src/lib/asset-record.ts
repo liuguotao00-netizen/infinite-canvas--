@@ -1,4 +1,5 @@
 import type { Asset, AssetKind, AssetStatus, AudioAsset, ImageAsset, TextAsset, VideoAsset } from "@/stores/use-asset-store";
+import { sanitizeAssetGenerationInfo } from "@/lib/asset-generation";
 
 const ASSET_KINDS: readonly AssetKind[] = ["text", "image", "video", "audio"];
 const ASSET_STATUSES: readonly AssetStatus[] = ["draft", "review", "confirmed", "archived"];
@@ -17,6 +18,7 @@ export function parseAssetRecord(value: unknown): Asset {
     const status = optionalAssetStatus(value.status);
     const source = optionalString(value, "source");
     const note = optionalString(value, "note");
+    const generation = sanitizeAssetGenerationInfo(value.generation);
     const metadata = optionalRecord(value.metadata, "metadata");
     const category = optionalString(value, "category");
     const data = requireRecord(value.data, "data");
@@ -32,6 +34,7 @@ export function parseAssetRecord(value: unknown): Asset {
         ...(status ? { status } : {}),
         ...(source !== undefined ? { source } : {}),
         ...(note !== undefined ? { note } : {}),
+        ...(generation ? { generation } : {}),
         ...(metadata ? { metadata } : {}),
     };
 

@@ -1,4 +1,5 @@
 import { LOGIN_REQUIRED_MESSAGE } from "@/lib/auth-gate";
+import { sanitizeAssetGenerationInfo, type AssetGenerationInfo } from "@/lib/asset-generation";
 import { catalogVideoCapability, videoSupportsDraftFinalize } from "@/lib/catalog-capability";
 import { generationTaskErrorMessage } from "@/lib/workbench-error";
 import { isWorkflowProviderProtocol, workflowProviderFromProtocol } from "@/lib/model-channel";
@@ -56,6 +57,7 @@ export type CanvasSummaryCarrier = {
     resultJson?: string;
     outputs?: GenerationTask["outputs"];
     imageStorage?: Array<UploadedImage | null> | null;
+    generation?: AssetGenerationInfo;
 };
 
 type CanvasImageApplyTask = CanvasImageTask & CanvasTaskMediaSize & CanvasSummaryCarrier;
@@ -520,7 +522,23 @@ export function applyCanvasAudioTaskUpdate(nodes: CanvasNodeData[], nodeId: stri
     });
 }
 
-function materializeTaskFromCanvas(task: CanvasSummaryCarrier & { id: string }, kind: "image" | "video" | "audio"): MaterializeTask {
+function generationNodeMetadata(generation: AssetGenerationInfo | undefined) {
+    if (!generation) return {};
+    return {
+        model: generation.model,
+        size: generation.size,
+        quality: generation.quality,
+        imageResolution: generation.imageResolution,
+        vquality: generation.vquality,
+        seconds: generation.videoSeconds,
+        generateAudio: generation.generateAudio === undefined ? undefined : String(generation.generateAudio),
+        watermark: generation.watermark === undefined ? undefined : String(generation.watermark),
+        count: generation.count,
+        durationMs: generation.durationMs,
+    };
+}
+
+function materializeTaskFromCanvas(task: CanvasSummaryCarrier & { id: string }, kind: "image" | "video" | "audio", generation?: AssetGenerationInfo): MaterializeTask {
     const media = canvasTaskMedia(task, kind);
     let outputs: MaterializeOutput[] = (task.outputs || [])
         .filter((output) => !output.mediaType || output.mediaType === kind)
@@ -552,7 +570,8 @@ function materializeTaskFromCanvas(task: CanvasSummaryCarrier & { id: string }, 
             url: media.urls[index],
         }));
     }
-    return { id: task.id, status: "succeeded", prompt: task.prompt, resultJson: task.resultJson, outputs };
+    const mergedGeneration = sanitizeAssetGenerationInfo(generation) ?? sanitizeAssetGenerationInfo(task.generation);
+    return { id: task.id, status: "succeeded", prompt: task.prompt, resultJson: task.resultJson, outputs, ...(mergedGeneration ? { generation: mergedGeneration } : {}) };
 }
 
 export async function applyGenerationTaskResultToNodes<T extends CanvasSummaryCarrier & { id: string; status?: string }>(input: {
@@ -560,6 +579,7 @@ export async function applyGenerationTaskResultToNodes<T extends CanvasSummaryCa
     canvasId?: string;
     task: T;
     kind: "image" | "video" | "audio";
+    generation?: AssetGenerationInfo;
     signal?: AbortSignal;
     commit: (task: T) => void;
     onError?: (error: unknown) => void;
@@ -570,7 +590,7 @@ export async function applyGenerationTaskResultToNodes<T extends CanvasSummaryCa
     }
     let committed = false;
     try {
-        await consumeGenerationTaskNode(materializeTaskFromCanvas(input.task, input.kind), input.nodeId, 0, async ({ task: done, output, signal }) => {
+        await consumeGenerationTaskNode(materializeTaskFromCanvas(input.task, input.kind, input.generation), input.nodeId, 0, async ({ task: done, output, signal }) => {
             const outputs = (done.outputs?.length ? done.outputs : [output]).map((item) => ({ ...item }));
             const imageStorage = input.kind === "image"
                 ? outputs.map((item, index) => {
@@ -595,6 +615,7 @@ export async function applyGenerationTaskResultToNodes<T extends CanvasSummaryCa
             if (input.canvasId && output.materializedAssetId) {
                 const nodeType = input.kind === "video" ? CanvasNodeType.Video : input.kind === "audio" ? CanvasNodeType.Audio : CanvasNodeType.Image;
                 try {
+                    const generation = sanitizeAssetGenerationInfo(done.generation) ?? sanitizeAssetGenerationInfo(input.generation);
                     await ensureCanvasNodeAsset({
                         canvasId: input.canvasId,
                         node: {
@@ -609,6 +630,7 @@ export async function applyGenerationTaskResultToNodes<T extends CanvasSummaryCa
                                 storageKey: output.storageKey,
                                 assetId: output.materializedAssetId,
                                 taskId: done.id,
+                                ...generationNodeMetadata(generation),
                             },
                         },
                         source: "canvas-generation",
@@ -675,11 +697,13 @@ export async function submitCanvasWorkflowTask(config: AiConfig, mode: "image" |
     return task;
 }
 
-export async function workflowImageTask(task: WorkflowGenerationTask, token = useUserStore.getState().token): Promise<CanvasImageTask> {
+export async function workflowImageTask(task: WorkflowGenerationTask, token = useUserStore.getState().token, generation?: AssetGenerationInfo): Promise<CanvasImageTask> {
     if (!token || useUserStore.getState().token !== token) throw new Error("登录状态已变化");
+    const normalizedGeneration = sanitizeAssetGenerationInfo(generation);
     const images = task.status === "succeeded" ? await materializeImageOutputs({
         taskId: task.id,
         token,
+        ...(normalizedGeneration ? { generation: normalizedGeneration } : {}),
         outputs: (task.urls || []).map((url, outputIndex) => {
             const storageKey = comfyOutputStorageKey(url);
             return { outputIndex, providerArtifactRef: storageKey || undefined, storageKey: storageKey || undefined, url };
@@ -707,6 +731,7 @@ export async function workflowImageTask(task: WorkflowGenerationTask, token = us
             providerArtifactRef: image.storageKey,
             materializedAssetId: image.assetId,
         })),
+        ...(normalizedGeneration ? { generation: normalizedGeneration } : {}),
         error: task.error ? { message: task.error } : undefined,
     };
 }

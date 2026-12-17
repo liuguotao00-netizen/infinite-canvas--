@@ -1,6 +1,7 @@
 import { nanoid } from "nanoid";
 
 import { metadataFromConfig, missingNodeGenerationSpec } from "@/lib/canvas/generation-contract";
+import { generationFromConfig, withGenerationDuration, type AssetGenerationInfo } from "@/lib/asset-generation";
 import { IMAGE_MASK_EDIT_PROMPT_PREFIX } from "@/lib/image-reference-prompt";
 import { imageLayerDecomposition } from "@/lib/catalog-capability";
 import { catalogImageProfile } from "@/lib/model-image-capability";
@@ -100,6 +101,7 @@ async function commitImageResult(host: CanvasGenerationHost, input: {
     startedAt: number;
     fallbackSize: { width: number; height: number };
     clientTaskId?: string;
+    generation?: AssetGenerationInfo;
     active: () => boolean;
     mirrorId?: (nodes: CanvasNodeData[]) => string | undefined;
     batchRootId?: string;
@@ -111,6 +113,7 @@ async function commitImageResult(host: CanvasGenerationHost, input: {
         canvasId: host.projectId,
         task: input.task,
         kind: "image",
+        generation: withGenerationDuration(input.generation, Date.now() - input.startedAt),
         commit: (ready) => {
             if (!input.active()) return;
             host.setNodes((prev) => {
@@ -163,12 +166,14 @@ export async function executeImageMaskEdit(host: CanvasGenerationHost, node: Can
     host.setSelectedConnectionId(null);
     host.setDialogNodeId(childId);
     try {
-        const task = await host.submitNodeTask(childId, clientTaskId, (signal, onServerTask) => createCanvasImageTask(generationConfig, prompt, [markedReference], { signal, onServerTask, nodeId: childId, sourceId: host.projectId, clientTaskId }));
+        const generation = generationFromConfig(generationConfig);
+        const task = await host.submitNodeTask(childId, clientTaskId, (signal, onServerTask) => createCanvasImageTask(generationConfig, prompt, [markedReference], { signal, onServerTask, nodeId: childId, sourceId: host.projectId, clientTaskId, generation }));
         if (!host.isNodeTaskActive(childId, clientTaskId)) return;
         await commitImageResult(host, {
             nodeId: childId,
             task,
             startedAt: childNode.metadata?.startedAt || Date.now(),
+            generation,
             fallbackSize: { width: node.width, height: node.height },
             clientTaskId,
             active: () => host.isNodeTaskActive(childId, clientTaskId),
@@ -224,12 +229,14 @@ export async function executeImageAngle(host: CanvasGenerationHost, node: Canvas
     host.setSelectedNodeIds(new Set([childId]));
     host.setDialogNodeId(childId);
     try {
-        const task = await host.submitNodeTask(childId, clientTaskId, (signal, onServerTask) => createCanvasImageTask(generationConfig, prompt, referenceImages, { signal, onServerTask, nodeId: childId, sourceId: host.projectId, clientTaskId }));
+        const generation = generationFromConfig(generationConfig);
+        const task = await host.submitNodeTask(childId, clientTaskId, (signal, onServerTask) => createCanvasImageTask(generationConfig, prompt, referenceImages, { signal, onServerTask, nodeId: childId, sourceId: host.projectId, clientTaskId, generation }));
         if (!host.isNodeTaskActive(childId, clientTaskId)) return;
         await commitImageResult(host, {
             nodeId: childId,
             task,
             startedAt,
+            generation,
             fallbackSize: { width: imageConfig.width, height: imageConfig.height },
             clientTaskId,
             active: () => host.isNodeTaskActive(childId, clientTaskId),
@@ -336,15 +343,17 @@ async function executePanoramaGeneration(host: CanvasGenerationHost, run: Canvas
     host.setDialogNodeId(nodeId);
     const taskResults = await Promise.all(targetIds.map(async (targetId) => {
         try {
+            const generation = generationFromConfig(panoramaGenerationConfig, Date.now() - generationStartedAt);
             const task = await host.submitNodeTask(targetId, targetTaskIds[targetId], async (signal, onServerTask) => workflowRun
-                ? await workflowImageTask(await submitCanvasWorkflowTask(panoramaGenerationConfig, "image", panoramaPrompt, referenceImages, [], [], targetId, host.projectId, targetTaskIds[targetId], () => onServerTask("workflow"), signal))
-                : await createCanvasImageTask({ ...panoramaGenerationConfig, count: "1", quality: panoramaGenerationConfig.quality === "auto" ? "medium" : panoramaGenerationConfig.quality }, panoramaPrompt, referenceImages, { signal, onServerTask, nodeId: targetId, sourceId: host.projectId, clientTaskId: targetTaskIds[targetId] }));
+                ? await workflowImageTask(await submitCanvasWorkflowTask(panoramaGenerationConfig, "image", panoramaPrompt, referenceImages, [], [], targetId, host.projectId, targetTaskIds[targetId], () => onServerTask("workflow"), signal), undefined, generation)
+                : await createCanvasImageTask({ ...panoramaGenerationConfig, count: "1", quality: panoramaGenerationConfig.quality === "auto" ? "medium" : panoramaGenerationConfig.quality }, panoramaPrompt, referenceImages, { signal, onServerTask, nodeId: targetId, sourceId: host.projectId, clientTaskId: targetTaskIds[targetId], generation }));
             if (!host.isNodeTaskActive(targetId, targetTaskIds[targetId])) return true;
             if (canvasTaskHasMedia(task, "image")) {
                 await commitImageResult(host, {
                     nodeId: targetId,
                     task,
                     startedAt: generationStartedAt,
+                    generation,
                     fallbackSize: { width: panoramaNodeConfig.width, height: panoramaNodeConfig.height },
                     clientTaskId: targetTaskIds[targetId],
                     active: () => host.isNodeTaskActive(targetId, targetTaskIds[targetId]),
@@ -508,15 +517,17 @@ async function executeImageBatch(host: CanvasGenerationHost, run: CanvasGenerati
     host.setDialogNodeId(nodeId);
     const taskResults = await Promise.all(targetIds.map(async (targetId) => {
         try {
+            const generation = generationFromConfig(generationConfig, Date.now() - generationStartedAt);
             const task = await host.submitNodeTask(targetId, targetTaskIds[targetId], async (signal, onServerTask) => workflowRun
-                ? await workflowImageTask(await submitCanvasWorkflowTask(generationConfig, "image", requestPrompt, referenceImages, [], [], targetId, host.projectId, targetTaskIds[targetId], () => onServerTask("workflow"), signal))
-                : await createCanvasImageTask({ ...generationConfig, count: "1" }, requestPrompt, referenceImages, { signal, onServerTask, nodeId: targetId, sourceId: host.projectId, clientTaskId: targetTaskIds[targetId], mask: regionMask[0] }), overwriteExisting && targetId === nodeId ? runningRequest : undefined);
+                ? await workflowImageTask(await submitCanvasWorkflowTask(generationConfig, "image", requestPrompt, referenceImages, [], [], targetId, host.projectId, targetTaskIds[targetId], () => onServerTask("workflow"), signal), undefined, generation)
+                : await createCanvasImageTask({ ...generationConfig, count: "1" }, requestPrompt, referenceImages, { signal, onServerTask, nodeId: targetId, sourceId: host.projectId, clientTaskId: targetTaskIds[targetId], mask: regionMask[0], generation }), overwriteExisting && targetId === nodeId ? runningRequest : undefined);
             if (!host.isNodeTaskActive(targetId, targetTaskIds[targetId])) return true;
             if (canvasTaskHasMedia(task, "image")) {
                 await commitImageResult(host, {
                     nodeId: targetId,
                     task,
                     startedAt: generationStartedAt,
+                    generation,
                     fallbackSize: { width: imageSize.width, height: imageSize.height },
                     clientTaskId: targetTaskIds[targetId],
                     active: () => host.isNodeTaskActive(targetId, targetTaskIds[targetId]),
@@ -592,9 +603,10 @@ export type CanvasImageRetryInput = {
 };
 
 export async function executeImageRetry(host: CanvasGenerationHost, input: CanvasImageRetryInput) {
+    const generation = generationFromConfig(input.generationConfig, Date.now() - input.retryStartedAt);
     const task = await host.submitNodeTask(input.retryTargetId, input.retryImageTaskId, async (signal, onServerTask) => input.retryWorkflow
-        ? await workflowImageTask(await submitCanvasWorkflowTask(input.generationConfig, "image", input.requestPrompt, input.useReferenceImages ? input.retryImages : [], [], [], input.retryTargetId, host.projectId, input.retryImageTaskId, () => onServerTask("workflow"), signal))
-        : await createCanvasImageTask({ ...input.generationConfig, quality: input.isPanorama && input.generationConfig.quality === "auto" ? "medium" : input.generationConfig.quality }, input.requestPrompt, input.useReferenceImages ? input.retryImages : [], { signal, onServerTask, nodeId: input.node.id, sourceId: host.projectId, clientTaskId: input.retryImageTaskId }));
+        ? await workflowImageTask(await submitCanvasWorkflowTask(input.generationConfig, "image", input.requestPrompt, input.useReferenceImages ? input.retryImages : [], [], [], input.retryTargetId, host.projectId, input.retryImageTaskId, () => onServerTask("workflow"), signal), undefined, generation)
+        : await createCanvasImageTask({ ...input.generationConfig, quality: input.isPanorama && input.generationConfig.quality === "auto" ? "medium" : input.generationConfig.quality }, input.requestPrompt, input.useReferenceImages ? input.retryImages : [], { signal, onServerTask, nodeId: input.node.id, sourceId: host.projectId, clientTaskId: input.retryImageTaskId, generation }));
     if (!host.isNodeTaskActive(input.retryTargetId, input.retryImageTaskId)) return;
     const generationMetadata = input.generationType && input.savedImageMetadata
         ? { generationType: input.generationType, model: input.generationConfig.model, channelId: input.generationConfig.imageChannelId || input.generationConfig.activeChannelId, size: input.generationConfig.size, quality: input.generationConfig.quality, count: input.savedImageMetadata.count || 1, references: input.savedImageMetadata.references }
@@ -625,6 +637,7 @@ export async function executeImageRetry(host: CanvasGenerationHost, input: Canva
         canvasId: host.projectId,
         task,
         kind: "image",
+        generation: withGenerationDuration(generation, Date.now() - input.retryStartedAt),
         commit: (ready) => {
             if (!host.isNodeTaskActive(input.retryTargetId, input.retryImageTaskId)) return;
             host.setNodes((prev) => {

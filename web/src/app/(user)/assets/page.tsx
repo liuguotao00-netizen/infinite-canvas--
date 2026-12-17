@@ -1,10 +1,10 @@
 "use client";
 
-import { Copy, Download, FolderPlus, PencilLine, Plus, RotateCcw, Search, Trash2, Upload } from "lucide-react";
-import { useRouter } from "@/lib/rr-compat/navigation";
+import { Copy, Download, Ellipsis, FolderPlus, PencilLine, Plus, RotateCcw, Search, Trash2, Upload } from "lucide-react";
+import { useNavigate } from "react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { App, Button, Checkbox, Drawer, Empty, Input, Modal, Pagination, Space, Spin, Tag, Typography } from "antd";
+import { App, Button, Checkbox, Drawer, Dropdown, Empty, Input, Modal, Pagination, Space, Spin, Tag, Typography } from "antd";
 import { saveAs } from "file-saver";
 
 import { AssetMediaPreview } from "@/components/asset-media-preview";
@@ -15,6 +15,7 @@ import { useCopyText } from "@/hooks/use-copy-text";
 import { useUserStorageUsage } from "@/hooks/use-user-storage-usage";
 import { resourceStorageLabel, resourceStorageTagColor, resourceStorageTitle } from "@/lib/canvas/resource-storage-status";
 import { assetCategoryLabel } from "@/lib/asset-category";
+import { assetGenerationSummary } from "@/lib/asset-generation";
 import { formatBytes } from "@/lib/image-utils";
 import {
     assetSizeLabel,
@@ -48,7 +49,7 @@ const kindOptions = [
 ];
 
 export default function AssetsPage() {
-    const router = useRouter();
+    const navigate = useNavigate();
     const { message } = App.useApp();
     const copyText = useCopyText();
     const queryClient = useQueryClient();
@@ -359,7 +360,7 @@ export default function AssetsPage() {
                                 </p>
                             ) : null}
                             <div className="mt-1 flex flex-wrap gap-3 text-xs">
-                                <button type="button" className="text-zinc-700 underline dark:text-zinc-300" onClick={() => router.push("/recharge?tab=storage")}>
+                                <button type="button" className="text-zinc-700 underline dark:text-zinc-300" onClick={() => navigate("/recharge?tab=storage")}>
                                     购买空间
                                 </button>
                             </div>
@@ -603,7 +604,6 @@ function AssetCard({
     onRestore: () => void;
     onDelete: () => void;
 }) {
-    const summary = assetSummary(asset);
     const emptyCover = (
         <div className="flex h-full items-center justify-center p-5 text-center text-sm leading-6 text-zinc-600 dark:text-zinc-300">
             {asset.kind === "text" ? asset.data.content : "暂无封面"}
@@ -614,55 +614,61 @@ function AssetCard({
     return (
         <article className={cn("asset-library-card", selected && "ring-2 ring-zinc-900 dark:ring-zinc-100")}>
             {selecting ? (
-                <div className="absolute z-10 p-2">
+                <div className="absolute left-0 top-0 z-10 p-2">
                     <Checkbox checked={selected} onChange={(event) => onToggleSelect((event.nativeEvent as MouseEvent).shiftKey)} />
                 </div>
-            ) : null}
-            <button type="button" className="asset-library-card-media block w-full text-left" onClick={selecting ? onSelectClick : onOpen}>
+            ) : (
+                <Dropdown
+                    trigger={["click"]}
+                    placement="bottomRight"
+                    menu={{
+                        items: trash
+                            ? [
+                                  { key: "restore", icon: <RotateCcw className="size-3.5" />, label: "恢复", onClick: onRestore },
+                                  { key: "delete", danger: true, icon: <Trash2 className="size-3.5" />, label: "永久删除", onClick: onDelete },
+                              ]
+                            : [
+                                  { key: "edit", icon: <PencilLine className="size-3.5" />, label: "编辑", onClick: onEdit },
+                                  ...(asset.kind === "text" ? [{ key: "copy", icon: <Copy className="size-3.5" />, label: "复制", onClick: () => void onCopy(asset) }] : []),
+                                  ...(asset.kind === "image" || asset.kind === "video" || asset.kind === "audio"
+                                      ? [{ key: "download", icon: <Download className="size-3.5" />, label: "下载", onClick: () => onDownload(asset) }]
+                                      : []),
+                                  { type: "divider" as const },
+                                  { key: "archive", danger: true, icon: <Trash2 className="size-3.5" />, label: "删除", onClick: onArchive },
+                              ],
+                    }}
+                >
+                    <button
+                        type="button"
+                        aria-label="更多操作"
+                        className="absolute right-2 top-2 z-20 grid size-8 place-items-center rounded-full border border-black/5 bg-white/85 text-zinc-700 shadow-sm backdrop-blur transition hover:bg-white dark:border-white/10 dark:bg-zinc-950/80 dark:text-zinc-200 dark:hover:bg-zinc-900"
+                        onClick={(event) => event.stopPropagation()}
+                    >
+                        <Ellipsis className="size-4" />
+                    </button>
+                </Dropdown>
+            )}
+            <button type="button" className="asset-library-card-media relative block w-full text-left" onClick={selecting ? onSelectClick : onOpen}>
                 {asset.kind === "text" ? emptyCover : <AssetMediaPreview asset={asset} alt={asset.title} className="h-full w-full object-cover" fallback={emptyCover} loadingFallback={loadingCover} />}
+                {!selecting ? (
+                    <span className="pointer-events-none absolute left-1.5 top-1.5 z-10 inline-flex items-center rounded-md border border-white/40 bg-black/55 px-2 py-0.5 text-[11px] font-medium leading-none text-white backdrop-blur-sm">
+                        {assetKindLabel(asset.kind)}
+                    </span>
+                ) : null}
             </button>
             <button type="button" className="block w-full text-left" onClick={selecting ? onSelectClick : onOpen}>
-                <div className="p-4">
-                    <div className="flex items-start justify-between gap-3">
-                        <div className="min-w-0">
-                            <h2 className="line-clamp-1 text-sm font-semibold text-zinc-950 dark:text-zinc-100">{asset.title}</h2>
-                            <Typography.Text type="secondary" className="mt-1 block text-xs">
-                                {asset.source || "未标注来源"}
-                            </Typography.Text>
-                        </div>
-                        <span className="flex shrink-0 flex-col items-end gap-1">
-                            <Tag className="m-0 text-[11px]">{assetKindLabel(asset.kind)}</Tag>
-                            <AssetStorageTag asset={asset} />
-                        </span>
-                    </div>
-                    <Typography.Paragraph type="secondary" ellipsis={{ rows: 3 }} className="!mb-0 !mt-2 !text-xs !leading-5">
-                        {summary}
-                    </Typography.Paragraph>
+                <div className="space-y-1 p-3">
+                    <div className="line-clamp-2 text-sm text-zinc-900 dark:text-zinc-100">{assetPrompt(asset)}</div>
+                    <div className="text-xs text-zinc-500 dark:text-zinc-400">{formatAssetDateTime(asset.createdAt)}</div>
                 </div>
             </button>
-            <div className="flex flex-wrap items-center gap-2 px-4 pb-4">
-                <Button size="small" onClick={onOpen}>查看</Button>
-                {trash ? (
-                    <>
-                        <Button size="small" icon={<RotateCcw className="size-3.5" />} onClick={onRestore}>恢复</Button>
-                        <Button size="small" danger icon={<Trash2 className="size-3.5" />} onClick={onDelete}>永久删除</Button>
-                    </>
-                ) : (
-                    <>
-                        <Button size="small" icon={<PencilLine className="size-3.5" />} onClick={onEdit}>编辑</Button>
-                        <Button size="small" onClick={onRename}>重命名</Button>
-                        {asset.kind === "text" ? <Button size="small" icon={<Copy className="size-3.5" />} onClick={() => void onCopy(asset)}>复制</Button> : null}
-                        {asset.kind === "image" || asset.kind === "video" || asset.kind === "audio" ? <Button size="small" icon={<Download className="size-3.5" />} onClick={() => onDownload(asset)}>下载</Button> : null}
-                        <Button size="small" danger icon={<Trash2 className="size-3.5" />} onClick={onArchive}>删除</Button>
-                    </>
-                )}
-            </div>
         </article>
     );
 }
 
 function AssetDrawer({ asset, onClose, onCopy, onDownload }: { asset: Asset | null; onClose: () => void; onCopy: (asset: Asset) => void; onDownload: (asset: Asset) => void }) {
     const facts = asset ? assetArchiveFacts(asset) : [];
+    const generationFacts = asset ? assetGenerationSummary(asset.generation) : [];
     return (
         <Drawer title="素材详情" open={Boolean(asset)} size="large" onClose={onClose}>
             {asset ? (
@@ -689,14 +695,30 @@ function AssetDrawer({ asset, onClose, onCopy, onDownload }: { asset: Asset | nu
                         {(asset.tags || []).map((tag) => <Tag key={tag}>{tag}</Tag>)}
                         <AssetStorageTag asset={asset} />
                     </Space>
-                    <div className="grid grid-cols-2 gap-x-4 gap-y-3">
-                        {facts.map((fact) => (
-                            <div key={fact.label} className="min-w-0">
-                                <div className="text-xs text-zinc-400">{fact.label}</div>
-                                <div className="truncate text-sm text-zinc-800 dark:text-zinc-200" title={fact.value}>{fact.value}</div>
-                            </div>
-                        ))}
+                    <div>
+                        <div className="mb-2 text-xs font-medium text-zinc-500 dark:text-zinc-400">文件信息</div>
+                        <div className="grid grid-cols-2 gap-x-4 gap-y-3">
+                            {facts.map((fact) => (
+                                <div key={fact.label} className="min-w-0">
+                                    <div className="text-xs text-zinc-400">{fact.label}</div>
+                                    <div className="truncate text-sm text-zinc-800 dark:text-zinc-200" title={fact.value}>{fact.value}</div>
+                                </div>
+                            ))}
+                        </div>
                     </div>
+                    {generationFacts.length ? (
+                        <div>
+                            <div className="mb-2 text-xs font-medium text-zinc-500 dark:text-zinc-400">生成信息</div>
+                            <div className="grid grid-cols-2 gap-x-4 gap-y-3">
+                                {generationFacts.map((fact, index) => (
+                                    <div key={`${fact.label}-${index}`} className="min-w-0">
+                                        <div className="text-xs text-zinc-400">{fact.label}</div>
+                                        <div className="truncate text-sm text-zinc-800 dark:text-zinc-200" title={fact.value}>{fact.value}</div>
+                                    </div>
+                                ))}
+                            </div>
+                        </div>
+                    ) : null}
                     {asset.note ? (
                         <div>
                             <div className="mb-1 text-xs text-zinc-400">备注</div>
@@ -727,14 +749,11 @@ function AssetStorageTag({ asset }: { asset: Asset }) {
     );
 }
 
-function assetSummary(asset: Asset) {
+function assetPrompt(asset: Asset) {
+    const prompt = typeof asset.metadata?.prompt === "string" ? asset.metadata.prompt.trim() : "";
+    if (prompt) return prompt;
     if (asset.kind === "text") return asset.data.content;
-    if (asset.kind === "audio") {
-        return [formatAssetClock(asset.data.durationMs) || formatBytes(asset.data.bytes || 0), mediaFormatLabel(asset.data.mimeType)].filter(Boolean).join(" · ");
-    }
-    const tier = asset.kind === "video" ? videoResolutionTierLabel(asset.data.width, asset.data.height) : imageResolutionTierLabel(asset.data.width, asset.data.height);
-    const spec = [tier, mediaAspectRatioLabel(asset.data.width, asset.data.height)].filter(Boolean).join(" · ");
-    return spec || `${assetSizeLabel(asset.data.width, asset.data.height)} · ${formatBytes(asset.data.bytes)}`;
+    return asset.title;
 }
 
 function assetArchiveFacts(asset: Asset) {

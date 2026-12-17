@@ -1,3 +1,5 @@
+import type { AssetGenerationInfo } from "@/lib/asset-generation";
+
 export type MaterializeOutput = {
     outputIndex: number;
     mediaType: string;
@@ -22,6 +24,7 @@ export type MaterializeTask = {
     resultJson?: string;
     resultState?: string;
     outputs?: MaterializeOutput[];
+    generation?: AssetGenerationInfo;
     clientContext?: {
         nodeId?: string;
         batchId?: string;
