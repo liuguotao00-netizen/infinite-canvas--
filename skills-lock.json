@@ -1,0 +1,13 @@
+{
+  "skills": {
+    "leibox": {
+      "computedHash": "5b6cf3c2c4c8b67cb5643528e71bc384a28753058c31c1f74dbb63dd00d441ef",
+      "installMode": "copy",
+      "source": "leibox.pantoria.cn",
+      "sourceType": "well-known",
+      "sourceUrl": "https://leibox.pantoria.cn",
+      "wellKnownDigest": "sha256:3c69cb1e63d24f76e1e2723cbb76fa908482ff6cf78af2ad179736fec646245a"
+    }
+  },
+  "version": 2
+}
