@@ -1,9 +1,14 @@
 "use client";
 
-import dynamic from "@/lib/rr-compat/dynamic";
+import { lazy, Suspense } from "react";
 
 /** Lazy-loaded so admin / top-nav shells do not pull billing & security views into every route compile. */
-export const AccountCenterModal = dynamic(
-    () => import("./account-center-modal").then((mod) => mod.AccountCenterModal),
-    { ssr: false },
-);
+const LazyAccountCenterModal = lazy(() => import("./account-center-modal").then((mod) => ({ default: mod.AccountCenterModal })));
+
+export function AccountCenterModal() {
+    return (
+        <Suspense fallback={null}>
+            <LazyAccountCenterModal />
+        </Suspense>
+    );
+}

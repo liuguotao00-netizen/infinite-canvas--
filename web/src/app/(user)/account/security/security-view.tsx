@@ -3,7 +3,7 @@
 import { MobileOutlined } from "@ant-design/icons";
 import { App, Button, Flex, Form, Input, Modal, Spin, Typography } from "antd";
 import dayjs from "dayjs";
-import { useRouter } from "@/lib/rr-compat/navigation";
+import { useNavigate } from "react-router";
 import { useCallback, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 
@@ -41,7 +41,7 @@ export function SecurityView({
     showSessions?: boolean;
 } = {}) {
     const { message, modal } = App.useApp();
-    const router = useRouter();
+    const navigate = useNavigate();
     const queryClient = useQueryClient();
     const token = useUserStore((state) => state.token);
     const user = useUserStore((state) => state.user);
@@ -188,7 +188,7 @@ export function SecurityView({
                     await deleteAccount(token, values.code);
                     message.success("账号已注销");
                     await clearSession();
-                    router.replace("/login");
+                    navigate("/login", { replace: true });
                 } catch (error) {
                     message.error(error instanceof Error ? error.message : "注销失败");
                     throw error;
@@ -205,7 +205,7 @@ export function SecurityView({
             message.success(session.current ? "当前设备已下线，请重新登录" : "设备已下线");
             if (session.current) {
                 await clearSession();
-                router.replace("/login");
+                navigate("/login", { replace: true });
                 return;
             }
             await queryClient.invalidateQueries({ queryKey: ["auth", "sessions"] });

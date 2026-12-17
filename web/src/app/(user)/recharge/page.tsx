@@ -1,6 +1,6 @@
 "use client";
 
-import { useRouter, useSearchParams } from "@/lib/rr-compat/navigation";
+import { useNavigate, useSearchParams } from "react-router";
 import { useEffect } from "react";
 
 import { RechargeView, type RechargeTab } from "@/app/(user)/recharge/recharge-view";
@@ -12,16 +12,16 @@ function rechargeTabFromQuery(value: string | null): RechargeTab {
 }
 
 export default function RechargePage() {
-    const router = useRouter();
-    const searchParams = useSearchParams();
+    const navigate = useNavigate();
+    const [searchParams] = useSearchParams();
     const token = useUserStore((state) => state.token);
     const isReady = useUserStore((state) => state.isReady);
     const initialTab = rechargeTabFromQuery(searchParams.get("tab"));
 
     useEffect(() => {
         if (!isReady) return;
-        if (!token) router.replace("/login?redirect=/recharge");
-    }, [isReady, token, router]);
+        if (!token) navigate("/login?redirect=/recharge", { replace: true });
+    }, [isReady, token, navigate]);
 
     if (!token) return null;
 

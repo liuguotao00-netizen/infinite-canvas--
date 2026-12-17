@@ -2,7 +2,7 @@
 
 import { App, Button, Skeleton, Switch } from "antd";
 import { AlertTriangle, ArrowUpRight, Boxes, Coins, CornerDownRight, PlugZap, RadioTower, RefreshCw, ShieldCheck, Wallet } from "lucide-react";
-import Link from "@/lib/rr-compat/link";
+import { Link } from "react-router";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
 import { fetchAdminFeatureAvailability, saveAdminFeatureAvailability, type FeatureAvailability } from "@/services/api/admin";
@@ -343,7 +343,7 @@ function FeatureRowView({
                     <p>
                         {row.description}
                         {row.key === "pluginCenterEnabled" ? (
-                            <Link href="/admin/plugins" className="afp-link">
+                            <Link to="/admin/plugins" className="afp-link">
                                 插件管理
                                 <ArrowUpRight className="size-3" aria-hidden="true" />
                             </Link>
@@ -394,7 +394,7 @@ function ModelSourceRow({
                     </div>
                     <p>
                         {draft.frontendModelsEnabled ? "用户只看到前台模型目录中整理过的模型。" : "用户直接选择系统渠道中启用的模型。"}
-                        <Link href="/admin/logical-models" className="afp-link">
+                        <Link to="/admin/logical-models" className="afp-link">
                             配置前台模型
                             <ArrowUpRight className="size-3" aria-hidden="true" />
                         </Link>

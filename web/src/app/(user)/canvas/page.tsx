@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef } from "react";
-import { useRouter } from "@/lib/rr-compat/navigation";
+import { useNavigate } from "react-router";
 import { App, Button } from "antd";
 import { Download, FileUp, Plus } from "lucide-react";
 
@@ -19,7 +19,7 @@ import { exportCanvasProjects } from "./utils/canvas-export";
 
 export default function CanvasPage() {
     const { message } = App.useApp();
-    const router = useRouter();
+    const navigate = useNavigate();
     const inputRef = useRef<HTMLInputElement>(null);
     const user = useUserStore((state) => state.user);
     const hydrated = useCanvasStore((state) => state.hydrated);
@@ -36,7 +36,7 @@ export default function CanvasPage() {
     };
     const enterProject = (id: string) => {
         if (!requireLogin()) return;
-        router.push(`/canvas/${id}`);
+        navigate(`/canvas/${id}`);
     };
     const createAndEnter = () => {
         if (!requireLogin()) return;

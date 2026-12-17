@@ -36,8 +36,8 @@ import { Button, Flex, Layout, Menu, Typography, theme } from "antd";
 import { Outlet } from "react-router";
 import { useEffect, useMemo, useState } from "react";
 
-import Link from "@/lib/rr-compat/link";
-import { usePathname, useRouter } from "@/lib/rr-compat/navigation";
+import { Link } from "react-router";
+import { useLocation, useNavigate } from "react-router";
 
 import { AccountCenterModal } from "@/components/layout/account-center-modal-lazy";
 import { UserStatusActions } from "@/components/layout/user-status-actions";
@@ -124,8 +124,8 @@ function matchAdminNavItem(pathname: string) {
 
 export default function AdminLayout() {
     const { token: antToken } = theme.useToken();
-    const router = useRouter();
-    const pathname = usePathname();
+    const navigate = useNavigate();
+    const pathname = useLocation().pathname;
     const dark = useThemeStore((state) => state.theme) === "dark";
     const token = useUserStore((state) => state.token);
     const user = useUserStore((state) => state.user);
@@ -150,13 +150,13 @@ export default function AdminLayout() {
     useEffect(() => {
         if (!isReady) return;
         if (!token) {
-            router.replace("/login?redirect=/admin");
+            navigate("/login?redirect=/admin", { replace: true });
             return;
         }
         if (user?.role !== "admin") {
-            router.replace("/");
+            navigate("/", { replace: true });
         }
-    }, [isReady, router, token, user?.role]);
+    }, [isReady, navigate, token, user?.role]);
 
     if (!isReady || !token || user?.role !== "admin") {
         return (
@@ -191,7 +191,7 @@ export default function AdminLayout() {
                                     key: item.key,
                                     icon: item.icon,
                                     label: (
-                                        <Link href={item.key} style={{ color: "inherit" }}>
+                                        <Link to={item.key} style={{ color: "inherit" }}>
                                             {item.label}
                                         </Link>
                                     ),

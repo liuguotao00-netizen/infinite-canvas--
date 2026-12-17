@@ -4,7 +4,7 @@ import { CloudUploadOutlined, CopyOutlined, ReloadOutlined } from "@ant-design/i
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { App, Button, Card, Input, Select, Space, Switch, Table, Tag, Tooltip, Typography, Upload } from "antd";
 import type { ColumnsType } from "antd/es/table";
-import Link from "@/lib/rr-compat/link";
+import { Link } from "react-router";
 import { useMemo, useState } from "react";
 
 import {
@@ -241,7 +241,7 @@ export default function AdminPluginsPage() {
                     <h1 className="text-lg font-semibold">插件管理</h1>
                     <p className="mt-1 text-sm text-[var(--ant-color-text-secondary)]">
                         管理平台插件开放状态、上传自定义协议/支付包。                        声明式请求协议见
-                        <Link href="/admin/request-protocols" className="mx-1">
+                        <Link to="/admin/request-protocols" className="mx-1">
                             请求协议
                         </Link>
                         列表。

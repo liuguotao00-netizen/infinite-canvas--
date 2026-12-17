@@ -4,7 +4,7 @@ import { CopyOutlined, HistoryOutlined, LinkOutlined, PlusOutlined, ReloadOutlin
 import { useQuery } from "@tanstack/react-query";
 import { App, Button, Card, Input, Modal, Select, Space, Table, Tabs, Tag, Typography } from "antd";
 import type { ColumnsType } from "antd/es/table";
-import Link from "@/lib/rr-compat/link";
+import { Link } from "react-router";
 import { useMemo, useState } from "react";
 
 import { ProtocolEditor } from "@/app/(admin)/admin/request-protocols/protocol-editor";
@@ -165,7 +165,7 @@ export default function AdminRequestProtocolsPage() {
                     <h1 className="text-lg font-semibold">请求协议</h1>
                     <p className="mt-1 text-sm text-[var(--ant-color-text-secondary)]">
                         在线配置声明式协议、离线校验后发布为 .yingce-plugin 发行版。渠道模型绑定后续与影策 batch 能力对齐；安装包亦可在
-                        <Link href="/admin/plugins" className="mx-1">
+                        <Link to="/admin/plugins" className="mx-1">
                             插件管理
                         </Link>
                         上传。

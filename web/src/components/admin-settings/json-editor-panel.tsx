@@ -1,14 +1,14 @@
 "use client";
 
+import { lazy, Suspense } from "react";
 import { CheckCircleOutlined, FormatPainterOutlined } from "@ant-design/icons";
 import { json } from "@codemirror/lang-json";
 import { EditorView } from "@uiw/react-codemirror";
 import { Button, Space, Tag } from "antd";
-import dynamic from "@/lib/rr-compat/dynamic";
 
 import { getJsonError } from "./settings-normalize";
 
-const CodeMirror = dynamic(() => import("@uiw/react-codemirror"), { ssr: false });
+const CodeMirror = lazy(() => import("@uiw/react-codemirror"));
 
 const jsonEditorTheme = EditorView.theme({
     "&": { backgroundColor: "var(--ant-color-bg-container)", color: "var(--ant-color-text)" },
@@ -26,15 +26,17 @@ const jsonEditorTheme = EditorView.theme({
 export function JsonEditorPanel({ value, onChange, height = 520 }: { value: string; onChange: (value: string) => void; height?: number }) {
     return (
         <div style={{ overflow: "hidden", border: "1px solid var(--ant-color-border)", borderRadius: 6 }}>
-            <CodeMirror
-                value={value}
-                height={`${height}px`}
-                extensions={[json(), jsonEditorTheme]}
-                basicSetup={{ foldGutter: true, lineNumbers: true, highlightActiveLine: true, highlightActiveLineGutter: true }}
-                theme="none"
-                onChange={onChange}
-                style={{ fontSize: 13 }}
-            />
+            <Suspense fallback={null}>
+                <CodeMirror
+                    value={value}
+                    height={`${height}px`}
+                    extensions={[json(), jsonEditorTheme]}
+                    basicSetup={{ foldGutter: true, lineNumbers: true, highlightActiveLine: true, highlightActiveLineGutter: true }}
+                    theme="none"
+                    onChange={onChange}
+                    style={{ fontSize: 13 }}
+                />
+            </Suspense>
         </div>
     );
 }

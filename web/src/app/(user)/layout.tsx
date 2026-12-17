@@ -2,7 +2,7 @@ import { useEffect } from "react";
 import { Outlet } from "react-router";
 
 import { AppTopNav } from "@/components/layout/app-top-nav";
-import { usePathname, useRouter } from "@/lib/rr-compat/navigation";
+import { useLocation, useNavigate } from "react-router";
 import { useUserStore } from "@/stores/use-user-store";
 
 import { useAccountCanvasSync } from "./use-account-canvas-sync";
@@ -10,8 +10,8 @@ import { useAccountCanvasSync } from "./use-account-canvas-sync";
 const protectedPrefixes = ["/assets", "/asset-library", "/account", "/recharge", "/plugins"];
 
 export default function UserLayout() {
-    const pathname = usePathname();
-    const router = useRouter();
+    const pathname = useLocation().pathname;
+    const navigate = useNavigate();
     const user = useUserStore((state) => state.user);
     const isReady = useUserStore((state) => state.isReady);
     const isProtectedPage = protectedPrefixes.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`));
@@ -20,8 +20,8 @@ export default function UserLayout() {
 
     useEffect(() => {
         if (!isReady || !isProtectedPage || user) return;
-        router.replace(`/login?redirect=${encodeURIComponent(pathname)}`);
-    }, [isProtectedPage, isReady, pathname, router, user]);
+        navigate(`/login?redirect=${encodeURIComponent(pathname)}`, { replace: true });
+    }, [isProtectedPage, isReady, pathname, navigate, user]);
 
     return (
         <div className="flex h-dvh flex-col overflow-hidden bg-background text-foreground">

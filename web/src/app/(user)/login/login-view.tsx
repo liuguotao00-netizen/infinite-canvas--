@@ -2,7 +2,7 @@
 
 import { LockOutlined, MobileOutlined, UserOutlined } from "@ant-design/icons";
 import { App, Button, Checkbox, Flex, Form, Input, Typography } from "antd";
-import { useRouter } from "@/lib/rr-compat/navigation";
+import { useNavigate } from "react-router";
 import { useMemo, useRef, useState } from "react";
 
 import { LegalAgreementCheckbox, LegalAgreementLabel } from "@/components/auth/legal-agreement";
@@ -26,7 +26,7 @@ type ResetValues = SmsValues & { newPassword: string; confirmPassword: string };
 
 export function LoginView({ redirect }: { redirect: string }) {
     const { message } = App.useApp();
-    const router = useRouter();
+    const navigate = useNavigate();
     const login = useUserStore((state) => state.login);
     const register = useUserStore((state) => state.register);
     const smsLoginAction = useUserStore((state) => state.smsLogin);
@@ -70,9 +70,8 @@ export function LoginView({ redirect }: { redirect: string }) {
 
     const afterLogin = (role: string) => {
         message.success("登录成功");
-        router.replace(redirect);
-        router.refresh();
-        if (role !== "admin") router.replace("/");
+        const isAdminTarget = redirect === "/admin" || redirect.startsWith("/admin/") || redirect.startsWith("/admin?") || redirect.startsWith("/admin#");
+        navigate(role !== "admin" && isAdminTarget ? "/" : redirect, { replace: true });
     };
 
     const submitPassword = async (values: PasswordValues) => {

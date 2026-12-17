@@ -1,7 +1,7 @@
 "use client";
 
 import { App, Button } from "antd";
-import { useRouter } from "@/lib/rr-compat/navigation";
+import { useNavigate } from "react-router";
 import { useEffect, useRef } from "react";
 
 import { registerStorageLimitHandler } from "@/services/api/request";
@@ -16,7 +16,7 @@ export const STORAGE_USAGE_REFRESH_EVENT = "infinite-canvas:storage-usage-refres
  */
 export function StorageLimitNotice() {
     const { notification } = App.useApp();
-    const router = useRouter();
+    const navigate = useNavigate();
     const lastNoticeAt = useRef(0);
 
     useEffect(() => {
@@ -36,7 +36,7 @@ export function StorageLimitNotice() {
                             size="small"
                             onClick={() => {
                                 notification.destroy(NOTICE_KEY);
-                                router.push("/assets");
+                                navigate("/assets");
                             }}
                         >
                             清理素材
@@ -46,7 +46,7 @@ export function StorageLimitNotice() {
                             type="primary"
                             onClick={() => {
                                 notification.destroy(NOTICE_KEY);
-                                router.push("/recharge?tab=storage");
+                                navigate("/recharge?tab=storage");
                             }}
                         >
                             购买空间
@@ -56,7 +56,7 @@ export function StorageLimitNotice() {
             });
         });
         return () => registerStorageLimitHandler(null);
-    }, [notification, router]);
+    }, [notification, navigate]);
 
     return null;
 }

@@ -4,7 +4,7 @@ import { ArrowRight } from "lucide-react";
 import { type ChangeEvent, useEffect, useMemo, useRef, useState } from "react";
 import { App, Button, Image, Tag } from "antd";
 import { nanoid } from "nanoid";
-import { useRouter } from "@/lib/rr-compat/navigation";
+import { useNavigate } from "react-router";
 
 import { fetchPrompts, type Prompt } from "@/services/api/prompts";
 import { cn } from "@/lib/utils";
@@ -44,7 +44,7 @@ function toPendingAgentAsset(payload: InsertAssetPayload, label: string): Pendin
 
 export default function IndexPage() {
     const { message } = App.useApp();
-    const router = useRouter();
+    const navigate = useNavigate();
     const user = useUserStore((state) => state.user);
     const effectiveConfig = useEffectiveConfig();
     const createProject = useCanvasStore((state) => state.createProject);
@@ -134,7 +134,7 @@ export default function IndexPage() {
             agentConfig,
             pendingAgentRequest: { prompt: text, assets: pendingAssets.filter((asset) => referenceIds.includes(asset.nodeId)), skills: selectedSkills },
         });
-        router.push(`/canvas/${projectId}`);
+        navigate(`/canvas/${projectId}`);
     };
 
     const selectSkill = (skill: CanvasAgentSkillSelection) => {

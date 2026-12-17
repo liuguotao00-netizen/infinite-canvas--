@@ -1,5 +1,5 @@
 import { Home, LogIn } from "lucide-react";
-import Link from "@/lib/rr-compat/link";
+import { Link } from "react-router";
 import { AnnouncementBanner } from "@/components/layout/announcement-banner";
 
 export default function NotFound() {
@@ -12,12 +12,12 @@ export default function NotFound() {
                     <h1 className="text-3xl font-semibold tracking-normal">页面不存在</h1>
                     <p className="mt-3 text-sm leading-6 text-zinc-500 dark:text-zinc-400">这个地址没有对应的页面，可能已经移动或被合并到其他入口。</p>
                     <div className="mt-8 flex flex-wrap justify-center gap-3">
-                        <Link href="/" className="inline-flex h-10 items-center gap-2 rounded-lg bg-zinc-950 px-4 text-sm font-medium text-white transition hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-zinc-200">
+                        <Link to="/" className="inline-flex h-10 items-center gap-2 rounded-lg bg-zinc-950 px-4 text-sm font-medium text-white transition hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-zinc-200">
                             <Home className="size-4" />
                             返回首页
                         </Link>
                         <Link
-                            href="/login"
+                            to="/login"
                             className="inline-flex h-10 items-center gap-2 rounded-lg border border-zinc-200 bg-background px-4 text-sm font-medium text-zinc-900 transition hover:bg-zinc-100 dark:border-zinc-800 dark:text-zinc-100 dark:hover:bg-zinc-800"
                         >
                             <LogIn className="size-4" />

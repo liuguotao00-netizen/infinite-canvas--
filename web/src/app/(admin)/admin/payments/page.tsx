@@ -1,7 +1,7 @@
 "use client";
 
 import { Tabs, Typography } from "antd";
-import { usePathname, useRouter, useSearchParams } from "@/lib/rr-compat/navigation";
+import { useLocation, useNavigate, useSearchParams } from "react-router";
 import { Suspense, useMemo } from "react";
 
 import { MembershipPanel } from "../billing/membership-panel";
@@ -20,9 +20,9 @@ function normalizeTab(value: string | null): PaymentsTab {
 }
 
 function PaymentsTabs() {
-    const router = useRouter();
-    const pathname = usePathname();
-    const searchParams = useSearchParams();
+    const navigate = useNavigate();
+    const pathname = useLocation().pathname;
+    const [searchParams] = useSearchParams();
     const active = useMemo(() => normalizeTab(searchParams.get("tab")), [searchParams]);
 
     return (
@@ -38,7 +38,7 @@ function PaymentsTabs() {
                 onChange={(key) => {
                     const next = new URLSearchParams(searchParams.toString());
                     next.set("tab", key);
-                    router.replace(`${pathname}?${next.toString()}`);
+                    navigate(`${pathname}?${next.toString()}`, { replace: true });
                 }}
                 items={[
                     { key: "providers", label: "支付渠道", children: <PaymentSettingsPanel /> },

@@ -2,7 +2,7 @@
 
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { X } from "lucide-react";
-import { useRouter } from "@/lib/rr-compat/navigation";
+import { useNavigate } from "react-router";
 import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 
@@ -18,7 +18,7 @@ const BANNER_AUTO_SLIDE_MS = 4000;
 const BANNER_DISMISS_STORAGE_PREFIX = "mfncanvas:banner-announcements.dismissed";
 
 export function AnnouncementBanner() {
-    const router = useRouter();
+    const navigate = useNavigate();
     const reducedMotion = useReducedMotion();
     const userId = useUserStore((state) => state.user?.id);
     const [currentIndex, setCurrentIndex] = useState(0);
@@ -60,7 +60,7 @@ export function AnnouncementBanner() {
             window.open(current.link, "_blank", "noopener,noreferrer");
             return;
         }
-        router.push(current.link);
+        navigate(current.link);
     };
 
     const handleDismiss = () => {

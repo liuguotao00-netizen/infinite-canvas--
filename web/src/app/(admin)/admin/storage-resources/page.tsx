@@ -3,7 +3,7 @@
 import { DeleteOutlined, DownloadOutlined, EyeOutlined, ReloadOutlined, SearchOutlined } from "@ant-design/icons";
 import { ProTable, type ProColumns } from "@ant-design/pro-components";
 import { Alert, App, Button, Card, Col, Flex, Input, Modal, Row, Select, Space, Statistic, Tag, Typography } from "antd";
-import { usePathname, useRouter, useSearchParams } from "@/lib/rr-compat/navigation";
+import { useLocation, useNavigate, useSearchParams } from "react-router";
 import { useEffect, useState } from "react";
 
 import { formatStorageBytes } from "@/components/admin-settings/settings-normalize";
@@ -51,9 +51,9 @@ const optionValues = {
 export default function AdminStorageResourcesPage() {
     const token = useUserStore((state) => state.token);
     const { message, modal } = App.useApp();
-    const router = useRouter();
-    const pathname = usePathname();
-    const searchParams = useSearchParams();
+    const navigate = useNavigate();
+    const pathname = useLocation().pathname;
+    const [searchParams] = useSearchParams();
     const keyword = searchParams.get("keyword") || searchParams.get("filter") || "";
     const userQuery = searchParams.get("userId") || searchParams.get("user") || "";
     const kind = normalizeOption(searchParams.get("kind"), optionValues.kind);
@@ -87,7 +87,7 @@ export default function AdminStorageResourcesPage() {
         });
         if ("userId" in patch) next.delete("user");
         const query = next.toString();
-        router.replace(query ? `${pathname}?${query}` : pathname);
+        navigate(query ? `${pathname}?${query}` : pathname, { replace: true });
     };
 
     useEffect(() => setKeywordDraft(keyword), [keyword]);

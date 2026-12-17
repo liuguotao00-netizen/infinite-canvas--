@@ -1,7 +1,6 @@
 "use client";
 
 import { Checkbox } from "antd";
-import Link from "@/lib/rr-compat/link";
 
 import { cn } from "@/lib/utils";
 
@@ -15,17 +14,17 @@ export function LegalAgreementLabel({ legal }: { legal?: AuthLegalLinks }) {
         <span className="text-sm leading-relaxed text-zinc-600 dark:text-zinc-400">
             我已阅读并同意
             {legal?.termsUrl ? (
-                <Link href={legal.termsUrl} target="_blank" className="mx-1 text-zinc-800 underline-offset-2 hover:underline dark:text-zinc-200" onClick={(event) => event.stopPropagation()}>
+                <a href={legal.termsUrl} target="_blank" className="mx-1 text-zinc-800 underline-offset-2 hover:underline dark:text-zinc-200" onClick={(event) => event.stopPropagation()}>
                     用户协议
-                </Link>
+                </a>
             ) : (
                 <span className="mx-1">用户协议</span>
             )}
             与
             {legal?.privacyUrl ? (
-                <Link href={legal.privacyUrl} target="_blank" className="mx-1 text-zinc-800 underline-offset-2 hover:underline dark:text-zinc-200" onClick={(event) => event.stopPropagation()}>
+                <a href={legal.privacyUrl} target="_blank" className="mx-1 text-zinc-800 underline-offset-2 hover:underline dark:text-zinc-200" onClick={(event) => event.stopPropagation()}>
                     隐私政策
-                </Link>
+                </a>
             ) : (
                 <span className="mx-1">隐私政策</span>
             )}

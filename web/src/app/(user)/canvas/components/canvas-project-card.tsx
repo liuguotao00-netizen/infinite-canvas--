@@ -1,7 +1,7 @@
 "use client";
 
 import { Check, Download, Pencil, Trash2, X } from "lucide-react";
-import { useRouter } from "@/lib/rr-compat/navigation";
+import { useNavigate } from "react-router";
 import { App, Button, Input } from "antd";
 
 import { LOGIN_REQUIRED_MESSAGE } from "@/lib/auth-gate";
@@ -12,7 +12,7 @@ import { exportCanvasProjects } from "../utils/canvas-export";
 
 export function CanvasProjectCard({ project }: { project: CanvasProject }) {
     const { message } = App.useApp();
-    const router = useRouter();
+    const navigate = useNavigate();
     const user = useUserStore((state) => state.user);
     const renameProject = useCanvasStore((state) => state.renameProject);
     const selectedIds = useCanvasUiStore((state) => state.selectedProjectIds);
@@ -30,7 +30,7 @@ export function CanvasProjectCard({ project }: { project: CanvasProject }) {
             message.warning(LOGIN_REQUIRED_MESSAGE);
             return;
         }
-        router.push(`/canvas/${project.id}`);
+        navigate(`/canvas/${project.id}`);
     };
     const saveTitle = () => {
         renameProject(project.id, editingTitle);
