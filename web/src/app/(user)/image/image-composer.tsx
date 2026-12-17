@@ -9,9 +9,9 @@ import { preservedImageSettingsView } from "@/lib/image-config-preserve";
 import { ModelPicker } from "@/components/model-picker";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { CreditSymbol } from "@/constant/credits";
-import { useBillingQuote } from "@/hooks/use-billing-quote";
+import { billingQuoteLabel, useBillingQuote } from "@/hooks/use-billing-quote";
 import { applyModelSelection, modelRequestOptions } from "@/lib/model-selection";
-import { channelIdForActiveModel, resolveChannelMode, type AiConfig } from "@/stores/use-config-store";
+import { channelIdForActiveModel, type AiConfig } from "@/stores/use-config-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { ReferenceImage } from "@/types/image";
 import type { UpdateAiConfig, WorkbenchLayout } from "./image-workbench-types";
@@ -68,17 +68,14 @@ export function WorkbenchPanel({
     const workflowModel = imageUsesWorkflowProvider(config, model);
     const generationCount = Math.max(1, Math.min(10, Number(config.count) || 1));
     const billingQuote = useBillingQuote({
-        channelMode: resolveChannelMode(config),
         config,
         capability: "image",
         model,
         channelId: channelIdForActiveModel({ ...config, model, imageModel: model }),
         count: generationCount,
-        size: config.size,
-        quality: config.quality,
-        imageResolution: config.imageResolution,
+        imageCount: references.length,
     });
-    const credits = billingQuote.credits;
+    const quoteLabel = billingQuoteLabel(billingQuote);
     const generateLabel = pendingCount ? (
         `${pendingCount} 生成中`
     ) : workflowModel ? (
@@ -87,7 +84,7 @@ export function WorkbenchPanel({
         <span className="inline-flex items-center gap-1">
             开始创作
             <CreditSymbol />
-            {credits.toLocaleString()}
+            {quoteLabel}
         </span>
     );
 

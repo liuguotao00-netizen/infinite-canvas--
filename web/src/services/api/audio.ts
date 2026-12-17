@@ -163,25 +163,9 @@ export async function createCanvasAudioTask(config: AiConfig, prompt: string, op
     if (!usesAccountProxy()) throw new Error(LOGIN_REQUIRED_MESSAGE);
     assertAudioConfig(config, model);
     const resolved = withResolvedChannelMode({ ...config, model });
-    const { resolveChannelMode } = await import("@/stores/use-config-store");
-    const channelMode = resolveChannelMode(resolved);
     options.signal?.throwIfAborted();
     options.onServerTask?.();
     const { backendProviderConfig, createGenerationTask } = await import("@/services/api/generation-task");
-    const token = useUserStore.getState().token || "";
-    let maxChargeMicrocredits: number | undefined;
-    if (channelMode !== "local") {
-        const { fetchBillingQuoteMicrocredits } = await import("@/hooks/use-billing-quote");
-        maxChargeMicrocredits = await fetchBillingQuoteMicrocredits(token, {
-            channelMode,
-            config: resolved,
-            capability: "audio",
-            model,
-            channelId: channelIdForActiveModel(resolved),
-            count: 1,
-        });
-        if (maxChargeMicrocredits == null || maxChargeMicrocredits < 0) throw new Error("无法获取有效报价，请检查模型价档后重试");
-    }
     const audioMode = resolved.audioMode || "tts";
     const referenceImages = (options.referenceImages || []).map(taskMediaPayload).filter((item) => item.storageKey || item.url || item.dataUrl);
     let referenceAudios = resolveCanvasAudioReferences(resolved, options.metadata, options.referenceAudios || []).map(taskMediaPayload).filter((item) => item.storageKey || item.url || item.dataUrl);
@@ -201,7 +185,6 @@ export async function createCanvasAudioTask(config: AiConfig, prompt: string, op
         sourceId: options.sourceId || "",
         nodeId: options.nodeId || "",
         clientTaskId: options.clientTaskId || "",
-        ...(maxChargeMicrocredits != null ? { maxChargeMicrocredits } : {}),
         input,
     });
     refreshRemoteUser(config);

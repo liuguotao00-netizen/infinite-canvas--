@@ -2,7 +2,7 @@ import axios from "axios";
 import { LOGIN_REQUIRED_MESSAGE, requireGenerationAuth, usesAccountProxy } from "@/lib/auth-gate";
 import { isGeminiConfig } from "@/lib/gemini";
 import { generationTaskErrorMessage as videoTaskErrorMessage } from "@/lib/workbench-error";
-import { catalogVideoCapability, resolveVideoOperation, videoSupportsDraftFinalize } from "@/lib/catalog-capability";
+import { catalogVideoCapability, videoSupportsDraftFinalize } from "@/lib/catalog-capability";
 import { uploadMediaFile, uploadRemoteMediaToServer } from "@/services/file-storage";
 import { autoSyncToCloud } from "@/services/image-storage";
 import { channelIdForActiveModel, localChannelForActiveModel, withResolvedChannelMode, type AiConfig } from "@/stores/use-config-store";
@@ -128,43 +128,7 @@ export async function createVideoGenerationTask(config: AiConfig, prompt: string
         createOptions.onServerTask?.();
         const refs = normalizeVideoReferenceInput(references);
         const { backendGenerationTaskInput, createGenerationTask } = await import("@/services/api/generation-task");
-        const { resolveChannelMode } = await import("@/stores/use-config-store");
         const resolvedConfig = { ...withResolvedChannelMode(config), model, videoModel: model };
-        const channelMode = resolveChannelMode(resolvedConfig);
-        const token = useUserStore.getState().token || "";
-        const videoRefs = refs.videoReferences || [];
-        const referenceVideoSeconds = videoRefs.reduce((sum, item) => {
-            const ms = Number(item.durationMs);
-            return sum + (Number.isFinite(ms) && ms > 0 ? Math.ceil(ms / 1000) : 0);
-        }, 0);
-        let maxChargeMicrocredits: number | undefined;
-        if (channelMode !== "local") {
-            const { fetchBillingQuoteMicrocredits } = await import("@/hooks/use-billing-quote");
-            const channelId = channelIdForActiveModel(resolvedConfig);
-            maxChargeMicrocredits = await fetchBillingQuoteMicrocredits(token, {
-                channelMode,
-                config: resolvedConfig,
-                capability: "video",
-                model,
-                channelId,
-                videoSeconds: resolvedConfig.videoSeconds,
-                size: catalogVideoCapability(resolvedConfig, model, channelId)?.ratios?.length ? resolvedConfig.size : undefined,
-                vquality: resolvedConfig.vquality,
-                videoGenerateAudio: resolvedConfig.videoGenerateAudio,
-                operation: resolveVideoOperation(
-                    {
-                        imageCount: (refs.references?.length || 0) + (refs.firstFrame ? 1 : 0) + (refs.lastFrame ? 1 : 0),
-                        videoCount: videoRefs.length,
-                        audioCount: refs.audioReferences?.length || 0,
-                        characterCount: 0,
-                    },
-                    resolvedConfig.videoMode,
-                ),
-                referenceVideoCount: videoRefs.length,
-                referenceVideoSeconds: referenceVideoSeconds || undefined,
-            });
-            if (maxChargeMicrocredits == null || maxChargeMicrocredits < 0) throw new VideoRequestError("无法获取有效报价，请检查模型价档后重试");
-        }
         const taskBody = backendGenerationTaskInput(resolvedConfig, "video", fullPrompt, {
             type: createOptions.source === "canvas" ? "canvas_video" : "video",
             refs: {
@@ -182,7 +146,6 @@ export async function createVideoGenerationTask(config: AiConfig, prompt: string
             draftTaskId: createOptions.draftTaskId,
             draftResolution,
             finalizeResolution,
-            maxChargeMicrocredits,
             taskMetadata: {
                 ...(createOptions.videoStartFrameNodeId ? { videoStartFrameNodeId: createOptions.videoStartFrameNodeId } : {}),
                 ...(createOptions.videoEndFrameNodeId ? { videoEndFrameNodeId: createOptions.videoEndFrameNodeId } : {}),

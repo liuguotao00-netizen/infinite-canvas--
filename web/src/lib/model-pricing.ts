@@ -1,5 +1,7 @@
 import { catalogPriceTiersForModel } from "@/lib/catalog-capability";
+import { imagePriceSelector, normalizeImagePriceSelector } from "@/lib/image-pricing";
 import { mediaSettingIssues, resolvedMediaConfig } from "@/lib/media-settings";
+import { mergedImageCapabilityConfig } from "@/lib/model-image-selection";
 import { modelRequestOptions, resolveVideoOperation, type ModelRequirements } from "@/lib/model-selection";
 import type { LogicalModelQuote, ModelQuoteRequest, ModelRequestIntent } from "@/services/api/logical-models";
 import type { PublicCatalogPriceTier } from "@/services/api/model-catalog";
@@ -42,13 +44,12 @@ const CREDIT_SCALE = 1_000_000;
 const WEEKDAY_LABELS = ["", "一", "二", "三", "四", "五", "六", "日"];
 
 export function requestCreditCost(input: LocalCreditCostInput): number | null {
-    if (input.channelMode === "local") return 0;
     if (input.channelMode !== "remote") return null;
     const capability = input.capability || catalogModelCostFor(input.config, input.model, input.channelId)?.capability;
     if (capability === "video" || capability === "audio" || capability === "token") return null;
     const cost = catalogModelCostFor(input.config, input.model, input.channelId);
     if (!cost) return null;
-    const tiers = priceTiersForCurrentSelection(input.config, input.model, input.channelId, capability as ModelCapability | undefined, priceSelectorFromInput(input));
+    const tiers = priceTiersForCurrentSelection(input.config, input.model, input.channelId, capability as ModelCapability | undefined, input.requirements);
     if (!tiers.length) return null;
     const first = tiers[0];
     if (!first || first.billingMode === "token" || first.billingMode === "image_usage" || first.billingMode === "per_second") return null;
@@ -57,13 +58,16 @@ export function requestCreditCost(input: LocalCreditCostInput): number | null {
     return (Number(first.unitPriceMicrocredits) * quantity) / CREDIT_SCALE;
 }
 
-export function priceTiersForCurrentSelection(config: AiConfig, model: string, channelId?: string, capability?: ModelCapability, selector: Record<string, string> = {}) {
+export function priceTiersForCurrentSelection(config: AiConfig, model: string, channelId?: string, capability?: ModelCapability, requirements?: ModelRequirements) {
     const tiers = catalogPriceTiersForModel(config, model, channelId) as ModelPriceTier[];
+    const requested = priceSelectorForRequest(capability, { ...config, model }, requirements);
+    const declaredParameters = Boolean(mergedImageCapabilityConfig(config, model)?.parameters?.length);
     let bestScore = -1;
     let matched: ModelPriceTier[] = [];
     for (const tier of tiers) {
-        const rules = Object.entries(tier.selector || {}).filter(([, value]) => value && value !== "*");
-        if (rules.some(([key, value]) => selector[key] !== value)) continue;
+        const selector = priceSelectorForTier(tier, declaredParameters);
+        const rules = Object.entries(selector).filter(([, value]) => value && value !== "*");
+        if (rules.some(([key, value]) => !selectorValueMatches(key, requested[key], value))) continue;
         const score = rules.length;
         if (score > bestScore) {
             bestScore = score;
@@ -166,7 +170,8 @@ export function modelQuoteRequest(config: AiConfig, value: string, capability?: 
         capability !== "video" &&
         cost.billingMode !== "token" &&
         cost.billingMode !== "image_usage" &&
-        cost.billingMode !== "per_second"
+        cost.billingMode !== "per_second" &&
+        !cost.logicalPriceTiers?.some((tier) => tier.billingMode === "image_usage")
     ) {
         return undefined;
     }
@@ -238,13 +243,46 @@ function imagePriceOperation(requirements?: ModelRequirements) {
     return (input?.imageCount || 0) + (input?.characterCount || 0) > 0 ? "image_to_image" : "text_to_image";
 }
 
-function priceSelectorFromInput(input: LocalCreditCostInput) {
-    const selector: Record<string, string> = {};
-    if (input.size) selector.size = String(input.size);
-    if (input.quality) selector.quality = String(input.quality);
-    if (input.imageResolution) selector.imageResolution = String(input.imageResolution);
-    if (input.vquality) selector.vquality = String(input.vquality);
-    if (input.operation) selector.operation = String(input.operation);
-    if (input.videoGenerateAudio) selector.videoGenerateAudio = String(input.videoGenerateAudio);
-    return selector;
+function priceSelectorForRequest(capability: ModelCapability | undefined, config: AiConfig, requirements?: ModelRequirements) {
+    const requested: Record<string, string> = {};
+    if (capability) config = requestPricingConfig(config, config.model || (capability === "image" ? config.imageModel : config.videoModel), capability, requirements);
+    if (capability === "video") {
+        const input = requirements?.input;
+        if (input) {
+            const imageCount = (input.imageCount || 0) + (input.characterCount || 0);
+            requested.operation = input.videoCount > 0 ? "video_to_video" : imageCount > 0 ? "image_to_video" : resolveVideoOperation(input, requirements?.videoOperation);
+            if (imageCount > 0) requested.imageCount = String(imageCount);
+        } else if (requirements?.videoOperation) requested.operation = requirements.videoOperation;
+        const options = modelRequestOptions(config, "video");
+        const resolution = String(options.vquality ?? "").trim().toLowerCase();
+        if (resolution && resolution !== "auto" && resolution !== "any") requested.vquality = resolution;
+        const seconds = Math.max(0, Math.floor(Number(options.videoSeconds) || 0));
+        if (seconds > 0) requested.videoSeconds = String(seconds);
+        if (options.videoGenerateAudio === true || options.videoGenerateAudio === "true") requested.videoGenerateAudio = "true";
+        if (options.videoGenerateAudio === false || options.videoGenerateAudio === "false") requested.videoGenerateAudio = "false";
+    }
+    if (capability === "image") {
+        requested.operation = imagePriceOperation(requirements);
+        const options = modelRequestOptions(config, "image");
+        const profile = mergedImageCapabilityConfig(config, config.model || config.imageModel);
+        if (profile?.parameters?.length) {
+            for (const field of profile.parameters) {
+                if (field.enabled !== false && field.pricing && options[field.name] !== undefined) requested[field.name] = String(options[field.name]);
+            }
+            return requested;
+        }
+        Object.assign(requested, imagePriceSelector(String(options.quality ?? ""), String(options.size ?? ""), profile, String(options.imageResolution ?? "")));
+    }
+    return requested;
+}
+
+function priceSelectorForTier(tier: ModelPriceTier, declaredParameters = false) {
+    return normalizeImagePriceSelector({ ...(tier.selector || {}) }, declaredParameters);
+}
+
+function selectorValueMatches(key: string, want: string | undefined, need: string) {
+    if (want === undefined || want === "") return false;
+    if ((key === "quality" || key === "resolution" || key === "imageResolution") && want.toLowerCase() === "1.5k" && (need === "2k" || need === "1k")) return true;
+    if (key === "vquality") return want.replace(/p$/i, "") === need.replace(/p$/i, "");
+    return want === need;
 }

@@ -2,17 +2,19 @@
 
 import { useEffect, useMemo, useState } from "react";
 
-import { mediaSettingIssues } from "@/lib/media-settings";
+import { mediaSettingIssues, resolvedMediaConfig } from "@/lib/media-settings";
 import { modelQuoteRequest, requestCreditCost, type LocalCreditCostInput } from "@/lib/model-pricing";
 import type { ModelRequirements } from "@/lib/model-selection";
 import { modelRequestOptions } from "@/lib/model-selection";
 import { ADMIN_CREDIT_SCALE } from "@/services/api/admin";
-import { quoteModel } from "@/services/api/logical-models";
-import type { AiConfig } from "@/stores/use-config-store";
+import { quoteModel, type LogicalModelQuote } from "@/services/api/logical-models";
+import { catalogModelCostFor, resolveChannelMode, withResolvedChannelMode, type AiConfig } from "@/stores/use-config-store";
 import { useUserStore } from "@/stores/use-user-store";
 
+export type BillingQuoteTone = "quote" | "local" | "usage" | "loading" | "unavailable";
+
 export type UseBillingQuoteInput = {
-    channelMode: string;
+    channelMode?: string;
     model: string;
     channelId?: string;
     config?: AiConfig;
@@ -25,168 +27,175 @@ export type UseBillingQuoteInput = {
     vquality?: string;
     operation?: string;
     videoGenerateAudio?: string;
+    imageCount?: number;
+    videoCount?: number;
+    audioCount?: number;
     referenceVideoCount?: number;
     referenceVideoSeconds?: number;
     context?: Record<string, string>;
 };
 
 export type BillingQuoteState = {
-    credits: number;
-    amountMicrocredits: number;
+    credits: number | null;
+    amountMicrocredits: number | null;
+    estimated: boolean;
+    tone: BillingQuoteTone;
     loading: boolean;
     error: string;
 };
+
+const emptyQuote: BillingQuoteState = { credits: null, amountMicrocredits: null, estimated: false, tone: "unavailable", loading: false, error: "" };
 
 /** 0 是有效报价（免费档）；拿不到报价返回 undefined。 */
 export function isValidQuotedMicrocredits(value: number | undefined | null): value is number {
     return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
-function quoteConfig(input: UseBillingQuoteInput): AiConfig | undefined {
-    if (!input.config) return undefined;
-    return {
-        ...input.config,
-        model: input.model || input.config.model,
-        size: input.size || input.config.size,
-        quality: input.quality || input.config.quality,
-        imageResolution: input.imageResolution || input.config.imageResolution,
-        count: input.count === undefined ? input.config.count : String(input.count),
-        vquality: input.vquality || input.config.vquality,
-        videoSeconds: input.videoSeconds === undefined ? input.config.videoSeconds : String(input.videoSeconds),
-        videoGenerateAudio: input.videoGenerateAudio || input.config.videoGenerateAudio,
-    };
+export function billingQuoteLabel(state: Pick<BillingQuoteState, "credits" | "estimated" | "tone">) {
+    if (state.credits !== null) {
+        const amount = state.credits.toLocaleString("zh-CN", { maximumFractionDigits: 6 });
+        return `${state.estimated || state.tone !== "quote" ? "预估" : "预计"} ${amount}`;
+    }
+    if (state.tone === "loading") return "正在计算";
+    if (state.tone === "usage") return "按实际用量结算";
+    return "报价暂不可用";
 }
 
-function quoteRequirements(input: UseBillingQuoteInput): ModelRequirements | undefined {
-    if (!input.capability || !input.config) return undefined;
-    const config = quoteConfig(input);
-    if (!config) return undefined;
-    const imageRefs = input.operation === "image_to_image" ? 1 : 0;
+function capabilityQuoteConfig(input: UseBillingQuoteInput): AiConfig | undefined {
+    if (!input.config || !input.capability) return undefined;
+    const model = input.model.trim();
+    if (!model) return undefined;
+    const channelId = input.channelId?.trim() || "";
+    let next: AiConfig = { ...input.config, model };
+    if (input.capability === "image") next = { ...next, imageModel: model, ...(channelId ? { imageChannelId: channelId } : {}) };
+    if (input.capability === "video") next = { ...next, videoModel: model, ...(channelId ? { videoChannelId: channelId } : {}) };
+    if (input.capability === "audio") next = { ...next, audioModel: model, ...(channelId ? { audioChannelId: channelId } : {}) };
+    if (input.capability === "text") next = { ...next, textModel: model, ...(channelId ? { textChannelId: channelId } : {}) };
+    if (input.size) next.size = input.size;
+    if (input.quality) next.quality = input.quality;
+    if (input.imageResolution) next.imageResolution = input.imageResolution;
+    if (input.vquality) next.vquality = input.vquality;
+    if (input.videoSeconds !== undefined) next.videoSeconds = String(input.videoSeconds);
+    if (input.videoGenerateAudio) next.videoGenerateAudio = input.videoGenerateAudio;
+    if (input.count !== undefined) next.count = String(input.count);
+    next = withResolvedChannelMode(next);
+    if (input.capability === "image" || input.capability === "video") return resolvedMediaConfig(next, input.capability, model);
+    return next;
+}
+
+function quoteRequirements(input: UseBillingQuoteInput, config: AiConfig): ModelRequirements {
+    const imageCount = input.imageCount ?? (input.capability === "image" && input.operation === "image_to_image" ? 1 : 0);
     return {
-        capability: input.capability,
+        capability: input.capability || "image",
         videoOperation: input.operation,
         input: {
             textCount: 0,
-            imageCount: input.capability === "image" ? imageRefs : 0,
-            referenceImageCount: imageRefs,
-            videoCount: input.referenceVideoCount || 0,
-            audioCount: 0,
+            imageCount,
+            referenceImageCount: imageCount,
+            videoCount: input.videoCount || input.referenceVideoCount || 0,
+            audioCount: input.audioCount || 0,
             characterCount: 0,
         },
         options: {
-            ...modelRequestOptions(config, input.capability),
+            ...modelRequestOptions(config, input.capability || "image"),
             ...(input.count !== undefined ? { count: String(input.count) } : {}),
             ...(input.videoSeconds !== undefined ? { videoSeconds: String(input.videoSeconds === -1 ? 15 : input.videoSeconds) } : {}),
         },
     };
 }
 
-function localCreditInput(input: UseBillingQuoteInput): LocalCreditCostInput | null {
-    const config = quoteConfig(input);
-    if (!config || input.channelMode !== "remote") return null;
-    const quoted = modelRequestOptions(config, input.capability || "image");
+function imageQuantity(input: UseBillingQuoteInput) {
+    if (input.capability !== "image") return 1;
+    return Math.max(1, Math.floor(Math.abs(Number(input.count)) || 1));
+}
+
+function usagePriced(config: AiConfig, input: UseBillingQuoteInput) {
+    const cost = catalogModelCostFor(config, input.model, input.channelId);
+    if (input.capability === "video" || input.capability === "audio") return true;
+    if (cost?.billingMode === "token" || cost?.billingMode === "image_usage" || cost?.billingMode === "per_second") return true;
+    return Boolean(cost?.logicalPriceTiers?.some((tier) => tier.billingMode === "token" || tier.billingMode === "image_usage" || tier.billingMode === "per_second"));
+}
+
+function localCreditInput(config: AiConfig, input: UseBillingQuoteInput, requirements: ModelRequirements): LocalCreditCostInput {
     return {
-        channelMode: input.channelMode,
+        channelMode: resolveChannelMode(config),
         config,
         model: input.model,
         channelId: input.channelId,
         capability: input.capability,
-        count: input.count,
+        count: imageQuantity(input),
         videoSeconds: input.videoSeconds,
-        size: input.size || (typeof quoted.size === "string" ? quoted.size : undefined),
-        quality: input.quality,
-        imageResolution: input.imageResolution,
-        vquality: input.vquality,
-        operation: input.operation,
-        videoGenerateAudio: input.videoGenerateAudio,
-        requirements: quoteRequirements(input),
+        requirements,
     };
 }
 
-/** 提交前与面板同源估价。本地直连不请求服务端，调用方不得因此阻止提交。 */
-export async function fetchBillingQuoteMicrocredits(token: string, input: UseBillingQuoteInput): Promise<number | undefined> {
-    if (input.channelMode === "local") return undefined;
-    const config = quoteConfig(input);
-    const requirements = quoteRequirements(input);
-    const serverQuote = config && input.capability ? modelQuoteRequest(config, input.model, input.capability, requirements) : undefined;
-    if (!serverQuote) {
-        const local = localCreditInput(input);
-        if (!local) return undefined;
-        const credits = requestCreditCost(local);
-        if (credits === null) return undefined;
-        const amount = Math.round(credits * ADMIN_CREDIT_SCALE);
-        return isValidQuotedMicrocredits(amount) ? amount : undefined;
-    }
-    if (!token || !input.model.trim()) return undefined;
-    if (!serverQuote.logicalModelId && !serverQuote.channelId?.trim()) return undefined;
-    const quoted = await quoteModel(serverQuote, token);
-    const amount = Math.round(Number(quoted.quote.amountMicrocredits));
-    return isValidQuotedMicrocredits(amount) ? amount : undefined;
+function fromLocal(credits: number): BillingQuoteState {
+    return { credits, amountMicrocredits: Math.round(credits * ADMIN_CREDIT_SCALE), estimated: false, tone: "local", loading: false, error: "" };
 }
 
-/** 与后端 QuoteModelPrice 同源估价；系统图文按价档本地展示，视频等走服务端。 */
+function fromServer(quote: LogicalModelQuote, quantity: number): BillingQuoteState {
+    const credits = (Number(quote.credits) || Number(quote.amountMicrocredits) / ADMIN_CREDIT_SCALE || 0) * quantity;
+    return {
+        credits,
+        amountMicrocredits: Math.max(0, Math.round(Number(quote.amountMicrocredits) || 0)) * quantity,
+        estimated: Boolean(quote.estimated),
+        tone: "quote",
+        loading: false,
+        error: "",
+    };
+}
+
+/** 与后端 QuoteModelPrice 同源估价。系统图文固定价走本地价档；视频、逻辑模型和按用量走服务端。失败保持 null。 */
 export function useBillingQuote(input: UseBillingQuoteInput): BillingQuoteState {
     const token = useUserStore((state) => state.token);
-    const [credits, setCredits] = useState(0);
-    const [amountMicrocredits, setAmountMicrocredits] = useState(0);
-    const [loading, setLoading] = useState(false);
-    const [error, setError] = useState("");
-    const config = quoteConfig(input);
-    const requirements = quoteRequirements(input);
+    const config = useMemo(() => capabilityQuoteConfig(input), [input]);
+    const requirements = useMemo(() => (config && input.capability ? quoteRequirements(input, config) : undefined), [config, input]);
+    const channelMode = config ? resolveChannelMode(config) : "remote";
+    const hasSettingIssues = Boolean(config && input.capability && (input.capability === "image" || input.capability === "video") && mediaSettingIssues(config, input.capability, input.model).length);
     const serverQuote = useMemo(
-        () => (config && input.capability && input.channelMode === "remote" ? modelQuoteRequest(config, input.model, input.capability, requirements) : undefined),
-        [config, input.capability, input.channelMode, input.model, requirements],
+        () => (config && input.capability && channelMode === "remote" && !hasSettingIssues ? modelQuoteRequest(config, input.model, input.capability, requirements) : undefined),
+        [channelMode, config, hasSettingIssues, input.capability, input.model, requirements],
     );
     const localCredits = useMemo(() => {
-        if (serverQuote) return null;
-        const local = localCreditInput(input);
-        return local ? requestCreditCost(local) : null;
-    }, [input, serverQuote]);
-    const hasSettingIssues = Boolean(input.config && input.capability && (input.capability === "image" || input.capability === "video") && mediaSettingIssues(input.config, input.capability, input.model).length);
-    const enabled =
-        input.channelMode !== "local" &&
-        Boolean(input.model.trim()) &&
-        Boolean(input.channelId?.trim()) &&
-        Boolean(token) &&
-        Boolean(serverQuote) &&
-        !hasSettingIssues;
+        if (!config || !requirements || channelMode !== "remote" || hasSettingIssues) return null;
+        return requestCreditCost(localCreditInput(config, input, requirements));
+    }, [channelMode, config, hasSettingIssues, input, requirements]);
     const quoteRequestKey = JSON.stringify(serverQuote || null);
+    const quantity = imageQuantity(input);
+    const [serverState, setServerState] = useState<{ key: string; state: BillingQuoteState } | null>(null);
+    const currentServer = serverState?.key === quoteRequestKey ? serverState.state : null;
 
     useEffect(() => {
-        if (localCredits !== null) {
-            setCredits(localCredits);
-            setAmountMicrocredits(Math.round(localCredits * ADMIN_CREDIT_SCALE));
-            setLoading(false);
-            setError("");
-            return;
-        }
-        if (!enabled || !token || !serverQuote) {
-            setCredits(0);
-            setAmountMicrocredits(0);
-            setLoading(false);
-            setError("");
+        if (!serverQuote || !token) {
+            setServerState(null);
             return;
         }
         const controller = new AbortController();
-        setLoading(true);
+        const key = quoteRequestKey;
+        setServerState({ key, state: { credits: null, amountMicrocredits: null, estimated: false, tone: "loading", loading: true, error: "" } });
         quoteModel(serverQuote, token, controller.signal)
-            .then((result) => result.quote)
-            .then((quote) => {
-                setCredits(Number(quote.credits) || 0);
-                setAmountMicrocredits(Math.max(0, Math.round(Number(quote.amountMicrocredits) || 0)));
-                setError("");
-                setLoading(false);
+            .then((result) => {
+                if (!controller.signal.aborted) setServerState({ key, state: fromServer(result.quote, quantity) });
             })
             .catch((err) => {
                 if (controller.signal.aborted) return;
-                setCredits(0);
-                setAmountMicrocredits(0);
-                setError(err instanceof Error ? err.message : "报价失败");
-                setLoading(false);
+                setServerState({ key, state: { credits: null, amountMicrocredits: null, estimated: false, tone: "unavailable", loading: false, error: err instanceof Error ? err.message : "报价失败" } });
             });
         return () => controller.abort();
+        // quoteRequestKey 是规范化后的报价请求，避免对象引用变化重复报价。
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [enabled, token, quoteRequestKey, localCredits]);
+    }, [quantity, quoteRequestKey, token]);
 
-    return { credits, amountMicrocredits, loading, error };
+    if (!config || hasSettingIssues) return emptyQuote;
+    if (serverQuote) {
+        if (currentServer?.tone === "quote") return currentServer;
+        if (localCredits !== null) return fromLocal(localCredits);
+        if (currentServer?.tone === "loading") return currentServer;
+        if (currentServer?.error) return usagePriced(config, input) ? { ...emptyQuote, tone: "usage", error: currentServer.error } : currentServer;
+        if (!token) return localCredits !== null ? fromLocal(localCredits) : emptyQuote;
+        return currentServer || { ...emptyQuote, tone: "loading", loading: true };
+    }
+    if (localCredits !== null) return fromLocal(localCredits);
+    if (usagePriced(config, input)) return { ...emptyQuote, tone: "usage" };
+    return emptyQuote;
 }

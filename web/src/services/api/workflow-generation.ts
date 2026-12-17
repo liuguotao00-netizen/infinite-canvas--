@@ -181,25 +181,6 @@ export async function submitWorkflowTask(token: string, input: WorkflowRunInput,
     try {
         const generation = generationInput(input);
         const providerGeneration = workflowConfigGeneration(generation);
-        let maxChargeMicrocredits: number | undefined;
-        if (channelMode !== "local") {
-            const { fetchBillingQuoteMicrocredits } = await import("@/hooks/use-billing-quote");
-            maxChargeMicrocredits = await fetchBillingQuoteMicrocredits(token, {
-                channelMode,
-                config: scoped,
-                capability: input.expectedCapability,
-                model: modelKey,
-                channelId: input.channelId,
-                count: input.count ?? 1,
-                videoSeconds: input.videoSeconds,
-                size: input.size,
-                quality: input.quality,
-                vquality: input.vquality,
-                videoGenerateAudio: input.videoGenerateAudio == null ? undefined : String(input.videoGenerateAudio),
-                referenceVideoCount: input.referenceVideos?.length || undefined,
-            });
-            if (maxChargeMicrocredits == null || maxChargeMicrocredits < 0) throw new WorkflowRequestError("无法获取有效报价，请检查模型价档后重试");
-        }
         const config = scoped
             ? withTaskProvider(scoped, modelKey, providerGeneration)
             : { ...providerGeneration, ...(channelMode === "local" ? {} : { channelId: input.channelId }), model: modelKey };
@@ -211,7 +192,6 @@ export async function submitWorkflowTask(token: string, input: WorkflowRunInput,
             sourceId: input.sourceId,
             nodeId: input.nodeId,
             clientTaskId: input.clientTaskId,
-            ...(maxChargeMicrocredits != null ? { maxChargeMicrocredits } : {}),
             input: {
                 ...generation,
                 config,

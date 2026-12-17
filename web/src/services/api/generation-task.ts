@@ -36,7 +36,6 @@ export type CreateTaskBody = {
     nodeId?: string;
     clientTaskId?: string;
     idempotencyKey?: string;
-    maxChargeMicrocredits?: number;
 };
 
 export type BackendGenerationMode = "image" | "video" | "audio";
@@ -340,22 +339,8 @@ export async function runCanvasTextTask(input: CanvasTextTaskRequest) {
     input.signal?.throwIfAborted();
     const model = (input.model || input.config.textModel || input.config.model).trim();
     const resolved = { ...input.config, model };
-    const channelMode = resolveChannelMode(resolved);
     const token = resolveToken();
     const stream = input.stream !== false;
-    let maxChargeMicrocredits: number | undefined;
-    if (channelMode !== "local") {
-        const { fetchBillingQuoteMicrocredits } = await import("@/hooks/use-billing-quote");
-        maxChargeMicrocredits = await fetchBillingQuoteMicrocredits(token, {
-            channelMode,
-            config: resolved,
-            capability: "text",
-            model,
-            channelId: channelIdForActiveModel(resolved),
-            count: 1,
-        });
-        if (maxChargeMicrocredits == null || maxChargeMicrocredits < 0) throw new Error("无法获取有效报价，请检查模型价档后重试");
-    }
     const generation: Record<string, unknown> = {};
     if (input.systemPrompt?.trim()) generation.systemPrompt = input.systemPrompt.trim();
     const logicalModelId = logicalModelIDForConfig(resolved, model);
@@ -364,7 +349,6 @@ export async function runCanvasTextTask(input: CanvasTextTaskRequest) {
         operation: "text",
         prompt: input.prompt,
         ...(logicalModelId ? { logicalModelId } : {}),
-        ...(maxChargeMicrocredits != null ? { maxChargeMicrocredits } : {}),
         ...(input.source ? { source: input.source } : {}),
         ...(input.sourceId ? { sourceId: input.sourceId } : {}),
         ...(input.nodeId ? { nodeId: input.nodeId } : {}),
@@ -716,7 +700,6 @@ export function backendGenerationTaskInput(
         draftTaskId?: string;
         draftResolution?: string;
         finalizeResolution?: string;
-        maxChargeMicrocredits?: number;
         taskMetadata?: Record<string, unknown>;
     },
 ): CreateTaskBody {
@@ -759,7 +742,6 @@ export function backendGenerationTaskInput(
         sourceId: options.sourceId,
         nodeId: options.nodeId,
         clientTaskId: options.clientTaskId,
-        ...(options.maxChargeMicrocredits != null && options.maxChargeMicrocredits >= 0 ? { maxChargeMicrocredits: options.maxChargeMicrocredits } : {}),
         input: {
             mode,
             prompt,

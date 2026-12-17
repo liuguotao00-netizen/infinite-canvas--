@@ -9,7 +9,7 @@ import { canvasThemes } from "@/lib/canvas-theme";
 import { catalogVideoCapability, resolveVideoOperation, videoDurationOptions, videoGenerateAudioSupported, videoSupportsFrameReferences } from "@/lib/catalog-capability";
 import { boolConfig } from "@/lib/seedance-video";
 import { CreditSymbol } from "@/constant/credits";
-import { useBillingQuote } from "@/hooks/use-billing-quote";
+import { billingQuoteLabel, useBillingQuote } from "@/hooks/use-billing-quote";
 import { applyModelSelection } from "@/lib/model-selection";
 import { channelIdForActiveModel, resolveChannelMode, type AiConfig } from "@/stores/use-config-store";
 import { useThemeStore } from "@/stores/use-theme-store";
@@ -121,7 +121,6 @@ export function WorkbenchPanel({
         config.videoMode,
     );
     const billingQuote = useBillingQuote({
-        channelMode: resolveChannelMode(config),
         config,
         capability: "video",
         model,
@@ -131,6 +130,9 @@ export function WorkbenchPanel({
         vquality: config.vquality,
         videoGenerateAudio: config.videoGenerateAudio,
         operation: quoteOperation,
+        imageCount: references.length + (firstFrame ? 1 : 0) + (lastFrame ? 1 : 0),
+        videoCount: videoReferences.length,
+        audioCount: audioReferences.length,
         referenceVideoCount: videoReferences.length || undefined,
         referenceVideoSeconds:
             videoReferences.reduce((sum, item) => {
@@ -138,7 +140,7 @@ export function WorkbenchPanel({
                 return sum + (Number.isFinite(ms) && ms > 0 ? Math.ceil(ms / 1000) : 0);
             }, 0) || undefined,
     });
-    const credits = billingQuote.credits;
+    const quoteLabel = billingQuoteLabel(billingQuote);
     const generateLabel = pendingCount ? (
         `${pendingCount} 生成中`
     ) : workflowSelected ? (
@@ -147,7 +149,7 @@ export function WorkbenchPanel({
         <span className="inline-flex items-center gap-1">
             开始创作
             <CreditSymbol />
-            {credits.toLocaleString()}
+            {quoteLabel}
         </span>
     );
     const generateSideLabel = pendingCount ? (
@@ -158,7 +160,7 @@ export function WorkbenchPanel({
         <span className="inline-flex items-center justify-center gap-1">
             开始生成
             <CreditSymbol />
-            {credits.toLocaleString()}
+            {quoteLabel}
         </span>
     );
     const resolutionChoices = (videoCapability?.resolutions?.length ? videoCapability.resolutions : videoResolutionOptions.map((item) => item.value)).map((value) => videoResolutionOptions.find((item) => item.value === value) || { value, label: value });
