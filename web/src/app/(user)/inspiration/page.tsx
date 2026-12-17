@@ -5,9 +5,10 @@ import { type UIEvent, useState } from "react";
 import { Input, Segmented } from "antd";
 
 import { PromptLibraryPanel } from "@/components/inspiration/prompt-library-panel";
+import { AssetLibraryPanel } from "@/components/inspiration/asset-library-panel";
 import { CreativeWorkflowWorkspace } from "@/components/workflows/creative-workflow-workspace";
 
-export type InspirationSegment = "prompts" | "workflows";
+export type InspirationSegment = "prompts" | "workflows" | "library";
 
 const SHELL_CLASS = "mx-auto w-full max-w-7xl px-4 sm:px-6";
 
@@ -37,6 +38,7 @@ export default function InspirationPage() {
                             options={[
                                 { label: "提示词", value: "prompts" },
                                 { label: "工作流", value: "workflows" },
+                                { label: "素材库", value: "library" },
                             ]}
                             onChange={setSegment}
                         />
@@ -48,7 +50,7 @@ export default function InspirationPage() {
                             className="w-full"
                             prefix={<Search className="size-4 text-zinc-400" />}
                             value={searchDraft}
-                            placeholder="搜索提示词或工作流，按 Enter"
+                            placeholder="搜索提示词、工作流或素材库，按 Enter"
                             onChange={(event) => {
                                 const value = event.target.value;
                                 setSearchDraft(value);
@@ -60,7 +62,7 @@ export default function InspirationPage() {
 
                     {segment === "prompts" ? (
                         <PromptLibraryPanel keyword={searchKeyword} registerScrollHandler={setPromptScrollHandler} />
-                    ) : (
+                    ) : segment === "workflows" ? (
                         <CreativeWorkflowWorkspace
                             inspirationLayout
                             embedded
@@ -68,6 +70,8 @@ export default function InspirationPage() {
                             searchQuery={searchKeyword}
                             defaultCatalog="official"
                         />
+                    ) : (
+                        <AssetLibraryPanel keyword={searchKeyword} embedded />
                     )}
                 </div>
             </div>
