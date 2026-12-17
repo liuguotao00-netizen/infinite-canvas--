@@ -14,17 +14,16 @@ import (
 
 // CreateTaskRequest 选模只在 input.config（channelId+model）。
 type CreateTaskRequest struct {
-	LogicalModelID        string         `json:"logicalModelId,omitempty"`
-	Type                  string         `json:"type"`
-	Operation             string         `json:"operation,omitempty"`
-	Prompt                string         `json:"prompt"`
-	Input                 map[string]any `json:"input"`
-	Source                string         `json:"source,omitempty"`
-	SourceID              string         `json:"sourceId,omitempty"`
-	NodeID                string         `json:"nodeId,omitempty"`
-	ClientTaskID          string         `json:"clientTaskId,omitempty"`
-	IdempotencyKey        string         `json:"idempotencyKey,omitempty"`
-	MaxChargeMicrocredits int64          `json:"maxChargeMicrocredits,omitempty"`
+	LogicalModelID string         `json:"logicalModelId,omitempty"`
+	Type           string         `json:"type"`
+	Operation      string         `json:"operation,omitempty"`
+	Prompt         string         `json:"prompt"`
+	Input          map[string]any `json:"input"`
+	Source         string         `json:"source,omitempty"`
+	SourceID       string         `json:"sourceId,omitempty"`
+	NodeID         string         `json:"nodeId,omitempty"`
+	ClientTaskID   string         `json:"clientTaskId,omitempty"`
+	IdempotencyKey string         `json:"idempotencyKey,omitempty"`
 }
 
 type CreateTaskResult struct {
@@ -144,17 +143,13 @@ func CreateTask(ctx context.Context, actor model.AuthUser, req CreateTaskRequest
 		if priceTierID == "" {
 			return nil, ModelPriceNotConfigured("当前模型尚未配置所选规格的用户积分价格")
 		}
-		quoted, err := QuoteModelPrice(QuoteRequest{
+		if _, err := QuoteModelPrice(QuoteRequest{
 			UserID: actor.ID, ModelKey: modelKey, ChannelID: channel.ID, PriceTierID: priceTierID, Quantity: qty,
 			Context:     quoteContext,
 			ImageInputs: imageInputs, ImageOutputs: imageOutputs,
 			ReferenceVideoCount: refUsage.Count, ReferenceVideoSeconds: refUsage.Seconds,
-		})
-		if err != nil {
+		}); err != nil {
 			return nil, ModelPriceNotConfigured("当前模型尚未配置所选规格的用户积分价格")
-		}
-		if req.MaxChargeMicrocredits > 0 && quoted.AmountMicrocredits > req.MaxChargeMicrocredits {
-			return nil, BadAuthRequest("预估费用超过上限")
 		}
 		order, err := ReserveBillingForModel(actor.ID, req.IdempotencyKey, modelKey, row.Capability, channel.ID, qty, quoteContext, imageInputs, imageOutputs, refUsage.Count, refUsage.Seconds, "", "create_task:"+taskType, priceTierID)
 		if err != nil {

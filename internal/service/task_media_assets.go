@@ -137,6 +137,9 @@ func registerGenerationAssets(task *model.Task, result map[string]any) error {
 				"outputIndex":         index,
 			},
 		}
+		if generation := generationAssetMetadata(task); len(generation) > 0 {
+			payload["generation"] = generation
+		}
 		raw, err := json.Marshal(payload)
 		if err != nil {
 			return err
@@ -158,4 +161,64 @@ func registerGenerationAssets(task *model.Task, result map[string]any) error {
 		InvalidateStorageStatus(task.UserID)
 	}
 	return nil
+}
+
+func generationAssetMetadata(task *model.Task) map[string]any {
+	if task == nil {
+		return nil
+	}
+	input := parseTaskInputMap(task.InputJSON)
+	config, _ := input["config"].(map[string]any)
+	exec := parseTaskExecEnvelope(task.InputJSON)
+	pick := func(keys ...string) string {
+		for _, key := range keys {
+			if config != nil {
+				if value := taskResultString(config, key); value != "" {
+					return value
+				}
+			}
+			if value := taskResultString(input, key); value != "" {
+				return value
+			}
+		}
+		return ""
+	}
+	generation := map[string]any{}
+	setString := func(key, value string) {
+		if text := strings.TrimSpace(value); text != "" {
+			generation[key] = text
+		}
+	}
+	setBool := func(key, value string) {
+		switch strings.ToLower(strings.TrimSpace(value)) {
+		case "true", "1":
+			generation[key] = true
+		case "false", "0":
+			generation[key] = false
+		}
+	}
+	setString("model", firstNonEmpty(task.Model, pick("model", "videoModel", "imageModel"), exec.ModelKey))
+	setString("apiMode", pick("apiMode"))
+	setString("size", firstNonEmpty(pick("size"), exec.Size))
+	setString("quality", pick("quality"))
+	setString("imageResolution", pick("imageResolution"))
+	setString("vquality", pick("vquality"))
+	setString("videoSeconds", firstNonEmpty(pick("videoSeconds"), exec.VideoSeconds))
+	setBool("generateAudio", pick("videoGenerateAudio", "generateAudio"))
+	setBool("watermark", pick("videoWatermark", "watermark"))
+	if count := pick("count"); count != "" {
+		if n, ok := taskJSONInt(count); ok && n >= 1 {
+			generation["count"] = n
+		}
+	}
+	if task.StartedAt != nil && task.CompletedAt != nil && !task.CompletedAt.Before(*task.StartedAt) {
+		if duration := task.CompletedAt.Sub(*task.StartedAt).Milliseconds(); duration > 0 {
+			generation["durationMs"] = duration
+		}
+	} else if !task.CreatedAt.IsZero() && !task.UpdatedAt.IsZero() && task.UpdatedAt.After(task.CreatedAt) {
+		if duration := task.UpdatedAt.Sub(task.CreatedAt).Milliseconds(); duration > 0 {
+			generation["durationMs"] = duration
+		}
+	}
+	return generation
 }
