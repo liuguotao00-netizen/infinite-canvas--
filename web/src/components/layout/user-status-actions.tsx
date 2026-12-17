@@ -2,11 +2,12 @@
 
 import type { CSSProperties } from "react";
 import { Avatar, Tooltip } from "antd";
-import { Keyboard } from "lucide-react";
-import Link from "@/lib/rr-compat/link";
+import { Keyboard, Moon, Sun } from "lucide-react";
+import { Link } from "react-router";
 import { useEffect } from "react";
 
 import { CreditSymbol } from "@/constant/credits";
+import { AnimatedThemeToggler } from "@/components/ui/animated-theme-toggler";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { cn } from "@/lib/utils";
 import { useAccountCenterStore } from "@/stores/use-account-center-store";
@@ -20,6 +21,7 @@ type UserStatusActionsProps = {
 
 export function UserStatusActions({ variant = "default", onOpenShortcuts }: UserStatusActionsProps) {
     const theme = useThemeStore((state) => state.theme);
+    const setTheme = useThemeStore((state) => state.setTheme);
     const user = useUserStore((state) => state.user);
     const openAccountCenter = useAccountCenterStore((state) => state.openAccountCenter);
     const setShortcutsHandler = useAccountCenterStore((state) => state.setShortcutsHandler);
@@ -65,7 +67,7 @@ export function UserStatusActions({ variant = "default", onOpenShortcuts }: User
                         </button>
                     </Tooltip>
                     <Link
-                        href="/recharge"
+                        to="/recharge"
                         className={cn(
                             "flex h-full items-center border-l px-2.5 transition",
                             variant === "default" &&
@@ -88,9 +90,21 @@ export function UserStatusActions({ variant = "default", onOpenShortcuts }: User
                 </button>
             ) : null}
             {!user ? (
-                <Link href="/login" className="px-1.5 text-sm font-medium text-zinc-600 underline-offset-4 transition hover:text-zinc-950 hover:underline dark:text-zinc-300 dark:hover:text-zinc-100" style={iconStyle}>
+                <Link to="/login" className="px-1.5 text-sm font-medium text-zinc-600 underline-offset-4 transition hover:text-zinc-950 hover:underline dark:text-zinc-300 dark:hover:text-zinc-100" style={iconStyle}>
                     登录
                 </Link>
+            ) : null}
+            {user ? (
+                <AnimatedThemeToggler
+                    theme={theme}
+                    onThemeChange={setTheme}
+                    className={variant === "canvas" ? "inline-flex size-7 shrink-0 items-center justify-center rounded-full transition hover:bg-black/5 dark:hover:bg-white/10 [&_svg]:size-4" : naturalIconClass}
+                    style={iconStyle}
+                    aria-label={theme === "dark" ? "切换到浅色主题" : "切换到深色主题"}
+                    title={theme === "dark" ? "切换到浅色主题" : "切换到深色主题"}
+                >
+                    {theme === "dark" ? <Sun className="size-4" /> : <Moon className="size-4" />}
+                </AnimatedThemeToggler>
             ) : null}
             {user ? (
                 <button

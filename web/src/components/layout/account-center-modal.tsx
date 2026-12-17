@@ -5,14 +5,13 @@ import {
     History,
     Keyboard,
     LogOut,
-    Palette,
     Receipt,
     ScrollText,
     Settings2,
     Shield,
     LayoutDashboard,
 } from "lucide-react";
-import { useRouter } from "@/lib/rr-compat/navigation";
+import { useNavigate } from "react-router";
 import { useEffect } from "react";
 
 import { SecurityView } from "@/app/(user)/account/security/security-view";
@@ -20,14 +19,12 @@ import { BillingView } from "@/app/(user)/account/billing/billing-view";
 import { AppPreferencesPanel } from "@/components/layout/app-config-modal";
 import { VersionReleaseContent } from "@/components/layout/version-release-content";
 import { StorageCapacityBar } from "@/components/storage/storage-capacity-bar";
-import { AnimatedThemeToggler } from "@/components/ui/animated-theme-toggler";
 import { CreditSymbol } from "@/constant/credits";
 import { APP_VERSION } from "@/constant/env";
 import { useUserStorageUsage } from "@/hooks/use-user-storage-usage";
 import { cn } from "@/lib/utils";
 import { type AccountCenterSection, useAccountCenterStore } from "@/stores/use-account-center-store";
 import { useConfigStore } from "@/stores/use-config-store";
-import { useThemeStore } from "@/stores/use-theme-store";
 import { useUserStore } from "@/stores/use-user-store";
 
 type NavItem = {
@@ -48,7 +45,6 @@ const navItems: NavItem[] = [
     { key: "overview", label: "概览", icon: LayoutDashboard },
     { key: "sessions", label: "登录记录", icon: History },
     { key: "preferences", label: "AI 与偏好", icon: Settings2 },
-    { key: "appearance", label: "外观", icon: Palette },
     { key: "version", label: "版本说明", icon: ScrollText },
     { key: "billing", label: "账单", icon: Receipt },
     { key: "shortcuts", label: "快捷键", icon: Keyboard, shortcutsOnly: true },
@@ -57,15 +53,13 @@ const navItems: NavItem[] = [
 
 export function AccountCenterModal() {
     const { modal } = App.useApp();
-    const router = useRouter();
+    const navigate = useNavigate();
     const closeAccountCenter = useAccountCenterStore((state) => state.closeAccountCenter);
     const open = useAccountCenterStore((state) => state.open);
     const section = useAccountCenterStore((state) => state.section);
     const shortcutsHandler = useAccountCenterStore((state) => state.shortcutsHandler);
     const setSection = useAccountCenterStore((state) => state.setSection);
     const setConfigDialogOpen = useConfigStore((state) => state.setConfigDialogOpen);
-    const theme = useThemeStore((state) => state.theme);
-    const setTheme = useThemeStore((state) => state.setTheme);
     const user = useUserStore((state) => state.user);
     const logout = useUserStore((state) => state.clearSession);
     const { usage: storageUsage, loading: storageUsageLoading } = useUserStorageUsage(open && section === "overview");
@@ -101,7 +95,7 @@ export function AccountCenterModal() {
     const selectSection = (key: AccountCenterSection) => {
         if (key === "admin") {
             closeAccountCenter();
-            router.push("/admin");
+            navigate("/admin");
             return;
         }
         if (key === "shortcuts") {
@@ -229,7 +223,7 @@ export function AccountCenterModal() {
                                                     size="small"
                                                     onClick={() => {
                                                         closeAccountCenter();
-                                                        router.push("/assets");
+                                                        navigate("/assets");
                                                     }}
                                                 >
                                                     清理素材
@@ -239,7 +233,7 @@ export function AccountCenterModal() {
                                                     type="primary"
                                                     onClick={() => {
                                                         closeAccountCenter();
-                                                        router.push("/recharge?tab=storage");
+                                                        navigate("/recharge?tab=storage");
                                                     }}
                                                 >
                                                     购买空间
@@ -253,28 +247,6 @@ export function AccountCenterModal() {
                         ) : null}
 
                         {section === "sessions" ? <SecurityView hideTitle showAccount={false} /> : null}
-
-                        {section === "appearance" ? (
-                            <div>
-                                <div className="mb-4">
-                                    <div className="text-base font-semibold text-zinc-950 dark:text-zinc-100">外观</div>
-                                    <div className="mt-1 text-xs text-zinc-500">切换浅色 / 深色主题</div>
-                                </div>
-                                <div className="flex items-center justify-between gap-4 rounded-xl border border-zinc-200 px-4 py-3 dark:border-zinc-800">
-                                    <div>
-                                        <div className="text-sm font-medium text-zinc-950 dark:text-zinc-100">当前主题</div>
-                                        <div className="mt-1 text-xs text-zinc-500">{theme === "dark" ? "深色" : "浅色"}</div>
-                                    </div>
-                                    <AnimatedThemeToggler
-                                        theme={theme}
-                                        onThemeChange={setTheme}
-                                        className="inline-flex size-9 items-center justify-center rounded-md border border-zinc-200 text-zinc-700 transition hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
-                                        aria-label={theme === "dark" ? "切换到浅色主题" : "切换到深色主题"}
-                                        title={theme === "dark" ? "切换到浅色主题" : "切换到深色主题"}
-                                    />
-                                </div>
-                            </div>
-                        ) : null}
 
                         {section === "version" ? <VersionReleaseContent /> : null}
                         {section === "billing" ? <BillingView compact /> : null}
