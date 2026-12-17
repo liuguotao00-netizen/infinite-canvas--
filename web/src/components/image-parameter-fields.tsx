@@ -1,6 +1,7 @@
 "use client";
 
-import { Input, InputNumber, Select, Switch } from "antd";
+import { Input, InputNumber, Select, Switch, Tooltip } from "antd";
+import { HelpCircle } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import { ImageSizePicker } from "@/components/image-size-picker";
@@ -63,7 +64,7 @@ export function ImageParameterInput({
                                     <span>
                                         {option === "auto"
                                             ? field.name === "size"
-                                                ? "自动尺寸"
+                                                ? "自动"
                                                 : field.name === "quality"
                                                   ? "自动质量"
                                                   : "自动"
@@ -212,14 +213,14 @@ export function ImageParameterFields({
                     const countVal = countLimit === undefined ? Number(values.count ?? config.count ?? 1) : Math.max(1, Math.min(max, Math.floor(Number(config.count ?? 1)) || 1));
                     return (
                         <div className="space-y-2" key="count">
-                            <div className="text-xs font-medium opacity-70">生成张数</div>
+                            <FieldLabel text="生成张数" hint={countLimit === undefined ? field.description : undefined} />
                             <div className="grid grid-cols-4 gap-2">
                                 {Array.from({ length: Math.min(3, max) }, (_, i) => i + 1).map((val) => (
                                     <button
                                         key={val}
                                         type="button"
                                         aria-pressed={countVal === val}
-                                        className={`h-8 rounded-full border text-xs transition-colors ${countVal === val ? "border-primary/40 bg-primary/20 font-semibold text-primary" : "border-border/40 bg-muted/40 text-muted-foreground"}`}
+                                        className="image-settings-option-pill h-8 rounded-full border text-xs transition-colors"
                                         onMouseDown={(event) => event.stopPropagation()}
                                         onPointerDown={(event) => event.stopPropagation()}
                                         onClick={() => onChange("count", String(val))}
@@ -229,14 +230,13 @@ export function ImageParameterFields({
                                 ))}
                                 {max >= 4 ? <ImageCountStepper value={countVal} max={max} onChange={(next) => onChange("count", String(next))} /> : null}
                             </div>
-                            {field.description && countLimit === undefined ? <p className="text-xs opacity-60">{field.description}</p> : null}
                         </div>
                     );
                 }
 
                 return (
                     <div className="space-y-2" key={field.name}>
-                        <div className="text-xs font-medium opacity-70">{field.label}</div>
+                        <FieldLabel text={field.label} hint={field.description} />
                         <ImageParameterInput
                             field={field}
                             inlineChoices={parameterUsesInlineChoices(field)}
@@ -252,10 +252,22 @@ export function ImageParameterFields({
                                 onChange("imageParameters", JSON.stringify(parameters));
                             }}
                         />
-                        {field.description ? <p className="text-xs opacity-60">{field.description}</p> : null}
                     </div>
                 );
             })}
+        </div>
+    );
+}
+
+function FieldLabel({ text, hint }: { text: string; hint?: string }) {
+    return (
+        <div className="flex min-w-0 items-center gap-1 text-xs font-medium opacity-70">
+            <span>{text}</span>
+            {hint ? (
+                <Tooltip title={hint} zIndex={1400}>
+                    <HelpCircle className="size-3 shrink-0 cursor-help opacity-70" aria-label={hint} />
+                </Tooltip>
+            ) : null}
         </div>
     );
 }

@@ -1,15 +1,14 @@
 "use client";
 
-import { AlertCircle, Brush, CheckSquare, ChevronDown, ChevronUp, Copy, Download, FolderPlus, History, ImagePlus, LoaderCircle, PenLine, Plus, RotateCcw, Trash2 } from "lucide-react";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { App, Button, Checkbox, Empty, Image, Input, Modal, Tag, Typography } from "antd";
+import { AlertCircle, Brush, CheckSquare, Copy, Download, Ellipsis, FolderPlus, History, ImagePlus, LoaderCircle, PenLine, Plus, RotateCcw, Trash2 } from "lucide-react";
+import { useEffect, useState, useSyncExternalStore } from "react";
+import { App, Button, Checkbox, Dropdown, Empty, Image, Input, Modal, Tag, Tooltip, Typography } from "antd";
 import { resourceStorageLabel, resourceStorageTagColor, resourceStorageTitle } from "@/lib/canvas/resource-storage-status";
-import { formatBytes, formatDuration } from "@/lib/image-utils";
+import { formatDuration } from "@/lib/image-utils";
 import { ensureImagePreview, getImagePreviewRevision, previewUrlFor, subscribeImagePreviews } from "@/services/image-storage";
 import type { ReferenceImage } from "@/types/image";
 import type { GeneratedImage, GenerationCategory, GenerationLog, GenerationResult, ResultViewMode } from "./image-workbench-types";
 import { imageLogIdentityKeys, imageResultIdentityKeys } from "./image-history";
-import { formatLogTime } from "../workbench/workbench-shared";
 
 export function ResultsPanel({
     className = "",
@@ -316,17 +315,10 @@ export function ResultImageCard({
                 <Image src={previewUrlFor(`image-result:${image.id}`, image.storageKey || image.dataUrl) || image.dataUrl} preview={{ src: image.dataUrl }} alt={`生成结果 ${index + 1}`} className="aspect-[4/3] object-cover" />
             </div>
             <TaskInfo result={result} onCopyPrompt={onCopyPrompt} />
-            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-2 border-t border-zinc-200 px-2.5 py-2 dark:border-zinc-800">
-                <div className="flex min-w-0 flex-wrap gap-x-1.5 gap-y-1 text-[10px] text-zinc-500 dark:text-zinc-400">
-                    <span>
-                        {image.width}x{image.height}
-                    </span>
-                    <span>{formatBytes(image.bytes)}</span>
-                    <span>{formatDuration(image.durationMs)}</span>
-                </div>
-                <div className="flex shrink-0 gap-1">
+            <div className="flex min-w-0 flex-wrap items-center justify-end gap-x-2 gap-y-2 border-t border-zinc-200 px-2.5 py-2 dark:border-zinc-800">
+                <div className="flex min-w-0 flex-wrap gap-1">
                     <Button size="small" icon={<FolderPlus className="size-3.5" />} onClick={() => void onSaveAsset(image, index)} />
-                    <Button size="small" icon={<PenLine className="size-3.5" />} onClick={() => void onEdit(image, index)} />
+                    <Button size="small" title="加入参考图" icon={<PenLine className="size-3.5" />} onClick={() => void onEdit(image, index)} />
                     <Button size="small" icon={<Download className="size-3.5" />} onClick={() => onDownload(image, index)} />
                 </div>
             </div>
@@ -385,35 +377,33 @@ export function FailedImageCard({ result, error, onCopyPrompt, onRetry }: { resu
     );
 }
 
-export function TaskInfo({ result, error, onCopyPrompt }: { result: GenerationResult; error?: string; onCopyPrompt: (text: string) => void | Promise<void> }) {
-    const [expanded, setExpanded] = useState(false);
+export function PromptPreview({ text, onCopy, className = "", copyClassName = "size-4" }: { text: string; onCopy: () => void | Promise<void>; className?: string; copyClassName?: string }) {
+    return (
+        <div className={`flex items-start gap-1.5 ${className}`}>
+            <Tooltip title={text} mouseEnterDelay={0.3} styles={{ root: { maxWidth: 420 } }}>
+                <div className="line-clamp-2 min-w-0 flex-1 whitespace-pre-wrap break-words text-zinc-700 dark:text-zinc-200">{text}</div>
+            </Tooltip>
+            <button
+                type="button"
+                aria-label="复制提示词"
+                title="复制提示词"
+                className="mt-[1px] grid shrink-0 place-items-center rounded p-0.5 text-zinc-500 transition hover:bg-black/5 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/10 dark:hover:text-zinc-100"
+                onClick={(event) => {
+                    event.stopPropagation();
+                    void onCopy();
+                }}
+            >
+                <Copy className={copyClassName} />
+            </button>
+        </div>
+    );
+}
 
+export function TaskInfo({ result, error, onCopyPrompt }: { result: GenerationResult; error?: string; onCopyPrompt: (text: string) => void | Promise<void> }) {
     return (
         <div className="space-y-2 border-t border-zinc-200 px-3 py-2.5 text-xs text-zinc-500 dark:border-zinc-800 dark:text-zinc-400">
             <div className="rounded-md bg-zinc-50 p-2 dark:bg-zinc-900">
-                <div className={`${expanded ? "" : "line-clamp-2"} whitespace-pre-wrap text-zinc-700 dark:text-zinc-200`}>{result.prompt}</div>
-                <div className="mt-2 flex justify-end gap-1">
-                    <Button size="small" type="text" icon={<Copy className="size-3.5" />} onClick={() => void onCopyPrompt(result.prompt)}>
-                        复制
-                    </Button>
-                    <Button size="small" type="text" icon={expanded ? <ChevronUp className="size-3.5" /> : <ChevronDown className="size-3.5" />} onClick={() => setExpanded((value) => !value)}>
-                        {expanded ? "收起" : "展开"}
-                    </Button>
-                </div>
-            </div>
-            <div className="flex flex-wrap gap-1.5">
-                {result.workflowName ? (
-                    <Tag className="m-0" color="cyan">
-                        工作流 {result.workflowName}
-                    </Tag>
-                ) : null}
-                <Tag className="m-0">{formatLogTime(result.createdAt)}</Tag>
-                <Tag className="m-0">{result.model}</Tag>
-                <Tag className="m-0">{result.config.apiMode === "chat" ? "Chat" : result.config.apiMode === "responses" ? "Responses" : "Images"}</Tag>
-                <Tag className="m-0">{result.config.size || "auto"}</Tag>
-                <Tag className="m-0">{result.config.quality || "auto"}</Tag>
-                {result.config.apiMode !== "chat" && result.config.streamImages ? <Tag className="m-0">流式 {result.config.streamPartialImages || "1"}</Tag> : null}
-                {result.durationMs ? <Tag className="m-0">{formatDuration(result.durationMs)}</Tag> : null}
+                <PromptPreview text={result.prompt} onCopy={() => onCopyPrompt(result.prompt)} />
             </div>
             {error ? <div className="rounded-md bg-red-100 px-2 py-1.5 text-red-600 dark:bg-red-950/40 dark:text-red-300">{error}</div> : null}
         </div>
@@ -459,32 +449,19 @@ export function HistoryLogCard({
 }) {
     const displayImages = log.images.filter((image) => Boolean(image.dataUrl));
     const firstImage = displayImages[0];
-    const [expanded, setExpanded] = useState(false);
-    const [categoryOpen, setCategoryOpen] = useState(false);
     const [categoryName, setCategoryName] = useState("");
+    const [newCategoryOpen, setNewCategoryOpen] = useState(false);
     const [detailOpen, setDetailOpen] = useState(false);
-    const categoryMenuRef = useRef<HTMLDivElement>(null);
     const logCategories = categories.filter((category) => log.categoryIds.includes(category.id));
     const createCategory = async () => {
         const category = await onCreateCategory(categoryName);
         if (!category) return;
         setCategoryName("");
-        onToggleCategory(category.id);
-        setCategoryOpen(false);
+        setNewCategoryOpen(false);
     };
     const closeThen = (action: () => void) => {
-        setCategoryOpen(false);
         action();
     };
-
-    useEffect(() => {
-        if (!categoryOpen) return;
-        const closeOnOutsidePointer = (event: PointerEvent) => {
-            if (!categoryMenuRef.current?.contains(event.target as Node)) setCategoryOpen(false);
-        };
-        document.addEventListener("pointerdown", closeOnOutsidePointer);
-        return () => document.removeEventListener("pointerdown", closeOnOutsidePointer);
-    }, [categoryOpen]);
 
     return (
         <div className={`overflow-hidden rounded-lg border bg-background dark:bg-zinc-950 ${active ? "border-zinc-900 dark:border-zinc-100" : "border-zinc-200 dark:border-zinc-800"}`}>
@@ -493,7 +470,7 @@ export function HistoryLogCard({
                     <Checkbox checked={selected} onChange={(event) => onSelectedChange(event.target.checked)} />
                     {selected ? <Button size="small" danger type="text" icon={<Trash2 className="size-3.5" />} onClick={onDelete} /> : null}
                 </div>
-                <div className="absolute right-1.5 top-1.5 z-10 flex gap-1">
+                <div className="absolute right-10 top-1.5 z-10 flex max-w-[calc(100%-3.25rem)] flex-wrap justify-end gap-1">
                     {firstImage ? (
                         <Tag className="m-0 text-[10px]" color={resourceStorageTagColor(firstImage.storageKey)} title={resourceStorageTitle(firstImage.storageKey)}>
                             {resourceStorageLabel(firstImage.storageKey)}
@@ -504,6 +481,49 @@ export function HistoryLogCard({
                     </Tag>
                     <Tag className="m-0 text-[10px]">{log.imageCount} 张</Tag>
                 </div>
+                <Dropdown
+                    trigger={["click"]}
+                    placement="bottomRight"
+                    menu={{
+                        items: [
+                            { key: "load", label: "载入到输入框", onClick: () => closeThen(onPreview) },
+                            ...(log.failCount > 0 || log.status === "失败" ? [{ key: "retry", icon: <RotateCcw className="size-3.5" />, label: "重试", onClick: () => closeThen(onRetry) }] : []),
+                            ...(firstImage ? [{ key: "mask", icon: <Brush className="size-3.5" />, label: "局部重绘", onClick: () => closeThen(() => onMaskEdit(firstImage)) }] : []),
+                            {
+                                key: "category",
+                                icon: <FolderPlus className="size-3.5" />,
+                                label: "分类",
+                                children: [
+                                    ...categories.map((category) => ({
+                                        key: `toggle-category:${category.id}`,
+                                        label: category.name,
+                                        icon: log.categoryIds.includes(category.id) ? <CheckSquare className="size-3.5" /> : <span className="size-3.5" />,
+                                        onClick: () => onToggleCategory(category.id),
+                                    })),
+                                    ...(categories.length ? [{ type: "divider" as const }] : []),
+                                    { key: "new-category", icon: <Plus className="size-3.5" />, label: "新建分类", onClick: () => setNewCategoryOpen(true) },
+                                    { key: "clear-categories", label: "移至未分类", onClick: onClearCategories },
+                                ],
+                            },
+                            ...(firstImage
+                                ? [
+                                      { type: "divider" as const },
+                                      { key: "save-asset", icon: <FolderPlus className="size-3.5" />, label: "保存素材", onClick: () => void onSaveAsset(firstImage, index) },
+                                      { key: "edit", icon: <ImagePlus className="size-3.5" />, label: "加入参考图", onClick: () => void onEdit(firstImage, index) },
+                                      { key: "download", icon: <Download className="size-3.5" />, label: "下载", onClick: () => onDownload(firstImage, index) },
+                                  ]
+                                : []),
+                        ],
+                    }}
+                >
+                    <button
+                        type="button"
+                        aria-label="更多操作"
+                        className="absolute right-1.5 top-1.5 z-20 grid size-7 place-items-center rounded-full border border-black/5 bg-white/85 text-zinc-700 shadow-sm backdrop-blur transition hover:bg-white dark:border-white/10 dark:bg-zinc-950/80 dark:text-zinc-200 dark:hover:bg-zinc-900"
+                    >
+                        <Ellipsis className="size-4" />
+                    </button>
+                </Dropdown>
                 {firstImage ? (
                     <Image src={previewUrlFor(`image-result:${firstImage.id}`, firstImage.storageKey || firstImage.dataUrl) || firstImage.dataUrl} preview={{ src: firstImage.dataUrl }} alt={`历史结果 ${index + 1}`} className="aspect-[4/3] object-cover" />
                 ) : (
@@ -527,15 +547,7 @@ export function HistoryLogCard({
                 <ReferenceThumbnailOverlay references={log.references} className="bottom-1.5 right-1.5" />
             </div>
             <div className="space-y-2 border-t border-zinc-200 p-2.5 text-xs dark:border-zinc-800">
-                <div className={`${expanded ? "" : "line-clamp-2"} whitespace-pre-wrap text-zinc-700 dark:text-zinc-200`}>{log.prompt}</div>
-                <div className="flex items-center justify-end gap-1">
-                    <Button size="small" type="text" icon={<Copy className="size-3.5" />} onClick={() => closeThen(() => void onCopyPrompt(log.prompt))}>
-                        复制
-                    </Button>
-                    <Button size="small" type="text" icon={expanded ? <ChevronUp className="size-3.5" /> : <ChevronDown className="size-3.5" />} onClick={() => closeThen(() => setExpanded((value) => !value))}>
-                        {expanded ? "收起" : "展开"}
-                    </Button>
-                </div>
+                <PromptPreview text={log.prompt} onCopy={() => closeThen(() => void onCopyPrompt(log.prompt))} />
                 <div className="flex flex-wrap gap-1">
                     {logCategories.length ? (
                         logCategories.map((category) => (
@@ -546,18 +558,6 @@ export function HistoryLogCard({
                     ) : (
                         <Tag className="m-0 text-[10px]">未分类</Tag>
                     )}
-                    {log.workflowName ? (
-                        <Tag className="m-0 text-[10px]" color="cyan">
-                            工作流 {log.workflowName}
-                        </Tag>
-                    ) : null}
-                    <Tag className="m-0 text-[10px]">{formatLogTime(log.createdAt)}</Tag>
-                    <Tag className="m-0 text-[10px]">{log.model}</Tag>
-                    <Tag className="m-0 text-[10px]">{log.config.apiMode === "chat" ? "Chat" : log.config.apiMode === "responses" ? "Responses" : "Images"}</Tag>
-                    <Tag className="m-0 text-[10px]">{log.config.size || "auto"}</Tag>
-                    <Tag className="m-0 text-[10px]">{log.config.quality || "auto"}</Tag>
-                    {log.config.apiMode !== "chat" && log.config.streamImages ? <Tag className="m-0 text-[10px]">流式 {log.config.streamPartialImages || "1"}</Tag> : null}
-                    <Tag className="m-0 text-[10px]">{formatDuration(log.durationMs)}</Tag>
                 </div>
                 {log.errors[0] ? (
                     <div className="flex items-start justify-between gap-2 rounded-md bg-red-100 px-2 py-1 text-red-600 dark:bg-red-950/40 dark:text-red-300">
@@ -568,53 +568,11 @@ export function HistoryLogCard({
                     </div>
                 ) : null}
             </div>
-            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-2 border-t border-zinc-200 px-2.5 py-2 dark:border-zinc-800">
-                <div ref={categoryMenuRef} className="relative flex flex-wrap gap-1 2xl:w-full 2xl:flex-nowrap 2xl:[&>.ant-btn]:!gap-1 2xl:[&>.ant-btn]:!px-1">
-                    <Button size="small" onClick={() => closeThen(onPreview)}>
-                        载入
-                    </Button>
-                    <Button size="small" icon={<RotateCcw className="size-3.5" />} onClick={() => closeThen(onRetry)}>
-                        重试
-                    </Button>
-                    {firstImage ? (
-                        <Button size="small" icon={<Brush className="size-3.5" />} onClick={() => closeThen(() => onMaskEdit(firstImage))}>
-                            局部重绘
-                        </Button>
-                    ) : null}
-                    <Button size="small" icon={<FolderPlus className="size-3.5" />} onClick={() => setCategoryOpen((value) => !value)}>
-                        分类
-                    </Button>
-                    {categoryOpen ? (
-                        <div className="absolute bottom-full left-0 z-20 mb-2 w-56 rounded-lg border border-zinc-200 bg-background p-2 shadow-xl dark:border-zinc-800 dark:bg-zinc-950">
-                            <div className="max-h-44 space-y-1 overflow-y-auto">
-                                {categories.map((category) => (
-                                    <label key={category.id} className="flex cursor-pointer items-center gap-2 rounded px-2 py-1 text-xs hover:bg-zinc-100 dark:hover:bg-zinc-900">
-                                        <Checkbox checked={log.categoryIds.includes(category.id)} onChange={() => closeThen(() => onToggleCategory(category.id))} />
-                                        <span className="truncate">{category.name}</span>
-                                    </label>
-                                ))}
-                                {!categories.length ? <div className="px-2 py-3 text-center text-xs text-zinc-500">暂无分类</div> : null}
-                            </div>
-                            <div className="mt-2 flex gap-1 border-t border-zinc-200 pt-2 dark:border-zinc-800">
-                                <Input size="small" value={categoryName} placeholder="新分类" onChange={(event) => setCategoryName(event.target.value)} onPressEnter={() => void createCategory()} />
-                                <Button size="small" icon={<Plus className="size-3.5" />} onClick={() => void createCategory()} />
-                            </div>
-                            <Button size="small" type="link" className="!mt-1 !h-auto !p-0 text-xs" onClick={() => closeThen(onClearCategories)}>
-                                移至未分类
-                            </Button>
-                        </div>
-                    ) : null}
-                </div>
-                {firstImage ? (
-                    <div className="flex shrink-0 gap-1">
-                        <Button size="small" icon={<FolderPlus className="size-3.5" />} onClick={() => closeThen(() => void onSaveAsset(firstImage, index))} />
-                        <Button size="small" icon={<PenLine className="size-3.5" />} onClick={() => closeThen(() => void onEdit(firstImage, index))} />
-                        <Button size="small" icon={<Download className="size-3.5" />} onClick={() => closeThen(() => onDownload(firstImage, index))} />
-                    </div>
-                ) : null}
-            </div>
             <Modal title="失败详情" open={detailOpen} width={760} onCancel={() => setDetailOpen(false)} footer={null}>
                 <pre className="max-h-[60vh] overflow-auto whitespace-pre-wrap rounded-md bg-zinc-950 p-3 text-xs text-zinc-100">{log.errorDetails?.[0] || log.errors[0] || "没有详情"}</pre>
+            </Modal>
+            <Modal title="新建分类" open={newCategoryOpen} onCancel={() => setNewCategoryOpen(false)} onOk={() => void createCategory()} okText="创建" cancelText="取消" destroyOnHidden>
+                <Input value={categoryName} autoFocus placeholder="输入分类名称" onChange={(event) => setCategoryName(event.target.value)} onPressEnter={() => void createCategory()} />
             </Modal>
         </div>
     );

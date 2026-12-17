@@ -1,7 +1,8 @@
 "use client";
 
-import { Switch } from "antd";
-import { useState, type ReactNode } from "react";
+import { Switch, Tooltip } from "antd";
+import { HelpCircle } from "lucide-react";
+import { useEffect, useState, type ReactNode } from "react";
 
 import { ImageParameterFields } from "@/components/image-parameter-fields";
 import { ImageSizePicker } from "@/components/image-size-picker";
@@ -151,13 +152,8 @@ export function ImageProfileControls({
                 ) : null}
                 {showTransparent && profile.transparentBackground.supported ? (
                     <div className="flex items-center justify-between gap-3">
-                        <div className="min-w-0">
-                            <SettingTitle color={theme.node.muted}>透明背景</SettingTitle>
-                            <div className="mt-1 text-xs" style={{ color: theme.node.muted }}>
-                                请求模型输出保留 Alpha 通道的 PNG
-                            </div>
-                        </div>
-                        <span onMouseDown={(event) => event.stopPropagation()}>
+                        <SettingTitle color={theme.node.muted} hint="请求模型输出保留 Alpha 通道的 PNG">透明背景</SettingTitle>
+                        <span className="flex items-center gap-2" onMouseDown={(event) => event.stopPropagation()}>
                             <Switch size="small" checked={transparentBackground} onChange={(checked) => onConfigChange("transparentBackground", checked ? "true" : "false")} />
                         </span>
                     </div>
@@ -197,6 +193,9 @@ function isGrokResolutionQuality(profile: AdminImageCapabilityConfig) {
 function CountStepperInput({ value, max, theme, onChange }: { value: number; max: number; theme: CanvasTheme; onChange: (value: number) => void }) {
     const isSelected = value >= 4;
     const [draft, setDraft] = useState(String(value >= 4 ? value : 4));
+    useEffect(() => {
+        if (value >= 4) setDraft(String(value));
+    }, [value]);
     return (
         <div className="col-span-1 flex h-9 items-center gap-1 rounded-xl border px-1" style={{ borderColor: theme.node.stroke, color: theme.node.text }}>
             <button type="button" className="px-2" onClick={() => onChange(Math.max(1, value - 1))}>
@@ -242,12 +241,9 @@ function OptionPill({ selected, disabled = false, theme, onClick, children }: { 
         <button
             type="button"
             disabled={disabled}
-            className="rounded-xl px-3 py-2 text-sm disabled:opacity-40"
-            style={{
-                background: selected ? theme.toolbar.activeBg : "transparent",
-                border: `1px solid ${selected ? theme.node.activeStroke : theme.node.stroke}`,
-                color: theme.node.text,
-            }}
+            aria-pressed={selected}
+            className="image-settings-option-pill rounded-xl border px-3 py-2 text-sm disabled:opacity-40"
+            style={{ color: theme.node.text }}
             onMouseDown={(event) => event.stopPropagation()}
             onClick={onClick}
         >
@@ -256,10 +252,15 @@ function OptionPill({ selected, disabled = false, theme, onClick, children }: { 
     );
 }
 
-function SettingTitle({ children, color }: { children: string; color: string }) {
+function SettingTitle({ children, color, hint }: { children: ReactNode; color: string; hint?: string }) {
     return (
-        <div className="text-sm opacity-70" style={{ color }}>
-            {children}
+        <div className="flex min-w-0 items-center gap-1 text-sm opacity-70" style={{ color }}>
+            <span>{children}</span>
+            {hint ? (
+                <Tooltip title={hint} zIndex={1400}>
+                    <HelpCircle className="size-3.5 shrink-0 cursor-help opacity-70" aria-label={hint} />
+                </Tooltip>
+            ) : null}
         </div>
     );
 }

@@ -4,9 +4,10 @@ import { useEffect, useId, useMemo, useState } from "react";
 import { ModelLogo } from "@/components/model-logo";
 import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
 import { catalogPriceTiersForModel, catalogVideoCapability, videoSupportsDraftFinalize } from "@/lib/catalog-capability";
+import { canvasThemes } from "@/lib/canvas-theme";
 import { isWorkflowProviderProtocol } from "@/lib/model-channel";
 import { resolveCompatibleModel, type ModelRequirements } from "@/lib/model-selection";
-import { modelQuoteDescription, priceTierSummaryLabel, systemModelQuoteRequest, tokenPriceRuleDescription, type ModelPriceTier } from "@/lib/model-pricing";
+import { modelQuoteDescription, modelQuoteRequest, priceTierSummaryLabel, tokenPriceRuleDescription, type ModelPriceTier } from "@/lib/model-pricing";
 import { workflowProviderPluginEnabled } from "@/lib/plugins/builtin/workflows";
 import { quoteModel, type LogicalModelQuote } from "@/services/api/logical-models";
 import { cn } from "@/lib/utils";
@@ -22,6 +23,7 @@ import {
     type ModelCapability,
 } from "@/stores/use-config-store";
 import { usePluginStore } from "@/stores/use-plugin-store";
+import { useThemeStore } from "@/stores/use-theme-store";
 import { useUserStore } from "@/stores/use-user-store";
 
 type ModelPickerProps = {
@@ -38,6 +40,8 @@ type ModelPickerProps = {
     requirements?: ModelRequirements;
     videoDraftMode?: boolean;
     onVideoDraftModeChange?: (enabled: boolean) => void;
+    /** 画布节点提示条内使用与右侧生成按钮一致的药丸外观 */
+    canvasPill?: boolean;
 };
 
 type PickerOption = {
@@ -53,9 +57,10 @@ type PickerOption = {
     priceSummary?: string;
 };
 
-export function ModelPicker({ config, value, channelId, capability, onChange, className, fullWidth = false, placeholder = "选择模型", onMissingConfig, showSelectedPrice = true, requirements, videoDraftMode = false, onVideoDraftModeChange }: ModelPickerProps) {
+export function ModelPicker({ config, value, channelId, capability, onChange, className, fullWidth = false, placeholder = "选择模型", onMissingConfig, showSelectedPrice = true, requirements, videoDraftMode = false, onVideoDraftModeChange, canvasPill = false }: ModelPickerProps) {
     const pickerId = useId();
     const [open, setOpen] = useState(false);
+    const canvasTheme = canvasThemes[useThemeStore((state) => state.theme)];
     const [routeQuote, setRouteQuote] = useState<LogicalModelQuote | undefined>();
     const token = useUserStore((state) => state.token);
     const user = useUserStore((state) => state.user);
@@ -131,7 +136,7 @@ export function ModelPicker({ config, value, channelId, capability, onChange, cl
     const quoteRequest = useMemo(() => {
         if (!showSelectedPrice || !creditsEnabled || !current) return undefined;
         const selectedChannelId = channelId || (capability === "image" ? config.imageChannelId : capability === "video" ? config.videoChannelId : capability === "audio" ? config.audioChannelId : config.textChannelId);
-        return systemModelQuoteRequest(
+        return modelQuoteRequest(
             {
                 ...config,
                 model: current,
@@ -145,8 +150,9 @@ export function ModelPicker({ config, value, channelId, capability, onChange, cl
             },
             current,
             capability,
+            requirements,
         );
-    }, [capability, channelId, config, creditsEnabled, current, showSelectedPrice]);
+    }, [capability, channelId, config, creditsEnabled, current, requirements, showSelectedPrice]);
     // 与影策对齐：用序列化 key 挡掉 config 对象引用抖动，避免每帧重报。
     const quoteRequestKey = JSON.stringify(quoteRequest || null);
     const currentTiers = useMemo(() => (current ? (catalogPriceTiersForModel(config, current, channelId || currentOption?.channelId) as ModelPriceTier[]) : []), [channelId, config, current, currentOption?.channelId]);
@@ -208,11 +214,13 @@ export function ModelPicker({ config, value, channelId, capability, onChange, cl
         >
             <SelectTrigger
                 className={cn(
-                    "canvas-composer-model-picker h-8 w-fit max-w-full gap-2 rounded-full border border-input bg-transparent px-3 text-sm font-normal shadow-sm transition-colors",
+                    "canvas-composer-model-picker w-fit max-w-full gap-2 rounded-full border px-3 text-sm font-normal transition-colors",
+                    canvasPill ? "!h-10 !border-0 !shadow-none" : "h-8 border-input bg-transparent shadow-sm",
                     fullWidth ? "w-full min-w-0 justify-start" : "min-w-[9rem] justify-start",
                     "data-[state=open]:border-ring data-[state=open]:ring-2 data-[state=open]:ring-ring/20",
                     className,
                 )}
+                style={canvasPill ? { background: canvasTheme.toolbar.glass, color: canvasTheme.node.text } : undefined}
                 onMouseDown={(event) => event.stopPropagation()}
                 onPointerDown={(event) => event.stopPropagation()}
                 title={selectedPriceTitle}

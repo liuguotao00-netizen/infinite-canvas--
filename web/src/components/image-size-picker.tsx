@@ -164,6 +164,22 @@ export function ImageSizePicker({
                 </div>
             </div>
         ) : null;
+    const autoButton = profile.size.values.includes("auto") ? (
+        <button
+            type="button"
+            className="image-size-auto"
+            aria-pressed={size === "auto"}
+            onClick={() => {
+                setError("");
+                onChange("auto");
+            }}
+        >
+            自动
+        </button>
+    ) : null;
+    const hasResolutionRow =
+        profile.resolution.supported ||
+        Boolean((!ungrouped || imageResolutionUsesQuality(profile)) && visibleTiers.length && (profile.size.parameter === "size" || !profile.quality.supported || imageResolutionUsesQuality(profile)));
     return (
         <div className="image-size-picker">
             {profile.resolution.supported ? (
@@ -185,6 +201,7 @@ export function ImageSizePicker({
                                 {value.toUpperCase()}
                             </button>
                         ))}
+                        {autoButton}
                     </div>
                 </>
             ) : (!ungrouped || imageResolutionUsesQuality(profile)) && visibleTiers.length && (profile.size.parameter === "size" || !profile.quality.supported || imageResolutionUsesQuality(profile)) ? (
@@ -196,22 +213,11 @@ export function ImageSizePicker({
                                 {value.toUpperCase()}
                             </button>
                         ))}
+                        {autoButton}
                     </div>
                 </>
             ) : null}
-            {profile.size.values.includes("auto") ? (
-                <button
-                    type="button"
-                    className="image-size-auto"
-                    aria-pressed={size === "auto"}
-                    onClick={() => {
-                        setError("");
-                        onChange("auto");
-                    }}
-                >
-                    自动尺寸
-                </button>
-            ) : null}
+            {!hasResolutionRow ? autoButton : null}
             {choices.length ? <div className="image-size-label">宽高比</div> : null}
             <div className="image-size-ratios">
                 {choices.map((preset) => {

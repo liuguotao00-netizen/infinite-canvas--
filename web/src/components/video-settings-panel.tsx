@@ -24,6 +24,7 @@ const sizeOptions = [
 
 type VideoSettingsPanelProps = {
     config: AiConfig;
+    operation?: string;
     modelName?: string;
     onConfigChange: (key: "vquality" | "size" | "videoSeconds" | "videoMode" | "videoNegativePrompt" | "videoGenerateAudio" | "videoWatermark" | "fpsBand", value: string) => void;
     theme: CanvasTheme;
@@ -33,8 +34,8 @@ type VideoSettingsPanelProps = {
     visualOnly?: boolean;
 };
 
-export function VideoSettingsPanel({ config, modelName, onConfigChange, theme, showTitle = true, className = "w-[320px] space-y-4 rounded-2xl px-1 py-0.5", hideNegativePrompt = false, visualOnly = false }: VideoSettingsPanelProps) {
-    return <ContractVideoSettingsPanel config={config} modelName={modelName || config.model || config.videoModel} onConfigChange={onConfigChange} theme={theme} showTitle={showTitle} className={className} hideNegativePrompt={hideNegativePrompt} visualOnly={visualOnly} />;
+export function VideoSettingsPanel({ config, operation, modelName, onConfigChange, theme, showTitle = true, className = "w-[320px] space-y-4 rounded-2xl px-1 py-0.5", hideNegativePrompt = false, visualOnly = false }: VideoSettingsPanelProps) {
+    return <ContractVideoSettingsPanel config={config} operation={operation} modelName={modelName || config.model || config.videoModel} onConfigChange={onConfigChange} theme={theme} showTitle={showTitle} className={className} hideNegativePrompt={hideNegativePrompt} visualOnly={visualOnly} />;
 }
 
 export function videoResolutionLabel(value: string) {

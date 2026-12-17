@@ -4,13 +4,12 @@ import { AlertCircle, CheckSquare, ChevronDown, ChevronUp, Copy, Download, Folde
 import { useState, type ReactNode } from "react";
 import { Button, Checkbox, Empty, Modal, Tag, Typography } from "antd";
 import { resourceStorageLabel, resourceStorageTagColor, resourceStorageTitle } from "@/lib/canvas/resource-storage-status";
-import { formatBytes, formatDuration } from "@/lib/image-utils";
+import { formatDuration } from "@/lib/image-utils";
 import { catalogVideoCapability, videoSupportsDraftFinalize } from "@/lib/catalog-capability";
 import { useConfigStore } from "@/stores/use-config-store";
 import type { ReferenceImage } from "@/types/image";
 import type { GeneratedVideo, GenerationLog, GenerationResult } from "./video-workbench-types";
 import { isClientVideoTaskId, isCloudVideo, videoLogIdentityKeys, videoResultIdentityKeys } from "./video-history";
-import { formatLogTime } from "../workbench/workbench-shared";
 
 export function ResultsPanel({
     className = "",
@@ -336,15 +335,6 @@ export function HistoryLogCard({
                         {expanded ? "收起" : "展开"}
                     </Button>
                 </div>
-                <div className="flex flex-wrap gap-1">
-                    <Tag className="m-0 text-[10px]">{formatLogTime(log.createdAt)}</Tag>
-                    <Tag className="m-0 text-[10px]">{log.model}</Tag>
-                    <Tag className="m-0 text-[10px]">{log.config.size || "auto"}</Tag>
-                    <Tag className="m-0 text-[10px]">{log.config.vquality || "720"}p</Tag>
-                    <Tag className="m-0 text-[10px]">{log.config.videoSeconds || "6"}s</Tag>
-                    <Tag className="m-0 text-[10px]">数量 {log.taskCount || 1}</Tag>
-                    <Tag className="m-0 text-[10px]">{formatDuration(log.durationMs)}</Tag>
-                </div>
                 {log.error ? (
                     <div className="flex items-start justify-between gap-2 rounded-md bg-red-100 px-2 py-1 text-red-600 dark:bg-red-950/40 dark:text-red-300">
                         <span className="line-clamp-2 min-w-0">{log.error}</span>
@@ -390,13 +380,6 @@ export function VideoMetaBar({
 }) {
     return (
         <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-2 border-t border-zinc-200 px-2.5 py-2 dark:border-zinc-800">
-            <div className="flex min-w-0 flex-wrap gap-x-1.5 gap-y-1 text-[10px] text-zinc-500 dark:text-zinc-400">
-                <span>
-                    {video.width}x{video.height}
-                </span>
-                {video.bytes ? <span>{formatBytes(video.bytes)}</span> : <span>远端地址</span>}
-                <span>{formatDuration(video.durationMs)}</span>
-            </div>
             <div className="flex shrink-0 gap-1">
                 <Button size="small" icon={<FolderPlus className="size-3.5" />} onClick={() => onSaveAsset(video)} />
                 <Button size="small" icon={<Download className="size-3.5" />} onClick={() => onDownload(video)} />
@@ -427,15 +410,6 @@ export function TaskInfo({ item, error, onCopyPrompt }: { item: GenerationResult
                         {expanded ? "收起" : "展开"}
                     </Button>
                 </div>
-            </div>
-            <div className="flex flex-wrap gap-1.5">
-                <Tag className="m-0">{formatLogTime(item.createdAt)}</Tag>
-                <Tag className="m-0">{item.model}</Tag>
-                <Tag className="m-0">{item.config.size || "auto"}</Tag>
-                <Tag className="m-0">{item.config.vquality || "720"}p</Tag>
-                <Tag className="m-0">{item.config.videoSeconds || "6"}s</Tag>
-                <Tag className="m-0">数量 {item.taskCount || 1}</Tag>
-                {item.durationMs ? <Tag className="m-0">{formatDuration(item.durationMs)}</Tag> : null}
             </div>
             {error ? <div className="rounded-md bg-red-100 px-2 py-1.5 text-red-600 dark:bg-red-950/40 dark:text-red-300">{error}</div> : null}
         </div>

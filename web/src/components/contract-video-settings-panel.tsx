@@ -13,6 +13,7 @@ type VideoSettingKey = "vquality" | "size" | "videoSeconds" | "videoMode" | "vid
 
 type Props = {
     config: AiConfig;
+    operation?: string;
     modelName?: string;
     onConfigChange: (key: VideoSettingKey, value: string) => void;
     theme: CanvasTheme;
@@ -41,11 +42,11 @@ function OptionPill({ selected, theme, onClick, children, disabled }: { selected
     );
 }
 
-export function ContractVideoSettingsPanel({ config, modelName, onConfigChange, theme, showTitle = true, className = "w-[320px] space-y-4 rounded-2xl px-1 py-0.5", hideNegativePrompt = false, visualOnly = false }: Props) {
+export function ContractVideoSettingsPanel({ config, operation: operationProp, modelName, onConfigChange, theme, showTitle = true, className = "w-[320px] space-y-4 rounded-2xl px-1 py-0.5", hideNegativePrompt = false, visualOnly = false }: Props) {
     const model = modelName || config.videoModel || config.model;
     const raw = catalogCapabilityConfigForModel(config, model, config.videoChannelId)?.video;
-    const operation = resolveVideoOperation({ imageCount: 0, videoCount: 0, audioCount: 0 }, config.videoMode);
-    const contract = raw ? videoProfileForOperation(raw, config.videoMode || operation) || raw : null;
+    const operation = operationProp || resolveVideoOperation({ imageCount: 0, videoCount: 0, audioCount: 0 }, config.videoMode);
+    const contract = raw ? videoProfileForOperation(raw, operation) || raw : null;
     const tiers = catalogPriceTiersForModel(config, model, config.videoChannelId);
     if (!contract) {
         return (
