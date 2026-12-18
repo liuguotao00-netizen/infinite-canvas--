@@ -1,8 +1,16 @@
 import axios from "axios";
 
-import { isAuthEndpoint, invalidateLocalSession, whenAuthReady } from "@/lib/auth-session";
-import { AUTH_REFRESH_KEY, AUTH_TOKEN_KEY, refreshSession } from "@/services/api/auth";
-import { useUserStore } from "@/stores/use-user-store";
+import { applyRefreshedSession, isAuthEndpoint, invalidateLocalSession, whenAuthReady } from "@/lib/auth-session";
+import { readAccessToken, readRefreshToken } from "@/lib/auth-token";
+import { createLinkedAbortSignal } from "@/lib/abort-signal";
+import { workspaceApiPath } from "@/lib/workspace-routes";
+
+export const apiBaseURL = "/api/v1";
+
+function rewriteApiUrl(url: string, method = "GET") {
+    if (!url.startsWith("/api/v1")) return url;
+    return workspaceApiPath(url, undefined, method);
+}
 
 export type ApiParams = Record<string, string | string[] | number | number[] | undefined>;
 
@@ -39,6 +47,80 @@ export function serializeApiParams(params?: ApiParams) {
         else queryParams.set(key, String(value));
     }
     return queryParams;
+}
+
+export type RawRequestOptions = RequestInit & {
+    /** 未显式传 Authorization 时，自动附加当前登录用户的 Bearer token。 */
+    auth?: boolean;
+    timeoutMs?: number;
+};
+
+/** 请求层裸响应入口：所有非 JSON 包装（媒体、SSE、上传、本地 Agent）统一从这里发起。 */
+export async function requestResponse(url: string, options: RawRequestOptions = {}): Promise<Response> {
+    const { auth, timeoutMs, signal, headers, ...rest } = options;
+    url = rewriteApiUrl(url, rest.method || "GET");
+    const mergedHeaders = new Headers(headers);
+    const sameOriginApi = url.startsWith("/api/") && !isAuthEndpoint(url);
+    const shouldAuth = auth === undefined ? sameOriginApi : auth;
+    const attachToken = async () => {
+        if (!shouldAuth || mergedHeaders.has("Authorization")) return;
+        if (!isAuthEndpoint(url)) await whenAuthReady();
+        const token = readAccessToken();
+        if (token) mergedHeaders.set("Authorization", `Bearer ${token}`);
+    };
+    await attachToken();
+    const signals: AbortSignal[] = [];
+    if (signal) signals.push(signal);
+    if (timeoutMs) signals.push(AbortSignal.timeout(timeoutMs));
+    const linked = createLinkedAbortSignal(signals);
+    const send = () =>
+        fetch(url, {
+            ...rest,
+            headers: mergedHeaders,
+            credentials: sameOriginApi ? "include" : rest.credentials,
+            ...(linked.signal ? { signal: linked.signal } : {}),
+        });
+    try {
+        let response = await send();
+        if (response.status === 401 && !isAuthEndpoint(url) && (shouldAuth || mergedHeaders.has("Authorization"))) {
+            try {
+                const token = await refreshAccessToken();
+                mergedHeaders.set("Authorization", `Bearer ${token}`);
+                response = await send();
+            } catch {
+                invalidateLocalSession();
+            }
+        }
+        return response;
+    } finally {
+        linked.dispose();
+    }
+}
+
+async function responseError(response: Response): Promise<ApiError> {
+    let message = `请求失败：${response.status}`;
+    let reason: string | undefined;
+    let data: unknown;
+    try {
+        const text = await response.text();
+        if (text) {
+            const payload = JSON.parse(text) as Partial<ApiResponse<unknown>>;
+            if (typeof payload.msg === "string" && payload.msg) message = payload.msg;
+            const detail = payload.data as { reason?: string; errorCode?: string } | null | undefined;
+            reason = detail?.reason || detail?.errorCode;
+            data = payload.data;
+        }
+    } catch {
+        // 非 JSON 错误体保留状态码消息。
+    }
+    return new ApiError(message, response.status || 400, reason, data);
+}
+
+/** 读取二进制响应；非 2xx 统一抛出带状态码与后端消息的错误。 */
+export async function requestBlob(url: string, options: RawRequestOptions = {}): Promise<Blob> {
+    const response = await requestResponse(url, options);
+    if (!response.ok) throw await responseError(response);
+    return response.blob();
 }
 
 export async function apiGet<T>(url: string, params?: ApiParams, token?: string, signal?: AbortSignal): Promise<T> {
@@ -79,7 +161,7 @@ export async function apiPut<T>(url: string, body?: unknown, token?: string): Pr
 export async function apiPatch<T>(url: string, body?: unknown, token?: string): Promise<T> {
     return apiRequest<T>({
         url,
-        method: "PATCH" as "PUT",
+        method: "PATCH",
         data: body ?? {},
         headers: {
             "Content-Type": "application/json",
@@ -94,6 +176,18 @@ export async function apiDelete<T>(url: string, token?: string): Promise<T> {
         method: "DELETE",
         headers: token ? { Authorization: `Bearer ${token}` } : undefined,
     });
+}
+
+/** 带登录态读取二进制资源（返回 Blob）。 */
+export async function apiGetBlob(url: string, token?: string): Promise<Blob> {
+    return requestBlob(url, { auth: !token, headers: token ? { Authorization: `Bearer ${token}` } : undefined });
+}
+
+/** 下载 CSV 等二进制响应（带登录态，返回 Blob）。 */
+export async function apiDownloadBlob(url: string, params?: ApiParams, token?: string): Promise<Blob> {
+    const query = serializeApiParams(params).toString();
+    const target = query ? `${url}${url.includes("?") ? "&" : "?"}${query}` : url;
+    return requestBlob(target, { auth: !token, headers: token ? { Authorization: `Bearer ${token}` } : undefined });
 }
 
 let refreshPromise: Promise<string> | null = null;
@@ -116,12 +210,26 @@ export function registerStorageLimitHandler(handler: ((reason: string) => void) 
 async function refreshAccessToken(): Promise<string> {
     if (!refreshPromise) {
         refreshPromise = (async () => {
-            const refreshToken = localStorage.getItem(AUTH_REFRESH_KEY) || useUserStore.getState().refreshToken || "";
+            const refreshToken = readRefreshToken();
             if (!refreshToken) throw new Error("登录状态已失效");
-            const session = await refreshSession(refreshToken);
-            localStorage.setItem(AUTH_TOKEN_KEY, session.token);
-            localStorage.setItem(AUTH_REFRESH_KEY, session.refreshToken);
-            useUserStore.getState().setSession(session.token, session.refreshToken, session.user);
+            const response = await axios.request<ApiResponse<{ token: string; refreshToken: string; expiresIn: number; user: import("@/services/api/auth").AuthUser }>>({
+                url: "/api/auth/refresh",
+                method: "POST",
+                data: { refreshToken },
+                withCredentials: true,
+                validateStatus: () => true,
+            });
+            const payload = response.data;
+            if (response.status < 200 || response.status >= 300 || !payload || payload.code !== 0 || !payload.data?.token) {
+                throw new Error(payload?.msg || "登录状态已失效");
+            }
+            const session = payload.data;
+            if (session.user) {
+                await applyRefreshedSession(session.token, session.refreshToken, session.user);
+            } else {
+                const { saveAuthTokens } = await import("@/lib/auth-token");
+                saveAuthTokens(session.token, session.refreshToken);
+            }
             return session.token;
         })().finally(() => {
             refreshPromise = null;
@@ -135,8 +243,11 @@ type ApiMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 function withLatestToken(config: { url: string; method: ApiMethod; params?: ApiParams; data?: unknown; headers?: Record<string, string>; signal?: AbortSignal }) {
     const headers = config.headers;
     if (!headers?.Authorization) return config;
-    const token = useUserStore.getState().token || localStorage.getItem(AUTH_TOKEN_KEY) || "";
-    if (!token) return config;
+    const token = readAccessToken();
+    if (!token) {
+        const { Authorization: _stale, ...rest } = headers;
+        return { ...config, headers: rest };
+    }
     return {
         ...config,
         headers: {
@@ -146,7 +257,8 @@ function withLatestToken(config: { url: string; method: ApiMethod; params?: ApiP
     };
 }
 
-async function apiRequest<T>(config: { url: string; method: "GET" | "POST" | "PUT" | "DELETE"; params?: ApiParams; data?: unknown; headers?: Record<string, string>; signal?: AbortSignal }, retried = false): Promise<T> {
+async function apiRequest<T>(config: { url: string; method: ApiMethod; params?: ApiParams; data?: unknown; headers?: Record<string, string>; signal?: AbortSignal; extraHeaders?: Record<string, string>; allowNotModified?: boolean }, retried = false): Promise<T> {
+    config = { ...config, url: rewriteApiUrl(config.url, config.method) };
     if (!isAuthEndpoint(config.url)) {
         await whenAuthReady();
         config = withLatestToken(config);
@@ -162,6 +274,7 @@ async function apiRequest<T>(config: { url: string; method: "GET" | "POST" | "PU
             data: config.data,
             headers: config.headers,
             signal: config.signal,
+            withCredentials: config.url.startsWith("/api/"),
             validateStatus: () => true,
         });
     } catch (err) {
@@ -169,6 +282,10 @@ async function apiRequest<T>(config: { url: string; method: "GET" | "POST" | "PU
             throw err;
         }
         throw new Error("接口连接失败，请确认后端服务已启动");
+    }
+
+    if (response.status === 304 && config.allowNotModified) {
+        return { notModified: true } as T;
     }
 
     const result = response.data;
@@ -193,8 +310,7 @@ async function apiRequest<T>(config: { url: string; method: "GET" | "POST" | "PU
         } catch {
             invalidateLocalSession();
         }
-    }
-    if (response.status < 200 || response.status >= 300 || payload.code !== 0) {
+    }    if (response.status < 200 || response.status >= 300 || payload.code !== 0) {
         const msg = payload.msg || "请求失败";
         if (msg === "算力点不足") {
             onCreditInsufficient?.();

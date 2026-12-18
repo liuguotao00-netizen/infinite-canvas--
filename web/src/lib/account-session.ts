@@ -7,7 +7,6 @@
  */
 import { captureUserSession, setActiveUserScope, withUserScopedPersistenceSuppressed, type UserSessionSnapshot } from "@/lib/user-scope";
 import { appQueryClient } from "@/lib/query-client";
-import { useAssetStore } from "@/stores/use-asset-store";
 
 export type AccountSessionPayload = { token: string; userId: string } | null;
 
@@ -18,43 +17,53 @@ function isCurrentGeneration(generation: number) {
     return generation === sessionGeneration;
 }
 
-function resetAccountScopedMemory() {
+async function resetAccountScopedMemory() {
+    const [
+        { clearResourceAccessCache },
+        { clearLocalImageObjectUrls, clearStorageConfigCache },
+        { clearLocalMediaObjectUrls },
+        { clearResourceBlobCache },
+        { useCanvasStore },
+        { usePluginStore },
+        { invalidateAgentSkillCache, useAgentSkillStore },
+        { useAssetStore },
+    ] = await Promise.all([
+        import("@/services/resource-access"),
+        import("@/services/image-storage"),
+        import("@/services/local-media-object-urls"),
+        import("@/services/resource-blob-cache"),
+        import("@/stores/use-canvas-store"),
+        import("@/stores/use-plugin-store"),
+        import("@/stores/use-agent-skill-store"),
+        import("@/stores/use-asset-store"),
+    ]);
     withUserScopedPersistenceSuppressed(() => {
-        void import("@/services/image-storage").then(({ clearLocalImageObjectUrls, clearStorageConfigCache }) => {
-            clearLocalImageObjectUrls();
-            clearStorageConfigCache();
-        });
-        void import("@/services/local-media-object-urls").then(({ clearLocalMediaObjectUrls }) => {
-            clearLocalMediaObjectUrls();
-        });
-        void import("@/services/resource-blob-cache").then(({ clearResourceBlobCache }) => {
-            clearResourceBlobCache();
-        });
-        void import("@/app/(user)/canvas/stores/use-canvas-store").then(({ useCanvasStore }) => {
-            useCanvasStore.setState({ projects: [], hydrated: false, saveStatusById: {} });
-        });
-        void import("@/stores/use-plugin-store").then(({ usePluginStore }) => {
-            usePluginStore.setState({ hydrated: false, installations: [], runtimeStatuses: {}, pluginStates: {} });
-        });
-        void import("@/stores/use-agent-skill-store").then(({ invalidateAgentSkillCache, useAgentSkillStore }) => {
-            invalidateAgentSkillCache();
-            useAgentSkillStore.setState({ systemSkills: [], userSkills: [] });
-        });
+        clearResourceAccessCache();
+        clearLocalImageObjectUrls();
+        clearStorageConfigCache();
+        clearLocalMediaObjectUrls();
+        clearResourceBlobCache();
+        useCanvasStore.setState({ projects: [], hydrated: false, saveStatusById: {}, saveDetailById: {} });
+        usePluginStore.setState({ hydrated: false, installations: [], runtimeStatuses: {}, pluginStates: {} });
+        invalidateAgentSkillCache();
+        useAgentSkillStore.setState({ systemSkills: [], userSkills: [] });
         useAssetStore.setState({ assets: [], accountAssetsReady: false });
     });
 }
 
 async function switchUserStorageScope(userId: string | null, expectedSession: UserSessionSnapshot, isCurrent: () => boolean) {
-    const { flushCanvasStorePersistence } = await import("@/app/(user)/canvas/stores/use-canvas-store");
+    const { flushCanvasStorePersistence } = await import("@/stores/use-canvas-store");
     await flushCanvasStorePersistence();
     if (!isCurrent()) return false;
     const { clearLocalImageObjectUrls, clearStorageConfigCache } = await import("@/services/image-storage");
     const { clearLocalMediaObjectUrls } = await import("@/services/local-media-object-urls");
     const { clearResourceBlobCache } = await import("@/services/resource-blob-cache");
+    const { clearResourceAccessCache } = await import("@/services/resource-access");
     clearLocalImageObjectUrls();
     clearStorageConfigCache();
     clearLocalMediaObjectUrls();
     clearResourceBlobCache();
+    clearResourceAccessCache();
     if (!isCurrent()) return false;
     setActiveUserScope(userId, expectedSession);
     return true;
@@ -62,7 +71,7 @@ async function switchUserStorageScope(userId: string | null, expectedSession: Us
 
 async function hydrateScopedStores(generation: number, userId: string) {
     const [{ useCanvasStore, CANVAS_STORE_KEY }, { usePluginStore, PLUGIN_STORE_KEY }, { useAssetStore }, { localForageStorage }] = await Promise.all([
-        import("@/app/(user)/canvas/stores/use-canvas-store"),
+        import("@/stores/use-canvas-store"),
         import("@/stores/use-plugin-store"),
         import("@/stores/use-asset-store"),
         import("@/lib/localforage-storage"),
@@ -96,9 +105,16 @@ export async function applyAccountSession(payload: AccountSessionPayload, expect
         return;
     }
 
-    if (boundUserId) useAssetStore.getState().stopAccountAssetSync();
-    void import("@/services/pending-media-sync").then(({ resetPendingMediaSync }) => resetPendingMediaSync());
-    void import("@/services/user-data-sync").then(({ resetRemoteUserDataSync }) => resetRemoteUserDataSync());
+    if (boundUserId) {
+        const { useAssetStore } = await import("@/stores/use-asset-store");
+        useAssetStore.getState().stopAccountAssetSync();
+    }
+    const [{ resetPendingMediaSync }, { resetRemoteUserDataSync }] = await Promise.all([
+        import("@/services/pending-media-sync"),
+        import("@/services/user-data-sync"),
+    ]);
+    resetPendingMediaSync();
+    resetRemoteUserDataSync();
 
     if (previousUserId !== nextUserId) appQueryClient.clear();
 
@@ -106,20 +122,21 @@ export async function applyAccountSession(payload: AccountSessionPayload, expect
     if (!isCurrentGeneration(generation)) return;
 
     boundUserId = nextUserId;
-    resetAccountScopedMemory();
+    await resetAccountScopedMemory();
     await hydrateScopedStores(generation, nextUserId);
     if (!isCurrentGeneration(generation)) return;
 
     if (nextUserId && payload) {
         void import("@/services/pending-media-sync").then(({ installPendingMediaSync }) => installPendingMediaSync());
         void import("@/services/user-data-sync").then(async ({ installRemoteUserDataAutoSync, initializeRemoteUserDataSession, setRemoteUserDataSyncEnabled, syncRemoteUserData }) => {
+            const { useAssetStore } = await import("@/stores/use-asset-store");
             installRemoteUserDataAutoSync();
             try {
                 const { fetchUserConfig } = await import("@/services/api/user-config");
                 const config = await fetchUserConfig(payload.token);
                 const enabled = config.syncCapabilities?.userData === true;
                 setRemoteUserDataSyncEnabled(enabled);
-                const { useCanvasStore } = await import("@/app/(user)/canvas/stores/use-canvas-store");
+                const { useCanvasStore } = await import("@/stores/use-canvas-store");
                 useCanvasStore.getState().setSyncEnabled(enabled);
                 if (!enabled || !isCurrentGeneration(generation)) {
                     useAssetStore.setState({ accountAssetsReady: true });

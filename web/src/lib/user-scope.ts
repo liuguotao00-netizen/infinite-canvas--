@@ -1,6 +1,6 @@
 "use client";
 
-import { workspaceTeamId } from "@/lib/workspace-routes";
+import { currentWorkspaceTeamId } from "@/lib/workspace-routes";
 
 const ACTIVE_USER_SCOPE_KEY = "mfncanvas:active-user-scope";
 const GUEST_SCOPE = "guest";
@@ -116,10 +116,11 @@ export function isUserScopedPersistenceSuppressed() {
     return userScopedPersistenceSuppressionDepth > 0;
 }
 
-/** 当前持久化 scope：账号，或账号+团队（workspaceTeamId 预留）。 */
+/** 当前持久化 scope：账号，或账号+团队。 */
 export function getActiveUserScope() {
     ensureSessionWindow();
-    return workspaceTeamId ? `${activeUserScope}:team:${workspaceTeamId}` : activeUserScope;
+    const teamId = currentWorkspaceTeamId();
+    return teamId ? `${activeUserScope}:team:${teamId}` : activeUserScope;
 }
 
 /** 次级 IDB 记录键：`<scope>:<bareKey>`（对齐影策 drawing/media 前缀写法）。 */

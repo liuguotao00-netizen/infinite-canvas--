@@ -29,10 +29,10 @@ export function createScopedLocalforageStore(store: LocalForageLike): ScopedStor
             const scope = getActiveUserScope();
             return (await store.keys()).filter((key) => isScopedIdbKey(key, scope)).map((key) => bareIdbKey(key, scope));
         },
-        iterate: async (iteratorCallback) => {
+        iterate: <T, U>(iteratorCallback: (value: T, key: string, iterationNumber: number) => U) => {
             const scope = getActiveUserScope();
-            return store.iterate((value, key, iterationNumber) => {
-                if (!isScopedIdbKey(key, scope)) return undefined as ReturnType<typeof iteratorCallback>;
+            return store.iterate<T, U>((value, key, iterationNumber) => {
+                if (!isScopedIdbKey(key, scope)) return undefined as unknown as U;
                 return iteratorCallback(value, bareIdbKey(key, scope), iterationNumber);
             });
         },

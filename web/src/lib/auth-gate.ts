@@ -1,5 +1,6 @@
-import type { AiConfig } from "@/stores/use-config-store";
-import { useUserStore } from "@/stores/use-user-store";
+import type { AiConfig } from "@/lib/model-config-pure";
+import { readAccessToken } from "@/lib/auth-token";
+import { getAuthUserSnapshot } from "@/lib/auth-user";
 
 /** 未登录统一提示（toast / Error） */
 export const LOGIN_REQUIRED_MESSAGE = "请先登录";
@@ -11,18 +12,16 @@ export const LOCAL_CHANNEL_DENIED_MESSAGE = "当前账号未开放本地直连";
 export const CLOUD_CONFIG_MANAGED_MESSAGE = "云端渠道与默认由系统配置，可在工作台选择模型";
 
 export function isLoggedIn() {
-    const { token, user } = useUserStore.getState();
-    return Boolean(token && user);
+    return Boolean(readAccessToken() && getAuthUserSnapshot());
 }
 
 export function canUseLocalChannel() {
-    const { token, user } = useUserStore.getState();
-    return Boolean(token && user?.allowCustomChannel);
+    return Boolean(readAccessToken() && getAuthUserSnapshot()?.allowCustomChannel);
 }
 
 /** 登录后走账号代理（云端或已授权本地渠道） */
 export function usesAccountProxy(_config?: unknown) {
-    return Boolean(useUserStore.getState().token);
+    return Boolean(readAccessToken());
 }
 
 export function requireLoggedIn() {
