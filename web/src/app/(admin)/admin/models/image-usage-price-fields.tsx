@@ -2,7 +2,7 @@
 
 import { Button, Form, InputNumber, type FormInstance } from "antd";
 
-import type { EditorForm } from "./model-editor-types";
+import type { EditorForm } from "@/types/admin-model-editor";
 
 export function ImageUsagePriceFields({ index, unit = "算力点", cost = false }: { index: number; form: FormInstance<EditorForm>; unit?: string; cost?: boolean }) {
     const inputName = cost ? "costImageInputPrice" : "imageInputPrice";

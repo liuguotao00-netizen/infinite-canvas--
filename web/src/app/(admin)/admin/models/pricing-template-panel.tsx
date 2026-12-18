@@ -6,7 +6,7 @@ import { useEffect, useState } from "react";
 
 import { useUserStore } from "@/stores/use-user-store";
 
-import type { EditorForm } from "./model-editor-types";
+import type { EditorForm } from "@/types/admin-model-editor";
 import {
     applyPricingTemplate,
     deletePricingTemplate,

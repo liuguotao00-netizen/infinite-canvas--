@@ -1,6 +1,6 @@
 "use client";
 
-import { DeleteOutlined, EditOutlined, EyeOutlined, LogoutOutlined, PlusOutlined, ReloadOutlined, SearchOutlined, StopOutlined, ThunderboltOutlined } from "@ant-design/icons";
+import { DeleteOutlined, EditOutlined, EyeOutlined, LogoutOutlined, PlusOutlined, SearchOutlined, StopOutlined, ThunderboltOutlined } from "@ant-design/icons";
 import { ProTable, type ProColumns } from "@ant-design/pro-components";
 import { App, Avatar, Button, Card, Col, Descriptions, Drawer, Empty, Flex, Form, Input, InputNumber, Modal, Progress, Row, Segmented, Select, Space, Spin, Switch, Table, Tabs, Tag, Tooltip, Typography } from "antd";
 import dayjs from "dayjs";
@@ -330,7 +330,7 @@ export default function AdminUsersPage() {
     ];
 
     return (
-        <main style={{ padding: 24 }}>
+        <main className="p-3 md:p-6">
             <Flex vertical gap={16}>
                 <Card variant="borderless">
                     <Form layout="vertical">
@@ -373,7 +373,7 @@ export default function AdminUsersPage() {
                                         >
                                             重置
                                         </Button>
-                                        <Button type="primary" icon={<ReloadOutlined />} onClick={() => searchUsers(keywordText)}>
+                                        <Button type="primary" icon={<SearchOutlined />} onClick={() => searchUsers(keywordText)}>
                                             查询
                                         </Button>
                                     </Space>
@@ -403,7 +403,7 @@ export default function AdminUsersPage() {
                             <Tag>{total} 人</Tag>
                         </Space>
                     }
-                    options={{ density: true, setting: true, reload: () => void refreshUsers() }}
+                    options={{ reload: () => void refreshUsers() }}
                     toolBarRender={() => [
                         <Button key="bulk-disable" danger disabled={!selectedIds.length} icon={<StopOutlined />} onClick={() => void bulkDisable()}>
                             批量禁用{selectedIds.length ? `（${selectedIds.length}）` : ""}

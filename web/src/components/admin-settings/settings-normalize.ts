@@ -34,7 +34,6 @@ export function normalizePublicSetting(setting: Partial<AdminSettings["public"]>
             codexCli: setting.modelChannel?.codexCli === true,
             videoGenerateAudio: setting.modelChannel?.videoGenerateAudio !== false,
             canvasImageCount: normalizeCanvasImageCount(setting.modelChannel?.canvasImageCount),
-            nodeRegenerateBehavior: setting.modelChannel?.nodeRegenerateBehavior === "overwrite" ? "overwrite" : "new-node",
             systemPrompt: setting.modelChannel?.systemPrompt || "",
             systemPrompts: {
                 ...emptySettings.public.modelChannel.systemPrompts,
@@ -67,11 +66,11 @@ function normalizeCanvasImageCount(value?: string) {
 export function normalizePrivateSetting(setting: Partial<AdminSettings["private"]> = {}): AdminSettings["private"] {
     return {
         channels: (setting.channels || []).map(normalizeChannel),
-        aiLog: {
+        apiLog: {
             cleanup: {
-                enabled: setting.aiLog?.cleanup?.enabled === true,
-                retentionDays: Number(setting.aiLog?.cleanup?.retentionDays) || 14,
-                cron: setting.aiLog?.cleanup?.cron || "0 3 * * *",
+                enabled: setting.apiLog?.cleanup?.enabled === true,
+                retentionDays: Number(setting.apiLog?.cleanup?.retentionDays) || 14,
+                cron: setting.apiLog?.cleanup?.cron || "0 3 * * *",
             },
         },
         auth: {
@@ -80,6 +79,7 @@ export function normalizePrivateSetting(setting: Partial<AdminSettings["private"
         storage: {
             mode: setting.storage?.mode || "server_local",
             serverPublicBaseUrl: setting.storage?.serverPublicBaseUrl?.trim() || "",
+            allowPrivateProxy: setting.storage?.allowPrivateProxy !== false,
             localOffloadBudgetBytes: Number(setting.storage?.localOffloadBudgetBytes) || 0,
             offloadEnabled: setting.storage?.offloadEnabled !== false,
             providers: (setting.storage?.providers || []).map(normalizeStorageProvider).filter((item) => item.type === "s3"),
@@ -104,20 +104,29 @@ export function normalizePrivateSetting(setting: Partial<AdminSettings["private"
 export function normalizeStorageProvider(item: Partial<AdminStorageProvider> = {}): AdminStorageProvider {
     return {
         ...emptyS3StorageProvider,
-        ...item,
         id: item.id || "",
+        name: item.name || "",
         vendor: item.vendor || "",
         type: "s3",
+        endpoint: item.endpoint || "",
         region: item.region || "auto",
+        bucket: item.bucket || "",
+        bucketInHost: item.bucketInHost === true,
+        accessKeyId: item.accessKeyId || "",
+        secretAccessKey: item.secretAccessKey || "",
+        sessionToken: item.sessionToken || "",
+        s3Preset: item.s3Preset || "custom",
+        pathStyle: item.pathStyle === true,
+        pathPrefix: item.pathPrefix?.trim() || emptyS3StorageProvider.pathPrefix,
         enabled: item.enabled !== false,
+        ownerUserId: item.ownerUserId || "",
         capacityBytes: Number(item.capacityBytes) || 0,
         capacityCheckedAt: item.capacityCheckedAt || "",
         capacityExceeded: item.capacityExceeded === true,
         testedAt: item.testedAt || "",
         testedDigest: item.testedDigest || "",
-        sessionToken: item.sessionToken || "",
-        s3Preset: item.s3Preset || "custom",
-        pathStyle: item.pathStyle === true,
+        hasSecretAccessKey: item.hasSecretAccessKey === true,
+        hasSessionToken: item.hasSessionToken === true,
     };
 }
 

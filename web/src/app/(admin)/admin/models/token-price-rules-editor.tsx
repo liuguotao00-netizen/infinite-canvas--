@@ -2,7 +2,7 @@
 
 import { Button, Checkbox, Collapse, Flex, Form, Input, InputNumber, Switch, Typography, type FormInstance } from "antd";
 
-import type { EditorForm } from "./model-editor-types";
+import type { EditorForm } from "@/types/admin-model-editor";
 
 const weekdayOptions = [
     { label: "一", value: 1 },

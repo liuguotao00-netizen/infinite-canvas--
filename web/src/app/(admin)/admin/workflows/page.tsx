@@ -2,7 +2,7 @@
 
 import { CheckOutlined, CloseOutlined, DeleteOutlined, EditOutlined, PlusOutlined } from "@ant-design/icons";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { App, Button, Card, Input, Modal, Space, Table, Tabs, Tag } from "antd";
+import { App, Button, Card, Flex, Input, Modal, Segmented, Space, Table, Tag } from "antd";
 import { useMemo, useState } from "react";
 
 import { createBlankWorkflow, WorkflowEditorModal, type CreativeWorkflow } from "@/components/workflows/creative-workflow-workspace";
@@ -128,22 +128,22 @@ export default function AdminWorkflowsPage() {
     return (
         <main className="p-3 md:p-6">
             <Card variant="borderless">
-                <Tabs
-                    activeKey={tab}
-                    onChange={(key) => setTab(key as AdminTab)}
-                    items={[
-                        { key: "official", label: "官方工作流" },
-                        { key: "pending", label: "待审核" },
-                        { key: "community", label: "社区工作流" },
-                    ]}
-                />
-                {tab === "official" ? (
-                    <div className="mb-3">
+                <Flex justify="space-between" align="center" gap={12} wrap="wrap" className="mb-3">
+                    <Segmented
+                        value={tab}
+                        onChange={(value) => setTab(value as AdminTab)}
+                        options={[
+                            { value: "official", label: "官方工作流" },
+                            { value: "pending", label: "待审核" },
+                            { value: "community", label: "社区工作流" },
+                        ]}
+                    />
+                    {tab === "official" ? (
                         <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
                             新建官方工作流
                         </Button>
-                    </div>
-                ) : null}
+                    ) : null}
+                </Flex>
                 <Table
                     rowKey="id"
                     loading={query.isLoading}

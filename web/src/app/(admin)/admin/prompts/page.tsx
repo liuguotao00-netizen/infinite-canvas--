@@ -1,6 +1,6 @@
 "use client";
 
-import { CopyOutlined, DeleteOutlined, EditOutlined, ExportOutlined, EyeOutlined, PlusOutlined, ReloadOutlined, SearchOutlined } from "@ant-design/icons";
+import { CopyOutlined, DeleteOutlined, EditOutlined, ExportOutlined, EyeOutlined, PlusOutlined, SearchOutlined } from "@ant-design/icons";
 import { ProTable, type ProColumns } from "@ant-design/pro-components";
 import { Button, Card, Flex, Form, Image, Input, InputNumber, Modal, Select, Space, Tag, Tooltip, Typography } from "antd";
 import { useEffect, useMemo, useState } from "react";
@@ -157,7 +157,7 @@ export default function AdminPromptsPage() {
     ];
 
     return (
-        <main style={{ padding: 24, height: "100%", minHeight: 0 }}>
+        <main className="p-3 md:p-6" style={{ height: "100%", minHeight: 0 }}>
             <Flex gap={16} style={{ height: "100%", minHeight: 0 }} align="stretch">
                 <PromptCategoryPanel
                     categories={categories}
@@ -188,7 +188,7 @@ export default function AdminPromptsPage() {
                             >
                                 重置
                             </Button>
-                            <Button type="primary" icon={<ReloadOutlined />} onClick={() => searchPrompts(keywordText)}>
+                            <Button type="primary" icon={<SearchOutlined />} onClick={() => searchPrompts(keywordText)}>
                                 查询
                             </Button>
                         </Flex>
@@ -209,7 +209,7 @@ export default function AdminPromptsPage() {
                                 <Tag>{total} 条</Tag>
                             </Space>
                         }
-                        options={{ density: true, setting: true, reload: () => void refreshPrompts() }}
+                        options={{ reload: () => void refreshPrompts() }}
                         rowSelection={{ selectedRowKeys: selectedPromptIds, onChange: (keys) => setSelectedPromptIds(keys.map(String)) }}
                         toolBarRender={() => [
                             <Button key="batch-delete" danger icon={<DeleteOutlined />} disabled={!selectedPromptIds.length} onClick={() => setIsBatchDeleteOpen(true)}>

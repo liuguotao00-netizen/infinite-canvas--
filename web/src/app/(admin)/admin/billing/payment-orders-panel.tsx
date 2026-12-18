@@ -2,7 +2,7 @@
 
 import { EyeOutlined, CloseCircleOutlined, ReloadOutlined } from "@ant-design/icons";
 import { ProTable, type ProColumns } from "@ant-design/pro-components";
-import { App, Button, Descriptions, Drawer, Flex, Select, Space, Tag, Typography } from "antd";
+import { App, Button, Descriptions, Drawer, Flex, Select, Space, Tag, Tooltip, Typography } from "antd";
 import dayjs from "dayjs";
 import { useCallback, useEffect, useState } from "react";
 
@@ -265,9 +265,9 @@ export function PaymentOrdersPanel() {
                         setPage(1);
                     }}
                 />
-                <Button icon={<ReloadOutlined />} onClick={() => void load()}>
-                    刷新
-                </Button>
+                <Tooltip title="刷新">
+                    <Button icon={<ReloadOutlined />} loading={loading} onClick={() => void load()} aria-label="刷新" />
+                </Tooltip>
                 <Button type="primary" loading={syncing} onClick={() => void syncPending()}>
                     扫描待支付
                 </Button>
@@ -279,6 +279,7 @@ export function PaymentOrdersPanel() {
                 columns={columns}
                 search={false}
                 scroll={{ x: 1100 }}
+                cardProps={{ variant: "borderless" }}
                 pagination={{ current: page, total, pageSize: 20, onChange: setPage }}
                 toolBarRender={false}
                 options={false}

@@ -257,7 +257,7 @@ export function PaymentReconciliationPanel() {
                 message="平台不提供支付退款"
                 description="管理端仅提供查单、关单和对账。关单前始终先向渠道查单；对账发现已支付未入账订单时会幂等补发算力。"
             />
-            <Card size="small">
+            <Card variant="borderless" size="small">
                 <Flex wrap gap={12} align="center">
                     <Select
                         style={{ minWidth: 220 }}
@@ -284,7 +284,7 @@ export function PaymentReconciliationPanel() {
                     </Typography.Text>
                 </Flex>
             </Card>
-            <Card size="small">
+            <Card variant="borderless" size="small">
                 <Flex wrap gap={12} align="center" style={{ marginBottom: 16 }}>
                     <Select
                         style={{ width: 200 }}

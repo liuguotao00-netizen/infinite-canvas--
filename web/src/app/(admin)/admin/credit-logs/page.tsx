@@ -96,7 +96,7 @@ export default function AdminCreditLogsPage() {
     ];
 
     return (
-        <main style={{ padding: 24 }}>
+        <main className="p-3 md:p-6">
             <Space orientation="vertical" size={16} style={{ width: "100%" }}>
                 <Card variant="borderless">
                     <Form layout="vertical">
@@ -159,7 +159,7 @@ export default function AdminCreditLogsPage() {
                             <Typography.Text type="secondary">按钱包语义聚合展示，只读不可改删</Typography.Text>
                         </Space>
                     }
-                    options={{ density: true, setting: true, reload: () => void refreshLogs() }}
+                    options={{ reload: () => void refreshLogs() }}
                     toolBarRender={() => []}
                     pagination={{
                         current: page,

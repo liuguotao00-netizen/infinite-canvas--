@@ -222,6 +222,14 @@ export default function AdminRedeemCodesPage() {
                 dataSource={items}
                 columns={columns}
                 search={false}
+                cardProps={{ variant: "borderless" }}
+                headerTitle={
+                    <Space>
+                        <Typography.Text strong>兑换码批次</Typography.Text>
+                        <Tag>{items.length} 条</Tag>
+                    </Space>
+                }
+                options={{ reload: () => void load() }}
                 pagination={false}
                 toolBarRender={() => [
                     <Button key="add" type="primary" icon={<PlusOutlined />} onClick={() => setCreating(true)}>

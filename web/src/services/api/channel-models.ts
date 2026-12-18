@@ -1,6 +1,5 @@
+import { readAccessToken } from "@/lib/auth-token";
 import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from "@/services/api/request";
-import { AUTH_TOKEN_KEY } from "@/services/api/auth";
-import { useUserStore } from "@/stores/use-user-store";
 
 export type AdminChannelModelListItem = {
     id: string;
@@ -33,6 +32,7 @@ export type AdminChannelModelHealth = {
     p95DurationMs24h: number;
     recentResults: boolean[];
     lastError?: string;
+    lastErrorCode?: string;
     lastFailedAt?: string;
     lastCalledAt?: string;
 };
@@ -74,7 +74,7 @@ export type BatchChannelModelUpdate = {
 };
 
 function resolveToken(token?: string) {
-    return token || useUserStore.getState().token || (typeof localStorage !== "undefined" ? localStorage.getItem(AUTH_TOKEN_KEY) : "") || "";
+    return token || readAccessToken();
 }
 
 export type AdminChannelModelBindableProtocol = {
@@ -357,24 +357,6 @@ export type AdminChannelModelImportResult = {
     added: number;
 };
 
-/** 影策合同是 models:string[]。旧后端若仍返回 items:{id}[]，收成同一形状。 */
-function normalizeChannelCatalogDiff(value: ChannelCatalogDiff & { items?: Array<{ id?: string }> }): ChannelCatalogDiff {
-    const fromModels = Array.isArray(value?.models) ? value.models.map((item) => String(item || "").trim()).filter(Boolean) : [];
-    const fromItems = Array.isArray(value?.items) ? value.items.map((item) => String(item?.id || "").trim()).filter(Boolean) : [];
-    return {
-        models: fromModels.length ? fromModels : fromItems,
-        added: Array.isArray(value?.added) ? value.added : [],
-        retained: Array.isArray(value?.retained) ? value.retained : [],
-        missing: Array.isArray(value?.missing) ? value.missing : [],
-        disabled: Array.isArray(value?.disabled) ? value.disabled : [],
-        unavailable: Array.isArray(value?.unavailable) ? value.unavailable : [],
-        firstRead: Boolean(value?.firstRead),
-        baselineReset: Boolean(value?.baselineReset),
-        readAt: value?.readAt || "",
-        previousReadAt: value?.previousReadAt,
-    };
-}
-
 export async function fetchAdminChannelCatalogStatus(channelId: string, token?: string) {
     const auth = resolveToken(token);
     return apiGet<ChannelCatalogStatus>(`/api/admin/channels/${encodeURIComponent(channelId)}/catalog-status`, undefined, auth);
@@ -382,8 +364,7 @@ export async function fetchAdminChannelCatalogStatus(channelId: string, token?: 
 
 export async function fetchAdminChannelCatalog(channelId: string, token?: string) {
     const auth = resolveToken(token);
-    const diff = await apiPost<ChannelCatalogDiff & { items?: Array<{ id?: string }> }>(`/api/admin/channels/${encodeURIComponent(channelId)}/models/fetch`, {}, auth);
-    return normalizeChannelCatalogDiff(diff);
+    return apiPost<ChannelCatalogDiff>(`/api/admin/channels/${encodeURIComponent(channelId)}/models/fetch`, {}, auth);
 }
 
 export async function importAdminChannelModels(channelId: string, models: string[], token?: string) {

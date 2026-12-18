@@ -12,6 +12,7 @@ import {
     fetchAdminUserGroups,
     saveAdminUserGroup,
     type AdminUserGroup,
+    type AdminUserGroupBadgeStyle,
     type AdminUserGroupPayload,
 } from "@/services/api/admin";
 import { useUserStore } from "@/stores/use-user-store";
@@ -37,7 +38,7 @@ type UserGroupFormValues = {
     name: string;
     description?: string;
     badgeLabel?: string;
-    badgeStyle: string;
+    badgeStyle: AdminUserGroupBadgeStyle;
     sortOrder: number;
     ratio: number;
     pointsPerUsd: number;
@@ -277,6 +278,14 @@ export default function AdminUserGroupsPage() {
                 dataSource={items}
                 columns={columns}
                 search={false}
+                cardProps={{ variant: "borderless" }}
+                headerTitle={
+                    <Space>
+                        <Typography.Text strong>用户分组</Typography.Text>
+                        <Tag>{items.length} 个</Tag>
+                    </Space>
+                }
+                options={{ reload: () => void load() }}
                 pagination={false}
                 toolBarRender={() => [
                     <Button key="add" type="primary" icon={<PlusOutlined />} onClick={() => setEditing({ badgeStyle: "none", allChannels: true, ratioBasisPoints: BPS })}>

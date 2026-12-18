@@ -2,7 +2,7 @@
 
 import { Button, Flex, Form, InputNumber, Switch, Typography, type FormInstance } from "antd";
 
-import type { EditorForm, TierForm } from "./model-editor-types";
+import type { EditorForm, TierForm } from "@/types/admin-model-editor";
 
 export function CreditCostFields({
     fieldIndex,

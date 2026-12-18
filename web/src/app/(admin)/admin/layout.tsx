@@ -17,7 +17,6 @@ import {
     HomeOutlined,
     KeyOutlined,
     LogoutOutlined,
-    MessageOutlined,
     NotificationOutlined,
     PartitionOutlined,
     PictureOutlined,
@@ -53,9 +52,8 @@ const adminMenuGroups = [
         label: "运营监控",
         children: [
             { key: "/admin", label: "运行总览", icon: <BarChartOutlined />, title: "运行总览" },
-            { key: "/admin/ai-logs", label: "请求明细", icon: <AuditOutlined />, title: "请求明细" },
+            { key: "/admin/logs", label: "请求明细", icon: <AuditOutlined />, title: "请求明细" },
             { key: "/admin/security-logs", label: "登录日志", icon: <SafetyOutlined />, title: "登录日志" },
-            { key: "/admin/sms-logs", label: "短信记录", icon: <MessageOutlined />, title: "短信记录" },
         ],
     },
     {

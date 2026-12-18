@@ -1,6 +1,7 @@
 "use client";
 
-import { App, Button, Drawer, Flex, Form, Input, InputNumber, Modal, Select, Space, Table, Typography, theme } from "antd";
+import { ReloadOutlined } from "@ant-design/icons";
+import { App, Button, Drawer, Flex, Form, Input, InputNumber, Modal, Select, Space, Table, Tooltip, Typography, theme } from "antd";
 import { useCallback, useEffect, useState } from "react";
 
 import { BillingAutoRefundToggle } from "@/components/admin/billing-auto-refund-toggle";
@@ -222,7 +223,7 @@ export default function CreditOperationsPage() {
         <main className="p-3 md:p-6" style={{ display: "flex", flexDirection: "column", gap: 16 }}>
             <Flex justify="space-between" align="center" gap={12} wrap>
                 <div>
-                    <Typography.Title level={3} style={{ margin: 0 }}>算力运营</Typography.Title>
+                    <Typography.Title level={4} style={{ margin: 0 }}>算力运营</Typography.Title>
                     <Typography.Text type="secondary">异常计费核对、注册与签到赠送管理及人工调账</Typography.Text>
                 </div>
                 <Space wrap>
@@ -276,7 +277,9 @@ export default function CreditOperationsPage() {
                         setPage(1);
                     }}
                 />
-                <Button onClick={() => void loadOrders()}>刷新</Button>
+                <Tooltip title="刷新">
+                    <Button icon={<ReloadOutlined />} loading={loadingOrders} onClick={() => void loadOrders()} aria-label="刷新" />
+                </Tooltip>
             </Flex>
 
             {selectedOrders.length > 0 ? (

@@ -12,7 +12,6 @@ import { mergeImageCapabilityIntoRecord, imageCapabilityFromRecord } from "@/lib
 import { imageSizeConfigWithPresets, imageSizePresets } from "@/lib/image-size-presets";
 import { resolveImageParameters, type ImageParameter } from "@/lib/image-parameters";
 import { mediaTransportLabel, type ReferenceMediaTransport } from "@/lib/media-transport";
-import { officialVideoCapabilityPreset } from "@/lib/official-video-capability-preset";
 import { buildTextThinkingConfig } from "./text-thinking-presets";
 import { TextThinkingEditor } from "./text-thinking-editor";
 
@@ -20,6 +19,8 @@ import {
     createAdminCapabilityTemplate,
     deleteAdminCapabilityTemplate,
     fetchAdminCapabilityDefaults,
+    fetchAdminVideoModelPresets,
+    type AdminVideoModelPreset,
     listAdminCapabilityTemplates,
     renameAdminCapabilityTemplate,
     type AdminCapabilityTemplate,
@@ -343,6 +344,7 @@ export function CapabilityConfigForm({
     const { message, modal } = App.useApp();
     const config = parseConfig(valueText);
     const [templates, setTemplates] = useState<AdminCapabilityTemplate[]>([]);
+    const [videoPresets, setVideoPresets] = useState<AdminVideoModelPreset[]>([]);
     const [undoText, setUndoText] = useState<string | null>(null);
     const [templateName, setTemplateName] = useState("");
     const healingRef = useRef(false);
@@ -366,6 +368,31 @@ export function CapabilityConfigForm({
     useEffect(() => {
         if (section === "templates") void loadTemplates();
     }, [section, capability, token]);
+
+    useEffect(() => {
+        if (capability !== "video" || !token) return;
+        let active = true;
+        void fetchAdminVideoModelPresets(token)
+            .then((presets) => {
+                if (active) setVideoPresets(presets || []);
+            })
+            .catch((error) => {
+                if (active) message.error(error instanceof Error ? error.message : "加载视频预设失败");
+            });
+        return () => {
+            active = false;
+        };
+    }, [capability, message, token]);
+
+    const videoPresetFor = (proto: string, model: string) => {
+        const lookupProtocol = proto === "volcengine-ark-agent-plan-video" ? "volcengine-ark-video" : proto;
+        const trimmed = model.trim();
+        const preset =
+            videoPresets.find((entry) => entry.provider === lookupProtocol && entry.models.includes(trimmed)) ??
+            videoPresets.find((entry) => entry.provider === lookupProtocol && entry.models.includes("*")) ??
+            videoPresets.find((entry) => entry.provider === lookupProtocol && entry.models.includes(""));
+        return preset ? structuredClone(preset.video) as Record<string, unknown> : undefined;
+    };
 
     // 根治：载入半截合同时立刻写回完整分支（硬切整包 sanitize，不浅合并修补）。
     useEffect(() => {
@@ -736,13 +763,13 @@ export function CapabilityConfigForm({
             ) : null}
             {capability === "video" ? (
                 <>
-                    {modelKey?.trim() && officialVideoCapabilityPreset(protocol, modelKey) ? (
+                    {modelKey?.trim() && videoPresetFor(protocol, modelKey) ? (
                         <Form.Item>
                             <Button
                                 type="link"
                                 className="px-0"
                                 onClick={() => {
-                                    const preset = officialVideoCapabilityPreset(protocol, modelKey);
+                                    const preset = videoPresetFor(protocol, modelKey);
                                     if (!preset) return;
                                     patch((draft) => setPath(draft, ["video"], { ...(draft.video || {}), ...preset }));
                                 }}

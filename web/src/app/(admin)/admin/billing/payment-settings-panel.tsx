@@ -1,7 +1,7 @@
 "use client";
 
 import { CopyOutlined, ReloadOutlined, SaveOutlined, SettingOutlined } from "@ant-design/icons";
-import { App, Button, Card, Col, Drawer, Flex, Form, Input, InputNumber, Row, Space, Switch, Tag, Typography } from "antd";
+import { App, Button, Card, Col, Drawer, Flex, Form, Input, InputNumber, Row, Space, Switch, Tag, Tooltip, Typography } from "antd";
 import { useCallback, useEffect, useState } from "react";
 
 import { PaymentBrandIcon } from "@/components/payment-brand-icons";
@@ -154,12 +154,12 @@ export function PaymentSettingsPanel() {
                         启用支付宝/微信等渠道并保存密钥；每次保存生成不可变配置版本，订单钉住版本用于验签与查单。T+1 对账见「支付对账」。
                     </Typography.Text>
                 </div>
-                <Button icon={<ReloadOutlined />} loading={loading} onClick={() => void load()}>
-                    刷新
-                </Button>
+                <Tooltip title="刷新">
+                    <Button icon={<ReloadOutlined />} loading={loading} onClick={() => void load()} aria-label="刷新" />
+                </Tooltip>
             </Flex>
 
-            <Card title="充值结算" size="small">
+            <Card variant="borderless" title="充值结算" size="small">
                 <Form form={settlementForm} layout="inline" requiredMark={false}>
                     <Form.Item name="defaultCurrency" label="默认币种" rules={[{ required: true }]}>
                         <Input style={{ width: 100 }} placeholder="CNY" />

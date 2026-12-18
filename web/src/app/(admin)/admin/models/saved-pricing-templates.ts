@@ -1,7 +1,7 @@
 import { getActiveUserScope } from "@/lib/user-scope";
 import { useUserStore } from "@/stores/use-user-store";
 
-import type { EditorForm, TierForm } from "./model-editor-types";
+import type { EditorForm, TierForm } from "@/types/admin-model-editor";
 
 export type PricingSnapshot = Pick<EditorForm, "priceCurrency" | "referenceVideoBilling" | "billingMode" | "tiers">;
 

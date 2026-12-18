@@ -23,24 +23,13 @@ import { ImageProfileControls } from "@/components/image-profile-controls";
 
 import { AdminImageCapabilityPreview } from "./admin-image-capability-preview";
 import { AdminImageProtocolPanel } from "./admin-image-protocol-fields";
+import { emptyAdminImageCapability } from "@/lib/admin-image-capability-defaults";
+export { emptyAdminImageCapability } from "@/lib/admin-image-capability-defaults";
 import { AdminCapabilityWorkspace } from "./admin-capability-workspace";
 import { AdminModelCapabilityPreview } from "./admin-model-capability-preview";
-import { AdminImageSizePresetsEditor } from "./admin-image-size-presets-editor";
+import { AdminImageSizePresetsEditor } from "@/components/admin/admin-image-size-presets-editor";
 
 const commonParamNames = new Set(["size", "imageResolution", "quality", "count"]);
-
-export function emptyAdminImageCapability(): AdminImageCapabilityConfig {
-    return {
-        references: { promptMaxChars: 32000, maxImages: 16, maxImageBytes: 30 * 1024 * 1024, maskSupported: true },
-        size: { parameter: "size", values: [], default: "auto", allowCustom: false },
-        resolution: { supported: false, values: [], default: "auto" },
-        quality: { supported: true, values: [], default: "auto" },
-        transparentBackground: { supported: false, default: false },
-        responseFormat: { supported: false },
-        outputFormat: { supported: false },
-        maxOutputs: 1,
-    };
-}
 
 export function manifestImageParametersFromProtocol(items?: AdminChannelModelBindableProtocol["imageParameters"]): ImageParameter[] {
     if (!items?.length) return [];

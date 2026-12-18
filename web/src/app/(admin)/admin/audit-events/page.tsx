@@ -1,8 +1,8 @@
 "use client";
 
-import { ReloadOutlined, SearchOutlined } from "@ant-design/icons";
+import { SearchOutlined } from "@ant-design/icons";
 import { ProTable, type ProColumns } from "@ant-design/pro-components";
-import { App, Button, Card, Col, Form, Input, Row, Space, Tag, Typography } from "antd";
+import { App, Input, Space, Tag, Typography } from "antd";
 import dayjs from "dayjs";
 import { useEffect, useState } from "react";
 
@@ -59,74 +59,52 @@ export default function AdminAuditEventsPage() {
 
     return (
         <main className="p-3 md:p-6">
-            <Space orientation="vertical" size={16} style={{ width: "100%" }}>
-                <Card variant="borderless">
-                    <Form layout="vertical">
-                        <Row gutter={16} align="bottom">
-                            <Col flex="360px">
-                                <Form.Item label="关键词">
-                                    <Input.Search
-                                        value={keywordText}
-                                        placeholder="搜索操作、摘要或操作者"
-                                        allowClear
-                                        enterButton={<SearchOutlined />}
-                                        onSearch={() => search(keywordText)}
-                                        onChange={(event) => setKeywordText(event.target.value)}
-                                    />
-                                </Form.Item>
-                            </Col>
-                            <Col flex="none">
-                                <Form.Item>
-                                    <Space>
-                                        <Button
-                                            onClick={() => {
-                                                setKeywordText("");
-                                                search("");
-                                            }}
-                                        >
-                                            重置
-                                        </Button>
-                                        <Button type="primary" icon={<ReloadOutlined />} onClick={() => search(keywordText)}>
-                                            查询
-                                        </Button>
-                                    </Space>
-                                </Form.Item>
-                            </Col>
-                        </Row>
-                    </Form>
-                </Card>
-                <ProTable<AdminAuditEvent>
-                    rowKey="id"
-                    loading={loading}
-                    dataSource={items}
-                    columns={columns}
-                    search={false}
-                    cardProps={{ variant: "borderless" }}
-                    headerTitle={
-                        <Space>
-                            <Typography.Text strong>审计日志</Typography.Text>
-                            <Tag>{total} 条</Tag>
-                        </Space>
-                    }
-                    options={{ density: true, setting: true, reload: () => void load() }}
-                    pagination={{
-                        current: page,
-                        pageSize,
-                        total,
-                        showSizeChanger: true,
-                        pageSizeOptions: [10, 20, 50, 100],
-                        showTotal: (value) => `共 ${value} 条`,
-                        onChange: (nextPage, nextPageSize) => {
-                            if (nextPageSize !== pageSize) {
-                                setPageSize(nextPageSize);
-                                setPage(1);
-                                return;
-                            }
-                            setPage(nextPage);
-                        },
-                    }}
-                />
-            </Space>
+            <ProTable<AdminAuditEvent>
+                rowKey="id"
+                loading={loading}
+                dataSource={items}
+                columns={columns}
+                search={false}
+                cardProps={{ variant: "borderless" }}
+                headerTitle={
+                    <Space>
+                        <Typography.Text strong>审计日志</Typography.Text>
+                        <Tag>{total} 条</Tag>
+                    </Space>
+                }
+                options={{ reload: () => void load() }}
+                toolBarRender={() => [
+                    <Input.Search
+                        key="keyword"
+                        className="!w-[300px]"
+                        value={keywordText}
+                        placeholder="搜索操作、摘要或操作者"
+                        allowClear
+                        enterButton={<SearchOutlined />}
+                        onSearch={() => search(keywordText)}
+                        onChange={(event) => {
+                            setKeywordText(event.target.value);
+                            if (!event.target.value && keyword) search("");
+                        }}
+                    />,
+                ]}
+                pagination={{
+                    current: page,
+                    pageSize,
+                    total,
+                    showSizeChanger: true,
+                    pageSizeOptions: [10, 20, 50, 100],
+                    showTotal: (value) => `共 ${value} 条`,
+                    onChange: (nextPage, nextPageSize) => {
+                        if (nextPageSize !== pageSize) {
+                            setPageSize(nextPageSize);
+                            setPage(1);
+                            return;
+                        }
+                        setPage(nextPage);
+                    },
+                }}
+            />
         </main>
     );
 }

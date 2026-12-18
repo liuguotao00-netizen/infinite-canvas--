@@ -1,8 +1,8 @@
 "use client";
 
-import { EditOutlined } from "@ant-design/icons";
+import { EditOutlined, ReloadOutlined } from "@ant-design/icons";
 import { ProTable, type ProColumns } from "@ant-design/pro-components";
-import { Alert, App, Button, Flex, Form, Input, InputNumber, Modal, Segmented, Select, Space, Switch, Tabs, Tag, Typography } from "antd";
+import { Alert, App, Button, Flex, Form, Input, InputNumber, Modal, Segmented, Select, Space, Switch, Tabs, Tag, Tooltip, Typography } from "antd";
 import { useEffect, useMemo, useState, type Key } from "react";
 
 import { fetchAdminSettings, type AdminModelChannel } from "@/services/api/admin";
@@ -37,7 +37,7 @@ import { manifestImageParametersFromProtocol } from "./admin-image-parameter-fie
 import { ChannelModelBatchEditDialog } from "./channel-model-batch-edit-dialog";
 import { SectionHeading } from "./capability-field-chrome";
 import { detailToForm, emptyCapabilityConfig, emptyTier, tierToPayload } from "./model-editor-form";
-import type { EditorForm } from "./model-editor-types";
+import type { EditorForm } from "@/types/admin-model-editor";
 import { ModelProtocolBrowser } from "./model-protocol-browser";
 import { PriceTierFields } from "./price-tier-fields";
 import { PricingTemplatePanel } from "./pricing-template-panel";
@@ -239,7 +239,7 @@ export default function AdminModelsPage() {
         }
     };
 
-    const buildSaveBody = (values: EditorForm, capabilityConfig: Record<string, unknown> | null, priceTiers: ReturnType<typeof tierToPayload>): SaveAdminChannelModelBody => {
+    const buildSaveBody = (values: EditorForm, capabilityConfig: Record<string, unknown> | null, priceTiers: SaveAdminChannelModelBody["priceTiers"]): SaveAdminChannelModelBody => {
         const tagColor = CHANNEL_MODEL_TAG_COLORS.includes((values.tagColor || "blue") as (typeof CHANNEL_MODEL_TAG_COLORS)[number])
             ? (values.tagColor || "blue")
             : "blue";
@@ -586,9 +586,9 @@ export default function AdminModelsPage() {
                         >
                             批量修改{selectedModels.length ? `（${selectedModels.length}）` : ""}
                         </Button>,
-                        <Button key="reload" onClick={() => void load()}>
-                            刷新
-                        </Button>,
+                        <Tooltip key="reload" title="刷新">
+                            <Button icon={<ReloadOutlined />} loading={loading} onClick={() => void load()} aria-label="刷新" />
+                        </Tooltip>,
                         <Button key="create" type="primary" onClick={openCreate}>
                             新建模型
                         </Button>,

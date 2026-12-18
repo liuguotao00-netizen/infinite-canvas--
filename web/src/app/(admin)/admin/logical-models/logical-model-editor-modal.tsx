@@ -272,7 +272,7 @@ export function LogicalModelEditorModal({ open, model, token, onClose, onSaved }
                         label: "身份",
                         children: (
                             <Form form={form} layout="vertical">
-                                <motionDiv className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                                <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
                                     <Form.Item name="code" label="代码" rules={[{ required: true, message: "请输入代码" }]}>
                                         <Input disabled={editing} placeholder="例：gemini-flash-image" />
                                     </Form.Item>
@@ -316,7 +316,7 @@ export function LogicalModelEditorModal({ open, model, token, onClose, onSaved }
                                     <Form.Item name="enabled" label="启用" valuePropName="checked">
                                         <Switch />
                                     </Form.Item>
-                                </motionDiv>
+                                </div>
                                 <Form.Item name="description" label="描述">
                                     <Input.TextArea rows={2} />
                                 </Form.Item>
@@ -328,12 +328,12 @@ export function LogicalModelEditorModal({ open, model, token, onClose, onSaved }
                         label: "供应线路",
                         children: (
                             <>
-                                <motionDiv className="mb-2 flex items-center justify-between">
+                                <div className="mb-2 flex items-center justify-between">
                                     <span className="text-sm font-medium">路由到系统渠道模型</span>
                                     <Button size="small" onClick={() => setRoutes((current) => [...current, { channelModelId: "", enabled: true, priority: 0, weight: 1 }])}>
                                         添加线路
                                     </Button>
-                                </motionDiv>
+                                </div>
                                 <Table size="small" rowKey={(_, index) => String(index)} pagination={false} dataSource={routes} columns={routeColumns} />
                             </>
                         ),
@@ -384,6 +384,3 @@ export function LogicalModelEditorModal({ open, model, token, onClose, onSaved }
     );
 }
 
-function motionDiv({ className, children }: { className?: string; children: ReactNode }) {
-    return <div className={className}>{children}</div>;
-}

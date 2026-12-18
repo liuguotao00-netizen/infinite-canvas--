@@ -1,5 +1,5 @@
 import type { ModelChannelProtocol } from "@/lib/model-channel";
-import { apiDelete, apiGet, apiPost, apiPut, compactApiParams } from "@/services/api/request";
+import { apiDelete, apiDownloadBlob, apiGet, apiPost, apiPut, compactApiParams } from "@/services/api/request";
 import type { Prompt, PromptCategory, PromptListResponse } from "@/services/api/prompts";
 import type { AgentSkill, AgentSkillFile } from "@/services/api/agent-skills";
 import type { CreativeWorkflowRecord } from "@/services/api/user-config";
@@ -469,7 +469,6 @@ export type AdminPublicModelChannelSettings = {
     codexCli: boolean;
     videoGenerateAudio: boolean;
     canvasImageCount: string;
-    nodeRegenerateBehavior: "new-node" | "overwrite";
     systemPrompt: string;
     systemPrompts: {
         image: string;
@@ -491,7 +490,7 @@ export type AdminPublicModelChannelInfo = {
         capability: string;
         protocol?: string;
         capabilityConfig?: Record<string, unknown>;
-        logicalPriceTiers?: Array<{ id: string; selector?: Record<string, string>; billingMode: string; unitPriceMicrocredits: number; priceCurrency?: string }>;
+        logicalPriceTiers?: import("@/services/api/model-catalog").PublicCatalogPriceTier[];
         displayPrice?: number;
         priceLabel?: string;
         available?: boolean;
@@ -613,7 +612,6 @@ export type AdminStorageProvider = {
     vendor?: string;
     type: "s3";
     endpoint: string;
-    allowPrivateNetwork?: boolean;
     region: string;
     bucket: string;
     bucketInHost: boolean;
@@ -622,7 +620,6 @@ export type AdminStorageProvider = {
     sessionToken?: string;
     s3Preset?: string;
     pathStyle?: boolean;
-    publicBaseUrl: string;
     pathPrefix: string;
     enabled: boolean;
     ownerUserId: string;
@@ -631,11 +628,13 @@ export type AdminStorageProvider = {
     capacityExceeded: boolean;
     testedAt?: string;
     testedDigest?: string;
+    hasSecretAccessKey?: boolean;
+    hasSessionToken?: boolean;
 };
 
 export type AdminPrivateSettings = {
     channels: AdminModelChannel[];
-    aiLog: {
+    apiLog: {
         cleanup: {
             enabled: boolean;
             retentionDays: number;
@@ -648,6 +647,7 @@ export type AdminPrivateSettings = {
     storage: {
         mode: string;
         serverPublicBaseUrl: string;
+        allowPrivateProxy: boolean;
         localOffloadBudgetBytes: number;
         offloadEnabled: boolean;
         providers: AdminStorageProvider[];
@@ -700,39 +700,266 @@ export type AdminPaymentOrderList = {
     total: number;
 };
 
-export type AdminAICallLog = {
+export type ApiLogGenerationReference = {
+    id: string;
+    kind: "image" | "video" | "audio";
+    label: string;
+    name: string;
+    role?: string;
+    available: boolean;
+    unavailableReason?: string;
+    mediaUrl?: string;
+};
+
+export type ApiLogGenerationContent = {
+    prompt: string;
+    references: ApiLogGenerationReference[];
+    source: "snapshot" | "task" | "request";
+    incomplete: boolean;
+    note?: string;
+};
+
+export type ApiCallLog = {
     id: string;
     userId: string;
-    userDisplayName: string;
-    taskId?: string;
-    endpoint: string;
-    method: string;
-    model: string;
+    userDisplayName?: string;
+    userAccount?: string;
     channelId: string;
-    channelName: string;
+    channelName?: string;
+    taskId?: string;
+    taskStatus?: string;
+    mediaStage?: string;
+    billingOrderId?: string;
+    billingStatus?: string;
+    billingReservedMicrocredits?: number;
+    billingSettledMicrocredits?: number;
+    billingAvailable?: boolean;
+    creditCostConfigured?: boolean;
+    creditCostMicrocredits?: number;
+    source?: string;
+    capability: string;
+    operation?: string;
     requestKind?: string;
+    billable: boolean;
+    apiFormat?: string;
+    protocolPluginId?: string;
+    protocolPluginName?: string;
+    protocolPluginVersion?: string;
+    protocolProviderId?: string;
+    method: string;
+    path: string;
+    model: string;
     status: "succeeded" | "failed" | string;
-    statusCode?: number;
-    failed: boolean;
+    statusCode: number;
     durationMs: number;
-    credits: number;
-    requestBody: string;
-    responseBody: string;
-    error: string;
+    pollCount: number;
+    providerStatus?: string;
+    inputTokens: number;
+    outputTokens: number;
+    cachedTokens: number;
+    cacheWriteTokens?: number;
+    usageAvailable: boolean;
+    mediaCount: number;
+    mediaPreviewUrl?: string;
+    mediaPreviewKind?: "image" | "video" | "audio";
+    mediaWidth?: number;
+    mediaHeight?: number;
+    videoSeconds?: number;
+    providerRequestId?: string;
+    estimatedCostMicros?: number;
+    costAvailable?: boolean;
+    currency?: string;
+    errorCode?: string;
+    error?: string;
+    upstreamUrl?: string;
+    requestContentType?: string;
+    requestBody?: string;
+    responseBody?: string;
+    generationContent?: ApiLogGenerationContent;
+    startedAt?: string;
     createdAt: string;
 };
 
-export type AdminAICallLogListResponse = {
-    items: AdminAICallLog[];
-    total: number;
+export type AdminApiLogParams = {
+    keyword?: string;
+    status?: string;
+    recordType?: "request" | "download" | "all";
+    capability?: "text" | "image" | "video" | "audio";
+    from?: string;
+    to?: string;
+    tz?: string;
+    userId?: string;
+    model?: string;
+    channelId?: string;
+    page?: number;
+    pageSize?: number;
+    ids?: string[];
 };
 
-export async function fetchAdminAICallLogs(token: string, query: AdminUserQuery = {}) {
-    return apiGet<AdminAICallLogListResponse>("/api/admin/ai-logs", compactApiParams(query), token);
+export type AdminApiLogListResponse = {
+    logs: ApiCallLog[];
+    total: number;
+    page: number;
+    pageSize: number;
+};
+
+export async function listAdminApiLogs(token: string, params: AdminApiLogParams = {}) {
+    return apiGet<AdminApiLogListResponse>("/api/admin/api-logs", compactApiParams(params as Record<string, never>), token);
 }
 
-export async function deleteAdminAICallLogs(token: string, olderThanDays = 7) {
-    return apiDelete<{ removedFiles: number }>(`/api/admin/ai-logs?olderThanDays=${encodeURIComponent(String(olderThanDays))}`, token);
+export async function getAdminApiLog(token: string, id: string) {
+    return apiGet<{ log: ApiCallLog }>(`/api/admin/api-logs/${encodeURIComponent(id)}`, undefined, token);
+}
+
+export type AdminProviderTaskQueryResult = {
+    task?: Record<string, unknown>;
+    providerStatus: string;
+    recovered: boolean;
+    billingSettled: boolean;
+    error?: string;
+};
+
+export type AdminProviderTaskRecoveryItem = {
+    logId: string;
+    recovered: boolean;
+    providerStatus?: string;
+    error?: string;
+};
+
+export type AdminProviderTaskRecoveryBatchResult = {
+    items: AdminProviderTaskRecoveryItem[];
+    success: number;
+    failed: number;
+    skipped: number;
+};
+
+export async function queryAdminApiLogTask(token: string, id: string, providerRequestId?: string, charge = false) {
+    return apiPost<AdminProviderTaskQueryResult>(`/api/admin/api-logs/${encodeURIComponent(id)}/query-task`, { ...(providerRequestId ? { providerRequestId } : {}), charge }, token);
+}
+
+export async function recoverAdminApiLogVideoByURL(token: string, id: string, url: string, providerRequestId?: string, charge = false) {
+    return apiPost<AdminProviderTaskQueryResult>(`/api/admin/api-logs/${encodeURIComponent(id)}/recover-url`, { url, providerRequestId, charge }, token);
+}
+
+export async function recoverAdminApiLogTaskMedia(token: string, id: string, refundedBilling?: "charge" | "waive") {
+    return apiPost<{ task: Record<string, unknown> }>(`/api/admin/api-logs/${encodeURIComponent(id)}/recover-media`, refundedBilling ? { refundedBilling } : undefined, token);
+}
+
+export async function batchRecoverAdminApiLogs(token: string, ids: string[]) {
+    return apiPost<AdminProviderTaskRecoveryBatchResult>("/api/admin/api-logs/recover-batch", { ids }, token);
+}
+
+export async function deleteAdminApiLogs(token: string, olderThanDays: number) {
+    return apiDelete<{ removed: number }>(`/api/admin/api-logs?olderThanDays=${encodeURIComponent(String(olderThanDays))}`, token);
+}
+
+export async function exportAdminApiLogs(token: string, params: AdminApiLogParams = {}) {
+    return apiDownloadBlob("/api/admin/api-logs-export.csv", compactApiParams({ ...params, ids: params.ids?.join(",") }), token);
+}
+
+export function adminApiLogMediaURL(id: string) {
+    return `/api/admin/api-logs/${encodeURIComponent(id)}/media`;
+}
+
+export function adminApiLogReferenceMediaURL(logId: string, referenceId: string) {
+    return `/api/admin/api-logs/${encodeURIComponent(logId)}/references/${encodeURIComponent(referenceId)}/media`;
+}
+
+export type AnalyticsFinance = {
+    settledOrders: number;
+    costedOrders: number;
+    revenueMicrocredits: number;
+    costMicrocredits: number;
+    profitMicrocredits?: number | null;
+    profitMargin?: number | null;
+};
+
+export type AnalyticsTrendPoint = {
+    day: string;
+    tasks: number;
+    requests: number;
+    activeUsers: number;
+    requestSuccessRate: number | null;
+    consumedMicrocredits: number;
+};
+
+export type AnalyticsModelRow = {
+    model: string;
+    capability: string;
+    tasks: number;
+    requests: number;
+    uniqueUsers: number;
+    taskSuccessRate: number | null;
+    requestSuccessRate: number | null;
+    p50DurationMs: number;
+    p95DurationMs: number;
+    inputTokens: number;
+    outputTokens: number;
+    cachedTokens: number;
+    usageAvailable: boolean;
+    mediaCount: number;
+    videoSeconds: number;
+    finance: AnalyticsFinance;
+};
+
+export type AnalyticsUserRow = {
+    userId: string;
+    name: string;
+    activeDays: number;
+    tasks: number;
+    agentMessages: number;
+    canvasDays: number;
+    assets: number;
+    resources: number;
+    commonModel: string;
+};
+
+export type AnalyticsFailureRow = {
+    type: string;
+    model: string;
+    count: number;
+    lastError: string;
+    lastSeenAt: string;
+};
+
+export type AdminAnalytics = {
+    from: string;
+    to: string;
+    kpi: {
+        activeUsers: number;
+        dau: number;
+        wau: number;
+        mau: number;
+        generationTasks: number;
+        upstreamRequests: number;
+        successRate: number | null;
+        p95DurationMs: number;
+        currentQueuedTasks: number;
+        finance?: AnalyticsFinance | null;
+        totalBalanceMicrocredits?: number;
+    };
+    trend: AnalyticsTrendPoint[];
+    models: AnalyticsModelRow[];
+    users: AnalyticsUserRow[];
+    failures: AnalyticsFailureRow[];
+};
+
+export type AnalyticsFilters = {
+    from?: string;
+    to?: string;
+    tz?: string;
+    userId?: string;
+    model?: string;
+    channelId?: string;
+    capability?: string;
+};
+
+export async function fetchAdminAnalytics(token: string, filters: AnalyticsFilters = {}) {
+    return apiGet<AdminAnalytics>("/api/admin/analytics/overview", compactApiParams(filters as Record<string, never>), token);
+}
+
+export async function exportAdminAnalytics(token: string, filters: AnalyticsFilters = {}) {
+    return apiDownloadBlob("/api/admin/analytics/export.csv", compactApiParams(filters as Record<string, never>), token);
 }
 
 export type AdminSettings = {
@@ -1027,7 +1254,6 @@ export type AdminStorageObject = {
     objectKey?: string;
     kind?: string;
     status?: string;
-    publicUrl?: string;
     fileUrl?: string;
     mimeType?: string;
     bytes?: number;
@@ -1349,14 +1575,6 @@ export type AdminBillingAutoRefundSetting = {
     updatedAt?: string;
 };
 
-export type AdminFinanceKPI = {
-    settledOrders: number;
-    revenueMicrocredits: number;
-    costMicrocredits: number;
-    profitMicrocredits?: number | null;
-    profitMargin?: number | null;
-};
-
 export async function fetchAdminCreditPolicy(token: string) {
     return apiGet<AdminCreditPolicy>("/api/admin/credit-policy", undefined, token);
 }
@@ -1433,8 +1651,4 @@ export async function resolveAdminBillingOrder(token: string, id: string, action
 
 export async function resolveAdminBillingOrders(token: string, ids: string[], action: "settle" | "refund", note: string) {
     return apiPost<{ resolvedCount: number; failed: { id: string; message: string }[] }>("/api/admin/billing-orders/batch-resolve", { ids, action, note }, token);
-}
-
-export async function fetchAdminFinanceKPI(token: string, limit = 5000) {
-    return apiGet<AdminFinanceKPI>("/api/admin/finance-kpi", { limit }, token);
 }

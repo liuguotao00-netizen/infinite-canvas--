@@ -1,7 +1,7 @@
 "use client";
 
 import { ReloadOutlined } from "@ant-design/icons";
-import { App, Button, Card, Flex, Segmented, Table, Tag, Typography } from "antd";
+import { App, Button, Card, Flex, Segmented, Table, Tag, Tooltip, Typography } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import dayjs from "dayjs";
 import { useCallback, useEffect, useState } from "react";
@@ -136,8 +136,9 @@ export default function AdminSecurityLogsPage() {
     return (
         <main className="p-3 md:p-6">
             <Flex vertical gap={16}>
-                <Card variant="borderless">
-                    <Flex justify="space-between" align="center" wrap gap={12}>
+                <Card
+                    variant="borderless"
+                    title={
                         <Segmented
                             value={tab}
                             onChange={(value) => {
@@ -149,12 +150,13 @@ export default function AdminSecurityLogsPage() {
                                 { label: "风控事件", value: "risk" },
                             ]}
                         />
-                        <Button icon={<ReloadOutlined />} onClick={() => void loadLogs()} loading={loading}>
-                            刷新
-                        </Button>
-                    </Flex>
-                </Card>
-                <Card variant="borderless" title={tab === "login" ? "安全日志" : "风控事件"}>
+                    }
+                    extra={
+                        <Tooltip title="刷新">
+                            <Button icon={<ReloadOutlined />} loading={loading} onClick={() => void loadLogs()} aria-label="刷新" />
+                        </Tooltip>
+                    }
+                >
                     {tab === "login" ? (
                         <Table<AdminLoginLog>
                             rowKey="id"

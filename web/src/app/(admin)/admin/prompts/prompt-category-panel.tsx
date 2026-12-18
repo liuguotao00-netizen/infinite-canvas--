@@ -98,7 +98,7 @@ export function PromptCategoryPanel({ categories, selectedCategory, onSelect, on
                     当前：{selectedMeta.name}（{selectedMeta.level} 级）
                 </Typography.Text>
             ) : null}
-            <style jsx global>{`
+            <style>{`
                 .prompt-category-tree .ant-tree,
                 .prompt-category-tree .ant-tree-list,
                 .prompt-category-tree .ant-tree-list-holder,

@@ -48,8 +48,8 @@ export function SystemSettingsView() {
         setSettings(next);
         setTermsUrl(next.public.auth.legal.termsUrl || "");
         setPrivacyUrl(next.public.auth.legal.privacyUrl || "");
-        setRetentionDays(Number(next.private.aiLog.cleanup.retentionDays) || 14);
-        setCron(next.private.aiLog.cleanup.cron || "0 3 * * *");
+        setRetentionDays(Number(next.private.apiLog.cleanup.retentionDays) || 14);
+        setCron(next.private.apiLog.cleanup.cron || "0 3 * * *");
     }, []);
 
     const load = useCallback(
@@ -129,18 +129,18 @@ export function SystemSettingsView() {
     };
 
     const patchAiLog = (patch: {
-        cleanup?: Partial<AdminSettings["private"]["aiLog"]["cleanup"]>;
+        cleanup?: Partial<AdminSettings["private"]["apiLog"]["cleanup"]>;
     }) => {
         if (!settings) return settings;
         return {
             ...settings,
             private: {
                 ...settings.private,
-                aiLog: {
-                    ...settings.private.aiLog,
+                apiLog: {
+                    ...settings.private.apiLog,
                     ...patch,
                     cleanup: {
-                        ...settings.private.aiLog.cleanup,
+                        ...settings.private.apiLog.cleanup,
                         ...(patch.cleanup || {}),
                     },
                 },
@@ -221,7 +221,7 @@ type LoadedProps = {
     persist: (key: Exclude<SavingKey, null>, next: AdminSettings, successMessage: string) => Promise<void>;
     patchPublicAuth: (patch: Partial<AdminSettings["public"]["auth"]>) => AdminSettings | null;
     patchAiLog: (patch: {
-        cleanup?: Partial<AdminSettings["private"]["aiLog"]["cleanup"]>;
+        cleanup?: Partial<AdminSettings["private"]["apiLog"]["cleanup"]>;
     }) => AdminSettings | null;
     onRefresh: () => void;
 };
@@ -317,7 +317,7 @@ function SystemSettingsLoaded({
                         <p>
                             {anyBusy
                                 ? "切换或失焦后立即写入。"
-                                : `新用户注册${allowRegister ? "已开放" : "已关闭"} · 短信登录${smsEnabled ? "已开启" : "已关闭"} · AI 日志清理${settings.private.aiLog.cleanup.enabled ? "已开启" : "已关闭"}`}
+                                : `新用户注册${allowRegister ? "已开放" : "已关闭"} · 短信登录${smsEnabled ? "已开启" : "已关闭"} · 请求日志清理${settings.private.apiLog.cleanup.enabled ? "已开启" : "已关闭"}`}
                         </p>
                     </div>
                 </div>
@@ -468,10 +468,10 @@ function SystemSettingsLoaded({
                         <ScrollText className="size-4" aria-hidden="true" />
                     </span>
                     <div className="aas-section-copy">
-                        <h2 id="aas-ailog">4. AI 调用日志</h2>
-                        <p>控制日志按天清理策略。保留天数与 Cron 失焦后保存。</p>
+                        <h2 id="aas-ailog">4. 请求日志自动清理</h2>
+                        <p>控制请求明细（api_call_logs）自动清理策略，保留天数与 Cron 失焦后保存。</p>
                     </div>
-                    <StatusBadge label={settings.private.aiLog.cleanup.enabled ? "清理已开启" : "清理已关闭"} tone={settings.private.aiLog.cleanup.enabled ? "success" : "neutral"} />
+                    <StatusBadge label={settings.private.apiLog.cleanup.enabled ? "清理已开启" : "清理已关闭"} tone={settings.private.apiLog.cleanup.enabled ? "success" : "neutral"} />
                 </header>
                 <div className="aas-policy">
                     <div className="aas-policy-main">
@@ -480,12 +480,12 @@ function SystemSettingsLoaded({
                                 <strong>开启自动清理</strong>
                                 <StatusBadge label="切换即保存" tone="info" />
                             </div>
-                            <p>日志按天写入本地文件，不保存到 SQLite。</p>
+                            <p>日志写入数据库 api_call_logs，按策略清理历史记录。</p>
                         </div>
                     </div>
                     <div className="aas-policy-control">
                         <Switch
-                            checked={settings.private.aiLog.cleanup.enabled === true}
+                            checked={settings.private.apiLog.cleanup.enabled === true}
                             loading={savingKey === "cleanupEnabled"}
                             disabled={anyBusy || refreshing}
                             onChange={(checked) => {
@@ -510,7 +510,7 @@ function SystemSettingsLoaded({
                                 onChange={(value) => setRetentionDays(Number(value) || 14)}
                                 onBlur={() => {
                                     const value = Math.max(1, Math.floor(retentionDays || 14));
-                                    if (!settings || value === Number(settings.private.aiLog.cleanup.retentionDays)) return;
+                                    if (!settings || value === Number(settings.private.apiLog.cleanup.retentionDays)) return;
                                     const next = patchAiLog({ cleanup: { retentionDays: value } });
                                     if (!next) return;
                                     setRetentionDays(value);
@@ -529,7 +529,7 @@ function SystemSettingsLoaded({
                                 onChange={(event) => setCron(event.target.value)}
                                 onBlur={() => {
                                     const value = cron.trim() || "0 3 * * *";
-                                    if (!settings || value === (settings.private.aiLog.cleanup.cron || "")) return;
+                                    if (!settings || value === (settings.private.apiLog.cleanup.cron || "")) return;
                                     const next = patchAiLog({ cleanup: { cron: value } });
                                     if (!next) return;
                                     setCron(value);

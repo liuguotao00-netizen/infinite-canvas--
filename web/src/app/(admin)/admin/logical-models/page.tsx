@@ -1,5 +1,6 @@
 "use client";
 
+import { PlusOutlined } from "@ant-design/icons";
 import { App, Button, Card, Popconfirm, Table, Tag, Typography } from "antd";
 import { useCallback, useEffect, useState } from "react";
 
@@ -43,11 +44,14 @@ export default function AdminLogicalModelsPage() {
     }
 
     return (
+        <main className="p-3 md:p-6">
         <Card
+            variant="borderless"
             title="前台模型（逻辑模型）"
             extra={
                 <Button
                     type="primary"
+                    icon={<PlusOutlined />}
                     onClick={() => {
                         setEditing(undefined);
                         setEditorOpen(true);
@@ -127,5 +131,6 @@ export default function AdminLogicalModelsPage() {
                 />
             ) : null}
         </Card>
+        </main>
     );
 }

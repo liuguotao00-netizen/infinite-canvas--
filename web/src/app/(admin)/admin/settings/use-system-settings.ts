@@ -47,9 +47,9 @@ export function useSystemSettings(form: FormInstance<AdminSettings>) {
     }, [token]);
 
     const saveSettings = async (overrideSection: PrivateSaveSection = "basic") => {
-        if (!token) return;
+        if (!token) return null;
         const values = collectSettings(form, "private", editorMode, jsonText, message);
-        if (!values) return;
+        if (!values) return null;
         setIsSaving(true);
         try {
             const saved = normalizeSettings(
@@ -58,14 +58,17 @@ export function useSystemSettings(form: FormInstance<AdminSettings>) {
                     : await saveAdminStorageSettings(token, values),
             );
             clearStorageConfigCache();
-            applySettings(mergeChannelApiKeys(values.private.channels, saved));
+            const merged = mergeChannelApiKeys(values.private.channels, saved);
+            applySettings(merged);
             await useConfigStore
                 .getState()
                 .loadPublicSettings()
                 .catch(() => undefined);
             message.success(overrideSection === "storage" ? "存储设置已保存" : "登录设置已保存");
+            return merged;
         } catch (error) {
             message.error(error instanceof Error ? error.message : "保存失败");
+            return null;
         } finally {
             setIsSaving(false);
         }

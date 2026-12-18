@@ -1,5 +1,6 @@
 import type { AdminModelChannel, AdminSettings, AdminStorageProvider } from "@/services/api/admin";
 
+
 import { emptySmsAuth } from "./sms-auth-defaults";
 
 export const emptySettings: AdminSettings = {
@@ -16,7 +17,6 @@ export const emptySettings: AdminSettings = {
             codexCli: false,
             videoGenerateAudio: true,
             canvasImageCount: "1",
-            nodeRegenerateBehavior: "new-node",
             systemPrompt: "",
             systemPrompts: { image: "", video: "", text: "", workflow: "", workflowAgent: "" },
         },
@@ -25,11 +25,12 @@ export const emptySettings: AdminSettings = {
     },
     private: {
         channels: [],
-        aiLog: { cleanup: { enabled: false, retentionDays: 14, cron: "0 3 * * *" } },
+        apiLog: { cleanup: { enabled: false, retentionDays: 14, cron: "0 3 * * *" } },
         auth: { sms: emptySmsAuth() },
         storage: {
             mode: "server_local",
             serverPublicBaseUrl: "",
+            allowPrivateProxy: true,
             localOffloadBudgetBytes: 0,
             offloadEnabled: true,
             providers: [],
@@ -83,28 +84,7 @@ export const emptyChannel: AdminModelChannel = {
     retiredModels: [],
 };
 
-export const emptyS3StorageProvider: AdminStorageProvider = {
-    id: "",
-    name: "",
-    type: "s3",
-    endpoint: "",
-    region: "auto",
-    bucket: "",
-    bucketInHost: false,
-    accessKeyId: "",
-    secretAccessKey: "",
-    sessionToken: "",
-    s3Preset: "custom",
-    pathStyle: false,
-    publicBaseUrl: "",
-    pathPrefix: "canvas",
-    enabled: true,
-    ownerUserId: "",
-    capacityBytes: 0,
-    capacityCheckedAt: "",
-    capacityExceeded: false,
-    testedAt: "",
-    testedDigest: "",
-};
+import { emptyS3StorageProvider } from "@/lib/storage-vendor";
+export { emptyS3StorageProvider };
 
 export type EditorMode = "visual" | "json";

@@ -261,6 +261,7 @@ export function TopupProductsPanel({ kind }: { kind: "credits" | "storage" }) {
                 dataSource={items}
                 columns={columns}
                 search={false}
+                cardProps={{ variant: "borderless" }}
                 pagination={false}
                 toolBarRender={() => [
                     <Button key="add" type="primary" icon={<PlusOutlined />} onClick={() => open()}>

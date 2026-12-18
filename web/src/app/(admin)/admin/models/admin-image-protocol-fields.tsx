@@ -6,10 +6,10 @@ import type { AdminImageCapabilityConfig, ImageResponseFormat } from "@/lib/admi
 import { imageCapabilityFromRecord, mergeImageCapabilityIntoRecord } from "@/lib/admin-image-capability-bridge";
 import { imageSizeConfigWithPresets, imageSizePresets } from "@/lib/image-size-presets";
 
-import { AdminImageSizePresetsEditor } from "./admin-image-size-presets-editor";
-import "./admin-image-size.css";
+import { AdminImageSizePresetsEditor } from "@/components/admin/admin-image-size-presets-editor";
+import "@/components/admin/admin-image-size.css";
 import { BooleanField, NumberField, ParameterField, ReferenceCard } from "./capability-field-chrome";
-import { emptyAdminImageCapability } from "./admin-image-parameter-fields";
+import { emptyAdminImageCapability } from "@/lib/admin-image-capability-defaults";
 
 function uniqueStrings(values: unknown) {
     if (!Array.isArray(values)) return [] as string[];

@@ -8,7 +8,7 @@ import type { ImageParameter } from "@/lib/image-parameters";
 
 import { CreditCostFields } from "./credit-cost-fields";
 import { ImageUsagePriceFields } from "./image-usage-price-fields";
-import type { EditorForm } from "./model-editor-types";
+import type { EditorForm } from "@/types/admin-model-editor";
 
 type Props = {
     field: { name: number; key: number };

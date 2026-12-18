@@ -1,6 +1,6 @@
 "use client";
 
-import { CopyOutlined, DeleteOutlined, EditOutlined, EyeOutlined, PlusOutlined, ReloadOutlined, SearchOutlined } from "@ant-design/icons";
+import { CopyOutlined, DeleteOutlined, EditOutlined, EyeOutlined, PlusOutlined, SearchOutlined } from "@ant-design/icons";
 import { ProTable, type ProColumns } from "@ant-design/pro-components";
 import { Button, Card, Col, Flex, Form, Image, Input, Modal, Row, Select, Space, Tag, Tooltip, Typography } from "antd";
 import { useEffect, useState } from "react";
@@ -128,16 +128,11 @@ export default function AdminAssetsPage() {
     ];
 
     return (
-        <main style={{ padding: 24 }}>
+        <main className="p-3 md:p-6">
             <Flex vertical gap={16}>
                 <Card variant="borderless">
                     <Form layout="vertical">
                         <Row gutter={16} align="bottom">
-                            <Col flex="360px">
-                                <Form.Item label="关键词">
-                                    <Input.Search value={keywordText} placeholder="搜索标题、内容或标签" allowClear enterButton={<SearchOutlined />} onSearch={() => searchAssets(keywordText)} onChange={(event) => setKeywordText(event.target.value)} />
-                                </Form.Item>
-                            </Col>
                             <Col flex="180px">
                                 <Form.Item label="类型">
                                     <Select value={kind} onChange={changeKind} options={typeOptions} />
@@ -159,7 +154,7 @@ export default function AdminAssetsPage() {
                                         >
                                             重置
                                         </Button>
-                                        <Button type="primary" icon={<ReloadOutlined />} onClick={() => searchAssets(keywordText)}>
+                                        <Button type="primary" icon={<SearchOutlined />} onClick={() => searchAssets(keywordText)}>
                                             查询
                                         </Button>
                                     </Space>
@@ -183,8 +178,21 @@ export default function AdminAssetsPage() {
                             <Tag>{total} 条</Tag>
                         </Space>
                     }
-                    options={{ density: true, setting: true, reload: () => void refreshAssets() }}
+                    options={{ reload: () => void refreshAssets() }}
                     toolBarRender={() => [
+                        <Input.Search
+                            key="keyword"
+                            className="!w-[300px]"
+                            value={keywordText}
+                            placeholder="搜索标题、内容或标签"
+                            allowClear
+                            enterButton={<SearchOutlined />}
+                            onSearch={() => searchAssets(keywordText)}
+                            onChange={(event) => {
+                                setKeywordText(event.target.value);
+                                if (!event.target.value && keyword) searchAssets("");
+                            }}
+                        />,
                         <Button key="add" type="primary" icon={<PlusOutlined />} onClick={() => setEditingAsset({ type: "text", tags: [] })}>
                             新增
                         </Button>,
