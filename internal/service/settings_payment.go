@@ -40,30 +40,36 @@ func paymentRateMicrosFromSettings() (int64, error) {
 	return payment.ParseUSDCnyRateMicros(normalized.UsdCnyRate)
 }
 
-func PublicPaymentSettings() (map[string]any, error) {
+// PublicPaymentSettingsView 前端公开支付设置。
+type PublicPaymentSettingsView struct {
+	DefaultCurrency string `json:"defaultCurrency"`
+	UsdCnyRate      string `json:"usdCnyRate"`
+}
+
+func PublicPaymentSettings() (PublicPaymentSettingsView, error) {
 	settings, err := repository.GetSettings()
 	if err != nil {
-		return nil, err
+		return PublicPaymentSettingsView{}, err
 	}
 	normalized := normalizePrivatePaymentSetting(settings.Private.Payment)
-	return map[string]any{
-		"defaultCurrency": normalized.DefaultCurrency,
-		"usdCnyRate":      normalized.UsdCnyRate,
+	return PublicPaymentSettingsView{
+		DefaultCurrency: normalized.DefaultCurrency,
+		UsdCnyRate:      normalized.UsdCnyRate,
 	}, nil
 }
 
 // SaveAdminPaymentSettings 保存销售开关与结算汇率；渠道密钥走 PUT /api/admin/payment-providers/:id/config。
-func SaveAdminPaymentSettings(input model.Settings) (model.Settings, error) {
+func SaveAdminPaymentSettings(input AdminPaymentSettingsInput) (AdminSettingsView, error) {
 	saved, err := repository.GetSettings()
 	if err != nil {
-		return model.Settings{}, err
+		return AdminSettingsView{}, err
 	}
 	saved = normalizeSettings(saved)
 	settings := saved
 	incoming := normalizePrivatePaymentSetting(input.Private.Payment)
 	if incoming.UsdCnyRate != "" {
 		if _, err := payment.ParseUSDCnyRateMicros(incoming.UsdCnyRate); err != nil {
-			return model.Settings{}, errors.New(err.Error())
+			return AdminSettingsView{}, errors.New(err.Error())
 		}
 	}
 	settings.Private.Payment.Membership = incoming.Membership
@@ -71,9 +77,9 @@ func SaveAdminPaymentSettings(input model.Settings) (model.Settings, error) {
 	settings.Private.Payment.DefaultCurrency = incoming.DefaultCurrency
 	settings.Private.Payment.UsdCnyRate = incoming.UsdCnyRate
 	settings = normalizeSettings(settings)
-	result, err := repository.SaveSettings(settings, now())
+	result, err := saveSettings(settings, now())
 	if err != nil {
-		return model.Settings{}, err
+		return AdminSettingsView{}, err
 	}
-	return hidePrivateAPIKeys(result), nil
+	return adminSettingsViewFromModel(hidePrivateAPIKeys(result)), nil
 }

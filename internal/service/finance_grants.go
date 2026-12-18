@@ -20,37 +20,36 @@ func EnsureSignupBonus(userID string) error {
 	return err
 }
 
-func CheckinCredits(user model.AuthUser) (map[string]any, error) {
+// CheckinCreditsResult 签到结果。
+type CheckinCreditsResult struct {
+	Granted           bool                      `json:"granted"`
+	Account           model.CreditAccountPublic `json:"account"`
+	BonusMicrocredits int64                     `json:"bonusMicrocredits"`
+}
+
+func CheckinCredits(user model.AuthUser) (CheckinCreditsResult, error) {
 	if user.ID == "" {
-		return nil, errors.New("请先登录")
+		return CheckinCreditsResult{}, errors.New("请先登录")
 	}
 	policy, err := repository.GetCreditPolicy()
 	if err != nil {
-		return nil, err
+		return CheckinCreditsResult{}, err
 	}
 	if policy.CheckinBonusMicrocredits <= 0 {
-		return nil, errors.New("当前未开启签到奖励")
+		return CheckinCreditsResult{}, errors.New("当前未开启签到奖励")
 	}
 	day := time.Now().UTC().Format("2006-01-02")
 	account, granted, err := repository.GrantCreditsOnce(user.ID, model.CreditLedgerCheckinBonus, policy.CheckinBonusMicrocredits, "checkin:"+user.ID+":"+day, "每日签到奖励")
 	if err != nil {
-		return nil, err
+		return CheckinCreditsResult{}, err
 	}
-	return map[string]any{
-		"granted":           granted,
-		"account":           repository.CreditAccountPublic(account),
-		"bonusMicrocredits": policy.CheckinBonusMicrocredits,
+	return CheckinCreditsResult{
+		Granted:           granted,
+		Account:           repository.CreditAccountPublic(account),
+		BonusMicrocredits: policy.CheckinBonusMicrocredits,
 	}, nil
 }
 
-func PublicCreditRewards(userID string) (map[string]any, error) {
-	policy, err := walletPolicy(userID)
-	if err != nil {
-		return nil, err
-	}
-	return map[string]any{
-		"signupBonusMicrocredits":  policy.SignupBonusMicrocredits,
-		"checkinBonusMicrocredits": policy.CheckinBonusMicrocredits,
-		"checkedInToday":           policy.CheckedInToday,
-	}, nil
+func PublicCreditRewards(userID string) (WalletPolicy, error) {
+	return walletPolicy(userID)
 }

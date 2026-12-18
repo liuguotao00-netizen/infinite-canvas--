@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"mfncanvas/internal/service/audit"
 	"strings"
 	"time"
 
@@ -18,13 +19,13 @@ import (
 const redeemAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
 type CreateRedeemBatchRequest struct {
-	AmountCredits     float64 `json:"amountCredits"`
-	AmountMicrocredits int64  `json:"amountMicrocredits"`
-	Count             int     `json:"count"`
-	Note              string  `json:"note"`
-	OnePerUser        bool    `json:"onePerUser"`
-	AllowedCapability string  `json:"allowedCapability"` // "" | image | video
-	ExpiresAt         string  `json:"expiresAt"`
+	AmountCredits      float64 `json:"amountCredits"`
+	AmountMicrocredits int64   `json:"amountMicrocredits"`
+	Count              int     `json:"count"`
+	Note               string  `json:"note"`
+	OnePerUser         bool    `json:"onePerUser"`
+	AllowedCapability  string  `json:"allowedCapability"` // "" | image | video
+	ExpiresAt          string  `json:"expiresAt"`
 }
 
 type CreateRedeemBatchResult struct {
@@ -81,7 +82,7 @@ func AdminCreateRedeemBatch(actor model.AuthUser, req CreateRedeemBatchRequest) 
 	if err := repository.CreateRedeemBatch(&batch, codes); err != nil {
 		return nil, err
 	}
-	_ = AppendAdminAudit(actor.ID, "redeem_batch.create", "redeem_batch", batch.ID, "创建兑换码批次", map[string]any{
+	_ = audit.AppendAdminAudit(actor.ID, "redeem_batch.create", "redeem_batch", batch.ID, "创建兑换码批次", map[string]any{
 		"count": req.Count, "amountMicrocredits": micro,
 	})
 	batch.CodesCipher = ""
@@ -89,18 +90,23 @@ func AdminCreateRedeemBatch(actor model.AuthUser, req CreateRedeemBatchRequest) 
 	return &CreateRedeemBatchResult{Batch: batch, Codes: plainCodes}, nil
 }
 
-func AdminListRedeemBatches(actor model.AuthUser) (map[string]any, error) {
+// AdminRedeemBatchList 管理端兑换码批次列表。
+type AdminRedeemBatchList struct {
+	Items []model.RedeemBatch `json:"items"`
+}
+
+func AdminListRedeemBatches(actor model.AuthUser) (AdminRedeemBatchList, error) {
 	if err := requireAdminAuth(actor); err != nil {
-		return nil, err
+		return AdminRedeemBatchList{}, err
 	}
 	items, err := repository.ListRedeemBatches(200)
 	if err != nil {
-		return nil, err
+		return AdminRedeemBatchList{}, err
 	}
 	for i := range items {
 		items[i].CodesCipher = ""
 	}
-	return map[string]any{"items": items}, nil
+	return AdminRedeemBatchList{Items: items}, nil
 }
 
 func AdminDisableRedeemBatch(actor model.AuthUser, batchID string) error {
@@ -110,26 +116,34 @@ func AdminDisableRedeemBatch(actor model.AuthUser, batchID string) error {
 	if err := repository.DisableRedeemBatch(batchID); err != nil {
 		return err
 	}
-	_ = AppendAdminAudit(actor.ID, "redeem_batch.disable", "redeem_batch", batchID, "作废兑换码批次", nil)
+	_ = audit.AppendAdminAudit(actor.ID, "redeem_batch.disable", "redeem_batch", batchID, "作废兑换码批次", nil)
 	return nil
 }
 
-func RedeemCode(actor model.AuthUser, plainCode, clientIP string) (map[string]any, error) {
+// RedeemCodeResult 兑换码兑换结果。
+type RedeemCodeResult struct {
+	AmountMicrocredits int64                     `json:"amountMicrocredits"`
+	AmountCredits      float64                   `json:"amountCredits"`
+	Pool               model.CreditPool          `json:"pool"`
+	Account            model.CreditAccountPublic `json:"account"`
+}
+
+func RedeemCode(actor model.AuthUser, plainCode, clientIP string) (RedeemCodeResult, error) {
 	if actor.ID == "" {
-		return nil, errors.New(MsgLoginRequired)
+		return RedeemCodeResult{}, errors.New(MsgLoginRequired)
 	}
 	plain := strings.ToUpper(strings.TrimSpace(plainCode))
 	plain = strings.ReplaceAll(plain, "-", "")
 	if plain == "" {
-		return nil, storageCapacityError{message: "请输入兑换码", code: "redeem_invalid"}
+		return RedeemCodeResult{}, storageCapacityError{message: "请输入兑换码", code: "redeem_invalid"}
 	}
 	hash := hashRedeemCode(plain)
 	preview, err := repository.GetRedeemCodeByHash(hash)
 	if err != nil {
-		return nil, err
+		return RedeemCodeResult{}, err
 	}
 	if preview == nil {
-		return nil, storageCapacityError{message: repository.ErrRedeemInvalid.Error(), code: "redeem_invalid"}
+		return RedeemCodeResult{}, storageCapacityError{message: repository.ErrRedeemInvalid.Error(), code: "redeem_invalid"}
 	}
 	batch, _ := repository.GetRedeemBatchByID(preview.BatchID)
 	batchOnePerUser := batch != nil && batch.OnePerUser
@@ -138,15 +152,15 @@ func RedeemCode(actor model.AuthUser, plainCode, clientIP string) (map[string]an
 	if err != nil {
 		switch {
 		case errors.Is(err, repository.ErrRedeemUsed):
-			return nil, storageCapacityError{message: err.Error(), code: "redeem_used"}
+			return RedeemCodeResult{}, storageCapacityError{message: err.Error(), code: "redeem_used"}
 		case errors.Is(err, repository.ErrRedeemExpired):
-			return nil, storageCapacityError{message: err.Error(), code: "redeem_expired"}
+			return RedeemCodeResult{}, storageCapacityError{message: err.Error(), code: "redeem_expired"}
 		case errors.Is(err, repository.ErrRedeemBatchOnce):
-			return nil, storageCapacityError{message: err.Error(), code: "redeem_batch_once"}
+			return RedeemCodeResult{}, storageCapacityError{message: err.Error(), code: "redeem_batch_once"}
 		case errors.Is(err, repository.ErrRedeemInvalid):
-			return nil, storageCapacityError{message: err.Error(), code: "redeem_invalid"}
+			return RedeemCodeResult{}, storageCapacityError{message: err.Error(), code: "redeem_invalid"}
 		default:
-			return nil, err
+			return RedeemCodeResult{}, err
 		}
 	}
 	pool := model.CreditPoolGeneral
@@ -160,7 +174,7 @@ func RedeemCode(actor model.AuthUser, plainCode, clientIP string) (map[string]an
 	}
 	account, err := repository.AddPoolAvailable(actor.ID, pool, code.AmountMicrocredits)
 	if err != nil {
-		return nil, err
+		return RedeemCodeResult{}, err
 	}
 	entry := model.CreditLedgerEntry{
 		ID: newID("credit"), UserID: actor.ID, Type: model.CreditLedgerRedeem,
@@ -170,11 +184,11 @@ func RedeemCode(actor model.AuthUser, plainCode, clientIP string) (map[string]an
 	model.FillCreditLedger(&entry, account, code.AmountMicrocredits, 0)
 	_, _ = repository.SaveCreditLedgerEntry(entry)
 	_ = syncUserCreditsDisplay(actor.ID, account)
-	return map[string]any{
-		"amountMicrocredits": code.AmountMicrocredits,
-		"amountCredits":      model.MicroToCredits(code.AmountMicrocredits),
-		"pool":               pool,
-		"account":            repository.CreditAccountPublic(account),
+	return RedeemCodeResult{
+		AmountMicrocredits: code.AmountMicrocredits,
+		AmountCredits:      model.MicroToCredits(code.AmountMicrocredits),
+		Pool:               pool,
+		Account:            repository.CreditAccountPublic(account),
 	}, nil
 }
 
@@ -201,12 +215,5 @@ func syncUserCreditsDisplay(userID string, account *model.CreditAccount) error {
 		return nil
 	}
 	total := account.AvailableMicrocredits + account.ImageAvailableMicrocredits + account.VideoAvailableMicrocredits
-	db, err := repository.DB()
-	if err != nil {
-		return err
-	}
-	return db.Model(&model.User{}).Where("id = ?", userID).Updates(map[string]any{
-		"credits":    model.MicroToCredits(total),
-		"updated_at": time.Now().UTC().Format(time.RFC3339),
-	}).Error
+	return repository.UpdateUserCreditsDisplay(userID, model.MicroToCredits(total), time.Now())
 }

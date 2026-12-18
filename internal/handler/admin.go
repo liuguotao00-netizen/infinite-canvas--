@@ -18,7 +18,10 @@ func AdminPromptCategories(w http.ResponseWriter, r *http.Request) {
 
 func AdminCreatePromptCategory(w http.ResponseWriter, r *http.Request) {
 	var item model.PromptCategory
-	_ = json.NewDecoder(r.Body).Decode(&item)
+	if err := json.NewDecoder(r.Body).Decode(&item); err != nil {
+		Fail(w, "请求参数无效")
+		return
+	}
 	result, err := service.CreatePromptCategory(item)
 	if err != nil {
 		FailError(w, err)
@@ -46,7 +49,10 @@ func AdminPrompts(w http.ResponseWriter, r *http.Request) {
 
 func AdminSavePrompt(w http.ResponseWriter, r *http.Request) {
 	var item model.Prompt
-	_ = json.NewDecoder(r.Body).Decode(&item)
+	if err := json.NewDecoder(r.Body).Decode(&item); err != nil {
+		Fail(w, "请求参数无效")
+		return
+	}
 	result, err := service.SavePrompt(item)
 	if err != nil {
 		FailError(w, err)
@@ -65,7 +71,10 @@ func AdminDeletePrompt(w http.ResponseWriter, r *http.Request, id string) {
 
 func AdminDeletePrompts(w http.ResponseWriter, r *http.Request) {
 	var request adminBatchDeleteRequest
-	_ = json.NewDecoder(r.Body).Decode(&request)
+	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+		Fail(w, "请求参数无效")
+		return
+	}
 	if err := service.DeletePrompts(request.IDs); err != nil {
 		FailError(w, err)
 		return

@@ -9,8 +9,8 @@ import (
 	"gorm.io/gorm"
 )
 
-// billingUsageFromAICallLog 读取同账单最新、带真实 Token 用量的成功调用（异步轮询场景）。
-func billingUsageFromAICallLog(orderID string) (billingTokenUsage, error) {
+// billingUsageFromAPICallLog 读取同账单最新、带真实 Token 用量的成功调用（异步轮询场景）。
+func billingUsageFromAPICallLog(orderID string) (billingTokenUsage, error) {
 	orderID = strings.TrimSpace(orderID)
 	if orderID == "" {
 		return billingTokenUsage{}, ErrBillingUsageUnavailable
@@ -19,10 +19,10 @@ func billingUsageFromAICallLog(orderID string) (billingTokenUsage, error) {
 	if err != nil {
 		return billingTokenUsage{}, err
 	}
-	var log model.AICallLog
+	var log model.ApiCallLog
 	err = db.Where(
-		"billing_order_id = ? AND usage_available = ? AND failed = ?",
-		orderID, true, false,
+		"billing_order_id = ? AND usage_available = ? AND status = ?",
+		orderID, true, model.ApiCallStatusSucceeded,
 	).Order("created_at desc").First(&log).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return billingTokenUsage{}, ErrBillingUsageUnavailable

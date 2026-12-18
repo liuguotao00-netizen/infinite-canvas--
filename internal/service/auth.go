@@ -8,12 +8,12 @@ import (
 	"strings"
 	"time"
 
-	"mfncanvas/internal/config"
-	"mfncanvas/internal/model"
-	"mfncanvas/internal/repository"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 	"golang.org/x/crypto/bcrypt"
+	"mfncanvas/internal/config"
+	"mfncanvas/internal/model"
+	"mfncanvas/internal/repository"
 )
 
 func normalizeCredits(value float64) float64 {

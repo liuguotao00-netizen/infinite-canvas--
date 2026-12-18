@@ -2,18 +2,17 @@ package middleware
 
 import (
 	"net/http"
-	"strings"
 
-	"mfncanvas/internal/handler"
+	"github.com/gin-gonic/gin"
+	"mfncanvas/internal/httpx"
 	"mfncanvas/internal/model"
 	"mfncanvas/internal/service"
-	"github.com/gin-gonic/gin"
 )
 
 func AdminAuth(c *gin.Context) {
 	user, ok := authUser(c)
 	if !ok || user.Role != model.UserRoleAdmin {
-		handler.FailWithStatus(c.Writer, http.StatusUnauthorized, "未登录或权限不足")
+		httpx.FailWithStatus(c.Writer, http.StatusUnauthorized, "未登录或权限不足")
 		c.Abort()
 		return
 	}
@@ -24,7 +23,7 @@ func AdminAuth(c *gin.Context) {
 func UserAuth(c *gin.Context) {
 	user, ok := authUser(c)
 	if !ok || user.Role == model.UserRoleGuest {
-		handler.FailWithStatus(c.Writer, http.StatusUnauthorized, "未登录或权限不足")
+		httpx.FailWithStatus(c.Writer, http.StatusUnauthorized, "未登录或权限不足")
 		c.Abort()
 		return
 	}
@@ -44,8 +43,8 @@ func NotFoundJSON(c *gin.Context) {
 }
 
 func authUser(c *gin.Context) (model.AuthUser, bool) {
-	token := strings.TrimPrefix(c.GetHeader("Authorization"), "Bearer ")
-	if strings.TrimSpace(token) == "" {
+	token := AccessTokenFromHTTPRequest(c.Request)
+	if token == "" {
 		return model.AuthUser{}, false
 	}
 	return service.CurrentAuthUser(token)

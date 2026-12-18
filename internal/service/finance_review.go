@@ -18,16 +18,22 @@ type BillingBatchResult struct {
 	Failed        []BillingBatchFailure `json:"failed"`
 }
 
-func ListAdminBillingOrders(status, keyword string, page, pageSize int) (map[string]any, error) {
+// AdminBillingOrderList 管理端账单分页结果。
+type AdminBillingOrderList struct {
+	Orders []AdminBillingOrderItem `json:"orders"`
+	Total  int64                   `json:"total"`
+}
+
+func ListAdminBillingOrders(status, keyword string, page, pageSize int) (AdminBillingOrderList, error) {
 	status = strings.TrimSpace(status)
 	if status == "" {
 		status = "review"
 	}
 	items, usernames, total, err := repository.ListBillingOrders(status, strings.TrimSpace(keyword), page, pageSize)
 	if err != nil {
-		return nil, err
+		return AdminBillingOrderList{}, err
 	}
-	return map[string]any{"orders": marshalAdminBillingOrders(items, usernames), "total": total}, nil
+	return AdminBillingOrderList{Orders: marshalAdminBillingOrders(items, usernames), Total: total}, nil
 }
 
 func ResolveBillingOrder(actorUserID, orderID, action, note string) error {

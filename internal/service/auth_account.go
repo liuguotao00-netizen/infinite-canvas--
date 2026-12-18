@@ -95,7 +95,7 @@ func SendSmsCode(scene model.VerificationScene, phone string, captchaID string, 
 		Phone:     phone,
 		Code:      code,
 		Scene:     string(scene),
-		Provider: auth.Provider,
+		Provider:  auth.Provider,
 	}
 	if err := sms.Enqueue(payload); err != nil {
 		return "", 0, err
@@ -320,13 +320,13 @@ func createAutoSmsUser(phone string) (model.User, error) {
 	username := "user_" + strings.ReplaceAll(strings.TrimPrefix(newID("tmp"), "tmp-"), "-", "")[:12]
 	timestamp := now()
 	user, err := repository.SaveUser(model.User{
-		ID:          newID("user"),
-		Username:    username,
-		Phone:       phone,
-		Role:        model.UserRoleUser,
-		Status:      model.UserStatusActive,
-		CreatedAt:   timestamp,
-		UpdatedAt:   timestamp,
+		ID:        newID("user"),
+		Username:  username,
+		Phone:     phone,
+		Role:      model.UserRoleUser,
+		Status:    model.UserStatusActive,
+		CreatedAt: timestamp,
+		UpdatedAt: timestamp,
 	})
 	if err != nil {
 		return user, err

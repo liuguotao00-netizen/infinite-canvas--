@@ -2,26 +2,22 @@ package handler
 
 import (
 	"net/http"
-	"time"
 
-	"mfncanvas/internal/repository"
+	"mfncanvas/internal/model"
+	"mfncanvas/internal/service"
 )
 
 func AdminSmsLogs(w http.ResponseWriter, r *http.Request) {
-	items, total, err := repository.ListSmsSendRecords(parseQuery(r))
+	items, total, err := service.ListAdminSmsLogs(parseQuery(r))
 	if err != nil {
 		FailError(w, err)
 		return
 	}
-	OK(w, map[string]any{"items": items, "total": total})
+	OK(w, itemsTotalResponse[model.SmsSendRecord]{Items: items, Total: total})
 }
 
 func AdminSmsStats(w http.ResponseWriter, r *http.Request) {
-	day := r.URL.Query().Get("date")
-	if day == "" {
-		day = time.Now().Format("2006-01-02")
-	}
-	stats, err := repository.SmsSendStats(day)
+	stats, err := service.AdminSmsStats(r.URL.Query().Get("date"))
 	if err != nil {
 		FailError(w, err)
 		return
@@ -30,19 +26,19 @@ func AdminSmsStats(w http.ResponseWriter, r *http.Request) {
 }
 
 func AdminLoginLogs(w http.ResponseWriter, r *http.Request) {
-	items, total, err := repository.ListLoginLogs(parseQuery(r))
+	items, total, err := service.ListAdminLoginLogs(parseQuery(r))
 	if err != nil {
 		FailError(w, err)
 		return
 	}
-	OK(w, map[string]any{"items": items, "total": total})
+	OK(w, itemsTotalResponse[model.LoginLog]{Items: items, Total: total})
 }
 
 func AdminRiskEvents(w http.ResponseWriter, r *http.Request) {
-	items, total, err := repository.ListRiskEvents(parseQuery(r))
+	items, total, err := service.ListAdminRiskEvents(parseQuery(r))
 	if err != nil {
 		FailError(w, err)
 		return
 	}
-	OK(w, map[string]any{"items": items, "total": total})
+	OK(w, itemsTotalResponse[model.RiskEvent]{Items: items, Total: total})
 }

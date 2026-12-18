@@ -95,14 +95,8 @@ func runPaymentTradeBillReconciliation(ctx context.Context, providerID, billDate
 	if err := repository.UpdatePaymentReconciliationRun(run); err != nil {
 		return failPaymentReconciliation(run, err)
 	}
-	if len(items) > 0 {
-		db, dbErr := repository.DB()
-		if dbErr != nil {
-			return failPaymentReconciliation(run, dbErr)
-		}
-		if err := db.Create(&items).Error; err != nil {
-			return failPaymentReconciliation(run, err)
-		}
+	if err := repository.CreatePaymentReconciliationItems(items); err != nil {
+		return failPaymentReconciliation(run, err)
 	}
 	return run, nil
 }

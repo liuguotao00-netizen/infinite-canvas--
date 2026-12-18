@@ -3,11 +3,14 @@ package service
 import (
 	"encoding/json"
 	"errors"
+	"mfncanvas/internal/service/analytics"
 	"strings"
 
 	"mfncanvas/internal/model"
 	"mfncanvas/internal/repository"
 )
+
+const billingUsageSourceProvider = "provider"
 
 // RecordImageBillingUsage 固化图片供应商用量（结算前独立步骤）。
 func RecordImageBillingUsage(orderID string, usage *model.ImageBillingUsage) error {
@@ -30,7 +33,7 @@ func RecordBillingTokenUsage(orderID string, responseBody []byte) error {
 	if len(responseBody) == 0 {
 		return errors.New("缺少上游响应，无法记录 Token 用量")
 	}
-	parsed := ParseTokenUsageFromResponse(responseBody, order.Capability)
+	parsed := analytics.ParseTokenUsageFromResponse(responseBody, order.Capability)
 	return repository.RecordBillingTokenUsage(orderID, repository.BillingTokenUsageRecord{
 		InputTokens: parsed.InputTokens, OutputTokens: parsed.OutputTokens,
 		CachedTokens: parsed.CachedTokens, CacheWriteTokens: parsed.CacheWriteTokens,
@@ -102,60 +105,6 @@ func ReserveBillingForModel(userID, idempotencyKey, modelKey, capability, channe
 
 func MarkBillingUncertain(orderID, message string) error {
 	return taskBilling().MarkBillingUncertain(orderID, message)
-}
-
-func EstimateCostMicrocredits(order *model.BillingOrder) int64 {
-	if order == nil || !order.CostPricing.Configured {
-		return 0
-	}
-	qty := order.CostQuantity
-	if qty <= 0 {
-		qty = order.Quantity
-	}
-	if qty <= 0 {
-		qty = 1
-	}
-	unit := order.CostPricing.UnitPriceMicrocredits
-	if order.CostBillingMode == model.BillingModeToken && order.CostPricing.OutputTokenPriceMicrocredits > 0 {
-		unit = order.CostPricing.OutputTokenPriceMicrocredits
-	}
-	amount, err := creditAmount(unit, qty, 10000)
-	if err != nil {
-		return 0
-	}
-	return amount
-}
-
-func FinanceKPIFromOrders(orders []model.BillingOrder) map[string]any {
-	var settled int
-	var revenue, cost int64
-	seen := map[string]bool{}
-	for _, o := range orders {
-		if o.Status != model.BillingStatusSettled {
-			continue
-		}
-		if seen[o.ID] {
-			continue
-		}
-		seen[o.ID] = true
-		settled++
-		revenue += o.ActualAmountMicrocredits
-		cost += EstimateCostMicrocredits(&o)
-	}
-	var profit *int64
-	var margin *float64
-	if cost > 0 || revenue > 0 {
-		p := revenue - cost
-		profit = &p
-		if revenue > 0 {
-			m := float64(p) / float64(revenue) * 100
-			margin = &m
-		}
-	}
-	return map[string]any{
-		"settledOrders": settled, "revenueMicrocredits": revenue, "costMicrocredits": cost,
-		"profitMicrocredits": profit, "profitMargin": margin,
-	}
 }
 
 func IsBillingPriceError(err error) bool {

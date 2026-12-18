@@ -28,7 +28,10 @@ func AdminAssets(w http.ResponseWriter, r *http.Request) {
 
 func AdminSaveAsset(w http.ResponseWriter, r *http.Request) {
 	var item model.OfficialAsset
-	_ = json.NewDecoder(r.Body).Decode(&item)
+	if err := json.NewDecoder(r.Body).Decode(&item); err != nil {
+		Fail(w, "请求参数无效")
+		return
+	}
 	result, err := service.SaveAsset(item)
 	if err != nil {
 		FailError(w, err)

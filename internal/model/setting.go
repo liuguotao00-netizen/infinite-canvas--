@@ -78,7 +78,6 @@ type PublicModelChannelSetting struct {
 	CodexCli               bool                     `json:"codexCli"`
 	VideoGenerateAudio     bool                     `json:"videoGenerateAudio"`
 	CanvasImageCount       string                   `json:"canvasImageCount"`
-	NodeRegenerateBehavior string                   `json:"nodeRegenerateBehavior"`
 	SystemPrompt           string                   `json:"systemPrompt"`
 	SystemPrompts          SystemPromptSetting      `json:"systemPrompts"`
 }
@@ -163,7 +162,7 @@ type PublicLegalSetting struct {
 // Channels 仅 API/内存装配字段；落库时由 repository 剥离，真相源是 model_channels 表。
 type PrivateSetting struct {
 	Channels []ModelChannel        `json:"channels"`
-	AILog    AILogSetting          `json:"aiLog"`
+	APILog   APILogSetting         `json:"apiLog"`
 	Auth     PrivateAuthSetting    `json:"auth"`
 	Storage  PrivateStorageSetting `json:"storage"`
 	Runtime  RuntimePolicySetting  `json:"runtime"`
@@ -178,11 +177,11 @@ type PrivatePaymentSetting struct {
 	Storage         StorageSalesSetting    `json:"storage"`
 }
 
-type AILogSetting struct {
-	Cleanup AILogCleanupSetting `json:"cleanup"`
+type APILogSetting struct {
+	Cleanup APICallLogCleanupSetting `json:"cleanup"`
 }
 
-type AILogCleanupSetting struct {
+type APICallLogCleanupSetting struct {
 	Enabled       *bool  `json:"enabled"`
 	RetentionDays int    `json:"retentionDays"`
 	Cron          string `json:"cron"`
@@ -191,6 +190,7 @@ type AILogCleanupSetting struct {
 type PrivateStorageSetting struct {
 	Mode                    string                      `json:"mode"`
 	ServerPublicBaseURL     string                      `json:"serverPublicBaseUrl"`
+	AllowPrivateProxy       *bool                       `json:"allowPrivateProxy"`
 	LocalOffloadBudgetBytes int64                       `json:"localOffloadBudgetBytes"`
 	OffloadEnabled          *bool                       `json:"offloadEnabled"`
 	Providers               []StorageProvider           `json:"providers"`
@@ -204,7 +204,6 @@ type StorageProvider struct {
 	Vendor              string `json:"vendor,omitempty"` // local 不入 provider；云厂商：volcengine | aliyun | tencent | qiniu | s3
 	Type                string `json:"type"`
 	Endpoint            string `json:"endpoint"`
-	AllowPrivateNetwork bool   `json:"allowPrivateNetwork,omitempty"`
 	Region              string `json:"region"`
 	Bucket              string `json:"bucket"`
 	BucketInHost        bool   `json:"bucketInHost,omitempty"`
@@ -213,15 +212,18 @@ type StorageProvider struct {
 	SessionToken        string `json:"sessionToken,omitempty"`
 	S3Preset            string `json:"s3Preset,omitempty"`
 	PathStyle           bool   `json:"pathStyle,omitempty"`
-	PublicBaseURL       string `json:"publicBaseUrl"`
 	PathPrefix          string `json:"pathPrefix"`
 	Enabled             bool   `json:"enabled"`
 	OwnerUserID         string `json:"ownerUserId"`
 	CapacityBytes       int64  `json:"capacityBytes"`
 	CapacityCheckedAt   string `json:"capacityCheckedAt"`
 	CapacityExceeded    bool   `json:"capacityExceeded"`
-	TestedAt            string `json:"testedAt,omitempty"`
-	TestedDigest        string `json:"testedDigest,omitempty"`
+	// 以下字段只用于接口展示，不作为 provider 配置持久化。
+	TestedAt           string `json:"testedAt,omitempty"`
+	TestedDigest       string `json:"testedDigest,omitempty"`
+	HasSecretAccessKey bool   `json:"hasSecretAccessKey,omitempty"`
+	HasSessionToken    bool   `json:"hasSessionToken,omitempty"`
+	SecretError        string `json:"-" gorm:"-"`
 }
 
 type StorageCapacityCheckSetting struct {

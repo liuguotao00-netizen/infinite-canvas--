@@ -3,10 +3,9 @@ package service
 import (
 	"encoding/json"
 	"errors"
+	"mfncanvas/internal/service/audit"
 	"strings"
 	"time"
-
-	"gorm.io/gorm"
 
 	"mfncanvas/internal/model"
 	"mfncanvas/internal/repository"
@@ -42,23 +41,15 @@ func DefaultFeatureAvailability() FeatureAvailability {
 
 // GetFeatureAvailability 读取功能开关；无记录时返回默认值。
 func GetFeatureAvailability() (FeatureAvailability, error) {
-	db, err := repository.DB()
+	raw, found, err := repository.GetSettingByKey(string(model.SettingKeyFeatureAvailability))
 	if err != nil {
 		return FeatureAvailability{}, err
 	}
-	var row model.Setting
-	err = db.Where("key = ?", model.SettingKeyFeatureAvailability).First(&row).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return DefaultFeatureAvailability(), nil
-	}
-	if err != nil {
-		return FeatureAvailability{}, err
-	}
-	if len(row.Value) == 0 {
+	if !found || len(raw) == 0 {
 		return DefaultFeatureAvailability(), nil
 	}
 	value := DefaultFeatureAvailability()
-	if json.Unmarshal(row.Value, &value) != nil {
+	if json.Unmarshal(raw, &value) != nil {
 		return FeatureAvailability{}, errors.New("功能开放配置格式无效")
 	}
 	return value, nil
@@ -140,32 +131,16 @@ func UpdateFeatureAvailability(actor model.AuthUser, value FeatureAvailability) 
 	if err := saveFeatureAvailability(value); err != nil {
 		return FeatureAvailability{}, err
 	}
-	_ = AppendAdminAudit(actor.ID, "feature_availability.update", "system_setting", string(model.SettingKeyFeatureAvailability), "更新功能开放配置", map[string]any{
+	_ = audit.AppendAdminAudit(actor.ID, "feature_availability.update", "system_setting", string(model.SettingKeyFeatureAvailability), "更新功能开放配置", map[string]any{
 		"before": before, "after": value,
 	})
 	return value, nil
 }
 
 func saveFeatureAvailability(value FeatureAvailability) error {
-	db, err := repository.DB()
-	if err != nil {
-		return err
-	}
 	raw, err := json.Marshal(value)
 	if err != nil {
 		return err
 	}
-	now := time.Now().UTC().Format(time.RFC3339)
-	var n int64
-	if err := db.Model(&model.Setting{}).Where("key = ?", model.SettingKeyFeatureAvailability).Count(&n).Error; err != nil {
-		return err
-	}
-	if n == 0 {
-		return db.Create(&model.Setting{
-			Key: model.SettingKeyFeatureAvailability, Value: raw, CreatedAt: now, UpdatedAt: now,
-		}).Error
-	}
-	return db.Model(&model.Setting{}).Where("key = ?", model.SettingKeyFeatureAvailability).Updates(map[string]any{
-		"value": raw, "updated_at": now,
-	}).Error
+	return repository.SaveSettingByKey(string(model.SettingKeyFeatureAvailability), raw, time.Now().UTC().Format(time.RFC3339))
 }

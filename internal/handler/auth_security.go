@@ -39,7 +39,10 @@ func AuthSendBoundSms(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body sendBoundSmsBody
-	_ = json.NewDecoder(r.Body).Decode(&body)
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		Fail(w, "请求参数无效")
+		return
+	}
 	meta := requestMeta(r)
 	meta.DeviceID = strings.TrimSpace(firstNonEmpty(body.DeviceID, meta.DeviceID))
 	scene := model.VerificationScene(strings.TrimSpace(body.Scene))
@@ -48,7 +51,7 @@ func AuthSendBoundSms(w http.ResponseWriter, r *http.Request) {
 		FailError(w, err)
 		return
 	}
-	OK(w, map[string]any{"requestId": requestID, "retryAfterSeconds": retryAfter})
+	OK(w, smsSendResponse{RequestID: requestID, RetryAfterSeconds: retryAfter})
 }
 
 func AuthSetupPassword(w http.ResponseWriter, r *http.Request) {
@@ -58,7 +61,10 @@ func AuthSetupPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body setupPasswordBody
-	_ = json.NewDecoder(r.Body).Decode(&body)
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		Fail(w, "请求参数无效")
+		return
+	}
 	if body.Password != body.ConfirmPassword {
 		Fail(w, "两次输入的密码不一致")
 		return
@@ -79,7 +85,10 @@ func AuthBindPhone(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body bindPhoneBody
-	_ = json.NewDecoder(r.Body).Decode(&body)
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		Fail(w, "请求参数无效")
+		return
+	}
 	if err := service.BindPhone(user.ID, body.NewPhone, body.NewCode, body.OldCode); err != nil {
 		FailError(w, err)
 		return
@@ -94,7 +103,10 @@ func AuthDeleteAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body deleteAccountBody
-	_ = json.NewDecoder(r.Body).Decode(&body)
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		Fail(w, "请求参数无效")
+		return
+	}
 	if err := service.DeleteAccount(user.ID, body.Code); err != nil {
 		FailError(w, err)
 		return

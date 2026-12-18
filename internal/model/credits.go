@@ -41,6 +41,16 @@ type CreditAccount struct {
 	UpdatedAt                  string `json:"updatedAt" gorm:"size:64"`
 }
 
+// CreditAccountPublic 对外返回的算力账户投影（不含 ID/用户等内部字段）。
+type CreditAccountPublic struct {
+	AvailableMicrocredits      int64 `json:"availableMicrocredits"`
+	ReservedMicrocredits       int64 `json:"reservedMicrocredits"`
+	ImageAvailableMicrocredits int64 `json:"imageAvailableMicrocredits"`
+	ImageReservedMicrocredits  int64 `json:"imageReservedMicrocredits"`
+	VideoAvailableMicrocredits int64 `json:"videoAvailableMicrocredits"`
+	VideoReservedMicrocredits  int64 `json:"videoReservedMicrocredits"`
+}
+
 func CreditsToMicro(credits float64) int64 {
 	if credits <= 0 {
 		return 0

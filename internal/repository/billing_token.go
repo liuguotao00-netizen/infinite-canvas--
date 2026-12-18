@@ -33,7 +33,7 @@ func tokenSettlementUsage(order *model.BillingOrder) (billingTokenUsage, string,
 		Available: order.UsageAvailable,
 	}
 	if !usage.Available || (order.Capability == "video" && usage.OutputTokens <= 0) {
-		if logUsage, logErr := billingUsageFromAICallLog(order.ID); logErr == nil {
+		if logUsage, logErr := billingUsageFromAPICallLog(order.ID); logErr == nil {
 			usage = logUsage
 		} else if !usage.Available && !errors.Is(logErr, ErrBillingUsageUnavailable) {
 			return billingTokenUsage{}, "", logErr

@@ -23,7 +23,7 @@ func AdminFeatureAvailability(w http.ResponseWriter, r *http.Request) {
 		FailError(w, err)
 		return
 	}
-	OK(w, map[string]any{"features": features})
+	OK(w, featureAvailabilityResponse{Features: features})
 }
 
 func AdminSaveFeatureAvailability(w http.ResponseWriter, r *http.Request) {
@@ -56,7 +56,7 @@ func AdminSaveFeatureAvailability(w http.ResponseWriter, r *http.Request) {
 		FailError(w, err)
 		return
 	}
-	OK(w, map[string]any{"features": saved})
+	OK(w, featureAvailabilityResponse{Features: saved})
 }
 
 func decodeFeatureAvailabilityPatch(payload []byte) (service.FeatureAvailabilityPatch, bool) {

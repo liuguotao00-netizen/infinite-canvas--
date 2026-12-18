@@ -13,23 +13,23 @@ import (
 const maxTopupCreditsMicrocredits = int64(1_000_000_000) * 1_000_000
 
 type TopupProductRequest struct {
-	ID                  string                 `json:"id"`
-	Name                string                 `json:"name"`
-	Description         string                 `json:"description"`
-	Kind                model.TopupProductKind `json:"kind"`
-	AmountFen           int64                  `json:"amountFen"`
-	Currency            string                 `json:"currency"`
-	CreditsMicrocredits int64                  `json:"creditsMicrocredits"`
-	StorageBytes        int64                  `json:"storageBytes"`
-	StorageDurationDays int                    `json:"storageDurationDays"`
-	Enabled             bool                   `json:"enabled"`
-	SortOrder           int                    `json:"sortOrder"`
+	ID                  string                  `json:"id"`
+	Name                string                  `json:"name"`
+	Description         string                  `json:"description"`
+	Kind                model.TopupProductKind  `json:"kind"`
+	AmountFen           int64                   `json:"amountFen"`
+	Currency            string                  `json:"currency"`
+	CreditsMicrocredits int64                   `json:"creditsMicrocredits"`
+	StorageBytes        int64                   `json:"storageBytes"`
+	StorageDurationDays int                     `json:"storageDurationDays"`
+	Enabled             bool                    `json:"enabled"`
+	SortOrder           int                     `json:"sortOrder"`
 	SaleStrategy        model.TopupSaleStrategy `json:"saleStrategy"`
-	PeriodDays          int                    `json:"periodDays"`
-	PeriodPurchaseLimit int                    `json:"periodPurchaseLimit"`
-	StockTotal          int64                  `json:"stockTotal"`
-	SaleStartAt         *time.Time             `json:"saleStartAt"`
-	SaleEndAt           *time.Time             `json:"saleEndAt"`
+	PeriodDays          int                     `json:"periodDays"`
+	PeriodPurchaseLimit int                     `json:"periodPurchaseLimit"`
+	StockTotal          int64                   `json:"stockTotal"`
+	SaleStartAt         *time.Time              `json:"saleStartAt"`
+	SaleEndAt           *time.Time              `json:"saleEndAt"`
 }
 
 func DecorateTopupProducts(products []model.TopupProduct, now time.Time) []model.TopupProduct {

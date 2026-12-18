@@ -12,7 +12,11 @@ import (
 
 // GetSettings 返回 public 和 private 两行配置（Channels 不从 settings JSON 读取）。
 func GetSettings() (model.Settings, error) {
-	db, err := DB()
+	return GetSettingsTx(nil)
+}
+
+func GetSettingsTx(tx *gorm.DB) (model.Settings, error) {
+	db, err := queryDB(tx)
 	if err != nil {
 		return model.Settings{}, err
 	}
@@ -25,6 +29,7 @@ func GetSettings() (model.Settings, error) {
 		if item.Key == model.SettingKeyPrivate {
 			_ = json.Unmarshal(item.Value, &result.Private)
 			result.Private.Channels = nil
+			result.Private.Storage.Providers = decryptStoredStorageProviders(result.Private.Storage.Providers)
 		} else if item.Key == model.SettingKeyPublic {
 			_ = json.Unmarshal(item.Value, &result.Public)
 		}

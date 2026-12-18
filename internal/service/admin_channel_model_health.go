@@ -27,6 +27,7 @@ type AdminChannelModelHealth struct {
 	P95DurationMs24h int64      `json:"p95DurationMs24h"`
 	RecentResults    []bool     `json:"recentResults"`
 	LastError        string     `json:"lastError,omitempty"`
+	LastErrorCode    string     `json:"lastErrorCode,omitempty"`
 	LastFailedAt     *time.Time `json:"lastFailedAt,omitempty"`
 	LastCalledAt     *time.Time `json:"lastCalledAt,omitempty"`
 }
@@ -97,7 +98,7 @@ func cachedAdminChannelModelHealth(now time.Time) (*AdminChannelModelHealthRepor
 	return report, nil
 }
 
-func buildAdminChannelModelHealth(logs []model.AICallLog, now time.Time) *AdminChannelModelHealthReport {
+func buildAdminChannelModelHealth(logs []model.ApiCallLog, now time.Time) *AdminChannelModelHealthReport {
 	type accumulator struct {
 		item      AdminChannelModelHealth
 		success7d int
@@ -112,12 +113,15 @@ func buildAdminChannelModelHealth(logs []model.AICallLog, now time.Time) *AdminC
 			acc = &accumulator{item: AdminChannelModelHealth{ChannelID: logItem.ChannelID, ModelKey: logItem.Model, RecentResults: []bool{}}}
 			items[key] = acc
 		}
-		succeeded := logItem.Status == model.AICallStatusSucceeded
+		succeeded := logItem.Status == model.ApiCallStatusSucceeded
 		acc.item.Requests7d++
 		if succeeded {
 			acc.success7d++
 		}
-		calledAt := parseAICallLogTime(logItem.CreatedAt)
+		calledAt := logItem.CreatedAt
+		if calledAt.IsZero() {
+			calledAt = parseAPICallLogTime(logItem.CreatedAt.Format(time.RFC3339))
+		}
 		if acc.item.LastCalledAt == nil && !calledAt.IsZero() {
 			t := calledAt.UTC()
 			acc.item.LastCalledAt = &t
@@ -131,6 +135,7 @@ func buildAdminChannelModelHealth(logs []model.AICallLog, now time.Time) *AdminC
 				acc.item.LastFailedAt = &t
 			}
 			acc.item.LastError = strings.TrimSpace(logItem.Error)
+			acc.item.LastErrorCode = strings.TrimSpace(logItem.ErrorCode)
 		}
 		if calledAt.IsZero() || calledAt.Before(dayAgo) {
 			continue
@@ -186,7 +191,7 @@ func percentile(values []int64, p float64) int64 {
 	return sorted[index]
 }
 
-func parseAICallLogTime(raw string) time.Time {
+func parseAPICallLogTime(raw string) time.Time {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return time.Time{}

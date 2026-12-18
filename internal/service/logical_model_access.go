@@ -11,13 +11,13 @@ import (
 
 // logicalGroupAccess 是逻辑模型路由/目录使用的用户分组上下文。
 type logicalGroupAccess struct {
-	userID           string
-	isAdmin          bool
-	allChannels      bool
-	allowedChannels  map[string]bool
-	groupCode        string
-	groupMultiplier  int64
-	overrideByKey    map[string]model.UserGroupModelOverride
+	userID          string
+	isAdmin         bool
+	allChannels     bool
+	allowedChannels map[string]bool
+	groupCode       string
+	groupMultiplier int64
+	overrideByKey   map[string]model.UserGroupModelOverride
 }
 
 func logicalGroupAccessForUser(user model.User) (*logicalGroupAccess, error) {

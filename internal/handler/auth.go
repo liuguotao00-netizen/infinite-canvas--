@@ -28,7 +28,10 @@ type saveUserRequest struct {
 
 func Register(w http.ResponseWriter, r *http.Request) {
 	var request registerAccountRequest
-	_ = json.NewDecoder(r.Body).Decode(&request)
+	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+		Fail(w, "请求参数无效")
+		return
+	}
 	if request.Password != request.ConfirmPassword {
 		Fail(w, "两次输入的密码不一致")
 		return
@@ -40,12 +43,15 @@ func Register(w http.ResponseWriter, r *http.Request) {
 		FailError(w, err)
 		return
 	}
-	OK(w, session)
+	OKAuthSession(w, r, session)
 }
 
 func Login(w http.ResponseWriter, r *http.Request) {
 	var request loginRequest
-	_ = json.NewDecoder(r.Body).Decode(&request)
+	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+		Fail(w, "请求参数无效")
+		return
+	}
 	meta := requestMeta(r)
 	meta.DeviceID = strings.TrimSpace(firstNonEmpty(request.DeviceID, meta.DeviceID))
 	session, err := service.LoginByPassword(request.Username, request.Password, meta)
@@ -53,12 +59,15 @@ func Login(w http.ResponseWriter, r *http.Request) {
 		FailError(w, err)
 		return
 	}
-	OK(w, session)
+	OKAuthSession(w, r, session)
 }
 
 func AdminLogin(w http.ResponseWriter, r *http.Request) {
 	var request loginRequest
-	_ = json.NewDecoder(r.Body).Decode(&request)
+	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+		Fail(w, "请求参数无效")
+		return
+	}
 	meta := requestMeta(r)
 	session, err := service.LoginByPassword(request.Username, request.Password, meta)
 	if err != nil {
@@ -69,11 +78,12 @@ func AdminLogin(w http.ResponseWriter, r *http.Request) {
 		Fail(w, "需要管理员权限")
 		return
 	}
-	OK(w, session)
+	OKAuthSession(w, r, session)
 }
 
 func CurrentUser(w http.ResponseWriter, r *http.Request) {
-	if user, ok := service.UserFromContext(r.Context()); ok {
+	if user, ok := service.UserFromContext(r.Context()); ok && strings.TrimSpace(user.ID) != "" && user.Role != model.UserRoleGuest {
+		SyncAccessTokenCookieFromBearer(w, r)
 		OK(w, user)
 		return
 	}
@@ -96,7 +106,10 @@ func AdminUsers(w http.ResponseWriter, r *http.Request) {
 
 func AdminSaveUser(w http.ResponseWriter, r *http.Request) {
 	var request saveUserRequest
-	_ = json.NewDecoder(r.Body).Decode(&request)
+	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+		Fail(w, "请求参数无效")
+		return
+	}
 	user, err := service.SaveUser(model.User{
 		ID:                 request.ID,
 		Username:           request.Username,

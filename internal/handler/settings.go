@@ -43,7 +43,10 @@ func AdminSiteSettings(w http.ResponseWriter, r *http.Request) {
 
 func AdminSaveSiteSettings(w http.ResponseWriter, r *http.Request) {
 	var settings model.PublicSiteSetting
-	_ = json.NewDecoder(r.Body).Decode(&settings)
+	if err := json.NewDecoder(r.Body).Decode(&settings); err != nil {
+		Fail(w, "请求参数无效")
+		return
+	}
 	result, err := service.SaveAdminSiteSettings(settings)
 	if err != nil {
 		FailError(w, err)
@@ -53,9 +56,12 @@ func AdminSaveSiteSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func AdminSaveSettings(w http.ResponseWriter, r *http.Request) {
-	var settings model.Settings
-	_ = json.NewDecoder(r.Body).Decode(&settings)
-	result, err := service.SaveSettings(settings)
+	var input service.AdminSettingsInput
+	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+		Fail(w, "请求参数无效")
+		return
+	}
+	result, err := service.SaveSettings(input)
 	if err != nil {
 		FailError(w, err)
 		return
@@ -65,7 +71,10 @@ func AdminSaveSettings(w http.ResponseWriter, r *http.Request) {
 
 func AdminSavePublicSettings(w http.ResponseWriter, r *http.Request) {
 	var settings model.PublicSetting
-	_ = json.NewDecoder(r.Body).Decode(&settings)
+	if err := json.NewDecoder(r.Body).Decode(&settings); err != nil {
+		Fail(w, "请求参数无效")
+		return
+	}
 	result, err := service.SaveAdminPublicSettings(settings)
 	if err != nil {
 		FailError(w, err)
@@ -75,9 +84,12 @@ func AdminSavePublicSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func AdminSavePaymentSettings(w http.ResponseWriter, r *http.Request) {
-	var settings model.Settings
-	_ = json.NewDecoder(r.Body).Decode(&settings)
-	result, err := service.SaveAdminPaymentSettings(settings)
+	var input service.AdminPaymentSettingsInput
+	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+		Fail(w, "请求参数无效")
+		return
+	}
+	result, err := service.SaveAdminPaymentSettings(input)
 	if err != nil {
 		FailError(w, err)
 		return
@@ -86,7 +98,7 @@ func AdminSavePaymentSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 type adminSmsSettingsRequest struct {
-	Enabled bool                `json:"enabled"`
+	Enabled bool                 `json:"enabled"`
 	Sms     model.SmsAuthSetting `json:"sms"`
 }
 
@@ -105,9 +117,12 @@ func AdminSaveSmsSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func AdminSaveBasicSettings(w http.ResponseWriter, r *http.Request) {
-	var settings model.Settings
-	_ = json.NewDecoder(r.Body).Decode(&settings)
-	result, err := service.SaveAdminBasicSettings(settings)
+	var input service.AdminBasicSettingsInput
+	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+		Fail(w, "请求参数无效")
+		return
+	}
+	result, err := service.SaveAdminBasicSettings(input)
 	if err != nil {
 		FailError(w, err)
 		return
@@ -148,9 +163,12 @@ func AdminResetRuntimePolicy(w http.ResponseWriter, r *http.Request) {
 }
 
 func AdminSaveStorageSettings(w http.ResponseWriter, r *http.Request) {
-	var settings model.Settings
-	_ = json.NewDecoder(r.Body).Decode(&settings)
-	result, err := service.SaveAdminStorageSettings(settings)
+	var input service.AdminStorageSettingsInput
+	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+		Fail(w, "请求参数无效")
+		return
+	}
+	result, err := service.SaveAdminStorageSettings(input)
 	if err != nil {
 		FailError(w, err)
 		return
@@ -159,13 +177,15 @@ func AdminSaveStorageSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func AdminSaveChannelSettings(w http.ResponseWriter, r *http.Request) {
-	var settings model.Settings
-	_ = json.NewDecoder(r.Body).Decode(&settings)
-	result, err := service.SaveAdminChannelSettings(settings)
+	var input service.AdminChannelSettingsInput
+	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+		Fail(w, "请求参数无效")
+		return
+	}
+	result, err := service.SaveAdminChannelSettings(input)
 	if err != nil {
 		FailError(w, err)
 		return
 	}
 	OK(w, result)
 }
-

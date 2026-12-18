@@ -1,6 +1,7 @@
 package router
 
 import (
+	"mfncanvas/internal/service/analytics"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -41,10 +42,10 @@ func New() *gin.Engine {
 	api.GET("/settings", gin.WrapF(handler.Settings))
 	api.GET("/banner-announcements", gin.WrapF(handler.ActiveBannerAnnouncements))
 	api.GET("/storage/config", gin.WrapF(handler.StorageConfig))
-	api.GET("/resources/:id/file", middleware.OptionalAuth, func(c *gin.Context) {
+	api.GET("/resources/:id/file", middleware.UserAuth, func(c *gin.Context) {
 		handler.ResourceFile(c.Writer, c.Request, c.Param("id"))
 	})
-	api.HEAD("/resources/:id/file", middleware.OptionalAuth, func(c *gin.Context) {
+	api.HEAD("/resources/:id/file", middleware.UserAuth, func(c *gin.Context) {
 		handler.ResourceFile(c.Writer, c.Request, c.Param("id"))
 	})
 	api.GET("/public/resources/:id/file", func(c *gin.Context) {
@@ -53,28 +54,39 @@ func New() *gin.Engine {
 	api.HEAD("/public/resources/:id/file", func(c *gin.Context) {
 		handler.PublicResourceFile(c.Writer, c.Request, c.Param("id"))
 	})
-	v1 := api.Group("/v1", middleware.UserAuth, middleware.StorageReadOnly())
-	v1.GET("/tts/voices", gin.WrapF(handler.AITTSVoices))
+	api.GET("/public/canvas-shares/:token", func(c *gin.Context) {
+		handler.PublicCanvasShare(c.Writer, c.Request, c.Param("token"))
+	})
+	api.GET("/public/canvas-shares/:token/resources/:resourceId/file", func(c *gin.Context) {
+		handler.PublicCanvasShareResource(c.Writer, c.Request, c.Param("token"), c.Param("resourceId"))
+	})
+	api.HEAD("/public/canvas-shares/:token/resources/:resourceId/file", func(c *gin.Context) {
+		handler.PublicCanvasShareResource(c.Writer, c.Request, c.Param("token"), c.Param("resourceId"))
+	})
+	v1 := api.Group("/v1", middleware.UserAuth)
+	// 写路径默认受存储只读拦截；只读状态下的自救/清理路由直接注册在 v1 上。
+	v1Writable := v1.Group("", middleware.StorageReadOnly())
+	v1Writable.GET("/tts/voices", gin.WrapF(handler.AITTSVoices))
 	v1.POST("/canvas/tasks/stop", gin.WrapF(handler.StopCanvasTask))
-	v1.POST("/tasks", gin.WrapF(handler.CreateTask))
-	v1.GET("/tasks", gin.WrapF(handler.ListTasks))
+	v1Writable.POST("/tasks", gin.WrapF(handler.CreateTask))
+	v1Writable.GET("/tasks", gin.WrapF(handler.ListTasks))
 	v1.POST("/tasks/status", gin.WrapF(handler.BatchTasks))
-	v1.GET("/tasks/:id/text-events", func(c *gin.Context) {
+	v1Writable.GET("/tasks/:id/text-events", func(c *gin.Context) {
 		handler.TaskTextEvents(c.Writer, c.Request, c.Param("id"))
 	})
-	v1.GET("/tasks/:id", func(c *gin.Context) {
+	v1Writable.GET("/tasks/:id", func(c *gin.Context) {
 		handler.GetTask(c.Writer, c.Request, c.Param("id"))
 	})
-	v1.DELETE("/tasks/:id", func(c *gin.Context) {
+	v1Writable.DELETE("/tasks/:id", func(c *gin.Context) {
 		handler.DeleteTask(c.Writer, c.Request, c.Param("id"))
 	})
-	v1.POST("/tasks/:id/cancel", func(c *gin.Context) {
+	v1Writable.POST("/tasks/:id/cancel", func(c *gin.Context) {
 		handler.CancelTask(c.Writer, c.Request, c.Param("id"))
 	})
-	v1.POST("/tasks/:id/recover-media", func(c *gin.Context) {
+	v1Writable.POST("/tasks/:id/recover-media", func(c *gin.Context) {
 		handler.RecoverTaskMedia(c.Writer, c.Request, c.Param("id"))
 	})
-	videoAnalysis := v1.Group("/canvas/video-analysis")
+	videoAnalysis := v1Writable.Group("/canvas/video-analysis")
 	videoAnalysis.POST("", gin.WrapF(handler.StartCanvasVideoAnalysis))
 	videoAnalysis.POST("/:id/frames", func(c *gin.Context) {
 		handler.CanvasVideoAnalysisFrames(c.Writer, c.Request, c.Param("id"))
@@ -82,104 +94,98 @@ func New() *gin.Engine {
 	videoAnalysis.DELETE("/:id", func(c *gin.Context) {
 		handler.CloseCanvasVideoAnalysis(c.Writer, c.Request, c.Param("id"))
 	})
-	v1.GET("/tools", gin.WrapF(handler.ListTools))
-	v1.GET("/tools/:id", func(c *gin.Context) {
+	v1Writable.GET("/tools", gin.WrapF(handler.ListTools))
+	v1Writable.GET("/tools/:id", func(c *gin.Context) {
 		handler.ToolDetail(c.Writer, c.Request, c.Param("id"))
 	})
-	v1.POST("/tools/:id/favorite", func(c *gin.Context) {
+	v1Writable.POST("/tools/:id/favorite", func(c *gin.Context) {
 		handler.SetToolFavorite(c.Writer, c.Request, c.Param("id"), true)
 	})
-	v1.DELETE("/tools/:id/favorite", func(c *gin.Context) {
+	v1Writable.DELETE("/tools/:id/favorite", func(c *gin.Context) {
 		handler.SetToolFavorite(c.Writer, c.Request, c.Param("id"), false)
 	})
-	v1.GET("/model-catalog", gin.WrapF(handler.ModelCatalog))
-	v1.POST("/model-catalog", gin.WrapF(handler.ModelCatalog))
-	v1.POST("/model-catalog/quote", gin.WrapF(handler.ModelCatalogQuote))
-	v1.GET("/models", gin.WrapF(handler.PublicLogicalModels))
-	v1.POST("/models/available", gin.WrapF(handler.PublicLogicalModelsAvailable))
-	v1.POST("/models/:id/quote", func(c *gin.Context) {
+	v1Writable.GET("/model-catalog", gin.WrapF(handler.ModelCatalog))
+	v1Writable.POST("/model-catalog", gin.WrapF(handler.ModelCatalog))
+	v1Writable.POST("/model-catalog/quote", gin.WrapF(handler.ModelCatalogQuote))
+	v1Writable.GET("/models", gin.WrapF(handler.PublicLogicalModels))
+	v1Writable.POST("/models/available", gin.WrapF(handler.PublicLogicalModelsAvailable))
+	v1Writable.POST("/models/:id/quote", func(c *gin.Context) {
 		handler.QuoteLogicalModel(c.Writer, c.Request, c.Param("id"))
 	})
-	v1.GET("/videos/:id/content", func(c *gin.Context) {
+	v1Writable.GET("/videos/:id/content", func(c *gin.Context) {
 		handler.AIVideoContent(c.Writer, c.Request, c.Param("id"))
 	})
-	v1.GET("/workflows", gin.WrapF(handler.UserWorkflows))
-	v1.POST("/workflows", gin.WrapF(handler.SaveUserWorkflow))
-	v1.POST("/workflows/agent-draft", gin.WrapF(handler.DraftUserWorkflow))
-	v1.POST("/workflows/:id/fork", func(c *gin.Context) {
+	v1Writable.GET("/workflows", gin.WrapF(handler.UserWorkflows))
+	v1Writable.POST("/workflows", gin.WrapF(handler.SaveUserWorkflow))
+	v1Writable.POST("/workflows/agent-draft", gin.WrapF(handler.DraftUserWorkflow))
+	v1Writable.POST("/workflows/:id/fork", func(c *gin.Context) {
 		handler.ForkUserWorkflow(c.Writer, c.Request, c.Param("id"))
 	})
-	v1.POST("/workflows/:id/submit", func(c *gin.Context) {
+	v1Writable.POST("/workflows/:id/submit", func(c *gin.Context) {
 		handler.SubmitUserWorkflow(c.Writer, c.Request, c.Param("id"))
 	})
-	v1.DELETE("/workflows/:id", func(c *gin.Context) {
+	v1Writable.DELETE("/workflows/:id", func(c *gin.Context) {
 		handler.DeleteUserWorkflow(c.Writer, c.Request, c.Param("id"))
 	})
-	v1.GET("/agent-skills", gin.WrapF(handler.UserAgentSkills))
-	v1.POST("/agent-skills", gin.WrapF(handler.SaveUserAgentSkill))
-	v1.DELETE("/agent-skills/:id", func(c *gin.Context) {
+	v1Writable.GET("/agent-skills", gin.WrapF(handler.UserAgentSkills))
+	v1Writable.POST("/agent-skills", gin.WrapF(handler.SaveUserAgentSkill))
+	v1Writable.DELETE("/agent-skills/:id", func(c *gin.Context) {
 		handler.DeleteUserAgentSkill(c.Writer, c.Request, c.Param("id"))
 	})
-	v1.GET("/storage/usage", gin.WrapF(handler.CurrentUserStorageUsage))
-	v1.GET("/storage/grants", gin.WrapF(handler.UserStorageGrants))
-	v1.POST("/files", gin.WrapF(handler.UploadFile))
-	v1.POST("/uploads", gin.WrapF(handler.CreateUploadSession))
-	v1.PUT("/uploads/:id/chunks/:index", func(c *gin.Context) {
+	v1.POST("/resources/access", gin.WrapF(handler.ResourceAccessBatch))
+	v1Writable.GET("/storage/usage", gin.WrapF(handler.CurrentUserStorageUsage))
+	v1Writable.GET("/storage/grants", gin.WrapF(handler.UserStorageGrants))
+	v1Writable.POST("/files", gin.WrapF(handler.UploadFile))
+	v1Writable.POST("/uploads", gin.WrapF(handler.CreateUploadSession))
+	v1Writable.PUT("/uploads/:id/chunks/:index", func(c *gin.Context) {
 		handler.PutUploadChunk(c.Writer, c.Request, c.Param("id"), c.Param("index"))
 	})
-	v1.POST("/uploads/:id/complete", func(c *gin.Context) {
+	v1Writable.POST("/uploads/:id/complete", func(c *gin.Context) {
 		handler.CompleteUploadSession(c.Writer, c.Request, c.Param("id"))
 	})
-	v1.GET("/user-config", gin.WrapF(handler.UserConfig))
-	v1.POST("/user-config/model", gin.WrapF(handler.SaveUserModelConfig))
-	v1.POST("/ai/models", gin.WrapF(handler.UserChannelModels))
-	v1.POST("/workflow-providers/runninghub/inspect", gin.WrapF(handler.RunningHubInspect))
-	v1.GET("/comfy-bridges", gin.WrapF(handler.UserComfyBridges))
-	v1.POST("/comfy-bridges", gin.WrapF(handler.UserComfyBridges))
-	v1.POST("/comfy-bridges/inspect", gin.WrapF(handler.UserComfyBridgeInspect))
-	v1.DELETE("/comfy-bridges/:id", func(c *gin.Context) {
+	v1Writable.GET("/user-config", gin.WrapF(handler.UserConfig))
+	v1Writable.POST("/user-config/model", gin.WrapF(handler.SaveUserModelConfig))
+	v1Writable.POST("/ai/models", gin.WrapF(handler.UserChannelModels))
+	v1Writable.POST("/workflow-providers/runninghub/inspect", gin.WrapF(handler.RunningHubInspect))
+	v1Writable.GET("/comfy-bridges", gin.WrapF(handler.UserComfyBridges))
+	v1Writable.POST("/comfy-bridges", gin.WrapF(handler.UserComfyBridges))
+	v1Writable.POST("/comfy-bridges/inspect", gin.WrapF(handler.UserComfyBridgeInspect))
+	v1Writable.DELETE("/comfy-bridges/:id", func(c *gin.Context) {
 		handler.UserDeleteComfyBridge(c.Writer, c.Request, c.Param("id"))
 	})
-	v1.GET("/user-data/snapshot", gin.WrapF(handler.UserDataSnapshot))
-	v1.POST("/canvas/projects/delete", gin.WrapF(handler.DeleteUserCanvasProjects))
-	// 硬切：画布写入只认 operations journal；旧整包 POST/sync 已移除。
-	v1.GET("/canvas/projects/:id/sync-status", func(c *gin.Context) {
-		handler.CanvasProjectSyncStatus(c.Writer, c.Request, c.Param("id"))
-	})
-	v1.POST("/canvas/projects/:id/edit-lease", func(c *gin.Context) {
-		handler.ChangeCanvasEditLease(c.Writer, c.Request, c.Param("id"))
-	})
-	v1.POST("/canvas/projects/:id/operations", func(c *gin.Context) {
-		handler.ApplyCanvasOperations(c.Writer, c.Request, c.Param("id"))
-	})
-	v1.GET("/generation-logs/videos", gin.WrapF(handler.UserVideoGenerationLogs))
-	v1.POST("/generation-logs/videos", gin.WrapF(handler.SaveUserVideoGenerationLogs))
+	v1Writable.GET("/user-data/snapshot", gin.WrapF(handler.UserDataSnapshot))
+	registerCanvasProjectRoutes(v1)
+	teamWorkspace := v1.Group("/teams/:teamId/workspace", middleware.CanvasTeamScope())
+	registerCanvasProjectRoutes(teamWorkspace)
+	teamWorkspace.GET("/user-data/snapshot", middleware.StorageReadOnly(), gin.WrapF(handler.UserDataSnapshot))
+	v1Writable.GET("/generation-logs/videos", gin.WrapF(handler.UserVideoGenerationLogs))
+	v1Writable.POST("/generation-logs/videos", gin.WrapF(handler.SaveUserVideoGenerationLogs))
 	v1.POST("/generation-logs/videos/delete", gin.WrapF(handler.DeleteUserVideoGenerationLogs))
-	v1.DELETE("/generation-logs/videos/:id", func(c *gin.Context) {
+	v1Writable.DELETE("/generation-logs/videos/:id", func(c *gin.Context) {
 		handler.DeleteUserVideoGenerationLog(c.Writer, c.Request, c.Param("id"))
 	})
-	v1.GET("/generation-logs/images", gin.WrapF(handler.UserImageGenerationLogs))
-	v1.POST("/generation-logs/images", gin.WrapF(handler.SaveUserImageGenerationLogs))
+	v1Writable.GET("/generation-logs/images", gin.WrapF(handler.UserImageGenerationLogs))
+	v1Writable.POST("/generation-logs/images", gin.WrapF(handler.SaveUserImageGenerationLogs))
 	v1.POST("/generation-logs/images/delete", gin.WrapF(handler.DeleteUserImageGenerationLogs))
-	v1.DELETE("/generation-logs/images/:id", func(c *gin.Context) {
+	v1Writable.DELETE("/generation-logs/images/:id", func(c *gin.Context) {
 		handler.DeleteUserImageGenerationLog(c.Writer, c.Request, c.Param("id"))
 	})
-	v1.GET("/assets", gin.WrapF(handler.UserAssets))
-	v1.POST("/assets/batch", gin.WrapF(handler.BatchGetUserAssets))
+	v1Writable.GET("/assets", gin.WrapF(handler.UserAssets))
+	v1Writable.POST("/assets/batch", gin.WrapF(handler.BatchGetUserAssets))
 	v1.POST("/assets/batch-delete", gin.WrapF(handler.BatchDeleteUserAssets))
-	v1.PATCH("/assets/folder", gin.WrapF(handler.MoveUserAssetsFolder))
-	v1.PUT("/assets/:id", func(c *gin.Context) {
+	v1Writable.PATCH("/assets/folder", gin.WrapF(handler.MoveUserAssetsFolder))
+	v1Writable.PUT("/assets/:id", func(c *gin.Context) {
 		handler.UpsertUserAsset(c.Writer, c.Request, c.Param("id"))
 	})
-	v1.DELETE("/assets/:id", func(c *gin.Context) {
+	v1Writable.DELETE("/assets/:id", func(c *gin.Context) {
 		handler.DeleteUserAsset(c.Writer, c.Request, c.Param("id"))
 	})
-	v1.GET("/asset-folders", gin.WrapF(handler.UserAssetFolders))
-	v1.POST("/asset-folders", gin.WrapF(handler.CreateUserAssetFolder))
-	v1.PATCH("/asset-folders/:id", func(c *gin.Context) {
+	v1Writable.GET("/asset-folders", gin.WrapF(handler.UserAssetFolders))
+	v1Writable.POST("/asset-folders", gin.WrapF(handler.CreateUserAssetFolder))
+	v1Writable.PATCH("/asset-folders/:id", func(c *gin.Context) {
 		handler.UpdateUserAssetFolder(c.Writer, c.Request, c.Param("id"))
 	})
-	v1.DELETE("/asset-folders/:id", func(c *gin.Context) {
+	v1Writable.DELETE("/asset-folders/:id", func(c *gin.Context) {
 		handler.DeleteUserAssetFolder(c.Writer, c.Request, c.Param("id"))
 	})
 	api.GET("/proxy-image", gin.WrapF(handler.ProxyImage))
@@ -306,6 +312,7 @@ func New() *gin.Engine {
 	admin.GET("/channels/models/health", gin.WrapF(handler.AdminChannelModelsHealth))
 	admin.POST("/channels/models/batch-update", gin.WrapF(handler.AdminBatchUpdateAllChannelModels))
 	admin.GET("/channels/model-capability-defaults", gin.WrapF(handler.AdminCapabilityDefaults))
+	admin.GET("/channels/model-capability-presets", gin.WrapF(handler.AdminVideoModelPresets))
 	admin.GET("/channels/model-capability-templates", gin.WrapF(handler.AdminCapabilityTemplates))
 	admin.POST("/channels/model-capability-templates", gin.WrapF(handler.AdminCapabilityTemplates))
 	admin.PUT("/channels/model-capability-templates/:id", func(c *gin.Context) {
@@ -372,10 +379,33 @@ func New() *gin.Engine {
 	admin.POST("/settings/payment", gin.WrapF(handler.AdminSavePaymentSettings))
 	admin.GET("/credit-logs", gin.WrapF(handler.AdminCreditLogs))
 
-	admin.GET("/ai-logs", gin.WrapF(handler.AdminAICallLogs))
-	admin.DELETE("/ai-logs", gin.WrapF(handler.AdminDeleteAICallLogs))
-	admin.POST("/ai-logs/:id/recover-media", func(c *gin.Context) {
-		handler.AdminRecoverTaskMedia(c.Writer, c.Request, c.Param("id"))
+	admin.GET("/api-logs", gin.WrapF(handler.AdminAPICallLogs))
+	admin.DELETE("/api-logs", gin.WrapF(handler.AdminDeleteAPICallLogs))
+	admin.GET("/api-logs-export.csv", gin.WrapF(handler.AdminAPICallLogsCSV))
+	admin.POST("/api-logs/recover-batch", gin.WrapF(handler.AdminBatchRecoverAPICallLogs))
+	admin.GET("/api-logs/:id", func(c *gin.Context) {
+		handler.AdminAPICallLog(c.Writer, c.Request, c.Param("id"))
+	})
+	admin.GET("/api-logs/:id/media", func(c *gin.Context) {
+		handler.AdminAPICallLogMedia(c.Writer, c.Request, c.Param("id"))
+	})
+	admin.HEAD("/api-logs/:id/media", func(c *gin.Context) {
+		handler.AdminAPICallLogMedia(c.Writer, c.Request, c.Param("id"))
+	})
+	admin.GET("/api-logs/:id/references/:refId/media", func(c *gin.Context) {
+		handler.AdminAPICallLogReferenceMedia(c.Writer, c.Request, c.Param("id"), c.Param("refId"))
+	})
+	admin.HEAD("/api-logs/:id/references/:refId/media", func(c *gin.Context) {
+		handler.AdminAPICallLogReferenceMedia(c.Writer, c.Request, c.Param("id"), c.Param("refId"))
+	})
+	admin.POST("/api-logs/:id/query-task", func(c *gin.Context) {
+		handler.AdminQueryAPICallLogTask(c.Writer, c.Request, c.Param("id"))
+	})
+	admin.POST("/api-logs/:id/recover-url", func(c *gin.Context) {
+		handler.AdminRecoverAPICallLogVideoByURL(c.Writer, c.Request, c.Param("id"))
+	})
+	admin.POST("/api-logs/:id/recover-media", func(c *gin.Context) {
+		handler.AdminRecoverAPICallLogMedia(c.Writer, c.Request, c.Param("id"))
 	})
 	admin.GET("/settings", gin.WrapF(handler.AdminSettings))
 	admin.POST("/settings", gin.WrapF(handler.AdminSaveSettings))
@@ -408,7 +438,16 @@ func New() *gin.Engine {
 	admin.POST("/settings/billing-auto-refund", gin.WrapF(handler.AdminSaveBillingAutoRefundSetting))
 	admin.GET("/settings/features", gin.WrapF(handler.AdminFeatureAvailability))
 	admin.PUT("/settings/features", gin.WrapF(handler.AdminSaveFeatureAvailability))
-	admin.GET("/finance-kpi", gin.WrapF(handler.AdminFinanceKPI))
+	admin.GET("/analytics/overview", func(c *gin.Context) {
+		handler.AdminAnalyticsOverview(c.Writer, c.Request, analytics.Query{
+			From: c.Query("from"), To: c.Query("to"), TZ: c.Query("tz"), UserID: c.Query("userId"), Model: c.Query("model"), ChannelID: c.Query("channelId"), Capability: c.Query("capability"),
+		})
+	})
+	admin.GET("/analytics/export.csv", func(c *gin.Context) {
+		handler.AdminAnalyticsCSV(c.Writer, c.Request, analytics.Query{
+			From: c.Query("from"), To: c.Query("to"), TZ: c.Query("tz"), UserID: c.Query("userId"), Model: c.Query("model"), ChannelID: c.Query("channelId"), Capability: c.Query("capability"),
+		})
+	})
 	admin.POST("/workflow-providers/runninghub/inspect", gin.WrapF(handler.AdminRunningHubInspect))
 	admin.GET("/comfy-bridges", gin.WrapF(handler.AdminComfyBridges))
 	admin.POST("/comfy-bridges", gin.WrapF(handler.AdminComfyBridges))

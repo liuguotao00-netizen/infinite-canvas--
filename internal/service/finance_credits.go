@@ -2,6 +2,7 @@ package service
 
 import (
 	"errors"
+	"mfncanvas/internal/service/audit"
 	"strings"
 
 	"mfncanvas/internal/model"
@@ -43,13 +44,21 @@ func deltaCreditsToMicro(credits float64) int64 {
 	return sign * model.CreditsToMicro(abs)
 }
 
-func AdminAdjustUserPoolCredits(actor model.AuthUser, userID string, pool model.CreditPool, deltaCredits float64, amountMicro *int64, note string) (map[string]any, error) {
+// AdminCreditAdjustResult 管理员调整用户算力池结果。
+type AdminCreditAdjustResult struct {
+	UserID             string                    `json:"userId"`
+	Account            model.CreditAccountPublic `json:"account"`
+	Pool               model.CreditPool          `json:"pool"`
+	AmountMicrocredits int64                     `json:"amountMicrocredits"`
+}
+
+func AdminAdjustUserPoolCredits(actor model.AuthUser, userID string, pool model.CreditPool, deltaCredits float64, amountMicro *int64, note string) (AdminCreditAdjustResult, error) {
 	if err := requireAdminAuth(actor); err != nil {
-		return nil, err
+		return AdminCreditAdjustResult{}, err
 	}
 	note = strings.TrimSpace(note)
 	if note == "" {
-		return nil, errors.New("请填写调账备注")
+		return AdminCreditAdjustResult{}, errors.New("请填写调账备注")
 	}
 	switch model.CreditPool(strings.ToLower(strings.TrimSpace(string(pool)))) {
 	case "", model.CreditPoolGeneral:
@@ -59,27 +68,27 @@ func AdminAdjustUserPoolCredits(actor model.AuthUser, userID string, pool model.
 	case model.CreditPoolVideo:
 		pool = model.CreditPoolVideo
 	default:
-		return nil, errors.New("不支持的算力池")
+		return AdminCreditAdjustResult{}, errors.New("不支持的算力池")
 	}
 	user, ok, err := repository.GetUserByID(strings.TrimSpace(userID))
 	if err != nil {
-		return nil, err
+		return AdminCreditAdjustResult{}, err
 	}
 	if !ok {
-		return nil, errors.New("用户不存在")
+		return AdminCreditAdjustResult{}, errors.New("用户不存在")
 	}
 	micro := deltaCreditsToMicro(deltaCredits)
 	if amountMicro != nil {
 		micro = *amountMicro
 	}
 	if micro == 0 {
-		return nil, errors.New("变动数量不能为 0")
+		return AdminCreditAdjustResult{}, errors.New("变动数量不能为 0")
 	}
 	var account *model.CreditAccount
 	if micro >= 0 {
 		account, err = repository.AddPoolAvailable(user.ID, pool, micro)
 		if err != nil {
-			return nil, err
+			return AdminCreditAdjustResult{}, err
 		}
 		entry := model.CreditLedgerEntry{
 			ID: newID("credit"), UserID: user.ID, AccountID: model.PersonalAccountID(user.ID),
@@ -95,16 +104,16 @@ func AdminAdjustUserPoolCredits(actor model.AuthUser, userID string, pool model.
 		account, err = repository.ConsumePoolCreditsWithLedger(user.ID, pool, -micro, entry)
 		if err != nil {
 			if errors.Is(err, repository.ErrInsufficientPoolCredits) {
-				return nil, storageCapacityError{message: poolInsufficientMessage(pool), code: "insufficient_pool_credits"}
+				return AdminCreditAdjustResult{}, storageCapacityError{message: poolInsufficientMessage(pool), code: "insufficient_pool_credits"}
 			}
-			return nil, err
+			return AdminCreditAdjustResult{}, err
 		}
 	}
-	_ = AppendAdminAudit(actor.ID, "user.credits.adjust", "user", user.ID, "调整算力", map[string]any{
+	_ = audit.AppendAdminAudit(actor.ID, "user.credits.adjust", "user", user.ID, "调整算力", map[string]any{
 		"pool": pool, "deltaCredits": deltaCredits, "amountMicrocredits": micro, "note": note,
 	})
-	return map[string]any{
-		"userId": user.ID, "account": repository.CreditAccountPublic(account),
-		"pool": pool, "amountMicrocredits": micro,
+	return AdminCreditAdjustResult{
+		UserID: user.ID, Account: repository.CreditAccountPublic(account),
+		Pool: pool, AmountMicrocredits: micro,
 	}, nil
 }

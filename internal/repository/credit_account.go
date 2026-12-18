@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"time"
 
-	"mfncanvas/internal/model"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+	"mfncanvas/internal/model"
 )
 
 func GetOrCreateCreditAccount(userID string) (*model.CreditAccount, error) {
@@ -75,16 +75,16 @@ func AddPoolAvailable(userID string, pool model.CreditPool, micro int64) (*model
 	return &account, nil
 }
 
-func CreditAccountPublic(account *model.CreditAccount) map[string]any {
+func CreditAccountPublic(account *model.CreditAccount) model.CreditAccountPublic {
 	if account == nil {
-		return map[string]any{}
+		return model.CreditAccountPublic{}
 	}
-	return map[string]any{
-		"availableMicrocredits":      account.AvailableMicrocredits,
-		"reservedMicrocredits":       account.ReservedMicrocredits,
-		"imageAvailableMicrocredits": account.ImageAvailableMicrocredits,
-		"imageReservedMicrocredits":  account.ImageReservedMicrocredits,
-		"videoAvailableMicrocredits": account.VideoAvailableMicrocredits,
-		"videoReservedMicrocredits":  account.VideoReservedMicrocredits,
+	return model.CreditAccountPublic{
+		AvailableMicrocredits:      account.AvailableMicrocredits,
+		ReservedMicrocredits:       account.ReservedMicrocredits,
+		ImageAvailableMicrocredits: account.ImageAvailableMicrocredits,
+		ImageReservedMicrocredits:  account.ImageReservedMicrocredits,
+		VideoAvailableMicrocredits: account.VideoAvailableMicrocredits,
+		VideoReservedMicrocredits:  account.VideoReservedMicrocredits,
 	}
 }

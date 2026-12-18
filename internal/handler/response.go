@@ -43,11 +43,7 @@ func FailError(w http.ResponseWriter, err error) {
 		if status < 400 || status > 599 {
 			status = http.StatusBadRequest
 		}
-		payload := map[string]any{"code": 1, "data": nil, "msg": appErr.Error()}
-		if appErr.Details != nil {
-			payload["data"] = appErr.Details
-		}
-		writeJSONWithStatus(w, status, payload)
+		writeJSONWithStatus(w, status, response{Code: 1, Data: appErr.Details, Msg: appErr.Error()})
 		return
 	}
 	if coded, ok := err.(interface{ Code() string }); ok {
@@ -64,7 +60,9 @@ func FailError(w http.ResponseWriter, err error) {
 		case "storage_offload_budget":
 			status = http.StatusServiceUnavailable
 		}
-		writeJSONWithStatus(w, status, map[string]any{"code": 1, "data": map[string]any{"errorCode": coded.Code()}, "msg": err.Error()})
+		writeJSONWithStatus(w, status, response{Code: 1, Data: struct {
+			ErrorCode string `json:"errorCode"`
+		}{ErrorCode: coded.Code()}, Msg: err.Error()})
 		return
 	}
 	if safe, ok := err.(interface{ SafeMessage() string }); ok {

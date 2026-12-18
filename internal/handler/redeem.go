@@ -51,7 +51,7 @@ func AdminDisableRedeemBatch(w http.ResponseWriter, r *http.Request, id string) 
 		FailError(w, err)
 		return
 	}
-	OK(w, map[string]bool{"disabled": true})
+	OK(w, disabledResponse{Disabled: true})
 }
 
 func RedeemCode(w http.ResponseWriter, r *http.Request) {

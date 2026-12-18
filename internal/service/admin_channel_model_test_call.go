@@ -91,15 +91,20 @@ func TestAdminChannelModel(ctx context.Context, actor model.AuthUser, channelID 
 	case "image", "video", "audio":
 		ch := channel
 		out, handled, submitErr := SubmitDeclarativeGenerationFromInput(testCtx, capability, ch, modelKey, gen)
-		if handled {
+		if !handled {
+			if submitErr != nil {
+				runErr = submitErr
+			} else {
+				runErr = BadAuthRequest("当前模型协议未安装或未启用")
+			}
+		} else {
 			runErr = submitErr
 			if runErr == nil && capability == "video" {
-				if upstreamID := handwrittenUpstreamTaskID(out); upstreamID != "" && !handwrittenResultReady(capability, out) {
+				upstreamID, status, videoURL, _ := VideoTaskCreateFromDeclarativeSubmit(out)
+				if upstreamID != "" && videoURL == "" && !IsCompletedVideoTaskStatus(status) {
 					runErr = BadAuthRequest("视频测试任务已提交但未在时限内完成，请到创作端查看")
 				}
 			}
-		} else {
-			_, runErr = submitHandwrittenGeneration(testCtx, capability, gen)
 		}
 	default:
 		runErr = BadAuthRequest("不支持的能力类型")

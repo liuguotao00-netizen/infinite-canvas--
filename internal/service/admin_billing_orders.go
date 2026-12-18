@@ -10,12 +10,12 @@ import (
 // AdminBillingOrderItem 管理端计费核对列表（对齐影策字段命名；展示「算力」在前端）。
 type AdminBillingOrderItem struct {
 	model.BillingOrder
-	Model              string                    `json:"model"`
-	Error              string                    `json:"error,omitempty"`
-	UserAccount        string                    `json:"userAccount,omitempty"`
-	UserDisplayName    string                    `json:"userDisplayName,omitempty"`
-	ImageUsage         *model.ImageBillingUsage  `json:"imageUsage,omitempty"`
-	ImageMaxOutputImages int64                   `json:"imageMaxOutputImages,omitempty"`
+	Model                string                   `json:"model"`
+	Error                string                   `json:"error,omitempty"`
+	UserAccount          string                   `json:"userAccount,omitempty"`
+	UserDisplayName      string                   `json:"userDisplayName,omitempty"`
+	ImageUsage           *model.ImageBillingUsage `json:"imageUsage,omitempty"`
+	ImageMaxOutputImages int64                    `json:"imageMaxOutputImages,omitempty"`
 }
 
 func marshalAdminBillingOrders(rows []model.BillingOrder, usernames map[string]string) []AdminBillingOrderItem {
@@ -26,11 +26,11 @@ func marshalAdminBillingOrders(rows []model.BillingOrder, usernames map[string]s
 			account = usernames[strings.TrimSpace(order.UserID)]
 		}
 		item := AdminBillingOrderItem{
-			BillingOrder: order,
-			Model:        strings.TrimSpace(order.ModelKey),
-			Error:        strings.TrimSpace(order.ErrorText),
-			UserAccount:  account,
-			UserDisplayName: account,
+			BillingOrder:         order,
+			Model:                strings.TrimSpace(order.ModelKey),
+			Error:                strings.TrimSpace(order.ErrorText),
+			UserAccount:          account,
+			UserDisplayName:      account,
 			ImageMaxOutputImages: order.ImageMaxOutputImages,
 		}
 		if raw := strings.TrimSpace(order.ImageUsageJSON); raw != "" {

@@ -5,6 +5,8 @@ import (
 
 	"mfncanvas/internal/model"
 	"mfncanvas/internal/repository"
+
+	"gorm.io/gorm"
 )
 
 const (
@@ -96,7 +98,11 @@ func normalizeRuntimePolicy(value model.RuntimePolicySetting) model.RuntimePolic
 }
 
 func RuntimePolicy() (model.RuntimePolicySetting, error) {
-	settings, err := repository.GetSettings()
+	return RuntimePolicyTx(nil)
+}
+
+func RuntimePolicyTx(tx *gorm.DB) (model.RuntimePolicySetting, error) {
+	settings, err := repository.GetSettingsTx(tx)
 	if err != nil {
 		return model.RuntimePolicySetting{}, err
 	}
@@ -109,7 +115,7 @@ func SaveAdminRuntimePolicy(input model.RuntimePolicySetting) (model.RuntimePoli
 		return model.RuntimePolicySetting{}, err
 	}
 	settings.Private.Runtime = normalizeRuntimePolicy(input)
-	if _, err := repository.SaveSettings(settings, now()); err != nil {
+	if _, err := saveSettings(settings, now()); err != nil {
 		return model.RuntimePolicySetting{}, err
 	}
 	return settings.Private.Runtime, nil

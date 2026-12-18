@@ -49,4 +49,3 @@ func applyChannelCatalogAuth(request *http.Request, channel model.ModelChannel) 
 	}
 	request.Header.Set("Authorization", "Bearer "+apiKey)
 }
-

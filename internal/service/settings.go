@@ -1,20 +1,10 @@
 package service
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
-	"errors"
-	"fmt"
-	"net/http"
-	"net/url"
 	"strings"
-	"time"
 
 	"mfncanvas/internal/model"
 	"mfncanvas/internal/repository"
-
-	"github.com/google/uuid"
 )
 
 func PublicSettings() (model.PublicSetting, error) {
@@ -58,20 +48,21 @@ func UserCanUseLocalModelChannel(user model.AuthUser) bool {
 	return user.ID != "" && user.Role != model.UserRoleGuest && user.AllowCustomChannel
 }
 
-func AdminSettings() (model.Settings, error) {
+func AdminSettings() (AdminSettingsView, error) {
 	settings, err := repository.GetSettings()
 	if err != nil {
-		return model.Settings{}, err
+		return AdminSettingsView{}, err
 	}
 	settings = normalizeSettings(settings)
 	settings, err = AttachSystemChannels(settings)
 	if err != nil {
-		return model.Settings{}, err
+		return AdminSettingsView{}, err
 	}
 	if err := AttachChannelModelInventoryStats(settings.Private.Channels); err != nil {
-		return model.Settings{}, err
+		return AdminSettingsView{}, err
 	}
-	return hidePrivateAPIKeys(settings), nil
+	backfillStorageTestState(&settings)
+	return adminSettingsViewFromModel(hidePrivateAPIKeys(settings)), nil
 }
 
 // AdminSiteSettings 读取首页走马灯配置。
@@ -93,7 +84,7 @@ func SaveAdminSiteSettings(site model.PublicSiteSetting) (model.PublicSiteSettin
 		settings.Public.Site.HomeBanners = site.HomeBanners
 	}
 	settings = normalizeSettings(settings)
-	if _, err := repository.SaveSettings(settings, now()); err != nil {
+	if _, err := saveSettings(settings, now()); err != nil {
 		return model.PublicSiteSetting{}, err
 	}
 	return settings.Public.Site, nil
@@ -119,7 +110,6 @@ func SaveAdminPublicSettings(public model.PublicSetting) (model.PublicSetting, e
 	current.CodexCli = input.CodexCli
 	current.VideoGenerateAudio = input.VideoGenerateAudio
 	current.CanvasImageCount = input.CanvasImageCount
-	current.NodeRegenerateBehavior = input.NodeRegenerateBehavior
 	current.SystemPrompt = input.SystemPrompt
 	current.SystemPrompts = input.SystemPrompts
 	settings = normalizeSettings(settings)
@@ -133,7 +123,7 @@ func SaveAdminPublicSettings(public model.PublicSetting) (model.PublicSetting, e
 	}
 	settings.Public = restrictPublicCatalogToChannels(settings.Public, channels)
 	settings.Public.ModelChannel.Channels = publicChannelInfos(channels)
-	result, err := repository.SaveSettings(settings, now())
+	result, err := saveSettings(settings, now())
 	if err != nil {
 		return model.PublicSetting{}, err
 	}
@@ -141,64 +131,76 @@ func SaveAdminPublicSettings(public model.PublicSetting) (model.PublicSetting, e
 }
 
 // SaveAdminBasicSettings 更新基础设置：访问开关、登录与 AI 日志。
-func SaveAdminBasicSettings(input model.Settings) (model.Settings, error) {
+func SaveAdminBasicSettings(input AdminBasicSettingsInput) (AdminSettingsView, error) {
 	saved, err := repository.GetSettings()
 	if err != nil {
-		return model.Settings{}, err
+		return AdminSettingsView{}, err
 	}
 	saved = normalizeSettings(saved)
 	settings := saved
-	settings.Private.AILog = input.Private.AILog
+	settings.Private.APILog = input.Private.APILog
 	settings.Public.Auth.AllowRegister = input.Public.Auth.AllowRegister
 	settings.Public.Auth.Legal = input.Public.Auth.Legal
 	settings = normalizeSettings(settings)
-	keepPrivateAuthSecrets(&settings, saved)
-	result, err := repository.SaveSettings(settings, now())
-	if err == nil {
-		RefreshAILogCleanupScheduler()
+	if err := validateAPILogCleanupSetting(settings.Private.APILog.Cleanup); err != nil {
+		return AdminSettingsView{}, err
 	}
-	return hidePrivateAPIKeys(result), err
+	keepPrivateAuthSecrets(&settings, saved)
+	result, err := saveSettings(settings, now())
+	if err == nil {
+		RefreshAPICallLogCleanupScheduler()
+	}
+	return adminSettingsViewFromModel(hidePrivateAPIKeys(result)), err
 }
 
 // SaveAdminStorageSettings 只更新存储设置。
-func SaveAdminStorageSettings(input model.Settings) (model.Settings, error) {
+func SaveAdminStorageSettings(input AdminStorageSettingsInput) (AdminSettingsView, error) {
 	saved, err := repository.GetSettings()
 	if err != nil {
-		return model.Settings{}, err
+		return AdminSettingsView{}, err
 	}
 	saved = normalizeSettings(saved)
 	settings := saved
 	incoming := normalizePrivateStorageSetting(input.Private.Storage)
 	incoming.Providers = hardCutPrivateStorageProviders(incoming.Providers)
+	settings.Private.Storage = incoming
+	keepPrivateStorageSecrets(&settings, saved)
+	incoming = settings.Private.Storage
 	incoming.Mode = storageEffectiveMode(incoming)
 	if err := validateEnabledStorageProviderTypes(incoming.Providers); err != nil {
-		return model.Settings{}, err
+		return AdminSettingsView{}, err
 	}
 	if err := validateAdminStorageSettings(incoming); err != nil {
-		return model.Settings{}, err
+		return AdminSettingsView{}, err
 	}
 	settings.Private.Storage = incoming
 	settings = normalizeSettings(settings)
-	keepPrivateStorageSecrets(&settings, saved)
-	keepPrivateStorageTestState(&settings, saved)
-	result, err := repository.SaveSettings(settings, now())
+	for i := range settings.Private.Storage.Providers {
+		// 测试凭证只保存在 storage_locations，不随 provider 配置持久化。
+		settings.Private.Storage.Providers[i].TestedAt = ""
+		settings.Private.Storage.Providers[i].TestedDigest = ""
+	}
+	result, err := saveSettings(settings, now())
 	if err == nil {
 		RefreshStorageCapacityScheduler()
-		syncPlatformStorageLocation(result.Private.Storage)
+		if syncErr := syncPlatformStorageLocation(settings.Private.Storage); syncErr != nil {
+			return AdminSettingsView{}, syncErr
+		}
+		backfillStorageTestState(&result)
 	}
-	return hidePrivateAPIKeys(result), err
+	return adminSettingsViewFromModel(hidePrivateAPIKeys(result)), err
 }
 
 // SaveAdminChannelSettings 只更新模型渠道（写 model_channels）。
-func SaveAdminChannelSettings(input model.Settings) (model.Settings, error) {
+func SaveAdminChannelSettings(input AdminChannelSettingsInput) (AdminSettingsView, error) {
 	saved, err := repository.GetSettings()
 	if err != nil {
-		return model.Settings{}, err
+		return AdminSettingsView{}, err
 	}
 	saved = normalizeSettings(saved)
 	saved, err = AttachSystemChannels(saved)
 	if err != nil {
-		return model.Settings{}, err
+		return AdminSettingsView{}, err
 	}
 	settings := saved
 	settings.Private.Channels = input.Private.Channels
@@ -209,65 +211,75 @@ func SaveAdminChannelSettings(input model.Settings) (model.Settings, error) {
 	}
 	keepPrivateAPIKeys(&settings, saved)
 	if err := repository.ReplaceModelChannels(settings.Private.Channels); err != nil {
-		return model.Settings{}, err
+		return AdminSettingsView{}, err
 	}
 	for _, channel := range settings.Private.Channels {
 		if channel.MediaTransport != nil {
 			if err := saveChannelMediaTransportSetting(channel.ID, channel.MediaTransport); err != nil {
-				return model.Settings{}, err
+				return AdminSettingsView{}, err
 			}
 		} else {
 			if err := saveChannelMediaTransportSetting(channel.ID, nil); err != nil {
-				return model.Settings{}, err
+				return AdminSettingsView{}, err
 			}
 		}
 		if err := refreshChannelModelsCache(channel.ID); err != nil {
-			return model.Settings{}, err
+			return AdminSettingsView{}, err
 		}
 	}
 	hydrated, err := LoadSystemChannels()
 	if err != nil {
-		return model.Settings{}, err
+		return AdminSettingsView{}, err
 	}
 	_ = AttachChannelModelInventoryStats(hydrated)
 	settings.Private.Channels = hydrated
 	settings.Public.ModelChannel.Channels = publicChannelInfos(settings.Private.Channels)
-	result, err := repository.SaveSettings(settings, now())
+	result, err := saveSettings(settings, now())
 	if err != nil {
-		return hidePrivateAPIKeys(result), err
+		return adminSettingsViewFromModel(hidePrivateAPIKeys(result)), err
 	}
 	result.Private.Channels = settings.Private.Channels
-	return hidePrivateAPIKeys(result), nil
+	return adminSettingsViewFromModel(hidePrivateAPIKeys(result)), nil
 }
 
-func SaveSettings(settings model.Settings) (model.Settings, error) {
+func SaveSettings(input AdminSettingsInput) (AdminSettingsView, error) {
+	settings := adminSettingsModelFromInput(input)
 	saved, err := repository.GetSettings()
 	if err != nil {
-		return model.Settings{}, err
+		return AdminSettingsView{}, err
 	}
 	saved = normalizeSettings(saved)
 	saved, err = AttachSystemChannels(saved)
 	if err != nil {
-		return model.Settings{}, err
+		return AdminSettingsView{}, err
 	}
 	// 公开配置与站点展示由独立的公开配置模块维护，系统设置保存时只更新私有配置。
 	settings.Public = saved.Public
 	// 渠道只走 SaveAdminChannelSettings / model_channels，通用 SaveSettings 不改渠道。
 	settings.Private.Channels = saved.Private.Channels
 	settings = normalizeSettings(settings)
+	if err := validateAPILogCleanupSetting(settings.Private.APILog.Cleanup); err != nil {
+		return AdminSettingsView{}, err
+	}
 	keepPrivateAPIKeys(&settings, saved)
 	keepPrivateAuthSecrets(&settings, saved)
 	keepPrivateStorageSecrets(&settings, saved)
 	if err := validateEnabledStorageProviderTypes(settings.Private.Storage.Providers); err != nil {
-		return model.Settings{}, err
+		return AdminSettingsView{}, err
 	}
-	result, err := repository.SaveSettings(settings, now())
+	if err := validateAdminStorageSettings(settings.Private.Storage); err != nil {
+		return AdminSettingsView{}, err
+	}
+	result, err := saveSettings(settings, now())
 	if err == nil {
 		RefreshStorageCapacityScheduler()
-		RefreshAILogCleanupScheduler()
+		RefreshAPICallLogCleanupScheduler()
+		if syncErr := syncPlatformStorageLocation(settings.Private.Storage); syncErr != nil {
+			return AdminSettingsView{}, syncErr
+		}
 	}
 	result.Private.Channels = settings.Private.Channels
-	return hidePrivateAPIKeys(result), err
+	return adminSettingsViewFromModel(hidePrivateAPIKeys(result)), err
 }
 
 // AdminTestChannelModel is removed; use TestAdminChannelModel with channel inventory rows.
@@ -276,6 +288,14 @@ func normalizeSettings(settings model.Settings) model.Settings {
 	settings.Private = normalizePrivateSetting(settings.Private)
 	settings.Public = normalizePublicSetting(settings.Public)
 	return settings
+}
+
+func currentNormalizedSettings() (model.Settings, error) {
+	settings, err := repository.GetSettings()
+	if err != nil {
+		return model.Settings{}, err
+	}
+	return normalizeSettings(settings), nil
 }
 
 func normalizePublicSetting(setting model.PublicSetting) model.PublicSetting {
@@ -425,7 +445,7 @@ func normalizePrivateSetting(setting model.PrivateSetting) model.PrivateSetting 
 	if setting.Channels == nil {
 		setting.Channels = []model.ModelChannel{}
 	}
-	setting.AILog = normalizeAILogSetting(setting.AILog)
+	setting.APILog = normalizeAPILogSetting(setting.APILog)
 	setting.Storage = normalizePrivateStorageSetting(setting.Storage)
 	setting.Runtime = normalizeRuntimePolicy(setting.Runtime)
 	setting.Auth.Sms = normalizeSmsAuthSetting(setting.Auth.Sms)
@@ -442,271 +462,22 @@ func hidePrivateAPIKeys(settings model.Settings) model.Settings {
 		settings.Private.Channels[i].UploadAPIKey = ""
 	}
 	for i := range settings.Private.Storage.Providers {
-		settings.Private.Storage.Providers[i].SecretAccessKey = ""
+		provider := &settings.Private.Storage.Providers[i]
+		if provider.SecretError != "" {
+			provider.HasSecretAccessKey = false
+			provider.HasSessionToken = false
+		} else {
+			provider.HasSecretAccessKey = strings.TrimSpace(provider.SecretAccessKey) != ""
+			provider.HasSessionToken = strings.TrimSpace(provider.SessionToken) != ""
+		}
+		provider.SecretAccessKey = ""
+		provider.SessionToken = ""
 	}
 	return hidePrivateSmsSecrets(settings)
 }
 
-func keepPrivateAPIKeys(settings *model.Settings, saved model.Settings) {
-	for i := range settings.Private.Channels {
-		current := &settings.Private.Channels[i]
-		savedChannel, ok := savedChannelByID(current.ID, saved.Private.Channels)
-		if !ok {
-			savedChannel, ok = findSavedChannel(*current, saved.Private.Channels, i)
-		}
-		if !ok {
-			continue
-		}
-		if strings.TrimSpace(current.APIKey) == "" {
-			current.APIKey = savedChannel.APIKey
-		}
-		if strings.TrimSpace(current.UploadAPIKey) == "" {
-			current.UploadAPIKey = savedChannel.UploadAPIKey
-		}
-	}
-}
-
-func savedChannelByID(id string, saved []model.ModelChannel) (model.ModelChannel, bool) {
-	id = strings.TrimSpace(id)
-	if id == "" {
-		return model.ModelChannel{}, false
-	}
-	for _, item := range saved {
-		if item.ID == id {
-			return item, true
-		}
-	}
-	return model.ModelChannel{}, false
-}
-
 func keepPrivateAuthSecrets(settings *model.Settings, saved model.Settings) {
 	keepPrivateSmsSecrets(settings, saved)
-}
-
-func findSavedChannel(channel model.ModelChannel, saved []model.ModelChannel, index int) (model.ModelChannel, bool) {
-	for _, item := range saved {
-		if item.Name == channel.Name && item.BaseURL == channel.BaseURL {
-			return item, true
-		}
-	}
-	if index >= 0 && index < len(saved) {
-		return saved[index], true
-	}
-	return model.ModelChannel{}, false
-}
-
-func SelectModelChannel(modelName string) (model.ModelChannel, error) {
-	return SelectModelChannelForModel(modelName, "", true)
-}
-
-func SelectModelChannelForModel(modelName string, channelID string, publicOnly bool) (model.ModelChannel, error) {
-	_ = publicOnly
-	modelName = strings.TrimSpace(modelName)
-	channelID = strings.TrimSpace(channelID)
-	if channelID != "" {
-		channel, found, err := repository.GetModelChannel(channelID)
-		if err != nil {
-			return model.ModelChannel{}, err
-		}
-		if !found || !channel.Enabled {
-			return model.ModelChannel{}, errors.New("指定模型渠道不可用")
-		}
-		if modelName != "" {
-			row, ok, err := repository.GetChannelModel(channel.ID, modelName)
-			if err != nil {
-				return model.ModelChannel{}, err
-			}
-			if !ok || !row.Enabled {
-				return model.ModelChannel{}, errors.New("指定模型渠道不可用")
-			}
-		}
-		return channel, nil
-	}
-	if modelName == "" {
-		return model.ModelChannel{}, errors.New("缺少模型")
-	}
-	enabled := true
-	rows, err := repository.ListChannelModels(repository.ChannelModelListFilter{Enabled: &enabled})
-	if err != nil {
-		return model.ModelChannel{}, err
-	}
-	for _, row := range rows {
-		if strings.TrimSpace(row.ModelKey) != modelName {
-			continue
-		}
-		channel, found, err := repository.GetModelChannel(row.ChannelID)
-		if err != nil {
-			return model.ModelChannel{}, err
-		}
-		if found && channel.Enabled {
-			return channel, nil
-		}
-	}
-	return model.ModelChannel{}, errors.New("没有可用供应线路")
-}
-
-func HTTPClientForChannel(channel model.ModelChannel) *http.Client {
-	timeout := channel.Timeout
-	if timeout <= 0 {
-		timeout = 600
-	}
-	return &http.Client{Timeout: time.Duration(timeout) * time.Second}
-}
-
-func BuildModelChannelURL(channel model.ModelChannel, path string) string {
-	if IsGeminiChannel(channel) {
-		return BuildGeminiChannelURL(channel, path)
-	}
-	return buildOpenAIModelChannelURL(channel, path)
-}
-
-func buildOpenAIModelChannelURL(channel model.ModelChannel, path string) string {
-	baseURL := normalizeModelChannelBaseURL(channel.BaseURL)
-	lowerBaseURL := strings.ToLower(baseURL)
-	if !strings.HasSuffix(lowerBaseURL, "/v1") && !strings.HasSuffix(lowerBaseURL, "/api/v3") && !strings.HasSuffix(lowerBaseURL, "/api/plan/v3") && !strings.HasSuffix(lowerBaseURL, "/api/paas/v4") {
-		baseURL += "/v1"
-	}
-	return baseURL + path
-}
-
-func normalizeModelChannelBaseURL(baseURL string) string {
-	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
-	parsed, err := url.Parse(baseURL)
-	if err == nil && parsed.Scheme != "" && parsed.Host != "" {
-		path := strings.TrimRight(parsed.Path, "/")
-		lowerPath := strings.ToLower(path)
-		for _, versionPath := range []string{"/api/plan/v3", "/api/paas/v4"} {
-			if index := strings.Index(lowerPath, versionPath); index >= 0 {
-				end := index + len(versionPath)
-				if len(lowerPath) == end || lowerPath[end] == '/' {
-					parsed.Path = path[:end]
-					parsed.RawPath = ""
-					parsed.RawQuery = ""
-					parsed.Fragment = ""
-					return strings.TrimRight(parsed.String(), "/")
-				}
-			}
-		}
-	}
-	return baseURL
-}
-
-func uniqueModelNames(models []string) []string {
-	result := []string{}
-	seen := map[string]bool{}
-	for _, item := range models {
-		name := strings.TrimSpace(item)
-		if name == "" || seen[name] {
-			continue
-		}
-		seen[name] = true
-		result = append(result, name)
-	}
-	return result
-}
-
-func repairDefaultModel(current string, models []string, preferred func(string) bool) string {
-	current = strings.TrimSpace(current)
-	for _, item := range models {
-		if item == current {
-			return current
-		}
-	}
-	if preferred != nil {
-		for _, item := range models {
-			if preferred(item) {
-				return item
-			}
-		}
-	}
-	if len(models) > 0 {
-		return models[0]
-	}
-	return ""
-}
-
-func normalizeModelChannel(channel model.ModelChannel) model.ModelChannel {
-	channel.APIFormat = normalizeChannelAPIFormat(channel.APIFormat)
-	if channel.ID == "" {
-		channel.ID = stableModelChannelID(channel)
-	}
-	if channel.Models == nil {
-		channel.Models = []string{}
-	}
-	if channel.Timeout <= 0 {
-		channel.Timeout = 600
-	}
-	if strings.TrimSpace(channel.RetiredModelsJSON) != "" {
-		var retired []string
-		if err := json.Unmarshal([]byte(channel.RetiredModelsJSON), &retired); err == nil {
-			channel.RetiredModels = retired
-		}
-	}
-	if channel.MediaTransport == nil {
-		channel.MediaTransport = &model.ReferenceMediaTransport{}
-	}
-	return channel
-}
-
-func resolveAdminChannel(index *int, channel model.ModelChannel) (model.ModelChannel, error) {
-	resolved := normalizeModelChannel(channel)
-	if strings.TrimSpace(resolved.APIKey) == "" {
-		saved, err := LoadSystemChannels()
-		if err != nil {
-			return model.ModelChannel{}, err
-		}
-		if index != nil && *index >= 0 && *index < len(saved) {
-			if resolved.APIKey == "" {
-				resolved.APIKey = saved[*index].APIKey
-			}
-			if resolved.BaseURL == "" {
-				resolved.BaseURL = saved[*index].BaseURL
-			}
-			if resolved.Name == "" {
-				resolved.Name = saved[*index].Name
-			}
-		}
-		if resolved.APIKey == "" {
-			if savedChannel, ok := findSavedChannel(resolved, saved, -1); ok {
-				resolved.APIKey = savedChannel.APIKey
-			}
-		}
-	}
-	if strings.TrimSpace(resolved.BaseURL) == "" {
-		return model.ModelChannel{}, safeMessageError{message: "缺少接口地址"}
-	}
-	if strings.TrimSpace(resolved.APIKey) == "" {
-		return model.ModelChannel{}, safeMessageError{message: "缺少 API Key"}
-	}
-	return resolved, nil
-}
-
-
-func readAdminChannelError(body []byte, statusCode int, fallback string) error {
-	var payload struct {
-		Error *struct {
-			Message string `json:"message"`
-		} `json:"error"`
-		Msg string `json:"msg"`
-	}
-	if len(body) > 0 && json.Unmarshal(body, &payload) == nil {
-		if payload.Error != nil && strings.TrimSpace(payload.Error.Message) != "" {
-			return safeMessageError{message: payload.Error.Message}
-		}
-		if strings.TrimSpace(payload.Msg) != "" {
-			return safeMessageError{message: payload.Msg}
-		}
-	}
-	if statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden {
-		return safeMessageError{message: fmt.Sprintf("上游接口鉴权失败（%d），请检查 API Key、套餐权限或模型权限", statusCode)}
-	}
-	if statusCode == http.StatusTooManyRequests {
-		return safeMessageError{message: "上游接口限流或额度不足（429），请稍后重试或检查额度"}
-	}
-	if statusCode > 0 {
-		return safeMessageError{message: fmt.Sprintf("%s：%d", fallback, statusCode)}
-	}
-	return safeMessageError{message: fallback}
 }
 
 type safeMessageError struct {
@@ -719,194 +490,4 @@ func (err safeMessageError) Error() string {
 
 func (err safeMessageError) SafeMessage() string {
 	return err.message
-}
-
-func keepPrivateStorageSecrets(settings *model.Settings, saved model.Settings) {
-	for i := range settings.Private.Storage.Providers {
-		current := &settings.Private.Storage.Providers[i]
-		if strings.TrimSpace(current.SecretAccessKey) != "" && strings.TrimSpace(current.SessionToken) != "" {
-			continue
-		}
-		if provider, ok := findSavedStorageProvider(*current, saved.Private.Storage.Providers, i); ok {
-			if strings.TrimSpace(current.SecretAccessKey) == "" {
-				current.SecretAccessKey = provider.SecretAccessKey
-			}
-			if strings.TrimSpace(current.SessionToken) == "" {
-				current.SessionToken = provider.SessionToken
-			}
-		}
-	}
-}
-
-func findSavedStorageProvider(provider model.StorageProvider, saved []model.StorageProvider, index int) (model.StorageProvider, bool) {
-	for _, item := range saved {
-		if provider.ID != "" && item.ID == provider.ID {
-			return item, true
-		}
-		if item.Type == provider.Type && item.Name == provider.Name && item.Endpoint == provider.Endpoint && item.Bucket == provider.Bucket {
-			return item, true
-		}
-	}
-	if index >= 0 && index < len(saved) && saved[index].Type == provider.Type {
-		return saved[index], true
-	}
-	return model.StorageProvider{}, false
-}
-
-func validateEnabledStorageProviderTypes(providers []model.StorageProvider) error {
-	enabled := 0
-	for _, provider := range providers {
-		if provider.Type != model.StorageProviderTypeS3 {
-			return safeMessageError{message: "仅支持 S3 兼容对象存储"}
-		}
-		if provider.Enabled {
-			enabled++
-		}
-	}
-	if enabled > 1 {
-		return safeMessageError{message: "只能启用一个对象存储配置"}
-	}
-	return nil
-}
-
-func hardCutPrivateStorageProviders(providers []model.StorageProvider) []model.StorageProvider {
-	result := make([]model.StorageProvider, 0, 1)
-	for _, provider := range providers {
-		if provider.Type != model.StorageProviderTypeS3 {
-			continue
-		}
-		if !provider.Enabled {
-			continue
-		}
-		normalized := normalizeStorageProvider(provider)
-		if normalized.ID == "" {
-			normalized.ID = uuid.NewString()
-		}
-		result = append(result, normalized)
-	}
-	return result
-}
-
-func storageEffectiveMode(storage model.PrivateStorageSetting) string {
-	if HasAdminStorageProvider(storage) {
-		return "server_sqlite_s3"
-	}
-	// 影策同构：无云存储时默认本机 Resource / 本地盘，不再卡在 local_indexeddb。
-	return "server_local"
-}
-
-func keepPrivateStorageTestState(next *model.Settings, saved model.Settings) {
-	for i := range next.Private.Storage.Providers {
-		current := next.Private.Storage.Providers[i]
-		if storageProviderTestMatches(current) {
-			continue
-		}
-		if matched, ok := findSavedStorageProvider(current, saved.Private.Storage.Providers, i); ok && storageProviderTestMatches(matched) && storageConnectionLocationDigest(matched) == storageConnectionLocationDigest(current) {
-			current.TestedAt = matched.TestedAt
-			current.TestedDigest = matched.TestedDigest
-			next.Private.Storage.Providers[i] = current
-		}
-	}
-}
-
-func normalizePrivateStorageSetting(setting model.PrivateStorageSetting) model.PrivateStorageSetting {
-	if setting.Mode == "" {
-		setting.Mode = "server_local"
-	}
-	if setting.CapacityLimitBytes <= 0 {
-		setting.CapacityLimitBytes = 9 * 1024 * 1024 * 1024
-	}
-	if setting.LocalOffloadBudgetBytes <= 0 {
-		setting.LocalOffloadBudgetBytes = 10 << 30
-	}
-	if setting.OffloadEnabled == nil {
-		enabled := true
-		setting.OffloadEnabled = &enabled
-	}
-	setting.CapacityCheck = normalizeStorageCapacityCheckSetting(setting.CapacityCheck)
-	setting.ServerPublicBaseURL = strings.TrimRight(strings.TrimSpace(setting.ServerPublicBaseURL), "/")
-	if setting.Providers == nil {
-		setting.Providers = []model.StorageProvider{}
-	}
-	for i := range setting.Providers {
-		setting.Providers[i] = normalizeStorageProvider(setting.Providers[i])
-	}
-	setting.Mode = storageEffectiveMode(setting)
-	return setting
-}
-
-func normalizeStorageCapacityCheckSetting(setting model.StorageCapacityCheckSetting) model.StorageCapacityCheckSetting {
-	if setting.Cron == "" {
-		setting.Cron = "0 */6 * * *"
-	}
-	if setting.Enabled == nil {
-		enabled := false
-		setting.Enabled = &enabled
-	}
-	return setting
-}
-
-func normalizeStorageProvider(provider model.StorageProvider) model.StorageProvider {
-	provider.Name = strings.TrimSpace(provider.Name)
-	provider.Vendor = strings.ToLower(strings.TrimSpace(provider.Vendor))
-	provider.Type = strings.ToLower(strings.TrimSpace(provider.Type))
-	if provider.Type == "" {
-		provider.Type = model.StorageProviderTypeS3
-	}
-	provider.Endpoint = strings.TrimRight(strings.TrimSpace(provider.Endpoint), "/")
-	provider.Bucket = strings.TrimSpace(provider.Bucket)
-	provider.AccessKeyID = strings.TrimSpace(provider.AccessKeyID)
-	provider.PathPrefix = strings.Trim(strings.TrimSpace(provider.PathPrefix), "/")
-	if provider.PathPrefix == "" {
-		provider.PathPrefix = "canvas"
-	}
-	provider.SessionToken = strings.TrimSpace(provider.SessionToken)
-	provider.S3Preset = strings.ToLower(strings.TrimSpace(provider.S3Preset))
-	if provider.S3Preset == "" {
-		provider.S3Preset = "custom"
-	}
-	if provider.Type == model.StorageProviderTypeS3 && provider.Region == "" && provider.Vendor != model.StorageVendorVolcengine && provider.Vendor != model.StorageVendorTencent {
-		provider.Region = "auto"
-	}
-	if provider.Type == model.StorageProviderTypeS3 {
-		provider = applyVendorLocation(provider)
-	}
-	if provider.ID == "" {
-		provider.ID = stableStorageProviderID(provider)
-	}
-	return provider
-}
-
-func stableStorageProviderID(provider model.StorageProvider) string {
-	return "storage-" + providerSecureHash([]string{provider.OwnerUserID, provider.Type, provider.Name, provider.Endpoint, provider.Bucket, provider.PathPrefix})
-}
-
-func stableModelChannelID(channel model.ModelChannel) string {
-	return "channel-" + providerSecureHash([]string{channel.Name, channel.BaseURL})
-}
-
-func providerSecureHash(parts []string) string {
-	sum := sha256.Sum256([]byte(strings.Join(parts, "|")))
-	return hex.EncodeToString(sum[:])[:16]
-}
-
-func publicChannelInfos(channels []model.ModelChannel) []model.PublicModelChannelInfo {
-	result := []model.PublicModelChannelInfo{}
-	for _, channel := range channels {
-		if !channel.Enabled || channel.BaseURL == "" || len(channel.Models) == 0 {
-			continue
-		}
-		models := append([]string{}, channel.Models...)
-		result = append(result, model.PublicModelChannelInfo{
-			ID:        channel.ID,
-			APIFormat: channel.APIFormat,
-			Name:      channel.Name,
-			BaseURL:   channel.BaseURL,
-			Models:    models,
-			Timeout:   channel.Timeout,
-			Enabled:   channel.Enabled,
-			Remark:    channel.Remark,
-		})
-	}
-	return result
 }

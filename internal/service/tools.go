@@ -10,10 +10,10 @@ import (
 )
 
 const (
-	toolScopePublic   = "public"
-	toolScopeFav      = "favorites"
-	toolScopeCustom   = "custom"
-	toolMaxPageSize   = 80
+	toolScopePublic = "public"
+	toolScopeFav    = "favorites"
+	toolScopeCustom = "custom"
+	toolMaxPageSize = 80
 )
 
 // 风格 / 特效 / 运镜 / 九宫格目录类型。当前不灌入内置数据，接功能时用 ListCanvasTools + UpsertBuiltinTools。

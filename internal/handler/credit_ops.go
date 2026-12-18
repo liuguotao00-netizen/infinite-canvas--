@@ -57,7 +57,10 @@ func AdminResolveBillingOrder(w http.ResponseWriter, r *http.Request, id string)
 		Action string `json:"action"`
 		Note   string `json:"note"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&body)
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		Fail(w, "请求参数无效")
+		return
+	}
 	if err := service.ResolveBillingOrder(actor.ID, id, body.Action, body.Note); err != nil {
 		FailError(w, err)
 		return

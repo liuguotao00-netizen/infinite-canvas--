@@ -14,16 +14,13 @@ import (
 	"mfncanvas/internal/repository"
 	"mfncanvas/internal/service/payment"
 	"mfncanvas/internal/service/secret"
-
-	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 type PaymentOrderCreateResult struct {
-	OrderID     string `json:"orderId"`
-	QRCode      string `json:"qrCode"`
+	OrderID      string `json:"orderId"`
+	QRCode       string `json:"qrCode"`
 	CheckoutMode string `json:"checkoutMode,omitempty"`
-	ProviderID  string `json:"providerId,omitempty"`
+	ProviderID   string `json:"providerId,omitempty"`
 }
 
 type CreatePaymentOrderRequest struct {
@@ -150,7 +147,7 @@ func CreatePaymentOrder(userID string, req CreatePaymentOrderRequest) (PaymentOr
 		AmountFen: payFen, Currency: productCurrency,
 		ChargeAmountFen: chargeAmount, ChargeCurrency: settlementCurrency,
 		ExchangeRateMicros: appliedRate, PaymentMethod: method,
-		Status: model.PaymentOrderStatusCreated,
+		Status:     model.PaymentOrderStatusCreated,
 		ProviderID: desc.ID, PluginID: desc.PluginID, PluginVersion: desc.PluginVersion,
 		ConfigVersion: cfgRow.ConfigDigest, ProviderConfigID: cfgRow.ID, ProviderConfigVersion: cfgRow.Version,
 		MerchantOrderNo: merchantNo, ExpiresAt: expiresAt,
@@ -355,112 +352,10 @@ func ListAdminPaymentOrders(q model.Query) (model.PaymentOrderList, error) {
 }
 
 func FulfillPaymentOrder(merchantOrderNo, tradeNo, notifyRaw, paidAt string) error {
-	order, ok, err := repository.GetPaymentOrderByMerchantOrderNo(merchantOrderNo)
-	if err != nil || !ok {
-		return errors.New("订单不存在")
-	}
-	if order.Status == model.PaymentOrderStatusCredited {
-		return nil
-	}
 	if paidAt == "" {
 		paidAt = now()
 	}
-	db, err := repository.DB()
-	if err != nil {
-		return err
-	}
-	return db.Transaction(func(tx *gorm.DB) error {
-		var locked model.PaymentOrder
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("merchant_order_no = ?", merchantOrderNo).First(&locked).Error; err != nil {
-			return err
-		}
-		if locked.Status == model.PaymentOrderStatusCredited {
-			if trade := strings.TrimSpace(tradeNo); trade != "" {
-				existing := strings.TrimSpace(locked.ProviderTradeNo)
-				if existing != "" && existing != trade {
-					return errors.New("支付凭据冲突")
-				}
-			}
-			return nil
-		}
-		if locked.Status == model.PaymentOrderStatusClosed {
-			return nil
-		}
-		if err := repository.ValidatePaymentFulfillOrder(&locked); err != nil {
-			return err
-		}
-		if trade := strings.TrimSpace(tradeNo); trade != "" {
-			var duplicate int64
-			if err := tx.Model(&model.PaymentOrder{}).
-				Where("provider_trade_no = ? AND id <> ?", trade, locked.ID).
-				Count(&duplicate).Error; err != nil {
-				return err
-			}
-			if duplicate > 0 {
-				return errors.New("渠道流水号冲突")
-			}
-		}
-		kind := locked.ProductKind
-		if kind == "" {
-			kind = model.ProductKindCredits
-		}
-		if kind == model.ProductKindMembership {
-			var product model.TopupProduct
-			if err := tx.Where("id = ?", locked.ProductID).First(&product).Error; err != nil {
-				return err
-			}
-			if strings.TrimSpace(locked.ProductSnapshotAt) != "" && product.UpdatedAt != locked.ProductSnapshotAt {
-				return errors.New("会员卡版本已变更，请重新下单")
-			}
-		}
-		switch kind {
-		case model.ProductKindStorage:
-			if err := repository.GrantStorageFromPaymentTx(tx, locked.UserID, locked.StorageBytes, locked.StorageDurationDays, &locked); err != nil {
-				return err
-			}
-		case model.ProductKindMembership:
-			credits := locked.CreditsMicrocredits
-			if credits <= 0 {
-				credits = model.CreditsToMicro(locked.Credits)
-			}
-			if _, _, err := repository.GrantMembershipFromPaymentTx(tx, &locked, credits, paidAt); err != nil {
-				return err
-			}
-		default:
-			totalMicro := locked.CreditsMicrocredits
-			if totalMicro <= 0 {
-				totalMicro = model.CreditsToMicro(locked.Credits)
-			}
-			if err := repository.GrantCreditsTopupFromPaymentTx(tx, &locked, totalMicro); err != nil {
-				return err
-			}
-		}
-		updates := map[string]any{
-			"status":            model.PaymentOrderStatusCredited,
-			"stock_reserved":    false,
-			"provider_trade_no": tradeNo,
-			"notify_raw":        notifyRaw,
-			"paid_at":           paidAt,
-			"credited_at":       paidAt,
-			"updated_at":        paidAt,
-			"last_error":        "",
-		}
-		if locked.MembershipStartsAt != "" {
-			updates["membership_starts_at"] = locked.MembershipStartsAt
-			updates["membership_ends_at"] = locked.MembershipEndsAt
-			updates["membership_group"] = locked.MembershipGroup
-		}
-		res := tx.Model(&model.PaymentOrder{}).
-			Where("id = ? AND status <> ?", locked.ID, model.PaymentOrderStatusCredited).
-			Updates(updates)
-		if res.Error != nil {
-			return res.Error
-		}
-		if res.RowsAffected == 0 {
-			return errors.New("支付订单状态冲突")
-		}
-		return nil
-	})
+	return repository.FulfillPaymentOrder(merchantOrderNo, tradeNo, notifyRaw, paidAt)
 }
 
 func paymentNotifyPaidAt(paidAt time.Time) string {
@@ -566,27 +461,52 @@ func processPaymentNotification(notification *model.PaymentNotification) error {
 	return repository.CompletePaymentNotification(notification.ID)
 }
 
-func UserCreditsSummary(userID string) (map[string]any, error) {
+// UserCreditsSummaryView 用户算力摘要。
+type UserCreditsSummaryView struct {
+	Credits                  float64 `json:"credits"`
+	ExpiringWithin7Days      int64   `json:"expiringWithin7Days"`
+	SignupBonusMicrocredits  int64   `json:"signupBonusMicrocredits"`
+	CheckinBonusMicrocredits int64   `json:"checkinBonusMicrocredits"`
+	CheckedInToday           bool    `json:"checkedInToday"`
+}
+
+func UserCreditsSummary(userID string) (UserCreditsSummaryView, error) {
 	_, ok, err := repository.GetUserByID(userID)
 	if err != nil || !ok {
-		return nil, errors.New("用户不存在")
+		return UserCreditsSummaryView{}, errors.New("用户不存在")
 	}
 	account, _ := repository.GetOrCreateCreditAccount(userID)
 	rewards, _ := PublicCreditRewards(userID)
-	return map[string]any{
-		"credits": repository.AccountAvailableCredits(account), "expiringWithin7Days": 0,
-		"signupBonusMicrocredits": rewards["signupBonusMicrocredits"],
-		"checkinBonusMicrocredits": rewards["checkinBonusMicrocredits"],
-		"checkedInToday": rewards["checkedInToday"],
+	return UserCreditsSummaryView{
+		Credits:                  repository.AccountAvailableCredits(account),
+		ExpiringWithin7Days:      0,
+		SignupBonusMicrocredits:  rewards.SignupBonusMicrocredits,
+		CheckinBonusMicrocredits: rewards.CheckinBonusMicrocredits,
+		CheckedInToday:           rewards.CheckedInToday,
 	}, nil
 }
 
-func ListEnabledPaymentProviders() ([]map[string]any, error) {
+// EnabledPaymentProvider 用户端可选支付渠道。
+type EnabledPaymentProvider struct {
+	ProviderID         string                  `json:"providerId"`
+	PluginID           string                  `json:"pluginId"`
+	Version            string                  `json:"version,omitempty"`
+	Name               string                  `json:"name"`
+	Icon               string                  `json:"icon,omitempty"`
+	CheckoutMode       string                  `json:"checkoutMode,omitempty"`
+	Enabled            bool                    `json:"enabled"`
+	ConfigID           string                  `json:"configId"`
+	CloseAfterMinutes  int                     `json:"closeAfterMinutes"`
+	SettlementCurrency string                  `json:"settlementCurrency"`
+	Methods            []payment.PaymentMethod `json:"methods"`
+}
+
+func ListEnabledPaymentProviders() ([]EnabledPaymentProvider, error) {
 	registry, err := payment.DefaultRegistry()
 	if err != nil {
 		return nil, err
 	}
-	out := make([]map[string]any, 0)
+	out := make([]EnabledPaymentProvider, 0)
 	for _, desc := range registry.Descriptors() {
 		cfg, err := repository.LatestPaymentProviderConfig(desc.ID)
 		if err != nil {
@@ -603,11 +523,11 @@ func ListEnabledPaymentProviders() ([]map[string]any, error) {
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, map[string]any{
-			"providerId": desc.ID, "pluginId": desc.PluginID, "version": desc.PluginVersion,
-			"name": desc.Name, "icon": desc.Icon, "checkoutMode": desc.CheckoutMode,
-			"enabled": true, "configId": cfg.ID, "closeAfterMinutes": cfg.CloseAfterMinutes,
-			"settlementCurrency": payment.SettlementCurrency(values), "methods": methods,
+		out = append(out, EnabledPaymentProvider{
+			ProviderID: desc.ID, PluginID: desc.PluginID, Version: desc.PluginVersion,
+			Name: desc.Name, Icon: desc.Icon, CheckoutMode: desc.CheckoutMode,
+			Enabled: true, ConfigID: cfg.ID, CloseAfterMinutes: cfg.CloseAfterMinutes,
+			SettlementCurrency: payment.SettlementCurrency(values), Methods: methods,
 		})
 	}
 	return out, nil
@@ -756,44 +676,93 @@ func reconcileExpiredPaymentOrders(ctx context.Context) {
 	}
 }
 
-func AdminListPaymentReconciliationRuns(q model.Query) ([]map[string]any, int64, error) {
+// PaymentReconcileRunView 对账批次视图。
+type PaymentReconcileRunView struct {
+	ID             string `json:"id"`
+	ProviderID     string `json:"providerId"`
+	ConfigID       string `json:"configId"`
+	BillDate       string `json:"billDate"`
+	Kind           string `json:"kind"`
+	Status         string `json:"status"`
+	MatchItems     int    `json:"matchItems"`
+	RecoveredItems int    `json:"recoveredItems"`
+	ErrorItems     int    `json:"errorItems"`
+	Scanned        int    `json:"scanned"`
+	Error          string `json:"error"`
+	StartedAt      string `json:"startedAt"`
+	CompletedAt    string `json:"completedAt"`
+	CreatedAt      string `json:"createdAt"`
+}
+
+// PaymentReconcileItemView 对账明细视图。
+type PaymentReconcileItemView struct {
+	ID              string `json:"id"`
+	RunID           string `json:"runId"`
+	ProviderID      string `json:"providerId"`
+	PaymentOrderID  string `json:"paymentOrderId"`
+	MerchantOrderNo string `json:"merchantOrderNo"`
+	Result          string `json:"result"`
+	Detail          string `json:"detail"`
+	CreatedAt       string `json:"createdAt"`
+	ProviderTradeNo string `json:"providerTradeNo"`
+	AmountFen       int64  `json:"amountFen"`
+	Currency        string `json:"currency"`
+}
+
+// PaymentSyncPendingFailure 单笔同步失败项。
+type PaymentSyncPendingFailure struct {
+	ID      string `json:"id"`
+	Message string `json:"message"`
+}
+
+// PaymentSyncPendingResult 待支付订单批量同步结果。
+type PaymentSyncPendingResult struct {
+	Scanned     int                         `json:"scanned"`
+	Synced      int                         `json:"synced"`
+	Paid        int                         `json:"paid"`
+	Closed      int                         `json:"closed"`
+	Failed      []PaymentSyncPendingFailure `json:"failed"`
+	FailedCount int                         `json:"failedCount"`
+}
+
+func marshalPaymentReconciliationRun(row model.PaymentReconciliationRun) PaymentReconcileRunView {
+	return PaymentReconcileRunView{
+		ID: row.ID, ProviderID: row.ProviderID, ConfigID: row.ConfigID, BillDate: row.BillDate,
+		Kind: row.Kind, Status: row.Status,
+		MatchItems: row.MatchItems, RecoveredItems: row.RecoveredItems, ErrorItems: row.Failed,
+		Scanned: row.Scanned, Error: strings.TrimSpace(row.Error),
+		StartedAt: row.StartedAt, CompletedAt: row.CompletedAt, CreatedAt: row.CreatedAt,
+	}
+}
+
+func AdminListPaymentReconciliationRuns(q model.Query) ([]PaymentReconcileRunView, int64, error) {
 	q.Method = "trade_bill"
 	rows, total, err := repository.ListPaymentReconciliationRunsFiltered(q)
 	if err != nil {
 		return nil, 0, err
 	}
-	out := make([]map[string]any, 0, len(rows))
+	out := make([]PaymentReconcileRunView, 0, len(rows))
 	for _, row := range rows {
 		out = append(out, marshalPaymentReconciliationRun(row))
 	}
 	return out, total, nil
 }
 
-func marshalPaymentReconciliationRun(row model.PaymentReconciliationRun) map[string]any {
-	return map[string]any{
-		"id": row.ID, "providerId": row.ProviderID, "configId": row.ConfigID, "billDate": row.BillDate,
-		"kind": row.Kind, "status": row.Status,
-		"matchItems": row.MatchItems, "recoveredItems": row.RecoveredItems, "errorItems": row.Failed,
-		"scanned": row.Scanned, "error": strings.TrimSpace(row.Error),
-		"startedAt": row.StartedAt, "completedAt": row.CompletedAt, "createdAt": row.CreatedAt,
-	}
-}
-
-func AdminPaymentReconciliationDetail(runID, result string) (map[string]any, []map[string]any, error) {
+func AdminPaymentReconciliationDetail(runID, result string) (PaymentReconcileRunView, []PaymentReconcileItemView, error) {
 	runID = strings.TrimSpace(runID)
 	run, err := repository.GetPaymentReconciliationRun(runID)
 	if err != nil {
-		return nil, nil, err
+		return PaymentReconcileRunView{}, nil, err
 	}
 	if run == nil {
-		return nil, nil, paymentUserError(errors.New("对账记录不存在"))
+		return PaymentReconcileRunView{}, nil, paymentUserError(errors.New("对账记录不存在"))
 	}
 	if strings.TrimSpace(run.Kind) != "trade_bill" {
-		return nil, nil, paymentUserError(errors.New("对账记录不存在"))
+		return PaymentReconcileRunView{}, nil, paymentUserError(errors.New("对账记录不存在"))
 	}
 	items, err := repository.ListPaymentReconciliationItemsFiltered(runID, result)
 	if err != nil {
-		return nil, nil, err
+		return PaymentReconcileRunView{}, nil, err
 	}
 	orderIDs := make([]string, 0, len(items))
 	for _, item := range items {
@@ -802,20 +771,20 @@ func AdminPaymentReconciliationDetail(runID, result string) (map[string]any, []m
 		}
 	}
 	orders, _ := repository.MapPaymentOrdersByIDs(orderIDs)
-	views := make([]map[string]any, 0, len(items))
+	views := make([]PaymentReconcileItemView, 0, len(items))
 	for _, item := range items {
-		view := map[string]any{
-			"id": item.ID, "runId": item.RunID, "providerId": item.ProviderID,
-			"paymentOrderId": item.PaymentOrderID, "merchantOrderNo": item.MerchantOrderNo,
-			"result": item.Result, "detail": item.Detail, "createdAt": item.CreatedAt,
+		view := PaymentReconcileItemView{
+			ID: item.ID, RunID: item.RunID, ProviderID: item.ProviderID,
+			PaymentOrderID: item.PaymentOrderID, MerchantOrderNo: item.MerchantOrderNo,
+			Result: item.Result, Detail: item.Detail, CreatedAt: item.CreatedAt,
 		}
 		if order, ok := orders[item.PaymentOrderID]; ok {
-			view["providerTradeNo"] = order.ProviderTradeNo
-			view["amountFen"] = order.ChargeAmountFen
-			view["currency"] = order.ChargeCurrency
-			if view["amountFen"] == int64(0) {
-				view["amountFen"] = order.AmountFen
-				view["currency"] = order.Currency
+			view.ProviderTradeNo = order.ProviderTradeNo
+			view.AmountFen = order.ChargeAmountFen
+			view.Currency = order.ChargeCurrency
+			if view.AmountFen == 0 {
+				view.AmountFen = order.AmountFen
+				view.Currency = order.Currency
 			}
 		}
 		views = append(views, view)
@@ -823,39 +792,31 @@ func AdminPaymentReconciliationDetail(runID, result string) (map[string]any, []m
 	return marshalPaymentReconciliationRun(*run), views, nil
 }
 
-func AdminSyncPendingPaymentOrders(limit int) (map[string]any, error) {
+func AdminSyncPendingPaymentOrders(limit int) (PaymentSyncPendingResult, error) {
 	if limit <= 0 || limit > 100 {
 		limit = 50
 	}
 	orders, err := repository.ListPendingPaymentOrders(limit)
 	if err != nil {
-		return nil, err
+		return PaymentSyncPendingResult{}, err
 	}
-	synced := 0
-	paid := 0
-	closed := 0
-	failed := []map[string]string{}
+	result := PaymentSyncPendingResult{Failed: []PaymentSyncPendingFailure{}}
 	for _, order := range orders {
 		before := order.Status
 		next, syncErr := AdminSyncPaymentOrder(order.ID)
 		if syncErr != nil {
-			failed = append(failed, map[string]string{"id": order.ID, "message": syncErr.Error()})
+			result.Failed = append(result.Failed, PaymentSyncPendingFailure{ID: order.ID, Message: syncErr.Error()})
 			continue
 		}
-		synced++
+		result.Synced++
 		switch {
 		case next.Status == model.PaymentOrderStatusCredited && before != model.PaymentOrderStatusCredited:
-			paid++
+			result.Paid++
 		case next.Status == model.PaymentOrderStatusClosed && before != model.PaymentOrderStatusClosed:
-			closed++
+			result.Closed++
 		}
 	}
-	return map[string]any{
-		"scanned":     len(orders),
-		"synced":      synced,
-		"paid":        paid,
-		"closed":      closed,
-		"failed":      failed,
-		"failedCount": len(failed),
-	}, nil
+	result.Scanned = len(orders)
+	result.FailedCount = len(result.Failed)
+	return result, nil
 }

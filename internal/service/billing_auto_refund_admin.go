@@ -3,6 +3,7 @@ package service
 import (
 	"mfncanvas/internal/model"
 	"mfncanvas/internal/repository"
+	"mfncanvas/internal/service/audit"
 )
 
 func AdminBillingAutoRefundSetting(actor model.AuthUser) (model.BillingAutoRefundSetting, error) {
@@ -23,7 +24,7 @@ func UpdateAdminBillingAutoRefundSetting(actor model.AuthUser, enabled bool) (mo
 	if enabled {
 		summary = "开启冻结积分自动退回"
 	}
-	_ = AppendAdminAudit(actor.ID, "billing_auto_refund.update", "system_setting", string(model.SettingKeyBillingAutoRefund), summary, map[string]any{"enabled": enabled})
+	_ = audit.AppendAdminAudit(actor.ID, "billing_auto_refund.update", "system_setting", string(model.SettingKeyBillingAutoRefund), summary, map[string]any{"enabled": enabled})
 	if enabled {
 		RunBillingAutoRefundNow()
 	}

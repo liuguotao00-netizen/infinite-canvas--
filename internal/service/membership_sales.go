@@ -2,6 +2,7 @@ package service
 
 import (
 	"errors"
+	"mfncanvas/internal/service/audit"
 	"strings"
 	"time"
 
@@ -9,15 +10,27 @@ import (
 	"mfncanvas/internal/repository"
 )
 
-func GetMembershipStatus(actor model.AuthUser) (map[string]any, error) {
+// MembershipStatusView 用户端会员状态视图。
+type MembershipStatusView struct {
+	SalesEnabled        bool                     `json:"salesEnabled"`
+	StorageSalesEnabled bool                     `json:"storageSalesEnabled"`
+	BaseGroup           string                   `json:"baseGroup"`
+	EffectiveGroup      string                   `json:"effectiveGroup"`
+	EndsAt              string                   `json:"endsAt"`
+	Periods             []model.MembershipPeriod `json:"periods"`
+	Cards               []model.MembershipCard   `json:"cards"`
+	AllCards            []model.MembershipCard   `json:"allCards"`
+}
+
+func GetMembershipStatus(actor model.AuthUser) (MembershipStatusView, error) {
 	settings, err := repository.GetSettings()
 	if err != nil {
-		return nil, err
+		return MembershipStatusView{}, err
 	}
 	payment := normalizePrivatePaymentSetting(settings.Private.Payment)
 	user, ok, err := repository.GetUserByID(actor.ID)
 	if err != nil {
-		return nil, err
+		return MembershipStatusView{}, err
 	}
 	baseGroup := model.DefaultUserGroupCode
 	periods := []model.MembershipPeriod{}
@@ -38,15 +51,15 @@ func GetMembershipStatus(actor model.AuthUser) (map[string]any, error) {
 			cards = append(cards, card)
 		}
 	}
-	return map[string]any{
-		"salesEnabled":         payment.Membership.SalesEnabled,
-		"storageSalesEnabled":  payment.Storage.SalesEnabled,
-		"baseGroup":            baseGroup,
-		"effectiveGroup":       effective,
-		"endsAt":               endsAt,
-		"periods":              periods,
-		"cards":                cards,
-		"allCards":             allCards,
+	return MembershipStatusView{
+		SalesEnabled:        payment.Membership.SalesEnabled,
+		StorageSalesEnabled: payment.Storage.SalesEnabled,
+		BaseGroup:           baseGroup,
+		EffectiveGroup:      effective,
+		EndsAt:              endsAt,
+		Periods:             periods,
+		Cards:               cards,
+		AllCards:            allCards,
 	}, nil
 }
 
@@ -61,10 +74,10 @@ func AdminSaveMembershipSales(actor model.AuthUser, enabled bool) (model.Members
 	settings = normalizeSettings(settings)
 	settings.Private.Payment.Membership.SalesEnabled = enabled
 	settings.Private.Payment.Membership = normalizeMembershipSalesSetting(settings.Private.Payment.Membership)
-	if _, err := repository.SaveSettings(settings, now()); err != nil {
+	if _, err := saveSettings(settings, now()); err != nil {
 		return model.MembershipSalesSetting{}, err
 	}
-	_ = AppendAdminAudit(actor.ID, "membership.sales", "membership", "sales", "更新会员销售开关", map[string]any{"enabled": enabled})
+	_ = audit.AppendAdminAudit(actor.ID, "membership.sales", "membership", "sales", "更新会员销售开关", map[string]any{"enabled": enabled})
 	return settings.Private.Payment.Membership, nil
 }
 
@@ -78,10 +91,10 @@ func AdminSaveStorageSales(actor model.AuthUser, enabled bool) (model.StorageSal
 	}
 	settings = normalizeSettings(settings)
 	settings.Private.Payment.Storage.SalesEnabled = enabled
-	if _, err := repository.SaveSettings(settings, now()); err != nil {
+	if _, err := saveSettings(settings, now()); err != nil {
 		return model.StorageSalesSetting{}, err
 	}
-	_ = AppendAdminAudit(actor.ID, "storage.sales", "storage", "sales", "更新存储销售开关", map[string]any{"enabled": enabled})
+	_ = audit.AppendAdminAudit(actor.ID, "storage.sales", "storage", "sales", "更新存储销售开关", map[string]any{"enabled": enabled})
 	return settings.Private.Payment.Storage, nil
 }
 
@@ -151,7 +164,7 @@ func AdminSaveMembershipCard(actor model.AuthUser, term string, card model.Membe
 	if err := repository.SaveTopupProduct(item); err != nil {
 		return model.MembershipCard{}, err
 	}
-	_ = AppendAdminAudit(actor.ID, "membership.card.save", "topup_product", item.ID, "保存会员卡", map[string]any{"term": term, "group": groupCode})
+	_ = audit.AppendAdminAudit(actor.ID, "membership.card.save", "topup_product", item.ID, "保存会员卡", map[string]any{"term": term, "group": groupCode})
 	return membershipCardFromProduct(*item), nil
 }
 
@@ -201,4 +214,3 @@ func membershipCardsFromProducts() []model.MembershipCard {
 	}
 	return out
 }
-

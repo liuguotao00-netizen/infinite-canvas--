@@ -62,5 +62,5 @@ func AdminDeleteTopupProduct(w http.ResponseWriter, r *http.Request, id string) 
 		FailError(w, err)
 		return
 	}
-	OK(w, map[string]any{"ok": true})
+	OK(w, okResponse{OK: true})
 }

@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
-	"strconv"
 
 	"mfncanvas/internal/model"
 	"mfncanvas/internal/service"
@@ -69,7 +68,7 @@ func AdminBillingAutoRefundSetting(w http.ResponseWriter, r *http.Request) {
 		FailError(w, err)
 		return
 	}
-	OK(w, map[string]any{"setting": setting})
+	OK(w, billingAutoRefundSettingResponse{Setting: setting})
 }
 
 func AdminSaveBillingAutoRefundSetting(w http.ResponseWriter, r *http.Request) {
@@ -99,23 +98,5 @@ func AdminSaveBillingAutoRefundSetting(w http.ResponseWriter, r *http.Request) {
 		FailError(w, err)
 		return
 	}
-	OK(w, map[string]any{"setting": setting})
-}
-
-func AdminFinanceKPI(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		FailWithStatus(w, http.StatusMethodNotAllowed, "方法不允许")
-		return
-	}
-	if _, ok := service.UserFromContext(r.Context()); !ok {
-		Fail(w, "未登录或权限不足")
-		return
-	}
-	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	kpi, err := service.AdminFinanceKPI(limit)
-	if err != nil {
-		FailError(w, err)
-		return
-	}
-	OK(w, kpi)
+	OK(w, billingAutoRefundSettingResponse{Setting: setting})
 }

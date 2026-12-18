@@ -14,14 +14,14 @@ import (
 )
 
 type CreateBannerAnnouncementRequest struct {
-	Title      string                `json:"title"`
+	Title      string                 `json:"title"`
 	TitleRuns  []model.BannerTitleRun `json:"titleRuns"`
-	NoticeType string                `json:"noticeType"`
-	Link       string                `json:"link"`
-	Status     string                `json:"status"`
-	SortOrder  int                   `json:"sortOrder"`
-	StartsAt   *time.Time            `json:"startsAt"`
-	EndsAt     *time.Time            `json:"endsAt"`
+	NoticeType string                 `json:"noticeType"`
+	Link       string                 `json:"link"`
+	Status     string                 `json:"status"`
+	SortOrder  int                    `json:"sortOrder"`
+	StartsAt   *time.Time             `json:"startsAt"`
+	EndsAt     *time.Time             `json:"endsAt"`
 }
 
 type UpdateBannerAnnouncementRequest = CreateBannerAnnouncementRequest

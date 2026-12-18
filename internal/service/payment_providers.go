@@ -16,21 +16,21 @@ import (
 )
 
 type AdminPaymentProviderView struct {
-	ID                string               `json:"id"`
-	PluginID          string               `json:"pluginId"`
-	Name              string               `json:"name"`
-	Icon              string               `json:"icon"`
-	CheckoutMode      string               `json:"checkoutMode"`
-	Enabled           bool                 `json:"enabled"`
-	Configured        bool                 `json:"configured"`
-	CloseAfterMinutes int                  `json:"closeAfterMinutes"`
-	ConfigID          string               `json:"configId,omitempty"`
-	Version           int64                `json:"version"`
-	NotifyURL         string               `json:"notifyUrl,omitempty"`
-	Values            map[string]string    `json:"values"`
-	SecretConfigured  map[string]bool      `json:"secretConfigured"`
+	ID                string                `json:"id"`
+	PluginID          string                `json:"pluginId"`
+	Name              string                `json:"name"`
+	Icon              string                `json:"icon"`
+	CheckoutMode      string                `json:"checkoutMode"`
+	Enabled           bool                  `json:"enabled"`
+	Configured        bool                  `json:"configured"`
+	CloseAfterMinutes int                   `json:"closeAfterMinutes"`
+	ConfigID          string                `json:"configId,omitempty"`
+	Version           int64                 `json:"version"`
+	NotifyURL         string                `json:"notifyUrl,omitempty"`
+	Values            map[string]string     `json:"values"`
+	SecretConfigured  map[string]bool       `json:"secretConfigured"`
 	ConfigFields      []payment.ConfigField `json:"configFields"`
-	UpdatedAt         string               `json:"updatedAt,omitempty"`
+	UpdatedAt         string                `json:"updatedAt,omitempty"`
 }
 
 type UpdatePaymentProviderConfigRequest struct {

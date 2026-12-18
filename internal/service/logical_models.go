@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"mfncanvas/internal/service/audit"
 	"regexp"
 	"strings"
 	"time"
@@ -327,7 +328,7 @@ func SaveAdminLogicalModel(actor model.AuthUser, id string, req LogicalModelRequ
 	}
 	invalidateRouteCatalog()
 	// 模型、版本和路由属于后台关键配置，保存成功却缺失审计记录不能静默返回成功。
-	if err := AppendAdminAudit(actor.ID, map[bool]string{true: "logical_model.create", false: "logical_model.update"}[creating], "logical_model", item.ID, "保存前台模型及供应线路", map[string]any{"revisionId": revision.ID, "routeCount": len(routes)}); err != nil {
+	if err := audit.AppendAdminAudit(actor.ID, map[bool]string{true: "logical_model.create", false: "logical_model.update"}[creating], "logical_model", item.ID, "保存前台模型及供应线路", map[string]any{"revisionId": revision.ID, "routeCount": len(routes)}); err != nil {
 		return nil, err
 	}
 	graph, err := repository.LoadLogicalModelGraph(item.ID, true)
@@ -375,7 +376,7 @@ func DeleteAdminLogicalModel(actor model.AuthUser, id string) error {
 		}
 		return err
 	}
-	_ = AppendAdminAudit(actor.ID, "logical_model.archive", "logical_model", item.ID, "归档前台模型", map[string]any{"code": item.Code, "name": item.Name})
+	_ = audit.AppendAdminAudit(actor.ID, "logical_model.archive", "logical_model", item.ID, "归档前台模型", map[string]any{"code": item.Code, "name": item.Name})
 	invalidateRouteCatalog()
 	return nil
 }

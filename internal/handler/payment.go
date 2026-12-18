@@ -23,7 +23,10 @@ func CreatePaymentOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var request createPaymentOrderRequest
-	_ = json.NewDecoder(r.Body).Decode(&request)
+	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+		Fail(w, "请求参数无效")
+		return
+	}
 	request.ProductID = strings.TrimSpace(request.ProductID)
 	request.ProviderID = strings.TrimSpace(request.ProviderID)
 	request.IdempotencyKey = strings.TrimSpace(request.IdempotencyKey)
@@ -146,7 +149,6 @@ func AdminPaymentOrders(w http.ResponseWriter, r *http.Request) {
 	OK(w, result)
 }
 
-
 func AdminPaymentProviders(w http.ResponseWriter, r *http.Request) {
 	result, err := service.AdminPaymentProviders()
 	if err != nil {
@@ -219,7 +221,7 @@ func AdminPaymentReconciliationRuns(w http.ResponseWriter, r *http.Request) {
 		FailError(w, err)
 		return
 	}
-	OK(w, map[string]any{"runs": runs, "total": total, "page": q.Page, "pageSize": q.PageSize})
+	OK(w, paymentReconciliationRunsResponse{Runs: runs, Total: total, Page: q.Page, PageSize: q.PageSize})
 }
 
 func AdminPaymentReconciliationItems(w http.ResponseWriter, r *http.Request, runID string) {
@@ -228,7 +230,7 @@ func AdminPaymentReconciliationItems(w http.ResponseWriter, r *http.Request, run
 		FailError(w, err)
 		return
 	}
-	OK(w, map[string]any{"run": run, "items": items, "total": len(items)})
+	OK(w, paymentReconciliationItemsResponse{Run: run, Items: items, Total: len(items)})
 }
 
 func AdminSyncPaymentOrder(w http.ResponseWriter, r *http.Request, orderID string) {

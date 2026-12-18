@@ -109,7 +109,7 @@ func DeleteTask(w http.ResponseWriter, r *http.Request, id string) {
 		FailError(w, err)
 		return
 	}
-	OK(w, map[string]any{"deleted": true})
+	OK(w, deletedResponse{Deleted: true})
 }
 
 func RecoverTaskMedia(w http.ResponseWriter, r *http.Request, id string) {
@@ -127,7 +127,7 @@ func RecoverTaskMedia(w http.ResponseWriter, r *http.Request, id string) {
 		FailError(w, err)
 		return
 	}
-	OK(w, map[string]any{"task": service.TaskSummaryForOutput(task)})
+	OK(w, taskResponse{Task: service.TaskSummaryForOutput(task)})
 }
 
 func CancelTask(w http.ResponseWriter, r *http.Request, id string) {
@@ -144,5 +144,5 @@ func CancelTask(w http.ResponseWriter, r *http.Request, id string) {
 		FailError(w, err)
 		return
 	}
-	OK(w, map[string]any{"ok": true})
+	OK(w, okResponse{OK: true})
 }

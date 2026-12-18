@@ -3,6 +3,7 @@ package service
 import (
 	"encoding/json"
 	"errors"
+	"mfncanvas/internal/service/audit"
 	"regexp"
 	"strings"
 	"time"
@@ -30,29 +31,34 @@ type UserGroupRequest struct {
 
 type UserGroupView struct {
 	model.UserGroup
-	IsDefault      bool                            `json:"isDefault"`
-	ChannelIDs     []string                        `json:"channelIds"`
-	ModelOverrides []model.UserGroupModelOverride  `json:"modelOverrides"`
-	UserCount      int64                           `json:"userCount"`
+	IsDefault      bool                           `json:"isDefault"`
+	ChannelIDs     []string                       `json:"channelIds"`
+	ModelOverrides []model.UserGroupModelOverride `json:"modelOverrides"`
+	UserCount      int64                          `json:"userCount"`
 }
 
-func ListUserGroups(actor model.AuthUser) (map[string]any, error) {
+// UserGroupListView 管理端用户组列表。
+type UserGroupListView struct {
+	Groups []UserGroupView `json:"groups"`
+}
+
+func ListUserGroups(actor model.AuthUser) (UserGroupListView, error) {
 	if err := requireAdminAuth(actor); err != nil {
-		return nil, err
+		return UserGroupListView{}, err
 	}
 	groups, err := repository.ListUserGroups()
 	if err != nil {
-		return nil, err
+		return UserGroupListView{}, err
 	}
 	views := make([]UserGroupView, 0, len(groups))
 	for _, g := range groups {
 		view, err := toUserGroupView(g)
 		if err != nil {
-			return nil, err
+			return UserGroupListView{}, err
 		}
 		views = append(views, view)
 	}
-	return map[string]any{"groups": views}, nil
+	return UserGroupListView{Groups: views}, nil
 }
 
 func CreateUserGroup(actor model.AuthUser, req UserGroupRequest) (*UserGroupView, error) {
@@ -67,8 +73,8 @@ func CreateUserGroup(actor model.AuthUser, req UserGroupRequest) (*UserGroupView
 	group := model.UserGroup{
 		ID: newID("ug"), Code: strings.TrimSpace(req.Code), Name: strings.TrimSpace(req.Name),
 		Description: truncateRunes(strings.TrimSpace(req.Description), 500),
-		BadgeLabel: truncateRunes(strings.TrimSpace(req.BadgeLabel), 16),
-		BadgeStyle: normalizeBadgeStyle(req.BadgeStyle), SortOrder: req.SortOrder,
+		BadgeLabel:  truncateRunes(strings.TrimSpace(req.BadgeLabel), 16),
+		BadgeStyle:  normalizeBadgeStyle(req.BadgeStyle), SortOrder: req.SortOrder,
 		RatioBasisPoints: req.RatioBasisPoints, PointsPerUSDMicrocredits: req.PointsPerUSDMicrocredits,
 		PointsPerCNYMicrocredits: req.PointsPerCNYMicrocredits, AllChannels: req.AllChannels,
 		ModelOverridesJSON: string(overrides), CreatedAt: now, UpdatedAt: now,
@@ -76,7 +82,7 @@ func CreateUserGroup(actor model.AuthUser, req UserGroupRequest) (*UserGroupView
 	if err := repository.CreateUserGroup(&group, req.ChannelIDs); err != nil {
 		return nil, err
 	}
-	_ = AppendAdminAudit(actor.ID, "user_group.create", "user_group", group.ID, "创建用户组", map[string]any{"code": group.Code})
+	_ = audit.AppendAdminAudit(actor.ID, "user_group.create", "user_group", group.ID, "创建用户组", map[string]any{"code": group.Code})
 	view, err := toUserGroupView(group)
 	return &view, err
 }
@@ -108,7 +114,7 @@ func UpdateUserGroup(actor model.AuthUser, id string, req UserGroupRequest) (*Us
 	if err := repository.UpdateUserGroup(group, req.ChannelIDs); err != nil {
 		return nil, err
 	}
-	_ = AppendAdminAudit(actor.ID, "user_group.update", "user_group", group.ID, "更新用户组", map[string]any{"code": group.Code})
+	_ = audit.AppendAdminAudit(actor.ID, "user_group.update", "user_group", group.ID, "更新用户组", map[string]any{"code": group.Code})
 	view, err := toUserGroupView(*group)
 	return &view, err
 }
@@ -144,7 +150,7 @@ func DeleteUserGroup(actor model.AuthUser, id string) error {
 	if err := repository.DeleteUserGroup(id); err != nil {
 		return err
 	}
-	_ = AppendAdminAudit(actor.ID, "user_group.delete", "user_group", id, "删除用户组", map[string]any{"code": group.Code})
+	_ = audit.AppendAdminAudit(actor.ID, "user_group.delete", "user_group", id, "删除用户组", map[string]any{"code": group.Code})
 	return nil
 }
 
@@ -167,9 +173,15 @@ func EffectiveUserGroupCode(user model.User, now time.Time) (string, string) {
 	return code, endsAt
 }
 
-func AdminSetUserGroup(actor model.AuthUser, userID, groupCode string) (map[string]any, error) {
+// AdminSetUserGroupResult 设置用户组结果。
+type AdminSetUserGroupResult struct {
+	UserID    string `json:"userId"`
+	GroupCode string `json:"groupCode"`
+}
+
+func AdminSetUserGroup(actor model.AuthUser, userID, groupCode string) (AdminSetUserGroupResult, error) {
 	if err := requireAdminAuth(actor); err != nil {
-		return nil, err
+		return AdminSetUserGroupResult{}, err
 	}
 	code := strings.TrimSpace(groupCode)
 	if code == "" {
@@ -177,23 +189,23 @@ func AdminSetUserGroup(actor model.AuthUser, userID, groupCode string) (map[stri
 	}
 	group, err := repository.GetUserGroupByCode(code)
 	if err != nil {
-		return nil, err
+		return AdminSetUserGroupResult{}, err
 	}
 	if group == nil {
-		return nil, errors.New("用户组不存在")
+		return AdminSetUserGroupResult{}, errors.New("用户组不存在")
 	}
 	user, ok, err := repository.GetUserByID(strings.TrimSpace(userID))
 	if err != nil {
-		return nil, err
+		return AdminSetUserGroupResult{}, err
 	}
 	if !ok {
-		return nil, errors.New("用户不存在")
+		return AdminSetUserGroupResult{}, errors.New("用户不存在")
 	}
 	if err := repository.UpdateUserGroupCode(user.ID, group.Code); err != nil {
-		return nil, err
+		return AdminSetUserGroupResult{}, err
 	}
-	_ = AppendAdminAudit(actor.ID, "user.set_group", "user", user.ID, "设置用户组", map[string]any{"groupCode": group.Code})
-	return map[string]any{"userId": user.ID, "groupCode": group.Code}, nil
+	_ = audit.AppendAdminAudit(actor.ID, "user.set_group", "user", user.ID, "设置用户组", map[string]any{"groupCode": group.Code})
+	return AdminSetUserGroupResult{UserID: user.ID, GroupCode: group.Code}, nil
 }
 
 func PublicUserGroupFor(user model.User) model.PublicUserGroup {

@@ -69,5 +69,5 @@ func AdminDeleteUserGroup(w http.ResponseWriter, r *http.Request, id string) {
 		FailError(w, err)
 		return
 	}
-	OK(w, map[string]bool{"deleted": true})
+	OK(w, deletedResponse{Deleted: true})
 }

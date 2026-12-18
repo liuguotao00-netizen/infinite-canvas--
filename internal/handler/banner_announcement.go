@@ -13,7 +13,7 @@ func ActiveBannerAnnouncements(w http.ResponseWriter, r *http.Request) {
 		FailError(w, err)
 		return
 	}
-	OK(w, map[string]any{"banners": banners})
+	OK(w, bannersResponse{Banners: banners})
 }
 
 func AdminBannerAnnouncements(w http.ResponseWriter, r *http.Request) {
@@ -45,7 +45,7 @@ func AdminCreateBannerAnnouncement(w http.ResponseWriter, r *http.Request) {
 		FailError(w, err)
 		return
 	}
-	OK(w, map[string]any{"banner": banner})
+	OK(w, bannerResponse{Banner: banner})
 }
 
 func AdminUpdateBannerAnnouncement(w http.ResponseWriter, r *http.Request, id string) {
@@ -64,7 +64,7 @@ func AdminUpdateBannerAnnouncement(w http.ResponseWriter, r *http.Request, id st
 		FailError(w, err)
 		return
 	}
-	OK(w, map[string]any{"banner": banner})
+	OK(w, bannerResponse{Banner: banner})
 }
 
 func AdminDeleteBannerAnnouncement(w http.ResponseWriter, r *http.Request, id string) {
@@ -76,5 +76,5 @@ func AdminDeleteBannerAnnouncement(w http.ResponseWriter, r *http.Request, id st
 		FailError(w, err)
 		return
 	}
-	OK(w, map[string]bool{"ok": true})
+	OK(w, okResponse{OK: true})
 }

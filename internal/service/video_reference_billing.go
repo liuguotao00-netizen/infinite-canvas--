@@ -153,4 +153,3 @@ func applyReferenceVideoModelTierPrices(tier *model.ModelPriceTier, billingMode 
 	}
 	return &priced
 }
-
