@@ -1,19 +1,18 @@
 "use client";
+import { readAccessToken } from "@/lib/auth-token";
 
 /**
  * 本机暂存媒体重传（对齐影策 user-data-sync-media）：
  * 用本地 storageKey 作 X-Idempotency-Key，成功后返回 resource: 引用。
  */
-import localforage from "localforage";
-
 import { getActiveUserScope, isScopedIdbKey } from "@/lib/user-scope";
-import { resourceFileUrl, resourceIdFromStorageKey } from "@/services/api/resources";
+import { getResourceBlob, isResourceUrl, resourceFileUrl, resourceIdFromStorageKey } from "@/services/api/resources";
 import { uploadBlobViaServer } from "@/services/chunk-upload";
 import { probeUploadMediaMeta } from "@/services/file-storage";
-import { useUserStore } from "@/stores/use-user-store";
+import { collectLocalMediaKeys, imageBlobStore, isLocalMediaStorageKey, isPermanentUploadError, mediaBlobStore } from "@/services/media-store";
 
-const imageStore = localforage.createInstance({ name: "mfncanvas", storeName: "image_files" });
-const mediaStore = localforage.createInstance({ name: "mfncanvas", storeName: "media_files" });
+const imageStore = imageBlobStore;
+const mediaStore = mediaBlobStore;
 
 const BACKOFF_MS = [2000, 4000, 8000, 16000, 30000];
 
@@ -22,13 +21,10 @@ let retryAttempt = 0;
 let retryTimer: ReturnType<typeof setTimeout> | null = null;
 let installed = false;
 
-export function isLocalMediaStorageKey(key: string) {
-    return /^(image|file|video|audio|asset-media):/.test(key) && !key.startsWith("resource:");
-}
-
+export { isLocalMediaStorageKey };
 export async function uploadLocalStorageKey(storageKey: string): Promise<{ storageKey: string; url: string } | null> {
     if (!isLocalMediaStorageKey(storageKey)) return null;
-    const token = useUserStore.getState().token;
+    const token = readAccessToken();
     if (!token) return null;
     const blob = (await imageStore.getItem<Blob>(storageKey)) || (await mediaStore.getItem<Blob>(storageKey));
     if (!blob) return null;
@@ -36,20 +32,6 @@ export async function uploadLocalStorageKey(storageKey: string): Promise<{ stora
     const meta = await probeUploadMediaMeta(blob);
     const uploaded = await uploadBlobViaServer(blob, filename, token, { ...meta, idempotencyKey: storageKey });
     return { storageKey: uploaded.storageKey, url: uploaded.url };
-}
-
-export function collectLocalMediaKeys(value: unknown, keys = new Set<string>()) {
-    if (typeof value === "string") {
-        if (isLocalMediaStorageKey(value)) keys.add(value);
-        return keys;
-    }
-    if (!value || typeof value !== "object") return keys;
-    if ("storageKey" in value && typeof (value as { storageKey?: string }).storageKey === "string") {
-        const key = (value as { storageKey: string }).storageKey;
-        if (isLocalMediaStorageKey(key)) keys.add(key);
-    }
-    Object.values(value).forEach((item) => (Array.isArray(item) ? item.forEach((child) => collectLocalMediaKeys(child, keys)) : collectLocalMediaKeys(item, keys)));
-    return keys;
 }
 
 export async function ensureRemoteResourceReferences<T>(payload: T, onUploaded?: (localKey: string, remote: { storageKey: string; url: string }) => void): Promise<T> {
@@ -65,7 +47,7 @@ export async function ensureRemoteResourceReferences<T>(payload: T, onUploaded?:
             }
         } catch (error) {
             const message = error instanceof Error ? error.message : "";
-            if (/登录|权限|未启用|超限|过大|只读|配额|禁止|无权/.test(message)) throw error;
+            if (isPermanentUploadError(error)) throw error;
             schedulePendingMediaRetry();
         }
     }
@@ -122,7 +104,7 @@ async function flushPendingLocalBlobs() {
             await uploadLocalStorageKey(key);
         } catch (error) {
             const message = error instanceof Error ? error.message : "";
-            if (/登录|权限|未启用|超限|过大|只读|配额|禁止|无权/.test(message)) return;
+            if (isPermanentUploadError(error)) return;
             throw error;
         }
     }
@@ -162,6 +144,37 @@ export function installPendingMediaSync() {
         schedulePendingMediaRetry();
     });
     schedulePendingMediaRetry();
+}
+
+export async function restoreRemoteTextNodeContents<T>(value: T): Promise<T> {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+    const record = value as Record<string, unknown>;
+    if (!Array.isArray(record.nodes)) return value;
+    const nodes = await Promise.all(
+        record.nodes.map(async (item) => {
+            if (!item || typeof item !== "object" || Array.isArray(item)) return item;
+            const node = item as Record<string, unknown>;
+            if (node.type !== "text") return item;
+            const metadata = node.metadata;
+            if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) return item;
+            const nextMetadata = { ...(metadata as Record<string, unknown>) };
+            const storageKey = typeof nextMetadata.storageKey === "string" ? nextMetadata.storageKey : "";
+            const content = typeof nextMetadata.content === "string" ? nextMetadata.content : "";
+            if (!resourceIdFromStorageKey(storageKey) || !isResourceUrl(content)) return item;
+            const prompt = typeof nextMetadata.prompt === "string" ? nextMetadata.prompt : "";
+            let restored = prompt && !isResourceUrl(prompt) ? prompt : "";
+            if (!restored) {
+                try {
+                    restored = (await (await getResourceBlob(storageKey))?.text()) || "";
+                } catch {
+                    restored = "";
+                }
+            }
+            if (!restored) return item;
+            return { ...node, metadata: { ...nextMetadata, content: restored, ...(prompt && !isResourceUrl(prompt) ? {} : { prompt: restored }) } };
+        }),
+    );
+    return { ...record, nodes } as T;
 }
 
 export function resetPendingMediaSync() {

@@ -1,4 +1,4 @@
-import type { Asset, AssetKind, AssetStatus, AudioAsset, ImageAsset, TextAsset, VideoAsset } from "@/stores/use-asset-store";
+import type { Asset, AssetKind, AssetStatus, AudioAsset, ImageAsset, TextAsset, VideoAsset } from "@/types/asset";
 import { sanitizeAssetGenerationInfo } from "@/lib/asset-generation";
 
 const ASSET_KINDS: readonly AssetKind[] = ["text", "image", "video", "audio"];

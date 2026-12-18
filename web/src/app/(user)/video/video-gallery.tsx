@@ -4,12 +4,13 @@ import { AlertCircle, CheckSquare, ChevronDown, ChevronUp, Copy, Download, Folde
 import { useState, type ReactNode } from "react";
 import { Button, Checkbox, Empty, Modal, Tag, Typography } from "antd";
 import { resourceStorageLabel, resourceStorageTagColor, resourceStorageTitle } from "@/lib/canvas/resource-storage-status";
+import { ResourceImage, ResourceVideo } from "@/components/resource-media";
 import { formatDuration } from "@/lib/image-utils";
 import { catalogVideoCapability, videoSupportsDraftFinalize } from "@/lib/catalog-capability";
 import { useConfigStore } from "@/stores/use-config-store";
 import type { ReferenceImage } from "@/types/image";
-import type { GeneratedVideo, GenerationLog, GenerationResult } from "./video-workbench-types";
-import { isClientVideoTaskId, isCloudVideo, videoLogIdentityKeys, videoResultIdentityKeys } from "./video-history";
+import type { GeneratedVideo, GenerationLog, GenerationResult } from "@/services/generation-history/video-workbench-types";
+import { isClientVideoTaskId, isCloudVideo, videoLogIdentityKeys, videoResultIdentityKeys } from "@/services/generation-history/video-history";
 
 export function ResultsPanel({
     className = "",
@@ -183,7 +184,7 @@ export function ResultVideoCard({
                     </Tag>
                 </div>
                 <ReferenceThumbnailOverlay references={result.references} className="left-1.5 top-1.5" />
-                <video src={video.url} controls className="size-full object-contain" />
+                <ResourceVideo storageKey={video.storageKey} src={video.url} controls className="size-full object-contain" />
             </div>
             <TaskInfo item={result} onCopyPrompt={onCopyPrompt} />
             <VideoMetaBar video={video} index={index} onDownload={onDownload} onSaveAsset={onSaveAsset} />
@@ -311,7 +312,7 @@ export function HistoryLogCard({
                     </Tag>
                 </div>
                 {log.video ? (
-                    <video src={log.video.url} controls className="size-full bg-black object-contain" />
+                    <ResourceVideo storageKey={log.video.storageKey} src={log.video.url} controls className="size-full bg-black object-contain" />
                 ) : log.status === "已停止" ? (
                     <div className="flex size-full flex-col items-center justify-center gap-2 text-sm">
                         <Square className="size-7" />
@@ -422,7 +423,7 @@ export function ReferenceThumbnailOverlay({ references, className = "" }: { refe
     return (
         <div className={`absolute z-10 flex items-center gap-1 rounded-md bg-black/55 p-1 shadow-sm backdrop-blur ${className}`}>
             {visibleReferences.map((item) => (
-                <img key={item.id} src={item.dataUrl} alt={item.name} className="size-7 rounded border border-white/60 object-cover" />
+                <ResourceImage key={item.id} storageKey={item.storageKey} src={item.dataUrl} alt={item.name} className="size-7 rounded border border-white/60 object-cover" />
             ))}
             {(references || []).length > visibleReferences.length ? <span className="px-1 text-[10px] text-white">+{(references || []).length - visibleReferences.length}</span> : null}
         </div>

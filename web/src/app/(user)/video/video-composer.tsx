@@ -4,6 +4,7 @@ import { ArrowLeft, ArrowRight, BookOpen, ClipboardPaste, FolderPlus, Music2, Pa
 import type { ReactNode } from "react";
 import { Button, Input, Switch, Tag } from "antd";
 import { ModelPicker } from "@/components/model-picker";
+import { ResourceAudio, ResourceImage, ResourceVideo } from "@/components/resource-media";
 import { VideoSettingsPanel, normalizeVideoResolutionValue, videoResolutionOptions, videoSizeForResolution, videoSizeOptions } from "@/components/video-settings-panel";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { catalogVideoCapability, resolveVideoOperation, videoDurationOptions, videoGenerateAudioSupported, videoSupportsFrameReferences } from "@/lib/catalog-capability";
@@ -15,8 +16,8 @@ import { channelIdForActiveModel, resolveChannelMode, type AiConfig } from "@/st
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { ReferenceImage } from "@/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
-import type { AssetPickerTarget, UpdateAiConfig, WorkbenchLayout } from "./video-workbench-types";
-import { GENERIC_REFERENCE_LIMITS, normalizeVideoCount, referenceLimitsFor, videoUsesWorkflowProvider } from "./video-history";
+import type { AssetPickerTarget, UpdateAiConfig, WorkbenchLayout } from "@/services/generation-history/video-workbench-types";
+import { GENERIC_REFERENCE_LIMITS, normalizeVideoCount, referenceLimitsFor, videoUsesWorkflowProvider } from "@/services/generation-history/video-history";
 
 export function WorkbenchPanel({
     layout,
@@ -483,7 +484,7 @@ export function FrameReferenceSlot({ label, reference, compact, onUpload, onRemo
         <div className={`group relative flex min-w-0 items-center justify-center overflow-hidden rounded-md border border-zinc-200 bg-zinc-50 text-xs text-zinc-500 dark:border-zinc-800 dark:bg-zinc-900 ${compact ? "h-12" : "h-20"}`}>
             {reference ? (
                 <>
-                    <img src={reference.dataUrl} alt={reference.name} className="size-full object-cover" />
+                    <ResourceImage storageKey={reference.storageKey} src={reference.dataUrl} alt={reference.name} className="size-full object-cover" />
                     <span className="absolute left-1 top-1 rounded bg-black/60 px-1.5 py-0.5 text-[10px] font-medium text-white">{label}</span>
                     <span className="absolute inset-x-1 bottom-1 truncate rounded bg-black/60 px-1 py-0.5 text-[10px] text-white">{reference.name}</span>
                     <button type="button" className="absolute right-1 top-1 hidden size-6 items-center justify-center rounded bg-black/60 text-white group-hover:flex" onClick={onRemove} aria-label={`移除${label}`}>
@@ -519,7 +520,7 @@ export function ReferenceImageStrip({
         >
             {references.map((item, index) => (
                 <div key={item.id} className={`${compact ? "size-12" : "size-20"} group relative shrink-0 overflow-hidden rounded-md border border-zinc-200 dark:border-zinc-800`}>
-                    <img src={item.dataUrl} alt={item.name} className="size-full object-cover" />
+                    <ResourceImage storageKey={item.storageKey} src={item.dataUrl} alt={item.name} className="size-full object-cover" />
                     <span className="absolute left-1 top-1 rounded bg-black/60 px-1.5 py-0.5 text-[10px] font-medium text-white">{index + 1}</span>
                     <ReferenceOrderButtons index={index} total={references.length} onMove={(offset) => onMoveReference(index, offset)} />
                     <button type="button" className="absolute right-1 top-1 hidden size-6 items-center justify-center rounded bg-black/60 text-white group-hover:flex" onClick={() => onRemoveReference(item.id)} aria-label="移除参考图">
@@ -551,7 +552,7 @@ export function ReferenceVideoStrip({
         >
             {references.map((item, index) => (
                 <div key={item.id} className={`${compact ? "h-12 w-20" : "h-20 w-32"} group relative shrink-0 overflow-hidden rounded-md border border-zinc-200 bg-black dark:border-zinc-800`}>
-                    <video src={item.url} className="size-full object-cover" muted preload="metadata" />
+                    <ResourceVideo storageKey={item.storageKey} src={item.url} className="size-full object-cover" muted preload="metadata" />
                     <span className="absolute left-1 top-1 rounded bg-black/60 px-1.5 py-0.5 text-[10px] font-medium text-white">{index + 1}</span>
                     <ReferenceOrderButtons index={index} total={references.length} onMove={(offset) => onMoveReference(index, offset)} />
                     <button type="button" className="absolute right-1 top-1 hidden size-6 items-center justify-center rounded bg-black/60 text-white group-hover:flex" onClick={() => onRemoveReference(item.id)} aria-label="移除参考视频">
@@ -588,7 +589,7 @@ export function ReferenceAudioStrip({
                         <span className="shrink-0 rounded bg-zinc-200 px-1 text-[10px] text-zinc-700 dark:bg-zinc-800 dark:text-zinc-200">{index + 1}</span>
                         <span className="truncate">{item.name}</span>
                     </div>
-                    {!compact ? <audio src={item.url} controls className="h-8 w-full" preload="metadata" /> : null}
+                    {!compact ? <ResourceAudio storageKey={item.storageKey} src={item.url} controls className="h-8 w-full" preload="metadata" /> : null}
                     <ReferenceOrderButtons index={index} total={references.length} onMove={(offset) => onMoveReference(index, offset)} />
                     <button type="button" className="absolute right-1 top-1 hidden size-6 items-center justify-center rounded bg-black/60 text-white group-hover:flex" onClick={() => onRemoveReference(item.id)} aria-label="移除参考音频">
                         <Trash2 className="size-3.5" />

@@ -3,7 +3,10 @@
 import { ContractVideoSettingsPanel } from "@/components/contract-video-settings-panel";
 import { type CanvasTheme } from "@/lib/canvas-theme";
 import { normalizeSeedanceRatio, seedancePixelLabel, seedanceRatioOptions } from "@/lib/seedance-video";
+import { normalizeVideoResolutionValue } from "@/lib/video-settings-pure";
 import { type AiConfig } from "@/stores/use-config-store";
+
+export { normalizeVideoResolutionValue };
 
 export const videoResolutionOptions = [
     { value: "480", label: "480p" },
@@ -66,11 +69,7 @@ export function normalizeVideoSizeValue(value: string) {
     return ["9:16", "2:3", "3:4"].includes(value) ? "720x1280" : "1280x720";
 }
 
-export function normalizeVideoResolutionValue(value: string) {
-    if (value === "480p" || value === "low") return "480";
-    if (value === "720p" || value === "auto" || value === "high" || value === "medium") return "720";
-    return value.replace(/p$/i, "") || "720";
-}
+
 
 export function videoSizeForResolution(resolution: string, size: string) {
     const ratio = normalizeSeedanceRatio(size);

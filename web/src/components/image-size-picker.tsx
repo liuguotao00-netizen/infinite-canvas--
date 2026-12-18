@@ -5,7 +5,7 @@ import type { AdminImageCapabilityConfig } from "@/lib/admin-image-capability";
 import { imageResolutionTiers, imagePresetForRatio, imagePresetValue, imageQualityForSelection, imageQualityForTier, imageResolutionUsesQuality, imageSizePresets, imageTierAvailable, imageDeclaredSizePresets } from "@/lib/image-size-presets";
 import { buildImageResolutionOptions, type ImageResolutionOption, type ImageResolutionTier } from "@/lib/image-resolution-tiers";
 
-import { resolveImageRequestSize, validateImageSize } from "@/lib/image-size-validation";
+import { validateImageSize } from "@/lib/image-size-validation";
 
 export function ImageSizePicker({
     profile,
@@ -50,18 +50,10 @@ export function ImageSizePicker({
         if (imageResolutionUsesQuality(profile)) return imageQualityForTier(profile, preset.tier) === (quality || profile.quality.default);
         return !qualityTier || qualityTier === preset.tier;
     };
-    let resolvedLegacySize: string | undefined;
-    if (profile.size.parameter === "size" && size.includes(":")) {
-        try {
-            resolvedLegacySize = resolveImageRequestSize(profile, quality, size)?.value;
-        } catch {
-            /* 保留旧值，交由请求校验报告错误。 */
-        }
-    }
     let restoredCustom: ImageResolutionOption | undefined;
     if (profile.size.allowCustom && size !== "auto") {
         try {
-            if (profile.size.parameter === "size") restoredCustom = buildImageResolutionOptions([resolvedLegacySize || size])[0];
+            if (profile.size.parameter === "size") restoredCustom = buildImageResolutionOptions([size])[0];
             else if (profile.size.parameter === "aspect_ratio") {
                 const restoredTier = imageResolutionUsesQuality(profile)
                     ? IMAGE_RESOLUTIONS.find((value) => imageQualityForTier(profile, value) === (quality || profile.quality.default)) || "1k"
@@ -75,7 +67,6 @@ export function ImageSizePicker({
     const active =
         (profile.size.allowCustom && customPreset && imageTierAvailable(profile, customPreset.tier) && matches(customPreset) ? customPreset : undefined) ||
         presets.find(matches) ||
-        presets.find((preset) => preset.size === resolvedLegacySize) ||
         (restoredCustom && imageTierAvailable(profile, restoredCustom.tier) ? restoredCustom : undefined);
     const available = (value: ImageResolutionTier) => imageTierAvailable(profile, value) && (profile.size.allowCustom || presets.some((preset) => preset.tier === value));
     const tier = ungrouped

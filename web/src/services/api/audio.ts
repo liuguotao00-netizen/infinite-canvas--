@@ -1,3 +1,5 @@
+import { readAccessToken } from "@/lib/auth-token";
+import { refreshCurrentUser } from "@/lib/auth-session";
 import axios from "axios";
 
 import { LOGIN_REQUIRED_MESSAGE, requireGenerationAuth, usesAccountProxy } from "@/lib/auth-gate";
@@ -8,9 +10,8 @@ import { uploadMediaFile, uploadRemoteMediaToServer, type UploadedFile } from "@
 import { autoSyncToCloud } from "@/services/image-storage";
 import { isMimoVoiceCloneModel } from "@/lib/mimo-tts";
 import { isDoubaoAudioModel } from "@/lib/model-selection";
-import type { CanvasNodeMetadata } from "@/app/(user)/canvas/types";
-import { channelIdForActiveModel, withResolvedChannelMode, type AiConfig } from "@/stores/use-config-store";
-import { useUserStore } from "@/stores/use-user-store";
+import type { CanvasNodeMetadata } from "@/types/canvas";
+import { channelIdForActiveModel, withResolvedChannelMode, type AiConfig } from "@/lib/model-config-pure";
 import type { ReferenceAudio } from "@/types/media";
 import type { ReferenceImage } from "@/types/image";
 import { mediaFromGenerationTask, type GenerationTask } from "@/services/api/generation-task";
@@ -69,7 +70,7 @@ function aiApiUrl(config: AiConfig, path: string) {
 function aiHeaders(config: AiConfig) {
     const resolved = withResolvedChannelMode(config);
     requireGenerationAuth(resolved);
-    const token = useUserStore.getState().token!;
+    const token = readAccessToken()!;
     return {
         Authorization: `Bearer ${token}`,
         ...(resolved.channelMode === "local"
@@ -80,7 +81,7 @@ function aiHeaders(config: AiConfig) {
 }
 
 function refreshRemoteUser(config: AiConfig) {
-    if (usesAccountProxy()) void useUserStore.getState().hydrateUser();
+    if (usesAccountProxy()) void refreshCurrentUser();
 }
 
 export function fetchGrokTtsVoices(config: AiConfig, model: string) {
@@ -192,7 +193,7 @@ export async function createCanvasAudioTask(config: AiConfig, prompt: string, op
 }
 
 export async function pollCanvasAudioTaskStatus(taskId: string, signal?: AbortSignal): Promise<CanvasAudioTask> {
-    const token = useUserStore.getState().token;
+    const token = readAccessToken();
     if (!token) throw new Error(LOGIN_REQUIRED_MESSAGE);
     const { fetchGenerationTask } = await import("@/services/api/generation-task");
     const result = await fetchGenerationTask(taskId, token, signal);

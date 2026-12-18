@@ -1,5 +1,4 @@
 import type { AdminImageCapabilityConfig } from "@/lib/admin-image-capability";
-import { imageSizeRequest } from "@/lib/model-image-capability";
 
 const IMAGE_SIZE_STEP = 16;
 const IMAGE_MIN_PIXELS = 655360;
@@ -15,9 +14,4 @@ export function validateImageSize(width: number, height: number, requireStepAlig
     if (Math.max(width, height) / Math.min(width, height) > IMAGE_MAX_RATIO) throw new Error("图像宽高比不能超过 3:1，请调整尺寸");
     const pixels = width * height;
     if (pixels < IMAGE_MIN_PIXELS || pixels > IMAGE_MAX_PIXELS) throw new Error("图像总像素需在 655360 到 8294400 之间，请调整尺寸");
-}
-
-/** 画布尺寸选择器用：将合同尺寸值解析为请求参数（简化版，与影策 image-validation 一致）。 */
-export function resolveImageRequestSize(profile: AdminImageCapabilityConfig, _quality: string | undefined, size: string) {
-    return imageSizeRequest(profile, size);
 }

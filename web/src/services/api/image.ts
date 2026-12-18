@@ -1,3 +1,5 @@
+import { readAccessToken } from "@/lib/auth-token";
+import { refreshCurrentUser } from "@/lib/auth-session";
 import axios from "axios";
 import { isMimoChannel, mimoModels } from "@/lib/mimo-tts";
 import { LOGIN_REQUIRED_MESSAGE, requireGenerationAuth, usesAccountProxy } from "@/lib/auth-gate";
@@ -5,8 +7,7 @@ import { materializeImageOutputs } from "@/services/generation-task-assets";
 import { buildAssetGenerationInfo, sanitizeAssetGenerationInfo, type AssetGenerationInfo } from "@/lib/asset-generation";
 import type { UploadedImage } from "@/services/image-storage";
 import { channelModelsAuthErrorMessage, fetchChannelModelsViaBackend } from "@/services/api/channel-models-user";
-import { buildApiUrl, channelIdForActiveModel, isGeminiLikeChannel, localChannelForActiveModel, withResolvedChannelMode, type AiConfig, type LocalModelChannel } from "@/stores/use-config-store";
-import { useUserStore } from "@/stores/use-user-store";
+import { buildApiUrl, catalogModelProtocol, channelIdForActiveModel, isGeminiLikeChannel, localChannelForActiveModel, withResolvedChannelMode, type AiConfig, type LocalModelChannel } from "@/lib/model-config-pure";
 import type { ReferenceImage } from "@/types/image";
 import { nanoid } from "nanoid";
 import { mediaFromGenerationTask, type GenerationTask } from "@/services/api/generation-task";
@@ -32,7 +33,6 @@ export type CanvasImageTask = {
     status: "queued" | "processing" | "completed" | "failed" | string;
     progress?: number;
     url?: string;
-    image_urls?: string[];
     imageStorage?: Array<UploadedImage | null>;
     storageKey?: string;
     width?: number;
@@ -159,7 +159,7 @@ function formatErrorDetail(detail: unknown) {
 export function aiHeaders(config: AiConfig, contentType?: string) {
     const resolved = withResolvedChannelMode(config);
     requireGenerationAuth(resolved);
-    const token = useUserStore.getState().token!;
+    const token = readAccessToken()!;
     if (resolved.channelMode === "local") {
         const userChannelId = channelIdForActiveModel(resolved);
         return {
@@ -176,7 +176,7 @@ export function aiHeaders(config: AiConfig, contentType?: string) {
 }
 
 export function refreshRemoteUser(config: AiConfig) {
-    if (usesAccountProxy(config)) void useUserStore.getState().hydrateUser();
+    if (usesAccountProxy(config)) void refreshCurrentUser();
 }
 
 const IMAGE_TASK_DONE = new Set(["completed", "complete", "done", "succeeded", "success"]);
@@ -317,7 +317,7 @@ async function syncCanvasImageTask(task: CanvasImageTask, fallbackGeneration?: A
     const imageStorage = await materializeImageOutputs({
         taskId: task.id,
         prompt: task.prompt,
-        token: useUserStore.getState().token || undefined,
+        token: readAccessToken() || undefined,
         resultJson: task.resultJson,
         ...(generation ? { generation } : {}),
         outputs: media.media.map((item, index) => {
@@ -407,7 +407,7 @@ export async function createCanvasImageTask(config: AiConfig & { seedIndex?: num
 }
 
 export async function pollCanvasImageTaskStatus(taskId: string, signal?: AbortSignal, fallbackGeneration?: AssetGenerationInfo): Promise<CanvasImageTask> {
-    const token = useUserStore.getState().token;
+    const token = readAccessToken();
     if (!token) throw new ImageRequestError(LOGIN_REQUIRED_MESSAGE, null);
     try {
         const { fetchGenerationTask } = await import("@/services/api/generation-task");
@@ -492,7 +492,7 @@ export async function fetchChannelModels(channel: Pick<LocalModelChannel, "baseU
         const models = [...mimoModels];
         return { models, catalog: models.map((id) => ({ id })) };
     }
-    const token = useUserStore.getState().token;
+    const token = readAccessToken();
     try {
         return await fetchChannelModelsViaBackend(channel, token || "");
     } catch (error) {
@@ -504,7 +504,10 @@ export async function fetchImageModels(config: AiConfig) {
     const resolved = withResolvedChannelMode(config);
     if (resolved.channelMode === "remote") return resolved.models;
     const channel = localChannelForActiveModel(resolved);
-    if (!channel) return fetchChannelModels({ baseUrl: config.baseUrl, apiKey: config.apiKey, apiFormat: config.apiFormat === "gemini" ? "gemini" : "openai" }).then((r) => r.models);
+    if (!channel) {
+        const protocol = catalogModelProtocol(resolved, config.imageModel || config.model);
+        return fetchChannelModels({ baseUrl: config.baseUrl, apiKey: config.apiKey, apiFormat: isGeminiLikeChannel({ protocol }) ? "gemini" : "openai" }).then((r) => r.models);
+    }
     return fetchChannelModels(channel).then((r) => r.models);
 }
 

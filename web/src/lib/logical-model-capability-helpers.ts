@@ -66,7 +66,15 @@ export function capabilitySpecFromChannelModel(item?: Pick<AdminChannelModelDeta
                 }),
                 imageParameters: image.parameters.map(({ binding: _binding, models: _models, encoding: _encoding, ...p }) => p),
                 options: imageParameterConstraints(image.parameters),
-                imageSize: image.size.parameter === "none" ? undefined : { parameter: image.size.parameter, allowCustom: image.size.allowCustom, presets: imageSizePresets(image), defaultTier: image.size.defaultTier },
+                imageSize:
+                    image.size.parameter === "none"
+                        ? undefined
+                        : {
+                              parameter: image.size.parameter,
+                              allowCustom: image.size.allowCustom,
+                              presets: imageSizePresets(image).map((preset) => ({ tier: preset.tier, ratio: preset.ratio, size: preset.size, width: preset.width, height: preset.height })),
+                              defaultTier: image.size.defaultTier,
+                          },
             };
         return {
             version: 1,
@@ -81,29 +89,41 @@ export function capabilitySpecFromChannelModel(item?: Pick<AdminChannelModelDeta
                 transparentBackground: { values: image.transparentBackground.supported ? [false, true] : [false] },
                 count: { min: 1, max: image.maxOutputs, step: 1 },
             }),
-            imageSize: image.size.parameter === "none" ? undefined : { parameter: image.size.parameter, allowCustom: image.size.allowCustom, presets: image.size.presets },
+            imageSize:
+                image.size.parameter === "none"
+                    ? undefined
+                    : {
+                          parameter: image.size.parameter,
+                          allowCustom: image.size.allowCustom,
+                          presets: image.size.presets?.map((preset) => ({ tier: preset.tier, ratio: preset.ratio, size: preset.size, width: preset.width, height: preset.height })),
+                      },
         };
     }
     if (capability === "video") {
         const video = config?.video as import("@/lib/catalog-capability").CatalogVideoCapability | undefined;
         if (!video) return null;
+        const durationSpec = video.duration || {};
+        const references = video.references || {};
+        const resolutions = video.resolutions || [];
+        const generateAudio = video.generateAudio || {};
+        const watermark = video.watermark || {};
         const duration: OptionConstraint =
-            video.duration.selection === "enum" ? { values: video.duration.values || [] } : { min: video.duration.min, max: video.duration.max, step: video.duration.step };
+            durationSpec.selection === "enum" ? { values: durationSpec.values || [] } : { min: durationSpec.min ?? 0, max: durationSpec.max ?? 0, step: durationSpec.step ?? 1 };
         return {
             version: 1,
             capability,
             operations: video.operations,
             inputs: compactInputs({
-                image: { min: video.references.minImages, max: video.references.maxImages },
-                video: { min: 0, max: video.references.maxVideos },
-                audio: { min: 0, max: video.references.maxAudios },
+                image: { min: references.minImages ?? 0, max: references.maxImages ?? 0 },
+                video: { min: 0, max: references.maxVideos ?? 0 },
+                audio: { min: 0, max: references.maxAudios ?? 0 },
             }),
             options: compactOptions({
                 videoSeconds: duration,
                 size: { values: video.ratios },
-                vquality: video.resolutions.length ? { values: video.resolutions } : undefined,
-                videoGenerateAudio: { values: video.generateAudio.supported ? [false, true] : [false] },
-                videoWatermark: { values: video.watermark.supported ? [false, true] : [false] },
+                vquality: resolutions.length ? { values: resolutions } : undefined,
+                videoGenerateAudio: { values: generateAudio.supported ? [false, true] : [false] },
+                videoWatermark: { values: watermark.supported ? [false, true] : [false] },
             }),
         };
     }
@@ -136,6 +156,33 @@ export function mergeCapabilitySpecs(capability: CapabilityKind, specs: Capabili
                 max: Math.max(...constraints.map((item) => item.max ?? 0)),
                 step: constraints[0]?.step,
             };
+    }
+    const imageParameters = matching.flatMap((item) => item.imageParameters || []);
+    if (imageParameters.length) {
+        const merged = new Map<string, (typeof imageParameters)[number]>();
+        for (const parameter of imageParameters) {
+            if (!parameter?.name || merged.has(parameter.name)) continue;
+            merged.set(parameter.name, parameter);
+        }
+        result.imageParameters = [...merged.values()];
+    }
+    const sized = matching.map((item) => item.imageSize).filter(Boolean) as NonNullable<CapabilitySpec["imageSize"]>[];
+    if (sized.length) {
+        const presets = new Map<string, NonNullable<NonNullable<CapabilitySpec["imageSize"]>["presets"]>[number]>();
+        for (const item of sized) {
+            for (const preset of item.presets || []) {
+                if (!preset?.size) continue;
+                const key = `${preset.tier || ""}:${preset.ratio || ""}:${preset.size}`;
+                if (!presets.has(key)) presets.set(key, preset);
+            }
+        }
+        const first = sized[0];
+        result.imageSize = {
+            parameter: first.parameter,
+            allowCustom: sized.some((item) => item.allowCustom === true),
+            defaultTier: first.defaultTier,
+            presets: [...presets.values()],
+        };
     }
     return result;
 }

@@ -1,15 +1,14 @@
-import localforage from "localforage";
-import { catalogModelProtocol, normalizeLocalChannels, withResolvedChannelMode, type AiConfig } from "@/stores/use-config-store";
+import { catalogModelProtocol, normalizeLocalChannels, withResolvedChannelMode, type AiConfig } from "@/lib/model-config-pure";
 import { isWorkflowProviderProtocol } from "@/lib/model-channel";
-import { createScopedLocalforageStore } from "@/lib/scoped-localforage";
 import { nanoid } from "nanoid";
 import { generationMediaItem, mediaFromGenerationTask, sliceGenerationResultJson, stringifyGenerationResultJson } from "@/services/api/generation-task";
 import { canvasImageTaskErrorMessage, imageTaskMediaURLs, type CanvasImageTask } from "@/services/api/image";
 import { isWorkflowTaskId } from "@/services/api/workflow-generation";
 import { deleteUnusedImagePreviews, ensureImagePreview, resolveImageUrl } from "@/services/image-storage";
 import type { ReferenceImage } from "@/types/image";
+import { IMAGE_CATEGORY_STORE_KEY, IMAGE_LOG_STORE_KEY, imageCategoryStore, imageLogStore, readScopedValues } from "@/services/generation-history-store";
 import type { GeneratedImage, GenerationCategory, GenerationLog, GenerationLogConfig, GenerationResult, RequestSnapshot } from "./image-workbench-types";
-import { formatLogTime } from "../workbench/workbench-shared";
+import { formatLogTime } from "@/lib/workbench-shared";
 
 export function imageUsesWorkflowProvider(config: AiConfig, model = config.imageModel || config.model) {
     return isWorkflowProviderProtocol(catalogModelProtocol({ ...config, model, imageModel: model }, model, config.imageChannelId || config.activeChannelId));
@@ -19,14 +18,14 @@ export function imageLogUsesWorkflow(log: { taskBackend?: string; task?: { id?: 
     return log.taskBackend === "workflow" || isWorkflowTaskId(log.task?.id);
 }
 
-export const LOG_STORE_KEY = "mfncanvas:image_generation_logs";
-export const CATEGORY_STORE_KEY = "mfncanvas:image_generation_categories";
+export const LOG_STORE_KEY = IMAGE_LOG_STORE_KEY;
+export const CATEGORY_STORE_KEY = IMAGE_CATEGORY_STORE_KEY;
 export const WORKBENCH_LAYOUT_KEY = "mfncanvas:image-workbench-layout";
 export const RESULT_VIEW_MODE_KEY = "mfncanvas:image-result-view-mode";
 export const IMAGE_TASK_POLL_INTERVAL_MS = 10000;
 export const WORKFLOW_BUTTON_POSITION_KEY = "mfncanvas:workflow-button-position";
-export const logStore = createScopedLocalforageStore(localforage.createInstance({ name: "mfncanvas", storeName: "image_generation_logs" }));
-export const categoryStore = createScopedLocalforageStore(localforage.createInstance({ name: "mfncanvas", storeName: "image_generation_categories" }));
+export const logStore = imageLogStore;
+export const categoryStore = imageCategoryStore;
 
 export function createPendingResult(id: string, snapshot: RequestSnapshot): GenerationResult {
     return {
@@ -386,10 +385,7 @@ export function parseImageTaskTime(value: unknown) {
 export async function readStoredLogs() {
     if (typeof window === "undefined") return [];
     try {
-        const values: GenerationLog[] = [];
-        await logStore.iterate<GenerationLog, void>((value) => {
-            values.push(value);
-        });
+        const values = await readScopedValues<GenerationLog>(logStore);
         const logs = await Promise.all(values.map(normalizeLog));
         return dedupeGenerationLogs(logs);
     } catch {

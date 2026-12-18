@@ -1,11 +1,13 @@
 "use client";
 
+import { requestBlob } from "@/services/api/request";
 import { Upload } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
 import { App, Button, Form, Input, Modal, Select, Space, Tag, Typography } from "antd";
 
 import { assignableAssetCategories, assetCategoryLabel, defaultAssetCategoryForKind } from "@/lib/asset-category";
 import { formatBytes, readFileAsDataUrl } from "@/lib/image-utils";
+import { useResourceAccessUrl } from "@/hooks/use-resource-access-url";
 import { uploadAssetMediaFile } from "@/services/file-storage";
 import { uploadImage } from "@/services/image-storage";
 import { rememberAssetsForUse, saveRemoteUserDataNow } from "@/services/user-data-sync";
@@ -45,6 +47,9 @@ export function AssetFormModal({ open, asset = null, onClose }: AssetFormModalPr
     const title = Form.useWatch("title", form) || "";
     const tags = Form.useWatch("tags", form) || [];
     const content = Form.useWatch("content", form) || "";
+    const previewStorageKey = formKind === "image" ? imageDraft?.storageKey : formKind === "video" || formKind === "audio" ? mediaDraft?.storageKey : undefined;
+    const resolvedPreviewImageUrl = useResourceAccessUrl(previewStorageKey, coverUrl || imageDraft?.dataUrl || "");
+    const resolvedPreviewMediaUrl = useResourceAccessUrl(formKind !== "image" ? previewStorageKey : undefined, mediaDraft?.url || content, { variant: formKind === "video" ? "playback" : "original" });
 
     useLayoutEffect(() => {
         if (!open) return;
@@ -86,7 +91,7 @@ export function AssetFormModal({ open, asset = null, onClose }: AssetFormModalPr
             let data = imageDraft;
             if (!data) {
                 try {
-                    const blob = await (await fetch(url)).blob();
+                    const blob = await requestBlob(url);
                     const bitmap = await createImageBitmap(blob);
                     const mimeType = blob.type && blob.type !== "image/*" ? blob.type : "image/png";
                     data = { dataUrl: url, width: bitmap.width, height: bitmap.height, bytes: blob.size, mimeType };
@@ -241,11 +246,11 @@ export function AssetFormModal({ open, asset = null, onClose }: AssetFormModalPr
                         <Typography.Text strong>预览</Typography.Text>
                         <div className="mt-3 overflow-hidden rounded-lg border border-zinc-200 bg-background dark:border-zinc-800">
                             {coverUrl || imageDraft?.dataUrl ? (
-                                <img src={coverUrl || imageDraft?.dataUrl} alt="" className="aspect-[4/3] w-full object-cover" />
+                                <img src={resolvedPreviewImageUrl} alt="" className="aspect-[4/3] w-full object-cover" />
                             ) : formKind === "video" && (mediaDraft?.url || content) ? (
-                                <video src={mediaDraft?.url || content} className="aspect-[4/3] w-full bg-black object-contain" controls />
+                                <video src={resolvedPreviewMediaUrl} className="aspect-[4/3] w-full bg-black object-contain" controls />
                             ) : formKind === "audio" && (mediaDraft?.url || content) ? (
-                                <div className="flex aspect-[4/3] items-center justify-center bg-zinc-100 p-5 dark:bg-zinc-900"><audio src={mediaDraft?.url || content} controls className="w-full" /></div>
+                                <div className="flex aspect-[4/3] items-center justify-center bg-zinc-100 p-5 dark:bg-zinc-900"><audio src={resolvedPreviewMediaUrl} controls className="w-full" /></div>
                             ) : (
                                 <div className="flex aspect-[4/3] items-center justify-center bg-zinc-100 p-5 text-center text-sm text-zinc-500 dark:bg-zinc-900">{content || "暂无封面"}</div>
                             )}

@@ -1,6 +1,6 @@
 import type { WorkflowCatalog, WorkflowPublishStatus } from "@/lib/workflow-catalog";
 import { apiDelete, apiGet, apiPost } from "@/services/api/request";
-import type { AiConfig } from "@/stores/use-config-store";
+import { stripDeprecatedAiConfigFields, type AiConfig } from "@/lib/model-config-pure";
 
 export type UserConfigPayload = {
     modelConfig?: Partial<AiConfig>;
@@ -11,7 +11,9 @@ export type UserConfigPayload = {
 };
 
 export async function fetchUserConfig(token: string) {
-    return apiGet<UserConfigPayload>("/api/v1/user-config", undefined, token);
+    const payload = await apiGet<UserConfigPayload>("/api/v1/user-config", undefined, token);
+    if (payload.modelConfig) payload.modelConfig = stripDeprecatedAiConfigFields({ ...payload.modelConfig } as Partial<AiConfig> & Record<string, unknown>) as Partial<AiConfig>;
+    return payload;
 }
 
 export type UserStorageUsage = {
@@ -36,6 +38,15 @@ export type UserStorageUsage = {
         assetLimit: number;
     };
     task: { bytes: number; bytesLimit: number; count: number; countLimit: number };
+    membership?: {
+        active: boolean;
+        baseGroup: string;
+        effectiveGroup: string;
+        endsAt: string;
+        badgeLabel: string;
+        badgeStyle: string;
+    };
+    credits?: Record<string, number>;
     recycleBinRetentionDays?: number;
 };
 
@@ -44,7 +55,7 @@ export async function fetchUserStorageUsage(token: string) {
 }
 
 export async function syncUserModelConfig(token: string, config: AiConfig) {
-    return apiPost<UserConfigPayload>("/api/v1/user-config/model", { config }, token);
+    return apiPost<UserConfigPayload>("/api/v1/user-config/model", { config: stripDeprecatedAiConfigFields({ ...config } as AiConfig & Record<string, unknown>) as AiConfig }, token);
 }
 
 

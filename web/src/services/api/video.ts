@@ -1,3 +1,6 @@
+import { requestResponse } from "@/services/api/request";
+import { readAccessToken } from "@/lib/auth-token";
+import { refreshCurrentUser } from "@/lib/auth-session";
 import axios from "axios";
 import { LOGIN_REQUIRED_MESSAGE, requireGenerationAuth, usesAccountProxy } from "@/lib/auth-gate";
 import { isGeminiConfig } from "@/lib/gemini";
@@ -5,8 +8,7 @@ import { generationTaskErrorMessage as videoTaskErrorMessage } from "@/lib/workb
 import { catalogVideoCapability, videoSupportsDraftFinalize } from "@/lib/catalog-capability";
 import { uploadMediaFile, uploadRemoteMediaToServer } from "@/services/file-storage";
 import { autoSyncToCloud } from "@/services/image-storage";
-import { channelIdForActiveModel, localChannelForActiveModel, withResolvedChannelMode, type AiConfig } from "@/stores/use-config-store";
-import { useUserStore } from "@/stores/use-user-store";
+import { channelIdForActiveModel, localChannelForActiveModel, withResolvedChannelMode, type AiConfig } from "@/lib/model-config-pure";
 import type { ReferenceImage } from "@/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
 import { mediaFromGenerationTask, type GenerationTask } from "@/services/api/generation-task";
@@ -76,7 +78,7 @@ function videoReadHeaders(config: AiConfig, _model: string) {
 async function pollUnifiedVideoTask(config: AiConfig, model: string, id: string, signal?: AbortSignal) {
     if (!usesAccountProxy(config)) throw new VideoRequestError(LOGIN_REQUIRED_MESSAGE);
     const { fetchGenerationTask } = await import("@/services/api/generation-task");
-    const token = useUserStore.getState().token || "";
+    const token = readAccessToken() || "";
     const result = await fetchGenerationTask(id, token, signal);
     return videoFromGenerationTask(result.task);
 }
@@ -84,7 +86,7 @@ async function pollUnifiedVideoTask(config: AiConfig, model: string, id: string,
 function aiHeaders(config: AiConfig) {
     const resolved = withResolvedChannelMode(config);
     requireGenerationAuth(resolved);
-    const token = useUserStore.getState().token!;
+    const token = readAccessToken()!;
     if (resolved.channelMode === "local") {
         return { Authorization: `Bearer ${token}`, ...(channelIdForActiveModel(resolved) ? { "X-User-Model-Channel-ID": channelIdForActiveModel(resolved) } : {}) };
     }
@@ -92,7 +94,7 @@ function aiHeaders(config: AiConfig) {
 }
 
 function refreshRemoteUser(config: AiConfig) {
-    if (usesAccountProxy(config)) void useUserStore.getState().hydrateUser();
+    if (usesAccountProxy(config)) void refreshCurrentUser();
 }
 
 export type VideoReferenceInput = {
@@ -281,7 +283,7 @@ export async function cacheProtectedVideo(config: AiConfig, model: string, task:
     const upstreamContentId = task.providerRequestId || task.id || "";
     if (!usesAccountProxy(config)) throw new VideoRequestError(LOGIN_REQUIRED_MESSAGE, task);
     const contentUrl = `${aiApiUrl(config, `/videos/${encodeURIComponent(upstreamContentId)}/content`)}?model=${encodeURIComponent(model)}`;
-    const response = contentResponse ?? (await fetch(contentRequest ? url : contentUrl, contentRequest || { headers: videoReadHeaders(config, model) }));
+    const response = contentResponse ?? (await requestResponse(contentRequest ? url : contentUrl, contentRequest || { headers: videoReadHeaders(config, model) }));
     if (!response.ok) throw new VideoRequestError(`视频内容下载失败：${response.status}`, task);
     const blob = await response.blob();
     if (contentRequest && (!blob.size || /json|^text\//i.test(blob.type))) throw new VideoRequestError("视频内容接口没有返回媒体文件", task);
@@ -357,7 +359,7 @@ async function cacheProtectedGeminiVideo(config: AiConfig, model: string, task: 
     if (!usesAccountProxy(config)) throw new VideoRequestError(LOGIN_REQUIRED_MESSAGE, task);
     // Gemini 内容下载走我们自己的任务 id。轮询也只用 task.id（videoPollId），不读上游 video_id。
     const localTaskId = task.id || "";
-    const response = await fetch(`${aiApiUrl(config, `/videos/${encodeURIComponent(localTaskId)}/content`)}?model=${encodeURIComponent(model)}`, { headers: aiHeaders(config) });
+    const response = await requestResponse(`${aiApiUrl(config, `/videos/${encodeURIComponent(localTaskId)}/content`)}?model=${encodeURIComponent(model)}`, { headers: aiHeaders(config) });
     if (!response.ok) throw new VideoRequestError(`视频内容下载失败：${response.status}`, task);
     const media = await uploadMediaFile(await response.blob(), "generated-video", `video-content:${videoSyncKey(config, task)}`);
     return withStoredVideo(task, media);

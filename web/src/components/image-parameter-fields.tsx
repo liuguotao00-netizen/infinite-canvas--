@@ -8,7 +8,7 @@ import { ImageSizePicker } from "@/components/image-size-picker";
 import type { AdminImageCapabilityConfig } from "@/lib/admin-image-capability";
 import { imageHostControls, imageParameterAccepts, parseImageParameters, type ImageParameter, type ImageParameterValue } from "@/lib/image-parameters";
 import { imageSizePresets } from "@/lib/image-size-presets";
-import { imageQualityLabel } from "@/components/image-settings-panel";
+import { imageQualityLabel } from "@/components/image-settings-shared";
 import { preserveImageSettings, type ImageSettings } from "@/lib/media-settings";
 
 function effectiveImageParameter(field: ImageParameter, profile: AdminImageCapabilityConfig): ImageParameter {

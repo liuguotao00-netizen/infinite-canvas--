@@ -4,7 +4,7 @@ import { create } from "zustand";
 import { persist, type PersistStorage, type StorageValue } from "zustand/middleware";
 import { nanoid } from "nanoid";
 
-import { collectGenerationLogStorageKeys, listGenerationLogStorageKeys } from "@/lib/asset-storage-refs";
+import { collectGenerationLogStorageKeys, listGenerationLogStorageKeys } from "@/services/generation-history-store";
 import { parseAssetRecord } from "@/lib/asset-record";
 import type { AssetGenerationInfo } from "@/lib/asset-generation";
 import { parseAssetStorageDocumentRecovering, rebaseAssetSnapshot, serializeAssetStorageDocument, type AssetStorageDocument } from "@/lib/asset-storage-revision";
@@ -15,38 +15,12 @@ import { flushGenerationAssetStorageLocks, insertOrReturnGenerationAsset, withGe
 import { cleanupUnusedMedia, resolveMediaUrl } from "@/services/file-storage";
 import { cleanupUnusedImages, resolveImageUrl, uploadImage } from "@/services/image-storage";
 import { useUserStore } from "@/stores/use-user-store";
+import { registerAssetStoreBridge } from "@/services/store-bridge";
+import { generationAssetId, generationAssetIdSync } from "@/lib/generation-asset-id";
+import type { Asset, AssetKind, AssetStatus, AudioAsset, ImageAsset, NewAsset, TextAsset, VideoAsset } from "@/types/asset";
+export type { Asset, AssetKind, AssetStatus, AudioAsset, ImageAsset, NewAsset, TextAsset, VideoAsset };
 
 export type { AssetCategory } from "@/lib/asset-category";
-
-export type AssetKind = "text" | "image" | "video" | "audio";
-export type AssetStatus = "draft" | "review" | "confirmed" | "archived";
-export type TextAsset = AssetBase<"text"> & { data: { content: string } };
-export type ImageAsset = AssetBase<"image"> & { data: { dataUrl: string; storageKey?: string; width: number; height: number; bytes: number; mimeType: string } };
-export type VideoAsset = AssetBase<"video"> & { data: { url: string; storageKey?: string; width: number; height: number; durationMs?: number; bytes: number; mimeType: string } };
-export type AudioAsset = AssetBase<"audio"> & { data: { url: string; storageKey?: string; bytes?: number; mimeType: string; durationMs?: number } };
-export type Asset = TextAsset | ImageAsset | VideoAsset | AudioAsset;
-export type NewAsset =
-    | Omit<TextAsset, "id" | "createdAt" | "updatedAt">
-    | Omit<ImageAsset, "id" | "createdAt" | "updatedAt">
-    | Omit<VideoAsset, "id" | "createdAt" | "updatedAt">
-    | Omit<AudioAsset, "id" | "createdAt" | "updatedAt">;
-
-type AssetBase<T extends AssetKind> = {
-    id: string;
-    kind: T;
-    title: string;
-    coverUrl: string;
-    tags: string[];
-    folderId?: string;
-    category?: string;
-    status?: AssetStatus;
-    source?: string;
-    note?: string;
-    generation?: AssetGenerationInfo;
-    createdAt: string;
-    updatedAt: string;
-    metadata?: Record<string, unknown>;
-};
 
 type AssetStore = {
     assets: Asset[];
@@ -75,15 +49,6 @@ const assetPersistTokens = new Map<string, number>();
 const assetOperations = new Set<Promise<unknown>>();
 const generationAssetFailures = new Map<string, unknown>();
 const generationAssetDefaults = new Map<string, Map<string, Asset>>();
-
-export function generationAssetIdSync(effectKey: string) {
-    return `generation_${effectKey}`;
-}
-
-export async function generationAssetId(effectKey: string) {
-    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(effectKey));
-    return `generation_${Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
-}
 
 function recordAssetStorageDocument(scope: string, document: AssetStorageDocument) {
     observedAssetPersists.set(scope, { assets: document.state.assets, revision: document.storageRevision });
@@ -350,7 +315,7 @@ export const useAssetStore = create<AssetStore>()(
             },
             cleanupImages: (extra, storageKeys, ownerToken) => {
                 window.setTimeout(async () => {
-                    const { useCanvasStore } = await import("@/app/(user)/canvas/stores/use-canvas-store");
+                    const { useCanvasStore } = await import("@/stores/use-canvas-store");
                     const { loadLocalAgentSkills, useAgentSkillStore } = await import("@/stores/use-agent-skill-store");
                     const logKeys = await listGenerationLogStorageKeys();
                     try {
@@ -376,3 +341,28 @@ export const useAssetStore = create<AssetStore>()(
         },
     ),
 );
+
+registerAssetStoreBridge({
+    getAssets: () => useAssetStore.getState().assets,
+    setAssets: (assets) => useAssetStore.setState({ assets }),
+    updateAssets: (updater) => {
+        const current = useAssetStore.getState().assets;
+        const next = updater(current);
+        if (next !== current) useAssetStore.setState({ assets: next });
+    },
+    addAsset: (asset) => useAssetStore.getState().addAsset(asset),
+    addGenerationAsset: (effectKey, asset, signal) => useAssetStore.getState().addGenerationAsset(effectKey, asset, signal),
+    updateAsset: (id, patch) => useAssetStore.getState().updateAsset(id, patch),
+    removeAssets: (ids) => useAssetStore.getState().removeAssets(ids),
+    applyRemoteRevisions: (revisions) => applyRemoteAssetRevisions(revisions),
+    setAccountAssetsReady: (ready) => useAssetStore.setState({ accountAssetsReady: ready }),
+    subscribe: (listener) =>
+        useAssetStore.subscribe((state, previous) => {
+            if (state.assets !== previous.assets) listener(state.assets);
+        }),
+    readTombstones: async (scope) => {
+        await flushAssetStorePersistence();
+        const document = parseAssetStorageDocumentRecovering(await localForageStorageForScope(scope).getItem(ASSET_STORE_KEY)).document;
+        return document.tombstones.assets;
+    },
+});

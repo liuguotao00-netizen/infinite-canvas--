@@ -6,9 +6,11 @@ import { App, Button, Checkbox, Dropdown, Empty, Image, Input, Modal, Tag, Toolt
 import { resourceStorageLabel, resourceStorageTagColor, resourceStorageTitle } from "@/lib/canvas/resource-storage-status";
 import { formatDuration } from "@/lib/image-utils";
 import { ensureImagePreview, getImagePreviewRevision, previewUrlFor, subscribeImagePreviews } from "@/services/image-storage";
+import { ResourceImage } from "@/components/resource-media";
+import { useResourceAccessUrl } from "@/hooks/use-resource-access-url";
 import type { ReferenceImage } from "@/types/image";
-import type { GeneratedImage, GenerationCategory, GenerationLog, GenerationResult, ResultViewMode } from "./image-workbench-types";
-import { imageLogIdentityKeys, imageResultIdentityKeys } from "./image-history";
+import type { GeneratedImage, GenerationCategory, GenerationLog, GenerationResult, ResultViewMode } from "@/services/generation-history/image-workbench-types";
+import { imageLogIdentityKeys, imageResultIdentityKeys } from "@/services/generation-history/image-history";
 
 export function ResultsPanel({
     className = "",
@@ -250,8 +252,9 @@ export function CategoryCard({
                 {images.length ? (
                     <>
                         {images.map((image, index) => (
-                            <img
+                            <ResourceImage
                                 key={`${image.id}-${index}`}
+                                storageKey={image.storageKey}
                                 src={previewUrlFor(`image-result:${image.id}`, image.storageKey || image.dataUrl) || image.dataUrl}
                                 alt=""
                                 className={`${images.length === 1 ? "inset-0 size-full rounded-none border-0" : "h-[92%] w-[86%] rounded-lg border border-white/80 dark:border-zinc-900"} absolute object-cover shadow-xl transition-transform duration-200 group-hover:scale-[1.02]`}
@@ -312,8 +315,7 @@ export function ResultImageCard({
                     </Tag>
                 </div>
                 <ReferenceThumbnailOverlay references={result.references} className="left-1.5 top-1.5" />
-                <Image src={previewUrlFor(`image-result:${image.id}`, image.storageKey || image.dataUrl) || image.dataUrl} preview={{ src: image.dataUrl }} alt={`生成结果 ${index + 1}`} className="aspect-[4/3] object-cover" />
-            </div>
+                <ResolvedAIImage image={image} alt={`生成结果 ${index + 1}`} className="aspect-[4/3] object-cover" />            </div>
             <TaskInfo result={result} onCopyPrompt={onCopyPrompt} />
             <div className="flex min-w-0 flex-wrap items-center justify-end gap-x-2 gap-y-2 border-t border-zinc-200 px-2.5 py-2 dark:border-zinc-800">
                 <div className="flex min-w-0 flex-wrap gap-1">
@@ -525,7 +527,7 @@ export function HistoryLogCard({
                     </button>
                 </Dropdown>
                 {firstImage ? (
-                    <Image src={previewUrlFor(`image-result:${firstImage.id}`, firstImage.storageKey || firstImage.dataUrl) || firstImage.dataUrl} preview={{ src: firstImage.dataUrl }} alt={`历史结果 ${index + 1}`} className="aspect-[4/3] object-cover" />
+                    <ResolvedAIImage image={firstImage} alt={`历史结果 ${index + 1}`} className="aspect-[4/3] object-cover" />
                 ) : (
                     <div className="flex size-full flex-col items-center justify-center gap-2 p-5 text-center text-sm text-red-500">
                         <AlertCircle className="size-7" />
@@ -535,8 +537,9 @@ export function HistoryLogCard({
                 {displayImages.length > 1 ? (
                     <div className="absolute bottom-1.5 left-1.5 right-1.5 flex gap-1 overflow-hidden">
                         {displayImages.slice(0, 4).map((image) => (
-                            <img
+                            <ResourceImage
                                 key={image.id}
+                                storageKey={image.storageKey}
                                 src={previewUrlFor(`image-result:${image.id}`, image.storageKey || image.dataUrl) || image.dataUrl}
                                 alt=""
                                 className="size-8 shrink-0 rounded border border-white/80 object-cover shadow-sm dark:border-zinc-900/80"
@@ -584,9 +587,17 @@ export function ReferenceThumbnailOverlay({ references, className = "" }: { refe
     return (
         <div className={`absolute z-10 flex items-center gap-1 rounded-md bg-black/55 p-1 shadow-sm backdrop-blur ${className}`}>
             {visibleReferences.map((item) => (
-                <img key={item.id} src={item.dataUrl} alt={item.name} className="size-7 rounded border border-white/60 object-cover" />
+                <ResourceImage key={item.id} storageKey={item.storageKey} src={item.dataUrl} alt={item.name} className="size-7 rounded border border-white/60 object-cover" />
             ))}
             {(references || []).length > visibleReferences.length ? <span className="px-1 text-[10px] text-white">+{(references || []).length - visibleReferences.length}</span> : null}
         </div>
     );
+}
+
+function ResolvedAIImage({ image, alt, className }: { image: GeneratedImage; alt: string; className?: string }) {
+    const cachedPreview = previewUrlFor(`image-result:${image.id}`, image.storageKey || image.dataUrl);
+    const original = useResourceAccessUrl(image.storageKey, image.dataUrl);
+    const fallback = cachedPreview || original || image.dataUrl;
+    const src = useResourceAccessUrl(image.storageKey, fallback);
+    return <Image src={src || fallback || undefined} preview={{ src: original || image.dataUrl }} alt={alt} className={className} />;
 }

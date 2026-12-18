@@ -1,3 +1,4 @@
+import { readAccessToken } from "@/lib/auth-token";
 import {
     catalogVideoCapability,
     resolveVideoCapabilityRatio,
@@ -9,9 +10,8 @@ import { withPreservedImageConfig } from "@/lib/image-config-preserve";
 import { imageParameterRequest } from "@/lib/image-parameters";
 import { catalogImageProfile } from "@/lib/model-image-capability";
 import { boolConfig } from "@/lib/seedance-video";
-import { apiDelete, apiGet, apiPost, type ApiParams } from "@/services/api/request";
+import { apiDelete, apiGet, apiPost, type ApiParams, requestResponse } from "@/services/api/request";
 import { consumeTaskTextStream, createTaskTextStreamParser, type TaskTextStreamEvent } from "@/services/api/task-text-stream";
-import { AUTH_TOKEN_KEY } from "@/services/api/auth";
 import { modelCapabilityConfigFor } from "@/lib/model-capabilities";
 import {
     catalogModelCostFor,
@@ -21,8 +21,7 @@ import {
     logicalModelIDForConfig,
     resolveChannelMode,
     type AiConfig,
-} from "@/stores/use-config-store";
-import { useUserStore } from "@/stores/use-user-store";
+} from "@/lib/model-config-pure";
 
 /** 选模只进 input.config：系统渠道 channelId + model，本地直连凭证 + model。 */
 export type CreateTaskBody = {
@@ -225,7 +224,7 @@ export function mediaFromGenerationTask(task: Pick<GenerationTask, "outputs" | "
 }
 
 function resolveToken(token?: string) {
-    return token || useUserStore.getState().token || (typeof localStorage !== "undefined" ? localStorage.getItem(AUTH_TOKEN_KEY) : "") || "";
+    return token || readAccessToken();
 }
 
 export async function createGenerationTask(body: CreateTaskBody, token?: string) {
@@ -259,6 +258,12 @@ export async function batchGenerationTasks(ids: string[], token?: string) {
     return apiPost<GenerationTask[]>("/api/v1/tasks/status", { ids: taskIds }, resolveToken(token));
 }
 
+/** 把保存失败且仍有地址检查点的任务重新排队下载。 */
+export async function recoverGenerationTaskMedia(id: string, token?: string) {
+    const result = await apiPost<CreateTaskResult>(`/api/v1/tasks/${encodeURIComponent(id)}/recover-media`, {}, resolveToken(token));
+    return result.task;
+}
+
 /** 删除当前用户统一任务记录。 */
 export async function deleteGenerationTask(id: string, token?: string) {
     const taskId = id.trim();
@@ -269,7 +274,7 @@ export async function deleteGenerationTask(id: string, token?: string) {
 /** 支持 AbortSignal 的单任务读取（轮询用）。 */
 export async function fetchGenerationTask(id: string, token?: string, signal?: AbortSignal) {
     const auth = resolveToken(token);
-    const response = await fetch(`/api/v1/tasks/${encodeURIComponent(id)}`, {
+    const response = await requestResponse(`/api/v1/tasks/${encodeURIComponent(id)}`, {
         signal,
         headers: auth ? { Authorization: `Bearer ${auth}` } : undefined,
     });
@@ -427,7 +432,7 @@ async function waitCanvasTextTaskWithEvents(
 
     const readEvents = (async () => {
         try {
-            const response = await fetch(`/api/v1/tasks/${encodeURIComponent(taskId)}/text-events${lastSeq > 0 ? `?after=${lastSeq}` : ""}`, {
+            const response = await requestResponse(`/api/v1/tasks/${encodeURIComponent(taskId)}/text-events${lastSeq > 0 ? `?after=${lastSeq}` : ""}`, {
                 headers: {
                     Accept: "text/event-stream",
                     ...(token ? { Authorization: `Bearer ${token}` } : {}),
@@ -563,7 +568,11 @@ function logicalCapabilityOptions(config: AiConfig, mode: BackendGenerationMode)
     const cost = catalogModelCostFor(config, config.model, channelId);
     const spec = cost?.logicalCapabilitySpec as { options?: Record<string, unknown> } | undefined;
     if (mode === "image") {
-        const values = imageParameterRequest(modelCapabilityConfigFor(config, config.model, channelId).image!, config, true);
+        const values = imageParameterRequest(
+            modelCapabilityConfigFor(config, config.model, channelId).image!,
+            { ...config, imageParameters: typeof config.imageParameters === "string" ? config.imageParameters : JSON.stringify(config.imageParameters || {}) },
+            true,
+        );
         if (values) return values;
     }
     const candidates: Record<string, unknown> =

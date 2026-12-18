@@ -7,7 +7,7 @@ import { useNavigate } from "react-router";
 import { useCallback, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 
-import { getDeviceId } from "@/app/(user)/login/device-id";
+import { getDeviceId } from "@/lib/device-id";
 import { SmsCaptchaModal } from "@/components/auth/sms-captcha-modal";
 import { useSmsCooldown } from "@/hooks/use-sms-cooldown";
 import { formatPhoneInput, normalizePhoneDigits } from "@/lib/phone-format";

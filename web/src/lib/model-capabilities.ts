@@ -1,6 +1,6 @@
 import { catalogCapabilityConfigForModel } from "@/lib/catalog-capability";
 import type { AdminImageCapabilityConfig } from "@/lib/admin-image-capability";
-import { catalogModelCostFor, type AiConfig } from "@/stores/use-config-store";
+import { catalogModelCostFor, type AiConfig } from "@/lib/model-config-pure";
 
 export function modelCapabilityConfigFor(config: AiConfig, model: string, channelId?: string) {
     const cap = catalogCapabilityConfigForModel(config, model, channelId) || {};

@@ -2,7 +2,7 @@ import { sanitizeChannelModelCatalogItem } from "@/lib/channel-model-catalog";
 import { LOCAL_CHANNEL_DENIED_MESSAGE, LOGIN_REQUIRED_MESSAGE } from "@/lib/auth-gate";
 import type { ChannelModelCatalogItem } from "@/services/api/channel-models";
 import { apiPost } from "@/services/api/request";
-import type { LocalModelChannel } from "@/stores/use-config-store";
+import type { LocalModelChannel } from "@/lib/model-config-pure";
 
 export type ChannelModelFetchResult = { models: string[]; catalog: ChannelModelCatalogItem[] };
 

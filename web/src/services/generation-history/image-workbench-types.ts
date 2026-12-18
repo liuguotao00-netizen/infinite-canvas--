@@ -1,4 +1,4 @@
-import type { AiConfig } from "@/stores/use-config-store";
+import type { AiConfig } from "@/lib/model-config-pure";
 import type { CanvasImageTask } from "@/services/api/image";
 import type { ReferenceImage } from "@/types/image";
 

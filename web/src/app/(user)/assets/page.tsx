@@ -12,6 +12,7 @@ import { AssetFilterGroup } from "@/components/assets/asset-filter-group";
 import { AssetFormModal } from "@/components/assets/asset-form-modal";
 import { StorageCapacityBar } from "@/components/storage/storage-capacity-bar";
 import { useCopyText } from "@/hooks/use-copy-text";
+import { useResourceAccessUrl } from "@/hooks/use-resource-access-url";
 import { useUserStorageUsage } from "@/hooks/use-user-storage-usage";
 import { resourceStorageLabel, resourceStorageTagColor, resourceStorageTitle } from "@/lib/canvas/resource-storage-status";
 import { assetCategoryLabel } from "@/lib/asset-category";
@@ -669,6 +670,9 @@ function AssetCard({
 function AssetDrawer({ asset, onClose, onCopy, onDownload }: { asset: Asset | null; onClose: () => void; onCopy: (asset: Asset) => void; onDownload: (asset: Asset) => void }) {
     const facts = asset ? assetArchiveFacts(asset) : [];
     const generationFacts = asset ? assetGenerationSummary(asset.generation) : [];
+    const mediaStorageKey = asset?.kind === "video" || asset?.kind === "audio" ? asset.data.storageKey : undefined;
+    const mediaFallback = asset?.kind === "video" || asset?.kind === "audio" ? asset.data.url || "" : "";
+    const mediaUrl = useResourceAccessUrl(mediaStorageKey, mediaFallback, { variant: asset?.kind === "video" ? "playback" : "original" });
     return (
         <Drawer title="素材详情" open={Boolean(asset)} size="large" onClose={onClose}>
             {asset ? (
@@ -682,9 +686,9 @@ function AssetDrawer({ asset, onClose, onCopy, onDownload }: { asset: Asset | nu
                     {asset.kind === "text" ? (
                         <div className="rounded-lg border border-zinc-200 bg-zinc-50 p-5 text-sm leading-6 text-zinc-600 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300">{asset.data.content}</div>
                     ) : asset.kind === "audio" ? (
-                        <audio src={asset.data.url} controls className="w-full" />
+                        <audio src={mediaUrl} controls className="w-full" />
                     ) : asset.kind === "video" ? (
-                        <video src={asset.data.url} controls className="max-h-[65vh] w-full rounded-lg bg-black object-contain" />
+                        <video src={mediaUrl} controls className="max-h-[65vh] w-full rounded-lg bg-black object-contain" />
                     ) : (
                         <div className="overflow-hidden rounded-lg border border-zinc-200 dark:border-zinc-800">
                             <AssetMediaPreview asset={asset} alt={asset.title} className="max-h-[65vh] w-full object-contain" fallback={<div className="p-5 text-sm text-zinc-500">暂无封面</div>} />

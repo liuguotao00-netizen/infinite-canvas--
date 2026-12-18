@@ -17,6 +17,8 @@ const baseImage = (): AdminImageCapabilityConfig => ({
     resolution: { supported: false, values: [], default: "auto" },
     quality: { supported: true, values: ["auto", "low", "medium", "high"], default: "auto" },
     transparentBackground: { supported: false, default: false },
+    responseFormat: { supported: false },
+    outputFormat: { supported: false },
     maxOutputs: 4,
 });
 

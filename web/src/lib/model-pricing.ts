@@ -5,7 +5,7 @@ import { mergedImageCapabilityConfig } from "@/lib/model-image-selection";
 import { modelRequestOptions, resolveVideoOperation, type ModelRequirements } from "@/lib/model-selection";
 import type { LogicalModelQuote, ModelQuoteRequest, ModelRequestIntent } from "@/services/api/logical-models";
 import type { PublicCatalogPriceTier } from "@/services/api/model-catalog";
-import { catalogModelCostFor, type AiConfig, type ModelCapability } from "@/stores/use-config-store";
+import { catalogModelCostFor, type AiConfig, type ModelCapability } from "@/lib/model-config-pure";
 
 export type ModelPriceTier = PublicCatalogPriceTier & {
     tokenPriceRules?: Array<{

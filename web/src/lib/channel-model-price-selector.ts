@@ -1,4 +1,4 @@
-import type { TierForm } from "@/app/(admin)/admin/models/model-editor-types";
+import type { TierForm } from "@/types/admin-model-editor";
 import type { ImageParameter } from "@/lib/image-parameters";
 
 export type PriceSelectorProblem = { row: number; message: string };

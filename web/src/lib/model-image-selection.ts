@@ -1,7 +1,7 @@
 import type { AdminImageCapabilityConfig } from "@/lib/admin-image-capability";
 import { STANDARD_IMAGE_SIZE_VALUES, imageSizePresets } from "@/lib/image-size-presets";
 import { catalogImageProfile } from "@/lib/model-image-capability";
-import { catalogModelCostFor, normalizeLocalChannels, selectableModelsByCapability, type AiConfig } from "@/stores/use-config-store";
+import { catalogModelCostFor, normalizeLocalChannels, selectableModelsByCapability, type AiConfig } from "@/lib/model-config-pure";
 
 export type DisplayModelGroup = { key: string; label: string; models: string[] };
 

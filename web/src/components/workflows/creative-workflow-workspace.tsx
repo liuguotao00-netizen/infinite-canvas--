@@ -2,19 +2,20 @@
 
 import { App, Button, Checkbox, Empty, Image, Input, Modal, Select, Space, Switch, Tag, Typography } from "antd";
 import { AlertCircle, ArrowDown, ArrowUp, Bot, CheckCircle2, Copy, Download, Edit3, FilePlus2, Layers3, LoaderCircle, Play, Plus, Send, Sparkles, Trash2 } from "lucide-react";
-import localforage from "localforage";
 import { nanoid } from "nanoid";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { ImageSettingsPanel } from "@/components/image-settings-panel";
+import { ensureWorkflowCategory, loadSeriesPromptDrafts, saveSeriesPromptDrafts, saveStoredWorkflows, saveWorkflowHistoryLog } from "@/services/workflow-history";
+import { buildImageHistoryLog, formatDate, isDisposableReferenceFile, recordToWorkflow, referenceUsedByWorkflowTask, workflowToRecord, type ImageHistoryLog, type WorkflowExternalTaskFailure, type WorkflowExternalTaskStart, type WorkflowExternalTaskSuccess, type WorkflowRunResult, type WorkflowTask } from "@/lib/workflow-workspace";
 import { ModelPicker } from "@/components/model-picker";
-import { AssetPickerModal, type InsertAssetPayload } from "@/app/(user)/canvas/components/asset-picker-modal";
+import { ResourceImage } from "@/components/resource-media";
+import { useResourceAccessUrl } from "@/hooks/use-resource-access-url";
+import { AssetPickerModal, type InsertAssetPayload } from "@/components/assets/asset-picker-modal";
 import { LOGIN_REQUIRED_MESSAGE } from "@/lib/auth-gate";
 import { canvasThemes, type CanvasTheme } from "@/lib/canvas-theme";
-import { createScopedLocalforageStore } from "@/lib/scoped-localforage";
 import { formatBytes, formatDuration } from "@/lib/image-utils";
 import { createCanvasImageTask, requestImageQuestion, type CanvasImageTask } from "@/services/api/image";
-import { saveImageGenerationLogs } from "@/services/api/generation-logs";
 import { type WorkflowCatalog, type WorkflowCatalogScope, type WorkflowPublishStatus, workflowCatalogLabels } from "@/lib/workflow-catalog";
 import { cn } from "@/lib/utils";
 import {
@@ -33,180 +34,40 @@ import { channelProtocolForConfig, defaultConfig, useConfigStore, useEffectiveCo
 import { useThemeStore } from "@/stores/use-theme-store";
 import { useUserStore } from "@/stores/use-user-store";
 import type { ReferenceImage } from "@/types/image";
+import {
+    buildRunConfig,
+    buildSeriesPromptDraftRequest,
+    createBlankWorkflow,
+    createDefaultInputValues,
+    createVariable,
+    createWorkflowConfig,
+    createWorkflowSeriesConfig,
+    describeModelSelection,
+    extractJSONText,
+    formatWorkflowVariableValue,
+    inferVariableOptions,
+    normalizeAgentDraft,
+    normalizeSeriesDraft,
+    normalizeVariable,
+    normalizeWorkflow,
+    parseSeriesPromptDrafts,
+    parseVariableOptions,
+    renderPromptTemplate,
+    renderWorkflowPrompt,
+    resolveWorkflowImageChannelId,
+    resolveWorkflowRuntime,
+    type CreativeWorkflow,
+    type SeriesPromptDraft,
+    type WorkflowGenerationConfig,
+    type WorkflowMode,
+    type WorkflowSeriesConfig,
+    type WorkflowVariable,
+    type WorkflowVariableType,
+} from "@/lib/workflow-model";
+export { createBlankWorkflow, type CreativeWorkflow, type WorkflowGenerationConfig } from "@/lib/workflow-model";
 
-type WorkflowVariableType = "text" | "textarea" | "number" | "select" | "boolean";
-type WorkflowMode = "single_image" | "multi_image_series";
 
-type WorkflowVariable = {
-    id: string;
-    key: string;
-    label: string;
-    type: WorkflowVariableType;
-    required: boolean;
-    defaultValue: string;
-    options: string[];
-    placeholder?: string;
-};
-
-export type WorkflowGenerationConfig = Pick<
-    AiConfig,
-    "model" | "imageModel" | "imageChannelId" | "quality" | "imageOutputFormat" | "size" | "count" | "apiMode" | "timeout" | "streamImages" | "streamPartialImages" | "responseFormatB64Json" | "codexCli"
-> & {
-    systemPrompt: string;
-    promptTemplate: string;
-    negativePrompt: string;
-};
-
-type WorkflowSeriesConfig = {
-    targetCount: string;
-    promptModel: string;
-    promptChannelId: string;
-    promptInstruction: string;
-    reviewRequired: boolean;
-    concurrency: string;
-};
-
-export type CreativeWorkflow = {
-    id: string;
-    ownerUserId?: string;
-    ownerDisplayName?: string;
-    enabled?: boolean;
-    catalog: WorkflowCatalog;
-    publishStatus?: WorkflowPublishStatus;
-    publishNote?: string;
-    publishedWorkflowId?: string;
-    sourceWorkflowId?: string;
-    sort?: number;
-    editable?: boolean;
-    mode: WorkflowMode;
-    name: string;
-    category: string;
-    description: string;
-    variables: WorkflowVariable[];
-    config: WorkflowGenerationConfig;
-    seriesConfig: WorkflowSeriesConfig;
-    createdAt: number;
-    updatedAt: number;
-    lastRunAt?: number;
-};
-
-type SeriesPromptDraft = {
-    id: string;
-    title: string;
-    prompt: string;
-    status: "draft" | "running" | "success" | "failed";
-    error?: string;
-    resultIds?: string[];
-};
-
-export type WorkflowRunResult = {
-    id: string;
-    workflowId: string;
-    workflowName: string;
-    prompt: string;
-    imageUrl: string;
-    storageKey: string;
-    width: number;
-    height: number;
-    bytes: number;
-    mimeType: string;
-    durationMs: number;
-    createdAt: number;
-};
-
-export type WorkflowExternalTaskStart = {
-    taskId: string;
-    workflowId: string;
-    workflowName: string;
-    prompt: string;
-    inputs: Record<string, string>;
-    references: ReferenceImage[];
-    model: string;
-    apiMode: AiConfig["apiMode"];
-    config: WorkflowGenerationConfig;
-    count: number;
-    startedAt: number;
-};
-
-export type WorkflowExternalTaskSuccess = {
-    taskId: string;
-    images: WorkflowRunResult[];
-    durationMs: number;
-    endedAt: number;
-};
-
-export type WorkflowExternalTaskFailure = {
-    taskId: string;
-    error: string;
-    durationMs: number;
-    endedAt: number;
-};
-
-type WorkflowTask = {
-    id: string;
-    status: "running" | "success" | "failed";
-    workflowId: string;
-    workflowName: string;
-    prompt: string;
-    inputs: Record<string, string>;
-    references: ReferenceImage[];
-    model: string;
-    apiMode: AiConfig["apiMode"];
-    config: WorkflowGenerationConfig;
-    count: number;
-    startedAt: number;
-    endedAt?: number;
-    durationMs?: number;
-    images: WorkflowRunResult[];
-    error?: string;
-    seriesTitle?: string;
-    seriesIndex?: number;
-};
-
-type ImageHistoryLog = {
-    id: string;
-    createdAt: number;
-    title: string;
-    prompt: string;
-    time: string;
-    model: string;
-    config: WorkflowGenerationConfig & Partial<Pick<AiConfig, "channelMode" | "activeChannelId">>;
-    references: ReferenceImage[];
-    durationMs: number;
-    successCount: number;
-    failCount: number;
-    imageCount: number;
-    size: string;
-    quality: string;
-    status: "生成中" | "成功" | "失败";
-    images: Array<{
-        id: string;
-        dataUrl: string;
-        storageKey: string;
-        durationMs: number;
-        width: number;
-        height: number;
-        bytes: number;
-        mimeType: string;
-    }>;
-    thumbnails: string[];
-    errors: string[];
-    categoryIds: string[];
-    workflowId: string;
-    workflowName: string;
-    workflowInputs: Record<string, unknown>;
-    task?: CanvasImageTask;
-    lastPolledAt?: number;
-};
-
-type GenerationCategory = { id: string; name: string; createdAt: number };
-
-const WORKFLOW_STORE_KEY = "mfncanvas:creative-workflows";
-const SERIES_DRAFT_STORE_PREFIX = "mfncanvas:series-drafts:";
-const CATEGORY_STORE_KEY = "mfncanvas:image_generation_categories";
-const workflowStore = createScopedLocalforageStore(localforage.createInstance({ name: "mfncanvas", storeName: "creative_workflows" }));
-const imageLogStore = createScopedLocalforageStore(localforage.createInstance({ name: "mfncanvas", storeName: "image_generation_logs" }));
-const categoryStore = createScopedLocalforageStore(localforage.createInstance({ name: "mfncanvas", storeName: "image_generation_categories" }));
+export type { WorkflowExternalTaskFailure, WorkflowExternalTaskStart, WorkflowExternalTaskSuccess, WorkflowRunResult } from "@/lib/workflow-workspace";
 
 const variableTypeOptions: Array<{ value: WorkflowVariableType; label: string }> = [
     { value: "text", label: "短文本" },
@@ -243,7 +104,7 @@ export function CreativeWorkflowWorkspace({
     onWorkflowTaskStarted?: (task: WorkflowExternalTaskStart) => void;
     onWorkflowTaskSuccess?: (task: WorkflowExternalTaskSuccess) => void;
     onWorkflowTaskFailure?: (task: WorkflowExternalTaskFailure) => void;
-} = {}) {
+}) {
     const { message, modal } = App.useApp();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const effectiveConfig = useEffectiveConfig();
@@ -322,7 +183,7 @@ export function CreativeWorkflowWorkspace({
 
     useEffect(() => {
         if (!runningWorkflow || runningWorkflow.mode !== "multi_image_series" || !seriesDraftsLoadedRef.current) return;
-        void workflowStore.setItem(seriesDraftStorageKey(runningWorkflow.id), seriesDrafts);
+        void saveSeriesPromptDrafts(runningWorkflow.id, seriesDrafts);
     }, [runningWorkflow?.id, runningWorkflow?.mode, seriesDrafts]);
 
     const refreshWorkflows = async (catalog: WorkflowCatalog = catalogTab) => {
@@ -341,7 +202,7 @@ export function CreativeWorkflowWorkspace({
                     const remote = await fetchUserWorkflows<CreativeWorkflow>(token, "personal");
                     const items = remote.map(recordToWorkflow).sort((a, b) => b.updatedAt - a.updatedAt);
                     setWorkflows(items);
-                    await workflowStore.setItem(WORKFLOW_STORE_KEY, items);
+                    await saveStoredWorkflows(items);
                     return;
                 } catch {
                     workflowSyncEnabledRef.current = false;
@@ -358,7 +219,7 @@ export function CreativeWorkflowWorkspace({
     const saveWorkflows = async (items: CreativeWorkflow[]) => {
         const sorted = [...items].sort((a, b) => b.updatedAt - a.updatedAt);
         setWorkflows(sorted);
-        await workflowStore.setItem(WORKFLOW_STORE_KEY, sorted);
+        await saveStoredWorkflows(sorted);
     };
 
     const openRunner = (workflow: CreativeWorkflow) => {
@@ -376,7 +237,7 @@ export function CreativeWorkflowWorkspace({
         setWorkflowReferences([]);
         setSeriesDrafts([]);
         if (workflow.mode === "multi_image_series") {
-            void workflowStore.getItem<SeriesPromptDraft[]>(seriesDraftStorageKey(workflow.id)).then((drafts) => {
+            void loadSeriesPromptDrafts(workflow.id).then((drafts) => {
                 setSeriesDrafts((drafts || []).map(normalizeSeriesDraft));
                 seriesDraftsLoadedRef.current = true;
             });
@@ -819,8 +680,7 @@ export function CreativeWorkflowWorkspace({
     };
 
     const saveWorkflowTaskLog = async (log: ImageHistoryLog) => {
-        await imageLogStore.setItem(log.id, serializeHistoryLog(log));
-        if (token) await saveImageGenerationLogs(token, [serializeHistoryLog(log)]).catch(() => undefined);
+        await saveWorkflowHistoryLog(token, log);
     };
 
     const createWorkflowImageTasks = async ({
@@ -1039,7 +899,7 @@ export function CreativeWorkflowWorkspace({
                         <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5">
                             {runResults.map((result, index) => (
                                 <div key={result.id} className="overflow-hidden rounded-lg border border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-900">
-                                    <Image src={result.imageUrl} alt={result.workflowName} className="aspect-[4/3] object-cover" />
+                                    <WorkflowResultImage result={result} alt={result.workflowName} className="aspect-[4/3] object-cover" />
                                     <div className="space-y-1 p-2 text-xs">
                                         <div className="line-clamp-1 font-medium">{result.workflowName}</div>
                                         <div className="flex flex-wrap gap-1 text-zinc-500">
@@ -1144,7 +1004,7 @@ export function CreativeWorkflowWorkspace({
                                 <div className="mt-3 grid grid-cols-5 gap-2">
                                     {agentReferences.map((image) => (
                                         <div key={image.id} className="group relative overflow-hidden rounded-md border border-zinc-200 dark:border-zinc-800">
-                                            <img src={image.dataUrl} alt={image.name} className="aspect-square w-full object-cover" />
+                                                <ResourceImage storageKey={image.storageKey} src={image.dataUrl} alt={image.name} className="aspect-square w-full object-cover" />
                                             <button
                                                 type="button"
                                                 className="absolute right-1 top-1 grid size-6 place-items-center rounded bg-black/65 text-white opacity-0 transition group-hover:opacity-100"
@@ -1237,7 +1097,7 @@ export function CreativeWorkflowWorkspace({
                                     <div className="mt-3 grid grid-cols-4 gap-2">
                                         {workflowReferences.map((image) => (
                                             <div key={image.id} className="group relative overflow-hidden rounded-md border border-zinc-200 dark:border-zinc-800">
-                                                <img src={image.dataUrl} alt={image.name} className="aspect-square w-full object-cover" />
+                                                <ResourceImage storageKey={image.storageKey} src={image.dataUrl} alt={image.name} className="aspect-square w-full object-cover" />
                                                 <button
                                                     type="button"
                                                     className="absolute right-1 top-1 grid size-6 place-items-center rounded bg-black/65 text-white opacity-0 transition group-hover:opacity-100"
@@ -1435,6 +1295,11 @@ function WorkflowCard({
     );
 }
 
+function WorkflowResultImage({ result, alt, className }: { result: WorkflowRunResult; alt: string; className?: string }) {
+    const src = useResourceAccessUrl(result.storageKey, result.imageUrl);
+    return <Image src={src || undefined} preview={{ src }} alt={alt} className={className} />;
+}
+
 function WorkflowTaskCard({ task, now, onCopyPrompt, onDownload }: { task: WorkflowTask; now: number; onCopyPrompt: () => void; onDownload: (image: WorkflowRunResult, index: number) => void }) {
     const elapsedMs = task.status === "running" ? now - task.startedAt : task.durationMs || (task.endedAt || task.startedAt) - task.startedAt;
     const statusView = {
@@ -1490,7 +1355,7 @@ function WorkflowTaskCard({ task, now, onCopyPrompt, onDownload }: { task: Workf
                     <div className="grid grid-cols-2 gap-2 md:grid-cols-3">
                         {task.images.map((image, index) => (
                             <div key={image.id} className="overflow-hidden rounded-md border border-zinc-200 bg-zinc-100 dark:border-zinc-800 dark:bg-zinc-950">
-                                <Image src={image.imageUrl} alt={`${task.workflowName} ${index + 1}`} className="aspect-[4/3] object-cover" />
+                                <WorkflowResultImage result={image} alt={`${task.workflowName} ${index + 1}`} className="aspect-[4/3] object-cover" />
                                 <div className="flex items-center justify-between gap-2 px-2 py-1.5 text-[10px] text-zinc-500">
                                     <span className="truncate">
                                         {image.width}x{image.height} · {formatBytes(image.bytes)}
@@ -1707,7 +1572,6 @@ export function WorkflowEditorModal({
                         showTitle={false}
                         className="space-y-4"
                         maxCount={10}
-                        quickCount={6}
                     />
                     <div className="space-y-2 rounded-md bg-zinc-100 p-3 text-sm dark:bg-zinc-950">
                         <ToggleRow label="流式传输" checked={Boolean(workflow.config.streamImages)} onChange={(checked) => patchConfig({ streamImages: checked ? "1" : "" })} />
@@ -1798,398 +1662,3 @@ function InfoPill({ label, value }: { label: string; value: string }) {
         </div>
     );
 }
-
-export function createBlankWorkflow(config: AiConfig, mode: WorkflowMode = "single_image"): CreativeWorkflow {
-    const now = Date.now();
-    const series = mode === "multi_image_series";
-    return normalizeWorkflow({
-        id: nanoid(),
-        catalog: "personal",
-        publishStatus: "none",
-        editable: true,
-        name: series ? "多图系列生成" : "",
-        category: series ? "多图创作" : "",
-        description: series ? "根据主题生成一组连贯图片提示词，审核后批量生成图片。" : "",
-        mode,
-        variables: series ? [createVariable("topic", "主题", "textarea"), createVariable("style", "统一风格"), createVariable("platform", "发布平台")] : [createVariable("product_name", "产品名称"), createVariable("selling_points", "产品卖点", "textarea")],
-        config: { ...createWorkflowConfig(config), ...(series ? { count: "1", promptTemplate: "围绕 {{topic}} 生成一组适合 {{platform}} 发布的连贯配图。\n统一风格：{{style}}\n要求：主题一致、画面重点各不相同、适合连续发布。" } : {}) },
-        seriesConfig: createWorkflowSeriesConfig(config),
-        createdAt: now,
-        updatedAt: now,
-    });
-}
-
-function createWorkflowConfig(config: AiConfig): WorkflowGenerationConfig {
-    return {
-        model: config.model || defaultConfig.model,
-        imageModel: config.imageModel || config.model || defaultConfig.imageModel,
-        imageChannelId: config.imageChannelId || "",
-        quality: config.quality || defaultConfig.quality,
-        imageOutputFormat: "",
-        size: config.size || defaultConfig.size,
-        count: config.count || "1",
-        apiMode: config.apiMode || "images",
-        timeout: config.timeout || "600",
-        streamImages: config.streamImages || "",
-        streamPartialImages: config.streamPartialImages || "1",
-        responseFormatB64Json: config.responseFormatB64Json || "",
-        codexCli: config.codexCli || "",
-        systemPrompt: config.systemPrompts.workflow || config.systemPrompt || "",
-        promptTemplate: "",
-        negativePrompt: "",
-    };
-}
-
-function createWorkflowSeriesConfig(config: AiConfig): WorkflowSeriesConfig {
-    return {
-        targetCount: "4",
-        promptModel: config.textModel || config.model || defaultConfig.textModel,
-        promptChannelId: config.textChannelId || "",
-        promptInstruction: "围绕同一主题拆分成封面图、核心信息图、场景图和总结图；每张图需要画面重点不同但视觉风格一致。",
-        reviewRequired: true,
-        concurrency: "3",
-    };
-}
-
-function describeModelSelection(config: AiConfig, modelName: string, channelId: string) {
-    const selectedModel = modelName || "未选择模型";
-    const channel =
-        config.publicChannels.find((item) => item.id === channelId && item.models?.includes(selectedModel)) ||
-        config.publicChannels.find((item) => item.models?.includes(selectedModel)) ||
-        config.publicChannels.find((item) => item.id === channelId) ||
-        config.publicChannels[0];
-    return { channelName: channel?.name || "云端渠道", modelName: selectedModel };
-}
-
-function createVariable(key = "", label = "", type: WorkflowVariableType = "text"): WorkflowVariable {
-    return normalizeVariable({ id: nanoid(), key, label, type, required: true, defaultValue: "", options: [] });
-}
-
-function normalizeAgentDraft(draft: Partial<CreativeWorkflow>, config: AiConfig): CreativeWorkflow {
-    const now = Date.now();
-    return normalizeWorkflow({
-        id: nanoid(),
-        catalog: "personal",
-        publishStatus: "none",
-        editable: true,
-        name: draft.name || "AI 创建工作流",
-        category: draft.category || "",
-        description: draft.description || "",
-        mode: draft.mode === "multi_image_series" ? "multi_image_series" : "single_image",
-        variables: (draft.variables || []).map((variable) => ({ ...createVariable(), ...variable, id: variable.id || nanoid() })),
-        config: { ...createWorkflowConfig(config), ...(draft.config || {}) },
-        seriesConfig: { ...createWorkflowSeriesConfig(config), ...(draft.seriesConfig || {}) },
-        createdAt: now,
-        updatedAt: now,
-    });
-}
-
-function normalizeVariable(variable: WorkflowVariable): WorkflowVariable {
-    const key = variable.key.replace(/[^\w.-]/g, "_");
-    return { ...variable, key, label: variable.label || key, defaultValue: variable.defaultValue == null ? "" : String(variable.defaultValue), options: Array.isArray(variable.options) ? variable.options : parseVariableOptions(String(variable.options || "")) };
-}
-
-function normalizeWorkflow(workflow: CreativeWorkflow): CreativeWorkflow {
-    const catalog: WorkflowCatalog =
-        workflow.catalog === "official" || workflow.catalog === "community" || workflow.catalog === "personal"
-            ? workflow.catalog
-            : "personal";
-    return {
-        ...workflow,
-        catalog,
-        publishStatus: workflow.publishStatus || "none",
-        editable: workflow.editable !== false,
-        mode: workflow.mode === "multi_image_series" ? "multi_image_series" : "single_image",
-        variables: (workflow.variables || []).map(normalizeVariable),
-        config: { ...createWorkflowConfig(defaultConfig), ...(workflow.config || {}) },
-        seriesConfig: { ...createWorkflowSeriesConfig(defaultConfig), ...(workflow.seriesConfig || {}) },
-        createdAt: workflow.createdAt || Date.now(),
-        updatedAt: workflow.updatedAt || Date.now(),
-    };
-}
-
-function createDefaultInputValues(workflow: CreativeWorkflow) {
-    return Object.fromEntries(workflow.variables.map((variable) => [variable.key, variable.defaultValue || (variable.type === "boolean" ? "false" : "")]));
-}
-
-function renderPromptTemplate(template: string, values: Record<string, string>) {
-    return template.replace(/{{\s*([\w.-]+)\s*}}/g, (_match, key: string) => values[key] || "");
-}
-
-function renderWorkflowPrompt(workflow: CreativeWorkflow, values: Record<string, string>) {
-    const formattedValues = Object.fromEntries(workflow.variables.map((variable) => [variable.key, formatWorkflowVariableValue(variable, values[variable.key])]));
-    const prompt = renderPromptTemplate(workflow.config.promptTemplate, formattedValues).trim();
-    const negativePrompt = workflow.config.negativePrompt.trim();
-    return negativePrompt ? `${prompt}\n\n避免：${negativePrompt}` : prompt;
-}
-
-function formatWorkflowVariableValue(variable: WorkflowVariable, value: string | undefined) {
-    const raw = value ?? variable.defaultValue ?? "";
-    if (variable.type !== "boolean") return raw;
-    return raw === "true" ? "开启" : "关闭";
-}
-
-function parseVariableOptions(text: string) {
-    return text
-        .split(/[\/\n]/)
-        .map((item) => item.trim())
-        .filter(Boolean);
-}
-
-function buildSeriesPromptDraftRequest(workflow: CreativeWorkflow, basePrompt: string, count: number, values: Record<string, string>) {
-    const variables = Object.entries(values)
-        .filter(([, value]) => String(value).trim())
-        .map(([key, value]) => `- ${key}: ${value}`)
-        .join("\n");
-    return [
-        "你是多图创作策划助手。请基于工作流信息，为同一主题生成一组互相连贯但画面重点不同的图片生成提示词。",
-        "必须只返回 JSON，不要 Markdown。JSON 结构为：{\"items\":[{\"title\":\"第1张标题\",\"prompt\":\"完整图片提示词\"}]}。",
-        `目标张数：${count}`,
-        `工作流名称：${workflow.name}`,
-        `工作流分类：${workflow.category || "未分类"}`,
-        `工作流描述：${workflow.description || "无"}`,
-        workflow.seriesConfig.promptInstruction ? `系列拆分规则：${workflow.seriesConfig.promptInstruction}` : "",
-        variables ? `用户输入变量：\n${variables}` : "",
-        `基础提示词：\n${basePrompt}`,
-        "要求：每条 prompt 必须可以独立用于图片生成；保持统一主题、统一风格和连续叙事；避免重复构图；不要包含解释文字。",
-    ]
-        .filter(Boolean)
-        .join("\n\n");
-}
-
-function parseSeriesPromptDrafts(content: string, count: number, fallbackPrompt: string): SeriesPromptDraft[] {
-    const jsonText = extractJSONText(content);
-    if (jsonText) {
-        try {
-            const payload = JSON.parse(jsonText) as { items?: Array<{ title?: string; prompt?: string }> } | Array<{ title?: string; prompt?: string }>;
-            const items = Array.isArray(payload) ? payload : payload.items || [];
-            const drafts = items
-                .map((item, index) => ({ id: nanoid(), title: item.title?.trim() || `第 ${index + 1} 张`, prompt: item.prompt?.trim() || "", status: "draft" as const }))
-                .filter((item) => item.prompt);
-            if (drafts.length) return drafts.slice(0, count);
-        } catch {
-            // Fall back to line parsing below.
-        }
-    }
-    const lines = content
-        .split(/\n+/)
-        .map((line) => line.replace(/^[-*\d.、\s]+/, "").trim())
-        .filter(Boolean)
-        .slice(0, count);
-    if (lines.length) {
-        return lines.map((line, index) => ({ id: nanoid(), title: `第 ${index + 1} 张`, prompt: line, status: "draft" as const }));
-    }
-    return Array.from({ length: count }, (_, index) => ({ id: nanoid(), title: `第 ${index + 1} 张`, prompt: `${fallbackPrompt}\n\n系列图片：第 ${index + 1} 张，画面重点与其他图片保持差异。`, status: "draft" as const }));
-}
-
-function extractJSONText(content: string) {
-    const trimmed = content.trim().replace(/^```json/i, "").replace(/^```/, "").replace(/```$/, "").trim();
-    const objectStart = trimmed.indexOf("{");
-    const objectEnd = trimmed.lastIndexOf("}");
-    if (objectStart >= 0 && objectEnd > objectStart) return trimmed.slice(objectStart, objectEnd + 1);
-    const arrayStart = trimmed.indexOf("[");
-    const arrayEnd = trimmed.lastIndexOf("]");
-    if (arrayStart >= 0 && arrayEnd > arrayStart) return trimmed.slice(arrayStart, arrayEnd + 1);
-    return "";
-}
-
-function seriesDraftStorageKey(workflowId: string) {
-    return `${SERIES_DRAFT_STORE_PREFIX}${workflowId}`;
-}
-
-function normalizeSeriesDraft(draft: SeriesPromptDraft): SeriesPromptDraft {
-    return {
-        id: draft.id || nanoid(),
-        title: draft.title || "未命名",
-        prompt: draft.prompt || "",
-        status: draft.status === "running" ? "draft" : draft.status || "draft",
-        error: draft.error,
-        resultIds: Array.isArray(draft.resultIds) ? draft.resultIds : [],
-    };
-}
-
-function inferVariableOptions(variable: WorkflowVariable) {
-    return parseVariableOptions([variable.defaultValue, variable.placeholder, variable.options.join("/")].filter(Boolean).join("/"));
-}
-
-function workflowToRecord(workflow: CreativeWorkflow): CreativeWorkflowRecord<CreativeWorkflow> {
-    return {
-        id: workflow.id,
-        ownerUserId: workflow.ownerUserId,
-        catalog: workflow.catalog,
-        publishStatus: workflow.publishStatus,
-        publishNote: workflow.publishNote,
-        publishedWorkflowId: workflow.publishedWorkflowId,
-        sourceWorkflowId: workflow.sourceWorkflowId,
-        sort: workflow.sort,
-        name: workflow.name,
-        category: workflow.category,
-        description: workflow.description,
-        data: workflow,
-        createdAt: new Date(workflow.createdAt).toISOString(),
-        updatedAt: new Date(workflow.updatedAt).toISOString(),
-        lastRunAt: workflow.lastRunAt ? new Date(workflow.lastRunAt).toISOString() : undefined,
-        editable: workflow.editable !== false,
-    };
-}
-
-function recordToWorkflow(record: CreativeWorkflowRecord<CreativeWorkflow>): CreativeWorkflow {
-    const data = record.data || ({} as CreativeWorkflow);
-    return normalizeWorkflow({
-        ...data,
-        id: record.id || data.id,
-        ownerUserId: record.ownerUserId,
-        ownerDisplayName: record.ownerDisplayName || data.ownerDisplayName,
-        enabled: record.enabled ?? data.enabled,
-        catalog: record.catalog || data.catalog,
-        publishStatus: record.publishStatus || data.publishStatus,
-        publishNote: record.publishNote || data.publishNote,
-        publishedWorkflowId: record.publishedWorkflowId || data.publishedWorkflowId,
-        sourceWorkflowId: record.sourceWorkflowId || data.sourceWorkflowId,
-        sort: record.sort ?? data.sort,
-        editable: record.editable,
-        name: record.name || data.name || "",
-        category: record.category || data.category || "",
-        description: record.description || data.description || "",
-        createdAt: record.createdAt ? Date.parse(record.createdAt) : data.createdAt,
-        updatedAt: record.updatedAt ? Date.parse(record.updatedAt) : data.updatedAt,
-        lastRunAt: record.lastRunAt ? Date.parse(record.lastRunAt) : data.lastRunAt,
-    });
-}
-
-function resolveWorkflowRuntime(workflow: CreativeWorkflow, baseConfig: AiConfig) {
-    const workflowModel = workflow.config.imageModel || workflow.config.model;
-    const fallbackModel = baseConfig.imageModel || baseConfig.model;
-    const fallbackChannelId = resolveWorkflowImageChannelId(baseConfig, fallbackModel, baseConfig.imageChannelId, baseConfig.activeChannelId);
-    if (!workflowModel) return { model: fallbackModel, apiMode: baseConfig.apiMode, channelId: fallbackChannelId };
-    if (workflowModel !== fallbackModel && (!baseConfig.models.length || !baseConfig.models.includes(workflowModel))) {
-        return { model: fallbackModel, apiMode: baseConfig.apiMode, channelId: fallbackChannelId };
-    }
-    return { model: workflowModel, apiMode: workflow.config.apiMode || baseConfig.apiMode, channelId: resolveWorkflowImageChannelId(baseConfig, workflowModel, workflow.config.imageChannelId, baseConfig.imageChannelId, baseConfig.activeChannelId) };
-}
-
-function resolveWorkflowImageChannelId(config: AiConfig, model: string, ...preferredIds: Array<string | undefined>) {
-    const channels = config.publicChannels.map((channel) => ({ id: channel.id || "", models: channel.models || [] }));
-    for (const id of preferredIds) {
-        const channelId = (id || "").trim();
-        if (channelId && channels.some((channel) => channel.id === channelId && channel.models.includes(model))) return channelId;
-    }
-    return channels.find((channel) => channel.models.includes(model))?.id || "";
-}
-
-function buildRunConfig(baseConfig: AiConfig, workflowConfig: WorkflowGenerationConfig, runtime: { model: string; apiMode: AiConfig["apiMode"]; channelId: string }): AiConfig {
-    const systemPrompt = workflowConfig.systemPrompt || baseConfig.systemPrompts.workflow || baseConfig.systemPrompt;
-    return {
-        ...baseConfig,
-        ...workflowConfig,
-        channelMode: "remote",
-        model: runtime.model,
-        imageModel: runtime.model,
-        imageChannelId: runtime.channelId,
-        activeChannelId: runtime.channelId,
-        apiMode: runtime.apiMode,
-        systemPrompt,
-        systemPrompts: { ...baseConfig.systemPrompts, image: systemPrompt },
-        count: workflowConfig.count || "1",
-    };
-}
-
-function buildImageHistoryLog({
-    id,
-    workflow,
-    prompt,
-    config,
-    model,
-    images,
-    durationMs,
-    inputs,
-    references,
-    categoryIds,
-    seriesTitle,
-    seriesIndex,
-    status = "成功",
-    task,
-    lastPolledAt,
-}: {
-    id?: string;
-    workflow: CreativeWorkflow;
-    prompt: string;
-    config: ImageHistoryLog["config"];
-    model: string;
-    images: ImageHistoryLog["images"];
-    durationMs: number;
-    inputs: Record<string, unknown>;
-    references: ReferenceImage[];
-    categoryIds: string[];
-    seriesTitle?: string;
-    seriesIndex?: number;
-    status?: ImageHistoryLog["status"];
-    task?: CanvasImageTask;
-    lastPolledAt?: number;
-}): ImageHistoryLog {
-    return {
-        id: id || nanoid(),
-        createdAt: Date.now(),
-        title: seriesTitle ? `${workflow.name} · ${seriesTitle}` : workflow.name,
-        prompt,
-        time: new Date().toLocaleString("zh-CN", { hour12: false }),
-        model,
-        config,
-        references,
-        durationMs,
-        successCount: status === "成功" ? images.length : 0,
-        failCount: status === "失败" ? 1 : 0,
-        imageCount: status === "生成中" ? 0 : images.length,
-        size: config.size,
-        quality: config.quality,
-        status,
-        images,
-        thumbnails: images.map((image) => image.dataUrl),
-        errors: [],
-        categoryIds,
-        workflowId: workflow.id,
-        workflowName: workflow.name,
-        workflowInputs: { ...inputs, ...(seriesTitle ? { seriesTitle, seriesIndex } : {}) },
-        task,
-        lastPolledAt,
-    };
-}
-
-async function ensureWorkflowCategory(name: string) {
-    const trimmed = name.trim();
-    if (!trimmed) return null;
-    const categories = (await categoryStore.getItem<GenerationCategory[]>(CATEGORY_STORE_KEY)) || [];
-    const existing = categories.find((item) => item.name === trimmed);
-    if (existing) return existing;
-    const nextCategory = { id: nanoid(), name: trimmed, createdAt: Date.now() };
-    await categoryStore.setItem(CATEGORY_STORE_KEY, [...categories, nextCategory]);
-    return nextCategory;
-}
-
-function serializeHistoryLog(log: ImageHistoryLog): ImageHistoryLog {
-    return {
-        ...log,
-        images: log.images.map((image) => ({ ...image, dataUrl: image.dataUrl?.startsWith("http") ? image.dataUrl : "" })),
-        thumbnails: log.images.map((image) => (image.dataUrl?.startsWith("http") ? image.dataUrl : "")),
-    };
-}
-
-function isDisposableReferenceFile(reference: ReferenceImage) {
-    const item = reference as ReferenceImage & { temporary?: boolean; source?: string };
-    return item.temporary === true || item.source === "upload" || item.source === "clipboard";
-}
-
-function referenceUsedByWorkflowTask(reference: ReferenceImage, tasks: WorkflowTask[]) {
-    if (!reference.storageKey) return false;
-    return tasks.some((task) => task.references.some((item) => item.storageKey === reference.storageKey));
-}
-
-function formatDate(value: number) {
-    return new Date(value).toLocaleDateString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
-}
-
-
-
-
-
-

@@ -1,11 +1,12 @@
 "use client";
 
+import { requestResponse } from "@/services/api/request";
 import { WandSparkles } from "lucide-react";
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffect, useRef, useState } from "react";
 import { App, Drawer, Modal } from "antd";
 import { saveAs } from "file-saver";
 import { PromptSelectDialog } from "@/components/prompts/prompt-select-dialog";
-import { AssetPickerModal, type InsertAssetPayload } from "@/app/(user)/canvas/components/asset-picker-modal";
+import { AssetPickerModal, type InsertAssetPayload } from "@/components/assets/asset-picker-modal";
 import { CanvasNodeMaskEditDialog, type CanvasImageMaskEditPayload } from "@/app/(user)/canvas/components/canvas-node-mask-edit-dialog";
 import { LOGIN_REQUIRED_MESSAGE, usesAccountProxy } from "@/lib/auth-gate";
 import { IMAGE_MASK_EDIT_PROMPT_PREFIX } from "@/lib/image-reference-prompt";
@@ -16,22 +17,19 @@ import { nanoid } from "nanoid";
 import { getDataUrlByteSize, readImageMeta } from "@/lib/image-utils";
 import { formatWorkbenchErrorDiagnostics } from "@/lib/workbench-error";
 import { generationFromLog } from "@/lib/asset-generation";
-import { batchCanvasImageTaskStatus, createCanvasImageTask, deleteCanvasImageTask, imageTaskMediaURLs, listCanvasImageTasks, requestEdit, requestGeneration, type CanvasImageTask } from "@/services/api/image";
+import { batchCanvasImageTaskStatus, createCanvasImageTask, deleteCanvasImageTask, imageTaskMediaURLs, requestEdit, requestGeneration, type CanvasImageTask } from "@/services/api/image";
 import { generationMediaItem, stringifyGenerationResultJson } from "@/services/api/generation-task";
 import { insertOrReturnAsset, materializeImageOutputs } from "@/services/generation-task-assets";
 import { materializeEffectKey } from "@/services/generation-task-materializer";
 import { comfyOutputStorageKey, getWorkflowTask, isRetryableWorkflowError, submitWorkflowTask, workflowMediaSource } from "@/services/api/workflow-generation";
-import { deleteImageGenerationLogs, fetchImageGenerationLogs, saveImageGenerationLogs } from "@/services/api/generation-logs";
 import { deleteImagePreviews, deleteStoredImages, imageToDataUrl, readRemoteImageFile, resolveImageUrl, uploadImage } from "@/services/image-storage";
 import { useUserStore } from "@/stores/use-user-store";
 import type { ReferenceImage } from "@/types/image";
-import type { GeneratedImage, GenerationCategory, GenerationLog, GenerationLogConfig, GenerationResult, RequestSnapshot, ResultViewMode, WorkbenchLayout, WorkflowPollContext } from "./image-workbench-types";
+import type { GeneratedImage, GenerationCategory, GenerationLog, GenerationLogConfig, GenerationResult, RequestSnapshot, WorkflowPollContext } from "@/services/generation-history/image-workbench-types";
 import {
     buildGenerationLogConfig,
     buildLog,
     canvasImageTaskDeleteId,
-    CATEGORY_STORE_KEY,
-    categoryStore,
     createPendingResult,
     createWorkflowResultId,
     dedupeGenerationLogs,
@@ -48,26 +46,23 @@ import {
     imageTaskIdentityKeys,
     imageUsesWorkflowProvider,
     isDurableGeneratedImage,
-    isRecoverableImageTask,
     logStore,
-    mergeBackendImageTasks,
-    mergeGenerationLogs,
     mergePendingLogResults,
     readStoredCategories,
     readStoredLogs,
-    replaceStoredImageHistory,
     resolveImageChannelId,
-    RESULT_VIEW_MODE_KEY,
     serializeLog,
     shouldDeleteReferenceFile,
     updateResultByLogId,
-    withWorkflowLogCategories,
-    WORKBENCH_LAYOUT_KEY,
-    WORKFLOW_BUTTON_POSITION_KEY,
-} from "./image-history";
+} from "@/services/generation-history/image-history";
 import { WorkbenchPanel } from "./image-composer";
 import { ResultsPanel } from "./image-gallery";
-import { errorMessage, updateResult } from "../workbench/workbench-shared";
+import { errorMessage, updateResult } from "@/lib/workbench-shared";
+import { clampWorkflowButtonPosition, defaultWorkflowButtonPosition } from "./workbench-layout";
+import { useImageWorkbenchLayout } from "./use-image-workbench-layout";
+import { useImageCategories } from "./use-image-categories";
+import { useImageReferenceInputs } from "./use-image-reference-inputs";
+import { useImageHistoryActions } from "./use-image-history-actions";
 
 export default function ImagePage() {
     const { message, modal } = App.useApp();
@@ -81,14 +76,10 @@ export default function ImagePage() {
     const userId = useUserStore((state) => state.user?.id || "");
     const isUserReady = useUserStore((state) => state.isReady);
     const [prompt, setPrompt] = useState("");
-    const [references, setReferences] = useState<ReferenceImage[]>([]);
-    const [uploadingCount, setUploadingCount] = useState(0);
     const [results, setResults] = useState<GenerationResult[]>([]);
     const [logs, setLogs] = useState<GenerationLog[]>([]);
-    const [categories, setCategories] = useState<GenerationCategory[]>([]);
-    const [resultViewMode, setResultViewModeState] = useState<ResultViewMode>("all");
+    const { resultViewMode, setResultViewMode, workbenchLayout, setWorkbenchLayout, workflowButtonRef, workflowButtonPosition, handleWorkflowButtonPointerDown, handleWorkflowButtonPointerMove, handleWorkflowButtonPointerUp, wasWorkflowButtonDragged, clearWorkflowButtonDrag } = useImageWorkbenchLayout();
     const [activeResultCategoryId, setActiveResultCategoryId] = useState<string | null>(null);
-    const [workbenchLayout, setWorkbenchLayoutState] = useState<WorkbenchLayout>("side");
     const [promptDialogOpen, setPromptDialogOpen] = useState(false);
     const [assetPickerOpen, setAssetPickerOpen] = useState(false);
     const [maskEditTarget, setMaskEditTarget] = useState<{ image: GeneratedImage; model: string; channelId: string; quality: string; size: string; open: boolean } | null>(null);
@@ -96,233 +87,57 @@ export default function ImagePage() {
     const [selectedLogIds, setSelectedLogIds] = useState<string[]>([]);
     const [previewLog, setPreviewLog] = useState<GenerationLog | null>(null);
     const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
-    const [now, setNow] = useState(Date.now());
-    const [workflowButtonPosition, setWorkflowButtonPosition] = useState({ x: 0, y: 0 });
-    const savedWorkflowButtonPositionRef = useRef<{ x: number; y: number } | null>(null);
-    const workflowButtonRef = useRef<HTMLButtonElement>(null);
-    const workflowButtonDragRef = useRef<{ pointerId: number; startX: number; startY: number; originX: number; originY: number; moved: boolean } | null>(null);
-    const accountHistorySyncEnabledRef = useRef(false);
-    const saveLogChainRef = useRef<Promise<void>>(Promise.resolve());
-    const pollingLogIdsRef = useRef(new Set<string>());
-    const pollContextRef = useRef<WorkflowPollContext | null>(null);
-    const logsRef = useRef<GenerationLog[]>([]);
     const effectiveConfigRef = useRef(effectiveConfig);
+    const persistHistoryRef = useRef<(nextLogs: GenerationLog[], nextCategories: GenerationCategory[]) => Promise<void>>(async () => undefined);
+    const { categories, setCategories, refreshCategories, createCategory, renameCategory, deleteCategory, updateLogCategories, toggleLogCategory } = useImageCategories({
+        logs,
+        setLogs,
+        message,
+        modal,
+        persistHistoryRef,
+    });
+    const { references, setReferences, uploadingCount, addReferences, addReferencesFromClipboard, removeReference, addResultToReferences, insertPickedAsset } = useImageReferenceInputs({
+        message,
+        logs,
+        results,
+        setPrompt,
+        setAssetPickerOpen,
+    });
+    const pendingCount = results.filter((item) => item.status === "pending").length;
+    const { now, setNow, saveLog, refreshLogs, syncBackendImageTasks, pollImageTaskLogsOnce, persistImageHistory, deleteSelectedLogs, deleteLog } = useImageHistoryActions({
+        effectiveConfigRef,
+        token,
+        userId,
+        isUserReady,
+        pendingCount,
+        logs,
+        setLogs,
+        setResults,
+        setReferences,
+        categories,
+        setCategories,
+        selectedLogIds,
+        previewLog,
+        setPreviewLog,
+        setSelectedLogIds,
+        setDeleteConfirmOpen,
+        message,
+        modal,
+    });
+    persistHistoryRef.current = persistImageHistory;
 
     const model = effectiveConfig.imageModel || effectiveConfig.model;
     const canGenerate = Boolean(prompt.trim() || imageUsesWorkflowProvider(effectiveConfig, model));
     const generationCount = Math.max(1, Math.min(10, Number(config.count) || 1));
-    const pendingCount = results.filter((item) => item.status === "pending").length;
-    const pendingLogCount = logs.filter((log) => log.status === "生成中" && log.task && !log.images.length).length;
     const usesBackendImageTasks = (value: AiConfig) => usesAccountProxy(value);
-    const imageTaskConfig = () => effectiveConfigRef.current;
-
-    const restorePendingLogResults = (sourceLogs: GenerationLog[]) => {
-        const pendingLogs = sourceLogs.filter((log) => log.status === "生成中" && log.task && !log.images.length);
-        if (!pendingLogs.length) return;
-        setResults((value) => mergePendingLogResults(value, pendingLogs));
-    };
-
-    const pollPendingLogsOnce = (sourceLogs: GenerationLog[], context: WorkflowPollContext) => {
-        const pendingLogs = sourceLogs.filter((log) => log.status === "生成中" && log.task && !log.images.length && !pollingLogIdsRef.current.has(log.id));
-        if (!pendingLogs.length) return;
-        void pollImageTaskLogsOnce(pendingLogs, context);
-    };
 
     useEffect(() => {
         void refreshCategories();
-        try {
-            const storedLayout = window.localStorage?.getItem(WORKBENCH_LAYOUT_KEY);
-            if (storedLayout === "side" || storedLayout === "bottom") setWorkbenchLayoutState(storedLayout);
-            const storedViewMode = window.localStorage?.getItem(RESULT_VIEW_MODE_KEY);
-            if (storedViewMode === "all" || storedViewMode === "category") setResultViewModeState(storedViewMode);
-            const storedButtonPosition = JSON.parse(window.localStorage?.getItem(WORKFLOW_BUTTON_POSITION_KEY) || "null") as { x?: number; y?: number } | null;
-            if (typeof storedButtonPosition?.x === "number" && typeof storedButtonPosition?.y === "number") {
-                savedWorkflowButtonPositionRef.current = { x: storedButtonPosition.x, y: storedButtonPosition.y };
-            }
-        } catch {
-            // Local storage can be unavailable in restricted browser contexts.
-        }
-
-        const handleResize = () => {
-            setWorkflowButtonPosition(clampWorkflowButtonPosition(savedWorkflowButtonPositionRef.current ?? defaultWorkflowButtonPosition()));
-        };
-        handleResize();
-        window.addEventListener("resize", handleResize);
-        return () => window.removeEventListener("resize", handleResize);
     }, []);
-
-    useEffect(() => {
-        logsRef.current = logs;
-    }, [logs]);
-
-    useEffect(() => {
-        if (token) accountHistorySyncEnabledRef.current = true;
-    }, [token]);
 
     useEffect(() => {
         effectiveConfigRef.current = effectiveConfig;
     }, [effectiveConfig]);
-
-    useEffect(() => {
-        const controller = new AbortController();
-        pollContextRef.current = { token: token || "", signal: controller.signal };
-        return () => controller.abort();
-    }, [token, userId]);
-
-    useEffect(() => {
-        restorePendingLogResults(logs);
-    }, [logs]);
-
-    useEffect(() => {
-        if (!isUserReady) return;
-        if (token) {
-            void loadAccountImageHistory().then((items) => syncBackendImageTasks(items));
-            return;
-        }
-        void refreshLogs().then((items) => syncBackendImageTasks(items));
-    }, [isUserReady, token]);
-
-    useEffect(() => {
-        if (!pendingCount && !pendingLogCount) return;
-        const timer = window.setInterval(() => setNow(Date.now()), 1000);
-        return () => window.clearInterval(timer);
-    }, [pendingCount, pendingLogCount]);
-
-    useEffect(() => {
-        const context = pollContextRef.current;
-        if (!pendingLogCount || !context) return;
-        pollPendingLogsOnce(logsRef.current, context);
-        const timer = window.setInterval(() => pollPendingLogsOnce(logsRef.current, context), IMAGE_TASK_POLL_INTERVAL_MS);
-        return () => window.clearInterval(timer);
-    }, [pendingLogCount, token, userId]);
-
-    const setWorkbenchLayout = (layout: WorkbenchLayout) => {
-        setWorkbenchLayoutState(layout);
-        try {
-            window.localStorage?.setItem(WORKBENCH_LAYOUT_KEY, layout);
-        } catch {
-            // Keep the in-memory layout even when persistence is unavailable.
-        }
-    };
-
-    const setResultViewMode = (mode: ResultViewMode) => {
-        setResultViewModeState(mode);
-        try {
-            window.localStorage?.setItem(RESULT_VIEW_MODE_KEY, mode);
-        } catch {
-            // Keep current view in memory if persistence is blocked.
-        }
-    };
-
-    const persistWorkflowButtonPosition = (position: { x: number; y: number }) => {
-        const nextPosition = clampWorkflowButtonPosition(position);
-        savedWorkflowButtonPositionRef.current = nextPosition;
-        setWorkflowButtonPosition(nextPosition);
-        try {
-            window.localStorage?.setItem(WORKFLOW_BUTTON_POSITION_KEY, JSON.stringify(nextPosition));
-        } catch {
-            // Keep the drag position in memory when localStorage is unavailable.
-        }
-    };
-
-    const handleWorkflowButtonPointerDown = (event: ReactPointerEvent<HTMLButtonElement>) => {
-        event.currentTarget.setPointerCapture(event.pointerId);
-        const origin = workflowButtonPosition.x || workflowButtonPosition.y ? workflowButtonPosition : defaultWorkflowButtonPosition();
-        workflowButtonDragRef.current = { pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, originX: origin.x, originY: origin.y, moved: false };
-    };
-
-    const handleWorkflowButtonPointerMove = (event: ReactPointerEvent<HTMLButtonElement>) => {
-        const drag = workflowButtonDragRef.current;
-        if (!drag || drag.pointerId !== event.pointerId) return;
-        const dx = event.clientX - drag.startX;
-        const dy = event.clientY - drag.startY;
-        if (!drag.moved && Math.abs(dx) <= 4 && Math.abs(dy) <= 4) return;
-        drag.moved = true;
-
-        // 直接更新 DOM 样式，免去顶层 React State 的庞大整页重绘 Layout 卡顿！
-        const nextPos = clampWorkflowButtonPosition({ x: drag.originX + dx, y: drag.originY + dy });
-        if (workflowButtonRef.current) {
-            workflowButtonRef.current.style.left = `${nextPos.x}px`;
-            workflowButtonRef.current.style.top = `${nextPos.y}px`;
-        }
-    };
-
-    const handleWorkflowButtonPointerUp = (event: ReactPointerEvent<HTMLButtonElement>) => {
-        const drag = workflowButtonDragRef.current;
-        if (!drag || drag.pointerId !== event.pointerId) return;
-        event.currentTarget.releasePointerCapture(event.pointerId);
-        if (!drag.moved) return;
-        const dx = event.clientX - drag.startX;
-        const dy = event.clientY - drag.startY;
-        persistWorkflowButtonPosition({ x: drag.originX + dx, y: drag.originY + dy });
-    };
-
-    const addReferences = async (files?: FileList | null) => {
-        const imageFiles = Array.from(files || []).filter((file) => file.type.startsWith("image/"));
-        if (!imageFiles.length) return;
-        setUploadingCount(imageFiles.length);
-        const hideLoading = message.loading("正在上传参考图...", 0);
-        try {
-            const nextReferences = await Promise.all(
-                imageFiles.map(async (file) => {
-                    const image = await uploadImage(file);
-                    return { id: nanoid(), name: file.name, type: image.mimeType, dataUrl: image.url, storageKey: image.storageKey, source: "upload" as const, temporary: true };
-                }),
-            );
-            setReferences((value) => [...value, ...nextReferences]);
-            message.success("参考图上传成功");
-        } catch (error) {
-            message.error(error instanceof Error ? `上传参考图失败：${error.message}` : "上传参考图失败");
-        } finally {
-            hideLoading();
-            setUploadingCount(0);
-        }
-    };
-
-    const addReferencesFromClipboard = async () => {
-        try {
-            const items = await navigator.clipboard.read();
-            const blobs = await Promise.all(items.flatMap((item) => item.types.filter((type) => type.startsWith("image/")).map((type) => item.getType(type))));
-            if (!blobs.length) {
-                message.error("剪切板里没有可读取的图片");
-                return;
-            }
-            setUploadingCount(blobs.length);
-            const hideLoading = message.loading("正在上传并读取参考图...", 0);
-            try {
-                const nextReferences = await Promise.all(
-                    blobs.map(async (blob, index) => {
-                        const image = await uploadImage(blob);
-                        return { id: nanoid(), name: `clipboard-${index + 1}.png`, type: image.mimeType, dataUrl: image.url, storageKey: image.storageKey, source: "clipboard" as const, temporary: true };
-                    }),
-                );
-                setReferences((value) => [...value, ...nextReferences]);
-                message.success(`已成功上传并读取 ${nextReferences.length} 张参考图`);
-            } finally {
-                hideLoading();
-                setUploadingCount(0);
-            }
-        } catch {
-            message.error("剪切板里没有可读取的图片");
-            setUploadingCount(0);
-        }
-    };
-
-    const removeReference = async (id: string) => {
-        const reference = references.find((item) => item.id === id);
-        setReferences((value) => value.filter((ref) => ref.id !== id));
-        if (!reference || !shouldDeleteReferenceFile(reference, logs, results)) {
-            message.success("已从工作台移除参考图");
-            return;
-        }
-        if (reference?.storageKey) {
-            try {
-                await deleteStoredImages([reference.storageKey]);
-            } catch (error) {
-                message.error(error instanceof Error ? error.message : "参考图文件删除失败");
-            }
-        }
-    };
 
     const pastePromptFromClipboard = async () => {
         try {
@@ -578,27 +393,11 @@ export default function ImagePage() {
     const downloadImage = async (image: GeneratedImage, index: number) => {
         try {
             const dataUrl = await imageToDataUrl(image);
-            const response = await fetch(dataUrl || image.dataUrl);
+            const response = await requestResponse(dataUrl || image.dataUrl);
             const file = await readRemoteImageFile(response, "image-" + (index + 1), image.mimeType);
             saveAs(file, file.name);
         } catch (error) {
             message.error(error instanceof Error ? error.message : "图片下载失败");
-        }
-    };
-
-    const addResultToReferences = async (image: GeneratedImage, index: number) => {
-        try {
-            if (image.storageKey) {
-                const url = await resolveImageUrl(image.storageKey, image.dataUrl);
-                setReferences((value) => [...value, { id: nanoid(), name: `result-${index + 1}.png`, type: image.mimeType || "image/png", dataUrl: url || image.dataUrl, storageKey: image.storageKey, source: "result", temporary: false }]);
-            } else {
-                const source = await imageToDataUrl(image);
-                const stored = await uploadImage(source || image.dataUrl);
-                setReferences((value) => [...value, { id: nanoid(), name: `result-${index + 1}.png`, type: stored.mimeType, dataUrl: stored.url, storageKey: stored.storageKey, source: "result", temporary: false }]);
-            }
-            message.success("已加入参考图");
-        } catch (error) {
-            message.error(error instanceof Error ? error.message : "加入参考图失败");
         }
     };
 
@@ -627,358 +426,12 @@ export default function ImagePage() {
         }
     };
 
-    const insertPickedAsset = async (payload: InsertAssetPayload) => {
-        if (payload.kind === "text") {
-            setPrompt(payload.content);
-        } else if (payload.kind === "image") {
-            const resolvedUrl = await resolveImageUrl(payload.storageKey, payload.dataUrl);
-            const safeUrl = resolvedUrl || "";
-            const reference =
-                payload.storageKey || payload.source === "asset" || payload.source === "library"
-                    ? {
-                          id: nanoid(),
-                          name: payload.title,
-                          type: payload.mimeType || "image/png",
-                          dataUrl: safeUrl,
-                          storageKey: payload.storageKey,
-                          source: payload.source === "library" ? "library" : "asset",
-                          assetId: payload.assetId,
-                          temporary: false,
-                      }
-                    : (() => null)();
-            if (reference) {
-                if (!reference.dataUrl) {
-                    message.error("引入素材失败：图片数据为空");
-                    return;
-                }
-                setReferences((value) => [...value, reference]);
-            } else {
-                const stored = await uploadImage(payload.dataUrl);
-                setReferences((value) => [
-                    ...value,
-                    { id: nanoid(), name: payload.title, type: stored.mimeType, dataUrl: stored.url, storageKey: stored.storageKey, source: payload.source === "library" ? "library" : "upload", temporary: payload.source !== "library" },
-                ]);
-            }
-        } else {
-            message.warning("视频素材不能作为生图参考图");
-        }
-        setAssetPickerOpen(false);
-    };
-
     const createSession = () => {
         setPrompt("");
         setReferences([]);
         setResults((value) => value.filter((item) => item.status === "pending"));
         setSelectedLogIds([]);
         setPreviewLog(null);
-    };
-
-    const deleteBackendImageTasks = async (items: GenerationLog[]) => {
-        if (!token) return;
-        const tasks = Array.from(
-            new Map(
-                items.flatMap((item) => {
-                    const taskId = canvasImageTaskDeleteId(item.task);
-                    return item.task && taskId ? [[taskId, { ...item.task, id: taskId }] as const] : [];
-                }),
-            ).values(),
-        );
-        await Promise.all(tasks.map((task) => deleteCanvasImageTask(imageTaskConfig(), task).catch(() => undefined)));
-    };
-
-    const deleteAccountImageLogs = async (items: GenerationLog[]) => {
-        if (!token) return;
-        const ids = Array.from(new Set(items.flatMap((item) => [item.id, item.task?.id].filter((id): id is string => Boolean(id)))));
-        if (!ids.length) return;
-        await deleteImageGenerationLogs(token, ids).catch(() => undefined);
-    };
-
-    const deleteSelectedLogs = () => {
-        const deletedLogs = logs.filter((log) => selectedLogIds.includes(log.id));
-        const nextLogs = logs.filter((log) => !selectedLogIds.includes(log.id));
-        const imageKeys = disposableLogStorageKeys(deletedLogs, nextLogs);
-        const previewKeys = deletedLogs.flatMap((log) => log.images.map((image) => `image-result:${image.id}`));
-        void Promise.all([deleteBackendImageTasks(deletedLogs), deleteAccountImageLogs(deletedLogs), deleteStoredImages(imageKeys), deleteImagePreviews(previewKeys), ...deletedLogs.map((log) => logStore.removeItem(log.id))]).then(async () => {
-            setLogs(nextLogs);
-            setReferences((value) => value.filter((item) => !item.storageKey || !imageKeys.includes(item.storageKey)));
-            await persistImageHistory(nextLogs, categories);
-            await refreshLogs();
-        });
-        if (previewLog && selectedLogIds.includes(previewLog.id)) {
-            setPreviewLog(null);
-            setResults((value) => value.filter((item) => item.status === "pending"));
-        }
-        setSelectedLogIds([]);
-        setDeleteConfirmOpen(false);
-    };
-
-    const deleteLog = (log: GenerationLog) => {
-        modal.confirm({
-            title: "删除生成结果",
-            content: "确定删除这条生成结果吗？",
-            okText: "删除",
-            cancelText: "取消",
-            okButtonProps: { danger: true },
-            onOk: async () => {
-                const nextLogs = logs.filter((item) => item.id !== log.id);
-                const imageKeys = disposableLogStorageKeys([log], nextLogs);
-                const previewKeys = log.images.map((image) => `image-result:${image.id}`);
-                await Promise.all([deleteBackendImageTasks([log]), deleteAccountImageLogs([log]), deleteStoredImages(imageKeys), deleteImagePreviews(previewKeys), logStore.removeItem(log.id)]);
-                setLogs(nextLogs);
-                setReferences((value) => value.filter((item) => !item.storageKey || !imageKeys.includes(item.storageKey)));
-                await persistImageHistory(nextLogs, categories);
-                setSelectedLogIds((value) => value.filter((id) => id !== log.id));
-                if (previewLog?.id === log.id) setPreviewLog(null);
-                await refreshLogs();
-            },
-        });
-    };
-
-    const saveLog = async (log: GenerationLog, active: () => boolean = () => true) => {
-        if (!active()) return;
-        if (generationLogRejectsDurableSuccess(log)) throw new Error("生成图片没有可保存的引用");
-        const persistedLog = log;
-        if (!active()) return;
-        const prevChain = saveLogChainRef.current;
-        const nextChain = (async () => {
-            try {
-                await prevChain;
-            } catch {
-                // Ignore previous errors so the chain doesn't break permanently
-            }
-            if (!active()) return;
-            const storedLogs = await readStoredLogs();
-            if (!active()) return;
-            const keys = new Set(imageLogIdentityKeys(log));
-            const duplicateLogs = storedLogs.filter((item) => item.id !== log.id && imageLogIdentityKeys(item).some((key) => keys.has(key)));
-            const nextLogs = dedupeGenerationLogs([persistedLog, ...storedLogs.filter((item) => item.id !== log.id)]);
-            if (!active()) return;
-            setLogs(nextLogs);
-            await Promise.all(duplicateLogs.map((item) => logStore.removeItem(item.id)));
-            if (!active()) return;
-            await logStore.setItem(log.id, serializeLog(persistedLog));
-            if (!active()) return;
-            await persistImageHistory([persistedLog], categories);
-        })();
-        saveLogChainRef.current = nextChain;
-        await nextChain;
-    };
-
-    const refreshLogs = async () => {
-        const nextLogs = await readStoredLogs();
-        setLogs(nextLogs);
-        return nextLogs;
-    };
-    const refreshCategories = async () => setCategories(await readStoredCategories());
-
-    const loadAccountImageHistory = async () => {
-        try {
-            accountHistorySyncEnabledRef.current = true;
-            const localLogs = await readStoredLogs();
-            const storedCategories = await readStoredCategories();
-            const remoteLogs = await fetchImageGenerationLogs<GenerationLog>(token);
-            const mergedLogs = await mergeGenerationLogs(remoteLogs, localLogs);
-            const categorized = withWorkflowLogCategories(mergedLogs, storedCategories);
-            await replaceStoredImageHistory(categorized.logs, categorized.categories);
-            setCategories(categorized.categories);
-            setLogs(categorized.logs);
-            return categorized.logs;
-        } catch {
-            // Keep local history available when account sync fails.
-            return undefined;
-        }
-    };
-
-    const persistImageHistory = async (nextLogs: GenerationLog[], _nextCategories: GenerationCategory[]) => {
-        if (!token || !accountHistorySyncEnabledRef.current) return;
-        await saveImageGenerationLogs(token, nextLogs.map(serializeLog)).catch(() => undefined);
-    };
-
-    const syncBackendImageTasks = async (baseLogs?: GenerationLog[]) => {
-        const currentConfig = imageTaskConfig();
-        if (!token) return baseLogs || logsRef.current;
-        try {
-            const tasks = await listCanvasImageTasks(currentConfig, ["image-workbench", "workflow"]);
-            const recoverableTasks = tasks.filter(isRecoverableImageTask);
-            if (!recoverableTasks.length) return baseLogs || logsRef.current;
-            const currentLogs = baseLogs || (await readStoredLogs());
-            const mergedLogs = mergeBackendImageTasks(currentLogs, recoverableTasks, currentConfig);
-            const taskIds = new Set(recoverableTasks.flatMap(imageTaskIdentityKeys));
-            const recoveredLogs = mergedLogs.filter((log) => imageLogIdentityKeys(log).some((key) => taskIds.has(key)));
-            await Promise.all(recoveredLogs.map((log) => logStore.setItem(log.id, serializeLog(log))));
-            setLogs(mergedLogs);
-            setResults((value) => mergePendingLogResults(value, recoveredLogs));
-            return mergedLogs;
-        } catch {
-            return baseLogs || logsRef.current;
-        }
-    };
-
-    const pollImageTaskLogsOnce = async (pendingLogs: GenerationLog[], context: WorkflowPollContext) => {
-        const active = () => !context.signal.aborted && useUserStore.getState().token === context.token;
-        const ids = pendingLogs.map(imageLogTaskId).filter(Boolean);
-        if (!ids.length) return;
-        pendingLogs.forEach((log) => pollingLogIdsRef.current.add(log.id));
-        try {
-            const normalLogs = pendingLogs.filter((log) => !imageLogUsesWorkflow(log));
-            const normalLogById = new Map(normalLogs.map((log) => [imageLogTaskId(log), log]));
-            const normalTasks = normalLogs.length
-                ? await batchCanvasImageTaskStatus(imageTaskConfig(), normalLogs.map(imageLogTaskId), (taskId) => {
-                      const log = normalLogById.get(taskId);
-                      return log ? generationFromLog({ ...log, durationMs: Date.now() - log.createdAt }) : undefined;
-                  })
-                : [];
-            const workflowTasks = await Promise.all(
-                pendingLogs.filter(imageLogUsesWorkflow).map(async (log): Promise<CanvasImageTask | null> => {
-                    if (!context.token) return { ...log.task!, status: "running" };
-                    if (!active()) return null;
-                    try {
-                        const current = await getWorkflowTask(context.token, imageLogTaskId(log), context.signal);
-                        if (!active()) return null;
-                        if (current.status === "succeeded") {
-                            if (!current.urls?.length) return { ...log.task!, id: current.id, status: "failed", progress: 100, error: { message: "工作流完成但没有返回图片" } };
-                            const stored = await materializeImageOutputs({
-                                taskId: current.id,
-                                token: context.token,
-                                generation: generationFromLog({ ...log, durationMs: Date.now() - log.createdAt }),
-                                outputs: current.urls.map((url, outputIndex) => {
-                                    const storageKey = comfyOutputStorageKey(url);
-                                    return { outputIndex, providerArtifactRef: storageKey || undefined, storageKey: storageKey || undefined, url };
-                                }),
-                            });
-                            if (!active()) return null;
-                            const outputs = stored.map((image, outputIndex) => ({
-                                outputIndex,
-                                mediaType: "image" as const,
-                                providerArtifactRef: image.storageKey,
-                                materializedAssetId: image.assetId,
-                            }));
-                            return {
-                                ...log.task!,
-                                id: current.id,
-                                status: "completed",
-                                progress: 100,
-                                url: stored[0]?.url || "",
-                                imageStorage: stored,
-                                storageKey: stored[0]?.storageKey,
-                                mimeType: stored[0]?.mimeType,
-                                bytes: stored[0]?.bytes,
-                                width: stored[0]?.width,
-                                height: stored[0]?.height,
-                                outputs,
-                                resultJson: stringifyGenerationResultJson({
-                                    mode: "image",
-                                    media: stored.map((item) => generationMediaItem("image", item)),
-                                }),
-                            };
-                        }
-                        return { ...log.task!, id: current.id, status: current.status, progress: current.progress, error: current.error ? { message: current.error } : undefined };
-                    } catch (error) {
-                        if (!active() || (error instanceof Error && error.name === "AbortError")) return null;
-                        message.error(error instanceof Error ? error.message : "查询工作流任务失败");
-                        return { ...log.task!, status: isRetryableWorkflowError(error) ? "running" : "failed", error: { message: error instanceof Error ? error.message : "查询工作流任务失败" } };
-                    }
-                }),
-            );
-            const tasks = [...normalTasks, ...workflowTasks.filter((task): task is CanvasImageTask => task !== null)];
-            const taskById = new Map(tasks.map((task) => [task.id, task]));
-            await Promise.all(
-                pendingLogs.map(async (log) => {
-                    const logActive = () => !imageLogUsesWorkflow(log) || active();
-                    if (!logActive()) return;
-                    const task = taskById.get(imageLogTaskId(log));
-                    if (!task) {
-                        const nextLog = { ...log, status: "失败" as const, durationMs: Date.now() - log.createdAt, failCount: 1, errors: ["图片任务不存在或未创建成功"], errorDetails: ["后端没有找到对应的图片任务"], lastPolledAt: Date.now() };
-                        await saveLog(nextLog, logActive);
-                        if (!logActive()) return;
-                        setResults((value) => updateResultByLogId(value, log.id, { status: "failed", error: nextLog.errors[0], durationMs: nextLog.durationMs, lastPolledAt: nextLog.lastPolledAt }));
-                        return;
-                    }
-                    if (imageTaskMediaURLs(task).length > 1) {
-                        const nextLogs = imageLogsFromTask(log, task);
-                        await Promise.all(nextLogs.map((nextLog) => saveLog(nextLog, logActive)));
-                        if (!logActive()) return;
-                        setResults((value) => value.filter((item) => !imageResultMatchesLog(item, nextLogs[0])));
-                        return;
-                    }
-
-                    const nextLog = imageLogFromTask(log, task);
-                    await saveLog(nextLog, logActive);
-                    if (!logActive()) return;
-                    if (nextLog.status === "生成中") {
-                        setResults((value) => updateResultByLogId(value, log.id, { task, progress: task.progress, durationMs: nextLog.durationMs, lastPolledAt: nextLog.lastPolledAt }));
-                    } else {
-                        setResults((value) => value.filter((item) => !imageResultMatchesLog(item, nextLog)));
-                    }
-                }),
-            );
-        } finally {
-            pendingLogs.forEach((log) => pollingLogIdsRef.current.delete(log.id));
-        }
-    };
-
-    const createCategory = async (name: string) => {
-        const trimmedName = name.trim();
-        if (!trimmedName) {
-            message.error("请输入分类名称");
-            return null;
-        }
-        const existing = categories.find((item) => item.name === trimmedName);
-        if (existing) return existing;
-        const nextCategory = { id: nanoid(), name: trimmedName, createdAt: Date.now() };
-        const nextCategories = [...categories, nextCategory];
-        setCategories(nextCategories);
-        await categoryStore.setItem(CATEGORY_STORE_KEY, nextCategories);
-        await persistImageHistory(logs, nextCategories);
-        return nextCategory;
-    };
-
-    const renameCategory = async (category: GenerationCategory, name: string) => {
-        const trimmedName = name.trim();
-        if (!trimmedName) {
-            message.error("请输入分类名称");
-            return;
-        }
-        const nextCategories = categories.map((item) => (item.id === category.id ? { ...item, name: trimmedName } : item));
-        setCategories(nextCategories);
-        await categoryStore.setItem(CATEGORY_STORE_KEY, nextCategories);
-        await persistImageHistory(logs, nextCategories);
-        message.success("已重命名分类");
-    };
-
-    const deleteCategory = (category: GenerationCategory) => {
-        modal.confirm({
-            title: "删除分类",
-            content: `确定删除分类「${category.name}」吗？分类内的生成结果会移至未分类。`,
-            okText: "删除",
-            cancelText: "取消",
-            okButtonProps: { danger: true },
-            onOk: async () => {
-                const nextCategories = categories.filter((item) => item.id !== category.id);
-                const nextLogs = logs.map((log) => ({ ...log, categoryIds: log.categoryIds.filter((id) => id !== category.id) }));
-                setCategories(nextCategories);
-                setLogs(nextLogs);
-                await categoryStore.setItem(CATEGORY_STORE_KEY, nextCategories);
-                await Promise.all(nextLogs.map((log) => logStore.setItem(log.id, serializeLog(log))));
-                await persistImageHistory(nextLogs, nextCategories);
-                message.success("已删除分类");
-            },
-        });
-    };
-
-    const updateLogCategories = async (log: GenerationLog, categoryIds: string[]) => {
-        const nextLog = { ...log, categoryIds };
-        const nextLogs = logs.map((item) => (item.id === log.id ? nextLog : item));
-        setLogs(nextLogs);
-        await logStore.setItem(log.id, serializeLog(nextLog));
-        await persistImageHistory(nextLogs, categories);
-        await refreshLogs();
-        message.success(categoryIds.length ? "已更新分类" : "已移至未分类");
-    };
-
-    const toggleLogCategory = async (log: GenerationLog, categoryId: string) => {
-        const nextCategoryIds = log.categoryIds.includes(categoryId) ? log.categoryIds.filter((id) => id !== categoryId) : [...log.categoryIds, categoryId];
-        await updateLogCategories(log, nextCategoryIds);
     };
 
     const previewGenerationLog = async (log: GenerationLog) => {
@@ -1301,11 +754,11 @@ export default function ImagePage() {
                 onPointerMove={handleWorkflowButtonPointerMove}
                 onPointerUp={handleWorkflowButtonPointerUp}
                 onClick={() => {
-                    if (workflowButtonDragRef.current?.moved) {
-                        workflowButtonDragRef.current = null;
+                    if (wasWorkflowButtonDragged()) {
+                        clearWorkflowButtonDrag();
                         return;
                     }
-                    workflowButtonDragRef.current = null;
+                    clearWorkflowButtonDrag();
                     setWorkflowDrawerOpen(true);
                 }}
             >
@@ -1363,17 +816,4 @@ export default function ImagePage() {
             </Modal>
         </div>
     );
-}
-
-function defaultWorkflowButtonPosition() {
-    if (typeof window === "undefined") return { x: 24, y: 320 };
-    return { x: Math.max(16, window.innerWidth - 132), y: Math.max(96, Math.round(window.innerHeight / 2)) };
-}
-
-function clampWorkflowButtonPosition(position: { x?: number; y?: number }) {
-    if (typeof window === "undefined") return { x: Number(position.x) || 24, y: Number(position.y) || 320 };
-    return {
-        x: Math.min(Math.max(12, Number(position.x) || 12), Math.max(12, window.innerWidth - 120)),
-        y: Math.min(Math.max(72, Number(position.y) || 72), Math.max(72, window.innerHeight - 64)),
-    };
 }

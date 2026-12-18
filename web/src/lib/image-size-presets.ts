@@ -6,7 +6,7 @@ export function imageResolutionTiers(profile: ImageCapabilityConfig): ImageResol
     if (profile.parameters) return profile.resolution.supported ? profile.resolution.values.filter((value) => value === "1k" || value === "2k" || value === "4k") : [];
     const declared = [...new Set((profile.size.presets || []).map((preset) => preset.tier).concat(profile.resolution.values, profile.quality.values))]
         .map((value) => value.trim().toLowerCase())
-        .filter((tier) => tier === "1k" || tier === "2k" || tier === "4k");
+        .filter((tier): tier is ImageResolutionTier => tier === "1k" || tier === "2k" || tier === "4k");
     if (declared.length) return IMAGE_RESOLUTIONS.filter((tier) => declared.includes(tier));
     return IMAGE_RESOLUTIONS;
 }
@@ -141,7 +141,7 @@ export function imageDeclaredSizePresets(profile: ImageCapabilityConfig): ImageR
     const sizeField = profile.parameters.find((field) => field.name === "size" && field.enabled !== false);
     if (!sizeField?.values?.length) return [];
     const ratios = [...new Set(sizeField.values.map((value) => String(value).trim()).filter((value) => value && value.toLowerCase() !== "auto"))];
-    const tiers = [...new Set(profile.resolution.values.map((value) => value.trim().toLowerCase()))].filter((tier) => tier === "1k" || tier === "2k" || tier === "4k");
+    const tiers = [...new Set(profile.resolution.values.map((value) => value.trim().toLowerCase()))].filter((tier): tier is ImageResolutionTier => tier === "1k" || tier === "2k" || tier === "4k");
     return tiers.flatMap((tier) =>
         ratios.flatMap((ratio) => {
             const preset = imageDeclaredPresetForRatio(tier, ratio);

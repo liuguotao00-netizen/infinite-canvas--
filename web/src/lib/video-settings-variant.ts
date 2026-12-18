@@ -1,4 +1,4 @@
-import { catalogModelProtocol, type AiConfig } from "@/stores/use-config-store";
+import { catalogModelProtocol, type AiConfig } from "@/lib/model-config-pure";
 
 export type VideoSettingsVariant = "jimeng" | "seedance" | "kling" | "contract";
 

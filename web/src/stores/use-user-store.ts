@@ -3,18 +3,9 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 
-import {
-    AUTH_REFRESH_KEY,
-    AUTH_TOKEN_KEY,
-    login,
-    logout,
-    register,
-    smsLogin,
-    type PasswordLoginPayload,
-    type RegisterPayload,
-    type SmsLoginPayload,
-    type AuthUser,
-} from "@/services/api/auth";
+import { login, logout, register, smsLogin, type PasswordLoginPayload, type RegisterPayload, type SmsLoginPayload, type AuthUser } from "@/services/api/auth";
+import { clearAuthTokens, onAuthTokensChanged, readAccessToken, readRefreshToken, saveAuthTokens } from "@/lib/auth-token";
+import { setAuthUserSnapshot } from "@/lib/auth-user";
 
 export type AuthStatus = "booting" | "anonymous" | "authenticated";
 
@@ -35,13 +26,11 @@ type UserStore = {
 };
 
 function saveTokens(token: string, refreshToken: string) {
-    localStorage.setItem(AUTH_TOKEN_KEY, token);
-    localStorage.setItem(AUTH_REFRESH_KEY, refreshToken);
+    saveAuthTokens(token, refreshToken);
 }
 
 function clearTokens() {
-    localStorage.removeItem(AUTH_TOKEN_KEY);
-    localStorage.removeItem(AUTH_REFRESH_KEY);
+    clearAuthTokens();
 }
 
 function runAccountSessionSideEffects(action: "establish", token: string, userId: string): void;
@@ -56,19 +45,21 @@ function runAccountSessionSideEffects(action: "establish" | "clear", token?: str
 export const useUserStore = create<UserStore>()(
     persist(
         (set, get) => ({
-            token: "",
-            refreshToken: "",
+            token: readAccessToken(),
+            refreshToken: readRefreshToken(),
             user: null,
             status: "booting",
             isReady: false,
             isLoading: false,
             setSession: (token, refreshToken, user) => {
                 saveTokens(token, refreshToken);
+                setAuthUserSnapshot(user);
                 set({ token, refreshToken, user, status: "authenticated", isReady: true, isLoading: false });
                 if (user?.id) runAccountSessionSideEffects("establish", token, user.id);
             },
             clearLocalSession: () => {
                 clearTokens();
+                setAuthUserSnapshot(null);
                 set({
                     token: "",
                     refreshToken: "",
@@ -78,6 +69,11 @@ export const useUserStore = create<UserStore>()(
                     isLoading: false,
                 });
                 runAccountSessionSideEffects("clear");
+            },
+            clearSession: async () => {
+                const token = get().token;
+                if (token) await logout(token).catch(() => undefined);
+                get().clearLocalSession();
             },
             hydrateUser: async () => {
                 const { bootstrapAuthSession } = await import("@/lib/auth-session");
@@ -119,7 +115,8 @@ export const useUserStore = create<UserStore>()(
         }),
         {
             name: "mfncanvas-user-store-v2",
-            partialize: (state) => ({ token: state.token, refreshToken: state.refreshToken }),
+            partialize: () => ({}),
+            merge: (_persisted, current) => current,
             onRehydrateStorage: () => (state) => {
                 if (state) {
                     state.status = "booting";
@@ -129,3 +126,17 @@ export const useUserStore = create<UserStore>()(
         },
     ),
 );
+
+onAuthTokensChanged((token, refreshToken) => {
+    const state = useUserStore.getState();
+    if (state.token === token && state.refreshToken === refreshToken) return;
+    if (!token) {
+        useUserStore.setState({ token: "", refreshToken: "" });
+        return;
+    }
+    useUserStore.setState({
+        token,
+        refreshToken,
+        ...(state.user ? { status: "authenticated" as const, isReady: true, isLoading: false } : {}),
+    });
+});

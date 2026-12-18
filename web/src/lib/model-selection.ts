@@ -3,7 +3,7 @@ import { imageParameterDefaults, imageParameterRequest, parseImageParameters } f
 import { catalogImageProfile } from "@/lib/model-image-capability";
 import { groupModelsByDisplayName, mergedImageCapabilityConfig } from "@/lib/model-image-selection";
 import { preserveImageSettings, preserveVideoBoolean, preserveVideoSettings, resolvedMediaConfig } from "@/lib/media-settings";
-import { catalogModelCostFor, catalogModelProtocol, selectableModelsByCapability, type AiConfig, type ModelCapability } from "@/stores/use-config-store";
+import { catalogModelCostFor, catalogModelProtocol, selectableModelsByCapability, type AiConfig, type ModelCapability } from "@/lib/model-config-pure";
 
 export type { DisplayModelGroup } from "@/lib/model-image-selection";
 export { groupModelsByDisplayName, mergedImageCapabilityConfig };

@@ -1,4 +1,4 @@
-import type { Asset } from "@/stores/use-asset-store";
+import type { Asset } from "@/types/asset";
 import { parseAssetRecord, parseAssetRecordList } from "@/lib/asset-record";
 
 export type AssetStorageDocument = {

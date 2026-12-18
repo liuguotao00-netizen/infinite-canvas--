@@ -1,28 +1,12 @@
 import type { AdminImageCapabilityConfig } from "@/lib/admin-image-capability";
 import { buildImageResolutionOptions } from "@/lib/image-resolution-tiers";
 
-function isImageResolutionTier(value: string) {
-    switch (value.trim().toLowerCase()) {
-        case "1k":
-        case "1.5k":
-        case "2k":
-        case "4k":
-            return true;
-        default:
-            return false;
-    }
-}
-
-/** 旧图片价格档把 1K/2K/4K 存在 quality；只在读取价格条件时转换。 */
+/** 价格条件统一下发小写值；分辨率档位只认 resolution 字段。 */
 export function normalizeImagePriceSelector(input: Record<string, string>, declaredParameters = false) {
     if (declaredParameters) return { ...input };
     const selector = { ...input };
     for (const key of ["quality", "resolution", "size"] as const) {
         if (selector[key]) selector[key] = selector[key].trim().toLowerCase();
-    }
-    if (isImageResolutionTier(selector.quality || "") && (!selector.resolution || selector.resolution === "*")) {
-        selector.resolution = selector.quality;
-        delete selector.quality;
     }
     return selector;
 }
@@ -40,8 +24,6 @@ export function imagePriceSelector(quality: string, size: string, profile?: Admi
     const pixel = buildImageResolutionOptions([size])[0];
     if (pixel) {
         selector.resolution = profile?.size.presets?.find((preset) => preset.size.toLowerCase() === size)?.tier || pixel.tier;
-    } else if (isImageResolutionTier(quality)) {
-        selector.resolution = quality;
     } else if (profile?.size.parameter === "aspect_ratio") {
         const tier = ({ low: "1k", medium: "2k", high: "4k" } as Record<string, string>)[quality];
         if (tier && profile.quality.supported) selector.resolution = tier;

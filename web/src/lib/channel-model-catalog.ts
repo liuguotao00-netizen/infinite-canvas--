@@ -1,6 +1,6 @@
 import type { CatalogCapabilityConfig } from "@/lib/catalog-capability";
 import type { ChannelModelCatalogItem } from "@/services/api/channel-models";
-import type { CatalogModelCost, LocalModelChannel, ModelCapability } from "@/stores/use-config-store";
+import type { CatalogModelCost, LocalModelChannel, ModelCapability } from "@/lib/model-config-pure";
 
 export type { ChannelModelCatalogItem };
 

@@ -1,4 +1,4 @@
-import { channelProtocolForConfig, type AiConfig } from "@/stores/use-config-store";
+import { channelProtocolForConfig, type AiConfig } from "@/lib/model-config-pure";
 
 export const GEMINI_PROTOCOL = "gemini" as const;
 export const GEMINI_DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com";

@@ -1,6 +1,5 @@
+import { readAccessToken } from "@/lib/auth-token";
 import { apiGet, apiPost } from "@/services/api/request";
-import { AUTH_TOKEN_KEY } from "@/services/api/auth";
-import { useUserStore } from "@/stores/use-user-store";
 
 export type PublicCatalogPriceTier = {
     id: string;
@@ -47,7 +46,7 @@ export type ModelCatalogResponse = {
 };
 
 function resolveToken(token?: string) {
-    return token || useUserStore.getState().token || (typeof localStorage !== "undefined" ? localStorage.getItem(AUTH_TOKEN_KEY) : "") || "";
+    return token || readAccessToken();
 }
 
 export async function fetchModelCatalog(token?: string, capability?: string) {

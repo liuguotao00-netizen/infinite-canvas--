@@ -6,7 +6,7 @@ import { useEffect, useState, type ReactNode } from "react";
 
 import { ImageParameterFields } from "@/components/image-parameter-fields";
 import { ImageSizePicker } from "@/components/image-size-picker";
-import { ImageSettingsTheme, imageFormatLabel, imageQualityLabel } from "@/components/image-settings-panel";
+import { ImageSettingsTheme, imageFormatLabel, imageQualityLabel } from "@/components/image-settings-shared";
 import type { AdminImageCapabilityConfig } from "@/lib/admin-image-capability";
 import { catalogHasPricedSelector, catalogPriceTiersForModel } from "@/lib/catalog-capability";
 import { imageResolutionUsesQuality } from "@/lib/image-size-presets";

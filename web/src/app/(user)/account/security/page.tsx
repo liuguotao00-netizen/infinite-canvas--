@@ -1,4 +1,4 @@
-import { SecurityView } from "./security-view";
+import { SecurityView } from "@/components/account/security-view";
 
 export default function AccountSecurityPage() {
     return (

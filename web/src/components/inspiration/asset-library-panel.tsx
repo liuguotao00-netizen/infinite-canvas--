@@ -1,5 +1,6 @@
 "use client";
 
+import { requestBlob } from "@/services/api/request";
 import { Copy, FolderPlus, Search } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -56,7 +57,7 @@ export function AssetLibraryPanel({ keyword: externalKeyword, embedded = false }
         try {
             if (useAssetStore.getState().assets.some((item) => item.metadata?.source === "asset-library" && item.metadata.assetId === asset.id)) return void message.info("该素材已在我的素材中");
             if (asset.type === "image") {
-                const blob = await (await fetch(getProxyUrl(asset.url))).blob();
+                const blob = await requestBlob(getProxyUrl(asset.url));
                 const bitmap = await createImageBitmap(blob);
                 const { width, height } = bitmap;
                 bitmap.close();

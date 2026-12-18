@@ -1,6 +1,5 @@
+import { readAccessToken } from "@/lib/auth-token";
 import { apiGet, apiPost, apiPatch, apiDelete } from "@/services/api/request";
-import { AUTH_TOKEN_KEY } from "@/services/api/auth";
-import { useUserStore } from "@/stores/use-user-store";
 
 export type InputConstraint = { min: number; max: number };
 export type OptionConstraint = { values?: unknown[]; min?: number; max?: number; step?: number };
@@ -8,7 +7,7 @@ export type CapabilityImageSize = {
     defaultTier?: string;
     parameter?: "size" | "aspect_ratio";
     allowCustom?: boolean;
-    presets?: Array<{ label?: string; value: string; width?: number; height?: number }>;
+    presets?: Array<{ tier?: string; ratio?: string; size: string; width?: number; height?: number }>;
 };
 
 export type CapabilitySpec = {
@@ -32,8 +31,11 @@ export type ModelRequestIntent = {
 export type PublicLogicalModelPriceTier = {
     selector: Record<string, string>;
     videoSeconds?: number;
+    imagePricing?: Record<string, unknown>;
     billingMode?: string;
+    priceCurrency?: string;
     unitPriceMicrocredits?: number;
+    unitPriceCredits?: string;
     inputTokenPriceMicrocredits?: number;
     outputTokenPriceMicrocredits?: number;
     cachedTokenPriceMicrocredits?: number;
@@ -155,7 +157,7 @@ export type RouteSimulationResult = {
 };
 
 function resolveToken(token?: string) {
-    return token || useUserStore.getState().token || (typeof localStorage !== "undefined" ? localStorage.getItem(AUTH_TOKEN_KEY) : "") || "";
+    return token || readAccessToken();
 }
 
 export function normalizeAdminLogicalModel(model: AdminLogicalModel): AdminLogicalModel {

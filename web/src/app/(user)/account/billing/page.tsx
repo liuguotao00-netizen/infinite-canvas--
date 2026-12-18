@@ -3,7 +3,7 @@
 import { useNavigate } from "react-router";
 import { useEffect } from "react";
 
-import { BillingView } from "@/app/(user)/account/billing/billing-view";
+import { BillingView } from "@/components/account/billing-view";
 import { useUserStore } from "@/stores/use-user-store";
 
 export default function AccountBillingPage() {

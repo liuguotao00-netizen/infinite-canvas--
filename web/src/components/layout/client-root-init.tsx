@@ -11,6 +11,8 @@ import { STORAGE_SYNC_FAILED_EVENT } from "@/services/image-storage";
 import { defaultConfig, useConfigStore, type AiConfig } from "@/stores/use-config-store";
 import { useUserStore } from "@/stores/use-user-store";
 import { usePluginStore } from "@/stores/use-plugin-store";
+import "@/stores/use-asset-store";
+import "@/stores/use-canvas-store";
 import { fetchPluginRuntimeState } from "@/services/api/plugins";
 import { listRegisteredPlugins } from "@/lib/plugins/plugin-registry";
 import "@/lib/plugins/builtin";

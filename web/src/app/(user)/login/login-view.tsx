@@ -16,7 +16,7 @@ import { useUserStore } from "@/stores/use-user-store";
 
 import { useSmsCooldown } from "@/hooks/use-sms-cooldown";
 
-import { getDeviceId } from "./device-id";
+import { getDeviceId } from "@/lib/device-id";
 
 type Mode = "password" | "sms" | "register" | "reset";
 type PasswordValues = { username: string; password: string };

@@ -1,19 +1,18 @@
 import axios from "axios";
-import localforage from "localforage";
 import { nanoid } from "nanoid";
-import { normalizeVideoResolutionValue } from "@/components/video-settings-panel";
+import { normalizeVideoResolutionValue } from "@/lib/video-settings-pure";
 import { formatWorkbenchErrorDiagnostics } from "@/lib/workbench-error";
 import { catalogVideoCapability, videoGenerateAudioSupported, videoReferenceLimits, videoSupportsDraftFinalize } from "@/lib/catalog-capability";
-import { createScopedLocalforageStore } from "@/lib/scoped-localforage";
 import { boolConfig } from "@/lib/seedance-video";
 import { resolveMediaUrl } from "@/services/file-storage";
 import { resolveImageUrl } from "@/services/image-storage";
 import { VideoRequestError, videoTaskErrorMessage, videoTaskMediaURL, type VideoResponse } from "@/services/api/video";
 import { isRetryableWorkflowError, isWorkflowTaskId } from "@/services/api/workflow-generation";
 import { isWorkflowProviderProtocol } from "@/lib/model-channel";
-import { catalogModelProtocol, normalizeLocalChannels, useConfigStore, withResolvedChannelMode, type AiConfig, type VideoElementItem, type VideoElementReference } from "@/stores/use-config-store";
+import { catalogModelProtocol, normalizeLocalChannels, withResolvedChannelMode, type AiConfig, type VideoElementItem, type VideoElementReference } from "@/lib/model-config-pure";
 import type { ReferenceImage } from "@/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
+import { videoLogStore } from "@/services/generation-history-store";
 import type { GeneratedVideo, GenerationLog, GenerationLogConfig, GenerationResult } from "./video-workbench-types";
 
 export function videoUsesWorkflowProvider(config: AiConfig, model = config.videoModel || config.model) {
@@ -62,7 +61,7 @@ export function referenceLimitsFor(config: AiConfig, model: string): ReferenceLi
         audioMaxDurationMs: audioDurationMs,
     };
 }
-export const logStore = createScopedLocalforageStore(localforage.createInstance({ name: "mfncanvas", storeName: "video_generation_logs" }));
+export const logStore = videoLogStore;
 
 export function createResultFromSnapshot(
     id: string,
@@ -663,6 +662,7 @@ export async function normalizeLog(log: Partial<GenerationLog>): Promise<Generat
     const lastFrame = log.lastFrame ? { ...log.lastFrame, dataUrl: await safeResolveImageUrl(log.lastFrame.storageKey, log.lastFrame.dataUrl) } : null;
     const config = normalizeLogConfig(log);
     let task = log.task;
+    const { useConfigStore } = await import("@/stores/use-config-store");
     const catalog = useConfigStore.getState().config;
     if (task && task.draft === undefined && videoSupportsDraftFinalize(catalogVideoCapability(catalog, log.model || config.videoModel, config.videoChannelId || catalog.videoChannelId))) {
         const request = parseBackendVideoRequest(log.requestBody, task);

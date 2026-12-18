@@ -1,5 +1,5 @@
 import type { PublicLogicalModel } from "@/services/api/logical-models";
-import type { CatalogModelCost } from "@/stores/use-config-store";
+import type { CatalogModelCost } from "@/lib/model-config-pure";
 import { stringDefaultOptions } from "@/services/api/logical-models";
 import { defaultModelCapabilityConfig } from "@/lib/model-capability-defaults";
 
@@ -44,10 +44,14 @@ export function logicalModelToCatalogCost(item: PublicLogicalModel): CatalogMode
         logicalCapabilitySpec: spec as Record<string, unknown> | undefined,
         billingMode: item.billingMode,
         defaultOptions: stringDefaultOptions(item.defaultOptions),
-        logicalPriceTiers: (item.priceTiers || []).map((tier) => ({
+        logicalPriceTiers: (item.priceTiers || []).map((tier, index) => ({
+            id: `${item.id}:${index}`,
             selector: tier.selector || {},
-            billingMode: tier.billingMode,
-            unitPriceMicrocredits: tier.unitPriceMicrocredits,
+            videoSeconds: tier.videoSeconds,
+            imagePricing: tier.imagePricing,
+            billingMode: tier.billingMode || "credits",
+            priceCurrency: tier.priceCurrency || "credits",
+            unitPriceMicrocredits: tier.unitPriceMicrocredits || 0,
             inputTokenPriceMicrocredits: tier.inputTokenPriceMicrocredits,
             outputTokenPriceMicrocredits: tier.outputTokenPriceMicrocredits,
             cachedTokenPriceMicrocredits: tier.cachedTokenPriceMicrocredits,

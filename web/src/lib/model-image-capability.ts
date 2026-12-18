@@ -2,7 +2,7 @@ import type { AdminImageCapabilityConfig } from "@/lib/admin-image-capability";
 import { imageCapabilityFromRecord } from "@/lib/admin-image-capability-bridge";
 import { catalogCapabilityConfigForModel } from "@/lib/catalog-capability";
 import { imageParameterDefaults, imageParameterRequest, normalizeImageParameters } from "@/lib/image-parameters";
-import type { AiConfig } from "@/stores/use-config-store";
+import type { AiConfig } from "@/lib/model-config-pure";
 
 export type CatalogImageProfile = AdminImageCapabilityConfig;
 

@@ -1,5 +1,6 @@
 import { defaultModelCapabilityConfig } from "@/lib/model-capability-defaults";
-import { catalogModelCostFor, type AiConfig } from "@/stores/use-config-store";
+import { catalogModelCostFor } from "@/lib/model-config-pure";
+import type { AiConfig } from "@/lib/model-config-pure";
 import type { PublicCatalogPriceTier } from "@/services/api/model-catalog";
 
 export type CatalogVideoModeLimit = {
@@ -25,6 +26,7 @@ export type CatalogVideoCapability = {
         step?: number;
     };
     references?: {
+        promptMaxChars?: number;
         minImages?: number;
         maxImages?: number;
         maxVideos?: number;

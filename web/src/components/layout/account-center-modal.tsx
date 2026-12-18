@@ -14,8 +14,8 @@ import {
 import { useNavigate } from "react-router";
 import { useEffect } from "react";
 
-import { SecurityView } from "@/app/(user)/account/security/security-view";
-import { BillingView } from "@/app/(user)/account/billing/billing-view";
+import { SecurityView } from "@/components/account/security-view";
+import { BillingView } from "@/components/account/billing-view";
 import { AppPreferencesPanel } from "@/components/layout/app-config-modal";
 import { VersionReleaseContent } from "@/components/layout/version-release-content";
 import { StorageCapacityBar } from "@/components/storage/storage-capacity-bar";

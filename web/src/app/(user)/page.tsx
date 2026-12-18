@@ -13,9 +13,9 @@ import { uploadImage } from "@/services/image-storage";
 import { LOGIN_REQUIRED_MESSAGE } from "@/lib/auth-gate";
 import { useConfigStore, useEffectiveConfig } from "@/stores/use-config-store";
 import { useUserStore } from "@/stores/use-user-store";
-import { AssetPickerModal } from "./canvas/components/asset-picker-modal";
+import { AssetPickerModal } from "@/components/assets/asset-picker-modal";
 import { CanvasAssistantComposer } from "./canvas/components/canvas-assistant-composer";
-import { useCanvasStore } from "./canvas/stores/use-canvas-store";
+import { useCanvasStore } from "@/stores/use-canvas-store";
 import { canvasResourceLabel } from "./canvas/utils/canvas-resource-references";
 import { HomeBannerCarousel, type HomeBanner } from "./home-banner-carousel";
 import {
@@ -26,7 +26,7 @@ import {
     type CanvasAssistantReference,
     type InsertAssetPayload,
     type PendingAgentAsset,
-} from "./canvas/types";
+} from "@/types/canvas";
 
 function toPendingAgentAsset(payload: InsertAssetPayload, label: string): PendingAgentAsset {
     const nodeId = nanoid();

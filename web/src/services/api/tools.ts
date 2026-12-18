@@ -1,7 +1,6 @@
+import { readAccessToken } from "@/lib/auth-token";
 /** 画布工具目录客户端。风格/特效/运镜 UI 暂未接入，接口与 Tool 表仍保留。 */
 import { apiDelete, apiGet, apiPost } from "@/services/api/request";
-import { AUTH_TOKEN_KEY } from "@/services/api/auth";
-import { useUserStore } from "@/stores/use-user-store";
 
 export type ToolScope = "public" | "favorites" | "custom";
 
@@ -33,7 +32,7 @@ export type ToolList = {
 };
 
 function token() {
-    return useUserStore.getState().token || (typeof localStorage !== "undefined" ? localStorage.getItem(AUTH_TOKEN_KEY) : "") || "";
+    return readAccessToken();
 }
 
 export async function listTools(params: { page?: number; pageSize?: number; scope?: ToolScope; type?: string; tag?: string; search?: string } = {}) {

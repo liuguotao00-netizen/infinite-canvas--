@@ -1,7 +1,7 @@
 import { parseImageParameters } from "@/lib/image-parameters";
 import { preserveImageSettings, type ImageSettings } from "@/lib/media-settings";
 import { mergedImageCapabilityConfig } from "@/lib/model-image-selection";
-import { catalogModelProtocol, type AiConfig } from "@/stores/use-config-store";
+import { catalogModelProtocol, type AiConfig } from "@/lib/model-config-pure";
 
 export function imageSettingsFromAiConfig(config: AiConfig): ImageSettings {
     const mergedExtensions = { ...(config.imageParameters || {}) };

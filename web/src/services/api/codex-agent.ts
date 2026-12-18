@@ -1,3 +1,4 @@
+import { requestResponse } from "@/services/api/request";
 import { mergeAbortSignals } from "@/lib/abort-signal";
 import { safeRandomUUID } from "@/lib/safe-random-uuid";
 
@@ -28,7 +29,7 @@ export function normalizeCodexEndpoint(endpoint: string) {
 export async function readCodexAgentConfig(endpoint: string): Promise<{ url: string; hasToken: boolean }> {
     const url = normalizeCodexEndpoint(endpoint);
     let response: Response;
-    try { response = await fetch(url + "/config", { signal: AbortSignal.timeout(5_000) }); }
+    try { response = await requestResponse(url + "/config", { timeoutMs: 5_000 }); }
     catch { throw new Error("未连接到本地 Agent，请先启动服务，再使用插件自动连接"); }
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || "无法读取本地 Agent 状态");
@@ -52,7 +53,7 @@ export function createCodexAgentClient(
         handlers.rpc({ generation: previous, method: "bridge/disconnected", params: { message } });
     };
     const request = async <T>(path: string, body: Record<string, unknown>): Promise<T> => {
-        const response = await fetch(endpoint + path, {
+        const response = await requestResponse(endpoint + path, {
             method: "POST",
             headers: { "content-type": "application/json", "x-canvas-agent-token": connection.token },
             body: JSON.stringify({ clientId, ...body }),
@@ -92,7 +93,7 @@ export function createCodexAgentClient(
         uploadVideo: (requestId: string, video: Blob | string, signal: AbortSignal) => {
             const remote = typeof video === "string";
             const path = remote ? "/result" : "/result?" + new URLSearchParams({ clientId, requestId });
-            return fetch(endpoint + path, {
+            return requestResponse(endpoint + path, {
                 method: "POST",
                 headers: { "content-type": remote ? "application/json" : "application/octet-stream", "x-canvas-agent-token": connection.token },
                 body: remote ? JSON.stringify({ clientId, requestId, videoUrl: video }) : video,

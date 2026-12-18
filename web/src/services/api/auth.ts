@@ -1,7 +1,7 @@
 import { apiDelete, apiGet, apiPost } from "@/services/api/request";
+import { AUTH_REFRESH_KEY, AUTH_TOKEN_KEY } from "@/lib/auth-token";
 
-export const AUTH_TOKEN_KEY = "mfncanvas-auth-token-v1";
-export const AUTH_REFRESH_KEY = "mfncanvas-refresh-token-v1";
+export { AUTH_REFRESH_KEY, AUTH_TOKEN_KEY };
 
 export type SmsScene = "login" | "register" | "reset" | "bind";
 

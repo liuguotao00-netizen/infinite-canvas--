@@ -1,5 +1,5 @@
 import { groupModelsByDisplayName } from "@/lib/model-image-selection";
-import { catalogModelCostFor, PUBLIC_LOGICAL_CHANNEL_ID, type AiConfig } from "@/stores/use-config-store";
+import { catalogModelCostFor, PUBLIC_LOGICAL_CHANNEL_ID, type AiConfig } from "@/lib/model-config-pure";
 
 export type PickerOptionLike = {
     key: string;

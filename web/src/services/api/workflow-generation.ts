@@ -1,6 +1,7 @@
+import { requestResponse } from "@/services/api/request";
 import { readFileAsDataUrl } from "@/lib/image-utils";
 import { createGenerationTask, getGenerationTask, mediaFromGenerationTask, withTaskProvider, type CreateTaskBody, type CreateTaskResult } from "@/services/api/generation-task";
-import { resolveChannelMode, withResolvedChannelMode, type AiConfig } from "@/stores/use-config-store";
+import { resolveChannelMode, withResolvedChannelMode, type AiConfig } from "@/lib/model-config-pure";
 
 export type WorkflowCapability = "image" | "video" | "audio";
 
@@ -257,11 +258,11 @@ export async function workflowMediaSource(url: string, provider?: "runninghub" |
     const comfy = provider === "comfyui" || isComfyLocalMediaUrl(url);
     if (/^https:\/\//i.test(url) || (!comfy && url.startsWith("data:"))) return url;
     if (!url) throw new Error("工作流素材地址为空");
-    const response = await fetch(url);
+    const response = await requestResponse(url);
     if (!response.ok) throw new Error(`读取工作流素材失败：${response.status}`);
     const blob = await response.blob();
     if (comfy && provider === "comfyui") {
-        const uploaded = await fetch("http://127.0.0.1:8189/upload", { method: "POST", headers: { "Content-Type": blob.type || "video/mp4" }, body: blob });
+        const uploaded = await requestResponse("http://127.0.0.1:8189/upload", { method: "POST", headers: { "Content-Type": blob.type || "video/mp4" }, body: blob });
         const filename = await uploaded.text();
         if (!uploaded.ok) throw new Error(filename || "ComfyUI 参考视频上传失败");
         return filename;

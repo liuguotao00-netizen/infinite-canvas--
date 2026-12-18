@@ -1,9 +1,11 @@
 "use client";
 
 import { BookOpen, ClipboardPaste, FolderPlus, LoaderCircle, PanelBottom, PanelLeft, Sparkles, SlidersHorizontal, Trash2, Upload } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useMemo, useState, type CSSProperties } from "react";
 import { Button, Image, Input, Segmented, Tag } from "antd";
 import { ImageSettingsPanel, imageQualityLabel, imageSizeLabel } from "@/components/image-settings-panel";
+import { ResourceImage } from "@/components/resource-media";
+import { useResourceAccessUrl } from "@/hooks/use-resource-access-url";
 import { coalesceImageSettingsChange } from "@/components/image-profile-controls";
 import { preservedImageSettingsView } from "@/lib/image-config-preserve";
 import { ModelPicker } from "@/components/model-picker";
@@ -14,8 +16,8 @@ import { applyModelSelection, modelRequestOptions } from "@/lib/model-selection"
 import { channelIdForActiveModel, type AiConfig } from "@/stores/use-config-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { ReferenceImage } from "@/types/image";
-import type { UpdateAiConfig, WorkbenchLayout } from "./image-workbench-types";
-import { imageUsesWorkflowProvider } from "./image-history";
+import type { UpdateAiConfig, WorkbenchLayout } from "@/services/generation-history/image-workbench-types";
+import { imageUsesWorkflowProvider } from "@/services/generation-history/image-history";
 
 export function WorkbenchPanel({
     layout,
@@ -285,14 +287,11 @@ export function ReferenceStrip({
         >
             {references.map((item) => (
                 <div key={item.id} className={`${compact ? "size-12" : "size-20"} group relative shrink-0 overflow-hidden rounded-md border border-zinc-200 dark:border-zinc-800`}>
-                    <Image
-                        src={item.dataUrl || undefined}
-                        alt={item.name}
+                    <ResolvedReferenceImage
+                        reference={item}
                         className="size-full object-cover cursor-pointer"
                         style={{ width: "100%", height: "100%", objectFit: "cover" }}
-                        preview={{
-                            mask: "点击预览",
-                        }}
+                        preview={{ mask: "点击预览" }}
                     />
                     <button type="button" className="absolute right-1 top-1 hidden z-10 size-6 items-center justify-center rounded bg-black/60 text-white group-hover:flex" onClick={() => onRemoveReference(item.id)} aria-label="移除参考图">
                         <Trash2 className="size-3.5" />
@@ -312,15 +311,29 @@ export function ReferenceStrip({
 export function ReferenceQuickActions({ references, onUploadReferences }: { references: ReferenceImage[]; onUploadReferences: () => void }) {
     return (
         <div className="flex h-11 items-center gap-1 rounded-xl border border-zinc-200 bg-background px-2 dark:border-zinc-800">
-            {references[0] ? <img src={references[0].dataUrl || undefined} alt={references[0].name} className="size-7 rounded object-cover" /> : null}
+            {references[0] ? <ResourceImage storageKey={references[0].storageKey} src={references[0].dataUrl || ""} alt={references[0].name} className="size-7 rounded object-cover" /> : null}
             {references.length ? <span className="min-w-7 text-xs text-zinc-500">{references.length} 张</span> : null}
             <Button size="small" type="text" icon={<Upload className="size-3.5" />} onClick={onUploadReferences} />
         </div>
     );
 }
 
-export function settingsSummary(config: AiConfig, model: string) {
-    const view = preservedImageSettingsView({ ...config, model, imageModel: model });
+function ResolvedReferenceImage({
+    reference,
+    className,
+    style,
+    preview,
+}: {
+    reference: ReferenceImage;
+    className?: string;
+    style?: CSSProperties;
+    preview?: { mask?: string };
+}) {
+    const src = useResourceAccessUrl(reference.storageKey, reference.dataUrl || "");
+    return <Image src={src || undefined} alt={reference.name} className={className} style={style} preview={preview} />;
+}
+
+export function settingsSummary(config: AiConfig, model: string) {    const view = preservedImageSettingsView({ ...config, model, imageModel: model });
     const current = view?.current;
     return [
         model,

@@ -6,6 +6,7 @@ import { createJSONStorage, persist } from "zustand/middleware";
 import { localForageStorage } from "@/lib/localforage-storage";
 import type { PluginInstallation, PluginManifest } from "@/lib/plugins/plugin-types";
 import type { UserPluginState } from "@/services/api/user-plugins";
+import { registerPluginStoreBridge } from "@/services/store-bridge";
 
 export const PLUGIN_STORE_KEY = "mfncanvas:plugin-store";
 
@@ -80,3 +81,7 @@ export function isPluginEffectivelyEnabled(pluginId: string) {
     if (pluginId in state.runtimeStatuses) return state.runtimeStatuses[pluginId] === "enabled";
     return Boolean(state.installations.find((item) => item.manifest.id === pluginId)?.enabled);
 }
+registerPluginStoreBridge({
+    getInstallations: () => usePluginStore.getState().installations,
+    isEffectivelyEnabled: isPluginEffectivelyEnabled,
+});

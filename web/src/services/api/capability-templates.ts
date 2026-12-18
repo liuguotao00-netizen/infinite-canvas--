@@ -1,6 +1,5 @@
+import { readAccessToken } from "@/lib/auth-token";
 import { apiDelete, apiGet, apiPatch, apiPost } from "@/services/api/request";
-import { AUTH_TOKEN_KEY } from "@/services/api/auth";
-import { useUserStore } from "@/stores/use-user-store";
 
 export type AdminCapabilityTemplate = {
     id: string;
@@ -13,7 +12,7 @@ export type AdminCapabilityTemplate = {
 };
 
 function resolveToken(token?: string) {
-    return token || useUserStore.getState().token || (typeof localStorage !== "undefined" ? localStorage.getItem(AUTH_TOKEN_KEY) : "") || "";
+    return token || readAccessToken();
 }
 
 export async function listAdminCapabilityTemplates(capability?: string, token?: string) {
@@ -56,4 +55,16 @@ export async function fetchAdminCapabilityDefaults(protocol: string, capability:
         { protocol, capability, ...(modelKey ? { modelKey } : {}) },
         auth,
     );
+}
+
+
+export type AdminVideoModelPreset = {
+    provider: string;
+    models: string[];
+    video: Record<string, unknown>;
+};
+
+export async function fetchAdminVideoModelPresets(token?: string) {
+    const auth = resolveToken(token);
+    return apiGet<AdminVideoModelPreset[]>("/api/admin/channels/model-capability-presets", undefined, auth);
 }
