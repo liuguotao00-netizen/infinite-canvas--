@@ -27,12 +27,12 @@ type userLocalModelCostInput struct {
 }
 
 type userLocalModelChannelInput struct {
-	ID                string                     `json:"id"`
-	Protocol          string                     `json:"protocol"`
-	APIFormat         string                     `json:"apiFormat"`
-	Name              string                     `json:"name"`
-	BaseURL           string                     `json:"baseUrl"`
-	APIKey            string                     `json:"apiKey"`
+	ID         string                    `json:"id"`
+	Protocol   string                    `json:"protocol"`
+	APIFormat  string                    `json:"apiFormat"`
+	Name       string                    `json:"name"`
+	BaseURL    string                    `json:"baseUrl"`
+	APIKey     string                    `json:"apiKey"`
 	Models     []string                  `json:"models"`
 	ModelCosts []userLocalModelCostInput `json:"modelCosts"`
 }
@@ -295,12 +295,12 @@ func modelChannelFromUserLocal(channel userLocalModelChannelInput) (model.ModelC
 }
 
 func systemChannelIDSet() (map[string]struct{}, error) {
-	settings, err := AdminSettings()
+	channels, err := repository.ListModelChannels()
 	if err != nil {
 		return nil, err
 	}
 	ids := map[string]struct{}{}
-	for _, channel := range settings.Private.Channels {
+	for _, channel := range channels {
 		id := strings.TrimSpace(channel.ID)
 		if id != "" {
 			ids[id] = struct{}{}

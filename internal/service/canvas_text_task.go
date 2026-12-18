@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"mfncanvas/internal/service/analytics"
 	"strings"
 
 	"mfncanvas/internal/generation"
@@ -90,7 +91,7 @@ func runPreparedDeclarativeText(ctx context.Context, input generation.Input) (ma
 	protocolID := strings.TrimSpace(input.Config.InterfaceType)
 	adapter, found := generation.DeclarativeProtocolAdapterForContext(ctx, protocolID)
 	if !found || adapter == nil {
-		return runHandwrittenTextTask(ctx, input)
+		return nil, BadAuthRequest("请求协议 " + firstNonEmpty(protocolID, "未知") + " 未安装")
 	}
 	if protocolDetachedPolling(adapter, "text") {
 		return SubmitDeclarativeProtocolTask(ctx, input, adapter)
@@ -421,7 +422,7 @@ func enrichCanvasTextUsage(out map[string]interface{}, upstream []byte) {
 	if usage, ok := out["usage"]; ok && usage != nil {
 		return
 	}
-	if extracted := usageMapFromPayloads(providerResponsePayloads(upstream)); extracted != nil {
+	if extracted := analytics.UsageMapFromPayloads(analytics.ProviderResponsePayloads(upstream)); extracted != nil {
 		out["usage"] = extracted
 	}
 }

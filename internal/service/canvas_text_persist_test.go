@@ -2,6 +2,7 @@ package service
 
 import (
 	"encoding/json"
+	"mfncanvas/internal/service/analytics"
 	"strings"
 	"testing"
 )
@@ -53,7 +54,7 @@ func TestCanvasTextDeliverNoUsageReturnsEmptyBillingBody(t *testing.T) {
 func TestProviderResponsePayloadsSSEFraming(t *testing.T) {
 	for _, end := range []string{"\n", "\r\n", "\r"} {
 		body := []byte("data: {" + end + `data: "usage":{"input_tokens":7}}` + end + end + `data: {"id":"partial"}`)
-		payloads := providerResponsePayloads(body)
+		payloads := analytics.ProviderResponsePayloads(body)
 		if len(payloads) != 1 || payloads[0]["usage"] == nil {
 			t.Errorf("%q logged frames = %+v", end, payloads)
 		}
@@ -62,7 +63,7 @@ func TestProviderResponsePayloadsSSEFraming(t *testing.T) {
 
 func TestProviderResponsePayloadsNestedResponseUsage(t *testing.T) {
 	raw := []byte(`data: {"type":"response.completed","response":{"usage":{"input_tokens":1,"output_tokens":2}}}` + "\n\n")
-	usage := usageMapFromPayloads(providerResponsePayloads(raw))
+	usage := analytics.UsageMapFromPayloads(analytics.ProviderResponsePayloads(raw))
 	if usage == nil || usage["input_tokens"] == nil {
 		t.Fatalf("nested response.usage not lifted: %#v", usage)
 	}

@@ -46,6 +46,7 @@ func DB() (*gorm.DB, error) {
 				return
 			}
 			params.Add("_pragma", "journal_mode(WAL)")
+			params.Add("_pragma", "busy_timeout(5000)")
 			params.Set("_txlock", "immediate")
 			dsn = path + "?" + params.Encode()
 		}
@@ -107,7 +108,7 @@ func DB() (*gorm.DB, error) {
 			&model.BannerAnnouncement{},
 			&model.CreativeWorkflow{},
 			&model.UserConfig{},
-			&model.AICallLog{},
+			&model.ApiCallLog{},
 			&model.Resource{},
 			&model.StorageLocation{},
 			&model.UserStorageGrant{},
@@ -129,6 +130,7 @@ func DB() (*gorm.DB, error) {
 			&model.CanvasProject{},
 			&model.CanvasEditLease{},
 			&model.CanvasMutationReceipt{},
+			&model.CanvasShare{},
 			&model.ComfyBridge{},
 			&model.ComfyBridgeRequest{},
 			&model.PluginPlatformState{},
@@ -141,6 +143,9 @@ func DB() (*gorm.DB, error) {
 		}
 		if dbErr == nil {
 			dbErr = SeedBundledPluginPlatformStates(db)
+		}
+		if dbErr == nil {
+			dbErr = EnsureAccountedStorageBytesBackfilled(db)
 		}
 	})
 	return db, dbErr

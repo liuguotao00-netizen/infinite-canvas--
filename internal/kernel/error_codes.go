@@ -35,7 +35,7 @@ const (
 	ReasonConflict                     ErrorReason = "conflict"
 	ReasonProjectNameConflict          ErrorReason = "project_name_conflict"
 	ReasonSkillVersionConflict         ErrorReason = "skill_version_conflict"
-	ReasonCanvasResourcesMissing       ErrorReason = "canvas_history_resources_missing"
+	ReasonCanvasResourcesMissing       ErrorReason = "canvas_resources_missing"
 	ReasonFailedPrecondition           ErrorReason = "failed_precondition"
 	ReasonQuotaExceeded                ErrorReason = "quota_exceeded"
 	ReasonAgentHistoryCapacityExceeded ErrorReason = "agent_history_capacity_exceeded"
@@ -63,6 +63,14 @@ const (
 	ReasonInternal             ErrorReason = "internal"
 	ReasonBadGateway           ErrorReason = "bad_gateway"
 	ReasonUpstreamDNSFailed    ErrorReason = "upstream_dns_failed"
+
+	ReasonCanvasConcurrentWrite     ErrorReason = "canvas_concurrent_write"
+	ReasonCanvasFieldConflict       ErrorReason = "canvas_field_conflict"
+	ReasonCanvasObjectMissing       ErrorReason = "canvas_object_missing"
+	ReasonCanvasEditLeaseConflict   ErrorReason = "canvas_edit_lease_conflict"
+	ReasonCanvasMutationIDReused      ErrorReason = "canvas_mutation_id_reused"
+	ReasonCanvasInvalidBase           ErrorReason = "canvas_invalid_base"
+	ReasonCanvasMediaAssetsPending    ErrorReason = "canvas_media_assets_pending"
 )
 
 func ReasonForStatus(status int) ErrorReason {

@@ -31,7 +31,7 @@ var (
 	ErrCanvasVideoSourceForm        = errors.New("每次分析只提交一个视频来源")
 	ErrCanvasVideoNoDecoder         = errors.New("服务端未能准备视频分析所需的精简 FFmpeg")
 	canvasVideoAnalyses             sync.Map
-	canvasVideoResourcePath = regexp.MustCompile(`^/api/resources/([a-zA-Z0-9_-]+)/file(?:\?.*)?$`)
+	canvasVideoResourcePath         = regexp.MustCompile(`^/api/resources/([a-zA-Z0-9_-]+)/file(?:\?.*)?$`)
 )
 
 type CanvasVideoAnalysis struct {

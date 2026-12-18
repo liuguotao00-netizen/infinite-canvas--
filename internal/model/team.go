@@ -1,6 +1,12 @@
 package model
 
+import "strings"
+
 // 团队钱包域模型已落库，当前不挂用户 API；后续接产品时复用账户 Kind 与划转仓储。
+
+func TeamContentKey(teamID string) string { return "t:" + teamID }
+
+func TeamIDFromContentKey(key string) (string, bool) { return strings.CutPrefix(key, "t:") }
 
 const (
 	TeamStatusActive = "active"

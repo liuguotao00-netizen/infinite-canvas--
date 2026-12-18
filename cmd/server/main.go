@@ -23,6 +23,9 @@ func main() {
 	if _, err := repository.Redis(); err != nil {
 		log.Fatal(err)
 	}
+	if err := service.InitCanvasRealtime(); err != nil {
+		log.Fatal(err)
+	}
 	if err := service.EnsureDefaultAdmin(); err != nil {
 		log.Fatal(err)
 	}
@@ -43,7 +46,7 @@ func main() {
 	service.StartResourceDeletionWorker(context.Background())
 	// 硬切：统一 Task worker 负责声明式回查；多表 PlatformTask poller 已下线。
 	service.StartTaskWorker()
-	service.StartAILogCleanupScheduler()
+	service.StartAPICallLogCleanupScheduler()
 	go func() {
 		if _, err := service.PrepareCanvasVideoFFmpeg(context.Background()); err != nil {
 			log.Printf("准备视频分析 FFmpeg 失败: %v", err)
