@@ -86,7 +86,7 @@ func TaskTextEvents(w http.ResponseWriter, r *http.Request, id string) {
 	writeDeltas := func() bool {
 		history, listErr := service.ListTaskTextDeltas(user.ID, id, lastSeq)
 		if listErr != nil {
-			_ = writeSSE("error", 0, map[string]any{"message": "读取文本增量失败"})
+			_ = writeSSE("error", 0, taskTextErrorPayload{Message: "读取文本增量失败"})
 			return false
 		}
 		for _, item := range history {
@@ -94,9 +94,9 @@ func TaskTextEvents(w http.ResponseWriter, r *http.Request, id string) {
 				continue
 			}
 			lastSeq = item.Sequence
-			if !writeSSE("delta", item.Sequence, map[string]any{
-				"sequence": item.Sequence,
-				"content":  item.Content,
+			if !writeSSE("delta", item.Sequence, taskTextDeltaPayload{
+				Sequence: item.Sequence,
+				Content:  item.Content,
 			}) {
 				return false
 			}
@@ -137,7 +137,7 @@ func TaskTextEvents(w http.ResponseWriter, r *http.Request, id string) {
 			if event.Terminal {
 				current, foundNow, lookupErr := service.GetUserTask(user.ID, id)
 				if lookupErr != nil || !foundNow || current == nil || current.Type != "canvas_text" {
-					_ = writeSSE("error", 0, map[string]any{"message": "任务已消失"})
+					_ = writeSSE("error", 0, taskTextErrorPayload{Message: "任务已消失"})
 					return
 				}
 				if writeDone(service.TaskSummaryForOutput(current)) {
@@ -156,7 +156,7 @@ func TaskTextEvents(w http.ResponseWriter, r *http.Request, id string) {
 		case <-poll.C:
 			current, foundNow, lookupErr := service.GetUserTask(user.ID, id)
 			if lookupErr != nil || !foundNow || current == nil || current.Type != "canvas_text" {
-				_ = writeSSE("error", 0, map[string]any{"message": "任务已消失"})
+				_ = writeSSE("error", 0, taskTextErrorPayload{Message: "任务已消失"})
 				return
 			}
 			if !writeDeltas() {

@@ -178,7 +178,7 @@ func (c *Center) installLocked(data []byte, fileName string, checks ...func(prot
 		return InstallResult{}, kernel.BadAuthRequest("上传插件不能使用宿主内置执行器")
 	}
 	if len(manifest.Contributes.PaymentProviders) == 0 {
-		if _, err := protocol.LoadInstalledProviders(pkg.ManifestRaw, nil); err != nil {
+		if _, err := protocol.LoadInstalledProviders(pkg.ManifestRaw); err != nil {
 			return InstallResult{}, kernel.WrapAppError(kernel.CodeInvalidArgument, "插件声明的请求协议无法加载，请检查 manifest.json 与后端版本。", err)
 		}
 	}

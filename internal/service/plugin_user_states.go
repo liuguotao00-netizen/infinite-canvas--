@@ -2,6 +2,7 @@ package service
 
 import (
 	"fmt"
+	"mfncanvas/internal/service/audit"
 	"strings"
 	"time"
 
@@ -104,7 +105,7 @@ func pluginStateForUserWithItems(actor model.AuthUser, pluginID string, items []
 	state := PluginStateView{
 		PluginID: pluginID, PlatformAvailable: platformAvailable,
 		UserEnabled: userEnabled, UserConfigured: userConfigured, EffectiveEnabled: effective,
-		CanToggle: policy.ActivationScope == PluginScopeUser && platformAvailable,
+		CanToggle:    policy.ActivationScope == PluginScopeUser && platformAvailable,
 		CanConfigure: policy.ConfigurationScope == PluginConfigurationUser && platformAvailable,
 	}
 	if !platformAvailable {
@@ -216,7 +217,7 @@ func AdminSetPluginPlatformAvailability(actor model.AuthUser, pluginID string, a
 		return AdminPluginStateView{}, err
 	}
 	view := states[pluginID]
-	_ = AppendAdminAudit(actor.ID, "plugin.availability.update", "plugin", pluginID, "更新插件平台可用性", map[string]any{
+	_ = audit.AppendAdminAudit(actor.ID, "plugin.availability.update", "plugin", pluginID, "更新插件平台可用性", map[string]any{
 		"available": available,
 		"source":    source,
 	})

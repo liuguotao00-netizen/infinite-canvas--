@@ -2,6 +2,7 @@ import type { PluginManifestView } from "@/services/api/plugins";
 
 type ManifestField = {
     name?: string;
+    default?: unknown;
     type?: string;
     label?: string;
     required?: boolean;

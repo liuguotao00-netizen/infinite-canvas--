@@ -69,5 +69,5 @@ func UserChannelModels(w http.ResponseWriter, r *http.Request) {
 		FailError(w, err)
 		return
 	}
-	OK(w, map[string]any{"models": catalog})
+	OK(w, channelModelCatalogResponse{Models: catalog})
 }

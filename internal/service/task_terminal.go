@@ -45,6 +45,7 @@ func handleExecutionFailure(task *model.Task, err error, providerSucceeded, chan
 
 	task.Status = model.TaskStatusFailed
 	task.Stage = "失败"
+	ensureFailedProviderAttemptLogged(context.Background(), task, err)
 	if strings.TrimSpace(task.Error) == "" && err != nil {
 		task.Error = err.Error()
 	}
@@ -86,6 +87,7 @@ func markPreparationFailure(task *model.Task, stage string, err error, billingUn
 	if task == nil {
 		return err
 	}
+	ensureFailedProviderAttemptLogged(context.Background(), task, err)
 	task.Status = model.TaskStatusFailed
 	task.Stage = stage
 	if err != nil {

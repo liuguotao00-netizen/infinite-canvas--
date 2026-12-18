@@ -18,11 +18,6 @@ func GeminiModelActionPath(modelName string, action string) string {
 	return "/v1beta/models/" + url.PathEscape(modelName) + ":" + action
 }
 
-func GeminiOperationPath(operation string) string {
-	operation = strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(operation), "/"), "v1beta/")
-	return "/v1beta/" + operation
-}
-
 func BuildGeminiChannelURL(channel model.ModelChannel, path string) string {
 	baseURL := strings.TrimRight(strings.TrimSpace(channel.BaseURL), "/")
 	if strings.HasSuffix(strings.ToLower(baseURL), "/v1beta") {
@@ -46,10 +41,6 @@ func StripGeminiModelField(body []byte, contentType string) ([]byte, error) {
 	delete(payload, "model")
 	delete(payload, "stream")
 	return json.Marshal(payload)
-}
-
-func GeminiTextRequestBody(modelName string, prompt string) []byte {
-	return GeminiMessagesRequestBody(modelName, []map[string]any{{"role": "user", "content": prompt}})
 }
 
 func GeminiMessagesRequestBody(modelName string, messages []map[string]any) []byte {

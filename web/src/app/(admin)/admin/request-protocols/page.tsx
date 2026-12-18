@@ -1,8 +1,8 @@
 "use client";
 
-import { CopyOutlined, HistoryOutlined, LinkOutlined, PlusOutlined, ReloadOutlined } from "@ant-design/icons";
+import { CopyOutlined, HistoryOutlined, LinkOutlined, PlusOutlined, ReloadOutlined, SearchOutlined } from "@ant-design/icons";
 import { useQuery } from "@tanstack/react-query";
-import { App, Button, Card, Input, Modal, Select, Space, Table, Tabs, Tag, Typography } from "antd";
+import { App, Button, Card, Input, Modal, Select, Space, Table, Tabs, Tag, Tooltip, Typography } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { Link } from "react-router";
 import { useMemo, useState } from "react";
@@ -162,7 +162,7 @@ export default function AdminRequestProtocolsPage() {
         <main className="request-protocol-page space-y-4 p-3 md:p-6">
             <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
-                    <h1 className="text-lg font-semibold">请求协议</h1>
+                    <Typography.Title level={4} className="!mb-0">请求协议</Typography.Title>
                     <p className="mt-1 text-sm text-[var(--ant-color-text-secondary)]">
                         在线配置声明式协议、离线校验后发布为 .yingce-plugin 发行版。渠道模型绑定后续与影策 batch 能力对齐；安装包亦可在
                         <Link to="/admin/plugins" className="mx-1">
@@ -172,9 +172,9 @@ export default function AdminRequestProtocolsPage() {
                     </p>
                 </div>
                 <Space wrap>
-                    <Button icon={<ReloadOutlined />} onClick={() => void query.refetch()} loading={query.isFetching}>
-                        刷新
-                    </Button>
+                    <Tooltip title="刷新">
+                        <Button icon={<ReloadOutlined />} onClick={() => void query.refetch()} loading={query.isFetching} aria-label="刷新" />
+                    </Tooltip>
                     <Button type="primary" icon={<PlusOutlined />} onClick={() => setEditor({})}>
                         新建协议
                     </Button>
@@ -193,10 +193,10 @@ export default function AdminRequestProtocolsPage() {
                 <p>先校验映射，再发布；旧版本保留，在途任务沿用原摘要。</p>
             </div>
 
-            <Card size="small">
+            <Card variant="borderless">
                 <Tabs activeKey={scope} onChange={(key) => setScope(key === "templates" ? "templates" : "custom")} items={scopeOptions} className="mb-2" />
                 <Space wrap className="mb-3 w-full">
-                    <Input.Search allowClear placeholder="搜索 ID、名称、路径" style={{ width: 280 }} value={keyword} onChange={(e) => setKeyword(e.target.value)} />
+                    <Input.Search allowClear enterButton={<SearchOutlined />} placeholder="搜索 ID、名称、路径" style={{ width: 300 }} value={keyword} onChange={(e) => setKeyword(e.target.value)} />
                     <Typography.Text type="secondary">共 {rows.length} 项</Typography.Text>
                 </Space>
                 <Table<RequestProtocol> rowKey={(row) => `${row.id}:${row.providerId}`} loading={query.isLoading} columns={columns} dataSource={rows} pagination={{ pageSize: 20, showSizeChanger: true }} scroll={{ x: 1080 }} />

@@ -265,4 +265,3 @@ func protocolAuthUsesSecretKey(auth protocol.ManifestAuth) bool {
 	}
 	return protocolCredentialFieldIsSecret(auth.SecretField)
 }
-

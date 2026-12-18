@@ -28,5 +28,5 @@ func StopCanvasTask(w http.ResponseWriter, r *http.Request) {
 		FailError(w, err)
 		return
 	}
-	OK(w, map[string]bool{"stopped": stopped})
+	OK(w, stoppedResponse{Stopped: stopped})
 }

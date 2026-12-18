@@ -22,7 +22,7 @@ import (
 
 var errRunningHubTaskTerminal = errors.New("RunningHub 任务已终止")
 
-func SubmitRunningHubTask(ctx context.Context, channel model.ModelChannel, entry model.WorkflowEntry, input WorkflowRunInput, overrides []WorkflowOverride, capture *AICallLogInput) (string, error) {
+func SubmitRunningHubTask(ctx context.Context, channel model.ModelChannel, entry model.WorkflowEntry, input WorkflowRunInput, overrides []WorkflowOverride, capture *model.ApiCallLog) (string, error) {
 	root, err := runningHubBaseURL(channel.BaseURL)
 	if err != nil {
 		return "", err
@@ -38,7 +38,7 @@ func SubmitRunningHubTask(ctx context.Context, channel model.ModelChannel, entry
 	}
 	for _, field := range overrides {
 		if capture != nil {
-			capture.Endpoint, capture.Method = "", ""
+			capture.Path, capture.Method = "", ""
 			capture.StatusCode, capture.RequestBody, capture.ResponseBody = 0, "", ""
 		}
 		mapping := fieldByID[field.NodeID+"::"+field.FieldName]
@@ -136,14 +136,14 @@ func shouldSendRunningHubWorkflowField(workflow map[string]any, field model.Work
 	return encoded != runningHubScalarString(original)
 }
 
-func PollRunningHubTask(ctx context.Context, channel model.ModelChannel, taskID string, capture *AICallLogInput) ([]string, bool, error) {
+func PollRunningHubTask(ctx context.Context, channel model.ModelChannel, taskID string, capture *model.ApiCallLog) ([]string, bool, error) {
 	root, err := runningHubBaseURL(channel.BaseURL)
 	if err != nil {
 		return nil, false, fmt.Errorf("%w: %v", errRunningHubTaskTerminal, err)
 	}
 	requestCapture := capture
 	if requestCapture == nil {
-		requestCapture = &AICallLogInput{}
+		requestCapture = &model.ApiCallLog{}
 	}
 	var response map[string]any
 	if err := runningHubRequest(ctx, root+"/task/openapi/outputs", map[string]any{"apiKey": channel.APIKey, "taskId": taskID}, &response, requestCapture); err != nil {
@@ -290,9 +290,9 @@ func workflowMediaSource(input WorkflowRunInput, id string) (string, error) {
 	return items[index], nil
 }
 
-func uploadRunningHubReference(ctx context.Context, root, apiKey, raw string, capture *AICallLogInput) (string, error) {
+func uploadRunningHubReference(ctx context.Context, root, apiKey, raw string, capture *model.ApiCallLog) (string, error) {
 	if capture != nil {
-		capture.Endpoint, capture.Method = root+"/task/openapi/upload", http.MethodPost
+		capture.Path, capture.Method = root+"/task/openapi/upload", http.MethodPost
 		capture.StatusCode, capture.RequestBody, capture.ResponseBody = 0, "", ""
 	}
 	if strings.TrimSpace(apiKey) == "" {

@@ -10,23 +10,39 @@ import (
 //go:embed video_model_presets.json
 var videoModelPresetsJSON []byte
 
-var videoModelPresets = func() map[[2]string]VideoCapabilityConfig {
-	var presets []struct {
-		Provider string
-		Models   []string
-		Video    VideoCapabilityConfig
-	}
+// OfficialVideoPresetEntry 是官方视频能力预设的原始条目（供管理端查询）。
+type OfficialVideoPresetEntry struct {
+	Provider string                `json:"provider"`
+	Models   []string              `json:"models"`
+	Video    VideoCapabilityConfig `json:"video"`
+}
+
+var officialVideoPresetEntries = func() []OfficialVideoPresetEntry {
+	var presets []OfficialVideoPresetEntry
 	if err := json.Unmarshal(videoModelPresetsJSON, &presets); err != nil {
 		panic(err)
 	}
+	return presets
+}()
+
+var videoModelPresets = func() map[[2]string]VideoCapabilityConfig {
 	profiles := make(map[[2]string]VideoCapabilityConfig)
-	for _, preset := range presets {
+	for _, preset := range officialVideoPresetEntries {
 		for _, name := range preset.Models {
 			profiles[[2]string{preset.Provider, name}] = preset.Video
 		}
 	}
 	return profiles
 }()
+
+// OfficialVideoPresets 返回全部官方视频能力预设条目副本。
+func OfficialVideoPresets() []OfficialVideoPresetEntry {
+	out := make([]OfficialVideoPresetEntry, len(officialVideoPresetEntries))
+	for i, entry := range officialVideoPresetEntries {
+		out[i] = OfficialVideoPresetEntry{Provider: entry.Provider, Models: slices.Clone(entry.Models), Video: entry.Video}
+	}
+	return out
+}
 
 func OfficialVideoPreset(provider, modelName string) *VideoCapabilityConfig {
 	lookupProvider := strings.TrimSpace(provider)

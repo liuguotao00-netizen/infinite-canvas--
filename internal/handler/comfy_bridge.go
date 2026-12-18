@@ -98,7 +98,7 @@ func deleteComfyBridge(w http.ResponseWriter, r *http.Request, scope, ownerID, i
 		FailError(w, err)
 		return
 	}
-	OK(w, map[string]bool{"deleted": true})
+	OK(w, deletedResponse{Deleted: true})
 }
 
 func BridgeComfyHeartbeat(w http.ResponseWriter, r *http.Request) {
@@ -117,7 +117,7 @@ func BridgeComfyHeartbeat(w http.ResponseWriter, r *http.Request) {
 		FailError(w, err)
 		return
 	}
-	OK(w, map[string]bool{"accepted": true})
+	OK(w, acceptedResponse{Accepted: true})
 }
 
 func BridgeComfyPoll(w http.ResponseWriter, r *http.Request) {
@@ -163,9 +163,9 @@ func BridgeComfyPoll(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if job != nil {
-			OK(w, map[string]any{
-				"request":             job,
-				"cleanupAcknowledged": cleanupAcknowledged,
+			OK(w, comfyBridgePollResponse{
+				Request:             job,
+				CleanupAcknowledged: cleanupAcknowledged,
 			})
 			return
 		}
@@ -173,9 +173,9 @@ func BridgeComfyPoll(w http.ResponseWriter, r *http.Request) {
 		case <-r.Context().Done():
 			return
 		case <-deadline.C:
-			OK(w, map[string]any{
-				"request":             nil,
-				"cleanupAcknowledged": cleanupAcknowledged,
+			OK(w, comfyBridgePollResponse{
+				Request:             nil,
+				CleanupAcknowledged: cleanupAcknowledged,
 			})
 			return
 		case <-ticker.C:
@@ -211,9 +211,9 @@ func BridgeComfyLease(w http.ResponseWriter, r *http.Request) {
 		FailWithStatus(w, http.StatusConflict, "Bridge 请求租约已失效")
 		return
 	}
-	OK(w, map[string]any{
-		"accepted":       accepted,
-		"leaseExpiresAt": leaseExpiresAt,
+	OK(w, comfyBridgeLeaseResponse{
+		Accepted:       accepted,
+		LeaseExpiresAt: leaseExpiresAt,
 	})
 }
 
@@ -249,7 +249,7 @@ func BridgeComfyResult(w http.ResponseWriter, r *http.Request) {
 		FailError(w, err)
 		return
 	}
-	OK(w, map[string]bool{"acknowledged": acknowledged})
+	OK(w, acknowledgedResponse{Acknowledged: acknowledged})
 }
 
 func authenticateComfyBridge(w http.ResponseWriter, r *http.Request) (model.ComfyBridge, bool) {

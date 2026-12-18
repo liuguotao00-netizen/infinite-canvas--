@@ -14,9 +14,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"gorm.io/gorm"
 	"mfncanvas/internal/model"
 	"mfncanvas/internal/repository"
-	"gorm.io/gorm"
 )
 
 const comfyBridgeLeaseDuration = 90 * time.Second

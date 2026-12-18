@@ -1,7 +1,6 @@
 package protocol
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -20,7 +19,6 @@ type ManifestOperation struct {
 	Headers             map[string]any     `json:"headers,omitempty"`
 	Query               map[string]any     `json:"query,omitempty"`
 	Body                any                `json:"body,omitempty"`
-	Fields              map[string]string  `json:"fields,omitempty"`
 	Files               []ManifestFilePart `json:"files,omitempty"`
 }
 
@@ -98,49 +96,18 @@ type ManifestAgentResponse struct {
 	ToolCallSignaturePaths []string `json:"toolCallThoughtSignaturePaths,omitempty"`
 }
 
-// AdapterResolver is used by the host to bind a shipped execution engine to a
-// manifest. Uploaded plugins must use the declarative path; host bindings are
-// reserved for manifests shipped with the application.
-type AdapterResolver func(string) (Adapter, bool)
-
-func LoadInstalledPlugin(data []byte, resolve AdapterResolver) (Adapter, error) {
-	adapters, err := LoadInstalledProviders(data, resolve)
-	if err != nil {
-		return nil, err
-	}
-	if len(adapters) == 0 {
-		return nil, fmt.Errorf("plugin does not provide an executable provider")
-	}
-	return adapters[0], nil
-}
-
-// LoadInstalledProviders loads every provider contribution from one plugin
-// package. The package remains the lifecycle and permission unit; providers
-// are separate execution entries in the runtime index.
-func LoadInstalledProviders(data []byte, resolve AdapterResolver) ([]Adapter, error) {
+// LoadInstalledProviders loads every declarative provider contribution from one
+// plugin package. Provider execution has a single track: only declarative
+// manifests are executable; the legacy host-bound handwritten adapter path is
+// intentionally not supported. The package remains the lifecycle and permission
+// unit while providers are separate execution entries in the runtime index.
+func LoadInstalledProviders(data []byte) ([]Adapter, error) {
 	manifest, err := decodeManifest(data)
 	if err != nil {
 		return nil, err
 	}
 	if strings.HasPrefix(strings.TrimSpace(manifest.Runtime.Backend), "host:") {
-		if len(manifest.Contributes.Providers) != 1 {
-			return nil, fmt.Errorf("host-backed plugin must declare exactly one provider")
-		}
-		if resolve == nil {
-			return nil, fmt.Errorf("plugin %q requires a host execution engine", manifest.Metadata.ID)
-		}
-		name := strings.TrimPrefix(strings.TrimSpace(manifest.Runtime.Backend), "host:")
-		adapter, ok := resolve(name)
-		if !ok {
-			return nil, fmt.Errorf("plugin host execution %q is unavailable", name)
-		}
-		if err := ValidateManifest(manifest); err != nil {
-			return nil, err
-		}
-		if err := normalizeManifest(&manifest); err != nil {
-			return nil, err
-		}
-		return []Adapter{metadataAdapter{metadata: manifest.Metadata, delegate: adapter}}, nil
+		return nil, fmt.Errorf("plugin %q uses unsupported host execution backend; providers must be declarative", manifest.Metadata.ID)
 	}
 	if len(manifest.Contributes.Providers) == 0 {
 		adapter, err := loadDeclarativeManifest(manifest)
@@ -180,67 +147,6 @@ func validatePluginMetadata(metadata Metadata) error {
 		}
 	}
 	return nil
-}
-
-type metadataAdapter struct {
-	metadata Metadata
-	delegate Adapter
-}
-
-func (a metadataAdapter) Metadata() Metadata { return a.metadata }
-
-func (a metadataAdapter) AgentAvailable() bool {
-	capability, ok := a.delegate.(AgentCapability)
-	return ok && capability.AgentAvailable()
-}
-
-func (a metadataAdapter) ResultAvailable() bool {
-	capability, ok := a.delegate.(ResultCapability)
-	return ok && capability.ResultAvailable()
-}
-
-func (a metadataAdapter) BuildCreate(ctx context.Context, c RequestContext) (RequestSpec, error) {
-	return a.delegate.BuildCreate(ctx, c)
-}
-
-func (a metadataAdapter) ParseCreate(ctx context.Context, body []byte) (CreateResult, error) {
-	return a.delegate.ParseCreate(ctx, body)
-}
-
-func (a metadataAdapter) BuildPoll(ctx context.Context, c PollContext) (RequestSpec, error) {
-	return a.delegate.BuildPoll(ctx, c)
-}
-
-func (a metadataAdapter) ParsePoll(ctx context.Context, c PollContext, body []byte) (PollResult, error) {
-	return a.delegate.ParsePoll(ctx, c, body)
-}
-
-func (a metadataAdapter) BuildCancel(ctx context.Context, c PollContext) (RequestSpec, error) {
-	return a.delegate.BuildCancel(ctx, c)
-}
-
-func (a metadataAdapter) BuildResult(ctx context.Context, c PollContext) (RequestSpec, error) {
-	adapter, ok := a.delegate.(ResultAdapter)
-	if !ok {
-		return RequestSpec{}, unavailable(a.metadata)
-	}
-	return adapter.BuildResult(ctx, c)
-}
-
-func (a metadataAdapter) BuildAgent(ctx context.Context, c AgentRequestContext) (RequestSpec, error) {
-	adapter, ok := a.delegate.(AgentAdapter)
-	if !ok {
-		return RequestSpec{}, unavailable(a.metadata)
-	}
-	return adapter.BuildAgent(ctx, c)
-}
-
-func (a metadataAdapter) ParseAgent(ctx context.Context, body []byte) (AgentResult, error) {
-	adapter, ok := a.delegate.(AgentAdapter)
-	if !ok {
-		return AgentResult{}, unavailable(a.metadata)
-	}
-	return adapter.ParseAgent(ctx, body)
 }
 
 func LoadManifest(data []byte) (Adapter, error) {
@@ -304,7 +210,18 @@ func ValidateManifest(manifest Manifest) error {
 	if len(manifest.Contributes.Providers) == 0 && !hasNonProviderContribution(manifest.Contributes) {
 		return fmt.Errorf("plugin must declare at least one contribution")
 	}
-	if backend := strings.TrimSpace(manifest.Runtime.Backend); backend != "" && backend != "declarative" && backend != "rpc" && backend != "wasm" && backend != "trusted-backend" && !strings.HasPrefix(backend, "host:") {
+	backend := strings.TrimSpace(manifest.Runtime.Backend)
+	switch backend {
+	case "", "declarative":
+	case "rpc", "wasm":
+		if len(manifest.Contributes.Providers) > 0 {
+			return fmt.Errorf("provider contributions must declare the declarative backend")
+		}
+	case "trusted-backend":
+		if len(manifest.Contributes.Providers) > 0 {
+			return fmt.Errorf("provider contributions must declare the declarative backend")
+		}
+	default:
 		return fmt.Errorf("unsupported plugin backend %q", backend)
 	}
 	if len(manifest.Contributes.Providers) == 0 {
@@ -746,22 +663,6 @@ func firstPathJSONValue(payload map[string]any, paths ...string) string {
 		}
 	}
 	return ""
-}
-
-func setMapPath(target map[string]any, path string, value any) {
-	parts := strings.Split(strings.Trim(path, "."), ".")
-	current := target
-	for _, part := range parts[:len(parts)-1] {
-		next, ok := current[part].(map[string]any)
-		if !ok {
-			next = map[string]any{}
-			current[part] = next
-		}
-		current = next
-	}
-	if len(parts) > 0 {
-		current[parts[len(parts)-1]] = value
-	}
 }
 
 func isRelativePath(path string) bool {

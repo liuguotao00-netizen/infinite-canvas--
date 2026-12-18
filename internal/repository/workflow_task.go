@@ -21,7 +21,7 @@ func InsertWorkflowTask(task any) error {
 }
 
 // CompleteWorkflowTask 将工作流任务写入统一 tasks 终态（影策硬切后不再写 Canvas*/video_tasks）。
-func CompleteWorkflowTask(taskID, status string, urls []string, failure string) (bool, string, string, string, error) {
+func CompleteWorkflowTask(taskID, status, resultJSON, failure string) (bool, string, string, string, error) {
 	db, err := DB()
 	if err != nil {
 		return false, "", "", "", err
@@ -57,20 +57,9 @@ func CompleteWorkflowTask(taskID, status string, urls []string, failure string) 
 			updates["status"] = model.TaskStatusSucceeded
 			updates["stage"] = "完成"
 			updates["error"] = ""
-			result := map[string]any{}
-			_ = json.Unmarshal([]byte(strings.TrimSpace(task.ResultJSON)), &result)
-			if result == nil {
-				result = map[string]any{}
+			if strings.TrimSpace(resultJSON) != "" {
+				updates["result_json"] = resultJSON
 			}
-			if len(urls) > 0 {
-				result["url"] = urls[0]
-				result["urls"] = urls
-				if (strings.HasPrefix(taskID, "wf-image-") || task.Type == "canvas_image") && len(urls) > 1 {
-					result["image_urls"] = urls
-				}
-			}
-			raw, _ := json.Marshal(result)
-			updates["result_json"] = string(raw)
 		} else {
 			updates["status"] = model.TaskStatusFailed
 			updates["stage"] = "失败"
@@ -84,6 +73,9 @@ func CompleteWorkflowTask(taskID, status string, urls []string, failure string) 
 		}
 		if update.RowsAffected == 0 {
 			return nil
+		}
+		if err := recomputeTaskStorageBytes(tx, task.ID); err != nil {
+			return err
 		}
 		billingOrderID = task.BillingOrderID
 		userID = task.UserID

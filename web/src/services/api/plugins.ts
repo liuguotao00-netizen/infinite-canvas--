@@ -1,8 +1,7 @@
+import { readAccessToken } from "@/lib/auth-token";
 import axios from "axios";
 
-import { AUTH_TOKEN_KEY } from "@/services/api/auth";
 import { apiDelete, apiGet, apiPut } from "@/services/api/request";
-import { useUserStore } from "@/stores/use-user-store";
 
 export type PluginManifestView = {
     apiVersion?: string;
@@ -87,7 +86,7 @@ export async function uploadAdminPlugin(file: File, token?: string) {
     const form = new FormData();
     form.append("file", file);
     const bearer =
-        token || useUserStore.getState().token || (typeof localStorage !== "undefined" ? localStorage.getItem(AUTH_TOKEN_KEY) : "") || "";
+        token || readAccessToken();
     const response = await axios.post<{ code: number; data: { plugin: AdminPlugin }; msg: string }>("/api/plugins", form, {
         headers: bearer ? { Authorization: `Bearer ${bearer}` } : undefined,
         validateStatus: () => true,
@@ -105,7 +104,7 @@ export async function uninstallAdminPlugin(id: string, token?: string) {
 
 export async function fetchPluginRuntimeState(token?: string) {
     const bearer =
-        token || useUserStore.getState().token || (typeof localStorage !== "undefined" ? localStorage.getItem(AUTH_TOKEN_KEY) : "") || "";
+        token || readAccessToken();
     if (!bearer) return { statuses: {} as Record<string, string>, states: {} as Record<string, import("@/services/api/user-plugins").UserPluginState> };
     return apiGet<{ statuses: Record<string, string>; states: Record<string, import("@/services/api/user-plugins").UserPluginState> }>(
         "/api/plugins/status",

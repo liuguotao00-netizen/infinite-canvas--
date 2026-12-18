@@ -41,7 +41,7 @@ func finishProtocolAdapterResult(ctx context.Context, input generation.Input, ad
 	if err != nil {
 		return nil, err
 	}
-	data, mimeType, err := executeProtocolBinaryRequest(withProviderRequestKind(ctx, model.AICallRequestKindDownload), transport, spec)
+	data, mimeType, err := executeProtocolBinaryRequest(withProviderRequestKind(ctx, model.ApiCallRequestKindDownload), transport, spec)
 	if err != nil {
 		return nil, fmt.Errorf("声明式协议结果下载失败：%w", err)
 	}

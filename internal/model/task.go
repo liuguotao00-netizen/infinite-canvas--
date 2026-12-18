@@ -49,6 +49,8 @@ type Task struct {
 	CancellationActorID     string                   `json:"cancellationActorId,omitempty" gorm:"size:36"`
 	CancellationRequestedAt *time.Time               `json:"cancellationRequestedAt,omitempty"`
 	ID                      string                   `json:"id" gorm:"primaryKey;size:36"`
+	TraceID                 string                   `json:"-" gorm:"index;size:96"`
+	RequestID               string                   `json:"-" gorm:"index;size:96"`
 	UserID                  string                   `json:"userId" gorm:"index;size:36;index:idx_tasks_user_created,priority:1;index:idx_tasks_user_project_created,priority:1"`
 	ProjectID               string                   `json:"projectId" gorm:"index;size:80;index:idx_tasks_user_project_created,priority:2"`
 	Type                    string                   `json:"type" gorm:"index;size:64"`
@@ -91,6 +93,7 @@ type Task struct {
 	CreatedAt                 time.Time            `json:"createdAt" gorm:"index:idx_tasks_user_created,priority:2;index:idx_tasks_status_created,priority:2;index:idx_tasks_claim,priority:3;index:idx_tasks_user_project_created,priority:3"`
 	CreatedAtEpoch            int64                `json:"-" gorm:"index:idx_tasks_created_epoch"`
 	UpdatedAt                 time.Time            `json:"updatedAt"`
+	StorageBytes              int64                `json:"-" gorm:"not null;default:0;index:idx_tasks_user_storage,priority:2"`
 }
 
 func (t *Task) BeforeCreate(tx *gorm.DB) error {
@@ -101,6 +104,12 @@ func (t *Task) BeforeCreate(tx *gorm.DB) error {
 			t.CreatedAtEpoch = t.CreatedAt.Unix()
 		}
 	}
+	t.syncCountedStorageBytes()
+	return nil
+}
+
+func (t *Task) BeforeSave(tx *gorm.DB) error {
+	t.syncCountedStorageBytes()
 	return nil
 }
 

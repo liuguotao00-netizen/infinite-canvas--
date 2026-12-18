@@ -84,6 +84,48 @@ func SaveTask(task *model.Task) error {
 	return db.Save(task).Error
 }
 
+// MarkTaskRecoveredFromFailed 以 CAS 把失败任务一次性标记为成功，防止并发恢复重复结算。
+func MarkTaskRecoveredFromFailed(taskID, userID, resultJSON string, completedAt time.Time) (bool, error) {
+	db, err := DB()
+	if err != nil {
+		return false, err
+	}
+	res := db.Model(&model.Task{}).
+		Where("id = ? AND user_id = ? AND status = ?", taskID, userID, model.TaskStatusFailed).
+		Updates(map[string]any{
+			"status":       model.TaskStatusSucceeded,
+			"result_json":  resultJSON,
+			"error":        "",
+			"progress":     100,
+			"completed_at": completedAt,
+			"updated_at":   completedAt,
+		})
+	if res.Error == nil && res.RowsAffected > 0 {
+		_ = recomputeTaskStorageBytes(db, taskID)
+	}
+	return res.RowsAffected > 0, res.Error
+}
+
+// RevertRecoveredTaskToFailed 在人工恢复结算失败时把成功状态回滚为失败，便于重试。
+func RevertRecoveredTaskToFailed(taskID, userID, reason string, updatedAt time.Time) error {
+	db, err := DB()
+	if err != nil {
+		return err
+	}
+	res := db.Model(&model.Task{}).
+		Where("id = ? AND user_id = ? AND status = ?", taskID, userID, model.TaskStatusSucceeded).
+		Updates(map[string]any{
+			"status":       model.TaskStatusFailed,
+			"error":        reason,
+			"completed_at": nil,
+			"updated_at":   updatedAt,
+		})
+	if res.Error == nil && res.RowsAffected > 0 {
+		_ = recomputeTaskStorageBytes(db, taskID)
+	}
+	return res.Error
+}
+
 // ClaimNextTask 以数据库租约为真相领取下一条可执行任务。
 func ClaimNextTask(owner string, leaseDuration time.Duration) (*model.Task, error) {
 	owner = strings.TrimSpace(owner)
@@ -199,6 +241,7 @@ func DeferRunningTaskForProviderPoll(id, owner, stage string, delay time.Duratio
 	if result.RowsAffected != 1 {
 		return ErrTaskStateConflict
 	}
+	_ = recomputeTaskStorageBytes(db, id)
 	return nil
 }
 
@@ -266,6 +309,7 @@ func MarkTaskSucceeded(id, owner, resultJSON string, progress int) error {
 	if result.RowsAffected != 1 {
 		return ErrTaskStateConflict
 	}
+	_ = recomputeTaskStorageBytes(db, id)
 	return nil
 }
 
@@ -301,6 +345,7 @@ func MarkTaskFailed(id, owner, message string) error {
 	if result.RowsAffected != 1 {
 		return ErrTaskStateConflict
 	}
+	_ = recomputeTaskStorageBytes(db, id)
 	return nil
 }
 
@@ -472,6 +517,9 @@ func UpdateTaskTerminalDiagnostic(task *model.Task, completedAt time.Time) (bool
 			"cancellation_requested_at": task.CancellationRequestedAt,
 			"lease_owner":               "", "lease_expires_at": nil, "next_poll_at": nil, "updated_at": completedAt,
 		})
+	if result.Error == nil && result.RowsAffected == 1 {
+		_ = recomputeTaskStorageBytes(db, task.ID)
+	}
 	return result.RowsAffected == 1, result.Error
 }
 

@@ -24,7 +24,7 @@ func PublicLogicalModels(w http.ResponseWriter, r *http.Request) {
 		FailError(w, err)
 		return
 	}
-	OK(w, map[string]any{"models": models})
+	OK(w, publicLogicalModelsResponse{Models: models})
 }
 
 func PublicLogicalModelsAvailable(w http.ResponseWriter, r *http.Request) {
@@ -47,7 +47,7 @@ func PublicLogicalModelsAvailable(w http.ResponseWriter, r *http.Request) {
 		FailError(w, err)
 		return
 	}
-	OK(w, map[string]any{"models": models})
+	OK(w, publicLogicalModelsResponse{Models: models})
 }
 
 func QuoteLogicalModel(w http.ResponseWriter, r *http.Request, logicalModelID string) {
@@ -70,7 +70,7 @@ func QuoteLogicalModel(w http.ResponseWriter, r *http.Request, logicalModelID st
 		FailError(w, err)
 		return
 	}
-	OK(w, map[string]any{"quote": quote})
+	OK(w, modelQuoteResponse{Quote: quote})
 }
 
 func AdminLogicalModels(w http.ResponseWriter, r *http.Request) {
@@ -88,7 +88,7 @@ func AdminLogicalModels(w http.ResponseWriter, r *http.Request) {
 		FailError(w, err)
 		return
 	}
-	OK(w, map[string]any{"models": models})
+	OK(w, adminLogicalModelsResponse{Models: models})
 }
 
 func AdminSaveLogicalModel(w http.ResponseWriter, r *http.Request, id string) {
@@ -111,7 +111,7 @@ func AdminSaveLogicalModel(w http.ResponseWriter, r *http.Request, id string) {
 		FailError(w, err)
 		return
 	}
-	OK(w, map[string]any{"model": item})
+	OK(w, adminLogicalModelResponse{Model: item})
 }
 
 func AdminDeleteLogicalModel(w http.ResponseWriter, r *http.Request, id string) {
@@ -128,7 +128,7 @@ func AdminDeleteLogicalModel(w http.ResponseWriter, r *http.Request, id string) 
 		FailError(w, err)
 		return
 	}
-	OK(w, map[string]any{"ok": true})
+	OK(w, okResponse{OK: true})
 }
 
 func AdminSimulateLogicalModelRoute(w http.ResponseWriter, r *http.Request, id string) {

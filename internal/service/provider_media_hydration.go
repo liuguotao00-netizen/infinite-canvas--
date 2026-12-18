@@ -7,9 +7,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"strings"
 	"sync"
+	"time"
 
 	"mfncanvas/internal/generation"
 	"mfncanvas/internal/model"
@@ -41,7 +41,6 @@ type generationMediaObject struct {
 	DurationMs    int64
 	Ready         bool
 	ObjectStorage bool
-	PublicURL     string
 }
 
 var (
@@ -49,6 +48,7 @@ var (
 	loadGenerationMediaObject = defaultLoadGenerationMediaObject
 	openGenerationMediaObject = defaultOpenGenerationMediaObject
 	generationMediaByteLimit  = defaultGenerationMediaByteLimit
+	providerMediaURLResolver  = defaultProviderMediaURLResolver
 )
 
 func defaultGenerationMediaByteLimit() int64 {
@@ -102,7 +102,7 @@ func defaultLoadGenerationMediaObject(userID, resourceID string) (generationMedi
 	return generationMediaObject{
 		ID: resource.ID, OwnerID: owner, MimeType: resource.MimeType, Size: resource.Size,
 		Width: resource.Width, Height: resource.Height, DurationMs: resource.DurationMs, Ready: true,
-		ObjectStorage: resourceUsesObjectStorage(resource), PublicURL: resource.PublicURL,
+		ObjectStorage: resourceUsesObjectStorage(resource),
 	}, nil
 }
 
@@ -296,9 +296,9 @@ func hydrateProviderMedia(userID string, media *generation.Media, policy provide
 	}
 	useObjectURL := policy.requireURL || (policy.preferURL && object.ObjectStorage)
 	if useObjectURL {
-		signedURL, ok := providerStorageMediaURL(object)
-		if !ok {
-			return errors.New("生成参考素材地址失败")
+		signedURL, err := providerStorageMediaURL(object)
+		if err != nil {
+			return fmt.Errorf("生成参考素材地址失败：%w", err)
 		}
 		media.URL = signedURL
 		media.DataURL = ""
@@ -356,17 +356,17 @@ func generationMediaResourceID(storageKey string) (string, bool) {
 	return "", false
 }
 
-func providerStorageMediaURL(object generationMediaObject) (string, bool) {
-	// PurposeProvider：优先签发带过期签名的公共代理 URL，供应商拉取不依赖长期 PublicURL。
-	if signed, err := SignedProviderResourceURL(object.ID); err == nil && strings.TrimSpace(signed) != "" {
-		return signed, true
+func providerStorageMediaURL(object generationMediaObject) (string, error) {
+	resolver := providerMediaURLResolver
+	return resolver(object)
+}
+
+func defaultProviderMediaURLResolver(object generationMediaObject) (string, error) {
+	resource, err := repository.GetResource(object.ID)
+	if err != nil {
+		return "", fmt.Errorf("读取任务参考资源失败：%w", err)
 	}
-	value := strings.TrimSpace(object.PublicURL)
-	parsed, err := url.Parse(value)
-	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
-		return "", false
-	}
-	return value, true
+	return providerResourceURL(resource, time.Time{})
 }
 
 func normalizedMediaMimeType(declared string, data []byte) string {

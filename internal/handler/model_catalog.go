@@ -54,5 +54,5 @@ func ModelCatalogQuote(w http.ResponseWriter, r *http.Request) {
 		FailError(w, err)
 		return
 	}
-	OK(w, map[string]any{"quote": quoted})
+	OK(w, modelQuoteResponse{Quote: quoted})
 }

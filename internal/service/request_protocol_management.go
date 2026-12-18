@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"mfncanvas/internal/service/audit"
 	"regexp"
 	"sort"
 	"strings"
@@ -163,7 +164,7 @@ func managedRequestProtocol(raw []byte) (protocol.Manifest, protocol.Adapter, er
 			}
 		}
 	}
-	adapters, err := protocol.LoadInstalledProviders(raw, nil)
+	adapters, err := protocol.LoadInstalledProviders(raw)
 	if err != nil {
 		return manifest, nil, BadAuthRequest("请求协议校验失败：" + err.Error())
 	}
@@ -465,7 +466,7 @@ func AdminPublishRequestProtocol(ctx context.Context, actor model.AuthUser, requ
 		return nil, fmt.Errorf("保存插件平台状态：%w", err)
 	}
 	invalidateRouteCatalog()
-	_ = AppendAdminAudit(actor.ID, "request_protocol.publish", "plugin", request.ID, "发布请求协议版本", map[string]any{
+	_ = audit.AppendAdminAudit(actor.ID, "request_protocol.publish", "plugin", request.ID, "发布请求协议版本", map[string]any{
 		"version": installed.Manifest.Version,
 		"sha256":  installed.SHA256,
 	})

@@ -149,32 +149,32 @@ func uniqueSortedCatalogItems(items []ChannelModelCatalogItem) []ChannelModelCat
 }
 
 type channelModelsPagePayload struct {
-	Complete      *bool                          `json:"complete"`
-	HasMoreCamel  bool                           `json:"hasMore"`
-	NextPage      json.RawMessage                `json:"next_page"`
-	NextCursor    string                         `json:"next_cursor"`
-	Pagination    json.RawMessage                `json:"pagination"`
-	HasMore       bool                           `json:"has_more"`
-	NextPageToken string                         `json:"nextPageToken"`
-	Next          string                         `json:"next"`
-	Total         *int                           `json:"total"`
-	Data          []channelModelsPageItem        `json:"data"`
-	Models        []channelModelsPageItem        `json:"models"`
-	Code          *int                           `json:"code"`
-	Msg           string                         `json:"msg"`
+	Complete      *bool                   `json:"complete"`
+	HasMoreCamel  bool                    `json:"hasMore"`
+	NextPage      json.RawMessage         `json:"next_page"`
+	NextCursor    string                  `json:"next_cursor"`
+	Pagination    json.RawMessage         `json:"pagination"`
+	HasMore       bool                    `json:"has_more"`
+	NextPageToken string                  `json:"nextPageToken"`
+	Next          string                  `json:"next"`
+	Total         *int                    `json:"total"`
+	Data          []channelModelsPageItem `json:"data"`
+	Models        []channelModelsPageItem `json:"models"`
+	Code          *int                    `json:"code"`
+	Msg           string                  `json:"msg"`
 }
 
 type channelModelsPageItem struct {
-	ID                     string                         `json:"id"`
-	Name                   string                         `json:"name"`
-	DisplayName            string                         `json:"display_name"`
-	ModelType              string                         `json:"model_type"`
-	SupportedEndpointTypes []string                       `json:"supported_endpoint_types"`
-	DefaultParameters      channelModelCatalogParameters  `json:"default_parameters"`
-	Options                channelModelCatalogOptionsRaw  `json:"options"`
-	SupportsImages         *bool                          `json:"supports_images"`
-	MinImages              *int                           `json:"min_images"`
-	MaxImages              *int                           `json:"max_images"`
+	ID                     string                        `json:"id"`
+	Name                   string                        `json:"name"`
+	DisplayName            string                        `json:"display_name"`
+	ModelType              string                        `json:"model_type"`
+	SupportedEndpointTypes []string                      `json:"supported_endpoint_types"`
+	DefaultParameters      channelModelCatalogParameters `json:"default_parameters"`
+	Options                channelModelCatalogOptionsRaw `json:"options"`
+	SupportsImages         *bool                         `json:"supports_images"`
+	MinImages              *int                          `json:"min_images"`
+	MaxImages              *int                          `json:"max_images"`
 }
 
 type channelModelCatalogParameters struct {

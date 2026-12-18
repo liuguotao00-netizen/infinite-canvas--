@@ -87,8 +87,7 @@ func ValidateOutboundURLWithProxy(rawURL string, proxyURL string) (*url.URL, err
 	return parsed, nil
 }
 
-func parseOutboundURL(rawURL string) (*url.URL, error) {
-	parsed, err := url.Parse(strings.TrimSpace(rawURL))
+func parseOutboundURL(rawURL string) (*url.URL, error) {	parsed, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil || parsed.Hostname() == "" {
 		return nil, BadAuthRequest("外部服务地址无效")
 	}
@@ -166,6 +165,19 @@ func OutboundHTTPClient(timeout time.Duration) *http.Client {
 			return err
 		},
 	}
+}
+
+// ProxyURLFor 返回当前环境对该目标地址生效的出站代理地址（无代理返回空串）。
+func ProxyURLFor(rawURL string) string {
+	parsed, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+		return ""
+	}
+	proxyURL, err := outboundProxyFromEnvironment(&http.Request{URL: parsed})
+	if err != nil || proxyURL == nil {
+		return ""
+	}
+	return proxyURL.String()
 }
 
 // OutboundHTTPClientWithProxy 创建使用指定代理的出站客户端。
@@ -538,6 +550,11 @@ func IsPublicMediaURL(raw string, allowHTTP bool) bool {
 func allowPrivateUpstreams() bool {
 	value := strings.ToLower(strings.TrimSpace(os.Getenv("CANVAS_ALLOW_PRIVATE_UPSTREAMS")))
 	return value == "1" || value == "true" || value == "yes"
+}
+
+// PrivateUpstreamAllowed 表示部署者是否允许访问该主机的私网/回环地址。
+func PrivateUpstreamAllowed(host string) bool {
+	return allowPrivateUpstreams() || AllowedPrivateUpstreamHost(host)
 }
 
 // allowedPrivateUpstreamHost lets operators pin only explicitly trusted upstream

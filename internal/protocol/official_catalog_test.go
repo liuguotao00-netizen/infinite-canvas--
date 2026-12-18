@@ -62,7 +62,7 @@ func TestOfficialProtocolPackagesAreSelfContainedDeclarativePlugins(t *testing.T
 				t.Fatalf("%s interface documentation is missing configuration field %q", filepath.Base(path), field.Name)
 			}
 		}
-		adapters, err := LoadInstalledProviders(pkg.ManifestRaw, nil)
+		adapters, err := LoadInstalledProviders(pkg.ManifestRaw)
 		if err != nil {
 			t.Fatalf("load %s: %v", filepath.Base(path), err)
 		}
@@ -923,7 +923,7 @@ func officialPackageAdapter(t *testing.T, packageName, providerID string) Adapte
 	if err != nil {
 		t.Fatal(err)
 	}
-	adapters, err := LoadInstalledProviders(pkg.ManifestRaw, nil)
+	adapters, err := LoadInstalledProviders(pkg.ManifestRaw)
 	if err != nil {
 		t.Fatal(err)
 	}

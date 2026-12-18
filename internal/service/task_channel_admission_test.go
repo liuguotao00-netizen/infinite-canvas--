@@ -406,11 +406,11 @@ func TestQuoteInputNormalizesVideoOptionScalars(t *testing.T) {
 		Operation:  "text_to_video",
 		Inputs:     map[string]int{"image": 0, "video": 0, "audio": 0},
 		Options: map[string]any{
-			"size":                 "1:1",
-			"videoSeconds":         5,
-			"vquality":             "720p",
-			"videoGenerateAudio":   true,
-			"videoWatermark":       false,
+			"size":               "1:1",
+			"videoSeconds":       5,
+			"vquality":           "720p",
+			"videoGenerateAudio": true,
+			"videoWatermark":     false,
 		},
 	}, "Happywan")
 	if _, err := generationInputFromTaskMap(input); err != nil {

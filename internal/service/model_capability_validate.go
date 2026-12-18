@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"mfncanvas/internal/generation"
+	"mfncanvas/internal/model"
 	"mfncanvas/internal/repository"
 )
 
@@ -34,11 +35,15 @@ func ValidateTaskCapability(input map[string]any) error {
 		return InvalidModelSelection("指定的模型不存在")
 	}
 	capability := normalizeCapability(channelModel.Capability)
-	if capability == "audio" {
-		return nil
+	mode := normalizeCapability(stringValue(input["mode"]))
+	if mode != "" && capability != "" && mode != capability {
+		return ModelCapabilityNotSupported("所选模型与任务能力不匹配")
 	}
 	if IsWorkflowProviderProtocol(channelModel.Protocol) {
-		return nil
+		return validateWorkflowTaskCapability(mode, channelModel.Protocol)
+	}
+	if capability == "audio" {
+		return admitAudioTaskInput(input, channelModel.Protocol, channelModel)
 	}
 	capabilityConfig, err := resolveStoredChannelModelCapability(channelModel)
 	if err != nil {
@@ -128,10 +133,50 @@ func validateCustomTaskCapability(input map[string]any) error {
 		}
 		return nil
 	case "audio":
+		gen, err := generationInputFromTaskMap(input)
+		if err != nil {
+			return err
+		}
+		gen.Mode = "audio"
+		generation.AttachCapabilityToInput(&gen, profile)
+		gen.Config.InterfaceType = protocolID
+		if err := generation.ValidateTaskAgainstCapability(&gen); err != nil {
+			return BadAuthRequest(err.Error())
+		}
 		return nil
 	default:
 		return nil
 	}
+}
+
+func validateWorkflowTaskCapability(mode, protocolID string) error {
+	if mode != "image" && mode != "video" && mode != "audio" {
+		return BadAuthRequest("工作流协议暂不支持该生成类型")
+	}
+	if modelProtocol := strings.ToLower(strings.TrimSpace(protocolID)); !strings.HasSuffix(modelProtocol, "-"+mode) {
+		return BadAuthRequest("工作流协议与任务类型不符")
+	}
+	return nil
+}
+
+func admitAudioTaskInput(input map[string]any, protocolID string, channelModel model.ChannelModel) error {
+	capabilityConfig, err := resolveStoredChannelModelCapability(channelModel)
+	if err != nil {
+		return InvalidModelSelection("指定的模型能力配置无效，请联系管理员")
+	}
+	gen, err := generationInputFromTaskMap(input)
+	if err != nil {
+		return err
+	}
+	gen.Mode = "audio"
+	if capabilityConfig != nil {
+		generation.AttachCapabilityToInput(&gen, capabilityConfig)
+	}
+	gen.Config.InterfaceType = protocolID
+	if err := generation.ValidateTaskAgainstCapability(&gen); err != nil {
+		return BadAuthRequest(err.Error())
+	}
+	return nil
 }
 
 func capabilityConfigFromTaskConfig(config map[string]any) (*generation.ModelCapabilityConfig, error) {

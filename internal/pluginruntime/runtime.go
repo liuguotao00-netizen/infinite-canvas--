@@ -37,16 +37,16 @@ type record struct {
 }
 
 type registryRecord struct {
-	ID            string          `json:"id"`
-	Raw           json.RawMessage `json:"manifest"`
-	Source        string          `json:"source"`
-	FileName      string          `json:"fileName,omitempty"`
-	PackagePath   string          `json:"packagePath,omitempty"`
-	PackageSHA256 string          `json:"packageSha256,omitempty"`
-	InstalledAt   time.Time       `json:"installedAt"`
-	UpdatedAt     time.Time       `json:"updatedAt"`
+	ID            string           `json:"id"`
+	Raw           json.RawMessage  `json:"manifest"`
+	Source        string           `json:"source"`
+	FileName      string           `json:"fileName,omitempty"`
+	PackagePath   string           `json:"packagePath,omitempty"`
+	PackageSHA256 string           `json:"packageSha256,omitempty"`
+	InstalledAt   time.Time        `json:"installedAt"`
+	UpdatedAt     time.Time        `json:"updatedAt"`
 	History       []PackageVersion `json:"requestReleases,omitempty"`
-	Withdrawn     bool            `json:"withdrawn,omitempty"`
+	Withdrawn     bool             `json:"withdrawn,omitempty"`
 }
 
 type Center struct {
@@ -185,11 +185,8 @@ func (c *Center) bootstrapBundled() error {
 				return fmt.Errorf("校验官方插件包 %s：%w", entry.Name(), err)
 			}
 			pkg := official.info
-			if strings.HasPrefix(strings.TrimSpace(pkg.Manifest.Runtime.Backend), "host:") {
-				return fmt.Errorf("官方插件 %q 不能依赖 host 执行器", pkg.Manifest.Metadata.ID)
-			}
 			if len(pkg.Manifest.Contributes.PaymentProviders) == 0 {
-				if _, err := protocol.LoadInstalledProviders(pkg.ManifestRaw, nil); err != nil {
+				if _, err := protocol.LoadInstalledProviders(pkg.ManifestRaw); err != nil {
 					return fmt.Errorf("加载官方插件 %q：%w", pkg.Manifest.Metadata.ID, err)
 				}
 			}

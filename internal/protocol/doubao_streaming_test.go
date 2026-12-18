@@ -9,6 +9,19 @@ import (
 	"testing"
 )
 
+func officialDoubaoStreamingManifest(t *testing.T) []byte {
+	t.Helper()
+	data, err := os.ReadFile(officialPluginPackageFile(t, "doubao-streaming-tts.yingce-plugin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkg, err := ParsePluginPackage(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pkg.ManifestRaw
+}
+
 func TestDoubaoStreamingTTSPackageBuildsOfficialRequest(t *testing.T) {
 	manifest := []byte(`{
 		"apiVersion":"yingce.plugin/v2",
@@ -82,10 +95,7 @@ func TestStreamedJSONAudioCreateResultRejectsBusinessError(t *testing.T) {
 }
 
 func TestDoubaoSeedAudioCreateUsesTextPromptWithoutResourceHeader(t *testing.T) {
-	manifest, err := os.ReadFile(officialPluginPackageFile(t, "doubao-streaming-tts", "manifest.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	manifest := officialDoubaoStreamingManifest(t)
 	adapter, err := LoadManifest(manifest)
 	if err != nil {
 		t.Fatal(err)
@@ -107,10 +117,7 @@ func TestDoubaoSeedAudioCreateUsesTextPromptWithoutResourceHeader(t *testing.T) 
 }
 
 func TestDoubaoSeedAudioCreateSendsReferenceAudioAndImage(t *testing.T) {
-	manifest, err := os.ReadFile(officialPluginPackageFile(t, "doubao-streaming-tts", "manifest.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	manifest := officialDoubaoStreamingManifest(t)
 	adapter, err := LoadManifest(manifest)
 	if err != nil {
 		t.Fatal(err)
@@ -157,10 +164,7 @@ func TestDoubaoSeedAudioCreateSendsReferenceAudioAndImage(t *testing.T) {
 }
 
 func TestDoubaoSeedAudioMapsModeAndReferenceCount(t *testing.T) {
-	manifest, err := os.ReadFile(officialPluginPackageFile(t, "doubao-streaming-tts", "manifest.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	manifest := officialDoubaoStreamingManifest(t)
 	adapter, err := LoadManifest(manifest)
 	if err != nil {
 		t.Fatal(err)

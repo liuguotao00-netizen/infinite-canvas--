@@ -50,7 +50,7 @@ func (c *Center) reloadLocked() error {
 				if release == current {
 					data = raw
 				}
-				adapters, err := protocol.LoadInstalledProviders(raw, nil)
+				adapters, err := protocol.LoadInstalledProviders(raw)
 				if err != nil {
 					return err
 				}
@@ -108,7 +108,7 @@ func (c *Center) reloadLocked() error {
 			continue
 		}
 		// 与影策一致：安装包协议既写入发行版（RegisterRelease），也登记到当前注册表供 Resolve。
-		adapters, loadErr := protocol.LoadInstalledProviders(item.Raw, nil)
+		adapters, loadErr := protocol.LoadInstalledProviders(item.Raw)
 		if loadErr != nil {
 			item.Metadata.Enabled = false
 			item.Metadata.UnavailableReason = loadErr.Error()

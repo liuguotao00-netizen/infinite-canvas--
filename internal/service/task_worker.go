@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -128,27 +129,35 @@ func processCanvasGenerationTask(ctx context.Context, task *model.Task, owner st
 			return failUnifiedTask(task, owner, modeErr)
 		}
 	}
-	// 声明式适配器缺失时：官方视频失败关闭；其余 image/audio/非官方视频走手写协议。
+	// 生成统一走声明式协议插件；协议未安装时失败关闭，不再回退手写客户端。
 	// 不在此移植 drama 参考计划、agent 工具循环、Gemini cache。文本仍走 ExecuteCanvasText。
 	channel, row, err := resolveUnifiedTaskChannel(task.UserID, parseTaskInputMap(task.InputJSON), exec)
 	if err != nil {
 		return failUnifiedTask(task, owner, err)
 	}
-	meta := taskAICallLogMeta(task, channel, exec.ModelKey, firstNonEmpty(exec.Mode, exec.Capability), 0)
-	ctx = withAICallLogMeta(ctx, meta)
+	meta := taskProviderAnalytics(task, channel, exec.ModelKey, firstNonEmpty(exec.Mode, exec.Capability))
+	if exec.VideoSeconds != "" {
+		if seconds, convErr := strconv.Atoi(exec.VideoSeconds); convErr == nil && seconds > 0 {
+			meta.VideoSeconds = seconds
+		}
+	}
+	ctx = withProviderAnalytics(ctx, meta)
 	ctx = withCanvasPromptPrecreate(ctx)
 	ctx, input, row, err := preparePinnedCanvasInput(ctx, task, channel, row, mode)
 	if err != nil {
 		return failUnifiedTask(task, owner, err)
 	}
-	ctx = withAICallLogMeta(ctx, AICallLogMeta{
+	if protocolMeta := protocolAnalyticsMeta(firstNonEmpty(input.Config.InterfaceType, row.Protocol), row.ProtocolRelease, task.ProtocolBindingJSON); protocolMeta.ProtocolPluginID != "" || protocolMeta.ProtocolProviderID != "" {
+		ctx = withProviderAnalytics(ctx, providerAnalyticsContext{APICallProtocol: protocolMeta})
+	}
+	ctx = withProviderAnalytics(ctx, providerAnalyticsContext{
 		ChannelID:   firstNonEmpty(input.Config.ChannelID, meta.ChannelID),
 		ChannelName: firstNonEmpty(channel.Name, meta.ChannelName),
 		Model:       firstNonEmpty(exec.ModelKey, input.Config.Model, meta.Model),
 		Capability:  firstNonEmpty(mode, meta.Capability),
 	})
 	if strings.TrimSpace(channel.Name) == "" && strings.TrimSpace(row.ChannelLabel) != "" {
-		ctx = withAICallLogMeta(ctx, AICallLogMeta{ChannelName: row.ChannelLabel})
+		ctx = withProviderAnalytics(ctx, providerAnalyticsContext{ChannelName: row.ChannelLabel})
 	}
 	if IsWorkflowProviderProtocol(firstNonEmpty(input.Config.InterfaceType, row.Protocol)) {
 		workflowConfig := input.Config
@@ -251,34 +260,8 @@ func submitUnifiedDeclarativeTask(ctx context.Context, task *model.Task, owner s
 	_ = repository.UpdateTaskProgressForLease(task.ID, owner, "调用生成模型", 15)
 	channel := model.ModelChannel{ID: input.Config.ChannelID, BaseURL: input.Config.BaseURL, APIKey: input.Config.APIKey, APIFormat: input.Config.APIFormat}
 	out, handled, submitErr := SubmitDeclarativeGenerationFromInput(ctx, mode, channel, exec.ModelKey, input)
-	if !handled || isDeclarativeAdapterMissing(submitErr) {
-		handwrittenOut, handwrittenErr := submitHandwrittenGeneration(ctx, mode, input)
-		if handwrittenErr != nil {
-			var pending ProviderStatePendingError
-			if errors.As(handwrittenErr, &pending) && strings.TrimSpace(pending.TaskID) != "" {
-				return deferUnifiedProviderPoll(task, owner, declarativeSubmitHold{
-					UpstreamTaskID: pending.TaskID,
-					Stage:          firstNonEmpty(pending.Stage, "等待上游任务同步"),
-					PollDelay:      declarativePendingDelay(pending),
-					Hold:           true,
-				})
-			}
-			return failUnifiedTask(task, owner, handwrittenErr)
-		}
-		out = handwrittenOut
-		submitErr = nil
-		if mode == "video" {
-			return finishUnifiedVideoSubmit(task, owner, out, nil)
-		}
-		if upstreamID := handwrittenUpstreamTaskID(out); upstreamID != "" && !handwrittenResultReady(mode, out) {
-			return deferUnifiedProviderPoll(task, owner, declarativeSubmitHold{
-				UpstreamTaskID: upstreamID,
-				Stage:          "后台仍在生成",
-				PollDelay:      detachedProviderPollDelay,
-				Hold:           true,
-			})
-		}
-		return completeUnifiedDeclarativeResult(task, owner, mode, out)
+	if !handled {
+		return failUnifiedTask(task, owner, BadAuthRequest("当前模型未安装可用的请求协议"))
 	}
 	if mode == "video" {
 		return finishUnifiedVideoSubmit(task, owner, out, submitErr)
@@ -338,31 +321,8 @@ func pollUnifiedTaskUpstream(ctx context.Context, task *model.Task, owner string
 		_ = repository.DeferRunningTaskForProviderPoll(task.ID, owner, "等待继续回查", detachedProviderPollDelay)
 		return nil
 	}
-	if !handled || isDeclarativeAdapterMissing(err) {
-		resumeCtx := withHandwrittenResumeID(ctx, task.ProviderRequestID)
-		handwrittenOut, handwrittenErr := submitHandwrittenGeneration(resumeCtx, mode, input)
-		if handwrittenErr != nil {
-			var pending ProviderStatePendingError
-			if errors.As(handwrittenErr, &pending) {
-				delay := declarativePendingDelay(pending)
-				if delay <= 0 {
-					delay = detachedProviderPollDelay
-				}
-				stage := firstNonEmpty(pending.Stage, "等待上游任务同步")
-				_ = repository.UpdateTaskProgressForLease(task.ID, owner, stage, bumpCanvasPollProgress(task.Progress))
-				return repository.DeferRunningTaskForProviderPoll(task.ID, owner, stage, delay)
-			}
-			return failUnifiedTask(task, owner, handwrittenErr)
-		}
-		if mode == "video" {
-			return finishUnifiedVideoSubmit(task, owner, handwrittenOut, nil)
-		}
-		if !handwrittenResultReady(mode, handwrittenOut) {
-			stage := "等待上游任务同步"
-			_ = repository.UpdateTaskProgressForLease(task.ID, owner, stage, bumpCanvasPollProgress(task.Progress))
-			return repository.DeferRunningTaskForProviderPoll(task.ID, owner, stage, detachedProviderPollDelay)
-		}
-		return completeUnifiedDeclarativeResult(task, owner, mode, handwrittenOut)
+	if !handled {
+		return failUnifiedTask(task, owner, BadAuthRequest("当前模型未安装可用的请求协议"))
 	}
 	if err != nil {
 		var pending ProviderStatePendingError
@@ -537,6 +497,7 @@ func failUnifiedTask(task *model.Task, owner string, cause error) error {
 		task.LeaseOwner = owner
 		return handleExecutionFailure(task, cause, false, false)
 	}
+	ensureFailedProviderAttemptLogged(context.Background(), task, cause)
 	message := "任务失败"
 	if cause != nil && strings.TrimSpace(cause.Error()) != "" {
 		message = cause.Error()

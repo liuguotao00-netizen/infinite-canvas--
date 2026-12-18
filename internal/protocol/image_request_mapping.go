@@ -138,9 +138,6 @@ func completeCommonImageRequest(spec RequestSpec, operation ManifestOperation, r
 }
 
 func manifestDeclaresImageField(operation ManifestOperation, path string) bool {
-	if _, exists := operation.Fields[path]; exists && operation.Body == nil {
-		return true
-	}
 	var contains func(any, []string) bool
 	contains = func(value any, parts []string) bool {
 		if len(parts) == 0 {
@@ -209,16 +206,6 @@ func manifestConsumesImageValue(operation ManifestOperation, paths ...string) bo
 	}
 	if consumes(operation.Body) || consumes(operation.Query) {
 		return true
-	}
-	if operation.Body == nil {
-		for _, field := range operation.Fields {
-			ref := strings.TrimSpace(strings.SplitN(field, "|", 2)[0])
-			for _, path := range paths {
-				if ref == path {
-					return true
-				}
-			}
-		}
 	}
 	return false
 }

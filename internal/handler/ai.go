@@ -106,10 +106,10 @@ func proxyAIGetRequest(w http.ResponseWriter, r *http.Request, path string) {
 	}
 	replyCtx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
 	defer cancel()
-	copyAIResponse(w, request.WithContext(replyCtx), channel, aiLogContext{Context: replyCtx, StartedAt: startedAt, Endpoint: path, Method: method, Model: modelName, Channel: channel, UserID: user.ID, UserDisplayName: user.Username, RequestBody: summarizeQueryParams(r.URL.Query())}, nil)
+	copyAIResponse(w, request.WithContext(replyCtx), channel, apiLogContext{Context: replyCtx, StartedAt: startedAt, Endpoint: path, Method: method, Model: modelName, Channel: channel, UserID: user.ID, UserDisplayName: user.Username, RequestBody: summarizeQueryParams(r.URL.Query())}, nil)
 }
 
-type aiLogContext struct {
+type apiLogContext struct {
 	Context         context.Context
 	StartedAt       time.Time
 	Endpoint        string
@@ -118,21 +118,19 @@ type aiLogContext struct {
 	Channel         model.ModelChannel
 	UserID          string
 	UserDisplayName string
-	Credits         float64
 	RequestBody     string
-	OutcomeKnown    bool
 	BillingOrderID  string
 	Capability      string
 }
 
-func copyAIResponse(w http.ResponseWriter, request *http.Request, channel model.ModelChannel, logCtx aiLogContext, onFailure func()) string {
+func copyAIResponse(w http.ResponseWriter, request *http.Request, channel model.ModelChannel, logCtx apiLogContext, onFailure func()) string {
 	response, err := service.HTTPClientForChannel(channel).Do(request)
 	if err != nil {
 		log.Printf("AI proxy request failed: url=%s err=%v", request.URL.String(), err)
 		if onFailure != nil {
 			onFailure()
 		}
-		saveAIProxyLog(logCtx, 0, "", err.Error())
+		saveAPIProxyLog(logCtx, 0, "", err.Error())
 		Fail(w, "AI 接口请求失败")
 		return ""
 	}
@@ -144,7 +142,7 @@ func copyAIResponse(w http.ResponseWriter, request *http.Request, channel model.
 		if onFailure != nil {
 			onFailure()
 		}
-		saveAIProxyLog(logCtx, response.StatusCode, string(payload), strings.TrimSpace(string(payload)))
+		saveAPIProxyLog(logCtx, response.StatusCode, string(payload), strings.TrimSpace(string(payload)))
 		message := firstNonEmpty(
 			service.TokenDanceRecoveryMessage(response.Header.Get("TokenDance-Recovery-Action")),
 			readUpstreamAIErrorMessage(payload, response.StatusCode),
@@ -163,7 +161,7 @@ func copyAIResponse(w http.ResponseWriter, request *http.Request, channel model.
 	}
 	w.WriteHeader(response.StatusCode)
 	responseBody := copyAIResponseBody(w, response.Body, !strings.HasPrefix(strings.ToLower(response.Header.Get("Content-Type")), "video/"))
-	saveAIProxyLog(logCtx, response.StatusCode, responseBody, "")
+	saveAPIProxyLog(logCtx, response.StatusCode, responseBody, "")
 	return responseBody
 }
 
@@ -190,47 +188,52 @@ func copyAIResponseBody(w http.ResponseWriter, body io.Reader, capture bool) str
 	}
 }
 
-func saveAIProxyLog(aiLog aiLogContext, statusCode int, responseBody string, errorMessage string, requestKinds ...string) {
-	if aiLog.StartedAt.IsZero() {
-		aiLog.StartedAt = time.Now()
+func saveAPIProxyLog(entry apiLogContext, statusCode int, responseBody string, errorMessage string, requestKinds ...string) {
+	if entry.StartedAt.IsZero() {
+		entry.StartedAt = time.Now()
 	}
-	meta := service.AICallLogMeta{
-		UserID:          aiLog.UserID,
-		UserDisplayName: aiLog.UserDisplayName,
-		Model:           aiLog.Model,
-		ChannelID:       aiLog.Channel.ID,
-		ChannelName:     aiLog.Channel.Name,
-		BillingOrderID:  aiLog.BillingOrderID,
-		Capability:      aiLog.Capability,
-		Credits:         aiLog.Credits,
+	meta := service.ProviderAnalyticsMeta{
+		UserID:          entry.UserID,
+		UserDisplayName: entry.UserDisplayName,
+		Model:           entry.Model,
+		ChannelID:       entry.Channel.ID,
+		ChannelName:     entry.Channel.Name,
+		BillingOrderID:  entry.BillingOrderID,
+		Capability:      entry.Capability,
 	}
-	if service.IsGeminiChannel(aiLog.Channel) {
-		if aiLog.Endpoint == "/images/generations" || aiLog.Endpoint == "/images/edits" || aiLog.Endpoint == "/audio/speech" {
+	if service.IsGeminiChannel(entry.Channel) {
+		if entry.Endpoint == "/images/generations" || entry.Endpoint == "/images/edits" || entry.Endpoint == "/audio/speech" {
 			responseBody = "[redacted Gemini media response]"
 		} else if strings.TrimSpace(responseBody) != "" {
 			responseBody = summarizeAIRequest([]byte(responseBody), "application/json")
 		}
 	}
-	requestKind := model.AICallRequestKindCreate
+	requestKind := model.ApiCallRequestKindCreate
 	if len(requestKinds) > 0 && strings.TrimSpace(requestKinds[0]) != "" {
 		requestKind = strings.TrimSpace(requestKinds[0])
 	}
-	billable := false
-	ctx := aiLog.Context
+	ctx := entry.Context
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	service.EmitAICallLog(service.WithAICallLogMeta(ctx, meta), service.AICallLogInput{
-		Endpoint:        aiLog.Endpoint,
-		Method:          aiLog.Method,
+	service.LogUpstreamCall(service.WithProviderAnalytics(ctx, meta), model.ApiCallLog{
+		UserID:          entry.UserID,
+		UserDisplayName: entry.UserDisplayName,
+		Source:          "proxy",
+		Path:            entry.Endpoint,
+		Method:          entry.Method,
+		Model:           entry.Model,
+		ChannelID:       entry.Channel.ID,
+		ChannelName:     entry.Channel.Name,
+		Capability:      entry.Capability,
+		BillingOrderID:  entry.BillingOrderID,
 		RequestKind:     requestKind,
 		StatusCode:      statusCode,
-		DurationMs:      time.Since(aiLog.StartedAt).Milliseconds(),
-		RequestBody:     aiLog.RequestBody,
+		DurationMs:      time.Since(entry.StartedAt).Milliseconds(),
+		RequestBody:     entry.RequestBody,
 		ResponseBody:    responseBody,
 		Error:           errorMessage,
-		OutcomeKnown:    aiLog.OutcomeKnown,
-		Billable:        &billable,
+		Billable:        false,
 	})
 }
 
@@ -265,6 +268,18 @@ func summarizeQueryParams(values map[string][]string) string {
 	return string(encoded)
 }
 
+type multipartAISummary struct {
+	Fields map[string][]string `json:"fields"`
+	Files  []multipartAIFile   `json:"files"`
+}
+
+type multipartAIFile struct {
+	Field       string `json:"field"`
+	Filename    string `json:"filename"`
+	Size        int64  `json:"size"`
+	ContentType string `json:"contentType"`
+}
+
 func summarizeMultipartAIRequest(body []byte, contentType string) string {
 	_, params, err := mime.ParseMediaType(contentType)
 	if err != nil {
@@ -275,14 +290,14 @@ func summarizeMultipartAIRequest(body []byte, contentType string) string {
 		return "multipart/form-data"
 	}
 	defer form.RemoveAll()
-	summary := map[string]any{"fields": form.Value}
-	files := []map[string]any{}
+	summary := multipartAISummary{Fields: form.Value, Files: []multipartAIFile{}}
 	for field, headers := range form.File {
 		for _, header := range headers {
-			files = append(files, map[string]any{"field": field, "filename": header.Filename, "size": header.Size, "contentType": header.Header.Get("Content-Type")})
+			summary.Files = append(summary.Files, multipartAIFile{
+				Field: field, Filename: header.Filename, Size: header.Size, ContentType: header.Header.Get("Content-Type"),
+			})
 		}
 	}
-	summary["files"] = files
 	encoded, _ := json.MarshalIndent(summary, "", "  ")
 	return string(encoded)
 }

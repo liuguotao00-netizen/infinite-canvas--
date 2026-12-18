@@ -99,31 +99,36 @@ func executeProtocolBinaryRequest(ctx context.Context, cfg protocolTransportConf
 func executeProtocolBinaryRequestWithConsumer(ctx context.Context, cfg protocolTransportConfig, spec protocol.RequestSpec, consume func(string, []byte)) ([]byte, string, error) {
 	startedAt := time.Now()
 	method := strings.ToUpper(strings.TrimSpace(spec.Method))
+	requestBodyText := summarizeAPICallRequestBody(spec.Body)
+	upstreamURL := ""
 	emit := func(statusCode int, responseBody []byte, err error) {
 		requestKind := providerRequestKindFromContext(ctx)
 		if requestKind == "" {
-			requestKind = aiCallRequestKindFromMethod(method)
+			requestKind = apiCallRequestKindFromMethod(method)
 		}
-		record := AICallLogInput{
-			Endpoint:     strings.TrimSpace(spec.Path),
-			Method:       method,
-			RequestKind:  requestKind,
-			StatusCode:   statusCode,
-			DurationMs:   time.Since(startedAt).Milliseconds(),
-			RequestBody:  summarizeAICallRequestBody(spec.Body),
-			ResponseBody: summarizeAICallResponseBody(responseBody),
-			Billable:     boolPtr(false),
+		call := model.ApiCallLog{
+			Source:             "backend-task",
+			Path:               strings.TrimSpace(spec.Path),
+			Method:             method,
+			RequestKind:        requestKind,
+			StatusCode:         statusCode,
+			DurationMs:         time.Since(startedAt).Milliseconds(),
+			RequestBody:        requestBodyText,
+			ResponseBody:       summarizeAPICallResponseBody(responseBody),
+			UpstreamURL:        upstreamURL,
+			RequestContentType: strings.TrimSpace(spec.ContentType),
+			Billable:           false,
 		}
 		if err != nil {
-			record.Error = err.Error()
+			call.Error = err.Error()
 			if statusCode == 0 {
 				var httpErr protocolHTTPStatusError
 				if errors.As(err, &httpErr) {
-					record.StatusCode = httpErr.StatusCode
+					call.StatusCode = httpErr.StatusCode
 				}
 			}
 		}
-		EmitAICallLog(ctx, record)
+		LogUpstreamCall(ctx, call)
 	}
 	if err := spec.Validate(); err != nil {
 		emit(0, nil, err)
@@ -139,6 +144,7 @@ func executeProtocolBinaryRequestWithConsumer(ctx context.Context, cfg protocolT
 		emit(0, nil, err)
 		return nil, "", err
 	}
+	upstreamURL = requestURL
 	if _, err := outbound.ValidateOutboundURL(requestURL); err != nil {
 		emit(0, nil, err)
 		return nil, "", err
@@ -447,19 +453,21 @@ func emitDownloadLog(ctx context.Context, rawURL string, startedAt time.Time, st
 	if parsed, parseErr := url.Parse(rawURL); parseErr == nil && parsed.Path != "" {
 		endpoint = parsed.Path
 	}
-	record := AICallLogInput{
-		Endpoint:     endpoint,
+	call := model.ApiCallLog{
+		Source:       "backend-task",
+		Path:         endpoint,
 		Method:       http.MethodGet,
-		RequestKind:  model.AICallRequestKindDownload,
+		RequestKind:  model.ApiCallRequestKindDownload,
 		StatusCode:   statusCode,
 		DurationMs:   time.Since(startedAt).Milliseconds(),
-		ResponseBody: summarizeAICallResponseBody(responseBody),
-		Billable:     boolPtr(false),
+		ResponseBody: summarizeAPICallResponseBody(responseBody),
+		UpstreamURL:  rawURL,
+		Billable:     false,
 	}
 	if err != nil {
-		record.Error = err.Error()
+		call.Error = err.Error()
 	}
-	EmitAICallLog(ctx, record)
+	LogUpstreamCall(ctx, call)
 }
 
 func decodeProtocolDataURL(value string) (string, []byte, error) {

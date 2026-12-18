@@ -70,7 +70,11 @@ func ExecuteChannelModelWorkflow(ctx context.Context, actor model.AuthUser, chan
 	}
 	_ = MarkBillingRunning(billingOrderID, taskID)
 	startedAt := time.Now()
-	logInput := AICallLogInput{UserID: actor.ID, UserDisplayName: actor.Username, Endpoint: "/api/v1/tasks", Method: "POST", Model: modelKey, ChannelID: channel.ID, ChannelName: channel.Name, Credits: credits}
+	traceID, requestID, routeRun := "", "", 0
+	if traceTask, traceErr := repository.GetTask(taskID); traceErr == nil && traceTask != nil {
+		traceID, requestID, routeRun = traceTask.TraceID, traceTask.RequestID, traceTask.RouteRun
+	}
+	logInput := model.ApiCallLog{UserID: actor.ID, UserDisplayName: actor.Username, TaskID: taskID, TraceID: traceID, RequestID: requestID, RouteRun: routeRun, BillingOrderID: billingOrderID, Source: "workflow", Path: "/api/v1/tasks", Method: "POST", Model: modelKey, ChannelID: channel.ID, ChannelName: channel.Name, Capability: entry.Capability, Billable: false}
 	defer func() {
 		upstreamStatus := logInput.StatusCode
 		logInput.DurationMs = time.Since(startedAt).Milliseconds()
@@ -90,9 +94,9 @@ func ExecuteChannelModelWorkflow(ctx context.Context, actor model.AuthUser, chan
 			response["error"] = err.Error()
 		}
 		encoded, _ := json.Marshal(response)
-			logInput.ResponseBody = string(encoded)
-			logInput.TaskID = result.ID
-			EmitWorkflowAICallLog(ctx, logInput)
+		logInput.ResponseBody = string(encoded)
+		logInput.TaskID = result.ID
+		LogAPICall(ctx, logInput)
 	}()
 	if provider == "comfyui" {
 		payload := comfyWorkflowPayload(entry, input, overrides)
@@ -215,7 +219,7 @@ type workflowSnapshot struct {
 	upstreamID     string
 	billingOrderID string
 	createdAt      string
-	log            AICallLogInput
+	log            model.ApiCallLog
 }
 
 func refreshRunningHubWorkflowTask(ctx context.Context, taskID string, snapshot workflowSnapshot) error {
@@ -280,10 +284,16 @@ func workflowTaskSnapshot(userID, taskID string) (workflowSnapshot, bool, error)
 		upstreamID:     task.ProviderRequestID,
 		billingOrderID: task.BillingOrderID,
 		createdAt:      createdAt,
-		log: AICallLogInput{
-			Model:       task.Model,
-			ChannelID:   firstNonEmpty(exec.ChannelID, exec.UserChannelID),
-			ChannelName: exec.ChannelName,
+		log: model.ApiCallLog{
+			UserID:         task.UserID,
+			TraceID:        task.TraceID,
+			RequestID:      task.RequestID,
+			RouteRun:       task.RouteRun,
+			BillingOrderID: task.BillingOrderID,
+			Model:          task.Model,
+			ChannelID:      firstNonEmpty(exec.ChannelID, exec.UserChannelID),
+			ChannelName:    exec.ChannelName,
+			Capability:     capabilityFromTaskType(task.Type),
 		},
 	}, true, nil
 }
@@ -297,32 +307,26 @@ func workflowURLsFromResultJSON(raw string) []string {
 	if json.Unmarshal([]byte(raw), &payload) != nil || payload == nil {
 		return nil
 	}
-	if items, ok := payload["urls"].([]any); ok {
-		out := make([]string, 0, len(items))
-		for _, item := range items {
-			if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
-				out = append(out, strings.TrimSpace(s))
+	items, _ := payload["media"].([]any)
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		entry, _ := item.(map[string]any)
+		if entry == nil {
+			continue
+		}
+		url := strings.TrimSpace(taskResultString(entry, "dataUrl"))
+		if url == "" {
+			if key := strings.TrimSpace(taskResultString(entry, "storageKey")); key != "" {
+				if id := ParseResourceID(key); id != "" {
+					url = ResourceFileURL(id)
+				}
 			}
 		}
-		if len(out) > 0 {
-			return out
+		if url != "" {
+			out = append(out, url)
 		}
 	}
-	if items, ok := payload["image_urls"].([]any); ok {
-		out := make([]string, 0, len(items))
-		for _, item := range items {
-			if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
-				out = append(out, strings.TrimSpace(s))
-			}
-		}
-		if len(out) > 0 {
-			return out
-		}
-	}
-	if s, _ := payload["url"].(string); strings.TrimSpace(s) != "" {
-		return []string{strings.TrimSpace(s)}
-	}
-	return nil
+	return out
 }
 
 func workflowPublicStatus(status string) string {
@@ -397,6 +401,8 @@ func createWorkflowTaskRecord(user model.AuthUser, id string, channel model.Mode
 	}
 	task := &model.Task{
 		ID:             id,
+		TraceID:        uuid.NewString(),
+		RequestID:      uuid.NewString(),
 		UserID:         user.ID,
 		ProjectID:      strings.TrimSpace(input.SourceID),
 		Type:           taskType,
@@ -437,12 +443,41 @@ func markRunningHubTask(userID, taskID, upstreamID string) error {
 	return repository.SaveTask(task)
 }
 
-func finishWorkflowTask(taskID, status string, urls []string, failure string, captures ...*AICallLogInput) error {
-	preserveDataURLs := len(captures) > 0 && captures[0] != nil && strings.HasSuffix(captures[0].Endpoint, "/task/openapi/outputs")
-	if !preserveDataURLs && len(urls) > 0 && strings.HasPrefix(urls[0], "data:") {
-		urls = nil
+func finishWorkflowTask(taskID, status string, urls []string, failure string, captures ...*model.ApiCallLog) error {
+	resultJSON := ""
+	normalized := strings.TrimSpace(status)
+	if normalized == "completed" || normalized == "succeeded" {
+		task, lookupErr := repository.GetTask(taskID)
+		if lookupErr != nil {
+			return lookupErr
+		}
+		if task == nil {
+			return ErrWorkflowTaskNotFound
+		}
+		result := map[string]any{}
+		_ = json.Unmarshal([]byte(strings.TrimSpace(task.ResultJSON)), &result)
+		if result == nil {
+			result = map[string]any{}
+		}
+		if len(urls) > 0 {
+			result["url"] = urls[0]
+			result["urls"] = urls
+		}
+		durable, persistErr := taskResultReferencesOnly(task, result, storeTaskResultMedia)
+		if persistErr != nil {
+			return finishWorkflowTask(taskID, "failed", nil, persistErr.Error(), captures...)
+		}
+		durable, persistErr = normalizeGenerationResult(task, durable)
+		if persistErr != nil {
+			return finishWorkflowTask(taskID, "failed", nil, persistErr.Error(), captures...)
+		}
+		raw, marshalErr := json.Marshal(durable)
+		if marshalErr != nil {
+			return marshalErr
+		}
+		resultJSON = string(raw)
 	}
-	changed, billingOrderID, channelID, userID, err := repository.CompleteWorkflowTask(taskID, status, urls, failure)
+	changed, billingOrderID, channelID, userID, err := repository.CompleteWorkflowTask(taskID, status, resultJSON, failure)
 	finishedAt := time.Now()
 	if err != nil || !changed {
 		return err
@@ -461,12 +496,15 @@ func finishWorkflowTask(taskID, status string, urls []string, failure string, ca
 	if len(captures) > 0 && captures[0] == nil {
 		return nil
 	}
-	logInput := AICallLogInput{UserID: userID, TaskID: taskID, Endpoint: "/api/v1/tasks/" + taskID, Method: "TASK", ChannelID: channelID, RequestKind: model.AICallRequestKindCreate, StatusCode: 200}
+	logInput := model.ApiCallLog{UserID: userID, TaskID: taskID, BillingOrderID: billingOrderID, Source: "workflow", Path: "/api/v1/tasks/" + taskID, Method: "TASK", ChannelID: channelID, RequestKind: model.ApiCallRequestKindCreate, StatusCode: 200, Billable: false}
 	if status == "failed" {
 		logInput.StatusCode, logInput.Error = 0, failure
 	}
 	if snapshot, found, lookupErr := workflowTaskSnapshot(userID, taskID); lookupErr == nil && found {
 		logInput.UserDisplayName, logInput.Model, logInput.ChannelName = snapshot.log.UserDisplayName, snapshot.log.Model, snapshot.log.ChannelName
+		logInput.TraceID, logInput.RequestID, logInput.RouteRun = snapshot.log.TraceID, snapshot.log.RequestID, snapshot.log.RouteRun
+		logInput.Capability = snapshot.log.Capability
+		logInput.BillingOrderID = firstNonEmpty(snapshot.log.BillingOrderID, billingOrderID)
 		if strings.TrimSpace(snapshot.log.ChannelID) != "" {
 			logInput.ChannelID = snapshot.log.ChannelID
 		}
@@ -480,8 +518,8 @@ func finishWorkflowTask(taskID, status string, urls []string, failure string, ca
 	}
 	if len(captures) > 0 && captures[0] != nil {
 		capture := captures[0]
-		if capture.Endpoint != "" {
-			logInput.Endpoint, logInput.Method = capture.Endpoint, capture.Method
+		if capture.Path != "" {
+			logInput.Path, logInput.Method = capture.Path, capture.Method
 		}
 		if capture.RequestBody != "" {
 			logInput.RequestBody = capture.RequestBody
@@ -500,7 +538,7 @@ func finishWorkflowTask(taskID, status string, urls []string, failure string, ca
 	}
 	encoded, _ := json.Marshal(response)
 	logInput.ResponseBody = string(encoded)
-	EmitWorkflowAICallLog(context.Background(), logInput)
+	LogAPICall(context.Background(), logInput)
 	return nil
 }
 

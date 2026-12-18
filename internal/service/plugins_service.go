@@ -43,15 +43,21 @@ func pluginManagementFromView(item pluginruntime.PluginView) PluginManagementVie
 	}
 }
 
-func AdminListPlugins() (map[string]any, error) {
+// AdminPluginListView 管理端插件列表与状态。
+type AdminPluginListView struct {
+	Plugins []AdminPluginListItem           `json:"plugins"`
+	States  map[string]AdminPluginStateView `json:"states"`
+}
+
+func AdminListPlugins() (AdminPluginListView, error) {
 	if err := pluginruntime.ResyncBundledPluginsIfStale(); err != nil {
-		return nil, err
+		return AdminPluginListView{}, err
 	}
 	states, err := AdminPluginStates()
 	if err != nil {
-		return nil, err
+		return AdminPluginListView{}, err
 	}
-	return map[string]any{"plugins": Plugins(), "states": states}, nil
+	return AdminPluginListView{Plugins: Plugins(), States: states}, nil
 }
 
 func PluginsForUser(actor model.AuthUser) ([]AdminPluginListItem, error) {

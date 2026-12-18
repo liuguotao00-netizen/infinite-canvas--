@@ -151,6 +151,8 @@ func enqueueUnifiedGenerationTask(in enqueueUnifiedTaskInput) (*model.Task, erro
 	}
 	task := &model.Task{
 		ID:                  taskID,
+		TraceID:             uuid.NewString(),
+		RequestID:           uuid.NewString(),
 		UserID:              in.Actor.ID,
 		ProjectID:           strings.TrimSpace(in.Req.SourceID),
 		Type:                in.TaskType,

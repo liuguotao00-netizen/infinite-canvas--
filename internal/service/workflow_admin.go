@@ -140,11 +140,11 @@ func ReviewCreativeWorkflowSubmission(ctx context.Context, personalID string, re
 			community = existing
 		} else {
 			community = model.CreativeWorkflow{
-				ID:        uuid.NewString(),
-				Catalog:   model.WorkflowCatalogCommunity,
-				Enabled:   true,
+				ID:          uuid.NewString(),
+				Catalog:     model.WorkflowCatalogCommunity,
+				Enabled:     true,
 				OwnerUserID: personal.OwnerUserID,
-				CreatedAt: current,
+				CreatedAt:   current,
 			}
 		}
 		community.Name = snapshot.Name

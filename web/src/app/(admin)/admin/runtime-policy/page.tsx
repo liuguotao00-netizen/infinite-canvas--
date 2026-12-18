@@ -32,8 +32,8 @@ const resourceFields: Field[] = [
 
 const storageFields: Field[] = [
     { name: ["storage", "transferTimeoutSeconds"], label: "对象存储传输超时", extra: "上传、下载、删除与连接测试的最长等待。", unit: "秒", min: 10, max: 3600 },
-    { name: ["storage", "accessURLTTLSeconds"], label: "访问地址有效期", extra: "浏览器访问对象资源的签名有效期。", unit: "秒", min: 60, max: 2_592_000 },
-    { name: ["storage", "providerAccessURLTTLSeconds"], label: "厂商访问地址有效期", extra: "模型或其他外部厂商读取对象时的地址有效期。", unit: "秒", min: 300, max: 86_400 },
+    { name: ["storage", "accessURLTTLSeconds"], label: "访问地址有效期", extra: "浏览器访问对象资源的签名有效期，同时用于对象存储预签名显示/下载直链。", unit: "秒", min: 60, max: 2_592_000 },
+    { name: ["storage", "providerAccessURLTTLSeconds"], label: "厂商访问地址有效期", extra: "模型或其他外部厂商读取对象时的地址有效期，同时用于生成任务参考素材预签名直链。", unit: "秒", min: 300, max: 86_400 },
     { name: ["storage", "nonSeekableBufferMB"], label: "非可寻址上传缓冲", extra: "S3 接收不可重复读取请求体时的最大内存缓冲。", unit: "MB", max: 999 },
     { name: ["storage", "errorBodyKB"], label: "错误响应保留", extra: "对象存储错误响应中最多保留的诊断内容。", unit: "KB", max: 1024 },
 ];
@@ -104,7 +104,7 @@ export default function AdminRuntimePolicyPage() {
             <Flex vertical gap={16}>
                 <Flex justify="space-between" align="center" gap={16} wrap>
                     <div>
-                        <Typography.Title level={5} className="!mb-0">
+                        <Typography.Title level={4} className="!mb-0">
                             运行时配额
                         </Typography.Title>
                         <Typography.Paragraph type="secondary" className="!mb-0">
@@ -112,9 +112,9 @@ export default function AdminRuntimePolicyPage() {
                         </Typography.Paragraph>
                     </div>
                     <Space wrap>
-                        <Button icon={<ReloadOutlined />} loading={loading} onClick={() => void load()}>
-                            刷新
-                        </Button>
+                        <Tooltip title="刷新">
+                            <Button icon={<ReloadOutlined />} loading={loading} onClick={() => void load()} aria-label="刷新" />
+                        </Tooltip>
                         <Button onClick={() => void reset()} loading={saving}>
                             恢复默认
                         </Button>
@@ -124,7 +124,7 @@ export default function AdminRuntimePolicyPage() {
                     </Space>
                 </Flex>
                 <Form form={form} layout="vertical" initialValues={emptySettings.private.runtime} component="div">
-                    <Card title="资源配额" loading={loading}>
+                    <Card variant="borderless" title="资源配额" loading={loading}>
                         <Row gutter={16}>
                             {resourceFields.map((field) => (
                                 <Col xs={24} md={8} key={field.name.join(".")}>
@@ -135,7 +135,7 @@ export default function AdminRuntimePolicyPage() {
                             ))}
                         </Row>
                     </Card>
-                    <Card title="对象存储传输" className="mt-4" loading={loading}>
+                    <Card variant="borderless" title="对象存储传输" loading={loading}>
                         <Row gutter={16}>
                             {storageFields.map((field) => (
                                 <Col xs={24} md={8} key={field.name.join(".")}>

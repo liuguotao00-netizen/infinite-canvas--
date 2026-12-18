@@ -59,7 +59,7 @@ func AdminChannelModelBindableProtocols(w http.ResponseWriter, r *http.Request) 
 		FailError(w, err)
 		return
 	}
-	OK(w, map[string]any{"protocols": items})
+	OK(w, channelModelBindableProtocolsResponse{Protocols: items})
 }
 
 func AdminAllChannelModels(w http.ResponseWriter, r *http.Request) {
@@ -77,7 +77,7 @@ func AdminAllChannelModels(w http.ResponseWriter, r *http.Request) {
 		FailError(w, err)
 		return
 	}
-	OK(w, map[string]any{"models": items})
+	OK(w, adminChannelModelsResponse{Models: items})
 }
 
 func parseAdminChannelModelsQuery(r *http.Request) service.AdminChannelModelsListQuery {
@@ -176,7 +176,7 @@ func AdminDeleteChannelModel(w http.ResponseWriter, r *http.Request, channelID, 
 		FailError(w, err)
 		return
 	}
-	OK(w, map[string]any{"deleted": deleted})
+	OK(w, deletedCountResponse{Deleted: deleted})
 }
 
 func AdminBatchDeleteChannelModels(w http.ResponseWriter, r *http.Request, channelID string) {
@@ -201,7 +201,7 @@ func AdminBatchDeleteChannelModels(w http.ResponseWriter, r *http.Request, chann
 		FailError(w, err)
 		return
 	}
-	OK(w, map[string]any{"deleted": deleted})
+	OK(w, deletedCountResponse{Deleted: deleted})
 }
 
 func AdminTestChannelModel(w http.ResponseWriter, r *http.Request, channelID string) {
@@ -335,7 +335,7 @@ func AdminSetChannelRetiredModels(w http.ResponseWriter, r *http.Request, channe
 		FailError(w, err)
 		return
 	}
-	OK(w, map[string]any{"models": models})
+	OK(w, channelRetiredModelsResponse{Models: models})
 }
 
 func AdminBatchUpdateAllChannelModels(w http.ResponseWriter, r *http.Request) {
@@ -360,5 +360,5 @@ func AdminBatchUpdateAllChannelModels(w http.ResponseWriter, r *http.Request) {
 		FailError(w, err)
 		return
 	}
-	OK(w, map[string]any{"updated": updated})
+	OK(w, channelModelsUpdatedResponse{Updated: updated})
 }

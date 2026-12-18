@@ -14,21 +14,13 @@ var miniMaxModels = [...]string{
 	"speech-01-hd", "speech-01-turbo",
 }
 
-func MiniMaxModels() []string {
-	return append([]string(nil), miniMaxModels[:]...)
-}
-
 func IsMiniMaxChannel(channel model.ModelChannel) bool {
 	for _, key := range channel.Models {
-		if IsMiniMaxTTSModelName(key) || IsMiniMaxH3ModelName(key) {
+		if IsMiniMaxTTSModelName(key) || strings.EqualFold(strings.TrimSpace(key), miniMaxModels[0]) {
 			return true
 		}
 	}
 	return false
-}
-
-func IsMiniMaxH3ModelName(modelName string) bool {
-	return strings.EqualFold(strings.TrimSpace(modelName), miniMaxModels[0])
 }
 
 func IsMiniMaxTTSModelName(modelName string) bool {

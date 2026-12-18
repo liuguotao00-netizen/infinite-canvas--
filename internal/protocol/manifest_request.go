@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
-	"regexp"
 	"strconv"
 	"strings"
 )
@@ -40,16 +39,6 @@ func renderManifestOperation(operation ManifestOperation, auth ManifestAuth, req
 			return RequestSpec{}, fmt.Errorf("evaluate request body: %w", err)
 		}
 		body = normalizeManifestValue(value)
-	} else if len(operation.Fields) > 0 {
-		legacyBody := make(map[string]any, len(operation.Fields))
-		for key, expression := range operation.Fields {
-			value := manifestExpressionValue(expression, request, taskID)
-			if value == nil {
-				continue
-			}
-			setMapPath(legacyBody, key, value)
-		}
-		body = normalizeManifestValue(legacyBody)
 	}
 	pathValue := any(operation.Path)
 	if operation.PathTemplate != nil {
@@ -199,33 +188,6 @@ func normalizeManifestValue(value any) any {
 	default:
 		return value
 	}
-}
-
-func manifestExpressionValue(expression string, request GenerationRequest, taskID string) any {
-	expression = strings.TrimSpace(expression)
-	source := expression
-	transforms := []string{}
-	if separator := strings.IndexByte(expression, '|'); separator >= 0 {
-		source = strings.TrimSpace(expression[:separator])
-		transforms = strings.Split(expression[separator+1:], "|")
-	}
-
-	var value any
-	switch {
-	case source == "taskId":
-		value = taskID
-	case strings.HasPrefix(source, "request."):
-		value = pathValue(manifestRequestValues(request), strings.TrimPrefix(source, "request."))
-	default:
-		value = source
-	}
-	for _, transform := range transforms {
-		value = applyManifestTransform(value, transform, request)
-		if value == nil {
-			break
-		}
-	}
-	return value
 }
 
 // manifestRequestValues is deliberately a small, JSON-shaped view of the
@@ -435,110 +397,6 @@ func manifestMediaSourceType(value MediaReference) string {
 		return "url"
 	}
 	return "unknown"
-}
-
-func applyManifestTransform(value any, transform string, request GenerationRequest) any {
-	transform = strings.ToLower(strings.TrimSpace(transform))
-	if transform == "bool" || transform == "boolean" {
-		switch v := value.(type) {
-		case bool:
-			return v
-		case string:
-			s := strings.ToLower(strings.TrimSpace(v))
-			return s == "true" || s == "1" || s == "yes"
-		case int, int64, float64:
-			return v != 0
-		default:
-			return false
-		}
-	}
-	if transform == "int" || transform == "integer" {
-		switch v := value.(type) {
-		case int:
-			return v
-		case int64:
-			return int(v)
-		case float64:
-			return int(v)
-		case string:
-			if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
-				return n
-			}
-			return 0
-		default:
-			return 0
-		}
-	}
-	if transform == "omit_zero" {
-		switch v := value.(type) {
-		case int:
-			if v == 0 {
-				return nil
-			}
-		case int64:
-			if v == 0 {
-				return nil
-			}
-		case float64:
-			if v == 0 {
-				return nil
-			}
-		case string:
-			if strings.TrimSpace(v) == "0" || strings.TrimSpace(v) == "" {
-				return nil
-			}
-		}
-	}
-	cleanModel := manifestModelID(request)
-	if strings.HasPrefix(transform, "omit_unless_model_contains:") {
-		needle := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(transform, "omit_unless_model_contains:")))
-		if needle == "" || !strings.Contains(cleanModel, needle) {
-			return nil
-		}
-	}
-	if strings.HasPrefix(transform, "omit_if_model_contains:") {
-		needle := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(transform, "omit_if_model_contains:")))
-		if needle != "" && strings.Contains(cleanModel, needle) {
-			return nil
-		}
-	}
-	if strings.HasPrefix(transform, "omit_unless_model_equals:") {
-		target := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(transform, "omit_unless_model_equals:")))
-		if target == "" || cleanModel != target {
-			return nil
-		}
-	}
-	if strings.HasPrefix(transform, "omit_if_model_equals:") {
-		target := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(transform, "omit_if_model_equals:")))
-		if target != "" && cleanModel == target {
-			return nil
-		}
-	}
-	text, ok := value.(string)
-	if transform == "omit_empty" && (!ok || strings.TrimSpace(text) == "") {
-		return nil
-	}
-	if transform == "omit_auto" && (!ok || strings.TrimSpace(text) == "" || strings.EqualFold(strings.TrimSpace(text), "auto") || strings.EqualFold(strings.TrimSpace(text), "default")) {
-		return nil
-	}
-	if !ok {
-		return value
-	}
-	switch transform {
-	case "trim":
-		return strings.TrimSpace(text)
-	case "lower", "lowercase":
-		return strings.ToLower(text)
-	case "upper", "uppercase":
-		return strings.ToUpper(text)
-	case "resolution_p":
-		if regexp.MustCompile(`^\d+$`).MatchString(strings.TrimSpace(text)) {
-			return strings.TrimSpace(text) + "p"
-		}
-		return text
-	default:
-		return value
-	}
 }
 
 func pathValue(payload map[string]any, path string) any {

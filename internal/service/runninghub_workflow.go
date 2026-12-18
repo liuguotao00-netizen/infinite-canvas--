@@ -112,11 +112,11 @@ func runningHubBaseURL(value string) (string, error) {
 	return strings.TrimRight(parsed.String(), "/"), nil
 }
 
-func runningHubRequest(ctx context.Context, endpoint string, payload any, target *map[string]any, capture *AICallLogInput) error {
+func runningHubRequest(ctx context.Context, endpoint string, payload any, target *map[string]any, capture *model.ApiCallLog) error {
 	ctx, cancel := context.WithTimeout(ctx, 40*time.Second)
 	defer cancel()
 	if capture != nil {
-		capture.Endpoint, capture.Method = endpoint, http.MethodPost
+		capture.Path, capture.Method = endpoint, http.MethodPost
 		capture.StatusCode, capture.RequestBody, capture.ResponseBody = 0, "", ""
 	}
 	encoded, err := json.Marshal(payload)

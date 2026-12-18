@@ -3,6 +3,7 @@ package handler
 import (
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"mfncanvas/internal/model"
@@ -18,11 +19,130 @@ func RegisterPluginRoutes(api *gin.RouterGroup) {
 	plugins.GET("", pluginListGin)
 	plugins.GET("/catalog", pluginCatalogGin)
 	plugins.POST("", pluginInstallGin)
+	registerEaglePluginRoutes(plugins)
 	plugins.GET("/:id/package", pluginPackageGin)
 	plugins.POST("/:id/enable", pluginToggleGin(true))
 	plugins.POST("/:id/disable", pluginToggleGin(false))
 	plugins.PUT("/:id/activation", pluginActivationGin)
 	plugins.DELETE("/:id", pluginUninstallGin)
+}
+
+func registerEaglePluginRoutes(plugins *gin.RouterGroup) {
+	plugins.GET("/eagle/library", eagleLibraryGin)
+	plugins.GET("/eagle/items", eagleItemsGin)
+	plugins.GET("/eagle/items/:itemId/file", eagleItemFileGin)
+	plugins.GET("/eagle/items/:itemId/thumbnail", eagleItemThumbnailGin)
+	plugins.POST("/eagle/items", eagleAddItemGin)
+	plugins.POST("/eagle/folders", eagleCreateFolderGin)
+}
+
+func requireEaglePlugin(c *gin.Context) (model.AuthUser, bool) {
+	user, ok := service.UserFromContext(c.Request.Context())
+	if !ok {
+		FailWithStatus(c.Writer, http.StatusUnauthorized, "未登录或权限不足")
+		return model.AuthUser{}, false
+	}
+	if err := service.RequirePluginForUser(user.ID, service.PluginEagleAssetConnector); err != nil {
+		FailError(c.Writer, err)
+		return model.AuthUser{}, false
+	}
+	return user, true
+}
+
+func eagleLibraryGin(c *gin.Context) {
+	if _, ok := requireEaglePlugin(c); !ok {
+		return
+	}
+	library, err := service.GetEagleLibrary(c.Query("baseUrl"))
+	if err != nil {
+		FailError(c.Writer, err)
+		return
+	}
+	library.LibraryPath = ""
+	OK(c.Writer, map[string]any{"library": library})
+}
+
+func eagleItemsGin(c *gin.Context) {
+	if _, ok := requireEaglePlugin(c); !ok {
+		return
+	}
+	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "60"))
+	offset, _ := strconv.Atoi(c.DefaultQuery("offset", "0"))
+	items, err := service.EagleItems(c.Query("baseUrl"), service.EagleItemQuery{FolderID: c.Query("folderId"), Keyword: c.Query("keyword"), Limit: limit, Offset: offset})
+	if err != nil {
+		FailError(c.Writer, err)
+		return
+	}
+	OK(c.Writer, map[string]any{"items": items})
+}
+
+func eagleItemFileGin(c *gin.Context) {
+	if _, ok := requireEaglePlugin(c); !ok {
+		return
+	}
+	file, err := service.OpenEagleItemFile(c.Query("baseUrl"), c.Param("itemId"))
+	if err != nil {
+		FailError(c.Writer, err)
+		return
+	}
+	defer file.Body.Close()
+	c.Header("Cache-Control", "private, no-store")
+	c.Header("X-Content-Type-Options", "nosniff")
+	c.Header("Content-Disposition", "attachment; filename=\""+file.Name+"\"")
+	c.DataFromReader(http.StatusOK, file.Size, file.MimeType, file.Body, nil)
+}
+
+func eagleItemThumbnailGin(c *gin.Context) {
+	if _, ok := requireEaglePlugin(c); !ok {
+		return
+	}
+	file, err := service.OpenEagleItemThumbnail(c.Query("baseUrl"), c.Param("itemId"))
+	if err != nil {
+		FailError(c.Writer, err)
+		return
+	}
+	defer file.Body.Close()
+	c.Header("Cache-Control", "private, max-age=60")
+	c.Header("X-Content-Type-Options", "nosniff")
+	c.DataFromReader(http.StatusOK, file.Size, file.MimeType, file.Body, nil)
+}
+
+func eagleAddItemGin(c *gin.Context) {
+	if _, ok := requireEaglePlugin(c); !ok {
+		return
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 160<<20)
+	var request service.EagleAddItemRequest
+	if err := c.ShouldBindJSON(&request); err != nil {
+		Fail(c.Writer, "Eagle 写入参数无效")
+		return
+	}
+	item, err := service.AddEagleItem(c.Query("baseUrl"), request)
+	if err != nil {
+		FailError(c.Writer, err)
+		return
+	}
+	OK(c.Writer, map[string]any{"item": item})
+}
+
+func eagleCreateFolderGin(c *gin.Context) {
+	if _, ok := requireEaglePlugin(c); !ok {
+		return
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 16<<10)
+	var request struct {
+		Name     string `json:"name"`
+		ParentID string `json:"parentId"`
+	}
+	if err := c.ShouldBindJSON(&request); err != nil {
+		Fail(c.Writer, "Eagle 文件夹参数无效")
+		return
+	}
+	if err := service.CreateEagleFolder(c.Query("baseUrl"), request.Name, request.ParentID); err != nil {
+		FailError(c.Writer, err)
+		return
+	}
+	OK(c.Writer, map[string]any{"created": true})
 }
 
 func RegisterRequestProtocolAdminRoutes(admin *gin.RouterGroup) {
@@ -64,7 +184,7 @@ func pluginStatusGin(c *gin.Context) {
 		FailError(c.Writer, err)
 		return
 	}
-	OK(c.Writer, map[string]any{"statuses": statuses, "states": states})
+	OK(c.Writer, pluginStatusesResponse{Statuses: statuses, States: states})
 }
 
 func pluginListGin(c *gin.Context) {
@@ -83,7 +203,7 @@ func pluginListGin(c *gin.Context) {
 		FailError(c.Writer, err)
 		return
 	}
-	OK(c.Writer, map[string]any{"plugins": plugins, "states": states})
+	OK(c.Writer, pluginsResponse{Plugins: plugins, States: states})
 }
 
 func pluginCatalogGin(c *gin.Context) {
@@ -91,7 +211,7 @@ func pluginCatalogGin(c *gin.Context) {
 	capability := strings.TrimSpace(c.Query("capability"))
 	// 影策同构：管理端 system-channel 目录需含不可用项，由前端再筛 enabled。
 	includeUnavailable := scope == string(protocol.SurfaceAdminSystemChannel)
-	OK(c.Writer, map[string]any{"providers": service.PluginProviderCatalog(scope, capability, includeUnavailable)})
+	OK(c.Writer, pluginProvidersResponse{Providers: service.PluginProviderCatalog(scope, capability, includeUnavailable)})
 }
 
 func pluginInstallGin(c *gin.Context) {
@@ -125,7 +245,7 @@ func pluginInstallGin(c *gin.Context) {
 		FailError(c.Writer, err)
 		return
 	}
-	OK(c.Writer, map[string]any{"plugin": plugin})
+	OK(c.Writer, pluginResponse{Plugin: plugin})
 }
 
 func pluginPackageGin(c *gin.Context) {
@@ -176,7 +296,7 @@ func pluginToggleGin(enabled bool) gin.HandlerFunc {
 			FailError(c.Writer, err)
 			return
 		}
-		OK(c.Writer, map[string]any{"state": state})
+		OK(c.Writer, adminPluginStateResponse{State: state})
 	}
 }
 
@@ -198,7 +318,7 @@ func pluginActivationGin(c *gin.Context) {
 		FailError(c.Writer, err)
 		return
 	}
-	OK(c.Writer, map[string]any{"state": state})
+	OK(c.Writer, pluginStateResponse{State: state})
 }
 
 func pluginUninstallGin(c *gin.Context) {
@@ -211,7 +331,7 @@ func pluginUninstallGin(c *gin.Context) {
 		FailError(c.Writer, err)
 		return
 	}
-	OK(c.Writer, map[string]any{"deleted": true})
+	OK(c.Writer, deletedResponse{Deleted: true})
 }
 
 func adminRequestProtocolsGin(c *gin.Context) {
@@ -221,7 +341,7 @@ func adminRequestProtocolsGin(c *gin.Context) {
 		FailError(c.Writer, err)
 		return
 	}
-	OK(c.Writer, map[string]any{"protocols": items})
+	OK(c.Writer, requestProtocolsResponse{Protocols: items})
 }
 
 func adminRequestProtocolCheckGin(c *gin.Context) {
@@ -253,5 +373,5 @@ func adminRequestProtocolPublishGin(c *gin.Context) {
 		FailError(c.Writer, err)
 		return
 	}
-	OK(c.Writer, map[string]any{"protocol": result})
+	OK(c.Writer, requestProtocolResponse{Protocol: result})
 }

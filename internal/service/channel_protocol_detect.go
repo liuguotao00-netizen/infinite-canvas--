@@ -38,4 +38,3 @@ func IsArkChannel(channel model.ModelChannel) bool {
 		}
 	})
 }
-

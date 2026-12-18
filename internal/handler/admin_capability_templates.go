@@ -23,7 +23,7 @@ func AdminCapabilityDefaults(w http.ResponseWriter, r *http.Request) {
 		FailError(w, err)
 		return
 	}
-	OK(w, map[string]any{"capabilityConfig": json.RawMessage(raw)})
+	OK(w, adminCapabilityDefaultsResponse{CapabilityConfig: json.RawMessage(raw)})
 }
 
 func AdminCapabilityTemplates(w http.ResponseWriter, r *http.Request) {
@@ -39,7 +39,7 @@ func AdminCapabilityTemplates(w http.ResponseWriter, r *http.Request) {
 			FailError(w, err)
 			return
 		}
-		OK(w, map[string]any{"templates": items})
+		OK(w, adminCapabilityTemplatesResponse{Templates: items})
 	case http.MethodPost:
 		var body service.AdminCapabilityTemplateInput
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -83,7 +83,7 @@ func AdminCapabilityTemplateByID(w http.ResponseWriter, r *http.Request, id stri
 			FailError(w, err)
 			return
 		}
-		OK(w, map[string]any{"ok": true})
+		OK(w, okResponse{OK: true})
 	default:
 		FailWithStatus(w, http.StatusMethodNotAllowed, "方法不允许")
 	}

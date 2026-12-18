@@ -30,21 +30,16 @@ func SumUserTaskBytes(userID string) (int64, error) {
 		total += part
 		return nil
 	}
-	if err := add(`SELECT COALESCE(SUM(
-		LENGTH(COALESCE(prompt,''))+LENGTH(COALESCE(input_json,''))+LENGTH(COALESCE(result_json,''))+
-		LENGTH(COALESCE(error,''))+LENGTH(COALESCE(text_draft,''))
-	),0) FROM tasks WHERE user_id = ?`, userID); err != nil {
+	if err := add(`SELECT COALESCE(SUM(storage_bytes),0) FROM tasks WHERE user_id = ?`, userID); err != nil {
 		return 0, err
 	}
-	if err := add(`SELECT COALESCE(SUM(LENGTH(COALESCE(payload_json,''))),0) FROM image_generation_logs WHERE user_id = ? AND (deleted_at = '' OR deleted_at IS NULL)`, userID); err != nil {
+	if err := add(`SELECT COALESCE(SUM(storage_bytes),0) FROM image_generation_logs WHERE user_id = ?`, userID); err != nil {
 		return 0, err
 	}
-	if err := add(`SELECT COALESCE(SUM(LENGTH(COALESCE(payload_json,''))),0) FROM video_generation_logs WHERE user_id = ? AND (deleted_at = '' OR deleted_at IS NULL)`, userID); err != nil {
+	if err := add(`SELECT COALESCE(SUM(storage_bytes),0) FROM video_generation_logs WHERE user_id = ?`, userID); err != nil {
 		return 0, err
 	}
-	if err := add(`SELECT COALESCE(SUM(
-		LENGTH(COALESCE(request_body,''))+LENGTH(COALESCE(response_body,''))+LENGTH(COALESCE(error,''))
-	),0) FROM ai_call_logs WHERE user_id = ?`, userID); err != nil {
+	if err := add(`SELECT COALESCE(SUM(storage_bytes),0) FROM api_call_logs WHERE user_id = ?`, userID); err != nil {
 		return 0, err
 	}
 	return total, nil

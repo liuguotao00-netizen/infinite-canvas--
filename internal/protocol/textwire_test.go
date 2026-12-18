@@ -52,7 +52,7 @@ func TestOfficialTextProvidersDeclareTextWireByPath(t *testing.T) {
 		if err != nil {
 			continue
 		}
-		adapters, err := LoadInstalledProviders(pkg.ManifestRaw, nil)
+		adapters, err := LoadInstalledProviders(pkg.ManifestRaw)
 		if err != nil {
 			continue
 		}

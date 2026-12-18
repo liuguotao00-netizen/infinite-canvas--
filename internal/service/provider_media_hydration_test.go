@@ -14,13 +14,21 @@ import (
 
 func TestHydrateStorageKeyPreferURLUsesSignedURL(t *testing.T) {
 	const signed = "https://cdn.example.com/obj-1.png"
+	prevResolver := providerMediaURLResolver
+	providerMediaURLResolver = func(object generationMediaObject) (string, error) {
+		if object.ID != "obj-1" {
+			t.Fatalf("resolve resource=%s", object.ID)
+		}
+		return signed, nil
+	}
+	t.Cleanup(func() { providerMediaURLResolver = prevResolver })
 	withGenerationMediaBackend(t, func(userID, resourceID string) (generationMediaObject, error) {
 		if userID != "user-1" || resourceID != "obj-1" {
 			t.Fatalf("lookup user=%s resource=%s", userID, resourceID)
 		}
 		return generationMediaObject{
 			ID: "obj-1", OwnerID: userID, MimeType: "image/png", Size: 8,
-			Width: 32, Height: 32, Ready: true, ObjectStorage: true, PublicURL: signed,
+			Width: 32, Height: 32, Ready: true, ObjectStorage: true,
 		}, nil
 	}, func(generationMediaObject) (io.ReadCloser, error) {
 		return nil, errors.New("prefer-url 不应读取字节")
@@ -52,7 +60,7 @@ func TestHydrateMaskForcesBytes(t *testing.T) {
 	withGenerationMediaBackend(t, func(userID, resourceID string) (generationMediaObject, error) {
 		return generationMediaObject{
 			ID: resourceID, OwnerID: userID, MimeType: "image/png", Size: 3,
-			Ready: true, ObjectStorage: true, PublicURL: "https://cdn.example.com/mask.png",
+			Ready: true, ObjectStorage: true,
 		}, nil
 	}, func(generationMediaObject) (io.ReadCloser, error) {
 		return io.NopCloser(bytes.NewReader([]byte("png"))), nil

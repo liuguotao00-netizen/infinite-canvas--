@@ -17,25 +17,25 @@ type ModelChannel struct {
 	// Models 是 channel_models 启用行的反规范化缓存，不作为库存写权威。
 	Models []string `json:"models" gorm:"serializer:json;type:text"`
 	// 以下仅供管理端展示 channel_models 库存统计，不落库。
-	InventoryModelCount int               `json:"inventoryModelCount,omitempty" gorm:"-"`
-	EnabledModelCount   int               `json:"enabledModelCount,omitempty" gorm:"-"`
-	Timeout             int               `json:"timeout"`
-	Enabled             bool              `json:"enabled" gorm:"index"`
-	Remark              string            `json:"remark" gorm:"size:500"`
-	UploadAPIKey        string            `json:"uploadApiKey,omitempty" gorm:"type:text"`
-	BridgeID            string            `json:"bridgeId,omitempty" gorm:"size:64"`
-	ComfyURL            string            `json:"comfyUrl,omitempty" gorm:"size:512"`
-	WorkflowDir         string            `json:"workflowDir,omitempty" gorm:"size:512"`
+	InventoryModelCount int    `json:"inventoryModelCount,omitempty" gorm:"-"`
+	EnabledModelCount   int    `json:"enabledModelCount,omitempty" gorm:"-"`
+	Timeout             int    `json:"timeout"`
+	Enabled             bool   `json:"enabled" gorm:"index"`
+	Remark              string `json:"remark" gorm:"size:500"`
+	UploadAPIKey        string `json:"uploadApiKey,omitempty" gorm:"type:text"`
+	BridgeID            string `json:"bridgeId,omitempty" gorm:"size:64"`
+	ComfyURL            string `json:"comfyUrl,omitempty" gorm:"size:512"`
+	WorkflowDir         string `json:"workflowDir,omitempty" gorm:"size:512"`
 	// ModelCapabilities 运行时由 channel_models 填充，供 modelsWithCapability 等内部逻辑；不落库。
 	ModelCapabilities map[string]string `json:"-" gorm:"-"`
-	// RetiredModelsJSON 已被吸收/退役的上游 SKU，fetch/import 时跳过，防止重复建行。
-	RetiredModelsJSON string         `json:"retiredModels,omitempty" gorm:"type:text"`
+	// RetiredModelsJSON 已被吸收/退役的上游 SKU 落库列，fetch/import 时跳过，防止重复建行。
+	RetiredModelsJSON string `json:"-" gorm:"type:text"`
 	// MediaTransport 渠道默认参考素材发送方式（持久化在 settings，不落 model_channels 表）。
 	MediaTransport *ReferenceMediaTransport `json:"mediaTransport,omitempty" gorm:"-"`
-	// RetiredModels 由 RetiredModelsJSON 解析，供管理端展示。
-	RetiredModels []string `json:"retiredModels,omitempty" gorm:"-"`
-	SortOrder         int            `json:"sortOrder" gorm:"not null;default:0"`
-	CreatedAt         time.Time      `json:"createdAt"`
-	UpdatedAt         time.Time      `json:"updatedAt"`
-	DeletedAt         gorm.DeletedAt `json:"-" gorm:"index"`
+	// RetiredModels 由 RetiredModelsJSON 解析，供管理端读写。
+	RetiredModels []string       `json:"retiredModels,omitempty" gorm:"-"`
+	SortOrder     int            `json:"sortOrder" gorm:"not null;default:0"`
+	CreatedAt     time.Time      `json:"createdAt"`
+	UpdatedAt     time.Time      `json:"updatedAt"`
+	DeletedAt     gorm.DeletedAt `json:"-" gorm:"index"`
 }

@@ -1,6 +1,5 @@
+import { readAccessToken } from "@/lib/auth-token";
 import { apiGet } from "@/services/api/request";
-import { AUTH_TOKEN_KEY } from "@/services/api/auth";
-import { useUserStore } from "@/stores/use-user-store";
 import { RUNNINGHUB_PLUGIN_ID } from "@/lib/plugins/builtin/workflows";
 import type { AdminChannelModelBindableProtocol } from "@/services/api/channel-models";
 import { fetchPluginRuntimeState } from "@/services/api/plugins";
@@ -40,7 +39,7 @@ export type PluginProviderCatalogItem = {
 };
 
 function resolveToken(token?: string) {
-    return token || useUserStore.getState().token || (typeof localStorage !== "undefined" ? localStorage.getItem(AUTH_TOKEN_KEY) : "") || "";
+    return token || readAccessToken();
 }
 
 /** 影策同构：统一插件协议目录。 */

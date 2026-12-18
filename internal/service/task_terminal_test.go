@@ -1,14 +1,13 @@
 package service
 
 import (
-	"context"
 	"errors"
+	"mfncanvas/internal/service/analytics"
 	"strings"
 	"testing"
 	"time"
 
 	"mfncanvas/internal/config"
-	"mfncanvas/internal/generation"
 	"mfncanvas/internal/model"
 	"mfncanvas/internal/protocol"
 )
@@ -47,20 +46,8 @@ func TestClassifyProviderCancellation(t *testing.T) {
 	if got := classifyProviderCancellation(declarative, "custom-video", false); got != providerCancelDeclarative {
 		t.Fatalf("declarative=%s", got)
 	}
-	if got := classifyProviderCancellation(declarative, string(model.ChannelInterfaceVolcengineArkVideo), true); got != providerCancelDeclarative {
-		t.Fatalf("pinned volc declarative=%s", got)
-	}
-	if got := classifyProviderCancellation(declarative, string(model.ChannelInterfaceVolcengineArkVideo), false); got != providerCancelHandwritten {
-		t.Fatalf("unpinned volc handwritten=%s", got)
-	}
-	if got := classifyProviderCancellation(nil, string(model.ChannelInterfaceGeminiVeo), false); got != providerCancelHandwritten {
-		t.Fatalf("gemini=%s", got)
-	}
-	if got := classifyProviderCancellation(nil, string(model.ChannelInterfaceGeminiVeo), true); got != providerCancelUnsupported {
-		t.Fatalf("pinned gemini without adapter=%s", got)
-	}
-	if got := classifyProviderCancellation(nil, string(model.ChannelInterfaceVolcengineArkSeedance25), false); got != providerCancelHandwritten {
-		t.Fatalf("seedance=%s", got)
+	if got := classifyProviderCancellation(nil, string(model.ChannelInterfaceGeminiVeo), false); got != providerCancelUnsupported {
+		t.Fatalf("gemini without adapter=%s", got)
 	}
 	if got := classifyProviderCancellation(nil, "chat-completion", false); got != providerCancelUnsupported {
 		t.Fatalf("chat=%s", got)
@@ -68,23 +55,6 @@ func TestClassifyProviderCancellation(t *testing.T) {
 	pollOnly := &declarativeProtocolStub{meta: protocol.Metadata{DetachedPolling: true, Poll: "GET /poll"}}
 	if got := classifyProviderCancellation(pollOnly, "custom-video", false); got != providerCancelUnsupported {
 		t.Fatalf("poll only=%s", got)
-	}
-}
-
-func TestSubmitHandwrittenGenerationFailClosed(t *testing.T) {
-	_, err := submitHandwrittenGeneration(context.Background(), "video", generation.Input{
-		Mode:   "video",
-		Config: generation.Config{InterfaceType: string(model.ChannelInterfaceGeminiVeo), Model: "veo"},
-	})
-	if err == nil || !strings.Contains(err.Error(), "Gemini Veo") || !strings.Contains(err.Error(), "视频插件未安装") {
-		t.Fatalf("official video=%v", err)
-	}
-	_, err = submitHandwrittenGeneration(context.Background(), "audio", generation.Input{
-		Mode:   "audio",
-		Config: generation.Config{InterfaceType: string(model.ChannelInterfaceMiniMaxSpeech), Model: "speech"},
-	})
-	if err == nil || !strings.Contains(err.Error(), "不支持手写回退") {
-		t.Fatalf("minimax audio=%v", err)
 	}
 }
 
@@ -105,8 +75,8 @@ func TestProviderRequestIsBillable(t *testing.T) {
 		{method: "TASK", kind: "create", want: false},
 	}
 	for _, tc := range cases {
-		if got := providerRequestIsBillable(tc.method, tc.kind); got != tc.want {
-			t.Fatalf("providerRequestIsBillable(%q, %q)=%v want %v", tc.method, tc.kind, got, tc.want)
+		if got := analytics.ProviderRequestIsBillable(tc.method, tc.kind); got != tc.want {
+			t.Fatalf("analytics.ProviderRequestIsBillable(%q, %q)=%v want %v", tc.method, tc.kind, got, tc.want)
 		}
 	}
 }

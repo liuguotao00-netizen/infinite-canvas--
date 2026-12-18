@@ -12,7 +12,7 @@ func AdmitMediaTaskCreate(userID string, estimatedTaskBytes int64) error {
 	if strings.TrimSpace(userID) == "" {
 		return nil
 	}
-	return withStorageQuota(func() error {
+	return withStorageQuota(userID, func() error {
 		if err := RequireStorageWritable(userID); err != nil {
 			return err
 		}

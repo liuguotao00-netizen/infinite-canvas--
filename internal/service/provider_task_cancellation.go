@@ -32,7 +32,6 @@ const (
 
 const (
 	providerCancelDeclarative = "declarative"
-	providerCancelHandwritten = "handwritten"
 	providerCancelUnsupported = "unsupported"
 )
 
@@ -91,8 +90,6 @@ func requestProviderCancellation(ctx context.Context, task *model.Task) error {
 	defer cancel()
 	var cancelErr error
 	switch mode {
-	case providerCancelHandwritten:
-		cancelErr = cancelHandwrittenProviderTask(requestCtx, config, task.ProviderRequestID)
 	case providerCancelDeclarative:
 		cancelErr = cancelDeclarativeProviderTask(requestCtx, input, adapter, task.ProviderRequestID)
 	default:
@@ -125,8 +122,6 @@ func reconcileProviderCancellation(ctx context.Context, task *model.Task) error 
 	var providerStatus string
 	var queryErr error
 	switch mode {
-	case providerCancelHandwritten:
-		outcome, providerStatus, queryErr = queryHandwrittenProviderCancellation(execCtx, config, task.ProviderRequestID)
 	case providerCancelDeclarative:
 		outcome, providerStatus, queryErr = queryDeclarativeProviderCancellation(execCtx, input, adapter, task.ProviderRequestID)
 	default:
@@ -198,19 +193,11 @@ func markProviderCancellationUncertain(task *model.Task, errorText string) error
 	return nil
 }
 
-func supportsHandwrittenProviderCancellation(protocolID string) bool {
-	id := model.ChannelInterfaceType(strings.ToLower(strings.TrimSpace(protocolID)))
-	return id == model.ChannelInterfaceGeminiVeo || model.IsVolcengineArkVideoProtocol(id)
-}
-
-// classifyProviderCancellation：钉扎发行包优先走声明式 Cancel+Poll；未钉扎的 Gemini Veo / 方舟视频走手写取消。
-func classifyProviderCancellation(adapter protocol.Adapter, protocolID string, pinned bool) string {
-	if !pinned && supportsHandwrittenProviderCancellation(protocolID) {
-		return providerCancelHandwritten
-	}
+// classifyProviderCancellation：仅声明式协议同时声明 Cancel 与 Poll 时支持取消；其余视为不支持。
+func classifyProviderCancellation(adapter protocol.Adapter, _ string, _ bool) string {
 	if adapter != nil {
 		meta := adapter.Metadata()
-		if strings.TrimSpace(meta.Cancel) != "" && strings.TrimSpace(meta.Poll) != "" && (meta.DetachedPolling || supportsHandwrittenProviderCancellation(protocolID)) {
+		if strings.TrimSpace(meta.Cancel) != "" && strings.TrimSpace(meta.Poll) != "" {
 			return providerCancelDeclarative
 		}
 	}
@@ -231,7 +218,7 @@ func rebuildTaskProtocolExecution(ctx context.Context, task *model.Task) (contex
 	if mode == "" {
 		mode, _ = createTaskMode(task.Type)
 	}
-	ctx = withAICallLogMeta(ctx, taskAICallLogMeta(task, channel, exec.ModelKey, firstNonEmpty(mode, exec.Capability), 0))
+	ctx = withProviderAnalytics(ctx, taskProviderAnalytics(task, channel, exec.ModelKey, firstNonEmpty(mode, exec.Capability)))
 	protocolID := firstNonEmpty(strings.TrimSpace(row.Protocol), strings.TrimSpace(exec.Protocol))
 	if protocolID == "" && err == nil {
 		protocolID, _ = channelModelProtocolBinding(channel, exec.ModelKey)
@@ -241,7 +228,7 @@ func rebuildTaskProtocolExecution(ctx context.Context, task *model.Task) (contex
 	}
 	// preparePinnedCanvasInput 经 resolveProviderConfig 重建渠道凭据与钉扎发行包。
 	ctx, genInput, row, genErr := preparePinnedCanvasInput(ctx, task, channel, row, mode)
-	ctx = withAICallLogMeta(ctx, AICallLogMeta{
+	ctx = withProviderAnalytics(ctx, providerAnalyticsContext{
 		ChannelID:   firstNonEmpty(genInput.Config.ChannelID, channel.ID),
 		ChannelName: firstNonEmpty(channel.Name, row.ChannelLabel),
 		Model:       firstNonEmpty(exec.ModelKey, genInput.Config.Model),
