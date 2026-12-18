@@ -2,14 +2,14 @@ package service
 
 import (
 	"bytes"
-	"errors"
-	"fmt"
 	"io"
+	"net/http"
 	"path"
 	"strings"
+	"sync"
 
 	"mfncanvas/internal/model"
-	"mfncanvas/internal/repository"
+	"mfncanvas/internal/storage"
 
 	"github.com/google/uuid"
 )
@@ -22,111 +22,108 @@ type StorageConnectionTestResult struct {
 	TestedDigest string `json:"testedDigest"`
 }
 
-// TestAdminStorageProvider 使用当前或草稿配置执行写入/读取/删除探针。
+var (
+	storageTestMu      sync.Mutex
+	activeStorageTests = map[string]bool{}
+)
+
+// TestAdminStorageProvider 只使用草稿配置测试连接，不保存配置、不自动启用 provider。
 func TestAdminStorageProvider(index int, providerInput *model.StorageProvider) (StorageConnectionTestResult, error) {
 	provider, err := adminStorageProviderDraft(index, providerInput)
 	if err != nil {
 		return StorageConnectionTestResult{}, err
 	}
-	if provider.Type != model.StorageProviderTypeS3 {
-		return StorageConnectionTestResult{}, errors.New("仅支持 S3 兼容对象存储连接测试")
-	}
 	if err := validateEnabledStorageDraft(provider); err != nil {
 		return StorageConnectionTestResult{}, err
 	}
-	if err := testS3StorageProviderConnection(provider); err != nil {
+	const testKey = "platform"
+	storageTestMu.Lock()
+	if activeStorageTests[testKey] {
+		storageTestMu.Unlock()
+		return StorageConnectionTestResult{}, safeMessageError{message: "对象存储连接测试正在进行"}
+	}
+	activeStorageTests[testKey] = true
+	storageTestMu.Unlock()
+	defer func() {
+		storageTestMu.Lock()
+		delete(activeStorageTests, testKey)
+		storageTestMu.Unlock()
+	}()
+
+	if err := testStorageProviderConnection(provider); err != nil {
 		return StorageConnectionTestResult{OK: false, Message: err.Error()}, nil
 	}
 	checkedAt := now()
 	digest := storageProviderTestDigest(provider)
 	provider.TestedAt = checkedAt
 	provider.TestedDigest = digest
-	if err := persistStorageProviderConnectionTest(index, provider); err != nil {
+	if _, err := upsertPlatformStorageLocation(provider); err != nil {
 		return StorageConnectionTestResult{}, err
 	}
 	return StorageConnectionTestResult{OK: true, Message: "连接测试通过", TestedAt: checkedAt, TestedDigest: digest}, nil
 }
 
-func persistStorageProviderConnectionTest(index int, provider model.StorageProvider) error {
-	settings, err := repository.GetSettings()
-	if err != nil {
-		return err
-	}
-	settings = normalizeSettings(settings)
-	storage := settings.Private.Storage
-	provider = normalizeStorageProvider(provider)
-	if index < 0 || index >= len(storage.Providers) {
-		provider.Enabled = true
-		if provider.ID == "" {
-			provider.ID = uuid.NewString()
-		}
-		storage.Providers = []model.StorageProvider{provider}
-	} else {
-		provider.ID = storage.Providers[index].ID
-		if provider.ID == "" {
-			provider.ID = uuid.NewString()
-		}
-		provider.Enabled = true
-		storage.Providers[index] = provider
-	}
-	storage.Providers = hardCutPrivateStorageProviders(storage.Providers)
-	storage.Mode = storageEffectiveMode(storage)
-	settings.Private.Storage = storage
-	_, err = repository.SaveSettings(settings, now())
-	return err
-}
-
 func adminStorageProviderDraft(index int, providerInput *model.StorageProvider) (model.StorageProvider, error) {
-	settings, err := repository.GetSettings()
+	settings, err := currentNormalizedSettings()
 	if err != nil {
 		return model.StorageProvider{}, err
 	}
-	settings = normalizeSettings(settings)
-	storage := settings.Private.Storage
-	if index < 0 || index >= len(storage.Providers) {
+	storageSetting := settings.Private.Storage
+	if index < 0 || index >= len(storageSetting.Providers) {
 		if providerInput == nil {
-			return model.StorageProvider{}, errors.New("对象存储配置不存在")
+			return model.StorageProvider{}, safeMessageError{message: "对象存储配置不存在"}
 		}
 		return normalizeStorageProvider(*providerInput), nil
 	}
-	provider := storage.Providers[index]
+	provider := storageSetting.Providers[index]
 	if providerInput != nil {
+		saved := storageSetting.Providers[index]
 		provider = normalizeStorageProvider(*providerInput)
-		provider.SecretAccessKey = storage.Providers[index].SecretAccessKey
-		if strings.TrimSpace(providerInput.SecretAccessKey) != "" {
-			provider.SecretAccessKey = providerInput.SecretAccessKey
+		if strings.TrimSpace(provider.SecretAccessKey) == "" {
+			provider.SecretAccessKey = saved.SecretAccessKey
+		}
+		if strings.TrimSpace(provider.SessionToken) == "" {
+			provider.SessionToken = saved.SessionToken
 		}
 	}
 	return provider, nil
 }
 
-func testS3StorageProviderConnection(provider model.StorageProvider) error {
+func testStorageProviderConnection(provider model.StorageProvider) error {
 	provider = normalizeStorageProvider(provider)
-	if strings.TrimSpace(provider.Endpoint) == "" || strings.TrimSpace(provider.Bucket) == "" {
-		return errors.New("请填写 Endpoint 与 Bucket")
-	}
-	if strings.TrimSpace(provider.AccessKeyID) == "" || strings.TrimSpace(provider.SecretAccessKey) == "" {
-		return errors.New("请填写 Access Key 与 Secret Key")
+	if provider.Type != model.StorageProviderTypeS3 {
+		return safeMessageError{message: "仅支持对象存储连接测试"}
 	}
 	prefix := strings.Trim(strings.TrimSpace(provider.PathPrefix), "/")
-	objectKey := path.Join(prefix, ".mfncanvas-connection-test", uuid.NewString())
+	objectKey := path.Join(prefix, ".mfncanvas-tests", uuid.NewString())
 	payload := []byte("mfncanvas-storage-connection-test")
-	if err := putStorageObject(provider, objectKey, "text/plain", payload, ""); err != nil {
-		return fmt.Errorf("上传探针失败：%w", err)
-	}
-	defer func() { _ = deleteStorageObjectData(provider, objectKey) }()
-
-	stream, err := getS3ObjectStream(provider, objectKey, "")
+	setting, err := storageSettingsForProvider(provider, true)
 	if err != nil {
-		return fmt.Errorf("读取探针失败：%w", err)
+		return err
+	}
+	serviceName := setting.ServiceName()
+	if _, err := storage.PutObject(setting, objectKey, "text/plain", int64(len(payload)), bytes.NewReader(payload)); err != nil {
+		return safeMessageError{message: "写入测试失败：" + storage.DescribeStorageError(err, serviceName)}
+	}
+	defer func() { _ = storage.DeleteObject(setting, objectKey) }()
+
+	stream, err := storage.GetObjectRange(setting, objectKey, "bytes=0-3")
+	if err != nil {
+		return safeMessageError{message: "读取测试失败：" + storage.DescribeStorageError(err, serviceName)}
 	}
 	defer stream.Body.Close()
 	body, readErr := io.ReadAll(io.LimitReader(stream.Body, int64(len(payload))+1024))
 	if readErr != nil {
-		return fmt.Errorf("读取探针失败：%w", readErr)
+		return safeMessageError{message: "读取测试失败：" + storage.DescribeStorageError(readErr, serviceName)}
+	}
+	if stream.StatusCode == http.StatusPartialContent {
+		if !bytes.Equal(body, payload[:min(len(payload), 4)]) {
+			return safeMessageError{message: "Range 读取返回内容与写入不一致（HTTP 206），请检查 Endpoint、Region 与 Bucket 配置"}
+		}
+		return nil
 	}
 	if !bytes.Equal(body, payload) {
-		return errors.New("读取内容与写入不一致，请检查 Endpoint、Region 与 Bucket 配置")
+		return safeMessageError{message: "读取内容与写入不一致（服务端未按 Range 返回 206），请检查 Endpoint、Region 与 Bucket 配置"}
 	}
 	return nil
 }

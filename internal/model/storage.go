@@ -11,7 +11,6 @@ type StorageObject struct {
 	Bucket     string `json:"bucket" gorm:"size:191"`
 	ObjectKey  string `json:"objectKey" gorm:"size:1024"`
 	Kind       string `json:"kind" gorm:"size:24;index"`
-	PublicURL  string `json:"publicUrl"`
 	MimeType   string `json:"mimeType" gorm:"size:191"`
 	Bytes      int64  `json:"bytes"`
 	Width      int    `json:"width"`

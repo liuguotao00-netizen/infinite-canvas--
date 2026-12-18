@@ -29,15 +29,8 @@ func storageLocationDigest(provider model.StorageProvider) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func storageTestDigest(provider model.StorageProvider) string {
-	payload := strings.Join([]string{
-		storageLocationDigest(provider),
-		provider.AccessKeyID,
-		provider.SecretAccessKey,
-		provider.SessionToken,
-	}, "\x00")
-	sum := sha256.Sum256([]byte(payload))
-	return hex.EncodeToString(sum[:])
+func storageLocationVendor(provider model.StorageProvider) string {
+	return firstNonEmpty(provider.Vendor, provider.Type)
 }
 
 func upsertPlatformStorageLocation(provider model.StorageProvider) (*model.StorageLocation, error) {
@@ -46,12 +39,16 @@ func upsertPlatformStorageLocation(provider model.StorageProvider) (*model.Stora
 		return nil, nil
 	}
 	digest := storageLocationDigest(provider)
-	vendor := firstNonEmpty(provider.Vendor, provider.Type)
+	vendor := storageLocationVendor(provider)
 	location, err := repository.StorageLocationByDigest("platform", "", vendor, digest)
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, err
 	}
-	encoded, err := json.Marshal(provider)
+	encrypted, err := encryptStorageProviderSecrets(provider)
+	if err != nil {
+		return nil, err
+	}
+	encoded, err := json.Marshal(encrypted)
 	if err != nil {
 		return nil, err
 	}
@@ -69,14 +66,31 @@ func upsertPlatformStorageLocation(provider model.StorageProvider) (*model.Stora
 		return location, nil
 	}
 	location.ValueJSON = string(encoded)
-	location.TestedDigest = provider.TestedDigest
-	location.TestedAt = provider.TestedAt
+	if provider.TestedAt != "" || provider.TestedDigest != "" {
+		location.TestedDigest = provider.TestedDigest
+		location.TestedAt = provider.TestedAt
+	}
 	location.Active = true
 	location.UpdatedAt = now
 	if err := repository.SaveStorageLocation(location); err != nil {
 		return nil, err
 	}
 	return location, nil
+}
+
+func storageLocationTestState(provider model.StorageProvider) (testedAt string, testedDigest string, ok bool) {
+	provider = normalizeStorageProvider(provider)
+	if provider.Type != model.StorageProviderTypeS3 {
+		return "", "", false
+	}
+	location, err := repository.StorageLocationByDigest("platform", "", storageLocationVendor(provider), storageLocationDigest(provider))
+	if err != nil || location == nil || location.TestedAt == "" || location.TestedDigest == "" {
+		return "", "", false
+	}
+	if location.TestedDigest != storageProviderTestDigest(provider) {
+		return "", "", false
+	}
+	return location.TestedAt, location.TestedDigest, true
 }
 
 func providerFromLocationID(id string) (model.StorageProvider, bool) {
@@ -92,28 +106,21 @@ func providerFromLocationID(id string) (model.StorageProvider, bool) {
 	if err := json.Unmarshal([]byte(location.ValueJSON), &provider); err != nil {
 		return model.StorageProvider{}, false
 	}
-	return normalizeStorageProvider(provider), storageProviderConfigured(provider) || provider.Type == model.StorageProviderTypeLocal
+	provider = normalizeStorageProvider(provider)
+	if provider.SecretError == "" {
+		provider = decryptStorageProviderSecrets(provider)
+	}
+	return provider, storageProviderConfigured(provider) || provider.Type == model.StorageProviderTypeLocal
 }
 
-func syncPlatformStorageLocation(storage model.PrivateStorageSetting) {
+func syncPlatformStorageLocation(storage model.PrivateStorageSetting) error {
 	for _, provider := range storage.Providers {
 		if !provider.Enabled || !storageProviderConfigured(provider) {
 			continue
 		}
-		_, _ = upsertPlatformStorageLocation(provider)
+		if _, err := upsertPlatformStorageLocation(provider); err != nil {
+			return err
+		}
 	}
-}
-
-func storageObjectKind(mimeType string) string {
-	mimeType = strings.ToLower(strings.TrimSpace(strings.Split(mimeType, ";")[0]))
-	switch {
-	case strings.HasPrefix(mimeType, "image/"):
-		return "image"
-	case strings.HasPrefix(mimeType, "video/"):
-		return "video"
-	case strings.HasPrefix(mimeType, "audio/"):
-		return "audio"
-	default:
-		return "file"
-	}
+	return nil
 }

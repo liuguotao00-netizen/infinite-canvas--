@@ -98,7 +98,6 @@ func AdminBatchDeleteStorageObjects(w http.ResponseWriter, r *http.Request) {
 	OK(w, result)
 }
 
-
 // UploadFile 上传文件到对象存储。
 func UploadFile(w http.ResponseWriter, r *http.Request) {
 	file, header, err := r.FormFile("file")

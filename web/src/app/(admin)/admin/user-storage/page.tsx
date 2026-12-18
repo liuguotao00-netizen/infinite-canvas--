@@ -2,7 +2,7 @@
 
 import { GiftOutlined, ReloadOutlined } from "@ant-design/icons";
 import { ProTable, type ProColumns } from "@ant-design/pro-components";
-import { App, Button, Card, Flex, Input, InputNumber, Select, Tag, Typography } from "antd";
+import { App, Button, Card, Flex, Input, InputNumber, Select, Tag, Tooltip, Typography } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
@@ -123,8 +123,9 @@ export default function AdminUserStoragePage() {
     ];
 
     return (
-        <Card>
-            <Flex vertical gap={16}>
+        <main className="p-3 md:p-6">
+            <Card variant="borderless">
+                <Flex vertical gap={16}>
                 <div>
                     <Typography.Title level={4} style={{ margin: 0 }}>
                         用户存储
@@ -147,9 +148,9 @@ export default function AdminUserStoragePage() {
                     {userId ? (
                         <Button href={`/admin/storage-resources?userId=${encodeURIComponent(userId)}`}>查看该用户资源</Button>
                     ) : null}
-                    <Button icon={<ReloadOutlined />} disabled={!userId} onClick={() => void detailQuery.refetch()}>
-                        刷新
-                    </Button>
+                    <Tooltip title="刷新">
+                        <Button icon={<ReloadOutlined />} disabled={!userId} loading={detailQuery.isFetching} onClick={() => void detailQuery.refetch()} aria-label="刷新" />
+                    </Tooltip>
                 </Flex>
                 {userId ? (
                     <Card size="small" title="账号容量" loading={detailQuery.isLoading}>
@@ -200,6 +201,7 @@ export default function AdminUserStoragePage() {
                     </Card>
                 ) : null}
             </Flex>
-        </Card>
+            </Card>
+        </main>
     );
 }

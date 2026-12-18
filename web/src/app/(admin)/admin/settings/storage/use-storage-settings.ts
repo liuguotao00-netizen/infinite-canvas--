@@ -36,11 +36,18 @@ export function useStorageSettings({ form, onSettingsChange }: { form: FormInsta
         setTestingProviderIndex(index);
         try {
             const result = await testAdminStorageProvider(token, { index, provider });
-            onSettingsChange(normalizeSettings(await fetchAdminSettings(token)));
             const latest = normalizeStorageProvider(form.getFieldValue(["private", "storage", "providers", index]));
-            const fingerprint = result.testedDigest || storageConnectionFingerprint(latest);
-            setConnectionTest({ ok: true, message: result.message || "连接测试通过", testedAt: result.testedAt, fingerprint });
-            message.success(result.message || "连接测试通过");
+            form.setFieldValue(["private", "storage", "providers", index, "testedAt"], result.testedAt);
+            form.setFieldValue(["private", "storage", "providers", index, "testedDigest"], result.testedDigest);
+            setConnectionTest({
+                ok: true,
+                message: result.message || "连接测试通过",
+                testedAt: result.testedAt,
+                fingerprint: storageConnectionFingerprint(latest),
+                saved: false,
+                testedDigest: result.testedDigest,
+            });
+            message.success(result.message || "连接测试通过，保存后生效");
         } catch (error) {
             setConnectionTest(null);
             message.error(error instanceof Error ? error.message : "连接测试失败");

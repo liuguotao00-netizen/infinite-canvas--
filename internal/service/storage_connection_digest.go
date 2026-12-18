@@ -37,13 +37,10 @@ func storageProviderTestDigest(provider model.StorageProvider) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// storageProviderTestMatches 只认 storage_locations 中记录的测试凭证。
 func storageProviderTestMatches(provider model.StorageProvider) bool {
-	digest := strings.TrimSpace(provider.TestedDigest)
-	testedAt := strings.TrimSpace(provider.TestedAt)
-	if digest == "" || testedAt == "" {
-		return false
-	}
-	return digest == storageProviderTestDigest(provider)
+	_, _, ok := storageLocationTestState(provider)
+	return ok
 }
 
 func boolString(value bool) string {

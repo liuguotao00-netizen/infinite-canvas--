@@ -15,25 +15,28 @@ import (
 	"mfncanvas/internal/config"
 )
 
-// key 返回 AES-256 密钥。未配置 DATA_ENCRYPT_KEY 时用 JWT_SECRET 派生。
-func key() []byte {
+// derivedKey 按用途域分离派生 AES-256 密钥，避免加密与签名共用同一密钥材料。
+func derivedKey(domain string) []byte {
 	source := strings.TrimSpace(config.Cfg.DataEncryptKey)
 	if source == "" {
 		source = "jwt:" + config.Cfg.JWTSecret
 	}
-	sum := sha256.Sum256([]byte(source))
+	sum := sha256.Sum256([]byte(domain + "\x00" + source))
 	return sum[:]
 }
 
-// SigningKey 返回与 Encrypt 相同的派生密钥，供公共资源 HMAC 签名使用。
-func SigningKey() []byte {
-	return key()
+func key() []byte {
+	return derivedKey("storage-secret-encrypt")
 }
 
-// HMACHex 用与 Encrypt 相同的密钥对 payload 做 HMAC-SHA256，返回十六进制。
-// 渠道连接指纹必须可重复计算，不能用带随机 nonce 的 Encrypt。
+// SigningKey 返回公共资源 HMAC 签名专用密钥。
+func SigningKey() []byte {
+	return derivedKey("public-resource-sign")
+}
+
+// HMACHex 用独立的指纹密钥对 payload 做 HMAC-SHA256，返回十六进制。
 func HMACHex(payload []byte) string {
-	mac := hmac.New(sha256.New, key())
+	mac := hmac.New(sha256.New, derivedKey("fingerprint-hmac"))
 	_, _ = mac.Write(payload)
 	return hex.EncodeToString(mac.Sum(nil))
 }

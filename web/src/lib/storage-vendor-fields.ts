@@ -87,16 +87,16 @@ export function applyVendorDraft(provider: AdminStorageProvider): AdminStoragePr
 
 export function validateServerPublicBaseURL(value: string) {
     const trimmed = value.trim();
-    // 本机模式可空：生成走 Resource /api/resources/{id}/file，站点根仅用于可选绝对外链。
-    if (!trimmed) return "";
+    if (!trimmed) return "服务器本地存储需要填写服务器访问地址";
     try {
         const parsed = new URL(trimmed);
-        if (!parsed.hostname || !["http:", "https:"].includes(parsed.protocol)) return "站点根地址必须是完整的 http/https 地址";
-        if (parsed.search || parsed.hash) return "站点根地址不能包含查询参数或片段";
-        if (parsed.pathname.replace(/\/+$/, "").endsWith("/api")) return "站点根地址请填写站点根路径，不要包含 /api";
+        if (!parsed.hostname || !["http:", "https:"].includes(parsed.protocol)) return "服务器访问地址必须是完整的 http/https 地址";
+        if (parsed.username || parsed.password) return "服务器访问地址不能包含认证信息";
+        if (parsed.search || parsed.hash) return "服务器访问地址不能包含查询参数或片段";
+        if (parsed.pathname.replace(/\/+$/, "").endsWith("/api")) return "服务器访问地址请填写站点根地址，不要包含 /api";
         return "";
     } catch {
-        return "站点根地址必须是完整的 http/https 地址";
+        return "服务器访问地址必须是完整的 http/https 地址";
     }
 }
 
@@ -112,18 +112,28 @@ export function validateStorageDraft(settings: AdminSettings["private"]["storage
         return "请填写阿里云 OSS Endpoint";
     }
     if (vendor === "s3" && !provider.region?.trim()) return "请填写 S3 Region";
+    if (vendor === "s3" && !S3_PRESET_OPTIONS.some((item) => item.value === provider.s3Preset)) return "S3 预设无效";
     if (vendor === "volcengine") {
         if (!provider.region?.trim()) return "请填写火山引擎 TOS Region";
         const locationError = volcengineTOSLocationError(provider.region, provider.endpoint);
         if (locationError) return locationError;
     }
+    const endpointError = validateStorageEndpoint(provider.endpoint);
+    if (endpointError) return endpointError;
+    if (!provider.accessKeyId?.trim()) return `请填写 ${accessKeyIdLabel(vendor)}`;
+    if (!provider.secretAccessKey?.trim() && !provider.hasSecretAccessKey) return `请填写 ${accessKeySecretLabel(vendor)}`;
+    return "";
+}
+
+export function validateStorageEndpoint(value: string) {
     try {
-        const parsed = new URL(provider.endpoint);
+        const parsed = new URL(value);
         if (!["http:", "https:"].includes(parsed.protocol)) return "Endpoint 必须是完整的 http/https 地址";
+        if (parsed.username || parsed.password) return "Endpoint 不能包含认证信息";
+        if (parsed.search || parsed.hash) return "Endpoint 不能包含查询参数或片段";
+        if (parsed.pathname.replace(/\/+$/, "") !== "") return "Endpoint 必须是服务根 URL，不要包含路径";
+        return "";
     } catch {
         return "Endpoint 必须是完整的 http/https 地址";
     }
-    if (!provider.accessKeyId?.trim()) return `请填写 ${accessKeyIdLabel(vendor)}`;
-    if (!provider.secretAccessKey?.trim() && !provider.testedDigest) return `请填写 ${accessKeySecretLabel(vendor)}`;
-    return "";
 }

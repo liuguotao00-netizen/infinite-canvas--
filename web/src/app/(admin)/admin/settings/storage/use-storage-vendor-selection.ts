@@ -6,10 +6,10 @@ import { useCallback, useEffect, useState } from "react";
 import { applyStorageVendorSelection, detectActiveStorageVendor, inferProviderVendor, type StorageVendor } from "@/lib/storage-vendor";
 import type { AdminSettings, AdminStorageProvider } from "@/services/api/admin";
 
-const PROVIDER_LIST_PATH = ["private", "storage", "providers"] as const;
+const PROVIDER_LIST_PATH: (string | number)[] = ["private", "storage", "providers"];
 
 function readProviders(form: FormInstance<AdminSettings>) {
-    return (form.getFieldValue(PROVIDER_LIST_PATH) || []) as AdminStorageProvider[];
+    return (form.getFieldValue(PROVIDER_LIST_PATH as never) || []) as AdminStorageProvider[];
 }
 
 export function useStorageVendorSelection(form: FormInstance<AdminSettings>, settings: AdminSettings) {

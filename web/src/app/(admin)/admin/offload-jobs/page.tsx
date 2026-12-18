@@ -1,6 +1,5 @@
 "use client";
 
-import { ReloadOutlined } from "@ant-design/icons";
 import { ProTable, type ProColumns } from "@ant-design/pro-components";
 import { App, Button, Card, Col, Form, Popconfirm, Row, Select, Space, Tag, Typography } from "antd";
 import dayjs from "dayjs";
@@ -134,18 +133,13 @@ export default function AdminOffloadJobsPage() {
                             </Col>
                             <Col flex="none">
                                 <Form.Item>
-                                    <Space>
-                                        <Button
-                                            onClick={() => {
-                                                changeStatus("");
-                                            }}
-                                        >
-                                            重置
-                                        </Button>
-                                        <Button type="primary" icon={<ReloadOutlined />} onClick={() => void load()}>
-                                            刷新
-                                        </Button>
-                                    </Space>
+                                    <Button
+                                        onClick={() => {
+                                            changeStatus("");
+                                        }}
+                                    >
+                                        重置
+                                    </Button>
                                 </Form.Item>
                             </Col>
                         </Row>
@@ -164,7 +158,7 @@ export default function AdminOffloadJobsPage() {
                             <Tag>{total} 条</Tag>
                         </Space>
                     }
-                    options={{ density: true, setting: true, reload: () => void load() }}
+                    options={{ reload: () => void load() }}
                     scroll={{ x: 1100 }}
                     pagination={{
                         current: page,

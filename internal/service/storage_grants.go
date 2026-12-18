@@ -3,6 +3,7 @@ package service
 import (
 	"errors"
 	"fmt"
+	"mfncanvas/internal/service/audit"
 	"strings"
 	"time"
 
@@ -31,46 +32,103 @@ func validStorageGrantSize(bytes int64, days int) error {
 	return nil
 }
 
-func AdminUserStorage(actor model.AuthUser, userID string) (map[string]any, error) {
+// UserStorageMetricsFile 文件存储指标块。
+type UserStorageMetricsFile struct {
+	Label          string `json:"label"`
+	Used           int64  `json:"used"`
+	Limit          int64  `json:"limit"`
+	Unlimited      bool   `json:"unlimited"`
+	Base           int64  `json:"base"`
+	Granted        int64  `json:"granted"`
+	OverLimit      bool   `json:"overLimit"`
+	ReadOnly       bool   `json:"readOnly"`
+	OverLimitSince string `json:"overLimitSince"`
+	ReadOnlyAt     string `json:"readOnlyAt"`
+	NextExpiresAt  string `json:"nextExpiresAt"`
+}
+
+// UserStorageMetricsDaily 当日上传指标块。
+type UserStorageMetricsDaily struct {
+	Label string `json:"label"`
+	Used  int64  `json:"used"`
+	Limit int64  `json:"limit"`
+}
+
+// UserStorageMetricsStructured 结构化数据指标块。
+type UserStorageMetricsStructured struct {
+	Label       string `json:"label"`
+	Used        int64  `json:"used"`
+	Limit       int64  `json:"limit"`
+	CanvasCount int64  `json:"canvasCount"`
+	CanvasLimit int64  `json:"canvasLimit"`
+	AssetCount  int64  `json:"assetCount"`
+	AssetLimit  int64  `json:"assetLimit"`
+}
+
+// UserStorageMetricsTask 任务数据指标块。
+type UserStorageMetricsTask struct {
+	Label      string `json:"label"`
+	Bytes      int64  `json:"bytes"`
+	BytesLimit int64  `json:"bytesLimit"`
+	Count      int64  `json:"count"`
+	CountLimit int64  `json:"countLimit"`
+}
+
+// UserStorageMetrics 分层存储指标。
+type UserStorageMetrics struct {
+	File       UserStorageMetricsFile       `json:"file"`
+	Daily      UserStorageMetricsDaily      `json:"daily"`
+	Structured UserStorageMetricsStructured `json:"structured"`
+	Task       UserStorageMetricsTask       `json:"task"`
+}
+
+// AdminUserStorageView 管理端用户存储详情。
+type AdminUserStorageView struct {
+	Usage   AccountFileStorageUsage  `json:"usage"`
+	Metrics UserStorageMetrics       `json:"metrics"`
+	Grants  []model.UserStorageGrant `json:"grants"`
+}
+
+func AdminUserStorage(actor model.AuthUser, userID string) (AdminUserStorageView, error) {
 	if err := requireAdminAuth(actor); err != nil {
-		return nil, err
+		return AdminUserStorageView{}, err
 	}
 	userID = strings.TrimSpace(userID)
 	user, ok, err := repository.GetUserByID(userID)
 	if err != nil {
-		return nil, err
+		return AdminUserStorageView{}, err
 	}
 	if !ok {
-		return nil, errors.New("用户不存在")
+		return AdminUserStorageView{}, errors.New("用户不存在")
 	}
 	now := time.Now()
 	usage, err := ComputeAccountFileStorageUsage(user.ID, now, false)
 	if err != nil {
-		return nil, err
+		return AdminUserStorageView{}, err
 	}
 	grants, err := repository.ListUserStorageGrants(user.ID, 200)
 	if err != nil {
-		return nil, err
+		return AdminUserStorageView{}, err
 	}
 	metrics, err := BuildUserStorageMetrics(user.ID, usage, now)
 	if err != nil {
-		return nil, err
+		return AdminUserStorageView{}, err
 	}
-	return map[string]any{"usage": usage, "metrics": metrics, "grants": grants}, nil
+	return AdminUserStorageView{Usage: *usage, Metrics: metrics, Grants: grants}, nil
 }
 
 // BuildUserStorageMetrics 管理端/详情抽屉用的分层存储指标（对齐 Yingce 指标口径，术语用本产品）。
-func BuildUserStorageMetrics(userID string, fileUsage *AccountFileStorageUsage, now time.Time) (map[string]any, error) {
+func BuildUserStorageMetrics(userID string, fileUsage *AccountFileStorageUsage, now time.Time) (UserStorageMetrics, error) {
 	if fileUsage == nil {
 		var err error
 		fileUsage, err = ComputeAccountFileStorageUsage(userID, now, false)
 		if err != nil {
-			return nil, err
+			return UserStorageMetrics{}, err
 		}
 	}
 	settings, err := repository.GetSettings()
 	if err != nil {
-		return nil, err
+		return UserStorageMetrics{}, err
 	}
 	settings = normalizeSettings(settings)
 	policy := normalizeRuntimePolicy(settings.Private.Runtime)
@@ -88,26 +146,26 @@ func BuildUserStorageMetrics(userID string, fileUsage *AccountFileStorageUsage, 
 	} else if fileUsage.OverLimit {
 		fileLabel = "资源与附件（超额宽限期）"
 	}
-	return map[string]any{
-		"file": map[string]any{
-			"label": fileLabel, "used": fileUsage.UsedBytes, "limit": fileUsage.TotalBytes,
-			"unlimited": fileUsage.Unlimited, "base": fileUsage.BaseBytes, "granted": fileUsage.GrantedBytes,
-			"overLimit": fileUsage.OverLimit, "readOnly": fileUsage.ReadOnly,
-			"overLimitSince": formatOptionalTime(fileUsage.OverLimitSince),
-			"readOnlyAt":     formatOptionalTime(fileUsage.ReadOnlyAt),
-			"nextExpiresAt":  formatOptionalTime(fileUsage.NextExpiresAt),
+	return UserStorageMetrics{
+		File: UserStorageMetricsFile{
+			Label: fileLabel, Used: fileUsage.UsedBytes, Limit: fileUsage.TotalBytes,
+			Unlimited: fileUsage.Unlimited, Base: fileUsage.BaseBytes, Granted: fileUsage.GrantedBytes,
+			OverLimit: fileUsage.OverLimit, ReadOnly: fileUsage.ReadOnly,
+			OverLimitSince: formatOptionalTime(fileUsage.OverLimitSince),
+			ReadOnlyAt:     formatOptionalTime(fileUsage.ReadOnlyAt),
+			NextExpiresAt:  formatOptionalTime(fileUsage.NextExpiresAt),
 		},
-		"daily": map[string]any{
-			"label": "今日上传（UTC）", "used": dailyUsed, "limit": megabytes(policy.Resource.DailyUploadMB),
+		Daily: UserStorageMetricsDaily{
+			Label: "今日上传（UTC）", Used: dailyUsed, Limit: megabytes(policy.Resource.DailyUploadMB),
 		},
-		"structured": map[string]any{
-			"label": "画布与素材数据", "used": canvasBytes + assetBytes, "limit": megabytes(policy.Resource.StructuredDataMB),
-			"canvasCount": canvasCount, "canvasLimit": policy.Resource.CanvasCount,
-			"assetCount": assetCount, "assetLimit": policy.Resource.AssetCount,
+		Structured: UserStorageMetricsStructured{
+			Label: "画布与素材数据", Used: canvasBytes + assetBytes, Limit: megabytes(policy.Resource.StructuredDataMB),
+			CanvasCount: canvasCount, CanvasLimit: policy.Resource.CanvasCount,
+			AssetCount: assetCount, AssetLimit: policy.Resource.AssetCount,
 		},
-		"task": map[string]any{
-			"label": "任务数据", "bytes": taskBytes, "bytesLimit": gigabytes(policy.Resource.TaskDataGB),
-			"count": taskCount, "countLimit": policy.Resource.TaskCount,
+		Task: UserStorageMetricsTask{
+			Label: "任务数据", Bytes: taskBytes, BytesLimit: gigabytes(policy.Resource.TaskDataGB),
+			Count: taskCount, CountLimit: policy.Resource.TaskCount,
 		},
 	}, nil
 }
@@ -168,7 +226,7 @@ func AdminGrantUserStorage(actor model.AuthUser, userID string, request AdminSto
 		return nil, err
 	}
 	InvalidateStorageStatus(user.ID)
-	_ = AppendAdminAudit(actor.ID, "storage_grant.create", "user", user.ID, "赠送存储空间", map[string]any{
+	_ = audit.AppendAdminAudit(actor.ID, "storage_grant.create", "user", user.ID, "赠送存储空间", map[string]any{
 		"grantId": grant.ID, "bytes": grant.Bytes, "durationDays": grant.DurationDays,
 	})
 	return grant, nil
@@ -187,7 +245,7 @@ func AdminRevokeUserStorageGrant(actor model.AuthUser, grantID string, request R
 		return nil, err
 	}
 	InvalidateStorageStatus(grant.UserID)
-	_ = AppendAdminAudit(actor.ID, "storage_grant.revoke", "user", grant.UserID, "撤销存储空间", map[string]any{
+	_ = audit.AppendAdminAudit(actor.ID, "storage_grant.revoke", "user", grant.UserID, "撤销存储空间", map[string]any{
 		"grantId": grant.ID, "bytes": grant.Bytes, "reason": reason,
 	})
 	return grant, nil

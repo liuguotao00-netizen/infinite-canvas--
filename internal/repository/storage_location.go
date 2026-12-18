@@ -2,6 +2,7 @@ package repository
 
 import (
 	"mfncanvas/internal/model"
+	"time"
 )
 
 func CreateStorageLocation(location *model.StorageLocation) error {
@@ -55,10 +56,19 @@ func CountStorageLocationHistory(scope, ownerID string) (int64, error) {
 	return total, err
 }
 
-func OffloadJobSummary() (map[string]any, error) {
+// OffloadJobSummary 补传任务汇总。
+type OffloadJobSummaryResult struct {
+	Pending       int64      `json:"pending"`
+	PendingBytes  int64      `json:"pendingBytes"`
+	Failed        int64      `json:"failed"`
+	OldestPending *time.Time `json:"oldestPending,omitempty"`
+	LastErrorCode string     `json:"lastErrorCode,omitempty"`
+}
+
+func OffloadJobSummary() (OffloadJobSummaryResult, error) {
 	db, err := DB()
 	if err != nil {
-		return nil, err
+		return OffloadJobSummaryResult{}, err
 	}
 	active := []model.ResourceOffloadStatus{model.ResourceOffloadPending, model.ResourceOffloadProcessing}
 	var row struct {
@@ -69,30 +79,31 @@ func OffloadJobSummary() (map[string]any, error) {
 		Select("COUNT(*) AS count, COALESCE(SUM(size), 0) AS bytes").
 		Where("status IN ?", active).
 		Scan(&row).Error; err != nil {
-		return nil, err
+		return OffloadJobSummaryResult{}, err
 	}
 	var failed int64
 	if err := db.Model(&model.ResourceOffloadJob{}).Where("status = ?", model.ResourceOffloadFailed).Count(&failed).Error; err != nil {
-		return nil, err
+		return OffloadJobSummaryResult{}, err
 	}
-	out := map[string]any{
-		"pending":      row.Count,
-		"pendingBytes": row.Bytes,
-		"failed":       failed,
+	out := OffloadJobSummaryResult{
+		Pending:      row.Count,
+		PendingBytes: row.Bytes,
+		Failed:       failed,
 	}
 	var oldest model.ResourceOffloadJob
 	result := db.Where("status IN ?", active).Order("created_at asc").Limit(1).Find(&oldest)
 	if result.Error != nil {
-		return nil, result.Error
+		return OffloadJobSummaryResult{}, result.Error
 	}
 	if result.RowsAffected == 1 {
-		out["oldestPending"] = oldest.CreatedAt
+		createdAt := oldest.CreatedAt
+		out.OldestPending = &createdAt
 		var latest model.ResourceOffloadJob
 		if err := db.Where("status IN ? AND last_error_code <> ''", active).Order("updated_at desc").Limit(1).Find(&latest).Error; err != nil {
-			return nil, err
+			return OffloadJobSummaryResult{}, err
 		}
 		if latest.LastErrorCode != "" {
-			out["lastErrorCode"] = latest.LastErrorCode
+			out.LastErrorCode = latest.LastErrorCode
 		}
 	}
 	return out, nil

@@ -2,6 +2,7 @@ package service
 
 import (
 	"net/url"
+	"os"
 	"strings"
 
 	"mfncanvas/internal/model"
@@ -10,33 +11,39 @@ import (
 func validateServerPublicBaseURL(value string) error {
 	value = strings.TrimSpace(value)
 	if value == "" {
-		return safeMessageError{message: "服务器本地模式需要填写站点根地址"}
+		return safeMessageError{message: "服务器本地存储需要填写服务器访问地址"}
 	}
 	parsed, err := url.Parse(value)
 	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
-		return safeMessageError{message: "站点根地址必须是完整的 http/https 地址"}
+		return safeMessageError{message: "服务器访问地址必须是完整的 http/https 地址"}
 	}
 	if parsed.Scheme != "http" && parsed.Scheme != "https" {
-		return safeMessageError{message: "站点根地址仅支持 HTTP 或 HTTPS"}
+		return safeMessageError{message: "服务器访问地址只支持 HTTP 或 HTTPS"}
+	}
+	if parsed.User != nil {
+		return safeMessageError{message: "服务器访问地址不能包含认证信息"}
 	}
 	if parsed.RawQuery != "" || parsed.Fragment != "" {
-		return safeMessageError{message: "站点根地址不能包含查询参数或片段"}
+		return safeMessageError{message: "服务器访问地址不能包含查询参数或片段"}
 	}
-	path := strings.TrimSuffix(parsed.Path, "/")
-	if strings.HasSuffix(path, "/api") {
-		return safeMessageError{message: "站点根地址请填写站点根路径，不要包含 /api"}
+	if path := strings.TrimRight(parsed.Path, "/"); strings.HasSuffix(path, "/api") {
+		return safeMessageError{message: "服务器访问地址请填写站点根地址，不要包含 /api"}
 	}
 	return nil
 }
 
 func validateAdminStorageSettings(storage model.PrivateStorageSetting) error {
-	storage = normalizePrivateStorageSetting(storage)
-	if len(storage.Providers) == 0 {
-		// 影策同构：本机模式可空配置；若填写了站点根地址则校验格式。
-		if strings.TrimSpace(storage.ServerPublicBaseURL) == "" {
-			return nil
+	if len(storage.Providers) == 0 || !HasAdminStorageProvider(storage) {
+		base := strings.TrimSpace(storage.ServerPublicBaseURL)
+		if base == "" {
+			base = strings.TrimSpace(os.Getenv("CANVAS_PUBLIC_BASE_URL"))
 		}
-		return validateServerPublicBaseURL(storage.ServerPublicBaseURL)
+		return validateServerPublicBaseURL(base)
+	}
+	if strings.TrimSpace(storage.ServerPublicBaseURL) != "" {
+		if err := validateServerPublicBaseURL(storage.ServerPublicBaseURL); err != nil {
+			return err
+		}
 	}
 	for _, provider := range storage.Providers {
 		if !provider.Enabled {
@@ -46,7 +53,7 @@ func validateAdminStorageSettings(storage model.PrivateStorageSetting) error {
 			return err
 		}
 		if !storageProviderTestMatches(provider) {
-			return safeMessageError{message: "对象存储配置或凭据已变化，请先通过连接测试再保存"}
+			return safeMessageError{message: "对象存储尚未通过连接测试"}
 		}
 	}
 	return nil

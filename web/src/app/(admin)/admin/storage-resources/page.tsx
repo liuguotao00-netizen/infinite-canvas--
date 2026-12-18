@@ -2,11 +2,13 @@
 
 import { DeleteOutlined, DownloadOutlined, EyeOutlined, ReloadOutlined, SearchOutlined } from "@ant-design/icons";
 import { ProTable, type ProColumns } from "@ant-design/pro-components";
-import { Alert, App, Button, Card, Col, Flex, Input, Modal, Row, Select, Space, Statistic, Tag, Typography } from "antd";
+import { Alert, App, Button, Card, Col, Flex, Input, Modal, Row, Select, Space, Statistic, Tag, Tooltip, Typography } from "antd";
 import { useLocation, useNavigate, useSearchParams } from "react-router";
 import { useEffect, useState } from "react";
 
 import { formatStorageBytes } from "@/components/admin-settings/settings-normalize";
+import { useAuthedMediaUrl } from "@/hooks/use-authed-media-url";
+import { requestBlob } from "@/services/api/request";
 import {
     deleteAdminStorageObjects,
     fetchAdminStorageObjects,
@@ -150,16 +152,31 @@ export default function AdminStorageResourcesPage() {
         };
     }, [token, keyword, userQuery, kind, status, provider, page, pageSize, refreshKey, message]);
 
-    const download = (item: AdminStorageObject) => {
+    const download = async (item: AdminStorageObject) => {
         const url = resourceFileUrl(item, true);
         if (!url) return;
         setDownloadingId(item.id);
-        const anchor = document.createElement("a");
-        anchor.href = url;
-        anchor.target = "_blank";
-        anchor.rel = "noreferrer";
-        anchor.click();
-        window.setTimeout(() => setDownloadingId(""), 400);
+        try {
+            if (url.startsWith("/api/")) {
+                const blob = await requestBlob(url, { auth: true });
+                const href = URL.createObjectURL(blob);
+                const anchor = document.createElement("a");
+                anchor.href = href;
+                anchor.download = fileName(item.objectKey) || item.id;
+                anchor.click();
+                window.setTimeout(() => URL.revokeObjectURL(href), 1000);
+                return;
+            }
+            const anchor = document.createElement("a");
+            anchor.href = url;
+            anchor.target = "_blank";
+            anchor.rel = "noreferrer";
+            anchor.click();
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "下载资源失败");
+        } finally {
+            window.setTimeout(() => setDownloadingId(""), 400);
+        }
     };
 
     const confirmDelete = (ids: string[]) => {
@@ -266,103 +283,105 @@ export default function AdminStorageResourcesPage() {
     const physicalBytes = stats?.physicalBytes ?? stats?.bytes ?? 0;
 
     return (
-        <Card>
-            <Flex vertical gap={16}>
-                <div>
-                    <Typography.Title level={4} style={{ margin: 0 }}>
-                        存储资源
-                    </Typography.Title>
-                    <Typography.Paragraph type="secondary" style={{ marginBottom: 0 }}>
-                        全站资源索引。删除前检查业务引用；预览和下载仅对已就绪资源开放。
-                    </Typography.Paragraph>
-                </div>
-                <Row gutter={[16, 16]}>
-                    <Col xs={12} xl={6}>
-                        <Statistic title="资源记录" value={recordCount} suffix={stats?.readyCount != null ? `/ 可用 ${stats.readyCount}` : undefined} />
-                    </Col>
-                    <Col xs={12} xl={6}>
-                        <Statistic title="逻辑体积" value={formatStorageBytes(logicalBytes)} />
-                    </Col>
-                    <Col xs={12} xl={6}>
-                        <Statistic title="实际可用体积" value={formatStorageBytes(physicalBytes)} />
-                    </Col>
-                    <Col xs={12} xl={6}>
-                        <Statistic title="存储分布" value={formatStorageBytes(distribution.remote)} suffix={`本地 ${formatStorageBytes(distribution.local)}`} />
-                    </Col>
-                </Row>
-                {pending > 0 || failed > 0 ? <OffloadAlert offload={stats?.offload} pending={pending} failed={failed} /> : null}
-                <Flex wrap gap={12} justify="space-between">
-                    <Space wrap>
-                        <Input
-                            allowClear
-                            prefix={<SearchOutlined />}
-                            placeholder="资源 ID 或对象路径"
-                            style={{ width: 220 }}
-                            value={keywordDraft}
-                            onChange={(event) => setKeywordDraft(event.target.value)}
-                        />
-                        <Input
-                            allowClear
-                            placeholder="用户名 / 用户 ID"
-                            style={{ width: 200 }}
-                            value={userDraft}
-                            onChange={(event) => setUserDraft(event.target.value)}
-                        />
-                        <Select options={kindOptions} value={kind} style={{ width: 120 }} onChange={(value) => updateUrl({ kind: value, page: 1 })} />
-                        <Select options={statusOptions} value={status} style={{ width: 120 }} onChange={(value) => updateUrl({ status: value, page: 1 })} />
-                        <Select options={providerOptions} value={provider} style={{ width: 150 }} onChange={(value) => updateUrl({ provider: value, page: 1 })} />
-                        <Button icon={<ReloadOutlined />} onClick={() => setRefreshKey((value) => value + 1)}>
-                            刷新
+        <main className="p-3 md:p-6">
+            <Card variant="borderless">
+                <Flex vertical gap={16}>
+                    <div>
+                        <Typography.Title level={4} style={{ margin: 0 }}>
+                            存储资源
+                        </Typography.Title>
+                        <Typography.Paragraph type="secondary" style={{ marginBottom: 0 }}>
+                            全站资源索引。删除前检查业务引用；预览和下载仅对已就绪资源开放。
+                        </Typography.Paragraph>
+                    </div>
+                    <Row gutter={[16, 16]}>
+                        <Col xs={12} xl={6}>
+                            <Statistic title="资源记录" value={recordCount} suffix={stats?.readyCount != null ? `/ 可用 ${stats.readyCount}` : undefined} />
+                        </Col>
+                        <Col xs={12} xl={6}>
+                            <Statistic title="逻辑体积" value={formatStorageBytes(logicalBytes)} />
+                        </Col>
+                        <Col xs={12} xl={6}>
+                            <Statistic title="实际可用体积" value={formatStorageBytes(physicalBytes)} />
+                        </Col>
+                        <Col xs={12} xl={6}>
+                            <Statistic title="存储分布" value={formatStorageBytes(distribution.remote)} suffix={`本地 ${formatStorageBytes(distribution.local)}`} />
+                        </Col>
+                    </Row>
+                    {pending > 0 || failed > 0 ? <OffloadAlert offload={stats?.offload} pending={pending} failed={failed} /> : null}
+                    <Flex wrap gap={12} justify="space-between">
+                        <Space wrap>
+                            <Input
+                                allowClear
+                                prefix={<SearchOutlined />}
+                                placeholder="资源 ID 或对象路径"
+                                style={{ width: 220 }}
+                                value={keywordDraft}
+                                onChange={(event) => setKeywordDraft(event.target.value)}
+                            />
+                            <Input
+                                allowClear
+                                placeholder="用户名 / 用户 ID"
+                                style={{ width: 200 }}
+                                value={userDraft}
+                                onChange={(event) => setUserDraft(event.target.value)}
+                            />
+                            <Select options={kindOptions} value={kind} style={{ width: 120 }} onChange={(value) => updateUrl({ kind: value, page: 1 })} />
+                            <Select options={statusOptions} value={status} style={{ width: 120 }} onChange={(value) => updateUrl({ status: value, page: 1 })} />
+                            <Select options={providerOptions} value={provider} style={{ width: 150 }} onChange={(value) => updateUrl({ provider: value, page: 1 })} />
+                            <Tooltip title="刷新">
+                                <Button icon={<ReloadOutlined />} onClick={() => setRefreshKey((value) => value + 1)} aria-label="刷新" />
+                            </Tooltip>
+                        </Space>
+                        <Button danger icon={<DeleteOutlined />} disabled={selected.length === 0 || deleting} onClick={() => confirmDelete(selected)}>
+                            批量删除{selected.length ? ` (${selected.length})` : ""}
                         </Button>
-                    </Space>
-                    <Button danger icon={<DeleteOutlined />} disabled={selected.length === 0 || deleting} onClick={() => confirmDelete(selected)}>
-                        批量删除{selected.length ? ` (${selected.length})` : ""}
-                    </Button>
+                    </Flex>
+                    <ProTable<AdminStorageObject>
+                        rowKey="id"
+                        search={false}
+                        options={false}
+                        loading={loading}
+                        columns={columns}
+                        dataSource={items}
+                        scroll={{ x: 1400 }}
+                        rowSelection={{
+                            selectedRowKeys: selected,
+                            preserveSelectedRowKeys: true,
+                            onChange: (keys) => {
+                                const next = keys.map(String);
+                                if (next.length > 100) message.warning("单次最多选择 100 个资源");
+                                setSelected(next.slice(0, 100));
+                            },
+                        }}
+                        pagination={{
+                            current: page,
+                            pageSize,
+                            total,
+                            showSizeChanger: true,
+                            pageSizeOptions: [20, 50, 100],
+                            onChange: (nextPage, nextSize) => updateUrl({ page: nextSize !== pageSize ? 1 : nextPage, pageSize: nextSize }),
+                        }}
+                    />
                 </Flex>
-                <ProTable<AdminStorageObject>
-                    rowKey="id"
-                    search={false}
-                    options={false}
-                    loading={loading}
-                    columns={columns}
-                    dataSource={items}
-                    scroll={{ x: 1400 }}
-                    rowSelection={{
-                        selectedRowKeys: selected,
-                        preserveSelectedRowKeys: true,
-                        onChange: (keys) => {
-                            const next = keys.map(String);
-                            if (next.length > 100) message.warning("单次最多选择 100 个资源");
-                            setSelected(next.slice(0, 100));
-                        },
-                    }}
-                    pagination={{
-                        current: page,
-                        pageSize,
-                        total,
-                        showSizeChanger: true,
-                        pageSizeOptions: [20, 50, 100],
-                        onChange: (nextPage, nextSize) => updateUrl({ page: nextSize !== pageSize ? 1 : nextPage, pageSize: nextSize }),
-                    }}
-                />
-            </Flex>
-            <Modal
-                title={previewing ? fileName(previewing.objectKey) || "资源预览" : "资源预览"}
-                open={Boolean(previewing)}
-                width={880}
-                onCancel={() => setPreviewing(null)}
-                destroyOnHidden
-                footer={
-                    previewing ? (
-                        <Button icon={<DownloadOutlined />} loading={downloadingId === previewing.id} onClick={() => download(previewing)}>
-                            下载原文件
-                        </Button>
-                    ) : null
-                }
-            >
-                {previewing ? <ResourcePreview resource={previewing} /> : null}
-            </Modal>
-        </Card>
+                <Modal
+                    title={previewing ? fileName(previewing.objectKey) || "资源预览" : "资源预览"}
+                    open={Boolean(previewing)}
+                    width={880}
+                    onCancel={() => setPreviewing(null)}
+                    destroyOnHidden
+                    footer={
+                        previewing ? (
+                            <Button icon={<DownloadOutlined />} loading={downloadingId === previewing.id} onClick={() => download(previewing)}>
+                                下载原文件
+                            </Button>
+                        ) : null
+                    }
+                >
+                    {previewing ? <ResourcePreview resource={previewing} /> : null}
+                </Modal>
+            </Card>
+        </main>
     );
 }
 
@@ -389,16 +408,20 @@ function DeleteBlockedSummary({ blocked }: { blocked: Array<{ id: string; reason
 }
 
 function ResourcePreview({ resource }: { resource: AdminStorageObject }) {
-    const url = resourceFileUrl(resource);
+    const rawUrl = resourceFileUrl(resource);
     const mime = resource.mimeType || "";
     const kind = resource.kind || "";
-    if (!url) return <div className="py-10 text-center text-sm text-zinc-500">没有可预览的地址。</div>;
-    if (kind === "image" || mime.startsWith("image/")) return <img className="mx-auto max-h-[65vh] max-w-full object-contain" src={url} alt={fileName(resource.objectKey) || "资源预览"} />;
-    if (kind === "video" || mime.startsWith("video/")) return <video className="mx-auto max-h-[65vh] max-w-full bg-black" src={url} controls playsInline />;
-    if (kind === "audio" || mime.startsWith("audio/")) {
+    const previewable = Boolean(rawUrl) && (kind === "image" || kind === "video" || kind === "audio" || mime.startsWith("image/") || mime.startsWith("video/") || mime.startsWith("audio/"));
+    const media = useAuthedMediaUrl(previewable ? rawUrl : null);
+    if (!rawUrl) return <div className="py-10 text-center text-sm text-zinc-500">没有可预览的地址。</div>;
+    if (previewable) {
+        if (media.error) return <div className="py-10 text-center text-sm text-zinc-500">媒体读取失败，请稍后重试。</div>;
+        if (!media.url) return <div className="py-10 text-center text-sm text-zinc-500">正在加载媒体…</div>;
+        if (kind === "image" || mime.startsWith("image/")) return <img className="mx-auto max-h-[65vh] max-w-full object-contain" src={media.url} alt={fileName(resource.objectKey) || "资源预览"} />;
+        if (kind === "video" || mime.startsWith("video/")) return <video className="mx-auto max-h-[65vh] max-w-full bg-black" src={media.url} controls playsInline />;
         return (
             <div className="py-12">
-                <audio className="w-full" src={url} controls />
+                <audio className="w-full" src={media.url} controls />
             </div>
         );
     }
@@ -457,7 +480,7 @@ function isReady(item: AdminStorageObject) {
 }
 
 function resourceFileUrl(item: AdminStorageObject, download = false) {
-    const base = item.fileUrl || item.publicUrl || (item.id ? `/api/resources/${encodeURIComponent(item.id)}/file` : "");
+    const base = item.id ? `/api/resources/${encodeURIComponent(item.id)}/file` : item.fileUrl || "";
     if (!base || !download) return base;
     return base.includes("?") ? `${base}&download=1` : `${base}?download=1`;
 }

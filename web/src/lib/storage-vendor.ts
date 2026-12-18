@@ -1,4 +1,4 @@
-import { emptyS3StorageProvider } from "@/components/admin-settings/settings-constants";
+import { BRAND_SLUG } from "@/constant/brand";
 import type { AdminStorageProvider } from "@/services/api/admin";
 
 /** 管理端选择的存储方式；local 表示不启用对象存储提供商。 */
@@ -27,17 +27,17 @@ export function storageVendorLabel(vendor: StorageVendor) {
 export function vendorPreset(vendor: Exclude<StorageVendor, "local">): Partial<AdminStorageProvider> {
     switch (vendor) {
         case "volcengine":
-            return { type: "s3", vendor, name: "火山引擎 TOS", region: "cn-beijing", endpoint: "https://tos-s3-cn-beijing.volces.com", bucketInHost: false, pathPrefix: "canvas" };
+            return { type: "s3", vendor, name: "火山引擎 TOS", region: "cn-beijing", endpoint: "https://tos-s3-cn-beijing.volces.com", bucketInHost: false, pathPrefix: BRAND_SLUG };
         case "aliyun":
-            return { type: "s3", vendor, name: "阿里云 OSS", region: "oss-cn-hangzhou", endpoint: "https://oss-cn-hangzhou.aliyuncs.com", bucketInHost: true, pathPrefix: "canvas" };
+            return { type: "s3", vendor, name: "阿里云 OSS", region: "oss-cn-hangzhou", endpoint: "https://oss-cn-hangzhou.aliyuncs.com", bucketInHost: true, pathPrefix: BRAND_SLUG };
         case "tencent":
-            return { type: "s3", vendor, name: "腾讯云 COS", region: "ap-guangzhou", endpoint: "https://cos.ap-guangzhou.myqcloud.com", bucketInHost: false, pathPrefix: "canvas" };
+            return { type: "s3", vendor, name: "腾讯云 COS", region: "ap-guangzhou", endpoint: "https://cos.ap-guangzhou.myqcloud.com", bucketInHost: false, pathPrefix: BRAND_SLUG };
         case "qiniu":
-            return { type: "s3", vendor, name: "七牛云 Kodo", region: "cn-east-1", endpoint: "https://s3.cn-east-1.qiniucs.com", bucketInHost: false, pathPrefix: "canvas" };
+            return { type: "s3", vendor, name: "七牛云 Kodo", region: "cn-east-1", endpoint: "https://s3.cn-east-1.qiniucs.com", bucketInHost: false, pathPrefix: BRAND_SLUG };
         case "s3":
-            return { type: "s3", vendor, name: "S3 兼容存储", region: "auto", endpoint: "", bucketInHost: false, pathPrefix: "canvas" };
+            return { type: "s3", vendor, name: "S3 兼容存储", region: "auto", endpoint: "", bucketInHost: false, pathPrefix: BRAND_SLUG };
         default:
-            return { type: "s3", vendor: "s3", name: "S3 兼容存储" };
+            return { type: "s3", vendor: "s3", name: "S3 兼容存储", pathPrefix: BRAND_SLUG };
     }
 }
 
@@ -94,3 +94,28 @@ export function activeProviderIndex(providers: AdminStorageProvider[], vendor: S
     if (vendor === "local") return -1;
     return providers.findIndex((item) => item.enabled && ((item.vendor || "").toLowerCase() === vendor || inferProviderVendor(item) === vendor));
 }
+
+export const emptyS3StorageProvider: AdminStorageProvider = {
+    id: "",
+    name: "",
+    type: "s3",
+    endpoint: "",
+    region: "auto",
+    bucket: "",
+    bucketInHost: false,
+    accessKeyId: "",
+    secretAccessKey: "",
+    sessionToken: "",
+    s3Preset: "custom",
+    pathStyle: false,
+    pathPrefix: BRAND_SLUG,
+    enabled: true,
+    ownerUserId: "",
+    capacityBytes: 0,
+    capacityCheckedAt: "",
+    capacityExceeded: false,
+    testedAt: "",
+    testedDigest: "",
+    hasSecretAccessKey: false,
+    hasSessionToken: false,
+};

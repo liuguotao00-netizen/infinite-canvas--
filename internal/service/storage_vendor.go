@@ -1,16 +1,10 @@
 package service
 
 import (
-	"net/url"
-	"regexp"
 	"strings"
 
 	"mfncanvas/internal/model"
-)
-
-var (
-	volcengineTOSHostPattern   = regexp.MustCompile(`^(?:([a-z0-9][a-z0-9-]*)\.)?tos-(?:s3-)?([a-z0-9-]+)\.(volces\.com|ivolces\.com)$`)
-	volcengineTOSRegionPattern = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)+$`)
+	"mfncanvas/internal/storage"
 )
 
 func applyVendorLocation(provider model.StorageProvider) model.StorageProvider {
@@ -24,7 +18,7 @@ func applyVendorLocation(provider model.StorageProvider) model.StorageProvider {
 			provider.Endpoint = "https://cos." + provider.Region + ".myqcloud.com"
 		}
 	case model.StorageVendorVolcengine:
-		provider = applyVolcengineTOSLocation(provider)
+		provider.Region, provider.Endpoint = storage.NormalizeVolcengineTOSLocation(provider.Region, provider.Endpoint, provider.Bucket)
 		provider.PathStyle = false
 		provider.BucketInHost = false
 	case model.StorageVendorAliyun:
@@ -40,56 +34,9 @@ func applyVendorLocation(provider model.StorageProvider) model.StorageProvider {
 	return provider
 }
 
-func applyVolcengineTOSLocation(provider model.StorageProvider) model.StorageProvider {
-	region := strings.ToLower(provider.Region)
-	endpoint := provider.Endpoint
-	if endpoint == "" {
-		if volcengineTOSRegionPattern.MatchString(region) {
-			provider.Region = region
-			provider.Endpoint = "https://tos-s3-" + region + ".volces.com"
-		}
-		return provider
-	}
-	if !strings.Contains(endpoint, "://") {
-		endpoint = "https://" + endpoint
-	}
-	parsed, err := url.Parse(endpoint)
-	if err != nil {
-		return provider
-	}
-	match := volcengineTOSHostPattern.FindStringSubmatch(strings.TrimSuffix(parsed.Hostname(), "."))
-	if match == nil || (match[1] != "" && match[1] != strings.ToLower(provider.Bucket)) {
-		provider.Endpoint = strings.TrimRight(endpoint, "/")
-		provider.Region = region
-		return provider
-	}
-	if region == "" {
-		region = match[2]
-	}
-	host := "tos-s3-" + match[2] + "." + match[3]
-	if parsed.Port() != "" {
-		host += ":" + parsed.Port()
-	}
-	path := parsed.Path
-	if path == "/" {
-		path = ""
-	}
-	provider.Region = region
-	provider.Endpoint = strings.TrimRight(parsed.Scheme+"://"+host+path, "/")
-	return provider
-}
-
 func volcengineTOSLocationError(region, endpoint string) string {
-	region = strings.ToLower(strings.TrimSpace(region))
-	if region != "" && !volcengineTOSRegionPattern.MatchString(region) {
-		return "火山引擎 TOS Region 格式不正确，例如 cn-beijing"
-	}
-	parsed, err := url.Parse(strings.TrimSpace(endpoint))
-	if err != nil || parsed.Host == "" {
-		return "火山引擎 TOS Endpoint 格式不正确"
-	}
-	if !volcengineTOSHostPattern.MatchString(parsed.Hostname()) {
-		return "火山引擎 TOS 仅支持官方 Endpoint（tos-s3-<地域>.volces.com），其他服务请选择 S3 兼容存储"
+	if err := storage.ValidateVolcengineTOSLocation(region, endpoint); err != nil {
+		return err.Error()
 	}
 	return ""
 }
@@ -97,6 +44,12 @@ func volcengineTOSLocationError(region, endpoint string) string {
 func validateEnabledStorageDraft(provider model.StorageProvider) error {
 	provider = applyVendorLocation(normalizeStorageProvider(provider))
 	vendor := strings.ToLower(strings.TrimSpace(provider.Vendor))
+	if !storage.SupportedProvider(vendor) {
+		return safeMessageError{message: "不支持的存储厂商"}
+	}
+	if !storage.SupportedS3Preset(provider.S3Preset) {
+		return safeMessageError{message: "S3 预设无效"}
+	}
 	if strings.TrimSpace(provider.Bucket) == "" {
 		return safeMessageError{message: "请填写对象存储 Bucket"}
 	}
@@ -125,14 +78,17 @@ func validateEnabledStorageDraft(provider model.StorageProvider) error {
 			return safeMessageError{message: msg}
 		}
 	}
-	if _, err := url.Parse(provider.Endpoint); err != nil || !strings.HasPrefix(provider.Endpoint, "http") {
-		return safeMessageError{message: "Endpoint 必须是完整的 http/https 地址"}
+	if _, err := storage.ValidateStorageEndpoint(provider.Endpoint); err != nil {
+		return safeMessageError{message: err.Error()}
 	}
 	if strings.TrimSpace(provider.AccessKeyID) == "" {
 		return safeMessageError{message: "请填写 Access Key ID"}
 	}
 	if strings.TrimSpace(provider.SecretAccessKey) == "" {
 		return safeMessageError{message: "请填写 Secret Access Key"}
+	}
+	if provider.SecretError != "" {
+		return safeMessageError{message: provider.SecretError}
 	}
 	return nil
 }

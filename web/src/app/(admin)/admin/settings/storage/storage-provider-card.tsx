@@ -1,8 +1,9 @@
 "use client";
 
-import { DeleteOutlined, QuestionCircleOutlined } from "@ant-design/icons";
+import { DeleteOutlined, QuestionCircleOutlined, TagOutlined } from "@ant-design/icons";
 import { Button, Card, Col, Flex, Form, Input, InputNumber, Row, Select, Switch, Tooltip, Typography, type FormInstance, type FormListFieldData } from "antd";
 import { formatStorageBytes } from "@/components/admin-settings/settings-normalize";
+import { BRAND_SLUG } from "@/constant/brand";
 import { inferProviderVendor, storageVendorLabel } from "@/lib/storage-vendor";
 import { accessKeyIdLabel, accessKeySecretLabel, S3_PRESET_HINTS, S3_PRESET_OPTIONS, VOLCENGINE_TOS_REGION_HINT, type S3Preset } from "@/lib/storage-vendor-fields";
 import type { AdminSettings, AdminStorageProvider } from "@/services/api/admin";
@@ -17,6 +18,8 @@ type StorageProviderCardProps = {
     onTest?: () => void;
     connectionOk?: boolean;
     connectionMessage?: string;
+    savedTestOk?: boolean;
+    onFieldChange?: () => void;
     onRemove?: () => void;
     hideRemove?: boolean;
 };
@@ -43,13 +46,16 @@ export function StorageProviderCard({
     onTest,
     connectionOk,
     connectionMessage,
+    savedTestOk,
+    onFieldChange,
     onRemove,
     hideRemove,
 }: StorageProviderCardProps) {
     const vendor = inferProviderVendor(provider) || "s3";
     const cardTitle = storageVendorLabel(vendor);
-    const item = (key: keyof AdminStorageProvider) => ["private", "storage", "providers", field.name, key] as const;
+    const item = (key: keyof AdminStorageProvider): (string | number)[] => ["private", "storage", "providers", field.name, key];
     const s3Preset = ((Form.useWatch(item("s3Preset"), form) as S3Preset | undefined) || provider.s3Preset || "custom") as S3Preset;
+    const watchedPathPrefix = (Form.useWatch(item("pathPrefix"), form) as string | undefined) ?? provider.pathPrefix ?? "";
     const endpointLabel = vendor === "qiniu" ? "上传 Endpoint" : "Endpoint";
     const endpointPlaceholder =
         vendor === "s3"
@@ -74,8 +80,9 @@ export function StorageProviderCard({
               ? `可留空并由 Region 生成。可选地域：${VOLCENGINE_TOS_REGION_HINT}。`
               : vendor === "s3"
                 ? S3_PRESET_HINTS[s3Preset].help
-                : "必须填写完整的 http/https 地址。";
-    const hasSavedSecret = Boolean(provider.testedDigest || provider.secretAccessKey);
+                : "必须填写完整的 http/https 服务根地址。";
+    const hasSavedSecret = Boolean(provider.hasSecretAccessKey);
+    const hasSavedSessionToken = Boolean(provider.hasSessionToken);
 
     return (
         <Card
@@ -98,14 +105,15 @@ export function StorageProviderCard({
             {connectionMessage ? (
                 <Typography.Paragraph className="!mb-3 text-sm" type={connectionOk ? "success" : "secondary"}>
                     {connectionMessage}
+                    {connectionOk ? " · 保存后生效" : ""}
                 </Typography.Paragraph>
-            ) : provider.testedAt ? (
+            ) : savedTestOk ? (
                 <Typography.Paragraph className="!mb-3 text-sm" type="success">
                     已测通（{provider.testedAt}）· 修改接入信息后需重新测试再保存
                 </Typography.Paragraph>
             ) : (
                 <Typography.Paragraph type="secondary" className="!mb-3 text-sm">
-                    保存前须通过连接测试（结果写入配置 digest；写入/读取/删除探针）。
+                    保存前须通过连接测试（写入 → Range 读取 → 删除探针；测试不保存配置）。
                 </Typography.Paragraph>
             )}
             <Form.Item name={item("type")} hidden>
@@ -122,8 +130,9 @@ export function StorageProviderCard({
                                 options={S3_PRESET_OPTIONS}
                                 onChange={(preset: S3Preset) => {
                                     const hints = S3_PRESET_HINTS[preset];
-                                    form.setFieldValue(item("region"), hints.region);
-                                    form.setFieldValue(item("endpoint"), hints.endpoint);
+                                    form.setFieldValue(item("region") as never, hints.region);
+                                    form.setFieldValue(item("endpoint") as never, hints.endpoint);
+                                    onFieldChange?.();
                                 }}
                             />
                         </Form.Item>
@@ -182,24 +191,33 @@ export function StorageProviderCard({
                 </Col>
                 {vendor === "s3" ? (
                     <Col xs={24} md={6}>
-                        <Form.Item name={item("sessionToken")} label={<FieldLabel title="Session Token（可选）" tip="使用临时凭证时填写。" />}>
-                            <Input.Password autoComplete="new-password" placeholder="临时凭证 Session Token" />
+                        <Form.Item name={item("sessionToken")} label={<FieldLabel title={hasSavedSessionToken ? "Session Token（已保存）" : "Session Token（可选）"} tip="使用临时凭证时填写。" />}>
+                            <Input.Password autoComplete="new-password" placeholder={hasSavedSessionToken ? "留空沿用已保存令牌" : "临时凭证 Session Token"} />
                         </Form.Item>
                     </Col>
                 ) : null}
                 <Col xs={24} md={6}>
-                    <Form.Item name={item("publicBaseUrl")} label="公开访问域名">
-                        <Input placeholder="可选，不填则走后端代理读取" />
-                    </Form.Item>
-                </Col>
-                <Col xs={24} md={3}>
-                    <Form.Item name={item("pathPrefix")} label="路径前缀">
-                        <Input placeholder="canvas" />
+                    <Form.Item label={<FieldLabel title="路径前缀" tip="新对象写入的目录前缀。" />}>
+                        <Flex gap={8}>
+                            <Form.Item name={item("pathPrefix")} noStyle>
+                                <Input placeholder={BRAND_SLUG} />
+                            </Form.Item>
+                            <Button
+                                icon={<TagOutlined />}
+                                disabled={watchedPathPrefix === BRAND_SLUG}
+                                onClick={() => {
+                                    form.setFieldValue(item("pathPrefix") as never, BRAND_SLUG);
+                                    onFieldChange?.();
+                                }}
+                            >
+                                使用品牌标识
+                            </Button>
+                        </Flex>
                     </Form.Item>
                 </Col>
                 <Col xs={24} md={4}>
                     <Form.Item label="已用容量">
-                        <Typography.Text>{formatStorageBytes(form.getFieldValue(item("capacityBytes")) || 0)}</Typography.Text>
+                        <Typography.Text>{formatStorageBytes(form.getFieldValue(item("capacityBytes") as never) || 0)}</Typography.Text>
                     </Form.Item>
                 </Col>
                 <Col xs={24} md={5}>

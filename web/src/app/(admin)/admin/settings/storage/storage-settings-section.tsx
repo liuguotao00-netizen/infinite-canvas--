@@ -1,12 +1,12 @@
 "use client";
 
-import { QuestionCircleOutlined } from "@ant-design/icons";
-import { Card, Col, Flex, Form, Input, InputNumber, Row, Switch, Tooltip, Typography, type FormInstance } from "antd";
+import { AimOutlined, QuestionCircleOutlined } from "@ant-design/icons";
+import { Button, Card, Col, Flex, Form, Input, InputNumber, Row, Switch, Tooltip, Typography, type FormInstance } from "antd";
 import { useEffect, useMemo } from "react";
 
 import { emptyS3StorageProvider } from "@/components/admin-settings/settings-constants";
 import { normalizeStorageProvider } from "@/components/admin-settings/settings-normalize";
-import { storageConnectionFieldsDirty } from "@/lib/storage-connection";
+import { storageConnectionFieldsDirty, storageConnectionFingerprint } from "@/lib/storage-connection";
 import { storageVendorLabel, type StorageVendor } from "@/lib/storage-vendor";
 import type { AdminSettings, AdminStorageProvider } from "@/services/api/admin";
 
@@ -14,6 +14,7 @@ import { StorageProviderCard } from "./storage-provider-card";
 import type { useStorageSettings } from "./use-storage-settings";
 
 const CLOUD_PROVIDER_INDEX = 0;
+const SERVER_ADDRESS_PATH: (string | number)[] = ["private", "storage", "serverPublicBaseUrl"];
 
 function FieldLabel({ title, tip }: { title: string; tip?: string }) {
     if (!tip) return title;
@@ -32,17 +33,19 @@ type StorageSettingsSectionProps = {
     storage: ReturnType<typeof useStorageSettings>;
     activeVendor: StorageVendor;
     storageProviders: AdminStorageProvider[];
+    savedStorage?: AdminSettings["private"]["storage"];
+    onFieldChange: () => void;
 };
 
-export function StorageSettingsSection({ form, storage, activeVendor, storageProviders }: StorageSettingsSectionProps) {
+export function StorageSettingsSection({ form, storage, activeVendor, storageProviders, savedStorage, onFieldChange }: StorageSettingsSectionProps) {
     const watchedProviders = (Form.useWatch(["private", "storage", "providers"], form) || []) as AdminStorageProvider[];
-    const providers = storageProviders.length > 0 ? storageProviders : watchedProviders;
+    const providers = watchedProviders.length > 0 ? watchedProviders : storageProviders;
     const showCloudProvider = activeVendor !== "local" && providers.length > 0;
 
     const providerField = useMemo(
         () => ({
             name: CLOUD_PROVIDER_INDEX,
-            key: `storage-provider-${activeVendor}`,
+            key: CLOUD_PROVIDER_INDEX,
             isListField: true as const,
         }),
         [activeVendor],
@@ -61,6 +64,10 @@ export function StorageSettingsSection({ form, storage, activeVendor, storagePro
     const connectionOk = connectionTest?.ok === true;
     const connectionMessage = connectionTest?.message;
     const provider = providers[CLOUD_PROVIDER_INDEX] || emptyS3StorageProvider;
+    const savedProvider = (savedStorage?.providers || [])[0];
+    const currentFingerprint = storageConnectionFingerprint(normalizeStorageProvider(provider));
+    const savedFingerprint = savedProvider ? storageConnectionFingerprint(normalizeStorageProvider(savedProvider)) : "";
+    const savedTestOk = !connectionTest && Boolean(provider.testedAt) && currentFingerprint === savedFingerprint;
 
     return (
         <Flex vertical gap={16}>
@@ -74,13 +81,32 @@ export function StorageSettingsSection({ form, storage, activeVendor, storagePro
                     {activeVendor === "local" ? (
                         <Col xs={24} md={16}>
                             <Form.Item
-                                name={["private", "storage", "serverPublicBaseUrl"]}
-                                label={<FieldLabel title="站点根地址（可选）" tip="默认可空：生成结果走 Resource（/api/resources/{id}/file）写入 data/resources。仅在需要绝对外链时填写站点根，不要带 /api。" />}
+                                label={<FieldLabel title="服务器访问地址" tip="本地资源的短时签名链接由它拼出，上游模型需要能访问该地址；填写站点根地址，不要包含 /api、查询参数或片段。" />}
+                                required
                             >
-                                <Input placeholder="https://canvas.example.com（可空）" />
+                                <Flex gap={8}>
+                                    <Form.Item name={SERVER_ADDRESS_PATH} noStyle rules={[{ required: true, message: "请填写服务器访问地址" }]}>
+                                        <Input placeholder="https://canvas.example.com" aria-label="服务器访问地址" />
+                                    </Form.Item>
+                                    <Button
+                                        icon={<AimOutlined />}
+                                        onClick={() => {
+                                            form.setFieldsValue({ private: { ...form.getFieldValue("private"), storage: { ...form.getFieldValue(["private", "storage"]), serverPublicBaseUrl: window.location.origin } } });
+                                            onFieldChange();
+                                            invalidateConnectionTest();
+                                        }}
+                                    >
+                                        使用当前地址
+                                    </Button>
+                                </Flex>
                             </Form.Item>
                         </Col>
                     ) : null}
+                    <Col xs={24} md={8}>
+                        <Form.Item name={["private", "storage", "allowPrivateProxy"]} label={<FieldLabel title="内网源站代理" tip="对象存储源站不可公网直连时，仅模型输入参考素材允许经后端代理读取。" />} valuePropName="checked">
+                            <Switch />
+                        </Form.Item>
+                    </Col>
                     <Col xs={24} md={8}>
                         <Form.Item name={["private", "storage", "capacityCheck", "enabled"]} label="定时统计容量" valuePropName="checked">
                             <Switch disabled={activeVendor === "local"} />
@@ -115,7 +141,7 @@ export function StorageSettingsSection({ form, storage, activeVendor, storagePro
 
                 {activeVendor === "local" ? (
                     <Typography.Paragraph type="secondary" className="!mb-0 text-sm">
-                        当前使用服务器本地 Resource（对齐影策）：无对象存储也可生成与上传，取回走 /api/resources/{"{id}"}/file。站点根地址可选。已有云对象仍按索引读取。
+                        当前使用服务器本地 Resource：无对象存储也可生成与上传，取回走 /api/resources/{"{id}"}/file。已有云对象按存储位置快照读取。
                     </Typography.Paragraph>
                 ) : null}
 
@@ -129,8 +155,10 @@ export function StorageSettingsSection({ form, storage, activeVendor, storagePro
                         onMeasure={() => void storage.measureProviderAt(CLOUD_PROVIDER_INDEX)}
                         testing={storage.testingProviderIndex === CLOUD_PROVIDER_INDEX}
                         onTest={() => void storage.testProviderAt(CLOUD_PROVIDER_INDEX)}
-                        connectionOk={connectionOk}
+                        connectionOk={connectionOk || savedTestOk}
                         connectionMessage={connectionMessage}
+                        savedTestOk={savedTestOk}
+                        onFieldChange={onFieldChange}
                         hideRemove
                     />
                 ) : null}

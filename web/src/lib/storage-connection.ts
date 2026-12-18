@@ -4,12 +4,15 @@ export type StorageConnectionTestState = {
     ok: boolean;
     message: string;
     testedAt: string;
+    testedDigest?: string;
     fingerprint: string;
+    saved?: boolean;
 };
 
 export function storageConnectionFingerprint(provider: AdminStorageProvider) {
     return JSON.stringify({
         vendor: provider.vendor || "",
+        type: provider.type || "",
         endpoint: provider.endpoint?.trim() || "",
         region: provider.region?.trim() || "",
         bucket: provider.bucket?.trim() || "",

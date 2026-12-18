@@ -47,5 +47,8 @@ func ListStorageObjectReferences(objectID string) ([]StorageObjectRef, error) {
 			refs = append(refs, StorageObjectRef{Kind: "技能封面", ID: item.ID, Title: item.Name})
 		}
 	}
+	if logRefs, err := APICallLogResourceReferences("", []string{objectID}); err == nil {
+		refs = append(refs, logRefs...)
+	}
 	return refs, nil
 }

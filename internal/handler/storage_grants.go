@@ -2,6 +2,7 @@ package handler
 
 import (
 	"encoding/json"
+	"mfncanvas/internal/service/audit"
 	"net/http"
 
 	"mfncanvas/internal/service"
@@ -74,7 +75,7 @@ func UserStorageGrants(w http.ResponseWriter, r *http.Request) {
 }
 
 func AdminAuditEvents(w http.ResponseWriter, r *http.Request) {
-	result, err := service.ListAdminAuditEvents(parseQuery(r))
+	result, err := audit.ListAdminAuditEvents(parseQuery(r))
 	if err != nil {
 		FailError(w, err)
 		return

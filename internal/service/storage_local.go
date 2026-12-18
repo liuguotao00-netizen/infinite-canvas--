@@ -11,6 +11,7 @@ import (
 
 	"mfncanvas/internal/config"
 	"mfncanvas/internal/model"
+	"mfncanvas/internal/storage"
 )
 
 const localStorageProviderID = "local-disk"
@@ -114,15 +115,14 @@ func measureLocalStorage() (int64, error) {
 	return total, err
 }
 
-func localDiskProvider(storage model.PrivateStorageSetting) model.StorageProvider {
-	prefix := "canvas"
+func localDiskProvider(setting model.PrivateStorageSetting) model.StorageProvider {
+	_ = setting
 	return model.StorageProvider{
-		ID:            localStorageProviderID,
-		Name:          "服务器本地",
-		Vendor:        model.StorageVendorLocal,
-		Type:          model.StorageProviderTypeLocal,
-		Enabled:       true,
-		PathPrefix:    prefix,
-		PublicBaseURL: strings.TrimRight(strings.TrimSpace(storage.ServerPublicBaseURL), "/"),
+		ID:         localStorageProviderID,
+		Name:       "服务器本地",
+		Vendor:     model.StorageVendorLocal,
+		Type:       model.StorageProviderTypeLocal,
+		Enabled:    true,
+		PathPrefix: storage.DefaultPathPrefix,
 	}
 }

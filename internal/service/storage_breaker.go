@@ -31,11 +31,39 @@ type storageBreaker struct {
 
 var mediaStorageBreaker = &storageBreaker{states: map[string]*storageBreakerState{}}
 
-var storageQuotaMu sync.Mutex
+type storageQuotaLockTable struct {
+	mu    sync.Mutex
+	locks map[string]*sync.Mutex
+}
 
-func withStorageQuota(fn func() error) error {
-	storageQuotaMu.Lock()
-	defer storageQuotaMu.Unlock()
+var storageQuotaLocks storageQuotaLockTable
+
+func storageQuotaLockKey(userID string) string {
+	userID = strings.TrimSpace(userID)
+	if userID == "" {
+		return "__global__"
+	}
+	return userID
+}
+
+func (t *storageQuotaLockTable) acquire(key string) *sync.Mutex {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.locks == nil {
+		t.locks = map[string]*sync.Mutex{}
+	}
+	lock, ok := t.locks[key]
+	if !ok {
+		lock = &sync.Mutex{}
+		t.locks[key] = lock
+	}
+	return lock
+}
+
+func withStorageQuota(userID string, fn func() error) error {
+	lock := storageQuotaLocks.acquire(storageQuotaLockKey(userID))
+	lock.Lock()
+	defer lock.Unlock()
 	return fn()
 }
 

@@ -3,25 +3,19 @@ package service
 import (
 	"bytes"
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/xml"
 	"errors"
-	"fmt"
 	"io"
 	"log"
-	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/robfig/cron/v3"
+	"gorm.io/gorm"
 	"mfncanvas/internal/model"
 	"mfncanvas/internal/repository"
-	"gorm.io/gorm"
+	"mfncanvas/internal/storage"
 )
 
 // UploadedStorageObject 上传存储对象返回结果。
@@ -123,39 +117,97 @@ func PublicStorageConfig() (model.PublicStorageConfig, error) {
 	}, nil
 }
 
+// UserStorageUsageFile 文件存储占用（账号级）。
+type UserStorageUsageFile struct {
+	Used           int64  `json:"used"`
+	Base           int64  `json:"base"`
+	Granted        int64  `json:"granted"`
+	Total          int64  `json:"total"`
+	Unlimited      bool   `json:"unlimited"`
+	OverLimit      bool   `json:"overLimit"`
+	ReadOnly       bool   `json:"readOnly"`
+	OverLimitSince string `json:"overLimitSince,omitempty"`
+	ReadOnlyAt     string `json:"readOnlyAt,omitempty"`
+}
+
+// UserStorageUsageDaily 当日上传占用。
+type UserStorageUsageDaily struct {
+	Used  int64 `json:"used"`
+	Limit int64 `json:"limit"`
+}
+
+// UserStorageUsageStructured 结构化数据占用（画布 + 素材）。
+type UserStorageUsageStructured struct {
+	Used        int64 `json:"used"`
+	Limit       int64 `json:"limit"`
+	CanvasCount int64 `json:"canvasCount"`
+	CanvasLimit int64 `json:"canvasLimit"`
+	AssetCount  int64 `json:"assetCount"`
+	AssetLimit  int64 `json:"assetLimit"`
+}
+
+// UserStorageUsageTask 任务数据占用。
+type UserStorageUsageTask struct {
+	Bytes      int64 `json:"bytes"`
+	BytesLimit int64 `json:"bytesLimit"`
+	Count      int64 `json:"count"`
+	CountLimit int64 `json:"countLimit"`
+}
+
+// UserStorageUsageMembership 会员/用户组状态。
+type UserStorageUsageMembership struct {
+	Active         bool   `json:"active"`
+	BaseGroup      string `json:"baseGroup"`
+	EffectiveGroup string `json:"effectiveGroup"`
+	EndsAt         string `json:"endsAt"`
+	BadgeLabel     string `json:"badgeLabel"`
+	BadgeStyle     string `json:"badgeStyle"`
+}
+
+// UserStorageUsage 当前登录用户的分层存储占用。
+type UserStorageUsage struct {
+	File                    UserStorageUsageFile       `json:"file"`
+	Daily                   UserStorageUsageDaily      `json:"daily"`
+	Structured              UserStorageUsageStructured `json:"structured"`
+	Task                    UserStorageUsageTask       `json:"task"`
+	Membership              UserStorageUsageMembership `json:"membership"`
+	Credits                 model.CreditAccountPublic  `json:"credits"`
+	RecycleBinRetentionDays int                        `json:"recycleBinRetentionDays"`
+}
+
 // CurrentUserStorageUsage 返回当前登录用户的分层存储占用（硬切，无顶层 quotaBytes）。
-func CurrentUserStorageUsage(ctx context.Context) (map[string]any, error) {
+func CurrentUserStorageUsage(ctx context.Context) (UserStorageUsage, error) {
 	user, ok := UserFromContext(ctx)
 	if !ok || user.ID == "" {
-		return nil, errors.New(MsgLoginRequired)
+		return UserStorageUsage{}, errors.New(MsgLoginRequired)
 	}
 	now := time.Now()
 	fileUsage, err := ComputeAccountFileStorageUsage(user.ID, now, true)
 	if err != nil {
-		return nil, err
+		return UserStorageUsage{}, err
 	}
 	storeStorageStatus(user.ID, *fileUsage)
 	settings, err := repository.GetSettings()
 	if err != nil {
-		return nil, err
+		return UserStorageUsage{}, err
 	}
 	settings = normalizeSettings(settings)
 	policy := normalizeRuntimePolicy(settings.Private.Runtime)
 	day := now.UTC().Format("2006-01-02")
 	dailyUsed, err := repository.GetDailyUploadBytes(user.ID, day)
 	if err != nil {
-		return nil, err
+		return UserStorageUsage{}, err
 	}
-	file := map[string]any{
-		"used": fileUsage.UsedBytes, "base": fileUsage.BaseBytes, "granted": fileUsage.GrantedBytes,
-		"total": fileUsage.TotalBytes, "unlimited": fileUsage.Unlimited, "overLimit": fileUsage.OverLimit,
-		"readOnly": fileUsage.ReadOnly,
+	file := UserStorageUsageFile{
+		Used: fileUsage.UsedBytes, Base: fileUsage.BaseBytes, Granted: fileUsage.GrantedBytes,
+		Total: fileUsage.TotalBytes, Unlimited: fileUsage.Unlimited, OverLimit: fileUsage.OverLimit,
+		ReadOnly: fileUsage.ReadOnly,
 	}
 	if fileUsage.OverLimitSince != nil {
-		file["overLimitSince"] = fileUsage.OverLimitSince.UTC().Format(time.RFC3339)
+		file.OverLimitSince = fileUsage.OverLimitSince.UTC().Format(time.RFC3339)
 	}
 	if fileUsage.ReadOnlyAt != nil {
-		file["readOnlyAt"] = fileUsage.ReadOnlyAt.UTC().Format(time.RFC3339)
+		file.ReadOnlyAt = fileUsage.ReadOnlyAt.UTC().Format(time.RFC3339)
 	}
 	canvasBytes, _ := repository.SumCanvasProjectDataBytes(user.ID)
 	assetBytes, _ := repository.SumAssetPayloadBytes(user.ID)
@@ -166,37 +218,83 @@ func CurrentUserStorageUsage(ctx context.Context) (map[string]any, error) {
 	fullUser, _, _ := repository.GetUserByID(user.ID)
 	membership := PublicUserGroupFor(fullUser)
 	account, _ := repository.GetOrCreateCreditAccount(user.ID)
-	return map[string]any{
-		"file": file,
-		"daily": map[string]any{"used": dailyUsed, "limit": megabytes(policy.Resource.DailyUploadMB)},
-		"structured": map[string]any{
-			"used": canvasBytes + assetBytes, "limit": megabytes(policy.Resource.StructuredDataMB),
-			"canvasCount": canvasCount, "canvasLimit": policy.Resource.CanvasCount,
-			"assetCount": assetCount, "assetLimit": policy.Resource.AssetCount,
+	return UserStorageUsage{
+		File:  file,
+		Daily: UserStorageUsageDaily{Used: dailyUsed, Limit: megabytes(policy.Resource.DailyUploadMB)},
+		Structured: UserStorageUsageStructured{
+			Used: canvasBytes + assetBytes, Limit: megabytes(policy.Resource.StructuredDataMB),
+			CanvasCount: canvasCount, CanvasLimit: policy.Resource.CanvasCount,
+			AssetCount: assetCount, AssetLimit: policy.Resource.AssetCount,
 		},
-		"task": map[string]any{
-			"bytes": taskBytes, "bytesLimit": gigabytes(policy.Resource.TaskDataGB),
-			"count": taskCount, "countLimit": policy.Resource.TaskCount,
+		Task: UserStorageUsageTask{
+			Bytes: taskBytes, BytesLimit: gigabytes(policy.Resource.TaskDataGB),
+			Count: taskCount, CountLimit: policy.Resource.TaskCount,
 		},
-		"membership": map[string]any{
-			"active": membership.MembershipEndsAt != "", "baseGroup": firstNonEmpty(fullUser.UserGroup, model.DefaultUserGroupCode),
-			"effectiveGroup": membership.Code, "endsAt": membership.MembershipEndsAt,
-			"badgeLabel": membership.BadgeLabel, "badgeStyle": membership.BadgeStyle,
+		Membership: UserStorageUsageMembership{
+			Active: membership.MembershipEndsAt != "", BaseGroup: firstNonEmpty(fullUser.UserGroup, model.DefaultUserGroupCode),
+			EffectiveGroup: membership.Code, EndsAt: membership.MembershipEndsAt,
+			BadgeLabel: membership.BadgeLabel, BadgeStyle: membership.BadgeStyle,
 		},
-		"credits": repository.CreditAccountPublic(account),
-		"recycleBinRetentionDays": policy.Resource.RecycleBinRetentionDays,
+		Credits:                 repository.CreditAccountPublic(account),
+		RecycleBinRetentionDays: policy.Resource.RecycleBinRetentionDays,
 	}, nil
 }
 
+// AdminStorageObjectItem 管理端存储资源列表项。
+type AdminStorageObjectItem struct {
+	ID         string    `json:"id"`
+	ProviderID string    `json:"providerId"`
+	Provider   string    `json:"provider"`
+	Vendor     string    `json:"vendor"`
+	Endpoint   string    `json:"endpoint"`
+	Bucket     string    `json:"bucket"`
+	ObjectKey  string    `json:"objectKey"`
+	Kind       string    `json:"kind"`
+	Status     string    `json:"status"`
+	FileURL    string    `json:"fileUrl"`
+	MimeType   string    `json:"mimeType"`
+	Bytes      int64     `json:"bytes"`
+	Size       int64     `json:"size"`
+	Width      int       `json:"width"`
+	Height     int       `json:"height"`
+	DurationMs int64     `json:"durationMs"`
+	CreatedBy  string    `json:"createdBy"`
+	UserID     string    `json:"userId"`
+	UserName   string    `json:"userName"`
+	CreatedAt  time.Time `json:"createdAt"`
+}
+
+// AdminStorageObjectList 管理端存储资源分页结果。
+type AdminStorageObjectList struct {
+	Items []AdminStorageObjectItem `json:"items"`
+	Total int64                    `json:"total"`
+	Bytes int64                    `json:"bytes"`
+}
+
+// AdminStorageStats 管理端存储统计。
+type AdminStorageStatsResult struct {
+	ObjectCount   int64                              `json:"objectCount"`
+	ResourceCount int64                              `json:"resourceCount"`
+	ReadyCount    int64                              `json:"readyCount"`
+	Bytes         int64                              `json:"bytes"`
+	LogicalBytes  int64                              `json:"logicalBytes"`
+	PhysicalBytes int64                              `json:"physicalBytes"`
+	LocalBytes    int64                              `json:"localBytes"`
+	RemoteBytes   int64                              `json:"remoteBytes"`
+	ByKind        []repository.ResourceKindStat      `json:"byKind"`
+	ByProvider    []repository.ResourceProviderStat  `json:"byProvider"`
+	Offload       repository.OffloadJobSummaryResult `json:"offload"`
+}
+
 // AdminListStorageObjects 管理端分页列出资源（硬切：resources 表）。
-func AdminListStorageObjects(query model.Query) (map[string]any, error) {
+func AdminListStorageObjects(query model.Query) (AdminStorageObjectList, error) {
 	if raw := strings.TrimSpace(query.UserID); raw != "" {
 		ids, err := resolveAdminStorageUserIDs(raw)
 		if err != nil {
-			return nil, err
+			return AdminStorageObjectList{}, err
 		}
 		if len(ids) == 0 {
-			return map[string]any{"items": []any{}, "total": 0, "bytes": 0}, nil
+			return AdminStorageObjectList{Items: []AdminStorageObjectItem{}, Total: 0, Bytes: 0}, nil
 		}
 		if len(ids) == 1 && ids[0] == raw {
 			query.UserID = ids[0]
@@ -208,7 +306,7 @@ func AdminListStorageObjects(query model.Query) (map[string]any, error) {
 	}
 	rows, total, err := repository.ListResources(query)
 	if err != nil {
-		return nil, err
+		return AdminStorageObjectList{}, err
 	}
 	userIDs := make([]string, 0, len(rows))
 	seenUsers := map[string]bool{}
@@ -221,7 +319,7 @@ func AdminListStorageObjects(query model.Query) (map[string]any, error) {
 	}
 	users, err := repository.UsersByIDs(userIDs)
 	if err != nil {
-		return nil, err
+		return AdminStorageObjectList{}, err
 	}
 	sumUserID := query.UserID
 	if sumUserID == "" && len(query.UserIDs) == 1 {
@@ -229,9 +327,9 @@ func AdminListStorageObjects(query model.Query) (map[string]any, error) {
 	}
 	bytes, err := repository.SumResourceBytesByUser(sumUserID)
 	if err != nil {
-		return nil, err
+		return AdminStorageObjectList{}, err
 	}
-	items := make([]map[string]any, 0, len(rows))
+	items := make([]AdminStorageObjectItem, 0, len(rows))
 	for _, row := range rows {
 		provider := row.Provider
 		if strings.TrimSpace(provider) == "" {
@@ -241,66 +339,57 @@ func AdminListStorageObjects(query model.Query) (map[string]any, error) {
 		if user, ok := users[row.UserID]; ok {
 			userName = adminResourceDisplayName(user)
 		}
-		items = append(items, map[string]any{
-			"id":         row.ID,
-			"providerId": provider,
-			"provider":   provider,
-			"vendor":     provider,
-			"endpoint":   row.Endpoint,
-			"bucket":     row.Bucket,
-			"objectKey":  row.ObjectKey,
-			"kind":       row.Kind,
-			"status":     row.Status,
-			"publicUrl":  row.PublicURL,
-			"fileUrl":    ResourceFileURL(row.ID),
-			"mimeType":   row.MimeType,
-			"bytes":      row.Size,
-			"size":       row.Size,
-			"width":      row.Width,
-			"height":     row.Height,
-			"durationMs": row.DurationMs,
-			"createdBy":  row.UserID,
-			"userId":     row.UserID,
-			"userName":   userName,
-			"createdAt":  row.CreatedAt,
+		items = append(items, AdminStorageObjectItem{
+			ID: row.ID, ProviderID: provider, Provider: provider, Vendor: provider,
+			Endpoint: row.Endpoint, Bucket: row.Bucket, ObjectKey: row.ObjectKey,
+			Kind: row.Kind, Status: string(row.Status), FileURL: ResourceFileURL(row.ID),
+			MimeType: row.MimeType, Bytes: row.Size, Size: row.Size,
+			Width: row.Width, Height: row.Height, DurationMs: row.DurationMs,
+			CreatedBy: row.UserID, UserID: row.UserID, UserName: userName, CreatedAt: row.CreatedAt,
 		})
 	}
-	return map[string]any{"items": items, "total": total, "bytes": bytes}, nil
+	return AdminStorageObjectList{Items: items, Total: total, Bytes: bytes}, nil
 }
 
-func AdminStorageStats() (map[string]any, error) {
+func AdminStorageStats() (AdminStorageStatsResult, error) {
 	summary, err := repository.ResourceStorageSummaryStats()
 	if err != nil {
-		return nil, err
+		return AdminStorageStatsResult{}, err
 	}
 	byKind, err := repository.ResourceKindStats()
 	if err != nil {
-		return nil, err
+		return AdminStorageStatsResult{}, err
 	}
 	byProvider, err := repository.ResourceProviderStats()
 	if err != nil {
-		return nil, err
+		return AdminStorageStatsResult{}, err
 	}
 	offload, err := repository.OffloadJobSummary()
 	if err != nil {
-		return nil, err
+		return AdminStorageStatsResult{}, err
 	}
-	return map[string]any{
-		"objectCount":    summary.ObjectCount,
-		"resourceCount":  summary.ResourceCount,
-		"readyCount":     summary.ReadyCount,
-		"bytes":          summary.Bytes,
-		"logicalBytes":   summary.LogicalBytes,
-		"physicalBytes":  summary.PhysicalBytes,
-		"localBytes":     summary.LocalBytes,
-		"remoteBytes":    summary.RemoteBytes,
-		"byKind":         byKind,
-		"byProvider":     byProvider,
-		"offload":        offload,
+	return AdminStorageStatsResult{
+		ObjectCount: summary.ObjectCount, ResourceCount: summary.ResourceCount, ReadyCount: summary.ReadyCount,
+		Bytes: summary.Bytes, LogicalBytes: summary.LogicalBytes, PhysicalBytes: summary.PhysicalBytes,
+		LocalBytes: summary.LocalBytes, RemoteBytes: summary.RemoteBytes,
+		ByKind: byKind, ByProvider: byProvider, Offload: offload,
 	}, nil
 }
 
-func AdminDeleteStorageObjects(ids []string) (map[string]any, error) {
+// AdminDeleteStorageBlockedItem 无法删除的资源及引用原因。
+type AdminDeleteStorageBlockedItem struct {
+	ID         string                        `json:"id"`
+	Reason     string                        `json:"reason"`
+	References []repository.StorageObjectRef `json:"references"`
+}
+
+// AdminDeleteStorageResult 批量删除存储资源结果。
+type AdminDeleteStorageResult struct {
+	Deleted []string                        `json:"deleted"`
+	Blocked []AdminDeleteStorageBlockedItem `json:"blocked"`
+}
+
+func AdminDeleteStorageObjects(ids []string) (AdminDeleteStorageResult, error) {
 	unique := make([]string, 0, len(ids))
 	seen := map[string]bool{}
 	for _, id := range ids {
@@ -312,12 +401,12 @@ func AdminDeleteStorageObjects(ids []string) (map[string]any, error) {
 		unique = append(unique, id)
 	}
 	if len(unique) > adminResourceDeleteBatchLimit {
-		return nil, errors.New("单次最多删除 100 条资源")
+		return AdminDeleteStorageResult{}, errors.New("单次最多删除 100 条资源")
 	}
-	var result map[string]any
-	err := withStorageQuota(func() error {
+	var result AdminDeleteStorageResult
+	err := withStorageQuota("__admin__", func() error {
 		deleted := []string{}
-		blocked := []map[string]any{}
+		blocked := []AdminDeleteStorageBlockedItem{}
 		toDelete := make([]model.Resource, 0, len(unique))
 		for _, id := range unique {
 			resource, getErr := repository.GetResource(id)
@@ -326,23 +415,23 @@ func AdminDeleteStorageObjects(ids []string) (map[string]any, error) {
 					deleted = append(deleted, id)
 					continue
 				}
-				blocked = append(blocked, map[string]any{"id": id, "reason": getErr.Error(), "references": []any{}})
+				blocked = append(blocked, AdminDeleteStorageBlockedItem{ID: id, Reason: getErr.Error(), References: []repository.StorageObjectRef{}})
 				continue
 			}
 			refs, refErr := repository.ListStorageObjectReferences(id)
 			if refErr != nil {
-				blocked = append(blocked, map[string]any{"id": id, "reason": refErr.Error(), "references": []any{}})
+				blocked = append(blocked, AdminDeleteStorageBlockedItem{ID: id, Reason: refErr.Error(), References: []repository.StorageObjectRef{}})
 				continue
 			}
 			if len(refs) > 0 {
-				refItems := make([]map[string]any, 0, len(refs))
+				refItems := make([]repository.StorageObjectRef, 0, len(refs))
 				for _, ref := range refs {
-					refItems = append(refItems, map[string]any{"kind": ref.Kind, "id": ref.ID, "title": ref.Title})
+					refItems = append(refItems, repository.StorageObjectRef{Kind: ref.Kind, ID: ref.ID, Title: ref.Title})
 				}
-				blocked = append(blocked, map[string]any{
-					"id":         id,
-					"reason":     "资源仍被引用，无法删除",
-					"references": refItems,
+				blocked = append(blocked, AdminDeleteStorageBlockedItem{
+					ID:         id,
+					Reason:     "资源仍被引用，无法删除",
+					References: refItems,
 				})
 				continue
 			}
@@ -363,11 +452,11 @@ func AdminDeleteStorageObjects(ids []string) (map[string]any, error) {
 				go drainResourceDeletionJobs(len(jobs))
 			}
 		}
-		result = map[string]any{"deleted": deleted, "blocked": blocked}
+		result = AdminDeleteStorageResult{Deleted: deleted, Blocked: blocked}
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return AdminDeleteStorageResult{}, err
 	}
 	return result, nil
 }
@@ -376,24 +465,14 @@ func deleteResourceBytes(resource model.Resource) error {
 	if resource.PlaybackObjectKey != "" {
 		_ = deleteLocalPlaybackObject(resource.PlaybackObjectKey)
 	}
-	if strings.EqualFold(resource.Provider, "local") || resource.Provider == "" || resource.Provider == localStorageProviderID || resource.Provider == model.StorageProviderTypeLocal {
-		return deleteLocalObject(resource.ObjectKey)
-	}
-	settings, err := repository.GetSettings()
+	provider, err := storageProviderForResource(resource)
 	if err != nil {
 		return err
 	}
-	storage := normalizePrivateStorageSetting(settings.Private.Storage)
-	for _, provider := range storage.Providers {
-		vendor := firstNonEmpty(provider.Vendor, provider.Type, provider.ID)
-		if !strings.EqualFold(vendor, resource.Provider) && !strings.EqualFold(provider.ID, resource.Provider) {
-			continue
-		}
-		return deleteStorageObjectData(provider, resource.ObjectKey)
+	if provider.Type == model.StorageProviderTypeLocal {
+		return deleteLocalObject(resource.ObjectKey)
 	}
-	// 找不到匹配 provider 时仍尝试本机兜底路径，避免卡死删除。
-	_ = deleteLocalObject(resource.ObjectKey)
-	return nil
+	return deleteStorageObjectData(provider, resource.ObjectKey)
 }
 
 // UploadStorageObject 上传对象到系统存储。
@@ -520,7 +599,7 @@ func MeasureAdminStorageProvider(index int, providerInput *model.StorageProvider
 	}
 	storage.Providers[index] = provider
 	settings.Private.Storage = storage
-	if _, err := repository.SaveSettings(settings, now()); err != nil {
+	if _, err := saveSettings(settings, now()); err != nil {
 		return StorageCapacityResult{}, err
 	}
 	return StorageCapacityResult{Bytes: bytes, LimitBytes: limit, OverLimit: provider.CapacityExceeded, CheckedAt: checkedAt, ProviderName: provider.Name}, nil
@@ -556,7 +635,7 @@ func MeasureAllEnabledStorageProviders() {
 	}
 	if changed {
 		settings.Private.Storage = storage
-		if _, err := repository.SaveSettings(settings, now()); err != nil {
+		if _, err := saveSettings(settings, now()); err != nil {
 			log.Printf("storage capacity settings save failed err=%v", err)
 		}
 	}
@@ -593,17 +672,6 @@ func RefreshStorageCapacityScheduler() {
 	if _, err := storageCapacityCron.AddFunc(setting.Cron, MeasureAllEnabledStorageProviders); err != nil {
 		log.Printf("add storage capacity cron failed cron=%s err=%v", setting.Cron, err)
 	}
-}
-
-func httpStorageObjectStream(response *http.Response, acceptRanges bool) storageObjectStream {
-	return storageObjectStream{
-		Body: response.Body, StatusCode: response.StatusCode, ContentLength: response.ContentLength,
-		ContentRange: response.Header.Get("Content-Range"), AcceptRanges: acceptRanges,
-	}
-}
-
-func storageDownloadStatus(status int) bool {
-	return status >= 200 && status < 300 || status == http.StatusRequestedRangeNotSatisfiable
 }
 
 type storageByteRange struct {
@@ -657,24 +725,21 @@ func admitStorageUpload(ctx context.Context, storage model.PrivateStorageSetting
 	return AdmitFileUpload(ctx, incomingBytes, false)
 }
 
-// selectStorageProvider 返回当前唯一已测通的启用对象存储；否则本机盘。
 func selectStorageProvider(storage model.PrivateStorageSetting) (model.StorageProvider, error) {
-	for _, provider := range storage.Providers {
-		if !provider.Enabled || !storageProviderConfigured(provider) {
-			continue
-		}
-		if provider.CapacityExceeded {
-			return model.StorageProvider{}, safeMessageError{message: "对象存储已达到容量上限"}
-		}
-		if !storageProviderTestMatches(provider) {
-			return model.StorageProvider{}, safeMessageError{message: "对象存储尚未通过连接测试"}
-		}
+	provider, err := selectCloudStorageProvider(storage)
+	if err == nil {
 		return provider, nil
 	}
-	return localDiskProvider(storage), nil
+	if errors.Is(err, errNoCloudStorageProvider) {
+		return localDiskProvider(storage), nil
+	}
+	return model.StorageProvider{}, err
 }
 
 func storageProviderConfigured(provider model.StorageProvider) bool {
+	if provider.SecretError != "" {
+		return false
+	}
 	if provider.Endpoint == "" {
 		return false
 	}
@@ -686,254 +751,132 @@ func storageProviderConfigured(provider model.StorageProvider) bool {
 	}
 }
 
-func putStorageObject(provider model.StorageProvider, objectKey string, contentType string, data []byte, payloadHash string) error {
-	switch provider.Type {
-	case model.StorageProviderTypeS3:
-		return putS3Object(provider, objectKey, contentType, data, payloadHash)
-	case model.StorageProviderTypeLocal:
-		return putLocalObject(objectKey, data)
-	default:
-		return errors.New("存储类型不支持")
+func storageRuntimePolicy() storage.RuntimePolicy {
+	policy := requireRuntimePolicy().Storage
+	seconds := func(value int, fallback time.Duration) time.Duration {
+		if value <= 0 {
+			return fallback
+		}
+		return time.Duration(value) * time.Second
 	}
+	return storage.RuntimePolicy{
+		TransferTimeout:      seconds(policy.TransferTimeoutSeconds, 2*time.Minute),
+		AccessURLTTL:         seconds(policy.AccessURLTTLSeconds, 4*time.Hour),
+		ProviderAccessURLTTL: seconds(policy.ProviderAccessURLTTLSeconds, 4*time.Hour),
+	}
+}
+
+func storageSettingsForProvider(provider model.StorageProvider, allowPrivateProxy bool) (storage.Settings, error) {
+	if provider.SecretError != "" {
+		return storage.Settings{}, errors.New(provider.SecretError)
+	}
+	if provider.Type == model.StorageProviderTypeLocal {
+		return storage.NormalizeSettings(storage.Settings{Provider: model.StorageVendorS3, AllowPrivateProxy: allowPrivateProxy, Runtime: storageRuntimePolicy()}), nil
+	}
+	return storage.SettingsFromProvider(provider, storageRuntimePolicy(), allowPrivateProxy), nil
+}
+
+func storageObjectStreamFromStorage(stream *storage.ObjectStream) storageObjectStream {
+	if stream == nil {
+		return storageObjectStream{}
+	}
+	return storageObjectStream{
+		Body: stream.Body, StatusCode: stream.StatusCode, ContentLength: stream.ContentLength,
+		ContentRange: stream.ContentRange, AcceptRanges: strings.TrimSpace(stream.AcceptRanges) != "",
+	}
+}
+
+func putStorageObject(provider model.StorageProvider, objectKey string, contentType string, data []byte, payloadHash string) error {
+	if provider.Type == model.StorageProviderTypeLocal {
+		return putLocalObject(objectKey, data)
+	}
+	setting, err := storageSettingsForProvider(provider, true)
+	if err != nil {
+		return err
+	}
+	_, err = storage.PutObject(setting, objectKey, contentType, int64(len(data)), bytes.NewReader(data))
+	return err
+}
+
+func getStorageObjectStream(provider model.StorageProvider, objectKey string, rangeHeader string) (storageObjectStream, error) {
+	if provider.Type == model.StorageProviderTypeLocal {
+		return getLocalObjectStream(objectKey, rangeHeader)
+	}
+	setting, err := storageSettingsForProvider(provider, true)
+	if err != nil {
+		return storageObjectStream{}, err
+	}
+	stream, err := storage.GetObjectRange(setting, objectKey, rangeHeader)
+	if err != nil {
+		return storageObjectStream{}, err
+	}
+	return storageObjectStreamFromStorage(stream), nil
 }
 
 func deleteStorageObjectData(provider model.StorageProvider, objectKey string) error {
-	switch provider.Type {
-	case model.StorageProviderTypeS3:
-		return deleteS3Object(provider, objectKey)
-	case model.StorageProviderTypeLocal:
+	if provider.Type == model.StorageProviderTypeLocal {
 		return deleteLocalObject(objectKey)
-	default:
-		return errors.New("存储类型不支持")
 	}
+	setting, err := storageSettingsForProvider(provider, true)
+	if err != nil {
+		return err
+	}
+	return storage.DeleteObject(setting, objectKey)
 }
 
 func measureStorageProvider(provider model.StorageProvider) (int64, error) {
-	switch provider.Type {
-	case model.StorageProviderTypeS3:
-		return measureS3Provider(provider)
-	case model.StorageProviderTypeLocal:
+	if provider.Type == model.StorageProviderTypeLocal {
 		return measureLocalStorage()
-	default:
-		return 0, errors.New("存储类型不支持")
 	}
-}
-
-// putS3Object 上传对象到 S3 兼容存储。
-func putS3Object(provider model.StorageProvider, objectKey string, contentType string, data []byte, payloadHash string) error {
-	request, err := newS3Request(http.MethodPut, provider, objectKey, bytes.NewReader(data), int64(len(data)), payloadHash)
+	setting, err := storageSettingsForProvider(provider, true)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	request.Header.Set("Content-Type", contentType)
-	response, err := SafeProxyHTTPClient().Do(request)
+	return storage.MeasureBucket(setting)
+}
+
+// storageProviderForResource 按写入时保存的 storage_locations 快照解析云资源 provider，不做 PublicURL 兜底。
+func storageProviderForResource(resource model.Resource) (model.StorageProvider, error) {
+	if resourceStoredLocally(resource.Provider) {
+		return localDiskProvider(model.PrivateStorageSetting{}), nil
+	}
+	if provider, ok := providerFromLocationID(resource.StorageSettingID); ok {
+		return provider, nil
+	}
+	settings, err := repository.GetSettings()
 	if err != nil {
-		return err
+		return model.StorageProvider{}, err
 	}
-	defer response.Body.Close()
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		body, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
-		return fmt.Errorf("对象存储上传失败: %s %s", response.Status, string(body))
+	storageSetting := normalizePrivateStorageSetting(settings.Private.Storage)
+	for _, provider := range storageSetting.Providers {
+		if !storageProviderConfigured(provider) {
+			continue
+		}
+		vendor := firstNonEmpty(provider.Vendor, provider.Type, provider.ID)
+		if provider.ID != resource.Provider && !strings.EqualFold(vendor, resource.Provider) {
+			continue
+		}
+		if resource.Endpoint != "" && provider.Endpoint != resource.Endpoint {
+			continue
+		}
+		if resource.Bucket != "" && provider.Bucket != resource.Bucket {
+			continue
+		}
+		return provider, nil
 	}
-	return nil
+	return model.StorageProvider{}, errors.New("资源存储位置不可用")
 }
 
-// getS3ObjectStream 从 S3 兼容存储流式读取对象。
-func getS3ObjectStream(provider model.StorageProvider, objectKey string, rangeHeader string) (storageObjectStream, error) {
-	request, err := newS3Request(http.MethodGet, provider, objectKey, nil, 0)
+func currentPrivateStorageSetting() (model.PrivateStorageSetting, error) {
+	settings, err := currentNormalizedSettings()
 	if err != nil {
-		return storageObjectStream{}, err
+		return model.PrivateStorageSetting{}, err
 	}
-	if strings.TrimSpace(rangeHeader) != "" {
-		request.Header.Set("Range", rangeHeader)
-	}
-	response, err := SafeProxyHTTPClient().Do(request)
-	if err != nil {
-		return storageObjectStream{}, err
-	}
-	if !storageDownloadStatus(response.StatusCode) {
-		_ = response.Body.Close()
-		return storageObjectStream{}, fmt.Errorf("对象读取失败: %s", response.Status)
-	}
-	return httpStorageObjectStream(response, true), nil
+	return settings.Private.Storage, nil
 }
 
-// deleteS3Object 从 S3 兼容存储删除对象。
-func deleteS3Object(provider model.StorageProvider, objectKey string) error {
-	request, err := newS3Request(http.MethodDelete, provider, objectKey, nil, 0)
-	if err != nil {
-		return err
-	}
-	response, err := SafeProxyHTTPClient().Do(request)
-	if err != nil {
-		return err
-	}
-	defer response.Body.Close()
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		body, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
-		return fmt.Errorf("对象存储删除失败: %s %s", response.Status, string(body))
-	}
-	return nil
-}
-
-// measureS3Provider 统计 S3 存储桶的总容量。
-func measureS3Provider(provider model.StorageProvider) (int64, error) {
-	if provider.Endpoint == "" || provider.Bucket == "" || provider.AccessKeyID == "" || provider.SecretAccessKey == "" {
-		return 0, errors.New("对象存储配置不完整")
-	}
-	var total int64
-	var token string
-	for {
-		query := url.Values{}
-		query.Set("list-type", "2")
-		if token != "" {
-			query.Set("continuation-token", token)
-		}
-		request, err := newS3RequestWithQuery(http.MethodGet, provider, "", query, nil, 0)
-		if err != nil {
-			return 0, err
-		}
-		response, err := SafeProxyHTTPClient().Do(request)
-		if err != nil {
-			return 0, err
-		}
-		body, readErr := io.ReadAll(io.LimitReader(response.Body, 32*1024*1024))
-		_ = response.Body.Close()
-		if readErr != nil {
-			return 0, readErr
-		}
-		if response.StatusCode < 200 || response.StatusCode >= 300 {
-			return 0, fmt.Errorf("对象存储容量统计失败: %s %s", response.Status, string(body))
-		}
-		var result listBucketResult
-		if err := xml.Unmarshal(body, &result); err != nil {
-			return 0, err
-		}
-		for _, item := range result.Contents {
-			total += item.Size
-		}
-		if !result.IsTruncated || strings.TrimSpace(result.NextContinuationToken) == "" {
-			return total, nil
-		}
-		token = result.NextContinuationToken
-	}
-}
-
-func newS3Request(method string, provider model.StorageProvider, objectKey string, body io.Reader, contentLength int64, payloadHashes ...string) (*http.Request, error) {
-	return newS3RequestWithQuery(method, provider, objectKey, nil, body, contentLength, payloadHashes...)
-}
-
-func newS3RequestWithQuery(method string, provider model.StorageProvider, objectKey string, query url.Values, body io.Reader, contentLength int64, payloadHashes ...string) (*http.Request, error) {
-	endpoint, err := url.Parse(strings.TrimRight(provider.Endpoint, "/"))
-	if err != nil {
-		return nil, err
-	}
-	escapedKey := strings.TrimLeft(objectKey, "/")
-	basePath := strings.TrimRight(endpoint.Path, "/")
-	pathStyle := provider.PathStyle || !provider.BucketInHost
-	if !pathStyle {
-		endpoint.Host = provider.Bucket + "." + endpoint.Host
-		endpoint.Path = basePath + "/" + escapedKey
-	} else {
-		endpoint.Path = basePath + "/" + provider.Bucket + "/" + escapedKey
-	}
-	endpoint.RawPath = strings.ReplaceAll(strings.ReplaceAll(url.QueryEscape(endpoint.Path), "+", "%20"), "%2F", "/")
-	if query != nil {
-		endpoint.RawQuery = strings.ReplaceAll(query.Encode(), "+", "%20")
-	}
-	request, err := http.NewRequest(method, endpoint.String(), body)
-	if err != nil {
-		return nil, err
-	}
-	if contentLength > 0 {
-		request.ContentLength = contentLength
-	}
-	payloadHash := "UNSIGNED-PAYLOAD"
-	if len(payloadHashes) > 0 {
-		payloadHash = payloadHashes[0]
-	}
-	signS3Request(request, provider, payloadHash)
-	return request, nil
-}
-
-func signS3Request(request *http.Request, provider model.StorageProvider, payloadHash string) {
-	nowTime := time.Now().UTC()
-	amzDate := nowTime.Format("20060102T150405Z")
-	dateStamp := nowTime.Format("20060102")
-	region := provider.Region
-	if region == "" {
-		region = "auto"
-	}
-	request.Header.Set("Host", request.URL.Host)
-	request.Header.Set("X-Amz-Date", amzDate)
-	request.Header.Set("X-Amz-Content-Sha256", payloadHash)
-	canonicalHeaders := "host:" + request.URL.Host + "\n" + "x-amz-content-sha256:" + payloadHash + "\n" + "x-amz-date:" + amzDate + "\n"
-	signedHeaders := "host;x-amz-content-sha256;x-amz-date"
-	if token := strings.TrimSpace(provider.SessionToken); token != "" {
-		request.Header.Set("X-Amz-Security-Token", token)
-		canonicalHeaders += "x-amz-security-token:" + token + "\n"
-		signedHeaders += ";x-amz-security-token"
-	}
-	canonicalURI := request.URL.EscapedPath()
-	canonicalRequest := request.Method + "\n" + canonicalURI + "\n" + request.URL.RawQuery + "\n" + canonicalHeaders + "\n" + signedHeaders + "\n" + payloadHash
-	scope := dateStamp + "/" + region + "/s3/aws4_request"
-	stringToSign := "AWS4-HMAC-SHA256\n" + amzDate + "\n" + scope + "\n" + sha256Hex([]byte(canonicalRequest))
-	signature := hex.EncodeToString(hmacSHA256(signingKey(provider.SecretAccessKey, dateStamp, region), []byte(stringToSign)))
-	request.Header.Set("Authorization", "AWS4-HMAC-SHA256 Credential="+provider.AccessKeyID+"/"+scope+", SignedHeaders="+signedHeaders+", Signature="+signature)
-}
-
-func signingKey(secret string, dateStamp string, region string) []byte {
-	kDate := hmacSHA256([]byte("AWS4"+secret), []byte(dateStamp))
-	kRegion := hmacSHA256(kDate, []byte(region))
-	kService := hmacSHA256(kRegion, []byte("s3"))
-	return hmacSHA256(kService, []byte("aws4_request"))
-}
-
-func hmacSHA256(key []byte, data []byte) []byte {
-	mac := hmac.New(sha256.New, key)
-	mac.Write(data)
-	return mac.Sum(nil)
-}
-
-func sha256Hex(data []byte) string {
-	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:])
-}
-
-func objectURL(provider model.StorageProvider, objectKey string) string {
-	if provider.PublicBaseURL == "" {
-		return ""
-	}
-	return strings.TrimRight(provider.PublicBaseURL, "/") + "/" + strings.TrimLeft(objectKey, "/")
-}
-
-func findStorageProviderForObject(object model.StorageObject, providers []model.StorageProvider) (model.StorageProvider, bool) {
-	if provider, ok := providerFromLocationID(object.LocationID); ok {
-		return provider, true
-	}
-	for _, provider := range providers {
-		if object.ProviderID != "" && provider.ID == object.ProviderID {
-			return provider, true
-		}
-		if object.Bucket != "" && provider.Bucket == object.Bucket {
-			if object.PublicURL == "" || provider.PublicBaseURL == "" || strings.HasPrefix(object.PublicURL, strings.TrimRight(provider.PublicBaseURL, "/")+"/") {
-				return provider, true
-			}
-		}
-	}
-	if object.ProviderID == localStorageProviderID {
-		return model.StorageProvider{ID: localStorageProviderID, Type: model.StorageProviderTypeLocal, Enabled: true}, true
-	}
-	return model.StorageProvider{}, false
-}
-
-type listBucketResult struct {
-	XMLName               xml.Name `xml:"ListBucketResult"`
-	IsTruncated           bool     `xml:"IsTruncated"`
-	NextContinuationToken string   `xml:"NextContinuationToken"`
-	Contents              []struct {
-		Size int64 `xml:"Size"`
-	} `xml:"Contents"`
+func allowPrivateProxyEnabled(storageSetting model.PrivateStorageSetting) bool {
+	return storageSetting.AllowPrivateProxy == nil || *storageSetting.AllowPrivateProxy
 }
 
 func extensionForContentType(contentType string) string {

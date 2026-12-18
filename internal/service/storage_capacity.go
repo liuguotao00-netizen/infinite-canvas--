@@ -185,7 +185,11 @@ func AdmitFileUpload(ctx context.Context, incomingBytes int64, generated bool) e
 	if skipped, _ := ctx.Value(admitSkipKey{}).(bool); skipped {
 		return nil
 	}
-	return withStorageQuota(func() error {
+	userID := ""
+	if user, ok := UserFromContext(ctx); ok {
+		userID = user.ID
+	}
+	return withStorageQuota(userID, func() error {
 		return admitFileUploadLocked(ctx, incomingBytes, generated)
 	})
 }

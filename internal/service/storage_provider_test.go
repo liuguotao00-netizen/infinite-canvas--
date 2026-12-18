@@ -37,8 +37,8 @@ func TestStorageProviderConfigured(t *testing.T) {
 	s3 := normalizeStorageProvider(model.StorageProvider{
 		Type: model.StorageProviderTypeS3, Endpoint: "https://s3.example.com",
 	})
-	if s3.PathPrefix != "canvas" {
-		t.Fatalf("S3 default path prefix = %q, want canvas", s3.PathPrefix)
+	if s3.PathPrefix != "mfncanvas" {
+		t.Fatalf("S3 default path prefix = %q, want mfncanvas", s3.PathPrefix)
 	}
 	if storageProviderConfigured(model.StorageProvider{
 		Type: model.StorageProviderTypeS3, Endpoint: "https://s3.example.com",
