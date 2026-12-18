@@ -1,6 +1,5 @@
 import { registerPlugin } from "../plugin-registry";
 import type { AssetSourceProvider, PluginHostContext, RegisteredPlugin } from "../plugin-types";
-import { isPluginEffectivelyEnabled } from "@/stores/use-plugin-store";
 import { getActiveUserScope } from "@/lib/user-scope";
 
 export const EAGLE_PLUGIN_ID = "eagle-asset-connector";
@@ -118,13 +117,14 @@ export const eagleAssetPlugin: RegisteredPlugin = {
 export function createEagleAssetSource(baseUrl = EAGLE_DEFAULT_BASE_URL): AssetSourceProvider {
     const scope = getActiveUserScope();
     let pending: Promise<AssetSourceProvider> | undefined;
-    const assertEnabled = () => {
+    const assertEnabled = async () => {
         if (scope !== getActiveUserScope()) throw new DOMException("素材所属账号已切换", "AbortError");
+        const { isPluginEffectivelyEnabled } = await import("@/stores/use-plugin-store");
         if (!isPluginEffectivelyEnabled(EAGLE_PLUGIN_ID)) throw new Error("Eagle 插件未启用");
     };
     const load = async (signal?: AbortSignal) => {
         signal?.throwIfAborted();
-        assertEnabled();
+        await assertEnabled();
         pending ??= import("./eagle-runtime")
             .then((module) => module.createEagleAssetSource(baseUrl, assertEnabled))
             .catch((error) => {
@@ -133,7 +133,7 @@ export function createEagleAssetSource(baseUrl = EAGLE_DEFAULT_BASE_URL): AssetS
             });
         const provider = await pending;
         signal?.throwIfAborted();
-        assertEnabled();
+        await assertEnabled();
         return provider;
     };
     return {

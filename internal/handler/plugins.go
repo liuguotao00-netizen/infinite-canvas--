@@ -34,5 +34,5 @@ func AdminSetPluginAvailability(w http.ResponseWriter, r *http.Request, pluginID
 		FailError(w, err)
 		return
 	}
-	OK(w, map[string]any{"state": state})
+	OK(w, adminPluginStateResponse{State: state})
 }

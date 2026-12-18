@@ -1,12 +1,13 @@
+import { requestResponse } from "@/services/api/request";
 import { nanoid } from "nanoid";
 
 import { addEagleItem, createEagleFolder, downloadEagleItem, eagleItemFileUrl, eagleItemThumbnailUrl, getEagleLibrary, listEagleItems, type EagleFolder, type EagleItem } from "@/services/api/eagle";
 import { getMediaBlob, uploadMediaFile } from "@/services/file-storage";
 import { imageToDataUrl, uploadImage } from "@/services/image-storage";
-import type { Asset } from "@/stores/use-asset-store";
+import type { Asset } from "@/types/asset";
 import type { AssetSourceProvider, ExternalAssetItem } from "../plugin-types";
 
-export function createEagleAssetSource(baseUrl: string, assertEnabled: () => void): AssetSourceProvider {
+export function createEagleAssetSource(baseUrl: string, assertEnabled: () => void | Promise<void>): AssetSourceProvider {
     let folderCache: EagleFolder[] | null = null;
 
     const getFolders = async (signal?: AbortSignal) => {
@@ -33,11 +34,11 @@ export function createEagleAssetSource(baseUrl: string, assertEnabled: () => voi
     };
 }
 
-async function importEagleAsset(item: ExternalAssetItem, baseUrl: string, signal: AbortSignal | undefined, assertEnabled: () => void): Promise<Asset> {
+async function importEagleAsset(item: ExternalAssetItem, baseUrl: string, signal: AbortSignal | undefined, assertEnabled: () => void | Promise<void>): Promise<Asset> {
     const kind = item.kind;
     if (kind === "text" || kind === "entity" || kind === "model") throw new Error("当前 Eagle 导入暂不支持文本、模型或实体素材");
     const blob = await downloadEagleItem(item.id, baseUrl, signal);
-    assertEnabled();
+    await assertEnabled();
     const now = new Date().toISOString();
     const metadata = {
         source: "eagle",
@@ -99,11 +100,11 @@ async function importEagleAsset(item: ExternalAssetItem, baseUrl: string, signal
 
 type EagleWritableAsset = Extract<Asset, { kind: "image" | "video" | "audio" }>;
 
-async function uploadEagleAsset(asset: Asset, baseUrl: string, folderId: string | undefined, signal: AbortSignal | undefined, assertEnabled: () => void): Promise<ExternalAssetItem> {
+async function uploadEagleAsset(asset: Asset, baseUrl: string, folderId: string | undefined, signal: AbortSignal | undefined, assertEnabled: () => void | Promise<void>): Promise<ExternalAssetItem> {
     if (!isEagleWritableAsset(asset)) throw new Error("当前仅支持将图片、视频或音频写回 Eagle");
     const dataUrl = await assetToDataUrl(asset, signal);
     signal?.throwIfAborted();
-    assertEnabled();
+    await assertEnabled();
     const result = await addEagleItem(
         baseUrl,
         {
@@ -131,7 +132,7 @@ async function assetToDataUrl(asset: EagleWritableAsset, signal?: AbortSignal) {
     const url = asset.data.url;
     if (!url) throw new Error("生成结果没有可写入 Eagle 的媒体地址");
     if (url.startsWith("data:")) return url;
-    const response = await fetch(url, { credentials: "include", signal });
+    const response = await requestResponse(url, { credentials: "include", signal });
     if (!response.ok) throw new Error("读取生成媒体失败，无法写入 Eagle");
     return fileToDataUrl(withMimeType(await response.blob(), asset.data.mimeType), signal);
 }
@@ -159,12 +160,12 @@ function extensionFromMime(mimeType: string, fallback: string) {
 function withMimeType(blob: Blob, mimeType: string) {
     return mimeType && blob.type !== mimeType ? blob.slice(0, blob.size, mimeType) : blob;
 }
-async function uploadEagleFile(file: File, baseUrl: string, folderId: string | undefined, signal: AbortSignal | undefined, assertEnabled: () => void): Promise<ExternalAssetItem> {
+async function uploadEagleFile(file: File, baseUrl: string, folderId: string | undefined, signal: AbortSignal | undefined, assertEnabled: () => void | Promise<void>): Promise<ExternalAssetItem> {
     if (file.size > 96 * 1024 * 1024) throw new Error("单个文件不能超过 96 MB");
     if (!isEagleMediaType(file.type)) throw new Error("Eagle 写入目前支持图片、视频和音频文件");
     const dataUrl = await fileToDataUrl(file, signal);
     signal?.throwIfAborted();
-    assertEnabled();
+    await assertEnabled();
     const result = await addEagleItem(
         baseUrl,
         {

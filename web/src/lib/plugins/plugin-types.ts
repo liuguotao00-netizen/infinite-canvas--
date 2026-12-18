@@ -1,4 +1,4 @@
-import type { Asset } from "@/stores/use-asset-store";
+import type { Asset } from "@/types/asset";
 
 export const PLUGIN_API_VERSION = "yingce.plugin/v2";
 

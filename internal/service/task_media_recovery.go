@@ -397,7 +397,7 @@ func AdminRecoverTaskMedia(actor model.AuthUser, logID, refundedBilling string) 
 	if err := requireAdminAuth(actor); err != nil {
 		return nil, err
 	}
-	logItem, err := repository.GetAICallLog(strings.TrimSpace(logID))
+	logItem, err := repository.GetAPICallLog(strings.TrimSpace(logID))
 	if err != nil {
 		return nil, err
 	}

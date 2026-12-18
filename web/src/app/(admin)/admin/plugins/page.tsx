@@ -1,6 +1,6 @@
 "use client";
 
-import { CloudUploadOutlined, CopyOutlined, ReloadOutlined } from "@ant-design/icons";
+import { CloudUploadOutlined, CopyOutlined, ReloadOutlined, SearchOutlined } from "@ant-design/icons";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { App, Button, Card, Input, Select, Space, Switch, Table, Tag, Tooltip, Typography, Upload } from "antd";
 import type { ColumnsType } from "antd/es/table";
@@ -238,7 +238,7 @@ export default function AdminPluginsPage() {
         <main className="space-y-4 p-3 md:p-6">
             <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
-                    <h1 className="text-lg font-semibold">插件管理</h1>
+                    <Typography.Title level={4} className="!mb-0">插件管理</Typography.Title>
                     <p className="mt-1 text-sm text-[var(--ant-color-text-secondary)]">
                         管理平台插件开放状态、上传自定义协议/支付包。                        声明式请求协议见
                         <Link to="/admin/request-protocols" className="mx-1">
@@ -248,9 +248,9 @@ export default function AdminPluginsPage() {
                     </p>
                 </div>
                 <Space wrap>
-                    <Button icon={<ReloadOutlined />} onClick={reload} loading={query.isFetching}>
-                        刷新
-                    </Button>
+                    <Tooltip title="刷新">
+                        <Button icon={<ReloadOutlined />} onClick={reload} loading={query.isFetching} aria-label="刷新" />
+                    </Tooltip>
                     <Upload
                         accept=".zip,.yingce-plugin"
                         showUploadList={false}
@@ -277,9 +277,9 @@ export default function AdminPluginsPage() {
                 </Space>
             </div>
 
-            <Card size="small">
+            <Card variant="borderless">
                 <Space wrap className="mb-3 w-full">
-                    <Input.Search allowClear placeholder="搜索名称、ID、作者" style={{ width: 280 }} value={keyword} onChange={(e) => setKeyword(e.target.value)} />
+                    <Input.Search allowClear enterButton={<SearchOutlined />} placeholder="搜索名称、ID、作者" style={{ width: 300 }} value={keyword} onChange={(e) => setKeyword(e.target.value)} />
                     <Select style={{ width: 160 }} options={kindOptions} value={kind} onChange={setKind} />
                     <Typography.Text type="secondary">共 {filtered.length} 项</Typography.Text>
                 </Space>

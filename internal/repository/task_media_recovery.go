@@ -57,6 +57,7 @@ func RequeueTaskMediaRecovery(task *model.Task, encrypted string) error {
 	if result.RowsAffected != 1 {
 		return ErrTaskStateConflict
 	}
+	_ = recomputeTaskStorageBytes(db, task.ID)
 	return nil
 }
 

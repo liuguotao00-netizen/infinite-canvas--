@@ -1,6 +1,6 @@
-import { AUTH_TOKEN_KEY } from "@/services/api/auth";
-import { useUserStore } from "@/stores/use-user-store";
 
+import { requestResponse } from "@/services/api/request";
+import { readAccessToken } from "@/lib/auth-token";
 export type EagleFolder = {
     id: string;
     name: string;
@@ -42,7 +42,7 @@ type ApiEnvelope<T> = { code?: number; data?: T; msg?: string };
 
 function authHeaders(extra?: HeadersInit) {
     const headers = new Headers(extra);
-    const token = useUserStore.getState().token || (typeof localStorage !== "undefined" ? localStorage.getItem(AUTH_TOKEN_KEY) : "") || "";
+    const token = readAccessToken();
     if (token) headers.set("Authorization", `Bearer ${token}`);
     return headers;
 }
@@ -50,7 +50,7 @@ function authHeaders(extra?: HeadersInit) {
 async function eagleJson<T>(path: string, init: RequestInit = {}) {
     const headers = authHeaders(init.headers);
     if (init.body && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
-    const response = await fetch(path, { ...init, headers });
+    const response = await requestResponse(path, { ...init, headers });
     let payload: ApiEnvelope<T> = {};
     try {
         payload = (await response.json()) as ApiEnvelope<T>;
@@ -84,7 +84,7 @@ export function eagleItemFileUrl(itemId: string, baseUrl: string) {
 }
 
 export async function downloadEagleItem(itemId: string, baseUrl: string, signal?: AbortSignal) {
-    const response = await fetch(eagleItemFileUrl(itemId, baseUrl), { headers: authHeaders(), signal });
+    const response = await requestResponse(eagleItemFileUrl(itemId, baseUrl), { headers: authHeaders(), signal });
     if (!response.ok) {
         let message = "读取 Eagle 素材失败";
         try {
