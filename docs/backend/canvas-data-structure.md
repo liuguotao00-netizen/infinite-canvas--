@@ -9,7 +9,7 @@ description: 画布本地存储、节点结构、媒体文件与清理机制
 
 ## 当前存储位置
 
-当前画布项目主要保存在浏览器本地（IndexedDB 库名 `mfncanvas`）。**硬切为账号隔离**（`scope` 为用户 ID 或 `guest`；团队预留读 `workspaceTeamId`，未接入前恒空）。不迁移旧键。
+当前画布项目主要保存在浏览器本地（IndexedDB 库名 `mfncanvas`）。**硬切为账号隔离**（`scope` 为用户 ID 或 `guest`；`/teams/:teamId/...` 下为 `userId:team:teamId`）。不迁移旧键。
 
 - 画布 / 素材 / 插件等 Zustand 状态：`storeName=app_state`，经 `localForageStorageForScope`，键形如 `mfncanvas:canvas_store:user:<scope>`。
 - 图片 Blob：`storeName=image_files`，键形如 `image:<scope>:<nanoid>`（亦作云端上传幂等键）。
@@ -54,7 +54,7 @@ type CanvasProject = {
 
 ## 远端同步合同（L3）
 
-登录后由 `user-data-sync` 建立会话：`GET /api/v1/user-data/snapshot` 建基线；编辑入 scoped journal；`saveRemoteUserDataNow` 顺序为媒体 ensure → 素材 upsert → `POST /api/v1/canvas/projects/:id/operations`（细粒度 ops + revision）。租约见 `edit-lease` / `sync-status`。硬切后已移除整包 `POST /canvas/projects` 与 `/sync`，只认 `/operations`。
+登录后由 `user-data-sync` 建立会话：`GET /api/v1/user-data/snapshot` 建基线；之后打开/刷新走 `GET /api/v1/canvas-projects/:id`（ETag/304；团队页改写为 `/api/v1/teams/:teamId/workspace/canvas-projects/:id`，ownerKey=`t:{teamId}`）。编辑入 scoped journal；`saveRemoteUserDataNow` 顺序为媒体 ensure → 素材 upsert → `PATCH .../operations`（叶子 ops 应用到服务端投影 + 行 CAS）。`create_canvas.patch` 仅白名单字段，不含 createdAt/updatedAt。租约 `edit-lease` 必须 acquire/renew/release 且凭据命中；实时通道同源 Origin，房间键 `ownerKey+canvasId`。团队历史快照未做。旧 `/api/v1/canvas/projects/...` 已硬切移除。
 
 ## 节点结构
 

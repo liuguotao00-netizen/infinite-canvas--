@@ -29,7 +29,7 @@ description: 当前后端主要数据表与字段说明
 - **`tasks`**、**`route_attempts`**、**`task_logs`**、**`task_text_deltas`**（统一运行态：图/视/音/文）
 - `billing_orders`、`payment_orders`、`payment_notifications`、`payment_provider_configs`、`payment_reconciliation_runs`、`payment_reconciliation_items`
 - `video_generation_logs`、`image_generation_logs`（创作台成果历史，非轮询表）
-- `canvas_projects`、`canvas_edit_leases`、`canvas_mutation_receipts`、`user_configs`、`assets`、`asset_folders`、`official_assets`
+- `canvas_projects`、`canvas_edit_leases`、`canvas_mutation_receipts`、`canvas_shares`、`user_configs`、`assets`、`asset_folders`、`official_assets`
 - **`resources`**（媒体真相源）及存储/配额相关表（遗留 `storage_objects` 表若仍存在于库中则忽略，代码已不再迁移/读写）
 - `comfy_bridges`、`comfy_bridge_requests`
 - `prompts`、`prompt_categories`、`agent_skills`、`agent_skill_files`、`creative_workflows`
@@ -77,7 +77,7 @@ description: 当前后端主要数据表与字段说明
 
 ### assets
 
-用户素材目录（个人库）。完整客户端 Asset JSON 在 `payload`。回收站是 `status=archived`，不是独立表。生成任务成功时由后端 `registerGenerationAssets` 写入 `generation_`+sha256 行。
+用户素材目录（个人库）。完整客户端 Asset JSON 在 `payload`。回收站是 `status=archived`，不是独立表。生成任务成功后由前端 `addGenerationAsset` 写入 `generation_`+sha256 行；后端 `registerGenerationAssets` 只在媒体恢复路径补登。
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
@@ -119,12 +119,28 @@ description: 当前后端主要数据表与字段说明
 | `kind` | string | image / video / audio / file 等 |
 | `status` | string | pending / ready / failed / deleted |
 | `provider` | string | local 或云厂商 |
+| `endpoint` / `bucket` | string | 写入时的对象存储位置 |
+| `storage_setting_id` | string | 写入时的 `storage_locations` 快照 ID；云资源读取/删除/预签名按它解析凭据 |
 | `object_key` | string | 对象路径 |
-| `public_url` | string | 可选公开 URL |
 | `mime_type` | string | MIME |
 | `size` | number | 字节数（配额） |
 | `upload_key` | string\|null | 幂等键（`X-Idempotency-Key`） |
 | `created_at` / `updated_at` | time | 时间戳 |
+
+### storage_locations
+
+平台对象存储位置快照与连接测试凭证。按 `scope + owner_id + provider + location_digest` 唯一；`value_json` 里的访问密钥与 Session Token 以 `enc:v1:` 加密保存。
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `id` | string | 主键 |
+| `scope` / `owner_id` | string | 当前为 `platform` / 空 |
+| `provider` | string | 云厂商 |
+| `location_digest` | string | 位置摘要（厂商/Endpoint/Bucket/Region/PathStyle/PathPrefix） |
+| `value_json` | text | 加密后的 provider 配置快照 |
+| `tested_digest` / `tested_at` | string | 连接测试通过时的测试摘要与时间；保存配置前要求与当前 provider 测试摘要一致 |
+| `active` | boolean | 是否为激活快照 |
+| `created_at` / `updated_at` | string | 时间戳 |
 
 ### storage_objects（已下线）
 
@@ -188,7 +204,7 @@ description: 当前后端主要数据表与字段说明
 
 ### agent_skill_files
 
-系统预设 Skill 的附属目录和文本文件表。根 `SKILL.md` 不在本表重复保存，仍以 `agent_skills.content` 为唯一内容来源。
+系统预设 Skill 的附属目录和文件表。根 `SKILL.md` 不在本表重复保存，仍以 `agent_skills.content` 为唯一内容来源。
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
@@ -318,11 +334,11 @@ Bridge 持久化请求队列表。普通执行请求由服务端按设备分配�
 ### canvas_projects
 
 画布项目表。一条画布项目对应一行，完整项目 JSON 保存在 `project_data`，包含节点、连线、聊天会话、画布设置和视口；不拆节点表。  
-**写入真相路径**：`POST /api/v1/canvas/projects/:id/operations`（journal ops + `baseRevision`）；旧整包 `POST /canvas/projects` 与 `/sync` 已硬切移除。
+**写入真相路径**：`PATCH /api/v1/canvas-projects/:id/operations`（个人）或 `PATCH /api/v1/teams/:teamId/workspace/canvas-projects/:id/operations`（团队，`user_id=t:{teamId}`）。journal ops 先 TryCreate 回执再 Finalize；应用行投影；行 CAS。旧 `/api/v1/canvas/projects/...` 已硬切移除。
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
-| `user_id` | string | 所属用户，与 `id` 组成主键 |
+| `user_id` | string | 归属键：个人为用户 ID，团队为 `t:{teamId}`，与 `id` 组成主键 |
 | `id` | string | 画布项目 ID |
 | `project_data` | text | 完整 `CanvasProject` JSON |
 | `revision` | int64 | 云端版本；ops 冲突检测用，默认 `1` |
@@ -358,6 +374,19 @@ ops `mutationId` 幂等回执；相同 mutation 重放返回缓存结果，不�
 | `revision` | int64 | 落库后 revision |
 | `created_at` | time | 创建时间 |
 
+### canvas_shares
+
+画布公开分享。同一用户同一画布最多一条；令牌只存哈希与密文。
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `id` | string | 主键 |
+| `user_id` / `project_id` | string | 所属用户与画布，唯一 |
+| `token_hash` | string | 分享令牌 SHA-256，唯一 |
+| `token_cipher` | text | 加密后的分享令牌，供所有者再次复制链接 |
+| `enabled` | bool | 是否公开 |
+| `expires_at` | time | 过期时间，空表示长期有效 |
+| `created_at` / `updated_at` | time | 创建与更新时间 |
 
 ### settings
 

@@ -27,7 +27,6 @@ description: settings 表中 public 和 private 配置结构说明
     "codexCli": false,
     "videoGenerateAudio": true,
     "canvasImageCount": "1",
-    "nodeRegenerateBehavior": "new-node",
     "systemPrompt": "",
     "systemPrompts": {
       "image": "",
@@ -64,7 +63,6 @@ description: settings 表中 public 和 private 配置结构说明
 | `codexCli` | bool | 云端是否默认开启 Codex CLI 兼容 |
 | `videoGenerateAudio` | bool | 云端视频是否默认生成同步音频 |
 | `canvasImageCount` | string | 云端画布默认生图张数，1–15 |
-| `nodeRegenerateBehavior` | string | 云端节点再生成：`new-node` 新建衍生 / `overwrite` 覆盖当前 |
 | `systemPrompt` / `systemPrompts` | string / object | 系统提示词（总览与分能力） |
 
 渠道内模型的协议、能力合同与价档在管理端 **模型管理**（`channel_models`、`channel_model_price_tiers`）维护。`channels[].models` 仅为该渠道已启用模型 key 的反规范化缓存，真相源是 `channel_models`。

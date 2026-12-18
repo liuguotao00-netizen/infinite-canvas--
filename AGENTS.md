@@ -33,7 +33,7 @@
 
 ## 前端规范
 
-- 前端使用 Next.js App Router、React、TypeScript、Ant Design、Tailwind、Zustand。
+- 前端使用  viteApp Router、React、TypeScript、Ant Design、Tailwind、Zustand。
 - 编写 Ant Design 相关代码时，参考 https://ant.design/llms-full.txt 理解组件 API、示例和设计规范，并优先结合项目当前 antd 版本与既有写法。
 - API 请求统一放在 `web/src/services/api/`。
 - 全局或跨页面状态优先放在 `web/src/stores/`。
@@ -87,22 +87,5 @@
 - 提交完成后，给当前提交打最新版本号对应的 tag，例如 `v0.0.5`。
 - 发版本流程中不要执行编译、测试或构建，除非用户明确要求。
 
-## 生成合同（长期方向）
 
-对标影策时只学合同与切法，不整文件搬页、不合 `internal/app`。**例外：Resource 媒体持久化按影策同构迁入**（`model.Resource`、`resource:{id}`、`/api/resources/{id}/file`、无 OSS 默认本机落盘）。
-
-- **准入单入口**：图片/视频尺寸与画幅写回只在 `ValidateTaskCapability` → `admit*TaskInput` / `Validate*`。选模 `resolveSystemChannelModelSelection` 可填空默认值、可用计价意图匹配价档，但不得把 `ApplyFixedVideoResolution` / `ApplyAutoDLVideoScreenSpec` 写回执行 config。
-- **媒体读模型**：公开任务用 `TaskSummary` / `GenerationTask`；展示只读 `resultJson.media[]`；`outputs` 仅为指针（`providerArtifactRef` / `materializedAssetId`）。禁止读任务根上的 `url` / `image_urls` / `video_id`，禁止用 `images`/`video`/`audio` 作备用读路径。生成素材由前端 `addGenerationAsset` 主写 `generation_${sha256(materialize:taskId:index)}`；后端 `registerGenerationAssets` 只在媒体恢复路径补登，公开 API 不盖 `materializedAssetId`。
-- **Resource 落盘**：生成结果经 `StoreGeneratedResource` 写成 `resource:{id}`；无对象存储时 `provider=local` 写 `data/resources`。新媒体只认 `resource:`；生成入参由服务端签发 PurposeProvider 签名 URL（`/api/public/resources/...`）。不做匿名上传。
-- **generationSpec**：坏或缺失禁止生成；不从扁平 metadata 迁回。
-- **壳与包**：工作台/画布按影策切法拆我们自己的文件；不换影策 `WorkbenchPage` / `pages/*`，不合并 `generation`+`service`。
-- **KEEP**：`QUALITY_ALIASES`、协议 unwrap `task_id`、canvas `errorDetails`、Comfy FieldName、`seconds`/`videoSeconds` 字段名。
-
-## 项目注意事项
-
-- 未登录时画布项目和“我的素材”保存在浏览器本地；登录且账号同步可用时会同步保存到账号/云端，文档中不要忽略未登录本地保存场景。
-- AI 创作须登录；云端渠道登录后默认可用。本地直连由用户级 `allowCustomChannel` 控制（管理员也不豁免），Key 可存浏览器但请求经后端代理；有权限时云端与本地模型同池选用并按选中渠道分流，不要再做全局 channelMode 互斥或模式分段器；涉及安全说明时要写清楚。
-- 未登录可浏览画布卡片列表，进入画布详情与打开设置须登录（未登录点进仅 toast，不自动跳登录页）。
-- 登录 / 本地直连权限相关提示文案统一：前端用 `web/src/lib/auth-gate.ts` 的 `LOGIN_REQUIRED_MESSAGE` / `LOCAL_CHANNEL_DENIED_MESSAGE` / `CLOUD_CONFIG_MANAGED_MESSAGE` 与门禁函数；后端用 `service/auth_messages.go` 的 `MsgLoginRequired` / `MsgLocalChannelDenied`。不要在业务文件里再写散落的同义文案。
-- 云端默认模型、生成开关、画布默认张数与节点再生成行为只在管理端公开配置维护；纯云端用户不展示「AI 与偏好」。有本地直连权限则固定本地模式（无云端/本地切换）。工作台/画布仍可在开放池选模；remote 下云端字段由 `resolveEffectiveConfig` 强制取后台值。
 - Docker 静态资源路径目前仍是待办项，文档中不要过度承诺生产部署已经完全验证。
