@@ -288,6 +288,39 @@ func GetResource(id string) (model.Resource, error) {
 	return resource, err
 }
 
+func ResourcesForUserIDs(userID string, ids []string) ([]model.Resource, error) {
+	return ResourcesForUserIDsTx(nil, userID, ids)
+}
+
+func ResourcesForUserIDsTx(tx *gorm.DB, userID string, ids []string) ([]model.Resource, error) {
+	cleaned := make([]string, 0, len(ids))
+	seen := map[string]struct{}{}
+	for _, id := range ids {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if _, exists := seen[id]; exists {
+			continue
+		}
+		seen[id] = struct{}{}
+		cleaned = append(cleaned, id)
+	}
+	if len(cleaned) == 0 {
+		return nil, nil
+	}
+	if tx == nil {
+		db, err := DB()
+		if err != nil {
+			return nil, err
+		}
+		tx = db
+	}
+	var items []model.Resource
+	err := tx.Where("user_id = ? AND id IN ?", userID, cleaned).Find(&items).Error
+	return items, err
+}
+
 // GetResourceForUser 按用户取资源。
 func GetResourceForUser(userID, id string) (model.Resource, error) {
 	db, err := DB()

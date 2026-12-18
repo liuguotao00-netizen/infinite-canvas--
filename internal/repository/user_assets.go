@@ -64,6 +64,27 @@ func ListAssetRevisions(userID string) ([]model.AssetRevision, error) {
 
 var ErrAssetNotFound = errors.New("素材不存在")
 
+func AssetsForUserIDs(userID string, ids []string) ([]model.Asset, error) {
+	return AssetsForUserIDsTx(nil, userID, ids)
+}
+
+func AssetsForUserIDsTx(tx *gorm.DB, userID string, ids []string) ([]model.Asset, error) {
+	ids = uniqueTrimmedValues(ids...)
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	if tx == nil {
+		db, err := DB()
+		if err != nil {
+			return nil, err
+		}
+		tx = db
+	}
+	var items []model.Asset
+	err := tx.Where("user_id = ? AND id IN ?", userID, ids).Find(&items).Error
+	return items, err
+}
+
 func GetAsset(userID, id string) (*model.Asset, error) {
 	db, err := DB()
 	if err != nil {
@@ -108,8 +129,19 @@ func CountAssets(userID string) (int64, error) {
 	return count, err
 }
 
+func queryDB(tx *gorm.DB) (*gorm.DB, error) {
+	if tx != nil {
+		return tx, nil
+	}
+	return DB()
+}
+
 func SumAssetPayloadBytes(userID string) (int64, error) {
-	db, err := DB()
+	return SumAssetPayloadBytesTx(nil, userID)
+}
+
+func SumAssetPayloadBytesTx(tx *gorm.DB, userID string) (int64, error) {
+	db, err := queryDB(tx)
 	if err != nil {
 		return 0, err
 	}
@@ -119,7 +151,11 @@ func SumAssetPayloadBytes(userID string) (int64, error) {
 }
 
 func SumCanvasProjectDataBytes(userID string) (int64, error) {
-	db, err := DB()
+	return SumCanvasProjectDataBytesTx(nil, userID)
+}
+
+func SumCanvasProjectDataBytesTx(tx *gorm.DB, userID string) (int64, error) {
+	db, err := queryDB(tx)
 	if err != nil {
 		return 0, err
 	}
@@ -129,7 +165,11 @@ func SumCanvasProjectDataBytes(userID string) (int64, error) {
 }
 
 func CountCanvasProjects(userID string) (int64, error) {
-	db, err := DB()
+	return CountCanvasProjectsTx(nil, userID)
+}
+
+func CountCanvasProjectsTx(tx *gorm.DB, userID string) (int64, error) {
+	db, err := queryDB(tx)
 	if err != nil {
 		return 0, err
 	}

@@ -48,47 +48,23 @@ func verifyPublicResourceSignature(resourceID, variant, expires, signature strin
 	return nil
 }
 
-func providerAccessURLTTL() time.Duration {
-	seconds := requireRuntimePolicy().Storage.ProviderAccessURLTTLSeconds
-	if seconds < 300 {
-		seconds = DefaultRuntimePolicy().Storage.ProviderAccessURLTTLSeconds
-	}
-	return time.Duration(seconds) * time.Second
-}
-
 func publicResourceBaseURL() (*url.URL, error) {
-	raw := strings.TrimSpace(os.Getenv("CANVAS_PUBLIC_BASE_URL"))
-	if raw == "" {
-		if settings, err := repository.GetSettings(); err == nil {
-			raw = strings.TrimSpace(settings.Private.Storage.ServerPublicBaseURL)
-		}
+	raw := ""
+	if settings, err := repository.GetSettings(); err == nil {
+		raw = strings.TrimSpace(settings.Private.Storage.ServerPublicBaseURL)
 	}
 	if raw == "" {
-		return nil, errors.New("服务器尚未配置公网访问地址（CANVAS_PUBLIC_BASE_URL 或 serverPublicBaseUrl）")
+		raw = strings.TrimSpace(os.Getenv("CANVAS_PUBLIC_BASE_URL"))
+	}
+	if raw == "" {
+		return nil, errors.New("服务器本地存储尚未配置服务器访问地址，请设置 CANVAS_PUBLIC_BASE_URL 或在存储设置中配置站点根地址")
 	}
 	parsed, err := url.Parse(raw)
 	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
-		return nil, errors.New("公网访问地址无效")
+		return nil, errors.New("服务器访问地址无效")
 	}
 	parsed.Path = strings.TrimRight(parsed.Path, "/")
 	return parsed, nil
-}
-
-// SignedProviderResourceURL 为供应商签发绝对 URL（PurposeProvider）。
-func SignedProviderResourceURL(resourceID string) (string, error) {
-	expires := strconv.FormatInt(time.Now().UTC().Add(providerAccessURLTTL()).Unix(), 10)
-	signature := signPublicResource(resourceID, publicResourceVariantOriginal, expires)
-	rel := &url.URL{Path: "/api/public/resources/" + url.PathEscape(resourceID) + "/file"}
-	q := rel.Query()
-	q.Set("expires", expires)
-	q.Set("signature", signature)
-	q.Set("variant", publicResourceVariantOriginal)
-	rel.RawQuery = q.Encode()
-	base, err := publicResourceBaseURL()
-	if err != nil {
-		return "", err
-	}
-	return base.ResolveReference(rel).String(), nil
 }
 
 // GetPublicReadyResource 校验签名后返回就绪资源。

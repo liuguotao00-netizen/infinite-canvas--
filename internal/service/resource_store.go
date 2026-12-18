@@ -10,7 +10,6 @@ import (
 	_ "image/gif"
 	_ "image/jpeg"
 	_ "image/png"
-	"io"
 	"net/http"
 	"path"
 	"strings"
@@ -155,17 +154,19 @@ func storeResourceBytes(userID, kind, fileName, mimeType string, data []byte, wi
 	resource.ObjectKey = localResourceObjectKey(userID, kind, fileName, mimeType, now)
 
 	var cloudProvider model.StorageProvider
+	var cloudLocationID string
 	useOSS := false
 	if HasAdminStorageProvider(storage) {
 		if provider, selectErr := selectCloudStorageProvider(storage); selectErr == nil {
-			cloudProvider = provider
-			useOSS = true
-			resource.Provider = firstNonEmpty(provider.Vendor, provider.Type, provider.ID)
-			resource.Endpoint = provider.Endpoint
-			resource.Bucket = provider.Bucket
-			resource.ObjectKey = strings.Trim(strings.Trim(provider.PathPrefix, "/")+"/"+userID+"/"+kind+"/"+now.Format("2006/01/02")+"/"+resource.ID+extensionForContentType(mimeType), "/")
-			if location, _ := upsertPlatformStorageLocation(provider); location != nil {
+			if location, locErr := upsertPlatformStorageLocation(provider); locErr == nil && location != nil {
+				cloudProvider = provider
+				cloudLocationID = location.ID
+				useOSS = true
+				resource.Provider = firstNonEmpty(provider.Vendor, provider.Type, provider.ID)
+				resource.Endpoint = provider.Endpoint
+				resource.Bucket = provider.Bucket
 				resource.StorageSettingID = location.ID
+				resource.ObjectKey = strings.Trim(strings.Trim(provider.PathPrefix, "/")+"/"+userID+"/"+kind+"/"+now.Format("2006/01/02")+"/"+resource.ID+extensionForContentType(mimeType), "/")
 			}
 		}
 	}
@@ -185,19 +186,16 @@ func storeResourceBytes(userID, kind, fileName, mimeType string, data []byte, wi
 			if budgetErr := ensureLocalOffloadBudget(storage, int64(len(data))); budgetErr == nil {
 				localKey := localResourceObjectKey(userID, kind, fileName, mimeType, now)
 				if localErr := putLocalObject(localKey, data); localErr == nil {
-					locationID := resource.StorageSettingID
 					resource.Provider = "local"
 					resource.Endpoint = ""
 					resource.Bucket = ""
 					resource.StorageSettingID = ""
 					resource.ObjectKey = localKey
-					resource.PublicURL = ""
 					writeErr = nil
-					_ = EnqueueResourceOffload(resource.ID, userID, localKey, cloudProvider.ID, locationID, cloudProvider.Endpoint, cloudProvider.Bucket, targetKey, int64(len(data)))
+					_ = EnqueueResourceOffload(resource.ID, userID, localKey, cloudProvider.ID, cloudLocationID, cloudProvider.Endpoint, cloudProvider.Bucket, targetKey, int64(len(data)))
 				}
 			}
 		} else {
-			resource.PublicURL = objectURL(cloudProvider, targetKey)
 			resource.ETag = payloadHash
 		}
 	} else {
@@ -311,58 +309,26 @@ func OpenResourceFile(resource model.Resource, variant, rangeHeader string) (sto
 
 // OpenResourceRange 打开资源字节流（本机或对象存储）。
 func OpenResourceRange(resource model.Resource, rangeHeader string) (storageObjectStream, error) {
-	if resource.Provider == "local" || resource.Provider == model.StorageProviderTypeLocal || resource.Provider == localStorageProviderID {
+	provider, err := storageProviderForResource(resource)
+	if err != nil {
+		return storageObjectStream{}, err
+	}
+	if provider.Type == model.StorageProviderTypeLocal {
 		return getLocalObjectStream(resource.ObjectKey, rangeHeader)
 	}
-	settings, err := repository.GetSettings()
+	stream, err := getStorageObjectStream(provider, resource.ObjectKey, rangeHeader)
 	if err != nil {
 		return storageObjectStream{}, err
 	}
-	storage := normalizePrivateStorageSetting(settings.Private.Storage)
-	provider, ok := findStorageProviderForObject(model.StorageObject{
-		ProviderID: resource.Provider, Endpoint: resource.Endpoint, Bucket: resource.Bucket,
-		ObjectKey: resource.ObjectKey, LocationID: resource.StorageSettingID, PublicURL: resource.PublicURL,
-	}, storage.Providers)
-	if !ok || !storageProviderConfigured(provider) {
-		if resource.PublicURL != "" {
-			return fetchPublicResourceStream(resource.PublicURL, rangeHeader)
-		}
-		return storageObjectStream{}, errors.New("无法读取资源文件")
+	if stream.MimeType == "" {
+		stream.MimeType = resource.MimeType
 	}
-	switch provider.Type {
-	case model.StorageProviderTypeS3:
-		return getS3ObjectStream(provider, resource.ObjectKey, rangeHeader)
-	case model.StorageProviderTypeLocal:
-		return getLocalObjectStream(resource.ObjectKey, rangeHeader)
-	default:
-		if resource.PublicURL != "" {
-			return fetchPublicResourceStream(resource.PublicURL, rangeHeader)
-		}
-		return storageObjectStream{}, errors.New("无法读取资源文件")
-	}
+	return stream, nil
 }
 
-func fetchPublicResourceStream(publicURL, rangeHeader string) (storageObjectStream, error) {
-	request, err := http.NewRequest(http.MethodGet, publicURL, nil)
-	if err != nil {
-		return storageObjectStream{}, err
-	}
-	if strings.TrimSpace(rangeHeader) != "" {
-		request.Header.Set("Range", rangeHeader)
-	}
-	response, err := SafeProxyHTTPClient().Do(request)
-	if err != nil {
-		return storageObjectStream{}, err
-	}
-	if !storageDownloadStatus(response.StatusCode) {
-		body, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
-		_ = response.Body.Close()
-		return storageObjectStream{}, fmt.Errorf("资源读取失败: %s %s", response.Status, string(body))
-	}
-	return httpStorageObjectStream(response, response.Header.Get("Accept-Ranges") != ""), nil
-}
+var errNoCloudStorageProvider = errors.New("没有可用对象存储配置")
 
-// selectCloudStorageProvider 仅返回已测通的云对象存储；不含本机兜底。
+// selectCloudStorageProvider 仅返回已测通的启用对象存储；不含本机兜底。
 func selectCloudStorageProvider(storage model.PrivateStorageSetting) (model.StorageProvider, error) {
 	for _, provider := range storage.Providers {
 		if !provider.Enabled || !storageProviderConfigured(provider) {
@@ -379,5 +345,5 @@ func selectCloudStorageProvider(storage model.PrivateStorageSetting) (model.Stor
 		}
 		return provider, nil
 	}
-	return model.StorageProvider{}, errors.New("没有可用对象存储配置")
+	return model.StorageProvider{}, errNoCloudStorageProvider
 }

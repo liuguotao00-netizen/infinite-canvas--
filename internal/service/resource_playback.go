@@ -12,7 +12,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"mfncanvas/internal/model"
 	"mfncanvas/internal/repository"
@@ -77,14 +76,7 @@ func resolvePlaybackFFmpeg(ctx context.Context) (string, error) {
 }
 
 func claimPlaybackTranscode(resourceID string) bool {
-	db, err := repository.DB()
-	if err != nil {
-		return false
-	}
-	res := db.Model(&model.Resource{}).
-		Where("id = ? AND (playback_status = '' OR playback_status IS NULL OR playback_status = ?)", resourceID, model.PlaybackStatusNone).
-		Updates(map[string]any{"playback_status": model.PlaybackStatusProcessing, "playback_error": "", "updated_at": time.Now()})
-	return res.Error == nil && res.RowsAffected > 0
+	return repository.ClaimResourcePlaybackTranscode(resourceID)
 }
 
 func markPlaybackNone(resource *model.Resource) {
@@ -129,22 +121,11 @@ func runPlaybackTranscode(resourceID, src, ffmpegPath string) {
 
 // persistPlaybackFields 只写播放副本状态，不改 Resource.Size，避免把转码产物计入配额。
 func persistPlaybackFields(id, status, objectKey, playbackError string) error {
-	db, err := repository.DB()
+	err := repository.SaveResourcePlaybackFields(id, status, objectKey, playbackError, playbackPersistMax)
 	if err != nil {
-		return err
+		log.Printf("playback transcode persist failed: resource=%s error=%v", id, err)
 	}
-	var last error
-	for attempt := 1; attempt <= playbackPersistMax; attempt++ {
-		last = db.Model(&model.Resource{}).Where("id = ?", id).Updates(map[string]any{
-			"playback_status": status, "playback_object_key": objectKey, "playback_error": playbackError,
-			"updated_at": time.Now(),
-		}).Error
-		if last == nil {
-			return nil
-		}
-	}
-	log.Printf("playback transcode persist failed: resource=%s error=%v", id, last)
-	return last
+	return err
 }
 
 func runH264Transcode(ffmpegPath, src, dst string) error {

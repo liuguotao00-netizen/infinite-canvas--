@@ -52,7 +52,7 @@ func UpsertUserAsset(w http.ResponseWriter, r *http.Request, id string) {
 		FailError(w, err)
 		return
 	}
-	OK(w, map[string]any{"asset": model.AssetSummary{
+	OK(w, assetResponse{Asset: model.AssetSummary{
 		ID: item.ID, FolderID: item.FolderID, Kind: item.Kind, Category: item.Category,
 		Status: item.Status, Title: item.Title, CreatedAt: item.CreatedAt, UpdatedAt: item.UpdatedAt,
 	}})
@@ -68,7 +68,7 @@ func DeleteUserAsset(w http.ResponseWriter, r *http.Request, id string) {
 		FailError(w, err)
 		return
 	}
-	OK(w, map[string]string{"id": id})
+	OK(w, idResponse{ID: id})
 }
 
 func BatchGetUserAssets(w http.ResponseWriter, r *http.Request) {
@@ -89,7 +89,7 @@ func BatchGetUserAssets(w http.ResponseWriter, r *http.Request) {
 		FailError(w, err)
 		return
 	}
-	OK(w, map[string]any{"assets": assets})
+	OK(w, assetsResponse{Assets: assets})
 }
 
 func BatchDeleteUserAssets(w http.ResponseWriter, r *http.Request) {
@@ -109,7 +109,7 @@ func BatchDeleteUserAssets(w http.ResponseWriter, r *http.Request) {
 		FailError(w, err)
 		return
 	}
-	OK(w, map[string]any{"ids": req.IDs})
+	OK(w, assetIDsResponse{IDs: req.IDs})
 }
 
 func UserAssetFolders(w http.ResponseWriter, r *http.Request) {
@@ -123,7 +123,7 @@ func UserAssetFolders(w http.ResponseWriter, r *http.Request) {
 		FailError(w, err)
 		return
 	}
-	OK(w, map[string]any{"folders": folders})
+	OK(w, assetFoldersResponse{Folders: folders})
 }
 
 func CreateUserAssetFolder(w http.ResponseWriter, r *http.Request) {
@@ -142,7 +142,7 @@ func CreateUserAssetFolder(w http.ResponseWriter, r *http.Request) {
 		FailError(w, err)
 		return
 	}
-	OK(w, map[string]any{"folder": folder})
+	OK(w, assetFolderResponse{Folder: folder})
 }
 
 func UpdateUserAssetFolder(w http.ResponseWriter, r *http.Request, id string) {
@@ -161,7 +161,7 @@ func UpdateUserAssetFolder(w http.ResponseWriter, r *http.Request, id string) {
 		FailError(w, err)
 		return
 	}
-	OK(w, map[string]any{"folder": folder})
+	OK(w, assetFolderResponse{Folder: folder})
 }
 
 func DeleteUserAssetFolder(w http.ResponseWriter, r *http.Request, id string) {
@@ -174,7 +174,7 @@ func DeleteUserAssetFolder(w http.ResponseWriter, r *http.Request, id string) {
 		FailError(w, err)
 		return
 	}
-	OK(w, map[string]string{"id": id})
+	OK(w, idResponse{ID: id})
 }
 
 func MoveUserAssetsFolder(w http.ResponseWriter, r *http.Request) {
@@ -192,6 +192,5 @@ func MoveUserAssetsFolder(w http.ResponseWriter, r *http.Request) {
 		FailError(w, err)
 		return
 	}
-	OK(w, map[string]any{"assetIds": req.AssetIDs, "folderId": req.FolderID})
+	OK(w, moveAssetsToFolderResponse{AssetIDs: req.AssetIDs, FolderID: req.FolderID})
 }
-

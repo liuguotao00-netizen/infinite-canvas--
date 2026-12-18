@@ -1,20 +1,20 @@
 "use client";
+import { readAccessToken } from "@/lib/auth-token";
+import { getAuthUserSnapshot } from "@/lib/auth-user";
 
-import localforage from "localforage";
 import { saveAs } from "file-saver";
 
 import { nanoid } from "nanoid";
 import { createImageThumbnail } from "@/lib/image-thumbnail";
 import { detectedImageMime, imageMime, readImageMeta } from "@/lib/image-utils";
-import { createScopedLocalforageStore } from "@/lib/scoped-localforage";
 import { getActiveUserScope } from "@/lib/user-scope";
-import { apiGet } from "@/services/api/request";
+import { apiGet, requestResponse } from "@/services/api/request";
 import { comfyOutputStorageKey } from "@/services/api/workflow-generation";
 import { uploadBlobViaServer } from "@/services/chunk-upload";
-import { resourceIdFromStorageKey } from "@/services/api/resources";
+import { resourceIdFromStorageKey, withResourceProxy } from "@/services/api/resources";
+import { imageBlobStore, imagePreviewStore, isPermanentUploadError } from "@/services/media-store";
 import { assertLocalMediaSession, clearLocalMediaObjectUrls, localMediaSession, peekLocalMediaObjectUrl, releaseLocalMediaObjectUrls, storeLocalMediaObjectUrl } from "@/services/local-media-object-urls";
 import { getCachedResourceBlob, primeResourceBlobCache } from "@/services/resource-blob-cache";
-import { useUserStore } from "@/stores/use-user-store";
 
 export type UploadedImage = {
     url: string;
@@ -37,8 +37,8 @@ export type StorageConfig = {
     agentHistoryMB?: number;
 };
 
-const store = localforage.createInstance({ name: "mfncanvas", storeName: "image_files" });
-const previewStore = createScopedLocalforageStore(localforage.createInstance({ name: "mfncanvas", storeName: "image_previews" }));
+const store = imageBlobStore;
+const previewStore = imagePreviewStore;
 const previewUrls = new Map<string, { source: string; url: string }>();
 const previewSources = new Map<string, string>();
 const previewRequests = new Map<string, { source: string; promise: Promise<string | undefined> }>();
@@ -154,7 +154,7 @@ async function loadImagePreview(key: string, source: string, epoch: number, url?
         const resolvedUrl = url || (storageKey ? await resolveImageUrl(storageKey, "") : "");
         if (!resolvedUrl || isLocalImageSource(resolvedUrl) || isComfyImageSource(resolvedUrl) || !isCurrent()) return undefined;
 
-        const response = await fetch(getProxyUrl(resolvedUrl));
+        const response = await requestResponse(getProxyUrl(resolvedUrl));
         if (!response.ok || !isCurrent()) return undefined;
         const blob = await response.blob();
         const preview = await createImageThumbnail(blob);
@@ -233,7 +233,7 @@ function notifyPreviewChange() {
 export async function autoSyncToCloud<T extends { storageKey: string }>(source: string | Blob, upload: () => Promise<T | null>): Promise<T | null> {
     const config = await loadStorageConfig().catch(() => null);
     if (!config || !canUseGlobalStorage(config)) return null;
-    const owner = useUserStore.getState().token;
+    const owner = readAccessToken();
     if (autoSyncOwner !== owner) {
         autoSyncRequests.clear();
         autoSyncOwner = owner;
@@ -263,7 +263,7 @@ function reportStorageSyncFailure(error: unknown) {
 }
 
 export function canUseGlobalStorage(config: StorageConfig) {
-    const user = useUserStore.getState().user;
+    const user = getAuthUserSnapshot();
     return (config.mode === "server_sqlite_s3" || config.mode === "server_local") && Boolean(user && user.role !== "guest");
 }
 
@@ -304,6 +304,10 @@ function isLocalNetworkHost(hostname: string) {
 }
 
 export function getProxyUrl(url: string): string {
+    const proxiedResource = withResourceProxy(url);
+    if (proxiedResource !== url) {
+        return proxiedResource;
+    }
     if (!url.startsWith("http://") && !url.startsWith("https://")) {
         return url;
     }
@@ -326,7 +330,7 @@ export async function uploadImage(input: string | Blob, options: UploadImageOpti
     const url = typeof input === "string" ? getProxyUrl(input) : input;
     let blob: Blob;
     if (typeof url === "string") {
-        const response = await fetch(url);
+        const response = await requestResponse(url);
         if (!response.ok) {
             const payload = await response.json().catch(() => null) as { msg?: string } | null;
             throw new Error(payload?.msg || `代理图片拉取失败：${response.status}`);
@@ -368,13 +372,8 @@ export async function uploadImage(input: string | Blob, options: UploadImageOpti
     };
 }
 
-function isPermanentUploadError(error: unknown) {
-    const message = error instanceof Error ? error.message : String(error || "");
-    return /登录|权限|未启用|超限|过大|只读|配额|禁止|无权/.test(message);
-}
-
 export async function readRemoteImageFile(source: string | Response, basename: string, reportedMime?: string) {
-    const response = typeof source === "string" ? await fetch(getProxyUrl(source)) : source;
+    const response = typeof source === "string" ? await requestResponse(getProxyUrl(source)) : source;
     if (!response.ok) {
         const payload = await response.json().catch(() => null) as { msg?: string } | null;
         throw new Error(payload?.msg || "代理图片拉取失败：" + response.status);
@@ -405,7 +404,7 @@ export async function uploadRemoteImageToServer(url: string, basename: string, r
     const blob = await readRemoteImageFile(url, basename, reportedMime);
     const config = await loadStorageConfig();
     if (!canUseGlobalStorage(config)) throw new Error("服务端对象存储未启用");
-    const token = useUserStore.getState().token;
+    const token = readAccessToken();
     if (!token) throw new Error("服务端存储需要先登录");
     const previewUrl = URL.createObjectURL(blob);
     let meta: { width: number; height: number; mimeType: string };
@@ -450,11 +449,11 @@ async function resolveLocalImageUrl(storageKey: string) {
 
 async function maybeUploadImageToServer(blob: Blob, tokenOverride?: string, idempotencyKey?: string): Promise<UploadedImage | null> {
     const config = await loadStorageConfig().catch(() => null);
-    if (tokenOverride !== undefined && useUserStore.getState().token !== tokenOverride) {
+    if (tokenOverride !== undefined && readAccessToken() !== tokenOverride) {
         throw new Error("登录状态已变化");
     }
     if (!config || !canUseGlobalStorage(config)) return null;
-    const token = tokenOverride === undefined ? useUserStore.getState().token : tokenOverride;
+    const token = tokenOverride === undefined ? readAccessToken() : tokenOverride;
     if (!token) {
         throw new Error("服务端存储需要先登录");
     }
@@ -519,7 +518,7 @@ export async function imageToDataUrl(image: { url?: string; dataUrl?: string; st
         if (url.startsWith("data:")) return url;
         try {
             const proxyUrl = getProxyUrl(url);
-            const response = await fetch(proxyUrl);
+            const response = await requestResponse(proxyUrl);
             if (!response.ok) {
                 lastError = `读取参考图失败：${response.status}`;
                 continue;
@@ -541,7 +540,7 @@ export async function deleteStoredImages(keys: Iterable<string>, ownerToken?: st
     );
     await Promise.all(
         Array.from(new Set(keys)).map(async (key) => {
-            if (assetKeys.has(key) || (ownerToken !== undefined && useUserStore.getState().token !== ownerToken)) return;
+            if (assetKeys.has(key) || (ownerToken !== undefined && readAccessToken() !== ownerToken)) return;
             if (key.startsWith("resource:")) return;
             releaseLocalMediaObjectUrls("image", key);
             await store.removeItem(key);

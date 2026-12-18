@@ -19,8 +19,8 @@ import (
 )
 
 const (
-	uploadChunkSizeBytes   = int64(8) << 20 // 8MiB
-	uploadReservationTTL   = 90 * time.Minute
+	uploadChunkSizeBytes    = int64(8) << 20 // 8MiB
+	uploadReservationTTL    = 90 * time.Minute
 	uploadMaxActiveSessions = 32
 )
 

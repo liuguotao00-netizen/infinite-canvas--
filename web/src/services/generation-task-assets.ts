@@ -2,9 +2,8 @@ import { canvasNodeToAsset, declaredCanvasNodeAssetCategory, findCanvasNodeAsset
 import { canvasVideoAssetPreviewUrl } from "@/lib/canvas/canvas-media-preview";
 import { sanitizeAssetGenerationInfo, type AssetGenerationInfo } from "@/lib/asset-generation";
 import { readImageMeta } from "@/lib/image-utils";
-import { parseAssetStorageDocumentRecovering } from "@/lib/asset-storage-revision";
 import { parseBackendGenerationResult, stringifyGenerationResultJson, type BackendGenerationResult, type GenerationMediaRef } from "@/services/api/generation-task";
-import { ApiError } from "@/services/api/request";
+import { ApiError, requestBlob } from "@/services/api/request";
 import { getMediaBlob, resolveMediaUrl, setMediaBlob } from "@/services/file-storage";
 import {
     createGenerationTaskMaterializer,
@@ -21,13 +20,14 @@ import { getImageBlob, resolveImageUrl, setImageBlob } from "@/services/image-st
 import { generationArtifactStorageKey, loadOrStoreGenerationArtifact } from "@/services/generation-artifact-sink";
 import { createProviderNeutralGenerationTaskEffectStore } from "@/services/provider-neutral-generation-effects";
 import { getCachedResourceBlob } from "@/services/resource-blob-cache";
-import { localForageStorageForScope } from "@/lib/localforage-storage";
 import { hasRemoteUserDataSyncSession, loadAssetsForUse, saveRemoteUserDataNow } from "@/services/user-data-sync";
 import { getActiveUserScope } from "@/lib/user-scope";
 import { generationAssetTitle } from "@/lib/generation-asset-title";
 import { runGenerationConsumer } from "@/services/generation-consumer-lifecycle";
-import { ASSET_STORE_KEY, flushAssetStorePersistence, generationAssetId, useAssetStore, type NewAsset } from "@/stores/use-asset-store";
-import type { CanvasNodeData } from "@/app/(user)/canvas/types";
+import { getAssetStoreBridge } from "@/services/store-bridge";
+import { generationAssetId } from "@/lib/generation-asset-id";
+import type { NewAsset } from "@/types/asset";
+import type { CanvasNodeData } from "@/types/canvas";
 
 function throwIfAborted(signal?: AbortSignal) {
     if (signal?.aborted) throw new DOMException("The operation was aborted", "AbortError");
@@ -106,12 +106,12 @@ export function ensureCanvasNodeAsset(options: EnsureCanvasNodeAssetOptions) {
 
 async function persistCanvasNodeAsset(options: EnsureCanvasNodeAssetOptions): Promise<CanvasNodeAssetResult> {
     throwIfAborted(options.signal);
-    const store = useAssetStore.getState();
-    let asset = findCanvasNodeAsset(store.assets, options.node, options.canvasId, options.taskId);
+    const store = getAssetStoreBridge();
+    let asset = findCanvasNodeAsset(store.getAssets(), options.node, options.canvasId, options.taskId);
     if (!asset && options.node.metadata?.assetId) {
         await loadAssetsForUse([options.node.metadata.assetId]).catch(() => undefined);
         throwIfAborted(options.signal);
-        asset = findCanvasNodeAsset(useAssetStore.getState().assets, options.node, options.canvasId, options.taskId);
+        asset = findCanvasNodeAsset(store.getAssets(), options.node, options.canvasId, options.taskId);
     }
     const declaredCategory = options.category || declaredCanvasNodeAssetCategory(options.node);
     let created = false;
@@ -120,13 +120,13 @@ async function persistCanvasNodeAsset(options: EnsureCanvasNodeAssetOptions): Pr
         const input = canvasNodeToAsset(options.node, { canvasId: options.canvasId, source: options.source, taskId: options.taskId });
         if (!input) throw new Error("当前节点没有可保存的素材内容");
         const assetId = store.addAsset(options.category ? { ...input, category: options.category } : input);
-        asset = useAssetStore.getState().assets.find((item) => item.id === assetId);
+        asset = store.getAssets().find((item) => item.id === assetId);
         created = true;
     }
     if (!asset) throw new Error("素材写入本地失败");
     if (declaredCategory && asset.category !== declaredCategory) {
         store.updateAsset(asset.id, { category: declaredCategory });
-        asset = useAssetStore.getState().assets.find((item) => item.id === asset?.id) || asset;
+        asset = store.getAssets().find((item) => item.id === asset?.id) || asset;
     }
     if (!hasRemoteUserDataSyncSession()) return { assetId: asset.id, created, syncPending: false };
     try {
@@ -152,19 +152,7 @@ function mediaKind(item: GenerationMediaRef | MaterializeOutput) {
 
 function generationTaskMedia(task: MaterializeTask): GenerationMediaRef[] {
     const parsed = parseBackendGenerationResult({ resultJson: task.resultJson, text: undefined });
-    if (parsed.media?.length) return parsed.media;
-    return (task.outputs || [])
-        .map((output) => ({
-            mediaType: mediaKind(output) || "image",
-            dataUrl: output.url,
-            storageKey: output.storageKey || output.providerArtifactRef,
-            width: output.width,
-            height: output.height,
-            bytes: output.bytes,
-            mimeType: output.mimeType,
-            durationMs: output.durationMs,
-        }))
-        .filter((item) => item.dataUrl || item.storageKey);
+    return parsed.media?.length ? parsed.media : [];
 }
 
 function mediaItemForOutput(media: GenerationMediaRef[], output: MaterializeOutput) {
@@ -188,7 +176,7 @@ export function projectGenerationTaskResult(task: MaterializeTask, result?: Back
               height: item.height,
               durationMs: item.durationMs,
           }))
-        : (task.outputs?.map((output) => ({ ...output })) ?? []);
+        : [];
 
     return {
         ...task,
@@ -220,7 +208,7 @@ async function storedGenerationImage(result: GenerationMediaRef, effectKey: stri
     const blob = await loadOrStoreGenerationArtifact({
         effectKey: storageKey,
         read: (key) => getImageBlob(key),
-        materialize: async () => (await fetch(result.dataUrl!, { signal })).blob(),
+        materialize: async () => requestBlob(result.dataUrl!, { signal }),
         write: async (key, artifact) => {
             await setImageBlob(key, artifact);
         },
@@ -254,7 +242,7 @@ async function storedGenerationMedia(
     const blob = await loadOrStoreGenerationArtifact({
         effectKey: storageKey,
         read: (key) => getMediaBlob(key),
-        materialize: async () => (await fetch(dataUrl, { signal })).blob(),
+        materialize: async () => requestBlob(dataUrl, { signal }),
         write: async (key, artifact) => {
             await setMediaBlob(key, artifact);
         },
@@ -423,17 +411,17 @@ const materializeGenerationOutput: MaterializeGenerationTaskOutput = createIdemp
             throwIfAborted(input.signal);
             const asset = await generationOutputAsset(input, scope);
             throwIfAborted(input.signal);
-            const createdAssetId = await useAssetStore.getState().addGenerationAsset(input.effectKey, asset, input.signal);
+            const createdAssetId = await getAssetStoreBridge().addGenerationAsset(input.effectKey, asset, input.signal);
             throwIfAborted(input.signal);
             return createdAssetId;
         });
-        const storedAsset = useAssetStore.getState().assets.find((candidate) => candidate.id === assetId);
+        const storedAsset = getAssetStoreBridge().getAssets().find((candidate) => candidate.id === assetId);
         if (storedAsset) {
             const syncResult = await uploadGeneratedAssetToConfiguredSources(storedAsset, input.signal);
             throwIfAborted(input.signal);
             if (syncResult.records.length) {
-                const currentAsset = useAssetStore.getState().assets.find((candidate) => candidate.id === assetId) || storedAsset;
-                useAssetStore.getState().updateAsset(assetId, {
+                const currentAsset = getAssetStoreBridge().getAssets().find((candidate) => candidate.id === assetId) || storedAsset;
+                getAssetStoreBridge().updateAsset(assetId, {
                     metadata: { ...currentAsset.metadata, externalSync: syncResult.records },
                 });
             }
@@ -476,17 +464,15 @@ export async function materializeGenerationTaskAssets(task: MaterializeTask, sig
     const assetIds = [...new Set((materialized.outputs || []).map((output) => output.materializedAssetId).filter((id): id is string => Boolean(id)))];
     if (!assetIds.length) return materialized;
     const readTombstones = async () => {
-        await flushAssetStorePersistence();
+        const tombstones = await getAssetStoreBridge().readTombstones(scope);
         ensureCurrentScope();
-        const document = parseAssetStorageDocumentRecovering(await localForageStorageForScope(scope).getItem(ASSET_STORE_KEY)).document;
-        ensureCurrentScope();
-        return document.tombstones.assets;
+        return tombstones;
     };
 
     const initialTombstones = await readTombstones();
     if (assetIds.some((id) => Boolean(initialTombstones[id]))) throw new GenerationOutputAssetDeletedError();
 
-    const loadedIds = new Set(useAssetStore.getState().assets.map((asset) => asset.id));
+    const loadedIds = new Set(getAssetStoreBridge().getAssets().map((asset) => asset.id));
     const missingIds = assetIds.filter((id) => !loadedIds.has(id));
     if (missingIds.length) {
         try {
@@ -499,7 +485,7 @@ export async function materializeGenerationTaskAssets(task: MaterializeTask, sig
     const tombstones = await readTombstones();
     if (assetIds.some((id) => Boolean(tombstones[id]))) throw new GenerationOutputAssetDeletedError();
 
-    const availableIds = new Set(useAssetStore.getState().assets.map((asset) => asset.id));
+    const availableIds = new Set(getAssetStoreBridge().getAssets().map((asset) => asset.id));
     for (const output of materialized.outputs || []) {
         if (!output.materializedAssetId || availableIds.has(output.materializedAssetId)) continue;
         const effectKey = materializeEffectKey(task.id, output.outputIndex);
@@ -509,7 +495,7 @@ export async function materializeGenerationTaskAssets(task: MaterializeTask, sig
         if (result.materializedAssetId !== output.materializedAssetId) throw new Error("生成任务输出素材不存在");
         availableIds.add(result.materializedAssetId);
     }
-    const unavailableId = assetIds.find((id) => !new Set(useAssetStore.getState().assets.map((asset) => asset.id)).has(id));
+    const unavailableId = assetIds.find((id) => !new Set(getAssetStoreBridge().getAssets().map((asset) => asset.id)).has(id));
     if (unavailableId) throw new Error("生成任务输出素材不存在");
     return materialized;
 }
@@ -593,7 +579,7 @@ export async function insertOrReturnAsset(input: { task: MaterializeTask; output
 }
 
 function readStoredAsset(assetId: string) {
-    const asset = useAssetStore.getState().assets.find((item) => item.id === assetId);
+    const asset = getAssetStoreBridge().getAssets().find((item) => item.id === assetId);
     if (!asset || asset.kind === "text") return undefined;
     if (asset.kind === "image") {
         return { kind: asset.kind, url: asset.data.dataUrl, storageKey: asset.data.storageKey || "", width: asset.data.width, height: asset.data.height, bytes: asset.data.bytes, mimeType: asset.data.mimeType };

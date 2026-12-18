@@ -1,3 +1,4 @@
+import { requestResponse } from "@/services/api/request";
 const CHUNK_THRESHOLD = 8 * 1024 * 1024; // 8MiB
 
 export type ChunkUploadedObject = {
@@ -40,7 +41,7 @@ export async function uploadBlobViaServer(
     if (options?.width && options.width > 0) formData.append("width", String(Math.round(options.width)));
     if (options?.height && options.height > 0) formData.append("height", String(Math.round(options.height)));
     if (options?.durationMs && options.durationMs > 0) formData.append("durationMs", String(Math.round(options.durationMs)));
-    const response = await fetch("/api/v1/files", { method: "POST", headers, body: formData });
+    const response = await requestResponse("/api/v1/files", { method: "POST", headers, body: formData });
     const payload = (await response.json().catch(() => null)) as ApiEnvelope<ChunkUploadedObject> | null;
     if (!response.ok || payload?.code !== 0 || !payload.data) {
         throw new Error(payload?.msg || "服务端上传失败");
@@ -50,7 +51,7 @@ export async function uploadBlobViaServer(
 
 async function uploadBlobInChunks(blob: Blob, filename: string, contentType: string, token: string, options?: UploadMediaMeta) {
     const auth = { Authorization: `Bearer ${token}` };
-    const createRes = await fetch("/api/v1/uploads", {
+    const createRes = await requestResponse("/api/v1/uploads", {
         method: "POST",
         headers: { ...auth, "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -75,7 +76,7 @@ async function uploadBlobInChunks(blob: Blob, filename: string, contentType: str
         const start = index * chunkSize;
         const end = Math.min(blob.size, start + chunkSize);
         const chunk = blob.slice(start, end);
-        const putRes = await fetch(`/api/v1/uploads/${encodeURIComponent(uploadId)}/chunks/${index}`, {
+        const putRes = await requestResponse(`/api/v1/uploads/${encodeURIComponent(uploadId)}/chunks/${index}`, {
             method: "PUT",
             headers: { ...auth, "Content-Type": "application/octet-stream" },
             body: chunk,
@@ -87,7 +88,7 @@ async function uploadBlobInChunks(blob: Blob, filename: string, contentType: str
     }
     const completeHeaders: Record<string, string> = { ...auth };
     if (options?.idempotencyKey) completeHeaders["X-Idempotency-Key"] = options.idempotencyKey;
-    const completeRes = await fetch(`/api/v1/uploads/${encodeURIComponent(uploadId)}/complete`, {
+    const completeRes = await requestResponse(`/api/v1/uploads/${encodeURIComponent(uploadId)}/complete`, {
         method: "POST",
         headers: completeHeaders,
     });

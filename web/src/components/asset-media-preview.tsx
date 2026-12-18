@@ -2,7 +2,9 @@
 
 import type { ReactNode } from "react";
 
+import { useResourceAccessUrl } from "@/hooks/use-resource-access-url";
 import { CachedResourceImage } from "@/components/cached-resource-image";
+import { resourceIdFromUrl, resourceStorageKey } from "@/services/api/resources";
 import type { Asset } from "@/stores/use-asset-store";
 
 type AssetMediaPreviewProps = {
@@ -19,13 +21,17 @@ type AssetMediaPreviewProps = {
 
 /** 素材库封面/预览（对齐影策 AssetMediaPreview）。 */
 export function AssetMediaPreview({ asset, alt, className = "", fallback = null, loadingFallback = fallback, onLoad, onError }: AssetMediaPreviewProps) {
+    const videoSrc = useResourceAccessUrl(asset?.kind === "video" ? asset.data.storageKey : undefined, asset?.kind === "video" ? asset.data.url || "" : "", { variant: "playback" });
+    const rawCoverUrl = asset?.kind === "video" ? asset.coverUrl || "" : "";
+    const coverResourceId = rawCoverUrl ? resourceIdFromUrl(rawCoverUrl) : "";
+    const resolvedCoverUrl = useResourceAccessUrl(coverResourceId ? resourceStorageKey(coverResourceId) : undefined, rawCoverUrl);
     if (!asset) return fallback;
 
     if (asset.kind === "video" && (asset.data.url || asset.data.storageKey)) {
-        const poster = asset.coverUrl && asset.coverUrl !== asset.data.url ? asset.coverUrl : undefined;
+        const poster = asset.coverUrl && asset.coverUrl !== asset.data.url ? resolvedCoverUrl : undefined;
         return (
             <video
-                src={asset.data.url}
+                src={videoSrc}
                 poster={poster}
                 aria-label={alt}
                 muted

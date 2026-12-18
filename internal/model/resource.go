@@ -110,7 +110,6 @@ type Resource struct {
 	Bucket            string         `json:"bucket" gorm:"size:160"`
 	StorageSettingID  string         `json:"-" gorm:"index;size:36"`
 	ObjectKey         string         `json:"objectKey" gorm:"index"`
-	PublicURL         string         `json:"publicUrl"`
 	MimeType          string         `json:"mimeType" gorm:"size:120"`
 	Size              int64          `json:"size"`
 	Width             int            `json:"width"`

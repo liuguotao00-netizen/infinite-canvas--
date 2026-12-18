@@ -32,7 +32,7 @@ func PutUploadChunk(w http.ResponseWriter, r *http.Request, uploadID string, ind
 		FailError(w, err)
 		return
 	}
-	OK(w, map[string]bool{"ok": true})
+	OK(w, okResponse{OK: true})
 }
 
 func CompleteUploadSession(w http.ResponseWriter, r *http.Request, uploadID string) {

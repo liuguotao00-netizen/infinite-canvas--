@@ -282,7 +282,7 @@ func CleanupExpiredArchivedAssets() {
 }
 
 func admitStructuredAndCounts(userID string, extraPayloadBytes, extraAssetCount int64) error {
-	return withStorageQuota(func() error {
+	return withStorageQuota(userID, func() error {
 		policy := requireRuntimePolicy()
 		if policy.Resource.AssetCount > 0 && extraAssetCount > 0 {
 			count, err := repository.CountAssets(userID)
@@ -309,13 +309,22 @@ func admitStructuredAndCounts(userID string, extraPayloadBytes, extraAssetCount 
 }
 
 func AdmitCanvasProjectSave(userID string, projectID string, nextDataBytes int64, isNew bool) error {
-	return withStorageQuota(func() error {
-		if err := RequireStorageWritable(userID); err != nil {
-			return err
+	return AdmitCanvasProjectSaveTx(nil, userID, projectID, nextDataBytes, isNew)
+}
+
+func AdmitCanvasProjectSaveTx(tx *gorm.DB, userID string, projectID string, nextDataBytes int64, isNew bool) error {
+	return withStorageQuota(userID, func() error {
+		if tx == nil {
+			if err := RequireStorageWritable(userID); err != nil {
+				return err
+			}
 		}
-		policy := requireRuntimePolicy()
+		policy, policyErr := RuntimePolicyTx(tx)
+		if policyErr != nil {
+			policy = DefaultRuntimePolicy()
+		}
 		if policy.Resource.CanvasCount > 0 && isNew {
-			count, err := repository.CountCanvasProjects(userID)
+			count, err := repository.CountCanvasProjectsTx(tx, userID)
 			if err != nil {
 				return err
 			}
@@ -323,23 +332,19 @@ func AdmitCanvasProjectSave(userID string, projectID string, nextDataBytes int64
 				return storageCapacityError{message: "画布项目数量已达上限", code: "canvas_count_exceeded"}
 			}
 		}
-		canvasBytes, err := repository.SumCanvasProjectDataBytes(userID)
+		canvasBytes, err := repository.SumCanvasProjectDataBytesTx(tx, userID)
 		if err != nil {
 			return err
 		}
-		assetBytes, err := repository.SumAssetPayloadBytes(userID)
+		assetBytes, err := repository.SumAssetPayloadBytesTx(tx, userID)
 		if err != nil {
 			return err
 		}
 		var oldBytes int64
 		if projectID != "" {
-			db, err := repository.DB()
+			oldBytes, err = repository.CanvasProjectDataBytesTx(tx, projectID, userID)
 			if err != nil {
 				return err
-			}
-			var project model.CanvasProject
-			if err := db.Select("project_data").Where("id = ? AND user_id = ?", projectID, userID).First(&project).Error; err == nil {
-				oldBytes = int64(len(project.ProjectData))
 			}
 		}
 		delta := nextDataBytes - oldBytes

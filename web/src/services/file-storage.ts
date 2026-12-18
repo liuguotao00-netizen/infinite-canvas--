@@ -1,6 +1,7 @@
 "use client";
+import { requestBlob, requestResponse } from "@/services/api/request";
+import { readAccessToken } from "@/lib/auth-token";
 
-import localforage from "localforage";
 import { nanoid } from "nanoid";
 
 import { LOGIN_REQUIRED_MESSAGE } from "@/lib/auth-gate";
@@ -8,10 +9,10 @@ import { readImageMeta } from "@/lib/image-utils";
 import { getActiveUserScope } from "@/lib/user-scope";
 import { uploadBlobViaServer } from "@/services/chunk-upload";
 import { autoSyncToCloud, canUseGlobalStorage, clearAutoSyncCache, getProxyUrl, loadStorageConfig } from "@/services/image-storage";
-import { resourceIdFromStorageKey } from "@/services/api/resources";
+import { isPermanentUploadError, mediaBlobStore } from "@/services/media-store";
+import { resourceIdFromStorageKey, withResourceProxy } from "@/services/api/resources";
 import { assertLocalMediaSession, localMediaSession, peekLocalMediaObjectUrl, releaseLocalMediaObjectUrls, storeLocalMediaObjectUrl } from "@/services/local-media-object-urls";
 import { getCachedResourceBlob, primeResourceBlobCache } from "@/services/resource-blob-cache";
-import { useUserStore } from "@/stores/use-user-store";
 
 export type UploadedFile = {
     url: string;
@@ -25,10 +26,10 @@ export type UploadedFile = {
     remoteUploadError?: string;
 };
 
-const store = localforage.createInstance({ name: "mfncanvas", storeName: "media_files" });
+const store = mediaBlobStore;
 
 export async function uploadMediaFile(input: string | Blob, prefix = "file", syncId?: string, tokenOverride?: string): Promise<UploadedFile> {
-    const blob = typeof input === "string" ? await (await fetch(input)).blob() : input;
+    const blob = typeof input === "string" ? await requestBlob(input) : input;
     const storageKey = `${prefix}:${getActiveUserScope()}:${nanoid()}`;
     const previewUrl = URL.createObjectURL(blob);
     let retainPreview = false;
@@ -42,7 +43,7 @@ export async function uploadMediaFile(input: string | Blob, prefix = "file", syn
             if (uploaded) return { ...uploaded, ...preferMeta(uploaded, meta) };
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error || "");
-            if (/登录|权限|未启用|超限|过大|只读|配额|禁止|无权/.test(message)) throw error;
+            if (isPermanentUploadError(error)) throw error;
             remoteUploadError = message || "媒体直传失败";
         }
         await store.setItem(storageKey, blob);
@@ -72,7 +73,8 @@ export async function uploadAssetMediaFile(file: File, prefix = "asset-media"): 
 }
 
 export async function downloadRemoteMedia(url: string, options?: { signal?: AbortSignal; direct?: boolean }) {
-    const response = await fetch(options?.direct ? url : getProxyUrl(url), { signal: options?.signal });
+    const target = options?.direct ? withResourceProxy(url) : getProxyUrl(url);
+    const response = await requestResponse(target, { signal: options?.signal });
     if (!response.ok) throw new Error(`媒体下载失败：${response.status}`);
     const blob = await response.blob();
     if (blob.type.includes("json") || blob.type.startsWith("text/")) {
@@ -102,11 +104,11 @@ async function uploadMediaBlobToServer(
     knownMeta?: { width?: number; height?: number; durationMs?: number },
 ): Promise<UploadedFile> {
     const config = await loadStorageConfig().catch(() => null);
-    if (tokenOverride !== undefined && useUserStore.getState().token !== tokenOverride) {
+    if (tokenOverride !== undefined && readAccessToken() !== tokenOverride) {
         throw new Error("登录状态已变化");
     }
     if (!config || !canUseGlobalStorage(config)) throw new Error("服务端对象存储未启用");
-    const token = tokenOverride === undefined ? useUserStore.getState().token : tokenOverride;
+    const token = tokenOverride === undefined ? readAccessToken() : tokenOverride;
     if (!token) throw new Error(LOGIN_REQUIRED_MESSAGE);
     let meta = knownMeta;
     if (!meta) {
