@@ -7,9 +7,9 @@ import (
 
 func TestVideoGenerationLogFromPayloadUsesNestedTaskOnly(t *testing.T) {
 	raw, _ := json.Marshal(map[string]any{
-		"id":     "log-1",
-		"status": "成功",
-		"taskId": "legacy-root-task",
+		"id":      "log-1",
+		"status":  "成功",
+		"taskId":  "legacy-root-task",
 		"videoId": "legacy-root-video",
 		"task": map[string]any{
 			"id":       "task-nested",

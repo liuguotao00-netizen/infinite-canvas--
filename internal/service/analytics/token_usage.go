@@ -1,4 +1,4 @@
-package service
+package analytics
 
 import (
 	"bytes"
@@ -24,7 +24,7 @@ type TokenUsage struct {
 
 func ParseTokenUsageFromResponse(body []byte, capability string) TokenUsage {
 	usage := TokenUsage{}
-	for _, payload := range providerResponsePayloads(body) {
+	for _, payload := range ProviderResponsePayloads(body) {
 		if capability == "video" {
 			if tokens, ok := videoCompletionTokens(payload, false); ok {
 				usage.OutputTokens = tokens
@@ -112,8 +112,8 @@ func videoCompletionTokens(payload map[string]any, arkProtocol bool) (int64, boo
 	}
 }
 
-// providerResponsePayloads 对齐影策：整包 JSON 直接解；流式则按 SSE 帧拆 data，不能把整段当 JSON。
-func providerResponsePayloads(responseBody []byte) []map[string]any {
+// ProviderResponsePayloads 对齐影策：整包 JSON 直接解；流式则按 SSE 帧拆 data，不能把整段当 JSON。
+func ProviderResponsePayloads(responseBody []byte) []map[string]any {
 	if len(responseBody) == 0 {
 		return nil
 	}
@@ -157,7 +157,7 @@ func normalizeProviderUsagePayload(payload map[string]any) map[string]any {
 	return payload
 }
 
-func usageMapFromPayloads(payloads []map[string]any) map[string]any {
+func UsageMapFromPayloads(payloads []map[string]any) map[string]any {
 	var last map[string]any
 	for _, payload := range payloads {
 		if usage, ok := payload["usage"].(map[string]any); ok && len(usage) > 0 {
@@ -210,4 +210,3 @@ func jsonNumberInt64(value any) (int64, bool) {
 		return 0, false
 	}
 }
-

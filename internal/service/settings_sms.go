@@ -15,10 +15,10 @@ func SettingsForSmsSend() (model.Settings, error) {
 }
 
 // SaveAdminSmsSettings 仅更新短信登录：公开开关与私有厂商/策略配置。
-func SaveAdminSmsSettings(enabled bool, sms model.SmsAuthSetting) (model.Settings, error) {
+func SaveAdminSmsSettings(enabled bool, sms model.SmsAuthSetting) (AdminSettingsView, error) {
 	saved, err := repository.GetSettings()
 	if err != nil {
-		return model.Settings{}, err
+		return AdminSettingsView{}, err
 	}
 	saved = normalizeSettings(saved)
 	settings := saved
@@ -26,6 +26,6 @@ func SaveAdminSmsSettings(enabled bool, sms model.SmsAuthSetting) (model.Setting
 	settings.Private.Auth.Sms = sms
 	settings = normalizeSettings(settings)
 	keepPrivateSmsSecrets(&settings, saved)
-	result, err := repository.SaveSettings(settings, now())
-	return hidePrivateAPIKeys(result), err
+	result, err := saveSettings(settings, now())
+	return adminSettingsViewFromModel(hidePrivateAPIKeys(result)), err
 }

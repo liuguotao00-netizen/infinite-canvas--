@@ -1,0 +1,12 @@
+.admin-api-log-detail-drawer .ant-drawer-body {
+    overflow: hidden;
+}
+
+.admin-api-log-detail-tab-panel {
+    box-sizing: border-box;
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding-right: 4px;
+    -webkit-overflow-scrolling: touch;
+}

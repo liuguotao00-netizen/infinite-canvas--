@@ -1,4 +1,4 @@
-package service
+package analytics
 
 import (
 	"net/http"
@@ -9,12 +9,11 @@ import (
 )
 
 // EnrichAPICallLog 影策硬切：从响应体（JSON 或 SSE）补全用量与上游 ID，再估算费用。
-func EnrichAICallLog(log *model.AICallLog, responseBody []byte, capability string) {
+func EnrichAPICallLog(log *model.ApiCallLog, responseBody []byte) (bool, error) {
 	if log == nil {
-		return
+		return false, nil
 	}
-	capability = firstNonEmpty(strings.TrimSpace(capability), strings.TrimSpace(log.Capability))
-	log.Capability = capability
+	capability := strings.TrimSpace(log.Capability)
 	usage := ParseTokenUsageFromResponse(responseBody, capability)
 	if usage.Available {
 		log.InputTokens = usage.InputTokens
@@ -24,19 +23,31 @@ func EnrichAICallLog(log *model.AICallLog, responseBody []byte, capability strin
 		log.UsageAvailable = true
 	}
 	if log.ProviderRequestID == "" {
-		for _, payload := range providerResponsePayloads(responseBody) {
+		for _, payload := range ProviderResponsePayloads(responseBody) {
 			if id := firstPayloadString(payload, "id", "task_id", "taskId", "request_id"); id != "" {
 				log.ProviderRequestID = id
 				break
 			}
 		}
 	}
-	estimateAICallCost(log)
+	if log.ProviderStatus == "" {
+		for _, payload := range ProviderResponsePayloads(responseBody) {
+			if status := firstPayloadString(payload, "status", "task_status", "state"); status != "" {
+				log.ProviderStatus = truncateRunes(status, 32)
+				break
+			}
+		}
+	}
+	if log.MediaCount <= 0 {
+		log.MediaCount = countAPICallResponseMedia(responseBody)
+	}
+	estimateAPICallCost(log)
+	return usage.Available, nil
 }
 
 // providerRequestIsBillable 只把会新建上游生成的 POST 记为可计费。
 // 取消、上传和 cache-* 不产生生成费用；其余方法（GET 回查、DELETE 取消）也不计费。
-func providerRequestIsBillable(method, requestKind string) bool {
+func ProviderRequestIsBillable(method, requestKind string) bool {
 	if !strings.EqualFold(strings.TrimSpace(method), http.MethodPost) {
 		return false
 	}
@@ -49,14 +60,14 @@ func providerRequestIsBillable(method, requestKind string) bool {
 	}
 }
 
-func estimateAICallCost(log *model.AICallLog) {
+func estimateAPICallCost(log *model.ApiCallLog) {
 	if log == nil {
 		return
 	}
 	if !log.Billable && !log.UsageAvailable {
 		return
 	}
-	if log.Status == model.AICallStatusFailed && !log.UsageAvailable {
+	if log.Status == model.ApiCallStatusFailed && !log.UsageAvailable {
 		return
 	}
 	channelID := strings.TrimSpace(log.ChannelID)
@@ -98,6 +109,26 @@ func estimateAICallCost(log *model.AICallLog) {
 	log.EstimatedCostMicros = cost
 	log.CostAvailable = true
 	log.Currency = firstNonEmpty(strings.TrimSpace(row.PriceCurrency), "credits")
+}
+
+func countAPICallResponseMedia(responseBody []byte) int {
+	count := 0
+	for _, payload := range ProviderResponsePayloads(responseBody) {
+		for _, key := range []string{"data", "images", "videos", "audios"} {
+			if items, ok := payload[key].([]any); ok && len(items) > count {
+				count = len(items)
+			}
+		}
+		if output, ok := payload["output"].(map[string]any); ok {
+			if items, ok := output["images"].([]any); ok && len(items) > count {
+				count = len(items)
+			}
+			if items, ok := output["videos"].([]any); ok && len(items) > count {
+				count = len(items)
+			}
+		}
+	}
+	return count
 }
 
 func firstPayloadString(payload map[string]any, keys ...string) string {

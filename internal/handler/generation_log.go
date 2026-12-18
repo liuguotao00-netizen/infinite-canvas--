@@ -42,7 +42,7 @@ func DeleteUserVideoGenerationLog(w http.ResponseWriter, r *http.Request, id str
 		FailError(w, err)
 		return
 	}
-	OK(w, map[string]bool{"deleted": true})
+	OK(w, deletedResponse{Deleted: true})
 }
 
 func DeleteUserVideoGenerationLogs(w http.ResponseWriter, r *http.Request) {
@@ -54,14 +54,14 @@ func DeleteUserVideoGenerationLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(request.IDs) == 0 {
-		OK(w, map[string]bool{"deleted": true})
+		OK(w, deletedResponse{Deleted: true})
 		return
 	}
 	if err := service.DeleteCurrentUserVideoGenerationLogs(r.Context(), request.IDs); err != nil {
 		FailError(w, err)
 		return
 	}
-	OK(w, map[string]bool{"deleted": true})
+	OK(w, deletedResponse{Deleted: true})
 }
 
 func UserImageGenerationLogs(w http.ResponseWriter, r *http.Request) {
@@ -98,7 +98,7 @@ func DeleteUserImageGenerationLog(w http.ResponseWriter, r *http.Request, id str
 		FailError(w, err)
 		return
 	}
-	OK(w, map[string]bool{"deleted": true})
+	OK(w, deletedResponse{Deleted: true})
 }
 
 func DeleteUserImageGenerationLogs(w http.ResponseWriter, r *http.Request) {
@@ -110,12 +110,12 @@ func DeleteUserImageGenerationLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(request.IDs) == 0 {
-		OK(w, map[string]bool{"deleted": true})
+		OK(w, deletedResponse{Deleted: true})
 		return
 	}
 	if err := service.DeleteCurrentUserImageGenerationLogs(r.Context(), request.IDs); err != nil {
 		FailError(w, err)
 		return
 	}
-	OK(w, map[string]bool{"deleted": true})
+	OK(w, deletedResponse{Deleted: true})
 }

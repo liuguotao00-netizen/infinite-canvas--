@@ -76,9 +76,10 @@ func SoftDeleteVideoGenerationLog(userID string, id string, deletedAt string) er
 		return nil
 	}
 	return db.Model(&log).Updates(map[string]any{
-		"deleted_at":   deletedAt,
-		"updated_at":   deletedAt,
-		"payload_json": "",
+		"deleted_at":    deletedAt,
+		"updated_at":    deletedAt,
+		"payload_json":  "",
+		"storage_bytes": 0,
 	}).Error
 }
 
@@ -94,9 +95,10 @@ func SoftDeleteVideoGenerationLogs(userID string, ids []string, deletedAt string
 	return db.Model(&model.VideoGenerationLog{}).
 		Where("user_id = ? AND (id IN ? OR task_id IN ? OR video_id IN ?)", userID, keys, keys, keys).
 		Updates(map[string]any{
-			"deleted_at":   deletedAt,
-			"updated_at":   deletedAt,
-			"payload_json": "",
+			"deleted_at":    deletedAt,
+			"updated_at":    deletedAt,
+			"payload_json":  "",
+			"storage_bytes": 0,
 		}).Error
 }
 
@@ -178,9 +180,10 @@ func SoftDeleteImageGenerationLog(userID string, id string, deletedAt string) er
 		return nil
 	}
 	return db.Model(&log).Updates(map[string]any{
-		"deleted_at":   deletedAt,
-		"updated_at":   deletedAt,
-		"payload_json": "",
+		"deleted_at":    deletedAt,
+		"updated_at":    deletedAt,
+		"payload_json":  "",
+		"storage_bytes": 0,
 	}).Error
 }
 
@@ -196,9 +199,10 @@ func SoftDeleteImageGenerationLogs(userID string, ids []string, deletedAt string
 	return db.Model(&model.ImageGenerationLog{}).
 		Where("user_id = ? AND (id IN ? OR task_id IN ? OR image_id IN ?)", userID, keys, keys, keys).
 		Updates(map[string]any{
-			"deleted_at":   deletedAt,
-			"updated_at":   deletedAt,
-			"payload_json": "",
+			"deleted_at":    deletedAt,
+			"updated_at":    deletedAt,
+			"payload_json":  "",
+			"storage_bytes": 0,
 		}).Error
 }
 
