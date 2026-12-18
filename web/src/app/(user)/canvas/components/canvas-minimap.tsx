@@ -1,10 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 
 import { CANVAS_GLASS_BACKDROP_CLASS, canvasGlassPanelSurface, canvasThemes } from "@/lib/canvas-theme";
+import { CANVAS_MINIMAP_BOTTOM_CLASS, CANVAS_VIEW_CONTROLS_LEFT_CLASS } from "@/lib/canvas/canvas-view-controls";
+import { subscribeCanvasViewportPreview } from "@/lib/canvas/canvas-live-viewport";
 import { useThemeStore } from "@/stores/use-theme-store";
-import { CanvasNodeType, type CanvasNodeData, type ViewportTransform } from "../types";
+import { CanvasNodeType, type CanvasNodeData, type ViewportTransform } from "@/types/canvas";
 
 const MINIMAP_WIDTH = 240;
 const MINIMAP_HEIGHT = 160;
@@ -14,11 +16,12 @@ type MinimapProps = {
     nodes: CanvasNodeData[];
     viewport: ViewportTransform;
     viewportSize: { width: number; height: number };
+    canvasContainerRef?: RefObject<HTMLDivElement | null>;
     onViewportPreviewChange?: (viewport: ViewportTransform) => void;
     onViewportChange: (viewport: ViewportTransform) => void;
 };
 
-export function CanvasMinimap({ nodes, viewport, viewportSize, onViewportPreviewChange, onViewportChange }: MinimapProps) {
+export function CanvasMinimap({ nodes, viewport, viewportSize, canvasContainerRef, onViewportPreviewChange, onViewportChange }: MinimapProps) {
     const colorTheme = useThemeStore((state) => state.theme);
     const theme = canvasThemes[colorTheme];
     const containerRef = useRef<HTMLDivElement>(null);
@@ -79,6 +82,14 @@ export function CanvasMinimap({ nodes, viewport, viewportSize, onViewportPreview
         return { x: p1.x, y: p1.y, w: Math.max(p2.x - p1.x, 4), h: Math.max(p2.y - p1.y, 4) };
     }, [toMinimap, viewport.k, viewport.x, viewport.y, viewportSize.height, viewportSize.width]);
 
+    const updateViewportRect = useCallback(
+        (nextViewport: ViewportTransform) => {
+            liveViewportRef.current = nextViewport;
+            drawMinimap(canvasRef.current, displayNodes, toMinimap, nextViewport, viewportSize, theme);
+        },
+        [displayNodes, theme, toMinimap, viewportSize],
+    );
+
     useEffect(() => {
         liveViewportRef.current = viewport;
     }, [viewport]);
@@ -86,6 +97,14 @@ export function CanvasMinimap({ nodes, viewport, viewportSize, onViewportPreview
     useEffect(() => {
         drawMinimap(canvasRef.current, displayNodes, toMinimap, viewport, viewportSize, theme);
     }, [displayNodes, theme, toMinimap, viewport, viewportSize]);
+
+    useEffect(() => updateViewportRect(viewport), [updateViewportRect, viewport]);
+
+    useEffect(() => {
+        const canvasContainer = canvasContainerRef?.current;
+        if (!canvasContainer) return;
+        return subscribeCanvasViewportPreview(canvasContainer, updateViewportRect);
+    }, [canvasContainerRef, updateViewportRect]);
 
     const updateViewportFromEvent = (event: ReactPointerEvent) => {
         const rect = containerRef.current?.getBoundingClientRect();
@@ -104,7 +123,7 @@ export function CanvasMinimap({ nodes, viewport, viewportSize, onViewportPreview
     return (
         <div
             data-canvas-no-zoom
-            className={`absolute bottom-[72px] left-5 z-[45] overflow-hidden rounded-lg shadow-2xl ${CANVAS_GLASS_BACKDROP_CLASS}`}
+            className={`absolute z-[45] overflow-hidden rounded-lg shadow-2xl ${CANVAS_MINIMAP_BOTTOM_CLASS} ${CANVAS_VIEW_CONTROLS_LEFT_CLASS} ${CANVAS_GLASS_BACKDROP_CLASS}`}
             style={{ width, height, ...canvasGlassPanelSurface(colorTheme), touchAction: "none" }}
             onMouseDown={(event) => event.stopPropagation()}
             onPointerDown={(event) => event.stopPropagation()}

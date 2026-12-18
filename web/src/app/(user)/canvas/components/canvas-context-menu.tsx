@@ -6,7 +6,7 @@ import { BetweenHorizontalStart, GalleryHorizontal, GalleryHorizontalEnd, Plus, 
 
 import { canvasGlassChrome, CANVAS_GLASS_BACKDROP_CLASS, canvasThemes } from "@/lib/canvas-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
-import type { ContextMenuState } from "../types";
+import type { ContextMenuState } from "@/types/canvas";
 import type { VideoFramePosition } from "../utils/canvas-video-frame";
 
 export function CanvasNodeContextMenu({

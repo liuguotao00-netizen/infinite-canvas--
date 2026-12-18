@@ -2,8 +2,9 @@ import type { CSSProperties, MouseEvent as ReactMouseEvent, ReactNode, RefObject
 import { useRef, useState } from "react";
 import { Eraser, Globe2, Hand, Image as ImageIcon, Layers3, MousePointer2, Music2, Redo2, Settings2, Trash2, Type, Undo2, Upload, Video } from "lucide-react";
 
-import { CANVAS_DOCK_BUTTON_CLASS, canvasDockActiveStyle, canvasDockSurface, CANVAS_FLOATING_DOCK_SHELL_CLASS, canvasThemes, type CanvasTheme } from "@/lib/canvas-theme";
+import { CANVAS_DOCK_BUTTON_CLASS, canvasDockActiveStyle, canvasDockSurface, CANVAS_FLOATING_DOCK_SHELL_CLASS, canvasThemes, type CanvasBackgroundMode, type CanvasTheme } from "@/lib/canvas-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
+import { CanvasAppearanceMenu } from "./canvas-appearance-menu";
 
 export function CanvasToolbar({
     selectedCount,
@@ -23,6 +24,10 @@ export function CanvasToolbar({
     onDelete,
     onClear,
     onCanvasToolChange,
+    backgroundMode,
+    showImageInfo,
+    onBackgroundModeChange,
+    onShowImageInfoChange,
 }: {
     selectedCount: number;
     canvasTool: "select" | "pan";
@@ -41,6 +46,10 @@ export function CanvasToolbar({
     onDelete: () => void;
     onClear: () => void;
     onCanvasToolChange: (tool: "select" | "pan") => void;
+    backgroundMode: CanvasBackgroundMode;
+    showImageInfo: boolean;
+    onBackgroundModeChange: (mode: CanvasBackgroundMode) => void;
+    onShowImageInfoChange: (show: boolean) => void;
 }) {
     const wrapRef = useRef<HTMLDivElement>(null);
     const colorTheme = useThemeStore((state) => state.theme);
@@ -97,6 +106,8 @@ export function CanvasToolbar({
                         </ToolbarButton>
                     </>
                 ) : null}
+                <Divider theme={theme} />
+                <CanvasAppearanceMenu backgroundMode={backgroundMode} showImageInfo={showImageInfo} onBackgroundModeChange={onBackgroundModeChange} onShowImageInfoChange={onShowImageInfoChange} />
                 <Divider theme={theme} />
                 <ToolbarButton id="tool-clear" label="清空画布" hovered={hovered} wrapRef={wrapRef} onTipX={setTipX} onHover={setHovered} onClick={onClear} danger>
                     <Eraser className="size-4" />

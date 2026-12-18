@@ -1,5 +1,5 @@
-import { CanvasNodeType } from "./types";
-import type { CanvasNodeMetadata } from "./types";
+import { CanvasNodeType } from "@/types/canvas";
+import type { CanvasNodeMetadata } from "@/types/canvas";
 import { PANORAMA_IMAGE_SIZE, PANORAMA_NODE_SIZE } from "./utils/canvas-panorama";
 
 type CanvasNodeSpec = {

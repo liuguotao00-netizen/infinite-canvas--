@@ -8,7 +8,8 @@ import type { NodeGenerationContext } from "./components/canvas-node-generation"
 import { getGenerationCount } from "./canvas-generation-task-sync";
 import type { CanvasGenerationHost, CanvasGenerationRun } from "./use-canvas-generation-executor";
 import { NODE_DEFAULT_SIZE } from "./constants";
-import { CanvasNodeType, type CanvasNodeData } from "./types";
+import { commitCanvasGenerationResult } from "@/lib/canvas/canvas-generation-result";
+import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
 
 const NODE_STATUS_LOADING = "loading" as const;
 const NODE_STATUS_SUCCESS = "success" as const;
@@ -62,16 +63,29 @@ export async function executeTextGeneration(host: CanvasGenerationHost, run: Can
         });
     }));
     const answerByNodeId = new Map(answers.map((item) => [item.nodeId, item.content]));
-    host.setNodes((prev) => prev.some((node) => (node.id === nodeId && isConfigNode) || (node.metadata?.clientTaskId === textTaskId && host.isNodeTaskActive(node.id, textTaskId))) ? prev.map((node) =>
-        (node.id !== nodeId || !isConfigNode) && (node.metadata?.clientTaskId !== textTaskId || !host.isNodeTaskActive(node.id, textTaskId)) ? node
-            : childIds.includes(node.id)
-                ? { ...node, metadata: { ...node.metadata, content: answerByNodeId.get(node.id) || streamed, status: NODE_STATUS_SUCCESS } }
-                : node.id === nodeId && isConfigNode
-                    ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_SUCCESS } }
-                    : node.id === nodeId && !editingTextNode
-                        ? { ...node, type: CanvasNodeType.Text, title: prompt.slice(0, 32) || "Generated Text", metadata: { ...node.metadata, content: answerByNodeId.get(node.id) || streamed, status: NODE_STATUS_SUCCESS } }
-                        : node,
-    ) : prev);
+    host.setNodes((prev) => {
+        if (!prev.some((node) => (node.id === nodeId && isConfigNode) || (node.metadata?.clientTaskId === textTaskId && host.isNodeTaskActive(node.id, textTaskId)))) return prev;
+        let next = prev;
+        for (const node of prev) {
+            if ((node.id !== nodeId || !isConfigNode) && (node.metadata?.clientTaskId !== textTaskId || !host.isNodeTaskActive(node.id, textTaskId))) continue;
+            if (node.id === nodeId && isConfigNode) {
+                next = next.map((item) => (item.id === nodeId ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_SUCCESS } } : item));
+                continue;
+            }
+            const live = next.find((item) => item.id === node.id);
+            if (!live) continue;
+            const before = { ...live, metadata: { ...live.metadata, taskId: textTaskId } };
+            next = next.map((item) => (item.id === live.id ? before : item));
+            const result: CanvasNodeData = childIds.includes(node.id)
+                ? { ...before, metadata: { ...before.metadata, content: answerByNodeId.get(node.id) || streamed, status: NODE_STATUS_SUCCESS, taskId: textTaskId } }
+                : node.id === nodeId && !editingTextNode
+                    ? { ...before, type: CanvasNodeType.Text, title: before.metadata?.manualTitle ? before.title : prompt.slice(0, 32) || "Generated Text", metadata: { ...before.metadata, content: answerByNodeId.get(node.id) || streamed, status: NODE_STATUS_SUCCESS, taskId: textTaskId } }
+                    : before;
+            if (result === before) continue;
+            next = commitCanvasGenerationResult(next, before, result, textTaskId);
+        }
+        return next;
+    });
 }
 
 export async function executeTextRetry(host: CanvasGenerationHost, input: {
@@ -97,5 +111,13 @@ export async function executeTextRetry(host: CanvasGenerationHost, input: {
             clientTaskId: input.retryClientTaskId,
         }),
     }));
-    host.setNodes((prev) => host.isNodeTaskActive(input.node.id, input.retryClientTaskId) && prev.some((item) => item.id === input.node.id && item.metadata?.clientTaskId === input.retryClientTaskId) ? prev.map((item) => (item.id === input.node.id ? { ...item, type: CanvasNodeType.Text, metadata: { ...item.metadata, content: task.text || streamed, prompt: input.prompt, status: NODE_STATUS_SUCCESS } } : item)) : prev);
+    host.setNodes((prev) => {
+        if (!host.isNodeTaskActive(input.node.id, input.retryClientTaskId)) return prev;
+        const live = prev.find((item) => item.id === input.node.id && item.metadata?.clientTaskId === input.retryClientTaskId);
+        if (!live) return prev;
+        const before = { ...live, metadata: { ...live.metadata, taskId: input.retryClientTaskId } };
+        const primed = prev.map((item) => (item.id === live.id ? before : item));
+        const result: CanvasNodeData = { ...before, type: CanvasNodeType.Text, metadata: { ...before.metadata, content: task.text || streamed, prompt: input.prompt, status: NODE_STATUS_SUCCESS, taskId: input.retryClientTaskId } };
+        return commitCanvasGenerationResult(primed, before, result, input.retryClientTaskId);
+    });
 }

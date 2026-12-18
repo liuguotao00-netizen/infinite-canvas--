@@ -1,6 +1,8 @@
+import { requestResponse } from "@/services/api/request";
 import { MAX_LAYER_PIXELS } from "@/lib/canvas/canvas-image-layers";
 import { latestImageLayerPlan } from "@/lib/canvas/canvas-image-layer-plan";
 import { listGenerationTasks, queryGenerationTask } from "@/services/api/task-center";
+import { withResourceProxy } from "@/services/api/resources";
 import { getImageBlob } from "@/services/image-storage";
 import type { ReferenceImage } from "@/types/image";
 
@@ -26,7 +28,7 @@ export async function prepareImageLayerPlanningReference(source: ReferenceImage,
     let blob = source.storageKey ? await getImageBlob(source.storageKey) : null;
     signal.throwIfAborted();
     if (!blob) {
-        const response = await fetch(source.url || source.dataUrl, { signal });
+        const response = await requestResponse(withResourceProxy(source.url || source.dataUrl), { signal });
         if (!response.ok) throw new Error("无法读取识图源图，请重新上传图片");
         blob = await response.blob();
     }

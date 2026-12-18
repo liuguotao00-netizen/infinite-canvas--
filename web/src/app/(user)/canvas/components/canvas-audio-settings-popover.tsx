@@ -13,7 +13,7 @@ import { audioReferenceCapacity } from "@/lib/model-selection";
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { AiConfig } from "@/stores/use-config-store";
 import { ResourceSinglePicker, type CanvasVideoResourceOption } from "./canvas-video-settings-popover";
-import type { CanvasNodeMetadata } from "../types";
+import type { CanvasNodeMetadata } from "@/types/canvas";
 
 export type CanvasAudioSettingKey = AudioSettingKey;
 

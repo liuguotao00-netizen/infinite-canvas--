@@ -6,11 +6,13 @@ import { App, Button, Input } from "antd";
 
 import { LOGIN_REQUIRED_MESSAGE } from "@/lib/auth-gate";
 import { useUserStore } from "@/stores/use-user-store";
-import { useCanvasStore, type CanvasProject } from "../stores/use-canvas-store";
+import { useCanvasStore } from "@/stores/use-canvas-store";
 import { useCanvasUiStore } from "../stores/use-canvas-ui-store";
 import { exportCanvasProjects } from "../utils/canvas-export";
+import { loadCanvasProjectForEditing } from "@/services/user-data-sync";
+import type { CanvasLibrarySummary } from "@/services/api/user-data";
 
-export function CanvasProjectCard({ project }: { project: CanvasProject }) {
+export function CanvasProjectCard({ project }: { project: CanvasLibrarySummary }) {
     const { message } = App.useApp();
     const navigate = useNavigate();
     const user = useUserStore((state) => state.user);
@@ -61,7 +63,7 @@ export function CanvasProjectCard({ project }: { project: CanvasProject }) {
                     >
                         <h2 className="truncate text-base font-semibold leading-snug">{project.title}</h2>
                         <p className="mt-1 text-xs leading-4 text-zinc-600 dark:text-zinc-400">
-                            {project.nodes.length} 个节点 · {project.connections.length} 条连线
+                            {project.nodeCount} 个节点
                         </p>
                     </button>
                 )}
@@ -76,7 +78,18 @@ export function CanvasProjectCard({ project }: { project: CanvasProject }) {
                         </>
                     ) : (
                         <>
-                            <Button type="text" size="small" shape="circle" icon={<Download className="size-3.5" />} onClick={() => void exportCanvasProjects([project], project.title || "没烦恼创作")} aria-label="导出" />
+                            <Button
+                                type="text"
+                                size="small"
+                                shape="circle"
+                                icon={<Download className="size-3.5" />}
+                                onClick={() =>
+                                    void loadCanvasProjectForEditing(project.id)
+                                        .then((loaded) => loaded && exportCanvasProjects([loaded], project.title || "没烦恼创作"))
+                                        .catch(() => undefined)
+                                }
+                                aria-label="导出"
+                            />
                             <Button type="text" size="small" shape="circle" icon={<Pencil className="size-3.5" />} onClick={() => startEditing(project.id, project.title)} aria-label="重命名" />
                             <Button type="text" size="small" shape="circle" icon={<Trash2 className="size-3.5" />} onClick={() => setDeleteIds([project.id])} aria-label="删除" />
                         </>

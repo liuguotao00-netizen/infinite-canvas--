@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import type { CanvasDirectorCapture, CanvasDirectorPanorama, CanvasDirectorVideo } from "../types";
+import type { CanvasDirectorCapture, CanvasDirectorPanorama, CanvasDirectorVideo } from "@/types/canvas";
 
 type PanoramaRemoval = Pick<CanvasDirectorPanorama, "edgeId" | "sourceNodeId">;
 type DirectorCapturePayload = { dataUrl?: unknown; fileName?: unknown } | null | undefined;

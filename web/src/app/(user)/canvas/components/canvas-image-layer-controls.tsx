@@ -3,7 +3,7 @@
 import { Popover } from "antd";
 import { ArrowDown, ArrowUp, Eye, EyeOff, Layers3 } from "lucide-react";
 
-import type { CanvasNodeData } from "../types";
+import type { CanvasNodeData } from "@/types/canvas";
 
 export function CanvasImageLayerControls({
     node,

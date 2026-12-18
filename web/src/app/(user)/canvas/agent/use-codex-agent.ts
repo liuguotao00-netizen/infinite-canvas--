@@ -6,7 +6,7 @@ import {
 } from "@/services/api/codex-agent";
 import { mergeAbortSignals } from "@/lib/abort-signal";
 import { canvasAgentSystemPrompt } from "@/services/api/canvas-agent";
-import type { CanvasAgentState } from "../types";
+import type { CanvasAgentState } from "@/types/canvas";
 import { canvasAgentAllowsArrangement, executeActions, type RunCanvasAgentInput, type RunCanvasAgentResult } from "./canvas-agent-runtime";
 import { buildCanvasAgentSkillPrompt } from "./canvas-agent-skills";
 import {

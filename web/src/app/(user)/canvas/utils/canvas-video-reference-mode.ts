@@ -1,5 +1,5 @@
 import { inferVideoOperation, type ModelInputSummary } from "@/lib/model-selection";
-import { CanvasNodeType, type CanvasNodeData, type CanvasNodeMetadata, type CanvasVideoReferenceMode } from "../types";
+import { CanvasNodeType, type CanvasNodeData, type CanvasNodeMetadata, type CanvasVideoReferenceMode } from "@/types/canvas";
 
 export function canvasVideoReferenceMode(node: CanvasNodeData | undefined, hasMedia: boolean): CanvasVideoReferenceMode | undefined {
     if (node?.type !== CanvasNodeType.Video) return undefined;

@@ -16,14 +16,15 @@ import { cn } from "@/lib/utils";
 import { fetchAssetLibrary, type AssetLibraryItem } from "@/services/api/assets";
 import { buildPromptCategoryTree, fetchPrompts, type Prompt } from "@/services/api/prompts";
 import { resolveResourceUrl } from "@/services/api/resources";
+import { useResourceAccessUrl } from "@/hooks/use-resource-access-url";
 import { loadAssetLibraryPage, localUnsyncedAssets } from "@/services/user-data-sync";
 import { useAssetStore, type Asset } from "@/stores/use-asset-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { useUserStore } from "@/stores/use-user-store";
 
-import { CanvasNodeType, type CanvasNodeData } from "../types";
+import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
 import { canvasNodePrompt } from "../utils/canvas-resource-references";
-import type { InsertAssetPayload } from "./asset-picker-modal";
+import type { InsertAssetPayload } from "@/components/assets/asset-picker-modal";
 
 export const CANVAS_ASSET_DRAG_TYPE = "application/x-mfncanvas-asset";
 
@@ -108,12 +109,16 @@ const STATUS_COLOR: Record<string, string> = {
 function CanvasNodeListThumbnail({ node, theme }: { node: CanvasNodeData; theme: CanvasTheme }) {
     const [failed, setFailed] = useState(false);
     const Icon = NODE_TYPE_ICON[node.type] || FileText;
-    const mediaSource =
+    const fallbackMediaSource =
         node.type === CanvasNodeType.Image || node.type === CanvasNodeType.Panorama
             ? node.metadata?.content
             : node.type === CanvasNodeType.Video
               ? node.metadata?.content
               : undefined;
+    const mediaSource = useResourceAccessUrl(node.metadata?.storageKey, fallbackMediaSource, { variant: node.type === CanvasNodeType.Video ? "playback" : "original" });
+    useEffect(() => {
+        setFailed(false);
+    }, [mediaSource]);
     const shellStyle = {
         borderColor: theme.node.stroke,
         background: theme.toolbar.itemHover,
@@ -539,6 +544,7 @@ function LibraryAssetDragCard({ asset, theme, onAssetDragStart, onAssetDragEnd }
 
 function DraggableAssetCard({ theme, title, payload, kind, imageUrl, text, onAssetDragStart, onAssetDragEnd }: { theme: CanvasTheme; title: string; payload: InsertAssetPayload; kind: "text" | "image" | "video" | "audio"; imageUrl: string; text: string; onAssetDragStart: (payload: InsertAssetPayload) => void; onAssetDragEnd: () => void }) {
     const storageKey = payload.kind === "text" ? undefined : payload.storageKey;
+    const resolvedImageUrl = useResourceAccessUrl(storageKey, imageUrl, { variant: kind === "video" ? "playback" : "original" });
     return (
         <div
             draggable
@@ -552,7 +558,7 @@ function DraggableAssetCard({ theme, title, payload, kind, imageUrl, text, onAss
             className="group relative aspect-square cursor-grab overflow-hidden rounded-xl border transition duration-200 hover:-translate-y-0.5 hover:shadow-lg active:cursor-grabbing"
             style={{ borderColor: theme.node.stroke, background: theme.node.panel }}
         >
-            {kind === "text" ? imageUrl ? <div className="flex size-full flex-col"><img src={imageUrl} alt={title} className="h-1/2 w-full object-cover" /><div className="h-1/2 overflow-hidden whitespace-pre-wrap break-words p-2.5 text-[11px] leading-snug opacity-80">{text}</div></div> : <div className="size-full overflow-hidden whitespace-pre-wrap break-words p-2.5 text-[11px] leading-snug opacity-80">{text}</div> : kind === "audio" ? <span className="grid size-full place-items-center"><Music2 className="size-8 opacity-45" /></span> : imageUrl ? kind === "video" ? <video src={imageUrl + "#t=0.1"} muted playsInline preload="metadata" className="size-full object-cover transition duration-300 group-hover:scale-[1.04]" /> : <img src={imageUrl} alt={title} className="size-full object-cover transition duration-300 group-hover:scale-[1.04]" /> : <span className="grid size-full place-items-center"><FileText className="size-8 opacity-45" /></span>}
+            {kind === "text" ? imageUrl ? <div className="flex size-full flex-col"><img src={resolvedImageUrl} alt={title} className="h-1/2 w-full object-cover" /><div className="h-1/2 overflow-hidden whitespace-pre-wrap break-words p-2.5 text-[11px] leading-snug opacity-80">{text}</div></div> : <div className="size-full overflow-hidden whitespace-pre-wrap break-words p-2.5 text-[11px] leading-snug opacity-80">{text}</div> : kind === "audio" ? <span className="grid size-full place-items-center"><Music2 className="size-8 opacity-45" /></span> : resolvedImageUrl ? kind === "video" ? <video src={resolvedImageUrl + "#t=0.1"} muted playsInline preload="metadata" className="size-full object-cover transition duration-300 group-hover:scale-[1.04]" /> : <img src={resolvedImageUrl} alt={title} className="size-full object-cover transition duration-300 group-hover:scale-[1.04]" /> : <span className="grid size-full place-items-center"><FileText className="size-8 opacity-45" /></span>}
             {kind !== "text" && payload.source !== "library" ? (
                 <Tag className="absolute bottom-1.5 left-1.5 z-10 m-0 text-[10px]" color={resourceStorageTagColor(storageKey)} title={resourceStorageTitle(storageKey)}>
                     {resourceStorageLabel(storageKey)}

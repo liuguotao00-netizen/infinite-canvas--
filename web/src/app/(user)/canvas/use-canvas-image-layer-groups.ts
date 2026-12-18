@@ -3,7 +3,7 @@ import { useEffect, useRef, type Dispatch, type SetStateAction } from "react";
 import { imageLayerCompositeSignature } from "@/lib/canvas/canvas-image-layers";
 import { composeCanvasImageLayerGroup } from "@/services/canvas-image-layer-compositor";
 import { uploadImage } from "@/services/image-storage";
-import type { CanvasNodeData } from "./types";
+import type { CanvasNodeData } from "@/types/canvas";
 
 export function useCanvasImageLayerGroups({
     enabled,

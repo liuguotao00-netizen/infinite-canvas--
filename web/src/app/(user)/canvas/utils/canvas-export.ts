@@ -4,7 +4,7 @@ import { createZip } from "@/lib/zip";
 import { getMediaBlob } from "@/services/file-storage";
 import { getImageBlob } from "@/services/image-storage";
 import type { CanvasExportAsset, CanvasExportFile } from "../export-types";
-import type { CanvasProject } from "../stores/use-canvas-store";
+import type { CanvasProject } from "@/stores/use-canvas-store";
 
 export async function exportCanvasProjects(projects: CanvasProject[], fileName = "没烦恼创作") {
     const zipFiles: { name: string; data: BlobPart }[] = [];

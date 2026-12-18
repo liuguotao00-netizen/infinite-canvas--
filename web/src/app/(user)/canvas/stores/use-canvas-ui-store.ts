@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
-import type { CanvasNodeMetadata, CanvasNodeType } from "../types";
+import type { CanvasNodeMetadata, CanvasNodeType } from "@/types/canvas";
 
 type CanvasUiStore = {
     generationDefaults: Partial<Record<CanvasNodeType.Image | CanvasNodeType.Video, Pick<CanvasNodeMetadata, "quality" | "size" | "vquality">>>;

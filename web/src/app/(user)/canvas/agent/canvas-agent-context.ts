@@ -1,5 +1,5 @@
 import { type AiConfig } from "@/stores/use-config-store";
-import { CanvasNodeType, type CanvasAgentState, type CanvasConnection, type CanvasNodeData } from "../types";
+import { CanvasNodeType, type CanvasAgentState, type CanvasConnection, type CanvasNodeData } from "@/types/canvas";
 import { canvasNodePrompt } from "../utils/canvas-resource-references";
 
 export type CanvasAgentContextNode = {

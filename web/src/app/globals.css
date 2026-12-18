@@ -101,6 +101,36 @@
     --scrollbar-thumb: rgba(120, 113, 108, 0.45);
     --scrollbar-thumb-strong: rgba(120, 113, 108, 0.58);
     --scrollbar-track: rgba(120, 113, 108, 0.1);
+
+    /* 画布协作（对齐影策 canvas-collaboration-layer） */
+    --foreground-muted: var(--muted-foreground);
+    --canvas-topbar-h: 64px;
+    --z-node-active: 20;
+    --space-half: 2px;
+    --space-1: 4px;
+    --space-2: 8px;
+    --space-3: 12px;
+    --space-4: 16px;
+    --space-6: 24px;
+    --space-8: 32px;
+    --fs-label: 11px;
+    --fs-caption: 12px;
+    --r-md: 8px;
+    --r-xl: 12px;
+    --r-full: 9999px;
+    --elevation-overlay: 0 24px 60px rgba(0, 0, 0, 0.2), 0 3px 10px rgba(0, 0, 0, 0.09);
+    --palette-node-audio: oklch(0.7 0.13 220);
+    --palette-node-script: oklch(0.6 0.18 300);
+    --palette-node-frame: oklch(0.7 0.15 155);
+    --palette-node-character: oklch(0.78 0.13 20);
+    --palette-node-drawing: oklch(0.65 0.12 55);
+    --palette-node-video: oklch(0.65 0.22 350);
+    --cn-type-audio: var(--palette-node-audio);
+    --cn-type-script: var(--palette-node-script);
+    --cn-type-frame: var(--palette-node-frame);
+    --cn-type-character: var(--palette-node-character);
+    --cn-type-drawing: var(--palette-node-drawing);
+    --cn-type-video: var(--palette-node-video);
 }
 
 .dark {
@@ -145,6 +175,8 @@
     --sidebar-accent-foreground: oklch(0.985 0 0);
     --sidebar-border: oklch(1 0 0 / 10%);
     --sidebar-ring: oklch(0.556 0 0);
+
+    --elevation-overlay: 0 28px 72px rgba(0, 0, 0, 0.62), 0 4px 14px rgba(0, 0, 0, 0.4);
 }
 
 @layer base {

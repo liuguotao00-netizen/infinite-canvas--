@@ -4,7 +4,7 @@ import { parseImageParameters } from "@/lib/image-parameters";
 import { resolvedMediaConfig } from "@/lib/media-settings";
 import { resolveCompatibleModel, resolveModelGenerationDefaults, type ModelRequirements } from "@/lib/model-selection";
 import { defaultConfig, resolveModelForCapability, type AiConfig } from "@/stores/use-config-store";
-import { CanvasNodeType, type CanvasGenerationMode, type CanvasNodeData, type CanvasNodeMetadata } from "../types";
+import { CanvasNodeType, type CanvasGenerationMode, type CanvasNodeData, type CanvasNodeMetadata } from "@/types/canvas";
 import { PANORAMA_IMAGE_SIZE, isPanoramaNodeType } from "../utils/canvas-panorama";
 
 export type CanvasNodeGenerationMode = CanvasGenerationMode;

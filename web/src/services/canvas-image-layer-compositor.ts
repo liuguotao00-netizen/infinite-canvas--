@@ -1,4 +1,6 @@
+import { requestResponse } from "@/services/api/request";
 import { inspectLayerAlpha, MAX_GROUP_PIXELS, MAX_IMAGE_LAYERS, MAX_LAYER_PIXELS, validateLayerRasters, validateImageLayerOutput, type LayerRasterInfo } from "@/lib/canvas/canvas-image-layers";
+import { withResourceProxy } from "@/services/api/resources";
 import { getImageBlob } from "@/services/image-storage";
 import type { CanvasNodeData, CanvasNodeMetadata } from "@/types/canvas";
 
@@ -8,7 +10,7 @@ type DecodedLayer = { bitmap: ImageBitmap; blob: Blob; info: LayerRasterInfo };
 export async function decodeLayer(input: LayerInput): Promise<DecodedLayer> {
     let blob = input.storageKey ? await getImageBlob(input.storageKey) : null;
     if (!blob) {
-        const response = await fetch(input.dataUrl);
+        const response = await requestResponse(withResourceProxy(input.dataUrl));
         if (!response.ok) throw new Error("无法读取完整图层资源");
         blob = await response.blob();
     }

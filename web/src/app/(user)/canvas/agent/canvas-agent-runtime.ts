@@ -16,7 +16,7 @@ import type {
     CanvasAgentToolMode,
     CanvasAssistantMessageStatus,
     CanvasAssistantReference,
-} from "../types";
+} from "@/types/canvas";
 import { serializeCanvasAgentContext, type CanvasAgentContext } from "./canvas-agent-context";
 import { buildCanvasAgentSkillPrompt } from "./canvas-agent-skills";
 import {
@@ -26,7 +26,7 @@ import {
     estimateCanvasAgentInputTokens,
     canvasAgentInputBudget,
     serializeCanvasAgentMessagesForCheckpoint,
-} from "./canvas-agent-memory";
+} from "@/lib/canvas-agent-memory";
 import { loadStorageConfig } from "@/services/image-storage";
 import {
     CANVAS_AGENT_SKILL_FILE_TOOL,

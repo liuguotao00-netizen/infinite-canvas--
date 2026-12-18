@@ -1,4 +1,4 @@
-import type { CanvasConnection } from "../types";
+import type { CanvasConnection } from "@/types/canvas";
 
 export const CANVAS_HIDE_NODE_CONNECTIONS_STORAGE_KEY = "mfncanvas:hide-node-connections";
 

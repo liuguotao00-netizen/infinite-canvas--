@@ -1,6 +1,18 @@
 import { imageReferenceLabel } from "@/lib/image-reference-prompt";
-import { CanvasNodeType, type CanvasAssistantReference, type CanvasConnection, type CanvasNodeData } from "../types";
+import { CanvasNodeType, type CanvasAssistantReference, type CanvasConnection, type CanvasNodeData } from "@/types/canvas";
 import { isCanvasImageNodeType } from "./canvas-panorama";
+
+export function canvasSkillMentionToken(skillId: string) {
+    return `@[skill:${skillId}]`;
+}
+
+export function composePromptWithSkillMentions(text: string, skills: ReadonlyArray<{ id: string }>) {
+    const prefix = skills.map((skill) => canvasSkillMentionToken(skill.id)).join(" ");
+    const body = text.trim();
+    if (!prefix) return body;
+    if (!body) return prefix;
+    return `${prefix} ${body}`;
+}
 
 export type CanvasResourceKind = "image" | "video" | "audio" | "text";
 
@@ -12,6 +24,8 @@ export type CanvasResourceReference = {
     title: string;
     previewUrl?: string;
     previewSource?: string;
+    storageKey?: string;
+    mimeType?: string;
     text?: string;
     active: boolean;
 };
@@ -73,6 +87,39 @@ export function getContextResourceNodes(nodeId: string, nodes: CanvasNodeData[],
         .filter((node): node is CanvasNodeData => Boolean(node && isCanvasReferenceNode(node)));
 }
 
+/** 新建结果节点的参考边：默认只复制上游；includeSource 时再接上来源自身。 */
+export function generationResultReferenceConnections(
+    sourceNodeId: string,
+    targetNodeId: string,
+    nodes: CanvasNodeData[],
+    connections: CanvasConnection[],
+    createId: () => string,
+    options?: { includeSource?: boolean },
+): CanvasConnection[] {
+    if (!sourceNodeId || sourceNodeId === targetNodeId) return [];
+    const existing = new Set(connections.filter((connection) => connection.toNodeId === targetNodeId).map((connection) => connection.fromNodeId));
+    const upstream = getMentionResourceNodes(sourceNodeId, nodes, connections).filter((node) => node.id !== sourceNodeId && node.id !== targetNodeId && !existing.has(node.id));
+    const source = options?.includeSource ? nodes.find((node) => node.id === sourceNodeId) : undefined;
+    const seen = new Set<string>();
+    return [...upstream, ...(source && !existing.has(source.id) ? [source] : [])].filter((node) => {
+        if (seen.has(node.id)) return false;
+        seen.add(node.id);
+        return true;
+    }).map((node, index) => ({ id: createId(), fromNodeId: node.id, toNodeId: targetNodeId, referenceOrder: index }));
+}
+
+export function copyIncomingResourceConnections(sourceNodeId: string, targetNodeId: string, connections: CanvasConnection[], createId: () => string): CanvasConnection[] {
+    if (!sourceNodeId || sourceNodeId === targetNodeId) return [];
+    return connections
+        .filter((connection) => connection.toNodeId === sourceNodeId)
+        .map((connection) => ({
+            id: createId(),
+            fromNodeId: connection.fromNodeId,
+            toNodeId: targetNodeId,
+            ...(connection.referenceOrder === undefined ? {} : { referenceOrder: connection.referenceOrder }),
+        }));
+}
+
 export function setNodeReferenceOrder(connections: CanvasConnection[], nodeId: string, orderedIds: string[]) {
     const ranks = new Map(orderedIds.map((id, index) => [id, index]));
     return connections.map((connection) => {
@@ -103,6 +150,8 @@ function labelResourceNodes(nodes: CanvasNodeData[], active: boolean) {
                 title: node.title || label,
                 previewUrl: node.metadata?.content,
                 previewSource: `${node.metadata?.primaryImageId || ""}:${node.metadata?.imageTaskResultId || ""}:${node.metadata?.storageKey || node.metadata?.content || ""}`,
+                storageKey: node.metadata?.storageKey,
+                mimeType: node.metadata?.mimeType,
                 text: node.type === CanvasNodeType.Text ? canvasNodePrompt(node) || undefined : undefined,
                 active,
             },

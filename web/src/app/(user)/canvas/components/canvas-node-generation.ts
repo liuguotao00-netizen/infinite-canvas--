@@ -3,9 +3,9 @@ import { imageReferenceLabel } from "@/lib/image-reference-prompt";
 import type { ReferenceImage } from "@/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
 import type { VideoElementItem, VideoElementReference, VideoMultiPromptItem } from "@/stores/use-config-store";
-import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "../types";
+import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "@/types/canvas";
 import { isCanvasImageNodeType } from "../utils/canvas-panorama";
-import { canvasNodePrompt, getGenerationResourceNodes } from "../utils/canvas-resource-references";
+import { canvasNodePrompt, getGenerationResourceNodes, getMentionResourceNodes } from "../utils/canvas-resource-references";
 import { canvasVideoFrameIssue, canvasVideoReferenceMode, videoMediaMentionIssue } from "../utils/canvas-video-reference-mode";
 
 export type NodeGenerationContext = {
@@ -33,26 +33,30 @@ export type NodeGenerationInput = {
     audio?: ReferenceAudio;
 };
 
+const GENERATION_MENTION_PATTERN = /@\[node:([^\]]+)\]|@(图片|视频|音频|文本)([1-9]\d*)/g;
+
 export function buildNodeGenerationContext(nodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[], prompt: string): NodeGenerationContext {
-    const inputs = buildNodeGenerationInputs(nodeId, nodes, connections);
+    const connectedInputs = buildNodeGenerationInputs(nodeId, nodes, connections);
+    const mentionInputs = buildNodeMentionGenerationInputs(nodeId, nodes, connections);
     const sourceNode = nodes.find((node) => node.id === nodeId);
     const useConnectedImages = sourceNode?.type === CanvasNodeType.Config && (sourceNode.metadata?.generationMode ?? "image") === "image";
     const videoOptionsNode = useConnectedImages ? undefined : sourceNode;
-    if (sourceNode?.type === CanvasNodeType.Config && Boolean(sourceNode.metadata?.composerContent?.trim())) {
-        const useReferenceOrder = connections.some((connection) => connection.toNodeId === nodeId && connection.referenceOrder !== undefined);
-        return buildComposerGenerationContext(inputs, prompt, videoOptionsNode, useConnectedImages, useReferenceOrder);
+    assertResolvableGenerationMentions(prompt, mentionInputs);
+    const hasExplicitResourceMention = hasResolvableGenerationMention(prompt, mentionInputs);
+    if (hasExplicitResourceMention || (sourceNode?.type === CanvasNodeType.Config && Boolean(sourceNode.metadata?.composerContent?.trim()))) {
+        return buildComposerGenerationContext(mentionInputs, prompt, videoOptionsNode, useConnectedImages);
     }
 
-    const advanced = buildCanvasVideoAdvancedContext(videoOptionsNode, inputs);
-    const upstreamText = sourceNode?.metadata?.excludeUpstreamText? "": inputs
+    const advanced = buildCanvasVideoAdvancedContext(videoOptionsNode, connectedInputs);
+    const upstreamText = sourceNode?.metadata?.excludeUpstreamText? "": connectedInputs
             .filter((input) => !advanced.textNodeIds.has(input.nodeId))
             .map((input) => input.text)
             .filter(Boolean)
             .join("\n\n");
-    const referenceImages = inputs.filter((input) => !advanced.referenceNodeIds.has(input.nodeId)).map((input) => input.image).filter((image): image is ReferenceImage => Boolean(image));
-    const referenceVideos = inputs.filter((input) => !advanced.referenceNodeIds.has(input.nodeId)).map((input) => input.video).filter((video): video is ReferenceVideo => Boolean(video));
-    const referenceAudios = inputs.filter((input) => !advanced.referenceNodeIds.has(input.nodeId)).map((input) => input.audio).filter((audio): audio is ReferenceAudio => Boolean(audio));
-    const frameReferences = readFrameReferences(videoOptionsNode, inputs);
+    const referenceImages = connectedInputs.filter((input) => !advanced.referenceNodeIds.has(input.nodeId)).map((input) => input.image).filter((image): image is ReferenceImage => Boolean(image));
+    const referenceVideos = connectedInputs.filter((input) => !advanced.referenceNodeIds.has(input.nodeId)).map((input) => input.video).filter((video): video is ReferenceVideo => Boolean(video));
+    const referenceAudios = connectedInputs.filter((input) => !advanced.referenceNodeIds.has(input.nodeId)).map((input) => input.audio).filter((audio): audio is ReferenceAudio => Boolean(audio));
+    const frameReferences = readFrameReferences(videoOptionsNode, connectedInputs);
     const frameNodeIds = new Set([frameReferences.firstFrame?.id, frameReferences.lastFrame?.id].filter((id): id is string => Boolean(id)));
     const effectiveReferenceImages = referenceImages.filter((image) => !frameNodeIds.has(image.id));
 
@@ -65,50 +69,60 @@ export function buildNodeGenerationContext(nodeId: string, nodes: CanvasNodeData
         referenceAudios,
         videoMultiPrompt: advanced.videoMultiPrompt,
         videoElementList: advanced.videoElementList,
-        textCount: inputs.filter((input) => input.type === "text").length,
+        textCount: connectedInputs.filter((input) => input.type === "text").length,
         imageCount: referenceImages.length,
         videoCount: referenceVideos.length,
         audioCount: referenceAudios.length,
     });
 }
 
-function buildComposerGenerationContext(inputs: NodeGenerationInput[], prompt: string, videoOptionsNode: CanvasNodeData | undefined, useConnectedImages: boolean, useReferenceOrder: boolean): NodeGenerationContext {
+function buildComposerGenerationContext(inputs: NodeGenerationInput[], prompt: string, videoOptionsNode: CanvasNodeData | undefined, useConnectedImages: boolean): NodeGenerationContext {
     const advanced = buildCanvasVideoAdvancedContext(videoOptionsNode, inputs);
-    const inputByNodeId = new Map(inputs.map((input) => [input.nodeId, input]));
     const connectedImages = useConnectedImages ? inputs.flatMap(({ image }) => image ? [image] : []) : [];
-    const selectedInputs: NodeGenerationInput[] = [];
-    const labelByNodeId = new Map<string, string>(connectedImages.map((image, index) => [image.id, imageReferenceLabel(index)]));
-    const textBlocks: string[] = [];
-    const counts = { image: useReferenceOrder ? advanced.klingImageReferences.length : 0, video: 0, audio: 0, text: 0 };
+    const normalizedPrompt = normalizeGenerationNodeMentionTokens(prompt, inputs);
+    const slotInputByToken = new Map(generationSlotEntries(inputs).map(({ token, input }) => [token, input]));
+    const nodeInputById = new Map(inputs.map((input) => [input.nodeId, input]));
+    const mentions = [...normalizedPrompt.matchAll(GENERATION_MENTION_PATTERN)].flatMap((match) => {
+        if (match[2] && !hasMentionBoundary(normalizedPrompt, (match.index || 0) + match[0].length)) return [];
+        return [{ match, input: resolveGenerationMention(normalizedPrompt, match, slotInputByToken, nodeInputById) }];
+    });
+    const selectedIds = new Set(connectedImages.map((image) => image.id));
     const frameReferences = readFrameReferences(videoOptionsNode, inputs);
-    const referencePattern = /@\[node:([^\]]+)\]/g;
-    const referencedIds = new Set(Array.from(prompt.matchAll(referencePattern), (match) => match[1]));
-    const referencedInputs = useReferenceOrder
-        ? inputs.filter((input) => referencedIds.has(input.nodeId))
-        : Array.from(referencedIds, (id) => inputByNodeId.get(id));
-
     const videoRefMode = videoOptionsNode?.type === CanvasNodeType.Video ? canvasVideoReferenceMode(videoOptionsNode, false) : undefined;
     const frameOnlyIds = [frameReferences.firstFrame?.id, frameReferences.lastFrame?.id].filter((id): id is string => Boolean(id));
-    for (const input of referencedInputs) {
+    for (const { input } of mentions) {
         if (!input) continue;
-        const id = input.nodeId;
         if (videoRefMode === "text" && input.type !== "text") throw new Error(videoMediaMentionIssue("text"));
-        if (videoRefMode === "frames" && input.type !== "text" && !frameOnlyIds.includes(id)) throw new Error(videoMediaMentionIssue("frames"));
-        if (labelByNodeId.has(id) || advanced.textNodeIds.has(id) || advanced.referenceNodeIds.has(id)) continue;
-        if (useReferenceOrder && (id === frameReferences.firstFrame?.id || id === frameReferences.lastFrame?.id)) {
-            labelByNodeId.set(id, id === frameReferences.firstFrame?.id ? "首帧" : "尾帧");
+        if (videoRefMode === "frames" && input.type !== "text" && !frameOnlyIds.includes(input.nodeId)) throw new Error(videoMediaMentionIssue("frames"));
+        selectedIds.add(input.nodeId);
+    }
+    const selected = inputs.filter((input) => selectedIds.has(input.nodeId));
+    const counts = { image: 0, video: 0, audio: 0, text: 0 };
+    const labelByNodeId = new Map<string, string>();
+    const textBlocks: string[] = [];
+    const selectedInputs: NodeGenerationInput[] = [];
+    for (const input of selected) {
+        if (advanced.textNodeIds.has(input.nodeId) || advanced.referenceNodeIds.has(input.nodeId)) continue;
+        if (input.nodeId === frameReferences.firstFrame?.id || input.nodeId === frameReferences.lastFrame?.id) {
+            labelByNodeId.set(input.nodeId, input.nodeId === frameReferences.firstFrame?.id ? "首帧" : "尾帧");
             continue;
         }
         const label = generationLabel(input.type, counts[input.type]++);
-        labelByNodeId.set(id, label);
+        labelByNodeId.set(input.nodeId, label);
         if (input.type === "text") textBlocks.push(`【${label}】\n${input.text || ""}`);
         else selectedInputs.push(input);
     }
 
-    let nextPrompt = prompt.replace(referencePattern, (_, id: string) => {
-        const label = labelByNodeId.get(id) || "";
-        return label && inputByNodeId.get(id)?.type === "text" ? `【${label}】` : label;
-    });
+    let lastIndex = 0;
+    let nextPrompt = "";
+    for (const { match, input } of mentions) {
+        const index = match.index!;
+        nextPrompt += normalizedPrompt.slice(lastIndex, index);
+        const label = input ? labelByNodeId.get(input.nodeId) : undefined;
+        nextPrompt += label ? (input?.type === "text" ? `【${label}】` : `@${label}`) : match[0];
+        lastIndex = index + match[0].length;
+    }
+    nextPrompt += normalizedPrompt.slice(lastIndex);
     if (textBlocks.length) nextPrompt = `${nextPrompt.trim()}\n\n${textBlocks.join("\n\n")}`;
     const referenceImages = useConnectedImages ? connectedImages : selectedInputs.map((input) => input.image).filter((image): image is ReferenceImage => Boolean(image));
     const referenceVideos = selectedInputs.filter((input) => !advanced.referenceNodeIds.has(input.nodeId)).map((input) => input.video).filter((video): video is ReferenceVideo => Boolean(video));
@@ -116,7 +130,7 @@ function buildComposerGenerationContext(inputs: NodeGenerationInput[], prompt: s
     const frameNodeIds = new Set([frameReferences.firstFrame?.id, frameReferences.lastFrame?.id].filter((id): id is string => Boolean(id)));
     const effectiveReferenceImages = referenceImages.filter((image) => !frameNodeIds.has(image.id));
 
-    if (!referencedIds.size && !useConnectedImages) {
+    if (!mentions.length && !useConnectedImages) {
         return applyVideoReferenceModeFilter(videoOptionsNode, {
             prompt,
             referenceImages: advanced.klingImageReferences,
@@ -147,6 +161,59 @@ function buildComposerGenerationContext(inputs: NodeGenerationInput[], prompt: s
         videoCount: referenceVideos.length,
         audioCount: referenceAudios.length,
     });
+}
+
+function normalizeGenerationNodeMentionTokens(prompt: string, inputs: NodeGenerationInput[]) {
+    const labelByNodeId = new Map(generationSlotEntries(inputs).map(({ input, label }) => [input.nodeId, label]));
+    return prompt.replace(/@\[node:([^\]]+)\]/g, (token, nodeId: string) => {
+        const label = labelByNodeId.get(nodeId);
+        return label ? `@${label}` : token;
+    });
+}
+
+function hasResolvableGenerationMention(prompt: string, inputs: NodeGenerationInput[]) {
+    return inspectGenerationMentions(prompt, inputs).hasResolved;
+}
+
+function assertResolvableGenerationMentions(prompt: string, inputs: NodeGenerationInput[]) {
+    const { unresolved } = inspectGenerationMentions(prompt, inputs);
+    if (unresolved.length) throw new Error(`提示词中的 ${unresolved.join("、")} 没有对应的画布资源，请重新选择引用后再生成`);
+}
+
+function inspectGenerationMentions(prompt: string, inputs: NodeGenerationInput[]) {
+    const normalizedPrompt = normalizeGenerationNodeMentionTokens(prompt, inputs);
+    const slotInputByToken = new Map(generationSlotEntries(inputs).map(({ token, input }) => [token, input]));
+    const nodeInputById = new Map(inputs.map((input) => [input.nodeId, input]));
+    const unresolved = new Set<string>();
+    let hasResolved = false;
+    for (const match of normalizedPrompt.matchAll(GENERATION_MENTION_PATTERN)) {
+        if (match[2] && !hasMentionBoundary(normalizedPrompt, (match.index || 0) + match[0].length)) continue;
+        if (resolveGenerationMention(normalizedPrompt, match, slotInputByToken, nodeInputById)) hasResolved = true;
+        else unresolved.add(match[0]);
+    }
+    return { hasResolved, unresolved: [...unresolved] };
+}
+
+function generationSlotEntries(inputs: NodeGenerationInput[]) {
+    const counts = { image: 0, video: 0, audio: 0, text: 0 };
+    return inputs.map((input) => {
+        const label = generationLabel(input.type, counts[input.type]++);
+        return { input, label, token: `@${label}` };
+    });
+}
+
+function resolveGenerationMention(prompt: string, match: RegExpMatchArray, slotInputByToken: Map<string, NodeGenerationInput>, nodeInputById: Map<string, NodeGenerationInput>) {
+    if (match[2]) {
+        const end = (match.index || 0) + match[0].length;
+        return hasMentionBoundary(prompt, end) ? slotInputByToken.get(match[0]) : undefined;
+    }
+    if (match[1]) return nodeInputById.get(match[1]);
+    return undefined;
+}
+
+function hasMentionBoundary(value: string, index: number) {
+    const char = value[index];
+    return !char || !/[0-9]/.test(char);
 }
 
 type CanvasVideoAdvancedContext = {
@@ -200,7 +267,15 @@ function inputToElementReference(input: NodeGenerationInput | undefined): VideoE
 }
 
 export function buildNodeGenerationInputs(nodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[]): NodeGenerationInput[] {
-    return getGenerationResourceNodes(nodeId, nodes, connections).flatMap((node): NodeGenerationInput[] => {
+    return buildGenerationInputs(getGenerationResourceNodes(nodeId, nodes, connections));
+}
+
+function buildNodeMentionGenerationInputs(nodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[]): NodeGenerationInput[] {
+    return buildGenerationInputs(getMentionResourceNodes(nodeId, nodes, connections));
+}
+
+function buildGenerationInputs(resourceNodes: CanvasNodeData[]): NodeGenerationInput[] {
+    return resourceNodes.flatMap((node): NodeGenerationInput[] => {
         const image = readReferenceImage(node);
         if (image) return [{ nodeId: node.id, type: "image" as const, title: node.title, image }];
         const video = readReferenceVideo(node);

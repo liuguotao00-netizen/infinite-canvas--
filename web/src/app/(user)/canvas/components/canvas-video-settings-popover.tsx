@@ -6,14 +6,15 @@ import { FileText, Image as ImageIcon, Music2, Settings2, Video as VideoIcon, X 
 import { Button } from "antd";
 
 import { VideoSettingsPanel, videoResolutionLabel, videoSecondsLabel, videoSizeLabel } from "@/components/video-settings-panel";
+import { ResourceImage, ResourceVideo } from "@/components/resource-media";
 import { canvasThemes, CANVAS_GLASS_BACKDROP_CLASS } from "@/lib/canvas-theme";
 import { catalogVideoCapability, videoSupportsFrameReferences } from "@/lib/catalog-capability";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { type AiConfig } from "@/stores/use-config-store";
-import type { CanvasNodeMetadata } from "../types";
+import type { CanvasNodeMetadata } from "@/types/canvas";
 
-export type CanvasVideoFrameOption = { nodeId: string; label: string; previewUrl?: string };
-export type CanvasVideoResourceOption = { nodeId: string; kind: "text" | "image" | "video" | "audio"; label: string; previewUrl?: string; text?: string };
+export type CanvasVideoFrameOption = { nodeId: string; label: string; previewUrl?: string; storageKey?: string };
+export type CanvasVideoResourceOption = { nodeId: string; kind: "text" | "image" | "video" | "audio"; label: string; previewUrl?: string; storageKey?: string; text?: string };
 
 type CanvasVideoSettingsPopoverProps = {
     config: AiConfig;
@@ -133,14 +134,14 @@ function PickerMenu<T extends { nodeId: string }>({ items, value, theme, renderP
 }
 
 function FramePreview({ option }: { option?: CanvasVideoFrameOption }) {
-    if (option?.previewUrl) return <img src={option.previewUrl} alt="" className="size-9 shrink-0 rounded-md object-cover" />;
+    if (option?.previewUrl) return <ResourceImage storageKey={option.storageKey} src={option.previewUrl} alt="" className="size-9 shrink-0 rounded-md object-cover" />;
     return <span className="flex size-9 shrink-0 items-center justify-center rounded-md bg-white/10"><ImageIcon className="size-4 opacity-55" /></span>;
 }
 
 function ResourcePreview({ option, theme, small = false }: { option?: CanvasVideoResourceOption; theme: (typeof canvasThemes)[keyof typeof canvasThemes]; small?: boolean }) {
     const size = small ? "size-5" : "size-9";
-    if (option?.kind === "image" && option.previewUrl) return <img src={option.previewUrl} alt="" className={[size, "shrink-0 rounded-md object-cover"].join(" ")} />;
-    if (option?.kind === "video" && option.previewUrl) return <video src={option.previewUrl} className={[size, "shrink-0 rounded-md bg-black object-cover"].join(" ")} muted preload="metadata" />;
+    if (option?.kind === "image" && option.previewUrl) return <ResourceImage storageKey={option.storageKey} src={option.previewUrl} alt="" className={[size, "shrink-0 rounded-md object-cover"].join(" ")} />;
+    if (option?.kind === "video" && option.previewUrl) return <ResourceVideo storageKey={option.storageKey} src={option.previewUrl} className={[size, "shrink-0 rounded-md bg-black object-cover"].join(" ")} muted preload="metadata" />;
     const Icon = option?.kind === "audio" ? Music2 : option?.kind === "video" ? VideoIcon : option?.kind === "text" ? FileText : ImageIcon;
     return <span className={["flex shrink-0 items-center justify-center rounded-md", size].join(" ")} style={{ background: theme.node.fill }}><Icon className="size-4 opacity-55" /></span>;
 }

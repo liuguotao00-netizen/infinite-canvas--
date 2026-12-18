@@ -1,10 +1,11 @@
 import { dataUrlToGeminiInlineData, isGeminiConfig } from "@/lib/gemini";
 import { refreshRemoteUser } from "@/services/api/image";
 import { imageToDataUrl } from "@/services/image-storage";
-import type { AiConfig } from "@/stores/use-config-store";
-import type { CanvasAgentContextUsage, CanvasAgentProtocolMessage, CanvasAgentToolCall, CanvasAgentToolMode } from "@/app/(user)/canvas/types";
-import type { CanvasAgentToolDefinition } from "@/app/(user)/canvas/agent/canvas-agent-tools";
-import { CANVAS_AGENT_COMPACTION_PREFIX, calibrateCanvasAgentTokenEstimate, estimateCanvasAgentInputTokens } from "@/app/(user)/canvas/agent/canvas-agent-memory";
+import type { AiConfig } from "@/lib/model-config-pure";
+import type { CanvasAgentContextUsage, CanvasAgentProtocolMessage, CanvasAgentToolCall, CanvasAgentToolMode } from "@/types/canvas";
+import type { CanvasAgentToolDefinition } from "@/types/canvas-agent";
+import { CANVAS_AGENT_COMPACTION_PREFIX, calibrateCanvasAgentTokenEstimate, estimateCanvasAgentInputTokens } from "@/lib/canvas-agent-memory";
+import type { GenerationTask } from "@/services/api/generation-task";
 
 export type CanvasAgentModelTurn = {
     content: string;
@@ -223,6 +224,8 @@ async function requestCompletion(config: CanvasAgentAiConfig, systemPrompt: stri
     const chatMessages = [{ role: "system", content: systemPrompt }, ...messages.map(toRequestMessage)];
     const prompt = promptFromAgentMessages(chatMessages) || systemPrompt.slice(0, 200) || "文本生成";
     const needsAgent = tools.length > 0 || Boolean(jsonSchema);
+    const textHistory = agentTextHistory(chatMessages);
+    const referenceImages = needsAgent ? [] : agentImageReferences(messages);
     const thinkingLevel = config.textReasoningEnabled ? "high" : "off";
     try {
         const { runCanvasTextTask } = await import("@/services/api/generation-task");
@@ -232,7 +235,8 @@ async function requestCompletion(config: CanvasAgentAiConfig, systemPrompt: stri
             model,
             prompt,
             systemPrompt,
-            textHistory: chatMessages,
+            textHistory,
+            ...(referenceImages.length ? { referenceImages } : {}),
             thinkingLevel,
             ...(needsAgent ? { agentRequests: await buildCanvasTextAgentRequests(resolved, systemPrompt, messages, tools, jsonSchema) } : {}),
             signal,
@@ -245,16 +249,17 @@ async function requestCompletion(config: CanvasAgentAiConfig, systemPrompt: stri
                 }
                 : undefined,
         });
-        const content = typeof task.text === "string" ? task.text : "";
-        const reasoning = typeof task.reasoning === "string" ? task.reasoning : "";
-        const parsedTools = toolCallsFromTask(task.toolCalls);
+        const result = canvasTextTaskResult(task);
+        const content = result.text;
+        const reasoning = result.reasoning;
+        const parsedTools = toolCallsFromTask(result.toolCalls);
         if (parsedTools.toolCalls.length) config.onTextDelta?.(null);
         else if (content && content !== streamed) {
             const delta = content.startsWith(streamed) ? content.slice(streamed.length) : content;
             if (delta) config.onTextDelta?.(delta);
         }
         if (reasoning) onReasoning?.(reasoning + "\n\n");
-        const usage = task.usage && typeof task.usage === "object" ? task.usage as { prompt_tokens?: number; input_tokens?: number } : undefined;
+        const usage = result.usage;
         const inputTokens = usage?.prompt_tokens || usage?.input_tokens;
         if (!config.skipTokenCalibration) calibrateCanvasAgentTokenEstimate(canvasAgentTokenCalibrationKey(resolved), { systemPrompt, messages, tools }, inputTokens);
         if (!config.canvasVideoAnalysisId) refreshRemoteUser(resolved);
@@ -268,6 +273,66 @@ async function requestCompletion(config: CanvasAgentAiConfig, systemPrompt: stri
         if (error instanceof DOMException && error.name === "AbortError") throw error;
         throw asCanvasAgentError(error);
     }
+}
+
+type CanvasTextTaskResult = {
+    text: string;
+    reasoning: string;
+    toolCalls?: unknown;
+    usage?: { prompt_tokens?: number; input_tokens?: number };
+};
+
+/** 统一任务后端的 textHistory 只接受字符串正文；多模态内容改走 referenceImages 或 agentRequests。 */
+function agentTextHistory(chatMessages: Array<{ role?: string; content?: unknown }>) {
+    return chatMessages.flatMap((message) => {
+        const role = typeof message.role === "string" ? message.role : "";
+        if (!role) return [];
+        const content = agentContentText(message.content);
+        return content ? [{ role, content }] : [];
+    });
+}
+
+function agentContentText(content: unknown): string {
+    if (typeof content === "string") return content;
+    if (!Array.isArray(content)) return "";
+    return content
+        .map((part) => {
+            if (!part || typeof part !== "object") return "";
+            const text = (part as { text?: unknown }).text;
+            return typeof text === "string" ? text : "";
+        })
+        .join("\n")
+        .trim();
+}
+
+function agentImageReferences(messages: CanvasAgentProtocolMessage[]) {
+    const images: Array<{ dataUrl: string }> = [];
+    for (const message of messages) {
+        if ((message.role !== "user" && message.role !== "system") || !Array.isArray(message.content)) continue;
+        for (const part of message.content) {
+            if (part.type !== "image_url") continue;
+            const url = typeof part.image_url?.url === "string" ? part.image_url.url.trim() : "";
+            if (url) images.push({ dataUrl: url });
+        }
+    }
+    return images;
+}
+
+/** 统一任务只把结果列在 resultJson；工具调用、思考与用量都在其中，需先从 resultJson 还原。 */
+function canvasTextTaskResult(task: GenerationTask): CanvasTextTaskResult {
+    let result: Record<string, unknown> = {};
+    if (task.resultJson?.trim()) {
+        try {
+            const parsed = JSON.parse(task.resultJson);
+            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) result = parsed as Record<string, unknown>;
+        } catch {
+            result = {};
+        }
+    }
+    const text = typeof task.text === "string" && task.text ? task.text : typeof result.text === "string" ? result.text : "";
+    const reasoning = typeof result.reasoning === "string" ? result.reasoning : "";
+    const usage = result.usage && typeof result.usage === "object" ? (result.usage as CanvasTextTaskResult["usage"]) : undefined;
+    return { text, reasoning, ...(Array.isArray(result.toolCalls) ? { toolCalls: result.toolCalls } : {}), ...(usage ? { usage } : {}) };
 }
 
 function asCanvasAgentError(error: unknown) {

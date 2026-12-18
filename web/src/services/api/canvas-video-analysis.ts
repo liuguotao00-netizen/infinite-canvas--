@@ -1,10 +1,11 @@
-import type { CanvasAgentToolResult } from "@/app/(user)/canvas/agent/canvas-agent-tools";
-import type { CanvasAgentContent } from "@/app/(user)/canvas/types";
+import { requestResponse } from "@/services/api/request";
+import { readAccessToken } from "@/lib/auth-token";
+import type { CanvasAgentToolResult } from "@/types/canvas-agent";
+import type { CanvasAgentContent } from "@/types/canvas";
 import { requestCanvasVideoVision } from "@/services/api/canvas-agent";
 import { refreshRemoteUser } from "@/services/api/image";
 import { downloadRemoteMedia, resolveMediaUrl } from "@/services/file-storage";
-import type { AiConfig } from "@/stores/use-config-store";
-import { useUserStore } from "@/stores/use-user-store";
+import type { AiConfig } from "@/lib/model-config-pure";
 
 type VideoAnalysisSession = { id: string; durationMs: number };
 type VideoAnalysisFrame = { timestampMs: number; jpeg: string; digest: string };
@@ -27,7 +28,7 @@ async function requestVideoAnalysis<T>(token: string, suffix: string, init: Requ
     const headers = new Headers(init.headers);
     headers.set("Authorization", "Bearer " + token);
     headers.set("X-Canvas-Node-Request", "true");
-    const response = await fetch("/api/v1/canvas/video-analysis" + suffix, { ...init, headers });
+    const response = await requestResponse("/api/v1/canvas/video-analysis" + suffix, { ...init, headers });
     const payload = await response.json().catch(() => ({ code: 1 }));
     return {
         data: payload.data as T,
@@ -224,6 +225,6 @@ export async function analyzeCanvasVideo(input: VideoAnalysisInput): Promise<Can
                 signal: AbortSignal.timeout(5_000),
             }).catch(() => {});
         }
-        if (sentFrames > 0 && useUserStore.getState().token === token) refreshRemoteUser(input.config);
+        if (sentFrames > 0 && readAccessToken() === token) refreshRemoteUser(input.config);
     }
 }

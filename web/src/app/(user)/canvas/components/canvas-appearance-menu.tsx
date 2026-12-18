@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { CircleDot, Grid2x2, Info, Moon, Palette, Square, Sun } from "lucide-react";
 import { Segmented, Switch, Tooltip } from "antd";
 
@@ -21,12 +22,26 @@ export function CanvasAppearanceMenu({ backgroundMode, showImageInfo, onBackgrou
     const theme = canvasThemes[colorTheme];
     const activeStyle = canvasDockActiveStyle(colorTheme);
     const rootRef = useRef<HTMLDivElement>(null);
+    const dialogRef = useRef<HTMLDivElement>(null);
     const [open, setOpen] = useState(false);
+    const [dialogPos, setDialogPos] = useState({ left: 0, bottom: 0 });
+
+    useLayoutEffect(() => {
+        if (!open) return;
+        const box = rootRef.current?.getBoundingClientRect();
+        if (!box) return;
+        const width = 248;
+        setDialogPos({
+            left: Math.max(16, Math.min(box.left, window.innerWidth - width - 16)),
+            bottom: Math.max(16, window.innerHeight - box.top + 14),
+        });
+    }, [open]);
 
     useEffect(() => {
         if (!open) return;
         const close = (event: PointerEvent) => {
-            if (rootRef.current?.contains(event.target as Node)) return;
+            const target = event.target as Node;
+            if (rootRef.current?.contains(target) || dialogRef.current?.contains(target)) return;
             setOpen(false);
         };
         const closeOnEscape = (event: KeyboardEvent) => {
@@ -57,12 +72,14 @@ export function CanvasAppearanceMenu({ backgroundMode, showImageInfo, onBackgrou
                     <Palette className="size-4" strokeWidth={1.75} />
                 </button>
             </Tooltip>
-            {open ? (
+            {open
+                ? createPortal(
                 <div
+                    ref={dialogRef}
                     role="dialog"
                     aria-label="画布外观"
-                    className={`absolute bottom-[calc(100%+14px)] left-0 z-30 w-[248px] rounded-xl border p-2.5 shadow-xl ${CANVAS_GLASS_BACKDROP_CLASS}`}
-                    style={canvasGlassSurface(colorTheme)}
+                    className={`fixed z-[80] w-[248px] rounded-xl border p-2.5 shadow-xl ${CANVAS_GLASS_BACKDROP_CLASS}`}
+                    style={{ ...canvasGlassSurface(colorTheme), left: dialogPos.left, bottom: dialogPos.bottom }}
                     onMouseDown={(event) => event.stopPropagation()}
                     onPointerDown={(event) => event.stopPropagation()}
                     onWheel={(event) => event.stopPropagation()}
@@ -119,8 +136,10 @@ export function CanvasAppearanceMenu({ backgroundMode, showImageInfo, onBackgrou
                         </span>
                         <Switch size="small" checked={showImageInfo} onChange={onShowImageInfoChange} />
                     </div>
-                </div>
-            ) : null}
+                </div>,
+                document.body,
+            )
+            : null}
         </div>
     );
 }

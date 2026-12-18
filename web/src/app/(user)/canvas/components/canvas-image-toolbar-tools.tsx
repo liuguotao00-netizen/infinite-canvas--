@@ -1,11 +1,12 @@
 "use client";
 
 import type { ReactNode } from "react";
-import { Brush, Camera, Copy, FileText, Grid2x2, Lock, LockOpen, Maximize2, Scissors, Sparkles, Upload, ZoomIn } from "lucide-react";
+import { Brush, Camera, Copy, FileText, Grid2x2, Lock, LockOpen, Maximize2, RefreshCw, RotateCcw, RotateCw, Scissors, Sparkles, Upload, ZoomIn } from "lucide-react";
 
-import type { CanvasNodeData } from "../types";
+import { canRotateCanvasImage, currentImageRotation } from "@/lib/canvas/canvas-image-rotation";
+import type { CanvasNodeData } from "@/types/canvas";
 
-export type ImageNodeActionToolId = "copyPrompt" | "reversePrompt" | "replace" | "resize" | "maskEdit" | "crop" | "split" | "upscale" | "superResolve" | "angle" | "view";
+export type ImageNodeActionToolId = "copyPrompt" | "reversePrompt" | "replace" | "resize" | "maskEdit" | "crop" | "split" | "upscale" | "superResolve" | "angle" | "view" | "rotateClockwise" | "rotateCounterclockwise" | "restoreImageOrientation";
 export type ImageQuickToolId = "info" | "delete" | "saveAsset" | "download" | "edit" | ImageNodeActionToolId;
 
 export type ImageToolHandlers = {
@@ -20,6 +21,7 @@ export type ImageToolHandlers = {
     onViewImage: (node: CanvasNodeData) => void;
     onCopyPrompt: (node: CanvasNodeData) => void;
     onReversePrompt: (node: CanvasNodeData) => void;
+    onRotateImage: (node: CanvasNodeData, direction: -1 | 0 | 1) => void;
 };
 
 export type ImageToolDefinition = {
@@ -38,7 +40,7 @@ export type ImageQuickToolsConfig = {
     showLabels: boolean;
 };
 
-export const IMAGE_QUICK_TOOLS_STORAGE_KEY = "canvas-image-quick-tools-v6";
+export const IMAGE_QUICK_TOOLS_STORAGE_KEY = "canvas-image-quick-tools-v7";
 export const PANORAMA_QUICK_TOOLS_STORAGE_KEY = "canvas-panorama-quick-tools-v1";
 
 const defaultBaseToolIds: ImageQuickToolId[] = ["info", "delete", "saveAsset", "download"];
@@ -144,13 +146,44 @@ export const imageToolDefinitions: ImageToolDefinition[] = [
         icon: () => <Maximize2 className="size-4" />,
         run: (node, handlers) => handlers.onViewImage(node),
     },
+    {
+        id: "rotateClockwise",
+        defaultVisible: true,
+        panelLabel: "向右转 90°",
+        label: "向右转 90°",
+        title: "向右转 90°",
+        icon: () => <RotateCw className="size-4" />,
+        run: (node, handlers) => handlers.onRotateImage(node, 1),
+    },
+    {
+        id: "rotateCounterclockwise",
+        defaultVisible: true,
+        panelLabel: "向左转 90°",
+        label: "向左转 90°",
+        title: "向左转 90°",
+        icon: () => <RotateCcw className="size-4" />,
+        run: (node, handlers) => handlers.onRotateImage(node, -1),
+    },
+    {
+        id: "restoreImageOrientation",
+        defaultVisible: true,
+        panelLabel: "恢复原方向",
+        label: "恢复原方向",
+        title: "恢复原方向",
+        icon: () => <RefreshCw className="size-4" />,
+        run: (node, handlers) => handlers.onRotateImage(node, 0),
+    },
 ];
 
 export const defaultImageQuickToolIds: ImageQuickToolId[] = [...defaultBaseToolIds, ...imageToolDefinitions.filter((tool) => tool.defaultVisible).map((tool) => tool.id)];
 export const defaultPanoramaQuickToolIds: ImageQuickToolId[] = defaultImageQuickToolIds.filter((id) => id !== "replace");
 
 export function buildImageToolbarTools(node: CanvasNodeData, handlers: ImageToolHandlers) {
-    return imageToolDefinitions.map((tool) => ({
+    return imageToolDefinitions.filter((tool) => {
+        if (tool.id === "rotateClockwise" || tool.id === "rotateCounterclockwise") return canRotateCanvasImage(node);
+        if (tool.id === "restoreImageOrientation") return canRotateCanvasImage(node) && Boolean(currentImageRotation(node)?.quarterTurns);
+        return true;
+    }).map((tool) => ({
         id: tool.id,
         label: resolveToolText(tool.label, node),
         title: resolveToolText(tool.title, node),

@@ -17,7 +17,7 @@ import {
     type CameraProfile,
     type LensProfile,
 } from "../utils/canvas-camera";
-import type { CameraControlOptions } from "../types";
+import type { CameraControlOptions } from "@/types/canvas";
 
 type CanvasCameraControlProps = {
     value?: CameraControlOptions;

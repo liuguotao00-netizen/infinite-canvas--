@@ -9,7 +9,7 @@ import type { CanvasAudioTask } from "@/services/api/audio";
 import { generationMediaItem, mediaFromGenerationTask, stringifyGenerationResultJson, type GenerationTask } from "@/services/api/generation-task";
 import type { CanvasImageTask } from "@/services/api/image";
 import type { VideoResponse } from "@/services/api/video";
-import { consumeGenerationTaskNode, ensureCanvasNodeAsset, materializeImageOutputs } from "@/services/generation-task-assets";
+import { consumeGenerationTaskNode, materializeImageOutputs } from "@/services/generation-task-assets";
 import type { MaterializeOutput, MaterializeTask } from "@/services/generation-task-materializer";
 import { downloadRemoteMedia, uploadMediaFile } from "@/services/file-storage";
 import type { UploadedImage } from "@/services/image-storage";
@@ -17,11 +17,19 @@ import { catalogModelProtocol, channelIdForActiveModel, defaultConfig, type AiCo
 import { useUserStore } from "@/stores/use-user-store";
 import type { ReferenceImage } from "@/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
+import type { Dispatch, SetStateAction } from "react";
 
 import { buildNodeConfig } from "./components/canvas-node-prompt-config";
 import type { CanvasNodeGenerationMode } from "./components/canvas-node-prompt-panel";
 import { NODE_DEFAULT_SIZE } from "./constants";
-import { CanvasNodeType, type CanvasConnection, type CanvasNodeData, type CanvasNodeMetadata } from "./types";
+import { recordCommittedMediaVersion } from "@/lib/canvas/canvas-media-versions";
+import { CanvasNodeType, type CanvasConnection, type CanvasNodeData, type CanvasNodeMetadata } from "@/types/canvas";
+import {
+    applyCanvasGenerationTaskNodeEffect,
+    canvasGenerationEffectKey,
+    isCanvasGenerationDurableAckError,
+} from "@/services/canvas-generation-consumer";
+import { generationEffectApplied } from "@/services/generation-consumer-dedupe";
 import { fitNodeSize, nodeSizeFromRatio } from "./utils/canvas-node-size";
 import { isCanvasImageNodeType, isPanoramaNodeType, PANORAMA_NODE_SIZE } from "./utils/canvas-panorama";
 
@@ -233,7 +241,7 @@ export function applyCanvasVideoTaskUpdate(nodes: CanvasNodeData[], nodeId: stri
         if (!completed || !hasMedia) return { ...node, metadata };
         const taskSize = task.mediaSize?.content === url ? task.mediaSize : parseCanvasVideoTaskSize(task.size, fallbackSize);
         const videoSize = fitNodeSize(taskSize.width, taskSize.height, VIDEO_NODE_MAX_WIDTH, VIDEO_NODE_MAX_HEIGHT);
-        return {
+        return recordCommittedMediaVersion({
             ...node,
             width: videoSize.width,
             height: videoSize.height,
@@ -249,7 +257,7 @@ export function applyCanvasVideoTaskUpdate(nodes: CanvasNodeData[], nodeId: stri
                 mimeType: media.mimeType || "video/mp4",
                 progress: 100,
             },
-        };
+        });
     });
 }
 
@@ -285,7 +293,7 @@ export function applyCanvasImageTaskUpdate(nodes: CanvasNodeData[], nodeId: stri
         const naturalWidth = mediaSize?.width || file.width || requestedSize?.width || fallbackSize.width || node.width;
         const naturalHeight = mediaSize?.height || file.height || requestedSize?.height || fallbackSize.height || node.height;
         const imageSize = isPanorama ? PANORAMA_NODE_SIZE : fitNodeSize(naturalWidth, naturalHeight, NODE_DEFAULT_SIZE[CanvasNodeType.Image].width, NODE_DEFAULT_SIZE[CanvasNodeType.Image].width);
-        return {
+        return recordCommittedMediaVersion({
             ...node,
             width: imageSize.width,
             height: imageSize.height,
@@ -303,7 +311,7 @@ export function applyCanvasImageTaskUpdate(nodes: CanvasNodeData[], nodeId: stri
                 imageTaskResultId: task.id,
                 panoramaProjection: isPanorama ? ("equirectangular" as const) : undefined,
             },
-        };
+        });
     });
     const root = updated.find((node) => node.id === nodeId);
     if (!root) return updated;
@@ -506,7 +514,7 @@ export function applyCanvasAudioTaskUpdate(nodes: CanvasNodeData[], nodeId: stri
             assetId: task.outputs?.find((output) => output.materializedAssetId)?.materializedAssetId || node.metadata?.assetId,
         };
         if (!completed || !hasMedia) return { ...node, metadata };
-        return {
+        return recordCommittedMediaVersion({
             ...node,
             metadata: {
                 ...metadata,
@@ -518,7 +526,7 @@ export function applyCanvasAudioTaskUpdate(nodes: CanvasNodeData[], nodeId: stri
                 progress: 100,
                 audioTaskResultId: task.id,
             },
-        };
+        });
     });
 }
 
@@ -540,52 +548,45 @@ function generationNodeMetadata(generation: AssetGenerationInfo | undefined) {
 
 function materializeTaskFromCanvas(task: CanvasSummaryCarrier & { id: string }, kind: "image" | "video" | "audio", generation?: AssetGenerationInfo): MaterializeTask {
     const media = canvasTaskMedia(task, kind);
-    let outputs: MaterializeOutput[] = (task.outputs || [])
-        .filter((output) => !output.mediaType || output.mediaType === kind)
-        .map((output, index) => {
-            const item = media.media[index];
-            return {
-                outputIndex: output.outputIndex ?? index,
-                mediaType: output.mediaType || kind,
-                providerArtifactRef: output.providerArtifactRef || item?.storageKey,
-                storageKey: item?.storageKey || output.providerArtifactRef,
-                materializedAssetId: output.materializedAssetId,
-                mimeType: item?.mimeType,
-                bytes: item?.bytes,
-                width: item?.width,
-                height: item?.height,
-                url: media.urls[index],
-            };
-        });
-    if (!outputs.length && media.media.length) {
-        outputs = media.media.map((item, index) => ({
+    const outputs: MaterializeOutput[] = media.media.map((item, index) => {
+        const stamped = task.outputs?.find((output) => output.outputIndex === index);
+        return {
             outputIndex: index,
             mediaType: item.mediaType || kind,
-            providerArtifactRef: item.storageKey,
+            providerArtifactRef: item.storageKey || stamped?.providerArtifactRef,
             storageKey: item.storageKey,
+            materializedAssetId: stamped?.materializedAssetId,
             mimeType: item.mimeType,
             bytes: item.bytes,
             width: item.width,
             height: item.height,
             url: media.urls[index],
-        }));
-    }
+        };
+    });
     const mergedGeneration = sanitizeAssetGenerationInfo(generation) ?? sanitizeAssetGenerationInfo(task.generation);
     return { id: task.id, status: "succeeded", prompt: task.prompt, resultJson: task.resultJson, outputs, ...(mergedGeneration ? { generation: mergedGeneration } : {}) };
 }
 
+export function shouldReportGenerationTaskPersistError(error: unknown) {
+    return !isCanvasGenerationDurableAckError(error);
+}
+
 export async function applyGenerationTaskResultToNodes<T extends CanvasSummaryCarrier & { id: string; status?: string }>(input: {
     nodeId: string;
-    canvasId?: string;
+    canvasId: string;
     task: T;
     kind: "image" | "video" | "audio";
     generation?: AssetGenerationInfo;
     signal?: AbortSignal;
-    commit: (task: T) => void;
+    nodesRef: { current: CanvasNodeData[] };
+    setNodes: Dispatch<SetStateAction<CanvasNodeData[]>>;
+    connectionsRef: { current: CanvasConnection[] };
+    setConnections: Dispatch<SetStateAction<CanvasConnection[]>>;
+    commitNodes: (nodes: CanvasNodeData[], task: T) => CanvasNodeData[];
+    commitConnections?: (connections: CanvasConnection[], task: T) => CanvasConnection[];
     onError?: (error: unknown) => void;
 }): Promise<"applied" | "failed" | "aborted"> {
     if (!canvasTaskHasMedia(input.task, input.kind) || !input.task.id) {
-        input.commit(input.task);
         return "applied";
     }
     let committed = false;
@@ -605,47 +606,42 @@ export async function applyGenerationTaskResultToNodes<T extends CanvasSummaryCa
                     };
                 })
                 : input.task.imageStorage;
-            input.commit({
+            const effectKey = canvasGenerationEffectKey(done.id, input.nodeId);
+            const existing = input.nodesRef.current.find((node) => node.id === input.nodeId);
+            if (existing && generationEffectApplied(existing.metadata || {}, effectKey) && (existing.metadata?.content || existing.metadata?.storageKey)) {
+                committed = true;
+                return;
+            }
+            const readyTask = {
                 ...input.task,
                 outputs,
                 storageKey: output.storageKey || input.task.storageKey,
                 ...(input.kind === "image" ? { imageStorage } : {}),
+            };
+            const previousNodes = input.nodesRef.current;
+            const appliedNodes = input.commitNodes(previousNodes, readyTask);
+            const previousConnections = input.connectionsRef.current;
+            const connections = input.commitConnections?.(previousConnections, readyTask);
+            await applyCanvasGenerationTaskNodeEffect({
+                projectId: input.canvasId,
+                nodeId: input.nodeId,
+                task: done,
+                output,
+                effectKey,
+                signal,
+                nodesRef: input.nodesRef,
+                setNodes: input.setNodes,
+                previousNodes,
+                appliedNodes,
+                previousConnections: connections ? previousConnections : undefined,
+                connections,
+                setConnections: input.setConnections,
             });
             committed = true;
-            if (input.canvasId && output.materializedAssetId) {
-                const nodeType = input.kind === "video" ? CanvasNodeType.Video : input.kind === "audio" ? CanvasNodeType.Audio : CanvasNodeType.Image;
-                try {
-                    const generation = sanitizeAssetGenerationInfo(done.generation) ?? sanitizeAssetGenerationInfo(input.generation);
-                    await ensureCanvasNodeAsset({
-                        canvasId: input.canvasId,
-                        node: {
-                            id: input.nodeId,
-                            type: nodeType,
-                            title: "",
-                            position: { x: 0, y: 0 },
-                            width: 0,
-                            height: 0,
-                            metadata: {
-                                content: output.url,
-                                storageKey: output.storageKey,
-                                assetId: output.materializedAssetId,
-                                taskId: done.id,
-                                ...generationNodeMetadata(generation),
-                            },
-                        },
-                        source: "canvas-generation",
-                        taskId: done.id,
-                        signal,
-                    });
-                } catch (error) {
-                    if (input.signal?.aborted || (error instanceof DOMException && error.name === "AbortError")) throw error;
-                }
-            }
         }, { signal: input.signal });
         return "applied";
     } catch (error) {
         if (input.signal?.aborted || (error instanceof DOMException && error.name === "AbortError")) return "aborted";
-        if (committed) return "applied";
         if (input.onError) {
             input.onError(error);
             return "failed";

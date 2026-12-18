@@ -6,12 +6,15 @@ import { nanoid } from "nanoid";
 
 import { LOGIN_REQUIRED_MESSAGE } from "@/lib/auth-gate";
 import { imageLayerDecomposition } from "@/lib/catalog-capability";
+import { canGenerateMediaInPlace } from "@/lib/canvas/canvas-generation-layout";
+import { mediaVersionFieldsBeforeReplace } from "@/lib/canvas/canvas-media-versions";
 import { missingNodeGenerationSpec } from "@/lib/canvas/generation-contract";
 import { generationFromConfig } from "@/lib/asset-generation";
 import { catalogImageProfile } from "@/lib/model-image-capability";
 import { pollCanvasAudioTaskStatus, type CanvasAudioTask } from "@/services/api/audio";
 import { pollCanvasImageTaskStatus, type CanvasImageTask } from "@/services/api/image";
 import { pollVideoGenerationTaskStatus, type VideoResponse } from "@/services/api/video";
+import { getGenerationTask, recoverGenerationTaskMedia } from "@/services/api/generation-task";
 import { getWorkflowTask, isWorkflowTaskId } from "@/services/api/workflow-generation";
 import { useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
 import { useUserStore } from "@/stores/use-user-store";
@@ -27,7 +30,6 @@ import {
     executeImageRetry,
     findRetrySourceNode,
     resolveMetadataReferences,
-    sourceNodeReferenceImages,
 } from "./canvas-image-generation-executor";
 import { executeAudioGeneration, executeAudioRetry, executeVideoDraftUpgrade, executeVideoGeneration, executeVideoRetry } from "./canvas-media-generation-executors";
 import { executeTextGeneration, executeTextRetry } from "./canvas-text-generation-executor";
@@ -37,10 +39,12 @@ import {
     applyCanvasImageTaskUpdate,
     applyCanvasVideoTaskUpdate,
     applyGenerationTaskResultToNodes,
+    shouldReportGenerationTaskPersistError,
     buildGenerationConfig,
     canvasTaskCompleted,
     canvasTaskFailed,
     canvasUsesWorkflowProvider,
+    getGenerationCount,
     canvasVideoTaskFromMetadata,
     canvasVideoTaskId,
     workflowAudioTask,
@@ -48,7 +52,7 @@ import {
     workflowVideoTask,
     type CanvasNodeTaskRun,
 } from "./canvas-generation-task-sync";
-import { CanvasNodeType, type CanvasConnection, type CanvasNodeData, type CanvasNodeMetadata } from "./types";
+import { CanvasNodeType, type CanvasConnection, type CanvasNodeData, type CanvasNodeMetadata } from "@/types/canvas";
 import { applyCameraPrompt } from "./utils/canvas-camera";
 import { isCanvasImageNodeType, isPanoramaNodeType } from "./utils/canvas-panorama";
 import { canvasNodePrompt } from "./utils/canvas-resource-references";
@@ -185,9 +189,12 @@ export function useCanvasGenerationExecutor(input: CanvasGenerationExecutorInput
             openConfigDialog(true);
             return;
         }
-        const overwriteExisting = (retry || effectiveConfig.nodeRegenerateBehavior === "overwrite") && sourceNode?.type === mode && !sourceNode.metadata?.isBatchRoot
+        const outputCount = mode === "image" ? getGenerationCount(generationConfig.count) : 1;
+        const mediaType = mode === "image" ? CanvasNodeType.Image : mode === "video" ? CanvasNodeType.Video : mode === "audio" ? CanvasNodeType.Audio : undefined;
+        const reuseInPlace = Boolean(mediaType && canGenerateMediaInPlace(sourceNode, mediaType, outputCount));
+        const overwriteExisting = reuseInPlace || (retry && sourceNode?.type === mode && !sourceNode.metadata?.isBatchRoot
             && Boolean(sourceNode.metadata?.content || sourceNode.metadata?.clientTaskId)
-            && (mode !== "image" || workflowRun || !imageLayerDecomposition(catalogImageProfile(generationConfig, generationConfig.model, generationConfig.imageChannelId)));
+            && (mode !== "image" || workflowRun || !imageLayerDecomposition(catalogImageProfile(generationConfig, generationConfig.model, generationConfig.imageChannelId))));
         const runningRequest = Symbol();
         runningRequestRef.current = runningRequest;
         setRunningNodeId(nodeId);
@@ -234,7 +241,7 @@ export function useCanvasGenerationExecutor(input: CanvasGenerationExecutorInput
                 metadata: {
                     ...node.metadata, prompt: statusPrompt,
                     ...(mode === "text" && sourceNode?.type !== CanvasNodeType.Config ? { clientTaskId: textTaskId, taskBackend: undefined } : {}),
-                    ...(overwriteExisting ? { content: undefined, storageKey: "" } : {}),
+                    ...(overwriteExisting ? { ...mediaVersionFieldsBeforeReplace(sourceNode), content: undefined, storageKey: "" } : {}),
                     status: NODE_STATUS_LOADING, startedAt: run.generationStartedAt,
                     durationMs: undefined, errorDetails: undefined,
                 },
@@ -277,6 +284,19 @@ export function useCanvasGenerationExecutor(input: CanvasGenerationExecutorInput
 
     const executeRetry = useCallback(async (node: CanvasNodeData) => {
         if (node.type === CanvasNodeType.Video && !node.metadata?.videoDraft && node.metadata?.videoDraftTaskId) return executeGeneration(node.id, "video", node.metadata.composerContent || "", node.metadata.videoDraftTaskId, true);
+        const existingTaskId = (node.metadata?.taskId || node.metadata?.imageTaskId || node.metadata?.videoTaskId || node.metadata?.audioTaskId || "").trim();
+        if (existingTaskId && !existingTaskId.startsWith("client_")) {
+            try {
+                const current = await getGenerationTask(existingTaskId);
+                if (current.task.canRecoverMedia) {
+                    setNodes((prev) => prev.map((item) => (item.id === node.id ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_LOADING, errorDetails: undefined, progress: 0 } } : item)));
+                    await recoverGenerationTaskMedia(existingTaskId);
+                    return;
+                }
+            } catch {
+                // 任务不可恢复时继续走重新生成。
+            }
+        }
         const host = hostOf();
         const sourceNode = findRetrySourceNode(node.id, nodesRef.current, connectionsRef.current) || node;
         const isPanorama = isPanoramaNodeType(node.type);
@@ -320,7 +340,7 @@ export function useCanvasGenerationExecutor(input: CanvasGenerationExecutorInput
             return;
         }
         const useReferenceImages = generationType ? generationType === "edit" : Boolean(context?.referenceImages.length);
-        const retryReferenceImages = useSavedImageMetadata && savedImageMetadata ? await resolveMetadataReferences(savedImageMetadata) : useReferenceImages ? (context?.referenceImages.length ? context.referenceImages : sourceNodeReferenceImages(batchRoot || sourceNode)) : [];
+        const retryReferenceImages = useSavedImageMetadata && savedImageMetadata ? await resolveMetadataReferences(savedImageMetadata) : useReferenceImages ? (context?.referenceImages || []) : [];
         if ((useCurrentImageInputs && !context) || (useReferenceImages && !retryReferenceImages)) {
             message.error("参考图片已丢失，无法继续重试");
             setNodes((prev) => prev.map((item) => (item.id === node.id ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_ERROR, errorDetails: "参考图片已丢失，无法继续重试" } } : item)));
@@ -391,9 +411,15 @@ export function useCanvasGenerationExecutor(input: CanvasGenerationExecutorInput
     const executeImageMaskEdit = useCallback((node: CanvasNodeData, payload: CanvasImageMaskEditPayload) => runImageMaskEdit(hostOf(), node, payload), [hostOf]);
     const executeImageAngle = useCallback((node: CanvasNodeData, params: CanvasImageAngleParams) => runImageAngle(hostOf(), node, params), [hostOf]);
 
+    const shouldDeferCanvasTaskPoll = useCallback((nodeId: string) => {
+        const run = nodeTaskRunsRef.current.get(nodeId);
+        return Boolean(run?.submission || run?.preparing);
+    }, [nodeTaskRunsRef]);
+
     const syncRunningCanvasTasks = useCallback(() => {
         nodesRef.current.filter((node) => node.metadata?.status === "stopping" && !node.metadata.errorDetails).forEach((node) => { void handleStopNode(node.id); });
         nodesRef.current.filter((node) => node.type === CanvasNodeType.Video && node.metadata?.status === NODE_STATUS_LOADING && !node.metadata.content && canvasVideoTaskId(node.metadata)).forEach((node) => {
+            if (shouldDeferCanvasTaskPoll(node.id)) return;
             if (pollingVideoNodeIdsRef.current.has(node.id)) return;
             const taskId = canvasVideoTaskId(node.metadata);
             const workflowTask = node.metadata?.taskBackend === "workflow" || isWorkflowTaskId(taskId);
@@ -417,19 +443,23 @@ export function useCanvasGenerationExecutor(input: CanvasGenerationExecutorInput
                         kind: "video",
                         generation,
                         signal: controller.signal,
+                        nodesRef,
+                        setNodes,
+                        connectionsRef,
+                        setConnections,
                         onError: (error) => {
+                            if (!shouldReportGenerationTaskPersistError(error)) return;
                             const errorDetails = error instanceof Error ? error.message : "生成结果保存失败";
                             setNodes((prev) => prev.map((item) => item.id === node.id ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_ERROR, errorDetails } } : item));
                         },
-                        commit: (ready) => {
-                            setNodes((prev) => applyCanvasVideoTaskUpdate(prev, node.id, ready, generationConfig, node.metadata?.startedAt || Date.now(), { width: node.width, height: node.height }, node.metadata?.clientTaskId));
-                        },
+                        commitNodes: (nodes, ready) => applyCanvasVideoTaskUpdate(nodes, node.id, ready, generationConfig, node.metadata?.startedAt || Date.now(), { width: node.width, height: node.height }, node.metadata?.clientTaskId),
                     });
                 })
                 .catch(() => undefined)
                 .finally(() => { pollingVideoNodeIdsRef.current.delete(node.id); });
         });
         nodesRef.current.filter((node) => isCanvasImageNodeType(node.type) && node.metadata?.status === NODE_STATUS_LOADING && !node.metadata.content && node.metadata.imageTaskId).forEach((node) => {
+            if (shouldDeferCanvasTaskPoll(node.id)) return;
             if (pollingImageNodeIdsRef.current.has(node.id) || !node.metadata?.imageTaskId) return;
             const imageTaskId = node.metadata.imageTaskId;
             const workflowTask = node.metadata.taskBackend === "workflow" || isWorkflowTaskId(imageTaskId);
@@ -452,18 +482,22 @@ export function useCanvasGenerationExecutor(input: CanvasGenerationExecutorInput
                         kind: "image",
                         generation,
                         signal: controller.signal,
+                        nodesRef,
+                        setNodes,
+                        connectionsRef,
+                        setConnections,
                         onError: (error) => {
+                            if (!shouldReportGenerationTaskPersistError(error)) return;
                             const errorDetails = error instanceof Error ? error.message : "生成结果保存失败";
                             setNodes((prev) => prev.map((item) => item.id === node.id ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_ERROR, errorDetails } } : item));
                         },
-                        commit: (ready) => {
-                            setNodes((prev) => applyCanvasImageTaskUpdate(prev, node.id, ready, node.metadata?.startedAt || Date.now(), { width: node.width, height: node.height }, node.metadata?.clientTaskId));
-                            setConnections((prev) => node.metadata?.isBatchRoot || isNodeTaskActive(node.id, node.metadata?.clientTaskId) ? applyCanvasImageTaskConnections(prev, node.id, ready, node.metadata?.batchRootId) : prev);
-                        },
+                        commitNodes: (nodes, ready) => applyCanvasImageTaskUpdate(nodes, node.id, ready, node.metadata?.startedAt || Date.now(), { width: node.width, height: node.height }, node.metadata?.clientTaskId),
+                        commitConnections: (connections, ready) => node.metadata?.isBatchRoot || isNodeTaskActive(node.id, node.metadata?.clientTaskId) ? applyCanvasImageTaskConnections(connections, node.id, ready, node.metadata?.batchRootId) : connections,
                     });
                 })
                 .catch((error) => {
                     if (controller.signal.aborted || (error instanceof DOMException && error.name === "AbortError")) return;
+                    if (!shouldReportGenerationTaskPersistError(error)) return;
                     const errorDetails = error instanceof Error ? error.message : "";
                     if (!errorDetails.includes("生成") && !errorDetails.includes("素材") && !errorDetails.includes("存储")) return;
                     setNodes((prev) => prev.map((item) => item.id === node.id ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_ERROR, errorDetails } } : item));
@@ -471,6 +505,7 @@ export function useCanvasGenerationExecutor(input: CanvasGenerationExecutorInput
                 .finally(() => { pollingImageNodeIdsRef.current.delete(node.id); });
         });
         nodesRef.current.filter((node) => node.type === CanvasNodeType.Audio && node.metadata?.status === NODE_STATUS_LOADING && !node.metadata.content && node.metadata.audioTaskId).forEach((node) => {
+            if (shouldDeferCanvasTaskPoll(node.id)) return;
             if (pollingAudioNodeIdsRef.current.has(node.id) || !node.metadata?.audioTaskId) return;
             const audioTaskId = node.metadata.audioTaskId;
             const workflowTask = node.metadata.taskBackend === "workflow" || isWorkflowTaskId(audioTaskId);
@@ -493,19 +528,22 @@ export function useCanvasGenerationExecutor(input: CanvasGenerationExecutorInput
                         kind: "audio",
                         generation,
                         signal: controller.signal,
+                        nodesRef,
+                        setNodes,
+                        connectionsRef,
+                        setConnections,
                         onError: (error) => {
+                            if (!shouldReportGenerationTaskPersistError(error)) return;
                             const errorDetails = error instanceof Error ? error.message : "生成结果保存失败";
                             setNodes((prev) => prev.map((item) => item.id === node.id ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_ERROR, errorDetails } } : item));
                         },
-                        commit: (ready) => {
-                            setNodes((prev) => applyCanvasAudioTaskUpdate(prev, node.id, ready, node.metadata?.startedAt || Date.now(), node.metadata?.clientTaskId));
-                        },
+                        commitNodes: (nodes, ready) => applyCanvasAudioTaskUpdate(nodes, node.id, ready, node.metadata?.startedAt || Date.now(), node.metadata?.clientTaskId),
                     });
                 })
                 .catch(() => undefined)
                 .finally(() => { pollingAudioNodeIdsRef.current.delete(node.id); });
         });
-    }, [effectiveConfig, handleStopNode, isAiConfigReady, isNodeTaskActive, nodesRef, pollingAudioNodeIdsRef, pollingImageNodeIdsRef, pollingVideoNodeIdsRef, rememberNodeTask, setConnections, setNodes]);
+    }, [effectiveConfig, handleStopNode, isAiConfigReady, isNodeTaskActive, nodeTaskRunsRef, nodesRef, pollingAudioNodeIdsRef, pollingImageNodeIdsRef, pollingVideoNodeIdsRef, rememberNodeTask, setConnections, setNodes, shouldDeferCanvasTaskPoll]);
 
     return { executeGeneration, executeRetry, executeImageMaskEdit, executeImageAngle, syncRunningCanvasTasks };
 }

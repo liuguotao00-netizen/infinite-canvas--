@@ -1,7 +1,7 @@
 import { hasUsableLayerTransparency, imageLayerGenerationConfig, MAX_GROUP_PIXELS, parseImageLayerGeneration, parseExperimentalLayerTargets, validateImageLayerOutput, type ImageLayerGeneration } from "@/lib/canvas/canvas-image-layers";
 import { imageLayerRemovalPrompt } from "@/lib/canvas/canvas-image-layer-plan";
 import { inspectImageLayer, normalizeImageLayerCanvas } from "@/services/canvas-image-layer-compositor";
-import type { AiConfig } from "@/stores/use-config-store";
+import type { AiConfig } from "@/lib/model-config-pure";
 import type { ReferenceImage } from "@/types/image";
 import { resolveImageLayerExtractions, type ImageLayerExtraction } from "@/lib/canvas/canvas-image-layer-strategy";
 import { extractImageLayerFromSource } from "@/services/canvas-image-layer-source";

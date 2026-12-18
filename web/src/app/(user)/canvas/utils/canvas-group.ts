@@ -1,4 +1,4 @@
-import { CanvasNodeType, type CanvasNodeData } from "../types";
+import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
 
 export const GROUP_PADDING = 24;
 

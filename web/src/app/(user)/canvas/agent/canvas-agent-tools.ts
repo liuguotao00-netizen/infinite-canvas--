@@ -1,72 +1,13 @@
 import { nanoid } from "nanoid";
 
-import type { CanvasAgentPhase } from "../types";
+import type { CanvasAgentPhase } from "@/types/canvas";
+import { CANVAS_AGENT_ACTION_NAMES } from "@/types/canvas-agent";
+export { CANVAS_AGENT_ACTION_NAMES } from "@/types/canvas-agent";
 
-export const CANVAS_AGENT_ACTION_NAMES = [
-    "present_choices",
-    "get_canvas_summary",
-    "get_selected_nodes",
-    "query_canvas_nodes",
-    "get_node",
-    "get_upstream_nodes",
-    "get_downstream_nodes",
-    "get_connected_nodes",
-    "get_generation_config",
-    "get_generation_task",
-    "read_skill_file",
-    "set_agent_state",
-    "create_primary_script_node",
-    "create_text_node",
-    "update_text_node",
-    "update_node",
-    "delete_node",
-    "create_connection",
-    "delete_connection",
-    "create_group",
-    "arrange_nodes",
-    "generate_image",
-    "edit_image",
-    "generate_video",
-    "generate_audio",
-    "get_media_task_status",
-    "analyze_video",
-] as const;
 
-export type CanvasAgentActionName = (typeof CANVAS_AGENT_ACTION_NAMES)[number];
 
-export type CanvasAgentAction = {
-    id: string;
-    name: CanvasAgentActionName;
-    arguments: Record<string, unknown>;
-};
-
-export type CanvasAgentToolResult = {
-    ok: boolean;
-    code?: string;
-    message?: string;
-    [key: string]: unknown;
-};
-
-export type CanvasAgentToolDefinition = {
-    type: "function";
-    function: {
-        name: CanvasAgentActionName;
-        description: string;
-        parameters: {
-            type: "object";
-            properties: Record<string, unknown>;
-            required?: string[];
-            additionalProperties: false;
-        };
-    };
-};
-
-export type ParsedCanvasAgentJson = {
-    parsed: boolean;
-    actions: CanvasAgentAction[];
-    reply: string;
-    error?: string;
-};
+export type { CanvasAgentAction, CanvasAgentActionName, CanvasAgentToolDefinition, CanvasAgentToolResult, ParsedCanvasAgentJson } from "@/types/canvas-agent";
+import type { CanvasAgentAction, CanvasAgentActionName, CanvasAgentToolDefinition, CanvasAgentToolResult, ParsedCanvasAgentJson } from "@/types/canvas-agent";
 
 const STRING = { type: "string" };
 const STRING_ARRAY = { type: "array", items: { type: "string" }, maxItems: 50 };
@@ -90,7 +31,7 @@ function defineTool(name: CanvasAgentActionName, description: string, properties
     };
 }
 
-export const CANVAS_AGENT_SKILL_FILE_TOOL = defineTool("read_skill_file", "按相对路径读取当前激活系统 Skill 的附属 Markdown 或文本文件。仅当 SKILL.md 明确引用附属文件时使用。", { skillId: STRING, path: STRING }, ["skillId", "path"]);
+export const CANVAS_AGENT_SKILL_FILE_TOOL = defineTool("read_skill_file", "按相对路径读取当前激活系统 Skill 的附属文件。仅当 SKILL.md 明确引用附属文件时使用。", { skillId: STRING, path: STRING }, ["skillId", "path"]);
 
 export const CANVAS_AGENT_VIDEO_TOOL = defineTool(
     "analyze_video",

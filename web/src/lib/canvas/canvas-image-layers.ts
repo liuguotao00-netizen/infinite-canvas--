@@ -1,7 +1,7 @@
 import { catalogImageProfile } from "@/lib/model-image-capability";
 import { imageLayerDecomposition } from "@/lib/catalog-capability";
-import type { AiConfig } from "@/stores/use-config-store";
-import type { CanvasNodeData, CanvasNodeMetadata } from "@/app/(user)/canvas/types";
+import type { AiConfig } from "@/lib/model-config-pure";
+import type { CanvasNodeData, CanvasNodeMetadata } from "@/types/canvas";
 
 export const MAX_IMAGE_LAYERS = 32;
 export const MAX_LAYER_PIXELS = 16_777_216;

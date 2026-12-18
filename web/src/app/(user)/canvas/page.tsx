@@ -1,8 +1,9 @@
 "use client";
 
-import { useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
-import { App, Button } from "antd";
+import { keepPreviousData, useInfiniteQuery } from "@tanstack/react-query";
+import { App, Button, Input, Select } from "antd";
 import { Download, FileUp, Plus } from "lucide-react";
 
 import { LOGIN_REQUIRED_MESSAGE } from "@/lib/auth-gate";
@@ -13,21 +14,69 @@ import { useUserStore } from "@/stores/use-user-store";
 import { CanvasDeleteProjectsDialog } from "./components/canvas-delete-projects-dialog";
 import { CanvasProjectCard } from "./components/canvas-project-card";
 import type { CanvasExportFile } from "./export-types";
-import { useCanvasStore } from "./stores/use-canvas-store";
+import { useCanvasStore } from "@/stores/use-canvas-store";
 import { useCanvasUiStore } from "./stores/use-canvas-ui-store";
 import { exportCanvasProjects } from "./utils/canvas-export";
+import { listRemoteCanvasProjectsPage, type CanvasLibrarySummary } from "@/services/api/user-data";
+import { loadCanvasProjectForEditing } from "@/services/user-data-sync";
 
 export default function CanvasPage() {
     const { message } = App.useApp();
     const navigate = useNavigate();
     const inputRef = useRef<HTMLInputElement>(null);
+    const loadMoreRef = useRef<HTMLDivElement>(null);
     const user = useUserStore((state) => state.user);
+    const sessionHydrated = useUserStore((state) => state.isReady);
     const hydrated = useCanvasStore((state) => state.hydrated);
-    const projects = useCanvasStore((state) => state.projects);
+    const localProjects = useCanvasStore((state) => state.projects);
     const createProject = useCanvasStore((state) => state.createProject);
     const importProject = useCanvasStore((state) => state.importProject);
     const selectedIds = useCanvasUiStore((state) => state.selectedProjectIds);
     const setDeleteIds = useCanvasUiStore((state) => state.setDeleteProjectIds);
+    const [keyword, setKeyword] = useState("");
+    const [debouncedKeyword, setDebouncedKeyword] = useState("");
+    const [sort, setSort] = useState<"updated" | "name" | "nodes">("updated");
+
+    useEffect(() => {
+        const timer = window.setTimeout(() => setDebouncedKeyword(keyword.trim()), 250);
+        return () => window.clearTimeout(timer);
+    }, [keyword]);
+
+    const libraryQuery = useInfiniteQuery({
+        queryKey: ["canvas-library", user?.id, sort, debouncedKeyword],
+        queryFn: ({ pageParam, signal }) => listRemoteCanvasProjectsPage({ page: pageParam, pageSize: 40, sort, query: debouncedKeyword, signal }),
+        initialPageParam: 1,
+        getNextPageParam: (last) => (last.hasMore ? last.page + 1 : undefined),
+        placeholderData: (previousData, previousQuery) => (sessionHydrated && previousQuery?.queryKey[1] === user?.id ? keepPreviousData(previousData) : undefined),
+        staleTime: 60_000,
+        enabled: Boolean(user?.id) && sessionHydrated,
+    });
+
+    const remoteProjects = useMemo(() => libraryQuery.data?.pages.flatMap((page) => page.projects) || [], [libraryQuery.data]);
+    const localSummaries = useMemo<CanvasLibrarySummary[]>(
+        () =>
+            localProjects.map((project) => ({
+                id: project.id,
+                title: project.title,
+                revision: project.revision,
+                createdAt: project.createdAt,
+                updatedAt: project.updatedAt,
+                nodeCount: project.nodes.length,
+                previewNodes: project.nodes.slice(0, 4),
+            })),
+        [localProjects],
+    );
+    const projects = user ? remoteProjects : localSummaries;
+
+    useEffect(() => {
+        const node = loadMoreRef.current;
+        if (!node || !libraryQuery.hasNextPage) return;
+        const observer = new IntersectionObserver((entries) => {
+            if (entries.some((entry) => entry.isIntersecting)) void libraryQuery.fetchNextPage();
+        });
+        observer.observe(node);
+        return () => observer.disconnect();
+    }, [libraryQuery]);
 
     const requireLogin = () => {
         if (user) return true;
@@ -69,6 +118,15 @@ export default function CanvasPage() {
         }
     };
 
+    const exportSelected = async () => {
+        const loaded = [];
+        for (const id of selectedIds) {
+            const project = (await loadCanvasProjectForEditing(id).catch(() => undefined)) || localProjects.find((item) => item.id === id);
+            if (project) loaded.push(project);
+        }
+        await exportCanvasProjects(loaded, `没烦恼创作-${selectedIds.length}个项目`);
+    };
+
     return (
         <main className="hover-scrollbar h-full overflow-auto bg-background text-zinc-950 dark:text-zinc-100">
             <div className="mx-auto flex w-full max-w-6xl flex-col gap-4 px-6 py-5">
@@ -77,7 +135,7 @@ export default function CanvasPage() {
                     <div className="flex items-center gap-2">
                         {selectedIds.length ? (
                             <>
-                                <Button disabled={!hydrated} icon={<Download className="size-4" />} onClick={() => void exportCanvasProjects(projects.filter((project) => selectedIds.includes(project.id)), `没烦恼创作-${selectedIds.length}个项目`)}>
+                                <Button disabled={!hydrated} icon={<Download className="size-4" />} onClick={() => void exportSelected()}>
                                     导出选中
                                 </Button>
                                 <Button disabled={!hydrated} onClick={() => setDeleteIds(selectedIds)}>
@@ -96,7 +154,23 @@ export default function CanvasPage() {
                     </div>
                 </header>
 
-                {!hydrated ? (
+                {user ? (
+                    <div className="flex flex-wrap items-center gap-2">
+                        <Input allowClear value={keyword} onChange={(event) => setKeyword(event.target.value)} placeholder="搜索画布" className="max-w-xs" />
+                        <Select
+                            value={sort}
+                            onChange={setSort}
+                            options={[
+                                { value: "updated", label: "按更新时间" },
+                                { value: "name", label: "按名称" },
+                                { value: "nodes", label: "按节点数" },
+                            ]}
+                            className="w-36"
+                        />
+                    </div>
+                ) : null}
+
+                {!hydrated || (user && libraryQuery.isLoading) ? (
                     <section className="flex min-h-40 items-center justify-center border-y border-zinc-200 text-sm text-zinc-500 dark:border-zinc-800">正在加载画布...</section>
                 ) : (
                     <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
@@ -106,6 +180,7 @@ export default function CanvasPage() {
                         ))}
                     </div>
                 )}
+                {user && libraryQuery.hasNextPage ? <div ref={loadMoreRef} className="h-8" /> : null}
             </div>
 
             <input ref={inputRef} type="file" accept="application/zip,.zip" className="hidden" onChange={(event) => void importCanvas(event.target.files?.[0])} />

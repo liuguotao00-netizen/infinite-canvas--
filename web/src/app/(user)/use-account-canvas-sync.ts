@@ -21,7 +21,7 @@ export function useAccountCanvasSync() {
                 if (canceled) return;
                 const syncEnabled = config.syncCapabilities?.userData === true;
                 const [{ useCanvasStore }, sync] = await Promise.all([
-                    import("@/app/(user)/canvas/stores/use-canvas-store"),
+                    import("@/stores/use-canvas-store"),
                     import("@/services/user-data-sync"),
                 ]);
                 useCanvasStore.getState().setSyncEnabled(syncEnabled);

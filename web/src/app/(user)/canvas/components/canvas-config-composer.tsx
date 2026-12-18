@@ -6,6 +6,8 @@ import { Button, Image } from "antd";
 import { FileText, Image as ImageIcon, Music2, Video, X } from "lucide-react";
 
 import { canvasGlassPanelSurface, CANVAS_GLASS_BACKDROP_CLASS, canvasThemes } from "@/lib/canvas-theme";
+import { ResourceImage, ResourceVideo } from "@/components/resource-media";
+import { resolveResourceDisplayUrl } from "@/services/resource-access";
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { NodeGenerationInput } from "./canvas-node-generation";
 
@@ -245,8 +247,8 @@ function MentionMenu({ inputs, allInputs, activeIndex, theme, onSelect }: { inpu
 }
 
 function ResourcePreview({ input }: { input: NodeGenerationInput }) {
-    if (input.type === "image" && input.image) return <img src={input.image.dataUrl} alt="" className="size-9 rounded-md object-cover" />;
-    if (input.type === "video" && input.video) return <video src={input.video.url} className="size-9 rounded-md bg-black object-cover" muted preload="metadata" />;
+    if (input.type === "image" && input.image) return <ResourceImage storageKey={input.image.storageKey} src={input.image.dataUrl} alt="" className="size-9 rounded-md object-cover" />;
+    if (input.type === "video" && input.video) return <ResourceVideo storageKey={input.video.storageKey} src={input.video.url} className="size-9 rounded-md bg-black object-cover" muted preload="metadata" />;
     const Icon = input.type === "audio" ? Music2 : input.type === "video" ? Video : input.type === "image" ? ImageIcon : FileText;
     return (
         <span className="grid size-9 shrink-0 place-items-center rounded-md bg-black/10">
@@ -263,15 +265,23 @@ function createReferenceChip(input: NodeGenerationInput, inputs: NodeGenerationI
     Object.assign(wrapper.style, chipStyle(theme));
     if (input.type === "image" && input.image) {
         const image = document.createElement("img");
-        image.src = input.image.dataUrl;
+        let previewUrl = input.image.dataUrl;
+        image.src = previewUrl;
         image.alt = input.title;
         image.className = "size-6 rounded object-cover";
         wrapper.className = "mx-px inline-flex size-6 items-center justify-center overflow-hidden rounded align-middle";
         wrapper.appendChild(image);
+        if (input.image.storageKey) {
+            void resolveResourceDisplayUrl(input.image.storageKey, previewUrl).then((resolved) => {
+                if (!resolved || resolved === previewUrl) return;
+                previewUrl = resolved;
+                if (image.isConnected) image.src = resolved;
+            });
+        }
         wrapper.addEventListener("click", (event) => {
             event.preventDefault();
             event.stopPropagation();
-            onImagePreview(input.image?.dataUrl || "");
+            onImagePreview(previewUrl);
         });
     } else {
         wrapper.title = input.text || input.title;

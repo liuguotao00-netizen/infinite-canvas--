@@ -14,7 +14,7 @@
  * every fragment is short and comma-joinable.
  */
 
-import type { CameraControlOptions } from "../types";
+import type { CameraControlOptions } from "@/types/canvas";
 
 export interface CameraProfile {
   id: string;

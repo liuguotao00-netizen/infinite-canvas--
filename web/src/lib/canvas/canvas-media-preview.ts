@@ -1,4 +1,4 @@
-import { CanvasNodeType, type CanvasNodeData } from "@/app/(user)/canvas/types";
+import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
 
 export type CanvasVideoPreviewReference = {
     src: string;

@@ -1,4 +1,4 @@
-import type { CanvasNodeData, Position } from "../types";
+import type { CanvasNodeData, Position } from "@/types/canvas";
 import { getNodeBounds } from "./canvas-group";
 
 export type CanvasAlignmentGuides = {

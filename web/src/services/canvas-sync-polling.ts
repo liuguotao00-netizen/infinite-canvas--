@@ -24,11 +24,11 @@ const browserEnvironment: PollingEnvironment = {
     clear: (timer) => clearTimeout(timer),
 };
 
-/** 画布 sync-status 单飞轮询：同一时刻只发一个请求，前台/联网唤醒会并入下一拍。 */
+/** 画布 sync-status 单飞轮询：同一时刻只发一个请求，前台/联网/实时通道唤醒会并入下一拍。 */
 export function startCanvasSyncPolling(
     poll: (signal: AbortSignal) => Promise<void>,
     env: PollingEnvironment = browserEnvironment,
-    options: { interval?: () => number } = {},
+    options: { interval?: () => number; listen?: (wake: () => void) => () => void } = {},
 ) {
     let stopped = false;
     let failures = 0;
@@ -89,12 +89,14 @@ export function startCanvasSyncPolling(
         else void run();
     };
     const unlisten = env.listen(wake);
+    const unlistenExternal = options.listen?.(wake);
     const stop = () => {
         stopped = true;
         wakePending = false;
         clearTimer();
         active?.abort();
         unlisten();
+        unlistenExternal?.();
     };
     void run();
     return stop;

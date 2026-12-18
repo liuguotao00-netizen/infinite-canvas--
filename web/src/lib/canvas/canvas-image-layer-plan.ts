@@ -1,5 +1,5 @@
 import { modelCapabilityConfigFor } from "@/lib/model-capabilities";
-import { configuredModelMatchesCapability, type AiConfig } from "@/stores/use-config-store";
+import { configuredModelMatchesCapability, type AiConfig } from "@/lib/model-config-pure";
 import type { GenerationTask } from "@/services/api/task-center";
 import { IMAGE_LAYER_REGION_INSTRUCTIONS, parseImageLayerGeneration, type ImageLayerGeneration } from "@/lib/canvas/canvas-image-layers";
 import type { ImageLayerExtraction } from "@/lib/canvas/canvas-image-layer-strategy";

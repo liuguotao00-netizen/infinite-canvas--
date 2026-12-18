@@ -6,9 +6,12 @@ import { createPortal } from "react-dom";
 import { Image } from "antd";
 import { FileText, Image as ImageIcon, Music2, Video, Wrench } from "lucide-react";
 import { canvasThemes, CANVAS_GLASS_BACKDROP_CLASS } from "@/lib/canvas-theme";
+import { useResourceAccessUrl } from "@/hooks/use-resource-access-url";
+import { resolveResourceDisplayUrl } from "@/services/resource-access";
 import { useThemeStore } from "@/stores/use-theme-store";
-import type { CanvasAgentSkillSelection } from "../types";
-import type { CanvasResourceReference } from "../utils/canvas-resource-references";
+import type { CanvasAgentSkillSelection } from "@/types/canvas";
+import { parsePromptTokens } from "@/lib/canvas/canvas-prompt-tokens";
+import { canvasSkillMentionToken, type CanvasResourceReference } from "../utils/canvas-resource-references";
 
 type CanvasPromptChipInputProps = {
     value: string;
@@ -31,10 +34,6 @@ type MentionState = {
     query: string;
     rect: DOMRect | null;
 };
-
-type PromptToken =
-    | { type: "text"; value: string }
-    | { type: "reference"; label: string };
 
 export function CanvasPromptChipInput({ value, references, onChange, onReferenceIdsChange, onSubmit, onPasteImage, pendingReferences, skills, onSkillRemove, readOnly, className, style, placeholder, placeholderClassName }: CanvasPromptChipInputProps) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
@@ -403,11 +402,12 @@ function MentionMenu({
 }
 
 function ReferencePreview({ reference }: { reference: CanvasResourceReference }) {
-    if (reference.kind === "image" && reference.previewUrl) {
-        return <img src={reference.previewUrl} alt="" className="size-9 shrink-0 rounded-md object-cover" />;
+    const previewUrl = useResourceAccessUrl(reference.storageKey, reference.previewUrl, { variant: reference.kind === "video" ? "playback" : "original" });
+    if (reference.kind === "image" && previewUrl) {
+        return <img src={previewUrl} alt="" className="size-9 shrink-0 rounded-md object-cover" />;
     }
-    if (reference.kind === "video" && reference.previewUrl) {
-        return <video src={reference.previewUrl} className="size-9 shrink-0 rounded-md bg-black object-cover" muted preload="metadata" />;
+    if (reference.kind === "video" && previewUrl) {
+        return <video src={previewUrl} className="size-9 shrink-0 rounded-md bg-black object-cover" muted preload="metadata" />;
     }
     const Icon = reference.kind === "audio" ? Music2 : reference.kind === "video" ? Video : reference.kind === "image" ? ImageIcon : FileText;
     return (
@@ -424,19 +424,27 @@ function createReferenceChip(
 ) {
     const wrapper = document.createElement("span");
     wrapper.contentEditable = "false";
-    wrapper.dataset.refLabel = reference.label;
+    wrapper.dataset.refLabel = `@${reference.label}`;
     wrapper.dataset.refNodeId = reference.nodeId;
     if (reference.kind === "image" && reference.previewUrl) {
         const image = document.createElement("img");
-        image.src = reference.previewUrl;
+        let previewUrl = reference.previewUrl;
+        image.src = previewUrl;
         image.alt = reference.title;
         image.className = "size-6 rounded object-cover";
         wrapper.className = "mx-px inline-flex size-6 items-center justify-center overflow-hidden rounded align-middle";
         wrapper.appendChild(image);
+        if (reference.storageKey) {
+            void resolveResourceDisplayUrl(reference.storageKey, previewUrl).then((resolved) => {
+                if (!resolved || resolved === previewUrl) return;
+                previewUrl = resolved;
+                if (image.isConnected) image.src = resolved;
+            });
+        }
         wrapper.addEventListener("click", (event) => {
             event.preventDefault();
             event.stopPropagation();
-            onImagePreview(reference.previewUrl || "");
+            onImagePreview(previewUrl);
         });
         return wrapper;
     }
@@ -537,10 +545,11 @@ function serializePromptNodes(nodes: NodeListOf<ChildNode>, state = { text: "", 
     // BR 延后到下一段行内内容再输出，块边界负责换行并丢弃行末占位 BR。
     nodes.forEach((node) => {
         const element = node instanceof HTMLElement ? node : null;
-        const text = node.nodeType === Node.TEXT_NODE ? node.textContent || "" : element?.dataset.refLabel;
+        const skillId = element?.dataset.skillId;
+        const text = node.nodeType === Node.TEXT_NODE ? node.textContent || "" : skillId ? canvasSkillMentionToken(skillId) : element?.dataset.refLabel;
         const block = element?.tagName === "DIV" || element?.tagName === "P";
         const br = element?.tagName === "BR";
-        if (!text && !block && !br && !element?.dataset.skillId) {
+        if (!text && !block && !br && !skillId) {
             if (element) serializePromptNodes(element.childNodes, state, group);
             return;
         }
@@ -655,38 +664,6 @@ function placeCaretAtEnd(element: HTMLElement) {
     const selection = window.getSelection();
     selection?.removeAllRanges();
     selection?.addRange(range);
-}
-
-function parsePromptTokens(value: string, labels: string[]): PromptToken[] {
-    if (!labels.length) return value ? [{ type: "text", value }] : [];
-    const pattern = new RegExp(`@?(${labels.map(escapeRegExp).join("|")})`, "g");
-    const tokens: PromptToken[] = [];
-    let lastIndex = 0;
-    for (const match of value.matchAll(pattern)) {
-        if (match.index === undefined) continue;
-        if (match.index > lastIndex) {
-            tokens.push({
-                type: "text",
-                value: value.slice(lastIndex, match.index),
-            });
-        }
-        tokens.push({
-            type: "reference",
-            label: match[0],
-        });
-        lastIndex = match.index + match[0].length;
-    }
-    if (lastIndex < value.length) {
-        tokens.push({
-            type: "text",
-            value: value.slice(lastIndex),
-        });
-    }
-    return tokens;
-}
-
-function escapeRegExp(value: string) {
-    return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 function clamp(value: number, min: number, max: number) {

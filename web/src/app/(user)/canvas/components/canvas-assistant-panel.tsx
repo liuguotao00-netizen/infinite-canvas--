@@ -34,8 +34,10 @@ import ReactMarkdown, { type Components, type ExtraProps } from "react-markdown"
 import remarkGfm from "remark-gfm";
 
 import { useCopyText } from "@/hooks/use-copy-text";
+import { displayPromptSummary } from "@/lib/canvas/canvas-mention-display";
 import { LOGIN_REQUIRED_MESSAGE } from "@/lib/auth-gate";
 import { canvasGlassPanelSurface, CANVAS_GLASS_BACKDROP_CLASS, canvasThemes } from "@/lib/canvas-theme";
+import { ResourceImage } from "@/components/resource-media";
 import { cn } from "@/lib/utils";
 import { fetchSystemAgentSkillFile } from "@/services/api/agent-skills";
 import { analyzeCanvasVideo } from "@/services/api/canvas-video-analysis";
@@ -61,9 +63,9 @@ import {
     type CanvasAssistantReference,
     type CanvasAssistantSession,
     type CanvasNodeData,
-} from "../types";
+} from "@/types/canvas";
 import { isCanvasImageNodeType } from "../utils/canvas-panorama";
-import { assistantReferenceContentFromNode, buildAllCanvasResourceReferences, canvasNodePrompt, type CanvasResourceReference } from "../utils/canvas-resource-references";
+import { assistantReferenceContentFromNode, buildAllCanvasResourceReferences, canvasNodePrompt, composePromptWithSkillMentions, type CanvasResourceReference } from "../utils/canvas-resource-references";
 import { assistantToPromptReference, CanvasAssistantComposer } from "./canvas-assistant-composer";
 import { CanvasCodexConnectView } from "./canvas-codex-connect-view";
 import { CanvasPromptChipInput } from "./canvas-prompt-chip-input";
@@ -242,7 +244,7 @@ export function CanvasAssistantPanel({
     const appendMessage = (sessionId: string, message: CanvasAssistantMessage) => {
         updateSession(sessionId, (session) => ({
             ...session,
-            title: session.messages.length ? session.title : message.text.slice(0, 18) || "新对话",
+            title: session.messages.length ? session.title : displayPromptSummary(message.text).slice(0, 28),
             messages: [...session.messages, message],
             updatedAt: new Date().toISOString(),
         }));
@@ -473,7 +475,8 @@ export function CanvasAssistantPanel({
 
         const references = savedReferences || composerReferences;
         const messageReferenceNodeIds = references.map((reference) => reference.id);
-        const userMessage: CanvasAssistantMessage = { id: nanoid(), role: "user", text, references, skills: activeSkills, skillsSelected: showSelectedSkills, status: "success" };
+        const wireText = composePromptWithSkillMentions(text, activeSkills);
+        const userMessage: CanvasAssistantMessage = { id: nanoid(), role: "user", text: wireText, references, skills: activeSkills, skillsSelected: showSelectedSkills, status: "success" };
         const assistantId = nanoid();
         let reasoning = "";
         let questions: CanvasAssistantQuestion[] | undefined;
@@ -990,7 +993,7 @@ function AssistantMessages({ messages, nodeById, onFocusNode, onRetry, onSubmitC
                     <span className="my-1 flex w-full min-w-0 items-center rounded-lg transition-opacity hover:opacity-80" style={{ background: theme.toolbar.itemHover }}>
                         <button type="button" onClick={() => onFocusNode(canvasNode.id)} className="flex min-w-0 flex-1 items-center gap-3 px-2 py-2 text-left outline-none" title={`定位到画布节点：${canvasNode.title || typeLabel}`}>
                             <span className="grid size-10 shrink-0 place-items-center overflow-hidden rounded-md">
-                                {hasImage ? <img src={canvasNode.metadata?.content} alt={canvasNode.title || typeLabel} className="size-full object-cover" /> : <Icon className="size-5 opacity-60" />}
+                                {hasImage ? <ResourceImage storageKey={canvasNode.metadata?.storageKey} src={canvasNode.metadata?.content || ""} alt={canvasNode.title || typeLabel} className="size-full object-cover" /> : <Icon className="size-5 opacity-60" />}
                             </span>
                             <span className="min-w-0 flex-1 space-y-0.5">
                                 <span className="block truncate text-sm font-medium leading-snug">{canvasNode.title || `${typeLabel}节点`}</span>

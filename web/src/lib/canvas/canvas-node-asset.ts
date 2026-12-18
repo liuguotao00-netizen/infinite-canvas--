@@ -2,8 +2,8 @@ import { getDataUrlByteSize } from "@/lib/image-utils";
 import { canvasNodeVideoPreviewUrl } from "@/lib/canvas/canvas-media-preview";
 import { buildAssetGenerationInfo } from "@/lib/asset-generation";
 import type { AssetCategory } from "@/lib/asset-category";
-import type { Asset, NewAsset } from "@/stores/use-asset-store";
-import { CanvasNodeType, type CanvasNodeData, type CanvasNodeTypeId } from "@/app/(user)/canvas/types";
+import type { Asset, NewAsset } from "@/types/asset";
+import { CanvasNodeType, type CanvasNodeData, type CanvasNodeTypeId } from "@/types/canvas";
 
 export type CanvasAssetSource = "canvas-generation" | "canvas-upload" | "canvas-manual";
 
@@ -140,7 +140,7 @@ function sameAssetResource(asset: Asset, node: CanvasNodeData) {
 }
 
 function assetStorageKey(asset: Asset) {
-    if (asset.kind === "text" || asset.kind === "entity") return undefined;
+    if (asset.kind === "text") return undefined;
     return asset.data.storageKey;
 }
 

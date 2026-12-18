@@ -26,9 +26,11 @@ import {
     workflowImageTask,
 } from "./canvas-generation-task-sync";
 import type { CanvasGenerationHost, CanvasGenerationRun } from "./use-canvas-generation-executor";
-import { CanvasNodeType, type CanvasConnection, type CanvasImageGenerationType, type CanvasNodeData, type CanvasNodeMetadata } from "./types";
+import { mediaVersionFieldsBeforeReplace } from "@/lib/canvas/canvas-media-versions";
+import { CanvasNodeType, type CanvasConnection, type CanvasImageGenerationType, type CanvasNodeData, type CanvasNodeMetadata } from "@/types/canvas";
 import { nodeSizeFromRatio } from "./utils/canvas-node-size";
-import { canvasNodePrompt } from "./utils/canvas-resource-references";
+import { buildGenerationNodeTitle, manualNodeTitle } from "@/lib/canvas/canvas-generation-title";
+import { canvasNodePrompt, generationResultReferenceConnections } from "./utils/canvas-resource-references";
 import { buildPanoramaPrompt, isCanvasImageNodeType, isPanoramaNodeType, PANORAMA_IMAGE_SIZE } from "./utils/canvas-panorama";
 
 const NODE_STATUS_LOADING = "loading" as const;
@@ -64,17 +66,6 @@ export function findRetrySourceNode(nodeId: string, nodes: CanvasNodeData[], con
         connections.filter((connection) => connection.toNodeId === id).forEach((connection) => queue.push(connection.fromNodeId));
     }
     return null;
-}
-
-export function sourceNodeReferenceImages(node: CanvasNodeData | null) {
-    if (!node || !isCanvasImageNodeType(node.type) || !node.metadata?.content) return [];
-    return [{
-        id: node.id,
-        name: `image-${node.id}.png`,
-        type: node.metadata.mimeType || "image/png",
-        dataUrl: node.metadata.content,
-        storageKey: node.metadata.storageKey,
-    }];
 }
 
 export async function resolveMetadataReferences(metadata: CanvasNodeMetadata) {
@@ -114,17 +105,18 @@ async function commitImageResult(host: CanvasGenerationHost, input: {
         task: input.task,
         kind: "image",
         generation: withGenerationDuration(input.generation, Date.now() - input.startedAt),
-        commit: (ready) => {
-            if (!input.active()) return;
-            host.setNodes((prev) => {
-                if (!input.active()) return prev;
-                let next = applyCanvasImageTaskUpdate(prev, input.nodeId, ready, input.startedAt, input.fallbackSize, input.clientTaskId);
-                const mirrorId = input.mirrorId?.(prev);
-                if (mirrorId) next = applyCanvasImageTaskUpdate(next, mirrorId, ready, input.startedAt, input.fallbackSize);
-                return next;
-            });
-            if (input.connect) host.setConnections((prev) => input.active() ? applyCanvasImageTaskConnections(prev, input.nodeId, ready, input.batchRootId) : prev);
+        nodesRef: host.nodesRef,
+        setNodes: host.setNodes,
+        connectionsRef: host.connectionsRef,
+        setConnections: host.setConnections,
+        commitNodes: (nodes, ready) => {
+            if (!input.active()) return nodes;
+            let next = applyCanvasImageTaskUpdate(nodes, input.nodeId, ready, input.startedAt, input.fallbackSize, input.clientTaskId);
+            const mirrorId = input.mirrorId?.(nodes);
+            if (mirrorId) next = applyCanvasImageTaskUpdate(next, mirrorId, ready, input.startedAt, input.fallbackSize);
+            return next;
         },
+        commitConnections: (connections, ready) => input.active() && input.connect ? applyCanvasImageTaskConnections(connections, input.nodeId, ready, input.batchRootId) : connections,
     });
 }
 
@@ -254,10 +246,7 @@ export async function executeImageAngle(host: CanvasGenerationHost, node: Canvas
 async function executePanoramaGeneration(host: CanvasGenerationHost, run: CanvasGenerationRun) {
     const { nodeId, prompt, sourceNode, generationConfig, workflowRun, generationContext, effectivePrompt, generationStartedAt } = run;
     const panoramaSourcePrompt = prompt.trim();
-    const sourceReference: ReferenceImage[] = sourceNode?.metadata?.content
-        ? [{ id: sourceNode.id, name: `image-${sourceNode.id}.png`, type: sourceNode.metadata.mimeType || "image/png", dataUrl: sourceNode.metadata.content, storageKey: sourceNode.metadata.storageKey }]
-        : [];
-    const referenceImages = [...generationContext.referenceImages, ...sourceReference];
+    const referenceImages = [...generationContext.referenceImages];
     const panoramaPrompt = buildPanoramaPrompt(effectivePrompt, referenceImages.length > 0);
     const panoramaGenerationConfig = { ...generationConfig, size: PANORAMA_IMAGE_SIZE };
     const count = getGenerationCount(panoramaGenerationConfig.count);
@@ -325,7 +314,7 @@ async function executePanoramaGeneration(host: CanvasGenerationHost, run: Canvas
             batchRootId: count > 1 ? rootId : undefined,
         },
     }));
-    const batchConnections = [...(isEmptyPanoramaNode ? [] : [{ id: nanoid(), fromNodeId: nodeId, toNodeId: rootId }]), ...childIds.map((childId) => ({ id: nanoid(), fromNodeId: rootId, toNodeId: childId }))];
+    const batchConnections = [...(isEmptyPanoramaNode ? [] : generationResultReferenceConnections(nodeId, rootId, host.nodesRef.current, host.connectionsRef.current, nanoid, { includeSource: referenceImages.some((image) => image.id === nodeId) })), ...childIds.map((childId) => ({ id: nanoid(), fromNodeId: rootId, toNodeId: childId }))];
     host.setNodes((prev) => [
         ...prev.map((node) =>
             node.id === nodeId
@@ -401,16 +390,16 @@ async function executeImageBatch(host: CanvasGenerationHost, run: CanvasGenerati
     const count = !workflowRun && imageLayerDecomposition(catalogImageProfile(generationConfig, generationConfig.model, generationConfig.imageChannelId)) ? 1 : getGenerationCount(generationConfig.count);
     const isConfigNode = sourceNode?.type === CanvasNodeType.Config;
     const isImageNode = sourceNode?.type === CanvasNodeType.Image;
-    const isEmptyImageNode = isImageNode && (overwriteExisting || !sourceNode?.metadata?.content);
+    const sourceHasImage = Boolean(sourceNode?.metadata?.content || sourceNode?.metadata?.storageKey);
+    const isEmptyImageNode = isImageNode && (overwriteExisting || !sourceHasImage);
     const batchRoot = overwriteExisting && sourceNode?.metadata?.batchRootId ? host.nodesRef.current.find((node) => node.id === sourceNode.metadata?.batchRootId && node.metadata?.isBatchRoot) : undefined;
     const createBatchRoot = count > 1 && !batchRoot;
-    const sourceReference = isImageNode && sourceNode?.metadata?.content && !overwriteExisting
-        ? [{ id: sourceNode.id, name: `image-${sourceNode.id}.png`, type: sourceNode.metadata.mimeType || "image/png", dataUrl: sourceNode.metadata.content, storageKey: sourceNode.metadata.storageKey }]
-        : [];
+    const keptTitle = manualNodeTitle(sourceNode);
+    const generatedTitle = buildGenerationNodeTitle(effectivePrompt, "Generated Image");
     const regionMask = sourceNode?.metadata?.regionBBox
         ? [{ id: `${sourceNode.id}-mask`, name: "mask.png", type: "image/png", dataUrl: regionMaskDataUrl(sourceNode.metadata.regionBBox, sourceNode.metadata.naturalWidth || 1024, sourceNode.metadata.naturalHeight || 1024), role: "mask" as const }]
         : [];
-    const referenceImages = [...generationContext.referenceImages, ...sourceReference, ...regionMask];
+    const referenceImages = [...generationContext.referenceImages, ...regionMask];
     const generationType = referenceImages.length ? ("edit" as const) : ("generation" as const);
     const generationMetadata = { ...buildImageGenerationMetadata(generationType, generationConfig, count, referenceImages), retryWithCurrentImageInputs: true };
     const parentConfig = NODE_DEFAULT_SIZE[isConfigNode ? CanvasNodeType.Config : isImageNode ? CanvasNodeType.Image : CanvasNodeType.Text];
@@ -429,7 +418,7 @@ async function executeImageBatch(host: CanvasGenerationHost, run: CanvasGenerati
     const rootNode: CanvasNodeData = {
         id: rootId,
         type: CanvasNodeType.Image,
-        title: effectivePrompt.slice(0, 32) || "Generated Image",
+        title: generatedTitle,
         position: {
             x: isEmptyImageNode ? parentPosition.x : parentPosition.x + parentConfig.width + gap,
             y: parentPosition.y + parentConfig.height / 2 - imageSize.height / 2,
@@ -455,16 +444,16 @@ async function executeImageBatch(host: CanvasGenerationHost, run: CanvasGenerati
             imageBatchExpanded: createBatchRoot ? true : undefined,
         },
     };
-    const childNodes: CanvasNodeData[] = childIds.map((id) => ({
+    const childNodes: CanvasNodeData[] = childIds.map((id, index) => ({
         id,
         type: CanvasNodeType.Image,
-        title: effectivePrompt.slice(0, 32) || "Generated Image",
+        title: overwriteExisting && keptTitle ? `${keptTitle} · ${index + 1}` : generatedTitle,
         position: { x: 0, y: 0 },
         width: imageSize.width,
         height: imageSize.height,
         metadata: { prompt: effectivePrompt, cameraControl: sourceNode?.metadata?.cameraControl, status: NODE_STATUS_LOADING, startedAt: generationStartedAt, progress: 0, clientTaskId: targetTaskIds[id], imageTaskId: targetTaskIds[id], batchRootId: batchRoot?.id || (createBatchRoot ? rootId : undefined), ...generationMetadata, ...metadataFromConfig("image", effectivePrompt, generationConfig, sourceNode?.metadata?.extra), taskBackend: workflowRun ? "workflow" : undefined },
     }));
-    const batchConnections = [...(isEmptyImageNode ? [] : [{ id: nanoid(), fromNodeId: nodeId, toNodeId: rootId }]), ...childIds.map((childId) => ({ id: nanoid(), fromNodeId: displayRootId, toNodeId: childId }))];
+    const batchConnections = [...(isEmptyImageNode ? [] : generationResultReferenceConnections(nodeId, rootId, host.nodesRef.current, host.connectionsRef.current, nanoid, { includeSource: generationContext.referenceImages.some((image) => image.id === nodeId) })), ...childIds.map((childId) => ({ id: nanoid(), fromNodeId: displayRootId, toNodeId: childId }))];
     if (overwriteExisting && createBatchRoot) {
         if (host.historyCommitTimerRef.current) clearTimeout(host.historyCommitTimerRef.current);
         host.nodeTaskRunsRef.current.set(rootId, { id: "", controller: new AbortController(), generation: runningRequest });
@@ -496,8 +485,8 @@ async function executeImageBatch(host: CanvasGenerationHost, run: CanvasGenerati
                                 position: overwriteExisting ? node.position : rootNode.position,
                                 width: overwriteExisting ? node.width : rootNode.width,
                                 height: overwriteExisting ? node.height : rootNode.height,
-                                title: rootNode.title,
-                                metadata: { ...node.metadata, ...rootNode.metadata, ...(overwriteExisting ? { content: undefined, storageKey: "", imageTaskResultId: undefined, taskBackend: undefined, durationMs: undefined } : {}), errorDetails: undefined },
+                                title: overwriteExisting ? (keptTitle ?? node.title) : rootNode.title,
+                                metadata: { ...node.metadata, ...rootNode.metadata, ...(overwriteExisting ? { ...mediaVersionFieldsBeforeReplace(node), content: undefined, storageKey: "", imageTaskResultId: undefined, taskBackend: undefined, durationMs: undefined } : {}), ...(Boolean(keptTitle) || node.metadata?.manualTitle ? { manualTitle: true } : {}), errorDetails: undefined },
                             }
                             : isImageNode
                                 ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_SUCCESS, errorDetails: undefined } }
@@ -638,31 +627,32 @@ export async function executeImageRetry(host: CanvasGenerationHost, input: Canva
         task,
         kind: "image",
         generation: withGenerationDuration(generation, Date.now() - input.retryStartedAt),
-        commit: (ready) => {
-            if (!host.isNodeTaskActive(input.retryTargetId, input.retryImageTaskId)) return;
-            host.setNodes((prev) => {
-                if (!host.isNodeTaskActive(input.retryTargetId, input.retryImageTaskId)) return prev;
-                let next = prev.map((item) => item.id === input.retryTargetId ? {
-                    ...item,
-                    type: isPanoramaNodeType(item.type) ? CanvasNodeType.Panorama : CanvasNodeType.Image,
-                    metadata: {
-                        ...item.metadata,
-                        ...(isPanoramaNodeType(item.type) ? { composerContent: item.metadata?.panoramaSourcePrompt || canvasNodePrompt(item), panoramaSourcePrompt: item.metadata?.panoramaSourcePrompt || canvasNodePrompt(item), panoramaFinalPrompt: input.prompt, panoramaProjection: undefined } : { composerContent: input.prompt }),
-                        ...generationMetadata,
-                        imageTaskId: ready.id,
-                        imageTaskResultId: undefined,
-                        startedAt: parseCanvasTaskTime(ready.startedAt ?? ready.createdAt) || input.retryStartedAt,
-                        progress: ready.progress || 0,
-                        errorDetails: undefined,
-                    },
-                } : item);
-                next = applyCanvasImageTaskUpdate(next, input.retryTargetId, ready, input.retryStartedAt, { width: input.node.width, height: input.node.height }, input.retryImageTaskId);
-                if (input.retryMirrorsRoot && input.retryBatchRootId && ready.source !== "workflow" && canvasTaskHasMedia(ready, "image")) {
-                    next = applyCanvasImageTaskUpdate(next, input.retryBatchRootId, ready, input.retryStartedAt, { width: input.node.width, height: input.node.height });
-                }
-                return next;
-            });
-            host.setConnections((prev) => host.isNodeTaskActive(input.retryTargetId, input.retryImageTaskId) ? applyCanvasImageTaskConnections(prev, input.retryTargetId, ready, input.retryBatchRootId) : prev);
+        nodesRef: host.nodesRef,
+        setNodes: host.setNodes,
+        connectionsRef: host.connectionsRef,
+        setConnections: host.setConnections,
+        commitNodes: (nodes, ready) => {
+            if (!host.isNodeTaskActive(input.retryTargetId, input.retryImageTaskId)) return nodes;
+            let next = nodes.map((item) => item.id === input.retryTargetId ? {
+                ...item,
+                type: isPanoramaNodeType(item.type) ? CanvasNodeType.Panorama : CanvasNodeType.Image,
+                metadata: {
+                    ...item.metadata,
+                    ...(isPanoramaNodeType(item.type) ? { composerContent: item.metadata?.panoramaSourcePrompt || canvasNodePrompt(item), panoramaSourcePrompt: item.metadata?.panoramaSourcePrompt || canvasNodePrompt(item), panoramaFinalPrompt: input.prompt, panoramaProjection: undefined } : { composerContent: input.prompt }),
+                    ...generationMetadata,
+                    imageTaskId: ready.id,
+                    imageTaskResultId: undefined,
+                    startedAt: parseCanvasTaskTime(ready.startedAt ?? ready.createdAt) || input.retryStartedAt,
+                    progress: ready.progress || 0,
+                    errorDetails: undefined,
+                },
+            } : item);
+            next = applyCanvasImageTaskUpdate(next, input.retryTargetId, ready, input.retryStartedAt, { width: input.node.width, height: input.node.height }, input.retryImageTaskId);
+            if (input.retryMirrorsRoot && input.retryBatchRootId && ready.source !== "workflow" && canvasTaskHasMedia(ready, "image")) {
+                next = applyCanvasImageTaskUpdate(next, input.retryBatchRootId, ready, input.retryStartedAt, { width: input.node.width, height: input.node.height });
+            }
+            return next;
         },
+        commitConnections: (connections, ready) => host.isNodeTaskActive(input.retryTargetId, input.retryImageTaskId) ? applyCanvasImageTaskConnections(connections, input.retryTargetId, ready, input.retryBatchRootId) : connections,
     });
 }

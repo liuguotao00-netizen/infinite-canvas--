@@ -1,10 +1,14 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
+import { applyCanvasLiveViewport, setCanvasGestureActive } from "@/lib/canvas/canvas-live-viewport";
+import { CANVAS_MAX_SCALE, CANVAS_MIN_SCALE } from "@/lib/canvas/canvas-view-controls";
+import { isDiscreteCanvasWheel } from "@/lib/canvas/canvas-wheel";
+import { canvasWheelBelongsToViewport, canvasWheelIntentTarget, createCanvasWheelIntent } from "@/lib/canvas/canvas-wheel-intent";
 import { canvasThemes, type CanvasBackgroundMode } from "@/lib/canvas-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
-import type { ViewportTransform } from "../types";
+import type { ViewportTransform } from "@/types/canvas";
 import type { CanvasAlignmentGuides } from "../utils/canvas-alignment";
 
 type InfiniteCanvasProps = {
@@ -39,10 +43,6 @@ function applyViewportToDom({
     guides: CanvasAlignmentGuides;
     backgroundMode: CanvasBackgroundMode;
 }) {
-    if (worldRef.current) {
-        worldRef.current.style.transform = `translate3d(${viewport.x}px, ${viewport.y}px, 0) scale(${viewport.k})`;
-        worldRef.current.style.setProperty("--canvas-inverse-scale", String(1 / viewport.k));
-    }
     if (gridRef.current && backgroundMode !== "blank") {
         const gridSize = 32 * viewport.k;
         const x = viewport.x % gridSize;
@@ -68,7 +68,16 @@ export function InfiniteCanvas({ containerRef, viewport, tool, backgroundMode = 
     const gridRef = useRef<HTMLDivElement | null>(null);
     const verticalGuideRef = useRef<HTMLDivElement | null>(null);
     const horizontalGuideRef = useRef<HTMLDivElement | null>(null);
+    const onViewportChangeRef = useRef(onViewportChange);
+    const onCanvasDeselectRef = useRef(onCanvasDeselect);
+    const scheduleLiveViewportRef = useRef<(next: ViewportTransform) => void>(() => undefined);
+    const handleWheelRef = useRef<(event: WheelEvent) => void>(() => undefined);
     const liveViewportRef = useRef(viewport);
+    onViewportChangeRef.current = onViewportChange;
+    onCanvasDeselectRef.current = onCanvasDeselect;
+    const frameRef = useRef<number | null>(null);
+    const syncTimerRef = useRef<number | null>(null);
+    const pendingViewportRef = useRef<ViewportTransform | null>(null);
     const panState = useRef({
         isPanning: false,
         pointerId: -1,
@@ -82,10 +91,58 @@ export function InfiniteCanvas({ containerRef, viewport, tool, backgroundMode = 
     });
     const [isSpacePressed, setIsSpacePressed] = useState(false);
     const [isPanning, setIsPanning] = useState(false);
+    const wheelIntentRef = useRef(createCanvasWheelIntent<Element>());
 
-    useEffect(() => {
+    const commitLiveViewport = useCallback(() => {
+        if (syncTimerRef.current) window.clearTimeout(syncTimerRef.current);
+        syncTimerRef.current = window.setTimeout(() => {
+            syncTimerRef.current = null;
+            pendingViewportRef.current = null;
+            setCanvasGestureActive(containerRef.current, "canvasViewportInteracting", false);
+            onViewportChangeRef.current(liveViewportRef.current);
+        }, 120);
+    }, [containerRef]);
+
+    const paintLiveViewport = useCallback((next: ViewportTransform) => {
+        liveViewportRef.current = next;
+        setCanvasGestureActive(containerRef.current, "canvasViewportInteracting", true);
+        applyCanvasLiveViewport(containerRef.current, next, false);
+        applyViewportToDom({
+            viewport: next,
+            worldRef,
+            gridRef,
+            verticalGuideRef,
+            horizontalGuideRef,
+            guides: alignmentGuides,
+            backgroundMode,
+        });
+        if (gridRef.current) gridRef.current.style.transform = "";
+    }, [alignmentGuides, backgroundMode, containerRef]);
+
+    const scheduleLiveViewport = useCallback((next: ViewportTransform) => {
+        pendingViewportRef.current = next;
+        liveViewportRef.current = next;
+        if (frameRef.current) return;
+        frameRef.current = requestAnimationFrame(() => {
+            frameRef.current = null;
+            const pending = pendingViewportRef.current;
+            if (pending) paintLiveViewport(pending);
+        });
+    }, [paintLiveViewport]);
+    scheduleLiveViewportRef.current = scheduleLiveViewport;
+
+    useLayoutEffect(() => {
+        const live = liveViewportRef.current;
+        const settled = live.x === viewport.x && live.y === viewport.y && live.k === viewport.k;
+        const interacting = containerRef.current?.dataset.canvasViewportInteracting === "true";
+        // 滚轮/拖拽进行中：React 状态会落后，继续画 live，不能用旧 live 把菜单缩放盖回去。
+        if (!settled && interacting) {
+            paintLiveViewport(live);
+            return;
+        }
         liveViewportRef.current = viewport;
-        if (panState.current.isPanning) return;
+        if (worldRef.current) worldRef.current.style.transform = `translate3d(${viewport.x}px, ${viewport.y}px, 0)`;
+        if (gridRef.current) gridRef.current.style.transform = "";
         applyViewportToDom({
             viewport,
             worldRef,
@@ -95,7 +152,7 @@ export function InfiniteCanvas({ containerRef, viewport, tool, backgroundMode = 
             guides: alignmentGuides,
             backgroundMode,
         });
-    }, [alignmentGuides, backgroundMode, viewport]);
+    }, [alignmentGuides, backgroundMode, containerRef, paintLiveViewport, viewport]);
 
     useEffect(() => {
         const handleKeyDown = (event: KeyboardEvent) => {
@@ -115,6 +172,7 @@ export function InfiniteCanvas({ containerRef, viewport, tool, backgroundMode = 
         };
 
         const handleBlur = () => {
+            wheelIntentRef.current.reset();
             setIsSpacePressed(false);
             panState.current.isPanning = false;
             panState.current.pointerId = -1;
@@ -132,32 +190,65 @@ export function InfiniteCanvas({ containerRef, viewport, tool, backgroundMode = 
         };
     }, []);
 
+    const WHEEL_IGNORE_SELECTOR =
+        "input,textarea,select,[contenteditable]:not([contenteditable='false']),[data-canvas-no-zoom],[data-canvas-wheel-scroll],.ant-modal,.ant-popover,.ant-dropdown,.ant-select-dropdown,.ant-picker-dropdown";
+
     const handleWheel = (event: React.WheelEvent<HTMLDivElement> | WheelEvent) => {
         const target = event.target instanceof Element ? event.target : null;
-        if (event instanceof WheelEvent) {
-            if (!event.ctrlKey || !containerRef.current?.contains(target)) return;
-            event.preventDefault();
-            event.stopPropagation();
-        } else if (target?.closest("[data-canvas-no-zoom],.ant-modal,.ant-popover,.ant-dropdown,.ant-select-dropdown,.ant-picker-dropdown")) return;
+        const container = containerRef.current;
+        if (!container || !canvasWheelBelongsToViewport(target, container)) return;
+        if (target?.closest(".ant-modal,.ant-popover,.ant-dropdown,.ant-select-dropdown,.ant-picker-dropdown,[role='dialog'],[role='menu'],[role='listbox'],[data-canvas-resource-mention-menu]")) return;
+
+        const native = "nativeEvent" in event ? event.nativeEvent : event;
+        const absX = Math.abs(event.deltaX);
+        const absY = Math.abs(event.deltaY);
+        const isPinchZoom = event.ctrlKey || event.metaKey;
+        const intentTarget = canvasWheelIntentTarget(target);
+        const forceCanvas = isPinchZoom || event.shiftKey || absX > absY;
+        const wheelOwner = wheelIntentRef.current.resolve(intentTarget, { clientX: event.clientX, clientY: event.clientY }, performance.now(), forceCanvas);
+        if (intentTarget && wheelOwner === "scroll") return;
+        if (!intentTarget && target?.closest(WHEEL_IGNORE_SELECTOR) && !isPinchZoom) {
+            if (event.shiftKey || absX > absY) event.preventDefault();
+            return;
+        }
+        const deltaMode = native.deltaMode ?? 0;
+        const looksLikeMouseWheel = isDiscreteCanvasWheel(event.deltaY, deltaMode);
+        const looksLikeTrackpadPan = !isPinchZoom && (event.shiftKey || Math.abs(event.deltaX) > 0 || (!looksLikeMouseWheel && Math.abs(event.deltaY) > 0));
+
+        event.preventDefault();
+        if (event instanceof WheelEvent) event.stopPropagation();
 
         const currentViewport = liveViewportRef.current;
-        const delta = -event.deltaY;
-        const factor = Math.pow(1.1, delta / 100);
-        const newScale = Math.min(Math.max(currentViewport.k * factor, 0.05), 5);
-        const rect = containerRef.current?.getBoundingClientRect();
-        if (!rect) return;
+        if (looksLikeTrackpadPan) {
+            const panX = event.shiftKey && Math.abs(event.deltaX) < 1 ? event.deltaY : event.deltaX;
+            const panY = event.shiftKey && Math.abs(event.deltaX) < 1 ? 0 : event.deltaY;
+            scheduleLiveViewport({
+                x: currentViewport.x - panX,
+                y: currentViewport.y - panY,
+                k: currentViewport.k,
+            });
+            commitLiveViewport();
+            return;
+        }
 
+        const zoomDelta = isPinchZoom && !looksLikeMouseWheel ? 24 : 72;
+        const factor = Math.pow(1.1, -event.deltaY / zoomDelta);
+        const newScale = Math.min(Math.max(currentViewport.k * factor, CANVAS_MIN_SCALE), CANVAS_MAX_SCALE);
+        const rect = container.getBoundingClientRect();
         const mouseX = event.clientX - rect.left;
         const mouseY = event.clientY - rect.top;
         const worldX = (mouseX - currentViewport.x) / currentViewport.k;
         const worldY = (mouseY - currentViewport.y) / currentViewport.k;
-        const nextViewport = {
+        scheduleLiveViewport({
             x: mouseX - worldX * newScale,
             y: mouseY - worldY * newScale,
             k: newScale,
-        };
-        liveViewportRef.current = nextViewport;
-        onViewportChange(nextViewport);
+        });
+        commitLiveViewport();
+    };
+    handleWheelRef.current = (event) => {
+        if (!(event instanceof WheelEvent)) return;
+        handleWheel(event);
     };
 
     const finishPan = (commit = true) => {
@@ -171,7 +262,13 @@ export function InfiniteCanvas({ containerRef, viewport, tool, backgroundMode = 
                 containerRef.current.releasePointerCapture(state.pointerId);
             } catch {}
         }
-        if (commit) onViewportChange(liveViewportRef.current);
+        if (commit) {
+            if (syncTimerRef.current) window.clearTimeout(syncTimerRef.current);
+            syncTimerRef.current = null;
+            pendingViewportRef.current = null;
+            setCanvasGestureActive(containerRef.current, "canvasViewportInteracting", false);
+            onViewportChangeRef.current(liveViewportRef.current);
+        }
     };
 
     const beginPan = (event: React.PointerEvent<HTMLDivElement>, startedOnBackground: boolean) => {
@@ -192,6 +289,7 @@ export function InfiniteCanvas({ containerRef, viewport, tool, backgroundMode = 
         };
         if (worldRef.current) worldRef.current.style.willChange = "transform";
         if (gridRef.current) gridRef.current.style.willChange = "background-position, background-size";
+        setCanvasGestureActive(containerRef.current, "canvasViewportInteracting", true);
         setIsPanning(true);
         document.body.style.cursor = "grabbing";
     };
@@ -246,24 +344,16 @@ export function InfiniteCanvas({ containerRef, viewport, tool, backgroundMode = 
                 y: state.initialY + dy,
                 k: liveViewportRef.current.k,
             };
-            liveViewportRef.current = nextViewport;
-            applyViewportToDom({
-                viewport: nextViewport,
-                worldRef,
-                gridRef,
-                verticalGuideRef,
-                horizontalGuideRef,
-                guides: alignmentGuides,
-                backgroundMode,
-            });
+            scheduleLiveViewportRef.current(nextViewport);
         };
 
         const handlePointerUp = (event: PointerEvent) => {
             const state = panState.current;
             if (!state.isPanning || event.pointerId !== state.pointerId) return;
-            if (!state.hasMoved && state.startedOnBackground && state.button === 0) onCanvasDeselect?.();
+            if (!state.hasMoved && state.startedOnBackground && state.button === 0) onCanvasDeselectRef.current?.();
             if (worldRef.current) worldRef.current.style.willChange = "";
             if (gridRef.current) gridRef.current.style.willChange = "";
+            setCanvasGestureActive(containerRef.current, "canvasViewportInteracting", false);
             finishPan(true);
         };
 
@@ -276,7 +366,7 @@ export function InfiniteCanvas({ containerRef, viewport, tool, backgroundMode = 
             window.removeEventListener("pointercancel", handlePointerUp);
             document.body.style.cursor = "";
         };
-    }, [alignmentGuides, backgroundMode, containerRef, onCanvasDeselect, onViewportChange]);
+    }, [containerRef]);
 
     useEffect(() => {
         const container = containerRef.current;
@@ -287,13 +377,14 @@ export function InfiniteCanvas({ containerRef, viewport, tool, backgroundMode = 
             if (target?.closest("[data-canvas-no-zoom],.ant-modal,.ant-popover,.ant-dropdown,.ant-select-dropdown,.ant-picker-dropdown")) return;
             event.preventDefault();
         };
+        const handleDocumentWheel = (event: WheelEvent) => handleWheelRef.current(event);
         container.addEventListener("wheel", preventWheelScroll, { passive: false });
-        document.addEventListener("wheel", handleWheel, { capture: true, passive: false });
+        document.addEventListener("wheel", handleDocumentWheel, { capture: true, passive: false });
         return () => {
             container.removeEventListener("wheel", preventWheelScroll);
-            document.removeEventListener("wheel", handleWheel, true);
+            document.removeEventListener("wheel", handleDocumentWheel, true);
         };
-    }, [containerRef, handleWheel]);
+    }, [containerRef]);
 
     const temporaryTool = isSpacePressed;
     const activeTool = temporaryTool ? (tool === "select" ? "pan" : "select") : tool;
@@ -312,8 +403,9 @@ export function InfiniteCanvas({ containerRef, viewport, tool, backgroundMode = 
     return (
         <div
             ref={containerRef}
+            data-canvas-viewport
             className={`relative h-full w-full select-none overflow-hidden touch-none ${activeTool === "pan" || isPanning ? "[&_*]:!cursor-[inherit]" : ""}`}
-            style={{ background: theme.canvas.background, cursor }}
+            style={{ background: theme.canvas.background, cursor, "--canvas-committed-scale": viewport.k, "--canvas-live-scale": viewport.k, "--canvas-live-inverse-scale": 1 / Math.max(viewport.k, 0.05) } as React.CSSProperties}
             onPointerDown={activeTool === "pan" ? undefined : handlePointerDown}
             onPointerDownCapture={(event) => {
                 handlePointerDownCapture(event);
@@ -331,6 +423,8 @@ export function InfiniteCanvas({ containerRef, viewport, tool, backgroundMode = 
             {backgroundMode !== "blank" ? (
                 <div
                     ref={gridRef}
+                    data-canvas-grid-layer
+                    data-canvas-grid-base="32"
                     className="pointer-events-none absolute inset-0 opacity-40"
                     style={{
                         backgroundImage,
@@ -365,10 +459,13 @@ export function InfiniteCanvas({ containerRef, viewport, tool, backgroundMode = 
             )}
             <div
                 ref={worldRef}
+                data-canvas-world-layer
                 className="absolute origin-top-left"
-                style={{ transform: `translate3d(${viewport.x}px, ${viewport.y}px, 0) scale(${viewport.k})`, "--canvas-inverse-scale": 1 / viewport.k } as React.CSSProperties}
+                style={{ transform: `translate3d(${viewport.x}px, ${viewport.y}px, 0)` }}
             >
-                {children}
+                <div className="absolute origin-top-left" style={{ transform: "scale(var(--canvas-committed-scale))", "--canvas-inverse-scale": 1 / Math.max(viewport.k, 0.05) } as React.CSSProperties}>
+                    {children}
+                </div>
             </div>
         </div>
     );

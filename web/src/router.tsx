@@ -10,6 +10,7 @@ const HomePage = lazy(() => import("@/app/(user)/page"));
 const LoginPage = lazy(() => import("@/app/(user)/login/page"));
 const CanvasListPage = lazy(() => import("@/app/(user)/canvas/page"));
 const CanvasDetailPage = lazy(() => import("@/app/(user)/canvas/[id]/page"));
+const SharedCanvasPage = lazy(() => import("@/app/(user)/share/canvas/[token]/page"));
 const ImagePage = lazy(() => import("@/app/(user)/image/page"));
 const VideoPage = lazy(() => import("@/app/(user)/video/page"));
 const InspirationPage = lazy(() => import("@/app/(user)/inspiration/page"));
@@ -21,9 +22,8 @@ const AccountSecurityPage = lazy(() => import("@/app/(user)/account/security/pag
 const AccountBillingPage = lazy(() => import("@/app/(user)/account/billing/page"));
 
 const AdminHomePage = lazy(() => import("@/app/(admin)/admin/page"));
-const AdminAiLogsPage = lazy(() => import("@/app/(admin)/admin/ai-logs/page"));
+const AdminLogsPage = lazy(() => import("@/app/(admin)/admin/logs/page"));
 const AdminSecurityLogsPage = lazy(() => import("@/app/(admin)/admin/security-logs/page"));
-const AdminSmsLogsPage = lazy(() => import("@/app/(admin)/admin/sms-logs/page"));
 const AdminUsersPage = lazy(() => import("@/app/(admin)/admin/users/page"));
 const AdminUserGroupsPage = lazy(() => import("@/app/(admin)/admin/user-groups/page"));
 const AdminAnnouncementsPage = lazy(() => import("@/app/(admin)/admin/announcements/page"));
@@ -91,6 +91,7 @@ export const router = createBrowserRouter([
     {
         element: <RootLayout />,
         children: [
+            { path: "share/canvas/:token", element: lazyPage(SharedCanvasPage) },
             {
                 element: layoutElement(UserLayout),
                 children: [
@@ -98,6 +99,8 @@ export const router = createBrowserRouter([
                     { path: "login", element: lazyPage(LoginPage) },
                     { path: "canvas", element: lazyPage(CanvasListPage) },
                     { path: "canvas/:id", element: lazyPage(CanvasDetailPage) },
+                    { path: "teams/:teamId/canvas", element: lazyPage(CanvasListPage) },
+                    { path: "teams/:teamId/canvas/:id", element: lazyPage(CanvasDetailPage) },
                     { path: "image", element: lazyPage(ImagePage) },
                     { path: "video", element: lazyPage(VideoPage) },
                     { path: "inspiration", element: lazyPage(InspirationPage) },
@@ -114,9 +117,8 @@ export const router = createBrowserRouter([
                 element: layoutElement(AdminLayout),
                 children: [
                     { index: true, element: lazyPage(AdminHomePage) },
-                    { path: "ai-logs", element: lazyPage(AdminAiLogsPage) },
+                    { path: "logs", element: lazyPage(AdminLogsPage) },
                     { path: "security-logs", element: lazyPage(AdminSecurityLogsPage) },
-                    { path: "sms-logs", element: lazyPage(AdminSmsLogsPage) },
                     { path: "users", element: lazyPage(AdminUsersPage) },
                     { path: "user-groups", element: lazyPage(AdminUserGroupsPage) },
                     { path: "announcements", element: lazyPage(AdminAnnouncementsPage) },

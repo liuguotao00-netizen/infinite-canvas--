@@ -7,8 +7,8 @@ import { Button, Dropdown, Popover, Progress, Tooltip } from "antd";
 import { canvasGlassOverlayStyle, canvasGlassPanelSurface, CANVAS_GLASS_BACKDROP_CLASS, canvasThemes } from "@/lib/canvas-theme";
 import { useEffectiveConfig } from "@/stores/use-config-store";
 import { useThemeStore } from "@/stores/use-theme-store";
-import { CanvasNodeType, type CanvasAgentConfig, type CanvasAgentContextUsage, type CanvasAgentSkillSelection, type CanvasAssistantReference } from "../types";
-import { canvasAgentInputBudget } from "../agent/canvas-agent-memory";
+import { CanvasNodeType, type CanvasAgentConfig, type CanvasAgentContextUsage, type CanvasAgentSkillSelection, type CanvasAssistantReference } from "@/types/canvas";
+import { canvasAgentInputBudget } from "@/lib/canvas-agent-memory";
 import { catalogTextContextWindowTokens } from "@/lib/catalog-capability";
 import { channelIdForActiveModel } from "@/stores/use-config-store";
 import type { CanvasResourceReference } from "../utils/canvas-resource-references";
@@ -223,5 +223,5 @@ export function CanvasAssistantComposer({
 
 export function assistantToPromptReference(reference: CanvasAssistantReference): CanvasResourceReference {
     const kind = reference.type === CanvasNodeType.Video ? "video" : reference.type === CanvasNodeType.Audio ? "audio" : reference.type === CanvasNodeType.Text ? "text" : "image";
-    return { id: reference.id, nodeId: reference.id, kind, label: reference.label || reference.title, title: reference.title, previewUrl: reference.dataUrl || reference.url, text: reference.text, active: true };
+    return { id: reference.id, nodeId: reference.id, kind, label: reference.label || reference.title, title: reference.title, previewUrl: reference.dataUrl || reference.url, storageKey: reference.storageKey, mimeType: reference.mimeType, text: reference.text, active: true };
 }

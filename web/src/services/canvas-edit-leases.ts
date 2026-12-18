@@ -1,5 +1,6 @@
 import { createClientUUID } from "@/lib/client-id";
 import { changeCanvasEditLease, type CanvasEditProof, type CanvasSyncStatus } from "@/services/api/user-data";
+import { ApiError } from "@/services/api/request";
 import { getActiveUserScope } from "@/lib/user-scope";
 
 type LeaseResponse = Awaited<ReturnType<typeof changeCanvasEditLease>>;
@@ -71,7 +72,20 @@ export function createCanvasEditLeaseClient(deps: Dependencies) {
                 accept(entry, result);
             })
             .catch((error: unknown) => {
-                if (valid(canvasId, nodeId, entry, startedScope)) entry.error = error instanceof Error ? error : new Error("编辑权限申请失败，草稿已保留");
+                if (!valid(canvasId, nodeId, entry, startedScope)) return;
+                const rateLimited = error instanceof ApiError && error.status === 429;
+                entry.error = rateLimited
+                    ? new Error("编辑租约请求过于频繁，稍后自动重试")
+                    : error instanceof Error
+                      ? error
+                      : new Error("编辑权限申请失败，草稿已保留");
+                if (rateLimited) {
+                    window.setTimeout(() => {
+                        if (!valid(canvasId, nodeId, entry, startedScope) || entry.pending) return;
+                        entry.error = undefined;
+                        void acquire(canvasId, nodeId, entry);
+                    }, 5000);
+                }
             })
             .finally(() => {
                 if (entry.pending === pending) entry.pending = undefined;
@@ -326,7 +340,20 @@ export function createCanvasEditLeaseClient(deps: Dependencies) {
                         } else accept(entry, result);
                     })
                     .catch((error: unknown) => {
-                        if (valid(canvasId, nodeId, entry, startedScope)) entry.error = error instanceof Error ? error : new Error("编辑权限失效，草稿已保留");
+                        if (!valid(canvasId, nodeId, entry, startedScope)) return;
+                        const rateLimited = error instanceof ApiError && error.status === 429;
+                        entry.error = rateLimited
+                            ? new Error("编辑租约请求过于频繁，稍后自动重试")
+                            : error instanceof Error
+                              ? error
+                              : new Error("编辑权限失效，草稿已保留");
+                        if (rateLimited) {
+                            window.setTimeout(() => {
+                                if (!valid(canvasId, nodeId, entry, startedScope) || entry.pending) return;
+                                entry.error = undefined;
+                                void acquire(canvasId, nodeId, entry);
+                            }, 5000);
+                        }
                     })
                     .finally(() => {
                         if (entry.pending === pending) entry.pending = undefined;

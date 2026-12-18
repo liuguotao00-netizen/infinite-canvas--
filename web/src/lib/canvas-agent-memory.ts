@@ -1,5 +1,5 @@
-import type { CanvasAgentProtocolMessage } from "../types";
-import type { CanvasAgentToolDefinition } from "./canvas-agent-tools";
+import type { CanvasAgentProtocolMessage } from "@/types/canvas";
+import type { CanvasAgentToolDefinition } from "@/types/canvas-agent";
 
 export const MAX_AGENT_INPUT_TOKENS = 128_000;
 const DEFAULT_AGENT_HISTORY_MB = 256;

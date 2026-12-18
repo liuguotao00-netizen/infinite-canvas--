@@ -1,4 +1,4 @@
-import { CanvasNodeType } from "../types";
+import { CanvasNodeType } from "@/types/canvas";
 
 export const PANORAMA_IMAGE_SIZE = "2:1";
 export const PANORAMA_NODE_SIZE = { width: 340, height: 170 } as const;

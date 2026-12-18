@@ -1,5 +1,5 @@
-import { catalogModelCostFor, channelIdForActiveModel, type AiConfig } from "@/stores/use-config-store";
-import type { CanvasNodeData, CanvasNodeMetadata } from "@/app/(user)/canvas/types";
+import { catalogModelCostFor, channelIdForActiveModel, type AiConfig } from "@/lib/model-config-pure";
+import type { CanvasNodeData, CanvasNodeMetadata } from "@/types/canvas";
 import { GENERATION_CONTRACT_VERSION, GENERATION_LIMITS, GENERATION_OPTION_FIELDS, type GenerationSpec, type ModelSelection, type Options, type ReferenceBinding } from "./generation-contract.generated";
 
 export type { GenerationSpec, ModelSelection, ReferenceBinding } from "./generation-contract.generated";
@@ -156,7 +156,7 @@ export function specFromConfig(mode: GenerationSpec["mode"], prompt: string, con
     const options: Record<string, unknown> = {};
     for (const field of GENERATION_OPTION_FIELDS) {
         if (!(field.modes as readonly string[]).includes(mode)) continue;
-        let value: unknown = field.name === "extra" ? extra : config[field.task as keyof AiConfig];
+        let value: unknown = config[field.task as keyof AiConfig];
         if (field.name === "imageParameters" && value && typeof value === "object") value = JSON.stringify(value);
         if (value !== undefined && value !== null && (value !== "" || field.name === "audioVoice")) options[field.name] = optionValue(value, field.kind, field.task);
     }
