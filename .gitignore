@@ -22,3 +22,4 @@ web/public/MfnCanvas-ComfyBridge*
 
 # local compiled backend binary
 /server
+/bin/
