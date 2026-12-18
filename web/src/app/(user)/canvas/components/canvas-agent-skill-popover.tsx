@@ -1,16 +1,17 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { createPortal } from "react-dom";
 import { FileUp, Pencil, Search, Trash2, Wrench } from "lucide-react";
-import { App, Button, Empty, Form, Input, Modal, Popover, Spin } from "antd";
+import { App, Button, Empty, Form, Input, Modal, Spin } from "antd";
 
 import { AgentSkillCover, AgentSkillCoverEditor } from "@/components/agent-skill-cover";
-import { canvasGlassOverlayStyle, canvasThemes } from "@/lib/canvas-theme";
+import { CANVAS_GLASS_BACKDROP_CLASS, canvasThemes } from "@/lib/canvas-theme";
 import { AGENT_SKILL_CONTENT_MAX_LENGTH, type AgentSkill } from "@/services/api/agent-skills";
 import { useAgentSkillStore } from "@/stores/use-agent-skill-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { useUserStore } from "@/stores/use-user-store";
-import type { CanvasAgentSkillSelection } from "../types";
+import type { CanvasAgentSkillSelection } from "@/types/canvas";
 
 type CanvasAgentSkillPopoverProps = {
     selectedSkills?: CanvasAgentSkillSelection[];
@@ -32,7 +33,10 @@ export function CanvasAgentSkillPopover({ selectedSkills, onSelect, onDeleteSele
     const { message, modal } = App.useApp();
     const [form] = Form.useForm<Pick<AgentSkill, "name" | "description" | "coverUrl" | "coverStorageKey" | "content">>();
     const fileInputRef = useRef<HTMLInputElement>(null);
+    const buttonRef = useRef<HTMLSpanElement>(null);
+    const panelRef = useRef<HTMLDivElement>(null);
     const [open, setOpen] = useState(false);
+    const [buttonRect, setButtonRect] = useState<DOMRect | null>(null);
     const [tab, setTab] = useState<"system" | "user">("system");
     const [query, setQuery] = useState("");
     const [editingSkill, setEditingSkill] = useState<AgentSkill | null>(null);
@@ -43,6 +47,28 @@ export function CanvasAgentSkillPopover({ selectedSkills, onSelect, onDeleteSele
     useEffect(() => {
         if (open) void loadSkills().catch((error) => message.error(error instanceof Error ? error.message : "Skill 加载失败"));
     }, [loadSkills, message, open, token]);
+
+    useEffect(() => {
+        if (!open) return;
+        const syncPosition = () => setButtonRect(buttonRef.current?.getBoundingClientRect() || null);
+        const closeOnOutsidePointer = (event: PointerEvent) => {
+            const target = event.target;
+            if (!(target instanceof Node)) return;
+            if (buttonRef.current?.contains(target) || panelRef.current?.contains(target)) return;
+            if (document.activeElement instanceof HTMLElement && panelRef.current?.contains(document.activeElement)) document.activeElement.blur();
+            setOpen(false);
+        };
+
+        syncPosition();
+        window.addEventListener("resize", syncPosition);
+        window.addEventListener("scroll", syncPosition, true);
+        window.addEventListener("pointerdown", closeOnOutsidePointer, true);
+        return () => {
+            window.removeEventListener("resize", syncPosition);
+            window.removeEventListener("scroll", syncPosition, true);
+            window.removeEventListener("pointerdown", closeOnOutsidePointer, true);
+        };
+    }, [open]);
 
     const skills = useMemo(() => {
         const keyword = query.trim().toLowerCase();
@@ -91,9 +117,9 @@ export function CanvasAgentSkillPopover({ selectedSkills, onSelect, onDeleteSele
     };
 
     const content = (
-        <div className="w-[420px] max-w-[calc(100vw-24px)]" onPointerDown={(event) => event.stopPropagation()}>
+        <div className="w-full">
             <div className="relative mb-3">
-                <div className="text-sm font-semibold">Skill</div>
+                <div className="text-lg font-semibold">Skill</div>
                 {tab === "user" ? (
                     <Button size="small" className="!absolute !right-0 !top-1/2 !-translate-y-1/2" icon={<FileUp className="size-3.5" />} onClick={() => fileInputRef.current?.click()}>导入</Button>
                 ) : null}
@@ -152,18 +178,47 @@ export function CanvasAgentSkillPopover({ selectedSkills, onSelect, onDeleteSele
         </div>
     );
 
+    const panel = open && buttonRect ? (() => {
+        const width = 400;
+        const gap = 8;
+        const margin = 12;
+        const style = {
+            position: "fixed",
+            zIndex: 1200,
+            width,
+            left: Math.max(margin, Math.min(window.innerWidth - width - margin, buttonRect.left)),
+            bottom: window.innerHeight - buttonRect.top + gap,
+            maxHeight: Math.max(260, buttonRect.top - margin * 2),
+            background: theme.toolbar.glass,
+            border: `1px solid ${theme.toolbar.glassBorder}`,
+            borderRadius: 18,
+            boxShadow: "0 18px 54px rgba(24, 24, 27, 0.16)",
+            padding: 18,
+            overflowY: "auto",
+            color: theme.node.text,
+        } as const;
+
+        return createPortal(
+            <div
+                ref={panelRef}
+                className={`canvas-image-settings-popover ${CANVAS_GLASS_BACKDROP_CLASS}`}
+                style={style}
+                onPointerDown={(event) => event.stopPropagation()}
+                onMouseDown={(event) => event.stopPropagation()}
+                onClick={(event) => event.stopPropagation()}
+            >
+                {content}
+            </div>,
+            document.body,
+        );
+    })() : null;
+
     return (
         <>
-            <Popover
-                trigger="click"
-                placement="topLeft"
-                open={open}
-                onOpenChange={setOpen}
-                content={content}
-                styles={{ container: { padding: 14, ...canvasGlassOverlayStyle(colorTheme), color: theme.node.text, borderRadius: 16 } }}
-            >
-                <Button type="text" shape="circle" className="!h-8 !w-8 !min-w-8" style={{ color: theme.node.text }} icon={<Wrench className="size-4" />} title="Skill" aria-label="Skill" />
-            </Popover>
+            <span ref={buttonRef} className="inline-flex">
+                <Button type="text" shape="circle" className="!h-8 !w-8 !min-w-8" style={{ color: theme.node.text }} icon={<Wrench className="size-4" />} title="Skill" aria-label="Skill" onClick={() => setOpen((current) => !current)} />
+            </span>
+            {panel}
             <Modal title="编辑 Skill" open={Boolean(editingSkill)} width={920} footer={null} destroyOnHidden onCancel={() => setEditingSkill(null)}>
                 <Form form={form} layout="vertical" requiredMark={false}>
                     <Form.Item name="coverUrl" hidden><Input /></Form.Item>

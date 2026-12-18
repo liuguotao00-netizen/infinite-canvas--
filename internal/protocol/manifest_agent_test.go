@@ -10,7 +10,7 @@ func TestManifestAgentMapsRequestAndResponse(t *testing.T) {
 	manifest := []byte(`{
 		"apiVersion":"yingce.plugin/v1",
 		"id":"agent-test","version":"1.0.0","name":"Agent Test","author":"Test","documentation":"# Agent Test",
-		"contributes":{"providers":[{"id":"agent-test","label":"Agent Test","capabilities":["text"],"scopes":["agent"],"create":{"method":"POST","path":"/create"},"agent":{"method":"POST","path":"/messages","fields":{"model":"request.model","messages":"request.extra.agent.chatCompletion.messages","tools":"request.extra.agent.chatCompletion.tools","tool_choice":"request.extra.agent.chatCompletion.tool_choice"}},"agentResponse":{"textPaths":["choices.0.message.content"],"toolCallsPath":"choices.0.message.tool_calls","toolCallIdPaths":["id"],"toolCallNamePaths":["function.name"],"toolCallArgumentsPaths":["function.arguments"]},"response":{}}]}
+		"contributes":{"providers":[{"id":"agent-test","label":"Agent Test","capabilities":["text"],"scopes":["agent"],"create":{"method":"POST","path":"/create"},"agent":{"method":"POST","path":"/messages","body":{"model":{"$ref":"request.model"},"messages":{"$ref":"request.extra.agent.chatCompletion.messages"},"tools":{"$ref":"request.extra.agent.chatCompletion.tools"},"tool_choice":{"$ref":"request.extra.agent.chatCompletion.tool_choice"}}},"agentResponse":{"textPaths":["choices.0.message.content"],"toolCallsPath":"choices.0.message.tool_calls","toolCallIdPaths":["id"],"toolCallNamePaths":["function.name"],"toolCallArgumentsPaths":["function.arguments"]},"response":{}}]}
 	}`)
 	adapter, err := LoadManifest(manifest)
 	if err != nil {
@@ -63,7 +63,7 @@ func TestManifestMapsSynchronousTextResponse(t *testing.T) {
 	manifest := []byte(`{
 		"apiVersion":"yingce.plugin/v1",
 		"id":"text-test","version":"1.0.0","name":"Text Test","author":"Test","documentation":"# Text Test",
-		"contributes":{"providers":[{"id":"text-test","label":"Text Test","capabilities":["text"],"scopes":["canvas"],"create":{"method":"POST","path":"/chat","fields":{"prompt":"request.prompt"}},"response":{"textPaths":["choices.0.message.content"],"reasoningPaths":["choices.0.message.reasoning_content"]}}]}
+		"contributes":{"providers":[{"id":"text-test","label":"Text Test","capabilities":["text"],"scopes":["canvas"],"create":{"method":"POST","path":"/chat","body":{"prompt":{"$ref":"request.prompt"}}},"response":{"textPaths":["choices.0.message.content"],"reasoningPaths":["choices.0.message.reasoning_content"]}}]}
 	}`)
 	adapter, err := LoadManifest(manifest)
 	if err != nil {
@@ -92,7 +92,7 @@ func TestManifestUsesOnlyUnifiedTopLevelContract(t *testing.T) {
 		t.Fatalf("providerless unified plugin was rejected: %v", err)
 	}
 	multi := []byte(`{"apiVersion":"yingce.plugin/v1","id":"multi-provider","name":"Multi Provider","version":"1.0.0","contributes":{"providers":[{"id":"multi-text","label":"Text","capabilities":["text"],"scopes":["canvas"],"create":{"method":"POST","path":"/text"},"response":{}},{"id":"multi-image","label":"Image","capabilities":["image"],"scopes":["canvas"],"create":{"method":"POST","path":"/image"},"response":{}}]}}`)
-	adapters, err := LoadInstalledProviders(multi, nil)
+	adapters, err := LoadInstalledProviders(multi)
 	if err != nil || len(adapters) != 2 || adapters[0].Metadata().ID != "multi-text" || adapters[1].Metadata().ID != "multi-image" {
 		t.Fatalf("multi-provider load = %#v, %v", adapters, err)
 	}

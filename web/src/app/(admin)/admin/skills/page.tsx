@@ -3,7 +3,7 @@
 import { CaretDownFilled, DeleteOutlined, EditOutlined, FileAddOutlined, FileTextOutlined, FolderAddOutlined, FolderOpenOutlined, FolderOutlined, PlusOutlined, ReloadOutlined, SearchOutlined } from "@ant-design/icons";
 import { ProTable, type ProColumns } from "@ant-design/pro-components";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { App, Button, Card, Col, ConfigProvider, Flex, Form, Input, InputNumber, Modal, Row, Space, Switch, Tag, Tree, theme, Tooltip, Typography } from "antd";
+import { App, Button, ConfigProvider, Flex, Form, Input, InputNumber, Modal, Space, Switch, Tag, Tree, theme, Tooltip, Typography } from "antd";
 import { type DragEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 
 import { AgentSkillCover, AgentSkillCoverEditor } from "@/components/agent-skill-cover";
@@ -101,7 +101,7 @@ export default function AdminSkillsPage() {
         const selectedEntry = skillFiles.find((item) => item.path === selectedTreePath);
         const parentPath = selectedEntry?.kind === "folder" ? selectedEntry.path : selectedTreePath === "SKILL.md" ? "" : selectedTreePath.split("/").slice(0, -1).join("/");
         modal.confirm({
-            title: kind === "folder" ? "创建文件夹" : "创建 Markdown",
+            title: kind === "folder" ? "创建文件夹" : "创建文件",
             content: <Input autoFocus placeholder={kind === "folder" ? "文件夹名称" : "文件名称"} onChange={(event) => { name = event.target.value; }} />,
             okText: "创建",
             cancelText: "取消",
@@ -261,20 +261,8 @@ export default function AdminSkillsPage() {
     ];
 
     return (
-        <main style={{ padding: 24 }}>
+        <main className="p-3 md:p-6">
             <Flex vertical gap={16}>
-                <Card variant="borderless">
-                    <Form layout="vertical">
-                        <Row gutter={16} align="bottom">
-                            <Col flex="420px">
-                                <Form.Item label="关键词"><Input.Search value={keyword} allowClear enterButton={<SearchOutlined />} placeholder="搜索名称、描述或内容" onChange={(event) => setKeyword(event.target.value)} /></Form.Item>
-                            </Col>
-                            <Col flex="none">
-                                <Form.Item><Button icon={<ReloadOutlined />} onClick={() => void query.refetch()}>刷新</Button></Form.Item>
-                            </Col>
-                        </Row>
-                    </Form>
-                </Card>
                 <ProTable<AgentSkill>
                     rowKey="id"
                     columns={columns}
@@ -287,7 +275,22 @@ export default function AdminSkillsPage() {
                     headerTitle={<Space><Typography.Text strong>系统预设 Skill</Typography.Text><Tag>{skills.length} 条</Tag></Space>}
                     options={false}
                     pagination={{ defaultPageSize: 10, showSizeChanger: true }}
-                    toolBarRender={() => [<Button key="add" type="primary" icon={<PlusOutlined />} onClick={() => setEditingSkill({ enabled: true, sort: 0 })}>新增</Button>]}
+                    toolBarRender={() => [
+                        <Button key="add" type="primary" icon={<PlusOutlined />} onClick={() => setEditingSkill({ enabled: true, sort: 0 })}>新增</Button>,
+                        <Input.Search
+                            key="keyword"
+                            className="!w-[280px]"
+                            value={keyword}
+                            allowClear
+                            enterButton={<SearchOutlined />}
+                            placeholder="搜索名称、描述或内容"
+                            onChange={(event) => setKeyword(event.target.value)}
+                            onSearch={() => void query.refetch()}
+                        />,
+                        <Tooltip key="refresh" title="刷新">
+                            <Button icon={<ReloadOutlined />} loading={query.isFetching} onClick={() => void query.refetch()} aria-label="刷新" />
+                        </Tooltip>,
+                    ]}
                 />
             </Flex>
 
@@ -399,7 +402,7 @@ export default function AdminSkillsPage() {
                                                     if (nextPath === "SKILL.md" || skillFiles.some((item) => item.path === nextPath && item.kind === "file")) setSelectedFilePath(nextPath);
                                                 }}
                                             />
-                                            <style jsx global>{`
+                                            <style>{`
                                                 .skill-file-tree .ant-tree-treenode {
                                                     position: relative;
                                                 }
@@ -481,7 +484,7 @@ function buildSkillTree(files: AgentSkillFile[]): SkillTreeNode[] {
 function normalizeSkillEntryName(value: string, kind: AgentSkillFile["kind"]) {
     const name = value.trim();
     if (!name || name === "." || name === ".." || /[\\/]/.test(name)) return "";
-    return kind === "file" && !/\.(?:md|markdown|txt)$/i.test(name) ? `${name}.md` : name;
+    return kind === "file" && !/\.(?:md|markdown|txt|py)$/i.test(name) ? `${name}.md` : name;
 }
 
 function isSkillPathWithin(value: string, parentPath: string) {

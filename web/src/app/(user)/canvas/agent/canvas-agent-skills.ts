@@ -1,4 +1,4 @@
-import type { CanvasAgentPhase } from "../types";
+import type { CanvasAgentPhase } from "@/types/canvas";
 import { serializeCanvasAgentContext, type CanvasAgentContext } from "./canvas-agent-context";
 import { AUDIO_SKILL } from "./skills/audio";
 import { CORE_SKILL } from "./skills/core";
