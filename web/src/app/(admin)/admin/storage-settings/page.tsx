@@ -1,7 +1,1 @@
-"use client";
-
-import { StorageSettingsView } from "./storage-settings-view";
-
-export default function AdminStorageSettingsPage() {
-    return <StorageSettingsView />;
-}
+export { default } from "@/features/admin/workspace/storage-settings/page";

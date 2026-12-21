@@ -1,11 +1,10 @@
 import { useEffect } from "react";
 import { Outlet } from "react-router";
 
-import { AppTopNav } from "@/components/layout/app-top-nav";
+import { AppTopNav } from "@/features/layout";
 import { useLocation, useNavigate } from "react-router";
-import { useUserStore } from "@/stores/use-user-store";
+import { useUserStore } from "@/shared/stores/use-user-store";
 
-import { useAccountCanvasSync } from "./use-account-canvas-sync";
 
 const protectedPrefixes = ["/assets", "/asset-library", "/account", "/recharge", "/plugins"];
 
@@ -16,7 +15,6 @@ export default function UserLayout() {
     const isReady = useUserStore((state) => state.isReady);
     const isProtectedPage = protectedPrefixes.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`));
 
-    useAccountCanvasSync();
 
     useEffect(() => {
         if (!isReady || !isProtectedPage || user) return;

@@ -1,13 +1,11 @@
 "use client";
 
 import { Suspense, useEffect } from "react";
-import { useNavigate, useSearchParams } from "react-router";
+import { useSearchParams } from "react-router";
 import { App } from "antd";
 
-import { fetchCurrentUser } from "@/services/api/auth";
-import { useUserStore } from "@/stores/use-user-store";
 
-import { LoginView } from "./login-view";
+import { LoginView } from "@/features/auth";
 
 function safeRedirect(value: string | null): string {
     const cleaned = (value ?? "").replace(/[\t\n\r]/g, "");
@@ -27,22 +25,13 @@ export default function LoginPage() {
 
 function LoginContent() {
     const { message } = App.useApp();
-    const navigate = useNavigate();
     const [searchParams] = useSearchParams();
-    const setSession = useUserStore((state) => state.setSession);
     const redirect = safeRedirect(searchParams.get("redirect"));
 
     useEffect(() => {
-        const token = searchParams.get("token");
         const error = searchParams.get("error");
         if (error) message.error(error);
-        if (!token) return;
-        void fetchCurrentUser(token).then((user) => {
-            setSession(token, "", user);
-            message.success("登录成功");
-            navigate(redirect, { replace: true });
-        });
-    }, [message, redirect, navigate, searchParams, setSession]);
+    }, [message, searchParams]);
 
     return (
         <main className="hover-scrollbar relative flex h-full min-h-0 items-center justify-center overflow-y-auto bg-gradient-to-b from-zinc-50 via-zinc-50 to-zinc-100/90 px-4 py-12 dark:from-zinc-950 dark:via-zinc-950 dark:to-zinc-900">

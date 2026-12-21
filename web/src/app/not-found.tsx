@@ -1,6 +1,6 @@
 import { Home, LogIn } from "lucide-react";
 import { Link } from "react-router";
-import { AnnouncementBanner } from "@/components/layout/announcement-banner";
+import { AnnouncementBanner } from "@/features/layout";
 
 export default function NotFound() {
     return (

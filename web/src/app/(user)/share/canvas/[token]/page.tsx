@@ -5,14 +5,14 @@ import { Button } from "antd";
 import { Eye, LogIn, Share2 } from "lucide-react";
 import { Link, useParams } from "react-router";
 
-import { CanvasNode } from "@/app/(user)/canvas/components/canvas-node";
-import { ConnectionPath } from "@/app/(user)/canvas/components/canvas-connections";
-import { CanvasZoomControls } from "@/app/(user)/canvas/components/canvas-zoom-controls";
-import { InfiniteCanvas } from "@/app/(user)/canvas/components/mfncanvas";
-import { canvasThemes } from "@/lib/canvas-theme";
-import { getPublicCanvasShare } from "@/services/api/canvas-share";
-import { useThemeStore } from "@/stores/use-theme-store";
-import type { CanvasNodeData, CanvasProject, ViewportTransform } from "@/types/canvas";
+import { CanvasNode } from "@/features/canvas/workspace/components/canvas-node";
+import { ConnectionPath } from "@/features/canvas/workspace/components/canvas-connections";
+import { CanvasZoomControls } from "@/features/canvas/workspace/components/canvas-zoom-controls";
+import { InfiniteCanvas } from "@/features/canvas/workspace/components/mfncanvas";
+import { canvasThemes } from "@/shared/lib/canvas-theme";
+import { getPublicCanvasShare } from "@/features/canvas/services/api/canvas-share";
+import { useThemeStore } from "@/shared/stores/use-theme-store";
+import type { CanvasNodeData, CanvasProject, ViewportTransform } from "@/shared/types/canvas";
 
 export default function SharedCanvasPage() {
     const { token = "" } = useParams();
@@ -48,6 +48,19 @@ export default function SharedCanvasPage() {
     const nodes = project?.nodes || [];
     const connections = project?.connections || [];
     const nodeById = useMemo(() => new Map(nodes.map((node) => [node.id, node])), [nodes]);
+    // 只读分享页同样完整计算选中节点的关联节点与连线高亮。
+    const relatedHighlight = useMemo(() => {
+        const nodeIds = new Set<string>();
+        const connectionIds = new Set<string>();
+        if (!selectedNodeId) return { nodeIds, connectionIds };
+        for (const connection of connections) {
+            if (connection.fromNodeId !== selectedNodeId && connection.toNodeId !== selectedNodeId) continue;
+            connectionIds.add(connection.id);
+            const otherId = connection.fromNodeId === selectedNodeId ? connection.toNodeId : connection.fromNodeId;
+            if (nodeById.has(otherId)) nodeIds.add(otherId);
+        }
+        return { nodeIds, connectionIds };
+    }, [connections, nodeById, selectedNodeId]);
 
     const fitContent = () => {
         const container = containerRef.current;
@@ -108,6 +121,7 @@ export default function SharedCanvasPage() {
                 containerRef={containerRef}
                 viewport={viewport}
                 tool="pan"
+                allowNodeInteractionInPan
                 backgroundMode={project.backgroundMode || "lines"}
                 onViewportChange={setViewport}
                 onCanvasDeselect={() => setSelectedNodeId(null)}
@@ -117,7 +131,7 @@ export default function SharedCanvasPage() {
                         const from = nodeById.get(connection.fromNodeId);
                         const to = nodeById.get(connection.toNodeId);
                         if (!from || !to) return null;
-                        return <ConnectionPath key={connection.id} connection={connection} from={from} to={to} active={false} onSelect={() => undefined} />;
+                        return <ConnectionPath key={connection.id} connection={connection} from={from} to={to} active={relatedHighlight.connectionIds.has(connection.id)} onSelect={() => undefined} />;
                     })}
                 </svg>
                 {nodes.map((node: CanvasNodeData) => (
@@ -126,7 +140,7 @@ export default function SharedCanvasPage() {
                         data={node}
                         scale={viewport.k}
                         isSelected={selectedNodeId === node.id}
-                        isRelated={false}
+                        isRelated={relatedHighlight.nodeIds.has(node.id)}
                         isFocusRelated={false}
                         isConnectionTarget={false}
                         isConnecting={false}

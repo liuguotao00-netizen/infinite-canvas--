@@ -4,9 +4,9 @@ import { Search } from "lucide-react";
 import { type UIEvent, useState } from "react";
 import { Input, Segmented } from "antd";
 
-import { PromptLibraryPanel } from "@/components/inspiration/prompt-library-panel";
-import { AssetLibraryPanel } from "@/components/inspiration/asset-library-panel";
-import { CreativeWorkflowWorkspace } from "@/components/workflows/creative-workflow-workspace";
+import { PromptLibraryPanel } from "@/features/inspiration";
+import { AssetLibraryPanel } from "@/features/inspiration";
+import { CreativeWorkflowWorkspace } from "@/features/workflows";
 
 export type InspirationSegment = "prompts" | "workflows" | "library";
 

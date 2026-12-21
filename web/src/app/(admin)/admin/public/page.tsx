@@ -1,7 +1,1 @@
-"use client";
-
-import { PublicSettingsView } from "./public-settings-view";
-
-export default function AdminPublicSettingsPage() {
-    return <PublicSettingsView />;
-}
+export { default } from "@/features/admin/workspace/public/page";
