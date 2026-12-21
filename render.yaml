@@ -1,22 +1,77 @@
+# Render Blueprint：Web 服务 + Redis + 持久盘 + 部署前迁移。
+# 注意：DATA_ENCRYPT_KEY 使用 generateValue 自动生成，一旦轮换旧凭据密文将不可解；
+# PUBLIC_BASE_URL 需在 Render 控制台填写实际公网地址（https://<服务域名>）。
 services:
   - type: web
     name: infinite-canvas
     runtime: docker
-    plan: free
-    autoDeployTrigger: off
-    healthCheckPath: /api/health
+    plan: starter
+    healthCheckPath: /readyz
+    # 先执行版本化迁移，成功后再切换新版本流量。
+    preDeployCommand: "/app/migrate up"
     envVars:
+      - key: APP_ENV
+        value: production
       - key: ADMIN_USERNAME
         value: admin
+      # 生产必须填写不少于 12 位且非 mfncanvas 的强密码（启动校验会拒绝弱值）。
       - key: ADMIN_PASSWORD
+        sync: false
+      # 可选：不设置表示管理员不绑定手机号。
+      - key: ADMIN_PHONE
+        sync: false
+      - key: METRICS_TOKEN
         sync: false
       - key: JWT_SECRET
         generateValue: true
-      - key: JWT_EXPIRE_HOURS
-        value: 168
+      - key: DATA_ENCRYPT_KEY
+        generateValue: true
+      # 对外访问基址，例如 https://infinite-canvas.onrender.com（用于 Cookie Secure/CSRF/资源签名）。
+      - key: PUBLIC_BASE_URL
+        sync: false
       - key: PORT
-        value: 3000
+        value: "3000"
       - key: STORAGE_DRIVER
-        value: sqlite
+        value: postgres
       - key: DATABASE_DSN
-        value: data/infinite-canvas.db
+        fromDatabase:
+          name: infinite-canvas-db
+          property: connectionString
+      - key: REDIS_ADDR
+        fromService:
+          type: redis
+          name: infinite-canvas-redis
+          property: hostport
+      - key: DATA_DIR
+        value: /app/data
+      - key: WEB_DIST_DIR
+        value: /app/web/dist
+      - key: CANVAS_OFFICIAL_PLUGIN_DIR
+        value: /app/plugin-packages
+      - key: PAYMENT_PLUGIN_PACKAGES_DIR
+        value: /app/plugin-packages
+      - key: LOG_LEVEL
+        value: info
+      - key: LOG_FORMAT
+        value: json
+      - key: SHUTDOWN_TIMEOUT_SECONDS
+        value: "10"
+      # 迁移由 preDeployCommand 执行，应用启动时跳过 entrypoint 的默认迁移。
+      - key: AUTO_MIGRATE
+        value: "false"
+    disk:
+      name: infinite-canvas-data
+      mountPath: /app/data
+      sizeGB: 1
+
+  - type: redis
+    name: infinite-canvas-redis
+    plan: starter
+    maxmemoryPolicy: noeviction
+    ipAllowList: []
+
+databases:
+  - name: infinite-canvas-db
+    plan: basic-256mb
+    databaseName: infinite_canvas
+    user: infinite_canvas

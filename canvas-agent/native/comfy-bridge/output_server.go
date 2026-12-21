@@ -85,7 +85,20 @@ func serveLocalOutput(
 	options bridgeOptions,
 	store *recoveryStore,
 ) {
+	// 仅接受来自本机回环地址的连接（双重校验 127.0.0.1 绑定，防止代理/转发出站被滥用）。
+	if !remoteAddressLoopback(r.RemoteAddr) {
+		http.Error(w, "仅允许本机访问", http.StatusForbidden)
+		return
+	}
 	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if strings.EqualFold(origin, "null") {
+		http.Error(w, "不允许的来源", http.StatusForbidden)
+		return
+	}
+	if referer := strings.TrimSpace(r.Header.Get("Referer")); referer != "" && !localOutputRefererAllowed(referer, options.Server) {
+		http.Error(w, "不允许的来源", http.StatusForbidden)
+		return
+	}
 	if origin != "" {
 		if !localOutputOriginAllowed(origin, options.Server) {
 			http.Error(w, "不允许的来源", http.StatusForbidden)
@@ -224,6 +237,27 @@ func localOutputOriginAllowed(origin, server string) bool {
 	return err == nil &&
 		strings.EqualFold(parsedOrigin.Scheme, parsedServer.Scheme) &&
 		strings.EqualFold(parsedOrigin.Host, parsedServer.Host)
+}
+
+func remoteAddressLoopback(remoteAddr string) bool {
+	host := strings.TrimSpace(remoteAddr)
+	if parsedHost, _, err := net.SplitHostPort(host); err == nil {
+		host = parsedHost
+	}
+	host = strings.Trim(host, "[]")
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func localOutputRefererAllowed(referer, server string) bool {
+	parsed, err := url.Parse(strings.TrimSpace(referer))
+	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+		return false
+	}
+	return localOutputOriginAllowed(parsed.Scheme+"://"+parsed.Host, server)
 }
 
 func localOutputLoopbackHost(host string) bool {

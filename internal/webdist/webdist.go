@@ -7,12 +7,14 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+
+	"mfncanvas/internal/platform/config"
 )
 
 // ResolveDir returns the SPA dist directory when present.
 // WEB_DIST_DIR wins; otherwise common local/Docker paths are probed.
 func ResolveDir() string {
-	if v := strings.TrimSpace(os.Getenv("WEB_DIST_DIR")); v != "" {
+	if v := strings.TrimSpace(config.Cfg.WebDistDir); v != "" {
 		if hasIndex(v) {
 			return v
 		}

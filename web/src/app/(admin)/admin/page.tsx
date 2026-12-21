@@ -1,5 +1,1 @@
-import { AdminOverviewView } from "./admin-overview-view";
-
-export default function AdminPage() {
-    return <AdminOverviewView />;
-}
+export { default } from "@/features/admin/workspace/page";

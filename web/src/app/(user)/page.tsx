@@ -6,18 +6,18 @@ import { App, Button, Image, Tag } from "antd";
 import { nanoid } from "nanoid";
 import { useNavigate } from "react-router";
 
-import { fetchPrompts, type Prompt } from "@/services/api/prompts";
-import { cn } from "@/lib/utils";
-import { uploadAssetMediaFile } from "@/services/file-storage";
-import { uploadImage } from "@/services/image-storage";
-import { LOGIN_REQUIRED_MESSAGE } from "@/lib/auth-gate";
-import { useConfigStore, useEffectiveConfig } from "@/stores/use-config-store";
-import { useUserStore } from "@/stores/use-user-store";
-import { AssetPickerModal } from "@/components/assets/asset-picker-modal";
-import { CanvasAssistantComposer } from "./canvas/components/canvas-assistant-composer";
-import { useCanvasStore } from "@/stores/use-canvas-store";
-import { canvasResourceLabel } from "./canvas/utils/canvas-resource-references";
-import { HomeBannerCarousel, type HomeBanner } from "./home-banner-carousel";
+import { fetchPrompts, type Prompt } from "@/shared/api/prompts";
+import { cn } from "@/shared/lib/utils";
+import { uploadAssetMediaFile } from "@/shared/media/file-storage";
+import { uploadImage } from "@/shared/media/image-storage";
+import { LOGIN_REQUIRED_MESSAGE } from "@/shared/auth/auth-gate";
+import { useConfigStore, useEffectiveConfig } from "@/shared/stores/use-config-store";
+import { useUserStore } from "@/shared/stores/use-user-store";
+import { AssetPickerModal } from "@/features/assets";
+import { CanvasAssistantComposer } from "@/features/canvas/workspace/components/canvas-assistant-composer";
+import { useCanvasStore } from "@/features/canvas";
+import { canvasResourceLabel } from "@/features/canvas/workspace/utils/canvas-resource-references";
+import { HomeBannerCarousel, type HomeBanner } from "@/features/layout";
 import {
     MAX_CANVAS_AGENT_SKILLS,
     CanvasNodeType,
@@ -26,7 +26,7 @@ import {
     type CanvasAssistantReference,
     type InsertAssetPayload,
     type PendingAgentAsset,
-} from "@/types/canvas";
+} from "@/shared/types/canvas";
 
 function toPendingAgentAsset(payload: InsertAssetPayload, label: string): PendingAgentAsset {
     const nodeId = nanoid();

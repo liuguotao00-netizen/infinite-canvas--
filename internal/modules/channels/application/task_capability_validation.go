@@ -1,0 +1,159 @@
+package application
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+
+	"gorm.io/gorm"
+
+	channelsdto "mfncanvas/internal/modules/channels/dto"
+	channelsrepository "mfncanvas/internal/modules/channels/repository"
+	channelssvc "mfncanvas/internal/modules/channels/service"
+	settingsservice "mfncanvas/internal/modules/settings/service"
+)
+
+func taskConfigStringValue(config map[string]any, key string) string {
+	if config == nil {
+		return ""
+	}
+	raw, ok := config[key]
+	if !ok || raw == nil {
+		return ""
+	}
+	return strings.TrimSpace(fmt.Sprint(raw))
+}
+
+func taskInputHasChannelCredentialsForValidation(input map[string]any) bool {
+	if input == nil {
+		return false
+	}
+	config, _ := input["config"].(map[string]any)
+	if config == nil {
+		return false
+	}
+	for _, key := range []string{"baseUrl", "apiKey", "secretKey", "headers"} {
+		if taskConfigStringValue(config, key) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// ValidateTaskCapability 是创建任务与报价的统一能力准入入口。
+func (svc Service) ValidateTaskCapability(store *gorm.DB, input map[string]any) error {
+	if input == nil {
+		return settingsservice.BadRequest("任务输入不能为空")
+	}
+	config, _ := input["config"].(map[string]any)
+	if config == nil {
+		return channelssvc.InvalidModelSelection("缺少模型配置")
+	}
+	channelID := taskConfigStringValue(config, "channelId")
+	modelKey := strings.TrimPrefix(taskConfigStringValue(config, "model"), "models/")
+	if channelID == "" || modelKey == "" {
+		return channelssvc.InvalidModelSelection("必须指定系统渠道和模型")
+	}
+	if channelID == "custom" || taskInputHasChannelCredentialsForValidation(input) {
+		return settingsservice.BadRequest("请选择系统渠道")
+	}
+	channelModel, found, err := channelsrepository.NewStore(store).GetChannelModel(channelID, modelKey)
+	if err != nil {
+		return err
+	}
+	if !found || !channelModel.Enabled {
+		return channelssvc.InvalidModelSelection("指定的模型不存在")
+	}
+	capability := channelssvc.NormalizeCapability(channelModel.Capability)
+	mode := channelssvc.NormalizeCapability(fmt.Sprint(input["mode"]))
+	if mode == "<nil>" {
+		mode = ""
+	}
+	if mode != "" && capability != "" && mode != capability {
+		return channelssvc.ModelCapabilityNotSupported("所选模型与任务能力不匹配")
+	}
+	if channelsdto.IsWorkflowProviderProtocol(channelModel.Protocol) {
+		return channelssvc.ValidateWorkflowTaskCapability(mode, channelModel.Protocol)
+	}
+	if capability == "audio" {
+		return svc.admitAudioTaskInput(input, channelModel.Protocol, channelModel)
+	}
+	capabilityConfig, err := svc.resolveStoredChannelModelCapability(channelModel)
+	if err != nil {
+		return channelssvc.InvalidModelSelection("指定的模型能力配置无效，请联系管理员")
+	}
+	spec, specErr := channelssvc.CapabilitySpecFromModelCapabilityConfig(capabilityConfig, channelModel.Capability)
+	if specErr != nil {
+		return channelssvc.InvalidModelSelection("指定的模型能力配置无效，请联系管理员")
+	}
+	taskType := ""
+	if modeValue, _ := input["mode"].(string); strings.TrimSpace(modeValue) != "" {
+		taskType = "canvas_" + strings.TrimSpace(modeValue)
+	}
+	operation, _ := input["operation"].(string)
+	intent := channelssvc.ModelRequestIntentFromTaskInput(input, taskType, operation)
+	if channelssvc.NormalizeCapability(intent.Capability) == "image" {
+		intent = NormalizeImageSizeIntent(spec, intent)
+	}
+	if channelssvc.NormalizeCapability(intent.Capability) != "" && channelssvc.NormalizeCapability(intent.Capability) != capability {
+		return channelssvc.ModelCapabilityNotSupported("所选模型与任务能力不匹配")
+	}
+	protocolID := strings.TrimSpace(channelModel.Protocol)
+	if capability != "video" {
+		if match := MatchCapability(spec, intent); !match.Matched {
+			return channelssvc.CapabilityMismatchError(match)
+		}
+	}
+	switch capability {
+	case "image":
+		return channelssvc.AdmitImageTaskInput(input, protocolID, capabilityConfig)
+	case "video":
+		if err := channelssvc.AdmitVideoTaskInput(input, protocolID, capabilityConfig); err != nil {
+			return err
+		}
+		if cfg, ok := input["config"].(map[string]any); ok {
+			input["capabilityOptions"] = channelssvc.CapabilityOptionsFromConfig(capability, cfg, spec.Options)
+		}
+		intent = channelssvc.ModelRequestIntentFromTaskInput(input, taskType, operation)
+		if match := MatchCapability(spec, intent); !match.Matched {
+			return channelssvc.CapabilityMismatchError(match)
+		}
+		return nil
+	case "text":
+		gen, err := channelssvc.GenerationInputFromTaskMap(input)
+		if err != nil {
+			return err
+		}
+		gen.Mode = "text"
+		channelssvc.AttachCapabilityToInput(&gen, capabilityConfig)
+		gen.Config.InterfaceType = protocolID
+		if err := channelssvc.ValidateTaskAgainstCapability(&gen); err != nil {
+			return settingsservice.BadRequest(err.Error())
+		}
+		return nil
+	default:
+		return nil
+	}
+}
+
+func (svc Service) admitAudioTaskInput(input map[string]any, protocolID string, channelModel channelsdto.ChannelModel) error {
+	capabilityConfig, err := svc.resolveStoredChannelModelCapability(channelModel)
+	if err != nil {
+		return channelssvc.InvalidModelSelection("指定的模型能力配置无效，请联系管理员")
+	}
+	gen, err := channelssvc.GenerationInputFromTaskMap(input)
+	if err != nil {
+		return err
+	}
+	gen.Mode = "audio"
+	if capabilityConfig != nil {
+		channelssvc.AttachCapabilityToInput(&gen, capabilityConfig)
+	}
+	gen.Config.InterfaceType = protocolID
+	if err := channelssvc.ValidateTaskAgainstCapability(&gen); err != nil {
+		return settingsservice.BadRequest(err.Error())
+	}
+	return nil
+}
+
+var _ = errors.New

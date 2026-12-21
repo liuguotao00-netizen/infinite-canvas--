@@ -1,0 +1,13 @@
+package repository
+
+import (
+	billingdto "mfncanvas/internal/modules/billing/dto"
+)
+
+func (store *Store) CountMembershipProductsByGroup(groupCode string) (int64, error) {
+	db := store.DB()
+	var err error
+	var n int64
+	err = db.Model(&billingdto.TopupProduct{}).Where("kind = ? AND membership_group = ? AND enabled = ?", billingdto.TopupProductKindMembership, groupCode, true).Count(&n).Error
+	return n, err
+}

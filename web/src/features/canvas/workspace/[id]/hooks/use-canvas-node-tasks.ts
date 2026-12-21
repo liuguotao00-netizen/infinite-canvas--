@@ -1,0 +1,177 @@
+"use client";
+
+import { useCallback, useEffect } from "react";
+import { stopCanvasTask } from "@/shared/api/canvas-tasks";
+import { useCanvasGenerationExecutor } from "../../use-canvas-generation-executor";
+import { canvasStoredTaskCompleted, canvasTaskMediaURL } from "../../canvas-generation-task-sync";
+import { generationTaskFailedStatus } from "@/shared/generation-runtime";
+import type { CanvasAudioTask } from "@/shared/api/audio";
+import type { CanvasImageTask } from "@/shared/api/image";
+import type { VideoResponse } from "@/shared/api/video";
+import { CanvasNodeType, type CanvasNodeData } from "@/shared/types/canvas";
+import type { CanvasNodeTaskRun } from "../../canvas-generation-task-types";
+import { isCanvasImageNodeType } from "../../utils/canvas-panorama";
+import { NODE_STATUS_LOADING } from "../canvas-page-shared";
+import type { CanvasPageState } from "./use-canvas-page-state";
+
+type CanvasNodeTasksDeps = Pick<CanvasPageState,
+    | "message"
+    | "historyRef"
+    | "lastHistoryRef"
+    | "historyCommitTimerRef"
+    | "nodesRef"
+    | "nodes"
+    | "setNodes"
+    | "setConnections"
+    | "setSelectedNodeIds"
+    | "setSelectedConnectionId"
+    | "setRunningNodeId"
+    | "setDialogNodeId"
+    | "setMaskEditNodeId"
+    | "setAngleNodeId"
+    | "connectionsRef"
+    | "generationRuntime"
+    | "runningRequestRef"
+    | "nodeTaskRunsRef"
+    | "projectId"
+>;
+
+/** 节点生成任务编排：提交/记住任务、判定活动、停止任务并挂载生成执行器。 */
+export function useCanvasNodeTasks(page: CanvasNodeTasksDeps) {
+    const { message, historyRef, lastHistoryRef, historyCommitTimerRef, nodesRef, setNodes, setConnections, setSelectedNodeIds, setSelectedConnectionId, setRunningNodeId, setDialogNodeId, setMaskEditNodeId, setAngleNodeId, connectionsRef, generationRuntime, runningRequestRef, nodeTaskRunsRef, projectId } = page;
+    const runtimeKey = useCallback((nodeId: string) => `${projectId}:${nodeId}`, [projectId]);
+
+    const rememberNodeTask = useCallback(<T extends (CanvasImageTask | CanvasAudioTask | VideoResponse) & { text?: string },>(nodeId: string, id: string | undefined, task: T) => {
+        const run = nodeTaskRunsRef.current.get(`${nodeId}:${id}`);
+        if (!run || run.controller.signal.aborted) return task;
+        // 过期运行版本的迟到任务不覆盖当前运行。
+        if (run.runtimeManaged && run.runtimeVersion !== undefined && !generationRuntime.isCurrent(runtimeKey(nodeId), run.runtimeVersion)) return task;
+        if (run.task && canvasStoredTaskCompleted(run.task) && !canvasStoredTaskCompleted(task) && !generationTaskFailedStatus(task.status)) return task;
+        const next = run.mediaSize && run.mediaSize.content === canvasTaskMediaURL(task) ? { ...task, mediaSize: run.mediaSize } : task;
+        run.task = next;
+        return next;
+    }, [generationRuntime, runtimeKey]);
+
+    const submitNodeTask = useCallback(<T extends (CanvasImageTask | CanvasAudioTask | VideoResponse) & { text?: string },>(nodeId: string, id: string, request: (signal: AbortSignal, onServerTask: (backend?: "account" | "workflow") => void) => Promise<T>, generation?: number) => {
+        // 版本登记与取消控制器统一由 shared/generation-runtime 托管。
+        const key = runtimeKey(nodeId);
+        const { entry, controller } = generationRuntime.beginRun(key, id);
+        const run: CanvasNodeTaskRun = { id, controller, generation, runtimeVersion: entry.version, runtimeManaged: true };
+        nodeTaskRunsRef.current.set(nodeId, run);
+        nodeTaskRunsRef.current.set(`${nodeId}:${id}`, run);
+        const submission = request(controller.signal, (backend = "account") => {
+            run.backend = backend;
+            setNodes((prev) => prev.map((node) => node.id === nodeId && node.metadata?.clientTaskId === id ? { ...node, metadata: { ...node.metadata, taskBackend: backend } } : node));
+        }).then((task) => {
+            // 提交返回服务端任务 ID 后绑定到当前运行时版本，后续轮询复用同一轮生成。
+            if (task.id) generationRuntime.bindTaskId(key, entry.version, task.id);
+            return rememberNodeTask(nodeId, id, task);
+        }, (error) => {
+            const message = error instanceof Error ? error.message : "生成失败";
+            generationRuntime.settle(key, entry.version, { status: "failed", taskId: id, error: message });
+            if (!nodeTaskRunsRef.current.get(`${nodeId}:${id}`)?.task) rememberNodeTask(nodeId, id, { id, source: run.backend === "workflow" ? "workflow" : undefined, status: "failed", error: { message } });
+            throw error;
+        });
+        run.submission = submission;
+        void submission.finally(() => { delete run.submission; }).catch(() => undefined);
+        return submission;
+    }, [generationRuntime, rememberNodeTask, runtimeKey, setNodes]);
+
+    const isNodeTaskActive = useCallback((nodeId: string, id?: string) => {
+        const run = nodeTaskRunsRef.current.get(nodeId);
+        if (!run) return true;
+        if (run.id !== id || run.controller.signal.aborted) return false;
+        if (run.runtimeManaged && run.runtimeVersion !== undefined && !generationRuntime.isCurrent(runtimeKey(nodeId), run.runtimeVersion)) return false;
+        return true;
+    }, [generationRuntime, runtimeKey]);
+
+    const handleStopNode = useCallback(async (nodeId: string) => {
+        const node = nodesRef.current.find((item) => item.id === nodeId);
+        const id = nodeTaskRunsRef.current.get(nodeId)?.id || node?.metadata?.clientTaskId;
+        if (!node || !id || node.metadata?.isBatchRoot || (node.metadata?.status !== "loading" && node.metadata?.status !== "stopping" && !nodeTaskRunsRef.current.get(nodeId)?.submission)) return;
+        const kind = isCanvasImageNodeType(node.type) ? "image" : node.type === CanvasNodeType.Video ? "video" : node.type === CanvasNodeType.Audio ? "audio" : node.type === CanvasNodeType.Text ? "text" : null;
+        if (!kind) return;
+        const run: CanvasNodeTaskRun = nodeTaskRunsRef.current.get(nodeId) || { id, controller: new AbortController(), backend: node.metadata?.taskBackend };
+        if (run.id !== id || run.stopping) return;
+        nodeTaskRunsRef.current.set(nodeId, run);
+        nodeTaskRunsRef.current.set(`${nodeId}:${id}`, run);
+        run.stopping = true;
+        const updateTaskNodes = (update: (items: CanvasNodeData[]) => CanvasNodeData[]) => {
+            const apply = (items: CanvasNodeData[]) => items.some((item) => item.id === nodeId && item.metadata?.clientTaskId === id) ? update(items) : items;
+            setNodes(apply);
+            for (const entry of [...historyRef.current.past, ...historyRef.current.future, ...(lastHistoryRef.current ? [lastHistoryRef.current] : [])]) entry.nodes = apply(entry.nodes);
+        };
+        const root = nodesRef.current.find((item) => item.id === node.metadata?.batchRootId && item.metadata?.isBatchRoot && item.metadata.primaryImageId === nodeId && !(item.metadata.clientTaskId && item.metadata.taskId === item.metadata.clientTaskId && [NODE_STATUS_LOADING, "stopping"].includes(item.metadata.status || "")));
+        updateTaskNodes((prev) => prev.map((item) => (item.id === nodeId && item.metadata?.clientTaskId === id) || (item.id === root?.id && item.metadata?.primaryImageId === nodeId && item.metadata?.taskId === root?.metadata?.taskId) ? { ...item, metadata: { ...item.metadata, status: "stopping", errorDetails: undefined } } : item));
+        try {
+            if (run.backend && kind !== "text") {
+                if (kind !== "video" || run.backend === "workflow") await run.submission?.catch(() => undefined);
+                const result = await stopCanvasTask(kind, id, run.backend === "workflow");
+                if (!result.stopped) {
+                    updateTaskNodes((prev) => prev.map((item) =>
+                        ((item.id === nodeId && item.metadata?.clientTaskId === id)
+                            || (item.id === root?.id && item.metadata?.primaryImageId === nodeId && item.metadata?.taskId === root?.metadata?.taskId))
+                            && item.metadata?.status === "stopping"
+                            ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_LOADING, ...(item.id === nodeId && run.backend === "workflow" && run.task?.id ? { [`${kind}TaskId`]: run.task.id } : {}) } }
+                            : item,
+                    ));
+                    return;
+                }
+            }
+            // 取消由 shared/generation-runtime 统一中止提交与轮询控制器并推进版本。
+            generationRuntime.cancel(runtimeKey(nodeId));
+            if (root) generationRuntime.cancel(runtimeKey(root.id));
+            if (!run.runtimeManaged) run.controller.abort();
+            updateTaskNodes((prev) => prev.map((item) => ((item.id === nodeId && item.metadata?.clientTaskId === id && item.metadata?.status === "stopping") || (item.id === root?.id && item.metadata?.primaryImageId === nodeId && item.metadata.taskId === root?.metadata?.taskId && item.metadata.status === "stopping")) ? { ...item, metadata: { ...item.metadata, ...(item.metadata?.batchRootId ? { count: 1 } : {}), status: "stopped", durationMs: Date.now() - (item.metadata?.startedAt || Date.now()), errorDetails: undefined } } : item));
+        } catch (error) {
+            const errorDetails = error instanceof Error ? error.message : "停止失败，请重试停止";
+            message.error(errorDetails);
+            updateTaskNodes((prev) => prev.map((item) => (item.id === nodeId && item.metadata?.clientTaskId === id) || (item.id === root?.id && item.metadata?.primaryImageId === nodeId && item.metadata?.taskId === root?.metadata?.taskId && item.metadata.status === "stopping") ? { ...item, metadata: { ...item.metadata, errorDetails } } : item));
+        } finally {
+            run.stopping = false;
+        }
+    }, [generationRuntime, message, nodesRef, runtimeKey, setNodes]);
+
+    const { executeGeneration, executeRetry, executeImageMaskEdit, executeImageAngle, syncRunningCanvasTasks } = useCanvasGenerationExecutor({
+        projectId,
+        generationRuntime,
+        nodesRef,
+        connectionsRef,
+        runningRequestRef,
+        nodeTaskRunsRef,
+        historyCommitTimerRef,
+        setNodes,
+        setConnections,
+        setSelectedNodeIds,
+        setSelectedConnectionId,
+        setDialogNodeId,
+        setRunningNodeId,
+        setMaskEditNodeId,
+        setAngleNodeId,
+        submitNodeTask,
+        isNodeTaskActive,
+        handleStopNode,
+        rememberNodeTask,
+    });
+
+    // 运行中任务统一轮询：周期调用运行时同步入口（shared/generation-runtime 状态机/版本/ACK）。
+    useEffect(() => {
+        syncRunningCanvasTasks();
+        const timer = window.setInterval(() => syncRunningCanvasTasks(), 1500);
+        return () => window.clearInterval(timer);
+    }, [syncRunningCanvasTasks]);
+
+    return {
+        rememberNodeTask,
+        submitNodeTask,
+        isNodeTaskActive,
+        handleStopNode,
+        executeGeneration,
+        executeRetry,
+        executeImageMaskEdit,
+        executeImageAngle,
+        syncRunningCanvasTasks,
+    };
+}
+
+export type CanvasNodeTasksModel = ReturnType<typeof useCanvasNodeTasks>;

@@ -22,7 +22,7 @@ type AlipayProvider struct {
 
 func NewAlipayProvider(client *http.Client) *AlipayProvider {
 	if client == nil {
-		client = http.DefaultClient
+		panic("支付插件必须注入出站客户端")
 	}
 	return &AlipayProvider{client: client, now: time.Now}
 }
@@ -70,9 +70,13 @@ func (p *AlipayProvider) CreateOrder(_ context.Context, config Config, request C
 	if remaining <= 0 || timeoutMinutes < 1 {
 		timeoutMinutes = 1
 	}
+	totalAmount, err := formatFen(request.AmountFen)
+	if err != nil {
+		return Checkout{}, errors.New("支付宝电脑网站支付金额无效")
+	}
 	bizContent, err := json.Marshal(map[string]any{
 		"out_trade_no":    request.MerchantOrderNo,
-		"total_amount":    formatFen(request.AmountFen),
+		"total_amount":    totalAmount,
 		"subject":         truncateUTF8(request.Description, 256),
 		"product_code":    "FAST_INSTANT_TRADE_PAY",
 		"timeout_express": fmt.Sprintf("%dm", timeoutMinutes),

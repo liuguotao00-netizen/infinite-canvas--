@@ -1,0 +1,491 @@
+package application
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"gorm.io/gorm"
+
+	billingdto "mfncanvas/internal/modules/billing/dto"
+	billingsvc "mfncanvas/internal/modules/billing/service"
+	generationdto "mfncanvas/internal/modules/generation/dto"
+	generationrepository "mfncanvas/internal/modules/generation/repository"
+	generationsvc "mfncanvas/internal/modules/generation/service"
+	storagesvc "mfncanvas/internal/modules/storage/service"
+	kernel "mfncanvas/internal/platform/kernel"
+	taskstate "mfncanvas/internal/shared/taskstate"
+)
+
+const (
+	billingStatusSettled   = "settled"
+	billingStatusRefunded  = "refunded"
+	billingStatusUncertain = "uncertain"
+)
+
+func (svc Service) getBillingOrder(store *gorm.DB, orderID string) (*generationdto.BillingOrderView, error) {
+	orderID = strings.TrimSpace(orderID)
+	if orderID == "" || svc.deps.Billing.GetBillingOrder == nil {
+		return nil, nil
+	}
+	return svc.deps.Billing.GetBillingOrder(store, orderID)
+}
+
+// 以下账单恢复操作保留给上游取消对账与人工恢复等非任务终态路径；任务终态统一走 FinalizeTaskOutcomeInTx。
+func (svc Service) restoreRefundedBilling(store *gorm.DB, orderID, providerRequestID string) error {
+	orderID = strings.TrimSpace(orderID)
+	if orderID == "" || svc.deps.Billing.RestoreRefundedBilling == nil {
+		return nil
+	}
+	return svc.deps.Billing.RestoreRefundedBilling(store, orderID, providerRequestID)
+}
+
+func (svc Service) billingFailureRequiresReview(store *gorm.DB, orderID, taskID string, cause error) bool {
+	if strings.TrimSpace(orderID) == "" {
+		return false
+	}
+	if svc.deps.Billing.BillingFailureRequiresReview != nil {
+		return svc.deps.Billing.BillingFailureRequiresReview(store, orderID, taskID, cause)
+	}
+	if billingsvc.BillingFailureUncertain(cause) {
+		return true
+	}
+	order, orderErr := svc.getBillingOrder(store, orderID)
+	if orderErr != nil {
+		return true
+	}
+	if order != nil && order.Status == billingStatusUncertain {
+		return true
+	}
+	if svc.deps.Logs.DocumentLooksSuccessful != nil {
+		success, logErr := svc.deps.Logs.DocumentLooksSuccessful(store, orderID)
+		return logErr != nil || success
+	}
+	return false
+}
+
+// billingSubmissionOutcome 判断失败/取消时上游提交状态：有上游 ID 为 accepted；超时/网络等未知为 unknown；
+// 本地校验/准备阶段显式失败为 not_submitted（允许自动退款）。
+func billingSubmissionOutcome(task *generationdto.Task, channelSlotFailedBeforeRequest bool, providerSucceeded bool, cause error) string {
+	if providerSucceeded {
+		return billingdto.SubmissionOutcomeAccepted
+	}
+	if task != nil && strings.TrimSpace(task.ProviderRequestID) != "" {
+		return billingdto.SubmissionOutcomeAccepted
+	}
+	if channelSlotFailedBeforeRequest {
+		return billingdto.SubmissionOutcomeNotSubmitted
+	}
+	if billingsvc.BillingFailureUncertain(cause) {
+		return billingdto.SubmissionOutcomeUnknown
+	}
+	return billingdto.SubmissionOutcomeNotSubmitted
+}
+
+// handleExecutionFailure 处理执行失败/取消的统一终态：记录诊断与日志、任务终态与账单终态同事务收敛。
+func (svc Service) handleExecutionFailure(store *gorm.DB, task *generationdto.Task, cause error, providerSucceeded, channelSlotFailedBeforeRequest bool) error {
+	if task == nil {
+		return cause
+	}
+	if errors.Is(cause, context.Canceled) {
+		latest, latestErr := generationrepository.NewStore(store).GetTask(task.ID)
+		if latestErr == nil && latest != nil && latest.Status == taskstate.TaskStatusCancelled {
+			return generationsvc.HandleAlreadyCancelled(*latest)
+		}
+		task.Status = taskstate.TaskStatusCancelled
+		task.Stage = "已取消"
+		task.Error = "任务已取消"
+		now := time.Now()
+		task.CancellationSource, task.CancellationRequestedAt = taskstate.TaskCancellationUserRequest, &now
+		generationsvc.RecordTaskDiagnostic(task, "cancellation", "task_cancelled", billingSubmissionOutcome(task, channelSlotFailedBeforeRequest, false, cause), "reconcile_cancellation", cause)
+		evidence := svc.baseSettlementEvidence(task)
+		evidence.SubmissionOutcome = billingSubmissionOutcome(task, channelSlotFailedBeforeRequest, false, cause)
+		evidence.ProviderSubmitted = strings.TrimSpace(task.ProviderRequestID) != ""
+		evidence.ResultPersistenceFailed = false
+		task.SettlementEvidenceJSON = billingdto.EncodeSettlementEvidence(evidence)
+		txErr := store.Transaction(func(tx *gorm.DB) error {
+			if terminalErr := generationsvc.MarkTerminalState(tx, task); terminalErr != nil {
+				return terminalErr
+			}
+			reason := "任务取消时上游费用状态不明确"
+			if channelSlotFailedBeforeRequest {
+				reason = "等待渠道槽位期间取消，上游请求未发出"
+			}
+			return svc.finalizeTaskOutcomeInTx(tx, task.BillingOrderID, billingdto.TaskSettlementOutcome{
+				Status: billingdto.TaskOutcomeCancelled, Reason: reason, Review: !channelSlotFailedBeforeRequest,
+				ProviderRequestID: task.ProviderRequestID, Evidence: evidence,
+			})
+		})
+		if txErr != nil {
+			return txErr
+		}
+		svc.recordTaskTransition(task.Type, taskstate.TaskStatusRunning, taskstate.TaskStatusCancelled)
+		return nil
+	}
+
+	task.Status = taskstate.TaskStatusFailed
+	task.Stage = "失败"
+	if svc.deps.Logs.EnsureFailedAttemptLogged != nil {
+		logCtx, cancelLog := kernel.BoundedContext(10 * time.Second)
+		svc.deps.Logs.EnsureFailedAttemptLogged(store, logCtx, svc.logTaskSnapshot(task), cause)
+		cancelLog()
+	}
+	if strings.TrimSpace(task.Error) == "" && cause != nil {
+		task.Error = cause.Error()
+	}
+	outcome := billingSubmissionOutcome(task, channelSlotFailedBeforeRequest, providerSucceeded, cause)
+	generationsvc.RecordTaskDiagnostic(task, "execution", "provider_execution_failed", outcome, retryClassForOutcome(outcome), cause)
+	evidence := svc.baseSettlementEvidence(task)
+	evidence.SubmissionOutcome = outcome
+	evidence.UpstreamSucceeded = providerSucceeded
+	evidence.ProviderSubmitted = strings.TrimSpace(task.ProviderRequestID) != ""
+	task.SettlementEvidenceJSON = billingdto.EncodeSettlementEvidence(evidence)
+	requiresReview := providerSucceeded
+	txErr := store.Transaction(func(tx *gorm.DB) error {
+		if terminalErr := generationsvc.MarkTerminalState(tx, task); terminalErr != nil {
+			return terminalErr
+		}
+		if !requiresReview && !channelSlotFailedBeforeRequest {
+			requiresReview = svc.billingFailureRequiresReview(tx, task.BillingOrderID, task.ID, cause)
+		}
+		if !requiresReview {
+			evidence.UpstreamFailed = true
+			task.SettlementEvidenceJSON = billingdto.EncodeSettlementEvidence(evidence)
+		}
+		return svc.finalizeTaskOutcomeInTx(tx, task.BillingOrderID, billingdto.TaskSettlementOutcome{
+			Status: billingdto.TaskOutcomeFailed, Reason: kernel.FirstNonBlankRaw(task.Error, causeText(cause), "任务失败"),
+			Review: requiresReview, ProviderRequestID: task.ProviderRequestID, Evidence: evidence,
+		})
+	})
+	if txErr != nil {
+		return errors.Join(cause, txErr)
+	}
+	svc.recordTaskTransition(task.Type, taskstate.TaskStatusRunning, taskstate.TaskStatusFailed)
+	return cause
+}
+
+func retryClassForOutcome(outcome string) string {
+	if outcome == billingdto.SubmissionOutcomeUnknown {
+		return "reconcile_submission"
+	}
+	return "new_generation_authorization"
+}
+
+func causeText(cause error) string {
+	if cause == nil {
+		return ""
+	}
+	return cause.Error()
+}
+
+func (svc Service) handleCancelledResult(store *gorm.DB, task generationdto.Task) error {
+	task.Status = taskstate.TaskStatusCancelled
+	evidence := svc.baseSettlementEvidence(&task)
+	evidence.SubmissionOutcome = billingdto.SubmissionOutcomeAccepted
+	evidence.ProviderSubmitted = strings.TrimSpace(task.ProviderRequestID) != ""
+	evidence.UpstreamSucceeded = true
+	err := store.Transaction(func(tx *gorm.DB) error {
+		return svc.finalizeTaskOutcomeInTx(tx, task.BillingOrderID, billingdto.TaskSettlementOutcome{
+			Status: billingdto.TaskOutcomeCancelled, Reason: "上游已返回结果，但任务被取消",
+			Review: true, ProviderRequestID: task.ProviderRequestID, Evidence: evidence,
+		})
+	})
+	if err != nil {
+		return fmt.Errorf("丢弃已生成结果后的计费收尾失败：%w", err)
+	}
+	svc.recordTaskTransition(task.Type, taskstate.TaskStatusSucceeded, taskstate.TaskStatusCancelled)
+	return nil
+}
+
+// markPreparationFailure 处理任务准备阶段失败：显式未提交时退款，状态不明确时转待核对。
+func (svc Service) markPreparationFailure(store *gorm.DB, task *generationdto.Task, stage string, cause error, billingUncertain bool, refundReason string) error {
+	if task == nil || strings.TrimSpace(task.ID) == "" {
+		return cause
+	}
+	if svc.deps.Logs.EnsureFailedAttemptLogged != nil {
+		logCtx, cancelLog := kernel.BoundedContext(10 * time.Second)
+		svc.deps.Logs.EnsureFailedAttemptLogged(store, logCtx, svc.logTaskSnapshot(task), cause)
+		cancelLog()
+	}
+	task.Status = taskstate.TaskStatusFailed
+	task.Stage = stage
+	if cause != nil {
+		task.Error = cause.Error()
+	}
+	outcome, retryClass := billingdto.SubmissionOutcomeNotSubmitted, "correct_input"
+	if billingUncertain {
+		outcome, retryClass = billingdto.SubmissionOutcomeUnknown, "reconcile_submission"
+	}
+	generationsvc.RecordTaskDiagnostic(task, "preparation", "preparation_failed", outcome, retryClass, cause)
+	evidence := svc.baseSettlementEvidence(task)
+	evidence.SubmissionOutcome = outcome
+	task.SettlementEvidenceJSON = billingdto.EncodeSettlementEvidence(evidence)
+	reason := kernel.FirstNonBlankRaw(storagesvc.TruncateRunes(refundReason, 400), task.Error, "任务准备失败")
+	if task.BillingOrderID != "" {
+		if err := store.Transaction(func(tx *gorm.DB) error {
+			if terminalErr := generationsvc.MarkTerminalState(tx, task); terminalErr != nil {
+				return terminalErr
+			}
+			return svc.finalizeTaskOutcomeInTx(tx, task.BillingOrderID, billingdto.TaskSettlementOutcome{
+				Status: billingdto.TaskOutcomeFailed, Reason: reason, Review: billingUncertain,
+				ProviderRequestID: task.ProviderRequestID, Evidence: evidence,
+			})
+		}); err != nil {
+			return errors.Join(cause, err)
+		}
+		svc.recordTaskTransition(task.Type, taskstate.TaskStatusRunning, taskstate.TaskStatusFailed)
+		return cause
+	}
+	if err := generationsvc.MarkTerminalState(store, task); err != nil {
+		return errors.Join(cause, err)
+	}
+	svc.recordTaskTransition(task.Type, taskstate.TaskStatusQueued, taskstate.TaskStatusFailed)
+	return cause
+}
+
+// failUnifiedTaskForPersistence 处理“上游成功但本地结果保存失败”：同一事务写任务 failed + 诊断
+// result_persistence_failed + 账单 uncertain，绝不静默退款。
+func (svc Service) failUnifiedTaskForPersistence(task *generationdto.Task, owner string, cause error, evidence billingdto.SettlementEvidence) error {
+	store := svc.store
+	if task == nil {
+		return cause
+	}
+	if svc.deps.Logs.EnsureFailedAttemptLogged != nil {
+		logCtx, cancelLog := kernel.BoundedContext(10 * time.Second)
+		svc.deps.Logs.EnsureFailedAttemptLogged(store, logCtx, svc.logTaskSnapshot(task), cause)
+		cancelLog()
+	}
+	message := "结果保存失败"
+	if cause != nil && strings.TrimSpace(cause.Error()) != "" {
+		message = "结果保存失败：" + cause.Error()
+	}
+	task.LeaseOwner = owner
+	task.Status = taskstate.TaskStatusFailed
+	task.Stage = "失败"
+	task.Error = message
+	evidence.ResultPersistenceFailed = true
+	evidence.UpstreamSucceeded = true
+	evidence.SubmissionOutcome = billingdto.SubmissionOutcomeAccepted
+	if strings.TrimSpace(evidence.ProviderRequestID) == "" {
+		evidence.ProviderRequestID = strings.TrimSpace(task.ProviderRequestID)
+	}
+	evidence.Summary = "上游已成功但本地结果保存失败"
+	if evidence.RecordedAt == "" {
+		evidence.RecordedAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	generationsvc.RecordTaskDiagnostic(task, "persistence", "result_persistence_failed", billingdto.SubmissionOutcomeAccepted, "reconcile_submission", cause)
+	evidenceJSON := billingdto.EncodeSettlementEvidence(evidence)
+	task.SettlementEvidenceJSON = evidenceJSON
+	txErr := store.Transaction(func(tx *gorm.DB) error {
+		if err := generationrepository.NewStore(tx).MarkTaskFailedWithEvidence(task.ID, owner, message, task.ExecutionDiagnosticJSON, evidenceJSON); err != nil {
+			return err
+		}
+		return svc.finalizeTaskOutcomeInTx(tx, task.BillingOrderID, billingdto.TaskSettlementOutcome{
+			Status: billingdto.TaskOutcomeFailed, Reason: "上游已成功但结果保存失败：" + storagesvc.TruncateRunes(message, 400),
+			Review: true, ProviderRequestID: task.ProviderRequestID, Evidence: evidence,
+		})
+	})
+	if txErr != nil {
+		return errors.Join(cause, txErr)
+	}
+	svc.recordTaskTransition(task.Type, taskstate.TaskStatusRunning, taskstate.TaskStatusFailed)
+	return cause
+}
+
+// completeUnifiedTextTask 处理文本任务成功终态：Token 用量解析为独立证据，记账失败不回滚任务成功。
+func (svc Service) completeUnifiedTextTask(ctx context.Context, task *generationdto.Task, owner string, out map[string]interface{}, usageBody []byte) error {
+	return svc.completeUnifiedTextTaskWithEvidence(ctx, task, owner, out, usageBody, nil)
+}
+
+func (svc Service) completeUnifiedTextTaskWithEvidence(ctx context.Context, task *generationdto.Task, owner string, out map[string]interface{}, usageBody []byte, extra func(*billingdto.SettlementEvidence)) error {
+	result := generationsvc.CanvasTextResultPayload(out)
+	if text, ok := result["text"].(string); ok {
+		task.TextDraft = text
+	}
+	evidence := svc.baseSettlementEvidence(task)
+	if len(usageBody) == 0 {
+		usageBody = generationsvc.TextUsageBody(out)
+	}
+	if strings.TrimSpace(task.BillingOrderID) != "" {
+		capability := evidence.Capability
+		if capability == "" {
+			capability = "text"
+		}
+		evidence.TokenUsage = svc.tokenUsageEvidence(usageBody, capability)
+	}
+	if extra != nil {
+		extra(&evidence)
+	}
+	return svc.finishUnifiedTaskWithEvidence(ctx, task, owner, result, 100, false, evidence)
+}
+
+func (svc Service) succeedUnifiedTask(ctx context.Context, task *generationdto.Task, owner string, result map[string]any, progress int) error {
+	return svc.finishUnifiedTask(ctx, task, owner, result, progress, false)
+}
+
+func (svc Service) succeedUnifiedTaskWithAssetRecovery(ctx context.Context, task *generationdto.Task, owner string, result map[string]any, progress int) error {
+	return svc.finishUnifiedTask(ctx, task, owner, result, progress, true)
+}
+
+func (svc Service) finishUnifiedTask(ctx context.Context, task *generationdto.Task, owner string, result map[string]any, progress int, recoverAssets bool) error {
+	evidence := svc.baseSettlementEvidence(task)
+	if task != nil && task.Type == "canvas_audio" {
+		ms, source, errMsg := audioEvidenceFromResult(result)
+		evidence.AudioDurationMs, evidence.AudioEvidenceSource, evidence.AudioEvidenceError = ms, source, errMsg
+	}
+	return svc.finishUnifiedTaskWithEvidence(ctx, task, owner, result, progress, recoverAssets, evidence)
+}
+
+// finishUnifiedTaskWithEvidence 把结果回写、任务成功终态与计费终态放进同一事务；
+// 媒体存储等外部操作在事务前完成；业务结算失败由 Finalize 在事务内置 uncertain，不影响任务成功与结果可读。
+func (svc Service) finishUnifiedTaskWithEvidence(ctx context.Context, task *generationdto.Task, owner string, result map[string]any, progress int, recoverAssets bool, evidence billingdto.SettlementEvidence) error {
+	store := svc.store
+	durable, err := taskResultReferencesOnly(ctx, task, result, func(taskCtx context.Context, v0 *generationdto.Task, v1 string, v2 []byte, v3 generationsvc.ResultMediaMeta) (generationsvc.StoredResultRef, error) {
+		return svc.storeTaskResultMedia(taskCtx, store, v0, v1, v2, v3)
+	})
+	if err != nil {
+		return svc.failUnifiedTaskForPersistence(task, owner, err, evidence)
+	}
+	durable, err = svc.normalizeGenerationResult(store, task, durable)
+	if err != nil {
+		return svc.failUnifiedTaskForPersistence(task, owner, err, evidence)
+	}
+	if recoverAssets {
+		if err := svc.registerGenerationAssets(store, task, durable); err != nil {
+			return svc.failUnifiedTaskForPersistence(task, owner, err, evidence)
+		}
+	}
+	raw, err := json.Marshal(durable)
+	if err != nil {
+		return svc.failUnifiedTaskForPersistence(task, owner, err, evidence)
+	}
+	if strings.TrimSpace(task.ProviderRequestID) != "" {
+		if err := generationsvc.BindAcceptedProviderRequest(store, task.ID, task.ProviderRequestID); err != nil {
+			return svc.failUnifiedTaskForPersistence(task, owner, err, evidence)
+		}
+	}
+	if evidence.ProviderRequestID == "" {
+		evidence.ProviderRequestID = strings.TrimSpace(task.ProviderRequestID)
+	}
+	if evidence.RecordedAt == "" {
+		evidence.RecordedAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	evidenceJSON := billingdto.EncodeSettlementEvidence(evidence)
+	txErr := store.Transaction(func(tx *gorm.DB) error {
+		if err := generationrepository.NewStore(tx).MarkTaskSucceeded(task.ID, owner, string(raw), evidenceJSON, progress); err != nil {
+			return err
+		}
+		return svc.finalizeTaskOutcomeInTx(tx, task.BillingOrderID, billingdto.TaskSettlementOutcome{
+			Status: billingdto.TaskOutcomeSucceeded, ProviderRequestID: task.ProviderRequestID, Evidence: evidence,
+		})
+	})
+	if txErr != nil {
+		if errors.Is(txErr, generationrepository.ErrTaskStateConflict) {
+			if latest, readErr := generationrepository.NewStore(store).GetTask(task.ID); readErr == nil && latest != nil && latest.Status == taskstate.TaskStatusCancelled {
+				return svc.handleCancelledResult(store, *latest)
+			}
+		}
+		return txErr
+	}
+	task.Status = taskstate.TaskStatusSucceeded
+	task.ResultJSON = string(raw)
+	task.SettlementEvidenceJSON = evidenceJSON
+	task.Progress = progress
+	svc.recordTaskTransition(task.Type, taskstate.TaskStatusRunning, taskstate.TaskStatusSucceeded)
+	return nil
+}
+
+// finalizeFailedUnifiedTask 在单事务内写失败终态、诊断与账单终态（失败/取消通用）。
+func (svc Service) finalizeFailedUnifiedTask(task *generationdto.Task, owner, message string, evidence billingdto.SettlementEvidence, review bool, reason string) error {
+	store := svc.store
+	diagnosticJSON := task.ExecutionDiagnosticJSON
+	evidenceJSON := billingdto.EncodeSettlementEvidence(evidence)
+	task.SettlementEvidenceJSON = evidenceJSON
+	txErr := store.Transaction(func(tx *gorm.DB) error {
+		if err := generationrepository.NewStore(tx).MarkTaskFailedWithEvidence(task.ID, owner, message, diagnosticJSON, evidenceJSON); err != nil {
+			return err
+		}
+		return svc.finalizeTaskOutcomeInTx(tx, task.BillingOrderID, billingdto.TaskSettlementOutcome{
+			Status: billingdto.TaskOutcomeFailed, Reason: reason, Review: review,
+			ProviderRequestID: task.ProviderRequestID, Evidence: evidence,
+		})
+	})
+	if txErr != nil {
+		return txErr
+	}
+	task.Status = taskstate.TaskStatusFailed
+	task.Stage = "失败"
+	task.Error = message
+	svc.recordTaskTransition(task.Type, taskstate.TaskStatusRunning, taskstate.TaskStatusFailed)
+	return nil
+}
+
+// failUnifiedTask 处理执行失败/取消：worker 关停不写取消、业务失败/取消与账单终态同事务。
+func (svc Service) failUnifiedTask(ctx context.Context, task *generationdto.Task, owner string, cause error) error {
+	store := svc.store
+	if task == nil {
+		return cause
+	}
+	var recovery *generationsvc.MediaRecoveryError
+	if errors.As(cause, &recovery) {
+		return svc.handleMediaRecoveryFailure(store, task, owner, cause)
+	}
+	if errors.Is(cause, context.Canceled) {
+		latest, err := generationrepository.NewStore(store).GetTask(task.ID)
+		if err == nil && latest != nil {
+			if latest.Status == taskstate.TaskStatusCancelled {
+				return generationsvc.HandleAlreadyCancelled(*latest)
+			}
+			// worker 生命周期 ctx 被取消：只中止执行，保留任务可恢复状态，绝不写用户取消。
+			if ctx != nil && ctx.Err() == context.Canceled {
+				if releaseErr := generationrepository.NewStore(store).ReleaseTaskForWorkerShutdown(task.ID, owner); releaseErr != nil && !errors.Is(releaseErr, generationrepository.ErrTaskStateConflict) {
+					return releaseErr
+				}
+				return cause
+			}
+		}
+		if ctx != nil && ctx.Err() == context.Canceled {
+			if releaseErr := generationrepository.NewStore(store).ReleaseTaskForWorkerShutdown(task.ID, owner); releaseErr != nil && !errors.Is(releaseErr, generationrepository.ErrTaskStateConflict) {
+				return releaseErr
+			}
+			return cause
+		}
+		task.LeaseOwner = owner
+		return svc.handleExecutionFailure(store, task, cause, false, false)
+	}
+	if svc.deps.Logs.EnsureFailedAttemptLogged != nil {
+		logCtx, cancelLog := kernel.BoundedContext(10 * time.Second)
+		svc.deps.Logs.EnsureFailedAttemptLogged(store, logCtx, svc.logTaskSnapshot(task), cause)
+		cancelLog()
+	}
+	message := "任务失败"
+	if cause != nil && strings.TrimSpace(cause.Error()) != "" {
+		message = cause.Error()
+	}
+	task.LeaseOwner = owner
+	task.Error = message
+	task.Status = taskstate.TaskStatusFailed
+	task.Stage = "失败"
+	submissionOutcome := billingSubmissionOutcome(task, false, false, cause)
+	generationsvc.RecordTaskDiagnostic(task, "execution", "provider_execution_failed", submissionOutcome, retryClassForOutcome(submissionOutcome), cause)
+	evidence := svc.baseSettlementEvidence(task)
+	evidence.SubmissionOutcome = submissionOutcome
+	evidence.ProviderSubmitted = strings.TrimSpace(task.ProviderRequestID) != ""
+	if evidence.RecordedAt == "" {
+		evidence.RecordedAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	review := submissionOutcome == billingdto.SubmissionOutcomeAccepted || submissionOutcome == billingdto.SubmissionOutcomeUnknown
+	if !review && svc.billingFailureRequiresReview(store, task.BillingOrderID, task.ID, cause) {
+		review = true
+	}
+	if !review {
+		evidence.UpstreamFailed = true
+	}
+	if err := svc.finalizeFailedUnifiedTask(task, owner, message, evidence, review, kernel.FirstNonBlankRaw(message, "任务失败")); err != nil {
+		return errors.Join(cause, err)
+	}
+	return cause
+}

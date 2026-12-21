@@ -2,9 +2,11 @@
 
 网页对话通过本地服务运行 Codex，插件通过同一个 MCP 操作画布。工具定义、节点操作和生成流程继续使用网页现有实现。
 
+当前 npm 包版本：`0.1.6`（`canvas-agent/package.json`、`.codex-plugin/plugin.json`、`index.mjs` MCP Server 与 `codex.mjs` 客户端标识保持同一版本）。
+
 ## 启动
 
-安装 Node.js 22+ 后，在终端执行，npx 会从 npm 获取服务及依赖：
+安装 Node.js 22+ 后，在终端执行唯一推荐启动命令，npx 会从 npm 获取服务及依赖：
 
 ```sh
 npx -y @mfncanvas/canvas-agent@latest
@@ -12,7 +14,19 @@ npx -y @mfncanvas/canvas-agent@latest
 
 首次启动自动生成 Token，保存在当前用户的 `~/.mfncanvas/codex-agent.json`；下次启动复用。终端显示 `Local URL` 和 `Connect token`，默认地址为 `http://127.0.0.1:3210`。网页与服务在同一台电脑运行，不需要克隆仓库或手工创建 `.env`；正确 Token 连接后自动记录网站来源。
 
-Codex 尚未登录时执行 `npx -y @openai/codex@0.169.1 login` 并完成登录，已有登录态会直接复用。
+网页连接面板展示的启动命令应与此保持一致（`npx -y @mfncanvas/canvas-agent@latest`）；从插件自动连接时无需手工执行该命令。
+
+Codex 尚未登录时执行 `npx -y @openai/codex@0.169.1 login` 并完成登录，已有登录态会直接复用。该版本与 `package.json` 的 `@openai/codex` 依赖一致。
+
+## Token 与本地存储策略
+
+- 服务 Token：首次启动用 `crypto.randomBytes(32)` 生成十六进制 Token；持久化在 `~/.mfncanvas/codex-agent.json`（写入权限 `0600`），仅当前系统用户可读；可通过 `CANVAS_AGENT_TOKEN`（至少 32 字符）覆盖。
+- 服务只监听 `127.0.0.1`（默认端口 `3210`，可用 `CANVAS_AGENT_PORT` 覆盖），不对外网暴露；`GET /config` 只返回 `{ url, hasToken }`，只有 `npx -y @mfncanvas/canvas-agent@latest config` 子命令会输出 `{ url, token, origins }`，请勿分享。
+- HTTP/SSE 请求必须携带 `x-canvas-agent-token`（SSE 可用 `?token=`），并使用常量时间等值比较；未正确携带 Token 返回 401。
+- 网站来源：`CANVAS_AGENT_ORIGINS`（逗号分隔）可预置允许来源；未预置时，仅在 Token 校验通过后记录首个连接来源。
+- 视频分析：优先由网页上传 Blob；仅在必须传远程 URL 时才由本地 Agent 下载，且只允许 http/https 公网地址（拒绝回环/私网/链路本地/CGNAT/IPv6 本地地址）、禁止重定向，单文件最大 256MB，防止被网页诱导访问本机或内网资源。
+- 浏览器/网页侧：站点账号登录态只由 HttpOnly Cookie（`mfncanvas_access` / `mfncanvas_refresh`）承载；本地 Agent Token 仅用于连接本机 `127.0.0.1` 服务，与站点会话 Cookie 相互独立。插件打开画布时会通过 URL hash 传入 `agentUrl` / `agentToken`，页面消费后立即从地址栏移除，不写入 `localStorage`（网页端仅保留当前会话内存连接信息）。
+- 断开连接会结束对应 Codex 进程，已提交的生成任务仍由现有画布流程处理。
 
 ## 插件自动连接
 
@@ -43,10 +57,20 @@ codex mcp add mfncanvas -- npx -y @mfncanvas/canvas-agent@latest mcp
 
 ## 本机配置与范围
 
-`npx -y @mfncanvas/canvas-agent@latest config` 输出 `{url, token, origins}`，首次尚未启动时会提示先启动服务。HTTP `GET /config` 只返回 `{url, hasToken}`；Token 和包含它的连接链接不要分享。
+`npx -y @mfncanvas/canvas-agent@latest config` 输出 `{url, token, origins}`，首次尚未启动时会提示先启动服务。
 
 `CANVAS_AGENT_TOKEN`、`CANVAS_AGENT_PORT`、`CANVAS_AGENT_ORIGINS` 可选环境变量覆盖 Token、端口和预置来源；更改后重启服务。通常无需设置。
 
-外部 MCP 默认只操作唯一已连接的画布；多个画布连接时，通过 MCP 环境变量 `CANVAS_AGENT_CLIENT_ID` 明确目标。断开连接会结束对应 Codex 进程，已提交的生成任务仍由现有画布流程处理。
+外部 MCP 默认只操作唯一已连接的画布；多个画布连接时，通过 MCP 环境变量 `CANVAS_AGENT_CLIENT_ID` 明确目标。
 
 默认权限为 `workspace-write` 与 `on-request`，工作目录为实际 Agent 包目录。服务不写 Codex 全局配置文件；其他全局 MCP 是否合并到当前会话尚未联调确认。
+
+## ComfyUI Bridge（独立 Go 模块）
+
+`canvas-agent/native/comfy-bridge/` 是独立的 Go 模块（`module mfncanvas/comfy-bridge`），实现本地 ComfyUI Bridge 客户端与恢复/输出逻辑，不随 npm 包发布（`package.json` 的 `files` 仅包含 `index.mjs` 与 `codex.mjs`）。
+
+- 构建：`cd canvas-agent/native/comfy-bridge && go build -trimpath -ldflags="-s -w" -o MfnCanvas-ComfyBridge .`
+- 测试：`cd canvas-agent/native/comfy-bridge && go vet ./... && go test -count=1 ./...`
+- CI：`.github/workflows/ci.yml` 的 `comfy-bridge` job 独立执行 gofmt、`go vet` 与 `go test`。
+
+原 `canvas-agent/scripts/build-comfy-bridge.ts` 未接入前端/发布流程且产物无消费方，已作为死代码删除；需要预编译二进制时直接使用上述 `go build` 命令。

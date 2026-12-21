@@ -1,0 +1,484 @@
+package application
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"strings"
+	"time"
+
+	"gorm.io/gorm"
+
+	channelsdto "mfncanvas/internal/modules/channels/dto"
+	channelssvc "mfncanvas/internal/modules/channels/service"
+	generationsvc "mfncanvas/internal/modules/generation/service"
+	workflowsrepository "mfncanvas/internal/modules/workflows/repository"
+	workflowssvc "mfncanvas/internal/modules/workflows/service"
+	kernel "mfncanvas/internal/platform/kernel"
+)
+
+// PreparedWorkflow 是工作流任务预建阶段的结果：任务记录与计费预占已同事务提交，尚未发起任何上游网络调用。
+type PreparedWorkflow struct {
+	TaskID   string
+	Existing bool
+	Result   workflowssvc.WorkflowTaskResult
+}
+
+type resolvedWorkflowExecution struct {
+	provider  string
+	modelKey  string
+	modelName string
+	overrides []workflowssvc.WorkflowOverride
+}
+
+func resolveWorkflowExecution(entry WorkflowEntry, row ChannelModel, input workflowssvc.WorkflowRunInput) (resolvedWorkflowExecution, error) {
+	provider := workflowssvc.WorkflowProviderFromProtocol(row.Protocol)
+	if provider == "" {
+		provider = strings.ToLower(strings.TrimSpace(entry.Provider))
+	}
+	if provider != "runninghub" && provider != "comfyui" {
+		return resolvedWorkflowExecution{}, settingsBadRequest("工作流协议无效")
+	}
+	if provider == "comfyui" && strings.ToLower(strings.TrimSpace(entry.Kind)) != "workflow" {
+		return resolvedWorkflowExecution{}, settingsBadRequest("ComfyUI 只支持 Workflow 类型")
+	}
+	if input.ExpectedCapability != "" && input.ExpectedCapability != entry.Capability {
+		return resolvedWorkflowExecution{}, settingsSafeMessage("工作流用途与当前生成入口不匹配")
+	}
+	overrides, err := ResolveWorkflowFields(entry, input)
+	if err != nil {
+		return resolvedWorkflowExecution{}, settingsSafeMessage(err.Error())
+	}
+	modelKey := channelssvc.AdminFirstNonEmpty(row.ModelKey, entry.WorkflowID)
+	modelName := channelssvc.AdminFirstNonEmpty(modelKey, entry.Title)
+	return resolvedWorkflowExecution{provider: provider, modelKey: modelKey, modelName: modelName, overrides: overrides}, nil
+}
+
+// PrepareChannelModelWorkflow 在调用方事务内预建任务记录并完成计费关联，不执行任何上游网络请求。
+// 同时持久化不可变 WorkflowPlan（provider/模型/协议版本/渠道与 BridgeID/工作流参数/随机默认值），Submit 只读取该计划。
+func (svc Service) PrepareChannelModelWorkflow(store *gorm.DB, ctx context.Context, actor Actor, channel channelsdto.ChannelRuntime, row ChannelModel, entry WorkflowEntry, input workflowssvc.WorkflowRunInput, billingOrderID string, credits float64) (PreparedWorkflow, error) {
+	resolved, err := resolveWorkflowExecution(entry, row, input)
+	if err != nil {
+		return PreparedWorkflow{}, err
+	}
+	entry.Provider = resolved.provider
+	planJSON, planErr := encodeWorkflowPlan(WorkflowPlan{
+		Version: workflowPlanVersion, Provider: resolved.provider,
+		Protocol: row.Protocol, ProtocolRelease: row.ProtocolRelease,
+		ModelKey: resolved.modelKey, ModelName: resolved.modelName,
+		ChannelID: channel.ID, ChannelName: channel.Name,
+		ChannelBaseURL: channel.BaseURL, ChannelAPIFormat: channel.APIFormat,
+		BridgeID: channel.BridgeID, Kind: entry.Kind, Capability: entry.Capability,
+		Entry: entry, Input: input, Overrides: resolved.overrides,
+	})
+	if planErr != nil {
+		return PreparedWorkflow{}, planErr
+	}
+	if key := strings.TrimSpace(input.IdempotencyKey); key != "" {
+		if prior, found, lookupErr := generationsvc.GetTaskByIdempotency(store, actor.ID, key); lookupErr != nil {
+			return PreparedWorkflow{}, lookupErr
+		} else if found && prior != nil {
+			if strings.TrimSpace(input.RequestHash) != "" && strings.TrimSpace(prior.RequestHash) != strings.TrimSpace(input.RequestHash) {
+				return PreparedWorkflow{}, generationsvc.IdempotencyKeyConflict()
+			}
+			snapshot, _, snapErr := svc.workflowTaskSnapshot(store, actor.ID, prior.ID)
+			if snapErr != nil {
+				return PreparedWorkflow{}, snapErr
+			}
+			return PreparedWorkflow{TaskID: prior.ID, Existing: true, Result: snapshot.result}, nil
+		}
+	}
+	taskID := workflowssvc.WorkflowTaskID(actor.ID, entry.Capability, "")
+	if err := svc.createWorkflowTaskRecord(store, ctx, actor, taskID, channel, entry, input, billingOrderID, credits, resolved.modelKey, planJSON); err != nil {
+		if key := strings.TrimSpace(input.IdempotencyKey); key != "" && generationsvc.IsTaskUniqueConstraintError(err) {
+			if prior, found, lookupErr := generationsvc.GetTaskByIdempotency(store, actor.ID, key); lookupErr == nil && found && prior != nil {
+				snapshot, _, snapErr := svc.workflowTaskSnapshot(store, actor.ID, prior.ID)
+				if snapErr != nil {
+					return PreparedWorkflow{}, snapErr
+				}
+				return PreparedWorkflow{TaskID: prior.ID, Existing: true, Result: snapshot.result}, nil
+			}
+		}
+		return PreparedWorkflow{}, err
+	}
+	if strings.TrimSpace(billingOrderID) != "" && svc.deps.MarkBillingRunning != nil {
+		// 预建阶段只推进账单 running，真实上游任务号等 RunningHub/Comfy 受理后再绑定。
+		if err := svc.deps.MarkBillingRunning(store, billingOrderID, ""); err != nil {
+			return PreparedWorkflow{}, err
+		}
+	}
+	return PreparedWorkflow{
+		TaskID: taskID,
+		Result: workflowssvc.WorkflowTaskResult{ID: taskID, Status: "queued", Progress: 0},
+	}, nil
+}
+
+// SubmitPreparedChannelModelWorkflow 在预建任务与计费事务提交后读取不可变计划执行上游提交；
+// 无计划/计划损坏返回明确错误并使任务失败（未提交上游，走正常退款/待核对终态流程）。
+func (svc Service) SubmitPreparedChannelModelWorkflow(store *gorm.DB, ctx context.Context, actor Actor, channel channelsdto.ChannelRuntime, row ChannelModel, entryArg WorkflowEntry, inputArg workflowssvc.WorkflowRunInput, taskID, billingOrderID string, credits float64) (result workflowssvc.WorkflowTaskResult, err error) {
+	_ = row
+	_ = credits
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return workflowssvc.WorkflowTaskResult{}, errors.New("工作流任务 ID 无效")
+	}
+	snapshot, found, lookupErr := svc.workflowTaskSnapshot(store, actor.ID, taskID)
+	if lookupErr != nil {
+		return workflowssvc.WorkflowTaskResult{}, lookupErr
+	}
+	if !found {
+		return workflowssvc.WorkflowTaskResult{}, workflowssvc.ErrWorkflowTaskNotFound
+	}
+	plan, planErr := decodeWorkflowPlan(snapshot.planJSON)
+	if planErr != nil {
+		return workflowssvc.WorkflowTaskResult{}, errors.Join(planErr, svc.finishWorkflowTask(ctx, store, taskID, "failed", nil, planErr.Error()))
+	}
+	// 已发起或已终态的任务直接返回当前状态，保证重试幂等且不重复提交上游。
+	if snapshot.result.Status != "queued" || strings.TrimSpace(snapshot.upstreamID) != "" {
+		return snapshot.result, nil
+	}
+	submitKey := strings.TrimSpace(taskID)
+	if record, recErr := generationsvc.GetWorkflowTaskRecordByID(store, taskID); recErr == nil && record != nil && strings.TrimSpace(record.ProviderSubmitKey) != "" {
+		submitKey = record.ProviderSubmitKey
+	}
+	if err := generationsvc.PersistProviderSubmitKey(store, taskID, submitKey); err != nil {
+		return workflowssvc.WorkflowTaskResult{}, err
+	}
+	entry := plan.Entry
+	entry.Provider = plan.Provider
+	input := plan.Input
+	if input.ClientTaskID == "" {
+		input.ClientTaskID = inputArg.ClientTaskID
+	}
+	channel.ID = plan.ChannelID
+	channel.Name = plan.ChannelName
+	channel.BridgeID = plan.BridgeID
+	if strings.TrimSpace(plan.ChannelBaseURL) != "" {
+		channel.BaseURL = plan.ChannelBaseURL
+	}
+	if strings.TrimSpace(plan.ChannelAPIFormat) != "" {
+		channel.APIFormat = plan.ChannelAPIFormat
+	}
+	if billingOrderID == "" {
+		billingOrderID = snapshot.billingOrderID
+	}
+	startedAt := time.Now()
+	traceID, requestID, routeRun := "", "", 0
+	if traceTask, traceErr := generationsvc.GetWorkflowTaskRecordByID(store, taskID); traceErr == nil && traceTask != nil {
+		traceID, requestID, routeRun = traceTask.TraceID, traceTask.RequestID, traceTask.RouteRun
+	}
+	logInput := LogEntry{UserID: actor.ID, UserDisplayName: actor.Username, TaskID: taskID, TraceID: traceID, RequestID: requestID, RouteRun: routeRun, BillingOrderID: billingOrderID, Source: "workflow", Path: "/api/v1/tasks", Method: "POST", Model: plan.ModelKey, ChannelID: plan.ChannelID, ChannelName: plan.ChannelName, Capability: plan.Capability, Billable: false}
+	defer func() {
+		upstreamStatus := logInput.StatusCode
+		logInput.DurationMs = time.Since(startedAt).Milliseconds()
+		if err != nil {
+			logInput.StatusCode, logInput.Error = 0, err.Error()
+		} else {
+			logInput.StatusCode = 200
+		}
+		response := map[string]any{"task": result}
+		if upstreamStatus != 0 {
+			response["upstreamHttpStatus"] = upstreamStatus
+		}
+		if logInput.ResponseBody != "" {
+			response["responseBody"] = json.RawMessage(logInput.ResponseBody)
+		}
+		if err != nil {
+			response["error"] = err.Error()
+		}
+		encoded, _ := json.Marshal(response)
+		logInput.ResponseBody = string(encoded)
+		logInput.TaskID = result.ID
+		if svc.deps.LogAPICall != nil {
+			logCtx, cancelLog := kernel.BoundedContext(10 * time.Second)
+			_ = svc.deps.LogAPICall(store, logCtx, logInput)
+			cancelLog()
+		}
+	}()
+	if plan.Provider == "comfyui" {
+		payload := comfyWorkflowPayload(entry, input, plan.Overrides)
+		encoded, _ := json.Marshal(payload)
+		logInput.RequestBody = string(workflowssvc.WorkflowLogJSON(string(encoded), ""))
+		request, queueErr := svc.QueueComfyBridge(store, "system", "system", channel.BridgeID, taskID, plan.Capability, payload)
+		if queueErr != nil {
+			return workflowssvc.WorkflowTaskResult{}, errors.Join(queueErr, svc.finishWorkflowTask(ctx, store, taskID, "failed", nil, queueErr.Error()))
+		}
+		logInput.RequestBody = string(workflowssvc.WorkflowLogJSON(request.PayloadJSON, ""))
+		return workflowssvc.WorkflowTaskResult{ID: taskID, Status: "queued", Progress: 0}, nil
+	}
+	upstreamID, submitErr := svc.SubmitRunningHubTask(ctx, channel, entry, input, plan.Overrides, &logInput)
+	if submitErr != nil {
+		review := errors.Is(submitErr, context.DeadlineExceeded)
+		if finishErr := svc.finishWorkflowTaskWithReview(ctx, store, taskID, "failed", nil, submitErr.Error(), review); finishErr != nil {
+			return workflowssvc.WorkflowTaskResult{}, errors.Join(submitErr, finishErr)
+		}
+		return workflowssvc.WorkflowTaskResult{}, settingsSafeMessage(submitErr.Error())
+	}
+	if err := svc.markRunningHubTask(store, actor.ID, taskID, upstreamID); err != nil {
+		if generationsvc.IsWorkflowTaskStateConflict(err) {
+			if latest, _, readErr := svc.workflowTaskSnapshot(store, actor.ID, taskID); readErr == nil && latest.upstreamID == upstreamID && latest.result.Status == "running" {
+				return workflowssvc.WorkflowTaskResult{ID: taskID, Status: "running", Progress: 10}, nil
+			}
+		}
+		return workflowssvc.WorkflowTaskResult{}, errors.Join(err, svc.finishWorkflowTask(ctx, store, taskID, "failed", nil, err.Error()))
+	}
+	return workflowssvc.WorkflowTaskResult{ID: taskID, Status: "running", Progress: 10}, nil
+}
+
+const preparedWorkflowTimeout = 5 * time.Minute
+
+// RecoverStalePreparedWorkflowTasks 对预建后超过超时窗口仍未提交成功的 workflow 任务执行失败+退款补偿。
+// 查询在 SQL 中以 NOT EXISTS 排除已有 Comfy Bridge 请求的任务，按 (created_at,id) 游标遍历全部批次，单条失败记录后继续。
+func (svc Service) RecoverStalePreparedWorkflowTasks(ctx context.Context, createdBefore time.Time) (int, error) {
+	recovered := 0
+	var cursor *generationsvc.PreparedWorkflowCursor
+	for {
+		rows, err := generationsvc.ListRecoverablePreparedWorkflowTasks(svc.store, workflowssvc.ActiveComfyBridgeRequestTaskIDsSubquery(svc.store), createdBefore, cursor, 100)
+		if err != nil {
+			return recovered, err
+		}
+		if len(rows) == 0 {
+			break
+		}
+		for i := range rows {
+			row := rows[i]
+			if ctx.Err() != nil {
+				return recovered, ctx.Err()
+			}
+			cursor = &generationsvc.PreparedWorkflowCursor{CreatedAt: row.CreatedAt, ID: row.ID}
+			changed := false
+			txErr := svc.store.Transaction(func(tx *gorm.DB) error {
+				evidence := WorkflowSettlementEvidence{
+					TaskType: row.Type, ModelKey: row.Model, Capability: channelssvc.CapabilityFromTaskType(row.Type),
+					ChannelID: workflowTaskChannelID(row.InputJSON), SubmissionOutcome: "not_submitted",
+					Summary: "工作流提交中断，上游请求未发出，自动退款", RecordedAt: time.Now().UTC().Format(time.RFC3339),
+				}
+				completion, didChange, completeErr := generationsvc.CompletePreparedWorkflowTaskFailedInTx(tx, row.ID, "工作流提交中断，已自动退款", encodeWorkflowEvidence(evidence))
+				if completeErr != nil {
+					return completeErr
+				}
+				if !didChange || completion == nil {
+					return nil
+				}
+				changed = true
+				if completion.BillingOrderID == "" || svc.deps.FinalizeTaskOutcomeInTx == nil {
+					return nil
+				}
+				return svc.deps.FinalizeTaskOutcomeInTx(tx, completion.BillingOrderID, WorkflowBillingOutcome{
+					Status: "failed", Reason: "工作流提交中断，已自动退款", Review: false,
+					ProviderRequestID: completion.ProviderRequestID, Evidence: evidence,
+				})
+			})
+			if txErr != nil {
+				if generationsvc.IsWorkflowTaskStateConflict(txErr) {
+					continue
+				}
+				slog.Warn("recover stale prepared workflow task failed", "task", row.ID, "err", txErr)
+				continue
+			}
+			if changed {
+				recovered++
+			}
+		}
+		if len(rows) < 100 {
+			break
+		}
+	}
+	return recovered, nil
+}
+
+// RunPreparedWorkflowRecovery 周期执行工作流预建中断补偿，跟随 lifecycle ctx 退出。
+func (svc Service) RunPreparedWorkflowRecovery(ctx context.Context) error {
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+	for {
+		if _, err := svc.RecoverStalePreparedWorkflowTasks(ctx, time.Now().Add(-preparedWorkflowTimeout)); err != nil && ctx.Err() == nil {
+			slog.Warn("recover stale prepared workflow tasks failed", "err", err)
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+		}
+	}
+}
+
+// GetWorkflowTask 查询用户工作流任务并刷新 RunningHub/Comfy 状态。
+func (svc Service) GetWorkflowTask(store *gorm.DB, ctx context.Context, user Actor, taskID string) (workflowssvc.WorkflowTaskResult, error) {
+	if mapped, found, mapErr := generationsvc.GetTaskByClientTaskID(store, user.ID, taskID); mapErr != nil {
+		return workflowssvc.WorkflowTaskResult{}, mapErr
+	} else if found && mapped != nil {
+		taskID = mapped.ID
+	}
+	snapshot, found, err := svc.workflowTaskSnapshot(store, user.ID, taskID)
+	if err != nil {
+		return workflowssvc.WorkflowTaskResult{}, err
+	}
+	if !found {
+		return workflowssvc.WorkflowTaskResult{}, workflowssvc.ErrWorkflowTaskNotFound
+	}
+	bridgeRequest, hasBridge, err := workflowsrepository.NewStore(store).GetComfyBridgeRequestByTaskID(taskID)
+	if err != nil {
+		return workflowssvc.WorkflowTaskResult{}, err
+	}
+	if snapshot.result.Status == "failed" {
+		return snapshot.result, nil
+	}
+	if !hasBridge && snapshot.upstreamID != "" && snapshot.result.Status != "succeeded" {
+		if err := svc.refreshRunningHubWorkflowTask(store, ctx, taskID, snapshot); err != nil {
+			return workflowssvc.WorkflowTaskResult{}, err
+		}
+		snapshot, found, err = svc.workflowTaskSnapshot(store, user.ID, taskID)
+		if err != nil {
+			return workflowssvc.WorkflowTaskResult{}, err
+		}
+		if !found {
+			return workflowssvc.WorkflowTaskResult{}, workflowssvc.ErrWorkflowTaskNotFound
+		}
+		if snapshot.result.Status == "failed" || snapshot.result.Status == "succeeded" {
+			return snapshot.result, nil
+		}
+	}
+	if !hasBridge && snapshot.result.Status != "succeeded" && snapshot.upstreamID == "" {
+		if started, parseErr := time.Parse(time.RFC3339, snapshot.createdAt); parseErr == nil && time.Since(started) > workflowssvc.WorkflowTaskTimeout {
+			if err := svc.finishWorkflowTask(ctx, store, taskID, "failed", nil, "工作流任务超过 1 小时仍未完成"); err != nil {
+				return workflowssvc.WorkflowTaskResult{}, err
+			}
+			latest, _, err := svc.workflowTaskSnapshot(store, user.ID, taskID)
+			return latest.result, err
+		}
+	}
+	if snapshot.result.Status == "succeeded" {
+		if hasBridge && len(snapshot.result.URLs) == 0 {
+			if urls, err := workflowResultURLs(bridgeRequest.ResultJSON); err == nil {
+				snapshot.result.URLs = urls
+			}
+		}
+		return snapshot.result, nil
+	}
+	if hasBridge {
+		if _, err := svc.ExpireComfyBridgeRequests(ctx, store, bridgeRequest.BridgeID); err != nil {
+			return workflowssvc.WorkflowTaskResult{}, err
+		}
+		bridgeRequest, err = workflowsrepository.NewStore(store).GetComfyBridgeRequest(bridgeRequest.ID)
+		if err != nil {
+			return workflowssvc.WorkflowTaskResult{}, err
+		}
+		switch bridgeRequest.Status {
+		case "failed":
+			if err := svc.finishWorkflowTask(ctx, store, taskID, "failed", nil, bridgeRequest.Error); err != nil {
+				return workflowssvc.WorkflowTaskResult{}, err
+			}
+		case "succeeded":
+			urls, err := workflowResultURLs(bridgeRequest.ResultJSON)
+			if err != nil {
+				if finishErr := svc.finishWorkflowTaskWithReview(ctx, store, taskID, "failed", nil, "上游已成功但结果无法解析："+err.Error(), true); finishErr != nil {
+					return workflowssvc.WorkflowTaskResult{}, errors.Join(err, finishErr)
+				}
+			} else {
+				if err := svc.finishWorkflowTask(ctx, store, taskID, "completed", urls, ""); err != nil {
+					return workflowssvc.WorkflowTaskResult{}, err
+				}
+			}
+		case "claimed":
+			return workflowssvc.WorkflowTaskResult{ID: taskID, Status: "running", Progress: 30}, nil
+		}
+	}
+	latest, _, err := svc.workflowTaskSnapshot(store, user.ID, taskID)
+	if err == nil && hasBridge && latest.result.Status == "succeeded" && len(latest.result.URLs) == 0 {
+		if urls, parseErr := workflowResultURLs(bridgeRequest.ResultJSON); parseErr == nil {
+			latest.result.URLs = urls
+		}
+	}
+	return latest.result, err
+}
+
+type workflowSnapshot struct {
+	result         workflowssvc.WorkflowTaskResult
+	upstreamID     string
+	billingOrderID string
+	createdAt      string
+	planJSON       string
+	log            LogEntry
+}
+
+func (svc Service) refreshRunningHubWorkflowTask(store *gorm.DB, ctx context.Context, taskID string, snapshot workflowSnapshot) error {
+	if snapshot.upstreamID == "" || snapshot.result.Status == "succeeded" || snapshot.result.Status == "failed" {
+		return nil
+	}
+	channelID := strings.TrimSpace(snapshot.log.ChannelID)
+	if channelID == "" {
+		return nil
+	}
+	if svc.deps.LoadSystemChannels == nil {
+		return nil
+	}
+	channels, err := svc.deps.LoadSystemChannels(store)
+	if err != nil {
+		return err
+	}
+	var channel channelsdto.ChannelRuntime
+	found := false
+	for _, item := range channels {
+		if item.ID == channelID {
+			channel = item
+			found = true
+			break
+		}
+	}
+	if !found || strings.TrimSpace(channel.APIKey) == "" {
+		return nil
+	}
+	urls, done, err := svc.PollRunningHubTask(ctx, channel, snapshot.upstreamID, nil)
+	if err != nil {
+		if errors.Is(err, workflowssvc.ErrRunningHubTaskTerminal) {
+			return svc.finishWorkflowTask(ctx, store, taskID, "failed", nil, err.Error(), nil)
+		}
+		return nil
+	}
+	if !done {
+		return nil
+	}
+	return svc.finishWorkflowTask(ctx, store, taskID, "completed", urls, "", nil)
+}
+
+func (svc Service) workflowTaskSnapshot(store *gorm.DB, userID, taskID string) (workflowSnapshot, bool, error) {
+	record, found, err := generationsvc.GetWorkflowTaskRecordForUser(store, userID, taskID)
+	if err != nil {
+		return workflowSnapshot{}, false, err
+	}
+	if !found || record == nil {
+		return workflowSnapshot{}, false, nil
+	}
+	exec := generationsvc.ParseTaskExecEnvelope(record.InputJSON)
+	urls := workflowURLsFromResultJSON(record.ResultJSON)
+	createdAt := ""
+	if !record.CreatedAt.IsZero() {
+		createdAt = record.CreatedAt.UTC().Format(time.RFC3339Nano)
+	}
+	return workflowSnapshot{
+		result: workflowssvc.WorkflowTaskResult{
+			ID:       record.ID,
+			Status:   workflowssvc.WorkflowPublicStatus(record.Status),
+			Progress: record.Progress,
+			URLs:     urls,
+			Error:    record.Error,
+		},
+		upstreamID:     record.ProviderRequestID,
+		billingOrderID: record.BillingOrderID,
+		createdAt:      createdAt,
+		planJSON:       record.WorkflowPlanJSON,
+		log: LogEntry{
+			UserID:         record.UserID,
+			TraceID:        record.TraceID,
+			RequestID:      record.RequestID,
+			RouteRun:       record.RouteRun,
+			BillingOrderID: record.BillingOrderID,
+			Model:          record.Model,
+			ChannelID:      kernel.FirstNonBlankRaw(exec.ChannelID, exec.UserChannelID),
+			ChannelName:    exec.ChannelName,
+			Capability:     channelssvc.CapabilityFromTaskType(record.Type),
+		},
+	}, true, nil
+}

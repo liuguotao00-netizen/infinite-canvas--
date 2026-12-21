@@ -4,19 +4,15 @@ import { App, Card, Col, Input, Row, Space, Switch, Tag, Typography } from "antd
 import { PlugZap, RefreshCw, Search } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
-import { getRegisteredPlugin } from "@/lib/plugins/plugin-registry";
-import type { PluginField } from "@/lib/plugins/plugin-types";
-import {
-    fetchUserPlugins,
-    setUserPluginEnabled,
-    type UserBackendPlugin,
-    type UserPluginState,
-} from "@/services/api/user-plugins";
-import { usePluginStore } from "@/stores/use-plugin-store";
-import { useUserStore } from "@/stores/use-user-store";
+import { getRegisteredPlugin } from "@/features/plugins";
+import type { PluginField } from "@/shared/types/plugin-types";
+import { type UserPluginState } from "@/shared/api/user-plugins";
+import { fetchUserPlugins, setUserPluginEnabled, type UserBackendPlugin } from "@/shared/api/user-plugins";
+import { usePluginStore } from "@/shared/stores/use-plugin-store";
+import { useUserStore } from "@/shared/stores/use-user-store";
 
 export default function UserPluginsPage() {
-    const token = useUserStore((s) => s.token);
+    const token = useUserStore((s) => s.user?.id ?? "");
     const { message } = App.useApp();
     const [loading, setLoading] = useState(true);
     const [plugins, setPlugins] = useState<UserBackendPlugin[]>([]);
@@ -39,7 +35,7 @@ export default function UserPluginsPage() {
         if (!token) return;
         setLoading(true);
         try {
-            const data = await fetchUserPlugins(token);
+            const data = await fetchUserPlugins();
             const list = data.plugins || [];
             const nextStates = data.states || {};
             setPlugins(list);
@@ -74,7 +70,7 @@ export default function UserPluginsPage() {
         }
         setToggling(plugin.manifest.id);
         try {
-            const next = await setUserPluginEnabled(plugin.manifest.id, enabled, token);
+            const next = await setUserPluginEnabled(plugin.manifest.id, enabled);
             const nextStates = { ...states, [plugin.manifest.id]: next };
             setStates(nextStates);
             const store = usePluginStore.getState();

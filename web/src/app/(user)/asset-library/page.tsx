@@ -1,6 +1,6 @@
 "use client";
 
-import { AssetLibraryPanel } from "@/components/inspiration/asset-library-panel";
+import { AssetLibraryPanel } from "@/features/inspiration";
 
 export default function AssetLibraryPage() {
     return <AssetLibraryPanel />;

@@ -4,6 +4,9 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   plugin-conformance:
     runs-on: ubuntu-latest
@@ -12,8 +15,11 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - name: Official plugin package conformance
-        run: go test -count=1 ./internal/protocol -run 'TestOfficialProtocolPackagesAreSelfContainedDeclarativePlugins|TestPayment'
+          cache: true
+      - name: Official protocol & payment package conformance
+        run: |
+          go test -count=1 ./internal/shared/protocol -run 'TestOfficialProtocolPackagesAreSelfContainedDeclarativePlugins|TestOfficialPayment|TestHasAnyPaymentRPC|TestPaymentRPCBackendCandidates|TestPaymentProviderMethodsValidation'
+      - name: Payment plugin host contract tests
+        run: go test -count=1 ./payment-plugins/...
       - name: Plugin package archive lock
-        shell: pwsh
-        run: ./scripts/verify-plugin-packages-lock.ps1
+        run: python3 scripts/verify-plugin-packages-lock.py

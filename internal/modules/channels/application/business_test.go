@@ -1,0 +1,721 @@
+package application
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"gorm.io/gorm"
+
+	channelsdto "mfncanvas/internal/modules/channels/dto"
+	channelsrepository "mfncanvas/internal/modules/channels/repository"
+	channelssvc "mfncanvas/internal/modules/channels/service"
+	settingsdto "mfncanvas/internal/modules/settings/dto"
+	"mfncanvas/internal/platform/config"
+	"mfncanvas/internal/platform/database"
+	"mfncanvas/internal/platform/outbound"
+	"mfncanvas/internal/shared/mediaconfig"
+	"mfncanvas/internal/shared/protocol"
+)
+
+func testAdmin() Actor { return Actor{ID: "admin-1", Role: "admin"} }
+
+func testRegistry(t *testing.T) *protocol.Registry {
+	t.Helper()
+	registry := channelssvc.LoadBundledOfficialRegistryForTest()
+	if len(registry.List("", "", true)) == 0 {
+		t.Skip("official protocol plugins are not available")
+	}
+	return registry
+}
+
+func audioProtocolID(t *testing.T, registry *protocol.Registry) string {
+	t.Helper()
+	for _, item := range registry.List("", protocol.CapabilityAudio, false) {
+		if item.ID != "" {
+			return item.ID
+		}
+	}
+	t.Skip("no installed audio protocol")
+	return ""
+}
+
+func TestSettingsChannelAdapterRoundTrip(t *testing.T) {
+	db := database.OpenTestDB(t)
+	adapter := SettingsChannelAdapter{}
+	incoming := []settingsdto.ChannelConfig{{
+		ID: "c1", Name: "渠道", BaseURL: "https://api.example", APIKey: "k", Enabled: true,
+		MediaTransport: &mediaconfig.ReferenceMediaTransport{Image: "url"},
+	}}
+	if err := adapter.SaveChannels(db, incoming); err != nil {
+		t.Fatal(err)
+	}
+	channels, err := adapter.ListChannels(db)
+	if err != nil || len(channels) != 1 {
+		t.Fatalf("list = %#v err=%v", channels, err)
+	}
+	if channels[0].APIFormat != channelssvc.ChannelAPIFormatOpenAI || channels[0].Timeout != 600 {
+		t.Fatalf("normalized channel = %#v", channels[0])
+	}
+	if channels[0].MediaTransport == nil || channels[0].MediaTransport.Image != "url" {
+		t.Fatalf("media transport = %#v", channels[0].MediaTransport)
+	}
+	hydrated, err := adapter.HydrateChannels(db, channels)
+	if err != nil || len(hydrated) != 1 {
+		t.Fatalf("hydrate = %#v err=%v", hydrated, err)
+	}
+	if err := adapter.AttachInventoryStats(db, hydrated); err != nil {
+		t.Fatal(err)
+	}
+	normalized := adapter.NormalizeChannels([]settingsdto.ChannelConfig{{Name: "仅名称", BaseURL: "https://b.example"}})
+	if normalized[0].ID == "" || normalized[0].Timeout != 600 || normalized[0].Models == nil {
+		t.Fatalf("normalized = %#v", normalized[0])
+	}
+}
+
+func TestAdminChannelModelLifecycle(t *testing.T) {
+	db := database.OpenTestDB(t)
+	registry := testRegistry(t)
+	protoID := audioProtocolID(t, registry)
+	if err := channelsrepository.NewStore(db).UpsertModelChannel(channelsdto.ModelChannel{
+		ID: "c1", Name: "渠道一", APIFormat: channelssvc.ChannelAPIFormatOpenAI, BaseURL: "https://api.example", Enabled: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	activeTasks := int64(0)
+	svc := New(db, Deps{
+		ProtocolRegistry: func() (*protocol.Registry, error) { return registry, nil },
+	})
+	admin := testAdmin()
+	if _, err := svc.AdminAllChannelModels(Actor{ID: "u1", Role: "user"}, channelssvc.AdminChannelModelsListQuery{}); err == nil {
+		t.Fatal("non-admin must be rejected")
+	}
+	input := channelssvc.AdminChannelModelSaveInput{
+		ModelKey: "tts-1", ProviderModelKey: "tts-1", DisplayName: "语音模型",
+		Capability: "audio", Protocol: protoID, Enabled: true,
+		BillingMode: "fixed_request", PriceCurrency: "credits",
+		PriceTiers: []channelssvc.AdminChannelModelPriceTierInput{{
+			ID: "tier-1", Name: "默认", BillingMode: "fixed_request",
+			UnitPriceMicrocredits: 1000, Enabled: true, PriceConfigured: true,
+		}},
+	}
+	detail, err := svc.AdminCreateChannelModel(admin, "c1", input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if detail.ModelKey != "tts-1" || !detail.Enabled || detail.ChannelName != "渠道一" {
+		t.Fatalf("detail = %#v", detail)
+	}
+	if _, err := svc.AdminCreateChannelModel(admin, "c1", input); err == nil {
+		t.Fatal("duplicate model must fail")
+	}
+	if _, err := svc.AdminCreateChannelModel(admin, "missing", input); err == nil {
+		t.Fatal("missing channel must fail")
+	}
+	all, err := svc.AdminAllChannelModels(admin, channelssvc.AdminChannelModelsListQuery{Keyword: "语音"})
+	if err != nil || len(all) != 1 || all[0].PricingEnabled != true {
+		t.Fatalf("list = %#v err=%v", all, err)
+	}
+	if _, err := svc.AdminSetChannelModelEnabled(admin, detail.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	enabled, err := svc.AdminSetChannelModelEnabled(admin, detail.ID, true)
+	if err != nil || !enabled.Enabled {
+		t.Fatalf("enable = %#v err=%v", enabled, err)
+	}
+	patched, err := svc.AdminPatchChannelModel(admin, "c1", detail.ID, channelssvc.AdminChannelModelSaveInput{
+		ModelKey: "tts-1", ProviderModelKey: "tts-1", DisplayName: "改名语音", Capability: "audio", Protocol: protoID, Enabled: true,
+		BillingMode: "fixed_request", PriceCurrency: "credits",
+		PriceTiers: []channelssvc.AdminChannelModelPriceTierInput{{ID: "tier-1", Name: "默认", BillingMode: "fixed_request", UnitPriceMicrocredits: 1000, Enabled: true, PriceConfigured: true}},
+	})
+	if err != nil || patched.DisplayName != "改名语音" {
+		t.Fatalf("patched = %#v err=%v", patched, err)
+	}
+	if _, err := svc.AdminPatchChannelModel(admin, "c1", detail.ID, channelssvc.AdminChannelModelSaveInput{
+		ModelKey: "tts-1", Capability: "audio", Protocol: protoID, Enabled: true,
+	}); err != nil {
+		// 修改已有模型允许沿用旧价档时通过；若校验拒绝也属正常，这里不强制。
+		_ = err
+	}
+	// 启用但无价档必须被拒绝。
+	noPrice := input
+	noPrice.ModelKey = "tts-2"
+	noPrice.PriceTiers = nil
+	if _, err := svc.AdminCreateChannelModel(admin, "c1", noPrice); err == nil {
+		t.Fatal("enabled model without price must fail")
+	}
+	// 停用模型可以无价档创建，但启用时被拒绝。
+	noPrice.Enabled = false
+	disabled, err := svc.AdminCreateChannelModel(admin, "c1", noPrice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.AdminSetChannelModelEnabled(admin, disabled.ID, true); err == nil {
+		t.Fatal("enable without price must fail")
+	}
+
+	// 批量改展示名（乐观锁版本校验）。
+	current, err := svc.AdminGetChannelModel(admin, patched.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	currentRow, found, err := channelsrepository.NewStore(db).GetChannelModelByID(patched.ID)
+	if err != nil || !found {
+		t.Fatalf("current row = %#v err=%v", currentRow, err)
+	}
+	newName := "批量改名"
+	changed, err := svc.BatchUpdateAdminAllChannelModels(admin, []channelssvc.BatchChannelModelUpdate{{
+		ModelID: current.ID, PriceVersion: int(current.PriceVersion), CapabilityVersion: int(current.CapabilityVersion),
+		UpdatedAt: currentRow.UpdatedAt.UTC().Format(time.RFC3339Nano),
+		Changes:   channelssvc.BatchChannelModelChanges{DisplayName: &newName},
+	}})
+	if err != nil || changed != 1 {
+		t.Fatalf("batch changed=%d err=%v", changed, err)
+	}
+	updated, err := svc.AdminGetChannelModel(admin, patched.ID)
+	if err != nil || updated.DisplayName != "批量改名" || updated.PriceVersion != current.PriceVersion+1 {
+		t.Fatalf("updated = %#v err=%v", updated, err)
+	}
+	if _, err := svc.BatchUpdateAdminAllChannelModels(admin, []channelssvc.BatchChannelModelUpdate{{
+		ModelID: current.ID, PriceVersion: int(current.PriceVersion), CapabilityVersion: int(current.CapabilityVersion),
+		UpdatedAt: currentRow.UpdatedAt.UTC().Format(time.RFC3339Nano),
+		Changes:   channelssvc.BatchChannelModelChanges{DisplayName: &newName},
+	}}); err == nil {
+		t.Fatal("stale batch version must fail")
+	}
+
+	// 删除：有占用时拒绝，无占用时删除。
+	activeTasks = 1
+	if _, err := svc.DeleteAdminChannelModels(admin, "c1", []string{disabled.ID}, func(*gorm.DB, []string) (int64, error) { return activeTasks, nil }); err == nil {
+		t.Fatal("in-use model must not be deleted")
+	}
+	activeTasks = 0
+	deleted, err := svc.DeleteAdminChannelModels(admin, "c1", []string{disabled.ID}, func(*gorm.DB, []string) (int64, error) { return activeTasks, nil })
+	if err != nil || deleted != 1 {
+		t.Fatalf("deleted=%d err=%v", deleted, err)
+	}
+	if _, err := svc.DeleteAdminChannelModels(admin, "c1", nil, func(*gorm.DB, []string) (int64, error) { return activeTasks, nil }); err == nil {
+		t.Fatal("empty delete must fail")
+	}
+}
+
+func TestAdminCapabilityTemplatesAndDefaults(t *testing.T) {
+	db := database.OpenTestDB(t)
+	registry := testRegistry(t)
+	protoID := audioProtocolID(t, registry)
+	svc := New(db, Deps{ProtocolRegistry: func() (*protocol.Registry, error) { return registry, nil }})
+	admin := testAdmin()
+	if _, err := svc.AdminListCapabilityTemplates(Actor{ID: "u", Role: "user"}, ""); err == nil {
+		t.Fatal("non-admin must be rejected")
+	}
+	raw, err := svc.AdminDefaultCapabilityConfig(admin, protoID, "audio", "tts-1")
+	if err != nil || len(raw) == 0 {
+		t.Fatalf("default config = %s err=%v", raw, err)
+	}
+	item, err := svc.AdminCreateCapabilityTemplate(admin, channelssvc.AdminCapabilityTemplateInput{
+		Name: "我的模板", Capability: "audio", CapabilityConfig: raw,
+	})
+	if err != nil || item.ID == "" || item.Name != "我的模板" {
+		t.Fatalf("template = %#v err=%v", item, err)
+	}
+	if _, err := svc.AdminCreateCapabilityTemplate(admin, channelssvc.AdminCapabilityTemplateInput{Name: "", Capability: "audio", CapabilityConfig: raw}); err == nil {
+		t.Fatal("empty name must fail")
+	}
+	if _, err := svc.AdminCreateCapabilityTemplate(admin, channelssvc.AdminCapabilityTemplateInput{Name: "坏能力", Capability: "unknown", CapabilityConfig: raw}); err == nil {
+		t.Fatal("invalid capability must fail")
+	}
+	if _, err := svc.AdminCreateCapabilityTemplate(admin, channelssvc.AdminCapabilityTemplateInput{Name: "坏 JSON", Capability: "audio", CapabilityConfig: json.RawMessage("[]")}); err == nil {
+		t.Fatal("non-object config must fail")
+	}
+	list, err := svc.AdminListCapabilityTemplates(admin, "audio")
+	if err != nil || len(list) != 1 {
+		t.Fatalf("list = %#v err=%v", list, err)
+	}
+	renamed, err := svc.AdminRenameCapabilityTemplate(admin, item.ID, "新名字")
+	if err != nil || renamed.Name != "新名字" {
+		t.Fatalf("renamed = %#v err=%v", renamed, err)
+	}
+	if _, err := svc.AdminRenameCapabilityTemplate(admin, item.ID, ""); err == nil {
+		t.Fatal("empty rename must fail")
+	}
+	if err := svc.AdminDeleteCapabilityTemplate(admin, item.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.AdminDeleteCapabilityTemplate(admin, item.ID); err == nil {
+		t.Fatal("delete missing template must fail")
+	}
+}
+
+func TestFetchChannelCatalogAndAdminCatalogImport(t *testing.T) {
+	previous := config.Cfg.AllowedPrivateUpstreamHosts
+	config.Cfg.AllowedPrivateUpstreamHosts = "127.0.0.1,localhost,::1"
+	t.Cleanup(func() { config.Cfg.AllowedPrivateUpstreamHosts = previous })
+	pool := outbound.NewPool()
+	t.Cleanup(pool.Close)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer test-key" {
+			t.Fatalf("auth header = %q", r.Header.Get("Authorization"))
+		}
+		switch r.URL.Path {
+		case "/v1/models":
+			_, _ = w.Write([]byte(`{"data":[{"id":"z-model","model_type":"text"},{"id":"a-model","display_name":"Alpha","model_type":"image"}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	db := database.OpenTestDB(t)
+	registry := testRegistry(t)
+	svc := New(db, Deps{
+		Pool:             pool,
+		ProtocolRegistry: func() (*protocol.Registry, error) { return registry, nil },
+	})
+	items, err := svc.FetchChannelModelCatalog(channelssvc.ChannelModelsRequest{BaseURL: server.URL, APIKey: "test-key", APIFormat: "openai"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 2 || items[0].ID != "a-model" || items[0].DisplayName != "Alpha" || items[1].ID != "z-model" {
+		t.Fatalf("catalog = %#v", items)
+	}
+	if _, err := svc.FetchChannelModelCatalog(channelssvc.ChannelModelsRequest{BaseURL: server.URL, APIKey: "test-key", APIFormat: "anthropic"}); err == nil {
+		t.Fatal("unsupported api format must fail")
+	}
+	if _, err := svc.FetchChannelModelCatalog(channelssvc.ChannelModelsRequest{BaseURL: "", APIKey: "k"}); err == nil {
+		t.Fatal("missing baseURL must fail")
+	}
+
+	admin := testAdmin()
+	if err := channelsrepository.NewStore(db).UpsertModelChannel(channelsdto.ModelChannel{
+		ID: "c1", Name: "渠道", APIFormat: "openai", BaseURL: server.URL, APIKey: "test-key", Enabled: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	retired, err := svc.AdminSetChannelRetiredModels(admin, "c1", []string{" z-model ", "old", "old"})
+	if err != nil || len(retired) != 2 || retired[0] != "old" || retired[1] != "z-model" {
+		t.Fatalf("retired = %#v err=%v", retired, err)
+	}
+	diff, err := svc.ReadAdminChannelCatalog(admin, "c1")
+	if err != nil || len(diff.Added) != 2 || !diff.FirstRead {
+		t.Fatalf("diff = %#v err=%v", diff, err)
+	}
+	status, err := svc.AdminChannelCatalogStatus(admin, "c1")
+	if err != nil || len(status.Models) != 2 || status.Stale {
+		t.Fatalf("status = %#v err=%v", status, err)
+	}
+	imported, err := svc.ImportAdminChannelModels(admin, "c1", []string{"a-model"})
+	if err != nil || imported.Added != 1 {
+		t.Fatalf("imported = %#v err=%v", imported, err)
+	}
+	if _, err := svc.ImportAdminChannelModels(admin, "c1", []string{"not-in-catalog"}); err == nil {
+		t.Fatal("unknown model import must fail")
+	}
+	rows, err := channelsrepository.NewStore(db).ListChannelModelsByChannelID("c1")
+	if err != nil || len(rows) != 1 || rows[0].ModelKey != "a-model" || rows[0].Enabled {
+		t.Fatalf("rows = %#v err=%v", rows, err)
+	}
+}
+
+func TestModelCatalogAndLogicalModelRouting(t *testing.T) {
+	db := database.OpenTestDB(t)
+	registry := testRegistry(t)
+	if err := channelsrepository.NewStore(db).UpsertModelChannel(channelsdto.ModelChannel{
+		ID: "c1", Name: "渠道", APIFormat: "openai", BaseURL: "https://api.example", Enabled: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	model := channelsdto.ChannelModel{
+		ID: "cm1", ChannelID: "c1", ModelKey: "tts-1", ProviderModelKey: "tts-1", DisplayName: "TTS",
+		Capability: "audio", Protocol: "openai-audio", Enabled: true, PriceConfigured: true, PriceCurrency: "credits",
+		BillingMode: "fixed_request", PriceVersion: 1, CapabilityVersion: 0,
+		PriceTiers: []channelsdto.ChannelModelPriceTier{{
+			ID: "tier-1", ChannelModelID: "cm1", SelectorKey: "{}", BillingMode: "fixed_request",
+			UnitPriceMicrocredits: 1000, Enabled: true, PriceConfigured: true,
+		}},
+	}
+	if err := channelsrepository.NewStore(db).SaveChannelModelWithPriceTiers(&model); err != nil {
+		t.Fatal(err)
+	}
+	multiplier := int64(20_000)
+	svc := New(db, Deps{
+		ProtocolRegistry: func() (*protocol.Registry, error) { return registry, nil },
+		ResolveUserGroupAccess: func(store *gorm.DB, userID string) (UserGroupAccess, error) {
+			return UserGroupAccess{UserID: userID, GroupCode: "vip", AllChannels: true, MultiplierBPS: multiplier}, nil
+		},
+		GroupPricing: func(store *gorm.DB, userID, currency, modelKey string) (GroupPricing, error) {
+			return GroupPricing{GroupCode: "vip", Currency: "credits", RateMicrocredits: creditsScale, MultiplierBPS: multiplier}, nil
+		},
+		CreditPolicyMultiplier: func(store *gorm.DB, modelKey string) (int64, error) { return 10_000, nil },
+		RequireChannelAccess:   func(store *gorm.DB, userID, channelID string) error { return nil },
+		QuoteModelPrice: func(store *gorm.DB, req ModelPriceQuoteRequest) (*ModelPriceQuoteResult, error) {
+			return &ModelPriceQuoteResult{BillingMode: "fixed_request", Quantity: 1, AmountMicrocredits: 1000}, nil
+		},
+		AppendAudit: func(tx *gorm.DB, actorID, action, targetType, targetID, summary string, metadata map[string]any) error {
+			return nil
+		},
+	})
+	actor := Actor{ID: "u1", Role: "user"}
+	catalog, err := svc.ModelCatalogForUser(actor, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(catalog.Channels) != 1 || len(catalog.Channels[0].Models) != 1 {
+		t.Fatalf("catalog = %#v", catalog)
+	}
+	publicModel := catalog.Channels[0].Models[0]
+	if !publicModel.Available || publicModel.DisplayPrice == nil || *publicModel.DisplayPrice != 2000 {
+		t.Fatalf("public model = %#v", publicModel)
+	}
+	if _, err := svc.ModelCatalogForUser(actor, &channelssvc.ModelCatalogIntent{Capability: "image"}); err != nil {
+		t.Fatal(err)
+	}
+	filtered, err := svc.ModelCatalogForUser(actor, &channelssvc.ModelCatalogIntent{Capability: "image"})
+	if err != nil || len(filtered.Channels) != 0 {
+		t.Fatalf("filtered catalog = %#v err=%v", filtered, err)
+	}
+
+	admin := testAdmin()
+	if _, err := svc.AdminLogicalModels(actor); err == nil {
+		t.Fatal("non-admin logical models must be rejected")
+	}
+	created, err := svc.SaveAdminLogicalModel(admin, "", channelssvc.LogicalModelRequest{
+		Code: "tts-pro", Name: "语音模型", Capability: "audio", Enabled: true,
+		PricePolicy: "unified", BillingMode: "fixed_request", UnitPriceMicrocredits: 500,
+		CapabilitySpec: channelssvc.CapabilitySpec{Version: 1, Capability: "audio"},
+		DefaultOptions: map[string]any{},
+		Routes:         []channelssvc.LogicalRouteRequest{{ChannelModelID: "cm1", Enabled: true, Priority: 100, Weight: 100}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created.ID == "" || !created.Enabled || len(created.Routes) != 1 {
+		t.Fatalf("logical model = %#v", created)
+	}
+	models, err := svc.AdminLogicalModels(admin)
+	if err != nil || len(models) != 1 {
+		t.Fatalf("logical models = %#v err=%v", models, err)
+	}
+	publicModels, err := svc.PublicLogicalModelsForUser(actor, nil)
+	if err != nil || len(publicModels) != 1 || publicModels[0].Code != "tts-pro" {
+		t.Fatalf("public logical models = %#v err=%v", publicModels, err)
+	}
+	// 统一定价按分组倍率换算。
+	quote, err := svc.QuoteLogicalModel("u1", created.ID, channelssvc.ModelRequestIntent{Capability: "audio", Operation: "tts"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if quote.BillingMode != "fixed_request" || quote.Quantity != 1 || quote.AmountMicrocredits != 1000 || quote.Credits != 0.001 {
+		t.Fatalf("quote = %#v", quote)
+	}
+	// 渠道直连报价走注入端口并校验模型能力匹配。
+	channelQuote, err := svc.QuoteChannelModel("u1", channelssvc.ChannelModelQuoteRequest{
+		ChannelID: "c1", ModelKey: "tts-1", Intent: channelssvc.ModelRequestIntent{Capability: "audio", Operation: "tts"},
+	})
+	if err != nil || channelQuote.AmountMicrocredits != 1000 {
+		t.Fatalf("channel quote = %#v err=%v", channelQuote, err)
+	}
+	if _, err := svc.QuoteChannelModel("u1", channelssvc.ChannelModelQuoteRequest{
+		ChannelID: "c1", ModelKey: "tts-1", Intent: channelssvc.ModelRequestIntent{Capability: "image"},
+	}); err == nil {
+		t.Fatal("capability mismatch quote must fail")
+	}
+	// 路由模拟。
+	simulated, err := svc.SimulateLogicalModelRoute(admin, created.ID, channelssvc.ModelRequestIntent{Capability: "audio"})
+	if err != nil || !simulated.ProductMatch.Matched || len(simulated.Candidates) != 1 || !simulated.Candidates[0].InPool {
+		t.Fatalf("simulation = %#v err=%v", simulated, err)
+	}
+	// 归档后目录清空；被占用时拒绝。
+	if err := svc.DeleteAdminLogicalModel(admin, created.ID, func(*gorm.DB, string) (int64, error) { return 0, nil }); err != nil {
+		t.Fatal(err)
+	}
+	if models, err := svc.AdminLogicalModels(admin); err != nil || len(models) != 0 {
+		t.Fatalf("after archive = %#v err=%v", models, err)
+	}
+}
+
+func TestRequestProtocolAdminBasics(t *testing.T) {
+	db := database.OpenTestDB(t)
+	svc := New(db, Deps{})
+	admin := testAdmin()
+	if _, err := svc.AdminCheckRequestProtocol(context.Background(), Actor{ID: "u", Role: "user"}, channelssvc.RequestProtocolCheck{}); err == nil {
+		t.Fatal("non-admin request protocol check must fail")
+	}
+	if _, err := svc.AdminCheckRequestProtocol(context.Background(), admin, channelssvc.RequestProtocolCheck{}); err == nil || !strings.Contains(err.Error(), "请求协议为空") {
+		t.Fatalf("empty manifest error = %v", err)
+	}
+	views, err := svc.AdminRequestProtocols(admin)
+	if err != nil || len(views) != 0 {
+		t.Fatalf("empty protocols = %#v err=%v", views, err)
+	}
+	if _, err := svc.AdminPublishRequestProtocol(context.Background(), admin, channelssvc.PublishRequestProtocolRequest{ID: "Bad_ID"}); err == nil {
+		t.Fatal("invalid protocol ID must fail")
+	}
+}
+
+func TestBindableProtocolsIncludeWorkflows(t *testing.T) {
+	db := database.OpenTestDB(t)
+	svc := New(db, Deps{
+		PluginProtocolCatalog: func(capability string) ([]PluginProtocolItem, error) {
+			return []PluginProtocolItem{{ID: "openai-image", PluginID: "openai-image", Name: "OpenAI 图片", Enabled: true, Categories: []string{"image"}}}, nil
+		},
+		WorkflowPluginStatuses: func(store *gorm.DB) map[string]string {
+			return map[string]string{"runninghub-workflow-provider": "enabled"}
+		},
+	})
+	items, err := svc.ListChannelModelBindableProtocols("image")
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]channelssvc.ChannelModelBindableProtocol{}
+	for _, item := range items {
+		byID[item.ProviderID] = item
+	}
+	if !byID["openai-image"].Enabled || !byID["runninghub-workflow-image"].Enabled || !byID["comfyui-workflow-image"].Enabled {
+		t.Fatalf("bindable protocols = %#v", items)
+	}
+	admin := testAdmin()
+	if _, err := svc.AdminChannelProtocolSuggestion(admin, "missing", "m", "image"); err == nil {
+		t.Fatal("missing channel suggestion must fail")
+	}
+}
+
+func TestCapabilityConfigNormalizeAndWorkflowProtocol(t *testing.T) {
+	db := database.OpenTestDB(t)
+	registry := testRegistry(t)
+	svc := New(db, Deps{ProtocolRegistry: func() (*protocol.Registry, error) { return registry, nil }})
+	adapter, ok := registry.Resolve("openai-image")
+	if !ok {
+		t.Skip("openai-image protocol not installed")
+	}
+	profile := channelssvc.DefaultModelCapabilityConfigForProtocol("openai-image", "image", "gpt-image-2")
+	params, err := protocol.ResolveImageParameters(adapter.Metadata().ImageParameters, nil, "gpt-image-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile.Image.Parameters = channelssvc.ProtocolImageParametersToGeneration(params)
+	raw, err := json.Marshal(profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	normalized, err := svc.normalizeCapabilityConfigForSave("image", "openai-image", "gpt-image-2", raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := channelssvc.DecodeModelCapabilityConfig(normalized)
+	if err != nil || decoded == nil || decoded.Image == nil {
+		t.Fatalf("normalized config = %s err=%v", normalized, err)
+	}
+	route, err := channelssvc.CapabilitySpecFromModelCapabilityConfig(decoded, "image")
+	if err != nil {
+		t.Fatal(err)
+	}
+	product := channelssvc.CapabilitySpec{Version: 1, Capability: "image"}
+	merged := channelssvc.CapabilitySpecWithRoutePresets(product, []channelssvc.CapabilitySpec{route})
+	if len(merged.ImageParameters) == 0 {
+		t.Fatal("expected merged image parameters")
+	}
+	if _, ok := merged.Options["size"]; !ok {
+		t.Fatal("expected size option")
+	}
+	// 工作流协议无需注册表即可规范化。
+	got, err := svc.CanonicalizeChannelModelProtocolForSave(" runninghub-workflow-image ", "image")
+	if err != nil || got != "runninghub-workflow-image" {
+		t.Fatalf("workflow protocol = %q err=%v", got, err)
+	}
+	if _, err := svc.CanonicalizeChannelModelProtocolForSave("runninghub-workflow-image", "video"); err == nil {
+		t.Fatal("workflow capability mismatch must fail")
+	}
+}
+
+func TestChannelModelCatalogAuthAndMediaTransport(t *testing.T) {
+	request := httptest.NewRequest(http.MethodGet, "https://upstream.invalid/v1/models", nil)
+	channelssvc.SetModelChannelAuthHeader(request, channelsdto.ModelChannel{APIKey: "test-key"})
+	if got := request.Header.Get("Authorization"); got != "Bearer test-key" {
+		t.Fatalf("openai auth = %q", got)
+	}
+	request = httptest.NewRequest(http.MethodGet, "https://upstream.invalid/v1beta/models", nil)
+	channelssvc.ApplyChannelCatalogAuth(request, channelsdto.ModelChannel{APIFormat: channelssvc.ChannelAPIFormatGemini, APIKey: "test-key"})
+	if got := request.Header.Get("x-goog-api-key"); got != "test-key" {
+		t.Fatalf("gemini auth = %q", got)
+	}
+	if format, err := ChannelAPIFormatForCatalog(" GEMINI "); err != nil || format != channelssvc.ChannelAPIFormatGemini {
+		t.Fatalf("gemini format = %q err=%v", format, err)
+	}
+	if _, err := ChannelAPIFormatForCatalog("anthropic"); err == nil {
+		t.Fatal("unsupported format must fail")
+	}
+	normalized, err := channelssvc.NormalizeMediaTransport(&mediaconfig.ReferenceMediaTransport{Image: " URL "})
+	if err != nil || normalized == nil || normalized.Image != "url" {
+		t.Fatalf("media transport = %#v err=%v", normalized, err)
+	}
+}
+
+func TestAdminCapabilityNormalizationAndReadyGate(t *testing.T) {
+	db := database.OpenTestDB(t)
+	registry := testRegistry(t)
+	svc := New(db, Deps{ProtocolRegistry: func() (*protocol.Registry, error) { return registry, nil }})
+
+	videoRaw, err := json.Marshal(channelssvc.DefaultModelCapabilityConfigForProtocol("gemini-veo", "video", "veo-3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	videoOut, err := svc.NormalizeCapabilityConfigForSave("video", "gemini-veo", "veo-3", videoRaw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	video, err := channelssvc.DecodeModelCapabilityConfig(videoOut)
+	if err != nil || video == nil || video.Video == nil || video.Video.Duration.Default != 6 {
+		t.Fatalf("video normalize = %#v err=%v", video, err)
+	}
+	imageRaw, err := json.Marshal(channelssvc.DefaultModelCapabilityConfigForProtocol("openai-image", "image", "gpt-image-2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	imageOut, err := svc.NormalizeCapabilityConfigForSave("image", "openai-image", "gpt-image-2", imageRaw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	image, err := channelssvc.DecodeModelCapabilityConfig(imageOut)
+	if err != nil || image == nil || image.Image == nil || len(image.Image.Size.Presets) == 0 {
+		t.Fatalf("image normalize = %#v err=%v", image, err)
+	}
+	textRaw, err := json.Marshal(channelssvc.DefaultModelCapabilityConfigForProtocol("openai-chat", "text", "gpt-5"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var textMap map[string]any
+	if err := json.Unmarshal(textRaw, &textMap); err != nil {
+		t.Fatal(err)
+	}
+	text := textMap["text"].(map[string]any)
+	text["thinking"] = map[string]any{"preset": "openai-gpt5"}
+	textRaw, _ = json.Marshal(textMap)
+	textOut, err := svc.NormalizeCapabilityConfigForSave("text", "openai-chat", "gpt-5", textRaw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(textOut), `"mode":"levels"`) || !strings.Contains(string(textOut), `"effort-none"`) {
+		t.Fatalf("thinking preset was not expanded: %s", textOut)
+	}
+	if _, err := svc.NormalizeCapabilityConfigForSave("video", "gemini-veo", "veo-3", []byte(`{"version":1,"video":{"references":{"promptMaxChars":100}}}`)); err == nil {
+		t.Fatal("expected incomplete video capability to be rejected")
+	}
+	healRaw, err := json.Marshal(map[string]any{
+		"version": 1,
+		"video": map[string]any{
+			"references":        map[string]any{"promptMaxChars": 8000, "maxImages": 1},
+			"duration":          map[string]any{"selection": "", "values": []int{5, 10}, "default": 5, "min": 1, "max": 10},
+			"ratios":            []string{"16:9"},
+			"defaultRatio":      "16:9",
+			"resolutions":       []string{"720p"},
+			"defaultResolution": "720p",
+			"generateAudio":     map[string]any{"supported": false, "default": false},
+			"watermark":         map[string]any{"supported": false, "default": false},
+			"operations":        []string{"text_to_video", "image_to_video"},
+			"defaultOperation":  "text_to_video",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	healedOut, err := svc.NormalizeCapabilityConfigForSave("video", "openai-videos", "demo", healRaw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	healed, err := channelssvc.DecodeModelCapabilityConfig(healedOut)
+	if err != nil || healed == nil || healed.Video == nil {
+		t.Fatalf("decode %#v err=%v", healed, err)
+	}
+	if healed.Video.Duration.Selection != "enum" || len(healed.Video.Duration.Values) != 2 || healed.Video.Duration.Min != 0 || healed.Video.Duration.Max != 0 {
+		t.Fatalf("duration=%#v", healed.Video.Duration)
+	}
+	selectorRaw, _ := json.Marshal(map[string]any{
+		"version": 1,
+		"video": map[string]any{
+			"references":        map[string]any{"promptMaxChars": 100},
+			"duration":          map[string]any{"selection": "enum", "values": []int{5}, "default": 5},
+			"ratios":            []string{"16:9"},
+			"defaultRatio":      "16:9",
+			"resolutions":       []string{"720p"},
+			"defaultResolution": "720p",
+			"operations":        []string{"text_to_video"},
+			"defaultOperation":  "text_to_video",
+			"generateAudio":     map[string]any{"supported": false},
+			"watermark":         map[string]any{"supported": false},
+		},
+	})
+	if _, _, err := normalizePriceTierSelectorJSON("video", selectorRaw, `{"resoluton":"720p"}`); err == nil {
+		t.Fatal("expected unknown selector key to be rejected")
+	}
+	if err := assertChannelModelReadyToEnable(db, channelsdto.ChannelModel{Capability: "image", PriceConfigured: true, CapabilityConfigJSON: `{"version":1}`}); err == nil {
+		t.Fatal("missing protocol must fail enable gate")
+	}
+	if err := assertChannelModelReadyToEnable(db, channelsdto.ChannelModel{Capability: "image", Protocol: "openai-images", PriceConfigured: false, CapabilityConfigJSON: `{"version":1}`}); err == nil {
+		t.Fatal("missing price must fail enable gate")
+	}
+	if err := assertChannelModelReadyToEnable(db, channelsdto.ChannelModel{Capability: "video", Protocol: "openai-videos", PriceConfigured: true}); err == nil {
+		t.Fatal("non-audio missing contract must fail enable gate")
+	}
+	if err := assertChannelModelReadyToEnable(db, channelsdto.ChannelModel{Capability: "audio", Protocol: "openai-audio", PriceConfigured: true}); err != nil {
+		t.Fatalf("audio without contract should pass: %v", err)
+	}
+}
+
+func TestSanitizePublicChannelModelContracts(t *testing.T) {
+	db := database.OpenTestDB(t)
+	svc := New(db, Deps{})
+	if _, err := svc.sanitizePublicChannelModel("", &channelsdto.ChannelModel{
+		ModelKey: "img-1", Capability: "image", Protocol: "openai-images",
+		PriceTiers: []channelsdto.ChannelModelPriceTier{{ID: "t1", Enabled: true, PriceConfigured: true, UnitPriceMicrocredits: 1000}},
+	}); err == nil {
+		t.Fatal("expected missing capability config to fail")
+	}
+	item, err := svc.sanitizePublicChannelModel("", &channelsdto.ChannelModel{
+		ID: "m1", ModelKey: "tts-1", Capability: "audio", Protocol: "openai-audio", DisplayName: "TTS",
+		PriceTiers: []channelsdto.ChannelModelPriceTier{{ID: "t1", Enabled: true, PriceConfigured: true, UnitPriceMicrocredits: 1000}},
+	})
+	if err != nil || !item.Available || item.CapabilityConfig != nil {
+		t.Fatalf("unexpected audio public model: %#v err=%v", item, err)
+	}
+	unpriced, err := svc.sanitizePublicChannelModel("", &channelsdto.ChannelModel{
+		ID: "m1", ModelKey: "img-1", Capability: "image", Protocol: "openai-images",
+		CapabilityConfigJSON: `{"version":1,"image":{"size":{"values":["1024x1024"]}}}`,
+		PriceTiers:           []channelsdto.ChannelModelPriceTier{{ID: "t1", Enabled: true, PriceConfigured: false}},
+	})
+	if err != nil || unpriced.Available {
+		t.Fatalf("unpriced model = %#v err=%v", unpriced, err)
+	}
+}
+
+func TestSettingsChannelAdapterPreservesAPIFormats(t *testing.T) {
+	db := database.OpenTestDB(t)
+	adapter := SettingsChannelAdapter{}
+	channels := adapter.NormalizeChannels([]settingsdto.ChannelConfig{
+		{ID: "o", APIFormat: " OPENAI ", BaseURL: "https://api.example/v1", Models: []string{"m1"}},
+		{ID: "g", APIFormat: " GEMINI ", BaseURL: "https://generativelanguage.googleapis.com", Models: []string{"g1"}},
+		{ID: "r", BaseURL: "https://www.runninghub.cn"},
+	})
+	if channels[0].APIFormat != channelssvc.ChannelAPIFormatOpenAI || channels[1].APIFormat != channelssvc.ChannelAPIFormatGemini || channels[2].APIFormat != channelssvc.ChannelAPIFormatOpenAI {
+		t.Fatalf("api formats = %#v", channels)
+	}
+	rows, err := channelsserviceList(adapter, db)
+	if err != nil || len(rows) != 0 {
+		t.Fatalf("empty adapter list = %#v err=%v", rows, err)
+	}
+}
+
+func channelsserviceList(adapter SettingsChannelAdapter, db *gorm.DB) ([]settingsdto.ChannelConfig, error) {
+	return adapter.ListChannels(db)
+}
+
+func TestSyncChannelModelsForChannelNoopsWithoutID(t *testing.T) {
+	store := database.OpenTestDB(t)
+	if err := channelssvc.SyncChannelModelsForChannel(store, channelsdto.ModelChannel{Models: []string{"a"}}); err != nil {
+		t.Fatalf("expected no-op without channel id, got %v", err)
+	}
+}

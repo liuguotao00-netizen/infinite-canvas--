@@ -1,15 +1,17 @@
 package main
 
 import (
-	"net/http"
 	"os"
 	"time"
 
+	"mfncanvas/internal/platform/outbound"
 	paymentplugins "mfncanvas/payment-plugins"
 )
 
 func main() {
-	provider := paymentplugins.NewWeChatProvider(&http.Client{Timeout: 25 * time.Second}, "https://api.mch.weixin.qq.com")
+	pool := outbound.NewPool()
+	defer pool.Close()
+	provider := paymentplugins.NewWeChatProvider(pool.OutboundHTTPClient(25*time.Second), "https://api.mch.weixin.qq.com")
 	if err := paymentplugins.RunRPC(provider, os.Stdin, os.Stdout); err != nil {
 		os.Exit(1)
 	}

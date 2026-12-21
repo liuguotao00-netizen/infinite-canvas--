@@ -1,0 +1,81 @@
+import type { CanvasStorageDocument } from "@/shared/types/canvas-storage";
+import type { PluginInstallation } from "@/shared/types/plugin-types";
+import type { Asset, NewAsset } from "@/shared/types/asset";
+import type { CanvasAssistantSession, CanvasConnection, CanvasNodeData, CanvasProject, CanvasProjectSaveStatus } from "@/shared/types/canvas";
+
+/**
+ * 跨层状态端口（显式注入）：
+ * services 层只依赖这里的窄接口，不直接 import zustand store，也不再有全局 bridge 注册表。
+ * 组合根（features/runtime）负责把真实 store 适配器注入到各运行时服务。
+ */
+export type CanvasGenerationPersistenceAttempt = {
+    previousNodes?: CanvasNodeData[];
+    nodes?: CanvasNodeData[];
+    previousConnections?: CanvasConnection[];
+    connections?: CanvasConnection[];
+    previousChatSessions?: CanvasAssistantSession[];
+    chatSessions?: CanvasAssistantSession[];
+    previousActiveChatId?: string | null;
+    activeChatId?: string | null;
+};
+
+export type CanvasStorageLockOptions = {
+    requireCrossRealmLock?: boolean;
+};
+
+export type CanvasStatePort = {
+    getProjects(): CanvasProject[];
+    setProjects(projects: CanvasProject[]): void;
+    updateProjects(updater: (projects: CanvasProject[]) => CanvasProject[]): void;
+    setSaveStatus(id: string, status: CanvasProjectSaveStatus, detail?: string): void;
+    subscribe(listener: (projects: CanvasProject[]) => void): () => void;
+    flushPersistence(): Promise<void>;
+    withPersistenceLock<T>(scope: string, operation: () => Promise<T>, options?: CanvasStorageLockOptions): Promise<T>;
+    getActiveScope(): string;
+    canvasStoreStorageRevision(scope: string): number;
+    readCanvasStorageDocument(scope: string): Promise<CanvasStorageDocument>;
+    writeCanvasStorageDocument(scope: string, document: CanvasStorageDocument): Promise<void>;
+    commitPendingCanvasStorePersistenceLocked(scope: string): Promise<CanvasStorageDocument | undefined>;
+    pendingCanvasStorePersistence(scope: string): boolean;
+    rebasePendingCanvasStorePersistenceAfterGenerationCommitLocked(scope: string, committed: CanvasStorageDocument): void;
+    withCanvasStorePersistenceSuppressed<T>(operation: () => T): T;
+    registerCanvasGenerationPersistenceAttempt(
+        scope: string,
+        projectId: string,
+        effectKey: string,
+        attempt: CanvasGenerationPersistenceAttempt,
+    ): () => void;
+    reconcileCanvasGenerationFailure(scope: string, durableProjects: CanvasProject[]): void;
+    recordCanvasStorageDocument(scope: string, document: CanvasStorageDocument): void;
+};
+
+export type AssetStatePort = {
+    getAssets(): Asset[];
+    setAssets(assets: Asset[]): void;
+    updateAssets(updater: (assets: Asset[]) => Asset[]): void;
+    addAsset(asset: NewAsset): string;
+    addGenerationAsset(effectKey: string, asset: NewAsset, signal?: AbortSignal): Promise<string>;
+    updateAsset(id: string, patch: Partial<Omit<Asset, "id" | "createdAt">>): void;
+    removeAssets(ids: string[]): Promise<void>;
+    applyRemoteRevisions(revisions: Array<{ id: string; updatedAt: string }>): Promise<void>;
+    setAccountAssetsReady(ready: boolean): void;
+    subscribe(listener: (assets: Asset[]) => void): () => void;
+    readTombstones(scope: string): Promise<Record<string, number>>;
+};
+
+export type PluginStatePort = {
+    getInstallations(): PluginInstallation[];
+    isEffectivelyEnabled(pluginId: string): boolean;
+};
+
+export type ClientStatePorts = {
+    canvas: CanvasStatePort;
+    asset: AssetStatePort;
+    plugin: PluginStatePort;
+};
+
+/** 素材清理只查询画布是否仍引用素材，不读取整份画布 Store。 */
+export type CanvasAssetReferencePort = {
+    referencedAssetIds(): Iterable<string>;
+    referencedStorageKeys(): Iterable<string>;
+};

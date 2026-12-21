@@ -1,15 +1,17 @@
 package main
 
 import (
-	"net/http"
 	"os"
 	"time"
 
+	"mfncanvas/internal/platform/outbound"
 	paymentplugins "mfncanvas/payment-plugins"
 )
 
 func main() {
-	provider := paymentplugins.NewAlipayProvider(&http.Client{Timeout: 25 * time.Second})
+	pool := outbound.NewPool()
+	defer pool.Close()
+	provider := paymentplugins.NewAlipayProvider(pool.OutboundHTTPClient(25 * time.Second))
 	if err := paymentplugins.RunRPC(provider, os.Stdin, os.Stdout); err != nil {
 		os.Exit(1)
 	}

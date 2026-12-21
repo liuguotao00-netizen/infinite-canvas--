@@ -1,190 +1,141 @@
 ---
 title: 待测试
-description: 当前版本已实现但仍需人工验证的变更项
+description: 当前版本可测项、真实命令结果与未验证环境
 ---
 
 # 待测试
 
-## 影策缺口收口与画布分享
+本文档只记录**当前版本实际可测试/可验证**的变更项与真实执行证据，不夸大已执行范围。未在本机执行、本轮未跑或最新代码尚未通过的环境项明确标注，不与历史记录混用。
 
-- 工作流任务完成后公开 `GET /api/v1/tasks/:id` 的 `resultJson.media[]` 有媒体，根级不再依赖 `url` / `urls` / `image_urls`
-- Eagle 插件启用后，`/api/plugins/eagle/library|items|items/:itemId/file|items/:itemId/thumbnail` 与写入文件夹接口可代理本机 Eagle
-- 画布保存时媒体节点必须同时有本人就绪 Resource 与匹配 `assetId`，否则返回 `canvas_media_assets_pending`；引用缺失资源返回 `canvas_resources_missing`
-- 删除画布时若仍有未过期编辑租约则拒绝；删除成功后清掉该画布租约与分享
-- 音频与工作流创建任务走 `ValidateTaskCapability`，能力或协议不匹配时拒绝
-- 画布失败节点重试时，若任务 `canRecoverMedia` 则走 `POST /api/v1/tasks/:id/recover-media`，不再直接重新生成
-- 登出不再使用裸 `fetch`；`check:boundaries` 可通过
-- 前端生成结果只认 `resultJson.media[]`，不再回退 `outputs` / `image_urls`
-- 画布顶栏可创建/复制/轮换/停止公开分享；访客打开 `/share/canvas/:token` 无需登录即可只读查看，媒体走 `/api/public/canvas-shares/:token/resources/:id/file`
+## 1. 本轮实际验证证据
 
-## 画布生成落点与版本历史对齐影策
+以下命令在本机（macOS arm64，Go 1.26.0 / Bun）执行：
 
-- 空图片/视频/音频节点、已生成结果、复制节点再点生成时写回当前节点；上传或导入且已有画面的素材会在旁边新建结果节点
-- 一次出多张仍新建一组；文字和配置节点仍在旁边新建结果
-- 原位再生成后，图片右上角出现 `V当前/总数` 角标；点击可打开版本历史，切换、删除非当前版本，或取出为独立节点
-- 提示词面板「参考内容」缩略图上显示 1、2、3… 序号
-- 版本历史弹窗改为大图、右侧详情、底部缩略条；悬停预览，方向键浏览，图片可与当前版本对比
-- 新建图片结果时，参考连线按来源入边顺序接到新节点；仅当提交图集含当前节点时才接上来源自身
-- 提示词 `@图片N` / `@[node:id]` 驱动提交图集；无 `@` 的「图片1」当普通文字
-- 手改节点标题后原位生成仍保留标题（`manualTitle`）
-- 已有成片再出样片会并列新建；视频/音频已有内容新建结果复制入边，不接成下游
-- 鼠标滚轮缩放，触控板双指平移，Ctrl/捏合缩放
-- 管理端与用户偏好不再出现「已有内容的节点再次生成时」
-- 放大节点或画布时，原图加载完成前继续显示已有预览，避免画面空掉
-- 悬浮和选中不再给节点加描边；节点名称与尺寸显示在节点左缘正上方（与影策外部标题栏一致，近景保持屏幕字号）
+| 验证项 | 命令 | 结果 |
+| --- | --- | --- |
+| 后端格式化（全仓，只读查单/状态拆分前快照） | `gofmt -l cmd internal payment-plugins payment-sdk canvas-agent/native/comfy-bridge` | 无输出 |
+| 后端静态检查（全仓，只读查单/状态拆分前快照） | `go vet ./...` | 通过（无输出） |
+| 后端全量单测（只读查单/状态拆分前快照） | `go test -p 2 -count=1 ./...` | **通过**（exit 0；含 `internal/archtest` 23.225s、`internal/bootstrap` 27.423s、路由 golden/契约与 SQLite 物理 schema 测试） |
+| 后端最新变更文件格式化 | `gofmt -l internal/bootstrap/billing_task_query.go internal/bootstrap/billing_task_query_test.go internal/bootstrap/http_billing.go internal/bootstrap/billing_bindings.go internal/bootstrap/bootstrap.go internal/modules/generation/application/task_query.go internal/modules/generation/application/task_query_test.go internal/modules/generation/service/task_query.go internal/modules/workflows/application/workflow_task_query.go internal/modules/workflows/application/workflow_task_query_test.go` | 无输出 |
+| 后端受影响包静态检查（最新） | `go vet ./internal/bootstrap ./internal/modules/generation/... ./internal/modules/workflows/... ./internal/modules/billing/... ./internal/archtest ./internal/transport/router` | 通过（exit 0） |
+| 后端受影响业务包测试（最新） | `go test -count=1 ./internal/bootstrap ./internal/modules/generation/application ./internal/modules/workflows/application ./internal/modules/generation/service ./internal/modules/billing/service ./internal/transport/router` | **通过**（bootstrap 17.476s、generation/application 5.550s、workflows/application 1.953s、generation/service 2.801s、billing/service 4.296s、router 2.829s） |
+| WP14 可观测性收尾格式化 | `gofmt -l` 本轮变更 Go 文件 | 无输出 |
+| WP14 可观测性收尾静态检查与构建 | `go vet` / `go build` `./internal/platform/observability ./internal/modules/generation/... ./internal/modules/billing/... ./internal/bootstrap ./internal/archtest` | 通过（exit 0） |
+| WP14 可观测性收尾测试 | `go test -count=1 ./internal/platform/observability ./internal/modules/generation/... ./internal/modules/billing/... ./internal/bootstrap ./internal/archtest` | **通过**（observability 0.611s、generation/application 18.263s、billing/service 14.601s、bootstrap 46.152s、archtest 18.614s） |
+| WP03/WP01 去业务化受影响包 | `gofmt -l` 受影响文件；`go test -count=1 ./internal/modules/channels/... ./internal/modules/generation/... ./internal/modules/workflows/... ./internal/modules/billing/... ./internal/bootstrap ./internal/archtest` | **通过**（含 bootstrap 19.462s、archtest 5.211s）。 |
+| 后端架构/契约测试（最终） | `go test -p 2 -count=1 ./...` / `go test -count=1 ./internal/archtest` | **通过**（全量 Go 通过；含新增 `TestRepositoryNoCrossModuleServiceCalls`、305 路由 golden、契约与 SQLite 物理 schema） |
+| 后端最终构建/静态检查 | `gofmt -l ...` / `go build ./...` / `go vet ./...` | 通过（格式无输出） |
+| 前端类型检查 | `cd web && bun run typecheck` | 通过（`tsc --noEmit`） |
+| 前端生产构建 | `cd web && bun run build` | 通过（`vite build` 完成 `✓ built in 43.35s`） |
+| 前端边界自测 | `cd web && bun run test:boundaries` | 通过（18 个用例全部通过） |
+| 前端边界检查 | `cd web && bun run check:boundaries` | 通过（扫描 862 个源文件，0 新增违规，0 静态循环，0 feature 级循环） |
+| 前端单元测试（最终） | `cd web && bun run test:run` | **通过**：85 个测试文件、255 个用例全部通过（此前偶发超时用例复测通过） |
+| 真实后端 Playwright E2E（最终） | `E2E_PORT=3100 E2E_BROWSER_CHANNEL=chrome bash scripts/run-e2e.sh` | **通过**：17/17（1 个真实后端 smoke + 4 个真实后端契约/页面用例 + 12 个确定性 mock flows），临时 SQLite 迁移 `current=1 latest=1`、真实 Go 服务 `/healthz`、`/readyz` 就绪；真实用例覆盖算力运营页无旧 resolve、模型 bindable-protocols、会话生命周期/Cookie HttpOnly、管理员 strict DTO 与统一错误信封 |
+| Docker 镜像与容器 smoke | 从已清理 AppleDouble 的上下文 `docker build -t mfncanvas:verify`；独立 `migrate up`；容器默认端口（内部 3000，映射 3101）启动并检查探针与 metrics | **通过**：镜像构建成功；`healthz=200`、`readyz=200`、无 token `/metrics=401`、Bearer 正确 `/metrics=200`；镜像非 root `USER app`、Expose 3000 |
+| 插件锁/画布契约/Comfy Bridge | `python3 scripts/verify-plugin-packages-lock.py`、`go generate ./internal/modules/canvas/contract` diff、独立模块 `go vet && go test` | 通过：129 归档一致、生成物无漂移、Bridge 测试通过 |
+| 关键并发 race | `go test -race -count=1`（billing/service 核对并发、generation/application 幂等/隐藏/配额、workflows/application、payment/application、bootstrap Lifecycle/RuntimeIsolation/实时会话） | 全部通过 |
+| SQLite 迁移生命周期 | 临时 SQLite：`go run ./cmd/migrate up/status`、受保护 `down` 拒绝、`down --allow-destructive`、`up/status` | 通过，`current=1 latest=1`，破坏性回滚守卫生效 |
+| PostgreSQL 迁移生命周期 | 隔离临时库（本地 PostgreSQL 服务）：`up/status`、受保护 `down` 拒绝、`down --allow-destructive`、`up/status` | 通过，`current=1 latest=1`，破坏性回滚守卫生效 |
+| PostgreSQL 物理 schema 与数据库测试 | `TEST_DATABASE_DSN=<临时库> go test ./internal/archtest -run TestPhysicalSchemaPostgres`；`go test ./internal/modules/payment/application ./internal/modules/billing/... ./internal/modules/storage/service ./internal/platform/database/...` | 通过（含 payment 渠道流水部分唯一索引与并发、任务核对投影 SQL 等；本地 PG 18.6 与临时 Docker PG 16 容器均通过） |
+| Compose 配置校验 | `docker compose -f docker-compose.yml config` 与 `local.yml config`（注入生产必填变量） | 通过 |
+| 生产配置拒绝 | 缺失 `ADMIN_PASSWORD`/`METRICS_TOKEN`/`PUBLIC_BASE_URL` 时启动配置校验 | 按预期拒绝启动 |
 
-## 存储服务对齐影策
+> 说明：以上结果基于当前代码；未运行真实外部支付/存储/上游凭据联调。E2E 真实/模拟边界见对应说明；CI 远程 job 未在本机触发，本机执行了等价的 PostgreSQL 16/Docker/迁移/测试验证。真实生产部署与切换不在本地验证范围，需按计划单独授权。
 
-- 存储配置拆出 `internal/storage`（S3/火山 TOS 走 aws-sdk-go、腾讯 COS SDK、七牛 SDK、阿里云 OSS V1 签名；统一预签名与错误分类）与 `internal/assets`（Purpose/Variant/Delivery 访问策略），`service` 只做编排
-- 存储凭据与 `storage_locations` 快照中的密钥以 `enc:v1:` 加密落盘；管理端读取不再返回 `SecretAccessKey` 与 `SessionToken`，只返回 `hasSecretAccessKey` / `hasSessionToken`
-- 本地存储必须填写「服务器访问地址」（`CANVAS_PUBLIC_BASE_URL` 仅作回退，取地址优先存储设置）；拒绝带认证信息的地址；管理端提供「使用当前地址」按钮
-- 对象存储保存校验：厂商白名单、`s3Preset` 白名单、Endpoint 必须为服务根 URL；HTTP Endpoint 仅允许 `CANVAS_ALLOWED_PRIVATE_UPSTREAM_HOSTS` 白名单主机；私网/自托管 S3 可通过白名单访问
-- 连接测试只测不保存：写入探针 → `Range: bytes=0-3` 校验 → 删除，期间加并发锁；测试凭证只写入 `storage_locations`，不再自动保存或启用 provider
-- 资源访问：公网源站对象存储返回预签名直链（展示地址按时间窗对齐并带 immutable 缓存头，下载带 `response-content-disposition=attachment`），本地资源走平台签名代理；`proxy=1` 强制后端流式代理；非内联文件类型自动走代理附件；变体仅支持 `original` / `playback`；`/api/resources/{id}/file` 必须登录并按归属读取
-- 资源访问新增 `POST /api/v1/resources/access` 批量解析接口（1–100 项，逐项错误），前端 `getResourceAccess` / `useResourceAccessUrl` 自动批量解析并缓存对象存储签名直链，画布图片/视频/音频节点、附件预览、参考栏与输入框引用缩略图、生图工作台结果/历史/分类/参考图、视频创作台结果/参考素材、素材库封面与详情、素材编辑弹窗、侧栏缩略图的媒体 `src` 直接为 OSS 签名地址；未登录或解析失败时回退同源 API 地址
-- 删除、离线下沉、读取统一按资源写入时的 `storage_locations` 快照解析 provider；`resources.public_url` 与 provider `publicBaseUrl` 字段已移除，不再做 PublicURL 兜底
-- 存储设置默认路径前缀改为 `mfncanvas`，对象存储卡片提供「使用品牌标识」按钮（`BRAND_SLUG`）
-- 存储设置页支持脏检查、撤销调整、刷新状态、离开确认（路由拦截 + beforeunload）与保存响应比对；内网源站代理开关 `allowPrivateProxy` 可配置
-- 前端读字节/取像素链路（blob 缓存、画布导出/抽帧、识图预览、图层合成）统一追加 `proxy=1` 走后端流式代理；管理端「存储资源」页统一下载地址
+## 2. 本次实现项（可测）
 
-## 电商营销 Skill 吸收
+### 2.1 任务幂等与执行归属
+- `POST /api/v1/tasks` 必填稳定 `idempotencyKey`（1–190 字符）；`tasks.idempotency_key`/`request_hash` 非空并以 `(user_id, idempotency_key)` 唯一约束防重。同键同指纹返回原任务（隐藏/正文清理后只返回最小回执，不复活正文、不新建），同键不同指纹返回 409 `idempotency_key_conflict`；并发首创由唯一约束兜底后重读回执。
+- 任务级幂等不依赖账单：关闭 `creditsEnabled` 时仍防重，且跳过预占与账单创建；开启时在同一创建事务内完成配额准入、预占、任务与不可变计划写入。
+- 服务器生成任务 ID 前缀为 `task_`（普通）/`wf-<capability>-`（工作流）/`draft_`（内部草稿）；`client_task_id` 仅做前端占位映射（按账号解析）。
+- `execution_kind` 为服务端指定的 `standard`/`workflow`/`agent_draft`；普通 `task-worker` 只领取 `standard` 且排除 `runninghub`/`comfyui`，工作流执行器处理 `workflow`，内部草稿以 `ClaimAgentDraftExecution` 状态/租约 CAS 领取，避免同键并发二次调用上游。
+- 真实上游请求号绑定：创建阶段 `MarkBillingRunning` 传空上游 ID（不用内部 `task.ID` 伪造）；上游受理后 `BindAcceptedProviderRequest` 在同一事务写 `tasks.provider_request_id` 与 `billing_orders.provider_request_id`；日志写入不再回写/回填账单 `provider_request_id`（`logs/application/billing_side_effect_test.go`）。
+- 相关测试：`generation/application/task_create_idempotency_test.go`（含关闭计费重放/冲突、隐藏后重放不重建）、`generation/repository/task_lifecycle_test.go`（幂等唯一约束、隐藏幂等与排除、普通 worker 跳过工作流/草稿、草稿 24h 窗口、清理保留防重回执）、`generation/application/remaining_scope_test.go`（不伪造上游 ID、同账号并发准入、隐藏后台完成、清理 worker 启动扫描）、`workflows/application/workflow_remaining_test.go`（Prepare 不写任务 ID、受理后绑定真实 ID、草稿重放/过期、收敛 worker 退出）。
 
-- 系统 Skill 默认目录新增 6 个电商营销技能（`commerce-product-image`、`commerce-three-second-hook`、`commerce-selling-storyboard`、`commerce-product-shots`、`commerce-unboxing-review`、`commerce-live-clips`），正文与 `references/`、`scripts/` 与原技能包一致
-- 系统 Skill 附属文件允许 `.py`：管理端可创建/重命名 `.py` 文件并随 Skill 包保存；Agent `read_skill_file` 可读取带 `scripts/` 的 Skill
-- 全新数据库首次启动自动写入 6 个电商 Skill；已有数据库需清空 `agent-skills-initialized` 与系统 Skill 后重启才会重新 seed
-- 画布 Skill 弹窗「通用」页可见 6 个电商 Skill，选中后 Agent 可读取其 `references/` 与 `scripts/` 文件
+### 2.2 AI 工作流草稿 24 小时取回与全站计费开关
+- `POST /api/v1/workflows/agent-draft` 必填 `idempotencyKey`；同键重放返回原草稿或 `status=processing`（不返回空 `draft`），同键不同指纹 409 `idempotency_key_conflict`；已过期重放不新建/不重新生成。
+- 草稿作为 `execution_kind=agent_draft` 的受管内部任务写入 `tasks`，成功响应补充 `draftId/status/completedAt/expiresAt/billingStatus`，成功完成时 `expiresAt = completedAt + 24h`。
+- 新增 `GET /api/v1/workflows/agent-drafts`（`page/pageSize`，默认 20，`pageSize>100` 回退 20）与 `GET /api/v1/workflows/agent-drafts/:id`，仅当前账号；列表含处理中与未过期成功摘要；详情返回相同成功契约；`now >= expiresAt` 或正文已清理返回 400「草稿已过期」，不存在/非本人 404；读取不续期。
+- 草稿跟随全站计费开关：读取 `creditsEnabled`，关闭时仍生成/记用量与日志、不建账单、不预占不扣费；开启时创建事务内预占；无 `billing_orders` 时 `billingStatus=unbilled`。读取开关失败显式报错，不当作关闭；运行中切换不追溯已创建草稿/任务。
+- 内部草稿不进入用户任务列表、作品历史、活跃计数与素材库；正文到期由独立清理 worker 处理，但接口按服务器时间立即拒绝过期读取。
+- 相关测试：`workflows/application/workflow_remaining_test.go`（草稿重放/处理中/过期/不重复创建、上游请求号提取）、`generation/repository/task_lifecycle_test.go`、`generation/application/task_create_idempotency_test.go`。
 
-## 管理端渠道模型（硬切影册）
+### 2.3 历史隐藏、内部草稿与正文清理
+- `DELETE /api/v1/tasks/:id` 只写 `user_hidden_at`（重复隐藏同账号幂等），**不取消、不退款、不删文件/素材**，禁止删除内部草稿；需要停止另调 `/api/v1/tasks/:id/cancel` 或 `/api/v1/canvas/tasks/stop`。
+- 公开列表/详情/批量状态/文本 SSE/工作台恢复统一按 `当前账号 AND user_hidden_at IS NULL AND execution_kind <> 'agent_draft'` 过滤；任务计数/任务空间/活跃统计/作品生成历史排除隐藏任务与内部草稿，内部对账与后台收敛不过滤。
+- 隐藏活动任务仍由后台执行器完成交付/终态与计费收敛；`task-content-cleanup` 由 `Lifecycle` 托管（启动即扫描 + 每 1 分钟）：清理到期草稿正文、清理满足“已隐藏 + 终态 + 无待恢复媒体 + 无未决取消 + 账单已结清/已退款或无账单”的隐藏任务正文；`PurgeTaskContent` 清空 `prompt/input_json/result_json/text_draft/error/workflow_plan_json/protocol_binding_json/media_recovery_json` 与 `task_text_delta`，`storage_bytes=0` 并写 `content_purged_at`，保留用户/操作键/请求摘要/账单关联/终态/`settlement_evidence_json` 最小回执。失联草稿按状态失败并收敛计费（发送中断转待核对，不静默退款）。
+- 隐藏任务/到期草稿清理正文前先把资源候选写入 `execution_diagnostic_json.taskContentCleanup`，随后通过 storage `ReleaseUnreferencedResource` 逐个确认引用；无引用时软删资源并写入 `resource_deletion_jobs`（异步 worker 删除），不删除仍被画布/素材/任务/历史/日志/创作工作流/用户生图历史引用的对象，查询或解密失败不删并可重试；物理对象由删除 outbox worker 完成。
+- 相关测试：`generation/repository/task_lifecycle_test.go`、`generation/repository/visibility_stats_test.go`（统计/作品历史排除隐藏与草稿、引用查询错误返回）、`generation/application/remaining_scope_test.go`（隐藏后台完成、清理 worker）、`generation/application/task_cleanup_resources_test.go`、`storage/service/resource_unreferenced_test.go`。
 
-- 模型管理「新建」：`POST /admin/channels/:id/models`，填写 `modelKey`；重复 modelKey 被拒
-- 保存仅 `PATCH`；旧 `PUT /admin/channels/models/:id` 与 `saveAdminChannelModel` 应已不可用
-- 标签仅 `text` + `color`（purple|blue|green|gold|orange|pink）；无 `label` 字段
-- 删除 / 批量删除：被 logical_model_route 或进行中 task 占用时整批失败并提示
-- 单模型试跑 `POST …/models/test` 返回 `durationMs`；无价档/无协议配置时失败；无库存行渠道测试按钮禁用
-- 上游 `providerModelKey` 改名后，「跟随模型默认」价档自动级联
-- 渠道编辑保存 `mediaTransport` 三列（protocol/url/base64）；空配置后模型 inherit 显示协议默认
-- 退役 SKU 保存后 fetch/import 跳过该上游名，不删已有库存行
-- 文本模型「输入素材」：识图/识视频 Checkbox 与 MB 上限写入 capabilityConfig
-- Import 仍 catalog 严格；离目录模型只能手工新建
+### 2.4 无页面后台收敛
+- 新增 `workflow-result-convergence` worker（`Lifecycle` 托管，启动即扫描，每 5 秒）：扫描 `execution_kind=workflow` 的到期活动任务，复用 `GetWorkflowTask` 的状态推进与终态路径，不依赖浏览器轮询，不二次提交上游；与 `workflow-prepared-recovery`、`billing-reconcile` 职责分离。
+- `workflow-prepared-recovery` 由 workflows 注入 `ActiveComfyBridgeRequestTaskIDsSubquery`，generation 在 SQL 中 `NOT EXISTS` 排除已有 Bridge 请求的任务，按 `(created_at,id)` 游标批量补偿；`billing-reconcile` 按游标收敛“任务终态但账单仍 `reserved/running`”。
+- 相关测试：`workflows/application/workflow_remaining_test.go`（`TestWorkflowResultConvergenceCancel`）、`workflows/application/workflow_recovery_test.go`、`generation/application/task_outcome_integration_test.go`、`billing/service/task_outcome_test.go`。
 
-## 生成合同长期方向
+### 2.5 账单人工核对：reconcile / batch-review 与显式补扣/免除
+- 新增 `POST /api/admin/billing-orders/:id/reconcile` 与 `POST /api/admin/billing-orders/batch-review`；旧通用单条/批量核对路由及其端口、handler、前端导出均已删除（`payment/anomalies/:id/resolve` 保留为充值支付异常处理）。
+- `GET /api/admin/billing-orders` 增加 `reviewVersion`、`allowedActions`、`blockedReason`、`taskStatus`、`taskActive`、`providerSubmitted`、`delivered`、`evidenceAvailable`、`reviewReason`、`billingUnit`；`reviewVersion` 由账单与关联任务核对字段摘要生成，写动作在写入前重验，缺失 400、过期 409 `conflict`。
+- 状态矩阵：`reserved/running` 与活动 `uncertain` 只返回 `reconcile`；活动任务核查只记录审计与核查结果、不直接结算/退款/取消；非活动 `uncertain` 允许 `reconcile/settle/refund`；`refunded` 只允许 `restore_charge/restore_waive`；`settled` 无动作；40 分钟 running 只是核查提示。
+- `settle-uncertain`/`refund-uncertain`/`restore-refunded` 全部仅管理员、校验 `reviewVersion`+备注+证据、CAS 状态机与管理员审计；`restore-refunded` 以 `action=charge|waive` 显式选择补扣（缺省 `charge`）或免除（不写扣费流水）。普通结算与晚到成功遇到已退款账单跳过，不自动补扣；仅管理员 `restore-refunded` 的 `charge` 产生补扣流水。
+- `batch-review` 只接受 `reconcile/settle/refund`，1–100 条、同 ID 去重、冲突动作整批 409；每单项独立事务，响应 `{items:[{id,outcome,status,reason,msg}], succeededCount, processingCount, failedCount}`，局部业务失败按项返回；无效整批输入 4xx。
+- 相关测试：`billing/service/billing_review_test.go`（活动单核查不改账、非管理员/版本冲突、批量去重/冲突/部分失败、不隐式补扣、`waive` 保持已退款并审计、类型化错误判断、并发同版本只成功一次）、`billing/service/billing_task_query_test.go`（querier 不支持/失败/成功结算/异常/旧版本跳过）、`billing/service/wp5_regression_test.go`、`billing/service/task_outcome_test.go`、`billing/service/settlement_test.go`。
 
-- 单档视频：客户端传非合同分辨率时，选模仍能选到唯一价档；创建/报价经 `ValidateTaskCapability` 后 config 才写成合同档
-- 选模路径不把 `ApplyFixedVideoResolution` / screen_spec 写回执行 config
-- 画布/工作台媒体只认 `resultJson.media[]`；`outputs` 仅为指针（`providerArtifactRef` / `materializedAssetId`），不靠根级 `url` / `image_urls`
-- 工作流回写与多图拆条必须保留对应的 `resultJson.media[]`，不得把 `resultJson` 置空后改写 `url` / `image_urls`
+### 2.6 账单只读查单接入（业务包测试已通过）
+- 已接入 `TaskExecutorQuerier`：`internal/bootstrap/billing_task_query.go` 按 `execution_kind` 分派（`workflow`/`agent_draft` → `workflows.QueryBillingTask`，其余 → `generation.QueryBillingTask`），`bootstrap.go`/`billing_bindings.go` 注入 `Querier`，`http_billing.go` 为单条核查与批量审核设置 45 秒上限 context；`ReconcileBillingOrderWithQuerier`/`ReviewBillingOrdersWithQuerier` 在账单事务外查单。
+- 查单只读、不改 `tasks`/`billing_orders`：普通协议通过既有声明式 adapter 轮询上游；工作流读取 Comfy Bridge 落库请求行或只读轮询 RunningHub；`RealProviderRequestID` 拒绝空值或与内部任务 ID 相同的值。无真实上游号/草稿处理中返回 `pending`/`unsupported`，401/403 返回 `unauthorized`，其他失败 `query_failed`；查单终态证据由账单事务内统一收敛，证据不足转待核对，不猜测退款；草稿仅终态已有证据时返回已落库证据，否则 `unsupported`。
+- **当前验证状态**：最新代码 `go test -p 2 -count=1 ./...` 全量通过（含 `internal/archtest`、`bootstrap`、路由与契约）；`TestTaskActiveStatusesContract` 已同步到 `generation/service/task_list_query.go` 并通过。
+- 相关测试文件：`internal/bootstrap/billing_task_query_test.go`、`internal/modules/generation/application/task_query_test.go`、`internal/modules/workflows/application/workflow_task_query_test.go`（以上三个包在本轮最新复测中均通过）。
 
-## 生成结果物化
+### 2.7 支付渠道流水号唯一约束
+- `payment_orders.provider_trade_no` 增加部分唯一索引 `ux_payment_provider_trade_no (provider_trade_no) WHERE provider_trade_no <> ''`：同一非空渠道流水号最多入账一笔；空字符串允许多笔订单共存；履约锁内复核 + 物理唯一约束兜底并发入账，两订单并发使用同流水仅一笔成功。
+- 相关测试：`payment/application/provider_trade_unique_test.go`（SQLite 与 PostgreSQL `TEST_DATABASE_DSN` 用例均通过；PostgreSQL 测试在临时 PG16 容器与本地 PG18 均实测）。
 
-- 图片生成成功后只显示已保存引用（http(s)、`/api/resources/` 或 `resource:` / `file:` / `video:` 等）；上传失败时结果变为失败，不再把 data URL / 本地 blob 当成成功
-- 同一任务输出重复进入画布或工作台时只登记一次素材
-- 任务 `result_json` 里不再出现 data URL 或大段 base64；只有内联结果且对象存储不可用时任务失败
-- 导演截图、把画布 blob 加入素材、打开旧画布里的 data URL 仍走本地 `localOnly` 上传，不作为生成成功
+### 2.8 前端运行时端口、操作键、删除语义与账号隔离
+- `web/src/app/main.tsx` 显式构造并安装具名强类型运行时（`createClientRuntime` / `installClientRuntime` / `bindAccountSession`）；`web/src/shared/runtime-bridge.ts` 只保留 `ClientRuntimePorts`（`session/canvas/assets/generation`）、Provider/hook 与具名函数，已移除字符串注册表、`call<T>`、`registerRuntimeBridge` 与无约束 `any[]`；重复安装不同实例/未初始化访问会抛错。
+- 生成操作键按账号 scope 在 IndexedDB 持久化 `{clientTaskId, idempotencyKey}`；同一操作的重试/刷新/401 重放复用同一对键，显式不一致会报错，重新生成由调用方传新的 `clientTaskId`；`createGenerationTask` 统一补齐两键；AI 工作流草稿一次请求保留同一 `idempotencyKey`，处理中不重发，断连按 `draftId` 重查。
+- 删除任务先确认「从历史移除（运行不会停止，仍可能继续计费；如需停止请使用取消）」，再独立确认删除生成历史；`DELETE /api/v1/tasks/:id` 只隐藏不取消；前端写账号 scope 历史墓碑，迟到轮询/同步合并不复活；隐藏/删除历史错误不吞并汇总提示；删除只作用于选中的可见项。
+- 工作流弹窗新增「最近草稿」，通过草稿列表/详情接口取回并展示服务器 `expiresAt`；处理中不交给空 draft 规范化；草稿不进入任务历史/素材库。
+- 切号/保存失败：主动切号前先停新操作并 flush 旧 scope；失败时保持原账号并弹窗提示“切换账号前本地保存失败”，支持导出本地数据或稍后重试；登录失效/登出强制隔离旧账号内存与缓存，不把旧数据写入访客或新账号。
+- 相关测试：`web/src/shared/runtime-bridge.test.ts`、`web/src/features/runtime/services/account-session.test.ts`、`web/src/shared/lib/generation-operation-keys.test.ts`、`web/src/shared/lib/generation-history-tombstones.test.ts`、`web/src/features/workbench/services/generation-history/image-history-hide.test.ts`。
 
-## 鉴权收敛与画布卡片层
+### 2.9 跨域只读表查询收口
+- 管理端支付订单列表改为 JOIN `users/service.Directory` 子查询，保留用户名搜索、分页、总数与排序；缺少目录投影显式失败。
+- 团队加人改为 `users/service.UserExists`；用户不存在仍返回无权，数据库错误原样上抛。
+- 账单核对不再由 billing 仓储直读 `tasks`：generation 提供有界核对投影 `internal/shared/taskreview.Snapshot`（`Get/Lock/LoadBillingReviewSnapshot(s)`），billing 审阅路径要求注入 `TaskSnapshotReader`；bootstrap 的 `billing_task_snapshots.go` 仅转发 adapter，读取失败与缺端口均返回错误，不把失败当成空快照。
+- 任务对账扫描改为 `billing_order_id IN (billing 公开 reserved/running ID 子查询)`，保留 `(created_at,id)` 游标与批量上限。
+- 预建工作流补偿不再由 generation 仓储直读 `comfy_bridge_requests`：`workflows/service.ActiveComfyBridgeRequestTaskIDsSubquery` 提供 `task_id` 子查询，generation 继续在原 SQL 中 `NOT EXISTS` 组合，保持游标/批量与防饥饿；管理端支付订单与团队加人分别改用 `users.Directory`/`UserExists`；工作流种子初始化标记与 Bridge 锁由用例/注入锁函数协作。
+- workflows application 在结果保存前完成大小、MIME、持久引用校验，bootstrap 仅保留存储端口与跨域 DTO 投影，不再承载业务判定。
+- 本轮验证：`go test -p 2 -count=1 ./...` 全量通过（含 `internal/archtest`），`TestRepositoryNoCrossModuleServiceCalls` 通过；生产仓储无跨模块 service import，也无直读他域表的原始 SQL（只读投影由 owner 公开子查询提供）。
 
-- 冷启动已登录：画布列表 hydrate 不再出现「未登录或权限不足」控制台红错；远端同步在会话引导完成后才发起
-- 冷启动 token 失效：自动清本地会话为匿名，业务接口不再用过期 Authorization 重试刷屏
-- 未登录访问 `/canvas`：可看卡片；点卡片或新建仅 toast「请先登录」，不跳登录页
-- 未登录直链 `/canvas/[id]`：toast 后回到 `/canvas`
-- 未登录首页提交进画布：仅 toast，不创建项目
-- 未登录打开设置：toast，弹窗不打开
-- 未登录生图/视频工作台：可进页，点生成提示请先登录
-- 登录后默认可使用云端渠道创作与进入画布详情
-- 用户未开启「本地直连」时：设置无本地模式切换；选本地生成提示未开放
-- 管理端用户编辑开启「本地直连」后：该用户可切换本地渠道并配置 Key，生成走账号代理
-- 管理员账号同样需要用户级「本地直连」开关，角色不豁免
-- `POST /api/ai/autodl/workflows` 无 token 或无本地权限时拒绝
-- 默认 / Compose 使用 PostgreSQL：无 `.env` 覆盖时能连上并完成迁移；改回 SQLite 仍可用
-- 点击头像打开账户中心左右栏弹窗（概览 / 外观 / 版本 / 安全 / 账单 / 充值等）；工具栏无独立配置齿轮、主题、版本按钮
-- 无本地直连权限：账户中心无「AI 与偏好」；`openConfigDialog` 仅 toast「云端渠道与默认由系统配置…」；选模池仅云端模型且不显示渠道名
-- 有本地直连：工作台/画布选模池同时列出云端与本地；云端项不标渠道名，本地项显示渠道名；按所选渠道分流（云端 `X-Model-Channel-ID` / 本地 `X-User-Model-Channel-ID`），无模式分段器
-- 有本地直连：「AI 与偏好」只配本地渠道 Key、默认模型与本地开关，不再强制全局 local
-- 无本地直连：固定云端默认与生成开关；工作台仍可选模并记住上次选用
-- 管理端公开配置可设默认音频模型、流式/Base64/Codex/视频音频、画布默认张数
-- 画布快捷键可从账户中心目录进入
-- 管理端存储设置无「允许用户配置 S3/WebDAV」；账户中心「AI 与偏好」无用户 S3/WebDAV 表单
-- 账户中心概览显示「在线存储」已用容量（无云文件时为 0）
-- 管理端「用户存储」仅配额/赠送；资源台账在「存储资源」，删除前检查引用并硬删 + 物理 outbox
+### 2.10 WP03/WP01 bootstrap 去业务化
+- 生成/工作流报价与预占改为类型化 `QuoteRequest`/`ReserveBillingRequest`；用量、价档、`vquality`/`videoSeconds` 与参考素材由 `billing.DeriveBillingUsage` 与选模决策共用推导。积分开启时缺少报价/预占端口显式失败。
+- 逻辑模型路由的 `capabilityOptions` 改写收回 `channels/application.ResolveLogicalModelTaskSelection`；渠道探测默认值收回 `channels/service.ChannelModelProbeInput`，generation 只执行。
+- 渠道模型查找收回 `channels/service.LoadChannelModelForGeneration`；定价快照统一为 `shared/pricing.ChannelPricing`，`billing_application.go` 目录适配直接返回 channels 快照。
+- 算力倍率回落收回 `billing.CreditPolicyMultiplier`；声明式协议判断绑定 `channelsApp.IsDeclarativeProtocol`；插件目录能力类型收回 `channels/service.PluginCatalogModelType`。
+- `modelPriceQuoteAdapter` 仅做 channels 报价窄 DTO 与 billing `QuoteRequest` 的字段转换及价格未配置错误映射。
+- 本轮验证：`go test -count=1 ./internal/modules/channels/... ./internal/modules/generation/... ./internal/modules/workflows/... ./internal/modules/billing/... ./internal/bootstrap ./internal/archtest` 通过。
 
-## IndexedDB 账号隔离（硬切）
+### 2.11 WP14 可观测性收尾
+- 实例 `Metrics` 注册表新增并实际采集：`task_create_results_total{result}`、`billing_review_actions_total{action,outcome}`、`task_cleanup_results_total{kind,result}`、`worker_pending_items{queue}`。不使用 Prometheus 全局注册表，埋点 nil-safe。
+- 任务创建在 `CreateTask` 入口按 `created/replayed/idempotency_conflict/error` 计数；业务校验失败不计入 `error`，幂等重放不记错误。
+- 账单人工动作经 bootstrap 注入 Metrics，覆盖单条与批量核查/结算/退款/补扣/免除；错误结果固定 `failed`。
+- 正文清理按 `draft/hidden_task/resource` 记录 `deleted/retained/failed/skipped`；`billing-reconcile` 与 `task-content-cleanup` 每轮用已有候选查询数量更新 `worker_pending_items`。
+- 相关测试：`observability_test.go`、`health_test.go`、`generation/application/task_metrics_test.go`、`billing/service/billing_review_metrics_test.go`。
 
-- 未登录写画布/素材/本地图后，换账号登录看不到上一账号或游客数据
-- 账号 A 与账号 B 在同一浏览器交替登录，画布列表、我的素材、生图/生视频历史、RQ 缓存互不串号
-- 本地图片键为 `image:<userId>:<id>`；次级日志/预览键为 `<scope>:<bareKey>`；云端新写入为 `resource:<id>`
-- 登出回到游客后，只看到当前 guest scope 新数据（旧无 scope / 旧 `:user:` wrapper 键不再读取）
-- 切号前会 flush 画布防抖写入；无快照 scope hydrate 后画布/插件为空
-- `/teams/:teamId/canvas` 下 `currentWorkspaceTeamId` 生效，画布 API 走 `/api/v1/teams/:teamId/workspace/canvas-projects`，ownerKey=`t:{teamId}`；素材/任务仍未对团队开放
+### 2.12 视频渠道模型测试修复
 
-## 云端优先 / Resource 硬切
+- `RunChannelModelProbe` 对视频能力提交异步任务后，按协议 `poll.intervalSeconds` 轮询到终态（`channel_probe.go`），不再把上游已受理的 `PENDING` 任务立即判为失败；区分完成、上游失败与超时，保留同步返回视频的结果快速路径。
+- 新增测试 `generation/application/channel_probe_test.go`：异步 `processing → completed` 轮询成功、上游 `failed` 错误透传；测试通过。
+- 真实配置复测：已启用 `happywan`（`dashscope-happywan-video`）通过管理端模型测试接口返回 HTTP 200 / `durationMs=197638`（含等待上游视频探测任务完成，轮询遵循协议间隔），未修改配置。
 
-- 登录且系统云存储可用时，上传直传返回 `resource:`；工作台/画布无「同步到云端」按钮；FE/UI 无 `server:` 云端分支
-- 直传瞬时失败：本机暂存 + `pendingRemoteUpload`；登录后后台重传同一幂等键
-- 账户中心「在线存储」用量统计 resources（不再依赖 storage_objects 新写入）；playback 副本不计 `resources.size`
-- 管理端无「全部素材云端同步」开关；行为恒为云端优先
-- 管理端「存储资源」列表展示 `resource:`，预览走 `/api/resources/{id}/file`；删除硬删 resources 行并由 `resource_deletion_jobs` 清物理对象
-- 无匿名/访客上传（已移除 `/api/anonymous/files` 与匿名公网上传 UI）
-- 已移除公开 `GET /api/files/:id` / `/content`；读回只走 `/api/resources/:id/file`；用户侧删除走 `POST /api/v1/assets/batch-delete` 与管理端 `POST /api/admin/storage/objects/delete`
-- 生成参考媒体由后端 PurposeProvider 签发过期签名 URL；本地 HEVC 视频可经 `?variant=playback` 取兼容副本
-- 需要公网素材 URL 的协议缺少站点根地址时，任务错误会带出具体原因（如未配置 `CANVAS_PUBLIC_BASE_URL` / 站点根地址）
-- OSS 失败落本地后出现 `resource_offload_jobs`；管理端按 resourceId 列表/取消
-- 画布 Agent 历史受公开配置 `agentHistoryMB`（默认 256）约束
+## 3. 未验证 / 待人工确认（不得记为通过）
 
-## L3 账号数据同步（user-data-sync）
+1. **PostgreSQL**：临时数据库与隔离 `postgres:16` Docker 容器均已通过迁移、`TestPhysicalSchemaPostgres`、payment 渠道流水部分唯一索引、billing/storage 与数据库并发测试（本地 PostgreSQL 18.6 亦通过）。
+2. **Docker 与 CI**：Docker 镜像构建与容器 smoke 已在本机通过（非 root、默认 PORT=3000、`/healthz`、`/readyz`、`/metrics` 401/200）；Compose 配置校验通过；生产必填配置缺失时启动校验已实测拒绝。CI 远程 `postgres-migration`/`e2e`/`docker-smoke` job 尚未在托管 CI 触发，需提交后由流水线验证。
+3. **真实后端 Playwright E2E 覆盖边界**：本机 17/17 通过：5 个真实后端用例（smoke + 算力运营页无旧 resolve、模型可绑定协议、会话生命周期/Cookie HttpOnly、管理员 strict DTO 与统一错误信封）与 12 个 API mock flows。切号持久化失败/导出、生成幂等重放、草稿 24h 跨端恢复、账单核查/批量审核的真实数据浏览器用例仍主要由单测/集成覆盖，需后续补充真实种子数据 E2E。
+4. **真实外部服务**：支付宝/微信支付沙箱、真实对象存储（S3/TOS/OSS/COS/七牛）与真实 LLM/工作流上游未联调（无凭据/外网环境）；支付异常、对账分页与查单上游调用由单测/契约测试覆盖，尚未在真实渠道验证。
+5. **真实生产切换**：计划 WP15 要求真实切换/发版前另行授权；本轮未部署、未清库、未提交或打 tag；切换前需按计划完成维护窗口、在途数据核对与回滚演练。
 
-- 登录后建立 sync 会话：`initializeRemoteUserDataSession` + **一次** snapshot 合并画布；素材只带 `assetRevisions`（id+updatedAt），列表走分页，不整包 payload；persist 只读本地；切号 `resetRemoteUserDataSync`
-- 编辑画布：本地先写；云端走 journal ops（create/patch/remove node/connection、set_field）；只认 `PATCH /api/v1/canvas-projects/:id/operations`
-- 打开/刷新：`GET /api/v1/canvas-projects/:id` + ETag；实时通道 invalidate 唤醒，WS 连通时 30 秒兜底轮询，断开后 2 秒
-- `saveRemoteUserDataNow` 顺序：媒体 ensure → 素材 upsert → 画布 ops；断网恢复 / online 会退避重试
-- revision 冲突（409）后拉单画布重建基线，本地未保存 diff 可再入 journal
-- 节点编辑租约：画布详情轮询 `sync-status` 并 `tick`/`input` 租约；提交 ops 可带 editProofs；改标题/正文/prompt 前先申请租约
-- 管理端/配额仍认 resources（配额打在当前登录用户）
-- 两人共编硬切：房间 `ownerKey+canvasId`；WS Origin 同源；租约 acquire/renew/release 凭据命中；ops 先 TryCreate 回执再 Finalize；应用 GET 投影；行 CAS；叶子 patch；服务端 `DiffCanvasDocuments` + `TrustedServerMutation` 跳过媒体校验；`set_field` 白名单；`create_canvas.patch` 不含 createdAt/updatedAt
-- 团队历史快照仍未做；团队素材/任务路由仍未挂
+## 4. 已归档历史
 
-## 我的素材（影策合同）
-
-- 登录后 `/assets` 走 `GET /api/v1/assets` 分页（`status=active`），不是整包 snapshot 当列表真相；刷新后仍能看到已同步素材
-- 生成图/视频/音频成功后由前端 `addGenerationAsset` 主写 `generation_${sha256(materialize:taskId:index)}`；后端 `registerGenerationAssets` 只在媒体恢复路径补登，API `outputs` 不再盖 `materializedAssetId`
-- 同一任务输出重复进入画布/工作台只登记一次；用户删除后有 tombstone，物化不得复活
-- 物化租约走 localForage + Web Locks（`mfncanvas:generation-effect:`）；多标签同时完成同一任务不重复落库
-- 生成资源 `resource:` 会预热 blob 缓存；dataUrl 结果落入 generation artifact IndexedDB
-- 画布成功节点带 `metadata.assetId`，从素材库挂节点；手动「加入我的素材」走 `ensureCanvasNodeAsset`，已有生成素材不另建一行
-- Agent `generate_*` 等物化完成并走 `agent-resume:{taskId}:{continuationId}`
-- Eagle `autoUploadGenerated` 开启时，物化后自动写回并记 `metadata.externalSync`
-- 新生成档案清晰度/画幅/尺寸来自 Resource 规格（非 1×1）；`category` 为「素材」
-- 无双轨：不读 `outputs.url` / 根 `image_urls`；物化内部直接读 `media[]`，不再投影 `{images,video,audio}`；表单分类固定为角色/场景/道具/素材/其他
-- 本地 persist 为 `AssetStorageDocument`（revision + tombstone）；hydrate 失败或非法行跳过，不清空本地目录
-- 素材变更走 `PUT /api/v1/assets/:id` upsert，不再 600ms 整包 POST 覆盖
-- 文件夹：侧栏新建/重命名/删除；批量移入当前分类；未分类可筛
-- 删除进回收站（`status=archived`），可恢复；永久删除走 `batch-delete` + 本地 tombstone
-- 回收站页展示保留天数（`recycleBinRetentionDays`，按 `updated_at`）；到期后台清归档行
-- 画布素材选择器「我的素材」走远端分页，排除回收站；远端空页才回退本地未同步项
-- 未登录仍只用浏览器本地目录；登录后与账号 `assets` / `asset_folders` 合并（HTTP 仍 `/api/v1/assets`）
-- `/assets` 封面走 `/api/resources/{id}/file`，不再因 IntersectionObserver + `display:contents` 一直停在「暂无封面」
-- 画布节点右上角常驻规格（宽高/体积）；新画布默认打开「图片信息」
-- `/assets` 支持 Shift 连选、上传图片到当前文件夹、导出选中、卡片重命名、自适应卡片宽度
-- 素材详情展示基础规格：类型/分类/清晰度/画幅/尺寸/时长/大小/格式/存储/来源/创建更新
-- 新生成/上传的视频：本机有 ffprobe 时清晰度/画幅/尺寸/时长来自入库探测；无 ffprobe 仍显示未知（旧素材不回填）
-
-## 生成引擎单轨与契约收口
-
-- 生成统一走声明式协议插件：已删除手写 provider（image / video / audio / text 执行、调度、轮询与相关选项），协议未安装或未绑定可用协议时任务失败关闭，不再回退手写客户端
-- 管理端设置接口与落盘 `model.Settings` 分离：读取/保存使用 `AdminSettingsView`、`AdminSettingsInput` 及各分项 `Admin*Input` DTO，前端交互 JSON 字段保持不变
-- 管理端请求明细支持按浏览器时区筛选与趋势分桶、手动按天清理旧日志（`DELETE /api/admin/api-logs?olderThanDays=N`）、短信记录 Tab 与今日短信统计始终可见；日志详情含任务 ID、计费/扣点/账单单号列与音频预览
-- 管理端接口响应改为显式结构体（列表、详情、用量、授权、审计、存储删除等），handler 不再用 `map[string]any` 拼装响应；Comfy Bridge 上游透传的 `capabilities` / `checkpoint` / `result` / `payload` 保持原样
-- 前端裸 `fetch` 只允许出现在 `services/api/request.ts`，边界检查脚本新增裸 `fetch` 违规扫描并接入 `check:boundaries`
-- `services/external-asset-sources.ts`、`services/generation-task-assets.ts`、`services/user-data-sync.ts` 不再直接静态依赖 zustand stores，改为通过 `services/store-bridge.ts` 注册的窄接口读写状态
-
-## 画布硬切影策（并发写 / 标题 / 空白卡 / 复制）
-
-- 双窗口同画布编辑：保存冲突走 `canvas_concurrent_write` 重放与本地 rebase，不再提示整页刷新或 `canvas_revision_conflict`
-- 空白画布显示「自由空白画布」引导卡，可通过 + 新建节点、上传或打开素材库
-- 浏览器标签标题为「{画布名} · {品牌名}」
-- 复制节点/粘贴：标题为 `{原名}_copyN`，副本不带 `mediaVersions`、任务 ID 与批处理身份
-- 画布助手首条会话标题与提示词摘要把 `@[skill:…]` 显示为「技能包」；发送 wire 文本含技能令牌
-- 生成完成 toast **未做**（按产品决定保持现状）
-- 双窗同节点：A 持租约编辑 prompt，B 同节点生图（允许开跑）；B 画布有图、素材库有 asset，刷新仍在
-- ACK / 上云失败时节点保持成片，`CanvasGenerationDurableAckError` 不把节点打成 error
-- 租约过期「编辑权限已过期，草稿已保留」后保存成功，草稿与后续生成最终上云
-- 协作生图硬切：`journal` 的 `localPrepared` / `rebaseSource` 在远端 `remoteContentHash` 变化后仍能重放成片字段；`canvas_edit_lease_conflict` 会先 `invalidate` 再 reconcile
+- 上一轮（模块化单体 WP1–WP9 及前端 WP10/WP11 收口）执行过的 PostgreSQL 迁移/物理 schema、插件包锁校验、真实后端 E2E、全量 race 组合等历史记录已在本轮重写时移除其旧结论；如需复现应以当前代码重新执行对应命令并记录结果。

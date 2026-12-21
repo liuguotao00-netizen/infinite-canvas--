@@ -1,0 +1,31 @@
+export const ASSET_CATEGORIES = ["character", "environment", "prop", "material", "other"] as const;
+
+export type AssetCategory = (typeof ASSET_CATEGORIES)[number];
+
+const LABELS: Record<AssetCategory, string> = {
+    character: "角色",
+    environment: "场景",
+    prop: "道具",
+    material: "素材",
+    other: "其他",
+};
+
+export function assetCategoryLabel(category?: string) {
+    const key = String(category || "").trim() as AssetCategory;
+    return LABELS[key] || (category?.trim() ? category : "未分类");
+}
+
+export function defaultAssetCategoryForKind(kind?: string): AssetCategory {
+    switch (kind) {
+        case "image":
+        case "video":
+        case "audio":
+            return "material";
+        default:
+            return "other";
+    }
+}
+
+export function assignableAssetCategories(): AssetCategory[] {
+    return [...ASSET_CATEGORIES];
+}

@@ -1,0 +1,40 @@
+package initschema
+
+// ChannelInterfaceType 与影策渠道协议 ID 一致（声明式 provider / channel_models.protocol）。
+type ChannelInterfaceType string
+
+const (
+	ChannelInterfaceChatCompletion              ChannelInterfaceType = "chat-completion"
+	ChannelInterfaceOpenAIResponse              ChannelInterfaceType = "openai-response"
+	ChannelInterfaceClaudeAPI                   ChannelInterfaceType = "claude-api"
+	ChannelInterfaceOpenAIImage                 ChannelInterfaceType = "openai-image"
+	ChannelInterfaceGrokImage                   ChannelInterfaceType = "grok-image"
+	ChannelInterfaceVolcengineArkImage          ChannelInterfaceType = "volcengine-ark-image"
+	ChannelInterfaceVolcengineArkAgentPlanImage ChannelInterfaceType = "volcengine-ark-agent-plan-image"
+	ChannelInterfaceVolcengineJiMengImage       ChannelInterfaceType = "volcengine-jimeng-image"
+	ChannelInterfaceGeminiImage                 ChannelInterfaceType = "gemini-image"
+	ChannelInterfaceOpenAIAudio                 ChannelInterfaceType = "openai-audio"
+	ChannelInterfaceMiniMaxSpeech               ChannelInterfaceType = "minimax-speech"
+	ChannelInterfaceEvoLinkSeedAudio            ChannelInterfaceType = "evolink-seed-audio"
+	ChannelInterfaceEvoLinkQwenAudioTTS         ChannelInterfaceType = "evolink-qwen-audio-tts"
+	ChannelInterfaceDoubaoStreamingTTS          ChannelInterfaceType = "doubao-streaming-tts"
+	ChannelInterfaceAsyncAudio                  ChannelInterfaceType = "async-audio"
+	ChannelInterfaceNewAPIVideo                 ChannelInterfaceType = "newapi"
+	ChannelInterfaceNewAPIChannel1              ChannelInterfaceType = "newapi-channel-1"
+	ChannelInterfaceNewAPIChannel2              ChannelInterfaceType = "newapi-channel-2"
+	ChannelInterfaceXAIVideo                    ChannelInterfaceType = "xai-video"
+	ChannelInterfaceVolcengineArkVideo          ChannelInterfaceType = "volcengine-ark-video"
+	ChannelInterfaceVolcengineArkSeedance25     ChannelInterfaceType = "volcengine-ark-seedance-25"
+	ChannelInterfaceVolcengineArkAgentPlanVideo ChannelInterfaceType = "volcengine-ark-agent-plan-video"
+	ChannelInterfaceVolcengineJiMengVideo       ChannelInterfaceType = "volcengine-jimeng-video"
+	ChannelInterfaceGeminiVeo                   ChannelInterfaceType = "gemini-veo"
+	ChannelInterfaceNovitaVideo                 ChannelInterfaceType = "novita-video"
+	ChannelInterfaceMiniMaxVideo                ChannelInterfaceType = "minimax-video"
+	ChannelInterfaceAgnesVideo                  ChannelInterfaceType = "agnes-video"
+	ChannelInterfaceRunningHubImage             ChannelInterfaceType = "runninghub-workflow-image"
+	ChannelInterfaceRunningHubVideo             ChannelInterfaceType = "runninghub-workflow-video"
+	ChannelInterfaceRunningHubAudio             ChannelInterfaceType = "runninghub-workflow-audio"
+	ChannelInterfaceComfyUIImage                ChannelInterfaceType = "comfyui-workflow-image"
+	ChannelInterfaceComfyUIVideo                ChannelInterfaceType = "comfyui-workflow-video"
+	ChannelInterfaceComfyUIAudio                ChannelInterfaceType = "comfyui-workflow-audio"
+)
