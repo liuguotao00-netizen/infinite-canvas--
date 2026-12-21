@@ -1,0 +1,88 @@
+package service
+
+import (
+	"encoding/json"
+
+	canvasmodel "mfncanvas/internal/modules/canvas/model"
+	"time"
+	"unicode/utf8"
+)
+
+type CanvasLibrarySummary struct {
+	ID           string           `json:"id"`
+	Title        string           `json:"title"`
+	Revision     int64            `json:"revision"`
+	CreatedAt    string           `json:"createdAt"`
+	UpdatedAt    string           `json:"updatedAt"`
+	NodeCount    int              `json:"nodeCount"`
+	PreviewNodes []map[string]any `json:"previewNodes"`
+}
+
+type CanvasLibraryPage struct {
+	Projects []CanvasLibrarySummary `json:"projects"`
+	Page     int                    `json:"page"`
+	PageSize int                    `json:"pageSize"`
+	Total    int64                  `json:"total"`
+	HasMore  bool                   `json:"hasMore"`
+}
+
+func BuildCanvasLibrarySummary(project canvasmodel.CanvasProject) CanvasLibrarySummary {
+	var document struct {
+		Title string           `json:"title"`
+		Nodes []map[string]any `json:"nodes"`
+	}
+	_ = json.Unmarshal([]byte(project.ProjectData), &document)
+	preview := make([]map[string]any, 0, 4)
+	for _, node := range document.Nodes {
+		if len(preview) == 4 {
+			break
+		}
+		nodeType, _ := node["type"].(string)
+		if nodeType != "image" && nodeType != "video" && nodeType != "panorama" {
+			continue
+		}
+		item := map[string]any{"position": map[string]int{"x": 0, "y": 0}}
+		for _, key := range []string{"id", "type", "title"} {
+			if value, ok := node[key].(string); ok {
+				item[key] = truncateCanvasRunes(value, 256)
+			}
+		}
+		for _, key := range []string{"width", "height"} {
+			if value, ok := node[key].(float64); ok {
+				item[key] = value
+			}
+		}
+		metadata := map[string]any{}
+		if original, ok := node["metadata"].(map[string]any); ok {
+			if key, ok := original["storageKey"].(string); ok && len(key) <= 512 {
+				metadata["storageKey"] = key
+			}
+		}
+		item["metadata"] = metadata
+		preview = append(preview, item)
+	}
+	revision := project.Revision
+	if revision < 1 {
+		revision = 1
+	}
+	return CanvasLibrarySummary{
+		ID:           project.ID,
+		Title:        document.Title,
+		Revision:     revision,
+		CreatedAt:    project.CreatedAt,
+		UpdatedAt:    project.UpdatedAt,
+		NodeCount:    len(document.Nodes),
+		PreviewNodes: preview,
+	}
+}
+
+func truncateCanvasRunes(value string, limit int) string {
+	if utf8.RuneCountInString(value) <= limit {
+		return value
+	}
+	return string([]rune(value)[:limit])
+}
+
+func CanvasDeletedAt() string {
+	return time.Now().UTC().Format(time.RFC3339Nano)
+}

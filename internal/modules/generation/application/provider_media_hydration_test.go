@@ -1,0 +1,138 @@
+package application
+
+import (
+	generationsvc "mfncanvas/internal/modules/generation/service"
+
+	gorm "gorm.io/gorm"
+
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	channelsservice "mfncanvas/internal/modules/channels/service"
+
+	storagedto "mfncanvas/internal/modules/storage/dto"
+
+	storagerepository "mfncanvas/internal/modules/storage/repository"
+	storagesvc "mfncanvas/internal/modules/storage/service"
+	"mfncanvas/internal/platform/config"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestHydrateStorageKeyPreferURLUsesSignedURL(t *testing.T) {
+	store := openTestStore(t)
+	svc := testService(t, store)
+
+	seedCloudResource(store, t, "obj-1")
+	ops := testGenerationMediaOps(t, func(userID, resourceID string) (generationsvc.GenerationMediaObject, error) {
+		if userID != "user-1" || resourceID != "obj-1" {
+			t.Fatalf("lookup user=%s resource=%s", userID, resourceID)
+		}
+		return generationsvc.GenerationMediaObject{
+			ID: "obj-1", OwnerID: userID, MimeType: "image/png", Size: 8,
+			Width: 32, Height: 32, Ready: true, ObjectStorage: true,
+		}, nil
+	}, func(context.Context, generationsvc.GenerationMediaObject) (io.ReadCloser, error) {
+		return nil, errors.New("prefer-url 不应读取字节")
+	}, nil)
+
+	input := channelsservice.Input{
+		Mode:            "image",
+		ReferenceImages: []channelsservice.Media{{StorageKey: "resource:obj-1"}},
+	}
+	if err := svc.hydrateGenerationMediaWithOps(context.Background(), store, "user-1", &input, generationsvc.ProviderMediaHydrationPolicy{PreferURL: true}, ops); err != nil {
+		t.Fatal(err)
+	}
+	got := input.ReferenceImages[0]
+	if !strings.Contains(got.URL, "media.s3.us-east-1.amazonaws.com/path/obj-1.png?") || !strings.Contains(got.URL, "X-Amz-Signature=") ||
+		got.DataURL != "" || got.MimeType != "image/png" || got.Bytes != 8 {
+		t.Fatalf("hydrated media = %#v", got)
+	}
+}
+
+func TestHydrateMaskForcesBytes(t *testing.T) {
+	store := openTestStore(t)
+	svc := testService(t, store)
+
+	ops := testGenerationMediaOps(t, func(userID, resourceID string) (generationsvc.GenerationMediaObject, error) {
+		return generationsvc.GenerationMediaObject{
+			ID: resourceID, OwnerID: userID, MimeType: "image/png", Size: 3,
+			Ready: true, ObjectStorage: true,
+		}, nil
+	}, func(context.Context, generationsvc.GenerationMediaObject) (io.ReadCloser, error) {
+		return io.NopCloser(bytes.NewReader([]byte("png"))), nil
+	}, func() int64 { return 1 << 20 })
+
+	input := channelsservice.Input{
+		Mode: "image",
+		Mask: &channelsservice.Media{StorageKey: "resource:mask", URL: "https://cdn.example.com/stale.png"},
+	}
+	if err := svc.hydrateGenerationMediaWithOps(context.Background(), store, "user-1", &input, generationsvc.ProviderMediaHydrationPolicy{PreferURL: true}, ops); err != nil {
+		t.Fatal(err)
+	}
+	if input.Mask.URL != "" || !strings.HasPrefix(input.Mask.DataURL, "data:image/png;base64,") {
+		t.Fatalf("mask = %#v", input.Mask)
+	}
+}
+
+func TestApplyGenerationStyleProfile(t *testing.T) {
+	input := channelsservice.Input{
+		Mode: "image", Prompt: "一只猫", Config: channelsservice.Config{Model: "demo"},
+		Metadata: map[string]interface{}{
+			"styleProfileJson": `{"schemaVersion":1,"presetId":"ink","title":"水墨","prompt":"水墨晕染","assets":[]}`,
+		},
+	}
+	if err := ApplyGenerationStyleProfile(&input); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(input.Prompt, "【项目画风执行规范】") || !strings.Contains(input.Prompt, "水墨晕染") {
+		t.Fatalf("prompt = %q", input.Prompt)
+	}
+}
+
+func testGenerationMediaOps(t *testing.T, load func(string, string) (generationsvc.GenerationMediaObject, error), open func(context.Context, generationsvc.GenerationMediaObject) (io.ReadCloser, error), limit func() int64) generationsvc.GenerationMediaOps {
+	t.Helper()
+	return generationsvc.GenerationMediaOps{Load: load, Open: open, ByteLimit: func() (int64, error) {
+		if limit == nil {
+			return 0, nil
+		}
+		return limit(), nil
+	}}
+}
+
+// seedCloudResource 写入真实的 S3 存储位置快照与资源行，验证媒体地址只从数据库真相源解析。
+func seedCloudResource(store *gorm.DB, t *testing.T, resourceID string) storagedto.Resource {
+	t.Helper()
+	prevKey := config.Cfg.DataEncryptKey
+	config.Cfg.DataEncryptKey = "provider-media-url-test-key"
+	t.Cleanup(func() { config.Cfg.DataEncryptKey = prevKey })
+
+	provider := storagesvc.NormalizeStorageProvider(storagedto.StorageProvider{
+		Type: storagedto.StorageProviderTypeS3, Vendor: storagedto.StorageVendorS3,
+		Endpoint: "https://s3.us-east-1.amazonaws.com", Region: "us-east-1", Bucket: "media",
+		AccessKeyID: "AKID", SecretAccessKey: "SECRET", Enabled: true,
+	})
+	if err := storagesvc.SyncPlatformStorageLocationsTx(store, storagedto.PrivateStorageSetting{
+		Providers: []storagedto.StorageProvider{provider},
+	}); err != nil {
+		t.Fatalf("sync location: %v", err)
+	}
+	var location struct{ ID string }
+	if err := store.Table("storage_locations").Select("id").Where("scope = ? AND owner_id = ?", "platform", "").Take(&location).Error; err != nil {
+		t.Fatalf("load location: %v", err)
+	}
+	now := time.Now().UTC()
+	resource := &storagedto.Resource{
+		ID: resourceID, UserID: "user-1", Kind: "image", Status: storagedto.ResourceStatusReady,
+		Provider: storagedto.StorageVendorS3, ObjectKey: "path/" + resourceID + ".png",
+		MimeType: "image/png", Size: 8, StorageSettingID: location.ID,
+		CreatedAt: now, UpdatedAt: now,
+	}
+	if err := storagerepository.NewStore(store).CreateResource(resource); err != nil {
+		t.Fatalf("create resource: %v", err)
+	}
+	t.Cleanup(func() { _ = storagerepository.NewStore(store).DeleteResourceRow(resourceID) })
+	return *resource
+}
