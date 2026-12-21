@@ -1,27 +1,72 @@
+# 生产/服务器部署编排：Postgres + Redis + 一次性迁移服务 + 应用。
+# 使用前：cp .env.example .env，并在 .env 中填写 JWT_SECRET、DATA_ENCRYPT_KEY、PUBLIC_BASE_URL。
+name: mfncanvas
+
 services:
   postgres:
     image: postgres:16-alpine
     container_name: mfncanvas-postgres
     environment:
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
-      POSTGRES_DB: infinite_canvas
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-infinite_canvas}
     volumes:
-      - ./data/postgres:/var/lib/postgresql/data
-    # 不映射宿主机 5432，避免与本机 Postgres 冲突；app 通过内部网络 postgres:5432 访问
+      - postgres-data:/var/lib/postgresql/data
+    # 不映射宿主机 5432，避免与本机 Postgres 冲突；容器内通过 postgres:5432 访问。
     expose:
       - "5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
     restart: unless-stopped
+
   redis:
     image: redis:7-alpine
     container_name: mfncanvas-redis
-    command: redis-server --appendonly yes
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec"]
     volumes:
-      - ./data/redis:/data
-    # 不映射宿主机 6379，避免与宝塔自带 Redis 冲突；app 通过内部网络 redis:6379 访问
+      - redis-data:/data
+    # 不映射宿主机 6379，避免与宿主机已有 Redis 冲突。
     expose:
       - "6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
     restart: unless-stopped
+
+  # 一次性迁移服务：up 成功退出后 app 才启动；失败时 app 不会启动。
+  migrate:
+    image: mfncanvas:latest
+    build:
+      context: .
+      dockerfile: Dockerfile
+    entrypoint: ["/app/migrate"]
+    command: ["up"]
+    env_file:
+      - .env
+    environment:
+      APP_ENV: production
+      STORAGE_DRIVER: postgres
+      DATABASE_DSN: postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-infinite_canvas}?sslmode=disable
+      DATA_DIR: /app/data
+      # 生产模式配置校验同时作用于迁移进程，以下密钥/地址必须在 .env 中填写。
+      JWT_SECRET: ${JWT_SECRET:?请在 .env 填写 JWT_SECRET（openssl rand -base64 48）}
+      DATA_ENCRYPT_KEY: ${DATA_ENCRYPT_KEY:?请在 .env 填写 DATA_ENCRYPT_KEY（openssl rand -base64 32）}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:?请在 .env 填写 PUBLIC_BASE_URL}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?请在 .env 填写不少于 12 位的 ADMIN_PASSWORD}
+      METRICS_TOKEN: ${METRICS_TOKEN:?请在 .env 填写不少于 16 位的 METRICS_TOKEN}
+    volumes:
+      - canvas-data:/app/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
   app:
     image: mfncanvas:latest
     build:
@@ -31,15 +76,35 @@ services:
     env_file:
       - .env
     environment:
+      APP_ENV: production
+      # 显式固定容器内监听端口，避免 .env 中的本地 PORT=8080 覆盖镜像默认 3000。
+      PORT: "3000"
       REDIS_ADDR: redis:6379
       STORAGE_DRIVER: postgres
-      DATABASE_DSN: postgres://postgres:postgres@postgres:5432/infinite_canvas?sslmode=disable
+      DATABASE_DSN: postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-infinite_canvas}?sslmode=disable
+      DATA_DIR: /app/data
+      JWT_SECRET: ${JWT_SECRET:?请在 .env 填写 JWT_SECRET（openssl rand -base64 48）}
+      DATA_ENCRYPT_KEY: ${DATA_ENCRYPT_KEY:?请在 .env 填写 DATA_ENCRYPT_KEY（openssl rand -base64 32）}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:?请在 .env 填写 PUBLIC_BASE_URL}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?请在 .env 填写不少于 12 位的 ADMIN_PASSWORD}
+      METRICS_TOKEN: ${METRICS_TOKEN:?请在 .env 填写不少于 16 位的 METRICS_TOKEN}
+      # 迁移已由独立 migrate 服务完成，应用启动时不再重复迁移。
+      AUTO_MIGRATE: "false"
     depends_on:
-      - postgres
-      - redis
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     volumes:
-      - ./data:/app/data
+      - canvas-data:/app/data
     ports:
-      # 宿主机 3001，避免与宝塔其他站点占用的 3000 冲突；容器内仍为 3000
-      - "3001:3000"
+      # 容器内固定 3000，宿主机默认 3000；可通过 APP_PORT 覆盖。
+      - "${APP_PORT:-3000}:3000"
     restart: unless-stopped
+
+volumes:
+  postgres-data:
+  redis-data:
+  canvas-data:
