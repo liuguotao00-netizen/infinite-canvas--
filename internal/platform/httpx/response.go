@@ -1,0 +1,105 @@
+// Package httpx 是 HTTP 层唯一的响应信封、错误映射与请求解码实现。
+// 所有 handler 必须经由本包输出 JSON，禁止自建信封或把内部错误直接回显给客户端。
+package httpx
+
+import (
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+
+	"mfncanvas/internal/platform/kernel"
+)
+
+// Response 是统一的 JSON 信封：reason 只出现在顶层，不再复制进 data。
+type Response struct {
+	Code      int    `json:"code"`
+	Reason    string `json:"reason,omitempty"`
+	Data      any    `json:"data,omitempty"`
+	Msg       string `json:"msg,omitempty"`
+	Retryable bool   `json:"retryable,omitempty"`
+}
+
+// OK 输出成功信封；HTTP 状态固定 200，创建类接口如需 201 由调用方显式使用 WriteJSONWithStatus。
+func OK(w http.ResponseWriter, data any) {
+	writeJSONWithStatus(w, http.StatusOK, Response{Code: kernel.CodeOK, Data: data, Msg: "ok"})
+}
+
+// Fail 输出 400 参数/业务失败信封（硬切后不再返回 HTTP 200 + code:1）。
+func Fail(w http.ResponseWriter, msg string) {
+	FailWithStatus(w, http.StatusBadRequest, msg)
+}
+
+// FailWithStatus 以指定 HTTP 状态返回业务失败信封。
+func FailWithStatus(w http.ResponseWriter, status int, msg string) {
+	if status < 400 || status > 599 {
+		status = http.StatusBadRequest
+	}
+	writeJSONWithStatus(w, status, Response{Code: 1, Reason: string(kernel.ReasonForStatus(status)), Msg: msg})
+}
+
+// WriteJSONWithStatus 写入指定状态的 JSON 响应并附加统一安全头。
+func WriteJSONWithStatus(w http.ResponseWriter, status int, value any) {
+	writeJSONWithStatus(w, status, value)
+}
+
+func writeJSONWithStatus(w http.ResponseWriter, status int, value any) {
+	if w == nil {
+		return
+	}
+	h := w.Header()
+	if h.Get("Content-Type") == "" {
+		h.Set("Content-Type", "application/json; charset=utf-8")
+	}
+	if h.Get("Cache-Control") == "" {
+		h.Set("Cache-Control", "no-store")
+	}
+	if h.Get("X-Content-Type-Options") == "" {
+		h.Set("X-Content-Type-Options", "nosniff")
+	}
+	if h.Get("Referrer-Policy") == "" {
+		h.Set("Referrer-Policy", "same-origin")
+	}
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(value)
+}
+
+// FailError 是错误到 HTTP 响应的唯一映射实现。
+func FailError(w http.ResponseWriter, err error) {
+	if w == nil {
+		return
+	}
+	if err == nil {
+		Fail(w, "请求失败")
+		return
+	}
+	var appErr *kernel.AppError
+	if errors.As(err, &appErr) && appErr != nil {
+		status := appErr.Status
+		if status < 400 || status > 599 {
+			status = http.StatusBadRequest
+		}
+		reason := appErr.Reason
+		if reason == "" {
+			reason = kernel.ReasonForStatus(status)
+		}
+		if appErr.Cause != nil {
+			slog.Error("request failed", "reason", string(reason), "err", err)
+		}
+		writeJSONWithStatus(w, status, Response{
+			Code:      1,
+			Reason:    string(reason),
+			Data:      appErr.Details,
+			Msg:       appErr.Error(),
+			Retryable: appErr.Retryable,
+		})
+		return
+	}
+	if safe, ok := err.(interface{ SafeMessage() string }); ok {
+		writeJSONWithStatus(w, http.StatusBadRequest, Response{Code: 1, Reason: string(kernel.ReasonInvalidArgument), Msg: safe.SafeMessage()})
+		return
+	}
+	// 未分类错误一律 500 通用文案，完整错误只写服务端日志，避免回显 SQL、路径或上游响应。
+	slog.Error("unhandled request error", "err", err)
+	writeJSONWithStatus(w, http.StatusInternalServerError, Response{Code: 1, Reason: string(kernel.ReasonInternal), Msg: "内部错误"})
+}

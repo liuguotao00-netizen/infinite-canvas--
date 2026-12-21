@@ -1,13 +1,15 @@
+.env*
 !.env.example
 *.log
 *.tsbuildinfo
 .DS_Store
 ._*
 # macOS AppleDouble sidecars on non-APFS volumes (e.g. /Volumes/DEV)
-.env*
 .idea
 .next/
 web/dist/
+web/test-results/
+web/playwright-report/
 /director/
 data/
 mfncanvas-release-*.tar.gz
