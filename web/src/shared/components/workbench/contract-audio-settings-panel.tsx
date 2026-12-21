@@ -1,0 +1,157 @@
+"use client";
+
+import { InputNumber, Radio, Select } from "antd";
+
+import { GrokTtsVoiceSelect } from "@/shared/components/workbench/grok-tts-voice-select";
+import { MiniMaxTtsVoiceSelect } from "@/shared/components/workbench/minimax-tts-voice-select";
+import { ImageSettingsTheme } from "@/shared/components/workbench/image-settings-panel";
+import { audioFormatOptions, audioVoiceOptions, normalizeAudioFormatValue, normalizeAudioSpeedValue, normalizeAudioVoiceValue } from "@/shared/lib/audio-generation";
+import { type CanvasTheme } from "@/shared/lib/canvas-theme";
+import { catalogModelProtocol, type AiConfig } from "@/shared/lib/model-config-pure";
+
+type ContractAudioSettingKey = "audioVoice" | "audioFormat" | "audioSpeed" | "audioInstructions" | "audioMode";
+
+type VoiceBinding = { characterNodeId: string; audioNodeId: string };
+
+type ReferenceOption = { nodeId: string; kind?: string; label: string };
+
+type Props = {
+    config: AiConfig & { audioVoiceBindings?: VoiceBinding[] };
+    onConfigChange: (key: ContractAudioSettingKey, value: string) => void;
+    theme: CanvasTheme;
+    showTitle?: boolean;
+    className?: string;
+    referenceAudioLabels?: string[];
+    references?: ReferenceOption[];
+    onBindingsChange?: (bindings: VoiceBinding[]) => void;
+};
+
+/** 按协议决定是否走动态音色代理；硬切不认模型名子串。 */
+
+
+export function ContractAudioSettingsPanel({
+    config,
+    onConfigChange,
+    theme,
+    showTitle = true,
+    className = "w-[320px] space-y-4 rounded-2xl px-1 py-0.5",
+    referenceAudioLabels,
+    references = [],
+    onBindingsChange,
+}: Props) {
+    const model = config.model || config.audioModel || "";
+    const protocol = catalogModelProtocol(config, model, config.audioChannelId || config.activeChannelId);
+    const voice = normalizeAudioVoiceValue(config.audioVoice);
+    const format = normalizeAudioFormatValue(config.audioFormat);
+    const speed = normalizeAudioSpeedValue(config.audioSpeed);
+    const useGrokVoices = protocol.toLowerCase().includes("grok");
+    const useMiniMaxVoices = protocol.toLowerCase().includes("minimax");
+    const audioMode = config.audioMode === "tts" || config.audioMode === "unified_edit" ? config.audioMode : referenceAudioLabels?.length ? "unified_edit" : "tts";
+    const referenceVoice = audioMode === "unified_edit" && Boolean(referenceAudioLabels?.length);
+    const audioReferences = references.filter((item) => item.kind === "audio");
+    const characterReferences = references.filter((item) => item.kind === "character" || item.kind === "image");
+
+    return (
+        <ImageSettingsTheme theme={theme}>
+            <div className={className} style={{ color: theme.node.text }} onMouseDown={(event) => event.stopPropagation()}>
+                {showTitle ? <div className="text-lg font-semibold">音频设置</div> : null}
+                <Radio.Group
+                    value={audioMode}
+                    onChange={(event) => onConfigChange("audioMode", event.target.value)}
+                    options={[
+                        { label: "朗读", value: "tts" },
+                        { label: "配音", value: "unified_edit" },
+                    ]}
+                />
+                {referenceVoice && characterReferences.length && onBindingsChange ? (
+                    <div className="space-y-2">
+                        <div className="text-xs opacity-70">角色音色对应</div>
+                        {characterReferences.map((character) => {
+                            const audioNodeId = config.audioVoiceBindings?.find((binding) => binding.characterNodeId === character.nodeId)?.audioNodeId || "";
+                            return (
+                                <div key={character.nodeId} className="grid grid-cols-[minmax(64px,1fr)_minmax(0,1fr)] items-center gap-2 text-xs">
+                                    <span className="truncate">{character.label}</span>
+                                    <Select
+                                        size="small"
+                                        className="w-full"
+                                        value={audioNodeId || undefined}
+                                        placeholder="选择参考音频"
+                                        options={audioReferences.map((audio) => ({ value: audio.nodeId, label: audio.label }))}
+                                        onChange={(value) => onBindingsChange([...(config.audioVoiceBindings || []).filter((binding) => binding.characterNodeId !== character.nodeId), { characterNodeId: character.nodeId, audioNodeId: value }])}
+                                    />
+                                </div>
+                            );
+                        })}
+                    </div>
+                ) : null}
+                <div className="space-y-2">
+                    <div className="text-sm opacity-70">声音</div>
+                    {referenceVoice ? (
+                        <p className="text-xs leading-5 opacity-70">当前使用参考音色：{referenceAudioLabels!.join("、")}。本次不使用音色 ID。</p>
+                    ) : useGrokVoices ? (
+                        <GrokTtsVoiceSelect config={config} model={model} value={config.audioVoice || "eve"} onChange={(value) => onConfigChange("audioVoice", value)} />
+                    ) : useMiniMaxVoices ? (
+                        <MiniMaxTtsVoiceSelect config={config} model={model} value={config.audioVoice || "female-yujie"} onChange={(value) => onConfigChange("audioVoice", value)} />
+                    ) : (
+                        <Select className="w-full" showSearch optionFilterProp="label" value={voice} options={audioVoiceOptions} onChange={(value) => onConfigChange("audioVoice", value)} />
+                    )}
+                </div>
+                <div className="space-y-2">
+                    <div className="text-sm opacity-70">格式</div>
+                    <div className="grid grid-cols-3 gap-2.5">
+                        {audioFormatOptions.map((item) => (
+                            <button
+                                key={item.value}
+                                type="button"
+                                className="rounded-xl px-3 py-2 text-sm"
+                                style={{
+                                    background: format === item.value ? theme.toolbar.activeBg : "transparent",
+                                    border: `1px solid ${format === item.value ? theme.node.activeStroke : theme.node.stroke}`,
+                                    color: theme.node.text,
+                                }}
+                                onClick={() => onConfigChange("audioFormat", item.value)}
+                            >
+                                {item.label}
+                            </button>
+                        ))}
+                    </div>
+                </div>
+                <div className="space-y-2">
+                    <div className="text-sm opacity-70">语速</div>
+                    {referenceVoice ? (
+                        <p className="text-xs leading-5 opacity-70">参考音色模式请在提示词中描述语速和停顿。</p>
+                    ) : (
+                        <>
+                            <Radio.Group
+                                value={speed}
+                                options={["0.75", "1", "1.25", "1.5"].map((value) => ({ value, label: `${value}x` }))}
+                                onChange={(event) => onConfigChange("audioSpeed", event.target.value)}
+                            />
+                            <InputNumber
+                                min={0.25}
+                                max={4}
+                                step={0.05}
+                                value={Number(speed)}
+                                className="w-full"
+                                onChange={(value) => {
+                                    if (value !== null) onConfigChange("audioSpeed", normalizeAudioSpeedValue(String(value)));
+                                }}
+                            />
+                        </>
+                    )}
+                </div>
+                <div className="space-y-2">
+                    <div className="text-sm opacity-70">声音指令</div>
+                    <textarea
+                        value={config.audioInstructions || ""}
+                        placeholder="例如：语速轻快，语气兴奋。"
+                        className="thin-scrollbar h-20 w-full resize-none rounded-xl border bg-transparent px-3 py-2 text-sm leading-5 outline-none"
+                        style={{ borderColor: theme.node.stroke, color: theme.node.text }}
+                        onChange={(event) => onConfigChange("audioInstructions", event.target.value)}
+                        onMouseDown={(event) => event.stopPropagation()}
+                    />
+                </div>
+            </div>
+        </ImageSettingsTheme>
+    );
+}
