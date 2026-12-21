@@ -9,7 +9,7 @@ export default defineQwenWorkApp({
   runtime: { minVersion: "2.2.0" },
   id: "com.meifannao.canvas",
   name: "没烦恼创作",
-  version: "1.2.2",
+  version: "1.2.3",
   description: "在千问办公中打开没烦恼创作完整站点，由千问 Agent 通过工具操作画布。",
   author: "没烦恼创作",
   sdk: {
@@ -31,7 +31,6 @@ export default defineQwenWorkApp({
         csp: {
           frameDomains: [
             "https://ai.meifannao.cn",
-            "http://127.0.0.1:*",
           ],
         },
       },

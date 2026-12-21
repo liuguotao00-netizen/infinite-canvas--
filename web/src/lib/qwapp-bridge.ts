@@ -8,6 +8,7 @@ export const QWAPP_PONG_TYPE = "mfn/canvas-pong";
 export type QwappCanvasActionMessage = {
     type: typeof QWAPP_ACTION_TYPE;
     requestId: string;
+    token: string;
     name: string;
     arguments: Record<string, unknown>;
 };
@@ -15,6 +16,7 @@ export type QwappCanvasActionMessage = {
 export type QwappCanvasResultMessage = {
     type: typeof QWAPP_RESULT_TYPE;
     requestId: string;
+    token: string;
     ok: boolean;
     payload?: Record<string, unknown>;
     error?: string;
@@ -40,7 +42,7 @@ export function normalizeQwappCanvasActionArguments(value: unknown): Record<stri
 export function isQwappCanvasActionMessage(value: unknown): value is QwappCanvasActionMessage {
     if (!value || typeof value !== "object") return false;
     const record = value as Record<string, unknown>;
-    if (record.type !== QWAPP_ACTION_TYPE || typeof record.requestId !== "string" || typeof record.name !== "string") {
+    if (record.type !== QWAPP_ACTION_TYPE || typeof record.requestId !== "string" || typeof record.token !== "string" || !record.token || typeof record.name !== "string") {
         return false;
     }
     const args = record.arguments;

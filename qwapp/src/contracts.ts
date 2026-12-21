@@ -15,7 +15,7 @@ import {
 
 export const CanvasAppContract = defineAppContract({
   id: "com.meifannao.canvas",
-  version: "1.2.2",
+  version: "1.2.3",
   commands: {
     reportActionResult: defineCommand({
       summary: "把 iframe 画布工具执行结果回传给 App Main。",

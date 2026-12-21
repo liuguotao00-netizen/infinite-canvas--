@@ -41,5 +41,6 @@ description: 当前版本已实现但仍需人工验证的变更项
 - 安装 `qwapp/dist/com.meifannao.canvas-*.qwapp` 后，应用内 iframe 打开完整站点
 - 未打开画布时，Dock 让千问读画布应得到「当前没有打开的画布」
 - 打开一张 `/canvas/[id]` 后，「读一下当前画布」会调用 `get_canvas_summary` 并返回节点摘要
-- 千问可创建文本节点、生图（本机 Go 8080 + Next 3000 已启动）
-- iframe 地址必须是 `127.0.0.1`，`localhost` 会被 QWAPP CSP 拒绝
+- 千问可创建文本节点、生图（需已部署会回传 `token` 的站点，并安装 `com.meifannao.canvas-1.2.3`）
+- 生产包 iframe 仅允许 `https://ai.meifannao.cn`；本机联调需同时改 `SITE_ORIGIN` 和 `frameDomains`
+- 本机页面伪造 `mfn/canvas-result` 或缺少 token 时，Dock 工具不应被结算

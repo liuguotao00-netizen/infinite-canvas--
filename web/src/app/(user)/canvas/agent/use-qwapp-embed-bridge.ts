@@ -29,7 +29,7 @@ type UseQwappEmbedBridgeInput = {
     executeAction: (action: CanvasAgentAction) => Promise<CanvasAgentToolResult>;
 };
 
-type CachedQwappResult = Pick<QwappCanvasResultMessage, "ok" | "payload" | "error">;
+type CachedQwappResult = Pick<QwappCanvasResultMessage, "ok" | "payload" | "error" | "token">;
 
 export function useQwappEmbedBridge({ projectId, projectLoaded, config, getNode, executeAction }: UseQwappEmbedBridgeInput): void {
     const configRef = useRef(config);
@@ -49,55 +49,56 @@ export function useQwappEmbedBridge({ projectId, projectLoaded, config, getNode,
         if (!isQwappEmbed() || window.parent === window) return;
 
         const parent = window.parent;
-        const postResult = (message: CachedQwappResult & { requestId: string }) => {
-            parent.postMessage({ type: QWAPP_RESULT_TYPE, ...message } satisfies QwappCanvasResultMessage, "*");
+        const postResult = (message: CachedQwappResult & { requestId: string }, targetOrigin: string) => {
+            parent.postMessage({ type: QWAPP_RESULT_TYPE, ...message } satisfies QwappCanvasResultMessage, targetOrigin);
         };
 
         const onMessage = (event: MessageEvent) => {
             if (event.source !== parent) return;
             const data = event.data as { type?: string };
             if (data?.type === QWAPP_PING_TYPE) {
-                parent.postMessage({ type: QWAPP_PONG_TYPE, projectId: projectIdRef.current }, "*");
+                parent.postMessage({ type: QWAPP_PONG_TYPE, projectId: projectIdRef.current }, event.origin);
                 return;
             }
             if (!isQwappCanvasActionMessage(event.data)) return;
 
-            const { requestId, name } = event.data;
+            const { requestId, token, name } = event.data;
             const cached = resultCacheRef.current.get(requestId);
             if (cached) {
-                postResult({ requestId, ...cached });
+                postResult({ requestId, ...cached, token }, event.origin);
                 return;
             }
             if (inflightRef.current.has(requestId)) return;
 
             if (!projectLoadedRef.current) {
-                const failure: CachedQwappResult = { ok: false, error: "画布尚未加载完成，请稍候或刷新页面后重试。" };
+                const failure: CachedQwappResult = { ok: false, token, error: "画布尚未加载完成，请稍候或刷新页面后重试。" };
                 resultCacheRef.current.set(requestId, failure);
-                postResult({ requestId, ...failure });
+                postResult({ requestId, ...failure }, event.origin);
                 return;
             }
 
             const args = normalizeQwappCanvasActionArguments(event.data.arguments);
-            void handleAction(requestId, name, args);
+            void handleAction(requestId, token, name, args, event.origin);
         };
 
-        const handleAction = async (requestId: string, name: string, args: Record<string, unknown>) => {
+        const handleAction = async (requestId: string, token: string, name: string, args: Record<string, unknown>, targetOrigin: string) => {
             inflightRef.current.add(requestId);
             try {
                 const action = normalizeCanvasAgentAction(name, args);
                 const result = action.name === "analyze_video"
                     ? await runAnalyzeVideo(action, configRef.current, getNodeRef.current)
                     : await executeActionRef.current(action);
-                const success: CachedQwappResult = { ok: true, payload: result };
+                const success: CachedQwappResult = { ok: true, token, payload: result };
                 resultCacheRef.current.set(requestId, success);
-                postResult({ requestId, ...success });
+                postResult({ requestId, ...success }, targetOrigin);
             } catch (error) {
                 const failure: CachedQwappResult = {
                     ok: false,
+                    token,
                     error: error instanceof Error ? error.message : "画布工具执行失败",
                 };
                 resultCacheRef.current.set(requestId, failure);
-                postResult({ requestId, ...failure });
+                postResult({ requestId, ...failure }, targetOrigin);
             } finally {
                 inflightRef.current.delete(requestId);
             }

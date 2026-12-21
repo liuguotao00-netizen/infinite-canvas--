@@ -50,6 +50,7 @@ function removeQueuedRequest(requestId: string): void {
 export function dequeueAction(): {
   pending: boolean
   requestId?: string
+  token?: string
   name?: string
   arguments?: Record<string, unknown>
 } {
@@ -59,6 +60,7 @@ export function dequeueAction(): {
     return {
       pending: true,
       requestId: item.request.requestId,
+      token: item.request.token,
       name: item.request.name,
       arguments: item.request.arguments,
     }
@@ -68,12 +70,17 @@ export function dequeueAction(): {
 
 export function resolvePending(report: {
   requestId: string
+  token: string
   ok: boolean
   payload?: Record<string, unknown>
   error?: string
 }): void {
   const item = pending.get(report.requestId)
   if (!item) return
+  if (item.request.token !== report.token) {
+    qw.logger.warn("Canvas action result token mismatch", { requestId: report.requestId })
+    return
+  }
   pending.delete(report.requestId)
   removeQueuedRequest(report.requestId)
   clearTimeout(item.timer)
@@ -105,7 +112,7 @@ export async function invokeCanvasTool(
   }
   context.signal.throwIfAborted()
   const requestId = randomUUID()
-  const request: ActionRequest = { requestId, name, arguments: args }
+  const request: ActionRequest = { requestId, token: randomUUID(), name, arguments: args }
   const wait = new Promise<Record<string, unknown>>((resolve, reject) => {
     const timer = setTimeout(() => {
       pending.delete(requestId)

@@ -7,6 +7,7 @@ import {
   QWAPP_READY_TYPE,
   QWAPP_RESULT_TYPE,
   QWAPP_UNREADY_TYPE,
+  SITE_ORIGIN,
   SITE_URL,
   isAllowedSiteOrigin,
 } from "../bridge-protocol.js"
@@ -30,7 +31,7 @@ function setStatus(text: string): void {
   if (status) status.textContent = text
 }
 
-function dispatchToFrame(request: { requestId: string; name: string; arguments?: Record<string, unknown> }): void {
+function dispatchToFrame(request: { requestId: string; token: string; name: string; arguments?: Record<string, unknown> }): void {
   const win = frame.contentWindow
   if (!win) {
     qw.logger.warn("Canvas iframe has no contentWindow", { name: request.name, requestId: request.requestId })
@@ -43,16 +44,17 @@ function dispatchToFrame(request: { requestId: string; name: string; arguments?:
   win.postMessage({
     type: QWAPP_ACTION_TYPE,
     requestId: request.requestId,
+    token: request.token,
     name: request.name,
     arguments: args,
-  }, "*")
+  }, SITE_ORIGIN)
 }
 
 function pingFrame(): void {
   const win = frame.contentWindow
   if (!win) return
   bridgeOk = false
-  win.postMessage({ type: QWAPP_PING_TYPE }, "*")
+  win.postMessage({ type: QWAPP_PING_TYPE }, SITE_ORIGIN)
   window.clearTimeout(pingTimer)
   pingTimer = window.setTimeout(() => {
     if (bridgeOk || !openProjectId) return
@@ -82,9 +84,10 @@ void (async () => {
     const poll = window.setInterval(() => {
       if (controller.signal.aborted) return
       void client.commands.dequeueAction({}).then(next => {
-        if (!next.pending || !next.requestId || !next.name) return
+        if (!next.pending || !next.requestId || !next.token || !next.name) return
         dispatchToFrame({
           requestId: next.requestId,
+          token: next.token,
           name: next.name,
           arguments: next.arguments,
         })
@@ -96,10 +99,12 @@ void (async () => {
     }, POLL_MS)
 
     window.addEventListener("message", event => {
+      if (event.source !== frame.contentWindow) return
       if (!isAllowedSiteOrigin(event.origin)) return
       const data = event.data as {
         type?: string
         requestId?: string
+        token?: string
         ok?: boolean
         payload?: Record<string, unknown>
         error?: string
@@ -131,9 +136,16 @@ void (async () => {
         }, UNREADY_DEBOUNCE_MS)
         return
       }
-      if (data.type === QWAPP_RESULT_TYPE && typeof data.requestId === "string" && typeof data.ok === "boolean") {
+      if (
+        data.type === QWAPP_RESULT_TYPE
+        && typeof data.requestId === "string"
+        && typeof data.token === "string"
+        && data.token
+        && typeof data.ok === "boolean"
+      ) {
         void client.commands.reportActionResult({
           requestId: data.requestId,
+          token: data.token,
           ok: data.ok,
           ...(data.payload ? { payload: data.payload } : {}),
           ...(data.error ? { error: data.error } : {}),

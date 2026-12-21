@@ -5,20 +5,11 @@ export const PRODUCTION_SITE_ORIGIN = "https://ai.meifannao.cn"
 export const SITE_ORIGIN = PRODUCTION_SITE_ORIGIN
 export const SITE_URL = `${SITE_ORIGIN}/?embed=1`
 
-const LOCAL_DEV_ORIGINS = new Set([
-  "http://127.0.0.1:3000",
-  "http://localhost:3000",
-])
-
-/** 接受生产站 postMessage；本地 Next 仍可按 127.0.0.1 / localhost:3000 回包。 */
+/** 只接受当前构建声明的站点 origin。 */
 export function isAllowedSiteOrigin(origin: string): boolean {
-  if (origin === SITE_ORIGIN || LOCAL_DEV_ORIGINS.has(origin)) return true
+  if (origin === SITE_ORIGIN) return true
   try {
-    const url = new URL(origin)
-    if (url.origin === PRODUCTION_SITE_ORIGIN) return true
-    return (url.hostname === "127.0.0.1" || url.hostname === "localhost")
-      && url.protocol === "http:"
-      && (url.port === "3000" || url.port === "")
+    return new URL(origin).origin === SITE_ORIGIN
   } catch {
     return false
   }

@@ -50,6 +50,7 @@ export const toolResult = defineSchema<Record<string, unknown>>({
 
 export type ActionRequest = {
   requestId: string
+  token: string
   name: string
   arguments: Record<string, unknown>
 }
@@ -57,6 +58,7 @@ export type ActionRequest = {
 export const dequeueOutput = defineSchema<{
   pending: boolean
   requestId?: string
+  token?: string
   name?: string
   arguments?: Record<string, unknown>
 }>({
@@ -66,6 +68,7 @@ export const dequeueOutput = defineSchema<{
     properties: {
       pending: { type: "boolean" },
       requestId: { type: "string" },
+      token: { type: "string" },
       name: { type: "string" },
       arguments: { type: "object", additionalProperties: true },
     },
@@ -77,11 +80,13 @@ export const dequeueOutput = defineSchema<{
     if (typeof record.pending !== "boolean") throw new TypeError("pending 无效")
     if (!record.pending) return { pending: false }
     if (typeof record.requestId !== "string" || !record.requestId) throw new TypeError("requestId 无效")
+    if (typeof record.token !== "string" || !record.token) throw new TypeError("token 无效")
     if (typeof record.name !== "string" || !record.name) throw new TypeError("name 无效")
     const args = record.arguments
     return {
       pending: true,
       requestId: record.requestId,
+      token: record.token,
       name: record.name,
       arguments: args && typeof args === "object" && !Array.isArray(args) ? args as Record<string, unknown> : {},
     }
@@ -94,24 +99,27 @@ export const actionRequest = defineSchema<ActionRequest>({
     type: "object",
     properties: {
       requestId: { type: "string", minLength: 1 },
+      token: { type: "string", minLength: 1 },
       name: { type: "string", minLength: 1 },
       arguments: { type: "object", additionalProperties: true },
     },
-    required: ["requestId", "name", "arguments"],
+    required: ["requestId", "token", "name", "arguments"],
     additionalProperties: false,
   },
   parse(value) {
     const record = readRecord(value)
     if (typeof record.requestId !== "string" || !record.requestId) throw new TypeError("requestId 无效")
+    if (typeof record.token !== "string" || !record.token) throw new TypeError("token 无效")
     if (typeof record.name !== "string" || !record.name) throw new TypeError("name 无效")
     const args = record.arguments
     if (!args || typeof args !== "object" || Array.isArray(args)) throw new TypeError("arguments 必须是对象")
-    return { requestId: record.requestId, name: record.name, arguments: args as Record<string, unknown> }
+    return { requestId: record.requestId, token: record.token, name: record.name, arguments: args as Record<string, unknown> }
   },
 })
 
 export type ActionReport = {
   requestId: string
+  token: string
   ok: boolean
   payload?: Record<string, unknown>
   error?: string
@@ -123,19 +131,22 @@ export const actionReport = defineSchema<ActionReport>({
     type: "object",
     properties: {
       requestId: { type: "string", minLength: 1 },
+      token: { type: "string", minLength: 1 },
       ok: { type: "boolean" },
       payload: { type: "object", additionalProperties: true },
       error: { type: "string" },
     },
-    required: ["requestId", "ok"],
+    required: ["requestId", "token", "ok"],
     additionalProperties: false,
   },
   parse(value) {
     const record = readRecord(value)
     if (typeof record.requestId !== "string" || !record.requestId) throw new TypeError("requestId 无效")
+    if (typeof record.token !== "string" || !record.token) throw new TypeError("token 无效")
     if (typeof record.ok !== "boolean") throw new TypeError("ok 无效")
     return {
       requestId: record.requestId,
+      token: record.token,
       ok: record.ok,
       ...(record.payload && typeof record.payload === "object" && !Array.isArray(record.payload)
         ? { payload: record.payload as Record<string, unknown> } : {}),
