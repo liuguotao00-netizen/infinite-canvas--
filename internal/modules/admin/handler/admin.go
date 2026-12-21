@@ -1,0 +1,84 @@
+package admin
+
+import (
+	"mfncanvas/internal/platform/httpx"
+	"net/http"
+)
+
+type adminBatchDeleteRequest struct {
+	IDs []string `json:"ids"`
+}
+
+// AdminPromptCategories 列出全部提示词分类。
+func (endpoints Endpoints) AdminPromptCategories(w http.ResponseWriter, r *http.Request) {
+	httpx.OK(w, endpoints.AdminUseCases.ListPromptCategories())
+}
+
+// AdminCreatePromptCategory 新建或更新提示词分类。
+func (endpoints Endpoints) AdminCreatePromptCategory(w http.ResponseWriter, r *http.Request) {
+	var item PromptCategory
+	if err := httpx.DecodeJSON(w, r, &item); err != nil {
+		return
+	}
+	result, err := endpoints.AdminUseCases.CreatePromptCategory(item)
+	if err != nil {
+		httpx.FailError(w, err)
+		return
+	}
+	httpx.OK(w, result)
+}
+
+// AdminDeletePromptCategory 删除指定提示词分类。
+func (endpoints Endpoints) AdminDeletePromptCategory(w http.ResponseWriter, r *http.Request, category string) {
+	if err := endpoints.AdminUseCases.DeletePromptCategory(category); err != nil {
+		httpx.FailError(w, err)
+		return
+	}
+	httpx.OK(w, true)
+}
+
+// AdminPrompts 管理端分页查询提示词。
+func (endpoints Endpoints) AdminPrompts(w http.ResponseWriter, r *http.Request) {
+	result, err := endpoints.AdminUseCases.ListPrompts(httpx.ParseQuery(r))
+	if err != nil {
+		httpx.FailError(w, err)
+		return
+	}
+	httpx.OK(w, result)
+}
+
+// AdminSavePrompt 新建或更新单条提示词。
+func (endpoints Endpoints) AdminSavePrompt(w http.ResponseWriter, r *http.Request) {
+	var item Prompt
+	if err := httpx.DecodeJSON(w, r, &item); err != nil {
+		return
+	}
+	result, err := endpoints.AdminUseCases.SavePrompt(item)
+	if err != nil {
+		httpx.FailError(w, err)
+		return
+	}
+	httpx.OK(w, result)
+}
+
+// AdminDeletePrompts 批量删除提示词。
+func (endpoints Endpoints) AdminDeletePrompts(w http.ResponseWriter, r *http.Request) {
+	var request adminBatchDeleteRequest
+	if err := httpx.DecodeJSON(w, r, &request); err != nil {
+		return
+	}
+	if err := endpoints.AdminUseCases.DeletePrompts(request.IDs); err != nil {
+		httpx.FailError(w, err)
+		return
+	}
+	httpx.OK(w, true)
+}
+
+// AdminDeletePrompt 删除单条提示词。
+func (endpoints Endpoints) AdminDeletePrompt(w http.ResponseWriter, r *http.Request, id string) {
+	if err := endpoints.AdminUseCases.DeletePrompt(id); err != nil {
+		httpx.FailError(w, err)
+		return
+	}
+	httpx.OK(w, true)
+}

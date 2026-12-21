@@ -293,7 +293,7 @@ func clientWithTrustedRedirects(client *http.Client, baseURL string, allowedSuff
 
 func clientWithTrustedRedirectPolicy(client *http.Client, baseURL string, allowedHTTPHosts []string, allowedSuffixes ...string) *http.Client {
 	if client == nil {
-		client = http.DefaultClient
+		panic("支付插件必须注入出站客户端")
 	}
 	copyClient := *client
 	previous := client.CheckRedirect

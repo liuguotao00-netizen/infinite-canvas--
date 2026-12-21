@@ -31,7 +31,7 @@ type WeChatProvider struct {
 
 func NewWeChatProvider(client *http.Client, baseURL string) *WeChatProvider {
 	if client == nil {
-		client = http.DefaultClient
+		panic("支付插件必须注入出站客户端")
 	}
 	if strings.TrimSpace(baseURL) == "" {
 		baseURL = "https://api.mch.weixin.qq.com"
@@ -221,16 +221,16 @@ func (p *WeChatProvider) DownloadTradeBill(ctx context.Context, config Config, b
 type wechatTransaction struct {
 	AppID         string `json:"appid"`
 	MchID         string `json:"mchid"`
-		OutTradeNo    string `json:"out_trade_no"`
-		TransactionID string `json:"transaction_id"`
+	OutTradeNo    string `json:"out_trade_no"`
+	TransactionID string `json:"transaction_id"`
 	TradeType     string `json:"trade_type"`
-		TradeState    string `json:"trade_state"`
-		SuccessTime   string `json:"success_time"`
-		Amount        struct {
+	TradeState    string `json:"trade_state"`
+	SuccessTime   string `json:"success_time"`
+	Amount        struct {
 		Total    int64  `json:"total"`
 		Currency string `json:"currency"`
-		} `json:"amount"`
-	}
+	} `json:"amount"`
+}
 
 func wechatResult(transaction wechatTransaction) Result {
 	paidAt, _ := time.Parse(time.RFC3339, transaction.SuccessTime)
@@ -255,9 +255,9 @@ func (p *WeChatProvider) do(ctx context.Context, config Config, method, path str
 	var err error
 	if payload != nil {
 		body, err = json.Marshal(payload)
-	if err != nil {
-		return err
-	}
+		if err != nil {
+			return err
+		}
 	}
 	request, err := http.NewRequestWithContext(ctx, method, p.baseURL+path, bytes.NewReader(body))
 	if err != nil {
@@ -365,4 +365,3 @@ func absDuration(value time.Duration) time.Duration {
 	}
 	return value
 }
-
