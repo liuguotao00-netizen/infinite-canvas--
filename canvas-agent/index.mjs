@@ -6,8 +6,11 @@ import { chmod, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from "no
 import { dirname, join, resolve } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { pipeline } from "node:stream/promises";
+import { Transform } from "node:stream";
+import net from "node:net";
+import { lookup } from "node:dns/promises";
 import { promisify } from "node:util";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
@@ -30,6 +33,15 @@ const workspace = dirname(entry);
 const origins = new Set(process.env.CANVAS_AGENT_ORIGINS?.split(",").map((value) => value.trim()).filter(Boolean) || savedConfig?.origins || []);
 const sessions = new Map();
 const methods = new Set(["model/list", "thread/start", "thread/resume", "thread/archive", "turn/start", "turn/interrupt", "bridge/stop"]);
+
+// 本地连接 Token 使用常量时间比较，避免逐字符比较泄漏前缀信息。
+function tokenMatches(received, expected) {
+    if (typeof received !== "string" || typeof expected !== "string" || expected.length === 0) return false;
+    const left = Buffer.from(received, "utf8");
+    const right = Buffer.from(expected, "utf8");
+    if (left.length !== right.length) return false;
+    return timingSafeEqual(left, right);
+}
 
 const videoTool = {
     name: "extract_video_frames",
@@ -193,6 +205,59 @@ const sha256 = (data) => createHash("sha256").update(data).digest("hex");
 const run = promisify(execFile);
 const maxFrames = 90;
 const maxFrameBytes = 512 * 1024;
+const maxRemoteVideoBytes = 256 * 1024 * 1024;
+
+// 判断 IP 是否为公网可路由地址：拒绝回环、私网、链路本地、CGNAT、组播与保留段，降低本地 Agent 被网页诱导 SSRF 的风险。
+function isPublicVideoAddress(address) {
+    const value = String(address || "").trim().toLowerCase().replace(/^\[|\]$/g, "");
+    if (!value) return false;
+    if (net.isIPv4(value)) {
+        const [a, b, c] = value.split(".").map(Number);
+        if (a === 0 || a === 10 || a === 127) return false;
+        if (a === 169 && b === 254) return false;
+        if (a === 172 && b >= 16 && b <= 31) return false;
+        if (a === 192 && b === 168) return false;
+        if (a === 100 && b >= 64 && b <= 127) return false;
+        if (a === 192 && b === 0 && c === 0) return false;
+        if (a === 198 && (b === 18 || b === 19)) return false;
+        if (a >= 224) return false;
+        return true;
+    }
+    if (net.isIPv6(value)) {
+        const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(value);
+        if (mapped) return isPublicVideoAddress(mapped[1]);
+        if (value === "::" || value === "::1") return false;
+        if (/^f[cd]/.test(value)) return false;
+        if (/^fe[89ab]/.test(value)) return false;
+        if (value.startsWith("ff")) return false;
+        if (/^::ffff:0:/.test(value) || /^64:ff9b:/.test(value) || /^2001:db8:/.test(value)) return false;
+        return true;
+    }
+    return false;
+}
+
+async function validateRemoteVideoURL(raw) {
+    const url = new URL(raw);
+    if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) throw new Error("视频地址无效");
+    const host = url.hostname.replace(/^\[|\]$/g, "");
+    if (!host || host === "localhost" || host.endsWith(".localhost")) throw new Error("视频地址无效");
+    const addresses = net.isIP(host) ? [{ address: host }] : await lookup(host, { all: true, verbatim: true });
+    if (!addresses.length || addresses.some((item) => !isPublicVideoAddress(item.address))) {
+        throw new Error("视频地址不允许访问本机或内网地址");
+    }
+    return url;
+}
+
+function videoSizeLimiter() {
+    let received = 0;
+    return new Transform({
+        transform(chunk, _encoding, callback) {
+            received += chunk.length;
+            if (received > maxRemoteVideoBytes) callback(new Error("视频文件超过 256MB 大小限制"));
+            else callback(null, chunk);
+        },
+    });
+}
 
 async function prepareFFmpeg(signal) {
     const asset = assets[process.platform + "/" + process.arch];
@@ -239,21 +304,28 @@ async function readVideoFrames(upload, { startMs = 0, endMs, detailed, analysisI
     const directory = await mkdtemp(join(tmpdir(), "canvas-video-"));
     try {
         if (fromUrl) {
-            const url = new URL(upload);
-            if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) throw new Error("视频地址无效");
+            const url = await validateRemoteVideoURL(upload);
             signal.throwIfAborted();
             acknowledge();
-            const response = await fetch(url, { signal });
+            // 禁止跟随重定向，避免重定向到内网地址绕过公网校验。
+            const response = await fetch(url, { signal, redirect: "manual" });
             if (response.status !== 200 || !response.body) {
                 await response.body?.cancel();
                 throw new Error("本机下载视频失败，HTTP " + response.status);
+            }
+            const declaredSize = Number(response.headers.get("content-length"));
+            if (Number.isFinite(declaredSize) && declaredSize > maxRemoteVideoBytes) {
+                await response.body.cancel();
+                throw new Error("视频文件超过 256MB 大小限制");
             }
             upload = response.body;
         }
         const input = join(directory, "video");
         const writer = createWriteStream(input);
-        await pipeline(upload, writer, { signal });
-        if (writer.bytesWritten === 0) throw new Error("原视频为空");
+        await pipeline(upload, videoSizeLimiter(), writer, { signal });
+        if (writer.bytesWritten === 0) {
+            throw new Error("原视频为空");
+        }
         signal.throwIfAborted();
         if (!fromUrl) acknowledge();
         const ffmpeg = await prepareFFmpeg(signal);
@@ -330,7 +402,7 @@ async function startMcp() {
         if (!response.ok || (body?.name === videoTool.name && typeof value?.error === "string")) throw new Error(value.error || "画布连接失败");
         return value;
     }
-    const server = new Server({ name: "mfncanvas", version: "0.1.0" }, { capabilities: { tools: { listChanged: true } } });
+    const server = new Server({ name: "mfncanvas", version: "0.1.6" }, { capabilities: { tools: { listChanged: true } } });
     const toolsPath = "/tools?clientId=" + encodeURIComponent(clientId);
     server.setRequestHandler(ListToolsRequestSchema, async () => {
         try {
@@ -379,7 +451,7 @@ function startHttp() {
         if (req.method === "OPTIONS") return res.sendStatus(204);
         if (req.method === "GET" && req.path === "/config") return res.json({ url: endpoint, hasToken: Boolean(token) });
         const credential = req.path === "/events" ? req.query.token : req.headers["x-canvas-agent-token"];
-        if (credential !== token) return res.status(401).json({ error: "Token 不正确" });
+        if (!tokenMatches(credential, token)) return res.status(401).json({ error: "Token 不正确" });
         if (origin && !origins.has(origin)) {
             origins.add(origin);
             saveConfig();
