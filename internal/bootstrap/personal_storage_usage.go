@@ -1,0 +1,40 @@
+package bootstrap
+
+import (
+	"fmt"
+
+	canvas "mfncanvas/internal/modules/canvas/service"
+	generation "mfncanvas/internal/modules/generation/service"
+	logs "mfncanvas/internal/modules/logs/service"
+	storage "mfncanvas/internal/modules/storage/service"
+	users "mfncanvas/internal/modules/users/service"
+
+	"gorm.io/gorm"
+)
+
+// personalStorageUsage 组合各域只读用量。查询失败显式返回，禁止把失败当成 0。
+// 可见历史任务 = 本账号 AND execution_kind != agent_draft AND user_hidden_at IS NULL；
+// 任务本体字节由 generation 汇总可见任务与独立图片/视频历史，日志字节由 logs 提供。
+func personalStorageUsage(db *gorm.DB, userID string) (storage.StructuredUsage, error) {
+	var usage storage.StructuredUsage
+	canvasBytes, canvasCount, err := canvas.CanvasStorageUsage(db, userID)
+	if err != nil {
+		return usage, fmt.Errorf("画布用量查询失败: %w", err)
+	}
+	assetBytes, assetCount, err := users.AssetStorageUsage(db, userID)
+	if err != nil {
+		return usage, fmt.Errorf("素材用量查询失败: %w", err)
+	}
+	taskBytes, taskCount, err := generation.TaskStorageUsageChecked(db, userID)
+	if err != nil {
+		return usage, fmt.Errorf("任务用量查询失败: %w", err)
+	}
+	logBytes, err := logs.SumUserAPICallLogBytes(db, userID)
+	if err != nil {
+		return usage, fmt.Errorf("请求日志字节查询失败: %w", err)
+	}
+	usage.CanvasBytes, usage.CanvasCount = canvasBytes, canvasCount
+	usage.AssetBytes, usage.AssetCount = assetBytes, assetCount
+	usage.TaskBytes, usage.TaskCount = taskBytes+logBytes, taskCount
+	return usage, nil
+}

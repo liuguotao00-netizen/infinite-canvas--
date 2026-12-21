@@ -1,17 +1,21 @@
+// 归属说明：本目录是 internal/tools 下的维护者本地诊断工具，不链接进 server 二进制，也不被生产模块引用。
 // 本地探活：读取 DB 内短信配置并调用阿里云发送（会真实扣费/下发）。
-// 用法（须在仓库根目录）：SMS_PROBE_PHONE=手机号 go run ./tools/sms_probe
+// 用法（须在仓库根目录）：SMS_PROBE_PHONE=手机号 go run ./internal/tools/sms_probe
 package main
 
 import (
+	"context"
 	"fmt"
 	"log"
+	settingsdto "mfncanvas/internal/modules/settings/dto"
+
+	"mfncanvas/internal/platform/config"
+	"mfncanvas/internal/platform/database"
+
+	"mfncanvas/internal/modules/auth/service/sms"
+	settingssvc "mfncanvas/internal/modules/settings/service"
 	"os"
 	"strings"
-
-	"mfncanvas/internal/config"
-	"mfncanvas/internal/model"
-	"mfncanvas/internal/service"
-	"mfncanvas/internal/service/sms"
 )
 
 func maskID(id string) string {
@@ -26,16 +30,24 @@ func main() {
 	if err := config.Load(); err != nil {
 		log.Fatal(err)
 	}
-	settings, err := service.SettingsForSmsSend()
+	db, err := database.Open(config.Cfg.StorageDriver, config.Cfg.DatabaseDSN)
 	if err != nil {
 		log.Fatal(err)
 	}
-	auth := settings.Private.Auth.Sms
+	raw, err := settingssvc.SMSConfig(db)
+	closeErr := database.Close(db)
+	if err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		log.Fatal(err)
+	}
+	auth := settingssvc.NormalizeSmsAuthSetting(raw)
 	provider := strings.ToLower(strings.TrimSpace(auth.Provider))
 	if provider == "" {
 		provider = "aliyun"
 	}
-	var vendor model.SmsVendorSetting
+	var vendor settingsdto.SmsVendorSetting
 	if provider == "tencent" {
 		vendor = auth.Tencent
 	} else {
@@ -54,7 +66,7 @@ func main() {
 		log.Fatalf("凭据缺失：accessKeyId=%q secretLen=%d", maskID(vendor.AccessKeyID), len(vendor.AccessKeySecret))
 	}
 	fmt.Printf("provider=%s phone=%s sign=%q template=%q ak=%s secretLen=%d\n", provider, phone, vendor.SignName, templateID, maskID(vendor.AccessKeyID), len(vendor.AccessKeySecret))
-	latency, err := sms.Send(provider, vendor, phone, templateID, "888888")
+	latency, err := sms.SendContext(context.Background(), provider, vendor, phone, templateID, "888888")
 	if err != nil {
 		log.Fatalf("发送失败 (%dms): %v", latency, err)
 	}
