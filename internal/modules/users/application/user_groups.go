@@ -1,0 +1,239 @@
+package application
+
+import (
+	"encoding/json"
+	"errors"
+	"strings"
+	"time"
+
+	"gorm.io/gorm"
+
+	storagesvc "mfncanvas/internal/modules/storage/service"
+	usersdto "mfncanvas/internal/modules/users/dto"
+	usersrepository "mfncanvas/internal/modules/users/repository"
+	userssvc "mfncanvas/internal/modules/users/service"
+	audit "mfncanvas/internal/platform/audit"
+	kernel "mfncanvas/internal/platform/kernel"
+)
+
+func requireAdminActor(actor usersdto.Actor) error {
+	if actor.Role != string(usersdto.UserRoleAdmin) {
+		return kernel.Forbidden("权限不足")
+	}
+	return nil
+}
+
+// ListUserGroups 管理端列出全部用户组及用户数。
+func (svc Service) ListUserGroups(actor usersdto.Actor) (userssvc.UserGroupListView, error) {
+	store := svc.store
+	if err := requireAdminActor(actor); err != nil {
+		return userssvc.UserGroupListView{}, err
+	}
+	groups, err := usersrepository.NewStore(store).ListUserGroups()
+	if err != nil {
+		return userssvc.UserGroupListView{}, err
+	}
+	views := make([]userssvc.UserGroupView, 0, len(groups))
+	for _, g := range groups {
+		view, err := userssvc.ToUserGroupView(store, g)
+		if err != nil {
+			return userssvc.UserGroupListView{}, err
+		}
+		views = append(views, view)
+	}
+	return userssvc.UserGroupListView{Groups: views}, nil
+}
+
+// CreateUserGroup 创建用户组并记录管理员审计。
+func (svc Service) CreateUserGroup(actor usersdto.Actor, req userssvc.UserGroupRequest) (*userssvc.UserGroupView, error) {
+	store := svc.store
+	if err := requireAdminActor(actor); err != nil {
+		return nil, err
+	}
+	if err := userssvc.ValidateUserGroupRequest(req, true); err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	overrides, _ := json.Marshal(req.ModelOverrides)
+	group := usersdto.UserGroup{
+		ID: kernel.PrefixedID("ug"), Code: strings.TrimSpace(req.Code), Name: strings.TrimSpace(req.Name),
+		Description: storagesvc.TruncateRunes(strings.TrimSpace(req.Description), 500),
+		BadgeLabel:  storagesvc.TruncateRunes(strings.TrimSpace(req.BadgeLabel), 16),
+		BadgeStyle:  userssvc.NormalizeBadgeStyle(req.BadgeStyle), SortOrder: req.SortOrder,
+		RatioBasisPoints: req.RatioBasisPoints, PointsPerUSDMicrocredits: req.PointsPerUSDMicrocredits,
+		PointsPerCNYMicrocredits: req.PointsPerCNYMicrocredits, AllChannels: req.AllChannels,
+		ModelOverridesJSON: string(overrides), CreatedAt: now, UpdatedAt: now,
+	}
+	if err := store.Transaction(func(tx *gorm.DB) error {
+		if err := usersrepository.NewStore(tx).CreateUserGroup(&group, req.ChannelIDs); err != nil {
+			return err
+		}
+		return audit.AppendAdminAudit(tx, actor.ID, "user_group.create", "user_group", group.ID, "创建用户组", map[string]any{"code": group.Code})
+	}); err != nil {
+		return nil, err
+	}
+	view, err := userssvc.ToUserGroupView(store, group)
+	return &view, err
+}
+
+// UpdateUserGroup 更新用户组；code 不可变。
+func (svc Service) UpdateUserGroup(actor usersdto.Actor, id string, req userssvc.UserGroupRequest) (*userssvc.UserGroupView, error) {
+	store := svc.store
+	if err := requireAdminActor(actor); err != nil {
+		return nil, err
+	}
+	req.Code = "" // immutable
+	if err := userssvc.ValidateUserGroupRequest(req, false); err != nil {
+		return nil, err
+	}
+	group, err := usersrepository.NewStore(store).GetUserGroupByID(id)
+	if err != nil {
+		return nil, err
+	}
+	overrides, _ := json.Marshal(req.ModelOverrides)
+	group.Name = strings.TrimSpace(req.Name)
+	group.Description = storagesvc.TruncateRunes(strings.TrimSpace(req.Description), 500)
+	group.BadgeLabel = storagesvc.TruncateRunes(strings.TrimSpace(req.BadgeLabel), 16)
+	group.BadgeStyle = userssvc.NormalizeBadgeStyle(req.BadgeStyle)
+	group.SortOrder = req.SortOrder
+	group.RatioBasisPoints = req.RatioBasisPoints
+	group.PointsPerUSDMicrocredits = req.PointsPerUSDMicrocredits
+	group.PointsPerCNYMicrocredits = req.PointsPerCNYMicrocredits
+	group.AllChannels = req.AllChannels
+	group.ModelOverridesJSON = string(overrides)
+	group.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+	if err := store.Transaction(func(tx *gorm.DB) error {
+		if err := usersrepository.NewStore(tx).UpdateUserGroup(group, req.ChannelIDs); err != nil {
+			return err
+		}
+		return audit.AppendAdminAudit(tx, actor.ID, "user_group.update", "user_group", group.ID, "更新用户组", map[string]any{"code": group.Code})
+	}); err != nil {
+		return nil, err
+	}
+	view, err := userssvc.ToUserGroupView(store, *group)
+	return &view, err
+}
+
+// DeleteUserGroup 删除未被用户、会员卡或未过期支付订单引用的用户组。
+func (svc Service) DeleteUserGroup(actor usersdto.Actor, id string) error {
+	store := svc.store
+	if err := requireAdminActor(actor); err != nil {
+		return err
+	}
+	group, err := usersrepository.NewStore(store).GetUserGroupByID(id)
+	if err != nil {
+		return err
+	}
+	if group.Code == usersdto.DefaultUserGroupCode {
+		return errors.New("不能删除默认用户组")
+	}
+	count, err := usersrepository.NewStore(store).CountUsersInGroup(group.Code)
+	if err != nil {
+		return err
+	}
+	if count > 0 {
+		return kernel.NewBusinessError(kernel.ReasonUserGroupInUse, "用户组仍有用户，无法删除")
+	}
+	if svc.deps.CountMembershipProductsByGroup != nil {
+		if cards, err := svc.deps.CountMembershipProductsByGroup(store, group.Code); err != nil {
+			return err
+		} else if cards > 0 {
+			return errors.New("仍有启用的会员卡引用该用户组")
+		}
+	}
+	if svc.deps.CountActiveMembershipPaymentOrdersByGroup != nil {
+		if activeOrders, err := svc.deps.CountActiveMembershipPaymentOrdersByGroup(store, group.Code, time.Now().UTC()); err != nil {
+			return err
+		} else if activeOrders > 0 {
+			return errors.New("仍有未过期会员支付订单引用该用户组")
+		}
+	}
+	if err := store.Transaction(func(tx *gorm.DB) error {
+		if err := usersrepository.NewStore(tx).DeleteUserGroup(id); err != nil {
+			return err
+		}
+		return audit.AppendAdminAudit(tx, actor.ID, "user_group.delete", "user_group", id, "删除用户组", map[string]any{"code": group.Code})
+	}); err != nil {
+		return err
+	}
+	return nil
+}
+
+// EffectiveUserGroupCodeForUser 计算当前生效用户组与会员到期时间。
+// 活跃会员组来自支付订单，由 bootstrap 注入的 payment 模块函数提供。
+func (svc Service) EffectiveUserGroupCodeForUser(store *gorm.DB, user usersdto.User, now time.Time) (string, string) {
+	return EffectiveUserGroupCodeWith(store, user, now, svc.deps.ActiveMembership)
+}
+
+// EffectiveUserGroupCodeWith 允许只持有会员解析函数的调用方复用同一生效用户组规则。
+func EffectiveUserGroupCodeWith(store *gorm.DB, user usersdto.User, now time.Time, activeMembership func(*gorm.DB, string, time.Time) (string, string, bool)) (string, string) {
+	code := strings.TrimSpace(user.UserGroup)
+	if code == "" {
+		code = usersdto.DefaultUserGroupCode
+	}
+	endsAt := ""
+	if activeMembership != nil {
+		if groupCode, groupEnd, ok := activeMembership(store, user.ID, now); ok {
+			return groupCode, groupEnd
+		}
+	}
+	if user.MembershipUntil != "" {
+		if until, err := time.Parse(time.RFC3339, user.MembershipUntil); err == nil && now.Before(until) && code != usersdto.DefaultUserGroupCode {
+			endsAt = user.MembershipUntil
+		}
+	}
+	return code, endsAt
+}
+
+// AdminSetUserGroup 设置用户基础用户组。
+func (svc Service) AdminSetUserGroup(actor usersdto.Actor, userID, groupCode string) (userssvc.AdminSetUserGroupResult, error) {
+	store := svc.store
+	if err := requireAdminActor(actor); err != nil {
+		return userssvc.AdminSetUserGroupResult{}, err
+	}
+	code := strings.TrimSpace(groupCode)
+	if code == "" {
+		code = usersdto.DefaultUserGroupCode
+	}
+	group, err := usersrepository.NewStore(store).GetUserGroupByCode(code)
+	if err != nil {
+		return userssvc.AdminSetUserGroupResult{}, err
+	}
+	if group == nil {
+		return userssvc.AdminSetUserGroupResult{}, errors.New("用户组不存在")
+	}
+	user, ok, err := usersrepository.NewStore(store).GetUserByID(strings.TrimSpace(userID))
+	if err != nil {
+		return userssvc.AdminSetUserGroupResult{}, err
+	}
+	if !ok {
+		return userssvc.AdminSetUserGroupResult{}, errors.New("用户不存在")
+	}
+	if err := store.Transaction(func(tx *gorm.DB) error {
+		if err := usersrepository.NewStore(tx).UpdateUserGroupCode(user.ID, group.Code); err != nil {
+			return err
+		}
+		return audit.AppendAdminAudit(tx, actor.ID, "user.set_group", "user", user.ID, "设置用户组", map[string]any{"groupCode": group.Code})
+	}); err != nil {
+		return userssvc.AdminSetUserGroupResult{}, err
+	}
+	return userssvc.AdminSetUserGroupResult{UserID: user.ID, GroupCode: group.Code}, nil
+}
+
+// PublicUserGroupForUser 构造会话公开用户组投影。
+func (svc Service) PublicUserGroupForUser(store *gorm.DB, user usersdto.User) usersdto.PublicUserGroup {
+	return ResolvePublicUserGroup(store, user, time.Now().UTC(), svc.deps.ActiveMembership)
+}
+
+// ResolvePublicUserGroup 以显式会员解析函数构造公开用户组投影，供 storage 等装配层复用。
+func ResolvePublicUserGroup(store *gorm.DB, user usersdto.User, now time.Time, activeMembership func(*gorm.DB, string, time.Time) (string, string, bool)) usersdto.PublicUserGroup {
+	code, endsAt := EffectiveUserGroupCodeWith(store, user, now, activeMembership)
+	group, err := usersrepository.NewStore(store).GetUserGroupByCode(code)
+	if err != nil || group == nil {
+		return usersdto.PublicUserGroup{Code: usersdto.DefaultUserGroupCode, Name: "默认组", BadgeStyle: "none", RatioBasisPoints: 10000, MembershipEndsAt: endsAt}
+	}
+	return usersdto.PublicUserGroup{
+		Code: group.Code, Name: group.Name, BadgeLabel: group.BadgeLabel, BadgeStyle: group.BadgeStyle,
+		RatioBasisPoints: group.RatioBasisPoints, MembershipEndsAt: endsAt,
+	}
+}
