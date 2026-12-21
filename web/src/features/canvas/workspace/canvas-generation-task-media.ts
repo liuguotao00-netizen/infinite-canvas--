@@ -1,0 +1,149 @@
+
+
+import { catalogVideoCapability, videoSupportsDraftFinalize } from "@/shared/lib/catalog-capability";
+import { generationTaskErrorMessage } from "@/shared/lib/workbench-error";
+
+
+
+
+
+
+
+
+
+
+
+
+import { type AiConfig } from "@/shared/lib/model-config-pure";
+
+
+
+
+
+
+
+import { recordCommittedMediaVersion } from "@/features/canvas/lib/canvas-media-versions";
+import { type CanvasNodeData, type CanvasNodeMetadata } from "@/shared/types/canvas";
+
+
+
+import { generationTaskCompletedStatus, generationTaskFailedStatus, generationTaskStoppedStatus } from "@/shared/generation-runtime";
+import { fitNodeSize } from "./utils/canvas-node-size";
+
+
+const VIDEO_NODE_MAX_WIDTH = 420;
+const VIDEO_NODE_MAX_HEIGHT = 420;
+const NODE_STATUS_LOADING = "loading" as const;
+const NODE_STATUS_SUCCESS = "success" as const;
+const NODE_STATUS_ERROR = "error" as const;
+
+import { canvasTaskHasMedia, canvasTaskMedia, parseCanvasTaskTime, type CanvasAudioApplyTask, type CanvasVideoApplyTask } from "./canvas-generation-task-types";
+
+/** 视频/音频生成任务应用到画布节点：状态更新、媒体落盘与音频结果标记。 */
+function videoTaskCompleted(task: CanvasVideoApplyTask) {
+    return canvasTaskHasMedia(task, "video") || generationTaskCompletedStatus(task.status);
+}
+
+function parseCanvasVideoTaskSize(value: unknown, fallback: { width: number; height: number }) {
+    const match = typeof value === "string" ? value.match(/^(\d+)x(\d+)$/) : null;
+    return { width: match ? Number(match[1]) : fallback.width, height: match ? Number(match[2]) : fallback.height };
+}
+
+export function applyCanvasVideoTaskUpdate(nodes: CanvasNodeData[], nodeId: string, task: CanvasVideoApplyTask, config: AiConfig, startedAt: number, fallbackSize: { width: number; height: number }, clientTaskId?: string) {
+    const target = nodes.find((node) => node.id === nodeId);
+    if (!target || target.metadata?.status === "stopped" || (target.metadata?.status === "stopping" && !videoTaskCompleted(task)) || (clientTaskId && target.metadata?.clientTaskId !== clientTaskId)) return nodes;
+    return nodes.map((node) => {
+        if (node.id !== nodeId) return node;
+        const media = canvasTaskMedia(task, "video");
+        const progress = typeof task.progress === "number" ? Math.max(0, Math.min(100, task.progress)) : node.metadata?.progress || 0;
+        const url = media.urls[0] || "";
+        const hasMedia = Boolean(url || media.storageKey);
+        const completed = generationTaskCompletedStatus(task.status) || hasMedia;
+        const stopped = generationTaskStoppedStatus(task.status) && !hasMedia;
+        const failed = generationTaskFailedStatus(task.status) || (completed && !hasMedia);
+        const taskStartedAt = parseCanvasTaskTime(task.startedAt ?? task.createdAt) || startedAt;
+        const draft = node.metadata?.taskBackend !== "workflow" && (task.draft ?? (node.metadata?.videoDraft === true && videoSupportsDraftFinalize(catalogVideoCapability(config, task.model || config.model, node.metadata?.channelId || config.videoChannelId))));
+        const metadata: CanvasNodeMetadata = {
+            ...node.metadata,
+            status: stopped ? "stopped" : failed ? NODE_STATUS_ERROR : completed ? NODE_STATUS_SUCCESS : NODE_STATUS_LOADING,
+            errorDetails: failed ? generationTaskErrorMessage(task) || (completed ? "视频生成完成但没有返回视频地址" : "视频生成失败") : undefined,
+            model: task.model || config.model,
+            size: task.size || node.metadata?.size || config.size,
+            seconds: task.videoSeconds || node.metadata?.seconds || config.videoSeconds,
+            vquality: node.metadata?.vquality || config.vquality,
+            mode: node.metadata?.mode || config.videoMode,
+            negativePrompt: node.metadata?.negativePrompt || config.videoNegativePrompt,
+            generateAudio: node.metadata?.generateAudio || config.videoGenerateAudio,
+            characterOrientation: node.metadata?.characterOrientation || config.videoCharacterOrientation,
+            watermark: node.metadata?.watermark || config.videoWatermark,
+            startedAt: taskStartedAt,
+            durationMs: Date.now() - taskStartedAt,
+            progress,
+            videoDraft: draft,
+            videoDraftSourceTaskId: draft ? task.id || node.metadata?.videoDraftSourceTaskId : node.metadata?.videoDraftSourceTaskId,
+            taskId: task.id || node.metadata?.taskId,
+            assetId: task.outputs?.find((output) => output.materializedAssetId)?.materializedAssetId || node.metadata?.assetId,
+        };
+        if (!completed || !hasMedia) return { ...node, metadata };
+        const taskSize = task.mediaSize?.content === url ? task.mediaSize : parseCanvasVideoTaskSize(task.size, fallbackSize);
+        const videoSize = fitNodeSize(taskSize.width, taskSize.height, VIDEO_NODE_MAX_WIDTH, VIDEO_NODE_MAX_HEIGHT);
+        return recordCommittedMediaVersion({
+            ...node,
+            width: videoSize.width,
+            height: videoSize.height,
+            position: { x: node.position.x + node.width / 2 - videoSize.width / 2, y: node.position.y + node.height / 2 - videoSize.height / 2 },
+            metadata: {
+                ...metadata,
+                content: url,
+                storageKey: media.storageKey || "",
+                status: NODE_STATUS_SUCCESS,
+                naturalWidth: taskSize.width,
+                naturalHeight: taskSize.height,
+                bytes: media.bytes || 0,
+                mimeType: media.mimeType || "video/mp4",
+                progress: 100,
+            },
+        });
+    });
+}
+
+
+export function applyCanvasAudioTaskUpdate(nodes: CanvasNodeData[], nodeId: string, task: CanvasAudioApplyTask, startedAt: number, clientTaskId?: string) {
+    const target = nodes.find((node) => node.id === nodeId);
+    const media = canvasTaskMedia(task, "audio");
+    const hasMedia = Boolean(media.urls.length || media.storageKey);
+    if (!target || target.metadata?.status === "stopped" || (target.metadata?.status === "stopping" && !generationTaskCompletedStatus(task.status) && !hasMedia) || (clientTaskId && target.metadata?.clientTaskId !== clientTaskId)) return nodes;
+    return nodes.map((node) => {
+        if (node.id !== nodeId) return node;
+        const progress = typeof task.progress === "number" ? Math.max(0, Math.min(100, task.progress)) : node.metadata?.progress || 0;
+        const url = media.urls[0] || "";
+        const completed = generationTaskCompletedStatus(task.status) || hasMedia;
+        const stopped = generationTaskStoppedStatus(task.status) && !hasMedia;
+        const failed = generationTaskFailedStatus(task.status) || (completed && !hasMedia);
+        const taskStartedAt = parseCanvasTaskTime(task.startedAt ?? task.createdAt) || startedAt;
+        const metadata: CanvasNodeMetadata = {
+            ...node.metadata,
+            status: stopped ? "stopped" : failed ? NODE_STATUS_ERROR : completed ? NODE_STATUS_SUCCESS : NODE_STATUS_LOADING,
+            errorDetails: failed ? generationTaskErrorMessage(task) || "音频生成失败" : undefined,
+            startedAt: taskStartedAt,
+            durationMs: Date.now() - taskStartedAt,
+            progress,
+            taskId: task.id || node.metadata?.taskId,
+            assetId: task.outputs?.find((output) => output.materializedAssetId)?.materializedAssetId || node.metadata?.assetId,
+        };
+        if (!completed || !hasMedia) return { ...node, metadata };
+        return recordCommittedMediaVersion({
+            ...node,
+            metadata: {
+                ...metadata,
+                content: url,
+                storageKey: media.storageKey || "",
+                status: NODE_STATUS_SUCCESS,
+                bytes: media.bytes || 0,
+                mimeType: media.mimeType || "audio/mpeg",
+                progress: 100,
+            },
+        });
+    });
+}
+
