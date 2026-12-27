@@ -1,13 +1,25 @@
-import { buildImageResolutionOptions, type ImageResolutionOption, type ImageResolutionTier } from "@/shared/lib/image-resolution-tiers";
-import type { AdminImageCapabilityConfig as ImageCapabilityConfig } from "@/shared/lib/admin-image-capability";
+import { buildImageResolutionOptions } from "@/shared/lib/image-resolution-tiers";
+import type { ImageCapabilityConfig, ImageResolutionOption, ImageResolutionTier } from "@/shared/types/image-capability";
 
 export const IMAGE_RESOLUTIONS: ImageResolutionTier[] = ["1k", "2k", "4k"];
+const SUPPORTED_IMAGE_TIERS: ImageResolutionTier[] = ["1k", "1.5k", "2k", "4k"];
+const TIER_PIXEL_BUDGETS: Record<string, number> = {
+    "1k": 1_048_576,
+    "1.5k": 2_359_296,
+    "2k": 4_194_304,
+    "4k": 8_294_400,
+};
+
+function isSupportedImageTier(tier: string): tier is ImageResolutionTier {
+    return tier === "1k" || tier === "1.5k" || tier === "2k" || tier === "4k";
+}
+
 export function imageResolutionTiers(profile: ImageCapabilityConfig): ImageResolutionTier[] {
-    if (profile.parameters) return profile.resolution.supported ? profile.resolution.values.filter((value) => value === "1k" || value === "2k" || value === "4k") : [];
+    if (profile.parameters) return profile.resolution.supported ? profile.resolution.values.filter((value) => isSupportedImageTier(value.trim().toLowerCase())) : [];
     const declared = [...new Set((profile.size.presets || []).map((preset) => preset.tier).concat(profile.resolution.values, profile.quality.values))]
         .map((value) => value.trim().toLowerCase())
-        .filter((tier): tier is ImageResolutionTier => tier === "1k" || tier === "2k" || tier === "4k");
-    if (declared.length) return IMAGE_RESOLUTIONS.filter((tier) => declared.includes(tier));
+        .filter((tier): tier is ImageResolutionTier => isSupportedImageTier(tier));
+    if (declared.length) return SUPPORTED_IMAGE_TIERS.filter((tier) => declared.includes(tier));
     return IMAGE_RESOLUTIONS;
 }
 export const STANDARD_IMAGE_SIZE_VALUES = ["1:1", "3:2", "2:3", "4:3", "3:4", "16:9", "21:9", "9:16", "1024x1024", "1536x1024", "1024x1536"] as const;
@@ -53,10 +65,11 @@ export function imagePresetForRatio(tier: ImageResolutionTier, input: string): I
             const [width, height] = value.split(":").map(Number);
             return width * h === height * w;
         }) || `${w}:${h}`;
-    const index = IMAGE_RESOLUTIONS.indexOf(tier);
-    if (index < 0) throw new Error("分辨率仅支持 1K、2K、4K");
-    const standard = standardSizes[ratio]?.[index];
-    const pixels = [1_048_576, 4_194_304, 8_294_400][index];
+    const normalizedTier = tier.trim().toLowerCase();
+    const pixels = TIER_PIXEL_BUDGETS[normalizedTier];
+    if (!pixels) throw new Error("分辨率仅支持 1K、1.5K、2K、4K");
+    const standardIndex = IMAGE_RESOLUTIONS.indexOf(normalizedTier);
+    const standard = standardIndex >= 0 ? standardSizes[ratio]?.[standardIndex] : undefined;
     let width = Math.round(Math.sqrt((pixels * w) / h) / 16) * 16;
     let height = Math.round((width * h) / w / 16) * 16;
     while (width * height > pixels || Math.max(width, height) > 3840) {
@@ -69,7 +82,7 @@ export function imagePresetForRatio(tier: ImageResolutionTier, input: string): I
         }
     }
     if (standard) [width, height] = standard.split("x").map(Number);
-    return { tier, ratio, width, height, size: `${width}x${height}` };
+    return { tier: normalizedTier, ratio, width, height, size: `${width}x${height}` };
 }
 
 export function imageQualityForTier(profile: ImageCapabilityConfig, tier: ImageResolutionTier) {
@@ -141,7 +154,7 @@ export function imageDeclaredSizePresets(profile: ImageCapabilityConfig): ImageR
     const sizeField = profile.parameters.find((field) => field.name === "size" && field.enabled !== false);
     if (!sizeField?.values?.length) return [];
     const ratios = [...new Set(sizeField.values.map((value) => String(value).trim()).filter((value) => value && value.toLowerCase() !== "auto"))];
-    const tiers = [...new Set(profile.resolution.values.map((value) => value.trim().toLowerCase()))].filter((tier): tier is ImageResolutionTier => tier === "1k" || tier === "2k" || tier === "4k");
+    const tiers = [...new Set(profile.resolution.values.map((value) => value.trim().toLowerCase()))].filter((tier): tier is ImageResolutionTier => isSupportedImageTier(tier));
     return tiers.flatMap((tier) =>
         ratios.flatMap((ratio) => {
             const preset = imageDeclaredPresetForRatio(tier, ratio);
@@ -156,8 +169,7 @@ function imageDeclaredPresetForRatio(tier: ImageResolutionTier, ratio: string): 
         return { ...imagePresetForRatio(tier, ratio), ratio };
     } catch {
         const match = ratio.match(/^(\d{1,5})\s*[:：]\s*(\d{1,5})$/);
-        const pixelTable: Record<string, number> = { "1k": 1_048_576, "2k": 4_194_304, "4k": 8_294_400 };
-        const pixels = pixelTable[tier];
+        const pixels = TIER_PIXEL_BUDGETS[tier.trim().toLowerCase()];
         if (!match || !pixels) return undefined;
         const w = Number(match[1]);
         const h = Number(match[2]);
@@ -274,4 +286,12 @@ export function imageSizeConfigWithPresets(profile: ImageCapabilityConfig, prese
     if (profile.size.values.includes("auto")) values.unshift("auto");
     if (!values.length) values.push("auto");
     return { ...profile.size, presets, values, default: values.includes(profile.size.default) ? profile.size.default : values[0] || "auto" };
+}
+
+/** 按协议提供默认图片尺寸预设（原 protocol-image-presets.ts 并入，消除 4 文件类型环）。 */
+export function protocolImageSizePresets(protocol?: string): ImageResolutionOption[] {
+    if (protocol === "openai-image") {
+        return IMAGE_RESOLUTIONS.flatMap((tier) => IMAGE_RATIOS.map((ratio) => imagePresetForRatio(tier, ratio)));
+    }
+    return [];
 }

@@ -1,6 +1,4 @@
-"use client";
-
-import { forwardRef, useMemo, useRef, useState } from "react";
+import { forwardRef, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, MouseEvent, PointerEvent, TextareaHTMLAttributes } from "react";
 import { createPortal } from "react-dom";
 import { FileText, Image as ImageIcon, Music2, Video } from "lucide-react";
@@ -28,7 +26,28 @@ export const CanvasResourceMentionTextarea = forwardRef<HTMLTextAreaElement, Pro
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const textareaRef = useRef<HTMLTextAreaElement | null>(null);
     const overlayRef = useRef<HTMLDivElement | null>(null);
+    const rafRef = useRef<number | null>(null);
+    const blurTimerRef = useRef<number | null>(null);
     const [mention, setMention] = useState<MentionState | null>(null);
+
+    useEffect(() => () => {
+        if (rafRef.current !== null) {
+            window.cancelAnimationFrame(rafRef.current);
+            rafRef.current = null;
+        }
+        if (blurTimerRef.current !== null) {
+            window.clearTimeout(blurTimerRef.current);
+            blurTimerRef.current = null;
+        }
+    }, []);
+
+    const scheduleFrame = (task: () => void) => {
+        if (rafRef.current !== null) window.cancelAnimationFrame(rafRef.current);
+        rafRef.current = window.requestAnimationFrame(() => {
+            rafRef.current = null;
+            task();
+        });
+    };
     const [activeIndex, setActiveIndex] = useState(0);
     const [hasSelection, setHasSelection] = useState(false);
     const candidates = useMemo(() => {
@@ -43,7 +62,7 @@ export const CanvasResourceMentionTextarea = forwardRef<HTMLTextAreaElement, Pro
     const updateValue = (next: string, selectionStart?: number) => {
         onChange(next);
         if (typeof selectionStart !== "number") return;
-        requestAnimationFrame(() => {
+        scheduleFrame(() => {
             textareaRef.current?.focus();
             textareaRef.current?.setSelectionRange(selectionStart, selectionStart);
         });
@@ -116,7 +135,7 @@ export const CanvasResourceMentionTextarea = forwardRef<HTMLTextAreaElement, Pro
                     const next = event.target.value;
                     onChange(next);
                     syncMention(next, event.target.selectionStart);
-                    requestAnimationFrame(() => {
+                    scheduleFrame(() => {
                         syncOverlayScroll();
                         updateSelectionState();
                     });
@@ -169,7 +188,11 @@ export const CanvasResourceMentionTextarea = forwardRef<HTMLTextAreaElement, Pro
                 }}
                 onBlur={(event) => {
                     setHasSelection(false);
-                    window.setTimeout(closeMention, 120);
+                    if (blurTimerRef.current !== null) window.clearTimeout(blurTimerRef.current);
+                    blurTimerRef.current = window.setTimeout(() => {
+                        blurTimerRef.current = null;
+                        closeMention();
+                    }, 120);
                     props.onBlur?.(event);
                 }}
             />

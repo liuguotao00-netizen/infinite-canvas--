@@ -1,26 +1,24 @@
-"use client";
-
-import { useCallback } from "react";
+import { useCallback, useEffect } from "react";
+import type { CanvasSession } from "./use-canvas-editor";
+import { nodeMediaTools } from "../../../editor/media-tools";
 import { nanoid } from "nanoid";
-import { saveAs } from "file-saver";
 
 import { defaultConfig } from "@/shared/lib/model-config-pure";
 import { retryCanvasAssetSyncAfterRateLimit } from "@/features/canvas";
-import { downloadGeneratedImage, resolveImageUrl, uploadImage, uploadRemoteImageToServer } from "@/shared/media/image-storage";
+import { resolveImageUrl, uploadImage, uploadRemoteImageToServer } from "@/shared/media/image-storage";
 import { resolveMediaUrl, uploadRemoteMediaToServer } from "@/shared/media/file-storage";
 import { ensureCanvasNodeAsset } from "@/shared/runtime-bridge";
 import { CanvasNodeType, type CanvasNodeData } from "@/shared/types/canvas";
-import { VIDEO_NODE_MAX_HEIGHT, VIDEO_NODE_MAX_WIDTH, NODE_STATUS_SUCCESS, IMAGE_PROMPT_REVERSE_PRESET } from "../canvas-page-shared";
-import { audioExtension, createCanvasNode, imageMetadata, syncAssistantReferences } from "../../utils/canvas-node-helpers";
+import { NODE_STATUS_SUCCESS, IMAGE_PROMPT_REVERSE_PRESET } from "../canvas-page-shared";import { audioExtension, createCanvasNode, syncAssistantReferences } from "../../utils/canvas-node-helpers";
+import { runWithCanvasChangeOrigin } from "@/features/canvas/services/canvas-change-context";
 import { isCanvasImageNodeType } from "../../utils/canvas-panorama";
 import { NODE_DEFAULT_SIZE } from "../../constants";
-import { fitNodeSize } from "../../utils/canvas-node-size";
-import { captureVideoFrame, type VideoFramePosition } from "../../utils/canvas-video-frame";
 import type { CanvasPageState } from "./use-canvas-page-state";
 
 type CanvasMediaActionsDeps = Pick<CanvasPageState,
     | "message"
     | "containerRef"
+    | "previewNodeId" | "setPreviewNodeId" | "readCurrentProject"
     | "uploadingMediaNodeIdsRef"
     | "uploadingImageNodeIdsRef"
     | "effectiveConfig"
@@ -28,63 +26,53 @@ type CanvasMediaActionsDeps = Pick<CanvasPageState,
     | "nodes"
     | "setNodes"
     | "setConnections"
+    | "commitProjectPatch"
     | "setChatSessions"
     | "size"
     | "setSelectedNodeIds"
     | "setSelectedConnectionId"
     | "setContextMenu"
     | "setDialogNodeId"
+    | "connectionsRef"
     | "projectId"
 >;
 
 /** 下载、截帧、上传云存储、保存素材与反推提示词等媒体动作。 */
-export function useCanvasMediaActions(page: CanvasMediaActionsDeps) {
-    const { message, containerRef, uploadingMediaNodeIdsRef, uploadingImageNodeIdsRef, effectiveConfig, nodesRef, setNodes, setConnections, setChatSessions, setSelectedNodeIds, setSelectedConnectionId, setContextMenu, setDialogNodeId, projectId } = page;
+export function useCanvasMediaActions(page: CanvasMediaActionsDeps, { editor, media, signal }: CanvasSession) {
+    const { previewNodeId, setPreviewNodeId, readCurrentProject, nodes } = page;
+    const getBatchGroupNodes = useCallback((node: CanvasNodeData) => {
+        const rootId = node.metadata?.batchRootId || (node.metadata?.isBatchRoot && node.id);
+        return rootId ? nodes.filter((item) => item.metadata?.batchRootId === rootId && isCanvasImageNodeType(item.type) && nodeMediaTools(item).preview) : [node];
+    }, [nodes]);
+    useEffect(() => {
+        if (!previewNodeId) return;
+        const onKey = (event: KeyboardEvent) => {
+            const node = nodes.find((item) => item.id === previewNodeId);
+            if (!node || !["Escape", "ArrowLeft", "ArrowRight"].includes(event.key)) return;
+            event.preventDefault();
+            if (event.key === "Escape") return setPreviewNodeId(null);
+            const group = getBatchGroupNodes(node);
+            const index = Math.max(0, group.findIndex((item) => item.id === (node.metadata?.primaryImageId || node.id)));
+            const next = group[index + (event.key === "ArrowLeft" ? -1 : 1)];
+            if (next) setPreviewNodeId(next.id);
+        };
+        window.addEventListener("keydown", onKey);
+        return () => window.removeEventListener("keydown", onKey);
+    }, [previewNodeId, nodes, getBatchGroupNodes, setPreviewNodeId]);
+
+    const currentSource = useCallback((source: CanvasNodeData) => {
+        if (signal.aborted) return;
+        const item = readCurrentProject()?.nodes.find((node) => node.id === source.id);
+        if (item && item.type === source.type && !item.metadata?.locked && item.metadata?.content === source.metadata?.content && item.metadata?.storageKey === source.metadata?.storageKey) return item;
+    }, [signal, readCurrentProject]);
+    const { message, uploadingMediaNodeIdsRef, uploadingImageNodeIdsRef, effectiveConfig, nodesRef, setNodes, commitProjectPatch, setChatSessions, setSelectedNodeIds, setSelectedConnectionId, setContextMenu, setDialogNodeId, connectionsRef, projectId } = page;
 
     const downloadNodeImage = useCallback((node: CanvasNodeData) => {
-        if ((!isCanvasImageNodeType(node.type) && node.type !== CanvasNodeType.Video && node.type !== CanvasNodeType.Audio) || !node.metadata?.content) return;
-        const basename = `canvas-${node.type}-${node.id}`;
-        if (isCanvasImageNodeType(node.type)) return downloadGeneratedImage(node.metadata.content, basename, node.metadata.mimeType, { jpeg: true });
-        saveAs(node.metadata.content, basename + "." + (node.type === CanvasNodeType.Video ? "mp4" : audioExtension(node.metadata.mimeType)));
-    }, []);
-
-    const captureVideoNodeFrame = useCallback(
-        async (nodeId: string, position: VideoFramePosition) => {
-            setContextMenu(null);
-            const node = nodesRef.current.find((item) => item.id === nodeId);
-            const video = containerRef.current?.querySelector<HTMLVideoElement>(`[data-node-id="${CSS.escape(nodeId)}"] video`);
-            if (node?.type !== CanvasNodeType.Video || !node.metadata?.content || !video) return message.error("无法截取该画面，请重试");
-            try {
-                const image = await uploadImage(await captureVideoFrame(node.metadata.content, position, video.currentTime));
-                const size = fitNodeSize(image.width, image.height, VIDEO_NODE_MAX_WIDTH, VIDEO_NODE_MAX_HEIGHT);
-                const id = nanoid();
-                const x = node.position.x + node.width + 96;
-                let y = node.position.y + node.height / 2 - size.height / 2;
-                while (nodesRef.current.some((item) => item.id !== node.id && item.position.x < x + size.width && item.position.x + item.width > x && item.position.y < y + size.height && item.position.y + item.height > y)) y += size.height + 24;
-                const frameName = position === "first" ? "首帧" : position === "last" ? "尾帧" : "当前帧";
-                const child: CanvasNodeData = {
-                    id,
-                    type: CanvasNodeType.Image,
-                    title: `${node.title || "视频"} ${frameName}`,
-                    position: { x, y },
-                    ...size,
-                    metadata: imageMetadata(image),
-                };
-                setNodes((prev) => [...prev, child]);
-                setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: node.id, toNodeId: id }]);
-                setSelectedNodeIds(new Set([id]));
-                setSelectedConnectionId(null);
-                setDialogNodeId(id);
-                message.success("已生成图片节点");
-            } catch {
-                message.error("无法截取该画面，请重试");
-            }
-        },
-        [message],
-    );
+        void media.download(node).catch((error) => message.error(error instanceof Error ? error.message : "下载失败"));
+    }, [message]);
 
     const uploadNodeMediaToCloud = useCallback(async (node: CanvasNodeData) => {
-        if ((node.type !== CanvasNodeType.Video && node.type !== CanvasNodeType.Audio) || !node.metadata?.content || node.metadata.storageKey?.startsWith("resource:") || uploadingMediaNodeIdsRef.current.has(node.id)) return;
+        if ((node.type !== CanvasNodeType.Video && node.type !== CanvasNodeType.Audio) || !(node.metadata?.content || node.metadata?.storageKey) || node.metadata.storageKey?.startsWith("resource:") || uploadingMediaNodeIdsRef.current.has(node.id)) return;
         uploadingMediaNodeIdsRef.current.add(node.id);
         const isAudio = node.type === CanvasNodeType.Audio;
         const mediaName = isAudio ? "音频" : "视频";
@@ -93,18 +81,21 @@ export function useCanvasMediaActions(page: CanvasMediaActionsDeps) {
             const mediaUrl = await resolveMediaUrl(node.metadata.storageKey, node.metadata.content);
             const filename = `canvas-${node.type}-${node.id}.${isAudio ? audioExtension(node.metadata.mimeType) : "mp4"}`;
             const uploaded = await uploadRemoteMediaToServer(mediaUrl, filename);
-            setNodes((nodes) => nodes.some((item) => item.id === node.id && item.metadata?.content === node.metadata?.content && item.metadata?.storageKey === node.metadata?.storageKey) ? nodes.map((item) => (item.id === node.id ? {
-                ...item,
+            const current = currentSource(node);
+            if (!current) return;
+            const uploadedNode: CanvasNodeData = {
+                ...current,
                 metadata: {
-                    ...item.metadata,
+                    ...current.metadata,
                     content: uploaded.url,
                     storageKey: uploaded.storageKey,
                     bytes: uploaded.bytes,
                     mimeType: uploaded.mimeType,
-                    naturalWidth: uploaded.width || item.metadata?.naturalWidth,
-                    naturalHeight: uploaded.height || item.metadata?.naturalHeight,
+                    naturalWidth: uploaded.width || node.metadata?.naturalWidth,
+                    naturalHeight: uploaded.height || node.metadata?.naturalHeight,
                 },
-            } : item)) : nodes);
+            };
+            setNodes((nodes) => nodes.some((item) => item.id === node.id && item.metadata?.content === node.metadata?.content && item.metadata?.storageKey === node.metadata?.storageKey) ? nodes.map((item) => (item.id === node.id ? { ...uploadedNode } : item)) : nodes);
             message.success(`${mediaName}已上传至云存储`);
         } catch (error) {
             const errorMessage = error instanceof Error ? error.message : "";
@@ -117,36 +108,31 @@ export function useCanvasMediaActions(page: CanvasMediaActionsDeps) {
             hideLoading();
             uploadingMediaNodeIdsRef.current.delete(node.id);
         }
-    }, [message]);
+    }, [message, projectId]);
 
     const uploadNodeImageToCloud = useCallback(async (node: CanvasNodeData) => {
-        if (!isCanvasImageNodeType(node.type) || !node.metadata?.content || node.metadata.storageKey?.startsWith("resource:") || uploadingImageNodeIdsRef.current.has(node.id)) return;
+        if (!isCanvasImageNodeType(node.type) || !(node.metadata?.content || node.metadata?.storageKey) || node.metadata.storageKey?.startsWith("resource:") || uploadingImageNodeIdsRef.current.has(node.id)) return;
         uploadingImageNodeIdsRef.current.add(node.id);
         const hideLoading = message.loading("正在上传图片至云存储...", 0);
         try {
             const imageUrl = await resolveImageUrl(node.metadata.storageKey, node.metadata.content);
             const uploaded = await uploadRemoteImageToServer(imageUrl, "canvas-image-" + node.id, node.metadata.mimeType);
-            setNodes((nodes) => nodes.some((item) => item.id === node.id && item.metadata?.content === node.metadata?.content && item.metadata?.storageKey === node.metadata?.storageKey) ? nodes.map((item) => (item.id === node.id ? {
-                ...item,
+            const current = currentSource(node);
+            if (!current) return;
+            const uploadedNode: CanvasNodeData = {
+                ...current,
                 metadata: {
-                    ...item.metadata,
+                    ...current.metadata,
                     content: uploaded.url,
                     storageKey: uploaded.storageKey,
                     bytes: uploaded.bytes,
                     mimeType: uploaded.mimeType,
-                    naturalWidth: uploaded.width || item.metadata?.naturalWidth,
-                    naturalHeight: uploaded.height || item.metadata?.naturalHeight,
+                    naturalWidth: uploaded.width || node.metadata?.naturalWidth,
+                    naturalHeight: uploaded.height || node.metadata?.naturalHeight,
                 },
-            } : item)) : nodes);
-            setChatSessions((sessions) => syncAssistantReferences(sessions, [{
-                ...node,
-                metadata: {
-                    ...node.metadata,
-                    content: uploaded.url,
-                    storageKey: uploaded.storageKey,
-                    mimeType: uploaded.mimeType,
-                },
-            }], false, node));
+            };
+            setNodes((nodes) => nodes.some((item) => item.id === node.id && item.metadata?.content === node.metadata?.content && item.metadata?.storageKey === node.metadata?.storageKey) ? nodes.map((item) => (item.id === node.id ? { ...uploadedNode } : item)) : nodes);
+            setChatSessions((sessions) => syncAssistantReferences(sessions, [uploadedNode], false, node));
             message.success("图片已上传至云存储");
         } catch (error) {
             const errorMessage = error instanceof Error ? error.message : "";
@@ -159,7 +145,7 @@ export function useCanvasMediaActions(page: CanvasMediaActionsDeps) {
             hideLoading();
             uploadingImageNodeIdsRef.current.delete(node.id);
         }
-    }, [message]);
+    }, [message, projectId]);
 
     const saveNodeAsset = useCallback(
         async (node: CanvasNodeData) => {
@@ -181,22 +167,24 @@ export function useCanvasMediaActions(page: CanvasMediaActionsDeps) {
                         },
                     }
                     : node;
+                if (!currentSource(node)) return;
                 const taskId = working.metadata?.taskId;
                 const result = await retryCanvasAssetSyncAfterRateLimit(() =>
                     ensureCanvasNodeAsset({
                         canvasId: projectId,
                         node: working,
                         source: taskId ? "canvas-generation" : "canvas-manual",
-                        taskId,
-                    }),
+                        taskId, signal,
+                    }), { signal },
                 );
-                setNodes((current) =>
+                if (!currentSource(node)) return;
+                runWithCanvasChangeOrigin({ kind: "asset-repair" }, () => setNodes((current) =>
                     current.map((item) =>
                         item.id === node.id
                             ? { ...item, metadata: { ...item.metadata, ...working.metadata, assetId: result.assetId } }
                             : item,
                     ),
-                );
+                ));
                 message.success(result.created ? "已加入我的素材" : "素材已在库中");
                 if (result.syncPending) message.info("已保存到本地，云端同步稍后完成");
             } catch (error) {
@@ -208,7 +196,7 @@ export function useCanvasMediaActions(page: CanvasMediaActionsDeps) {
 
     const createImageReversePromptNodes = useCallback(
         (node: CanvasNodeData) => {
-            if (!isCanvasImageNodeType(node.type) || !node.metadata?.content) {
+            if (!isCanvasImageNodeType(node.type) || !(node.metadata?.content || node.metadata?.storageKey)) {
                 message.warning("图片节点为空，无法反推提示词");
                 return;
             }
@@ -239,12 +227,14 @@ export function useCanvasMediaActions(page: CanvasMediaActionsDeps) {
                 title: "反推提示词配置",
             };
 
-            setNodes((prev) => [...prev, textNode, configNode]);
-            setConnections((prev) => [
-                ...prev,
-                { id: nanoid(), fromNodeId: node.id, toNodeId: configNode.id },
-                { id: nanoid(), fromNodeId: textNode.id, toNodeId: configNode.id },
-            ]);
+            commitProjectPatch({
+                nodes: [...nodesRef.current, textNode, configNode],
+                connections: [
+                    ...connectionsRef.current,
+                    { id: nanoid(), fromNodeId: node.id, toNodeId: configNode.id },
+                    { id: nanoid(), fromNodeId: textNode.id, toNodeId: configNode.id },
+                ],
+            });
             setSelectedNodeIds(new Set([configNode.id]));
             setSelectedConnectionId(null);
             setDialogNodeId(configNode.id);
@@ -254,8 +244,8 @@ export function useCanvasMediaActions(page: CanvasMediaActionsDeps) {
     );
 
     return {
+        getBatchGroupNodes,
         downloadNodeImage,
-        captureVideoNodeFrame,
         uploadNodeMediaToCloud,
         uploadNodeImageToCloud,
         saveNodeAsset,

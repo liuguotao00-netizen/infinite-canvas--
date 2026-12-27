@@ -1,12 +1,10 @@
-"use client";
-
 import { Button } from "antd";
 
 import { formatStorageBytes } from "@/shared/lib/storage-format";
 import { StorageCapacityBar } from "@/shared/components/storage-capacity-bar";
 import { useUserStorageUsage } from "@/shared/hooks/use-user-storage-usage";
 import { cn } from "@/shared/lib/utils";
-import { formatYuan } from "@/features/account/services/api/recharge";
+import { formatCurrencyFen } from "@/shared/lib/currency";
 import { storageGrantActive, storageGrantSourceLabel, type UserStorageGrant } from "@/features/account/services/api/storage";
 
 export function StorageGrantSummary({ usage, loading, grants }: { usage: ReturnType<typeof useUserStorageUsage>["usage"]; loading: boolean; grants: UserStorageGrant[] }) {
@@ -50,6 +48,7 @@ type GridItem = {
     id: string;
     name: string;
     amountFen: number;
+    currency?: string;
     marketingText?: string;
     canPurchase?: boolean;
     buyDisabled?: boolean;
@@ -69,7 +68,7 @@ export function PackageGrid({ compact, empty, emptyText = "暂无可用商品", 
                     <article key={pkg.id} className="relative flex h-full flex-col rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-zinc-950">
                         <h2 className="m-0 text-base font-semibold text-zinc-950 dark:text-zinc-100">{pkg.name}</h2>
                         <div className="mt-4 flex items-baseline gap-2">
-                            <span className="text-2xl font-semibold tabular-nums tracking-tight text-zinc-950 dark:text-zinc-100">{formatYuan(pkg.amountFen)}</span>
+                            <span className="text-2xl font-semibold tabular-nums tracking-tight text-zinc-950 dark:text-zinc-100">{formatCurrencyFen(pkg.amountFen, pkg.currency)}</span>
                         </div>
                         <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-zinc-700 dark:text-zinc-300">{pkg.detail}</div>
                         {pkg.marketingText ? <p className="mt-3 mb-0 flex-1 whitespace-pre-wrap text-xs leading-5 text-zinc-500 dark:text-zinc-400">{pkg.marketingText}</p> : <div className="flex-1" />}

@@ -1,10 +1,10 @@
-import type { AdminImageCapabilityConfig } from "@/shared/lib/admin-image-capability";
-import { imageCapabilityFromRecord } from "@/shared/lib/admin-image-capability-bridge";
+import type { ImageCapabilityConfig } from "@/shared/types/image-capability";
+import { imageCapabilityFromRecord } from "@/shared/lib/image-capability-bridge";
 import { catalogCapabilityConfigForModel } from "@/shared/lib/catalog-capability";
-import { imageParameterDefaults, imageParameterRequest, normalizeImageParameters } from "@/shared/lib/image-parameters";
+import { imageParameterRequest, normalizeImageParameters } from "@/shared/lib/image-parameters";
 import type { AiConfig } from "@/shared/lib/model-config-pure";
 
-export type CatalogImageProfile = AdminImageCapabilityConfig;
+export type CatalogImageProfile = ImageCapabilityConfig;
 
 export function catalogImageProfile(config: AiConfig, model: string, channelId?: string): CatalogImageProfile | null {
     const capability = catalogCapabilityConfigForModel(config, model, channelId || config.imageChannelId);
@@ -70,31 +70,5 @@ export function normalizeImageValue(
         count,
         transparentBackground,
         imageParameters: "{}",
-    };
-}
-
-export function defaultImageParamsForModel(config: AiConfig, model: string, channelId?: string): Partial<AiConfig> {
-    const profile = catalogImageProfile(config, model, channelId || config.imageChannelId);
-    if (!profile) return {};
-    if (profile.parameters?.length) {
-        const defaults = imageParameterDefaults(profile.parameters);
-        const imageParameters: Record<string, string> = {};
-        for (const [key, raw] of Object.entries(defaults)) imageParameters[key] = String(raw);
-        return {
-            size: String(defaults.size ?? profile.size.default ?? "auto"),
-            quality: String(defaults.quality ?? profile.quality.default ?? "auto"),
-            imageResolution: profile.resolution.supported ? String(defaults.imageResolution ?? profile.resolution.default ?? "auto") : "",
-            count: String(defaults.count ?? 1),
-            imageParameters,
-        };
-    }
-    const sizeValues = profile.size.values.filter((value) => value !== "*");
-    const sizeDefault = profile.size.default && profile.size.default !== "*" ? profile.size.default : sizeValues[0] || "1:1";
-    return {
-        size: sizeDefault,
-        imageResolution: profile.resolution.supported ? profile.resolution.default || "auto" : "",
-        quality: profile.quality.default || "auto",
-        imageParameters: {},
-        count: "1",
     };
 }

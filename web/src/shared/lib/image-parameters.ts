@@ -1,29 +1,7 @@
-import type { AdminImageCapabilityConfig as ImageCapabilityConfig } from "@/shared/lib/admin-image-capability";
-import type { OptionConstraint } from "@/shared/types/model-contracts";
-import { DEFAULT_IMAGE_RATIOS, imagePresetForRatio, imageSizeConfigWithPresets, imageSizeValueForDeclaredPreset } from "./image-size-presets";
-import { protocolImageSizePresets } from "./protocol-image-presets";
+import type { ImageCapabilityConfig, ImageParameter, ImageParameterValue } from "@/shared/types/image-capability";
+import { DEFAULT_IMAGE_RATIOS, imagePresetForRatio, imageSizeConfigWithPresets, imageSizeValueForDeclaredPreset, protocolImageSizePresets } from "./image-size-presets";
 
-export type ImageParameterValue = string | number | boolean;
-export type ImageParameter = {
-    name: string;
-    label: string;
-    type: "string" | "number" | "integer" | "boolean";
-    description?: string;
-    values?: ImageParameterValue[];
-    min?: number;
-    max?: number;
-    step?: number;
-    maxLength?: number;
-    default?: ImageParameterValue;
-    required?: boolean;
-    pricing?: boolean;
-    binding?: string;
-    encoding?: "pixels" | "ratio";
-    models?: string[];
-    enabled?: boolean;
-};
-
-export function imageParameterAppliesTo(field: ImageParameter, model: string) {
+function imageParameterAppliesTo(field: ImageParameter, model: string) {
     return !field.models?.length || field.models.includes(model.trim().replace(/^models\//, ""));
 }
 
@@ -43,7 +21,7 @@ export function imageParameterAccepts(field: ImageParameter, value: unknown): va
 
 // 后端把插件未声明参数的能力切片序列化为 null（Go nil slice），默认参数语法
 // 只兜 undefined，读路径必须显式归一，避免 null.filter 渲染崩溃。
-export function imageParameterDefaults(parameters?: ImageParameter[] | null) {
+function imageParameterDefaults(parameters?: ImageParameter[] | null) {
     return Object.fromEntries((parameters || []).filter((p) => p.enabled !== false && p.default !== undefined).map((p) => [p.name, p.default!])) as Record<string, ImageParameterValue>;
 }
 
@@ -128,7 +106,7 @@ export function imageParameterRequest(profile: ImageCapabilityConfig, config: { 
     return normalizeImageParameters(profile.parameters, values);
 }
 
-export function projectImageParameters(profile: ImageCapabilityConfig, parameters: ImageParameter[]): ImageCapabilityConfig {
+function projectImageParameters(profile: ImageCapabilityConfig, parameters: ImageParameter[]): ImageCapabilityConfig {
     const active = new Map(parameters.filter((p) => p.enabled !== false).map((p) => [p.name, p]));
     const stringOption = (name: string) => {
         const p = active.get(name);
@@ -196,7 +174,7 @@ export function updateImageParameterSchema(profile: ImageCapabilityConfig, param
     return equivalent?.size && equivalent.size !== initialized.size.default ? updateImageParameterSize(initialized, { ...initialized.size, default: equivalent.size }) : initialized;
 }
 
-export function initializeImageRatioDefaults(profile: ImageCapabilityConfig, definitions: ImageParameter[], tiers?: string[], preferredRatios = DEFAULT_IMAGE_RATIOS, protocol?: string): ImageCapabilityConfig {
+function initializeImageRatioDefaults(profile: ImageCapabilityConfig, definitions: ImageParameter[], tiers?: string[], preferredRatios = DEFAULT_IMAGE_RATIOS, protocol?: string): ImageCapabilityConfig {
     const field = profile.parameters?.find((p) => p.name === "size");
     const definition = definitions.find((p) => p.name === "size");
     if (!field || field.enabled === false || !definition) return profile;
@@ -233,7 +211,7 @@ export function initializeImageRatioDefaults(profile: ImageCapabilityConfig, def
     return updateImageParameterSize(profile, imageSizeConfigWithPresets(profile, [...existing, ...added]));
 }
 
-export function standardImageSizeEncoding(create = ""): "pixels" | "ratio" | undefined {
+function standardImageSizeEncoding(create = ""): "pixels" | "ratio" | undefined {
     const path = create.split("?", 1)[0].replace(/\/$/, "");
     if (/\/images\/(generations|edits)$/.test(path)) return "pixels";
     if (path.includes("/models/") && path.endsWith(":generateContent")) return "ratio";
@@ -382,21 +360,4 @@ export function resolveImageParameters(profile: ImageCapabilityConfig, definitio
         );
     }
     return { ...resolved, size: { ...resolved.size, presets } };
-}
-
-export function imageParameterConstraints(parameters: ImageParameter[]) {
-    return Object.fromEntries(
-        parameters
-            .filter((p) => p.enabled !== false)
-            .map((p): [string, OptionConstraint] => [
-                p.name,
-                p.values?.length
-                    ? { values: p.values }
-                    : p.type === "boolean"
-                      ? { values: [false, true] }
-                      : p.type === "string" || p.min === undefined || p.max === undefined
-                        ? { values: ["*"] }
-                        : { min: p.min, max: p.max, step: p.step },
-            ]),
-    );
 }

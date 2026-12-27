@@ -1,5 +1,3 @@
-"use client";
-
 import React from "react";
 import type { ReactNode } from "react";
 import { FolderOpen, Globe2, History, Image as ImageIcon, Layers3, Music2, Settings2, Type, Video } from "lucide-react";
@@ -12,7 +10,7 @@ import { currentMediaVersion, listMediaVersions } from "@/features/canvas/lib/ca
 import { useThemeStore } from "@/shared/stores/use-theme-store";
 import { CanvasNodeType, type CanvasNodeData } from "@/shared/types/canvas";
 
-export type ResizeCorner = "top-left" | "top-right" | "bottom-left" | "bottom-right";
+type ResizeCorner = "top-left" | "top-right" | "bottom-left" | "bottom-right";
 
 export function NodeTypeIcon({ type, theme }: { type: CanvasNodeType; theme: CanvasTheme }) {
     const Icon =
@@ -113,7 +111,7 @@ export function BatchFrame({ batchCount, batchExpanded, batchOpening, batchRecov
         </div>
     );
 }
-export function ResizeHandle({ corner, onMouseDown }: { corner: ResizeCorner; onMouseDown: (event: React.MouseEvent, corner: ResizeCorner) => void }) {
+export function ResizeHandle({ corner, onPointerDown }: { corner: ResizeCorner; onPointerDown: (event: React.PointerEvent<Element>, corner: ResizeCorner) => void }) {
     const positionClass = {
         "top-left": "-left-[14px] -top-[14px] cursor-nwse-resize",
         "top-right": "-right-[14px] -top-[14px] cursor-nesw-resize",
@@ -121,19 +119,31 @@ export function ResizeHandle({ corner, onMouseDown }: { corner: ResizeCorner; on
         "bottom-right": "-bottom-[14px] -right-[14px] cursor-nwse-resize",
     }[corner];
 
-    return <div className={`absolute z-50 size-7 ${positionClass}`} onMouseDown={(event) => onMouseDown(event, corner)} />;
+    return (
+        <div
+            data-resize-handle={corner}
+            className={`absolute z-50 size-7 touch-none ${positionClass}`}
+            onMouseDown={(event) => {
+                event.stopPropagation();
+                event.preventDefault();
+            }}
+            onPointerDown={(event) => onPointerDown(event, corner)}
+            onDoubleClick={(event) => event.stopPropagation()}
+        />
+    );
 }
 
-export function ConnectionHandleDot({ side, visible, onMouseDown }: { side: "left" | "right"; visible: boolean; onMouseDown: (event: React.MouseEvent) => void }) {
+export function ConnectionHandleDot({ side, visible, onPointerDown }: { side: "left" | "right"; visible: boolean; onPointerDown: (event: React.PointerEvent) => void }) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
 
     return (
         <div
+            data-connection-handle={side}
             className={`absolute top-1/2 z-30 flex size-12 -translate-y-1/2 cursor-crosshair items-center justify-center transition-opacity duration-150 ${side === "left" ? "-left-6" : "-right-6"
                 } ${visible ? "pointer-events-auto opacity-100" : "pointer-events-none opacity-0"}`}
-            onMouseDown={onMouseDown}
+            onPointerDown={onPointerDown}
         >
-            <div className="size-3 rounded-full border-2 transition-all hover:scale-125" style={{ background: theme.node.panel, borderColor: theme.node.muted }} />
+            <div className="size-2.5 rounded-full border" style={{ background: theme.node.panel, borderColor: theme.node.muted }} />
         </div>
     );
 }

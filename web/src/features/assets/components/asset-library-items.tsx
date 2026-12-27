@@ -1,12 +1,10 @@
-"use client";
-
 import { Copy, Download, Ellipsis, PencilLine, RotateCcw, Trash2 } from "lucide-react";
 import { Button, Checkbox, Drawer, Dropdown, Space, Tag, Typography } from "antd";
 
 import { AssetMediaPreview } from "@/shared/components/media/asset-media-preview";
 import { assetGenerationSummary } from "@/shared/lib/asset-generation";
 import { resourceStorageLabel, resourceStorageTagColor, resourceStorageTitle } from "@/shared/lib/resource-storage-status";
-import { formatAssetDateTime } from "@/shared/lib/media-spec";
+import { formatAssetDateTime } from "@/features/assets/lib/media-spec";
 import { cn } from "@/shared/lib/utils";
 import { useResourceAccessUrl } from "@/shared/hooks/use-resource-access-url";
 import type { Asset } from "@/features/asset-state";

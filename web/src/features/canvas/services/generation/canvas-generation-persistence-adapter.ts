@@ -2,15 +2,15 @@ import type { Dispatch, SetStateAction } from "react";
 
 import { sameCanvasContent } from "@/features/canvas/lib/canvas-content";
 import { commitCanvasGenerationResult, completedGenerationObservationBase } from "@/features/canvas/lib/canvas-generation-result";
-import { findCanvasNodeAsset, requiresMaterializedCanvasAsset } from "@/features/canvas/lib/canvas-node-asset";
 import type { CanvasStorageDocument } from "@/features/canvas/lib/merge";
 import { rebaseCanvasProjects } from "@/features/canvas/lib/merge";
 import { getActiveUserScope } from "@/shared/lib/user-scope";
 import { generationEffectApplied, stampGenerationEffectKeys } from "@/features/canvas/services/generation-consumer-dedupe";
-import type { MaterializeOutput, MaterializeTask } from "@/features/canvas";
+import type { MaterializeOutput, MaterializeTask } from "./generation-task-materializer";
 import type { CanvasGenerationPersistenceAttempt, ClientStatePorts } from "@/shared/types/state-ports";
 import type { UserDataSyncService } from "@/features/canvas/services/user-data-sync";
-import type { GenerationTaskAssetsService } from "@/features/canvas";
+import type { GenerationTaskAssetsService } from "./generation-task-assets";
+import type { CanvasMediaAssetService } from "@/features/canvas/services/canvas-media-assets";
 import type { CanvasAssistantSession, CanvasConnection, CanvasNodeData, CanvasProject } from "@/shared/types/canvas";
 
 function throwIfAborted(signal?: AbortSignal) {
@@ -39,10 +39,28 @@ type CanvasGenerationEffectInput = CanvasGenerationPersistenceAttempt & {
 };
 
 type CanvasGenerationLiveProjectState = Pick<CanvasProject, "nodes" | "connections" | "chatSessions" | "activeChatId">;
+type CanvasGenerationLiveProjectReadState = {
+    nodes: CanvasNodeData[];
+    connections?: CanvasConnection[];
+    chatSessions?: CanvasAssistantSession[];
+    activeChatId?: string | null;
+};
 type CanvasGenerationLiveProjectAdapter = {
-    read: () => CanvasGenerationLiveProjectState;
+    read: () => CanvasGenerationLiveProjectReadState;
     write: (state: CanvasGenerationLiveProjectState) => void;
 };
+
+// 合并实时画布状态时，仅覆盖适配器明确提供的字段；未绑定的字段保持基准值，防止回退为 [] / null 抹空数据。
+function mergeLiveProjectState(base: CanvasProject, live?: CanvasGenerationLiveProjectReadState): CanvasProject {
+    if (!live) return base;
+    return {
+        ...base,
+        nodes: live.nodes,
+        connections: live.connections !== undefined ? live.connections : base.connections,
+        chatSessions: live.chatSessions !== undefined ? live.chatSessions : base.chatSessions,
+        activeChatId: live.activeChatId !== undefined ? live.activeChatId : base.activeChatId,
+    };
+}
 
 export function createCanvasGenerationLiveProjectAdapter(input: {
     nodesRef: { current: CanvasNodeData[] };
@@ -57,9 +75,9 @@ export function createCanvasGenerationLiveProjectAdapter(input: {
     return {
         read: () => ({
             nodes: input.nodesRef.current,
-            connections: input.connectionsRef?.current ?? [],
-            chatSessions: input.chatSessionsRef?.current ?? [],
-            activeChatId: input.activeChatIdRef?.current ?? null,
+            ...(input.connectionsRef ? { connections: input.connectionsRef.current } : {}),
+            ...(input.chatSessionsRef ? { chatSessions: input.chatSessionsRef.current } : {}),
+            ...(input.activeChatIdRef ? { activeChatId: input.activeChatIdRef.current } : {}),
         }),
         write: (state) => {
             input.nodesRef.current = state.nodes;
@@ -84,6 +102,7 @@ export function createCanvasGenerationPersistencePort(
     ports: ClientStatePorts,
     userDataSync: UserDataSyncService,
     generationTaskAssets: GenerationTaskAssetsService,
+    mediaAssets: CanvasMediaAssetService,
 ) {
     const canvasGenerationLiveAdapters = new Map<string, CanvasGenerationLiveProjectAdapter>();
     function canvasGenerationLiveProjectKey(scope: string, projectId: string) {
@@ -113,7 +132,7 @@ export function createCanvasGenerationPersistencePort(
         const durableProject = durableDocument.state.projects.find((project) => project.id === attemptedProject.id);
         if (!durableProject) return;
         const live = adapter.read();
-        const liveProject: CanvasProject = { ...attemptedProject, ...live };
+        const liveProject = mergeLiveProjectState(attemptedProject, live);
         const rebased = rebaseCanvasProjects({
             document: { ...durableDocument, state: { projects: [durableProject] } },
             baseProjects: [baseProject],
@@ -127,28 +146,6 @@ export function createCanvasGenerationPersistencePort(
             chatSessions: reconciled.chatSessions,
             activeChatId: reconciled.activeChatId,
         });
-    }
-
-    async function prepareCanvasMediaNodeAsset(projectId: string, node: CanvasNodeData, signal?: AbortSignal): Promise<CanvasNodeData> {
-        throwIfAborted(signal);
-        try {
-            const assetId = node.metadata?.assetId;
-            if (assetId && findCanvasNodeAsset(ports.asset.getAssets(), node, projectId)?.id === assetId) return node;
-            if (requiresMaterializedCanvasAsset(node)) throw new Error("生成结果尚未绑定已物化素材，请重新读取结果");
-            const project = ports.canvas.getProjects().find((item) => item.id === projectId);
-            if (!project) throw new Error("画布项目已不存在，无法登记结果素材");
-                    const asset = await generationTaskAssets.ensureCanvasNodeAsset({
-                canvasId: projectId,
-                node,
-                source: node.metadata?.taskId ? "canvas-generation" : "canvas-manual",
-                signal,
-            });
-            throwIfAborted(signal);
-            return { ...node, metadata: { ...node.metadata, assetId: asset.assetId } };
-        } catch (error) {
-            if (error instanceof Error && error.name === "AbortError") throw error;
-            throw new CanvasGenerationDurableAckError(error);
-        }
     }
 
     function generationProjectDelta(input: CanvasGenerationEffectInput, memoryProject: CanvasProject) {
@@ -188,10 +185,7 @@ export function createCanvasGenerationPersistencePort(
         const storeProject = getActiveUserScope() === scope ? bridge.getProjects().find((project) => project.id === projectId) : undefined;
         const liveAdapter = canvasGenerationLiveAdapters.get(canvasGenerationLiveAdapterKey(scope, projectId));
         const liveState = liveAdapter?.read();
-        const liveProject: CanvasProject = {
-            ...(storeProject ?? committedProject),
-            ...(liveState ?? {}),
-        };
+        const liveProject = mergeLiveProjectState(storeProject ?? committedProject, liveState);
         const liveDocument = {
             ...committedDocument,
             state: {
@@ -364,19 +358,35 @@ export function createCanvasGenerationPersistencePort(
         }
         const applied = input.appliedNodes.find((node) => node.id === input.nodeId);
         if (!applied) throw new Error("画布中找不到对应任务节点");
+        const beforeStorageKey = before.metadata?.storageKey || "";
+        const beforeContent = before.metadata?.content || "";
+        const appliedStorageKey = applied.metadata?.storageKey || input.output.storageKey || input.output.providerArtifactRef || beforeStorageKey;
+        const appliedContent = applied.metadata?.content || input.output.url || beforeContent;
+        const resourceUnchanged = appliedStorageKey === beforeStorageKey && (!appliedContent || !beforeContent || appliedContent === beforeContent);
         const resultNode: CanvasNodeData = {
             ...applied,
             metadata: {
                 ...applied.metadata,
-                content: applied.metadata?.content || input.output.url || before.metadata?.content,
-                storageKey: applied.metadata?.storageKey || input.output.storageKey || input.output.providerArtifactRef || before.metadata?.storageKey,
-                assetId: applied.metadata?.assetId || input.output.materializedAssetId || before.metadata?.assetId,
+                content: appliedContent,
+                storageKey: appliedStorageKey,
+                assetId: applied.metadata?.assetId || input.output.materializedAssetId || (resourceUnchanged ? before.metadata?.assetId : undefined),
                 status: "success",
                 taskId: input.task.id,
                 generationEffectKeys: stampGenerationEffectKeys(applied.metadata?.generationEffectKeys ?? before.metadata?.generationEffectKeys, input.effectKey),
             },
         };
-        const node = await prepareCanvasMediaNodeAsset(input.projectId, resultNode, input.signal);
+        throwIfAborted(input.signal);
+        let node: CanvasNodeData = resultNode;
+        try {
+            const registered = mediaAssets.registerAsset(input.projectId, resultNode, "canvas-generation", { taskId: input.task.id });
+            if (registered.assetId !== resultNode.metadata?.assetId) {
+                node = { ...resultNode, metadata: { ...resultNode.metadata, assetId: registered.assetId } };
+            }
+        } catch (error) {
+            if (error instanceof Error && error.name === "AbortError") throw error;
+            if (error instanceof CanvasGenerationDurableAckError) throw error;
+            throw new CanvasGenerationDurableAckError(error);
+        }
         const previousById = new Map(previousNodes.map((item) => [item.id, item]));
         const additionalNodes = input.appliedNodes.filter((item) => item.id !== input.nodeId && previousById.get(item.id) !== item);
         const nodes = commitCanvasGenerationResult(previousNodes, before, node, input.task.id, additionalNodes);
@@ -407,7 +417,6 @@ export function createCanvasGenerationPersistencePort(
     return {
         canvasGenerationLiveProjectKey,
         registerCanvasGenerationLiveProject,
-        prepareCanvasMediaNodeAsset,
         persistCanvasGenerationEffect,
         applyCanvasGenerationTaskNodeEffect,
         canvasGenerationEffectKey,

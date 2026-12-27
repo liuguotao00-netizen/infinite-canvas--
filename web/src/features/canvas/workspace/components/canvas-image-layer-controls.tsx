@@ -1,5 +1,3 @@
-"use client";
-
 import { Popover } from "antd";
 import { ArrowDown, ArrowUp, Eye, EyeOff, Layers3 } from "lucide-react";
 

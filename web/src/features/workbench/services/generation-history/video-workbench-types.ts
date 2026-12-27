@@ -1,6 +1,7 @@
 import type { VideoResponse } from "@/shared/api/video";
 import type { AiConfig } from "@/shared/lib/model-config-pure";
 import type { ReferenceImage } from "@/shared/types/image";
+import type { CanvasDeliveryReceipt } from "@/shared/types/canvas";
 import type { ReferenceAudio, ReferenceVideo } from "@/shared/types/media";
 
 export type GeneratedVideo = {
@@ -12,6 +13,7 @@ export type GeneratedVideo = {
     height: number;
     bytes: number;
     mimeType: string;
+    deliveryReceipt?: CanvasDeliveryReceipt;
 };
 
 export type GenerationResult = {

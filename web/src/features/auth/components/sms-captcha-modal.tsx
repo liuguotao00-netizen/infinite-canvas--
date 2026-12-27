@@ -1,5 +1,3 @@
-"use client";
-
 import { Input, Modal, Space, Typography } from "antd";
 
 type SmsCaptchaModalProps = {

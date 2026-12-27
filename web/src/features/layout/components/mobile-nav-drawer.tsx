@@ -1,9 +1,7 @@
-"use client";
-
 import { Drawer } from "antd";
 import { Link } from "react-router";
 
-import { navigationTools, type NavigationToolSlug } from "@/shared/constant/navigation-tools";
+import { navigationTools, type NavigationToolSlug } from "@/features/layout/constants/navigation-tools";
 import { cn } from "@/shared/lib/utils";
 import { useConfigStore } from "@/shared/stores/use-config-store";
 

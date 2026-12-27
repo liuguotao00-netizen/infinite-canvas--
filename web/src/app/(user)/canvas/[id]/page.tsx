@@ -1,4 +1,4 @@
-import CanvasPageClient from "@/features/canvas/workspace/[id]/canvas-page-client";
+import { CanvasPageClient } from "@/features/canvas/pages";
 
 export default function CanvasPage() {
     return <CanvasPageClient />;

@@ -7,7 +7,7 @@ import type { CanvasNodeData, CanvasNodeMetadata } from "@/shared/types/canvas";
 type LayerInput = { dataUrl: string; storageKey?: string; width?: number; height?: number; bytes?: number; mimeType?: string };
 type DecodedLayer = { bitmap: ImageBitmap; blob: Blob; info: LayerRasterInfo };
 
-async function decodeLayer(input: LayerInput): Promise<DecodedLayer> {
+export async function decodeLayer(input: LayerInput): Promise<DecodedLayer> {
     let blob = input.storageKey ? await getImageBlob(input.storageKey) : null;
     if (!blob) {
         const response = await requestResponse(withResourceProxy(input.dataUrl));

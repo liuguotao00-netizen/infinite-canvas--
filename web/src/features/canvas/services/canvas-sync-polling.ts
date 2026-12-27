@@ -12,10 +12,12 @@ const browserEnvironment: PollingEnvironment = {
     online: () => navigator.onLine !== false,
     listen(wake) {
         document.addEventListener("visibilitychange", wake);
+        window.addEventListener("focus", wake);
         window.addEventListener("online", wake);
         window.addEventListener("offline", wake);
         return () => {
             document.removeEventListener("visibilitychange", wake);
+            window.removeEventListener("focus", wake);
             window.removeEventListener("online", wake);
             window.removeEventListener("offline", wake);
         };
@@ -26,7 +28,7 @@ const browserEnvironment: PollingEnvironment = {
 
 /** 画布 sync-status 单飞轮询：同一时刻只发一个请求，前台/联网/实时通道唤醒会并入下一拍。 */
 export function startCanvasSyncPolling(
-    poll: (signal: AbortSignal) => Promise<void>,
+    poll: (signal: AbortSignal, wake: () => void) => Promise<void>,
     env: PollingEnvironment = browserEnvironment,
     options: { interval?: () => number; listen?: (wake: () => void) => () => void } = {},
 ) {
@@ -52,7 +54,7 @@ export function startCanvasSyncPolling(
         const controller = new AbortController();
         active = controller;
         try {
-            await poll(controller.signal);
+            await poll(controller.signal, wake);
             if (!controller.signal.aborted) failures = 0;
         } catch (cause) {
             if (!controller.signal.aborted) {

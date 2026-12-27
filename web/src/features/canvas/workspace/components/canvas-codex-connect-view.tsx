@@ -1,5 +1,3 @@
-"use client";
-
 import { useEffect, useState } from "react";
 import { Button, Input, Tooltip, Typography } from "antd";
 import { Copy, KeyRound, Link2, MessageSquare, PlugZap } from "lucide-react";
@@ -25,31 +23,32 @@ export function CanvasCodexConnectView({ agent, onChat }: {
     const commandBlock = (command: string, label?: string) => (
         <div className="flex items-center gap-2 rounded-md border px-2.5 py-2" style={{ borderColor: theme.node.stroke }}>
             {label ? <span className="shrink-0 text-[11px]" style={{ color: theme.node.muted }}>{label}</span> : null}
-            <code className="thin-scrollbar min-w-0 flex-1 overflow-x-auto whitespace-pre text-[11px] leading-5">{command}</code>
+            <code className="min-w-0 flex-1 overflow-x-auto whitespace-pre text-[11px] leading-5">{command}</code>
             <Tooltip title="复制命令"><Button type="text" size="small" className="!size-6 !min-w-6 shrink-0" style={{ color: theme.node.muted }} icon={<Copy className="size-3.5" />} onClick={() => copyText(command, "命令已复制")} aria-label={label ? `复制${label}命令` : "复制命令"} /></Tooltip>
         </div>
     );
     return (
         <div className="space-y-4">
             <div>
-                <h2 className="text-base font-semibold leading-6">连接本地 Agent</h2>
-                <p className="mt-1 text-xs leading-5" style={{ color: theme.node.muted }}>按使用场景选择一种连接方式。</p>
+                <h2 className="text-base font-semibold leading-6">连接外部 Agent</h2>
+                <p className="mt-1 text-xs leading-5" style={{ color: theme.node.muted }}>支持通过 Codex 插件或通用 MCP 服务接入本画布，按使用场景选择一种方式。</p>
             </div>
             <div className="space-y-2 px-3 py-2.5">
-                <h3 className="text-sm font-medium">方式一：在 Codex 中使用插件</h3>
-                <p className="text-xs leading-5" style={{ color: theme.node.muted }}>安装本项目的 没烦恼创作 插件后，让 Codex 打开并连接画布。插件会启动本地 Agent，并自动带入连接信息。</p>
+                <h3 className="text-sm font-medium">方式一：通过 Codex 插件接入</h3>
+                <p className="text-xs leading-5" style={{ color: theme.node.muted }}>安装本项目的 没烦恼创作 插件后，让 Codex 打开并连接画布。插件会启动本地桥接服务，并自动带入连接信息。</p>
                 {commandBlock(pluginCommand)}
-                <p className="text-xs leading-5" style={{ color: theme.node.muted }}>安装插件后新建 Codex 对话，说“帮我打开并连接到 没烦恼创作”。</p>
+                <p className="text-xs leading-5" style={{ color: theme.node.muted }}>安装插件后新建对话，说“帮我打开并连接到 没烦恼创作”。</p>
             </div>
             <div className="space-y-2 rounded-lg border px-3 py-2.5" style={{ borderColor: theme.node.stroke }}>
-                <div className="text-xs font-medium">Codex 插件提醒</div>
-                <p className="text-xs leading-5" style={{ color: theme.node.muted }}>安装插件或手动添加 MCP 后，画布工具才会进入 Codex 上下文。仅启动本地 Agent 不会安装 MCP。</p>
+                <div className="text-xs font-medium">通用 MCP 与插件提醒</div>
+                <p className="text-xs leading-5" style={{ color: theme.node.muted }}>安装插件或在任意支持 MCP 的外部 Agent（如 Codex、Claude Code、Cursor）中添加 MCP 后，画布工具才会进入上下文。</p>
+                {commandBlock("npx -y @mfncanvas/canvas-agent@latest mcp", "MCP 命令")}
                 {commandBlock("codex plugin remove canvas-agent", "移除插件")}
                 {commandBlock("codex mcp remove mfncanvas", "移除 MCP")}
             </div>
             <div className="space-y-2 px-3 py-2.5">
-                <h3 className="text-sm font-medium">方式二：直接运行 Agent</h3>
-                <p className="text-xs leading-5" style={{ color: theme.node.muted }}>在终端运行以下命令，自动下载并启动 Agent。首次启动生成并保存 Token，以后运行同一命令即可。</p>
+                <h3 className="text-sm font-medium">方式二：直接运行本地桥接服务</h3>
+                <p className="text-xs leading-5" style={{ color: theme.node.muted }}>在终端运行以下命令，自动下载并启动外部 Agent 桥接服务。首次启动生成并保存 Token，以后运行同一命令即可。</p>
                 {commandBlock(startCommand)}
                 <p className="text-xs leading-5" style={{ color: theme.node.muted }}>首次直接连接可粘贴终端中的 Connect token，网页会自动记住；通过插件打开时无需手填。</p>
             </div>
@@ -77,7 +76,7 @@ export function CanvasCodexConnectView({ agent, onChat }: {
                         <Input.Password size="large" prefix={<KeyRound className="mr-1 size-4" style={{ color: theme.node.faint }} />} aria-label="连接 Token" value={draft.token} onChange={(event) => setDraft((current) => ({ ...current, token: event.target.value }))} placeholder="插件自动填入，或粘贴 Connect token" />
                     </label>
                     {agent.error ? <Typography.Text type="danger" role="alert" className="!text-xs leading-5">{agent.error}</Typography.Text> : null}
-                    {connected ? <Button type="primary" icon={<MessageSquare className="size-4" />} onClick={onChat}>进入 Codex 对话</Button> : null}
+                    {connected ? <Button type="primary" icon={<MessageSquare className="size-4" />} onClick={onChat}>进入外部 Agent 对话</Button> : null}
                 </div>
             </div>
         </div>

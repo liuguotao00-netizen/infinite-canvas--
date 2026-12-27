@@ -1,46 +1,33 @@
-"use client";
-
-import { App, Button, Input, Modal, QRCode, Spin } from "antd";
-import { PackageGrid, StorageGrantSummary } from "./recharge-parts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { App, Spin } from "antd";
 
-import { formatStorageBytes } from "@/shared/lib/storage-format";
-
-import { useUserStorageUsage } from "@/shared/hooks/use-user-storage-usage";
 import { CreditSymbol } from "@/shared/constant/credits";
+import { useUserStorageUsage } from "@/shared/hooks/use-user-storage-usage";
+import { formatMicroCredits } from "@/shared/lib/credit-ledger";
+import { formatStorageBytes } from "@/shared/lib/storage-format";
 import { cn } from "@/shared/lib/utils";
-import { fetchCurrentUser } from "@/shared/api/auth";
-import { estimatePaymentCharge, paymentOptionsFromProviders, unavailablePaymentProviders, type PaymentOption } from "@/features/account/lib/payment-options";
+import {
+    estimatePaymentCharge,
+    paymentOptionsFromProviders,
+    unavailablePaymentProviders,
+    type PaymentOption,
+} from "@/features/account/lib/payment-options";
 import {
     createPaymentOrder,
     fetchMembershipStatus,
-    fetchPaymentOrder,
     fetchPaymentProviders,
     fetchPublicPaymentSettings,
     fetchTopupProducts,
-    formatYuan,
-    redeemCode,
-    refreshPaymentOrderPay,
-    type MembershipStatus,
-    type PaymentProviderOption,
-    type TopupProduct,
 } from "@/features/account/services/api/recharge";
-import { fetchUserStorageGrants, type UserStorageGrant } from "@/features/account/services/api/storage";
+import { fetchUserStorageGrants } from "@/features/account/services/api/storage";
 import { useUserStore } from "@/shared/stores/use-user-store";
-
-const POLL_MS = 2000;
-const QR_SECONDS = 300;
-
-type PayModalState = {
-    orderId: string;
-    qrCode: string;
-    productName: string;
-    amountFen: number;
-};
+import { PackageGrid, StorageGrantSummary } from "./recharge-parts";
+import { DEFAULT_QR_SECONDS, RechargePayModal, type PayModalState } from "./recharge-pay-modal";
+import { RechargeRedeemBar } from "./recharge-redeem-bar";
 
 export type RechargeTab = "credits" | "storage" | "membership";
 
-const MICRO = 1_000_000;
 const SALE_STATUS_TEXT: Record<string, string> = {
     upcoming: "尚未开售",
     ended: "已结束",
@@ -48,20 +35,10 @@ const SALE_STATUS_TEXT: Record<string, string> = {
     disabled: "已停售",
 };
 
-function formatCredits(micro: number) {
-    return (micro / MICRO).toLocaleString("zh-CN", { maximumFractionDigits: 6 });
-}
-
 function formatMembershipEndsAt(value: string) {
     const date = new Date(value);
     if (Number.isNaN(date.getTime())) return value;
     return date.toLocaleString("zh-CN", { hour12: false });
-}
-
-function formatQrCountdown(seconds: number) {
-    const m = Math.floor(seconds / 60);
-    const s = seconds % 60;
-    return `${m}:${String(s).padStart(2, "0")}`;
 }
 
 type RechargeViewProps = {
@@ -69,30 +46,73 @@ type RechargeViewProps = {
     initialTab?: RechargeTab;
 };
 
+type BuyOrderVariables = {
+    productId: string;
+    name: string;
+    estimatedAmountFen: number;
+    estimatedCurrency: string;
+    providerId: string;
+    method?: string;
+    checkoutMode: string;
+    fallbackSeconds: number;
+};
+
 export function RechargeView({ compact = false, initialTab = "credits" }: RechargeViewProps) {
     const { message } = App.useApp();
     const token = useUserStore((state) => state.user?.id ?? "");
-    const setSession = useUserStore((state) => state.setSession);
 
-    const [tab, setTab] = useState<RechargeTab>(initialTab === "credits" ? "credits" : initialTab);
-    const [packages, setPackages] = useState<TopupProduct[]>([]);
-    const [storagePackages, setStoragePackages] = useState<TopupProduct[]>([]);
-    const [membershipProducts, setMembershipProducts] = useState<TopupProduct[]>([]);
-    const [membership, setMembership] = useState<MembershipStatus | null>(null);
-    const [packagesLoading, setPackagesLoading] = useState(false);
-    const [buyingId, setBuyingId] = useState<string | null>(null);
+    const [selectedTab, setSelectedTab] = useState<RechargeTab>(initialTab);
+    const [selectedPayKey, setSelectedPayKey] = useState("");
     const [payModal, setPayModal] = useState<PayModalState | null>(null);
-    const [secondsLeft, setSecondsLeft] = useState(QR_SECONDS);
-    const [refreshingQr, setRefreshingQr] = useState(false);
-    const [redeemValue, setRedeemValue] = useState("");
-    const [redeeming, setRedeeming] = useState(false);
-    const [providers, setProviders] = useState<PaymentProviderOption[]>([]);
-    const [usdCnyRate, setUsdCnyRate] = useState("");
-    const [selectedPayKey, setSelectedPayKey] = useState<string>("");
-    const [storageGrants, setStorageGrants] = useState<UserStorageGrant[]>([]);
 
-    const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
-    const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+    const buyLockRef = useRef(false);
+    const idempotencyRef = useRef<{ fingerprint: string; key: string } | null>(null);
+    const lastErrorRef = useRef<unknown>(null);
+
+    const creditsProductsQuery = useQuery({
+        queryKey: ["account", "recharge", "products", "credits", token],
+        queryFn: ({ signal }) => fetchTopupProducts("credits", signal),
+        enabled: Boolean(token),
+    });
+    const storageProductsQuery = useQuery({
+        queryKey: ["account", "recharge", "products", "storage", token],
+        queryFn: ({ signal }) => fetchTopupProducts("storage", signal),
+        enabled: Boolean(token),
+    });
+    const membershipProductsQuery = useQuery({
+        queryKey: ["account", "recharge", "products", "membership", token],
+        queryFn: ({ signal }) => fetchTopupProducts("membership", signal),
+        enabled: Boolean(token),
+    });
+    const membershipQuery = useQuery({
+        queryKey: ["account", "recharge", "membership", token],
+        queryFn: ({ signal }) => fetchMembershipStatus(signal),
+        enabled: Boolean(token),
+    });
+    const providersQuery = useQuery({
+        queryKey: ["account", "recharge", "providers", token],
+        queryFn: ({ signal }) => fetchPaymentProviders(signal),
+        enabled: Boolean(token),
+    });
+    const paymentSettingsQuery = useQuery({
+        queryKey: ["account", "recharge", "payment-settings", token],
+        queryFn: ({ signal }) => fetchPublicPaymentSettings(signal),
+        enabled: Boolean(token),
+    });
+
+    useEffect(() => {
+        if (!creditsProductsQuery.error || creditsProductsQuery.error === lastErrorRef.current) return;
+        lastErrorRef.current = creditsProductsQuery.error;
+        message.error(creditsProductsQuery.error instanceof Error ? creditsProductsQuery.error.message : "商品加载失败");
+    }, [creditsProductsQuery.error, message]);
+
+    const packages = creditsProductsQuery.data ?? [];
+    const storagePackages = storageProductsQuery.data ?? [];
+    const membershipCards = membershipProductsQuery.data ?? [];
+    const membership = membershipQuery.data ?? null;
+    const providers = providersQuery.data ?? [];
+    const usdCnyRate = paymentSettingsQuery.data?.usdCnyRate ?? "";
+    const packagesLoading = Boolean(token) && (creditsProductsQuery.isPending || providersQuery.isPending);
 
     const payOptions = useMemo(() => paymentOptionsFromProviders(providers), [providers]);
     const unavailableProviders = useMemo(() => unavailablePaymentProviders(providers), [providers]);
@@ -101,83 +121,29 @@ export function RechargeView({ compact = false, initialTab = "credits" }: Rechar
         [payOptions, selectedPayKey],
     );
 
-    useEffect(() => {
-        if (!token) return;
-        setPackagesLoading(true);
-        void Promise.all([
-            fetchTopupProducts( "credits").then(setPackages),
-            fetchTopupProducts( "storage")
-                .then(setStoragePackages)
-                .catch(() => setStoragePackages([])),
-            fetchTopupProducts( "membership")
-                .then(setMembershipProducts)
-                .catch(() => setMembershipProducts([])),
-            fetchMembershipStatus()
-                .then(setMembership)
-                .catch(() => setMembership(null)),
-            fetchPaymentProviders()
-                .then(setProviders)
-                .catch(() => setProviders([])),
-            fetchPublicPaymentSettings()
-                .then((settings) => setUsdCnyRate(settings.usdCnyRate || ""))
-                .catch(() => setUsdCnyRate("")),
-        ])
-            .catch((e) => message.error(e instanceof Error ? e.message : "商品加载失败"))
-            .finally(() => setPackagesLoading(false));
-    }, [token, message]);
+    const forceStorageTab = initialTab === "storage";
+    const storageOpen = forceStorageTab || membership?.storageSalesEnabled === true;
+    const membershipOpen = membership?.salesEnabled === true;
+    const tabs = useMemo(() => {
+        const items: { key: RechargeTab; label: string }[] = [{ key: "credits", label: "算力" }];
+        if (storageOpen) items.push({ key: "storage", label: "存储" });
+        if (membershipOpen) items.push({ key: "membership", label: "会员" });
+        return items;
+    }, [storageOpen, membershipOpen]);
 
-    useEffect(() => {
-        if (!payOptions.length) {
-            setSelectedPayKey("");
-            return;
-        }
-        if (!payOptions.some((item) => item.key === selectedPayKey)) {
-            setSelectedPayKey(payOptions[0].key);
-        }
-    }, [payOptions, selectedPayKey]);
+    const activeTab: RechargeTab = tabs.some((item) => item.key === selectedTab)
+        ? selectedTab
+        : tabs.some((item) => item.key === initialTab)
+          ? initialTab
+          : "credits";
 
-    const stopTimers = useCallback(() => {
-        if (timerRef.current) clearInterval(timerRef.current);
-        if (pollRef.current) clearInterval(pollRef.current);
-        timerRef.current = null;
-        pollRef.current = null;
-    }, []);
-
-    const onPaid = useCallback(async () => {
-        stopTimers();
-        setPayModal(null);
-        message.success("支付成功");
-        if (token) {
-            const me = await fetchCurrentUser();
-            setSession(me);
-        }
-    }, [message, setSession, stopTimers, token]);
-
-    const startPayFlow = useCallback(
-        (state: PayModalState) => {
-            stopTimers();
-            setPayModal(state);
-            setSecondsLeft(QR_SECONDS);
-            timerRef.current = setInterval(() => {
-                setSecondsLeft((s) => {
-                    if (s <= 1) {
-                        if (timerRef.current) clearInterval(timerRef.current);
-                        return 0;
-                    }
-                    return s - 1;
-                });
-            }, 1000);
-            pollRef.current = setInterval(() => {
-                if (!token) return;
-                void fetchPaymentOrder(state.orderId)
-                    .then((order) => {
-                        if (order.status === "credited") void onPaid();
-                    })
-                    .catch(() => undefined);
-            }, POLL_MS);
-        },
-        [onPaid, stopTimers, token],
-    );
+    const { usage: storageUsage, loading: storageUsageLoading } = useUserStorageUsage(activeTab === "storage");
+    const storageGrantsQuery = useQuery({
+        queryKey: ["account", "recharge", "storage-grants", token],
+        queryFn: ({ signal }) => fetchUserStorageGrants(signal),
+        enabled: Boolean(token && activeTab === "storage"),
+    });
+    const storageGrants = storageGrantsQuery.data ?? [];
 
     const chargeFor = useCallback(
         (amountFen: number, currency: string, option: PaymentOption | null) => {
@@ -187,8 +153,41 @@ export function RechargeView({ compact = false, initialTab = "credits" }: Rechar
         [usdCnyRate],
     );
 
-    const buy = async (productId: string, name: string, amountFen: number, currency = "CNY") => {
-        if (!token) return;
+    const buyMutation = useMutation({
+        mutationFn: async (input: BuyOrderVariables) => {
+            // 同一商品/渠道/方式在未成功拉起收银台前复用幂等键，重试（超时、网络抖动）不会重复建单。
+            const fingerprint = `${input.productId}|${input.providerId}|${input.method ?? ""}`;
+            if (idempotencyRef.current?.fingerprint !== fingerprint) {
+                idempotencyRef.current = {
+                    fingerprint,
+                    key:
+                        typeof crypto !== "undefined" && "randomUUID" in crypto
+                            ? crypto.randomUUID()
+                            : `pay-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+                };
+            }
+            const res = await createPaymentOrder(input.productId, input.providerId, idempotencyRef.current.key, input.method);
+            idempotencyRef.current = null;
+            return { res, input };
+        },
+        onSuccess: ({ res, input }) => {
+            setPayModal({
+                orderId: res.orderId,
+                qrCode: res.qrCode,
+                checkoutMode: res.checkoutMode || input.checkoutMode,
+                productName: input.name,
+                amountFen: input.estimatedAmountFen,
+                currency: input.estimatedCurrency,
+                deadlineMs: Date.now() + input.fallbackSeconds * 1000,
+            });
+        },
+        onError: (error) => {
+            message.error(error instanceof Error ? error.message : "创建订单失败");
+        },
+    });
+
+    const buy = (productId: string, name: string, amountFen: number, currency = "CNY") => {
+        if (!token || buyLockRef.current || buyMutation.isPending) return;
         if (!selectedPay) {
             message.error("暂无可用支付渠道，请先在后台启用支付宝或微信");
             return;
@@ -198,130 +197,51 @@ export function RechargeView({ compact = false, initialTab = "credits" }: Rechar
             message.error("当前支付方式无法换算该商品币种，请选择其他渠道或联系管理员配置汇率");
             return;
         }
-        setBuyingId(productId);
-        try {
-            const idempotencyKey =
-                typeof crypto !== "undefined" && "randomUUID" in crypto
-                    ? crypto.randomUUID()
-                    : `pay-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-            const res = await createPaymentOrder(
+        const fallbackSeconds =
+            selectedPay.closeAfterMinutes && selectedPay.closeAfterMinutes > 0
+                ? selectedPay.closeAfterMinutes * 60
+                : DEFAULT_QR_SECONDS;
+        buyLockRef.current = true;
+        void buyMutation
+            .mutateAsync({
                 productId,
-                selectedPay.providerId,
-                idempotencyKey,
-                selectedPay.method,
-            );
-            startPayFlow({
-                orderId: res.orderId,
-                qrCode: res.qrCode,
-                productName: name,
-                amountFen: estimated.amountFen,
-            });
-        } catch (e) {
-            message.error(e instanceof Error ? e.message : "创建订单失败");
-        } finally {
-            setBuyingId(null);
-        }
-    };
-
-    const refreshQr = async () => {
-        if (!token || !payModal) return;
-        setRefreshingQr(true);
-        try {
-            const res = await refreshPaymentOrderPay( payModal.orderId);
-            startPayFlow({ ...payModal, orderId: res.orderId, qrCode: res.qrCode });
-        } catch (e) {
-            message.error(e instanceof Error ? e.message : "刷新失败");
-        } finally {
-            setRefreshingQr(false);
-        }
-    };
-
-    const onRedeem = async () => {
-        if (!token || !redeemValue.trim()) return;
-        setRedeeming(true);
-        try {
-            const result = await redeemCode( redeemValue.trim());
-            message.success(`兑换成功，到账 ${formatCredits(result.amountMicrocredits)} 算力`);
-            setRedeemValue("");
-            const me = await fetchCurrentUser();
-            setSession(me);
-        } catch (e) {
-            message.error(e instanceof Error ? e.message : "兑换失败");
-        } finally {
-            setRedeeming(false);
-        }
-    };
-
-    useEffect(() => () => stopTimers(), [stopTimers]);
-
-    const membershipCards = membershipProducts;
-    const forceStorageTab = initialTab === "storage";
-    const storageOpen = forceStorageTab || membership?.storageSalesEnabled === true;
-    const { usage: storageUsage, loading: storageUsageLoading } = useUserStorageUsage(tab === "storage");
-    const membershipOpen = membership?.salesEnabled === true;
-    const tabs = useMemo(() => {
-        const items: { key: RechargeTab; label: string }[] = [{ key: "credits", label: "算力" }];
-        if (storageOpen) items.push({ key: "storage", label: "存储" });
-        if (membershipOpen) items.push({ key: "membership", label: "会员" });
-        return items;
-    }, [storageOpen, membershipOpen]);
-
-    useEffect(() => {
-        if (tabs.some((item) => item.key === initialTab)) setTab(initialTab);
-    }, [initialTab, tabs]);
-
-    useEffect(() => {
-        if (!tabs.some((item) => item.key === tab)) setTab("credits");
-    }, [tabs, tab]);
-
-    useEffect(() => {
-        if (!token || tab !== "storage") return;
-        let cancelled = false;
-        void fetchUserStorageGrants()
-            .then((items) => {
-                if (!cancelled) setStorageGrants(items);
+                name,
+                estimatedAmountFen: estimated.amountFen,
+                estimatedCurrency: estimated.currency,
+                providerId: selectedPay.providerId,
+                method: selectedPay.method,
+                checkoutMode: selectedPay.checkoutMode || "qr_code",
+                fallbackSeconds,
             })
-            .catch(() => {
-                if (!cancelled) setStorageGrants([]);
+            .finally(() => {
+                buyLockRef.current = false;
             });
-        return () => {
-            cancelled = true;
-        };
-    }, [token, tab]);
+    };
+
+    const buyingId = buyMutation.isPending ? buyMutation.variables?.productId ?? null : null;
+    const fallbackCloseSeconds =
+        selectedPay?.closeAfterMinutes && selectedPay.closeAfterMinutes > 0
+            ? selectedPay.closeAfterMinutes * 60
+            : DEFAULT_QR_SECONDS;
 
     return (
         <div className={compact ? undefined : "mx-auto max-w-7xl p-4 md:p-8"}>
-            {!compact ? (
-                <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
-                    <div className="min-w-0">
-                        <h1 className="m-0 text-xl font-semibold tracking-tight text-zinc-950 dark:text-zinc-100">充值中心</h1>
-                        <p className="mt-1 mb-0 text-sm text-zinc-500 dark:text-zinc-400">算力、存储扩容与会员，扫码支付即时到账</p>
-                    </div>
-                    {tab === "credits" ? (
-                        <div className="flex min-w-[240px] gap-2">
-                            <Input placeholder="输入兑换码" value={redeemValue} onChange={(e) => setRedeemValue(e.target.value)} onPressEnter={() => void onRedeem()} />
-                            <Button loading={redeeming} onClick={() => void onRedeem()}>
-                                兑换
-                            </Button>
-                        </div>
-                    ) : null}
+            <div className={cn("flex flex-wrap items-start justify-between gap-3", compact ? "mb-4" : "mb-5")}>
+                <div className="min-w-0">
+                    {compact ? (
+                        <>
+                            <div className="text-base font-semibold text-zinc-950 dark:text-zinc-100">充值中心</div>
+                            <div className="mt-1 text-xs text-zinc-500">选择支付方式后扫码支付</div>
+                        </>
+                    ) : (
+                        <>
+                            <h1 className="m-0 text-xl font-semibold tracking-tight text-zinc-950 dark:text-zinc-100">充值中心</h1>
+                            <p className="mt-1 mb-0 text-sm text-zinc-500 dark:text-zinc-400">算力、存储扩容与会员，扫码支付即时到账</p>
+                        </>
+                    )}
                 </div>
-            ) : (
-                <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
-                    <div className="min-w-0">
-                        <div className="text-base font-semibold text-zinc-950 dark:text-zinc-100">充值中心</div>
-                        <div className="mt-1 text-xs text-zinc-500">选择支付方式后扫码支付</div>
-                    </div>
-                    {tab === "credits" ? (
-                        <div className="flex min-w-[240px] gap-2">
-                            <Input placeholder="输入兑换码" value={redeemValue} onChange={(e) => setRedeemValue(e.target.value)} onPressEnter={() => void onRedeem()} />
-                            <Button loading={redeeming} onClick={() => void onRedeem()}>
-                                兑换
-                            </Button>
-                        </div>
-                    ) : null}
-                </div>
-            )}
+                {activeTab === "credits" ? <RechargeRedeemBar token={token} /> : null}
+            </div>
 
             {tabs.length > 1 ? (
                 <div className="mb-4 flex gap-1 rounded-lg border border-zinc-200 bg-zinc-50 p-1 dark:border-zinc-800 dark:bg-zinc-900">
@@ -331,9 +251,11 @@ export function RechargeView({ compact = false, initialTab = "credits" }: Rechar
                             type="button"
                             className={cn(
                                 "flex-1 rounded-md px-3 py-2 text-sm font-medium transition",
-                                tab === item.key ? "bg-white text-zinc-950 shadow-sm dark:bg-zinc-950 dark:text-zinc-100" : "text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200",
+                                activeTab === item.key
+                                    ? "bg-white text-zinc-950 shadow-sm dark:bg-zinc-950 dark:text-zinc-100"
+                                    : "text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200",
                             )}
-                            onClick={() => setTab(item.key)}
+                            onClick={() => setSelectedTab(item.key)}
                         >
                             {item.label}
                         </button>
@@ -370,7 +292,7 @@ export function RechargeView({ compact = false, initialTab = "credits" }: Rechar
                 </div>
             ) : null}
 
-            {tab === "membership" && membershipOpen ? (
+            {activeTab === "membership" && membershipOpen ? (
                 <div className="mb-5 flex flex-wrap items-baseline gap-x-6 gap-y-1 rounded-xl border border-zinc-200 bg-white px-5 py-4 text-sm dark:border-zinc-800 dark:bg-zinc-950">
                     {membership?.endsAt ? (
                         <div className="text-zinc-950 dark:text-zinc-100">
@@ -384,7 +306,7 @@ export function RechargeView({ compact = false, initialTab = "credits" }: Rechar
             ) : null}
 
             <Spin spinning={packagesLoading}>
-                {tab === "credits" ? (
+                {activeTab === "credits" ? (
                     <PackageGrid
                         compact={compact}
                         empty={!packagesLoading && packages.length === 0}
@@ -393,50 +315,52 @@ export function RechargeView({ compact = false, initialTab = "credits" }: Rechar
                             id: pkg.id,
                             name: pkg.name,
                             amountFen: pkg.amountFen,
+                            currency: pkg.currency,
                             marketingText: pkg.description,
                             canPurchase: pkg.canPurchase !== false,
                             detail: (
                                 <span className="inline-flex items-center gap-1 font-medium tabular-nums">
                                     <CreditSymbol className="text-sm" />
-                                    {formatCredits(pkg.creditsMicrocredits)} 算力
+                                    {formatMicroCredits(pkg.creditsMicrocredits)} 算力
                                 </span>
                             ),
                             footer: pkg.canPurchase === false ? SALE_STATUS_TEXT[pkg.saleStatus || ""] || "当前不可购买" : "购买后立即到账",
-                            onBuy: () => void buy(pkg.id, pkg.name, pkg.amountFen, pkg.currency),
+                            onBuy: () => buy(pkg.id, pkg.name, pkg.amountFen, pkg.currency),
                             buyDisabled: !selectedPay || !chargeFor(pkg.amountFen, pkg.currency, selectedPay),
                         }))}
                     />
                 ) : null}
 
-                {tab === "storage" ? (
+                {activeTab === "storage" ? (
                     <div className="space-y-4">
                         <StorageGrantSummary usage={storageUsage} loading={storageUsageLoading} grants={storageGrants} />
-                    <PackageGrid
-                        compact={compact}
-                        empty={!packagesLoading && storagePackages.length === 0}
-                        emptyText="暂无存储套餐"
-                        buyingId={buyingId}
-                        items={storagePackages.map((pkg) => ({
-                            id: pkg.id,
-                            name: pkg.name,
-                            amountFen: pkg.amountFen,
-                            marketingText: pkg.description,
-                            canPurchase: pkg.canPurchase !== false,
-                            detail: (
-                                <>
-                                    <span className="font-medium tabular-nums">{formatStorageBytes(pkg.storageBytes)}</span>
-                                    <span className="text-zinc-500">{pkg.storageDurationDays > 0 ? `${pkg.storageDurationDays} 天` : "永久"}</span>
-                                </>
-                            ),
-                            footer: pkg.canPurchase === false ? SALE_STATUS_TEXT[pkg.saleStatus || ""] || "当前不可购买" : "购买后立即扩容账号文件容量",
-                            onBuy: () => void buy(pkg.id, pkg.name, pkg.amountFen, pkg.currency),
-                            buyDisabled: !selectedPay || !chargeFor(pkg.amountFen, pkg.currency, selectedPay),
-                        }))}
-                    />
+                        <PackageGrid
+                            compact={compact}
+                            empty={!packagesLoading && storagePackages.length === 0}
+                            emptyText="暂无存储套餐"
+                            buyingId={buyingId}
+                            items={storagePackages.map((pkg) => ({
+                                id: pkg.id,
+                                name: pkg.name,
+                                amountFen: pkg.amountFen,
+                                currency: pkg.currency,
+                                marketingText: pkg.description,
+                                canPurchase: pkg.canPurchase !== false,
+                                detail: (
+                                    <>
+                                        <span className="font-medium tabular-nums">{formatStorageBytes(pkg.storageBytes)}</span>
+                                        <span className="text-zinc-500">{pkg.storageDurationDays > 0 ? `${pkg.storageDurationDays} 天` : "永久"}</span>
+                                    </>
+                                ),
+                                footer: pkg.canPurchase === false ? SALE_STATUS_TEXT[pkg.saleStatus || ""] || "当前不可购买" : "购买后立即扩容账号文件容量",
+                                onBuy: () => buy(pkg.id, pkg.name, pkg.amountFen, pkg.currency),
+                                buyDisabled: !selectedPay || !chargeFor(pkg.amountFen, pkg.currency, selectedPay),
+                            }))}
+                        />
                     </div>
                 ) : null}
 
-                {tab === "membership" ? (
+                {activeTab === "membership" ? (
                     <PackageGrid
                         compact={compact}
                         empty={!packagesLoading && membershipCards.length === 0}
@@ -444,11 +368,12 @@ export function RechargeView({ compact = false, initialTab = "credits" }: Rechar
                         buyingId={buyingId}
                         items={membershipCards.map((pkg) => {
                             const days = pkg.membershipDays || 0;
-                            const credits = pkg.creditsMicrocredits > 0 ? formatCredits(pkg.creditsMicrocredits) : "";
+                            const credits = pkg.creditsMicrocredits > 0 ? formatMicroCredits(pkg.creditsMicrocredits) : "";
                             return {
                                 id: pkg.id,
                                 name: pkg.name,
                                 amountFen: pkg.amountFen,
+                                currency: pkg.currency,
                                 marketingText: pkg.description,
                                 canPurchase: pkg.canPurchase !== false,
                                 detail: (
@@ -463,7 +388,7 @@ export function RechargeView({ compact = false, initialTab = "credits" }: Rechar
                                         : credits
                                           ? `含到账算力 ${credits}`
                                           : "开通会员权益",
-                                onBuy: () => void buy(pkg.id, pkg.name, pkg.amountFen, pkg.currency),
+                                onBuy: () => buy(pkg.id, pkg.name, pkg.amountFen, pkg.currency),
                                 buyDisabled: !selectedPay || !chargeFor(pkg.amountFen, pkg.currency, selectedPay),
                             };
                         })}
@@ -471,32 +396,14 @@ export function RechargeView({ compact = false, initialTab = "credits" }: Rechar
                 ) : null}
             </Spin>
 
-            <Modal
-                open={!!payModal}
-                title={`${selectedPay?.name || "扫码"}支付`}
-                onCancel={() => {
-                    stopTimers();
-                    setPayModal(null);
-                }}
-                footer={null}
-                destroyOnHidden
-            >
-                {payModal ? (
-                    <div className="flex flex-col items-center gap-4 py-2">
-                        <div className="text-center text-sm text-zinc-600 dark:text-zinc-300">
-                            <div className="font-medium text-zinc-950 dark:text-zinc-100">{payModal.productName}</div>
-                            <div className="mt-1 text-base font-semibold tabular-nums text-zinc-950 dark:text-zinc-100">{formatYuan(payModal.amountFen)}</div>
-                        </div>
-                        <QRCode value={payModal.qrCode} size={200} status={secondsLeft > 0 ? "active" : "expired"} />
-                        <p className="m-0 text-sm text-zinc-500 dark:text-zinc-400">{secondsLeft > 0 ? `二维码 ${formatQrCountdown(secondsLeft)} 内有效，请扫码支付` : "二维码已过期"}</p>
-                        {secondsLeft === 0 ? (
-                            <Button type="primary" loading={refreshingQr} onClick={() => void refreshQr()}>
-                                刷新二维码
-                            </Button>
-                        ) : null}
-                    </div>
-                ) : null}
-            </Modal>
+            <RechargePayModal
+                token={token}
+                payModal={payModal}
+                providerName={selectedPay?.name}
+                fallbackCloseSeconds={fallbackCloseSeconds}
+                onUpdateModal={setPayModal}
+                onClose={() => setPayModal(null)}
+            />
         </div>
     );
 }

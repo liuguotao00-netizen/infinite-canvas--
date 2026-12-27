@@ -1,6 +1,5 @@
 export type AssetGenerationInfo = {
     model?: string;
-    apiMode?: string;
     workflowName?: string;
     size?: string;
     quality?: string;
@@ -12,8 +11,6 @@ export type AssetGenerationInfo = {
     count?: number;
     durationMs?: number;
 };
-
-const API_MODES = new Set(["images", "chat", "responses"]);
 
 function text(value: unknown): string | undefined {
     if (typeof value === "string") {
@@ -46,13 +43,11 @@ function compact(info: AssetGenerationInfo): AssetGenerationInfo | undefined {
 }
 
 function normalizeRecord(record: Record<string, unknown>, aliases: boolean): AssetGenerationInfo {
-    const rawApiMode = text(record.apiMode)?.toLowerCase();
     const count = nonNegativeNumber(record.count);
     const durationMs = nonNegativeNumber(record.durationMs);
     return (
         compact({
             model: aliases ? text(record.model) || text(record.imageModel) || text(record.videoModel) : text(record.model),
-            apiMode: rawApiMode && API_MODES.has(rawApiMode) ? rawApiMode : undefined,
             workflowName: text(record.workflowName),
             size: text(record.size),
             quality: text(record.quality),
@@ -102,7 +97,6 @@ export function assetGenerationSummary(generation: AssetGenerationInfo | undefin
     if (!generation) return [];
     const facts: { label: string; value: string }[] = [];
     if (generation.model) facts.push({ label: "模型", value: generation.model });
-    if (generation.apiMode) facts.push({ label: "接口方式", value: generation.apiMode === "chat" ? "Chat" : generation.apiMode === "responses" ? "Responses" : "Images" });
     if (generation.workflowName) facts.push({ label: "工作流", value: generation.workflowName });
     if (generation.size) facts.push({ label: "画幅", value: generation.size });
     if (generation.quality) facts.push({ label: "质量", value: generation.quality });

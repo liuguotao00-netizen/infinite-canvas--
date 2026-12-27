@@ -1,12 +1,12 @@
-"use client";
-
-import { BookOpen, FolderPlus, LoaderCircle, Sparkles, Trash2 } from "lucide-react";
+import { LoaderCircle, Sparkles, Trash2 } from "lucide-react";
 import { type CSSProperties } from "react";
-import { Button, Image, Input } from "antd";
-import { CompactOptionBar } from "@/shared/components/workbench/compact-option-select";
-import { ImageCompactOptions } from "@/shared/components/workbench/image-compact-options";
-import { MediaUploadZone, type MediaUploadCount } from "@/shared/components/workbench/media-upload-zone";
+import { Button, Image } from "antd";
+import { CompactOptionBar } from "@/features/workbench/components/compact-option-select";
+import { ImageCompactOptions } from "@/features/workbench/components/image-compact-options";
+import { MediaUploadZone, type MediaUploadCount } from "@/features/workbench/components/media-upload-zone";
 import { ModelPicker } from "@/shared/components/workbench/model-picker";
+import { ImagePromptSettings } from "@/features/workbench/components/image-prompt-settings";
+import { WorkbenchPromptInput } from "@/features/workbench/components/workbench-prompt-input";
 import { useResourceAccessUrl } from "@/shared/hooks/use-resource-access-url";
 import { CreditSymbol } from "@/shared/constant/credits";
 import { billingQuoteLabel, useBillingQuote } from "@/shared/hooks/use-billing-quote";
@@ -76,29 +76,27 @@ export function WorkbenchPanel({
     );
 
     const modelBar = (
-        <div className="rounded-xl border border-zinc-200 bg-background p-1 dark:border-zinc-800">
-            <ModelPicker
-                config={config}
-                value={model}
-                capability="image"
-                channelId={config.imageChannelId}
-                requirements={{ capability: "image", imageSize: config.size, options: modelRequestOptions({ ...config, model }, "image") }}
-                onChange={(value, channelId) => {
-                    const defaults = applyModelSelection(config, value, channelId, "image");
-                    updateConfig("imageModel", value);
-                    if (channelId) updateConfig("imageChannelId", channelId);
-                    (Object.entries(defaults) as [keyof AiConfig, AiConfig[keyof AiConfig]][]).forEach(([key, val]) => updateConfig(key, val));
-                }}
-                className="canvas-compact-control !h-10 !rounded-lg"
-                showSelectedPrice={false}
-                onMissingConfig={() => openConfigDialog(false)}
-                fullWidth
-            />
-        </div>
+        <ModelPicker
+            config={config}
+            value={model}
+            capability="image"
+            channelId={config.imageChannelId}
+            requirements={{ capability: "image", imageSize: config.size, options: modelRequestOptions({ ...config, model }, "image") }}
+            onChange={(value, channelId) => {
+                const defaults = applyModelSelection(config, value, channelId, "image");
+                updateConfig("imageModel", value);
+                if (channelId) updateConfig("imageChannelId", channelId);
+                (Object.entries(defaults) as [keyof AiConfig, AiConfig[keyof AiConfig]][]).forEach(([key, val]) => updateConfig(key, val));
+            }}
+            className="canvas-compact-control !h-11 !rounded-md"
+            showSelectedPrice={false}
+            onMissingConfig={() => openConfigDialog(false)}
+            fullWidth
+        />
     );
 
     const optionsBar = (
-        <CompactOptionBar columns={4}>
+        <CompactOptionBar columns={4} equalWidth>
             <ImageCompactOptions config={config} model={model} updateConfig={updateConfig} maxCount={10} />
         </CompactOptionBar>
     );
@@ -108,53 +106,33 @@ export function WorkbenchPanel({
     );
 
     return (
-        <div className="flex min-h-[420px] flex-col overflow-hidden rounded-lg border border-zinc-200 bg-card shadow-sm dark:border-zinc-800 lg:min-h-0">
-            <div className="shrink-0 p-4 pb-3">
-                <WorkbenchHeader />
+        <div className="flex min-h-[420px] flex-col overflow-hidden rounded-md border border-zinc-200/80 bg-card dark:border-zinc-800/80 lg:min-h-0">
+            <div className="flex h-14 shrink-0 items-center border-b border-zinc-200/70 px-5 dark:border-zinc-800/70">
+                <h1 className="text-base font-semibold tracking-tight text-zinc-950 dark:text-zinc-100">生图工作台</h1>
             </div>
-            <div className="thin-scrollbar min-h-0 flex-1 space-y-3 overflow-y-auto px-4 pb-3">
+            <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-5 py-4 [&>*]:shrink-0">
                 {modelBar}
-                <section className="overflow-hidden rounded-lg border border-zinc-200 bg-background dark:border-zinc-800">
-                    <div className="flex items-center gap-2 px-3 py-2">
-                        <span className="font-medium text-sm">参考图</span>
-                        <span className="text-xs text-zinc-500">{references.length}</span>
-                    </div>
-                    <div className="border-t border-zinc-200 p-3 dark:border-zinc-800 space-y-2">
-                        {uploadZone}
-                        <ReferenceStrip references={references} onRemoveReference={onRemoveReference} uploadingCount={uploadingCount} />
-                    </div>
-                </section>
-                <section className="overflow-hidden rounded-lg border border-zinc-200 bg-background dark:border-zinc-800">
-                    <div className="px-3 py-2">
-                        <span className="font-medium text-sm">提示词</span>
-                    </div>
-                    <div className="border-t border-zinc-200 p-3 dark:border-zinc-800 space-y-2">
-                        <div className="flex flex-wrap gap-1">
-                            <Button size="small" icon={<BookOpen className="size-3.5" />} onClick={onOpenPromptLibrary}>
-                                提示词库
-                            </Button>
-                            <Button size="small" icon={<FolderPlus className="size-3.5" />} onClick={onOpenAssetPicker}>
-                                我的素材
-                            </Button>
-                        </div>
-                        <Input.TextArea value={prompt} onChange={(event) => onPromptChange(event.target.value)} rows={6} placeholder="描述画面主体、风格、构图、光线和用途" />
-                    </div>
-                </section>
+                <div className="space-y-2">
+                    {uploadZone}
+                    {references.length || uploadingCount ? <ReferenceStrip references={references} onRemoveReference={onRemoveReference} uploadingCount={uploadingCount} /> : null}
+                </div>
+                <div className="space-y-2.5">
+                    <WorkbenchPromptInput
+                        value={prompt}
+                        onChange={onPromptChange}
+                        placeholder="描述画面主体、风格、构图、光线和用途"
+                        onOpenPromptLibrary={onOpenPromptLibrary}
+                        onOpenAssetPicker={onOpenAssetPicker}
+                    />
+                    <ImagePromptSettings config={config} model={model} updateConfig={updateConfig} />
+                </div>
             </div>
-            <div className="shrink-0 space-y-3 border-t border-zinc-200 p-4 dark:border-zinc-800">
-                <div className="rounded-2xl border border-zinc-200 bg-background p-2 dark:border-zinc-800">{optionsBar}</div>
-                <Button type="primary" size="large" block icon={<Sparkles className="size-4" />} disabled={!canGenerate} onClick={onGenerate}>
+            <div className="shrink-0 space-y-3 border-t border-zinc-200/70 bg-zinc-50/60 p-4 dark:border-zinc-800/70 dark:bg-zinc-900/20">
+                {optionsBar}
+                <Button type="primary" size="large" block icon={<Sparkles className="size-4" />} disabled={!canGenerate} onClick={onGenerate} className="!h-11 !rounded-md !shadow-none">
                     {pendingCount ? `继续提交（${pendingCount} 个生成中）` : generateLabel}
                 </Button>
             </div>
-        </div>
-    );
-}
-
-function WorkbenchHeader() {
-    return (
-        <div className="flex items-center justify-between gap-3">
-            <h1 className="text-2xl font-semibold text-zinc-950 dark:text-zinc-100">生图工作台</h1>
         </div>
     );
 }
@@ -174,7 +152,7 @@ function ReferenceStrip({
 }) {
     return (
         <div
-            className={`hover-scrollbar hover-scrollbar-hint flex w-full min-w-0 max-w-full gap-2 overflow-x-scroll overflow-y-hidden rounded-lg border border-dashed border-zinc-300 p-2 overscroll-x-contain dark:border-zinc-700 ${compact ? "min-h-14" : "min-h-24 pb-3"} ${className}`}
+            className={`hover-scrollbar hover-scrollbar-hint flex w-full min-w-0 max-w-full gap-2 overflow-x-scroll overflow-y-hidden rounded-md border border-dashed border-zinc-300 p-2 overscroll-x-contain dark:border-zinc-700 ${compact ? "min-h-14" : "min-h-24 pb-3"} ${className}`}
             onWheel={(event) => {
                 if (event.currentTarget.scrollWidth <= event.currentTarget.clientWidth) return;
                 event.preventDefault();

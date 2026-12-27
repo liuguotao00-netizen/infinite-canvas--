@@ -1,33 +1,34 @@
-"use client";
-
-import { useRef, useState } from "react";
+import { useState } from "react";
 
 /** 画布对话框域：节点编辑/预览/媒体版本对话框与音频裁剪状态。 */
 export function useCanvasDialogStore() {
     const [shareOpen, setShareOpen] = useState(false);
     const [projectReloadToken, setProjectReloadToken] = useState(0);
     const [dialogNodeId, setDialogNodeId] = useState<string | null>(null);
+    const [textEditorNodeId, setTextEditorNodeId] = useState<string | null>(null);
     const [openDirectorNodeId, setOpenDirectorNodeId] = useState<string | null>(null);
     const [infoNodeId, setInfoNodeId] = useState<string | null>(null);
     const [cropNodeId, setCropNodeId] = useState<string | null>(null);
     const [audioTrimNodeId, setAudioTrimNodeId] = useState<string | null>(null);
     const [audioTrimStart, setAudioTrimStart] = useState(0);
     const [audioTrimEnd, setAudioTrimEnd] = useState(0);
-    const [audioTrimDuration, setAudioTrimDuration] = useState(0);
-    const [audioTrimPlaying, setAudioTrimPlaying] = useState(false);
     const [trimmingAudio, setTrimmingAudio] = useState(false);
-    const audioTrimRef = useRef<HTMLAudioElement | null>(null);
+    const [audioStemNodeId, setAudioStemNodeId] = useState<string | null>(null);
     const [maskEditNodeId, setMaskEditNodeId] = useState<string | null>(null);
     const [maskEditModel, setMaskEditModel] = useState("");
     const [maskEditChannelId, setMaskEditChannelId] = useState("");
     const [splitNodeId, setSplitNodeId] = useState<string | null>(null);
     const [upscaleNodeId, setUpscaleNodeId] = useState<string | null>(null);
-    const [superResolveNodeId, setSuperResolveNodeId] = useState<string | null>(null);
     const [angleNodeId, setAngleNodeId] = useState<string | null>(null);
     const [layerDecomposeNodeId, setLayerDecomposeNodeId] = useState<string | null>(null);
+    const [textEditNodeId, setTextEditNodeId] = useState<string | null>(null);
     const [regionEditNodeId, setRegionEditNodeId] = useState<string | null>(null);
     const [previewNodeId, setPreviewNodeId] = useState<string | null>(null);
     const [mediaVersionNodeId, setMediaVersionNodeId] = useState<string | null>(null);
+    const [videoFrameNodeId, setVideoFrameNodeId] = useState<string | null>(null);
+    const [videoSegmentNodeId, setVideoSegmentNodeId] = useState<string | null>(null);
+    const [videoEnhanceNodeId, setVideoEnhanceNodeId] = useState<string | null>(null);
+    const [videoDepthNodeId, setVideoDepthNodeId] = useState<string | null>(null);
 
     return {
         shareOpen,
@@ -36,6 +37,8 @@ export function useCanvasDialogStore() {
         setProjectReloadToken,
         dialogNodeId,
         setDialogNodeId,
+        textEditorNodeId,
+        setTextEditorNodeId,
         openDirectorNodeId,
         setOpenDirectorNodeId,
         infoNodeId,
@@ -48,13 +51,10 @@ export function useCanvasDialogStore() {
         setAudioTrimStart,
         audioTrimEnd,
         setAudioTrimEnd,
-        audioTrimDuration,
-        setAudioTrimDuration,
-        audioTrimPlaying,
-        setAudioTrimPlaying,
         trimmingAudio,
         setTrimmingAudio,
-        audioTrimRef,
+        audioStemNodeId,
+        setAudioStemNodeId,
         maskEditNodeId,
         setMaskEditNodeId,
         maskEditModel,
@@ -65,18 +65,26 @@ export function useCanvasDialogStore() {
         setSplitNodeId,
         upscaleNodeId,
         setUpscaleNodeId,
-        superResolveNodeId,
-        setSuperResolveNodeId,
         angleNodeId,
         setAngleNodeId,
         layerDecomposeNodeId,
         setLayerDecomposeNodeId,
+        textEditNodeId,
+        setTextEditNodeId,
         regionEditNodeId,
         setRegionEditNodeId,
         previewNodeId,
         setPreviewNodeId,
         mediaVersionNodeId,
         setMediaVersionNodeId,
+        videoFrameNodeId,
+        setVideoFrameNodeId,
+        videoSegmentNodeId,
+        setVideoSegmentNodeId,
+        videoEnhanceNodeId,
+        setVideoEnhanceNodeId,
+        videoDepthNodeId,
+        setVideoDepthNodeId,
     } as const;
 }
 

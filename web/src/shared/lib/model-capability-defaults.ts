@@ -1,17 +1,17 @@
-import type { AdminImageCapabilityConfig } from "@/shared/lib/admin-image-capability";
 import { STANDARD_IMAGE_SIZE_VALUES } from "@/shared/lib/image-size-presets";
-import type { CatalogVideoCapability } from "@/shared/lib/catalog-capability";
+import type { ImageCapabilityConfig } from "@/shared/types/image-capability";
+import type { CatalogVideoCapability } from "@/shared/types/model-contracts";
 
 const DEFAULT_VIDEO_PROMPT_MAX_CHARS = 8000;
 
 type DefaultCapabilityBundle = {
     version: number;
-    image?: AdminImageCapabilityConfig;
+    image?: ImageCapabilityConfig;
     video?: CatalogVideoCapability;
     text?: { contextWindowTokens?: number; references?: { maxImages?: number; promptMaxChars?: number } };
 };
 
-const baseImage = (): AdminImageCapabilityConfig => ({
+const baseImage = (): ImageCapabilityConfig => ({
     references: { promptMaxChars: 32000, maxImages: 14, maxImageBytes: 30 * 1024 * 1024, maskSupported: true },
     size: { parameter: "size", values: [...STANDARD_IMAGE_SIZE_VALUES], default: "1024x1024", allowCustom: true },
     resolution: { supported: false, values: [], default: "auto" },

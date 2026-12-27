@@ -1,5 +1,3 @@
-"use client";
-
 import { formatStorageBytes } from "@/shared/lib/storage-format";
 import { cn } from "@/shared/lib/utils";
 

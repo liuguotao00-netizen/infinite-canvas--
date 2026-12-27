@@ -1,7 +1,7 @@
 import type { CanvasNodeData, Position } from "@/shared/types/canvas";
 import { getNodeBounds } from "./canvas-group";
 
-export type CanvasAlignmentGuides = {
+type CanvasAlignmentGuides = {
     vertical?: number;
     horizontal?: number;
 };

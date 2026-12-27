@@ -1,6 +1,4 @@
-"use client";
-
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useParams } from "react-router";
 
 import { CanvasRefreshShell } from "./canvas-page-shared";
@@ -16,19 +14,26 @@ import { useCanvasNodeLayoutActions } from "./hooks/use-canvas-node-layout-actio
 import { useCanvasDirectorReferenceActions } from "./hooks/use-canvas-director-reference-actions";
 import { useCanvasImports } from "./hooks/use-canvas-imports";
 import { useCanvasAudioTrim } from "./hooks/use-canvas-audio-trim";
+import { useCanvasAudioStem } from "./hooks/use-canvas-audio-stem";
 import { useCanvasMediaActions } from "./hooks/use-canvas-media-actions";
+import { useCanvasVideoActions } from "./hooks/use-canvas-video-actions";
 import { useCanvasImageEditActions } from "./hooks/use-canvas-image-edit-actions";
+import { useCanvasImageTextEdit } from "./hooks/use-canvas-image-text-edit";
+import { useCanvasImageLayerDecomposition } from "./hooks/use-canvas-image-layer-decomposition";
 import { useCanvasAgentAction } from "./hooks/use-canvas-agent-action";
+import { useCanvasAgentFocus } from "./hooks/use-canvas-agent-focus";
 import { useCanvasInteractions } from "./hooks/use-canvas-interactions";
+import { CanvasNodeResizeMotionProvider } from "../components/canvas-node-resize-motion";
 import { CanvasPageStage } from "./components/canvas-page-stage";
 import { CanvasPageOverlays } from "./components/canvas-page-overlays";
 import { CanvasPageDialogs } from "./components/canvas-page-dialogs";
 import { CanvasPageAssistant } from "./components/canvas-page-assistant";
+import { CanvasOverlayLayerProvider } from "../components/canvas-overlay-layer";
+import { CanvasMediaRuntimeProvider, type CanvasMediaRuntime } from "../components/canvas-media-runtime";
 
-/** 画布视图模型按领域显式装配：每个领域独立命名空间，不做跨域展平。 */
-function buildCanvasPageModel(domains: CanvasPageModel): CanvasPageModel {
-    return domains;
-}
+import { useCanvasEditor, type CanvasSession } from "./hooks/use-canvas-editor";
+import type { CanvasPageState } from "./hooks/use-canvas-page-state";
+import type { CanvasProjectRestoreModel } from "./hooks/use-canvas-project-restore";
 
 /** 画布页面入口：等待客户端挂载后按键渲染具体项目，避免 SSR/首帧闪烁。 */
 export default function CanvasPage() {
@@ -50,44 +55,56 @@ export default function CanvasPage() {
  */
 function InfiniteCanvasPage({ projectId }: { projectId: string }) {
     const page = useCanvasPageState(projectId);
-    const nodeTasks = useCanvasNodeTasks(page);
-    const history = useCanvasHistory(page);
     const projectRestore = useCanvasProjectRestore(page);
+    const session = useCanvasEditor(page);
+    if (!session) return <CanvasRefreshShell />;
+    return <ActiveCanvas page={page} projectRestore={projectRestore} session={session} />;
+}
+
+/** 未加载期间只恢复项目，不挂载任何编辑命令、快捷键或预览订阅。 */
+function ActiveCanvas({ page, projectRestore, session }: { page: CanvasPageState; projectRestore: CanvasProjectRestoreModel; session: CanvasSession }) {
+    const { editor, media } = session;
+    const nodeTasks = useCanvasNodeTasks(page);
+    const history = useCanvasHistory(page, editor);
     const renderData = useCanvasRenderData(page);
-    const viewport = useCanvasViewport(page);
+    const viewport = useCanvasViewport(page, editor.viewport);
     const nodeActions = useCanvasNodeActions(page, {
+        editor,
         cleanupCanvasFiles: history.cleanupCanvasFiles,
         getCanvasCenter: viewport.getCanvasCenter,
     });
     const nodeLayoutActions = useCanvasNodeLayoutActions(page, {
+        controller: editor.viewport,
         toggleBatchExpanded: nodeActions.toggleBatchExpanded,
     });
     const directorReferenceActions = useCanvasDirectorReferenceActions(page, renderData);
     const imports = useCanvasImports(page, {
+        signal: session.signal,
         viewport,
         createNode: nodeActions.createNode,
     });
-    const audioTrim = useCanvasAudioTrim(page, {
-        audioTrimNode: renderData.audioTrimNode,
-        createAudioFileNode: imports.createAudioFileNode,
-    });
-    const mediaActions = useCanvasMediaActions(page);
-    const imageEditActions = useCanvasImageEditActions(page);
-    const agentAction = useCanvasAgentAction(page, {
-        handleGenerateNode: nodeTasks.executeGeneration,
-        getCanvasCenter: viewport.getCanvasCenter,
-        deleteNodes: nodeActions.deleteNodes,
-        deleteConnection: nodeActions.deleteConnection,
-        createGroupFromSelection: nodeActions.createGroupFromSelection,
-    });
-    const interactions = useCanvasInteractions(page, {
-        viewport,
-        nodeActions,
-        history,
-        imports,
-    });
+    const audioTrim = useCanvasAudioTrim(page, renderData.audioTrimNode, session);
+    const audioStem = useCanvasAudioStem(page, session);
+    const mediaActions = useCanvasMediaActions(page, session);
+    const video = useCanvasVideoActions(page, session, nodeTasks);
+    const imageEditActions = useCanvasImageEditActions(page, session);
+    const imageTextEdit = useCanvasImageTextEdit(page, session, nodeTasks);
+    const imageLayerDecomposition = useCanvasImageLayerDecomposition(page, session);
+    const agentAction = useCanvasAgentAction(page);
+    const interactions = useCanvasInteractions(page, { viewport, nodeActions, editor, imports });
+    useCanvasAgentFocus(page, editor.viewport);
+    const mediaRuntime = useMemo<CanvasMediaRuntime>(
+        () => ({
+            playback: session.playback,
+            waveform: session.waveform,
+            persistNodeMetadata: (nodeId, patch, identity) => editor.patchNodeMetadata(nodeId, patch, { requireSource: identity }),
+        }),
+        [editor, session],
+    );
 
-    const view = buildCanvasPageModel({
+    const view: CanvasPageModel = {
+        media,
+        editor,
         state: page,
         tasks: nodeTasks,
         history,
@@ -99,13 +116,15 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
         directorReference: directorReferenceActions,
         imports,
         audioTrim,
+        audioStem,
         mediaActions,
+        video,
         imageEdit: imageEditActions,
+        imageTextEdit,
+        imageLayerDecomposition,
         agent: agentAction,
         interactions,
-    });
-
-    if (!view.state.projectLoaded) return <CanvasRefreshShell />;
+    };
 
     return (
         <main
@@ -118,9 +137,15 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
             }}
         >
             <section className="relative min-w-0 flex-1 overflow-hidden">
-                <CanvasPageStage view={view} />
-                <CanvasPageOverlays view={view} />
-                <CanvasPageDialogs view={view} />
+                <CanvasOverlayLayerProvider>
+                    <CanvasMediaRuntimeProvider value={mediaRuntime}>
+                        <CanvasNodeResizeMotionProvider nodes={page.nodes}>
+                            <CanvasPageStage view={view} />
+                            <CanvasPageOverlays view={view} />
+                        </CanvasNodeResizeMotionProvider>
+                        <CanvasPageDialogs view={view} />
+                    </CanvasMediaRuntimeProvider>
+                </CanvasOverlayLayerProvider>
             </section>
             <CanvasPageAssistant view={view} />
         </main>

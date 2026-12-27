@@ -6,6 +6,10 @@ export type ReferenceImage = {
     url?: string;
     storageKey?: string;
     role?: "reference" | "mask";
+    source?: "upload" | "result" | "asset" | "library" | "clipboard";
+    temporary?: boolean;
+    assetId?: string;
     width?: number;
     height?: number;
+    bytes?: number;
 };

@@ -12,11 +12,16 @@ type PublicModelCostInfo = {
     available?: boolean;
     displayName?: string;
     channelLabel?: string;
+    tags?: import("@/shared/types/model-contracts").PublicCatalogModelTag[];
+    description?: string;
+    sortOrder?: number;
+    icon?: string;
+    availability?: import("@/shared/types/model-contracts").PublicModelAvailability;
+    referenceVideoBilling?: boolean;
 };
 
 type AdminPublicModelChannelInfo = {
     id: string;
-    apiFormat?: ChannelAPIFormat;
     name: string;
     baseUrl: string;
     models: string[];
@@ -28,6 +33,7 @@ type AdminPublicModelChannelInfo = {
 
 type AdminPublicModelChannelSettings = {
     channels: AdminPublicModelChannelInfo[];
+    displayGroupOrder?: string[];
     systemPrompt: string;
     systemPrompts: {
         image: string;

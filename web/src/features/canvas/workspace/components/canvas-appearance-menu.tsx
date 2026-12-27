@@ -1,5 +1,3 @@
-"use client";
-
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { CircleDot, Grid2x2, Info, Moon, Palette, Square, Sun } from "lucide-react";
@@ -7,7 +5,7 @@ import { Segmented, Switch, Tooltip } from "antd";
 
 import { CANVAS_DOCK_BUTTON_CLASS, CANVAS_GLASS_BACKDROP_CLASS, canvasDockActiveStyle, canvasGlassSurface, canvasThemes, type CanvasBackgroundMode, type CanvasColorTheme } from "@/shared/lib/canvas-theme";
 import { useThemeStore } from "@/shared/stores/use-theme-store";
-import { AnimatedThemeToggler } from "@/shared/ui/animated-theme-toggler";
+import { AnimatedThemeToggler } from "@/shared/components/ui/animated-theme-toggler";
 
 type CanvasAppearanceMenuProps = {
     backgroundMode: CanvasBackgroundMode;

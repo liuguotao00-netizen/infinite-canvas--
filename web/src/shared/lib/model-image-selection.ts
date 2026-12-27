@@ -1,4 +1,4 @@
-import type { AdminImageCapabilityConfig } from "@/shared/lib/admin-image-capability";
+import type { ImageCapabilityConfig } from "@/shared/types/image-capability";
 import { STANDARD_IMAGE_SIZE_VALUES, imageSizePresets } from "@/shared/lib/image-size-presets";
 import { catalogImageProfile } from "@/shared/lib/model-image-capability";
 import { catalogModelCostFor, selectableModelsByCapability, type AiConfig } from "@/shared/lib/model-config-pure";
@@ -33,7 +33,7 @@ export function groupModelsByDisplayName(config: AiConfig, models: string[]): Di
 }
 
 /** 展示用图片能力：同族合并 size/presets，其余字段取当前选中模型。无合同时 null。 */
-export function mergedImageCapabilityConfig(config: AiConfig, selected: string): AdminImageCapabilityConfig | null {
+export function mergedImageCapabilityConfig(config: AiConfig, selected: string): ImageCapabilityConfig | null {
     const model = String(selected || "").trim() || config.imageModel || config.model;
     if (!model) return null;
     const selectedProfile = catalogImageProfile(config, model, config.imageChannelId);
@@ -42,7 +42,7 @@ export function mergedImageCapabilityConfig(config: AiConfig, selected: string):
     const options = selectableModelsByCapability(config, "image");
     const group = options.length ? groupModelsByDisplayName(config, options).find((item) => item.models.includes(model)) : undefined;
     const models = group?.models.length ? group.models : [model];
-    const profiles = models.map((item) => catalogImageProfile(config, item, config.imageChannelId)).filter((item): item is AdminImageCapabilityConfig => Boolean(item));
+    const profiles = models.map((item) => catalogImageProfile(config, item, config.imageChannelId)).filter((item): item is ImageCapabilityConfig => Boolean(item));
     if (profiles.length <= 1) return selectedProfile;
 
     const concreteValues = Array.from(new Set(profiles.flatMap((profile) => profile.size.values).filter((value) => value !== "*")));

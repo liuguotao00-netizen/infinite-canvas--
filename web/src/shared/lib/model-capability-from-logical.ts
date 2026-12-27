@@ -32,7 +32,16 @@ export function logicalModelToCatalogCost(item: PublicLogicalModel): CatalogMode
                   },
               }
             : {}),
-        ...(capability === "text" ? { text: defaults.text } : {}),
+        ...(capability === "text"
+            ? {
+                  text: {
+                      ...defaults.text,
+                      ...(item.supportsThinking && item.thinkingLevels?.length
+                          ? { thinking: { mode: "levels", levels: item.thinkingLevels, default: item.thinkingDefault || item.thinkingLevels[0] } }
+                          : {}),
+                  },
+              }
+            : {}),
     };
     return {
         model: item.id,

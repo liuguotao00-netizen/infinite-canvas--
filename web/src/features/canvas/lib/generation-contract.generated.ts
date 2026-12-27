@@ -201,3 +201,170 @@ export const GENERATION_OPTION_FIELDS = [
         "task": "audioInstructions"
     }
 ] as const;
+
+export const NODE_REFERENCE_MENTION_PATTERN = "@\\[node:([^\\]]+)\\]";
+export const NODE_REFERENCE_FIELDS = [
+    {
+        "path": "metadata.firstFrameNodeId",
+        "shape": "value",
+        "dependsOn": true,
+        "blocksDelete": true
+    },
+    {
+        "path": "metadata.lastFrameNodeId",
+        "shape": "value",
+        "dependsOn": true,
+        "blocksDelete": true
+    },
+    {
+        "path": "metadata.regionMaskNodeId",
+        "shape": "value",
+        "dependsOn": true,
+        "blocksDelete": true
+    },
+    {
+        "path": "metadata.referenceAudioNodeId",
+        "shape": "value",
+        "dependsOn": true,
+        "blocksDelete": true
+    },
+    {
+        "path": "metadata.videoFrameSourceNodeId",
+        "shape": "value",
+        "dependsOn": true,
+        "blocksDelete": true
+    },
+    {
+        "path": "metadata.references",
+        "shape": "list",
+        "dependsOn": true,
+        "blocksDelete": true
+    },
+    {
+        "path": "metadata.imageLayerGroup.layers",
+        "shape": "records",
+        "keys": [
+            "nodeId"
+        ],
+        "dependsOn": true,
+        "blocksDelete": true
+    },
+    {
+        "path": "metadata.generationSpec.referenceBindings",
+        "shape": "records",
+        "keys": [
+            "nodeId"
+        ],
+        "dependsOn": true,
+        "blocksDelete": true
+    },
+    {
+        "path": "metadata.audioVoiceBindings",
+        "shape": "records",
+        "keys": [
+            "characterNodeId",
+            "audioNodeId"
+        ],
+        "dependsOn": true,
+        "blocksDelete": true
+    },
+    {
+        "path": "metadata.videoEnhance.sourceNodeId",
+        "shape": "value",
+        "dependsOn": true,
+        "blocksDelete": true
+    },
+    {
+        "path": "metadata.videoDepth.sourceNodeId",
+        "shape": "value",
+        "dependsOn": true,
+        "blocksDelete": true
+    },
+    {
+        "path": "metadata.layerDecomposition.sourceNodeId",
+        "shape": "value",
+        "dependsOn": true,
+        "blocksDelete": true
+    },
+    {
+        "path": "metadata.imageLayerWorkflow.sourceNodeId",
+        "shape": "value",
+        "dependsOn": true,
+        "blocksDelete": true
+    },
+    {
+        "path": "metadata.experimentalLayerPlan.sourceNodeId",
+        "shape": "value",
+        "dependsOn": true,
+        "blocksDelete": true
+    },
+    {
+        "path": "metadata.experimentalLayerPlan.requests",
+        "shape": "records",
+        "keys": [
+            "nodeId"
+        ],
+        "dependsOn": false,
+        "blocksDelete": true
+    },
+    {
+        "path": "metadata.groupId",
+        "shape": "value",
+        "dependsOn": false,
+        "blocksDelete": true
+    },
+    {
+        "path": "metadata.batchRootId",
+        "shape": "value",
+        "dependsOn": false,
+        "blocksDelete": true
+    },
+    {
+        "path": "metadata.primaryImageId",
+        "shape": "value",
+        "dependsOn": false,
+        "blocksDelete": true
+    },
+    {
+        "path": "metadata.batchChildIds",
+        "shape": "list",
+        "dependsOn": false,
+        "blocksDelete": true
+    },
+    {
+        "path": "metadata.directorProject",
+        "shape": "jsonContains",
+        "dependsOn": false,
+        "blocksDelete": true
+    },
+    {
+        "path": "metadata.prompt",
+        "shape": "mentions",
+        "dependsOn": true,
+        "blocksDelete": true
+    },
+    {
+        "path": "metadata.composerContent",
+        "shape": "mentions",
+        "dependsOn": true,
+        "blocksDelete": true
+    },
+    {
+        "path": "metadata.generationSpec.prompt",
+        "shape": "mentions",
+        "dependsOn": true,
+        "blocksDelete": true
+    },
+    {
+        "path": "metadata.versionOfNodeId",
+        "shape": "value",
+        "dependsOn": false,
+        "blocksDelete": false
+    },
+    {
+        "path": "metadata.copiedFromNodeId",
+        "shape": "value",
+        "dependsOn": false,
+        "blocksDelete": false
+    }
+] as const;

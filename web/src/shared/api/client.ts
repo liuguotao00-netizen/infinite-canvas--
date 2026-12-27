@@ -1,4 +1,10 @@
 import { getDeviceId } from "@/shared/lib/device-id";
+import { createLinkedAbortSignal } from "@/shared/lib/abort";
+import { createAbortError, isAbortError } from "@/shared/lib/abort-error";
+import { formatErrorWithRequestId } from "@/shared/lib/error-format";
+
+export { createAbortError, isAbortError } from "@/shared/lib/abort-error";
+export { formatErrorWithRequestId } from "@/shared/lib/error-format";
 
 /**
  * 共享 API 客户端（唯一 fetch 封装）：
@@ -7,31 +13,6 @@ import { getDeviceId } from "@/shared/lib/device-id";
  * - 超时 / AbortSignal 在整个响应体消费完成后才释放（流式/大文件取消失效修复）；
  * - 失败统一抛出 `ApiError`，业务 `reason` 只读取后端顶层字段（硬切，不兼容 data.reason/data.errorCode）。
  */
-
-function createLinkedAbortSignal(signals: AbortSignal[]): { signal: AbortSignal; dispose: () => void } {
-    const active = signals.filter(Boolean);
-    if (!active.length) return { signal: new AbortController().signal, dispose: () => undefined };
-    if (active.length === 1) return { signal: active[0]!, dispose: () => undefined };
-    const candidate = AbortSignal as typeof AbortSignal & { any?: (inputs: AbortSignal[]) => AbortSignal };
-    if (typeof candidate.any === "function") return { signal: candidate.any(active), dispose: () => undefined };
-    const controller = new AbortController();
-    const cleanups: Array<() => void> = [];
-    const dispose = () => cleanups.splice(0).forEach((cleanup) => cleanup());
-    const abortFrom = (signal: AbortSignal) => {
-        dispose();
-        controller.abort(signal.reason);
-    };
-    for (const signal of active) {
-        if (signal.aborted) {
-            abortFrom(signal);
-            return { signal: controller.signal, dispose };
-        }
-        const listener = () => abortFrom(signal);
-        signal.addEventListener("abort", listener, { once: true });
-        cleanups.push(() => signal.removeEventListener("abort", listener));
-    }
-    return { signal: controller.signal, dispose };
-}
 
 export const apiBaseURL = "/api/v1";
 
@@ -42,23 +23,26 @@ type ApiResponse<T> = {
     data: T;
     msg?: string;
     reason?: string;
+    requestId?: string;
     retryable?: boolean;
 };
 
-/** 带 HTTP 状态与业务 reason 的 API 错误（对齐后端顶层 reason 契约）。 */
+/** 带 HTTP 状态、业务 reason 与错误编号 requestId 的 API 错误（对齐后端顶层契约）。 */
 export class ApiError extends Error {
     readonly status: number;
     readonly reason?: string;
     readonly data?: unknown;
     readonly retryable: boolean;
+    readonly requestId?: string;
 
-    constructor(message: string, status = 400, reason?: string, data?: unknown, retryable?: boolean) {
+    constructor(message: string, status = 400, reason?: string, data?: unknown, retryable?: boolean, requestId?: string) {
         super(message);
         this.name = "ApiError";
         this.status = status;
         this.reason = reason;
         this.data = data;
         this.retryable = retryable ?? (status === 0 || status === 408 || status === 429 || status >= 500);
+        this.requestId = requestId || undefined;
     }
 }
 
@@ -126,37 +110,11 @@ export function isAuthEndpoint(url: string) {
     return NON_REFRESHABLE_AUTH_PATHS.some((prefix) => path === prefix || path.startsWith(`${prefix}/`));
 }
 
-/** 规范取消错误：对外统一为 AbortError/“请求已取消”，避免暴露浏览器原始 signal reason 文案。 */
-export function createAbortError(): DOMException {
-    return new DOMException("请求已取消", "AbortError");
-}
-
-/** 识别 AbortSignal 取消：覆盖 DOMException、Error、CancelledError、包装 cause/originalError 与字符串形态。 */
-export function isAbortError(error: unknown): boolean {
-    const visit = (value: unknown, depth: number): boolean => {
-        if (value == null || depth > 3) return false;
-        if (typeof value === "string") {
-            const text = value.toLowerCase();
-            return text.includes("signal is aborted") || text.includes("the operation was aborted") || text.includes("请求已取消") || text.includes("aborterror");
-        }
-        if (typeof value !== "object") return false;
-        const candidate = value as { name?: unknown; code?: unknown; message?: unknown; cause?: unknown; originalError?: unknown };
-        if (candidate.name === "TimeoutError") return false;
-        if (candidate.name === "AbortError" || candidate.name === "CancelledError") return true;
-        if (candidate.code === 20 || candidate.code === "ABORT_ERR" || candidate.code === "ERR_CANCELED") return true;
-        if (typeof candidate.message === "string") {
-            const text = candidate.message.toLowerCase();
-            if (text.includes("signal is aborted") || text.includes("the operation was aborted") || text.includes("请求已取消") || text.includes("aborterror")) return true;
-        }
-        return visit(candidate.cause, depth + 1) || visit(candidate.originalError, depth + 1);
-    };
-    return visit(error, 0);
-}
-
 /** Query/页面展示错误文案的唯一入口：取消错误返回空串，调用方不得弹 toast。 */
 export function queryErrorMessage(error: unknown, fallback: string): string {
     if (!error || isAbortError(error)) return "";
-    return error instanceof Error && error.message ? error.message : fallback;
+    const message = error instanceof Error && error.message ? error.message : fallback;
+    return formatErrorWithRequestId(message, error);
 }
 
 function withBodyCleanup(response: Response, cleanup: () => void): Response {
@@ -201,35 +159,78 @@ export function isDefinitiveAuthFailure(error: unknown) {
 
 let refreshPromise: Promise<void> | null = null;
 
-/** 401 single-flight：仅用 HttpOnly refresh Cookie 轮换会话，不读写任何 token。 */
+const REFRESH_LOCK_NAME = "mfncanvas-auth-refresh";
+const REFRESH_IN_PROGRESS_RETRIES = 3;
+const REFRESH_IN_PROGRESS_DELAY_MS = 300;
+
+class RefreshInProgressError extends Error {
+    readonly payload: ApiResponse<unknown> | null;
+
+    constructor(payload: ApiResponse<unknown> | null) {
+        super("refresh_in_progress");
+        this.name = "RefreshInProgressError";
+        this.payload = payload;
+    }
+}
+
+/** 执行一次 Cookie 刷新；后端返回 409 refresh_in_progress（其他 Tab/请求刚完成轮换）时携带最新 Cookie 短暂重试。 */
+async function doRefreshCookieSession(): Promise<void> {
+    const { default: pRetry, AbortError: RetryAbortError } = await import("p-retry");
+    const deviceId = getDeviceId();
+    try {
+        await pRetry(
+            async () => {
+                let response: Response;
+                try {
+                    response = await fetch("/api/auth/refresh", {
+                        method: "POST",
+                        credentials: "include",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify(deviceId ? { deviceId } : {}),
+                    });
+                } catch (error) {
+                    if (isAbortError(error)) throw new RetryAbortError(createAbortError());
+                    throw new RetryAbortError(new ApiError("刷新登录状态失败，请检查网络", 0, undefined, undefined, true));
+                }
+                let payload: ApiResponse<unknown> | null = null;
+                try {
+                    payload = (await response.json()) as ApiResponse<unknown>;
+                } catch (error) {
+                    if (isAbortError(error)) throw new RetryAbortError(createAbortError());
+                    payload = null;
+                }
+                if (response.status === 409 && payload?.reason === "refresh_in_progress") {
+                    throw new RefreshInProgressError(payload);
+                }
+                if (response.status < 200 || response.status >= 300 || !payload || payload.code !== 0 || !payload.data) {
+                    throw new RetryAbortError(new ApiError(payload?.msg || "登录状态已失效，请重新登录", response.status || 401, payload?.reason, undefined, payload?.retryable));
+                }
+                await sessionHandlers.onRefreshed?.(payload.data);
+            },
+            {
+                retries: REFRESH_IN_PROGRESS_RETRIES,
+                minTimeout: REFRESH_IN_PROGRESS_DELAY_MS,
+                maxTimeout: REFRESH_IN_PROGRESS_DELAY_MS,
+                factor: 1,
+            },
+        );
+    } catch (error) {
+        if (error instanceof RefreshInProgressError) {
+            throw new ApiError(error.payload?.msg || "登录状态已失效，请重新登录", 409, error.payload?.reason, undefined, error.payload?.retryable);
+        }
+        throw error;
+    }
+}
+
+/**
+ * 401 single-flight：仅用 HttpOnly refresh Cookie 轮换会话，不读写任何 token。
+ * 优先用 navigator.locks 跨 Tab 串行（后到的 Tab 拿到锁时 Cookie 已是最新），不可用时回退为本 Tab 内 single-flight。
+ */
 export function refreshCookieSession(): Promise<void> {
     if (!refreshPromise) {
-        refreshPromise = (async () => {
-            const deviceId = getDeviceId();
-            let response: Response;
-            try {
-                response = await fetch("/api/auth/refresh", {
-                    method: "POST",
-                    credentials: "include",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify(deviceId ? { deviceId } : {}),
-                });
-            } catch (error) {
-                if (isAbortError(error)) throw createAbortError();
-                throw new ApiError("刷新登录状态失败，请检查网络", 0, undefined, undefined, true);
-            }
-            let payload: ApiResponse<unknown> | null = null;
-            try {
-                payload = (await response.json()) as ApiResponse<unknown>;
-            } catch (error) {
-                if (isAbortError(error)) throw createAbortError();
-                payload = null;
-            }
-            if (response.status < 200 || response.status >= 300 || !payload || payload.code !== 0 || !payload.data) {
-                throw new ApiError(payload?.msg || "登录状态已失效，请重新登录", response.status || 401, payload?.reason, undefined, payload?.retryable);
-            }
-            await sessionHandlers.onRefreshed?.(payload.data);
-        })().finally(() => {
+        const run: () => Promise<void> =
+            typeof navigator !== "undefined" && navigator.locks ? async () => await navigator.locks.request(REFRESH_LOCK_NAME, doRefreshCookieSession) : doRefreshCookieSession;
+        refreshPromise = run().finally(() => {
             refreshPromise = null;
         });
     }
@@ -283,12 +284,13 @@ export async function requestResponse(url: string, options: RawRequestOptions = 
     }
 }
 
-/** 将 Response 解析为统一 ApiError（仅读取顶层 reason/msg/data）。 */
+/** 将 Response 解析为统一 ApiError（仅读取顶层 reason/msg/data/requestId）。 */
 export async function responseError(response: Response): Promise<ApiError> {
     let message = `请求失败：${response.status}`;
     let reason: string | undefined;
     let data: unknown;
     let retryable: boolean | undefined;
+    let requestId = response.headers.get("X-Request-ID")?.trim() || undefined;
     try {
         const text = await response.text();
         if (text) {
@@ -297,12 +299,13 @@ export async function responseError(response: Response): Promise<ApiError> {
             reason = payload.reason;
             data = payload.data;
             retryable = payload.retryable;
+            if (typeof payload.requestId === "string" && payload.requestId.trim()) requestId = payload.requestId.trim();
         }
     } catch (error) {
         if (isAbortError(error)) throw createAbortError();
         // 非 JSON 错误体保留状态码消息。
     }
-    return new ApiError(message, response.status || 400, reason, data, retryable);
+    return new ApiError(message, response.status || 400, reason, data, retryable, requestId);
 }
 
 /** 读取二进制响应；非 2xx 统一抛出带状态码与后端消息的错误。 */
@@ -342,9 +345,13 @@ export async function parseApiEnvelope<T>(response: Response): Promise<T> {
     if (response.status < 200 || response.status >= 300 || !payload || payload.code !== 0) {
         const msg = payload?.msg || (response.status === 404 ? "接口不存在，请确认后端服务已启动" : `请求失败：${response.status}`);
         const reason = payload?.reason;
+        const requestId =
+            (typeof payload?.requestId === "string" && payload.requestId.trim()) ||
+            response.headers.get("X-Request-ID")?.trim() ||
+            undefined;
         if (reason === "insufficient_pool_credits") sessionHandlers.onCreditInsufficient?.();
         if (reason && STORAGE_LIMIT_REASONS.has(reason)) sessionHandlers.onStorageLimit?.(reason);
-        throw new ApiError(msg, response.status || 400, reason, payload?.data, payload?.retryable);
+        throw new ApiError(msg, response.status || 400, reason, payload?.data, payload?.retryable, requestId);
     }
     return payload.data;
 }
@@ -427,11 +434,6 @@ export function requestStream(url: string, options: RawRequestOptions = {}) {
         ...options,
         headers: { Accept: "text/event-stream", ...(options.headers || {}) },
     });
-}
-
-/** 带登录态读取二进制资源（Cookie 自动携带，返回 Blob）。 */
-export async function apiGetBlob(url: string, signal?: AbortSignal): Promise<Blob> {
-    return requestBlob(url, { signal });
 }
 
 /** 下载 CSV 等二进制响应（带登录态，返回 Blob）。 */

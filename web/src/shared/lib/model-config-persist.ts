@@ -53,8 +53,6 @@ const aiConfigSchema = z
         videoSize: z.string(),
         count: z.string(),
         canvasImageCount: z.string(),
-        timeout: z.string(),
-        apiMode: z.string(),
         systemPrompts: z.object({
             image: z.string(),
             video: z.string(),
@@ -74,14 +72,13 @@ const aiConfigSchema = z
 const persistedConfigSchema = z
     .object({
         state: z.object({ config: aiConfigSchema.optional() }).optional(),
-        config: aiConfigSchema.optional(),
     })
     .passthrough();
 
-/** 解析持久化配置（兼容 zustand persist 的 { state, version } 包装）；zod schema 只保留当前字段。 */
+/** 解析持久化配置（仅接受 zustand persist 的 { state: { config } } 包装）；zod schema 只保留当前字段。 */
 export function parsePersistedAiConfig(raw: unknown): AiConfig {
     const parsed = persistedConfigSchema.safeParse(raw);
-    const candidate = parsed.success ? (parsed.data.state?.config ?? parsed.data.config ?? {}) : {};
+    const candidate = parsed.success ? (parsed.data.state?.config ?? {}) : {};
     const config = { ...defaultConfig, ...candidate } as AiConfig;
     config.systemPrompts = { ...defaultConfig.systemPrompts, ...(candidate.systemPrompts || {}) };
     config.imageParameters = { ...(candidate.imageParameters || {}) };

@@ -1,6 +1,7 @@
 import type { AiConfig } from "@/shared/lib/model-config-pure";
 import type { CanvasImageTask } from "@/shared/api/image";
 import type { ReferenceImage } from "@/shared/types/image";
+import type { CanvasDeliveryReceipt } from "@/shared/types/canvas";
 
 export type GeneratedImage = {
     id: string;
@@ -11,6 +12,7 @@ export type GeneratedImage = {
     height: number;
     bytes: number;
     mimeType?: string;
+    deliveryReceipt?: CanvasDeliveryReceipt;
 };
 
 export type GenerationResult = {

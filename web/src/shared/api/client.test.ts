@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
 
-import { apiGet, ApiError, apiPost, isAbortError, queryErrorMessage, registerSessionHandlers, requestBlob, requestJSON, requestStream, uploadWithProgress } from "./client";
+import { apiGet, ApiError, apiPost, refreshCookieSession, isAbortError, queryErrorMessage, registerSessionHandlers, requestBlob, requestJSON, requestStream, uploadWithProgress } from "./client";
 
 const server = setupServer();
 
@@ -22,6 +22,22 @@ describe("shared/api/client（msw 统一 HTTP mock）", () => {
         vi.restoreAllMocks();
     });
 
+    it("refreshCookieSession 遇到 409 refresh_in_progress 时重试而不是判定会话失效", async () => {
+        let calls = 0;
+        server.use(
+            http.post("/api/auth/refresh", () => {
+                calls += 1;
+                if (calls === 1) return envelope({ code: 1, reason: "refresh_in_progress", msg: "登录状态正在刷新，请稍后重试", retryable: true }, 409);
+                return envelope({ code: 0, data: { id: "u1" }, msg: "ok" });
+            }),
+        );
+        const onRefreshed = vi.fn();
+        registerSessionHandlers({ onRefreshed });
+        await refreshCookieSession();
+        expect(calls).toBe(2);
+        expect(onRefreshed).toHaveBeenCalledTimes(1);
+    });
+
     it("isAbortError 识别 AbortSignal 取消错误并统一取消文案", async () => {
         expect(isAbortError(new DOMException("signal is aborted without reason", "AbortError"))).toBe(true);
         expect(isAbortError(Object.assign(new Error("signal is aborted without reason"), { name: "AbortError" }))).toBe(true);
@@ -29,10 +45,20 @@ describe("shared/api/client（msw 统一 HTTP mock）", () => {
         expect(isAbortError(Object.assign(new Error("cancelled"), { name: "CancelledError" }))).toBe(true);
         expect(isAbortError(new Error("wrapped", { cause: new DOMException("aborted", "AbortError") }))).toBe(true);
         expect(isAbortError(new DOMException("The operation was aborted due to timeout", "TimeoutError"))).toBe(false);
+        expect(isAbortError(new ApiError("客户端已取消", 499, "client_canceled"))).toBe(true);
+        expect(isAbortError(new ApiError("客户端断连", 499))).toBe(true);
+        expect(isAbortError(new ApiError("取消", 400, "client_canceled"))).toBe(true);
+        expect(queryErrorMessage(new ApiError("客户端已取消", 499, "client_canceled"), "加载失败")).toBe("");
         expect(isAbortError(new ApiError("失败", 500))).toBe(false);
         expect(isAbortError(null)).toBe(false);
         expect(queryErrorMessage(new DOMException("signal is aborted without reason", "AbortError"), "加载失败")).toBe("");
         expect(queryErrorMessage(new ApiError("真实错误", 500), "加载失败")).toBe("真实错误");
+
+        server.use(http.get("*/api/v1/canceled-499", () => envelope({ code: 1, reason: "client_canceled", msg: "请求已取消" }, 499)));
+        await expect(apiGet("/api/v1/canceled-499")).rejects.toMatchObject({
+            name: "AbortError",
+            message: "请求已取消",
+        });
 
         const controller = new AbortController();
         controller.abort();

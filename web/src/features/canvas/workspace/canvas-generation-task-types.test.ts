@@ -3,8 +3,7 @@ import { test } from "vitest";
 
 import { defaultConfig, type AiConfig } from "@/shared/lib/model-config-pure";
 import { CanvasNodeType, type CanvasNodeData } from "@/shared/types/canvas";
-import { buildNodeConfig } from "./components/canvas-node-prompt-config";
-import { buildGenerationConfig } from "./canvas-generation-task-types";
+import { buildGenerationConfig } from "../generation/domain/config";
 
 const happywanCapability = {
     version: 1,
@@ -49,7 +48,7 @@ test("视频生成默认画幅从 videoSize 读取，不误用图片 size", () =
 
 test("视频节点默认使用全局视频画幅、分辨率与时长", () => {
     const node = { id: "video-1", type: CanvasNodeType.Video, title: "视频", position: { x: 0, y: 0 }, width: 320, height: 320, metadata: { status: "idle" } } as CanvasNodeData;
-    const config = buildNodeConfig(videoConfig(), node, "video");
+    const config = buildGenerationConfig(videoConfig(), node, "video");
     assert.equal(config.size, "16:9");
     assert.equal(config.videoSize, "16:9");
     assert.equal(config.vquality, "720p");

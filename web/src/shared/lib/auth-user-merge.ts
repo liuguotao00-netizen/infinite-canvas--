@@ -14,6 +14,7 @@ export function authUserProfileEqual(current: AuthUser, next: AuthUser) {
     return (
         current.credits === next.credits &&
         current.username === next.username &&
+        (current.displayName ?? "") === (next.displayName ?? "") &&
         current.phoneMasked === next.phoneMasked &&
         current.avatarUrl === next.avatarUrl &&
         current.hasPassword === next.hasPassword &&

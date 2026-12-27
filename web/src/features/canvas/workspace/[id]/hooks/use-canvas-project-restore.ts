@@ -1,20 +1,19 @@
-"use client";
-
 import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
 
 import { useCanvasStore, DEFAULT_CANVAS_AGENT_PANEL, DEFAULT_CANVAS_SIDE_PANEL, type CanvasProject } from "@/features/canvas";
 import { getActiveUserScope } from "@/shared/lib/user-scope";
 import { deleteImagePreviews, deleteUnusedImagePreviews, ensureImagePreview } from "@/shared/media/image-storage";
-import { canvasEditLeases } from "@/features/canvas/services/canvas-edit-leases";
+import { runWithCanvasChangeOrigin } from "@/features/canvas/services/canvas-change-context";
 import { canvasResourceIds, clearMissingCanvasResources, findMissingCanvasResources } from "@/features/canvas/services/canvas-missing-resources";
 import { retryCanvasAssetSyncAfterRateLimit } from "@/features/canvas";
 import { hasRemoteUserDataSyncSession, loadAssetsForUse, loadCanvasProjectForEditing, subscribeRemoteUserDataReady } from "@/shared/runtime-bridge";
-import { createCanvasGenerationLiveProjectAdapter, ensureCanvasNodeAsset, registerCanvasGenerationLiveProject, repairMissingCanvasAssets } from "@/shared/runtime-bridge";
+import { createCanvasGenerationLiveProjectAdapter, ensureCanvasNodeAsset, registerCanvasGenerationLiveProject } from "@/shared/runtime-bridge";
 import { waitForCanvasSync } from "@/features/canvas/lib/sync-recovery";
 import { CanvasNodeType, type CanvasNodeData } from "@/shared/types/canvas";
 import type { CanvasNodeTaskRun } from "../../canvas-generation-task-types";
 import { syncAssistantReferences } from "../../utils/canvas-node-helpers";
 import { canvasProjectRestoreContextKey, hasActiveAssistantRun, pickRestoredChatSessions } from "../../utils/canvas-project-restore-helpers";
+import { normalizeAssistantSessions } from "../../agent/canvas-agent-session";
 import { resetInterruptedGeneration } from "../../utils/canvas-agent-summaries";
 import { LOGIN_REQUIRED_MESSAGE } from "@/shared/auth/auth-gate";
 import { isCanvasImageNodeType } from "../../utils/canvas-panorama";
@@ -58,9 +57,6 @@ type CanvasProjectRestoreDeps = Pick<
     | "setViewport"
     | "size"
     | "selectedNodeIds"
-    | "connectingParams"
-    | "connectionTargetNodeId"
-    | "pendingConnectionCreate"
     | "selectionBox"
     | "backgroundMode"
     | "setBackgroundMode"
@@ -81,10 +77,7 @@ type CanvasProjectRestoreDeps = Pick<
     | "connectionsRef"
     | "selectedNodeIdsRef"
     | "viewportRef"
-    | "connectingParamsRef"
-    | "connectionTargetNodeIdRef"
     | "selectionBoxRef"
-    | "pendingConnectionCreateRef"
     | "nodeTaskRunsRef"
     | "projectId"
 >;
@@ -101,7 +94,6 @@ export function useCanvasProjectRestore(page: CanvasProjectRestoreDeps) {
         historyCommitTimerRef,
         viewportSaveTimerRef,
         sidePanelSaveTimerRef,
-        historyPausedRef,
         autoSavedTaskIdsRef,
         hydrated,
         openProject,
@@ -117,19 +109,13 @@ export function useCanvasProjectRestore(page: CanvasProjectRestoreDeps) {
         setChatSessions,
         activeChatId,
         setActiveChatId,
-        agentConfig,
         setAgentConfig,
         setInitialAgentRequest,
         viewport,
         setViewport,
         selectedNodeIds,
-        connectingParams,
-        connectionTargetNodeId,
-        pendingConnectionCreate,
         selectionBox,
-        backgroundMode,
         setBackgroundMode,
-        showImageInfo,
         setShowImageInfo,
         sidePanel,
         setSidePanel,
@@ -146,10 +132,7 @@ export function useCanvasProjectRestore(page: CanvasProjectRestoreDeps) {
         connectionsRef,
         selectedNodeIdsRef,
         viewportRef,
-        connectingParamsRef,
-        connectionTargetNodeIdRef,
         selectionBoxRef,
-        pendingConnectionCreateRef,
         nodeTaskRunsRef,
         projectId,
     } = page;
@@ -157,12 +140,16 @@ export function useCanvasProjectRestore(page: CanvasProjectRestoreDeps) {
     const authUserId = authUser?.id ?? "";
     const restoreContextRef = useRef("");
     const liveChatSessionsRef = useRef(chatSessions);
+    const liveActiveChatIdRef = useRef(activeChatId);
     const liveAssistantMountedRef = useRef(false);
     const liveAgentPanelRef = useRef(agentPanel);
 
     useLayoutEffect(() => {
         liveChatSessionsRef.current = chatSessions;
     }, [chatSessions]);
+    useLayoutEffect(() => {
+        liveActiveChatIdRef.current = activeChatId;
+    }, [activeChatId]);
     useLayoutEffect(() => {
         liveAssistantMountedRef.current = assistantMounted;
     }, [assistantMounted]);
@@ -200,7 +187,10 @@ export function useCanvasProjectRestore(page: CanvasProjectRestoreDeps) {
         let restoreVersion = 0;
         const restore = async (project: CanvasProject, options: { hardBootstrap: boolean } = { hardBootstrap }) => {
             const version = ++restoreVersion;
-            const stale = () => cancelled || version !== restoreVersion;
+            const currentProject = () => useCanvasStore.getState().projects.find(item => item.id === projectId);
+            const initial = currentProject();
+            const scope = getActiveUserScope();
+            const stale = () => cancelled || version !== restoreVersion || scope !== getActiveUserScope() || currentProject() !== initial;
             const resetNodes = resetInterruptedGeneration(project.nodes);
             const previewKeys = new Set(resetNodes.filter((node) => isCanvasImageNodeType(node.type)).map((node) => `canvas-node:${projectId}:${node.id}`));
             void deleteUnusedImagePreviews(`canvas-node:${projectId}:`, previewKeys).catch(() => undefined);
@@ -214,7 +204,7 @@ export function useCanvasProjectRestore(page: CanvasProjectRestoreDeps) {
                 }),
             );
             if (stale()) return;
-            const restoredNodes = await hydrateCanvasImages(resetNodes);
+            const restoredNodes = await hydrateCanvasImages(resetNodes, projectId);
             if (stale()) return;
             for (const node of restoredNodes) {
                 const id = node.metadata?.clientTaskId;
@@ -224,18 +214,22 @@ export function useCanvasProjectRestore(page: CanvasProjectRestoreDeps) {
                 nodeTaskRunsRef.current.set(`${node.id}:${id}`, run);
             }
             const liveSessions = liveChatSessionsRef.current;
-            const pickedSessions = pickRestoredChatSessions(liveSessions, project.chatSessions || []);
+            const pickedSessions = pickRestoredChatSessions(liveSessions, normalizeAssistantSessions(project.chatSessions || []));
             const restoredSessions = syncAssistantReferences(pickedSessions, restoredNodes, options.hardBootstrap && !hasActiveAssistantRun(liveSessions) && hasActiveAssistantRun(pickedSessions));
-            setNodes(restoredNodes);
-            setConnections(project.connections);
+            runWithCanvasChangeOrigin(options.hardBootstrap ? { kind: "restore" } : { kind: "remote" }, () => {
+                setNodes(restoredNodes);
+                setConnections(project.connections);
+            });
             setChatSessions(restoredSessions);
             if (options.hardBootstrap || !liveSessions.length) {
                 setActiveChatId(project.activeChatId || null);
                 setAgentConfig(project.agentConfig || null);
             }
             if (options.hardBootstrap) {
-                setBackgroundMode(project.backgroundMode);
-                setShowImageInfo(project.showImageInfo || false);
+                runWithCanvasChangeOrigin({ kind: "restore" }, () => {
+                    setBackgroundMode(project.backgroundMode);
+                    setShowImageInfo(project.showImageInfo || false);
+                });
                 setViewport(project.viewport?.k ? project.viewport : { x: 0, y: 0, k: 1 });
                 setSidePanel(project.sidePanel || DEFAULT_CANVAS_SIDE_PANEL);
             }
@@ -253,12 +247,7 @@ export function useCanvasProjectRestore(page: CanvasProjectRestoreDeps) {
                     clearTimeout(historyCommitTimerRef.current);
                     historyCommitTimerRef.current = null;
                 }
-                lastHistoryRef.current = {
-                    nodes: restoredNodes,
-                    connections: project.connections,
-                    backgroundMode: project.backgroundMode,
-                    showImageInfo: project.showImageInfo || false,
-                };
+                lastHistoryRef.current = null;
                 setHistoryState({ canUndo: false, canRedo: false });
             }
             setProjectLoaded(true);
@@ -274,14 +263,15 @@ export function useCanvasProjectRestore(page: CanvasProjectRestoreDeps) {
                 const loaded = await waitForCanvasSync(loadCanvasProjectForEditing(projectId, { onLoad: (project) => void restore(project, { hardBootstrap: false }) }));
                 if (cancelled) return;
                 if (loaded) {
-                    repairMissingCanvasAssets(projectId);
                     const resourceIds = canvasResourceIds(loaded);
                     if (resourceIds.size) {
                         const missing = await findMissingCanvasResources(resourceIds);
                         if (cancelled) return;
                         if (missing.size) {
-                            const repaired = clearMissingCanvasResources(loaded, missing);
-                            if (repaired !== loaded) await restore(repaired);
+                            const current = useCanvasStore.getState().projects.find(item => item.id === projectId);
+                            if (!current || current !== loaded) return;
+                            const repaired = clearMissingCanvasResources(current, missing);
+                            if (repaired !== current) await restore(repaired, { hardBootstrap: false });
                         }
                     }
                 }
@@ -304,19 +294,30 @@ export function useCanvasProjectRestore(page: CanvasProjectRestoreDeps) {
         return registerCanvasGenerationLiveProject({
             scope: canvasStorageScope,
             projectId,
-            adapter: createCanvasGenerationLiveProjectAdapter({ nodesRef, connectionsRef, setNodes, setConnections }),
+            adapter: createCanvasGenerationLiveProjectAdapter({
+                nodesRef,
+                connectionsRef,
+                chatSessionsRef: liveChatSessionsRef,
+                activeChatIdRef: liveActiveChatIdRef,
+                setNodes: (update) => runWithCanvasChangeOrigin({ kind: "task" }, () => setNodes(update)),
+                setConnections: (update) => runWithCanvasChangeOrigin({ kind: "task" }, () => setConnections(update)),
+                setChatSessions: (update) => runWithCanvasChangeOrigin({ kind: "task" }, () => setChatSessions(update)),
+                setActiveChatId: (update) => runWithCanvasChangeOrigin({ kind: "task" }, () => setActiveChatId(update)),
+            }),
         });
-    }, [canvasStorageScope, projectId, projectLoaded, setNodes, setConnections]);
+    }, [canvasStorageScope, projectId, projectLoaded, setNodes, setConnections, setChatSessions, setActiveChatId]);
 
     const saveGeneratedAsset = useCallback(
         async (node: CanvasNodeData, taskId: string, signal?: AbortSignal) => {
             const result = await retryCanvasAssetSyncAfterRateLimit(() => ensureCanvasNodeAsset({ canvasId: projectId, node, source: "canvas-generation", taskId, signal }), { signal });
             if (signal?.aborted) return;
-            setNodes((current) =>
-                current.map((item) =>
-                    item.id === node.id && item.metadata?.taskId === taskId && (!node.metadata?.imageLayerGroup || item.metadata.storageKey === node.metadata.storageKey) ? { ...item, metadata: { ...item.metadata, assetId: result.assetId } } : item,
-                ),
-            );
+            runWithCanvasChangeOrigin({ kind: "task" }, () => {
+                setNodes((current) =>
+                    current.map((item) =>
+                        item.id === node.id && item.metadata?.taskId === taskId && (!node.metadata?.imageLayerGroup || item.metadata.storageKey === node.metadata.storageKey) ? { ...item, metadata: { ...item.metadata, assetId: result.assetId } } : item,
+                    ),
+                );
+            });
             if (result.syncPending) message.info("已保存到本地，云端同步稍后完成");
         },
         [message, projectId, setNodes],
@@ -367,47 +368,8 @@ export function useCanvasProjectRestore(page: CanvasProjectRestoreDeps) {
         return () => window.removeEventListener("hashchange", openFromLink);
     }, [projectLoaded, projectId]);
 
-    const leaseNodesRef = useRef<CanvasNodeData[]>([]);
-    useEffect(() => {
-        leaseNodesRef.current = [];
-    }, [projectId]);
-
-    useEffect(() => {
-        if (!projectLoaded || historyPausedRef.current) return;
-        if (leaseNodesRef.current.length) {
-            const previous = new Map(leaseNodesRef.current.map((node) => [node.id, node]));
-            for (const node of nodes) {
-                const before = previous.get(node.id);
-                if (!before || before !== node) canvasEditLeases.input(projectId, node.id);
-            }
-        }
-        leaseNodesRef.current = nodes;
-        const stored = useCanvasStore.getState().projects.find((project) => project.id === projectId);
-        if (
-            stored &&
-            stored.nodes === nodes &&
-            stored.connections === connections &&
-            stored.chatSessions === chatSessions &&
-            stored.activeChatId === activeChatId &&
-            stored.agentConfig === agentConfig &&
-            stored.backgroundMode === backgroundMode &&
-            stored.showImageInfo === showImageInfo
-        ) {
-            return;
-        }
-        updateProject(projectId, { nodes, connections, chatSessions, activeChatId, agentConfig, backgroundMode, showImageInfo });
-    }, [activeChatId, agentConfig, backgroundMode, chatSessions, connections, nodes, projectId, projectLoaded, showImageInfo, updateProject]);
-
-    // 编辑租约心跳与 sync-status 轮询统一收口到 hook，刷新时以三方 rebase 保留本地未同步编辑。
-    useCanvasSyncPolling({
-        projectId,
-        enabled: Boolean(projectLoaded && authUser),
-        nodesRef,
-        connectionsRef,
-        viewportRef,
-        setNodes,
-        setConnections,
-    });
+    // 编辑租约心跳与 sync-status 轮询统一收口到 hook；文档 Store 为唯一事实来源，远端合并结果直接驱动页面。
+    useCanvasSyncPolling({ projectId, enabled: Boolean(projectLoaded && authUser) });
 
     useEffect(() => {
         if (!projectLoaded) return;
@@ -437,11 +399,10 @@ export function useCanvasProjectRestore(page: CanvasProjectRestoreDeps) {
         nodesRef.current = nodes;
         connectionsRef.current = connections;
         selectedNodeIdsRef.current = selectedNodeIds;
-        viewportRef.current = viewport;
-        connectingParamsRef.current = connectingParams;
-        connectionTargetNodeIdRef.current = connectionTargetNodeId;
-        pendingConnectionCreateRef.current = pendingConnectionCreate;
-    }, [nodes, connections, selectedNodeIds, viewport, connectingParams, connectionTargetNodeId, pendingConnectionCreate]);
+
+    }, [nodes, connections, selectedNodeIds]);
+
+    useLayoutEffect(() => { viewportRef.current = viewport; }, [viewport, viewportRef]);
 
     useEffect(() => {
         const previous = previewSourcesRef.current;

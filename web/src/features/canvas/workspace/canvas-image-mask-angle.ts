@@ -5,11 +5,11 @@ import { generationFromConfig } from "@/shared/lib/asset-generation";
 import { IMAGE_MASK_EDIT_PROMPT_PREFIX } from "@/shared/lib/image-reference-prompt";
 import { createCanvasImageTask } from "@/shared/runtime-bridge";
 
-import type { CanvasImageMaskEditPayload } from "@/features/canvas/components/canvas-node-mask-edit-dialog";
+import type { CanvasImageMaskEditPayload } from "@/shared/components/workbench/canvas-node-mask-edit-dialog";
 import type { CanvasImageAngleParams } from "./components/canvas-node-angle-dialog";
 import { NODE_DEFAULT_SIZE } from "./constants";
 import { buildGenerationConfig } from "./canvas-generation-task-sync";
-import type { CanvasGenerationHost } from "./use-canvas-generation-executor";
+import type { CanvasGenerationHost } from "./canvas-generation-executor-types";
 import { CanvasNodeType, type CanvasNodeData } from "@/shared/types/canvas";
 import { NODE_STATUS_ERROR, NODE_STATUS_LOADING, buildAngleLabel, buildImageGenerationMetadata, commitImageResult } from "./canvas-image-generation-shared";
 

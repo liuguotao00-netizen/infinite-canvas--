@@ -1,5 +1,3 @@
-"use client";
-
 import { useEffect, useState } from "react";
 import { Button, Empty, Input, Modal, Tag, Typography } from "antd";
 import type { WorkflowAgentDraftSummary } from "@/shared/api/user-config";
@@ -7,7 +5,7 @@ import { Copy, Layers3, Play, Sparkles, Trash2 } from "lucide-react";
 
 import { ModelPicker } from "@/shared/components/workbench/model-picker";
 import { ResourceImage } from "@/shared/components/media/resource-media";
-import { resolveWorkflowRuntime } from "@/shared/lib/workflow-model";
+import { resolveWorkflowRuntime } from "@/features/workflows/lib/workflow-model";
 import { InfoPill, SeriesPromptDraftCard, WorkflowVariableInput } from "./creative-workflow-cards";
 import type { CreativeWorkflowActionContext } from "./creative-workflow-context";
 import type { useCreativeWorkflowLibraryActions } from "./use-creative-workflow-library-actions";

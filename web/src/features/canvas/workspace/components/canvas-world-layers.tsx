@@ -1,18 +1,18 @@
-"use client";
+import { memo, useCallback, useMemo, useRef, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 
-import { memo, useCallback, useMemo, useRef, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
-
-import { ActiveConnectionPath, ConnectionPath } from "./canvas-connections";
+import { ConnectionPath } from "./canvas-connections";
 import { CanvasNode } from "./canvas-node";
 import { isHiddenBatchConnectionEndpoint } from "../utils/canvas-node-helpers";
-import { isCanvasImageNodeType } from "../utils/canvas-panorama";
 import { isCanvasReferenceNode } from "../utils/canvas-resource-references";
 import type { CanvasNodeRenderLOD } from "@/features/canvas/lib/canvas-node-lod";
+import type { CanvasConnectionApproach } from "@/features/canvas/lib/canvas-connection-tilt";
+import { sortCanvasNodesByStackOrder, type CanvasNodeStackOrder } from "@/features/canvas/lib/canvas-node-stack-order";
 import type { CanvasResourceReference } from "../utils/canvas-resource-references";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData, type ConnectionHandle, type Position } from "@/shared/types/canvas";
 
-const NODE_STATUS_LOADING = "loading";
-
+const EMPTY_NODES: CanvasNodeData[] = [];
+const EMPTY_MENTION_REFERENCES: CanvasResourceReference[] = [];
+const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
 
 type CanvasWorldLayersProps = {
     nodes: CanvasNodeData[];
@@ -29,8 +29,9 @@ type CanvasWorldLayersProps = {
     activeNodeId: string | null;
     selectedConnectionId: string | null;
     connectionTargetNodeId: string | null;
+    connectionApproach: CanvasConnectionApproach;
+    nodeStackOrder: CanvasNodeStackOrder;
     connectingParams: ConnectionHandle | null;
-    mouseWorld: Position;
     referencePickerNodeId: string | null;
     referenceConnectedNodeIds: ReadonlySet<string>;
     dialogNodeId: string | null;
@@ -44,16 +45,16 @@ type CanvasWorldLayersProps = {
     batchMotionById: Map<string, { x: number; y: number; index: number }>;
     showImageInfo: boolean;
     mentionReferencesByNodeId: Map<string, CanvasResourceReference[]>;
-    canvasNow: number;
     nodeDragging: boolean;
+    convertingDraftTaskIds?: ReadonlySet<string>;
     renderPanel: (node: CanvasNodeData) => ReactNode;
     renderNodeContent: (node: CanvasNodeData) => ReactNode;
     onSelectConnection: (connectionId: string) => void;
     onConnectionContextMenu: (event: ReactMouseEvent<SVGPathElement>, connection: CanvasConnection) => void;
-    onNodeMouseDown: (event: ReactMouseEvent, nodeId: string) => void;
+    onNodeMouseDown: (event: ReactPointerEvent, nodeId: string) => void;
     onNodeHoverStart: (nodeId: string) => void;
     onNodeHoverEnd: (nodeId: string) => void;
-    onConnectStart: (event: ReactMouseEvent, nodeId: string, handleType: "source" | "target") => void;
+    onConnectStart: (event: ReactPointerEvent, nodeId: string, handleType: "source" | "target") => void;
     onNodeResize: (nodeId: string, width: number, height: number, position?: Position, loadedNode?: CanvasNodeData) => void;
     onNodeContentChange: (nodeId: string, content: string) => void;
     onNodeTitleChange: (nodeId: string, title: string) => void;
@@ -61,36 +62,70 @@ type CanvasWorldLayersProps = {
     onSetBatchPrimary: (node: CanvasNodeData) => void;
     onRetryNode: (node: CanvasNodeData) => void;
     onUploadNode: (node: CanvasNodeData) => void;
-    convertDraftForNode: (node: CanvasNodeData) => ((node: CanvasNodeData) => Promise<void>) | undefined;
-    isConvertingDraft: (node: CanvasNodeData) => boolean;
+    canConvertDraft: (node: CanvasNodeData) => boolean;
+    onConvertDraft: (node: CanvasNodeData) => Promise<void>;
     onViewImage: (node: CanvasNodeData) => void;
     onOpenMediaVersions: (node: CanvasNodeData) => void;
+    onOpenTextEditor: (node: CanvasNodeData) => void;
     onSelectReference: (nodeId: string) => void;
     onNodeContextMenu: (event: ReactMouseEvent, nodeId: string) => void;
 };
 
 /**
  * 画布世界层（连线 + 节点）：
- * - 所有传给 CanvasNode 的回调都通过 ref 稳定化，避免父级每次重渲染生成新函数导致 CanvasNode memo 失效；
- * - renderPanel/renderNodeContent 同样以稳定包装转发到最新实现；
- * - 支持只读模式（分享页）与参考选择状态透传，LOD/全量分支保持一致。
+ * 节点拖动期间由 viewport/live 直接写 DOM translate，由 Leafer 图形层同步受影响连线；
+ * 静态 SVG 只保留命中路径并隐藏视觉描边，不逐帧重算全部连线。
  */
 function CanvasWorldLayersImpl(props: CanvasWorldLayersProps) {
-    const { nodes, visibleNodes, visibleNodeIds, visibleConnections, gestureNodes = [], nodeById, nodeRenderLODById, viewportScale, selectedNodeIds, relatedNodeIds, relatedConnectionIds, activeNodeId, selectedConnectionId, connectionTargetNodeId, connectingParams, mouseWorld, referencePickerNodeId, referenceConnectedNodeIds, dialogNodeId, selectionBoxActive, readOnly = false, batchChildCountById, groupChildCountById, dropTargetGroupId, collapsingBatchIds, openingBatchIds, batchMotionById, showImageInfo, mentionReferencesByNodeId, canvasNow, convertDraftForNode, isConvertingDraft } = props;
+    const {
+        nodes,
+        visibleNodes,
+        visibleNodeIds,
+        visibleConnections,
+        gestureNodes = EMPTY_NODES,
+        nodeById,
+        nodeRenderLODById,
+        viewportScale,
+        selectedNodeIds,
+        relatedNodeIds,
+        relatedConnectionIds,
+        activeNodeId,
+        selectedConnectionId,
+        connectionTargetNodeId,
+        connectionApproach,
+        nodeStackOrder,
+        connectingParams,
+        referencePickerNodeId,
+        referenceConnectedNodeIds,
+        dialogNodeId,
+        selectionBoxActive,
+        readOnly = false,
+        batchChildCountById,
+        groupChildCountById,
+        dropTargetGroupId,
+        collapsingBatchIds,
+        openingBatchIds,
+        batchMotionById,
+        showImageInfo,
+        mentionReferencesByNodeId,
+        nodeDragging,
+        convertingDraftTaskIds = EMPTY_STRING_SET,
+        canConvertDraft,
+    } = props;
 
-    // 回调 ref：保证传给 CanvasNode 的 handler 身份稳定，同时始终调用最新 props 实现。
+    // 回调 ref：保证传给 CanvasNode 的 handler 身份稳定，同时始终调用最新 props 实现，避免击穿 React.memo。
     const handlersRef = useRef(props);
     handlersRef.current = props;
 
     const handleSelectConnection = useCallback((connectionId: string) => handlersRef.current.onSelectConnection(connectionId), []);
     const handleConnectionContextMenu = useCallback((event: ReactMouseEvent<SVGPathElement>, connection: CanvasConnection) => handlersRef.current.onConnectionContextMenu(event, connection), []);
-    const handleNodeMouseDown = useCallback((event: ReactMouseEvent, nodeId: string) => handlersRef.current.onNodeMouseDown(event, nodeId), []);
+    const handleNodeMouseDown = useCallback((event: ReactPointerEvent, nodeId: string) => handlersRef.current.onNodeMouseDown(event, nodeId), []);
     const handleNodeHoverStart = useCallback((nodeId: string) => {
         if (handlersRef.current.nodeDragging) return;
         handlersRef.current.onNodeHoverStart(nodeId);
     }, []);
     const handleNodeHoverEnd = useCallback((nodeId: string) => handlersRef.current.onNodeHoverEnd(nodeId), []);
-    const handleConnectStart = useCallback((event: ReactMouseEvent, nodeId: string, handleType: "source" | "target") => handlersRef.current.onConnectStart(event, nodeId, handleType), []);
+    const handleConnectStart = useCallback((event: ReactPointerEvent, nodeId: string, handleType: "source" | "target") => handlersRef.current.onConnectStart(event, nodeId, handleType), []);
     const handleNodeResize = useCallback((nodeId: string, width: number, height: number, position?: Position, loadedNode?: CanvasNodeData) => handlersRef.current.onNodeResize(nodeId, width, height, position, loadedNode), []);
     const handleNodeContentChange = useCallback((nodeId: string, content: string) => handlersRef.current.onNodeContentChange(nodeId, content), []);
     const handleNodeTitleChange = useCallback((nodeId: string, title: string) => handlersRef.current.onNodeTitleChange(nodeId, title), []);
@@ -98,17 +133,21 @@ function CanvasWorldLayersImpl(props: CanvasWorldLayersProps) {
     const handleSetBatchPrimary = useCallback((node: CanvasNodeData) => handlersRef.current.onSetBatchPrimary(node), []);
     const handleRetryNode = useCallback((node: CanvasNodeData) => handlersRef.current.onRetryNode(node), []);
     const handleUploadNode = useCallback((node: CanvasNodeData) => handlersRef.current.onUploadNode(node), []);
+    const handleConvertDraft = useCallback((node: CanvasNodeData) => handlersRef.current.onConvertDraft(node), []);
     const handleViewImage = useCallback((node: CanvasNodeData) => handlersRef.current.onViewImage(node), []);
     const handleOpenMediaVersions = useCallback((node: CanvasNodeData) => handlersRef.current.onOpenMediaVersions(node), []);
+    const handleOpenTextEditor = useCallback((node: CanvasNodeData) => handlersRef.current.onOpenTextEditor(node), []);
     const handleSelectReference = useCallback((nodeId: string) => handlersRef.current.onSelectReference(nodeId), []);
     const handleNodeContextMenu = useCallback((event: ReactMouseEvent, nodeId: string) => handlersRef.current.onNodeContextMenu(event, nodeId), []);
     const stableRenderPanel = useCallback((node: CanvasNodeData) => handlersRef.current.renderPanel(node), []);
     const stableRenderNodeContent = useCallback((node: CanvasNodeData) => handlersRef.current.renderNodeContent(node), []);
 
-    const renderedNodes = useMemo(
-        () => (gestureNodes.length ? [...visibleNodes, ...gestureNodes.filter((node) => !visibleNodeIds.has(node.id))] : visibleNodes),
-        [gestureNodes, visibleNodeIds, visibleNodes],
-    );
+    const renderedNodes = useMemo(() => {
+        const nodesToRender = gestureNodes.length ? [...visibleNodes, ...gestureNodes.filter((node) => !visibleNodeIds.has(node.id))] : visibleNodes;
+        const groups = nodesToRender.filter((node) => node.type === CanvasNodeType.Group);
+        const regular = nodesToRender.filter((node) => node.type !== CanvasNodeType.Group);
+        return [...groups, ...sortCanvasNodesByStackOrder(regular, nodeStackOrder)];
+    }, [gestureNodes, nodeStackOrder, visibleNodeIds, visibleNodes]);
     const renderedNodeIds = useMemo(
         () => (gestureNodes.length ? new Set([...visibleNodeIds, ...gestureNodes.map((node) => node.id)]) : visibleNodeIds),
         [gestureNodes, visibleNodeIds],
@@ -135,12 +174,13 @@ function CanvasWorldLayersImpl(props: CanvasWorldLayersProps) {
                                 from={from}
                                 to={to}
                                 active={selectedConnectionId === connection.id || relatedConnectionIds.has(connection.id)}
+                                visualMode="hover-only"
+                                hideVisual={nodeDragging}
                                 onSelect={handleSelectConnection}
                                 onContextMenu={handleConnectionContextMenu}
                             />
                         );
                     })}
-                {connectingParams ? <ActiveConnectionPath node={nodeById.get(connectingParams.nodeId)} handle={connectingParams} mouseWorld={mouseWorld} target={connectionTargetNodeId ? nodeById.get(connectionTargetNodeId) : undefined} /> : null}
             </svg>
             {renderedNodes.map((node) => (
                 <CanvasNode
@@ -152,10 +192,11 @@ function CanvasWorldLayersImpl(props: CanvasWorldLayersProps) {
                     isRelated={relatedNodeIds.has(node.id)}
                     isFocusRelated={activeNodeId === node.id}
                     isConnectionTarget={connectionTargetNodeId === node.id}
+                    connectionApproach={connectionTargetNodeId === node.id ? connectionApproach?.point : undefined}
                     isConnecting={Boolean(connectingParams)}
                     referenceSelectionState={!referencePickerNodeId ? undefined : node.id === referencePickerNodeId ? "target" : referenceConnectedNodeIds.has(node.id) || !isCanvasReferenceNode(node) ? "disabled" : "available"}
                     readOnly={readOnly}
-                    showPanel={dialogNodeId === node.id && !selectionBoxActive}
+                    showPanel={dialogNodeId === node.id && !selectionBoxActive && !nodeDragging}
                     batchCount={batchChildCountById.get(node.id) || 0}
                     groupChildCount={groupChildCountById.get(node.id) || 0}
                     isGroupDropTarget={dropTargetGroupId === node.id}
@@ -165,8 +206,7 @@ function CanvasWorldLayersImpl(props: CanvasWorldLayersProps) {
                     batchRecovering={collapsingBatchIds.has(node.id)}
                     batchMotion={batchMotionById.get(node.id)}
                     showImageInfo={showImageInfo}
-                    mentionReferences={mentionReferencesByNodeId.get(node.id) || []}
-                    now={node.metadata?.status === NODE_STATUS_LOADING && !node.metadata.content && (node.type === CanvasNodeType.Video || isCanvasImageNodeType(node.type) || node.type === CanvasNodeType.Audio) ? canvasNow : undefined}
+                    mentionReferences={mentionReferencesByNodeId.get(node.id) ?? EMPTY_MENTION_REFERENCES}
                     renderPanel={stableRenderPanel}
                     renderNodeContent={stableRenderNodeContent}
                     onMouseDown={handleNodeMouseDown}
@@ -180,10 +220,11 @@ function CanvasWorldLayersImpl(props: CanvasWorldLayersProps) {
                     onSetBatchPrimary={handleSetBatchPrimary}
                     onRetry={handleRetryNode}
                     onUpload={handleUploadNode}
-                    onConvertDraft={convertDraftForNode(node)}
-                    isConvertingDraft={isConvertingDraft(node)}
+                    onConvertDraft={canConvertDraft(node) ? handleConvertDraft : undefined}
+                    isConvertingDraft={Boolean(node.metadata?.videoDraft && node.metadata.videoDraftSourceTaskId && convertingDraftTaskIds.has(node.metadata.videoDraftSourceTaskId))}
                     onViewImage={handleViewImage}
                     onOpenMediaVersions={handleOpenMediaVersions}
+                    onOpenTextEditor={handleOpenTextEditor}
                     onSelectReference={handleSelectReference}
                     onContextMenu={handleNodeContextMenu}
                 />

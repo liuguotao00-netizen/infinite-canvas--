@@ -1,12 +1,10 @@
-"use client";
-
 import React, { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
 import { useParams } from "react-router";
 import { Tooltip } from "antd";
-import { ChevronRight, Image as ImageIcon, Maximize2, Music2, Pause, Play, RefreshCw, Star, Video } from "lucide-react";
-
-import { useResourceAccessUrl } from "@/shared/hooks/use-resource-access-url";
+import { ChevronRight, Image as ImageIcon, ImageOff, Maximize2, Music2, Pause, Play, RefreshCw, Star, Video, VideoOff } from "lucide-react";
+import { canRetryGeneration } from "../../generation/domain/batch";
+import { useResourceAccessState, useResourceAccessUrl } from "@/shared/hooks/use-resource-access-url";
 
 import { CANVAS_GLASS_BACKDROP_CLASS, canvasThemes } from "@/shared/lib/canvas-theme";
 import { pickImageSource } from "@/shared/lib/image-thumbnail";
@@ -25,6 +23,11 @@ import { hydrateCanvasVideoPreview } from "@/features/canvas/services/canvas-vid
 
 
 import { BatchFrame } from "./canvas-node-parts";
+import { CanvasAudioPlayer } from "./canvas-audio-player";
+import { useCanvasMediaRuntime } from "./canvas-media-runtime";
+import { CanvasVideoSubtitleOverlay } from "./canvas-video-subtitle-overlay";
+import { DEFAULT_SUBTITLE_STYLE } from "../../media/domain/video-subtitle";
+import { useSharedCanvasNow } from "../[id]/hooks/use-canvas-generation-store";
 
 const CanvasPanoramaViewer = lazy(() => import("./canvas-panorama-viewer"));
 
@@ -34,13 +37,8 @@ import type { CanvasNodeProps, NodeContentRendererProps } from "./canvas-node-ty
 
 export function LoadingContent({ node, theme, now }: Pick<NodeContentRendererProps, "node" | "theme" | "now">) {
     const startTimeRef = useRef(Date.now());
-    const [localNow, setLocalNow] = useState(Date.now());
-    useEffect(() => {
-        if (now !== undefined) return;
-        const timer = window.setInterval(() => setLocalNow(Date.now()), 1000);
-        return () => window.clearInterval(timer);
-    }, [now]);
-    const currentNow = now ?? localNow;
+    const sharedNow = useSharedCanvasNow(now === undefined);
+    const currentNow = now ?? sharedNow;
     const startedAt = typeof node.metadata?.startedAt === "number" ? node.metadata.startedAt : startTimeRef.current;
     const elapsedMs = Math.max(0, currentNow - startedAt);
     const progress = Math.max(0, Math.min(100, Math.round(node.metadata?.progress || 0)));
@@ -91,7 +89,7 @@ export function ErrorContent({ node, theme, onRetry }: Pick<NodeContentRendererP
     return (
         <div className="flex max-w-[260px] flex-col items-center gap-3 px-5 text-center">
             <div className="text-xs leading-5 text-red-300">{node.metadata?.errorDetails || "生成失败"}</div>
-            <button
+            {canRetryGeneration(node) && <button
                 type="button"
                 className="inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition hover:scale-[1.02]"
                 style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
@@ -103,7 +101,7 @@ export function ErrorContent({ node, theme, onRetry }: Pick<NodeContentRendererP
             >
                 <RefreshCw className="size-3.5" />
                 重试
-            </button>
+            </button>}
         </div>
     );
 }
@@ -112,6 +110,27 @@ export function UnknownNodeContent({ theme }: Pick<NodeContentRendererProps, "th
     return (
         <div className="flex h-full w-full items-center justify-center text-sm" style={{ color: theme.node.placeholder }}>
             未知节点
+        </div>
+    );
+}
+
+/** 媒体资源 404 或已被清理时的统一占位视图（不依赖后端 GET 内存改写）。 */
+function CleanedMediaPlaceholder({ kind, theme }: { kind: "image" | "video"; theme: NodeContentRendererProps["theme"] }) {
+    const Icon = kind === "video" ? VideoOff : ImageOff;
+    return (
+        <div
+            role="status"
+            aria-label="素材已清理"
+            className="flex h-full w-full flex-col items-center justify-center gap-2 px-4 text-center"
+            style={{ background: theme.node.fill, color: theme.node.placeholder }}
+        >
+            <div className="flex size-12 items-center justify-center rounded-2xl" style={{ background: theme.toolbar.activeBg }}>
+                <Icon className="size-5 opacity-60" aria-hidden="true" />
+            </div>
+            <span className="text-xs font-medium" style={{ color: theme.node.text }}>
+                素材已清理
+            </span>
+            <span className="text-[11px] opacity-60">原素材已过期清理或无法访问</span>
         </div>
     );
 }
@@ -144,7 +163,7 @@ function useDisplayedImageSource(desired: string, previewUrl: string | undefined
 }
 
 export function ImageNodeContent(props: NodeContentRendererProps) {
-    if (!props.node.metadata?.content && props.isBatchRoot) {
+    if (!props.node.metadata?.content && !props.node.metadata?.storageKey && !props.node.metadata?.previewContent && props.isBatchRoot) {
         const content =
             props.node.metadata?.status === "loading" ? (
                 <LoadingContent node={props.node} theme={props.theme} now={props.now} />
@@ -159,7 +178,7 @@ export function ImageNodeContent(props: NodeContentRendererProps) {
             </BatchFrame>
         );
     }
-    if (!props.node.metadata?.content && !props.node.metadata?.storageKey) return <EmptyImageContent {...props} />;
+    if (!props.node.metadata?.content && !props.node.metadata?.storageKey && !props.node.metadata?.previewContent) return <EmptyImageContent {...props} />;
 
     return (
         <ImageContent
@@ -178,7 +197,7 @@ export function ImageNodeContent(props: NodeContentRendererProps) {
 }
 
 export function PanoramaNodeContent(props: NodeContentRendererProps) {
-    const content = props.node.metadata?.content;
+    const content = props.node.metadata?.content || props.node.metadata?.previewContent;
     const hasStorageKey = Boolean(props.node.metadata?.storageKey);
     const resolvedSrc = useResourceAccessUrl(props.node.metadata?.storageKey, content, { fallbackWhileLoading: !hasStorageKey });
     if (!resolvedSrc) return <ImageNodeContent {...props} />;
@@ -224,6 +243,8 @@ export function EmptyImageContent({ node, theme, isBatchRoot, batchCount, batchE
 
 export function VideoNodeContent({ node, theme, isSelected, onViewImage, onResize, onConvertDraft, isConvertingDraft = false }: NodeContentRendererProps) {
     const videoRef = useRef<HTMLVideoElement>(null);
+    const { playback, persistNodeMetadata } = useCanvasMediaRuntime();
+    const playbackOwner = `video:${node.id}`;
     const [isPlaying, setIsPlaying] = useState(false);
     const [mediaDurationMs, setMediaDurationMs] = useState(0);
     const [videoTime, setVideoTime] = useState(0);
@@ -231,12 +252,19 @@ export function VideoNodeContent({ node, theme, isSelected, onViewImage, onResiz
     const convertingDraft = submittingDraft || isConvertingDraft;
     const videoDuration = mediaDurationMs / 1000;
     const hasVideoStorageKey = Boolean(node.metadata?.storageKey);
-    const videoSrc = useResourceAccessUrl(node.metadata?.storageKey, node.metadata?.content || "", { variant: "playback", fallbackWhileLoading: !hasVideoStorageKey });
+    const previewContent = node.metadata?.previewContent?.trim() || "";
+    const { url: videoSrc, missing: videoResourceMissing } = useResourceAccessState(node.metadata?.storageKey, node.metadata?.content || "", {
+        variant: "playback",
+        fallbackWhileLoading: !hasVideoStorageKey,
+    });
+    const [videoLoadErrorSrc, setVideoLoadErrorSrc] = useState("");
+    const videoBroken = videoResourceMissing || (Boolean(videoSrc) && videoLoadErrorSrc === videoSrc);
     const [posterUrl, setPosterUrl] = useState("");
+    useEffect(() => playback.registerExternal(playbackOwner, () => videoRef.current?.pause()), [playback, playbackOwner]);
     const togglePlayback = () => {
         const video = videoRef.current;
         if (!video) return;
-        if (video.paused) void video.play();
+        if (video.paused) void video.play().catch(() => undefined);
         else video.pause();
     };
     useEffect(() => {
@@ -256,7 +284,10 @@ export function VideoNodeContent({ node, theme, isSelected, onViewImage, onResiz
         if (isSelected) videoRef.current?.focus({ preventScroll: true });
         else if (document.activeElement === videoRef.current) videoRef.current?.blur();
     }, [isSelected, node.metadata?.content]);
-    if (!node.metadata?.content && !videoSrc)
+    if (videoBroken) {
+        return <CleanedMediaPlaceholder kind="video" theme={theme} />;
+    }
+    if (!node.metadata?.content && !videoSrc && !previewContent)
         return (
             <div className="flex h-full w-full flex-col items-center justify-center gap-3" style={{ color: theme.node.placeholder }}>
                 <Video className="size-7 opacity-35" />
@@ -272,7 +303,8 @@ export function VideoNodeContent({ node, theme, isSelected, onViewImage, onResiz
     };
     return (
         <div className="relative h-full w-full overflow-hidden rounded-[inherit] bg-black">
-            {videoSrc ? <video ref={videoRef} src={videoSrc} poster={posterUrl || undefined} tabIndex={-1} playsInline preload="metadata" className="h-full w-full object-contain outline-none" onLoadStart={() => { setVideoTime(0); setMediaDurationMs(0); }} onLoadedMetadata={(event) => { const video = event.currentTarget; setMediaDurationMs(Number.isFinite(video.duration) ? video.duration * 1000 : 0); if (video.currentSrc === video.src) onResize(node.id, video.videoWidth, video.videoHeight, undefined, node); }} onTimeUpdate={(event) => setVideoTime(event.currentTarget.currentTime)} onPlay={() => setIsPlaying(true)} onPause={() => setIsPlaying(false)} onKeyDown={(event) => { if (isSelected && event.code === "Space") { event.preventDefault(); event.stopPropagation(); togglePlayback(); } }} /> : <div className="h-full w-full" />}
+            {videoSrc ? <video ref={videoRef} src={videoSrc} poster={posterUrl || previewContent || undefined} tabIndex={-1} playsInline preload="metadata" className="h-full w-full object-contain outline-none" onLoadStart={() => { setVideoTime(0); setMediaDurationMs(0); }} onError={() => setVideoLoadErrorSrc(videoSrc)} onLoadedMetadata={(event) => { const video = event.currentTarget; const durationMs = Number.isFinite(video.duration) ? Math.round(video.duration * 1000) : 0; setMediaDurationMs(durationMs); if (video.currentSrc === video.src) { onResize(node.id, video.videoWidth, video.videoHeight, undefined, node); if (durationMs > 0 && durationMs !== node.metadata?.durationMs) persistNodeMetadata(node.id, { durationMs }, { storageKey: node.metadata?.storageKey, content: node.metadata?.content }); } }} onTimeUpdate={(event) => setVideoTime(event.currentTarget.currentTime)} onPlay={() => { playback.claimExternal(playbackOwner); setIsPlaying(true); }} onPause={() => setIsPlaying(false)} onKeyDown={(event) => { if (isSelected && event.code === "Space") { event.preventDefault(); event.stopPropagation(); togglePlayback(); } }} /> : previewContent ? <img src={previewContent} alt={node.title} draggable={false} className="h-full w-full object-contain" /> : <div className="h-full w-full" />}
+            <CanvasVideoSubtitleOverlay entries={node.metadata?.subtitleEntries} style={node.metadata?.subtitleStyle || DEFAULT_SUBTITLE_STYLE} timeMs={videoTime * 1000} />
             {mediaDurationMs > 0 ? <span className={`pointer-events-none absolute left-2 top-2 z-20 flex h-7 items-center justify-center rounded-full border px-2 text-[11px] font-medium ${CANVAS_GLASS_BACKDROP_CLASS}`} style={controlStyle}>{new Date(mediaDurationMs).toISOString().slice(mediaDurationMs >= 3_600_000 ? 11 : 14, 19)}</span> : null}
             {onConvertDraft ? (
                 <Tooltip title="生成正片 1080P，样片具有时效性，逾期需重新生成" placement="bottom" mouseEnterDelay={0.2} color={theme.node.panel} styles={{ container: { color: theme.node.text } }}>
@@ -316,8 +348,8 @@ export function VideoNodeContent({ node, theme, isSelected, onViewImage, onResiz
 }
 
 export function AudioNodeContent({ node, theme }: NodeContentRendererProps) {
-    const audioSrc = useResourceAccessUrl(node.metadata?.storageKey, node.metadata?.content || "");
-    if (!node.metadata?.content && !audioSrc)
+    const hasSource = Boolean(node.metadata?.storageKey?.trim() || node.metadata?.content?.trim());
+    if (!hasSource)
         return (
             <div className="flex h-full w-full flex-col items-center justify-center gap-2" style={{ color: theme.node.placeholder }}>
                 <Music2 className="size-7 opacity-35" />
@@ -325,22 +357,8 @@ export function AudioNodeContent({ node, theme }: NodeContentRendererProps) {
             </div>
         );
     return (
-        <div className="flex h-full w-full flex-col justify-center gap-3 px-4" style={{ background: theme.node.fill, color: theme.node.text }}>
-            <div className="flex min-w-0 items-center gap-2 text-sm opacity-70">
-                <Music2 className="size-4 shrink-0" />
-                <span className="truncate">{node.title || "音频"}</span>
-            </div>
-            <audio
-                src={audioSrc}
-                controls
-                className="w-full"
-                data-canvas-no-zoom
-                onPlay={(event) => {
-                    document.querySelectorAll("audio").forEach((audio) => {
-                        if (audio !== event.currentTarget) audio.pause();
-                    });
-                }}
-            />
+        <div className="h-full w-full overflow-hidden rounded-[inherit]">
+            <CanvasAudioPlayer node={node} theme={theme} />
         </div>
     );
 }
@@ -373,9 +391,10 @@ export function ImageContent({
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const projectId = useParams<{ id: string }>().id;
     const isBatchChild = Boolean(node.metadata?.batchRootId);
-    const content = node.metadata?.content || "";
+    const content = node.metadata?.content || node.metadata?.previewContent || "";
     const storageKey = node.metadata?.storageKey;
-    const resolvedContent = useResourceAccessUrl(storageKey, content);
+    const { url: resolvedContent, missing: resourceMissing } = useResourceAccessState(storageKey, content);
+    const [loadErrorSrc, setLoadErrorSrc] = useState("");
     const previewKey = `canvas-node:${projectId}:${node.id}`;
     const previewSource = `${node.metadata?.primaryImageId || ""}:${node.metadata?.taskId || ""}:${storageKey || content}`;
     const hasNaturalSize = Boolean(node.metadata?.naturalWidth && node.metadata?.naturalHeight);
@@ -393,28 +412,37 @@ export function ImageContent({
         scale,
     });
     const imageSource = useDisplayedImageSource(desiredSource, previewUrl, resolvedContent);
+    const imageBroken = resourceMissing || (Boolean(imageSource) && loadErrorSrc === imageSource);
     useEffect(() => {
-        if (!desiredSource) return;
+        if (!desiredSource || resourceMissing) return;
         const controller = new AbortController();
         void prepareCanvasImage(desiredSource, controller.signal).catch(() => undefined);
         return () => controller.abort();
-    }, [desiredSource]);
+    }, [desiredSource, resourceMissing]);
 
     return (
         <BatchFrame batchCount={isBatchRoot ? batchCount : 0} batchExpanded={batchExpanded} batchOpening={batchOpening} batchRecovering={batchRecovering} onToggleBatch={onToggleBatch}>
             <div className="h-full w-full overflow-hidden rounded-[inherit]">
-                {media ?? (
-                    <img
-                        src={imageSource}
-                        alt={node.title}
-                        draggable={false}
-                        onLoad={(event) => {
-                            const image = event.currentTarget;
-                            if (imageSource === resolvedContent && image.currentSrc === image.src) onResize?.(node.id, image.naturalWidth, image.naturalHeight, undefined, node);
-                        }}
-                        onDragStart={(event) => event.preventDefault()}
-                        className={`pointer-events-none block h-full w-full select-none ${node.metadata?.freeResize ? "object-fill" : "object-contain"}`}
-                    />
+                {imageBroken ? (
+                    <CleanedMediaPlaceholder kind="image" theme={theme} />
+                ) : (
+                    media ?? (
+                        <img
+                            src={imageSource}
+                            alt={node.title}
+                            draggable={false}
+                            onLoad={(event) => {
+                                const image = event.currentTarget;
+                                if (loadErrorSrc === imageSource) setLoadErrorSrc("");
+                                if (imageSource === resolvedContent && image.currentSrc === image.src) onResize?.(node.id, image.naturalWidth, image.naturalHeight, undefined, node);
+                            }}
+                            onError={() => {
+                                if (imageSource) setLoadErrorSrc(imageSource);
+                            }}
+                            onDragStart={(event) => event.preventDefault()}
+                            className={`pointer-events-none block h-full w-full select-none ${node.metadata?.freeResize ? "object-fill" : "object-contain"}`}
+                        />
+                    )
                 )}
             </div>
             {isBatchRoot ? (

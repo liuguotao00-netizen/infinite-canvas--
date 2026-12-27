@@ -1,5 +1,3 @@
-"use client";
-
 import { Layers3 } from "lucide-react";
 
 import { canvasThemes } from "@/shared/lib/canvas-theme";

@@ -1,6 +1,7 @@
 
 
 
+import { generationFailure, generationPrompt } from "../generation/domain/batch";
 import { generationTaskErrorMessage } from "@/shared/lib/workbench-error";
 
 
@@ -21,14 +22,13 @@ import { generationTaskErrorMessage } from "@/shared/lib/workbench-error";
 
 
 
-import { NODE_DEFAULT_SIZE } from "./constants";
-import { recordCommittedMediaVersion } from "@/features/canvas/lib/canvas-media-versions";
+import { fitNodeSize, IMAGE_NODE_MAX_SIZE, imageNodeSizeFromRatio } from "./utils/canvas-node-size";
+import { recordCommittedMediaVersion, restoreMediaFromCurrentVersion, restoreReplacedMedia, type CanvasReplacedMediaSnapshot } from "@/features/canvas/lib/canvas-media-versions";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData, type CanvasNodeMetadata } from "@/shared/types/canvas";
 
 
 
-import { generationTaskCompletedStatus, generationTaskFailedStatus, generationTaskStoppedStatus } from "@/shared/generation-runtime";
-import { fitNodeSize, nodeSizeFromRatio } from "./utils/canvas-node-size";
+import { generationTaskCompletedStatus, generationTaskFailedStatus, generationTaskStoppedStatus } from "@/shared/lib/generation-task-status";
 import { isCanvasImageNodeType, isPanoramaNodeType, PANORAMA_NODE_SIZE } from "./utils/canvas-panorama";
 
 
@@ -62,8 +62,13 @@ function imageFileAt(task: CanvasImageApplyTask, url: string, index: number) {
     };
 }
 
+function imageAssetIdAt(task: CanvasImageApplyTask, index: number): string | undefined {
+    const output = task.outputs?.find((candidate) => candidate.outputIndex === index) || task.outputs?.[index];
+    return output?.materializedAssetId || undefined;
+}
 
-export function applyCanvasImageTaskUpdate(nodes: CanvasNodeData[], nodeId: string, task: CanvasImageApplyTask, startedAt: number, fallbackSize: { width: number; height: number }, clientTaskId?: string) {
+
+export function applyCanvasImageTaskUpdate(nodes: CanvasNodeData[], nodeId: string, task: CanvasImageApplyTask, startedAt: number, fallbackSize: { width: number; height: number }, clientTaskId?: string, previousMedia?: CanvasReplacedMediaSnapshot) {
     const target = nodes.find((node) => node.id === nodeId);
     if (!target || target.metadata?.status === "stopped" || (target.metadata?.status === "stopping" && !generationTaskCompletedStatus(task.status) && !canvasTaskHasMedia(task, "image") && !generationTaskFailedStatus(task.status)) || (clientTaskId && target.metadata?.clientTaskId !== clientTaskId)) return nodes;
     if (target.metadata?.isBatchRoot && target.metadata.taskId !== task.id) return nodes;
@@ -78,23 +83,35 @@ export function applyCanvasImageTaskUpdate(nodes: CanvasNodeData[], nodeId: stri
         const stopped = generationTaskStoppedStatus(task.status) && !hasMedia;
         const failed = generationTaskFailedStatus(task.status) || (completed && !hasMedia);
         const taskStartedAt = parseCanvasTaskTime(task.startedAt ?? task.createdAt) || startedAt;
+        const nextAssetId = imageAssetIdAt(task, 0)
+            || (completed && hasMedia && !(url === node.metadata?.content && file.storageKey === node.metadata?.storageKey) ? undefined : node.metadata?.assetId);
         const metadata: CanvasNodeMetadata = {
             ...node.metadata,
             status: stopped ? "stopped" : failed ? NODE_STATUS_ERROR : completed ? NODE_STATUS_SUCCESS : NODE_STATUS_LOADING,
+            generationFailure: failed ? generationFailure(task.taskFacts || task.error, task.prompt || generationPrompt(node.metadata)) : undefined,
             errorDetails: failed ? generationTaskErrorMessage(task) || "图片生成失败" : undefined,
             startedAt: taskStartedAt,
             durationMs: Date.now() - taskStartedAt,
             progress,
             taskId: task.id || node.metadata?.taskId,
-            assetId: task.outputs?.find((output) => output.materializedAssetId)?.materializedAssetId || node.metadata?.assetId,
+            outputIndex: 0,
+            assetId: nextAssetId,
         };
-        if (!completed || !hasMedia) return { ...node, metadata };
+        if (!completed || !hasMedia) {
+            if (failed || stopped) {
+                const restored = restoreReplacedMedia(metadata, previousMedia) ?? restoreMediaFromCurrentVersion(metadata);
+                if (restored && restored !== metadata) return { ...node, metadata: restored };
+            }
+            return { ...node, metadata };
+        }
         const isPanorama = isPanoramaNodeType(node.type);
-        const requestedSize = nodeSizeFromRatio(node.metadata?.size || "", fallbackSize.width, fallbackSize.height);
+        const requestedSize = imageNodeSizeFromRatio(node.metadata?.size || "");
         const mediaSize = !isPanorama && urls.length === 1 && !node.metadata?.isBatchRoot && !node.metadata?.batchRootId && task.mediaSize?.content === url ? task.mediaSize : undefined;
-        const naturalWidth = mediaSize?.width || file.width || requestedSize?.width || fallbackSize.width || node.width;
-        const naturalHeight = mediaSize?.height || file.height || requestedSize?.height || fallbackSize.height || node.height;
-        const imageSize = isPanorama ? PANORAMA_NODE_SIZE : fitNodeSize(naturalWidth, naturalHeight, NODE_DEFAULT_SIZE[CanvasNodeType.Image].width, NODE_DEFAULT_SIZE[CanvasNodeType.Image].width);
+        const actualWidth = mediaSize?.width || file.width;
+        const actualHeight = mediaSize?.height || file.height;
+        const naturalWidth = actualWidth || requestedSize?.width || fallbackSize.width || node.width;
+        const naturalHeight = actualHeight || requestedSize?.height || fallbackSize.height || node.height;
+        const imageSize = isPanorama ? PANORAMA_NODE_SIZE : fitNodeSize(naturalWidth, naturalHeight, IMAGE_NODE_MAX_SIZE.width, IMAGE_NODE_MAX_SIZE.height);
         return recordCommittedMediaVersion({
             ...node,
             width: imageSize.width,
@@ -105,8 +122,8 @@ export function applyCanvasImageTaskUpdate(nodes: CanvasNodeData[], nodeId: stri
                 content: url,
                 storageKey: file.storageKey || "",
                 status: NODE_STATUS_SUCCESS,
-                naturalWidth: mediaSize?.width || file.width || naturalWidth,
-                naturalHeight: mediaSize?.height || file.height || naturalHeight,
+                naturalWidth: actualWidth || naturalWidth,
+                naturalHeight: actualHeight || naturalHeight,
                 bytes: file.bytes || 0,
                 mimeType: file.mimeType,
                 progress: 100,
@@ -142,7 +159,7 @@ export function applyCanvasImageTaskUpdate(nodes: CanvasNodeData[], nodeId: stri
             const file = imageFileAt(task, url, index + 1);
             const naturalWidth = file.width || root.metadata?.naturalWidth || root.width;
             const naturalHeight = file.height || root.metadata?.naturalHeight || root.height;
-            const imageSize = isPanoramaNodeType(root.type) ? PANORAMA_NODE_SIZE : fitNodeSize(naturalWidth, naturalHeight, NODE_DEFAULT_SIZE[CanvasNodeType.Image].width, NODE_DEFAULT_SIZE[CanvasNodeType.Image].width);
+            const imageSize = isPanoramaNodeType(root.type) ? PANORAMA_NODE_SIZE : fitNodeSize(naturalWidth, naturalHeight, IMAGE_NODE_MAX_SIZE.width, IMAGE_NODE_MAX_SIZE.height);
             return {
                 ...targetNode,
                 id: extraIds[index],
@@ -151,14 +168,16 @@ export function applyCanvasImageTaskUpdate(nodes: CanvasNodeData[], nodeId: stri
                 metadata: {
                     ...targetNode.metadata,
                     content: url,
-                    storageKey: file.storageKey || "",
-                    mimeType: file.mimeType,
-                    bytes: file.bytes || 0,
+                storageKey: file.storageKey || "",
+                assetId: imageAssetIdAt(task, index + 1),
+                mimeType: file.mimeType,
+                bytes: file.bytes || 0,
                     naturalWidth,
                     naturalHeight,
                     status: NODE_STATUS_SUCCESS,
                     progress: 100,
                     taskId: task.id,
+                    outputIndex: index + 1,
                 },
             };
         });
@@ -215,8 +234,10 @@ export function applyCanvasImageTaskUpdate(nodes: CanvasNodeData[], nodeId: stri
                     storageKey: primary?.storageKey || "",
                     mimeType: primary?.mimeType,
                     bytes: primary?.bytes || 0,
+                    assetId: primary?.assetId,
                     naturalWidth: primary?.naturalWidth,
                     naturalHeight: primary?.naturalHeight,
+                    outputIndex: primary?.outputIndex ?? 0,
                     panoramaProjection: primary?.panoramaProjection,
                     taskId: primary?.taskBackend === "workflow" ? undefined : primary?.taskId,
                     taskBackend: primary?.taskBackend,
@@ -246,11 +267,13 @@ export function applyCanvasImageTaskUpdate(nodes: CanvasNodeData[], nodeId: stri
                 status: NODE_STATUS_SUCCESS,
                 progress: 100,
                 storageKey: file.storageKey || "",
+                assetId: imageAssetIdAt(task, index),
                 mimeType: file.mimeType || (index === 0 ? task.mimeType : undefined),
                 bytes: file.bytes || 0,
                 naturalWidth: file.width || root.metadata?.naturalWidth,
                 naturalHeight: file.height || root.metadata?.naturalHeight,
                 taskId: task.id,
+                outputIndex: index,
                 isBatchRoot: undefined,
                 batchChildIds: undefined,
                 primaryImageId: undefined,

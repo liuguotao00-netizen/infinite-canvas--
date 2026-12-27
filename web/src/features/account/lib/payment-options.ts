@@ -8,6 +8,8 @@ export type PaymentOption = {
     name: string;
     icon?: string;
     settlementCurrency: string;
+    checkoutMode?: string;
+    closeAfterMinutes?: number;
 };
 
 /** 渠道配置与当前插件版本不匹配时为 true：需管理员重新保存配置，前端不可作为可选支付方式。 */
@@ -27,7 +29,17 @@ export function paymentOptionsFromProviders(providers: PaymentProviderOption[]):
         const settlementCurrency = provider.settlementCurrency || "CNY";
         const methods = provider.methods || [];
         if (!methods.length) {
-            return [{ key: providerId, providerId, name: provider.name, icon: provider.icon, settlementCurrency }];
+            return [
+                {
+                    key: providerId,
+                    providerId,
+                    name: provider.name,
+                    icon: provider.icon,
+                    settlementCurrency,
+                    checkoutMode: provider.checkoutMode,
+                    closeAfterMinutes: provider.closeAfterMinutes,
+                },
+            ];
         }
         return methods.map((method) => ({
             key: `${providerId}:${method.id}`,
@@ -36,6 +48,8 @@ export function paymentOptionsFromProviders(providers: PaymentProviderOption[]):
             name: method.name,
             icon: method.icon || provider.icon,
             settlementCurrency,
+            checkoutMode: provider.checkoutMode,
+            closeAfterMinutes: provider.closeAfterMinutes,
         }));
     });
 }

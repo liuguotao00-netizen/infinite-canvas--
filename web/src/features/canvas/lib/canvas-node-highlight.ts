@@ -6,6 +6,9 @@ type CanvasNodeHighlightInput = {
     isRelated: boolean;
     isFocusRelated: boolean;
     isConnectionTarget: boolean;
+    isHovered?: boolean;
+    isGroupDropTarget?: boolean;
+    baseStroke?: string;
     activeStroke: string;
     status?: string;
 };
@@ -16,8 +19,13 @@ type CanvasNodeHighlight = {
     highlightShadow: string | undefined;
 };
 
+// 描边不占布局宽度；缩放时与实时视口同步，交互只改变颜色。
+function selectionRing(stroke: string) {
+    return `0 0 0 calc(1px * var(--canvas-live-inverse-scale, 1)) ${stroke}`;
+}
+
 export function resolveCanvasNodeHighlight(input: CanvasNodeHighlightInput): CanvasNodeHighlight {
-    const { isSelected, isRelated, isFocusRelated, isConnectionTarget, activeStroke, status } = input;
+    const { isSelected, isRelated, isFocusRelated, isConnectionTarget, isHovered, activeStroke, status } = input;
     const nodeState: CanvasNodeVisualState = isFocusRelated
         ? "focus"
         : isConnectionTarget
@@ -27,11 +35,16 @@ export function resolveCanvasNodeHighlight(input: CanvasNodeHighlightInput): Can
             : isRelated
               ? "related"
               : "idle";
-    const highlightShadow = isConnectionTarget
-        ? `0 0 0 2px ${activeStroke}, 0 0 18px color-mix(in srgb, ${activeStroke} 38%, transparent)`
-        : isRelated
-          ? `0 0 0 1px ${activeStroke}`
-          : undefined;
+    let stroke = input.baseStroke;
+    if (input.isGroupDropTarget || nodeState === "target" || nodeState === "focus") {
+        stroke = activeStroke;
+    } else if (nodeState === "selected") {
+        stroke = `color-mix(in srgb, ${activeStroke} 84%, transparent)`;
+    } else if (nodeState === "related" || isHovered) {
+        stroke = `color-mix(in srgb, ${activeStroke} ${nodeState === "related" ? 46 : 28}%, transparent)`;
+    }
+    const highlightShadow = stroke ? selectionRing(stroke) : undefined;
+
     const dataState = status || (nodeState === "focus" || nodeState === "target" || nodeState === "selected" ? "active" : nodeState);
     return { nodeState, dataState, highlightShadow };
 }

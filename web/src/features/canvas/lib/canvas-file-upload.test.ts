@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "vitest";
 
-import { canvasMetadataHasBlobUrl, createImageUploadPlaceholder, interruptFileUpload, uploadPreviewClarity } from "./canvas-file-upload";
+import { canvasMetadataHasBlobUrl, createImageUploadPlaceholder, formatFileUploadStatusLabel, interruptFileUpload, uploadPreviewClarity } from "./canvas-file-upload";
 import { CanvasNodeType } from "@/shared/types/canvas";
 
 test("upload placeholder never stores a blob url", () => {
@@ -17,6 +17,13 @@ test("interrupted uploads become retryable errors", () => {
     const interrupted = interruptFileUpload(node);
     assert.equal(interrupted.metadata?.fileUpload, "error");
     assert.match(interrupted.metadata?.errorDetails || "", /中断/);
+});
+
+test("upload status label for external header", () => {
+    const node = createImageUploadPlaceholder("image-1", { name: "a.png", size: 12, type: "image/png" }, { x: 0, y: 0 }, { width: 1920, height: 1080 });
+    assert.equal(formatFileUploadStatusLabel(node), "准备中");
+    const progressing = { ...node, metadata: { ...node.metadata, fileUploadProgress: 42 } };
+    assert.equal(formatFileUploadStatusLabel(progressing), "42%");
 });
 
 test("preview clarity stays below full opacity until the node is committed", () => {

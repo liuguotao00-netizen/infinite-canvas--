@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "vitest";
 
-import { agentResumeEffectKey, attachMessageEffectKey, attachNodeEffectKey, createGenerationTaskMaterializer, createIdempotentMaterializeOutput, createMemoryGenerationTaskEffectStore, materializeEffectKey } from "./generation-task-materializer";
+import { attachMessageEffectKey, attachNodeEffectKey, materializeEffectKey } from "@/shared/lib/generation-effect-keys";
+import { createGenerationTaskMaterializer, createIdempotentMaterializeOutput, createMemoryGenerationTaskEffectStore } from "./generation-task-materializer";
 
-test("effect keys stay unique across materialize, node, message, and agent resume", () => {
+test("effect keys stay unique across materialize, node, and message", () => {
     assert.equal(materializeEffectKey("task-1", 0, "user-a"), "materialize:user-a:task-1:0");
     assert.notEqual(materializeEffectKey("task-1", 0, "user-a"), materializeEffectKey("task-1", 1, "user-a"));
     assert.notEqual(materializeEffectKey("task-1", 0, "user-a"), materializeEffectKey("task-2", 0, "user-a"));
@@ -11,8 +12,6 @@ test("effect keys stay unique across materialize, node, message, and agent resum
     assert.notEqual(attachNodeEffectKey("task-1", "node-a", 0, "user-a"), attachNodeEffectKey("task-1", "node-b", 0, "user-a"));
     assert.notEqual(attachNodeEffectKey("task-1", "node-a", 0, "user-a"), materializeEffectKey("task-1", 0, "user-a"));
     assert.equal(attachMessageEffectKey("task-1", "message-1", 1, "user-a"), "attach-message:user-a:task-1:message-1:1");
-    assert.equal(agentResumeEffectKey("task-1", "cont-1", "user-a"), "agent-resume:user-a:task-1:cont-1");
-    assert.notEqual(agentResumeEffectKey("task-1", "cont-1"), agentResumeEffectKey("task-1", "cont-2"));
 });
 
 test("claim complete is idempotent and completed materialize reuses the claim without inserting", async () => {
@@ -102,7 +101,7 @@ test("a fresh effect inserts once and the next materialize reuses the claim", as
     assert.equal(third.outputs?.[0]?.materializedAssetId, "asset-2");
 });
 
-test("resumeAgent is idempotent after the first apply", async () => {
+test("materializer completes outputs idempotently", async () => {
     const effects = createMemoryGenerationTaskEffectStore({ now: () => 8_000, leaseMs: 30_000 });
     const materializer = createGenerationTaskMaterializer({
         effects,
@@ -113,13 +112,7 @@ test("resumeAgent is idempotent after the first apply", async () => {
             },
         }),
     });
-    let resumes = 0;
     const task = { id: "task-3", status: "succeeded", outputs: [{ outputIndex: 0, mediaType: "image", materializedAssetId: "asset-3" }] };
-    await materializer.resumeAgent(task, "cont-1", async () => {
-        resumes += 1;
-    });
-    await materializer.resumeAgent(task, "cont-1", async () => {
-        resumes += 1;
-    });
-    assert.equal(resumes, 1);
+    const result = await materializer.materialize(task);
+    assert.equal(result.outputs?.[0]?.materializedAssetId, "asset-3");
 });

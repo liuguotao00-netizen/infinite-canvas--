@@ -6,6 +6,7 @@
 import { createContext, createElement, useContext, type ReactNode } from "react";
 
 import type { Asset } from "@/shared/types/asset";
+import type { CanvasAgentChangeEvent } from "@/shared/types/state-ports";
 import type { CanvasAssistantSession, CanvasConnection, CanvasNodeData, CanvasProject } from "@/shared/types/canvas";
 import type { AssetGenerationInfo } from "@/shared/lib/asset-generation";
 import type { UploadedImage } from "@/shared/media/image-storage";
@@ -68,6 +69,7 @@ export type GenerationTaskConsumePayload = {
 export type AccountSyncPort = {
     hasRemoteUserDataSyncSession(): boolean;
     saveRemoteUserDataNow(input?: string | readonly string[]): Promise<void>;
+    saveRemoteCanvasIfDirty(projectId: string): Promise<boolean>;
     subscribeRemoteUserDataReady(listener: () => void | Promise<void>): () => void;
 };
 
@@ -82,8 +84,15 @@ export type CanvasGenerationLiveProjectAdapterInput = {
     setActiveChatId?: Dispatch<SetStateAction<string | null>>;
 };
 
+type CanvasGenerationLiveProjectReadState = {
+    nodes: CanvasNodeData[];
+    connections?: CanvasConnection[];
+    chatSessions?: CanvasAssistantSession[];
+    activeChatId?: string | null;
+};
+
 export type CanvasGenerationLiveProjectAdapter = {
-    read: () => Pick<CanvasProject, "nodes" | "connections" | "chatSessions" | "activeChatId">;
+    read: () => CanvasGenerationLiveProjectReadState;
     write: (state: Pick<CanvasProject, "nodes" | "connections" | "chatSessions" | "activeChatId">) => void;
 };
 
@@ -110,7 +119,8 @@ export type CanvasRuntimePort = {
     retryPendingCanvasDeletes(): Promise<void>;
     cancelPendingCanvasDeletes(ids: string[]): Promise<void>;
     loadCanvasProjectForEditing(id: string, options?: { onLoad?: (project: CanvasProject) => void }): Promise<CanvasProject | undefined>;
-    refreshRemoteCanvasProject(id: string): Promise<unknown>;
+    refreshRemoteCanvasProject(id: string, targetRevision?: number): Promise<unknown>;
+    applyRemoteAgentCanvasChange(canvasId: string, event: CanvasAgentChangeEvent): Promise<"applied" | "skipped" | "reloaded" | "deferred" | "missing" | "stale" | undefined>;
     ensureCanvasNodeAsset(input: {
         canvasId: string;
         node: CanvasNodeData;
@@ -118,12 +128,6 @@ export type CanvasRuntimePort = {
         taskId?: string;
         signal?: AbortSignal;
     }): Promise<{ assetId: string; created?: boolean; syncPending?: boolean }>;
-    consumeGenerationTaskAgent(
-        task: RuntimeGenerationTask,
-        continuationId: string,
-        consumer: (input: { task: RuntimeGenerationTask; effectKey: string; signal?: AbortSignal }) => Promise<void> | void,
-        options?: { signal?: AbortSignal },
-    ): Promise<unknown>;
     consumeGenerationTaskNode(
         task: RuntimeGenerationTask,
         nodeId: string,
@@ -140,11 +144,10 @@ export type CanvasRuntimePort = {
     applyCanvasGenerationTaskNodeEffect(input: CanvasGenerationTaskNodeEffectInput): Promise<void>;
     canvasGenerationEffectKey(taskId: string, nodeId: string): string;
     isCanvasGenerationDurableAckError(error: unknown): boolean;
-    repairMissingCanvasAssets(projectId: string): unknown;
 };
 
 export type AssetRuntimePort = {
-    deleteAssetsWithRemoteSync(ids: string[]): Promise<void>;
+    deleteAssetsWithRemoteSync(ids: string[], options?: { purge?: boolean }): Promise<void>;
     rememberAssetsForUse(assets: Asset[]): void;
     localUnsyncedAssets(assets: Asset[]): Asset[];
     loadAssetsForUse(ids: Iterable<string>): Promise<void>;
@@ -219,6 +222,9 @@ export function hasRemoteUserDataSyncSession(): boolean {
 export function saveRemoteUserDataNow(input?: string | readonly string[]): Promise<void> {
     return getClientRuntime().session.saveRemoteUserDataNow(input);
 }
+export function saveRemoteCanvasIfDirty(projectId: string): Promise<boolean> {
+    return getClientRuntime().session.saveRemoteCanvasIfDirty(projectId);
+}
 export function subscribeRemoteUserDataReady(listener: () => void | Promise<void>): () => void {
     return getClientRuntime().session.subscribeRemoteUserDataReady(listener);
 }
@@ -241,12 +247,16 @@ export function cancelPendingCanvasDeletes(ids: string[]): Promise<void> {
 export function loadCanvasProjectForEditing(id: string, options: { onLoad?: (project: CanvasProject) => void } = {}): Promise<CanvasProject | undefined> {
     return getClientRuntime().canvas.loadCanvasProjectForEditing(id, options);
 }
-export function refreshRemoteCanvasProject(id: string): Promise<unknown> {
-    return getClientRuntime().canvas.refreshRemoteCanvasProject(id);
+export function refreshRemoteCanvasProject(id: string, targetRevision?: number): Promise<unknown> {
+    return getClientRuntime().canvas.refreshRemoteCanvasProject(id, targetRevision);
 }
 
-export function deleteAssetsWithRemoteSync(ids: string[]): Promise<void> {
-    return getClientRuntime().assets.deleteAssetsWithRemoteSync(ids);
+export function applyRemoteAgentCanvasChange(canvasId: string, event: CanvasAgentChangeEvent) {
+    return getClientRuntime().canvas.applyRemoteAgentCanvasChange(canvasId, event);
+}
+
+export function deleteAssetsWithRemoteSync(ids: string[], options?: { purge?: boolean }): Promise<void> {
+    return getClientRuntime().assets.deleteAssetsWithRemoteSync(ids, options);
 }
 export function rememberAssetsForUse(assets: Asset[]): void {
     getClientRuntime().assets.rememberAssetsForUse(assets);
@@ -285,14 +295,6 @@ export function materializeImageOutputs(input: {
 export function insertOrReturnAsset(input: { task?: RuntimeGenerationTask; output?: RuntimeGenerationOutput; effectKey?: string }): Promise<string> {
     return getClientRuntime().assets.insertOrReturnAsset(input);
 }
-export function consumeGenerationTaskAgent(
-    task: RuntimeGenerationTask,
-    continuationId: string,
-    consumer: (input: { task: RuntimeGenerationTask; effectKey: string; signal?: AbortSignal }) => Promise<void> | void,
-    options?: { signal?: AbortSignal },
-): Promise<unknown> {
-    return getClientRuntime().canvas.consumeGenerationTaskAgent(task, continuationId, consumer, options);
-}
 export function consumeGenerationTaskNode(
     task: RuntimeGenerationTask,
     nodeId: string,
@@ -322,10 +324,6 @@ export function canvasGenerationEffectKey(taskId: string, nodeId: string): strin
 export function isCanvasGenerationDurableAckError(error: unknown): boolean {
     return getClientRuntime().canvas.isCanvasGenerationDurableAckError(error);
 }
-export function repairMissingCanvasAssets(projectId: string): unknown {
-    return getClientRuntime().canvas.repairMissingCanvasAssets(projectId);
-}
-
 export function createCanvasImageTask(
     config: AiConfig & { seedIndex?: number; seedCount?: number },
     prompt: string,

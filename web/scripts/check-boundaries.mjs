@@ -1,22 +1,22 @@
 #!/usr/bin/env node
 /**
- * 前端依赖边界检查（阶段 0 增强版）。
+ * 前端依赖边界检查（零容忍硬断言版，已移除迁移期基线豁免）。
  *
  * 检查项：
  * 1. 排除 macOS AppleDouble（._*）与构建/依赖目录；
  * 2. 通过 TypeScript AST 扫描静态 import/export、动态 import()、require() 与 import("...") 类型引用；
- * 3. 禁止 axios（迁移期基线白名单只减不增）；
- * 4. 裸 fetch 仅允许 shared/api/client.ts（旧 services/api/request.ts 白名单已移除）；
+ * 3. 禁止 axios；
+ * 4. 裸 fetch 仅允许 shared/api/client.ts；
  * 5. 旧层边界：app/lib/services/components/stores 的既有依赖方向约束；
  * 6. features 边界：feature 间只允许通过对方 index.ts 公开入口，shared 不依赖 feature/store/旧层；
- * 7. 单文件 >1200 行报错（generated/测试文件豁免，迁移期基线记录现有最大行数，只减不增）；
+ * 7. 单文件 >1200 行直接报错（generated/测试文件豁免）；
  * 8. 禁止自写 IndexedDB/队列/状态机替代实现（直接 indexedDB API / 自定义 Queue/StateMachine /
  *    Promise tail 链 / Map<..., Promise> / 手写重试循环 / 手写 SSE 解析）；
- * 8.1 禁止未使用的命名导出（index 桶文件/测试/生成文件豁免）；
- * 9. 禁止新增 localforage（阶段 3 迁移到 idb，现有文件进入迁移基线）；
- * 10. 静态运行时循环依赖检测；
- * 11. --graph 输出静态运行时依赖图；--update-baseline 仅允许本地交互终端执行，
- *     且只允许清理/缩减既有基线（禁止新增或增长，CI/非交互环境拒绝更新）。
+ * 8.1 禁止未使用的命名导出与死文件（零导出且无副作用引用 / 仅被测试文件引用而无生产引用）；
+ * 9. 禁止 localforage（本地持久化统一使用 idb）；
+ * 10. 运行时循环依赖检测（静态 + 动态 import()/require() 全部运行时边）；
+ * 11. app/ 禁止深层穿透 feature 内部私有文件（仅允许 index/pages/bootstrap 公共入口）；
+ * 12. --graph 输出运行时依赖图，--report 输出 feature 依赖报告。
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -25,7 +25,6 @@ import ts from "typescript";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_SRC_ROOT = path.resolve(SCRIPT_DIR, "..", "src");
-export const DEFAULT_BASELINE_PATH = path.resolve(SCRIPT_DIR, "check-boundaries.baseline.json");
 export const LARGE_FILE_LIMIT = 1200;
 const IGNORED_DIRS = new Set([".git", "node_modules", "dist", "coverage", "build"]);
 const SOURCE_FILE = /\.(tsx?|mts|cts|jsx?|mjs|cjs)$/;
@@ -141,6 +140,14 @@ export function collectImports(file, code) {
                 push(spec, isDynamicImport ? "dynamic" : "require", line);
             }
         }
+        if (ts.isNewExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "URL" && node.arguments && node.arguments.length >= 2) {
+            const spec = literalText(node.arguments[0]);
+            const baseText = node.arguments[1].getText(sourceFile).replace(/\s+/g, "");
+            if (spec && baseText === "import.meta.url") {
+                const line = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile)).line + 1;
+                push(spec, "url", line, [], { sideEffect: true });
+            }
+        }
         ts.forEachChild(node, visit);
     };
     visit(sourceFile);
@@ -153,18 +160,32 @@ export function collectImports(file, code) {
  */
 export function collectExports(sourceFile) {
     const exports = [];
+    let hasDefaultExport = false;
+    let hasStarExport = false;
     const lineOf = (node) => sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile)).line + 1;
-    const hasExportModifier = (node) =>
-        Boolean(node.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword)) &&
-        !node.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.DefaultKeyword);
+    const hasExportKeyword = (node) => Boolean(node.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword));
+    const hasDefaultKeyword = (node) => Boolean(node.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.DefaultKeyword));
     for (const statement of sourceFile.statements) {
+        if (ts.isExportAssignment(statement)) {
+            hasDefaultExport = true;
+            continue;
+        }
         if (ts.isExportDeclaration(statement)) {
             if (statement.exportClause && ts.isNamedExports(statement.exportClause)) {
-                for (const element of statement.exportClause.elements) exports.push({ name: element.name.text, line: lineOf(element) });
+                for (const element of statement.exportClause.elements) {
+                    if (element.name.text === "default") hasDefaultExport = true;
+                    else exports.push({ name: element.name.text, line: lineOf(element) });
+                }
+            } else {
+                hasStarExport = true;
             }
             continue;
         }
-        if (!hasExportModifier(statement)) continue;
+        if (!hasExportKeyword(statement)) continue;
+        if (hasDefaultKeyword(statement)) {
+            hasDefaultExport = true;
+            continue;
+        }
         if (ts.isVariableStatement(statement)) {
             for (const declaration of statement.declarationList.declarations) {
                 if (ts.isIdentifier(declaration.name)) exports.push({ name: declaration.name.text, line: lineOf(declaration) });
@@ -173,6 +194,8 @@ export function collectExports(sourceFile) {
             exports.push({ name: statement.name.text, line: lineOf(statement) });
         }
     }
+    exports.hasDefaultExport = hasDefaultExport;
+    exports.hasStarExport = hasStarExport;
     return exports;
 }
 
@@ -221,6 +244,33 @@ export function resolveTarget(fromFile, spec, srcRoot) {
     return { rel, resolved };
 }
 
+/** 去掉源码文件扩展名，用于对规范解析后的仓库相对路径 depRel 做统一比对。 */
+function normalizeDepRel(depRel) {
+    if (!depRel) return "";
+    return depRel.replace(/\.(?:tsx?|mts|cts|jsx?|mjs|cjs)$/, "");
+}
+
+/** 判断规范解析后的 depRel 是否命中指定模块或其子路径（封堵 ../ 相对路径绕过）。 */
+function matchesDepPath(depRel, targetPrefix) {
+    const norm = normalizeDepRel(depRel);
+    if (!norm) return false;
+    const clean = targetPrefix.replace(/\/+$/, "");
+    return norm === clean || norm === `${clean}/index` || norm.startsWith(`${clean}/`);
+}
+
+/** 判断规范解析后的 depRel 是否精确指向某模块入口（含 index 入口）。 */
+function isDepModule(depRel, targetPath) {
+    const norm = normalizeDepRel(depRel);
+    if (!norm) return false;
+    const clean = targetPath.replace(/\/+$/, "");
+    return norm === clean || norm === `${clean}/index`;
+}
+
+/** 判断原始导入串 spec 是否匹配指定第三方包或其子路径。 */
+function matchesPackage(spec, pkg) {
+    return spec === pkg || spec.startsWith(`${pkg}/`);
+}
+
 function pathKind(rel) {
     if (rel.startsWith("app/")) return "app";
     if (rel.startsWith("features/")) return "features";
@@ -256,7 +306,7 @@ export const FEATURE_DEPENDENCY_MATRIX = {
     assets: ["asset-state"],
     canvas: ["assets", "asset-state", "plugins", "prompts"],
     inspiration: ["asset-state", "assets", "prompts"],
-    workbench: ["assets", "canvas", "prompts", "workflows"],
+    workbench: ["assets", "prompts", "workflows"],
     account: ["auth"],
     layout: ["account", "plugins"],
     admin: ["account", "layout", "plugins", "workflows"],
@@ -293,12 +343,7 @@ function collectNamespaceMemberUsage(sourceFile, localName) {
     return { props, escaped };
 }
 
-function featureImportTarget(entry, depRel) {
-    if (entry.spec.startsWith("@/features/")) {
-        const rest = entry.spec.slice("@/features/".length);
-        const slash = rest.indexOf("/");
-        return { name: slash >= 0 ? rest.slice(0, slash) : rest, rest: slash >= 0 ? rest.slice(slash + 1) : "" };
-    }
+function featureImportTarget(depRel) {
     if (depRel.startsWith("features/")) {
         const rest = depRel.slice("features/".length);
         const slash = rest.indexOf("/");
@@ -307,11 +352,17 @@ function featureImportTarget(entry, depRel) {
     return null;
 }
 
-function isFeatureEntry(entry, target) {
+function isFeatureEntry(target) {
     if (!target) return false;
-    if (target.rest === "") return true; // @/features/other
-    if (entry.spec === `@/features/${target.name}/index`) return true;
+    if (target.rest === "" || target.rest === "index") return true;
     return target.rest === "index.ts" || target.rest === "index.tsx";
+}
+
+/** app 层允许访问 feature 的公开入口（index / pages / bootstrap），禁止穿透其他内部私有文件。 */
+function isAppFeatureEntry(target) {
+    if (!target) return false;
+    if (isFeatureEntry(target)) return true;
+    return /^(?:pages|bootstrap)(?:\.tsx?)?$/.test(target.rest);
 }
 
 /** 检测 AST 中的裸 fetch 调用与直接 indexedDB API 使用。 */
@@ -365,33 +416,153 @@ function scanCustomRuntime(code) {
     return hits;
 }
 
-function emptyBaseline() {
-    return { version: 1, violations: {}, largeFiles: {} };
+const DOMAIN_FORBIDDEN_PACKAGES = ["react", "react-dom", "zustand", "idb"];
+const DOMAIN_FORBIDDEN_PATHS = [
+    "shared/stores",
+    "shared/lib/indexed-db-storage",
+    "shared/runtime-bridge",
+    "shared/media",
+    "shared/api/client",
+    "shared/api/user-data",
+];
+const CANVAS_DOMAIN_ALLOWED_PATHS = [
+    "features/canvas/lib",
+    "features/canvas/media/domain",
+    "features/canvas/generation/domain",
+    "features/canvas/types",
+    "features/canvas/viewport/geometry",
+];
+const APPLICATION_FORBIDDEN_PACKAGES = ["react", "react-dom", "zustand"];
+const APPLICATION_FORBIDDEN_PATHS = [
+    "features/canvas/workspace",
+    "features/canvas/stores",
+    "features/canvas/components",
+    "features/asset-state",
+    "shared/stores",
+    "shared/runtime-bridge",
+    "features/runtime",
+];
+const APPLICATION_FORBIDDEN_ADAPTER_PATHS = [
+    "shared/api/client",
+    "shared/api/user-data",
+    "shared/api/canvas-tasks",
+    "shared/media/pending-media-sync",
+];
+const LEGACY_MEDIA_HELPERS = /\b(attachCanvasNodeAsset|repairMissingCanvasAssets|prepareCanvasMediaNodeAsset|persistCanvasNodeAsset)\b/;
+const LEGACY_COMPAT_PATTERN = /\bversion\s*[!=]==?\s*1\b|\bversion\s*<=\s*1\b|\blegacy\b|\bcompat(?:ible)?\b|兼容旧|旧格式兼容/i;
+const ASSET_WRITE_METHODS = new Set(["setState", "addAsset", "updateAsset", "updateAssets", "setAssets", "removeAsset", "removeAssets", "addGenerationAsset"]);
+
+/** UI 不得直接写素材 Store（读取素材列表用于资源清理允许）。 */
+function scanUiAssetStoreWrites(sourceFile, importedAssetNames) {
+    if (!importedAssetNames.size) return 0;
+    let hits = 0;
+    const visit = (node) => {
+        if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
+            const method = node.expression.name.text;
+            if (ASSET_WRITE_METHODS.has(method)) {
+                const receiverText = node.expression.expression.getText(sourceFile);
+                if ([...importedAssetNames].some((name) => new RegExp(`\\b${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`).test(receiverText))) hits++;
+            }
+        }
+        ts.forEachChild(node, visit);
+    };
+    visit(sourceFile);
+    return hits;
 }
 
-export function loadBaseline(baselinePath) {
-    if (!baselinePath || !fs.existsSync(baselinePath)) return emptyBaseline();
-    const parsed = JSON.parse(fs.readFileSync(baselinePath, "utf8"));
-    return {
-        version: parsed.version ?? 1,
-        violations: parsed.violations && typeof parsed.violations === "object" ? parsed.violations : {},
-        largeFiles: parsed.largeFiles && typeof parsed.largeFiles === "object" ? parsed.largeFiles : {},
+function assetStoreImportNames(sourceFile, fromFile, srcRoot) {
+    const names = new Set();
+    const visit = (node) => {
+        if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
+            const { rel: depRel } = resolveTarget(fromFile, node.moduleSpecifier.text, srcRoot);
+            if (matchesDepPath(depRel, "features/asset-state")) {
+                const bindings = node.importClause?.namedBindings;
+                if (bindings && ts.isNamedImports(bindings)) {
+                    for (const element of bindings.elements) names.add(element.name.text);
+                } else if (bindings && ts.isNamespaceImport(bindings)) {
+                    names.add(bindings.name.text);
+                }
+            }
+        }
+        ts.forEachChild(node, visit);
     };
+    visit(sourceFile);
+    return names;
+}
+
+const canvasRoot = "features/canvas/";
+const canvasAdapter = /^(?:(?:viewport|interaction|connection)\/(?:browser|live)(?:[./]|$)|rendering\/browser(?:[./]|$)|(?:media|generation)\/(?:adapters|workers)\/)/;
+const pureCanvasPath = /^(?:editor\/|(?:interaction|connection|viewport)\/|(?:media|generation)\/(?:domain|application)\/|lib\/(?:canvas-(?:wheel-intent|selection|spatial-index|history|change-origin|operations|leafer-viewport|connection-tilt)|node-resize-geometry|generation-contract)\.)/;
+const removedPath = /(?:^|\/)(?:use-canvas-viewport-transition|canvas-live-viewport|canvas-node-prompt-config|use-canvas-media-tools|canvas-connection-hit-test|canvas-video-audio-extract|canvas-audio-trim)(?:\.[cm]?[jt]sx?)?$/;
+const browserNames = new Set(["window", "navigator", "localStorage", "sessionStorage", "indexedDB", "requestAnimationFrame", "cancelAnimationFrame", "matchMedia", "fetch", "XMLHttpRequest", "EventSource", "WebSocket", "Image", "Audio", "AudioContext", "Worker", "SharedWorker", "FileReader", "MutationObserver", "ResizeObserver", "DOMParser", "OffscreenCanvas", "getComputedStyle", "HTMLElement", "Element", "Document", "HTMLCanvasElement", "HTMLVideoElement", "HTMLImageElement", "PointerEvent", "WheelEvent", "MouseEvent"]);
+
+/** 仅检查画布业务内核和装配方向；现有 lib 中的非纯模块不凭目录一概判为纯函数。 */
+function checkCanvasArchitecture(rel, source, imports, report) {
+    if (!rel.startsWith(canvasRoot) || /\.(test|spec)\./.test(rel)) return;
+    const file = rel.slice(canvasRoot.length);
+    const pure = pureCanvasPath.test(file) && !canvasAdapter.test(file);
+    const ui = /^(?:workspace|components|hooks)\//.test(file);
+    const root = /^(?:workspace\/\[id\]\/(?:hooks\/use-canvas-editor\.ts|canvas-client-page\.tsx)|workspace\/shared-canvas-page\.tsx)$/.test(file);
+    const fail = (kind, detail) => report(kind, rel, detail, `${rel}: ${kind}，请通过项目组合根和注入端口访问 ${detail}`);
+    if (removedPath.test(file)) fail("canvas-removed-path", file);
+    for (const { spec, depRel, typeOnly } of imports) {
+        const dep = depRel || spec;
+        const local = dep.startsWith(canvasRoot) ? dep.slice(canvasRoot.length) : "";
+        if (removedPath.test(local) || /^mediabunny(?:\/|$)/.test(spec)) fail("canvas-removed-path", spec);
+        const codec = /^(?:@ffmpeg\/|ffmpeg(?:[./]|$)|onnxruntime-web\b|demucs-web\b)|(?:^|[./?&-])(?:ffmpeg|workers?|sharedworker)(?:[./?&-]|$)/i.test(dep) || /[?&](?:worker|sharedworker)\b/i.test(spec);
+        if (ui && (codec || (!root && /^media\/adapters\//.test(local)))) fail("canvas-ui-adapter", spec);
+        if (!pure) continue;
+        const external = /^(?:react(?:-dom)?|zustand|antd|idb|axios|ky|node-fetch|file-saver|@tanstack\/react-query|@leafer-ui\/[^/]+|leafer-ui)(?:\/|$)/.test(spec);
+        const upper = /^(?:app|stores|hooks|components)\/|(?:^|\/)(?:components|workspace|hooks|stores?|ui|adapters?|workers?|rendering)(?:[./]|$)|^shared\/(?:runtime-bridge|media|api|auth)(?:[./]|$)|^shared\/lib\/(?:indexed-db-storage|idb-store|scoped-idb-store)/.test(dep);
+        const service = /^services\//.test(local) && !(typeOnly && local.replace(/\.ts$/, "") === "services/canvas-document-commands");
+        const otherFeature = dep.startsWith("features/") && (!local || /^index(?:\.|$)/.test(local));
+        const reverse = /\/domain\//.test(file) && /^(?:editor|[^/]+\/application)\//.test(local);
+        const dto = typeOnly && file === "lib/canvas-operations.ts" && dep.replace(/\.ts$/, "") === "shared/api/user-data";
+        if (external || (upper && !dto) || codec || service || otherFeature || reverse || canvasAdapter.test(local) || /\.(?:tsx|jsx|css|scss)$/.test(dep)) fail("canvas-core-dependency", spec);
+    }
+    const visit = (node) => {
+        const parent = node.parent;
+        if (pure && ts.isIdentifier(node) && (browserNames.has(node.text) || node.text === "document")) {
+            if (ts.isTypeReferenceNode(parent) && ts.findAncestor(parent, (scope) => scope.typeParameters?.some((param) => param.name.text === node.text))) return;
+            const member = ts.isPropertyAccessExpression(parent) && parent.name === node;
+            const name = parent.name === node && !ts.isShorthandPropertyAssignment(parent);
+            // EditorDocument 是注入的文档端口，document.read/commit 不等于浏览器 document。
+            const port = node.text === "document" && ts.isPropertyAccessExpression(parent) && parent.expression === node && ["read", "commit"].includes(parent.name.text);
+            if (member ? ["globalThis", "self"].includes(parent.expression.getText(source)) : !name && !port && node.text !== "document") fail("canvas-core-browser", node.text);
+            if (node.text === "document" && !member && !name && !port && (ts.isPropertyAccessExpression(parent) || ts.isElementAccessExpression(parent) || ts.isTypeOfExpression(parent))) fail("canvas-core-browser", node.text);
+        }
+        if (pure && ts.isElementAccessExpression(node) && ["globalThis", "self"].includes(node.expression.getText(source))) {
+            const key = literalText(node.argumentExpression);
+            if (browserNames.has(key) || key === "document") fail("canvas-core-browser", key);
+        }
+        if (pure && (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node) || ts.isJsxFragment(node))) fail("canvas-core-browser", "JSX");
+        if (ui && ts.isNewExpression(node)) {
+            const name = node.expression.getText(source).split(".").pop();
+            if (["Worker", "SharedWorker", "FFmpeg"].includes(name)) fail("canvas-ui-adapter", name);
+            if ((!root && name === "CanvasEditor") || (name === "ViewportController" && file !== "workspace/components/mfncanvas.tsx")) fail("canvas-session-owner", name);
+        }
+        if (ui && (ts.isFunctionDeclaration(node) || ts.isVariableDeclaration(node) || ts.isMethodDeclaration(node) || ts.isCallExpression(node))) {
+            const name = (ts.isCallExpression(node) ? node.expression : node.name)?.getText(source);
+            if (["buildNodeConfig", "useCanvasViewportTransition", "getConnectionDropTarget"].includes(name) ||
+                (/use-canvas-(?:interactions|selection-controller)\.ts$/.test(file) && ["reasonFor", "connectNodes", "handleConnectStart", "createConnectedNode"].includes(name))) fail("canvas-duplicate-implementation", name);
+        }
+        ts.forEachChild(node, visit);
+    };
+    if (pure || ui) visit(source);
 }
 
 /**
  * 执行边界分析并返回完整结果，不直接退出进程，便于测试复用。
- * @param {{srcRoot?: string, baselinePath?: string}} options
+ * @param {{srcRoot?: string}} options
  */
 export function analyzeProject(options = {}) {
     const srcRoot = options.srcRoot || DEFAULT_SRC_ROOT;
-    const baselinePath = options.baselinePath || DEFAULT_BASELINE_PATH;
-    const baseline = loadBaseline(baselinePath);
     const files = walkSourceFiles(srcRoot);
 
     const violations = [];
     const largeFiles = {};
-    const staticGraph = new Map();
+    const runtimeGraph = new Map();
+    const runtimeEdgeKinds = new Map();
     const graphEdges = [];
     const violationCounts = new Map();
     const violationMeta = new Map();
@@ -401,6 +572,9 @@ export function analyzeProject(options = {}) {
     const starExportEdges = new Map();
     const namedReexportEdges = new Map();
     const featureEdges = new Map();
+    const prodReferrersByRel = new Map();
+    const testReferrersByRel = new Map();
+    const sideEffectTargets = new Set();
 
     const addViolation = (kind, rel, detail, message) => {
         const key = `${kind}|${rel}|${detail}`;
@@ -409,10 +583,19 @@ export function analyzeProject(options = {}) {
         if (!violationMeta.has(key)) violationMeta.set(key, message);
     };
 
+    // 唯一共享 UI 目录为 src/shared/components/ui/，禁止重新建立或保留旧 src/shared/ui/ 目录。
+    if (fs.existsSync(path.join(srcRoot, "shared", "ui"))) {
+        addViolation("no-legacy-shared-ui", "shared/ui", "directory", "shared/ui: 禁止存在 src/shared/ui/ 目录，共享 UI 原语统一位于 src/shared/components/ui/");
+    }
+
     for (const file of files) {
         const rel = toPosix(path.relative(srcRoot, file));
+        if (rel.startsWith("shared/ui/")) {
+            addViolation("no-legacy-shared-ui", rel, "file", `${rel}: 禁止在 src/shared/ui/ 下存放源码，请统一使用 src/shared/components/ui/`);
+        }
         const code = fs.readFileSync(file, "utf8");
         const kind = pathKind(rel);
+        const isTestFile = /\.(test|spec)\.[^./]+$/.test(rel);
         const { sourceFile, imports } = collectImports(file, code);
         const deps = new Set();
         const namespaceImports = [];
@@ -421,11 +604,12 @@ export function analyzeProject(options = {}) {
             const { spec } = entry;
             const target = resolveTarget(file, spec, srcRoot);
             const depRel = target.rel;
+            entry.depRel = depRel;
             const targetKind = depRel ? pathKind(depRel) : "";
-            const targetsApp = spec.startsWith("@/app/") || targetKind === "app" || depRel.startsWith("app/");
-            const targetsStores = spec.startsWith("@/stores/") || targetKind === "stores";
-            const targetsComponents = spec.startsWith("@/components/") || targetKind === "components";
-            const targetsFeatures = spec.startsWith("@/features/") || targetKind === "features";
+            const targetsApp = targetKind === "app";
+            const targetsStores = targetKind === "stores";
+            const targetsComponents = targetKind === "components";
+            const targetsFeatures = targetKind === "features";
             const targetsLegacyLayer = targetKind === "lib" || targetKind === "services" || targetKind === "components";
 
             // 第三方依赖禁令：axios 与 localforage 通过迁移期基线只减不增（阶段 3 清零）。
@@ -440,7 +624,22 @@ export function analyzeProject(options = {}) {
                 continue;
             }
 
-            const isRuntimeTarget = spec === "@/features/runtime" || spec.startsWith("@/features/runtime/") || depRel === "features/runtime.ts" || depRel === "features/runtime/index.ts" || depRel.startsWith("features/runtime/");
+            if (isTestFile) {
+                let refs = testReferrersByRel.get(depRel);
+                if (!refs) testReferrersByRel.set(depRel, (refs = new Set()));
+                refs.add(rel);
+            } else {
+                let refs = prodReferrersByRel.get(depRel);
+                if (!refs) prodReferrersByRel.set(depRel, (refs = new Set()));
+                refs.add(rel);
+                if (entry.sideEffect) sideEffectTargets.add(depRel);
+            }
+
+            if (matchesDepPath(depRel, "shared/ui")) {
+                addViolation("no-legacy-shared-ui", rel, spec, `${rel}: 禁止引用已移除的 src/shared/ui/（${spec}），请改用 @/shared/components/ui/`);
+            }
+
+            const isRuntimeTarget = matchesDepPath(depRel, "features/runtime");
             if (isRuntimeTarget && !rel.startsWith("app/") && !rel.startsWith("features/runtime/")) {
                 addViolation("runtime-reverse-import", rel, spec, `${rel}: 禁止 feature/业务层反向依赖运行的组合根（${spec}），请通过 shared 具名运行时端口调用`);
             }
@@ -505,10 +704,17 @@ export function analyzeProject(options = {}) {
                 }
                 if (targetsFeatures) {
                     const own = featureName(rel);
-                    const targetFeature = featureImportTarget(entry, depRel);
-                    if (targetFeature && targetFeature.name !== own && !isFeatureEntry(entry, targetFeature)) {
+                    const targetFeature = featureImportTarget(depRel);
+                    if (targetFeature && targetFeature.name !== own && !isFeatureEntry(targetFeature)) {
                         addViolation("feature-boundary", rel, `${spec}:deep`, `${rel}: feature 间禁止深层引用（${spec}），只能通过 @/features/${targetFeature.name}/index 公开入口`);
                     }
+                }
+            }
+
+            if (kind === "app" && !isTestFile && targetsFeatures) {
+                const targetFeature = featureImportTarget(depRel);
+                if (targetFeature && !isAppFeatureEntry(targetFeature)) {
+                    addViolation("app-feature-boundary", rel, `${spec}:deep`, `${rel}: app 层禁止深层穿透 feature 内部私有文件（${spec}），请改走 @/features/${targetFeature.name}/{index,pages,bootstrap} 公共入口`);
                 }
             }
 
@@ -521,10 +727,14 @@ export function analyzeProject(options = {}) {
                 }
             }
 
-            // 静态运行时依赖图与循环检测只纳入静态 import/export；动态加载不形成静态模块环。
-            if (entry.kind === "static" && target.resolved && /\.(tsx?|mts|cts|jsx?|mjs|cjs)$/.test(target.resolved)) {
+            // 运行时依赖图与循环检测纳入静态 import/export 与动态 import()/require() 全部运行时边。
+            if ((entry.kind === "static" || entry.kind === "dynamic" || entry.kind === "require") && target.resolved && /\.(tsx?|mts|cts|jsx?|mjs|cjs)$/.test(target.resolved)) {
                 const depAbs = path.resolve(target.resolved);
                 deps.add(depAbs);
+                const edgeKey = `${file}->${depAbs}`;
+                if (runtimeEdgeKinds.get(edgeKey) !== "static") {
+                    runtimeEdgeKinds.set(edgeKey, entry.kind === "static" ? "static" : "dynamic");
+                }
                 graphEdges.push(`${rel} -> ${toPosix(path.relative(srcRoot, depAbs))}`);
             }
         }
@@ -538,8 +748,9 @@ export function analyzeProject(options = {}) {
             if (!names) importedNamesByRel.set(depRel, (names = new Set()));
             for (const prop of props) names.add(prop);
         }
-        staticGraph.set(file, deps);
+        runtimeGraph.set(file, deps);
 
+        checkCanvasArchitecture(rel, sourceFile, imports, addViolation);
         const usages = scanAstUsages(sourceFile);
         if (usages.bareFetch > 0 && !BARE_FETCH_ALLOWED.has(rel)) {
             for (let i = 0; i < usages.bareFetch; i++) {
@@ -557,6 +768,141 @@ export function analyzeProject(options = {}) {
         for (const kind of scanHandwrittenRuntime(code)) {
             addViolation("no-custom-runtime", rel, kind, `${rel}: 禁止手写队列/重试/SSE 替代实现（${kind}），请使用 p-queue / p-retry / eventsource-parser`);
         }
+        // 终态架构分层门禁：domain → application → ports ← adapters ← runtime 装配。
+        const stripped = stripComments(code);
+        const isCanvasDomain = rel.startsWith("features/canvas/lib/");
+        const isCanvasInfrastructureAdapter = rel.startsWith("features/canvas/services/api/")
+            || rel.startsWith("features/canvas/services/adapters/")
+            || [
+                "features/canvas/services/canvas-realtime-client.ts",
+                "features/canvas/services/canvas-realtime.ts",
+                "features/canvas/services/canvas-image-layer-compositor.ts",
+                "features/canvas/services/canvas-image-rotation.ts",
+                "features/canvas/services/canvas-missing-resources.ts",
+                "features/canvas/services/generation/generation-task-output-assets.ts",
+            ].includes(rel);
+        const isCanvasApplication = rel.startsWith("features/canvas/services/") && !isCanvasInfrastructureAdapter;
+        const isCanvasUi = rel.startsWith("features/canvas/workspace/") || rel.startsWith("features/canvas/components/");
+        const isMediaAssetService = rel === "features/canvas/services/canvas-media-assets.ts";
+        const isCollabLayer = rel === "features/canvas/workspace/components/canvas-collaboration-layer.tsx";
+        const isDragHook = rel === "features/canvas/workspace/[id]/hooks/use-canvas-selection-controller.ts";
+        for (const entry of imports) {
+            const { spec, depRel } = entry;
+            if (isCanvasDomain && !entry.typeOnly) {
+                const forbiddenPkg = DOMAIN_FORBIDDEN_PACKAGES.some((pkg) => matchesPackage(spec, pkg));
+                const forbiddenPath = DOMAIN_FORBIDDEN_PATHS.some((prefix) => matchesDepPath(depRel, prefix));
+                const forbiddenFeature = Boolean(depRel) && depRel.startsWith("features/") && !CANVAS_DOMAIN_ALLOWED_PATHS.some((prefix) => matchesDepPath(depRel, prefix));
+                if (forbiddenPkg || forbiddenPath || forbiddenFeature) {
+                    addViolation("domain-boundary", rel, spec, `${rel}: domain 纯领域层禁止运行时依赖 UI/Store/网络/存储（${spec}）`);
+                }
+            }
+            if (isCanvasApplication && !entry.typeOnly && !/\.test\./.test(rel)) {
+                const forbiddenAppPkg = APPLICATION_FORBIDDEN_PACKAGES.some((pkg) => matchesPackage(spec, pkg));
+                const forbiddenAppPath = isDepModule(depRel, "features/canvas") || APPLICATION_FORBIDDEN_PATHS.some((prefix) => matchesDepPath(depRel, prefix));
+                if (forbiddenAppPkg || forbiddenAppPath) {
+                    addViolation("application-boundary", rel, spec, `${rel}: application 用例层禁止依赖 UI/Store/素材 Store/组合根（${spec}）`);
+                }
+                if (APPLICATION_FORBIDDEN_ADAPTER_PATHS.some((prefix) => matchesDepPath(depRel, prefix))) {
+                    addViolation("application-adapter-boundary", rel, spec, `${rel}: application 用例层禁止直接导入 HTTP/媒体适配器（${spec}），请通过端口注入`);
+                }
+            }
+            if (
+                isMediaAssetService
+                && (
+                    matchesDepPath(depRel, "features/canvas/services/sync")
+                    || matchesDepPath(depRel, "shared/api")
+                    || matchesDepPath(depRel, "shared/media")
+                    || matchesDepPath(depRel, "shared/runtime-bridge")
+                    || depRel.includes("user-data-sync")
+                    || depRel.includes("canvas-edit-leases")
+                    || depRel.includes("canvas-mutation-batches")
+                    || depRel.includes("canvas-document-commands")
+                    || depRel.includes("runtime-bridge")
+                )
+            ) {
+                addViolation("media-service-boundary", rel, spec, `${rel}: 本地媒体绑定服务禁止反向依赖同步/网络/传输层（${spec}）`);
+            }
+            if (
+                isCollabLayer
+                && (
+                    isDepModule(depRel, "features/canvas")
+                    || matchesDepPath(depRel, "features/canvas/stores")
+                    || matchesDepPath(depRel, "shared/lib/indexed-db-storage")
+                    || matchesDepPath(depRel, "features/runtime")
+                    || depRel.includes("user-data-sync")
+                    || depRel.includes("canvas-document-commands")
+                    || depRel.includes("runtime-bridge")
+                )
+            ) {
+                addViolation("collab-layer-boundary", rel, spec, `${rel}: 协作层只处理临时在线/光标/拖动预览，禁止直接落盘或重建文档（${spec}）`);
+            }
+            if (
+                isDragHook
+                && (
+                    matchesDepPath(depRel, "shared/lib/indexed-db-storage")
+                    || matchesDepPath(depRel, "features/canvas/stores")
+                    || matchesDepPath(depRel, "features/canvas/services/sync")
+                    || depRel.includes("canvas-document-commands")
+                    || depRel.includes("runtime-bridge")
+                )
+            ) {
+                addViolation("drag-preview-boundary", rel, spec, `${rel}: 拖动预览阶段禁止直接落盘/写文档（${spec}）`);
+            }
+        }
+        if (isCanvasUi) {
+            const writes = scanUiAssetStoreWrites(sourceFile, assetStoreImportNames(sourceFile, file, srcRoot));
+            for (let i = 0; i < writes; i++) {
+                addViolation("ui-asset-write", rel, "asset-store-write", `${rel}: UI 禁止直接写素材 Store 或散写资产绑定，请走文档写入边界与 CanvasMediaAssetService`);
+            }
+            for (const entry of imports) {
+                if (!entry.typeOnly && matchesDepPath(entry.depRel, "shared/api/client")) {
+                    addViolation("ui-api-boundary", rel, entry.spec, `${rel}: UI 禁止直接调用共享 HTTP 客户端，请通过应用命令/具名适配器端口`);
+                }
+            }
+        }
+        if (!/\.test\./.test(rel) && LEGACY_MEDIA_HELPERS.test(stripped)) {
+            addViolation("legacy-media-helper", rel, "helper", `${rel}: 已硬切移除旧媒体绑定/修复 helper，请使用文档写入边界与 CanvasMediaAssetService`);
+        }
+        if (!/\.test\./.test(rel) && /features\/canvas\/services\/(sync\/mutations|user-data-sync|user-data-sync-canvas|user-data-sync-pipeline)\.ts$/.test(rel) && LEGACY_COMPAT_PATTERN.test(stripped)) {
+            addViolation("legacy-compat", rel, "compat", `${rel}: 禁止保留旧摘要/旧 journal 版本兼容分支`);
+        }
+        if (/\bthin-scrollbar\b/.test(stripped)) {
+            addViolation("legacy-compat", rel, "thin-scrollbar", `${rel}: .thin-scrollbar 样式已移除，请依赖全局滚动条或显式使用 [scrollbar-gutter:stable]`);
+        }
+        if ((rel === "shared/api/user-data.ts" || rel === "features/canvas/services/canvas-edit-leases.ts") && (/type CanvasEditProof = \{[^}]*\bfield\b/.test(stripped) || /\bfield\s*:\s*(?:[A-Za-z_$][\w$]*|["'][\w.-]+["'])/.test(stripped))) {
+            addViolation("field-lease", rel, "field", `${rel}: 租约按节点唯一，禁止字段级 field 维度`);
+        }
+        if (rel.endsWith("workspace/agent/server-events.ts") && /case\s+["']tool_completed["'][\s\S]{0,320}waiting_approval[\s\S]{0,200}status\s*:\s*["']waiting["']/.test(stripped)) {
+            addViolation("legacy-event", rel, "tool_completed-waiting", `${rel}: 禁止旧 tool_completed + waiting_approval 兼容归约`);
+        }
+        if (isDragHook && /\bupdateProject\s*\(/.test(stripped)) {
+            addViolation("drag-preview-boundary", rel, "updateProject", `${rel}: 拖动过程禁止写文档 Store`);
+        }
+        if (!/\.test\./.test(rel) && rel.startsWith("features/canvas/") && /\badditive\b/.test(stripped)) {
+            addViolation("selection-additive", rel, "additive", `${rel}: 已硬切移除 SelectionBox.additive，请使用 strategy + hitMode`);
+        }
+        if (!/\.test\./.test(rel) && (rel.startsWith("features/canvas/workspace/") || rel === "shared/types/canvas.ts") && /\bmouseWorld\b/.test(stripped)) {
+            addViolation("legacy-draft-state", rel, "mouseWorld", `${rel}: 连线创建草稿禁止保留 mouseWorld React 高频状态`);
+        }
+        if (!/\.test\./.test(rel) && rel === "features/canvas/workspace/components/mfncanvas.tsx" && /\bapplyViewportToDom\b/.test(stripped)) {
+            addViolation("interaction-hardcut", rel, "viewport-grid-dual-track", `${rel}: 禁止保留自建网格/视口双轨同步`);
+        }
+        if (!/\.test\./.test(rel) && rel === "features/canvas/workspace/components/canvas-node.tsx" && /addEventListener\(\s*["']mousemove["']/.test(stripped)) {
+            addViolation("interaction-hardcut", rel, "resize-window-listener", `${rel}: 节点 resize 禁止使用 window mousemove 管理`);
+        }
+        if (!/\.test\./.test(rel) && rel.startsWith("features/canvas/") && /\b(focusAnimationRef|getAgentNodesBounds|viewportAnimationRef)\b/.test(stripped)) {
+            addViolation("interaction-hardcut", rel, "legacy-viewport-focus", `${rel}: 已硬切移除旧 focusAnimationRef/getAgentNodesBounds/重复视口动画实现`);
+        }
+        if (!/\.test\./.test(rel) && /canvasEditLeases\.input\s*\(/.test(stripped) && !/workspace\/\[id\]\/hooks\/(use-canvas-node-actions|use-canvas-history)\.ts$/.test(rel)) {
+            addViolation("lease-input-source", rel, "input", `${rel}: 只有真实用户文本输入/文本撤销重做入口可申请作者文本租约`);
+        }
+        if (/features\/canvas\/services\/(sync|user-data-sync|canvas-document-commands|canvas-edit-leases)/.test(rel) && !rel.endsWith("services/sync/session.ts") && /\bnew\s+PQueue\s*\(/.test(stripped)) {
+            addViolation("second-sync-queue", rel, "PQueue", `${rel}: 画布同步只允许唯一会话队列，禁止第二同步队列`);
+        }
+        if ((isCanvasDomain || isCanvasApplication) && /\bfrom\s+["']zustand["']/.test(code)) {
+            addViolation("shadow-document-store", rel, "zustand", `${rel}: domain/application 禁止建立影子文档 Store`);
+        }
+
         exportsByRel.set(rel, collectExports(sourceFile));
 
         const lineCount = code.split(/\r\n|\r|\n/).length;
@@ -579,7 +925,12 @@ export function analyzeProject(options = {}) {
         const { imports } = collectImports(externalFile, code);
         for (const entry of imports) {
             const { rel: depRel } = resolveTarget(externalFile, entry.spec, srcRoot);
-            if (!depRel || entry.sideEffect || entry.starExport || entry.namespaceLocal) continue;
+            if (!depRel) continue;
+            let refs = prodReferrersByRel.get(depRel);
+            if (!refs) prodReferrersByRel.set(depRel, (refs = new Set()));
+            refs.add(`external:${toPosix(path.relative(projectRoot, externalFile))}`);
+            if (entry.sideEffect) sideEffectTargets.add(depRel);
+            if (entry.sideEffect || entry.starExport || entry.namespaceLocal) continue;
             for (const name of entry.names || []) {
                 if (name === "*") continue;
                 let names = importedNamesByRel.get(depRel);
@@ -623,6 +974,27 @@ export function analyzeProject(options = {}) {
             for (const edge of edges) {
                 if (allUsed || ownUsed.has(edge.exported)) markUsed(edge.depRel, edge.imported);
             }
+        }
+    }
+
+    // 死文件检测：拦截零导出（无副作用/URL 引用）文件，以及仅被测试文件引用而无任何生产引用的死文件。
+    const deadFileExempt = (rel) =>
+        /\.generated\./.test(rel)
+        || /\.(test|spec)\.[^./]+$/.test(rel)
+        || /(?:^|\/)test\//.test(rel)
+        || /(?:-test-fixture|-test-helpers|\.fixture)\.[^./]+$/.test(rel)
+        || rel === "app/main.tsx";
+    for (const [rel, exports] of exportsByRel.entries()) {
+        if (deadFileExempt(rel)) continue;
+        const hasAnyExport = exports.length > 0 || exports.hasDefaultExport || exports.hasStarExport;
+        const prodRefCount = prodReferrersByRel.get(rel)?.size || 0;
+        const testRefCount = testReferrersByRel.get(rel)?.size || 0;
+        if (!hasAnyExport && !sideEffectTargets.has(rel)) {
+            addViolation("dead-file", rel, "no-exports", `${rel}: 死文件（无任何导出且未被副作用/URL 导入），请删除或显式导出`);
+            continue;
+        }
+        if (testRefCount > 0 && prodRefCount === 0) {
+            addViolation("dead-file", rel, "test-only", `${rel}: 死文件（仅被测试文件引用而无任何生产代码引用），请删除或接入生产路径`);
         }
     }
 
@@ -677,22 +1049,34 @@ export function analyzeProject(options = {}) {
         if ((fColors.get(node) || 0) === 0) visitFeature(node);
     }
 
-    // 静态运行时循环检测（三色 DFS）。
+    // 运行时循环检测（三色 DFS，覆盖静态 import/export 与动态 import()/require() 全部运行时边）。
     const colors = new Map();
     const stack = [];
     const reportedCycles = new Set();
     const visit = (node) => {
         colors.set(node, 1);
         stack.push(node);
-        for (const dep of staticGraph.get(node) || []) {
+        for (const dep of runtimeGraph.get(node) || []) {
             const state = colors.get(dep) || 0;
             if (state === 0) visit(dep);
             else if (state === 1) {
-                const cycle = stack.slice(stack.indexOf(dep)).concat(dep).map((item) => toPosix(path.relative(srcRoot, item)));
+                const cycleNodes = stack.slice(stack.indexOf(dep)).concat(dep);
+                let hasDynamicEdge = false;
+                for (let i = 0; i < cycleNodes.length - 1; i++) {
+                    if (runtimeEdgeKinds.get(`${cycleNodes[i]}->${cycleNodes[i + 1]}`) === "dynamic") {
+                        hasDynamicEdge = true;
+                        break;
+                    }
+                }
+                const cycle = cycleNodes.map((item) => toPosix(path.relative(srcRoot, item)));
                 const key = cycle.join(" -> ");
                 if (!reportedCycles.has(key)) {
                     reportedCycles.add(key);
-                    addViolation("static-cycle", cycle[0], key, `静态循环依赖: ${key}`);
+                    if (hasDynamicEdge) {
+                        addViolation("runtime-cycle", cycle[0], key, `运行时循环依赖（含动态 import）: ${key}`);
+                    } else {
+                        addViolation("static-cycle", cycle[0], key, `静态循环依赖: ${key}`);
+                    }
                 }
             }
         }
@@ -703,47 +1087,24 @@ export function analyzeProject(options = {}) {
         if ((colors.get(file) || 0) === 0) visit(file);
     }
 
-    // 对比迁移期基线：当前数量/行数不得超过基线，基线只减不增。
+    // 零容忍硬断言：任何边界违规或超长文件均直接报错，不再允许基线豁免。
     const errors = [];
-    const staleBaseline = [];
     for (const [key, count] of [...violationCounts.entries()].sort(([a], [b]) => a.localeCompare(b))) {
-        const allowed = Number(baseline.violations[key] || 0);
-        if (count > allowed) {
-            errors.push(`${violationMeta.get(key)}（${key}，当前 ${count} 次，基线允许 ${allowed} 次）`);
-        }
-    }
-    for (const key of Object.keys(baseline.violations || {})) {
-        if (!violationCounts.has(key)) staleBaseline.push(`违规基线项已清零，可删除：${key}`);
+        errors.push(`${violationMeta.get(key)}（${key}，当前 ${count} 次）`);
     }
     for (const [rel, lines] of Object.entries(largeFiles).sort(([a], [b]) => a.localeCompare(b))) {
-        const allowed = Number(baseline.largeFiles?.[rel] || LARGE_FILE_LIMIT);
-        if (lines > allowed) {
-            const suffix = allowed > LARGE_FILE_LIMIT ? `（基线允许上限 ${allowed}，只减不增）` : "";
-            errors.push(`${rel}: 单文件 ${lines} 行超过阈值 ${LARGE_FILE_LIMIT}${suffix}`);
-        }
+        errors.push(`${rel}: 单文件 ${lines} 行超过阈值 ${LARGE_FILE_LIMIT}`);
     }
-    for (const rel of Object.keys(baseline.largeFiles || {})) {
-        if (!(rel in largeFiles)) staleBaseline.push(`大文件基线项已降到阈值内或删除，可清理：${rel}`);
-    }
-
-    const currentBaseline = {
-        version: 1,
-        violations: Object.fromEntries([...violationCounts.entries()].sort(([a], [b]) => a.localeCompare(b))),
-        largeFiles: Object.fromEntries(Object.entries(largeFiles).sort(([a], [b]) => a.localeCompare(b))),
-    };
 
     return {
         srcRoot,
-        baselinePath,
         files,
         fileCount: files.length,
         violations,
         violationCounts,
         largeFiles,
         errors,
-        staleBaseline,
         graphEdges: graphEdges.sort(),
-        currentBaseline,
         cycleCount: reportedCycles.size,
         featureEdges: Object.fromEntries([...featureEdges.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([from, targets]) => [from, [...targets].sort()])),
         featureCycleCount: featureCycles.size,
@@ -751,135 +1112,11 @@ export function analyzeProject(options = {}) {
     };
 }
 
-export function writeBaseline(baselinePath, baseline) {
-    fs.writeFileSync(baselinePath, `${JSON.stringify(baseline, null, 2)}\n`);
-}
-
-const CI_TRUTHY = (value) => Boolean(value) && value !== "0" && value.toLowerCase() !== "false";
-
-/** CI 或非交互终端禁止自动更新基线，避免在流水线/无人值守环境放宽门禁。 */
-export function describeNonInteractiveMode(env = process.env, isTTY = Boolean(process.stdin && process.stdin.isTTY)) {
-    if (CI_TRUTHY(env.CI)) return "检测到 CI 环境";
-    if (!isTTY) return "当前为非交互终端";
-    return "";
-}
-
-/**
- * 规划基线更新：只允许保持不变或缩减（删除/降低），禁止新增任何违规/大文件基线项或使违规数/行数增长。
- * 返回 { errors, baseline, removed, shrunk }；errors 非空时调用方不得写入基线。
- */
-export function planBaselineUpdate(currentBaseline, baseline) {
-    const errors = [];
-    const removed = [];
-    const shrunk = [];
-    const nextViolations = {};
-    const nextLargeFiles = {};
-    const currentViolations = currentBaseline?.violations || {};
-    const currentLargeFiles = currentBaseline?.largeFiles || {};
-    const baseViolations = baseline?.violations || {};
-    const baseLargeFiles = baseline?.largeFiles || {};
-
-    for (const [key, countValue] of Object.entries(currentViolations).sort(([a], [b]) => a.localeCompare(b))) {
-        const count = Number(countValue);
-        const hasBase = Object.prototype.hasOwnProperty.call(baseViolations, key);
-        const allowed = Number(baseViolations[key] || 0);
-        if (!hasBase) {
-            errors.push(`禁止新增违规基线项：${key}（当前 ${count} 次，基线中不存在）`);
-            continue;
-        }
-        if (count > allowed) {
-            errors.push(`禁止基线违规次数增长：${key}（基线允许 ${allowed} 次，当前 ${count} 次）`);
-            continue;
-        }
-        nextViolations[key] = count;
-        if (count < allowed) shrunk.push(`${key}: ${allowed} -> ${count}`);
-    }
-    for (const key of Object.keys(baseViolations).sort((a, b) => a.localeCompare(b))) {
-        if (!Object.prototype.hasOwnProperty.call(currentViolations, key)) removed.push(`违规基线项已清零，移除：${key}`);
-    }
-
-    for (const [rel, linesValue] of Object.entries(currentLargeFiles).sort(([a], [b]) => a.localeCompare(b))) {
-        const lines = Number(linesValue);
-        const hasBase = Object.prototype.hasOwnProperty.call(baseLargeFiles, rel);
-        const allowed = Number(baseLargeFiles[rel] || 0);
-        if (!hasBase) {
-            errors.push(`禁止新增大文件基线项：${rel}（当前 ${lines} 行，基线中不存在）`);
-            continue;
-        }
-        if (lines > allowed) {
-            errors.push(`禁止大文件基线行数增长：${rel}（基线允许 ${allowed} 行，当前 ${lines} 行）`);
-            continue;
-        }
-        nextLargeFiles[rel] = lines;
-        if (lines < allowed) shrunk.push(`${rel}: ${allowed} -> ${lines}`);
-    }
-    for (const rel of Object.keys(baseLargeFiles).sort((a, b) => a.localeCompare(b))) {
-        if (!Object.prototype.hasOwnProperty.call(currentLargeFiles, rel)) removed.push(`大文件基线项已降到阈值内或删除，移除：${rel}`);
-    }
-
-    return {
-        errors,
-        baseline: { version: 1, violations: nextViolations, largeFiles: nextLargeFiles },
-        removed,
-        shrunk,
-    };
-}
-
-/**
- * 执行基线更新：仅允许交互式本地终端调用，且只能清理/缩减既有基线；存在新增或增长时拒绝写入。
- * 返回 { ok, errors, written, removed, shrunk }。
- */
-export function updateBaseline(options = {}) {
-    const baselinePath = options.baselinePath || DEFAULT_BASELINE_PATH;
-    const currentBaseline = options.currentBaseline;
-    const env = options.env || process.env;
-    const isTTY = options.isTTY ?? Boolean(process.stdin && process.stdin.isTTY);
-    const blockReason = describeNonInteractiveMode(env, isTTY);
-    if (blockReason) {
-        return {
-            ok: false,
-            written: false,
-            errors: [`${blockReason}：禁止自动更新边界基线（--update-baseline 仅允许在本地交互终端执行）`],
-            removed: [],
-            shrunk: [],
-        };
-    }
-    const baseline = options.baseline || loadBaseline(baselinePath);
-    const plan = planBaselineUpdate(currentBaseline, baseline);
-    if (plan.errors.length > 0) {
-        return { ok: false, written: false, errors: plan.errors, removed: plan.removed, shrunk: plan.shrunk };
-    }
-    const nextText = `${JSON.stringify(plan.baseline, null, 2)}\n`;
-    const currentText = fs.existsSync(baselinePath) ? fs.readFileSync(baselinePath, "utf8") : null;
-    let written = false;
-    if (currentText !== nextText) {
-        writeBaseline(baselinePath, plan.baseline);
-        written = true;
-    }
-    return { ok: true, written, errors: [], removed: plan.removed, shrunk: plan.shrunk };
-}
-
 function main() {
     const args = process.argv.slice(2);
-    const updateBaselineFlag = args.includes("--update-baseline");
     const printGraph = args.includes("--graph");
     const printReport = args.includes("--report");
     const result = analyzeProject();
-
-    if (updateBaselineFlag) {
-        const update = updateBaseline({ baselinePath: DEFAULT_BASELINE_PATH, currentBaseline: result.currentBaseline });
-        if (!update.ok) {
-            console.error(`拒绝更新前端边界基线，共 ${update.errors.length} 项：`);
-            for (const err of update.errors) console.error(`  - ${err}`);
-            process.exit(1);
-        }
-        for (const note of update.removed) console.log(`  - 清理：${note}`);
-        for (const note of update.shrunk) console.log(`  - 缩减：${note}`);
-        console.log(
-            `已更新前端边界迁移基线：${result.fileCount} 个源文件，${Object.keys(result.currentBaseline.violations).length} 类既有违规，${Object.keys(result.currentBaseline.largeFiles).length} 个超大文件${update.written ? "" : "（无变化）"}`,
-        );
-        return;
-    }
 
     if (printGraph) {
         for (const edge of result.graphEdges) console.log(edge);
@@ -889,16 +1126,12 @@ function main() {
         for (const [from, targets] of Object.entries(result.featureEdges)) console.log(`  ${from} -> ${targets.join(", ") || "(none)"}`);
         console.log(`feature 级循环：${result.featureCycleCount}，静态运行时循环：${result.cycleCount}`);
     }
-    if (result.staleBaseline.length > 0) {
-        console.log(`提示：有 ${result.staleBaseline.length} 项迁移基线已可清理（不阻塞）：`);
-        for (const note of result.staleBaseline.slice(0, 20)) console.log(`  - ${note}`);
-    }
     if (result.errors.length > 0) {
         console.error(`依赖边界检查失败，共 ${result.errors.length} 项：`);
         for (const err of result.errors) console.error(`  - ${err}`);
         process.exit(1);
     }
-    console.log(`依赖边界检查通过（扫描 ${result.fileCount} 个源文件，0 新增违规，${result.cycleCount} 静态循环，${result.featureCycleCount} feature 级循环）`);
+    console.log(`依赖边界检查通过（扫描 ${result.fileCount} 个源文件，0 违规，${result.cycleCount} 运行时循环，${result.featureCycleCount} feature 级循环）`);
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

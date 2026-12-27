@@ -30,12 +30,12 @@ test("undefined chat fields match omitted remote keys", async () => {
         chatSessions: [
             {
                 id: "chat-1",
+                provider: "api",
+                uiSchema: 2,
                 title: "对话",
                 createdAt: "2026-12-18T00:00:00Z",
                 updatedAt: "2026-12-18T00:00:00Z",
-                agentState: { phase: "intake", approvedNodeIds: [], referenceNodeIds: [], pendingTaskIds: [], completedTaskIds: [] },
-                protocolMessages: [],
-                messages: [{ id: "m1", role: "user", text: "你好", activity: undefined, references: undefined }],
+                messages: [{ id: "m1", role: "user", text: "你好" }],
             },
         ],
     });
@@ -43,11 +43,11 @@ test("undefined chat fields match omitted remote keys", async () => {
         chatSessions: [
             {
                 id: "chat-1",
+                provider: "api",
+                uiSchema: 2,
                 title: "对话",
                 createdAt: "2026-12-18T00:00:00Z",
                 updatedAt: "2026-12-18T00:00:00Z",
-                agentState: { phase: "intake", approvedNodeIds: [], referenceNodeIds: [], pendingTaskIds: [], completedTaskIds: [] },
-                protocolMessages: [],
                 messages: [{ id: "m1", role: "user", text: "你好" }],
             },
         ],

@@ -1,5 +1,3 @@
-"use client";
-
 import { requestBlob } from "@/shared/api/client";
 import { Copy, FolderPlus, Search } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -148,7 +146,7 @@ export function AssetLibraryPanel({ keyword: externalKeyword, embedded = false }
             </div>
             <div className="grid gap-2 sm:grid-cols-[56px_minmax(0,1fr)] sm:items-center">
                 <div className="text-xs font-medium text-zinc-500 dark:text-zinc-400">分类</div>
-                <div className="thin-scrollbar flex max-h-[112px] flex-wrap gap-2 overflow-y-auto pr-1">
+                <div className="flex max-h-[112px] flex-wrap gap-2 overflow-y-auto pr-1">
                     {["", ...categories].map((item) => (
                         <Tag.CheckableTag
                             key={item || "all"}
@@ -166,7 +164,7 @@ export function AssetLibraryPanel({ keyword: externalKeyword, embedded = false }
             </div>
             <div className="grid gap-2 sm:grid-cols-[56px_minmax(0,1fr)] sm:items-center">
                 <div className="text-xs font-medium text-zinc-500 dark:text-zinc-400">标签</div>
-                <div className="thin-scrollbar flex max-h-[112px] flex-wrap gap-2 overflow-y-auto pr-1">
+                <div className="flex max-h-[112px] flex-wrap gap-2 overflow-y-auto pr-1">
                     <Tag.CheckableTag
                         checked={selectedTags.length === 0}
                         className={cn("prompt-filter-tag", selectedTags.length === 0 && "is-active")}

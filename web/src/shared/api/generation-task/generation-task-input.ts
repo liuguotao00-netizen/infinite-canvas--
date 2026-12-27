@@ -16,6 +16,9 @@ import {
     logicalModelIDForConfig,
     type AiConfig,
 } from "@/shared/lib/model-config-pure";
+import { resourceIdFromStorageKey } from "@/shared/api/resources";
+import { getMediaBlob, uploadMediaFile } from "@/shared/media/file-storage";
+import { getImageBlob, uploadImage } from "@/shared/media/image-storage";
 import type { BackendGenerationMode, BackendMediaRef, BackendVideoRefs, CreateTaskBody } from "./generation-task-types";
 
 function normalizeVideoResolution(value: string | undefined) {
@@ -164,12 +167,110 @@ function generationOptions(config: AiConfig, mode: BackendGenerationMode, refs: 
     };
 }
 
+function stripDataUrl(url?: string) {
+    const trimmed = String(url || "").trim();
+    return trimmed && !trimmed.startsWith("data:") ? trimmed : "";
+}
+
+/**
+ * 对齐影策参考图片准备策略：
+ * 1. 已有服务端 resource: storageKey 时强制剥离 Base64 dataUrl，只传轻量引用；
+ * 2. 外链 http(s) 直接透传；
+ * 3. 本地未落库图片（data:/blob:/本地 storageKey）先走资源上传拿到 resource:<id>，绝不把大体积 Base64 塞进 /api/v1/tasks。
+ */
+export async function prepareBackendImageReference<T extends BackendMediaRef>(image: T): Promise<T> {
+    const storageKey = String(image.storageKey || "").trim();
+    if (resourceIdFromStorageKey(storageKey)) {
+        return { ...image, storageKey, dataUrl: "", url: stripDataUrl(image.url) || undefined };
+    }
+    const sourceUrl = String(image.url || image.dataUrl || "").trim();
+    if (/^https?:\/\//i.test(sourceUrl)) {
+        return { ...image, url: sourceUrl, dataUrl: "" };
+    }
+    const blob = storageKey ? await getImageBlob(storageKey) : null;
+    const uploadSource: string | Blob | null = blob || (sourceUrl.startsWith("data:") || sourceUrl.startsWith("blob:") ? sourceUrl : null);
+    if (!uploadSource) {
+        throw new Error("参考图片尚未保存，请重新上传后再生成");
+    }
+    try {
+        const uploaded = await uploadImage(uploadSource);
+        if (!resourceIdFromStorageKey(uploaded.storageKey)) {
+            throw new Error("图片尚未同步到服务端资源存储");
+        }
+        return {
+            ...image,
+            storageKey: uploaded.storageKey,
+            dataUrl: "",
+            url: undefined,
+            type: uploaded.mimeType || image.type,
+            bytes: uploaded.bytes || image.bytes,
+            width: uploaded.width || image.width,
+            height: uploaded.height || image.height,
+        };
+    } catch (error) {
+        throw new Error(error instanceof Error ? `参考图片上传失败：${error.message}` : "参考图片上传失败");
+    }
+}
+
+/** 对齐影策参考音视频准备策略：未落库本地音视频先上传换取 resource:<id>，不把 Base64 塞入任务请求体。 */
+export async function prepareBackendMediaReference<T extends BackendMediaRef>(media: T): Promise<T> {
+    const storageKey = String(media.storageKey || "").trim();
+    if (resourceIdFromStorageKey(storageKey)) {
+        return { ...media, storageKey, dataUrl: "", url: stripDataUrl(media.url) || undefined };
+    }
+    const sourceUrl = String(media.url || media.dataUrl || "").trim();
+    if (/^https?:\/\//i.test(sourceUrl)) {
+        return { ...media, url: sourceUrl, dataUrl: "" };
+    }
+    const blob = storageKey ? await getMediaBlob(storageKey) : null;
+    const uploadSource: string | Blob | null = blob || (sourceUrl.startsWith("data:") || sourceUrl.startsWith("blob:") ? sourceUrl : null);
+    if (!uploadSource) {
+        throw new Error("参考媒体尚未保存，请重新上传后再生成");
+    }
+    try {
+        const uploaded = await uploadMediaFile(uploadSource, media.name || "reference-media");
+        if (!resourceIdFromStorageKey(uploaded.storageKey)) {
+            throw new Error("媒体尚未同步到服务端资源存储");
+        }
+        return {
+            ...media,
+            storageKey: uploaded.storageKey,
+            dataUrl: "",
+            url: undefined,
+            type: uploaded.mimeType || media.type,
+            bytes: uploaded.bytes || media.bytes,
+            width: uploaded.width || media.width,
+            height: uploaded.height || media.height,
+            durationMs: uploaded.durationMs || media.durationMs,
+        };
+    } catch (error) {
+        throw new Error(error instanceof Error ? `参考媒体上传失败：${error.message}` : "参考媒体上传失败");
+    }
+}
+
+/** 批量准备视频任务的全部参考图片、视频与音频引用，确保任务提交载荷始终轻量。 */
+export async function prepareBackendVideoReferences(refs: BackendVideoRefs = {}): Promise<BackendVideoRefs> {
+    const [references, firstFrame, lastFrame, videoReferences, audioReferences] = await Promise.all([
+        Promise.all((refs.references || []).map((item) => prepareBackendImageReference(item))),
+        refs.firstFrame ? prepareBackendImageReference(refs.firstFrame) : Promise.resolve(null),
+        refs.lastFrame ? prepareBackendImageReference(refs.lastFrame) : Promise.resolve(null),
+        Promise.all((refs.videoReferences || []).map((item) => prepareBackendMediaReference(item))),
+        Promise.all((refs.audioReferences || []).map((item) => prepareBackendMediaReference(item))),
+    ]);
+    return { references, firstFrame, lastFrame, videoReferences, audioReferences };
+}
+
 function inputMediaPayload(item: BackendMediaRef, role?: string) {
     const payload: Record<string, unknown> = {};
     const storageKey = String(item.storageKey || "").trim();
-    const url = String(item.url || item.dataUrl || "").trim();
+    const rawUrl = String(item.url || "").trim();
+    const rawDataUrl = String(item.dataUrl || "").trim();
     if (storageKey) payload.storageKey = storageKey;
-    if (url) payload.url = url;
+    // 已有服务端 storageKey（如 resource:...）时，绝不附带庞大的 Base64 data URL，避免任务 JSON 请求体超过 1 MiB 上限。
+    const effectiveUrl = storageKey
+        ? (rawUrl && !rawUrl.startsWith("data:") ? rawUrl : "")
+        : (rawUrl || rawDataUrl);
+    if (effectiveUrl) payload.url = effectiveUrl;
     if (role) payload.role = role;
     return payload;
 }
@@ -180,8 +281,28 @@ function videoTaskReferencePayload(refs: BackendVideoRefs = {}) {
         ...(refs.firstFrame ? [inputMediaPayload(refs.firstFrame, "first_frame")] : []),
         ...(refs.lastFrame ? [inputMediaPayload(refs.lastFrame, "last_frame")] : []),
     ].filter((item) => item.storageKey || item.url);
-    const referenceVideos = (refs.videoReferences || []).map((item) => inputMediaPayload(item)).filter((item) => item.storageKey || item.url);
-    const referenceAudios = (refs.audioReferences || []).map((item) => inputMediaPayload(item)).filter((item) => item.storageKey || item.url);
+    const videoPayload = (item: BackendMediaRef) => {
+        const payload: Record<string, unknown> = { ...inputMediaPayload(item) };
+        if (item.id) payload.id = item.id;
+        if (item.name) payload.name = item.name;
+        if (item.type) payload.type = item.type;
+        if (item.bytes) payload.bytes = item.bytes;
+        if (item.width) payload.width = item.width;
+        if (item.height) payload.height = item.height;
+        if (item.durationMs) payload.durationMs = item.durationMs;
+        return payload;
+    };
+    const referenceVideos = (refs.videoReferences || []).map((item) => videoPayload(item)).filter((item) => item.storageKey || item.url);
+    const audioPayload = (item: BackendMediaRef) => {
+        const payload: Record<string, unknown> = { ...inputMediaPayload(item) };
+        if (item.id) payload.id = item.id;
+        if (item.name) payload.name = item.name;
+        if (item.type) payload.type = item.type;
+        if (item.bytes) payload.bytes = item.bytes;
+        if (item.durationMs) payload.durationMs = item.durationMs;
+        return payload;
+    };
+    const referenceAudios = (refs.audioReferences || []).map((item) => audioPayload(item)).filter((item) => item.storageKey || item.url);
     return { referenceImages, referenceVideos, referenceAudios };
 }
 

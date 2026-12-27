@@ -22,12 +22,13 @@ import { type AiConfig } from "@/shared/lib/model-config-pure";
 
 
 
-import { recordCommittedMediaVersion } from "@/features/canvas/lib/canvas-media-versions";
+import { recordCommittedMediaVersion, restoreMediaFromCurrentVersion, restoreReplacedMedia, type CanvasReplacedMediaSnapshot } from "@/features/canvas/lib/canvas-media-versions";
 import { type CanvasNodeData, type CanvasNodeMetadata } from "@/shared/types/canvas";
 
 
 
-import { generationTaskCompletedStatus, generationTaskFailedStatus, generationTaskStoppedStatus } from "@/shared/generation-runtime";
+import { generationFailure, generationPrompt } from "../generation/domain/batch";
+import { generationTaskCompletedStatus, generationTaskFailedStatus, generationTaskStoppedStatus } from "@/shared/lib/generation-task-status";
 import { fitNodeSize } from "./utils/canvas-node-size";
 
 
@@ -49,7 +50,7 @@ function parseCanvasVideoTaskSize(value: unknown, fallback: { width: number; hei
     return { width: match ? Number(match[1]) : fallback.width, height: match ? Number(match[2]) : fallback.height };
 }
 
-export function applyCanvasVideoTaskUpdate(nodes: CanvasNodeData[], nodeId: string, task: CanvasVideoApplyTask, config: AiConfig, startedAt: number, fallbackSize: { width: number; height: number }, clientTaskId?: string) {
+export function applyCanvasVideoTaskUpdate(nodes: CanvasNodeData[], nodeId: string, task: CanvasVideoApplyTask, config: AiConfig, startedAt: number, fallbackSize: { width: number; height: number }, clientTaskId?: string, previousMedia?: CanvasReplacedMediaSnapshot) {
     const target = nodes.find((node) => node.id === nodeId);
     if (!target || target.metadata?.status === "stopped" || (target.metadata?.status === "stopping" && !videoTaskCompleted(task)) || (clientTaskId && target.metadata?.clientTaskId !== clientTaskId)) return nodes;
     return nodes.map((node) => {
@@ -63,10 +64,13 @@ export function applyCanvasVideoTaskUpdate(nodes: CanvasNodeData[], nodeId: stri
         const failed = generationTaskFailedStatus(task.status) || (completed && !hasMedia);
         const taskStartedAt = parseCanvasTaskTime(task.startedAt ?? task.createdAt) || startedAt;
         const draft = node.metadata?.taskBackend !== "workflow" && (task.draft ?? (node.metadata?.videoDraft === true && videoSupportsDraftFinalize(catalogVideoCapability(config, task.model || config.model, node.metadata?.channelId || config.videoChannelId))));
+        const nextAssetId = task.outputs?.find((output) => output.materializedAssetId)?.materializedAssetId
+            || (completed && hasMedia && !(url === node.metadata?.content && media.storageKey === node.metadata?.storageKey) ? undefined : node.metadata?.assetId);
         const metadata: CanvasNodeMetadata = {
             ...node.metadata,
             status: stopped ? "stopped" : failed ? NODE_STATUS_ERROR : completed ? NODE_STATUS_SUCCESS : NODE_STATUS_LOADING,
             errorDetails: failed ? generationTaskErrorMessage(task) || (completed ? "视频生成完成但没有返回视频地址" : "视频生成失败") : undefined,
+            generationFailure: failed ? generationFailure(task.error, generationPrompt(node.metadata)) : undefined,
             model: task.model || config.model,
             size: task.size || node.metadata?.size || config.size,
             seconds: task.videoSeconds || node.metadata?.seconds || config.videoSeconds,
@@ -77,14 +81,21 @@ export function applyCanvasVideoTaskUpdate(nodes: CanvasNodeData[], nodeId: stri
             characterOrientation: node.metadata?.characterOrientation || config.videoCharacterOrientation,
             watermark: node.metadata?.watermark || config.videoWatermark,
             startedAt: taskStartedAt,
-            durationMs: Date.now() - taskStartedAt,
+            durationMs: completed && hasMedia && media.durationMs ? media.durationMs : Date.now() - taskStartedAt,
             progress,
             videoDraft: draft,
             videoDraftSourceTaskId: draft ? task.id || node.metadata?.videoDraftSourceTaskId : node.metadata?.videoDraftSourceTaskId,
             taskId: task.id || node.metadata?.taskId,
-            assetId: task.outputs?.find((output) => output.materializedAssetId)?.materializedAssetId || node.metadata?.assetId,
+            outputIndex: 0,
+            assetId: nextAssetId,
         };
-        if (!completed || !hasMedia) return { ...node, metadata };
+        if (!completed || !hasMedia) {
+            if (failed || stopped) {
+                const restored = restoreReplacedMedia(metadata, previousMedia) ?? restoreMediaFromCurrentVersion(metadata);
+                if (restored && restored !== metadata) return { ...node, metadata: restored };
+            }
+            return { ...node, metadata };
+        }
         const taskSize = task.mediaSize?.content === url ? task.mediaSize : parseCanvasVideoTaskSize(task.size, fallbackSize);
         const videoSize = fitNodeSize(taskSize.width, taskSize.height, VIDEO_NODE_MAX_WIDTH, VIDEO_NODE_MAX_HEIGHT);
         return recordCommittedMediaVersion({
@@ -108,7 +119,7 @@ export function applyCanvasVideoTaskUpdate(nodes: CanvasNodeData[], nodeId: stri
 }
 
 
-export function applyCanvasAudioTaskUpdate(nodes: CanvasNodeData[], nodeId: string, task: CanvasAudioApplyTask, startedAt: number, clientTaskId?: string) {
+export function applyCanvasAudioTaskUpdate(nodes: CanvasNodeData[], nodeId: string, task: CanvasAudioApplyTask, startedAt: number, clientTaskId?: string, previousMedia?: CanvasReplacedMediaSnapshot) {
     const target = nodes.find((node) => node.id === nodeId);
     const media = canvasTaskMedia(task, "audio");
     const hasMedia = Boolean(media.urls.length || media.storageKey);
@@ -121,17 +132,27 @@ export function applyCanvasAudioTaskUpdate(nodes: CanvasNodeData[], nodeId: stri
         const stopped = generationTaskStoppedStatus(task.status) && !hasMedia;
         const failed = generationTaskFailedStatus(task.status) || (completed && !hasMedia);
         const taskStartedAt = parseCanvasTaskTime(task.startedAt ?? task.createdAt) || startedAt;
+        const nextAssetId = task.outputs?.find((output) => output.materializedAssetId)?.materializedAssetId
+            || (completed && hasMedia && !(url === node.metadata?.content && media.storageKey === node.metadata?.storageKey) ? undefined : node.metadata?.assetId);
         const metadata: CanvasNodeMetadata = {
             ...node.metadata,
             status: stopped ? "stopped" : failed ? NODE_STATUS_ERROR : completed ? NODE_STATUS_SUCCESS : NODE_STATUS_LOADING,
             errorDetails: failed ? generationTaskErrorMessage(task) || "音频生成失败" : undefined,
+            generationFailure: failed ? generationFailure(task.error, generationPrompt(node.metadata)) : undefined,
             startedAt: taskStartedAt,
             durationMs: Date.now() - taskStartedAt,
             progress,
             taskId: task.id || node.metadata?.taskId,
-            assetId: task.outputs?.find((output) => output.materializedAssetId)?.materializedAssetId || node.metadata?.assetId,
+            outputIndex: 0,
+            assetId: nextAssetId,
         };
-        if (!completed || !hasMedia) return { ...node, metadata };
+        if (!completed || !hasMedia) {
+            if (failed || stopped) {
+                const restored = restoreReplacedMedia(metadata, previousMedia) ?? restoreMediaFromCurrentVersion(metadata);
+                if (restored && restored !== metadata) return { ...node, metadata: restored };
+            }
+            return { ...node, metadata };
+        }
         return recordCommittedMediaVersion({
             ...node,
             metadata: {

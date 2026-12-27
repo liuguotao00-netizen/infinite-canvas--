@@ -1,7 +1,7 @@
-"use client";
-
 import { Checkbox } from "antd";
 
+import { ExternalLink } from "@/shared/components/ui/external-link";
+import { sanitizeExternalHref } from "@/shared/lib/safe-url";
 import { cn } from "@/shared/lib/utils";
 
 type AuthLegalLinks = {
@@ -10,21 +10,23 @@ type AuthLegalLinks = {
 };
 
 export function LegalAgreementLabel({ legal }: { legal?: AuthLegalLinks }) {
+    const termsHref = sanitizeExternalHref(legal?.termsUrl);
+    const privacyHref = sanitizeExternalHref(legal?.privacyUrl);
     return (
         <span className="text-sm leading-relaxed text-zinc-600 dark:text-zinc-400">
             我已阅读并同意
-            {legal?.termsUrl ? (
-                <a href={legal.termsUrl} target="_blank" className="mx-1 text-zinc-800 underline-offset-2 hover:underline dark:text-zinc-200" onClick={(event) => event.stopPropagation()}>
+            {termsHref ? (
+                <ExternalLink href={termsHref} className="mx-1 text-zinc-800 underline-offset-2 hover:underline dark:text-zinc-200" onClick={(event) => event.stopPropagation()}>
                     用户协议
-                </a>
+                </ExternalLink>
             ) : (
                 <span className="mx-1">用户协议</span>
             )}
             与
-            {legal?.privacyUrl ? (
-                <a href={legal.privacyUrl} target="_blank" className="mx-1 text-zinc-800 underline-offset-2 hover:underline dark:text-zinc-200" onClick={(event) => event.stopPropagation()}>
+            {privacyHref ? (
+                <ExternalLink href={privacyHref} className="mx-1 text-zinc-800 underline-offset-2 hover:underline dark:text-zinc-200" onClick={(event) => event.stopPropagation()}>
                     隐私政策
-                </a>
+                </ExternalLink>
             ) : (
                 <span className="mx-1">隐私政策</span>
             )}

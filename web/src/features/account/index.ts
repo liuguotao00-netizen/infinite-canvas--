@@ -7,5 +7,5 @@ export { RechargeView, type RechargeTab } from "./components/recharge-view";
 
 
 
-export { checkinCredits, fetchCreditsSummary, formatYuan, storageGrantActive, storageGrantSourceLabel } from "./services/api";
+export { checkinCredits, fetchCreditsSummary, storageGrantActive, storageGrantSourceLabel } from "./services/api";
 

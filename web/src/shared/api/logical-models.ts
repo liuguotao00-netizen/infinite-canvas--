@@ -13,7 +13,7 @@ type CapabilityImageSize = {
 };
 
 export type CapabilitySpec = {
-    imageParameters?: import("@/shared/lib/image-parameters").ImageParameter[];
+    imageParameters?: import("@/shared/types/image-capability").ImageParameter[];
     version: number;
     capability: "text" | "image" | "video" | "audio";
     operations?: string[];
@@ -26,18 +26,33 @@ export type CapabilitySpec = {
 type PublicLogicalModelPriceTier = {
     selector: Record<string, string>;
     videoSeconds?: number;
-    imagePricing?: Record<string, unknown>;
+    imagePricing?: LogicalImagePricing | null;
     billingMode?: string;
     priceCurrency?: string;
     unitPriceMicrocredits?: number;
-    unitPriceCredits?: string;
+    priceCredits?: string;
     inputTokenPriceMicrocredits?: number;
+    inputPriceCredits?: string;
     outputTokenPriceMicrocredits?: number;
+    outputPriceCredits?: string;
     cachedTokenPriceMicrocredits?: number;
+    cachedPriceCredits?: string;
     cacheWriteTokenPriceMicrocredits?: number;
+    cacheWritePriceCredits?: string;
 };
 
 
+
+type LogicalImagePriceTier = {
+    maxPixels: number;
+    unitPriceMicrocredits: number;
+};
+
+export type LogicalImagePricing = {
+    inputPriceMicrocredits: number;
+    freeInputImages: number;
+    outputTiers: LogicalImagePriceTier[];
+};
 
 export type PublicLogicalModel = {
     id: string;
@@ -48,12 +63,17 @@ export type PublicLogicalModel = {
     capability: CapabilitySpec["capability"] | string;
     sortOrder?: number;
     pricePolicy?: "channel" | "unified";
+    pricingMode?: string;
     billingMode?: string;
     unitPriceMicrocredits?: number;
     inputPriceMicrocredits?: number;
     outputPriceMicrocredits?: number;
     cachedPriceMicrocredits?: number;
     cacheWritePriceMicrocredits?: number;
+    referenceVideoBilling?: boolean;
+    referenceVideoUnitPriceMicrocredits?: number;
+    referenceVideoOutputTokenPriceMicrocredits?: number;
+    imagePricing?: LogicalImagePricing | null;
     priceTiers?: PublicLogicalModelPriceTier[];
     capabilitySpec?: CapabilitySpec;
     capabilityProfiles?: CapabilitySpec[];
@@ -61,6 +81,9 @@ export type PublicLogicalModel = {
     displayPrice?: number;
     priceLabel?: string;
     available: boolean;
+    thinkingLevels?: string[];
+    thinkingDefault?: string;
+    supportsThinking?: boolean;
 };
 
 type AdminLogicalRoute = {
@@ -100,6 +123,10 @@ export type LogicalModelMutation = {
     outputPriceMicrocredits: number;
     cachedPriceMicrocredits: number;
     cacheWritePriceMicrocredits?: number;
+    referenceVideoBilling?: boolean;
+    referenceVideoUnitPriceMicrocredits?: number;
+    referenceVideoOutputTokenPriceMicrocredits?: number;
+    imagePricing?: LogicalImagePricing | null;
     capabilitySpec: CapabilitySpec;
     defaultOptions: Record<string, unknown>;
     routes: Array<{ channelModelId: string; enabled: boolean; priority: number; weight: number }>;
@@ -125,6 +152,7 @@ export type RouteSimulationResult = {
 function normalizeAdminLogicalModel(model: AdminLogicalModel): AdminLogicalModel {
     return {
         ...model,
+        pricePolicy: model.pricePolicy === "channel" ? "channel" : "unified",
         priceTiers: Array.isArray(model.priceTiers) ? model.priceTiers : [],
         capabilityProfiles: Array.isArray(model.capabilityProfiles) ? model.capabilityProfiles : [],
         defaultOptions: model.defaultOptions && typeof model.defaultOptions === "object" ? model.defaultOptions : {},

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "vitest";
 
-import { canvasEditLeaseConflictNodeIds, projectCanvasJournalStagedProjection, rebaseCanvasLocalEdits, rebaseCanvasProjects } from "./merge";
+import { canvasEditLeaseConflictNodeIds, loadCanvasTextMerger, projectCanvasJournalStagedProjection, rebaseCanvasLocalEdits, rebaseCanvasProjects } from "./merge";
 import { CanvasNodeType, type CanvasProject } from "@/shared/types/canvas";
 
 function project(partial: Partial<CanvasProject> & Pick<CanvasProject, "nodes">): CanvasProject {
@@ -24,7 +24,8 @@ function project(partial: Partial<CanvasProject> & Pick<CanvasProject, "nodes">)
     };
 }
 
-test("rebase keeps local title edits on top of a newer remote revision", () => {
+test("rebase keeps local title edits on top of a newer remote revision", async () => {
+    const textMerger = await loadCanvasTextMerger();
     const baseline = project({
         revision: 1,
         nodes: [{ id: "n1", type: CanvasNodeType.Text, title: "旧标题", position: { x: 0, y: 0 }, width: 100, height: 80, metadata: { content: "hello" } }],
@@ -37,13 +38,14 @@ test("rebase keeps local title edits on top of a newer remote revision", () => {
         revision: 1,
         nodes: [{ id: "n1", type: CanvasNodeType.Text, title: "本地标题", position: { x: 0, y: 0 }, width: 100, height: 80, metadata: { content: "hello" } }],
     });
-    const merged = rebaseCanvasLocalEdits(baseline, remote, local);
+    const merged = rebaseCanvasLocalEdits(baseline, remote, local, textMerger);
     assert.equal(merged.revision, 2);
     assert.equal(merged.nodes[0]?.title, "本地标题");
     assert.equal(merged.nodes[0]?.metadata?.content, "hello remote");
 });
 
-test("merge.ts 提供 journal staged projection：远端 hash 变化时重放本地准备结果", () => {
+test("merge.ts 提供 journal staged projection：远端 hash 变化时重放本地准备结果", async () => {
+    const textMerger = await loadCanvasTextMerger();
     const rebaseSource = project({
         remoteContentHash: "hash-1",
         nodes: [
@@ -94,7 +96,7 @@ test("merge.ts 提供 journal staged projection：远端 hash 变化时重放本
             },
         ],
     });
-    const projected = projectCanvasJournalStagedProjection({ rebaseSource, localPrepared }, current);
+    const projected = projectCanvasJournalStagedProjection({ rebaseSource, localPrepared }, current, textMerger);
     assert.ok(projected);
     assert.equal(projected.nodes[0]?.metadata?.content, "https://cdn.example/a.png");
     assert.equal(projected.nodes[0]?.metadata?.assetId, "asset-1");
@@ -109,7 +111,8 @@ test("merge.ts 提供 canvasEditLeaseConflictNodeIds：从编辑证明提取节�
     assert.deepEqual(ids && [...ids].sort(), ["n1", "n2"]);
     assert.equal(canvasEditLeaseConflictNodeIds(undefined), undefined);
 });
-test("统一核心：本地编辑重放在字段冲突时保留本地、远端新增保留并跟随 remoteContentHash", () => {
+test("统一核心：本地编辑重放在字段冲突时保留本地、远端新增保留并跟随 remoteContentHash", async () => {
+    const textMerger = await loadCanvasTextMerger();
     const baseline = project({
         revision: 1,
         title: "旧标题",
@@ -137,7 +140,7 @@ test("统一核心：本地编辑重放在字段冲突时保留本地、远端�
             { id: "deleted-by-remote", type: CanvasNodeType.Text, title: "远端已删-本地编辑", position: { x: 0, y: 0 }, width: 100, height: 80, metadata: { content: "y" } },
         ],
     });
-    const merged = rebaseCanvasLocalEdits(baseline, remote, local);
+    const merged = rebaseCanvasLocalEdits(baseline, remote, local, textMerger);
     assert.equal(merged.revision, 3);
     assert.equal(merged.remoteContentHash, "hash-new");
     assert.equal(merged.title, "本地标题");

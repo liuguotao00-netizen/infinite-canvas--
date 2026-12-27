@@ -4,12 +4,14 @@ import { CanvasNodeType, type CanvasNodeData, type CanvasNodeMetadata } from "@/
 const COPY_TITLE_SUFFIX = /^(.*)_copy(\d+)$/i;
 const COPIED_MEDIA_RESULT_FIELDS = [
     "content",
+    "previewContent",
     "imageRotation",
     "storageKey",
     "mimeType",
     "bytes",
     "durationMs",
     "waveform",
+    "waveformVersion",
     "hasAudio",
     "naturalWidth",
     "naturalHeight",
@@ -50,6 +52,7 @@ export function isolateCopiedNodeMetadata(
     delete metadata.layerExtraction;
     delete metadata.imageLayerMaterials;
     delete metadata.mediaVersions;
+    delete metadata.mediaVersionArchive;
     delete metadata.currentMediaVersionId;
     delete metadata.versionOfNodeId;
     delete metadata.versionLabel;
@@ -62,6 +65,13 @@ export function isolateCopiedNodeMetadata(
     delete metadata.batchUsesReferenceImages;
     delete metadata.imageLayerGroup;
     delete metadata.imageLayer;
+    delete metadata.layerDecomposition;
+    delete metadata.imageLayerWorkflow;
+    delete metadata.experimentalLayerPlan;
+    if (clearMedia && node.type === CanvasNodeType.Video) {
+        delete metadata.subtitleEntries;
+        delete metadata.subtitleStyle;
+    }
     metadata.copiedFromNodeId = node.id;
     if (node.type === CanvasNodeType.Image || node.type === CanvasNodeType.Video || node.type === CanvasNodeType.Audio) {
         metadata.generationResultPlacement = "replace-node";

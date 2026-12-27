@@ -1,33 +1,36 @@
-"use client";
-
-import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 
 import { CANVAS_GLASS_BACKDROP_CLASS, canvasGlassPanelSurface, canvasThemes } from "@/shared/lib/canvas-theme";
 import { CANVAS_MINIMAP_BOTTOM_CLASS, CANVAS_VIEW_CONTROLS_LEFT_CLASS } from "@/features/canvas/lib/canvas-view-controls";
-import { subscribeCanvasViewportPreview } from "@/features/canvas/lib/canvas-live-viewport";
+import { subscribeCanvasViewportPreview, registerCanvasScreenControl } from "@/features/canvas/viewport/live";
 import { useThemeStore } from "@/shared/stores/use-theme-store";
 import { CanvasNodeType, type CanvasNodeData, type ViewportTransform } from "@/shared/types/canvas";
+import { useCanvasOverlayLayer } from "./canvas-overlay-layer";
 
 const MINIMAP_WIDTH = 240;
 const MINIMAP_HEIGHT = 160;
 const WORLD_PADDING = 500;
+
+import type { ViewportController } from "@/features/canvas/viewport/controller";
 
 type MinimapProps = {
     nodes: CanvasNodeData[];
     viewport: ViewportTransform;
     viewportSize: { width: number; height: number };
     canvasContainerRef?: RefObject<HTMLDivElement | null>;
-    onViewportPreviewChange?: (viewport: ViewportTransform) => void;
-    onViewportChange: (viewport: ViewportTransform) => void;
+    controller: ViewportController;
 };
 
-export function CanvasMinimap({ nodes, viewport, viewportSize, canvasContainerRef, onViewportPreviewChange, onViewportChange }: MinimapProps) {
+export function CanvasMinimap({ nodes, viewport, viewportSize, canvasContainerRef, controller }: MinimapProps) {
     const colorTheme = useThemeStore((state) => state.theme);
     const theme = canvasThemes[colorTheme];
     const containerRef = useRef<HTMLDivElement>(null);
     const canvasRef = useRef<HTMLCanvasElement>(null);
     const liveViewportRef = useRef(viewport);
-    const [dragging, setDragging] = useState(false);
+    const overlayLayer = useCanvasOverlayLayer("minimap");
+    useEffect(() => registerCanvasScreenControl(canvasContainerRef?.current ?? null, containerRef.current?.parentElement ?? null), [canvasContainerRef]);
+    const session = useRef<ReturnType<ViewportController["manual"]>>(undefined);
+    useEffect(() => () => { session.current?.lease.cancel(); }, []);
     const width = MINIMAP_WIDTH;
     const height = MINIMAP_HEIGHT;
 
@@ -117,14 +120,16 @@ export function CanvasMinimap({ nodes, viewport, viewportSize, canvasContainerRe
             k: current.k,
         };
         liveViewportRef.current = next;
-        onViewportPreviewChange?.(next);
+        session.current?.update(next);
     };
 
     return (
         <div
             data-canvas-no-zoom
-            className={`absolute z-[45] overflow-hidden rounded-lg shadow-2xl ${CANVAS_MINIMAP_BOTTOM_CLASS} ${CANVAS_VIEW_CONTROLS_LEFT_CLASS} ${CANVAS_GLASS_BACKDROP_CLASS}`}
-            style={{ width, height, ...canvasGlassPanelSurface(colorTheme), touchAction: "none" }}
+            data-canvas-minimap
+            className={`absolute overflow-hidden rounded-lg shadow-2xl ${CANVAS_MINIMAP_BOTTOM_CLASS} ${CANVAS_VIEW_CONTROLS_LEFT_CLASS} ${CANVAS_GLASS_BACKDROP_CLASS}`}
+            style={{ width, height, zIndex: overlayLayer.zIndex, ...canvasGlassPanelSurface(colorTheme), touchAction: "none" }}
+            onPointerDownCapture={overlayLayer.activate}
             onMouseDown={(event) => event.stopPropagation()}
             onPointerDown={(event) => event.stopPropagation()}
             onWheel={(event) => event.stopPropagation()}
@@ -139,20 +144,21 @@ export function CanvasMinimap({ nodes, viewport, viewportSize, canvasContainerRe
                 onPointerDown={(event) => {
                     if (event.button !== 0) return;
                     event.preventDefault();
-                    event.currentTarget.setPointerCapture(event.pointerId);
-                    setDragging(true);
+                    const { currentTarget, pointerId } = event;
+                    const next = controller.manual("pan", pointerId, () => {
+                        session.current = undefined;
+                        if (currentTarget.hasPointerCapture(pointerId)) currentTarget.releasePointerCapture(pointerId);
+                    });
+                    if (!next) return;
+                    session.current = next;
+                    currentTarget.setPointerCapture(pointerId);
                     updateViewportFromEvent(event);
                 }}
                 onPointerMove={(event) => {
-                    if (dragging) updateViewportFromEvent(event);
+                    if (session.current?.lease.pointerId === event.pointerId) updateViewportFromEvent(event);
                 }}
-                onPointerUp={() => {
-                    setDragging(false);
-                    onViewportChange(liveViewportRef.current);
-                }}
-                onPointerCancel={() => {
-                    setDragging(false);
-                    onViewportChange(liveViewportRef.current);
+                onPointerUp={(event) => {
+                    if (session.current?.lease.pointerId === event.pointerId) session.current.finish();
                 }}
             >
                 <canvas ref={canvasRef} width={width} height={height} className="pointer-events-none block size-full" aria-hidden="true" />

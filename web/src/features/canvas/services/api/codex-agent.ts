@@ -1,5 +1,8 @@
+import type { EventSourceMessage } from "eventsource-parser";
+
 import { requestResponse } from "@/shared/api/client";
-import { mergeAbortSignals } from "@/shared/lib/abort-signal";
+import { readSSEStream } from "@/shared/api/sse-stream";
+import { mergeAbortSignals } from "@/shared/lib/abort";
 import { safeRandomUUID } from "@/shared/lib/safe-random-uuid";
 
 export type CodexConnection = { endpoint: string; token: string };
@@ -11,6 +14,7 @@ export type CodexRpcEvent = {
         threadId?: string; turnId?: string; itemId?: string; delta?: string; summaryIndex?: number; contentIndex?: number;
         tokenUsage?: { last: { totalTokens: number }; modelContextWindow: number | null };
         item?: { id: string; type: string; text?: string; summary?: string[]; content?: string[] };
+        suggestions?: string[];
         turn?: { id: string; status: string; error?: { message: string } };
     };
 };
@@ -46,6 +50,8 @@ export function createCodexAgentClient(
     const lifetime = new AbortController();
     let codexGeneration = 0;
     let serviceId = "";
+    let sseConnected = false;
+    let failed = false;
     const syncCodexGeneration = (generation: number, message: string) => {
         if (!(generation > codexGeneration)) return;
         const previous = codexGeneration;
@@ -72,22 +78,73 @@ export function createCodexAgentClient(
         if (generation !== codexGeneration) throw new DOMException("Codex 请求已停止", "AbortError");
         return result as T;
     };
-    const events = new EventSource(endpoint + "/events?" + new URLSearchParams({ clientId, token: connection.token }));
     const fail = (error: unknown) => {
-        if (!lifetime.signal.aborted) handlers.error(error instanceof Error ? error : new Error("本地 Agent 连接已断开"));
+        sseConnected = false;
+        if (failed || lifetime.signal.aborted) return;
+        failed = true;
+        handlers.error(error instanceof Error ? error : new Error("本地 Agent 连接已断开"));
     };
-    const listen = <T>(name: string, listener: (value: T) => void) => events.addEventListener(name, (event) => {
-        try { listener(JSON.parse((event as MessageEvent).data) as T); } catch (error) { fail(error); }
-    });
-    listen<CodexRpcEvent>("rpc", (event) => {
-        if (event.generation !== codexGeneration) return;
-        if (event.method === "bridge/disconnected") syncCodexGeneration(event.generation + 1, String(event.params?.message || "Codex 连接已断开"));
-        else handlers.rpc({ ...event, params: event.params || {} });
-    });
-    listen<CodexToolEvent>("tool", (event) => { if (event.source === "external" || event.generation === codexGeneration) handlers.tool(event); });
-    listen<{ requestId: string }>("tool-cancel", ({ requestId }) => handlers.cancelTool(requestId));
-    events.onopen = () => { void request<{ serviceId: string }>("/connect", { canvasId, tools, videoMedia: true }).then((result) => { serviceId = result.serviceId; return handlers.ready(); }).catch(fail); };
-    events.onerror = () => fail(new Error("本地 Agent 连接已断开，请检查服务和连接配置"));
+    const handleSseMessage = (message: EventSourceMessage) => {
+        if (!message.data) return;
+        try {
+            if (message.event === "rpc") {
+                const event = JSON.parse(message.data) as CodexRpcEvent;
+                if (event.generation !== codexGeneration) return;
+                if (event.method === "bridge/disconnected") syncCodexGeneration(event.generation + 1, String(event.params?.message || "Codex 连接已断开"));
+                else handlers.rpc({ ...event, params: event.params || {} });
+                return;
+            }
+            if (message.event === "tool") {
+                const event = JSON.parse(message.data) as CodexToolEvent;
+                if (event.source === "external" || event.generation === codexGeneration) handlers.tool(event);
+                return;
+            }
+            if (message.event === "tool-cancel") {
+                const { requestId } = JSON.parse(message.data) as { requestId: string };
+                handlers.cancelTool(requestId);
+            }
+        } catch (error) {
+            fail(error);
+        }
+    };
+
+    // 使用 fetch + x-canvas-agent-token 请求头建连 SSE，禁止在 URL query 暴露敏感连接 Token。
+    void (async () => {
+        try {
+            const response = await requestResponse(endpoint + "/events?" + new URLSearchParams({ clientId }), {
+                method: "GET",
+                headers: {
+                    Accept: "text/event-stream",
+                    "x-canvas-agent-token": connection.token,
+                },
+                signal: lifetime.signal,
+            });
+            if (!response.ok || !response.body) {
+                const payload = (await response.json().catch(() => null)) as { error?: string } | null;
+                throw new Error(payload?.error || "本地 Agent 连接已断开，请检查服务和连接配置");
+            }
+            sseConnected = true;
+            void request<{ serviceId: string }>("/connect", { canvasId, tools, videoMedia: true })
+                .then((result) => {
+                    serviceId = result.serviceId;
+                    return handlers.ready();
+                })
+                .catch(fail);
+
+            await readSSEStream(response, {
+                signal: lifetime.signal,
+                onEvent: handleSseMessage,
+            });
+            if (!lifetime.signal.aborted) {
+                fail(new Error("本地 Agent 连接已断开，请检查服务和连接配置"));
+            }
+        } catch (error) {
+            if (!lifetime.signal.aborted) {
+                fail(error instanceof Error ? error : new Error("本地 Agent 连接已断开，请检查服务和连接配置"));
+            }
+        }
+    })();
+
     return {
         rpc,
         uploadVideo: (requestId: string, video: Blob | string, signal: AbortSignal) => {
@@ -104,8 +161,8 @@ export function createCodexAgentClient(
         get serviceId() { return serviceId; },
         reply: (event: CodexRpcEvent, result?: unknown, error?: { code: number; message: string }) => request("/reply", { id: event.id, generation: event.generation, result, error }),
         result: (requestId: string, result?: unknown, error?: string) => request("/result", { requestId, result, error }),
-        connected: () => events.readyState === EventSource.OPEN,
+        connected: () => sseConnected && !lifetime.signal.aborted,
         signal: lifetime.signal,
-        close: () => { events.close(); lifetime.abort(); },
+        close: () => { sseConnected = false; lifetime.abort(); },
     };
 }

@@ -1,9 +1,9 @@
 
 import { requestResponse } from "@/shared/api/client";
 import { readFileAsDataUrl } from "@/shared/lib/image-utils";
-import { createGenerationTask, getGenerationTask, mediaFromGenerationTask, withTaskProvider, type CreateTaskBody, type CreateTaskResult } from "@/shared/api/generation-task/generation-task";
-import type { AiConfig } from "@/shared/lib/model-config-pure";
-import { generationTaskCompletedStatus, generationTaskFailedStatus, generationTaskStoppedStatus } from "@/shared/generation-runtime";
+import { createGenerationTask, getGenerationTask, mediaFromGenerationTask, withTaskProvider, type CreateTaskBody, type CreateTaskResult, type GenerationTask } from "@/shared/api/generation-task/generation-task";
+import { logicalModelIDForConfig, type AiConfig } from "@/shared/lib/model-config-pure";
+import { generationTaskCompletedStatus, generationTaskFailedStatus, generationTaskStoppedStatus } from "@/shared/lib/generation-task-status";
 
 type WorkflowCapability = "image" | "video" | "audio";
 
@@ -43,10 +43,14 @@ type WorkflowRunInput = {
 
 export type WorkflowGenerationTask = {
     id: string;
-    status: "queued" | "running" | "succeeded" | "failed";
+    status: "queued" | "running" | "succeeded" | "failed" | "cancelled";
     progress: number;
     urls?: string[];
     error?: string;
+    /** 计费状态、上游取消状态与任务事实原样透传，供调用方展示“待核对/退款中”等真实结算语义。 */
+    billing?: GenerationTask["billing"];
+    providerCancelStatus?: GenerationTask["providerCancelStatus"];
+    taskFacts?: GenerationTask["taskFacts"];
 };
 
 class WorkflowRequestError extends Error {
@@ -147,8 +151,9 @@ function workflowTaskFromCreateResult(result: CreateTaskResult): WorkflowGenerat
     const task = result?.task;
     const raw = String(task?.status || "queued").trim().toLowerCase();
     const success = generationTaskCompletedStatus(raw);
-    const failed = generationTaskFailedStatus(raw) || generationTaskStoppedStatus(raw);
-    const status: WorkflowGenerationTask["status"] = success ? "succeeded" : failed ? "failed" : raw === "running" || raw === "processing" ? "running" : "queued";
+    const cancelled = generationTaskStoppedStatus(raw);
+    const failed = generationTaskFailedStatus(raw);
+    const status: WorkflowGenerationTask["status"] = success ? "succeeded" : cancelled ? "cancelled" : failed ? "failed" : raw === "running" || raw === "processing" ? "running" : "queued";
     const urls = task ? mediaFromGenerationTask(task).urls : [];
     const error = taskErrorMessage(task?.error);
     const progress = Number(task?.progress);
@@ -158,6 +163,9 @@ function workflowTaskFromCreateResult(result: CreateTaskResult): WorkflowGenerat
         progress: Number.isFinite(progress) ? progress : status === "succeeded" ? 100 : 0,
         ...(urls.length ? { urls } : {}),
         ...(error ? { error } : status === "failed" ? { error: "工作流运行失败" } : {}),
+        ...(task?.billing ? { billing: task.billing } : {}),
+        ...(task?.providerCancelStatus ? { providerCancelStatus: task.providerCancelStatus } : {}),
+        ...(task?.taskFacts ? { taskFacts: task.taskFacts } : {}),
     };
 }
 
@@ -175,7 +183,8 @@ export async function submitWorkflowTask(input: WorkflowRunInput, signal?: Abort
             ...(input.channelId ? { activeChannelId: input.channelId } : {}),
         }
         : undefined;
-    if (!input.channelId.trim()) {
+    const logicalModelId = scoped ? logicalModelIDForConfig(scoped, modelKey, input.channelId) : "";
+    if (!input.channelId.trim() && !logicalModelId) {
         throw new WorkflowRequestError("请重新选择模型配置");
     }
     try {
@@ -188,6 +197,7 @@ export async function submitWorkflowTask(input: WorkflowRunInput, signal?: Abort
             type: taskTypeFor(input),
             operation: input.expectedCapability,
             prompt: input.prompt,
+            ...(logicalModelId ? { logicalModelId } : {}),
             source: input.source,
             sourceId: input.sourceId,
             nodeId: input.nodeId,

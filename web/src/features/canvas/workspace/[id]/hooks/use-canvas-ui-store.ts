@@ -1,5 +1,3 @@
-"use client";
-
 import { useRef, useState } from "react";
 
 import { DEFAULT_CANVAS_AGENT_PANEL, DEFAULT_CANVAS_SIDE_PANEL } from "@/features/canvas";
@@ -15,12 +13,13 @@ import type {
     SelectionBox,
     ViewportTransform,
 } from "@/shared/types/canvas";
-import type { CanvasAlignmentContext, CanvasAlignmentGuides } from "../../utils/canvas-alignment";
+import type { CanvasAlignmentContext } from "../../utils/canvas-alignment";
 import { readCanvasHideNodeConnections } from "../../utils/canvas-connection-visibility";
+import type { CanvasConnectionApproach } from "@/features/canvas/lib/canvas-connection-tilt";
+import type { CanvasNodeStackOrder } from "@/features/canvas/lib/canvas-node-stack-order";
 import type { CanvasFloatingNavTab } from "../../components/canvas-floating-nav";
 import type { PendingPanoramaImport } from "../use-canvas-file-node-upload";
-import type { PendingConnectionCreate } from "../canvas-page-shared";
-
+import type { PendingConnectionCreate } from "@/features/canvas/connection/draft";
 /** 画布选择/UI 面板域：选择集、视口交互、侧栏/工具栏/悬浮面板与指针引用同步。 */
 export function useCanvasUiStore() {
     const containerRef = useRef<HTMLDivElement>(null);
@@ -28,7 +27,6 @@ export function useCanvasUiStore() {
     const assetInsertPositionRef = useRef<Position | null>(null);
     const draggedAssetPayloadRef = useRef<InsertAssetPayload | null>(null);
     const uploadTargetRef = useRef<{ nodeId?: string; position?: Position } | null>(null);
-    const focusAnimationRef = useRef<number | null>(null);
     const rafRef = useRef<number | null>(null);
     const uploadingMediaNodeIdsRef = useRef(new Set<string>());
     const uploadingImageNodeIdsRef = useRef(new Set<string>());
@@ -56,13 +54,14 @@ export function useCanvasUiStore() {
     const [size, setSize] = useState({ width: 1200, height: 720 });
     const [miniMapOpen, setMiniMapOpen] = useState(true);
     const [selectedNodeIds, setSelectedNodeIds] = useState<Set<string>>(new Set());
+    const [nodeStackOrder, setNodeStackOrder] = useState<CanvasNodeStackOrder>([]);
     const [agentReferenceNodeClick, setAgentReferenceNodeClick] = useState<{ nodeId: string | null; version: number }>({ nodeId: null, version: 0 });
     const [selectedConnectionId, setSelectedConnectionId] = useState<string | null>(null);
     const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
     const [connectingParams, setConnectingParams] = useState<ConnectionHandle | null>(null);
     const [connectionTargetNodeId, setConnectionTargetNodeId] = useState<string | null>(null);
+    const [connectionApproach, setConnectionApproach] = useState<CanvasConnectionApproach>(null);
     const [pendingConnectionCreate, setPendingConnectionCreate] = useState<PendingConnectionCreate | null>(null);
-    const [mouseWorld, setMouseWorld] = useState<Position>({ x: 0, y: 0 });
     const [selectionBox, setSelectionBox] = useState<SelectionBox | null>(null);
     const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
     const [nodeCreatePosition, setNodeCreatePosition] = useState<Position | null>(null);
@@ -82,16 +81,12 @@ export function useCanvasUiStore() {
     const [openingBatchIds, setOpeningBatchIds] = useState<Set<string>>(new Set());
     const [isNodeDragging, setIsNodeDragging] = useState(false);
     const [dropTargetGroupId, setDropTargetGroupId] = useState<string | null>(null);
-    const [alignmentGuides, setAlignmentGuides] = useState<CanvasAlignmentGuides>({});
     const [referencePickerNodeId, setReferencePickerNodeId] = useState<string | null>(null);
 
     const connectionsRef = useRef<CanvasConnection[]>([]);
     const selectedNodeIdsRef = useRef(selectedNodeIds);
     const viewportRef = useRef(viewport);
-    const connectingParamsRef = useRef(connectingParams);
-    const connectionTargetNodeIdRef = useRef(connectionTargetNodeId);
     const selectionBoxRef = useRef(selectionBox);
-    const pendingConnectionCreateRef = useRef(pendingConnectionCreate);
 
     return {
         containerRef,
@@ -99,7 +94,6 @@ export function useCanvasUiStore() {
         assetInsertPositionRef,
         draggedAssetPayloadRef,
         uploadTargetRef,
-        focusAnimationRef,
         rafRef,
         uploadingMediaNodeIdsRef,
         uploadingImageNodeIdsRef,
@@ -118,6 +112,8 @@ export function useCanvasUiStore() {
         setMiniMapOpen,
         selectedNodeIds,
         setSelectedNodeIds,
+        nodeStackOrder,
+        setNodeStackOrder,
         agentReferenceNodeClick,
         setAgentReferenceNodeClick,
         selectedConnectionId,
@@ -128,10 +124,10 @@ export function useCanvasUiStore() {
         setConnectingParams,
         connectionTargetNodeId,
         setConnectionTargetNodeId,
+        connectionApproach,
+        setConnectionApproach,
         pendingConnectionCreate,
         setPendingConnectionCreate,
-        mouseWorld,
-        setMouseWorld,
         selectionBox,
         setSelectionBox,
         contextMenu,
@@ -170,17 +166,12 @@ export function useCanvasUiStore() {
         setIsNodeDragging,
         dropTargetGroupId,
         setDropTargetGroupId,
-        alignmentGuides,
-        setAlignmentGuides,
         referencePickerNodeId,
         setReferencePickerNodeId,
         connectionsRef,
         selectedNodeIdsRef,
         viewportRef,
-        connectingParamsRef,
-        connectionTargetNodeIdRef,
         selectionBoxRef,
-        pendingConnectionCreateRef,
     } as const;
 }
 

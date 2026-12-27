@@ -145,7 +145,12 @@ export function createResourceAccessService(
 
     async function completeEntry(entry: PendingResourceAccess, item: ResourceAccessResult | undefined) {
         assertCurrent(entry.generation, entry.scope);
-        if (!item?.access?.url) throw new Error(item?.error?.msg || "后端未返回资源访问地址");
+        if (!item?.access?.url) {
+            if (item?.error?.code) {
+                throw new ApiError(item.error.msg || "后端未返回资源访问地址", item.error.code, item.error.reason || "");
+            }
+            throw new Error(item?.error?.msg || "后端未返回资源访问地址");
+        }
         const value = item.access;
         const cachedEntry = { value, expiresAt: resourceAccessCacheExpiry(value, now()) } satisfies CachedResourceAccess;
         if (cachedEntry.expiresAt > now()) cache.set(entry.key, cachedEntry);

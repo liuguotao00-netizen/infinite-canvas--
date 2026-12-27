@@ -35,7 +35,7 @@ const NODE_SPECS = {
     },
     [CanvasNodeType.Config]: {
         ...NODE_DEFAULT_SIZE[CanvasNodeType.Config],
-        metadata: { content: "", status: "idle", generationMode: "image" },
+        metadata: { content: "", status: "idle", generationMode: "image", imageSizeSource: "default" },
     },
     [CanvasNodeType.Video]: {
         ...NODE_DEFAULT_SIZE[CanvasNodeType.Video],

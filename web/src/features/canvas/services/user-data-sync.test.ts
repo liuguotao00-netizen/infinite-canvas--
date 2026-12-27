@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "vitest";
 
 import { CanvasNodeType, type CanvasProject } from "@/shared/types/canvas";
-import { buildCanvasOperations, repairPendingCanvasMutationRequest } from "@/features/canvas/lib/canvas-operations";
+import { buildCanvasOperations, validateCanvasMutationRequest } from "@/features/canvas/lib/canvas-operations";
 
 function project(partial: Partial<CanvasProject> = {}): CanvasProject {
     return {
@@ -39,51 +39,35 @@ test("incremental create emits create_canvas when no baseline exists", () => {
     assert.equal(operations.some((operation) => operation.type === "create_node"), true);
 });
 
-test("journal repair fills missing set_field values and drops create_canvas duplicates", () => {
-    const baseline = project({ title: "旧标题" });
-    const prepared = project({ title: "新标题" });
-    const repaired = repairPendingCanvasMutationRequest(
-        {
-            mutationId: "mut-1",
-            operations: [
-                { type: "create_canvas", id: "canvas-1", patch: { title: "新标题" } },
-                { type: "set_field", field: "title", value: undefined as unknown as string, beforeValue: undefined as unknown as string },
-            ],
-        },
-        baseline,
-        prepared,
-    );
-    assert.deepEqual(
-        repaired.operations.map((operation) => operation.type),
-        ["create_canvas"],
-    );
-
-    const filled = repairPendingCanvasMutationRequest(
-        {
-            mutationId: "mut-2",
-            operations: [{ type: "set_field", field: "title", value: undefined as unknown as string, beforeValue: undefined as unknown as string }],
-        },
-        baseline,
-        prepared,
-    );
-    assert.equal(filled.operations[0]?.type, "set_field");
-    if (filled.operations[0]?.type === "set_field") {
-        assert.equal(filled.operations[0].value, "新标题");
-        assert.equal(filled.operations[0].beforeValue, "旧标题");
-    }
+test("journal 严格拒绝缺失版本和字段", () => {
+    assert.throws(() => validateCanvasMutationRequest({ mutationId: "mut-2", operations: [{ type: "set_field", field: "title", value: "B", beforeValue: "A" }] }));
 });
 
-test("hydrate 合并保留本地较新画布并标记 dirty，本地独有项目一并同步", async () => {
+test("hydrate 合并保留本地较新画布并标记 dirty，已确认基线缺项只返回删除候选", async () => {
     const localNewer = project({ id: "canvas-1", title: "本地新标题", updatedAt: "2026-12-19T00:00:00Z", revision: 4 });
     const remoteOlder = project({ id: "canvas-1", title: "远端旧标题", updatedAt: "2026-12-18T00:00:00Z", revision: 4 });
     const localOnly = project({ id: "canvas-local", updatedAt: "2026-12-19T00:00:00Z" });
     const { mergeRemoteCanvasSnapshot } = await import("@/features/canvas/services/sync/hydrate");
-    const { merged, acknowledgedRemote, dirtyProjects } = mergeRemoteCanvasSnapshot([localNewer, localOnly], [remoteOlder, project({ id: "canvas-remote" })]);
+    const { merged, acknowledgedRemote, dirtyProjects, missingAcknowledgedProjects } = mergeRemoteCanvasSnapshot(
+        [localNewer, localOnly],
+        [remoteOlder, project({ id: "canvas-remote" })],
+        new Set(["canvas-1"]),
+    );
     assert.deepEqual(merged.map((item) => item.id), ["canvas-1", "canvas-remote", "canvas-local"]);
     assert.equal(merged[0]?.title, "本地新标题");
     assert.equal(merged[0]?.revision, 4);
     assert.deepEqual(acknowledgedRemote.map((item) => item.id), ["canvas-1", "canvas-remote"]);
     assert.deepEqual(dirtyProjects.map((item) => item.id), ["canvas-1", "canvas-local"]);
+    assert.deepEqual(missingAcknowledgedProjects, []);
+
+    // 列表缺项只返回删除候选并保留在 merged 中；数字 revision 不能当作已确认基线。
+    const missingConfirmed = mergeRemoteCanvasSnapshot([localNewer], [], new Set(["canvas-1"]));
+    assert.deepEqual(missingConfirmed.merged.map((item) => item.id), ["canvas-1"]);
+    assert.deepEqual(missingConfirmed.missingAcknowledgedProjects.map((item) => item.id), ["canvas-1"]);
+    const numericOnly = mergeRemoteCanvasSnapshot([localNewer], [], new Set());
+    assert.deepEqual(numericOnly.missingAcknowledgedProjects, []);
+    assert.deepEqual(numericOnly.merged.map((item) => item.id), ["canvas-1"]);
+    assert.deepEqual(numericOnly.dirtyProjects.map((item) => item.id), ["canvas-1"]);
 });
 
 test("journal 解析严格拒绝损坏记录并修复缺失字段", async () => {
@@ -107,10 +91,7 @@ test("journal 解析严格拒绝损坏记录并修复缺失字段", async () => 
             createdAt: "2026-12-18T00:00:00Z",
         },
     ]);
-    const { entries, repaired } = parsePendingCanvasMutationJournal(raw);
-    assert.equal(repaired, true);
-    assert.equal(entries[0]?.request.operations[0]?.type, "set_field");
-    if (entries[0]?.request.operations[0]?.type === "set_field") assert.equal(entries[0].request.operations[0].value, "新标题");
+    assert.throws(() => parsePendingCanvasMutationJournal(raw), /画布待同步请求格式无效/);
 });
 
 test("会话串行执行器按顺序执行并在失败后继续接收任务", async () => {
@@ -133,13 +114,12 @@ test("会话串行执行器按顺序执行并在失败后继续接收任务", as
     assert.equal(await runner.run(async () => "reset"), "reset");
 });
 
-test("损坏 journal 隔离备份后重置为空，并只保留最近三份备份", async () => {
+test("损坏 journal 直接重置为空 v2 journal，不保留冗余历史备份键", async () => {
     const {
-        CANVAS_MUTATION_JOURNAL_BACKUP_KEY,
         CANVAS_MUTATION_JOURNAL_KEY,
-        quarantineCorruptCanvasMutationJournal,
+        resetCorruptCanvasMutationJournal,
     } = await import("@/features/canvas/services/sync/mutations");
-    const memory = new Map<string, string>();
+    const memory = new Map<string, string>([[CANVAS_MUTATION_JOURNAL_KEY, "{broken"]]);
     const storage = {
         getItem: async (key: string) => memory.get(key) ?? null,
         setItem: async (key: string, value: string) => {
@@ -149,24 +129,23 @@ test("损坏 journal 隔离备份后重置为空，并只保留最近三份备�
             memory.delete(key);
         },
     };
-    for (const raw of ["{oops-1", "{oops-2", "{oops-3", "{oops-4"]) {
-        await quarantineCorruptCanvasMutationJournal(storage, raw, new SyntaxError(`bad ${raw}`));
-    }
-    assert.equal(memory.get(CANVAS_MUTATION_JOURNAL_KEY), "[]");
-    const backups = JSON.parse(memory.get(CANVAS_MUTATION_JOURNAL_BACKUP_KEY) || "[]") as Array<{ raw: string; error?: string; savedAt: string }>;
-    assert.equal(backups.length, 3);
-    assert.deepEqual(backups.map((item) => item.raw), ["{oops-2", "{oops-3", "{oops-4"]);
-    assert.equal(backups[2]?.error, "bad {oops-4");
-    assert.equal(typeof backups[2]?.savedAt, "string");
+    await resetCorruptCanvasMutationJournal(storage);
+    assert.deepEqual(JSON.parse(memory.get(CANVAS_MUTATION_JOURNAL_KEY)!), { version: 3, ids: [] });
+    assert.deepEqual([...memory.keys()], [CANVAS_MUTATION_JOURNAL_KEY]);
 });
 
 test("画布版本冲突统一使用 canvas_revision_conflict 文案与重试判定", async () => {
     const { ApiError } = await import("@/shared/api/client");
     const { canReconcileCanvasRejection, formatCanvasSyncError, isRetryableRemoteSyncError } = await import("@/features/canvas/services/sync/retry");
     const conflict = new ApiError("revision conflict", 409, "canvas_revision_conflict");
-    assert.equal(formatCanvasSyncError(conflict), "画布正在更新，将自动重放保存");
+    assert.equal(formatCanvasSyncError(conflict), "画布已被其他写入更新，正在合并后重试");
     assert.equal(canReconcileCanvasRejection(conflict), true);
     assert.equal(isRetryableRemoteSyncError(conflict), true);
+
+    const fieldConflict = new ApiError("field conflict", 409, "canvas_field_conflict");
+    assert.equal(formatCanvasSyncError(fieldConflict), "画布节点存在并发字段冲突，正在合并后重试");
+    assert.equal(canReconcileCanvasRejection(fieldConflict), true);
+    assert.equal(isRetryableRemoteSyncError(fieldConflict), true);
 });
 
 test("viewport 等展示字段不写入云端操作", () => {

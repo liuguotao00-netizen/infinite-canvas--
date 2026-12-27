@@ -34,6 +34,10 @@ test("路由不包含团队入口与被合并的管理端旧日志/财务路由"
     // 日志已合并为统一入口，存储设置保留独立路由。
     assert.ok(paths.includes("admin/logs"));
     assert.ok(paths.includes("admin/storage-settings"));
+    assert.ok(paths.includes("admin/agent/tools"));
+    assert.ok(paths.includes("admin/agent/skills"));
+    assert.ok(paths.includes("admin/agent/memory"));
+    assert.equal(paths.includes("admin/skills"), false);
     assert.ok(paths.includes("*"));
 });
 

@@ -1,21 +1,18 @@
-"use client";
-
 import { useRef } from "react";
 import { nanoid } from "nanoid";
 
 import { LOGIN_REQUIRED_MESSAGE } from "@/shared/auth/auth-gate";
-import { channelProtocolForConfig } from "@/shared/lib/model-config-pure";
-import { createDefaultInputValues, normalizeAgentDraft, normalizeSeriesDraft, normalizeWorkflow } from "@/shared/lib/workflow-model";
-import { isDisposableReferenceFile, recordToWorkflow, referenceUsedByWorkflowTask, workflowToRecord } from "@/shared/lib/workflow-workspace";
+import { createDefaultInputValues, normalizeAgentDraft, normalizeSeriesDraft, normalizeWorkflow } from "@/features/workflows/lib/workflow-model";
+import { isDisposableReferenceFile, recordToWorkflow, referenceUsedByWorkflowTask, workflowToRecord } from "@/features/workflows/lib/workflow-workspace";
 import { deleteStoredImages, imageToDataUrl, uploadImage } from "@/shared/media/image-storage";
 
 import { draftUserWorkflow, deleteUserWorkflow, fetchPublicWorkflows, fetchUserConfig, fetchUserWorkflows, fetchWorkflowAgentDraft, fetchWorkflowAgentDrafts, forkUserWorkflow, saveUserWorkflow, submitUserWorkflow, type WorkflowAgentDraftResponse, type WorkflowAgentDraftSummary } from "@/shared/api/user-config";
-import { loadSeriesPromptDrafts, saveStoredWorkflows } from "@/shared/lib/workflow-history";
+import { loadSeriesPromptDrafts, saveStoredWorkflows } from "@/features/workflows/lib/workflow-history";
 
-import type { CreativeWorkflow } from "@/shared/lib/workflow-model";
+import type { CreativeWorkflow } from "@/features/workflows/lib/workflow-model";
 import type { WorkflowCatalog } from "@/shared/lib/workflow-catalog";
 import type { CreativeWorkflowActionContext } from "./creative-workflow-context";
-import type { InsertAssetPayload } from "@/features/assets";
+import { replaceOrAppendAssetReference, type InsertAssetPayload } from "@/features/assets";
 
 /**
  * 工作流列表与引用素材相关操作：负责目录刷新、保存/发布/删除、Agent 草稿与素材引用清理。
@@ -159,19 +156,16 @@ export function useCreativeWorkflowLibraryActions(ctx: CreativeWorkflowActionCon
             message.warning("视频素材不能作为工作流参考图");
             return;
         }
-        setWorkflowReferences((value) => [
-            ...value,
-            {
-                id: nanoid(),
-                name: payload.title,
-                type: payload.mimeType || "image/png",
-                dataUrl: payload.dataUrl,
-                storageKey: payload.storageKey,
-                source: payload.source === "asset" ? "asset" : "library",
-                assetId: payload.assetId,
-                temporary: false,
-            },
-        ]);
+        setWorkflowReferences((value) => replaceOrAppendAssetReference(value, {
+            id: nanoid(),
+            name: payload.title,
+            type: payload.mimeType || "image/png",
+            dataUrl: payload.dataUrl,
+            storageKey: payload.storageKey,
+            source: payload.source === "asset" ? "asset" : "library",
+            assetId: payload.assetId,
+            temporary: false,
+        }));
         setWorkflowAssetPickerOpen(false);
     };
 
@@ -186,19 +180,16 @@ export function useCreativeWorkflowLibraryActions(ctx: CreativeWorkflowActionCon
             message.warning("视频素材不能作为工作流 Agent 参考图");
             return;
         }
-        setAgentReferences((value) => [
-            ...value,
-            {
-                id: nanoid(),
-                name: payload.title,
-                type: payload.mimeType || "image/png",
-                dataUrl: payload.dataUrl,
-                storageKey: payload.storageKey,
-                source: payload.source === "asset" ? "asset" : "library",
-                assetId: payload.assetId,
-                temporary: false,
-            },
-        ]);
+        setAgentReferences((value) => replaceOrAppendAssetReference(value, {
+            id: nanoid(),
+            name: payload.title,
+            type: payload.mimeType || "image/png",
+            dataUrl: payload.dataUrl,
+            storageKey: payload.storageKey,
+            source: payload.source === "asset" ? "asset" : "library",
+            assetId: payload.assetId,
+            temporary: false,
+        }));
         setAgentAssetPickerOpen(false);
     };
 
@@ -382,7 +373,6 @@ export function useCreativeWorkflowLibraryActions(ctx: CreativeWorkflowActionCon
                 prompt: text,
                 model: textModel,
                 channelId: textChannelId,
-                protocol: channelProtocolForConfig(textConfig),
                 references: referenceDataUrls.filter(Boolean),
                 idempotencyKey: agentIdempotencyKeyRef.current,
             });

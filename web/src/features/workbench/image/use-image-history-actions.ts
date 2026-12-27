@@ -1,11 +1,9 @@
-"use client";
-
 import PQueue from "p-queue";
 import type { CanvasImageTask } from "@/shared/api/image";
 import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 
 import { generationFromLog } from "@/shared/lib/asset-generation";
-import { generationTaskCompletedStatus, generationTaskFailedStatus, workbenchLogPollableStatus } from "@/shared/generation-runtime";
+import { generationTaskCompletedStatus, generationTaskFailedStatus, workbenchLogPollableStatus } from "@/shared/lib/generation-task-status";
 import { useGenerationRuntime } from "@/shared/hooks/use-generation-runtime";
 import { deleteImageGenerationLogs } from "@/shared/api/generation-logs";
 import { deleteCanvasImageTask, imageTaskMediaURLs } from "@/shared/api/image";
@@ -446,8 +444,11 @@ export function useImageHistoryActions({
         persistImageHistory,
         syncBackendImageTasks,
         pollImageTaskLogsOnce,
+        pollPendingLogsOnce,
         deleteSelectedLogs,
         deleteLog,
         pendingLogCount,
+        generationRuntime,
+        logsRef,
     };
 }

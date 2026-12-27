@@ -110,7 +110,6 @@ export async function draftUserWorkflow<T>(
         prompt: string;
         model?: string;
         channelId?: string;
-        protocol?: string;
         references?: string[];
         idempotencyKey: string;
     },

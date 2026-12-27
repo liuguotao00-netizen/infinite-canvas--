@@ -1,10 +1,10 @@
-"use client";
-
 import { useCallback, useEffect } from "react";
 
-import { layoutCanvasAuto } from "@/features/canvas/lib/canvas-layout";
+import { alignCanvasNodes, layoutCanvasAuto, layoutCanvasFlow, layoutCanvasNodes, spreadCanvasNodes, type CanvasAlignmentMode, type CanvasLayoutMode } from "@/features/canvas/lib/canvas-layout";
 import { imageWheelSize } from "@/features/canvas/lib/canvas-image-wheel-resize";
-import { canvasWheelBelongsToViewport } from "@/features/canvas/lib/canvas-wheel-intent";
+import { canvasWheelBelongsToViewport } from "@/features/canvas/viewport/browser";
+import { runWithCanvasChangeOrigin } from "@/features/canvas/services/canvas-change-context";
+import { useCanvasOverlayLayout } from "../../components/use-canvas-overlay-layout";
 
 import { CanvasNodeType, type CanvasNodeData, type Position } from "@/shared/types/canvas";
 import { canvasTaskMediaURL } from "../../canvas-generation-task-sync";
@@ -12,38 +12,38 @@ import { fitCanvasMediaNode, isHiddenBatchChild } from "../../utils/canvas-node-
 import { findContainingGroupId } from "../../utils/canvas-group";
 import { isCanvasImageNodeType } from "../../utils/canvas-panorama";
 import type { CanvasPageState } from "./use-canvas-page-state";
+import type { ViewportController } from "@/features/canvas/viewport/controller";
+import { guardZoom } from "@/features/canvas/viewport/browser";
 
 type CanvasNodeLayoutDeps = Pick<CanvasPageState,
     | "message"
     | "containerRef"
-    | "lastHistoryRef"
-    | "focusAnimationRef"
     | "nodesRef"
     | "nodes"
     | "setNodes"
-    | "setViewport"
-    | "size"
     | "setSelectedNodeIds"
     | "setSelectedConnectionId"
     | "setContextMenu"
     | "connectionsRef"
     | "selectedNodeIdsRef"
-    | "viewportRef"
     | "nodeTaskRunsRef"
 >;
 
 type CanvasNodeLayoutExtras = {
+    controller: ViewportController;
     toggleBatchExpanded: (nodeId: string) => void;
 };
 
 /** 节点尺寸调整、自动整理、自由缩放、滚轮缩放与聚焦动画。 */
 export function useCanvasNodeLayoutActions(page: CanvasNodeLayoutDeps, extras: CanvasNodeLayoutExtras) {
-    const { message, containerRef, lastHistoryRef, focusAnimationRef, nodesRef, setNodes, setViewport, size, setSelectedNodeIds, setSelectedConnectionId, setContextMenu, connectionsRef, selectedNodeIdsRef, viewportRef, nodeTaskRunsRef } = page;
+    const { message, containerRef, nodesRef, setNodes, setSelectedNodeIds, setSelectedConnectionId, setContextMenu, connectionsRef, selectedNodeIdsRef, nodeTaskRunsRef } = page;
     const { toggleBatchExpanded } = extras;
+    const overlayBounds = useCanvasOverlayLayout(containerRef);
+    const transitionViewportTo = extras.controller.transition;
 
     const handleNodeResize = useCallback((nodeId: string, width: number, height: number, position?: Position, loadedNode?: CanvasNodeData) => {
         if (!loadedNode) {
-            setNodes((prev) => prev.map((node) => (node.id === nodeId ? { ...node, width, height, position: position || node.position } : node)));
+            setNodes((prev) => prev.map((node) => (node.id === nodeId && !node.metadata?.locked ? { ...node, width, height, position: position || node.position } : node)));
             return;
         }
         const metadata = loadedNode.metadata;
@@ -57,21 +57,17 @@ export function useCanvasNodeLayoutActions(page: CanvasNodeLayoutDeps, extras: C
         }
 
         if (fitCanvasMediaNode(loadedNode, mediaSize) === loadedNode) return;
-        const updates = new Map<CanvasNodeData[], CanvasNodeData[]>();
-        setNodes((items) => {
-            const cached = updates.get(items);
-            if (cached) return cached;
-            let changed = false;
-            const next = items.map((item) => {
-                if (item.id !== nodeId || item.metadata?.clientTaskId !== metadata.clientTaskId) return item;
-                const updated = fitCanvasMediaNode(item, mediaSize);
-                changed ||= updated !== item;
-                return updated;
+        runWithCanvasChangeOrigin({ kind: "task" }, () => {
+            setNodes((items) => {
+                let changed = false;
+                const next = items.map((item) => {
+                    if (item.metadata?.locked || item.id !== nodeId || item.metadata?.clientTaskId !== metadata.clientTaskId) return item;
+                    const updated = fitCanvasMediaNode(item, mediaSize);
+                    changed ||= updated !== item;
+                    return updated;
+                });
+                return changed ? next : items;
             });
-            const result = changed ? next : items;
-            updates.set(items, result);
-            if (lastHistoryRef.current?.nodes === items) lastHistoryRef.current.nodes = result;
-            return result;
         });
     }, []);
 
@@ -80,7 +76,7 @@ export function useCanvasNodeLayoutActions(page: CanvasNodeLayoutDeps, extras: C
         const selectedIds = selectedNodeIdsRef.current;
         const hasSelection = selectedIds.size > 0;
         const candidates = currentNodes.filter((node) => {
-            if (node.type === CanvasNodeType.Group || isHiddenBatchChild(node, currentNodes)) return false;
+            if (node.metadata?.locked || node.type === CanvasNodeType.Group || isHiddenBatchChild(node, currentNodes)) return false;
             if (hasSelection) return selectedIds.has(node.id);
             return !findContainingGroupId(node, currentNodes);
         });
@@ -91,14 +87,61 @@ export function useCanvasNodeLayoutActions(page: CanvasNodeLayoutDeps, extras: C
         const candidateIds = new Set(candidates.map((node) => node.id));
         const obstacles = currentNodes.filter((node) => !candidateIds.has(node.id) && !isHiddenBatchChild(node, currentNodes));
         const positions = layoutCanvasAuto(candidates, connectionsRef.current, obstacles);
-        setNodes(currentNodes.map((node) => (positions.has(node.id) ? { ...node, position: positions.get(node.id)! } : node)));
+        setNodes((prev) => prev.map((node) => (!node.metadata?.locked && positions.has(node.id) ? { ...node, position: positions.get(node.id)! } : node)));
         message.success(hasSelection ? "已整理选中节点" : "已自动整理画布节点");
     }, [message]);
+
+    const selectedMovableNodes = useCallback(() => {
+        const currentNodes = nodesRef.current;
+        const selectedIds = selectedNodeIdsRef.current;
+        return currentNodes.filter((node) => selectedIds.has(node.id) && !node.metadata?.locked && node.type !== CanvasNodeType.Group && !isHiddenBatchChild(node, currentNodes));
+    }, []);
+
+    const applyNodePositions = useCallback((positions: Map<string, Position>) => {
+        if (!positions.size) return;
+        runWithCanvasChangeOrigin({ kind: "local-structure", entry: "other" }, () => {
+            setNodes((prev) => prev.map((node) => (!node.metadata?.locked && positions.has(node.id) ? { ...node, position: positions.get(node.id)! } : node)));
+        });
+    }, []);
+
+    const alignSelectedNodes = useCallback((mode: CanvasAlignmentMode) => {
+        const selected = selectedMovableNodes();
+        if (selected.length < 2 || ((mode === "distributeX" || mode === "distributeY") && selected.length < 3)) {
+            message.info(mode === "distributeX" || mode === "distributeY" ? "请至少选中三个可分布节点" : "请至少选中两个可对齐节点");
+            return;
+        }
+        const positions = alignCanvasNodes(selected, mode);
+        applyNodePositions(positions);
+        message.success(mode === "distributeX" || mode === "distributeY" ? "已等距分布选中节点" : "已对齐选中节点");
+    }, [message, selectedMovableNodes, applyNodePositions]);
+
+    const spreadSelectedNodes = useCallback(() => {
+        const selected = selectedMovableNodes();
+        if (selected.length < 2) {
+            message.info("请至少选中两个可整理节点");
+            return;
+        }
+        const positions = spreadCanvasNodes(selected);
+        if (!positions.size) return;
+        applyNodePositions(positions);
+        message.success("已扩大选中节点间距");
+    }, [message, selectedMovableNodes, applyNodePositions]);
+
+    const arrangeSelectedNodes = useCallback((mode: CanvasLayoutMode | "flow") => {
+        const selected = selectedMovableNodes();
+        if (selected.length < 2) {
+            message.info("请至少选中两个可整理节点");
+            return;
+        }
+        const positions = mode === "flow" ? layoutCanvasFlow(selected, connectionsRef.current) : layoutCanvasNodes(selected, mode);
+        applyNodePositions(positions);
+        message.success(mode === "flow" ? "已按连线整理选中节点" : "已整理选中节点");
+    }, [message, selectedMovableNodes, applyNodePositions]);
 
     const toggleNodeFreeResize = useCallback((nodeId: string) => {
         setNodes((prev) =>
             prev.map((node) => {
-                if (node.id !== nodeId) return node;
+                if (node.metadata?.locked || node.id !== nodeId) return node;
                 const freeResize = !node.metadata?.freeResize;
                 if (freeResize || !isCanvasImageNodeType(node.type)) return { ...node, metadata: { ...node.metadata, freeResize } };
                 const ratio = (node.metadata?.naturalWidth || node.width) / (node.metadata?.naturalHeight || node.height || 1);
@@ -112,7 +155,7 @@ export function useCanvasNodeLayoutActions(page: CanvasNodeLayoutDeps, extras: C
         const container = containerRef.current;
         if (!container) return;
         const onWheel = (event: WheelEvent) => {
-            if (!(event.ctrlKey || event.metaKey)) return;
+            if (guardZoom(event) || !(event.ctrlKey || event.metaKey)) return;
             const target = event.target instanceof Element ? event.target : null;
             if (!canvasWheelBelongsToViewport(target, container)) return;
             if (target?.closest("input,textarea,select,[contenteditable='true'],[data-canvas-wheel-intent]")) return;
@@ -120,7 +163,7 @@ export function useCanvasNodeLayoutActions(page: CanvasNodeLayoutDeps, extras: C
             if (selected.size !== 1) return;
             const nodeId = selected.values().next().value as string;
             const node = nodesRef.current.find((item) => item.id === nodeId);
-            if (!node || node.type !== CanvasNodeType.Image || node.metadata?.freeResize) return;
+            if (extras.controller.interaction.current || !node || node.metadata?.locked || node.type !== CanvasNodeType.Image || node.metadata?.freeResize) return;
             event.preventDefault();
             event.stopPropagation();
             event.stopImmediatePropagation();
@@ -139,38 +182,28 @@ export function useCanvasNodeLayoutActions(page: CanvasNodeLayoutDeps, extras: C
             if (rootId && !nodesRef.current.find((item) => item.id === rootId)?.metadata?.imageBatchExpanded) {
                 toggleBatchExpanded(rootId);
             }
+            const areaWidth = Math.max(160, overlayBounds.right - overlayBounds.left);
+            const areaHeight = Math.max(160, overlayBounds.bottom - overlayBounds.top);
+            const centerX = overlayBounds.left + areaWidth / 2;
+            const centerY = overlayBounds.top + areaHeight / 2;
             const worldX = node.position.x + node.width / 2;
             const worldY = node.position.y + node.height / 2;
-            const k = Math.min(Math.max(Math.min((size.width * 0.6) / node.width, (size.height * 0.6) / node.height), 0.05), 1);
-            const target = { x: size.width / 2 - worldX * k, y: size.height / 2 - worldY * k, k };
+            const k = Math.min(Math.max(Math.min((areaWidth * 0.6) / node.width, (areaHeight * 0.6) / node.height), 0.05), 1);
+            const target = { x: centerX - worldX * k, y: centerY - worldY * k, k };
             setSelectedNodeIds(new Set([node.id]));
             setSelectedConnectionId(null);
             setContextMenu(null);
-            if (focusAnimationRef.current) cancelAnimationFrame(focusAnimationRef.current);
-            const start = { ...viewportRef.current };
-            const duration = 450;
-            let startTime: number | null = null;
-            const step = (now: number) => {
-                if (!startTime) startTime = now;
-                const progress = Math.min(1, (now - startTime) / duration);
-                const eased = 1 - Math.pow(1 - progress, 3);
-                const next = { x: start.x + (target.x - start.x) * eased, y: start.y + (target.y - start.y) * eased, k: start.k + (target.k - start.k) * eased };
-                viewportRef.current = next;
-                setViewport(next);
-                focusAnimationRef.current = progress < 1 ? requestAnimationFrame(step) : null;
-            };
-            focusAnimationRef.current = requestAnimationFrame(step);
+            transitionViewportTo(target);
         },
-        [size.height, size.width, toggleBatchExpanded],
+        [overlayBounds.bottom, overlayBounds.left, overlayBounds.right, overlayBounds.top, toggleBatchExpanded, transitionViewportTo],
     );
-
-    useEffect(() => () => {
-        if (focusAnimationRef.current) cancelAnimationFrame(focusAnimationRef.current);
-    }, []);
 
     return {
         handleNodeResize,
         autoArrangeCanvasNodes,
+        alignSelectedNodes,
+        spreadSelectedNodes,
+        arrangeSelectedNodes,
         toggleNodeFreeResize,
         focusNode,
     };

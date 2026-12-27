@@ -21,7 +21,6 @@ function build(config: Partial<typeof defaultConfig>, nodes: CanvasNodeData[] = 
         connections,
         selectedNodeIds: [],
         config: { ...defaultConfig, ...config },
-        autoGenerateMedia: false,
         agentState: emptyState,
     });
 }

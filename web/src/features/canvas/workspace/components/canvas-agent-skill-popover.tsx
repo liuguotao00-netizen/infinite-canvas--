@@ -1,5 +1,3 @@
-"use client";
-
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { FileUp, Pencil, Search, Trash2, Wrench } from "lucide-react";
@@ -132,7 +130,7 @@ export function CanvasAgentSkillPopover({ selectedSkills, onSelect, onDeleteSele
                 </div>
                 <Input allowClear size="small" prefix={<Search className="size-3.5 opacity-55" />} placeholder="搜索 Skill" value={query} onChange={(event) => setQuery(event.target.value)} />
             </div>
-            <div className="thin-scrollbar h-[260px] overflow-y-auto">
+            <div className="h-[260px] overflow-y-auto">
                 <Spin spinning={isLoading}>
                     {skills.length ? skills.map((skill) => (
                         <div

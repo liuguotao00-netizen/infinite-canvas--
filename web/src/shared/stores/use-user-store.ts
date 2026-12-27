@@ -1,5 +1,3 @@
-"use client";
-
 import { create } from "zustand";
 
 import { login, logout, register, smsLogin, type PasswordLoginPayload, type RegisterPayload, type SmsLoginPayload, type AuthUser } from "@/shared/api/auth";
@@ -68,8 +66,12 @@ export const useUserStore = create<UserStore>()((set, get) => ({
         runAccountSessionSideEffects("clear", undefined, reason);
     },
     clearSession: async () => {
-        await logout();
-        get().clearLocalSession("logout");
+        try {
+            await logout();
+        } finally {
+            // 无论服务端登出接口成功与否，都必须在 finally 中无条件清空本地会话，避免网络异常将用户锁死在伪登录态。
+            get().clearLocalSession("logout");
+        }
     },
     login: async (payload) => {
         set({ isLoading: true });

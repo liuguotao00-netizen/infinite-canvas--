@@ -1,0 +1,490 @@
+import { useCallback, useEffect, useRef, type Dispatch, type MutableRefObject, type PointerEvent as ReactPointerEvent, type SetStateAction } from "react";
+
+import { applyCanvasNodeDragPreview, applyCanvasNodeSelectionPreview, applyCanvasSelectionPreview, type CanvasNodeDragPreview } from "@/features/canvas/viewport/live";
+import type { InteractionCoordinator, PointerSample } from "@/features/canvas/interaction/coordinator";
+import {
+    applyCanvasSelectionStrategy,
+    canvasSelectionHitsBounds,
+    createCanvasSelectionBounds,
+    createCanvasSelectionSpatialIndexCache,
+    resolveCanvasSelectionHitMode,
+    resolveCanvasSelectionPreviewDelta,
+    resolveCanvasSelectionStrategy,
+} from "@/features/canvas/lib/canvas-selection";
+import { canvasNodeBounds } from "@/features/canvas/lib/canvas-spatial-index";
+import { runWithCanvasChangeOrigin } from "@/features/canvas/services/canvas-change-context";
+import { subscribeCanvasRealtime } from "@/features/canvas/services/canvas-realtime";
+import type { CanvasNodeData, ContextMenuState, Position, SelectionBox, ViewportTransform } from "@/shared/types/canvas";
+import { CanvasNodeType } from "@/shared/types/canvas";
+import { calculateCanvasAlignment, createCanvasAlignmentContext, type CanvasAlignmentContext } from "../../utils/canvas-alignment";
+import { buildCanvasGroupDropIndex, findContainingGroupId, findGroupDropTargetFromIndex, snapNodesIntoGroup, type CanvasGroupDropIndex } from "../../utils/canvas-group";
+import { isHiddenBatchChild } from "../../utils/canvas-node-helpers";
+
+type DragState = {
+    isDraggingNode: boolean;
+    hasMoved: boolean;
+    startX: number;
+    startY: number;
+    initialSelectedNodes: { id: string; x: number; y: number }[];
+    clickedGroupId: string | null;
+};
+
+type SelectionGestureState = { phase: "idle" } | { phase: "pending" | "selecting"; initialSelection: Set<string>; selection: SelectionBox };
+
+type UseCanvasSelectionControllerOptions = {
+    interaction: InteractionCoordinator;
+    projectId: string;
+    containerRef: MutableRefObject<HTMLDivElement | null>;
+    dragRef: MutableRefObject<DragState>;
+    alignmentContextRef: MutableRefObject<CanvasAlignmentContext | null>;
+    rafRef: MutableRefObject<number | null>;
+    nodeDraggingRef: MutableRefObject<boolean>;
+    historyPausedRef: MutableRefObject<boolean>;
+    viewportRef: MutableRefObject<ViewportTransform>;
+    nodesRef: MutableRefObject<CanvasNodeData[]>;
+    selectedNodeIdsRef: MutableRefObject<Set<string>>;
+    selectionBoxRef: MutableRefObject<SelectionBox | null>;
+    setNodes: Dispatch<SetStateAction<CanvasNodeData[]>>;
+    setSelectedNodeIds: Dispatch<SetStateAction<Set<string>>>;
+    setSelectedConnectionId: Dispatch<SetStateAction<string | null>>;
+    setContextMenu: Dispatch<SetStateAction<ContextMenuState | null>>;
+    setHoveredNodeId: Dispatch<SetStateAction<string | null>>;
+    setToolbarNodeId: Dispatch<SetStateAction<string | null>>;
+    setDialogNodeId: Dispatch<SetStateAction<string | null>>;
+    setAgentReferenceNodeClick: Dispatch<SetStateAction<{ nodeId: string | null; version: number }>>;
+    setIsNodeDragging: Dispatch<SetStateAction<boolean>>;
+    setDropTargetGroupId: Dispatch<SetStateAction<string | null>>;
+    setSelectionBox: Dispatch<SetStateAction<SelectionBox | null>>;
+    onDeselect: () => void;
+    onNodeBringToFront: (nodeId: string) => void;
+    screenToCanvas: (clientX: number, clientY: number) => { x: number; y: number };
+};
+
+const NON_DRAGGABLE_TARGET = 'input, textarea, select, button, a[href], [contenteditable]:not([contenteditable="false"]), [role="textbox"], [data-canvas-no-drag]';
+
+/** 节点选择/拖拽统一控制器：事件只记录坐标，预览与命中在 rAF 内执行，松手才提交 React 状态与文档。 */
+export function useCanvasSelectionController({
+    interaction,
+    projectId,
+    containerRef,
+    dragRef,
+    alignmentContextRef,
+    rafRef,
+    nodeDraggingRef,
+    historyPausedRef,
+    viewportRef,
+    nodesRef,
+    selectedNodeIdsRef,
+    selectionBoxRef,
+    setNodes,
+    setSelectedNodeIds,
+    setSelectedConnectionId,
+    setContextMenu,
+    setHoveredNodeId,
+    setToolbarNodeId,
+    setDialogNodeId,
+    setAgentReferenceNodeClick,
+    setIsNodeDragging,
+    setDropTargetGroupId,
+    setSelectionBox,
+    onDeselect,
+    onNodeBringToFront,
+    screenToCanvas,
+}: UseCanvasSelectionControllerOptions) {
+    const pendingNodeDragRef = useRef<Position>({ x: 0, y: 0 });
+    const lastFrameDropCheckRef = useRef(0);
+    const frameDropIndexRef = useRef<CanvasGroupDropIndex | null>(null);
+    const draggedNodesRef = useRef<CanvasNodeData[]>([]);
+    const draggedNodeIdsRef = useRef<string[]>([]);
+    const draggedRenderNodeIdSetRef = useRef<Set<string>>(new Set());
+    const startWorldRef = useRef<Position>({ x: 0, y: 0 });
+    const clickOpensPanelRef = useRef(true);
+    const clickedSingleNodeIdRef = useRef<string | null>(null);
+
+    const selectionGestureRef = useRef<SelectionGestureState>({ phase: "idle" });
+    const selectionFrameRef = useRef<number | null>(null);
+    const pendingSelectionPointRef = useRef<Position | null>(null);
+    const spatialIndexCacheRef = useRef(createCanvasSelectionSpatialIndexCache());
+    const clearSelectionGesture = useCallback(() => {
+        selectionGestureRef.current = { phase: "idle" };
+        pendingSelectionPointRef.current = null;
+        if (selectionFrameRef.current !== null) cancelAnimationFrame(selectionFrameRef.current);
+        selectionFrameRef.current = null;
+        applyCanvasNodeSelectionPreview(containerRef.current, null);
+        applyCanvasSelectionPreview(containerRef.current, null);
+        selectionBoxRef.current = null;
+        setSelectionBox(null);
+    }, [containerRef, selectionBoxRef, setSelectionBox]);
+
+    const cancelSelectionGesture = useCallback(() => {
+        const gesture = selectionGestureRef.current;
+        const initialSelection = gesture.phase === "idle" ? null : gesture.initialSelection;
+        clearSelectionGesture();
+        if (!initialSelection) return;
+        const restored = new Set(initialSelection);
+        if (restored.size === selectedNodeIdsRef.current.size && [...restored].every((id) => selectedNodeIdsRef.current.has(id))) return;
+        selectedNodeIdsRef.current = restored;
+        setSelectedNodeIds(restored);
+    }, [clearSelectionGesture, selectedNodeIdsRef, setSelectedNodeIds]);
+
+    const handlers = useRef<{
+        move(point: PointerSample): void;
+        up(point: PointerSample): void;
+        abort(): void;
+    } | null>(null);
+    const begin = useCallback((kind: "selection" | "drag", event: ReactPointerEvent) => {
+        const { pointerId, currentTarget } = event;
+        const release = () => {
+            try {
+                if (currentTarget.hasPointerCapture?.(pointerId)) currentTarget.releasePointerCapture(pointerId);
+            } catch {
+                // 合成或已释放指针忽略异常，不阻断租约回收。
+            }
+        };
+        const lease = interaction.begin(kind, pointerId, {
+            move: (p) => handlers.current?.move(p),
+            up(p) {
+                if (!lease?.end()) return;
+                release();
+                handlers.current?.up(p);
+            },
+            cancel() { release(); handlers.current?.abort(); },
+        });
+        if (lease && kind === "selection") {
+            try {
+                currentTarget.setPointerCapture?.(pointerId);
+            } catch {
+                // 部分合成指针事件不支持 capture，保持租约由 window 监听收尾避免卡死。
+            }
+        }
+        return lease;
+    }, [interaction]);
+
+    const startCanvasSelection = useCallback(
+        (event: ReactPointerEvent<HTMLDivElement>) => {
+            if (event.button !== 0) return;
+            if (!event.isPrimary || !begin("selection", event)) return;
+            setSelectedConnectionId(null);
+            const world = screenToCanvas(event.clientX, event.clientY);
+            const strategy = resolveCanvasSelectionStrategy(event);
+            const initialSelection = new Set(selectedNodeIdsRef.current);
+            const selection: SelectionBox = {
+                startWorldX: world.x,
+                startWorldY: world.y,
+                currentWorldX: world.x,
+                currentWorldY: world.y,
+                strategy,
+                hitMode: "contain",
+                initialSelectedNodeIds: [...initialSelection],
+            };
+            selectionGestureRef.current = { phase: "pending", initialSelection, selection };
+            spatialIndexCacheRef.current.get(nodesRef.current);
+        },
+        [begin, nodesRef, screenToCanvas, selectedNodeIdsRef, setSelectedConnectionId],
+    );
+
+    const handleNodeMouseDown = useCallback(
+        (event: ReactPointerEvent, nodeId: string) => {
+            if (event.button !== 0) return;
+            event.stopPropagation();
+            if (event.target instanceof Element && event.target.closest(NON_DRAGGABLE_TARGET)) return;
+            if (event.target instanceof Node && event.currentTarget instanceof Node && !event.currentTarget.contains(event.target)) return;
+
+            if (!event.isPrimary || (interaction.current && interaction.current.kind !== "wheel")) return;
+            const currentNodes = nodesRef.current;
+            const clickedNode = currentNodes.find((node) => node.id === nodeId);
+            onNodeBringToFront(nodeId);
+            setAgentReferenceNodeClick((current) => ({ nodeId, version: current.version + 1 }));
+            setContextMenu(null);
+            setHoveredNodeId(null);
+            setToolbarNodeId(null);
+            setSelectedConnectionId(null);
+            if (clickedNode?.type === CanvasNodeType.Group) setDialogNodeId(null);
+
+            const nextSelected = new Set(selectedNodeIdsRef.current);
+            const isSubtract = event.altKey;
+            const isMulti = !isSubtract && (event.shiftKey || event.metaKey || event.ctrlKey);
+            clickOpensPanelRef.current = !isSubtract && !isMulti;
+            if (isSubtract) nextSelected.delete(nodeId);
+            else if (isMulti) {
+                if (nextSelected.has(nodeId)) nextSelected.delete(nodeId);
+                else nextSelected.add(nodeId);
+            } else if (!nextSelected.has(nodeId)) {
+                nextSelected.clear();
+                nextSelected.add(nodeId);
+            }
+            selectedNodeIdsRef.current = nextSelected;
+            setSelectedNodeIds(nextSelected);
+            const singleTarget = nextSelected.size === 1 && nextSelected.has(nodeId);
+            setToolbarNodeId(singleTarget ? nodeId : null);
+            // 拖动新目标不能在松开后重新挂载前一个节点的编辑面板。
+            setDialogNodeId((current) => singleTarget && current === nodeId ? current : null);
+            if ((isSubtract || isMulti) && !nextSelected.has(nodeId)) return;
+
+            if (clickedNode?.metadata?.locked) {
+                // 锁定节点仅在单选且非 Group 时打开下方只读/属性面板，多选与 Group 不误开面板。
+                setDialogNodeId(singleTarget && clickedNode.type !== CanvasNodeType.Group ? nodeId : null);
+                return;
+            }
+
+            const dragIds = new Set(nextSelected);
+            currentNodes.forEach((node) => {
+                if (!nextSelected.has(node.id) || node.metadata?.locked) return;
+                node.metadata?.batchChildIds?.forEach((childId) => dragIds.add(childId));
+                if (node.type === CanvasNodeType.Group) {
+                    currentNodes.forEach((child) => {
+                        if (child.metadata?.groupId === node.id) dragIds.add(child.id);
+                    });
+                }
+            });
+            currentNodes.forEach((node) => {
+                if (dragIds.has(node.id)) node.metadata?.batchChildIds?.forEach((childId) => dragIds.add(childId));
+            });
+            const initialSelectedNodes = currentNodes
+                .filter((node) => dragIds.has(node.id) && !node.metadata?.locked)
+                .map((node) => ({ id: node.id, x: node.position.x, y: node.position.y }));
+            if (!initialSelectedNodes.length || !begin("drag", event)) return;
+            // 单选节点（含携带 batchChildIds 的批量图根节点）记录单击目标，松手未拖动时可正常打开节点面板。
+            clickedSingleNodeIdRef.current = singleTarget ? nodeId : null;
+
+            const world = screenToCanvas(event.clientX, event.clientY);
+            dragRef.current = {
+                isDraggingNode: true,
+                hasMoved: false,
+                startX: event.clientX,
+                startY: event.clientY,
+                clickedGroupId: clickedNode?.type === CanvasNodeType.Group ? nodeId : null,
+                initialSelectedNodes,
+            };
+            startWorldRef.current = world;
+            pendingNodeDragRef.current = { x: 0, y: 0 };
+            draggedNodeIdsRef.current = initialSelectedNodes.map((item) => item.id);
+            draggedNodesRef.current = currentNodes.filter((node) => dragIds.has(node.id) && !node.metadata?.locked);
+            draggedRenderNodeIdSetRef.current = new Set(initialSelectedNodes.map((item) => item.id));
+            frameDropIndexRef.current = buildCanvasGroupDropIndex(currentNodes);
+            alignmentContextRef.current = createCanvasAlignmentContext(
+                currentNodes.filter((node) => !isHiddenBatchChild(node, currentNodes)),
+                dragIds,
+            );
+            lastFrameDropCheckRef.current = 0;
+            historyPausedRef.current = true;
+            nodeDraggingRef.current = true;
+            setIsNodeDragging(true);
+            const initialPreview: CanvasNodeDragPreview = { x: 0, y: 0, nodeIds: draggedRenderNodeIdSetRef.current };
+            applyCanvasNodeDragPreview(containerRef.current, initialPreview);
+        },
+        [
+            begin, interaction,
+            alignmentContextRef,
+            containerRef,
+            dragRef,
+            historyPausedRef,
+            nodeDraggingRef,
+            nodesRef,
+            onNodeBringToFront,
+            screenToCanvas,
+            selectedNodeIdsRef,
+            setAgentReferenceNodeClick,
+            setContextMenu,
+            setDialogNodeId,
+            setHoveredNodeId,
+            setIsNodeDragging,
+            setSelectedConnectionId,
+            setSelectedNodeIds,
+            setToolbarNodeId,
+        ],
+    );
+
+    const finishNodeDrag = useCallback(
+        (clientX?: number, clientY?: number, cancelled = false) => {
+            if (rafRef.current !== null) {
+                cancelAnimationFrame(rafRef.current);
+                rafRef.current = null;
+            }
+            if (!dragRef.current.isDraggingNode) {
+                applyCanvasNodeDragPreview(containerRef.current, null);
+                setDropTargetGroupId(null);
+                return;
+            }
+
+            const singleClickedId = clickedSingleNodeIdRef.current;
+            clickedSingleNodeIdRef.current = null;
+            const wasClick = !cancelled && clickOpensPanelRef.current && !dragRef.current.hasMoved && Boolean(singleClickedId);
+            const clickedNodeId = dragRef.current.clickedGroupId || singleClickedId || dragRef.current.initialSelectedNodes[0]?.id;
+            const currentViewport = viewportRef.current;
+            const world = cancelled || clientX == null || clientY == null ? startWorldRef.current : screenToCanvas(clientX, clientY);
+            const rawOffset = { x: world.x - startWorldRef.current.x, y: world.y - startWorldRef.current.y };
+            const { x: dx, y: dy } = calculateCanvasAlignment(alignmentContextRef.current, rawOffset, 7 / currentViewport.k).offset;
+            const shouldCommit = !cancelled && dragRef.current.hasMoved && clientX != null && clientY != null && (dx !== 0 || dy !== 0);
+            const initialPositions = dragRef.current.initialSelectedNodes;
+            const initialById = new Map(initialPositions.map((item) => [item.id, item]));
+
+            historyPausedRef.current = false;
+            nodeDraggingRef.current = false;
+            applyCanvasNodeDragPreview(containerRef.current, null);
+            setIsNodeDragging(false);
+            if (shouldCommit) {
+                const movedIds = new Set(draggedNodeIdsRef.current);
+                runWithCanvasChangeOrigin({ kind: "local-structure", entry: "drag" }, () => {
+                    setNodes((prev) => {
+                        const positioned = prev.map((node) => {
+                            const initial = initialById.get(node.id);
+                            if (!initial || node.metadata?.locked) return node;
+                            const nextPosition = { x: initial.x + dx, y: initial.y + dy };
+                            if (node.position.x === nextPosition.x && node.position.y === nextPosition.y) return node;
+                            return { ...node, position: nextPosition };
+                        });
+                        const targetGroup = findGroupDropTargetFromIndex(frameDropIndexRef.current, draggedNodesRef.current, movedIds, { x: dx, y: dy });
+                        if (targetGroup) return snapNodesIntoGroup(movedIds, positioned, targetGroup);
+                        return positioned.map((node) => {
+                            if (node.metadata?.locked || !movedIds.has(node.id) || node.type === CanvasNodeType.Group) return node;
+                            const groupId = findContainingGroupId(node, positioned);
+                            if (node.metadata?.groupId === groupId) return node;
+                            return { ...node, metadata: { ...node.metadata, groupId } };
+                        });
+                    });
+                });
+            }
+
+            dragRef.current.isDraggingNode = false;
+            dragRef.current.hasMoved = false;
+            dragRef.current.clickedGroupId = null;
+            dragRef.current.initialSelectedNodes = [];
+            alignmentContextRef.current = null;
+            frameDropIndexRef.current = null;
+            draggedNodesRef.current = [];
+            draggedNodeIdsRef.current = [];
+            draggedRenderNodeIdSetRef.current = new Set();
+            setDropTargetGroupId(null);
+            if (wasClick && clickedNodeId) {
+                const clickedNode = nodesRef.current.find((node) => node.id === clickedNodeId);
+                if (clickedNode?.type === CanvasNodeType.Group) setDialogNodeId(null);
+                else setDialogNodeId(clickedNodeId);
+            }
+        },
+        [alignmentContextRef, containerRef, dragRef, historyPausedRef, nodeDraggingRef, nodesRef, rafRef, screenToCanvas, setDialogNodeId, setDropTargetGroupId, setIsNodeDragging, setNodes, viewportRef],
+    );
+
+    const handleNodeDragMove = useCallback(
+        (event: PointerSample) => {
+            if (!dragRef.current.isDraggingNode) return;
+            const world = screenToCanvas(event.x, event.y);
+            pendingNodeDragRef.current = { x: world.x - startWorldRef.current.x, y: world.y - startWorldRef.current.y };
+            if (Math.abs(event.x - dragRef.current.startX) > 3 || Math.abs(event.y - dragRef.current.startY) > 3) dragRef.current.hasMoved = true;
+            if (!dragRef.current.hasMoved) return;
+            if (rafRef.current !== null) return;
+
+            const lease = interaction.current;
+            rafRef.current = requestAnimationFrame(() => {
+                if (!lease?.active()) return;
+                rafRef.current = null;
+                if (!dragRef.current.isDraggingNode) return;
+                const aligned = calculateCanvasAlignment(alignmentContextRef.current, pendingNodeDragRef.current, 7 / viewportRef.current.k);
+                const latest = aligned.offset;
+                const now = performance.now();
+                if (now - lastFrameDropCheckRef.current >= 100) {
+                    lastFrameDropCheckRef.current = now;
+                    const targetGroup = findGroupDropTargetFromIndex(frameDropIndexRef.current, draggedNodesRef.current, new Set(draggedNodeIdsRef.current), latest);
+                    setDropTargetGroupId(targetGroup?.id || null);
+                }
+                const preview: CanvasNodeDragPreview = {
+                    ...latest,
+                    nodeIds: draggedRenderNodeIdSetRef.current,
+                    guides: aligned.guides,
+                };
+                applyCanvasNodeDragPreview(containerRef.current, preview);
+            });
+        },
+        [alignmentContextRef, containerRef, dragRef, interaction, rafRef, screenToCanvas, setDropTargetGroupId, viewportRef],
+    );
+
+    const updateSelectionPreview = useCallback(
+        (world: Position, commit: boolean) => {
+            let gesture = selectionGestureRef.current;
+            if (gesture.phase === "idle") return false;
+            let selection = gesture.selection;
+            if (gesture.phase === "pending") {
+                const threshold = 4 / Math.max(viewportRef.current.k, 0.05);
+                if (Math.hypot(world.x - selection.startWorldX, world.y - selection.startWorldY) < threshold) return false;
+                selection = { ...selection, currentWorldX: world.x, currentWorldY: world.y, hitMode: resolveCanvasSelectionHitMode(selection.startWorldX, world.x) };
+                gesture = { phase: "selecting", initialSelection: gesture.initialSelection, selection };
+                selectionGestureRef.current = gesture;
+                selectionBoxRef.current = selection;
+                setSelectionBox(selection);
+            }
+            const bounds = createCanvasSelectionBounds(selection.startWorldX, selection.startWorldY, world.x, world.y);
+            selection = { ...selection, currentWorldX: world.x, currentWorldY: world.y, hitMode: resolveCanvasSelectionHitMode(selection.startWorldX, world.x) };
+            selectionGestureRef.current = { phase: "selecting", initialSelection: gesture.initialSelection, selection };
+            selectionBoxRef.current = selection;
+            applyCanvasSelectionPreview(containerRef.current, selection);
+            const queryBounds = { ...bounds, right: Math.max(bounds.right, bounds.left + 0.01), bottom: Math.max(bounds.bottom, bounds.top + 0.01) };
+            const hitNodeIds = new Set(
+                spatialIndexCacheRef.current
+                    .get(nodesRef.current)
+                    .query(queryBounds)
+                    .filter((node) => canvasSelectionHitsBounds(queryBounds, canvasNodeBounds(node), selection.hitMode))
+                    .map((node) => node.id),
+            );
+            applyCanvasNodeSelectionPreview(containerRef.current, resolveCanvasSelectionPreviewDelta(gesture.initialSelection, hitNodeIds, selection.strategy));
+            if (!commit) return true;
+            const nextSelected = applyCanvasSelectionStrategy(gesture.initialSelection, hitNodeIds, selection.strategy);
+            const same = nextSelected.size === selectedNodeIdsRef.current.size && [...nextSelected].every((id) => selectedNodeIdsRef.current.has(id));
+            if (!same) {
+                selectedNodeIdsRef.current = nextSelected;
+                setSelectedNodeIds(nextSelected);
+            }
+            return true;
+        },
+        [containerRef, nodesRef, selectionBoxRef, selectedNodeIdsRef, setSelectedNodeIds, setSelectionBox, viewportRef],
+    );
+
+    const finishSelection = useCallback(
+        (clientX: number, clientY: number) => {
+            const gesture = selectionGestureRef.current;
+            const hadPending = gesture.phase !== "idle";
+            const strategy = gesture.phase === "idle" ? null : gesture.selection.strategy;
+            if (selectionFrameRef.current !== null) cancelAnimationFrame(selectionFrameRef.current);
+            selectionFrameRef.current = null;
+            const wasSelecting = hadPending && updateSelectionPreview(screenToCanvas(clientX, clientY), true);
+            clearSelectionGesture();
+            if (hadPending && !wasSelecting && strategy === "replace") onDeselect();
+        },
+        [clearSelectionGesture, onDeselect, screenToCanvas, updateSelectionPreview],
+    );
+
+    handlers.current = {
+        move(p) {
+            if (dragRef.current.isDraggingNode) return handleNodeDragMove(p);
+            pendingSelectionPointRef.current = screenToCanvas(p.x, p.y);
+            if (selectionFrameRef.current !== null) return;
+            const lease = interaction.current;
+            selectionFrameRef.current = requestAnimationFrame(() => {
+                if (!lease?.active()) return;
+                selectionFrameRef.current = null;
+                const world = pendingSelectionPointRef.current;
+                if (world) updateSelectionPreview(world, false);
+            });
+        },
+        up(p) {
+            if (dragRef.current.isDraggingNode) {
+                handleNodeDragMove(p);
+                finishNodeDrag(p.x, p.y);
+            } else finishSelection(p.x, p.y);
+        },
+        abort() {
+            if (dragRef.current.isDraggingNode) finishNodeDrag(undefined, undefined, true);
+            else cancelSelectionGesture();
+        },
+    };
+    useEffect(() => {
+        let wasConnected = false;
+        return subscribeCanvasRealtime(projectId, (state, event) => {
+            // 首次连接失败或重连中不能打断本地拖拽；只有已建立连接后掉线才取消当前手势。
+            if (event !== "connection") return;
+            if (wasConnected && !state.connected && interaction.current?.kind === "drag") interaction.cancel();
+            wasConnected = state.connected;
+        });
+    }, [interaction, projectId]);
+
+    return { startCanvasSelection, handleNodeMouseDown };
+}

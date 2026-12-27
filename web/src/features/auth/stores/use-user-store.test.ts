@@ -93,6 +93,21 @@ describe("features/auth/stores/use-user-store", () => {
         expect(useUserStore.getState().user).toBeNull();
     });
 
+    it("clearSession 网络报错时仍在 finally 中无条件清空本地登录态", async () => {
+        const handler = vi.fn();
+        bindAccountSessionCoordinator(handler);
+        server.use(http.post("*/api/auth/logout", () => HttpResponse.error()));
+        useUserStore.setState({ user, status: "authenticated", isReady: true, isLoading: false });
+        setAuthUserSnapshot(user);
+
+        await expect(useUserStore.getState().clearSession()).rejects.toThrow();
+
+        expect(useUserStore.getState().user).toBeNull();
+        expect(useUserStore.getState().status).toBe("guest");
+        expect(currentAccountId()).toBe("");
+        expect(handler).toHaveBeenCalledWith("clear", undefined, "logout");
+    });
+
     it("登录失败重置 loading 状态并透传错误", async () => {
         server.use(http.post("*/api/auth/login", () => HttpResponse.json({ code: 1, msg: "账号或密码错误", reason: "invalid_credentials" }, { status: 400 })));
 

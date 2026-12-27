@@ -11,8 +11,14 @@ export function nodeCanvasGenerationMode(node: Pick<CanvasNodeData, "type" | "me
     return canvasGenerationMode(String(node.type));
 }
 
+class GenerationSpecFieldError extends Error {
+    constructor(readonly path: string, message: string) {
+        super(`生成参数 ${path}：${message}`);
+    }
+}
+
 function fieldError(path: string, message: string): never {
-    throw new Error(`生成参数 ${path}：${message}`);
+    throw new GenerationSpecFieldError(path, message);
 }
 
 function object(value: unknown, path: string): Record<string, unknown> {
@@ -39,7 +45,7 @@ function optionValue(value: unknown, kind: string, path: string) {
 function validateGenerationSpec(value: unknown): GenerationSpec {
     const raw = object(value, "generationSpec");
     allowKeys(raw, ["version", "mode", "prompt", "modelSelection", "options", "referenceBindings", "textInputMode"], "generationSpec");
-    if (raw.version !== GENERATION_CONTRACT_VERSION) fieldError("version", "合同版本不受支持");
+    if (raw.version !== GENERATION_CONTRACT_VERSION) fieldError("generationSpec.version", "合同版本不受支持");
     const mode = typeof raw.mode === "string" ? canvasGenerationMode(raw.mode) : undefined;
     if (!mode) fieldError("mode", "不支持的生成模式");
     if (typeof raw.prompt !== "string" || Array.from(raw.prompt).length > GENERATION_LIMITS.prompt) fieldError("prompt", "提示词无效或超出长度限制");
@@ -83,19 +89,35 @@ function validateGenerationSpec(value: unknown): GenerationSpec {
         allowKeys(ref, ["id", "nodeId", "resourceId", "transientId", "mediaType", "role", "order", "resolution"], "referenceBindings");
         if (typeof ref.id !== "string" || !ref.id || ids.has(ref.id)) fieldError("referenceBindings.id", "必须有效且唯一");
         if (typeof ref.order !== "number" || !Number.isSafeInteger(ref.order) || ref.order < 0 || orders.has(ref.order)) fieldError("referenceBindings.order", "必须有效且唯一");
-        for (const key of ["nodeId", "resourceId", "transientId"]) if (ref[key] !== undefined && (typeof ref[key] !== "string" || !ref[key])) fieldError(`referenceBindings.${key}`, "必须是有效标识");
-        if (!ref.nodeId && !ref.resourceId && !ref.transientId) fieldError("referenceBindings", "缺少引用来源");
-        if (ref.transientId && (ref.nodeId || ref.resourceId)) fieldError("referenceBindings", "临时引用不能混用其他来源");
-        if (!["image", "video", "audio", "text"].includes(String(ref.mediaType))) fieldError("referenceBindings.mediaType", "未知参考类型");
-        if (!["reference", "source-text", "first-frame", "last-frame", "mask"].includes(String(ref.role))) fieldError("referenceBindings.role", "未知参考角色");
-        if (ref.role === "source-text" && ref.mediaType !== "text") fieldError("referenceBindings.role", "文本来源必须引用文本");
-        if (["first-frame", "last-frame", "mask"].includes(String(ref.role)) && ref.mediaType !== "image") fieldError("referenceBindings.role", "帧和遮罩必须引用图片");
-        if (ref.resolution !== "latest" && ref.resolution !== "snapshot") fieldError("referenceBindings.resolution", "未知解析策略");
+        for (const key of ["nodeId", "resourceId", "transientId"]) if (ref[key] !== undefined && (typeof ref[key] !== "string" || !ref[key])) fieldError(`referenceBindings[${index}].${key}`, "必须是有效标识");
+        if (!ref.nodeId && !ref.resourceId && !ref.transientId) fieldError(`referenceBindings[${index}]`, "缺少引用来源");
+        if (ref.transientId && (ref.nodeId || ref.resourceId)) fieldError(`referenceBindings[${index}]`, "临时引用不能混用其他来源");
+        if (!["image", "video", "audio", "text"].includes(String(ref.mediaType))) fieldError(`referenceBindings[${index}].mediaType`, "未知参考类型");
+        if (!["reference", "source-text", "first-frame", "last-frame", "mask"].includes(String(ref.role))) fieldError(`referenceBindings[${index}].role`, "未知参考角色");
+        if (ref.role === "source-text" && ref.mediaType !== "text") fieldError(`referenceBindings[${index}].role`, "文本来源必须引用文本");
+        if (["first-frame", "last-frame", "mask"].includes(String(ref.role)) && ref.mediaType !== "image") fieldError(`referenceBindings[${index}].role`, "帧和遮罩必须引用图片");
+        if (ref.resolution !== "latest" && ref.resolution !== "snapshot") fieldError(`referenceBindings[${index}].resolution`, "未知解析策略");
         ids.add(ref.id);
         orders.add(ref.order);
         return ref as unknown as ReferenceBinding;
     });
     return { version: GENERATION_CONTRACT_VERSION, mode, prompt: raw.prompt, options, modelSelection, referenceBindings, textInputMode: raw.textInputMode } as GenerationSpec;
+}
+
+/** 跨端生成合同校验入口：返回规范生成参数与节点投影，或拒绝字段路径；不修改任何文档。 */
+export function parseGenerationSpec(value: unknown):
+    | { ok: true; spec: GenerationSpec; metadata: CanvasNodeMetadata }
+    | { ok: false; path: string; message: string } {
+    try {
+        const spec = validateGenerationSpec(value);
+        return { ok: true, spec, metadata: generationSpecMetadata(spec) };
+    } catch (error) {
+        return {
+            ok: false,
+            path: error instanceof GenerationSpecFieldError ? error.path : "",
+            message: error instanceof Error ? error.message : "生成参数无效",
+        };
+    }
 }
 
 /** 只读已写入的 generationSpec。缺失或校验失败返回 undefined，不从扁平 metadata 回填。 */
@@ -104,12 +126,9 @@ export function readNodeGenerationSpec(node: Pick<CanvasNodeData, "type" | "meta
     if (!mode) return undefined;
     const rawStored = node.metadata?.generationSpec;
     if (!rawStored || typeof rawStored !== "object" || Array.isArray(rawStored)) return undefined;
-    try {
-        const stored = validateGenerationSpec(rawStored);
-        return stored.mode === mode ? stored : undefined;
-    } catch {
-        return undefined;
-    }
+    const parsed = parseGenerationSpec(rawStored);
+    if (!parsed.ok || parsed.spec.mode !== mode) return undefined;
+    return parsed.spec;
 }
 
 /** 图/视/音节点缺少有效 generationSpec 时，生成入口必须停，不能创建任务。 */
@@ -193,7 +212,9 @@ export function synchronizeGenerationSpec(node: CanvasNodeData, patch: Partial<C
     let current = readNodeGenerationSpec({ ...node, metadata: node.metadata });
     if (!current || current.mode !== mode) {
         try {
-            const prompt = typeof patch.composerContent === "string" ? patch.composerContent : current?.prompt || (typeof node.metadata?.composerContent === "string" ? node.metadata.composerContent : "");
+            const prompt = typeof patch.composerContent === "string"
+                ? patch.composerContent
+                : current?.prompt || (typeof node.metadata?.composerContent === "string" ? node.metadata.composerContent : typeof node.metadata?.prompt === "string" ? node.metadata.prompt : "");
             current = emptyGenerationSpec(mode, prompt);
         } catch {
             return { ...node, metadata };

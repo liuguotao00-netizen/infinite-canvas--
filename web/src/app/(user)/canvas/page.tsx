@@ -1,6 +1,4 @@
-"use client";
-
-import CanvasLibraryPage from "@/features/canvas/workspace/canvas-library-page";
+import { CanvasLibraryPage } from "@/features/canvas/pages";
 
 export default function CanvasPage() {
     return <CanvasLibraryPage />;

@@ -1,6 +1,4 @@
-"use client";
-
-import { useState, useSyncExternalStore, type HTMLAttributes } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type HTMLAttributes } from "react";
 import { useParams } from "react-router";
 import { FileText, Image as ImageIcon, Music2, Plus, Video, X } from "lucide-react";
 import { Popover } from "antd";
@@ -11,6 +9,9 @@ import { getImagePreviewRevision, previewUrlFor, subscribeImagePreviews } from "
 import { useThemeStore } from "@/shared/stores/use-theme-store";
 import { buildAllCanvasResourceReferences, type CanvasResourceReference } from "../utils/canvas-resource-references";
 import type { CanvasNodeData } from "@/shared/types/canvas";
+import { CanvasNodeType } from "@/shared/types/canvas";
+import { CanvasAudioPlayer } from "./canvas-audio-player";
+import { useCanvasMediaRuntime } from "./canvas-media-runtime";
 
 export function CanvasNodeReferenceBar({ nodeId, connectedNodes, onDisconnect, onStartSelection, movableIds, onMove }: { nodeId: string; connectedNodes: CanvasNodeData[]; onDisconnect?: (fromNodeId: string, toNodeId: string) => void; onStartSelection?: (nodeId: string) => void; movableIds?: ReadonlySet<string>; onMove?: (nodeId: string, movedId: string, targetId: string) => void }) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
@@ -21,7 +22,7 @@ export function CanvasNodeReferenceBar({ nodeId, connectedNodes, onDisconnect, o
     return (
         <div className="mb-2">
             <div className="mb-1.5 text-[11px] font-medium" style={{ color: theme.node.muted }}>参考内容</div>
-            <div className="thin-scrollbar flex min-h-12 gap-2 overflow-x-auto pb-1">
+            <div className="flex min-h-12 gap-2 overflow-x-auto pb-1">
                 {references.map((reference, index) => {
                     const dragProps: HTMLAttributes<HTMLDivElement> | undefined = onMove && movableIds?.has(reference.nodeId) ? {
                         draggable: true,
@@ -73,7 +74,7 @@ function ReferenceItem({ reference, index, onRemove, dragProps }: { reference: C
     const rawPreviewUrl = reference.kind === "image" ? previewUrlFor(`canvas-node:${projectId}:${reference.nodeId}`, reference.previewSource) || reference.previewUrl : reference.previewUrl;
     const previewUrl = useResourceAccessUrl(reference.storageKey, rawPreviewUrl, { variant: reference.kind === "video" ? "playback" : "original" });
     return (
-        <Popover placement="topLeft" mouseEnterDelay={0.15} content={<ReferencePreview reference={reference} previewUrl={previewUrl} />} arrow={!isMedia} destroyOnHidden={reference.kind === "video"} styles={isMedia ? { container: { padding: 0, background: "transparent", boxShadow: "none" } } : undefined}>
+        <Popover placement="topLeft" mouseEnterDelay={0.15} content={<ReferencePreview reference={reference} previewUrl={previewUrl} />} arrow={!isMedia} destroyOnHidden={reference.kind === "video" || reference.kind === "audio"} styles={isMedia ? { container: { padding: 0, background: "transparent", boxShadow: "none" } } : undefined}>
             <div {...dragProps} className={`group relative grid size-12 shrink-0 place-items-center rounded-xl border [&[draggable=true]]:cursor-grab [&[draggable=true]:active]:opacity-50 ${dragProps?.className ?? ""}`} style={{ background: theme.toolbar.activeBg, borderColor: theme.toolbar.border, outlineColor: theme.node.text }}>
                 <span className="grid size-full place-items-center overflow-hidden rounded-[inherit]">
                     {reference.kind === "image" && previewUrl ? <img src={previewUrl} alt="" draggable={dragProps ? false : undefined} className="size-full object-cover" /> : reference.kind === "video" && previewUrl ? <video src={previewUrl} className="size-full object-cover" muted /> : <Icon className="size-4 opacity-65" />}
@@ -85,9 +86,44 @@ function ReferenceItem({ reference, index, onRemove, dragProps }: { reference: C
     );
 }
 
+export function ReferenceVideoPreview({ reference, previewUrl }: { reference: CanvasResourceReference; previewUrl: string }) {
+    const { playback } = useCanvasMediaRuntime();
+    const videoRef = useRef<HTMLVideoElement>(null);
+    const ownerId = `reference-video:${reference.nodeId}`;
+    useEffect(() => playback.registerExternal(ownerId, () => videoRef.current?.pause()), [ownerId, playback]);
+    return (
+        <video
+            ref={videoRef}
+            src={previewUrl}
+            className="block max-h-52 max-w-72 rounded-lg"
+            autoPlay
+            muted
+            playsInline
+            preload="metadata"
+            onPlay={() => playback.claimExternal(ownerId)}
+        />
+    );
+}
+
 function ReferencePreview({ reference, previewUrl }: { reference: CanvasResourceReference; previewUrl?: string }) {
+    const theme = canvasThemes[useThemeStore((state) => state.theme)];
     if (reference.kind === "image" && previewUrl) return <img src={previewUrl} alt={reference.title} className="block max-h-52 max-w-72 rounded-lg object-contain" />;
-    if (reference.kind === "video" && previewUrl) return <video src={previewUrl} className="block max-h-52 max-w-72 rounded-lg" autoPlay muted playsInline preload="metadata" />;
-    if (reference.kind === "audio" && previewUrl) return <audio src={previewUrl} className="w-72" controls />;
+    if (reference.kind === "video" && previewUrl) return <ReferenceVideoPreview reference={reference} previewUrl={previewUrl} />;
+    if (reference.kind === "audio" && (previewUrl || reference.storageKey)) {
+        const previewNode: CanvasNodeData = {
+            id: `reference-preview:${reference.nodeId}`,
+            type: CanvasNodeType.Audio,
+            title: reference.title || "参考音频",
+            position: { x: 0, y: 0 },
+            width: 288,
+            height: 144,
+            metadata: { content: previewUrl || undefined, storageKey: reference.storageKey },
+        };
+        return (
+            <div className="h-36 w-72">
+                <CanvasAudioPlayer node={previewNode} theme={theme} />
+            </div>
+        );
+    }
     return <div className="max-h-52 w-72 overflow-auto whitespace-pre-wrap text-sm">{reference.text || reference.title || "暂无内容"}</div>;
 }

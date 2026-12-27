@@ -1,6 +1,6 @@
 import type { Dispatch, SetStateAction } from "react";
 
-import { generationTaskCompletedStatus, generationTaskFailedStatus, generationTaskStoppedStatus } from "@/shared/generation-runtime";
+import { generationTaskCompletedStatus, generationTaskFailedStatus, generationTaskStoppedStatus } from "@/shared/lib/generation-task-status";
 import type { CanvasNodeData } from "@/shared/types/canvas";
 
 /** 无媒体的进行中任务只在进度变化时提交节点，避免轮询持续刷新导致无意义重渲染与自动保存。 */

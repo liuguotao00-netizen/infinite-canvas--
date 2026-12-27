@@ -1,15 +1,13 @@
-"use client";
-
 import { useEffect, useRef, useState } from "react";
 import {
     createCodexAgentClient, normalizeCodexEndpoint, readCodexAgentConfig, type CodexConnection, type CodexModel, type CodexRpcEvent, type CodexToolEvent,
 } from "@/features/canvas/services/api/codex-agent";
 import PQueue from "p-queue";
 
-import { mergeAbortSignals } from "@/shared/lib/abort-signal";
-import { canvasAgentSystemPrompt } from "@/features/canvas/services/api/canvas-agent";
+import { normalizeAgentSuggestions } from "@/features/canvas/lib/canvas-agent-suggestions";
+import { mergeAbortSignals } from "@/shared/lib/abort";
 import type { CanvasAgentState } from "@/shared/types/canvas";
-import { canvasAgentAllowsArrangement, executeActions, type RunCanvasAgentInput, type RunCanvasAgentResult } from "./canvas-agent-runtime";
+import { canvasAgentAllowsArrangement, canvasAgentSystemPrompt, executeActions, type RunCanvasAgentInput, type RunCanvasAgentResult } from "./canvas-agent-action-runtime";
 import { buildCanvasAgentSkillPrompt } from "./canvas-agent-skills";
 import {
     CANVAS_AGENT_TOOLS, CANVAS_AGENT_SKILL_FILE_TOOL, normalizeCanvasAgentAction,
@@ -24,7 +22,7 @@ type RunInput = RunCanvasAgentInput & {
 type ActiveRun = {
     input: RunInput; state: CanvasAgentState; threadId?: string; turnId?: string;
     buffer: CodexRpcEvent[]; messages: Map<string, string>; finished: boolean; controller: AbortController;
-    finish: (error?: Error) => void;
+    finish: (error?: Error, suggestions?: string[]) => void;
     streamedReasoning: Set<string>; reasoningPart?: string;
 };
 // 本地 Agent 连接 token 属敏感凭据：仅保留在当前页面内存中，不写入 sessionStorage/localStorage/URL 持久化。
@@ -34,7 +32,7 @@ const stopped = () => new DOMException("Agent 已停止", "AbortError");
 
 export function useCodexAgent(options: {
     canvasId: string;
-    executeTool: (action: CanvasAgentAction, signal: AbortSignal) => Promise<CanvasAgentToolResult>;
+    executeExternalTool: (action: CanvasAgentAction, signal: AbortSignal) => Promise<CanvasAgentToolResult>;
     readVideo: (nodeId: string, signal: AbortSignal) => Promise<Blob | string>;
     onApproval: (request: CodexRpcEvent, signal: AbortSignal) => Promise<unknown>;
     onBootstrap: () => void;
@@ -200,9 +198,10 @@ export function useCodexAgent(options: {
                 pending.messages.set(params.item.id, params.item.text || "");
                 pending.input.onText([...pending.messages.values()].join("\n\n"));
             } else if (event.method === "turn/completed") {
-                const turn = params.turn!;
-                pending.finish(turn.status === "failed" ? new Error(turn.error?.message || "Codex 执行失败")
-                    : turn.status === "interrupted" ? stopped() : undefined);
+                const turn = params.turn;
+                if (turn?.status === "interrupted") pending.finish(stopped());
+                else if (turn?.status !== "completed" || turn.error) pending.finish(new Error(turn?.error?.message || "Codex 执行失败"));
+                else pending.finish(undefined, normalizeAgentSuggestions(params.suggestions));
             } else if (event.method === "item/started") {
                 pending.input.onEvent?.({ status: "running", label: "" });
             }
@@ -231,9 +230,9 @@ export function useCodexAgent(options: {
                         const execution = await executeActions([action], pending.state, (action) => pending.input.executeAction(action, signal), signal, pending.input.onEvent);
                         signal.throwIfAborted();
                         pending.state = execution.state;
-                        pending.input.onCheckpoint?.({ state: pending.state, protocolMessages: [] });
+                        pending.input.onCheckpoint?.({ state: pending.state });
                         result = execution.items[0].result;
-                    } else result = await latest.current.executeTool(action, signal);
+                    } else result = await latest.current.executeExternalTool(action, signal);
                     signal.throwIfAborted();
                     await link.result(event.requestId, result);
                 } catch (reason) {
@@ -288,14 +287,14 @@ export function useCodexAgent(options: {
                 input, state: input.initialState, threadId,
                 buffer: [], messages: new Map(), finished: false, controller: new AbortController(),
                 streamedReasoning: new Set(),
-                finish: (reason) => {
+                finish: (reason, suggestions) => {
                     if (pending.finished) return;
                     pending.finished = true;
                     pending.controller.abort();
                     input.signal?.removeEventListener("abort", abort);
                     if (active.current === pending) active.current = null;
                     if (reason) reject(reason);
-                    else resolve({ reply: [...pending.messages.values()].join("\n\n"), state: pending.state, protocolMessages: [] });
+                    else resolve({ reply: [...pending.messages.values()].join("\n\n"), state: pending.state, suggestions });
                 },
             };
             active.current = pending;
@@ -303,7 +302,7 @@ export function useCodexAgent(options: {
             void (async () => {
                 const skills = input.activeSkillContents?.map((skill) => "【完整 Skill：" + skill.name + "，ID：" + skill.id + "】\n" + skill.content).join("\n\n");
                 const hasFiles = Boolean(input.activeSkillContents?.some((skill) => skill.source === "system" && skill.hasFiles));
-                const developerInstructions = canvasAgentSystemPrompt(input.config, buildCanvasAgentSkillPrompt(input.initialState.phase, input.userText, input.getContext(input.initialState), skills, input.contextCheckpoint, hasFiles));
+                const developerInstructions = canvasAgentSystemPrompt(input.config, buildCanvasAgentSkillPrompt(input.initialState.phase, input.userText, input.getContext(input.initialState), skills, hasFiles));
                 const { thread } = await link.rpc<{ thread: { id: string } }>(threadId ? "thread/resume" : "thread/start", {
                     ...(threadId ? { threadId } : {}), developerInstructions, ...(input.model ? { model: input.model } : {}),
                 });
@@ -334,9 +333,24 @@ export function useCodexAgent(options: {
     };
     return {
         connection, connect, disconnect, models, status, error, run,
+        /** 取消当前 Codex 对话的本地运行并等待本地桥停止，删除会话前调用，避免归档与在途 turn 竞争。 */
+        stopActive: async () => {
+            const pending = active.current;
+            if (!pending) return;
+            const link = client.current;
+            if (link?.connected()) {
+                try { await link.stop(); } catch (reason) {
+                    if (!(reason instanceof Error && reason.name === "AbortError")) throw reason;
+                }
+            }
+            pending.finish(stopped());
+        },
         archive: (threadId: string, serviceId?: string) => {
             const link = getClient();
-            return serviceId === link.serviceId ? link.rpc("thread/archive", { threadId }) : Promise.resolve();
+            if (serviceId && serviceId !== link.serviceId) {
+                return Promise.reject(new Error("Codex 线程属于其他本地服务，无法归档；请连接原服务后重试"));
+            }
+            return link.rpc("thread/archive", { threadId });
         },
     };
 }

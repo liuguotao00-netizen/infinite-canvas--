@@ -26,7 +26,8 @@ test("mergeAuthUser 仅覆盖刷新字段", () => {
 });
 
 test("authUserProfileEqual 在资料未变时返回 true", () => {
-    const current = user({ credits: 10 });
-    const next = user({ credits: 10, updatedAt: current.updatedAt });
+    const current = user({ credits: 10, displayName: "小画师" });
+    const next = user({ credits: 10, displayName: "小画师", updatedAt: current.updatedAt });
     assert.equal(authUserProfileEqual(current, next), true);
+    assert.equal(authUserProfileEqual(current, user({ credits: 10, displayName: "大画师", updatedAt: current.updatedAt })), false);
 });

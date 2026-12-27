@@ -1,11 +1,9 @@
-"use client";
-
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { Settings2 } from "lucide-react";
 import { Button } from "antd";
 
-import { AudioSettingsPanel, type AudioSettingKey } from "@/shared/components/workbench/audio-settings-panel";
+import { AudioSettingsPanel, type AudioSettingKey } from "@/features/canvas/workspace/components/audio-settings-panel";
 import { audioFormatLabel, audioSpeedLabel, audioVoiceLabel } from "@/shared/lib/audio-generation";
 import { canvasThemes, CANVAS_GLASS_BACKDROP_CLASS } from "@/shared/lib/canvas-theme";
 import { isMimoVoiceCloneModel } from "@/shared/lib/mimo-tts";

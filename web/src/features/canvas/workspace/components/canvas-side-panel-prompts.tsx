@@ -1,5 +1,3 @@
-"use client";
-
 import { memo, useMemo, useState } from "react";
 import { Empty, Input, Spin } from "antd";
 import { useQuery } from "@tanstack/react-query";
@@ -22,7 +20,6 @@ export const CanvasPromptsTab = memo(function CanvasPromptsTab({ theme, onInsert
     const categoryQuery = useQuery({
         queryKey: ["canvas-side-prompt-categories"],
         queryFn: () => fetchPrompts({ page: 1, pageSize: 1 }),
-        retry: false,
     });
     const categories = useMemo(() => buildPromptCategoryTree(categoryQuery.data?.categories || []), [categoryQuery.data?.categories]);
 
@@ -82,7 +79,6 @@ function PromptGroup({ category, label, depth, keyword, open, theme, onToggle, o
         enabled: open,
         staleTime: PROMPT_CACHE_TIME,
         gcTime: PROMPT_CACHE_TIME,
-        retry: false,
     });
     const items = useMemo(() => {
         const queryText = keyword.trim().toLowerCase();

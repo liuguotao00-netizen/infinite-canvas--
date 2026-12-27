@@ -1,5 +1,3 @@
-"use client";
-
 import { mediaSettingIssues } from "@/shared/lib/media-settings";
 import { parseImageParameters } from "@/shared/lib/image-parameters";
 import type { AiConfig } from "@/shared/lib/model-config-pure";

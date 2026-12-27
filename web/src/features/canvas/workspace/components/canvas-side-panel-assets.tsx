@@ -1,5 +1,3 @@
-"use client";
-
 import { memo, useEffect, useMemo, useState } from "react";
 import { Empty, Input, Pagination, Select, Spin, Tag } from "antd";
 import { useQuery } from "@tanstack/react-query";
@@ -136,7 +134,6 @@ function LibraryAssetsTab({ theme, onAssetDragStart, onAssetDragEnd }: { theme: 
     const query = useQuery({
         queryKey: ["canvas-side-library-assets", keyword, type, category, selectedTags, page],
         queryFn: () => fetchAssetLibrary({ keyword, type, category, tag: selectedTags, page, pageSize: ASSET_PAGE_SIZE }),
-        retry: false,
     });
     const items = query.data?.items || [];
     const categories = query.data?.categories || [];

@@ -1,21 +1,15 @@
 import { nanoid } from "nanoid";
-import { normalizeVideoResolutionValue } from "@/shared/lib/video-settings-pure";
-
-import { catalogVideoCapability, videoGenerateAudioSupported, videoSupportsDraftFinalize } from "@/shared/lib/catalog-capability";
-import { boolConfig } from "@/shared/lib/seedance-video";
-
-
-import { type VideoResponse } from "@/shared/api/video";
-
-
+import { normalizeVideoResolutionValue, buildVideoConfig, normalizeCharacterOrientation, normalizeKlingElementList, normalizeKlingMultiPrompts } from "@/shared/lib/video-settings-pure";
+import type { VideoResponse } from "@/shared/api/video";
 import type { AiConfig, VideoElementItem, VideoElementReference } from "@/shared/lib/model-config-pure";
 import type { ReferenceImage } from "@/shared/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@/shared/types/media";
 
 import type { GeneratedVideo, GenerationLog, GenerationLogConfig } from "./video-workbench-types";
-
 import { generationTaskChannelId, resolveGenerationChannelId } from "@/shared/lib/generation-history-core";
 import { fieldString, parseJsonRecord, parseRecord } from "./video-history-parse";
+
+export { buildVideoConfig, normalizeCharacterOrientation, defaultKlingElementList, normalizeKlingElementList, normalizeKlingMultiPrompts, normalizeVideoCount } from "@/shared/lib/video-settings-pure";
 
 /** 视频配置归一化、Kling 多镜头/元素列表与续跑配置：纯规则，不访问存储。 */
 
@@ -99,7 +93,6 @@ export function buildLog({
     errorDiagnostics?: string;
     lastPolledAt?: number;
 }): GenerationLog {
-    
     const logConfig = {
         activeChannelId: config.activeChannelId,
         videoChannelId: config.videoChannelId,
@@ -142,34 +135,6 @@ export function buildLog({
     };
 }
 
-export function buildVideoConfig(config: AiConfig, model: string): AiConfig {
-    const videoChannelId = resolveVideoChannelId(config, model, config.videoChannelId, config.activeChannelId);
-    config = { ...config, model, videoModel: model, videoChannelId: videoChannelId || config.videoChannelId, activeChannelId: videoChannelId || config.activeChannelId };
-    const video = catalogVideoCapability(config, model, videoChannelId || config.videoChannelId);
-    const draftAllowed = videoSupportsDraftFinalize(video);
-    let videoMode = config.videoMode || "";
-    if (videoMode === "draft" && !draftAllowed) videoMode = "";
-    return {
-        ...config,
-        model,
-        videoModel: model,
-        videoChannelId,
-        activeChannelId: videoChannelId,
-        size: config.size || "",
-        videoSeconds: config.videoSeconds,
-        videoMode,
-        videoNegativePrompt: config.videoNegativePrompt || "",
-        videoMultiShot: config.videoMultiShot || "false",
-        videoShotType: config.videoShotType || "intelligence",
-        videoMultiPrompt: normalizeKlingMultiPrompts(config.videoMultiPrompt),
-        videoElementList: normalizeKlingElementList(config.videoElementList),
-        vquality: normalizeResolution(config.vquality),
-        videoGenerateAudio: videoGenerateAudioSupported(video) ? String(boolConfig(config.videoGenerateAudio, false)) : "false",
-        videoWatermark: String(boolConfig(config.videoWatermark, false)),
-        videoCharacterOrientation: normalizeCharacterOrientation(config.videoCharacterOrientation),
-    };
-}
-
 export function videoTaskChannelId(task?: VideoResponse | null) {
     return generationTaskChannelId(task);
 }
@@ -177,23 +142,6 @@ export function videoTaskChannelId(task?: VideoResponse | null) {
 export function resolveVideoChannelId(config: AiConfig, model: string, ...preferredIds: Array<string | undefined>) {
     return resolveGenerationChannelId(config, model, ...preferredIds);
 }
-
-export function normalizeCharacterOrientation(value: string | undefined) {
-    return value === "image" ? "image" : "video";
-}
-
-export function defaultKlingElementList(): VideoElementItem[] {
-    return [{ name: "", description: "", references: [] }];
-}
-
-export function normalizeKlingElementList(value: VideoElementItem[] | undefined): VideoElementItem[] {
-    if (!Array.isArray(value) || !value.length) return defaultKlingElementList();
-    return value.slice(0, 3).map((item) => ({ name: item?.name || "", description: item?.description || "", references: Array.isArray(item?.references) ? item.references.slice(0, 4) : [] }));
-}
-
-
-
-
 
 function parseRequestElementList(value: unknown): VideoElementItem[] {
     const source = typeof value === "string" ? safeParseArray(value) : value;
@@ -236,22 +184,6 @@ function safeParseArray(value: string) {
     }
 }
 
-function defaultKlingMultiPrompts() {
-    return [{ prompt: "", duration: "1" }];
-}
-
-
-
-export function normalizeKlingMultiPrompts(value: AiConfig["videoMultiPrompt"] | undefined) {
-    if (!Array.isArray(value) || !value.length) return defaultKlingMultiPrompts();
-    return value.map((item) => ({ prompt: item?.prompt || "", duration: normalizeKlingMultiPromptDuration(item?.duration) }));
-}
-
-function normalizeKlingMultiPromptDuration(value: string | undefined) {
-    const duration = Math.floor(Number(value) || 1);
-    return String(Math.max(1, Math.min(15, duration)));
-}
-
 function parseRequestMultiPrompt(value: unknown) {
     const source = Array.isArray(value) ? value[0] : value;
     if (!source) return [];
@@ -266,13 +198,9 @@ function parseRequestMultiPrompt(value: unknown) {
     }
     return [];
 }
+
 export function normalizeResolution(value: string) {
     return normalizeVideoResolutionValue(value);
-}
-
-export function normalizeVideoCount(value: string | number) {
-    const count = Math.floor(Number(value) || 1);
-    return Math.max(1, Math.min(6, count));
 }
 
 export function buildResumeVideoConfig(config: AiConfig, log: GenerationLog): AiConfig {

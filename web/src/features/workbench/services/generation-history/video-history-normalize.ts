@@ -1,4 +1,4 @@
-import { workbenchLogRuntimeStatus } from "@/shared/generation-runtime";
+import { workbenchLogRuntimeStatus } from "@/shared/lib/generation-task-status";
 import { readScopedValues } from "@/shared/lib/generation-history-store";
 import { projectGenerationLogStatus, serializeGenerationMediaUrl } from "@/shared/lib/generation-history-core";
 import { nanoid } from "nanoid";

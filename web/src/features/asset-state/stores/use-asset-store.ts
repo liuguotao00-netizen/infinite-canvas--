@@ -1,5 +1,3 @@
-"use client";
-
 import { create } from "zustand";
 import { persist, type PersistStorage, type StorageValue } from "zustand/middleware";
 import { nanoid } from "nanoid";
@@ -7,10 +5,10 @@ import { nanoid } from "nanoid";
 import { collectGenerationLogStorageKeys, listGenerationLogStorageKeys } from "@/shared/lib/generation-history-store";
 import { parseAssetRecord } from "@/shared/lib/asset-record";
 
-import { parseAssetStorageDocumentRecovering, rebaseAssetSnapshot, serializeAssetStorageDocument, type AssetStorageDocument } from "@/shared/lib/asset-storage-revision";
+import { parseAssetStorageDocumentRecovering, rebaseAssetSnapshot, serializeAssetStorageDocument, type AssetStorageDocument } from "@/features/asset-state/lib/asset-storage-revision";
 import { ASSET_DOCUMENT_RECOVERY_EVENT } from "@/shared/lib/storage-events";
 import { scopedIndexedDbStorage } from "@/shared/lib/indexed-db-storage";
-import { getActiveUserScope } from "@/shared/lib/user-scope";
+import { assertCurrentUserSession, captureUserSession, getActiveUserScope, isUserScopedPersistenceSuppressed } from "@/shared/lib/user-scope";
 import { resourceFileUrl, resourceIdFromStorageKey } from "@/shared/api/resources";
 import { flushGenerationAssetStorageLocks, insertOrReturnGenerationAsset, withGenerationAssetStorageLock } from "@/shared/lib/generation-asset-repository";
 import { cleanupUnusedMedia, resolveMediaUrl } from "@/shared/media/file-storage";
@@ -56,6 +54,7 @@ const assetPersistTokens = new Map<string, number>();
 const assetOperations = new Set<Promise<unknown>>();
 const generationAssetFailures = new Map<string, unknown>();
 const generationAssetDefaults = new Map<string, Map<string, Asset>>();
+let cleanupImagesTimer: number | null = null;
 
 function recordAssetStorageDocument(scope: string, document: AssetStorageDocument) {
     observedAssetPersists.set(scope, { assets: document.state.assets, revision: document.storageRevision });
@@ -136,13 +135,13 @@ function trackAssetOperation<T>(operation: Promise<T>) {
 }
 
 function persistAssetState(name: string, value: StorageValue<AssetStore>) {
+    if (suppressAssetStorePersistence || isUserScopedPersistenceSuppressed()) return;
     const scope = getActiveUserScope();
     const nextAssets = value.state.assets.map((asset) => parseAssetRecord(asset));
     const queued = queuedAssetPersists.get(scope);
     const observed = observedAssetPersists.get(scope);
     const baseAssets = assetMemoryStates.get(scope)?.assets ?? observed?.assets ?? [];
     assetMemoryStates.set(scope, { assets: nextAssets });
-    if (suppressAssetStorePersistence) return;
     const token = (assetPersistTokens.get(scope) ?? 0) + 1;
     assetPersistTokens.set(scope, token);
     queuedAssetPersists.set(scope, { name, scope, baseAssets: queued?.baseAssets ?? baseAssets, baseRevision: queued?.baseRevision ?? observed?.revision ?? 0, assets: nextAssets, token });
@@ -378,23 +377,67 @@ export const useAssetStore = create<AssetStore>()(
                 await flushAssetStorePersistence();
             },
             stopAccountAssetSync: () => {
+                if (cleanupImagesTimer !== null) {
+                    window.clearTimeout(cleanupImagesTimer);
+                    cleanupImagesTimer = null;
+                }
                 set({ accountAssetsReady: false });
             },
             cleanupImages: (extra, storageKeys) => {
-                window.setTimeout(async () => {
-                    const logKeys = await listGenerationLogStorageKeys();
-                    try {
-                        await useAgentSkillStore.getState().loadSkills();
-                        const skillStore = useAgentSkillStore.getState();
-                        const localSkills = (useUserStore.getState().user?.id ?? "") ? await loadLocalAgentSkills() : [];
+                if (typeof window === "undefined") return;
+                let session: ReturnType<typeof captureUserSession>;
+                try {
+                    session = captureUserSession();
+                } catch {
+                    return;
+                }
+                if (cleanupImagesTimer !== null) {
+                    window.clearTimeout(cleanupImagesTimer);
+                    cleanupImagesTimer = null;
+                }
+                cleanupImagesTimer = window.setTimeout(() => {
+                    cleanupImagesTimer = null;
+                    void (async () => {
+                        assertCurrentUserSession(session);
+                        const logKeys = await listGenerationLogStorageKeys();
+                        assertCurrentUserSession(session);
+                        try {
+                            await useAgentSkillStore.getState().loadSkills();
+                            assertCurrentUserSession(session);
+                            const skillStore = useAgentSkillStore.getState();
+                            const localSkills = (useUserStore.getState().user?.id ?? "") ? await loadLocalAgentSkills() : [];
+                            assertCurrentUserSession(session);
+                            const canvasRefs = getCanvasAssetReferences();
+                            await cleanupUnusedImages(
+                                {
+                                    assets: get().assets,
+                                    canvasAssetIds: [...canvasRefs.referencedAssetIds()],
+                                    canvasStorageKeys: [...canvasRefs.referencedStorageKeys()],
+                                    skills: [...skillStore.systemSkills, ...skillStore.userSkills, ...localSkills],
+                                    extra,
+                                    logKeys,
+                                },
+                                storageKeys,
+                            );
+                        } catch (error) {
+                            if (error instanceof DOMException && error.name === "AbortError") throw error;
+                            console.error("Error gathering Skill keys in cleanupImages", error);
+                        }
+                        assertCurrentUserSession(session);
                         const canvasRefs = getCanvasAssetReferences();
-                        await cleanupUnusedImages({ assets: get().assets, canvasAssetIds: [...canvasRefs.referencedAssetIds()], canvasStorageKeys: [...canvasRefs.referencedStorageKeys()], skills: [...skillStore.systemSkills, ...skillStore.userSkills, ...localSkills], extra, logKeys }, storageKeys);
-                    } catch (error) {
-                        console.error("Error gathering Skill keys in cleanupImages", error);
-                    }
-                    const canvasRefs = getCanvasAssetReferences();
-                    await cleanupUnusedMedia({ assets: get().assets, canvasAssetIds: [...canvasRefs.referencedAssetIds()], canvasStorageKeys: [...canvasRefs.referencedStorageKeys()], extra, logKeys });
-                    await collectGenerationLogStorageKeys(new Set());
+                        await cleanupUnusedMedia({
+                            assets: get().assets,
+                            canvasAssetIds: [...canvasRefs.referencedAssetIds()],
+                            canvasStorageKeys: [...canvasRefs.referencedStorageKeys()],
+                            extra,
+                            logKeys,
+                        });
+                        assertCurrentUserSession(session);
+                        await collectGenerationLogStorageKeys(new Set());
+                    })().catch((error) => {
+                        if (error instanceof DOMException && error.name === "AbortError") return;
+                        console.warn("清理未使用本地媒体失败", error);
+                    });
                 }, 0);
             },
         }),
@@ -432,6 +475,7 @@ export const assetStatePort: AssetStatePort = {
         const document = parseAssetStorageDocumentRecovering(await scopedIndexedDbStorage(scope).getItem(ASSET_STORE_KEY)).document;
         return document.tombstones.assets;
     },
+    flushPersistence: () => flushAssetStorePersistence(),
 };
 
 // 素材库通过端口声明受保护的本地媒体 key，删除工具只清理未被引用的 Blob。

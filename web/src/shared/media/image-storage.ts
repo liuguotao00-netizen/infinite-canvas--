@@ -1,4 +1,3 @@
-"use client";
 import { getProtectedMediaKeys } from "@/shared/media/media-key-protection";
 import { currentAccountId, getAuthUserSnapshot } from "@/shared/auth/session-snapshot";
 
@@ -48,6 +47,7 @@ const previewListeners = new Set<() => void>();
 const previewQueue: Array<() => void> = [];
 const IMAGE_PREVIEW_VERSION = 1;
 const IMAGE_PREVIEW_CONCURRENCY = 2;
+const MAX_IMAGE_PREVIEW_URLS = 200;
 let previewRevision = 0;
 let previewActive = 0;
 export const STORAGE_SYNC_FAILED_EVENT = "mfncanvas:storage-sync-failed";
@@ -62,7 +62,11 @@ type StoredImagePreview = {
 
 export function previewUrlFor(key: string, source?: string) {
     const cached = previewUrls.get(key);
-    return cached && (!source || cached.source === source) ? cached.url : undefined;
+    if (!cached || (source && cached.source !== source)) return undefined;
+    // 命中预览缓存时刷新 LRU 顺序，避免高频可见节点被淘汰。
+    previewUrls.delete(key);
+    previewUrls.set(key, cached);
+    return cached.url;
 }
 
 export function subscribeImagePreviews(listener: () => void) {
@@ -189,10 +193,25 @@ function queueImagePreview<T>(task: () => Promise<T>) {
 function cacheImagePreview(key: string, source: string, blob: Blob) {
     if (previewSources.get(key) !== source) return undefined;
     const cached = previewUrls.get(key);
-    if (cached?.source === source) return cached.url;
-    if (cached) URL.revokeObjectURL(cached.url);
+    if (cached?.source === source) {
+        previewUrls.delete(key);
+        previewUrls.set(key, cached);
+        return cached.url;
+    }
+    if (cached) {
+        URL.revokeObjectURL(cached.url);
+        previewUrls.delete(key);
+    }
     const url = URL.createObjectURL(blob);
     previewUrls.set(key, { source, url });
+    while (previewUrls.size > MAX_IMAGE_PREVIEW_URLS) {
+        const oldestKey = previewUrls.keys().next().value;
+        if (oldestKey === undefined) break;
+        const oldest = previewUrls.get(oldestKey);
+        previewUrls.delete(oldestKey);
+        previewSources.delete(oldestKey);
+        if (oldest) URL.revokeObjectURL(oldest.url);
+    }
     notifyPreviewChange();
     return url;
 }
@@ -248,7 +267,7 @@ function reportStorageSyncFailure(error: unknown) {
 
 export function canUseGlobalStorage(config: StorageConfig) {
     const user = getAuthUserSnapshot();
-    return (config.mode === "server_sqlite_s3" || config.mode === "server_local") && Boolean(user && user.role !== "guest");
+    return (config.mode === "server_s3" || config.mode === "server_local") && Boolean(user && user.role !== "guest");
 }
 
 export async function uploadImage(input: string | Blob, options: UploadImageOptions = {}): Promise<UploadedImage> {
@@ -444,32 +463,34 @@ export async function imageToDataUrl(image: { url?: string; dataUrl?: string; st
     throw new Error(lastError || "读取参考图失败");
 }
 
+const IMAGE_DELETE_BATCH_SIZE = 50;
+
 export async function deleteStoredImages(keys: Iterable<string>) {
     // 受保护 key 由素材 store 通过端口提供，避免 services 反向依赖 stores。
     const assetKeys = getProtectedMediaKeys("image");
-    await Promise.all(
-        Array.from(new Set(keys)).map(async (key) => {
-            if (assetKeys.has(key)) return;
-            if (key.startsWith("resource:")) return;
+    const deletable = Array.from(new Set(keys)).filter((key) => !assetKeys.has(key) && !key.startsWith("resource:"));
+    if (!deletable.length) return;
+    for (let offset = 0; offset < deletable.length; offset += IMAGE_DELETE_BATCH_SIZE) {
+        const batch = deletable.slice(offset, offset + IMAGE_DELETE_BATCH_SIZE);
+        for (const key of batch) {
             releaseLocalMediaObjectUrls("image", key);
-            await store.removeItem(key);
             clearAutoSyncCache(key);
-        }),
-    );
+        }
+        await store.removeItems(batch, IMAGE_DELETE_BATCH_SIZE);
+    }
 }
 
 export async function cleanupUnusedImages(usedData: unknown, storageKeys: ReadonlyMap<string, string> = new Map()) {
     const scope = getActiveUserScope();
     const localPrefix = `image:${scope}:`;
     const usedKeys = collectImageStorageKeys(usedData, new Set(), storageKeys);
-    const unused: string[] = [];
-    await store.iterate((_value, key) => {
-        if (key.startsWith(localPrefix) && !usedKeys.has(key)) unused.push(key);
-    });
+    // 仅通过 getAllKeys() 扫描键名并分批删除，严禁 iterate() 将整库图片 Blob 一次性读入 JS 堆内存。
+    const allKeys = await store.listKeys();
+    const unused = allKeys.filter((key) => key.startsWith(localPrefix) && !usedKeys.has(key));
     await deleteStoredImages(unused);
 }
 
-/** 切换账号时回收本页 object URL，避免串号引用。 */
+/** 切换账号或页面卸载时回收本页 object URL，避免串号引用与内存泄漏。 */
 export function clearLocalImageObjectUrls() {
     clearLocalMediaObjectUrls();
     previewUrls.forEach((entry) => URL.revokeObjectURL(entry.url));
@@ -478,5 +499,11 @@ export function clearLocalImageObjectUrls() {
     previewRequests.clear();
     previewDeletes.clear();
     previewEpochs.clear();
+}
+
+if (typeof window !== "undefined") {
+    window.addEventListener("pagehide", (event) => {
+        if (!event.persisted) clearLocalImageObjectUrls();
+    });
 }
 

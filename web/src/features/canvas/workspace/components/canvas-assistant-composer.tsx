@@ -1,27 +1,29 @@
-"use client";
-
 import { useMemo, useState, type ReactNode } from "react";
-import { ArrowUp, Brain, FolderOpen, ImageIcon, Menu, Square, Upload, Video } from "lucide-react";
+import { ArrowUp, FolderOpen, Menu, Square, Upload } from "lucide-react";
 import { Button, Dropdown, Popover, Progress, Tooltip } from "antd";
+import { ComposerPrimitive } from "@assistant-ui/react";
 
-import { canvasGlassOverlayStyle, canvasGlassPanelSurface, CANVAS_GLASS_BACKDROP_CLASS, canvasThemes } from "@/shared/lib/canvas-theme";
+import { canvasGlassPanelSurface, CANVAS_GLASS_BACKDROP_CLASS, canvasThemes } from "@/shared/lib/canvas-theme";
+import { ContextBreakdown } from "@/features/canvas/workspace/assistant-ui/elements/context-breakdown";
+import { resolveCanvasAgentTextSelection, resolveCanvasAgentThinkingLevel, writeCanvasAgentThinkingPreference } from "@/features/canvas/lib/canvas-agent-config";
 import { useEffectiveConfig } from "@/shared/stores/use-config-store";
 import { useThemeStore } from "@/shared/stores/use-theme-store";
-import { CanvasNodeType, type CanvasAgentConfig, type CanvasAgentContextUsage, type CanvasAgentSkillSelection, type CanvasAssistantReference } from "@/shared/types/canvas";
-import { canvasAgentInputBudget } from "@/shared/lib/canvas-agent-memory";
-import { catalogTextContextWindowTokens } from "@/shared/lib/catalog-capability";
-import { channelIdForActiveModel } from "@/shared/lib/model-config-pure";
+import { CanvasNodeType, type ApiCanvasAgentContextUsageState, type CanvasAgentConfig, type CanvasAgentContextUsage, type CanvasAgentSkillSelection, type CanvasAssistantReference } from "@/shared/types/canvas";
+import { buildApiContextUsageDisplay, buildCodexContextUsageDisplay, contextUsagePercent } from "../agent/context-usage-display";
 import type { CanvasResourceReference } from "../utils/canvas-resource-references";
 import { CanvasAgentSkillPopover } from "./canvas-agent-skill-popover";
-import { CanvasImageSettingsPopover } from "./canvas-image-settings-popover";
+import { CanvasModelThinkingMenu } from "./canvas-model-thinking-menu";
 import { CanvasPromptChipInput } from "./canvas-prompt-chip-input";
-import { CanvasVideoSettingsPopover } from "./canvas-video-settings-popover";
 
 type CanvasAssistantComposerProps = {
     prompt: string;
     isRunning: boolean;
     codexControls?: ReactNode;
+    /** Codex 本地线程用量（独立链路）。 */
     contextUsage?: CanvasAgentContextUsage;
+    /** API Run 双范围用量状态：最近一次模型输入与 Pi 会话估算分别存储。 */
+    apiContextUsage?: ApiCanvasAgentContextUsageState;
+    sessionThinkingLevel?: string;
     references: CanvasAssistantReference[];
     availableReferences?: CanvasResourceReference[];
     pendingReferences?: CanvasResourceReference[];
@@ -37,13 +39,18 @@ type CanvasAssistantComposerProps = {
     onOpenUpload: () => void;
     onOpenAssets: () => void;
     onPasteImage: (file: File) => void;
-};
+    permissionControl?: ReactNode;
+    /** API 模式接入 assistant-ui Composer 外壳；Codex 旧路径不使用 runtime，不启用。 */
+    assistantUi?: boolean;
+}
 
 export function CanvasAssistantComposer({
     prompt,
     isRunning,
     codexControls,
     contextUsage,
+    apiContextUsage,
+    sessionThinkingLevel,
     references,
     availableReferences,
     pendingReferences,
@@ -59,24 +66,30 @@ export function CanvasAssistantComposer({
     onOpenUpload,
     onOpenAssets,
     onPasteImage,
+    permissionControl,
+    assistantUi = false,
 }: CanvasAssistantComposerProps) {
     const colorTheme = useThemeStore((state) => state.theme);
     const theme = canvasThemes[colorTheme];
     const effectiveConfig = useEffectiveConfig();
-    const reasoningEnabled = agentConfig.textReasoningEnabled === true;
     const [contextOpen, setContextOpen] = useState(false);
     const codexMode = agentConfig.mode === "codex";
-    const textModel = effectiveConfig.textModel || effectiveConfig.model;
-    const contextWindow = codexMode ? contextUsage?.contextWindow : canvasAgentInputBudget(textModel, catalogTextContextWindowTokens(effectiveConfig, textModel, channelIdForActiveModel(effectiveConfig)));
-    const contextLimit = typeof contextWindow === "number" && Number.isFinite(contextWindow) && contextWindow > 0 ? contextWindow : undefined;
-    const contextPercent = contextUsage && contextLimit ? Math.round(contextUsage.tokens / contextLimit * 100) : undefined;
-    const contextLabel = contextPercent === undefined ? "—" : contextPercent + "%";
-    const [usedTokens, totalTokens, remainingTokens] = [
-        contextUsage?.tokens, contextLimit,
-        contextUsage && contextLimit ? Math.max(0, contextLimit - contextUsage.tokens) : undefined,
-    ].map((value) => value == null ? "—" : value.toLocaleString("en-US", { notation: "compact", maximumFractionDigits: 1 }));
-    const imageConfig = useMemo(() => ({ ...effectiveConfig, quality: agentConfig.imageQuality, size: agentConfig.imageSize }), [agentConfig.imageQuality, agentConfig.imageSize, effectiveConfig]);
-    const videoConfig = useMemo(() => ({ ...effectiveConfig, activeChannelId: effectiveConfig.videoChannelId || effectiveConfig.activeChannelId, vquality: agentConfig.vquality, size: agentConfig.videoSize }), [agentConfig.vquality, agentConfig.videoSize, effectiveConfig]);
+    const textSelection = resolveCanvasAgentTextSelection(agentConfig, effectiveConfig);
+    const thinking = resolveCanvasAgentThinkingLevel({ agentConfig, effectiveConfig, sessionThinkingLevel });
+    const thinkingLabels: Record<string, string> = { off: "关闭", minimal: "最低", low: "低", medium: "中", high: "高", xhigh: "极高", max: "最大" };
+    const thinkingLevels = thinking.capability.supports ? Array.from(new Set(["off", ...thinking.capability.levels])) : ["off"];
+    const thinkingOptions = thinkingLevels.map((level) => ({ value: level, label: thinkingLabels[level] || level }));
+    const textModelConfig = useMemo(() => ({ ...effectiveConfig, ...textSelection }), [effectiveConfig, textSelection.activeChannelId, textSelection.model, textSelection.textChannelId]);
+    const contextDisplay = useMemo(
+        () => codexMode ? buildCodexContextUsageDisplay(contextUsage) : buildApiContextUsageDisplay(apiContextUsage),
+        [codexMode, contextUsage, apiContextUsage],
+    );
+    const contextPercent = contextUsagePercent(contextDisplay);
+    const contextTooltip = contextDisplay.mode === "none" || contextDisplay.mode === "invalidated"
+        ? contextDisplay.statusText || "暂未获取用量"
+        : contextPercent === undefined
+            ? "无可用输入预算"
+            : "输入预算剩余 " + Math.max(0, 100 - contextPercent) + "%";
     const promptReferences = useMemo(() => {
         const seen = new Set<string>();
         return [...(availableReferences || []), ...references.map(assistantToPromptReference)].filter((reference) => {
@@ -87,7 +100,7 @@ export function CanvasAssistantComposer({
     }, [availableReferences, references]);
     const submit = (nextPrompt = prompt, referenceIds = references.map((reference) => reference.id)) => onSubmit(nextPrompt, referenceIds);
 
-    return (
+    const content = (
         <div className="px-2 pb-2" onWheelCapture={(event) => event.stopPropagation()}>
             <div className={`rounded-2xl border px-3 pb-3 pt-3 ${CANVAS_GLASS_BACKDROP_CLASS}`} style={canvasGlassPanelSurface(colorTheme)}>
                 <CanvasPromptChipInput
@@ -100,13 +113,14 @@ export function CanvasAssistantComposer({
                     onReferenceIdsChange={onReferenceIdsChange}
                     onPasteImage={onPasteImage}
                     onSubmit={submit}
-                    className="thin-scrollbar min-h-20 max-h-[220px] w-full px-1 py-0 text-sm leading-5"
+                    className="min-h-20 max-h-[220px] w-full px-1 py-0 text-sm leading-5"
                     style={{ color: theme.node.text }}
                     placeholder="描述创作目标，或让我继续操作画布"
                     placeholderClassName="!left-1 !top-0"
                 />
                 <div className="@container mt-2 flex items-center justify-between gap-2">
                     <div className={`flex min-w-0 flex-1 items-center gap-1${codexMode ? " @max-[340px]:gap-px @max-[340px]:[&_.ant-btn]:!size-[30px] @max-[340px]:[&_.ant-btn]:!min-w-[30px] @max-[340px]:[&_.ant-btn]:!px-0 @max-[340px]:[&_.ant-btn]:!justify-center" : ""}`}>
+                        {permissionControl}
                         <Dropdown
                             trigger={["click"]}
                             menu={{
@@ -121,87 +135,59 @@ export function CanvasAssistantComposer({
                         </Dropdown>
                         {onSkillSelect && onSkillRemove ? <CanvasAgentSkillPopover selectedSkills={selectedSkills} onSelect={onSkillSelect} onDeleteSelected={onSkillRemove} /> : null}
                         {codexControls}
-                        <CanvasImageSettingsPopover
-                            config={imageConfig}
-                            placement="topLeft"
-                            showCount={false}
-                            buttonIcon={<ImageIcon className="size-3.5" />}
-                            buttonClassName={`!h-8 !min-w-0 !max-w-[116px] !justify-start !rounded-full !px-2.5 ${codexMode ? "@max-[440px]:[&>.truncate]:sr-only" : "@max-[440px]:[&>.truncate]:sr-only"}`}
-                            onConfigChange={(key, value) => {
-                                if (typeof value !== "string") return;
-                                if (key === "quality") onAgentConfigChange({ imageQuality: value });
-                                else if (key === "size") onAgentConfigChange({ imageSize: value });
-                            }}
-                        />
-                        <CanvasVideoSettingsPopover
-                            config={videoConfig}
-                            placement="topLeft"
-                            visualOnly
-                            buttonIcon={<Video className="size-3.5" />}
-                            buttonClassName={`!h-8 !min-w-0 !max-w-[124px] !justify-start !rounded-full !px-2.5 ${codexMode ? "@max-[440px]:[&>.truncate]:sr-only" : "@max-[440px]:[&>.truncate]:sr-only"}`}
-                            onConfigChange={(key, value) => {
-                                if (key === "vquality") onAgentConfigChange({ vquality: value });
-                                else if (key === "size") onAgentConfigChange({ videoSize: value });
-                            }}
-                        />
+                        {!codexMode ? (
+                            <CanvasModelThinkingMenu
+                                config={textModelConfig}
+                                value={textSelection.model}
+                                channelId={textSelection.textChannelId}
+                                thinkingOptions={thinkingOptions}
+                                thinkingValue={thinking.level}
+                                thinkingDisabled={isRunning || !thinking.capability.supports}
+                                disabled={isRunning}
+                                onThinkingChange={(key) => {
+                                    writeCanvasAgentThinkingPreference(thinking.model, key);
+                                    onAgentConfigChange({ textThinkingLevel: key });
+                                }}
+                                onModelChange={(model, nextChannelId) => {
+                                    const nextThinking = resolveCanvasAgentThinkingLevel({
+                                        agentConfig: { textModel: model, textChannelId: nextChannelId || "", textThinkingLevel: undefined },
+                                        effectiveConfig,
+                                    });
+                                    onAgentConfigChange({ textModel: model, textChannelId: nextChannelId || "", textThinkingLevel: nextThinking.level });
+                                }}
+                            />
+                        ) : null}
                     </div>
                     <div className="flex shrink-0 items-center gap-1">
-                        {!codexControls ? (
-                        <Button
-                            type="text"
-                            shape="circle"
-                            className="!h-8 !w-8 !min-w-8"
-                            style={{ color: theme.node.text, background: reasoningEnabled ? theme.toolbar.activeBg : undefined }}
-                            icon={<Brain className="size-4" />}
-                            title={reasoningEnabled ? "推理已开启" : "推理已关闭"}
-                            aria-label={reasoningEnabled ? "关闭推理" : "开启推理"}
-                            aria-pressed={reasoningEnabled}
-                            onClick={() => onAgentConfigChange({ textReasoningEnabled: !reasoningEnabled })}
-                        />
-                        ) : null}
                         <Popover
                             trigger="click"
                             placement="topRight"
                             arrow={false}
                             open={contextOpen}
                             onOpenChange={setContextOpen}
-                            styles={{ container: { padding: 0, ...canvasGlassOverlayStyle(colorTheme), borderRadius: 16 } }}
+                            styles={{ container: { padding: 0, background: "transparent", border: "none", boxShadow: "none" } }}
                             content={
-                                <div data-canvas-no-zoom tabIndex={-1} className="w-[348px] p-4 text-xs leading-5 outline-none" style={{ color: theme.node.muted }}>
-                                    <div className="opacity-65">当前会话 · 上下文{codexMode ? "窗口" : "预算"}占用</div>
-                                    <div className="mt-0.5 text-sm font-semibold" style={{ color: theme.node.text }}>上下文已用 {contextLabel}</div>
-                                    <div className="mb-3 mt-4 flex items-baseline justify-between">
-                                        <span><strong className="text-2xl tracking-tight" style={{ color: theme.node.text }}>{usedTokens}</strong> / {totalTokens} Token</span>
-                                        <span>剩余 {remainingTokens}</span>
-                                    </div>
-                                    <div className="flex justify-between">
-                                        <span>上下文{codexMode ? "窗口" : "预算"}占用</span>
-                                        <strong style={{ color: theme.node.text }}>{contextLabel}</strong>
-                                    </div>
-                                    <div className="relative my-1 h-3">
-                                        <Progress className="!block !leading-none" percent={contextPercent ?? 0} showInfo={false} size={["100%", 12]} strokeColor={theme.node.text} railColor={theme.node.faint} />
-                                    </div>
-                                    <div className="mt-2 text-[11px] leading-4 opacity-65">当前 {usedTokens} / {totalTokens}（{codexMode ? "Codex 上报" : "会话估算"}）</div>
-                                    <div className="mt-3 flex items-center justify-between leading-4">
-                                        <span className="flex items-center gap-2"><span className="size-2 rounded-full" style={{ background: theme.node.faint }} />未使用</span>
-                                        <span>{remainingTokens}</span>
-                                    </div>
-                                    <div className="mt-3 flex justify-between border-t pt-2 text-[11px] leading-4 opacity-65" style={{ borderColor: theme.node.stroke }}>
-                                        <span>{codexMode ? "Codex 上报" : "Agent 会话估算"} · 不是计费 Token</span>
-                                    </div>
+                                <div data-canvas-no-zoom tabIndex={-1} className="outline-none">
+                                    <ContextBreakdown
+                                        segments={contextDisplay.segments}
+                                        tokens={contextDisplay.tokens}
+                                        limit={contextDisplay.limit}
+                                        note={contextDisplay.note}
+                                        statusText={contextDisplay.statusText}
+                                        className="w-[330px] max-w-[calc(100vw-32px)]"
+                                    />
                                 </div>
                             }
                         >
                             <Tooltip
                                 placement="top"
                                 open={contextOpen ? false : undefined}
-                                title={contextPercent === undefined ? "上下文尚未计算" : "上下文剩余 " + Math.max(0, 100 - contextPercent) + "%"}
+                                title={contextTooltip}
                                 color={theme.canvas.background}
                                 styles={{ container: { color: theme.node.text, border: "1px solid " + theme.node.stroke, borderRadius: 6, fontSize: 12, padding: "4px 8px" } }}
                             >
-                                <Button data-canvas-no-zoom type="text" className="!h-8 !gap-1.5 !rounded-full !px-2 !text-xs" style={{ color: theme.node.muted, background: theme.toolbar.itemHover }} aria-label="上下文用量" aria-expanded={contextOpen}>
+                                <Button data-canvas-no-zoom type="text" className="!h-8 !w-8 !min-w-8 !justify-center !rounded-full !p-0" style={{ color: theme.node.muted, background: theme.toolbar.itemHover }} aria-label="上下文用量" aria-expanded={contextOpen}>
                                     <Progress type="circle" percent={contextPercent ?? 0} size={18} strokeWidth={14} showInfo={false} strokeColor={theme.node.text} railColor={theme.node.stroke} />
-                                    <span className={codexMode ? "@max-[340px]:sr-only" : "@max-[294px]:sr-only"}>{contextLabel}</span>
                                 </Button>
                             </Tooltip>
                         </Popover>
@@ -219,6 +205,7 @@ export function CanvasAssistantComposer({
             </div>
         </div>
     );
+    return assistantUi ? <ComposerPrimitive.Root className="contents">{content}</ComposerPrimitive.Root> : content;
 }
 
 export function assistantToPromptReference(reference: CanvasAssistantReference): CanvasResourceReference {

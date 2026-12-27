@@ -1,7 +1,7 @@
 import pRetry, { AbortError as PRetryAbortError } from "p-retry";
 import { parseBackendGenerationResult, stringifyGenerationResultJson } from "@/shared/api/generation-task/generation-task-media";
 import { type BackendGenerationResult, type GenerationMediaRef } from "@/shared/api/generation-task/generation-task-types";
-import { ApiError } from "@/shared/api/client";
+import { remoteErrorInfo } from "@/features/canvas/services/ports/canvas-remote";
 import type { MaterializeOutput, MaterializeTask } from "./generation-task-materializer";
 import type { CanvasAssetSource } from "@/features/canvas/lib/canvas-node-asset";
 import type { NewAsset } from "@/shared/types/asset";
@@ -64,7 +64,7 @@ export async function retryCanvasAssetSyncAfterRateLimit<T>(operation: () => Pro
             try {
                 return await operation();
             } catch (error) {
-                if (!(error instanceof ApiError) || error.status !== 429) {
+                if (remoteErrorInfo(error)?.status !== 429) {
                     throw new PRetryAbortError(error instanceof Error ? error : new Error(String(error)));
                 }
                 throw error;
@@ -86,7 +86,10 @@ export async function retryCanvasAssetSyncAfterRateLimit<T>(operation: () => Pro
 
 export function isRetryableCanvasAssetSyncError(error: unknown) {
     if (error instanceof DOMException && error.name === "AbortError") return false;
-    if (error instanceof ApiError) return !error.status || error.status >= 500 || error.status === 429;
+    const info = remoteErrorInfo(error);
+    if (info) {
+        return !info.status || info.status >= 500 || info.status === 429 || info.reason === "canvas_media_assets_pending";
+    }
     if (typeof error === "object" && error !== null && "permanent" in error) return (error as { permanent?: unknown }).permanent !== true;
     return true;
 }

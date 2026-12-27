@@ -33,8 +33,6 @@ export function storageGrantSourceLabel(grant: Pick<UserStorageGrant, "source" |
     return grant.source || "扩容";
 }
 
-export async function fetchUserStorageGrants() {
-    const data = await apiGet<UserStorageGrant[] | { grants?: UserStorageGrant[]; items?: UserStorageGrant[] }>("/api/v1/storage/grants", undefined);
-    if (Array.isArray(data)) return data;
-    return data?.grants || data?.items || [];
+export async function fetchUserStorageGrants(signal?: AbortSignal) {
+    return apiGet<UserStorageGrant[]>("/api/v1/storage/grants", undefined, signal);
 }

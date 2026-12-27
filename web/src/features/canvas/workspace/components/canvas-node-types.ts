@@ -1,5 +1,3 @@
-"use client";
-
 import type React from "react";
 import type { ReactNode } from "react";
 
@@ -16,6 +14,7 @@ export type CanvasNodeProps = {
     isRelated: boolean;
     isFocusRelated: boolean;
     isConnectionTarget: boolean;
+    connectionApproach?: Position | null;
     isConnecting: boolean;
     referenceSelectionState?: "target" | "disabled" | "available";
     showPanel: boolean;
@@ -33,10 +32,10 @@ export type CanvasNodeProps = {
     batchOpening?: boolean;
     batchRecovering?: boolean;
     batchMotion?: { x: number; y: number; index: number };
-    onMouseDown: (event: React.MouseEvent, nodeId: string) => void;
+    onMouseDown: (event: React.PointerEvent, nodeId: string) => void;
     onHoverStart: (nodeId: string) => void;
     onHoverEnd: (nodeId: string) => void;
-    onConnectStart: (event: React.MouseEvent, nodeId: string, handleType: "source" | "target") => void;
+    onConnectStart: (event: React.PointerEvent, nodeId: string, handleType: "source" | "target") => void;
     onResize: (nodeId: string, width: number, height: number, position?: Position, loadedNode?: CanvasNodeData) => void;
     onContentChange: (nodeId: string, content: string) => void;
     onTitleChange: (nodeId: string, title: string) => void;
@@ -48,6 +47,7 @@ export type CanvasNodeProps = {
     isConvertingDraft?: boolean;
     onViewImage?: (node: CanvasNodeData) => void;
     onOpenMediaVersions?: (node: CanvasNodeData) => void;
+    onOpenTextEditor?: (node: CanvasNodeData) => void;
     onSelectReference?: (nodeId: string) => void;
     onContextMenu: (event: React.MouseEvent, nodeId: string) => void;
 };
@@ -77,5 +77,5 @@ export type NodeContentRendererProps = {
     onViewImage?: (node: CanvasNodeData) => void;
     onToggleBatch?: () => void;
     onSetBatchPrimary?: () => void;
-    onMoveStart?: (event: React.MouseEvent<HTMLButtonElement>) => void;
+    onMoveStart?: (event: React.PointerEvent<HTMLButtonElement>) => void;
 };

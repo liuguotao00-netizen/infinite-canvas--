@@ -2,10 +2,6 @@ const CANVAS_WHEEL_HOVER_MS = 160;
 const CANVAS_WHEEL_GESTURE_IDLE_MS = 180;
 const CANVAS_WHEEL_POINTER_SLOP = 6;
 
-const CANVAS_WHEEL_INTENT_SELECTOR = "[data-canvas-wheel-intent]";
-const CANVAS_WHEEL_POPUP_SELECTOR = ".ant-modal,.ant-popover,.ant-dropdown,.ant-select-dropdown,.ant-picker-dropdown,[role='dialog'],[role='menu'],[role='listbox'],[data-canvas-resource-mention-menu]";
-
-
 type WheelPoint = { clientX: number; clientY: number };
 
 /** A settled hover can claim the next gesture, never the tail of a canvas pan. */
@@ -51,25 +47,3 @@ export function createCanvasWheelIntent<T>() {
         },
     };
 }
-
-export function canvasWheelIntentTarget(target: Element | null) {
-    if (target?.closest(CANVAS_WHEEL_POPUP_SELECTOR) || target?.closest("input,select")) return null;
-    return target?.closest(CANVAS_WHEEL_INTENT_SELECTOR) ?? null;
-}
-
-/** Node panels are siblings of the viewport; unrelated page controls stay outside. */
-export function canvasWheelBelongsToViewport(target: Element | null, viewport: HTMLElement) {
-    if (!target) return false;
-    if (viewport.contains(target)) return true;
-    const panel = target.closest("[data-canvas-node-panel]");
-    let host = panel?.parentElement;
-    while (host) {
-        const viewports = host.querySelectorAll("[data-canvas-viewport]");
-        if (viewports.length) return viewports.length === 1 && viewports[0] === viewport;
-        host = host.parentElement;
-    }
-    return false;
-}
-
-/** Portalled prompt editors also need a non-passive guard against page zoom. */
-

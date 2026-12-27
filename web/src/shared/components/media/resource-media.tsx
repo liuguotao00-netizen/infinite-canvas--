@@ -1,5 +1,3 @@
-"use client";
-
 import type { AudioHTMLAttributes, ImgHTMLAttributes, VideoHTMLAttributes } from "react";
 
 import { useResourceAccessUrl } from "@/shared/hooks/use-resource-access-url";

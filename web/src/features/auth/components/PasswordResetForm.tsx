@@ -1,6 +1,4 @@
-"use client";
-
-import { LockOutlined, MobileOutlined } from "@ant-design/icons";
+import { Lock, Smartphone } from "lucide-react";
 import { Button, Form, Input, type FormInstance } from "antd";
 
 import { cn } from "@/shared/lib/utils";
@@ -24,7 +22,7 @@ export function PasswordResetForm({ form, isLoading, cooldown, onFinish, onReque
     return (
         <Form<PasswordResetFormValues> form={form} layout="vertical" size="large" requiredMark={false} onFinish={onFinish}>
             <Form.Item name="phone" label="手机号" rules={[{ required: true, message: "请输入手机号" }]}>
-                <Input prefix={<MobileOutlined className="text-zinc-400" />} inputMode="numeric" placeholder="绑定的手机号" onChange={(event) => (event.target.value = formatPhoneInput(event.target.value))} />
+                <Input prefix={<Smartphone size={14} className="text-zinc-400" />} inputMode="numeric" placeholder="绑定的手机号" onChange={(event) => (event.target.value = formatPhoneInput(event.target.value))} />
             </Form.Item>
             <Form.Item name="code" label="验证码" rules={[{ required: true, len: 6, message: "请输入验证码" }]}>
                 <Input
@@ -48,10 +46,10 @@ export function PasswordResetForm({ form, isLoading, cooldown, onFinish, onReque
                 />
             </Form.Item>
             <Form.Item name="newPassword" label="新密码" rules={[{ required: true, message: "请输入新密码" }]}>
-                <Input.Password prefix={<LockOutlined className="text-zinc-400" />} placeholder="新密码" />
+                <Input.Password prefix={<Lock size={14} className="text-zinc-400" />} placeholder="新密码" />
             </Form.Item>
             <Form.Item name="confirmPassword" label="确认新密码" rules={[{ required: true, message: "请再次输入新密码" }]}>
-                <Input.Password prefix={<LockOutlined className="text-zinc-400" />} placeholder="再次输入新密码" />
+                <Input.Password prefix={<Lock size={14} className="text-zinc-400" />} placeholder="再次输入新密码" />
             </Form.Item>
             <Button block type="primary" htmlType="submit" loading={isLoading} className={AUTH_SUBMIT_BUTTON_CLASS}>
                 重置密码

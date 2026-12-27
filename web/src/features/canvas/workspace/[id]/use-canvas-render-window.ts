@@ -23,7 +23,7 @@ export function useCanvasRenderWindow(options: {
     containerRef?: RefObject<HTMLDivElement | null>;
 }) {
     const { nodes, connections, viewport, size, hiddenIds, selectedNodeIds, dialogNodeId } = options;
-    // 交互期间世界层由 DOM 直接写 transform（canvas-live-viewport），渲染窗口只在 React 提交
+    // 交互期间世界层由 DOM 直接写 transform（viewport/live），渲染窗口只在 React 提交
     // viewport 后重算；逐帧 setState 会让整棵画布树每帧重渲染，反而卡顿。拖拽/缩放中的新增可见区域
     // 由 CanvasGestureRenderWindow 的 DOM 预览层补齐。
     const viewViewport = viewport;

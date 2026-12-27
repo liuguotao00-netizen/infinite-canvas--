@@ -1,19 +1,22 @@
-"use client";
-
 import { useEffect, useMemo, useState } from "react";
 import { ArrowUp, LoaderCircle, Maximize2, Square, X } from "lucide-react";
 import { Button, Modal, Segmented, Tooltip } from "antd";
 
 import { ModelPicker } from "@/shared/components/workbench/model-picker";
-import { catalogVideoCapability, videoProfileForOperation, videoSupportsFrameReferences } from "@/shared/lib/catalog-capability";
+import { videoProfileForOperation, videoSupportsFrameReferences } from "@/shared/lib/catalog-capability";
 import { canvasModelSelectionPatch, modelRequestOptions, type ModelRequirements } from "@/shared/lib/model-selection";
+import { validateVideoInput } from "@/shared/lib/video-input-plan";
 import { canvasGlassPanelSurface, CANVAS_GLASS_BACKDROP_CLASS, canvasThemes } from "@/shared/lib/canvas-theme";
 import { channelIdForActiveModel, type AiConfig } from "@/shared/lib/model-config-pure";
 import { useConfigStore, useEffectiveConfig } from "@/shared/stores/use-config-store";
 import { CreditSymbol } from "@/shared/constant/credits";
 import { billingQuoteLabel, useBillingQuote } from "@/shared/hooks/use-billing-quote";
 import { useThemeStore } from "@/shared/stores/use-theme-store";
-import { buildNodeConfig, coalesceCanvasImageConfigChange, defaultMode, type CanvasNodeGenerationMode } from "./canvas-node-prompt-config";
+import { buildGenerationConfig, defaultMode } from "../../generation/domain/config";
+import { effectiveInputCandidateFromNode, resolveGenerationInputs, type EffectiveInputCandidate } from "../../generation/domain/effective-inputs";
+import { readNodeGenerationSpec } from "../../lib/generation-contract";
+import { coalesceCanvasImageConfigChange } from "../image-config-change";
+import type { CanvasGenerationMode as CanvasNodeGenerationMode } from "@/shared/types/canvas";
 import { CanvasImageSettingsPopover } from "./canvas-image-settings-popover";
 import { CanvasCameraControl } from "./canvas-camera-control";
 import { CanvasPromptLibrary } from "./canvas-prompt-library";
@@ -25,14 +28,22 @@ import { CanvasImageLayerControls } from "./canvas-image-layer-controls";
 import { CanvasNodeType, type CanvasNodeData, type CanvasNodeMetadata } from "@/shared/types/canvas";
 import { isCanvasImageNodeType, isPanoramaNodeType } from "../utils/canvas-panorama";
 import { canvasVideoOperation, canvasVideoReferenceMode, videoMediaMentionIssue, videoReferenceOperation } from "../utils/canvas-video-reference-mode";
+import { planCanvasVideoPanelInput } from "../canvas-video-request";
 import type { CanvasVideoReferenceMode } from "@/shared/types/canvas";
 import type { CanvasResourceReference } from "../utils/canvas-resource-references";
+import { useIsCanvasNodeRunning } from "../[id]/hooks/use-canvas-generation-store";
 
-export type { CanvasVideoFrameOption, CanvasNodeGenerationMode };
+export type { CanvasVideoFrameOption };
+
+const EMPTY_MENTION_REFERENCES: CanvasResourceReference[] = [];
+const EMPTY_CONNECTED_NODES: CanvasNodeData[] = [];
+const EMPTY_VIDEO_FRAME_OPTIONS: CanvasVideoFrameOption[] = [];
+const EMPTY_VIDEO_RESOURCE_OPTIONS: CanvasVideoResourceOption[] = [];
 
 type CanvasNodePromptPanelProps = {
     node: CanvasNodeData;
-    isRunning: boolean;
+    projectId?: string;
+    isRunning?: boolean;
     onPromptChange: (nodeId: string, prompt: string) => void;
     onConfigChange: (nodeId: string, patch: Partial<CanvasNodeData["metadata"]>) => void;
     onGenerate: (nodeId: string, mode: CanvasNodeGenerationMode, prompt: string) => void;
@@ -49,39 +60,91 @@ type CanvasNodePromptPanelProps = {
     onClose?: () => void;
 };
 
-export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfigChange, onGenerate, onStop, mentionReferences = [], connectedNodes = [], videoFrameOptions = [], videoResourceOptions = [], onDisconnectReference, movableReferenceIds, onMoveReference, onStartReferenceSelection, onImageSettingsOpenChange, onClose }: CanvasNodePromptPanelProps) {
+export function CanvasNodePromptPanel({ node, projectId = "", isRunning, onPromptChange, onConfigChange, onGenerate, onStop, mentionReferences = EMPTY_MENTION_REFERENCES, connectedNodes = EMPTY_CONNECTED_NODES, videoFrameOptions = EMPTY_VIDEO_FRAME_OPTIONS, videoResourceOptions = EMPTY_VIDEO_RESOURCE_OPTIONS, onDisconnectReference, movableReferenceIds, onMoveReference, onStartReferenceSelection, onImageSettingsOpenChange, onClose }: CanvasNodePromptPanelProps) {
+    const subscribedRunning = useIsCanvasNodeRunning(projectId, node.id);
+    const effectiveRunning = isRunning ?? subscribedRunning;
     const globalConfig = useEffectiveConfig();
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
     const colorTheme = useThemeStore((state) => state.theme);
     const theme = canvasThemes[colorTheme];
     const mode = defaultMode(node.type);
-    const config = buildNodeConfig(globalConfig, node, mode);
+    const config = buildGenerationConfig(globalConfig, node, mode, connectedNodes);
     const isPanorama = isPanoramaNodeType(node.type);
     const textOverwrite = node.type === CanvasNodeType.Text && node.metadata?.status === "loading";
     const mediaLoading = (isCanvasImageNodeType(node.type) || node.type === CanvasNodeType.Video || node.type === CanvasNodeType.Audio || textOverwrite) && node.metadata?.status === "loading";
     const isStopping = node.metadata?.status === "stopping";
     const stopFailed = isStopping && Boolean(node.metadata?.errorDetails);
     const canStop = Boolean(node.metadata?.clientTaskId) && !node.metadata?.isBatchRoot && (mediaLoading || stopFailed);
-    const generating = (isRunning && node.metadata?.status !== "stopped") || mediaLoading;
+    const generating = (effectiveRunning && node.metadata?.status !== "stopped") || mediaLoading;
     const showStop = canStop || isStopping;
     const hasTextContent = node.type === CanvasNodeType.Text && Boolean(node.metadata?.content?.trim());
     const hasImageContent = isCanvasImageNodeType(node.type) && Boolean(node.metadata?.content);
-    const sourcePrompt = isPanorama ? node.metadata?.panoramaSourcePrompt || "" : node.metadata?.composerContent || "";
+    const sourcePrompt = isPanorama ? node.metadata?.panoramaSourcePrompt || "" : node.metadata?.composerContent || node.metadata?.prompt || "";
     const [prompt, setPrompt] = useState(sourcePrompt);
     const [expanded, setExpanded] = useState(false);
-    const imageCount = mentionReferences.filter((item) => item.kind === "image").length
-        + connectedNodes.filter((item) => isCanvasImageNodeType(item.type)).length;
-    const videoCount = mentionReferences.filter((item) => item.kind === "video").length
-        + connectedNodes.filter((item) => item.type === CanvasNodeType.Video).length;
-    const audioCount = mentionReferences.filter((item) => item.kind === "audio").length
-        + connectedNodes.filter((item) => item.type === CanvasNodeType.Audio).length;
-    const characterCount = 0;
-    const videoCapability = mode === "video" ? catalogVideoCapability(config, config.model, config.videoChannelId) : null;
-    const hasVideoMedia = imageCount + videoCount + audioCount > 0;
-    const videoReferenceModeValue = mode === "video" ? canvasVideoReferenceMode(node, hasVideoMedia) : undefined;
-    const videoOperation = mode === "video"
-        ? canvasVideoOperation(node, { textCount: 0, imageCount, referenceImageCount: imageCount, videoCount, audioCount, characterCount })
+    const effectiveInputState = useMemo(() => {
+        const candidates: EffectiveInputCandidate[] = [];
+        const seenNodeIds = new Set<string>();
+        const connectedById = new Map(connectedNodes.map((item) => [item.id, item]));
+        for (const reference of mentionReferences) {
+            if (reference.nodeId && seenNodeIds.has(reference.nodeId)) continue;
+            if (reference.nodeId) seenNodeIds.add(reference.nodeId);
+            const resourceId = reference.storageKey?.trim() || undefined;
+            const connected = reference.nodeId ? connectedById.get(reference.nodeId) : undefined;
+            const durationMs = connected?.metadata?.durationMs;
+            const naturalWidth = connected?.metadata?.naturalWidth;
+            const naturalHeight = connected?.metadata?.naturalHeight;
+            candidates.push({
+                ...(reference.nodeId ? { nodeId: reference.nodeId } : {}),
+                kind: reference.kind,
+                label: reference.label,
+                ...(resourceId && resourceId.startsWith("resource:") ? { resourceId } : {}),
+                ...(reference.storageKey ? { storageKey: reference.storageKey } : {}),
+                ...(reference.previewUrl ? { url: reference.previewUrl } : {}),
+                ...(reference.text ? { text: reference.text } : {}),
+                ...(durationMs !== undefined ? { durationMs } : {}),
+                ...(naturalWidth !== undefined ? { naturalWidth } : {}),
+                ...(naturalHeight !== undefined ? { naturalHeight } : {}),
+                title: reference.title,
+            });
+        }
+        for (const connected of connectedNodes) {
+            if (seenNodeIds.has(connected.id)) continue;
+            const candidate = effectiveInputCandidateFromNode(connected);
+            if (!candidate) continue;
+            seenNodeIds.add(connected.id);
+            candidates.push(candidate);
+        }
+        const spec = readNodeGenerationSpec(node);
+        const common = {
+            prompt,
+            candidates,
+            ...(spec ? { spec } : {}),
+            ...(node.metadata?.firstFrameNodeId ? { firstFrameNodeId: node.metadata.firstFrameNodeId } : {}),
+            ...(node.metadata?.lastFrameNodeId ? { lastFrameNodeId: node.metadata.lastFrameNodeId } : {}),
+        };
+        const base = resolveGenerationInputs(common);
+        const modeValue = mode === "video" ? canvasVideoReferenceMode(node, base.counts.image + base.counts.video + base.counts.audio > 0) : undefined;
+        const resolved = mode === "video" && (modeValue === "text" || modeValue === "frames") ? resolveGenerationInputs({ ...common, videoReferenceMode: modeValue }) : base;
+        return { base, resolved, modeValue };
+    }, [connectedNodes, mentionReferences, mode, node, prompt]);
+    const effectiveBase = effectiveInputState.base;
+    const rawCounts = effectiveBase.counts;
+    const rawVideoOperation = mode === "video"
+        ? canvasVideoOperation(node, { textCount: 0, imageCount: rawCounts.image, referenceImageCount: rawCounts.image, videoCount: rawCounts.video, audioCount: rawCounts.audio, characterCount: 0 })
         : undefined;
+    // 面板与执行器/工作台共用规范输入计划：模式支持过滤、交集限额、去重、有效时长与未参与引用提示一致。
+    const videoPlan = mode === "video" ? planCanvasVideoPanelInput(config, config.model, node, { references: effectiveBase.references }, rawVideoOperation || "") : null;
+    const imageCount = mode === "video" && videoPlan ? videoPlan.effectiveCounts.image : rawCounts.image;
+    const videoCount = mode === "video" && videoPlan ? videoPlan.effectiveCounts.video : rawCounts.video;
+    const audioCount = mode === "video" && videoPlan ? videoPlan.effectiveCounts.audio : rawCounts.audio;
+    const hasVideoMedia = rawCounts.image + rawCounts.video + rawCounts.audio > 0;
+    const videoReferenceModeValue = effectiveInputState.modeValue;
+    const videoOperation = mode === "video" && videoPlan ? (videoPlan.quoteOperation || videoPlan.selectedOperation) : undefined;
+    const videoLimitIssues = videoPlan ? validateVideoInput(videoPlan) : [];
+    const videoLimitIssue = videoLimitIssues[0] || "";
+    const videoUnusedIssue = videoPlan?.unusedMessage || "";
+    const quoteVideoDurations = videoPlan?.referenceVideoDurationsMs;
     const billingQuote = useBillingQuote({
         config,
         capability: mode,
@@ -94,6 +157,7 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
         imageCount,
         videoCount,
         audioCount,
+        ...(quoteVideoDurations ? { referenceVideoDurationsMs: quoteVideoDurations } : {}),
         videoGenerateAudio: mode === "video" ? config.videoGenerateAudio : undefined,
     });
     const quoteLabel = billingQuoteLabel(billingQuote);
@@ -119,12 +183,13 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
         && mediaMentionIds.some((id) => videoReferenceModeValue === "text" || !frameNodeIds.includes(id))
             ? videoMediaMentionIssue(videoReferenceModeValue === "frames" ? "frames" : "text")
             : "";
-    const canSubmit = !videoMentionIssue && (node.metadata?.status === "stopped" || Boolean(prompt.trim()) || (isPanorama && (hasImageContent || mentionReferences.length > 0)));
+    const canSubmit = !videoMentionIssue && !videoLimitIssue && (node.metadata?.status === "stopped" || Boolean(prompt.trim()) || (isPanorama && (hasImageContent || mentionReferences.length > 0)));
 
     const changeVideoReferenceMode = (next: CanvasVideoReferenceMode) => {
         if (next === videoReferenceModeValue) return;
-        const operation = videoReferenceOperation(next, imageCount + videoCount > 0);
-        const nextProfile = videoCapability ? videoProfileForOperation(videoCapability, operation) : null;
+        const baseHasVisual = rawCounts.image + rawCounts.video > 0;
+        const operation = videoReferenceOperation(next, baseHasVisual);
+        const nextProfile = videoPlan?.capability ? videoProfileForOperation(videoPlan.capability, operation) : null;
         onConfigChange(node.id, {
             videoReferenceMode: next,
             videoEditOperation: operation,
@@ -192,10 +257,13 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
                 references={mentionReferences}
                 onChange={updatePrompt}
                 onSubmit={submit}
-                className="thin-scrollbar h-32 w-full resize-none rounded-xl px-3 py-2 text-sm leading-5 outline-none"
+                className="h-32 w-full resize-none rounded-xl px-3 py-2 text-sm leading-5 outline-none"
                 style={{ background: "transparent", color: theme.node.text }}
                 placeholder={isPanorama ? "描述想生成的全景，或上传/连接图片作为参考" : promptPlaceholder(mode, hasImageContent, hasTextContent)}
             />
+            {videoUnusedIssue ? (
+                <div className="mt-1 px-1 text-[11px] leading-4 text-amber-600 dark:text-amber-400">{videoUnusedIssue}</div>
+            ) : null}
 
             <div className="mt-2 flex min-w-0 items-center justify-between gap-2">
                 <div className="flex min-w-0 items-center gap-2">
@@ -231,7 +299,7 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
                                     onChange={(value) => changeVideoReferenceMode(value as CanvasVideoReferenceMode)}
                                 />
                             ) : null}
-                            {videoReferenceModeValue === "frames" && videoSupportsFrameReferences(videoCapability) ? (
+                            {videoReferenceModeValue === "frames" && videoSupportsFrameReferences(videoPlan?.capability) ? (
                                 <div className="flex min-w-0 items-center gap-1">
                                     <FrameReferencePicker label="首帧" value={frameValue(node.metadata?.firstFrameNodeId)} options={videoFrameOptions} theme={theme} onChange={(value) => setFrameNode({ first: value || "" })} />
                                     <FrameReferencePicker label="尾帧" value={frameValue(node.metadata?.lastFrameNodeId)} options={videoFrameOptions} theme={theme} onChange={(value) => setFrameNode({ last: value || "" })} />
@@ -245,7 +313,7 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
                             <CanvasAudioSettingsPopover config={config} resourceOptions={videoResourceOptions} metadata={node.metadata} onMetadataChange={(patch) => onConfigChange(node.id, patch)} buttonClassName={settingsPillClass} onConfigChange={(key, value) => onConfigChange(node.id, audioConfigPatch(key, value))} />
                         </>
                     ) : (
-                        <ModelPicker canvasPill config={config} value={config.model} channelId={config.textChannelId} onChange={(model, channelId) => onConfigChange(node.id, { model, channelId })} capability="text" showSelectedPrice={false} onMissingConfig={() => openConfigDialog(true)} />
+                        <ModelPicker canvasPill className="!w-[180px] !min-w-0 !shrink-0" config={config} value={config.model} channelId={config.textChannelId} onChange={(model, channelId) => onConfigChange(node.id, { model, channelId })} capability="text" showSelectedPrice={false} onMissingConfig={() => openConfigDialog(true)} />
                     )}
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
@@ -259,7 +327,7 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
                             color: theme.node.text,
                         }}
                         disabled={(isStopping && !stopFailed) || (!canStop && (generating || !canSubmit))}
-                        title={videoMentionIssue || undefined}
+                        title={videoMentionIssue || videoLimitIssue || undefined}
                         onClick={canStop ? () => onStop(node.id) : submit}
                         aria-label={canStop ? stopFailed ? "重试停止" : "停止" : isStopping ? "停止中" : "生成"}
                     >
@@ -282,7 +350,7 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
                         value={prompt}
                         references={mentionReferences}
                         onChange={updatePrompt}
-                        className="thin-scrollbar h-[52dvh] min-h-80 w-full cursor-text overflow-y-auto rounded-2xl border p-4 text-[15px] leading-6 outline-none"
+                        className="h-[52dvh] min-h-80 w-full cursor-text overflow-y-auto rounded-2xl border p-4 text-[15px] leading-6 outline-none"
                         style={{ background: "transparent", borderColor: theme.toolbar.border, color: theme.node.text }}
                         placeholder={isPanorama ? "描述想生成的全景，或上传/连接图片作为参考" : promptPlaceholder(mode, hasImageContent, hasTextContent)}
                     />

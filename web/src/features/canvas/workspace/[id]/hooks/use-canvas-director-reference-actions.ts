@@ -1,5 +1,3 @@
-"use client";
-
 import { useCallback, useEffect } from "react";
 import { nanoid } from "nanoid";
 
@@ -18,6 +16,7 @@ type CanvasDirectorReferenceDeps = Pick<CanvasPageState,
     | "nodesRef"
     | "setNodes"
     | "setConnections"
+    | "commitProjectPatch"
     | "size"
     | "setSelectedNodeIds"
     | "setSelectedConnectionId"
@@ -29,13 +28,14 @@ type CanvasDirectorReferenceDeps = Pick<CanvasPageState,
     | "referencePickerNodeId"
     | "setReferencePickerNodeId"
     | "connectionsRef"
+    | "projectId"
 >;
 type CanvasRenderData = ReturnType<typeof useCanvasRenderData>;
 type CanvasDirectorReferenceExtras = Pick<CanvasRenderData, "mediaReferencePanel" | "referenceConnectedNodeIds">;
 
 /** 导演节点输出/连边与节点引用菜单（含引用选择模式）动作。 */
 export function useCanvasDirectorReferenceActions(page: CanvasDirectorReferenceDeps, renderData: CanvasDirectorReferenceExtras) {
-    const { message, nodesRef, setNodes, setConnections, setSelectedNodeIds, setSelectedConnectionId, setContextMenu, setToolbarNodeId, dialogNodeId, setDialogNodeId, openDirectorNodeId, referencePickerNodeId, setReferencePickerNodeId, connectionsRef } = page;
+    const { message, nodesRef, setNodes, setConnections, commitProjectPatch, setSelectedNodeIds, setSelectedConnectionId, setContextMenu, setToolbarNodeId, dialogNodeId, setDialogNodeId, openDirectorNodeId, referencePickerNodeId, setReferencePickerNodeId, connectionsRef, projectId } = page;
     const { mediaReferencePanel, referenceConnectedNodeIds } = renderData;
 
     const handleDirectorProjectChange = useCallback(
@@ -84,7 +84,7 @@ export function useCanvasDirectorReferenceActions(page: CanvasDirectorReferenceD
                 );
                 let y = getNextDirectorOutputY(director, nodesRef.current, connectionsRef.current);
                 const imageNodes = images.map((image) => {
-                    const node = {
+                    const node: CanvasNodeData = {
                         id: image.id,
                         type: CanvasNodeType.Image,
                         title: image.title,
@@ -92,12 +92,14 @@ export function useCanvasDirectorReferenceActions(page: CanvasDirectorReferenceD
                         width: image.size.width,
                         height: image.size.height,
                         metadata: image.metadata,
-                    } satisfies CanvasNodeData;
+                    };
                     y += node.height + 36;
                     return node;
                 });
-                setNodes((prev) => [...prev, ...imageNodes]);
-                setConnections((prev) => [...prev, ...imageNodes.map((node) => ({ id: nanoid(), fromNodeId: director.id, toNodeId: node.id }))]);
+                commitProjectPatch({
+                    nodes: [...nodesRef.current, ...imageNodes],
+                    connections: [...connectionsRef.current, ...imageNodes.map((node) => ({ id: nanoid(), fromNodeId: director.id, toNodeId: node.id }))],
+                });
                 setSelectedNodeIds(new Set(imageNodes.map((node) => node.id)));
                 setSelectedConnectionId(null);
                 message.success(captures.length > 1 ? "已发送 " + captures.length + " 张截图到画布" : "截图已发送到画布");
@@ -108,7 +110,7 @@ export function useCanvasDirectorReferenceActions(page: CanvasDirectorReferenceD
                 hideLoading();
             }
         },
-        [message],
+        [message, projectId],
     );
 
     const handleDirectorVideoSent = useCallback(
@@ -131,8 +133,10 @@ export function useCanvasDirectorReferenceActions(page: CanvasDirectorReferenceD
                     x: director.position.x + director.width + 96 + size.width / 2,
                     y: y + size.height / 2,
                 });
-                setNodes((prev) => [...prev, node]);
-                setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: director.id, toNodeId: node.id }]);
+                commitProjectPatch({
+                    nodes: [...nodesRef.current, node],
+                    connections: [...connectionsRef.current, { id: nanoid(), fromNodeId: director.id, toNodeId: node.id }],
+                });
                 setSelectedNodeIds(new Set([node.id]));
                 setSelectedConnectionId(null);
                 setDialogNodeId(node.id);
@@ -144,7 +148,7 @@ export function useCanvasDirectorReferenceActions(page: CanvasDirectorReferenceD
                 hideLoading();
             }
         },
-        [message],
+        [message, projectId],
     );
 
     const disconnectNodeReference = useCallback((fromNodeId: string, toNodeId: string) => {

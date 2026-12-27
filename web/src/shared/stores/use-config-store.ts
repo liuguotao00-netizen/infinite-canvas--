@@ -1,5 +1,3 @@
-"use client";
-
 import { useMemo } from "react";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
@@ -9,16 +7,16 @@ import type { PublicSettings } from "@/shared/types/public-settings";
 import { fetchPublicStorageConfig, type PublicStorageConfig } from "@/shared/api/storage-config";
 import { logicalModelToCatalogCost } from "@/shared/lib/model-capability-from-logical";
 import { fetchPublicLogicalModels, stringDefaultOptions, type PublicLogicalModel } from "@/shared/api/logical-models";
-import { defaultImageParamsForModel } from "@/shared/lib/model-image-capability";
 
 import { fetchModelCatalog, type ModelCatalogResponse } from "@/shared/api/model-catalog";
 import { apiGet } from "@/shared/api/client";
 import { indexedDbStorage } from "@/shared/lib/indexed-db-storage";
 import { parsePersistedAiConfig, serializePersistedAiConfig } from "@/shared/lib/model-config-persist";
 import { useAccountCenterStore } from "@/shared/stores/use-account-center-store";
+import { useUserStore } from "@/shared/stores/use-user-store";
 
 import type { AiConfig, CatalogModelCost, ModelCapability } from "@/shared/lib/model-config-pure";
-import { CONFIG_STORE_KEY, PUBLIC_LOGICAL_CHANNEL_ID, defaultConfig, normalizeModelList, catalogModelCostFor, filterModelsByCapability, filterChannelModelsByCapability } from "@/shared/lib/model-config-pure";
+import { CONFIG_STORE_KEY, PUBLIC_LOGICAL_CHANNEL_ID, defaultConfig, normalizeModelList, filterModelsByCapability, filterChannelModelsByCapability } from "@/shared/lib/model-config-pure";
 
 
 
@@ -28,6 +26,8 @@ type ConfigStore = {
     publicSettings: PublicSettings | null;
     storageConfig: PublicStorageConfig | null;
     isPublicSettingsLoading: boolean;
+    /** 公开配置与模型目录加载状态（供 ModelPicker 展示加载中/失败重试态）。 */
+    catalogStatus: "idle" | "loading" | "ready" | "error";
     shouldPromptContinue: boolean;
     updateConfig: <K extends keyof AiConfig>(key: K, value: AiConfig[K]) => void;
     loadPublicSettings: () => Promise<void>;
@@ -65,24 +65,31 @@ function mergeModelCatalogIntoSettings(
         const modelCosts: CatalogModelCost[] = [];
         for (const item of channel.models || []) {
             if (!item.available || !item.modelKey) continue;
+            const priceTiers = item.priceTiers || [];
+            const billingMode = priceTiers.find((tier) => tier.billingMode)?.billingMode;
             modelCosts.push({
                 model: item.modelKey,
                 capability: item.capability,
                 protocol: item.protocol || "",
                 capabilityConfig: item.capabilityConfig && typeof item.capabilityConfig === "object" ? item.capabilityConfig : undefined,
                 defaultOptions: stringDefaultOptions(item.defaultOptions),
-                logicalPriceTiers: item.priceTiers || [],
+                logicalPriceTiers: priceTiers,
+                ...(billingMode ? { billingMode } : {}),
                 displayPrice: item.displayPrice,
                 priceLabel: item.priceLabel,
                 available: item.available,
                 displayName: item.displayName,
                 channelLabel: item.channelLabel,
+                tags: Array.isArray(item.tags) ? item.tags : [],
+                description: item.description || "",
+                sortOrder: typeof item.sortOrder === "number" ? item.sortOrder : 0,
                 icon: item.icon,
+                availability: item.availability,
+                referenceVideoBilling: item.referenceVideoBilling,
             });
         }
         return {
             id: channel.id,
-            apiFormat: (channel.apiFormat === "gemini" ? "gemini" : "openai") as "openai" | "gemini",
             name: channel.displayName || channel.name || "",
             baseUrl: "",
             models: modelCosts.map((item) => item.model),
@@ -95,30 +102,8 @@ function mergeModelCatalogIntoSettings(
     return {
         ...modelChannel,
         channels: catalogChannels,
+        displayGroupOrder: Array.isArray(catalog.displayGroupOrder) ? catalog.displayGroupOrder : [],
     };
-}
-
-/** 选模时用合同 defaultOptions 覆盖脏全局默认（硬切，不做读时兼容换算）。 */
-export function applyCatalogDefaultOptions(config: AiConfig, modelKey: string, channelId?: string): Partial<AiConfig> {
-    const cost = catalogModelCostFor(config, modelKey, channelId);
-    const defaults = cost?.defaultOptions || {};
-    const patch: Partial<AiConfig> = {};
-    if (defaults.size) {
-        patch.size = defaults.size;
-        if (cost?.capability === "video") patch.videoSize = defaults.size;
-    }
-    if (defaults.vquality) patch.vquality = defaults.vquality;
-    if (defaults.videoSeconds) patch.videoSeconds = defaults.videoSeconds;
-    if (defaults.videoGenerateAudio) patch.videoGenerateAudio = defaults.videoGenerateAudio;
-    if (defaults.quality) patch.quality = defaults.quality;
-    if (defaults.count) patch.count = defaults.count;
-    if (cost?.capability === "image") Object.assign(patch, defaultImageParamsForModel(config, modelKey, channelId));
-    if (defaults.operation) {
-        patch.videoMode = defaults.operation;
-    } else if (cost?.capability === "video") {
-        patch.videoMode = "";
-    }
-    return patch;
 }
 
 function resolveEffectiveConfig(config: AiConfig, modelChannel: PublicSettings["modelChannel"] | null) {
@@ -135,6 +120,7 @@ function resolveEffectiveConfig(config: AiConfig, modelChannel: PublicSettings["
     const next: AiConfig = {
         ...config,
         publicChannels: publicChannels as AiConfig["publicChannels"],
+        displayGroupOrder: modelChannel?.displayGroupOrder || [],
         models,
         imageModels,
         videoModels,
@@ -176,6 +162,7 @@ export const useConfigStore = create<ConfigStore>()(
             publicSettings: null,
             storageConfig: null,
             isPublicSettingsLoading: false,
+            catalogStatus: "idle",
             shouldPromptContinue: false,
             updateConfig: (key, value) =>
                 set((state) => ({
@@ -187,38 +174,48 @@ export const useConfigStore = create<ConfigStore>()(
             loadPublicSettings: async () => {
                 // 竞态保护：只允许最新一次请求写入，旧请求/失败不覆盖新配置。
                 const seq = ++publicSettingsRequestSeq;
-                set({ isPublicSettingsLoading: true });
+                set({ isPublicSettingsLoading: true, catalogStatus: "loading" });
                 try {
-                    let settings = await apiGet<PublicSettings>("/api/settings");
+                    const settings = await apiGet<PublicSettings>("/api/settings");
                     if (seq !== publicSettingsRequestSeq) return;
-                    let catalog: ModelCatalogResponse | null = null;
-                    try {
-                        catalog = await fetchModelCatalog();
-                    } catch {
-                        catalog = null;
-                    }
+                    // 阶段 1：拿到公开配置后立即发布（先让首页 Banner、登录注册配置等公开内容 0 延迟上屏），不阻塞于后续模型目录与存储配置。
+                    set((state) => ({
+                        publicSettings: {
+                            ...settings,
+                            modelChannel: state.publicSettings?.modelChannel?.channels?.length
+                                ? { ...settings.modelChannel, channels: state.publicSettings.modelChannel.channels }
+                                : settings.modelChannel,
+                        },
+                    }));
+
+                    // 阶段 2：并行拉取已登录模型目录（未登录直接跳过，杜绝 401 与二次 refresh 误触会话失效）、前台逻辑模型与存储配置。
+                    const isAuthenticated = Boolean(useUserStore.getState().user?.id);
+                    let catalogFailed = false;
+                    const [catalog, logical, storageConfig] = await Promise.all([
+                        isAuthenticated
+                            ? fetchModelCatalog().catch(() => {
+                                  catalogFailed = true;
+                                  return null;
+                              })
+                            : Promise.resolve<ModelCatalogResponse | null>(null),
+                        isAuthenticated && settings.features?.frontendModelsEnabled
+                            ? fetchPublicLogicalModels().catch(() => {
+                                  catalogFailed = true;
+                                  return null;
+                              })
+                            : Promise.resolve(null),
+                        fetchPublicStorageConfig().catch(() => null),
+                    ]);
                     if (seq !== publicSettingsRequestSeq) return;
                     let modelChannel = settings.modelChannel;
                     if (catalog) {
                         modelChannel = mergeModelCatalogIntoSettings(modelChannel, catalog);
                     }
-                    if (settings.features?.frontendModelsEnabled) {
-                        try {
-                            const logical = await fetchPublicLogicalModels();
-                            if (seq !== publicSettingsRequestSeq) return;
-                            modelChannel = mergeLogicalModelsIntoModelChannel(modelChannel, logical.models || []);
-                        } catch {
-                            modelChannel = mergeLogicalModelsIntoModelChannel(modelChannel, []);
-                        }
-                    } else {
-                        modelChannel = mergeLogicalModelsIntoModelChannel(modelChannel, []);
-                    }
-                    const storageConfig = await fetchPublicStorageConfig().catch(() => null);
-                    if (seq !== publicSettingsRequestSeq) return;
-                    settings = { ...settings, modelChannel };
-                    set({ publicSettings: settings, storageConfig });
+                    modelChannel = mergeLogicalModelsIntoModelChannel(modelChannel, logical?.models || []);
+                    set({ publicSettings: { ...settings, modelChannel }, storageConfig, catalogStatus: catalogFailed ? "error" : "ready" });
                 } catch {
-                    // 公开配置失败时保留上一次成功配置，不覆盖已有状态。
+                    // 公开配置失败时保留上一次成功配置，不覆盖已有状态；仅更新目录加载状态为 error 供 UI 提示重试。
+                    if (seq === publicSettingsRequestSeq) set({ catalogStatus: "error" });
                 } finally {
                     if (seq === publicSettingsRequestSeq) set({ isPublicSettingsLoading: false });
                 }
@@ -244,11 +241,22 @@ export const useConfigStore = create<ConfigStore>()(
             // 账号配置属于敏感账号数据：持久化走账号 scope 隔离 IndexedDB，不写入 localStorage。
             storage: createJSONStorage(() => indexedDbStorage),
             partialize: (state) => ({ config: serializePersistedAiConfig(state.config) }),
-            merge: (persisted, current) => ({
-                ...current,
-                // zod 硬切校验：只保留当前 schema 字段。
-                config: parsePersistedAiConfig(persisted),
-            }),
+            merge: (persisted, current) => {
+                // 空库 / 清空缓存 / 测试环境空 IndexedDB 时，异步 rehydrate 返回 undefined/null：
+                // 直接保留 current，严禁用 defaultConfig 覆写 rehydrate 完成前已变更的 current.config。
+                if (!persisted || typeof persisted !== "object") {
+                    return current;
+                }
+                const record = persisted as { state?: { config?: unknown }; config?: unknown };
+                if (record.state?.config === undefined && record.config === undefined) {
+                    return current;
+                }
+                return {
+                    ...current,
+                    // zod 硬切校验：只保留当前 schema 字段；zustand persist 传入的 persisted 为已解包的 { config } 或 { state: { config } }。
+                    config: parsePersistedAiConfig(record.state !== undefined ? persisted : { state: persisted }),
+                };
+            },
         },
     ),
 );

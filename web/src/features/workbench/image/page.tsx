@@ -1,5 +1,3 @@
-"use client";
-
 
 
 import { WandSparkles } from "lucide-react";
@@ -8,7 +6,7 @@ import { App, Drawer } from "antd";
 
 import { PromptSelectDialog } from "@/features/prompts";
 import { AssetPickerModal } from "@/features/assets";
-import { CanvasNodeMaskEditDialog } from "@/features/canvas";
+import { CanvasNodeMaskEditDialog } from "@/shared/components/workbench/canvas-node-mask-edit-dialog";
 
 
 
@@ -122,8 +120,8 @@ export default function ImagePage() {
 
 
     return (
-        <div className="flex h-full flex-col overflow-hidden bg-zinc-50 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100">
-            <main className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-y-auto p-3 lg:grid-cols-[560px_minmax(0,1fr)] lg:overflow-hidden">
+        <div className="flex h-full flex-col overflow-hidden bg-background text-foreground [&_.ant-btn]:!rounded-md">
+            <main className="grid min-h-0 flex-1 grid-cols-1 gap-4 overflow-y-auto p-4 lg:grid-cols-[420px_minmax(0,1fr)] lg:overflow-hidden xl:grid-cols-[460px_minmax(0,1fr)]">
                 <WorkbenchPanel
                     prompt={prompt}
                     references={references}
@@ -175,7 +173,7 @@ export default function ImagePage() {
             <button
                 ref={workflowButtonRef}
                 type="button"
-                className="fixed z-50 inline-flex touch-none select-none items-center gap-2 rounded-full border border-sky-300/70 bg-white/90 px-4 py-3 text-sm font-semibold text-zinc-950 shadow-[0_18px_50px_rgba(14,165,233,0.28),0_8px_18px_rgba(0,0,0,0.14)] ring-1 ring-white/70 backdrop-blur-xl transition hover:-translate-y-0.5 hover:border-sky-300 hover:bg-white hover:shadow-[0_22px_64px_rgba(14,165,233,0.36),0_10px_22px_rgba(0,0,0,0.18)] dark:border-sky-400/40 dark:bg-zinc-900/88 dark:text-zinc-100 dark:ring-white/10 dark:hover:bg-zinc-900"
+                className="fixed z-50 inline-flex touch-none select-none items-center gap-1.5 rounded-full border border-zinc-200 bg-background/95 px-3.5 py-2 text-xs font-medium text-foreground shadow-lg backdrop-blur transition hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-900"
                 style={{
                     left: (typeof window === "undefined" ? defaultWorkflowButtonPosition() : clampWorkflowButtonPosition(workflowButtonPosition.x || workflowButtonPosition.y ? workflowButtonPosition : defaultWorkflowButtonPosition())).x,
                     top: (typeof window === "undefined" ? defaultWorkflowButtonPosition() : clampWorkflowButtonPosition(workflowButtonPosition.x || workflowButtonPosition.y ? workflowButtonPosition : defaultWorkflowButtonPosition())).y,
@@ -192,8 +190,7 @@ export default function ImagePage() {
                     setWorkflowDrawerOpen(true);
                 }}
             >
-                <span className="absolute -right-0.5 -top-0.5 size-2.5 rounded-full bg-sky-400 shadow-[0_0_18px_rgba(56,189,248,0.9)]" />
-                <WandSparkles className="size-4 text-sky-500 dark:text-sky-300" />
+                <WandSparkles className="size-3.5 text-zinc-500 dark:text-zinc-400" />
                 工作流
             </button>
             <Drawer title="我的工作流" placement="right" size="min(1120px, 92vw)" open={workflowDrawerOpen} onClose={() => setWorkflowDrawerOpen(false)} styles={{ body: { padding: 0 } }} destroyOnHidden={false}>

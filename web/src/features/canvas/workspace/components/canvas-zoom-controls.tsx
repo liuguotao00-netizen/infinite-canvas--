@@ -1,15 +1,14 @@
-"use client";
-
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { CircleDashed, Focus, Grip, HelpCircle, Map as MapIcon, Minus, Plus, RotateCcw, Search } from "lucide-react";
 import { Tooltip } from "antd";
 
 import { CANVAS_MAX_SCALE, CANVAS_MIN_SCALE, CANVAS_VIEW_CONTROLS_BOTTOM_CLASS, CANVAS_VIEW_CONTROLS_LEFT_CLASS } from "@/features/canvas/lib/canvas-view-controls";
-import { subscribeCanvasViewportPreview } from "@/features/canvas/lib/canvas-live-viewport";
+import { subscribeCanvasViewportPreview, registerCanvasScreenControl } from "@/features/canvas/viewport/live";
 import { CANVAS_DOCK_BUTTON_CLASS, CANVAS_DOCK_HOVER_CLASS, CANVAS_FLOATING_DOCK_SHELL_CLASS, CANVAS_GLASS_BACKDROP_CLASS, canvasDockActiveStyle, canvasDockSurface, canvasGlassPanelSurface, canvasThemes } from "@/shared/lib/canvas-theme";
 import { useThemeStore } from "@/shared/stores/use-theme-store";
 import { CanvasZoomReadout, useCanvasZoomPercent } from "./canvas-zoom-readout";
+import { useCanvasOverlayLayer } from "./canvas-overlay-layer";
 
 type CanvasZoomControlsProps = {
     scale: number;
@@ -44,6 +43,7 @@ export function CanvasZoomControls({
     const colorTheme = useThemeStore((state) => state.theme);
     const theme = canvasThemes[colorTheme];
     const rootRef = useRef<HTMLDivElement>(null);
+    const overlayLayer = useCanvasOverlayLayer("zoom-controls");
     const liveScaleRef = useRef(scale);
     const rangeRef = useRef<HTMLInputElement>(null);
     const panelLabelRef = useRef<HTMLSpanElement>(null);
@@ -80,6 +80,8 @@ export function CanvasZoomControls({
     };
 
     useEffect(() => updateScaleDisplay(scale), [scale, updateScaleDisplay]);
+
+    useEffect(() => registerCanvasScreenControl(containerRef?.current ?? null, rootRef.current), [containerRef]);
 
     useEffect(() => {
         const container = containerRef?.current;
@@ -139,7 +141,10 @@ export function CanvasZoomControls({
         <div
             ref={rootRef}
             data-canvas-no-zoom
-            className={`absolute z-50 flex items-end gap-2 ${CANVAS_VIEW_CONTROLS_BOTTOM_CLASS} ${CANVAS_VIEW_CONTROLS_LEFT_CLASS}${className ? ` ${className}` : ""}`}
+            data-canvas-zoom-controls
+            className={`absolute flex items-end gap-2 ${CANVAS_VIEW_CONTROLS_BOTTOM_CLASS} ${CANVAS_VIEW_CONTROLS_LEFT_CLASS}${className ? ` ${className}` : ""}`}
+            style={{ zIndex: overlayLayer.zIndex }}
+            onPointerDownCapture={overlayLayer.activate}
             onMouseDown={(event) => event.stopPropagation()}
             onPointerDown={(event) => event.stopPropagation()}
             onWheel={(event) => event.stopPropagation()}

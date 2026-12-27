@@ -7,6 +7,7 @@ function stubRuntime(): ClientRuntimePorts {
         session: {
             hasRemoteUserDataSyncSession: () => false,
             saveRemoteUserDataNow: async () => undefined,
+            saveRemoteCanvasIfDirty: async () => false,
             subscribeRemoteUserDataReady: () => () => undefined,
         },
         canvas: {
@@ -17,15 +18,14 @@ function stubRuntime(): ClientRuntimePorts {
             cancelPendingCanvasDeletes: async () => undefined,
             loadCanvasProjectForEditing: async () => undefined,
             refreshRemoteCanvasProject: async () => undefined,
+            applyRemoteAgentCanvasChange: async () => "skipped" as const,
             ensureCanvasNodeAsset: async () => ({ assetId: "asset-1" }),
-            consumeGenerationTaskAgent: async () => undefined,
             consumeGenerationTaskNode: async () => undefined,
             createCanvasGenerationLiveProjectAdapter: () => ({ read: () => ({ nodes: [], connections: [], chatSessions: [], activeChatId: null }), write: () => undefined }),
             registerCanvasGenerationLiveProject: () => () => undefined,
             applyCanvasGenerationTaskNodeEffect: async () => undefined,
             canvasGenerationEffectKey: (taskId, nodeId) => `${taskId}:${nodeId}`,
             isCanvasGenerationDurableAckError: () => false,
-            repairMissingCanvasAssets: () => undefined,
         },
         assets: {
             deleteAssetsWithRemoteSync: async () => undefined,

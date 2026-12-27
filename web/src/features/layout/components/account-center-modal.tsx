@@ -1,7 +1,6 @@
-"use client";
-
 import { App, Avatar, Button, Modal } from "antd";
 import {
+    Brain,
     History,
     Keyboard,
     LogOut,
@@ -16,8 +15,11 @@ import { useNavigate } from "react-router";
 import { SecurityView } from "@/features/account";
 import { BillingView } from "@/features/account";
 import { AppPreferencesPanel } from "@/features/layout/components/app-config-modal";
+import { AgentMemoryPane } from "./agent-memory-pane";
+import { AgentProfileEditor } from "@/shared/components/agent-memory/agent-profile-editor";
 import { VersionReleaseContent } from "@/features/layout/components/version-release-content";
 import { StorageCapacityBar } from "@/shared/components/storage-capacity-bar";
+import { getAuthUserDisplayName } from "@/shared/api/auth";
 import { CreditSymbol } from "@/shared/constant/credits";
 import { APP_VERSION } from "@/shared/constant/env";
 import { useUserStorageUsage } from "@/shared/hooks/use-user-storage-usage";
@@ -43,6 +45,7 @@ const navItems: NavItem[] = [
     { key: "overview", label: "概览", icon: LayoutDashboard },
     { key: "sessions", label: "登录记录", icon: History },
     { key: "preferences", label: "AI 与偏好", icon: Settings2 },
+    { key: "memory", label: "Agent 记忆", icon: Brain },
     { key: "version", label: "版本说明", icon: ScrollText },
     { key: "billing", label: "账单", icon: Receipt },
     { key: "shortcuts", label: "快捷键", icon: Keyboard, shortcutsOnly: true },
@@ -63,7 +66,7 @@ export function AccountCenterModal() {
 
     if (!user) return null;
 
-    const userName = user.username || "";
+    const userName = getAuthUserDisplayName(user);
     const avatarUrl = user.avatarUrl?.trim();
     const avatarText = (userName.trim()[0] || "U").toUpperCase();
     const credits = user.credits ?? 0;
@@ -95,11 +98,11 @@ export function AccountCenterModal() {
             cancelText: "取消",
             onOk: async () => {
                 try {
-                    // 服务端登出成功后才清理本地登录态；失败保留登录态便于重试。
                     await logout();
-                    closeAccountCenter();
                 } catch (error) {
-                    message.error(error instanceof Error ? `退出登录失败：${error.message}` : "退出登录失败，请重试");
+                    message.warning(error instanceof Error ? `服务端退出异常，已清理本地登录态：${error.message}` : "服务端退出异常，已清理本地登录态");
+                } finally {
+                    closeAccountCenter();
                 }
             },
         });
@@ -232,6 +235,17 @@ export function AccountCenterModal() {
                         ) : null}
 
                         {section === "sessions" ? <SecurityView hideTitle showAccount={false} /> : null}
+                        {section === "memory" ? (
+                            <div className="space-y-4">
+                                <AgentMemoryPane userId={user.id} active={open && section === "memory"} />
+                                <AgentProfileEditor
+                                    userId={user.id}
+                                    scope="user"
+                                    title="我的长期偏好"
+                                    active={open && section === "memory"}
+                                />
+                            </div>
+                        ) : null}
 
                         {section === "version" ? <VersionReleaseContent /> : null}
                         {section === "billing" ? <BillingView compact /> : null}

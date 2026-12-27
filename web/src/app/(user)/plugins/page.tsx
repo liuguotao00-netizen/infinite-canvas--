@@ -1,5 +1,3 @@
-"use client";
-
 import { App, Card, Col, Input, Row, Space, Switch, Tag, Typography } from "antd";
 import { PlugZap, RefreshCw, Search } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -10,6 +8,9 @@ import { type UserPluginState } from "@/shared/api/user-plugins";
 import { fetchUserPlugins, setUserPluginEnabled, type UserBackendPlugin } from "@/shared/api/user-plugins";
 import { usePluginStore } from "@/shared/stores/use-plugin-store";
 import { useUserStore } from "@/shared/stores/use-user-store";
+
+/** 模块级稳定空对象：防止 Zustand v5 selector 每次返回新引用触发无限重渲染。 */
+const EMPTY_PLUGIN_CONFIG: Record<string, unknown> = {};
 
 export default function UserPluginsPage() {
     const token = useUserStore((s) => s.user?.id ?? "");
@@ -162,7 +163,7 @@ export default function UserPluginsPage() {
 }
 
 function PluginConfigFields({ pluginId, fields }: { pluginId: string; fields: PluginField[] }) {
-    const config = usePluginStore((state) => state.installations.find((item) => item.manifest.id === pluginId)?.config || {});
+    const config = usePluginStore((state) => state.installations.find((item) => item.manifest.id === pluginId)?.config ?? EMPTY_PLUGIN_CONFIG);
     const updateConfig = usePluginStore((state) => state.updateConfig);
     return (
         <div className="mt-3 space-y-2 border-t border-zinc-100 pt-3 dark:border-zinc-800">

@@ -5,6 +5,7 @@ import { generationMediaItem, mediaFromGenerationTask, sliceGenerationResultJson
 import { canvasImageTaskErrorMessage, imageTaskMediaURLs, type CanvasImageTask } from "@/shared/api/image";
 import { isWorkflowTaskId } from "@/shared/api/workflow-generation";
 import { deleteUnusedImagePreviews } from "@/shared/media/image-storage";
+import { createDeliveryReceipt } from "@/shared/lib/delivery-receipt";
 
 import { IMAGE_CATEGORY_STORE_KEY, imageCategoryStore, imageLogStore, readScopedValues } from "@/shared/lib/generation-history-store";
 import { filterTombstonedGenerationHistory, isGenerationHistoryTombstoned } from "@/shared/lib/generation-history-tombstones";
@@ -14,8 +15,8 @@ import {
     replaceStoredGenerationHistory,
 } from "@/shared/lib/generation-history-core";
 import type { GeneratedImage, GenerationCategory, GenerationLog } from "./image-workbench-types";
-import { formatLogTime } from "@/shared/lib/workbench-shared";
-import { generationTaskCompletedStatus, generationTaskFailedStatus, generationTaskStoppedStatus, workbenchLogPollableStatus, workbenchLogRuntimeStatus } from "@/shared/generation-runtime";
+import { formatLogTime } from "@/features/workbench/lib/workbench-shared";
+import { generationTaskCompletedStatus, generationTaskFailedStatus, generationTaskStoppedStatus, workbenchLogPollableStatus, workbenchLogRuntimeStatus } from "@/shared/lib/generation-task-status";
 
 export function imageUsesWorkflowProvider(config: AiConfig, model = config.imageModel || config.model) {
     return isWorkflowProviderProtocol(catalogModelProtocol({ ...config, model, imageModel: model }, model, config.imageChannelId || config.activeChannelId));
@@ -182,15 +183,24 @@ export function imageLogFromTask(log: GenerationLog, task: CanvasImageTask): Gen
         const item = media.media[0];
         const output = task.outputs?.find((candidate) => candidate.outputIndex === 0) || task.outputs?.[0];
         const stored = task.imageStorage?.find((image) => image && (image.url === url || (item?.storageKey && image.storageKey === item.storageKey))) || task.imageStorage?.[0] || null;
+        const storageKey = item?.storageKey || output?.providerArtifactRef || stored?.storageKey;
         const image: GeneratedImage = {
             id: task.id,
             dataUrl: url,
-            storageKey: item?.storageKey || output?.providerArtifactRef || stored?.storageKey,
+            storageKey,
             durationMs,
             width: item?.width || stored?.width || 0,
             height: item?.height || stored?.height || 0,
             bytes: item?.bytes || stored?.bytes || 0,
             mimeType: item?.mimeType || stored?.mimeType,
+            deliveryReceipt: createDeliveryReceipt({
+                sourceKind: "task",
+                taskId: task.id,
+                outputIndex: 0,
+                targetNodeId: `workbench:${log.id}`,
+                intent: "asset-only",
+                resourceKey: storageKey || url,
+            }),
         };
         if (!isDurableGeneratedImage(image)) {
             return { ...log, task, status: "失败", durationMs, failCount: 1, successCount: 0, imageCount: 0, images: [], thumbnails: [], errors: ["生成图片没有可保存的引用"], errorDetails: ["生成图片没有可保存的引用"], lastPolledAt: Date.now() };

@@ -1,4 +1,4 @@
-import type { AdminImageCapabilityConfig } from "@/shared/lib/admin-image-capability";
+import type { ImageCapabilityConfig } from "@/shared/types/image-capability";
 import { buildImageResolutionOptions } from "@/shared/lib/image-resolution-tiers";
 
 /** 价格条件统一下发小写值；分辨率档位只认 resolution 字段。 */
@@ -11,7 +11,7 @@ export function normalizeImagePriceSelector(input: Record<string, string>, decla
     return selector;
 }
 
-export function imagePriceSelector(quality: string, size: string, profile?: AdminImageCapabilityConfig | null, imageResolution?: string): Record<string, string> {
+export function imagePriceSelector(quality: string, size: string, profile?: ImageCapabilityConfig | null, imageResolution?: string): Record<string, string> {
     if (profile?.parameters) {
         const values: Record<string, string | undefined> = { quality, size, imageResolution };
         return Object.fromEntries(profile.parameters.filter((field) => field.enabled !== false && field.pricing && values[field.name]).map((field) => [field.name, values[field.name]!]));

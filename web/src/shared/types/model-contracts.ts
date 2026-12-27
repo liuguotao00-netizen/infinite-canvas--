@@ -1,4 +1,51 @@
 // 模型目录与计费跨层共享契约类型，避免 shared 反向依赖 features。
+export type PublicCatalogTokenPriceRule = {
+    enabled?: boolean;
+    weekdays?: number[];
+    start?: string;
+    end?: string;
+    minInputTokens?: number;
+    maxInputTokens?: number;
+    inputTokenPriceMicrocredits?: number;
+    outputTokenPriceMicrocredits?: number;
+    cachedTokenPriceMicrocredits?: number;
+    cacheWriteTokenPriceMicrocredits?: number;
+};
+
+export type PublicCatalogImagePriceTier = {
+    maxPixels: number;
+    unitPriceMicrocredits: number;
+};
+
+export type PublicCatalogImagePricing = {
+    inputPriceMicrocredits: number;
+    freeInputImages: number;
+    outputTiers: PublicCatalogImagePriceTier[];
+};
+
+export type PublicModelAvailabilityDay = {
+    day: string;
+    rate: number | null;
+    sampleCount: number;
+    dataState: "ready" | "insufficient" | "no_data" | string;
+};
+
+export type PublicModelAvailability = {
+    rate24h: number | null;
+    sampleCount24h: number;
+    trend7d: PublicModelAvailabilityDay[];
+    recentResults: boolean[];
+    dataState: "ready" | "insufficient" | "no_data" | string;
+    computedAt: string;
+    dataThrough?: string;
+};
+
+export type PublicCatalogModelTag = {
+    id?: string;
+    text: string;
+    color: string;
+};
+
 export type PublicCatalogPriceTier = {
     id: string;
     selector?: Record<string, string>;
@@ -9,6 +56,10 @@ export type PublicCatalogPriceTier = {
     outputTokenPriceMicrocredits?: number;
     cachedTokenPriceMicrocredits?: number;
     cacheWriteTokenPriceMicrocredits?: number;
+    referenceVideoUnitPriceMicrocredits?: number;
+    referenceVideoOutputTokenPriceMicrocredits?: number;
+    tokenPriceRules?: PublicCatalogTokenPriceRule[];
+    imagePricing?: PublicCatalogImagePricing | null;
 };
 
 export type OptionConstraint = { values?: unknown[]; min?: number; max?: number; step?: number };
@@ -22,6 +73,15 @@ export type ModelRequestIntent = {
 };
 
 export type LogicalModelQuote = {
+    channelId?: string;
+    modelKey?: string;
+    tierId?: string;
+    priceVersion?: number;
+    /** 售价策略来源与逻辑模型版本：统一价不暴露实际供应线路但必须冻结逻辑模型及修订版本。 */
+    pricePolicy?: "channel" | "unified";
+    logicalModelId?: string;
+    logicalModelRevisionId?: string;
+    logicalModelCode?: string;
     imageUsage?: { inputImages: number; maxOutputImages: number };
     billingMode: string;
     quantity: number;
@@ -70,4 +130,53 @@ export type ChannelModelCatalogItem = {
     supportsImages?: boolean;
     minImages?: number;
     maxImages?: number;
+};
+
+export type CatalogVideoModeLimit = {
+    maxImages?: number;
+    inputRoles?: string[];
+    ratios?: string[];
+};
+
+export type CatalogVideoCapability = {
+    ratios?: string[];
+    resolutions?: string[];
+    operations?: string[];
+    defaultOperation?: string;
+    defaultRatio?: string;
+    defaultResolution?: string;
+    durationSupported?: boolean;
+    duration?: {
+        selection?: string;
+        values?: number[];
+        min?: number;
+        max?: number;
+        default?: number;
+        step?: number;
+    };
+    references?: {
+        promptMaxChars?: number;
+        minImages?: number;
+        maxImages?: number;
+        maxVideos?: number;
+        maxAudios?: number;
+        maxImageBytes?: number;
+        maxVideoBytes?: number;
+        maxAudioBytes?: number;
+        maxTotalVideoDurationSeconds?: number;
+        maxTotalAudioDurationSeconds?: number;
+    };
+    generateAudio?: { supported?: boolean; default?: boolean };
+    watermark?: { supported?: boolean; default?: boolean };
+    modeLimits?: Record<string, CatalogVideoModeLimit>;
+    draft?: {
+        resolution?: string;
+        finalResolutions?: string[];
+        referenceOnly?: boolean;
+    } | null;
+    processing?: {
+        fpsPolicy?: string;
+        fpsOptions?: number[];
+        maxSourceSeconds?: number;
+    } | null;
 };

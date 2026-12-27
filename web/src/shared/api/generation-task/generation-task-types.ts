@@ -16,9 +16,16 @@ export type CreateTaskBody = {
 export type BackendGenerationMode = "image" | "video" | "audio";
 
 export type BackendMediaRef = {
+    id?: string;
+    name?: string;
+    type?: string;
     url?: string;
     storageKey?: string;
     dataUrl?: string;
+    bytes?: number;
+    width?: number;
+    height?: number;
+    durationMs?: number;
 };
 
 export type BackendVideoRefs = {
@@ -74,6 +81,16 @@ type GenerationTaskClientContext = {
     assetTitle?: string;
 };
 
+type GenerationTaskTaskFacts = {
+    code?: string;
+    submissionOutcome?: string;
+    retryClass?: string;
+    diagnosticId?: string;
+    safeMessage?: string;
+    taskSubmitted?: boolean;
+    canRetry?: boolean;
+};
+
 /** 与 TaskSummary 对齐。媒体只在 resultJson.media[]；outputs 为指针。 */
 export type GenerationTask = {
     id: string;
@@ -109,6 +126,7 @@ export type GenerationTask = {
     updatedAt?: string;
     billing?: GenerationTaskBilling;
     clientContext?: GenerationTaskClientContext;
+    taskFacts?: GenerationTaskTaskFacts;
 };
 
 export type CreateTaskResult = {

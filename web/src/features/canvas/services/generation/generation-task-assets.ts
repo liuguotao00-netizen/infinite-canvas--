@@ -1,13 +1,14 @@
-import { canvasNodeToAsset, declaredCanvasNodeAssetCategory, findCanvasNodeAsset, requiresMaterializedCanvasAsset } from "@/features/canvas/lib/canvas-node-asset";
+import { declaredCanvasNodeAssetCategory } from "@/features/canvas/lib/canvas-node-asset";
+import type { CanvasMediaAssetService } from "@/features/canvas/services/canvas-media-assets";
 
 import { type AssetGenerationInfo } from "@/shared/lib/asset-generation";
 
 
 
+import { materializeEffectKey } from "@/shared/lib/generation-effect-keys";
 import {
     createGenerationTaskMaterializer,
     createIdempotentMaterializeOutput,
-    materializeEffectKey,
     type MaterializeGenerationTaskOutput,
     type MaterializeOutput,
     type MaterializeTask,
@@ -36,7 +37,7 @@ import { generationOutputAsset } from "./generation-task-output-assets";
  * 生成任务产出物化运行时：绑定显式状态端口与账号同步服务，避免 services 反向依赖 store。
  * 所有待物化任务去重表归属实例，组合根只创建一份。
  */
-export function createGenerationTaskAssets(ports: ClientStatePorts, userDataSync: UserDataSyncService) {
+export function createGenerationTaskAssets(ports: ClientStatePorts, userDataSync: UserDataSyncService, mediaAssets: CanvasMediaAssetService) {
     const pendingAssetSyncs = new Map<string, { request: Promise<CanvasNodeAssetResult> }>();
     function ensureCanvasNodeAsset(options: EnsureCanvasNodeAssetOptions) {
         const scope = getActiveUserScope();
@@ -45,32 +46,28 @@ export function createGenerationTaskAssets(ports: ClientStatePorts, userDataSync
         const key = [scope, "personal", options.canvasId, options.node.id, identity].join(":");
         const pending = pendingAssetSyncs.get(key);
         if (pending) return pending.request;
-        const request = runGenerationConsumer(options.signal, (signal) => persistCanvasNodeAsset({ ...options, signal })).finally(() => {
+        const request = runGenerationConsumer(options.signal, (signal) => persistNodeAssetWithMediaService({ ...options, signal })).finally(() => {
             if (pendingAssetSyncs.get(key)?.request === request) pendingAssetSyncs.delete(key);
         });
         pendingAssetSyncs.set(key, { request });
         return request;
     }
 
-    async function persistCanvasNodeAsset(options: EnsureCanvasNodeAssetOptions): Promise<CanvasNodeAssetResult> {
+    async function persistNodeAssetWithMediaService(options: EnsureCanvasNodeAssetOptions): Promise<CanvasNodeAssetResult> {
         throwIfAborted(options.signal);
         const store = ports.asset;
-        let asset = findCanvasNodeAsset(store.getAssets(), options.node, options.canvasId, options.taskId);
-        if (!asset && options.node.metadata?.assetId) {
-            await userDataSync.loadAssetsForUse([options.node.metadata.assetId]).catch(() => undefined);
+        const explicitId = options.node.metadata?.assetId;
+        if (explicitId && !store.getAssets().some((item) => item.id === explicitId)) {
+            await userDataSync.loadAssetsForUse([explicitId]).catch(() => undefined);
             throwIfAborted(options.signal);
-            asset = findCanvasNodeAsset(store.getAssets(), options.node, options.canvasId, options.taskId);
         }
         const declaredCategory = options.category || declaredCanvasNodeAssetCategory(options.node);
-        let created = false;
-        if (!asset) {
-            if (requiresMaterializedCanvasAsset(options.node, options.taskId)) throw new Error("生成素材尚未加载，请重新读取生成结果");
-            const input = canvasNodeToAsset(options.node, { canvasId: options.canvasId, source: options.source, taskId: options.taskId });
-            if (!input) throw new Error("当前节点没有可保存的素材内容");
-            const assetId = store.addAsset(options.category ? { ...input, category: options.category } : input);
-            asset = store.getAssets().find((item) => item.id === assetId);
-            created = true;
-        }
+        const registered = mediaAssets.registerAsset(options.canvasId, options.node, options.source, {
+            taskId: options.taskId,
+            ...(options.category ? { category: options.category } : {}),
+        });
+        const created = registered.created;
+        let asset = store.getAssets().find((item) => item.id === registered.assetId);
         if (!asset) throw new Error("素材写入本地失败");
         if (declaredCategory && asset.category !== declaredCategory) {
             store.updateAsset(asset.id, { category: declaredCategory });
@@ -181,10 +178,6 @@ const materializeGenerationOutput: MaterializeGenerationTaskOutput = createIdemp
         return generationTaskMaterializer().attachMessage(task, messageId, outputIndex, consumer, signal);
     }
 
-    function resumeGenerationTaskAgent(task: MaterializeTask, continuationId: string, consumer: Parameters<ReturnType<typeof generationTaskMaterializer>["resumeAgent"]>[2], signal?: AbortSignal) {
-        return generationTaskMaterializer().resumeAgent(task, continuationId, consumer, signal);
-    }
-
     async function consumeGenerationTaskNode(
         task: MaterializeTask,
         nodeId: string,
@@ -209,32 +202,6 @@ const materializeGenerationOutput: MaterializeGenerationTaskOutput = createIdemp
             outputIndex,
             async ({ effectKey, signal }) => {
                 await consumer({ task: materialized, output, effectKey, signal });
-            },
-            dependencies.signal,
-        );
-        return materialized;
-    }
-
-    async function consumeGenerationTaskAgent(
-        task: MaterializeTask,
-        continuationId: string,
-        consumer: (input: { task: MaterializeTask; effectKey: string; signal?: AbortSignal }) => Promise<void> | void,
-        dependencies: {
-            signal?: AbortSignal;
-            managed?: true;
-            materialize?: typeof materializeGenerationTaskAssets;
-            resumeAgent?: typeof resumeGenerationTaskAgent;
-        } = {},
-    ): Promise<MaterializeTask> {
-        if (!dependencies.managed) {
-            return runGenerationConsumer(dependencies.signal, (signal) => consumeGenerationTaskAgent(task, continuationId, consumer, { ...dependencies, signal, managed: true }));
-        }
-        const materialized = task.outputs?.length ? await (dependencies.materialize ?? materializeGenerationTaskAssets)(task, dependencies.signal) : task;
-        await (dependencies.resumeAgent ?? resumeGenerationTaskAgent)(
-            materialized,
-            continuationId,
-            async ({ effectKey, signal }) => {
-                await consumer({ task: materialized, effectKey, signal });
             },
             dependencies.signal,
         );
@@ -319,9 +286,7 @@ const materializeGenerationOutput: MaterializeGenerationTaskOutput = createIdemp
         materializeGenerationTask,
         attachGenerationTaskNode,
         attachGenerationTaskMessage,
-        resumeGenerationTaskAgent,
         consumeGenerationTaskNode,
-        consumeGenerationTaskAgent,
         insertOrReturnAsset,
         materializeImageOutputs,
     };

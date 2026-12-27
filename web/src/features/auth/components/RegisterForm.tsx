@@ -1,6 +1,4 @@
-"use client";
-
-import { LockOutlined, MobileOutlined, UserOutlined } from "@ant-design/icons";
+import { Lock, Smartphone, User } from "lucide-react";
 import { Button, Checkbox, Form, Input, type FormInstance } from "antd";
 
 import { cn } from "@/shared/lib/utils";
@@ -35,10 +33,10 @@ export function RegisterForm({ form, isLoading, cooldown, legal, onFinish, onReq
                     { pattern: /^\S+$/, message: "昵称不能包含空格" },
                 ]}
             >
-                <Input prefix={<UserOutlined className="text-zinc-400" />} placeholder="请输入昵称" maxLength={32} />
+                <Input prefix={<User size={14} className="text-zinc-400" />} placeholder="请输入昵称" maxLength={32} />
             </Form.Item>
             <Form.Item name="phone" label="手机号" rules={[{ required: true, message: "请输入手机号" }]}>
-                <Input prefix={<MobileOutlined className="text-zinc-400" />} inputMode="numeric" placeholder="11 位手机号" onChange={(event) => (event.target.value = formatPhoneInput(event.target.value))} />
+                <Input prefix={<Smartphone size={14} className="text-zinc-400" />} inputMode="numeric" placeholder="11 位手机号" onChange={(event) => (event.target.value = formatPhoneInput(event.target.value))} />
             </Form.Item>
             <Form.Item name="code" label="验证码" rules={[{ required: true, len: 6, message: "请输入验证码" }]}>
                 <Input
@@ -62,10 +60,10 @@ export function RegisterForm({ form, isLoading, cooldown, legal, onFinish, onReq
                 />
             </Form.Item>
             <Form.Item name="password" label="密码" rules={[{ required: true, message: "请输入密码" }]}>
-                <Input.Password prefix={<LockOutlined className="text-zinc-400" />} placeholder="设置登录密码" />
+                <Input.Password prefix={<Lock size={14} className="text-zinc-400" />} placeholder="设置登录密码" />
             </Form.Item>
             <Form.Item name="confirmPassword" label="确认密码" rules={[{ required: true, message: "请再次输入密码" }]}>
-                <Input.Password prefix={<LockOutlined className="text-zinc-400" />} placeholder="再次输入密码" />
+                <Input.Password prefix={<Lock size={14} className="text-zinc-400" />} placeholder="再次输入密码" />
             </Form.Item>
             <Form.Item
                 name="agreed"

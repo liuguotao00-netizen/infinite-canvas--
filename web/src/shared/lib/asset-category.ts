@@ -1,6 +1,8 @@
-export const ASSET_CATEGORIES = ["character", "environment", "prop", "material", "other"] as const;
+import type { AssetCategory } from "@/shared/types/asset";
 
-export type AssetCategory = (typeof ASSET_CATEGORIES)[number];
+export type { AssetCategory };
+
+const ASSET_CATEGORIES: readonly AssetCategory[] = ["character", "environment", "prop", "material", "other"] as const;
 
 const LABELS: Record<AssetCategory, string> = {
     character: "角色",

@@ -1,5 +1,3 @@
-"use client";
-
 import { Switch, Tooltip } from "antd";
 import { HelpCircle } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
@@ -7,7 +5,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { ImageParameterFields } from "@/shared/components/workbench/image-parameter-fields";
 import { ImageSizePicker } from "@/shared/components/workbench/image-size-picker";
 import { ImageSettingsTheme, imageFormatLabel, imageQualityLabel } from "@/shared/components/workbench/image-settings-shared";
-import type { AdminImageCapabilityConfig } from "@/shared/lib/admin-image-capability";
+import type { ImageCapabilityConfig } from "@/shared/types/image-capability";
 import { catalogHasPricedSelector, catalogPriceTiersForModel } from "@/shared/lib/catalog-capability";
 import { imageResolutionUsesQuality } from "@/shared/lib/image-size-presets";
 import { MediaSettingsNotice } from "@/shared/components/workbench/media-settings-notice";
@@ -19,7 +17,7 @@ type ProfileChangeKey = "size" | "quality" | "imageResolution" | "transparentBac
 
 type ImageProfileControlsProps = {
     config: ImageSettings;
-    profile: AdminImageCapabilityConfig;
+    profile: ImageCapabilityConfig;
     protocol?: string;
     sourceConfig: AiConfig;
     onConfigChange: (key: ProfileChangeKey, value: string) => void;
@@ -185,7 +183,7 @@ export function ImageProfileControls({
     );
 }
 
-function isGrokResolutionQuality(profile: AdminImageCapabilityConfig) {
+function isGrokResolutionQuality(profile: ImageCapabilityConfig) {
     const values = profile.quality.values.map((item) => item.toLowerCase());
     return values.some((value) => ["1k", "2k", "4k"].includes(value));
 }
@@ -215,7 +213,7 @@ function ImageOutputFormatSection({
     theme,
     onChange,
 }: {
-    profile: AdminImageCapabilityConfig;
+    profile: ImageCapabilityConfig;
     value: string;
     theme: CanvasTheme;
     onChange?: (format: string) => void;

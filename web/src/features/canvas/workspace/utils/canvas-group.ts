@@ -1,6 +1,37 @@
-import { CanvasNodeType, type CanvasNodeData } from "@/shared/types/canvas";
+import { CanvasNodeType, type CanvasNodeData, type Position } from "@/shared/types/canvas";
 
 export const GROUP_PADDING = 24;
+
+export type CanvasGroupDropIndex = {
+    groups: CanvasNodeData[];
+};
+
+/** 拖动开始时一次性构建分组索引，避免每次鼠标事件全量扫描节点。 */
+export function buildCanvasGroupDropIndex(nodes: CanvasNodeData[]): CanvasGroupDropIndex {
+    return {
+        groups: nodes.filter((node) => node.type === CanvasNodeType.Group).reverse(),
+    };
+}
+
+export function findGroupDropTargetFromIndex(
+    index: CanvasGroupDropIndex | null,
+    draggedNodes: CanvasNodeData[],
+    movedIds: ReadonlySet<string>,
+    offset: Position,
+): CanvasNodeData | null {
+    if (!index || !index.groups.length) return null;
+    if (draggedNodes.some((node) => movedIds.has(node.id) && node.type === CanvasNodeType.Group)) return null;
+    const movingNodes = draggedNodes.filter((node) => movedIds.has(node.id) && !node.metadata?.locked && node.type !== CanvasNodeType.Group);
+    if (!movingNodes.length) return null;
+    return index.groups.find((group) => {
+        if (movedIds.has(group.id)) return false;
+        return movingNodes.some((node) => {
+            const centerX = node.position.x + offset.x + node.width / 2;
+            const centerY = node.position.y + offset.y + node.height / 2;
+            return centerX >= group.position.x && centerX <= group.position.x + group.width && centerY >= group.position.y && centerY <= group.position.y + group.height;
+        });
+    }) || null;
+}
 
 export function getNodeBounds(nodes: CanvasNodeData[]) {
     return nodes.reduce(
@@ -14,22 +45,8 @@ export function getNodeBounds(nodes: CanvasNodeData[]) {
     );
 }
 
-export function findGroupDropTarget(movedIds: Set<string>, nodes: CanvasNodeData[]) {
-    if (nodes.some((node) => movedIds.has(node.id) && node.type === CanvasNodeType.Group)) return null;
-
-    const movingNodes = nodes.filter((node) => movedIds.has(node.id) && node.type !== CanvasNodeType.Group);
-    return [...nodes].reverse().find((group) => {
-        if (group.type !== CanvasNodeType.Group || movedIds.has(group.id)) return false;
-        return movingNodes.some((node) => {
-            const centerX = node.position.x + node.width / 2;
-            const centerY = node.position.y + node.height / 2;
-            return centerX >= group.position.x && centerX <= group.position.x + group.width && centerY >= group.position.y && centerY <= group.position.y + group.height;
-        });
-    }) || null;
-}
-
 export function snapNodesIntoGroup(movedIds: Set<string>, nodes: CanvasNodeData[], group: CanvasNodeData) {
-    const movingNodes = nodes.filter((node) => movedIds.has(node.id) && node.type !== CanvasNodeType.Group);
+    const movingNodes = nodes.filter((node) => movedIds.has(node.id) && !node.metadata?.locked && node.type !== CanvasNodeType.Group);
     if (!movingNodes.length) return nodes;
 
     const bounds = getNodeBounds(movingNodes);
@@ -41,7 +58,7 @@ export function snapNodesIntoGroup(movedIds: Set<string>, nodes: CanvasNodeData[
     const dy = bounds.top < top ? top - bounds.top : bounds.bottom > bottom ? bottom - bounds.bottom : 0;
 
     return nodes.map((node) => {
-        if (!movedIds.has(node.id) || node.type === CanvasNodeType.Group) return node;
+        if (node.metadata?.locked || !movedIds.has(node.id) || node.type === CanvasNodeType.Group) return node;
         return {
             ...node,
             position: { x: node.position.x + dx, y: node.position.y + dy },

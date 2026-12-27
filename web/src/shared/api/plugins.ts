@@ -33,7 +33,7 @@ export type PluginManifestView = {
 
 type PluginManagement = {
     origin: "official" | "system" | "uploaded" | string;
-    kind: "protocol" | "application" | "payment" | string;
+    kind: "protocol" | "application" | "payment" | "sms" | string;
     activationScope: "system" | "user";
     configurationScope?: "none" | "system" | "user";
 };

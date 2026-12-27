@@ -2,7 +2,7 @@ import { apiGet, apiPost } from "@/shared/api/client";
 
 type TopupProductKind = "credits" | "storage" | "membership";
 
-export type TopupProduct = {
+type TopupProduct = {
     id: string;
     name: string;
     description?: string;
@@ -30,6 +30,8 @@ export type TopupProduct = {
 type PaymentOrderCreateResult = {
     orderId: string;
     qrCode: string;
+    checkoutMode?: string;
+    providerId?: string;
 };
 
 export type PaymentOrder = {
@@ -39,17 +41,21 @@ export type PaymentOrder = {
     productKind?: TopupProductKind;
     creditsMicrocredits: number;
     amountFen?: number;
+    currency?: string;
     chargeAmountFen?: number;
+    chargeCurrency?: string;
     merchantOrderNo?: string;
     providerId?: string;
     status: string;
+    expiresAt?: string;
+    checkoutExpiresAt?: string;
     paidAt?: string;
     creditedAt?: string;
     createdAt: string;
 };
 
-export async function fetchTopupProducts(kind?: TopupProductKind) {
-    return apiGet<TopupProduct[]>("/api/topup-products", kind ? { kind } : undefined);
+export async function fetchTopupProducts(kind?: TopupProductKind, signal?: AbortSignal) {
+    return apiGet<TopupProduct[]>("/api/topup-products", kind ? { kind } : undefined, signal);
 }
 
 type MembershipCard = {
@@ -63,7 +69,7 @@ type MembershipCard = {
     name: string;
 };
 
-export type MembershipStatus = {
+type MembershipStatus = {
     salesEnabled: boolean;
     storageSalesEnabled?: boolean;
     baseGroup: string;
@@ -73,8 +79,8 @@ export type MembershipStatus = {
     allCards?: MembershipCard[] | null;
 };
 
-export async function fetchMembershipStatus() {
-    return apiGet<MembershipStatus>("/api/payments/membership", undefined);
+export async function fetchMembershipStatus(signal?: AbortSignal) {
+    return apiGet<MembershipStatus>("/api/payments/membership", undefined, signal);
 }
 
 
@@ -106,12 +112,12 @@ type PublicPaymentSettings = {
     usdCnyRate: string;
 };
 
-export async function fetchPaymentProviders() {
-    return apiGet<PaymentProviderOption[]>("/api/payment/providers", undefined);
+export async function fetchPaymentProviders(signal?: AbortSignal) {
+    return apiGet<PaymentProviderOption[]>("/api/payment/providers", undefined, signal);
 }
 
-export async function fetchPublicPaymentSettings() {
-    return apiGet<PublicPaymentSettings>("/api/payment/settings", undefined);
+export async function fetchPublicPaymentSettings(signal?: AbortSignal) {
+    return apiGet<PublicPaymentSettings>("/api/payment/settings", undefined, signal);
 }
 
 export async function createPaymentOrder(
@@ -126,8 +132,14 @@ export async function createPaymentOrder(
     );
 }
 
+type CheckinCreditsResult = {
+    granted: boolean;
+    account: RedeemCodeAccount;
+    bonusMicrocredits: number;
+};
+
 export async function checkinCredits() {
-    return apiPost<{ granted: boolean }>("/api/wallet/checkin", {});
+    return apiPost<CheckinCreditsResult>("/api/wallet/checkin", {});
 }
 
 type RedeemCodeAccount = {
@@ -153,8 +165,8 @@ export async function refreshPaymentOrderPay(orderId: string) {
     return apiPost<PaymentOrderCreateResult>(`/api/payment/orders/${encodeURIComponent(orderId)}/pay`, {});
 }
 
-export async function fetchPaymentOrder(orderId: string) {
-    return apiGet<PaymentOrder>(`/api/payment/orders/${encodeURIComponent(orderId)}`, undefined);
+export async function fetchPaymentOrder(orderId: string, signal?: AbortSignal) {
+    return apiGet<PaymentOrder>(`/api/payment/orders/${encodeURIComponent(orderId)}`, undefined, signal);
 }
 
 type CreditsSummary = {
@@ -166,8 +178,4 @@ type CreditsSummary = {
 
 export async function fetchCreditsSummary() {
     return apiGet<CreditsSummary>("/api/credits/summary", undefined);
-}
-
-export function formatYuan(cents: number) {
-    return `¥${(cents / 100).toFixed(2)}`;
 }

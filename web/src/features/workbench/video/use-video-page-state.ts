@@ -1,5 +1,3 @@
-"use client";
-
 import { useCallback, useMemo, useRef, useState } from "react";
 import { App } from "antd";
 
@@ -22,8 +20,9 @@ import { App } from "antd";
 
 
 import { type AiConfig } from "@/shared/lib/model-config-pure";
-import { workbenchLogPollableStatus, workbenchLogStoppingStatus } from "@/shared/generation-runtime";
+import { workbenchLogPollableStatus, workbenchLogStoppingStatus } from "@/shared/lib/generation-task-status";
 import { useGenerationRuntime } from "@/shared/hooks/use-generation-runtime";
+import { planVideoInput, validateVideoInput } from "@/shared/lib/video-input-plan";
 import { useConfigStore, useEffectiveConfig } from "@/shared/stores/use-config-store";
 import { useUserStore } from "@/shared/stores/use-user-store";
 
@@ -86,7 +85,6 @@ export function useVideoPageState() {
     const referenceLimits = referenceLimitsFor(videoConfig, model);
     const referenceImageLimit = referenceLimits.images;
     const videoReferenceLimit = referenceLimits.videos;
-    const canGenerate = Boolean(prompt.trim() || workflowSelected);
     const pendingCount = results.filter((item) => item.status === "pending").length;
     const hasPendingLogs = logs.some((log) => (workbenchLogPollableStatus(log.status) || (workbenchLogStoppingStatus(log.status) && !log.error)) && log.task && !log.video);
     const hasPendingTasks = hasPendingLogs || pendingCount > 0 || results.some((item) => item.status === "stopping" && !item.error);
@@ -108,7 +106,13 @@ export function useVideoPageState() {
         removeFrameReference,
         removeVideoReference,
         removeAudioReference,
-    } = useVideoReferenceInputs({ message, referenceLimits, referenceImageLimit, videoReferenceLimit, logs, results });
+    } = useVideoReferenceInputs({ message, config: videoConfig, model, logs, results });
+    const videoInputPlan = useMemo(
+        () => planVideoInput(videoConfig, model, { references, firstFrame, lastFrame, videoReferences, audioReferences }),
+        [audioReferences, firstFrame, lastFrame, model, references, videoConfig, videoReferences],
+    );
+    const validationErrors = useMemo(() => validateVideoInput(videoInputPlan), [videoInputPlan]);
+    const canGenerate = Boolean(prompt.trim() || workflowSelected) && validationErrors.length === 0;
 
 
     return {
@@ -166,6 +170,8 @@ export function useVideoPageState() {
         referenceLimits,
         referenceImageLimit,
         videoReferenceLimit,
+        videoInputPlan,
+        validationErrors,
         canGenerate,
         pendingCount,
         hasPendingLogs,

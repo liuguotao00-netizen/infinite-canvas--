@@ -3,7 +3,6 @@ import { type AssetGenerationInfo } from "@/shared/lib/asset-generation";
 
 
 import { isWorkflowProviderProtocol } from "@/shared/lib/model-channel";
-import { resolvedMediaConfig } from "@/shared/lib/media-settings";
 
 import type { CanvasAudioTask } from "@/shared/api/audio";
 import { mediaFromGenerationTask } from "@/shared/api/generation-task/generation-task-media";
@@ -14,20 +13,18 @@ import type { VideoResponse } from "@/shared/api/video";
 
 
 import type { UploadedImage } from "@/shared/media/image-storage";
-import { catalogModelProtocol, channelIdForActiveModel, defaultConfig, type AiConfig } from "@/shared/lib/model-config-pure";
+import { catalogModelProtocol, channelIdForActiveModel, type AiConfig } from "@/shared/lib/model-config-pure";
 
 
 
 
-import { buildNodeConfig } from "./components/canvas-node-prompt-config";
-import type { CanvasNodeGenerationMode } from "./components/canvas-node-prompt-panel";
 
 
-import { type CanvasNodeData, type CanvasNodeMetadata } from "@/shared/types/canvas";
+import type { CanvasNodeMetadata } from "@/shared/types/canvas";
 
 
 
-import { generationTaskCompletedStatus } from "@/shared/generation-runtime";
+import { generationTaskCompletedStatus } from "@/shared/lib/generation-task-status";
 
 
 
@@ -52,6 +49,8 @@ export type CanvasNodeTaskRun = CanvasTaskMediaSize & {
     /** 该运行在 shared/generation-runtime 登记的版本与控制器归属。 */
     runtimeVersion?: number;
     runtimeManaged?: boolean;
+    /** 提交前清空节点当前媒体时保存的旧媒体快照，用于失败/取消/停止时恢复。 */
+    previousMedia?: import("@/features/canvas/lib/canvas-media-versions").CanvasReplacedMediaSnapshot;
 };
 
 export type CanvasSummaryCarrier = {
@@ -71,7 +70,7 @@ export type CanvasSummaryCarrier = {
     generation?: AssetGenerationInfo;
 };
 
-export type CanvasImageApplyTask = CanvasImageTask & CanvasTaskMediaSize & CanvasSummaryCarrier;
+export type CanvasImageApplyTask = CanvasImageTask & CanvasTaskMediaSize & CanvasSummaryCarrier & { taskFacts?: GenerationTask["taskFacts"] };
 export type CanvasVideoApplyTask = VideoResponse & CanvasTaskMediaSize & CanvasSummaryCarrier;
 export type CanvasAudioApplyTask = CanvasAudioTask & CanvasSummaryCarrier;
 
@@ -86,20 +85,6 @@ export function parseCanvasTaskTime(value: unknown) {
     if (Number.isFinite(numeric)) return numeric > 100000000000 ? numeric : numeric * 1000;
     const parsed = Date.parse(value);
     return Number.isFinite(parsed) ? parsed : 0;
-}
-
-export function buildGenerationConfig(config: AiConfig, node: CanvasNodeData | undefined, mode: CanvasNodeGenerationMode): AiConfig {
-    if (node) return buildNodeConfig(config, node, mode);
-    const defaultModel = mode === "image" ? config.imageModel : mode === "video" ? config.videoModel : mode === "audio" ? config.audioModel : config.textModel;
-    const merged: AiConfig = {
-        ...config,
-        model: defaultModel || (mode === "audio" ? defaultConfig.audioModel : config.model || defaultConfig.model),
-        activeChannelId: mode === "image" ? config.imageChannelId : mode === "video" ? config.videoChannelId : mode === "text" ? config.textChannelId : config.audioChannelId || config.activeChannelId,
-        ...(mode === "video" ? { size: config.videoSize || config.size } : {}),
-        count: String((mode === "image" ? config.canvasImageCount || config.count : config.count) || defaultConfig.count),
-    };
-    if (mode === "image" || mode === "video") return resolvedMediaConfig(merged, mode);
-    return merged;
 }
 
 export function canvasUsesWorkflowProvider(config: AiConfig) {

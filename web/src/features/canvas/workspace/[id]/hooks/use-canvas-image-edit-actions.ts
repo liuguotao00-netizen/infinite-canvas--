@@ -1,5 +1,3 @@
-"use client";
-
 import { useCallback } from "react";
 import { nanoid } from "nanoid";
 
@@ -7,13 +5,14 @@ import { deleteStoredImages, uploadImage, type UploadedImage } from "@/shared/me
 import { CanvasNodeType, type CanvasNodeData } from "@/shared/types/canvas";
 import { getGenerationCount } from "../../canvas-generation-task-sync";
 import type { CanvasImageCropRect } from "../../components/canvas-node-crop-dialog";
+import { appendMediaRecipeStep, createDerivedMediaRecipe, imageCropToPixelRect } from "../../../media/domain/media-recipe";
 import type { CanvasImageSplitParams } from "../../components/canvas-node-split-dialog";
 import type { CanvasImageUpscaleParams } from "../../components/canvas-node-upscale-dialog";
 import { getNodeSpec } from "../../constants";
 import { createCanvasNode, imageMetadata } from "../../utils/canvas-node-helpers";
 import { canvasNodePrompt } from "../../utils/canvas-resource-references";
 import { fitNodeSize } from "../../utils/canvas-node-size";
-import { cropDataUrl, splitDataUrl, upscaleDataUrl } from "../../utils/canvas-image-data";
+import type { CanvasSession } from "./use-canvas-editor";
 import { NODE_STATUS_SUCCESS } from "../canvas-page-shared";
 import type { CanvasPageState } from "./use-canvas-page-state";
 
@@ -23,6 +22,7 @@ type CanvasImageEditDeps = Pick<CanvasPageState,
     | "nodesRef"
     | "setNodes"
     | "setConnections"
+    | "commitProjectPatch"
     | "size"
     | "setSelectedNodeIds"
     | "setSelectedConnectionId"
@@ -31,18 +31,21 @@ type CanvasImageEditDeps = Pick<CanvasPageState,
     | "setSplitNodeId"
     | "setUpscaleNodeId"
     | "connectionsRef"
+    | "projectId"
 >;
 
 /** 图片裁剪/切分/放大与文本节点生图配置等编辑动作。 */
-export function useCanvasImageEditActions(page: CanvasImageEditDeps) {
-    const { message, effectiveConfig, nodesRef, setNodes, setConnections, setSelectedNodeIds, setSelectedConnectionId, setDialogNodeId, setCropNodeId, setSplitNodeId, setUpscaleNodeId, connectionsRef } = page;
+export function useCanvasImageEditActions(page: CanvasImageEditDeps, { editor, media, signal }: CanvasSession) {
+    const { message, effectiveConfig, nodesRef, commitProjectPatch, setSelectedNodeIds, setSelectedConnectionId, setDialogNodeId, setCropNodeId, setSplitNodeId, setUpscaleNodeId, connectionsRef, projectId } = page;
 
     const cropImageNode = useCallback(async (node: CanvasNodeData, crop: CanvasImageCropRect) => {
-        if (!node.metadata?.content) return;
-        const cropped = await cropDataUrl(node.metadata.content, crop);
-        const image = await uploadImage(cropped);
+        const image = await media.crop(node, crop);
         const width = Math.min(node.width, Math.max(220, image.width));
         const childId = nanoid();
+        const sourceWidth = node.metadata?.naturalWidth || Math.max(1, Math.round(image.width / Math.max(crop.width, 0.0001)));
+        const sourceHeight = node.metadata?.naturalHeight || Math.max(1, Math.round(image.height / Math.max(crop.height, 0.0001)));
+        const cropStep = { id: `crop-${childId}`, kind: "crop" as const, rect: imageCropToPixelRect(crop, { width: sourceWidth, height: sourceHeight }) };
+        const recipe = node.metadata?.mediaRecipe ? appendMediaRecipeStep(node.metadata.mediaRecipe, cropStep) : createDerivedMediaRecipe({ ...node, metadata: { ...node.metadata, naturalWidth: sourceWidth, naturalHeight: sourceHeight } }, cropStep);
         const child: CanvasNodeData = {
             id: childId,
             type: CanvasNodeType.Image,
@@ -53,25 +56,25 @@ export function useCanvasImageEditActions(page: CanvasImageEditDeps) {
             metadata: {
                 ...imageMetadata(image),
                 composerContent: canvasNodePrompt(node),
+                mediaRecipe: recipe,
             },
         };
-        setNodes((prev) => [...prev, child]);
-        setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: node.id, toNodeId: childId }]);
+        if (!editor.appendDerived(node, [child])) return;
         setSelectedNodeIds(new Set([childId]));
         setDialogNodeId(childId);
         setCropNodeId(null);
-    }, []);
+    }, [projectId]);
 
 
     const splitImageNode = useCallback(
         async (node: CanvasNodeData, params: CanvasImageSplitParams) => {
-            if (!node.metadata?.content) return;
             setSplitNodeId(null);
             const hideSplitLoading = message.loading("正在处理切图...", 0);
             let uploadedImages: UploadedImage[] = [];
 
             try {
-                const pieces = await splitDataUrl(node.metadata.content, params);
+                const pieces = await media.split(node, params);
+                if (signal.aborted) return;
                 const rows = params.horizontalLines.length + 1;
                 const columns = params.verticalLines.length + 1;
                 const gap = 16;
@@ -107,8 +110,7 @@ export function useCanvasImageEditActions(page: CanvasImageEditDeps) {
                     } satisfies CanvasNodeData;
                 });
 
-                setNodes((prev) => [...prev, ...childNodes]);
-                setConnections((prev) => [...prev, ...childNodes.map((child) => ({ id: nanoid(), fromNodeId: node.id, toNodeId: child.id }))]);
+                if (!editor.appendDerived(node, childNodes)) throw new Error("原图已变更，未添加切图");
                 setSelectedNodeIds(new Set(childNodes.map((child) => child.id)));
                 setSelectedConnectionId(null);
                 setDialogNodeId(null);
@@ -131,16 +133,14 @@ export function useCanvasImageEditActions(page: CanvasImageEditDeps) {
                 hideSplitLoading();
             }
         },
-        [message],
+        [message, projectId],
     );
 
     const upscaleImageNode = useCallback(async (node: CanvasNodeData, params: CanvasImageUpscaleParams) => {
-        if (!node.metadata?.content) return;
         setUpscaleNodeId(null);
         const hideLoading = message.loading("正在放大图片...", 0);
         try {
-            const upscaled = await upscaleDataUrl(node.metadata.content, params);
-            const image = await uploadImage(upscaled);
+            const image = await media.upscale(node, params);
             const size = fitNodeSize(image.width, image.height);
             const childId = nanoid();
             const child: CanvasNodeData = {
@@ -155,8 +155,7 @@ export function useCanvasImageEditActions(page: CanvasImageEditDeps) {
                     composerContent: canvasNodePrompt(node),
                 },
             };
-            setNodes((prev) => [...prev, child]);
-            setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: node.id, toNodeId: childId }]);
+            if (!editor.appendDerived(node, [child])) return;
             setSelectedNodeIds(new Set([childId]));
             setDialogNodeId(childId);
         } catch (error) {
@@ -164,7 +163,7 @@ export function useCanvasImageEditActions(page: CanvasImageEditDeps) {
         } finally {
             hideLoading();
         }
-    }, [message]);
+    }, [message, projectId]);
 
     const generateImageFromTextNode = useCallback(
         (node: CanvasNodeData) => {
@@ -190,12 +189,11 @@ export function useCanvasImageEditActions(page: CanvasImageEditDeps) {
                 },
             );
             const connection = { id: nanoid(), fromNodeId: sourceNode.id, toNodeId: configNode.id };
-            const nextNodes = nodesRef.current.map((item) => (item.id === sourceNode.id ? { ...item, metadata: { ...item.metadata, content: prompt, prompt, status: NODE_STATUS_SUCCESS } } : item)).concat(configNode);
+            const nextNodes = nodesRef.current.map((item) => (item.id === sourceNode.id ? { ...item, metadata: { ...item.metadata, content: prompt, richText: undefined, prompt, status: NODE_STATUS_SUCCESS } } : item)).concat(configNode);
             const nextConnections = [...connectionsRef.current, connection];
             nodesRef.current = nextNodes;
             connectionsRef.current = nextConnections;
-            setNodes(nextNodes);
-            setConnections(nextConnections);
+            commitProjectPatch({ nodes: nextNodes, connections: nextConnections });
             setSelectedNodeIds(new Set([configNode.id]));
             setSelectedConnectionId(null);
             setDialogNodeId(configNode.id);

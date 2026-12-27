@@ -1,5 +1,3 @@
-"use client";
-
 import { useEffect, useRef } from "react";
 import { Bot, Home, Menu, Plus, Redo2, Share2, Trash2, Undo2, Upload } from "lucide-react";
 import { Button, Dropdown, Modal } from "antd";
@@ -71,7 +69,7 @@ export function CanvasTopBar({
 
     return (
         <>
-            <div className="pointer-events-none absolute left-0 right-0 top-0 z-50 flex h-16 items-center justify-between px-4">
+            <div data-canvas-topbar className="pointer-events-none absolute left-0 right-0 top-0 z-50 flex h-16 items-center justify-between px-4">
                 <div className="pointer-events-auto flex min-w-0 items-center gap-3">
                     <button
                         type="button"
@@ -176,6 +174,7 @@ export function CanvasTopBar({
                     <Shortcut keys={["Ctrl / Cmd", "−"]} value="缩小" />
                     <Shortcut keys={["Ctrl / Cmd", "0"]} value="缩放到 100%" />
                     <Shortcut keys={["Ctrl / Cmd", "2"]} value="适应画布" />
+                    <Shortcut keys={["Ctrl / Cmd", "3"]} value="适应选区" />
                     <Shortcut keys={["拖动"]} value="使用当前工具操作画布" />
                     <Shortcut keys={["双击空白处"]} value="添加节点" />
                     <Shortcut keys={["Shift / Ctrl / Cmd", "点击"]} value="追加选择节点" />
@@ -202,6 +201,7 @@ function MenuLabel({ text, shortcut }: { text: string; shortcut: string }) {
 }
 
 function Shortcut({ keys, value }: { keys: string[]; value: string }) {
+    const theme = canvasThemes[useThemeStore((state) => state.theme)];
     return (
         <div className="grid grid-cols-[minmax(0,1fr)_120px] items-center gap-6 rounded-lg px-1 py-1.5">
             <span className="flex min-w-0 flex-wrap items-center gap-1.5">
@@ -210,7 +210,7 @@ function Shortcut({ keys, value }: { keys: string[]; value: string }) {
                         {index ? <span className="text-xs opacity-35">+</span> : null}
                         <kbd
                             className="min-w-9 rounded-md border px-2.5 py-1.5 text-center text-xs font-medium leading-none shadow-[inset_0_-1px_0_rgba(0,0,0,.08),0_1px_2px_rgba(0,0,0,.06)]"
-                            style={{ borderColor: "rgba(120,113,108,.28)", background: "linear-gradient(#fff, rgba(245,245,244,.92))", color: "rgb(68,64,60)" }}
+                            style={{ borderColor: theme.toolbar.border, background: theme.toolbar.panel, color: theme.node.text }}
                         >
                             {key}
                         </kbd>

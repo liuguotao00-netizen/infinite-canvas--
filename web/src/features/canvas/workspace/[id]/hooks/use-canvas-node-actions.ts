@@ -1,12 +1,11 @@
-"use client";
+import { useCallback, useEffect, useRef } from "react";
 
-import { useCallback } from "react";
-
-import { useAssetStore } from "@/features/asset-state";
+import type { CanvasEditor } from "@/features/canvas/editor/canvas-editor";
 import { isolateCopiedNodeMetadata, nextCopiedNodeTitle } from "@/features/canvas/lib/canvas-node-copy";
 import { canvasEditLeases } from "@/features/canvas/services/canvas-edit-leases";
-import { collectImageStorageKeys, deleteStoredImages } from "@/shared/media/image-storage";
-import { CanvasNodeType, type CanvasNodeData, type CanvasNodeMetadata, type ConnectionHandle, type Position } from "@/shared/types/canvas";
+import { runWithCanvasChangeOrigin } from "@/features/canvas/services/canvas-change-context";
+import { nodeMediaTools } from "@/features/canvas/editor/media-tools";
+import { CanvasNodeType, type CanvasNodeData, type CanvasNodeMetadata, type Position } from "@/shared/types/canvas";
 import { getGenerationCount } from "../../canvas-generation-task-sync";
 import { CONFIG_REFERENCE_PATTERN } from "../../components/canvas-config-composer";
 import { useCanvasUiStore } from "../../stores/use-canvas-ui-store";
@@ -18,66 +17,68 @@ import type { CanvasPageState } from "./use-canvas-page-state";
 
 type CanvasNodeActionsDeps = Pick<CanvasPageState,
     | "message"
-    | "historyRef"
-    | "lastHistoryRef"
+    | "readCurrentProject"
     | "effectiveConfig"
     | "nodesRef"
-    | "nodes"
     | "setNodes"
     | "setConnections"
-    | "chatSessions"
-    | "setChatSessions"
-    | "size"
+    | "commitProjectPatch"
     | "setSelectedNodeIds"
     | "setSelectedConnectionId"
     | "setHoveredNodeId"
-    | "setConnectingParams"
-    | "setConnectionTargetNodeId"
-    | "setPendingConnectionCreate"
     | "setSelectionBox"
     | "setContextMenu"
     | "setRunningNodeId"
     | "setClearConfirmOpen"
     | "setToolbarNodeId"
     | "setDialogNodeId"
+    | "setTextEditorNodeId"
     | "setInfoNodeId"
     | "setCropNodeId"
+    | "setAudioTrimNodeId"
+    | "setAudioStemNodeId"
     | "setMaskEditNodeId"
     | "setAngleNodeId"
+    | "setLayerDecomposeNodeId"
+    | "setTextEditNodeId"
     | "setPreviewNodeId"
+    | "setOpenDirectorNodeId"
+    | "setSplitNodeId"
+    | "setUpscaleNodeId"
+    | "setRegionEditNodeId"
+    | "setMediaVersionNodeId"
+    | "setVideoFrameNodeId"
+    | "setVideoSegmentNodeId"
+    | "setVideoEnhanceNodeId"
+    | "setVideoDepthNodeId"
     | "setCollapsingBatchIds"
     | "setOpeningBatchIds"
     | "setReferencePickerNodeId"
     | "connectionsRef"
     | "selectedNodeIdsRef"
-    | "connectingParamsRef"
-    | "connectionTargetNodeIdRef"
     | "projectId"
 >;
 
 type CanvasNodeActionExtras = {
+    editor: CanvasEditor;
     cleanupCanvasFiles: (extra?: unknown, storageKeys?: ReadonlyMap<string, string>) => void;
     getCanvasCenter: () => Position;
 };
 
+function nodePromptValue(node: CanvasNodeData): string {
+    return node.metadata?.composerContent ?? node.metadata?.prompt ?? node.metadata?.generationSpec?.prompt ?? "";
+}
+
 /** 节点增删改、复制/分组、批量展开及配置变更动作。 */
 export function useCanvasNodeActions(page: CanvasNodeActionsDeps, extras: CanvasNodeActionExtras) {
-    const { message, historyRef, lastHistoryRef, effectiveConfig, nodesRef, setNodes, setConnections, chatSessions, setChatSessions, setSelectedNodeIds, setSelectedConnectionId, setHoveredNodeId, setConnectingParams, setConnectionTargetNodeId, setPendingConnectionCreate, setSelectionBox, setContextMenu, setRunningNodeId, setClearConfirmOpen, setToolbarNodeId, setDialogNodeId, setInfoNodeId, setCropNodeId, setMaskEditNodeId, setAngleNodeId, setPreviewNodeId, setCollapsingBatchIds, setOpeningBatchIds, setReferencePickerNodeId, connectionsRef, selectedNodeIdsRef, connectingParamsRef, connectionTargetNodeIdRef, projectId } = page;
-    const { cleanupCanvasFiles, getCanvasCenter } = extras;
+    const { message, readCurrentProject, effectiveConfig, nodesRef, setNodes, setConnections, commitProjectPatch, setSelectedNodeIds, setSelectedConnectionId, setHoveredNodeId, setSelectionBox, setContextMenu, setRunningNodeId, setClearConfirmOpen, setToolbarNodeId, setDialogNodeId, setTextEditorNodeId, setInfoNodeId, setCropNodeId, setAudioTrimNodeId, setAudioStemNodeId, setMaskEditNodeId, setAngleNodeId, setLayerDecomposeNodeId, setTextEditNodeId, setPreviewNodeId, setOpenDirectorNodeId, setSplitNodeId, setUpscaleNodeId, setRegionEditNodeId, setMediaVersionNodeId, setVideoFrameNodeId, setVideoSegmentNodeId, setVideoEnhanceNodeId, setVideoDepthNodeId, setCollapsingBatchIds, setOpeningBatchIds, setReferencePickerNodeId, connectionsRef, selectedNodeIdsRef, projectId } = page;
+    const { editor, cleanupCanvasFiles, getCanvasCenter } = extras;
+    const batchAnimTimersRef = useRef<Map<string, number>>(new Map());
 
-    const setConnecting = useCallback((next: ConnectionHandle | null) => {
-        connectingParamsRef.current = next;
-        setConnectingParams(next);
-        if (!next) {
-            connectionTargetNodeIdRef.current = null;
-            setConnectionTargetNodeId(null);
-        }
+    useEffect(() => () => {
+        for (const timer of batchAnimTimersRef.current.values()) window.clearTimeout(timer);
+        batchAnimTimersRef.current.clear();
     }, []);
-
-    const cancelPendingConnectionCreate = useCallback(() => {
-        setPendingConnectionCreate(null);
-        setConnecting(null);
-    }, [setConnecting]);
 
     const createNode = useCallback(
         (type: CanvasNodeType, position?: Position, textContent?: string, nodeId?: string) => {
@@ -107,85 +108,53 @@ export function useCanvasNodeActions(page: CanvasNodeActionsDeps, extras: Canvas
         [effectiveConfig.canvasImageCount, effectiveConfig.count, effectiveConfig.imageModel, effectiveConfig.model, effectiveConfig.size, getCanvasCenter],
     );
 
+    const clearDeletedUi = useCallback((deletedIds: ReadonlySet<string>) => {
+        if (!deletedIds.size) return;
+        const clearIfDeleted = (setter: (update: (current: string | null) => string | null) => void) =>
+            setter((current) => (current && deletedIds.has(current) ? null : current));
+        clearIfDeleted(setHoveredNodeId);
+        clearIfDeleted(setToolbarNodeId);
+        clearIfDeleted(setDialogNodeId);
+        clearIfDeleted(setTextEditorNodeId);
+        clearIfDeleted(setInfoNodeId);
+        clearIfDeleted(setCropNodeId);
+        clearIfDeleted(setAudioTrimNodeId);
+        clearIfDeleted(setAudioStemNodeId);
+        clearIfDeleted(setMaskEditNodeId);
+        clearIfDeleted(setAngleNodeId);
+        clearIfDeleted(setLayerDecomposeNodeId);
+        clearIfDeleted(setTextEditNodeId);
+        clearIfDeleted(setPreviewNodeId);
+        clearIfDeleted(setRunningNodeId);
+        clearIfDeleted(setOpenDirectorNodeId);
+        clearIfDeleted(setSplitNodeId);
+        clearIfDeleted(setUpscaleNodeId);
+        clearIfDeleted(setRegionEditNodeId);
+        clearIfDeleted(setMediaVersionNodeId);
+        clearIfDeleted(setVideoFrameNodeId);
+        clearIfDeleted(setVideoSegmentNodeId);
+        clearIfDeleted(setVideoEnhanceNodeId);
+        clearIfDeleted(setVideoDepthNodeId);
+        clearIfDeleted(setReferencePickerNodeId);
+        setContextMenu((current) => (current?.type === "node" && deletedIds.has(current.nodeId) ? null : current));
+        setSelectedConnectionId((current) => (current && !connectionsRef.current.some((connection) => connection.id === current) ? null : current));
+    }, []);
+
     const deleteNodes = useCallback(
-        (ids: Set<string>) => {
-            if (!ids.size) return;
-            const allIds = new Set(ids);
-            nodesRef.current.forEach((node) => {
-                if (ids.has(node.id)) node.metadata?.batchChildIds?.forEach((childId) => allIds.add(childId));
-            });
-            nodesRef.current.forEach((node) => {
-                if (node.metadata?.isBatchRoot && node.metadata?.batchChildIds) {
-                    const allChildrenDeleted = node.metadata.batchChildIds.every((childId) => allIds.has(childId));
-                    if (allChildrenDeleted) allIds.add(node.id);
-                }
-            });
-            const removedNodes = nodesRef.current.filter((node) => allIds.has(node.id));
-            const remainingNodes = nodesRef.current.filter((node) => !allIds.has(node.id));
-            const removedKeys = collectImageStorageKeys(removedNodes);
-            const usedKeys = collectImageStorageKeys({ nodes: remainingNodes, assets: useAssetStore.getState().assets, history: historyRef.current, lastHistory: lastHistoryRef.current });
-            const disposableKeys = [...removedKeys].filter((key) => !usedKeys.has(key));
-            setChatSessions((sessions) => sessions.map((session) => ({
-                ...session,
-                messages: session.messages.map((message) => ({
-                    ...message,
-                    references: message.references?.map((reference) => allIds.has(reference.id) ? {
-                        ...reference,
-                        dataUrl: undefined,
-                        url: undefined,
-                        storageKey: undefined,
-                    } : reference),
-                })),
-            })));
-            if (disposableKeys.length) void deleteStoredImages(disposableKeys).catch((error) => message.error(error instanceof Error ? error.message : "图片文件删除失败"));
-            const nextNodes = remainingNodes.map((node) => {
-                const nextNode = node.metadata?.groupId && allIds.has(node.metadata.groupId) ? { ...node, metadata: { ...node.metadata, groupId: undefined } } : node;
-                const childIds = nextNode.metadata?.batchChildIds?.filter((childId) => !allIds.has(childId));
-                if (!nextNode.metadata?.isBatchRoot || childIds?.length === nextNode.metadata.batchChildIds?.length) return nextNode;
-                const primaryImageId = childIds?.includes(nextNode.metadata.primaryImageId || "") ? nextNode.metadata.primaryImageId : childIds?.[0];
-                const primaryNode = remainingNodes.find((item) => item.id === primaryImageId);
-                const syncPrimary = primaryImageId !== nextNode.metadata.primaryImageId && nextNode.type === CanvasNodeType.Image && !nextNode.metadata.clientTaskId;
-                return {
-                    ...nextNode,
-                    metadata: {
-                        ...nextNode.metadata,
-                        batchChildIds: childIds,
-                        primaryImageId,
-                        status: syncPrimary ? primaryNode?.metadata?.status : nextNode.metadata.status,
-                        taskId: syncPrimary ? (primaryNode?.metadata?.taskBackend === "workflow" ? undefined : primaryNode?.metadata?.taskId) : nextNode.metadata.taskId,
-                        taskBackend: syncPrimary ? primaryNode?.metadata?.taskBackend : nextNode.metadata.taskBackend,
-                        content: primaryNode?.metadata?.content || (syncPrimary ? undefined : nextNode.metadata.content),
-                        storageKey: primaryNode?.metadata?.content ? primaryNode.metadata.storageKey : syncPrimary ? "" : nextNode.metadata.storageKey,
-                        bytes: primaryNode?.metadata?.content ? primaryNode.metadata.bytes : nextNode.metadata.bytes,
-                        mimeType: primaryNode?.metadata?.content ? primaryNode.metadata.mimeType : nextNode.metadata.mimeType,
-                        naturalWidth: primaryNode?.metadata?.naturalWidth || nextNode.metadata.naturalWidth,
-                        naturalHeight: primaryNode?.metadata?.naturalHeight || nextNode.metadata.naturalHeight,
-                        panoramaProjection: primaryNode?.metadata?.panoramaProjection || nextNode.metadata.panoramaProjection,
-                    },
-                };
-            });
-            const nextConnections = connectionsRef.current.filter((connection) => !allIds.has(connection.fromNodeId) && !allIds.has(connection.toNodeId));
-            nodesRef.current = nextNodes;
-            connectionsRef.current = nextConnections;
-            selectedNodeIdsRef.current = new Set();
-            setNodes(nextNodes);
-            setConnections(nextConnections);
-            setSelectedNodeIds(new Set());
-            setSelectedConnectionId(null);
-            setHoveredNodeId((current) => (current && allIds.has(current) ? null : current));
-            setToolbarNodeId((current) => (current && allIds.has(current) ? null : current));
-            setDialogNodeId((current) => (current && allIds.has(current) ? null : current));
-            setInfoNodeId((current) => (current && allIds.has(current) ? null : current));
-            setCropNodeId((current) => (current && allIds.has(current) ? null : current));
-            setMaskEditNodeId((current) => (current && allIds.has(current) ? null : current));
-            setAngleNodeId((current) => (current && allIds.has(current) ? null : current));
-            setPreviewNodeId((current) => (current && allIds.has(current) ? null : current));
-            setRunningNodeId((current) => (current && allIds.has(current) ? null : current));
-            setReferencePickerNodeId((current) => (current && allIds.has(current) ? null : current));
-            setContextMenu((current) => (current?.type === "node" && allIds.has(current.nodeId) ? null : current));
-            cleanupCanvasFiles({ projectId, nodes: nextNodes, chatSessions });
+        (ids: ReadonlySet<string>) => {
+            if (!ids.size) return null;
+            const before = nodesRef.current;
+            const outcome = editor.tools.runCommand("delete", ids);
+            if (!outcome.ok || !outcome.deletedNodeIds?.size) {
+                if (before.some((node) => ids.has(node.id) && node.metadata?.locked)) message.info("请先解锁节点");
+                return null;
+            }
+            const deletedIds = outcome.deletedNodeIds;
+            clearDeletedUi(deletedIds);
+            cleanupCanvasFiles({ nodes: nodesRef.current });
+            return deletedIds;
         },
-        [chatSessions, cleanupCanvasFiles, projectId],
+        [cleanupCanvasFiles, clearDeletedUi, editor, message, nodesRef],
     );
 
     const deleteConnection = useCallback((connectionId: string) => {
@@ -197,30 +166,26 @@ export function useCanvasNodeActions(page: CanvasNodeActionsDeps, extras: Canvas
     }, []);
 
     const deselectCanvas = useCallback(() => {
-        cancelPendingConnectionCreate();
-        setSelectedNodeIds(new Set());
-        setSelectedConnectionId(null);
+        editor.tools.run("clearSelection");
         setContextMenu(null);
         setSelectionBox(null);
         setHoveredNodeId(null);
         setToolbarNodeId(null);
         setDialogNodeId(null);
-    }, [cancelPendingConnectionCreate]);
+    }, [editor]);
 
     const clearCanvas = useCallback(() => {
-        setNodes([]);
-        setConnections([]);
-        setInfoNodeId(null);
-        setCropNodeId(null);
-        setMaskEditNodeId(null);
-        setAngleNodeId(null);
-        setPreviewNodeId(null);
-        setRunningNodeId(null);
-        setReferencePickerNodeId(null);
+        const project = readCurrentProject();
+        if (!project) return;
+        if (project.nodes.some((node) => node.metadata?.locked)) {
+            message.info("请先解锁所有节点再清空画布");
+            setClearConfirmOpen(false);
+            return;
+        }
+        if (project.nodes.length && !deleteNodes(new Set(project.nodes.map((node) => node.id)))) return;
         deselectCanvas();
         setClearConfirmOpen(false);
-        cleanupCanvasFiles({ projectId, nodes: [], chatSessions: [] });
-    }, [cleanupCanvasFiles, deselectCanvas, projectId]);
+    }, [deleteNodes, deselectCanvas, message, readCurrentProject]);
 
     const duplicateNode = useCallback((nodeId: string, configOnly = false) => {
         const source = nodesRef.current.find((node) => node.id === nodeId);
@@ -230,7 +195,7 @@ export function useCanvasNodeActions(page: CanvasNodeActionsDeps, extras: Canvas
         if (configOnly && source.metadata) {
             const metadata = source.metadata;
             const keys = [
-                "generationMode", "generationSpec", "model", "channelId", "logicalModelId", "size", "quality",
+                "generationMode", "generationSpec", "model", "channelId", "logicalModelId", "size", "imageSizeSource", "quality",
                 "imageResolution", "imageParameters", "transparentBackground", "imageOutputFormat", "count",
                 "cameraControl", "excludeUpstreamText", "seconds", "vquality", "mode", "negativePrompt",
                 "multiShot", "shotType", "generateAudio", "characterOrientation", "watermark",
@@ -285,7 +250,7 @@ export function useCanvasNodeActions(page: CanvasNodeActionsDeps, extras: Canvas
     const createGroupFromSelection = useCallback((nodeIds?: string[]) => {
         const selectedIds = new Set(nodeIds || Array.from(selectedNodeIdsRef.current));
         const selectedNodes = nodesRef.current.filter((node) => selectedIds.has(node.id));
-        if (selectedNodes.length < 2 || selectedNodes.some((node) => node.type === CanvasNodeType.Group || node.metadata?.groupId)) return null;
+        if (selectedNodes.length < 2 || selectedNodes.some((node) => node.metadata?.locked || node.type === CanvasNodeType.Group || node.metadata?.groupId)) return null;
 
         const bounds = getNodeBounds(selectedNodes);
         const width = bounds.right - bounds.left + GROUP_PADDING * 2;
@@ -312,35 +277,96 @@ export function useCanvasNodeActions(page: CanvasNodeActionsDeps, extras: Canvas
     }, []);
 
     const handleNodeContentChange = useCallback((nodeId: string, content: string) => {
+        const current = nodesRef.current.find((node) => node.id === nodeId);
+        if (!current || current.metadata?.locked || current.metadata?.content === content && current.metadata?.richText === undefined) return;
         canvasEditLeases.input(projectId, nodeId);
-        setNodes((prev) => prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, content } } : node)));
-    }, [projectId]);
+        runWithCanvasChangeOrigin({ kind: "author-input", nodeId, field: "content" }, () => {
+            setNodes((prev) => prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, content, richText: undefined } } : node)));
+        });
+    }, [nodesRef, projectId, setNodes]);
+
+    const openTextEditor = useCallback((node: CanvasNodeData) => {
+        if (node.type !== CanvasNodeType.Text) return;
+        setSelectedNodeIds(new Set([node.id]));
+        setSelectedConnectionId(null);
+        setContextMenu(null);
+        setDialogNodeId(null);
+        setToolbarNodeId(null);
+        setTextEditorNodeId(node.id);
+    }, [setContextMenu, setDialogNodeId, setSelectedConnectionId, setSelectedNodeIds, setTextEditorNodeId, setToolbarNodeId]);
+
+    const updateTextNode = useCallback((nodeId: string, title: string, content: string, richText: Record<string, unknown>) => {
+        const current = nodesRef.current.find((node) => node.id === nodeId);
+        if (!current || current.metadata?.locked) return;
+        const titleChanged = current.title !== title;
+        const contentChanged = current.metadata?.content !== content || JSON.stringify(current.metadata?.richText) !== JSON.stringify(richText);
+        if (!titleChanged && !contentChanged) return;
+        canvasEditLeases.input(projectId, nodeId);
+        runWithCanvasChangeOrigin({ kind: "author-input", nodeId, field: titleChanged ? "title" : "content" }, () => {
+            setNodes((prev) => {
+                const next = prev.map((node) => (node.id === nodeId ? { ...node, title, metadata: { ...node.metadata, ...(title !== node.title ? { manualTitle: true } : {}), content, richText } } : node));
+                nodesRef.current = next;
+                return next;
+            });
+        });
+    }, [nodesRef, projectId, setNodes]);
+
+    const updateTextNodeFormat = useCallback((nodeId: string, textFormat: "plain" | "markdown") => {
+        const current = nodesRef.current.find((node) => node.id === nodeId);
+        if (!current || current.metadata?.locked || current.metadata?.textFormat === textFormat) return;
+        setNodes((prev) => prev.map((node) => (node.id === nodeId && !node.metadata?.locked ? { ...node, type: CanvasNodeType.Text, metadata: { ...node.metadata, textFormat } } : node)));
+    }, [nodesRef, setNodes]);
 
     const handleNodeTitleChange = useCallback((nodeId: string, title: string) => {
+        const current = nodesRef.current.find((node) => node.id === nodeId);
+        if (!current || current.metadata?.locked || current.title === title) return;
         canvasEditLeases.input(projectId, nodeId);
-        setNodes((prev) => prev.map((node) => (node.id === nodeId ? { ...node, title, metadata: { ...node.metadata, manualTitle: true } } : node)));
-    }, [projectId]);
+        runWithCanvasChangeOrigin({ kind: "author-input", nodeId, field: "title" }, () => {
+            setNodes((prev) => prev.map((node) => (node.id === nodeId ? { ...node, title, metadata: { ...node.metadata, manualTitle: true } } : node)));
+        });
+    }, [nodesRef, projectId, setNodes]);
 
     const toggleBatchExpanded = useCallback((nodeId: string) => {
         const isExpanded = Boolean(nodesRef.current.find((node) => node.id === nodeId)?.metadata?.imageBatchExpanded);
+        const existingTimer = batchAnimTimersRef.current.get(nodeId);
+        if (existingTimer !== undefined) {
+            window.clearTimeout(existingTimer);
+            batchAnimTimersRef.current.delete(nodeId);
+        }
         if (isExpanded) {
+            setOpeningBatchIds((prev) => {
+                if (!prev.has(nodeId)) return prev;
+                const next = new Set(prev);
+                next.delete(nodeId);
+                return next;
+            });
             setCollapsingBatchIds((prev) => new Set(prev).add(nodeId));
-            window.setTimeout(() => {
+            const timer = window.setTimeout(() => {
+                batchAnimTimersRef.current.delete(nodeId);
                 setCollapsingBatchIds((prev) => {
                     const next = new Set(prev);
                     next.delete(nodeId);
                     return next;
                 });
             }, 320);
+            batchAnimTimersRef.current.set(nodeId, timer);
         } else {
+            setCollapsingBatchIds((prev) => {
+                if (!prev.has(nodeId)) return prev;
+                const next = new Set(prev);
+                next.delete(nodeId);
+                return next;
+            });
             setOpeningBatchIds((prev) => new Set(prev).add(nodeId));
-            window.setTimeout(() => {
+            const timer = window.setTimeout(() => {
+                batchAnimTimersRef.current.delete(nodeId);
                 setOpeningBatchIds((prev) => {
                     const next = new Set(prev);
                     next.delete(nodeId);
                     return next;
                 });
             }, 260);
+            batchAnimTimersRef.current.set(nodeId, timer);
         }
         setNodes((prev) =>
             prev.map((node) => {
@@ -352,33 +378,49 @@ export function useCanvasNodeActions(page: CanvasNodeActionsDeps, extras: Canvas
 
     const setBatchPrimary = useCallback((child: CanvasNodeData) => {
         const rootId = child.metadata?.batchRootId;
-        if (!rootId || !child.metadata?.content) return;
-        setNodes((prev) => prev.map((node) => node.id === rootId ? applyBatchPrimary(node, child) : node));
+        if (!rootId || !nodeMediaTools(child).hasSource) return;
+        setNodes((prev) => prev.map((node) => node.id === rootId && !node.metadata?.locked ? applyBatchPrimary(node, child) : node));
     }, []);
 
     const handleNodePromptChange = useCallback((nodeId: string, prompt: string) => {
+        const current = nodesRef.current.find((node) => node.id === nodeId);
+        if (!current || current.metadata?.locked) return;
+        const existingPrompt = nodePromptValue(current);
+        if (existingPrompt === prompt) return;
         canvasEditLeases.input(projectId, nodeId);
-        setNodes((prev) => prev.map((node) => {
-            if (node.id !== nodeId) return node;
-            const patch = node.type === CanvasNodeType.Panorama ? { composerContent: prompt, panoramaSourcePrompt: prompt } : { composerContent: prompt };
-            return applyNodeConfigPatch(node, patch);
-        }));
-    }, [projectId]);
+        runWithCanvasChangeOrigin({ kind: "author-input", nodeId, field: "prompt" }, () => {
+            setNodes((prev) => prev.map((node) => {
+                if (node.id !== nodeId) return node;
+                const patch = node.type === CanvasNodeType.Panorama ? { composerContent: prompt, panoramaSourcePrompt: prompt } : { composerContent: prompt };
+                return applyNodeConfigPatch(node, patch);
+            }));
+        });
+    }, [nodesRef, projectId, setNodes]);
 
     const handleConfigNodeChange = useCallback((nodeId: string, patch: Partial<CanvasNodeData["metadata"]>) => {
-        setNodes((prev) => prev.map((node) => (node.id === nodeId ? applyNodeConfigPatch(node, patch) : node)));
-        const node = nodesRef.current.find((item) => item.id === nodeId);
-        const type = node?.type;
-        if ((node?.type === CanvasNodeType.Video || (node?.type === CanvasNodeType.Config && node.metadata?.generationMode === "video"))
-            && patch && ("firstFrameNodeId" in patch || "lastFrameNodeId" in patch)) {
+        const project = readCurrentProject();
+        const node = project?.nodes.find((item) => item.id === nodeId);
+        if (!project || !node || node.metadata?.locked || !patch) return;
+        const type = node.type;
+        const nodes = project.nodes.map((item) => item.id === nodeId ? applyNodeConfigPatch(item, patch) : item);
+        let connections = project.connections;
+        if ((type === CanvasNodeType.Video || (type === CanvasNodeType.Config && node.metadata?.generationMode === "video"))
+            && ("firstFrameNodeId" in patch || "lastFrameNodeId" in patch)) {
             const metadata = { ...node.metadata, ...patch };
-            const frames = [metadata.firstFrameNodeId, metadata.lastFrameNodeId];
-            setConnections((prev) => {
-                const ids = getContextResourceNodes(nodeId, nodesRef.current, prev).map((item) => item.id);
-                const pinned = new Set(frames.filter((id): id is string => Boolean(id && ids.includes(id))));
-                return pinned.size ? setNodeReferenceOrder(prev, nodeId, [...pinned, ...ids.filter((id) => !pinned.has(id))]) : prev;
-            });
+            const ids = getContextResourceNodes(nodeId, nodes, connections).map((item) => item.id);
+            const pinned = new Set([metadata.firstFrameNodeId, metadata.lastFrameNodeId].filter((id): id is string => Boolean(id && ids.includes(id))));
+            if (pinned.size) connections = setNodeReferenceOrder(connections, nodeId, [...pinned, ...ids.filter((id) => !pinned.has(id))]);
         }
+        const promptAuthorEdit = Object.keys(patch).length > 0
+            && Object.entries(patch).every(([key, value]) => value !== undefined && (key === "composerContent" || key === "prompt"));
+        if (promptAuthorEdit) canvasEditLeases.input(projectId, nodeId);
+        // 首尾帧配置和引用顺序必须一起撤销，避免只回退一半；作者提示词编辑按节点/字段分组进入历史。
+        const committed = commitProjectPatch(
+            { nodes, ...(connections !== project.connections ? { connections } : {}) },
+            { origin: promptAuthorEdit ? { kind: "author-input", nodeId, field: "prompt" } : { kind: "local-structure", label: "node-config" } },
+        );
+        if (!committed) return;
+        connectionsRef.current = committed.change.after.connections;
         if (type === CanvasNodeType.Image || type === CanvasNodeType.Video) {
             const settings = Object.fromEntries(Object.entries(patch || {}).filter(([key, value]) =>
                 value !== undefined && (key === "size" || key === (type === CanvasNodeType.Image ? "quality" : "vquality"))));
@@ -389,8 +431,6 @@ export function useCanvasNodeActions(page: CanvasNodeActionsDeps, extras: Canvas
     }, []);
 
     return {
-        setConnecting,
-        cancelPendingConnectionCreate,
         createNode,
         deleteNodes,
         deleteConnection,
@@ -404,6 +444,9 @@ export function useCanvasNodeActions(page: CanvasNodeActionsDeps, extras: Canvas
         handleNodeTitleChange,
         handleNodePromptChange,
         handleConfigNodeChange,
+        openTextEditor,
+        updateTextNode,
+        updateTextNodeFormat,
     };
 }
 

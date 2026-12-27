@@ -1,5 +1,3 @@
-"use client";
-
 import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { Input, Select } from "antd";
 
@@ -208,6 +206,7 @@ export function CanvasSidePanel({ nodes, selectedNodeIds, open, tab, width, onWi
 
     return (
         <motion.div
+            data-canvas-side-panel
             className="pointer-events-none absolute inset-y-0 z-[65] flex items-center"
             style={{ left: PANEL_LEFT, pointerEvents: closing || !open ? "none" : undefined }}
             initial={{ opacity: 0, x: -16 }}

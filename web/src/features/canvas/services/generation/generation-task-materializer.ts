@@ -1,5 +1,5 @@
 import type { AssetGenerationInfo } from "@/shared/lib/asset-generation";
-import { getActiveUserScope } from "@/shared/lib/user-scope";
+import { attachMessageEffectKey, attachNodeEffectKey, materializeEffectKey } from "@/shared/lib/generation-effect-keys";
 import PQueue from "p-queue";
 
 export type MaterializeOutput = {
@@ -200,22 +200,6 @@ export function createIdempotentMaterializeOutput(dependencies: { insertOrReturn
     return async (input) => ({ materializedAssetId: await dependencies.insertOrReturnAsset(input) });
 }
 
-export function materializeEffectKey(taskId: string, outputIndex: number, scope = getActiveUserScope()) {
-    return `materialize:${scope}:${taskId}:${outputIndex}`;
-}
-
-export function attachNodeEffectKey(taskId: string, nodeId: string, outputIndex: number, scope = getActiveUserScope()) {
-    return `attach-node:${scope}:${taskId}:${nodeId}:${outputIndex}`;
-}
-
-export function attachMessageEffectKey(taskId: string, messageId: string, outputIndex: number, scope = getActiveUserScope()) {
-    return `attach-message:${scope}:${taskId}:${messageId}:${outputIndex}`;
-}
-
-export function agentResumeEffectKey(taskId: string, continuationId: string, scope = getActiveUserScope()) {
-    return `agent-resume:${scope}:${taskId}:${continuationId}`;
-}
-
 export function createGenerationTaskMaterializer(dependencies: {
     effects: GenerationTaskEffectStore;
     materializeOutput: MaterializeGenerationTaskOutput;
@@ -361,9 +345,6 @@ export function createGenerationTaskMaterializer(dependencies: {
         attachMessage(task: MaterializeTask, messageId: string, outputIndex: number, consumer: GenerationTaskEffectConsumer, signal?: AbortSignal) {
             const output = requireMaterializedOutput(task, outputIndex);
             return consumeEffect(attachMessageEffectKey(task.id, messageId, outputIndex), task, consumer, output, signal);
-        },
-        resumeAgent(task: MaterializeTask, continuationId: string, consumer: GenerationTaskEffectConsumer, signal?: AbortSignal) {
-            return consumeEffect(agentResumeEffectKey(task.id, continuationId), task, consumer, undefined, signal, { consumerResolveCommits: true });
         },
     };
 }

@@ -1,5 +1,3 @@
-"use client";
-
 import { Button, Image, Input, Select, Switch, Tag } from "antd";
 import { AlertCircle, ArrowDown, ArrowUp, CheckCircle2, Copy, Download, Edit3, FilePlus2, LoaderCircle, Play, Send, Trash2 } from "lucide-react";
 
@@ -11,10 +9,10 @@ import { useResourceAccessUrl } from "@/shared/hooks/use-resource-access-url";
 import { formatBytes, formatDuration } from "@/shared/lib/image-utils";
 import { type WorkflowCatalog } from "@/shared/lib/workflow-catalog";
 
-import { formatDate, type WorkflowRunResult, type WorkflowTask } from "@/shared/lib/workflow-workspace";
+import { formatDate, type WorkflowRunResult, type WorkflowTask } from "@/features/workflows/lib/workflow-workspace";
 
 
-import { type CreativeWorkflow, type SeriesPromptDraft, type WorkflowVariable } from "@/shared/lib/workflow-model";
+import { type CreativeWorkflow, type SeriesPromptDraft, type WorkflowVariable } from "@/features/workflows/lib/workflow-model";
 
 
 /** 工作流工作台展示组件：卡片、任务卡、系列草稿与编辑弹窗。 */

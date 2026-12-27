@@ -1,5 +1,3 @@
-"use client";
-
 import { lazy, Suspense } from "react";
 
 /** Lazy-loaded so admin / top-nav shells do not pull billing & security views into every route compile. */

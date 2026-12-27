@@ -2,7 +2,7 @@ import { requestResponse } from "@/shared/api/client";
 import { LOGIN_REQUIRED_MESSAGE } from "@/shared/auth/auth-gate";
 import { requireGenerationAuth, usesAccountProxy } from "@/shared/auth/auth-gate";
 import { isGeminiConfig } from "@/shared/lib/gemini";
-import { generationTaskCompletedStatus, generationTaskFailedStatus, generationTaskStoppedStatus } from "@/shared/generation-runtime";
+import { generationTaskCompletedStatus, generationTaskFailedStatus, generationTaskStoppedStatus } from "@/shared/lib/generation-task-status";
 import { generationTaskErrorMessage as videoTaskErrorMessage } from "@/shared/lib/workbench-error";
 import { catalogVideoCapability, videoSupportsDraftFinalize } from "@/shared/lib/catalog-capability";
 import { uploadMediaFile, uploadRemoteMediaToServer } from "@/shared/media/file-storage";
@@ -11,6 +11,7 @@ import { channelIdForActiveModel, type AiConfig } from "@/shared/lib/model-confi
 import type { ReferenceImage } from "@/shared/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@/shared/types/media";
 import { backendGenerationTaskInput, createGenerationTask, deleteGenerationTask, fetchGenerationTask, listGenerationTasks, mediaFromGenerationTask, type GenerationTask } from "@/shared/api/generation-task/generation-task";
+import { prepareBackendVideoReferences } from "@/shared/api/generation-task/generation-task-input";
 import { formatErrorDetail } from "./image-request";
 
 export type VideoResponse = {
@@ -50,9 +51,8 @@ type VideoTaskCreateOptions = {
     sourceId?: string;
     nodeId?: string;
     draftTaskId?: string;
-    videoStartFrameNodeId?: string;
-    videoEndFrameNodeId?: string;
     videoEditOperation?: string;
+    providerOptions?: Record<string, Record<string, unknown>>;
 };
 export const VIDEO_POLL_INTERVAL_MS = 5000;
 
@@ -116,16 +116,18 @@ export async function createVideoGenerationTask(config: AiConfig, prompt: string
         createOptions.signal?.throwIfAborted();
         createOptions.onServerTask?.();
         const refs = normalizeVideoReferenceInput(references);
+        const preparedRefs = await prepareBackendVideoReferences({
+            references: refs.references,
+            videoReferences: refs.videoReferences,
+            audioReferences: refs.audioReferences,
+            firstFrame: refs.firstFrame,
+            lastFrame: refs.lastFrame,
+        });
+        createOptions.signal?.throwIfAborted();
         const resolvedConfig = { ...config, model, videoModel: model };
         const taskBody = backendGenerationTaskInput(resolvedConfig, "video", fullPrompt, {
             type: createOptions.source === "canvas" ? "canvas_video" : "video",
-            refs: {
-                references: refs.references,
-                videoReferences: refs.videoReferences,
-                audioReferences: refs.audioReferences,
-                firstFrame: refs.firstFrame,
-                lastFrame: refs.lastFrame,
-            },
+            refs: preparedRefs,
             source: createOptions.source,
             sourceId: createOptions.sourceId,
             nodeId: createOptions.nodeId,
@@ -136,9 +138,8 @@ export async function createVideoGenerationTask(config: AiConfig, prompt: string
             draftResolution,
             finalizeResolution,
             taskMetadata: {
-                ...(createOptions.videoStartFrameNodeId ? { videoStartFrameNodeId: createOptions.videoStartFrameNodeId } : {}),
-                ...(createOptions.videoEndFrameNodeId ? { videoEndFrameNodeId: createOptions.videoEndFrameNodeId } : {}),
                 ...(createOptions.videoEditOperation ? { videoEditOperation: createOptions.videoEditOperation } : {}),
+                ...(createOptions.providerOptions && Object.keys(createOptions.providerOptions).length ? { providerOptions: createOptions.providerOptions } : {}),
             },
         });
         requestBody = loggedTaskInput(taskBody.input);

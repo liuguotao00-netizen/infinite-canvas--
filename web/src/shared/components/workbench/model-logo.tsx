@@ -1,21 +1,16 @@
-"use client";
-
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Button, Input, Modal, Tooltip, type InputRef } from "antd";
 import { AudioLines, Check, Cpu, Film, Grid2X2, Image, Layers3, MessageSquare, Search, X } from "lucide-react";
 
-import { toc } from "@lobehub/icons/es/toc";
-
 import { cn } from "@/shared/lib/utils";
 import { createModelLogoResolver } from "@/shared/lib/model-logo-id";
 import { createModelLogoOption, MODEL_LOGO_CATEGORIES, MODEL_LOGO_FEATURED, type ModelLogoCategory } from "@/shared/lib/model-logo-catalog";
-import { lobeIconLoaderIds, lobeIconLoaders, type LobeIconComponent } from "@/shared/lib/lobe-icon-loaders.generated";
+import { lobeIconLoaderIds, lobeIconLoaders, lobeIconToc, type LobeIconComponent } from "@/shared/lib/lobe-icon-loaders.generated";
 
 const resolveIconId = createModelLogoResolver([...lobeIconLoaderIds]);
 const iconRegistry = new Map<string, LobeIconComponent>();
 const iconLoadPromises = new Map<string, { promise: Promise<LobeIconComponent | undefined> }>();
-const iconOptions = toc
-    .filter((item) => item.group === "model" || item.group === "provider" || item.group === "application")
+const iconOptions = lobeIconToc
     .map(createModelLogoOption)
     .filter((item) => Boolean(lobeIconLoaders[item.id]));
 

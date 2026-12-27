@@ -1,5 +1,3 @@
-"use client";
-
 import { useRef, useState } from "react";
 import { Wrench } from "lucide-react";
 import { App, Button, Input } from "antd";

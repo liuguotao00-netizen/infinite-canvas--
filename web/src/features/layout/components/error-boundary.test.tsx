@@ -4,7 +4,7 @@ import { render, screen } from "@testing-library/react";
 import { createMemoryRouter, Outlet, RouterProvider } from "react-router";
 import { test, vi } from "vitest";
 
-import { ErrorBoundary } from "@/shared/ui/error-boundary";
+import { ErrorBoundary } from "@/shared/components/ui/error-boundary";
 import { isChunkLoadError } from "@/shared/lib/chunk-error";
 import { RouteErrorPage } from "./route-error-page";
 
@@ -57,6 +57,11 @@ test("chunk 加载失败交给路由 errorElement 重载逻辑，不被内层 Er
         ],
         { initialEntries: ["/"] },
     );
+    // 先占用本路径唯一一次自动刷新，再验证刷新后仍失败时的稳定错误页。
+    const { claimChunkReloadAttempt } = await import("@/shared/lib/chunk-error");
+    const key = window.location.pathname + window.location.search;
+    assert.equal(claimChunkReloadAttempt(key), true);
+    assert.equal(claimChunkReloadAttempt(key), false);
     render(<RouterProvider router={router} />);
     rejectLazy(new TypeError("Failed to fetch dynamically imported module: /assets/broken.js"));
     assert.ok(await screen.findByRole("heading", { name: "页面加载失败" }));

@@ -1,12 +1,13 @@
-"use client";
-
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 
 
 
 
 
 
+
+import { Maximize2 } from "lucide-react";
 
 import { canvasThemes } from "@/shared/lib/canvas-theme";
 
@@ -20,17 +21,28 @@ import { isCanvasImageNodeType } from "../utils/canvas-panorama";
 import type { CanvasNodeRenderLOD } from "@/features/canvas/lib/canvas-node-lod";
 
 
-import { useCanvasTextLease } from "./use-canvas-text-lease";
 
 import { hasMediaVersionHistory } from "@/features/canvas/lib/canvas-media-versions";
 import { resolveCanvasNodeHighlight } from "@/features/canvas/lib/canvas-node-highlight";
-import { ConnectionHandleDot, MediaInfoBadge, MediaVersionBadge, ResizeHandle, type ResizeCorner } from "./canvas-node-parts";
+import { ConnectionHandleDot, MediaInfoBadge, MediaVersionBadge, ResizeHandle } from "./canvas-node-parts";
 
 
 
 import type { CanvasNodeProps } from "./canvas-node-types";
-import { CanvasNodeLodContent, NodeContent, NodeExternalHeader, formatMediaDimensionLabel } from "./canvas-node-content";
+import { formatFileUploadStatusLabel } from "@/features/canvas/lib/canvas-file-upload";
+import { CanvasNodeLodContent, NodeContent, NodeExternalHeader, formatMediaDimensionLabel, headerIncludesNaturalDimensions, headerMediaStorageMeta } from "./canvas-node-content";
+import { useCanvasNodeResize } from "./use-canvas-node-resize";
+import { useCanvasNodeResizeMotion, useCanvasNodeResizeStyle } from "./canvas-node-resize-motion";
+import { observeCanvasOverlayBounds, placeCanvasNodePanel, resolveCanvasNodePanelWidth, updateCanvasNodePanelBounds, type CanvasOverlayBounds } from "@/features/canvas/lib/canvas-overlay-layout";
+import { getCanvasLiveViewport, subscribeCanvasGraphicsViewportPreview } from "@/features/canvas/viewport/live";
+import { canvasConnectionTilt } from "@/features/canvas/lib/canvas-connection-tilt";
+import { agentNodeEntranceDelay, prefersReducedMotion } from "@/features/canvas/lib/canvas-agent-entrance";
+import { useCanvasOverlayLayer } from "./canvas-overlay-layer";
+import { useCanvasConnectionTilt } from "./use-canvas-connection-tilt";
+import type { CanvasResourceReference } from "../utils/canvas-resource-references";
 
+const EMPTY_MENTION_REFERENCES: CanvasResourceReference[] = [];
+const stopEventPropagation = (event: { stopPropagation: () => void }) => event.stopPropagation();
 
 export const CanvasNode = React.memo(function CanvasNode({
     data,
@@ -40,12 +52,13 @@ export const CanvasNode = React.memo(function CanvasNode({
     isRelated,
     isFocusRelated,
     isConnectionTarget,
+    connectionApproach,
     isConnecting,
     referenceSelectionState,
     showPanel,
     showImageInfo: _showImageInfo,
     readOnly = false,
-    mentionReferences = [],
+    mentionReferences = EMPTY_MENTION_REFERENCES,
     now,
     renderPanel,
     renderNodeContent,
@@ -72,19 +85,19 @@ export const CanvasNode = React.memo(function CanvasNode({
     isConvertingDraft,
     onViewImage,
     onOpenMediaVersions,
+    onOpenTextEditor,
     onSelectReference,
     onContextMenu,
 }: CanvasNodeProps) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
-    const textLease = useCanvasTextLease(data.id);
     const [hovered, setHovered] = useState(false);
     const [isEditingContent, setIsEditingContent] = useState(false);
     const [isEditingTitle, setIsEditingTitle] = useState(false);
     const [titleDraft, setTitleDraft] = useState(data.title || "");
     const isGroup = data.type === CanvasNodeType.Group;
     const effectiveRenderLOD: CanvasNodeRenderLOD = data.metadata?.fileUpload || renderLOD === "full" || hovered || isEditingContent || isEditingTitle ? "full" : renderLOD;
-    const hasImageContent = isCanvasImageNodeType(data.type) && Boolean(data.metadata?.content || data.metadata?.storageKey);
-    const hasVideoContent = data.type === CanvasNodeType.Video && Boolean(data.metadata?.content || data.metadata?.storageKey);
+    const hasImageContent = isCanvasImageNodeType(data.type) && Boolean(data.metadata?.content || data.metadata?.storageKey || data.metadata?.previewContent);
+    const hasVideoContent = data.type === CanvasNodeType.Video && Boolean(data.metadata?.content || data.metadata?.storageKey || data.metadata?.previewContent);
     const hasAudioContent = data.type === CanvasNodeType.Audio && Boolean(data.metadata?.content || data.metadata?.storageKey);
     const hasMediaContent = hasImageContent || hasVideoContent || hasAudioContent;
     const isBatchRoot = isCanvasImageNodeType(data.type) && Boolean(data.metadata?.isBatchRoot) && batchCount > 1;
@@ -95,30 +108,87 @@ export const CanvasNode = React.memo(function CanvasNode({
         isRelated,
         isFocusRelated,
         isConnectionTarget,
+        isHovered: hovered,
+        isGroupDropTarget,
+        baseStroke: hasImageContent || hasVideoContent ? "transparent" : theme.node.stroke,
         activeStroke: theme.node.activeStroke,
         status: data.metadata?.status,
     });
-    const mediaDimensionLabel = formatMediaDimensionLabel(data, hasImageContent || hasVideoContent);
+    const headerUploadStatusLabel = formatFileUploadStatusLabel(data);
+    const mediaDimensionLabel = formatMediaDimensionLabel(
+        data,
+        headerIncludesNaturalDimensions(data, hasImageContent || hasVideoContent),
+    );
     const headerDimensionLabel = isGroup && groupChildCount > 0 ? `${groupChildCount} 个节点` : mediaDimensionLabel;
+    const headerStorageMeta = headerMediaStorageMeta(data, hasImageContent || hasVideoContent, theme);
     const textareaRef = useRef<HTMLTextAreaElement>(null);
     const titleInputRef = useRef<HTMLInputElement>(null);
-    const resizeRef = useRef({
-        isResizing: false,
-        corner: "bottom-right" as ResizeCorner,
-        startX: 0,
-        startY: 0,
-        startLeft: 0,
-        startTop: 0,
-        startWidth: 0,
-        startHeight: 0,
-        keepRatio: false,
-        ratio: 1,
-    });
+    const nodeRef = useRef<HTMLDivElement>(null);
+    const shellRef = useRef<HTMLDivElement>(null);
+    const panelWrapperRef = useRef<HTMLDivElement>(null);
+    const resizeMotion = useCanvasNodeResizeMotion();
+    const [entranceDelay, setEntranceDelay] = useState<number | null>(() => (prefersReducedMotion() ? null : agentNodeEntranceDelay(data.id)));
+    const connectionTilt = isConnectionTarget && connectionApproach ? canvasConnectionTilt(data, connectionApproach) : undefined;
+    useCanvasConnectionTilt(nodeRef, shellRef, connectionTilt);
+    useEffect(() => {
+        if (entranceDelay === null) return;
+        const timer = window.setTimeout(() => setEntranceDelay(null), entranceDelay + 420);
+        return () => window.clearTimeout(timer);
+    }, [entranceDelay]);
+    const [panelContainer, setPanelContainer] = useState<HTMLDivElement | null>(null);
+    const panelVisible = Boolean(showPanel && !referenceSelectionState && !isGroup && renderPanel);
+    const panelOverlayLayer = useCanvasOverlayLayer(`node-panel:${data.id}`);
+    useCanvasNodeResizeStyle(nodeRef, data);
+    const handleResizePointerDown = useCanvasNodeResize(data, scale, onResize, readOnly);
 
     useLayoutEffect(() => {
-        const { naturalWidth, naturalHeight, clientTaskId, isBatchRoot, batchRootId } = data.metadata || {};
-        if ((data.type === CanvasNodeType.Image || data.type === CanvasNodeType.Video) && clientTaskId && !isBatchRoot && !batchRootId && naturalWidth && naturalHeight) resizeRef.current.ratio = naturalWidth / naturalHeight;
-    }, [data.type, data.metadata?.clientTaskId, data.metadata?.isBatchRoot, data.metadata?.batchRootId, data.metadata?.naturalWidth, data.metadata?.naturalHeight]);
+        if (panelVisible) setPanelContainer(nodeRef.current?.closest<HTMLDivElement>("[data-canvas-viewport]") ?? null);
+    }, [panelVisible]);
+
+    useLayoutEffect(() => {
+        const panel = panelWrapperRef.current;
+        if (!panelVisible || !panelContainer || !panel) return;
+        let viewport = getCanvasLiveViewport(panelContainer);
+        let bounds: CanvasOverlayBounds;
+        let height = 190;
+        // 定位与发布使用同一份屏幕坐标；缩放、平移帧不读取节点或面板布局。
+        const update = () => {
+            const node = resizeMotion?.resolveNode(data) ?? data;
+            const width = Math.min(resolveCanvasNodePanelWidth(node, viewport), bounds.right - bounds.left);
+            const maxHeight = bounds.bottom - bounds.top;
+            const { left, top } = placeCanvasNodePanel(node, viewport, bounds, { width, height });
+            panel.style.width = `${width}px`;
+            panel.style.maxHeight = `${maxHeight}px`;
+            panel.style.transform = `translate3d(${left}px, ${top}px, 0)`;
+            updateCanvasNodePanelBounds(panelContainer, panel, { left, top, right: left + width, bottom: top + Math.min(height, maxHeight) });
+        };
+        const measure = () => {
+            height = panel.scrollHeight || 190;
+            update();
+        };
+        const stopBounds = observeCanvasOverlayBounds(panelContainer, (next) => {
+            if (bounds && bounds.left === next.left && bounds.top === next.top && bounds.right === next.right && bounds.bottom === next.bottom) return;
+            bounds = next;
+            update();
+        });
+        // observeCanvasOverlayBounds 同步提供可用宽度，按最终宽度测量换行后的高度。
+        measure();
+        const observer = new ResizeObserver(measure);
+        observer.observe(panel);
+        if (panel.firstElementChild) observer.observe(panel.firstElementChild);
+        const stopViewport = subscribeCanvasGraphicsViewportPreview(panelContainer, (next) => {
+            viewport = next;
+            update();
+        });
+        const stopResize = resizeMotion?.subscribeNode(data.id, update);
+        return () => {
+            observer.disconnect();
+            stopBounds();
+            stopViewport();
+            stopResize?.();
+            updateCanvasNodePanelBounds(panelContainer, panel, null);
+        };
+    }, [panelVisible, panelContainer, data, resizeMotion]);
 
     useEffect(() => {
         setTitleDraft(data.title || "");
@@ -178,202 +248,176 @@ export const CanvasNode = React.memo(function CanvasNode({
         return () => window.removeEventListener("pointerdown", handleOutsidePointerDown, true);
     }, [isEditingContent]);
 
-    const handleResizeMove = useCallback(
-        (event: MouseEvent) => {
-            if (!resizeRef.current.isResizing) return;
+    const handleMouseEnter = useCallback(() => {
+        setHovered(true);
+        onHoverStart(data.id);
+    }, [data.id, onHoverStart]);
 
-            const dx = (event.clientX - resizeRef.current.startX) / scale;
-            const dy = (event.clientY - resizeRef.current.startY) / scale;
-            const minWidth = 220;
-            const minHeight = 160;
-            const startRight = resizeRef.current.startLeft + resizeRef.current.startWidth;
-            const startBottom = resizeRef.current.startTop + resizeRef.current.startHeight;
-            const fromLeft = resizeRef.current.corner.includes("left");
-            const fromTop = resizeRef.current.corner.includes("top");
-            const rawWidth = Math.max(minWidth, resizeRef.current.startWidth + (fromLeft ? -dx : dx));
-            const rawHeight = Math.max(minHeight, resizeRef.current.startHeight + (fromTop ? -dy : dy));
-            let width = rawWidth;
-            let height = rawHeight;
-            if (resizeRef.current.keepRatio) {
-                const ratio = resizeRef.current.ratio;
-                if (Math.abs(dx) >= Math.abs(dy)) {
-                    height = width / ratio;
-                } else {
-                    width = height * ratio;
-                }
-                if (height < minHeight) {
-                    height = minHeight;
-                    width = height * ratio;
-                }
-                if (width < minWidth) {
-                    width = minWidth;
-                    height = width / ratio;
-                }
-            }
+    const handleMouseLeave = useCallback(() => {
+        setHovered(false);
+        onHoverEnd(data.id);
+    }, [data.id, onHoverEnd]);
 
-            onResize(data.id, width, height, {
-                x: fromLeft ? startRight - width : resizeRef.current.startLeft,
-                y: fromTop ? startBottom - height : resizeRef.current.startTop,
-            });
-        },
-        [data.id, onResize, scale],
-    );
-
-    const handleResizeUp = useCallback(() => {
-        resizeRef.current.isResizing = false;
-        window.removeEventListener("mousemove", handleResizeMove);
-        window.removeEventListener("mouseup", handleResizeUp);
-    }, [handleResizeMove]);
-
-    const handleResizeMouseDown = (event: React.MouseEvent, corner: ResizeCorner) => {
-        event.stopPropagation();
+    const handleMouseDownCapture = useCallback((event: React.MouseEvent) => {
+        if (!referenceSelectionState) return;
         event.preventDefault();
-        resizeRef.current = {
-            isResizing: true,
-            corner,
-            startX: event.clientX,
-            startY: event.clientY,
-            startLeft: data.position.x,
-            startTop: data.position.y,
-            startWidth: data.width,
-            startHeight: data.height,
-            keepRatio: (isCanvasImageNodeType(data.type) && !data.metadata?.freeResize) || data.type === CanvasNodeType.Video,
-            ratio: (data.metadata?.naturalWidth || data.width) / (data.metadata?.naturalHeight || data.height || 1),
-        };
-        window.addEventListener("mousemove", handleResizeMove);
-        window.addEventListener("mouseup", handleResizeUp);
-    };
+        event.stopPropagation();
+        if (event.button === 0 && referenceSelectionState === "available") onSelectReference?.(data.id);
+    }, [data.id, onSelectReference, referenceSelectionState]);
 
-    useEffect(() => {
-        return () => {
-            window.removeEventListener("mousemove", handleResizeMove);
-            window.removeEventListener("mouseup", handleResizeUp);
-        };
-    }, [handleResizeMove, handleResizeUp]);
+    const handlePointerDown = useCallback((event: React.PointerEvent) => {
+        onMouseDown(event, data.id);
+    }, [data.id, onMouseDown]);
+
+    const handleContextMenu = useCallback((event: React.MouseEvent) => {
+        if (referenceSelectionState) event.preventDefault();
+        else onContextMenu(event, data.id);
+    }, [data.id, onContextMenu, referenceSelectionState]);
+
+    const handleEditTitle = useCallback(() => {
+        if (readOnly) return;
+        setIsEditingTitle(true);
+    }, [readOnly]);
+
+    const handleCancelTitle = useCallback(() => {
+        setTitleDraft(data.title || "");
+        setIsEditingTitle(false);
+    }, [data.title]);
+
+    const handleStopEditing = useCallback(() => setIsEditingContent(false), []);
+    const handleToggleBatch = useCallback(() => onToggleBatch?.(data.id), [data.id, onToggleBatch]);
+    const handleSetBatchPrimary = useCallback(() => onSetBatchPrimary?.(data), [data, onSetBatchPrimary]);
+    const handleOpenMediaVersions = useCallback(() => onOpenMediaVersions?.(data), [data, onOpenMediaVersions]);
+    const handleOpenTextEditorClick = useCallback((event: React.MouseEvent) => {
+        event.stopPropagation();
+        onOpenTextEditor?.(data);
+    }, [data, onOpenTextEditor]);
+    const handleConnectTargetStart = useCallback((event: React.PointerEvent) => onConnectStart(event, data.id, "target"), [data.id, onConnectStart]);
+    const handleConnectSourceStart = useCallback((event: React.PointerEvent) => onConnectStart(event, data.id, "source"), [data.id, onConnectStart]);
+
+    const handleShellDoubleClick = useCallback((event: React.MouseEvent) => {
+        if (referenceSelectionState) {
+            event.preventDefault();
+            event.stopPropagation();
+            return;
+        }
+        if (isBatchRoot) {
+            event.stopPropagation();
+            onToggleBatch?.(data.id);
+            return;
+        }
+        if ((isCanvasImageNodeType(data.type) && hasImageContent) || (data.type === CanvasNodeType.Video && hasVideoContent)) {
+            event.preventDefault();
+            event.stopPropagation();
+            if (data.type === CanvasNodeType.Video && event.target instanceof HTMLVideoElement) event.target.pause();
+            onViewImage?.(data);
+            return;
+        }
+        if (readOnly || data.type !== CanvasNodeType.Text) return;
+        event.stopPropagation();
+        setIsEditingContent(true);
+    }, [data, hasImageContent, hasVideoContent, isBatchRoot, onToggleBatch, onViewImage, readOnly, referenceSelectionState]);
+
+    const panelPortal = panelContainer && panelVisible && renderPanel
+        ? createPortal(
+            <div
+                ref={panelWrapperRef}
+                data-canvas-node-panel
+                data-canvas-no-zoom
+                data-canvas-wheel-scroll
+                className="absolute"
+                style={{
+                    left: 0,
+                    top: 0,
+                    overflowY: "auto",
+                    zIndex: panelOverlayLayer.zIndex,
+                }}
+                onPointerDownCapture={panelOverlayLayer.activate}
+                onFocusCapture={panelOverlayLayer.activate}
+                onPointerDown={stopEventPropagation}
+                onMouseDown={stopEventPropagation}
+                onWheel={stopEventPropagation}
+            >
+                {renderPanel(data)}
+            </div>,
+            panelContainer,
+        )
+        : null;
 
     if (effectiveRenderLOD !== "full") {
         return (
             <div
+                ref={nodeRef}
                 data-node-id={data.id}
                 data-node-lod={effectiveRenderLOD}
+                data-agent-entrance={entranceDelay !== null ? "true" : undefined}
                 data-node-state={nodeState}
                 data-state={dataState}
                 aria-readonly={readOnly || undefined}
-                className="node-element absolute overflow-hidden rounded-2xl"
-                style={{ transform: `translate(${data.position.x}px, ${data.position.y}px)`, width: data.width, height: data.height, background: hasMediaContent ? "transparent" : theme.node.fill, color: theme.node.text, boxShadow: highlightShadow }}
-                onMouseEnter={() => {
-                    setHovered(true);
-                    onHoverStart(data.id);
-                }}
-                onMouseLeave={() => {
-                    setHovered(false);
-                    onHoverEnd(data.id);
-                }}
-                onMouseDownCapture={(event) => {
-                    // 低细节壳层同样支持“添加参考”点选，避免缩小时无法选参考节点。
-                    if (!referenceSelectionState) return;
-                    event.preventDefault();
-                    event.stopPropagation();
-                    if (event.button === 0 && referenceSelectionState === "available") onSelectReference?.(data.id);
-                }}
-                onMouseDown={(event) => onMouseDown(event, data.id)}
-                onContextMenu={(event) => {
-                    if (referenceSelectionState) event.preventDefault();
-                    else onContextMenu(event, data.id);
-                }}
+                className="node-element node-frame absolute overflow-hidden rounded-2xl"
+                style={{ transform: `translate(${data.position.x}px, ${data.position.y}px)`, width: data.width, height: data.height, background: hasMediaContent ? "transparent" : theme.node.fill, color: theme.node.text, boxShadow: highlightShadow, ...(entranceDelay !== null ? ({ "--agent-entrance-delay": `${entranceDelay}ms` } as React.CSSProperties) : {}) }}
+                onMouseEnter={handleMouseEnter}
+                onMouseLeave={handleMouseLeave}
+                onMouseDownCapture={handleMouseDownCapture}
+                onPointerDown={handlePointerDown}
+                onContextMenu={handleContextMenu}
             >
-                <CanvasNodeLodContent node={data} theme={theme} scale={scale} now={now} />
-                {!readOnly && !referenceSelectionState && hasMediaVersionHistory(data) && onOpenMediaVersions ? <MediaVersionBadge node={data} theme={theme} onOpen={() => onOpenMediaVersions(data)} /> : null}
+                <div ref={shellRef} data-connection-tilt={connectionTilt ? "true" : undefined} className="canvas-node-shell relative h-full w-full rounded-2xl">
+                    <CanvasNodeLodContent node={data} theme={theme} scale={scale} now={now} />
+                    {!readOnly && !referenceSelectionState && hasMediaVersionHistory(data) && onOpenMediaVersions ? <MediaVersionBadge node={data} theme={theme} onOpen={handleOpenMediaVersions} /> : null}
+                </div>
             </div>
         );
     }
 
     return (
         <div
+            ref={nodeRef}
             data-node-id={data.id}
-            className={`node-element absolute flex select-none flex-col transition-shadow duration-200 ${isGroup ? "z-[5]" : isSelected ? "z-50" : "z-10"} ${referenceSelectionState === "available" ? "cursor-pointer" : referenceSelectionState ? "cursor-not-allowed" : ""}`}
+            data-agent-entrance={entranceDelay !== null ? "true" : undefined}
+            className={`node-element absolute flex select-none flex-col ${isGroup ? "z-[5]" : isSelected ? "z-50" : "z-10"} ${referenceSelectionState === "available" ? "cursor-pointer" : referenceSelectionState ? "cursor-not-allowed" : ""}`}
             style={{
                 transform: `translate(${data.position.x}px, ${data.position.y}px)`,
                 width: data.width,
                 height: data.height,
-                transition: "box-shadow 200ms ease",
                 contain: "layout style",
+                ...(entranceDelay !== null ? ({ "--agent-entrance-delay": `${entranceDelay}ms` } as React.CSSProperties) : {}),
             }}
-            onMouseEnter={() => {
-                setHovered(true);
-                onHoverStart(data.id);
-            }}
-            onMouseLeave={() => {
-                setHovered(false);
-                onHoverEnd(data.id);
-            }}
-            onMouseDownCapture={(event) => {
-                if (!referenceSelectionState) return;
-                event.preventDefault();
-                event.stopPropagation();
-                if (event.button === 0 && referenceSelectionState === "available") onSelectReference?.(data.id);
-            }}
-            onContextMenu={(event) => {
-                if (referenceSelectionState) event.preventDefault();
-                else onContextMenu(event, data.id);
-            }}
+            onMouseEnter={handleMouseEnter}
+            onMouseLeave={handleMouseLeave}
+            onMouseDownCapture={handleMouseDownCapture}
+            onContextMenu={handleContextMenu}
         >
             {showChrome && !referenceSelectionState ? (
                 <NodeExternalHeader
                     node={data}
                     scale={scale}
                     dimensionLabel={headerDimensionLabel}
+                    uploadStatusLabel={headerUploadStatusLabel}
+                    mediaStorageMeta={headerStorageMeta}
                     active={isSelected || isFocusRelated}
                     editing={isEditingTitle}
                     draft={titleDraft}
                     titleInputRef={titleInputRef}
                     theme={theme}
                     onDraftChange={setTitleDraft}
-                    onEdit={() => {
-                        if (readOnly) return;
-                        textLease.input();
-                        setIsEditingTitle(true);
-                    }}
+                    onEdit={handleEditTitle}
                     onCommit={finishTitleEditing}
-                    onCancel={() => {
-                        setTitleDraft(data.title || "");
-                        setIsEditingTitle(false);
-                    }}
+                    onCancel={handleCancelTitle}
                 />
             ) : null}
             <div
+                ref={shellRef}
                 data-node-state={nodeState}
                 data-state={dataState}
-                className={`relative h-full w-full overflow-visible ${isGroup ? "rounded-lg border" : hasImageContent || hasVideoContent ? "rounded-2xl border-0" : "rounded-2xl border-2"}`}
+                data-connection-tilt={connectionTilt ? "true" : undefined}
+                className={`node-frame canvas-node-shell relative h-full w-full overflow-visible ${isGroup ? "rounded-lg" : "rounded-2xl"}`}
                 style={{
                     background: isGroup ? theme.node.panel : hasImageContent || hasVideoContent ? "transparent" : theme.node.fill,
-                    borderColor: isGroupDropTarget || isConnectionTarget || isRelated ? theme.node.activeStroke : isGroup || !(hasImageContent || hasVideoContent) ? theme.node.stroke : "transparent",
-                    boxShadow: isGroupDropTarget ? `0 0 0 2px ${theme.node.activeStroke}` : highlightShadow,
+                    boxShadow: highlightShadow,
                 }}
-                onMouseDown={(event) => onMouseDown(event, data.id)}
-                onDoubleClick={(event) => {
-                    if (referenceSelectionState) {
-                        event.preventDefault();
-                        event.stopPropagation();
-                        return;
-                    }
-                    if (isBatchRoot) {
-                        event.stopPropagation();
-                        onToggleBatch?.(data.id);
-                        return;
-                    }
-                    if ((isCanvasImageNodeType(data.type) && hasImageContent) || (data.type === CanvasNodeType.Video && hasVideoContent)) {
-                        event.preventDefault();
-                        event.stopPropagation();
-                        if (data.type === CanvasNodeType.Video && event.target instanceof HTMLVideoElement) event.target.pause();
-                        onViewImage?.(data);
-                        return;
-                    }
-                    if (readOnly || data.type !== CanvasNodeType.Text) return;
-                    event.stopPropagation();
-                    textLease.input();
-                    setIsEditingContent(true);
-                }}
+                onPointerDown={handlePointerDown}
+                onDoubleClick={handleShellDoubleClick}
             >
                 <div
                     className={`relative flex h-full w-full items-center justify-center rounded-[inherit] ${isBatchRoot ? "overflow-visible" : "overflow-hidden"}`}
@@ -406,20 +450,35 @@ export const CanvasNode = React.memo(function CanvasNode({
                             mentionReferences={mentionReferences}
                             onResize={onResize}
                             onContentChange={onContentChange}
-                            onStopEditing={() => setIsEditingContent(false)}
+                            onStopEditing={handleStopEditing}
                             onRetry={onRetry}
                             onUpload={onUpload}
                             onConvertDraft={referenceSelectionState ? undefined : onConvertDraft}
                             isConvertingDraft={isConvertingDraft}
                             onViewImage={onViewImage}
-                            onToggleBatch={() => onToggleBatch?.(data.id)}
-                            onSetBatchPrimary={() => onSetBatchPrimary?.(data)}
-                            onMoveStart={(event) => onMouseDown(event, data.id)}
+                            onToggleBatch={handleToggleBatch}
+                            onSetBatchPrimary={handleSetBatchPrimary}
+                            onMoveStart={handlePointerDown}
                         />
                     ) : null}
                 </div>
 
                 {!isGroup && !hasMediaContent ? <div className="pointer-events-none absolute inset-x-0 bottom-0 h-12" style={{ background: `linear-gradient(to top, ${theme.canvas.background}66, transparent)` }} /> : null}
+
+                {showChrome && data.type === CanvasNodeType.Text && data.metadata?.workflowKind !== "character" && !referenceSelectionState && isSelected && onOpenTextEditor ? (
+                    <button
+                        type="button"
+                        className="absolute bottom-3 left-1/2 z-[60] inline-flex h-8 -translate-x-1/2 items-center gap-1.5 rounded-full border px-3 text-xs font-medium shadow-lg backdrop-blur-xl transition hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2"
+                        style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text, outlineColor: theme.node.activeStroke }}
+                        onMouseDown={stopEventPropagation}
+                        onPointerDown={stopEventPropagation}
+                        onClick={handleOpenTextEditorClick}
+                        aria-label="放大编辑文本"
+                    >
+                        <Maximize2 className="size-3.5" />
+                        放大编辑
+                    </button>
+                ) : null}
 
                 {referenceSelectionState && (referenceSelectionState !== "available" || hovered) ? (
                     <div className="pointer-events-none absolute inset-0 z-[60] grid place-items-center rounded-[inherit]" style={{ background: `color-mix(in srgb, ${theme.canvas.background} ${referenceSelectionState === "target" ? 78 : referenceSelectionState === "disabled" ? 60 : 34}%, transparent)` }}>
@@ -427,27 +486,26 @@ export const CanvasNode = React.memo(function CanvasNode({
                     </div>
                 ) : null}
 
-                {!readOnly && !referenceSelectionState ? <ResizeHandle corner="top-left" onMouseDown={handleResizeMouseDown} /> : null}
-                {!readOnly && !referenceSelectionState ? <ResizeHandle corner="top-right" onMouseDown={handleResizeMouseDown} /> : null}
-                {!readOnly && !referenceSelectionState ? <ResizeHandle corner="bottom-left" onMouseDown={handleResizeMouseDown} /> : null}
-                {!readOnly && !referenceSelectionState ? <ResizeHandle corner="bottom-right" onMouseDown={handleResizeMouseDown} /> : null}
-                {hasMediaVersionHistory(data) && onOpenMediaVersions && !referenceSelectionState ? <MediaVersionBadge node={data} theme={theme} onOpen={() => onOpenMediaVersions(data)} /> : null}
+                {!readOnly && !referenceSelectionState ? <ResizeHandle corner="top-left" onPointerDown={handleResizePointerDown} /> : null}
+                {!readOnly && !referenceSelectionState ? <ResizeHandle corner="top-right" onPointerDown={handleResizePointerDown} /> : null}
+                {!readOnly && !referenceSelectionState ? <ResizeHandle corner="bottom-left" onPointerDown={handleResizePointerDown} /> : null}
+                {!readOnly && !referenceSelectionState ? <ResizeHandle corner="bottom-right" onPointerDown={handleResizePointerDown} /> : null}
+                {hasMediaVersionHistory(data) && onOpenMediaVersions && !referenceSelectionState ? <MediaVersionBadge node={data} theme={theme} onOpen={handleOpenMediaVersions} /> : null}
+                {hasMediaContent && !referenceSelectionState && !data.metadata?.fileUpload && !hasImageContent && !hasVideoContent ? (
+                    <div className="pointer-events-none absolute right-3 top-3 z-[60] max-w-[min(calc(100%-24px),200px)]">
+                        <MediaInfoBadge node={data} theme={theme} />
+                    </div>
+                ) : null}
             </div>
-
-            {hasMediaContent && !referenceSelectionState ? (
-                <div className="pointer-events-none absolute right-3 top-[-30px] z-[65] max-w-[min(calc(100%+24px),280px)] text-right">
-                    <MediaInfoBadge node={data} theme={theme} />
-                </div>
-            ) : null}
 
             {!readOnly && !referenceSelectionState && !isGroup ? (
                 <>
-                    <ConnectionHandleDot side="left" visible={hovered || isSelected || isConnecting} onMouseDown={(event) => onConnectStart(event, data.id, "target")} />
-                    <ConnectionHandleDot side="right" visible={data.type !== CanvasNodeType.Config && (hovered || isSelected || isConnecting)} onMouseDown={(event) => onConnectStart(event, data.id, "source")} />
+                    <ConnectionHandleDot side="left" visible={hovered || isSelected || isConnecting} onPointerDown={handleConnectTargetStart} />
+                    <ConnectionHandleDot side="right" visible={data.type !== CanvasNodeType.Config && (hovered || isSelected || isConnecting)} onPointerDown={handleConnectSourceStart} />
                 </>
             ) : null}
 
-            {!referenceSelectionState && showPanel && !isGroup && renderPanel ? <div className={"absolute left-1/2 top-full z-[70] max-w-[calc(100vw-24px)] -translate-x-1/2 pt-4 " + (isCanvasImageNodeType(data.type) || data.type === CanvasNodeType.Video || data.type === CanvasNodeType.Audio ? "w-[682px]" : "w-[500px]")} style={{ transform: "scale(var(--canvas-inverse-scale))", transformOrigin: "top center" }}>{renderPanel(data)}</div> : null}
+            {panelPortal}
         </div>
     );
 });

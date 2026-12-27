@@ -1,11 +1,9 @@
-"use client";
-
 import type { Dispatch, MutableRefObject, SetStateAction } from "react";
 
 import type { AiConfig } from "@/shared/lib/model-config-pure";
 import type { WorkflowCatalog, WorkflowCatalogScope } from "@/shared/lib/workflow-catalog";
-import type { CreativeWorkflow, SeriesPromptDraft, WorkflowMode, WorkflowVariableType } from "@/shared/lib/workflow-model";
-import type { WorkflowExternalTaskFailure, WorkflowExternalTaskStart, WorkflowExternalTaskSuccess, WorkflowRunResult, WorkflowTask } from "@/shared/lib/workflow-workspace";
+import type { CreativeWorkflow, SeriesPromptDraft, WorkflowMode, WorkflowVariableType } from "@/features/workflows/lib/workflow-model";
+import type { WorkflowExternalTaskFailure, WorkflowExternalTaskStart, WorkflowExternalTaskSuccess, WorkflowRunResult, WorkflowTask } from "@/features/workflows/lib/workflow-workspace";
 import type { ReferenceImage } from "@/shared/types/image";
 
 /** 工作流工作区操作 Hook 共享的页面状态上下文（只读字段 + setter/ref）。 */

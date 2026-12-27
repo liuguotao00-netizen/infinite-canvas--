@@ -1,4 +1,5 @@
 
+import { generationFailure } from "../generation/domain/batch";
 import { nanoid } from "nanoid";
 
 import { createCanvasImageTask } from "@/shared/runtime-bridge";
@@ -13,7 +14,7 @@ import {
     submitCanvasWorkflowTask,
     workflowImageTask,
 } from "./canvas-generation-task-sync";
-import type { CanvasGenerationHost, CanvasGenerationRun } from "./use-canvas-generation-executor";
+import type { CanvasGenerationHost, CanvasGenerationRun } from "./canvas-generation-executor-types";
 import { CanvasNodeType, type CanvasNodeData } from "@/shared/types/canvas";
 import { generationFromConfig } from "@/shared/lib/asset-generation";
 import { generationResultReferenceConnections } from "./utils/canvas-resource-references";
@@ -138,7 +139,7 @@ export async function executePanoramaGeneration(host: CanvasGenerationHost, run:
                 const root = prev.find((item) => item.id === rootId);
                 return prev.map((item) => {
                     if (item.id !== targetId && item.id !== rootId) return item;
-                    if (item.id === rootId && (targetId === rootId || !root?.metadata?.primaryImageId)) {
+                    if (item.id === rootId && (targetId === rootId || (!workflowRun && root?.metadata?.primaryImageId === targetId && root.metadata.taskId === targetTaskIds[targetId]))) {
                         return { ...item, metadata: { ...item.metadata, status: NODE_STATUS_LOADING, taskId: task.id, primaryImageId: targetId, startedAt: parseCanvasTaskTime(task.startedAt ?? task.createdAt) || generationStartedAt, progress: task.progress || 0, errorDetails: undefined } };
                     }
                     if (item.id === targetId) {
@@ -153,7 +154,7 @@ export async function executePanoramaGeneration(host: CanvasGenerationHost, run:
             const errorDetails = error instanceof Error ? error.message : "全景图生成失败";
             host.setNodes((prev) => workflowRun
                 ? applyCanvasImageTaskUpdate(prev, targetId, { id: targetTaskIds[targetId], source: "workflow", status: "failed", error: { message: errorDetails } }, generationStartedAt, { width: panoramaNodeConfig.width, height: panoramaNodeConfig.height })
-                : prev.map((item) => (item.id === targetId ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_ERROR, errorDetails } } : item)));
+                : prev.map((item) => (item.id === targetId ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_ERROR, errorDetails, generationFailure: generationFailure(error, effectivePrompt) } } : item)));
             return false;
         }
     }));

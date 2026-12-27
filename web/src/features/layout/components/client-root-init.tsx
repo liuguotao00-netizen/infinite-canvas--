@@ -1,12 +1,10 @@
-"use client";
-
 import type { ReactNode } from "react";
 import { useEffect } from "react";
 import { App } from "antd";
 
 import { bootstrapAuthSession, retryBootstrapAuthSession } from "@/shared/auth/auth-session";
 import { STORAGE_SYNC_FAILED_EVENT } from "@/shared/media/image-storage";
-import { ACCOUNT_LOCAL_EXPORT_EVENT, ASSET_DOCUMENT_RECOVERY_EVENT, CANVAS_DOCUMENT_RECOVERY_EVENT, STORAGE_PERSISTENCE_FAILED_EVENT } from "@/shared/lib/storage-events";
+import { ACCOUNT_LOCAL_EXPORT_EVENT, ASSET_DOCUMENT_RECOVERY_EVENT, CANVAS_DOCUMENT_RECOVERY_EVENT, CANVAS_RECOVERY_BACKUP_EVENT, STORAGE_PERSISTENCE_FAILED_EVENT } from "@/shared/lib/storage-events";
 import { useConfigStore } from "@/shared/stores/use-config-store";
 import { useUserStore } from "@/shared/stores/use-user-store";
 import { usePluginStore } from "@/shared/stores/use-plugin-store";
@@ -26,6 +24,9 @@ export function ClientRootInit({ children }: { children: ReactNode }) {
         };
         const onCanvasRecovery = () => {
             message.warning({ key: CANVAS_DOCUMENT_RECOVERY_EVENT, content: "检测到本地画布数据异常，已保留恢复备份；当前展示可恢复内容" });
+        };
+        const onCanvasRecoveryBackup = () => {
+            message.warning({ key: CANVAS_RECOVERY_BACKUP_EVENT, content: "已保留画布恢复副本，可在画布列表导出或另存为新画布" });
         };
         const onAssetRecovery = () => {
             message.warning({ key: ASSET_DOCUMENT_RECOVERY_EVENT, content: "检测到本地素材数据异常，已保留恢复备份" });
@@ -48,24 +49,29 @@ export function ClientRootInit({ children }: { children: ReactNode }) {
         };
         window.addEventListener(STORAGE_SYNC_FAILED_EVENT, onSyncFailed);
         window.addEventListener(CANVAS_DOCUMENT_RECOVERY_EVENT, onCanvasRecovery);
+        window.addEventListener(CANVAS_RECOVERY_BACKUP_EVENT, onCanvasRecoveryBackup);
         window.addEventListener(ASSET_DOCUMENT_RECOVERY_EVENT, onAssetRecovery);
         window.addEventListener(STORAGE_PERSISTENCE_FAILED_EVENT, onPersistenceFailed);
         return () => {
             window.removeEventListener(STORAGE_SYNC_FAILED_EVENT, onSyncFailed);
             window.removeEventListener(CANVAS_DOCUMENT_RECOVERY_EVENT, onCanvasRecovery);
+            window.removeEventListener(CANVAS_RECOVERY_BACKUP_EVENT, onCanvasRecoveryBackup);
             window.removeEventListener(ASSET_DOCUMENT_RECOVERY_EVENT, onAssetRecovery);
             window.removeEventListener(STORAGE_PERSISTENCE_FAILED_EVENT, onPersistenceFailed);
         };
     }, [message, modal]);
 
     useEffect(() => {
-        // 初始化顺序：先确定会话（含 refresh 结果），再加载公开设置与模型目录；
-        // 旧请求/失败不会覆盖新配置（store 内部按请求序号守卫）。
+        // 首屏并行优化：公开配置（首页 Banner、登录配置、存储配置）无需等待会话引导，立即拉取以消除首屏空白；
+        // 会话引导确认已登录用户后，再补拉该用户组可见的模型目录（由 store 内请求序号防竞态覆盖）。
         let canceled = false;
+        void useConfigStore.getState().loadPublicSettings();
         void (async () => {
             await bootstrapAuthSession();
             if (canceled) return;
-            await useConfigStore.getState().loadPublicSettings();
+            if (useUserStore.getState().user?.id) {
+                await useConfigStore.getState().loadPublicSettings();
+            }
         })();
         const onOnline = () => {
             if (useUserStore.getState().status !== "offlineError") return;

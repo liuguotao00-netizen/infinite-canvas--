@@ -1,5 +1,3 @@
-"use client";
-
 import { type CSSProperties, type ReactNode } from "react";
 import { BookOpen, Folder, Layers3, type LucideIcon } from "lucide-react";
 import { Tooltip } from "antd";
@@ -30,7 +28,7 @@ export function CanvasFloatingNav({ activeTab, panelOpen, onSelectTab }: CanvasF
     const activeStyle = canvasDockActiveStyle(colorTheme);
 
     return (
-        <div className="pointer-events-none absolute inset-y-0 left-0 z-[70] flex items-center pl-4" data-canvas-no-zoom>
+        <div data-canvas-floating-nav className="pointer-events-none absolute inset-y-0 left-0 z-[70] flex items-center pl-4" data-canvas-no-zoom>
             <nav
                 className={`pointer-events-auto relative flex w-10 flex-col items-center gap-0.5 ${CANVAS_FLOATING_DOCK_SHELL_CLASS}`}
                 style={shellStyle}

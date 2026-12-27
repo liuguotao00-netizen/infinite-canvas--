@@ -1,11 +1,11 @@
-import pRetry, { AbortError as PRetryAbortError } from "p-retry";
 import { assign, createActor, setup } from "xstate";
 
-import type { AssetStatePort, CanvasStatePort } from "@/shared/types/state-ports";
+import { classifyGenerationRuntimeStatus, type GenerationRuntimeStatus } from "@/shared/lib/generation-task-status";
 import { getActiveUserScope } from "@/shared/lib/user-scope";
+import type { AssetStatePort, CanvasStatePort } from "@/shared/types/state-ports";
 
 /**
- * 唯一生成任务运行时（shared 层，禁止 import 任何 feature）：
+ * 唯一生成任务运行时（shared 层，禁止 import 任何 feature 或任务 API）：
  * - 使用 xstate v5 状态机定义 loading / success / error / stopped 四态；
  * - 所有画布/工作台生成执行器通过端口注入（CanvasStatePort / AssetStatePort + 任务轮询端口）接入；
  * - 版本登记：每次 begin/rotate 递增版本，旧轮询结果因版本过期被丢弃；
@@ -13,8 +13,6 @@ import { getActiveUserScope } from "@/shared/lib/user-scope";
  * - 取消：stop/cancel 中止当前轮询控制器并递增版本，旧请求返回不会覆盖新状态；
  * - 幂等：同一 effectKey 的落盘副作用只执行一次。
  */
-type GenerationRuntimeStatus = "loading" | "success" | "error" | "stopped";
-
 type GenerationRuntimeEntry = {
     key: string;
     taskId?: string;
@@ -68,66 +66,6 @@ type GenerationRuntimeCompleteInput<TResult> = {
     signal?: AbortSignal;
 };
 
-const COMPLETED_STATUSES = ["completed", "complete", "done", "succeeded", "success"];
-const FAILED_STATUSES = ["failed", "fail", "error"];
-const STOPPED_STATUSES = ["stopped", "stopping", "cancelled", "canceled"];
-
-export function generationTaskCompletedStatus(status?: string) {
-    return COMPLETED_STATUSES.includes((status || "").toLowerCase());
-}
-
-/** 只有明确失败才是 failed；cancelled/stopped 归为 stopped，不再被当作失败写错误节点。 */
-export function generationTaskFailedStatus(status?: string) {
-    return FAILED_STATUSES.includes((status || "").toLowerCase());
-}
-
-export function generationTaskStoppedStatus(status?: string) {
-    return STOPPED_STATUSES.includes((status || "").toLowerCase());
-}
-
-/** 非终态（含 queued/running/pending/processing 等未知进行中状态）统一视为 loading。 */
-function generationTaskActiveStatus(status?: string) {
-    return !generationTaskCompletedStatus(status) && !generationTaskFailedStatus(status) && !generationTaskStoppedStatus(status);
-}
-
-export function generationTaskTerminalStatus(status?: string) {
-    return !generationTaskActiveStatus(status);
-}
-
-// （active/terminal helper 定义在下方，保证顺序无关）
-
-
-/** 服务端任务状态统一归约为四态；未知/进行中状态一律视为 loading。 */
-export function classifyGenerationRuntimeStatus(status?: string): GenerationRuntimeStatus {
-    const normalized = (status || "").toLowerCase();
-    if (COMPLETED_STATUSES.includes(normalized)) return "success";
-    if (STOPPED_STATUSES.includes(normalized)) return "stopped";
-    if (FAILED_STATUSES.includes(normalized)) return "error";
-    return "loading";
-}
-
-/** 工作台日志的中文展示状态统一映射到 runtime 四态，避免各页面各自维护状态集合。 */
-export function workbenchLogRuntimeStatus(status?: string): GenerationRuntimeStatus {
-    if (status === "成功") return "success";
-    if (status === "失败") return "error";
-    if (status === "停止中" || status === "已停止") return "stopped";
-    return "loading";
-}
-
-/** 工作台日志是否仍处于进行中（等待轮询）状态。 */
-export function workbenchLogStoppedStatus(status?: string) {
-    return status === "停止中" || status === "已停止";
-}
-
-/** 仍可轮询拉取终态的等待中日志（不含停止中）。 */
-export function workbenchLogPollableStatus(status?: string) {
-    return status === "生成中";
-}
-
-export function workbenchLogStoppingStatus(status?: string) {
-    return status === "停止中";
-}
-
 type RuntimeContext = {
     key: string;
     taskId?: string;
@@ -145,13 +83,11 @@ type RuntimeEvent =
     | { type: "ERROR"; version: number; taskId?: string; error?: string; updatedAt: string }
     | { type: "STOP"; version: number; updatedAt: string };
 
-type RuntimeInput = RuntimeContext;
-
 const generationMachine = setup({
     types: {
         context: {} as RuntimeContext,
         events: {} as RuntimeEvent,
-        input: {} as RuntimeInput,
+        input: {} as RuntimeContext,
     },
     guards: {
         /** 只有当前版本的事件才能推进状态机，过期版本（旧轮询/旧任务）一律丢弃。 */
@@ -463,10 +399,6 @@ export function createGenerationRuntime(
     }
 
     /**
-     * 单次轮询执行器：登记版本 → 通过注入的任务端口轮询 → 过期版本丢弃 → 落盘 ACK → 终态结算。
-     * 画布/工作台所有执行器共用此流程，不再各自维护状态布尔与版本比较。
-     */
-    /**
      * 统一终态结算入口：提交返回或轮询拿到终态后，由运行时统一做版本校验 → 落盘副作用 → ACK 成功锁定 / 失败结算。
      * 画布与工作台共用此入口，适配器只提供端口回调。
      */
@@ -477,7 +409,7 @@ export function createGenerationRuntime(
         const status = classifyGenerationRuntimeStatus(rawStatus);
         if (status === "loading") {
             // 非终态轮询也交给调用方写回实时状态（如画布节点进度），但不做 ACK/终态结算。
-            await input.apply?.(input.result, entry, input.signal);
+            await input.apply?.(input.result, get(input.key) ?? entry, input.signal);
             return { status: "loading", result: input.result };
         }
         if (status === "success") {
@@ -565,63 +497,4 @@ function extractResultError(result: unknown): string | undefined {
         return (raw as { message: string }).message;
     }
     return typeof record.message === "string" ? record.message : undefined;
-}
-
-const PENDING_TASK_SENTINEL = "__generation_task_pending__";
-
-type TaskPollingOptions<TResult> = {
-    taskId: string;
-    fetchTask: (taskId: string, signal: AbortSignal) => Promise<TResult>;
-    status: (result: TResult) => string | undefined;
-    isTerminal?: (status: string | undefined) => boolean;
-    signal?: AbortSignal;
-    attempts?: number;
-    intervalMs?: number;
-    timeoutMs?: number;
-};
-
-/**
- * 共享任务轮询循环（p-retry 固定间隔，AbortSignal 立即取消，终态直接返回）：
- * 统一替代各 API/页面自持的轮询循环，超时/明确错误返回可识别错误而不是吞错返回 created。
- */
-export async function pollTaskUntilTerminal<TResult>(options: TaskPollingOptions<TResult>): Promise<TResult> {
-    const attempts = Math.max(1, options.attempts ?? 120);
-    const intervalMs = Math.max(0, options.intervalMs ?? 2000);
-    const timeoutMs = options.timeoutMs ?? attempts * intervalMs + 10_000;
-    const isTerminal = options.isTerminal ?? ((status?: string) => generationTaskTerminalStatus(status));
-    const sourceSignal = options.signal;
-    const timeoutController = new AbortController();
-    const timer = setTimeout(() => timeoutController.abort(), timeoutMs);
-    const mergedSignal = sourceSignal ? AbortSignal.any([sourceSignal, timeoutController.signal]) : timeoutController.signal;
-    try {
-        return await pRetry(
-            async () => {
-                if (sourceSignal?.aborted) throw new PRetryAbortError(new DOMException("Aborted", "AbortError"));
-                const current = await options.fetchTask(options.taskId, mergedSignal);
-                if (isTerminal(options.status(current))) return current;
-                throw new Error(PENDING_TASK_SENTINEL);
-            },
-            {
-                retries: Math.max(0, attempts - 1),
-                minTimeout: intervalMs,
-                maxTimeout: intervalMs,
-                factor: 1,
-                signal: mergedSignal,
-                shouldRetry: ({ error }) => {
-                    if (sourceSignal?.aborted) return false;
-                    if (error.message === PENDING_TASK_SENTINEL) return true;
-                    const status = Number((error as { status?: number }).status || 0);
-                    return status === 0 || status === 429 || status >= 500;
-                },
-            },
-        );
-    } catch (error) {
-        if (sourceSignal?.aborted || (error instanceof DOMException && error.name === "AbortError") || (error instanceof PRetryAbortError && (error.originalError as DOMException)?.name === "AbortError")) {
-            throw new DOMException("Aborted", "AbortError");
-        }
-        if (error instanceof Error && error.message === PENDING_TASK_SENTINEL) throw new Error("任务轮询超时，请稍后刷新任务状态");
-        throw error;
-    } finally {
-        clearTimeout(timer);
-    }
 }

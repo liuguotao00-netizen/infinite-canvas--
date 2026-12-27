@@ -1,5 +1,3 @@
-"use client";
-
 import { isDefinitiveAuthFailure, refreshCookieSession, registerSessionHandlers } from "@/shared/api/client";
 import { setAuthUserSnapshot } from "@/shared/auth/session-snapshot";
 import { fetchCurrentUser, type AuthUser } from "@/shared/api/auth";

@@ -5,7 +5,7 @@ import { App, ConfigProvider } from "antd";
 import zhCN from "antd/locale/zh_CN";
 
 import { ClientRootInit } from "@/features/layout/components/client-root-init";
-import { CanvasLiquidGlassFilter } from "@/shared/ui/canvas-liquid-glass-filter";
+import { CanvasLiquidGlassFilter } from "./canvas-liquid-glass-filter";
 import { getAntThemeConfig } from "@/shared/lib/app-theme";
 import { appQueryClient } from "@/shared/lib/query-client";
 import { useThemeStore } from "@/shared/stores/use-theme-store";

@@ -1,5 +1,3 @@
-"use client";
-
 import { useCallback, useEffect, useState } from "react";
 
 import { STORAGE_USAGE_REFRESH_EVENT } from "@/shared/lib/storage-usage-events";

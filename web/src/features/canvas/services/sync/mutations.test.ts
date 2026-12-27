@@ -1,45 +1,36 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-
-const applyRemoteCanvasOperations = vi.fn();
-vi.mock("@/shared/api/user-data", () => ({
-    applyRemoteCanvasOperations: (...args: unknown[]) => applyRemoteCanvasOperations(...args),
-}));
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiError } from "@/shared/api/client";
+import type { CanvasOperationsRequest, CanvasOperationsResult } from "@/shared/api/user-data";
 import { applyCanvasOperationsReplayingConcurrentWrites } from "./mutations";
 
-const request = { mutationId: "m1", operations: [] } as never;
+const request = { mutationId: "m1", baseRevision: 4, operations: [] } as CanvasOperationsRequest;
+const send = vi.fn<(projectId: string, request: CanvasOperationsRequest) => Promise<CanvasOperationsResult>>();
 
-describe("sync mutations 冲突重放（p-retry）", () => {
+describe("sync mutations 版本前置条件", () => {
     beforeEach(() => {
-        vi.useFakeTimers();
-        applyRemoteCanvasOperations.mockReset();
-    });
-    afterEach(() => {
-        vi.useRealTimers();
+        send.mockReset();
     });
 
-    it("canvas_revision_conflict 按退避重放直到成功", async () => {
-        applyRemoteCanvasOperations
-            .mockRejectedValueOnce(new ApiError("conflict", 409, "canvas_revision_conflict"))
-            .mockRejectedValueOnce(new ApiError("conflict", 409, "canvas_revision_conflict"))
-            .mockResolvedValue({ revision: 3, project: { id: "p1" } });
+    it("携带 baseRevision 提交且不盲目重放版本冲突", async () => {
+        const conflict = new ApiError("conflict", 409, "canvas_revision_conflict");
+        send.mockRejectedValueOnce(conflict);
         const assertSession = vi.fn();
 
-        const pending = applyCanvasOperationsReplayingConcurrentWrites("p1", request, assertSession);
-        await vi.advanceTimersByTimeAsync(250);
-        await vi.advanceTimersByTimeAsync(500);
-        const result = await pending;
-
-        expect(result).toMatchObject({ revision: 3 });
-        expect(applyRemoteCanvasOperations).toHaveBeenCalledTimes(3);
+        await expect(applyCanvasOperationsReplayingConcurrentWrites("p1", request, assertSession, send)).rejects.toBe(conflict);
+        expect(send).toHaveBeenCalledTimes(1);
+        expect(send).toHaveBeenCalledWith("p1", request);
         expect(assertSession).toHaveBeenCalled();
     });
 
-    it("非冲突错误不重试且透传原错误", async () => {
+    it("成功时直接返回服务端结果，非冲突错误透传", async () => {
+        send.mockResolvedValueOnce({ revision: 5, project: { id: "p1" } } as unknown as CanvasOperationsResult);
+        const result = await applyCanvasOperationsReplayingConcurrentWrites("p1", request, () => undefined, send);
+        expect(result).toMatchObject({ revision: 5 });
+
         const forbidden = new ApiError("无权访问", 403, "forbidden");
-        applyRemoteCanvasOperations.mockRejectedValueOnce(forbidden);
-        await expect(applyCanvasOperationsReplayingConcurrentWrites("p1", request, () => undefined)).rejects.toBe(forbidden);
-        expect(applyRemoteCanvasOperations).toHaveBeenCalledTimes(1);
+        send.mockRejectedValueOnce(forbidden);
+        await expect(applyCanvasOperationsReplayingConcurrentWrites("p1", request, () => undefined, send)).rejects.toBe(forbidden);
+        expect(send).toHaveBeenCalledTimes(2);
     });
 });

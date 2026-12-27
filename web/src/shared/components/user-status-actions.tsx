@@ -1,13 +1,12 @@
-"use client";
-
 import type { CSSProperties } from "react";
 import { Avatar, Tooltip } from "antd";
 import { Keyboard, Moon, Sun } from "lucide-react";
 import { Link } from "react-router";
 import { useEffect } from "react";
 
+import { getAuthUserDisplayName } from "@/shared/api/auth";
 import { CreditSymbol } from "@/shared/constant/credits";
-import { AnimatedThemeToggler } from "@/shared/ui/animated-theme-toggler";
+import { AnimatedThemeToggler } from "@/shared/components/ui/animated-theme-toggler";
 import { canvasThemes } from "@/shared/lib/canvas-theme";
 import { cn } from "@/shared/lib/utils";
 import { useAccountCenterStore } from "@/shared/stores/use-account-center-store";
@@ -26,7 +25,7 @@ export function UserStatusActions({ variant = "default", onOpenShortcuts }: User
     const openAccountCenter = useAccountCenterStore((state) => state.openAccountCenter);
     const setShortcutsHandler = useAccountCenterStore((state) => state.setShortcutsHandler);
     const canvasTheme = canvasThemes[theme];
-    const userName = user?.username || "";
+    const userName = getAuthUserDisplayName(user);
     const credits = user?.credits ?? 0;
     const avatarUrl = user?.avatarUrl?.trim();
     const avatarText = (userName.trim()[0] || "U").toUpperCase();

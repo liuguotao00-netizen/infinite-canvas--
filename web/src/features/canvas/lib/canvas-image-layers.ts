@@ -29,23 +29,6 @@ export function validateImageLayerOutput(info: LayerRasterInfo) {
     if (!info.nonempty) throw new Error("提取结果是完全透明的空图层");
 }
 
-export function parseExperimentalLayerTargets(text: string) {
-    const targets = text
-        .split(/\r?\n/)
-        .map((value) => value.trim())
-        .filter(Boolean);
-    if (targets.length < 2 || targets.length > 8) throw new Error("拆层需填写 2–8 层，每行一层；第一层为背景底图");
-    if (new Set(targets).size !== targets.length) throw new Error("拆层目标不能重复");
-    return targets;
-}
-
-export function layerGroupFromChildren(rootId: string, childIds: string[]) {
-    return {
-        layers: childIds.map((nodeId) => ({ nodeId, visible: true, x: 0, y: 0 })),
-        compositeStatus: "idle" as const,
-    };
-}
-
 export function imageLayerCompositeSignature(group: NonNullable<CanvasNodeMetadata["imageLayerGroup"]>, nodes: CanvasNodeData[]) {
     const byId = new Map(nodes.map((node) => [node.id, node]));
     return JSON.stringify([

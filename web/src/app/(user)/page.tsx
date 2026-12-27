@@ -1,7 +1,5 @@
-"use client";
-
 import { ArrowRight } from "lucide-react";
-import { type ChangeEvent, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, type ChangeEvent, useEffect, useMemo, useRef, useState } from "react";
 import { App, Button, Image, Tag } from "antd";
 import { nanoid } from "nanoid";
 import { useNavigate } from "react-router";
@@ -13,13 +11,11 @@ import { uploadImage } from "@/shared/media/image-storage";
 import { LOGIN_REQUIRED_MESSAGE } from "@/shared/auth/auth-gate";
 import { useConfigStore, useEffectiveConfig } from "@/shared/stores/use-config-store";
 import { useUserStore } from "@/shared/stores/use-user-store";
-import { AssetPickerModal } from "@/features/assets";
-import { CanvasAssistantComposer } from "@/features/canvas/workspace/components/canvas-assistant-composer";
 import { useCanvasStore } from "@/features/canvas";
-import { canvasResourceLabel } from "@/features/canvas/workspace/utils/canvas-resource-references";
+import { CanvasAssistantComposer, canvasResourceLabel } from "@/features/canvas/pages";
 import { HomeBannerCarousel, type HomeBanner } from "@/features/layout";
+import { MAX_CANVAS_AGENT_SKILLS } from "@/shared/constant/canvas";
 import {
-    MAX_CANVAS_AGENT_SKILLS,
     CanvasNodeType,
     type CanvasAgentConfig,
     type CanvasAgentSkillSelection,
@@ -27,6 +23,9 @@ import {
     type InsertAssetPayload,
     type PendingAgentAsset,
 } from "@/shared/types/canvas";
+
+// 仅在点击选择素材弹窗时按需加载，避免首屏首页静态拉入整个 features/assets 模块树。
+const AssetPickerModal = lazy(() => import("@/features/assets").then((mod) => ({ default: mod.AssetPickerModal })));
 
 function toPendingAgentAsset(payload: InsertAssetPayload, label: string): PendingAgentAsset {
     const nodeId = nanoid();
@@ -49,6 +48,7 @@ export default function IndexPage() {
     const effectiveConfig = useEffectiveConfig();
     const createProject = useCanvasStore((state) => state.createProject);
     const hydrated = useCanvasStore((state) => state.hydrated);
+    const publicSettingsLoaded = useConfigStore((state) => state.publicSettings !== null);
     const siteBanners = useConfigStore((state) => state.publicSettings?.site?.homeBanners);
     const homeBanners = useMemo<HomeBanner[]>(
         () => (siteBanners || [])
@@ -70,12 +70,14 @@ export default function IndexPage() {
     const [assetPickerOpen, setAssetPickerOpen] = useState(false);
     const [submitting, setSubmitting] = useState(false);
     const [agentConfig, setAgentConfig] = useState<CanvasAgentConfig>(() => ({
-        textApiMode: "chat",
-        autoGenerateMedia: false,
         imageQuality: effectiveConfig.quality,
         imageSize: effectiveConfig.size,
         vquality: effectiveConfig.vquality,
         videoSize: effectiveConfig.videoSize,
+        maxCredits: 200,
+        maxSteps: 0,
+        maxGenerationTasks: 0,
+        maxVideoSeconds: 0,
     }));
     const uploadInputRef = useRef<HTMLInputElement>(null);
     const pendingAssetCountsRef = useRef<Record<InsertAssetPayload["kind"], number>>({ text: 0, image: 0, video: 0, audio: 0 });
@@ -148,7 +150,11 @@ export default function IndexPage() {
         <main className="hover-scrollbar relative h-full overflow-x-hidden overflow-y-auto bg-background bg-[radial-gradient(#e5e7eb_1px,transparent_1px)] [background-size:16px_16px] text-zinc-950 dark:bg-[radial-gradient(rgba(245,245,244,.18)_1px,transparent_1px)] dark:text-zinc-100">
             <section className="relative mx-auto min-h-[calc(100vh-4rem)] max-w-7xl px-6">
                 <section className="relative flex min-h-[620px] flex-col items-center justify-center py-10 sm:py-14">
-                    <HomeBannerCarousel banners={homeBanners} />
+                    {publicSettingsLoaded ? (
+                        <HomeBannerCarousel banners={homeBanners} />
+                    ) : (
+                        <div aria-hidden className="h-[calc((100vw-2rem)*.5625+66px)] w-full sm:h-[360px]" />
+                    )}
                     <div className="mt-12 w-full max-w-[820px]">
                         <CanvasAssistantComposer
                             prompt={prompt}
@@ -213,15 +219,19 @@ export default function IndexPage() {
                     </div>
                 </section>
             </section>
-            <AssetPickerModal
-                open={assetPickerOpen}
-                defaultTab="my-assets"
-                onInsert={(payload) => {
-                    addPendingAsset(payload);
-                    setAssetPickerOpen(false);
-                }}
-                onClose={() => setAssetPickerOpen(false)}
-            />
+            {assetPickerOpen ? (
+                <Suspense fallback={null}>
+                    <AssetPickerModal
+                        open={assetPickerOpen}
+                        defaultTab="my-assets"
+                        onInsert={(payload) => {
+                            addPendingAsset(payload);
+                            setAssetPickerOpen(false);
+                        }}
+                        onClose={() => setAssetPickerOpen(false)}
+                    />
+                </Suspense>
+            ) : null}
             <Image.PreviewGroup
                 items={promptShowcase.map((item) => ({
                     src: item.coverUrl,

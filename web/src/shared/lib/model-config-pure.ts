@@ -1,5 +1,5 @@
 import type { ModelChannelProtocol } from "@/shared/lib/model-channel";
-import type { PublicCatalogPriceTier } from "@/shared/types/model-contracts";
+import type { PublicCatalogModelTag, PublicCatalogPriceTier, PublicModelAvailability } from "@/shared/types/model-contracts";
 
 export const PUBLIC_LOGICAL_CHANNEL_ID = "logical";
 
@@ -18,7 +18,12 @@ export type CatalogModelCost = {
     available?: boolean;
     displayName?: string;
     channelLabel?: string;
+    tags?: PublicCatalogModelTag[];
+    description?: string;
+    sortOrder?: number;
     icon?: string;
+    availability?: PublicModelAvailability;
+    referenceVideoBilling?: boolean;
 };
 export type VideoMultiPromptItem = { prompt: string; duration: string };
 export type VideoElementReference = { id: string; kind: "image" | "video" | "audio"; name: string; type: string; dataUrl?: string; url?: string; storageKey?: string; bytes?: number; width?: number; height?: number; durationMs?: number };
@@ -66,8 +71,6 @@ export type AiConfig = {
     videoSize: string;
     count: string;
     canvasImageCount: string;
-    timeout: string;
-    apiMode: string;
     systemPrompts: {
         image: string;
         video: string;
@@ -78,7 +81,6 @@ export type AiConfig = {
     publicChannels: Array<{
         id?: string;
         protocol?: ModelChannelProtocol | "";
-        apiFormat?: "openai" | "gemini";
         name?: string;
         baseUrl?: string;
         models?: string[];
@@ -88,6 +90,7 @@ export type AiConfig = {
         enabled?: boolean;
         remark?: string;
     }>;
+    displayGroupOrder?: string[];
     activeChannelId: string;
     imageChannelId: string;
     videoChannelId: string;
@@ -137,8 +140,6 @@ export const defaultConfig: AiConfig = {
     videoSize: "16:9",
     count: "1",
     canvasImageCount: "1",
-    timeout: "600",
-    apiMode: "images",
     systemPrompts: {
         image: "",
         video: "",
@@ -228,15 +229,7 @@ export function resolveModelForCapability(config: AiConfig, currentModel: string
 
 export function channelIdForActiveModel(config: AiConfig) {
     const channels = config.publicChannels || [];
-    const selectedChannelId =
-        config.model === config.imageModel ? config.imageChannelId : config.model === config.videoModel ? config.videoChannelId : config.model === config.audioModel ? config.audioChannelId : config.model === config.textModel ? config.textChannelId : "";
-    const selectedChannel = channels.find((channel) => channel.id === selectedChannelId);
     if (config.activeChannelId && channels.some((channel) => channel.id === config.activeChannelId && channel.models?.includes(config.model))) return config.activeChannelId;
-    if (selectedChannel && isGeminiLikeChannel(selectedChannel)) return selectedChannelId;
-    if (!selectedChannel) {
-        const geminiChannel = channels.find((channel) => isGeminiLikeChannel(channel) && (channel.models || []).includes(config.model));
-        if (geminiChannel) return geminiChannel.id || "";
-    }
     if (configIncludesModelCapability(config, config.model, "image") && config.imageChannelId) return config.imageChannelId;
     if (configIncludesModelCapability(config, config.model, "video") && config.videoChannelId) return config.videoChannelId;
     if (configIncludesModelCapability(config, config.model, "audio") && config.audioChannelId) return config.audioChannelId;
@@ -250,9 +243,9 @@ export function channelIdForActiveModel(config: AiConfig) {
 
 export function channelProtocolForConfig(config: AiConfig): ModelChannelProtocol {
     const channelId = channelIdForActiveModel(config);
-    const publicChannel = (config.publicChannels || []).find((item) => item.id === channelId) || (config.publicChannels || [])[0];
-    if (publicChannel) {
-        return isGeminiLikeChannel(publicChannel) ? "gemini" : "openai";
+    const protocol = catalogModelProtocol(config, config.model, channelId);
+    if (protocol === "gemini" || protocol.startsWith("gemini-")) {
+        return "gemini";
     }
     return "openai";
 }
@@ -267,45 +260,12 @@ export function catalogModelProtocol(config: AiConfig, model: string, channelId?
     return fallback ? catalogProtocol(fallback, key) : "openai";
 }
 
-export function isGeminiLikeChannel(channel: { protocol?: string; apiFormat?: string }) {
-    return channel.apiFormat === "gemini";
-}
-
-/** 只认 modelCosts[].protocol；无则按 apiFormat。不读 modelProtocols。 */
-export function catalogProtocol(channel: { protocol?: string; apiFormat?: string; modelCosts?: CatalogModelCost[] }, model = "") {
+/** 只认 modelCosts[].protocol；无则按 channel.protocol（仅 gemini）回退为 openai。 */
+export function catalogProtocol(channel: { protocol?: string; modelCosts?: CatalogModelCost[] }, model = "") {
     if (model) {
         const fromCost = (channel.modelCosts || []).find((item) => item.model === model)?.protocol;
         if (fromCost) return fromCost;
     }
-    if (isGeminiLikeChannel(channel)) return "gemini";
+    if (channel.protocol === "gemini") return "gemini";
     return "openai";
-}
-
-export function buildApiUrl(baseUrl: string, path: string) {
-    let normalizedBaseUrl = baseUrl.trim().replace(/\/+$/, "");
-    normalizedBaseUrl = normalizeVersionedBaseUrl(normalizedBaseUrl);
-    const lowerBaseUrl = normalizedBaseUrl.toLowerCase();
-    const apiBaseUrl = lowerBaseUrl.endsWith("/v1") || lowerBaseUrl.endsWith("/api/v3") || lowerBaseUrl.endsWith("/api/plan/v3") || lowerBaseUrl.endsWith("/api/paas/v4") ? normalizedBaseUrl : `${normalizedBaseUrl}/v1`;
-    return `${apiBaseUrl}${path}`;
-}
-
-function normalizeVersionedBaseUrl(baseUrl: string) {
-    try {
-        const url = new URL(baseUrl);
-        const path = url.pathname.replace(/\/+$/, "");
-        const lowerPath = path.toLowerCase();
-        for (const versionPath of ["/api/plan/v3", "/api/paas/v4"]) {
-            const versionIndex = lowerPath.indexOf(versionPath);
-            if (versionIndex < 0) continue;
-            const end = versionIndex + versionPath.length;
-            if (lowerPath.length !== end && lowerPath[end] !== "/") continue;
-            url.pathname = path.slice(0, end);
-            url.search = "";
-            url.hash = "";
-            return url.toString().replace(/\/+$/, "");
-        }
-        return baseUrl;
-    } catch {
-        return baseUrl;
-    }
 }

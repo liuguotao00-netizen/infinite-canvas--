@@ -1,5 +1,3 @@
-"use client";
-
 import { App, Button, Form, Input, Select, Switch } from "antd";
 import { useEffect, useRef, useState } from "react";
 

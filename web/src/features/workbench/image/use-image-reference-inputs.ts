@@ -1,9 +1,7 @@
-"use client";
-
 import { useState } from "react";
 import { nanoid } from "nanoid";
 
-import type { InsertAssetPayload } from "@/features/assets";
+import { replaceOrAppendAssetReference, type InsertAssetPayload } from "@/features/assets";
 import type { ReferenceImage } from "@/shared/types/image";
 import type { GeneratedImage, GenerationLog, GenerationResult } from "@/features/workbench/services/generation-history/image-workbench-types";
 import { shouldDeleteReferenceFile } from "@/features/workbench/services/generation-history/image-history";
@@ -111,13 +109,12 @@ export function useImageReferenceInputs({
                     message.error("引入素材失败：图片数据为空");
                     return;
                 }
-                setReferences((value) => [...value, reference]);
+                setReferences((value) => replaceOrAppendAssetReference(value, reference));
             } else {
                 const stored = await uploadImage(payload.dataUrl);
-                setReferences((value) => [
-                    ...value,
-                    { id: nanoid(), name: payload.title, type: stored.mimeType, dataUrl: stored.url, storageKey: stored.storageKey, source: payload.source === "library" ? "library" : "upload", temporary: payload.source !== "library" },
-                ]);
+                setReferences((value) =>
+                    replaceOrAppendAssetReference(value, { id: nanoid(), name: payload.title, type: stored.mimeType, dataUrl: stored.url, storageKey: stored.storageKey, source: payload.source === "library" ? "library" : "upload", temporary: payload.source !== "library" }),
+                );
             }
         } else {
             message.warning("视频素材不能作为生图参考图");

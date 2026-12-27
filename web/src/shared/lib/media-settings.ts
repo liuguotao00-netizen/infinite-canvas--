@@ -1,6 +1,7 @@
-import type { AdminImageCapabilityConfig } from "@/shared/lib/admin-image-capability";
-import { catalogVideoCapability, videoProfileForOperation, videoSecondsAllowed, type CatalogVideoCapability } from "@/shared/lib/catalog-capability";
-import { imageHostControls, imageParameterAccepts, parseImageParameters, type ImageParameter } from "@/shared/lib/image-parameters";
+import { catalogVideoCapability, videoProfileForOperation, videoSecondsAllowed } from "@/shared/lib/catalog-capability";
+import { imageHostControls, imageParameterAccepts, parseImageParameters } from "@/shared/lib/image-parameters";
+import type { ImageCapabilityConfig, ImageParameter } from "@/shared/types/image-capability";
+import type { CatalogVideoCapability } from "@/shared/types/model-contracts";
 import { imageSizeValueForDeclaredPreset } from "@/shared/lib/image-size-presets";
 import { catalogImageProfile, normalizeImageValue, type CatalogImageProfile } from "@/shared/lib/model-image-capability";
 import { mergedImageCapabilityConfig } from "@/shared/lib/model-image-selection";
@@ -47,7 +48,7 @@ function imageSizeForSelection(profile: CatalogImageProfile, size: string, resol
 }
 
 /** 影策 preserveImageSettings */
-export function preserveImageSettings(profile: AdminImageCapabilityConfig, value: ImageSettings, protocol?: string) {
+export function preserveImageSettings(profile: ImageCapabilityConfig, value: ImageSettings, protocol?: string) {
     const defaults = normalizeImageValue(profile, {}, protocol);
     const fields = ["size", "quality", "imageResolution", "imageParameters", "count", "transparentBackground"] as const;
     const result = { ...defaults, ...Object.fromEntries(fields.filter((field) => present(value[field])).map((field) => [field, value[field]])) } as typeof defaults & ImageSettings;
@@ -172,7 +173,7 @@ const issue = (field: string, label: string, value: string, supported: string[],
     message: `${label}“${value}”待调整：${supported.length ? `当前模型支持 ${supported.join("、")}` : "当前模型未提供此设置"}`,
 });
 
-function imageSettingIssues(profile: AdminImageCapabilityConfig, input: ImageSettings, protocol?: string): MediaSettingIssue[] {
+function imageSettingIssues(profile: ImageCapabilityConfig, input: ImageSettings, protocol?: string): MediaSettingIssue[] {
     const value = preserveImageSettings(profile, input, protocol);
     const issues: MediaSettingIssue[] = [];
     const defaults = normalizeImageValue(profile, {}, protocol);

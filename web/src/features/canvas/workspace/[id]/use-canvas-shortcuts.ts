@@ -1,8 +1,6 @@
-"use client";
-
 import { useEffect, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 
-import type { CanvasNodeData, ConnectionHandle, ContextMenuState, Position, SelectionBox } from "@/shared/types/canvas";
+import type { CanvasNodeData, ContextMenuState, Position, SelectionBox } from "@/shared/types/canvas";
 import type { CanvasClipboard } from "../utils/canvas-clipboard";
 
 type UseCanvasShortcutsOptions = {
@@ -10,31 +8,21 @@ type UseCanvasShortcutsOptions = {
     nodesRef: MutableRefObject<CanvasNodeData[]>;
     clipboardRef: MutableRefObject<CanvasClipboard | null>;
     selectedConnectionId: string | null;
-    setSelectedNodeIds: Dispatch<SetStateAction<Set<string>>>;
     setSelectedConnectionId: Dispatch<SetStateAction<string | null>>;
     setContextMenu: Dispatch<SetStateAction<ContextMenuState | null>>;
     setSelectionBox: Dispatch<SetStateAction<SelectionBox | null>>;
     setNodeCreatePosition: Dispatch<SetStateAction<Position | null>>;
-    setConnecting: (next: ConnectionHandle | null) => void;
     setHoveredNodeId: Dispatch<SetStateAction<string | null>>;
     setToolbarNodeId: Dispatch<SetStateAction<string | null>>;
     setDialogNodeId: Dispatch<SetStateAction<string | null>>;
     setInfoNodeId: Dispatch<SetStateAction<string | null>>;
     setCropNodeId: Dispatch<SetStateAction<string | null>>;
     setMaskEditNodeId: Dispatch<SetStateAction<string | null>>;
-    setPendingConnectionCreate: (value: null) => void;
     copySelectedNodes: (event: ClipboardEvent) => void;
-    pasteCopiedNodes: () => boolean;
+    pasteCopiedNodes: (token?: string) => boolean;
     pasteSystemClipboard: (data: DataTransfer) => Promise<void>;
-    undoCanvas: () => void;
-    redoCanvas: () => void;
-    createGroupFromSelection: () => void;
-    deleteNodes: (ids: Set<string>) => void;
-    deleteConnection: (id: string) => void;
-    zoomCanvasIn: () => void;
-    zoomCanvasOut: () => void;
-    zoomToActualSize: () => void;
-    fitCanvasContent: () => void;
+    deleteNodes?: (ids: ReadonlySet<string>) => unknown;
+    editor: import("@/features/canvas/editor/canvas-editor").CanvasEditor;
 };
 
 /** 画布键盘与剪贴板快捷键（复制/粘贴/撤销/重做/全选/删除/Esc）。 */
@@ -43,31 +31,21 @@ export function useCanvasShortcuts({
     nodesRef,
     clipboardRef,
     selectedConnectionId,
-    setSelectedNodeIds,
     setSelectedConnectionId,
     setContextMenu,
     setSelectionBox,
     setNodeCreatePosition,
-    setConnecting,
     setHoveredNodeId,
     setToolbarNodeId,
     setDialogNodeId,
     setInfoNodeId,
     setCropNodeId,
     setMaskEditNodeId,
-    setPendingConnectionCreate,
     copySelectedNodes,
     pasteCopiedNodes,
     pasteSystemClipboard,
-    undoCanvas,
-    redoCanvas,
-    createGroupFromSelection,
     deleteNodes,
-    deleteConnection,
-    zoomCanvasIn,
-    zoomCanvasOut,
-    zoomToActualSize,
-    fitCanvasContent,
+    editor,
 }: UseCanvasShortcutsOptions) {
     useEffect(() => {
         const handleShortcut = (event: KeyboardEvent | ClipboardEvent) => {
@@ -84,25 +62,31 @@ export function useCanvasShortcuts({
                 if (isModifierShortcut && !event.altKey && (key === "+" || key === "=" || event.code === "NumpadAdd")) {
                     event.preventDefault();
                     event.stopImmediatePropagation();
-                    if (!isTextEditingTarget) zoomCanvasIn();
+                    if (!isTextEditingTarget) editor.tools.run("zoomIn");
                     return;
                 }
                 if (isModifierShortcut && !event.altKey && (key === "-" || key === "_" || event.code === "NumpadSubtract")) {
                     event.preventDefault();
                     event.stopImmediatePropagation();
-                    if (!isTextEditingTarget) zoomCanvasOut();
+                    if (!isTextEditingTarget) editor.tools.run("zoomOut");
                     return;
                 }
                 if (isModifierShortcut && !event.altKey && (key === "0" || event.code === "Numpad0")) {
                     event.preventDefault();
                     event.stopImmediatePropagation();
-                    if (!isTextEditingTarget) zoomToActualSize();
+                    if (!isTextEditingTarget) editor.tools.run("zoomActual");
                     return;
                 }
                 if (isModifierShortcut && !event.altKey && key === "2") {
                     event.preventDefault();
                     event.stopImmediatePropagation();
-                    if (!isTextEditingTarget) fitCanvasContent();
+                    if (!isTextEditingTarget) editor.tools.run("fitContent");
+                    return;
+                }
+                if (isModifierShortcut && !event.altKey && key === "3") {
+                    event.preventDefault();
+                    event.stopImmediatePropagation();
+                    if (!isTextEditingTarget) editor.tools.run("fitSelection");
                     return;
                 }
             }
@@ -119,30 +103,28 @@ export function useCanvasShortcuts({
                     return;
                 }
                 event.preventDefault();
-                if (data.getData("application/x-mfncanvas-nodes") !== clipboardRef.current?.token || !pasteCopiedNodes()) void pasteSystemClipboard(data);
+                const token = data.getData("application/x-mfncanvas-nodes");
+                if (token) {
+                    // 不透明标记匹配当前复制包或同一账号持久复制包时走画布粘贴；系统内容已变化时 token 为空。
+                    pasteCopiedNodes(token);
+                    return;
+                }
+                if (!pasteCopiedNodes()) void pasteSystemClipboard(data);
                 return;
             }
 
             const key = event.key.toLowerCase();
             const isModifierShortcut = event.metaKey || event.ctrlKey;
 
-            if (isModifierShortcut && !event.altKey && key === "z") {
+            if (isModifierShortcut && !event.altKey && (key === "z" || key === "y")) {
                 event.preventDefault();
-                if (event.shiftKey) redoCanvas();
-                else undoCanvas();
-                return;
-            }
-
-            if (isModifierShortcut && !event.altKey && key === "y") {
-                event.preventDefault();
-                redoCanvas();
+                editor.tools.run(key === "y" || event.shiftKey ? "redo" : "undo");
                 return;
             }
 
             if (isModifierShortcut && !event.altKey && key === "a") {
                 event.preventDefault();
-                setSelectedNodeIds(new Set(nodesRef.current.map((node) => node.id)));
-                setSelectedConnectionId(null);
+                editor.tools.run("selectAll");
                 setContextMenu(null);
                 setSelectionBox(null);
                 return;
@@ -150,32 +132,29 @@ export function useCanvasShortcuts({
 
             if (isModifierShortcut && !event.altKey && key === "g") {
                 event.preventDefault();
-                createGroupFromSelection();
+                editor.tools.run("createGroup");
                 return;
             }
 
             if (event.key === "Delete" || event.key === "Backspace") {
                 if (selectedNodeIdsRef.current.size) {
-                    deleteNodes(new Set(selectedNodeIdsRef.current));
-                } else if (selectedConnectionId) {
-                    deleteConnection(selectedConnectionId);
-                }
+                    if (deleteNodes) deleteNodes(selectedNodeIdsRef.current);
+                    else editor.tools.run("delete", selectedNodeIdsRef.current);
+                } else if (selectedConnectionId) editor.tools.run("deleteConnection");
             }
 
             if (event.key === "Escape") {
-                setSelectedNodeIds(new Set());
+                editor.tools.run("clearSelection");
                 setSelectedConnectionId(null);
                 setContextMenu(null);
                 setNodeCreatePosition(null);
                 setSelectionBox(null);
-                setConnecting(null);
                 setHoveredNodeId(null);
                 setToolbarNodeId(null);
                 setDialogNodeId(null);
                 setInfoNodeId(null);
                 setCropNodeId(null);
                 setMaskEditNodeId(null);
-                setPendingConnectionCreate(null);
             }
         };
 
@@ -190,16 +169,13 @@ export function useCanvasShortcuts({
     }, [
         clipboardRef,
         copySelectedNodes,
-        createGroupFromSelection,
-        deleteConnection,
         deleteNodes,
         nodesRef,
         pasteCopiedNodes,
         pasteSystemClipboard,
-        redoCanvas,
+        editor,
         selectedConnectionId,
         selectedNodeIdsRef,
-        setConnecting,
         setContextMenu,
         setCropNodeId,
         setDialogNodeId,
@@ -207,15 +183,8 @@ export function useCanvasShortcuts({
         setInfoNodeId,
         setMaskEditNodeId,
         setNodeCreatePosition,
-        setPendingConnectionCreate,
         setSelectedConnectionId,
-        setSelectedNodeIds,
         setSelectionBox,
         setToolbarNodeId,
-        undoCanvas,
-        zoomCanvasIn,
-        zoomCanvasOut,
-        zoomToActualSize,
-        fitCanvasContent,
     ]);
 }

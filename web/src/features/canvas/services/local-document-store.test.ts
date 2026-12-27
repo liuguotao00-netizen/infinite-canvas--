@@ -16,7 +16,7 @@ vi.mock("@/shared/lib/indexed-db-storage", () => ({
     }),
 }));
 
-import { createLocalCanvasDocumentStore, hasLocalCanvasDocumentLock } from "./local-document-store";
+import { canvasLocalProjectKey, createLocalCanvasDocumentStore, hasLocalCanvasDocumentLock } from "./local-document-store";
 import { getActiveUserScope, setActiveUserScope } from "@/shared/lib/user-scope";
 
 const STORAGE_KEY = "canvas-store";
@@ -138,6 +138,40 @@ test("排队期间切换账号会中止旧 scope 写入", async () => {
     await assert.rejects(second, (error: unknown) => error instanceof DOMException && error.name === "AbortError");
 });
 
+
+test("按 projectId 分键存储：增量写入仅序列化脏画布，不重写未变更画布分键", async () => {
+    const store = createLocalCanvasDocumentStore("guest", STORAGE_KEY);
+    const p1 = { id: "p1", title: "画布 A", nodes: [], connections: [] } as never;
+    const p2 = { id: "p2", title: "画布 B", nodes: [], connections: [] } as never;
+    await store.write({ ...fallbackDocument, storageRevision: 1, state: { projects: [p1, p2] } });
+
+    const writtenKeys: string[] = [];
+    const originalSet = backend.set.bind(backend);
+    backend.set = (key: string, value: unknown) => {
+        writtenKeys.push(key);
+        return originalSet(key, value);
+    };
+    try {
+        const p1Updated = { id: "p1", title: "画布 A 更新", nodes: [], connections: [] } as never;
+        await store.write(
+            { ...fallbackDocument, storageRevision: 2, state: { projects: [p1Updated, p2] } },
+            { dirtyProjectIds: new Set(["p1"]), removedProjectIds: new Set() },
+        );
+    } finally {
+        backend.set = originalSet;
+    }
+
+    assert.equal(writtenKeys.includes(`guest:${canvasLocalProjectKey(STORAGE_KEY, "p1")}`), true);
+    assert.equal(writtenKeys.includes(`guest:${canvasLocalProjectKey(STORAGE_KEY, "p2")}`), false);
+    const reloaded = await store.read();
+    assert.deepEqual(
+        reloaded.state.projects.map((item) => [item.id, item.title]),
+        [
+            ["p1", "画布 A 更新"],
+            ["p2", "画布 B"],
+        ],
+    );
+});
 
 test("zod 校验拒绝结构损坏的文档并保留 recovery 备份", async () => {
     const raw = JSON.stringify({

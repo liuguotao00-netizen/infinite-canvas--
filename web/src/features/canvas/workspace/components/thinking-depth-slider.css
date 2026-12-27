@@ -1,0 +1,222 @@
+.thinking-depth-slider {
+  --td-size: 26px;
+  --td-radius: calc(var(--td-size) / 2);
+  --td-ease: 340ms cubic-bezier(0.22, 1, 0.36, 1);
+  --td-surface: color-mix(in srgb, var(--td-stroke) 56%, transparent);
+  --td-cyan: rgb(0 243 255);
+  --td-blue-mid: rgb(0 164 255);
+  width: 100%;
+  padding: 0;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.thinking-depth-slider__track {
+  position: relative;
+  height: 58px;
+  outline: none;
+  cursor: pointer;
+  touch-action: none;
+}
+
+.thinking-depth-slider__track[aria-disabled='true'] {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.thinking-depth-slider__rail {
+  position: absolute;
+  inset-inline: 13px;
+  top: 50%;
+  height: var(--td-size);
+  transform: translateY(-50%);
+  border-radius: 999px;
+  background: var(--td-surface);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--td-ink) 6%, transparent);
+  pointer-events: none;
+}
+
+.thinking-depth-slider__track:focus-visible .thinking-depth-slider__rail {
+  outline: 2px solid color-mix(in srgb, var(--td-blue-mid) 70%, var(--td-ink));
+  outline-offset: 3px;
+}
+
+/* 圆心、刻度和拖动命中区共用同一段行程。 */
+.thinking-depth-slider__range {
+  position: absolute;
+  inset: 0 var(--td-radius);
+}
+
+.thinking-depth-slider__fill {
+  position: absolute;
+  inset-block: 0;
+  left: calc(-1 * var(--td-radius));
+  width: calc(var(--td-radius) + var(--td-position));
+  border-radius: var(--td-radius) 0 0 var(--td-radius);
+  overflow: hidden;
+  background:
+    radial-gradient(ellipse 58% 115% at 30% -16%, rgb(180 255 255 / 52%), transparent),
+    radial-gradient(ellipse 46% 125% at 78% 122%, rgb(0 164 255 / 38%), transparent),
+    linear-gradient(121deg, rgb(0 243 255), rgb(0 164 255) 21%, rgb(0 110 255));
+  transition: width var(--td-ease);
+}
+
+.thinking-depth-slider__dot {
+  position: absolute;
+  top: 50%;
+  width: 3px;
+  height: 3px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--td-ink) 30%, transparent);
+  transition: background-color 180ms ease;
+}
+
+.thinking-depth-slider__dot[data-on] {
+  background: rgb(255 255 255 / 90%);
+}
+
+.thinking-depth-slider__marker {
+  position: absolute;
+  inset-block: 0;
+  left: var(--td-position);
+  width: 0;
+  transition: left var(--td-ease);
+}
+
+.thinking-depth-slider__thumb {
+  position: absolute;
+  width: var(--td-size);
+  height: var(--td-size);
+  transform: translateX(-50%);
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--td-stroke) 4%, white);
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 5%), 0 1px 3px rgb(0 0 0 / 12%), 0 3px 7px rgb(0 0 0 / 6%);
+  transition: transform var(--td-ease), box-shadow var(--td-ease);
+}
+
+.thinking-depth-slider[data-dragging] .thinking-depth-slider__fill,
+.thinking-depth-slider[data-dragging] .thinking-depth-slider__marker {
+  transition: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  /* 光带和星尘由填充区域裁剪，松手后继续向前滑行并淡出。 */
+  .thinking-depth-slider__fill::before,
+  .thinking-depth-slider__fill::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    opacity: 0;
+    transition: transform 720ms cubic-bezier(0.18, 0.76, 0.24, 1), opacity 460ms 120ms ease-out;
+  }
+
+  .thinking-depth-slider__fill::before {
+    background: linear-gradient(115deg, transparent 26%, rgb(224 252 255 / 22%) 41%, rgb(255 255 255 / 64%) 49%, rgb(200 248 255 / 14%) 57%, transparent 69%);
+    transform: translateX(70%);
+  }
+
+  .thinking-depth-slider__fill::after {
+    inset: -4px -20px;
+    background:
+      radial-gradient(circle at 10% 62%, white 0.8px, transparent 1.6px) 0 0 / 54px 100%,
+      radial-gradient(circle at 42% 34%, white 1.1px, transparent 1.9px) 0 0 / 77px 100%,
+      radial-gradient(circle at 76% 77%, white 0.55px, transparent 1.25px) 0 0 / 63px 100%,
+      radial-gradient(circle at 84% 45%, white 0.5px, transparent 1.1px) 0 0 / 43px 100%;
+    transform: translate(16px, -3px);
+    transition-duration: 840ms, 600ms;
+  }
+
+  .thinking-depth-slider__track[aria-disabled='false']:active .thinking-depth-slider__fill::before {
+    opacity: 0.9;
+    transform: translateX(-65%);
+    transition: none;
+  }
+
+  .thinking-depth-slider__track[aria-disabled='false']:active .thinking-depth-slider__fill::after {
+    opacity: 0.95;
+    transform: translate(-12px, 3px);
+    transition: none;
+  }
+
+  /* 最高档松手后保留轻微星尘，离开时沿用填充层的淡出过渡。 */
+  .thinking-depth-slider[data-max] .thinking-depth-slider__track:not(:active) .thinking-depth-slider__fill::after {
+    opacity: 0.64;
+    transform: translate(0, 0);
+    animation: thinking-depth-stardust 6s linear infinite;
+  }
+
+  @keyframes thinking-depth-stardust {
+    from { background-position: 0 0, 0 0, 0 0, 0 0; }
+    to { background-position: 54px 0, 77px 0, 63px 0, 43px 0; }
+  }
+
+  .thinking-depth-slider[data-dragging] .thinking-depth-slider__fill::before {
+    animation: thinking-depth-sweep 1.35s ease-in-out infinite alternate;
+  }
+
+  .thinking-depth-slider[data-dragging] .thinking-depth-slider__fill::after {
+    animation: thinking-depth-drift 1.2s ease-in-out infinite alternate;
+  }
+
+  .thinking-depth-slider__track:focus-visible:not(:active) .thinking-depth-slider__fill::before {
+    animation: thinking-depth-sweep 800ms ease-out;
+  }
+
+  .thinking-depth-slider__track[aria-disabled='false']:active .thinking-depth-slider__thumb {
+    transform: translateX(-50%) scale(0.94);
+    box-shadow: 0 1px 4px rgb(0 64 128 / 18%), 0 0 0 4px rgb(0 164 255 / 14%), 0 0 18px rgb(0 200 255 / 32%);
+    transition-duration: 110ms;
+  }
+
+  /* 两颗错时升起的小星芒，使用轨道上下原有的留白。 */
+  .thinking-depth-slider__marker::before,
+  .thinking-depth-slider__marker::after {
+    content: '';
+    position: absolute;
+    left: 0;
+    top: 50%;
+    width: 9px;
+    height: 9px;
+    background: var(--td-blue-mid);
+    clip-path: polygon(50% 0, 61% 35%, 68% 41%, 100% 50%, 68% 59%, 61% 65%, 50% 100%, 39% 65%, 32% 59%, 0 50%, 32% 41%, 39% 35%);
+    opacity: 0;
+    transform: translate(-17px, -28px) scale(0.25) rotate(48deg);
+    transition: transform 620ms cubic-bezier(0.16, 1, 0.3, 1), opacity 380ms 130ms ease-out;
+  }
+
+  .thinking-depth-slider__marker::after {
+    width: 6px;
+    height: 6px;
+    background: var(--td-cyan);
+    transform: translate(8px, 20px) scale(0.25) rotate(-40deg);
+    transition-delay: 65ms, 190ms;
+  }
+
+  .thinking-depth-slider__track[aria-disabled='false']:active .thinking-depth-slider__marker::before,
+  .thinking-depth-slider__track[aria-disabled='false']:active .thinking-depth-slider__marker::after {
+    opacity: 0.9;
+    transform: translate(-50%, -50%);
+    transition: none;
+  }
+
+  .thinking-depth-slider__thumb { z-index: 1; }
+}
+
+@keyframes thinking-depth-sweep {
+  from { transform: translateX(-65%); opacity: 0.1; }
+  50% { opacity: 0.85; }
+  to { transform: translateX(70%); opacity: 0.1; }
+}
+
+@keyframes thinking-depth-drift {
+  from { transform: translate(-12px, 3px); opacity: 0.95; }
+  to { transform: translate(8px, -2px); opacity: 0.54; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .thinking-depth-slider__marker,
+  .thinking-depth-slider__fill,
+  .thinking-depth-slider__thumb,
+  .thinking-depth-slider__dot { transition: none; }
+}

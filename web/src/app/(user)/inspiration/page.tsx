@@ -1,5 +1,3 @@
-"use client";
-
 import { Search } from "lucide-react";
 import { type UIEvent, useState } from "react";
 import { Input, Segmented } from "antd";

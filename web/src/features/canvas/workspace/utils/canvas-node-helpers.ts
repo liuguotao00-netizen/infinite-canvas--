@@ -2,7 +2,7 @@ import { defaultConfig } from "@/shared/lib/model-config-pure";
 import { nodeCanvasGenerationMode, readNodeGenerationSpec, synchronizeGenerationSpec } from "@/features/canvas/lib/generation-contract";
 import { NODE_DEFAULT_SIZE, getNodeSpec } from "@/features/canvas/workspace/constants";
 import { useCanvasUiStore } from "@/features/canvas/workspace/stores/use-canvas-ui-store";
-import { fitNodeSize, nodeSizeFromRatio } from "./canvas-node-size";
+import { fitNodeSize, imageNodeSizeFromRatio, nodeSizeFromRatio } from "./canvas-node-size";
 import { PANORAMA_IMAGE_SIZE, isPanoramaNodeType } from "./canvas-panorama";
 
 
@@ -38,7 +38,7 @@ export function createCanvasNode(type: CanvasNodeType, position: Position, metad
         },
         width: spec.width,
         height: spec.height,
-        metadata: { ...spec.metadata, ...defaults, ...metadata },
+        metadata: { ...spec.metadata, ...defaults, ...(type === CanvasNodeType.Image || type === CanvasNodeType.Config ? { imageSizeSource: "default" as const } : {}), ...metadata },
     };
     if (initialSize && metadata?.size === undefined) return applyNodeConfigPatch(node, { size: initialSize });
     if (nodeCanvasGenerationMode(node) && !readNodeGenerationSpec(node)) {
@@ -99,6 +99,7 @@ export function applyBatchPrimary(node: CanvasNodeData, child: CanvasNodeData): 
             storageKey: child.metadata?.storageKey,
             bytes: child.metadata?.bytes,
             mimeType: child.metadata?.mimeType,
+            assetId: child.metadata?.assetId,
             primaryImageId: child.id,
             status: (node.type === CanvasNodeType.Image && !node.metadata?.clientTaskId) || node.metadata?.status === "stopping" || node.metadata?.status === "stopped" ? child.metadata?.status : node.metadata?.status,
             taskId: node.type === CanvasNodeType.Image && !node.metadata?.clientTaskId ? child.metadata?.taskId : node.metadata?.taskId,
@@ -106,6 +107,7 @@ export function applyBatchPrimary(node: CanvasNodeData, child: CanvasNodeData): 
             naturalHeight: child.metadata?.naturalHeight,
             freeResize: child.metadata?.freeResize,
             panoramaProjection: child.metadata?.panoramaProjection,
+            generationFailure: child.metadata?.generationFailure,
         },
     };
 }
@@ -117,7 +119,11 @@ export function applyNodeConfigPatch(node: CanvasNodeData, patch: Partial<Canvas
     const next = synchronizeGenerationSpec(node, nextPatch);
     const mediaSide = Math.max(node.width, node.height);
     const spec = isPanorama ? NODE_DEFAULT_SIZE[CanvasNodeType.Panorama] : node.type === CanvasNodeType.Image || node.type === CanvasNodeType.Video ? { width: mediaSide, height: mediaSide } : NODE_DEFAULT_SIZE[CanvasNodeType.Image];
-    const size = !isPanorama && typeof nextPatch.size === "string" && !node.metadata?.content ? nodeSizeFromRatio(nextPatch.size, spec.width, spec.height) : null;
+    const size = !isPanorama && typeof nextPatch.size === "string" && !node.metadata?.content
+        ? node.type === CanvasNodeType.Image
+            ? imageNodeSizeFromRatio(nextPatch.size)
+            : nodeSizeFromRatio(nextPatch.size, spec.width, spec.height)
+        : null;
     return size && (isCanvasImageNodeType(node.type) || node.type === CanvasNodeType.Video) ? { ...next, ...size, position: { x: node.position.x + node.width / 2 - size.width / 2, y: node.position.y + node.height / 2 - size.height / 2 } } : next;
 }
 
@@ -128,7 +134,7 @@ export function fitCanvasMediaNode(node: CanvasNodeData, size: CanvasTaskMediaSi
     return { ...node, width: frame.width, height: frame.height, metadata: { ...node.metadata, naturalWidth: size.width, naturalHeight: size.height } };
 }
 
-import type { CanvasConnection, CanvasNodeData, CanvasNodeMetadata, ConnectionHandle, Position } from "@/shared/types/canvas";
+import type { CanvasConnection, CanvasNodeData, CanvasNodeMetadata, Position } from "@/shared/types/canvas";
 import { CanvasNodeType } from "@/shared/types/canvas";
 import { isCanvasImageNodeType } from "@/features/canvas/workspace/utils/canvas-panorama";
 import type { UploadedFile } from "@/shared/media/file-storage";
@@ -168,33 +174,6 @@ export function getNextDirectorOutputY(
 
 export function audioMetadata(audio: UploadedFile): CanvasNodeMetadata {
     return { content: audio.url, storageKey: audio.storageKey, status: "success", bytes: audio.bytes, mimeType: audio.mimeType || "audio/mpeg", durationMs: audio.durationMs };
-}
-
-export function getConnectionTargetAnchor(node: CanvasNodeData, current: ConnectionHandle) {
-    return {
-        x: current.handleType === "source" ? node.position.x : node.position.x + node.width,
-        y: node.position.y + node.height / 2,
-    };
-}
-
-export function normalizeConnection(firstNodeId: string, secondNodeId: string, nodes: CanvasNodeData[], firstHandleType: "source" | "target") {
-    const first = nodes.find((node) => node.id === firstNodeId);
-    const second = nodes.find((node) => node.id === secondNodeId);
-    if (!first || !second || first.id === second.id) return null;
-    if (first.type === CanvasNodeType.Group || second.type === CanvasNodeType.Group) return null;
-    if (second.type === CanvasNodeType.Director) {
-        if (!isCanvasImageNodeType(first.type)) return null;
-        return firstHandleType === "target" ? { fromNodeId: second.id, toNodeId: first.id } : { fromNodeId: first.id, toNodeId: second.id };
-    }
-    if (first.type === CanvasNodeType.Director) {
-        if (!isCanvasImageNodeType(second.type)) return null;
-        return firstHandleType === "target" ? { fromNodeId: second.id, toNodeId: first.id } : { fromNodeId: first.id, toNodeId: second.id };
-    }
-    if (first.type === CanvasNodeType.Config && second.type === CanvasNodeType.Config) return null;
-    if (second.type === CanvasNodeType.Config) return { fromNodeId: first.id, toNodeId: second.id };
-    if (first.type === CanvasNodeType.Config && firstHandleType === "target") return { fromNodeId: second.id, toNodeId: first.id };
-    if (first.type === CanvasNodeType.Config) return { fromNodeId: first.id, toNodeId: second.id };
-    return { fromNodeId: first.id, toNodeId: second.id };
 }
 
 export function getInputSummary(inputs: NodeGenerationInput[]) {

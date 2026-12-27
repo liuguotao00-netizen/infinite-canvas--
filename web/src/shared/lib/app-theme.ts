@@ -33,7 +33,7 @@ export const adminLayoutStyle = {
     siderWidth: 200,
     headerHeight: 48,
     brandHeight: 48,
-    menu: { borderInlineEnd: 0, padding: "8px 8px 72px", fontSize: 13 } satisfies CSSProperties,
+    menu: { borderInlineEnd: 0, padding: "8px 8px 56px", fontSize: 13 } satisfies CSSProperties,
     menuItem: { height: 34, lineHeight: "34px", marginBlock: 1, borderRadius: 6 } satisfies CSSProperties,
 };
 

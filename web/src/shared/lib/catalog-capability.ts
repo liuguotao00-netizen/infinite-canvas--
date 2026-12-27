@@ -1,58 +1,9 @@
 import { defaultModelCapabilityConfig } from "@/shared/lib/model-capability-defaults";
 import { catalogModelCostFor } from "@/shared/lib/model-config-pure";
 import type { AiConfig } from "@/shared/lib/model-config-pure";
-import type { PublicCatalogPriceTier } from "@/shared/types/model-contracts";
+import type { CatalogVideoCapability, PublicCatalogPriceTier } from "@/shared/types/model-contracts";
 
-export type CatalogVideoModeLimit = {
-    maxImages?: number;
-    inputRoles?: string[];
-    ratios?: string[];
-};
-
-export type CatalogVideoCapability = {
-    ratios?: string[];
-    resolutions?: string[];
-    operations?: string[];
-    defaultOperation?: string;
-    defaultRatio?: string;
-    defaultResolution?: string;
-    durationSupported?: boolean;
-    duration?: {
-        selection?: string;
-        values?: number[];
-        min?: number;
-        max?: number;
-        default?: number;
-        step?: number;
-    };
-    references?: {
-        promptMaxChars?: number;
-        minImages?: number;
-        maxImages?: number;
-        maxVideos?: number;
-        maxAudios?: number;
-        maxImageBytes?: number;
-        maxVideoBytes?: number;
-        maxAudioBytes?: number;
-        maxTotalVideoDurationSeconds?: number;
-        maxTotalAudioDurationSeconds?: number;
-    };
-    generateAudio?: { supported?: boolean; default?: boolean };
-    watermark?: { supported?: boolean; default?: boolean };
-    modeLimits?: Record<string, CatalogVideoModeLimit>;
-    draft?: {
-        resolution?: string;
-        finalResolutions?: string[];
-        referenceOnly?: boolean;
-    } | null;
-    processing?: {
-        fpsPolicy?: string;
-        fpsOptions?: number[];
-        maxSourceSeconds?: number;
-    } | null;
-};
-
-export type CatalogCapabilityConfig = {
+type CatalogCapabilityConfig = {
     version?: number;
     image?: Record<string, unknown>;
     video?: CatalogVideoCapability;
@@ -74,12 +25,6 @@ export function catalogVideoCapability(config: AiConfig, model: string, channelI
     return video && typeof video === "object" ? video : null;
 }
 
-export function catalogTextContextWindowTokens(config: AiConfig, model: string, channelId?: string): number | undefined {
-    const raw = catalogCapabilityConfigForModel(config, model, channelId || config.textChannelId)?.text?.contextWindowTokens;
-    const tokens = Number(raw);
-    return Number.isFinite(tokens) && tokens > 0 ? tokens : undefined;
-}
-
 export function imageLayerDecomposition(profile: { parameters?: Array<{ name?: string; enabled?: boolean; default?: unknown }> } | null | undefined) {
     return (profile?.parameters || []).some((item) => item?.name === "layerDecomposition" && item.enabled !== false && item.default === true);
 }
@@ -99,17 +44,6 @@ export function videoDurationOptions(video: CatalogVideoCapability | null | unde
     return (duration.values || []).map((value) => Number(value)).filter((value) => Number.isFinite(value));
 }
 
-export function videoDurationHint(video: CatalogVideoCapability | null | undefined) {
-    const options = videoDurationOptions(video);
-    if (!options.length) return { values: [] as number[], range: "当前模型未配置时长" };
-    if (video?.duration?.selection === "range") {
-        const min = video.duration.min ?? options[0];
-        const max = video.duration.max ?? options[options.length - 1];
-        return { min, max, values: options, range: `${min}-${max} 秒` };
-    }
-    return { values: options, range: `${options.join("、")} 秒` };
-}
-
 export function videoSecondsAllowed(video: CatalogVideoCapability | null | undefined, seconds: number) {
     const options = videoDurationOptions(video);
     if (!options.length) return true;
@@ -120,7 +54,7 @@ export function videoGenerateAudioSupported(video: CatalogVideoCapability | null
     return video?.generateAudio?.supported === true;
 }
 
-export type VideoInputSummary = {
+type VideoInputSummary = {
     imageCount: number;
     referenceImageCount?: number;
     videoCount: number;
@@ -166,7 +100,7 @@ export function resolveVideoCapabilityRatio(video: CatalogVideoCapability | null
 }
 
 /** 影策 inferVideoOperation：按参考输入推断合同 operation。 */
-export function inferVideoOperation(input: VideoInputSummary) {
+function inferVideoOperation(input: VideoInputSummary) {
     const visualInputCount = Number(input.imageCount || 0) + Number(input.characterCount || 0);
     if (Number(input.videoCount || 0) > 0 || Number(input.referenceImageCount || 0) > 0 || visualInputCount > 2) return "reference_to_video";
     if (visualInputCount > 0) return "image_to_video";
@@ -187,22 +121,87 @@ export function resolveVideoOperation(input: VideoInputSummary, storedOperation?
     return inferVideoOperation(input);
 }
 
-export function videoReferenceLimits(video: CatalogVideoCapability | null | undefined) {
-    const refs = video?.references || {};
-    return {
-        images: Number(refs.maxImages || 0),
-        videos: Number(refs.maxVideos || 0),
-        audios: Number(refs.maxAudios || 0),
-        imageMaxBytes: Number(refs.maxImageBytes || 0),
-        videoMaxBytes: Number(refs.maxVideoBytes || 0),
-        audioMaxBytes: Number(refs.maxAudioBytes || 0),
-        maxVideoDurationSeconds: Number(refs.maxTotalVideoDurationSeconds || 0),
-        maxAudioDurationSeconds: Number(refs.maxTotalAudioDurationSeconds || 0),
-    };
-}
-
 export function videoSupportsFrameReferences(video: CatalogVideoCapability | null | undefined) {
     return Object.values(video?.modeLimits || {}).some((limit) => (limit.inputRoles || []).some((role) => FRAME_INPUT_ROLES.has(role)));
+}
+
+export type VideoOperationInputSupport = {
+    frames: boolean;
+    images: boolean;
+    videos: boolean;
+    audios: boolean;
+    roles: string[];
+};
+
+const VIDEO_FRAME_ROLES = new Set(["first_frame", "middle_frame", "last_frame"]);
+const VIDEO_IMAGE_ROLES = new Set(["reference_image", "refer_image", "subject_reference", "style_reference", "element"]);
+const VIDEO_VIDEO_ROLES = new Set(["reference_video", "feature_video", "base_video"]);
+const VIDEO_AUDIO_ROLES = new Set(["reference_audio", "voice"]);
+
+/** 按当前生成模式计算可用输入：优先合同 modeLimits.inputRoles，缺失时按 mode 回退。 */
+export function videoOperationInputSupport(video: CatalogVideoCapability | null | undefined, operation: string): VideoOperationInputSupport {
+    const explicit = operation ? video?.modeLimits?.[operation]?.inputRoles : undefined;
+    if (Array.isArray(explicit)) {
+        const roles = explicit.filter(Boolean);
+        const has = (set: Set<string>) => roles.some((role) => set.has(role));
+        return { frames: has(VIDEO_FRAME_ROLES), images: has(VIDEO_IMAGE_ROLES), videos: has(VIDEO_VIDEO_ROLES), audios: has(VIDEO_AUDIO_ROLES), roles };
+    }
+    if (!video || !operation) return { frames: false, images: false, videos: false, audios: false, roles: [] };
+    if (operation === "text_to_video") return { frames: false, images: false, videos: false, audios: false, roles: [] };
+    if (operation === "image_to_video") {
+        if (videoContractSupportsFrameReferences(video)) return { frames: true, images: false, videos: false, audios: false, roles: [] };
+        return { frames: false, images: true, videos: false, audios: false, roles: [] };
+    }
+    if (operation === "reference_to_video") return { frames: false, images: true, videos: true, audios: true, roles: [] };
+    if (operation === "audio_to_video") return { frames: false, images: false, videos: false, audios: true, roles: [] };
+    return { frames: false, images: true, videos: true, audios: true, roles: [] };
+}
+
+/** 视频工作台按合同展示生成模式：优先使用 modeLimits.inputRoles，未声明 modeLimits 时按图生/全能参考操作判断首尾帧。 */
+export function videoContractSupportsFrameReferences(video: CatalogVideoCapability | null | undefined) {
+    if (videoSupportsFrameReferences(video)) return true;
+    if (!video) return false;
+    if (video.modeLimits && Object.keys(video.modeLimits).length > 0) return false;
+    const operations = video.operations || [];
+    return operations.includes("image_to_video") || operations.includes("reference_to_video");
+}
+
+const VIDEO_OPERATION_LABELS: Record<string, string> = {
+    text_to_video: "文生视频",
+    image_to_video: "图生视频",
+    audio_to_video: "音频生视频",
+    reference_to_video: "全能参考",
+    extend: "视频续写",
+    enhance: "画质增强",
+    depth: "深度估计",
+    inpaint: "视频重绘",
+    camera_motion: "运镜",
+    style_transfer: "风格迁移",
+    replace_element: "元素替换",
+};
+
+const VIDEO_INPUT_ROLE_LABELS: Record<string, string> = {
+    first_frame: "首帧",
+    middle_frame: "中间帧",
+    last_frame: "尾帧",
+    reference_image: "参考图",
+    refer_image: "参考图",
+    subject_reference: "主体参考",
+    style_reference: "风格参考",
+    reference_video: "参考视频",
+    feature_video: "特征参考视频",
+    base_video: "待编辑视频",
+    element: "主体",
+    voice: "音色",
+    reference_audio: "参考音频",
+};
+
+export function videoOperationDisplayLabel(operation: string) {
+    return VIDEO_OPERATION_LABELS[operation] || operation;
+}
+
+export function videoInputRoleDisplayLabel(role: string) {
+    return VIDEO_INPUT_ROLE_LABELS[role] || role;
 }
 
 export function videoSupportsDraftFinalize(video: CatalogVideoCapability | null | undefined) {
@@ -241,4 +240,24 @@ export function catalogHasPricedSelector(tiers: PublicCatalogPriceTier[], select
             return want === need;
         });
     });
+}
+
+type CatalogTextThinkingCapability = {
+    supports: boolean;
+    levels: string[];
+    defaultLevel: string;
+};
+
+/** 读取文本模型思考能力声明（来自模型 capabilityConfig.text.thinking）。 */
+export function catalogTextThinkingCapability(config: AiConfig, modelKey: string, channelId?: string): CatalogTextThinkingCapability {
+    const text = catalogCapabilityConfigForModel(config, modelKey, channelId)?.text as { thinking?: unknown } | undefined;
+    const thinking = text?.thinking && typeof text.thinking === "object" ? text.thinking as { mode?: unknown; levels?: unknown; default?: unknown } : undefined;
+    const rawLevels = Array.isArray(thinking?.levels) ? thinking.levels : [];
+    const levels = Array.from(new Set(rawLevels.map((level) => String(level || "").trim().toLowerCase()).filter(Boolean)));
+    const mode = String(thinking?.mode || "").trim().toLowerCase();
+    const supports = Boolean(thinking) && mode !== "none" && levels.length > 0;
+    if (!supports) return { supports: false, levels: ["off"], defaultLevel: "off" };
+    const defaultRaw = String(thinking?.default || "").trim().toLowerCase();
+    const defaultLevel = defaultRaw && levels.includes(defaultRaw) ? defaultRaw : (levels.includes("off") ? "off" : levels[0]);
+    return { supports: true, levels, defaultLevel };
 }

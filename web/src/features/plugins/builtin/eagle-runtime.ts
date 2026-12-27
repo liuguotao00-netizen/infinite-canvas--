@@ -1,7 +1,7 @@
 import { requestResponse } from "@/shared/api/client";
 import { nanoid } from "nanoid";
 
-import { addEagleItem, createEagleFolder, downloadEagleItem, eagleItemFileUrl, eagleItemThumbnailUrl, getEagleLibrary, listEagleItems, type EagleFolder, type EagleItem } from "@/shared/api/eagle";
+import { addEagleItem, createEagleFolder, downloadEagleItem, eagleItemFileUrl, eagleItemThumbnailUrl, getEagleLibrary, listEagleItems, type EagleFolder, type EagleItem } from "@/features/plugins/services/eagle";
 import { getMediaBlob, uploadMediaFile } from "@/shared/media/file-storage";
 import { imageToDataUrl, uploadImage } from "@/shared/media/image-storage";
 import type { Asset } from "@/shared/types/asset";

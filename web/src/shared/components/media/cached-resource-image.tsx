@@ -1,5 +1,3 @@
-"use client";
-
 import { useEffect, useRef, useState, type ImgHTMLAttributes, type ReactNode, type SyntheticEvent } from "react";
 
 import { useResourceAccessUrl } from "@/shared/hooks/use-resource-access-url";

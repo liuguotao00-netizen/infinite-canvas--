@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig, loadEnv } from "vite";
-import { parseChangelog } from "./src/shared/lib/release";
+import { parseChangelog } from "./src/features/layout/lib/release";
 
 const webDir = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(webDir, "..");
@@ -25,6 +25,133 @@ function readReleaseEnv() {
     return { version, releases };
 }
 
+/** 提取 node_modules 包名（支持 scoped 包与嵌套路径），用于稳定长效分包。 */
+function nodeModulePackageName(id: string): string | null {
+    const normalized = id.replace(/\\/g, "/");
+    const marker = "/node_modules/";
+    const lastIndex = normalized.lastIndexOf(marker);
+    if (lastIndex < 0) return null;
+    const rest = normalized.slice(lastIndex + marker.length);
+    const parts = rest.split("/");
+    if (!parts[0]) return null;
+    if (parts[0].startsWith("@") && parts[1]) return `${parts[0]}/${parts[1]}`;
+    return parts[0];
+}
+
+const REACT_CORE_PACKAGES = new Set([
+    "react",
+    "react-dom",
+    "scheduler",
+    "react-router",
+    "react-router-dom",
+    "@tanstack/react-query",
+    "@tanstack/query-core",
+    "zustand",
+    "use-sync-external-store",
+    // 极小公共运行时 helper 固定在首屏基础层，防止被懒加载重型分包误吸附造成首屏反向 preload。
+    "clsx",
+    "@babel/runtime",
+    "react-is",
+    "tslib",
+]);
+
+/** 仅首屏与通用弹窗共用、体积受控的 Ant Design 基础引擎层（不含 Table/DatePicker/Tree/ProComponents 等管理端重型组件）。 */
+const ANTD_CORE_PACKAGES = new Set([
+    "@ant-design/cssinjs",
+    "@ant-design/cssinjs-utils",
+    "@ant-design/colors",
+    "@ant-design/fast-color",
+    "@ctrl/tinycolor",
+    "stylis",
+    "dayjs",
+    "@rc-component/util",
+    "@rc-component/context",
+    "@rc-component/portal",
+    "@rc-component/motion",
+    "@rc-component/resize-observer",
+    "@rc-component/trigger",
+    "@rc-component/overflow",
+    "@rc-component/tooltip",
+    "@rc-component/dialog",
+    "@rc-component/dropdown",
+    "@rc-component/notification",
+    "throttle-debounce",
+    "compute-scroll-into-view",
+    "scroll-into-view-if-needed",
+    "is-mobile",
+]);
+
+const ADMIN_CHART_PACKAGES = new Set([
+    "recharts",
+    "recharts-scale",
+    "victory-vendor",
+    "decimal.js-light",
+]);
+
+const MARKDOWN_CORE_PACKAGES = new Set([
+    "streamdown",
+    "@assistant-ui/react",
+    "@assistant-ui/react-streamdown",
+    "unified",
+    "vfile",
+    "vfile-message",
+    "unist-util-visit",
+    "unist-util-is",
+    "mdast-util-from-markdown",
+    "mdast-util-to-hast",
+    "hast-util-to-jsx-runtime",
+    "micromark",
+]);
+
+/**
+ * 按依赖域划分稳定 vendor 分包：
+ * - 首屏核心仅包含 React 基础栈与 Ant Design 轻量样式/浮层引擎，不包含虚拟列表与管理端重型组件；
+ * - 管理端专属重型依赖（ProComponents / Recharts / CodeMirror）与画布/内容重型依赖（Tiptap / Markdown / Leafer / Three / FFmpeg）
+ *   各自独立按需懒加载，且零反向依赖首屏。
+ */
+function resolveManualChunk(id: string): string | undefined {
+    const normalized = id.replace(/\\/g, "/");
+    // 将 Vite 运行时 preload-helper / commonjsHelpers 钉在首屏核心 vendor-react，避免被懒加载分包吸走导致首屏反向 preload。
+    if (normalized.includes("vite/preload-helper") || normalized.includes("commonjsHelpers")) {
+        return "vendor-react";
+    }
+    const pkg = nodeModulePackageName(normalized);
+    if (!pkg) return undefined;
+
+    if (REACT_CORE_PACKAGES.has(pkg)) return "vendor-react";
+    if (ANTD_CORE_PACKAGES.has(pkg) || pkg.startsWith("@emotion/")) return "vendor-antd-core";
+    if (pkg === "@ant-design/pro-components" || pkg.startsWith("@ant-design/pro-")) return "vendor-antd-pro";
+    if (ADMIN_CHART_PACKAGES.has(pkg) || pkg.startsWith("d3-")) return "vendor-admin-charts";
+    if (
+        pkg === "codemirror" ||
+        pkg === "style-mod" ||
+        pkg === "@uiw/react-codemirror" ||
+        pkg.startsWith("@uiw/codemirror-") ||
+        pkg.startsWith("@codemirror/") ||
+        pkg.startsWith("@lezer/")
+    ) {
+        return "vendor-admin-editor";
+    }
+    if (pkg === "w3c-keyname") return "vendor-keyname";
+    if (pkg.startsWith("@tiptap/") || pkg.startsWith("prosemirror-") || pkg === "orderedmap" || pkg === "rope-sequence") {
+        return "vendor-tiptap";
+    }
+    if (pkg === "leafer-ui" || pkg.startsWith("@leafer")) return "vendor-media";
+    if (pkg.startsWith("@photo-sphere-viewer/") || pkg === "three") return "vendor-media-panorama";
+    if (pkg.startsWith("@ffmpeg/") || pkg === "demucs-web" || pkg === "onnxruntime-web") return "vendor-media-codec";
+    if (
+        MARKDOWN_CORE_PACKAGES.has(pkg) ||
+        pkg.startsWith("remark-") ||
+        pkg.startsWith("rehype-") ||
+        pkg.startsWith("micromark-") ||
+        pkg.startsWith("mdast-") ||
+        pkg.startsWith("hast-")
+    ) {
+        return "vendor-markdown";
+    }
+    return undefined;
+}
+
 export default defineConfig(({ mode }) => {
     const env = loadEnv(mode, repoRoot, "");
     const apiTarget = (env.API_BASE_URL || process.env.API_BASE_URL || "http://127.0.0.1:8080").replace(/\/$/, "");
@@ -32,6 +159,8 @@ export default defineConfig(({ mode }) => {
 
     return {
         plugins: [react(), tailwindcss()],
+        // Demucs 分离 Worker 使用 ES 模块并按需加载 ONNX/WASM。
+        worker: { format: "es" },
         resolve: {
             alias: {
                 "@": resolve(webDir, "src"),
@@ -42,6 +171,11 @@ export default defineConfig(({ mode }) => {
             outDir: "dist",
             assetsDir: "static",
             emptyOutDir: true,
+            rollupOptions: {
+                output: {
+                    manualChunks: resolveManualChunk,
+                },
+            },
         },
         define: {
             "import.meta.env.VITE_APP_VERSION": JSON.stringify(version),

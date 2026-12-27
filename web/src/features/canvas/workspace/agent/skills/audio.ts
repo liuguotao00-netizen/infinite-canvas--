@@ -20,6 +20,9 @@ export const AUDIO_SKILL = String.raw`
 
 ## 2. generate_audio 字段契约
 
+- 需要更换音频模型时先调用 list_models(mode=audio)，传 logicalModelId 或 channelId+modelKey；不传则使用当前全局音频模型。
+- 生成前不确定参考素材/模型能力时可先调用 preflight_media；工具提交后会等待任务终态并返回真实结果，失败时不要重复提交同一任务。
+
 - prompt：音频模型实际朗读的文字，是最终语音正文。
 - instructions：声音设计与演绎说明，包括年龄、性别表达、音色、音域、语速、节奏、口音、情绪、停顿、力度和距离感。
 - voice：默认读取全局 audioVoice；只有用户明确指定本次 voice 时才覆盖。

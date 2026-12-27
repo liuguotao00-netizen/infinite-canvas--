@@ -1,5 +1,3 @@
-"use client";
-
 import { ImageProfileControls } from "@/shared/components/workbench/image-profile-controls";
 import { ImageSettingsTheme, imageQualityLabel, imageSizeLabel } from "@/shared/components/workbench/image-settings-shared";
 import { imageSettingsFromAiConfig, withPreservedImageConfig } from "@/shared/lib/image-config-preserve";

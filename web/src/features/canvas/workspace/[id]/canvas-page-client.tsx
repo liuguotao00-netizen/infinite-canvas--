@@ -1,5 +1,3 @@
-"use client";
-
 import { useEffect, useState } from "react";
 
 import CanvasClientPage from "./canvas-client-page";

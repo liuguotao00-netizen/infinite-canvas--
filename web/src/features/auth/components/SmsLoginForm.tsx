@@ -1,6 +1,4 @@
-"use client";
-
-import { MobileOutlined } from "@ant-design/icons";
+import { Smartphone } from "lucide-react";
 import { Button, Form, Input, type FormInstance } from "antd";
 
 import { cn } from "@/shared/lib/utils";
@@ -26,7 +24,7 @@ export function SmsLoginForm({ form, isLoading, cooldown, legal, agreed, onAgree
     return (
         <Form<SmsFormValues> form={form} layout="vertical" size="large" requiredMark={false} onFinish={onFinish}>
             <Form.Item name="phone" label="手机号" rules={[{ required: true, message: "请输入手机号" }]}>
-                <Input prefix={<MobileOutlined className="text-zinc-400" />} inputMode="numeric" placeholder="11 位手机号" onChange={(event) => (event.target.value = formatPhoneInput(event.target.value))} />
+                <Input prefix={<Smartphone size={14} className="text-zinc-400" />} inputMode="numeric" placeholder="11 位手机号" onChange={(event) => (event.target.value = formatPhoneInput(event.target.value))} />
             </Form.Item>
             <Form.Item name="code" label="验证码" rules={[{ required: true, len: 6, message: "请输入 6 位验证码" }]}>
                 <Input

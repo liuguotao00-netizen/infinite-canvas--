@@ -1,5 +1,3 @@
-"use client";
-
 import { createIdbStore } from "@/shared/lib/idb-store";
 import { createScopedIdbStore } from "@/shared/lib/scoped-idb-store";
 

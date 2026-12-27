@@ -1,17 +1,17 @@
 import assert from "node:assert/strict";
 import { describe, expect, test, vi } from "vitest";
 
+import { createGenerationRuntime } from "./generation-runtime";
 import {
     classifyGenerationRuntimeStatus,
-    createGenerationRuntime,
     generationTaskCompletedStatus,
     generationTaskFailedStatus,
     generationTaskStoppedStatus,
-    pollTaskUntilTerminal,
     workbenchLogPollableStatus,
     workbenchLogRuntimeStatus,
     workbenchLogStoppedStatus,
-} from "./generation-runtime";
+} from "@/shared/lib/generation-task-status";
+import { pollTaskUntilTerminal } from "@/shared/lib/task-polling";
 
 // 类型契约引用（确保公开类型持续被消费方/测试引用，避免误删）。
 

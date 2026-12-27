@@ -1,160 +1,170 @@
-"use client";
-
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { nanoid } from "nanoid";
-
-import { downloadRemoteMedia, resolveMediaUrl } from "@/shared/media/file-storage";
-import { CanvasNodeType, type CanvasNodeData, type Position } from "@/shared/types/canvas";
+import { CanvasNodeType, type CanvasNodeData } from "@/shared/types/canvas";
+import { uploadMediaFile } from "@/shared/media/file-storage";
+import { audioMetadata } from "../../utils/canvas-node-helpers";
+import type { CanvasSession } from "./use-canvas-editor";
+import type { AudioClip } from "../../../media/domain/media";
+import type { AudioPlaybackSnapshot, AudioPlaybackSource } from "../../../media/domain/audio-playback";
 import { NODE_DEFAULT_SIZE } from "../../constants";
 import type { CanvasPageState } from "./use-canvas-page-state";
 import type { useCanvasRenderData } from "./use-canvas-render-data";
+import { useMediaDialogNode } from "./use-media-dialog-node";
 
 type CanvasAudioTrimDeps = Pick<CanvasPageState,
-    | "message"
-    | "setConnections"
-    | "setAudioTrimStart"
-    | "audioTrimEnd"
-    | "setAudioTrimEnd"
-    | "setAudioTrimDuration"
-    | "audioTrimPlaying"
-    | "setAudioTrimPlaying"
-    | "setTrimmingAudio"
-    | "audioTrimRef"
+    | "message" | "audioTrimStart" | "setAudioTrimStart" | "audioTrimEnd" | "setAudioTrimEnd" | "setTrimmingAudio"
 >;
-type CanvasRenderData = ReturnType<typeof useCanvasRenderData>;
-type CanvasAudioTrimExtras = {
-    audioTrimNode: CanvasRenderData["audioTrimNode"];
-    createAudioFileNode: (file: File, position: Position) => Promise<string | undefined>;
-};
 
-/** 音频裁剪弹窗状态同步、播放边界监听与视频/音频分离提取。 */
-export function useCanvasAudioTrim(page: CanvasAudioTrimDeps, extras: CanvasAudioTrimExtras) {
-    const {
-        message,
-        setConnections,
-        setAudioTrimStart,
-        audioTrimEnd,
-        setAudioTrimEnd,
-        setAudioTrimDuration,
-        audioTrimPlaying,
-        setAudioTrimPlaying,
-        setTrimmingAudio,
-        audioTrimRef,
-    } = page;
-    const { audioTrimNode, createAudioFileNode } = extras;
+const EMPTY_SNAPSHOT: AudioPlaybackSnapshot = { nodeId: null, phase: "idle", currentTimeMs: 0, durationMs: 0 };
+
+/** 音频裁剪试听复用全画布唯一播放通道，只负责选区与 FFmpeg 派生提交。 */
+export function useCanvasAudioTrim(page: CanvasAudioTrimDeps, source: ReturnType<typeof useCanvasRenderData>["audioTrimNode"], { editor, media, playback, signal }: CanvasSession) {
+    const { message, audioTrimStart, setAudioTrimStart, audioTrimEnd, setAudioTrimEnd, setTrimmingAudio } = page;
+    const resolvedNode = useMediaDialogNode(source, message, media);
+    const audioTrimNode = resolvedNode?.type === CanvasNodeType.Audio ? resolvedNode : null;
+    const nodeId = audioTrimNode?.id ?? null;
+    const storageKey = audioTrimNode?.metadata?.storageKey;
+    const content = audioTrimNode?.metadata?.content;
+    const mimeType = audioTrimNode?.metadata?.mimeType;
+    const metadataDurationMs = audioTrimNode?.metadata?.durationMs;
+    const sourceUrl = content?.trim() || "";
+    const trimKey = audioTrimNode ? `${audioTrimNode.id}\u0000${storageKey ?? ""}\u0000${sourceUrl}` : "";
+
+    const subscribe = useCallback((listener: () => void) => (nodeId ? playback.subscribe(nodeId, listener) : () => undefined), [playback, nodeId]);
+    const getSnapshot = useCallback(() => (nodeId ? playback.getSnapshot(nodeId) : EMPTY_SNAPSHOT), [playback, nodeId]);
+    const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+
+    const playbackSource = useMemo<AudioPlaybackSource | null>(
+        () =>
+            audioTrimNode && nodeId && sourceUrl
+                ? { nodeId, url: sourceUrl, storageKey, content, mimeType, durationMs: metadataDurationMs }
+                : null,
+        [audioTrimNode, content, metadataDurationMs, mimeType, nodeId, sourceUrl, storageKey],
+    );
+    const rawSeconds = snapshot.nodeId === nodeId && snapshot.durationMs > 0 ? snapshot.durationMs / 1000 : (metadataDurationMs || 0) / 1000;
+    const duration = rawSeconds > 0 ? Math.floor(rawSeconds * 100) / 100 : 0;
+    const playing = Boolean(nodeId && snapshot.nodeId === nodeId && snapshot.phase === "playing");
+
+    const initializedRef = useRef("");
+    const previewTouchedRef = useRef(false);
+    useEffect(() => {
+        if (!trimKey) {
+            initializedRef.current = "";
+            return;
+        }
+        if (initializedRef.current !== trimKey) {
+            initializedRef.current = trimKey;
+            setAudioTrimStart(0);
+            setAudioTrimEnd(duration > 0 ? duration : 0);
+            return;
+        }
+        if (duration > 0) {
+            setAudioTrimEnd((current) => (current <= 0 ? duration : Math.min(current, duration)));
+        }
+    }, [duration, setAudioTrimEnd, setAudioTrimStart, trimKey]);
 
     useEffect(() => {
-        setAudioTrimPlaying(false);
-        const src = audioTrimNode?.metadata?.content;
-        if (!src) return;
-
-        const audio = new Audio(src);
-        audioTrimRef.current = audio;
-        audio.preload = "metadata";
-        setAudioTrimStart(0);
-        setAudioTrimEnd(0);
-        setAudioTrimDuration(0);
-
-        audio.onloadedmetadata = () => {
-            const duration = Number.isFinite(audio.duration)
-                ? Math.floor(audio.duration * 100) / 100
-                : 0;
-            setAudioTrimDuration(duration);
-            setAudioTrimEnd(duration);
-        };
-        audio.onplay = () => setAudioTrimPlaying(true);
-        audio.onpause = () => setAudioTrimPlaying(false);
-        audio.onended = () => setAudioTrimPlaying(false);
-        audio.onerror = () => message.error("音频加载失败");
-
+        previewTouchedRef.current = false;
+        if (!nodeId || !trimKey) return;
         return () => {
-            audio.pause();
-            audio.removeAttribute("src");
-            audio.load();
-            audioTrimRef.current = null;
+            if (previewTouchedRef.current) playback.stop(nodeId);
         };
-    }, [audioTrimNode?.id, audioTrimNode?.metadata?.content, message]);
+    }, [nodeId, playback, trimKey]);
 
     useEffect(() => {
-        if (!audioTrimPlaying) return;
+        if (!trimKey || !nodeId || !playbackSource || duration > 0) return;
+        previewTouchedRef.current = true;
+        void playback.seek(nodeId, 0, playbackSource).catch(() => undefined);
+    }, [duration, nodeId, playback, playbackSource, trimKey]);
 
+    useEffect(() => {
+        if (!playing || !nodeId || audioTrimEnd <= 0) return;
+        const endMs = Math.round(audioTrimEnd * 1000);
         let frame = 0;
         const checkEnd = () => {
-            const audio = audioTrimRef.current;
-            if (!audio || audio.paused) return;
-
-            if (audio.currentTime >= audioTrimEnd) {
-                audio.pause();
-            } else {
-                frame = requestAnimationFrame(checkEnd);
+            if (playback.getCurrentTimeMs(nodeId) >= endMs) {
+                playback.pause(nodeId);
+                return;
             }
+            frame = requestAnimationFrame(checkEnd);
         };
-
         frame = requestAnimationFrame(checkEnd);
         return () => cancelAnimationFrame(frame);
-    }, [audioTrimPlaying, audioTrimEnd]);
+    }, [audioTrimEnd, nodeId, playback, playing]);
+
+    const seekPreview = useCallback(
+        (seconds: number) => {
+            if (!nodeId || !playbackSource) return;
+            previewTouchedRef.current = true;
+            if (playback.getSnapshot(nodeId).phase === "playing") playback.pause(nodeId);
+            void playback.seek(nodeId, Math.round(seconds * 1000), playbackSource);
+        },
+        [nodeId, playback, playbackSource],
+    );
+
+    const pausePreview = useCallback(() => {
+        if (nodeId) playback.pause(nodeId);
+    }, [nodeId, playback]);
+
+    const togglePreview = useCallback(async () => {
+        if (!nodeId || !playbackSource) return;
+        previewTouchedRef.current = true;
+        const latest = playback.getSnapshot(nodeId);
+        if (latest.phase === "playing") {
+            playback.pause(nodeId);
+            return;
+        }
+        const startMs = Math.round(audioTrimStart * 1000);
+        const endMs = Math.round(audioTrimEnd * 1000);
+        const outsideRange = latest.currentTimeMs < startMs || (endMs > 0 && latest.currentTimeMs >= endMs);
+        const needsSeek = latest.phase === "idle" || latest.phase === "ended" || latest.phase === "error" || latest.phase === "loading" || outsideRange;
+        try {
+            if (needsSeek) await playback.seek(nodeId, startMs, playbackSource);
+            await playback.toggle(playbackSource);
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "音频试听失败");
+        }
+    }, [audioTrimEnd, audioTrimStart, message, nodeId, playback, playbackSource]);
 
     const extractingAudioRef = useRef(new Set<string>());
-
-    const extractAudio = useCallback(async (node: CanvasNodeData, trim?: { start: number; end: number }) => {
-        if ((node.type !== CanvasNodeType.Video && node.type !== CanvasNodeType.Audio) || !node.metadata?.content || extractingAudioRef.current.has(node.id)) return;
+    const extractAudio = useCallback(async (node: CanvasNodeData, trim?: AudioClip) => {
+        if (extractingAudioRef.current.has(node.id)) return;
         extractingAudioRef.current.add(node.id);
         if (trim) setTrimmingAudio(true);
         const hideLoading = message.loading(trim ? "正在截取音频..." : "正在分离音频...", 0);
-        let input: import("mediabunny").Input | undefined;
-        let conversion: import("mediabunny").Conversion | undefined;
-
         try {
-            if (trim && (!Number.isFinite(trim.start) || !Number.isFinite(trim.end) || trim.start < 0 || Math.round((trim.end - trim.start) * 100) < 50)) {
-                throw new Error("请填写有效的起止时间，至少保留 0.5 秒");
-            }
-            const [{ Input, ALL_FORMATS, BlobSource, Output, WavOutputFormat, BufferTarget, Conversion }, blob] = await Promise.all([
-                import("mediabunny"),
-                resolveMediaUrl(node.metadata.storageKey, node.metadata.content, node.type === CanvasNodeType.Video ? node.metadata.mimeType || "video/mp4" : node.metadata.mimeType).then(downloadRemoteMedia),
-            ]);
-            input = new Input({ source: new BlobSource(blob), formats: ALL_FORMATS });
-            const audioTrack = await input.getPrimaryAudioTrack();
-            if (!audioTrack) throw new Error("该文件没有音轨");
-            if (trim && trim.end > await audioTrack.computeDuration()) throw new Error("结束时间不能超过音频时长");
-
-            const target = new BufferTarget();
-            const output = new Output({ format: new WavOutputFormat(), target });
-            conversion = await Conversion.init({
-                input, output, tracks: "primary", trim,
-                audio: { process: (sample) => { if (sample.timestamp < 0 && sample.timestamp > -1e-9) sample.setTimestamp(0); return sample; } },
-            });
-            if (!conversion.isValid) throw new Error("当前浏览器无法解码该文件的音频");
-            await conversion.execute();
-
-            const file = new File([target.buffer!], `${node.title || (trim ? "音频" : "视频")} ${trim ? "截取" : "音频"}.wav`, {
-                type: "audio/wav",
-            });
-            const width = NODE_DEFAULT_SIZE[CanvasNodeType.Audio].width;
-            hideLoading();
-            const audioNodeId = await createAudioFileNode(file, {
-                x: node.position.x + node.width + 96 + width / 2,
-                y: node.position.y + node.height / 2,
-            });
-
-            if (audioNodeId) {
-                setConnections((prev) => [
-                    ...prev,
-                    { id: nanoid(), fromNodeId: node.id, toNodeId: audioNodeId },
-                ]);
-            }
-            return audioNodeId;
+            const file = await media.audio(node, trim, duration > 0 ? duration : undefined);
+            if (signal.aborted) return;
+            const audio = await uploadMediaFile(file, "audio");
+            const size = NODE_DEFAULT_SIZE[CanvasNodeType.Audio];
+            const id = nanoid();
+            if (!editor.appendDerived(node, [{
+                id, type: CanvasNodeType.Audio, title: file.name, width: size.width, height: size.height,
+                position: { x: node.position.x + node.width + 96, y: node.position.y + (node.height - size.height) / 2 },
+                metadata: { ...audioMetadata(audio), originalFileName: file.name },
+            }])) return;
+            editor.select([id]);
+            return id;
         } catch (error) {
-            message.error(error instanceof Error ? error.message : "音频处理失败");
+            if (!signal.aborted) message.error(error instanceof Error ? error.message : "音频处理失败");
         } finally {
-            await conversion?.cancel().catch(console.error);
-            input?.dispose();
             extractingAudioRef.current.delete(node.id);
             hideLoading();
-            if (trim) setTrimmingAudio(false);
+            if (trim && !signal.aborted) setTrimmingAudio(false);
         }
-    }, [createAudioFileNode, message]);
+    }, [duration, editor, media, message, signal, setTrimmingAudio]);
 
-    return { extractAudio };
+    return {
+        extractAudio,
+        start: audioTrimStart,
+        end: audioTrimEnd,
+        duration,
+        playing,
+        tooShort: Math.round((audioTrimEnd - audioTrimStart) * 100) < 50,
+        seekPreview,
+        pausePreview,
+        togglePreview,
+    };
 }
 
 export type CanvasAudioTrimModel = ReturnType<typeof useCanvasAudioTrim>;

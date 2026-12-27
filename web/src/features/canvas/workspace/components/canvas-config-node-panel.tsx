@@ -1,5 +1,3 @@
-"use client";
-
 import { useMemo, type CSSProperties } from "react";
 import { Image as ImageIcon, LoaderCircle, MessageSquare, Music2, Play, Settings2, Video } from "lucide-react";
 import { Button, Segmented } from "antd";
@@ -10,7 +8,8 @@ import { canvasModelSelectionPatch, modelRequestOptions } from "@/shared/lib/mod
 import { isWorkflowProviderProtocol } from "@/shared/lib/model-channel";
 import { catalogModelProtocol, channelIdForActiveModel, type AiConfig } from "@/shared/lib/model-config-pure";
 import { useConfigStore, useEffectiveConfig } from "@/shared/stores/use-config-store";
-import { buildNodeConfig, coalesceCanvasImageConfigChange } from "./canvas-node-prompt-config";
+import { buildGenerationConfig } from "../../generation/domain/config";
+import { coalesceCanvasImageConfigChange } from "../image-config-change";
 import { CreditSymbol } from "@/shared/constant/credits";
 import { billingQuoteLabel, useBillingQuote } from "@/shared/hooks/use-billing-quote";
 import { canvasThemes } from "@/shared/lib/canvas-theme";
@@ -20,10 +19,16 @@ import { CanvasCameraControl } from "./canvas-camera-control";
 import { CanvasAudioSettingsPopover, type CanvasAudioSettingKey } from "./canvas-audio-settings-popover";
 import { CanvasVideoSettingsPopover, type CanvasVideoFrameOption, type CanvasVideoResourceOption } from "./canvas-video-settings-popover";
 import type { CanvasGenerationMode, CanvasNodeData, CanvasNodeMetadata } from "@/shared/types/canvas";
+import { useIsCanvasNodeRunning } from "../[id]/hooks/use-canvas-generation-store";
+
+const EMPTY_VIDEO_FRAME_OPTIONS: CanvasVideoFrameOption[] = [];
+const EMPTY_VIDEO_RESOURCE_OPTIONS: CanvasVideoResourceOption[] = [];
 
 type CanvasConfigNodePanelProps = {
     node: CanvasNodeData;
-    isRunning: boolean;
+    inputs: CanvasNodeData[];
+    projectId?: string;
+    isRunning?: boolean;
     inputSummary: { textCount: number; imageCount: number; videoCount: number; audioCount: number };
     videoFrameOptions?: CanvasVideoFrameOption[];
     videoResourceOptions?: CanvasVideoResourceOption[];
@@ -32,12 +37,14 @@ type CanvasConfigNodePanelProps = {
     onComposerToggle: () => void;
 };
 
-export function CanvasConfigNodePanel({ node, isRunning, inputSummary, videoFrameOptions = [], videoResourceOptions = [], onConfigChange, onGenerate, onComposerToggle }: CanvasConfigNodePanelProps) {
+export function CanvasConfigNodePanel({ node, inputs, projectId = "", isRunning, inputSummary, videoFrameOptions = EMPTY_VIDEO_FRAME_OPTIONS, videoResourceOptions = EMPTY_VIDEO_RESOURCE_OPTIONS, onConfigChange, onGenerate, onComposerToggle }: CanvasConfigNodePanelProps) {
+    const subscribedRunning = useIsCanvasNodeRunning(projectId, node.id);
+    const effectiveRunning = isRunning ?? subscribedRunning;
     const globalConfig = useEffectiveConfig();
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const mode = node.metadata?.generationMode || "image";
-    const config = buildNodeConfig(globalConfig, node, mode);
+    const config = buildGenerationConfig(globalConfig, node, mode, inputs);
     const count = Math.max(1, Math.min(15, Math.floor(Math.abs(Number(config.count)) || 1)));
     const videoOperation = mode === "video"
         ? resolveVideoOperation(
@@ -165,7 +172,7 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, videoFram
             <Button
                 type="primary"
                 className="mt-auto !h-9 !w-full !cursor-pointer !rounded-lg"
-                disabled={isRunning || !canGenerate}
+                disabled={effectiveRunning || !canGenerate}
                 onMouseDown={(event) => event.stopPropagation()}
                 onClick={() => onGenerate(node.id)}
             >
@@ -173,7 +180,7 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, videoFram
                     <span className="inline-flex items-center gap-1">
                         {workflowModel ? "工作流" : <><CreditSymbol />{quoteLabel}</>}
                     </span>
-                    {isRunning ? <LoaderCircle className="size-4 animate-spin" /> : <Play className="size-4" />}
+                    {effectiveRunning ? <LoaderCircle className="size-4 animate-spin" /> : <Play className="size-4" />}
                     <span>开始生成</span>
                 </span>
             </Button>

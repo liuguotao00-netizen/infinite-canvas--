@@ -58,6 +58,22 @@ export function releaseUploadPreview(nodeId: string) {
     URL.revokeObjectURL(preview.url);
 }
 
+/** 释放当前页面全部上传预览 Blob URL，供切号及 pagehide 兜底清理。 */
+export function clearAllUploadPreviews() {
+    if (!previews.size) return;
+    for (const preview of previews.values()) {
+        URL.revokeObjectURL(preview.url);
+    }
+    previews.clear();
+    notify();
+}
+
+if (typeof window !== "undefined") {
+    window.addEventListener("pagehide", (event) => {
+        if (!event.persisted) clearAllUploadPreviews();
+    });
+}
+
 async function createImageThumb(file: Blob) {
     if (typeof createImageBitmap !== "function") return "";
     let bitmap: ImageBitmap | undefined;

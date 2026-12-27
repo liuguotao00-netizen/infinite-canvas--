@@ -3,6 +3,8 @@ import { canvasNodeBounds } from "@/features/canvas/lib/canvas-spatial-index";
 
 
 
+export type CanvasLayoutMode = "row" | "column" | "grid";
+export type CanvasAlignmentMode = "left" | "centerX" | "right" | "top" | "centerY" | "bottom" | "distributeX" | "distributeY";
 type CanvasLayoutLane = "text" | "image" | "video" | "audio";
 
 const FLOW_COLUMN_GAP = 120;
@@ -15,7 +17,37 @@ const BLOCK_GAP = 160;
 const OBSTACLE_GAP = 64;
 const LANE_ORDER: CanvasLayoutLane[] = ["text", "image", "video", "audio"];
 
+export function layoutCanvasNodes(nodes: CanvasNodeData[], mode: CanvasLayoutMode) {
+    const sorted = [...nodes].sort((a, b) => a.position.y - b.position.y || a.position.x - b.position.x);
+    const left = Math.min(...sorted.map((node) => node.position.x));
+    const top = Math.min(...sorted.map((node) => node.position.y));
+    const gap = 32;
+    const result = new Map<string, Position>();
 
+    if (mode === "row") {
+        let x = left;
+        sorted.forEach((node) => {
+            result.set(node.id, { x, y: top });
+            x += node.width + gap;
+        });
+        return result;
+    }
+
+    if (mode === "column") {
+        let y = top;
+        sorted.forEach((node) => {
+            result.set(node.id, { x: left, y });
+            y += node.height + gap;
+        });
+        return result;
+    }
+
+    const columns = Math.ceil(Math.sqrt(sorted.length));
+    const cellWidth = Math.max(...sorted.map((node) => node.width)) + gap;
+    const cellHeight = Math.max(...sorted.map((node) => node.height)) + gap;
+    sorted.forEach((node, index) => result.set(node.id, { x: left + (index % columns) * cellWidth, y: top + Math.floor(index / columns) * cellHeight }));
+    return result;
+}
 
 type LayoutBlock = { positions: Map<string, Position>; width: number; height: number; anchor: Position };
 type LayoutRect = { left: number; top: number; right: number; bottom: number };
@@ -241,18 +273,115 @@ function layoutCanvasGraph(nodes: CanvasNodeData[], connections: CanvasConnectio
 export function layoutCanvasAuto(nodes: CanvasNodeData[], connections: CanvasConnection[], obstacles: CanvasNodeData[] = []) {
     const candidates = nodes.filter((node) => node.type !== CanvasNodeType.Group);
     if (candidates.length < 2) return new Map<string, Position>();
-    const fixed = [...obstacles, ...nodes.filter((node) => !candidates.includes(node))];
+    const candidateIds = new Set(candidates.map((item) => item.id));
+    const fixed = [...obstacles, ...nodes.filter((node) => !candidateIds.has(node.id))];
     return layoutCanvasGraph(candidates, connections, fixed.map(canvasNodeBounds));
 }
 
 
 
 
-/**
- * 保持选区里节点的相对占位，只把彼此间距拉开。
- * 先按选区左上角等比展开，再把仍然过近的盒子沿原有主方向推开，最后把整组钉回原来的左上角。
- */
+export function layoutCanvasFlow(nodes: CanvasNodeData[], connections: CanvasConnection[]) {
+    if (nodes.length < 2) return new Map<string, Position>();
+    return layoutCanvasGraph(nodes, connections, []);
+}
 
+const CANVAS_SPREAD_SCALE = 1.4;
+const CANVAS_SPREAD_MIN_GAP = 56;
+
+/** 保持选区里节点的相对占位，只把彼此间距拉开，并钉回原选区左上角。 */
+export function spreadCanvasNodes(nodes: CanvasNodeData[], options?: { scale?: number; minGap?: number }) {
+    const result = new Map<string, Position>();
+    if (nodes.length < 2) return result;
+    const scale = options?.scale ?? CANVAS_SPREAD_SCALE;
+    const minGap = options?.minGap ?? CANVAS_SPREAD_MIN_GAP;
+    const originX = Math.min(...nodes.map((node) => node.position.x));
+    const originY = Math.min(...nodes.map((node) => node.position.y));
+    const items = nodes.map((node) => ({
+        id: node.id,
+        width: node.width,
+        height: node.height,
+        x: originX + (node.position.x - originX) * scale,
+        y: originY + (node.position.y - originY) * scale,
+    }));
+
+    for (let pass = 0; pass < 12; pass++) {
+        let moved = false;
+        for (let i = 0; i < items.length; i++) {
+            for (let j = i + 1; j < items.length; j++) {
+                const first = items[i]!;
+                const second = items[j]!;
+                const overlapX = Math.min(first.x + first.width + minGap, second.x + second.width + minGap) - Math.max(first.x, second.x);
+                const overlapY = Math.min(first.y + first.height + minGap, second.y + second.height + minGap) - Math.max(first.y, second.y);
+                if (overlapX <= 0 || overlapY <= 0) continue;
+                const centerDx = first.x + first.width / 2 - (second.x + second.width / 2);
+                const centerDy = first.y + first.height / 2 - (second.y + second.height / 2);
+                if (Math.abs(centerDx) >= Math.abs(centerDy)) {
+                    const direction = centerDx === 0 ? (first.id < second.id ? 1 : -1) : centerDx > 0 ? 1 : -1;
+                    const push = overlapX / 2;
+                    first.x += direction * push;
+                    second.x -= direction * push;
+                } else {
+                    const direction = centerDy === 0 ? (first.id < second.id ? 1 : -1) : centerDy > 0 ? 1 : -1;
+                    const push = overlapY / 2;
+                    first.y += direction * push;
+                    second.y -= direction * push;
+                }
+                moved = true;
+            }
+        }
+        if (!moved) break;
+    }
+
+    const nextOriginX = Math.min(...items.map((item) => item.x));
+    const nextOriginY = Math.min(...items.map((item) => item.y));
+    const deltaX = originX - nextOriginX;
+    const deltaY = originY - nextOriginY;
+    items.forEach((item, index) => result.set(item.id, { x: item.x + deltaX, y: item.y + deltaY }));
+    return result;
+}
+
+export function alignCanvasNodes(nodes: CanvasNodeData[], mode: CanvasAlignmentMode) {
+    const result = new Map<string, Position>();
+    if (nodes.length < 2) return result;
+    const left = Math.min(...nodes.map((node) => node.position.x));
+    const top = Math.min(...nodes.map((node) => node.position.y));
+    const right = Math.max(...nodes.map((node) => node.position.x + node.width));
+    const bottom = Math.max(...nodes.map((node) => node.position.y + node.height));
+    const centerX = (left + right) / 2;
+    const centerY = (top + bottom) / 2;
+
+    if (mode === "distributeX") {
+        const sorted = [...nodes].sort((a, b) => a.position.x - b.position.x);
+        const totalWidth = sorted.reduce((sum, node) => sum + node.width, 0);
+        const gap = (right - left - totalWidth) / Math.max(1, sorted.length - 1);
+        let x = left;
+        sorted.forEach((node) => {
+            result.set(node.id, { x, y: node.position.y });
+            x += node.width + gap;
+        });
+        return result;
+    }
+
+    if (mode === "distributeY") {
+        const sorted = [...nodes].sort((a, b) => a.position.y - b.position.y);
+        const totalHeight = sorted.reduce((sum, node) => sum + node.height, 0);
+        const gap = (bottom - top - totalHeight) / Math.max(1, sorted.length - 1);
+        let y = top;
+        sorted.forEach((node) => {
+            result.set(node.id, { x: node.position.x, y });
+            y += node.height + gap;
+        });
+        return result;
+    }
+
+    nodes.forEach((node) => {
+        const x = mode === "left" ? left : mode === "centerX" ? centerX - node.width / 2 : mode === "right" ? right - node.width : node.position.x;
+        const y = mode === "top" ? top : mode === "centerY" ? centerY - node.height / 2 : mode === "bottom" ? bottom - node.height : node.position.y;
+        result.set(node.id, { x, y });
+    });
+    return result;
+}
 
 function canvasLayoutLane(node: CanvasNodeData): CanvasLayoutLane {
     if (node.type === CanvasNodeType.Video) return "video";

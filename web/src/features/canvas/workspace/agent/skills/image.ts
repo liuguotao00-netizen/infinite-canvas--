@@ -3,7 +3,7 @@ export const IMAGE_SKILL = String.raw`
 
 ## 1. 职责与当前工具
 
-使用当前全局图片模型和现有画布链路完成：
+使用当前全局图片模型（或通过 list_models 显式选择的图片模型）和现有画布链路完成：
 
 - 一次性角色肖像。
 - 视频角色四视图设定表与持续性变体。
@@ -18,7 +18,8 @@ export const IMAGE_SKILL = String.raw`
 - generate_image：全新画面；可以带文本来源和图片参考。
 - edit_image：至少一个已有内容的真实图片来源，用于编辑、变体和身份保持。
 - sourceNodeIds：建立真实来源连线，并按其中图片顺序编号为图片1、图片2……。
-- size/count：默认不传，读取全局图片配置；只有用户明确要求本次覆盖时传入。
+- size/count：默认不传，读取当前模型默认配置；只有用户明确要求本次覆盖时传入。可先调用 preflight_media 检查尺寸、画幅和数量是否合法。
+- 显式选模：需要更换图片模型时先调用 list_models(mode=image)，传 logicalModelId 或 channelId+modelKey；不传则使用当前全局图片模型。
 
 所有结果使用当前项目真实 image 节点和来源连线。只使用 generate_image/edit_image 提供的字段。
 

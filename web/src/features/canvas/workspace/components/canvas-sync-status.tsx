@@ -1,5 +1,3 @@
-"use client";
-
 import { Popover } from "antd";
 import { CloudCheck, LoaderCircle } from "lucide-react";
 

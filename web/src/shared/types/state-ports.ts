@@ -29,6 +29,8 @@ export type CanvasStatePort = {
     updateProjects(updater: (projects: CanvasProject[]) => CanvasProject[]): void;
     setSaveStatus(id: string, status: CanvasProjectSaveStatus, detail?: string): void;
     subscribe(listener: (projects: CanvasProject[]) => void): () => void;
+    /** 返回指定画布的内容单调版本号（仅非 viewport 内容编辑递增），供同步层 O(1) 判定脏画布。 */
+    getProjectLocalVersion?(projectId: string): number;
     flushPersistence(): Promise<void>;
     withPersistenceLock<T>(scope: string, operation: () => Promise<T>, options?: CanvasStorageLockOptions): Promise<T>;
     getActiveScope(): string;
@@ -61,7 +63,15 @@ export type AssetStatePort = {
     setAccountAssetsReady(ready: boolean): void;
     subscribe(listener: (assets: Asset[]) => void): () => void;
     readTombstones(scope: string): Promise<Record<string, number>>;
+    /** 等待素材本地持久化确认（素材、画布与 journal 分别确认，不假设跨 Store 原子提交）。 */
+    flushPersistence(): Promise<void>;
 };
+
+/** 画布媒体绑定服务依赖的素材读写窄端口（不暴露网络、同步或 Store 细节）。 */
+export type CanvasMediaAssetPort = Pick<
+    AssetStatePort,
+    "getAssets" | "addAsset" | "updateAsset" | "readTombstones" | "flushPersistence"
+>;
 
 export type PluginStatePort = {
     getInstallations(): PluginInstallation[];
@@ -75,6 +85,17 @@ export type ClientStatePorts = {
 };
 
 /** 素材清理只查询画布是否仍引用素材，不读取整份画布 Store。 */
+/** Agent `canvas_changed` 增量事件载荷（端口契约；展示与事件游标由 Agent 工作流维护）。 */
+export type CanvasAgentChangeEvent = {
+    projectId?: string;
+    canvasId?: string;
+    mutationId?: string;
+    baseRevision?: number;
+    revision?: number;
+    source?: string;
+    operations?: unknown;
+};
+
 export type CanvasAssetReferencePort = {
     referencedAssetIds(): Iterable<string>;
     referencedStorageKeys(): Iterable<string>;

@@ -1,12 +1,11 @@
-"use client";
-
 import { App, DatePicker, Empty, Flex, Pagination, Select, Spin, Tabs, Typography } from "antd";
 import dayjs from "dayjs";
 import { useEffect, useState } from "react";
 
 import { WalletHistoryRow } from "@/features/account/components/wallet-history-row";
 import { walletHistoryTypeOptions } from "@/shared/lib/credit-ledger";
-import { formatYuan, type PaymentOrder } from "@/features/account/services/api/recharge";
+import { type PaymentOrder } from "@/features/account/services/api/recharge";
+import { formatCurrencyFen } from "@/shared/lib/currency";
 import { getWallet, listMyPaymentOrders, type WalletHistoryEntry } from "@/features/account/services/api/wallet";
 import { useUserStore } from "@/shared/stores/use-user-store";
 
@@ -28,7 +27,10 @@ const orderStatusLabels: Record<string, string> = {
 };
 
 function PaymentOrderRow({ order }: { order: PaymentOrder }) {
-    const amountFen = order.chargeAmountFen ?? order.amountFen ?? 0;
+    // 实付金额与其币种成对取值（chargeAmountFen ↔ chargeCurrency），缺失时回落商品标价。
+    const charged = order.chargeAmountFen != null;
+    const amountFen = (charged ? order.chargeAmountFen : order.amountFen) ?? 0;
+    const currency = charged ? order.chargeCurrency ?? order.currency : order.currency;
     return (
         <article className="flex flex-wrap items-start justify-between gap-2 border-b border-zinc-200 py-3 dark:border-zinc-800">
             <div className="min-w-0 flex-1">
@@ -40,7 +42,7 @@ function PaymentOrderRow({ order }: { order: PaymentOrder }) {
             <time className="shrink-0 text-xs text-zinc-500" dateTime={order.createdAt}>
                 {order.createdAt ? dayjs(order.createdAt).format("YYYY-MM-DD HH:mm:ss") : ""}
             </time>
-            <Typography.Text className="shrink-0 tabular-nums">{formatYuan(amountFen)}</Typography.Text>
+            <Typography.Text className="shrink-0 tabular-nums">{formatCurrencyFen(amountFen, currency)}</Typography.Text>
         </article>
     );
 }

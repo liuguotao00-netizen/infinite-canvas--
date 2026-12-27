@@ -1,5 +1,6 @@
 import type { CanvasProject } from "@/shared/types/canvas";
 import { z } from "zod";
+import { normalizeCanvasProject } from "@/features/canvas/lib/canvas-metadata";
 
 import type { CanvasStorageDocument, CanvasStorageTombstones } from "@/shared/types/canvas-storage";
 export type { CanvasStorageConflict, CanvasStorageDocument, CanvasStorageTombstones } from "@/shared/types/canvas-storage";
@@ -78,7 +79,7 @@ export function normalizeTombstones(value: unknown): CanvasStorageTombstones {
 export function parseCanvasStorageDocument(value: string | null, fallback: CanvasProject[] = []): CanvasStorageDocument {
     if (!value) {
         return {
-            state: { projects: fallback },
+            state: { projects: fallback.map(normalizeCanvasProject) },
             version: 0,
             storageRevision: 0,
             tombstones: emptyTombstones(),
@@ -104,7 +105,7 @@ export function parseCanvasStorageDocument(value: string | null, fallback: Canva
     if (!result.success) throw new Error("画布持久状态无效");
     const document = result.data;
     return {
-        state: { projects: document.state.projects as unknown as CanvasProject[] },
+        state: { projects: (document.state.projects as unknown as CanvasProject[]).map(normalizeCanvasProject) },
         version: document.version,
         storageRevision: document.storageRevision,
         savedAt: document.savedAt || undefined,

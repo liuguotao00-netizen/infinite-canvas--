@@ -6,9 +6,18 @@ export function canvasSkillMentionToken(skillId: string) {
     return `@[skill:${skillId}]`;
 }
 
+/** 幂等拼接 Skill Mention 前缀：已包含的 @[skill:id] 与重复项不二次拼接，保证消息重试不膨胀。 */
 export function composePromptWithSkillMentions(text: string, skills: ReadonlyArray<{ id: string }>) {
-    const prefix = skills.map((skill) => canvasSkillMentionToken(skill.id)).join(" ");
     const body = text.trim();
+    const seen = new Set<string>();
+    const missingTokens: string[] = [];
+    for (const skill of skills) {
+        const token = canvasSkillMentionToken(skill.id);
+        if (seen.has(token) || body.includes(token)) continue;
+        seen.add(token);
+        missingTokens.push(token);
+    }
+    const prefix = missingTokens.join(" ");
     if (!prefix) return body;
     if (!body) return prefix;
     return `${prefix} ${body}`;
@@ -32,7 +41,7 @@ export type CanvasResourceReference = {
 
 export function canvasNodePrompt(node: CanvasNodeData) {
     if (node.type === CanvasNodeType.Text) return String(node.metadata?.content || "").trim();
-    return String(node.metadata?.composerContent || "").trim();
+    return String(node.metadata?.composerContent || node.metadata?.prompt || "").trim();
 }
 
 export function assistantReferenceContentFromNode(node: CanvasNodeData): Partial<CanvasAssistantReference> | null {
@@ -166,9 +175,9 @@ export function isCanvasReferenceNode(node: CanvasNodeData) {
 }
 
 function resourceKind(node: CanvasNodeData): CanvasResourceKind | null {
-    if (isCanvasImageNodeType(node.type) && node.metadata?.content) return "image";
-    if (node.type === CanvasNodeType.Video && node.metadata?.content) return "video";
-    if (node.type === CanvasNodeType.Audio && node.metadata?.content) return "audio";
+    if (isCanvasImageNodeType(node.type) && (node.metadata?.content || node.metadata?.storageKey)) return "image";
+    if (node.type === CanvasNodeType.Video && (node.metadata?.content || node.metadata?.storageKey)) return "video";
+    if (node.type === CanvasNodeType.Audio && (node.metadata?.content || node.metadata?.storageKey)) return "audio";
     if (node.type === CanvasNodeType.Text && canvasNodePrompt(node)) return "text";
     return null;
 }

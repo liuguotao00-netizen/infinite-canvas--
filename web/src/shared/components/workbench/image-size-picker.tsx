@@ -1,9 +1,9 @@
 import { useState } from "react";
 import "./image-size-picker.css";
 import { Input, Button } from "antd";
-import type { AdminImageCapabilityConfig } from "@/shared/lib/admin-image-capability";
+import type { ImageCapabilityConfig, ImageResolutionOption, ImageResolutionTier } from "@/shared/types/image-capability";
 import { imageResolutionTiers, imagePresetForRatio, imagePresetValue, imageQualityForSelection, imageQualityForTier, imageResolutionUsesQuality, imageSizePresets, imageTierAvailable, imageDeclaredSizePresets } from "@/shared/lib/image-size-presets";
-import { buildImageResolutionOptions, type ImageResolutionOption, type ImageResolutionTier } from "@/shared/lib/image-resolution-tiers";
+import { buildImageResolutionOptions } from "@/shared/lib/image-resolution-tiers";
 
 import { validateImageSize } from "@/shared/lib/image-size-validation";
 
@@ -17,7 +17,7 @@ export function ImageSizePicker({
     declaredSizeOptions,
     onChange,
 }: {
-    profile: AdminImageCapabilityConfig;
+    profile: ImageCapabilityConfig;
     size: string;
     quality?: string;
     imageResolution?: string;

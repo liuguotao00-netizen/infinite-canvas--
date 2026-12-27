@@ -1,13 +1,11 @@
-"use client";
-
 import { memo, useEffect, useRef, useState, type RefObject } from "react";
 import { Monitor, ChevronDown } from "lucide-react";
-import { subscribeCanvasGraphicsViewportPreview } from "@/features/canvas/lib/canvas-live-viewport";
+import { subscribeCanvasGraphicsViewportPreview, subscribeCanvasNodeDragPreview, type CanvasNodeDragPreview } from "@/features/canvas/viewport/live";
 import { subscribeCanvasRealtime, updateCanvasPresence } from "@/features/canvas/services/canvas-realtime";
-import type { CanvasRealtimeSnapshot, PresencePoint } from "@/features/canvas/services/canvas-realtime-client";
+import type { CanvasRealtimeSnapshot, PresenceNode, PresencePoint } from "@/features/canvas/services/canvas-realtime-client";
+import type { CanvasNodeData, ViewportTransform } from "@/shared/types/canvas";
 import { CANVAS_DOCK_HOVER_CLASS, CANVAS_FLOATING_DOCK_SHELL_CLASS, CANVAS_GLASS_BACKDROP_CLASS, canvasDockSurface, canvasGlassPanelSurface, canvasThemes } from "@/shared/lib/canvas-theme";
 import { useThemeStore } from "@/shared/stores/use-theme-store";
-import type { ViewportTransform } from "@/shared/types/canvas";
 import { createCanvasPresenceRenderer, type CanvasPeerIdentity } from "./canvas-presence-renderer";
 import "./canvas-collaboration-layer.css";
 
@@ -18,11 +16,13 @@ export const CanvasCollaborationLayer = memo(function CanvasCollaborationLayer({
     enabled,
     containerRef,
     viewportRef,
+    nodesRef,
 }: {
     canvasId: string;
     enabled: boolean;
     containerRef: RefObject<HTMLDivElement | null>;
     viewportRef: RefObject<ViewportTransform>;
+    nodesRef: { current: CanvasNodeData[] };
 }) {
     const colorTheme = useThemeStore((state) => state.theme);
     const theme = canvasThemes[colorTheme];
@@ -42,6 +42,9 @@ export const CanvasCollaborationLayer = memo(function CanvasCollaborationLayer({
         let latest: CanvasRealtimeSnapshot = { connected: false, selfId: null, peers: [] };
         let viewport = viewportRef.current;
         let cursor: PresencePoint | null = null;
+        let drag: PresenceNode[] | null = null;
+        let indexedNodes: CanvasNodeData[] | undefined;
+        let byId = new Map<string, CanvasNodeData>();
         let bounds: DOMRect | undefined;
         let frame: number | undefined;
         let stopTracking: (() => void) | undefined;
@@ -53,7 +56,7 @@ export const CanvasCollaborationLayer = memo(function CanvasCollaborationLayer({
         const requestPaint = () => {
             if (frame === undefined) frame = requestAnimationFrame(paint);
         };
-        const publish = (immediate = false) => updateCanvasPresence(canvasId, cursor, null, immediate);
+        const publish = (immediate = false) => updateCanvasPresence(canvasId, cursor, drag ? drag.map((node) => ({ ...node })) : null, immediate);
         const clear = () => {
             if (cursor) {
                 cursor = null;
@@ -93,6 +96,20 @@ export const CanvasCollaborationLayer = memo(function CanvasCollaborationLayer({
                 viewport = view;
                 requestPaint();
             });
+            const unsubscribeDragPreview = subscribeCanvasNodeDragPreview(container, (preview: CanvasNodeDragPreview | null) => {
+                if (preview && indexedNodes !== nodesRef.current) {
+                    indexedNodes = nodesRef.current;
+                    byId = new Map(indexedNodes.map((node) => [node.id, node]));
+                }
+                drag = preview
+                    ? [...preview.nodeIds].slice(0, 100).flatMap((id) => {
+                          const node = byId.get(id);
+                          return node && node.width > 0 && node.height > 0 ? [{ id, x: node.position.x + preview.x, y: node.position.y + preview.y, width: node.width, height: node.height }] : [];
+                      })
+                    : null;
+                publish(!preview);
+                if (preview) requestPaint();
+            });
             const resize = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(measure);
             resize?.observe(container);
             container.addEventListener("pointermove", pointer, { capture: true, passive: true });
@@ -107,8 +124,11 @@ export const CanvasCollaborationLayer = memo(function CanvasCollaborationLayer({
             document.addEventListener("visibilitychange", visibility);
             return () => {
                 clear();
+                drag = null;
+                publish(true);
                 resize?.disconnect();
                 unsubscribeViewport();
+                unsubscribeDragPreview();
                 container.removeEventListener("pointermove", pointer, true);
                 container.removeEventListener("pointerleave", leave);
                 window.removeEventListener("resize", measure);

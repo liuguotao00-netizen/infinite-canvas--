@@ -1,12 +1,15 @@
-import type { PublicCatalogPriceTier } from "@/shared/types/model-contracts";
-export type { PublicCatalogPriceTier } from "@/shared/types/model-contracts";
+import type { PublicCatalogModelTag, PublicCatalogPriceTier, PublicModelAvailability } from "@/shared/types/model-contracts";
+export type { PublicCatalogModelTag, PublicCatalogPriceTier, PublicModelAvailability } from "@/shared/types/model-contracts";
 import { apiGet, apiPost } from "@/shared/api/client";
 
 export type PublicCatalogModel = {
     id: string;
     modelKey: string;
     channelLabel?: string;
+    tags?: PublicCatalogModelTag[];
+    description?: string;
     displayName?: string;
+    sortOrder?: number;
     icon?: string;
     capability: string;
     protocol: string;
@@ -17,6 +20,8 @@ export type PublicCatalogModel = {
     displayPrice?: number;
     priceLabel: string;
     available: boolean;
+    availability?: PublicModelAvailability;
+    referenceVideoBilling?: boolean;
 };
 
 export type PublicCatalogChannel = {
@@ -24,7 +29,6 @@ export type PublicCatalogChannel = {
     name: string;
     displayName: string;
     sortOrder: number;
-    apiFormat?: "openai" | "gemini" | string;
     models: PublicCatalogModel[];
 };
 
@@ -32,6 +36,7 @@ export type ModelCatalogResponse = {
     source: string;
     models: unknown[];
     channels: PublicCatalogChannel[];
+    displayGroupOrder?: string[];
 };
 
 export async function fetchModelCatalog(capability?: string) {

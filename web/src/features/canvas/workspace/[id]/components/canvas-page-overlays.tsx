@@ -1,9 +1,14 @@
-"use client";
-
 import { CANVAS_GLASS_BACKDROP_CLASS, canvasGlassSurface } from "@/shared/lib/canvas-theme";
 import { CanvasNodeType } from "@/shared/types/canvas";
+import { Download, Images, Layers, Scissors, Sparkles } from "lucide-react";
+import { videoNodeToolReasons } from "../../../media/domain/video-tools";
+import { imageNodeToolReasons } from "../../../media/domain/image-tools";
+import { imageLayerDecompositionAvailability } from "../../../media/domain/image-layer-plan";
 import { CanvasCollaborationLayer } from "../../components/canvas-collaboration-layer";
 import { CanvasActiveTaskPanel } from "../../components/canvas-active-task-panel";
+import { CanvasAudioStemTask } from "../../components/canvas-audio-stem-task";
+import { CanvasImageLayerTaskPanel } from "../../components/canvas-image-layer-task";
+import { CanvasVideoTaskPanel } from "../../components/canvas-video-task";
 import { CanvasFreeformEmptyState } from "../../components/canvas-freeform-empty-state";
 import { CanvasDirector } from "../../components/canvas-director";
 import { CanvasNodeHoverToolbar } from "../../components/canvas-node-hover-toolbar";
@@ -13,25 +18,43 @@ import { CanvasMinimap } from "../../components/canvas-minimap";
 import { CanvasNodeContextMenu } from "../../components/canvas-context-menu";
 import { buildGenerationConfig } from "../../canvas-generation-task-sync";
 import type { CanvasPageModel } from "../canvas-page-model";
+import { useCanvasOverlayLayer } from "../../components/canvas-overlay-layer";
+import { CanvasSelectionToolbar } from "./canvas-selection-toolbar";
+import { CanvasDependencyImpact } from "./canvas-dependency-impact";
 
 /** CanvasPageOverlays：页面视图拆分组件，依赖通过 CanvasPageModel 显式注入。 */
 export function CanvasPageOverlays({ view }: { view: CanvasPageModel }) {
-    const { state, tasks, history, projectRestore, renderData, viewport: viewportDomain, nodeActions, nodeLayout, directorReference, imports, audioTrim, mediaActions, imageEdit, interactions } = view;
-    const { containerRef, imageInputRef, assetInsertPositionRef, effectiveConfig, colorTheme, theme, nodes, viewport, setViewport, canvasTool, setCanvasTool, size, miniMapOpen, setMiniMapOpen, selectedNodeIds, contextMenu, setContextMenu, backgroundMode, setBackgroundMode, showImageInfo, setShowImageInfo, hideNodeConnections, setHideNodeConnections, setShortcutsOpen, setClearConfirmOpen, setAssetPickerOpen, setAssetPickerTab, pendingPanoramaImport, projectLoaded, nodeImageSettingsOpen, setDialogNodeId, setOpenDirectorNodeId, setInfoNodeId, setCropNodeId, setAudioTrimNodeId, setMaskEditNodeId, setMaskEditModel, setMaskEditChannelId, setSplitNodeId, setUpscaleNodeId, setSuperResolveNodeId, setAngleNodeId, setLayerDecomposeNodeId, setRegionEditNodeId, setPreviewNodeId, historyState, isNodeDragging, referencePickerNodeId, rotateImageNode, viewportRef, projectId, nodeCreatePosition } = state;
+    const pageOverlayLayer = useCanvasOverlayLayer("page-overlay");
+    const { state, tasks, history, projectRestore, renderData, viewport: viewportDomain, nodeActions, nodeLayout, directorReference, imports, audioTrim, audioStem, mediaActions, video, imageEdit, imageTextEdit, imageLayerDecomposition, interactions } = view;
+    const { containerRef, imageInputRef, assetInsertPositionRef, effectiveConfig, colorTheme, theme, nodes, nodesRef, viewport, canvasTool, setCanvasTool, size, miniMapOpen, setMiniMapOpen, selectedNodeIds, selectionBox, contextMenu, setContextMenu, backgroundMode, setBackgroundMode, showImageInfo, setShowImageInfo, hideNodeConnections, setHideNodeConnections, setShortcutsOpen, setClearConfirmOpen, setAssetPickerOpen, setAssetPickerTab, pendingPanoramaImport, projectLoaded, nodeImageSettingsOpen, setOpenDirectorNodeId, setInfoNodeId, setCropNodeId, setAudioTrimNodeId, setMaskEditNodeId, setMaskEditModel, setMaskEditChannelId, setSplitNodeId, setUpscaleNodeId, setAngleNodeId, setRegionEditNodeId, setVideoFrameNodeId, setVideoSegmentNodeId, setVideoEnhanceNodeId, setVideoDepthNodeId, setMediaVersionNodeId, historyState, isNodeDragging, referencePickerNodeId, rotateImageNode, viewportRef, projectId, nodeCreatePosition } = state;
     const { executeRetry } = tasks;
     const { undoCanvas, redoCanvas } = history;
     const { canvasStorageScope } = projectRestore;
     const { activeTasksQuery, minimapNodes, toolbarNode, contextMenuNode, openDirectorNode, directorPanoramasByNodeId } = renderData;
     const { getCanvasCenter, fitCanvasContent, setZoomScale } = viewportDomain;
-    const { createNode, deleteNodes, deleteConnection, duplicateNode } = nodeActions;
-    const { autoArrangeCanvasNodes, toggleNodeFreeResize } = nodeLayout;
+    const { createNode, deleteNodes, deleteConnection, duplicateNode, openTextEditor, createGroupFromSelection } = nodeActions;
+    const { autoArrangeCanvasNodes, alignSelectedNodes, spreadSelectedNodes, arrangeSelectedNodes, toggleNodeFreeResize } = nodeLayout;
     const { handleDirectorProjectChange, handleDirectorPanoramaRemoved, handleDirectorCapturesSent, handleDirectorVideoSent, exitNodeReferenceSelection } = directorReference;
     const { finishPanoramaImport, handleUploadRequest, handleImageInputChange } = imports;
     const { extractAudio } = audioTrim;
-    const { downloadNodeImage, captureVideoNodeFrame, uploadNodeMediaToCloud, uploadNodeImageToCloud, saveNodeAsset, createImageReversePromptNodes } = mediaActions;
+    const { downloadNodeImage, saveNodeAsset, createImageReversePromptNodes } = mediaActions;
     const { generateImageFromTextNode } = imageEdit;
     const { keepNodeToolbar, hideNodeToolbar } = interactions;
     const showEmptyCanvasHint = nodes.length === 0 && !referencePickerNodeId && !nodeCreatePosition;
+    const toolbarVideoReasons = videoNodeToolReasons(toolbarNode, effectiveConfig);
+    const contextVideoReasons = videoNodeToolReasons(contextMenuNode, effectiveConfig);
+    const toolbarImageReasons = imageNodeToolReasons(toolbarNode, effectiveConfig);
+    const contextDecomposeReason = contextMenuNode ? imageLayerDecompositionAvailability(contextMenuNode, effectiveConfig).reason : undefined;
+    const contextIsImage = contextMenuNode?.type === CanvasNodeType.Image || contextMenuNode?.type === CanvasNodeType.Panorama;
+    const contextVideoTools = contextMenuNode?.type === CanvasNodeType.Video
+        ? [
+            { id: "frames", label: "提取画面…", icon: <Images className="size-4" />, onClick: () => { setVideoFrameNodeId(contextMenuNode.id); setContextMenu(null); }, disabledReason: contextVideoReasons.frames },
+            { id: "segment", label: "参考片段…", icon: <Scissors className="size-4" />, onClick: () => { setVideoSegmentNodeId(contextMenuNode.id); setContextMenu(null); }, disabledReason: contextVideoReasons.segment },
+            { id: "enhance", label: "画质增强…", icon: <Sparkles className="size-4" />, onClick: () => { setVideoEnhanceNodeId(contextMenuNode.id); setContextMenu(null); }, disabledReason: contextVideoReasons.enhance },
+            { id: "depth", label: "相对深度…", icon: <Layers className="size-4" />, onClick: () => { setVideoDepthNodeId(contextMenuNode.id); setContextMenu(null); }, disabledReason: contextVideoReasons.depth },
+            { id: "subtitles", label: "下载字幕（SRT）", icon: <Download className="size-4" />, onClick: () => { void video.downloadSubtitles(contextMenuNode); setContextMenu(null); }, disabledReason: contextVideoReasons.subtitles },
+        ]
+        : [];
 
     return (
         <>
@@ -41,8 +64,55 @@ export function CanvasPageOverlays({ view }: { view: CanvasPageModel }) {
                 enabled={projectLoaded}
                 containerRef={containerRef}
                 viewportRef={viewportRef}
+                nodesRef={nodesRef}
             />
-            <CanvasActiveTaskPanel tasks={activeTasksQuery.data || []} onHidden={() => void activeTasksQuery.refetch()} />
+            <CanvasSelectionToolbar
+                containerRef={containerRef}
+                nodes={nodes}
+                selectedNodeIds={selectedNodeIds}
+                viewport={viewport}
+                hidden={isNodeDragging || Boolean(selectionBox) || Boolean(referencePickerNodeId) || Boolean(nodeImageSettingsOpen)}
+                onAlign={alignSelectedNodes}
+                onArrange={arrangeSelectedNodes}
+                onSpread={spreadSelectedNodes}
+                onSetLocked={(locked) => view.editor.tools.run(locked ? "lock" : "unlock", selectedNodeIds)}
+                onCreateGroup={() => createGroupFromSelection()}
+                onDelete={() => deleteNodes(new Set(selectedNodeIds))}
+            />
+            <CanvasActiveTaskPanel
+                tasks={activeTasksQuery.data || []}
+                nodes={nodes}
+                onFocusNode={(nodeId) => nodeLayout.focusNode(nodeId)}
+                onHidden={() => void activeTasksQuery.refetch()}
+            />
+            <CanvasDependencyImpact view={view} />
+            {audioStem.task ? (
+                <CanvasAudioStemTask
+                    task={audioStem.task}
+                    onCancel={audioStem.cancel}
+                    onRetry={audioStem.retry}
+                    onDismiss={audioStem.dismissTask}
+                    onView={(nodeId) => nodeLayout.focusNode(nodeId)}
+                />
+            ) : null}
+            {video.task ? (
+                <CanvasVideoTaskPanel
+                    task={video.task}
+                    onCancel={video.cancelTask}
+                    onRetry={video.retryTask}
+                    onDismiss={video.dismissTask}
+                    onView={(nodeId) => nodeLayout.focusNode(nodeId)}
+                />
+            ) : null}
+            {imageLayerDecomposition.task ? (
+                <CanvasImageLayerTaskPanel
+                    task={imageLayerDecomposition.task}
+                    onCancel={imageLayerDecomposition.cancelTask}
+                    onRetry={imageLayerDecomposition.retryTask}
+                    onDismiss={imageLayerDecomposition.dismissTask}
+                    onView={(nodeId) => nodeLayout.focusNode(nodeId)}
+                />
+            ) : null}
 
             {showEmptyCanvasHint ? (
                 <CanvasFreeformEmptyState
@@ -56,7 +126,7 @@ export function CanvasPageOverlays({ view }: { view: CanvasPageModel }) {
                 />
             ) : null}
 
-            {referencePickerNodeId ? <button type="button" className={`absolute left-1/2 top-4 z-[90] -translate-x-1/2 rounded-full border px-4 py-2 text-sm font-medium shadow-lg ${CANVAS_GLASS_BACKDROP_CLASS}`} style={{ ...canvasGlassSurface(colorTheme), color: theme.node.text }} onClick={exitNodeReferenceSelection}>从画布选择参考 · ESC 返回输入框</button> : null}
+            {referencePickerNodeId ? <button type="button" className={`absolute left-1/2 top-4 -translate-x-1/2 rounded-full border px-4 py-2 text-sm font-medium shadow-lg ${CANVAS_GLASS_BACKDROP_CLASS}`} style={{ zIndex: pageOverlayLayer.zIndex, ...canvasGlassSurface(colorTheme), color: theme.node.text }} onClick={exitNodeReferenceSelection}>从画布选择参考 · ESC 返回输入框</button> : null}
 
             {openDirectorNode?.type === CanvasNodeType.Director ? (
                 <CanvasDirector
@@ -73,37 +143,49 @@ export function CanvasPageOverlays({ view }: { view: CanvasPageModel }) {
             ) : null}
 
             <CanvasNodeHoverToolbar
+                nodes={nodes}
                 node={isNodeDragging || nodeImageSettingsOpen ? null : toolbarNode}
                 viewport={viewport}
+                containerRef={containerRef}
                 onKeep={keepNodeToolbar}
                 onLeave={hideNodeToolbar}
                 onInfo={(node) => setInfoNodeId(node.id)}
-                onToggleDialog={(node) => setDialogNodeId((current) => (current === node.id ? null : node.id))}
+                onToggleLock={(node) => view.editor.tools.run(node.metadata?.locked ? "unlock" : "lock", new Set([node.id]))}
+                onToggleDialog={(node) => view.editor.tools.run("settings", new Set([node.id]))}
+                onOpenTextEditor={openTextEditor}
                 onGenerateImage={generateImageFromTextNode}
                 onUpload={(node) => handleUploadRequest(node.id)}
                 onExtractAudio={(node) => void extractAudio(node)}
                 onTrimAudio={(node) => setAudioTrimNodeId(node.id)}
+                onSeparateAudio={(node) => audioStem.open(node)}
                 onDownload={downloadNodeImage}
                 onSaveAsset={(node) => void saveNodeAsset(node)}
-                onUploadMediaToCloud={(node) => void uploadNodeMediaToCloud(node)}
-                onUploadImageToCloud={(node) => void uploadNodeImageToCloud(node)}
                 onMaskEdit={(node) => {
                     const nodeConfig = buildGenerationConfig(effectiveConfig, node, "image");
                     setMaskEditModel(nodeConfig.model);
                     setMaskEditChannelId(nodeConfig.imageChannelId || nodeConfig.activeChannelId || "");
                     setMaskEditNodeId(node.id);
                 }}
+                onTextEdit={(node) => imageTextEdit.open(node)}
+                onLayerDecomposition={(node) => imageLayerDecomposition.open(node)}
                 onCrop={(node) => setCropNodeId(node.id)}
                 onSplit={(node) => setSplitNodeId(node.id)}
                 onUpscale={(node) => setUpscaleNodeId(node.id)}
-                onSuperResolve={(node) => setSuperResolveNodeId(node.id)}
                 onAngle={(node) => setAngleNodeId(node.id)}
-                onViewImage={(node) => setPreviewNodeId(node.id)}
+                onViewImage={(node) => view.editor.tools.run("preview", new Set([node.id]))}
                 onReversePrompt={createImageReversePromptNodes}
                 onRotateImage={(node, direction) => void rotateImageNode(node.id, direction)}
                 onRetry={(node) => void executeRetry(node)}
                 onToggleFreeResize={(node) => toggleNodeFreeResize(node.id)}
                 onDelete={(node) => deleteNodes(new Set([node.id]))}
+                imageToolReasons={toolbarImageReasons}
+                videoToolReasons={toolbarVideoReasons}
+                onExtractVideoFrames={(node) => setVideoFrameNodeId(node.id)}
+                onTrimVideoSegment={(node) => setVideoSegmentNodeId(node.id)}
+                onEnhanceVideo={(node) => setVideoEnhanceNodeId(node.id)}
+                onDepthVideo={(node) => setVideoDepthNodeId(node.id)}
+                onDownloadSubtitles={(node) => void video.downloadSubtitles(node)}
+                onOpenMediaVersions={(node) => setMediaVersionNodeId(node.id)}
             />
 
             <CanvasToolbar
@@ -128,6 +210,7 @@ export function CanvasPageOverlays({ view }: { view: CanvasPageModel }) {
                 showImageInfo={showImageInfo}
                 onBackgroundModeChange={setBackgroundMode}
                 onShowImageInfoChange={setShowImageInfo}
+                containerRef={containerRef}
             />
 
             <CanvasZoomControls
@@ -149,27 +232,39 @@ export function CanvasPageOverlays({ view }: { view: CanvasPageModel }) {
                     viewport={viewport}
                     viewportSize={size}
                     canvasContainerRef={containerRef}
-                    onViewportPreviewChange={setViewport}
-                    onViewportChange={(next) => {
-                        setViewport(next);
-                        setContextMenu(null);
-                    }}
+                    controller={view.editor.viewport}
                 />
             ) : null}
 
             {contextMenu ? (
                 <CanvasNodeContextMenu
                     menu={contextMenu}
-                    canCaptureVideoFrame={contextMenuNode?.type === CanvasNodeType.Video && Boolean(contextMenuNode.metadata?.content)}
+                    canCaptureVideoFrame={contextMenuNode?.type === CanvasNodeType.Video}
+                    captureFrameDisabledReason={contextVideoReasons.frames}
+                    videoTools={contextVideoTools}
                     onClose={() => setContextMenu(null)}
                     onCaptureVideoFrame={(position) => {
                         if (contextMenu.type !== "node") return;
-                        void captureVideoNodeFrame(contextMenu.nodeId, position);
+                        const current =
+                            position === "current"
+                                ? containerRef.current?.querySelector<HTMLVideoElement>(`[data-node-id="${CSS.escape(contextMenu.nodeId)}"] video`)?.currentTime
+                                : undefined;
+                        setContextMenu(null);
+                        void video.captureFrame(contextMenu.nodeId, position, current === undefined ? undefined : current * 1000);
                     }}
                     onDecomposeLayers={
-                        contextMenuNode?.type === CanvasNodeType.Image && contextMenuNode.metadata?.content
+                        contextMenuNode && contextIsImage
                             ? () => {
-                                setLayerDecomposeNodeId(contextMenuNode.id);
+                                  imageLayerDecomposition.open(contextMenuNode);
+                                  setContextMenu(null);
+                              }
+                            : undefined
+                    }
+                    decomposeLayersDisabledReason={contextIsImage ? contextDecomposeReason : undefined}
+                    onOpenTextEditor={
+                        contextMenuNode?.type === CanvasNodeType.Text
+                            ? () => {
+                                openTextEditor(contextMenuNode);
                                 setContextMenu(null);
                             }
                             : undefined
@@ -197,7 +292,7 @@ export function CanvasPageOverlays({ view }: { view: CanvasPageModel }) {
                     }}
                     onDelete={() => {
                         if (contextMenu.type === "node") {
-                            deleteNodes(new Set([contextMenu.nodeId]));
+                            if (!deleteNodes(new Set([contextMenu.nodeId]))) return;
                         } else {
                             deleteConnection(contextMenu.connectionId);
                         }
@@ -208,8 +303,8 @@ export function CanvasPageOverlays({ view }: { view: CanvasPageModel }) {
 
             {pendingPanoramaImport ? (
                 <div
-                    className={`fixed left-1/2 top-1/2 z-[130] w-56 -translate-x-1/2 -translate-y-1/2 overflow-hidden rounded-lg border shadow-xl ${CANVAS_GLASS_BACKDROP_CLASS}`}
-                    style={canvasGlassSurface(colorTheme)}
+                    className={`fixed left-1/2 top-1/2 w-56 -translate-x-1/2 -translate-y-1/2 overflow-hidden rounded-lg border shadow-xl ${CANVAS_GLASS_BACKDROP_CLASS}`}
+                    style={{ zIndex: pageOverlayLayer.zIndex, ...canvasGlassSurface(colorTheme) }}
                     onMouseDown={(event) => event.stopPropagation()}
                     onPointerDown={(event) => event.stopPropagation()}
                 >

@@ -1,6 +1,4 @@
-"use client";
-
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, KeyboardEvent } from "react";
 
 import { Image } from "antd";
@@ -42,7 +40,28 @@ export function CanvasPromptChipInput({ value, references, onChange, onReference
     const caretRangeRef = useRef<Range | null>(null);
     const skillIconRef = useRef<SVGSVGElement>(null);
     const composingRef = useRef(false);
+    const rafRef = useRef<number | null>(null);
+    const blurTimerRef = useRef<number | null>(null);
     const [isComposing, setIsComposing] = useState(false);
+
+    useEffect(() => () => {
+        if (rafRef.current !== null) {
+            window.cancelAnimationFrame(rafRef.current);
+            rafRef.current = null;
+        }
+        if (blurTimerRef.current !== null) {
+            window.clearTimeout(blurTimerRef.current);
+            blurTimerRef.current = null;
+        }
+    }, []);
+
+    const scheduleFrame = (task: () => void) => {
+        if (rafRef.current !== null) window.cancelAnimationFrame(rafRef.current);
+        rafRef.current = window.requestAnimationFrame(() => {
+            rafRef.current = null;
+            task();
+        });
+    };
     const lastEmittedRef = useRef(value);
     const [mention, setMention] = useState<MentionState | null>(null);
     const [activeIndex, setActiveIndex] = useState(0);
@@ -269,7 +288,7 @@ export function CanvasPromptChipInput({ value, references, onChange, onReference
                     const deletedChip = (event.key === "Backspace" || event.key === "Delete") ? deleteAdjacentChip(event.key) : null;
                     if (deletedChip) {
                         event.preventDefault();
-                        requestAnimationFrame(syncFromEditor);
+                        scheduleFrame(syncFromEditor);
                         return;
                     }
 
@@ -279,13 +298,17 @@ export function CanvasPromptChipInput({ value, references, onChange, onReference
                         return;
                     }
 
-                    requestAnimationFrame(syncMention);
+                    scheduleFrame(syncMention);
                 }}
                 onPointerUp={() => {
-                    requestAnimationFrame(syncMention);
+                    scheduleFrame(syncMention);
                 }}
                 onBlur={() => {
-                    window.setTimeout(closeMention, 120);
+                    if (blurTimerRef.current !== null) window.clearTimeout(blurTimerRef.current);
+                    blurTimerRef.current = window.setTimeout(() => {
+                        blurTimerRef.current = null;
+                        closeMention();
+                    }, 120);
                 }}
             />
 

@@ -11,7 +11,7 @@ import { sanitizeAssetGenerationInfo, type AssetGenerationInfo } from "@/shared/
 
 
 import { consumeGenerationTaskNode } from "@/shared/runtime-bridge";
-import type { MaterializeOutput, MaterializeTask } from "@/features/canvas";
+import type { MaterializeOutput, MaterializeTask } from "../services/generation/generation-task-materializer";
 
 
 
@@ -31,7 +31,8 @@ import {
 } from "@/shared/runtime-bridge";
 import { generationEffectApplied } from "@/features/canvas/services/generation-consumer-dedupe";
 import { commitRunningTaskProgress, commitTerminalTaskWithoutMedia } from "./canvas-generation-terminal";
-import { generationTaskTerminalStatus, type GenerationRuntimeRegistry } from "@/shared/generation-runtime";
+import type { GenerationRuntimeRegistry } from "@/shared/generation-runtime";
+import { generationTaskTerminalStatus } from "@/shared/lib/generation-task-status";
 
 
 
@@ -42,8 +43,12 @@ import { generationTaskTerminalStatus, type GenerationRuntimeRegistry } from "@/
 
 
 import { canvasTaskHasMedia, canvasTaskMedia, type CanvasSummaryCarrier } from "./canvas-generation-task-types";
+import { stampNodeInputSnapshot } from "../generation/domain/node-dependencies";
+import { createDeliveryReceipt } from "@/shared/lib/delivery-receipt";
+import { deliveryAlreadyDelivered, stampDeliveryReceipt } from "../generation/domain/delivery-receipt";
 
-export { getGenerationCount, parseCanvasTaskTime, buildGenerationConfig, canvasUsesWorkflowProvider, canvasVideoTaskId, canvasVideoTaskFromMetadata, canvasTaskHasMedia, canvasTaskMediaURL, canvasStoredTaskCompleted, canvasNodeHasDurableGenerationResult } from "./canvas-generation-task-types";
+export { buildGenerationConfig } from "../generation/domain/config";
+export { getGenerationCount, parseCanvasTaskTime, canvasUsesWorkflowProvider, canvasVideoTaskId, canvasVideoTaskFromMetadata, canvasTaskHasMedia, canvasTaskMediaURL, canvasStoredTaskCompleted, canvasNodeHasDurableGenerationResult } from "./canvas-generation-task-types";
 export type { CanvasTaskMediaSize, CanvasNodeTaskRun } from "./canvas-generation-task-types";
 export { applyCanvasVideoTaskUpdate, applyCanvasAudioTaskUpdate } from "./canvas-generation-task-media";
 export { applyCanvasImageTaskUpdate, applyCanvasImageTaskConnections } from "./canvas-generation-task-image";
@@ -115,8 +120,18 @@ export async function applyGenerationTaskResultPort<T extends CanvasSummaryCarri
             })
             : input.task.imageStorage;
         const effectKey = canvasGenerationEffectKey(done.id, input.nodeId);
+        const receipt = createDeliveryReceipt({
+            sourceKind: "task",
+            taskId: done.id,
+            outputIndex: output.outputIndex ?? 0,
+            targetNodeId: input.nodeId,
+            intent: "replace",
+            resourceKey: output.storageKey || outputs[0]?.storageKey || input.task.storageKey || output.url || "",
+        });
         const existing = input.nodesRef.current.find((node) => node.id === input.nodeId);
         if (existing && generationEffectApplied(existing.metadata || {}, effectKey) && (existing.metadata?.content || existing.metadata?.storageKey)) return;
+        // 回执丢失但目标节点已持有同一产物时先核对目标，禁止重复写回或追加版本。
+        if (existing && deliveryAlreadyDelivered([existing], receipt) && (existing.metadata?.content || existing.metadata?.storageKey)) return;
         const readyTask = {
             ...input.task,
             outputs,
@@ -124,8 +139,8 @@ export async function applyGenerationTaskResultPort<T extends CanvasSummaryCarri
             ...(input.kind === "image" ? { imageStorage } : {}),
         };
         const previousNodes = input.nodesRef.current;
-        const appliedNodes = input.commitNodes(previousNodes, readyTask);
         const previousConnections = input.connectionsRef.current;
+        const appliedNodes = stampDeliveryReceipt(stampNodeInputSnapshot(input.commitNodes(previousNodes, readyTask), previousNodes, previousConnections, input.nodeId), receipt);
         const connections = input.commitConnections?.(previousConnections, readyTask);
         await applyCanvasGenerationTaskNodeEffect({
             projectId: input.canvasId,

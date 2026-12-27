@@ -1,37 +1,79 @@
-"use client";
-
+import { useEffect, useRef } from "react";
 import { nanoid } from "nanoid";
 
 import { LOGIN_REQUIRED_MESSAGE } from "@/shared/auth/auth-gate";
 import type { AiConfig } from "@/shared/lib/model-config-pure";
+import { isAbortError } from "@/shared/lib/abort-error";
 import { requestImageQuestion } from "@/shared/api/image";
 import { createCanvasImageTask } from "@/shared/runtime-bridge";
-import { ensureWorkflowCategory, saveWorkflowHistoryLog } from "@/shared/lib/workflow-history";
-import { buildImageHistoryLog, type ImageHistoryLog } from "@/shared/lib/workflow-workspace";
-import { buildRunConfig, buildSeriesPromptDraftRequest, parseSeriesPromptDrafts, resolveWorkflowRuntime, type CreativeWorkflow, type SeriesPromptDraft, type WorkflowGenerationConfig } from "@/shared/lib/workflow-model";
+import { ensureWorkflowCategory, saveWorkflowHistoryLog } from "@/features/workflows/lib/workflow-history";
+import { buildImageHistoryLog, type ImageHistoryLog } from "@/features/workflows/lib/workflow-workspace";
+import { buildRunConfig, buildSeriesPromptDraftRequest, parseSeriesPromptDrafts, resolveWorkflowRuntime, type CreativeWorkflow, type SeriesPromptDraft, type WorkflowGenerationConfig } from "@/features/workflows/lib/workflow-model";
 import type { ReferenceImage } from "@/shared/types/image";
 import type { CreativeWorkflowActionContext } from "./creative-workflow-context";
 
 /**
  * 工作流运行与多图提示词队列操作：负责提交图片任务、任务记录落库、系列草稿编辑与批量调度。
+ * 通过同步 runningRef 重入锁与卸载 AbortController，彻底杜绝快速双击重复建单扣费与卸载后继续建单。
  */
 export function useCreativeWorkflowRunActions(ctx: CreativeWorkflowActionContext) {
     const { message, token, effectiveConfig, isAiConfigReady, openConfigDialog, runningWorkflow, inputValues, workflowReferences, setWorkflowTasks, seriesDrafts, setSeriesDrafts, setSeriesDraftLoading, seriesBatchAppend, setSeriesBatchAppend, renderedPrompt, activeSeriesDrafts, onGenerationLogSaved, onWorkflowTaskStarted, onWorkflowTaskFailure } = ctx;
+
+    // 同步防连点重入锁（普通提交 / 多图提示词生成）、批量提交锁、逐条草稿提交锁。
+    const runningRef = useRef(false);
+    const runningBatchRef = useRef(false);
+    const runningDraftIdsRef = useRef(new Set<string>());
+    const mountedRef = useRef(true);
+    const abortControllerRef = useRef<AbortController | null>(null);
+    const autoRunTimersRef = useRef(new Set<number>());
+
+    if (!abortControllerRef.current) {
+        abortControllerRef.current = new AbortController();
+    }
+
+    useEffect(() => {
+        mountedRef.current = true;
+        if (!abortControllerRef.current || abortControllerRef.current.signal.aborted) {
+            abortControllerRef.current = new AbortController();
+        }
+        const timers = autoRunTimersRef.current;
+        return () => {
+            mountedRef.current = false;
+            abortControllerRef.current?.abort();
+            timers.forEach((timerId) => window.clearTimeout(timerId));
+            timers.clear();
+        };
+    }, []);
+
+    const currentAbortSignal = () => {
+        if (!abortControllerRef.current) {
+            abortControllerRef.current = new AbortController();
+        }
+        return abortControllerRef.current.signal;
+    };
+
+    const isAborted = (signal?: AbortSignal) => Boolean(signal?.aborted || !mountedRef.current);
+
     const runWorkflow = async () => {
-        if (!runningWorkflow) return;
+        if (!runningWorkflow || runningRef.current) return;
         const missing = runningWorkflow.variables.find((item) => item.required && !String(inputValues[item.key] || "").trim());
         if (missing) {
             message.error(`请填写 ${missing.label}`);
             return;
         }
-        if (runningWorkflow.mode === "multi_image_series") {
-            await generateSeriesPromptDrafts();
-            return;
+        runningRef.current = true;
+        try {
+            if (runningWorkflow.mode === "multi_image_series") {
+                await executeGenerateSeriesPromptDrafts();
+                return;
+            }
+            await startWorkflowImageTask(runningWorkflow, renderedPrompt, { ...inputValues }, [...workflowReferences]);
+        } finally {
+            runningRef.current = false;
         }
-        void startWorkflowImageTask(runningWorkflow, renderedPrompt, { ...inputValues }, [...workflowReferences]);
     };
 
-    const generateSeriesPromptDrafts = async () => {
+    const executeGenerateSeriesPromptDrafts = async () => {
         if (!runningWorkflow) return;
         const promptModel = runningWorkflow.seriesConfig.promptModel || effectiveConfig.textModel || effectiveConfig.model;
         const promptChannelId = runningWorkflow.seriesConfig.promptChannelId || effectiveConfig.textChannelId;
@@ -42,26 +84,48 @@ export function useCreativeWorkflowRunActions(ctx: CreativeWorkflowActionContext
             openConfigDialog(true);
             return;
         }
+        const signal = currentAbortSignal();
         setSeriesDraftLoading(true);
         try {
             const count = Math.max(1, Math.min(20, Number(runningWorkflow.seriesConfig.targetCount) || Number(runningWorkflow.config.count) || 4));
-            const answer = await requestImageQuestion(textConfig, [{ role: "user", content: buildSeriesPromptDraftRequest(runningWorkflow, renderedPrompt, count, inputValues) }], () => {});
+            const answer = await requestImageQuestion(
+                textConfig,
+                [{ role: "user", content: buildSeriesPromptDraftRequest(runningWorkflow, renderedPrompt, count, inputValues) }],
+                () => {},
+                signal,
+            );
+            if (isAborted(signal)) return;
             const drafts = parseSeriesPromptDrafts(answer, count, renderedPrompt);
             setSeriesDrafts(drafts);
             message.success("多图提示词已生成，请审核后生成图片");
             if (runningWorkflow.seriesConfig.reviewRequired === false) {
-                window.setTimeout(() => {
+                const timerId = window.setTimeout(() => {
+                    autoRunTimersRef.current.delete(timerId);
+                    if (isAborted(signal)) return;
                     drafts.forEach((draft, index) => void runSeriesDraft(draft, index));
                 }, 0);
+                autoRunTimersRef.current.add(timerId);
             }
         } catch (error) {
+            if (isAborted(signal) || isAbortError(error)) return;
             message.error(error instanceof Error ? error.message : "多图提示词生成失败");
         } finally {
-            setSeriesDraftLoading(false);
+            if (!isAborted(signal)) setSeriesDraftLoading(false);
+        }
+    };
+
+    const generateSeriesPromptDrafts = async () => {
+        if (!runningWorkflow || runningRef.current) return;
+        runningRef.current = true;
+        try {
+            await executeGenerateSeriesPromptDrafts();
+        } finally {
+            runningRef.current = false;
         }
     };
 
     const updateSeriesDraft = (id: string, patch: Partial<SeriesPromptDraft>) => {
+        if (!mountedRef.current) return;
         setSeriesDrafts((value) => value.map((item) => (item.id === id ? { ...item, ...patch } : item)));
     };
 
@@ -90,34 +154,61 @@ export function useCreativeWorkflowRunActions(ctx: CreativeWorkflowActionContext
         setSeriesBatchAppend("");
     };
 
-    const runSeriesDraft = (draft: SeriesPromptDraft, index: number) => {
-        if (!runningWorkflow || draft.status === "running" || !draft.prompt.trim()) return Promise.resolve();
-        updateSeriesDraft(draft.id, { status: "running", error: undefined });
-        return startWorkflowImageTask(runningWorkflow, draft.prompt.trim(), { ...inputValues }, [...workflowReferences], 1, draft.id, draft.title || `第 ${index + 1} 张`, index + 1);
+    const runSeriesDraft = async (draft: SeriesPromptDraft, index: number) => {
+        if (!runningWorkflow || draft.status === "running" || !draft.prompt.trim()) return;
+        if (runningDraftIdsRef.current.has(draft.id)) return;
+        const signal = currentAbortSignal();
+        if (isAborted(signal)) return;
+        runningDraftIdsRef.current.add(draft.id);
+        try {
+            updateSeriesDraft(draft.id, { status: "running", error: undefined });
+            await startWorkflowImageTask(
+                runningWorkflow,
+                draft.prompt.trim(),
+                { ...inputValues },
+                [...workflowReferences],
+                1,
+                draft.id,
+                draft.title || `第 ${index + 1} 张`,
+                index + 1,
+            );
+        } finally {
+            runningDraftIdsRef.current.delete(draft.id);
+        }
     };
 
     const runAllSeriesDrafts = async () => {
-        if (!runningWorkflow) return;
-        const drafts = activeSeriesDrafts.filter((item) => item.prompt.trim() && item.status !== "running");
+        if (!runningWorkflow || runningBatchRef.current) return;
+        const signal = currentAbortSignal();
+        if (isAborted(signal)) return;
+        const drafts = activeSeriesDrafts.filter((item) => item.prompt.trim() && item.status !== "running" && !runningDraftIdsRef.current.has(item.id));
         if (!drafts.length) {
             message.warning("没有可生成的提示词");
             return;
         }
-        const concurrency = Math.max(1, Math.min(6, Number(runningWorkflow.seriesConfig.concurrency) || 3));
-        for (let index = 0; index < drafts.length; index += concurrency) {
-            const batch = drafts.slice(index, index + concurrency);
-            await Promise.all(batch.map((draft) => runSeriesDraft(draft, Math.max(0, seriesDrafts.findIndex((item) => item.id === draft.id)))));
+        runningBatchRef.current = true;
+        try {
+            const concurrency = Math.max(1, Math.min(6, Number(runningWorkflow.seriesConfig.concurrency) || 3));
+            for (let index = 0; index < drafts.length; index += concurrency) {
+                if (isAborted(signal)) return;
+                const batch = drafts.slice(index, index + concurrency);
+                await Promise.all(batch.map((draft) => runSeriesDraft(draft, Math.max(0, seriesDrafts.findIndex((item) => item.id === draft.id)))));
+            }
+        } finally {
+            runningBatchRef.current = false;
         }
     };
 
     const startWorkflowImageTask = (workflow: CreativeWorkflow, promptSnapshot: string, inputSnapshot: Record<string, string>, referencesSnapshot: ReferenceImage[], countOverride?: number, seriesDraftId?: string, seriesTitle?: string, seriesIndex?: number) => {
+        const signal = currentAbortSignal();
+        if (isAborted(signal)) return Promise.resolve();
         const runtime = resolveWorkflowRuntime(workflow, effectiveConfig);
         const model = runtime.model;
         const runConfig = buildRunConfig(effectiveConfig, workflow.config, runtime);
         if (!isAiConfigReady(runConfig, model)) {
             message.warning("请先完成 API 配置");
             openConfigDialog(true);
-            return;
+            return Promise.resolve();
         }
 
         const startedAt = Date.now();
@@ -158,9 +249,9 @@ export function useCreativeWorkflowRunActions(ctx: CreativeWorkflowActionContext
         message.success(seriesTitle ? `${seriesTitle} 已开始生成` : "工作流任务已开始");
         if (!token) {
             message.error(LOGIN_REQUIRED_MESSAGE);
-            return;
+            return Promise.resolve();
         }
-        return createWorkflowImageTasks({ taskId, workflow, prompt: promptSnapshot, inputSnapshot, references: referencesSnapshot, runConfig, taskConfig, model, count, startedAt, seriesDraftId, seriesTitle, seriesIndex });
+        return createWorkflowImageTasks({ taskId, workflow, prompt: promptSnapshot, inputSnapshot, references: referencesSnapshot, runConfig, taskConfig, model, count, startedAt, seriesDraftId, seriesTitle, seriesIndex, signal });
     };
 
     const saveWorkflowTaskLog = async (log: ImageHistoryLog) => {
@@ -181,6 +272,7 @@ export function useCreativeWorkflowRunActions(ctx: CreativeWorkflowActionContext
         seriesDraftId,
         seriesTitle,
         seriesIndex,
+        signal,
     }: {
         taskId: string;
         workflow: CreativeWorkflow;
@@ -195,8 +287,11 @@ export function useCreativeWorkflowRunActions(ctx: CreativeWorkflowActionContext
         seriesDraftId?: string;
         seriesTitle?: string;
         seriesIndex?: number;
+        signal?: AbortSignal;
     }) => {
+        const activeSignal = signal ?? currentAbortSignal();
         const category = await ensureWorkflowCategory(workflow.name);
+        if (isAborted(activeSignal)) return;
         const taskLogs = Array.from({ length: count }, (_, index) => {
             const id = nanoid();
             const clientTaskId = `client_workflow_image_task_${taskId}_${index}`;
@@ -219,16 +314,24 @@ export function useCreativeWorkflowRunActions(ctx: CreativeWorkflowActionContext
         });
         const settled = await Promise.allSettled(
             taskLogs.map(async (log, index) => {
+                if (isAborted(activeSignal)) return;
                 try {
-                    const task = await createCanvasImageTask({ ...runConfig, seedIndex: index, seedCount: count, count: "1" }, prompt, references, { source: "workflow", sourceId: log.id, clientTaskId: log.task?.id || `${taskId}:${index}` });
+                    const task = await createCanvasImageTask(
+                        { ...runConfig, seedIndex: index, seedCount: count, count: "1" },
+                        prompt,
+                        references,
+                        { source: "workflow", sourceId: log.id, clientTaskId: log.task?.id || `${taskId}:${index}`, signal: activeSignal },
+                    );
                     await saveWorkflowTaskLog({ ...log, task, lastPolledAt: Date.now() });
                 } catch (error) {
+                    if (isAborted(activeSignal) || isAbortError(error)) throw error;
                     const messageText = error instanceof Error ? error.message : "工作流图片任务创建失败";
                     await saveWorkflowTaskLog({ ...log, status: "失败", durationMs: Date.now() - startedAt, failCount: 1, errors: [messageText], lastPolledAt: Date.now() });
                     throw error;
                 }
             }),
         );
+        if (isAborted(activeSignal)) return;
         onGenerationLogSaved?.();
         const createdCount = settled.filter((item) => item.status === "fulfilled").length;
         if (!createdCount) {

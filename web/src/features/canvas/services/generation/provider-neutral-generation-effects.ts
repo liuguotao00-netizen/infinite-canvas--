@@ -1,5 +1,5 @@
 import PQueue from "p-queue";
-import { createClientUUID } from "@/shared/lib/client-id";
+import { createClientUUID } from "../client-id";
 import { scopedIndexedDbStorage } from "@/shared/lib/indexed-db-storage";
 import { getActiveUserScope } from "@/shared/lib/user-scope";
 import type { GenerationTaskEffectClaim, GenerationTaskEffectResult, GenerationTaskEffectStore } from "./generation-task-materializer";

@@ -47,8 +47,24 @@ function microToDisplayCredits(micro: number): number {
     return micro / CREDIT_SCALE;
 }
 
-export function formatMicroCredits(micro: number, precision = 6): string {
-    return microToDisplayCredits(micro).toLocaleString("zh-CN", { maximumFractionDigits: precision });
+/** 将微积分格式化为不含千分位逗号的数值字符串（支持安全参与 Number 换算）。 */
+export function formatCredits(micro: number, precision = 6): string {
+    const value = microToDisplayCredits(Number.isFinite(micro) ? micro : 0);
+    return Number.isInteger(value) ? String(value) : String(Number(value.toFixed(precision)));
+}
+
+type FormatMicroCreditsOptions = {
+    minimumFractionDigits?: number;
+    useGrouping?: boolean;
+};
+
+export function formatMicroCredits(micro: number, precision = 6, options?: FormatMicroCreditsOptions): string {
+    const value = microToDisplayCredits(Number.isFinite(micro) ? micro : 0);
+    return value.toLocaleString("zh-CN", {
+        minimumFractionDigits: options?.minimumFractionDigits,
+        maximumFractionDigits: precision,
+        useGrouping: options?.useGrouping,
+    });
 }
 
 export type BillingLogProjection = {

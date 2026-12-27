@@ -61,10 +61,11 @@ describe("AppPreferencesPanel 保存关闭偏好分区", () => {
         expect(screen.getByText("视频同步音频")).toBeTruthy();
         const switches = screen.getAllByRole("switch");
         expect(switches).toHaveLength(1);
-        useConfigStore.getState().updateConfig("videoGenerateAudio", "true");
+        await act(async () => { useConfigStore.getState().updateConfig("videoGenerateAudio", "true"); });
+        await vi.waitFor(() => expect(screen.getByRole("switch").getAttribute("aria-checked")).toBe("true"));
         await act(async () => {
-            fireEvent.click(switches[0]!);
+            fireEvent.click(screen.getByRole("switch"));
         });
-        expect(useConfigStore.getState().config.videoGenerateAudio).toBe("false");
+        await vi.waitFor(() => expect(useConfigStore.getState().config.videoGenerateAudio).toBe("false"));
     });
 });

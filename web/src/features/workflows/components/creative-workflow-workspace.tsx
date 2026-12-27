@@ -1,5 +1,3 @@
-"use client";
-
 
 import { App, Button, Empty, Input, Select, Tag } from "antd";
 import { Bot, Copy, Download, Layers3, LoaderCircle, Plus, Sparkles } from "lucide-react";
@@ -7,8 +5,8 @@ import { Bot, Copy, Download, Layers3, LoaderCircle, Plus, Sparkles } from "luci
 import { useEffect, useMemo, useRef, useState } from "react";
 
 
-import { saveSeriesPromptDrafts } from "@/shared/lib/workflow-history";
-import { type WorkflowExternalTaskFailure, type WorkflowExternalTaskStart, type WorkflowExternalTaskSuccess, type WorkflowRunResult, type WorkflowTask } from "@/shared/lib/workflow-workspace";
+import { saveSeriesPromptDrafts } from "@/features/workflows/lib/workflow-history";
+import { type WorkflowExternalTaskFailure, type WorkflowExternalTaskStart, type WorkflowExternalTaskSuccess, type WorkflowRunResult, type WorkflowTask } from "@/features/workflows/lib/workflow-workspace";
 
 
 
@@ -28,10 +26,10 @@ import { useConfigStore, useEffectiveConfig } from "@/shared/stores/use-config-s
 import { useThemeStore } from "@/shared/stores/use-theme-store";
 import { useUserStore } from "@/shared/stores/use-user-store";
 import type { ReferenceImage } from "@/shared/types/image";
-import { createBlankWorkflow, describeModelSelection, renderWorkflowPrompt, type CreativeWorkflow, type SeriesPromptDraft, type WorkflowMode, type WorkflowVariableType } from "@/shared/lib/workflow-model";
-export { createBlankWorkflow, type CreativeWorkflow } from "@/shared/lib/workflow-model";
+import { createBlankWorkflow, describeModelSelection, renderWorkflowPrompt, type CreativeWorkflow, type SeriesPromptDraft, type WorkflowMode, type WorkflowVariableType } from "@/features/workflows/lib/workflow-model";
+export { createBlankWorkflow, type CreativeWorkflow } from "@/features/workflows/lib/workflow-model";
 
-export type { WorkflowExternalTaskFailure, WorkflowExternalTaskStart, WorkflowExternalTaskSuccess } from "@/shared/lib/workflow-workspace";
+export type { WorkflowExternalTaskFailure, WorkflowExternalTaskStart, WorkflowExternalTaskSuccess } from "@/features/workflows/lib/workflow-workspace";
 import { WorkflowCard, WorkflowEditorModal, WorkflowResultImage, WorkflowTaskCard } from "./creative-workflow-cards";
 import { CreativeWorkflowModals } from "./creative-workflow-modals";
 import { useCreativeWorkflowLibraryActions } from "./use-creative-workflow-library-actions";

@@ -1,14 +1,13 @@
-"use client";
-
 
 
 import { nanoid } from "nanoid";
 import { saveAs } from "file-saver";
-import { type InsertAssetPayload } from "@/features/assets";
+import { replaceOrAppendAssetReference, type InsertAssetPayload } from "@/features/assets";
 
 
 import { formatWorkbenchErrorDiagnostics } from "@/shared/lib/workbench-error";
 import { generationFromLog } from "@/shared/lib/asset-generation";
+import { planVideoInput } from "@/shared/lib/video-input-plan";
 
 
 import { downloadRemoteMedia } from "@/shared/media/file-storage";
@@ -20,7 +19,7 @@ import { stopCanvasTask } from "@/shared/api/canvas-tasks";
 
 
 import { insertOrReturnAsset } from "@/shared/runtime-bridge";
-import { materializeEffectKey } from "@/features/canvas";
+import { materializeEffectKey } from "@/shared/lib/generation-effect-keys";
 import { type VideoElementReference } from "@/shared/lib/model-config-pure";
 
 
@@ -31,10 +30,10 @@ import { filterAudioReferencesByDuration, isClientVideoTaskId, logStore, normali
 
 
 
-import { errorMessage } from "@/shared/lib/workbench-shared";
+import { errorMessage } from "@/features/workbench/lib/workbench-shared";
 
 
-import { workbenchLogPollableStatus, workbenchLogRuntimeStatus, workbenchLogStoppedStatus, workbenchLogStoppingStatus } from "@/shared/generation-runtime";
+import { workbenchLogPollableStatus, workbenchLogRuntimeStatus, workbenchLogStoppedStatus, workbenchLogStoppingStatus } from "@/shared/lib/generation-task-status";
 import type { VideoPageState } from "./use-video-page-state";
 import type { VideoLogActions } from "./use-video-log-actions";
 import type { VideoReferenceActions } from "./use-video-reference-actions";
@@ -45,7 +44,7 @@ type VideoResultInput = { state: VideoPageState; logActions: VideoLogActions; re
  * useVideoResultActions：视频工作台拆分出的动作 Hook，依赖参数注入的状态与其他动作，避免页面单文件承载全部闭包。
  */
 export function useVideoResultActions({ state, logActions, refActions }: VideoResultInput) {
-    const { message, effectiveConfig, updateConfig, prompt, setPrompt, setNegativePrompt, results, setResults, logs, setLogs, setAssetPickerOpen, assetPickerTarget, elementPickerIndex, setPreviewLog, videoTaskRunsRef, historySyncRef, logsRef, referenceLimits, referenceImageLimit, videoReferenceLimit, setReferences, setFirstFrame, setLastFrame, setVideoReferences, audioReferences, setAudioReferences } = state;
+    const { message, effectiveConfig, model, updateConfig, prompt, setPrompt, setNegativePrompt, results, setResults, logs, setLogs, setAssetPickerOpen, assetPickerTarget, elementPickerIndex, setPreviewLog, videoTaskRunsRef, historySyncRef, logsRef, setReferences, firstFrame, setFirstFrame, lastFrame, setLastFrame, references, videoReferences, setVideoReferences, audioReferences, setAudioReferences } = state;
     const { deleteAccountVideoLogs, persistVideoLog, saveGenerationLog } = logActions;
     const { updateElementReferences } = refActions;
     const stopVideoTask = async (logId: string) => {
@@ -177,8 +176,13 @@ export function useVideoResultActions({ state, logActions, refActions }: VideoRe
     };
 
     const insertPickedAsset = async (payload: InsertAssetPayload) => {
+        const plan = planVideoInput(effectiveConfig, model, { references, firstFrame, lastFrame, videoReferences, audioReferences });
         const insertImage = async () => {
-            if (!referenceImageLimit) {
+            if (!plan.support.images) {
+                message.warning("当前模式不支持参考图片，请切换模式");
+                return;
+            }
+            if (plan.imageLimit <= 0) {
                 message.warning("当前模型不支持参考图");
                 return;
             }
@@ -186,18 +190,37 @@ export function useVideoResultActions({ state, logActions, refActions }: VideoRe
                 message.warning("请选择图片素材");
                 return;
             }
-            setReferences((value) => [...value, { id: nanoid(), name: payload.title, type: payload.mimeType || "image/*", dataUrl: payload.dataUrl, storageKey: payload.storageKey }].slice(0, referenceImageLimit));
+            const exists = Boolean(payload.storageKey && references.some((item) => item.storageKey === payload.storageKey));
+            if (!exists && plan.effectiveCounts.image >= plan.imageLimit) {
+                message.warning(`当前模式最多 ${plan.imageLimit} 张图片（含首尾帧）`);
+                return;
+            }
+            setReferences((value) => replaceOrAppendAssetReference(value, { id: nanoid(), name: payload.title, type: payload.mimeType || "image/*", dataUrl: payload.dataUrl, storageKey: payload.storageKey }));
         };
         const insertFrame = (slot: "first" | "last") => {
+            if (!plan.support.frames) {
+                message.warning("当前模式不支持首尾帧，请切换模式");
+                return;
+            }
             if (payload.kind !== "image") {
                 message.warning("请选择图片素材");
+                return;
+            }
+            const current = slot === "first" ? firstFrame : lastFrame;
+            const exists = Boolean(current && payload.storageKey && current.storageKey === payload.storageKey);
+            if (!exists && (plan.imageLimit <= 0 || plan.effectiveCounts.image >= plan.imageLimit)) {
+                message.warning(plan.imageLimit > 0 ? `当前模式最多 ${plan.imageLimit} 张图片（含首尾帧）` : "当前模式不支持图片引用");
                 return;
             }
             const next = { id: nanoid(), name: payload.title, type: payload.mimeType || "image/*", dataUrl: payload.dataUrl, storageKey: payload.storageKey };
             slot === "first" ? setFirstFrame(next) : setLastFrame(next);
         };
         const insertVideo = () => {
-            if (!videoReferenceLimit) {
+            if (!plan.support.videos) {
+                message.warning("当前模式不支持参考视频，请切换模式");
+                return;
+            }
+            if (plan.modelLimits.videos <= 0) {
                 message.warning("当前模型不支持参考视频");
                 return;
             }
@@ -205,12 +228,21 @@ export function useVideoResultActions({ state, logActions, refActions }: VideoRe
                 message.warning("请选择视频素材");
                 return;
             }
+            const exists = Boolean(payload.storageKey && videoReferences.some((item) => item.storageKey === payload.storageKey));
+            if (!exists && plan.effective.videoReferences.length >= plan.modelLimits.videos) {
+                message.warning(`参考视频最多 ${plan.modelLimits.videos} 个`);
+                return;
+            }
             setVideoReferences((value) =>
-                [...value, { id: nanoid(), name: payload.title, type: payload.mimeType || "video/mp4", url: payload.url, storageKey: payload.storageKey, width: payload.width, height: payload.height, bytes: payload.bytes }].slice(0, videoReferenceLimit),
+                replaceOrAppendAssetReference(value, { id: nanoid(), name: payload.title, type: payload.mimeType || "video/mp4", url: payload.url, storageKey: payload.storageKey, width: payload.width, height: payload.height, bytes: payload.bytes }),
             );
         };
         const insertAudio = () => {
-            if (!referenceLimits.audios) {
+            if (!plan.support.audios) {
+                message.warning("当前模式不支持参考音频，请切换模式");
+                return;
+            }
+            if (plan.modelLimits.audios <= 0) {
                 message.warning("当前模型不支持参考音频");
                 return;
             }
@@ -218,9 +250,17 @@ export function useVideoResultActions({ state, logActions, refActions }: VideoRe
                 message.warning("请选择音频素材");
                 return;
             }
-            const picked = [{ id: nanoid(), name: payload.title, type: payload.mimeType || "audio/mpeg", url: payload.url, storageKey: payload.storageKey, durationMs: payload.durationMs }];
-            const next = filterAudioReferencesByDuration(audioReferences, picked, referenceLimits, message.warning);
-            setAudioReferences((value) => [...value, ...next].slice(0, referenceLimits.audios));
+            const picked = { id: nanoid(), name: payload.title, type: payload.mimeType || "audio/mpeg", url: payload.url, storageKey: payload.storageKey, durationMs: payload.durationMs };
+            if (payload.storageKey && audioReferences.some((item) => item.storageKey === payload.storageKey)) {
+                setAudioReferences((value) => replaceOrAppendAssetReference(value, picked));
+                return;
+            }
+            if (plan.effective.audioReferences.length >= plan.modelLimits.audios) {
+                message.warning(`参考音频最多 ${plan.modelLimits.audios} 个`);
+                return;
+            }
+            const next = filterAudioReferencesByDuration(audioReferences, [picked], plan.modelLimits, message.warning);
+            if (next.length) setAudioReferences((value) => [...value, ...next]);
         };
 
         if (assetPickerTarget === "element") {
@@ -228,7 +268,7 @@ export function useVideoResultActions({ state, logActions, refActions }: VideoRe
             if (!next) {
                 message.warning("请选择图片、视频或音频素材");
             } else {
-                updateElementReferences(elementPickerIndex, (value) => [...value, next]);
+                updateElementReferences(elementPickerIndex, (value) => replaceOrAppendAssetReference(value, next));
             }
         } else if (assetPickerTarget === "firstFrame") {
             insertFrame("first");

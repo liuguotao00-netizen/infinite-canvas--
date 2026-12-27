@@ -1,8 +1,7 @@
-"use client";
 
 
-
-import { workbenchLogPollableStatus, workbenchLogRuntimeStatus, workbenchLogStoppedStatus } from "@/shared/generation-runtime";
+import { useRef } from "react";
+import { workbenchLogPollableStatus, workbenchLogRuntimeStatus, workbenchLogStoppedStatus } from "@/shared/lib/generation-task-status";
 import { nanoid } from "nanoid";
 
 
@@ -10,7 +9,6 @@ import { nanoid } from "nanoid";
 import { LOGIN_REQUIRED_MESSAGE } from "@/shared/auth/auth-gate";
 import { formatWorkbenchErrorDiagnostics } from "@/shared/lib/workbench-error";
 
-import { catalogVideoCapability, videoSupportsFrameReferences } from "@/shared/lib/catalog-capability";
 import { boolConfig } from "@/shared/lib/seedance-video";
 
 
@@ -29,13 +27,15 @@ import { useUserStore } from "@/shared/stores/use-user-store";
 import type { ReferenceImage } from "@/shared/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@/shared/types/media";
 import type { GenerationLog, VideoTaskRun } from "@/features/workbench/services/generation-history/video-workbench-types";
-import { buildLog, buildVideoConfig, createResultFromLog, dedupeVideoLogs, logStore, normalizeVideoCount, readStoredLogs, referenceLimitsFor, serializeLog, sortVideoLogs, sortVideoResults, updateResultByLogId, videoUsesWorkflowProvider } from "@/features/workbench/services/generation-history/video-history";
+import { buildLog, createResultFromLog, dedupeVideoLogs, logStore, readStoredLogs, serializeLog, sortVideoLogs, sortVideoResults, updateResultByLogId } from "@/features/workbench/services/generation-history/video-history";
+import { buildVideoRequestSnapshot } from "@/shared/lib/video-request-snapshot";
 
 
 
-import { errorMessage } from "@/shared/lib/workbench-shared";
+import { errorMessage } from "@/features/workbench/lib/workbench-shared";
 
 
+import type { VideoRequestSnapshot } from "@/shared/lib/video-request-snapshot";
 import type { VideoPageState } from "./use-video-page-state";
 import type { VideoLogActions } from "./use-video-log-actions";
 
@@ -47,7 +47,12 @@ type VideoGenerationInput = { state: VideoPageState; logActions: VideoLogActions
 export function useVideoGenerationActions({ state, logActions }: VideoGenerationInput) {
     const { message, videoConfig, isAiConfigReady, openConfigDialog, token, prompt, setPrompt, negativePrompt, setResults, setLogs, setRunning, setNow, setPreviewLog, taskCount, videoTaskRunsRef, workflowSubmissionRef, model, usesBackendVideoTasks, references, firstFrame, lastFrame, videoReferences, audioReferences } = state;
     const { persistVideoLog, saveGenerationLog } = logActions;
+    // 同步防重入锁：拦截视频工作台生成与重试的双击 Double Submit，防止重复扣费建单。
+    const submittingRef = useRef(false);
+    const isSubmittingGeneration = () => submittingRef.current;
+
     const generate = async () => {
+        if (submittingRef.current) return;
         const snapshot = buildRequestSnapshot();
         if (!snapshot) return;
         setPrompt("");
@@ -77,9 +82,22 @@ export function useVideoGenerationActions({ state, logActions }: VideoGeneration
         configValue?: AiConfig;
         modelValue?: string;
     } = {}) => {
-        const text = promptText.trim();
         const currentNegativePrompt = (negativePromptText ?? configValue.videoNegativePrompt ?? negativePrompt).trim();
-        const workflow = videoUsesWorkflowProvider(configValue, modelValue);
+        const result = buildVideoRequestSnapshot({
+            promptText,
+            negativePromptText: currentNegativePrompt,
+            configValue,
+            modelValue,
+            refs: {
+                references: referenceItems,
+                firstFrame: firstFrameItem,
+                lastFrame: lastFrameItem,
+                videoReferences: videoReferenceItems,
+                audioReferences: audioReferenceItems,
+            },
+            taskCountValue,
+        });
+        const workflow = result.plan.workflowSelected;
         if (workflow) {
             if (!token) {
                 message.error(LOGIN_REQUIRED_MESSAGE);
@@ -90,85 +108,35 @@ export function useVideoGenerationActions({ state, logActions }: VideoGeneration
                 openConfigDialog(true);
                 return null;
             }
-            return {
-                text,
-                model: modelValue,
-                config: { ...configValue, videoNegativePrompt: currentNegativePrompt },
-                references: [...referenceItems],
-                firstFrame: firstFrameItem,
-                lastFrame: lastFrameItem,
-                videoReferences: [...videoReferenceItems],
-                audioReferences: [...audioReferenceItems],
-                taskCount: normalizeVideoCount(taskCountValue),
-                workflow: true as const,
-            };
-        }
-        if (!text) {
-            message.error("请输入视频提示词");
-            return null;
-        }
-        if (!isAiConfigReady(configValue, modelValue)) {
-            message.warning("请先完成配置");
-            openConfigDialog(true);
-            return null;
-        }
-        const limits = referenceLimitsFor(configValue, modelValue);
-        if (referenceItems.length > limits.images) {
-            message.error(limits.images ? `参考图最多 ${limits.images} 张` : "当前模型不支持参考图");
-            return null;
-        }
-        if (videoReferenceItems.length > limits.videos) {
-            message.error(limits.videos ? `参考视频最多 ${limits.videos} 个` : "当前模型不支持参考视频");
-            return null;
-        }
-        if (audioReferenceItems.length > limits.audios) {
-            message.error(limits.audios ? `参考音频最多 ${limits.audios} 个` : "当前模型不支持参考音频");
-            return null;
-        }
-        const oversizedVideo = videoReferenceItems.find((item) => item.bytes && item.bytes > limits.videoMaxBytes);
-        if (oversizedVideo) {
-            message.error(`参考视频超过 ${Math.round(limits.videoMaxBytes / 1024 / 1024)}MB`);
-            return null;
-        }
-        if (limits.maxDurationMs) {
-            const totalVideoMs = videoReferenceItems.reduce((sum, item) => sum + (item.durationMs || 0), 0);
-            if (videoReferenceItems.some((item) => item.durationMs && item.durationMs > limits.maxDurationMs) || totalVideoMs > limits.totalDurationMs) {
-                message.error(`参考视频时长不能超过 ${limits.maxDurationMs / 1000} 秒，总时长不超过 ${limits.totalDurationMs / 1000} 秒`);
+        } else {
+            if (!promptText.trim()) {
+                message.error("请输入视频提示词");
+                return null;
+            }
+            if (!isAiConfigReady(configValue, modelValue)) {
+                message.warning("请先完成配置");
+                openConfigDialog(true);
                 return null;
             }
         }
-        const videoCapability = catalogVideoCapability(configValue, modelValue, configValue.videoChannelId || configValue.activeChannelId);
-        const frameReferencesEnabled = videoSupportsFrameReferences(videoCapability);
-        const normalizedConfig = buildVideoConfig({ ...configValue, videoNegativePrompt: currentNegativePrompt }, modelValue);
-        return {
-            text,
-            model: modelValue,
-            config: normalizedConfig,
-            references: referenceItems.slice(0, limits.images),
-            firstFrame: frameReferencesEnabled ? firstFrameItem : null,
-            lastFrame: frameReferencesEnabled ? lastFrameItem : null,
-            videoReferences: videoReferenceItems.slice(0, limits.videos),
-            audioReferences: audioReferenceItems.slice(0, limits.audios),
-            taskCount: normalizeVideoCount(taskCountValue),
-        };
+        for (const issue of result.issues) {
+            if (issue.level === "warning") message.warning(issue.message);
+        }
+        if (!result.snapshot) {
+            const error = result.issues.find((issue) => issue.level === "error");
+            if (error) message.error(error.message);
+            return null;
+        }
+        return result.snapshot;
     };
 
     const submitGenerationSnapshot = async (
-        snapshot: {
-            text: string;
-            model: string;
-            config: AiConfig;
-            references: ReferenceImage[];
-            firstFrame?: ReferenceImage | null;
-            lastFrame?: ReferenceImage | null;
-            videoReferences: ReferenceVideo[];
-            audioReferences: ReferenceAudio[];
-            taskCount: number;
-            workflow?: boolean;
-        },
+        snapshot: VideoRequestSnapshot,
         sourceDraftTaskId?: string,
         sourceDraftSourceId?: string,
     ) => {
+        if (submittingRef.current) return;
+        submittingRef.current = true;
         const workflowToken = snapshot.workflow ? (useUserStore.getState().user?.id ?? "") : "";
         const submissionId = snapshot.workflow ? ++workflowSubmissionRef.current : 0;
         const active = () => !snapshot.workflow || (useUserStore.getState().user?.id ?? "") === workflowToken;
@@ -222,24 +190,14 @@ export function useVideoGenerationActions({ state, logActions }: VideoGeneration
             else if (pendingLogs.some((log) => videoTaskRunsRef.current.get(log.id)?.controller.signal.aborted === false)) message.error("视频任务创建失败");
             if (failedCount) message.warning(`${failedCount} 个视频任务创建失败`);
         } finally {
+            submittingRef.current = false;
             if (!snapshot.workflow || workflowSubmissionRef.current === submissionId) setRunning(false);
         }
     };
 
     const runVideoTask = async (
         pendingLog: GenerationLog,
-        snapshot: {
-            text: string;
-            model: string;
-            config: AiConfig;
-            references: ReferenceImage[];
-            firstFrame?: ReferenceImage | null;
-            lastFrame?: ReferenceImage | null;
-            videoReferences: ReferenceVideo[];
-            audioReferences: ReferenceAudio[];
-            taskCount: number;
-            workflow?: boolean;
-        },
+        snapshot: VideoRequestSnapshot,
         workflowToken: string,
         active: () => boolean,
         sourceDraftTaskId?: string,
@@ -342,6 +300,7 @@ export function useVideoGenerationActions({ state, logActions }: VideoGeneration
 
     return {
         generate,
+        isSubmittingGeneration,
         buildRequestSnapshot,
         submitGenerationSnapshot,
         runVideoTask,

@@ -41,6 +41,9 @@ test("rotation swaps node size around the same center", () => {
     // 旋转后当前版本必须指向旋转后的资源。
     assert.equal(currentMediaVersion(rotated)?.media.storageKey, "resource:b");
     assert.equal(rotated.metadata?.mediaVersions?.length, 2);
+    assert.equal(rotated.metadata?.mediaRecipe?.steps[0]?.kind, "rotate");
+    assert.equal(rotated.metadata?.mediaRecipe?.steps[0]?.kind === "rotate" ? rotated.metadata.mediaRecipe.steps[0].quarterTurns : 0, 1);
+    assert.equal(rotated.metadata?.mediaRecipe?.source.resourceId, "resource:a");
 });
 
 test("replacing the image drops the saved rotation identity", () => {

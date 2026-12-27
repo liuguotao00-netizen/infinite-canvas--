@@ -1,11 +1,9 @@
-"use client";
-
-import { AlertCircle, CheckSquare, ChevronDown, ChevronUp, Copy, Download, FolderPlus, History, LoaderCircle, Plus, RotateCcw, Square, Trash2, VideoIcon } from "lucide-react";
+import { AlertCircle, CheckSquare, ChevronDown, ChevronUp, Copy, Download, FolderPlus, LoaderCircle, Plus, RotateCcw, Square, Trash2, VideoIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
-import { Button, Checkbox, Empty, Tag, Typography } from "antd";
+import { Button, Checkbox, Tag, Typography } from "antd";
 import { resourceStorageLabel, resourceStorageTagColor, resourceStorageTitle } from "@/shared/lib/resource-storage-status";
 import { ResourceVideo } from "@/shared/components/media/resource-media";
-import { GenerationFailureDetailModal, ReferenceThumbnailOverlay } from "@/shared/components/workbench/generation-history-shared";
+import { GenerationFailureDetailModal, ReferenceThumbnailOverlay } from "@/features/workbench/components/generation-history-shared";
 import { formatDuration } from "@/shared/lib/image-utils";
 import { catalogVideoCapability, videoSupportsDraftFinalize } from "@/shared/lib/catalog-capability";
 import { useConfigStore } from "@/shared/stores/use-config-store";
@@ -63,31 +61,25 @@ export function ResultsPanel({
     const toggleVisibleLogs = () => onSelectedLogIdsChange(allSelected ? selectedLogIds.filter((id) => !visibleLogs.some((log) => log.id === id)) : Array.from(new Set([...selectedLogIds, ...visibleLogs.map((log) => log.id)])));
 
     return (
-        <section className={`thin-scrollbar rounded-lg border border-zinc-200 bg-card p-4 shadow-sm dark:border-zinc-800 lg:min-h-0 lg:overflow-y-auto lg:p-5 ${className}`}>
-            <div className="mb-4 flex items-center justify-between gap-3">
+        <section className={`flex min-h-0 flex-col overflow-hidden rounded-md border border-zinc-200/80 bg-card dark:border-zinc-800/80 lg:min-h-0 ${className}`}>
+            <div className="flex min-h-14 shrink-0 flex-wrap items-center justify-between gap-3 border-b border-zinc-200/70 px-5 py-2 dark:border-zinc-800/70">
                 <div className="flex min-w-0 items-center gap-2">
-                    <HistoryIcon />
-                    <h2 className="truncate text-xl font-semibold">全部成果</h2>
-                    <Tag className="m-0">{totalCount}</Tag>
-                    {pendingCount ? <Tag className="m-0 px-2 py-1">{pendingCount} 个生成中</Tag> : null}
+                    <h2 className="truncate text-base font-semibold tracking-tight">全部成果</h2>
+                    <span className="text-xs tabular-nums text-zinc-500">{totalCount}</span>
+                    {pendingCount ? <span className="rounded-full bg-zinc-100 px-2 py-0.5 text-[11px] text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">{pendingCount} 个生成中</span> : null}
                 </div>
-                <div className="flex shrink-0 items-center gap-2">
-                    <Button size="small" icon={<Plus className="size-3.5" />} onClick={onCreateSession}>
+                <div className="flex shrink-0 items-center gap-1.5">
+                    <Button size="small" icon={<Plus className="size-3.5" />} className="!h-8" onClick={onCreateSession}>
                         新建
                     </Button>
-                    <Button size="small" icon={<CheckSquare className="size-3.5" />} disabled={!visibleLogs.length} onClick={toggleVisibleLogs}>
-                        {allSelected ? "取消" : "全选"}
-                    </Button>
-                    <Button size="small" icon={<Download className="size-3.5" />} disabled={!selectedVideos.length} onClick={() => selectedVideos.forEach(onDownload)}>
-                        下载
-                    </Button>
-                    <Button size="small" danger icon={<Trash2 className="size-3.5" />} disabled={!selectedLogIds.length} onClick={onDeleteSelected}>
-                        删除
-                    </Button>
+                    <Button size="small" type="text" icon={<CheckSquare className="size-3.5" />} aria-label={allSelected ? "取消全选" : "全选"} title={allSelected ? "取消全选" : "全选"} disabled={!visibleLogs.length} onClick={toggleVisibleLogs} />
+                    <Button size="small" type="text" icon={<Download className="size-3.5" />} aria-label="下载所选" title="下载所选" disabled={!selectedVideos.length} onClick={() => selectedVideos.forEach(onDownload)} />
+                    <Button size="small" danger type="text" icon={<Trash2 className="size-3.5" />} aria-label="删除所选" title="删除所选" disabled={!selectedLogIds.length} onClick={onDeleteSelected} />
                 </div>
             </div>
-            {totalCount ? (
-                <div className="grid gap-3 md:grid-cols-2 2xl:grid-cols-3">
+            <div className="min-h-0 flex-1 overflow-y-auto p-4 lg:p-5">
+                {totalCount ? (
+                    <div className="grid gap-3 md:grid-cols-2 2xl:grid-cols-3">
                     {visibleResults.map((result, index) =>
                         result.status === "success" && result.video ? (
                             <ResultVideoCard
@@ -145,18 +137,15 @@ export function ResultsPanel({
                         );
                     })}
                 </div>
-            ) : (
-                <div className="flex min-h-[320px] flex-col items-center justify-center rounded-lg border border-dashed border-zinc-300 text-center dark:border-zinc-700 lg:min-h-[560px]">
-                    <VideoIcon className="mb-4 size-11 text-zinc-400" />
-                    <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="还没有生成视频" />
-                </div>
-            )}
+                ) : (
+                    <div className="flex min-h-[320px] flex-col items-center justify-center gap-2 rounded-md bg-zinc-50/70 text-center dark:bg-zinc-900/30 lg:min-h-[480px]">
+                        <VideoIcon className="size-8 text-zinc-300 dark:text-zinc-600" />
+                        <span className="text-sm text-zinc-500">还没有生成视频</span>
+                    </div>
+                )}
+            </div>
         </section>
     );
-}
-
-function HistoryIcon() {
-    return <History className="size-4 shrink-0 text-zinc-400" />;
 }
 
 function ResultVideoCard({
@@ -175,7 +164,7 @@ function ResultVideoCard({
     onSaveAsset: (video: GeneratedVideo) => void;
 }) {
     return (
-        <div className="overflow-hidden rounded-lg border border-zinc-200 bg-background dark:border-zinc-800">
+        <div className="overflow-hidden rounded-md border border-zinc-200 bg-background dark:border-zinc-800">
             <div className="relative aspect-video bg-black">
                 <div className="absolute right-1.5 top-1.5 z-10 flex gap-1">
                     <VideoSourceTag video={video} />
@@ -198,7 +187,7 @@ function PendingVideoCard({ result, now, onCopyPrompt, onStop, onRetry, onDelete
     const stopped = result.status === "stopped";
     const durationMs = stopping || stopped ? result.durationMs || 0 : Math.max(0, now - result.createdAt);
     return (
-        <div className="overflow-hidden rounded-lg border border-dashed border-zinc-300 bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900">
+        <div className="overflow-hidden rounded-md border border-dashed border-zinc-300 bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900">
             <div className="relative aspect-video">
                 <div className="absolute inset-0 opacity-60" style={{ backgroundImage: "radial-gradient(circle, rgba(120,113,108,0.35) 1.4px, transparent 1.6px)", backgroundSize: "16px 16px" }} />
                 <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-sm text-zinc-500 dark:text-zinc-400">
@@ -211,7 +200,7 @@ function PendingVideoCard({ result, now, onCopyPrompt, onStop, onRetry, onDelete
                         disabled={stopping && !result.error}
                         onClick={stopped ? onRetry : onStop}
                         aria-label={stopped ? "重新生成" : stopping ? (result.error ? "重试停止" : "停止中") : "停止"}
-                        className="!h-6 !min-w-12 !rounded-full !px-3"
+                        className="!h-6 !min-w-12 !rounded-md !px-3"
                     >
                         {stopped ? <RotateCcw className="size-3" /> : stopping && !result.error ? <LoaderCircle className="size-3.5 animate-spin" /> : <Square className="size-3" fill="currentColor" />}
                         {stopped ? "重新生成" : null}
@@ -239,7 +228,7 @@ function FailedVideoCard({ result, error, onCopyPrompt, onPreview, onRetry }: { 
     const [detailOpen, setDetailOpen] = useState(false);
     const detail = result.errorDiagnostics || error;
     return (
-        <div className="overflow-hidden rounded-lg border border-red-200 bg-red-50 dark:border-red-950 dark:bg-red-950/20">
+        <div className="overflow-hidden rounded-md border border-red-200 bg-red-50 dark:border-red-950 dark:bg-red-950/20">
             <div className="relative flex aspect-video flex-col items-center justify-center gap-3 p-5 text-center">
                 <ReferenceThumbnailOverlay references={result.references} className="left-1.5 top-1.5" />
                 <AlertCircle className="size-7 text-red-500" />
@@ -297,7 +286,7 @@ function HistoryLogCard({
     const [expanded, setExpanded] = useState(false);
     const [detailOpen, setDetailOpen] = useState(false);
     return (
-        <div className={`overflow-hidden rounded-lg border bg-background dark:bg-zinc-950 ${active ? "border-zinc-900 dark:border-zinc-100" : "border-zinc-200 dark:border-zinc-800"}`}>
+        <div className={`overflow-hidden rounded-md border bg-background dark:bg-zinc-950 ${active ? "border-zinc-900 dark:border-zinc-100" : "border-zinc-200 dark:border-zinc-800"}`}>
             <div className="relative aspect-video bg-zinc-100 dark:bg-zinc-900">
                 <div className="absolute left-1.5 top-1.5 z-10 flex items-center gap-1 rounded-md bg-white/85 px-1.5 py-1 shadow-sm dark:bg-zinc-950/80">
                     <Checkbox checked={selected} onChange={(event) => onSelectedChange(event.target.checked)} />

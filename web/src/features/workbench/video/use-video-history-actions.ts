@@ -1,6 +1,4 @@
-"use client";
-
-import { generationTaskCompletedStatus, generationTaskFailedStatus, workbenchLogPollableStatus, workbenchLogStoppingStatus } from "@/shared/generation-runtime";
+import { generationTaskCompletedStatus, generationTaskFailedStatus, workbenchLogPollableStatus, workbenchLogStoppingStatus } from "@/shared/lib/generation-task-status";
 
 
 
@@ -32,7 +30,7 @@ import { isGenerationHistoryTombstoned } from "@/shared/lib/generation-history-t
 
 
 
-import { errorMessage } from "@/shared/lib/workbench-shared";
+import { errorMessage } from "@/features/workbench/lib/workbench-shared";
 
 
 import type { VideoPageState } from "./use-video-page-state";
@@ -48,7 +46,7 @@ type VideoHistoryInput = { state: VideoPageState; logActions: VideoLogActions; g
 export function useVideoHistoryActions({ state, logActions, generationActions, resultActions }: VideoHistoryInput) {
     const { effectiveConfig, updateConfig, videoConfig, isAiConfigReady, setPrompt, setNegativePrompt, setResults, setPreviewLog, generationRuntime, videoTaskRunsRef, logsRef, effectiveConfigRef, usesBackendVideoTasks, setReferences, setFirstFrame, setLastFrame, setVideoReferences, setAudioReferences } = state;
     const { saveGenerationLog, finalizeGenerationLog } = logActions;
-    const { buildRequestSnapshot, submitGenerationSnapshot } = generationActions;
+    const { buildRequestSnapshot, isSubmittingGeneration, submitGenerationSnapshot } = generationActions;
     const { stopVideoTask } = resultActions;
     // 工作台视频轮询与画布共享 shared/generation-runtime（版本登记/成功 ACK/失败结算/轮询占位）。
     const restorePendingLogResults = (sourceLogs: GenerationLog[]) => {
@@ -82,6 +80,7 @@ export function useVideoHistoryActions({ state, logActions, generationActions, r
     };
 
     const retryResult = (result: GenerationResult) => {
+        if (isSubmittingGeneration()) return;
         const log = logsRef.current.find((item) => item.id === result.taskLogId);
         if (log && parseBackendVideoRequest(log.requestBody, log.task).sourceDraftId) {
             setResults((value) => value.filter((item) => item.id !== result.id));
@@ -264,9 +263,12 @@ export function useVideoHistoryActions({ state, logActions, generationActions, r
     };
 
     const retryGenerationLog = (log: GenerationLog, draftTaskId = parseBackendVideoRequest(log.requestBody, log.task).sourceDraftId) => {
+        if (isSubmittingGeneration()) return;
         if (draftTaskId) {
             const config = { ...videoConfig, ...normalizeLogConfig(log), model: log.model, videoModel: log.model };
-            void submitGenerationSnapshot({ text: log.prompt, model: log.model, config, references: [], videoReferences: [], audioReferences: [], taskCount: 1 }, draftTaskId, log.id);
+            const snapshot = buildRequestSnapshot({ promptText: log.prompt, negativePromptText: log.config.videoNegativePrompt || "", referenceItems: [], firstFrameItem: null, lastFrameItem: null, videoReferenceItems: [], audioReferenceItems: [], taskCountValue: 1, configValue: config, modelValue: log.model });
+            if (!snapshot) return;
+            void submitGenerationSnapshot(snapshot, draftTaskId, log.id);
             return;
         }
         const retryChannelId = videoTaskChannelId(log.task);

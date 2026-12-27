@@ -1,0 +1,55 @@
+/* 右侧 Agent 停靠面板：较小左圆角 + 多层阴影立体（无渐变伪元素） */
+[data-canvas-agent-panel].canvas-agent-panel-dock {
+    --canvas-agent-dock-radius: 14px;
+    border-left: 1px solid var(--canvas-agent-edge-line) !important;
+    border-top-left-radius: var(--canvas-agent-dock-radius);
+    border-bottom-left-radius: var(--canvas-agent-dock-radius);
+    /* 左缘高光 + 内侧暗部 + 向左投影，形成「立在画布旁」的厚度感 */
+    box-shadow:
+        inset 1px 0 0 var(--canvas-agent-edge-highlight),
+        inset 0 1px 0 var(--canvas-agent-edge-highlight-soft),
+        inset -2px 0 6px -2px var(--canvas-agent-edge-inset-dark),
+        inset 0 -1px 0 var(--canvas-agent-edge-inset-dark-soft),
+        -1px 0 0 var(--canvas-agent-edge-line),
+        -6px 0 20px -6px var(--canvas-agent-edge-ambient),
+        -16px 0 48px -20px var(--canvas-agent-edge-depth);
+}
+
+html:not(.dark) [data-canvas-agent-panel].canvas-agent-panel-dock {
+    --canvas-agent-edge-line: rgb(24 24 27 / 0.14);
+    --canvas-agent-edge-highlight: rgb(255 255 255 / 0.92);
+    --canvas-agent-edge-highlight-soft: rgb(255 255 255 / 0.45);
+    --canvas-agent-edge-inset-dark: rgb(15 15 20 / 0.08);
+    --canvas-agent-edge-inset-dark-soft: rgb(15 15 20 / 0.05);
+    --canvas-agent-edge-ambient: rgb(15 15 20 / 0.16);
+    --canvas-agent-edge-depth: rgb(15 15 20 / 0.1);
+}
+
+html.dark [data-canvas-agent-panel].canvas-agent-panel-dock {
+    --canvas-agent-edge-line: rgb(255 255 255 / 0.09);
+    --canvas-agent-edge-highlight: rgb(255 255 255 / 0.14);
+    --canvas-agent-edge-highlight-soft: rgb(255 255 255 / 0.06);
+    --canvas-agent-edge-inset-dark: rgb(0 0 0 / 0.35);
+    --canvas-agent-edge-inset-dark-soft: rgb(0 0 0 / 0.22);
+    --canvas-agent-edge-ambient: rgb(0 0 0 / 0.5);
+    --canvas-agent-edge-depth: rgb(0 0 0 / 0.35);
+}
+
+.canvas-agent-panel-resizer {
+    position: absolute;
+    inset-block: 0;
+    left: 0;
+    z-index: 50;
+    width: 8px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    cursor: col-resize;
+    touch-action: none;
+}
+
+.canvas-agent-panel-resizer:focus-visible {
+    outline: 2px solid color-mix(in srgb, var(--primary) 55%, transparent);
+    outline-offset: -2px;
+}

@@ -82,6 +82,8 @@ export type CanvasOperation =
 
 export type CanvasOperationsRequest = {
     mutationId: string;
+    /** 客户端本次操作基于的画布版本；服务端必须与当前 revision 一致。 */
+    baseRevision?: number;
     operations: CanvasOperation[];
     editProofs?: CanvasEditProof[];
 };
@@ -197,6 +199,13 @@ export function getRemoteAssetsByIds(ids: string[]) {
     return apiPost<{ assets: Asset[] }>("/api/v1/assets/batch", { ids });
 }
 
-export function deleteRemoteAssets(ids: string[]) {
-    return apiPost<{ ids: string[] }>("/api/v1/assets/batch-delete", { ids });
+export function getRemoteAssetsByResourceKeys(resourceKeys: string[]) {
+    return apiPost<{ assets: Asset[] }>("/api/v1/assets/by-resource-keys", { resourceKeys });
+}
+
+export function deleteRemoteAssets(ids: string[], options?: { purge?: boolean }) {
+    return apiPost<{ ids: string[] }>("/api/v1/assets/batch-delete", {
+        ids,
+        ...(options?.purge ? { purge: true } : {}),
+    });
 }

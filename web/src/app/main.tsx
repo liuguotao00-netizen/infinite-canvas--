@@ -6,31 +6,32 @@ import "antd/dist/reset.css";
 import "@/app/globals.css";
 import { bindAccountSession, createClientRuntime } from "@/features/runtime";
 import { ClientRuntimeProvider, installClientRuntime } from "@/shared/runtime-bridge";
+import { installVitePreloadErrorHandler } from "@/shared/lib/chunk-error";
 import { ACCOUNT_LOCAL_EXPORT_EVENT } from "@/shared/lib/storage-events";
-import { useAssetStore } from "@/features/asset-state";
-import { useCanvasStore } from "@/features/canvas";
-import "@/features/assets";
-import "@/features/canvas";
 import { registerBuiltinPlugins } from "@/features/plugins";
 import { router } from "@/app/router";
+
+installVitePreloadErrorHandler();
 
 const clientRuntime = createClientRuntime();
 installClientRuntime(clientRuntime.ports);
 bindAccountSession(clientRuntime.sync);
 
 window.addEventListener(ACCOUNT_LOCAL_EXPORT_EVENT, () => {
-    const payload = {
-        exportedAt: new Date().toISOString(),
-        canvasProjects: useCanvasStore.getState().projects,
-        assets: useAssetStore.getState().assets,
-    };
-    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = "mfncanvas-account-local-backup.json";
-    link.click();
-    URL.revokeObjectURL(url);
+    void (async () => {
+        const [{ useCanvasStore }, { useAssetStore }, { saveAs }] = await Promise.all([
+            import("@/features/canvas"),
+            import("@/features/asset-state"),
+            import("file-saver"),
+        ]);
+        const payload = {
+            exportedAt: new Date().toISOString(),
+            canvasProjects: useCanvasStore.getState().projects,
+            assets: useAssetStore.getState().assets,
+        };
+        const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+        saveAs(blob, "mfncanvas-account-local-backup.json");
+    })();
 });
 
 // 内置插件显式注册且只调用一次（幂等），不依赖副作用导入顺序。

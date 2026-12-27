@@ -1,12 +1,12 @@
-"use client";
-
 import { useState } from "react";
 import { nanoid } from "nanoid";
 
 import type { ReferenceImage } from "@/shared/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@/shared/types/media";
+import type { AiConfig } from "@/shared/lib/model-config-pure";
+import { planVideoInput } from "@/shared/lib/video-input-plan";
 import type { GenerationLog, GenerationResult } from "@/features/workbench/services/generation-history/video-workbench-types";
-import { filterAudioReferencesByDuration, isSupportedAudioFile, mediaReferenceUsedByGeneration, referenceUsedByGeneration, type ReferenceLimitSet } from "@/features/workbench/services/generation-history/video-history";
+import { filterAudioReferencesByDuration, isSupportedAudioFile, mediaReferenceUsedByGeneration, referenceUsedByGeneration } from "@/features/workbench/services/generation-history/video-history";
 import { deleteStoredMedia, uploadMediaFile } from "@/shared/media/file-storage";
 import { deleteStoredImages, uploadImage } from "@/shared/media/image-storage";
 
@@ -17,19 +17,17 @@ type MessageApi = {
     loading: (content: string, duration?: number) => () => void;
 };
 
-/** 视频工作台参考素材：参考图/首尾帧/参考视频/参考音频的增删与上传。 */
+/** 视频工作台参考素材：与规范输入共用模式支持、交集限额；不支持或超限时明确提示且不静默截断。 */
 export function useVideoReferenceInputs({
     message,
-    referenceLimits,
-    referenceImageLimit,
-    videoReferenceLimit,
+    config,
+    model,
     logs,
     results,
 }: {
     message: MessageApi;
-    referenceLimits: ReferenceLimitSet;
-    referenceImageLimit: number;
-    videoReferenceLimit: number;
+    config: AiConfig;
+    model: string;
     logs: GenerationLog[];
     results: GenerationResult[];
 }) {
@@ -38,34 +36,88 @@ export function useVideoReferenceInputs({
     const [lastFrame, setLastFrame] = useState<ReferenceImage | null>(null);
     const [videoReferences, setVideoReferences] = useState<ReferenceVideo[]>([]);
     const [audioReferences, setAudioReferences] = useState<ReferenceAudio[]>([]);
+    const plan = planVideoInput(config, model, { references, firstFrame, lastFrame, videoReferences, audioReferences });
+    const limits = plan.modelLimits;
 
     const addReferences = async (files?: FileList | null) => {
         const selectedFiles = Array.from(files || []);
-        const unsupported = selectedFiles.filter(
-            (file) =>
-                !(file.type.startsWith("image/") && referenceImageLimit > 0) &&
-                !(file.type.startsWith("video/") && videoReferenceLimit > 0) &&
-                !(isSupportedAudioFile(file) && referenceLimits.audios > 0),
-        );
-        if (unsupported.length) message.warning("已忽略当前模型不支持的参考素材");
-        const imageFiles = selectedFiles
-            .filter((file) => file.type.startsWith("image/") && file.size <= referenceLimits.imageMaxBytes)
-            .slice(0, Math.max(0, referenceImageLimit - references.length));
-        const videoFiles = selectedFiles
-            .filter((file) => file.type.startsWith("video/") && file.size <= referenceLimits.videoMaxBytes)
-            .slice(0, Math.max(0, videoReferenceLimit - videoReferences.length));
-        const audioFiles = selectedFiles
-            .filter((file) => isSupportedAudioFile(file) && file.size <= referenceLimits.audioMaxBytes)
-            .slice(0, Math.max(0, referenceLimits.audios - audioReferences.length));
-        if (selectedFiles.some((file) => file.type.startsWith("image/") && file.size > referenceLimits.imageMaxBytes)) {
-            message.warning(`已忽略超过 ${Math.round(referenceLimits.imageMaxBytes / 1024 / 1024)}MB 的参考图`);
+        const support = plan.support;
+        const imageCandidates: File[] = [];
+        const videoCandidates: File[] = [];
+        const audioCandidates: File[] = [];
+        const warned = new Set<string>();
+        const warn = (text: string) => {
+            if (warned.has(text)) return;
+            warned.add(text);
+            message.warning(text);
+        };
+        for (const file of selectedFiles) {
+            if (file.type.startsWith("image/")) {
+                if (!support.images) {
+                    warn("当前模式不支持参考图片");
+                    continue;
+                }
+                if (limits.images <= 0) {
+                    warn("当前模型不支持参考图片");
+                    continue;
+                }
+                if (file.size > limits.imageMaxBytes) {
+                    warn(`已忽略超过 ${Math.round(limits.imageMaxBytes / 1024 / 1024)}MB 的参考图`);
+                    continue;
+                }
+                imageCandidates.push(file);
+                continue;
+            }
+            if (file.type.startsWith("video/")) {
+                if (!support.videos) {
+                    warn("当前模式不支持参考视频");
+                    continue;
+                }
+                if (limits.videos <= 0) {
+                    warn("当前模型不支持参考视频");
+                    continue;
+                }
+                if (file.size > limits.videoMaxBytes) {
+                    warn(`已忽略超过 ${Math.round(limits.videoMaxBytes / 1024 / 1024)}MB 的参考视频`);
+                    continue;
+                }
+                videoCandidates.push(file);
+                continue;
+            }
+            if (isSupportedAudioFile(file)) {
+                if (!support.audios) {
+                    warn("当前模式不支持参考音频");
+                    continue;
+                }
+                if (limits.audios <= 0) {
+                    warn("当前模型不支持参考音频");
+                    continue;
+                }
+                if (file.size > limits.audioMaxBytes) {
+                    warn(`已忽略超过 ${Math.round(limits.audioMaxBytes / 1024 / 1024)}MB 的参考音频`);
+                    continue;
+                }
+                audioCandidates.push(file);
+                continue;
+            }
+            warn("已忽略当前模型不支持的参考素材");
         }
-        if (selectedFiles.some((file) => file.type.startsWith("video/") && file.size > referenceLimits.videoMaxBytes)) {
-            message.warning(`已忽略超过 ${Math.round(referenceLimits.videoMaxBytes / 1024 / 1024)}MB 的参考视频`);
+        const imageRemaining = support.images ? Math.max(0, plan.imageLimit - plan.effectiveCounts.image) : 0;
+        const videoRemaining = support.videos ? Math.max(0, limits.videos - plan.effective.videoReferences.length) : 0;
+        const audioRemaining = support.audios ? Math.max(0, limits.audios - plan.effective.audioReferences.length) : 0;
+        const imageFiles = imageCandidates.slice(0, imageRemaining);
+        const videoFiles = videoCandidates.slice(0, videoRemaining);
+        const audioFiles = audioCandidates.slice(0, audioRemaining);
+        if (imageCandidates.length > imageFiles.length) {
+            warn(plan.imageLimit > 0 ? `当前模式最多 ${plan.imageLimit} 张图片（含首尾帧），已忽略 ${imageCandidates.length - imageFiles.length} 张超出参考图` : "当前模式不支持图片引用");
         }
-        if (selectedFiles.some((file) => isSupportedAudioFile(file) && file.size > referenceLimits.audioMaxBytes)) {
-            message.warning(`已忽略超过 ${Math.round(referenceLimits.audioMaxBytes / 1024 / 1024)}MB 的参考音频`);
+        if (videoCandidates.length > videoFiles.length) {
+            warn(limits.videos > 0 ? `当前模式参考视频最多 ${limits.videos} 个，已忽略 ${videoCandidates.length - videoFiles.length} 个超出视频` : "当前模型不支持参考视频");
         }
+        if (audioCandidates.length > audioFiles.length) {
+            warn(limits.audios > 0 ? `当前模式参考音频最多 ${limits.audios} 个，已忽略 ${audioCandidates.length - audioFiles.length} 个超出音频` : "当前模型不支持参考音频");
+        }
+        if (!imageFiles.length && !videoFiles.length && !audioFiles.length) return;
         const hideLoading = imageFiles.length ? message.loading("正在上传参考图...", 0) : null;
         try {
             const nextReferences = await Promise.all(
@@ -86,10 +138,10 @@ export function useVideoReferenceInputs({
                     return { id: nanoid(), name: file.name, type: audio.mimeType, url: audio.url, storageKey: audio.storageKey, durationMs: audio.durationMs };
                 }),
             );
-            const nextAudioReferences = filterAudioReferencesByDuration(audioReferences, uploadedAudioReferences, referenceLimits, message.warning);
-            setReferences((value) => [...value, ...nextReferences].slice(0, referenceImageLimit));
-            setVideoReferences((value) => [...value, ...nextVideoReferences].slice(0, videoReferenceLimit));
-            setAudioReferences((value) => [...value, ...nextAudioReferences].slice(0, referenceLimits.audios));
+            const nextAudioReferences = filterAudioReferencesByDuration(audioReferences, uploadedAudioReferences, limits, message.warning);
+            if (nextReferences.length) setReferences((value) => [...value, ...nextReferences]);
+            if (nextVideoReferences.length) setVideoReferences((value) => [...value, ...nextVideoReferences]);
+            if (nextAudioReferences.length) setAudioReferences((value) => [...value, ...nextAudioReferences]);
             if (nextReferences.length) message.success(`已上传 ${nextReferences.length} 张参考图`);
         } catch (error) {
             message.error(error instanceof Error ? error.message : "参考素材上传失败");
@@ -99,13 +151,22 @@ export function useVideoReferenceInputs({
     };
 
     const uploadFrameReference = async (slot: "first" | "last", files?: FileList | null) => {
+        if (!plan.support.frames) {
+            message.warning("当前模式不支持首尾帧，请切换模式");
+            return;
+        }
         const file = Array.from(files || []).find((item) => item.type.startsWith("image/"));
         if (!file) {
             message.error("请选择首尾帧图片");
             return;
         }
-        if (file.size > referenceLimits.imageMaxBytes) {
-            message.warning(`已忽略超过 ${Math.round(referenceLimits.imageMaxBytes / 1024 / 1024)}MB 的首尾帧图片`);
+        if (file.size > limits.imageMaxBytes) {
+            message.warning(`已忽略超过 ${Math.round(limits.imageMaxBytes / 1024 / 1024)}MB 的首尾帧图片`);
+            return;
+        }
+        const existing = slot === "first" ? firstFrame : lastFrame;
+        if (!existing && plan.imageLimit > 0 && plan.effectiveCounts.image >= plan.imageLimit) {
+            message.warning(`当前模式最多 ${plan.imageLimit} 张图片（含首尾帧）`);
             return;
         }
         const hideLoading = message.loading(slot === "first" ? "正在上传首帧..." : "正在上传尾帧...", 0);

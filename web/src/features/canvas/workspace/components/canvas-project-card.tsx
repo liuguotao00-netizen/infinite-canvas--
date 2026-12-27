@@ -1,5 +1,3 @@
-"use client";
-
 import { Check, Download, Pencil, Trash2, X } from "lucide-react";
 import { useNavigate } from "react-router";
 import { App, Button, Input } from "antd";

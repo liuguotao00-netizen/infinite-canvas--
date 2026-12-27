@@ -1,5 +1,3 @@
-"use client";
-
 import { createIdbStore } from "@/shared/lib/idb-store";
 import { nanoid } from "nanoid";
 import { create } from "zustand";

@@ -1,7 +1,15 @@
 import { canonicalize } from "json-canonicalize";
-import type { CanvasAssistantSession, CanvasConnection, CanvasNodeData, CanvasProject } from "@/shared/types/canvas";
+import {
+    CanvasNodeType,
+    isCanvasNodeOfType,
+    type CanvasAssistantSession,
+    type CanvasConnection,
+    type CanvasNodeData,
+    type CanvasNodeOfType,
+    type CanvasProject,
+} from "@/shared/types/canvas";
 import { sameCanvasContent } from "@/features/canvas/lib/canvas-content";
-import { mergeCanvasRichText, mergeCanvasText } from "@/features/canvas/lib/canvas-text-merge";
+import { classifyMutationField, intentKindForField, resolveFieldConflictPolicy } from "@/features/canvas/lib/mutation-intent";
 import {
     normalizeTombstones,
     type CanvasStorageConflict,
@@ -24,6 +32,28 @@ export type { CanvasStorageConflict, CanvasStorageDocument, CanvasStorageTombsto
  * - 所有对象/数组/标量递归都走同一个 mergeValue/mergeRecord/mergeEntityArray 递归核心，不再保留第二套合并算法。
  */
 
+export type CanvasTextMerger = {
+    mergeCanvasText: (before: string, remote: string, local: string) => string;
+    mergeCanvasRichText: (
+        before: Record<string, unknown>,
+        remote: Record<string, unknown>,
+        local: Record<string, unknown>,
+    ) => { richText: Record<string, unknown>; content: string };
+};
+
+let canvasTextMergerPromise: Promise<CanvasTextMerger> | null = null;
+
+/** 按需动态加载 Tiptap/ProseMirror 文本与富文本三方合并器，避免将 @tiptap/* 静态打入首屏主包。 */
+export function loadCanvasTextMerger(): Promise<CanvasTextMerger> {
+    canvasTextMergerPromise ??= import("@/features/canvas/lib/canvas-text-merge")
+        .then(({ mergeCanvasText, mergeCanvasRichText }) => ({ mergeCanvasText, mergeCanvasRichText }))
+        .catch((error) => {
+            canvasTextMergerPromise = null;
+            throw error;
+        });
+    return canvasTextMergerPromise;
+}
+
 type MergePolicy = "document" | "local-edits";
 
 type MergeContext = {
@@ -33,9 +63,13 @@ type MergeContext = {
     /** 字段冲突时保留哪一侧：document 保留 durable，local-edits 保留 local。 */
     preference: "durable" | "local";
     /** 同一实体内多个字段冲突只记录一次（document 策略）。 */
-    onFieldConflict?: () => void;
+    onFieldConflict?: (path?: string) => void;
+    /** 当前合并节点的类型，用于区分文本正文与媒体内容等字段类别。 */
+    nodeType?: string;
     /** 实体删除/重建冲突记录。 */
     recordConflict?: (conflict: CanvasStorageConflict) => void;
+    /** 文本与富文本三方合并器（local-edits 策略必传）。 */
+    textMerger?: CanvasTextMerger;
 };
 
 type TombstoneScope = {
@@ -67,7 +101,7 @@ function childContext(ctx: MergeContext, overrides: Partial<MergeContext>): Merg
     return { ...ctx, ...overrides };
 }
 
-function mergeValue(base: unknown, local: unknown, durable: unknown, key: string | undefined, ctx: MergeContext): unknown {
+function mergeValue(base: unknown, local: unknown, durable: unknown, key: string | undefined, ctx: MergeContext, path = ""): unknown {
     if (deepEqual(local, base)) return durable;
     if (deepEqual(durable, base)) return local;
     if (deepEqual(local, durable)) return local;
@@ -75,8 +109,9 @@ function mergeValue(base: unknown, local: unknown, durable: unknown, key: string
     if (key === "generationEffectKeys" && Array.isArray(local) && Array.isArray(durable)) {
         return [...new Set([...durable, ...local])];
     }
-    if (isRecord(base) && isRecord(local) && isRecord(durable)) return mergeRecord(base, local, durable, ctx);
-    if (!isRecord(base) && isRecord(local) && isRecord(durable)) return mergeRecord({}, local, durable, ctx);
+    const fieldPath = path || key || "";
+    if (isRecord(base) && isRecord(local) && isRecord(durable)) return mergeRecord(base, local, durable, ctx, undefined, fieldPath);
+    if (!isRecord(base) && isRecord(local) && isRecord(durable)) return mergeRecord({}, local, durable, ctx, undefined, fieldPath);
     if (
         Array.isArray(local) &&
         Array.isArray(durable) &&
@@ -90,69 +125,102 @@ function mergeValue(base: unknown, local: unknown, durable: unknown, key: string
             durable,
             ctx,
             merge: (entityBase, entityLocal, entityDurable) =>
-                mergeRecord(entityBase ?? {}, entityLocal as Record<string, unknown>, entityDurable as Record<string, unknown>, ctx) as unknown as { id: string },
+                mergeEntity(entityBase, entityLocal, entityDurable, ctx, undefined, fieldPath),
             conflict: (id) => ({ kind: "node", id }),
         });
     }
-    ctx.onFieldConflict?.();
-    return ctx.preference === "local" ? local : durable;
+    const policy = resolveFieldConflictPolicy(fieldPath, { policy: ctx.policy, preference: ctx.preference, nodeType: ctx.nodeType });
+    if (policy.requiresConflict) ctx.onFieldConflict?.(fieldPath);
+    return policy.winner === "local" ? local : durable;
 }
 
 function mergeRecord(
-    base: Record<string, unknown>,
-    local: Record<string, unknown>,
-    durable: Record<string, unknown>,
+    base: object,
+    local: object,
+    durable: object,
     ctx: MergeContext,
     excluded = new Set<string>(),
+    prefix = "",
 ): Record<string, unknown> {
     const merged: Record<string, unknown> = {};
     for (const key of new Set([...Object.keys(base), ...Object.keys(local), ...Object.keys(durable)])) {
         if (excluded.has(key) || dangerousKeys.has(key)) continue;
+        const fieldPath = prefix ? `${prefix}.${key}` : key;
         // JSON 会省略 undefined 字段；内存快照必须按相同的字段存在语义合并。
-        const baseHas = Object.prototype.hasOwnProperty.call(base, key) && base[key] !== undefined;
-        const localHas = Object.prototype.hasOwnProperty.call(local, key) && local[key] !== undefined;
-        const durableHas = Object.prototype.hasOwnProperty.call(durable, key) && durable[key] !== undefined;
+        const baseVal = Reflect.get(base, key);
+        const localVal = Reflect.get(local, key);
+        const durableVal = Reflect.get(durable, key);
+        const baseHas = Object.prototype.hasOwnProperty.call(base, key) && baseVal !== undefined;
+        const localHas = Object.prototype.hasOwnProperty.call(local, key) && localVal !== undefined;
+        const durableHas = Object.prototype.hasOwnProperty.call(durable, key) && durableVal !== undefined;
         if (!localHas && baseHas) {
-            // 本地删除字段：远端有并发修改时按策略决定保留远端还是本地删除。
-            if (durableHas && !deepEqual(durable[key], base[key])) {
-                ctx.onFieldConflict?.();
-                if (ctx.preference === "durable") merged[key] = durable[key];
+            // 本地删除字段：远端有并发修改时按策略决定保留远端还是本地删除（锁定/来源删除冲突必须提示）。
+            if (durableHas && !deepEqual(durableVal, baseVal)) {
+                const policy = resolveFieldConflictPolicy(fieldPath, { policy: ctx.policy, preference: ctx.preference, nodeType: ctx.nodeType });
+                if (policy.requiresConflict || classifyMutationField(fieldPath, ctx.nodeType) === "lock" || classifyMutationField(fieldPath, ctx.nodeType) === "selection") ctx.onFieldConflict?.(fieldPath);
+                if (policy.winner === "durable") merged[key] = durableVal;
             }
             continue;
         }
         if (!localHas) {
-            if (durableHas) merged[key] = durable[key];
+            if (durableHas) merged[key] = durableVal;
             continue;
         }
         if (!baseHas) {
             if (!durableHas) {
-                merged[key] = local[key];
+                merged[key] = localVal;
                 continue;
             }
-            const value = mergeValue(undefined, local[key], durable[key], key, ctx);
+            const value = mergeValue(undefined, localVal, durableVal, key, ctx, fieldPath);
             if (value !== undefined) merged[key] = value;
             continue;
         }
         if (!durableHas) {
-            // 远端删除字段：本地有改动时两边旧实现都保留本地改动并记录冲突。
-            if (!deepEqual(local[key], base[key])) {
-                ctx.onFieldConflict?.();
-                merged[key] = local[key];
+            // 远端删除字段：本地有改动时保留本地改动并记录冲突，避免误删用户刚写的内容。
+            if (!deepEqual(localVal, baseVal)) {
+                ctx.onFieldConflict?.(fieldPath);
+                merged[key] = localVal;
             }
             continue;
         }
-        const value = mergeValue(base[key], local[key], durable[key], key, ctx);
+        const value = mergeValue(baseVal, localVal, durableVal, key, ctx, fieldPath);
         if (value !== undefined) merged[key] = value;
     }
     return merged;
 }
 
-function makeConflictRecorder(ctx: MergeContext, conflict: Omit<CanvasStorageConflict, "reason">): () => void {
+/** 结构化实体三方合并：复用 mergeRecord 递归核心并保持强类型返回，避免双重强转。 */
+function mergeEntity<T extends object>(
+    base: T | undefined,
+    local: T,
+    durable: T,
+    ctx: MergeContext,
+    excluded = new Set<string>(),
+    prefix = "",
+): T {
+    const merged = mergeRecord(base ?? {}, local, durable, ctx, excluded, prefix);
+    const result = Object.assign({}, durable);
+    for (const key of Object.keys(result)) {
+        if (!Object.prototype.hasOwnProperty.call(merged, key)) {
+            Reflect.deleteProperty(result, key);
+        }
+    }
+    for (const [key, value] of Object.entries(merged)) {
+        Reflect.set(result, key, value);
+    }
+    return result;
+}
+
+function makeConflictRecorder(ctx: MergeContext, conflict: Omit<CanvasStorageConflict, "reason" | "fields" | "fieldClass" | "intent">): (path?: string) => void {
     let recorded = false;
-    return () => {
+    return (path?: string) => {
         if (recorded) return;
         recorded = true;
-        ctx.recordConflict?.({ ...conflict, reason: "concurrent-update" });
+        ctx.recordConflict?.({
+            ...conflict,
+            reason: "concurrent-update",
+            ...(path ? { fields: [path], fieldClass: classifyMutationField(path, ctx.nodeType), intent: intentKindForField(path, ctx.nodeType) } : {}),
+        });
     };
 }
 
@@ -260,22 +328,24 @@ function mergeEntityArray<T extends { id: string }>(input: {
     return result;
 }
 
+function isTextLikeNode(node: CanvasNodeData): node is CanvasNodeOfType<CanvasNodeType.Text> {
+    return isCanvasNodeOfType(node, CanvasNodeType.Text);
+}
+
 /** 节点本地编辑合并策略：执行通用字段三方合并后，再对文本字段、富文本与任务绑定做专用合并。 */
 function mergeNodeLocal(base: CanvasNodeData | undefined, local: CanvasNodeData, durable: CanvasNodeData, ctx: MergeContext): CanvasNodeData {
-    let node = mergeRecord(
-        (base || {}) as unknown as Record<string, unknown>,
-        local as unknown as Record<string, unknown>,
-        durable as unknown as Record<string, unknown>,
-        ctx,
-    ) as unknown as CanvasNodeData;
+    let node = mergeEntity(base, local, durable, childContext(ctx, { nodeType: local.type }));
     const oldNodes = base;
+    const textMerger = ctx.textMerger;
+    if (!textMerger) throw new Error("本地编辑合并缺少文本合并器");
     const text = (before: unknown, other: unknown, current: unknown) =>
         typeof other === "string" && typeof current === "string" && (before === undefined || typeof before === "string")
-            ? mergeCanvasText(before || "", other, current)
+            ? textMerger.mergeCanvasText(before || "", other, current)
             : current;
     if (base && local) {
         const metadata = { ...node.metadata };
-        for (const field of ["prompt", "composerContent", ...(["text", "script", "markdown"].includes(node.type) ? ["content"] : [])] as const) {
+        const isTextNode = isTextLikeNode(node) || ["script", "markdown"].includes(node.type as string);
+        for (const field of ["prompt", "composerContent", ...(isTextNode ? ["content"] : [])] as const) {
             const key = field as "prompt" | "composerContent" | "content";
             if (typeof durable.metadata?.[key] === "string" && typeof local.metadata?.[key] === "string") {
                 metadata[key] = text(base.metadata?.[key], durable.metadata[key], local.metadata[key]) as string;
@@ -288,7 +358,7 @@ function mergeNodeLocal(base: CanvasNodeData | undefined, local: CanvasNodeData,
             };
         }
         if (
-            ["text", "script"].includes(node.type) &&
+            (isTextLikeNode(node) || (node.type as string) === "script") &&
             durable.metadata?.richText?.type === "doc" &&
             local.metadata?.richText?.type === "doc" &&
             !canonicalEqual(durable.metadata.richText, local.metadata.richText)
@@ -304,7 +374,14 @@ function mergeNodeLocal(base: CanvasNodeData | undefined, local: CanvasNodeData,
                               ...(line ? { content: [{ type: "text", text: line }] } : {}),
                           })),
                       };
-            Object.assign(metadata, mergeCanvasRichText(before as Record<string, unknown>, durable.metadata.richText as Record<string, unknown>, local.metadata.richText as Record<string, unknown>));
+            Object.assign(
+                metadata,
+                textMerger.mergeCanvasRichText(
+                    before as Record<string, unknown>,
+                    durable.metadata.richText as Record<string, unknown>,
+                    local.metadata.richText as Record<string, unknown>,
+                ),
+            );
         }
         node = {
             ...node,
@@ -326,7 +403,7 @@ function mergeNodeLocal(base: CanvasNodeData | undefined, local: CanvasNodeData,
     const metadata = { ...node.metadata };
     const keys = new Set([...Object.keys(metadata), ...Object.keys(durable.metadata || {})]);
     for (const key of keys) {
-        if (!key.startsWith("task") && !["status", "content", "storageKey", "assetId", "richText"].includes(key)) continue;
+        if (!key.startsWith("task") && !["status", "content", "storageKey", "assetId", "richText", "generationFailure"].includes(key)) continue;
         const value = durable.metadata?.[key as keyof typeof durable.metadata];
         if (value === undefined) delete (metadata as Record<string, unknown>)[key];
         else (metadata as Record<string, unknown>)[key] = value;
@@ -341,13 +418,7 @@ function mergeSessionFields(
     ctx: MergeContext,
     messagePolicy: (base: CanvasAssistantSession["messages"], local: CanvasAssistantSession["messages"], durable: CanvasAssistantSession["messages"], sessionId: string) => CanvasAssistantSession["messages"],
 ): CanvasAssistantSession {
-    const merged = mergeRecord(
-        (base || {}) as unknown as Record<string, unknown>,
-        local as unknown as Record<string, unknown>,
-        durable as unknown as Record<string, unknown>,
-        ctx,
-        new Set(["messages"]),
-    ) as unknown as CanvasAssistantSession;
+    const merged = mergeEntity(base, local, durable, ctx, new Set(["messages"]));
     merged.messages = messagePolicy(base?.messages || [], local.messages || [], durable.messages || [], local.id);
     return merged;
 }
@@ -374,13 +445,13 @@ function mergeProjectCore(
         ? ctx
         : childContext(ctx, {});
     const fieldConflict = projectConflict.onFieldConflict;
-    const merged = mergeRecord(
-        (base || {}) as unknown as Record<string, unknown>,
-        local as unknown as Record<string, unknown>,
-        durable as unknown as Record<string, unknown>,
+    const merged = mergeEntity(
+        base,
+        local,
+        durable,
         childContext(projectConflict, { onFieldConflict: fieldConflict }),
         new Set(["nodes", "connections", "chatSessions", "revision", "remoteContentHash", "viewport"]),
-    ) as unknown as CanvasProject;
+    );
 
     const projectId = local.id;
     const nodeCtx = (() => {
@@ -395,12 +466,7 @@ function mergeProjectCore(
     const mergeNodeEntity = (nodeBase: CanvasNodeData | undefined, nodeLocal: CanvasNodeData, nodeDurable: CanvasNodeData) => {
         if (ctx.policy === "local-edits") return mergeNodeLocal(nodeBase, nodeLocal, nodeDurable, ctx);
         const conflict = makeConflictRecorder(nodeCtx, { kind: "node", id: nodeLocal.id, projectId });
-        return mergeRecord(
-            (nodeBase || {}) as unknown as Record<string, unknown>,
-            nodeLocal as unknown as Record<string, unknown>,
-            nodeDurable as unknown as Record<string, unknown>,
-            childContext(nodeCtx, { onFieldConflict: conflict }),
-        ) as unknown as CanvasNodeData;
+        return mergeEntity(nodeBase, nodeLocal, nodeDurable, childContext(nodeCtx, { onFieldConflict: conflict, nodeType: nodeLocal.type }));
     };
     merged.nodes = mergeEntityArray<CanvasNodeData>({
         base: base?.nodes || [],
@@ -420,12 +486,7 @@ function mergeProjectCore(
 
     const mergeConnectionEntity = (connectionBase: CanvasConnection | undefined, connectionLocal: CanvasConnection, connectionDurable: CanvasConnection) => {
         const conflict = makeConflictRecorder(connectionCtx, { kind: "connection", id: connectionLocal.id, projectId });
-        return mergeRecord(
-            (connectionBase || {}) as unknown as Record<string, unknown>,
-            connectionLocal as unknown as Record<string, unknown>,
-            connectionDurable as unknown as Record<string, unknown>,
-            childContext(connectionCtx, { onFieldConflict: conflict }),
-        ) as unknown as CanvasConnection;
+        return mergeEntity(connectionBase, connectionLocal, connectionDurable, childContext(connectionCtx, { onFieldConflict: conflict }));
     };
     merged.connections = mergeEntityArray<CanvasConnection>({
         base: base?.connections || [],
@@ -447,12 +508,7 @@ function mergeProjectCore(
         const conflict = ctx.policy === "local-edits"
             ? undefined
             : makeConflictRecorder(ctx, { kind: "message", id: messageLocal.id, projectId, sessionId });
-        return mergeRecord(
-            (messageBase || {}) as unknown as Record<string, unknown>,
-            messageLocal as unknown as Record<string, unknown>,
-            messageDurable as unknown as Record<string, unknown>,
-            childContext(ctx, { onFieldConflict: conflict, recordConflict: extras.recordConflict }),
-        ) as unknown as CanvasAssistantSession["messages"][number];
+        return mergeEntity(messageBase, messageLocal, messageDurable, childContext(ctx, { onFieldConflict: conflict, recordConflict: extras.recordConflict }));
     };
     const mergeMessages = (sessionId: string, messagesBase: CanvasAssistantSession["messages"], messagesLocal: CanvasAssistantSession["messages"], messagesDurable: CanvasAssistantSession["messages"]) =>
         mergeEntityArray({
@@ -552,8 +608,13 @@ export function rebaseCanvasProjects(input: { document: CanvasStorageDocument; b
 }
 
 /** 唯一项目级三方合并入口（本地编辑 vs 新服务端基线）：内部复用 mergeProjectCore。 */
-export function rebaseCanvasLocalEdits(baseline: CanvasProject | undefined, remote: CanvasProject, local: CanvasProject): CanvasProject {
-    const ctx: MergeContext = { policy: "local-edits", verified: Boolean(baseline), preference: "local" };
+export function rebaseCanvasLocalEdits(
+    baseline: CanvasProject | undefined,
+    remote: CanvasProject,
+    local: CanvasProject,
+    textMerger: CanvasTextMerger,
+): CanvasProject {
+    const ctx: MergeContext = { policy: "local-edits", verified: Boolean(baseline), preference: "local", textMerger };
     return mergeProjectCore(baseline, local, remote, ctx, {
         baseRevision: 0,
         nextRevision: 0,
@@ -571,9 +632,13 @@ export type CanvasJournalStagedEntry = {
  * 将待提交 journal 的本地准备结果投影到最新远端画布：
  * 远端 contentHash 已变化时用唯一三方合并（rebaseCanvasLocalEdits）重放本地准备结果。
  */
-export function projectCanvasJournalStagedProjection(entry: CanvasJournalStagedEntry, current: CanvasProject): CanvasProject | null {
+export function projectCanvasJournalStagedProjection(
+    entry: CanvasJournalStagedEntry,
+    current: CanvasProject,
+    textMerger: CanvasTextMerger,
+): CanvasProject | null {
     if (entry.rebaseSource && entry.localPrepared?.remoteContentHash && current.remoteContentHash !== entry.localPrepared.remoteContentHash) {
-        return rebaseCanvasLocalEdits(entry.rebaseSource, entry.localPrepared, current);
+        return rebaseCanvasLocalEdits(entry.rebaseSource, entry.localPrepared, current, textMerger);
     }
     return null;
 }

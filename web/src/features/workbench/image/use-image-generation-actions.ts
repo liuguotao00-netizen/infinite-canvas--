@@ -1,7 +1,5 @@
-"use client";
-
 import type { CanvasImageTask } from "@/shared/api/image";
-import { type Dispatch, type SetStateAction } from "react";
+import { useRef, type Dispatch, type SetStateAction } from "react";
 import { useNavigate } from "react-router";
 import { saveAs } from "file-saver";
 import { nanoid } from "nanoid";
@@ -16,17 +14,17 @@ import { workflowProviderFromProtocol } from "@/shared/lib/model-channel";
 
 import { formatWorkbenchErrorDiagnostics } from "@/shared/lib/workbench-error";
 import { generationFromLog } from "@/shared/lib/asset-generation";
-import { errorMessage } from "@/shared/lib/workbench-shared";
+import { errorMessage } from "@/features/workbench/lib/workbench-shared";
 
 import { createCanvasImageTask, insertOrReturnAsset } from "@/shared/runtime-bridge";
-import { materializeEffectKey } from "@/features/canvas";
+import { materializeEffectKey } from "@/shared/lib/generation-effect-keys";
 import { submitWorkflowTask, workflowMediaSource } from "@/shared/api/workflow-generation";
 import { imageToDataUrl, readRemoteImageFile, uploadImage } from "@/shared/media/image-storage";
 import { requestResponse } from "@/shared/api/client";
 import type { ReferenceImage } from "@/shared/types/image";
 import type { GeneratedImage, GenerationLog, GenerationLogConfig, GenerationResult, RequestSnapshot } from "@/features/workbench/services/generation-history/image-workbench-types";
 import { buildGenerationLogConfig, buildLog, imageLogTaskId, imageTaskChannelId, imageUsesWorkflowProvider, mergePendingLogResults, resolveImageChannelId, updateResultByLogId } from "@/features/workbench/services/generation-history/image-history";
-import type { CanvasImageMaskEditPayload } from "@/features/canvas";
+import type { CanvasImageMaskEditPayload } from "@/shared/components/workbench/canvas-node-mask-edit-dialog";
 
 
 type MessageApi = { success: (content: string) => void; error: (content: string) => void; warning: (content: string) => void };
@@ -64,23 +62,40 @@ export function useImageGenerationActions(input: ImageGenerationActionsInput) {
     const { message, effectiveConfig, model, prompt, references, token, generationCount, isAiConfigReady, openConfigDialog, updateConfig, activeResultCategoryId, maskEditTarget, setPrompt, setReferences, logs, results, setResults, setNow, setSelectedLogIds, setPreviewLog, setMaskEditTarget, saveLog } = input;
     const navigate = useNavigate();
     const copyText = useCopyText();
+    // 同步防重入锁：拦截生图、重试、局部重绘的双击 Double Submit，防止重复扣费建单。
+    const submittingRef = useRef(false);
+
+    const runWithSubmitLock = async (action: () => Promise<void>) => {
+        if (submittingRef.current) return;
+        submittingRef.current = true;
+        try {
+            await action();
+        } finally {
+            submittingRef.current = false;
+        }
+    };
+
     const generate = async () => {
-        const snapshot = buildRequestSnapshot();
-        if (!snapshot) return;
-        setPrompt("");
-        await submitGenerationBatch(snapshot);
+        await runWithSubmitLock(async () => {
+            const snapshot = buildRequestSnapshot();
+            if (!snapshot) return;
+            setPrompt("");
+            await submitGenerationBatch(snapshot);
+        });
     };
 
     const retryLog = async (log: GenerationLog) => {
-        const retryChannelId = imageTaskChannelId(log.task);
-        const snapshot = buildRequestSnapshot({
-            promptText: log.prompt,
-            referenceItems: log.references,
-            taskCount: Number(log.config.count) || 1,
-            configOverride: { ...log.config, ...(retryChannelId ? { imageChannelId: retryChannelId, activeChannelId: retryChannelId } : {}) },
+        await runWithSubmitLock(async () => {
+            const retryChannelId = imageTaskChannelId(log.task);
+            const snapshot = buildRequestSnapshot({
+                promptText: log.prompt,
+                referenceItems: log.references,
+                taskCount: Number(log.config.count) || 1,
+                configOverride: { ...log.config, ...(retryChannelId ? { imageChannelId: retryChannelId, activeChannelId: retryChannelId } : {}) },
+            });
+            if (!snapshot) return;
+            await submitGenerationBatch(snapshot);
         });
-        if (!snapshot) return;
-        await submitGenerationBatch(snapshot);
     };
 
     const openMaskEdit = (log: GenerationLog, image: GeneratedImage) => {
@@ -96,27 +111,29 @@ export function useImageGenerationActions(input: ImageGenerationActionsInput) {
     };
 
     const submitMaskEdit = async (payload: CanvasImageMaskEditPayload) => {
-        const target = maskEditTarget;
-        if (!target) return;
-        try {
-            const snapshot = buildRequestSnapshot({
-                promptText: `${IMAGE_MASK_EDIT_PROMPT_PREFIX}${payload.prompt.trim()}`,
-                taskCount: 1,
-                configOverride: {
-                    imageModel: payload.model || target.model,
-                    imageChannelId: payload.channelId || target.channelId,
-                    quality: target.quality,
-                    size: target.size,
-                },
-            });
-            if (!snapshot) return;
-            setMaskEditTarget((value) => (value ? { ...value, open: false } : value));
-            const stored = await uploadImage(payload.markedDataUrl);
-            const markedReference = { id: nanoid(), name: "mask-edit.png", type: stored.mimeType, dataUrl: stored.url, storageKey: stored.storageKey, temporary: true };
-            await submitGenerationBatch({ ...snapshot, references: [markedReference] });
-        } catch (error) {
-            message.error(error instanceof Error ? error.message : "局部重绘失败");
-        }
+        await runWithSubmitLock(async () => {
+            const target = maskEditTarget;
+            if (!target) return;
+            try {
+                const snapshot = buildRequestSnapshot({
+                    promptText: `${IMAGE_MASK_EDIT_PROMPT_PREFIX}${payload.prompt.trim()}`,
+                    taskCount: 1,
+                    configOverride: {
+                        imageModel: payload.model || target.model,
+                        imageChannelId: payload.channelId || target.channelId,
+                        quality: target.quality,
+                        size: target.size,
+                    },
+                });
+                if (!snapshot) return;
+                setMaskEditTarget((value) => (value ? { ...value, open: false } : value));
+                const stored = await uploadImage(payload.markedDataUrl);
+                const markedReference = { id: nanoid(), name: "mask-edit.png", type: stored.mimeType, dataUrl: stored.url, storageKey: stored.storageKey, temporary: true };
+                await submitGenerationBatch({ ...snapshot, references: [markedReference] });
+            } catch (error) {
+                message.error(error instanceof Error ? error.message : "局部重绘失败");
+            }
+        });
     };
 
     const submitPersistentGenerationBatch = async (snapshot: RequestSnapshot) => {
@@ -316,6 +333,7 @@ export function useImageGenerationActions(input: ImageGenerationActionsInput) {
     };
 
     const retryResult = (result: GenerationResult) => {
+        if (submittingRef.current) return;
         const retryChannelId = imageTaskChannelId(result.task);
         const snapshot = buildRequestSnapshot({
             promptText: result.prompt,
@@ -324,8 +342,10 @@ export function useImageGenerationActions(input: ImageGenerationActionsInput) {
             configOverride: { ...result.config, ...(retryChannelId ? { imageChannelId: retryChannelId, activeChannelId: retryChannelId } : {}) },
         });
         if (!snapshot) return;
-        setResults((value) => value.filter((item) => item.id !== result.id));
-        void submitGenerationBatch(snapshot);
+        void runWithSubmitLock(async () => {
+            setResults((value) => value.filter((item) => item.id !== result.id));
+            await submitGenerationBatch(snapshot);
+        });
     };
     return { generate, retryLog, openMaskEdit, submitMaskEdit, downloadImage, saveResultToAssets, createSession, previewGenerationLog, copyPrompt, retryResult };
 }

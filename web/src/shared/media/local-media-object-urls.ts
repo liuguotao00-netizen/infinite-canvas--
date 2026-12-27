@@ -1,9 +1,22 @@
 import { getActiveUserScope } from "@/shared/lib/user-scope";
 
-type LocalUrlEntry = { current: string; versions: Set<string> };
 type MediaSession = { scope: string; generation: number };
-const entries = new Map<string, LocalUrlEntry>();
+
+/** 全局本地媒体 Blob URL 有界 LRU 缓存上限，防止长时间编辑画布无限积累未回收的 Object URL。 */
+export const MAX_LOCAL_MEDIA_OBJECT_URLS = 128;
+
+const entries = new Map<string, string>();
 let generation = 0;
+
+function evictOverflowEntries(limit = MAX_LOCAL_MEDIA_OBJECT_URLS) {
+    while (entries.size > limit) {
+        const oldestKey = entries.keys().next().value;
+        if (oldestKey === undefined) break;
+        const oldestUrl = entries.get(oldestKey);
+        entries.delete(oldestKey);
+        if (oldestUrl) URL.revokeObjectURL(oldestUrl);
+    }
+}
 
 export function localMediaSession(): MediaSession {
     return { scope: getActiveUserScope(), generation };
@@ -14,27 +27,39 @@ export function assertLocalMediaSession(session: MediaSession) {
 }
 
 export function peekLocalMediaObjectUrl(kind: "image" | "media", key: string) {
-    return entries.get(`${getActiveUserScope()}:${kind}:${key}`)?.current || "";
+    const id = `${getActiveUserScope()}:${kind}:${key}`;
+    const url = entries.get(id);
+    if (!url) return "";
+    // 命中时刷新 LRU 顺序，将最近使用条目移到尾部。
+    entries.delete(id);
+    entries.set(id, url);
+    return url;
 }
 
 export function storeLocalMediaObjectUrl(kind: "image" | "media", key: string, blob: Blob, session: MediaSession, options: { replace?: boolean; url?: string } = {}) {
     assertLocalMediaSession(session);
     const id = `${session.scope}:${kind}:${key}`;
     const previous = entries.get(id);
-    if (previous && !options.replace) return previous.current;
+    if (previous && !options.replace) {
+        entries.delete(id);
+        entries.set(id, previous);
+        return previous;
+    }
     const url = options.url || URL.createObjectURL(blob);
-    // 旧地址可能仍在节点快照、撤销栈或播放器中。保留所有权，待明确删除/会话退出统一回收。
-    const versions = previous?.versions || new Set<string>();
-    versions.add(url);
-    entries.set(id, { current: url, versions });
+    if (previous && previous !== url) {
+        URL.revokeObjectURL(previous);
+    }
+    entries.delete(id);
+    entries.set(id, url);
+    evictOverflowEntries();
     return url;
 }
 
 export function releaseLocalMediaObjectUrls(kind: "image" | "media", key: string) {
     const suffix = `:${kind}:${key}`;
-    for (const [id, entry] of entries) {
+    for (const [id, url] of entries) {
         if (!id.endsWith(suffix)) continue;
-        entry.versions.forEach((url) => URL.revokeObjectURL(url));
+        URL.revokeObjectURL(url);
         entries.delete(id);
     }
 }
@@ -42,7 +67,7 @@ export function releaseLocalMediaObjectUrls(kind: "image" | "media", key: string
 /** 只回收会话地址，不删除 IndexedDB 中尚未上传的原件。 */
 export function clearLocalMediaObjectUrls() {
     generation += 1;
-    entries.forEach((entry) => entry.versions.forEach((url) => URL.revokeObjectURL(url)));
+    entries.forEach((url) => URL.revokeObjectURL(url));
     entries.clear();
 }
 

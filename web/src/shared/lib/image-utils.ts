@@ -1,17 +1,11 @@
-
+import { formatByteSize } from "@/shared/lib/storage-format";
 
 export function formatBytes(bytes: number) {
-    if (!Number.isFinite(bytes) || bytes <= 0) {
-        return "";
-    }
-    const units = ["B", "KB", "MB", "GB"];
-    let value = bytes;
-    let unitIndex = 0;
-    while (value >= 1024 && unitIndex < units.length - 1) {
-        value /= 1024;
-        unitIndex += 1;
-    }
-    return `${value >= 10 || unitIndex === 0 ? value.toFixed(0) : value.toFixed(1)} ${units[unitIndex]}`;
+    return formatByteSize(bytes, {
+        zeroText: "",
+        maxUnitIndex: 3,
+        fractionDigits: (value) => (value >= 10 ? 0 : 1),
+    });
 }
 
 export function formatDuration(ms: number) {

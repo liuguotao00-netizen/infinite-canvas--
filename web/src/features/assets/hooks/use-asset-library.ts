@@ -1,13 +1,13 @@
-"use client";
-
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { App } from "antd";
 
 import { createAssetFolder, deleteAssetFolder, listAssetFolders, updateAssetFolder, type AssetFolder } from "@/shared/api/user-data";
+import { ApiError } from "@/shared/api/client";
 import { uploadImage } from "@/shared/media/image-storage";
 import { deleteAssetsWithRemoteSync, loadAssetLibraryPage, localUnsyncedAssets, rememberAssetsForUse, saveRemoteUserDataNow } from "@/shared/runtime-bridge";
+import { STORAGE_USAGE_REFRESH_EVENT } from "@/shared/lib/storage-usage-events";
 import { localSavedRemotePendingMessage } from "@/shared/lib/sync-pending-message";
 import { flushAssetStorePersistence, useAssetStore, type Asset, type AssetKind, type AssetStatus } from "@/features/asset-state";
 import { useUserStore } from "@/shared/stores/use-user-store";
@@ -28,7 +28,7 @@ export function useAssetLibrary() {
     const accountAssetsReady = useAssetStore((state) => state.accountAssetsReady);
     const addAsset = useAssetStore((state) => state.addAsset);
     const updateAsset = useAssetStore((state) => state.updateAsset);
-    const { usage: storageUsage, loading: storageUsageLoading } = useUserStorageUsage(accountAssetsReady);
+    const { usage: storageUsage, loading: storageUsageLoading, refresh: refreshStorageUsage } = useUserStorageUsage(accountAssetsReady);
     const retentionDays = storageUsage?.raw?.recycleBinRetentionDays ?? 30;
     const [viewMode, setViewMode] = useState<"library" | "trash">("library");
     const [keyword, setKeyword] = useState("");
@@ -41,6 +41,7 @@ export function useAssetLibrary() {
     const [isAssetOpen, setIsAssetOpen] = useState(false);
     const [previewAsset, setPreviewAsset] = useState<Asset | null>(null);
     const [deletingAsset, setDeletingAsset] = useState<Asset | null>(null);
+    const [forceDeleteTarget, setForceDeleteTarget] = useState<{ ids: string[]; canvasCount: number } | null>(null);
     const [archivingAsset, setArchivingAsset] = useState<Asset | null>(null);
     const [selecting, setSelecting] = useState(false);
     const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -269,7 +270,11 @@ export function useAssetLibrary() {
         } catch (error) {
             if (locallyUpdated) {
                 setSyncError(error instanceof Error ? error.message : "云端同步失败");
-                message.warning(localSavedRemotePendingMessage(status === "archived" ? "已在本地移入回收站，待同步" : "已在本地恢复，待同步", error));
+                if (error instanceof ApiError && error.reason === "asset_in_use") {
+                    message.warning("素材正在被画布使用，请先解除引用；本地变更已保留，云端尚未应用");
+                } else {
+                    message.warning(localSavedRemotePendingMessage(status === "archived" ? "已在本地移入回收站，待同步" : "已在本地恢复，待同步", error));
+                }
             }
             else message.error(error instanceof Error ? error.message : "操作失败");
         } finally {
@@ -301,20 +306,59 @@ export function useAssetLibrary() {
         }
     };
 
-    const purgeIds = async (ids: string[]) => {
+    const notifyStorageUsageRefresh = () => {
+        void refreshStorageUsage?.();
+        if (typeof window !== "undefined") {
+            window.dispatchEvent(new Event(STORAGE_USAGE_REFRESH_EVENT));
+        }
+    };
+
+    const extractCanvasConflictCount = (error: unknown): number => {
+        if (!(error instanceof ApiError) || error.reason !== "asset_in_use") return 0;
+        const details = error.data as { assets?: Array<{ canvasIds?: unknown }> } | undefined;
+        if (!Array.isArray(details?.assets)) return 0;
+        const canvasIds = new Set<string>();
+        for (const item of details.assets) {
+            if (!Array.isArray(item?.canvasIds)) continue;
+            for (const id of item.canvasIds) {
+                if (typeof id === "string" && id.trim()) canvasIds.add(id.trim());
+            }
+        }
+        return canvasIds.size;
+    };
+
+    const purgeIds = async (ids: string[], options?: { purge?: boolean }) => {
         if (!ids.length || batchWorking) return;
         setBatchWorking(true);
         try {
-            await deleteAssetsWithRemoteSync(ids);
+            await deleteAssetsWithRemoteSync(ids, options?.purge ? { purge: true } : undefined);
             setSelectedIds((current) => current.filter((id) => !ids.includes(id)));
             setDeletingAsset(null);
-            message.success(`已永久删除 ${ids.length} 个素材`);
+            setForceDeleteTarget(null);
+            message.success(options?.purge ? `已强制彻底删除 ${ids.length} 个素材` : `已永久删除 ${ids.length} 个素材`);
             invalidateLibrary();
+            notifyStorageUsageRefresh();
         } catch (error) {
+            const canvasCount = !options?.purge ? extractCanvasConflictCount(error) : 0;
+            if (canvasCount > 0) {
+                setDeletingAsset(null);
+                setForceDeleteTarget({ ids: [...ids], canvasCount });
+                return;
+            }
             message.error(error instanceof Error ? error.message : "删除失败");
         } finally {
             setBatchWorking(false);
         }
+    };
+
+    const confirmForceDelete = async () => {
+        if (!forceDeleteTarget) return;
+        await purgeIds(forceDeleteTarget.ids, { purge: true });
+    };
+
+    const cancelForceDelete = () => {
+        if (batchWorking) return;
+        setForceDeleteTarget(null);
     };
 
     const saveFolder = async () => {
@@ -372,7 +416,7 @@ export function useAssetLibrary() {
         storageUsage, storageUsageLoading, retentionDays, viewMode, setViewMode, keyword, setKeyword,
         kindFilter, setKindFilter, categoryFilter, setCategoryFilter, folderFilter, setFolderFilter,
         page, setPage, pageSize, setPageSize, editingAsset, setEditingAsset, isAssetOpen, setIsAssetOpen,
-        previewAsset, setPreviewAsset, deletingAsset, setDeletingAsset, archivingAsset, setArchivingAsset,
+        previewAsset, setPreviewAsset, deletingAsset, setDeletingAsset, forceDeleteTarget, confirmForceDelete, cancelForceDelete, archivingAsset, setArchivingAsset,
         selecting, setSelecting, selectedIds, setSelectedIds, batchWorking, folderEditor, setFolderEditor,
         folderName, setFolderName, renamingAsset, setRenamingAsset, renameTitle, setRenameTitle,
         folders, localPool, pendingAssets, visibleAssets, total, categoryOptions, folderOptions, kindCounts, categoryCounts,

@@ -1,5 +1,3 @@
-"use client";
-
 import { useState, type CSSProperties } from "react";
 import { Globe2, ImageIcon, Images, Layers3, Music2, Plus, Settings2, Type, Upload, Video } from "lucide-react";
 import { Popover } from "antd";

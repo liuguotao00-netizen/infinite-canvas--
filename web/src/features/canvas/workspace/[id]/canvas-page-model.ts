@@ -9,8 +9,12 @@ import type { CanvasNodeLayoutModel } from "./hooks/use-canvas-node-layout-actio
 import type { CanvasDirectorReferenceModel } from "./hooks/use-canvas-director-reference-actions";
 import type { CanvasImportsModel } from "./hooks/use-canvas-imports";
 import type { CanvasAudioTrimModel } from "./hooks/use-canvas-audio-trim";
+import type { CanvasAudioStemModel } from "./hooks/use-canvas-audio-stem";
 import type { CanvasMediaActionsModel } from "./hooks/use-canvas-media-actions";
+import type { CanvasVideoActionsModel } from "./hooks/use-canvas-video-actions";
 import type { CanvasImageEditModel } from "./hooks/use-canvas-image-edit-actions";
+import type { CanvasImageTextEditModel } from "./hooks/use-canvas-image-text-edit";
+import type { CanvasImageLayerDecompositionModel } from "./hooks/use-canvas-image-layer-decomposition";
 import type { CanvasAgentActionModel } from "./hooks/use-canvas-agent-action";
 import type { CanvasInteractionsModel } from "./hooks/use-canvas-interactions";
 
@@ -21,6 +25,8 @@ import type { CanvasInteractionsModel } from "./hooks/use-canvas-interactions";
 export type CanvasPageModel = {
     state: CanvasPageState;
     tasks: CanvasNodeTasksModel;
+    editor: import("../../editor/canvas-editor").CanvasEditor;
+    media: import("./hooks/use-canvas-editor").CanvasSession["media"];
     history: CanvasHistoryModel;
     projectRestore: CanvasProjectRestoreModel;
     renderData: CanvasRenderDataModel;
@@ -30,8 +36,12 @@ export type CanvasPageModel = {
     directorReference: CanvasDirectorReferenceModel;
     imports: CanvasImportsModel;
     audioTrim: CanvasAudioTrimModel;
+    audioStem: CanvasAudioStemModel;
     mediaActions: CanvasMediaActionsModel;
+    video: CanvasVideoActionsModel;
     imageEdit: CanvasImageEditModel;
+    imageTextEdit: CanvasImageTextEditModel;
+    imageLayerDecomposition: CanvasImageLayerDecompositionModel;
     agent: CanvasAgentActionModel;
     interactions: CanvasInteractionsModel;
 };

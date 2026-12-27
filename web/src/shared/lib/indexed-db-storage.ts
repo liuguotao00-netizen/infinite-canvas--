@@ -21,7 +21,10 @@ function reportPersistenceFailure(operation: string, error: unknown) {
 }
 
 /** 严格存储：失败抛 StorageError，供 durable 文档/素材/历史等显式调用方处理。 */
-export function scopedIndexedDbStorage(scope?: string): StateStorage {
+export function scopedIndexedDbStorage(scope?: string): StateStorage & {
+    keys(): Promise<string[]>;
+    setItems(entries: Array<[string, string]>): Promise<void>;
+} {
     const keyFor = (name: string) => scopedStorageKey(name, scope);
     return {
         getItem: async (name) => {
@@ -41,10 +44,28 @@ export function scopedIndexedDbStorage(scope?: string): StateStorage {
             if (isUserScopedPersistenceSuppressed()) return;
             await appStateStore.setItem(keyFor(name), value);
         },
+        setItems: async (entries) => {
+            if (!browserStorageAvailable()) throw new StorageError("IndexedDB 不可用", "put");
+            if (isUserScopedPersistenceSuppressed()) return;
+            await appStateStore.setItems(entries.map(([name, value]) => [keyFor(name), value]));
+        },
         removeItem: async (name) => {
             if (!browserStorageAvailable()) throw new StorageError("IndexedDB 不可用", "delete");
             if (isUserScopedPersistenceSuppressed()) return;
             await appStateStore.removeItem(keyFor(name));
+        },
+        keys: async () => {
+            if (!browserStorageAvailable()) throw new StorageError("IndexedDB 不可用", "keys");
+            const session = captureUserSession(true);
+            const suffix = `:user:${scope ?? session.scope}`;
+            try {
+                const keys = await appStateStore.keys();
+                assertCurrentUserSession(session, true);
+                return keys.filter((key) => key.endsWith(suffix)).map((key) => key.slice(0, key.length - suffix.length));
+            } catch (error) {
+                assertCurrentUserSession(session, true);
+                throw error;
+            }
         },
     };
 }

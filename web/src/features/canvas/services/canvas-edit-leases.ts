@@ -1,9 +1,8 @@
-import { createClientUUID } from "@/shared/lib/client-id";
-import { changeCanvasEditLease, type CanvasEditProof, type CanvasSyncStatus } from "@/shared/api/user-data";
-import { ApiError } from "@/shared/api/client";
+import { createClientUUID } from "./client-id";
+import type { CanvasEditProof, CanvasSyncStatus } from "@/shared/api/user-data";
 import { getActiveUserScope } from "@/shared/lib/user-scope";
+import { remoteErrorInfo, type CanvasRemoteLeaseResponse } from "@/features/canvas/services/ports/canvas-remote";
 
-type LeaseResponse = Awaited<ReturnType<typeof changeCanvasEditLease>>;
 type OwnedEdit = {
     proof: CanvasEditProof;
     version: number;
@@ -15,7 +14,7 @@ type OwnedEdit = {
     error?: Error;
 };
 type Dependencies = {
-    change: typeof changeCanvasEditLease;
+    change: (canvasId: string, proof: CanvasEditProof, action: "acquire" | "renew" | "release") => Promise<CanvasRemoteLeaseResponse>;
     now: () => number;
     scope: () => string;
     sessionId: () => string;
@@ -70,7 +69,7 @@ export function createCanvasEditLeaseClient(deps: Dependencies) {
         emit();
     };
     const valid = (canvasId: string, nodeId: string, entry: OwnedEdit, startedScope: string) => scope === startedScope && scope === deps.scope() && own.get(canvasId)?.get(nodeId) === entry;
-    const accept = (entry: OwnedEdit, result: LeaseResponse) => {
+    const accept = (entry: OwnedEdit, result: CanvasRemoteLeaseResponse) => {
         if (!result.lease || !result.token) throw new Error("服务端未授予编辑权限，草稿已保留");
         entry.proof = { ...entry.proof, token: result.token };
         entry.expires = deps.now() + Math.max(0, Date.parse(result.lease.expiresAt) - Date.parse(result.serverTime));
@@ -88,7 +87,7 @@ export function createCanvasEditLeaseClient(deps: Dependencies) {
             })
             .catch((error: unknown) => {
                 if (!valid(canvasId, nodeId, entry, startedScope)) return;
-                const rateLimited = error instanceof ApiError && error.status === 429;
+                const rateLimited = remoteErrorInfo(error)?.status === 429;
                 entry.error = rateLimited
                     ? new Error("编辑租约请求过于频繁，稍后自动重试")
                     : error instanceof Error
@@ -136,6 +135,59 @@ export function createCanvasEditLeaseClient(deps: Dependencies) {
             error,
         };
     };
+    /**
+     * 释放当前节点持有的租约 token：
+     * - 捕获当前 token，迟到回包不会清掉期间新授予的 token；
+     * - 释放与新输入串行（共享 entry.pending），有未确认草稿时在释放完成后重新申请。
+     */
+    const releaseOwnedEntry = (
+        canvasId: string,
+        nodeId: string,
+        entry: OwnedEdit,
+        startedScope: string,
+        options: { reacquireDraft: boolean },
+    ): Promise<void> => {
+        const releasedToken = entry.proof.token;
+        if (!releasedToken) return Promise.resolve();
+        if (entry.pending) {
+            return entry.pending.then(() => {
+                if (!valid(canvasId, nodeId, entry, startedScope) && entry.proof.token !== releasedToken) return;
+                if (!valid(canvasId, nodeId, entry, startedScope)) return;
+                return releaseOwnedEntry(canvasId, nodeId, entry, startedScope, options);
+            });
+        }
+        const pending: Promise<void> = deps
+            .change(canvasId, entry.proof, "release")
+            .then(() => {
+                if (!valid(canvasId, nodeId, entry, startedScope)) return;
+                if (entry.proof.token !== releasedToken) return;
+                entry.expires = 0;
+                entry.proof = { ...entry.proof, token: "" };
+                entry.error = undefined;
+                if (remote.get(canvasId)?.get(nodeId)?.sessionId === sessionId) remote.get(canvasId)?.delete(nodeId);
+            })
+            .catch((error: unknown) => {
+                if (!valid(canvasId, nodeId, entry, startedScope) || entry.proof.token !== releasedToken) return;
+                entry.error = error instanceof Error ? error : new Error("编辑租约释放失败");
+            })
+            .finally(() => {
+                if (entry.pending === pending) entry.pending = undefined;
+                if (
+                    options.reacquireDraft &&
+                    valid(canvasId, nodeId, entry, startedScope) &&
+                    entry.version > entry.savedVersion &&
+                    !entry.error &&
+                    entry.expires <= deps.now() &&
+                    !state(canvasId, nodeId).remote
+                ) {
+                    void acquire(canvasId, nodeId, entry);
+                }
+                emitTarget(canvasId, nodeId);
+            });
+        entry.pending = pending;
+        return pending;
+    };
+
     return {
         subscribe(listener: () => void) {
             listeners.add(listener);
@@ -175,10 +227,13 @@ export function createCanvasEditLeaseClient(deps: Dependencies) {
         invalidate(canvasId: string, nodeIds: ReadonlySet<string>) {
             checkScope();
             for (const [nodeId, entry] of own.get(canvasId) || []) {
-                if (nodeIds.has(nodeId)) {
-                    entry.expires = 0;
-                    emitTarget(canvasId, nodeId);
-                }
+                if (!nodeIds.has(nodeId)) continue;
+                // 服务端明确拒绝旧凭证：清除旧 token 并制造待申请版本，下一次提交只为本节点重取。
+                entry.expires = 0;
+                entry.proof = { ...entry.proof, token: "" };
+                entry.error = undefined;
+                if (entry.savedVersion >= entry.version) entry.version = entry.savedVersion + 1;
+                emitTarget(canvasId, nodeId);
             }
         },
         agent(canvasId: string) {
@@ -191,10 +246,13 @@ export function createCanvasEditLeaseClient(deps: Dependencies) {
         agentRejected(canvasId: string, cause: unknown) {
             const error = cause as {
                 reason?: string;
-                details?: Record<string, unknown>;
+                data?: unknown;
             } | null;
-            if (error?.reason !== "canvas_agent_busy" || error.details?.canvasId !== canvasId) return false;
-            const activity = error.details.agent as Partial<NonNullable<CanvasSyncStatus["agent"]>> | null;
+            const details = error?.data && typeof error.data === "object" && !Array.isArray(error.data)
+                ? error.data as Record<string, unknown>
+                : undefined;
+            if (error?.reason !== "canvas_agent_busy" || details?.canvasId !== canvasId) return false;
+            const activity = details.agent as Partial<NonNullable<CanvasSyncStatus["agent"]>> | null;
             if (!activity || typeof activity.runId !== "string" || !activity.runId || typeof activity.status !== "string" || typeof activity.cleanupPending !== "boolean") return false;
             checkScope();
             agents.set(canvasId, {
@@ -281,13 +339,29 @@ export function createCanvasEditLeaseClient(deps: Dependencies) {
         },
         acknowledged(canvasId: string, versions: Record<string, number>) {
             checkScope();
+            const startedScope = scope;
             for (const [nodeId, version] of Object.entries(versions)) {
                 const entry = own.get(canvasId)?.get(nodeId);
-                if (entry) {
-                    entry.savedVersion = Math.max(entry.savedVersion, Math.min(entry.version, version));
-                    // Initial canvas creation has no parent row to lease yet.
-                    if (!entry.proof.token && entry.savedVersion === entry.version) entry.error = undefined;
-                    emitTarget(canvasId, nodeId);
+                if (!entry) continue;
+                entry.savedVersion = Math.max(entry.savedVersion, Math.min(entry.version, version));
+                // Initial canvas creation has no parent row to lease yet.
+                if (!entry.proof.token && entry.savedVersion === entry.version) entry.error = undefined;
+                // 公平交接：保存确认后立即释放已确认版本持有的租约；保存期间到达的新草稿保留并在释放后重新申请。
+                if (entry.proof.token && entry.expires > deps.now()) {
+                    void releaseOwnedEntry(canvasId, nodeId, entry, startedScope, { reacquireDraft: true });
+                }
+                emitTarget(canvasId, nodeId);
+            }
+        },
+        /** 页面卸载/隐藏等受限清理：主动释放当前画布持有的租约（草稿仍保留在本地）。 */
+        releaseAll(canvasId?: string) {
+            checkScope();
+            const startedScope = scope;
+            for (const [targetCanvasId, entries] of own) {
+                if (canvasId && targetCanvasId !== canvasId) continue;
+                for (const [nodeId, entry] of entries) {
+                    if (!entry.proof.token) continue;
+                    void releaseOwnedEntry(targetCanvasId, nodeId, entry, startedScope, { reacquireDraft: false });
                 }
             }
         },
@@ -297,23 +371,7 @@ export function createCanvasEditLeaseClient(deps: Dependencies) {
             for (const [nodeId, entry] of own.get(canvasId) || []) {
                 while (entry.pending) await entry.pending;
                 if (!valid(canvasId, nodeId, entry, startedScope) || !entry.proof.token || entry.expires <= deps.now()) continue;
-                const pending = deps.change(canvasId, entry.proof, "release")
-                    .then(() => {
-                        if (!valid(canvasId, nodeId, entry, startedScope)) return;
-                        entry.expires = 0;
-                        entry.proof = { ...entry.proof, token: "" };
-                        entry.error = undefined;
-                        if (remote.get(canvasId)?.get(nodeId)?.sessionId === sessionId) remote.get(canvasId)?.delete(nodeId);
-                    })
-                    .catch((error: unknown) => {
-                        if (valid(canvasId, nodeId, entry, startedScope)) entry.error = error instanceof Error ? error : new Error("编辑租约释放失败");
-                    })
-                    .finally(() => {
-                        if (entry.pending === pending) entry.pending = undefined;
-                        emitTarget(canvasId, nodeId);
-                    });
-                entry.pending = pending;
-                await pending;
+                await releaseOwnedEntry(canvasId, nodeId, entry, startedScope, { reacquireDraft: false });
             }
         },
         pending(canvasId: string, nodeId: string) {
@@ -375,7 +433,7 @@ export function createCanvasEditLeaseClient(deps: Dependencies) {
                     })
                     .catch((error: unknown) => {
                         if (!valid(canvasId, nodeId, entry, startedScope)) return;
-                        const rateLimited = error instanceof ApiError && error.status === 429;
+                        const rateLimited = remoteErrorInfo(error)?.status === 429;
                         entry.error = rateLimited
                             ? new Error("编辑租约请求过于频繁，稍后自动重试")
                             : error instanceof Error
@@ -405,8 +463,18 @@ function sameAgentActivity(left: CanvasSyncStatus["agent"] | undefined, right: C
     return left.runId === right.runId && left.status === right.status && left.cleanupPending === right.cleanupPending;
 }
 
+let leaseTransport: Dependencies["change"] | null = null;
+
+/** 组合根在安装运行时注入 HTTP/Lease 适配器，应用层不直接依赖共享网络客户端。 */
+export function configureCanvasEditLeaseTransport(change: Dependencies["change"]) {
+    leaseTransport = change;
+}
+
 export const canvasEditLeases = createCanvasEditLeaseClient({
-    change: changeCanvasEditLease,
+    change: (canvasId, proof, action) => {
+        if (!leaseTransport) throw new Error("画布编辑租约传输适配器尚未配置");
+        return leaseTransport(canvasId, proof, action);
+    },
     now: () => Date.now(),
     scope: getActiveUserScope,
     sessionId: () => createClientUUID(),

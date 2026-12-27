@@ -1,5 +1,3 @@
-"use client";
-
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 
@@ -77,7 +75,6 @@ function isPluginEffectivelyEnabled(pluginId: string) {
     const state = usePluginStore.getState();
     const serverState = state.pluginStates[pluginId];
     if (serverState) return serverState.effectiveEnabled;
-    if (pluginId in state.runtimeStatuses) return state.runtimeStatuses[pluginId] === "enabled";
     return Boolean(state.installations.find((item) => item.manifest.id === pluginId)?.enabled);
 }
 /** 插件状态端口：由组合根显式注入到外部资源同步服务，不依赖全局注册表。 */

@@ -1,11 +1,43 @@
 import { lazy, Suspense, type ComponentType, type ReactNode } from "react";
-import { createBrowserRouter } from "react-router";
+import { createBrowserRouter, Navigate } from "react-router";
 
+import {
+    AdminAgentMemoryPage,
+    AdminAgentSkillsPage,
+    AdminAgentToolsPage,
+    AdminAnnouncementsPage,
+    AdminAssetsPage,
+    AdminAuditEventsPage,
+    AdminChannelsPage,
+    AdminCreditLogsPage,
+    AdminCreditOperationsPage,
+    AdminFeaturesPage,
+    AdminHomeBannersPage,
+    AdminHomePage,
+    AdminLayout,
+    AdminLogicalModelsPage,
+    AdminLogsPage,
+    AdminModelsPage,
+    AdminOffloadJobsPage,
+    AdminPaymentsPage,
+    AdminPluginsPage,
+    AdminPromptsPage,
+    AdminPublicPage,
+    AdminRedeemCodesPage,
+    AdminRequestProtocolsPage,
+    AdminRuntimePolicyPage,
+    AdminSecurityLogsPage,
+    AdminSettingsPage,
+    AdminStorageResourcesPage,
+    AdminStorageSettingsPage,
+    AdminUserGroupsPage,
+    AdminUsersPage,
+    AdminUserStoragePage,
+    AdminWorkflowsPage,
+} from "@/features/admin/pages";
 import { RootLayout, RouteErrorPage } from "@/features/layout";
-import { RouteFallback } from "@/shared/ui/route-fallback";
-
-const UserLayout = lazy(() => import("@/app/(user)/layout"));
-const AdminLayout = lazy(() => import("@/app/(admin)/admin/layout"));
+import UserLayout from "@/app/(user)/layout";
+import { RouteFallback } from "./route-fallback";
 
 const HomePage = lazy(() => import("@/app/(user)/page"));
 const LoginPage = lazy(() => import("@/app/(user)/login/page"));
@@ -17,40 +49,9 @@ const VideoPage = lazy(() => import("@/app/(user)/video/page"));
 const InspirationPage = lazy(() => import("@/app/(user)/inspiration/page"));
 const PluginsPage = lazy(() => import("@/app/(user)/plugins/page"));
 const AssetsPage = lazy(() => import("@/app/(user)/assets/page"));
-const AssetLibraryPage = lazy(() => import("@/app/(user)/asset-library/page"));
 const RechargePage = lazy(() => import("@/app/(user)/recharge/page"));
 const AccountSecurityPage = lazy(() => import("@/app/(user)/account/security/page"));
 const AccountBillingPage = lazy(() => import("@/app/(user)/account/billing/page"));
-
-const AdminHomePage = lazy(() => import("@/app/(admin)/admin/page"));
-const AdminLogsPage = lazy(() => import("@/app/(admin)/admin/logs/page"));
-const AdminSecurityLogsPage = lazy(() => import("@/app/(admin)/admin/security-logs/page"));
-const AdminUsersPage = lazy(() => import("@/app/(admin)/admin/users/page"));
-const AdminUserGroupsPage = lazy(() => import("@/app/(admin)/admin/user-groups/page"));
-const AdminAnnouncementsPage = lazy(() => import("@/app/(admin)/admin/announcements/page"));
-const AdminHomeBannersPage = lazy(() => import("@/app/(admin)/admin/home-banners/page"));
-const AdminCreditOperationsPage = lazy(() => import("@/app/(admin)/admin/credit-operations/page"));
-const AdminPaymentsPage = lazy(() => import("@/app/(admin)/admin/payments/page"));
-const AdminRedeemCodesPage = lazy(() => import("@/app/(admin)/admin/redeem-codes/page"));
-const AdminCreditLogsPage = lazy(() => import("@/app/(admin)/admin/credit-logs/page"));
-const AdminStorageSettingsPage = lazy(() => import("@/app/(admin)/admin/storage-settings/page"));
-const AdminUserStoragePage = lazy(() => import("@/app/(admin)/admin/user-storage/page"));
-const AdminStorageResourcesPage = lazy(() => import("@/app/(admin)/admin/storage-resources/page"));
-const AdminRuntimePolicyPage = lazy(() => import("@/app/(admin)/admin/runtime-policy/page"));
-const AdminOffloadJobsPage = lazy(() => import("@/app/(admin)/admin/offload-jobs/page"));
-const AdminChannelsPage = lazy(() => import("@/app/(admin)/admin/channels/page"));
-const AdminModelsPage = lazy(() => import("@/app/(admin)/admin/models/page"));
-const AdminLogicalModelsPage = lazy(() => import("@/app/(admin)/admin/logical-models/page"));
-const AdminPluginsPage = lazy(() => import("@/app/(admin)/admin/plugins/page"));
-const AdminRequestProtocolsPage = lazy(() => import("@/app/(admin)/admin/request-protocols/page"));
-const AdminPublicPage = lazy(() => import("@/app/(admin)/admin/public/page"));
-const AdminPromptsPage = lazy(() => import("@/app/(admin)/admin/prompts/page"));
-const AdminSkillsPage = lazy(() => import("@/app/(admin)/admin/skills/page"));
-const AdminWorkflowsPage = lazy(() => import("@/app/(admin)/admin/workflows/page"));
-const AdminAssetsPage = lazy(() => import("@/app/(admin)/admin/assets/page"));
-const AdminSettingsPage = lazy(() => import("@/app/(admin)/admin/settings/page"));
-const AdminFeaturesPage = lazy(() => import("@/app/(admin)/admin/features/page"));
-const AdminAuditEventsPage = lazy(() => import("@/app/(admin)/admin/audit-events/page"));
 
 const NotFoundPage = lazy(() => import("@/app/not-found"));
 
@@ -77,7 +78,7 @@ export const router = createBrowserRouter([
         children: [
             { path: "share/canvas/:token", element: lazyPage(SharedCanvasPage) },
             {
-                element: layoutElement(UserLayout),
+                element: <UserLayout />,
                 children: [
                     { index: true, element: lazyPage(HomePage) },
                     { path: "login", element: lazyPage(LoginPage) },
@@ -88,7 +89,7 @@ export const router = createBrowserRouter([
                     { path: "inspiration", element: lazyPage(InspirationPage) },
                     { path: "plugins", element: lazyPage(PluginsPage) },
                     { path: "assets", element: lazyPage(AssetsPage) },
-                    { path: "asset-library", element: lazyPage(AssetLibraryPage) },
+                    { path: "asset-library", element: <Navigate to="/inspiration" replace /> },
                     { path: "recharge", element: lazyPage(RechargePage) },
                     { path: "account/security", element: lazyPage(AccountSecurityPage) },
                     { path: "account/billing", element: lazyPage(AccountBillingPage) },
@@ -121,7 +122,15 @@ export const router = createBrowserRouter([
                     { path: "request-protocols", element: lazyPage(AdminRequestProtocolsPage) },
                     { path: "public", element: lazyPage(AdminPublicPage) },
                     { path: "prompts", element: lazyPage(AdminPromptsPage) },
-                    { path: "skills", element: lazyPage(AdminSkillsPage) },
+                    {
+                        path: "agent",
+                        children: [
+                            { index: true, element: <Navigate to="/admin/agent/tools" replace /> },
+                            { path: "tools", element: lazyPage(AdminAgentToolsPage) },
+                            { path: "skills", element: lazyPage(AdminAgentSkillsPage) },
+                            { path: "memory", element: lazyPage(AdminAgentMemoryPage) },
+                        ],
+                    },
                     { path: "workflows", element: lazyPage(AdminWorkflowsPage) },
                     { path: "assets", element: lazyPage(AdminAssetsPage) },
                     { path: "settings", element: lazyPage(AdminSettingsPage) },

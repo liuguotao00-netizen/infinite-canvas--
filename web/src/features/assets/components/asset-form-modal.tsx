@@ -1,6 +1,4 @@
-"use client";
-
-import { requestBlob } from "@/shared/api/client";
+import { ApiError, requestBlob } from "@/shared/api/client";
 import { Upload } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
 import { App, Button, Form, Input, Modal, Select, Space, Tag, Typography } from "antd";
@@ -139,7 +137,11 @@ export function AssetFormModal({ open, asset = null, onClose }: AssetFormModalPr
         try {
             await saveRemoteUserDataNow();
         } catch (error) {
-            message.warning(error instanceof Error ? `已保存到本地，云端同步失败：${error.message}` : "已保存到本地，云端同步失败");
+            if (error instanceof ApiError && error.reason === "asset_in_use") {
+                message.warning("素材正在被画布使用，请先解除引用；本地变更已保留，云端尚未应用");
+            } else {
+                message.warning(error instanceof Error ? `已保存到本地，云端同步失败：${error.message}` : "已保存到本地，云端同步失败");
+            }
         }
     };
 

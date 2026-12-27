@@ -7,7 +7,7 @@ import type { AiConfig } from "@/shared/lib/model-config-pure";
 import { buildNodeChatMessages } from "./components/canvas-node-generation";
 import type { NodeGenerationContext } from "./components/canvas-node-generation";
 import { getGenerationCount } from "./canvas-generation-task-sync";
-import type { CanvasGenerationHost, CanvasGenerationRun } from "./use-canvas-generation-executor";
+import type { CanvasGenerationHost, CanvasGenerationRun } from "./canvas-generation-executor-types";
 import { NODE_DEFAULT_SIZE } from "./constants";
 import { commitCanvasGenerationResult } from "@/features/canvas/lib/canvas-generation-result";
 import { CanvasNodeType, type CanvasNodeData } from "@/shared/types/canvas";
@@ -49,7 +49,7 @@ export async function executeTextGeneration(host: CanvasGenerationHost, run: Can
             text: await requestImageQuestion(generationConfig, buildNodeChatMessages({ ...generationContext, prompt: effectivePrompt }), (text) => {
                 localStreamed = text;
                 streamed = text;
-                host.setNodes((prev) => host.isNodeTaskActive(targetNodeId, textTaskId) && prev.some((node) => node.id === targetNodeId && node.metadata?.clientTaskId === textTaskId) ? prev.map((node) => (node.id === targetNodeId ? { ...node, type: CanvasNodeType.Text, metadata: { ...node.metadata, content: text, status: NODE_STATUS_LOADING } } : node)) : prev);
+                host.setNodes((prev) => host.isNodeTaskActive(targetNodeId, textTaskId) && prev.some((node) => node.id === targetNodeId && node.metadata?.clientTaskId === textTaskId) ? prev.map((node) => (node.id === targetNodeId ? { ...node, type: CanvasNodeType.Text, metadata: { ...node.metadata, content: text, richText: undefined, status: NODE_STATUS_LOADING } } : node)) : prev);
             }, signal, {
                 referenceImages: generationContext.referenceImages,
                 referenceVideos: generationContext.referenceVideos,
@@ -79,9 +79,9 @@ export async function executeTextGeneration(host: CanvasGenerationHost, run: Can
             const before = { ...live, metadata: { ...live.metadata, taskId: textTaskId } };
             next = next.map((item) => (item.id === live.id ? before : item));
             const result: CanvasNodeData = childIds.includes(node.id)
-                ? { ...before, metadata: { ...before.metadata, content: answerByNodeId.get(node.id) || streamed, status: NODE_STATUS_SUCCESS, taskId: textTaskId } }
+                ? { ...before, metadata: { ...before.metadata, content: answerByNodeId.get(node.id) || streamed, richText: undefined, status: NODE_STATUS_SUCCESS, taskId: textTaskId } }
                 : node.id === nodeId && !editingTextNode
-                    ? { ...before, type: CanvasNodeType.Text, title: before.metadata?.manualTitle ? before.title : prompt.slice(0, 32) || "Generated Text", metadata: { ...before.metadata, content: answerByNodeId.get(node.id) || streamed, status: NODE_STATUS_SUCCESS, taskId: textTaskId } }
+                    ? { ...before, type: CanvasNodeType.Text, title: before.metadata?.manualTitle ? before.title : prompt.slice(0, 32) || "Generated Text", metadata: { ...before.metadata, content: answerByNodeId.get(node.id) || streamed, richText: undefined, status: NODE_STATUS_SUCCESS, taskId: textTaskId } }
                     : before;
             if (result === before) continue;
             next = commitCanvasGenerationResult(next, before, result, textTaskId);
@@ -125,7 +125,7 @@ export async function executeTextRetry(host: CanvasGenerationHost, input: {
         status: "completed",
         text: await requestImageQuestion(input.generationConfig, buildNodeChatMessages({ ...input.context, prompt: input.prompt }), (text) => {
             streamed = text;
-            host.setNodes((prev) => host.isNodeTaskActive(input.node.id, input.retryClientTaskId) && prev.some((item) => item.id === input.node.id && item.metadata?.clientTaskId === input.retryClientTaskId) ? prev.map((item) => (item.id === input.node.id ? { ...item, type: CanvasNodeType.Text, metadata: { ...item.metadata, content: text, status: NODE_STATUS_LOADING } } : item)) : prev);
+            host.setNodes((prev) => host.isNodeTaskActive(input.node.id, input.retryClientTaskId) && prev.some((item) => item.id === input.node.id && item.metadata?.clientTaskId === input.retryClientTaskId) ? prev.map((item) => (item.id === input.node.id ? { ...item, type: CanvasNodeType.Text, metadata: { ...item.metadata, content: text, richText: undefined, status: NODE_STATUS_LOADING } } : item)) : prev);
         }, signal, {
             referenceImages: input.context.referenceImages,
             referenceVideos: input.context.referenceVideos,
@@ -141,7 +141,7 @@ export async function executeTextRetry(host: CanvasGenerationHost, input: {
         if (!live) return prev;
         const before = { ...live, metadata: { ...live.metadata, taskId: input.retryClientTaskId } };
         const primed = prev.map((item) => (item.id === live.id ? before : item));
-        const result: CanvasNodeData = { ...before, type: CanvasNodeType.Text, metadata: { ...before.metadata, content: task.text || streamed, prompt: input.prompt, status: NODE_STATUS_SUCCESS, taskId: input.retryClientTaskId } };
+        const result: CanvasNodeData = { ...before, type: CanvasNodeType.Text, metadata: { ...before.metadata, content: task.text || streamed, richText: undefined, prompt: input.prompt, status: NODE_STATUS_SUCCESS, taskId: input.retryClientTaskId } };
         return commitCanvasGenerationResult(primed, before, result, input.retryClientTaskId);
     });
     const retryKey = `${host.projectId}:${input.node.id}`;

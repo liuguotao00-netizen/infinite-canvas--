@@ -1,12 +1,13 @@
-import { apiDelete, apiGet, apiPost } from "@/shared/api/client";
+import { apiDelete, apiGet, apiPatch, apiPost } from "@/shared/api/client";
 
-export type SmsScene = "login" | "register" | "reset" | "bind";
+export type SmsScene = "login" | "register" | "reset" | "bind" | "rebind_old" | "delete_account";
 
 type UserRole = "guest" | "user" | "admin";
 
 export type AuthUser = {
     id: string;
     username: string;
+    displayName?: string;
     phoneMasked: string;
     avatarUrl: string;
     role: UserRole;
@@ -23,6 +24,11 @@ export type AuthUser = {
     createdAt: string;
     updatedAt: string;
 };
+
+/** 展示用名称：优先显示可自助修改的 displayName，未设置时回退到登录账号 username。 */
+export function getAuthUserDisplayName(user: Pick<AuthUser, "displayName" | "username"> | null | undefined): string {
+    return user?.displayName?.trim() || user?.username || "";
+}
 
 /** 浏览器 Cookie 会话响应只返回用户 DTO，不返回 token。 */
 
@@ -162,8 +168,21 @@ export async function bindPhone(payload: BindPhonePayload) {
     return apiPost<boolean>("/api/auth/phone/bind", payload);
 }
 
-export async function deleteAccount(code: string) {
-    return apiPost<boolean>("/api/auth/account/delete", { code });
+export type DeleteAccountPayload = {
+    code?: string;
+    password?: string;
+};
+
+export type UpdateProfilePayload = {
+    displayName: string;
+};
+
+export async function deleteAccount(payload: DeleteAccountPayload) {
+    return apiPost<boolean>("/api/auth/account/delete", payload);
+}
+
+export async function updateProfile(payload: UpdateProfilePayload): Promise<AuthUser> {
+    return apiPatch<AuthUser>("/api/auth/profile", payload);
 }
 
 export async function fetchAuthSessions() {

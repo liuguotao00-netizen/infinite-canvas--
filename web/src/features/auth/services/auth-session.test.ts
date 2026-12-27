@@ -72,15 +72,15 @@ describe("stores/auth-session", () => {
         expect(currentAccountId()).toBe("");
     });
 
-    it("登出失败保留登录态并抛出错误，供用户重试", async () => {
+    it("登出接口异常时仍在 finally 中无条件清空本地会话，不把用户锁死在伪登录态", async () => {
         server.use(http.post("*/api/auth/logout", () => HttpResponse.json({ code: 1, msg: "服务暂不可用", reason: "unavailable" }, { status: 503 })));
         useUserStore.setState({ user, status: "authenticated", isReady: true, isLoading: false });
         setAuthUserSnapshot(user);
 
         await expect(useUserStore.getState().clearSession()).rejects.toThrow("服务暂不可用");
-        expect(useUserStore.getState().user?.id).toBe("user-auth-test");
-        expect(useUserStore.getState().status).toBe("authenticated");
-        expect(currentAccountId()).toBe("user-auth-test");
+        expect(useUserStore.getState().user).toBeNull();
+        expect(useUserStore.getState().status).toBe("guest");
+        expect(currentAccountId()).toBe("");
     });
 
     it("/me 返回 guest 时 single-flight 调 refresh，成功恢复 authenticated", async () => {

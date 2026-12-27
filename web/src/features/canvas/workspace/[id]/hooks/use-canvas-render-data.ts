@@ -1,5 +1,3 @@
-"use client";
-
 import { useEffect, useMemo, useRef } from "react";
 
 import { CanvasNodeType, type CanvasNodeData } from "@/shared/types/canvas";
@@ -32,6 +30,7 @@ type CanvasRenderDataDeps = Pick<CanvasPageState,
     | "projectLoaded"
     | "toolbarNodeId"
     | "dialogNodeId"
+    | "textEditorNodeId"
     | "openDirectorNodeId"
     | "infoNodeId"
     | "cropNodeId"
@@ -43,10 +42,15 @@ type CanvasRenderDataDeps = Pick<CanvasPageState,
     | "maskEditChannelId"
     | "splitNodeId"
     | "upscaleNodeId"
-    | "superResolveNodeId"
     | "angleNodeId"
+    | "layerDecomposeNodeId"
+    | "textEditNodeId"
     | "previewNodeId"
     | "mediaVersionNodeId"
+    | "videoFrameNodeId"
+    | "videoSegmentNodeId"
+    | "videoEnhanceNodeId"
+    | "videoDepthNodeId"
     | "collapsingBatchIds"
     | "referencePickerNodeId"
     | "projectId"
@@ -69,6 +73,7 @@ export function useCanvasRenderData(page: CanvasRenderDataDeps) {
         projectLoaded,
         toolbarNodeId,
         dialogNodeId,
+        textEditorNodeId,
         openDirectorNodeId,
         infoNodeId,
         cropNodeId,
@@ -80,10 +85,15 @@ export function useCanvasRenderData(page: CanvasRenderDataDeps) {
         maskEditChannelId,
         splitNodeId,
         upscaleNodeId,
-        superResolveNodeId,
         angleNodeId,
+        layerDecomposeNodeId,
+        textEditNodeId,
         previewNodeId,
         mediaVersionNodeId,
+        videoFrameNodeId,
+        videoSegmentNodeId,
+        videoEnhanceNodeId,
+        videoDepthNodeId,
         collapsingBatchIds,
         referencePickerNodeId,
         projectId,
@@ -131,12 +141,18 @@ export function useCanvasRenderData(page: CanvasRenderDataDeps) {
     const currentMaskEditChannelId = maskEditChannelId || maskEditConfig?.imageChannelId || "";
     const splitNode = splitNodeId ? nodeById.get(splitNodeId) || null : null;
     const upscaleNode = upscaleNodeId ? nodeById.get(upscaleNodeId) || null : null;
-    const superResolveNode = superResolveNodeId ? nodeById.get(superResolveNodeId) || null : null;
     const angleNode = angleNodeId ? nodeById.get(angleNodeId) || null : null;
+    const layerDecomposeNode = layerDecomposeNodeId ? nodeById.get(layerDecomposeNodeId) || null : null;
+    const textEditNode = textEditNodeId ? nodeById.get(textEditNodeId) || null : null;
     const contextMenuNode = contextMenu?.type === "node" ? nodeById.get(contextMenu.nodeId) || null : null;
     const previewNode = previewNodeId ? nodeById.get(previewNodeId) || null : null;
     const mediaVersionNode = mediaVersionNodeId ? nodeById.get(mediaVersionNodeId) || null : null;
+    const textEditorNode = textEditorNodeId ? nodeById.get(textEditorNodeId) || null : null;
     const openDirectorNode = openDirectorNodeId ? nodeById.get(openDirectorNodeId) || null : null;
+    const videoFrameNode = videoFrameNodeId ? nodeById.get(videoFrameNodeId) || null : null;
+    const videoSegmentNode = videoSegmentNodeId ? nodeById.get(videoSegmentNodeId) || null : null;
+    const videoEnhanceNode = videoEnhanceNodeId ? nodeById.get(videoEnhanceNodeId) || null : null;
+    const videoDepthNode = videoDepthNodeId ? nodeById.get(videoDepthNodeId) || null : null;
     const hasMultipleSelectedNodes = selectedNodeIds.size > 1;
     const activeNodeId = hasMultipleSelectedNodes ? null : hoveredNodeId || (selectedNodeIds.size === 1 ? Array.from(selectedNodeIds)[0] : null);
     const batchChildCountById = useMemo(() => {
@@ -237,7 +253,8 @@ export function useCanvasRenderData(page: CanvasRenderDataDeps) {
         if (node?.type !== CanvasNodeType.Image && node?.type !== CanvasNodeType.Video && node?.type !== CanvasNodeType.Config) return;
 
         const connected = getContextResourceNodes(node.id, nodes, connections);
-        if (getConnectedConfigResourceNodes(node.id, nodes, connections).length) return { connected };
+        const configResources = getConnectedConfigResourceNodes(node.id, nodes, connections);
+        if (configResources.length) return { connected: configResources };
 
         const positions = new Map(connected.map((item, index) => [item.id, index]));
         if (positions.size !== connected.length) return { connected };
@@ -329,12 +346,18 @@ export function useCanvasRenderData(page: CanvasRenderDataDeps) {
         currentMaskEditChannelId,
         splitNode,
         upscaleNode,
-        superResolveNode,
         angleNode,
+        layerDecomposeNode,
+        textEditNode,
         contextMenuNode,
         previewNode,
         mediaVersionNode,
+        textEditorNode,
         openDirectorNode,
+        videoFrameNode,
+        videoSegmentNode,
+        videoEnhanceNode,
+        videoDepthNode,
         hasMultipleSelectedNodes,
         activeNodeId,
         batchChildCountById,

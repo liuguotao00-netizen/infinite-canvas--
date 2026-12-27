@@ -1,10 +1,8 @@
-"use client";
-
 import { Menu } from "lucide-react";
 import { Link } from "react-router";
 import { useLocation } from "react-router";
 
-import { navigationTools, type NavigationToolSlug } from "@/shared/constant/navigation-tools";
+import { navigationTools, type NavigationToolSlug } from "@/features/layout/constants/navigation-tools";
 import { BRAND_LOGO_URL, BRAND_NAME } from "@/shared/constant/brand";
 import { AccountCenterModal } from "@/features/layout/components/account-center-modal-lazy";
 import { AnnouncementBanner } from "@/features/layout/components/announcement-banner";

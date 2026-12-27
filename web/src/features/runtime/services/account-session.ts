@@ -1,5 +1,3 @@
-"use client";
-
 /**
  * 账号会话编排：
  * 先停消费 → 用旧 scope 排空并持久保存 → 失败可见可恢复 → 切 epoch/scope → 恢复本地队列。
@@ -16,7 +14,7 @@ import { installPendingMediaSync, resetPendingMediaSync } from "@/shared/media/p
 import { clearResourceBlobCache } from "@/shared/media/resource-blob-cache";
 import { invalidateAgentSkillCache, useAgentSkillStore } from "@/shared/stores/use-agent-skill-store";
 import { useAssetStore, flushAssetStorePersistence } from "@/features/asset-state";
-import { CANVAS_STORE_KEY, flushCanvasStorePersistence, useCanvasStore } from "@/features/canvas";
+import { CANVAS_STORE_KEY, clearAllUploadPreviews, clearCanvasVideoPreviewCache, flushCanvasStorePersistence, useCanvasStore } from "@/features/canvas";
 import { CONFIG_STORE_KEY, defaultConfig } from "@/shared/lib/model-config-pure";
 import { sanitizeModelConfigPatch } from "@/shared/lib/model-config-persist";
 import { useConfigStore } from "@/shared/stores/use-config-store";
@@ -26,7 +24,6 @@ import { resetGenerationOperationKeyMemory } from "@/shared/lib/generation-opera
 import { STORAGE_PERSISTENCE_FAILED_EVENT } from "@/shared/lib/storage-events";
 import { resetGenerationHistoryTombstoneMemory } from "@/shared/lib/generation-history-tombstones";
 import { setAuthUserSnapshot } from "@/shared/auth/session-snapshot";
-import type { AuthUser } from "@/shared/api/auth";
 import type { ClientRuntimeHandle } from "./client-runtime";
 
 type AccountSessionPayload = { userId: string } | null;
@@ -35,7 +32,6 @@ type AccountSessionSync = ClientRuntimeHandle["sync"];
 let boundUserId = "";
 let sessionGeneration = 0;
 let accountSync: AccountSessionSync | null = null;
-let lastAuthenticatedUser: AuthUser | null = null;
 
 function isCurrentGeneration(generation: number) {
     return generation === sessionGeneration;
@@ -57,15 +53,26 @@ function resetAccountScopedMemory() {
         clearLocalImageObjectUrls();
         clearStorageConfigCache();
         clearLocalMediaObjectUrls();
+        clearAllUploadPreviews();
+        clearCanvasVideoPreviewCache();
         clearResourceBlobCache();
-        useCanvasStore.setState({ projects: [], hydrated: false, saveStatusById: {}, saveDetailById: {} });
-        useConfigStore.setState({
+        useCanvasStore.setState({ projects: [], localVersionById: {}, hydrated: false, saveStatusById: {}, saveDetailById: {} });
+        useConfigStore.setState((state) => ({
             config: defaultConfig,
-            publicSettings: null,
+            // 保留全站公开配置（首页 Banner / 登录注册开关 / 站点功能开关），仅清理与登录账号/用户组绑定的渠道模型列表，避免未登录/登出时首页 Banner 消失。
+            publicSettings: state.publicSettings
+                ? {
+                      ...state.publicSettings,
+                      modelChannel: {
+                          ...state.publicSettings.modelChannel,
+                          channels: [],
+                      },
+                  }
+                : null,
             storageConfig: null,
             isPublicSettingsLoading: false,
             shouldPromptContinue: false,
-        });
+        }));
         usePluginStore.setState({ hydrated: false, installations: [], runtimeStatuses: {}, pluginStates: {} });
         invalidateAgentSkillCache();
         useAgentSkillStore.setState({ systemSkills: [], userSkills: [] });
@@ -86,6 +93,8 @@ async function switchUserStorageScope(userId: string | null, expectedSession: Us
     clearLocalImageObjectUrls();
     clearStorageConfigCache();
     clearLocalMediaObjectUrls();
+    clearAllUploadPreviews();
+    clearCanvasVideoPreviewCache();
     clearResourceBlobCache();
     clearResourceAccessCache();
     if (!isCurrent()) return false;
@@ -177,7 +186,6 @@ export async function applyAccountSession(
         accountSync.installRemoteUserDataAutoSync();
         accountSync.scheduleRemoteUserDataSync();
         setAccountOperationsAccepted(true);
-        lastAuthenticatedUser = useUserStore.getState().user;
         return;
     }
 
@@ -188,7 +196,11 @@ export async function applyAccountSession(
     resetPendingMediaSync();
     accountSync.resetRemoteUserDataSync();
 
-    if (previousUserId !== nextUserId) appQueryClient.clear();
+    // 切号/清会话第一步必须同步取消在途 Query、清空 Query 缓存并立刻清空账号级内存状态，
+    // 绝不等待异步 switchUserStorageScope 完成才清内存，杜绝旧账号数据写入新账号作用域。
+    void appQueryClient.cancelQueries();
+    appQueryClient.clear();
+    resetAccountScopedMemory();
 
     try {
         if (!(await switchUserStorageScope(payload?.userId || null, expectedSession, isCurrent))) return;
@@ -204,17 +216,34 @@ export async function applyAccountSession(
     if (!isCurrent()) return;
 
     boundUserId = nextUserId;
-    resetAccountScopedMemory();
     await hydrateScopedStores(generation, nextUserId);
     if (!isCurrent()) return;
 
     setAccountOperationsAccepted(true);
-    lastAuthenticatedUser = payload && nextUserId ? useUserStore.getState().user : null;
+    if (previousUserId !== nextUserId) {
+        // 账号实际发生切换（登录/登出/切号）后静默刷新公开与当前用户组可见的模型目录，避免停留在旧账号渠道或空目录。
+        const loadPublicSettings = useConfigStore.getState().loadPublicSettings;
+        if (typeof loadPublicSettings === "function") void loadPublicSettings();
+    }
     if (nextUserId && payload) resumeAccountSync(isCurrent, generation, nextUserId, false);
 }
 
+function reloadToAlignServerSession(reload?: () => void) {
+    try {
+        if (reload) {
+            reload();
+            return;
+        }
+        if (typeof window !== "undefined" && typeof window.location?.reload === "function") {
+            window.location.reload();
+        }
+    } catch {
+        // 测试或受限环境下忽略 reload 异常；上方已清空内存会话至安全态。
+    }
+}
+
 /** 由 app 在构造运行时后绑定一次；测试可重复绑定。 */
-export function bindAccountSession(sync: AccountSessionSync) {
+export function bindAccountSession(sync: AccountSessionSync, options?: { reload?: () => void }) {
     accountSync = sync;
     bindAccountSessionCoordinator((action, userId, reason) => {
         if (action === "clear") {
@@ -224,13 +253,14 @@ export function bindAccountSession(sync: AccountSessionSync) {
             return;
         }
         if (userId) {
-            void applyAccountSession({ userId }).catch((error) => {
-                reportPersistFailure(error);
-                const previous = lastAuthenticatedUser;
-                if (previous?.id) {
-                    setAuthUserSnapshot(previous);
-                    useUserStore.setState({ user: previous, status: "authenticated", isReady: true, isLoading: false });
-                }
+            void applyAccountSession({ userId }).catch(() => {
+                // 服务端 Cookie 已切换至新账号：严禁回滚 Zustand user 为旧账号造成前后端身份分裂，
+                // 清空内存会话快照至安全态并整页重载，以重新对齐服务端真实 Cookie 会话。
+                boundUserId = "";
+                setAuthUserSnapshot(null);
+                useUserStore.setState({ user: null, status: "guest", isReady: true, isLoading: false });
+                resetAccountScopedMemory();
+                reloadToAlignServerSession(options?.reload);
             });
         }
     });

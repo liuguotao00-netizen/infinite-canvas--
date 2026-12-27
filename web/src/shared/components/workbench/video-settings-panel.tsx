@@ -1,5 +1,3 @@
-"use client";
-
 import { ContractVideoSettingsPanel } from "@/shared/components/workbench/contract-video-settings-panel";
 import { type CanvasTheme } from "@/shared/lib/canvas-theme";
 import { normalizeSeedanceRatio, seedancePixelLabel, seedanceRatioOptions } from "@/shared/lib/seedance-video";

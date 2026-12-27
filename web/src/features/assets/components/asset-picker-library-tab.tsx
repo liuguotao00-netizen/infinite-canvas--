@@ -1,5 +1,3 @@
-"use client";
-
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { App, Empty, Input, Pagination, Spin, Tag } from "antd";
@@ -8,7 +6,7 @@ import { Search } from "lucide-react";
 import { cn } from "@/shared/lib/utils";
 import { fetchAssetLibrary, type AssetLibraryItem } from "@/features/assets/services/api";
 import type { InsertAssetPayload } from "@/shared/types/canvas";
-import { AssetFilters, PAGE_SIZE, PickerCard } from "./asset-picker-parts";
+import { AssetFilters, handlePickerGridKeyDown, PAGE_SIZE, PickerCard } from "./asset-picker-parts";
 
 export function LibraryTab({ onInsert }: { onInsert: (payload: InsertAssetPayload) => void }) {
     const { message } = App.useApp();
@@ -57,6 +55,7 @@ export function LibraryTab({ onInsert }: { onInsert: (payload: InsertAssetPayloa
                     size="small"
                     prefix={<Search className="size-3.5 text-zinc-400" />}
                     placeholder="搜索素材"
+                    autoFocus
                     value={keyword}
                     allowClear
                     onChange={(e) => {
@@ -93,7 +92,7 @@ export function LibraryTab({ onInsert }: { onInsert: (payload: InsertAssetPayloa
                     <Spin />
                 </div>
             ) : items.length ? (
-                <div className="grid grid-cols-4 gap-3">
+                <div className="grid grid-cols-4 gap-3" role="group" aria-label="素材库素材" onKeyDown={handlePickerGridKeyDown}>
                     {items.map((asset) => (
                         <PickerCard key={asset.id} title={asset.title} kind={asset.type} cover={asset.coverUrl} loading={inserting === asset.id} onClick={() => void handleInsert(asset)} />
                     ))}

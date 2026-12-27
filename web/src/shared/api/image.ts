@@ -6,11 +6,13 @@ import { type AiConfig } from "@/shared/lib/model-config-pure";
 import type { ReferenceImage } from "@/shared/types/image";
 import type { UploadedImage } from "@/shared/media/image-storage";
 import { backendProviderConfig, batchGenerationTasks, createGenerationTask, deleteGenerationTask, fetchGenerationTask, listGenerationTasks, mediaFromGenerationTask, runCanvasTextTask, type GenerationTask } from "@/shared/api/generation-task/generation-task";
+import { prepareBackendImageReference, prepareBackendMediaReference } from "@/shared/api/generation-task/generation-task-input";
+import type { BackendMediaRef } from "@/shared/api/generation-task/generation-task-types";
 import { generationTaskErrorMessage } from "@/shared/lib/workbench-error";
 
 export type ChatCompletionMessage = {
     role: "system" | "user" | "assistant";
-    content: string | Array<{ type: "text"; text: string } | { type: "image_url"; image_url: { url: string } }>;
+    content: string | Array<{ type: "text"; text: string } | { type: "image_url"; image_url: { url: string; storageKey?: string } } | { type: "video_url"; video_url: { url: string; storageKey?: string } }>;
 };
 
 export type CanvasImageTask = {
@@ -121,9 +123,14 @@ export async function createCanvasImageTask(config: AiConfig & { seedIndex?: num
     options.onServerTask?.();
     const contentRefs = references.filter((item) => item.role !== "mask");
     const maskItem = options.mask || references.find((item) => item.role === "mask");
+    const [preparedRefs, preparedMask] = await Promise.all([
+        Promise.all(contentRefs.map((item) => prepareBackendImageReference(item))),
+        maskItem ? prepareBackendImageReference(maskItem) : Promise.resolve(undefined),
+    ]);
+    options.signal?.throwIfAborted();
     const created = await createGenerationTask({
         type: "canvas_image",
-        operation: contentRefs.length ? "image_to_image" : "text_to_image",
+        operation: preparedRefs.length ? "image_to_image" : "text_to_image",
         prompt,
         source: options.source || "canvas",
         sourceId: options.sourceId || "",
@@ -133,14 +140,22 @@ export async function createCanvasImageTask(config: AiConfig & { seedIndex?: num
         input: {
             mode: "image",
             prompt,
-            referenceImages: contentRefs.map((item) => ({
-                url: item.url,
-                dataUrl: item.dataUrl,
-                storageKey: item.storageKey,
-            })),
-            ...(maskItem
+            referenceImages: preparedRefs.map((item) => {
+                const storageKey = String(item.storageKey || "").trim();
+                const url = String(item.url || "").trim();
+                return storageKey
+                    ? { storageKey, ...(url && !url.startsWith("data:") ? { url } : {}) }
+                    : { url: item.url, dataUrl: item.dataUrl, storageKey: item.storageKey };
+            }),
+            ...(preparedMask
                 ? {
-                      mask: { url: maskItem.url, dataUrl: maskItem.dataUrl, storageKey: maskItem.storageKey },
+                      mask: (() => {
+                          const storageKey = String(preparedMask.storageKey || "").trim();
+                          const url = String(preparedMask.url || "").trim();
+                          return storageKey
+                              ? { storageKey, ...(url && !url.startsWith("data:") ? { url } : {}) }
+                              : { url: preparedMask.url, dataUrl: preparedMask.dataUrl, storageKey: preparedMask.storageKey };
+                      })(),
                   }
                 : {}),
             config: backendProviderConfig({ ...resolved, count: "1" }, "image"),
@@ -164,9 +179,10 @@ export async function pollCanvasImageTaskStatus(taskId: string, signal: AbortSig
 }
 
 
+type CanvasTextMediaRef = { url?: string; dataUrl?: string; storageKey?: string; name?: string; type?: string };
 type CanvasTextTaskExtras = {
-    referenceImages?: Array<{ url?: string; dataUrl?: string; storageKey?: string }>;
-    referenceVideos?: Array<{ url?: string; dataUrl?: string; storageKey?: string }>;
+    referenceImages?: CanvasTextMediaRef[];
+    referenceVideos?: CanvasTextMediaRef[];
     source?: string;
     sourceId?: string;
     nodeId?: string;
@@ -174,8 +190,102 @@ type CanvasTextTaskExtras = {
     idempotencyKey?: string;
 };
 
-function taskMediaReferencePayload(ref: { url?: string; dataUrl?: string; storageKey?: string }) {
-    return { url: ref.url, dataUrl: ref.dataUrl, storageKey: ref.storageKey };
+type CanvasTextMediaPart =
+    | { type: "image_url"; image_url: { url: string; storageKey?: string } }
+    | { type: "video_url"; video_url: { url: string; storageKey?: string } };
+
+function asBackendMediaRef(ref: CanvasTextMediaRef): BackendMediaRef {
+    return { url: ref.url, dataUrl: ref.dataUrl, storageKey: ref.storageKey, name: ref.name, type: ref.type };
+}
+
+function mediaPartFromPrepared(kind: "image" | "video", ref: BackendMediaRef): CanvasTextMediaPart | null {
+    const storageKey = String(ref.storageKey || "").trim();
+    if (storageKey) {
+        // 已持久化的资源只传引用，由服务端按实际协议决定 URL 或内联；绝不附带 Base64。
+        return kind === "image"
+            ? { type: "image_url", image_url: { url: "", storageKey } }
+            : { type: "video_url", video_url: { url: "", storageKey } };
+    }
+    const url = String(ref.url || ref.dataUrl || "").trim();
+    if (!url) return null;
+    return kind === "image"
+        ? { type: "image_url", image_url: { url } }
+        : { type: "video_url", video_url: { url } };
+}
+
+function mediaPartIdentity(part: CanvasTextMediaPart) {
+    const media = part.type === "image_url" ? part.image_url : part.video_url;
+    return `${part.type}:${String(media.storageKey || "").trim() || String(media.url || "").trim()}`;
+}
+
+function messageMediaIdentities(messages: ChatCompletionMessage[]) {
+    const identities = new Set<string>();
+    for (const message of messages) {
+        if (!Array.isArray(message.content)) continue;
+        for (const part of message.content) {
+            if (part.type === "image_url" || part.type === "video_url") {
+                if (part.type === "image_url") identities.add(mediaPartIdentity({ type: "image_url", image_url: part.image_url }));
+                else identities.add(mediaPartIdentity({ type: "video_url", video_url: part.video_url }));
+            }
+        }
+    }
+    return identities;
+}
+
+/** 文本消息参考媒体唯一组装入口：本地媒体先上传，已持久化引用交给服务端补全，逐资源去重。 */
+async function prepareCanvasTextMediaParts(extras?: CanvasTextTaskExtras): Promise<CanvasTextMediaPart[]> {
+    const [preparedImages, preparedVideos] = await Promise.all([
+        Promise.all((extras?.referenceImages || []).map((ref) => prepareBackendImageReference(asBackendMediaRef(ref)))),
+        Promise.all((extras?.referenceVideos || []).map((ref) => prepareBackendMediaReference(asBackendMediaRef(ref)))),
+    ]);
+    const parts: CanvasTextMediaPart[] = [];
+    const seen = new Set<string>();
+    const add = (part: CanvasTextMediaPart | null) => {
+        if (!part) return;
+        const identity = mediaPartIdentity(part);
+        if (seen.has(identity)) return;
+        seen.add(identity);
+        parts.push(part);
+    };
+    preparedImages.forEach((ref) => add(mediaPartFromPrepared("image", ref)));
+    preparedVideos.forEach((ref) => add(mediaPartFromPrepared("video", ref)));
+    return parts;
+}
+
+function requestMessages(history: ChatCompletionMessage[], mediaParts: CanvasTextMediaPart[]) {
+    const messages = history
+        .filter((message) => message.role !== "system")
+        .map((message) => ({ role: message.role, content: message.content }));
+    const existing = messageMediaIdentities(messages);
+    const extraParts = mediaParts.filter((part) => {
+        const identity = mediaPartIdentity(part);
+        if (existing.has(identity)) return false;
+        existing.add(identity);
+        return true;
+    });
+    if (!extraParts.length) return messages;
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+        if (messages[index].role !== "user") continue;
+        const content = messages[index].content;
+        const parts = typeof content === "string" ? [{ type: "text" as const, text: content }] : Array.isArray(content) ? content : [];
+        messages[index] = { ...messages[index], content: [...parts, ...extraParts] as ChatCompletionMessage["content"] };
+        return messages;
+    }
+    return [...messages, { role: "user", content: extraParts as ChatCompletionMessage["content"] }];
+}
+
+function preserveCanvasTextRequestError(error: unknown) {
+    if (error instanceof DOMException && error.name === "AbortError") return error;
+    const message = readAxiosError(error, "请求失败");
+    const wrapped = new Error(message);
+    if (error && typeof error === "object") {
+        const source = error as Record<string, unknown>;
+        const target = wrapped as unknown as Record<string, unknown>;
+        for (const key of ["reason", "code", "retryClass", "retryable", "canRetry", "safeMessage", "status", "detail"]) {
+            if (source[key] !== undefined) target[key] = source[key];
+        }
+    }
+    return wrapped;
 }
 
 export async function requestImageQuestion(config: AiConfig, messages: ChatCompletionMessage[], onDelta: (text: string) => void, signal?: AbortSignal, extras?: CanvasTextTaskExtras) {
@@ -185,15 +295,15 @@ export async function requestImageQuestion(config: AiConfig, messages: ChatCompl
     const systemPrompt = typeof system?.content === "string" ? system.content : "";
     const prompt = chatPromptText(history);
     try {
+        const mediaParts = await prepareCanvasTextMediaParts(extras);
+        signal?.throwIfAborted();
         let streamed = "";
         const task = await runCanvasTextTask({
             config,
             prompt,
             systemPrompt,
-            textHistory: history,
+            messages: requestMessages(history, mediaParts),
             signal,
-            ...(extras?.referenceImages?.length ? { referenceImages: extras.referenceImages.map(taskMediaReferencePayload) } : {}),
-            ...(extras?.referenceVideos?.length ? { referenceVideos: extras.referenceVideos.map(taskMediaReferencePayload) } : {}),
             ...(extras?.source ? { source: extras.source } : {}),
             ...(extras?.sourceId ? { sourceId: extras.sourceId } : {}),
             ...(extras?.nodeId ? { nodeId: extras.nodeId } : {}),
@@ -210,8 +320,7 @@ export async function requestImageQuestion(config: AiConfig, messages: ChatCompl
         if (answer !== streamed) onDelta(answer);
         return answer;
     } catch (error) {
-        if (error instanceof DOMException && error.name === "AbortError") throw error;
-        throw new Error(readAxiosError(error, "请求失败"));
+        throw preserveCanvasTextRequestError(error);
     }
 }
 

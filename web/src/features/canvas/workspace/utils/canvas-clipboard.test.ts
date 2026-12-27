@@ -1,0 +1,72 @@
+import { expect, test } from "vitest";
+import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "@/shared/types/canvas";
+import { buildCanvasClipboard, buildPastedCanvasNodes, CANVAS_CLIPBOARD_MAX_ITEMS, canvasClipboardSelectionSize, classifyClipboardUrl } from "./canvas-clipboard";
+import { isCanvasClipboardRecordExpired } from "../../services/canvas-clipboard-store";
+
+function image(id: string, metadata: CanvasNodeData["metadata"] = {}): CanvasNodeData {
+    return { id, type: CanvasNodeType.Image, title: id, position: { x: 0, y: 0 }, width: 100, height: 100, metadata: { content: `https://cdn.example/${id}.png`, storageKey: `resource:${id}`, status: "success", taskId: "task-old", ...metadata } };
+}
+
+test("复制剥离任务/版本/临时媒体并保留分组子节点闭包；超500条提前拒绝", () => {
+    const group: CanvasNodeData = { id: "g", type: CanvasNodeType.Group, title: "组", position: { x: 0, y: 0 }, width: 200, height: 200, metadata: {} };
+    const child = image("c1", { groupId: "g", mediaVersions: [{ id: "v1", number: 1, createdAt: "2026-01-01T00:00:00Z", source: "upload", media: {} }] });
+    const outside = image("o1");
+    const connections: CanvasConnection[] = [{ id: "e1", fromNodeId: "g", toNodeId: "c1" }, { id: "e2", fromNodeId: "g", toNodeId: "o1" }];
+    expect(canvasClipboardSelectionSize([group, child, outside], connections, new Set(["g"]))).toBe(3);
+    const clipboard = buildCanvasClipboard([group, child, outside], connections, new Set(["g"]), "token-1");
+    expect(clipboard?.nodes.map((node) => node.id)).toEqual(["g", "c1"]);
+    expect(clipboard?.nodes[1].metadata?.taskId).toBeUndefined();
+    expect(clipboard?.nodes[1].metadata?.mediaVersions).toBeUndefined();
+    expect(clipboard?.nodes[1].metadata?.content).toBeUndefined();
+    expect(clipboard?.connections).toHaveLength(1);
+
+    const many = Array.from({ length: CANVAS_CLIPBOARD_MAX_ITEMS + 1 }, (_, index) => image(`n${index}`));
+    expect(canvasClipboardSelectionSize(many, [], new Set(many.map((node) => node.id)))).toBe(CANVAS_CLIPBOARD_MAX_ITEMS + 1);
+    expect(buildCanvasClipboard(many, [], new Set(many.map((node) => node.id)), "token-2")).toBeNull();
+});
+
+test("粘贴重映射闭包内引用（含后向引用），剥离选区外绑定与旧画布节点 ID 并给出原因", () => {
+    const source = image("source", { composerContent: "用 @[node:source] 和 @[node:external] 生成", generationSpec: { version: 1, prompt: "x", referenceBindings: [{ id: "b1", nodeId: "source", mediaType: "image", role: "reference", order: 0, resolution: "latest" }, { id: "b2", nodeId: "external", mediaType: "image", role: "first-frame", order: 1, resolution: "latest" }] } });
+    const consumer = image("consumer", { firstFrameNodeId: "source", lastFrameNodeId: "external", groupId: "absent-group" });
+    // 顺序故意让 consumer 引用后出现的 source，验证先统一分配身份再重写。
+    const clipboard = { token: "t", nodes: [consumer, source], connections: [{ id: "e", fromNodeId: "source", toNodeId: "consumer" }] as CanvasConnection[] };
+    const result = buildPastedCanvasNodes(clipboard, { x: 500, y: 500 });
+    expect(result.pastedNodes).toHaveLength(2);
+    const pastedConsumer = result.pastedNodes[0];
+    const pastedSource = result.pastedNodes[1];
+    expect(pastedConsumer.metadata?.firstFrameNodeId).toBe(pastedSource.id);
+    expect(pastedConsumer.metadata?.firstFrameNodeId).not.toBe("source");
+    expect(pastedConsumer.metadata?.lastFrameNodeId).toBeUndefined();
+    expect(pastedConsumer.metadata?.groupId).toBeUndefined();
+    expect(pastedSource.metadata?.composerContent).toContain(`@[node:${pastedSource.id}]`);
+    expect(pastedSource.metadata?.composerContent).not.toContain("external");
+    const bindings = (pastedSource.metadata?.generationSpec as { referenceBindings?: Array<{ nodeId?: string; order: number }> } | undefined)?.referenceBindings;
+    expect(bindings).toHaveLength(1);
+    expect(bindings?.[0]).toMatchObject({ nodeId: pastedSource.id, order: 0 });
+    expect(result.nextConnections[0]).toMatchObject({ fromNodeId: pastedSource.id, toNodeId: pastedConsumer.id });
+    expect(result.pastedNodes.some((node) => node.id === "source" || node.id === "consumer")).toBe(false);
+    expect(result.unresolvedReferences.some((item) => item.includes("尾帧引用"))).toBe(true);
+    expect(result.unresolvedReferences.some((item) => item.includes("@[node:external]"))).toBe(true);
+    expect(result.unresolvedReferences.some((item) => item.includes("生成引用绑定"))).toBe(true);
+    // 连续粘贴两次生成两组互不串联的新对象。
+    const second = buildPastedCanvasNodes(clipboard, { x: 500, y: 500 });
+    expect(second.pastedNodes[0].id).not.toBe(pastedConsumer.id);
+});
+
+test("复制包版本/过期判定：旧版本、过期与缺失一律拒绝恢复", () => {
+    const now = 10_000;
+    expect(isCanvasClipboardRecordExpired({ version: 2, expiresAt: now + 1 }, now)).toBe(false);
+    expect(isCanvasClipboardRecordExpired({ version: 2, expiresAt: now }, now)).toBe(true);
+    expect(isCanvasClipboardRecordExpired({ version: 1, expiresAt: now + 1 }, now)).toBe(true);
+    expect(isCanvasClipboardRecordExpired(null, now)).toBe(true);
+});
+
+
+test("可分享地址与媒体地址识别：仅单个 http(s)，普通文本保持文本节点", () => {
+    expect(classifyClipboardUrl("https://canvas.example/share/canvas/token-123")).toEqual({ kind: "share", url: "https://canvas.example/share/canvas/token-123" });
+    expect(classifyClipboardUrl("https://cdn.example/a.png?sig=1")).toEqual({ kind: "image", url: "https://cdn.example/a.png?sig=1" });
+    expect(classifyClipboardUrl("https://cdn.example/clip.MP4")).toEqual({ kind: "video", url: "https://cdn.example/clip.MP4" });
+    expect(classifyClipboardUrl("请看 https://cdn.example/a.png")).toBeNull();
+    expect(classifyClipboardUrl("https://cdn.example/page")).toBeNull();
+    expect(classifyClipboardUrl("ftp://cdn.example/a.png")).toBeNull();
+});

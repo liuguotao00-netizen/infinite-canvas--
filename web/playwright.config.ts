@@ -13,7 +13,9 @@ export default defineConfig({
     timeout: 60_000,
     retries: 0,
     fullyParallel: false,
-    reporter: [["list"]],
+    // 本地系统 Chrome 在 5 worker 并发下会因 CPU 抢占出现交互/滚动断言偶发超时；限制默认并发保持隔离回归稳定。
+    workers: process.env.E2E_WORKERS ? Number(process.env.E2E_WORKERS) : 2,
+    reporter: process.env.CI ? [["list"], ["html", { open: "never" }]] : [["list"]],
     use: {
         baseURL: process.env.E2E_BASE_URL || "http://127.0.0.1:3000",
         channel: (process.env.E2E_BROWSER_CHANNEL as "chrome" | undefined) || undefined,

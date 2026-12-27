@@ -1,6 +1,4 @@
-"use client";
-
-import AssetsLibraryPage from "@/features/assets/components/assets-library-page";
+import { AssetsLibraryPage } from "@/features/assets/pages";
 
 export default function AssetsPage() {
     return <AssetsLibraryPage />;

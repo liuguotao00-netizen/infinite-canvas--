@@ -1,5 +1,3 @@
-"use client";
-
 import { Download, FolderPlus, Plus, RotateCcw, Search, Trash2, Upload } from "lucide-react";
 import { saveAs } from "file-saver";
 import { Button, Checkbox, Empty, Input, Modal, Pagination, Spin } from "antd";
@@ -18,7 +16,7 @@ import "./assets-page.css";
 
 /** 素材库页面：仅负责组合 Hook 状态与展示组件，业务查询/同步逻辑位于 useAssetLibrary。 */
 export default function AssetsLibraryPage() {
-    const { navigate, assetInputRef, imageInputRef, token, accountAssetsReady, storageUsage, storageUsageLoading, retentionDays, viewMode, setViewMode, keyword, setKeyword, kindFilter, setKindFilter, categoryFilter, setCategoryFilter, folderFilter, setFolderFilter, page, setPage, pageSize, setPageSize, editingAsset, setEditingAsset, isAssetOpen, setIsAssetOpen, previewAsset, setPreviewAsset, deletingAsset, setDeletingAsset, archivingAsset, setArchivingAsset, selecting, setSelecting, selectedIds, setSelectedIds, batchWorking, folderEditor, setFolderEditor, folderName, setFolderName, renamingAsset, setRenamingAsset, renameTitle, setRenameTitle, folders, localPool, pendingAssets, visibleAssets, total, categoryOptions, folderOptions, kindCounts, categoryCounts, folderCounts, assetPageQuery, invalidateLibrary, toggleSelect, importImageFiles, saveRename, changeStatus, purgeIds, saveFolder, removeFolder, importAssetZip, moveSelectedToFolder, syncError, syncingPending, retryPendingSync, persistenceStatus, persistenceError } = useAssetLibrary();
+    const { navigate, assetInputRef, imageInputRef, token, accountAssetsReady, storageUsage, storageUsageLoading, retentionDays, viewMode, setViewMode, keyword, setKeyword, kindFilter, setKindFilter, categoryFilter, setCategoryFilter, folderFilter, setFolderFilter, page, setPage, pageSize, setPageSize, editingAsset, setEditingAsset, isAssetOpen, setIsAssetOpen, previewAsset, setPreviewAsset, deletingAsset, setDeletingAsset, forceDeleteTarget, confirmForceDelete, cancelForceDelete, archivingAsset, setArchivingAsset, selecting, setSelecting, selectedIds, setSelectedIds, batchWorking, folderEditor, setFolderEditor, folderName, setFolderName, renamingAsset, setRenamingAsset, renameTitle, setRenameTitle, folders, localPool, pendingAssets, visibleAssets, total, categoryOptions, folderOptions, kindCounts, categoryCounts, folderCounts, assetPageQuery, invalidateLibrary, toggleSelect, importImageFiles, saveRename, changeStatus, purgeIds, saveFolder, removeFolder, importAssetZip, moveSelectedToFolder, syncError, syncingPending, retryPendingSync, persistenceStatus, persistenceError } = useAssetLibrary();
     const copyText = useCopyText();
     if (!accountAssetsReady) {
         return (
@@ -159,7 +157,7 @@ export default function AssetsLibraryPage() {
 
                     <div className="assets-collection-layout">
                         <aside className="assets-collection-filters" aria-label="筛选">
-                            <div className="assets-collection-filter-scroll thin-scrollbar">
+                            <div className="assets-collection-filter-scroll">
                                 <AssetFilterGroup
                                     title="类型"
                                     options={kindOptions}
@@ -319,8 +317,21 @@ export default function AssetsLibraryPage() {
             <Modal title="移入回收站" open={Boolean(archivingAsset)} onCancel={() => setArchivingAsset(null)} onOk={() => archivingAsset && void changeStatus([archivingAsset.id], "archived")} okText="移入回收站" cancelText="取消">
                 确定把「{archivingAsset?.title}」移入回收站吗？文件仍占用存储，可随时恢复。
             </Modal>
-            <Modal title="永久删除" open={Boolean(deletingAsset)} onCancel={() => setDeletingAsset(null)} onOk={() => deletingAsset && void purgeIds([deletingAsset.id])} okText="永久删除" okButtonProps={{ danger: true }} cancelText="取消">
+            <Modal title="永久删除" open={Boolean(deletingAsset)} onCancel={() => setDeletingAsset(null)} onOk={() => deletingAsset && void purgeIds([deletingAsset.id])} okText="永久删除" okButtonProps={{ danger: true, loading: batchWorking }} cancelText="取消">
                 确定永久删除「{deletingAsset?.title}」吗？此操作不能恢复。
+            </Modal>
+            <Modal
+                title="强制彻底删除素材"
+                open={Boolean(forceDeleteTarget)}
+                onCancel={cancelForceDelete}
+                onOk={() => void confirmForceDelete()}
+                okText="强制彻底删除"
+                okButtonProps={{ danger: true, loading: batchWorking }}
+                cancelText="取消"
+            >
+                <p className="m-0">
+                    该素材仍被画布引用（涉及 {forceDeleteTarget?.canvasCount ?? 1} 个画布），强制删除将立即释放存储空间并清除画布中对应失效预览，是否强制彻底删除？
+                </p>
             </Modal>
             <Modal title={folderEditor === "new" ? "新建文件夹" : "重命名文件夹"} open={Boolean(folderEditor)} onCancel={() => setFolderEditor(null)} onOk={() => void saveFolder()} okText="保存" cancelText="取消">
                 <Input value={folderName} maxLength={40} onChange={(event) => setFolderName(event.target.value)} placeholder="分类名称" />

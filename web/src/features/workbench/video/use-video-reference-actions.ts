@@ -1,5 +1,3 @@
-"use client";
-
 
 
 import { nanoid } from "nanoid";

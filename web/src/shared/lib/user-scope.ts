@@ -1,4 +1,4 @@
-"use client";
+import { safeLocalStorage } from "@/shared/lib/safe-storage";
 
 const ACTIVE_USER_SCOPE_KEY = "mfncanvas:active-user-scope";
 const GUEST_SCOPE = "guest";
@@ -13,7 +13,6 @@ let sessionController = new AbortController();
 let sessionWindow: Window | undefined;
 let removeWindowListeners: (() => void) | undefined;
 let storageHintAvailable = true;
-const invalidationListeners = new Set<() => void>();
 
 export type UserSessionSnapshot = {
     userId: string;
@@ -41,7 +40,6 @@ function observeStorageScope(scope: string | undefined) {
     observedStorageScope = scope;
     sessionInvalidated = true;
     advanceSessionVersion();
-    for (const listener of invalidationListeners) listener();
 }
 
 function ensureSessionWindow() {
@@ -158,25 +156,19 @@ export function scopedStorageKey(name: string, scope = getActiveUserScope()) {
     return `${name}:user:${scope}`;
 }
 
-/** Zustand/localStorage 业务键是否属于当前 scope（后缀 `:user:<scope>`）。 */
-function isScopedStorageKey(key: string, scope = getActiveUserScope()) {
-    return key.endsWith(`:user:${scope}`);
-}
-void isScopedStorageKey;
-
 export const scopedLocalStorage = {
     getItem: (name: string) => {
         if (typeof window === "undefined") return null;
-        return window.localStorage.getItem(scopedStorageKey(name));
+        return safeLocalStorage.getItem(scopedStorageKey(name));
     },
     setItem: (name: string, value: string) => {
         if (typeof window === "undefined") return;
         if (isUserScopedPersistenceSuppressed()) return;
-        window.localStorage.setItem(scopedStorageKey(name), value);
+        safeLocalStorage.setItem(scopedStorageKey(name), value);
     },
     removeItem: (name: string) => {
         if (typeof window === "undefined") return;
         if (isUserScopedPersistenceSuppressed()) return;
-        window.localStorage.removeItem(scopedStorageKey(name));
+        safeLocalStorage.removeItem(scopedStorageKey(name));
     },
 };

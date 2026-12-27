@@ -1,6 +1,9 @@
 @import "tailwindcss";
 @import "tw-animate-css";
+@import "tw-shimmer";
 @import "shadcn/tailwind.css";
+@source "../../node_modules/streamdown/dist/*.js";
+@source "../../node_modules/@assistant-ui/react-streamdown/dist/*.js";
 
 @custom-variant dark (&:is(.dark *));
 
@@ -328,31 +331,6 @@
         font-weight: 700;
     }
 
-    .thin-scrollbar {
-        scrollbar-color: var(--scrollbar-thumb) transparent;
-        scrollbar-width: thin;
-        scrollbar-gutter: stable;
-    }
-
-    .thin-scrollbar:hover {
-        scrollbar-color: var(--scrollbar-thumb-strong) transparent;
-    }
-
-    .thin-scrollbar::-webkit-scrollbar {
-        height: 4px;
-        width: 4px;
-    }
-
-    .thin-scrollbar::-webkit-scrollbar-thumb,
-    .thin-scrollbar:hover::-webkit-scrollbar-thumb {
-        background: var(--scrollbar-thumb);
-        border-radius: 999px;
-    }
-
-    .thin-scrollbar:hover::-webkit-scrollbar-thumb:hover {
-        background: var(--scrollbar-thumb-strong);
-    }
-
     .hover-scrollbar {
         scrollbar-color: transparent transparent;
         scrollbar-width: thin;
@@ -608,7 +586,15 @@
     box-shadow: 0 0 0 1000px rgba(24, 24, 27, 0.95) inset !important;
 }
 
-/* 管理后台侧栏：一级无图标，二级与一级文字左对齐 */
+/* 管理后台侧栏：展开时隐藏一级图标，折叠后只显示一级图标 */
+.admin-sider-menu.ant-menu-inline > .ant-menu-submenu > .ant-menu-submenu-title .ant-menu-item-icon {
+    display: none;
+}
+
+.admin-sider-menu.ant-menu-inline-collapsed > .ant-menu-submenu > .ant-menu-submenu-title .ant-menu-item-icon {
+    display: inline-flex;
+}
+
 .admin-sider-menu.ant-menu-inline .ant-menu-submenu-title {
     padding-inline: 12px !important;
 }
@@ -619,6 +605,12 @@
 
 .admin-sider-menu.ant-menu-inline .ant-menu-sub.ant-menu-inline > .ant-menu-item {
     padding-inline: 12px !important;
+}
+
+.admin-sider-menu.ant-menu-inline-collapsed .ant-menu-submenu-title,
+.admin-sider-menu.ant-menu-inline-collapsed .ant-menu-item {
+    padding-inline: 0 !important;
+    justify-content: center;
 }
 
 /* 常驻通知：标题编辑 / 类型卡 / 图标选择 / 预览 */
@@ -850,8 +842,168 @@ html.dark .canvas-sync-status-trigger--error {
     color: #f87171;
 }
 
-/* 画布液态玻璃：支持 SVG 位移滤镜时用折射，否则回退到 Tailwind backdrop-blur */
-.canvas-liquid-refract {
-    -webkit-backdrop-filter: blur(16px) saturate(1.5) url(#canvas-liquid-glass);
-    backdrop-filter: blur(16px) saturate(1.5) url(#canvas-liquid-glass);
+/* 画布毛玻璃：高透明底 + 强模糊，背后内容可见但虚化 */
+.canvas-glass-material {
+    isolation: isolate;
+    -webkit-backdrop-filter: blur(28px) saturate(1.12);
+    backdrop-filter: blur(28px) saturate(1.12);
+}
+
+.canvas-glass-compact {
+    isolation: isolate;
+    -webkit-backdrop-filter: blur(18px);
+    backdrop-filter: blur(18px);
+}
+
+.canvas-node-toolbar-surface {
+    animation: canvas-toolbar-enter 180ms ease-out;
+}
+
+@keyframes canvas-toolbar-enter {
+    from {
+        opacity: 0;
+        transform: translateY(4px);
+    }
+}
+
+.node-frame {
+    transition: box-shadow 150ms ease-out, background-color 150ms ease-out, color 150ms ease-out;
+}
+
+/* 节点拖动期间关闭内嵌 iframe 命中，与影策保持一致 */
+[data-canvas-node-dragging="true"] .node-element iframe {
+    pointer-events: none;
+}
+
+/* 框选移动期只标记节点 DOM，避免每帧提交 React 选择状态。 */
+[data-node-id][data-canvas-selection-preview="include"] {
+    outline: calc(1px * var(--canvas-live-inverse-scale, 1)) solid color-mix(in srgb, var(--primary) 55%, transparent);
+    outline-offset: calc(3px * var(--canvas-live-inverse-scale, 1));
+    border-radius: 16px;
+}
+
+[data-node-id][data-canvas-selection-preview="remove"] {
+    outline: calc(1px * var(--canvas-live-inverse-scale, 1)) dashed var(--destructive);
+    outline-offset: calc(3px * var(--canvas-live-inverse-scale, 1));
+    border-radius: 16px;
+    opacity: 0.72;
+}
+
+[data-canvas-viewport-interacting="true"] .node-frame,
+[data-canvas-node-dragging="true"] .node-frame {
+    transition: none;
+}
+
+[data-agent-focus-pulse="true"] .node-frame {
+    animation: canvas-agent-focus-pulse 900ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes canvas-agent-focus-pulse {
+    0% {
+        box-shadow: 0 0 0 0 rgba(99, 102, 241, 0.55);
+    }
+    100% {
+        box-shadow: 0 0 0 12px rgba(99, 102, 241, 0);
+    }
+}
+
+.canvas-node-shell {
+    transform-origin: center;
+}
+
+.canvas-node-shell[data-connection-tilt="true"] {
+    transform: perspective(900px) rotateX(var(--connection-tilt-x, 0deg)) rotateY(var(--connection-tilt-y, 0deg));
+    transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 150ms ease-out;
+    will-change: transform;
+}
+
+.canvas-node-shell::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    pointer-events: none;
+    opacity: 0;
+    background: rgb(255 255 255 / 5%);
+    transition: opacity 150ms ease-out;
+}
+
+.canvas-node-shell[data-connection-tilt="true"]::after {
+    opacity: 1;
+}
+
+.no-motion .canvas-node-shell[data-connection-tilt="true"] {
+    transform: none;
+    will-change: auto;
+    transition: none;
+}
+
+.no-motion .canvas-node-shell::after {
+    display: none;
+}
+
+.no-motion .node-frame,
+.no-motion .canvas-node-toolbar-surface,
+.no-motion [data-agent-focus-pulse="true"] .node-frame {
+    transition: none;
+    animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .canvas-node-shell[data-connection-tilt="true"] {
+        transform: none;
+        transition: none;
+        will-change: auto;
+    }
+
+    .canvas-node-shell::after {
+        display: none;
+    }
+
+    .node-frame,
+    .canvas-node-toolbar-surface,
+    [data-agent-focus-pulse="true"] .node-frame {
+        transition: none;
+        animation: none;
+    }
+}
+
+[data-agent-entrance="true"] {
+    animation: canvas-agent-node-entrance 380ms cubic-bezier(0.22, 1, 0.36, 1) var(--agent-entrance-delay, 0ms) both;
+}
+
+@keyframes canvas-agent-node-entrance {
+    0% {
+        opacity: 0;
+        scale: 0.94;
+    }
+    100% {
+        opacity: 1;
+        scale: 1;
+    }
+}
+
+[data-agent-connection-entrance="true"] {
+    animation: canvas-agent-connection-entrance 360ms cubic-bezier(0.22, 1, 0.36, 1) var(--agent-connection-entrance-delay, 0ms) both;
+}
+
+@keyframes canvas-agent-connection-entrance {
+    0% {
+        opacity: 0;
+    }
+    100% {
+        opacity: 1;
+    }
+}
+
+.no-motion [data-agent-entrance="true"],
+.no-motion [data-agent-connection-entrance="true"] {
+    animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    [data-agent-entrance="true"],
+    [data-agent-connection-entrance="true"] {
+        animation: none;
+    }
 }

@@ -110,3 +110,14 @@ export function interruptFileUpload(node: CanvasNodeData): CanvasNodeData {
 export function canvasMetadataHasBlobUrl(metadata?: CanvasNodeData["metadata"]) {
     return Boolean(metadata?.content?.startsWith("blob:"));
 }
+
+/** 节点标题栏右侧：上传进度/状态（与像素尺寸并排，避免与角标重叠）。 */
+export function formatFileUploadStatusLabel(node: CanvasNodeData): string | null {
+    const upload = node.metadata?.fileUpload;
+    if (!upload) return null;
+    if (upload === "error") return "上传失败";
+    const percent = node.metadata?.fileUploadProgress;
+    if (percent === 100) return "处理中";
+    if (percent !== undefined) return `${percent}%`;
+    return "准备中";
+}

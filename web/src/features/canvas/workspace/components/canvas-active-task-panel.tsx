@@ -1,8 +1,6 @@
-"use client";
-
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { App } from "antd";
-import { ChevronDown, ListTodo } from "lucide-react";
+import { ChevronDown, ListTodo, LoaderCircle, LocateFixed, X } from "lucide-react";
 
 import {
     CANVAS_DOCK_HOVER_CLASS,
@@ -16,18 +14,40 @@ import type { GenerationTask } from "@/shared/api/generation-task/generation-tas
 import { deleteGenerationTask } from "@/shared/api/generation-task/generation-task";
 import { HIDE_TASK_FROM_HISTORY_CONTENT, HIDE_TASK_FROM_HISTORY_TITLE } from "@/shared/lib/generation-history-hide";
 import { ensureGenerationHistoryTombstonesLoaded, isGenerationHistoryTombstoned, writeGenerationHistoryTombstones } from "@/shared/lib/generation-history-tombstones";
+import type { CanvasNodeData } from "@/shared/types/canvas";
 import { useThemeStore } from "@/shared/stores/use-theme-store";
+import {
+    generationTaskNodeTitle,
+    generationTaskStatusLabel,
+    generationTaskTypeLabel,
+    resolveGenerationTaskNodeId,
+} from "./canvas-active-task-panel-utils";
+import { useCanvasOverlayLayer } from "./canvas-overlay-layer";
 
-export function CanvasActiveTaskPanel({ tasks, onHidden }: { tasks: GenerationTask[]; onHidden?: (taskId: string) => void }) {
+export function CanvasActiveTaskPanel({
+    tasks,
+    nodes,
+    onFocusNode,
+    onHidden,
+}: {
+    tasks: GenerationTask[];
+    nodes: CanvasNodeData[];
+    onFocusNode: (nodeId: string) => void;
+    onHidden?: (taskId: string) => void;
+}) {
     const { message, modal } = App.useApp();
     const colorTheme = useThemeStore((state) => state.theme);
     const theme = canvasThemes[colorTheme];
+    const overlayLayer = useCanvasOverlayLayer("active-task-panel");
     const dockStyle = { ...canvasDockSurface(colorTheme), color: theme.node.muted };
     const panelStyle = { ...canvasGlassPanelSurface(colorTheme), border: `1px solid ${theme.toolbar.glassBorder}`, color: theme.node.text };
     const [open, setOpen] = useState(false);
     const [tombstonesReady, setTombstonesReady] = useState(false);
     const rootRef = useRef<HTMLDivElement>(null);
-    const visibleTasks = tombstonesReady ? tasks.filter((task) => !isGenerationHistoryTombstoned([task.id])) : tasks;
+    const visibleTasks = useMemo(
+        () => (tombstonesReady ? tasks.filter((task) => !isGenerationHistoryTombstoned([task.id])) : tasks),
+        [tasks, tombstonesReady],
+    );
 
     useEffect(() => {
         void ensureGenerationHistoryTombstonesLoaded().then(() => setTombstonesReady(true));
@@ -67,13 +87,25 @@ export function CanvasActiveTaskPanel({ tasks, onHidden }: { tasks: GenerationTa
         });
     };
 
+    const locateTaskNode = (task: GenerationTask) => {
+        const nodeId = resolveGenerationTaskNodeId(task, nodes);
+        if (!nodeId) {
+            message.warning("未找到该任务关联的画布节点");
+            return;
+        }
+        onFocusNode(nodeId);
+        setOpen(false);
+    };
+
     if (!visibleTasks.length) return null;
 
     return (
         <div
             ref={rootRef}
-            className="pointer-events-auto absolute right-4 top-16 z-[80]"
+            className="pointer-events-auto absolute right-4 top-16"
+            style={{ zIndex: overlayLayer.zIndex }}
             data-canvas-no-zoom
+            onPointerDownCapture={overlayLayer.activate}
             onMouseDown={(event) => event.stopPropagation()}
             onPointerDown={(event) => event.stopPropagation()}
         >
@@ -91,21 +123,71 @@ export function CanvasActiveTaskPanel({ tasks, onHidden }: { tasks: GenerationTa
             </div>
             {open ? (
                 <ul
-                    className={`thin-scrollbar mt-2 max-h-64 w-64 overflow-auto rounded-[var(--r-xl)] p-2 text-xs ${CANVAS_GLASS_BACKDROP_CLASS}`}
+                    className={`mt-2 max-h-96 w-[min(380px,calc(100vw-2rem))] overflow-auto rounded-[var(--r-xl)] p-1.5 text-xs ${CANVAS_GLASS_BACKDROP_CLASS}`}
                     style={panelStyle}
                     aria-label="进行中任务列表"
                 >
-                    {visibleTasks.map((task) => (
-                        <li key={task.id} className={`flex items-center justify-between gap-2 rounded-lg px-2 py-2 ${CANVAS_DOCK_HOVER_CLASS}`}>
-                            <span className="min-w-0 truncate">{task.type || "生成任务"}</span>
-                            <span className="flex shrink-0 items-center gap-2">
-                                <span className="opacity-70">{task.status}</span>
-                                <button type="button" className={`rounded px-1.5 py-0.5 ${CANVAS_DOCK_HOVER_CLASS}`} onClick={() => hideTask(task)}>
-                                    从历史移除
-                                </button>
-                            </span>
-                        </li>
-                    ))}
+                    {visibleTasks.map((task) => {
+                        const nodeId = resolveGenerationTaskNodeId(task, nodes);
+                        const title = generationTaskNodeTitle(task, nodes, nodeId);
+                        const statusLabel = generationTaskStatusLabel(task.status);
+                        const typeLabel = generationTaskTypeLabel(task.type);
+                        const progress =
+                            typeof task.progress === "number" && Number.isFinite(task.progress)
+                                ? Math.max(0, Math.min(100, Math.round(task.progress)))
+                                : undefined;
+                        const running = task.status === "running" || task.status === "queued" || task.status === "stopping";
+                        return (
+                            <li key={task.id} className="rounded-lg">
+                                <div className="flex items-stretch gap-0.5">
+                                    <button
+                                        type="button"
+                                        className={`flex min-w-0 flex-1 items-start gap-2 rounded-lg px-2 py-2 text-left outline-none ${CANVAS_DOCK_HOVER_CLASS}`}
+                                        onClick={() => locateTaskNode(task)}
+                                        title={nodeId ? `定位到：${title}` : "未关联画布节点"}
+                                        disabled={!nodeId}
+                                    >
+                                        <span className="mt-0.5 grid size-7 shrink-0 place-items-center rounded-lg opacity-80" style={{ background: theme.toolbar.activeBg }}>
+                                            {running ? (
+                                                <LoaderCircle className="size-3.5 motion-safe:animate-spin" aria-hidden="true" />
+                                            ) : (
+                                                <LocateFixed className="size-3.5" aria-hidden="true" />
+                                            )}
+                                        </span>
+                                        <span className="min-w-0 flex-1">
+                                            <span className="block truncate text-[13px] font-medium leading-snug">{title}</span>
+                                            <span className="mt-0.5 block truncate text-[11px] leading-snug opacity-60">
+                                                {statusLabel || typeLabel}
+                                                {statusLabel && typeLabel ? ` · ${typeLabel}` : ""}
+                                                {progress !== undefined ? ` · ${progress}%` : ""}
+                                            </span>
+                                            {progress !== undefined && running ? (
+                                                <span
+                                                    className="mt-1.5 block h-1 overflow-hidden rounded-full opacity-30"
+                                                    style={{ background: theme.node.stroke }}
+                                                    aria-hidden="true"
+                                                >
+                                                    <span className="block h-full rounded-full opacity-90" style={{ width: `${progress}%`, background: theme.node.text }} />
+                                                </span>
+                                            ) : null}
+                                        </span>
+                                    </button>
+                                    <button
+                                        type="button"
+                                        className={`grid size-8 shrink-0 place-items-center self-center rounded-lg opacity-50 outline-none transition-opacity hover:opacity-100 ${CANVAS_DOCK_HOVER_CLASS}`}
+                                        aria-label="从历史移除"
+                                        title="从历史移除"
+                                        onClick={(event) => {
+                                            event.stopPropagation();
+                                            hideTask(task);
+                                        }}
+                                    >
+                                        <X className="size-3.5" aria-hidden="true" />
+                                    </button>
+                                </div>
+                            </li>
+                        );
+                    })}
                 </ul>
             ) : null}
         </div>

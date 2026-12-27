@@ -24,5 +24,9 @@ export type CanvasStorageConflict = {
     projectId?: string;
     sessionId?: string;
     reason?: "concurrent-update";
+    /** 发生冲突的字段路径与类别（布局/文案/版本选择/锁定等），供差异提示与恢复副本使用。 */
+    fields?: string[];
+    fieldClass?: string;
+    intent?: string;
 };
 

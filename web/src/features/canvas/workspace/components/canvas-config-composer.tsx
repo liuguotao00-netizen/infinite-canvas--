@@ -1,5 +1,3 @@
-"use client";
-
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, KeyboardEvent, MouseEvent, PointerEvent, ReactNode } from "react";
 import { Button, Image } from "antd";
@@ -34,6 +32,27 @@ export function CanvasConfigComposer({ value, inputs, children, onChange, onClos
     const theme = canvasThemes[colorTheme];
     const editorRef = useRef<HTMLDivElement>(null);
     const composingRef = useRef(false);
+    const rafRef = useRef<number | null>(null);
+    const blurTimerRef = useRef<number | null>(null);
+
+    useEffect(() => () => {
+        if (rafRef.current !== null) {
+            window.cancelAnimationFrame(rafRef.current);
+            rafRef.current = null;
+        }
+        if (blurTimerRef.current !== null) {
+            window.clearTimeout(blurTimerRef.current);
+            blurTimerRef.current = null;
+        }
+    }, []);
+
+    const scheduleFrame = (task: () => void) => {
+        if (rafRef.current !== null) window.cancelAnimationFrame(rafRef.current);
+        rafRef.current = window.requestAnimationFrame(() => {
+            rafRef.current = null;
+            task();
+        });
+    };
     const [mention, setMention] = useState<MentionState | null>(null);
     const [activeIndex, setActiveIndex] = useState(0);
     const [imagePreview, setImagePreview] = useState<string | null>(null);
@@ -144,7 +163,7 @@ export function CanvasConfigComposer({ value, inputs, children, onChange, onClos
                     ref={editorRef}
                     contentEditable
                     suppressContentEditableWarning
-                    className="thin-scrollbar h-64 w-full cursor-text overflow-y-auto whitespace-pre-wrap break-words px-3 py-2 text-sm leading-7 outline-none"
+                    className="h-64 w-full cursor-text overflow-y-auto whitespace-pre-wrap break-words px-3 py-2 text-sm leading-7 outline-none"
                     style={{ color: theme.node.text }}
                     onInput={() => {
                         if (!composingRef.current) syncFromEditor();
@@ -198,12 +217,18 @@ export function CanvasConfigComposer({ value, inputs, children, onChange, onClos
                         }
                         if ((event.key === "Backspace" || event.key === "Delete") && deleteAdjacentReference(event.key)) {
                             event.preventDefault();
-                            requestAnimationFrame(syncFromEditor);
+                            scheduleFrame(syncFromEditor);
                             return;
                         }
-                        requestAnimationFrame(syncMention);
+                        scheduleFrame(syncMention);
                     }}
-                    onBlur={() => window.setTimeout(closeMention, 120)}
+                    onBlur={() => {
+                        if (blurTimerRef.current !== null) window.clearTimeout(blurTimerRef.current);
+                        blurTimerRef.current = window.setTimeout(() => {
+                            blurTimerRef.current = null;
+                            closeMention();
+                        }, 120);
+                    }}
                 />
                 {mention && candidates.length ? <MentionMenu inputs={candidates} allInputs={inputs} activeIndex={Math.min(activeIndex, candidates.length - 1)} theme={theme} onSelect={insertReference} /> : null}
             </div>

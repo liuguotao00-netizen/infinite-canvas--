@@ -1,5 +1,3 @@
-"use client";
-
 import { App, Form } from "antd";
 import { useNavigate } from "react-router";
 import { useMemo, useRef, useState } from "react";
@@ -8,8 +6,10 @@ import { BRAND_LOGO_URL, BRAND_NAME } from "@/shared/constant/brand";
 import { cn } from "@/shared/lib/utils";
 import { normalizePhoneDigits } from "@/shared/lib/phone-format";
 import { getDeviceId } from "@/shared/lib/device-id";
+import { validatePasswordRule } from "@/features/auth/lib/password-rule";
 
 import { useUserStore } from "@/shared/stores/use-user-store";
+import { ApiError } from "@/shared/api/client";
 import { fetchCaptcha, resetPassword, sendSmsCode, verifySmsTicket, type SmsScene } from "@/shared/api/auth";
 import { LoginForm, type PasswordLoginFormValues } from "./LoginForm";
 import { PasswordResetForm, type PasswordResetFormValues } from "./PasswordResetForm";
@@ -22,6 +22,22 @@ import { useConfigStore } from "@/shared/stores/use-config-store";
 type Mode = "password" | "sms" | "register" | "reset";
 
 /** 登录/注册/短信/找回密码统一页面壳：仅负责状态、验证码弹窗与表单组件编排。 */
+/** 缓存换票结果；code 用于识别用户是否输入了新的验证码（此时旧票据必须作废并重新换票）。 */
+type SmsTicketCache = { phone: string; ticket: string; code: string };
+
+/**
+ * 仅当后端顶层 reason 明确标识密码校验失败时，才保留已验通过的 smsTicket 供用户修正密码后重提；
+ * 禁止通过正则解析 error.msg 文案做分支判定（严格遵守统一 HTTP 响应契约）。
+ */
+const PRESERVE_SMS_TICKET_REASONS = new Set([
+    "invalid_password",
+    "password_mismatch",
+]);
+
+function shouldPreserveSmsTicketOnError(error: unknown): boolean {
+    return error instanceof ApiError && Boolean(error.reason && PRESERVE_SMS_TICKET_REASONS.has(error.reason));
+}
+
 export function LoginView({ redirect }: { redirect: string }) {
     const { message } = App.useApp();
     const navigate = useNavigate();
@@ -46,8 +62,8 @@ export function LoginView({ redirect }: { redirect: string }) {
     const smsPhone = Form.useWatch("phone", smsForm) ?? "";
     const registerPhone = Form.useWatch("phone", registerForm) ?? "";
     const resetPhone = Form.useWatch("phone", resetForm) ?? "";
-    const registerSmsTicketRef = useRef<{ phone: string; ticket: string } | null>(null);
-    const resetSmsTicketRef = useRef<{ phone: string; ticket: string } | null>(null);
+    const registerSmsTicketRef = useRef<SmsTicketCache | null>(null);
+    const resetSmsTicketRef = useRef<SmsTicketCache | null>(null);
     const loginCooldown = useSmsCooldown("login", smsPhone);
     const registerCooldown = useSmsCooldown("register", registerPhone);
     const resetCooldown = useSmsCooldown("reset", resetPhone);
@@ -58,13 +74,17 @@ export function LoginView({ redirect }: { redirect: string }) {
         return resetCooldown;
     };
 
-    const title = useMemo(() => {
-        if (mode === "register") return "注册账号";
-        if (mode === "reset") return "找回密码";
-        return "";
-    }, [mode]);
+    // 注册与找回密码依赖短信验证码：未启用短信服务时仅停留在账号密码登录，避免冷启动进入发码死胡同。
+    const effectiveMode: Mode = smsEnabled ? mode : "password";
+    const canRegister = allowRegister && smsEnabled;
 
-    const isLoginFamily = mode === "password" || mode === "sms";
+    const title = useMemo(() => {
+        if (effectiveMode === "register") return "注册账号";
+        if (effectiveMode === "reset") return "找回密码";
+        return "";
+    }, [effectiveMode]);
+
+    const isLoginFamily = effectiveMode === "password" || effectiveMode === "sms";
 
     const afterLogin = (role: string) => {
         message.success("登录成功");
@@ -106,25 +126,36 @@ export function LoginView({ redirect }: { redirect: string }) {
         holder: typeof registerSmsTicketRef,
     ) => {
         const normalized = normalizePhoneDigits(phone);
-        if (holder.current?.phone === normalized && holder.current.ticket) {
+        const trimmed = code.trim();
+        // 仅当手机号一致且验证码非空且未改动时复用票据；清空或输入新验证码时清缓存重新换票。
+        if (holder.current?.phone === normalized && holder.current.ticket && trimmed && trimmed === holder.current.code) {
             return holder.current.ticket;
         }
-        const trimmed = code.trim();
+        holder.current = null;
         if (!trimmed) {
             throw new Error("请输入短信验证码");
         }
         const verified = await verifySmsTicket({ phone: normalized, scene, code: trimmed, deviceId: getDeviceId() });
-        holder.current = { phone: normalized, ticket: verified.smsTicket };
+        holder.current = { phone: normalized, ticket: verified.smsTicket, code: trimmed };
         return verified.smsTicket;
     };
 
     const submitRegister = async (values: RegisterFormValues) => {
+        if (!smsEnabled) {
+            message.error("当前未启用短信服务，暂不支持自助注册");
+            return;
+        }
         if (!allowRegister) {
             message.error("当前未开放注册");
             return;
         }
         if (values.password !== values.confirmPassword) {
             message.error("两次输入的密码不一致");
+            return;
+        }
+        const passwordError = validatePasswordRule(values.password);
+        if (passwordError) {
+            message.error(passwordError);
             return;
         }
         try {
@@ -152,15 +183,27 @@ export function LoginView({ redirect }: { redirect: string }) {
         } catch (error) {
             const msg = error instanceof Error ? error.message : "注册失败";
             message.error(msg);
-            if (/密码/.test(msg)) {
+            if (shouldPreserveSmsTicketOnError(error)) {
                 message.info("短信已验证通过，请修正密码后再次点击注册", 4);
+            } else {
+                // 票据可能已失效/被消费：清缓存，下次提交重新换票。
+                registerSmsTicketRef.current = null;
             }
         }
     };
 
     const submitReset = async (values: PasswordResetFormValues) => {
+        if (!smsEnabled) {
+            message.error("当前未启用短信服务，暂不支持短信找回密码");
+            return;
+        }
         if (values.newPassword !== values.confirmPassword) {
             message.error("两次输入的密码不一致");
+            return;
+        }
+        const passwordError = validatePasswordRule(values.newPassword);
+        if (passwordError) {
+            message.error(passwordError);
             return;
         }
         try {
@@ -186,13 +229,19 @@ export function LoginView({ redirect }: { redirect: string }) {
         } catch (error) {
             const msg = error instanceof Error ? error.message : "重置失败";
             message.error(msg);
-            if (/密码/.test(msg)) {
+            if (shouldPreserveSmsTicketOnError(error)) {
                 message.info("短信已验证通过，请修正密码后再次提交", 4);
+            } else {
+                resetSmsTicketRef.current = null;
             }
         }
     };
 
     const openCaptcha = async (scene: SmsScene, phone: string) => {
+        if (!smsEnabled) {
+            message.error("当前未启用短信服务");
+            return;
+        }
         try {
             const normalized = normalizePhoneDigits(phone);
             if (normalized.length !== 11) {
@@ -252,7 +301,7 @@ export function LoginView({ redirect }: { redirect: string }) {
                                     type="button"
                                     className={cn(
                                         "flex-1 rounded-lg py-2 text-sm font-medium transition",
-                                        mode === item.key
+                                        effectiveMode === item.key
                                             ? "bg-white text-zinc-900 shadow-sm dark:bg-zinc-800 dark:text-zinc-50"
                                             : "text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200",
                                     )}
@@ -266,10 +315,14 @@ export function LoginView({ redirect }: { redirect: string }) {
                 </div>
 
                 <div>
-                    {mode === "password" ? (
+                    {effectiveMode === "password" ? (
                         <LoginForm
                             isLoading={isLoading}
-                            allowRegister={allowRegister}
+                            allowRegister={canRegister}
+                            allowReset={smsEnabled}
+                            smsDisabledHint={
+                                !smsEnabled ? "当前未启用短信服务，仅支持账号密码登录；如需注册或重置密码，请联系管理员。" : undefined
+                            }
                             legal={legal}
                             agreed={loginAgreed}
                             onAgreedChange={setLoginAgreed}
@@ -278,7 +331,7 @@ export function LoginView({ redirect }: { redirect: string }) {
                             onGoRegister={() => setMode("register")}
                         />
                     ) : null}
-                    {mode === "sms" ? (
+                    {effectiveMode === "sms" ? (
                         <SmsLoginForm
                             form={smsForm}
                             isLoading={isLoading}
@@ -290,7 +343,7 @@ export function LoginView({ redirect }: { redirect: string }) {
                             onRequestCode={() => void openCaptcha("login", smsPhone)}
                         />
                     ) : null}
-                    {mode === "register" ? (
+                    {effectiveMode === "register" ? (
                         <RegisterForm
                             form={registerForm}
                             isLoading={isLoading}
@@ -301,7 +354,7 @@ export function LoginView({ redirect }: { redirect: string }) {
                             onBackToLogin={() => setMode("password")}
                         />
                     ) : null}
-                    {mode === "reset" ? (
+                    {effectiveMode === "reset" ? (
                         <PasswordResetForm
                             form={resetForm}
                             isLoading={isLoading}

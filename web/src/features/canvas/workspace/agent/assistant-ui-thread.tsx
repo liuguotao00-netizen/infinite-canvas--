@@ -1,0 +1,246 @@
+import { type ReactNode, useCallback, useEffect, useMemo, useRef } from "react";
+import {
+    AssistantRuntimeProvider,
+    ThreadPrimitive,
+    useAssistantDataUI,
+    useAssistantToolUI,
+    useExternalStoreRuntime,
+    type AssistantRuntime,
+    type AppendMessage,
+    type ExternalStoreThreadListAdapter,
+    type ThreadMessageLike,
+} from "@assistant-ui/react";
+import { useUserStore } from "@/shared/stores/use-user-store";
+import type { CanvasAgentMemoryUpdate, CanvasAssistantMessage, CanvasAssistantSession } from "@/shared/types/canvas";
+import type { CanvasAgentActionDecision } from "@/features/canvas/types/canvas-agent-work";
+import type { CanvasAgentProtocolIssue } from "@/shared/types/canvas-agent";
+import type { CanvasApprovalCardModel } from "./canvas-approval-policy";
+import { projectInteractionHistory } from "./canvas-interaction-history";
+import { CanvasInteractionCard } from "./canvas-interaction-card";
+import { fixedInteraction } from "./canvas-interaction-projection";
+import { CanvasSessionHistory } from "./assistant-ui-history";
+import { CanvasThreadBody } from "./assistant-ui-thread-body";
+import { CanvasAssistantApiContext } from "./assistant-ui-context";
+import { CanvasToolUI } from "./assistant-ui-tool-ui";
+import {
+    CanvasMemoryUpdatesPart,
+    CanvasProtocolIssuesPart,
+    CanvasRunStatusPart,
+} from "./assistant-ui-data-parts";
+import { CANVAS_AGENT_GENERATED_TOOL_SCHEMAS } from "./canvas-agent-tool-schemas.generated";
+import { buildCanvasAgentSuggestions, toAssistantThreadMessages, type CanvasApprovalPartBinding, type CanvasRunStatusData } from "./assistant-ui-adapter";
+import { createCanvasApprovalAdapter, type CreatedCanvasApprovalAdapter } from "./assistant-ui-approval-adapter";
+import { useCanvasInteraction } from "./use-canvas-interaction";
+
+function appendText(message: AppendMessage) {
+    return message.content
+        .filter((part): part is Extract<typeof part, { type: "text" }> => part.type === "text")
+        .map((part) => part.text)
+        .join("\n")
+        .trim();
+}
+
+function CanvasRunStatusDataUI({ data }: { data: CanvasRunStatusData }) {
+    return <CanvasRunStatusPart data={data} />;
+}
+function CanvasMemoryUpdatesDataUI({ data }: { data: { updates: CanvasAgentMemoryUpdate[] } }) {
+    return <CanvasMemoryUpdatesPart data={data} />;
+}
+function CanvasProtocolIssuesDataUI({ data }: { data: { issues: CanvasAgentProtocolIssue[] } }) {
+    return <CanvasProtocolIssuesPart data={data} />;
+}
+
+const DATA_UI_RENDERERS = [
+    { name: "canvas-run-status", render: CanvasRunStatusDataUI },
+    { name: "canvas-memory-updates", render: CanvasMemoryUpdatesDataUI },
+    { name: "canvas-protocol-issues", render: CanvasProtocolIssuesDataUI },
+] as const;
+
+function DataUIRegistration({ name, render }: { name: string; render: (props: { data: never }) => ReactNode }) {
+    useAssistantDataUI({ name, render: render as never });
+    return null;
+}
+
+function ToolUIRegistration({ toolName }: { toolName: string }) {
+    useAssistantToolUI({ toolName, render: CanvasToolUI as never });
+    return null;
+}
+
+/** 将业务 Tool UI/data part 注册到 assistant-ui 官方 registry；不再注册消息内审批工作卡。 */
+function CanvasAssistantPartRegistrations() {
+    return (
+        <>
+            {DATA_UI_RENDERERS.map((item) => <DataUIRegistration key={item.name} name={item.name} render={item.render as never} />)}
+            {CANVAS_AGENT_GENERATED_TOOL_SCHEMAS.map((schema) => <ToolUIRegistration key={schema.function.name} toolName={schema.function.name} />)}
+        </>
+    );
+}
+
+type CanvasAssistantApiChatProps = {
+    runtime?: "api" | "external";
+    view: "chat" | "history";
+    projectId: string;
+    conversationId: string;
+    messages: CanvasAssistantMessage[];
+    isRunning: boolean;
+    selectedNodeIds: Set<string>;
+    sessions: CanvasAssistantSession[];
+    activeSessionId: string | null;
+    onFocusNode: (nodeId: string) => void;
+    onSubmitPrompt: (text: string) => Promise<void> | void;
+    onReloadMessage: (parentId: string | null, sourceId: string) => Promise<void> | void;
+    onSwitchSession: (sessionId: string) => Promise<void> | void;
+    onNewSession: () => Promise<void> | void;
+    onRenameSession: (sessionId: string, title: string) => Promise<void> | void;
+    onDeleteSession: (sessionId: string) => void;
+    checkedSessionIds: string[];
+    onCheckedSessionIdsChange: (ids: string[]) => void;
+    onRequestBatchDelete: (ids: string[]) => void;
+    onCancel: () => Promise<void> | void;
+    composer?: ReactNode;
+};
+
+/** 统一会话组合根：API 与外部 Agent 共用同一套 assistant-ui 线程、80 行虚拟化、ActionBar、历史列表与固定交互宿主。 */
+export function CanvasAssistantApiChat({
+    runtime: agentRuntime = "api",
+    view, projectId, conversationId, messages, isRunning, selectedNodeIds, sessions, activeSessionId,
+    onFocusNode, onSubmitPrompt, onReloadMessage, onSwitchSession, onNewSession, onRenameSession, onDeleteSession,
+    checkedSessionIds, onCheckedSessionIdsChange, onRequestBatchDelete, onCancel, composer,
+}: CanvasAssistantApiChatProps) {
+    const account = useUserStore((state) => state.user?.id);
+    const interaction = useCanvasInteraction({
+        projectId,
+        conversationId,
+        runtime: agentRuntime,
+        enabled: view === "chat",
+        messages,
+    });
+    const interactionRef = useRef(interaction);
+    interactionRef.current = interaction;
+    const onReloadRef = useRef(onReloadMessage);
+    onReloadRef.current = onReloadMessage;
+    const runtimeRef = useRef<AssistantRuntime | null>(null);
+    const approvalAdapterRef = useRef<CreatedCanvasApprovalAdapter | null>(null);
+    if (!approvalAdapterRef.current) {
+        approvalAdapterRef.current = createCanvasApprovalAdapter({
+            getRuntime: () => runtimeRef.current,
+            getCurrentPending: (identity, decision) => interactionRef.current.checkPendingDecision(identity, decision),
+            submit: (identity, decision, reason) => interactionRef.current.submitDecision({ purpose: "first", identity, decision, reason }),
+        });
+    }
+
+    const pendingIdentity = interaction.resolution.pending?.identity;
+    const pendingSummary = interaction.resolution.pending?.summary;
+    const recoveredTool = interaction.recoveredTool;
+    const approvalBinding = useMemo<CanvasApprovalPartBinding | null>(() => {
+        if (!pendingIdentity) return null;
+        return {
+            runId: pendingIdentity.runId,
+            callId: pendingIdentity.callId,
+            approvalId: pendingIdentity.approvalId,
+            prompt: pendingSummary || "待确认画布操作",
+            ...(recoveredTool ? { recoveredTool } : {}),
+        };
+    }, [pendingIdentity, pendingSummary, recoveredTool]);
+    const threadMessages = useMemo<ThreadMessageLike[]>(() => toAssistantThreadMessages(messages, { approval: approvalBinding }), [messages, approvalBinding]);
+    const reloadDisabled = isRunning || Boolean(interaction.waiting && ["waiting", "ready", "resuming", "resumed"].includes(interaction.waiting.status));
+    const hasPendingInteraction = fixedInteraction(interaction).visible || Boolean(interaction.waiting && ["waiting", "ready", "resuming"].includes(interaction.waiting.status));
+    const blocked = isRunning || hasPendingInteraction || activeSessionId !== conversationId;
+    const suggestions = useMemo(() => buildCanvasAgentSuggestions(messages, selectedNodeIds.size > 0, blocked), [messages, selectedNodeIds.size, blocked]);
+    const history = useMemo(() => projectInteractionHistory(interaction, messages), [interaction, messages]);
+    const contextValue = useMemo(() => ({
+        projectId,
+        conversationId,
+        account,
+        onFocusNode,
+        reloadDisabled,
+        hasPendingInteraction,
+        history,
+    }), [projectId, conversationId, account, onFocusNode, reloadDisabled, hasPendingInteraction, history]);
+
+    const threadListAdapter = useMemo<ExternalStoreThreadListAdapter>(() => ({
+        threadId: activeSessionId || undefined,
+        threads: sessions.map((session) => ({ status: "regular" as const, id: session.id, title: session.title || "新对话" })),
+        onSwitchToNewThread: () => onNewSession(),
+        onSwitchToThread: (threadId) => onSwitchSession(threadId),
+        onRename: (threadId, title) => onRenameSession(threadId, title),
+        onDelete: (threadId) => onDeleteSession(threadId),
+    }), [activeSessionId, sessions, onNewSession, onSwitchSession, onRenameSession, onDeleteSession]);
+
+    const runtime = useExternalStoreRuntime<ThreadMessageLike>({
+        messages: threadMessages,
+        convertMessage: (message) => message,
+        isRunning,
+        suggestions,
+        adapters: { threadList: threadListAdapter },
+        onNew: async (message) => {
+            const text = appendText(message);
+            if (!text) return;
+            await onSubmitPrompt(text);
+        },
+        onReload: async (parentId, config) => {
+            const sourceId = typeof config.sourceId === "string" ? config.sourceId : "";
+            if (!sourceId) throw new Error("缺少原助手消息标识，无法重新生成");
+            await onReloadRef.current(parentId, sourceId);
+        },
+        onRespondToToolApproval: async (options) => {
+            const adapter = approvalAdapterRef.current;
+            if (!adapter) throw new Error("审批适配器尚未就绪");
+            await adapter.handleToolApprovalResponse(options);
+        },
+        onCancel: async () => {
+            await onCancel();
+        },
+    });
+    runtimeRef.current = runtime;
+
+    useEffect(() => {
+        approvalAdapterRef.current?.reset();
+        return () => { approvalAdapterRef.current?.reset(); };
+    }, [projectId, conversationId, account]);
+
+    const handleDecide = useCallback(async (model: CanvasApprovalCardModel, decision: CanvasAgentActionDecision, reason?: string) => {
+        if (model.kind === "pending" && model.identity && (decision === "approved" || decision === "rejected")) {
+            if (agentRuntime === "api") {
+                const adapter = approvalAdapterRef.current;
+                if (!adapter) throw new Error("审批适配器尚未就绪");
+                await adapter.requestDecision({ identity: model.identity, decision, reason });
+                return;
+            }
+            await interactionRef.current.submitDecision({ purpose: "first", identity: model.identity, decision, reason });
+            return;
+        }
+        if (model.kind !== "resumable" && model.kind !== "recoverable") throw new Error("审批阶段已变化");
+        const purpose = model.kind === "resumable" ? "resume" : "observe";
+        await interactionRef.current.submitDecision({ purpose, approvalId: model.card.approval.approvalId });
+    }, [agentRuntime]);
+
+    return (
+        <CanvasAssistantApiContext.Provider value={contextValue}>
+            <AssistantRuntimeProvider runtime={runtime}>
+                <CanvasAssistantPartRegistrations />
+                {view === "history" ? (
+                    <CanvasSessionHistory
+                        sessions={sessions}
+                        activeSessionId={activeSessionId}
+                        isRunning={isRunning}
+                        checkedIds={checkedSessionIds}
+                        onCheckedIdsChange={onCheckedSessionIdsChange}
+                        onSwitchSession={onSwitchSession}
+                        onRenameSession={onRenameSession}
+                        onDeleteSession={onDeleteSession}
+                        onRequestBatchDelete={onRequestBatchDelete}
+                    />
+                ) : (
+                    <div className="flex min-h-0 flex-1 flex-col">
+                        <ThreadPrimitive.Root className="relative flex min-h-0 flex-1 flex-col">
+                            <CanvasThreadBody conversationId={conversationId} isRunning={isRunning} />
+                            <CanvasInteractionCard controller={interaction} onDecide={handleDecide} onResync={interaction.resync} />
+                        </ThreadPrimitive.Root>
+                        {composer}
+                    </div>
+                )}
+            </AssistantRuntimeProvider>
+        </CanvasAssistantApiContext.Provider>
+    );
+}

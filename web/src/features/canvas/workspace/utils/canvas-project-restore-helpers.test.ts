@@ -7,10 +7,10 @@ import { hasActiveAssistantRun, pickRestoredChatSessions } from "./canvas-projec
 function session(id: string, status: "success" | "thinking" | "running", updatedAt: string): CanvasAssistantSession {
     return {
         id,
+        provider: "api",
+        uiSchema: 2,
         title: id,
         messages: [{ id: "m1", role: "assistant", text: "", status }],
-        agentState: { phase: "intake", approvedNodeIds: [], referenceNodeIds: [], pendingTaskIds: [], completedTaskIds: [] },
-        protocolMessages: [],
         createdAt: updatedAt,
         updatedAt,
     };

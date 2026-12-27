@@ -13,7 +13,6 @@ export function useCanvasTextLease(nodeId: string, canvasId?: string) {
     return {
         ...canvasEditLeases.state(id, nodeId),
         pending: canvasEditLeases.pending(id, nodeId),
-        input: () => canvasEditLeases.input(id, nodeId),
     };
 }
 

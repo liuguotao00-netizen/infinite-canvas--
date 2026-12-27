@@ -1,23 +1,23 @@
-"use client";
-
 import { useCallback, useEffect } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { stopCanvasTask } from "@/shared/api/canvas-tasks";
+import { canvasActiveTasksQueryKey } from "../use-canvas-active-tasks";
 import { useCanvasGenerationExecutor } from "../../use-canvas-generation-executor";
 import { canvasStoredTaskCompleted, canvasTaskMediaURL } from "../../canvas-generation-task-sync";
-import { generationTaskFailedStatus } from "@/shared/generation-runtime";
+import { generationTaskFailedStatus } from "@/shared/lib/generation-task-status";
+import { restoreMediaFromCurrentVersion, restoreReplacedMedia } from "@/features/canvas/lib/canvas-media-versions";
 import type { CanvasAudioTask } from "@/shared/api/audio";
 import type { CanvasImageTask } from "@/shared/api/image";
 import type { VideoResponse } from "@/shared/api/video";
 import { CanvasNodeType, type CanvasNodeData } from "@/shared/types/canvas";
 import type { CanvasNodeTaskRun } from "../../canvas-generation-task-types";
+import { runWithCanvasChangeOrigin } from "@/features/canvas/services/canvas-change-context";
 import { isCanvasImageNodeType } from "../../utils/canvas-panorama";
 import { NODE_STATUS_LOADING } from "../canvas-page-shared";
 import type { CanvasPageState } from "./use-canvas-page-state";
 
 type CanvasNodeTasksDeps = Pick<CanvasPageState,
     | "message"
-    | "historyRef"
-    | "lastHistoryRef"
     | "historyCommitTimerRef"
     | "nodesRef"
     | "nodes"
@@ -38,8 +38,11 @@ type CanvasNodeTasksDeps = Pick<CanvasPageState,
 
 /** 节点生成任务编排：提交/记住任务、判定活动、停止任务并挂载生成执行器。 */
 export function useCanvasNodeTasks(page: CanvasNodeTasksDeps) {
-    const { message, historyRef, lastHistoryRef, historyCommitTimerRef, nodesRef, setNodes, setConnections, setSelectedNodeIds, setSelectedConnectionId, setRunningNodeId, setDialogNodeId, setMaskEditNodeId, setAngleNodeId, connectionsRef, generationRuntime, runningRequestRef, nodeTaskRunsRef, projectId } = page;
+    const { message, historyCommitTimerRef, nodesRef, setNodes, setConnections, setSelectedNodeIds, setSelectedConnectionId, setRunningNodeId, setDialogNodeId, setMaskEditNodeId, setAngleNodeId, connectionsRef, generationRuntime, runningRequestRef, nodeTaskRunsRef, projectId } = page;
+    const taskSetNodes = useCallback<typeof setNodes>((update) => runWithCanvasChangeOrigin({ kind: "task" }, () => setNodes(update)), [setNodes]);
+    const taskSetConnections = useCallback<typeof setConnections>((update) => runWithCanvasChangeOrigin({ kind: "task" }, () => setConnections(update)), [setConnections]);
     const runtimeKey = useCallback((nodeId: string) => `${projectId}:${nodeId}`, [projectId]);
+    const queryClient = useQueryClient();
 
     const rememberNodeTask = useCallback(<T extends (CanvasImageTask | CanvasAudioTask | VideoResponse) & { text?: string },>(nodeId: string, id: string | undefined, task: T) => {
         const run = nodeTaskRunsRef.current.get(`${nodeId}:${id}`);
@@ -56,15 +59,20 @@ export function useCanvasNodeTasks(page: CanvasNodeTasksDeps) {
         // 版本登记与取消控制器统一由 shared/generation-runtime 托管。
         const key = runtimeKey(nodeId);
         const { entry, controller } = generationRuntime.beginRun(key, id);
-        const run: CanvasNodeTaskRun = { id, controller, generation, runtimeVersion: entry.version, runtimeManaged: true };
+        const previousRun = nodeTaskRunsRef.current.get(nodeId);
+        const run: CanvasNodeTaskRun = { id, controller, generation, runtimeVersion: entry.version, runtimeManaged: true, previousMedia: previousRun?.previousMedia };
         nodeTaskRunsRef.current.set(nodeId, run);
         nodeTaskRunsRef.current.set(`${nodeId}:${id}`, run);
         const submission = request(controller.signal, (backend = "account") => {
             run.backend = backend;
-            setNodes((prev) => prev.map((node) => node.id === nodeId && node.metadata?.clientTaskId === id ? { ...node, metadata: { ...node.metadata, taskBackend: backend } } : node));
+            taskSetNodes((prev) => prev.map((node) => node.id === nodeId && node.metadata?.clientTaskId === id ? { ...node, metadata: { ...node.metadata, taskBackend: backend } } : node));
         }).then((task) => {
             // 提交返回服务端任务 ID 后绑定到当前运行时版本，后续轮询复用同一轮生成。
-            if (task.id) generationRuntime.bindTaskId(key, entry.version, task.id);
+            if (task.id) {
+                generationRuntime.bindTaskId(key, entry.version, task.id);
+                // 新任务入库后立即刷新活动任务列表，空闲期的低频轮询不会延迟感知。
+                void queryClient.invalidateQueries({ queryKey: canvasActiveTasksQueryKey(projectId) });
+            }
             return rememberNodeTask(nodeId, id, task);
         }, (error) => {
             const message = error instanceof Error ? error.message : "生成失败";
@@ -75,7 +83,7 @@ export function useCanvasNodeTasks(page: CanvasNodeTasksDeps) {
         run.submission = submission;
         void submission.finally(() => { delete run.submission; }).catch(() => undefined);
         return submission;
-    }, [generationRuntime, rememberNodeTask, runtimeKey, setNodes]);
+    }, [generationRuntime, projectId, queryClient, rememberNodeTask, runtimeKey, taskSetNodes]);
 
     const isNodeTaskActive = useCallback((nodeId: string, id?: string) => {
         const run = nodeTaskRunsRef.current.get(nodeId);
@@ -98,8 +106,7 @@ export function useCanvasNodeTasks(page: CanvasNodeTasksDeps) {
         run.stopping = true;
         const updateTaskNodes = (update: (items: CanvasNodeData[]) => CanvasNodeData[]) => {
             const apply = (items: CanvasNodeData[]) => items.some((item) => item.id === nodeId && item.metadata?.clientTaskId === id) ? update(items) : items;
-            setNodes(apply);
-            for (const entry of [...historyRef.current.past, ...historyRef.current.future, ...(lastHistoryRef.current ? [lastHistoryRef.current] : [])]) entry.nodes = apply(entry.nodes);
+            taskSetNodes(apply);
         };
         const root = nodesRef.current.find((item) => item.id === node.metadata?.batchRootId && item.metadata?.isBatchRoot && item.metadata.primaryImageId === nodeId && !(item.metadata.clientTaskId && item.metadata.taskId === item.metadata.clientTaskId && [NODE_STATUS_LOADING, "stopping"].includes(item.metadata.status || "")));
         updateTaskNodes((prev) => prev.map((item) => (item.id === nodeId && item.metadata?.clientTaskId === id) || (item.id === root?.id && item.metadata?.primaryImageId === nodeId && item.metadata?.taskId === root?.metadata?.taskId) ? { ...item, metadata: { ...item.metadata, status: "stopping", errorDetails: undefined } } : item));
@@ -122,7 +129,21 @@ export function useCanvasNodeTasks(page: CanvasNodeTasksDeps) {
             generationRuntime.cancel(runtimeKey(nodeId));
             if (root) generationRuntime.cancel(runtimeKey(root.id));
             if (!run.runtimeManaged) run.controller.abort();
-            updateTaskNodes((prev) => prev.map((item) => ((item.id === nodeId && item.metadata?.clientTaskId === id && item.metadata?.status === "stopping") || (item.id === root?.id && item.metadata?.primaryImageId === nodeId && item.metadata.taskId === root?.metadata?.taskId && item.metadata.status === "stopping")) ? { ...item, metadata: { ...item.metadata, ...(item.metadata?.batchRootId ? { count: 1 } : {}), status: "stopped", durationMs: Date.now() - (item.metadata?.startedAt || Date.now()), errorDetails: undefined } } : item));
+            updateTaskNodes((prev) => prev.map((item) => {
+                const stoppingTarget = (item.id === nodeId && item.metadata?.clientTaskId === id && item.metadata?.status === "stopping")
+                    || (item.id === root?.id && item.metadata?.primaryImageId === nodeId && item.metadata.taskId === root?.metadata?.taskId && item.metadata.status === "stopping");
+                if (!stoppingTarget) return item;
+                const stoppedMetadata = {
+                    ...item.metadata,
+                    ...(item.metadata?.batchRootId ? { count: 1 } : {}),
+                    status: "stopped" as const,
+                    durationMs: Date.now() - (item.metadata?.startedAt || Date.now()),
+                    errorDetails: undefined,
+                };
+                // 停止后恢复提交前被清空的旧媒体，保证用户仍能看到并可切换回原结果。
+                const restored = restoreReplacedMedia(stoppedMetadata, run.previousMedia) ?? restoreMediaFromCurrentVersion(stoppedMetadata);
+                return { ...item, metadata: restored || stoppedMetadata };
+            }));
         } catch (error) {
             const errorDetails = error instanceof Error ? error.message : "停止失败，请重试停止";
             message.error(errorDetails);
@@ -130,9 +151,9 @@ export function useCanvasNodeTasks(page: CanvasNodeTasksDeps) {
         } finally {
             run.stopping = false;
         }
-    }, [generationRuntime, message, nodesRef, runtimeKey, setNodes]);
+    }, [generationRuntime, message, nodesRef, runtimeKey, taskSetNodes]);
 
-    const { executeGeneration, executeRetry, executeImageMaskEdit, executeImageAngle, syncRunningCanvasTasks } = useCanvasGenerationExecutor({
+    const { executeGeneration, executeRetry, recomputeNode, executeImageMaskEdit, executeImageAngle, syncRunningCanvasTasks } = useCanvasGenerationExecutor({
         projectId,
         generationRuntime,
         nodesRef,
@@ -140,8 +161,8 @@ export function useCanvasNodeTasks(page: CanvasNodeTasksDeps) {
         runningRequestRef,
         nodeTaskRunsRef,
         historyCommitTimerRef,
-        setNodes,
-        setConnections,
+        setNodes: taskSetNodes,
+        setConnections: taskSetConnections,
         setSelectedNodeIds,
         setSelectedConnectionId,
         setDialogNodeId,
@@ -168,6 +189,7 @@ export function useCanvasNodeTasks(page: CanvasNodeTasksDeps) {
         handleStopNode,
         executeGeneration,
         executeRetry,
+        recomputeNode,
         executeImageMaskEdit,
         executeImageAngle,
         syncRunningCanvasTasks,

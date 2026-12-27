@@ -1,15 +1,16 @@
-"use client";
-
 import { lazy, Suspense, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { ChevronLeft, ChevronRight, Download, Maximize, Pause, Play, Volume2, VolumeX, X } from "lucide-react";
 
 import { useResourceAccessUrl } from "@/shared/hooks/use-resource-access-url";
 import { formatPreviewTime } from "@/features/canvas/workspace/utils/canvas-node-helpers";
+import { useCanvasMediaRuntime } from "./canvas-media-runtime";
 
 const CanvasPanoramaViewer = lazy(() => import("@/features/canvas/workspace/components/canvas-panorama-viewer"));
 const VIDEO_PREVIEW_CONTROL_CLASS = "flex size-9 items-center justify-center rounded-lg text-white transition-colors hover:bg-white/10";
 
 export function FullscreenPreview({ src, storageKey, alt, isVideo, isPanorama, proxyGeneratedPanorama = false, onDownload, onClose, hasPrev, hasNext, onPrev, onNext }: { src: string; storageKey?: string; alt: string; isVideo?: boolean; isPanorama?: boolean; proxyGeneratedPanorama?: boolean; onDownload: () => void; onClose: () => void; hasPrev?: boolean; hasNext?: boolean; onPrev?: () => void; onNext?: () => void }) {
+    const { playback } = useCanvasMediaRuntime();
+    const previewOwner = "fullscreen-preview";
     const resolvedSrc = useResourceAccessUrl(storageKey, src, { variant: isVideo ? "playback" : "original" });
     const [zoom, setZoom] = useState<number>(1);
     const [panOffset, setPanOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
@@ -23,10 +24,12 @@ export function FullscreenPreview({ src, storageKey, alt, isVideo, isPanorama, p
     const videoRef = useRef<HTMLVideoElement>(null);
     const videoPlayerRef = useRef<HTMLDivElement>(null);
 
+    useEffect(() => playback.registerExternal(previewOwner, () => videoRef.current?.pause()), [playback, previewOwner]);
+
     const toggleVideoPlayback = () => {
         const video = videoRef.current;
         if (!video) return;
-        if (video.paused) void video.play();
+        if (video.paused) void video.play().catch(() => undefined);
         else video.pause();
     };
 
@@ -129,7 +132,7 @@ export function FullscreenPreview({ src, storageKey, alt, isVideo, isPanorama, p
                         onLoadStart={() => { setVideoDuration(0); setVideoTime(0); setIsVideoPlaying(false); }}
                         onDurationChange={(event) => setVideoDuration(event.currentTarget.duration)}
                         onTimeUpdate={(event) => setVideoTime(event.currentTarget.currentTime)}
-                        onPlay={() => setIsVideoPlaying(true)}
+                        onPlay={() => { playback.claimExternal(previewOwner); setIsVideoPlaying(true); }}
                         onPause={() => setIsVideoPlaying(false)}
                         onVolumeChange={(event) => setVideoVolume(event.currentTarget.muted ? 0 : event.currentTarget.volume)}
                         onDoubleClick={(event) => { event.preventDefault(); event.stopPropagation(); }}

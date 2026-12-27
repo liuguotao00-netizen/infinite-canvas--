@@ -1,5 +1,3 @@
-"use client";
-
 import { Button, Checkbox, Input, Modal, Select, Space, Switch } from "antd";
 import { Layers3, Plus, Trash2 } from "lucide-react";
 
@@ -8,7 +6,7 @@ import { ImageSettingsPanel } from "@/shared/components/workbench/image-settings
 import type { CanvasTheme } from "@/shared/lib/canvas-theme";
 import { ModelPicker } from "@/shared/components/workbench/model-picker";
 import { defaultConfig, type AiConfig } from "@/shared/lib/model-config-pure";
-import { createVariable, inferVariableOptions, normalizeVariable, parseVariableOptions, type CreativeWorkflow, type WorkflowGenerationConfig, type WorkflowMode, type WorkflowSeriesConfig, type WorkflowVariable, type WorkflowVariableType } from "@/shared/lib/workflow-model";
+import { createVariable, inferVariableOptions, normalizeVariable, parseVariableOptions, type CreativeWorkflow, type WorkflowGenerationConfig, type WorkflowMode, type WorkflowSeriesConfig, type WorkflowVariable, type WorkflowVariableType } from "@/features/workflows/lib/workflow-model";
 
 const variableTypeOptions: Array<{ value: WorkflowVariableType; label: string }> = [
     { value: "text", label: "短文本" },

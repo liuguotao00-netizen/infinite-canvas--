@@ -1,9 +1,7 @@
-"use client";
-
 import { Tag, Timeline } from "antd";
 
 import { APP_VERSION } from "@/shared/constant/env";
-import { useVersionCheck } from "@/shared/hooks/use-version-check";
+import { useVersionCheck } from "@/features/layout/hooks/use-version-check";
 
 function getTagColor(type: string) {
     if (type === "新增") return "green";

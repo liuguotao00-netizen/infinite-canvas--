@@ -1,21 +1,22 @@
 import type { CanvasImageTask, CanvasImageTaskOptions } from "@/shared/api/image";
 import { batchCanvasImageTaskStatus as requestBatchCanvasImageTaskStatus, createCanvasImageTask as requestCreateCanvasImageTask, pollCanvasImageTaskStatus as requestPollCanvasImageTaskStatus } from "@/shared/api/image";
-import { repairMissingCanvasAssets as repairCanvasAssetNodes } from "@/features/canvas";
+import { createCanvasMediaAssetService, installCanvasMediaAssetService } from "@/features/canvas";
 import { createCanvasGenerationLiveProjectAdapter, createCanvasGenerationPersistencePort, isCanvasGenerationDurableAckError } from "@/features/canvas";
 import { createGenerationTaskAssets } from "@/features/canvas";
 import type { ClientRuntimePorts } from "@/shared/runtime-bridge";
 import type { ClientStatePorts } from "@/shared/types/state-ports";
-import { createUserDataSync } from "@/features/canvas";
+import { createUserDataSync, configureCanvasEditLeaseTransport, createCanvasRemoteHttpAdapter } from "@/features/canvas";
 import { assetStatePort } from "@/features/asset-state";
 import { canvasStatePort } from "@/features/canvas";
 import { pluginStatePort } from "@/shared/stores/use-plugin-store";
-import { generationTaskCompletedStatus } from "@/shared/generation-runtime";
+import { generationTaskCompletedStatus } from "@/shared/lib/generation-task-status";
 import { mediaFromGenerationTask } from "@/shared/api/generation-task/generation-task";
 import { refreshCurrentUser } from "@/shared/auth/auth-session";
 import { sanitizeAssetGenerationInfo, type AssetGenerationInfo } from "@/shared/lib/asset-generation";
 import type { AiConfig } from "@/shared/lib/model-config-pure";
 import type { ReferenceImage } from "@/shared/types/image";
 import { bindCanvasAssetReferences } from "@/shared/lib/canvas-projects-provider";
+import { getActiveUserScope } from "@/shared/lib/user-scope";
 
 /**
  * 前端组合根：
@@ -36,9 +37,13 @@ export function createClientRuntime() {
             canvasStatePort.getProjects().flatMap((project) => project.nodes.flatMap((node) => (node.metadata?.storageKey ? [node.metadata.storageKey] : []))),
     });
 
-    const userDataSync = createUserDataSync(clientStatePorts);
-    const generationTaskAssets = createGenerationTaskAssets(clientStatePorts, userDataSync);
-    const canvasGenerationRuntime = createCanvasGenerationPersistencePort(clientStatePorts, userDataSync, generationTaskAssets);
+    const mediaAssets = createCanvasMediaAssetService({ assets: assetStatePort, scope: getActiveUserScope });
+    installCanvasMediaAssetService(mediaAssets);
+    const canvasRemote = createCanvasRemoteHttpAdapter();
+    configureCanvasEditLeaseTransport(canvasRemote.changeCanvasEditLease);
+    const userDataSync = createUserDataSync(clientStatePorts, mediaAssets, canvasRemote);
+    const generationTaskAssets = createGenerationTaskAssets(clientStatePorts, userDataSync, mediaAssets);
+    const canvasGenerationRuntime = createCanvasGenerationPersistencePort(clientStatePorts, userDataSync, generationTaskAssets, mediaAssets);
 
     async function refreshCreditsAfterGeneration() {
         await refreshCurrentUser().catch(() => undefined);
@@ -121,6 +126,7 @@ export function createClientRuntime() {
         session: {
             hasRemoteUserDataSyncSession: userDataSync.hasRemoteUserDataSyncSession,
             saveRemoteUserDataNow: userDataSync.saveRemoteUserDataNow,
+            saveRemoteCanvasIfDirty: userDataSync.saveRemoteCanvasIfDirty,
             subscribeRemoteUserDataReady: userDataSync.subscribeRemoteUserDataReady,
         },
         canvas: {
@@ -131,15 +137,14 @@ export function createClientRuntime() {
             cancelPendingCanvasDeletes: userDataSync.cancelPendingCanvasDeletes,
             loadCanvasProjectForEditing: userDataSync.loadCanvasProjectForEditing,
             refreshRemoteCanvasProject: userDataSync.refreshRemoteCanvasProject,
+            applyRemoteAgentCanvasChange: userDataSync.applyRemoteAgentCanvasChange,
             ensureCanvasNodeAsset: generationTaskAssets.ensureCanvasNodeAsset,
-            consumeGenerationTaskAgent: generationTaskAssets.consumeGenerationTaskAgent,
             consumeGenerationTaskNode: generationTaskAssets.consumeGenerationTaskNode,
             createCanvasGenerationLiveProjectAdapter,
             registerCanvasGenerationLiveProject: canvasGenerationRuntime.registerCanvasGenerationLiveProject,
             applyCanvasGenerationTaskNodeEffect: canvasGenerationRuntime.applyCanvasGenerationTaskNodeEffect,
             canvasGenerationEffectKey: canvasGenerationRuntime.canvasGenerationEffectKey,
             isCanvasGenerationDurableAckError,
-            repairMissingCanvasAssets: (projectId: string) => repairCanvasAssetNodes(projectId, clientStatePorts),
         },
         assets: {
             deleteAssetsWithRemoteSync: userDataSync.deleteAssetsWithRemoteSync,

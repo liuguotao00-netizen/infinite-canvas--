@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "vitest";
 
-import { registerUploadPreview, releaseUploadPreview, uploadPreviewUrl } from "./canvas-upload-preview";
+import { clearAllUploadPreviews, registerUploadPreview, releaseUploadPreview, uploadPreviewUrl } from "./canvas-upload-preview";
 
 test("upload preview stays in memory and is released", () => {
     const created: string[] = [];
@@ -24,6 +24,13 @@ test("upload preview stays in memory and is released", () => {
         releaseUploadPreview("node-1");
         assert.equal(uploadPreviewUrl("node-1"), "");
         assert.deepEqual(revoked, [url]);
+
+        const url2 = registerUploadPreview("node-2", new Blob(["v"], { type: "video/mp4" }));
+        const url3 = registerUploadPreview("node-3", new Blob(["v"], { type: "video/mp4" }));
+        clearAllUploadPreviews();
+        assert.equal(uploadPreviewUrl("node-2"), "");
+        assert.equal(uploadPreviewUrl("node-3"), "");
+        assert.deepEqual(revoked, [url, url2, url3]);
     } finally {
         URL.createObjectURL = originalCreate;
         URL.revokeObjectURL = originalRevoke;

@@ -1,17 +1,15 @@
-"use client";
-
 import { Input, InputNumber, Select, Switch, Tooltip } from "antd";
 import { HelpCircle } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import { ImageSizePicker } from "@/shared/components/workbench/image-size-picker";
-import type { AdminImageCapabilityConfig } from "@/shared/lib/admin-image-capability";
-import { imageHostControls, imageParameterAccepts, parseImageParameters, type ImageParameter, type ImageParameterValue } from "@/shared/lib/image-parameters";
+import type { ImageCapabilityConfig, ImageParameter, ImageParameterValue } from "@/shared/types/image-capability";
+import { imageHostControls, imageParameterAccepts, parseImageParameters } from "@/shared/lib/image-parameters";
 import { imageSizePresets } from "@/shared/lib/image-size-presets";
 import { imageQualityLabel } from "@/shared/components/workbench/image-settings-shared";
 import { preserveImageSettings, type ImageSettings } from "@/shared/lib/media-settings";
 
-function effectiveImageParameter(field: ImageParameter, profile: AdminImageCapabilityConfig): ImageParameter {
+function effectiveImageParameter(field: ImageParameter, profile: ImageCapabilityConfig): ImageParameter {
     if (field.name === "quality" && (!field.values || field.values.length === 0) && profile.quality.supported && profile.quality.values.length) {
         return { ...field, values: profile.quality.values };
     }
@@ -157,7 +155,7 @@ export function ImageParameterFields({
     countLimit,
     protocol,
 }: {
-    profile: AdminImageCapabilityConfig;
+    profile: ImageCapabilityConfig;
     config: ImageSettings;
     onChange: (key: "size" | "quality" | "imageResolution" | "transparentBackground" | "count" | "imageParameters", value: string) => void;
     showCount?: boolean;

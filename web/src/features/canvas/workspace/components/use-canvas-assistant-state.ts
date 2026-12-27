@@ -1,26 +1,23 @@
-"use client";
-
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-
+import { useStore } from "zustand";
 import { App } from "antd";
 
 import { canvasThemes } from "@/shared/lib/canvas-theme";
-
 import { useAssetStore } from "@/features/asset-state";
-
 import { useConfigStore, useEffectiveConfig } from "@/shared/stores/use-config-store";
 import { useThemeStore } from "@/shared/stores/use-theme-store";
-
-import { type CanvasAgentSkillSelection, type CanvasAssistantSession } from "@/shared/types/canvas";
+import type { CanvasAssistantSession } from "@/shared/types/canvas";
 
 import { buildAllCanvasResourceReferences } from "../utils/canvas-resource-references";
-
-import type { CanvasAssistantPanelProps, CodexConfirmation, PendingDeleteConfirmation } from "./canvas-assistant-types";
+import { createAssistantPanelStore, type AssistantPanelStore } from "../agent/assistant-panel-store";
+import { normalizeAssistantSessions } from "../agent/canvas-agent-session";
 import { createSession, nodeToReference } from "./canvas-assistant-helpers";
+import type { CanvasAssistantPanelProps } from "./canvas-assistant-types";
 
 /**
- * 画布助手面板状态 Hook：集中管理会话/草稿/引用/弹层等本地状态与派生值，
- * 供会话操作 Hook、Agent 执行 Hook 与主面板共享同一份状态视图。
+ * 画布助手面板状态 Hook：
+ * - 创建局部 Zustand `panelStore` 托管草稿/模式/视图/运行态/纯数据 Codex 确认队列；
+ * - 派生当前画布的会话、引用、节点索引与主题视图。
  */
 export function useCanvasAssistantState(props: CanvasAssistantPanelProps) {
     const { canvasId, nodes, selectedNodeIds, referenceNodeClick, sessions, activeSessionId, agentConfig, initialRequest } = props;
@@ -31,54 +28,87 @@ export function useCanvasAssistantState(props: CanvasAssistantPanelProps) {
     const cleanupImages = useAssetStore((state) => state.cleanupImages);
     const { message: appMessage } = App.useApp();
     const mode = agentConfig.mode || "api";
-    const abortRef = useRef<AbortController | null>(null);
+
+    const [panelStore] = useState<AssistantPanelStore>(() => createAssistantPanelStore(mode));
+
+    useEffect(() => {
+        panelStore.getState().syncMode(mode);
+    }, [mode, panelStore]);
+
+    const view = useStore(panelStore, (s) => s.view);
+    const prompt = useStore(panelStore, (s) => s.prompt);
+    const composerReferenceIds = useStore(panelStore, (s) => s.composerReferenceIds);
+    const selectedSkills = useStore(panelStore, (s) => s.selectedSkills);
+    const removedReferenceIds = useStore(panelStore, (s) => s.removedReferenceIds);
+    const lastSessionIds = useStore(panelStore, (s) => s.lastSessionIds);
+    const runningSessionIds = useStore(panelStore, (s) => s.runningSessionIds);
+    const checkedChatIds = useStore(panelStore, (s) => s.checkedChatIds);
+    const deleteChatIds = useStore(panelStore, (s) => s.deleteChatIds);
+    const deleteFailures = useStore(panelStore, (s) => s.deleteFailures);
+    const deletingChats = useStore(panelStore, (s) => s.deletingChats);
+    const settingsOpen = useStore(panelStore, (s) => s.settingsOpen);
+    const closing = useStore(panelStore, (s) => s.closing);
+    const resizing = useStore(panelStore, (s) => s.resizing);
+    const codexConfirmations = useStore(panelStore, (s) => s.codexConfirmations);
+
+    const sessionAbortsRef = useRef(new Map<string, AbortController>());
     const consumedInitialRequestRef = useRef<typeof initialRequest>(null);
-    const pendingDeleteRef = useRef<PendingDeleteConfirmation | null>(null);
-    const messageListRef = useRef<HTMLDivElement>(null);
-    const followMessagesRef = useRef(true);
     const consumedReferenceNodeClickVersionRef = useRef(0);
-    const [view, setView] = useState<"chat" | "history" | "connect">("chat");
-    const [prompt, setPrompt] = useState("");
-    const [isRunning, setIsRunning] = useState(false);
-    const [replyPreview, setReplyPreview] = useState<{ id: string; text: string } | null>(null);
-    const [checkedChatIds, setCheckedChatIds] = useState<string[]>([]);
-    const [deleteChatIds, setDeleteChatIds] = useState<string[]>([]);
-    const [settingsOpen, setSettingsOpen] = useState(false);
-    const [closing, setClosing] = useState(false);
-    const [resizing, setResizing] = useState(false);
-    const [composerReferenceIds, setComposerReferenceIds] = useState<string[]>([]);
-    const [selectedSkills, setSelectedSkills] = useState<CanvasAgentSkillSelection[]>([]);
-    const [removedReferenceIds, setRemovedReferenceIds] = useState<Set<string>>(new Set());
-    const [pendingDelete, setPendingDelete] = useState<PendingDeleteConfirmation | null>(null);
-    const [codexConfirmations, setCodexConfirmations] = useState<CodexConfirmation[]>([]);
     const [initialSession] = useState(() => createSession(mode));
-    const lastSessionIds = useRef<Partial<Record<"api" | "codex", string>>>({});
-    const drafts = useRef<Partial<Record<"api" | "codex", { prompt: string; references: string[]; skills: CanvasAgentSkillSelection[] }>>>({});
-    const safeSessions = sessions.length ? sessions : [initialSession];
-    const visibleSessions = safeSessions.filter((session) => (session.provider || "api") === mode);
-    const rememberedId = lastSessionIds.current[mode] || activeSessionId;
-    const resolvedActiveSessionId = visibleSessions.find((session) => session.id === rememberedId)?.id || visibleSessions[0]?.id || null;
+
+    const normalizedSessions = normalizeAssistantSessions(sessions);
+    const safeSessions = normalizedSessions.length ? normalizedSessions : [initialSession];
+    const visibleSessions = safeSessions.filter((session) => session.provider === mode);
+    const activeInMode = visibleSessions.find((session) => session.id === activeSessionId)?.id;
+    const rememberedInMode = visibleSessions.find((session) => session.id === lastSessionIds[mode])?.id;
+    const resolvedActiveSessionId = activeInMode || rememberedInMode || visibleSessions[0]?.id || null;
     const sessionsRef = useRef<CanvasAssistantSession[]>(safeSessions);
     const activeSessionIdRef = useRef<string | null>(resolvedActiveSessionId);
 
-    useEffect(() => {
+    useLayoutEffect(() => {
         sessionsRef.current = safeSessions;
         activeSessionIdRef.current = resolvedActiveSessionId;
-    }, [resolvedActiveSessionId, sessions]);
+    }, [resolvedActiveSessionId, safeSessions]);
+
+    const isSessionRunning = useCallback(
+        (sessionId: string | null | undefined) => panelStore.getState().isSessionRunning(sessionId),
+        [panelStore],
+    );
+    const markSessionRunning = useCallback(
+        (sessionId: string, running: boolean) => panelStore.getState().markSessionRunning(sessionId, running),
+        [panelStore],
+    );
+    const setSessionAbort = useCallback((sessionId: string, controller: AbortController | null) => {
+        if (!sessionId) return;
+        if (controller) sessionAbortsRef.current.set(sessionId, controller);
+        else sessionAbortsRef.current.delete(sessionId);
+    }, []);
+    const abortSession = useCallback((sessionId: string) => {
+        const controller = sessionAbortsRef.current.get(sessionId);
+        if (!controller) return;
+        sessionAbortsRef.current.delete(sessionId);
+        controller.abort();
+    }, []);
 
     useEffect(
         () => () => {
-            abortRef.current?.abort();
-            pendingDeleteRef.current?.resolve(false);
-            pendingDeleteRef.current = null;
+            for (const controller of sessionAbortsRef.current.values()) controller.abort();
+            sessionAbortsRef.current.clear();
+            panelStore.getState().resetRunningSessions();
+            panelStore.getState().clearCodexConfirmations();
         },
-        [canvasId],
+        [canvasId, panelStore],
     );
 
+    const visibleSessionKey = visibleSessions.map((session) => session.id).join("|");
+    useEffect(() => {
+        const visibleIds = new Set(visibleSessionKey ? visibleSessionKey.split("|") : []);
+        panelStore.getState().pruneVisibleSessions(visibleIds);
+    }, [panelStore, visibleSessionKey]);
+
     const activeSession = visibleSessions.find((session) => session.id === resolvedActiveSessionId) || visibleSessions[0] || null;
-    const historySessions = visibleSessions.filter((session) => session.messages.length > 0);
+    const isRunning = Boolean(activeSession && runningSessionIds.has(activeSession.id));
     const messages = activeSession?.messages || [];
-    const displayedMessages = replyPreview ? messages.map((message) => (message.id === replyPreview.id ? { ...message, text: replyPreview.text } : message)) : messages;
     const hasMessages = messages.length > 0;
     const selectedNodeKey = useMemo(() => Array.from(selectedNodeIds).sort().join(","), [selectedNodeIds]);
 
@@ -89,6 +119,7 @@ export function useCanvasAssistantState(props: CanvasAssistantPanelProps) {
     useLayoutEffect(() => {
         videoNodesRef.current = nodeById;
     }, [nodeById]);
+
     const resolveReferences = useCallback(
         (ids: string[]) =>
             ids.flatMap((id) => {
@@ -102,12 +133,38 @@ export function useCanvasAssistantState(props: CanvasAssistantPanelProps) {
     const composerReferences = useMemo(() => resolveReferences(composerReferenceIds), [composerReferenceIds, resolveReferences]);
     const pendingReferences = useMemo(() => {
         const pendingClickNodeId = referenceNodeClick.version > consumedReferenceNodeClickVersionRef.current ? referenceNodeClick.nodeId : null;
-        return resourceReferences.filter((reference) => selectedNodeIds.has(reference.nodeId) && ((!composerReferenceIds.includes(reference.nodeId) && !removedReferenceIds.has(reference.nodeId)) || reference.nodeId === pendingClickNodeId));
+        return resourceReferences.filter(
+            (reference) =>
+                selectedNodeIds.has(reference.nodeId)
+                && ((!composerReferenceIds.includes(reference.nodeId) && !removedReferenceIds.has(reference.nodeId)) || reference.nodeId === pendingClickNodeId),
+        );
     }, [composerReferenceIds, referenceNodeClick, removedReferenceIds, resourceReferences, selectedNodeIds]);
-    const iconButtonStyle = { color: theme.node.muted };
+
+    const iconButtonStyle = useMemo(() => ({ color: theme.node.muted }), [theme.node.muted]);
+
+    const storeActions = panelStore.getState();
 
     return {
-        ...props,
+        panelStore,
+        canvasId,
+        nodes,
+        selectedNodeIds,
+        referenceNodeClick,
+        agentConfig,
+        width: props.width,
+        onWidthChange: props.onWidthChange,
+        onFocusNode: props.onFocusNode,
+        onSessionsChange: props.onSessionsChange,
+        onAgentConfigChange: props.onAgentConfigChange,
+        onPasteImage: props.onPasteImage,
+        onOpenUpload: props.onOpenUpload,
+        onOpenAssets: props.onOpenAssets,
+        getAgentContext: props.getAgentContext,
+        onCollapseStart: props.onCollapseStart,
+        onCollapse: props.onCollapse,
+        initialRequest,
+        onInitialRequestConsumed: props.onInitialRequestConsumed,
+
         colorTheme,
         theme,
         effectiveConfig,
@@ -115,57 +172,53 @@ export function useCanvasAssistantState(props: CanvasAssistantPanelProps) {
         cleanupImages,
         appMessage,
         mode,
-        abortRef,
+        sessionAbortsRef,
+        runningSessionIds,
+        isSessionRunning,
+        markSessionRunning,
+        setSessionAbort,
+        abortSession,
         consumedInitialRequestRef,
-        pendingDeleteRef,
-        messageListRef,
-        followMessagesRef,
         consumedReferenceNodeClickVersionRef,
+
         view,
-        setView,
+        setView: storeActions.setView,
         prompt,
-        setPrompt,
+        setPrompt: storeActions.setPrompt,
         isRunning,
-        setIsRunning,
-        replyPreview,
-        setReplyPreview,
         checkedChatIds,
-        setCheckedChatIds,
+        setCheckedChatIds: storeActions.setCheckedChatIds,
         deleteChatIds,
-        setDeleteChatIds,
+        setDeleteChatIds: storeActions.setDeleteChatIds,
+        deleteFailures,
+        setDeleteFailures: storeActions.setDeleteFailures,
+        deletingChats,
+        setDeletingChats: storeActions.setDeletingChats,
         settingsOpen,
-        setSettingsOpen,
+        setSettingsOpen: storeActions.setSettingsOpen,
         closing,
-        setClosing,
+        setClosing: storeActions.setClosing,
         resizing,
-        setResizing,
+        setResizing: storeActions.setResizing,
         composerReferenceIds,
-        setComposerReferenceIds,
+        setComposerReferenceIds: storeActions.setComposerReferenceIds,
         selectedSkills,
-        setSelectedSkills,
+        setSelectedSkills: storeActions.setSelectedSkills,
         removedReferenceIds,
-        setRemovedReferenceIds,
-        pendingDelete,
-        setPendingDelete,
+        setRemovedReferenceIds: storeActions.setRemovedReferenceIds,
         codexConfirmations,
-        setCodexConfirmations,
-        initialSession,
-        lastSessionIds,
-        drafts,
+
         safeSessions,
         visibleSessions,
-        rememberedId,
         resolvedActiveSessionId,
         sessionsRef,
         activeSessionIdRef,
         activeSession,
-        historySessions,
         messages,
-        displayedMessages,
+        displayedMessages: messages,
         hasMessages,
         selectedNodeKey,
         resourceReferences,
-        resourceReferenceById,
         nodeById,
         videoNodesRef,
         resolveReferences,

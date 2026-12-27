@@ -15,7 +15,7 @@ import { channelIdForActiveModel, type AiConfig } from "@/shared/lib/model-confi
 import { getActiveUserScope } from "@/shared/lib/user-scope";
 import type { ReferenceAudio } from "@/shared/types/media";
 import type { ReferenceImage } from "@/shared/types/image";
-import { backendProviderConfig, createGenerationTask, fetchGenerationTask, mediaFromGenerationTask, type GenerationTask } from "@/shared/api/generation-task/generation-task";
+import { backendGenerationTaskInput, createGenerationTask, fetchGenerationTask, mediaFromGenerationTask, type GenerationTask } from "@/shared/api/generation-task/generation-task";
 
 export type CanvasAudioTask = {
     id: string;
@@ -171,7 +171,7 @@ export async function createCanvasAudioTask(config: AiConfig, prompt: string, op
     const model = (config.model || config.audioModel).trim();
     if (!usesAccountProxy()) throw new Error(LOGIN_REQUIRED_MESSAGE);
     assertAudioConfig(config, model);
-    const resolved = { ...config, model };
+    const resolved = { ...config, model, audioModel: model };
     options.signal?.throwIfAborted();
     options.onServerTask?.();
     const audioMode = resolved.audioMode || "tts";
@@ -179,21 +179,23 @@ export async function createCanvasAudioTask(config: AiConfig, prompt: string, op
     let referenceAudios = resolveCanvasAudioReferences(resolved, options.metadata, options.referenceAudios || []).map(taskMediaPayload).filter((item) => item.storageKey || item.url || item.dataUrl);
     if (audioMode === "tts") referenceAudios = [];
     const submitPrompt = canvasAudioSubmitPrompt(resolved, prompt, referenceImages.length, referenceAudios.length);
-    const input: Record<string, unknown> = {
-        mode: "audio",
-        prompt: submitPrompt,
-        config: backendProviderConfig(resolved, "audio"),
-        ...(referenceImages.length ? { referenceImages } : {}),
-        ...(referenceAudios.length ? { referenceAudios } : {}),
-    };
-    const created = await createGenerationTask({
+    const taskBody = backendGenerationTaskInput(resolved, "audio", submitPrompt, {
         type: "canvas_audio",
-        operation: "audio",
-        prompt: submitPrompt,
         sourceId: options.sourceId || "",
         nodeId: options.nodeId || "",
         clientTaskId: options.clientTaskId || "",
         ...(options.idempotencyKey ? { idempotencyKey: options.idempotencyKey } : {}),
+    });
+    const input: Record<string, unknown> = {
+        ...taskBody.input,
+        ...(referenceImages.length ? { referenceImages } : {}),
+        ...(referenceAudios.length ? { referenceAudios } : {}),
+    };
+    if (!referenceImages.length) delete input.referenceImages;
+    if (!referenceAudios.length) delete input.referenceAudios;
+    delete input.referenceVideos;
+    const created = await createGenerationTask({
+        ...taskBody,
         input,
     });
     return syncGeneratedAudio(canvasAudioTaskFromGeneration(created.task));

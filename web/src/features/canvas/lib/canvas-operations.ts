@@ -14,6 +14,14 @@ const CANVAS_OPERATION_FIELDS = [
     "pendingAgentRequest",
 ] as const;
 
+export type CanvasValueSlot = { present: boolean; value?: unknown };
+
+export type CanvasFieldDiff = {
+    path: string;
+    before: CanvasValueSlot;
+    after: CanvasValueSlot;
+};
+
 function canvasOperationValue(value: unknown) {
     return value === undefined ? null : value;
 }
@@ -22,26 +30,37 @@ function canvasOperationValueEqual(left: unknown, right: unknown) {
     return JSON.stringify(left) === JSON.stringify(right);
 }
 
-function diffCanvasObject(before: Record<string, unknown>, after: Record<string, unknown>, prefix = "") {
-    const patch: Record<string, unknown> = {};
-    const previous: Record<string, unknown> = {};
+/** 单一字段差异核心：同时服务云端操作 patch/before 与本地增量历史（保留存在性）。 */
+export function diffCanvasFields(before: object, after: object, prefix = ""): CanvasFieldDiff[] {
+    const fields: CanvasFieldDiff[] = [];
     const keys = [...new Set([...Object.keys(before), ...Object.keys(after)])].sort();
     for (const key of keys) {
         const path = prefix ? `${prefix}.${key}` : key;
-        const hasBefore = Object.prototype.hasOwnProperty.call(before, key);
-        const hasAfter = Object.prototype.hasOwnProperty.call(after, key);
-        const oldValue = before[key];
-        const newValue = after[key];
-        if (oldValue === undefined && newValue === undefined) continue;
+        const oldValue = Reflect.get(before, key);
+        const newValue = Reflect.get(after, key);
+        const hasBefore = Object.prototype.hasOwnProperty.call(before, key) && oldValue !== undefined;
+        const hasAfter = Object.prototype.hasOwnProperty.call(after, key) && newValue !== undefined;
+        if (!hasBefore && !hasAfter) continue;
         if (hasBefore && hasAfter && oldValue && newValue && typeof oldValue === "object" && typeof newValue === "object" && !Array.isArray(oldValue) && !Array.isArray(newValue)) {
-            const nested = diffCanvasObject(oldValue as Record<string, unknown>, newValue as Record<string, unknown>, path);
-            Object.assign(patch, nested.patch);
-            Object.assign(previous, nested.previous);
+            fields.push(...diffCanvasFields(oldValue, newValue, path));
             continue;
         }
-        if (canvasOperationValueEqual(canvasOperationValue(oldValue), canvasOperationValue(newValue))) continue;
-        previous[path] = canvasOperationValue(oldValue);
-        patch[path] = canvasOperationValue(newValue);
+        if (hasBefore === hasAfter && canvasOperationValueEqual(canvasOperationValue(oldValue), canvasOperationValue(newValue))) continue;
+        fields.push({
+            path,
+            before: hasBefore ? { present: true, value: oldValue } : { present: false },
+            after: hasAfter ? { present: true, value: newValue } : { present: false },
+        });
+    }
+    return fields;
+}
+
+function diffCanvasObject(before: object, after: object) {
+    const patch: Record<string, unknown> = {};
+    const previous: Record<string, unknown> = {};
+    for (const field of diffCanvasFields(before, after)) {
+        previous[field.path] = canvasOperationValue(field.before.present ? field.before.value : undefined);
+        patch[field.path] = canvasOperationValue(field.after.present ? field.after.value : undefined);
     }
     return { patch, previous };
 }
@@ -74,7 +93,7 @@ export function buildCanvasOperations(base: CanvasProject | undefined, next: Can
             operations.push({ type: "create_node", node });
             continue;
         }
-        const diff = diffCanvasObject(previous as unknown as Record<string, unknown>, node as unknown as Record<string, unknown>);
+        const diff = diffCanvasObject(previous, node);
         if (Object.keys(diff.patch).length) {
             const taskTime = diff.patch["metadata.taskUpdatedAt"];
             const taskId = previous.metadata?.taskId;
@@ -121,38 +140,101 @@ export function buildCanvasOperations(base: CanvasProject | undefined, next: Can
 }
 
 
-export function repairPendingCanvasMutationRequest(request: CanvasOperationsRequest, baseline?: CanvasProject, prepared?: CanvasProject): CanvasOperationsRequest {
-    let changed = false;
-    const create = request.operations.find((operation) => operation.type === "create_canvas");
-    const createdFields = new Set(create && create.type === "create_canvas" ? Object.keys(create.patch || {}) : []);
-    const kept = request.operations.filter((operation) => {
-        if (!create || operation.type !== "set_field" || !createdFields.has(operation.field)) return true;
-        changed = true;
-        return false;
-    });
-    const operations = kept
-        .map((operation) => {
-            if (operation.type === "patch_node" && (!Object.keys(operation.patch).length || !Object.keys(operation.before || {}).length)) {
-                const beforeNode = baseline?.nodes.find((node) => node.id === operation.id);
-                const afterNode = prepared?.nodes.find((node) => node.id === operation.id);
-                if (beforeNode && afterNode) {
-                    const diff = diffCanvasObject(beforeNode as unknown as Record<string, unknown>, afterNode as unknown as Record<string, unknown>);
-                    changed = true;
-                    if (!Object.keys(diff.patch).length) return undefined;
-                    return { ...operation, patch: diff.patch, before: diff.previous };
+function setDeepValue(target: object, path: string, value: unknown, removeNull = false) {
+    const segments = path.split(".").filter(Boolean);
+    if (!segments.length) return;
+    let current: object = target;
+    for (let index = 0; index < segments.length - 1; index += 1) {
+        const segment = segments[index];
+        if (segment === "__proto__" || segment === "constructor" || segment === "prototype") return;
+        const next = Reflect.get(current, segment);
+        if (!next || typeof next !== "object" || Array.isArray(next)) {
+            if (value === undefined || (removeNull && value === null)) return;
+            Reflect.set(current, segment, {});
+        }
+        current = Reflect.get(current, segment) as object;
+    }
+    const last = segments[segments.length - 1];
+    if (last === "__proto__" || last === "constructor" || last === "prototype") return;
+    if (value === undefined || (removeNull && value === null)) Reflect.deleteProperty(current, last);
+    else Reflect.set(current, last, value);
+}
+
+/** 将一批已提交画布操作应用到投影文档（Agent 增量/基线重放共用纯函数）；无法安全应用时抛错由调用方回读。 */
+export function applyCanvasOperationsToProject(base: CanvasProject, operations: readonly CanvasOperation[], revision?: number): CanvasProject {
+    const next = structuredClone(base);
+    for (const operation of operations) {
+        switch (operation.type) {
+            case "create_canvas": {
+                if (operation.id !== base.id) throw new Error("画布操作目标不匹配");
+                const patch = operation.patch || {};
+                for (const [key, value] of Object.entries(patch)) {
+                    if (value !== undefined) Reflect.set(next, key, value);
                 }
+                break;
             }
-            if (operation.type !== "set_field") return operation;
-            const hasBefore = Object.prototype.hasOwnProperty.call(operation, "beforeValue") && operation.beforeValue !== undefined;
-            const hasValue = Object.prototype.hasOwnProperty.call(operation, "value") && operation.value !== undefined;
-            if (hasBefore && hasValue) return operation;
-            changed = true;
-            return {
-                ...operation,
-                value: hasValue ? operation.value : canvasOperationValue(prepared?.[operation.field]),
-                beforeValue: hasBefore ? operation.beforeValue : canvasOperationValue(baseline?.[operation.field]),
-            };
-        })
-        .filter((operation): operation is CanvasOperation => operation !== undefined);
-    return changed ? { ...request, operations } : request;
+            case "create_node": {
+                if (!operation.node?.id) throw new Error("画布操作节点无效");
+                if (next.nodes.some((node) => node.id === operation.node.id)) throw new Error("画布操作节点已存在");
+                next.nodes = [...next.nodes, structuredClone(operation.node)];
+                break;
+            }
+            case "patch_node": {
+                if (!operation.id) throw new Error("画布操作节点无效");
+                const index = next.nodes.findIndex((node) => node.id === operation.id);
+                if (index < 0) throw new Error("画布操作节点不存在");
+                const node = structuredClone(next.nodes[index]);
+                for (const [path, value] of Object.entries(operation.patch || {})) setDeepValue(node, path, value, true);
+                next.nodes = next.nodes.map((item, itemIndex) => (itemIndex === index ? node : item));
+                break;
+            }
+            case "remove_node": {
+                if (!operation.id) throw new Error("画布操作节点无效");
+                if (!next.nodes.some((node) => node.id === operation.id)) throw new Error("画布操作节点不存在");
+                next.nodes = next.nodes.filter((node) => node.id !== operation.id);
+                next.connections = next.connections.filter((connection) => connection.fromNodeId !== operation.id && connection.toNodeId !== operation.id);
+                break;
+            }
+            case "create_connection": {
+                if (!operation.connection?.id) throw new Error("画布操作连线无效");
+                if (next.connections.some((connection) => connection.id === operation.connection.id)) throw new Error("画布操作连线已存在");
+                next.connections = [...next.connections, structuredClone(operation.connection)];
+                break;
+            }
+            case "update_connection": {
+                if (!operation.id) throw new Error("画布操作连线无效");
+                const index = next.connections.findIndex((connection) => connection.id === operation.id);
+                if (index < 0) throw new Error("画布操作连线不存在");
+                next.connections = next.connections.map((item, itemIndex) => (itemIndex === index ? structuredClone(operation.connection) : item));
+                break;
+            }
+            case "remove_connection": {
+                if (!operation.id) throw new Error("画布操作连线无效");
+                if (!next.connections.some((connection) => connection.id === operation.id)) throw new Error("画布操作连线不存在");
+                next.connections = next.connections.filter((connection) => connection.id !== operation.id);
+                break;
+            }
+            case "set_field": {
+                Reflect.set(next, operation.field, operation.value);
+                break;
+            }
+        }
+    }
+    if (typeof revision === "number") next.revision = revision;
+    return next;
+}
+
+export function validateCanvasMutationRequest(request: CanvasOperationsRequest) {
+    const { operations, baseRevision } = request;
+    const create = operations[0]?.type === "create_canvas";
+    if (!operations.length || (create ? baseRevision !== undefined : !Number.isSafeInteger(baseRevision) || !baseRevision || baseRevision < 1)) {
+        throw new Error("画布待同步请求版本无效");
+    }
+    for (const [index, op] of operations.entries()) {
+        if ((op.type === "create_canvas" && index !== 0) ||
+            (op.type === "set_field" && (op.value === undefined || op.beforeValue === undefined)) ||
+            (op.type === "patch_node" && (!Object.keys(op.patch).length || !Object.keys(op.before ?? {}).length))) {
+            throw new Error("画布待同步操作无效");
+        }
+    }
 }

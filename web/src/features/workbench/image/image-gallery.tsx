@@ -1,13 +1,9 @@
-"use client";
-
-import { CheckSquare, Download, History, ImagePlus, PenLine, Plus, Trash2 } from "lucide-react";
+import { CheckSquare, Download, ImagePlus, PenLine, Plus, Trash2 } from "lucide-react";
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { App, Button, Empty, Input, Modal, Tag } from "antd";
-
+import { App, Button, Input, Modal, Tag } from "antd";
 
 import { ensureImagePreview, getImagePreviewRevision, previewUrlFor, subscribeImagePreviews } from "@/shared/media/image-storage";
 import { ResourceImage } from "@/shared/components/media/resource-media";
-
 
 import type { GeneratedImage, GenerationCategory, GenerationLog, GenerationResult, ResultViewMode } from "@/features/workbench/services/generation-history/image-workbench-types";
 import { imageLogIdentityKeys, imageResultIdentityKeys } from "@/features/workbench/services/generation-history/image-history";
@@ -109,51 +105,47 @@ export function ResultsPanel({
     }, [logs, results]);
 
     return (
-        <div className={`thin-scrollbar rounded-lg border border-zinc-200 bg-card p-4 shadow-sm dark:border-zinc-800 lg:min-h-0 lg:overflow-y-auto lg:p-5 ${className}`}>
-            <div className="mb-4 flex items-center justify-between gap-3">
+        <div className={`flex min-h-0 flex-col overflow-hidden rounded-md border border-zinc-200/80 bg-card dark:border-zinc-800/80 lg:min-h-0 ${className}`}>
+            <div className="flex min-h-14 shrink-0 flex-wrap items-center justify-between gap-3 border-b border-zinc-200/70 px-5 py-2 dark:border-zinc-800/70">
                 <div className="flex min-w-0 items-center gap-2">
-                    <History className="size-4 text-zinc-400" />
-                    <h2 className="truncate text-xl font-semibold">{activeCategory ? activeCategory.name : "全部结果"}</h2>
-                    <Tag className="m-0">{totalCount}</Tag>
-                    {pendingCount ? <Tag className="m-0 px-2 py-1">{pendingCount} 个生成中</Tag> : null}
+                    <h2 className="truncate text-base font-semibold tracking-tight">{activeCategory ? activeCategory.name : "全部结果"}</h2>
+                    <span className="text-xs tabular-nums text-zinc-500">{totalCount}</span>
+                    {pendingCount ? <span className="rounded-full bg-zinc-100 px-2 py-0.5 text-[11px] text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">{pendingCount} 个生成中</span> : null}
                 </div>
-                <div className="flex shrink-0 items-center gap-2">
+                <div className="flex shrink-0 items-center gap-1.5">
                     {activeCategory ? (
-                        <Button size="small" onClick={() => onActiveCategoryChange(null)}>
+                        <Button size="small" type="text" onClick={() => onActiveCategoryChange(null)}>
                             返回分类
                         </Button>
                     ) : null}
-                    <div className="flex shrink-0 rounded-lg border border-zinc-200 bg-zinc-50 p-1 dark:border-zinc-800 dark:bg-zinc-900">
+                    <div className="inline-flex shrink-0 items-center gap-0.5 rounded-md bg-zinc-100 p-0.5 dark:bg-zinc-900">
                         <Button
                             size="small"
                             type={resultViewMode === "all" ? "primary" : "text"}
+                            autoInsertSpace={false}
+                            className="!h-7 !rounded-md !px-2.5 !text-xs !shadow-none"
                             onClick={() => {
                                 onActiveCategoryChange(null);
                                 onResultViewModeChange("all");
                             }}
                         >
-                            全部展示
+                            全部
                         </Button>
-                        <Button size="small" type={resultViewMode === "category" ? "primary" : "text"} onClick={() => onResultViewModeChange("category")}>
-                            分类展示
+                        <Button size="small" type={resultViewMode === "category" ? "primary" : "text"} autoInsertSpace={false} className="!h-7 !rounded-md !px-2.5 !text-xs !shadow-none" onClick={() => onResultViewModeChange("category")}>
+                            分类
                         </Button>
                     </div>
-                    <Button size="small" icon={<Plus className="size-3.5" />} onClick={resultViewMode === "category" ? () => setCreatingCategory(true) : onCreateSession}>
+                    <Button size="small" icon={<Plus className="size-3.5" />} className="!h-8" onClick={resultViewMode === "category" ? () => setCreatingCategory(true) : onCreateSession}>
                         {resultViewMode === "category" ? "新建分类" : "新建"}
                     </Button>
-                    <Button size="small" icon={<CheckSquare className="size-3.5" />} disabled={!visibleLogs.length} onClick={toggleVisibleLogs}>
-                        {allVisibleLogsSelected ? "取消" : "全选"}
-                    </Button>
-                    <Button size="small" icon={<Download className="size-3.5" />} disabled={!selectedImages.length} onClick={() => selectedImages.forEach(onDownload)}>
-                        下载
-                    </Button>
-                    <Button size="small" danger icon={<Trash2 className="size-3.5" />} disabled={!selectedLogIds.length} onClick={onDeleteSelected}>
-                        删除
-                    </Button>
+                    <Button size="small" type="text" icon={<CheckSquare className="size-3.5" />} aria-label={allVisibleLogsSelected ? "取消全选" : "全选"} title={allVisibleLogsSelected ? "取消全选" : "全选"} disabled={!visibleLogs.length} onClick={toggleVisibleLogs} />
+                    <Button size="small" type="text" icon={<Download className="size-3.5" />} aria-label="下载所选" title="下载所选" disabled={!selectedImages.length} onClick={() => selectedImages.forEach(onDownload)} />
+                    <Button size="small" danger type="text" icon={<Trash2 className="size-3.5" />} aria-label="删除所选" title="删除所选" disabled={!selectedLogIds.length} onClick={onDeleteSelected} />
                 </div>
             </div>
-            {shouldShowGrid ? (
-                <div className="grid gap-3 sm:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
+            <div className="min-h-0 flex-1 overflow-y-auto p-4 lg:p-5">
+                {shouldShowGrid ? (
+                    <div className="grid gap-3 sm:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
                     {results.map((result, index) =>
                         result.status === "success" && result.image ? (
                             <ResultImageCard
@@ -204,12 +196,13 @@ export function ResultsPanel({
                         />
                     ))}
                 </div>
-            ) : (
-                <div className="flex min-h-[320px] flex-col items-center justify-center rounded-lg border border-dashed border-zinc-300 text-center dark:border-zinc-700 lg:min-h-[560px]">
-                    <ImagePlus className="mb-4 size-11 text-zinc-400" />
-                    <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="还没有生成图片" />
-                </div>
-            )}
+                ) : (
+                    <div className="flex min-h-[320px] flex-col items-center justify-center gap-2 rounded-md bg-zinc-50/70 text-center dark:bg-zinc-900/30 lg:min-h-[480px]">
+                        <ImagePlus className="size-8 text-zinc-300 dark:text-zinc-600" />
+                        <span className="text-sm text-zinc-500">还没有生成图片</span>
+                    </div>
+                )}
+            </div>
             <Modal title="新建分类" open={creatingCategory} onCancel={() => setCreatingCategory(false)} onOk={() => void createCategory()} okText="创建" cancelText="取消" destroyOnHidden>
                 <Input value={categoryName} autoFocus placeholder="输入分类名称" onChange={(event) => setCategoryName(event.target.value)} onPressEnter={() => void createCategory()} />
             </Modal>
@@ -246,7 +239,7 @@ function CategoryCard({
     };
 
     return (
-        <div className="group relative min-h-[360px] overflow-hidden rounded-lg border border-zinc-200 bg-zinc-100/60 dark:border-zinc-800 dark:bg-zinc-900/60 sm:min-h-[420px]">
+        <div className="group relative min-h-[360px] overflow-hidden rounded-md border border-zinc-200 bg-zinc-100/60 dark:border-zinc-800 dark:bg-zinc-900/60 sm:min-h-[420px]">
             <button type="button" className="absolute inset-0 z-0 text-left" onClick={onOpen} aria-label={`打开分类 ${category.name}`} />
             <div className="pointer-events-none absolute inset-0 overflow-hidden">
                 {images.length ? (
@@ -257,7 +250,7 @@ function CategoryCard({
                                 storageKey={image.storageKey}
                                 src={previewUrlFor(`image-result:${image.id}`, image.storageKey || image.dataUrl) || image.dataUrl}
                                 alt=""
-                                className={`${images.length === 1 ? "inset-0 size-full rounded-none border-0" : "h-[92%] w-[86%] rounded-lg border border-white/80 dark:border-zinc-900"} absolute object-cover shadow-xl transition-transform duration-200 group-hover:scale-[1.02]`}
+                                className={`${images.length === 1 ? "inset-0 size-full rounded-none border-0" : "h-[92%] w-[86%] rounded-md border border-white/80 dark:border-zinc-900"} absolute object-cover shadow-xl transition-transform duration-200 group-hover:scale-[1.02]`}
                                 style={{
                                     left: images.length === 1 ? 0 : `${3 + index * 4}%`,
                                     top: images.length === 1 ? 0 : `${4 + index * 3}%`,

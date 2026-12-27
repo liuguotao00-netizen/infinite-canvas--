@@ -1,153 +1,38 @@
 import { nanoid } from "nanoid";
 
 import type { CanvasAgentPhase } from "@/shared/types/canvas";
-import { CANVAS_AGENT_ACTION_NAMES } from "@/shared/types/canvas-agent";
+import { CANVAS_AGENT_ACTION_NAMES, type CanvasAgentAction, type CanvasAgentActionName, type CanvasAgentToolDefinition } from "@/shared/types/canvas-agent";
+import { canvasAgentToolPresentation } from "@/shared/lib/agent-tool-meta";
+import { CANVAS_AGENT_GENERATED_TOOL_SCHEMAS } from "./canvas-agent-tool-schemas.generated";
 export type { CanvasAgentAction, CanvasAgentToolResult } from "@/shared/types/canvas-agent";
-import type { CanvasAgentAction, CanvasAgentActionName, CanvasAgentToolDefinition, ParsedCanvasAgentJson } from "@/shared/types/canvas-agent";
 
-const STRING = { type: "string" };
-const STRING_ARRAY = { type: "array", items: { type: "string" }, maxItems: 50 };
+const GENERATED_TOOL_SCHEMAS = CANVAS_AGENT_GENERATED_TOOL_SCHEMAS as unknown as CanvasAgentToolDefinition[];
 const PHASES: CanvasAgentPhase[] = ["intake", "concept", "script", "breakdown", "references", "storyboard", "video", "audio", "review", "complete"];
 const NODE_TYPES = ["image", "panorama", "text", "config", "video", "audio", "director", "group"];
 const ACTION_NAME_SET = new Set<string>(CANVAS_AGENT_ACTION_NAMES);
 
-function defineTool(name: CanvasAgentActionName, description: string, properties: Record<string, unknown> = {}, required?: string[]): CanvasAgentToolDefinition {
-    return {
-        type: "function",
-        function: {
-            name,
-            description,
-            parameters: {
-                type: "object",
-                properties,
-                required,
-                additionalProperties: false,
-            },
-        },
-    };
+function toolSchema(name: CanvasAgentActionName | string): CanvasAgentToolDefinition {
+    const schema = GENERATED_TOOL_SCHEMAS.find((item) => item.function.name === name);
+    if (!schema) throw new Error(`缺少工具规范：${name}`);
+    return schema;
 }
 
-export const CANVAS_AGENT_SKILL_FILE_TOOL = defineTool("read_skill_file", "按相对路径读取当前激活系统 Skill 的附属文件。仅当 SKILL.md 明确引用附属文件时使用。", { skillId: STRING, path: STRING }, ["skillId", "path"]);
-
-export const CANVAS_AGENT_VIDEO_TOOL = defineTool(
-    "analyze_video",
-    "分析真实视频节点的画面，传 nodeId 和 question。默认每 1 秒取一帧。用户要求精细拆解，或问题需要看构图、表情、字幕或动作细节时，传 detailed: true，每 0.5 秒取一帧。只把视频作为生成参考时无需调用。",
-    { nodeId: STRING, question: STRING, detailed: { type: "boolean" }, startMs: { type: "integer", minimum: 0 }, endMs: { type: "integer", minimum: 1 } },
-    ["nodeId", "question"],
-);
-
-export const CANVAS_AGENT_TOOLS: CanvasAgentToolDefinition[] = [
-    defineTool("present_choices", "只在下一步确实需要用户做选择时调用。一次提交一道或多道单选题。", {
-        questions: {
-            type: "array",
-            items: {
-                type: "object",
-                properties: { question: STRING, options: { type: "array", items: STRING } },
-                required: ["question", "options"],
-                additionalProperties: false,
-            },
-        },
-    }, ["questions"]),
-    defineTool("get_canvas_summary", "读取当前画布摘要、节点、连线、模型配置和任务状态。"),
-    defineTool("get_selected_nodes", "读取用户当前选中的真实画布节点。"),
-    defineTool("query_canvas_nodes", "当默认上下文中没有目标节点 ID 时，按 ID、关键词或类型只读查询画布节点；找到 ID 后再用 get_node 读取详情。", {
-        nodeId: STRING,
-        keyword: STRING,
-        type: { type: "string", enum: NODE_TYPES },
-        page: { type: "integer", minimum: 1 },
-        pageSize: { type: "integer", minimum: 1, maximum: 50 },
-    }),
-    defineTool("get_node", "按真实节点 ID 读取节点。", { nodeId: STRING }, ["nodeId"]),
-    defineTool("get_upstream_nodes", "读取指定节点的所有直接上游节点。", { nodeId: STRING }, ["nodeId"]),
-    defineTool("get_downstream_nodes", "读取指定节点的所有直接下游节点。", { nodeId: STRING }, ["nodeId"]),
-    defineTool("get_connected_nodes", "读取指定节点直接连接的上下游节点。", { nodeId: STRING }, ["nodeId"]),
-    defineTool("get_generation_config", "读取全局模型和渠道，以及当前画布 Agent 独立保存的图片质量、图片尺寸、视频清晰度、视频尺寸、时长和声音配置。"),
-    defineTool("get_generation_task", "读取指定媒体节点的真实生成任务状态。", { nodeId: STRING }, ["nodeId"]),
-    defineTool(
-        "set_agent_state",
-        "保存当前创作阶段、已确认方案和正式参考，供刷新后继续。",
-        {
-            phase: { type: "string", enum: PHASES },
-            brief: STRING,
-            targetDurationSeconds: { type: "number", minimum: 1 },
-            approvedPlan: STRING,
-            approvedNodeIds: STRING_ARRAY,
-            referenceNodeIds: STRING_ARRAY,
-        },
-        ["phase"],
-    ),
-    defineTool(
-        "create_primary_script_node",
-        "仅用于新创作流程首次创建正式主剧本或总制作稿，固定使用主剧本节点尺寸。",
-        { title: STRING, content: STRING, sourceNodeIds: STRING_ARRAY, projectTitle: STRING },
-        ["title", "content", "projectTitle"],
-    ),
-    defineTool(
-        "create_text_node",
-        "创建镜头、角色、产品、场景、声音说明和其他普通文本节点；不得用于首次正式主剧本。",
-        { title: STRING, content: STRING, sourceNodeIds: STRING_ARRAY },
-        ["title", "content"],
-    ),
-    defineTool("update_text_node", "更新现有文本节点的标题或正文。", { nodeId: STRING, title: STRING, content: STRING }, ["nodeId"]),
-    defineTool("update_node", "只更新现有节点标题；不允许任意字段覆盖。", { nodeId: STRING, title: STRING }, ["nodeId", "title"]),
-    defineTool("delete_node", "使用画布现有删除链路删除节点及关联连线。", { nodeId: STRING }, ["nodeId"]),
-    defineTool("create_connection", "在两个真实节点之间创建来源连线。", { fromNodeId: STRING, toNodeId: STRING }, ["fromNodeId", "toNodeId"]),
-    defineTool("delete_connection", "删除指定真实连线。", { connectionId: STRING }, ["connectionId"]),
-    defineTool("create_group", "把两个或更多节点放进本项目 group 节点。", { title: STRING, nodeIds: STRING_ARRAY }, ["nodeIds"]),
-    defineTool("arrange_nodes", "整理指定节点；不传 nodeIds 时整理当前画布顶层节点。", { nodeIds: STRING_ARRAY }),
-    defineTool(
-        "generate_image",
-        "创建图片节点和来源连线，并按 Agent 自动生成设置决定是否提交现有图片任务链路。sourceNodeIds 只放真实直接来源，独立生成必须传空数组；其中图片按数组顺序编号为图片1、图片2。",
-        {
-            prompt: STRING,
-            title: STRING,
-            sourceNodeIds: STRING_ARRAY,
-            size: STRING,
-            count: { type: "integer", minimum: 1, maximum: 15 },
-        },
-        ["prompt", "sourceNodeIds"],
-    ),
-    defineTool(
-        "edit_image",
-        "创建图片编辑节点和来源连线，并按 Agent 自动生成设置决定是否提交现有图片编辑链路；必须提供至少一个真实图片来源节点，图片按 sourceNodeIds 顺序编号。",
-        { prompt: STRING, title: STRING, sourceNodeIds: STRING_ARRAY, size: STRING, count: { type: "integer", minimum: 1, maximum: 15 } },
-        ["prompt", "sourceNodeIds"],
-    ),
-    defineTool(
-        "generate_video",
-        "创建视频节点和来源连线，并按 Agent 自动生成设置决定是否提交现有视频任务链路。sourceNodeIds 只放真实直接来源，独立生成必须传空数组；其中图片、视频、音频分别按各自顺序编号。",
-        {
-            prompt: { type: "string", description: "完整视频提示词，可包含多个内部镜头。有已确认定稿且用户未要求修改时，直接完整填入定稿，不得摘要、删减或另写一版；保留镜头顺序、时间区间、对白/旁白全文和资产引用说明。各镜头时长之和须等于本次视频总时长；不能将各镜统一改成默认 videoSeconds，也不因有分镜就强制拆成多个生成任务。" },
-            model: { type: "string", description: "当前视频模型名称，仅用于标注；实际使用前端配置的模型，不覆盖配置。" },
-            title: STRING,
-            sourceNodeIds: STRING_ARRAY,
-            size: STRING,
-            seconds: { type: "integer", minimum: -1, maximum: 30, description: "本次视频任务的总时长（秒），不是每个内部镜头的时长。按 videoDuration 的合法范围或离散值填写已确认时长；仅省略时使用当前 videoSeconds 默认值，不得把默认值当成上限。-1 仅用于支持智能时长的模型。" },
-            generateAudio: { type: "boolean", description: "仅在用户明确要求本次启用视频音频或将整个视频静音时传入。其余情况省略，沿用全局视频音频设置。无背景音乐和无字幕要求写入 prompt。" },
-        },
-        ["prompt", "sourceNodeIds"],
-    ),
-    defineTool(
-        "generate_audio",
-        "创建音频节点和来源连线，并按 Agent 自动生成设置决定是否提交现有音频任务链路。prompt 是实际朗读文本，instructions 是音色/演绎说明；sourceNodeIds 只放真实直接来源，独立生成必须传空数组。",
-        { prompt: STRING, title: STRING, sourceNodeIds: STRING_ARRAY, voice: STRING, instructions: STRING },
-        ["prompt", "sourceNodeIds"],
-    ),
-    defineTool("get_media_task_status", "读取图片、视频或音频节点的生成状态。", { nodeId: STRING }, ["nodeId"]),
-];
+const CODEX_EXCLUDED_TOOLS = new Set(["read_skill_file", "analyze_video", "memory_update", "memory_search", "agent_profile_read"]);
+export const CANVAS_AGENT_SKILL_FILE_TOOL = toolSchema("read_skill_file");
+export const CANVAS_AGENT_TOOLS: CanvasAgentToolDefinition[] = GENERATED_TOOL_SCHEMAS.filter((tool) => !CODEX_EXCLUDED_TOOLS.has(tool.function.name));
 
 export function normalizeCanvasAgentAction(name: unknown, args: unknown, id = nanoid()): CanvasAgentAction {
     if (typeof name !== "string" || !ACTION_NAME_SET.has(name)) throw new Error("模型返回了不允许的工具");
-    if (name === "present_choices") {
-        const items = isRecord(args) && Array.isArray(args.questions) ? args.questions : [];
-        const questions = items.flatMap((item) => {
-            if (!isRecord(item) || typeof item.question !== "string" || !Array.isArray(item.options)) return [];
-            const question = item.question.trim();
-            const options = [...new Set<string>(item.options.map((option: unknown) => typeof option === "string" ? option.trim() : "").filter(Boolean))];
-            return question && options.length >= 2 ? [{ question, options }] : [];
-        });
-        return { id, name, arguments: { questions } };
+    if (isRecord(args) && ((name === "present_choices" && Array.isArray(args.fields)) || (name === "set_agent_state" && Array.isArray(args.steps)))) {
+        if (name === "present_choices") {
+            const fields = args.fields;
+            if (!Array.isArray(fields) || !fields.length || fields.length > 16) throw new Error("present_choices.fields 需要 1 到 16 个字段");
+            if (typeof args.workVersion !== "number" || !Number.isSafeInteger(args.workVersion) || args.workVersion < 0) throw new Error("present_choices.workVersion 必须是非负整数");
+            return { id, name, arguments: { fields, workVersion: args.workVersion } };
+        }
+        return { id, name, arguments: { phase: args.phase, steps: args.steps, workVersion: args.workVersion } };
     }
+    if (name === "present_choices") throw new Error("present_choices 必须提供 fields 和 workVersion");
     if (args !== undefined && !isRecord(args)) throw new Error(name + " 的 arguments 必须是对象");
     const input = isRecord(args) ? args : {};
     const definition = canvasAgentToolDefinition(name);
@@ -164,6 +49,40 @@ export function normalizeCanvasAgentAction(name: unknown, args: unknown, id = na
         case "get_selected_nodes":
         case "get_generation_config":
             break;
+        case "list_models": {
+            const mode = requiredString(input.mode, "mode");
+            if (!["image", "video", "audio"].includes(mode)) throw new Error("mode 必须是 image/video/audio");
+            normalized = {
+                mode,
+                ...(optionalString(input.query) ? { query: optionalString(input.query) } : {}),
+                ...(optionalString(input.videoOperation) ? { videoOperation: optionalString(input.videoOperation) } : {}),
+                ...(input.referenceNodeIds !== undefined ? { referenceNodeIds: stringArray(input.referenceNodeIds) } : {}),
+            };
+            break;
+        }
+        case "preflight_media": {
+            const mode = requiredString(input.mode, "mode");
+            if (!["image", "video", "audio"].includes(mode)) throw new Error("mode 必须是 image/video/audio");
+            const selection = normalizedModelSelection(input);
+            const sourceNodeIds = optionalStringArray(input.sourceNodeIds, "sourceNodeIds");
+            const count = boundedInteger(input.count, 1, 15);
+            const seconds = boundedInteger(input.seconds, -1, 30);
+            if (input.generateAudio !== undefined && typeof input.generateAudio !== "boolean") throw new Error("generateAudio 必须是布尔值");
+            normalized = {
+                mode,
+                ...selection,
+                ...(optionalString(input.prompt) ? { prompt: optionalString(input.prompt) } : {}),
+                ...(optionalString(input.title) ? { title: optionalString(input.title) } : {}),
+                ...(sourceNodeIds ? { sourceNodeIds } : {}),
+                ...(optionalString(input.size) ? { size: optionalString(input.size) } : {}),
+                ...(count !== undefined ? { count } : {}),
+                ...(seconds !== undefined ? { seconds } : {}),
+                ...(typeof input.generateAudio === "boolean" ? { generateAudio: input.generateAudio } : {}),
+                ...(optionalString(input.voice) ? { voice: optionalString(input.voice) } : {}),
+                ...(optionalString(input.instructions) ? { instructions: optionalString(input.instructions) } : {}),
+            };
+            break;
+        }
         case "query_canvas_nodes": {
             const nodeType = optionalString(input.type);
             if (nodeType && !NODE_TYPES.includes(nodeType)) throw new Error("无效的节点类型");
@@ -244,6 +163,7 @@ export function normalizeCanvasAgentAction(name: unknown, args: unknown, id = na
             const phase = requiredString(input.phase, "phase") as CanvasAgentPhase;
             if (!PHASES.includes(phase)) throw new Error("无效的 Agent 创作阶段");
             const targetDurationSeconds = positiveNumber(input.targetDurationSeconds);
+            const workVersion = typeof input.workVersion === "number" && Number.isSafeInteger(input.workVersion) && input.workVersion >= 0 ? input.workVersion : undefined;
             normalized = {
                 phase,
                 ...(optionalString(input.brief) ? { brief: optionalString(input.brief) } : {}),
@@ -251,6 +171,7 @@ export function normalizeCanvasAgentAction(name: unknown, args: unknown, id = na
                 ...(optionalString(input.approvedPlan) ? { approvedPlan: optionalString(input.approvedPlan) } : {}),
                 ...(input.approvedNodeIds !== undefined ? { approvedNodeIds: stringArray(input.approvedNodeIds) } : {}),
                 ...(input.referenceNodeIds !== undefined ? { referenceNodeIds: stringArray(input.referenceNodeIds) } : {}),
+                ...(workVersion !== undefined ? { workVersion } : {}),
             };
             break;
         }
@@ -263,43 +184,41 @@ export function normalizeCanvasAgentAction(name: unknown, args: unknown, id = na
         case "arrange_nodes":
             normalized = { nodeIds: stringArray(input.nodeIds) };
             break;
+        case "apply_canvas_batch": {
+            const actions = Array.isArray(input.actions) ? input.actions : [];
+            if (!actions.length || actions.length > 12) throw new Error("apply_canvas_batch 需要 1 到 12 个动作");
+            normalized = {
+                actions: actions.map((raw) => {
+                    if (!isRecord(raw) || typeof raw.tool !== "string" || !isRecord(raw.arguments)) throw new Error("apply_canvas_batch 动作格式无效");
+                    return {
+                        tool: raw.tool,
+                        arguments: raw.arguments,
+                        ...(optionalString(raw.ref) ? { ref: optionalString(raw.ref) } : {}),
+                    };
+                }),
+            };
+            break;
+        }
         case "generate_image":
-        case "edit_image": {
-            const sourceNodeIds = optionalStringArray(input.sourceNodeIds, "sourceNodeIds");
-            normalized = {
-                prompt: requiredString(input.prompt, "prompt"),
-                ...(sourceNodeIds ? { sourceNodeIds } : {}),
-                ...(optionalString(input.title) ? { title: optionalString(input.title) } : {}),
-                ...(optionalString(input.size) ? { size: optionalString(input.size) } : {}),
-                ...(boundedInteger(input.count, 1, 15) ? { count: boundedInteger(input.count, 1, 15) } : {}),
-            };
-            if (actionName === "edit_image" && sourceNodeIds && !sourceNodeIds.length) throw new Error("edit_image 缺少图片来源节点");
-            break;
-        }
-        case "generate_video": {
-            const sourceNodeIds = optionalStringArray(input.sourceNodeIds, "sourceNodeIds");
-            const seconds = boundedInteger(input.seconds, -1, 30);
-            if (input.model !== undefined) optionalString(input.model);
-            if (input.generateAudio !== undefined && typeof input.generateAudio !== "boolean") throw new Error("generateAudio 必须是布尔值");
-            normalized = {
-                prompt: requiredString(input.prompt, "prompt"),
-                ...(sourceNodeIds ? { sourceNodeIds } : {}),
-                ...(optionalString(input.title) ? { title: optionalString(input.title) } : {}),
-                ...(optionalString(input.size) ? { size: optionalString(input.size) } : {}),
-                ...(seconds !== undefined ? { seconds } : {}),
-                ...(typeof input.generateAudio === "boolean" ? { generateAudio: input.generateAudio } : {}),
-            };
-            break;
-        }
+        case "edit_image":
+        case "generate_video":
         case "generate_audio": {
-            const sourceNodeIds = optionalStringArray(input.sourceNodeIds, "sourceNodeIds");
-            normalized = {
-                prompt: requiredString(input.prompt, "prompt"),
-                ...(sourceNodeIds ? { sourceNodeIds } : {}),
-                ...(optionalString(input.title) ? { title: optionalString(input.title) } : {}),
-                ...(optionalString(input.voice) ? { voice: optionalString(input.voice) } : {}),
-                ...(optionalString(input.instructions) ? { instructions: optionalString(input.instructions) } : {}),
-            };
+            // 所有媒体工具使用生成的属性定义校验和投影，禁止单独枚举字段导致 nodeId 等被吞掉。
+            normalizedModelSelection(input);
+            for (const [key,value] of Object.entries(input)) {
+                const spec = properties[key] as {type:string;minimum?:number;maximum?:number;maxItems?:number};
+                if (spec.type === "array") {
+                    const ids = optionalStringArray(value,key);
+                    if (!ids || ids.length > (spec.maxItems ?? Infinity)) throw new Error(`${key} 无效`);
+                    normalized[key] = ids;
+                } else if(spec.type === "integer") {
+                    if (typeof value !== "number" || !Number.isSafeInteger(value) || value < (spec.minimum ?? -Infinity) || value > (spec.maximum ?? Infinity)) throw new Error(`${key} 超出允许范围`);
+                    normalized[key] = value;
+                } else if(spec.type === "boolean" && typeof value === "boolean") normalized[key]=value;
+                else if(spec.type === "string") normalized[key]=requiredString(value,key);
+                else throw new Error(`${key} 类型无效`);
+            }
+            if (actionName === "edit_image" && !(normalized.sourceNodeIds as string[])?.length) throw new Error("edit_image 缺少图片来源节点");
             break;
         }
     }
@@ -307,109 +226,29 @@ export function normalizeCanvasAgentAction(name: unknown, args: unknown, id = na
     return { id, name: actionName, arguments: normalized };
 }
 
-export async function parseCanvasAgentJson(content: string, { allowRepair = false }: { allowRepair?: boolean } = {}): Promise<ParsedCanvasAgentJson> {
-    const json = extractJsonObject(content);
-    let actionPayload = /[{,]\s*["']?actions["']?\s*:/.test(content);
-    if (!json && !actionPayload) return { parsed: false, actions: [], reply: content.trim() };
-    try {
-        let payload: unknown;
-        try {
-            payload = JSON.parse(json);
-        } catch {
-            if (!allowRepair) throw new Error("工具 JSON 不是合法 JSON");
-            const repairSource = json || stripJsonFence(content);
-            const sourceStructure = inspectJsonStructure(repairSource);
-            if (!sourceStructure.complete) throw new Error("JSON 输出被截断，本批操作未执行");
-            const { jsonrepair } = await import("jsonrepair");
-            const repaired = jsonrepair(repairSource);
-            if (inspectJsonStructure(repaired).tokens !== sourceStructure.tokens) throw new Error("JSON 修复改变了操作结构，本批操作未执行");
-            payload = JSON.parse(repaired);
-        }
-        if (!isRecord(payload) || !Object.prototype.hasOwnProperty.call(payload, "actions")) return { parsed: false, actions: [], reply: content.trim() };
-        actionPayload = true;
-        if (!Array.isArray(payload.actions)) throw new Error("actions 必须是数组");
-        let hasChoiceCall = false;
-        const batch = payload.actions.filter((item) => {
-            if (!isRecord(item) || (item.tool || item.name) !== "present_choices") return true;
-            if (hasChoiceCall) return false;
-            hasChoiceCall = true;
-            return true;
-        });
-        const canvasActionCount = batch.length - (hasChoiceCall ? 1 : 0);
-        if (canvasActionCount > 12) throw new Error("单次最多执行 12 个画布操作，请拆分调用");
-        const outerKeys = Object.keys(payload).filter((key) => key !== "actions" && key !== "reply");
-        if (outerKeys.length) throw new Error("JSON 外层不支持字段：" + outerKeys.join("、") + "；工具参数必须放在对应 action 的 arguments 中");
-        const actions = batch.map((item) => {
-            if (!isRecord(item)) throw new Error("actions 中的每项必须是工具调用对象");
-            const name = item.tool || item.name;
-            const misplacedKeys = Object.keys(item).filter((key) => !["id", "tool", "name", "arguments"].includes(key));
-            let args = item.arguments;
-            if (misplacedKeys.length && name !== "present_choices") {
-                if (typeof name !== "string" || !ACTION_NAME_SET.has(name)) throw new Error("模型返回了不允许的工具");
-                if (args !== undefined && !isRecord(args)) throw new Error(name + " 的 arguments 必须是对象");
-                const supported = canvasAgentToolDefinition(name).function.parameters.properties;
-                const unsupported = misplacedKeys.filter((key) => !Object.prototype.hasOwnProperty.call(supported, key));
-                if (unsupported.length) throw new Error(name + " 不支持参数：" + unsupported.join("、"));
-                const normalizedArgs = { ...(isRecord(args) ? args : {}) };
-                const conflicts = misplacedKeys.filter((key) => Object.prototype.hasOwnProperty.call(normalizedArgs, key));
-                if (conflicts.length) throw new Error(conflicts.join("、") + " 同时出现在 arguments 内外层");
-                misplacedKeys.forEach((key) => { normalizedArgs[key] = item[key]; });
-                args = normalizedArgs;
-            }
-            return normalizeCanvasAgentAction(name, args, typeof item.id === "string" && item.id ? item.id : nanoid());
-        });
-        return { parsed: true, actions, reply: typeof payload.reply === "string" ? payload.reply.trim() : "" };
-    } catch (error) {
-        if (actionPayload) return { parsed: false, actions: [], reply: "", error: error instanceof Error ? error.message : "工具 JSON 格式错误" };
-        return { parsed: false, actions: [], reply: content.trim() };
-    }
+function normalizedModelSelection(input: Record<string, unknown>) {
+    const logicalModelId = optionalString(input.logicalModelId);
+    const channelId = optionalString(input.channelId);
+    const modelKey = optionalString(input.modelKey);
+    if (logicalModelId && (channelId || modelKey)) throw new Error("logicalModelId 与 channelId/modelKey 不能同时提供");
+    if ((channelId && !modelKey) || (!channelId && modelKey)) throw new Error("channelId 与 modelKey 必须同时提供");
+    return {
+        ...(logicalModelId ? { logicalModelId } : {}),
+        ...(channelId && modelKey ? { channelId, modelKey } : {}),
+    };
 }
 
 function canvasAgentToolDefinition(name: string) {
-    if (name === "analyze_video") return CANVAS_AGENT_VIDEO_TOOL;
-    return name === "read_skill_file" ? CANVAS_AGENT_SKILL_FILE_TOOL : CANVAS_AGENT_TOOLS.find((tool) => tool.function.name === name)!;
+    return toolSchema(name);
 }
 
 export function canvasAgentActionLabel(action: CanvasAgentAction) {
-    const labels: Record<CanvasAgentActionName, string> = {
-        present_choices: "正在准备选项",
-        get_canvas_summary: "正在读取画布",
-        get_selected_nodes: "正在读取选中节点",
-        query_canvas_nodes: "正在查找画布节点",
-        get_node: "正在读取节点",
-        get_upstream_nodes: "正在读取上游节点",
-        get_downstream_nodes: "正在读取下游节点",
-        get_connected_nodes: "正在读取关联节点",
-        get_generation_config: "正在读取生成配置",
-        get_generation_task: "正在读取任务状态",
-        read_skill_file: "正在读取 Skill 文件",
-        set_agent_state: "正在保存创作进度",
-        create_primary_script_node: "正在创建主剧本节点",
-        create_text_node: "正在创建文本节点",
-        update_text_node: "正在更新文本节点",
-        update_node: "正在更新节点",
-        delete_node: "正在删除节点",
-        create_connection: "正在创建连线",
-        delete_connection: "正在删除连线",
-        create_group: "正在创建分组",
-        arrange_nodes: "正在整理画布",
-        generate_image: "正在创建图片节点",
-        edit_image: "正在创建图片编辑节点",
-        generate_video: "正在创建视频节点",
-        generate_audio: "正在创建音频节点",
-        get_media_task_status: "正在读取媒体任务",
-        analyze_video: "正在分析视频画面",
-    };
-    return labels[action.name];
+    return canvasAgentToolPresentation(action.name).runningLabel;
 }
 
 export function isCanvasAgentMediaAction(action: CanvasAgentAction) {
     return action.name === "generate_image" || action.name === "edit_image" || action.name === "generate_video" || action.name === "generate_audio";
 }
 
-export function userLikelyRequestedCanvasAction(text: string) {
-    return /(?:创建|新增|插入|修改|更新|删除|连接|连线|分组|整理|生成|生图|执行|拆成|拆分|放到画布|开始做|(?:做|制作|添加|补充|移除|去掉).{0,8}(?:视频|音频|配音|旁白))/i.test(text);
-}
-
-import { boundedInteger, extractJsonObject, inspectJsonStructure, isRecord, optionalString, optionalStringArray, positiveNumber, requiredString, stringArray, stripJsonFence } from "./canvas-agent-action-values";
+import { boundedInteger, isRecord, optionalString, optionalStringArray, positiveNumber, requiredString, stringArray } from "./canvas-agent-action-values";
 

@@ -1,5 +1,3 @@
-"use client";
-
 import { useMemo } from "react";
 import { App } from "antd";
 import { useNavigate } from "react-router";
@@ -31,15 +29,17 @@ function useCanvasSharedState(agentConfig: CanvasDocumentStore["agentConfig"]) {
     const theme = canvasThemes[colorTheme];
     const resolvedAgentConfig = useMemo<CanvasAgentConfig>(
         () => {
-            const defaults = { textApiMode: "chat" as const, autoGenerateMedia: false };
-            return agentConfig ? { ...defaults, ...agentConfig } : {
-                textApiMode: "chat",
-                autoGenerateMedia: false,
+            const defaults = {
                 imageQuality: effectiveConfig.quality,
                 imageSize: effectiveConfig.size,
                 vquality: effectiveConfig.vquality,
                 videoSize: effectiveConfig.videoSize,
+                maxCredits: 200,
+                maxSteps: 0,
+                maxGenerationTasks: 0,
+                maxVideoSeconds: 0,
             };
+            return agentConfig ? { ...defaults, ...agentConfig } : defaults;
         },
         [agentConfig, effectiveConfig.quality, effectiveConfig.size, effectiveConfig.videoSize, effectiveConfig.vquality],
     );
@@ -72,7 +72,7 @@ export function useCanvasPageState(projectId: string) {
     const document = useCanvasDocumentStore(projectId);
     const ui = useCanvasUiStore();
     const dialogs = useCanvasDialogStore();
-    const generation = useCanvasGenerationStore(document.nodes);
+    const generation = useCanvasGenerationStore(projectId);
     const shared = useCanvasSharedState(document.agentConfig);
     return { projectId, ...document, ...ui, ...dialogs, ...generation, ...shared } as const;
 }

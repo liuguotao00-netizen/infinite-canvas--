@@ -2,8 +2,8 @@ import { nanoid } from "nanoid";
 import type { AiConfig } from "@/shared/lib/model-config-pure";
 import { imageTaskMediaURLs, type CanvasImageTask } from "@/shared/api/image";
 import { ensureImagePreview, resolveImageUrl } from "@/shared/media/image-storage";
-import { workbenchLogPollableStatus, workbenchLogRuntimeStatus } from "@/shared/generation-runtime";
-import { formatLogTime } from "@/shared/lib/workbench-shared";
+import { workbenchLogPollableStatus, workbenchLogRuntimeStatus } from "@/shared/lib/generation-task-status";
+import { formatLogTime } from "@/features/workbench/lib/workbench-shared";
 import {
     generationTaskChannelId,
     projectGenerationLogStatus,

@@ -1,12 +1,4 @@
-export type ImageResolutionTier = string;
-
-export type ImageResolutionOption = {
-    size: string;
-    tier: ImageResolutionTier;
-    ratio: string;
-    width: number;
-    height: number;
-};
+import type { ImageResolutionOption, ImageResolutionTier } from "@/shared/types/image-capability";
 
 
 

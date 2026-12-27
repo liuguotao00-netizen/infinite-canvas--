@@ -1,4 +1,3 @@
-"use client";
 import PQueue from "p-queue";
 import { currentAccountId } from "@/shared/auth/session-snapshot";
 
@@ -42,7 +41,16 @@ async function uploadLocalStorageKey(storageKey: string): Promise<{ storageKey: 
     return { storageKey: uploaded.storageKey, url: uploaded.url };
 }
 
-export async function ensureRemoteResourceReferences<T>(payload: T, onUploaded?: (localKey: string, remote: { storageKey: string; url: string }) => void): Promise<T> {
+export class CanvasMediaReferencePendingError extends Error {
+    readonly keys: string[];
+    constructor(keys: string[]) {
+        super("素材尚未完成上传，相关画布请求已阻断等待重试");
+        this.name = "CanvasMediaReferencePendingError";
+        this.keys = keys;
+    }
+}
+
+export async function ensureRemoteResourceReferences<T>(payload: T, onUploaded?: (localKey: string, remote: { storageKey: string; url: string }) => void, options: { strict?: boolean } = {}): Promise<T> {
     const keys = [...collectLocalMediaKeys(payload)];
     if (!keys.length) return payload;
     const replacements = new Map<string, { storageKey: string; url: string }>();
@@ -54,13 +62,16 @@ export async function ensureRemoteResourceReferences<T>(payload: T, onUploaded?:
                 onUploaded?.(key, remote);
             }
         } catch (error) {
-            
             if (isPermanentUploadError(error)) throw error;
             schedulePendingMediaRetry();
         }
     }
-    if (!replacements.size) return payload;
-    return rewriteStorageKeys(payload, replacements) as T;
+    const next = replacements.size ? (rewriteStorageKeys(payload, replacements) as T) : payload;
+    if (options.strict) {
+        const residual = [...collectLocalMediaKeys(next)];
+        if (residual.length) throw new CanvasMediaReferencePendingError(residual);
+    }
+    return next;
 }
 
 function rewriteStorageKeys(value: unknown, replacements: Map<string, { storageKey: string; url: string }>): unknown {
@@ -78,7 +89,7 @@ function rewriteStorageKeys(value: unknown, replacements: Map<string, { storageK
         const resourceId = resourceIdFromStorageKey(remote.storageKey);
         const url = resourceId ? resourceFileUrl(resourceId) : remote.url;
         next.storageKey = remote.storageKey;
-        for (const field of ["url", "dataUrl", "content", "coverUrl"]) {
+        for (const field of ["url", "dataUrl", "content", "previewContent", "coverUrl"]) {
             if (typeof record[field] === "string") next[field] = url;
         }
     } else if (typeof record.storageKey === "string") {
@@ -86,7 +97,7 @@ function rewriteStorageKeys(value: unknown, replacements: Map<string, { storageK
         const resourceId = resourceIdFromStorageKey(record.storageKey);
         if (resourceId) {
             const url = resourceFileUrl(resourceId);
-            for (const field of ["url", "dataUrl", "content", "coverUrl"]) {
+            for (const field of ["url", "dataUrl", "content", "previewContent", "coverUrl"]) {
                 const current = record[field];
                 if (typeof current === "string" && (current.startsWith("blob:") || !current.trim())) next[field] = url;
             }

@@ -1,4 +1,4 @@
-import { workbenchLogRuntimeStatus } from "@/shared/generation-runtime";
+import { workbenchLogRuntimeStatus } from "@/shared/lib/generation-task-status";
 import { dedupeGenerationEntries, uniqueIdentityKeys } from "@/shared/lib/generation-history-core";
 import { imageTaskMediaURLs, type CanvasImageTask } from "@/shared/api/image";
 import type { ReferenceImage } from "@/shared/types/image";

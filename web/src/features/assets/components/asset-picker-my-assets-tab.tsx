@@ -1,5 +1,3 @@
-"use client";
-
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { App, Button, Empty, Input, Modal, Pagination, Spin, Tag } from "antd";
@@ -17,7 +15,7 @@ import { getProxyUrl, uploadImage } from "@/shared/media/image-storage";
 import { flushAssetStorePersistence, useAssetStore, type Asset, type ImageAsset } from "@/features/asset-state";
 import { useUserStore } from "@/shared/stores/use-user-store";
 import type { InsertAssetPayload } from "@/shared/types/canvas";
-import { AssetFilters, PAGE_SIZE, PickerCard, kindOptions } from "./asset-picker-parts";
+import { AssetFilters, handlePickerGridKeyDown, PAGE_SIZE, PickerCard, kindOptions } from "./asset-picker-parts";
 
 export function MyAssetsTab({ onInsert }: { onInsert: (payload: InsertAssetPayload) => void }) {
     const { message } = App.useApp();
@@ -274,6 +272,7 @@ export function MyAssetsTab({ onInsert }: { onInsert: (payload: InsertAssetPaylo
                     size="small"
                     prefix={<Search className="size-3.5 text-zinc-400" />}
                     placeholder="搜索素材"
+                    autoFocus
                     value={keyword}
                     allowClear
                     onChange={(e) => {
@@ -311,7 +310,7 @@ export function MyAssetsTab({ onInsert }: { onInsert: (payload: InsertAssetPaylo
                         </Button>
                     </div>
                     {pendingAssets.length ? (
-                        <div className="grid grid-cols-4 gap-3">
+                        <div className="grid grid-cols-4 gap-3" role="group" aria-label="待同步本地素材" onKeyDown={handlePickerGridKeyDown}>
                             {pendingAssets.map((asset) => (
                                 <PickerCard key={`pending-${asset.id}`} title={asset.title} kind={asset.kind} asset={asset} onClick={() => handleInsert(asset)} />
                             ))}
@@ -324,7 +323,7 @@ export function MyAssetsTab({ onInsert }: { onInsert: (payload: InsertAssetPaylo
                     <Spin />
                 </div>
             ) : visible.length ? (
-                <div className="grid grid-cols-4 gap-3">
+                <div className="grid grid-cols-4 gap-3" role="group" aria-label="我的素材" onKeyDown={handlePickerGridKeyDown}>
                     {visible.map((asset) => (
                         <PickerCard key={asset.id} title={asset.title} kind={asset.kind} asset={asset} onClick={() => handleInsert(asset)} />
                     ))}

@@ -1,5 +1,3 @@
-"use client";
-
 import { Typography } from "antd";
 import dayjs from "dayjs";
 
@@ -32,7 +30,7 @@ export function WalletHistoryRow({ entry }: Props) {
 
     const descriptionParts = billing
         ? [presentation?.detail, entry.model, entry.note].filter(Boolean)
-        : [entry.model, entry.scene, entry.note || entry.remark].filter(Boolean);
+        : [entry.model, entry.scene, entry.note].filter(Boolean);
     const amount = ledgerAmount(entry);
 
     return (

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { analyzeProject, describeNonInteractiveMode, updateBaseline, writeBaseline } from "./check-boundaries.mjs";
+import { analyzeProject } from "./check-boundaries.mjs";
 
 function createFixture(t, files) {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "mfn-boundaries-"));
@@ -14,12 +14,63 @@ function createFixture(t, files) {
         fs.writeFileSync(full, content);
     }
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-    return { srcRoot, baselinePath: path.join(root, "baseline.json") };
+    return { srcRoot };
 }
 
 function keysOf(result) {
     return new Set(result.violations.map((item) => item.key));
 }
+
+test("画布纯域禁止从相对路径、别名、重导出和异步入口反向访问宿主", (t) => {
+    const cases = {
+        "editor/document.ts": 'export { x } from "../workspace/hooks/use-x";',
+        "editor/history.ts": 'import("@/features/canvas/lib/../stores/session");',
+        "connection/policy.ts": 'import type { Drag } from "react";',
+        "interaction/coordinator.ts": 'import "zustand/vanilla";',
+        "viewport/geometry.ts": 'import "./browser";',
+        "media/domain/media.ts": 'import "../application/actions";',
+        "media/application/actions.ts": 'import("../adapters/browser");',
+        "generation/domain/config.ts": 'import "../../workspace/components/panel";',
+        "generation/application/retry.ts": 'require("../../../../shared/api/client");',
+    };
+    const fixture = createFixture(t, Object.fromEntries(Object.entries(cases).map(([key, value]) => [`features/canvas/${key}`, value])));
+    const bad = analyzeProject(fixture).violations.filter(({ kind }) => kind === "canvas-core-dependency");
+    assert.deepEqual(bad.map(({ rel }) => rel).sort(), Object.keys(cases).map((key) => `features/canvas/${key}`).sort());
+});
+
+test("画布纯域不能读 DOM、网络、帧时钟；shared 类型也不能反向引用 feature", (t) => {
+    const result = analyzeProject(createFixture(t, {
+        "features/canvas/viewport/geometry.ts": 'document.querySelector("main"); globalThis["fetch"]("/"); requestAnimationFrame(run); new WebSocket(url);',
+        "shared/types/media.ts": 'export type { Source } from "../../features/canvas/media/domain/media";',
+    }));
+    assert.deepEqual(result.violations.filter((v) => v.kind === "canvas-core-browser").map((v) => v.detail).sort(), ["WebSocket", "document", "fetch", "requestAnimationFrame"]);
+    assert.ok(result.violations.some((v) => v.kind === "shared-boundary"));
+});
+
+test("画布展示层禁用直接编解码、Worker、旧策略与重复镜头", (t) => {
+    const result = analyzeProject(createFixture(t, {
+        "features/canvas/components/dialog.tsx": 'import("@ffmpeg/ffmpeg"); new Worker(url); import "./decode?worker";',
+        "features/canvas/workspace/[id]/hooks/use-canvas-interactions.ts": 'function reasonFor() {} const getConnectionDropTarget = () => 1; new ViewportController();',
+        "features/canvas/workspace/[id]/hooks/use-canvas-history.ts": 'new CanvasEditor();',
+        "features/canvas/workspace/components/panel.ts": 'import "mediabunny"; import "./canvas-node-prompt-config"; useCanvasViewportTransition(); function buildNodeConfig() {}',
+    }));
+    for (const [kind, count] of Object.entries({ "canvas-ui-adapter": 3, "canvas-duplicate-implementation": 4, "canvas-removed-path": 2, "canvas-session-owner": 2 })) {
+        assert.equal(result.violations.filter((v) => v.kind === kind).length, count, kind);
+    }
+});
+
+test("允许文档端口、泛型产物、浏览器适配器、组合根及普通组件同名属性", (t) => {
+    const result = analyzeProject(createFixture(t, {
+        "features/canvas/editor/document.ts": 'export default function apply(document: Port) { document.commit(document.read()); }',
+        "features/canvas/media/application/actions.ts": 'export default class Actions<Image, Audio> { convert(input: Image): Audio { return input as unknown as Audio; } }',
+        "features/canvas/media/adapters/ffmpeg.ts": 'import "@ffmpeg/ffmpeg"; export default function run() { return new Worker(url); }',
+        "features/canvas/viewport/browser.ts": 'export default function tick(cb: FrameRequestCallback) { window.requestAnimationFrame(cb); }',
+        "features/canvas/rendering/browser/live.ts": 'export default function mount() { return document.querySelector("main"); }',
+        "features/canvas/workspace/[id]/hooks/use-canvas-editor.ts": 'import "../../../media/adapters/browser"; export default function boot() { return new CanvasEditor(); }',
+        "features/canvas/workspace/components/panel.ts": 'export default function panel() { const label = "buildNodeConfig"; tools.reasonFor(); const type = Kind.Audio; return [label, type]; }',
+    }));
+    assert.deepEqual(result.errors, []);
+});
 
 test("excludes AppleDouble sidecar files and ignored directories", (t) => {
     const { srcRoot, baselinePath } = createFixture(t, {
@@ -106,42 +157,26 @@ test("enforces feature public entry, feature isolation and shared boundaries", (
     assert.ok(keys.has("shared-boundary|shared/bad.ts|@/app/page:forbidden"));
 });
 
-test("enforces 1200 line limit with generated/test exemptions and shrink-only baseline", (t) => {
-    const lines = (count) => Array.from({ length: count }, (_, i) => `// line ${i}`).join("\n");
-    const { srcRoot, baselinePath } = createFixture(t, {
+test("enforces strict 1200 line limit with generated/test exemptions and zero baseline tolerance", (t) => {
+    const lines = (count) => [...Array.from({ length: count - 1 }, (_, i) => `// line ${i}`), "export default 1;"].join("\n");
+    const { srcRoot } = createFixture(t, {
         "lib/big.ts": lines(1210),
         "lib/ok.ts": lines(1199),
         "lib/generated.generated.ts": lines(1500),
         "lib/generated.test.ts": lines(1500),
     });
-    let result = analyzeProject({ srcRoot, baselinePath });
+    const result = analyzeProject({ srcRoot });
     assert.ok(result.errors.some((err) => err.includes("lib/big.ts") && err.includes("超过阈值")));
+    assert.ok(!result.errors.some((err) => err.includes("lib/ok.ts")));
     assert.ok(!result.errors.some((err) => err.includes("generated")));
-
-    writeBaseline(baselinePath, {
-        version: 1,
-        violations: {},
-        largeFiles: { "lib/big.ts": 1210 },
-    });
-    result = analyzeProject({ srcRoot, baselinePath });
-    assert.ok(!result.errors.some((err) => err.includes("lib/big.ts")));
-
-    fs.writeFileSync(path.join(srcRoot, "lib/big.ts"), lines(1212));
-    result = analyzeProject({ srcRoot, baselinePath });
-    assert.ok(result.errors.some((err) => err.includes("基线允许上限 1210")));
 });
 
-test("baseline allows existing violation counts but rejects any new violation", (t) => {
-    const { srcRoot, baselinePath } = createFixture(t, {
-        "lib/a.ts": 'import axios from "axios";\nexport const a = axios;\n',
+test("rejects any violation with zero tolerance (no baseline exemptions)", (t) => {
+    const { srcRoot } = createFixture(t, {
+        "lib/a.ts": 'import axios from "axios";\nimport localforage from "localforage";\nexport const a = [axios, localforage];\n',
     });
-    let initial = analyzeProject({ srcRoot, baselinePath });
-    writeBaseline(baselinePath, initial.currentBaseline);
-    let result = analyzeProject({ srcRoot, baselinePath });
-    assert.deepEqual(result.errors, []);
-
-    fs.writeFileSync(path.join(srcRoot, "lib/a.ts"), 'import axios from "axios";\nimport localforage from "localforage";\nexport const a = [axios, localforage];\n');
-    result = analyzeProject({ srcRoot, baselinePath });
+    const result = analyzeProject({ srcRoot });
+    assert.ok(result.errors.some((err) => err.includes("no-axios")));
     assert.ok(result.errors.some((err) => err.includes("legacy-storage")));
 });
 
@@ -275,89 +310,246 @@ test("detects arbitrary promise tail chains and nested Map Promise queues", (t) 
     assert.ok(counts.has("no-custom-runtime|lib/tail.ts|promise-map-queue"));
 });
 
-test("--update-baseline refuses to add new violation or large-file baseline entries or grow counts", (t) => {
-    const lines = (count) => Array.from({ length: count }, (_, i) => `// line ${i}`).join("\n");
+
+
+test("enforces terminal architecture layering and hard-cut legacy bans", (t) => {
     const { srcRoot, baselinePath } = createFixture(t, {
-        "lib/a.ts": 'import axios from "axios";\nimport axios2 from "axios";\nconsole.log(axios, axios2);\n',
-        "lib/big.ts": lines(1250),
+        "features/canvas/lib/bad-domain.ts": [
+            'import { useState } from "react";',
+            'import { useCanvasStore } from "@/features/canvas";',
+            'import { apiGet } from "@/shared/api/client";',
+            "export const bad = [useState, useCanvasStore, apiGet];",
+        ].join("\n"),
+        "features/canvas/lib/ok-domain.ts": [
+            'import type { CanvasProject } from "@/shared/types/canvas";',
+            'import type { CanvasOperation } from "@/shared/api/user-data";',
+            "export const ok = (project: CanvasProject, operation: CanvasOperation) => [project, operation];",
+        ].join("\n"),
+        "features/canvas/services/bad-app.ts": [
+            'import { useAssetStore } from "@/features/asset-state";',
+            'import { getClientRuntime } from "@/shared/runtime-bridge";',
+            "export const bad = [useAssetStore, getClientRuntime];",
+        ].join("\n"),
+        "features/canvas/services/canvas-media-assets.ts": [
+            'import { saveRemoteUserDataNow } from "@/shared/runtime-bridge";',
+            'import { canvasEditLeases } from "./canvas-edit-leases";',
+            "export const bad = [saveRemoteUserDataNow, canvasEditLeases];",
+        ].join("\n"),
+        "features/canvas/services/user-data-sync.ts": [
+            'const parsed = JSON.parse("{}");',
+            "export const compat = parsed.version === 1;",
+        ].join("\n"),
+        "features/canvas/services/sync/second-queue.ts": 'const queue = new PQueue({ concurrency: 1 });\nexport const q = queue;\n',
+        "features/canvas/workspace/components/canvas-collaboration-layer.tsx": [
+            'import { useCanvasStore } from "@/features/canvas/stores/use-canvas-store";',
+            'import { writeCanvasStorageDocument } from "@/shared/lib/indexed-db-storage";',
+            "export const bad = [useCanvasStore, writeCanvasStorageDocument];",
+        ].join("\n"),
+        "features/canvas/workspace/[id]/hooks/use-canvas-project-restore.ts": 'import { canvasEditLeases } from "@/features/canvas/services/canvas-edit-leases";\nexport const bad = () => canvasEditLeases.input("c", "n");\n',
+        "features/canvas/workspace/[id]/hooks/use-canvas-selection-controller.ts": [
+            'import { useCanvasStore } from "@/features/canvas";',
+            "export function bad(store: { updateProject: (id: string, patch: object) => void }) { store.updateProject('p', {}); return useCanvasStore; }",
+        ].join("\n"),
+        "features/canvas/workspace/components/mfncanvas.tsx": 'export function legacyGrid() { return applyViewportToDom; }',
+        "features/canvas/workspace/components/canvas-node.tsx": 'export const legacyResize = () => window.addEventListener("mousemove", () => undefined);',
+        "features/canvas/workspace/components/legacy-draft.tsx": "export const legacyDraft = () => mouseWorld;",
+        "features/canvas/lib/legacy-selection.ts": "export const legacySelection = { additive: true };",
+        "features/canvas/workspace/legacy-viewport-focus.ts": "export const legacy = () => [focusAnimationRef, getAgentNodesBounds, viewportAnimationRef];",
+        "features/canvas/workspace/bad-ui.tsx": [
+            'import { useAssetStore } from "@/features/asset-state";',
+            "export function add(asset: object) { useAssetStore.getState().addAsset(asset as never); useAssetStore.setState({}); }",
+        ].join("\n"),
+        "features/canvas/workspace/ok-ui.tsx": [
+            'import { useAssetStore } from "@/features/asset-state";',
+            "export const read = () => useAssetStore.getState().assets;",
+            'import { attachCanvasNodeAsset } from "@/features/canvas/lib/old";',
+            "export const legacy = attachCanvasNodeAsset;",
+        ].join("\n"),
+        "shared/api/user-data.ts": "export type CanvasEditProof = { nodeId: string; field: string; sessionId: string; token: string };\n",
+        "features/canvas/workspace/agent/server-events.ts": [
+            "export function reduce(payload: { code?: string }) {",
+            '  switch (payload.code) { case "tool_completed": if (payload.code === "waiting_approval") return { status: "waiting" }; }',
+            "}",
+        ].join("\n"),
+        "features/canvas/services/shadow-store.ts": 'import { create } from "zustand";\nexport const shadow = create(() => ({ nodes: [] }));\n',
+        "features/canvas/stores/use-canvas-store.ts": 'import { create } from "zustand";\nexport const useCanvasStore = create(() => ({ projects: [] }));\n',
     });
-    writeBaseline(baselinePath, { version: 1, violations: {}, largeFiles: {} });
-    const before = fs.readFileSync(baselinePath, "utf8");
     const result = analyzeProject({ srcRoot, baselinePath });
-    assert.ok(result.errors.length > 0);
-
-    // 当前基线为空：任何新增都必须报错拒绝，且不得写入基线文件。
-    const initial = updateBaseline({ baselinePath, currentBaseline: result.currentBaseline, env: {}, isTTY: true });
-    assert.equal(initial.ok, false);
-    assert.equal(initial.written, false);
-    assert.ok(initial.errors.some((err) => err.includes("禁止新增违规基线项") && err.includes("no-axios|lib/a.ts|axios")));
-    assert.ok(initial.errors.some((err) => err.includes("禁止新增大文件基线项") && err.includes("lib/big.ts")));
-    assert.equal(fs.readFileSync(baselinePath, "utf8"), before);
-
-    // 基线已有项：违规次数或大文件行数增长同样被拒绝。
-    writeBaseline(baselinePath, {
-        version: 1,
-        violations: { "no-axios|lib/a.ts|axios": 1 },
-        largeFiles: { "lib/big.ts": 1240 },
-    });
-    const grownBefore = fs.readFileSync(baselinePath, "utf8");
-    const grown = updateBaseline({ baselinePath, currentBaseline: result.currentBaseline, env: {}, isTTY: true });
-    assert.equal(grown.ok, false);
-    assert.equal(grown.written, false);
-    assert.ok(grown.errors.some((err) => err.includes("禁止基线违规次数增长")));
-    assert.ok(grown.errors.some((err) => err.includes("禁止大文件基线行数增长")));
-    assert.equal(fs.readFileSync(baselinePath, "utf8"), grownBefore);
+    const keys = keysOf(result);
+    assert.ok(keys.has("domain-boundary|features/canvas/lib/bad-domain.ts|react"));
+    assert.ok(keys.has("domain-boundary|features/canvas/lib/bad-domain.ts|@/features/canvas"));
+    assert.ok(keys.has("domain-boundary|features/canvas/lib/bad-domain.ts|@/shared/api/client"));
+    assert.ok(![...keys].some((key) => key.startsWith("domain-boundary|features/canvas/lib/ok-domain.ts")));
+    assert.ok(keys.has("application-boundary|features/canvas/services/bad-app.ts|@/features/asset-state"));
+    assert.ok(keys.has("application-boundary|features/canvas/services/bad-app.ts|@/shared/runtime-bridge"));
+    assert.ok(keys.has("media-service-boundary|features/canvas/services/canvas-media-assets.ts|@/shared/runtime-bridge"));
+    assert.ok(keys.has("media-service-boundary|features/canvas/services/canvas-media-assets.ts|./canvas-edit-leases"));
+    assert.ok(keys.has("legacy-compat|features/canvas/services/user-data-sync.ts|compat"));
+    assert.ok(keys.has("second-sync-queue|features/canvas/services/sync/second-queue.ts|PQueue"));
+    assert.ok(keys.has("collab-layer-boundary|features/canvas/workspace/components/canvas-collaboration-layer.tsx|@/features/canvas/stores/use-canvas-store"));
+    assert.ok(keys.has("drag-preview-boundary|features/canvas/workspace/[id]/hooks/use-canvas-selection-controller.ts|updateProject"));
+    assert.ok(keys.has("interaction-hardcut|features/canvas/workspace/components/mfncanvas.tsx|viewport-grid-dual-track"));
+    assert.ok(keys.has("interaction-hardcut|features/canvas/workspace/components/canvas-node.tsx|resize-window-listener"));
+    assert.ok(keys.has("legacy-draft-state|features/canvas/workspace/components/legacy-draft.tsx|mouseWorld"));
+    assert.ok(keys.has("selection-additive|features/canvas/lib/legacy-selection.ts|additive"));
+    assert.ok(keys.has("interaction-hardcut|features/canvas/workspace/legacy-viewport-focus.ts|legacy-viewport-focus"));
+    assert.ok(keys.has("lease-input-source|features/canvas/workspace/[id]/hooks/use-canvas-project-restore.ts|input"));
+    assert.ok(keys.has("ui-asset-write|features/canvas/workspace/bad-ui.tsx|asset-store-write"));
+    assert.ok(!keys.has("ui-asset-write|features/canvas/workspace/ok-ui.tsx|asset-store-write"));
+    assert.ok(keys.has("legacy-media-helper|features/canvas/workspace/ok-ui.tsx|helper"));
+    assert.ok(keys.has("field-lease|shared/api/user-data.ts|field"));
+    assert.ok(keys.has("legacy-event|features/canvas/workspace/agent/server-events.ts|tool_completed-waiting"));
+    assert.ok(keys.has("shadow-document-store|features/canvas/services/shadow-store.ts|zustand"));
+    assert.ok(!keys.has("shadow-document-store|features/canvas/stores/use-canvas-store.ts|zustand"));
 });
 
-test("--update-baseline removes stale entries and shrinks existing baseline items", (t) => {
-    const { srcRoot, baselinePath } = createFixture(t, {
-        "lib/a.ts": 'import axios from "axios";\nconsole.log(axios);\n',
+test("通过相对路径 ../ 或路径折叠绕过边界规则同样会被规范解析后的 depRel 拦截", (t) => {
+    const { srcRoot } = createFixture(t, {
+        "shared/api/client.ts": "export const apiGet = () => null;\n",
+        "shared/lib/indexed-db-storage.ts": "export const writeDoc = () => null;\n",
+        "shared/runtime-bridge.ts": "export const getRuntime = () => null;\n",
+        "features/asset-state/index.ts": "export const useAssetStore = { getState: () => ({ addAsset: () => undefined }) };\n",
+        "features/workbench/internal/secret.ts": "export const secret = 1;\n",
+        "features/canvas/stores/use-canvas-store.ts": "export const useCanvasStore = () => null;\n",
+        "features/canvas/services/sync/session.ts": "export const syncSession = () => null;\n",
+        "features/canvas/lib/relative-bypass.ts": [
+            'import { useCanvasStore } from "../stores/use-canvas-store";',
+            'import { apiGet } from "../../../shared/api/client";',
+            'import { secret } from "@/features/canvas/lib/../../workbench/internal/secret";',
+            "export const bad = [useCanvasStore, apiGet, secret];",
+        ].join("\n"),
+        "features/canvas/services/relative-app.ts": [
+            'import { useCanvasStore } from "../stores/use-canvas-store";',
+            'import { useAssetStore } from "../../asset-state";',
+            'import { apiGet } from "../../../shared/api/client";',
+            "export const bad = [useCanvasStore, useAssetStore, apiGet];",
+        ].join("\n"),
+        "features/canvas/services/canvas-media-assets.ts": [
+            'import { apiGet } from "../../../shared/api/client";',
+            'import { syncSession } from "../services/sync/session";',
+            "export const bad = [apiGet, syncSession];",
+        ].join("\n"),
+        "features/canvas/workspace/components/canvas-collaboration-layer.tsx": [
+            'import { useCanvasStore } from "../../stores/use-canvas-store";',
+            'import { writeDoc } from "../../../../shared/lib/indexed-db-storage";',
+            'import { getRuntime } from "../../../../shared/runtime-bridge";',
+            "export const bad = [useCanvasStore, writeDoc, getRuntime];",
+        ].join("\n"),
+        "features/canvas/workspace/[id]/hooks/use-canvas-selection-controller.ts": [
+            'import { useCanvasStore } from "../../../stores/use-canvas-store";',
+            'import { syncSession } from "../../../services/sync/session";',
+            'import { writeDoc } from "../../../../../shared/lib/indexed-db-storage";',
+            "export const bad = [useCanvasStore, syncSession, writeDoc];",
+        ].join("\n"),
+        "features/canvas/workspace/ui-relative-bypass.tsx": [
+            'import { apiGet } from "../../../shared/api/client";',
+            'import { useAssetStore } from "../../asset-state";',
+            "export const bad = () => { useAssetStore.getState().addAsset({}); return apiGet; };",
+        ].join("\n"),
     });
-    writeBaseline(baselinePath, {
-        version: 1,
-        violations: {
-            "no-axios|lib/a.ts|axios": 2,
-            "legacy-storage|lib/gone.ts|localforage": 1,
-        },
-        largeFiles: { "lib/old-big.ts": 1300 },
-    });
-    const result = analyzeProject({ srcRoot, baselinePath });
-    const update = updateBaseline({ baselinePath, currentBaseline: result.currentBaseline, env: {}, isTTY: true });
-    assert.equal(update.ok, true);
-    assert.equal(update.written, true);
-    assert.ok(update.removed.some((note) => note.includes("legacy-storage|lib/gone.ts|localforage")));
-    assert.ok(update.removed.some((note) => note.includes("lib/old-big.ts")));
-    assert.ok(update.shrunk.some((note) => note.includes("no-axios|lib/a.ts|axios: 2 -> 1")));
-    const saved = JSON.parse(fs.readFileSync(baselinePath, "utf8"));
-    assert.deepEqual(saved, {
-        version: 1,
-        violations: { "no-axios|lib/a.ts|axios": 1 },
-        largeFiles: {},
-    });
-    // 清理/缩减后的基线仍可通过边界检查。
-    assert.deepEqual(analyzeProject({ srcRoot, baselinePath }).errors, []);
-
-    // 再次更新应幂等且不重复写入。
-    const again = updateBaseline({ baselinePath, currentBaseline: result.currentBaseline, env: {}, isTTY: true });
-    assert.equal(again.ok, true);
-    assert.equal(again.written, false);
+    const result = analyzeProject({ srcRoot });
+    const keys = keysOf(result);
+    assert.ok(keys.has("domain-boundary|features/canvas/lib/relative-bypass.ts|../stores/use-canvas-store"));
+    assert.ok(keys.has("domain-boundary|features/canvas/lib/relative-bypass.ts|../../../shared/api/client"));
+    assert.ok(keys.has("feature-boundary|features/canvas/lib/relative-bypass.ts|@/features/canvas/lib/../../workbench/internal/secret:deep"));
+    assert.ok(keys.has("application-boundary|features/canvas/services/relative-app.ts|../stores/use-canvas-store"));
+    assert.ok(keys.has("application-boundary|features/canvas/services/relative-app.ts|../../asset-state"));
+    assert.ok(keys.has("application-adapter-boundary|features/canvas/services/relative-app.ts|../../../shared/api/client"));
+    assert.ok(keys.has("media-service-boundary|features/canvas/services/canvas-media-assets.ts|../../../shared/api/client"));
+    assert.ok(keys.has("media-service-boundary|features/canvas/services/canvas-media-assets.ts|../services/sync/session"));
+    assert.ok(keys.has("collab-layer-boundary|features/canvas/workspace/components/canvas-collaboration-layer.tsx|../../stores/use-canvas-store"));
+    assert.ok(keys.has("collab-layer-boundary|features/canvas/workspace/components/canvas-collaboration-layer.tsx|../../../../shared/lib/indexed-db-storage"));
+    assert.ok(keys.has("collab-layer-boundary|features/canvas/workspace/components/canvas-collaboration-layer.tsx|../../../../shared/runtime-bridge"));
+    assert.ok(keys.has("drag-preview-boundary|features/canvas/workspace/[id]/hooks/use-canvas-selection-controller.ts|../../../stores/use-canvas-store"));
+    assert.ok(keys.has("drag-preview-boundary|features/canvas/workspace/[id]/hooks/use-canvas-selection-controller.ts|../../../services/sync/session"));
+    assert.ok(keys.has("drag-preview-boundary|features/canvas/workspace/[id]/hooks/use-canvas-selection-controller.ts|../../../../../shared/lib/indexed-db-storage"));
+    assert.ok(keys.has("ui-api-boundary|features/canvas/workspace/ui-relative-bypass.tsx|../../../shared/api/client"));
+    assert.ok(keys.has("ui-asset-write|features/canvas/workspace/ui-relative-bypass.tsx|asset-store-write"));
 });
 
-test("--update-baseline is rejected in CI and non-interactive terminals", (t) => {
-    const { srcRoot, baselinePath } = createFixture(t, { "lib/a.ts": "console.log(1);\n" });
-    writeBaseline(baselinePath, { version: 1, violations: {}, largeFiles: {} });
-    const result = analyzeProject({ srcRoot, baselinePath });
+test("禁止重建或保留 src/shared/ui 目录及源码与导入", (t) => {
+    // 1. 含源码文件与导入时拦截目录、文件及引用
+    const withFiles = createFixture(t, {
+        "shared/ui/select.tsx": "export const Select = () => null;\n",
+        "app/page.tsx": 'import { Select } from "@/shared/ui/select";\nexport const Page = Select;\n',
+    });
+    const fileResult = analyzeProject(withFiles);
+    const fileKeys = keysOf(fileResult);
+    assert.ok(fileKeys.has("no-legacy-shared-ui|shared/ui|directory"));
+    assert.ok(fileKeys.has("no-legacy-shared-ui|shared/ui/select.tsx|file"));
+    assert.ok(fileKeys.has("no-legacy-shared-ui|app/page.tsx|@/shared/ui/select"));
 
-    const inCI = updateBaseline({ baselinePath, currentBaseline: result.currentBaseline, env: { CI: "true" }, isTTY: true });
-    assert.equal(inCI.ok, false);
-    assert.equal(inCI.written, false);
-    assert.ok(inCI.errors.some((err) => err.includes("CI 环境")));
-    const nonTty = updateBaseline({ baselinePath, currentBaseline: result.currentBaseline, env: {}, isTTY: false });
-    assert.equal(nonTty.ok, false);
-    assert.equal(nonTty.written, false);
-    assert.ok(nonTty.errors.some((err) => err.includes("非交互终端")));
-    assert.equal(describeNonInteractiveMode({ CI: "1" }, true).includes("CI"), true);
-    assert.equal(describeNonInteractiveMode({ CI: "false" }, true), "");
-    assert.equal(describeNonInteractiveMode({}, true), "");
+    // 2. 即使仅存在空 src/shared/ui 目录也直接拦截
+    const emptyDirFixture = createFixture(t, {
+        "shared/components/ui/button.tsx": "export const Button = () => null;\n",
+        "app/page.tsx": 'import { Button } from "@/shared/components/ui/button";\nexport default Button;\n',
+    });
+    fs.mkdirSync(path.join(emptyDirFixture.srcRoot, "shared", "ui"), { recursive: true });
+    const emptyResult = analyzeProject(emptyDirFixture);
+    assert.ok(keysOf(emptyResult).has("no-legacy-shared-ui|shared/ui|directory"));
 });
 
+test("动态 import() 参与运行时循环依赖检测", (t) => {
+    const { srcRoot } = createFixture(t, {
+        "shared/a.ts": 'import { b } from "./b";\nexport const a = () => b();\n',
+        "shared/b.ts": 'export async function b() { const m = await import("./a"); return m.a; }\n',
+    });
+    const result = analyzeProject({ srcRoot });
+    assert.ok(result.violations.some((item) => item.kind === "runtime-cycle"));
+    assert.ok(result.cycleCount >= 1);
+});
+
+test("检测零导出死文件与仅被测试引用的死文件，放行副作用导入、Web Worker URL 与测试夹具", (t) => {
+    const { srcRoot } = createFixture(t, {
+        "shared/no-exports.ts": "function orphan() { return 1; }\n",
+        "shared/side-effect.ts": "console.log('init');\n",
+        "shared/worker.ts": "self.onmessage = () => undefined;\n",
+        "shared/test-only.ts": "export const helper = () => 42;\n",
+        "shared/test-only.test.ts": 'import { helper } from "./test-only";\nhelper();\n',
+        "shared/demo-test-fixture.ts": "export const fixture = 1;\n",
+        "shared/demo.test.ts": 'import { fixture } from "./demo-test-fixture";\nconsole.log(fixture);\n',
+        "app/main.tsx": [
+            'import "@/shared/side-effect";',
+            'export const w = new Worker(new URL("../shared/worker.ts", import.meta.url));',
+        ].join("\n"),
+    });
+    const result = analyzeProject({ srcRoot });
+    const keys = keysOf(result);
+    assert.ok(keys.has("dead-file|shared/no-exports.ts|no-exports"));
+    assert.ok(keys.has("dead-file|shared/test-only.ts|test-only"));
+    assert.ok(!keys.has("dead-file|shared/side-effect.ts|no-exports"));
+    assert.ok(!keys.has("dead-file|shared/worker.ts|no-exports"));
+    assert.ok(!keys.has("dead-file|shared/demo-test-fixture.ts|test-only"));
+});
+
+test("硬禁 workbench -> canvas 方向依赖", (t) => {
+    const { srcRoot } = createFixture(t, {
+        "features/canvas/index.ts": "export const canvas = 1;\n",
+        "features/workbench/index.ts": 'import { canvas } from "@/features/canvas";\nexport const wb = canvas;\n',
+    });
+    const result = analyzeProject({ srcRoot });
+    assert.ok(keysOf(result).has("feature-direction|features/workbench|workbench->canvas"));
+});
+
+test("禁止 app/ 深层穿透 feature 内部私有文件，允许 index/pages/bootstrap 公共入口", (t) => {
+    const { srcRoot } = createFixture(t, {
+        "features/canvas/index.ts": "export const store = 1;\n",
+        "features/canvas/pages.ts": "export const Page = () => null;\n",
+        "features/canvas/bootstrap.ts": "export const boot = () => undefined;\n",
+        "features/canvas/workspace/private-panel.tsx": "export const Secret = () => null;\n",
+        "app/ok.tsx": [
+            'import { store } from "@/features/canvas";',
+            'import { Page } from "@/features/canvas/pages";',
+            'import { boot } from "@/features/canvas/bootstrap";',
+            "export default function Ok() { return [store, Page, boot]; }",
+        ].join("\n"),
+        "app/bad.tsx": [
+            'import { Secret } from "@/features/canvas/workspace/private-panel";',
+            "export default function Bad() { return Secret(); }",
+        ].join("\n"),
+    });
+    const result = analyzeProject({ srcRoot });
+    const keys = keysOf(result);
+    assert.ok(keys.has("app-feature-boundary|app/bad.tsx|@/features/canvas/workspace/private-panel:deep"));
+    assert.ok(![...keys].some((k) => k.startsWith("app-feature-boundary|app/ok.tsx|")));
+});

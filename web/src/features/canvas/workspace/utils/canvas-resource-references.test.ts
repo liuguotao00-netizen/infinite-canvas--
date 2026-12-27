@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "vitest";
 
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "../../../../shared/types/canvas";
-import { copyIncomingResourceConnections, generationResultReferenceConnections } from "./canvas-resource-references";
+import { composePromptWithSkillMentions, copyIncomingResourceConnections, generationResultReferenceConnections } from "./canvas-resource-references";
 
 function image(id: string): CanvasNodeData {
     return { id, type: CanvasNodeType.Image, title: id, position: { x: 0, y: 0 }, width: 100, height: 100, metadata: { content: `/${id}`, storageKey: `resource:${id}` } };
@@ -42,4 +42,14 @@ test("copyIncomingResourceConnections clones incoming edges onto the new node", 
         { id: "copied", fromNodeId: "logo", toNodeId: "result", referenceOrder: 0 },
         { id: "copied", fromNodeId: "person", toNodeId: "result", referenceOrder: 1 },
     ]);
+});
+
+test("composePromptWithSkillMentions 幂等，重试或重复调用不叠加重复 skill token", () => {
+    const first = composePromptWithSkillMentions("帮我拆解分镜", [{ id: "skill-a" }, { id: "skill-b" }]);
+    assert.equal(first, "@[skill:skill-a] @[skill:skill-b] 帮我拆解分镜");
+    const second = composePromptWithSkillMentions(first, [{ id: "skill-a" }, { id: "skill-b" }]);
+    assert.equal(second, first);
+    const partial = composePromptWithSkillMentions("@[skill:skill-a] 帮我拆解分镜", [{ id: "skill-a" }, { id: "skill-c" }, { id: "skill-c" }]);
+    assert.equal(partial, "@[skill:skill-c] @[skill:skill-a] 帮我拆解分镜");
+    assert.equal(composePromptWithSkillMentions("@[skill:skill-a]", [{ id: "skill-a" }]), "@[skill:skill-a]");
 });

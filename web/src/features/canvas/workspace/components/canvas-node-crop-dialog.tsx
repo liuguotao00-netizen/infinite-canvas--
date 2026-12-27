@@ -1,5 +1,3 @@
-"use client";
-
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { Button, Dropdown, Modal } from "antd";
 import { Check, ChevronDown, Lock, LockOpen, X } from "lucide-react";

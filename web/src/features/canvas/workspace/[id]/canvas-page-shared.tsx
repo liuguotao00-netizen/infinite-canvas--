@@ -1,22 +1,10 @@
-"use client";
-
 import type { CanvasBackgroundMode } from "@/shared/lib/canvas-theme";
-import { CanvasNodeType, type CanvasNodeData, type ConnectionHandle, type Position } from "@/shared/types/canvas";
+import { CanvasNodeType, type CanvasNodeData } from "@/shared/types/canvas";
 import type { CanvasClipboard } from "../utils/canvas-clipboard";
 import { resolveImageUrl, uploadImage } from "@/shared/media/image-storage";
 import { resolveMediaUrl } from "@/shared/media/file-storage";
 import { imageMetadata } from "../utils/canvas-node-helpers";
 import { isCanvasImageNodeType } from "../utils/canvas-panorama";
-
-export type PendingConnectionCreate = {
-    connection: ConnectionHandle;
-    position: Position;
-};
-
-export type ConnectionDropTarget = {
-    nodeId: string | null;
-    isNearNode: boolean;
-};
 
 export type CanvasHistoryEntry = Pick<CanvasClipboard, "nodes" | "connections"> & {
     backgroundMode: CanvasBackgroundMode;
@@ -25,12 +13,9 @@ export type CanvasHistoryEntry = Pick<CanvasClipboard, "nodes" | "connections"> 
 
 export const VIDEO_NODE_MAX_WIDTH = 420;
 export const VIDEO_NODE_MAX_HEIGHT = 420;
-export const CONNECTION_HANDLE_HIT_RADIUS = 40;
-export const CONNECTION_NODE_HIT_PADDING = 32;
 export const NODE_STATUS_LOADING = "loading" as const;
 export const NODE_STATUS_SUCCESS = "success" as const;
 export const NODE_STATUS_ERROR = "error" as const;
-export const AGENT_PRIMARY_SCRIPT_NODE_SIZE = { width: 550, height: 600 };
 export const IMAGE_PROMPT_REVERSE_PRESET = `请根据参考图片反推一段适合用于 AI 生图的提示词。
 
 要求：
@@ -75,7 +60,7 @@ export function CanvasRefreshShell() {
 }
 
 /** 画布恢复时把存储键/远程地址补齐为可直接渲染的媒体内容。 */
-export async function hydrateCanvasImages(nodes: CanvasNodeData[]) {
+export async function hydrateCanvasImages(nodes: CanvasNodeData[], _projectId?: string) {
     return Promise.all(
         nodes.map(async (node) => {
             const content = node.metadata?.content;
@@ -83,7 +68,7 @@ export async function hydrateCanvasImages(nodes: CanvasNodeData[]) {
             if (!isCanvasImageNodeType(node.type) || (!content && !node.metadata?.storageKey)) return node;
             if (node.metadata?.storageKey) return { ...node, metadata: { ...node.metadata, content: await resolveImageUrl(node.metadata.storageKey, content) } };
             if (!content || !content.startsWith("data:image/")) return node;
-            return { ...node, metadata: { ...node.metadata, ...imageMetadata(await uploadImage(content, { localOnly: true })) } };
+            return { ...node, metadata: { ...node.metadata, ...imageMetadata(await uploadImage(content, { localOnly: true })), assetId: undefined } } satisfies CanvasNodeData;
         }),
     );
 }

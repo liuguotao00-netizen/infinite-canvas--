@@ -4,6 +4,7 @@ export type AccountCenterSection =
     | "overview"
     | "sessions"
     | "preferences"
+    | "memory"
     | "version"
     | "billing"
     | "shortcuts"

@@ -16,7 +16,7 @@ import type { ReferenceImage } from "@/shared/types/image";
 import type { CanvasImageAngleParams } from "./components/canvas-node-angle-dialog";
 
 import { applyCanvasImageTaskConnections, applyCanvasImageTaskUpdate, applyGenerationTaskResultToNodes } from "./canvas-generation-task-sync";
-import type { CanvasGenerationHost } from "./use-canvas-generation-executor";
+import type { CanvasGenerationHost } from "./canvas-generation-executor-types";
 
 import { CanvasNodeType, type CanvasConnection, type CanvasImageGenerationType, type CanvasNodeData, type CanvasNodeMetadata } from "@/shared/types/canvas";
 
@@ -66,8 +66,8 @@ export async function resolveMetadataReferences(metadata: CanvasNodeMetadata) {
     if (!metadata.references?.length) return null;
     const references = await Promise.all(
         metadata.references.map(async (url, index) => {
-            const dataUrl = url.startsWith("image:") ? await resolveImageUrl(url, "") : url;
-            return dataUrl ? { id: `${index}`, name: `reference-${index}.png`, type: "image/png", dataUrl, storageKey: url.startsWith("image:") ? url : undefined } : null;
+            const dataUrl = /^(image|resource):/.test(url) ? await resolveImageUrl(url, "") : url;
+            return dataUrl ? { id: `${index}`, name: `reference-${index}.png`, type: "image/png", dataUrl, storageKey: /^(image|resource):/.test(url) ? url : undefined } : null;
         }),
     );
     return references.every(Boolean) ? (references as ReferenceImage[]) : null;
@@ -105,9 +105,9 @@ export async function commitImageResult(host: CanvasGenerationHost, input: {
         setConnections: host.setConnections,
         commitNodes: (nodes, ready) => {
             if (!input.active()) return nodes;
-            let next = applyCanvasImageTaskUpdate(nodes, input.nodeId, ready, input.startedAt, input.fallbackSize, input.clientTaskId);
+            let next = applyCanvasImageTaskUpdate(nodes, input.nodeId, ready, input.startedAt, input.fallbackSize, input.clientTaskId, host.nodeTaskRunsRef.current.get(input.nodeId)?.previousMedia);
             const mirrorId = input.mirrorId?.(nodes);
-            if (mirrorId) next = applyCanvasImageTaskUpdate(next, mirrorId, ready, input.startedAt, input.fallbackSize);
+            if (mirrorId) next = applyCanvasImageTaskUpdate(next, mirrorId, ready, input.startedAt, input.fallbackSize, undefined, host.nodeTaskRunsRef.current.get(input.nodeId)?.previousMedia);
             return next;
         },
         commitConnections: (connections, ready) => input.active() && input.connect ? applyCanvasImageTaskConnections(connections, input.nodeId, ready, input.batchRootId) : connections,

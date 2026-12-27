@@ -1,16 +1,12 @@
-"use client";
-
-import { App, Button, Modal, Slider } from "antd";
+import { Button, Modal, Slider } from "antd";
 import { Pause, Play } from "lucide-react";
-import type { RefObject } from "react";
 
 /**
- * 音频截取弹窗：只负责试听与选区交互，音频元素和最终截取由画布页管理。
- * 拆分自 canvas-client-page，避免页面继续膨胀。
+ * 音频截取弹窗：只负责选区与试听交互，试听复用全画布唯一音频播放通道，
+ * 音频元素与最终 FFmpeg 截取由画布页管理。
  */
 export function CanvasAudioTrimModal(input: {
     open: boolean;
-    audioRef: RefObject<HTMLAudioElement | null>;
     start: number;
     end: number;
     duration: number;
@@ -19,12 +15,12 @@ export function CanvasAudioTrimModal(input: {
     trimming: boolean;
     onStartChange: (value: number) => void;
     onEndChange: (value: number) => void;
-    onPlayingChange: (value: boolean) => void;
+    onPreviewSeek: (value: number) => void;
+    onPreviewToggle: () => void;
     onCancel: () => void;
     onConfirm: () => void | Promise<void>;
 }) {
-    const { message } = App.useApp();
-    const { open, audioRef, start, end, duration, playing, tooShort, trimming, onStartChange, onEndChange, onPlayingChange, onCancel, onConfirm } = input;
+    const { open, start, end, duration, playing, tooShort, trimming, onStartChange, onEndChange, onPreviewSeek, onPreviewToggle, onCancel, onConfirm } = input;
 
     return (
         <Modal
@@ -59,8 +55,7 @@ export function CanvasAudioTrimModal(input: {
                         if (!Array.isArray(value)) return;
                         const [nextStart, nextEnd] = value;
                         if (Math.round((nextEnd - nextStart) * 100) < 50) return;
-                        audioRef.current?.pause();
-                        if (audioRef.current) audioRef.current.currentTime = nextStart;
+                        onPreviewSeek(nextStart);
                         onStartChange(nextStart);
                         onEndChange(nextEnd);
                     }}
@@ -79,24 +74,7 @@ export function CanvasAudioTrimModal(input: {
                         aria-label={playing ? "暂停" : "播放"}
                         disabled={trimming || tooShort}
                         icon={playing ? <Pause className="size-4" /> : <Play className="size-4" />}
-                        onClick={() => {
-                            const audio = audioRef.current;
-                            if (!audio) return;
-
-                            if (!audio.paused) {
-                                audio.pause();
-                                return;
-                            }
-
-                            if (audio.currentTime < start || audio.currentTime >= end) {
-                                audio.currentTime = start;
-                            }
-
-                            void audio.play().catch((error) => {
-                                if (error.name !== "AbortError") message.error("音频试听失败");
-                                else onPlayingChange(false);
-                            });
-                        }}
+                        onClick={onPreviewToggle}
                     />
                 </div>
             </div>

@@ -3,11 +3,13 @@
 
 
 
-import { apiDelete, apiGet, apiPost, type ApiParams, requestResponse } from "@/shared/api/client";
-import { consumeTaskTextStream, createTaskTextStreamParser, type TaskTextStreamEvent } from "@/shared/api/generation-task/task-text-stream";
+import { apiDelete, apiGet, apiPost, type ApiParams } from "@/shared/api/client";
+import { streamTaskTextEvents, type TaskTextStreamEvent } from "@/shared/api/generation-task/task-text-stream";
+import { createLinkedAbortSignal } from "@/shared/lib/abort";
 
 import { logicalModelIDForConfig, type AiConfig } from "@/shared/lib/model-config-pure";
-import { generationTaskFailedStatus, generationTaskStoppedStatus, generationTaskTerminalStatus, pollTaskUntilTerminal } from "@/shared/generation-runtime";
+import { generationTaskFailedStatus, generationTaskStoppedStatus, generationTaskTerminalStatus } from "@/shared/lib/generation-task-status";
+import { pollTaskUntilTerminal } from "@/shared/lib/task-polling";
 
 /** 选模只进 input.config：系统渠道 channelId + model，本地直连凭证 + model。 */
 
@@ -87,6 +89,18 @@ type WaitGenerationTaskOptions = {
     signal?: AbortSignal;
     /** 累计正文。每次 SSE 增量后传入当前全文。 */
     onTextDelta?: (text: string) => void;
+    /** 累计思考内容。每次 SSE 增量后传入当前全文。 */
+    onReasoningDelta?: (reasoning: string) => void;
+    /** 每次任务轮询拿到最新任务摘要时回调。 */
+    onProgress?: (task: GenerationTask) => void;
+};
+
+type PollGenerationTaskOptions = {
+    signal?: AbortSignal;
+    attempts?: number;
+    intervalMs?: number;
+    /** 每次轮询拿到最新任务摘要时回调给调用方。 */
+    onProgress?: (task: GenerationTask) => void;
 };
 
 async function waitGenerationTask(created: CreateTaskResult, options?: WaitGenerationTaskOptions) {
@@ -96,57 +110,88 @@ async function waitGenerationTask(created: CreateTaskResult, options?: WaitGener
     if (!taskId) return created;
     const taskType = String(created.type || created.task?.type || "");
     if (taskType === "canvas_text") {
-        return waitCanvasTextTaskWithEvents(taskId, created, options?.signal, options?.onTextDelta);
+        return waitCanvasTextTaskWithEvents(taskId, created, options?.signal, options?.onTextDelta, options?.onReasoningDelta, options?.onProgress);
     }
-    return pollGenerationTask(taskId, created, options?.signal, 120);
+    return pollGenerationTask(taskId, created, { signal: options?.signal, attempts: 120, onProgress: options?.onProgress });
 }
 
-/** 轮询生成任务：循环/退避/超时/取消统一委托 shared/generation-runtime 的单轨实现。 */
-async function pollGenerationTask(taskId: string, _created: CreateTaskResult, signal?: AbortSignal, attempts = 120) {
+/** 轮询生成任务：循环/退避/超时/取消统一委托 shared/lib/task-polling 的单轨实现。 */
+export async function pollGenerationTask(
+    taskId: string,
+    _created?: CreateTaskResult,
+    optionsOrSignal?: AbortSignal | PollGenerationTaskOptions,
+    attempts = 120,
+) {
+    const options: PollGenerationTaskOptions =
+        optionsOrSignal instanceof AbortSignal ? { signal: optionsOrSignal, attempts } : { attempts, ...optionsOrSignal };
     return pollTaskUntilTerminal<CreateTaskResult>({
         taskId,
         fetchTask: (id, pollSignal) => getGenerationTask(id, pollSignal),
         status: (result) => String(result.task?.status || ""),
-        signal,
-        attempts,
-        intervalMs: 2000,
+        onPoll: (result) => {
+            if (result.task) options.onProgress?.(result.task);
+        },
+        signal: options.signal,
+        attempts: options.attempts ?? attempts,
+        intervalMs: options.intervalMs ?? 2000,
     });
+}
+
+class GenerationTaskError extends Error {
+    status?: number;
+    code?: string;
+    retryable?: boolean;
+
+    constructor(message: string, options?: { status?: number; code?: string; retryable?: boolean }) {
+        super(message);
+        this.name = "GenerationTaskError";
+        this.status = options?.status;
+        this.code = options?.code;
+        this.retryable = options?.retryable;
+    }
 }
 
 type CanvasTextTaskRequest = {
     config: AiConfig;
     model?: string;
     prompt: string;
-    textHistory?: unknown[];
-    referenceImages?: Array<{ url?: string; dataUrl?: string; storageKey?: string }>;
-    referenceVideos?: Array<{ url?: string; dataUrl?: string; storageKey?: string }>;
-    agentRequests?: Record<string, unknown>;
-    thinkingLevel?: string;
+    /** 协议无关的结构化消息，支持多模态 parts、工具调用与 responseItems。 */
+    messages: unknown[];
     systemPrompt?: string;
+    tools?: unknown[];
+    toolChoice?: unknown;
+    responseFormat?: Record<string, unknown>;
+    promptCacheKey?: string;
+    operation?: string;
+    agentTurn?: { turnId: string; maxCredits?: number };
+    thinkingLevel?: string;
     source?: string;
     sourceId?: string;
     nodeId?: string;
     clientTaskId?: string;
     idempotencyKey?: string;
     signal?: AbortSignal;
+    /** 任务创建后立即回调，用于取消、进度追踪和防止旧任务回写。 */
+    onTaskCreated?: (taskId: string) => void;
     /** 累计正文。每次文本增量后传入当前全文。 */
     onTextDelta?: (text: string) => void;
-    /** false 时走同步 CreateTask，不订阅 text-events。默认 true。 */
-    stream?: boolean;
+    /** 累计思考内容。每次思考增量后传入当前全文。 */
+    onReasoningDelta?: (reasoning: string) => void;
+    /** 轮询任务进展回调。 */
+    onProgress?: (task: GenerationTask) => void;
 };
 
-/** 文本生成：默认异步 + SSE text-events；stream=false 时同步返回全文。 */
+/** 文本生成：统一异步任务 + SSE text-events，后端决定协议与流式。 */
 export async function runCanvasTextTask(input: CanvasTextTaskRequest) {
     input.signal?.throwIfAborted();
     const model = (input.model || input.config.textModel || input.config.model).trim();
     const resolved = { ...input.config, model };
-    const stream = input.stream !== false;
     const generation: Record<string, unknown> = {};
     if (input.systemPrompt?.trim()) generation.systemPrompt = input.systemPrompt.trim();
     const logicalModelId = logicalModelIDForConfig(resolved, model);
     const created = await createGenerationTask({
         type: "canvas_text",
-        operation: "text",
+        operation: input.operation || "text",
         prompt: input.prompt,
         ...(logicalModelId ? { logicalModelId } : {}),
         ...(input.source ? { source: input.source } : {}),
@@ -157,30 +202,54 @@ export async function runCanvasTextTask(input: CanvasTextTaskRequest) {
         input: {
             mode: "text",
             prompt: input.prompt,
-            ...(input.textHistory ? { textHistory: input.textHistory } : {}),
-            ...(input.referenceImages?.length ? { referenceImages: input.referenceImages } : {}),
-            ...(input.referenceVideos?.length ? { referenceVideos: input.referenceVideos } : {}),
-            ...(input.agentRequests ? { agentRequests: input.agentRequests } : {}),
+            messages: input.messages,
+            ...(input.systemPrompt?.trim() ? { systemPrompt: input.systemPrompt.trim() } : {}),
+            ...(input.tools?.length ? { tools: input.tools } : {}),
+            ...(input.toolChoice !== undefined ? { toolChoice: input.toolChoice } : {}),
+            ...(input.responseFormat ? { responseFormat: input.responseFormat } : {}),
+            ...(input.promptCacheKey ? { promptCacheKey: input.promptCacheKey } : {}),
+            ...(input.agentTurn ? { agentTurn: input.agentTurn } : {}),
             textOptions: {
-                stream,
                 ...(input.thinkingLevel ? { thinkingLevel: input.thinkingLevel } : {}),
             },
             config: withTaskProvider(resolved, model, generation),
         },
     });
+    if (created.task?.id) input.onTaskCreated?.(created.task.id);
     input.signal?.throwIfAborted();
     const finished = await waitGenerationTask(created, {
         signal: input.signal,
-        ...(stream ? { onTextDelta: input.onTextDelta } : {}),
+        onTextDelta: input.onTextDelta,
+        onReasoningDelta: input.onReasoningDelta,
+        onProgress: input.onProgress,
     });
     const status = String(finished.task?.status || "");
     if (generationTaskFailedStatus(status)) {
-        throw new Error(finished.task?.error || "文本生成失败");
+        throw new GenerationTaskError(finished.task?.error || "文本生成失败", {
+            status: 502,
+            code: finished.task?.taskFacts?.code,
+            retryable: finished.task?.taskFacts?.canRetry,
+        });
     }
     if (generationTaskStoppedStatus(status)) {
-        throw new Error(finished.task?.error || "文本生成已停止");
+        throw new GenerationTaskError(finished.task?.error || "文本生成已停止", { status: 499, code: "stopped" });
     }
     return finished.task;
+}
+
+function canvasTextResultParts(task: GenerationTask | undefined) {
+    let result: Record<string, unknown> = {};
+    if (task?.resultJson?.trim()) {
+        try {
+            const parsed = JSON.parse(task.resultJson);
+            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) result = parsed as Record<string, unknown>;
+        } catch {
+            result = {};
+        }
+    }
+    const text = typeof result.text === "string" && result.text ? result.text : task ? mediaFromGenerationTask(task).text : "";
+    const reasoning = typeof result.reasoning === "string" ? result.reasoning : "";
+    return { text, reasoning };
 }
 
 async function waitCanvasTextTaskWithEvents(
@@ -188,8 +257,11 @@ async function waitCanvasTextTaskWithEvents(
     created: CreateTaskResult,
     signal?: AbortSignal,
     onTextDelta?: (text: string) => void,
+    onReasoningDelta?: (reasoning: string) => void,
+    onProgress?: (task: GenerationTask) => void,
 ) {
     let fullText = "";
+    let fullReasoning = "";
     let lastSeq = 0;
     let settled = false;
     let resolveTerminal: (result: CreateTaskResult) => void = () => undefined;
@@ -201,22 +273,26 @@ async function waitCanvasTextTaskWithEvents(
     const finish = (result: CreateTaskResult) => {
         if (settled) return;
         settled = true;
-        const text = mediaFromGenerationTask(result.task).text;
-        if (text && text !== fullText) {
-            fullText = text;
+        const parts = canvasTextResultParts(result.task);
+        if (parts.text && parts.text !== fullText) {
+            fullText = parts.text;
             onTextDelta?.(fullText);
+        }
+        if (parts.reasoning && parts.reasoning !== fullReasoning) {
+            fullReasoning = parts.reasoning;
+            onReasoningDelta?.(fullReasoning);
         }
         resolveTerminal(result);
     };
     const sseAbort = new AbortController();
     const pollAbort = new AbortController();
-    const pollSignal = signal ? AbortSignal.any([signal, pollAbort.signal]) : pollAbort.signal;
+    const linkedPoll = createLinkedAbortSignal([signal, pollAbort.signal]);
     const onUserAbort = () => sseAbort.abort();
     signal?.addEventListener("abort", onUserAbort);
 
     const poll = (async () => {
         try {
-            const result = await pollGenerationTask(taskId, created, pollSignal, 450);
+            const result = await pollGenerationTask(taskId, created, { signal: linkedPoll.signal, attempts: 450, onProgress });
             const status = String(result.task?.status || "");
             if (!generationTaskTerminalStatus(status)) {
                 rejectTerminal(new Error("文本生成超时"));
@@ -230,14 +306,6 @@ async function waitCanvasTextTaskWithEvents(
 
     const readEvents = (async () => {
         try {
-            const response = await requestResponse(`/api/v1/tasks/${encodeURIComponent(taskId)}/text-events${lastSeq > 0 ? `?after=${lastSeq}` : ""}`, {
-                headers: { Accept: "text/event-stream" },
-                signal: sseAbort.signal,
-            });
-            if (!response.ok || !response.body) return;
-            const reader = response.body.getReader();
-            const decoder = new TextDecoder();
-            const parser = createTaskTextStreamParser();
             const onEvent = (event: TaskTextStreamEvent) => {
                 const payload = event.data && typeof event.data === "object" && !Array.isArray(event.data) ? event.data as Record<string, unknown> : {};
                 if (event.event === "delta") {
@@ -246,8 +314,14 @@ async function waitCanvasTextTaskWithEvents(
                     if (sequence) lastSeq = sequence;
                     const content = typeof payload.content === "string" ? payload.content : "";
                     if (!content) return;
-                    fullText += content;
-                    onTextDelta?.(fullText);
+                    const kind = typeof payload.kind === "string" ? payload.kind : "text";
+                    if (kind === "reasoning") {
+                        fullReasoning += content;
+                        onReasoningDelta?.(fullReasoning);
+                    } else {
+                        fullText += content;
+                        onTextDelta?.(fullText);
+                    }
                     return;
                 }
                 if (event.event === "done" || event.event === "task") {
@@ -257,14 +331,11 @@ async function waitCanvasTextTaskWithEvents(
                     }
                 }
             };
-            for (;;) {
-                const { done, value } = await reader.read();
-                if (done) {
-                    consumeTaskTextStream(parser, decoder.decode(), onEvent, true);
-                    break;
-                }
-                consumeTaskTextStream(parser, decoder.decode(value, { stream: true }), onEvent);
-            }
+            await streamTaskTextEvents(`/api/v1/tasks/${encodeURIComponent(taskId)}/text-events${lastSeq > 0 ? `?after=${lastSeq}` : ""}`, {
+                signal: sseAbort.signal,
+                shouldStop: () => settled,
+                onEvent,
+            });
         } catch {
             // 文本流中断时由任务轮询收终态。
         }
@@ -275,6 +346,7 @@ async function waitCanvasTextTaskWithEvents(
     } finally {
         pollAbort.abort();
         sseAbort.abort();
+        linkedPoll.dispose();
         signal?.removeEventListener("abort", onUserAbort);
         await Promise.allSettled([poll, readEvents]);
     }

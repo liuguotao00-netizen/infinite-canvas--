@@ -1,5 +1,3 @@
-"use client";
-
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { keepPreviousData, useInfiniteQuery } from "@tanstack/react-query";
@@ -13,6 +11,7 @@ import { setMediaBlob } from "@/shared/media/file-storage";
 import { setImageBlob } from "@/shared/media/image-storage";
 import { useUserStore } from "@/shared/stores/use-user-store";
 import { CanvasDeleteProjectsDialog } from "./components/canvas-delete-projects-dialog";
+import { CanvasRecoveryPanel } from "./components/canvas-recovery-panel";
 import { CanvasProjectCard } from "./components/canvas-project-card";
 import type { CanvasExportFile } from "./export-types";
 import { useCanvasStore } from "@/features/canvas";
@@ -209,6 +208,8 @@ export default function CanvasPage() {
                         </Button>
                     </section>
                 ) : null}
+
+                <CanvasRecoveryPanel key={user?.id || "guest"} />
 
                 {!hydrated || (user && libraryQuery.isLoading) ? (
                     <section className="flex min-h-40 items-center justify-center border-y border-zinc-200 text-sm text-zinc-500 dark:border-zinc-800">正在加载画布...</section>

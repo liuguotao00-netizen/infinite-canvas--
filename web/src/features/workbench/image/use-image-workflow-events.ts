@@ -1,9 +1,8 @@
-"use client";
-
 import type { Dispatch, SetStateAction } from "react";
 
 import type { WorkflowExternalTaskFailure, WorkflowExternalTaskStart, WorkflowExternalTaskSuccess } from "@/features/workflows";
 import type { GeneratedImage, GenerationResult } from "@/features/workbench/services/generation-history/image-workbench-types";
+import { createDeliveryReceipt } from "@/shared/lib/delivery-receipt";
 import { buildGenerationLogConfig, createWorkflowResultId } from "@/features/workbench/services/generation-history/image-history";
 import type { AiConfig } from "@/shared/lib/model-config-pure";
 import { usesAccountProxy } from "@/shared/auth/auth-gate";
@@ -69,6 +68,14 @@ export function useImageWorkflowEvents(input: ImageWorkflowEventsInput) {
                     height: image.height,
                     bytes: image.bytes,
                     mimeType: image.mimeType,
+                    deliveryReceipt: createDeliveryReceipt({
+                        sourceKind: "task",
+                        taskId: task.taskId,
+                        outputIndex: index,
+                        targetNodeId: `workbench:${task.taskId}:${index}`,
+                        intent: "asset-only",
+                        resourceKey: image.storageKey || image.imageUrl,
+                    }),
                 };
                 if (existingIndex >= 0) {
                     next[existingIndex] = { ...next[existingIndex], status: "success", image: nextImage, durationMs: task.durationMs };

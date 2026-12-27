@@ -1,11 +1,9 @@
-"use client";
-
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { Button, InputNumber, Modal } from "antd";
 import { Grid2x2, ListRestart, PanelTop, Rows3, Trash2 } from "lucide-react";
 
 import { readImageMeta } from "@/shared/lib/image-utils";
-import type { ImageSplitParams } from "../utils/canvas-image-data";
+import type { ImageSplitParams } from "../../media/domain/media";
 
 export type CanvasImageSplitParams = ImageSplitParams;
 

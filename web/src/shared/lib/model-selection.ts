@@ -65,7 +65,7 @@ function videoOperationLabel(operation: string) {
     return "当前生成模式";
 }
 
-function modelCompatibilityError(config: AiConfig, model: string, requirements?: ModelRequirements) {
+export function modelCompatibilityError(config: AiConfig, model: string, requirements?: ModelRequirements) {
     const capability = requirements?.capability;
     if (!capability) return "";
     const input = requirements?.input;
@@ -246,7 +246,11 @@ export function applyModelSelection(config: AiConfig, model: string, channelId: 
         patch.imageParameters = imageParameters;
     }
     if (capability === "video") {
-        if (fallback.operation) patch.videoMode = fallback.operation;
+        const video = catalogVideoCapability(next, model, channelId || config.videoChannelId);
+        const operations = (video?.operations || []).map((item) => String(item || "").trim()).filter(Boolean);
+        if (config.videoMode && config.videoMode !== "draft" && operations.length > 0 && !operations.includes(config.videoMode)) {
+            patch.videoMode = "";
+        }
     }
     return patch;
 }

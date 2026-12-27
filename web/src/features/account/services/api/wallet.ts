@@ -30,11 +30,16 @@ export type WalletHistoryEntry = {
     type: string;
     amountMicrocredits?: number;
     amount?: number;
+    balance?: number;
+    balanceMicrocredits?: number;
+    availableAfterMicrocredits?: number;
+    pool?: string;
+    billingOrderId?: string;
+    paymentOrderId?: string;
     createdAt: string;
     model?: string;
     scene?: string;
     note?: string;
-    remark?: string;
     billingStatus?: string;
     reservedMicrocredits?: number;
     chargedMicrocredits?: number;

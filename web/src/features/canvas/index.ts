@@ -4,10 +4,14 @@ export type { CanvasProject, CanvasProjectSaveStatus } from "./stores/use-canvas
 
 
 
-export { repairMissingCanvasAssets } from "./services/canvas-asset-repair";
+export { createCanvasMediaAssetService, installCanvasMediaAssetService } from "./services/canvas-media-assets";
 export { isCanvasGenerationDurableAckError, createCanvasGenerationLiveProjectAdapter, createCanvasGenerationPersistencePort } from "./services/generation/canvas-generation-persistence-adapter";
 
 export { createUserDataSync } from "./services/user-data-sync";
+export { clearAllUploadPreviews } from "./services/canvas-upload-preview";
+export { clearCanvasVideoPreviewCache } from "./services/canvas-video-preview";
+export { configureCanvasEditLeaseTransport } from "./services/canvas-edit-leases";
+export { createCanvasRemoteHttpAdapter } from "./services/adapters/canvas-remote-http";
 
 
 
@@ -20,8 +24,5 @@ export { createUserDataSync } from "./services/user-data-sync";
 
 
 export { createGenerationTaskAssets, type GenerationTaskAssetsService } from "./services/generation/generation-task-assets";
-export { materializeEffectKey, type MaterializeOutput, type MaterializeTask } from "./services/generation/generation-task-materializer";
+export type { MaterializeOutput, MaterializeTask } from "./services/generation/generation-task-materializer";
 export { retryCanvasAssetSyncAfterRateLimit } from "./services/generation/generation-task-asset-helpers";
-
-export { CanvasNodeMaskEditDialog } from "./components/canvas-node-mask-edit-dialog";
-export type { CanvasImageMaskEditPayload } from "./components/canvas-node-mask-edit-dialog";

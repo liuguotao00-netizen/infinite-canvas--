@@ -1,6 +1,5 @@
-"use client";
-
 import { useEffect, useState, useSyncExternalStore } from "react";
+import { ApiError } from "@/shared/api/client";
 import { requestDisplayResourceAccess } from "@/shared/api/resource-access";
 import {
     resourceIdFromStorageKey,
@@ -29,20 +28,29 @@ function retryDelayMs(attempt: number) {
     return Math.min(RETRY_BASE_DELAY_MS * 2 ** Math.max(0, attempt), RETRY_MAX_DELAY_MS);
 }
 
+function isResourceNotFoundError(error: unknown): boolean {
+    if (error instanceof ApiError) {
+        return error.status === 404 || error.reason === "not_found" || error.reason === "resource_not_found";
+    }
+    return false;
+}
+
 /**
- * 为 `resource:` 资源解析可直接放入 `<img>` / `<video>` / `<audio>` src 的地址：
- * 已登录时优先取对象存储预签名直链并在到期前刷新；指定变体失败时尝试原件；
- * 未登录、未启用、失败重试耗尽时回退 fallbackSrc（通常是同源 API 地址，浏览器自动携带 Cookie）。
- * 账号 ID 来自 shared 会话快照，避免 shared hook 依赖旧 stores 层。
+ * 为 `resource:` 资源解析访问地址并透出明确 404 断链状态（missing=true）：
+ * 后端明确返回 404 时立即停止退避重试，供画布媒体节点展示「素材已清理」占位态。
  */
-export function useResourceAccessUrl(storageKey: string | undefined | null, fallbackSrc = "", options: UseResourceAccessUrlOptions = {}) {
+export function useResourceAccessState(
+    storageKey: string | undefined | null,
+    fallbackSrc = "",
+    options: UseResourceAccessUrlOptions = {},
+): { url: string; missing: boolean } {
     const normalizedKey = storageKey?.trim() || "";
     const resourceId = resourceIdFromStorageKey(normalizedKey);
     const variant = options.variant || "original";
     const purpose = options.purpose || "display";
     const enabled = options.enabled !== false;
     const fallbackWhileLoading = options.fallbackWhileLoading !== false;
-    const [resolved, setResolved] = useState<{ key: string; url: string } | null>(null);
+    const [resolved, setResolved] = useState<{ key: string; url: string; missing: boolean } | null>(null);
     const accountId = useSyncExternalStore(subscribeAuthUserSnapshot, currentAccountId, () => "");
 
     useEffect(() => {
@@ -50,9 +58,10 @@ export function useResourceAccessUrl(storageKey: string | undefined | null, fall
         let cancelled = false;
         let timer: ReturnType<typeof setTimeout> | undefined;
         const key = `${resourceStorageKey(resourceId)}:${purpose}:${variant}`;
-        const fallback = () => {
+        const fallback = (missing = false) => {
             if (cancelled) return;
-            setResolved((prev) => (prev?.key === key && prev.url === fallbackSrc ? prev : { key, url: fallbackSrc }));
+            const nextUrl = missing ? "" : fallbackSrc;
+            setResolved((prev) => (prev?.key === key && prev.url === nextUrl && prev.missing === missing ? prev : { key, url: nextUrl, missing }));
         };
         const schedule = (delay: number, task: () => void) => {
             if (cancelled || delay <= 0) return;
@@ -60,21 +69,25 @@ export function useResourceAccessUrl(storageKey: string | undefined | null, fall
         };
         const load = async (attempt: number) => {
             if (!accountId) {
-                fallback();
+                fallback(false);
                 return;
             }
             try {
                 const access = await requestDisplayResourceAccess(resourceStorageKey(resourceId), variant, purpose);
                 if (cancelled) return;
                 const url = access.url || fallbackSrc;
-                setResolved((prev) => (prev?.key === key && prev.url === url ? prev : { key, url }));
+                setResolved((prev) => (prev?.key === key && prev.url === url && !prev.missing ? prev : { key, url, missing: false }));
                 const refreshAt = new Date(access.refreshAt).getTime();
                 const delay = Number.isFinite(refreshAt) && refreshAt > Date.now() ? Math.max(REFRESH_MIN_DELAY_MS, refreshAt - Date.now()) : 0;
                 schedule(delay, () => void load(0));
             } catch (error) {
                 if (cancelled) return;
                 if (error instanceof DOMException && error.name === "AbortError") return;
-                fallback();
+                if (isResourceNotFoundError(error)) {
+                    fallback(true);
+                    return;
+                }
+                fallback(false);
                 if (attempt >= MAX_RETRY_ATTEMPTS) return;
                 schedule(retryDelayMs(attempt), () => void load(attempt + 1));
             }
@@ -86,11 +99,19 @@ export function useResourceAccessUrl(storageKey: string | undefined | null, fall
         };
     }, [accountId, enabled, fallbackSrc, purpose, resourceId, variant]);
 
-    if (!resourceId) return fallbackSrc;
-    if (!enabled) return fallbackWhileLoading ? fallbackSrc : "";
+    if (!resourceId) return { url: fallbackSrc, missing: false };
+    if (!enabled) return { url: fallbackWhileLoading ? fallbackSrc : "", missing: false };
     const key = `${resourceStorageKey(resourceId)}:${purpose}:${variant}`;
-    if (resolved?.key === key) return resolved.url;
-    return fallbackWhileLoading ? fallbackSrc : "";
+    if (resolved?.key === key) return { url: resolved.url, missing: resolved.missing };
+    return { url: fallbackWhileLoading ? fallbackSrc : "", missing: false };
 }
 
-/** 命令式解析展示地址；实现迁移到 shared 后保留原调用体验。 */
+/**
+ * 为 `resource:` 资源解析可直接放入 `<img>` / `<video>` / `<audio>` src 的地址：
+ * 已登录时优先取对象存储预签名直链并在到期前刷新；指定变体失败时尝试原件；
+ * 未登录、未启用、失败重试耗尽时回退 fallbackSrc（通常是同源 API 地址，浏览器自动携带 Cookie）。
+ * 账号 ID 来自 shared 会话快照，避免 shared hook 依赖旧 stores 层。
+ */
+export function useResourceAccessUrl(storageKey: string | undefined | null, fallbackSrc = "", options: UseResourceAccessUrlOptions = {}) {
+    return useResourceAccessState(storageKey, fallbackSrc, options).url;
+}

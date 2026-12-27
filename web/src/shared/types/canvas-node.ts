@@ -1,0 +1,362 @@
+import type { AssetCategory } from "./asset";
+import type {
+    CanvasImageRotation,
+    CanvasMediaVersion,
+    CanvasVideoReferenceMode,
+} from "./canvas-media-version";
+import type { MediaRecipe } from "./media-recipe";
+
+export type Position = {
+    x: number;
+    y: number;
+};
+
+export enum CanvasNodeType {
+    Image = "image",
+    Panorama = "panorama",
+    Text = "text",
+    Config = "config",
+    Video = "video",
+    Audio = "audio",
+    Director = "director",
+    Group = "group",
+}
+
+export type CanvasNodeTypeId = CanvasNodeType | `${CanvasNodeType}`;
+
+type CanvasNodeStatus = "idle" | "success" | "loading" | "stopping" | "stopped" | "error";
+export type CanvasGenerationMode = "text" | "image" | "video" | "audio";
+
+export type CanvasImageGenerationType = "generation" | "edit";
+
+export type CameraControlOptions = {
+    enabled: boolean;
+    camera: string;
+    lens: string;
+    focalLength: number;
+    aperture: number;
+};
+
+export type CanvasGenerationFailure = {
+    /** 失败码：审核类失败统一保留稳定码，用于判断重试准入。 */
+    code?: string;
+    retryable?: boolean;
+    /** 审核失败时记录的提示词指纹；提示词变化后才允许重新提交。 */
+    promptFingerprint?: string;
+};
+
+export type CanvasSubtitleEntry = {
+    index: number;
+    startMs: number;
+    endMs: number;
+    text: string;
+};
+
+type CanvasSubtitlePosition = "top" | "bottom" | "center";
+type CanvasSubtitleHighlightAnimation = "pop" | "wipe" | "none";
+
+export type CanvasSubtitleStyle = {
+    fontSize: number;
+    color: string;
+    position: CanvasSubtitlePosition;
+    highlightEnabled: boolean;
+    highlightBackgroundColor: string;
+    highlightTextColor: string;
+    highlightPaddingX: number;
+    highlightPaddingY: number;
+    highlightRadius: number;
+    highlightAnimation: CanvasSubtitleHighlightAnimation;
+    maxCharsPerEntry: number;
+    autoResegment: boolean;
+};
+
+/** 视频画质增强任务参数；重试按这里重建请求，而不是沿用源节点生成配置。 */
+export type CanvasVideoEnhanceSettings = {
+    sourceNodeId: string;
+    model: string;
+    resolution: string;
+    fps?: number;
+    bitrateLevel?: "low" | "medium" | "high";
+    bitrate?: number;
+};
+
+/** 相对深度视频任务参数，供结果节点重试使用。 */
+export type CanvasVideoDepthSettings = {
+    sourceNodeId: string;
+    model: string;
+};
+
+/** 拆层请求身份与画布展开位置分离，恢复任务时沿用同一结果消费流程。 */
+export type CanvasLayerDecomposition = {
+    sourceNodeId: string;
+    canvas?: { width: number; height: number };
+};
+
+/** 一次拆分从视觉规划起计时；刷新不续发尚未提交的拆图请求。 */
+export type CanvasImageLayerWorkflow = {
+    sourceNodeId: string;
+    startedAt: string;
+    stage: "planning" | "extract";
+    total?: number;
+    plannerModel: string;
+    planningTaskId?: string;
+};
+
+type CanvasExperimentalLayerGeneration = {
+    prompt: string;
+    background: "opaque" | "transparent";
+};
+
+/** 普通生图模型逐层提取计划；刷新只恢复已提交任务，不自动提交下一次付费请求。 */
+export type CanvasExperimentalLayerPlan = {
+    sourceNodeId: string;
+    requests: Array<{
+        nodeId: string;
+        target: string;
+        removeFromBackground?: boolean;
+        generation?: CanvasExperimentalLayerGeneration;
+        extraction?: Record<string, unknown>;
+    }>;
+    errorSignature?: string;
+    composedSignature?: string;
+    plannerModel?: string;
+    planningTaskId?: string;
+    progress?: string;
+};
+
+export type CanvasGenerationInputSnapshotEntry = {
+    role: "reference" | "source-text" | "first-frame" | "last-frame" | "mask";
+    order: number;
+    kind: "image" | "video" | "audio" | "text";
+    nodeId?: string;
+    resourceId?: string;
+    resolution: "latest" | "snapshot";
+    text?: string;
+};
+
+/** 结果产生时消费的有效输入快照：只保存生成语义，布局/标签/临时 URL 不参与。 */
+export type CanvasGenerationInputSnapshot = {
+    fingerprint: string;
+    entries: CanvasGenerationInputSnapshotEntry[];
+    prompt: string;
+    model?: string;
+    parameters?: string;
+};
+
+/** 统一交付回执：按物化结果、目标与交付意图独立去重，写入成功但回执丢失时先核对目标。 */
+export type CanvasDeliveryReceipt = {
+    receiptKey: string;
+    sourceKind: "task" | "local-step" | "media-tool";
+    taskId?: string;
+    stepId?: string;
+    outputIndex: number;
+    targetNodeId: string;
+    intent: "replace" | "append-node" | "append-version" | "layer-group" | "sidecar" | "asset-only" | "message";
+    resourceKey?: string;
+    versionId?: string;
+    createdAt: string;
+};
+
+export type CanvasNodeMetadata = {
+    inputSnapshot?: CanvasGenerationInputSnapshot;
+    deliveryReceipt?: CanvasDeliveryReceipt;
+    content?: string;
+    /** 纯预览地址：仅用于展示/全屏预览，不代表可播放或可处理原件。 */
+    previewContent?: string;
+    groupId?: string;
+    composerContent?: string;
+    prompt?: string;
+    excludeUpstreamText?: boolean;
+    status?: CanvasNodeStatus;
+    errorDetails?: string;
+    /** 审核和其他不可重试错误由任务回执写入，刷新后仍能判定；错误码与提示词指纹同属单一失败状态。 */
+    generationFailure?: CanvasGenerationFailure;
+    imageSizeSource?: "default" | "user" | "reference";
+    fontSize?: number;
+    generationMode?: CanvasGenerationMode;
+    generationType?: CanvasImageGenerationType;
+    retryWithCurrentImageInputs?: boolean;
+    model?: string;
+    channelId?: string;
+    logicalModelId?: string;
+    size?: string;
+    quality?: string;
+    imageResolution?: string;
+    imageParameters?: string;
+    transparentBackground?: string;
+    imageOutputFormat?: string;
+    count?: number;
+    seconds?: string;
+    vquality?: string;
+    mode?: string;
+    negativePrompt?: string;
+    generateAudio?: string;
+    characterOrientation?: string;
+    watermark?: string;
+    audioVoice?: string;
+    audioFormat?: string;
+    audioSpeed?: string;
+    audioInstructions?: string;
+    audioMode?: string;
+    audioVoiceBindings?: Array<{ characterNodeId: string; audioNodeId: string }>;
+    generationSpec?: { prompt?: string } & Record<string, unknown>;
+    richText?: { type?: string } & Record<string, unknown>;
+    textFormat?: "plain" | "markdown";
+    taskUpdatedAt?: string;
+    imageLayerGroup?: {
+        width?: number;
+        height?: number;
+        layers: Array<{ nodeId: string; visible: boolean; x?: number; y?: number }>;
+        compositeSignature?: string;
+        compositeStatus?: "idle" | "ready" | "updating" | "error";
+        compositeError?: string;
+        incomplete?: { completed: number; total: number; failed: number; missingBackground?: boolean };
+    };
+    imageLayer?: { groupId?: string; outputIndex?: number; kind?: "base" | "transparent" };
+    imageLayerMaterials?: { status?: string; groupId?: string; error?: string };
+    layerDecomposition?: CanvasLayerDecomposition;
+    imageLayerWorkflow?: CanvasImageLayerWorkflow;
+    experimentalLayerPlan?: CanvasExperimentalLayerPlan;
+    regionMaskNodeId?: string;
+    regionBBox?: [number, number, number, number];
+    referenceAudioNodeId?: string;
+    references?: string[];
+    naturalWidth?: number;
+    naturalHeight?: number;
+    freeResize?: boolean;
+    isBatchRoot?: boolean;
+    batchRootId?: string;
+    batchChildIds?: string[];
+    batchUsesReferenceImages?: boolean;
+    primaryImageId?: string;
+    imageBatchExpanded?: boolean;
+    storageKey?: string;
+    mimeType?: string;
+    bytes?: number;
+    durationMs?: number;
+    hasAudio?: boolean;
+    assetId?: string;
+    assetCategory?: AssetCategory;
+    assetTags?: string[];
+    originalFileName?: string;
+    workflowKind?: "character" | "scene" | "styleboard" | string;
+    layerExtraction?: { sourceResultStorageKey?: string; rejectedTaskId?: string };
+    emotionEdit?: { editRegion?: unknown };
+    fileUpload?: "uploading" | "error";
+    fileUploadProgress?: number;
+    imageRotation?: CanvasImageRotation;
+    manualTitle?: boolean;
+    locked?: boolean;
+    waveform?: number[];
+    waveformVersion?: number;
+    startedAt?: number;
+    progress?: number;
+    clientTaskId?: string;
+    generationEffectKeys?: string[];
+    taskBackend?: "account" | "workflow";
+    /** 唯一任务/结果 ID：轮询、恢复与素材归属都只读此字段。 */
+    taskId?: string;
+    /** 生成输出的显式序号：素材身份/物化按 taskId + outputIndex 匹配，不从节点 ID 后缀推断。 */
+    outputIndex?: number;
+    videoDraft?: boolean;
+    /** 草稿样片对应的源任务 ID（用于生成正片/续跑）。 */
+    videoDraftSourceTaskId?: string;
+    /** 视频截帧来源与时间点（仅截帧派生图片节点使用）。 */
+    videoFrameSourceNodeId?: string;
+    videoFrameTimeMs?: number;
+    /** 非破坏性编辑配方：记录原件与本地/AI 步骤，支持从原件重调且不重复调用模型。 */
+    mediaRecipe?: MediaRecipe;
+    videoEnhance?: CanvasVideoEnhanceSettings;
+    videoDepth?: CanvasVideoDepthSettings;
+    subtitleEntries?: CanvasSubtitleEntry[];
+    subtitleStyle?: CanvasSubtitleStyle;
+    firstFrameNodeId?: string;
+    lastFrameNodeId?: string;
+    videoReferenceMode?: CanvasVideoReferenceMode;
+    videoEditOperation?: string;
+    multiShot?: string;
+    shotType?: string;
+    cameraControl?: CameraControlOptions;
+    panoramaSourcePrompt?: string;
+    panoramaFinalPrompt?: string;
+    panoramaProjection?: "equirectangular";
+    directorProject?: unknown;
+    versionOfNodeId?: string;
+    versionLabel?: string;
+    versionPrimary?: boolean;
+    /** 节点内媒体版本历史（最近 30 条展示投影）；切换版本只替换媒体字段，节点 ID 与连线保持不变。 */
+    mediaVersions?: CanvasMediaVersion[];
+    /** 本地裁剪超过 30 条时暂存的早期版本；版本弹窗登记到服务端成功后从该列表移除，避免裁剪丢父版本。 */
+    mediaVersionArchive?: CanvasMediaVersion[];
+    currentMediaVersionId?: string;
+    /** 当前版本内选择的候选下标（仅 candidates 非空时有效）。 */
+    currentMediaCandidateIndex?: number;
+    copiedFromNodeId?: string;
+    generationResultPlacement?: "replace-node" | "new-version";
+};
+
+export type CanvasDirectorPanorama = {
+    edgeId: string;
+    sourceNodeId: string;
+    imageUrl: string;
+    fileName: string;
+    projectionMode: "equirectangular" | "backdrop";
+};
+
+export type CanvasDirectorCapture = {
+    dataUrl: string;
+    fileName: string;
+};
+
+export type CanvasDirectorVideo = {
+    blob: Blob;
+    fileName: string;
+    width: number;
+    height: number;
+    durationSeconds: number;
+};
+
+/** 节点公共基础结构；按 type 形成判别联合，便于窄化节点类型。 */
+type CanvasNodeBase<T extends CanvasNodeType = CanvasNodeType> = {
+    id: string;
+    type: T;
+    title: string;
+    position: Position;
+    width: number;
+    height: number;
+    metadata?: CanvasNodeMetadata;
+};
+
+/** 按具体 CanvasNodeType 窄化的判别节点辅助类型。 */
+export type CanvasNodeOfType<T extends CanvasNodeType> = CanvasNodeBase<T>;
+
+export type CanvasNodeData =
+    | CanvasNodeOfType<CanvasNodeType.Image>
+    | CanvasNodeOfType<CanvasNodeType.Panorama>
+    | CanvasNodeOfType<CanvasNodeType.Text>
+    | CanvasNodeOfType<CanvasNodeType.Config>
+    | CanvasNodeOfType<CanvasNodeType.Video>
+    | CanvasNodeOfType<CanvasNodeType.Audio>
+    | CanvasNodeOfType<CanvasNodeType.Director>
+    | CanvasNodeOfType<CanvasNodeType.Group>;
+
+/** 判别联合类型守卫：将 CanvasNodeData 窄化为指定 CanvasNodeType 分支。 */
+export function isCanvasNodeOfType<T extends CanvasNodeType>(
+    node: CanvasNodeData | undefined | null,
+    type: T,
+): node is Extract<CanvasNodeData, { type: T }> {
+    return node?.type === type;
+}
+
+export type CanvasConnection = {
+    id: string;
+    fromNodeId: string;
+    toNodeId: string;
+    referenceOrder?: number;
+};
+
+export type InsertAssetPayload =
+    | { kind: "text"; content: string; title: string; assetId?: string; source?: "asset" | "library" }
+    | { kind: "image"; dataUrl: string; title: string; storageKey?: string; assetId?: string; width?: number; height?: number; bytes?: number; mimeType?: string; source?: "asset" | "library" }
+    | { kind: "video"; url: string; title: string; storageKey?: string; assetId?: string; width?: number; height?: number; bytes?: number; mimeType?: string; source?: "asset" | "library" }
+    | { kind: "audio"; url: string; title: string; storageKey?: string; assetId?: string; bytes?: number; mimeType?: string; durationMs?: number; source?: "asset" | "library" };

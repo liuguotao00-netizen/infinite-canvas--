@@ -1,19 +1,34 @@
-"use client";
-
 import { useCallback, useRef, useState, type Dispatch, type SetStateAction } from "react";
 
 import { useCanvasStore } from "@/features/canvas";
-import type { CanvasAgentConfig, CanvasAssistantSession, CanvasConnection, CanvasNodeData } from "@/shared/types/canvas";
+import type { CanvasAgentConfig, CanvasAssistantSession, CanvasConnection, CanvasNodeData, CanvasProject } from "@/shared/types/canvas";
+import type { CanvasHistoryPatch } from "@/features/canvas/lib/canvas-history";
+import { getCanvasMediaAssetService } from "@/features/canvas/services/canvas-media-assets";
+import {
+    createCanvasDocumentCommands,
+    type CanvasDocumentCommitOptions,
+    type CanvasDocumentCommands,
+    type CanvasDocumentCommitResult,
+    type CanvasDocumentPatch,
+} from "@/features/canvas/services/canvas-document-commands";
+import { currentCanvasChangeOrigin } from "@/features/canvas/services/canvas-change-context";
 import { useCanvasImageLayerGroups } from "../../use-canvas-image-layer-groups";
 import { useCanvasImageRotation } from "../use-canvas-image-rotation";
-import type { CanvasHistoryEntry } from "../canvas-page-shared";
 
-/** 画布文档域：节点/连线/会话/项目元信息与撤销历史持久化状态。 */
+const EMPTY_NODES: CanvasNodeData[] = [];
+const EMPTY_CONNECTIONS: CanvasConnection[] = [];
+const EMPTY_CHAT_SESSIONS: CanvasAssistantSession[] = [];
+
+/**
+ * 画布文档域：页面文档字段直接以 useCanvasStore 为唯一事实来源。
+ * 所有节点/连线/项目字段写入统一经由 createCanvasDocumentCommands：
+ * 携带来源、动作 ID、会话、基线与实际改动路径，并在节点写入边界自动完成媒体绑定。
+ */
 export function useCanvasDocumentStore(projectId: string) {
-    const historyRef = useRef<{ past: CanvasHistoryEntry[]; future: CanvasHistoryEntry[] }>({ past: [], future: [] });
-    const lastHistoryRef = useRef<CanvasHistoryEntry | null>(null);
+    const historyRef = useRef<{ past: CanvasHistoryPatch[]; future: CanvasHistoryPatch[] }>({ past: [], future: [] });
+    const lastHistoryRef = useRef<CanvasHistoryPatch | null>(null);
     const historyCommitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-    const historyCleanupTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const historyCleanupTimerRef = useRef<number | null>(null);
     const historyCleanupKeysRef = useRef(new Map<string, string>());
     const viewportSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const sidePanelSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -30,21 +45,94 @@ export function useCanvasDocumentStore(projectId: string) {
     const deleteProjects = useCanvasStore((state) => state.deleteProjects);
     const currentProject = useCanvasStore((state) => state.projects.find((project) => project.id === projectId));
 
-    const nodesRef = useRef<CanvasNodeData[]>([]);
-    const [nodes, setNodesState] = useState<CanvasNodeData[]>([]);
-    const setNodes = useCallback<Dispatch<SetStateAction<CanvasNodeData[]>>>((update) => {
-        setNodesState((prev) => {
-            const next = typeof update === "function" ? update(prev) : update;
-            nodesRef.current = next;
-            return next;
+    const nodes = currentProject?.nodes ?? EMPTY_NODES;
+    const connections = currentProject?.connections ?? EMPTY_CONNECTIONS;
+    const chatSessions = currentProject?.chatSessions ?? EMPTY_CHAT_SESSIONS;
+    const activeChatId = currentProject?.activeChatId ?? null;
+    const agentConfig = currentProject?.agentConfig ?? null;
+    const backgroundMode = currentProject?.backgroundMode ?? "lines";
+    const showImageInfo = currentProject?.showImageInfo ?? false;
+
+    const nodesRef = useRef<CanvasNodeData[]>(nodes);
+    nodesRef.current = nodes;
+
+    // 组合根注入唯一媒体资产服务；未安装（隔离测试）时命令层只做文档提交。
+    const commandsRef = useRef<CanvasDocumentCommands | null>(null);
+    if (!commandsRef.current) {
+        commandsRef.current = createCanvasDocumentCommands({
+            readProject: (id) => useCanvasStore.getState().projects.find((item) => item.id === id),
+            writeProject: (id, patch) => useCanvasStore.getState().updateProject(id, patch),
+            getMediaAssets: () => getCanvasMediaAssetService(),
         });
-    }, []);
-    const [connections, setConnections] = useState<CanvasConnection[]>([]);
-    const [chatSessions, setChatSessions] = useState<CanvasAssistantSession[]>([]);
-    const [activeChatId, setActiveChatId] = useState<string | null>(null);
-    const [agentConfig, setAgentConfig] = useState<CanvasAgentConfig | null>(null);
-    const [backgroundMode, setBackgroundMode] = useState<"dots" | "lines" | "blank">("lines");
-    const [showImageInfo, setShowImageInfo] = useState(false);
+    }
+
+    const readCurrentProject = useCallback((): CanvasProject | undefined => {
+        return useCanvasStore.getState().projects.find((item) => item.id === projectId);
+    }, [projectId]);
+
+    const commitProjectPatch = useCallback(
+        (patch: CanvasDocumentPatch, options?: CanvasDocumentCommitOptions): CanvasDocumentCommitResult | null => {
+            const result = commandsRef.current?.commit(projectId, patch, options) ?? null;
+            if (result?.change.after.nodes) nodesRef.current = result.change.after.nodes;
+            return result;
+        },
+        [projectId],
+    );
+
+    const setNodes = useCallback<Dispatch<SetStateAction<CanvasNodeData[]>>>((update) => {
+        const result = commandsRef.current?.commitNodes(projectId, update, { origin: currentCanvasChangeOrigin() });
+        if (result?.change.after.nodes) nodesRef.current = result.change.after.nodes;
+    }, [projectId]);
+
+    const setConnections = useCallback<Dispatch<SetStateAction<CanvasConnection[]>>>((update) => {
+        commandsRef.current?.commitConnections(projectId, update, { origin: currentCanvasChangeOrigin() });
+    }, [projectId]);
+
+    const setChatSessions = useCallback<Dispatch<SetStateAction<CanvasAssistantSession[]>>>((update) => {
+        const project = useCanvasStore.getState().projects.find((item) => item.id === projectId);
+        if (!project) return;
+        const previous = project.chatSessions ?? [];
+        const next = typeof update === "function" ? update(previous) : update;
+        if (next === previous) return;
+        updateProject(projectId, { chatSessions: next });
+    }, [projectId, updateProject]);
+
+    const setActiveChatId = useCallback<Dispatch<SetStateAction<string | null>>>((update) => {
+        const project = useCanvasStore.getState().projects.find((item) => item.id === projectId);
+        if (!project) return;
+        const previous = project.activeChatId ?? null;
+        const next = typeof update === "function" ? update(previous) : update;
+        if (next === previous) return;
+        updateProject(projectId, { activeChatId: next });
+    }, [projectId, updateProject]);
+
+    const setAgentConfig = useCallback<Dispatch<SetStateAction<CanvasAgentConfig | null>>>((update) => {
+        const project = useCanvasStore.getState().projects.find((item) => item.id === projectId);
+        if (!project) return;
+        const previous = project.agentConfig ?? null;
+        const next = typeof update === "function" ? update(previous) : update;
+        if (next === previous) return;
+        updateProject(projectId, { agentConfig: next });
+    }, [projectId, updateProject]);
+
+    const setBackgroundMode = useCallback<Dispatch<SetStateAction<"dots" | "lines" | "blank">>>((update) => {
+        const project = useCanvasStore.getState().projects.find((item) => item.id === projectId);
+        if (!project) return;
+        const previous = project.backgroundMode ?? "lines";
+        const next = typeof update === "function" ? update(previous) : update;
+        if (next === previous) return;
+        commitProjectPatch({ backgroundMode: next }, { origin: { kind: "local-structure", entry: "other" }, skipMediaBinding: true });
+    }, [commitProjectPatch, projectId]);
+
+    const setShowImageInfo = useCallback<Dispatch<SetStateAction<boolean>>>((update) => {
+        const project = useCanvasStore.getState().projects.find((item) => item.id === projectId);
+        if (!project) return;
+        const previous = project.showImageInfo ?? false;
+        const next = typeof update === "function" ? update(previous) : update;
+        if (next === previous) return;
+        commitProjectPatch({ showImageInfo: next }, { origin: { kind: "local-structure", entry: "other" }, skipMediaBinding: true });
+    }, [commitProjectPatch, projectId]);
+
     const [projectLoaded, setProjectLoaded] = useState(false);
     const [titleEditing, setTitleEditing] = useState(false);
     const [titleDraft, setTitleDraft] = useState("");
@@ -52,8 +140,17 @@ export function useCanvasDocumentStore(projectId: string) {
     const previewSourcesRef = useRef(new Map<string, string>());
     const consumedAgentRequestProjectRef = useRef<string | null>(null);
 
-    useCanvasImageLayerGroups({ enabled: projectLoaded, nodes, nodesRef, setNodes });
-    const { rotateImageNode } = useCanvasImageRotation({ projectId, nodesRef, setNodes });
+    // 图层合成与旋转属于派生素材处理：标记来源避免进入用户历史与作者文本租约。
+    const derivedSetNodes = useCallback<Dispatch<SetStateAction<CanvasNodeData[]>>>((update) => {
+        const result = commandsRef.current?.commitNodes(projectId, update, { origin: { kind: "asset-repair" } });
+        if (result?.change.after.nodes) nodesRef.current = result.change.after.nodes;
+    }, [projectId]);
+    useCanvasImageLayerGroups({ enabled: projectLoaded, projectId, nodes, nodesRef, setNodes: derivedSetNodes });
+    const rotationSetNodes = useCallback<Dispatch<SetStateAction<CanvasNodeData[]>>>((update) => {
+        const result = commandsRef.current?.commitNodes(projectId, update, { origin: { kind: "local-structure", entry: "other", label: "rotate-image" } });
+        if (result?.change.after.nodes) nodesRef.current = result.change.after.nodes;
+    }, [projectId]);
+    const { rotateImageNode } = useCanvasImageRotation({ projectId, nodesRef, setNodes: rotationSetNodes });
 
     return {
         historyRef,
@@ -76,8 +173,9 @@ export function useCanvasDocumentStore(projectId: string) {
         currentProject,
         nodesRef,
         nodes,
-        setNodesState,
         setNodes,
+        commitProjectPatch,
+        readCurrentProject,
         connections,
         setConnections,
         chatSessions,

@@ -1,26 +1,29 @@
-"use client";
-
-import { useCallback, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
-import { nanoid } from "nanoid";
+import { useCallback, useEffect, useRef, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { useCanvasConnection } from "./use-canvas-connection";
 
 import { useCanvasStore } from "@/features/canvas";
+import { bringCanvasNodeToFront } from "@/features/canvas/lib/canvas-node-stack-order";
 import { deleteCanvasProjectsWithRemoteSync } from "@/shared/runtime-bridge";
-import { CanvasNodeType, type CanvasAgentConfig, type CanvasAssistantSession, type ConnectionHandle } from "@/shared/types/canvas";
-import { getGenerationCount } from "../../canvas-generation-task-sync";import { createCanvasNode, getConnectionTargetAnchor, isHiddenBatchChild, normalizeConnection } from "../../utils/canvas-node-helpers";
+import { CanvasNodeType, type CanvasAgentConfig, type CanvasAssistantSession } from "@/shared/types/canvas";
+import { createCanvasNode } from "../../utils/canvas-node-helpers";
+import { classifyClipboardUrl } from "../../utils/canvas-clipboard";
+import { readImageMeta } from "@/shared/lib/image-utils";
 import { useCanvasClipboard } from "../use-canvas-clipboard";
-import { useCanvasDrag } from "../use-canvas-drag";
+import { useCanvasSelectionController } from "./use-canvas-selection-controller";
+import { registerCanvasShortcutCommands } from "../canvas-shortcut-commands";
 import { useCanvasShortcuts } from "../use-canvas-shortcuts";
-import { CONNECTION_HANDLE_HIT_RADIUS, CONNECTION_NODE_HIT_PADDING, NODE_STATUS_SUCCESS, type ConnectionDropTarget, type PendingConnectionCreate } from "../canvas-page-shared";
+import { NODE_STATUS_SUCCESS } from "../canvas-page-shared";
 import type { CanvasPageState } from "./use-canvas-page-state";
 import type { useCanvasViewport } from "./use-canvas-viewport";
 import type { useCanvasNodeActions } from "./use-canvas-node-actions";
-import type { useCanvasHistory } from "./use-canvas-history";
+import type { CanvasEditor } from "../../../editor/canvas-editor";
 import type { useCanvasImports } from "./use-canvas-imports";
 
 type CanvasInteractionsDeps = Pick<CanvasPageState,
     | "message"
     | "navigate"
     | "historyPausedRef"
+    | "containerRef"
     | "rafRef"
     | "nodeDraggingRef"
     | "alignmentContextRef"
@@ -34,6 +37,7 @@ type CanvasInteractionsDeps = Pick<CanvasPageState,
     | "nodesRef"
     | "setNodes"
     | "setConnections"
+    | "setConnectingParams"
     | "setChatSessions"
     | "setActiveChatId"
     | "setAgentConfig"
@@ -44,8 +48,9 @@ type CanvasInteractionsDeps = Pick<CanvasPageState,
     | "setSelectedConnectionId"
     | "setHoveredNodeId"
     | "setConnectionTargetNodeId"
+    | "setConnectionApproach"
+    | "setNodeStackOrder"
     | "setPendingConnectionCreate"
-    | "setMouseWorld"
     | "setSelectionBox"
     | "setContextMenu"
     | "setNodeCreatePosition"
@@ -60,36 +65,49 @@ type CanvasInteractionsDeps = Pick<CanvasPageState,
     | "setTitleDraft"
     | "setIsNodeDragging"
     | "setDropTargetGroupId"
-    | "setAlignmentGuides"
     | "referencePickerNodeId"
     | "resolvedAgentConfig"
     | "connectionsRef"
     | "selectedNodeIdsRef"
     | "viewportRef"
-    | "connectingParamsRef"
-    | "connectionTargetNodeIdRef"
     | "selectionBoxRef"
-    | "pendingConnectionCreateRef"
     | "projectId"
+    | "commitProjectPatch"
 >;
 type CanvasViewportActions = ReturnType<typeof useCanvasViewport>;
 type CanvasNodeActions = ReturnType<typeof useCanvasNodeActions>;
-type CanvasHistoryActions = ReturnType<typeof useCanvasHistory>;
 type CanvasImportActions = ReturnType<typeof useCanvasImports>;
 type CanvasInteractionsExtras = {
-    viewport: Pick<CanvasViewportActions, "screenToCanvas" | "getCanvasCenter" | "zoomCanvasIn" | "zoomCanvasOut" | "zoomToActualSize" | "fitCanvasContent">;
-    nodeActions: Pick<CanvasNodeActions, "setConnecting" | "cancelPendingConnectionCreate" | "deleteNodes" | "deleteConnection" | "createGroupFromSelection">;
-    history: Pick<CanvasHistoryActions, "undoCanvas" | "redoCanvas">;
+    viewport: Pick<CanvasViewportActions, "screenToCanvas" | "getCanvasCenter" | "zoomCanvasIn" | "zoomCanvasOut" | "zoomToActualSize" | "fitCanvasContent" | "fitCanvasSelection">;
+    nodeActions: Pick<CanvasNodeActions, "deleteNodes" | "deleteConnection" | "createGroupFromSelection" | "deselectCanvas">;
+    editor: CanvasEditor;
     imports: Pick<CanvasImportActions, "createImageFileNode" | "createVideoFileNode">;
 };
 
 /** 剪贴板、快捷键、连线拖拽、画布鼠标与顶部/侧栏 UI 交互动作。 */
 export function useCanvasInteractions(page: CanvasInteractionsDeps, extras: CanvasInteractionsExtras) {
-    const { message, navigate, historyPausedRef, rafRef, nodeDraggingRef, alignmentContextRef, dragRef, effectiveConfig, cleanupAssetImages, createProject, renameProject, currentProject, nodesRef, setNodes, setConnections, setChatSessions, setActiveChatId, setAgentConfig, setSelectedNodeIds, setAgentReferenceNodeClick, selectedConnectionId, setSelectedConnectionId, setHoveredNodeId, setConnectionTargetNodeId, setPendingConnectionCreate, setMouseWorld, setSelectionBox, setContextMenu, setNodeCreatePosition, setToolbarNodeId, nodeImageSettingsOpen, setDialogNodeId, setInfoNodeId, setCropNodeId, setMaskEditNodeId, setTitleEditing, titleDraft, setTitleDraft, setIsNodeDragging, setDropTargetGroupId, setAlignmentGuides, referencePickerNodeId, resolvedAgentConfig, connectionsRef, selectedNodeIdsRef, viewportRef, connectingParamsRef, connectionTargetNodeIdRef, selectionBoxRef, pendingConnectionCreateRef, projectId } = page;
-    const { screenToCanvas, getCanvasCenter, zoomCanvasIn, zoomCanvasOut, zoomToActualSize, fitCanvasContent } = extras.viewport;
-    const { setConnecting, cancelPendingConnectionCreate, deleteNodes, deleteConnection, createGroupFromSelection } = extras.nodeActions;
-    const { undoCanvas, redoCanvas } = extras.history;
+    const { message, navigate, historyPausedRef, containerRef, rafRef, nodeDraggingRef, alignmentContextRef, dragRef, cleanupAssetImages, createProject, renameProject, currentProject, nodesRef, setNodes, setConnections, setChatSessions, setActiveChatId, setAgentConfig, setSelectedNodeIds, setAgentReferenceNodeClick, selectedConnectionId, setSelectedConnectionId, setHoveredNodeId, setNodeStackOrder, setSelectionBox, setContextMenu, setNodeCreatePosition, setToolbarNodeId, nodeImageSettingsOpen, setDialogNodeId, setInfoNodeId, setCropNodeId, setMaskEditNodeId, setTitleEditing, titleDraft, setTitleDraft, setIsNodeDragging, setDropTargetGroupId, referencePickerNodeId, resolvedAgentConfig, connectionsRef, selectedNodeIdsRef, viewportRef, selectionBoxRef, projectId, commitProjectPatch } = page;
+    const { screenToCanvas, getCanvasCenter, zoomCanvasIn, zoomCanvasOut, zoomToActualSize, fitCanvasContent, fitCanvasSelection } = extras.viewport;
+    const { deleteNodes, deleteConnection, createGroupFromSelection, deselectCanvas } = extras.nodeActions;
+    const { editor } = extras;
     const { createImageFileNode, createVideoFileNode } = extras.imports;
+    useEffect(
+        () =>
+            registerCanvasShortcutCommands(editor.tools, {
+                zoomIn: zoomCanvasIn,
+                zoomOut: zoomCanvasOut,
+                zoomActual: zoomToActualSize,
+                fitContent: fitCanvasContent,
+                fitSelection: fitCanvasSelection,
+                createGroup: () => {
+                    createGroupFromSelection();
+                },
+                deleteConnection: () => {
+                    if (selectedConnectionId) deleteConnection(selectedConnectionId);
+                },
+            }),
+        [createGroupFromSelection, deleteConnection, editor, fitCanvasContent, fitCanvasSelection, selectedConnectionId, zoomCanvasIn, zoomCanvasOut, zoomToActualSize],
+    );
 
     const { clipboardRef, copySelectedNodes, pasteCopiedNodes } = useCanvasClipboard({
         selectedNodeIdsRef,
@@ -102,96 +120,40 @@ export function useCanvasInteractions(page: CanvasInteractionsDeps, extras: Canv
         setSelectedConnectionId,
         setContextMenu,
         setDialogNodeId,
+        commitProjectPatch,
+        onWarning: message.warning,
     });
+
+    const toolbarHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const clearToolbarHideTimer = useCallback(() => {
+        if (toolbarHideTimerRef.current === null) return;
+        clearTimeout(toolbarHideTimerRef.current);
+        toolbarHideTimerRef.current = null;
+    }, []);
 
     const keepNodeToolbar = useCallback(
         (nodeId: string) => {
             if (nodeDraggingRef.current || nodeImageSettingsOpen || !selectedNodeIdsRef.current.has(nodeId)) return;
+            clearToolbarHideTimer();
             setToolbarNodeId(nodeId);
         },
-        [nodeImageSettingsOpen],
+        [clearToolbarHideTimer, nodeImageSettingsOpen],
     );
 
-    const hideNodeToolbar = useCallback(() => { }, []);
+    const hideNodeToolbar = useCallback(() => {
+        clearToolbarHideTimer();
+        toolbarHideTimerRef.current = setTimeout(() => {
+            toolbarHideTimerRef.current = null;
+            setToolbarNodeId((current) => {
+                const selected = selectedNodeIdsRef.current;
+                return nodeDraggingRef.current || nodeImageSettingsOpen || (current && selected.size === 1 && selected.has(current)) ? current : null;
+            });
+        }, 120);
+    }, [clearToolbarHideTimer, nodeImageSettingsOpen]);
 
-    const connectNodes = useCallback(
-        (current: ConnectionHandle, targetNodeId: string) => {
-            if (current.nodeId === targetNodeId) return;
+    useEffect(() => () => clearToolbarHideTimer(), [clearToolbarHideTimer]);
 
-            const connection = normalizeConnection(current.nodeId, targetNodeId, nodesRef.current, current.handleType);
-            if (!connection) {
-                message.warning("配置节点之间不能连接");
-                return;
-            }
-            const { fromNodeId, toNodeId } = connection;
-            const exists = connectionsRef.current.some((conn) => conn.fromNodeId === fromNodeId && conn.toNodeId === toNodeId);
-            if (!exists) {
-                setConnections((prev) => [...prev, { id: `conn-${Date.now()}`, fromNodeId, toNodeId }]);
-            }
-            setContextMenu(null);
-        },
-        [message],
-    );
-
-    const createConnectedNode = useCallback(
-        (type: CanvasNodeType, pending: PendingConnectionCreate) => {
-            const metadata = type === CanvasNodeType.Config
-                ? { model: effectiveConfig.imageModel || effectiveConfig.model, size: effectiveConfig.size, count: getGenerationCount(effectiveConfig.canvasImageCount || effectiveConfig.count) }
-                : undefined;
-            const newNode = createCanvasNode(type, pending.position, metadata);
-            const connection = normalizeConnection(pending.connection.nodeId, newNode.id, [...nodesRef.current, newNode], pending.connection.handleType);
-            if (!connection) {
-                message.warning("配置节点之间不能连接");
-                return;
-            }
-            setNodes((prev) => [...prev, newNode]);
-            setConnections((prev) => [...prev, { id: nanoid(), ...connection }]);
-            setSelectedNodeIds(new Set([newNode.id]));
-            setSelectedConnectionId(null);
-            if (type !== CanvasNodeType.Text && type !== CanvasNodeType.Audio && type !== CanvasNodeType.Director) setDialogNodeId(newNode.id);
-            setPendingConnectionCreate(null);
-            setConnecting(null);
-        },
-        [effectiveConfig.canvasImageCount, effectiveConfig.count, effectiveConfig.imageModel, effectiveConfig.model, effectiveConfig.size, message, setConnecting],
-    );
-
-
-    const getConnectionDropTarget = useCallback(
-        (clientX: number, clientY: number, current: ConnectionHandle): ConnectionDropTarget => {
-            const world = screenToCanvas(clientX, clientY);
-            const scale = Math.max(viewportRef.current.k, 0.05);
-            const padding = CONNECTION_NODE_HIT_PADDING / scale;
-            const handleRadius = CONNECTION_HANDLE_HIT_RADIUS / scale;
-            let isNearNode = false;
-            let bestNodeId: string | null = null;
-            let bestPriority = Number.POSITIVE_INFINITY;
-
-            [...nodesRef.current]
-                .filter((node) => !isHiddenBatchChild(node, nodesRef.current))
-                .reverse()
-                .forEach((node) => {
-                    const anchor = getConnectionTargetAnchor(node, current);
-                    const dx = world.x - anchor.x;
-                    const dy = world.y - anchor.y;
-                    const hitsHandle = dx * dx + dy * dy <= handleRadius * handleRadius;
-                    const hitsInside = world.x >= node.position.x && world.x <= node.position.x + node.width && world.y >= node.position.y && world.y <= node.position.y + node.height;
-                    const hitsExpanded = world.x >= node.position.x - padding && world.x <= node.position.x + node.width + padding && world.y >= node.position.y - padding && world.y <= node.position.y + node.height + padding;
-
-                    if (!hitsHandle && !hitsInside && !hitsExpanded) return;
-                    isNearNode = true;
-                    if (node.id === current.nodeId || !normalizeConnection(current.nodeId, node.id, nodesRef.current, current.handleType)) return;
-
-                    const priority = hitsInside ? 0 : hitsHandle ? 1 : 2;
-                    if (priority < bestPriority) {
-                        bestNodeId = node.id;
-                        bestPriority = priority;
-                    }
-                });
-
-            return { nodeId: bestNodeId, isNearNode };
-        },
-        [screenToCanvas],
-    );
+    const connection = useCanvasConnection(page, editor, screenToCanvas);
 
     const createAndOpenProject = useCallback(() => {
         const id = createProject(`没烦恼创作 ${useCanvasStore.getState().projects.length + 1}`);
@@ -210,38 +172,13 @@ export function useCanvasInteractions(page: CanvasInteractionsDeps, extras: Canv
     }, [cleanupAssetImages, message, projectId, navigate]);
 
 
-    const handleCanvasMouseDown = useCallback(
-        (event: ReactPointerEvent<HTMLDivElement>) => {
-            setContextMenu(null);
-            setNodeCreatePosition(null);
-            setHoveredNodeId(null);
-            setToolbarNodeId(null);
-            setDialogNodeId(null);
-            if (pendingConnectionCreateRef.current) cancelPendingConnectionCreate();
-            if (event.button !== 0) return;
-            setAgentReferenceNodeClick((current) => ({ ...current, nodeId: null }));
-
-            const world = screenToCanvas(event.clientX, event.clientY);
-            const nextSelectionBox = {
-                startWorldX: world.x,
-                startWorldY: world.y,
-                currentWorldX: world.x,
-                currentWorldY: world.y,
-                additive: event.shiftKey,
-                initialSelectedNodeIds: event.shiftKey ? Array.from(selectedNodeIdsRef.current) : [],
-            };
-            selectionBoxRef.current = nextSelectionBox;
-            setSelectionBox(nextSelectionBox);
-            if (!event.shiftKey) {
-                setSelectedNodeIds(new Set());
-            }
-
-            setSelectedConnectionId(null);
-        },
-        [cancelPendingConnectionCreate, screenToCanvas],
-    );
-
-    const { handleNodeMouseDown, finishNodeDrag, handleGlobalMouseMove, handleGlobalPointerMove, handleGlobalMouseUp } = useCanvasDrag({
+    const bringNodeToFront = useCallback((nodeId: string) => {
+        setNodeStackOrder((current) => bringCanvasNodeToFront(current, nodeId));
+    }, []);
+    const { startCanvasSelection, handleNodeMouseDown } = useCanvasSelectionController({
+        interaction: editor.interaction,
+        projectId,
+        containerRef,
         dragRef,
         alignmentContextRef,
         rafRef,
@@ -251,9 +188,6 @@ export function useCanvasInteractions(page: CanvasInteractionsDeps, extras: Canv
         nodesRef,
         selectedNodeIdsRef,
         selectionBoxRef,
-        connectingParamsRef,
-        pendingConnectionCreateRef,
-        connectionTargetNodeIdRef,
         setNodes,
         setSelectedNodeIds,
         setSelectedConnectionId,
@@ -263,17 +197,26 @@ export function useCanvasInteractions(page: CanvasInteractionsDeps, extras: Canv
         setDialogNodeId,
         setAgentReferenceNodeClick,
         setIsNodeDragging,
-        setAlignmentGuides,
         setDropTargetGroupId,
         setSelectionBox,
-        setConnectionTargetNodeId,
-        setMouseWorld,
-        setPendingConnectionCreate,
+        onDeselect: deselectCanvas,
+        onNodeBringToFront: bringNodeToFront,
         screenToCanvas,
-        getConnectionDropTarget,
-        connectNodes,
-        setConnecting,
     });
+
+    const handleCanvasMouseDown = useCallback(
+        (event: ReactPointerEvent<HTMLDivElement>) => {
+            setContextMenu(null);
+            setNodeCreatePosition(null);
+            setHoveredNodeId(null);
+            setToolbarNodeId(null);
+            setDialogNodeId(null);
+            if (event.button !== 0) return;
+            setAgentReferenceNodeClick((current) => ({ ...current, nodeId: null }));
+            startCanvasSelection(event);
+        },
+        [setAgentReferenceNodeClick, setContextMenu, setDialogNodeId, setHoveredNodeId, setNodeCreatePosition, setToolbarNodeId, startCanvasSelection],
+    );
 
     const createTextNodeFromClipboard = useCallback(
         (text: string) => {
@@ -327,6 +270,51 @@ export function useCanvasInteractions(page: CanvasInteractionsDeps, extras: Canv
             return;
         }
 
+        const urlMedia = classifyClipboardUrl(text);
+        if (urlMedia) {
+            const center = getCanvasCenter();
+            if (urlMedia.kind === "share") {
+                const node = { ...createCanvasNode(CanvasNodeType.Text, center, { content: urlMedia.url, status: NODE_STATUS_SUCCESS }), title: "画布分享链接" };
+                setNodes((prev) => [...prev, node]);
+                setSelectedNodeIds(new Set([node.id]));
+                setSelectedConnectionId(null);
+                setContextMenu(null);
+                setDialogNodeId(node.id);
+                message.success("已添加画布分享链接");
+                return;
+            }
+            let width = urlMedia.kind === "video" ? 420 : 320;
+            let height = urlMedia.kind === "video" ? 236 : 240;
+            if (urlMedia.kind === "image") {
+                try {
+                    const meta = await readImageMeta(urlMedia.url);
+                    if (meta.width > 0 && meta.height > 0) {
+                        const scale = Math.min(1, 420 / meta.width, 420 / meta.height);
+                        width = Math.max(1, Math.round(meta.width * scale));
+                        height = Math.max(1, Math.round(meta.height * scale));
+                    }
+                } catch {
+                    // 远程图片受跨域限制时保留默认尺寸与地址，由节点加载后再回读自然尺寸。
+                }
+            }
+            const node = {
+                ...createCanvasNode(urlMedia.kind === "video" ? CanvasNodeType.Video : CanvasNodeType.Image, center, {
+                    content: urlMedia.url,
+                    status: NODE_STATUS_SUCCESS,
+                    ...(urlMedia.kind === "image" ? { naturalWidth: width, naturalHeight: height } : { mimeType: "video/mp4" }),
+                }),
+                title: urlMedia.kind === "video" ? "剪贴板视频" : "剪贴板图片",
+                width,
+                height,
+            };
+            setNodes((prev) => [...prev, node]);
+            setSelectedNodeIds(new Set([node.id]));
+            setSelectedConnectionId(null);
+            setContextMenu(null);
+            setDialogNodeId(node.id);
+            message.success(urlMedia.kind === "video" ? "已从剪贴板添加视频地址" : "已从剪贴板添加图片地址");
+            return;
+        }
         if (createTextNodeFromClipboard(text)) message.success("已从剪切板添加文本");
         else if (!files.length) message.warning("剪贴板中没有可粘贴的文本、图片或视频");
     }, [createImageFileNode, createTextNodeFromClipboard, createVideoFileNode, getCanvasCenter, message]);
@@ -336,44 +324,23 @@ export function useCanvasInteractions(page: CanvasInteractionsDeps, extras: Canv
         nodesRef,
         clipboardRef,
         selectedConnectionId,
-        setSelectedNodeIds,
         setSelectedConnectionId,
         setContextMenu,
         setSelectionBox,
         setNodeCreatePosition,
-        setConnecting,
         setHoveredNodeId,
         setToolbarNodeId,
         setDialogNodeId,
         setInfoNodeId,
         setCropNodeId,
         setMaskEditNodeId,
-        setPendingConnectionCreate,
         copySelectedNodes,
         pasteCopiedNodes,
         pasteSystemClipboard,
-        undoCanvas,
-        redoCanvas,
-        createGroupFromSelection,
         deleteNodes,
-        deleteConnection,
-        zoomCanvasIn,
-        zoomCanvasOut,
-        zoomToActualSize,
-        fitCanvasContent,
+        editor,
+        // 复制/粘贴事件仍带 ClipboardEvent/DataTransfer；键盘命令全部经注册表执行。
     });
-
-    const handleConnectStart = useCallback(
-        (event: ReactMouseEvent, nodeId: string, handleType: "source" | "target") => {
-            event.stopPropagation();
-            setMouseWorld(screenToCanvas(event.clientX, event.clientY));
-            setConnecting({ nodeId, handleType });
-            connectionTargetNodeIdRef.current = null;
-            setConnectionTargetNodeId(null);
-            setSelectedConnectionId(null);
-        },
-        [screenToCanvas, setConnecting],
-    );
 
     const handleAssistantSessionsChange = useCallback((sessions: CanvasAssistantSession[], activeId: string | null) => {
         setChatSessions(sessions);
@@ -416,20 +383,13 @@ export function useCanvasInteractions(page: CanvasInteractionsDeps, extras: Canv
         pasteCopiedNodes,
         keepNodeToolbar,
         hideNodeToolbar,
-        connectNodes,
-        createConnectedNode,
-        getConnectionDropTarget,
+        ...connection,
         createAndOpenProject,
         deleteCurrentProject,
         handleCanvasMouseDown,
         handleNodeMouseDown,
-        finishNodeDrag,
-        handleGlobalMouseMove,
-        handleGlobalPointerMove,
-        handleGlobalMouseUp,
         createTextNodeFromClipboard,
         pasteSystemClipboard,
-        handleConnectStart,
         handleAssistantSessionsChange,
         handleAgentConfigChange,
         startTitleEditing,

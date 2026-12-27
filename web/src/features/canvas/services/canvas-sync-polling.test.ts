@@ -1,7 +1,15 @@
 import assert from "node:assert/strict";
-import { test } from "vitest";
+import { afterEach, beforeEach, test, vi } from "vitest";
 
 import { startCanvasSyncPolling } from "./canvas-sync-polling";
+
+beforeEach(() => {
+    vi.useFakeTimers();
+});
+
+afterEach(() => {
+    vi.useRealTimers();
+});
 
 test("polling uses the provided interval and external listen wake", async () => {
     const delays: number[] = [];
@@ -17,7 +25,7 @@ test("polling uses the provided interval and external listen wake", async () => 
             listen: () => () => undefined,
             schedule: (callback, delay) => {
                 delays.push(delay);
-                return setTimeout(callback, 0) as unknown as ReturnType<typeof setTimeout>;
+                return setTimeout(callback, delay) as unknown as ReturnType<typeof setTimeout>;
             },
             clear: (timer) => clearTimeout(timer),
         },
@@ -29,11 +37,11 @@ test("polling uses the provided interval and external listen wake", async () => 
             },
         },
     );
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await vi.advanceTimersByTimeAsync(30000);
     assert.equal(polls >= 1, true);
     assert.equal(delays.includes(30000), true);
     wake?.();
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await vi.advanceTimersByTimeAsync(30000);
     assert.equal(polls >= 2, true);
     stop();
 });

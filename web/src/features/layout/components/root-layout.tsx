@@ -2,21 +2,27 @@ import { useEffect } from "react";
 import { Outlet, useLocation } from "react-router";
 
 import { AppProviders } from "./app-providers";
-import { ErrorBoundary } from "@/shared/ui/error-boundary";
+import { ErrorBoundary } from "@/shared/components/ui/error-boundary";
+import { clearChunkReloadAttemptIfReady } from "@/shared/lib/chunk-error";
 
 export function RootLayout() {
     const location = useLocation();
+    const pathKey = location.pathname + location.search;
+
     useEffect(() => {
-        // 页面成功挂载后清理 chunk 失败恢复标记，允许后续版本更新时再次自动重载。
-        try {
-            window.sessionStorage.removeItem("mfncanvas:chunk-reload-path");
-        } catch {
-            // 忽略隐私模式下的存储异常。
-        }
-    }, []);
+        // 严禁挂载首帧立刻删除当前路径的 chunk 重载标记：
+        // 仅当用户切换到其他无错路径，或当前路由稳定度过 30 秒冷却窗后才清理，避免发版后无限刷新死循环。
+        const remainingMs = clearChunkReloadAttemptIfReady(pathKey);
+        if (remainingMs === null) return;
+        const timer = window.setTimeout(() => {
+            clearChunkReloadAttemptIfReady(pathKey);
+        }, remainingMs);
+        return () => window.clearTimeout(timer);
+    }, [pathKey]);
+
     return (
         <AppProviders>
-            <ErrorBoundary resetKey={location.pathname + location.search}>
+            <ErrorBoundary resetKey={pathKey}>
                 <Outlet />
             </ErrorBoundary>
         </AppProviders>

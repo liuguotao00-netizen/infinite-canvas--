@@ -6,6 +6,7 @@ const completedTaskObservationKeys = [
     "progress",
     "startedAt",
     "durationMs",
+    "generationFailure",
 ] as const satisfies readonly (keyof CanvasNodeMetadata)[];
 
 export function completedGenerationObservationBase(baseNodes: CanvasNodeData[], resultNodes: CanvasNodeData[], durableNodes: CanvasNodeData[], taskId: string, effectKey: string): CanvasNodeData[] {
@@ -29,6 +30,7 @@ export function completedGenerationObservationBase(baseNodes: CanvasNodeData[], 
 export function commitCanvasGenerationResult(current: CanvasNodeData[], before: CanvasNodeData, result: CanvasNodeData, taskId: string, additionalNodes: CanvasNodeData[] = []): CanvasNodeData[] {
     const live = current.find((node) => node.id === before.id);
     if (!live) throw new Error("生成结果对应节点已删除，结果仍保留在任务中心");
+    if (live.metadata?.locked) throw new Error("生成结果对应节点已锁定，结果仍保留在任务中心");
     if (result.id !== before.id || (live.metadata?.taskId && live.metadata.taskId !== taskId) || (before.metadata?.taskId && !live.metadata?.taskId)) {
         throw new Error("节点已绑定其他生成任务，旧任务结果不能覆盖当前节点");
     }

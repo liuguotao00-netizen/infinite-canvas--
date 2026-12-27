@@ -1,5 +1,3 @@
-"use client";
-
 import { useEffect } from "react";
 import { AssetPickerModal } from "@/features/assets";
 import { PromptSelectDialog } from "@/features/prompts";
@@ -14,6 +12,7 @@ import { PromptSelectDialog } from "@/features/prompts";
 import { VIDEO_POLL_INTERVAL_MS } from "@/shared/api/video";
 import { ensureGenerationHistoryTombstonesLoaded } from "@/shared/lib/generation-history-tombstones";
 import { useCopyText } from "@/shared/hooks/use-copy-text";
+import { planVideoInput } from "@/shared/lib/video-input-plan";
 
 
 
@@ -68,6 +67,11 @@ export default function VideoPage() {
     const historyActions = useVideoHistoryActions({ state, logActions, generationActions, resultActions });
     const view = mergeVideoViewParts([state, logActions, refActions, generationActions, resultActions, historyActions]);
     const { fileInputRef, elementFileInputRef, firstFrameInputRef, lastFrameInputRef, videoConfig, updateVideoConfig, openConfigDialog, token, userId, isUserReady, prompt, setPrompt, results, logs, running, promptDialogOpen, setPromptDialogOpen, assetPickerOpen, setAssetPickerOpen, elementUploadIndex, now, setNow, selectedLogIds, setSelectedLogIds, previewLog, taskCount, setTaskCount, historySyncRef, logsRef, effectiveConfigRef, model, referenceLimits, canGenerate, pendingCount, hasPendingLogs, hasPendingTasks, references, setReferences, firstFrame, lastFrame, videoReferences, setVideoReferences, audioReferences, setAudioReferences, addReferences, uploadFrameReference, removeReference, removeFrameReference, removeVideoReference, removeAudioReference, createSession, deleteSelectedLogs, refreshLogs, syncBackendVideoTasks, loadAccountVideoHistory, openAssetPicker, addElementReferences, generate, stopVideoTask, previewGenerationResult, downloadVideo, saveResultToAssets, insertPickedAsset, restorePendingLogResults, pollPendingLogsOnce, retryResult, previewGenerationLog, retryGenerationLog } = view;
+    const changeOperation = (operation: string) => {
+        const nextPlan = planVideoInput({ ...videoConfig, videoMode: operation }, model, { references, firstFrame, lastFrame, videoReferences, audioReferences });
+        if (nextPlan.unusedMessage) state.message.warning(nextPlan.unusedMessage);
+        updateVideoConfig("videoMode", operation);
+    };
     useEffect(() => {
         if (!pendingCount && !hasPendingLogs) return;
         const timer = window.setInterval(() => setNow(Date.now()), 1000);
@@ -108,8 +112,8 @@ export default function VideoPage() {
 
 
     return (
-        <div className="flex h-full flex-col overflow-hidden bg-zinc-50 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100">
-            <main className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-y-auto p-3 lg:grid-cols-[560px_minmax(0,1fr)] lg:overflow-hidden">
+        <div className="flex h-full flex-col overflow-hidden bg-background text-foreground [&_.ant-btn]:!rounded-md">
+            <main className="grid min-h-0 flex-1 grid-cols-1 gap-4 overflow-y-auto p-4 lg:grid-cols-[420px_minmax(0,1fr)] lg:overflow-hidden xl:grid-cols-[460px_minmax(0,1fr)]">
                 <WorkbenchPanel
                     prompt={prompt}
                     references={references}
@@ -129,6 +133,7 @@ export default function VideoPage() {
                     onPromptChange={setPrompt}
                     onOpenPromptLibrary={() => setPromptDialogOpen(true)}
                     onOpenAssetPicker={openAssetPicker}
+                    onOperationChange={changeOperation}
                     onUploadReferences={() => fileInputRef.current?.click()}
                     onUploadFrame={(slot) => (slot === "first" ? firstFrameInputRef.current?.click() : lastFrameInputRef.current?.click())}
                     onRemoveFrame={(slot) => void removeFrameReference(slot)}

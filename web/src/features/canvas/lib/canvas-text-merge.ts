@@ -29,6 +29,10 @@ function canvasTextEdits(before: string, after: string): TextEdit[] {
     return changes(plainDocument(before), plainDocument(after)).map(({ fromA, toA, fromB, toB }) => ({ from: fromA, to: toA, insert: after.slice(fromB, toB) }));
 }
 
+export function canvasRichTextChangeMap(before: ProseMirrorNode, after: ProseMirrorNode) {
+    return new StepMap(changes(before, after).flatMap((change) => [change.fromA, change.toA - change.fromA, change.toB - change.fromB]));
+}
+
 
 
 

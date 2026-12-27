@@ -8,6 +8,11 @@ const saveRemoteUserDataNow = vi.fn();
 const loadAssetLibraryPage = vi.fn();
 const localUnsyncedAssets = vi.fn();
 const flushAssetStorePersistence = vi.fn();
+const deleteAssetsWithRemoteSync = vi.fn();
+const refreshStorageUsage = vi.fn();
+
+import { ApiError } from "@/shared/api/client";
+import { STORAGE_USAGE_REFRESH_EVENT } from "@/shared/lib/storage-usage-events";
 
 vi.mock("react-router", () => ({ useNavigate: () => vi.fn() }));
 vi.mock("@/shared/api/user-data", () => ({
@@ -18,13 +23,15 @@ vi.mock("@/shared/api/user-data", () => ({
 }));
 vi.mock("@/shared/media/image-storage", () => ({ uploadImage: vi.fn() }));
 vi.mock("@/shared/runtime-bridge", () => ({
-    deleteAssetsWithRemoteSync: vi.fn(async () => undefined),
+    deleteAssetsWithRemoteSync: (...args: unknown[]) => deleteAssetsWithRemoteSync(...args),
     loadAssetLibraryPage: (...args: unknown[]) => loadAssetLibraryPage(...args),
     localUnsyncedAssets: (...args: unknown[]) => localUnsyncedAssets(...args),
     rememberAssetsForUse: vi.fn(),
     saveRemoteUserDataNow: (...args: unknown[]) => saveRemoteUserDataNow(...args),
 }));
-vi.mock("@/shared/hooks/use-user-storage-usage", () => ({ useUserStorageUsage: () => ({ usage: null, loading: false }) }));
+vi.mock("@/shared/hooks/use-user-storage-usage", () => ({
+    useUserStorageUsage: () => ({ usage: null, loading: false, refresh: refreshStorageUsage }),
+}));
 vi.mock("@/shared/stores/use-user-store", () => ({
     useUserStore: (selector: (state: { user: { id: string } }) => unknown) => selector({ user: { id: "user-1" } }),
 }));
@@ -69,6 +76,8 @@ describe("useAssetLibrary 本地优先 pending", () => {
     beforeEach(() => {
         saveRemoteUserDataNow.mockReset().mockResolvedValue(undefined);
         flushAssetStorePersistence.mockReset().mockResolvedValue(undefined);
+        deleteAssetsWithRemoteSync.mockReset().mockResolvedValue(undefined);
+        refreshStorageUsage.mockReset().mockResolvedValue(undefined);
         localUnsyncedAssets.mockReset().mockImplementation((assets: unknown[]) => assets);
         loadAssetLibraryPage.mockReset().mockResolvedValue({
             assets: [],
@@ -103,5 +112,37 @@ describe("useAssetLibrary 本地优先 pending", () => {
         await waitFor(() => expect(result.current.pendingAssets.length).toBe(0));
         act(() => result.current.setKeyword("待同步"));
         await waitFor(() => expect(result.current.pendingAssets.length).toBe(1));
+    });
+
+    it("素材被画布引用返回 asset_in_use 时进入二次确认，确认后携带 purge: true 强删并刷新存储用量", async () => {
+        deleteAssetsWithRemoteSync
+            .mockRejectedValueOnce(
+                new ApiError("素材正在被画布使用", 409, "asset_in_use", {
+                    assets: [{ assetId: "asset-1", canvasIds: ["canvas-a", "canvas-b"], scopes: ["primary"] }],
+                }),
+            )
+            .mockResolvedValueOnce(undefined);
+        const usageRefreshListener = vi.fn();
+        window.addEventListener(STORAGE_USAGE_REFRESH_EVENT, usageRefreshListener);
+        try {
+            const { result } = renderHook(() => useAssetLibrary(), { wrapper });
+            await waitFor(() => expect(loadAssetLibraryPage).toHaveBeenCalled());
+
+            await act(async () => {
+                await result.current.purgeIds(["asset-1"]);
+            });
+            expect(deleteAssetsWithRemoteSync).toHaveBeenNthCalledWith(1, ["asset-1"], undefined);
+            expect(result.current.forceDeleteTarget).toEqual({ ids: ["asset-1"], canvasCount: 2 });
+
+            await act(async () => {
+                await result.current.confirmForceDelete();
+            });
+            expect(deleteAssetsWithRemoteSync).toHaveBeenNthCalledWith(2, ["asset-1"], { purge: true });
+            expect(result.current.forceDeleteTarget).toBeNull();
+            expect(refreshStorageUsage).toHaveBeenCalledTimes(1);
+            expect(usageRefreshListener).toHaveBeenCalledTimes(1);
+        } finally {
+            window.removeEventListener(STORAGE_USAGE_REFRESH_EVENT, usageRefreshListener);
+        }
     });
 });

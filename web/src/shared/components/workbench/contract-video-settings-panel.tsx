@@ -1,5 +1,3 @@
-"use client";
-
 import { InputNumber, Slider, Switch } from "antd";
 
 import { ImageSettingsTheme } from "@/shared/components/workbench/image-settings-panel";

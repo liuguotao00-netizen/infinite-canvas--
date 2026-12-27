@@ -1,9 +1,8 @@
-"use client";
-
-import { memo, useRef, useState, type PointerEvent } from "react";
+import { memo, useEffect, useRef, useState, type PointerEvent } from "react";
 import { Button, Modal } from "antd";
 import { ChevronLeft, ChevronRight, Play } from "lucide-react";
 
+import { openExternalUrl } from "@/shared/lib/safe-url";
 import { cn } from "@/shared/lib/utils";
 
 export type HomeBanner = {
@@ -19,8 +18,18 @@ const SIDE_BANNER_WIDTH = "min(calc(94vw - 1.88rem), clamp(394.8px, 31.96vw, 488
 const getBannerAngle = (offset: number) => offset === 0 ? 0 : offset < 0 ? 12 : -12;
 const getBannerTransform = (offset: number) => `perspective(900px) rotateY(${getBannerAngle(offset)}deg)`;
 
-const AnimatedBannerImage = memo(function AnimatedBannerImage({ src, alt }: { src: string; alt: string }) {
-    return <img src={src} alt={alt} draggable={false} decoding="async" className="block h-full w-full select-none rounded-[inherit] object-cover" />;
+const AnimatedBannerImage = memo(function AnimatedBannerImage({ src, alt, priority }: { src: string; alt: string; priority?: boolean }) {
+    return (
+        <img
+            src={src}
+            alt={alt}
+            draggable={false}
+            loading="eager"
+            decoding="async"
+            fetchPriority={priority ? "high" : "auto"}
+            className="block h-full w-full select-none rounded-[inherit] object-cover"
+        />
+    );
 });
 
 export const HomeBannerCarousel = memo(function HomeBannerCarousel({ banners }: { banners: HomeBanner[] }) {
@@ -33,6 +42,14 @@ export const HomeBannerCarousel = memo(function HomeBannerCarousel({ banners }: 
     const carouselRef = useRef<HTMLDivElement>(null);
     const pointerStartRef = useRef<number | null>(null);
     const draggedRef = useRef(false);
+    const dragResetRafRef = useRef<number | null>(null);
+
+    useEffect(() => () => {
+        if (dragResetRafRef.current !== null) {
+            window.cancelAnimationFrame(dragResetRafRef.current);
+            dragResetRafRef.current = null;
+        }
+    }, []);
     const visibleBanners = hasBanners ? [-1, 0, 1].map((offset) => {
         const position = activePosition + offset;
         const index =
@@ -76,6 +93,10 @@ export const HomeBannerCarousel = memo(function HomeBannerCarousel({ banners }: 
     };
 
     const handlePointerDown = (event: PointerEvent<HTMLButtonElement>) => {
+        if (dragResetRafRef.current !== null) {
+            window.cancelAnimationFrame(dragResetRafRef.current);
+            dragResetRafRef.current = null;
+        }
         pointerStartRef.current = event.clientX;
         draggedRef.current = false;
         setCardTransitionDuration("0ms");
@@ -94,7 +115,11 @@ export const HomeBannerCarousel = memo(function HomeBannerCarousel({ banners }: 
         pointerStartRef.current = null;
         setCardTransitionDuration("300ms");
         if (step) changeBanner(step);
-        window.requestAnimationFrame(() => setDragOffset(0));
+        if (dragResetRafRef.current !== null) window.cancelAnimationFrame(dragResetRafRef.current);
+        dragResetRafRef.current = window.requestAnimationFrame(() => {
+            dragResetRafRef.current = null;
+            setDragOffset(0);
+        });
     };
 
     const handlePointerUp = (event: PointerEvent<HTMLButtonElement>) => {
@@ -127,7 +152,7 @@ export const HomeBannerCarousel = memo(function HomeBannerCarousel({ banners }: 
 
         if (banner.videoUrl) setActiveVideoUrl(banner.videoUrl);
         else if (banner.linkUrl) {
-            window.open(banner.linkUrl, "_blank", "noopener,noreferrer");
+            openExternalUrl(banner.linkUrl);
         }
     };
 
@@ -195,7 +220,7 @@ export const HomeBannerCarousel = memo(function HomeBannerCarousel({ banners }: 
                             <span
                                 className="relative isolate block size-full overflow-hidden rounded-2xl bg-zinc-100 dark:bg-zinc-900"
                             >
-                                <AnimatedBannerImage src={banner.imageUrl} alt={banner.alt} />
+                                <AnimatedBannerImage src={banner.imageUrl} alt={banner.alt} priority={active} />
                                 {active && banner.videoUrl ? (
                                     <span className="absolute inset-0 grid place-items-center bg-black/10">
                                         <span className="grid size-12 place-items-center rounded-full bg-black/55 text-white backdrop-blur">

@@ -1,5 +1,3 @@
-"use client";
-
 import { Suspense, useEffect } from "react";
 import { useSearchParams } from "react-router";
 import { App } from "antd";

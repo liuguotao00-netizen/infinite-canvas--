@@ -1,5 +1,3 @@
-"use client";
-
 import { useRef } from "react";
 
 import { createGenerationRuntime, type GenerationRuntimeRegistry } from "@/shared/generation-runtime";

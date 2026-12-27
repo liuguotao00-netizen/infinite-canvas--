@@ -7,19 +7,7 @@ import type { LogicalModelQuote, ModelQuoteRequest, ModelRequestIntent } from "@
 import type { PublicCatalogPriceTier } from "@/shared/types/model-contracts";
 import { catalogModelCostFor, type AiConfig, type ModelCapability } from "@/shared/lib/model-config-pure";
 
-export type ModelPriceTier = PublicCatalogPriceTier & {
-    tokenPriceRules?: Array<{
-        weekdays?: number[];
-        start?: string;
-        end?: string;
-        minInputTokens?: number;
-        maxInputTokens?: number;
-        inputTokenPriceMicrocredits?: number;
-        outputTokenPriceMicrocredits?: number;
-        cachedTokenPriceMicrocredits?: number;
-    }>;
-    outputTokenPriceMicrocredits?: number;
-};
+export type ModelPriceTier = PublicCatalogPriceTier;
 
 export type LocalCreditCostInput = {
     config: AiConfig;
@@ -76,7 +64,17 @@ function priceTiersForCurrentSelection(config: AiConfig, model: string, channelI
 }
 
 export function priceTierSummaryLabel(tiers: ModelPriceTier[], capability?: ModelCapability, compactTokenUnit = false) {
-    if (tiers.some((tier) => tier.billingMode === "image_usage")) return "按图片输入张数及实际输出像素计费";
+    const imageUsageTiers = tiers.filter((tier) => tier.billingMode === "image_usage");
+    if (imageUsageTiers.length) {
+        const outputPrices = imageUsageTiers
+            .flatMap((tier) => tier.imagePricing?.outputTiers || [])
+            .map((item) => item.unitPriceMicrocredits / 1_000_000)
+            .filter((value) => Number.isFinite(value) && value > 0);
+        if (outputPrices.length) {
+            return `${formatPriceRange(outputPrices, "积分/张")} · 按像素`;
+        }
+        return "按图片用量计费";
+    }
     const unitPrices = (billingMode: string) =>
         tiers
             .filter((tier) => tier.billingMode === billingMode)
@@ -166,7 +164,9 @@ export function modelQuoteRequest(config: AiConfig, value: string, capability?: 
         cost.billingMode !== "token" &&
         cost.billingMode !== "image_usage" &&
         cost.billingMode !== "per_second" &&
-        !cost.logicalPriceTiers?.some((tier) => tier.billingMode === "image_usage")
+        !cost.logicalPriceTiers?.some(
+            (tier) => tier.billingMode === "image_usage" || tier.billingMode === "token" || tier.billingMode === "per_second",
+        )
     ) {
         return undefined;
     }
@@ -181,6 +181,13 @@ function systemModelQuoteRequest(config: AiConfig, value: string, capability?: M
     const cost = catalogModelCostFor(config, value, channelId);
     if (!cost) return undefined;
     const input = requirements?.input;
+    const baseOptions = modelRequestOptions(config, capability);
+    const billingExtraOptions = quoteBillingExtraOptions(cost, config, capability, requirements);
+    const intentOptions = {
+        ...baseOptions,
+        ...billingExtraOptions,
+        ...(capability === "image" ? { count: 1 } : {}),
+    };
     if (cost.logicalModelId) {
         const intent: ModelRequestIntent = {
             capability,
@@ -190,10 +197,7 @@ function systemModelQuoteRequest(config: AiConfig, value: string, capability?: M
                 video: input?.videoCount || 0,
                 audio: input?.audioCount || 0,
             },
-            options: {
-                ...modelRequestOptions(config, capability),
-                ...(capability === "image" ? { count: 1 } : {}),
-            },
+            options: intentOptions,
         };
         const durations = referenceVideoQuoteDurations(input);
         if (capability === "video" && durations) intent.referenceVideoDurationsMs = durations;
@@ -208,14 +212,36 @@ function systemModelQuoteRequest(config: AiConfig, value: string, capability?: M
             video: input?.videoCount || 0,
             audio: input?.audioCount || 0,
         },
-        options: {
-            ...modelRequestOptions(config, capability),
-            ...(capability === "image" ? { count: 1 } : {}),
-        },
+        options: intentOptions,
     };
     const durations = referenceVideoQuoteDurations(input);
     if (capability === "video" && durations) intent.referenceVideoDurationsMs = durations;
     return { channelId, modelKey: value, intent };
+}
+
+/** 补齐 token / per_second 计费模式报价所需的时长或 Token 预估参数。 */
+function quoteBillingExtraOptions(
+    cost: NonNullable<ReturnType<typeof catalogModelCostFor>>,
+    config: AiConfig,
+    capability: ModelCapability,
+    requirements?: ModelRequirements,
+): Record<string, unknown> {
+    const extra: Record<string, unknown> = {};
+    const hasPerSecond = cost.billingMode === "per_second" || cost.logicalPriceTiers?.some((tier) => tier.billingMode === "per_second");
+    const hasToken = cost.billingMode === "token" || cost.logicalPriceTiers?.some((tier) => tier.billingMode === "token");
+    const reqOpts = requirements?.options || {};
+    if (hasPerSecond) {
+        const secondsRaw = requirements?.videoSeconds ?? reqOpts.videoSeconds ?? reqOpts.seconds ?? (capability === "video" ? config.videoSeconds : undefined);
+        const seconds = Number(secondsRaw);
+        if (Number.isFinite(seconds) && seconds > 0) extra.videoSeconds = seconds;
+    }
+    if (hasToken) {
+        const estimatedInput = Number(reqOpts.estimatedInputTokens);
+        if (Number.isFinite(estimatedInput) && estimatedInput > 0) {
+            extra.estimatedInputTokens = Math.floor(estimatedInput);
+        }
+    }
+    return extra;
 }
 
 function requestPricingConfig(config: AiConfig, value: string, capability: ModelCapability, requirements?: ModelRequirements) {

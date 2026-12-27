@@ -12,7 +12,7 @@
 
 
 
-import { workbenchLogRuntimeStatus } from "@/shared/generation-runtime";
+import { workbenchLogRuntimeStatus } from "@/shared/lib/generation-task-status";
 import { parseGenerationTimestamp } from "@/shared/lib/generation-history-core";
 import type { GeneratedVideo, GenerationLog } from "./video-workbench-types";
 

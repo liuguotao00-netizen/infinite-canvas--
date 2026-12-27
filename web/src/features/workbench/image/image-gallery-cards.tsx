@@ -1,5 +1,3 @@
-"use client";
-
 import { AlertCircle, Brush, CheckSquare, Copy, Download, Ellipsis, FolderPlus, ImagePlus, LoaderCircle, PenLine, Plus, RotateCcw, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { Button, Checkbox, Dropdown, Image, Input, Modal, Tag, Tooltip, Typography } from "antd";
@@ -7,7 +5,7 @@ import { resourceStorageLabel, resourceStorageTagColor, resourceStorageTitle } f
 import { formatDuration } from "@/shared/lib/image-utils";
 import { previewUrlFor } from "@/shared/media/image-storage";
 import { ResourceImage } from "@/shared/components/media/resource-media";
-import { GenerationFailureDetailModal, ReferenceThumbnailOverlay } from "@/shared/components/workbench/generation-history-shared";
+import { GenerationFailureDetailModal, ReferenceThumbnailOverlay } from "@/features/workbench/components/generation-history-shared";
 import { useResourceAccessUrl } from "@/shared/hooks/use-resource-access-url";
 import type { GeneratedImage, GenerationCategory, GenerationLog, GenerationResult } from "@/features/workbench/services/generation-history/image-workbench-types";
 
@@ -31,7 +29,7 @@ export function ResultImageCard({
     onSaveAsset: (image: GeneratedImage, index: number) => void;
 }) {
     return (
-        <div className="overflow-hidden rounded-lg border border-zinc-200 bg-background dark:border-zinc-800">
+        <div className="overflow-hidden rounded-md border border-zinc-200 bg-background dark:border-zinc-800">
             <div className="relative aspect-[4/3] bg-zinc-100 dark:bg-zinc-900">
                 <div className="absolute right-1.5 top-1.5 z-10 flex gap-1">
                     <Tag className="m-0 text-[10px]" color={resourceStorageTagColor(image.storageKey)} title={resourceStorageTitle(image.storageKey)}>
@@ -57,7 +55,7 @@ export function ResultImageCard({
 
 export function PendingImageCard({ result, now, onCopyPrompt }: { result: GenerationResult; now: number; onCopyPrompt: (text: string) => void | Promise<void> }) {
     return (
-        <div className="overflow-hidden rounded-lg border border-dashed border-zinc-300 bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900">
+        <div className="overflow-hidden rounded-md border border-dashed border-zinc-300 bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900">
             <div className="relative aspect-[4/3]">
                 <div
                     className="absolute inset-0 opacity-60"
@@ -81,7 +79,7 @@ export function FailedImageCard({ result, error, onCopyPrompt, onRetry }: { resu
     const [detailOpen, setDetailOpen] = useState(false);
     const detail = result.error || error;
     return (
-        <div className="overflow-hidden rounded-lg border border-red-200 bg-red-50 dark:border-red-950 dark:bg-red-950/20">
+        <div className="overflow-hidden rounded-md border border-red-200 bg-red-50 dark:border-red-950 dark:bg-red-950/20">
             <div className="relative flex aspect-[4/3] flex-col items-center justify-center gap-3 p-5 text-center">
                 <ReferenceThumbnailOverlay references={result.references} className="left-1.5 top-1.5" />
                 <AlertCircle className="size-7 text-red-500" />
@@ -191,7 +189,7 @@ export function HistoryLogCard({
     };
 
     return (
-        <div className={`overflow-hidden rounded-lg border bg-background dark:bg-zinc-950 ${active ? "border-zinc-900 dark:border-zinc-100" : "border-zinc-200 dark:border-zinc-800"}`}>
+        <div className={`overflow-hidden rounded-md border bg-background dark:bg-zinc-950 ${active ? "border-zinc-900 dark:border-zinc-100" : "border-zinc-200 dark:border-zinc-800"}`}>
             <div className="relative aspect-[4/3] bg-zinc-100 dark:bg-zinc-900">
                 <div className="absolute left-1.5 top-1.5 z-10 flex items-center gap-1 rounded-md bg-white/85 px-1.5 py-1 shadow-sm dark:bg-zinc-950/80">
                     <Checkbox checked={selected} onChange={(event) => onSelectedChange(event.target.checked)} />
@@ -267,7 +265,7 @@ export function HistoryLogCard({
                                 storageKey={image.storageKey}
                                 src={previewUrlFor(`image-result:${image.id}`, image.storageKey || image.dataUrl) || image.dataUrl}
                                 alt=""
-                                className="size-8 shrink-0 rounded border border-white/80 object-cover shadow-sm dark:border-zinc-900/80"
+                                className="size-8 shrink-0 rounded-md border border-white/80 object-cover shadow-sm dark:border-zinc-900/80"
                             />
                         ))}
                     </div>

@@ -1,4 +1,4 @@
-import { useEffect, type Dispatch, type SetStateAction } from "react";
+import { useEffect } from "react";
 
 import { getCanvasSyncStatus } from "@/shared/api/user-data";
 import { canvasEditLeases } from "@/features/canvas/services/canvas-edit-leases";
@@ -6,32 +6,14 @@ import { startCanvasSyncPolling } from "@/features/canvas/services/canvas-sync-p
 import { subscribeCanvasRealtime } from "@/features/canvas/services/canvas-realtime";
 import { refreshRemoteCanvasProject } from "@/shared/runtime-bridge";
 import { useCanvasStore } from "@/features/canvas";
-import { rebaseCanvasLocalEdits } from "@/features/canvas/lib/merge";
 import { getActiveUserScope } from "@/shared/lib/user-scope";
-import type { CanvasConnection, CanvasNodeData, ViewportTransform } from "@/shared/types/canvas";
 
 /**
  * 画布编辑租约心跳 + sync-status 单飞轮询。
- * 轮询检测到远端 revision 前进时，先用刷新前的项目作基线，把页面当前
- * nodes/connections/viewport 与 merged 做三方 rebase，避免整包覆盖本地未同步编辑。
+ * 页面文档状态直接来自 useCanvasStore；轮询发现远端 revision 前进时只触发远端合并，
+ * 合并结果写回 Store 后页面自动更新，不再由轮询持有旧的 React 局部副本做二次 rebase。
  */
-export function useCanvasSyncPolling({
-    projectId,
-    enabled,
-    nodesRef,
-    connectionsRef,
-    viewportRef,
-    setNodes,
-    setConnections,
-}: {
-    projectId: string;
-    enabled: boolean;
-    nodesRef: { current: CanvasNodeData[] };
-    connectionsRef: { current: CanvasConnection[] };
-    viewportRef: { current: ViewportTransform };
-    setNodes: Dispatch<SetStateAction<CanvasNodeData[]>>;
-    setConnections: Dispatch<SetStateAction<CanvasConnection[]>>;
-}) {
+export function useCanvasSyncPolling({ projectId, enabled }: { projectId: string; enabled: boolean }) {
     useEffect(() => {
         if (!enabled) return;
         const scope = getActiveUserScope();
@@ -49,30 +31,25 @@ export function useCanvasSyncPolling({
         void tick().catch(() => undefined);
         let connected = false;
         let agentActive = false;
+        let agentKey = "";
         const stop = startCanvasSyncPolling(
-            async (signal) => {
+            async (signal, wake) => {
                 if (scope !== getActiveUserScope()) return;
                 const token = canvasEditLeases.statusToken(projectId);
                 const status = await getCanvasSyncStatus(projectId, signal);
                 if (signal.aborted || scope !== getActiveUserScope()) return;
+                const nextAgentKey = status.agent ? `${status.agent.runId}:${status.agent.status}:${status.agent.cleanupPending}` : "";
+                const agentChanged = nextAgentKey !== agentKey;
+                agentKey = nextAgentKey;
                 agentActive = Boolean(status.agent);
                 canvasEditLeases.status(projectId, status, token);
                 const beforeRefresh = useCanvasStore.getState().openProject(projectId);
-                if (beforeRefresh && (!Number.isSafeInteger(beforeRefresh.revision) || status.revision > (beforeRefresh.revision || 0))) {
-                    await refreshRemoteCanvasProject(projectId);
-                    const merged = useCanvasStore.getState().openProject(projectId);
-                    if (merged) {
-                        // 轮询结果不能整包覆盖页面本地尚未同步的编辑：以刷新前项目为基线，
-                        // 把页面当前 nodes/connections 与本次合并结果做一次三方 rebase。
-                        const settled = rebaseCanvasLocalEdits(beforeRefresh, merged, {
-                            ...merged,
-                            nodes: nodesRef.current,
-                            connections: connectionsRef.current,
-                            viewport: viewportRef.current,
-                        });
-                        setNodes(settled.nodes);
-                        setConnections(settled.connections);
-                    }
+                if (beforeRefresh && (status.exists === false || !Number.isSafeInteger(beforeRefresh.revision) || status.revision > (beforeRefresh.revision || 0))) {
+                    // 刷新入口统一核对未确认 journal：有 pending 时只合并延迟刷新意图与目标 revision。
+                    await refreshRemoteCanvasProject(projectId, Math.max(status.revision || 0, (beforeRefresh.revision || 0) + 1));
+                } else if (agentChanged) {
+                    // Agent 开始/结束/清理状态变化触发轻量状态刷新。
+                    wake();
                 }
             },
             undefined,
@@ -86,9 +63,24 @@ export function useCanvasSyncPolling({
                     }),
             },
         );
+        const releaseLeases = () => canvasEditLeases.releaseAll(projectId);
+        const releaseWhenHidden = () => {
+            if (document.visibilityState === "hidden") releaseLeases();
+        };
+        window.addEventListener("pagehide", releaseLeases);
+        window.addEventListener("beforeunload", releaseLeases);
+        window.addEventListener("blur", releaseLeases);
+        window.addEventListener("offline", releaseLeases);
+        document.addEventListener("visibilitychange", releaseWhenHidden);
         return () => {
             stop();
             window.clearInterval(leaseTimer);
+            window.removeEventListener("pagehide", releaseLeases);
+            window.removeEventListener("beforeunload", releaseLeases);
+            window.removeEventListener("blur", releaseLeases);
+            window.removeEventListener("offline", releaseLeases);
+            document.removeEventListener("visibilitychange", releaseWhenHidden);
+            releaseLeases();
         };
-    }, [enabled, projectId, nodesRef, connectionsRef, viewportRef, setNodes, setConnections]);
+    }, [enabled, projectId]);
 }

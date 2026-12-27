@@ -1,4 +1,3 @@
-"use client";
 import { currentAccountId } from "@/shared/auth/session-snapshot";
 import { requestBlob, requestResponse } from "@/shared/api/client";
 
@@ -200,26 +199,29 @@ export async function setMediaBlob(storageKey: string, blob: Blob) {
     return storeLocalMediaObjectUrl("media", storageKey, blob, session, { replace: true });
 }
 
+const MEDIA_DELETE_BATCH_SIZE = 50;
+
 export async function deleteStoredMedia(keys: Iterable<string>) {
     // 受保护 key 由素材 store 通过端口提供，避免 services 反向依赖 stores。
     const assetKeys = getProtectedMediaKeys("media");
-    await Promise.all(
-        Array.from(new Set(keys)).map(async (key) => {
-            if (assetKeys.has(key) || key.startsWith("resource:")) return;
+    const deletable = Array.from(new Set(keys)).filter((key) => !assetKeys.has(key) && !key.startsWith("resource:"));
+    if (!deletable.length) return;
+    for (let offset = 0; offset < deletable.length; offset += MEDIA_DELETE_BATCH_SIZE) {
+        const batch = deletable.slice(offset, offset + MEDIA_DELETE_BATCH_SIZE);
+        for (const key of batch) {
             releaseLocalMediaObjectUrls("media", key);
-            await store.removeItem(key);
             clearAutoSyncCache(key);
-        }),
-    );
+        }
+        await store.removeItems(batch, MEDIA_DELETE_BATCH_SIZE);
+    }
 }
 
 export async function cleanupUnusedMedia(usedData: unknown) {
     const scope = getActiveUserScope();
     const usedKeys = collectMediaStorageKeys(usedData);
-    const unused: string[] = [];
-    await store.iterate((_value, key) => {
-        if (key.includes(`:${scope}:`) && !usedKeys.has(key)) unused.push(key);
-    });
+    // 仅通过 getAllKeys() 扫描键名并分批删除，严禁 iterate() 将整库 Blob 一次性读入 JS 堆内存。
+    const allKeys = await store.listKeys();
+    const unused = allKeys.filter((key) => key.includes(`:${scope}:`) && !usedKeys.has(key));
     // 复用统一删除入口：回收 object URL、清理自动同步缓存并跳过受保护资源键。
     await deleteStoredMedia(unused);
 }

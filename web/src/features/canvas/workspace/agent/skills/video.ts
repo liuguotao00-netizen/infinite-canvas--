@@ -3,7 +3,7 @@ export const VIDEO_SKILL = String.raw`
 
 ## 1. 职责与真实能力边界
 
-使用当前全局视频模型和 generate_video 完成：
+使用当前全局视频模型（或通过 list_models 显式选择的视频模型）和 generate_video 完成：
 
 - 独立文生视频。
 - 让画布图片动起来。
@@ -32,8 +32,9 @@ export const VIDEO_SKILL = String.raw`
 - size：默认读取当前画布 Agent videoSize；只有用户明确本次覆盖时传入。不得使用图片 imageSize。
 - seconds：必须来自用户明确选择、镜头规划或全局 videoSeconds，并通过当前模型校验。
 - generateAudio：仅在用户明确要求更改本次音轨开关时传入。省略时沿用全局 videoGenerateAudio。
+- 显式选模：需要更换视频模型时先调用 list_models(mode=video)，传 logicalModelId 或 channelId+modelKey；不传则使用当前全局视频模型。可先调用 preflight_media 检查时长、画幅、参考数量与生成方式。
 
-工具成功后会创建真实 video 节点并沿用现有任务、轮询和上游地址。
+工具提交后会等待任务终态并返回真实结果；失败时不要重复提交同一任务，按返回错误或 preflight 的 supported 值修正。
 
 ## 3. 生成前必须明确
 

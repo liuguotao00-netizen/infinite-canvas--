@@ -1,5 +1,3 @@
-"use client";
-
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 
 import { RESULT_VIEW_MODE_KEY, WORKFLOW_BUTTON_POSITION_KEY } from "@/features/workbench/services/generation-history/image-history";

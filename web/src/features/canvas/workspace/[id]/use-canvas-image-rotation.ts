@@ -45,7 +45,8 @@ export function useCanvasImageRotation({
                     message.info("图片已变化，请重新旋转");
                     return;
                 }
-                setNodes((current) => commitCanvasImageRotation(current, nodeId, sourceKey, result.rotation));
+                const committed = commitCanvasImageRotation(nodesRef.current, nodeId, sourceKey, result.rotation);
+                setNodes(committed);
                 if (result.pendingRemoteUpload) message.warning("图片已旋转并保存在本机，联网后会继续上传");
                 else message.success(direction === 0 ? "已恢复原方向" : "图片已旋转");
             } catch (error) {
@@ -56,7 +57,7 @@ export function useCanvasImageRotation({
                 setRotatingNodeId(null);
             }
         },
-        [message, nodesRef, setNodes],
+        [message, nodesRef, projectId, setNodes],
     );
     return { rotateImageNode, rotatingNodeId };
 }

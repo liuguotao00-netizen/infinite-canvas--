@@ -1,5 +1,3 @@
-"use client";
-
 import { FolderPlus } from "lucide-react";
 import { type Dispatch, type SetStateAction, type UIEvent, useEffect, useState } from "react";
 import { App, Button, Empty, Spin, Tag } from "antd";
@@ -95,7 +93,7 @@ export function PromptLibraryPanel({
                         </div>
                         <div className="grid gap-2 sm:grid-cols-[56px_minmax(0,1fr)] sm:items-start">
                             <div className="pt-2 text-xs font-medium text-zinc-500 dark:text-zinc-400">标签</div>
-                            <div className="thin-scrollbar flex max-h-[112px] flex-wrap gap-2 overflow-y-auto pr-1">
+                            <div className="flex max-h-[112px] flex-wrap gap-2 overflow-y-auto pr-1">
                                 {promptTags.map((tag) => (
                                     <Tag.CheckableTag
                                         key={tag}

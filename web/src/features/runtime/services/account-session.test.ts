@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { AuthUser } from "@/shared/api/auth";
 
 const calls: string[] = [];
 const setActiveUserScope = vi.fn((userId: string | null) => {
@@ -10,8 +11,26 @@ const flushCanvasStorePersistence = vi.fn(async () => {
 const flushAssetStorePersistence = vi.fn(async () => {
     calls.push("flushAsset");
 });
+const cancelQueries = vi.fn(async () => {
+    calls.push("queryCancel");
+});
+const clearQueries = vi.fn(() => {
+    calls.push("queryClear");
+});
+const clearCanvasVideoPreviewCache = vi.fn(() => {
+    calls.push("clearVideoPreview");
+});
+const canvasSetState = vi.fn(() => {
+    calls.push("resetCanvasMemory");
+});
 
-vi.mock("@/shared/lib/query-client", () => ({ appQueryClient: { clear: vi.fn(), invalidateQueries: vi.fn() } }));
+vi.mock("@/shared/lib/query-client", () => ({
+    appQueryClient: {
+        cancelQueries: () => cancelQueries(),
+        clear: () => clearQueries(),
+        invalidateQueries: vi.fn(),
+    },
+}));
 vi.mock("@/shared/lib/indexed-db-storage", () => ({
     indexedDbStorage: { getItem: vi.fn(async () => null), setItem: vi.fn(), removeItem: vi.fn() },
 }));
@@ -37,13 +56,25 @@ vi.mock("@/features/asset-state", () => ({
 }));
 vi.mock("@/features/canvas", () => ({
     CANVAS_STORE_KEY: "canvas-key",
+    clearAllUploadPreviews: vi.fn(),
+    clearCanvasVideoPreviewCache: () => clearCanvasVideoPreviewCache(),
     flushCanvasStorePersistence: () => flushCanvasStorePersistence(),
-    useCanvasStore: { setState: vi.fn(), getState: () => ({ setSyncEnabled: vi.fn() }), persist: { rehydrate: vi.fn(async () => undefined) } },
+    useCanvasStore: {
+        setState: (...args: unknown[]) => (canvasSetState as (...a: unknown[]) => void)(...args),
+        getState: () => ({ setSyncEnabled: vi.fn() }),
+        persist: { rehydrate: vi.fn(async () => undefined) },
+    },
 }));
 vi.mock("@/shared/lib/model-config-pure", () => ({ CONFIG_STORE_KEY: "config-key", defaultConfig: {} }));
 vi.mock("@/shared/lib/model-config-persist", () => ({ sanitizeModelConfigPatch: () => ({}) }));
+const configSetState = vi.fn();
+const loadPublicSettings = vi.fn(async () => undefined);
 vi.mock("@/shared/stores/use-config-store", () => ({
-    useConfigStore: { setState: vi.fn(), getState: () => ({}), persist: { rehydrate: vi.fn(async () => undefined) } },
+    useConfigStore: {
+        setState: (...args: unknown[]) => configSetState(...args),
+        getState: () => ({ loadPublicSettings }),
+        persist: { rehydrate: vi.fn(async () => undefined) },
+    },
 }));
 vi.mock("@/shared/stores/use-plugin-store", () => ({
     PLUGIN_STORE_KEY: "plugin-key",
@@ -68,22 +99,58 @@ describe("account-session 切号顺序", () => {
         setActiveUserScope.mockClear();
         flushCanvasStorePersistence.mockClear();
         flushAssetStorePersistence.mockClear();
+        cancelQueries.mockClear();
+        clearQueries.mockClear();
+        clearCanvasVideoPreviewCache.mockClear();
+        canvasSetState.mockClear();
         flushCanvasStorePersistence.mockImplementation(async () => {
             calls.push("flushCanvas");
         });
         flushAssetStorePersistence.mockImplementation(async () => {
             calls.push("flushAsset");
         });
+        configSetState.mockClear();
+        loadPublicSettings.mockClear();
     });
 
-    it("切换账号前先 flush 本地队列，再切 storage scope", async () => {
+    it("登出或会话失效切回 guest 时保留全站 publicSettings.site.homeBanners，仅清空账号渠道列表", async () => {
+        const { applyAccountSession, bindAccountSession } = await import("./account-session");
+        bindAccountSession(sync);
+        await applyAccountSession(null, undefined, "expired");
+        const updaterCall = configSetState.mock.calls.find(([arg]) => typeof arg === "function");
+        expect(updaterCall).toBeTruthy();
+        const next = (updaterCall![0] as (prev: unknown) => Record<string, unknown>)({
+            publicSettings: {
+                site: { homeBanners: [{ imageUrl: "/banners/88.webp", alt: "b1", enabled: true }] },
+                auth: { allowRegister: true, sms: { enabled: false }, legal: { termsUrl: "", privacyUrl: "" } },
+                modelChannel: { channels: [{ id: "ch-private" }], systemPrompt: "", systemPrompts: {} },
+            },
+        }) as { publicSettings: { site: { homeBanners: unknown[] }; modelChannel: { channels: unknown[] } } };
+        expect(next.publicSettings.site.homeBanners).toHaveLength(1);
+        expect(next.publicSettings.modelChannel.channels).toEqual([]);
+    });
+
+    it("切换账号第一步同步取消并清空 Query 且立刻清空账号内存，再 flush 本地队列并切 storage scope", async () => {
         const { applyAccountSession, bindAccountSession } = await import("./account-session");
         bindAccountSession(sync);
         await applyAccountSession({ userId: "user-1" });
         expect(setActiveUserScope).toHaveBeenCalledWith("user-1", expect.anything());
-        expect(calls.indexOf("flushCanvas")).toBeGreaterThanOrEqual(0);
-        expect(calls.indexOf("flushAsset")).toBeGreaterThan(calls.indexOf("flushCanvas"));
-        expect(calls.indexOf("scope:user-1")).toBeGreaterThan(calls.indexOf("flushAsset"));
+        const cancelIdx = calls.indexOf("queryCancel");
+        const clearIdx = calls.indexOf("queryClear");
+        const resetVideoIdx = calls.indexOf("clearVideoPreview");
+        const resetCanvasIdx = calls.indexOf("resetCanvasMemory");
+        const flushCanvasIdx = calls.indexOf("flushCanvas");
+        const flushAssetIdx = calls.indexOf("flushAsset");
+        const scopeIdx = calls.indexOf("scope:user-1");
+
+        expect(cancelIdx).toBeGreaterThanOrEqual(0);
+        expect(clearIdx).toBeGreaterThan(cancelIdx);
+        expect(resetVideoIdx).toBeGreaterThan(clearIdx);
+        expect(resetCanvasIdx).toBeGreaterThan(clearIdx);
+        // 内存清理必须在异步 flushCanvasStorePersistence 之前同步完成。
+        expect(flushCanvasIdx).toBeGreaterThan(resetCanvasIdx);
+        expect(flushAssetIdx).toBeGreaterThan(flushCanvasIdx);
+        expect(scopeIdx).toBeGreaterThan(flushAssetIdx);
     });
 
     it("主动切号时本地保存失败会抛出，不假装成功", async () => {
@@ -112,5 +179,33 @@ describe("account-session 切号顺序", () => {
         expect(setActiveUserScope).not.toHaveBeenCalled();
         expect(events.some((detail) => detail.includes("仍保留在本机") && detail.includes("导出"))).toBe(true);
         window.removeEventListener("storage-persistence-failed", listener);
+    });
+
+    it("新账号已切 Cookie 但 switchUserStorageScope 落盘失败时，严禁回滚 Zustand user 为旧账号，改清空至安全态并重载对齐", async () => {
+        const reload = vi.fn();
+        const { bindAccountSession } = await import("./account-session");
+        const { useUserStore } = await import("@/shared/stores/use-user-store");
+        const { currentAccountId } = await import("@/shared/auth/session-snapshot");
+
+        bindAccountSession(sync, { reload });
+        const userA = { id: "user-a", username: "alice", role: "user" } as AuthUser;
+        const userB = { id: "user-b", username: "bob", role: "user" } as AuthUser;
+
+        useUserStore.getState().setSession(userA);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(useUserStore.getState().user?.id).toBe("user-a");
+
+        // 模拟切到账号 B 时旧账号落盘抛错。
+        flushCanvasStorePersistence.mockImplementation(async () => {
+            throw new Error("disk full");
+        });
+        useUserStore.getState().setSession(userB);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+
+        // 严禁把 user 回滚为 userA（否则前端显 A、Cookie 是 B 彻底分裂）。
+        expect(useUserStore.getState().user).toBeNull();
+        expect(useUserStore.getState().status).toBe("guest");
+        expect(currentAccountId()).toBe("");
+        expect(reload).toHaveBeenCalledTimes(1);
     });
 });

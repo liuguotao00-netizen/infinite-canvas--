@@ -1,5 +1,3 @@
-"use client";
-
 import { App, Button } from "antd";
 import { useNavigate } from "react-router";
 import { useEffect, useRef } from "react";

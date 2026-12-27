@@ -1,7 +1,7 @@
 import { assetCategoryLabel } from "@/shared/lib/asset-category";
 import { resourceStorageLabel } from "@/shared/lib/resource-storage-status";
 import { formatBytes } from "@/shared/lib/image-utils";
-import { assetSizeLabel, audioAverageBitrateKbps, formatAssetClock, formatAssetDateTime, imageResolutionTierLabel, isLosslessAudioMimeType, mediaAspectRatioLabel, mediaFormatLabel, videoResolutionTierLabel } from "@/shared/lib/media-spec";
+import { assetSizeLabel, audioAverageBitrateKbps, formatAssetClock, formatAssetDateTime, imageResolutionTierLabel, isLosslessAudioMimeType, mediaAspectRatioLabel, mediaFormatLabel, videoResolutionTierLabel } from "./media-spec";
 import type { Asset, AssetKind } from "@/features/asset-state";
 
 export const ASSET_LIBRARY_QUERY_KEY = ["asset-library"] as const;

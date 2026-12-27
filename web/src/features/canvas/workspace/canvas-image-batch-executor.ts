@@ -1,3 +1,4 @@
+import { generationFailure } from "../generation/domain/batch";
 import { nanoid } from "nanoid";
 
 import { metadataFromConfig } from "@/features/canvas/lib/generation-contract";
@@ -8,6 +9,7 @@ import { regionMaskDataUrl } from "@/features/canvas/lib/canvas-image-layer-regi
 import { createCanvasImageTask } from "@/shared/runtime-bridge";
 
 import { NODE_DEFAULT_SIZE } from "./constants";
+import { imageNodeSizeFromRatio } from "./utils/canvas-node-size";
 import {
     applyCanvasImageTaskUpdate,
     canvasTaskHasMedia,
@@ -16,10 +18,9 @@ import {
     submitCanvasWorkflowTask,
     workflowImageTask,
 } from "./canvas-generation-task-sync";
-import type { CanvasGenerationHost, CanvasGenerationRun } from "./use-canvas-generation-executor";
-import { mediaVersionFieldsBeforeReplace } from "@/features/canvas/lib/canvas-media-versions";
+import type { CanvasGenerationHost, CanvasGenerationRun } from "./canvas-generation-executor-types";
+import { mediaVersionFieldsBeforeReplace, restoreMediaFromCurrentVersion, restoreReplacedMedia, snapshotReplacedMedia } from "@/features/canvas/lib/canvas-media-versions";
 import { CanvasNodeType, type CanvasNodeData } from "@/shared/types/canvas";
-import { nodeSizeFromRatio } from "./utils/canvas-node-size";
 import { buildGenerationNodeTitle, manualNodeTitle } from "@/features/canvas/lib/canvas-generation-title";
 import { generationResultReferenceConnections } from "./utils/canvas-resource-references";
 import { NODE_STATUS_ERROR, NODE_STATUS_LOADING, NODE_STATUS_SUCCESS, buildImageGenerationMetadata, commitImageResult } from "./canvas-image-generation-shared";
@@ -33,18 +34,27 @@ export async function executeImageBatch(host: CanvasGenerationHost, run: CanvasG
     const sourceHasImage = Boolean(sourceNode?.metadata?.content || sourceNode?.metadata?.storageKey);
     const isEmptyImageNode = isImageNode && (overwriteExisting || !sourceHasImage);
     const batchRoot = overwriteExisting && sourceNode?.metadata?.batchRootId ? host.nodesRef.current.find((node) => node.id === sourceNode.metadata?.batchRootId && node.metadata?.isBatchRoot) : undefined;
+    const batchRootMedia = batchRoot ? snapshotReplacedMedia(batchRoot) : undefined;
+    const restoreTargetMedia = (targetId: string, metadata: NonNullable<CanvasNodeData["metadata"]>) => {
+        const snapshot = targetId === nodeId ? run.replacedMedia : targetId === batchRoot?.id ? batchRootMedia : undefined;
+        return restoreReplacedMedia(metadata, snapshot) ?? restoreMediaFromCurrentVersion(metadata) ?? metadata;
+    };
     const createBatchRoot = count > 1 && !batchRoot;
     const keptTitle = manualNodeTitle(sourceNode);
     const generatedTitle = buildGenerationNodeTitle(effectivePrompt, "Generated Image");
     const regionMask = sourceNode?.metadata?.regionBBox
         ? [{ id: `${sourceNode.id}-mask`, name: "mask.png", type: "image/png", dataUrl: regionMaskDataUrl(sourceNode.metadata.regionBBox, sourceNode.metadata.naturalWidth || 1024, sourceNode.metadata.naturalHeight || 1024), role: "mask" as const }]
         : [];
+    const contextMask = generationContext.mask || null;
     const referenceImages = [...generationContext.referenceImages, ...regionMask];
     const generationType = referenceImages.length ? ("edit" as const) : ("generation" as const);
-    const generationMetadata = { ...buildImageGenerationMetadata(generationType, generationConfig, count, referenceImages), retryWithCurrentImageInputs: true };
+    const generationMetadata = { ...buildImageGenerationMetadata(generationType, generationConfig, count, referenceImages), retryWithCurrentImageInputs: true,
+        imageSizeSource: sourceNode?.metadata?.imageSizeSource === "user" ? "user" : referenceImages.length ? "reference" : "default",
+        generationFailure: undefined,
+    } as const;
     const parentConfig = NODE_DEFAULT_SIZE[isConfigNode ? CanvasNodeType.Config : isImageNode ? CanvasNodeType.Image : CanvasNodeType.Text];
     const imageConfig = NODE_DEFAULT_SIZE[CanvasNodeType.Image];
-    const imageSize = nodeSizeFromRatio(generationConfig.size, imageConfig.width, imageConfig.height) || imageConfig;
+    const imageSize = imageNodeSizeFromRatio(generationConfig.size) || imageConfig;
     const parentPosition = sourceNode?.position || { x: 0, y: 0 };
     const gap = 96;
     const rowGap = 36;
@@ -52,7 +62,7 @@ export async function executeImageBatch(host: CanvasGenerationHost, run: CanvasG
     const displayRootId = batchRoot?.id || rootId;
     const childIds = Array.from({ length: createBatchRoot ? count : batchRoot ? count - 1 : 0 }, () => nanoid());
     const targetIds = createBatchRoot ? childIds : [rootId, ...childIds];
-    const targetTaskIds = Object.fromEntries(targetIds.map((id) => [id, `client_image_task_${nanoid()}`]));
+    const targetTaskIds = Object.fromEntries(targetIds.map((id, index) => [id, sourceNode?.metadata?.clientTaskId?.startsWith("codex-") && sourceNode.metadata.status === "loading" ? `${sourceNode.metadata.clientTaskId}${index ? `-${index}` : ""}` : `client_image_task_${nanoid()}`]));
     const primaryTargetId = targetIds[0];
     run.pendingChildIds.push(...(isEmptyImageNode ? childIds : [rootId, ...childIds]));
     const rootNode: CanvasNodeData = {
@@ -108,7 +118,7 @@ export async function executeImageBatch(host: CanvasGenerationHost, run: CanvasG
                         ...node.metadata,
                         batchChildIds: [...(node.metadata?.batchChildIds || []), ...childIds],
                         ...(node.metadata?.primaryImageId === nodeId && !(node.metadata.clientTaskId && node.metadata.taskId === node.metadata.clientTaskId && [NODE_STATUS_LOADING, "stopping"].includes(node.metadata.status || "")) ? {
-                            content: undefined, storageKey: "", status: NODE_STATUS_LOADING,
+                            content: undefined, storageKey: "", assetId: undefined, status: NODE_STATUS_LOADING,
                             errorDetails: undefined, clientTaskId: undefined,
                             taskId: workflowRun ? undefined : targetTaskIds[nodeId],
                             taskBackend: workflowRun ? "workflow" : undefined,
@@ -118,7 +128,7 @@ export async function executeImageBatch(host: CanvasGenerationHost, run: CanvasG
                 }
                 : node.id === nodeId
                     ? isConfigNode
-                        ? { ...node, metadata: { ...node.metadata, prompt: effectivePrompt, status: NODE_STATUS_LOADING, startedAt: generationStartedAt, durationMs: undefined, errorDetails: undefined } }
+                        ? { ...node, metadata: { ...node.metadata, prompt: effectivePrompt, status: NODE_STATUS_LOADING, startedAt: generationStartedAt, durationMs: undefined, errorDetails: undefined, generationFailure: undefined } }
                         : isEmptyImageNode
                             ? {
                                 ...node,
@@ -126,11 +136,11 @@ export async function executeImageBatch(host: CanvasGenerationHost, run: CanvasG
                                 width: overwriteExisting ? node.width : rootNode.width,
                                 height: overwriteExisting ? node.height : rootNode.height,
                                 title: overwriteExisting ? (keptTitle ?? node.title) : rootNode.title,
-                                metadata: { ...node.metadata, ...rootNode.metadata, ...(overwriteExisting ? { ...mediaVersionFieldsBeforeReplace(node), content: undefined, storageKey: "", taskId: undefined, taskBackend: undefined, durationMs: undefined } : {}), ...(Boolean(keptTitle) || node.metadata?.manualTitle ? { manualTitle: true } : {}), errorDetails: undefined },
+                                metadata: { ...node.metadata, ...rootNode.metadata, ...(overwriteExisting ? { ...mediaVersionFieldsBeforeReplace(node), content: undefined, storageKey: "", assetId: undefined, taskId: undefined, taskBackend: undefined, durationMs: undefined } : {}), ...(Boolean(keptTitle) || node.metadata?.manualTitle ? { manualTitle: true } : {}), errorDetails: undefined },
                             }
                             : isImageNode
-                                ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_SUCCESS, errorDetails: undefined } }
-                                : { ...node, type: CanvasNodeType.Text, title: prompt.slice(0, 32) || "Prompt", width: parentConfig.width, height: parentConfig.height, metadata: { ...node.metadata, content: prompt, prompt, status: NODE_STATUS_SUCCESS, fontSize: 14, errorDetails: undefined } }
+                                ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_SUCCESS, errorDetails: undefined, generationFailure: undefined } }
+                                : { ...node, type: CanvasNodeType.Text, title: prompt.slice(0, 32) || "Prompt", width: parentConfig.width, height: parentConfig.height, metadata: { ...node.metadata, content: prompt, richText: undefined, prompt, status: NODE_STATUS_SUCCESS, fontSize: 14, errorDetails: undefined } }
                     : node,
         ),
         ...(isEmptyImageNode ? [] : [rootNode]),
@@ -149,7 +159,7 @@ export async function executeImageBatch(host: CanvasGenerationHost, run: CanvasG
             const generation = generationFromConfig(generationConfig, Date.now() - generationStartedAt);
             const task = await host.submitNodeTask(targetId, targetTaskIds[targetId], async (signal, onServerTask) => workflowRun
                 ? await workflowImageTask(await submitCanvasWorkflowTask(generationConfig, "image", requestPrompt, referenceImages, [], [], targetId, host.projectId, targetTaskIds[targetId], () => onServerTask("workflow"), signal), generation)
-                : await createCanvasImageTask({ ...generationConfig, count: "1" }, requestPrompt, referenceImages, { signal, onServerTask, nodeId: targetId, sourceId: host.projectId, clientTaskId: targetTaskIds[targetId], mask: regionMask[0], generation }), overwriteExisting && targetId === nodeId ? runningRequest : undefined);
+                : await createCanvasImageTask({ ...generationConfig, count: "1" }, requestPrompt, referenceImages, { signal, onServerTask, nodeId: targetId, sourceId: host.projectId, clientTaskId: targetTaskIds[targetId], mask: contextMask || regionMask[0], generation }), overwriteExisting && targetId === nodeId ? runningRequest : undefined);
             if (!host.isNodeTaskActive(targetId, targetTaskIds[targetId])) return true;
             if (canvasTaskHasMedia(task, "image")) {
                 await commitImageResult(host, {
@@ -174,7 +184,7 @@ export async function executeImageBatch(host: CanvasGenerationHost, run: CanvasG
                 const root = prev.find((item) => item.id === displayRootId);
                 return prev.map((item) => {
                     if (item.id !== targetId && item.id !== displayRootId) return item;
-                    if (item.id === displayRootId && (targetId === displayRootId || !root?.metadata?.primaryImageId)) {
+                    if (item.id === displayRootId && (targetId === displayRootId || (!workflowRun && root?.metadata?.primaryImageId === targetId && root.metadata.taskId === targetTaskIds[targetId]))) {
                         return { ...item, metadata: { ...item.metadata, status: NODE_STATUS_LOADING, taskId: task.id, primaryImageId: targetId, startedAt: parseCanvasTaskTime(task.startedAt ?? task.createdAt) || generationStartedAt, progress: task.progress || 0, errorDetails: undefined } };
                     }
                     if (item.id === targetId) {
@@ -189,8 +199,8 @@ export async function executeImageBatch(host: CanvasGenerationHost, run: CanvasG
             if (!host.isNodeTaskActive(targetId, targetTaskIds[targetId])) return true;
             const errorDetails = error instanceof Error ? error.message : "生成失败";
             host.setNodes((prev) => workflowRun
-                ? applyCanvasImageTaskUpdate(prev, targetId, { id: targetTaskIds[targetId], source: "workflow", status: "failed", error: { message: errorDetails } }, generationStartedAt, { width: imageSize.width, height: imageSize.height })
-                : prev.map((item) => (item.id === targetId || (item.id === batchRoot?.id && item.metadata?.primaryImageId === targetId && item.metadata.taskId === targetTaskIds[targetId]) ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_ERROR, errorDetails } } : item)));
+                ? applyCanvasImageTaskUpdate(prev, targetId, { id: targetTaskIds[targetId], source: "workflow", status: "failed", error: { message: errorDetails } }, generationStartedAt, { width: imageSize.width, height: imageSize.height }, undefined, targetId === nodeId ? run.replacedMedia : targetId === batchRoot?.id ? batchRootMedia : undefined)
+                : prev.map((item) => (item.id === targetId || (item.id === batchRoot?.id && item.metadata?.primaryImageId === targetId && item.metadata.taskId === targetTaskIds[targetId]) ? { ...item, metadata: restoreTargetMedia(item.id, { ...item.metadata, status: NODE_STATUS_ERROR, errorDetails, generationFailure: generationFailure(error, effectivePrompt) }) } : item)));
             return false;
         }
     }));
@@ -199,7 +209,7 @@ export async function executeImageBatch(host: CanvasGenerationHost, run: CanvasG
         item.id === nodeId && isConfigNode
             ? { ...item, metadata: { ...item.metadata, status: hasSuccess ? NODE_STATUS_SUCCESS : NODE_STATUS_ERROR } }
             : item.id === rootId && !hasSuccess && (!targetTaskIds[rootId] || (item.metadata?.clientTaskId === targetTaskIds[rootId] && host.isNodeTaskActive(rootId, targetTaskIds[rootId])))
-                ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_ERROR } }
+                ? { ...item, metadata: restoreTargetMedia(item.id, { ...item.metadata, status: NODE_STATUS_ERROR }) }
                 : item,
     ));
 }

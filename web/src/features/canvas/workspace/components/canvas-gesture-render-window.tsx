@@ -1,6 +1,6 @@
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 
-import { observeCanvasGestureActive, subscribeCanvasGraphicsViewportPreview } from "@/features/canvas/lib/canvas-live-viewport";
+import { observeCanvasGestureActive, subscribeCanvasGraphicsViewportPreview } from "@/features/canvas/viewport/live";
 import { canvasNodeRenderPadding } from "@/features/canvas/lib/canvas-render-budget";
 import type { CanvasSpatialBounds } from "@/features/canvas/lib/canvas-spatial-index";
 import type { CanvasConnection, CanvasNodeData, ViewportTransform } from "@/shared/types/canvas";

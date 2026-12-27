@@ -17,11 +17,12 @@ import { isRetryableWorkflowError, isWorkflowTaskId } from "@/shared/api/workflo
 
 import { type AiConfig } from "@/shared/lib/model-config-pure";
 import { filterTombstonedGenerationHistory, isGenerationHistoryTombstoned } from "@/shared/lib/generation-history-tombstones";
-import { generationTaskCompletedStatus, generationTaskFailedStatus, generationTaskStoppedStatus, workbenchLogPollableStatus, workbenchLogRuntimeStatus, workbenchLogStoppedStatus, workbenchLogStoppingStatus } from "@/shared/generation-runtime";
+import { generationTaskCompletedStatus, generationTaskFailedStatus, generationTaskStoppedStatus, workbenchLogPollableStatus, workbenchLogRuntimeStatus, workbenchLogStoppedStatus, workbenchLogStoppingStatus } from "@/shared/lib/generation-task-status";
 import type { ReferenceImage } from "@/shared/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@/shared/types/media";
 
 import type { GeneratedVideo, GenerationLog, GenerationResult } from "./video-workbench-types";
+import { createDeliveryReceipt } from "@/shared/lib/delivery-receipt";
 
 import { createResultFromLog, buildDisplayConfig, logStore } from "./video-history-base";
 import { parseBackendVideoRequest, videoTaskChannelId, buildVideoConfig } from "./video-history-config";
@@ -374,15 +375,26 @@ export function sortVideoLogs(logs: GenerationLog[]) {
 
 export function videoFromTaskResponse(task: VideoResponse, durationMs: number): GeneratedVideo {
     const size = parseTaskVideoSize((task as Record<string, unknown>).size);
+    const id = task.id || nanoid();
+    const url = videoTaskMediaURL(task);
+    const storageKey = task.storageKey || "";
     return {
-        id: task.id || nanoid(),
-        url: videoTaskMediaURL(task),
-        storageKey: task.storageKey || "",
+        id,
+        url,
+        storageKey,
         durationMs,
         width: size.width,
         height: size.height,
         bytes: 0,
         mimeType: "video/mp4",
+        deliveryReceipt: createDeliveryReceipt({
+            sourceKind: "task",
+            taskId: task.id || id,
+            outputIndex: 0,
+            targetNodeId: `workbench:video:${id}`,
+            intent: "asset-only",
+            resourceKey: storageKey || url,
+        }),
     };
 }
 

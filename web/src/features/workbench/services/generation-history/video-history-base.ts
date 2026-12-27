@@ -1,8 +1,7 @@
 
 
 
-import { catalogVideoCapability, videoReferenceLimits } from "@/shared/lib/catalog-capability";
-
+import { GENERIC_VIDEO_REFERENCE_LIMITS, videoReferenceLimitsFor, type VideoReferenceLimitSet } from "@/shared/lib/video-input-plan";
 
 
 
@@ -18,46 +17,11 @@ import { normalizeResolution, normalizeKlingMultiPrompts, normalizeKlingElementL
 
 /** 视频历史基础常量与结果快照构造：抽离供合并/归一化模块共用。 */
 
-export type ReferenceLimitSet = {
-    images: number;
-    videos: number;
-    audios: number;
-    imageMaxBytes: number;
-    videoMaxBytes: number;
-    audioMaxBytes: number;
-    maxDurationMs: number;
-    totalDurationMs: number;
-    audioMaxDurationMs: number;
-};
-export const GENERIC_REFERENCE_LIMITS: ReferenceLimitSet = {
-    images: 10,
-    videos: 3,
-    audios: 3,
-    imageMaxBytes: 30 * 1024 * 1024,
-    videoMaxBytes: 50 * 1024 * 1024,
-    audioMaxBytes: 15 * 1024 * 1024,
-    maxDurationMs: 15_000,
-    totalDurationMs: 15_000,
-    audioMaxDurationMs: 15_000,
-};
+export type ReferenceLimitSet = VideoReferenceLimitSet;
+export const GENERIC_REFERENCE_LIMITS: ReferenceLimitSet = GENERIC_VIDEO_REFERENCE_LIMITS;
 
 export function referenceLimitsFor(config: AiConfig, model: string): ReferenceLimitSet {
-    const video = catalogVideoCapability(config, model, config.videoChannelId || config.activeChannelId);
-    if (!video?.references) return GENERIC_REFERENCE_LIMITS;
-    const limits = videoReferenceLimits(video);
-    const videoDurationMs = limits.maxVideoDurationSeconds ? limits.maxVideoDurationSeconds * 1000 : GENERIC_REFERENCE_LIMITS.maxDurationMs;
-    const audioDurationMs = limits.maxAudioDurationSeconds ? limits.maxAudioDurationSeconds * 1000 : videoDurationMs;
-    return {
-        images: limits.images,
-        videos: limits.videos,
-        audios: limits.audios,
-        imageMaxBytes: limits.imageMaxBytes || GENERIC_REFERENCE_LIMITS.imageMaxBytes,
-        videoMaxBytes: limits.videoMaxBytes || GENERIC_REFERENCE_LIMITS.videoMaxBytes,
-        audioMaxBytes: limits.audioMaxBytes || GENERIC_REFERENCE_LIMITS.audioMaxBytes,
-        maxDurationMs: videoDurationMs,
-        totalDurationMs: videoDurationMs,
-        audioMaxDurationMs: audioDurationMs,
-    };
+    return videoReferenceLimitsFor(config, model);
 }
 
 export const logStore = videoLogStore;

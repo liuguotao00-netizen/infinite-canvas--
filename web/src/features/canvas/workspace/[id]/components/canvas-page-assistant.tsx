@@ -1,5 +1,3 @@
-"use client";
-
 import { CanvasAssistantPanel } from "../../components/canvas-assistant-panel";
 import type { CanvasPageModel } from "../canvas-page-model";
 
@@ -9,7 +7,7 @@ export function CanvasPageAssistant({ view }: { view: CanvasPageModel }) {
     const { assetInsertPositionRef, nodes, chatSessions, activeChatId, initialAgentRequest, setInitialAgentRequest, selectedNodeIds, agentReferenceNodeClick, setAssetPickerOpen, setAssetPickerTab, agentPanel, setAgentPanel, assistantMounted, setAssistantMounted, resolvedAgentConfig, projectId } = state;
     const { focusNode } = nodeLayout;
     const { handleUploadRequest, pasteAssistantImage } = imports;
-    const { getCanvasAgentContext, executeCanvasAgentAction } = agent;
+    const { getCanvasAgentContext } = agent;
     const { handleAssistantSessionsChange, handleAgentConfigChange } = interactions;
 
     return (
@@ -36,7 +34,6 @@ export function CanvasPageAssistant({ view }: { view: CanvasPageModel }) {
                         setAssetPickerOpen(true);
                     }}
                     getAgentContext={getCanvasAgentContext}
-                    onExecuteAction={executeCanvasAgentAction}
                     onCollapseStart={() =>
                         setAgentPanel((current) => ({ ...current, open: false }))
                     }

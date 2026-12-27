@@ -1,4 +1,3 @@
-"use client";
 
 
 
@@ -10,8 +9,7 @@
 
 
 
-
-import { workbenchLogPollableStatus, workbenchLogStoppedStatus } from "@/shared/generation-runtime";
+import { workbenchLogPollableStatus, workbenchLogStoppedStatus } from "@/shared/lib/generation-task-status";
 import { deleteStoredMedia } from "@/shared/media/file-storage";
 import { deleteStoredImages } from "@/shared/media/image-storage";
 import { deleteVideoGenerationLogs } from "@/shared/api/generation-logs";

@@ -1,5 +1,3 @@
-"use client";
-
 import { useEffect, useMemo, useState } from "react";
 
 import { mediaSettingIssues, resolvedMediaConfig } from "@/shared/lib/media-settings";
@@ -32,6 +30,8 @@ type UseBillingQuoteInput = {
     audioCount?: number;
     referenceVideoCount?: number;
     referenceVideoSeconds?: number;
+    /** 有效参考视频的真实时长（毫秒）；全部已知时按实际时长报价，否则维持按未知估算。 */
+    referenceVideoDurationsMs?: number[];
     context?: Record<string, string>;
 };
 
@@ -82,6 +82,8 @@ function capabilityQuoteConfig(input: UseBillingQuoteInput): AiConfig | undefine
 
 function quoteRequirements(input: UseBillingQuoteInput, config: AiConfig): ModelRequirements {
     const imageCount = input.imageCount ?? (input.capability === "image" && input.operation === "image_to_image" ? 1 : 0);
+    const videoCount = input.videoCount || input.referenceVideoCount || 0;
+    const videoDurationsMs = input.referenceVideoDurationsMs?.length === videoCount && videoCount > 0 ? input.referenceVideoDurationsMs : undefined;
     return {
         capability: input.capability || "image",
         videoOperation: input.operation,
@@ -89,9 +91,10 @@ function quoteRequirements(input: UseBillingQuoteInput, config: AiConfig): Model
             textCount: 0,
             imageCount,
             referenceImageCount: imageCount,
-            videoCount: input.videoCount || input.referenceVideoCount || 0,
+            videoCount,
             audioCount: input.audioCount || 0,
             characterCount: 0,
+            ...(videoDurationsMs ? { videoDurationsMs } : {}),
         },
         options: {
             ...modelRequestOptions(config, input.capability || "image"),
