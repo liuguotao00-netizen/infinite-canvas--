@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { browserTimeZone, formatDateTime, localDefaultRange, localRangePreset, normalizeDateQueryParam } from "@/shared/lib/query-params";
+import { browserTimeZone, formatDateTime, localDefaultRange, localRangePreset, normalizeDateQueryParam } from "@/features/admin/lib/query-params";
 import { patchLogSearchParams, readLogSearchFilters, toApiLogQuery } from "./log-params";
 
 describe("admin logs query params", () => {
@@ -30,7 +30,7 @@ describe("admin logs query params", () => {
         expect(query.status).toBe("failed");
     });
 
-    it("公共日期工具归属 shared/lib/query-params 且保持本地自然日范围", () => {
+    it("日期查询工具归属 features/admin/lib/query-params 且保持本地自然日范围", () => {
         const preset = localRangePreset(7);
         expect(preset.from).toMatch(/^\d{4}-\d{2}-\d{2}$/);
         expect(preset.to).toMatch(/^\d{4}-\d{2}-\d{2}$/);

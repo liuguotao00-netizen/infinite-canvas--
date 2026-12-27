@@ -1,6 +1,4 @@
-"use client";
-
-import { EditOutlined, QuestionCircleOutlined, SettingOutlined } from "@ant-design/icons";
+import { CircleHelp, Pencil, Settings } from "lucide-react";
 import { Button, Card, Col, Collapse, Divider, Flex, Form, Input, InputNumber, Row, Select, Space, Switch, Tag, Tooltip, Typography } from "antd";
 import { useMemo, useState } from "react";
 
@@ -11,7 +9,7 @@ import type { AdminSmsAuthSetting, AdminSmsVendorSetting } from "@/features/admi
 import { SmsVendorEditModal } from "./sms-vendor-edit-modal";
 import { SmsVendorFieldRegistry } from "./sms-vendor-field-registry";
 import type { AdminSmsSettingsFormValues } from "./sms-settings-types";
-import { SMS_VENDOR_HINTS, SMS_VENDOR_LABELS, isSmsVendorConfigured, type SmsVendorKey } from "./sms-vendor-types";
+import { DEFAULT_TENCENT_SMS_REGION, SMS_VENDOR_HINTS, SMS_VENDOR_LABELS, isSmsVendorConfigured, type SmsVendorKey } from "./sms-vendor-types";
 
 type SmsSettingsSectionProps = {
     /** 嵌在「登录与注册」分组内时去掉外层 Card。 */
@@ -45,7 +43,8 @@ export function SmsSettingsSection({ embedded = false, onRequestSave }: SmsSetti
     };
 
     const saveVendor = (key: SmsVendorKey, values: AdminSmsVendorSetting) => {
-        form.setFieldValue(["sms", key], { ...values, region: "" });
+        const region = key === "tencent" ? values.region?.trim() || DEFAULT_TENCENT_SMS_REGION : values.region?.trim() || "";
+        form.setFieldValue(["sms", key], { ...values, region });
         setEditingVendor(null);
         onRequestSave?.();
     };
@@ -126,10 +125,22 @@ export function SmsSettingsSection({ embedded = false, onRequestSave }: SmsSetti
                                     <dt className="text-zinc-500">签名</dt>
                                     <dd className="m-0 truncate">{vendor?.signName?.trim() || "—"}</dd>
                                     <dt className="text-zinc-500">AccessKey</dt>
-                                    <dd className="m-0 truncate">{vendor?.accessKeyId?.trim() ? "已填写" : "—"}</dd>
+                                    <dd className="m-0 truncate">
+                                        {vendor?.accessKeyId?.trim()
+                                            ? vendor.hasAccessKeySecret === false && !vendor.accessKeySecret?.trim()
+                                                ? "已填 ID（未配密钥）"
+                                                : "已填写"
+                                            : "—"}
+                                    </dd>
+                                    {key === "tencent" ? (
+                                        <>
+                                            <dt className="text-zinc-500">地域</dt>
+                                            <dd className="m-0 truncate">{vendor?.region?.trim() || DEFAULT_TENCENT_SMS_REGION}</dd>
+                                        </>
+                                    ) : null}
                                 </dl>
                                 <Flex gap={8} wrap>
-                                    <Button size="small" icon={<EditOutlined />} onClick={() => setEditingVendor(key)} disabled={!smsEnabled}>
+                                    <Button size="small" icon={<Pencil size={14} />} onClick={() => setEditingVendor(key)} disabled={!smsEnabled}>
                                         编辑凭据
                                     </Button>
                                     {!active ? (
@@ -158,7 +169,7 @@ export function SmsSettingsSection({ embedded = false, onRequestSave }: SmsSetti
                                     限流与黑名单
                                 </Typography.Text>
                                 <Tooltip title="按手机号、IP 限制发送频率；黑名单内的号码或 IP 将拒绝发码。">
-                                    <QuestionCircleOutlined className="cursor-help text-zinc-400 hover:text-zinc-600" onClick={(event) => event.stopPropagation()} />
+                                    <CircleHelp size={14} className="cursor-help text-zinc-400 hover:text-zinc-600" onClick={(event) => event.stopPropagation()} />
                                 </Tooltip>
                             </Flex>
                         ),
@@ -223,7 +234,7 @@ export function SmsSettingsSection({ embedded = false, onRequestSave }: SmsSetti
             size="small"
             title={
                 <Flex align="center" gap={8}>
-                    <SettingOutlined />
+                    <Settings size={14} />
                     <span>短信登录</span>
                 </Flex>
             }

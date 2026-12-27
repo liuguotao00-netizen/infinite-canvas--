@@ -1,5 +1,3 @@
-"use client";
-
 import { adminProTableOptions } from "@/features/admin/lib/protable-config";
 import { ProTable, type ProColumns } from "@ant-design/pro-components";
 import { Button, Card, Col, DatePicker, Form, Input, Row, Select, Space, Tag, theme, Typography } from "antd";
@@ -82,10 +80,10 @@ export default function AdminCreditLogsPage() {
             render: (_, item) => {
                 if (item.type === "billing") {
                     const presentation = billingLogPresentation(item);
-                    const text = [presentation.summary, presentation.detail, item.model, item.note || item.remark].filter(Boolean).join(" · ");
+                    const text = [presentation.summary, presentation.detail, item.model, item.note].filter(Boolean).join(" · ");
                     return <Typography.Text type="secondary">{text || "-"}</Typography.Text>;
                 }
-                return <Typography.Text type="secondary">{item.note || item.remark || "-"}</Typography.Text>;
+                return <Typography.Text type="secondary">{item.note || "-"}</Typography.Text>;
             },
         },
         {

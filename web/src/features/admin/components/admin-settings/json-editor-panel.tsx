@@ -1,7 +1,5 @@
-"use client";
-
 import { lazy, Suspense } from "react";
-import { CheckCircleOutlined, FormatPainterOutlined } from "@ant-design/icons";
+import { CircleCheck, Paintbrush } from "lucide-react";
 import { json } from "@codemirror/lang-json";
 import { EditorView } from "@uiw/react-codemirror";
 import { Button, Space, Tag } from "antd";
@@ -48,11 +46,11 @@ export function JsonEditorStatus({ value, onFormat }: { value: string; onFormat:
             {error ? (
                 <Tag color="error">{error}</Tag>
             ) : (
-                <Tag color="success" icon={<CheckCircleOutlined />}>
+                <Tag color="success" icon={<CircleCheck size={14} />}>
                     JSON 格式正确
                 </Tag>
             )}
-            <Button icon={<FormatPainterOutlined />} onClick={onFormat}>
+            <Button icon={<Paintbrush size={14} />} onClick={onFormat}>
                 格式化
             </Button>
         </Space>

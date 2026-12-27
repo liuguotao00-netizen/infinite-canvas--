@@ -1,5 +1,3 @@
-"use client";
-
 import { Button, Flex, Form, Input, InputNumber, Typography } from "antd";
 import type { FormInstance } from "antd";
 import type { PolicyForm } from "./credit-operations-helpers";
@@ -32,7 +30,7 @@ export function CreditPolicyForm({ form, onSubmit }: { form: FormInstance<Policy
                                     <Button onClick={() => add({ modelKey: "", multiplier: 1 })}>添加模型</Button>
                                 </Flex>
                                 {fields.length > 0 ? (
-                                    <div className="grid grid-cols-[minmax(0,1fr)_160px_72px] gap-2 text-xs text-neutral-500">
+                                    <div className="grid grid-cols-[minmax(0,1fr)_160px_72px] gap-2 text-xs text-neutral-500 dark:text-neutral-400">
                                         <span>模型</span>
                                         <span>倍率</span>
                                         <span className="text-center">操作</span>

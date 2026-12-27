@@ -1,6 +1,4 @@
-"use client";
-
-import { AimOutlined, QuestionCircleOutlined } from "@ant-design/icons";
+import { CircleHelp, Crosshair } from "lucide-react";
 import { Button, Card, Col, Flex, Form, Input, InputNumber, Row, Switch, Tooltip, Typography, type FormInstance } from "antd";
 import { useEffect, useMemo } from "react";
 
@@ -8,13 +6,12 @@ import { emptyS3StorageProvider } from "@/features/admin/components/admin-settin
 import { normalizeStorageProvider } from "@/features/admin/components/admin-settings/settings-normalize";
 import { storageConnectionFieldsDirty } from "@/features/admin/lib/storage-connection";
 import { storageVendorLabel, type StorageVendor } from "@/features/admin/lib/storage-vendor";
-import type { AdminSettings, AdminStorageProvider } from "@/features/admin";
+import type { AdminPrivateStorageSettings, AdminStorageProvider } from "@/features/admin";
 
 import { StorageProviderCard } from "./storage-provider-card";
 import type { useStorageSettings } from "./use-storage-settings";
 
 const CLOUD_PROVIDER_INDEX = 0;
-const SERVER_ADDRESS_PATH: (string | number)[] = ["private", "storage", "serverPublicBaseUrl"];
 
 function FieldLabel({ title, tip }: { title: string; tip?: string }) {
     if (!tip) return title;
@@ -22,14 +19,14 @@ function FieldLabel({ title, tip }: { title: string; tip?: string }) {
         <Flex align="center" gap={6}>
             <span>{title}</span>
             <Tooltip title={tip}>
-                <QuestionCircleOutlined className="cursor-help text-sm font-normal text-zinc-400" aria-label={`${title}说明`} />
+                <CircleHelp size={14} className="cursor-help font-normal text-zinc-400" aria-label={`${title}说明`} />
             </Tooltip>
         </Flex>
     );
 }
 
 type StorageSettingsSectionProps = {
-    form: FormInstance<AdminSettings>;
+    form: FormInstance<AdminPrivateStorageSettings>;
     storage: ReturnType<typeof useStorageSettings>;
     activeVendor: StorageVendor;
     storageProviders: AdminStorageProvider[];
@@ -37,7 +34,7 @@ type StorageSettingsSectionProps = {
 };
 
 export function StorageSettingsSection({ form, storage, activeVendor, storageProviders, onFieldChange }: StorageSettingsSectionProps) {
-    const watchedProviders = (Form.useWatch(["private", "storage", "providers"], form) || []) as AdminStorageProvider[];
+    const watchedProviders = (Form.useWatch("providers", form) || []) as AdminStorageProvider[];
     const providers = watchedProviders.length > 0 ? watchedProviders : storageProviders;
     const showCloudProvider = activeVendor !== "local" && providers.length > 0;
 
@@ -80,13 +77,13 @@ export function StorageSettingsSection({ form, storage, activeVendor, storagePro
                                 required
                             >
                                 <Flex gap={8}>
-                                    <Form.Item name={SERVER_ADDRESS_PATH} noStyle rules={[{ required: true, message: "请填写服务器访问地址" }]}>
+                                    <Form.Item name="serverPublicBaseUrl" noStyle rules={[{ required: true, message: "请填写服务器访问地址" }]}>
                                         <Input placeholder="https://canvas.example.com" aria-label="服务器访问地址" />
                                     </Form.Item>
                                     <Button
-                                        icon={<AimOutlined />}
+                                        icon={<Crosshair size={14} />}
                                         onClick={() => {
-                                            form.setFieldsValue({ private: { ...form.getFieldValue("private"), storage: { ...form.getFieldValue(["private", "storage"]), serverPublicBaseUrl: window.location.origin } } });
+                                            form.setFieldValue("serverPublicBaseUrl", window.location.origin);
                                             onFieldChange();
                                             invalidateConnectionTest();
                                         }}
@@ -98,23 +95,23 @@ export function StorageSettingsSection({ form, storage, activeVendor, storagePro
                         </Col>
                     ) : null}
                     <Col xs={24} md={8}>
-                        <Form.Item name={["private", "storage", "allowPrivateProxy"]} label={<FieldLabel title="内网源站代理" tip="对象存储源站不可公网直连时，仅模型输入参考素材允许经后端代理读取。" />} valuePropName="checked">
+                        <Form.Item name="allowPrivateProxy" label={<FieldLabel title="内网源站代理" tip="对象存储源站不可公网直连时，仅模型输入参考素材允许经后端代理读取。" />} valuePropName="checked">
                             <Switch />
                         </Form.Item>
                     </Col>
                     <Col xs={24} md={8}>
-                        <Form.Item name={["private", "storage", "capacityCheck", "enabled"]} label="定时统计容量" valuePropName="checked">
+                        <Form.Item name={["capacityCheck", "enabled"]} label="定时统计容量" valuePropName="checked">
                             <Switch disabled={activeVendor === "local"} />
                         </Form.Item>
                     </Col>
                     <Col xs={24} md={8}>
-                        <Form.Item name={["private", "storage", "capacityCheck", "cron"]} label="容量统计 Cron">
+                        <Form.Item name={["capacityCheck", "cron"]} label="容量统计 Cron">
                             <Input placeholder="0 */6 * * *" disabled={activeVendor === "local"} />
                         </Form.Item>
                     </Col>
                     <Col xs={24} md={8}>
-                        <Form.Item name={["private", "storage", "capacityLimitBytes"]} label={<FieldLabel title="容量上限(字节)" tip="默认 9GB，达到上限后会自动禁用该配置。" />}>
-                            <InputNumber min={1} className="!w-full" disabled={activeVendor === "local"} />
+                        <Form.Item name="capacityLimitBytes" label={<FieldLabel title="容量告警阈值(字节)" tip="0 表示不限；配置正数后，达到上限仅告警，不会自动禁用配置。" />}>
+                            <InputNumber min={0} className="!w-full" disabled={activeVendor === "local"} />
                         </Form.Item>
                     </Col>
                     <Col xs={24}>
@@ -123,12 +120,12 @@ export function StorageSettingsSection({ form, storage, activeVendor, storagePro
                         </Typography.Paragraph>
                     </Col>
                     <Col xs={24} md={8}>
-                        <Form.Item name={["private", "storage", "localOffloadBudgetBytes"]} label={<FieldLabel title="本地下沉预算(字节)" tip="0 表示使用系统默认。" />}>
+                        <Form.Item name="localOffloadBudgetBytes" label={<FieldLabel title="本地下沉预算(字节)" tip="0 表示使用系统默认。" />}>
                             <InputNumber min={0} className="!w-full" />
                         </Form.Item>
                     </Col>
                     <Col xs={24} md={8}>
-                        <Form.Item name={["private", "storage", "offloadEnabled"]} label={<FieldLabel title="启用下沉" tip="关闭后不再将本地资源下沉到对象存储。" />} valuePropName="checked">
+                        <Form.Item name="offloadEnabled" label={<FieldLabel title="启用下沉" tip="关闭后不再将本地资源下沉到对象存储。" />} valuePropName="checked">
                             <Switch />
                         </Form.Item>
                     </Col>

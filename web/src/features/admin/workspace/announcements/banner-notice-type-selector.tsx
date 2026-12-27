@@ -1,5 +1,3 @@
-"use client";
-
 import { Check } from "lucide-react";
 
 import { BANNER_NOTICE_TYPES, normalizeBannerNoticeType, type BannerNoticeType } from "@/shared/lib/announcements/banner-notice";

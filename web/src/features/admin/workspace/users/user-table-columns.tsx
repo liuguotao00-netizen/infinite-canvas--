@@ -1,6 +1,4 @@
-"use client";
-
-import { DeleteOutlined, EditOutlined, EyeOutlined, LogoutOutlined, ThunderboltOutlined } from "@ant-design/icons";
+import { Eye, LogOut, Pencil, Trash2, Zap } from "lucide-react";
 import type { ProColumns } from "@ant-design/pro-components";
 import { Avatar, Button, Flex, Space, Tag, Tooltip, Typography } from "antd";
 import { adminPoolAvailableCredits, adminUserCreditAccount, formatAdminCredits, microToCredits, type AdminCreditPool, type AdminUser, type AdminUserGroup } from "@/features/admin";
@@ -40,20 +38,28 @@ export function buildAdminUserColumns(input: {
             {
                 title: "用户",
                 dataIndex: "username",
-                width: 220,
-                render: (_, item) => (
-                    <Flex align="center" gap={10} style={{ minWidth: 0 }}>
-                        <Avatar src={item.avatarUrl || undefined}>{(item.username || "U").slice(0, 1).toUpperCase()}</Avatar>
-                        <Flex vertical style={{ minWidth: 0 }}>
-                            <Typography.Text strong ellipsis>
-                                {item.username}
-                            </Typography.Text>
-                            <Typography.Text type="secondary" ellipsis>
-                                {item.phone ? `${item.phone.slice(0, 3)}****${item.phone.slice(-4)}` : item.id}
-                            </Typography.Text>
+                width: 240,
+                render: (_, item) => {
+                    const displayName = item.displayName?.trim();
+                    const primaryName = displayName || item.username;
+                    const secondaryParts = [
+                        displayName && displayName !== item.username ? `@${item.username}` : "",
+                        item.phone ? `${item.phone.slice(0, 3)}****${item.phone.slice(-4)}` : item.id,
+                    ].filter(Boolean);
+                    return (
+                        <Flex align="center" gap={10} style={{ minWidth: 0 }}>
+                            <Avatar src={item.avatarUrl || undefined}>{(primaryName || "U").slice(0, 1).toUpperCase()}</Avatar>
+                            <Flex vertical style={{ minWidth: 0 }}>
+                                <Typography.Text strong ellipsis>
+                                    {primaryName}
+                                </Typography.Text>
+                                <Typography.Text type="secondary" ellipsis>
+                                    {secondaryParts.join(" · ")}
+                                </Typography.Text>
+                            </Flex>
                         </Flex>
-                    </Flex>
-                ),
+                    );
+                },
             },
             {
                 title: "角色",
@@ -99,7 +105,10 @@ export function buildAdminUserColumns(input: {
                     const general = adminPoolAvailableCredits(item, "general");
                     const image = adminPoolAvailableCredits(item, "image");
                     const video = adminPoolAvailableCredits(item, "video");
-                    const totalCredits = general == null && image == null && video == null ? item.credits : (general || 0) + (image || 0) + (video || 0);
+                    if (general == null && image == null && video == null) {
+                        return <Typography.Text type="secondary">-</Typography.Text>;
+                    }
+                    const totalCredits = (general || 0) + (image || 0) + (video || 0);
                     return <Typography.Text>{formatAdminCredits(totalCredits)}</Typography.Text>;
                 },
             },
@@ -117,19 +126,19 @@ export function buildAdminUserColumns(input: {
                 render: (_, item) => (
                     <Space size={4}>
                         <Tooltip title="详情">
-                            <Button type="text" size="small" icon={<EyeOutlined />} onClick={() => onDetail(item)} />
+                            <Button type="text" size="small" aria-label="详情" icon={<Eye size={14} />} onClick={() => onDetail(item)} />
                         </Tooltip>
                         <Tooltip title="编辑">
-                            <Button type="text" size="small" icon={<EditOutlined />} onClick={() => onEdit(item)} />
+                            <Button type="text" size="small" aria-label="编辑" icon={<Pencil size={14} />} onClick={() => onEdit(item)} />
                         </Tooltip>
                         <Tooltip title="调整算力">
-                            <Button type="text" size="small" icon={<ThunderboltOutlined />} onClick={() => onAdjust(item)} />
+                            <Button type="text" size="small" aria-label="调整算力" icon={<Zap size={14} />} onClick={() => onAdjust(item)} />
                         </Tooltip>
                         <Tooltip title="强制下线全部设备">
-                            <Button type="text" size="small" icon={<LogoutOutlined />} onClick={() => onRevoke(item)} />
+                            <Button type="text" size="small" aria-label="强制下线全部设备" icon={<LogOut size={14} />} onClick={() => onRevoke(item)} />
                         </Tooltip>
                         <Tooltip title="删除">
-                            <Button danger type="text" size="small" icon={<DeleteOutlined />} onClick={() => onDelete(item)} />
+                            <Button danger type="text" size="small" aria-label="删除用户" icon={<Trash2 size={14} />} onClick={() => onDelete(item)} />
                         </Tooltip>
                     </Space>
                 ),

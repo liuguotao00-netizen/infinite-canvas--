@@ -1,5 +1,3 @@
-"use client";
-
 import { queryErrorMessage } from "@/shared/api/client";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -20,7 +18,6 @@ export function BillingAutoRefundToggle() {
         queryKey,
         queryFn: ({ signal }) => fetchAdminBillingAutoRefund(signal),
         enabled: Boolean(token),
-        retry: false,
     });
 
     useEffect(() => {

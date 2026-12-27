@@ -1,5 +1,3 @@
-"use client";
-
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 
@@ -26,7 +24,6 @@ export function useAdminUserStorage() {
         queryKey: ["admin", "users", "user-storage-search", token, debouncedKeyword],
         queryFn: ({ signal }) => fetchAdminUsers({ keyword: debouncedKeyword || undefined, page: 1, pageSize: 20 }, signal),
         enabled: Boolean(token),
-        retry: false,
     });
 
     const users = query.data?.items || [];

@@ -1,11 +1,10 @@
-"use client";
-
 import { adminProTableOptions } from "@/features/admin/lib/protable-config";
-import { CaretDownFilled, DeleteOutlined, EditOutlined, FileAddOutlined, FolderAddOutlined, FolderOpenOutlined, PlusOutlined, ReloadOutlined, SearchOutlined } from "@ant-design/icons";
+import { ChevronDown, FilePlus, FolderOpen, FolderPlus, Pencil, Plus, RefreshCw, Search, Trash2 } from "lucide-react";
 import { ProTable, type ProColumns } from "@ant-design/pro-components";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { App, Button, ConfigProvider, Flex, Form, Input, InputNumber, Modal, Space, Switch, Tag, Tree, theme, Tooltip, Typography } from "antd";
+import { App, Alert, Button, ConfigProvider, Flex, Form, Input, InputNumber, Modal, Space, Switch, Tag, Tree, theme, Tooltip, Typography } from "antd";
 import { type DragEvent, useEffect, useMemo, useRef, useState } from "react";
+import { Link } from "react-router";
 
 import { AgentSkillCover, AgentSkillCoverEditor } from "@/shared/components/agent-skill-cover";
 import { AGENT_SKILL_CONTENT_MAX_LENGTH, type AgentSkill, type AgentSkillFile } from "@/shared/api/agent-skills";
@@ -35,8 +34,8 @@ export default function AdminSkillsPage() {
     const editingCoverUrl = Form.useWatch("coverUrl", form);
     const editingCoverStorageKey = Form.useWatch("coverStorageKey", form);
     const [rootSkillContent, setRootSkillContent] = useState("");
-    const query = useQuery({ queryKey: ["admin", "agent-skills", token], queryFn: ({ signal }) => fetchAdminAgentSkills(signal), enabled: Boolean(), retry: false });
-    const filesQuery = useQuery({ queryKey: ["admin", "agent-skills", editingSkill?.id, "files"], queryFn: ({ signal }) => fetchAdminAgentSkillFiles( editingSkill!.id!, signal), enabled: Boolean(token && editingSkill?.id), retry: false });
+    const query = useQuery({ queryKey: ["admin", "agent-skills", token], queryFn: ({ signal }) => fetchAdminAgentSkills(signal), enabled: Boolean(token) });
+    const filesQuery = useQuery({ queryKey: ["admin", "agent-skills", editingSkill?.id, "files"], queryFn: ({ signal }) => fetchAdminAgentSkillFiles( editingSkill!.id!, signal), enabled: Boolean(token && editingSkill?.id) });
     const saveMutation = useMutation({
         mutationFn: (skill: Partial<AgentSkill>) => saveAdminAgentSkill( skill),
         onSuccess: async (_, skill) => {
@@ -254,8 +253,8 @@ export default function AdminSkillsPage() {
             width: 88,
             render: (_, item) => (
                 <Space size={4}>
-                    <Tooltip title="编辑"><Button type="text" size="small" icon={<EditOutlined />} onClick={() => setEditingSkill(item)} /></Tooltip>
-                    <Tooltip title="删除"><Button danger type="text" size="small" icon={<DeleteOutlined />} onClick={() => setDeletingSkill(item)} /></Tooltip>
+                    <Tooltip title="编辑"><Button type="text" size="small" icon={<Pencil size={14} />} onClick={() => setEditingSkill(item)} /></Tooltip>
+                    <Tooltip title="删除"><Button danger type="text" size="small" icon={<Trash2 size={14} />} onClick={() => setDeletingSkill(item)} /></Tooltip>
                 </Space>
             ),
         },
@@ -264,6 +263,16 @@ export default function AdminSkillsPage() {
     return (
         <main className="p-3 md:p-6">
             <Flex vertical gap={16}>
+                <Alert
+                    type="info"
+                    showIcon
+                    title={
+                        <span>
+                            Agent 读取系统技能文件依赖工具 <code>read_skill_file</code>；如该工具被禁用，系统技能内容不会被读取。可前往{" "}
+                            <Link to="/admin/agent/tools">Agent 工具调用配置</Link> 查看当前状态。
+                        </span>
+                    }
+                />
                 <ProTable<AgentSkill>
                     rowKey="id"
                     columns={columns}
@@ -277,19 +286,19 @@ export default function AdminSkillsPage() {
                     options={adminProTableOptions()}
                     pagination={{ defaultPageSize: 10, showSizeChanger: true }}
                     toolBarRender={() => [
-                        <Button key="add" type="primary" icon={<PlusOutlined />} onClick={() => setEditingSkill({ enabled: true, sort: 0 })}>新增</Button>,
+                        <Button key="add" type="primary" icon={<Plus size={14} />} onClick={() => setEditingSkill({ enabled: true, sort: 0 })}>新增</Button>,
                         <Input.Search
                             key="keyword"
                             className="!w-[280px]"
                             value={keyword}
                             allowClear
-                            enterButton={<SearchOutlined />}
+                            enterButton={<Search size={14} />}
                             placeholder="搜索名称、描述或内容"
                             onChange={(event) => setKeyword(event.target.value)}
                             onSearch={() => void query.refetch()}
                         />,
                         <Tooltip key="refresh" title="刷新">
-                            <Button icon={<ReloadOutlined />} loading={query.isFetching} onClick={() => void query.refetch()} aria-label="刷新" />
+                            <Button icon={<RefreshCw size={14} />} loading={query.isFetching} onClick={() => void query.refetch()} aria-label="刷新" />
                         </Tooltip>,
                     ]}
                 />
@@ -316,11 +325,11 @@ export default function AdminSkillsPage() {
                                 <Flex align="center" justify="space-between">
                                     <Typography.Text strong>目录</Typography.Text>
                                     <Space size={2}>
-                                        <Tooltip title="创建文件夹"><Button type="text" size="small" disabled={filesQuery.isFetching || filesQuery.isError} icon={<FolderAddOutlined />} onClick={() => createSkillEntry("folder")} /></Tooltip>
-                                        <Tooltip title="创建 Markdown"><Button type="text" size="small" disabled={filesQuery.isFetching || filesQuery.isError} icon={<FileAddOutlined />} onClick={() => createSkillEntry("file")} /></Tooltip>
+                                        <Tooltip title="创建文件夹"><Button type="text" size="small" disabled={filesQuery.isFetching || filesQuery.isError} icon={<FolderPlus size={14} />} onClick={() => createSkillEntry("folder")} /></Tooltip>
+                                        <Tooltip title="创建 Markdown"><Button type="text" size="small" disabled={filesQuery.isFetching || filesQuery.isError} icon={<FilePlus size={14} />} onClick={() => createSkillEntry("file")} /></Tooltip>
                                     </Space>
                                 </Flex>
-                                <div className="thin-scrollbar mt-2 min-h-0 flex-1 overflow-y-auto" onDropCapture={handleFolderDrop}>
+                                <div className="mt-2 min-h-0 flex-1 overflow-y-auto" onDropCapture={handleFolderDrop}>
                                     {filesQuery.isFetching ? <Typography.Text type="secondary">正在加载目录…</Typography.Text> : filesQuery.isError ? <Typography.Text type="danger">目录加载失败，请关闭后重试</Typography.Text> : (
                                         <ConfigProvider theme={{ components: { Tree: { indentSize: 12, switcherSize: 16 } } }}>
                                             <Tree
@@ -338,15 +347,15 @@ export default function AdminSkillsPage() {
                                                         <span className="pointer-events-none flex min-w-0 flex-1 items-center gap-1" data-skill-path={node.key} data-skill-kind={node.kind}>
                                                             {node.kind === "folder" && node.children?.length ? (
                                                                 <button type="button" aria-label={expanded ? "收起文件夹" : "展开文件夹"} aria-expanded={expanded} className="pointer-events-auto flex size-4 shrink-0 items-center justify-center" onClick={(event) => { event.stopPropagation(); setExpandedPaths((current) => current.includes(node.key) ? current.filter((path) => path !== node.key) : [...current, node.key]); }}>
-                                                                    <CaretDownFilled className={`text-[10px] transition-transform ${expanded ? "" : "-rotate-90"}`} />
+                                                                    <ChevronDown size={12} className={`transition-transform ${expanded ?"" :"-rotate-90"}`} />
                                                                 </button>
                                                             ) : null}
-                                                            <span className="flex size-4 shrink-0 items-center justify-center">{movingInside ? <FolderOpenOutlined /> : node.icon}</span>
+                                                            <span className="flex size-4 shrink-0 items-center justify-center">{movingInside ? <FolderOpen size={14} /> : node.icon}</span>
                                                             <span className="min-w-0 flex-1 truncate">{node.title}</span>
                                                             {movingInside ? <Typography.Text type="secondary" className="shrink-0 text-xs">移入</Typography.Text> : node.key === "SKILL.md" ? null : (
                                                                 <Space size={0} className="pointer-events-auto" onClick={(event) => event.stopPropagation()}>
-                                                                    <Tooltip title="重命名"><Button type="text" size="small" icon={<EditOutlined />} onClick={() => renameSkillEntry(String(node.key), node.kind)} /></Tooltip>
-                                                                    <Tooltip title="删除"><Button danger type="text" size="small" icon={<DeleteOutlined />} onClick={() => deleteSkillEntry(String(node.key), node.kind)} /></Tooltip>
+                                                                    <Tooltip title="重命名"><Button type="text" size="small" icon={<Pencil size={14} />} onClick={() => renameSkillEntry(String(node.key), node.kind)} /></Tooltip>
+                                                                    <Tooltip title="删除"><Button danger type="text" size="small" icon={<Trash2 size={14} />} onClick={() => deleteSkillEntry(String(node.key), node.kind)} /></Tooltip>
                                                                 </Space>
                                                             )}
                                                         </span>

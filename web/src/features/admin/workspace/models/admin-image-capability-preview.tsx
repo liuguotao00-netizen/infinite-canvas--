@@ -1,9 +1,7 @@
-"use client";
-
 import { ImageSettingsTheme } from "@/shared/components/workbench/image-settings-panel";
-import type { AdminImageCapabilityConfig } from "@/shared/lib/admin-image-capability";
+import type { ImageCapabilityConfig, ImageParameter } from "@/shared/types/image-capability";
 import type { CanvasTheme } from "@/shared/lib/canvas-theme";
-import { imageHostControls, type ImageParameter } from "@/shared/lib/image-parameters";
+import { imageHostControls } from "@/shared/lib/image-parameters";
 
 function PreviewPill({ selected, theme, children }: { selected: boolean; theme: CanvasTheme; children: React.ReactNode }) {
     return (
@@ -38,7 +36,7 @@ function selectedValue(field: ImageParameter): string {
     return "";
 }
 
-export function AdminImageCapabilityPreview({ profile, theme }: { profile: AdminImageCapabilityConfig; theme: CanvasTheme }) {
+export function AdminImageCapabilityPreview({ profile, theme }: { profile: ImageCapabilityConfig; theme: CanvasTheme }) {
     const hostOrder = [...imageHostControls];
     const parameters = (profile.parameters || []).filter((field) => field.enabled !== false);
     const ordered = [

@@ -1,6 +1,6 @@
 // 由原 services/api/admin.ts 按领域拆分，统一通过 ./index 对外导出。
 import { apiDelete, apiDownloadBlob, apiGet, apiPost, compactApiParams } from "@/shared/api/client";
-import type { AdminApiLogParams, AdminApiLogListResponse, ApiCallLog, AdminProviderTaskQueryResult, AdminProviderTaskRecoveryBatchResult, AdminUserQuery, AdminSmsLog, AdminLoginLog, AdminRiskEvent, AdminAuditEvent } from "./types";
+import type { AdminApiLogParams, AdminApiLogListResponse, ApiCallLog, AdminProviderTaskQueryResult, AdminProviderTaskRecoveryBatchResult, AdminUserQuery, AdminSmsLog, AdminLoginLog, AdminRiskEvent, AdminAuditEvent, AdminAuditEventQuery } from "./types";
 
 export async function listAdminApiLogs(params: AdminApiLogParams = {}, signal?: AbortSignal) {
     return apiGet<AdminApiLogListResponse>("/api/admin/api-logs", compactApiParams(params as Record<string, never>), signal);
@@ -62,6 +62,6 @@ export async function revokeAdminUserSessions(userId: string) {
     return apiPost<boolean>(`/api/admin/users/${encodeURIComponent(userId)}/revoke-sessions`, {});
 }
 
-export async function fetchAdminAuditEvents(query: AdminUserQuery = {}, signal?: AbortSignal) {
+export async function fetchAdminAuditEvents(query: AdminAuditEventQuery = {}, signal?: AbortSignal) {
     return apiGet<{ items: AdminAuditEvent[]; total: number }>("/api/admin/audit-events", compactApiParams(query), signal);
 }

@@ -12,8 +12,6 @@ const requestKindLabels: Record<string, string> = {
     poll: "状态查询",
     download: "结果下载",
     upload: "上传 OSS",
-    local_save: "保存文件",
-    local_fallback: "本地兜底保存",
     offload: "同步 OSS",
     register: "登记素材",
     repair: "结果修复",

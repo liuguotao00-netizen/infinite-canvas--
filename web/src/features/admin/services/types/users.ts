@@ -16,6 +16,7 @@ export type AdminCreditAccount = {
 export type AdminUser = {
     id: string;
     username: string;
+    displayName?: string;
     avatarUrl: string;
     role: "user" | "admin";
     credits: number;
@@ -42,6 +43,7 @@ export type AdminUser = {
 export type AdminUserUpdateInput = {
     id?: string;
     username?: string;
+    displayName?: string;
     phone?: string;
     role?: "user" | "admin";
     status?: "active" | "ban";
@@ -72,7 +74,6 @@ export type AdminCreditLog = {
     chargedMicrocredits?: number;
     refundedMicrocredits?: number;
     note?: string;
-    remark?: string;
     createdAt: string;
 };
 
@@ -149,8 +150,6 @@ type AdminUserDetailCounts = {
     apiCalls?: number;
     audit?: number;
     recharge?: number;
-    ledgerEntries?: number;
-    auditEvents?: number;
 };
 
 /** 管理端用户详情外围分区查询错误；某键非空表示该分区失败，禁止按 0/空展示。 */
@@ -169,10 +168,8 @@ type AdminUserDetailUser = Omit<AdminUser, "credits"> & { credits?: number };
 export type AdminUserDetail = {
     user: AdminUserDetailUser;
     creditAccount?: AdminCreditAccount;
-    account?: AdminCreditAccount;
-    userGroup?: AdminUserPublicGroup | string;
+    userGroup?: AdminUserPublicGroup;
     storage?: AdminUserStorageSummary;
-    storageUsage?: AdminUserStorageSummary;
     storageMetrics?: AdminUserStorageMetrics;
     counts?: AdminUserDetailCounts;
     errors?: AdminUserDetailErrors;
@@ -191,10 +188,8 @@ export type AdminUserTask = {
 };
 
 export type AdminUserTasksResponse = {
-    items?: AdminUserTask[];
     imageTasks?: AdminUserTask[];
     videoTasks?: AdminUserTask[];
-    total?: number;
 };
 
 export type AdminUserPagedList<T> = {

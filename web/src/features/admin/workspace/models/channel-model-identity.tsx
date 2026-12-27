@@ -1,9 +1,7 @@
-"use client";
-
 import { Tag, Typography } from "antd";
 
 import { ModelLogo } from "@/shared/components/workbench/model-logo";
-import type { AdminChannelModelListItem } from "@/shared/api/channel-models";
+import type { AdminChannelModelListItem } from "@/features/admin/services/channel-models";
 
 const capabilityNames: Record<string, string> = { text: "文本", image: "图片", video: "视频", audio: "音频", "": "待配置" };
 

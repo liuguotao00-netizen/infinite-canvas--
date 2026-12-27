@@ -1,6 +1,4 @@
-"use client";
-
-import { DeleteOutlined, EllipsisOutlined, FolderAddOutlined, PlusOutlined } from "@ant-design/icons";
+import { FolderPlus, MoreHorizontal, Plus, Trash2 } from "lucide-react";
 import { Button, Card, Dropdown, Tooltip, Tree, Typography } from "antd";
 import { useMemo, useState } from "react";
 
@@ -27,7 +25,7 @@ export function PromptCategoryPanel({ categories, selectedCategory, onSelect, on
             styles={{ body: { flex: 1, minHeight: 0, display: "flex", flexDirection: "column", gap: 12, padding: 16 } }}
             title="分类"
             extra={
-                <Button type="link" size="small" icon={<FolderAddOutlined />} onClick={() => onCreate("")}>
+                <Button type="link" size="small" icon={<FolderPlus size={14} />} onClick={() => onCreate("")}>
                     新建
                 </Button>
             }
@@ -67,14 +65,14 @@ export function PromptCategoryPanel({ categories, selectedCategory, onSelect, on
                                                 items: [
                                                     {
                                                         key: "add-child",
-                                                        icon: <PlusOutlined />,
+                                                        icon: <Plus size={14} />,
                                                         label: "新建子分类",
                                                         disabled: level >= MAX_PROMPT_CATEGORY_LEVEL,
                                                         onClick: () => onCreate(key),
                                                     },
                                                     {
                                                         key: "delete",
-                                                        icon: <DeleteOutlined />,
+                                                        icon: <Trash2 size={14} />,
                                                         label: "删除分类",
                                                         danger: true,
                                                         onClick: () => onDelete(key),
@@ -82,7 +80,7 @@ export function PromptCategoryPanel({ categories, selectedCategory, onSelect, on
                                                 ],
                                             }}
                                         >
-                                            <Button type="text" size="small" icon={<EllipsisOutlined />} />
+                                            <Button type="text" size="small" icon={<MoreHorizontal size={14} />} />
                                         </Dropdown>
                                     </span>
                                 </div>

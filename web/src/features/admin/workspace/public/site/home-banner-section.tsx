@@ -1,6 +1,4 @@
-"use client";
-
-import { DeleteOutlined, ExclamationCircleOutlined, PlusOutlined, SaveOutlined } from "@ant-design/icons";
+import { CircleAlert, Plus, Save, Trash2 } from "lucide-react";
 import { App, Button, Card, Flex, Form, Input, Space, Switch, Table, Tooltip, type FormListFieldData, type FormInstance } from "antd";
 import { useEffect, useState } from "react";
 
@@ -60,16 +58,16 @@ export function HomeBannerSection({ token, value, onSaved }: HomeBannerSectionPr
                             <Flex align="center" gap={6}>
                                 <span>首页走马灯</span>
                                 <Tooltip title="图片可填写站内路径（如 /banners/xxx.webp）或完整图片地址；关闭的条目不会展示">
-                                    <ExclamationCircleOutlined className="cursor-help text-zinc-400" />
+                                    <CircleAlert size={14} className="cursor-help text-zinc-400" />
                                 </Tooltip>
                             </Flex>
                         }
                         extra={
                             <Space>
-                                <Button icon={<PlusOutlined />} onClick={() => add({ imageUrl: "", videoUrl: "", linkUrl: "", alt: "", enabled: true })}>
+                                <Button icon={<Plus size={14} />} onClick={() => add({ imageUrl: "", videoUrl: "", linkUrl: "", alt: "", enabled: true })}>
                                     新增 Banner
                                 </Button>
-                                <Button type="primary" icon={<SaveOutlined />} loading={saving} onClick={() => void saveSection()}>
+                                <Button type="primary" icon={<Save size={14} />} loading={saving} onClick={() => void saveSection()}>
                                     保存首页走马灯
                                 </Button>
                             </Space>
@@ -136,7 +134,7 @@ export function HomeBannerSection({ token, value, onSaved }: HomeBannerSectionPr
                                 {
                                     title: "操作",
                                     width: 80,
-                                    render: (_, field) => <Button danger type="text" icon={<DeleteOutlined />} aria-label={`删除第 ${field.name + 1} 张图片`} onClick={() => remove(field.name)} />,
+                                    render: (_, field) => <Button danger type="text" icon={<Trash2 size={14} />} aria-label={`删除第 ${field.name + 1} 张图片`} onClick={() => remove(field.name)} />,
                                 },
                             ]}
                         />

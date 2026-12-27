@@ -1,5 +1,5 @@
 import { apiGet } from "@/shared/api/client";
-import type { AdminChannelModelBindableProtocol } from "@/shared/api/channel-models";
+import type { AdminChannelModelBindableProtocol } from "@/features/admin/services/channel-models";
 
 type BindableProtocolsResponse = {
     protocols?: AdminChannelModelBindableProtocol[];

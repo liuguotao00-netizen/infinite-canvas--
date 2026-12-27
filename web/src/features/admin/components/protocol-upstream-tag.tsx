@@ -1,6 +1,4 @@
-"use client";
-
-import { CheckCircleOutlined, SwapOutlined } from "@ant-design/icons";
+import { ArrowLeftRight, CircleCheck } from "lucide-react";
 
 import { protocolUpstreamKind, protocolUpstreamLabels, type ProtocolUpstreamKind } from "@/features/plugins";
 
@@ -14,7 +12,7 @@ export function ProtocolUpstreamTag({ kind }: { kind?: ProtocolUpstreamKind | st
                 official ? "bg-emerald-500/10 text-emerald-600" : "bg-amber-500/10 text-amber-700"
             }`}
         >
-            {official ? <CheckCircleOutlined className="text-[11px]" /> : <SwapOutlined className="text-[11px]" />}
+            {official ? <CircleCheck size={11} /> : <ArrowLeftRight size={11} />}
             {protocolUpstreamLabels[upstream]}
         </span>
     );

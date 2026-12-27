@@ -1,5 +1,3 @@
-"use client";
-
 import { Segmented } from "antd";
 
 type CapabilitySectionView = "parameters" | "inputs" | "templates";

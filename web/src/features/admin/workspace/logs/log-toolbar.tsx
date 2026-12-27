@@ -1,5 +1,5 @@
 import { Input } from "antd";
-import { SearchOutlined } from "@ant-design/icons";
+import { Search } from "lucide-react";
 import type { ReactNode } from "react";
 
 type LogToolbarProps = {
@@ -18,7 +18,7 @@ export function LogToolbar({ keyword, onKeywordChange, onSearch, placeholder, ch
                 className="min-w-[240px] flex-none lg:!w-[300px]"
                 value={keyword}
                 allowClear
-                enterButton={<SearchOutlined />}
+                enterButton={<Search size={14} />}
                 placeholder={placeholder || "搜索用户、模型、渠道、路径或请求号，回车查询"}
                 onChange={(event) => onKeywordChange(event.target.value)}
                 onSearch={onSearch}

@@ -1,9 +1,7 @@
-"use client";
-
 import { queryErrorMessage } from "@/shared/api/client";
 
 import { adminProTableOptions } from "@/features/admin/lib/protable-config";
-import { PlusOutlined, QuestionCircleOutlined } from "@ant-design/icons";
+import { CircleHelp, Plus } from "lucide-react";
 import { ProTable, type ProColumns } from "@ant-design/pro-components";
 import { App, Button, DatePicker, Drawer, Form, Input, InputNumber, Modal, Select, Space, Switch, Tag, Tooltip, Typography } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -123,7 +121,6 @@ export default function AdminRedeemCodesPage() {
         queryKey: ["admin", "redeem-batches", token],
         queryFn: ({ signal }) => fetchAdminRedeemBatches(signal),
         enabled: Boolean(token),
-        retry: false,
     });
 
     useEffect(() => {
@@ -247,7 +244,7 @@ export default function AdminRedeemCodesPage() {
                 options={adminProTableOptions(() => void query.refetch())}
                 pagination={false}
                 toolBarRender={() => [
-                    <Button key="add" type="primary" icon={<PlusOutlined />} onClick={() => setCreating(true)}>
+                    <Button key="add" type="primary" icon={<Plus size={14} />} onClick={() => setCreating(true)}>
                         新建批次
                     </Button>,
                 ]}
@@ -295,7 +292,7 @@ export default function AdminRedeemCodesPage() {
                                 <span className="inline-flex items-center gap-1">
                                     生成数量
                                     <Tooltip title="最多 5000">
-                                        <QuestionCircleOutlined className="text-zinc-400" />
+                                        <CircleHelp size={14} className="text-zinc-400" />
                                     </Tooltip>
                                 </span>
                             }

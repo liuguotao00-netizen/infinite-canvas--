@@ -170,3 +170,14 @@ export type AdminAuditEvent = {
     metadataJson: string;
     createdAt: string;
 };
+
+export type AdminAuditEventQuery = {
+    startAt?: string;
+    endAt?: string;
+    action?: string;
+    targetType?: string;
+    actorUserId?: string;
+    keyword?: string;
+    page?: number;
+    pageSize?: number;
+};

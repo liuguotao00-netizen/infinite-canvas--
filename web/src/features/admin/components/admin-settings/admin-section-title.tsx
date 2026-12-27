@@ -1,6 +1,4 @@
-"use client";
-
-import { QuestionCircleOutlined } from "@ant-design/icons";
+import { CircleHelp } from "lucide-react";
 import { Flex, Space, Tooltip, Typography } from "antd";
 import type { ReactNode } from "react";
 
@@ -21,7 +19,7 @@ export function AdminSectionTitle({ children, tooltip, extra, className }: Admin
                 </Typography.Text>
                 {tooltip ? (
                     <Tooltip title={tooltip}>
-                        <QuestionCircleOutlined className="cursor-help text-base text-zinc-400 transition-colors hover:text-zinc-600 dark:hover:text-zinc-300" />
+                        <CircleHelp size={16} className="cursor-help text-zinc-400 transition-colors hover:text-zinc-600 dark:hover:text-zinc-300" />
                     </Tooltip>
                 ) : null}
             </Flex>

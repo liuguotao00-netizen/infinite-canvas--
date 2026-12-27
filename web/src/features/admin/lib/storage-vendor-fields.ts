@@ -1,5 +1,5 @@
 import { inferProviderVendor, type StorageVendor } from "./storage-vendor";
-import type { AdminSettings, AdminStorageProvider } from "@/features/admin/services";
+import type { AdminPrivateStorageSettings, AdminStorageProvider } from "@/features/admin/services";
 
 export type S3Preset = "aws" | "r2" | "b2" | "rustfs" | "custom";
 
@@ -21,7 +21,7 @@ export const S3_PRESET_HINTS: Record<S3Preset, { region: string; endpoint: strin
 
 export const VOLCENGINE_TOS_REGION_HINT = "cn-beijing、cn-shanghai、cn-guangzhou、cn-hongkong、ap-southeast-1、ap-southeast-3";
 
-const VOLCENGINE_TOS_HOST_PATTERN = /^(?:([a-z0-9][a-z0-9-]*)\.)?tos-(?:s3-)?([a-z0-9-]+)\.(volces\.com|ivolces\.com)$/;
+const VOLCENGINE_TOS_HOST_PATTERN = /^(?:([a-z0-9][a-z0-9-]*)\.)?tos-(?!s3-)([a-z0-9-]+)\.(volces\.com|ivolces\.com)$/;
 const VOLCENGINE_TOS_REGION_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)+$/;
 
 export function accessKeyIdLabel(vendor: StorageVendor) {
@@ -46,14 +46,14 @@ function volcengineTOSLocationError(region: string, endpoint: string) {
     } catch {
         return endpoint ? "火山引擎 TOS Endpoint 格式不正确" : "";
     }
-    if (!VOLCENGINE_TOS_HOST_PATTERN.test(hostname)) return "火山引擎 TOS 仅支持官方 Endpoint（tos-s3-<地域>.volces.com），其他服务请选择 S3 兼容存储";
+    if (!VOLCENGINE_TOS_HOST_PATTERN.test(hostname)) return "火山引擎 TOS 仅支持官方 Endpoint（tos-<地域>.volces.com），其他服务请选择 S3 兼容存储";
     return "";
 }
 
-function normalizeVolcengineTOSLocation(input: { region: string; endpoint: string; bucket: string }) {
-    let region = (input.region || "").toLowerCase();
-    let endpoint = input.endpoint || "";
-    if (!endpoint) return { region, endpoint: VOLCENGINE_TOS_REGION_PATTERN.test(region) ? `https://tos-s3-${region}.volces.com` : "" };
+export function normalizeVolcengineTOSLocation(input: { region: string; endpoint: string; bucket: string }) {
+    let region = (input.region || "").trim().toLowerCase();
+    let endpoint = (input.endpoint || "").trim().replace(/\/+$/, "");
+    if (!endpoint) return { region, endpoint: VOLCENGINE_TOS_REGION_PATTERN.test(region) ? `https://tos-${region}.volces.com` : "" };
     if (!endpoint.includes("://")) endpoint = `https://${endpoint}`;
     let parsed: URL;
     try {
@@ -62,11 +62,55 @@ function normalizeVolcengineTOSLocation(input: { region: string; endpoint: strin
         return { region, endpoint };
     }
     const match = VOLCENGINE_TOS_HOST_PATTERN.exec(parsed.hostname.replace(/\.$/, ""));
-    if (!match || (match[1] && match[1] !== (input.bucket || "").toLowerCase())) return { region, endpoint };
+    if (!match || (match[1] && match[1] !== (input.bucket || "").trim().toLowerCase())) return { region, endpoint };
     if (!region) region = match[2];
-    const host = `tos-s3-${match[2]}.${match[3]}${parsed.port ? `:${parsed.port}` : ""}`;
+    const host = `tos-${match[2]}.${match[3]}${parsed.port ? `:${parsed.port}` : ""}`;
     const path = parsed.pathname === "/" ? "" : parsed.pathname;
     return { region, endpoint: `${parsed.protocol}//${host}${path}${parsed.search}${parsed.hash}`.replace(/\/+$/, "") };
+}
+
+const QINIU_REGION_ALIAS: Record<string, string> = {
+    z0: "cn-east-1",
+    "cn-east-1": "cn-east-1",
+    z1: "cn-north-1",
+    "cn-north-1": "cn-north-1",
+    z2: "cn-south-1",
+    "cn-south-1": "cn-south-1",
+    na0: "us-north-1",
+    "us-north-1": "us-north-1",
+    as0: "ap-southeast-1",
+    "ap-southeast-1": "ap-southeast-1",
+    "cn-east-2": "cn-east-2",
+    zhejiang2: "cn-east-2",
+};
+
+const QINIU_REGION_CANDIDATES = [
+    "cn-east-2",
+    "cn-east-1",
+    "cn-north-1",
+    "cn-south-1",
+    "us-north-1",
+    "ap-southeast-1",
+    "z0",
+    "z1",
+    "z2",
+    "na0",
+    "as0",
+    "zhejiang2",
+];
+
+/** 与后端 storage.NormalizeQiniuLocation 保持一致的七牛 S3 兼容 Region 与 Endpoint 归一化。 */
+export function normalizeQiniuS3Location(input: { region: string; endpoint: string }) {
+    const rawRegion = (input.region || "").trim();
+    const rawEndpoint = (input.endpoint || "").trim().replace(/\/+$/, "");
+    let candidate = rawRegion.toLowerCase();
+    if (!candidate && rawEndpoint) {
+        const lowerEndpoint = rawEndpoint.toLowerCase();
+        candidate = QINIU_REGION_CANDIDATES.find((item) => lowerEndpoint.includes(item)) || "";
+    }
+    const mapped = QINIU_REGION_ALIAS[candidate] || "";
+    if (!mapped) return { region: rawRegion, endpoint: rawEndpoint };
+    return { region: mapped, endpoint: rawEndpoint || `https://s3.${mapped}.qiniucs.com` };
 }
 
 function applyVendorDraft(provider: AdminStorageProvider): AdminStorageProvider {
@@ -74,6 +118,11 @@ function applyVendorDraft(provider: AdminStorageProvider): AdminStorageProvider 
     const next = { ...provider, vendor, endpoint: (provider.endpoint || "").replace(/\/+$/, ""), region: (provider.region || "").trim(), bucket: (provider.bucket || "").trim() };
     if (vendor === "tencent" && !next.endpoint && next.region) next.endpoint = `https://cos.${next.region}.myqcloud.com`;
     if (vendor === "aliyun" && !next.endpoint && next.region.startsWith("oss-")) next.endpoint = `https://${next.region}.aliyuncs.com`;
+    if (vendor === "qiniu") {
+        const location = normalizeQiniuS3Location({ region: next.region, endpoint: next.endpoint });
+        next.region = location.region;
+        next.endpoint = location.endpoint;
+    }
     if (vendor === "volcengine") {
         const location = normalizeVolcengineTOSLocation({ region: next.region, endpoint: next.endpoint, bucket: next.bucket });
         next.region = location.region;
@@ -100,18 +149,19 @@ function validateServerPublicBaseURL(value: string) {
     }
 }
 
-export function validateStorageDraft(settings: AdminSettings["private"]["storage"], vendor: StorageVendor) {
+export function validateStorageDraft(settings: AdminPrivateStorageSettings, vendor: StorageVendor) {
     if (vendor === "local") return validateServerPublicBaseURL(settings.serverPublicBaseUrl || "");
     const provider = applyVendorDraft(settings.providers?.[0] || ({} as AdminStorageProvider));
     if (!provider.bucket?.trim()) return "请填写对象存储 Bucket";
     if (!provider.endpoint?.trim()) {
         if (vendor === "tencent") return "请填写腾讯云 COS Region 或 Endpoint";
-        if (vendor === "qiniu") return "请填写七牛云 Kodo 上传 Endpoint";
+        if (vendor === "qiniu") return "请填写七牛云 S3 兼容 Endpoint（如 https://s3.cn-east-1.qiniucs.com）";
         if (vendor === "volcengine") return "请填写火山引擎 TOS Region 或 Endpoint";
         if (vendor === "s3") return "请填写 S3 Endpoint 服务根 URL";
         return "请填写阿里云 OSS Endpoint";
     }
     if (vendor === "s3" && !provider.region?.trim()) return "请填写 S3 Region";
+    if (vendor === "qiniu" && !provider.region?.trim()) return "请填写七牛云 Kodo Region（如 cn-east-1）";
     if (vendor === "s3" && !S3_PRESET_OPTIONS.some((item) => item.value === provider.s3Preset)) return "S3 预设无效";
     if (vendor === "volcengine") {
         if (!provider.region?.trim()) return "请填写火山引擎 TOS Region";

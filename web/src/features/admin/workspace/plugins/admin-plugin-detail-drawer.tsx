@@ -1,11 +1,9 @@
-"use client";
-
 import { Descriptions, Drawer, Empty, Table, Tabs, Tag, Typography } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import dayjs from "dayjs";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
-import { PluginMarkdown } from "@/features/plugins";
+import { PluginMarkdown } from "@/shared/components/markdown/plugin-markdown";
 import {
     getPluginDocumentation,
     listPluginConfigFields,
@@ -27,6 +25,7 @@ function kindLabel(kind: string) {
     if (kind === "application") return "应用";
     if (kind === "protocol") return "协议";
     if (kind === "payment") return "支付";
+    if (kind === "sms") return "短信";
     return kind || "-";
 }
 
@@ -169,7 +168,7 @@ export function AdminPluginDetailDrawer({ plugin, state, onClose }: Props) {
     const drawerWidth = "62%";
 
     if (!plugin) {
-        return <Drawer title="插件详情" open={false} onClose={onClose} width={drawerWidth} destroyOnHidden />;
+        return <Drawer title="插件详情" open={false} onClose={onClose} size={drawerWidth} destroyOnHidden />;
     }
 
     const { manifest, management } = plugin;
@@ -356,7 +355,7 @@ export function AdminPluginDetailDrawer({ plugin, state, onClose }: Props) {
                 setActiveTab("basic");
                 onClose();
             }}
-            width={drawerWidth}
+            size={drawerWidth}
             destroyOnHidden
         >
             <Tabs activeKey={activeTab} onChange={setActiveTab} items={tabItems} animated={false} />

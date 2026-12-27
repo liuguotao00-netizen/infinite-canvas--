@@ -1,9 +1,7 @@
-"use client";
-
 import { queryErrorMessage } from "@/shared/api/client";
 
 import { adminProTableOptions } from "@/features/admin/lib/protable-config";
-import { EyeOutlined, CloseCircleOutlined, ReloadOutlined } from "@ant-design/icons";
+import { CircleX, Eye, RefreshCw } from "lucide-react";
 import { ProTable, type ProColumns } from "@ant-design/pro-components";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { App, Button, Descriptions, Drawer, Flex, Select, Space, Tag, Tooltip, Typography } from "antd";
@@ -17,7 +15,7 @@ import {
     syncAdminPendingPaymentOrders,
     type AdminPaymentOrder,
 } from "@/features/admin";
-import { formatYuan } from "@/features/account";
+import { formatCurrencyFen } from "@/shared/lib/currency";
 import { useUserStore } from "@/shared/stores/use-user-store";
 
 const statusTag: Record<string, { color: string; label: string }> = {
@@ -76,7 +74,6 @@ export function PaymentOrdersPanel() {
         queryKey,
         queryFn: ({ signal }) => fetchAdminPaymentOrders({ page, pageSize: 20, status: status || undefined }, signal),
         enabled: Boolean(token),
-        retry: false,
     });
 
     useEffect(() => {
@@ -207,7 +204,9 @@ export function PaymentOrdersPanel() {
             align: "right",
             render: (_, r) => (
                 <div>
-                    <div style={{ fontVariantNumeric: "tabular-nums", fontWeight: 500 }}>{formatYuan((r.chargeAmountFen ?? r.amountFen ?? 0))}</div>
+                    <div style={{ fontVariantNumeric: "tabular-nums", fontWeight: 500 }}>
+                        {formatCurrencyFen(r.chargeAmountFen ?? r.amountFen ?? 0, r.chargeCurrency || r.currency)}
+                    </div>
                     <Typography.Text type="secondary" style={{ fontSize: 12 }}>
                         {grantLabel(r)}
                     </Typography.Text>
@@ -236,16 +235,16 @@ export function PaymentOrdersPanel() {
                 const canClose = r.status === "pending" || r.status === "create_failed";
                 return (
                     <Space size={4}>
-                        <Button size="small" icon={<EyeOutlined />} onClick={() => setSelected(r)}>
+                        <Button size="small" icon={<Eye size={14} />} onClick={() => setSelected(r)}>
                             详情
                         </Button>
                         {canSync ? (
-                            <Button size="small" icon={<ReloadOutlined />} loading={busy} onClick={() => void syncOrder(r)}>
+                            <Button size="small" icon={<RefreshCw size={14} />} loading={busy} onClick={() => void syncOrder(r)}>
                                 同步
                             </Button>
                         ) : null}
                         {canClose ? (
-                            <Button size="small" danger icon={<CloseCircleOutlined />} loading={busy} onClick={() => closeOrder(r)}>
+                            <Button size="small" danger icon={<CircleX size={14} />} loading={busy} onClick={() => closeOrder(r)}>
                                 关闭
                             </Button>
                         ) : null}
@@ -274,7 +273,7 @@ export function PaymentOrdersPanel() {
                     }}
                 />
                 <Tooltip title="刷新">
-                    <Button icon={<ReloadOutlined />} loading={loading} onClick={() => void query.refetch()} aria-label="刷新" />
+                    <Button icon={<RefreshCw size={14} />} loading={loading} onClick={() => void query.refetch()} aria-label="刷新" />
                 </Tooltip>
                 <Button type="primary" loading={syncing} onClick={() => syncPending()}>
                     扫描待支付
@@ -301,7 +300,9 @@ export function PaymentOrdersPanel() {
                         <Descriptions.Item label="渠道">{providerLabel[selected.providerId || ""] || selected.providerId || "-"}</Descriptions.Item>
                         <Descriptions.Item label="插件">{selected.pluginId || "-"}{selected.pluginVersion ? ` · ${selected.pluginVersion}` : ""}</Descriptions.Item>
                         <Descriptions.Item label="配置版本">{selected.configVersion || "-"}</Descriptions.Item>
-                        <Descriptions.Item label="金额">{formatYuan((selected.chargeAmountFen ?? selected.amountFen ?? 0))}</Descriptions.Item>
+                        <Descriptions.Item label="金额">
+                            {formatCurrencyFen(selected.chargeAmountFen ?? selected.amountFen ?? 0, selected.chargeCurrency || selected.currency)}
+                        </Descriptions.Item>
                         <Descriptions.Item label="权益">{grantLabel(selected)}</Descriptions.Item>
                         <Descriptions.Item label="状态">{(statusTag[selected.status] || { label: selected.status }).label}</Descriptions.Item>
                         <Descriptions.Item label="商户订单号">

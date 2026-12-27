@@ -1,8 +1,6 @@
-"use client";
-
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { App, Modal } from "antd";
+import { App } from "antd";
 
 import {
     ADMIN_CREDIT_SCALE,
@@ -20,7 +18,7 @@ import {
     type AdminUserGroup,
     type AdminUserUpdateInput,
 } from "@/features/admin";
-import { queryErrorMessage } from "@/shared/api/client";
+import { ApiError, queryErrorMessage } from "@/shared/api/client";
 import { useUserStore } from "@/shared/stores/use-user-store";
 
 const defaultPageSize = 10;
@@ -35,7 +33,7 @@ type UserFilters = {
 };
 
 export function useAdminUsers() {
-    const { message } = App.useApp();
+    const { message, modal } = App.useApp();
     const queryClient = useQueryClient();
     const token = useUserStore((state) => state.user?.id ?? "");
     const clearSession = useUserStore((state) => state.clearSession);
@@ -51,14 +49,12 @@ export function useAdminUsers() {
         queryKey: ["admin", "users", token, keyword, role, status, group, page, pageSize],
         queryFn: ({ signal }) => fetchAdminUsers( { keyword, role, status, group, page, pageSize }, signal),
         enabled: Boolean(token),
-        retry: false,
     });
 
     const groupsQuery = useQuery({
         queryKey: ["admin", "user-groups", token],
         queryFn: ({ signal }) => fetchAdminUserGroups(signal),
         enabled: Boolean(token),
-        retry: false,
     });
 
     const invalidateUsers = () => queryClient.invalidateQueries({ queryKey: ["admin", "users"] });
@@ -100,8 +96,8 @@ export function useAdminUsers() {
     });
 
     const creditMutation = useMutation({
-        mutationFn: ({ id, amountMicrocredits, note, pool }: { id: string; amountMicrocredits: number; note: string; pool?: AdminCreditPool }) =>
-            adjustAdminUserPoolCredits( id, { pool: pool || "general", amountMicrocredits, note }),
+        mutationFn: ({ id, credits, note, pool }: { id: string; credits: number; note: string; pool?: AdminCreditPool }) =>
+            adjustAdminUserPoolCredits(id, { pool: pool || "general", amountMicrocredits: Math.round(credits * ADMIN_CREDIT_SCALE), note }),
         onSuccess: async () => {
             await invalidateUsers();
             await queryClient.invalidateQueries({ queryKey: ["admin", "users", "detail"] });
@@ -135,7 +131,9 @@ export function useAdminUsers() {
         if (query.isError) {
             const errorMessage = queryErrorMessage(query.error, "读取用户失败");
             if (errorMessage) message.error(errorMessage);
-            if (errorMessage.includes("未登录") || errorMessage.includes("权限不足") || errorMessage.includes("登录状态无效")) clearSession();
+            if (query.error instanceof ApiError && (query.error.status === 401 || query.error.reason === "unauthorized")) {
+                clearSession();
+            }
         }
     }, [clearSession, message, query.error, query.isError]);
 
@@ -176,14 +174,13 @@ export function useAdminUsers() {
         changePageSize: (value: number) => updateFilters({ pageSize: value }),
         resetFilters: () => updateFilters({ keyword: "", role: "", status: "", group: "", page: 1, pageSize: defaultPageSize }),
         refreshUsers: () => query.refetch(),
-        saveUser: (user: AdminUserUpdateInput & { previousGroup?: string }) => saveMutation.mutateAsync(user),
-            adjustCredits: (id: string, credits: number, note: string, pool: AdminCreditPool = "general") =>
-                creditMutation.mutateAsync({ id, amountMicrocredits: Math.round(credits * ADMIN_CREDIT_SCALE), note, pool }),
-        deleteUser: (id: string) => deleteMutation.mutateAsync(id),
+        saveUserMutation: saveMutation,
+        adjustCreditsMutation: creditMutation,
+        deleteUserMutation: deleteMutation,
         bulkDisable: (ids = selectedIds) => {
             if (!ids.length) return Promise.resolve(false);
             return new Promise<boolean>((resolve, reject) => {
-                Modal.confirm({
+                modal.confirm({
                     title: `禁用选中的 ${ids.length} 个用户？`,
                     content: "这些用户将被禁用并清除登录态。流水与任务会保留。",
                     okText: "确认禁用",
@@ -203,7 +200,7 @@ export function useAdminUsers() {
             });
         },
         revokeSessions: (user: AdminUser) => {
-            Modal.confirm({
+            modal.confirm({
                 title: "强制下线",
                 content: `确认下线用户「${user.username}」的全部登录设备？`,
                 okText: "确认下线",

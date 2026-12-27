@@ -26,7 +26,7 @@ export function ApiLogDetailDrawer({ logId, token, onClose, onLogUpdated }: { lo
     const queryClient = useQueryClient();
     const [activeTab, setActiveTab] = useState("basic");
     const [querying, setQuerying] = useState(false);
-    const [providerRequestId, setProviderRequestId] = useState("");
+    const [providerRequestIdDraft, setProviderRequestIdDraft] = useState<string | null>(null);
     const [videoURL, setVideoURL] = useState("");
     const [resultText, setResultText] = useState("");
     const [chargeRefunded, setChargeRefunded] = useState(false);
@@ -35,10 +35,10 @@ export function ApiLogDetailDrawer({ logId, token, onClose, onLogUpdated }: { lo
         queryKey: ["admin", "api-log-detail", token, logId],
         queryFn: ({ signal }) => getAdminApiLog(logId!, signal),
         enabled: Boolean(token && logId),
-        retry: false,
     });
     const log: ApiCallLog | null = detailQuery.data?.log ?? null;
     const loading = detailQuery.isFetching;
+    const providerRequestId = providerRequestIdDraft ?? log?.providerRequestId ?? "";
 
     useEffect(() => {
         const text = queryErrorMessage(detailQuery.error, "读取请求详情失败");
@@ -47,13 +47,10 @@ export function ApiLogDetailDrawer({ logId, token, onClose, onLogUpdated }: { lo
 
     useEffect(() => {
         setActiveTab("basic");
+        setProviderRequestIdDraft(null);
         setResultText("");
         setVideoURL("");
     }, [logId]);
-
-    useEffect(() => {
-        if (detailQuery.data?.log) setProviderRequestId(detailQuery.data.log.providerRequestId || "");
-    }, [detailQuery.data]);
 
     const refresh = async (id: string) => {
         const refreshed = await queryClient.fetchQuery({
@@ -61,7 +58,7 @@ export function ApiLogDetailDrawer({ logId, token, onClose, onLogUpdated }: { lo
             queryFn: ({ signal }) => getAdminApiLog(id, signal),
             staleTime: 0,
         });
-        setProviderRequestId(refreshed.log.providerRequestId || "");
+        setProviderRequestIdDraft(null);
         onLogUpdated?.(refreshed.log);
         return refreshed.log;
     };
@@ -204,7 +201,7 @@ export function ApiLogDetailDrawer({ logId, token, onClose, onLogUpdated }: { lo
                                             </Descriptions.Item>
                                             <Descriptions.Item label="查询上游任务">
                                                 <div className="flex flex-wrap gap-2">
-                                                    <Input className="min-w-[220px] flex-1" value={providerRequestId} onChange={(event) => setProviderRequestId(event.target.value)} placeholder="供应商任务 ID" />
+                                                    <Input className="min-w-[220px] flex-1" value={providerRequestId} onChange={(event) => setProviderRequestIdDraft(event.target.value)} placeholder="供应商任务 ID" />
                                                     <Button type="primary" loading={querying} icon={<RefreshCw className="size-3.5" />} onClick={() => void runQuery()}>
                                                         查询上游任务
                                                     </Button>
@@ -230,7 +227,7 @@ export function ApiLogDetailDrawer({ logId, token, onClose, onLogUpdated }: { lo
                                         <Alert
                                             type={resultText.includes("失败") || resultText.includes("错误") ? "error" : resultText.includes("生成中") ? "warning" : "success"}
                                             showIcon
-                                            message={resultText}
+                                            title={resultText}
                                         />
                                     ) : null}
                                 </div>,
@@ -252,7 +249,7 @@ export function ApiLogDetailDrawer({ logId, token, onClose, onLogUpdated }: { lo
             }
             open={Boolean(logId)}
             onClose={onClose}
-            width="62%"
+            size="62%"
             destroyOnHidden
         >
             {loading ? (
@@ -260,7 +257,7 @@ export function ApiLogDetailDrawer({ logId, token, onClose, onLogUpdated }: { lo
             ) : log ? (
                 <Tabs activeKey={activeTab} onChange={setActiveTab} items={tabItems} animated={false} />
             ) : (
-                <Alert type="info" message="没有请求详情" />
+                <Alert type="info" title="没有请求详情" />
             )}
         </Drawer>
     );

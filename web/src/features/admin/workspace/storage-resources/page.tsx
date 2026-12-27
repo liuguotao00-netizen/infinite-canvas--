@@ -1,11 +1,8 @@
-"use client";
-
 import { adminProTableOptions } from "@/features/admin/lib/protable-config";
-import { DeleteOutlined, DownloadOutlined, ReloadOutlined, SearchOutlined } from "@ant-design/icons";
 import { ProTable, type ProColumns } from "@ant-design/pro-components";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Alert, App, Button, Card, Col, Flex, Input, Modal, Row, Select, Space, Statistic, Tag, Tooltip, Typography } from "antd";
-import { ImageOff, Music2, Play, ZoomIn } from "lucide-react";
+import { Download, ImageOff, Music2, Play, RefreshCw, Search, Trash2, ZoomIn } from "lucide-react";
 import { useLocation, useNavigate, useSearchParams } from "react-router";
 import { useEffect, useState } from "react";
 
@@ -81,7 +78,6 @@ export default function AdminStorageResourcesPage() {
         queryKey: ["admin", "storage-stats", token],
         queryFn: ({ signal }) => fetchAdminStorageStats(signal),
         enabled: Boolean(token),
-        retry: false,
     });
 
     const objectsQuery = useQuery({
@@ -101,7 +97,6 @@ export default function AdminStorageResourcesPage() {
                 signal,
             ),
         enabled: Boolean(token),
-        retry: false,
     });
 
     useEffect(() => {
@@ -211,7 +206,7 @@ export default function AdminStorageResourcesPage() {
             title: "用户",
             width: 180,
             render: (_, item) => {
-                const id = item.userId || item.createdBy || "";
+                const id = item.userId || "";
                 const name = item.userName || "";
                 return (
                     <div className="min-w-0">
@@ -222,8 +217,8 @@ export default function AdminStorageResourcesPage() {
             },
         },
         { title: "类型", dataIndex: "kind", width: 90, render: (_, item) => <Tag>{kindLabel(item.kind)}</Tag> },
-        { title: "存储", width: 120, render: (_, item) => providerLabel(item.provider || item.vendor || item.providerId) },
-        { title: "大小", width: 110, render: (_, item) => formatStorageBytes(item.size ?? item.bytes ?? 0) },
+        { title: "存储", width: 120, render: (_, item) => providerLabel(item.provider) },
+        { title: "大小", width: 110, render: (_, item) => formatStorageBytes(item.bytes ?? 0) },
         { title: "规格", width: 130, render: (_, item) => resourceSpec(item) },
         { title: "创建时间", dataIndex: "createdAt", width: 170, render: (_, item) => formatLocaleTime(item.createdAt) },
         {
@@ -234,10 +229,10 @@ export default function AdminStorageResourcesPage() {
                 const ready = isReady(item);
                 return (
                     <Space size={4}>
-                        <Button size="small" icon={<DownloadOutlined />} disabled={!ready} loading={downloadingId === item.id} onClick={() => download(item)}>
+                        <Button size="small" icon={<Download size={14} />} disabled={!ready} loading={downloadingId === item.id} onClick={() => download(item)}>
                             下载
                         </Button>
-                        <Button size="small" danger icon={<DeleteOutlined />} disabled={deleting} onClick={() => confirmDelete([item.id])}>
+                        <Button size="small" danger icon={<Trash2 size={14} />} disabled={deleting} onClick={() => confirmDelete([item.id])}>
                             删除
                         </Button>
                     </Space>
@@ -284,7 +279,7 @@ export default function AdminStorageResourcesPage() {
                         <Space wrap>
                             <Input
                                 allowClear
-                                prefix={<SearchOutlined />}
+                                prefix={<Search size={14} />}
                                 placeholder="资源 ID 或对象路径"
                                 style={{ width: 220 }}
                                 value={keywordDraft}
@@ -301,10 +296,10 @@ export default function AdminStorageResourcesPage() {
                             <Select options={statusOptions} value={status} style={{ width: 120 }} onChange={(value) => updateUrl({ status: value, page: 1 })} />
                             <Select options={providerOptions} value={provider} style={{ width: 150 }} onChange={(value) => updateUrl({ provider: value, page: 1 })} />
                             <Tooltip title="刷新">
-                                <Button icon={<ReloadOutlined />} onClick={() => { void objectsQuery.refetch(); void statsQuery.refetch(); }} aria-label="刷新" />
+                                <Button icon={<RefreshCw size={14} />} onClick={() => { void objectsQuery.refetch(); void statsQuery.refetch(); }} aria-label="刷新" />
                             </Tooltip>
                         </Space>
-                        <Button danger icon={<DeleteOutlined />} disabled={selected.length === 0 || deleting} onClick={() => confirmDelete(selected)}>
+                        <Button danger icon={<Trash2 size={14} />} disabled={selected.length === 0 || deleting} onClick={() => confirmDelete(selected)}>
                             批量删除{selected.length ? ` (${selected.length})` : ""}
                         </Button>
                     </Flex>
@@ -343,7 +338,7 @@ export default function AdminStorageResourcesPage() {
                     destroyOnHidden
                     footer={
                         previewing ? (
-                            <Button icon={<DownloadOutlined />} loading={downloadingId === previewing.id} onClick={() => download(previewing)}>
+                            <Button icon={<Download size={14} />} loading={downloadingId === previewing.id} onClick={() => download(previewing)}>
                                 下载原文件
                             </Button>
                         ) : null

@@ -1,32 +1,32 @@
 import { normalizeReferenceMediaTransport } from "@/features/admin/lib/media-transport";
-import type { AdminModelChannel, AdminSettings, AdminStorageProvider } from "@/features/admin";
+import type {
+    AdminBasicSettingsPayload,
+    AdminChannelsListPayload,
+    AdminModelChannel,
+    AdminPrivateStorageSettings,
+    AdminPublicSettings,
+    AdminSmsAuthSetting,
+    AdminStorageProvider,
+} from "@/features/admin";
 
-import type { AdminSmsAuthSetting } from "@/features/admin";
-
+import {
+    emptyBasicSettings,
+    emptyPublicSettings,
+    emptyS3StorageProvider,
+    emptyStorageSettings,
+} from "./settings-constants";
 import { emptySmsAuth } from "./sms-auth-defaults";
-import { emptyS3StorageProvider, emptySettings, type EditorMode } from "./settings-constants";
 
-type SettingsTabKey = "public" | "private";
-
-export function normalizeSettings(settings: Partial<AdminSettings> = {}): AdminSettings {
-    const privateSetting = normalizePrivateSetting(settings.private);
+/** 规范化公开设置子域（GET/POST /api/admin/settings/public）。 */
+export function normalizePublicSetting(setting: Partial<AdminPublicSettings> = {}): AdminPublicSettings {
     return {
-        public: {
-            ...normalizePublicSetting(settings.public),
-        },
-        private: privateSetting,
-    };
-}
-
-export function normalizePublicSetting(setting: Partial<AdminSettings["public"]> = {}): AdminSettings["public"] {
-    return {
-        ...emptySettings.public,
+        ...emptyPublicSettings,
         modelChannel: {
-            ...emptySettings.public.modelChannel,
+            ...emptyPublicSettings.modelChannel,
             channels: setting.modelChannel?.channels || [],
             systemPrompt: setting.modelChannel?.systemPrompt || "",
             systemPrompts: {
-                ...emptySettings.public.modelChannel.systemPrompts,
+                ...emptyPublicSettings.modelChannel.systemPrompts,
                 image: setting.modelChannel?.systemPrompts?.image || "",
                 video: setting.modelChannel?.systemPrompts?.video || "",
                 text: setting.modelChannel?.systemPrompts?.text || "",
@@ -42,48 +42,53 @@ export function normalizePublicSetting(setting: Partial<AdminSettings["public"]>
                 privacyUrl: setting.auth?.legal?.privacyUrl || "",
             },
         },
+        ...(setting.features ? { features: setting.features } : {}),
     };
 }
 
-export function normalizePrivateSetting(setting: Partial<AdminSettings["private"]> = {}): AdminSettings["private"] {
+/** 规范化基础设置子域（GET/POST /api/admin/settings/basic）。 */
+export function normalizeBasicSettings(setting: Partial<AdminBasicSettingsPayload> = {}): AdminBasicSettingsPayload {
     return {
-        channels: (setting.channels || []).map(normalizeChannel),
+        auth: {
+            allowRegister: setting.auth?.allowRegister !== false,
+            sms: { enabled: setting.auth?.sms?.enabled === true },
+            legal: {
+                termsUrl: setting.auth?.legal?.termsUrl || "",
+                privacyUrl: setting.auth?.legal?.privacyUrl || "",
+            },
+        },
         apiLog: {
             cleanup: {
                 enabled: setting.apiLog?.cleanup?.enabled === true,
-                retentionDays: Number(setting.apiLog?.cleanup?.retentionDays) || 14,
-                cron: setting.apiLog?.cleanup?.cron || "0 3 * * *",
+                retentionDays: Number(setting.apiLog?.cleanup?.retentionDays) || emptyBasicSettings.apiLog.cleanup.retentionDays,
+                cron: setting.apiLog?.cleanup?.cron || emptyBasicSettings.apiLog.cleanup.cron,
             },
         },
-        auth: {
-            sms: normalizeAdminSmsAuth(setting.auth?.sms),
+    };
+}
+
+/** 规范化存储设置子域（GET/POST /api/admin/settings/storage）。 */
+export function normalizeStorageSettings(setting: Partial<AdminPrivateStorageSettings> = {}): AdminPrivateStorageSettings {
+    const rawCapacityLimit = Number(setting.capacityLimitBytes);
+    return {
+        mode: setting.mode || emptyStorageSettings.mode,
+        serverPublicBaseUrl: setting.serverPublicBaseUrl?.trim() || "",
+        allowPrivateProxy: setting.allowPrivateProxy === true,
+        localOffloadBudgetBytes: Number(setting.localOffloadBudgetBytes) || 0,
+        offloadEnabled: setting.offloadEnabled !== false,
+        providers: (setting.providers || []).map(normalizeStorageProvider).filter((item) => item.type === "s3"),
+        capacityCheck: {
+            enabled: setting.capacityCheck?.enabled === true,
+            cron: setting.capacityCheck?.cron || emptyStorageSettings.capacityCheck.cron,
         },
-        storage: {
-            mode: setting.storage?.mode || "server_local",
-            serverPublicBaseUrl: setting.storage?.serverPublicBaseUrl?.trim() || "",
-            allowPrivateProxy: setting.storage?.allowPrivateProxy === true,
-            localOffloadBudgetBytes: Number(setting.storage?.localOffloadBudgetBytes) || 0,
-            offloadEnabled: setting.storage?.offloadEnabled !== false,
-            providers: (setting.storage?.providers || []).map(normalizeStorageProvider).filter((item) => item.type === "s3"),
-            capacityCheck: {
-                enabled: setting.storage?.capacityCheck?.enabled === true,
-                cron: setting.storage?.capacityCheck?.cron || "0 */6 * * *",
-            },
-            capacityLimitBytes: Number(setting.storage?.capacityLimitBytes) || 9 * 1024 * 1024 * 1024,
-        },
-        runtime: setting.runtime || emptySettings.private.runtime,
-        payment: {
-            membership: {
-                salesEnabled: setting.payment?.membership?.salesEnabled === true,
-            },
-            storage: {
-                salesEnabled: setting.payment?.storage?.salesEnabled === true,
-            },
-        },
+        capacityLimitBytes: Number.isFinite(rawCapacityLimit) && rawCapacityLimit > 0 ? rawCapacityLimit : 0,
     };
 }
 
 export function normalizeStorageProvider(item: Partial<AdminStorageProvider> = {}): AdminStorageProvider {
+    const vendor = (item.vendor || "").trim().toLowerCase();
+    const rawRegion = (item.region || "").trim();
+    const region = rawRegion || (vendor === "volcengine" || vendor === "tencent" || vendor === "qiniu" ? "" : "auto");
     return {
         ...emptyS3StorageProvider,
         id: item.id || "",
@@ -91,12 +96,13 @@ export function normalizeStorageProvider(item: Partial<AdminStorageProvider> = {
         vendor: item.vendor || "",
         type: "s3",
         endpoint: item.endpoint || "",
-        region: item.region || "auto",
+        region,
         bucket: item.bucket || "",
         bucketInHost: item.bucketInHost === true,
         accessKeyId: item.accessKeyId || "",
         secretAccessKey: item.secretAccessKey || "",
         sessionToken: item.sessionToken || "",
+        ...(item.clearSessionToken === true ? { clearSessionToken: true } : {}),
         s3Preset: item.s3Preset || "custom",
         pathStyle: item.pathStyle === true,
         pathPrefix: item.pathPrefix?.trim() || emptyS3StorageProvider.pathPrefix,
@@ -111,8 +117,6 @@ export function normalizeStorageProvider(item: Partial<AdminStorageProvider> = {
     };
 }
 
-
-
 export function normalizeChannel(item: Partial<AdminModelChannel> = {}): AdminModelChannel {
     return {
         id: item.id || "",
@@ -120,6 +124,8 @@ export function normalizeChannel(item: Partial<AdminModelChannel> = {}): AdminMo
         name: item.name || "",
         baseUrl: item.baseUrl || "",
         apiKey: item.apiKey || "",
+        ...(typeof item.hasApiKey === "boolean" ? { hasApiKey: item.hasApiKey } : {}),
+        uploadApiKey: item.uploadApiKey || "",
         models: item.models || [],
         inventoryModelCount:
             typeof item.inventoryModelCount === "number" && Number.isFinite(item.inventoryModelCount)
@@ -132,65 +138,24 @@ export function normalizeChannel(item: Partial<AdminModelChannel> = {}): AdminMo
         timeout: Math.max(1, Number(item.timeout) || 600),
         enabled: item.enabled !== false,
         remark: item.remark || "",
+        bridgeId: item.bridgeId || "",
+        ...(typeof item.hasUploadApiKey === "boolean" ? { hasUploadApiKey: item.hasUploadApiKey } : {}),
+        ...(typeof item.sortOrder === "number" ? { sortOrder: item.sortOrder } : {}),
+        ...(item.createdAt ? { createdAt: item.createdAt } : {}),
+        ...(item.updatedAt ? { updatedAt: item.updatedAt } : {}),
         mediaTransport: normalizeReferenceMediaTransport(item.mediaTransport),
-        retiredModels: Array.isArray(item.retiredModels) ? item.retiredModels.map((sku) => String(sku).trim()).filter(Boolean) : [],
     };
 }
 
-export function mergeChannelApiKeys(currentChannels: AdminModelChannel[], saved: AdminSettings): AdminSettings {
-    const channels = saved.private.channels.map((item, index) => {
-        const source = currentChannels[index];
-        return { ...item, apiKey: source?.apiKey || item.apiKey };
-    });
+/** 规范化渠道列表响应（GET /api/admin/channels）。 */
+export function normalizeChannelSettings(setting: Partial<AdminChannelsListPayload> = {}): AdminChannelsListPayload {
     return {
-        public: saved.public,
-        private: { ...saved.private, channels },
+        channels: (setting.channels || []).map(normalizeChannel),
     };
 }
 
 export function collectChannelModels(channels: AdminModelChannel[]) {
-    return uniqueModels(channels.filter((channel) => channel.enabled).flatMap((channel) => channel.models || []));
-}
-
-
-
-function uniqueModels(models: string[]) {
-    return Array.from(new Set(models.filter(Boolean)));
-}
-
-
-
-
-
-
-
-export function parseTabJson(tab: "public", value: string): AdminSettings["public"] | null;
-export function parseTabJson(tab: "private", value: string): AdminSettings["private"] | null;
-export function parseTabJson(tab: SettingsTabKey, value: string): AdminSettings[SettingsTabKey] | null;
-export function parseTabJson(tab: SettingsTabKey, value: string): AdminSettings[SettingsTabKey] | null {
-    try {
-        return tab === "public" ? normalizePublicSetting(JSON.parse(value) as Partial<AdminSettings["public"]>) : normalizePrivateSetting(JSON.parse(value) as Partial<AdminSettings["private"]>);
-    } catch {
-        return null;
-    }
-}
-
-/**
- * 把表单值（以及 JSON 模式下的文本）收敛成一份完整设置。
- * 只解析当前页面负责的那一侧，另一侧保持表单原值，避免拼接时丢字段。
- */
-export function collectSettings(form: any, tab: SettingsTabKey, editorMode: EditorMode, jsonText: string, message: { error: (value: string) => void }): AdminSettings | null {
-    const values = normalizeSettings(form.getFieldsValue(true) as AdminSettings);
-    if (editorMode === "json") {
-        const parsed = parseTabJson(tab, jsonText);
-        if (!parsed) {
-            message.error(tab === "public" ? "公开配置 JSON 格式不正确" : "私有配置 JSON 格式不正确");
-            return null;
-        }
-        if (tab === "public") values.public = parsed as AdminSettings["public"];
-        else values.private = parsed as AdminSettings["private"];
-    }
-    return normalizeSettings(values);
+    return Array.from(new Set(channels.filter((channel) => channel.enabled).flatMap((channel) => channel.models || []).filter(Boolean)));
 }
 
 export function getJsonError(value: string) {
@@ -202,11 +167,15 @@ export function getJsonError(value: string) {
     }
 }
 
-function normalizeVendor(vendor: Partial<AdminSmsAuthSetting["aliyun"]> = {}, fallback: AdminSmsAuthSetting["aliyun"]) {
+const DEFAULT_TENCENT_SMS_REGION = "ap-guangzhou";
+
+function normalizeVendor(vendor: Partial<AdminSmsAuthSetting["aliyun"]> = {}, defaultRegion = "") {
+    const region = (vendor.region || "").trim() || defaultRegion;
     return {
         accessKeyId: vendor.accessKeyId || "",
         accessKeySecret: vendor.accessKeySecret || "",
-        region: "",
+        ...(typeof vendor.hasAccessKeySecret === "boolean" ? { hasAccessKeySecret: vendor.hasAccessKeySecret } : {}),
+        region,
         sdkAppId: vendor.sdkAppId || "",
         signName: vendor.signName || "",
         templates: {
@@ -218,7 +187,7 @@ function normalizeVendor(vendor: Partial<AdminSmsAuthSetting["aliyun"]> = {}, fa
     };
 }
 
-/** 短信专用保存接口返回时会隐藏 accessKeySecret，用提交前的草稿补回展示用密钥。 */
+/** 短信专用保存接口返回时会隐藏 accessKeySecret，用提交前的草稿补回展示用密钥，同时保留服务端 region 与 hasAccessKeySecret。 */
 export function mergeSmsAuthAfterSave(draft: AdminSmsAuthSetting, saved: AdminSmsAuthSetting): AdminSmsAuthSetting {
     const normalizedDraft = normalizeAdminSmsAuth(draft);
     const normalizedSaved = normalizeAdminSmsAuth(saved);
@@ -226,10 +195,19 @@ export function mergeSmsAuthAfterSave(draft: AdminSmsAuthSetting, saved: AdminSm
         const fromDraft = normalizedDraft[key];
         const fromServer = normalizedSaved[key];
         const secret = fromDraft.accessKeySecret?.trim() || fromServer.accessKeySecret || "";
+        const region = fromServer.region?.trim() || fromDraft.region?.trim() || "";
+        const hasAccessKeySecret =
+            typeof fromServer.hasAccessKeySecret === "boolean"
+                ? fromServer.hasAccessKeySecret
+                : secret
+                  ? true
+                  : fromDraft.hasAccessKeySecret;
         return {
             ...fromServer,
             ...fromDraft,
+            region,
             accessKeySecret: secret,
+            ...(typeof hasAccessKeySecret === "boolean" ? { hasAccessKeySecret } : {}),
         };
     };
     return normalizeAdminSmsAuth({
@@ -243,6 +221,7 @@ export function mergeSmsAuthAfterSave(draft: AdminSmsAuthSetting, saved: AdminSm
 export function normalizeAdminSmsAuth(setting: Partial<AdminSmsAuthSetting> | undefined): AdminSmsAuthSetting {
     const defaults = emptySmsAuth();
     const provider = setting?.provider === "tencent" ? "tencent" : "aliyun";
+    const tencentHasIdentity = Boolean(setting?.tencent?.accessKeyId?.trim() || setting?.tencent?.sdkAppId?.trim());
     return {
         ...defaults,
         ...setting,
@@ -256,7 +235,7 @@ export function normalizeAdminSmsAuth(setting: Partial<AdminSmsAuthSetting> | un
         globalDailyLimit: Number(setting?.globalDailyLimit) || defaults.globalDailyLimit,
         phoneBlacklist: (setting?.phoneBlacklist || []).map((item) => String(item).trim()).filter(Boolean),
         ipBlacklist: (setting?.ipBlacklist || []).map((item) => String(item).trim()).filter(Boolean),
-        aliyun: normalizeVendor(setting?.aliyun, defaults.aliyun),
-        tencent: normalizeVendor(setting?.tencent, defaults.tencent),
+        aliyun: normalizeVendor(setting?.aliyun),
+        tencent: normalizeVendor(setting?.tencent, tencentHasIdentity ? DEFAULT_TENCENT_SMS_REGION : ""),
     };
 }

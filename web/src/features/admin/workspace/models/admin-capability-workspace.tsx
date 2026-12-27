@@ -1,5 +1,3 @@
-"use client";
-
 import type { ReactNode } from "react";
 
 /** 能力与参数 Tab：左侧可滚动配置，右侧固定宽度创作端预览。 */

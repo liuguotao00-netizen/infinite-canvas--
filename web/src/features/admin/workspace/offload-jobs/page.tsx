@@ -1,5 +1,3 @@
-"use client";
-
 import { queryErrorMessage } from "@/shared/api/client";
 
 import { adminProTableOptions } from "@/features/admin/lib/protable-config";
@@ -41,7 +39,6 @@ export default function AdminOffloadJobsPage() {
         queryKey: ["admin", "offload-jobs", token, status, page, pageSize],
         queryFn: ({ signal }) => fetchAdminOffloadJobs({ status, page, pageSize }, signal),
         enabled: Boolean(token),
-        retry: false,
     });
 
     useEffect(() => {

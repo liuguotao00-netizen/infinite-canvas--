@@ -1,22 +1,20 @@
-"use client";
-
-import { Button, Flex, Typography } from "antd";
+import { Button, Flex, Select, Typography } from "antd";
 
 import { useMemo } from "react";
 
-import type { AdminImageCapabilityConfig } from "@/shared/lib/admin-image-capability";
-import { imageCapabilityFromRecord, mergeImageCapabilityIntoRecord } from "@/shared/lib/admin-image-capability-bridge";
-import { resolveImageParameters, updateImageParameterSchema, type ImageParameter, type ImageParameterValue } from "@/shared/lib/image-parameters";
+import type { ImageCapabilityConfig, ImageParameter, ImageParameterValue, ImageResponseFormat } from "@/shared/types/image-capability";
+import { imageCapabilityFromRecord, imageResponseFormatDefault, mergeImageCapabilityIntoRecord, patchImageResponseFormat } from "@/shared/lib/image-capability-bridge";
+import { resolveImageParameters, updateImageParameterSchema } from "@/shared/lib/image-parameters";
 
 
-import type { AdminChannelModelBindableProtocol } from "@/shared/api/channel-models";
+import type { AdminChannelModelBindableProtocol } from "@/features/admin/services/channel-models";
 
 import { ImageProfileControls } from "@/shared/components/workbench/image-profile-controls";
 
 import { AdminImageCapabilityPreview } from "./admin-image-capability-preview";
 import { AdminImageProtocolPanel } from "./admin-image-protocol-fields";
-import { emptyAdminImageCapability } from "@/shared/lib/admin-image-capability-defaults";
-export { emptyAdminImageCapability } from "@/shared/lib/admin-image-capability-defaults";
+import { emptyAdminImageCapability } from "@/shared/lib/image-capability-defaults";
+export { emptyAdminImageCapability } from "@/shared/lib/image-capability-defaults";
 import { AdminCapabilityWorkspace } from "./admin-capability-workspace";
 import { AdminModelCapabilityPreview } from "./admin-model-capability-preview";
 
@@ -105,7 +103,7 @@ export function AdminImageParametersPanel({
     const specs = profile.parameters.filter((field) => field.name === "imageResolution" || field.name === "quality");
     const outputs = profile.parameters.filter((field) => field !== size && !specs.includes(field));
 
-    const applyImage = (image: AdminImageCapabilityConfig) => {
+    const applyImage = (image: ImageCapabilityConfig) => {
         onPatchRoot(mergeImageCapabilityIntoRecord(config, image));
     };
 
@@ -148,6 +146,22 @@ export function AdminImageParametersPanel({
                     <ImageParameterSchemaEditor definitions={defsForSchema} parameters={outputs} disabled={disabled} onChange={changeParameters} />
                 </section>
             ) : null}
+            <section className="mt-4 min-w-0 space-y-2">
+                <h3 className="admin-capability-block-heading">响应格式（responseFormat）</h3>
+                <Select
+                    className="w-full max-w-xs"
+                    disabled={disabled}
+                    value={imageResponseFormatDefault(config)}
+                    options={[
+                        { label: "自动（交由上游默认）", value: "auto" },
+                        { label: "URL（url）", value: "url" },
+                        { label: "Base64（b64_json）", value: "b64_json" },
+                    ]}
+                    onChange={(next) => {
+                        onPatchRoot(patchImageResponseFormat(config, next as ImageResponseFormat));
+                    }}
+                />
+            </section>
         </span>
     );
 

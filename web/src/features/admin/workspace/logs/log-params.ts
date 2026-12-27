@@ -1,5 +1,5 @@
 import type { AdminApiLogParams } from "@/features/admin";
-import { browserTimeZone, formatDateTime, normalizeDateQueryParam, positiveIntQueryParam } from "@/shared/lib/query-params";
+import { browserTimeZone, formatDateTime, normalizeDateQueryParam, positiveIntQueryParam } from "@/features/admin/lib/query-params";
 import { normalizeLogView, type LogView } from "./log-view";
 
 export const PAGE_SIZES = [20, 50, 100];

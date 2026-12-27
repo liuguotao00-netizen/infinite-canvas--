@@ -1,5 +1,3 @@
-"use client";
-
 import { Button, Flex, Typography } from "antd";
 import { useState } from "react";
 

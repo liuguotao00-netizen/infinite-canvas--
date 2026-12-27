@@ -1,6 +1,4 @@
-"use client";
-
-import { EyeOutlined, ReloadOutlined } from "@ant-design/icons";
+import { Eye, RefreshCw } from "lucide-react";
 import { ProTable, type ProColumns } from "@ant-design/pro-components";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Alert, App, Button, DatePicker, Descriptions, Drawer, Flex, Form, Input, Modal, Select, Space, Tag, Typography } from "antd";
@@ -15,8 +13,8 @@ import {
     type AdminPaymentAnomaly,
     type AdminPaymentAnomalyResolvePayload,
 } from "@/features/admin";
-import { formatYuan } from "@/features/account";
 import { queryErrorMessage } from "@/shared/api/client";
+import { formatCurrencyFen } from "@/shared/lib/currency";
 import { useUserStore } from "@/shared/stores/use-user-store";
 
 const statusMeta: Record<string, { label: string; color: string }> = {
@@ -38,6 +36,11 @@ const kindMeta: Record<string, string> = {
 const providerNames: Record<string, string> = {
     "alipay-page-pay": "支付宝电脑网站支付",
     "wechat-native": "微信支付 Native",
+    epay: "易支付",
+    "xunhupay-aggregate": "虎皮椒聚合支付",
+    xunhupay: "虎皮椒聚合支付",
+    "zhifufm-pay": "支付FM",
+    zhifufm: "支付FM",
 };
 
 function providerLabel(id?: string) {
@@ -84,13 +87,11 @@ export function PaymentAnomaliesPanel() {
         queryKey: ["admin", "payment-anomalies", token, filters],
         queryFn: ({ signal }) => fetchAdminPaymentAnomalies(filters, signal),
         enabled: Boolean(token),
-        retry: false,
     });
     const detailQuery = useQuery({
         queryKey: ["admin", "payment-anomalies", "detail", token, detailId],
         queryFn: ({ signal }) => fetchAdminPaymentAnomaly(detailId, signal),
         enabled: Boolean(token && detailId),
-        retry: false,
     });
 
     useEffect(() => {
@@ -158,7 +159,7 @@ export function PaymentAnomaliesPanel() {
             dataIndex: "amountFen",
             width: 120,
             align: "right",
-            render: (_, row) => formatYuan(row.amountFen ?? 0),
+            render: (_, row) => formatCurrencyFen(row.amountFen ?? 0, row.currency),
         },
         {
             title: "状态",
@@ -190,7 +191,7 @@ export function PaymentAnomaliesPanel() {
             fixed: "right",
             render: (_, row) => (
                 <Space size={4}>
-                    <Button size="small" type="link" icon={<EyeOutlined />} onClick={() => setDetailId(row.id)}>
+                    <Button size="small" type="link" icon={<Eye size={14} />} onClick={() => setDetailId(row.id)}>
                         详情
                     </Button>
                     {row.status === "open" ? (
@@ -215,7 +216,7 @@ export function PaymentAnomaliesPanel() {
             <Alert
                 type="warning"
                 showIcon
-                message="支付异常需要人工处理"
+                title="支付异常需要人工处理"
                 description="平台不提供网关自动原路退款。请在线下核实并完成退款后登记处理结果、必填备注与可选外部退款流水号；处理结果会写入审计。"
             />
             <Flex wrap gap={12} align="center">
@@ -243,7 +244,7 @@ export function PaymentAnomaliesPanel() {
                     }}
                     placeholder={["开始日期", "结束日期"]}
                 />
-                <Button icon={<ReloadOutlined />} loading={query.isFetching} onClick={() => void query.refetch()}>
+                <Button icon={<RefreshCw size={14} />} loading={query.isFetching} onClick={() => void query.refetch()}>
                     刷新
                 </Button>
             </Flex>
@@ -268,7 +269,7 @@ export function PaymentAnomaliesPanel() {
                 }}
                 locale={{ emptyText: "暂无支付异常" }}
             />
-            <Drawer title="支付异常详情" width={620} open={Boolean(detailId)} onClose={() => setDetailId("")} destroyOnHidden>
+            <Drawer title="支付异常详情" size={620} open={Boolean(detailId)} onClose={() => setDetailId("")} destroyOnHidden>
                 {detailQuery.isLoading ? (
                     <Typography.Text type="secondary">加载中…</Typography.Text>
                 ) : detailQuery.isError ? (
@@ -284,7 +285,7 @@ export function PaymentAnomaliesPanel() {
                                 <Typography.Text copyable>{detail.orderId}</Typography.Text>
                             </Descriptions.Item>
                             <Descriptions.Item label="渠道交易号">{detail.providerTradeNo || "—"}</Descriptions.Item>
-                            <Descriptions.Item label="金额">{formatYuan(detail.amountFen ?? 0)} {detail.currency}</Descriptions.Item>
+                            <Descriptions.Item label="金额">{formatCurrencyFen(detail.amountFen ?? 0, detail.currency)}</Descriptions.Item>
                             <Descriptions.Item label="处理结果">{detail.resolution ? resolutionMeta[detail.resolution] || detail.resolution : "—"}</Descriptions.Item>
                             <Descriptions.Item label="外部退款凭证">{detail.externalRefundNo || "—"}</Descriptions.Item>
                             <Descriptions.Item label="处理备注">{detail.resolutionNote || "—"}</Descriptions.Item>

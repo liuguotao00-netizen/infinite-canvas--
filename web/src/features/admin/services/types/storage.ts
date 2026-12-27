@@ -1,9 +1,6 @@
 export type AdminStorageObject = {
     id: string;
-    locationId?: string;
-    providerId?: string;
     provider?: string;
-    vendor?: string;
     endpoint?: string;
     bucket?: string;
     objectKey?: string;
@@ -12,11 +9,9 @@ export type AdminStorageObject = {
     fileUrl?: string;
     mimeType?: string;
     bytes?: number;
-    size?: number;
     width?: number;
     height?: number;
     durationMs?: number;
-    createdBy?: string;
     userId?: string;
     userName?: string;
     createdAt?: string;
@@ -31,11 +26,10 @@ export type AdminStorageStats = {
     physicalBytes?: number;
     localBytes?: number;
     remoteBytes?: number;
-    byKind?: Array<{ key: string; count: number; bytes: number }>;
-    byProvider?: Array<{ key: string; count: number; bytes: number }>;
+    byKind?: Array<{ kind?: string; key: string; count: number; logicalBytes?: number; physicalBytes?: number; bytes: number }>;
+    byProvider?: Array<{ provider?: string; key: string; count: number; logicalBytes?: number; physicalBytes?: number; bytes: number }>;
     offload?: {
         pending?: number;
-        processing?: number;
         failed?: number;
         pendingBytes?: number;
         oldestPending?: string;

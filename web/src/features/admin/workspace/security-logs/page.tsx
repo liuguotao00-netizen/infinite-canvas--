@@ -1,9 +1,7 @@
-"use client";
-
 import { queryErrorMessage } from "@/shared/api/client";
 import { formatDateTime } from "@/features/admin/lib/format";
 
-import { ReloadOutlined } from "@ant-design/icons";
+import { RefreshCw } from "lucide-react";
 import { App, Button, Card, Flex, Segmented, Table, Tag, Tooltip, Typography } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { useQuery } from "@tanstack/react-query";
@@ -58,7 +56,6 @@ export default function AdminSecurityLogsPage() {
             return { items: result.items as Array<AdminLoginLog | AdminRiskEvent>, total: result.total };
         },
         enabled: Boolean(token),
-        retry: false,
     });
 
     useEffect(() => {
@@ -147,7 +144,7 @@ export default function AdminSecurityLogsPage() {
                     }
                     extra={
                         <Tooltip title="刷新">
-                            <Button icon={<ReloadOutlined />} loading={loading} onClick={() => void query.refetch()} aria-label="刷新" />
+                            <Button icon={<RefreshCw size={14} />} loading={loading} onClick={() => void query.refetch()} aria-label="刷新" />
                         </Tooltip>
                     }
                 >

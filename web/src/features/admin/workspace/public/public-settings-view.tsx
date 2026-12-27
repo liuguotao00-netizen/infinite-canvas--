@@ -1,24 +1,22 @@
-"use client";
-
-import { SaveOutlined } from "@ant-design/icons";
+import { Save } from "lucide-react";
 import { Alert, Button, Flex, Form, Segmented, Space, Spin } from "antd";
 
 import { JsonEditorPanel, JsonEditorStatus } from "@/features/admin/components/admin-settings/json-editor-panel";
-import { emptySettings } from "@/features/admin/components/admin-settings/settings-constants";
-import type { AdminSettings } from "@/features/admin";
+import { emptyPublicSettings } from "@/features/admin/components/admin-settings/settings-constants";
+import type { AdminPublicSettings } from "@/features/admin";
 
 import { PublicModelSection } from "./public-model-section";
 import { usePublicSettings } from "./use-public-settings";
 
 export function PublicSettingsView() {
-    const [form] = Form.useForm<AdminSettings>();
+    const [form] = Form.useForm<AdminPublicSettings>();
     const settings = usePublicSettings(form);
     const { editorMode, toggleMode, jsonText, setJsonText, isLoading, loadError, isSaving, saveSettings, formatJson } = settings;
 
     return (
         <main className="p-3 md:p-6">
             <Flex vertical gap={16}>
-                {loadError ? <Alert type="error" showIcon message="读取公开设置失败" description={loadError} /> : null}
+                {loadError ? <Alert type="error" showIcon title="读取公开设置失败" description={loadError} /> : null}
                 <Flex justify="space-between" align="center" gap={16} wrap>
                     <Segmented
                         value={editorMode}
@@ -30,7 +28,7 @@ export function PublicSettingsView() {
                     />
                     <Space>
                         {editorMode === "json" ? <JsonEditorStatus value={jsonText} onFormat={formatJson} /> : null}
-                        <Button type="primary" icon={<SaveOutlined />} loading={isSaving} onClick={() => void saveSettings()}>
+                        <Button type="primary" icon={<Save size={14} />} loading={isSaving} onClick={() => void saveSettings()}>
                             保存公开配置
                         </Button>
                     </Space>
@@ -40,7 +38,7 @@ export function PublicSettingsView() {
                     <JsonEditorPanel value={jsonText} onChange={setJsonText} />
                 ) : (
                     <Spin spinning={isLoading}>
-                        <Form form={form} layout="vertical" initialValues={emptySettings} requiredMark={false}>
+                        <Form form={form} layout="vertical" initialValues={emptyPublicSettings} requiredMark={false}>
                             <PublicModelSection />
                         </Form>
                     </Spin>

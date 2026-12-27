@@ -1,18 +1,17 @@
-"use client";
-
-import { CopyOutlined, ReloadOutlined, SaveOutlined, SettingOutlined } from "@ant-design/icons";
+import { Copy, RefreshCw, Save, Settings } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { App, Alert, Button, Card, Col, Drawer, Flex, Form, Input, InputNumber, Row, Space, Switch, Tag, Tooltip, Typography } from "antd";
+import { App, Alert, Button, Card, Col, Drawer, Flex, Form, Input, InputNumber, Row, Select, Space, Switch, Tag, Tooltip, Typography } from "antd";
 import { useEffect, useState } from "react";
 
 import { PaymentBrandIcon } from "@/features/admin/components/payment-brand-icons";
 import {
+    adminSettingsQueryKeys,
     fetchAdminPaymentProviders,
-    fetchAdminSettings,
+    fetchAdminPaymentSettings,
     saveAdminPaymentSettings,
     updateAdminPaymentProviderConfig,
     type AdminPaymentProviderView,
-    type AdminSettings,
+    type AdminPrivatePaymentSettings,
 } from "@/features/admin";
 import { isAbortError } from "@/shared/api/client";
 import { useUserStore } from "@/shared/stores/use-user-store";
@@ -20,8 +19,47 @@ import { useUserStore } from "@/shared/stores/use-user-store";
 type FormValues = {
     enabled: boolean;
     closeAfterMinutes: number;
-    values: Record<string, string>;
+    values: Record<string, string | string[]>;
 };
+
+const DEFAULT_MIN_CLOSE_MINUTES = 5;
+const DEFAULT_MAX_CLOSE_MINUTES = 1440;
+const DEFAULT_CLOSE_MINUTES = 30;
+
+function resolveExpiryBounds(provider: AdminPaymentProviderView | null) {
+    const policy = provider?.expiryPolicy;
+    const minMinutes =
+        typeof policy?.minMinutes === "number" && Number.isFinite(policy.minMinutes) && policy.minMinutes > 0
+            ? Math.floor(policy.minMinutes)
+            : DEFAULT_MIN_CLOSE_MINUTES;
+    const maxMinutes =
+        typeof policy?.maxMinutes === "number" && Number.isFinite(policy.maxMinutes) && policy.maxMinutes >= minMinutes
+            ? Math.floor(policy.maxMinutes)
+            : Math.max(DEFAULT_MAX_CLOSE_MINUTES, minMinutes);
+    const defaultMinutes =
+        typeof policy?.defaultMinutes === "number" &&
+        Number.isFinite(policy.defaultMinutes) &&
+        policy.defaultMinutes >= minMinutes &&
+        policy.defaultMinutes <= maxMinutes
+            ? Math.floor(policy.defaultMinutes)
+            : Math.min(Math.max(DEFAULT_CLOSE_MINUTES, minMinutes), maxMinutes);
+    return { minMinutes, maxMinutes, defaultMinutes };
+}
+
+/** 将多选配置值（逗号分隔字符串或数组）统一解析为去重后的非空字符串数组。 */
+function parseMultiselectValues(raw: unknown): string[] {
+    const list = Array.isArray(raw)
+        ? raw.map((item) => String(item ?? "").trim())
+        : typeof raw === "string"
+          ? raw.split(",").map((item) => item.trim())
+          : [];
+    return Array.from(new Set(list.filter(Boolean)));
+}
+
+/** 将多选组件选中的字符串数组或字符串规范为后端存储所需的逗号分隔字符串。 */
+function serializeMultiselectValues(raw: unknown): string {
+    return parseMultiselectValues(raw).join(",");
+}
 
 type SettlementForm = {
     defaultCurrency: string;
@@ -33,7 +71,6 @@ export function PaymentSettingsPanel() {
     const { message } = App.useApp();
     const queryClient = useQueryClient();
     const [editing, setEditing] = useState<AdminPaymentProviderView | null>(null);
-    const [settingsSnapshot, setSettingsSnapshot] = useState<AdminSettings | null>(null);
     const [form] = Form.useForm<FormValues>();
     const [settlementForm] = Form.useForm<SettlementForm>();
 
@@ -41,47 +78,39 @@ export function PaymentSettingsPanel() {
         queryKey: ["admin", "payment-providers", token],
         queryFn: ({ signal }) => fetchAdminPaymentProviders(signal),
         enabled: Boolean(token),
-        retry: false,
     });
 
-    const settingsQuery = useQuery({
-        queryKey: ["admin", "settings", token],
-        queryFn: ({ signal }) => fetchAdminSettings(signal),
+    const paymentSettingsQuery = useQuery({
+        queryKey: adminSettingsQueryKeys.payment(token),
+        queryFn: ({ signal }) => fetchAdminPaymentSettings(signal),
         enabled: Boolean(token),
-        retry: false,
     });
 
     useEffect(() => {
-        if (!providersQuery.data) return;
-        setSettingsSnapshot(settingsQuery.data ?? null);
-    }, [providersQuery.data, settingsQuery.data]);
-
-    useEffect(() => {
-        const settings = settingsQuery.data;
-        if (!settings) return;
-        setSettingsSnapshot(settings);
+        const payment = paymentSettingsQuery.data;
+        if (!payment) return;
         settlementForm.setFieldsValue({
-            defaultCurrency: settings.private?.payment?.defaultCurrency || "CNY",
-            usdCnyRate: settings.private?.payment?.usdCnyRate || "",
+            defaultCurrency: payment.defaultCurrency || "CNY",
+            usdCnyRate: payment.usdCnyRate || "",
         });
-    }, [settlementForm, settingsQuery.data]);
+    }, [settlementForm, paymentSettingsQuery.data]);
 
     useEffect(() => {
-        const error = providersQuery.error || settingsQuery.error;
+        const error = providersQuery.error || paymentSettingsQuery.error;
         if (error && !isAbortError(error)) message.error(error instanceof Error ? error.message : "读取支付渠道失败");
-    }, [message, providersQuery.error, settingsQuery.error]);
+    }, [message, providersQuery.error, paymentSettingsQuery.error]);
 
     const providers = providersQuery.data || [];
-    const loading = providersQuery.isFetching || settingsQuery.isFetching;
+    const loading = providersQuery.isFetching || paymentSettingsQuery.isFetching;
     const load = async () => {
-        await Promise.all([providersQuery.refetch(), settingsQuery.refetch()]);
+        await Promise.all([providersQuery.refetch(), paymentSettingsQuery.refetch()]);
     };
 
     const providerSaveMutation = useMutation({
-        mutationFn: ({ providerId, body }: { providerId: string; body: FormValues }) =>
+        mutationFn: ({ providerId, body }: { providerId: string; body: { enabled: boolean; closeAfterMinutes: number; values: Record<string, string> } }) =>
             updateAdminPaymentProviderConfig(providerId, {
                 enabled: !!body.enabled,
-                closeAfterMinutes: Number(body.closeAfterMinutes) || 30,
+                closeAfterMinutes: Number(body.closeAfterMinutes) || DEFAULT_CLOSE_MINUTES,
                 values: body.values || {},
             }),
         onSuccess: (saved) => {
@@ -94,10 +123,14 @@ export function PaymentSettingsPanel() {
     const saving = providerSaveMutation.isPending;
 
     const settlementMutation = useMutation({
-        mutationFn: (next: AdminSettings) => saveAdminPaymentSettings(next),
+        mutationFn: (next: AdminPrivatePaymentSettings) => saveAdminPaymentSettings(next),
         onSuccess: (saved) => {
-            setSettingsSnapshot(saved);
-            queryClient.setQueryData(["admin", "settings", token], saved);
+            queryClient.setQueryData<AdminPrivatePaymentSettings>(adminSettingsQueryKeys.payment(token), saved);
+            void queryClient.invalidateQueries({ queryKey: adminSettingsQueryKeys.payment(token) });
+            settlementForm.setFieldsValue({
+                defaultCurrency: saved.defaultCurrency || "CNY",
+                usdCnyRate: saved.usdCnyRate || "",
+            });
             message.success("已保存结算汇率");
         },
         onError: (error) => message.error(error instanceof Error ? error.message : "保存结算汇率失败"),
@@ -106,14 +139,21 @@ export function PaymentSettingsPanel() {
 
     const openEdit = (provider: AdminPaymentProviderView) => {
         setEditing(provider);
-        const values: Record<string, string> = { ...(provider.values || {}) };
+        const { defaultMinutes } = resolveExpiryBounds(provider);
+        const values: Record<string, string> = {};
+        for (const [key, val] of Object.entries(provider.values || {})) {
+            values[key] = Array.isArray(val) ? serializeMultiselectValues(val) : val;
+        }
         for (const field of provider.configFields || []) {
             if (field.secret) values[field.name] = "";
             else if (values[field.name] == null && field.default) values[field.name] = field.default;
+            if (field.type === "multiselect") {
+                values[field.name] = serializeMultiselectValues(values[field.name]);
+            }
         }
         form.setFieldsValue({
             enabled: provider.enabled,
-            closeAfterMinutes: provider.closeAfterMinutes || 30,
+            closeAfterMinutes: provider.closeAfterMinutes || defaultMinutes,
             values,
         });
     };
@@ -126,12 +166,23 @@ export function PaymentSettingsPanel() {
             return;
         }
         const body = form.getFieldsValue(true) as FormValues;
+        const { defaultMinutes } = resolveExpiryBounds(editing);
+        const multiselectNames = new Set((editing.configFields || []).filter((f) => f.type === "multiselect").map((f) => f.name));
+        const normalizedValues: Record<string, string> = {};
+        for (const [key, val] of Object.entries(body.values || {})) {
+            if (multiselectNames.has(key) || Array.isArray(val)) {
+                normalizedValues[key] = serializeMultiselectValues(val);
+            } else if (val != null) {
+                normalizedValues[key] = String(val);
+            }
+        }
         providerSaveMutation.mutate({
             providerId: editing.id,
             body: {
-                ...body,
                 // 需重新配置的渠道恢复前禁止切换启用状态；保存配置本身即恢复动作，保持原有启用状态。
                 enabled: editing.requiresReconfigure ? editing.enabled : !!body.enabled,
+                closeAfterMinutes: Number(body.closeAfterMinutes) || defaultMinutes,
+                values: normalizedValues,
             },
         });
     };
@@ -147,25 +198,20 @@ export function PaymentSettingsPanel() {
     };
 
     const onSaveSettlement = async () => {
-        if (!token || !settingsSnapshot) return;
+        const currentPayment = paymentSettingsQuery.data;
+        if (!token || !currentPayment) return;
         try {
             await settlementForm.validateFields();
         } catch {
             return;
         }
         const values = settlementForm.getFieldsValue(true) as SettlementForm;
-        const next: AdminSettings = {
-            ...settingsSnapshot,
-            private: {
-                ...settingsSnapshot.private,
-                payment: {
-                    ...settingsSnapshot.private?.payment,
-                    defaultCurrency: values.defaultCurrency || "CNY",
-                    usdCnyRate: (values.usdCnyRate || "").trim(),
-                },
-            },
+        const payload: AdminPrivatePaymentSettings = {
+            ...currentPayment,
+            defaultCurrency: values.defaultCurrency || "CNY",
+            usdCnyRate: (values.usdCnyRate || "").trim(),
         };
-        settlementMutation.mutate(next);
+        settlementMutation.mutate(payload);
     };
 
     return (
@@ -180,7 +226,7 @@ export function PaymentSettingsPanel() {
                     </Typography.Text>
                 </div>
                 <Tooltip title="刷新">
-                    <Button icon={<ReloadOutlined />} loading={loading} onClick={() => void load()} aria-label="刷新" />
+                    <Button icon={<RefreshCw size={14} />} loading={loading} onClick={() => void load()} aria-label="刷新" />
                 </Tooltip>
             </Flex>
 
@@ -213,7 +259,7 @@ export function PaymentSettingsPanel() {
                                 loading={loading}
                                 title={
                                     <Flex align="center" gap={10}>
-                                        <PaymentBrandIcon icon={provider.icon} />
+                                        <PaymentBrandIcon pluginId={provider.pluginId || provider.id} icon={provider.icon} />
                                         <span>{provider.name}</span>
                                     </Flex>
                                 }
@@ -231,7 +277,7 @@ export function PaymentSettingsPanel() {
                                     <Button
                                         key="edit"
                                         type={needsReconfigure ? "primary" : "link"}
-                                        icon={<SettingOutlined />}
+                                        icon={<Settings size={14} />}
                                         onClick={() => openEdit(provider)}
                                     >
                                         {needsReconfigure ? "重新保存配置" : "配置"}
@@ -258,7 +304,7 @@ export function PaymentSettingsPanel() {
                                             <Typography.Text style={{ fontSize: 12 }} ellipsis={{ tooltip: provider.notifyUrl }}>
                                                 回调：{provider.notifyUrl}
                                             </Typography.Text>
-                                            <Button size="small" type="text" icon={<CopyOutlined />} onClick={() => void copy(provider.notifyUrl)} />
+                                            <Button size="small" type="text" icon={<Copy size={14} />} onClick={() => void copy(provider.notifyUrl)} />
                                         </Flex>
                                     ) : (
                                         <Typography.Text type="secondary">保存并启用后生成回调地址</Typography.Text>
@@ -273,16 +319,18 @@ export function PaymentSettingsPanel() {
             <Drawer
                 title={editing ? `配置 ${editing.name}` : "配置"}
                 open={!!editing}
-                width={520}
+                size={520}
                 onClose={() => setEditing(null)}
                 destroyOnHidden
                 extra={
-                    <Button type="primary" icon={<SaveOutlined />} loading={saving} onClick={() => void onSave()}>
+                    <Button type="primary" icon={<Save size={14} />} loading={saving} onClick={() => void onSave()}>
                         保存新版本
                     </Button>
                 }
             >
-                {editing ? (
+                {editing ? (() => {
+                    const { minMinutes, maxMinutes } = resolveExpiryBounds(editing);
+                    return (
                     <Form form={form} layout="vertical" requiredMark={false}>
                         {editing.requiresReconfigure ? (
                             <Alert
@@ -305,9 +353,9 @@ export function PaymentSettingsPanel() {
                             name="closeAfterMinutes"
                             label="未支付关单（分钟）"
                             rules={[{ required: true, message: "请填写关单时限" }]}
-                            extra="允许范围 5–1440 分钟"
+                            extra={`允许范围 ${minMinutes}–${maxMinutes} 分钟`}
                         >
-                            <InputNumber min={5} max={1440} style={{ width: "100%" }} />
+                            <InputNumber min={minMinutes} max={maxMinutes} style={{ width: "100%" }} />
                         </Form.Item>
                         {(editing.configFields || []).map((field) => {
                             const secretHint = field.secret && editing.secretConfigured?.[field.name] ? "已配置；留空则保留旧值" : undefined;
@@ -324,6 +372,65 @@ export function PaymentSettingsPanel() {
                                         valuePropName="checked"
                                     >
                                         <Switch />
+                                    </Form.Item>
+                                );
+                            }
+                            if (field.type === "password") {
+                                return (
+                                    <Form.Item
+                                        key={field.name}
+                                        name={["values", field.name]}
+                                        label={field.label}
+                                        rules={rules}
+                                        extra={secretHint || field.description}
+                                    >
+                                        <Input.Password
+                                            placeholder={field.secret ? "••••••••" : undefined}
+                                            autoComplete="new-password"
+                                        />
+                                    </Form.Item>
+                                );
+                            }
+                            if (field.type === "multiselect") {
+                                const currentValues = parseMultiselectValues(editing.values?.[field.name]);
+                                const optionValues = Array.from(new Set([...(field.values || []), ...currentValues]));
+                                return (
+                                    <Form.Item
+                                        key={field.name}
+                                        name={["values", field.name]}
+                                        label={field.label}
+                                        rules={rules}
+                                        extra={field.description}
+                                        getValueProps={(value) => ({ value: parseMultiselectValues(value) })}
+                                        getValueFromEvent={(next: string[]) => serializeMultiselectValues(next)}
+                                    >
+                                        <Select
+                                            mode="multiple"
+                                            allowClear={!field.required}
+                                            options={optionValues.map((value) => ({ label: value, value }))}
+                                            placeholder={`请选择${field.label}`}
+                                        />
+                                    </Form.Item>
+                                );
+                            }
+                            if (field.type === "select" || (Array.isArray(field.values) && field.values.length > 0)) {
+                                const currentValue = editing.values?.[field.name];
+                                const optionValues = Array.from(
+                                    new Set([...(field.values || []), ...(currentValue ? [currentValue] : [])]),
+                                );
+                                return (
+                                    <Form.Item
+                                        key={field.name}
+                                        name={["values", field.name]}
+                                        label={field.label}
+                                        rules={rules}
+                                        extra={field.description}
+                                    >
+                                        <Select
+                                            allowClear={!field.required}
+                                            options={optionValues.map((value) => ({ label: value, value }))}
+                                            placeholder={`请选择${field.label}`}
+                                        />
                                     </Form.Item>
                                 );
                             }
@@ -345,7 +452,8 @@ export function PaymentSettingsPanel() {
                             );
                         })}
                     </Form>
-                ) : null}
+                    );
+                })() : null}
             </Drawer>
         </Flex>
     );

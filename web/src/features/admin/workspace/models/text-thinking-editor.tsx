@@ -1,5 +1,3 @@
-"use client";
-
 import { Input, InputNumber, Select, Segmented } from "antd";
 
 import { Field } from "./capability-field-chrome";
@@ -140,12 +138,35 @@ export function TextThinkingEditor({ value, disabled, onChange }: TextThinkingEd
                                     <Field label="写入字段">
                                         <Input
                                             disabled={disabled}
-                                            placeholder="留空按接口格式自动选择"
+                                            placeholder="如 reasoning_effort / reasoning.effort / output_config.effort（留空自动）"
                                             value={value.intensity?.field || ""}
                                             onChange={(event) => onChange({ ...value, intensity: { ...value.intensity, field: event.target.value } })}
                                         />
                                     </Field>
                                 ) : null}
+                                {value.intensity?.kind === "effort" || value.intensity?.kind === "gemini-level" || value.intensity?.kind === "model-suffix"
+                                    ? levels
+                                          .filter((level) => level !== "off")
+                                          .map((level) => (
+                                              <Field
+                                                  key={level}
+                                                  label={`${THINKING_LEVEL_LABELS[level] || level} · ${value.intensity?.kind === "model-suffix" ? "模型后缀" : "上游取值"}`}
+                                              >
+                                                  <Input
+                                                      disabled={disabled}
+                                                      placeholder={`留空默认发送 ${level}`}
+                                                      value={value.intensity?.values?.[level] || ""}
+                                                      onChange={(event) => {
+                                                          const nextValues = { ...(value.intensity?.values || {}) };
+                                                          const trimmed = event.target.value.trim();
+                                                          if (trimmed) nextValues[level] = trimmed;
+                                                          else delete nextValues[level];
+                                                          onChange({ ...value, intensity: { ...value.intensity, values: nextValues } });
+                                                      }}
+                                                  />
+                                              </Field>
+                                          ))
+                                    : null}
                                 {value.intensity?.kind === "budget"
                                     ? levels
                                           .filter((level) => level !== "off")

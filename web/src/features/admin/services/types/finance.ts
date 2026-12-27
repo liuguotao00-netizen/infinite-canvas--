@@ -173,6 +173,13 @@ type AdminPaymentConfigField = {
     secret?: boolean;
     default?: string;
     description?: string;
+    values?: string[];
+};
+
+type AdminPaymentExpiryPolicy = {
+    defaultMinutes?: number;
+    minMinutes?: number;
+    maxMinutes?: number;
 };
 
 export type AdminPaymentProviderView = {
@@ -184,6 +191,7 @@ export type AdminPaymentProviderView = {
     enabled: boolean;
     configured: boolean;
     closeAfterMinutes: number;
+    expiryPolicy?: AdminPaymentExpiryPolicy;
     configId?: string;
     version: number;
     notifyUrl?: string;
@@ -202,10 +210,12 @@ export type AdminPaymentReconcileRun = {
     billDate: string;
     kind?: string;
     status: "running" | "completed" | "failed" | string;
+    scanned: number;
+    paid: number;
+    closed: number;
+    failed: number;
     matchItems: number;
     recoveredItems: number;
-    errorItems: number;
-    scanned?: number;
     error?: string;
     startedAt?: string;
     completedAt?: string;
@@ -218,9 +228,9 @@ export type AdminPaymentReconcileItem = {
     paymentOrderId?: string;
     merchantOrderNo: string;
     providerId?: string;
-    providerTradeNo?: string;
-    amountFen?: number;
-    currency?: string;
+    providerTradeNo: string;
+    amountFen: number;
+    currency: string;
     result: string;
     detail?: string;
     createdAt: string;

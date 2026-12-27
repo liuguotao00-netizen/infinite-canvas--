@@ -1,13 +1,17 @@
-"use client";
-
-import { Alert, Button, Flex, Form, Input, InputNumber, Modal, Select, Space, Switch, Tabs, Typography, type FormInstance } from "antd";
+import { useEffect, useState } from "react";
+import { App, Alert, Button, Flex, Form, Input, InputNumber, Modal, Select, Space, Switch, Tabs, Tooltip, Typography, type FormInstance } from "antd";
 import { isWorkflowProviderProtocol } from "@/shared/lib/model-channel";
 import { bindableProtocolSupportsCapability } from "@/features/admin/lib/channel-model-protocol-options";
-import { priceSelectorIssueMessages } from "@/shared/lib/channel-model-price-selector";
-import { CHANNEL_MODEL_TAG_COLORS, type AdminChannelModelBindableProtocol, type AdminChannelModelListItem } from "@/shared/api/channel-models";
+import { priceSelectorIssueMessages } from "@/features/admin/lib/channel-model-price-selector";
+import {
+    CHANNEL_MODEL_TAG_COLORS,
+    fetchAdminChannelProtocolSuggestion,
+    type AdminChannelModelBindableProtocol,
+    type AdminChannelModelListItem,
+} from "@/features/admin/services/channel-models";
 import type { AdminModelChannel } from "@/features/admin";
 import type { RequestProtocol, RequestProtocolRelease } from "@/features/admin/services/api/request-protocols";
-import type { EditorForm } from "@/shared/types/admin-model-editor";
+import type { EditorForm } from "@/features/admin/types/admin-model-editor";
 import { ModelIconPicker } from "@/shared/components/workbench/model-logo";
 import { ModelProtocolBrowser } from "./model-protocol-browser";
 import { CapabilityConfigForm } from "./capability-config-form";
@@ -57,6 +61,70 @@ export function ChannelModelEditorModal({
     protocolReleases, protocolReleaseOptions, bindableProtocols, protocolLoading, protocolError, requestProtocols, channelById, token,
     refreshCapabilityDefaults, onClose, onDelete, onTestModel, onSave,
 }: ChannelModelEditorModalProps) {
+    const { modal } = App.useApp();
+    const watchedPriceCurrency = Form.useWatch("priceCurrency", form) || "credits";
+    const watchedChannelId = Form.useWatch("channelId", form);
+    const watchedModelKey = Form.useWatch("modelKey", form);
+    const watchedTiers = Form.useWatch("tiers", form);
+    const [protocolSuggestion, setProtocolSuggestion] = useState<Awaited<ReturnType<typeof fetchAdminChannelProtocolSuggestion>> | null>(null);
+
+    const priceSelectorIssues = priceSelectorIssueMessages({
+        capability: watchedCapability,
+        capabilityConfig: parseCapabilityConfig(watchedCapabilityConfigText),
+        tiers: watchedTiers || [],
+    });
+
+    useEffect(() => {
+        if (!open || editing) {
+            setProtocolSuggestion(null);
+            return;
+        }
+        const channelId = String(watchedChannelId || "").trim();
+        const upstream = String(watchedProviderModelKey || watchedModelKey || "").trim();
+        const cap = String(watchedCapability || "").trim();
+        if (!channelId || !upstream || !cap) {
+            setProtocolSuggestion(null);
+            return;
+        }
+        const controller = new AbortController();
+        const timer = window.setTimeout(() => {
+            fetchAdminChannelProtocolSuggestion(channelId, upstream, cap, controller.signal)
+                .then((res) => {
+                    if (!controller.signal.aborted) setProtocolSuggestion(res);
+                })
+                .catch(() => {
+                    if (!controller.signal.aborted) setProtocolSuggestion(null);
+                });
+        }, 300);
+        return () => {
+            window.clearTimeout(timer);
+            controller.abort();
+        };
+    }, [open, editing, watchedChannelId, watchedProviderModelKey, watchedModelKey, watchedCapability]);
+    const handleSafeClose = () => {
+        if (saving) return;
+        if (form.isFieldsTouched()) {
+            modal.confirm({
+                title: "放弃未保存的修改？",
+                content: "当前表单有未保存改动，关闭后将丢失。",
+                okText: "放弃并关闭",
+                okButtonProps: { danger: true },
+                cancelText: "继续编辑",
+                onOk: onClose,
+            });
+            return;
+        }
+        onClose();
+    };
+    const handleConfirmTest = () => {
+        modal.confirm({
+            title: "确认测试模型？",
+            content: "测试将向上游供应商发送真实请求，可能产生费用，且不会保存当前未提交的修改。",
+            okText: "继续测试",
+            cancelText: "取消",
+            onOk: () => onTestModel(),
+        });
+    };
     return (
             <Modal
                 title={editing ? "编辑模型" : "新建模型"}
@@ -68,7 +136,7 @@ export function ChannelModelEditorModal({
                 maskClosable={!saving}
                 keyboard={!saving}
                 closable={!saving}
-                onCancel={onClose}
+                onCancel={handleSafeClose}
                 styles={{
                     container: { padding: 0, overflow: "hidden" },
                     body: { padding: 0, minHeight: 0, flex: 1 },
@@ -95,17 +163,19 @@ export function ChannelModelEditorModal({
                                     <Button danger disabled={saving} onClick={onDelete}>
                                         删除
                                     </Button>
-                                    <Button disabled={saving} onClick={onTestModel}>
+                                    <Button disabled={saving} onClick={handleConfirmTest}>
                                         测试模型
                                     </Button>
                                 </>
                             ) : null}
-                            <Button onClick={onClose} disabled={saving}>
+                            <Button onClick={handleSafeClose} disabled={saving}>
                                 取消
                             </Button>
-                            <Button type="primary" loading={saving} onClick={onSave}>
-                                {editing ? "保存修改" : "创建模型"}
-                            </Button>
+                            <Tooltip title={priceSelectorIssues.length ? priceSelectorIssues[0] : undefined}>
+                                <Button type="primary" loading={saving} disabled={saving || priceSelectorIssues.length > 0} onClick={onSave}>
+                                    {editing ? "保存修改" : "创建模型"}
+                                </Button>
+                            </Tooltip>
                         </Space>
                     </Flex>
                 }
@@ -214,6 +284,43 @@ export function ChannelModelEditorModal({
                                                         <Select allowClear placeholder="当前发行版" options={protocolReleaseOptions} />
                                                     </Form.Item>
                                                 ) : null}
+                                                {!editing && protocolSuggestion && protocolSuggestion.source !== "none" ? (
+                                                    <Alert
+                                                        className="mb-2"
+                                                        type={protocolSuggestion.source === "conflict" || protocolSuggestion.source === "invalid" ? "warning" : "info"}
+                                                        showIcon
+                                                        title={
+                                                            protocolSuggestion.protocol
+                                                                ? `推荐协议：${protocolSuggestion.protocol}`
+                                                                : "检测到协议建议提示"
+                                                        }
+                                                        description={
+                                                            <Flex align="center" justify="space-between" gap={8} wrap="wrap">
+                                                                <span>
+                                                                    {protocolSuggestion.reason ||
+                                                                        (protocolSuggestion.candidates?.length
+                                                                            ? `候选协议：${protocolSuggestion.candidates.join("、")}`
+                                                                            : "根据渠道历史记录匹配。")}
+                                                                </span>
+                                                                {protocolSuggestion.protocol && watchedProtocol !== protocolSuggestion.protocol ? (
+                                                                    <Button
+                                                                        size="small"
+                                                                        type="link"
+                                                                        className="!px-0"
+                                                                        onClick={() => {
+                                                                            const target = protocolSuggestion.protocol!;
+                                                                            form.setFieldValue("protocol", target);
+                                                                            form.setFieldValue("protocolRelease", undefined);
+                                                                            refreshCapabilityDefaults(target, watchedCapability, String(watchedProviderModelKey || watchedModelKey || "").trim());
+                                                                        }}
+                                                                    >
+                                                                        采纳建议
+                                                                    </Button>
+                                                                ) : null}
+                                                            </Flex>
+                                                        }
+                                                    />
+                                                ) : null}
                                                 <Form.Item className="admin-model-protocol-field" name="protocol" label="调用协议" rules={[{ required: true, message: "请选择协议" }]}>
                                                     <ProtocolBrowserField
                                                         capability={watchedCapability}
@@ -240,16 +347,6 @@ export function ChannelModelEditorModal({
                                 forceRender: true,
                                 children: (
                                     <div className="admin-model-editor-tab-content">
-                                        <Form.Item shouldUpdate noStyle>
-                                            {() => {
-                                                const issues = priceSelectorIssueMessages({
-                                                    capability: String(form.getFieldValue("capability") || ""),
-                                                    capabilityConfig: parseCapabilityConfig(String(form.getFieldValue("capabilityConfigText") || "")),
-                                                    tiers: form.getFieldValue("tiers") || [],
-                                                });
-                                                return issues.length ? <Alert type="error" showIcon title="价档条件存在问题" description={issues[0]} /> : null;
-                                            }}
-                                        </Form.Item>
                                         <Form.Item name="capabilityConfigText" hidden rules={[{ required: true, message: "必填" }]}>
                                             <Input.TextArea />
                                         </Form.Item>
@@ -298,6 +395,9 @@ export function ChannelModelEditorModal({
                                 forceRender: true,
                                 children: (
                                     <div className="admin-model-editor-tab-content">
+                                        {priceSelectorIssues.length ? (
+                                            <Alert type="error" showIcon title="价档条件存在问题（请修正后再保存）" description={priceSelectorIssues[0]} />
+                                        ) : null}
                                         {capabilityNeedsReview ? (
                                             <Alert
                                                 type="warning"
@@ -337,6 +437,7 @@ export function ChannelModelEditorModal({
                                                                 form={form}
                                                                 capability={watchedCapability}
                                                                 protocol={watchedProtocol}
+                                                                priceCurrency={watchedPriceCurrency}
                                                                 referenceVideoBilling={watchedReferenceVideoBilling}
                                                                 capabilityConfig={parseCapabilityConfig(watchedCapabilityConfigText)}
                                                                 modelUpstream={String(watchedProviderModelKey || "").trim()}
@@ -349,7 +450,7 @@ export function ChannelModelEditorModal({
                                                     </Space>
                                                 )}
                                             </Form.List>
-                                            <TokenPriceRulesEditor form={form} capability={watchedCapability} />
+                                            <TokenPriceRulesEditor form={form} capability={watchedCapability} priceCurrency={watchedPriceCurrency} />
                                         </section>
                                     </div>
                                 ),

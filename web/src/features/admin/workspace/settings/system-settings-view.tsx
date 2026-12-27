@@ -1,15 +1,17 @@
-"use client";
-
 import { App, Button, Form, Input, InputNumber, Skeleton, Switch } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, MessageSquare, RefreshCw, ScrollText } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { emptySmsAuth } from "@/features/admin/components/admin-settings/sms-auth-defaults";
-import { mergeChannelApiKeys, normalizeSettings } from "@/features/admin/components/admin-settings/settings-normalize";
-import { fetchAdminSettings, saveAdminBasicSettings, type AdminSettings } from "@/features/admin";
+import { normalizeBasicSettings } from "@/features/admin/components/admin-settings/settings-normalize";
+import {
+    adminSettingsQueryKeys,
+    fetchAdminBasicSettings,
+    saveAdminBasicSettings,
+    type AdminBasicSettingsPayload,
+} from "@/features/admin";
 import { queryErrorMessage } from "@/shared/api/client";
-import { clearStorageConfigCache } from "@/shared/media/image-storage";
 import { useConfigStore } from "@/shared/stores/use-config-store";
 import { useUserStore } from "@/shared/stores/use-user-store";
 import { AllowRegisterSection, LegalLinksSection, StatusBadge, SystemSettingsCommandBar } from "./system-settings-parts";
@@ -27,69 +29,71 @@ type SavingKey =
     | "cron"
     | null;
 
-
 export function SystemSettingsView() {
     const { message } = App.useApp();
     const token = useUserStore((state) => state.user?.id ?? "");
     const queryClient = useQueryClient();
-    const [settings, setSettings] = useState<AdminSettings | null>(null);
-    const [loading, setLoading] = useState(true);
-    const [refreshing, setRefreshing] = useState(false);
     const [savingKey, setSavingKey] = useState<SavingKey>(null);
     const [saveError, setSaveError] = useState("");
-    const [termsUrl, setTermsUrl] = useState("");
-    const [privacyUrl, setPrivacyUrl] = useState("");
-    const [retentionDays, setRetentionDays] = useState(14);
-    const [cron, setCron] = useState("0 3 * * *");
+    const [termsUrlDraft, setTermsUrlDraft] = useState<string | null>(null);
+    const [privacyUrlDraft, setPrivacyUrlDraft] = useState<string | null>(null);
+    const [retentionDaysDraft, setRetentionDaysDraft] = useState<number | null>(null);
+    const [cronDraft, setCronDraft] = useState<string | null>(null);
     const busy = savingKey !== null;
 
-    const applyLoaded = useCallback((next: AdminSettings) => {
-        setSettings(next);
-        setTermsUrl(next.public.auth.legal.termsUrl || "");
-        setPrivacyUrl(next.public.auth.legal.privacyUrl || "");
-        setRetentionDays(Number(next.private.apiLog.cleanup.retentionDays) || 14);
-        setCron(next.private.apiLog.cleanup.cron || "0 3 * * *");
-    }, []);
-
-    const query = useQuery({
-        queryKey: ["admin", "settings", token],
-        queryFn: ({ signal }) => fetchAdminSettings(signal),
+    const basicQuery = useQuery({
+        queryKey: adminSettingsQueryKeys.basic(token),
+        queryFn: ({ signal }) => fetchAdminBasicSettings(signal),
         enabled: Boolean(token),
-        retry: false,
     });
 
-    useEffect(() => {
-        if (!query.data) return;
-        applyLoaded(normalizeSettings(query.data));
-        setSaveError("");
-    }, [applyLoaded, query.data]);
+    const sms = useSmsSettings({ token });
 
-    const loadError = query.isError ? queryErrorMessage(query.error, "读取登录与注册配置失败") : "";
+    const savedBasic = useMemo(
+        () => (basicQuery.data ? normalizeBasicSettings(basicQuery.data) : null),
+        [basicQuery.data],
+    );
 
-    useEffect(() => {
-        setLoading(query.isPending);
-        setRefreshing(query.isFetching && !query.isPending);
-    }, [query.isFetching, query.isPending]);
+    const loadError = basicQuery.isError
+        ? queryErrorMessage(basicQuery.error, "读取登录与注册配置失败")
+        : sms.loadError;
+
+    const loading = basicQuery.isPending;
+    const refreshing = (basicQuery.isFetching && !basicQuery.isPending) || sms.isLoading;
 
     const load = useCallback(
-        async (_initial = false, announce = false) => {
+        async (announce = false) => {
             if (!token) return;
-            const result = await query.refetch();
-            if (result.isSuccess) {
+            const [basicRes, smsRes] = await Promise.all([basicQuery.refetch(), sms.refetch()]);
+            if (basicRes.isSuccess && smsRes.isSuccess) {
+                setTermsUrlDraft(null);
+                setPrivacyUrlDraft(null);
+                setRetentionDaysDraft(null);
+                setCronDraft(null);
+                setSaveError("");
                 if (announce) message.success("已重新读取当前登录与注册配置");
-            } else if (result.isError) {
-                message.error(result.error instanceof Error ? result.error.message : "读取登录与注册配置失败");
+            } else {
+                const err = basicRes.error || smsRes.error;
+                message.error(err instanceof Error ? err.message : "读取登录与注册配置失败");
             }
         },
-        [message, query, token],
+        [basicQuery, message, sms, token],
     );
 
     const saveMutation = useMutation({
-        mutationFn: (next: AdminSettings) => saveAdminBasicSettings(next),
-        onSuccess: async (saved, next) => {
-            clearStorageConfigCache();
-            applyLoaded(mergeChannelApiKeys(next.private.channels, normalizeSettings(saved)));
-            queryClient.setQueryData(["admin", "settings", token], normalizeSettings(saved));
+        mutationFn: (next: AdminBasicSettingsPayload) =>
+            saveAdminBasicSettings({
+                auth: next.auth,
+                apiLog: next.apiLog,
+            }),
+        onSuccess: async (saved) => {
+            const normalized = normalizeBasicSettings(saved);
+            queryClient.setQueryData(adminSettingsQueryKeys.basic(token), normalized);
+            setTermsUrlDraft(null);
+            setPrivacyUrlDraft(null);
+            setRetentionDaysDraft(null);
+            setCronDraft(null);
+            void queryClient.invalidateQueries({ queryKey: adminSettingsQueryKeys.basic(token) });
             await useConfigStore
                 .getState()
                 .loadPublicSettings()
@@ -98,13 +102,22 @@ export function SystemSettingsView() {
         onError: (error) => {
             const errorMessage = error instanceof Error ? error.message : "保存失败";
             setSaveError(`${errorMessage}。已恢复修改前状态。`);
+            setTermsUrlDraft(null);
+            setPrivacyUrlDraft(null);
+            setRetentionDaysDraft(null);
+            setCronDraft(null);
             message.error(errorMessage);
-            if (settings) applyLoaded(settings);
         },
     });
 
-    const persist = async (key: Exclude<SavingKey, null>, next: AdminSettings, successMessage: string) => {
-        if (!token || !settings || busy) return;
+    const basic = saveMutation.isPending && saveMutation.variables ? saveMutation.variables : savedBasic;
+    const termsUrl = termsUrlDraft ?? basic?.auth.legal.termsUrl ?? "";
+    const privacyUrl = privacyUrlDraft ?? basic?.auth.legal.privacyUrl ?? "";
+    const retentionDays = retentionDaysDraft ?? (Number(basic?.apiLog.cleanup.retentionDays) || 14);
+    const cron = cronDraft ?? (basic?.apiLog.cleanup.cron || "0 3 * * *");
+
+    const persist = async (key: Exclude<SavingKey, null>, next: AdminBasicSettingsPayload, successMessage: string) => {
+        if (!token || !basic || busy) return;
         setSavingKey(key);
         setSaveError("");
         try {
@@ -117,45 +130,39 @@ export function SystemSettingsView() {
         }
     };
 
-    const patchPublicAuth = (patch: Partial<AdminSettings["public"]["auth"]>) => {
-        if (!settings) return settings;
+    const patchAuth = (patch: Partial<AdminBasicSettingsPayload["auth"]>) => {
+        if (!basic) return null;
         return {
-            ...settings,
-            public: {
-                ...settings.public,
-                auth: {
-                    ...settings.public.auth,
-                    ...patch,
-                    legal: {
-                        ...settings.public.auth.legal,
-                        ...(patch.legal || {}),
-                    },
+            ...basic,
+            auth: {
+                ...basic.auth,
+                ...patch,
+                legal: {
+                    ...basic.auth.legal,
+                    ...(patch.legal || {}),
                 },
             },
         };
     };
 
-    const patchAiLog = (patch: {
-        cleanup?: Partial<AdminSettings["private"]["apiLog"]["cleanup"]>;
+    const patchApiLog = (patch: {
+        cleanup?: Partial<AdminBasicSettingsPayload["apiLog"]["cleanup"]>;
     }) => {
-        if (!settings) return settings;
+        if (!basic) return null;
         return {
-            ...settings,
-            private: {
-                ...settings.private,
-                apiLog: {
-                    ...settings.private.apiLog,
-                    ...patch,
-                    cleanup: {
-                        ...settings.private.apiLog.cleanup,
-                        ...(patch.cleanup || {}),
-                    },
+            ...basic,
+            apiLog: {
+                ...basic.apiLog,
+                ...patch,
+                cleanup: {
+                    ...basic.apiLog.cleanup,
+                    ...(patch.cleanup || {}),
                 },
             },
         };
     };
 
-    if (loading && !settings) {
+    if (loading && !basic) {
         return (
             <div className="aas" aria-label="正在读取登录与注册配置" role="status">
                 <Skeleton active paragraph={{ rows: 6 }} />
@@ -163,7 +170,7 @@ export function SystemSettingsView() {
         );
     }
 
-    if (!settings) {
+    if (!basic) {
         return (
             <div className="aas">
                 <div className="aas-inline-alert" role="alert">
@@ -172,7 +179,7 @@ export function SystemSettingsView() {
                         <strong>无法读取登录与注册配置</strong>
                         <div>{loadError || "当前没有可显示的配置，请稍后重试。"}</div>
                     </div>
-                    <Button icon={<RefreshCw className="size-4" />} loading={refreshing} onClick={() => void load(false, true)}>
+                    <Button icon={<RefreshCw className="size-4" />} loading={refreshing} onClick={() => void load(true)}>
                         重新读取
                     </Button>
                 </div>
@@ -182,8 +189,8 @@ export function SystemSettingsView() {
 
     return (
         <SystemSettingsLoaded
-            settings={settings}
-            token={token}
+            basic={basic}
+            sms={sms}
             loadError={loadError}
             saveError={saveError}
             refreshing={refreshing}
@@ -193,23 +200,21 @@ export function SystemSettingsView() {
             privacyUrl={privacyUrl}
             retentionDays={retentionDays}
             cron={cron}
-            setTermsUrl={setTermsUrl}
-            setPrivacyUrl={setPrivacyUrl}
-            setRetentionDays={setRetentionDays}
-            setCron={setCron}
-            setSettings={setSettings}
-            applyLoaded={applyLoaded}
+            setTermsUrl={setTermsUrlDraft}
+            setPrivacyUrl={setPrivacyUrlDraft}
+            setRetentionDays={setRetentionDaysDraft}
+            setCron={setCronDraft}
             persist={persist}
-            patchPublicAuth={patchPublicAuth}
-            patchAiLog={patchAiLog}
-            onRefresh={() => void load(false, true)}
+            patchAuth={patchAuth}
+            patchApiLog={patchApiLog}
+            onRefresh={() => void load(true)}
         />
     );
 }
 
 type LoadedProps = {
-    settings: AdminSettings;
-    token: string | null;
+    basic: AdminBasicSettingsPayload;
+    sms: ReturnType<typeof useSmsSettings>;
     loadError: string;
     saveError: string;
     refreshing: boolean;
@@ -223,19 +228,17 @@ type LoadedProps = {
     setPrivacyUrl: (value: string) => void;
     setRetentionDays: (value: number) => void;
     setCron: (value: string) => void;
-    setSettings: (next: AdminSettings) => void;
-    applyLoaded: (next: AdminSettings) => void;
-    persist: (key: Exclude<SavingKey, null>, next: AdminSettings, successMessage: string) => Promise<void>;
-    patchPublicAuth: (patch: Partial<AdminSettings["public"]["auth"]>) => AdminSettings | null;
-    patchAiLog: (patch: {
-        cleanup?: Partial<AdminSettings["private"]["apiLog"]["cleanup"]>;
-    }) => AdminSettings | null;
+    persist: (key: Exclude<SavingKey, null>, next: AdminBasicSettingsPayload, successMessage: string) => Promise<void>;
+    patchAuth: (patch: Partial<AdminBasicSettingsPayload["auth"]>) => AdminBasicSettingsPayload | null;
+    patchApiLog: (patch: {
+        cleanup?: Partial<AdminBasicSettingsPayload["apiLog"]["cleanup"]>;
+    }) => AdminBasicSettingsPayload | null;
     onRefresh: () => void;
 };
 
 function SystemSettingsLoaded({
-    settings,
-    token,
+    basic,
+    sms,
     loadError,
     saveError,
     refreshing,
@@ -249,23 +252,17 @@ function SystemSettingsLoaded({
     setPrivacyUrl,
     setRetentionDays,
     setCron,
-    setSettings,
-    applyLoaded,
     persist,
-    patchPublicAuth,
-    patchAiLog,
+    patchAuth,
+    patchApiLog,
     onRefresh,
 }: LoadedProps) {
-    const sms = useSmsSettings({
-        token,
-        settings,
-        applySettings: applyLoaded,
-    });
     const smsSaveTimerRef = useRef<number | null>(null);
     const smsSaveRef = useRef(sms.save);
     smsSaveRef.current = sms.save;
-    const allowRegister = settings.public.auth.allowRegister !== false;
-    const smsEnabled = settings.public.auth.sms.enabled === true;
+    const allowRegister = basic.auth.allowRegister !== false;
+    // 状态栏直接以独立 sms 子域状态为准，避免关闭短信后被旧 basic 缓存回退为已开启。
+    const smsEnabled = sms.enabled;
     const anyBusy = busy || sms.isSaving;
 
     useEffect(() => {
@@ -319,7 +316,7 @@ function SystemSettingsLoaded({
                 refreshing={refreshing}
                 allowRegister={allowRegister}
                 smsEnabled={smsEnabled}
-                cleanupEnabled={Boolean(settings.private.apiLog.cleanup.enabled)}
+                cleanupEnabled={Boolean(basic.apiLog.cleanup.enabled)}
                 loadError={loadError}
                 saveError={saveError}
                 onRefresh={onRefresh}
@@ -329,18 +326,33 @@ function SystemSettingsLoaded({
                 allowRegister={allowRegister}
                 saving={savingKey === "allowRegister"}
                 disabled={anyBusy || refreshing}
-                onToggle={(checked) => { const next = patchPublicAuth({ allowRegister: checked }); if (!next) return; setSettings(next); void persist("allowRegister", next, checked ? "已开放新用户注册" : "已关闭新用户注册"); }}
+                onToggle={(checked) => {
+                    const next = patchAuth({ allowRegister: checked });
+                    if (!next) return;
+                    void persist("allowRegister", next, checked ? "已开放新用户注册" : "已关闭新用户注册");
+                }}
             />
 
             <LegalLinksSection
-                settings={settings}
                 termsUrl={termsUrl}
                 privacyUrl={privacyUrl}
                 disabled={anyBusy || refreshing}
                 onTermsChange={setTermsUrl}
                 onPrivacyChange={setPrivacyUrl}
-                onTermsBlur={() => { const value = termsUrl.trim(); if (!settings || value === (settings.public.auth.legal.termsUrl || "")) return; const next = patchPublicAuth({ legal: { ...settings.public.auth.legal, termsUrl: value } }); if (!next) return; setSettings(next); void persist("termsUrl", next, "用户协议链接已保存"); }}
-                onPrivacyBlur={() => { const value = privacyUrl.trim(); if (!settings || value === (settings.public.auth.legal.privacyUrl || "")) return; const next = patchPublicAuth({ legal: { ...settings.public.auth.legal, privacyUrl: value } }); if (!next) return; setSettings(next); void persist("privacyUrl", next, "隐私政策链接已保存"); }}
+                onTermsBlur={() => {
+                    const value = termsUrl.trim();
+                    if (value === (basic.auth.legal.termsUrl || "")) return;
+                    const next = patchAuth({ legal: { ...basic.auth.legal, termsUrl: value } });
+                    if (!next) return;
+                    void persist("termsUrl", next, "用户协议链接已保存");
+                }}
+                onPrivacyBlur={() => {
+                    const value = privacyUrl.trim();
+                    if (value === (basic.auth.legal.privacyUrl || "")) return;
+                    const next = patchAuth({ legal: { ...basic.auth.legal, privacyUrl: value } });
+                    if (!next) return;
+                    void persist("privacyUrl", next, "隐私政策链接已保存");
+                }}
             />
 
             <section className="aas-section" aria-labelledby="aas-sms" id="aas-sms">
@@ -387,7 +399,7 @@ function SystemSettingsLoaded({
                         <h2 id="aas-ailog">4. 请求日志自动清理</h2>
                         <p>控制请求明细（api_call_logs）自动清理策略，保留天数与 Cron 失焦后保存。</p>
                     </div>
-                    <StatusBadge label={settings.private.apiLog.cleanup.enabled ? "清理已开启" : "清理已关闭"} tone={settings.private.apiLog.cleanup.enabled ? "success" : "neutral"} />
+                    <StatusBadge label={basic.apiLog.cleanup.enabled ? "清理已开启" : "清理已关闭"} tone={basic.apiLog.cleanup.enabled ? "success" : "neutral"} />
                 </header>
                 <div className="aas-policy">
                     <div className="aas-policy-main">
@@ -401,13 +413,12 @@ function SystemSettingsLoaded({
                     </div>
                     <div className="aas-policy-control">
                         <Switch
-                            checked={settings.private.apiLog.cleanup.enabled === true}
+                            checked={basic.apiLog.cleanup.enabled === true}
                             loading={savingKey === "cleanupEnabled"}
                             disabled={anyBusy || refreshing}
                             onChange={(checked) => {
-                                const next = patchAiLog({ cleanup: { enabled: checked } });
+                                const next = patchApiLog({ cleanup: { enabled: checked } });
                                 if (!next) return;
-                                setSettings(next);
                                 void persist("cleanupEnabled", next, checked ? "已开启日志自动清理" : "已关闭日志自动清理");
                             }}
                         />
@@ -426,11 +437,10 @@ function SystemSettingsLoaded({
                                 onChange={(value) => setRetentionDays(Number(value) || 14)}
                                 onBlur={() => {
                                     const value = Math.max(1, Math.floor(retentionDays || 14));
-                                    if (!settings || value === Number(settings.private.apiLog.cleanup.retentionDays)) return;
-                                    const next = patchAiLog({ cleanup: { retentionDays: value } });
+                                    if (value === Number(basic.apiLog.cleanup.retentionDays)) return;
+                                    const next = patchApiLog({ cleanup: { retentionDays: value } });
                                     if (!next) return;
                                     setRetentionDays(value);
-                                    setSettings(next);
                                     void persist("retentionDays", next, "日志保留天数已保存");
                                 }}
                             />
@@ -445,11 +455,10 @@ function SystemSettingsLoaded({
                                 onChange={(event) => setCron(event.target.value)}
                                 onBlur={() => {
                                     const value = cron.trim() || "0 3 * * *";
-                                    if (!settings || value === (settings.private.apiLog.cleanup.cron || "")) return;
-                                    const next = patchAiLog({ cleanup: { cron: value } });
+                                    if (value === (basic.apiLog.cleanup.cron || "")) return;
+                                    const next = patchApiLog({ cleanup: { cron: value } });
                                     if (!next) return;
                                     setCron(value);
-                                    setSettings(next);
                                     void persist("cron", next, "日志清理 Cron 已保存");
                                 }}
                             />

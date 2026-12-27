@@ -1,17 +1,15 @@
-"use client";
-
-import { DeleteOutlined, QuestionCircleOutlined, TagOutlined } from "@ant-design/icons";
-import { Button, Card, Col, Flex, Form, Input, Row, Select, Switch, Tooltip, Typography, type FormInstance, type FormListFieldData } from "antd";
+import { CircleHelp, Tag, Trash2 } from "lucide-react";
+import { Button, Card, Checkbox, Col, Flex, Form, Input, Row, Select, Switch, Tooltip, Typography, type FormInstance, type FormListFieldData } from "antd";
 import { formatStorageBytes } from "@/shared/lib/storage-format";
 import { BRAND_SLUG } from "@/shared/constant/brand";
 import { inferProviderVendor, storageVendorLabel } from "@/features/admin/lib/storage-vendor";
 import { accessKeyIdLabel, accessKeySecretLabel, S3_PRESET_HINTS, S3_PRESET_OPTIONS, VOLCENGINE_TOS_REGION_HINT, type S3Preset } from "@/features/admin/lib/storage-vendor-fields";
-import type { AdminSettings, AdminStorageProvider } from "@/features/admin";
+import type { AdminPrivateStorageSettings, AdminStorageProvider } from "@/features/admin";
 
 type StorageProviderCardProps = {
     field: FormListFieldData;
     provider: AdminStorageProvider;
-    form: FormInstance<AdminSettings>;
+    form: FormInstance<AdminPrivateStorageSettings>;
     measuring: boolean;
     onMeasure: () => void;
     testing?: boolean;
@@ -29,7 +27,7 @@ function FieldLabel({ title, tip }: { title: string; tip?: string }) {
         <Flex align="center" gap={6}>
             <span>{title}</span>
             <Tooltip title={tip}>
-                <QuestionCircleOutlined className="cursor-help text-sm font-normal text-zinc-400" aria-label={`${title}说明`} />
+                <CircleHelp size={14} className="cursor-help font-normal text-zinc-400" aria-label={`${title}说明`} />
             </Tooltip>
         </Flex>
     );
@@ -51,10 +49,10 @@ export function StorageProviderCard({
 }: StorageProviderCardProps) {
     const vendor = inferProviderVendor(provider) || "s3";
     const cardTitle = storageVendorLabel(vendor);
-    const item = (key: keyof AdminStorageProvider): (string | number)[] => ["private", "storage", "providers", field.name, key];
+    const item = (key: keyof AdminStorageProvider): (string | number)[] => ["providers", field.name, key];
     const s3Preset = ((Form.useWatch(item("s3Preset"), form) as S3Preset | undefined) || provider.s3Preset || "custom") as S3Preset;
     const watchedPathPrefix = (Form.useWatch(item("pathPrefix"), form) as string | undefined) ?? provider.pathPrefix ?? "";
-    const endpointLabel = vendor === "qiniu" ? "上传 Endpoint" : "Endpoint";
+    const endpointLabel = vendor === "qiniu" ? "S3 兼容 Endpoint" : "Endpoint";
     const endpointPlaceholder =
         vendor === "s3"
             ? S3_PRESET_HINTS[s3Preset].endpoint
@@ -63,24 +61,31 @@ export function StorageProviderCard({
               : vendor === "qiniu"
                 ? "https://s3.cn-east-1.qiniucs.com"
                 : vendor === "volcengine"
-                  ? "https://tos-s3-cn-beijing.volces.com"
+                  ? "https://tos-cn-beijing.volces.com"
                   : "https://oss-cn-hangzhou.aliyuncs.com";
     const regionTip =
         vendor === "volcengine"
             ? `Endpoint 留空时由 Region 自动生成。可选地域：${VOLCENGINE_TOS_REGION_HINT}。`
             : vendor === "tencent"
               ? "Endpoint 留空时由 Region 自动生成。"
-              : undefined;
+              : vendor === "qiniu"
+                ? "填写七牛云 S3 兼容区域（如 cn-east-1），Endpoint 留空时自动生成。"
+                : undefined;
     const endpointTip =
         vendor === "tencent"
             ? "可留空并由 Region 生成，也可填写完整 COS Endpoint。"
             : vendor === "volcengine"
               ? `可留空并由 Region 生成。可选地域：${VOLCENGINE_TOS_REGION_HINT}。`
-              : vendor === "s3"
-                ? S3_PRESET_HINTS[s3Preset].help
-                : "必须填写完整的 http/https 服务根地址。";
+              : vendor === "qiniu"
+                ? "填写七牛云 S3 兼容 Endpoint（如 https://s3.cn-east-1.qiniucs.com）。"
+                : vendor === "s3"
+                  ? S3_PRESET_HINTS[s3Preset].help
+                  : "必须填写完整的 http/https 服务根地址。";
     const hasSavedSecret = Boolean(provider.hasSecretAccessKey);
     const hasSavedSessionToken = Boolean(provider.hasSessionToken);
+    const clearSessionToken = Form.useWatch(item("clearSessionToken"), form) === true;
+    const supportsSessionToken =
+        vendor === "s3" || vendor === "aliyun" || vendor === "tencent" || vendor === "volcengine" || hasSavedSessionToken;
 
     return (
         <Card
@@ -96,7 +101,7 @@ export function StorageProviderCard({
                     <Button size="small" loading={measuring} onClick={onMeasure}>
                         统计容量
                     </Button>
-                    {!hideRemove && onRemove ? <Button danger size="small" icon={<DeleteOutlined />} onClick={onRemove} /> : null}
+                    {!hideRemove && onRemove ? <Button danger size="small" icon={<Trash2 size={14} />} onClick={onRemove} /> : null}
                 </Flex>
             }
         >
@@ -183,11 +188,28 @@ export function StorageProviderCard({
                         <Input.Password autoComplete="new-password" placeholder={hasSavedSecret ? "留空沿用已保存密钥" : accessKeySecretLabel(vendor)} />
                     </Form.Item>
                 </Col>
-                {vendor === "s3" ? (
+                {supportsSessionToken ? (
                     <Col xs={24} md={6}>
-                        <Form.Item name={item("sessionToken")} label={<FieldLabel title={hasSavedSessionToken ? "Session Token（已保存）" : "Session Token（可选）"} tip="使用临时凭证时填写。" />}>
-                            <Input.Password autoComplete="new-password" placeholder={hasSavedSessionToken ? "留空沿用已保存令牌" : "临时凭证 Session Token"} />
+                        <Form.Item
+                            name={item("sessionToken")}
+                            label={
+                                <FieldLabel
+                                    title={hasSavedSessionToken ? "Session Token（已保存）" : "Session Token（可选）"}
+                                    tip="使用 STS 临时凭证时填写；切回永久 AK/SK 时可勾选下方清空。"
+                                />
+                            }
+                        >
+                            <Input.Password
+                                autoComplete="new-password"
+                                disabled={clearSessionToken}
+                                placeholder={hasSavedSessionToken ? "留空沿用已保存令牌" : "临时凭证 Session Token"}
+                            />
                         </Form.Item>
+                        {hasSavedSessionToken ? (
+                            <Form.Item name={item("clearSessionToken")} valuePropName="checked" className="-mt-3 mb-2">
+                                <Checkbox onChange={() => onFieldChange?.()}>清空已保存的 Session Token</Checkbox>
+                            </Form.Item>
+                        ) : null}
                     </Col>
                 ) : null}
                 <Col xs={24} md={6}>
@@ -197,7 +219,7 @@ export function StorageProviderCard({
                                 <Input placeholder={BRAND_SLUG} />
                             </Form.Item>
                             <Button
-                                icon={<TagOutlined />}
+                                icon={<Tag size={14} />}
                                 disabled={watchedPathPrefix === BRAND_SLUG}
                                 onClick={() => {
                                     form.setFieldValue(item("pathPrefix") as never, BRAND_SLUG);

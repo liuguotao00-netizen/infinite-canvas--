@@ -1,5 +1,3 @@
-"use client";
-
 import { Alert, App, Button, Form, InputNumber, Select, Spin, Switch, Typography } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
@@ -93,14 +91,12 @@ export function MembershipPanel() {
         queryKey: ["admin", "membership-sales", token],
         queryFn: ({ signal }) => fetchMembershipSales(signal),
         enabled: Boolean(token),
-        retry: false,
     });
 
     const groupsQuery = useQuery({
         queryKey: ["admin", "user-groups", token],
         queryFn: ({ signal }) => fetchAdminUserGroups(signal),
         enabled: Boolean(token),
-        retry: false,
     });
 
     useEffect(() => {
@@ -154,7 +150,7 @@ export function MembershipPanel() {
                 />
                 开放会员卡销售
             </div>
-            <Alert type="info" showIcon style={{ marginBottom: 12 }} message="关闭后停止新购和续费，已创建的订单和已购权益继续履约。换卡从已购时段结束时生效，到账算力在支付确认时入账。" />
+            <Alert type="info" showIcon style={{ marginBottom: 12 }} title="关闭后停止新购和续费，已创建的订单和已购权益继续履约。换卡从已购时段结束时生效，到账算力在支付确认时入账。" />
             {cards.map((card) => (
                 <CardForm key={`${card.term}-${card.amountFen}-${card.membershipGroup}-${card.enabled}`} card={card} groups={groups} onSaved={reload} />
             ))}

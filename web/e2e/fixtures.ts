@@ -57,6 +57,7 @@ type MockAdminPaymentProvider = {
 type MockAdminUser = {
     id: string;
     username: string;
+    displayName?: string;
     phone: string;
     role: FixtureRole;
     status: "active" | "ban";
@@ -75,6 +76,7 @@ type MockState = {
     operations: Array<{ projectId: string; operations: unknown[] }>;
     loginRequests: Array<{ username: string; password: string }>;
     recoverRequests: unknown[];
+    agentRunRequests: Array<Record<string, unknown>>;
     saveUserRequests: Array<Record<string, unknown>>;
     users: MockAdminUser[];
     anomalies: MockAnomaly[];
@@ -171,9 +173,54 @@ export function buildAdminSettings() {
             site: { homeBanners: [] },
         },
         private: {
-            channels: [{ id: "ch-1", name: "默认渠道", models: ["gpt-image-2", "grok-imagine-video"] }],
+            channels: [
+                {
+                    id: "ch-1",
+                    apiFormat: "openai",
+                    name: "默认渠道",
+                    baseUrl: "https://api.example.com/v1",
+                    apiKey: "",
+                    hasApiKey: true,
+                    models: ["gpt-image-2", "grok-imagine-video"],
+                    timeout: 600,
+                    enabled: true,
+                    remark: "",
+                    updatedAt: "2026-12-20T00:00:00Z",
+                },
+            ],
             apiLog: { cleanup: { enabled: false, retentionDays: 14, cron: "0 3 * * *" } },
-            auth: { sms: { provider: "", login: "", register: "", resetPassword: "", bind: "", accessKeyId: "", accessKeySecret: "", region: "", sdkAppId: "", signName: "" } },
+            auth: {
+                sms: {
+                    provider: "aliyun",
+                    codeTtlSeconds: 300,
+                    sendIntervalSeconds: 60,
+                    phoneHourlyLimit: 5,
+                    phoneDailyLimit: 20,
+                    ipHourlyLimit: 20,
+                    ipDailyLimit: 100,
+                    globalDailyLimit: 5000,
+                    phoneBlacklist: [],
+                    ipBlacklist: [],
+                    aliyun: {
+                        accessKeyId: "",
+                        accessKeySecret: "",
+                        hasAccessKeySecret: false,
+                        region: "",
+                        sdkAppId: "",
+                        signName: "",
+                        templates: { login: "", register: "", resetPassword: "", bind: "" },
+                    },
+                    tencent: {
+                        accessKeyId: "",
+                        accessKeySecret: "",
+                        hasAccessKeySecret: false,
+                        region: "",
+                        sdkAppId: "",
+                        signName: "",
+                        templates: { login: "", register: "", resetPassword: "", bind: "" },
+                    },
+                },
+            },
             storage: {
                 mode: "server_local",
                 serverPublicBaseUrl: "",
@@ -294,17 +341,21 @@ function buildUserPaymentProviders() {
 
 export function publicSettings(emptyModels = false) {
     const admin = buildAdminSettings();
-    const channels = emptyModels ? [{ id: "public-1", name: "系统渠道", apiFormat: "openai", enabled: true, models: [], modelCosts: [] }] : [
+    const channels = emptyModels ? [{ id: "public-1", name: "系统渠道", enabled: true, models: [], modelCosts: [] }] : [
                 {
                     id: "public-1",
                     name: "系统渠道",
-                    apiFormat: "openai",
                     enabled: true,
                     models: ["gpt-image-2", "grok-imagine-video", "gpt-5.5"],
                     modelCosts: [
-                        { model: "gpt-image-2", capability: "image", available: true, displayName: "GPT Image", defaultOptions: { size: "1024x1024" } },
+                        { model: "gpt-image-2", capability: "image", available: true, displayName: "GPT Image", defaultOptions: { size: "1024x1024" },
+                            capabilityConfig: { version: 1, image: {
+                                size: { parameter: "size", values: ["1024x1024"], default: "1024x1024", allowCustom: false },
+                                references: { maxImages: 1 },
+                            } },
+                        },
                         { model: "grok-imagine-video", capability: "video", available: true, displayName: "Grok Video" },
-                        { model: "gpt-5.5", capability: "text", available: true, displayName: "GPT 5.5" },
+                        { model: "gpt-5.5", capability: "text", available: true, displayName: "GPT 5.5", capabilityConfig: { text: { contextWindowTokens: 128000, maxOutputTokens: 8192, thinking: { mode: "levels", levels: ["off", "low", "medium", "high"], default: "medium" } } } },
                     ],
                 },
             ];
@@ -330,6 +381,7 @@ export async function installE2EFixture(page: Page): Promise<E2EFixture> {
         operations: [],
         loginRequests: [],
         recoverRequests: [],
+        agentRunRequests: [],
         saveUserRequests: [],
         users: [{ id: "user-1", username: "tester", phone: "13800138000", role: "user", status: "active", userGroup: "default", credits: 10, avatarUrl: "", lastLoginAt: "2026-12-20T00:00:00Z", createdAt: "2026-12-20T00:00:00Z", updatedAt: "2026-12-20T00:00:00Z" }],
         anomalies: [{ id: "anomaly-1", providerId: "alipay-page-pay", orderId: "merchant-1", kind: "closed_order_paid", providerTradeNo: "trade-1", amountFen: 9900, currency: "CNY", status: "open", createdAt: "2026-12-20T00:00:00Z" }],
@@ -455,7 +507,6 @@ export async function installE2EFixture(page: Page): Promise<E2EFixture> {
                 id: channel.id,
                 name: channel.name,
                 displayName: channel.name,
-                apiFormat: channel.apiFormat,
                 models: channel.modelCosts.map((cost) => ({ ...cost, modelKey: cost.model, protocol: "openai-images", priceTiers: [] })),
             }));
             return json(route, { source: "system", models: [], channels });
@@ -489,7 +540,7 @@ export async function installE2EFixture(page: Page): Promise<E2EFixture> {
             return json(route, { project });
         }
         if (path === "/api/v1/canvas-projects/canvas-e2e/sync-status") {
-            return json(route, { revision: 1, exists: true, serverTime: new Date().toISOString(), leases: [] });
+            return json(route, { revision: Number(project.revision) || 1, exists: true, serverTime: new Date().toISOString(), leases: [] });
         }
         if (path === "/api/v1/canvas-projects/canvas-e2e/edit-lease" && method === "POST") {
             return json(route, { serverTime: new Date().toISOString(), lease: { nodeId: body.nodeId, sessionId: body.sessionId, expiresAt: new Date(Date.now() + 30_000).toISOString(), token: "lease-token" }, token: "lease-token", released: body.action === "release" });
@@ -516,17 +567,91 @@ export async function installE2EFixture(page: Page): Promise<E2EFixture> {
                         }
                     }
                 }
-                if (op.type === "set_field" && op.field === "title" && typeof op.value === "string") project.title = op.value;
+                if (op.type === "set_field" && typeof op.field === "string") {
+                    (project as Record<string, unknown>)[op.field] = op.value;
+                }
             }
-            return json(route, { revision: 2, mutationId: body.mutationId, project: { ...project, revision: 2 }, replayed: false });
+            const nextRevision = (Number(project.revision) || 1) + 1;
+            project.revision = nextRevision;
+            return json(route, { revision: nextRevision, mutationId: body.mutationId, project: { ...project, revision: nextRevision }, replayed: false });
         }
         if (path === "/api/v1/tasks/task-e2e" && method === "GET") {
             return json(route, { type: "canvas_image", task: { id: "task-e2e", type: "image", status: "failed", error: "mock 上游失败", progress: 100 } });
         }
-        if (path === "/api/public/canvas-shares/e2e-share-token" && method === "GET") {
-            return json(route, { project, expiresAt: "2027-01-01T00:00:00Z" });
+        if (path === "/api/v1/agent/runs" && method === "POST") {
+            state.agentRunRequests.push(body);
+            const conversationId = String(body.conversationId || "");
+            return json(route, {
+                run: {
+                    id: "run-e2e", projectId: String(body.projectId || "canvas-e2e"), conversationId,
+                    status: "running", revision: 1, latestEventSeq: 0,
+                    thinkingLevel: String(body.textThinkingLevel || "off"),
+                },
+                cursor: 0,
+            });
         }
-        if (path === "/api/admin/features") return json(route, { features: { creditsEnabled: false, frontendModelsEnabled: false, pluginCenterEnabled: true, systemPluginsVisibleToUsers: true } });
+        if (path === "/api/v1/agent/runs/run-e2e" && method === "GET") {
+            return json(route, {
+                id: "run-e2e", projectId: "canvas-e2e", conversationId: "conv-e2e",
+                status: "completed", revision: 3, latestEventSeq: 8, thinkingLevel: "high",
+            });
+        }
+        if (path === "/api/v1/agent/runs/run-e2e/events" && method === "GET") {
+            const events: Array<[number, string, Record<string, unknown>]> = [
+                [1, "run_status", { status: "running", revision: 1 }],
+                [2, "message_start", { messageId: "msg-e2e", role: "assistant" }],
+                [3, "reasoning_delta", { messageId: "msg-e2e", delta: "先读取画布上下文" }],
+                [4, "message_delta", { messageId: "msg-e2e", delta: "真实流式正文" }],
+                [5, "tool_started", { callId: "call-e2e", name: "get_canvas_summary" }],
+                [6, "tool_completed", {
+                    callId: "call-e2e", name: "get_canvas_summary", outcome: "completed", nodeId: "node-a",
+                    result: {
+                        ok: true, project: { id: "project-e2e", title: "E2E 画布" },
+                        nodes: [{ id: "node-e2e-1", type: "text", title: "镜头文案" }, { id: "node-e2e-2", type: "image", title: "主视觉" }],
+                        connections: [{ id: "conn-e2e" }], selectedNodeIds: [],
+                    },
+                    summary: "读取画布完成",
+                }],
+                [7, "context_usage", {
+                    schemaVersion: 1, scope: "model_input", state: "available", source: "provider_input",
+                    step: 1, attempt: 1, tokens: 12000, contextWindow: 128000, maxOutputTokens: 16384, inputBudget: 106496,
+                    breakdown: [
+                        { key: "system_prompt", tokens: 2600 },
+                        { key: "skills", tokens: 1800 },
+                        { key: "tools", tokens: 2400 },
+                        { key: "conversation", tokens: 3200 },
+                        { key: "canvas_context", tokens: 1600 },
+                        { key: "memory", tokens: 200 },
+                        { key: "other", tokens: 200 },
+                    ],
+                }],
+                [8, "run_completed", { text: "真实流式正文" }],
+            ];
+            const bodyText = events.map(([sequence, kind, payload]) =>
+                `id: ${sequence}\nevent: agent_event\ndata: ${JSON.stringify({ runId: "run-e2e", sequence, kind, payload })}\n\n`,
+            ).join("");
+            return route.fulfill({ status: 200, contentType: "text/event-stream; charset=utf-8", body: bodyText });
+        }
+        if (path.startsWith("/api/v1/agent/conversations/") && method === "DELETE") {
+            return json(route, { conversationId: decodeURIComponent(path.split("/").pop() || ""), deletedRuns: 0 });
+        }
+        if (path === "/api/v1/agent/work" && method === "GET") {
+            return json(route, { version: 0 });
+        }
+        if (path === "/api/v1/agent/permission") {
+            return json(route, { version: 0, mode: "request_approval" });
+        }
+        if (path === "/api/v1/agent/actions" && method === "GET") {
+            return json(route, []);
+        }
+        if (path === "/api/public/canvas-shares/e2e-share-token" && method === "GET") {
+            const sharedNodes = [
+                ...(Array.isArray(project.nodes) ? (project.nodes as Array<Record<string, unknown>>) : []),
+                { id: "share-audio", type: "audio", title: "分享音频", position: { x: 120, y: 620 }, width: 300, height: 140, metadata: { content: "/api/public/canvas-shares/e2e-share-token/resources/res-audio/file", status: "success", durationMs: 1200, mimeType: "audio/mpeg", waveform: [8, 14, 10, 16, 9] } },
+                { id: "share-video", type: "video", title: "分享视频", position: { x: 520, y: 620 }, width: 320, height: 180, metadata: { content: "/api/public/canvas-shares/e2e-share-token/resources/res-video/file", status: "success", mimeType: "video/mp4" } },
+            ];
+            return json(route, { project: { ...project, nodes: sharedNodes }, expiresAt: "2027-01-01T00:00:00Z" });
+        }
         if (path.startsWith("/api/admin/")) {
             if (path === "/api/admin/payment/anomalies" && method === "GET") {
                 const statusFilter = url.searchParams.get("status");
@@ -559,10 +684,109 @@ export async function installE2EFixture(page: Page): Promise<E2EFixture> {
                 const target = state.anomalies.find((item) => item.id === id);
                 return target ? json(route, target) : fail(route, 404, "异常记录不存在", "not_found");
             }
-            if (path === "/api/admin/settings" && method === "GET") return json(route, adminSettings);
-            if (path === "/api/admin/settings/storage" && method === "POST") return json(route, adminSettings);
-            if (path === "/api/admin/settings/basic" || path === "/api/admin/settings/public" || path === "/api/admin/settings/sms" || path === "/api/admin/settings/channels" || path === "/api/admin/settings/payment") {
-                return json(route, adminSettings);
+            if (path === "/api/admin/settings/basic") {
+                return json(route, { auth: adminSettings.public.auth, apiLog: adminSettings.private.apiLog });
+            }
+            if (path === "/api/admin/settings/public") {
+                return json(route, adminSettings.public);
+            }
+            if (path === "/api/admin/settings/storage") {
+                return json(route, adminSettings.private.storage);
+            }
+            if (path === "/api/admin/settings/sms") {
+                return json(route, { enabled: Boolean(adminSettings.public.auth?.sms?.enabled), sms: adminSettings.private.auth.sms });
+            }
+            if (path === "/api/admin/settings/payment") {
+                return json(route, adminSettings.private.payment);
+            }
+            if (path === "/api/admin/channels" && method === "GET") {
+                return json(route, { channels: adminSettings.private.channels });
+            }
+            if (path === "/api/admin/channels" && method === "POST") {
+                const now = new Date().toISOString();
+                const created = {
+                    id: `ch-${adminSettings.private.channels.length + 1}`,
+                    apiFormat: String(body.apiFormat || "openai"),
+                    name: String(body.name || "新建渠道"),
+                    baseUrl: String(body.baseUrl || ""),
+                    apiKey: "",
+                    hasApiKey: Boolean(String(body.apiKey || "").trim()),
+                    models: [],
+                    timeout: Number(body.timeout) || 600,
+                    enabled: body.enabled !== false,
+                    remark: String(body.remark || ""),
+                    updatedAt: now,
+                };
+                adminSettings.private.channels.push(created);
+                return json(route, created, 201);
+            }
+            if (path.startsWith("/api/admin/channels/") && path.endsWith("/duplicate") && method === "POST") {
+                const id = decodeURIComponent(path.split("/")[4] || "");
+                const source = adminSettings.private.channels.find((item) => item.id === id);
+                if (!source) return fail(route, 404, "渠道不存在", "not_found");
+                const copy = {
+                    ...source,
+                    id: `ch-copy-${adminSettings.private.channels.length + 1}`,
+                    name: `${source.name}（副本）`,
+                    enabled: false,
+                    apiKey: "",
+                    hasApiKey: false,
+                    updatedAt: new Date().toISOString(),
+                };
+                adminSettings.private.channels.push(copy);
+                return json(route, copy, 201);
+            }
+            if (path.startsWith("/api/admin/channels/") && path.split("/").length === 5 && method === "PATCH") {
+                const id = decodeURIComponent(path.split("/")[4] || "");
+                const target = adminSettings.private.channels.find((item) => item.id === id);
+                if (!target) return fail(route, 404, "渠道不存在", "not_found");
+                if (body.expectedUpdatedAt && target.updatedAt && body.expectedUpdatedAt !== target.updatedAt) {
+                    return fail(route, 409, "该渠道已被其他管理员修改，请刷新后重试", "conflict");
+                }
+                Object.assign(target, {
+                    name: body.name ?? target.name,
+                    apiFormat: body.apiFormat ?? target.apiFormat,
+                    baseUrl: body.baseUrl ?? target.baseUrl,
+                    timeout: body.timeout ?? target.timeout,
+                    enabled: body.enabled ?? target.enabled,
+                    remark: body.remark ?? target.remark,
+                    hasApiKey: body.clearApiKey ? false : body.apiKey ? true : target.hasApiKey,
+                    updatedAt: new Date().toISOString(),
+                });
+                return json(route, target);
+            }
+            if (path.startsWith("/api/admin/channels/") && path.split("/").length === 5 && method === "DELETE") {
+                const id = decodeURIComponent(path.split("/")[4] || "");
+                const idx = adminSettings.private.channels.findIndex((item) => item.id === id);
+                if (idx < 0) return fail(route, 404, "渠道不存在", "not_found");
+                adminSettings.private.channels.splice(idx, 1);
+                return json(route, { deleted: true });
+            }
+            if (path === "/api/admin/logical-models/capability-preview" && method === "POST") {
+                const capability = String(body.capability || "image");
+                const routes = Array.isArray(body.routes) ? (body.routes as Array<{ channelModelId?: string; enabled?: boolean }>) : [];
+                const activeRoutes = routes.filter((r) => r.enabled !== false && r.channelModelId);
+                const emptySpec = { version: 1, capability, operations: [], inputs: {}, options: {} };
+                return json(route, {
+                    capability,
+                    union: emptySpec,
+                    intersection: emptySpec,
+                    activeRouteCount: activeRoutes.length,
+                    totalRouteCount: routes.length,
+                    routeSpecs: routes.map((r) => ({
+                        channelModelId: String(r.channelModelId || ""),
+                        enabled: r.enabled !== false,
+                        available: r.enabled !== false,
+                        billingReady: true,
+                    })),
+                    warnings: [],
+                });
+            }
+            if (path === "/api/admin/channels/model-group-order") {
+                return json(route, { modelGroupOrder: [], displayGroupOrder: [] });
+            }
+            if (path === "/api/admin/comfy-bridges" && method === "GET") {
+                return json(route, []);
             }
             if (path === "/api/admin/site") return json(route, adminSettings.publicSite);
             if (path === "/api/admin/runtime-policy") return json(route, { resource: {}, storage: {} });
@@ -608,15 +832,16 @@ export async function installE2EFixture(page: Page): Promise<E2EFixture> {
             if (path.startsWith("/api/admin/sms-logs")) return json(route, { items: [], total: 0, page: 1, pageSize: 20 });
             if (path === "/api/admin/users" && method === "GET") return json(route, { items: state.users, total: state.users.length, page: 1, pageSize: 20 });
             if (path === "/api/admin/users" && method === "POST") {
-                const allowed = ["id", "username", "phone", "role", "status", "userGroup", "password"];
+                const allowed = ["id", "username", "displayName", "phone", "role", "status", "userGroup", "password"];
                 const unknown = Object.keys(body).filter((key) => !allowed.includes(key));
                 if (unknown.length) return fail(route, 400, `未知字段：${unknown.join(",")}`, "invalid_argument");
                 state.saveUserRequests.push(body);
-                if (!String(body.username || "").trim()) return fail(route, 400, "请输入昵称", "invalid_argument");
+                if (!String(body.username || "").trim()) return fail(route, 400, "请输入登录账号", "invalid_argument");
                 const existing = state.users.find((item) => item.id === body.id);
                 if (existing) {
                     Object.assign(existing, {
                         username: body.username,
+                        displayName: body.displayName ?? existing.displayName,
                         phone: body.phone ?? existing.phone,
                         role: body.role ?? existing.role,
                         status: body.status ?? existing.status,
@@ -624,7 +849,7 @@ export async function installE2EFixture(page: Page): Promise<E2EFixture> {
                     });
                     return json(route, existing);
                 }
-                const created: MockAdminUser = { id: "user-new", username: String(body.username), phone: String(body.phone || ""), role: "user", status: "active", userGroup: "default", credits: 0, avatarUrl: "", lastLoginAt: "", createdAt: "2026-12-20T00:00:00Z", updatedAt: "2026-12-20T00:00:00Z" };
+                const created: MockAdminUser = { id: "user-new", username: String(body.username), displayName: String(body.displayName || ""), phone: String(body.phone || ""), role: "user", status: "active", userGroup: "default", credits: 0, avatarUrl: "", lastLoginAt: "", createdAt: "2026-12-20T00:00:00Z", updatedAt: "2026-12-20T00:00:00Z" };
                 state.users.push(created);
                 return json(route, created);
             }

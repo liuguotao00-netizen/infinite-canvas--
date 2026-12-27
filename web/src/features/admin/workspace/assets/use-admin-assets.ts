@@ -1,5 +1,3 @@
-"use client";
-
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { App } from "antd";
@@ -25,7 +23,6 @@ export function useAdminAssets() {
         queryKey: ["admin", "assets", token, keyword, type, tag, page, pageSize],
         queryFn: ({ signal }) => fetchAdminAssets( { keyword, type, tag, page, pageSize }, signal),
         enabled: Boolean(token),
-        retry: false,
     });
 
     const saveMutation = useMutation({

@@ -1,9 +1,7 @@
-"use client";
-
 import { Flex, Form, Typography } from "antd";
 import { mediaTransportLabel, type ReferenceMediaTransport } from "@/features/admin/lib/media-transport";
 
-import { imageCapabilityFromRecord, mergeImageCapabilityIntoRecord } from "@/shared/lib/admin-image-capability-bridge";
+import { imageCapabilityFromRecord, mergeImageCapabilityIntoRecord } from "@/shared/lib/image-capability-bridge";
 import { imageSizeConfigWithPresets, imageSizePresets } from "@/shared/lib/image-size-presets";
 import { buildTextThinkingConfig } from "./text-thinking-presets";
 
@@ -102,22 +100,34 @@ export function WorkflowContractEditor({ valueText, onChangeText }: { valueText:
     );
 }
 
-export function parseConfig(text: string): Record<string, any> {
+export type CapabilityConfigRecord = Record<string, unknown>;
+
+export function isPlainRecord(value: unknown): value is CapabilityConfigRecord {
+    return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+export function parseConfig(text: string): CapabilityConfigRecord {
     try {
-        const parsed = JSON.parse(text || "{}");
-        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed as Record<string, any>;
+        const parsed: unknown = JSON.parse(text || "{}");
+        if (isPlainRecord(parsed)) return parsed;
     } catch {
         /* keep empty */
     }
     return { version: 1 };
 }
 
-export function setPath(root: Record<string, any>, path: string[], value: unknown) {
-    let cursor: Record<string, any> = root;
+export function setPath(root: CapabilityConfigRecord, path: string[], value: unknown) {
+    let cursor: CapabilityConfigRecord = root;
     for (let i = 0; i < path.length - 1; i += 1) {
         const key = path[i];
-        if (!cursor[key] || typeof cursor[key] !== "object" || Array.isArray(cursor[key])) cursor[key] = {};
-        cursor = cursor[key];
+        const next = cursor[key];
+        if (!isPlainRecord(next)) {
+            const created: CapabilityConfigRecord = {};
+            cursor[key] = created;
+            cursor = created;
+        } else {
+            cursor = next;
+        }
     }
     cursor[path[path.length - 1]] = value;
 }
@@ -182,13 +192,13 @@ export function buildVideoScreenList(values: unknown, currentDefault: unknown): 
 
 /** 载入/套用/高级 JSON：整包规范化；operations 仅可从协议 ModeLimits 回填，禁止臆造。 */
 function sanitizeVideoCapabilityConfig(
-    config: Record<string, any>,
+    config: CapabilityConfigRecord,
     modelKey?: string,
     videoModes?: Record<string, Record<string, VideoModeSpec>>,
-): Record<string, any> {
-    if (!config.video || typeof config.video !== "object") return config;
-    const video = { ...config.video };
-    const duration = (video.duration && typeof video.duration === "object" ? video.duration : {}) as Partial<VideoDurationForm>;
+): CapabilityConfigRecord {
+    if (!isPlainRecord(config.video)) return config;
+    const video: CapabilityConfigRecord = { ...config.video };
+    const duration = (isPlainRecord(video.duration) ? video.duration : {}) as Partial<VideoDurationForm>;
     video.duration = buildVideoDuration(resolveVideoDurationSelection(duration), duration);
 
     const ratios = buildVideoScreenList(video.ratios, video.defaultRatio);
@@ -216,19 +226,18 @@ function buildImageStringList(values: unknown, currentDefault: unknown): { value
     return { values: list, default: list.includes(fallback) ? fallback : list[0] };
 }
 
-function sanitizeImageCapabilityConfig(config: Record<string, any>): Record<string, any> {
-    if (!config.image || typeof config.image !== "object") return config;
+function sanitizeImageCapabilityConfig(config: CapabilityConfigRecord): CapabilityConfigRecord {
+    if (!isPlainRecord(config.image)) return config;
     const stored = imageCapabilityFromRecord(config);
     if (!stored) return config;
     const parameters = stored.parameters?.filter((item) => item?.name);
     if (parameters?.length) {
-        const maxOutputs = Number((config.image as { maxOutputs?: unknown }).maxOutputs);
-        const next = mergeImageCapabilityIntoRecord(config, {
+        const maxOutputs = Number(config.image.maxOutputs);
+        return mergeImageCapabilityIntoRecord(config, {
             ...stored,
             parameters,
             maxOutputs: Number.isFinite(maxOutputs) && maxOutputs > 0 ? Math.floor(maxOutputs) : stored.maxOutputs,
         });
-        return next as Record<string, any>;
     }
     const image = { ...stored, parameters: undefined };
     const size =
@@ -245,23 +254,23 @@ function sanitizeImageCapabilityConfig(config: Record<string, any>): Record<stri
         quality: { supported: image.quality.supported, values: quality.values, default: quality.default || "auto" },
         resolution: { supported: image.resolution.supported, values: resolution.values, default: resolution.default || "auto" },
         maxOutputs,
-    }) as Record<string, any>;
+    });
 }
 
-function sanitizeTextCapabilityConfig(config: Record<string, any>): Record<string, any> {
-    if (!config.text || typeof config.text !== "object") return config;
-    const text = { ...config.text };
+function sanitizeTextCapabilityConfig(config: CapabilityConfigRecord): CapabilityConfigRecord {
+    if (!isPlainRecord(config.text)) return config;
+    const text: CapabilityConfigRecord = { ...config.text };
     if (text.streaming == null) text.streaming = true;
-    text.thinking = buildTextThinkingConfig(text.thinking && typeof text.thinking === "object" ? text.thinking : undefined);
+    text.thinking = buildTextThinkingConfig(isPlainRecord(text.thinking) ? text.thinking : undefined);
     return { ...config, text };
 }
 
 export function sanitizeCapabilityConfig(
     capability: string,
-    config: Record<string, any>,
+    config: CapabilityConfigRecord,
     modelKey?: string,
     videoModes?: Record<string, Record<string, VideoModeSpec>>,
-): Record<string, any> {
+): CapabilityConfigRecord {
     switch (capability) {
         case "video":
             return sanitizeVideoCapabilityConfig(config, modelKey, videoModes);
@@ -274,10 +283,10 @@ export function sanitizeCapabilityConfig(
     }
 }
 
-export function getPath(root: Record<string, any>, path: string[], fallback: unknown = undefined) {
-    let cursor: any = root;
+export function getPath(root: CapabilityConfigRecord, path: string[], fallback: unknown = undefined): unknown {
+    let cursor: unknown = root;
     for (const key of path) {
-        if (cursor == null || typeof cursor !== "object") return fallback;
+        if (!isPlainRecord(cursor)) return fallback;
         cursor = cursor[key];
     }
     return cursor ?? fallback;

@@ -1,16 +1,16 @@
-"use client";
-
-import { App, Button, Form, Input, InputNumber, Modal, Select, Switch, Table, Tabs, Typography } from "antd";
+import { App, Button, Form, Input, InputNumber, Modal, Select, Switch, Table, Tabs, Tag, Typography } from "antd";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 
 import {
-    capabilitySpecFromChannelModel,
+    CapabilityScopeEditor,
+    clampCapabilityScopeToUnion,
     emptyCapabilitySpec,
-    mergeCapabilitySpecs,
+    useLogicalCapabilityPreview,
     type CapabilityKind,
-} from "@/features/admin/lib/logical-model-capability-helpers";
-import { getAdminChannelModel, listAdminAllChannelModels } from "@/shared/api/channel-models";
+} from "@/features/admin/workspace/logical-models/capability-scope-editor";
+import { listAdminAllChannelModels } from "@/features/admin/services/channel-models";
+import { previewAdminLogicalModelCapability } from "@/features/admin";
 import {
     createAdminLogicalModel,
     simulateAdminLogicalModel,
@@ -22,6 +22,14 @@ import {
     type RouteSimulationResult,
 } from "@/shared/api/logical-models";
 import { LogicalModelDefaultOptionsEditor, LogicalModelDefaultOptionsFallback } from "@/features/admin/workspace/logical-models/logical-model-default-options";
+import {
+    logicalModelBillingModeOptions,
+    logicalModelPriceFormError,
+    logicalModelPricePayload,
+    logicalModelPriceToForm,
+    type LogicalModelPriceFormValues,
+    type LogicalModelPricePolicy,
+} from "@/features/admin/workspace/logical-models/logical-model-pricing";
 
 type RouteRow = { channelModelId: string; enabled: boolean; priority: number; weight: number };
 
@@ -37,7 +45,6 @@ export function LogicalModelEditorModal({ open, model, token, onClose, onSaved }
     const { message } = App.useApp();
     const [form] = Form.useForm();
     const [routes, setRoutes] = useState<RouteRow[]>([]);
-    const [channelModelOptions, setChannelModelOptions] = useState<Array<{ label: string; value: string; capability: string }>>([]);
     const [defaultOptions, setDefaultOptions] = useState<Record<string, unknown>>({});
     const [productSpec, setProductSpec] = useState<CapabilitySpec | undefined>();
     const [simulateOpen, setSimulateOpen] = useState(false);
@@ -60,19 +67,17 @@ export function LogicalModelEditorModal({ open, model, token, onClose, onSaved }
         queryKey: ["admin", "channel-models", "enabled", token],
         queryFn: ({ signal }) => listAdminAllChannelModels({ enabled: "1" }, signal),
         enabled: Boolean(open && token),
-        retry: false,
     });
 
-    useEffect(() => {
-        if (!open) return;
-        setChannelModelOptions(
+    const channelModelOptions = useMemo(
+        () =>
             (channelModelsQuery.data?.models || []).map((item) => ({
                 value: item.id,
                 label: `${item.channelName} · ${item.displayName || item.modelKey}`,
                 capability: item.capability,
             })),
-        );
-    }, [channelModelsQuery.data, open]);
+        [channelModelsQuery.data],
+    );
 
     useEffect(() => {
         if (!open) return;
@@ -85,12 +90,7 @@ export function LogicalModelEditorModal({ open, model, token, onClose, onSaved }
             capability,
             enabled: model?.enabled !== false,
             sortOrder: model?.sortOrder ?? 0,
-            pricePolicy: model?.pricePolicy || "channel",
-            billingMode: model?.billingMode || "fixed_request",
-            unitPriceMicrocredits: model?.unitPriceMicrocredits ?? 0,
-            inputPriceMicrocredits: model?.inputPriceMicrocredits ?? 0,
-            outputPriceMicrocredits: model?.outputPriceMicrocredits ?? 0,
-            cachedPriceMicrocredits: model?.cachedPriceMicrocredits ?? 0,
+            ...logicalModelPriceToForm(model),
         });
         setRoutes(
             (model?.routes || []).map((route) => ({
@@ -106,56 +106,82 @@ export function LogicalModelEditorModal({ open, model, token, onClose, onSaved }
     }, [form, model, open]);
 
     const capability = Form.useWatch("capability", form) as CapabilityKind | undefined;
+    const pricePolicy = (Form.useWatch("pricePolicy", form) as LogicalModelPricePolicy | undefined) || "unified";
+    const billingMode = (Form.useWatch("billingMode", form) as string | undefined) || "fixed_request";
+    const referenceVideoBilling = Form.useWatch("referenceVideoBilling", form) === true;
+    const billingModeOptions = useMemo(() => logicalModelBillingModeOptions(capability), [capability]);
 
-    const routeIds = routes.map((row) => row.channelModelId).filter(Boolean).join(",");
-    const routeSpecsQuery = useQuery({
-        queryKey: ["admin", "logical-model-route-specs", routeIds, capability],
-        queryFn: async ({ signal }) => {
-            const cap = (capability || "image") as CapabilityKind;
-            const ids = routeIds ? routeIds.split(",") : [];
-            const specs = await Promise.all(
-                ids.map(async (id) => {
-                    try {
-                        const detail = await getAdminChannelModel(id, signal);
-                        return capabilitySpecFromChannelModel(detail) || emptyCapabilitySpec(cap);
-                    } catch {
-                        return emptyCapabilitySpec(cap);
-                    }
-                }),
-            );
-            return mergeCapabilitySpecs(cap, specs);
-        },
-        enabled: Boolean(open) && Boolean(routeIds),
-        retry: false,
+    useEffect(() => {
+        if (!open || !capability) return;
+        const allowed = logicalModelBillingModeOptions(capability).map((item) => item.value);
+        if (!allowed.includes(billingMode)) {
+            form.setFieldValue("billingMode", "fixed_request");
+        }
+    }, [billingMode, capability, form, open]);
+
+    const activeCapability = (capability || "image") as CapabilityKind;
+    const {
+        preview: capabilityPreview,
+        loading: capabilityPreviewLoading,
+        error: capabilityPreviewError,
+        requestFingerprint: capabilityRequestFingerprint,
+        resolvedFingerprint: capabilityResolvedFingerprint,
+    } = useLogicalCapabilityPreview({
+        enabled: open,
+        capability: activeCapability,
+        pricePolicy,
+        billingMode,
+        routes,
     });
+
+    const routePreviewByModelId = useMemo(
+        () => new Map((capabilityPreview?.routeSpecs || []).map((item) => [item.channelModelId, item])),
+        [capabilityPreview?.routeSpecs],
+    );
 
     useEffect(() => {
         if (!open) return;
-        const cap = (capability || "image") as CapabilityKind;
-        if (!routeIds) {
-            setProductSpec(emptyCapabilitySpec(cap));
+        const hasValidRoute = routes.some((row) => Boolean(row.channelModelId?.trim()));
+        if (!hasValidRoute) {
+            setProductSpec(emptyCapabilitySpec(activeCapability));
             return;
         }
-        if (routeSpecsQuery.data) setProductSpec(routeSpecsQuery.data);
-    }, [capability, open, routeIds, routeSpecsQuery.data]);
+        if (capabilityPreview?.union && capabilityPreview.capability === activeCapability) {
+            setProductSpec((current) => clampCapabilityScopeToUnion(current, capabilityPreview.union));
+        }
+    }, [activeCapability, capabilityPreview, open, routes]);
 
     const routeColumns = useMemo(
         () => [
             {
                 title: "渠道模型",
                 dataIndex: "channelModelId",
-                render: (_: unknown, row: RouteRow, index: number) => (
-                    <Select
-                        className="w-full min-w-[14rem]"
-                        showSearch
-                        optionFilterProp="label"
-                        value={row.channelModelId || undefined}
-                        options={channelModelOptions.filter((item) => !capability || item.capability === capability)}
-                        onChange={(value) =>
-                            setRoutes((current) => current.map((item, i) => (i === index ? { ...item, channelModelId: value } : item)))
-                        }
-                    />
-                ),
+                render: (_: unknown, row: RouteRow, index: number) => {
+                    const routeMeta = row.channelModelId ? routePreviewByModelId.get(row.channelModelId) : undefined;
+                    return (
+                        <div className="space-y-1">
+                            <Select
+                                className="w-full min-w-[14rem]"
+                                status={routeMeta?.broken ? "error" : undefined}
+                                showSearch
+                                optionFilterProp="label"
+                                value={row.channelModelId || undefined}
+                                options={channelModelOptions.filter((item) => !capability || item.capability === capability)}
+                                onChange={(value) =>
+                                    setRoutes((current) => current.map((item, i) => (i === index ? { ...item, channelModelId: value } : item)))
+                                }
+                            />
+                            {routeMeta?.broken ? (
+                                <div className="flex items-center gap-1.5 text-xs text-red-600 dark:text-red-400">
+                                    <Tag color="error" className="!m-0">
+                                        失效
+                                    </Tag>
+                                    <span>{routeMeta.brokenReason || "该线路不可用"}</span>
+                                </div>
+                            ) : null}
+                        </div>
+                    );
+                },
             },
             {
                 title: "启用",
@@ -188,24 +214,68 @@ export function LogicalModelEditorModal({ open, model, token, onClose, onSaved }
                 ),
             },
         ],
-        [capability, channelModelOptions],
+        [capability, channelModelOptions, routePreviewByModelId],
     );
 
     async function buildMutation(values: Record<string, unknown>): Promise<LogicalModelMutation> {
         const cap = (values.capability || "image") as CapabilityKind;
-        const routeIds = routes.map((row) => row.channelModelId).filter(Boolean);
-        const specs = await Promise.all(
-            routeIds.map(async (id) => {
-                try {
-                    const detail = await getAdminChannelModel(id);
-                    return capabilitySpecFromChannelModel(detail) || emptyCapabilitySpec(cap);
-                } catch {
-                    return emptyCapabilitySpec(cap);
-                }
-            }),
-        );
-        const capabilitySpec = mergeCapabilitySpecs(cap, specs);
+        const effectivePricePolicy = (values.pricePolicy as LogicalModelPricePolicy) || "unified";
+        const effectiveBillingMode = String(values.billingMode || "fixed_request");
+        const validRoutes = routes
+            .filter((row) => Boolean(row.channelModelId?.trim()))
+            .map((row) => ({
+                channelModelId: row.channelModelId.trim(),
+                enabled: row.enabled !== false,
+                priority: Number(row.priority) || 0,
+                weight: Math.max(0, Number(row.weight) || 0),
+            }));
+        const previewStale =
+            !capabilityPreview ||
+            capabilityPreview.capability !== cap ||
+            capabilityResolvedFingerprint !== capabilityRequestFingerprint;
+        let unionSpec = !previewStale ? capabilityPreview.union : undefined;
+        if (previewStale && validRoutes.length > 0) {
+            const latestPreview = await previewAdminLogicalModelCapability({
+                capability: cap,
+                pricePolicy: effectivePricePolicy,
+                billingMode: effectiveBillingMode,
+                routes: validRoutes,
+            });
+            unionSpec = latestPreview.union;
+        }
+        const capabilitySpec = unionSpec
+            ? clampCapabilityScopeToUnion(productSpec, unionSpec)
+            : productSpec && productSpec.capability === cap
+              ? productSpec
+              : emptyCapabilitySpec(cap);
         setProductSpec(capabilitySpec);
+        const filteredDefaults: Record<string, unknown> = {};
+        for (const [key, val] of Object.entries(defaultOptions || {})) {
+            if (capabilitySpec.options?.[key]) filteredDefaults[key] = val;
+        }
+        const pricing = logicalModelPricePayload(
+            {
+                pricePolicy: (values.pricePolicy as LogicalModelPricePolicy) || "unified",
+                billingMode: String(values.billingMode || "fixed_request"),
+                unitPrice: Number(values.unitPrice) || 0,
+                inputTokenPrice: Number(values.inputTokenPrice) || 0,
+                outputTokenPrice: Number(values.outputTokenPrice) || 0,
+                cachedTokenPrice: Number(values.cachedTokenPrice) || 0,
+                cacheWriteTokenPrice: Number(values.cacheWriteTokenPrice) || 0,
+                referenceVideoBilling: values.referenceVideoBilling === true,
+                referenceVideoUnitPrice: Number(values.referenceVideoUnitPrice) || 0,
+                referenceVideoOutputTokenPrice: Number(values.referenceVideoOutputTokenPrice) || 0,
+                imageInputPrice: Number(values.imageInputPrice) || 0,
+                imageFreeInputs: Number(values.imageFreeInputs) || 0,
+                imageOutputTiers: Array.isArray(values.imageOutputTiers)
+                    ? (values.imageOutputTiers as Array<{ maxPixels?: number; unitPrice?: number }>).map((tier) => ({
+                          maxPixels: Number(tier?.maxPixels) || 0,
+                          unitPrice: Number(tier?.unitPrice) || 0,
+                      }))
+                    : [],
+            },
+            cap,
+        );
         return {
             code: String(values.code || "").trim(),
             name: String(values.name || "").trim(),
@@ -214,14 +284,9 @@ export function LogicalModelEditorModal({ open, model, token, onClose, onSaved }
             capability: cap,
             enabled: values.enabled !== false,
             sortOrder: Number(values.sortOrder) || 0,
-            pricePolicy: (values.pricePolicy as LogicalModelMutation["pricePolicy"]) || "channel",
-            billingMode: String(values.billingMode || "fixed_request") as LogicalModelMutation["billingMode"],
-            unitPriceMicrocredits: Number(values.unitPriceMicrocredits) || 0,
-            inputPriceMicrocredits: Number(values.inputPriceMicrocredits) || 0,
-            outputPriceMicrocredits: Number(values.outputPriceMicrocredits) || 0,
-            cachedPriceMicrocredits: Number(values.cachedPriceMicrocredits) || 0,
+            ...pricing,
             capabilitySpec,
-            defaultOptions,
+            defaultOptions: filteredDefaults,
             routes: routes.filter((row) => row.channelModelId),
         };
     }
@@ -242,6 +307,34 @@ export function LogicalModelEditorModal({ open, model, token, onClose, onSaved }
             const values = await form.validateFields();
             if (!routes.some((row) => row.channelModelId && row.enabled)) {
                 message.warning("请至少启用一条供应线路");
+                return;
+            }
+            const cap = (values.capability || "image") as CapabilityKind;
+            const priceError = logicalModelPriceFormError(
+                {
+                    pricePolicy: (values.pricePolicy as LogicalModelPricePolicy) || "unified",
+                    billingMode: String(values.billingMode || "fixed_request"),
+                    unitPrice: Number(values.unitPrice) || 0,
+                    inputTokenPrice: Number(values.inputTokenPrice) || 0,
+                    outputTokenPrice: Number(values.outputTokenPrice) || 0,
+                    cachedTokenPrice: Number(values.cachedTokenPrice) || 0,
+                    cacheWriteTokenPrice: Number(values.cacheWriteTokenPrice) || 0,
+                    referenceVideoBilling: values.referenceVideoBilling === true,
+                    referenceVideoUnitPrice: Number(values.referenceVideoUnitPrice) || 0,
+                    referenceVideoOutputTokenPrice: Number(values.referenceVideoOutputTokenPrice) || 0,
+                    imageInputPrice: Number(values.imageInputPrice) || 0,
+                    imageFreeInputs: Number(values.imageFreeInputs) || 0,
+                    imageOutputTiers: Array.isArray(values.imageOutputTiers)
+                        ? (values.imageOutputTiers as Array<{ maxPixels?: number; unitPrice?: number }>).map((tier) => ({
+                              maxPixels: Number(tier?.maxPixels) || 0,
+                              unitPrice: Number(tier?.unitPrice) || 0,
+                          }))
+                        : [],
+                } satisfies LogicalModelPriceFormValues,
+                cap,
+            );
+            if (priceError) {
+                message.warning(priceError);
                 return;
             }
             const payload = await buildMutation(values);
@@ -306,24 +399,6 @@ export function LogicalModelEditorModal({ open, model, token, onClose, onSaved }
                                     <Form.Item name="sortOrder" label="排序">
                                         <InputNumber className="w-full" />
                                     </Form.Item>
-                                    <Form.Item name="pricePolicy" label="价格策略">
-                                        <Select
-                                            options={[
-                                                { value: "channel", label: "跟随线路渠道价" },
-                                                { value: "unified", label: "统一价（微积分字段）" },
-                                            ]}
-                                        />
-                                    </Form.Item>
-                                    <Form.Item name="billingMode" label="计费模式">
-                                        <Select
-                                            options={[
-                                                { value: "fixed_request", label: "按次" },
-                                                { value: "per_second", label: "按秒" },
-                                                { value: "token", label: "Token" },
-                                                { value: "image_usage", label: "图片用量" },
-                                            ]}
-                                        />
-                                    </Form.Item>
                                     <Form.Item name="enabled" label="启用" valuePropName="checked">
                                         <Switch />
                                     </Form.Item>
@@ -331,6 +406,124 @@ export function LogicalModelEditorModal({ open, model, token, onClose, onSaved }
                                 <Form.Item name="description" label="描述">
                                     <Input.TextArea rows={2} />
                                 </Form.Item>
+                                <div className="mb-3 rounded border border-dashed border-neutral-300 p-3 dark:border-white/15">
+                                    <Typography.Text strong>计价策略</Typography.Text>
+                                    <Form.Item name="pricePolicy" label="价格策略" className="mt-2" rules={[{ required: true }]}>
+                                        <Select
+                                            options={[
+                                                { value: "unified", label: "统一价（逻辑模型独立定价）" },
+                                                { value: "channel", label: "渠道价（跟随实际供应线路价档）" },
+                                            ]}
+                                        />
+                                    </Form.Item>
+                                    {pricePolicy === "channel" ? (
+                                        <Typography.Paragraph type="secondary" className="!mb-0 text-xs">
+                                            用户售价跟随实际供应线路的有效销售价档；供应商成本仍按实际线路独立记录，线路切换时重新核价。
+                                        </Typography.Paragraph>
+                                    ) : (
+                                        <div className="space-y-3">
+                                            <Form.Item name="billingMode" label="计费方式" rules={[{ required: true }]} className="max-w-sm">
+                                                <Select options={billingModeOptions} />
+                                            </Form.Item>
+                                            {billingMode === "token" ? (
+                                                capability === "video" ? (
+                                                    <Form.Item name="outputTokenPrice" label="视频 Token 售价（积分/百万 Token）" className="max-w-sm">
+                                                        <InputNumber min={0} step={0.000001} className="w-full" />
+                                                    </Form.Item>
+                                                ) : (
+                                                    <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                                                        <Form.Item name="inputTokenPrice" label="输入 Token 售价（积分/百万）">
+                                                            <InputNumber min={0} step={0.000001} className="w-full" />
+                                                        </Form.Item>
+                                                        <Form.Item name="outputTokenPrice" label="输出 Token 售价（积分/百万）">
+                                                            <InputNumber min={0} step={0.000001} className="w-full" />
+                                                        </Form.Item>
+                                                        <Form.Item name="cachedTokenPrice" label="缓存读 Token 售价（积分/百万）">
+                                                            <InputNumber min={0} step={0.000001} className="w-full" />
+                                                        </Form.Item>
+                                                        <Form.Item name="cacheWriteTokenPrice" label="缓存写 Token 售价（积分/百万）">
+                                                            <InputNumber min={0} step={0.000001} className="w-full" />
+                                                        </Form.Item>
+                                                    </div>
+                                                )
+                                            ) : null}
+                                            {billingMode === "fixed_request" || billingMode === "per_second" ? (
+                                                <Form.Item
+                                                    name="unitPrice"
+                                                    label={billingMode === "per_second" ? "每秒售价（积分）" : "每次售价（积分）"}
+                                                    className="max-w-sm"
+                                                >
+                                                    <InputNumber min={0} step={0.000001} className="w-full" />
+                                                </Form.Item>
+                                            ) : null}
+                                            {billingMode === "image_usage" ? (
+                                                <div className="space-y-2">
+                                                    <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                                                        <Form.Item name="imageInputPrice" label="图片输入售价（积分/张）">
+                                                            <InputNumber min={0} step={0.000001} className="w-full" />
+                                                        </Form.Item>
+                                                        <Form.Item name="imageFreeInputs" label="免费输入张数">
+                                                            <InputNumber min={0} step={1} className="w-full" />
+                                                        </Form.Item>
+                                                    </div>
+                                                    <Form.List name="imageOutputTiers">
+                                                        {(fields, { add, remove }) => (
+                                                            <div className="space-y-2">
+                                                                <div className="flex items-center justify-between">
+                                                                    <Typography.Text type="secondary" className="text-xs">
+                                                                        输出像素价格档（像素上限递增，0 仅用于最后一个不限像素档）
+                                                                    </Typography.Text>
+                                                                    <Button
+                                                                        size="small"
+                                                                        onClick={() => add({ maxPixels: 1024 * 1024, unitPrice: 0 })}
+                                                                    >
+                                                                        添加档位
+                                                                    </Button>
+                                                                </div>
+                                                                {fields.map((field) => (
+                                                                    <div key={field.key} className="flex flex-wrap items-end gap-2">
+                                                                        <Form.Item name={[field.name, "maxPixels"]} label="像素上限" className="mb-0 min-w-[140px]">
+                                                                            <InputNumber min={0} step={1} className="w-full" />
+                                                                        </Form.Item>
+                                                                        <Form.Item name={[field.name, "unitPrice"]} label="输出售价（积分/张）" className="mb-0 min-w-[140px]">
+                                                                            <InputNumber min={0} step={0.000001} className="w-full" />
+                                                                        </Form.Item>
+                                                                        <Button danger type="text" disabled={fields.length <= 1} onClick={() => remove(field.name)}>
+                                                                            删除
+                                                                        </Button>
+                                                                    </div>
+                                                                ))}
+                                                            </div>
+                                                        )}
+                                                    </Form.List>
+                                                </div>
+                                            ) : null}
+                                            {capability === "video" && (billingMode === "per_second" || billingMode === "token") ? (
+                                                <div className="space-y-2">
+                                                    <Form.Item name="referenceVideoBilling" label="开启参考视频计费" valuePropName="checked" className="mb-0">
+                                                        <Switch />
+                                                    </Form.Item>
+                                                    {referenceVideoBilling ? (
+                                                        <Form.Item
+                                                            name={billingMode === "token" ? "referenceVideoOutputTokenPrice" : "referenceVideoUnitPrice"}
+                                                            label={
+                                                                billingMode === "token"
+                                                                    ? "带参考视频视频 Token 售价（积分/百万视频 Token）"
+                                                                    : "带参考视频每秒售价（积分/秒）"
+                                                            }
+                                                            className="max-w-sm"
+                                                        >
+                                                            <InputNumber min={0} step={0.000001} className="w-full" />
+                                                        </Form.Item>
+                                                    ) : null}
+                                                </div>
+                                            ) : null}
+                                            <Typography.Paragraph type="secondary" className="!mb-0 text-xs">
+                                                统一价只按逻辑模型规则计算用户售价；供应商成本按实际执行线路的成本价档独立快照，不向用户展示。
+                                            </Typography.Paragraph>
+                                        </div>
+                                    )}
+                                </div>
                             </Form>
                         ),
                     },
@@ -350,12 +543,35 @@ export function LogicalModelEditorModal({ open, model, token, onClose, onSaved }
                         ),
                     },
                     {
+                        key: "capability-scope",
+                        label: "能力范围",
+                        children: (
+                            <CapabilityScopeEditor
+                                capability={activeCapability}
+                                preview={capabilityPreview}
+                                loading={capabilityPreviewLoading}
+                                error={capabilityPreviewError}
+                                value={productSpec}
+                                onChange={(nextSpec) => {
+                                    setProductSpec(nextSpec);
+                                    setDefaultOptions((prev) => {
+                                        const cleaned: Record<string, unknown> = {};
+                                        for (const [key, val] of Object.entries(prev || {})) {
+                                            if (nextSpec.options?.[key]) cleaned[key] = val;
+                                        }
+                                        return cleaned;
+                                    });
+                                }}
+                            />
+                        ),
+                    },
+                    {
                         key: "defaults",
                         label: "创作端默认",
                         children: (
                             <div className="space-y-3">
                                 <Typography.Paragraph type="secondary" className="!mb-0 text-xs">
-                                    保存时能力合同由启用线路合并生成；此处配置选模后覆盖到用户创作参数的默认值。
+                                    此处仅提供在「能力范围」内已开放的参数默认值，选模后自动覆盖创作端参数。
                                 </Typography.Paragraph>
                                 {productSpec?.options && Object.keys(productSpec.options).length ? (
                                     <LogicalModelDefaultOptionsEditor spec={productSpec} value={defaultOptions} onChange={setDefaultOptions} />

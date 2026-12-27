@@ -1,5 +1,3 @@
-"use client";
-
 import { App } from "antd";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { Dayjs } from "dayjs";
@@ -7,10 +5,10 @@ import { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router";
 
 import type { AdminAnalytics, AnalyticsFilters } from "@/features/admin";
-import { exportAdminAnalytics, fetchAdminAnalytics, fetchAdminSettings, fetchAdminSmsStats, fetchAdminUsers, listAdminAllChannelModels } from "@/features/admin";
+import { adminSettingsQueryKeys, exportAdminAnalytics, fetchAdminAnalytics, fetchAdminSmsStats, fetchAdminUsers, listAdminAllChannelModels, listAdminChannels } from "@/features/admin";
 import { queryErrorMessage } from "@/shared/api/client";
 import { useUserStore } from "@/shared/stores/use-user-store";
-import { browserTimeZone, localDefaultRange, localRangePreset } from "@/shared/lib/query-params";
+import { browserTimeZone, localDefaultRange, localRangePreset } from "@/features/admin/lib/query-params";
 
 const DEFAULT_RANGE = localDefaultRange();
 export const RANGE_PRESETS = [
@@ -71,35 +69,30 @@ export function useAdminOverview() {
         queryKey: ["admin", "analytics", token, filters],
         queryFn: ({ signal }) => fetchAdminAnalytics(filters, signal),
         enabled: Boolean(token),
-        retry: false,
     });
 
     const smsQuery = useQuery({
         queryKey: ["admin", "sms-stats", token],
         queryFn: ({ signal }) => fetchAdminSmsStats(undefined, signal),
         enabled: Boolean(token),
-        retry: false,
     });
 
     const settingsQuery = useQuery({
-        queryKey: ["admin", "settings", "channel-options", token],
-        queryFn: ({ signal }) => fetchAdminSettings(signal),
+        queryKey: adminSettingsQueryKeys.channels(token),
+        queryFn: ({ signal }) => listAdminChannels(signal),
         enabled: Boolean(token),
-        retry: false,
     });
 
     const usersQuery = useQuery({
         queryKey: ["admin", "overview-users", token, debouncedUserKeyword],
         queryFn: ({ signal }) => fetchAdminUsers({ keyword: debouncedUserKeyword || undefined, page: 1, pageSize: 20 }, signal),
         enabled: Boolean(token),
-        retry: false,
     });
 
     const modelsQuery = useQuery({
         queryKey: ["admin", "overview-models", token, debouncedModelKeyword],
         queryFn: ({ signal }) => listAdminAllChannelModels({ q: debouncedModelKeyword || undefined }, signal),
         enabled: Boolean(token),
-        retry: false,
     });
 
     const data: AdminAnalytics | null = analyticsQuery.data ?? null;
@@ -108,7 +101,7 @@ export function useAdminOverview() {
     const error = analyticsQuery.isError ? queryErrorMessage(analyticsQuery.error, "读取运营总览失败") : "";
     const smsStats: AdminSmsStats | null = smsQuery.data ?? null;
     const userOptions = (usersQuery.data?.items || []).map((user) => ({ value: user.id, label: user.username || user.id }));
-    const channelOptions = (settingsQuery.data?.private.channels || []).map((channel) => ({ value: channel.id, label: channel.name || channel.id }));
+    const channelOptions = (settingsQuery.data?.channels || []).map((channel) => ({ value: channel.id, label: channel.name || channel.id }));
     const modelOptions = useMemo(() => {
         const names = new Set<string>();
         (modelsQuery.data?.models || []).forEach((item) => {

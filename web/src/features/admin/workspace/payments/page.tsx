@@ -1,5 +1,3 @@
-"use client";
-
 import { Tabs, Typography } from "antd";
 import { useLocation, useNavigate, useSearchParams } from "react-router";
 import { Suspense, useMemo } from "react";

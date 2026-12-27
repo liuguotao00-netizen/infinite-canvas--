@@ -1,24 +1,24 @@
-"use client";
-
 import { queryErrorMessage } from "@/shared/api/client";
 
 import { adminProTableOptions } from "@/features/admin/lib/protable-config";
-import { MinusCircleOutlined, PlusOutlined, QuestionCircleOutlined } from "@ant-design/icons";
+import { CircleHelp, CircleMinus, Plus } from "lucide-react";
 import { ProTable, type ProColumns } from "@ant-design/pro-components";
 import { Alert, App, Button, Drawer, Flex, Form, Input, InputNumber, Select, Space, Switch, Tag, Tooltip, Typography } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 
 import {
+    adminSettingsQueryKeys,
     createAdminUserGroup,
     deleteAdminUserGroup,
-    fetchAdminSettings,
+    listAdminChannels,
     fetchAdminUserGroups,
     saveAdminUserGroup,
     type AdminUserGroup,
     type AdminUserGroupBadgeStyle,
     type AdminUserGroupPayload,
 } from "@/features/admin";
+import { formatMicroCredits } from "@/shared/lib/credit-ledger";
 import { useUserStore } from "@/shared/stores/use-user-store";
 
 const MICRO = 1_000_000;
@@ -59,11 +59,6 @@ function toUnits(value: number | null | undefined, scale: number) {
 function formatRatioBasisPoints(value?: number) {
     const ratio = (value || BPS) / BPS;
     return ratio.toLocaleString("zh-CN", { maximumFractionDigits: 4 });
-}
-
-function formatCredits(microcredits?: number) {
-    if (!microcredits) return "";
-    return (microcredits / MICRO).toLocaleString("zh-CN", { maximumFractionDigits: 6 });
 }
 
 function emptyForm(): UserGroupFormValues {
@@ -112,7 +107,7 @@ function SectionTitle({ title, tip }: { title: string; tip: string }) {
                 {title}
             </Typography.Title>
             <Tooltip title={tip}>
-                <QuestionCircleOutlined style={{ color: "rgba(0,0,0,0.45)", cursor: "help" }} aria-label={`${title}说明`} />
+                <CircleHelp size={14} className="cursor-help text-zinc-400" aria-label={`${title}说明`} />
             </Tooltip>
         </Flex>
     );
@@ -154,14 +149,12 @@ export default function AdminUserGroupsPage() {
         queryKey: ["admin", "user-groups", token],
         queryFn: ({ signal }) => fetchAdminUserGroups(signal),
         enabled: Boolean(token),
-        retry: false,
     });
 
     const settingsQuery = useQuery({
-        queryKey: ["admin", "settings", "channel-options", token],
-        queryFn: ({ signal }) => fetchAdminSettings(signal),
+        queryKey: adminSettingsQueryKeys.channels(token),
+        queryFn: ({ signal }) => listAdminChannels(signal),
         enabled: Boolean(token),
-        retry: false,
     });
 
     useEffect(() => {
@@ -171,7 +164,7 @@ export default function AdminUserGroupsPage() {
 
     const items = groupsQuery.data?.groups || [];
     const loading = groupsQuery.isFetching;
-    const channels = (settingsQuery.data?.private.channels || [])
+    const channels = (settingsQuery.data?.channels || [])
         .filter((item) => item.id)
         .map((item) => ({ id: item.id, name: item.name || item.id }));
 
@@ -251,8 +244,8 @@ export default function AdminUserGroupsPage() {
             width: 180,
             render: (_, r) => (
                 <div style={{ fontSize: 12, lineHeight: 1.5 }}>
-                    <div>1 USD = {r.pointsPerUsdMicrocredits ? `${formatCredits(r.pointsPerUsdMicrocredits)} 算力` : "未配置"}</div>
-                    <div>1 CNY = {r.pointsPerCnyMicrocredits ? `${formatCredits(r.pointsPerCnyMicrocredits)} 算力` : "未配置"}</div>
+                    <div>1 USD = {r.pointsPerUsdMicrocredits ? `${formatMicroCredits(r.pointsPerUsdMicrocredits)} 算力` : "未配置"}</div>
+                    <div>1 CNY = {r.pointsPerCnyMicrocredits ? `${formatMicroCredits(r.pointsPerCnyMicrocredits)} 算力` : "未配置"}</div>
                 </div>
             ),
         },
@@ -295,7 +288,7 @@ export default function AdminUserGroupsPage() {
                 options={adminProTableOptions(() => void groupsQuery.refetch())}
                 pagination={false}
                 toolBarRender={() => [
-                    <Button key="add" type="primary" icon={<PlusOutlined />} onClick={() => setEditing({ badgeStyle: "none", allChannels: true, ratioBasisPoints: BPS })}>
+                    <Button key="add" type="primary" icon={<Plus size={14} />} onClick={() => setEditing({ badgeStyle: "none", allChannels: true, ratioBasisPoints: BPS })}>
                         新建用户组
                     </Button>,
                 ]}
@@ -340,7 +333,7 @@ export default function AdminUserGroupsPage() {
                         type="info"
                         showIcon
                         style={{ marginBottom: 16 }}
-                        message="实际扣费 = 模型售价 ×（USD/CNY 计价时乘以兑换比例）× 全局算力倍率 × 分组倍率 × 模型倍率。倍率 1 表示不打折，0.8 表示 8 折。"
+                        title="实际扣费 = 模型售价 ×（USD/CNY 计价时乘以兑换比例）× 全局算力倍率 × 分组倍率 × 模型倍率。倍率 1 表示不打折，0.8 表示 8 折。"
                     />
                     <Space.Compact block>
                         <Form.Item
@@ -397,10 +390,10 @@ export default function AdminUserGroupsPage() {
                                         <Form.Item name={[field.name, "pointsPerCny"]} style={{ marginBottom: 0, width: 130 }}>
                                             <InputNumber min={0} max={1_000_000} step={0.1} placeholder="1 CNY=" style={{ width: "100%" }} />
                                         </Form.Item>
-                                        <MinusCircleOutlined onClick={() => removeOverride(field.name)} style={{ marginTop: 8 }} />
+                                        <CircleMinus size={16} className="mt-2 cursor-pointer text-zinc-400 hover:text-red-500" onClick={() => removeOverride(field.name)} />
                                     </Space>
                                 ))}
-                                <Button type="dashed" size="small" icon={<PlusOutlined />} onClick={() => add({ modelKey: "", ratio: null, pointsPerUsd: null, pointsPerCny: null })}>
+                                <Button type="dashed" size="small" icon={<Plus size={14} />} onClick={() => add({ modelKey: "", ratio: null, pointsPerUsd: null, pointsPerCny: null })}>
                                     添加模型倍率
                                 </Button>
                             </div>

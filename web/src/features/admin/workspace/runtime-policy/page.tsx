@@ -1,13 +1,11 @@
-"use client";
-
 import { queryErrorMessage } from "@/shared/api/client";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { QuestionCircleOutlined, ReloadOutlined, SaveOutlined } from "@ant-design/icons";
+import { CircleHelp, RefreshCw, Save } from "lucide-react";
 import { App, Button, Card, Col, Flex, Form, InputNumber, Row, Space, Tooltip, Typography } from "antd";
 import { useEffect } from "react";
 
-import { emptySettings } from "@/features/admin/components/admin-settings/settings-constants";
+import { emptyRuntimePolicy } from "@/features/admin/components/admin-settings/settings-constants";
 import {
     fetchAdminRuntimePolicy,
     resetAdminRuntimePolicy,
@@ -31,6 +29,9 @@ const resourceFields: Field[] = [
     { name: ["resource", "apiCallLogCount"], label: "请求日志数量", extra: "单账号保留的上游请求日志数。", unit: "条", max: 999_999_999 },
     { name: ["resource", "recycleBinRetentionDays"], label: "回收站自动清理时间", extra: "0 表示不自动清理。", unit: "天", min: 0, max: 365 },
     { name: ["resource", "agentHistoryMB"], label: "每账号 Agent 历史容量", extra: "会话与快照上限。", unit: "MiB", max: 999_999 },
+    { name: ["resource", "agentHistoryGlobalMB"], label: "全局 Agent 历史容量", extra: "全站所有账号 Agent 会话与快照总容量上限。", unit: "MiB", max: 16_777_216 },
+    { name: ["resource", "agentStepMaxOutputTokens"], label: "Agent 单步输出上限", extra: "0 表示不限制；仅作用于 Agent 内部文本任务。", unit: "Token", min: 0, max: 1_000_000 },
+    { name: ["resource", "agentStepTimeoutSeconds"], label: "Agent 单步超时", extra: "0 表示不限制；超时后任务返回 step_timeout。", unit: "秒", min: 0, max: 3600 },
 ];
 
 const storageFields: Field[] = [
@@ -46,10 +47,17 @@ function FieldLabel({ title, extra }: { title: string; extra: string }) {
         <Flex align="center" gap={6}>
             <span>{title}</span>
             <Tooltip title={extra}>
-                <QuestionCircleOutlined className="cursor-help text-sm font-normal text-zinc-400" aria-label={`${title}说明`} />
+                <CircleHelp size={14} className="cursor-help font-normal text-zinc-400" aria-label={`${title}说明`} />
             </Tooltip>
         </Flex>
     );
+}
+
+/** 归一化比较保存前后的运行时策略，用于提示服务端按允许边界自动修正越界值。 */
+function stableRuntimePolicy(value: AdminRuntimePolicy) {
+    const sortRecord = (record: Record<string, number | undefined> | undefined) =>
+        Object.fromEntries(Object.entries(record || {}).sort(([left], [right]) => left.localeCompare(right)));
+    return JSON.stringify({ resource: sortRecord(value.resource), storage: sortRecord(value.storage) });
 }
 
 export default function AdminRuntimePolicyPage() {
@@ -62,7 +70,6 @@ export default function AdminRuntimePolicyPage() {
         queryKey: ["admin", "runtime-policy", token],
         queryFn: ({ signal }) => fetchAdminRuntimePolicy(signal),
         enabled: Boolean(token),
-        retry: false,
     });
 
     useEffect(() => {
@@ -78,12 +85,16 @@ export default function AdminRuntimePolicyPage() {
 
     const saveMutation = useMutation({
         mutationFn: (body: AdminRuntimePolicy) => saveAdminRuntimePolicy(body),
-        onSuccess: (saved) => {
+        onSuccess: (saved, submitted) => {
             form.setFieldsValue(saved);
             queryClient.setQueryData(["admin", "runtime-policy", token], saved);
-            message.success("运行时配额已保存");
+            if (stableRuntimePolicy(saved) !== stableRuntimePolicy(submitted)) {
+                message.warning("部分参数超出允许范围或缺失，已按服务端边界自动修正并保存");
+            } else {
+                message.success("运行时配额已保存");
+            }
         },
-        onError: (error) => message.error(error instanceof Error ? error.message : "保存失败"),
+        onError: (error) => message.error(queryErrorMessage(error, "保存失败") || "保存失败"),
     });
     const resetMutation = useMutation({
         mutationFn: () => resetAdminRuntimePolicy(),
@@ -92,7 +103,7 @@ export default function AdminRuntimePolicyPage() {
             queryClient.setQueryData(["admin", "runtime-policy", token], saved);
             message.success("已恢复默认配额");
         },
-        onError: (error) => message.error(error instanceof Error ? error.message : "重置失败"),
+        onError: (error) => message.error(queryErrorMessage(error, "重置失败") || "重置失败"),
     });
     const saving = saveMutation.isPending || resetMutation.isPending;
 
@@ -120,17 +131,17 @@ export default function AdminRuntimePolicyPage() {
                     </div>
                     <Space wrap>
                         <Tooltip title="刷新">
-                            <Button icon={<ReloadOutlined />} loading={loading} onClick={() => void query.refetch()} aria-label="刷新" />
+                            <Button icon={<RefreshCw size={14} />} loading={loading} onClick={() => void query.refetch()} aria-label="刷新" />
                         </Tooltip>
                         <Button onClick={() => reset()} loading={saving}>
                             恢复默认
                         </Button>
-                        <Button type="primary" icon={<SaveOutlined />} loading={saving} onClick={() => save()}>
+                        <Button type="primary" icon={<Save size={14} />} loading={saving} onClick={() => save()}>
                             保存
                         </Button>
                     </Space>
                 </Flex>
-                <Form form={form} layout="vertical" initialValues={emptySettings.private.runtime} component="div">
+                <Form form={form} layout="vertical" initialValues={emptyRuntimePolicy} component="div">
                     <Card variant="borderless" title="资源配额" loading={loading}>
                         <Row gutter={16}>
                             {resourceFields.map((field) => (

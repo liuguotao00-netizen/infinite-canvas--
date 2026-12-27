@@ -1,8 +1,5 @@
-"use client";
-
 import { AlertTriangle, FileText, RefreshCw, ShieldCheck, UserPlus, UsersRound } from "lucide-react";
 import { Button, Input, Switch } from "antd";
-import type { AdminSettings } from "@/features/admin";
 
 /** 系统设置展示子块：状态徽标、命令栏、注册开关与协议链接，状态与保存回调均由页面注入。 */
 export function StatusBadge({ label, tone = "neutral" }: { label: string; tone?: "neutral" | "success" | "info" }) {
@@ -108,7 +105,6 @@ export function AllowRegisterSection({
 }
 
 export function LegalLinksSection({
-    settings,
     termsUrl,
     privacyUrl,
     disabled,
@@ -117,7 +113,6 @@ export function LegalLinksSection({
     onTermsBlur,
     onPrivacyBlur,
 }: {
-    settings: AdminSettings;
     termsUrl: string;
     privacyUrl: string;
     disabled: boolean;

@@ -20,6 +20,7 @@ export function storageConnectionFingerprint(provider: AdminStorageProvider) {
         accessKeyId: provider.accessKeyId?.trim() || "",
         secretAccessKey: provider.secretAccessKey?.trim() || "",
         sessionToken: provider.sessionToken?.trim() || "",
+        clearSessionToken: provider.clearSessionToken === true,
         pathPrefix: provider.pathPrefix?.trim() || "",
     });
 }

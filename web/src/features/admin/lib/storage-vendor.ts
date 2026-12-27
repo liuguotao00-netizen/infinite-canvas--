@@ -13,10 +13,10 @@ type StorageVendorOption = {
 
 export const STORAGE_VENDOR_OPTIONS: StorageVendorOption[] = [
     { id: "local", label: "服务器本地", short: "本地磁盘", description: "新增资源写入当前部署的数据目录，通过站点根地址由后端代理读取。" },
-    { id: "volcengine", label: "火山引擎 TOS", short: "对象存储", description: "S3 兼容 Endpoint，Region 如 cn-beijing。" },
+    { id: "volcengine", label: "火山引擎 TOS", short: "对象存储", description: "使用官方 TOS Endpoint，Region 如 cn-beijing。" },
     { id: "aliyun", label: "阿里云 OSS", short: "对象存储", description: "填写 Bucket 与 Endpoint（如 oss-cn-hangzhou.aliyuncs.com）。" },
     { id: "tencent", label: "腾讯云 COS", short: "对象存储", description: "可由 Region 生成 Endpoint（cos.<region>.myqcloud.com）。" },
-    { id: "qiniu", label: "七牛云 Kodo", short: "对象存储", description: "使用 Kodo S3 兼容接入 Endpoint 与密钥。" },
+    { id: "qiniu", label: "七牛云 Kodo", short: "对象存储", description: "使用七牛云 S3 兼容 Endpoint（如 https://s3.cn-east-1.qiniucs.com）与 AK/SK。" },
     { id: "s3", label: "S3 兼容存储", short: "对象存储", description: "AWS S3、Cloudflare R2、MinIO 等自定义 S3 Endpoint。" },
 ];
 
@@ -27,7 +27,7 @@ export function storageVendorLabel(vendor: StorageVendor) {
 function vendorPreset(vendor: Exclude<StorageVendor, "local">): Partial<AdminStorageProvider> {
     switch (vendor) {
         case "volcengine":
-            return { type: "s3", vendor, name: "火山引擎 TOS", region: "cn-beijing", endpoint: "https://tos-s3-cn-beijing.volces.com", bucketInHost: false, pathPrefix: BRAND_SLUG };
+            return { type: "s3", vendor, name: "火山引擎 TOS", region: "cn-beijing", endpoint: "https://tos-cn-beijing.volces.com", bucketInHost: false, pathPrefix: BRAND_SLUG };
         case "aliyun":
             return { type: "s3", vendor, name: "阿里云 OSS", region: "oss-cn-hangzhou", endpoint: "https://oss-cn-hangzhou.aliyuncs.com", bucketInHost: true, pathPrefix: BRAND_SLUG };
         case "tencent":

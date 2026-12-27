@@ -1,13 +1,12 @@
-"use client";
-
 import { adminProTableOptions } from "@/features/admin/lib/protable-config";
-import { PlusOutlined } from "@ant-design/icons";
+import { Plus } from "lucide-react";
 import { ProTable, type ProColumns } from "@ant-design/pro-components";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Alert, App, Button, DatePicker, Drawer, Form, Input, InputNumber, Select, Space, Switch, Tag } from "antd";
 import dayjs, { type Dayjs } from "dayjs";
 import { useEffect, useState } from "react";
 
+import { formatCurrencyFen } from "@/shared/lib/currency";
 import { formatStorageBytes } from "@/shared/lib/storage-format";
 import { isAbortError } from "@/shared/api/client";
 import {
@@ -20,7 +19,6 @@ import {
     type TopupProductKind,
     type TopupSaleStrategy,
 } from "@/features/admin";
-import { formatYuan } from "@/features/account";
 import { useUserStore } from "@/shared/stores/use-user-store";
 
 const GIB = 1 << 30;
@@ -97,14 +95,12 @@ export function TopupProductsPanel({ kind }: { kind: "credits" | "storage" }) {
         queryKey: ["admin", "topup-products", token, kind],
         queryFn: ({ signal }) => fetchAdminTopupProducts(kind, signal),
         enabled: Boolean(token),
-        retry: false,
     });
 
     const membershipSalesQuery = useQuery({
         queryKey: ["admin", "membership-sales", token],
         queryFn: ({ signal }) => fetchMembershipSales(signal),
         enabled: Boolean(token && kind === "storage"),
-        retry: false,
     });
 
     useEffect(() => {
@@ -212,7 +208,7 @@ export function TopupProductsPanel({ kind }: { kind: "credits" | "storage" }) {
 
     const columns: ProColumns<AdminTopupProduct>[] = [
         { title: "商品", dataIndex: "name", render: (_, r) => <div><div>{r.name}</div><div style={{ fontSize: 12, color: "#999" }}>{r.description}</div></div> },
-        { title: "售价", width: 120, render: (_, r) => formatYuan(r.amountFen) },
+        { title: "售价", width: 120, render: (_, r) => formatCurrencyFen(r.amountFen, r.currency) },
         {
             title: "权益",
             width: 160,
@@ -272,7 +268,7 @@ export function TopupProductsPanel({ kind }: { kind: "credits" | "storage" }) {
                         />
                         开放存储扩容销售
                     </div>
-                    <Alert type="info" showIcon message="关闭后用户充值页不显示存储分段，已创建的订单和已购容量继续履约。" />
+                    <Alert type="info" showIcon title="关闭后用户充值页不显示存储分段，已创建的订单和已购容量继续履约。" />
                 </div>
             ) : null}
             <ProTable<AdminTopupProduct>
@@ -285,7 +281,7 @@ export function TopupProductsPanel({ kind }: { kind: "credits" | "storage" }) {
                 cardProps={{ variant: "borderless" }}
                 pagination={false}
                 toolBarRender={() => [
-                    <Button key="add" type="primary" icon={<PlusOutlined />} onClick={() => open()}>
+                    <Button key="add" type="primary" icon={<Plus size={14} />} onClick={() => open()}>
                         新建商品
                     </Button>,
                 ]}

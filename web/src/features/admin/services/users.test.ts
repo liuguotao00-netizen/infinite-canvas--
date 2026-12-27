@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { toAdminUserUpdateInput } from "./users";
+import { adminPoolAvailableCredits, toAdminUserUpdateInput } from "./users";
 
 describe("toAdminUserUpdateInput 白名单映射", () => {
     it("只保留 strict DTO 可写字段，丢弃 credits/allowCustomChannel/时间戳等", () => {
@@ -35,5 +35,22 @@ describe("toAdminUserUpdateInput 白名单映射", () => {
     it("新增用户不携带空 id/空密码，缺省分组为 default", () => {
         const payload = toAdminUserUpdateInput({ id: "", username: "new-user", role: "user", status: "active", userGroup: "", password: "" });
         expect(payload).toEqual({ username: "new-user", role: "user", status: "active", userGroup: "default" });
+    });
+
+    it("adminPoolAvailableCredits 仅读取算力账户投影，不回退旧 user.credits", () => {
+        const legacyOnly = { credits: 88 } as unknown as Parameters<typeof adminPoolAvailableCredits>[0];
+        expect(adminPoolAvailableCredits(legacyOnly, "general")).toBeUndefined();
+        expect(
+            adminPoolAvailableCredits(
+                { creditAccount: { availableMicrocredits: 2_500_000, imageAvailableMicrocredits: 1_000_000 } },
+                "general",
+            ),
+        ).toBe(2.5);
+        expect(
+            adminPoolAvailableCredits(
+                { creditAccount: { availableMicrocredits: 2_500_000, imageAvailableMicrocredits: 1_000_000 } },
+                "image",
+            ),
+        ).toBe(1);
     });
 });

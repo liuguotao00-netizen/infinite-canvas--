@@ -1,5 +1,3 @@
-"use client";
-
 import { Button, Input, Popover } from "antd";
 import { Search, SmilePlus } from "lucide-react";
 import { useMemo, useState } from "react";

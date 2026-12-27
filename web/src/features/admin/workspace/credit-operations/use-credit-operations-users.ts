@@ -1,5 +1,3 @@
-"use client";
-
 import { queryErrorMessage } from "@/shared/api/client";
 
 import { App } from "antd";
@@ -27,7 +25,6 @@ export function useCreditOperationsUsers(input: { token: string; active: boolean
         queryKey: ["admin", "users", "credit-operations-search", token, debouncedKeyword],
         queryFn: ({ signal }) => fetchAdminUsers({ keyword: debouncedKeyword, page: 1, pageSize: 20 }, signal),
         enabled: active && Boolean(token),
-        retry: false,
     });
 
     useEffect(() => {

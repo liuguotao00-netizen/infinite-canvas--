@@ -1,4 +1,4 @@
-import type { AdminChannelModelBindableProtocol } from "@/shared/api/channel-models";
+import type { AdminChannelModelBindableProtocol } from "@/features/admin/services/channel-models";
 
 export function bindableProtocolSupportsCapability(item: AdminChannelModelBindableProtocol, capability: string) {
     const cap = capability.trim();

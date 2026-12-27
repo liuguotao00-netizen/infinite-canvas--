@@ -1,5 +1,3 @@
-"use client";
-
 import { Alert, App, Checkbox, Input, Modal, Select } from "antd";
 import { useQuery } from "@tanstack/react-query";
 import { useRef, useState, type ReactNode } from "react";
@@ -10,7 +8,7 @@ import {
     updateAdminAllChannelModels,
     type AdminChannelModelBindableProtocol,
     type AdminChannelModelListItem,
-} from "@/shared/api/channel-models";
+} from "@/features/admin/services/channel-models";
 import { useUserStore } from "@/shared/stores/use-user-store";
 
 import { ChannelModelBatchConfig, type BatchGroupSelection } from "./channel-model-batch-config";
@@ -69,7 +67,6 @@ export function ChannelModelBatchEditDialog({
         queryKey: ["admin", "capability-templates", token, "all"],
         queryFn: ({ signal }) => listAdminCapabilityTemplates(undefined, signal),
         enabled: Boolean(token),
-        retry: false,
     });
     const capabilityTemplates: AdminCapabilityTemplate[] = templatesQuery.data?.templates || [];
     const capabilityError = templatesQuery.isError ? queryErrorMessage(templatesQuery.error, "无法读取能力模板") : "";

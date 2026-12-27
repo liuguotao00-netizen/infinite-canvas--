@@ -1,6 +1,4 @@
-"use client";
-
-import { CloudUploadOutlined, CopyOutlined, ReloadOutlined, SearchOutlined } from "@ant-design/icons";
+import { CloudUpload, Copy, RefreshCw, Search } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { App, Button, Card, Input, Select, Space, Switch, Table, Tag, Tooltip, Typography, Upload } from "antd";
 import type { ColumnsType } from "antd/es/table";
@@ -24,6 +22,7 @@ const kindOptions = [
     { value: "application", label: "应用" },
     { value: "protocol", label: "协议" },
     { value: "payment", label: "支付" },
+    { value: "sms", label: "短信" },
     { value: "uploaded", label: "仅上传包" },
 ];
 
@@ -31,6 +30,7 @@ function kindLabel(kind: string) {
     if (kind === "application") return "应用";
     if (kind === "protocol") return "协议";
     if (kind === "payment") return "支付";
+    if (kind === "sms") return "短信";
     return kind || "-";
 }
 
@@ -148,7 +148,7 @@ export default function AdminPluginsPage() {
                                 type="text"
                                 size="small"
                                 className="!h-6 !w-6 shrink-0 !p-0"
-                                icon={<CopyOutlined className="text-xs text-[var(--ant-color-text-secondary)]" />}
+                                icon={<Copy size={12} className="text-[var(--ant-color-text-secondary)]" />}
                                 aria-label={`复制 ${id}`}
                                 onClick={(event) => {
                                     event.stopPropagation();
@@ -263,7 +263,7 @@ export default function AdminPluginsPage() {
                 </div>
                 <Space wrap>
                     <Tooltip title="刷新">
-                        <Button icon={<ReloadOutlined />} onClick={reload} loading={query.isFetching} aria-label="刷新" />
+                        <Button icon={<RefreshCw size={14} />} onClick={reload} loading={query.isFetching} aria-label="刷新" />
                     </Tooltip>
                     <Upload
                         accept=".zip,.yingce-plugin"
@@ -273,7 +273,7 @@ export default function AdminPluginsPage() {
                             return false;
                         }}
                     >
-                        <Button type="primary" icon={<CloudUploadOutlined />} loading={uploading}>
+                        <Button type="primary" icon={<CloudUpload size={14} />} loading={uploading}>
                             上传插件包
                         </Button>
                     </Upload>
@@ -282,7 +282,7 @@ export default function AdminPluginsPage() {
 
             <Card variant="borderless">
                 <Space wrap className="mb-3 w-full">
-                    <Input.Search allowClear enterButton={<SearchOutlined />} placeholder="搜索名称、ID、作者" style={{ width: 300 }} value={keyword} onChange={(e) => setKeyword(e.target.value)} />
+                    <Input.Search allowClear enterButton={<Search size={14} />} placeholder="搜索名称、ID、作者" style={{ width: 300 }} value={keyword} onChange={(e) => setKeyword(e.target.value)} />
                     <Select style={{ width: 160 }} options={kindOptions} value={kind} onChange={setKind} />
                     <Typography.Text type="secondary">共 {filtered.length} 项</Typography.Text>
                 </Space>

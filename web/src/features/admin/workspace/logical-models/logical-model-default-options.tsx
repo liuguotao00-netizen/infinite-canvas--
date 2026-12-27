@@ -1,14 +1,12 @@
-"use client";
-
 import { Input, InputNumber, Select, Typography } from "antd";
 
 import type { CapabilitySpec } from "@/shared/api/logical-models";
 
 const OPTION_LABELS: Record<string, Record<string, string>> = {
     image: { size: "尺寸", quality: "质量", imageResolution: "分辨率", count: "张数", transparentBackground: "透明背景" },
-    video: { size: "画幅", videoSeconds: "时长（秒）", vquality: "分辨率", videoGenerateAudio: "生成音频", videoWatermark: "水印" },
+    video: { size: "画幅", videoSeconds: "时长（秒）", vquality: "分辨率", videoGenerateAudio: "生成音频", videoWatermark: "水印", fpsBand: "帧率档位" },
     audio: { audioVoice: "音色", audioFormat: "格式", audioSpeed: "语速" },
-    text: {},
+    text: { thinkingLevel: "思维模式" },
 };
 
 type Props = {

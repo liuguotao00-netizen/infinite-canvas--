@@ -1,12 +1,10 @@
-"use client";
-
 import { App, Button, Flex, Input, Modal, Select, Space, Typography } from "antd";
 import { Form, type FormInstance } from "antd";
 import { useEffect, useState } from "react";
 
 import { useUserStore } from "@/shared/stores/use-user-store";
 
-import type { EditorForm } from "@/shared/types/admin-model-editor";
+import type { EditorForm } from "@/features/admin/types/admin-model-editor";
 import {
     applyPricingTemplate,
     deletePricingTemplate,

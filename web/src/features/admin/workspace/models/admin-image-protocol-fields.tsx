@@ -1,15 +1,13 @@
-"use client";
-
 import { Segmented, Select, Typography } from "antd";
 
-import type { AdminImageCapabilityConfig, ImageResponseFormat } from "@/shared/lib/admin-image-capability";
-import { imageCapabilityFromRecord, mergeImageCapabilityIntoRecord } from "@/shared/lib/admin-image-capability-bridge";
+import type { ImageCapabilityConfig, ImageResponseFormat } from "@/shared/types/image-capability";
+import { imageCapabilityFromRecord, mergeImageCapabilityIntoRecord } from "@/shared/lib/image-capability-bridge";
 import { imageSizeConfigWithPresets, imageSizePresets } from "@/shared/lib/image-size-presets";
 
 import { AdminImageSizePresetsEditor } from "@/features/admin/components/admin/admin-image-size-presets-editor";
 import "@/features/admin/components/admin/admin-image-size.css";
 import { BooleanField, NumberField, ParameterField, ReferenceCard } from "./capability-field-chrome";
-import { emptyAdminImageCapability } from "@/shared/lib/admin-image-capability-defaults";
+import { emptyAdminImageCapability } from "@/shared/lib/image-capability-defaults";
 
 function uniqueStrings(values: unknown) {
     if (!Array.isArray(values)) return [] as string[];
@@ -29,9 +27,9 @@ function QualityValueEditor({
     disabled,
     onChange,
 }: {
-    profile: AdminImageCapabilityConfig;
+    profile: ImageCapabilityConfig;
     disabled?: boolean;
-    onChange: (quality: AdminImageCapabilityConfig["quality"]) => void;
+    onChange: (quality: ImageCapabilityConfig["quality"]) => void;
 }) {
     if (!profile.quality.supported) return null;
     const values = profile.quality.values;
@@ -82,9 +80,9 @@ function ResponseFormatEditor({
     disabled,
     onChange,
 }: {
-    value: AdminImageCapabilityConfig["responseFormat"];
+    value: ImageCapabilityConfig["responseFormat"];
     disabled?: boolean;
-    onChange: (next: AdminImageCapabilityConfig["responseFormat"]) => void;
+    onChange: (next: ImageCapabilityConfig["responseFormat"]) => void;
 }) {
     if (!value.supported) return null;
     return (
@@ -120,13 +118,13 @@ export function AdminImageProtocolPanel({
 }) {
     const profile = imageCapabilityFromRecord(config) ?? emptyAdminImageCapability();
 
-    const applyImage = (image: AdminImageCapabilityConfig) => {
+    const applyImage = (image: ImageCapabilityConfig) => {
         onPatchRoot(mergeImageCapabilityIntoRecord(config, image));
     };
 
-    const update = (patch: Partial<AdminImageCapabilityConfig>) => applyImage({ ...profile, ...patch });
-    const updateSize = (patch: Partial<AdminImageCapabilityConfig["size"]>) => update({ size: { ...profile.size, ...patch } });
-    const updateQuality = (patch: Partial<AdminImageCapabilityConfig["quality"]>) => update({ quality: { ...profile.quality, ...patch } });
+    const update = (patch: Partial<ImageCapabilityConfig>) => applyImage({ ...profile, ...patch });
+    const updateSize = (patch: Partial<ImageCapabilityConfig["size"]>) => update({ size: { ...profile.size, ...patch } });
+    const updateQuality = (patch: Partial<ImageCapabilityConfig["quality"]>) => update({ quality: { ...profile.quality, ...patch } });
 
     return (
         <div className="admin-capability-protocol-editor admin-image-protocol-editor">
@@ -147,7 +145,7 @@ export function AdminImageProtocolPanel({
                                 { label: "aspect_ratio", value: "aspect_ratio" },
                             ]}
                             onChange={(value) => {
-                                const parameter = value as AdminImageCapabilityConfig["size"]["parameter"];
+                                const parameter = value as ImageCapabilityConfig["size"]["parameter"];
                                 if (parameter === "none") {
                                     updateSize({ parameter, values: [], presets: undefined, default: "auto", allowCustom: false });
                                     return;

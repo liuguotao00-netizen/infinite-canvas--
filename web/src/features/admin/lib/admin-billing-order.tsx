@@ -1,5 +1,6 @@
 import { Typography } from "antd";
 
+import type { AdminBillingOrderReview } from "@/features/admin/services/finance";
 import { formatAdminCredits, microToCredits, type AdminBillingOrder } from "@/features/admin/services";
 
 export function billingOrderUserLabel(order: AdminBillingOrder) {
@@ -70,7 +71,7 @@ function TokenUsageDetail({ order }: { order: AdminBillingOrder }) {
     return <div className="text-zinc-500">{detail}</div>;
 }
 
-export function renderBillingReviewReason(order: AdminBillingOrder) {
-    const text = order.error || order.note;
+export function renderBillingReviewReason(order: AdminBillingOrderReview) {
+    const text = order.reviewReason || order.error || order.note;
     return text ? <Typography.Text ellipsis>{text}</Typography.Text> : <Typography.Text type="secondary">费用状态不明确</Typography.Text>;
 }

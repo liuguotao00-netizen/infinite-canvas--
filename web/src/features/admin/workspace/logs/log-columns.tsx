@@ -1,23 +1,26 @@
 import { useEffect, useState } from "react";
 import { App, Button, Tag, Tooltip } from "antd";
 import type { ColumnsType } from "antd/es/table";
+import { saveAs } from "file-saver";
 import { Clock3, Download, ImageOff, Music2, Play, ZoomIn } from "lucide-react";
 
 import type { ApiCallLog } from "@/features/admin";
-import { ADMIN_CREDIT_SCALE } from "@/features/admin";
 import { adminApiLogMediaURL } from "@/features/admin";
 import { formatLatency, formatLocaleTime } from "@/features/admin/lib/format";
 import { apiDownloadBlob } from "@/shared/api/client";
 import { withResourceProxy } from "@/shared/api/resources";
+import { formatMicroCredits } from "@/shared/lib/credit-ledger";
+import { openExternalUrl } from "@/shared/lib/safe-url";
 import { capabilityText, logBillingLabel, logStatus, requestKindText, videoRecoveryAvailable, type LogView } from "./log-view";
 
 export type LogColumn = ColumnsType<ApiCallLog>[number] & { width?: number };
 
 const missing = <span className="text-zinc-400 dark:text-zinc-500">—</span>;
 
-function formatCredits(micro?: number | null) {
-    if (micro == null) return "-";
-    return (micro / ADMIN_CREDIT_SCALE).toFixed(2);
+const FIXED_CREDIT_FORMAT_OPTIONS = { minimumFractionDigits: 2, useGrouping: false } as const;
+
+function formatLogMicrocredits(micro?: number | null) {
+    return micro == null ? "-" : formatMicroCredits(micro, 2, FIXED_CREDIT_FORMAT_OPTIONS);
 }
 
 function logCostMicrocredits(log: ApiCallLog): number | null {
@@ -90,16 +93,11 @@ function MediaResult({ log, onPreview, showDownload }: { log: ApiCallLog; onPrev
     const download = async () => {
         try {
             if (!source.startsWith("/api/")) {
-                window.open(source, "_blank", "noreferrer");
+                if (!openExternalUrl(source)) message.error("不支持打开该外部链接");
                 return;
             }
             const blob = await apiDownloadBlob(withResourceProxy(`${source}?download=1`));
-            const href = URL.createObjectURL(blob);
-            const anchor = document.createElement("a");
-            anchor.href = href;
-            anchor.download = `${log.model || "media"}-${log.id}`;
-            anchor.click();
-            URL.revokeObjectURL(href);
+            saveAs(blob, `${log.model || "media"}-${log.id}`);
         } catch (error) {
             message.error(error instanceof Error ? error.message : "下载失败");
         }
@@ -209,8 +207,8 @@ const baseColumns = (onDetail: (log: ApiCallLog) => void): LogColumn[] => [
 ];
 
 const billingColumns: LogColumn[] = [
-    { key: "reserved", title: "预授权", align: "right", width: 96, render: (_, log) => (log.billingAvailable ? formatCredits(log.billingReservedMicrocredits) : missing) },
-    { key: "settled", title: "实收", align: "right", width: 96, render: (_, log) => (log.billingAvailable && log.billingSettledMicrocredits != null ? formatCredits(log.billingSettledMicrocredits) : missing) },
+    { key: "reserved", title: "预授权", align: "right", width: 96, render: (_, log) => (log.billingAvailable ? formatLogMicrocredits(log.billingReservedMicrocredits) : missing) },
+    { key: "settled", title: "实收", align: "right", width: 96, render: (_, log) => (log.billingAvailable && log.billingSettledMicrocredits != null ? formatLogMicrocredits(log.billingSettledMicrocredits) : missing) },
     {
         key: "cost",
         title: "成本/扣点",
@@ -218,7 +216,7 @@ const billingColumns: LogColumn[] = [
         width: 100,
         render: (_, log) => {
             const cost = logCostMicrocredits(log);
-            return cost == null ? missing : formatCredits(cost);
+            return cost == null ? missing : formatLogMicrocredits(cost);
         },
     },
     {

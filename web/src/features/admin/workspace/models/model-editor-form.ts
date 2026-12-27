@@ -1,7 +1,7 @@
 import { ADMIN_CREDIT_SCALE } from "@/features/admin";
-import type { AdminChannelModelDetail, AdminChannelModelPriceTier } from "@/shared/api/channel-models";
+import type { AdminChannelModelDetail, AdminChannelModelPriceTier } from "@/features/admin/services/channel-models";
 
-import type { EditorForm, ImageOutputTierForm, TierForm, TokenRuleForm } from "@/shared/types/admin-model-editor";
+import type { EditorForm, ImageOutputTierForm, TierForm, TokenRuleForm } from "@/features/admin/types/admin-model-editor";
 
 const defaultImageOutputTier = (): ImageOutputTierForm => ({ maxPixels: 1024 * 1024, unitPrice: 0 });
 

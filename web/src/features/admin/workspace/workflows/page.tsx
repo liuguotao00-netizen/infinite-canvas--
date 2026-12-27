@@ -1,6 +1,4 @@
-"use client";
-
-import { CheckOutlined, CloseOutlined, DeleteOutlined, EditOutlined, PlusOutlined } from "@ant-design/icons";
+import { Check, Pencil, Plus, Trash2, X } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { App, Button, Card, Flex, Input, Segmented, Space, Table, Tag } from "antd";
 import { useMemo, useState } from "react";
@@ -136,7 +134,7 @@ export default function AdminWorkflowsPage() {
                         ]}
                     />
                     {tab === "official" ? (
-                        <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
+                        <Button type="primary" icon={<Plus size={14} />} onClick={openCreate}>
                             新建官方工作流
                         </Button>
                     ) : null}
@@ -184,7 +182,7 @@ export default function AdminWorkflowsPage() {
                                         <Button
                                             type="primary"
                                             size="small"
-                                            icon={<CheckOutlined />}
+                                            icon={<Check size={14} />}
                                             onClick={() => reviewMutation.mutate({ id: row.id, action: "approve" })}
                                         >
                                             通过
@@ -192,7 +190,7 @@ export default function AdminWorkflowsPage() {
                                         <Button
                                             size="small"
                                             danger
-                                            icon={<CloseOutlined />}
+                                            icon={<X size={14} />}
                                             onClick={() => {
                                                 let note = "";
                                                 modal.confirm({
@@ -207,13 +205,13 @@ export default function AdminWorkflowsPage() {
                                     </Space>
                                 ) : (
                                     <Space>
-                                        <Button size="small" icon={<EditOutlined />} onClick={() => openEdit(row)}>
+                                        <Button size="small" icon={<Pencil size={14} />} onClick={() => openEdit(row)}>
                                             编辑
                                         </Button>
                                         <Button
                                             size="small"
                                             danger
-                                            icon={<DeleteOutlined />}
+                                            icon={<Trash2 size={14} />}
                                             onClick={() =>
                                                 modal.confirm({
                                                     title: "删除工作流",

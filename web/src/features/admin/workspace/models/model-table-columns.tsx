@@ -1,9 +1,7 @@
-"use client";
-
-import { EditOutlined } from "@ant-design/icons";
+import { Pencil } from "lucide-react";
 import type { ProColumns } from "@ant-design/pro-components";
 import { Button, Switch, Tag } from "antd";
-import type { AdminChannelModelHealth, AdminChannelModelListItem } from "@/shared/api/channel-models";
+import type { AdminChannelModelHealth, AdminChannelModelListItem } from "@/features/admin/services/channel-models";
 import { capabilityOptions, formatRate, healthKey } from "./model-page-utils";
 import { ChannelModelIdentity } from "./channel-model-identity";
 
@@ -59,7 +57,7 @@ export function buildChannelModelColumns(input: {
             width: 100,
             valueType: "option",
             render: (_, row) => [
-                <Button key="edit" type="link" icon={<EditOutlined />} onClick={() => onEdit(row)}>
+                <Button key="edit" type="link" icon={<Pencil size={14} />} onClick={() => onEdit(row)}>
                     编辑
                 </Button>,
             ],

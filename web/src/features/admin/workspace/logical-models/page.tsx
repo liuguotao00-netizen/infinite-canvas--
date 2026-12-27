@@ -1,13 +1,12 @@
-"use client";
-
 import { queryErrorMessage } from "@/shared/api/client";
 
-import { PlusOutlined } from "@ant-design/icons";
+import { Plus } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { App, Button, Card, Popconfirm, Table, Tag, Typography } from "antd";
 import { useEffect, useState } from "react";
 
 import { LogicalModelEditorModal } from "@/features/admin/workspace/logical-models/logical-model-editor-modal";
+import { logicalModelPriceSummary } from "@/features/admin/workspace/logical-models/logical-model-pricing";
 import { deleteAdminLogicalModel, listAdminLogicalModels, type AdminLogicalModel } from "@/shared/api/logical-models";
 import { useConfigStore } from "@/shared/stores/use-config-store";
 import { useUserStore } from "@/shared/stores/use-user-store";
@@ -24,7 +23,6 @@ export default function AdminLogicalModelsPage() {
         queryKey: ["admin", "logical-models", token],
         queryFn: ({ signal }) => listAdminLogicalModels(signal),
         enabled: Boolean(token),
-        retry: false,
     });
 
     useEffect(() => {
@@ -58,7 +56,7 @@ export default function AdminLogicalModelsPage() {
             extra={
                 <Button
                     type="primary"
-                    icon={<PlusOutlined />}
+                    icon={<Plus size={14} />}
                     onClick={() => {
                         setEditing(undefined);
                         setEditorOpen(true);
@@ -80,6 +78,10 @@ export default function AdminLogicalModelsPage() {
                     { title: "名称", dataIndex: "name", render: (_, row) => row.name || row.code },
                     { title: "代码", dataIndex: "code", width: 160 },
                     { title: "能力", dataIndex: "capability", width: 88 },
+                    {
+                        title: "定价",
+                        render: (_, row) => <Typography.Text className="text-xs">{logicalModelPriceSummary(row)}</Typography.Text>,
+                    },
                     {
                         title: "状态",
                         width: 96,

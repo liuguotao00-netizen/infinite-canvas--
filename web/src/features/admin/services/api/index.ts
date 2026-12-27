@@ -15,7 +15,7 @@
 
 
 
-export { listAdminAllChannelModels } from "@/shared/api/channel-models";
+export { listAdminAllChannelModels } from "@/features/admin/services/channel-models";
 
 
 

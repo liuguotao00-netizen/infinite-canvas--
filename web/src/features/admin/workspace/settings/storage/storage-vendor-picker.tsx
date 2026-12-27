@@ -1,6 +1,4 @@
-"use client";
-
-import { CheckOutlined, CloudOutlined, DatabaseOutlined } from "@ant-design/icons";
+import { Check, Cloud, Database } from "lucide-react";
 import { Card, Typography } from "antd";
 import clsx from "clsx";
 import type { KeyboardEvent } from "react";
@@ -41,13 +39,13 @@ export function StorageVendorPicker({ activeVendor, configuredVendor, onSelectVe
                             onKeyDown={(event) => handleKeyDown(item.id, event)}
                         >
                             <div className="flex w-full items-center gap-2">
-                                {item.id === "local" ? <DatabaseOutlined className="text-lg" /> : <CloudOutlined className="text-lg" />}
+                                {item.id === "local" ? <Database size={18} /> : <Cloud size={18} />}
                                 <span className="font-medium text-zinc-900 dark:text-zinc-100">{item.label}</span>
                                 <span className="ml-auto inline-flex items-center gap-2">
                                     {configured ? <span className="text-xs font-medium text-emerald-600 dark:text-emerald-400">当前配置</span> : null}
                                     {selected ? (
                                         <span className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 dark:text-blue-400">
-                                            <CheckOutlined />
+                                            <Check size={14} />
                                             已选择
                                         </span>
                                     ) : configured ? null : (

@@ -1,5 +1,3 @@
-"use client";
-
 import { queryErrorMessage } from "@/shared/api/client";
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -22,7 +20,6 @@ export default function AdminHomeBannersPage() {
         queryFn: ({ signal }) => fetchAdminSiteSetting(signal),
         select: normalizeSite,
         enabled: Boolean(token),
-        retry: false,
     });
 
     useEffect(() => {

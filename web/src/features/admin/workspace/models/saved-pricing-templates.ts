@@ -1,7 +1,8 @@
+import { safeLocalStorage } from "@/shared/lib/safe-storage";
 import { getActiveUserScope } from "@/shared/lib/user-scope";
 import { useUserStore } from "@/shared/stores/use-user-store";
 
-import type { EditorForm, TierForm } from "@/shared/types/admin-model-editor";
+import type { EditorForm, TierForm } from "@/features/admin/types/admin-model-editor";
 
 type PricingSnapshot = Pick<EditorForm, "priceCurrency" | "referenceVideoBilling" | "billingMode" | "tiers">;
 
@@ -49,7 +50,7 @@ function assertPricingTemplateScope(scope: string) {
 }
 
 export function readPricingTemplates(scope: string): SavedPricingTemplate[] {
-    const raw = typeof window !== "undefined" ? window.localStorage.getItem(pricingTemplatesKey(scope)) : null;
+    const raw = typeof window !== "undefined" ? safeLocalStorage.getItem(pricingTemplatesKey(scope)) : null;
     if (!raw) return [];
     if (raw.length > MAX_STORAGE) throw new Error("本机积分模板数据过大");
     const data = JSON.parse(raw) as { version?: number; templates?: SavedPricingTemplate[] };
@@ -76,7 +77,7 @@ export function savePricingTemplate(scope: string, name: string, form: EditorFor
     const next = previous ? templates.map((item) => (item.id === previous.id ? template : item)) : [...templates, template];
     const serialized = JSON.stringify({ version: 1, templates: next });
     if (serialized.length > MAX_STORAGE) throw new Error("积分模板存储已满");
-    window.localStorage.setItem(pricingTemplatesKey(scope), serialized);
+    safeLocalStorage.setItem(pricingTemplatesKey(scope), serialized);
     window.dispatchEvent(new CustomEvent(PRICING_TEMPLATES_CHANGED, { detail: scope }));
     return template;
 }
@@ -84,7 +85,7 @@ export function savePricingTemplate(scope: string, name: string, form: EditorFor
 export function deletePricingTemplate(scope: string, id: string) {
     assertPricingTemplateScope(scope);
     const next = readPricingTemplates(scope).filter((item) => item.id !== id);
-    window.localStorage.setItem(pricingTemplatesKey(scope), JSON.stringify({ version: 1, templates: next }));
+    safeLocalStorage.setItem(pricingTemplatesKey(scope), JSON.stringify({ version: 1, templates: next }));
     window.dispatchEvent(new CustomEvent(PRICING_TEMPLATES_CHANGED, { detail: scope }));
 }
 

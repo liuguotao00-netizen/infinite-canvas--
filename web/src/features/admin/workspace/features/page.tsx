@@ -1,12 +1,11 @@
-"use client";
-
 import { App, Button, Skeleton, Switch } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, ArrowUpRight, Boxes, Coins, CornerDownRight, PlugZap, RefreshCw, ShieldCheck, Wallet } from "lucide-react";
 import { Link } from "react-router";
-import { useEffect, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 
 import { fetchAdminFeatureAvailability, saveAdminFeatureAvailability, type FeatureAvailability } from "@/features/admin";
+import { adminFeaturesQueryKey, normalizeAdminFeatures } from "@/features/admin/lib/admin-features";
 import { queryErrorMessage } from "@/shared/api/client";
 import { useUserStore } from "@/shared/stores/use-user-store";
 
@@ -61,15 +60,6 @@ const parentByKey = new Map(pluginFeatureRows.flatMap((row) => (row.children || 
 
 
 
-function normalizeFeatures(features: FeatureAvailability): FeatureAvailability {
-    return {
-        creditsEnabled: features.creditsEnabled,
-        frontendModelsEnabled: features.frontendModelsEnabled ?? false,
-        pluginCenterEnabled: features.pluginCenterEnabled ?? false,
-        systemPluginsVisibleToUsers: features.systemPluginsVisibleToUsers ?? true,
-    };
-}
-
 function sameFeatures(left: FeatureAvailability, right: FeatureAvailability) {
     return (
         left.creditsEnabled === right.creditsEnabled &&
@@ -87,22 +77,14 @@ export default function AdminFeaturesPage() {
     const { message, modal } = App.useApp();
     const token = useUserStore((state) => state.user?.id ?? "");
     const queryClient = useQueryClient();
-    const queryKey = ["admin", "features", token] as const;
-    const [draftFeatures, setDraftFeatures] = useState<FeatureAvailability | null>(null);
+    const queryKey = adminFeaturesQueryKey(token);
     const [saveError, setSaveError] = useState("");
 
     const query = useQuery({
         queryKey,
-        queryFn: async ({ signal }) => normalizeFeatures((await fetchAdminFeatureAvailability(signal)).features),
+        queryFn: async ({ signal }) => normalizeAdminFeatures((await fetchAdminFeatureAvailability(signal)).features),
         enabled: Boolean(token),
-        retry: false,
     });
-
-    useEffect(() => {
-        if (!query.data) return;
-        setDraftFeatures(query.data);
-        setSaveError("");
-    }, [query.data]);
 
     const savedFeatures = query.data ?? null;
     const loading = query.isPending;
@@ -110,8 +92,8 @@ export default function AdminFeaturesPage() {
     const loadError = query.isError ? queryErrorMessage(query.error, "读取功能开放配置失败") : "";
 
     const saveMutation = useMutation({
-        mutationFn: async ({ key, enabled, expected }: { key: FeatureKey; enabled: boolean; expected: FeatureAvailability; previous: FeatureAvailability }) => {
-            const value = normalizeFeatures((await saveAdminFeatureAvailability(expected)).features);
+        mutationFn: async ({ key, enabled, expected }: { key: FeatureKey; enabled: boolean; expected: FeatureAvailability }) => {
+            const value = normalizeAdminFeatures((await saveAdminFeatureAvailability(expected)).features);
             if (!sameFeatures(value, expected)) {
                 throw new Error("服务端返回的功能状态与本次保存内容不一致，请重新读取后核对");
             }
@@ -119,7 +101,6 @@ export default function AdminFeaturesPage() {
         },
         onSuccess: ({ key, enabled, value }) => {
             queryClient.setQueryData(queryKey, value);
-            setDraftFeatures(value);
             setSaveError("");
             const title = key === "frontendModelsEnabled" ? "模型来源" : allFeatureRows.find((row) => row.key === key)?.title || "功能";
             message.success(
@@ -128,9 +109,8 @@ export default function AdminFeaturesPage() {
                     : `${title}已${enabled ? "开启" : "关闭"}，前台立即生效`,
             );
         },
-        onError: (error, variables) => {
+        onError: (error) => {
             const errorMessage = error instanceof Error ? error.message : "保存功能开放配置失败";
-            setDraftFeatures(variables.previous);
             setSaveError(`${errorMessage}。已恢复修改前状态。`);
             message.error(errorMessage);
         },
@@ -138,10 +118,12 @@ export default function AdminFeaturesPage() {
 
     const savingKey = saveMutation.isPending ? saveMutation.variables?.key ?? null : null;
     const saving = savingKey !== null;
+    const draftFeatures = saveMutation.isPending && saveMutation.variables ? saveMutation.variables.expected : savedFeatures;
 
     const reload = async (announce = false) => {
         const result = await query.refetch();
         if (result.isSuccess) {
+            setSaveError("");
             if (announce) message.success("已重新读取当前功能状态");
         } else if (result.isError) {
             message.error(result.error instanceof Error ? result.error.message : "读取功能开放配置失败");
@@ -150,11 +132,9 @@ export default function AdminFeaturesPage() {
 
     const setFeature = (key: FeatureKey, enabled: boolean) => {
         if (!token || !savedFeatures || saving || savedFeatures[key] === enabled) return;
-        const previous = savedFeatures;
         const expected = { ...savedFeatures, [key]: enabled };
-        setDraftFeatures(expected);
         setSaveError("");
-        saveMutation.mutate({ key, enabled, expected, previous });
+        saveMutation.mutate({ key, enabled, expected });
     };
 
     const requestFeatureChange = (key: FeatureKey, enabled: boolean) => {
@@ -372,10 +352,12 @@ function ModelSourceRow({
                     </div>
                     <p>
                         {draft.frontendModelsEnabled ? "用户只看到前台模型目录中整理过的模型。" : "用户直接选择系统渠道中启用的模型。"}
-                        <Link to="/admin/logical-models" className="afp-link">
-                            配置前台模型
-                            <ArrowUpRight className="size-3" aria-hidden="true" />
-                        </Link>
+                        {draft.frontendModelsEnabled ? (
+                            <Link to="/admin/logical-models" className="afp-link">
+                                配置前台模型
+                                <ArrowUpRight className="size-3" aria-hidden="true" />
+                            </Link>
+                        ) : null}
                     </p>
                 </div>
             </div>

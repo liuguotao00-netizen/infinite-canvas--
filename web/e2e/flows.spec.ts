@@ -36,12 +36,19 @@ test("登录后可打开画布、拖拽节点并在刷新后恢复", async ({ pa
     await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
     await page.mouse.down();
     await page.mouse.move(box!.x + box!.width / 2 + 120, box!.y + box!.height / 2 + 80, { steps: 8 });
+    await expect.poll(() => node.evaluate((element) => element.style.translate)).not.toBe("");
+    await expect(page.locator('[data-canvas-node-dragging="true"]')).toHaveCount(1);
+    await expect(page.locator("[data-canvas-leafer-underlay] canvas")).toHaveCount(1);
     await page.mouse.up();
+    await expect(page.locator('[data-canvas-node-dragging="true"]')).toHaveCount(0);
     await expect.poll(async () => node.evaluate((element) => element.style.transform)).not.toBe(beforeTransform);
     const draggedTransform = await node.evaluate((element) => element.style.transform);
-    // 等待拖拽操作同步到后端（PATCH operations），确保刷新可恢复最新位置。
+    // 等待拖拽位置操作同步到后端（PATCH operations），确保刷新可恢复最新位置。
     await expect.poll(
-        () => fixture.state.operations.some((entry) => entry.operations.some((op) => (op as { type?: string; id?: string }).type === "patch_node" && (op as { id?: string }).id === "node-a")),
+        () => fixture.state.operations.some((entry) => entry.operations.some((op) => {
+            const record = op as { type?: string; id?: string; patch?: Record<string, unknown> };
+            return record.type === "patch_node" && record.id === "node-a" && Boolean(record.patch && ("position.x" in record.patch || "position.y" in record.patch));
+        })),
         { timeout: 10_000 },
     ).toBe(true);
 
@@ -52,6 +59,196 @@ test("登录后可打开画布、拖拽节点并在刷新后恢复", async ({ pa
     await expect.poll(async () => reloaded.evaluate((element) => element.style.transform), { timeout: 10_000 }).toBe(draggedTransform);
     // 刷新后 mock 生成节点重新轮询失败任务并恢复错误态/重试入口。
     await expect(page.locator('[data-node-id="node-gen"]').first()).toContainText("mock 上游失败", { timeout: 15_000 });
+    expect(pageErrors).toEqual([]);
+});
+
+test("Agent API 模式消费服务端 Run 事件流并展示思考、工具卡与正文", async ({ page }) => {
+    const fixture = await installE2EFixture(page);
+    const pageErrors: string[] = [];
+    page.on("pageerror", (error) => pageErrors.push(String(error.message || error)));
+
+    await loginAs(page, "tester");
+    await page.goto("/canvas/canvas-e2e", { waitUntil: "domcontentloaded" });
+    const openAgent = page.getByRole("button", { name: "Agent", exact: true });
+    if (await openAgent.isVisible().catch(() => false)) {
+        await openAgent.click();
+    } else {
+        await openAgent.waitFor({ state: "visible", timeout: 15_000 }).catch(() => undefined);
+        if (await openAgent.isVisible().catch(() => false)) await openAgent.click();
+    }
+    const input = page.getByRole("textbox", { name: "描述创作目标，或让我继续操作画布" });
+    await expect(input).toBeVisible({ timeout: 15_000 });
+    const modelButton = page.getByRole("button", { name: "选择模型" });
+    await expect(modelButton).toBeVisible();
+    await modelButton.click();
+    const thinkingSlider = page.getByRole("slider", { name: "推理强度" });
+    await expect(thinkingSlider).toBeVisible();
+    // 等待 Popover 入场动画结束、滑轨几何尺寸稳定后再点击中点，避免固定延时抖动。
+    await expect.poll(async () => thinkingSlider.evaluate((element) => {
+        const rect = element.getBoundingClientRect();
+        const popover = element.closest<HTMLElement>(".ant-popover");
+        const opacity = popover ? Number.parseFloat(getComputedStyle(popover).opacity || "1") : 1;
+        const animating = popover ? popover.getAnimations().some((animation) => animation.playState === "running") : false;
+        return rect.width > 20 && rect.height > 0 && opacity >= 0.99 && !animating;
+    }), { timeout: 5_000 }).toBe(true);
+    const sliderBox = await thinkingSlider.boundingBox();
+    expect(sliderBox).not.toBeNull();
+    await page.mouse.click(sliderBox!.x + sliderBox!.width / 2, sliderBox!.y + sliderBox!.height / 2);
+    await expect(thinkingSlider).toHaveAttribute("aria-valuetext", "中");
+    await thinkingSlider.focus();
+    await page.keyboard.press("End");
+    await expect(thinkingSlider).toHaveAttribute("aria-valuetext", "高");
+    await page.keyboard.press("Escape");
+    await expect(thinkingSlider).toBeHidden();
+    await input.fill("请读取画布摘要");
+    await page.getByRole("button", { name: "发送" }).click();
+
+    await expect(page.getByText("真实流式正文")).toBeVisible({ timeout: 15_000 });
+    // 已完成的活动组默认收起，按实际用户路径展开后检查工具与思考内容。
+    await page.locator('[data-slot="run-activity"] [data-slot="collapsible-trigger"]').first().click();
+    const tool = page.locator('[data-slot="tool-call"]');
+    await expect(tool.getByRole("button", { name: /画布摘要.*已完成/ })).toBeVisible();
+    await tool.getByRole("button").click();
+    await expect(tool.getByText("结果", { exact: true })).toBeVisible();
+    await expect(tool.getByText(/画布「E2E 画布」：2 个节点、1 条连线、选中 0 个节点/)).toBeVisible();
+    await expect(tool.getByText(/节点类型：图片 1、文本 1/)).toBeVisible();
+    await expect(tool).not.toContainText("project-e2e");
+    await expect(tool).not.toContainText("node-e2e-1");
+    await expect(page.getByText("先读取画布上下文", { exact: false })).toBeVisible();
+    const contextButton = page.getByRole("button", { name: "上下文用量" });
+    await contextButton.click();
+    await expect(page.getByRole("tooltip").getByRole("meter", { name: /画布与引用素材/ })).toBeVisible();
+    await expect(page.getByRole("tooltip")).toContainText("12,000 / 106,496");
+    expect(fixture.state.agentRunRequests).toHaveLength(1);
+    const request = fixture.state.agentRunRequests[0] || {};
+    expect(request.projectId).toBe("canvas-e2e");
+    expect(typeof request.expectedRevision).toBe("number");
+    expect(Number(request.expectedRevision)).toBeGreaterThanOrEqual(1);
+    expect(typeof request.thinkingLevel === "string" || typeof request.textThinkingLevel === "string").toBe(true);
+    expect(request.textThinkingLevel).toBe("high");
+    expect(pageErrors).toEqual([]);
+});
+
+test("Agent 结构化等待表单一次作答且完成后交互区不再常驻", async ({ page }) => {
+    await installE2EFixture(page);
+    const pageErrors: string[] = [];
+    page.on("pageerror", (error) => pageErrors.push(String(error.message || error)));
+    const fields = [{ id: "selling_point", label: "主打哪个卖点？", kind: "single", options: ["强力去渍", "长效留香"] }];
+    const waitingWork = {
+        version: 1,
+        form: { id: "form-e2e", version: 1, state: "waiting_input", fields, expires: "2030-01-01T00:00:00Z" },
+        waiting: { id: "wait-e2e", runtime: "api", kind: "form", runId: "run-e2e", callId: "call-choice", tool: "present_choices", formId: "form-e2e", formVersion: 1, status: "waiting", canResume: false },
+    };
+    const answeredWork = {
+        version: 2,
+        form: { id: "form-e2e", version: 1, state: "answered", fields, answers: { selling_point: "强力去渍" }, expires: "2030-01-01T00:00:00Z" },
+        waiting: { id: "wait-e2e", runtime: "api", kind: "form", runId: "run-e2e", callId: "call-choice", tool: "present_choices", formId: "form-e2e", formVersion: 1, status: "resumed", canResume: false },
+    };
+    let answered = false;
+    const answerRequests: Array<Record<string, unknown>> = [];
+    await page.route("**/api/v1/agent/work?*", (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ code: 0, msg: "ok", data: answered ? answeredWork : waitingWork }) }));
+    await page.route("**/api/v1/agent/work/answer", (route) => {
+        answerRequests.push(route.request().postDataJSON() as Record<string, unknown>);
+        answered = true;
+        return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ code: 0, msg: "ok", data: answeredWork }) });
+    });
+    await loginAs(page, "tester");
+    await page.goto("/canvas/canvas-e2e", { waitUntil: "domcontentloaded" });
+    const openAgent = page.getByRole("button", { name: "Agent", exact: true });
+    await openAgent.waitFor({ state: "visible", timeout: 15_000 }).catch(() => undefined);
+    if (await openAgent.isVisible().catch(() => false)) await openAgent.click();
+    const input = page.getByRole("textbox", { name: "描述创作目标，或让我继续操作画布" });
+    await expect(input).toBeVisible({ timeout: 15_000 });
+    // 等待公共模型目录加载完成，避免发送请求与设置初始化竞态。
+    await page.getByRole("button", { name: "选择模型" }).click();
+    await expect(page.getByText("GPT 5.5").first()).toBeVisible({ timeout: 10_000 });
+    await page.keyboard.press("Escape");
+    await input.fill("请读取画布摘要");
+    await page.getByRole("button", { name: "发送" }).click();
+    await expect(page.getByText("真实流式正文")).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByText("主打哪个卖点？")).toBeVisible({ timeout: 10_000 });
+    await page.getByText("强力去渍", { exact: true }).click();
+    await expect.poll(() => answerRequests.length).toBe(1);
+    expect(answerRequests[0]).toMatchObject({ waitingCallId: "wait-e2e", formId: "form-e2e", formVersion: 1, version: 1 });
+    await expect(page.getByRole("button", { name: "提交回答" })).toHaveCount(0);
+    await expect(page.locator("[data-canvas-interaction-host]")).toHaveCount(0, { timeout: 10_000 });
+
+    await page.reload({ waitUntil: "domcontentloaded" });
+    const openAgentAfterReload = page.getByRole("button", { name: "Agent", exact: true });
+    await openAgentAfterReload.waitFor({ state: "visible", timeout: 15_000 }).catch(() => undefined);
+    if (await openAgentAfterReload.isVisible().catch(() => false)) await openAgentAfterReload.click();
+    await expect(page.getByRole("textbox", { name: "描述创作目标，或让我继续操作画布" })).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByRole("button", { name: "提交回答" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "拒绝回答" })).toHaveCount(0);
+    await expect(page.locator("[data-canvas-interaction-host]")).toHaveCount(0);
+    await expect(page.locator("[data-form-state='answered']")).toBeVisible();
+    await page.getByText("回答已保存 · 查看回答").click();
+    await expect(page.locator("[data-interaction-history]")).toContainText("强力去渍");
+    expect(answerRequests).toHaveLength(1);
+    expect(pageErrors).toEqual([]);
+});
+
+test("选区上下文工具栏支持对齐排列并反馈不可连接目标", async ({ page }) => {
+    await installE2EFixture(page);
+    const pageErrors: string[] = [];
+    page.on("pageerror", (error) => pageErrors.push(String(error.message || error)));
+    await loginAs(page, "tester");
+    await page.goto("/canvas/canvas-e2e", { waitUntil: "domcontentloaded" });
+    const nodeA = page.locator('[data-node-id="node-a"]').first();
+    const nodeB = page.locator('[data-node-id="node-b"]').first();
+    const canvas = page.locator("[data-canvas-viewport]").first();
+    await expect(nodeA).toBeVisible({ timeout: 15_000 });
+    await expect(nodeB).toBeVisible();
+    const canvasBox = await canvas.boundingBox();
+    const boxA = await nodeA.boundingBox();
+    const boxB = await nodeB.boundingBox();
+    expect(canvasBox && boxA && boxB).toBeTruthy();
+    await page.mouse.dblclick(canvasBox!.x + canvasBox!.width - 40, canvasBox!.y + 180);
+    const createMenu = page.locator("[data-node-create-menu]");
+    await expect(createMenu).toBeVisible();
+    const createMenuBox = await createMenu.boundingBox();
+    expect(createMenuBox).toBeTruthy();
+    expect(createMenuBox!.x + createMenuBox!.width).toBeLessThanOrEqual(canvasBox!.x + canvasBox!.width + 1);
+    await createMenu.getByRole("button", { name: /创建节点/ }).first().click();
+    const submenu = page.locator("[data-node-submenu]");
+    await expect(submenu).toBeVisible();
+    const submenuBox = await submenu.boundingBox();
+    expect(submenuBox).toBeTruthy();
+    expect(submenuBox!.x).toBeGreaterThanOrEqual(canvasBox!.x - 1);
+    expect(submenuBox!.x + submenuBox!.width).toBeLessThanOrEqual(canvasBox!.x + canvasBox!.width + 1);
+    await page.keyboard.press("Escape");
+    await expect(createMenu).toHaveCount(0);
+    await page.mouse.move(Math.max(canvasBox!.x + 16, Math.min(boxA!.x, boxB!.x) - 24), Math.max(canvasBox!.y + 76, Math.min(boxA!.y, boxB!.y) - 24));
+    await page.mouse.down();
+    await page.mouse.move(Math.max(boxA!.x + boxA!.width, boxB!.x + boxB!.width) + 24, Math.max(boxA!.y + boxA!.height, boxB!.y + boxB!.height) + 24, { steps: 8 });
+    await page.mouse.up();
+    const toolbar = page.locator("[data-canvas-selection-toolbar]");
+    await expect(toolbar).toBeVisible();
+    const scaleBeforeFit = await canvas.evaluate((element) => Number(element.style.getPropertyValue("--canvas-committed-scale")));
+    await page.keyboard.press("Control+3");
+    await expect.poll(async () => Number(await canvas.evaluate((element) => element.style.getPropertyValue("--canvas-committed-scale"))), { timeout: 5_000 }).not.toBe(scaleBeforeFit);
+    await toolbar.getByRole("button", { name: "左对齐" }).click();
+    await expect.poll(async () => Math.abs(((await nodeA.boundingBox())?.x || 0) - ((await nodeB.boundingBox())?.x || 0))).toBeLessThan(2);
+    await toolbar.getByRole("button", { name: "横向排列" }).click();
+    await expect.poll(async () => Math.abs(((await nodeA.boundingBox())?.y || 0) - ((await nodeB.boundingBox())?.y || 0))).toBeLessThan(2);
+    await expect.poll(async () => Math.abs(((await nodeB.boundingBox())?.x || 0) - ((await nodeA.boundingBox())?.x || 0))).toBeGreaterThan(250);
+
+    await toolbar.getByRole("button", { name: "创建组" }).click();
+    const group = page.locator('[data-node-id^="group-"]').first();
+    await expect(group).toBeVisible();
+    const groupBox = await group.boundingBox();
+    const freshA = await nodeA.boundingBox();
+    expect(groupBox && freshA).toBeTruthy();
+    await page.mouse.move(freshA!.x + freshA!.width / 2, freshA!.y + freshA!.height / 2);
+    const handle = nodeA.locator('[data-connection-handle="right"]').first();
+    const handleBox = await handle.boundingBox();
+    expect(handleBox).toBeTruthy();
+    await page.mouse.move(handleBox!.x + handleBox!.width / 2, handleBox!.y + handleBox!.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(groupBox!.x + 8, groupBox!.y + groupBox!.height - 8, { steps: 8 });
+    await page.mouse.up();
+    await expect(page.getByText("分组节点不能连接").first()).toBeVisible({ timeout: 5_000 });
+    await expect(page.locator("[data-connection-create-menu]")).toHaveCount(0);
     expect(pageErrors).toEqual([]);
 });
 
@@ -74,6 +271,10 @@ test("分享画布公开只读并正确高亮关联节点与连线", async ({ pa
     await expect.poll(async () => nodeAState.getAttribute("data-node-state")).toBe("selected");
     // 只读模式不渲染缩放手柄。
     await expect(page.locator('[data-node-id="node-a"] [data-resize-handle]')).toHaveCount(0);
+    // 分享页注入媒体运行时：音频播放器与视频节点可渲染且不抛未装配异常。
+    await expect(page.locator('[data-node-id="share-audio"]')).toBeVisible();
+    await expect(page.locator('[data-node-id="share-video"]')).toBeVisible();
+    await expect(page.locator('[data-node-id="share-video"] video')).toHaveCount(1);
     expect(pageErrors).toEqual([]);
 });
 
@@ -116,6 +317,166 @@ async function loginAs(page: import("@playwright/test").Page, username: string, 
     await page.locator('button[type="submit"]').first().evaluate((element) => (element as HTMLButtonElement).click());
     await expect(page).not.toHaveURL(/\/login(?:\?|$)/, { timeout: 15_000 });
 }
+
+test("画布框选、右拖交集、resize、连线草稿与缩放 preview 热路径", async ({ page }) => {
+    await installE2EFixture(page);
+    const pageErrors: string[] = [];
+    page.on("pageerror", (error) => pageErrors.push(String(error.message || error)));
+    await loginAs(page, "tester");
+    await page.goto("/canvas/canvas-e2e", { waitUntil: "domcontentloaded" });
+    const nodeA = page.locator('[data-node-id="node-a"]').first();
+    const nodeB = page.locator('[data-node-id="node-b"]').first();
+    const nodeGen = page.locator('[data-node-id="node-gen"]').first();
+    const canvas = page.locator("[data-canvas-viewport]").first();
+    await expect(nodeA).toBeVisible({ timeout: 15_000 });
+    await expect(nodeB).toBeVisible();
+    await expect(nodeGen).toBeVisible();
+    const canvasBox = await canvas.boundingBox();
+    const boxA = await nodeA.boundingBox();
+    const boxB = await nodeB.boundingBox();
+    expect(canvasBox && boxA && boxB).toBeTruthy();
+    const canvasTop = canvasBox!.y + 76;
+    const canvasBottom = canvasBox!.y + canvasBox!.height - 90;
+
+    // 节点提示词/配置面板通过 portal 按 overlay 边界放置，不超出画布且关闭后卸载。
+    await page.mouse.click(boxB!.x + boxB!.width / 2, boxB!.y + boxB!.height / 2);
+    const nodePanel = page.locator("[data-canvas-node-panel]");
+    await expect(nodePanel).toBeVisible();
+    const panelBox = await nodePanel.boundingBox();
+    expect(panelBox).toBeTruthy();
+    expect(panelBox!.x).toBeGreaterThanOrEqual(canvasBox!.x - 1);
+    expect(panelBox!.y).toBeGreaterThanOrEqual(canvasBox!.y - 1);
+    expect(panelBox!.x + panelBox!.width).toBeLessThanOrEqual(canvasBox!.x + canvasBox!.width + 1);
+    expect(panelBox!.y + panelBox!.height).toBeLessThanOrEqual(canvasBox!.y + canvasBox!.height + 1);
+    await page.keyboard.press("Escape");
+    await expect(nodePanel).toHaveCount(0);
+    await expect.poll(async () => (await nodeB.getAttribute("class"))?.includes("z-50")).toBe(false);
+
+    // 左拖 contain 框选同时选中两个完整节点，过程只走 DOM/Leafer 预览。
+    const startX = Math.max(canvasBox!.x + 16, Math.min(boxA!.x, boxB!.x) - 24);
+    const startY = Math.max(canvasTop, Math.min(boxA!.y, boxB!.y) - 24);
+    const endX = Math.min(canvasBox!.x + canvasBox!.width - 16, Math.max(boxA!.x + boxA!.width, boxB!.x + boxB!.width) + 24);
+    const endY = Math.min(canvasBottom, Math.max(boxA!.y + boxA!.height, boxB!.y + boxB!.height) + 24);
+    await page.mouse.move(startX, startY);
+    await page.mouse.down();
+    await page.mouse.move(endX, endY, { steps: 8 });
+    await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    await expect(page.locator('[data-node-id="node-a"][data-canvas-selection-preview="include"]')).toHaveCount(1);
+    await page.keyboard.press("Escape");
+    await expect(page.locator('[data-canvas-selection-preview]')).toHaveCount(0);
+    await page.mouse.up();
+    await expect.poll(async () => (await nodeA.getAttribute("class"))?.includes("z-50")).toBe(false);
+
+    // 左拖 contain 框选同时选中两个完整节点，过程只走 DOM/Leafer 预览。
+    await page.mouse.move(startX, startY);
+    await page.mouse.down();
+    await page.mouse.move(endX, endY, { steps: 8 });
+    await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    await expect(page.locator('[data-node-id="node-a"][data-canvas-selection-preview="include"]')).toHaveCount(1);
+    await expect(page.locator('[data-node-id="node-b"][data-canvas-selection-preview="include"]')).toHaveCount(1);
+    await expect(page.locator("[data-canvas-leafer-overlay] canvas")).toHaveCount(1);
+    await page.mouse.up();
+    await expect(page.locator('[data-node-id="node-a"][data-canvas-selection-preview]')).toHaveCount(0);
+    await expect.poll(async () => (await nodeA.getAttribute("class"))?.includes("z-50")).toBe(true);
+    await expect.poll(async () => (await nodeB.getAttribute("class"))?.includes("z-50")).toBe(true);
+
+    // 空白单击取消选择。
+    await page.mouse.click(canvasBox!.x + canvasBox!.width - 80, canvasBox!.y + canvasBox!.height - 160);
+    await expect.poll(async () => (await nodeA.getAttribute("class"))?.includes("z-50")).toBe(false);
+
+    // 右向左拖动 intersect：只覆盖 node-a 局部也命中，node-b 一起选中。
+    const iStartX = canvasBox!.x + canvasBox!.width - 120;
+    const iStartY = Math.max(canvasTop, Math.min(boxA!.y, boxB!.y)) + 40;
+    const iEndX = boxA!.x + Math.min(60, boxA!.width / 2);
+    const iEndY = Math.max(canvasTop, Math.min(boxA!.y, boxB!.y) - 24);
+    await page.mouse.move(iStartX, iStartY);
+    await page.mouse.down();
+    await page.mouse.move(iEndX, iEndY, { steps: 8 });
+    await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    await expect(page.locator('[data-node-id="node-a"][data-canvas-selection-preview="include"]')).toHaveCount(1);
+    await page.mouse.up();
+    await expect.poll(async () => (await nodeA.getAttribute("class"))?.includes("z-50")).toBe(true);
+    await expect.poll(async () => (await nodeB.getAttribute("class"))?.includes("z-50")).toBe(true);
+
+    // Alt 点击减去、Ctrl 点击切换加回。
+    await page.keyboard.down("Alt");
+    await page.mouse.click(boxA!.x + boxA!.width / 2, boxA!.y + boxA!.height / 2);
+    await page.keyboard.up("Alt");
+    await expect.poll(async () => (await nodeA.getAttribute("class"))?.includes("z-50")).toBe(false);
+    await expect.poll(async () => (await nodeB.getAttribute("class"))?.includes("z-50")).toBe(true);
+    await page.keyboard.down("Control");
+    await page.mouse.click(boxA!.x + boxA!.width / 2, boxA!.y + boxA!.height / 2);
+    await page.keyboard.up("Control");
+    await expect.poll(async () => (await nodeA.getAttribute("class"))?.includes("z-50")).toBe(true);
+    await expect.poll(async () => (await nodeB.getAttribute("class"))?.includes("z-50")).toBe(true);
+
+    // Shift 框选增量：先只选 node-a，再按住 Shift 框选 node-b 累加。
+    await page.mouse.click(canvasBox!.x + canvasBox!.width - 80, canvasBox!.y + canvasBox!.height - 160);
+    await expect.poll(async () => (await nodeA.getAttribute("class"))?.includes("z-50")).toBe(false);
+    await page.mouse.move(Math.max(canvasBox!.x + 16, boxA!.x - 24), Math.max(canvasTop, boxA!.y - 24));
+    await page.mouse.down();
+    await page.mouse.move(Math.min(canvasBox!.x + canvasBox!.width - 16, boxA!.x + boxA!.width + 24), Math.min(canvasBottom, boxA!.y + boxA!.height + 24), { steps: 6 });
+    await page.mouse.up();
+    await expect.poll(async () => (await nodeA.getAttribute("class"))?.includes("z-50")).toBe(true);
+    await expect.poll(async () => (await nodeB.getAttribute("class"))?.includes("z-50")).toBe(false);
+    await page.keyboard.down("Shift");
+    await page.mouse.move(Math.min(canvasBox!.x + canvasBox!.width - 16, boxB!.x - 24), Math.max(canvasTop, boxB!.y - 24));
+    await page.mouse.down();
+    await page.mouse.move(Math.min(canvasBox!.x + canvasBox!.width - 16, boxB!.x + boxB!.width + 24), Math.min(canvasBottom, boxB!.y + boxB!.height + 24), { steps: 6 });
+    await page.mouse.up();
+    await page.keyboard.up("Shift");
+    await expect.poll(async () => (await nodeA.getAttribute("class"))?.includes("z-50")).toBe(true);
+    await expect.poll(async () => (await nodeB.getAttribute("class"))?.includes("z-50")).toBe(true);
+
+    // pointer capture resize：拖右下角扩大节点，走 pointer 事件而非 window mousemove 管理。
+    const beforeResizeBox = await nodeB.boundingBox();
+    const handle = nodeB.locator('[data-resize-handle="bottom-right"]').first();
+    const handleBox = await handle.boundingBox();
+    expect(beforeResizeBox && handleBox).toBeTruthy();
+    await page.mouse.move(handleBox!.x + handleBox!.width / 2, handleBox!.y + handleBox!.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(handleBox!.x + handleBox!.width / 2 + 90, handleBox!.y + handleBox!.height / 2 + 60, { steps: 6 });
+    await page.mouse.up();
+    await expect.poll(async () => (await nodeB.boundingBox())?.width || 0).toBeGreaterThan(beforeResizeBox!.width + 40);
+
+    // 连线创建草稿层只在拖动期间出现，目标吸附后松手提交。
+    await page.mouse.move(boxA!.x + boxA!.width / 2, boxA!.y + boxA!.height / 2);
+    const sourceHandle = nodeA.locator('[data-connection-handle="right"]').first();
+    const sourceBox = await sourceHandle.boundingBox();
+    const targetBox = await nodeGen.boundingBox();
+    expect(sourceBox && targetBox).toBeTruthy();
+    await page.mouse.move(sourceBox!.x + sourceBox!.width / 2, sourceBox!.y + sourceBox!.height / 2);
+    await page.mouse.down();
+    // 默认视口的小地图遮住了目标中心。先验证不会穿透，再移到可见的节点上沿。
+    const tilted = page.locator('[data-node-id="node-gen"] [data-connection-tilt="true"]');
+    await page.mouse.move(targetBox!.x + targetBox!.width / 2, targetBox!.y + targetBox!.height / 2, { steps: 8 });
+    await expect(page.locator("[data-canvas-connection-drafts]")).toBeVisible();
+    await expect.poll(() => page.locator("[data-canvas-connection-drafts] path").first().getAttribute("d")).toBeTruthy();
+    await expect(tilted).toHaveCount(0);
+    await page.mouse.move(targetBox!.x + targetBox!.width / 2, targetBox!.y + 12, { steps: 4 });
+    await expect(tilted).toHaveCount(1);
+    await page.mouse.up();
+    await expect(page.locator("[data-canvas-connection-drafts]")).toHaveCount(0);
+    await expect(page.locator('[data-node-id="node-gen"] [data-connection-tilt="true"]')).toHaveCount(0);
+
+    // 缩放交互期间 Leafer 走 CSS raster preview，不逐帧重建场景；提交后清除 preview 并更新 committed scale。
+    const preview = await page.evaluate(async () => {
+        const element = document.querySelector<HTMLDivElement>("[data-canvas-viewport]");
+        if (!element) return null;
+        const rect = element.getBoundingClientRect();
+        const before = element.style.getPropertyValue("--canvas-committed-scale");
+        element.dispatchEvent(new WheelEvent("wheel", { deltaY: -20, ctrlKey: true, clientX: rect.left + rect.width - 120, clientY: rect.top + rect.height / 2, bubbles: true, cancelable: true }));
+        await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+        const host = document.querySelector<HTMLElement>("[data-canvas-leafer-underlay]");
+        return { before, preview: host?.dataset.canvasLeaferPreview || "", transform: host?.style.transform || "" };
+    });
+    expect(preview?.preview).toBe("true");
+    expect(preview?.transform).toContain("scale(");
+    await expect.poll(async () => canvas.evaluate((element) => Number(element.style.getPropertyValue("--canvas-committed-scale"))), { timeout: 5_000 }).toBeGreaterThan(Number(preview?.before || 1));
+    await expect.poll(() => page.locator("[data-canvas-leafer-underlay]").getAttribute("data-canvas-leafer-preview")).toBeNull();
+
+    expect(pageErrors).toEqual([]);
+});
 
 test("模型缺失时打开配置弹窗进入账户中心 preferences，保存后关闭", async ({ page }) => {
     const fixture = await installE2EFixture(page);
@@ -200,12 +561,18 @@ test("素材库在远端为空时展示并重试同步本地 pending 素材", as
     await page.getByPlaceholder("给素材起一个容易检索的名字").fill("本地待同步文本");
     await page.getByPlaceholder("保存提示词、说明文案、参考描述等文本素材").fill("pending content");
     await page.locator(".ant-modal-footer").getByRole("button", { name: /保\s*存/ }).click();
-    await expect(page.getByText("待同步本地素材（1）")).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByText("待同步本地素材（2）")).toBeVisible({ timeout: 10_000 });
     await expect(page.getByText("本地待同步文本").first()).toBeVisible();
+    await expect(page.getByText("参考图提示").first()).toBeVisible();
     fixture.state.assetUpsertFail = false;
     await page.getByRole("button", { name: "重试同步" }).first().click();
-    await expect.poll(() => fixture.state.assetUpserts.length).toBeGreaterThan(0);
-    expect(JSON.stringify(fixture.state.assetUpserts[0])).toContain("本地待同步文本");
+    await expect.poll(() => fixture.state.assetUpserts.length, { timeout: 10_000 }).toBe(2);
+    expect(fixture.state.assetUpserts[0]).toMatchObject({
+        asset: { title: "本地待同步文本", kind: "text", data: { content: "pending content" } },
+    });
+    expect(fixture.state.assetUpserts[1]).toMatchObject({
+        asset: { title: "参考图提示", kind: "image" },
+    });
     expect(pageErrors).toEqual([]);
 });
 

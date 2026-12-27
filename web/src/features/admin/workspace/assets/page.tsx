@@ -1,7 +1,5 @@
-"use client";
-
 import { adminProTableOptions } from "@/features/admin/lib/protable-config";
-import { CopyOutlined, DeleteOutlined, EditOutlined, EyeOutlined, PlusOutlined, SearchOutlined } from "@ant-design/icons";
+import { Copy, Eye, Pencil, Plus, Search, Trash2 } from "lucide-react";
 import { ProTable, type ProColumns } from "@ant-design/pro-components";
 import { Button, Card, Col, Flex, Form, Image, Input, Modal, Row, Select, Space, Tag, Tooltip, Typography } from "antd";
 import { useEffect, useState } from "react";
@@ -115,13 +113,13 @@ export default function AdminAssetsPage() {
             render: (_, item) => (
                 <Space size={4}>
                     <Tooltip title="详情">
-                        <Button type="text" size="small" icon={<EyeOutlined />} onClick={() => setDetailAsset(item)} />
+                        <Button type="text" size="small" icon={<Eye size={14} />} onClick={() => setDetailAsset(item)} />
                     </Tooltip>
                     <Tooltip title="编辑">
-                        <Button type="text" size="small" icon={<EditOutlined />} onClick={() => setEditingAsset(item)} />
+                        <Button type="text" size="small" icon={<Pencil size={14} />} onClick={() => setEditingAsset(item)} />
                     </Tooltip>
                     <Tooltip title="删除">
-                        <Button danger type="text" size="small" icon={<DeleteOutlined />} onClick={() => setDeletingAsset(item)} />
+                        <Button danger type="text" size="small" icon={<Trash2 size={14} />} onClick={() => setDeletingAsset(item)} />
                     </Tooltip>
                 </Space>
             ),
@@ -155,7 +153,7 @@ export default function AdminAssetsPage() {
                                         >
                                             重置
                                         </Button>
-                                        <Button type="primary" icon={<SearchOutlined />} onClick={() => searchAssets(keywordText)}>
+                                        <Button type="primary" icon={<Search size={14} />} onClick={() => searchAssets(keywordText)}>
                                             查询
                                         </Button>
                                     </Space>
@@ -187,14 +185,14 @@ export default function AdminAssetsPage() {
                             value={keywordText}
                             placeholder="搜索标题、内容或标签"
                             allowClear
-                            enterButton={<SearchOutlined />}
+                            enterButton={<Search size={14} />}
                             onSearch={() => searchAssets(keywordText)}
                             onChange={(event) => {
                                 setKeywordText(event.target.value);
                                 if (!event.target.value && keyword) searchAssets("");
                             }}
                         />,
-                        <Button key="add" type="primary" icon={<PlusOutlined />} onClick={() => setEditingAsset({ type: "text", tags: [] })}>
+                        <Button key="add" type="primary" icon={<Plus size={14} />} onClick={() => setEditingAsset({ type: "text", tags: [] })}>
                             新增
                         </Button>,
                     ]}
@@ -266,7 +264,7 @@ export default function AdminAssetsPage() {
                             </Typography.Paragraph>
                         ) : null}
                         <Input.TextArea value={detailAsset.type === "text" ? detailAsset.content : detailAsset.url || detailAsset.coverUrl} rows={7} readOnly />
-                        <Button icon={<CopyOutlined />} onClick={() => copyText(detailAsset.type === "text" ? detailAsset.content : detailAsset.url || detailAsset.coverUrl)}>
+                        <Button icon={<Copy size={14} />} onClick={() => copyText(detailAsset.type === "text" ? detailAsset.content : detailAsset.url || detailAsset.coverUrl)}>
                             复制内容
                         </Button>
                     </Flex>

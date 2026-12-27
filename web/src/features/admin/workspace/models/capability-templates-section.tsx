@@ -1,5 +1,3 @@
-"use client";
-
 import { Button, Divider, Flex, Form, Input, Space, Typography } from "antd";
 import type { AdminCapabilityTemplate } from "@/features/admin/services/api/capability-templates";
 import { deleteAdminCapabilityTemplate, renameAdminCapabilityTemplate } from "@/features/admin/services/api/capability-templates";
@@ -50,7 +48,7 @@ export function CapabilityTemplatesSection(props: CapabilityTemplatesSectionProp
                 </Space.Compact>
                 <Space orientation="vertical" className="w-full">
                     {(templates || []).map((item) => (
-                        <Flex key={item.id} gap={8} align="center" wrap="wrap" className="rounded border border-solid border-neutral-200 px-3 py-2">
+                        <Flex key={item.id} gap={8} align="center" wrap="wrap" className="rounded border border-solid border-neutral-200 px-3 py-2 dark:border-white/10">
                             <Typography.Text className="min-w-[120px]">{item.name}</Typography.Text>
                             <Button
                                 size="small"

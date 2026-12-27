@@ -1,14 +1,11 @@
-"use client";
-
 import { Button, Flex, Input, InputNumber, Select, Space, Switch, Typography } from "antd";
 import { Check, Plus, Star } from "lucide-react";
 import { useState } from "react";
 
-import type { AdminImageCapabilityConfig } from "@/shared/lib/admin-image-capability";
+import type { ImageCapabilityConfig, ImageParameter, ImageParameterValue } from "@/shared/types/image-capability";
 
-import { commonImageParameter, imageParameterAccepts, updateImageParameterSchema, updateImageParameterSize, type ImageParameter, type ImageParameterValue } from "@/shared/lib/image-parameters";
-import { protocolImageSizePresets } from "@/shared/lib/protocol-image-presets";
-import { imageSingleSizeTier, imageSizeConfigWithPresets, imageSizePresets } from "@/shared/lib/image-size-presets";
+import { commonImageParameter, imageParameterAccepts, updateImageParameterSchema, updateImageParameterSize } from "@/shared/lib/image-parameters";
+import { imageSingleSizeTier, imageSizeConfigWithPresets, imageSizePresets, protocolImageSizePresets } from "@/shared/lib/image-size-presets";
 
 
 
@@ -252,10 +249,10 @@ export function ImageParameterSizeEditor({
     onChange,
     protocol,
 }: {
-    profile: AdminImageCapabilityConfig;
+    profile: ImageCapabilityConfig;
     definition: ImageParameter;
     disabled?: boolean;
-    onChange: (profile: AdminImageCapabilityConfig) => void;
+    onChange: (profile: ImageCapabilityConfig) => void;
     protocol?: string;
 }) {
     const definition = { ...commonImageParameter("size")!, encoding: declared.encoding, required: declared.required };
@@ -275,7 +272,7 @@ export function ImageParameterSizeEditor({
                 protocol,
             ),
         );
-    const updateSize = (size: AdminImageCapabilityConfig["size"]) => {
+    const updateSize = (size: ImageCapabilityConfig["size"]) => {
         if (!grouped) {
             const retained = (profile.size.presets || []).filter((p) => p.tier !== (singleTier ?? ""));
             const merged = imageSizeConfigWithPresets(profile, [...retained, ...(size.presets || [])]);

@@ -1,5 +1,3 @@
-"use client";
-
 import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { App } from "antd";
@@ -24,7 +22,6 @@ export function useAdminCreditLogs() {
         queryKey: ["admin", "credit-logs", token, keyword, date, type, page, pageSize],
         queryFn: ({ signal }) => fetchAdminCreditLogs( { keyword, date, type: type || undefined, page, pageSize }, signal),
         enabled: Boolean(token),
-        retry: false,
     });
 
     useEffect(() => {

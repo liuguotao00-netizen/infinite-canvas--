@@ -1,6 +1,6 @@
-import { CHANNEL_MODEL_TAG_COLORS } from "@/shared/api/channel-models";
-import type { SaveAdminChannelModelBody } from "@/shared/api/channel-models";
-import type { EditorForm } from "@/shared/types/admin-model-editor";
+import { CHANNEL_MODEL_TAG_COLORS } from "@/features/admin/services/channel-models";
+import type { SaveAdminChannelModelBody } from "@/features/admin/services/channel-models";
+import type { EditorForm } from "@/features/admin/types/admin-model-editor";
 
 /** 将模型编辑表单值组装为后端保存/测试请求体（价格档与标签在调用方预处理）。 */
 export function buildSaveBody(values: EditorForm, capabilityConfig: Record<string, unknown> | null, priceTiers: SaveAdminChannelModelBody["priceTiers"]): SaveAdminChannelModelBody {

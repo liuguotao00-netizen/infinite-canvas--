@@ -1,58 +1,149 @@
-"use client";
+import { Download, Plus, RefreshCw, Upload } from "lucide-react";
+import { Alert, Button, Flex, Input, Modal, Space, Typography } from "antd";
+import type { ChangeEvent } from "react";
 
-import { PlusOutlined } from "@ant-design/icons";
-import { Alert, Button, Flex, Form, Segmented, Space } from "antd";
-
-import { JsonEditorPanel, JsonEditorStatus } from "@/features/admin/components/admin-settings/json-editor-panel";
-import { emptySettings, type EditorMode } from "@/features/admin/components/admin-settings/settings-constants";
-import type { AdminSettings } from "@/features/admin";
-
-import { ChannelSettingsSection } from "../settings/channels/channel-settings-section";
-import { useChannelSettings } from "../settings/channels/use-channel-settings";
-import { useSystemSettings } from "../settings/use-system-settings";
+import { ChannelSettingsSection } from "./channel-settings-section";
+import { useChannelSettings } from "./use-channel-settings";
 
 export function ChannelSettingsView() {
-    const [form] = Form.useForm<AdminSettings>();
-    const system = useSystemSettings(form);
-    const channels = useChannelSettings({ form, settings: system.settings, onSettingsChange: system.applySettings });
-    const showJsonEditor = system.editorMode === "json";
+    const channels = useChannelSettings();
+
+    const handleFileSelect = async (event: ChangeEvent<HTMLInputElement>) => {
+        const file = event.target.files?.[0];
+        event.target.value = "";
+        if (!file) return;
+        const text = await file.text();
+        channels.setImportJsonText(text);
+    };
 
     return (
         <Flex vertical gap={16}>
-            {system.loadError ? (
+            {channels.loadError ? (
                 <Alert
                     type="error"
                     showIcon
-                    message="读取设置失败"
-                    description={system.loadError}
-                    action={<Button size="small" onClick={() => void system.loadSettings()}>重试</Button>}
+                    title="读取渠道列表失败"
+                    description={channels.loadError}
+                    action={
+                        <Button size="small" onClick={() => void channels.loadSettings()}>
+                            重试
+                        </Button>
+                    }
                 />
             ) : null}
-            <Flex justify="space-between" align="center" gap={16} wrap>
-                <Segmented
-                    value={system.editorMode}
-                    onChange={(value) => system.toggleMode(value as EditorMode)}
-                    options={[
-                        { label: "可视化编辑", value: "visual" },
-                        { label: "手动编辑 JSON", value: "json" },
-                    ]}
-                />
-                <Space>
-                    {showJsonEditor ? (
-                        <JsonEditorStatus value={system.jsonText} onFormat={system.formatJson} />
-                    ) : (
-                        <Button type="primary" icon={<PlusOutlined />} onClick={() => channels.openChannelDrawer(null)}>
-                            新增渠道
-                        </Button>
-                    )}
+            <Flex justify="space-between" align="center" gap={12} wrap>
+                <Typography.Text type="secondary" className="text-xs">
+                    单条渠道独立管理并启用乐观锁防并发覆盖；导出/导入均不含敏感密钥且按增量合并。
+                </Typography.Text>
+                <Space wrap>
+                    <Button
+                        icon={<RefreshCw size={14} />}
+                        loading={channels.isLoading}
+                        onClick={() => void channels.loadSettings()}
+                    >
+                        刷新
+                    </Button>
+                    <Button
+                        icon={<Upload size={14} />}
+                        onClick={() => {
+                            channels.setLastImportResult(null);
+                            channels.setImportJsonText("");
+                            channels.setIsImportModalOpen(true);
+                        }}
+                    >
+                        导入 JSON
+                    </Button>
+                    <Button
+                        icon={<Download size={14} />}
+                        loading={channels.isExporting}
+                        disabled={channels.channels.length === 0}
+                        onClick={() => void channels.exportChannels().catch(() => undefined)}
+                    >
+                        导出（无密钥）
+                    </Button>
+                    <Button type="primary" icon={<Plus size={14} />} onClick={() => channels.openChannelDrawer(null)}>
+                        新增渠道
+                    </Button>
                 </Space>
             </Flex>
 
-            {showJsonEditor ? <JsonEditorPanel value={system.jsonText} onChange={system.setJsonText} /> : null}
+            <ChannelSettingsSection state={channels} />
 
-            <Form form={form} layout="vertical" initialValues={emptySettings} requiredMark={false} className={showJsonEditor ? "hidden" : undefined} aria-hidden={showJsonEditor}>
-                <ChannelSettingsSection state={channels} form={form} />
-            </Form>
+            <Modal
+                title="安全增量导入渠道 JSON"
+                open={channels.isImportModalOpen}
+                width={680}
+                onCancel={() => channels.setIsImportModalOpen(false)}
+                okText="开始导入"
+                cancelText="关闭"
+                confirmLoading={channels.isImporting}
+                okButtonProps={{ disabled: !channels.importJsonText.trim() }}
+                onOk={() => void channels.importChannels(channels.importJsonText).catch(() => undefined)}
+                destroyOnHidden
+            >
+                <Flex vertical gap={12}>
+                    <Alert
+                        type="info"
+                        showIcon
+                        title="增量合并，不清空未提及渠道"
+                        description="同名渠道仅更新地址与非敏感配置（保留目标环境密钥）；新渠道默认停用，请导入后手动补齐 API Key。"
+                    />
+                    <Flex align="center" gap={8}>
+                        <label className="inline-flex cursor-pointer items-center gap-1.5 rounded border border-border px-3 py-1.5 text-xs hover:bg-muted/40">
+                            <Upload size={13} />
+                            <span>选择导出 JSON 文件</span>
+                            <input type="file" accept="application/json,.json" className="hidden" onChange={(e) => void handleFileSelect(e)} />
+                        </label>
+                        <Typography.Text type="secondary" className="text-xs">
+                            或直接粘贴导出文件内容
+                        </Typography.Text>
+                    </Flex>
+                    <Input.TextArea
+                        rows={10}
+                        value={channels.importJsonText}
+                        onChange={(event) => channels.setImportJsonText(event.target.value)}
+                        placeholder='{"format":"mfncanvas.system-channels","version":1,"channels":[...]}'
+                        className="font-mono text-xs"
+                    />
+                    {channels.lastImportResult ? (
+                        <Alert
+                            type={
+                                channels.lastImportResult.errors.length || (channels.lastImportResult.warnings?.length || 0) > 0
+                                    ? "warning"
+                                    : "success"
+                            }
+                            showIcon
+                            title={`新增 ${channels.lastImportResult.createdChannels.length} 个渠道 · 更新 ${channels.lastImportResult.updatedChannels.length} 个渠道 · 同步 ${channels.lastImportResult.savedModels} 个模型`}
+                            description={
+                                channels.lastImportResult.warnings?.length || channels.lastImportResult.errors.length ? (
+                                    <div className="space-y-2 text-xs">
+                                        {channels.lastImportResult.warnings?.length ? (
+                                            <div>
+                                                <div className="font-medium">警告（{channels.lastImportResult.warnings.length}）：</div>
+                                                <ul className="m-0 list-disc pl-4">
+                                                    {channels.lastImportResult.warnings.map((warnText, idx) => (
+                                                        <li key={idx}>{warnText}</li>
+                                                    ))}
+                                                </ul>
+                                            </div>
+                                        ) : null}
+                                        {channels.lastImportResult.errors.length ? (
+                                            <div>
+                                                <div className="font-medium">错误（{channels.lastImportResult.errors.length}）：</div>
+                                                <ul className="m-0 list-disc pl-4">
+                                                    {channels.lastImportResult.errors.map((errText, idx) => (
+                                                        <li key={idx}>{errText}</li>
+                                                    ))}
+                                                </ul>
+                                            </div>
+                                        ) : null}
+                                    </div>
+                                ) : undefined
+                            }
+                        />
+                    ) : null}
+                </Flex>
+            </Modal>
         </Flex>
     );
 }

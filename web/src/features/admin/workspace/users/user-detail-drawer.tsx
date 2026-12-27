@@ -1,6 +1,4 @@
-"use client";
-
-import { ThunderboltOutlined } from "@ant-design/icons";
+import { Zap } from "lucide-react";
 
 import { Alert, Button, Card, Col, Descriptions, Drawer, Flex, Row, Space, Spin, Table, Tabs, Tag, Tooltip, Typography } from "antd";
 
@@ -46,43 +44,38 @@ export function UserDetailDrawer({ user, groups, onClose, onAdjust }: { user: Ad
         queryKey: ["admin", "users", "storage", token, userId],
         queryFn: ({ signal }) => fetchAdminUserStorage( userId, signal),
         enabled: Boolean(token && userId && tab === "storage"),
-        retry: false,
     });
     const detailQuery = useQuery({
         queryKey: ["admin", "users", "detail", token, userId],
         queryFn: ({ signal }) => fetchAdminUserDetail( userId, signal),
         enabled: Boolean(token && userId),
-        retry: false,
     });
     const ledgerQuery = useQuery({
         queryKey: ["admin", "users", "ledger", token, userId, ledgerPage],
         queryFn: ({ signal }) => fetchAdminUserLedger( userId, { page: ledgerPage, pageSize }, signal),
         enabled: Boolean(token && userId && tab === "ledger"),
-        retry: false,
     });
     const tasksQuery = useQuery({
         queryKey: ["admin", "users", "tasks", token, userId],
         queryFn: ({ signal }) => fetchAdminUserTasks( userId, undefined, signal),
         enabled: Boolean(token && userId && tab === "tasks"),
-        retry: false,
     });
     const auditQuery = useQuery({
         queryKey: ["admin", "users", "audit", token, userId, auditPage],
         queryFn: ({ signal }) => fetchAdminUserAuditEvents( userId, { page: auditPage, pageSize }, signal),
         enabled: Boolean(token && userId && tab === "audit"),
-        retry: false,
     });
 
     const detail = detailQuery.data;
     const detailUser = detail?.user || user;
     const publicGroup = publicGroupOf(detail?.userGroup);
-    const account = detail?.creditAccount || detail?.account || adminUserCreditAccount(detailUser);
-    const storage = storageQuery.data?.usage || detail?.storage || detail?.storageUsage;
+    const account = detail?.creditAccount || adminUserCreditAccount(detailUser);
+    const storage = storageQuery.data?.usage || detail?.storage;
     const storageMetrics = storageQuery.data?.metrics || detail?.storageMetrics;
     const counts = detail?.counts;
-    const ledgerCount = counts?.ledger ?? counts?.ledgerEntries ?? 0;
+    const ledgerCount = counts?.ledger ?? 0;
     const taskCount = counts?.tasks ?? 0;
-    const auditCount = counts?.audit ?? counts?.auditEvents ?? 0;
+    const auditCount = counts?.audit ?? 0;
     const detailErrors = detail?.errors;
     const activeDetailErrors = DETAIL_ERROR_KEYS.flatMap((key) => {
         const message = detailErrors?.[key];
@@ -99,13 +92,13 @@ export function UserDetailDrawer({ user, groups, onClose, onAdjust }: { user: Ad
 
     return (
         <Drawer
-            title={detailUser ? `${detailUser.username} · 用户详情` : "用户详情"}
+            title={detailUser ? `${detailUser.displayName?.trim() || detailUser.username} · 用户详情` : "用户详情"}
             open={Boolean(user)}
             onClose={onClose}
             size="min(1080px, 92vw)"
             destroyOnHidden
             extra={
-                <Button icon={<ThunderboltOutlined />} onClick={onAdjust}>
+                <Button icon={<Zap size={14} />} onClick={onAdjust}>
                     调整
                 </Button>
             }
@@ -142,7 +135,8 @@ export function UserDetailDrawer({ user, groups, onClose, onAdjust }: { user: Ad
                                     />
                                 ) : null}
                                 <Descriptions size="small" column={2} bordered>
-                                    <Descriptions.Item label="用户名">{detailUser?.username || "-"}</Descriptions.Item>
+                                    <Descriptions.Item label="昵称">{detailUser?.displayName?.trim() || "-"}</Descriptions.Item>
+                                    <Descriptions.Item label="登录账号">{detailUser?.username || "-"}</Descriptions.Item>
                                     <Descriptions.Item label="角色">{detailUser?.role === "admin" ? "管理员" : "用户"}</Descriptions.Item>
                                     <Descriptions.Item label="状态">{detailUser?.status === "ban" ? "禁用" : "正常"}</Descriptions.Item>
                                     <Descriptions.Item label="手机号">{maskPhone(detailUser?.phone)}</Descriptions.Item>
@@ -269,7 +263,7 @@ export function UserDetailDrawer({ user, groups, onClose, onAdjust }: { user: Ad
                                         title: "备注",
                                         dataIndex: "note",
                                         ellipsis: true,
-                                        render: (_: string, item: AdminCreditLog) => billingLogSummary(item) || item.note || item.remark || "-",
+                                        render: (_: string, item: AdminCreditLog) => billingLogSummary(item) || item.note || "-",
                                     },
                                 ]}
                             />
@@ -289,7 +283,7 @@ export function UserDetailDrawer({ user, groups, onClose, onAdjust }: { user: Ad
                                 pagination={false}
                                 columns={[
                                     { title: "时间", dataIndex: "createdAt", width: 170, render: (value: string) => formatDateTime(value) },
-                                    { title: "类型", dataIndex: "type", width: 80, render: (value: string) => <Tag>{value === "video" ? "视频" : "图片"}</Tag> },
+                                    { title: "类型", dataIndex: "type", width: 80, render: (value: string) => <Tag>{value === "video" || value === "canvas_video" ? "视频" : "图片"}</Tag> },
                                     { title: "模型", dataIndex: "model", ellipsis: true, render: (value: string) => value || "-" },
                                     {
                                         title: "状态",

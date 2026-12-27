@@ -1,7 +1,6 @@
 
-import { QuestionCircleOutlined } from "@ant-design/icons";
 import { Alert, App, Button, Input, Modal, Select, Tooltip } from "antd";
-import { Plus, Trash2 } from "lucide-react";
+import { CircleHelp, Plus, Trash2 } from "lucide-react";
 
 import { type RequestProtocolOperation } from "@/features/admin/services/api/request-protocols";
 import { isProtocolObject, requestExpressionSource, requestSourceExpression, requestSources } from "./protocol-form";
@@ -22,7 +21,7 @@ export function ProtocolPanelTitle({ title, tip, as = "h3" }: { title: string; t
             <span>{title}</span>
             {tip ? (
                 <Tooltip title={tip}>
-                    <QuestionCircleOutlined className="protocol-panel-title-tip" aria-label={tip} />
+                    <CircleHelp size={14} className="protocol-panel-title-tip" aria-label={tip} />
                 </Tooltip>
             ) : null}
         </Heading>

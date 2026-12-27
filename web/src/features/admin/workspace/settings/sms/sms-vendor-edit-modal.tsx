@@ -1,12 +1,10 @@
-"use client";
-
-import { QuestionCircleOutlined } from "@ant-design/icons";
+import { CircleHelp } from "lucide-react";
 import { Col, Form, Input, Modal, Row, Tooltip, Typography } from "antd";
 import { useEffect } from "react";
 
 import type { AdminSmsVendorSetting } from "@/features/admin";
 
-import { SMS_VENDOR_LABELS, type SmsVendorKey } from "./sms-vendor-types";
+import { DEFAULT_TENCENT_SMS_REGION, SMS_VENDOR_LABELS, type SmsVendorKey } from "./sms-vendor-types";
 
 type SmsVendorEditModalProps = {
     open: boolean;
@@ -21,13 +19,28 @@ export function SmsVendorEditModal({ open, vendor, initialValues, onCancel, onSa
 
     useEffect(() => {
         if (!open) return;
-        form.setFieldsValue(initialValues);
-    }, [form, initialValues, open]);
+        form.setFieldsValue({
+            ...initialValues,
+            region: vendor === "tencent" ? initialValues.region?.trim() || DEFAULT_TENCENT_SMS_REGION : initialValues.region?.trim() || "",
+        });
+    }, [form, initialValues, open, vendor]);
 
     const submit = async () => {
         const values = await form.validateFields();
-        onSave(vendor, values);
+        const region = vendor === "tencent" ? values.region?.trim() || DEFAULT_TENCENT_SMS_REGION : values.region?.trim() || "";
+        const hasAccessKeySecret = values.accessKeySecret?.trim() ? true : initialValues.hasAccessKeySecret;
+        onSave(vendor, {
+            ...initialValues,
+            ...values,
+            region,
+            ...(typeof hasAccessKeySecret === "boolean" ? { hasAccessKeySecret } : {}),
+        });
     };
+
+    const secretPlaceholder =
+        initialValues.hasAccessKeySecret === false && !initialValues.accessKeySecret?.trim()
+            ? "请输入 AccessKey Secret"
+            : "留空则沿用已保存的密钥";
 
     return (
         <Modal
@@ -35,7 +48,7 @@ export function SmsVendorEditModal({ open, vendor, initialValues, onCancel, onSa
                 <span className="inline-flex items-center gap-2">
                     配置{SMS_VENDOR_LABELS[vendor]}短信
                     <Tooltip title="修改后需点击页面右上角「保存短信设置」才会生效；密钥留空表示不修改已保存值。">
-                        <QuestionCircleOutlined className="cursor-help text-sm font-normal text-zinc-400" />
+                        <CircleHelp size={14} className="cursor-help font-normal text-zinc-400" />
                     </Tooltip>
                 </span>
             }
@@ -54,12 +67,22 @@ export function SmsVendorEditModal({ open, vendor, initialValues, onCancel, onSa
                     <Input placeholder="AccessKey / SecretId" />
                 </Form.Item>
                 <Form.Item name="accessKeySecret" label="AccessKey Secret">
-                    <Input.Password placeholder="留空则沿用已保存的密钥" />
+                    <Input.Password placeholder={secretPlaceholder} />
                 </Form.Item>
                 {vendor === "tencent" ? (
-                    <Form.Item name="sdkAppId" label="SDK App ID" rules={[{ required: true, message: "请输入 SDK App ID" }]}>
-                        <Input />
-                    </Form.Item>
+                    <>
+                        <Form.Item name="sdkAppId" label="SDK App ID" rules={[{ required: true, message: "请输入 SDK App ID" }]}>
+                            <Input />
+                        </Form.Item>
+                        <Form.Item
+                            name="region"
+                            label="地域（Region）"
+                            extra="腾讯云短信服务地域，默认 ap-guangzhou（如 ap-beijing、ap-nanjing）"
+                            rules={[{ required: true, message: "请输入腾讯云地域" }]}
+                        >
+                            <Input placeholder={DEFAULT_TENCENT_SMS_REGION} />
+                        </Form.Item>
+                    </>
                 ) : null}
                 <Form.Item name="signName" label="短信签名" rules={[{ required: true, message: "请输入签名" }]}>
                     <Input />

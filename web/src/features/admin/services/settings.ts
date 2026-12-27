@@ -1,33 +1,74 @@
-// 由原 services/api/admin.ts 按领域拆分，统一通过 ./index 对外导出。
+// 管理端 5 子域对称配置 API（与后端 GET/POST /api/admin/settings/{basic,storage,payment,sms,public} 严格对称）。
 import { apiGet, apiPost, apiPut } from "@/shared/api/client";
-import type { AdminSettings, AdminPublicSettings, AdminSmsSettingsSavePayload, AdminPublicSiteSettings, AdminSiteSettingPayload, AdminRuntimePolicy } from "./types";
+import type {
+    AdminBasicSettingsPayload,
+    AdminPrivatePaymentSettings,
+    AdminPrivateStorageSettings,
+    AdminPublicSettings,
+    AdminPublicSiteSettings,
+    AdminRuntimePolicy,
+    AdminSiteSettingPayload,
+    AdminSmsSettingsSavePayload,
+} from "./types";
 
-export async function fetchAdminSettings(signal?: AbortSignal) {
-    return apiGet<AdminSettings>("/api/admin/settings", undefined, signal);
+/** 管理端 6 域设置唯一 QueryKey 工厂，避免同域多页 QueryKey 割裂导致缓存漂移。 */
+export const adminSettingsQueryKeys = {
+    basic: (token: string) => ["admin", "settings", "basic", token] as const,
+    storage: (token: string) => ["admin", "settings", "storage", token] as const,
+    channels: (token: string) => ["admin", "settings", "channels", token] as const,
+    payment: (token: string) => ["admin", "settings", "payment", token] as const,
+    sms: (token: string) => ["admin", "settings", "sms", token] as const,
+    public: (token: string) => ["admin", "settings", "public", token] as const,
+};
+
+/** GET /api/admin/settings/public：读取公开配置子域。 */
+export async function fetchAdminPublicSettings(signal?: AbortSignal) {
+    return apiGet<AdminPublicSettings>("/api/admin/settings/public", undefined, signal);
 }
 
+/** POST /api/admin/settings/public：保存公开配置子域。 */
 export async function saveAdminPublicSettings(settings: AdminPublicSettings) {
     return apiPost<AdminPublicSettings>("/api/admin/settings/public", settings);
 }
 
-export async function saveAdminBasicSettings(settings: AdminSettings) {
-    return apiPost<AdminSettings>("/api/admin/settings/basic", settings);
+/** GET /api/admin/settings/basic：读取基础设置子域 { auth, apiLog }。 */
+export async function fetchAdminBasicSettings(signal?: AbortSignal) {
+    return apiGet<AdminBasicSettingsPayload>("/api/admin/settings/basic", undefined, signal);
 }
 
+/** POST /api/admin/settings/basic：仅提交与返回基础设置子域 { auth, apiLog }。 */
+export async function saveAdminBasicSettings(payload: AdminBasicSettingsPayload) {
+    return apiPost<AdminBasicSettingsPayload>("/api/admin/settings/basic", payload);
+}
+
+/** GET /api/admin/settings/sms：读取短信登录子域 { enabled, sms }（脱敏）。 */
+export async function fetchAdminSmsSettings(signal?: AbortSignal) {
+    return apiGet<AdminSmsSettingsSavePayload>("/api/admin/settings/sms", undefined, signal);
+}
+
+/** POST /api/admin/settings/sms：仅提交与返回短信子域 { enabled, sms }。 */
 export async function saveAdminSmsSettings(payload: AdminSmsSettingsSavePayload) {
-    return apiPost<AdminSettings>("/api/admin/settings/sms", payload);
+    return apiPost<AdminSmsSettingsSavePayload>("/api/admin/settings/sms", payload);
 }
 
-export async function saveAdminStorageSettings(settings: AdminSettings) {
-    return apiPost<AdminSettings>("/api/admin/settings/storage", settings);
+/** GET /api/admin/settings/storage：读取存储子域（脱敏），与 POST 对称。 */
+export async function fetchAdminStorageSettings(signal?: AbortSignal) {
+    return apiGet<AdminPrivateStorageSettings>("/api/admin/settings/storage", undefined, signal);
 }
 
-export async function saveAdminChannelSettings(settings: AdminSettings) {
-    return apiPost<AdminSettings>("/api/admin/settings/channels", settings);
+/** POST /api/admin/settings/storage：平铺提交与返回存储子域，与 GET /api/admin/settings/storage 对称。 */
+export async function saveAdminStorageSettings(payload: AdminPrivateStorageSettings) {
+    return apiPost<AdminPrivateStorageSettings>("/api/admin/settings/storage", payload);
 }
 
-export async function saveAdminPaymentSettings(settings: AdminSettings) {
-    return apiPost<AdminSettings>("/api/admin/settings/payment", settings);
+/** GET /api/admin/settings/payment：读取支付结算设置子域。 */
+export async function fetchAdminPaymentSettings(signal?: AbortSignal) {
+    return apiGet<AdminPrivatePaymentSettings>("/api/admin/settings/payment", undefined, signal);
+}
+
+/** POST /api/admin/settings/payment：平铺提交与返回支付设置子域。 */
+export async function saveAdminPaymentSettings(payload: AdminPrivatePaymentSettings) {
+    return apiPost<AdminPrivatePaymentSettings>("/api/admin/settings/payment", payload);
 }
 
 export function fetchAdminSiteSetting(signal?: AbortSignal) {

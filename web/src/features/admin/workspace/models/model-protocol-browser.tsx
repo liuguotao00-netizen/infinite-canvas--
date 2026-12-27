@@ -1,11 +1,9 @@
-"use client";
-
 import { useMemo } from "react";
 
 import { ProtocolUpstreamTag } from "@/features/admin/components/protocol-upstream-tag";
 import { bindableProtocolSupportsCapability } from "@/features/admin/lib/channel-model-protocol-options";
 import { protocolUpstreamKind, protocolUpstreamLabels, type ProtocolUpstreamKind } from "@/features/plugins";
-import type { AdminChannelModelBindableProtocol } from "@/shared/api/channel-models";
+import type { AdminChannelModelBindableProtocol } from "@/features/admin/services/channel-models";
 import type { RequestProtocol } from "@/features/admin/services/api/request-protocols";
 
 import { ChoiceBrowser } from "./choice-browser";

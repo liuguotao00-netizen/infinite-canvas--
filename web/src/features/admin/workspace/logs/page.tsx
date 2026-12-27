@@ -1,9 +1,7 @@
-"use client";
-
 import { App, Button, Card, DatePicker, Flex, InputNumber, Modal, Segmented, Select, Tooltip, Typography } from "antd";
-import { DownloadOutlined, QuestionCircleOutlined, ReloadOutlined } from "@ant-design/icons";
+import { CircleHelp, Download, RefreshCw } from "lucide-react";
 import dayjs from "dayjs";
-import { localDefaultRange, localRangePreset } from "@/shared/lib/query-params";
+import { localDefaultRange, localRangePreset } from "@/features/admin/lib/query-params";
 import { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router";
 
@@ -193,7 +191,7 @@ export default function AdminLogsPage() {
                             ) : (
                                 <>
                                     <Tooltip title="按浏览器本地时区自然日查询，单次最多 366 天">
-                                        <QuestionCircleOutlined className="cursor-help text-zinc-400" />
+                                        <CircleHelp size={14} className="cursor-help text-zinc-400" />
                                     </Tooltip>
                                     {RANGE_PRESETS.map((preset) => (
                                         <Button key={preset.value} onClick={() => applyPreset(preset.value)}>{preset.label}</Button>
@@ -203,7 +201,7 @@ export default function AdminLogsPage() {
                             )}
                             <Tooltip title="刷新">
                                 <Button
-                                    icon={<ReloadOutlined />}
+                                    icon={<RefreshCw size={14} />}
                                     loading={isSmsView ? smsLogs.loading : apiLogs.loading}
                                     onClick={refreshCurrent}
                                     aria-label="刷新"
@@ -211,7 +209,7 @@ export default function AdminLogsPage() {
                             </Tooltip>
                             {isSmsView ? null : (
                                 <>
-                                    <Button icon={<DownloadOutlined />} loading={exporting} onClick={() => void runExport()} aria-label="导出 CSV">导出</Button>
+                                    <Button icon={<Download size={14} />} loading={exporting} onClick={() => void runExport()} aria-label="导出 CSV">导出</Button>
                                     <Button onClick={() => setCleanupOpen(true)}>清理旧日志</Button>
                                 </>
                             )}
@@ -254,8 +252,8 @@ export default function AdminLogsPage() {
                     {!isSmsView && selectedIds.length > 0 ? (
                         <Flex align="center" gap={8} className="mt-3 rounded-md border border-zinc-200 bg-zinc-50 px-3 py-2 dark:border-zinc-700 dark:bg-zinc-900/50">
                             <Typography.Text>已选 {selectedIds.length} 条</Typography.Text>
-                            <Button loading={batchRecovering} icon={<ReloadOutlined />} onClick={() => void runBatchRecovery()}>批量恢复</Button>
-                            <Button icon={<DownloadOutlined />} onClick={() => void runExport(selectedIds)}>导出已选</Button>
+                            <Button loading={batchRecovering} icon={<RefreshCw size={14} />} onClick={() => void runBatchRecovery()}>批量恢复</Button>
+                            <Button icon={<Download size={14} />} onClick={() => void runExport(selectedIds)}>导出已选</Button>
                             <Button type="link" onClick={() => setSelectedIds([])}>清空选择</Button>
                         </Flex>
                     ) : null}

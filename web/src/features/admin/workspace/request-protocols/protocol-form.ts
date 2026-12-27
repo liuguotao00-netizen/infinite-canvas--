@@ -89,7 +89,7 @@ export function newRequestProtocol(): RequestProtocolManifest {
                     id: "custom-video",
                     label: "自定义视频协议",
                     capabilities: ["video"],
-                    scopes: ["admin.system-channel", "user.custom-channel", "canvas", "creation", "agent"],
+                    scopes: ["admin.system-channel", "canvas", "creation", "agent"],
                     auth: { type: "bearer", field: "apiKey" },
                     create: {
                         method: "POST",

@@ -1,4 +1,4 @@
-import { FileTextOutlined, FolderOutlined } from "@ant-design/icons";
+import { FileText, Folder } from "lucide-react";
 import type { ReactNode } from "react";
 import type { AgentSkillFile } from "@/shared/api/agent-skills";
 
@@ -22,7 +22,7 @@ export function buildSkillTree(files: AgentSkillFile[]): SkillTreeNode[] {
         const existing = folders.get(folderPath);
         if (existing) return existing;
         const parentPath = folderPath.split("/").slice(0, -1).join("/");
-        const node: SkillTreeNode = { key: folderPath, title: folderPath.split("/").at(-1) || folderPath, kind: "folder", sort: records.get(folderPath)?.sort || 0, icon: <FolderOutlined />, children: [] };
+        const node: SkillTreeNode = { key: folderPath, title: folderPath.split("/").at(-1) || folderPath, kind: "folder", sort: records.get(folderPath)?.sort || 0, icon: <Folder size={14} />, children: [] };
         const parent = ensureFolder(parentPath);
         (parent?.children || roots).push(node);
         folders.set(folderPath, node);
@@ -31,11 +31,11 @@ export function buildSkillTree(files: AgentSkillFile[]): SkillTreeNode[] {
     files.filter((item) => item.kind === "folder").forEach((item) => ensureFolder(item.path));
     files.filter((item) => item.kind === "file").forEach((item) => {
         const parent = ensureFolder(item.path.split("/").slice(0, -1).join("/"));
-        (parent?.children || roots).push({ key: item.path, title: item.path.split("/").at(-1) || item.path, kind: "file", sort: item.sort, icon: <FileTextOutlined />, isLeaf: true });
+        (parent?.children || roots).push({ key: item.path, title: item.path.split("/").at(-1) || item.path, kind: "file", sort: item.sort, icon: <FileText size={14} />, isLeaf: true });
     });
     const sort = (items: SkillTreeNode[]) => items.sort((left, right) => left.sort - right.sort || (left.kind === right.kind ? left.title.localeCompare(right.title) : left.kind === "folder" ? -1 : 1)).forEach((item) => { if (item.children) sort(item.children); });
     sort(roots);
-    return [{ key: "SKILL.md", title: "SKILL.md", kind: "file", sort: -1, icon: <FileTextOutlined />, isLeaf: true }, ...roots];
+    return [{ key: "SKILL.md", title: "SKILL.md", kind: "file", sort: -1, icon: <FileText size={14} />, isLeaf: true }, ...roots];
 }
 
 export function normalizeSkillEntryName(value: string, kind: AgentSkillFile["kind"]) {

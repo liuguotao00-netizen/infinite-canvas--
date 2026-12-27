@@ -1,9 +1,7 @@
-"use client";
-
 import { queryErrorMessage } from "@/shared/api/client";
 
 import { adminProTableOptions } from "@/features/admin/lib/protable-config";
-import { EyeOutlined } from "@ant-design/icons";
+import { Eye } from "lucide-react";
 import { ProTable, type ProColumns } from "@ant-design/pro-components";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Alert, App, Button, Card, DatePicker, Descriptions, Drawer, Flex, Select, Tag, Typography } from "antd";
@@ -19,6 +17,7 @@ import {
     type AdminPaymentReconcileItem,
     type AdminPaymentReconcileRun,
 } from "@/features/admin";
+import { formatCurrencyFen } from "@/shared/lib/currency";
 import { useUserStore } from "@/shared/stores/use-user-store";
 
 const reconciliationStatus: Record<string, { label: string; color: string }> = {
@@ -30,6 +29,7 @@ const reconciliationStatus: Record<string, { label: string; color: string }> = {
 const reconciliationResult: Record<string, { label: string; color: string }> = {
     matched: { label: "一致", color: "success" },
     recovered: { label: "已自动补发", color: "blue" },
+    closed_order_paid: { label: "关单后支付（已转异常）", color: "warning" },
     local_order_not_found: { label: "本地订单缺失", color: "error" },
     provider_record_missing: { label: "渠道记录缺失", color: "error" },
     amount_mismatch: { label: "金额不一致", color: "error" },
@@ -40,6 +40,11 @@ const reconciliationResult: Record<string, { label: string; color: string }> = {
 const providerNames: Record<string, string> = {
     "alipay-page-pay": "支付宝电脑网站支付",
     "wechat-native": "微信支付 Native",
+    epay: "易支付",
+    "xunhupay-aggregate": "虎皮椒聚合支付",
+    xunhupay: "虎皮椒聚合支付",
+    "zhifufm-pay": "支付FM",
+    zhifufm: "支付FM",
 };
 
 function providerLabel(id?: string) {
@@ -80,21 +85,18 @@ export function PaymentReconciliationPanel() {
         queryKey: ["admin", "payment-providers", token],
         queryFn: ({ signal }) => fetchAdminPaymentProviders(signal),
         enabled: Boolean(token),
-        retry: false,
     });
 
     const runsQuery = useQuery({
         queryKey: ["admin", "payment-reconcile-runs", token, runFilters],
         queryFn: ({ signal }) => fetchAdminPaymentReconciliations(runFilters, signal),
         enabled: Boolean(token),
-        retry: false,
     });
 
     const detailQuery = useQuery({
         queryKey: ["admin", "payment-reconcile-items", token, detailRun?.id, detailResult, detailPage, detailPageSize, detailNonce],
         queryFn: ({ signal }) => fetchAdminPaymentReconcileItems(detailRun!.id, detailResult, detailPage, detailPageSize, signal),
         enabled: Boolean(token && detailRun?.id),
-        retry: false,
     });
 
     useEffect(() => {
@@ -181,7 +183,7 @@ export function PaymentReconciliationPanel() {
         },
         {
             title: "异常",
-            dataIndex: "errorItems",
+            dataIndex: "failed",
             width: 80,
             align: "right",
             render: (value) => <Typography.Text type={value ? "danger" : undefined}>{value ?? 0}</Typography.Text>,
@@ -202,7 +204,7 @@ export function PaymentReconciliationPanel() {
             key: "actions",
             width: 90,
             render: (_, row) => (
-                <Button type="link" size="small" icon={<EyeOutlined />} onClick={() => void openRunDetails(row)}>
+                <Button type="link" size="small" icon={<Eye size={14} />} onClick={() => void openRunDetails(row)}>
                     查看
                 </Button>
             ),
@@ -234,7 +236,7 @@ export function PaymentReconciliationPanel() {
             width: 120,
             align: "right",
             render: (_, row) =>
-                row.amountFen != null ? `${row.currency || "CNY"} ${(row.amountFen / 100).toFixed(2)}` : "—",
+                row.amountFen > 0 ? formatCurrencyFen(row.amountFen, row.currency || "CNY") : "—",
         },
         {
             title: "结果",
@@ -258,7 +260,7 @@ export function PaymentReconciliationPanel() {
             <Alert
                 type="info"
                 showIcon
-                message="平台不提供支付退款"
+                title="平台不提供支付退款"
                 description="管理端仅提供查单、关单和对账。关单前始终先向渠道查单；对账发现已支付未入账订单时会幂等补发算力。"
             />
             <Card variant="borderless" size="small">
@@ -347,7 +349,7 @@ export function PaymentReconciliationPanel() {
             </Card>
             <Drawer
                 title={activeDetailRun ? `${providerLabel(activeDetailRun.providerId)} · ${activeDetailRun.billDate} 对账明细` : "对账明细"}
-                width={960}
+                size={960}
                 open={Boolean(detailRun)}
                 onClose={() => {
                     setDetailRun(null);
@@ -363,7 +365,10 @@ export function PaymentReconciliationPanel() {
                                 <Tag color={reconciliationStatus[activeDetailRun.status]?.color}>{reconciliationStatus[activeDetailRun.status]?.label || activeDetailRun.status}</Tag>
                             </Descriptions.Item>
                             <Descriptions.Item label="一致 / 补发 / 异常">
-                                {activeDetailRun.matchItems} / {activeDetailRun.recoveredItems} / {activeDetailRun.errorItems}
+                                {activeDetailRun.matchItems} / {activeDetailRun.recoveredItems} / {activeDetailRun.failed}
+                            </Descriptions.Item>
+                            <Descriptions.Item label="扫描 / 已支付 / 已关单" span={2}>
+                                {activeDetailRun.scanned} / {activeDetailRun.paid} / {activeDetailRun.closed}
                             </Descriptions.Item>
                             {activeDetailRun.error ? (
                                 <Descriptions.Item label="失败原因" span={2}>

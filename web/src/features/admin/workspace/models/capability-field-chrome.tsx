@@ -1,6 +1,4 @@
-"use client";
-
-import { QuestionCircleOutlined } from "@ant-design/icons";
+import { CircleHelp } from "lucide-react";
 import { InputNumber, Switch, Tooltip } from "antd";
 import type { ReactNode } from "react";
 
@@ -11,7 +9,7 @@ export function SectionHeading({ title, description }: { title: string; descript
                 <span>{title}</span>
                 {description ? (
                     <Tooltip title={description}>
-                        <QuestionCircleOutlined className="cursor-help text-sm opacity-45" aria-label={description} />
+                        <CircleHelp size={14} className="cursor-help opacity-45" aria-label={description} />
                     </Tooltip>
                 ) : null}
             </h2>
@@ -138,7 +136,7 @@ function CardHeadingHelp({ description }: { description: string }) {
     return (
         <Tooltip title={description}>
             <button type="button" className="admin-capability-card-help" aria-label={description}>
-                <QuestionCircleOutlined />
+                <CircleHelp size={14} />
             </button>
         </Tooltip>
     );

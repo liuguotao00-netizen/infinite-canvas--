@@ -1,13 +1,10 @@
-"use client";
-
 import { queryErrorMessage } from "@/shared/api/client";
 
-import { QuestionCircleOutlined } from "@ant-design/icons";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { App, Button, DatePicker, Drawer, Flex, Form, Input, InputNumber, Popconfirm, Select, Switch, Table, Tooltip, Typography } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import dayjs, { type Dayjs } from "dayjs";
-import { Edit3, Search, Trash2 } from "lucide-react";
+import { CircleHelp, Edit3, Search, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 
 import { BannerNoticeTypeSelector } from "@/features/admin/workspace/announcements/banner-notice-type-selector";
@@ -63,7 +60,6 @@ export function BannerAnnouncementsPanel({ createOpen, onCreateOpenChange }: { c
                 signal,
             ),
         enabled: Boolean(token),
-        retry: false,
     });
 
     useEffect(() => {
@@ -360,7 +356,7 @@ export function BannerAnnouncementsPanel({ createOpen, onCreateOpenChange }: { c
                 title={dialog?.mode === "edit" ? "编辑常驻通知" : "新建常驻通知"}
                 open={Boolean(dialog)}
                 onClose={requestClose}
-                width={560}
+                size={560}
                 destroyOnHidden
                 maskClosable={!submitting}
                 footer={
@@ -391,7 +387,7 @@ export function BannerAnnouncementsPanel({ createOpen, onCreateOpenChange }: { c
                             <span className="inline-flex items-center gap-1">
                                 通知标题
                                 <Tooltip title="选中文字后调整样式；未选中时设置后续输入的文字样式。「图标」可在光标处插入 emoji 素材，位置与个数不限。默认字号 12px、字重 600，与通知条一致。可用 [文字](https://…) 写行内链接。">
-                                    <QuestionCircleOutlined className="text-zinc-400" />
+                                    <CircleHelp size={14} className="text-zinc-400" />
                                 </Tooltip>
                             </span>
                         }
@@ -420,7 +416,7 @@ export function BannerAnnouncementsPanel({ createOpen, onCreateOpenChange }: { c
                             <span className="inline-flex items-center gap-1">
                                 跳转链接（可选）
                                 <Tooltip title="支持 https:// 外链或以 / 开头的站内路径；留空表示整条不可点击（行内链接仍可点）">
-                                    <QuestionCircleOutlined className="text-zinc-400" />
+                                    <CircleHelp size={14} className="text-zinc-400" />
                                 </Tooltip>
                             </span>
                         }
@@ -438,7 +434,7 @@ export function BannerAnnouncementsPanel({ createOpen, onCreateOpenChange }: { c
                             <span className="inline-flex items-center gap-1">
                                 展示顺序
                                 <Tooltip title="数字越小越靠前；相同顺序按创建时间倒序">
-                                    <QuestionCircleOutlined className="text-zinc-400" />
+                                    <CircleHelp size={14} className="text-zinc-400" />
                                 </Tooltip>
                             </span>
                         }
@@ -451,7 +447,7 @@ export function BannerAnnouncementsPanel({ createOpen, onCreateOpenChange }: { c
                             <span className="inline-flex items-center gap-1">
                                 有效期（可选）
                                 <Tooltip title="留空表示长期有效；设置时间段后仅在有效期内于前台展示">
-                                    <QuestionCircleOutlined className="text-zinc-400" />
+                                    <CircleHelp size={14} className="text-zinc-400" />
                                 </Tooltip>
                             </span>
                         }

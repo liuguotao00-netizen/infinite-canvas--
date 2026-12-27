@@ -1,6 +1,4 @@
-"use client";
-
-import { CopyOutlined, HistoryOutlined, PlusOutlined, ReloadOutlined, SearchOutlined } from "@ant-design/icons";
+import { Copy, History, Plus, RefreshCw, Search } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { App, Button, Card, Input, Modal, Space, Table, Tabs, Tag, Tooltip, Typography } from "antd";
 import type { ColumnsType } from "antd/es/table";
@@ -133,11 +131,11 @@ export default function AdminRequestProtocolsPage() {
                     <Button size="small" type="link" onClick={() => setEditor({ item: row })}>
                         {row.readOnly ? "查看" : "编辑"}
                     </Button>
-                    <Button size="small" type="link" icon={<CopyOutlined />} onClick={() => setEditor({ item: row, copy: true })}>
+                    <Button size="small" type="link" icon={<Copy size={14} />} onClick={() => setEditor({ item: row, copy: true })}>
                         复制
                     </Button>
                     {row.releases.length > 0 && (
-                        <Button size="small" type="link" icon={<HistoryOutlined />} onClick={() => setHistory(row)}>
+                        <Button size="small" type="link" icon={<History size={14} />} onClick={() => setHistory(row)}>
                             版本
                         </Button>
                     )}
@@ -161,9 +159,9 @@ export default function AdminRequestProtocolsPage() {
                 </div>
                 <Space wrap>
                     <Tooltip title="刷新">
-                        <Button icon={<ReloadOutlined />} onClick={() => void query.refetch({ cancelRefetch: false })} loading={query.isFetching} aria-label="刷新" />
+                        <Button icon={<RefreshCw size={14} />} onClick={() => void query.refetch({ cancelRefetch: false })} loading={query.isFetching} aria-label="刷新" />
                     </Tooltip>
-                    <Button type="primary" icon={<PlusOutlined />} onClick={() => setEditor({})}>
+                    <Button type="primary" icon={<Plus size={14} />} onClick={() => setEditor({})}>
                         新建协议
                     </Button>
                 </Space>
@@ -184,7 +182,7 @@ export default function AdminRequestProtocolsPage() {
             <Card variant="borderless">
                 <Tabs activeKey={scope} onChange={(key) => setScope(key === "templates" ? "templates" : "custom")} items={scopeOptions} className="mb-2" />
                 <Space wrap className="mb-3 w-full">
-                    <Input.Search allowClear enterButton={<SearchOutlined />} placeholder="搜索 ID、名称、路径" style={{ width: 300 }} value={keyword} onChange={(e) => setKeyword(e.target.value)} />
+                    <Input.Search allowClear enterButton={<Search size={14} />} placeholder="搜索 ID、名称、路径" style={{ width: 300 }} value={keyword} onChange={(e) => setKeyword(e.target.value)} />
                     <Typography.Text type="secondary">共 {rows.length} 项</Typography.Text>
                 </Space>
                 <Table<RequestProtocol> rowKey={(row) => `${row.id}:${row.providerId}`} loading={query.isLoading} columns={columns} dataSource={rows} pagination={{ pageSize: 20, showSizeChanger: true }} scroll={{ x: 1080 }} />

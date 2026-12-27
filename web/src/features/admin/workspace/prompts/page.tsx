@@ -1,16 +1,31 @@
-"use client";
-
 import { adminProTableOptions } from "@/features/admin/lib/protable-config";
-import { CopyOutlined, DeleteOutlined, EditOutlined, ExportOutlined, EyeOutlined, PlusOutlined, SearchOutlined } from "@ant-design/icons";
+import { Copy, ExternalLink, Eye, Pencil, Plus, Search, Trash2 } from "lucide-react";
 import { ProTable, type ProColumns } from "@ant-design/pro-components";
 import { Button, Card, Flex, Form, Image, Input, InputNumber, Modal, Select, Space, Tag, Tooltip, Typography } from "antd";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { BRAND_LOGO_URL } from "@/shared/constant/brand";
 import { useCopyText } from "@/shared/hooks/use-copy-text";
 import { MAX_PROMPT_CATEGORY_LEVEL, promptCategorySelectOptions, type Prompt } from "@/shared/api/prompts";
 import { PromptCategoryPanel } from "./prompt-category-panel";
 import { useAdminPrompts } from "./use-admin-prompts";
+
+type SubmittingModal = "savePrompt" | "saveCategory" | "deletePrompt" | "deleteCategory" | "batchDelete" | null;
+
+/** 仅允许 http:/https: 协议的外部链接，拦截 javascript:/data: 等危险协议。 */
+function safeHttpExternalUrl(raw?: string | null): string | null {
+    const trimmed = raw?.trim();
+    if (!trimmed) return null;
+    try {
+        const parsed = new URL(trimmed);
+        if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+            return parsed.href;
+        }
+        return null;
+    } catch {
+        return null;
+    }
+}
 
 export default function AdminPromptsPage() {
     const {
@@ -48,6 +63,22 @@ export default function AdminPromptsPage() {
     const [isBatchDeleteOpen, setIsBatchDeleteOpen] = useState(false);
     const [isCategoryOpen, setIsCategoryOpen] = useState(false);
     const [deletingCategory, setDeletingCategory] = useState<string | null>(null);
+    const [submittingModal, setSubmittingModal] = useState<SubmittingModal>(null);
+    const modalInFlightRef = useRef(false);
+
+    const runModalAction = async (kind: Exclude<SubmittingModal, null>, task: () => Promise<void>) => {
+        if (modalInFlightRef.current) return;
+        modalInFlightRef.current = true;
+        setSubmittingModal(kind);
+        try {
+            await task();
+        } catch {
+            // 校验失败或接口报错由表单/mutation onError 提示，此处仅释放锁避免未捕获拒绝。
+        } finally {
+            modalInFlightRef.current = false;
+            setSubmittingModal(null);
+        }
+    };
 
     const selectedCategory = category || "";
     const defaultCategory = selectedCategory || categories[0]?.category || "";
@@ -58,6 +89,7 @@ export default function AdminPromptsPage() {
         [categories],
     );
     const tagOptions = tags.map((item: string) => ({ label: item, value: item }));
+    const safeDetailGithubUrl = safeHttpExternalUrl(detailPrompt?.githubUrl);
 
     useEffect(() => {
         if (editingPrompt) form.setFieldsValue({ ...editingPrompt, tagText: editingPrompt.tags?.join(", ") || "" });
@@ -70,37 +102,55 @@ export default function AdminPromptsPage() {
         setIsCategoryOpen(true);
     };
 
-    const savePrompt = async () => {
-        const value = await form.validateFields();
-        await saveAdminPrompt({
-            ...editingPrompt,
-            ...value,
-            category: value.category || defaultCategory,
-            tags: (value.tagText || "")
-                .split(",")
-                .map((item) => item.trim())
-                .filter(Boolean),
+    const savePrompt = () =>
+        runModalAction("savePrompt", async () => {
+            const value = await form.validateFields();
+            await saveAdminPrompt({
+                ...editingPrompt,
+                ...value,
+                category: value.category || defaultCategory,
+                tags: (value.tagText || "")
+                    .split(",")
+                    .map((item) => item.trim())
+                    .filter(Boolean),
+            });
+            setEditingPrompt(null);
         });
-        setEditingPrompt(null);
-    };
 
-    const saveCategory = async () => {
-        const value = await categoryForm.validateFields();
-        await createCategory({
-            name: value.name.trim(),
-            category: value.category?.trim() || undefined,
-            parentId: value.parentId || undefined,
-            sortOrder: value.sortOrder,
+    const saveCategory = () =>
+        runModalAction("saveCategory", async () => {
+            const value = await categoryForm.validateFields();
+            await createCategory({
+                name: value.name.trim(),
+                category: value.category?.trim() || undefined,
+                parentId: value.parentId || undefined,
+                sortOrder: value.sortOrder,
+            });
+            categoryForm.resetFields();
+            setIsCategoryOpen(false);
         });
-        categoryForm.resetFields();
-        setIsCategoryOpen(false);
-    };
 
-    const batchDeletePrompts = async () => {
-        await deletePrompts(selectedPromptIds);
-        setSelectedPromptIds([]);
-        setIsBatchDeleteOpen(false);
-    };
+    const confirmDeletePrompt = () =>
+        runModalAction("deletePrompt", async () => {
+            if (!deletingPrompt) return;
+            await deletePrompt(deletingPrompt.id);
+            setDeletingPrompt(null);
+        });
+
+    const confirmDeleteCategory = () =>
+        runModalAction("deleteCategory", async () => {
+            if (!deletingCategory) return;
+            await deleteCategory(deletingCategory);
+            if (category === deletingCategory) changeCategory("");
+            setDeletingCategory(null);
+        });
+
+    const batchDeletePrompts = () =>
+        runModalAction("batchDelete", async () => {
+            await deletePrompts(selectedPromptIds);
+            setSelectedPromptIds([]);
+            setIsBatchDeleteOpen(false);
+        });
 
     const columns: ProColumns<Prompt>[] = [
         {
@@ -144,13 +194,13 @@ export default function AdminPromptsPage() {
             render: (_, item) => (
                 <Space size={4}>
                     <Tooltip title="详情">
-                        <Button type="text" size="small" icon={<EyeOutlined />} onClick={() => setDetailPrompt(item)} />
+                        <Button type="text" size="small" aria-label="查看详情" icon={<Eye size={14} />} onClick={() => setDetailPrompt(item)} />
                     </Tooltip>
                     <Tooltip title="编辑">
-                        <Button type="text" size="small" icon={<EditOutlined />} onClick={() => setEditingPrompt(item)} />
+                        <Button type="text" size="small" aria-label="编辑提示词" icon={<Pencil size={14} />} onClick={() => setEditingPrompt(item)} />
                     </Tooltip>
                     <Tooltip title="删除">
-                        <Button danger type="text" size="small" icon={<DeleteOutlined />} onClick={() => setDeletingPrompt(item)} />
+                        <Button danger type="text" size="small" aria-label="删除提示词" icon={<Trash2 size={14} />} onClick={() => setDeletingPrompt(item)} />
                     </Tooltip>
                 </Space>
             ),
@@ -176,7 +226,7 @@ export default function AdminPromptsPage() {
                                 value={keywordText}
                                 placeholder="搜索标题或提示词"
                                 allowClear
-                                enterButton={<SearchOutlined />}
+                                enterButton={<Search size={14} />}
                                 onSearch={() => searchPrompts(keywordText)}
                                 onChange={(event) => setKeywordText(event.target.value)}
                             />
@@ -189,7 +239,7 @@ export default function AdminPromptsPage() {
                             >
                                 重置
                             </Button>
-                            <Button type="primary" icon={<SearchOutlined />} onClick={() => searchPrompts(keywordText)}>
+                            <Button type="primary" icon={<Search size={14} />} onClick={() => searchPrompts(keywordText)}>
                                 查询
                             </Button>
                         </Flex>
@@ -213,10 +263,10 @@ export default function AdminPromptsPage() {
                         options={adminProTableOptions(() => void refreshPrompts())}
                         rowSelection={{ selectedRowKeys: selectedPromptIds, onChange: (keys) => setSelectedPromptIds(keys.map(String)) }}
                         toolBarRender={() => [
-                            <Button key="batch-delete" danger icon={<DeleteOutlined />} disabled={!selectedPromptIds.length} onClick={() => setIsBatchDeleteOpen(true)}>
+                            <Button key="batch-delete" danger icon={<Trash2 size={14} />} disabled={!selectedPromptIds.length} onClick={() => setIsBatchDeleteOpen(true)}>
                                 批量删除{selectedPromptIds.length ? ` ${selectedPromptIds.length}` : ""}
                             </Button>,
-                            <Button key="add" type="primary" icon={<PlusOutlined />} disabled={!categories.length} onClick={() => setEditingPrompt({ category: defaultCategory, tags: [] })}>
+                            <Button key="add" type="primary" icon={<Plus size={14} />} disabled={!categories.length} onClick={() => setEditingPrompt({ category: defaultCategory, tags: [] })}>
                                 新增
                             </Button>,
                         ]}
@@ -233,7 +283,20 @@ export default function AdminPromptsPage() {
                 </Flex>
             </Flex>
 
-            <Modal title={editingPrompt?.id ? "编辑提示词" : "新增提示词"} open={Boolean(editingPrompt)} width={720} onCancel={() => setEditingPrompt(null)} onOk={() => void savePrompt()} okText="保存" cancelText="取消" destroyOnHidden>
+            <Modal
+                title={editingPrompt?.id ? "编辑提示词" : "新增提示词"}
+                open={Boolean(editingPrompt)}
+                width={720}
+                confirmLoading={submittingModal === "savePrompt"}
+                onCancel={() => {
+                    if (submittingModal === "savePrompt") return;
+                    setEditingPrompt(null);
+                }}
+                onOk={() => void savePrompt()}
+                okText="保存"
+                cancelText="取消"
+                destroyOnHidden
+            >
                 <Form form={form} layout="vertical" requiredMark={false}>
                     <Form.Item name="title" label="标题" rules={[{ required: true, message: "请输入标题" }]}>
                         <Input />
@@ -256,7 +319,9 @@ export default function AdminPromptsPage() {
             <Modal
                 title="新建分类"
                 open={isCategoryOpen}
+                confirmLoading={submittingModal === "saveCategory"}
                 onCancel={() => {
+                    if (submittingModal === "saveCategory") return;
                     categoryForm.resetFields();
                     setIsCategoryOpen(false);
                 }}
@@ -305,11 +370,11 @@ export default function AdminPromptsPage() {
                         ) : null}
                         <Input.TextArea value={detailPrompt.prompt} rows={8} readOnly />
                         <Space>
-                            <Button icon={<CopyOutlined />} onClick={() => copyText(detailPrompt.prompt)}>
+                            <Button icon={<Copy size={14} />} onClick={() => copyText(detailPrompt.prompt)}>
                                 复制提示词
                             </Button>
-                            {detailPrompt.githubUrl ? (
-                                <Button icon={<ExportOutlined />} href={detailPrompt.githubUrl} target="_blank">
+                            {safeDetailGithubUrl ? (
+                                <Button icon={<ExternalLink size={14} />} href={safeDetailGithubUrl} target="_blank" rel="noopener noreferrer">
                                     远程源
                                 </Button>
                             ) : null}
@@ -321,12 +386,12 @@ export default function AdminPromptsPage() {
             <Modal
                 title="删除提示词"
                 open={Boolean(deletingPrompt)}
-                onCancel={() => setDeletingPrompt(null)}
-                onOk={async () => {
-                    if (!deletingPrompt) return;
-                    await deletePrompt(deletingPrompt.id);
+                confirmLoading={submittingModal === "deletePrompt"}
+                onCancel={() => {
+                    if (submittingModal === "deletePrompt") return;
                     setDeletingPrompt(null);
                 }}
+                onOk={() => void confirmDeletePrompt()}
                 okText="删除"
                 okButtonProps={{ danger: true }}
                 cancelText="取消"
@@ -337,13 +402,12 @@ export default function AdminPromptsPage() {
             <Modal
                 title="删除分类"
                 open={Boolean(deletingCategory)}
-                onCancel={() => setDeletingCategory(null)}
-                onOk={async () => {
-                    if (!deletingCategory) return;
-                    await deleteCategory(deletingCategory);
-                    if (category === deletingCategory) changeCategory("");
+                confirmLoading={submittingModal === "deleteCategory"}
+                onCancel={() => {
+                    if (submittingModal === "deleteCategory") return;
                     setDeletingCategory(null);
                 }}
+                onOk={() => void confirmDeleteCategory()}
                 okText="删除"
                 okButtonProps={{ danger: true }}
                 cancelText="取消"
@@ -351,7 +415,19 @@ export default function AdminPromptsPage() {
                 确定删除分类「{categoryName(deletingCategory || "")}」吗？将同时删除其子分类及分类下全部提示词。
             </Modal>
 
-            <Modal title="批量删除提示词" open={isBatchDeleteOpen} onCancel={() => setIsBatchDeleteOpen(false)} onOk={() => void batchDeletePrompts()} okText="删除" okButtonProps={{ danger: true }} cancelText="取消">
+            <Modal
+                title="批量删除提示词"
+                open={isBatchDeleteOpen}
+                confirmLoading={submittingModal === "batchDelete"}
+                onCancel={() => {
+                    if (submittingModal === "batchDelete") return;
+                    setIsBatchDeleteOpen(false);
+                }}
+                onOk={() => void batchDeletePrompts()}
+                okText="删除"
+                okButtonProps={{ danger: true }}
+                cancelText="取消"
+            >
                 确定删除已选中的 {selectedPromptIds.length} 条提示词吗？删除后会从当前分类中删除。
             </Modal>
         </main>

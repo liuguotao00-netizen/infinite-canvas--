@@ -1,6 +1,4 @@
-"use client";
-
-import { LoadingOutlined } from "@ant-design/icons";
+import { Loader2 } from "lucide-react";
 import { Button, Flex, Input, Modal, Space, Table, Tag, Typography } from "antd";
 
 import type { ChannelSettingsState } from "./use-channel-settings";
@@ -83,7 +81,7 @@ export function ChannelTestModal({ state }: { state: ChannelSettingsState }) {
                             dataIndex: "model",
                             width: 260,
                             render: (value) => {
-                                if (testingModels.includes(value)) return <Tag icon={<LoadingOutlined className="animate-spin" />}>测试中</Tag>;
+                                if (testingModels.includes(value)) return <Tag icon={<Loader2 className="inline-block h-3.5 w-3.5 animate-spin" />}>测试中</Tag>;
                                 const result = testResults[value];
                                 if (!result) return <Tag>未开始</Tag>;
                                 return result.status === "success" ? (

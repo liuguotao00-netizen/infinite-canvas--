@@ -1,8 +1,6 @@
-"use client";
-
 import { Button, Flex, Form, InputNumber, Switch, Typography, type FormInstance } from "antd";
 
-import type { EditorForm, TierForm } from "@/shared/types/admin-model-editor";
+import type { EditorForm, TierForm } from "@/features/admin/types/admin-model-editor";
 
 export function CreditCostFields({
     fieldIndex,
@@ -40,12 +38,12 @@ export function CreditCostFields({
               ];
 
     return (
-        <section className="mt-3 rounded border border-dashed border-neutral-300 p-3">
+        <section className="mt-3 rounded border border-dashed border-neutral-300 p-3 dark:border-white/15">
             <Flex justify="space-between" align="center" gap={12} wrap="wrap" className="mb-2">
                 <div>
                     <Flex align="center" gap={8}>
                         <Typography.Text strong>积分成本</Typography.Text>
-                        <Typography.Text type="secondary" className="rounded bg-neutral-100 px-1.5 py-0.5 text-xs">
+                        <Typography.Text type="secondary" className="rounded bg-neutral-100 px-1.5 py-0.5 text-xs dark:bg-white/10">
                             仅管理员可见
                         </Typography.Text>
                     </Flex>

@@ -2,7 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 
 import { queryErrorMessage } from "@/shared/api/client";
-import { fetchAdminSettings, fetchAdminSmsLogs, fetchAdminUsers, listAdminApiLogs, type AdminSmsLog, type ApiCallLog, listAdminAllChannelModels } from "@/features/admin";
+import { adminSettingsQueryKeys, fetchAdminSmsLogs, fetchAdminUsers, listAdminAllChannelModels, listAdminApiLogs, listAdminChannels, type AdminSmsLog, type ApiCallLog } from "@/features/admin";
 import { toApiLogQuery, type LogSearchFilters } from "./log-params";
 
 type SelectOption = { value: string; label: string };
@@ -28,25 +28,22 @@ export function useLogFilterOptions(token: string | null) {
         queryKey: ["admin", "log-filter-users", token, debouncedUserKeyword],
         queryFn: ({ signal }) => fetchAdminUsers({ keyword: debouncedUserKeyword || undefined, page: 1, pageSize: 20 }, signal),
         enabled: Boolean(token),
-        retry: false,
     });
 
     const modelsQuery = useQuery({
         queryKey: ["admin", "log-filter-models", token, debouncedModelKeyword],
         queryFn: ({ signal }) => listAdminAllChannelModels({ q: debouncedModelKeyword || undefined }, signal),
         enabled: Boolean(token),
-        retry: false,
     });
 
     const settingsQuery = useQuery({
-        queryKey: ["admin", "settings", "channel-options", token],
-        queryFn: ({ signal }) => fetchAdminSettings(signal),
+        queryKey: adminSettingsQueryKeys.channels(token || ""),
+        queryFn: ({ signal }) => listAdminChannels(signal),
         enabled: Boolean(token),
-        retry: false,
     });
 
     const userOptions: SelectOption[] = (usersQuery.data?.items || []).map((user) => ({ value: user.id, label: user.username || user.id }));
-    const channelOptions: SelectOption[] = (settingsQuery.data?.private.channels || []).map((channel) => ({ value: channel.id, label: channel.name || channel.id }));
+    const channelOptions: SelectOption[] = (settingsQuery.data?.channels || []).map((channel) => ({ value: channel.id, label: channel.name || channel.id }));
     const modelOptions = Array.from(new Set((modelsQuery.data?.models || []).map((item) => item.modelKey).filter(Boolean))).sort();
 
     return {
@@ -83,7 +80,6 @@ export function useApiLogData(token: string | null, filters: LogSearchFilters, e
         queryKey,
         queryFn: ({ signal }) => listAdminApiLogs({ ...toApiLogQuery(filters), page: filters.page, pageSize: filters.pageSize }, signal),
         enabled: Boolean(token && enabled),
-        retry: false,
     });
 
     const logs = query.data?.logs || [];
@@ -131,7 +127,6 @@ export function useSmsLogData(token: string | null, filters: LogSearchFilters, e
                 signal,
             ),
         enabled: Boolean(token && enabled),
-        retry: false,
     });
 
     const logs: AdminSmsLog[] = query.data?.items || [];

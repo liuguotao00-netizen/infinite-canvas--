@@ -1,5 +1,3 @@
-"use client";
-
 import { App, Button, Input, Modal } from "antd";
 import { useState } from "react";
 
@@ -24,7 +22,7 @@ export function JsonTextModalButton({ buttonLabel, title, value, onCommit, help,
         <>
             {compactPreview ? (
                 <div className="flex flex-wrap items-center gap-2">
-                    <code className="max-w-full truncate rounded bg-neutral-100 px-2 py-1 font-mono text-xs">{short}</code>
+                    <code className="max-w-full truncate rounded bg-neutral-100 px-2 py-1 font-mono text-xs dark:bg-white/10">{short}</code>
                     <Button size="small" onClick={() => { setDraft(value); setOpen(true); }}>
                         {buttonLabel}
                     </Button>
@@ -59,7 +57,7 @@ export function JsonTextModalButton({ buttonLabel, title, value, onCommit, help,
                 okText="确定"
                 cancelText="取消"
             >
-                {help ? <p className="mb-2 text-xs text-neutral-500">{help}</p> : null}
+                {help ? <p className="mb-2 text-xs text-neutral-500 dark:text-neutral-400">{help}</p> : null}
                 <Input.TextArea rows={rows} className="font-mono text-xs" value={draft} onChange={(event) => setDraft(event.target.value)} />
             </Modal>
         </>

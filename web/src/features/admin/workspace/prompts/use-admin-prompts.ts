@@ -1,5 +1,3 @@
-"use client";
-
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { App } from "antd";
@@ -34,14 +32,12 @@ export function useAdminPrompts() {
         queryKey: ["admin", "prompt-categories", token],
         queryFn: ({ signal }) => fetchAdminPromptCategories(signal),
         enabled: Boolean(token),
-        retry: false,
     });
 
     const promptsQuery = useQuery({
         queryKey: ["admin", "prompts", token, keyword, category, tag, page, pageSize],
         queryFn: ({ signal }) => fetchAdminPrompts( { keyword, category, tag, page, pageSize }, signal),
         enabled: Boolean(token),
-        retry: false,
     });
 
     const createCategoryMutation = useMutation({

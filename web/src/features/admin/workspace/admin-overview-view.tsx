@@ -1,9 +1,7 @@
-"use client";
-
 import { formatLatency, formatLocaleTime } from "@/features/admin/lib/format";
 import { Area, AreaChart, CartesianGrid, Legend, Line, ResponsiveContainer, Tooltip as RechartsTooltip, XAxis, YAxis } from "recharts";
 import { Alert, Button, Card, Col, DatePicker, Empty, Flex, Row, Select, Statistic, Table, Tabs, Tag, Tooltip, Typography } from "antd";
-import { DownloadOutlined, QuestionCircleOutlined, ReloadOutlined } from "@ant-design/icons";
+import { CircleHelp, Download, RefreshCw } from "lucide-react";
 import dayjs from "dayjs";
 import { useMemo } from "react";
 
@@ -139,7 +137,7 @@ export function AdminOverviewView() {
                         </Flex>
                         <Flex gap={8} wrap="wrap" align="center">
                             <Tooltip title="请求类指标按模型生成根日志计算，不含状态查询与下载；日期按当前浏览器时区统计">
-                                <QuestionCircleOutlined className="cursor-help text-zinc-400" />
+                                <CircleHelp size={14} className="cursor-help text-zinc-400" />
                             </Tooltip>
                             {RANGE_PRESETS.map((preset) => (
                                 <Button key={preset.value} onClick={() => applyPreset(preset.value)}>{preset.label}</Button>
@@ -149,9 +147,9 @@ export function AdminOverviewView() {
                                 onChange={(dates) => applyRange(dates?.[0] || null, dates?.[1] || null)}
                             />
                             <Tooltip title="刷新">
-                                <Button icon={<ReloadOutlined />} loading={refreshing} onClick={refresh} aria-label="刷新" />
+                                <Button icon={<RefreshCw size={14} />} loading={refreshing} onClick={refresh} aria-label="刷新" />
                             </Tooltip>
-                            <Button icon={<DownloadOutlined />} loading={exporting} onClick={() => void runExport()} aria-label="导出 CSV">导出</Button>
+                            <Button icon={<Download size={14} />} loading={exporting} onClick={() => void runExport()} aria-label="导出 CSV">导出</Button>
                         </Flex>
                     </Flex>
                 </Card>

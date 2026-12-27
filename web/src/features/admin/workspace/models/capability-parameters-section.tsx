@@ -1,24 +1,25 @@
-"use client";
-
-import { Button, Checkbox, Flex, Form, Input, InputNumber, Segmented, Select, Space, Typography } from "antd";
+import { useState } from "react";
+import { Button, Checkbox, Flex, Form, Input, InputNumber, Segmented, Select, Space, Tag, Typography } from "antd";
 import { Star } from "lucide-react";
 import { TextThinkingEditor } from "./text-thinking-editor";
 import { buildTextThinkingConfig } from "./text-thinking-presets";
 import { isWorkflowProviderProtocol } from "@/shared/lib/model-channel";
 import { BooleanField, Field, NumberField, ParameterField, SectionHeading } from "./capability-field-chrome";
 import { JsonTextModalButton } from "./json-text-modal";
+import { AdminCapabilityWorkspace } from "./admin-capability-workspace";
 import { AdminImageParametersPanel } from "./admin-image-parameter-fields";
-import type { ImageParameter } from "@/shared/lib/image-parameters";
+import { AdminModelCapabilityPreview } from "./admin-model-capability-preview";
+import type { ImageParameter } from "@/shared/types/image-capability";
 import type { ReferenceMediaTransport } from "@/features/admin/lib/media-transport";
-import { VIDEO_OPERATION_OPTIONS, buildVideoDuration, buildVideoScreenList, csv, getPath, parseConfig, parseCsv, parseIntCsv, resolveVideoDurationSelection, sanitizeCapabilityConfig, setPath, WorkflowContractEditor, ProtocolVideoScreenSpec, type VideoDurationForm, type VideoModeSpec, type VideoOutputSpec } from "./capability-config-utils";
+import { VIDEO_OPERATION_OPTIONS, buildVideoDuration, buildVideoScreenList, csv, getPath, isPlainRecord, parseConfig, parseCsv, parseIntCsv, resolveVideoDurationSelection, sanitizeCapabilityConfig, setPath, WorkflowContractEditor, ProtocolVideoScreenSpec, type CapabilityConfigRecord, type VideoDurationForm, type VideoModeSpec, type VideoOutputSpec } from "./capability-config-utils";
 
 type CapabilityParametersSectionProps = {
     capability: string;
     protocol: string;
     modelKey?: string;
     valueText: string;
-    config: Record<string, any>;
-    patch: (mutator: (draft: Record<string, any>) => void) => void;
+    config: CapabilityConfigRecord;
+    patch: (mutator: (draft: CapabilityConfigRecord) => void) => void;
     onChangeText: (next: string) => void;
     videoModes?: Record<string, Record<string, VideoModeSpec>>;
     videoOutputs?: Record<string, VideoOutputSpec>;
@@ -51,7 +52,7 @@ export function CapabilityParametersSection(props: CapabilityParametersSectionPr
                             modelKey={modelKey}
                             protocolImageParameters={protocolImageParameters}
                             onPatchRoot={(next) => {
-                                const merged = sanitizeCapabilityConfig(capability, next as Record<string, any>, modelKey, videoModes);
+                                const merged = sanitizeCapabilityConfig(capability, next, modelKey, videoModes);
                                 onChangeText(JSON.stringify(merged, null, 2));
                             }}
                         />
@@ -59,7 +60,9 @@ export function CapabilityParametersSection(props: CapabilityParametersSectionPr
                 </section>
             ) : null}
             {capability === "video" ? (
-                <>
+                <AdminCapabilityWorkspace
+                    main={
+                        <div className="min-w-0 space-y-2">
                     {modelKey?.trim() && videoPresetFor(protocol, modelKey) ? (
                         <Form.Item>
                             <Button
@@ -68,7 +71,10 @@ export function CapabilityParametersSection(props: CapabilityParametersSectionPr
                                 onClick={() => {
                                     const preset = videoPresetFor(protocol, modelKey);
                                     if (!preset) return;
-                                    patch((draft) => setPath(draft, ["video"], { ...(draft.video || {}), ...preset }));
+                                    patch((draft) => {
+                                        const currentVideo = isPlainRecord(draft.video) ? draft.video : {};
+                                        setPath(draft, ["video"], { ...currentVideo, ...preset });
+                                    });
                                 }}
                             >
                                 应用 {modelKey} 视频预设
@@ -85,7 +91,7 @@ export function CapabilityParametersSection(props: CapabilityParametersSectionPr
                             ]}
                             onChange={(value) =>
                                 patch((draft) => {
-                                    const current = (draft.video?.duration || {}) as Partial<VideoDurationForm>;
+                                    const current = (getPath(draft, ["video", "duration"], {}) || {}) as Partial<VideoDurationForm>;
                                     setPath(draft, ["video", "duration"], buildVideoDuration(value as "range" | "enum", current));
                                 })
                             }
@@ -93,13 +99,13 @@ export function CapabilityParametersSection(props: CapabilityParametersSectionPr
                     </Form.Item>
                     {resolveVideoDurationSelection(getPath(config, ["video", "duration"], {}) as Partial<VideoDurationForm>) === "enum" ? (
                         <>
-                            <Form.Item label="固定时长可选值（秒，逗号分隔）" required>
+                            <Form.Item label="固定时长可选值（秒，逗号分隔）" required extra="仅支持 1-3600 秒的整数，自动去重。">
                                 <Input
                                     value={csv(getPath(config, ["video", "duration", "values"], []))}
                                     onChange={(event) =>
                                         patch((draft) => {
                                             const values = parseIntCsv(event.target.value);
-                                            const current = (draft.video?.duration || {}) as Partial<VideoDurationForm>;
+                                            const current = (getPath(draft, ["video", "duration"], {}) || {}) as Partial<VideoDurationForm>;
                                             setPath(draft, ["video", "duration"], buildVideoDuration("enum", { ...current, values }));
                                         })
                                     }
@@ -109,10 +115,11 @@ export function CapabilityParametersSection(props: CapabilityParametersSectionPr
                                 <InputNumber
                                     className="w-full"
                                     min={1}
+                                    max={3600}
                                     value={Number(getPath(config, ["video", "duration", "default"], 5))}
                                     onChange={(value) =>
                                         patch((draft) => {
-                                            const current = (draft.video?.duration || {}) as Partial<VideoDurationForm>;
+                                            const current = (getPath(draft, ["video", "duration"], {}) || {}) as Partial<VideoDurationForm>;
                                             setPath(draft, ["video", "duration"], buildVideoDuration("enum", { ...current, default: Number(value) || 5 }));
                                         })
                                     }
@@ -121,40 +128,43 @@ export function CapabilityParametersSection(props: CapabilityParametersSectionPr
                         </>
                     ) : (
                         <>
-                            <Form.Item label="时长下限 / 上限 / 步长（秒）" required>
+                            <Form.Item label="时长下限 / 上限 / 步长（秒）" required extra="范围 1-3600 秒，默认时长须落在范围与步长上。">
                                 <Space wrap>
                                     <InputNumber
                                         min={1}
+                                        max={3600}
                                         placeholder="最短"
                                         value={Number(getPath(config, ["video", "duration", "min"], 1))}
                                         onChange={(value) =>
                                             patch((draft) => {
-                                                const current = (draft.video?.duration || {}) as Partial<VideoDurationForm>;
+                                                const current = (getPath(draft, ["video", "duration"], {}) || {}) as Partial<VideoDurationForm>;
                                                 setPath(draft, ["video", "duration"], buildVideoDuration("range", { ...current, min: Number(value) || 1 }));
                                             })
                                         }
                                     />
                                     <InputNumber
                                         min={1}
+                                        max={3600}
                                         placeholder="最长"
                                         value={Number(getPath(config, ["video", "duration", "max"], 15))}
                                         onChange={(value) =>
                                             patch((draft) => {
-                                                const current = (draft.video?.duration || {}) as Partial<VideoDurationForm>;
+                                                const current = (getPath(draft, ["video", "duration"], {}) || {}) as Partial<VideoDurationForm>;
                                                 setPath(draft, ["video", "duration"], buildVideoDuration("range", { ...current, max: Number(value) || 1 }));
                                             })
                                         }
                                     />
                                     <InputNumber
                                         min={1}
+                                        max={3600}
                                         placeholder="步长"
                                         value={Number(getPath(config, ["video", "duration", "step"], 1))}
-                                        onChange={(value) =>
+                                        onChange={(value) => {
                                             patch((draft) => {
-                                                const current = (draft.video?.duration || {}) as Partial<VideoDurationForm>;
+                                                const current = (getPath(draft, ["video", "duration"], {}) || {}) as Partial<VideoDurationForm>;
                                                 setPath(draft, ["video", "duration"], buildVideoDuration("range", { ...current, step: Number(value) || 1 }));
-                                            })
-                                        }
+                                            });
+                                        }}
                                     />
                                 </Space>
                             </Form.Item>
@@ -162,10 +172,11 @@ export function CapabilityParametersSection(props: CapabilityParametersSectionPr
                                 <InputNumber
                                     className="w-full"
                                     min={1}
+                                    max={3600}
                                     value={Number(getPath(config, ["video", "duration", "default"], 5))}
                                     onChange={(value) =>
                                         patch((draft) => {
-                                            const current = (draft.video?.duration || {}) as Partial<VideoDurationForm>;
+                                            const current = (getPath(draft, ["video", "duration"], {}) || {}) as Partial<VideoDurationForm>;
                                             setPath(draft, ["video", "duration"], buildVideoDuration("range", { ...current, default: Number(value) || 5 }));
                                         })
                                     }
@@ -173,48 +184,30 @@ export function CapabilityParametersSection(props: CapabilityParametersSectionPr
                             </Form.Item>
                         </>
                     )}
-                    <Form.Item label="分辨率可选值">
-                        <Input
-                            value={csv(getPath(config, ["video", "resolutions"], []))}
-                            onChange={(event) =>
+                    <Form.Item label="分辨率" extra="点选支持值，星标设为默认。">
+                        <VideoChipOptionSet
+                            presets={["480p", "720p", "1080p", "2k", "4k"]}
+                            values={Array.isArray(getPath(config, ["video", "resolutions"], [])) ? (getPath(config, ["video", "resolutions"], []) as string[]) : []}
+                            defaultValue={String(getPath(config, ["video", "defaultResolution"], ""))}
+                            placeholder="添加自定义分辨率，如 768p"
+                            onChange={(values, defaultValue) =>
                                 patch((draft) => {
-                                    const next = buildVideoScreenList(parseCsv(event.target.value), draft.video?.defaultResolution);
+                                    const next = buildVideoScreenList(values, defaultValue);
                                     setPath(draft, ["video", "resolutions"], next.values);
                                     setPath(draft, ["video", "defaultResolution"], next.default);
                                 })
                             }
                         />
                     </Form.Item>
-                    <Form.Item label="默认分辨率">
-                        <Input
-                            value={String(getPath(config, ["video", "defaultResolution"], ""))}
-                            onChange={(event) =>
+                    <Form.Item label="画幅" extra="点选支持值，星标设为默认。">
+                        <VideoChipOptionSet
+                            presets={["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"]}
+                            values={Array.isArray(getPath(config, ["video", "ratios"], [])) ? (getPath(config, ["video", "ratios"], []) as string[]) : []}
+                            defaultValue={String(getPath(config, ["video", "defaultRatio"], ""))}
+                            placeholder="添加自定义画幅，如 3:2"
+                            onChange={(values, defaultValue) =>
                                 patch((draft) => {
-                                    const next = buildVideoScreenList(draft.video?.resolutions, event.target.value);
-                                    setPath(draft, ["video", "resolutions"], next.values);
-                                    setPath(draft, ["video", "defaultResolution"], next.default);
-                                })
-                            }
-                        />
-                    </Form.Item>
-                    <Form.Item label="画幅可选值">
-                        <Input
-                            value={csv(getPath(config, ["video", "ratios"], []))}
-                            onChange={(event) =>
-                                patch((draft) => {
-                                    const next = buildVideoScreenList(parseCsv(event.target.value), draft.video?.defaultRatio);
-                                    setPath(draft, ["video", "ratios"], next.values);
-                                    setPath(draft, ["video", "defaultRatio"], next.default);
-                                })
-                            }
-                        />
-                    </Form.Item>
-                    <Form.Item label="默认画幅">
-                        <Input
-                            value={String(getPath(config, ["video", "defaultRatio"], ""))}
-                            onChange={(event) =>
-                                patch((draft) => {
-                                    const next = buildVideoScreenList(draft.video?.ratios, event.target.value);
+                                    const next = buildVideoScreenList(values, defaultValue);
                                     setPath(draft, ["video", "ratios"], next.values);
                                     setPath(draft, ["video", "defaultRatio"], next.default);
                                 })
@@ -285,101 +278,116 @@ export function CapabilityParametersSection(props: CapabilityParametersSectionPr
                             })}
                         </div>
                     </Form.Item>
-                    <Form.Item label="视频处理（增强/深度）">
-                        <Space wrap>
-                            <Select
-                                allowClear
-                                placeholder="不启用 processing"
-                                className="min-w-48"
-                                value={String(getPath(config, ["video", "processing", "fpsPolicy"], "")) || undefined}
-                                options={[
-                                    { label: "保持源帧率", value: "keep_source" },
-                                    { label: "用户选择帧率", value: "user_select" },
-                                ]}
-                                onChange={(value) =>
-                                    patch((draft) => {
-                                        if (!value) {
-                                            setPath(draft, ["video", "processing"], undefined);
-                                            return;
+                    {(() => {
+                        const ops = Array.isArray(getPath(config, ["video", "operations"], [])) ? (getPath(config, ["video", "operations"], []) as string[]) : [];
+                        const showProcessing = ops.includes("enhance") || ops.includes("depth") || Boolean(getPath(config, ["video", "processing"], null));
+                        if (!showProcessing) return null;
+                        const isDepthOnly = ops.includes("depth") && !ops.includes("enhance");
+                        const maxSourceSeconds = isDepthOnly ? 600 : 180;
+                        const fpsPolicy = String(getPath(config, ["video", "processing", "fpsPolicy"], ""));
+                        return (
+                            <Form.Item
+                                label="视频处理（增强/深度）"
+                                extra={`帧率 15-120 且不重复（最多 16 个）；深度估计仅支持保持源帧率；源时长上限 ${isDepthOnly ? "深度 600" : "普通 180"} 秒。`}
+                            >
+                                <Space wrap>
+                                    <Select
+                                        allowClear
+                                        placeholder="不启用 processing"
+                                        className="min-w-48"
+                                        value={fpsPolicy || undefined}
+                                        options={[
+                                            { label: "保持源帧率", value: "keep_source" },
+                                            { label: "用户选择帧率", value: "user_select", disabled: isDepthOnly },
+                                        ]}
+                                        onChange={(value) =>
+                                            patch((draft) => {
+                                                if (!value) {
+                                                    setPath(draft, ["video", "processing"], undefined);
+                                                    return;
+                                                }
+                                                setPath(draft, ["video", "processing", "fpsPolicy"], value);
+                                                if (value === "keep_source") setPath(draft, ["video", "processing", "fpsOptions"], undefined);
+                                            })
                                         }
-                                        setPath(draft, ["video", "processing", "fpsPolicy"], value);
-                                        if (value === "keep_source") setPath(draft, ["video", "processing", "fpsOptions"], undefined);
-                                    })
-                                }
-                            />
-                            {String(getPath(config, ["video", "processing", "fpsPolicy"], "")) === "user_select" ? (
-                                <Input
-                                    className="min-w-56"
-                                    placeholder="可选帧率，逗号分隔，如 24,30,60"
-                                    value={csv(getPath(config, ["video", "processing", "fpsOptions"], []))}
-                                    onChange={(event) => patch((draft) => setPath(draft, ["video", "processing", "fpsOptions"], parseIntCsv(event.target.value)))}
-                                />
-                            ) : null}
-                            {getPath(config, ["video", "processing"], null) ? (
-                                <InputNumber
-                                    min={0}
-                                    max={3600}
-                                    placeholder="源时长上限（秒）"
-                                    value={Number(getPath(config, ["video", "processing", "maxSourceSeconds"], 180)) || undefined}
-                                    onChange={(value) => patch((draft) => setPath(draft, ["video", "processing", "maxSourceSeconds"], Number(value) || 0))}
-                                />
-                            ) : null}
-                        </Space>
-                    </Form.Item>
+                                    />
+                                    {fpsPolicy === "user_select" ? (
+                                        <Input
+                                            className="min-w-56"
+                                            placeholder="可选帧率，逗号分隔，如 24,30,60"
+                                            value={csv(getPath(config, ["video", "processing", "fpsOptions"], []))}
+                                            onChange={(event) => patch((draft) => setPath(draft, ["video", "processing", "fpsOptions"], parseIntCsv(event.target.value)))}
+                                        />
+                                    ) : null}
+                                    {getPath(config, ["video", "processing"], null) ? (
+                                        <InputNumber
+                                            min={0}
+                                            max={maxSourceSeconds}
+                                            placeholder={`源时长上限（秒，最多 ${maxSourceSeconds}）`}
+                                            value={Number(getPath(config, ["video", "processing", "maxSourceSeconds"], 180)) || undefined}
+                                            onChange={(value) => patch((draft) => setPath(draft, ["video", "processing", "maxSourceSeconds"], Number(value) || 0))}
+                                        />
+                                    ) : null}
+                                </Space>
+                            </Form.Item>
+                        );
+                    })()}
                     <Form.Item label="协议画面规格">
                         <ProtocolVideoScreenSpec modelKey={modelKey} videoModes={videoModes} videoOutputs={videoOutputs} />
                     </Form.Item>
-                    <Form.Item label="固定画面规格 fixedScreenSpec" extra="AutoDL 等协议用完整分辨率标签表达横竖；准入会清空 size 并钉住 vquality。">
-                        <Space direction="vertical" className="w-full">
-                            <Input
-                                placeholder="分辨率，逗号分隔"
-                                value={csv(getPath(config, ["video", "fixedScreenSpec", "resolutions"], []))}
-                                onChange={(event) =>
-                                    patch((draft) => {
-                                        const next = buildVideoScreenList(parseCsv(event.target.value), draft.video?.fixedScreenSpec?.defaultResolution);
-                                        setPath(draft, ["video", "fixedScreenSpec", "resolutions"], next.values);
-                                        setPath(draft, ["video", "fixedScreenSpec", "defaultResolution"], next.default);
-                                        if (!next.values.length && !String(getPath(draft, ["video", "fixedScreenSpec", "defaultRatio"], "")).trim() && !(Array.isArray(getPath(draft, ["video", "fixedScreenSpec", "ratios"], [])) && (getPath(draft, ["video", "fixedScreenSpec", "ratios"], []) as string[]).length)) {
-                                            setPath(draft, ["video", "fixedScreenSpec"], undefined);
-                                        }
-                                    })
-                                }
-                            />
-                            <Input
-                                placeholder="默认分辨率"
-                                value={String(getPath(config, ["video", "fixedScreenSpec", "defaultResolution"], ""))}
-                                onChange={(event) =>
-                                    patch((draft) => {
-                                        const next = buildVideoScreenList(draft.video?.fixedScreenSpec?.resolutions, event.target.value);
-                                        setPath(draft, ["video", "fixedScreenSpec", "resolutions"], next.values);
-                                        setPath(draft, ["video", "fixedScreenSpec", "defaultResolution"], next.default);
-                                    })
-                                }
-                            />
-                            <Input
-                                placeholder="画幅，逗号分隔"
-                                value={csv(getPath(config, ["video", "fixedScreenSpec", "ratios"], []))}
-                                onChange={(event) =>
-                                    patch((draft) => {
-                                        const next = buildVideoScreenList(parseCsv(event.target.value), draft.video?.fixedScreenSpec?.defaultRatio);
-                                        setPath(draft, ["video", "fixedScreenSpec", "ratios"], next.values);
-                                        setPath(draft, ["video", "fixedScreenSpec", "defaultRatio"], next.default);
-                                    })
-                                }
-                            />
-                            <Input
-                                placeholder="默认画幅"
-                                value={String(getPath(config, ["video", "fixedScreenSpec", "defaultRatio"], ""))}
-                                onChange={(event) =>
-                                    patch((draft) => {
-                                        const next = buildVideoScreenList(draft.video?.fixedScreenSpec?.ratios, event.target.value);
-                                        setPath(draft, ["video", "fixedScreenSpec", "ratios"], next.values);
-                                        setPath(draft, ["video", "fixedScreenSpec", "defaultRatio"], next.default);
-                                    })
-                                }
-                            />
-                        </Space>
-                    </Form.Item>
+                    {protocol === "autodl-comfyui" || Boolean(getPath(config, ["video", "fixedScreenSpec"], null)) ? (
+                        <Form.Item label="固定画面规格 fixedScreenSpec" extra="AutoDL 等协议用完整分辨率标签表达横竖；准入会清空 size 并钉住 vquality。">
+                            <Space direction="vertical" className="w-full">
+                                <Input
+                                    placeholder="分辨率，逗号分隔"
+                                    value={csv(getPath(config, ["video", "fixedScreenSpec", "resolutions"], []))}
+                                    onChange={(event) =>
+                                        patch((draft) => {
+                                            const next = buildVideoScreenList(parseCsv(event.target.value), getPath(draft, ["video", "fixedScreenSpec", "defaultResolution"]));
+                                            setPath(draft, ["video", "fixedScreenSpec", "resolutions"], next.values);
+                                            setPath(draft, ["video", "fixedScreenSpec", "defaultResolution"], next.default);
+                                            if (!next.values.length && !String(getPath(draft, ["video", "fixedScreenSpec", "defaultRatio"], "")).trim() && !(Array.isArray(getPath(draft, ["video", "fixedScreenSpec", "ratios"], [])) && (getPath(draft, ["video", "fixedScreenSpec", "ratios"], []) as string[]).length)) {
+                                                setPath(draft, ["video", "fixedScreenSpec"], undefined);
+                                            }
+                                        })
+                                    }
+                                />
+                                <Input
+                                    placeholder="默认分辨率"
+                                    value={String(getPath(config, ["video", "fixedScreenSpec", "defaultResolution"], ""))}
+                                    onChange={(event) =>
+                                        patch((draft) => {
+                                            const next = buildVideoScreenList(getPath(draft, ["video", "fixedScreenSpec", "resolutions"]), event.target.value);
+                                            setPath(draft, ["video", "fixedScreenSpec", "resolutions"], next.values);
+                                            setPath(draft, ["video", "fixedScreenSpec", "defaultResolution"], next.default);
+                                        })
+                                    }
+                                />
+                                <Input
+                                    placeholder="画幅，逗号分隔"
+                                    value={csv(getPath(config, ["video", "fixedScreenSpec", "ratios"], []))}
+                                    onChange={(event) =>
+                                        patch((draft) => {
+                                            const next = buildVideoScreenList(parseCsv(event.target.value), getPath(draft, ["video", "fixedScreenSpec", "defaultRatio"]));
+                                            setPath(draft, ["video", "fixedScreenSpec", "ratios"], next.values);
+                                            setPath(draft, ["video", "fixedScreenSpec", "defaultRatio"], next.default);
+                                        })
+                                    }
+                                />
+                                <Input
+                                    placeholder="默认画幅"
+                                    value={String(getPath(config, ["video", "fixedScreenSpec", "defaultRatio"], ""))}
+                                    onChange={(event) =>
+                                        patch((draft) => {
+                                            const next = buildVideoScreenList(getPath(draft, ["video", "fixedScreenSpec", "ratios"]), event.target.value);
+                                            setPath(draft, ["video", "fixedScreenSpec", "ratios"], next.values);
+                                            setPath(draft, ["video", "fixedScreenSpec", "defaultRatio"], next.default);
+                                        })
+                                    }
+                                />
+                            </Space>
+                        </Form.Item>
+                    ) : null}
                     {getPath(config, ["video", "draft"], null) ? (
                         <Form.Item label="草稿成片">
                             <Typography.Text>
@@ -390,7 +398,14 @@ export function CapabilityParametersSection(props: CapabilityParametersSectionPr
                             </Typography.Text>
                         </Form.Item>
                     ) : null}
-                </>
+                        </div>
+                    }
+                    preview={
+                        <AdminModelCapabilityPreview capability="video" model={modelKey || ""} detail={protocol ? `协议 · ${protocol}` : undefined}>
+                            {() => <VideoCapabilityPreviewBody config={config} />}
+                        </AdminModelCapabilityPreview>
+                    }
+                />
             ) : null}
             {capability === "text" ? (
                 <section className="admin-model-editor-section admin-model-editor-section-stacked admin-model-editor-parameters">
@@ -446,6 +461,141 @@ export function CapabilityParametersSection(props: CapabilityParametersSectionPr
                     }}
                 />
             </Field>
+        </div>
+    );
+}
+
+function VideoChipOptionSet({
+    presets,
+    values,
+    defaultValue,
+    placeholder,
+    onChange,
+}: {
+    presets: string[];
+    values: string[];
+    defaultValue: string;
+    placeholder: string;
+    onChange: (nextValues: string[], nextDefault: string) => void;
+}) {
+    const [draft, setDraft] = useState("");
+    const allOptions = Array.from(new Set([...presets, ...values]));
+    const toggle = (item: string) => {
+        const exists = values.includes(item);
+        const next = exists ? values.filter((v) => v !== item) : [...values, item];
+        const nextDefault = next.includes(defaultValue) ? defaultValue : next[0] || "";
+        onChange(next, nextDefault);
+    };
+    const addCustom = () => {
+        const cleaned = draft.trim();
+        if (!cleaned) return;
+        const next = values.includes(cleaned) ? values : [...values, cleaned];
+        onChange(next, defaultValue || cleaned);
+        setDraft("");
+    };
+    return (
+        <div className="space-y-2">
+            <div className="flex flex-wrap gap-1.5">
+                {allOptions.map((item) => {
+                    const checked = values.includes(item);
+                    const isDefault = checked && defaultValue === item;
+                    return (
+                        <div key={item} className="flex items-center gap-1 rounded-md border px-2 py-0.5">
+                            <Checkbox checked={checked} onChange={() => toggle(item)}>
+                                {item}
+                            </Checkbox>
+                            {checked ? (
+                                <button
+                                    type="button"
+                                    className="shrink-0 p-0.5"
+                                    aria-label={`设 ${item} 为默认`}
+                                    aria-pressed={isDefault}
+                                    onClick={() => !isDefault && onChange(values, item)}
+                                >
+                                    <Star size={13} className={isDefault ? "fill-current text-amber-500" : "opacity-40"} />
+                                </button>
+                            ) : null}
+                        </div>
+                    );
+                })}
+            </div>
+            <Space.Compact size="small" className="max-w-xs">
+                <Input
+                    value={draft}
+                    placeholder={placeholder}
+                    onChange={(event) => setDraft(event.target.value)}
+                    onPressEnter={(event) => {
+                        event.preventDefault();
+                        addCustom();
+                    }}
+                />
+                <Button onClick={addCustom}>添加</Button>
+            </Space.Compact>
+        </div>
+    );
+}
+
+function VideoCapabilityPreviewBody({ config }: { config: CapabilityConfigRecord }) {
+    const resolutions = Array.isArray(getPath(config, ["video", "resolutions"], [])) ? (getPath(config, ["video", "resolutions"], []) as string[]) : [];
+    const defaultRes = String(getPath(config, ["video", "defaultResolution"], ""));
+    const ratios = Array.isArray(getPath(config, ["video", "ratios"], [])) ? (getPath(config, ["video", "ratios"], []) as string[]) : [];
+    const defaultRatio = String(getPath(config, ["video", "defaultRatio"], ""));
+    const operations = Array.isArray(getPath(config, ["video", "operations"], [])) ? (getPath(config, ["video", "operations"], []) as string[]) : [];
+    const defaultOp = String(getPath(config, ["video", "defaultOperation"], ""));
+    const durSelection = resolveVideoDurationSelection(getPath(config, ["video", "duration"], {}) as Partial<VideoDurationForm>);
+    const durDefault = Number(getPath(config, ["video", "duration", "default"], 5));
+    const genAudio = Boolean(getPath(config, ["video", "generateAudio", "supported"], false));
+    const watermark = Boolean(getPath(config, ["video", "watermark", "supported"], false));
+
+    return (
+        <div className="space-y-3 text-xs">
+            <div>
+                <div className="mb-1 text-neutral-500 dark:text-neutral-400">生成方式</div>
+                <div className="flex flex-wrap gap-1">
+                    {operations.length ? (
+                        operations.map((op) => (
+                            <Tag key={op} color={op === defaultOp ? "blue" : undefined}>
+                                {VIDEO_OPERATION_OPTIONS.find((item) => item.value === op)?.label || op}
+                            </Tag>
+                        ))
+                    ) : (
+                        <Typography.Text type="secondary">未配置</Typography.Text>
+                    )}
+                </div>
+            </div>
+            <div>
+                <div className="mb-1 text-neutral-500 dark:text-neutral-400">分辨率</div>
+                <div className="flex flex-wrap gap-1">
+                    {resolutions.length ? (
+                        resolutions.map((res) => (
+                            <Tag key={res} color={res === defaultRes ? "blue" : undefined}>
+                                {res}
+                            </Tag>
+                        ))
+                    ) : (
+                        <Typography.Text type="secondary">未配置</Typography.Text>
+                    )}
+                </div>
+            </div>
+            <div>
+                <div className="mb-1 text-neutral-500 dark:text-neutral-400">画幅</div>
+                <div className="flex flex-wrap gap-1">
+                    {ratios.length ? (
+                        ratios.map((ratio) => (
+                            <Tag key={ratio} color={ratio === defaultRatio ? "blue" : undefined}>
+                                {ratio}
+                            </Tag>
+                        ))
+                    ) : (
+                        <Typography.Text type="secondary">未配置</Typography.Text>
+                    )}
+                </div>
+            </div>
+            <div className="flex flex-wrap gap-3 text-neutral-600 dark:text-neutral-300">
+                <span>时长：{durSelection === "enum" ? `固定值（默认 ${durDefault}s）` : `范围（默认 ${durDefault}s）`}</span>
+                {genAudio ? <Tag color="green">支持声音</Tag> : null}
+                {watermark ? <Tag>支持水印</Tag> : null}
+            </div>
         </div>
     );
 }

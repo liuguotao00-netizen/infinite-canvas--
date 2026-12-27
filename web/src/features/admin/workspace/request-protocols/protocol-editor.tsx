@@ -165,7 +165,7 @@ export function ProtocolEditor({ item, baseRelease, copy, onClose, onSaved }: { 
             open
             title={readOnly ? `查看请求协议 · v${sourceVersion}` : editing ? `编辑协议 · 发布 v${nextVersion}` : "新建请求协议"}
             onClose={close}
-            width={1080}
+            size={1080}
             className="request-protocol-drawer"
             footer={
                 <div className="protocol-editor-footer">

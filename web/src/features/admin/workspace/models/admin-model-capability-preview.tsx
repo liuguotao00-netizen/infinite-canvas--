@@ -1,5 +1,3 @@
-"use client";
-
 import { ChevronDown, Eye, Film, Image as ImageIcon } from "lucide-react";
 import { useId, useState, type ReactNode } from "react";
 

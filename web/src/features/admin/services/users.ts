@@ -42,13 +42,12 @@ export function adminUserCreditAccount(
 type AdminUserCreditSource = Pick<
     AdminUser,
     "creditAccount" | "availableMicrocredits" | "reservedMicrocredits" | "imageAvailableMicrocredits" | "imageReservedMicrocredits" | "videoAvailableMicrocredits" | "videoReservedMicrocredits"
-> & { credits?: number };
+>;
 
 export function adminPoolAvailableCredits(user: AdminUserCreditSource, pool: AdminCreditPool) {
     const account = adminUserCreditAccount(user);
     const micro = poolMicrocredits(account, pool);
     if (micro != null) return microToCredits(micro);
-    if (pool === "general" && typeof user.credits === "number") return user.credits;
     return undefined;
 }
 
@@ -76,7 +75,6 @@ function normalizeAdminUserTasks(res: AdminUserTasksResponse): AdminUserTask[] {
         error: taskErrorText(item.error),
         createdAt: item.createdAt,
     });
-    if (res.items?.length) return res.items.map((item) => mapTask(item, item.type || "image"));
     const images = (res.imageTasks || []).map((item) => mapTask(item, "image"));
     const videos = (res.videoTasks || []).map((item) => mapTask(item, "video"));
     return [...images, ...videos].sort((a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")));
@@ -91,6 +89,7 @@ export function toAdminUserUpdateInput(user: AdminUserUpdateInput & Record<strin
     const input: AdminUserUpdateInput = {};
     if (typeof user.id === "string" && user.id.trim()) input.id = user.id;
     if (typeof user.username === "string") input.username = user.username.trim();
+    if (typeof user.displayName === "string") input.displayName = user.displayName.trim();
     if (typeof user.phone === "string") input.phone = user.phone.trim();
     if (user.role === "user" || user.role === "admin") input.role = user.role;
     if (user.status === "active" || user.status === "ban") input.status = user.status;
@@ -137,7 +136,7 @@ export async function fetchAdminUserLedger(id: string, query: AdminUserQuery = {
 export async function fetchAdminUserTasks(id: string, query: AdminUserQuery = {}, signal?: AbortSignal) {
     const res = await apiGet<AdminUserTasksResponse>(`/api/admin/users/${encodeURIComponent(id)}/tasks`, compactApiParams(query), signal);
     const items = normalizeAdminUserTasks(res);
-    return { items, total: res.total ?? items.length, imageTasks: res.imageTasks, videoTasks: res.videoTasks };
+    return { items, total: items.length, imageTasks: res.imageTasks, videoTasks: res.videoTasks };
 }
 
 export async function fetchAdminUserAuditEvents(id: string, query: AdminUserQuery = {}, signal?: AbortSignal) {

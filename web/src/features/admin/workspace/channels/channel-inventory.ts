@@ -1,4 +1,4 @@
-import type { AdminChannelModelListItem } from "@/shared/api/channel-models";
+import type { AdminChannelModelListItem } from "@/features/admin/services/channel-models";
 import type { AdminModelChannel } from "@/features/admin";
 
 type ChannelInventoryEntry = {

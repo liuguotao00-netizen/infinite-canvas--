@@ -1,7 +1,5 @@
-"use client";
-
 import { adminProTableOptions } from "@/features/admin/lib/protable-config";
-import { GiftOutlined, ReloadOutlined } from "@ant-design/icons";
+import { Gift, RefreshCw } from "lucide-react";
 import { ProTable, type ProColumns } from "@ant-design/pro-components";
 import { App, Button, Card, Flex, Input, InputNumber, Select, Tag, Tooltip, Typography } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -151,7 +149,7 @@ export default function AdminUserStoragePage() {
                         <Button href={`/admin/storage-resources?userId=${encodeURIComponent(userId)}`}>查看该用户资源</Button>
                     ) : null}
                     <Tooltip title="刷新">
-                        <Button icon={<ReloadOutlined />} disabled={!userId} loading={detailQuery.isFetching} onClick={() => void detailQuery.refetch()} aria-label="刷新" />
+                        <Button icon={<RefreshCw size={14} />} disabled={!userId} loading={detailQuery.isFetching} onClick={() => void detailQuery.refetch()} aria-label="刷新" />
                     </Tooltip>
                 </Flex>
                 {userId ? (
@@ -187,7 +185,7 @@ export default function AdminUserStoragePage() {
                                 <div className="mb-1 text-xs text-zinc-500">备注</div>
                                 <Input value={grantNote} maxLength={500} onChange={(event) => setGrantNote(event.target.value)} placeholder="可选" />
                             </div>
-                            <Button type="primary" icon={<GiftOutlined />} loading={grantMutation.isPending} onClick={() => grantMutation.mutate()}>
+                            <Button type="primary" icon={<Gift size={14} />} loading={grantMutation.isPending} onClick={() => grantMutation.mutate()}>
                                 赠送空间
                             </Button>
                         </Flex>

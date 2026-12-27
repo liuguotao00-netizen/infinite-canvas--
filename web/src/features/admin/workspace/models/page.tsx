@@ -1,18 +1,23 @@
-"use client";
-
 import { adminProTableOptions } from "@/features/admin/lib/protable-config";
-import { ReloadOutlined } from "@ant-design/icons";
-import { useQuery } from "@tanstack/react-query";
+import { ArrowUpDown, RefreshCw } from "lucide-react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ProTable } from "@ant-design/pro-components";
 import { App, Button, Flex, Form, Input, Select, Space, Tooltip, Typography } from "antd";
 import { useEffect, useMemo, useState, type Key } from "react";
 
-import { fetchAdminSettings, type AdminModelChannel } from "@/features/admin";
-import { createAdminChannelModel, deleteAdminChannelModel, fetchAdminChannelModelHealth, fetchAdminChannelProtocolSuggestion, getAdminChannelModel, listAdminAllChannelModels, patchAdminChannelModel, setAdminChannelModelEnabled, testAdminChannelModel, type AdminChannelModelBindableProtocol, type AdminChannelModelHealth, type AdminChannelModelListItem } from "@/shared/api/channel-models";
+import {
+    adminSettingsQueryKeys,
+    fetchAdminModelGroupOrder,
+    listAdminChannels,
+    type AdminModelChannel,
+    type AdminModelGroupOrderConfig,
+} from "@/features/admin";
+import { createAdminChannelModel, deleteAdminChannelModel, fetchAdminChannelModelHealth, fetchAdminChannelProtocolSuggestion, getAdminChannelModel, listAdminAllChannelModels, patchAdminChannelModel, setAdminChannelModelEnabled, testAdminChannelModel, type AdminChannelModelBindableProtocol, type AdminChannelModelHealth, type AdminChannelModelListItem } from "@/features/admin/services/channel-models";
 import { listAdminChannelModelBindableProtocols } from "@/features/admin/services/api/bindable-protocols";
 import { listAdminRequestProtocols, type RequestProtocol } from "@/features/admin/services/api/request-protocols";
 import { queryErrorMessage } from "@/shared/api/client";
-import { priceSelectorIssueMessages } from "@/shared/lib/channel-model-price-selector";
+import { priceSelectorIssueMessages } from "@/features/admin/lib/channel-model-price-selector";
+import { tierCostReady } from "@/features/admin/lib/channel-model-billing";
 
 
 import { useUserStore } from "@/shared/stores/use-user-store";
@@ -25,7 +30,7 @@ import { fetchAdminCapabilityDefaults } from "@/features/admin/services/api/capa
 import { ChannelModelBatchEditDialog } from "./channel-model-batch-edit-dialog";
 
 import { detailToForm, emptyCapabilityConfig, emptyTier, tierToPayload } from "./model-editor-form";
-import type { EditorForm } from "@/shared/types/admin-model-editor";
+import type { EditorForm } from "@/features/admin/types/admin-model-editor";
 
 
 
@@ -40,11 +45,13 @@ import { buildChannelModelColumns } from "./model-table-columns";
 import { useModelPageOptions } from "./use-model-page-options";
 import { buildSaveBody } from "./model-save-body";
 import { ChannelModelEditorModal } from "./channel-model-editor-modal";
+import { ModelGroupOrderDialog } from "./model-group-order-dialog";
 
 export default function AdminModelsPage() {
     const { message } = App.useApp();
+    const queryClient = useQueryClient();
     const token = useUserStore((state) => state.user?.id ?? "");
-    const [loading, setLoading] = useState(false);
+    const [groupOrderOpen, setGroupOrderOpen] = useState(false);
     const [channelFilter, setChannelFilter] = useState("all");
     const [capabilityFilter, setCapabilityFilter] = useState<CapabilityFilter>("all");
     const [enabledFilter, setEnabledFilter] = useState<EnabledFilter>("all");
@@ -79,42 +86,49 @@ export default function AdminModelsPage() {
         queryKey: ["admin", "channel-models", token, listQuery],
         queryFn: ({ signal }) => listAdminAllChannelModels(listQuery, signal),
         enabled: Boolean(token),
-        retry: false,
     });
 
     const healthQuery = useQuery({
         queryKey: ["admin", "channel-model-health", token],
         queryFn: ({ signal }) => fetchAdminChannelModelHealth(undefined, signal),
         enabled: Boolean(token),
-        retry: false,
     });
 
     const settingsQuery = useQuery({
-        queryKey: ["admin", "settings", token],
-        queryFn: ({ signal }) => fetchAdminSettings(signal),
+        queryKey: adminSettingsQueryKeys.channels(token),
+        queryFn: ({ signal }) => listAdminChannels(signal),
         enabled: Boolean(token),
-        retry: false,
+    });
+
+    const groupOrderQuery = useQuery({
+        queryKey: ["admin", "model-group-order", token],
+        queryFn: ({ signal }) => fetchAdminModelGroupOrder(signal),
+        enabled: Boolean(token),
+    });
+
+    // 分组排序弹窗使用无筛选全量渠道模型列表，避免受搜索词/渠道/能力/启停筛选影响。
+    const allModelsForGroupOrderQuery = useQuery({
+        queryKey: ["admin", "channel-models", "all-for-group-order", token],
+        queryFn: ({ signal }) => listAdminAllChannelModels(undefined, signal),
+        enabled: Boolean(token) && groupOrderOpen,
     });
 
     const bindableProtocolsQuery = useQuery({
         queryKey: ["admin", "bindable-protocols", token],
         queryFn: ({ signal }) => listAdminChannelModelBindableProtocols(undefined, signal),
         enabled: Boolean(token),
-        retry: false,
     });
 
     const editorBindableProtocolsQuery = useQuery({
         queryKey: ["admin", "bindable-protocols", token, watchedCapability],
         queryFn: ({ signal }) => listAdminChannelModelBindableProtocols(watchedCapability, signal),
         enabled: Boolean(token) && open,
-        retry: false,
     });
 
     const requestProtocolsQuery = useQuery({
         queryKey: ["admin", "request-protocols", token],
         queryFn: ({ signal }) => listAdminRequestProtocols(signal),
         enabled: Boolean(token),
-        retry: false,
     });
 
     useEffect(() => {
@@ -131,19 +145,15 @@ export default function AdminModelsPage() {
         }
         return next;
     }, [healthQuery.data]);
-    const privateChannels = settingsQuery.data?.private?.channels || [];
+    const privateChannels = settingsQuery.data?.channels || [];
     const channels = useMemo(() => privateChannels.map((channel) => ({ id: channel.id, name: channel.name || channel.id })), [privateChannels]);
     const channelById = useMemo(() => Object.fromEntries(privateChannels.map((channel) => [channel.id, channel])) as Record<string, AdminModelChannel>, [privateChannels]);
     const bindableProtocols: AdminChannelModelBindableProtocol[] = bindableProtocolsQuery.data || [];
     const editorBindableProtocols: AdminChannelModelBindableProtocol[] = editorBindableProtocolsQuery.data || [];
     const requestProtocols: RequestProtocol[] = requestProtocolsQuery.data || [];
-    const fetching = modelsQuery.isFetching || healthQuery.isFetching || settingsQuery.isFetching || bindableProtocolsQuery.isFetching || editorBindableProtocolsQuery.isFetching || requestProtocolsQuery.isFetching;
+    const loading = modelsQuery.isFetching || healthQuery.isFetching || settingsQuery.isFetching || bindableProtocolsQuery.isFetching || editorBindableProtocolsQuery.isFetching || requestProtocolsQuery.isFetching;
     const protocolError = queryErrorMessage(bindableProtocolsQuery.error, "无法读取调用协议");
     const editorProtocolError = queryErrorMessage(editorBindableProtocolsQuery.error, "无法读取调用协议");
-
-    useEffect(() => {
-        setLoading(fetching);
-    }, [fetching]);
 
     const load = async () => {
         if (!token) return;
@@ -151,6 +161,8 @@ export default function AdminModelsPage() {
             modelsQuery.refetch({ cancelRefetch: false }),
             healthQuery.refetch({ cancelRefetch: false }),
             settingsQuery.refetch({ cancelRefetch: false }),
+            groupOrderQuery.refetch({ cancelRefetch: false }),
+            groupOrderOpen ? allModelsForGroupOrderQuery.refetch({ cancelRefetch: false }) : Promise.resolve(),
             bindableProtocolsQuery.refetch({ cancelRefetch: false }),
             open ? editorBindableProtocolsQuery.refetch({ cancelRefetch: false }) : Promise.resolve(),
             requestProtocolsQuery.refetch({ cancelRefetch: false }),
@@ -162,13 +174,37 @@ export default function AdminModelsPage() {
         return () => window.clearTimeout(timer);
     }, [keyword]);
 
+    const groupOrderConfig: AdminModelGroupOrderConfig = useMemo(
+        () => groupOrderQuery.data || { modelGroupOrder: [], displayGroupOrder: [] },
+        [groupOrderQuery.data],
+    );
+
+    const availableDisplayGroups = useMemo(() => {
+        const source = allModelsForGroupOrderQuery.data?.models || [];
+        return Array.from(new Set(source.map((item) => (item.displayName || "").trim() || "未分类")));
+    }, [allModelsForGroupOrderQuery.data]);
+
     const filtered = useMemo(() => {
-        if (!unhealthyOnly) return items;
-        return items.filter((item) => {
-            const health = healthMap.get(healthKey(item.channelId, item.modelKey));
-            return health?.successRate24h != null && health.successRate24h < 0.8;
+        const base = !unhealthyOnly
+            ? items
+            : items.filter((item) => {
+                  const health = healthMap.get(healthKey(item.channelId, item.modelKey));
+                  return health?.successRate24h != null && health.successRate24h < 0.8;
+              });
+        const order = groupOrderConfig.modelGroupOrder || [];
+        if (!order.length) return base;
+        const orderIndex = new Map(order.map((name, idx) => [name, idx]));
+        return [...base].sort((left, right) => {
+            const leftGroup = (left.displayName || "").trim() || "未分类";
+            const rightGroup = (right.displayName || "").trim() || "未分类";
+            const li = orderIndex.get(leftGroup);
+            const ri = orderIndex.get(rightGroup);
+            if (li !== undefined && ri !== undefined && li !== ri) return li - ri;
+            if (li !== undefined && ri === undefined) return -1;
+            if (li === undefined && ri !== undefined) return 1;
+            return 0;
         });
-    }, [items, unhealthyOnly, healthMap]);
+    }, [groupOrderConfig.modelGroupOrder, healthMap, items, unhealthyOnly]);
 
     const refreshCapabilityDefaults = (protocol: string, capability: string, modelKey?: string) => {
         if (!token || !protocol) {
@@ -283,9 +319,13 @@ export default function AdminModelsPage() {
             return;
         }
         if (values.enabled) {
-            const hasPrice = (values.tiers || []).some((tier) => tier.enabled !== false && tier.priceConfigured === true);
-            if (!hasPrice) {
-                message.error("启用前请先配置至少一个有效价档");
+            const hasSettleTier = (values.tiers || []).some(
+                (tier) =>
+                    tier.enabled !== false &&
+                    (tier.priceConfigured === true || tierCostReady(tier.billingMode || values.billingMode, values.capability === "video", tier)),
+            );
+            if (!hasSettleTier) {
+                message.error("启用前请先配置至少一个有效价档或成本价档");
                 return;
             }
             if (!values.protocol) {
@@ -459,6 +499,9 @@ export default function AdminModelsPage() {
                             value={keyword}
                             onChange={(event) => setKeyword(event.target.value)}
                         />,
+                        <Button key="group-order" icon={<ArrowUpDown size={14} />} onClick={() => setGroupOrderOpen(true)}>
+                            分组排序
+                        </Button>,
                         <Button key="unhealthy" type={unhealthyOnly ? "primary" : "default"} onClick={() => setUnhealthyOnly((value) => !value)}>
                             24h 成功率 &lt; 80%
                         </Button>,
@@ -470,7 +513,7 @@ export default function AdminModelsPage() {
                             批量修改{selectedModels.length ? `（${selectedModels.length}）` : ""}
                         </Button>,
                         <Tooltip key="reload" title="刷新">
-                            <Button icon={<ReloadOutlined />} loading={loading} onClick={() => void load()} aria-label="刷新" />
+                            <Button icon={<RefreshCw size={14} />} loading={loading} onClick={() => void load()} aria-label="刷新" />
                         </Tooltip>,
                         <Button key="create" type="primary" onClick={openCreate}>
                             新建模型
@@ -525,6 +568,16 @@ export default function AdminModelsPage() {
                 onDelete={() => void onDelete()}
                 onTestModel={() => void onTestModel()}
                 onSave={() => void onSave()}
+            />
+
+            <ModelGroupOrderDialog
+                open={groupOrderOpen}
+                groups={availableDisplayGroups}
+                config={groupOrderConfig}
+                onClose={() => setGroupOrderOpen(false)}
+                onSaved={(next) => {
+                    queryClient.setQueryData<AdminModelGroupOrderConfig>(["admin", "model-group-order", token], next);
+                }}
             />
         </main>
     );

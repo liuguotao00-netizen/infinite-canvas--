@@ -1,5 +1,3 @@
-"use client";
-
 import type { Editor } from "@tiptap/core";
 import { EditorContent, useEditor } from "@tiptap/react";
 import { Button, ColorPicker, Select, Tooltip } from "antd";
@@ -23,7 +21,7 @@ import {
     createBannerTitleExtensions,
     type BannerTitleSelectionStyle,
     type BannerTitleStylePatch,
-} from "@/shared/lib/announcements/banner-title-rich-text";
+} from "./banner-title-rich-text";
 
 const DEFAULT_OPTION = "default";
 

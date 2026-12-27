@@ -1,8 +1,6 @@
-"use client";
-
 import { Button, Form, InputNumber, type FormInstance } from "antd";
 
-import type { EditorForm } from "@/shared/types/admin-model-editor";
+import type { EditorForm } from "@/features/admin/types/admin-model-editor";
 
 export function ImageUsagePriceFields({ index, unit = "算力点", cost = false }: { index: number; form: FormInstance<EditorForm>; unit?: string; cost?: boolean }) {
     const inputName = cost ? "costImageInputPrice" : "imageInputPrice";
@@ -40,7 +38,7 @@ export function ImageUsagePriceFields({ index, unit = "算力点", cost = false 
                     </div>
                 )}
             </Form.List>
-            <div className="text-xs text-neutral-500" role="note">
+            <div className="text-xs text-neutral-500 dark:text-neutral-400" role="note">
                 输出按每张图片的实际宽 × 高匹配递增档位；底图和图层分别计费。提交时预留费用上限，完成后按实际用量结算。
             </div>
         </div>

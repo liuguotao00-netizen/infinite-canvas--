@@ -1,13 +1,12 @@
-"use client";
-
 import { queryErrorMessage } from "@/shared/api/client";
 
 import { App } from "antd";
 import { useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { imageCapabilityFromRecord, mergeImageCapabilityIntoRecord } from "@/shared/lib/admin-image-capability-bridge";
-import { resolveImageParameters, type ImageParameter } from "@/shared/lib/image-parameters";
+import { imageCapabilityFromRecord, mergeImageCapabilityIntoRecord } from "@/shared/lib/image-capability-bridge";
+import { resolveImageParameters } from "@/shared/lib/image-parameters";
+import type { ImageParameter } from "@/shared/types/image-capability";
 import type { ReferenceMediaTransport } from "@/features/admin/lib/media-transport";
 import { emptyAdminImageCapability } from "./admin-image-parameter-fields";
 import {
@@ -18,7 +17,7 @@ import {
     type AdminCapabilityTemplate,
     type AdminVideoModelPreset,
 } from "@/features/admin/services/api/capability-templates";
-import { parseConfig, sanitizeCapabilityConfig, type VideoModeSpec, type VideoOutputSpec } from "./capability-config-utils";
+import { isPlainRecord, parseConfig, sanitizeCapabilityConfig, type CapabilityConfigRecord, type VideoModeSpec, type VideoOutputSpec } from "./capability-config-utils";
 import { CapabilityTemplatesSection } from "./capability-templates-section";
 import { CapabilityReferencesSection } from "./capability-references-section";
 import { CapabilityParametersSection } from "./capability-parameters-section";
@@ -56,7 +55,7 @@ export function CapabilityConfigForm({
     const [templateName, setTemplateName] = useState("");
     const healingRef = useRef(false);
 
-    const patch = (mutator: (draft: Record<string, any>) => void) => {
+    const patch = (mutator: (draft: CapabilityConfigRecord) => void) => {
         const draft = parseConfig(valueText);
         mutator(draft);
         const next = sanitizeCapabilityConfig(capability, draft, modelKey, videoModes);
@@ -67,7 +66,6 @@ export function CapabilityConfigForm({
         queryKey: ["admin", "capability-templates", token, capability],
         queryFn: ({ signal }) => listAdminCapabilityTemplates(capability || undefined, signal),
         enabled: Boolean(token && section === "templates"),
-        retry: false,
     });
     const templates: AdminCapabilityTemplate[] = templatesQuery.data?.templates || [];
 
@@ -75,7 +73,6 @@ export function CapabilityConfigForm({
         queryKey: ["admin", "video-model-presets", token],
         queryFn: ({ signal }) => fetchAdminVideoModelPresets(signal),
         enabled: Boolean(token && capability === "video"),
-        retry: false,
     });
     const videoPresets: AdminVideoModelPreset[] = videoPresetsQuery.data || [];
 
@@ -120,7 +117,7 @@ export function CapabilityConfigForm({
         setUndoText(valueText);
         const current = parseConfig(valueText);
         // 整支替换模板内容；仅在模板未带 workflow 时保留当前 workflow。
-        let merged: Record<string, any> = { ...next };
+        let merged: CapabilityConfigRecord = { ...next };
         if (current.workflow && !Object.prototype.hasOwnProperty.call(next, "workflow")) merged.workflow = current.workflow;
         merged = sanitizeCapabilityConfig(capability, merged, modelKey, videoModes);
         onChangeText(JSON.stringify(merged, null, 2));
@@ -143,18 +140,20 @@ export function CapabilityConfigForm({
         }
         try {
             const result = await fetchAdminCapabilityDefaults(protocol, capability, modelKey);
-            const defaults = (result.capabilityConfig || {}) as Record<string, any>;
+            const defaults: CapabilityConfigRecord = result.capabilityConfig || {};
+            const defaultImage = isPlainRecord(defaults.image) ? defaults.image : undefined;
             const defs: ImageParameter[] = protocolImageParameters?.length
                 ? protocolImageParameters
-                : Array.isArray(defaults?.image?.parameters)
-                  ? (defaults.image.parameters as ImageParameter[])
+                : Array.isArray(defaultImage?.parameters)
+                  ? (defaultImage.parameters as ImageParameter[])
                   : [];
             if (!defs.length) {
                 message.info("该协议没有声明 imageParameters");
                 return;
             }
             const current = parseConfig(valueText);
-            const merged = { ...current, image: { ...(current.image || {}), ...(defaults.image || {}) } };
+            const currentImage = isPlainRecord(current.image) ? current.image : undefined;
+            const merged: CapabilityConfigRecord = { ...current, image: { ...(currentImage || {}), ...(defaultImage || {}) } };
             const stored = imageCapabilityFromRecord(merged) ?? emptyAdminImageCapability();
             const resolved = resolveImageParameters(stored, defs, modelKey || "", protocol);
             patch((draft) => {

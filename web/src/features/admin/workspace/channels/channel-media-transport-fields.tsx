@@ -1,5 +1,3 @@
-"use client";
-
 import { Select } from "antd";
 
 import { emptyReferenceMediaTransport, type ReferenceMediaTransport } from "@/features/admin/lib/media-transport";

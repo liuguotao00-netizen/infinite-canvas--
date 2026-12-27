@@ -6,7 +6,7 @@ import type {
     BatchChannelModelChanges,
     BatchChannelModelUpdate,
     BatchModelCapabilityTemplate,
-} from "@/shared/api/channel-models";
+} from "@/features/admin/services/channel-models";
 
 export type BatchModelGroupKey = "text" | "image" | "video" | "audio" | "unset";
 

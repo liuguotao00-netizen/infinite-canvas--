@@ -1,22 +1,72 @@
-"use client";
-
 import { App, type FormInstance } from "antd";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
-import { formatStorageBytes } from "@/shared/lib/storage-format";
-import { normalizeSettings, normalizeStorageProvider } from "@/features/admin/components/admin-settings/settings-normalize";
+import { emptyStorageSettings } from "@/features/admin/components/admin-settings/settings-constants";
+import { normalizeStorageProvider, normalizeStorageSettings } from "@/features/admin/components/admin-settings/settings-normalize";
 import { storageConnectionFingerprint, type StorageConnectionTestState } from "@/features/admin/lib/storage-connection";
-import { fetchAdminSettings, measureAdminStorageProvider, testAdminStorageProvider, type AdminSettings, type AdminStorageProvider } from "@/features/admin";
+import {
+    adminSettingsQueryKeys,
+    fetchAdminStorageSettings,
+    measureAdminStorageProvider,
+    saveAdminStorageSettings,
+    testAdminStorageProvider,
+    type AdminPrivateStorageSettings,
+    type AdminStorageProvider,
+} from "@/features/admin";
+import { queryErrorMessage } from "@/shared/api/client";
+import { formatStorageBytes } from "@/shared/lib/storage-format";
+import { clearStorageConfigCache } from "@/shared/media/image-storage";
+import { useConfigStore } from "@/shared/stores/use-config-store";
 import { useUserStore } from "@/shared/stores/use-user-store";
 
-export function useStorageSettings({ form, onSettingsChange }: { form: FormInstance<AdminSettings>; onSettingsChange: (settings: AdminSettings) => void }) {
+/** 存储设置子域独立 Hook：GET/POST /api/admin/settings/storage + 测速/容量探测。 */
+export function useStorageSettings({ form }: { form: FormInstance<AdminPrivateStorageSettings> }) {
     const token = useUserStore((state) => state.user?.id ?? "");
     const { message } = App.useApp();
     const queryClient = useQueryClient();
     const [measuringProviderIndex, setMeasuringProviderIndex] = useState<number | null>(null);
     const [testingProviderIndex, setTestingProviderIndex] = useState<number | null>(null);
     const [connectionTest, setConnectionTest] = useState<StorageConnectionTestState | null>(null);
+
+    const query = useQuery({
+        queryKey: adminSettingsQueryKeys.storage(token),
+        queryFn: ({ signal }) => fetchAdminStorageSettings(signal),
+        enabled: Boolean(token),
+    });
+
+    const settings = useMemo(
+        () => (query.data ? normalizeStorageSettings(query.data) : emptyStorageSettings),
+        [query.data],
+    );
+
+    useEffect(() => {
+        if (!query.data) return;
+        form.setFieldsValue(settings);
+    }, [form, query.data, settings]);
+
+    useEffect(() => {
+        const text = queryErrorMessage(query.error, "读取存储设置失败");
+        if (text) message.error(text);
+    }, [message, query.error, query.isError]);
+
+    const saveMutation = useMutation({
+        mutationFn: async (draft: AdminPrivateStorageSettings) => {
+            const saved = normalizeStorageSettings(await saveAdminStorageSettings(draft));
+            clearStorageConfigCache();
+            form.setFieldsValue(saved);
+            await useConfigStore
+                .getState()
+                .loadPublicSettings()
+                .catch(() => undefined);
+            return saved;
+        },
+        onSuccess: (saved) => {
+            queryClient.setQueryData(adminSettingsQueryKeys.storage(token), saved);
+            void queryClient.invalidateQueries({ queryKey: adminSettingsQueryKeys.storage(token) });
+        },
+        onError: (error) => message.error(error instanceof Error ? error.message : "保存失败"),
+    });
 
     const measureMutation = useMutation({
         mutationFn: (payload: { index: number; provider: AdminStorageProvider }) => measureAdminStorageProvider(payload),
@@ -25,19 +75,49 @@ export function useStorageSettings({ form, onSettingsChange }: { form: FormInsta
         mutationFn: (payload: { index: number; provider: AdminStorageProvider }) => testAdminStorageProvider(payload),
     });
 
+    const loadSettings = async () => {
+        if (!token) return;
+        await query.refetch();
+    };
+
+    const saveSettings = async (draft: AdminPrivateStorageSettings): Promise<AdminPrivateStorageSettings | null> => {
+        if (!token) return null;
+        try {
+            return await saveMutation.mutateAsync(normalizeStorageSettings(draft));
+        } catch {
+            return null;
+        }
+    };
+
     const measureProviderAt = async (index: number) => {
         if (!token) return;
-        const provider = normalizeStorageProvider(form.getFieldValue(["private", "storage", "providers", index]));
+        const provider = normalizeStorageProvider(form.getFieldValue(["providers", index]));
+        const savedProvider = settings.providers[index];
+        const matchesSavedProvider =
+            Boolean(savedProvider && provider.id && savedProvider.id === provider.id) &&
+            storageConnectionFingerprint(provider) === storageConnectionFingerprint(savedProvider);
         setMeasuringProviderIndex(index);
         try {
             const result = await measureMutation.mutateAsync({ index, provider });
-            const latest = await queryClient.fetchQuery({
-                queryKey: ["admin", "settings", token],
-                queryFn: ({ signal }) => fetchAdminSettings(signal),
-                staleTime: 0,
-            });
-            onSettingsChange(normalizeSettings(latest));
-            message.success(`容量统计完成：${formatStorageBytes(result.bytes)}${result.overLimit ? "，已达到上限并禁用" : ""}`);
+            // 无论是否已保存，先将本次统计的观测字段回填展示，绝不冲掉用户未保存的表单草稿。
+            form.setFieldValue(["providers", index, "capacityBytes"], result.bytes);
+            form.setFieldValue(["providers", index, "capacityCheckedAt"], result.checkedAt);
+            form.setFieldValue(["providers", index, "capacityExceeded"], result.overLimit);
+            if (matchesSavedProvider) {
+                const latest = normalizeStorageSettings(
+                    await queryClient.fetchQuery({
+                        queryKey: adminSettingsQueryKeys.storage(token),
+                        queryFn: ({ signal }) => fetchAdminStorageSettings(signal),
+                        staleTime: 0,
+                    }),
+                );
+                queryClient.setQueryData(adminSettingsQueryKeys.storage(token), latest);
+            }
+            if (result.overLimit) {
+                message.warning(`容量统计完成：${formatStorageBytes(result.bytes)}，已超出告警阈值（仅告警，不会自动禁用）`);
+            } else {
+                message.success(`容量统计完成：${formatStorageBytes(result.bytes)}`);
+            }
         } catch (error) {
             message.error(error instanceof Error ? error.message : "容量统计失败");
         } finally {
@@ -47,12 +127,12 @@ export function useStorageSettings({ form, onSettingsChange }: { form: FormInsta
 
     const testProviderAt = async (index: number) => {
         if (!token) return;
-        const provider = normalizeStorageProvider(form.getFieldValue(["private", "storage", "providers", index]));
+        const provider = normalizeStorageProvider(form.getFieldValue(["providers", index]));
         setTestingProviderIndex(index);
         try {
             const result = await testMutation.mutateAsync({ index, provider });
-            const latest = normalizeStorageProvider(form.getFieldValue(["private", "storage", "providers", index]));
-            form.setFieldValue(["private", "storage", "providers", index, "testTicket"], result.testTicket || "");
+            const latest = normalizeStorageProvider(form.getFieldValue(["providers", index]));
+            form.setFieldValue(["providers", index, "testTicket"], result.testTicket || "");
             setConnectionTest({
                 ok: true,
                 message: result.message || "连接测试通过",
@@ -70,5 +150,18 @@ export function useStorageSettings({ form, onSettingsChange }: { form: FormInsta
 
     const invalidateConnectionTest = useCallback(() => setConnectionTest(null), []);
 
-    return { measuringProviderIndex, measureProviderAt, testingProviderIndex, testProviderAt, connectionTest, invalidateConnectionTest };
+    return {
+        settings,
+        loadError: query.isError ? queryErrorMessage(query.error, "读取存储设置失败") : "",
+        isLoading: query.isFetching,
+        isSaving: saveMutation.isPending,
+        loadSettings,
+        saveSettings,
+        measuringProviderIndex,
+        measureProviderAt,
+        testingProviderIndex,
+        testProviderAt,
+        connectionTest,
+        invalidateConnectionTest,
+    };
 }

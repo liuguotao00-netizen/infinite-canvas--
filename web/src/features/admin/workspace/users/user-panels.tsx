@@ -1,5 +1,3 @@
-"use client";
-
 
 
 import { App, Button, Card, Empty, Flex, Input, Progress, Spin, Table, Tag, Typography } from "antd";

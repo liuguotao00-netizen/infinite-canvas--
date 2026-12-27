@@ -1,6 +1,4 @@
-"use client";
-
-import { SearchOutlined } from "@ant-design/icons";
+import { Search } from "lucide-react";
 import { Input } from "antd";
 import { useId, useState, type ReactNode } from "react";
 
@@ -57,7 +55,7 @@ export function ChoiceBrowser({
                 allowClear
                 aria-label={`搜索${label}`}
                 disabled={unavailable}
-                prefix={<SearchOutlined />}
+                prefix={<Search size={14} />}
                 placeholder={placeholder}
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}

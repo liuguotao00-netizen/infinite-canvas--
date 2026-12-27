@@ -1,9 +1,7 @@
-"use client";
-
 import { Select } from "antd";
 
 import { channelModelProtocolSelectOptions } from "@/features/admin/lib/channel-model-protocol-options";
-import type { AdminChannelModelBindableProtocol, AdminChannelModelListItem } from "@/shared/api/channel-models";
+import type { AdminChannelModelBindableProtocol, AdminChannelModelListItem } from "@/features/admin/services/channel-models";
 import type { AdminCapabilityTemplate } from "@/features/admin/services/api/capability-templates";
 
 import { batchModelGroups, protocolCapabilityLabels, type BatchModelGroupKey } from "./channel-model-batch-edit";

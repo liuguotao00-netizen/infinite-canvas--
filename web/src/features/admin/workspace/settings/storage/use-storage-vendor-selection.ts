@@ -1,23 +1,19 @@
-"use client";
-
 import type { FormInstance } from "antd";
 import { useCallback, useEffect, useState } from "react";
 
 import { applyStorageVendorSelection, detectActiveStorageVendor, inferProviderVendor, type StorageVendor } from "@/features/admin/lib/storage-vendor";
-import type { AdminSettings, AdminStorageProvider } from "@/features/admin";
+import type { AdminPrivateStorageSettings, AdminStorageProvider } from "@/features/admin";
 
-const PROVIDER_LIST_PATH: (string | number)[] = ["private", "storage", "providers"];
-
-function readProviders(form: FormInstance<AdminSettings>) {
-    return (form.getFieldValue(PROVIDER_LIST_PATH as never) || []) as AdminStorageProvider[];
+function readProviders(form: FormInstance<AdminPrivateStorageSettings>) {
+    return (form.getFieldValue("providers") || []) as AdminStorageProvider[];
 }
 
-export function useStorageVendorSelection(form: FormInstance<AdminSettings>, settings: AdminSettings) {
+export function useStorageVendorSelection(form: FormInstance<AdminPrivateStorageSettings>, settings: AdminPrivateStorageSettings) {
     const [activeVendor, setActiveVendor] = useState<StorageVendor>("local");
     const [providers, setProviders] = useState<AdminStorageProvider[]>([]);
     const [drafts, setDrafts] = useState<Partial<Record<StorageVendor, AdminStorageProvider>>>({});
 
-    const configuredVendor = detectActiveStorageVendor(settings.private.storage.providers || []);
+    const configuredVendor = detectActiveStorageVendor(settings.providers || []);
 
     useEffect(() => {
         const nextProviders = readProviders(form);
@@ -45,21 +41,13 @@ export function useStorageVendorSelection(form: FormInstance<AdminSettings>, set
             const next = applyStorageVendorSelection(currentProviders, vendor, {
                 drafts: nextDrafts,
             });
-            const storage = form.getFieldValue(["private", "storage"]) || {};
-            form.setFieldsValue({
-                private: {
-                    ...form.getFieldValue("private"),
-                    storage: {
-                        ...storage,
-                        providers: next,
-                    },
-                },
-            });
+            form.setFieldValue("mode", vendor === "local" ? "server_local" : "server_s3");
+            form.setFieldValue("providers", next);
             setDrafts(nextDrafts);
             setProviders(next);
             setActiveVendor(vendor);
         },
-        [drafts, form, settings],
+        [drafts, form],
     );
 
     return { activeVendor, configuredVendor, providers, selectVendor };

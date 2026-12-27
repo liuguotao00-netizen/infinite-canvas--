@@ -1,11 +1,9 @@
-"use client";
-
 import { adminProTableOptions } from "@/features/admin/lib/protable-config";
-import { PlusOutlined, SearchOutlined, StopOutlined } from "@ant-design/icons";
+import { Ban, Plus, Search } from "lucide-react";
 import { ProTable } from "@ant-design/pro-components";
 import { App, Button, Card, Col, Descriptions, Flex, Form, Input, InputNumber, Modal, Row, Segmented, Select, Space, Tag, Typography } from "antd";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 
 
@@ -14,7 +12,7 @@ import { adminPoolAvailableCredits, formatAdminCredits, grantAdminUserStorage, t
 import { useUserStore } from "@/shared/stores/use-user-store";
 import { useAdminUsers } from "./use-admin-users";
 
-type UserFormValues = Pick<AdminUserUpdateInput, "username" | "password" | "phone" | "role" | "status" | "userGroup">;
+type UserFormValues = Pick<AdminUserUpdateInput, "username" | "displayName" | "password" | "phone" | "role" | "status" | "userGroup">;
 type CreditFormValues = { credits: number; note: string; pool: AdminCreditPool };
 type StorageGrantFormValues = { storageGB: number; durationDays: number; note?: string };
 
@@ -59,9 +57,9 @@ export default function AdminUsersPage() {
         changePageSize,
         resetFilters,
         refreshUsers,
-        saveUser: saveAdminUser,
-        adjustCredits,
-        deleteUser,
+        saveUserMutation,
+        adjustCreditsMutation,
+        deleteUserMutation,
         bulkDisable,
         revokeSessions,
         selectedIds,
@@ -79,6 +77,10 @@ export default function AdminUsersPage() {
     const [adjustingUser, setAdjustingUser] = useState<AdminUser | null>(null);
     const [adjustMode, setAdjustMode] = useState<"credits" | "storage">("credits");
     const [detailUser, setDetailUser] = useState<AdminUser | null>(null);
+    // 同步防重入锁：拦截表单 validateFields 异步阶段与请求在途期间的快速连点 double submit。
+    const saveInFlightRef = useRef(false);
+    const adjustInFlightRef = useRef(false);
+    const deleteInFlightRef = useRef(false);
 
     const groupOptions = useMemo(
         () => groups.map((item) => ({ label: `${item.name}（${item.code}）`, value: item.code })),
@@ -90,10 +92,11 @@ export default function AdminUsersPage() {
     useEffect(() => {
         if (editingUser) {
             form.setFieldsValue({
-                role: "user",
-                status: "active",
-                userGroup: "default",
+                role: editingUser.role || "user",
+                status: editingUser.status || "active",
+                userGroup: editingUser.userGroup || "default",
                 username: editingUser.username,
+                displayName: editingUser.displayName || "",
                 phone: editingUser.phone,
                 password: "",
             });
@@ -128,40 +131,69 @@ export default function AdminUsersPage() {
         onError: (error) => message.error(error instanceof Error ? error.message : "赠送失败"),
     });
 
+    const isAdjustSubmitting = adjustMode === "storage" ? grantStorageMutation.isPending : adjustCreditsMutation.isPending;
+
     const saveUser = async () => {
-        const value = await form.validateFields();
-        const nickname = String(value.username || "").trim();
-        await saveAdminUser({
-            id: editingUser?.id,
-            username: nickname,
-            phone: value.phone || "",
-            role: value.role || "user",
-            status: value.status || "active",
-            userGroup: value.userGroup || "default",
-            password: value.password || undefined,
-            previousGroup: editingUser?.userGroup || "",
-        });
-        setEditingUser(null);
-    };
-
-    const saveCredits = async () => {
-        if (!adjustingUser?.id) return;
-        const value = await creditForm.validateFields();
-        await adjustCredits(adjustingUser.id, value.credits, String(value.note || "").trim(), value.pool || "general");
-        setAdjustingUser(null);
-    };
-
-    const saveStorageGrant = async () => {
-        const value = await storageForm.validateFields();
-        await grantStorageMutation.mutateAsync(value);
+        if (saveInFlightRef.current) return;
+        saveInFlightRef.current = true;
+        try {
+            const value = await form.validateFields();
+            const username = String(value.username || "").trim();
+            const displayName = String(value.displayName || "").trim();
+            await saveUserMutation.mutateAsync({
+                id: editingUser?.id,
+                username,
+                displayName,
+                phone: value.phone || "",
+                role: value.role || "user",
+                status: value.status || "active",
+                userGroup: value.userGroup || "default",
+                password: value.password || undefined,
+                previousGroup: editingUser?.userGroup || "",
+            });
+            setEditingUser(null);
+        } catch {
+            // 校验错误由表单展示，接口失败由 mutation.onError 提示；保留弹窗供修正。
+        } finally {
+            saveInFlightRef.current = false;
+        }
     };
 
     const submitAdjust = async () => {
-        if (adjustMode === "storage") {
-            await saveStorageGrant();
-            return;
+        if (adjustInFlightRef.current || !adjustingUser?.id) return;
+        adjustInFlightRef.current = true;
+        try {
+            if (adjustMode === "storage") {
+                const value = await storageForm.validateFields();
+                await grantStorageMutation.mutateAsync(value);
+                return;
+            }
+            const value = await creditForm.validateFields();
+            await adjustCreditsMutation.mutateAsync({
+                id: adjustingUser.id,
+                credits: value.credits,
+                note: String(value.note || "").trim(),
+                pool: value.pool || "general",
+            });
+            setAdjustingUser(null);
+        } catch {
+            // 校验错误由表单展示，接口失败由 mutation.onError 提示；保留弹窗避免静默关闭。
+        } finally {
+            adjustInFlightRef.current = false;
         }
-        await saveCredits();
+    };
+
+    const confirmDeleteUser = async () => {
+        if (deleteInFlightRef.current || !deletingUser) return;
+        deleteInFlightRef.current = true;
+        try {
+            await deleteUserMutation.mutateAsync(deletingUser.id);
+            setDeletingUser(null);
+        } catch {
+            // 接口失败由 deleteUserMutation.onError 提示。
+        } finally {
+            deleteInFlightRef.current = false;
+        }
     };
 
     const columns = buildAdminUserColumns({ groups, onDetail: setDetailUser, onEdit: setEditingUser, onAdjust: setAdjustingUser, onRevoke: (user) => { void revokeSessions(user); }, onDelete: setDeletingUser });
@@ -176,9 +208,9 @@ export default function AdminUsersPage() {
                                 <Form.Item label="关键词">
                                     <Input.Search
                                         value={keywordText}
-                                        placeholder="搜索昵称或手机号"
+                                        placeholder="搜索登录账号、昵称或手机号"
                                         allowClear
-                                        enterButton={<SearchOutlined />}
+                                        enterButton={<Search size={14} />}
                                         onSearch={() => searchUsers(keywordText)}
                                         onChange={(event) => setKeywordText(event.target.value)}
                                     />
@@ -210,7 +242,7 @@ export default function AdminUsersPage() {
                                         >
                                             重置
                                         </Button>
-                                        <Button type="primary" icon={<SearchOutlined />} onClick={() => searchUsers(keywordText)}>
+                                        <Button type="primary" icon={<Search size={14} />} onClick={() => searchUsers(keywordText)}>
                                             查询
                                         </Button>
                                     </Space>
@@ -242,10 +274,10 @@ export default function AdminUsersPage() {
                     }
                     options={adminProTableOptions(() => void refreshUsers())}
                     toolBarRender={() => [
-                        <Button key="bulk-disable" danger disabled={!selectedIds.length} icon={<StopOutlined />} onClick={() => void bulkDisable()}>
+                        <Button key="bulk-disable" danger disabled={!selectedIds.length} icon={<Ban size={14} />} onClick={() => void bulkDisable()}>
                             批量禁用{selectedIds.length ? `（${selectedIds.length}）` : ""}
                         </Button>,
-                        <Button key="add" type="primary" icon={<PlusOutlined />} onClick={() => setEditingUser({ role: "user", status: "active", userGroup: "default" })}>
+                        <Button key="add" type="primary" icon={<Plus size={14} />} onClick={() => setEditingUser({ role: "user", status: "active", userGroup: "default" })}>
                             新增
                         </Button>,
                     ]}
@@ -261,30 +293,65 @@ export default function AdminUsersPage() {
                 />
             </Flex>
 
-            <Modal title={editingUser?.id ? "编辑用户" : "新增用户"} open={Boolean(editingUser)} width={680} onCancel={() => setEditingUser(null)} onOk={() => void saveUser()} okText="保存" cancelText="取消" destroyOnHidden>
+            <Modal
+                title={editingUser?.id ? "编辑用户" : "新增用户"}
+                open={Boolean(editingUser)}
+                width={680}
+                onCancel={() => {
+                    if (!saveUserMutation.isPending) setEditingUser(null);
+                }}
+                onOk={() => void saveUser()}
+                okText="保存"
+                cancelText="取消"
+                confirmLoading={saveUserMutation.isPending}
+                cancelButtonProps={{ disabled: saveUserMutation.isPending }}
+                mask={{ closable: !saveUserMutation.isPending }}
+                closable={!saveUserMutation.isPending}
+                destroyOnHidden
+            >
                 <Form form={form} layout="vertical" requiredMark={false}>
                     <Typography.Text strong>基础信息</Typography.Text>
                     <Row gutter={14}>
                         <Col span={12}>
                             <Form.Item
                                 name="username"
-                                label="昵称"
+                                label="登录账号"
                                 rules={[
-                                    { required: true, message: "请输入昵称" },
-                                    { pattern: /^\S+$/, message: "昵称不能包含空格" },
+                                    { required: true, message: "请输入登录账号" },
+                                    { pattern: /^\S+$/, message: "登录账号不能包含空格" },
                                     {
                                         validator: (_, value) => {
-                                            const nick = String(value || "").trim();
-                                            const len = [...nick].length;
+                                            const account = String(value || "").trim();
+                                            const len = [...account].length;
                                             if (len < 2 || len > 32) {
-                                                return Promise.reject(new Error("昵称长度为 2～32 个字符"));
+                                                return Promise.reject(new Error("登录账号长度为 2～32 个字符"));
                                             }
                                             return Promise.resolve();
                                         },
                                     },
                                 ]}
                             >
-                                <Input maxLength={32} placeholder="用于登录与展示" />
+                                <Input maxLength={32} placeholder="用于登录（不可含空格）" />
+                            </Form.Item>
+                        </Col>
+                        <Col span={12}>
+                            <Form.Item
+                                name="displayName"
+                                label="昵称"
+                                rules={[
+                                    {
+                                        validator: (_, value) => {
+                                            const text = String(value || "").trim();
+                                            if (!text) return Promise.resolve();
+                                            if ([...text].length > 32) {
+                                                return Promise.reject(new Error("昵称长度不能超过 32 个字符"));
+                                            }
+                                            return Promise.resolve();
+                                        },
+                                    },
+                                ]}
+                            >
+                                <Input maxLength={32} placeholder="用于前台展示（可选）" />
                             </Form.Item>
                         </Col>
                         <Col span={12}>
@@ -319,11 +386,16 @@ export default function AdminUsersPage() {
             <Modal
                 title={adjustingUser ? `调整 · ${adjustingUser.username}` : "调整"}
                 open={Boolean(adjustingUser)}
-                onCancel={() => setAdjustingUser(null)}
-                onOk={submitAdjust}
+                onCancel={() => {
+                    if (!isAdjustSubmitting) setAdjustingUser(null);
+                }}
+                onOk={() => void submitAdjust()}
                 okText={adjustMode === "storage" ? "确认赠送" : "确认调整"}
                 cancelText="取消"
-                confirmLoading={grantStorageMutation.isPending}
+                confirmLoading={isAdjustSubmitting}
+                cancelButtonProps={{ disabled: isAdjustSubmitting }}
+                mask={{ closable: !isAdjustSubmitting }}
+                closable={!isAdjustSubmitting}
                 destroyOnHidden
                 width={520}
             >
@@ -331,6 +403,7 @@ export default function AdminUsersPage() {
                     <Flex vertical gap={16}>
                         <Segmented
                             block
+                            disabled={isAdjustSubmitting}
                             value={adjustMode}
                             onChange={(value) => setAdjustMode(value as "credits" | "storage")}
                             options={[
@@ -405,14 +478,17 @@ export default function AdminUsersPage() {
             <Modal
                 title="删除用户"
                 open={Boolean(deletingUser)}
-                onCancel={() => setDeletingUser(null)}
-                onOk={async () => {
-                    if (!deletingUser) return;
-                    await deleteUser(deletingUser.id);
-                    setDeletingUser(null);
+                onCancel={() => {
+                    if (!deleteUserMutation.isPending) setDeletingUser(null);
                 }}
+                onOk={() => void confirmDeleteUser()}
                 okText="删除"
                 okButtonProps={{ danger: true }}
+                confirmLoading={deleteUserMutation.isPending}
+                cancelButtonProps={{ disabled: deleteUserMutation.isPending }}
+                mask={{ closable: !deleteUserMutation.isPending }}
+                closable={!deleteUserMutation.isPending}
+                destroyOnHidden
                 cancelText="取消"
             >
                 确定删除「{deletingUser?.username}」吗？删除后该账号将无法继续登录。
