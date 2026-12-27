@@ -28,7 +28,7 @@ func resolveMCPHost(ctx context.Context, address string) ([]net.IP, error) {
 	}
 	if !trusted {
 		for _, ip := range addresses {
-			if blockedCustomRelayIP(ip) {
+			if blockedOutboundIP(ip) {
 				return nil, BadRequest("MCP 不允许访问本机、私网或保留地址")
 			}
 		}

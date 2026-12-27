@@ -37,17 +37,6 @@ func ValidateStorageEndpoint(raw string) (*url.URL, error) {
 	return parsed, nil
 }
 
-func standardAWSS3Endpoint(endpoint string) bool {
-	parsed, err := url.Parse(endpoint)
-	if err != nil {
-		return false
-	}
-	host := strings.ToLower(parsed.Hostname())
-	return host == "s3.amazonaws.com" ||
-		strings.HasPrefix(host, "s3.") && (strings.HasSuffix(host, ".amazonaws.com") || strings.HasSuffix(host, ".amazonaws.com.cn")) ||
-		strings.HasPrefix(host, "s3-") && strings.HasSuffix(host, ".amazonaws.com")
-}
-
 func publicHTTPSStorageEndpoint(endpoint string) bool {
 	parsed, err := url.Parse(strings.TrimSpace(endpoint))
 	if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" {
@@ -75,7 +64,7 @@ func resolveS3Location(setting Settings) (s3Location, error) {
 	if setting.Region == "" || setting.Bucket == "" || setting.AccessKeyID == "" || setting.AccessKeySecret == "" {
 		return s3Location{}, fmt.Errorf("%s Region、Bucket 或访问密钥不完整", setting.ServiceName())
 	}
-	forcePathStyle := setting.PathStyle || !standardAWSS3Endpoint(endpoint.String())
+	forcePathStyle := setting.PathStyle
 	sessionToken := setting.SessionToken
 	return s3Location{endpoint: endpoint, forcePathStyle: forcePathStyle, region: setting.Region, bucket: setting.Bucket, sessionToken: sessionToken}, nil
 }
@@ -117,9 +106,16 @@ func putS3Object(ctx context.Context, setting Settings, objectKey string, mimeTy
 	if reader, ok := body.(io.ReadSeeker); ok {
 		seekable = reader
 	} else {
-		data, readErr := io.ReadAll(body)
+		limit := setting.Runtime.NonSeekableBufferBytes
+		if limit <= 0 {
+			limit = 64 * 1024 * 1024
+		}
+		data, readErr := io.ReadAll(io.LimitReader(body, limit+1))
 		if readErr != nil {
 			return "", readErr
+		}
+		if int64(len(data)) > limit {
+			return "", fmt.Errorf("%s 上传流超出 %d MiB 非可寻址内存缓冲上限", setting.ServiceName(), limit/(1024*1024))
 		}
 		seekable = bytes.NewReader(data)
 	}
@@ -164,6 +160,38 @@ func getS3ObjectRange(ctx context.Context, setting Settings, objectKey string, r
 		AcceptRanges: kernel.FirstNonEmpty(aws.ToString(output.AcceptRanges), "bytes"),
 		MimeType:     aws.ToString(output.ContentType),
 	}, nil
+}
+
+func headS3Object(ctx context.Context, setting Settings, objectKey string, rangeHeader string) (*ObjectStream, error) {
+	client, _, err := newS3Client(setting, setting.Runtime.TransferTimeout)
+	if err != nil {
+		return nil, err
+	}
+	output, err := client.HeadObject(ctx, &awss3.HeadObjectInput{
+		Bucket: aws.String(setting.Bucket),
+		Key:    aws.String(strings.TrimLeft(objectKey, "/")),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("%s 元信息读取失败：%w", setting.ServiceName(), err)
+	}
+	return applyHeadRange(&ObjectStream{
+		Body:          http.NoBody,
+		ETag:          strings.Trim(aws.ToString(output.ETag), `"`),
+		StatusCode:    http.StatusOK,
+		ContentLength: aws.ToInt64(output.ContentLength),
+		AcceptRanges:  kernel.FirstNonEmpty(aws.ToString(output.AcceptRanges), "bytes"),
+		MimeType:      aws.ToString(output.ContentType),
+	}, rangeHeader), nil
+}
+
+const maxSigV4PresignTTL = 7 * 24 * time.Hour
+
+func sigV4PresignTTL(signedAt, expiresAt time.Time) time.Duration {
+	ttl := expiresAt.Sub(signedAt)
+	if ttl > maxSigV4PresignTTL {
+		return maxSigV4PresignTTL
+	}
+	return ttl
 }
 
 // s3PresignURL 手工构造 SigV4 预签名 URL，保留固定签名时间（SignedAt）语义以保证浏览器缓存复用。

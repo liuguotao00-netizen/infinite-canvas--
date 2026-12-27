@@ -1,25 +1,40 @@
 package database
 
 import (
+	"errors"
 	"strings"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/gorm"
 )
 
-// TextBytesExpr 返回按数据库方言计算 UTF-8 文本字节数的 SQL 表达式。
-// SQLite 的 LENGTH(text) 返回字符数，必须先 CAST 为 BLOB 才能得到与 Go len([]byte) 一致的字节数。
+// OctetLengthExpr 返回 PostgreSQL 计算文本列 UTF-8 字节长度的标准表达式。
+func OctetLengthExpr(col string) string {
+	return "OCTET_LENGTH(COALESCE(" + col + ",''))"
+}
+
+// TextBytesExpr 返回按数据库方言计算 UTF-8 文本总字节数的 SQL 表达式。
 func TextBytesExpr(db *gorm.DB, columns ...string) string {
-	dialect := ""
-	if db != nil && db.Dialector != nil {
-		dialect = db.Dialector.Name()
-	}
+	d, err := dialectForDB(db)
 	parts := make([]string, 0, len(columns))
 	for _, column := range columns {
-		if dialect == "postgres" {
-			parts = append(parts, "OCTET_LENGTH(COALESCE("+column+",''))")
+		if err == nil {
+			parts = append(parts, d.OctetLengthExpr(column))
 		} else {
-			parts = append(parts, "LENGTH(CAST(COALESCE("+column+",'') AS BLOB))")
+			parts = append(parts, OctetLengthExpr(column))
 		}
 	}
 	return strings.Join(parts, "+")
+}
+
+// IsUniqueViolation 判断错误是否为 PostgreSQL 唯一约束冲突（SQLSTATE 23505）或 GORM 重复键错误。
+func IsUniqueViolation(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, gorm.ErrDuplicatedKey) {
+		return true
+	}
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505"
 }

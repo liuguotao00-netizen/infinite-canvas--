@@ -311,3 +311,140 @@ func TestAllowedPrivateUpstreamHostIPv6AndPort(t *testing.T) {
 		t.Fatal("unlisted IPv6 port must be rejected")
 	}
 }
+
+func TestBlockedOutboundIPv6SpecialRanges(t *testing.T) {
+	blocked := []string{
+		"::1",
+		"::",
+		"::7f00:1",
+		"::10.0.0.1",
+		"::ffff:127.0.0.1",
+		"::ffff:7f00:1",
+		"::ffff:10.0.0.1",
+		"::ffff:0:127.0.0.1",
+		"64:ff9b::127.0.0.1",
+		"64:ff9b::7f00:1",
+		"64:ff9b:1::10.0.0.1",
+		"2002:7f00:1::1",
+		"2001:0:4136:e378:8000:63bf:3fff:fdd2",
+		"2001:2::1",
+		"2001:db8::1",
+		"100::1",
+		"fc00::1",
+		"fd12:3456::1",
+		"fe80::1",
+		"fec0::1",
+		"ff02::1",
+	}
+	for _, raw := range blocked {
+		ip := net.ParseIP(raw)
+		if ip == nil {
+			t.Fatalf("failed to parse test IP %q", raw)
+		}
+		if !blockedOutboundIP(ip) {
+			t.Fatalf("outbound SSRF filter must block %q", raw)
+		}
+	}
+
+	allowed := []string{
+		"93.184.216.34",
+		"2606:2800:220:1:248:1893:25c8:1946",
+		"2001:4860:4860::8888",
+	}
+	for _, raw := range allowed {
+		ip := net.ParseIP(raw)
+		if ip == nil {
+			t.Fatalf("failed to parse allowed IP %q", raw)
+		}
+		if blockedOutboundIP(ip) {
+			t.Fatalf("public IP %q must not be blocked", raw)
+		}
+	}
+}
+
+// startSilentConnectProxy 启动一个只 Accept TCP 连接但永不回包的本地假代理，用于验证 CONNECT 握手超时与取消机制。
+func startSilentConnectProxy(t *testing.T) string {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var (
+		mu    sync.Mutex
+		conns []net.Conn
+	)
+	t.Cleanup(func() {
+		_ = listener.Close()
+		mu.Lock()
+		for _, c := range conns {
+			_ = c.Close()
+		}
+		mu.Unlock()
+	})
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			conns = append(conns, conn)
+			mu.Unlock()
+		}
+	}()
+	return "http://" + listener.Addr().String()
+}
+
+func TestHTTPProxyCONNECTAbortsOnContextTimeoutAndCancel(t *testing.T) {
+	setAllowedPrivateUpstreamHosts(t, "silent.test")
+	outboundtest.DNS(t, [4]byte{127, 0, 0, 1}, "silent.test")
+	proxyURL := startSilentConnectProxy(t)
+	pool := NewPool()
+	t.Cleanup(pool.Close)
+	client := pool.OutboundHTTPClientWithProxy(10*time.Second, proxyURL)
+
+	t.Run("context deadline interrupts hanging CONNECT", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+		defer cancel()
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://silent.test:8080/ping", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		start := time.Now()
+		resp, err := client.Do(req)
+		elapsed := time.Since(start)
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+		if err == nil {
+			t.Fatal("expected error from silent proxy CONNECT")
+		}
+		if elapsed > 2*time.Second {
+			t.Fatalf("CONNECT hung for %v, expected abort near 150ms deadline", elapsed)
+		}
+	})
+
+	t.Run("context cancel interrupts hanging CONNECT", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		go func() {
+			time.Sleep(100 * time.Millisecond)
+			cancel()
+		}()
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://silent.test:8080/ping", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		start := time.Now()
+		resp, err := client.Do(req)
+		elapsed := time.Since(start)
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+		if err == nil {
+			t.Fatal("expected error when ctx is cancelled during CONNECT")
+		}
+		if elapsed > 2*time.Second {
+			t.Fatalf("CONNECT hung for %v after cancel, expected fast abort", elapsed)
+		}
+	})
+}

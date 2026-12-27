@@ -55,6 +55,90 @@ func getObjectRangeContext(ctx context.Context, setting Settings, objectKey stri
 	return driver.Get(ctx, objectKey, rangeHeader)
 }
 
+// HeadObjectContext 沿请求 ctx 执行轻量 HEAD 探测，仅返回对象元信息与 Range 头语义，不拉取对象正文。
+func HeadObjectContext(ctx context.Context, setting Settings, objectKey string, rangeHeader string) (*ObjectStream, error) {
+	setting = NormalizeSettings(setting)
+	driver, err := driverFor(setting)
+	if err != nil {
+		return nil, err
+	}
+	return driver.Head(ctx, objectKey, rangeHeader)
+}
+
+// applyHeadRange 在 HEAD 响应元信息上计算与 GET 一致的 200/206/416 状态与长度语义。
+func applyHeadRange(stream *ObjectStream, rangeHeader string) *ObjectStream {
+	if stream == nil {
+		return &ObjectStream{Body: http.NoBody, StatusCode: http.StatusOK, AcceptRanges: "bytes"}
+	}
+	stream.Body = http.NoBody
+	if stream.AcceptRanges == "" {
+		stream.AcceptRanges = "bytes"
+	}
+	rangeHeader = strings.TrimSpace(rangeHeader)
+	if rangeHeader == "" {
+		if stream.StatusCode == 0 {
+			stream.StatusCode = http.StatusOK
+		}
+		return stream
+	}
+	offset, length, ok := parseHeadByteRange(rangeHeader, stream.ContentLength)
+	if !ok {
+		return &ObjectStream{
+			Body:          http.NoBody,
+			ETag:          stream.ETag,
+			StatusCode:    http.StatusRequestedRangeNotSatisfiable,
+			ContentLength: 0,
+			ContentRange:  fmt.Sprintf("bytes */%d", stream.ContentLength),
+			AcceptRanges:  "bytes",
+			MimeType:      stream.MimeType,
+		}
+	}
+	stream.StatusCode = http.StatusPartialContent
+	stream.ContentRange = fmt.Sprintf("bytes %d-%d/%d", offset, offset+length-1, stream.ContentLength)
+	stream.ContentLength = length
+	return stream
+}
+
+func parseHeadByteRange(value string, size int64) (int64, int64, bool) {
+	value = strings.TrimSpace(value)
+	if size <= 0 || !strings.HasPrefix(strings.ToLower(value), "bytes=") {
+		return 0, 0, false
+	}
+	value = strings.TrimSpace(value[len("bytes="):])
+	if value == "" || strings.Contains(value, ",") {
+		return 0, 0, false
+	}
+	parts := strings.SplitN(value, "-", 2)
+	if len(parts) != 2 {
+		return 0, 0, false
+	}
+	if parts[0] == "" {
+		suffix, err := strconv.ParseInt(parts[1], 10, 64)
+		if err != nil || suffix <= 0 {
+			return 0, 0, false
+		}
+		if suffix > size {
+			suffix = size
+		}
+		return size - suffix, suffix, true
+	}
+	start, err := strconv.ParseInt(parts[0], 10, 64)
+	if err != nil || start < 0 || start >= size {
+		return 0, 0, false
+	}
+	end := size - 1
+	if parts[1] != "" {
+		end, err = strconv.ParseInt(parts[1], 10, 64)
+		if err != nil || end < start {
+			return 0, 0, false
+		}
+		if end >= size {
+			end = size - 1
+		}
+	}
+	return start, end - start + 1, true
+}
+
 // DeleteObjectContext 沿请求/worker ctx 删除对象。
 func DeleteObjectContext(ctx context.Context, setting Settings, objectKey string) error {
 	setting = NormalizeSettings(setting)
@@ -169,6 +253,9 @@ func newAliyunOSSBucket(setting Settings) (*oss.Bucket, error) {
 		return nil, errors.New("OSS 出站客户端不可用")
 	}
 	options := []oss.ClientOption{oss.ForcePathStyle(setting.PathStyle), oss.HTTPClient(httpClient)}
+	if setting.SessionToken != "" {
+		options = append(options, oss.SecurityToken(setting.SessionToken))
+	}
 	client, err := oss.New(setting.Endpoint, setting.AccessKeyID, setting.AccessKeySecret, options...)
 	if err != nil {
 		return nil, fmt.Errorf("创建阿里云 OSS 客户端失败：%w", err)
@@ -209,6 +296,12 @@ func putAliyunOSSObject(ctx context.Context, setting Settings, objectKey string,
 		options = append(options, oss.ContentLength(size))
 	}
 	response, err := bucket.DoPutObject(&oss.PutObjectRequest{ObjectKey: key, Reader: body}, options)
+	if response != nil && response.Body != nil {
+		defer func() {
+			_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
+			_ = response.Body.Close()
+		}()
+	}
 	if err != nil {
 		return "", fmt.Errorf("阿里云 OSS 写入失败：%w", err)
 	}
@@ -216,6 +309,31 @@ func putAliyunOSSObject(ctx context.Context, setting Settings, objectKey string,
 		return "", errors.New("阿里云 OSS 写入失败：空响应")
 	}
 	return strings.Trim(response.Headers.Get("ETag"), `"`), nil
+}
+
+func headAliyunOSSObject(ctx context.Context, setting Settings, objectKey string, rangeHeader string) (*ObjectStream, error) {
+	bucket, err := newAliyunOSSBucket(setting)
+	if err != nil {
+		return nil, err
+	}
+	key := strings.TrimLeft(strings.TrimSpace(objectKey), "/")
+	if key == "" {
+		return nil, errors.New("OSS 对象路径为空")
+	}
+	headers, err := bucket.GetObjectDetailedMeta(key, oss.WithContext(ctx))
+	if err != nil {
+		status, code := aliyunOSSServiceStatus(err)
+		return nil, fmt.Errorf("OSS 元信息读取失败：%w（%d %s）", err, status, code)
+	}
+	contentLength, _ := strconv.ParseInt(strings.TrimSpace(headers.Get("Content-Length")), 10, 64)
+	return applyHeadRange(&ObjectStream{
+		Body:          http.NoBody,
+		ETag:          strings.Trim(headers.Get("ETag"), `"`),
+		StatusCode:    http.StatusOK,
+		ContentLength: contentLength,
+		AcceptRanges:  kernel.FirstNonEmpty(headers.Get("Accept-Ranges"), "bytes"),
+		MimeType:      headers.Get("Content-Type"),
+	}, rangeHeader), nil
 }
 
 func getAliyunOSSObjectRange(ctx context.Context, setting Settings, objectKey string, rangeHeader string) (*ObjectStream, error) {
@@ -266,7 +384,8 @@ func signedAliyunOSSObjectURL(ctx context.Context, setting Settings, objectKey s
 	if key == "" {
 		return "", errors.New("OSS 对象路径为空")
 	}
-	ttl := int64(signing.ExpiresAt.Sub(now).Seconds())
+	// 使用 Unix 秒差而非 Duration 截断，确保 SDK 内部 now.Unix()+ttl 严格命中对齐后的 ExpiresAt.Unix()，保持同一时间窗内 URL 稳定可缓存。
+	ttl := signing.ExpiresAt.Unix() - now.Unix()
 	if ttl <= 0 {
 		ttl = 1
 	}

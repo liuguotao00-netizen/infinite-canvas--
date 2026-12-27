@@ -1,6 +1,7 @@
 package httpx
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +17,9 @@ import (
 
 // DefaultMaxBodyBytes 是普通 JSON 请求体的默认上限（1 MiB）；大请求路由需显式使用 DecodeJSONWithLimit。
 const DefaultMaxBodyBytes int64 = 1 << 20
+
+// defaultDTOValidator 是并发安全的只读结构体校验器单例，避免每请求重复创建与反射解析。
+var defaultDTOValidator = validator.New()
 
 // DecodeJSON 以默认 1 MiB 上限严格解码 JSON：拒绝未知字段，并在解码后校验 validator 标签。
 // 失败时直接写出统一错误信封并返回错误，调用方只需 return。
@@ -43,6 +47,10 @@ func DecodeJSONWithLimit(w http.ResponseWriter, r *http.Request, dst any, maxByt
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(dst); err != nil {
+		if errors.Is(err, context.Canceled) || isNetworkClientAbort(err) {
+			FailError(w, err)
+			return err
+		}
 		appErr := decodeError(err, maxBytes)
 		FailError(w, appErr)
 		return appErr
@@ -72,6 +80,10 @@ func DecodeOptionalJSON(w http.ResponseWriter, r *http.Request, dst any) error {
 	if err := decoder.Decode(dst); err != nil {
 		if errors.Is(err, io.EOF) {
 			return nil
+		}
+		if errors.Is(err, context.Canceled) || isNetworkClientAbort(err) {
+			FailError(w, err)
+			return err
 		}
 		appErr := decodeError(err, DefaultMaxBodyBytes)
 		FailError(w, appErr)
@@ -130,9 +142,7 @@ func ValidateDTO(dst any) error {
 }
 
 func validateStructDTO(dst any) error {
-	// 每次校验使用独立 validator 实例，避免共享包级校验器状态与缓存。
-	validate := validator.New()
-	err := validate.Struct(dst)
+	err := defaultDTOValidator.Struct(dst)
 	if err == nil {
 		return nil
 	}

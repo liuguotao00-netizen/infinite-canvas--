@@ -2,22 +2,90 @@ package audit
 
 import (
 	"encoding/json"
+	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
+
+	"mfncanvas/internal/platform/kernel"
 )
 
 func newID(prefix string) string {
 	return prefix + "-" + uuid.NewString()
 }
 
-func truncateRunes(value string, max int) string {
-	runes := []rune(value)
-	if len(runes) <= max {
-		return value
+// TargetType 是管理端审计事件 target_type 列的权威强类型枚举，覆盖全仓全部审计写入点。
+type TargetType string
+
+const (
+	TargetTypeAPICallLog               TargetType = "api_call_log"
+	TargetTypeBannerAnnouncement       TargetType = "banner_announcement"
+	TargetTypeBillingOrder             TargetType = "billing_order"
+	TargetTypeCapabilityTemplate       TargetType = "capability_template"
+	TargetTypeChannelModel             TargetType = "channel_model"
+	TargetTypeLogicalModel             TargetType = "logical_model"
+	TargetTypeMembership               TargetType = "membership"
+	TargetTypeModelChannel             TargetType = "model_channel"
+	TargetTypePaymentAnomaly           TargetType = "payment_anomaly"
+	TargetTypePaymentProvider          TargetType = "payment_provider"
+	TargetTypePaymentReconciliationRun TargetType = "payment_reconciliation_run"
+	TargetTypePlugin                   TargetType = "plugin"
+	TargetTypePrompt                   TargetType = "prompt"
+	TargetTypePromptCategory           TargetType = "prompt_category"
+	TargetTypeRedeemBatch              TargetType = "redeem_batch"
+	TargetTypeResource                 TargetType = "resource"
+	TargetTypeResourceOffloadJob       TargetType = "resource_offload_job"
+	TargetTypeStorage                  TargetType = "storage"
+	TargetTypeSystemSetting            TargetType = "system_setting"
+	TargetTypeTopupProduct             TargetType = "topup_product"
+	TargetTypeUser                     TargetType = "user"
+	TargetTypeUserGroup                TargetType = "user_group"
+)
+
+// AllTargetTypes 返回全部合法审计目标类型枚举的副本。
+func AllTargetTypes() []TargetType {
+	return []TargetType{
+		TargetTypeAPICallLog,
+		TargetTypeBannerAnnouncement,
+		TargetTypeBillingOrder,
+		TargetTypeCapabilityTemplate,
+		TargetTypeChannelModel,
+		TargetTypeLogicalModel,
+		TargetTypeMembership,
+		TargetTypeModelChannel,
+		TargetTypePaymentAnomaly,
+		TargetTypePaymentProvider,
+		TargetTypePaymentReconciliationRun,
+		TargetTypePlugin,
+		TargetTypePrompt,
+		TargetTypePromptCategory,
+		TargetTypeRedeemBatch,
+		TargetTypeResource,
+		TargetTypeResourceOffloadJob,
+		TargetTypeStorage,
+		TargetTypeSystemSetting,
+		TargetTypeTopupProduct,
+		TargetTypeUser,
+		TargetTypeUserGroup,
 	}
-	return string(runes[:max])
+}
+
+// ValidTargetType 判断给定字符串是否为已注册的权威审计目标类型。
+func ValidTargetType(raw string) bool {
+	target := TargetType(strings.TrimSpace(raw))
+	for _, item := range AllTargetTypes() {
+		if item == target {
+			return true
+		}
+	}
+	return false
+}
+
+// escapeLikePattern 转义 LIKE/ILIKE 中的通配符与转义符，防止 keyword 含 %/_/\ 导致通配失真。
+func escapeLikePattern(value string) string {
+	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(value)
 }
 
 // AdminAuditEvent 管理操作审计流水（只增），字段与 admin_audit_events 表一一对应。
@@ -25,20 +93,26 @@ type AdminAuditEvent struct {
 	ID           string `json:"id" gorm:"primaryKey"`
 	ActorUserID  string `json:"actorUserId" gorm:"index;size:64"`
 	Action       string `json:"action" gorm:"index;size:64"`
-	TargetType   string `json:"targetType" gorm:"size:32"`
-	TargetID     string `json:"targetId" gorm:"size:64;index"`
+	TargetType   string `json:"targetType" gorm:"size:32;index;index:idx_admin_audit_events_target_created,priority:1"`
+	TargetID     string `json:"targetId" gorm:"size:64;index;index:idx_admin_audit_events_target_created,priority:2"`
 	Summary      string `json:"summary" gorm:"size:500"`
 	MetadataJSON string `json:"metadataJson" gorm:"type:text"`
-	CreatedAt    string `json:"createdAt" gorm:"size:64;index"`
+	CreatedAt    string `json:"createdAt" gorm:"size:64;index;index:idx_admin_audit_events_target_created,priority:3"`
 }
 
 func (AdminAuditEvent) TableName() string { return "admin_audit_events" }
 
-// ListQuery 只暴露审计分页所需的筛选条件，避免 shared 层依赖旧 model.Query。
+// ListQuery 定义管理端审计日志分页与多维筛选条件。
 type ListQuery struct {
-	Keyword  string
-	Page     int
-	PageSize int
+	StartAt     string
+	EndAt       string
+	TZ          string
+	Action      string
+	TargetType  string
+	ActorUserID string
+	Keyword     string
+	Page        int
+	PageSize    int
 }
 
 func (q *ListQuery) normalize() {
@@ -53,9 +127,95 @@ func (q *ListQuery) normalize() {
 	}
 }
 
-// AppendAdminAudit 写入一条管理员操作审计事件；summary 超过 500 字符会按 rune 截断。
-func AppendAdminAudit(db *gorm.DB, actorUserID, action, targetType, targetID, summary string, metadata map[string]any) error {
+func resolveAuditLocation(tz string) (*time.Location, error) {
+	trimmed := strings.TrimSpace(tz)
+	if trimmed == "" {
+		return time.UTC, nil
+	}
+	loc, err := time.LoadLocation(trimmed)
+	if err != nil {
+		return nil, kernel.BadRequest("tz 时区格式非法")
+	}
+	return loc, nil
+}
 
+// parseAuditTimeBound 将 RFC3339/RFC3339Nano 或 YYYY-MM-DD（按指定时区解析）归一化为与 created_at 列一致的 UTC RFC3339 秒级字符串，
+// 以保证字符串比较等价于时间先后且可命中 created_at B-Tree 索引。
+// 当下界（endOfDay=false）带亚秒精度（如 .500Z）时向上取整至下一整秒，避免秒级截断将早于下界的记录误召回；
+// 上界（endOfDay=true）向下取整至当前整秒，精确覆盖 <= endAt 的全部秒级记录。
+func parseAuditTimeBound(fieldName, raw string, endOfDay bool, loc *time.Location) (time.Time, string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return time.Time{}, "", nil
+	}
+	if loc == nil {
+		loc = time.UTC
+	}
+	if parsed, err := time.Parse(time.RFC3339Nano, trimmed); err == nil {
+		utc := parsed.UTC()
+		bound := utc.Truncate(time.Second)
+		if !endOfDay && utc.Nanosecond() > 0 {
+			bound = bound.Add(time.Second)
+		}
+		return utc, bound.Format(time.RFC3339), nil
+	}
+	if parsed, err := time.ParseInLocation("2006-01-02", trimmed, loc); err == nil {
+		localBound := parsed
+		if endOfDay {
+			localBound = localBound.Add(23*time.Hour + 59*time.Minute + 59*time.Second)
+		}
+		utc := localBound.UTC()
+		return utc, utc.Format(time.RFC3339), nil
+	}
+	return time.Time{}, "", kernel.BadRequest(fieldName + " 时间格式非法，请使用 RFC3339 或 YYYY-MM-DD")
+}
+
+func applyAuditListFilters(q *gorm.DB, query ListQuery, includeTargetType bool) (*gorm.DB, error) {
+	loc, err := resolveAuditLocation(query.TZ)
+	if err != nil {
+		return nil, err
+	}
+	startTime, startBound, err := parseAuditTimeBound("startAt", query.StartAt, false, loc)
+	if err != nil {
+		return nil, err
+	}
+	endTime, endBound, err := parseAuditTimeBound("endAt", query.EndAt, true, loc)
+	if err != nil {
+		return nil, err
+	}
+	if startBound != "" && endBound != "" && startTime.After(endTime) {
+		return nil, kernel.BadRequest("开始时间不能晚于结束时间")
+	}
+	if startBound != "" {
+		q = q.Where("created_at >= ?", startBound)
+	}
+	if endBound != "" {
+		q = q.Where("created_at <= ?", endBound)
+	}
+	if action := strings.TrimSpace(query.Action); action != "" {
+		q = q.Where("action = ?", action)
+	}
+	if includeTargetType {
+		if targetType := strings.TrimSpace(query.TargetType); targetType != "" {
+			q = q.Where("target_type = ?", targetType)
+		}
+	}
+	if actorUserID := strings.TrimSpace(query.ActorUserID); actorUserID != "" {
+		q = q.Where("actor_user_id = ?", actorUserID)
+	}
+	if keyword := strings.TrimSpace(query.Keyword); keyword != "" {
+		like := "%" + escapeLikePattern(keyword) + "%"
+		q = q.Where("action ILIKE ? ESCAPE '\\' OR summary ILIKE ? ESCAPE '\\' OR actor_user_id ILIKE ? ESCAPE '\\' OR target_id ILIKE ? ESCAPE '\\'", like, like, like, like)
+	}
+	return q, nil
+}
+
+// AppendAdminAudit 写入一条管理员操作审计事件；summary 超过 500 字符会按 rune 截断；
+// 若 targetType 为空或不在权威 22 项枚举内，记录告警日志以暴露调用方漂移。
+func AppendAdminAudit(db *gorm.DB, actorUserID, action, targetType, targetID, summary string, metadata map[string]any) error {
+	if !ValidTargetType(targetType) {
+		slog.Warn("audit event with invalid target_type", "actor_user_id", actorUserID, "action", action, "target_type", targetType, "target_id", targetID)
+	}
 	raw, _ := json.Marshal(metadata)
 	event := &AdminAuditEvent{
 		ID:           newID("audit"),
@@ -63,7 +223,7 @@ func AppendAdminAudit(db *gorm.DB, actorUserID, action, targetType, targetID, su
 		Action:       action,
 		TargetType:   targetType,
 		TargetID:     targetID,
-		Summary:      truncateRunes(summary, 500),
+		Summary:      kernel.TruncateRunes(summary, 500),
 		MetadataJSON: string(raw),
 		CreatedAt:    time.Now().UTC().Format(time.RFC3339),
 	}
@@ -76,22 +236,20 @@ type AdminAuditEventList struct {
 	Total int64             `json:"total"`
 }
 
-// ListAdminAuditEvents 按关键词分页查询审计事件；关键词匹配 action/summary/actor_user_id。
+// ListAdminAuditEvents 按时间范围、动作、对象类型、操作者与关键词分页查询审计事件，返回完整 MetadataJSON。
 func ListAdminAuditEvents(db *gorm.DB, query ListQuery) (AdminAuditEventList, error) {
-
 	query.normalize()
-	q := db.Model(&AdminAuditEvent{})
-	if query.Keyword != "" {
-		like := "%" + query.Keyword + "%"
-		q = q.Where("action LIKE ? OR summary LIKE ? OR actor_user_id LIKE ?", like, like, like)
+	q, err := applyAuditListFilters(db.Model(&AdminAuditEvent{}), query, true)
+	if err != nil {
+		return AdminAuditEventList{}, err
 	}
 	var total int64
 	if err := q.Count(&total).Error; err != nil {
 		return AdminAuditEventList{}, err
 	}
-	var items []AdminAuditEvent
+	items := make([]AdminAuditEvent, 0)
 	offset := (query.Page - 1) * query.PageSize
-	if err := q.Order("created_at desc").Offset(offset).Limit(query.PageSize).Find(&items).Error; err != nil {
+	if err := q.Order("created_at desc, id desc").Offset(offset).Limit(query.PageSize).Find(&items).Error; err != nil {
 		return AdminAuditEventList{}, err
 	}
 	return AdminAuditEventList{Items: items, Total: total}, nil
@@ -99,16 +257,19 @@ func ListAdminAuditEvents(db *gorm.DB, query ListQuery) (AdminAuditEventList, er
 
 // ListAdminAuditEventsByTarget 按目标对象分页查询审计事件（用户详情页使用）。
 func ListAdminAuditEventsByTarget(db *gorm.DB, targetType, targetID string, query ListQuery) (AdminAuditEventList, error) {
-
 	query.normalize()
-	q := db.Model(&AdminAuditEvent{}).Where("target_type = ? AND target_id = ?", targetType, targetID)
+	base := db.Model(&AdminAuditEvent{}).Where("target_type = ? AND target_id = ?", targetType, targetID)
+	q, err := applyAuditListFilters(base, query, false)
+	if err != nil {
+		return AdminAuditEventList{}, err
+	}
 	var total int64
 	if err := q.Count(&total).Error; err != nil {
 		return AdminAuditEventList{}, err
 	}
-	var items []AdminAuditEvent
+	items := make([]AdminAuditEvent, 0)
 	offset := (query.Page - 1) * query.PageSize
-	if err := q.Order("created_at desc").Offset(offset).Limit(query.PageSize).Find(&items).Error; err != nil {
+	if err := q.Order("created_at desc, id desc").Offset(offset).Limit(query.PageSize).Find(&items).Error; err != nil {
 		return AdminAuditEventList{}, err
 	}
 	return AdminAuditEventList{Items: items, Total: total}, nil

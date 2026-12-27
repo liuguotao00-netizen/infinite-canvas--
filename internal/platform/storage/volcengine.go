@@ -26,15 +26,21 @@ var volcengineTOSRegionPattern = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)+$`
 
 func parseVolcengineTOSHost(hostname string) (bucket, region, domain string, ok bool) {
 	match := volcengineTOSHostPattern.FindStringSubmatch(strings.TrimSuffix(strings.ToLower(hostname), "."))
-	if match == nil {
+	if match == nil || strings.HasPrefix(match[2], "s3-") {
+		// tos-s3-<region> 是旧 S3 兼容域名，不属于官方原生 TOS Endpoint。
 		return "", "", "", false
 	}
 	return match[1], match[2], match[3], true
 }
 
+func validVolcengineTOSRegion(region string) bool {
+	region = strings.ToLower(strings.TrimSpace(region))
+	return region != "" && !strings.HasPrefix(region, "s3-") && volcengineTOSRegionPattern.MatchString(region)
+}
+
 func volcengineTOSEndpoint(region string) string {
 	region = strings.ToLower(strings.TrimSpace(region))
-	if !volcengineTOSRegionPattern.MatchString(region) {
+	if !validVolcengineTOSRegion(region) {
 		return ""
 	}
 	return "https://tos-" + region + ".volces.com"
@@ -69,7 +75,7 @@ func NormalizeVolcengineTOSLocation(region, endpoint, bucket string) (string, st
 
 func ValidateVolcengineTOSLocation(region, endpoint string) error {
 	region = strings.ToLower(strings.TrimSpace(region))
-	if region != "" && !volcengineTOSRegionPattern.MatchString(region) {
+	if region != "" && !validVolcengineTOSRegion(region) {
 		return kernel.BadRequest("火山引擎 TOS Region 格式不正确，例如 cn-beijing")
 	}
 	parsed, err := url.Parse(endpoint)
@@ -109,6 +115,9 @@ func (d tosDriver) Put(ctx context.Context, objectKey, mimeType string, size int
 func (d tosDriver) Get(ctx context.Context, objectKey, rangeHeader string) (*ObjectStream, error) {
 	return getVolcengineTOSObjectRange(ctx, d.setting, objectKey, rangeHeader)
 }
+func (d tosDriver) Head(ctx context.Context, objectKey, rangeHeader string) (*ObjectStream, error) {
+	return headVolcengineTOSObject(ctx, d.setting, objectKey, rangeHeader)
+}
 func (d tosDriver) Delete(ctx context.Context, objectKey string) error {
 	return deleteVolcengineTOSObject(ctx, d.setting, objectKey)
 }
@@ -146,7 +155,18 @@ func newVolcengineTOSClient(setting Settings) (*tos.ClientV2, error) {
 	if httpClient == nil || httpClient.Transport == nil {
 		return nil, errors.New("火山引擎 TOS 出站客户端不可用")
 	}
-	options = append(options, tos.WithHTTPTransport(httpClient.Transport))
+	// 完整透传受控出站客户端的 Transport、Timeout 与 CheckRedirect，并关闭 SDK 层自动重定向，
+	// 避免仅传 HTTPTransport 时丢失逐跳 SSRF 重定向拦截。
+	tosHTTPClient := *httpClient
+	if tosHTTPClient.CheckRedirect == nil {
+		tosHTTPClient.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
+			return errors.New("火山引擎 TOS 不允许重定向")
+		}
+	}
+	options = append(options,
+		tos.WithFollowRedirectTimes(0),
+		tos.WithTransport(tos.NewDefaultTransportWithClient(tosHTTPClient)),
+	)
 	client, err := tos.NewClientV2(setting.Endpoint, options...)
 	if err != nil {
 		return nil, fmt.Errorf("创建火山引擎 TOS 客户端失败：%w", err)
@@ -212,6 +232,30 @@ func getVolcengineTOSObjectRange(ctx context.Context, setting Settings, objectKe
 	}, nil
 }
 
+func headVolcengineTOSObject(ctx context.Context, setting Settings, objectKey string, rangeHeader string) (*ObjectStream, error) {
+	client, err := newVolcengineTOSClient(setting)
+	if err != nil {
+		return nil, err
+	}
+	setting = NormalizeSettings(setting)
+	key := strings.TrimLeft(strings.TrimSpace(objectKey), "/")
+	if key == "" {
+		return nil, errors.New("火山引擎 TOS 对象路径为空")
+	}
+	output, err := client.HeadObjectV2(ctx, &tos.HeadObjectV2Input{Bucket: setting.Bucket, Key: key})
+	if err != nil {
+		return nil, fmt.Errorf("火山引擎 TOS 元信息读取失败：%w", err)
+	}
+	return applyHeadRange(&ObjectStream{
+		Body:          http.NoBody,
+		ETag:          strings.Trim(output.ETag, `"`),
+		StatusCode:    http.StatusOK,
+		ContentLength: output.ContentLength,
+		AcceptRanges:  "bytes",
+		MimeType:      output.ContentType,
+	}, rangeHeader), nil
+}
+
 func deleteVolcengineTOSObject(ctx context.Context, setting Settings, objectKey string) error {
 	client, err := newVolcengineTOSClient(setting)
 	if err != nil {
@@ -272,7 +316,8 @@ func signedVolcengineTOSObjectURL(ctx context.Context, setting Settings, objectK
 	if key == "" {
 		return "", errors.New("火山引擎 TOS 对象路径为空")
 	}
-	ttl := int64(signing.ExpiresAt.Sub(now).Seconds())
+	// 使用 Unix 秒差对齐 ExpiresAt，消除 Sub().Seconds() 小数截断导致的 1 秒抖动。
+	ttl := signing.ExpiresAt.Unix() - now.Unix()
 	if ttl <= 0 {
 		ttl = 1
 	}

@@ -1,17 +1,18 @@
 package main
 
 import (
-	"path/filepath"
+	"mfncanvas/internal/testutil/testdb"
 	"strings"
 	"testing"
 )
 
 func setupMigrateTestEnv(t *testing.T) {
 	t.Helper()
+	tenantDSN, _ := testdb.CreateIsolatedTestSchema(t, testdb.TestPostgresBaseDSN(t))
 	dir := t.TempDir()
 	t.Setenv("APP_ENV", "development")
-	t.Setenv("STORAGE_DRIVER", "sqlite")
-	t.Setenv("DATABASE_DSN", filepath.Join(dir, "migrate.db"))
+	t.Setenv("STORAGE_DRIVER", "postgres")
+	t.Setenv("DATABASE_DSN", tenantDSN)
 	t.Setenv("DATA_DIR", dir)
 	t.Setenv("ADMIN_PASSWORD", "")
 	t.Setenv("JWT_SECRET", "")
@@ -22,7 +23,6 @@ func setupMigrateTestEnv(t *testing.T) {
 }
 
 func TestMigrateRejectsInvalidArguments(t *testing.T) {
-	setupMigrateTestEnv(t)
 	for _, args := range [][]string{
 		{},
 		{"unknown"},

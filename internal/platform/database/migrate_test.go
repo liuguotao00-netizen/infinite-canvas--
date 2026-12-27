@@ -3,13 +3,11 @@ package database_test
 import (
 	"context"
 	"errors"
-	"os"
-	"path/filepath"
-	"sort"
+	"mfncanvas/internal/testutil/testdb"
+	"strings"
 	"sync"
 	"testing"
 
-	"mfncanvas/internal/platform/config"
 	"mfncanvas/internal/platform/database"
 	"mfncanvas/internal/platform/database/migrations"
 
@@ -17,38 +15,56 @@ import (
 	"gorm.io/gorm"
 )
 
-func TestMigrationVersionsAreContinuous(t *testing.T) {
-	list := migrations.ForDialect("sqlite")
-	if len(list) == 0 {
-		t.Fatal("expected at least one migration")
+func openEmptyIsolatedPostgres(t *testing.T) (*gorm.DB, string, string) {
+	t.Helper()
+	baseDSN := testdb.TestPostgresBaseDSN(t)
+	tenantDSN, schemaName := testdb.CreateIsolatedTestSchema(t, baseDSN)
+	db, err := database.Open("postgres", tenantDSN)
+	if err != nil {
+		t.Fatalf("open isolated postgres: %v", err)
 	}
-	versions := make([]int64, 0, len(list))
-	for _, item := range list {
-		versions = append(versions, item.Version)
-	}
-	sort.Slice(versions, func(i, j int) bool { return versions[i] < versions[j] })
-	for i, version := range versions {
-		want := int64(i + 1)
-		if version != want {
-			t.Fatalf("migration version gap: got %d want %d (versions=%v)", version, want, versions)
+	t.Cleanup(func() { _ = database.Close(db) })
+	return db, tenantDSN, schemaName
+}
+
+func TestOpenRejectsSQLiteAndUnsupportedDriver(t *testing.T) {
+	for _, driver := range []string{"sqlite", "mysql", "unknown"} {
+		if database.IsSupportedDriver(driver) {
+			t.Fatalf("driver %q must not be supported", driver)
+		}
+		if _, err := database.Open(driver, "postgres://unused"); err == nil {
+			t.Fatalf("Open(%q) should fail", driver)
 		}
 	}
-	latest, err := database.LatestVersion()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if latest != versions[len(versions)-1] {
-		t.Fatalf("LatestVersion=%d, last migration=%d", latest, versions[len(versions)-1])
+	if !database.IsSupportedDriver("postgres") {
+		t.Fatal("postgres driver must be supported")
 	}
 }
 
-func TestMigrationUpStatusDownUp(t *testing.T) {
-	ctx := context.Background()
-	db, err := database.Open("sqlite", filepath.Join(t.TempDir(), "migrate.db"))
+func TestBaselineSQLFingerprintDeterministic(t *testing.T) {
+	fp1, err := migrations.BaselineSQLFingerprint("postgres")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer database.Close(db)
+	fp2, err := migrations.BaselineSQLFingerprint("postgres")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fp1) != 64 || fp1 != fp2 {
+		t.Fatalf("unexpected fingerprint: %q vs %q", fp1, fp2)
+	}
+	if _, err := migrations.BaselineSQLFingerprint("sqlite"); err == nil {
+		t.Fatal("sqlite dialect must be rejected")
+	}
+	latest, err := database.LatestVersion()
+	if err != nil || latest != 1 {
+		t.Fatalf("LatestVersion=%d err=%v", latest, err)
+	}
+}
+
+func TestUpDownStatusPostgres(t *testing.T) {
+	ctx := context.Background()
+	db, _, schemaName := openEmptyIsolatedPostgres(t)
 
 	if err := database.EnsureUpToDate(ctx, db); !errors.Is(err, database.ErrMigrationPending) {
 		t.Fatalf("empty db should be pending, got %v", err)
@@ -56,105 +72,172 @@ func TestMigrationUpStatusDownUp(t *testing.T) {
 	if current, err := database.CurrentVersion(ctx, db); err != nil || current != 0 {
 		t.Fatalf("current=%d err=%v", current, err)
 	}
-	if db.Migrator().HasTable(goose.DefaultTablename) {
+	var gooseExists int64
+	if err := db.Raw(`SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = ? AND table_name = ?`, schemaName, goose.DefaultTablename).Scan(&gooseExists).Error; err != nil {
+		t.Fatal(err)
+	}
+	if gooseExists != 0 {
 		t.Fatal("CurrentVersion must not create goose_db_version on read-only check")
 	}
 
 	if err := database.Up(ctx, db); err != nil {
-		t.Fatal(err)
+		t.Fatalf("Up failed: %v", err)
 	}
 	if err := database.EnsureUpToDate(ctx, db); err != nil {
+		t.Fatalf("EnsureUpToDate failed: %v", err)
+	}
+	// 验证 89 张业务表 + schema_meta 全部落库且记录了正确的 SHA-256 指纹。
+	var tableCount int64
+	if err := db.Raw(`SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = ? AND table_type = 'BASE TABLE' AND table_name NOT IN (?, 'schema_meta')`, schemaName, goose.DefaultTablename).Scan(&tableCount).Error; err != nil {
 		t.Fatal(err)
 	}
-	if !db.Migrator().HasTable(goose.DefaultTablename) {
-		t.Fatal("missing goose_db_version table")
+	if tableCount != 89 {
+		t.Fatalf("business table count = %d, want 89", tableCount)
 	}
-	if db.Migrator().HasTable("schema_migrations") {
-		t.Fatal("unexpected self-made schema_migrations table")
+	wantFP, err := migrations.BaselineSQLFingerprint("postgres")
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, table := range []string{
-		"users", "api_call_logs", "resources", "storage_locations", "upload_reservations",
-		"resource_offload_jobs", "resource_deletion_jobs", "canvas_projects", "canvas_edit_leases",
-		"canvas_mutation_receipts", "canvas_shares",
-		// 团队扩展骨架表保留在建表集合中（不挂路由/前端/bootstrap）。
-		"teams", "team_memberships", "credit_transfers",
+	var gotFP string
+	if err := db.Raw(`SELECT value FROM schema_meta WHERE key = 'baseline_sha256'`).Scan(&gotFP).Error; err != nil {
+		t.Fatal(err)
+	}
+	if gotFP != wantFP {
+		t.Fatalf("stored fingerprint = %q, want %q", gotFP, wantFP)
+	}
+
+	// 验证关键部分唯一索引谓词、会话永久防复用唯一墓碑索引与复合主键。
+	for name, wantSub := range map[string]string{
+		"idx_channel_model_key_active":              "deleted_at IS NULL",
+		"idx_payment_reconciliation_running_unique": "running",
+		"ux_payment_provider_trade_no":              "provider_trade_no",
 	} {
-		if !db.Migrator().HasTable(table) {
-			t.Fatalf("missing table %s after up", table)
+		var indexDef string
+		if err := db.Raw(`SELECT indexdef FROM pg_indexes WHERE schemaname = ? AND indexname = ?`, schemaName, name).Scan(&indexDef).Error; err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(indexDef, "UNIQUE INDEX") || !strings.Contains(indexDef, "WHERE") || !strings.Contains(indexDef, wantSub) {
+			t.Fatalf("partial unique index %s invalid: %s", name, indexDef)
 		}
 	}
-	// 00001 最终 schema 直接以 owner_key 定义画布域归属列：不允许残留旧 user_id。
-	for _, table := range []string{"canvas_projects", "canvas_edit_leases", "canvas_shares", "canvas_mutation_receipts"} {
-		var ownerCount, userCount int64
-		if err := db.Raw("SELECT count(*) FROM pragma_table_info(?) WHERE name = ?", table, "owner_key").Scan(&ownerCount).Error; err != nil {
-			t.Fatal(err)
-		}
-		if err := db.Raw("SELECT count(*) FROM pragma_table_info(?) WHERE name = ?", table, "user_id").Scan(&userCount).Error; err != nil {
-			t.Fatal(err)
-		}
-		if ownerCount != 1 || userCount != 0 {
-			t.Fatalf("%s ownership columns invalid: owner_key=%d user_id=%d", table, ownerCount, userCount)
-		}
+	var deletionScopeIdx string
+	if err := db.Raw(`SELECT indexdef FROM pg_indexes WHERE schemaname = ? AND indexname = 'ux_agent_conversation_deletions_scope'`, schemaName).Scan(&deletionScopeIdx).Error; err != nil {
+		t.Fatal(err)
 	}
-	for _, index := range []string{
-		"idx_api_logs_user_created", "idx_api_logs_created_epoch", "idx_resource_offload_jobs_due",
-		"idx_team_member", "idx_team_transfer_key", "idx_canvas_projects_owner_deleted_updated",
-		"ux_billing_user_idempotency",
-	} {
-		var count int64
-		if err := db.Raw("SELECT count(*) FROM sqlite_master WHERE type='index' AND name=?", index).Scan(&count).Error; err != nil {
-			t.Fatal(err)
-		}
-		if count != 1 {
-			t.Fatalf("missing index %s", index)
-		}
+	if !strings.Contains(deletionScopeIdx, "UNIQUE INDEX") || !strings.Contains(deletionScopeIdx, "conversation_id") {
+		t.Fatalf("unique tombstone index ux_agent_conversation_deletions_scope invalid: %s", deletionScopeIdx)
 	}
-	for _, column := range []struct{ table, name string }{
-		{"tasks", "settlement_evidence_json"}, {"tasks", "workflow_plan_json"}, {"billing_orders", "request_hash"},
-	} {
-		var count int64
-		if err := db.Raw("SELECT count(*) FROM pragma_table_info(?) WHERE name = ?", column.table, column.name).Scan(&count).Error; err != nil {
-			t.Fatal(err)
-		}
-		if count != 1 {
-			t.Fatalf("missing column %s.%s", column.table, column.name)
-		}
+	var leasePK []string
+	if err := db.Raw(`
+		SELECT a.attname
+		FROM pg_index i
+		JOIN pg_class c ON c.oid = i.indrelid
+		JOIN pg_namespace n ON n.oid = c.relnamespace
+		JOIN LATERAL unnest(i.indkey) WITH ORDINALITY AS k(attnum, ord) ON true
+		JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = k.attnum
+		WHERE i.indisprimary AND n.nspname = ? AND c.relname = 'canvas_edit_leases'
+		ORDER BY k.ord`, schemaName).Scan(&leasePK).Error; err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(leasePK, ","); got != "owner_key,canvas_id,node_id" {
+		t.Fatalf("canvas_edit_leases PK = %q", got)
 	}
 
 	status, err := database.Status(ctx, db)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(status) != 1 {
-		t.Fatalf("unexpected status length: %+v", status)
-	}
-	if status[0].Version != 1 || status[0].State != string(goose.StateApplied) {
+	if len(status) != 1 || status[0].Version != 1 || status[0].State != string(goose.StateApplied) {
 		t.Fatalf("unexpected status: %+v", status)
 	}
 
-	// 回滚唯一迁移 00001：完整清空最终基线 schema。
 	if err := database.Down(ctx, db); err != nil {
+		t.Fatalf("Down failed: %v", err)
+	}
+	var remaining int64
+	if err := db.Raw(`SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = ? AND table_type = 'BASE TABLE' AND table_name <> ?`, schemaName, goose.DefaultTablename).Scan(&remaining).Error; err != nil {
 		t.Fatal(err)
 	}
-	if current, err := database.CurrentVersion(ctx, db); err != nil || current != 0 {
-		t.Fatalf("after down current=%d err=%v", current, err)
+	if remaining != 0 {
+		t.Fatalf("rollback left %d tables", remaining)
 	}
-	if db.Migrator().HasTable("users") {
-		t.Fatal("users table should be dropped after down")
-	}
-	if err := database.DownTo(ctx, db, -1); err == nil {
-		t.Fatal("expected error for invalid target version")
-	}
+
 	if err := database.Up(ctx, db); err != nil {
+		t.Fatalf("second Up failed: %v", err)
+	}
+	if err := database.EnsureUpToDate(ctx, db); err != nil {
+		t.Fatalf("EnsureUpToDate after re-up failed: %v", err)
+	}
+}
+
+func TestEnsureUpToDateRejectsStaleFingerprintReadOnly(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		name   string
+		tamper string
+	}{
+		{name: "fingerprint_mismatch", tamper: `UPDATE schema_meta SET value = '0000000000000000000000000000000000000000000000000000000000000000' WHERE key = 'baseline_sha256'`},
+		{name: "missing_schema_meta", tamper: `DROP TABLE schema_meta`},
+		{name: "unversioned_non_empty_schema", tamper: `DROP TABLE goose_db_version`},
+		{name: "version_mismatch", tamper: `UPDATE goose_db_version SET version_id = 3 WHERE version_id = 1`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			db := testdb.OpenTestDB(t)
+			if err := db.Exec(`INSERT INTO settings (key, value, created_at, updated_at) VALUES ('preserve-me', '{}', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Exec(tc.tamper).Error; err != nil {
+				t.Fatalf("tamper %s: %v", tc.name, err)
+			}
+			for _, fn := range []func(context.Context, *gorm.DB) error{database.EnsureUpToDate, database.Up, database.Down} {
+				if err := fn(ctx, db); !errors.Is(err, database.ErrMigrationPending) {
+					t.Fatalf("stale db accepted (%s): %v", tc.name, err)
+				}
+			}
+			var preserved int64
+			if err := db.Raw(`SELECT COUNT(*) FROM settings WHERE key = 'preserve-me'`).Scan(&preserved).Error; err != nil {
+				t.Fatal(err)
+			}
+			if preserved != 1 {
+				t.Fatalf("stale db rows modified: preserved=%d", preserved)
+			}
+		})
+	}
+}
+
+func TestConcurrentPostgresMigrationOnlyRunsOnce(t *testing.T) {
+	ctx := context.Background()
+	db1, tenantDSN, _ := openEmptyIsolatedPostgres(t)
+	db2, err := database.Open("postgres", tenantDSN)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if current, err := database.CurrentVersion(ctx, db); err != nil || current != 1 {
-		t.Fatalf("after re-up current=%d err=%v", current, err)
+	defer database.Close(db2)
+
+	errs := make([]error, 2)
+	var wg sync.WaitGroup
+	for i, db := range []*gorm.DB{db1, db2} {
+		i, db := i, db
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs[i] = database.Up(ctx, db)
+		}()
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent up[%d] failed: %v", i, err)
+		}
+	}
+	if err := database.EnsureUpToDate(ctx, db1); err != nil {
+		t.Fatalf("EnsureUpToDate failed: %v", err)
 	}
 }
 
 func TestOpenTestDBMigratesAndCleansUp(t *testing.T) {
-	db := database.OpenTestDB(t)
+	db := testdb.OpenTestDB(t)
 	if err := database.EnsureUpToDate(context.Background(), db); err != nil {
 		t.Fatal(err)
 	}
@@ -163,46 +246,36 @@ func TestOpenTestDBMigratesAndCleansUp(t *testing.T) {
 	}
 }
 
-func TestConcurrentSQLiteMigrationOnlyRunsOnce(t *testing.T) {
-	dir := t.TempDir()
-	previous := config.Cfg
-	config.Cfg.DataDir = dir
-	t.Cleanup(func() { config.Cfg = previous })
-
-	dsn := filepath.Join(dir, "concurrent.db")
-	db1, err := database.Open("sqlite", dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer database.Close(db1)
-	db2, err := database.Open("sqlite", dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer database.Close(db2)
-
+func TestMigrationDisablesAndRestoresStatementTimeout(t *testing.T) {
 	ctx := context.Background()
-	errs := make([]error, 2)
-	var wg sync.WaitGroup
-	for index, db := range []*gorm.DB{db1, db2} {
-		index, db := index, db
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			errs[index] = database.Up(ctx, db)
-		}()
+	baseDSN := testdb.TestPostgresBaseDSN(t)
+	tenantDSN, _ := testdb.CreateIsolatedTestSchema(t, baseDSN)
+
+	// 故意将运行期 statement_timeout 设为 100ms 且 MaxOpenConns=1，
+	// 验证迁移期间通过 SET statement_timeout = 0 完成 92 张表 DDL 且不会中断，
+	// 迁移结束后同一连接归还池前被 RESET 恢复为 100ms。
+	db, err := database.OpenWithPoolConfig("postgres", tenantDSN, database.PoolConfig{
+		MaxOpenConns:       1,
+		MaxIdleConns:       1,
+		StatementTimeoutMS: 100,
+	})
+	if err != nil {
+		t.Fatalf("open postgres with short statement_timeout: %v", err)
 	}
-	wg.Wait()
-	for index, err := range errs {
-		if err != nil {
-			t.Fatalf("concurrent up[%d] failed: %v", index, err)
-		}
+	t.Cleanup(func() { _ = database.Close(db) })
+
+	if err := database.Up(ctx, db); err != nil {
+		t.Fatalf("Up with short pool statement_timeout failed: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(dir, ".migrate.lock")); err != nil {
-		t.Fatalf("expected sqlite migration lock file: %v", err)
+	if err := database.EnsureUpToDate(ctx, db); err != nil {
+		t.Fatalf("EnsureUpToDate failed: %v", err)
 	}
-	current, err := database.CurrentVersion(ctx, db1)
-	if err != nil || current == 0 {
-		t.Fatalf("current=%d err=%v", current, err)
+
+	var restoredTimeout string
+	if err := db.Raw(`SHOW statement_timeout`).Scan(&restoredTimeout).Error; err != nil {
+		t.Fatalf("SHOW statement_timeout: %v", err)
+	}
+	if restoredTimeout != "100ms" {
+		t.Fatalf("statement_timeout after migration = %q, want 100ms", restoredTimeout)
 	}
 }

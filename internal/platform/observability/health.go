@@ -2,6 +2,7 @@ package observability
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"sync/atomic"
@@ -97,6 +98,12 @@ func (h *Health) Readiness() gin.HandlerFunc {
 			go func() {
 				checkCtx, checkCancel := context.WithTimeout(baseCtx, h.timeout)
 				defer checkCancel()
+				defer RecoverGoroutineWith(h.logger, h.metrics, "health_readyz", func(r any) {
+					results <- readyResult{
+						name: check.Name,
+						err:  fmt.Errorf("readiness check %s panicked: %s", check.Name, RedactString(fmt.Sprint(r))),
+					}
+				})
 				results <- readyResult{name: check.Name, err: check.Fn(checkCtx)}
 			}()
 		}

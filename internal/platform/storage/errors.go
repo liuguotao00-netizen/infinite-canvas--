@@ -12,7 +12,6 @@ import (
 	"github.com/aliyun/aliyun-oss-go-sdk/oss"
 	"github.com/aws/smithy-go"
 	smithyhttp "github.com/aws/smithy-go/transport/http"
-	qiniuClient "github.com/qiniu/go-sdk/v7/client"
 	"github.com/tencentyun/cos-go-sdk-v5"
 	"github.com/volcengine/ve-tos-golang-sdk/v2/tos"
 )
@@ -63,10 +62,6 @@ func extractStorageError(err error) storageErrorInfo {
 			status = cosErr.Response.StatusCode
 		}
 		return storageErrorInfo{code: strings.TrimSpace(cosErr.Code), statusCode: status}
-	}
-	var qiniuErr *qiniuClient.ErrorInfo
-	if errors.As(err, &qiniuErr) {
-		return storageErrorInfo{code: strings.TrimSpace(qiniuErr.ErrorCode), statusCode: qiniuErr.Code}
 	}
 	var ossErr *oss.ServiceError
 	if errors.As(err, &ossErr) && ossErr != nil {

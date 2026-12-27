@@ -1,7 +1,6 @@
 package outbound
 
 import (
-	"encoding/base64"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -60,11 +59,8 @@ func TestOutboundHTTPClientWithProxyFallsBackForEmptyURL(t *testing.T) {
 	}
 }
 
-func TestNormalizeOutboundHeadersAllowsCustomUserAgent(t *testing.T) {
-	headers, err := NormalizeOutboundHeaders([]OutboundHeader{{Name: "user-agent", Value: "Custom Gateway/2.0"}, {Name: "X-Gateway-Tenant", Value: "tenant-a"}})
-	if err != nil {
-		t.Fatal(err)
-	}
+func TestApplyOutboundHeadersAllowsCustomUserAgent(t *testing.T) {
+	headers := []OutboundHeader{{Name: "User-Agent", Value: "Custom Gateway/2.0"}, {Name: "X-Gateway-Tenant", Value: "tenant-a"}}
 	request, _ := http.NewRequest(http.MethodGet, "https://example.com", nil)
 	ApplyOutboundHeaders(request, headers)
 	ApplyDefaultOutboundHeaders(request)
@@ -73,30 +69,6 @@ func TestNormalizeOutboundHeadersAllowsCustomUserAgent(t *testing.T) {
 	}
 	if got := request.Header.Get("X-Gateway-Tenant"); got != "tenant-a" {
 		t.Fatalf("X-Gateway-Tenant = %q", got)
-	}
-}
-
-func TestNormalizeOutboundHeadersRejectsUnsafeAndDuplicateValues(t *testing.T) {
-	tests := [][]OutboundHeader{
-		{{Name: "Authorization", Value: "Bearer attacker"}},
-		{{Name: "X-Test", Value: "safe\r\ninjected: true"}},
-		{{Name: "X-Test", Value: "one"}, {Name: "x-test", Value: "two"}},
-	}
-	for _, headers := range tests {
-		if _, err := NormalizeOutboundHeaders(headers); err == nil {
-			t.Fatalf("NormalizeOutboundHeaders(%#v) should fail", headers)
-		}
-	}
-}
-
-func TestDecodeRelayOutboundHeaders(t *testing.T) {
-	raw := base64.StdEncoding.EncodeToString([]byte(`[{"name":"User-Agent","value":"Relay Agent"}]`))
-	headers, err := DecodeRelayOutboundHeaders(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(headers) != 1 || headers[0].Name != "User-Agent" || headers[0].Value != "Relay Agent" {
-		t.Fatalf("DecodeRelayOutboundHeaders() = %#v", headers)
 	}
 }
 
@@ -177,45 +149,14 @@ func TestAllowedPrivateUpstreamHostUsesExactCaseInsensitiveMatch(t *testing.T) {
 	}
 }
 
-func TestValidateCustomRelayURLAllowsHTTPOnlyForExactPrivateAllowlist(t *testing.T) {
-	setAllowedPrivateUpstreamHosts(t, "")
-	if _, err := ValidateCustomRelayURL("http://127.0.0.1:8080/v1/models"); err == nil {
-		t.Fatal("ValidateCustomRelayURL() should reject HTTP without an exact host allowlist")
-	}
-	if _, err := ValidateCustomRelayURL("https://127.0.0.1:8080/v1/models"); err == nil {
-		t.Fatal("ValidateCustomRelayURL() should ignore the global private upstream override")
-	}
-	setAllowedPrivateUpstreamHosts(t, "127.0.0.1")
-	for _, rawURL := range []string{
-		"http://127.0.0.1:8080/v1/models",
-		"https://127.0.0.1:8080/v1/models",
-	} {
-		if _, err := ValidateCustomRelayURL(rawURL); err != nil {
-			t.Fatalf("ValidateCustomRelayURL(%q) error = %v", rawURL, err)
-		}
-	}
-}
-
-func TestValidateCustomRelayURLRejectsCredentialsAndFragment(t *testing.T) {
-	setAllowedPrivateUpstreamHosts(t, "127.0.0.1")
-	for _, rawURL := range []string{
-		"https://user:pass@127.0.0.1/v1/models",
-		"https://127.0.0.1/v1/models#secret",
-	} {
-		if _, err := ValidateCustomRelayURL(rawURL); err == nil {
-			t.Fatalf("ValidateCustomRelayURL(%q) should fail", rawURL)
-		}
-	}
-}
-
-func TestBlockedCustomRelayIPRejectsCarrierGradeNATAndReservedRanges(t *testing.T) {
+func TestBlockedOutboundIPRejectsCarrierGradeNATAndReservedRanges(t *testing.T) {
 	for _, value := range []string{"100.100.100.200", "192.0.2.10", "198.18.0.1", "2001:db8::1"} {
-		if !blockedCustomRelayIP(net.ParseIP(value)) {
-			t.Fatalf("blockedCustomRelayIP(%q) = false", value)
+		if !blockedOutboundIP(net.ParseIP(value)) {
+			t.Fatalf("blockedOutboundIP(%q) = false", value)
 		}
 	}
-	if blockedCustomRelayIP(net.ParseIP("8.8.8.8")) {
-		t.Fatal("blockedCustomRelayIP() rejected a public address")
+	if blockedOutboundIP(net.ParseIP("8.8.8.8")) {
+		t.Fatal("blockedOutboundIP() rejected a public address")
 	}
 }
 

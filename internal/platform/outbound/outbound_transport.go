@@ -141,9 +141,12 @@ func newOutboundTransportWithProxy(proxyURL string) *http.Transport {
 	return transport
 }
 
+const httpProxyConnectTimeout = 15 * time.Second
+
 // dialHTTPProxyCONNECT 通过 HTTP(S) 代理 CONNECT 到已验证的目标 IP:port，避免代理远端解析域名造成 DNS rebinding。
+// 握手阶段同时绑定 ctx 取消与 15s 默认超时，避免无响应代理挂死 goroutine；握手成功后清除 deadline 并注销取消监听。
 func dialHTTPProxyCONNECT(ctx context.Context, proxyURL *url.URL, ip net.IP, targetPort, targetHost string) (net.Conn, error) {
-	dialer := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}
+	dialer := &net.Dialer{Timeout: httpProxyConnectTimeout, KeepAlive: 30 * time.Second}
 	proxyPort := proxyURL.Port()
 	if proxyPort == "" {
 		if strings.EqualFold(proxyURL.Scheme, "https") {
@@ -157,6 +160,21 @@ func dialHTTPProxyCONNECT(ctx context.Context, proxyURL *url.URL, ip net.IP, tar
 	if err != nil {
 		return nil, fmt.Errorf("连接 HTTP 代理失败: %w", err)
 	}
+	rawConn := conn
+	stop := context.AfterFunc(ctx, func() {
+		_ = rawConn.Close()
+	})
+	defer stop()
+
+	deadline := time.Now().Add(httpProxyConnectTimeout)
+	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
+		deadline = ctxDeadline
+	}
+	if err := conn.SetDeadline(deadline); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("设置代理连接超时失败: %w", err)
+	}
+
 	if strings.EqualFold(proxyURL.Scheme, "https") {
 		tlsConn := tls.Client(conn, &tls.Config{ServerName: proxyURL.Hostname(), MinVersion: tls.VersionTLS12})
 		if err := tlsConn.HandshakeContext(ctx); err != nil {
@@ -189,6 +207,17 @@ func dialHTTPProxyCONNECT(ctx context.Context, proxyURL *url.URL, ip net.IP, tar
 		_ = conn.Close()
 		return nil, fmt.Errorf("代理 CONNECT 返回失败状态 %d", response.StatusCode)
 	}
+	if err := conn.SetDeadline(time.Time{}); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("清除代理连接超时失败: %w", err)
+	}
+	if !stop() {
+		_ = conn.Close()
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return nil, context.Canceled
+	}
 	return &bufferedConn{Conn: conn, reader: reader}, nil
 }
 
@@ -205,13 +234,6 @@ func ValidateOutboundHost(host string) error {
 	ctx, cancel := kernel.BoundedContext(5 * time.Second)
 	defer cancel()
 	_, err := resolveOutboundHost(ctx, host)
-	return err
-}
-
-func validateCustomRelayHost(host string) error {
-	ctx, cancel := kernel.BoundedContext(5 * time.Second)
-	defer cancel()
-	_, err := resolveCustomRelayHost(ctx, host)
 	return err
 }
 
@@ -237,7 +259,7 @@ func resolveCustomRelayHost(ctx context.Context, address string) ([]net.IP, erro
 	}
 	if !allowPrivateHost {
 		for _, ip := range addresses {
-			if blockedCustomRelayIP(ip) {
+			if blockedOutboundIP(ip) {
 				return nil, BadRequest("不允许访问保留地址或特殊用途地址")
 			}
 		}
@@ -307,8 +329,17 @@ func blockedOutboundPrefixes() []netip.Prefix {
 		netip.MustParsePrefix("203.0.113.0/24"),
 		netip.MustParsePrefix("240.0.0.0/4"),
 		netip.MustParsePrefix("255.255.255.255/32"),
+		// IPv6 特殊保留与过渡隧道段：防止 NAT64、IPv4-compatible、IPv4-translated、6to4、Teredo 绕过 SSRF 拦截。
+		netip.MustParsePrefix("::/96"),
+		netip.MustParsePrefix("::ffff:0:0:0/96"),
+		netip.MustParsePrefix("64:ff9b::/96"),
+		netip.MustParsePrefix("64:ff9b:1::/48"),
 		netip.MustParsePrefix("100::/64"),
+		netip.MustParsePrefix("2001::/32"),
+		netip.MustParsePrefix("2001:2::/48"),
 		netip.MustParsePrefix("2001:db8::/32"),
+		netip.MustParsePrefix("2002::/16"),
+		netip.MustParsePrefix("fec0::/10"),
 	}
 	return prefixes
 }
@@ -379,10 +410,6 @@ func mcpAllowedPrivateHosts() string {
 	return config.Cfg.AllowedPrivateMCPHosts
 }
 
-func blockedCustomRelayIP(ip net.IP) bool {
-	return blockedOutboundIP(ip)
-}
-
 func normalizeOutboundHost(host string) string {
 	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
 }
@@ -394,7 +421,7 @@ func IsPublicMediaURL(raw string, allowHTTP bool) bool {
 	}
 	host := strings.ToLower(strings.TrimSuffix(parsed.Hostname(), "."))
 	if ip := net.ParseIP(host); ip != nil {
-		return !blockedCustomRelayIP(ip)
+		return !blockedOutboundIP(ip)
 	}
 	return strings.Contains(host, ".") && !strings.ContainsAny(host, ":%") && !strings.HasSuffix(host, ".localhost") && !strings.HasSuffix(host, ".local")
 }

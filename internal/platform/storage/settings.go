@@ -47,10 +47,11 @@ func IsLocalProvider(provider string) bool {
 }
 
 type RuntimePolicy struct {
-	Pool                 *outbound.Pool
-	TransferTimeout      time.Duration
-	AccessURLTTL         time.Duration
-	ProviderAccessURLTTL time.Duration
+	Pool                   *outbound.Pool
+	TransferTimeout        time.Duration
+	AccessURLTTL           time.Duration
+	ProviderAccessURLTTL   time.Duration
+	NonSeekableBufferBytes int64
 }
 
 type Settings struct {
@@ -104,10 +105,58 @@ func SettingsFromProvider(provider ProviderConfig, runtime RuntimePolicy, allowP
 }
 
 func (s Settings) ServiceName() string {
-	if s.Provider == ProviderVolcengine {
+	switch s.Provider {
+	case ProviderVolcengine:
 		return "火山引擎 TOS"
+	case ProviderQiniu:
+		return "七牛云 Kodo"
+	default:
+		return "对象存储"
 	}
-	return "对象存储"
+}
+
+// qiniuS3Region 将七牛旧区域代号（z0/z1 等）或标准 S3 Region 归一化为七牛 S3 兼容 Region；无法识别返回空串。
+func qiniuS3Region(region, endpoint string) string {
+	region = strings.ToLower(strings.TrimSpace(region))
+	if region == "" {
+		lowerEndpoint := strings.ToLower(strings.TrimSpace(endpoint))
+		for _, candidate := range []string{"cn-east-2", "cn-east-1", "cn-north-1", "cn-south-1", "us-north-1", "ap-southeast-1", "z0", "z1", "z2", "na0", "as0", "zhejiang2"} {
+			if strings.Contains(lowerEndpoint, candidate) {
+				region = candidate
+				break
+			}
+		}
+	}
+	switch region {
+	case "z0", "cn-east-1":
+		return "cn-east-1"
+	case "z1", "cn-north-1":
+		return "cn-north-1"
+	case "z2", "cn-south-1":
+		return "cn-south-1"
+	case "na0", "us-north-1":
+		return "us-north-1"
+	case "as0", "ap-southeast-1":
+		return "ap-southeast-1"
+	case "cn-east-2", "zhejiang2":
+		return "cn-east-2"
+	default:
+		return ""
+	}
+}
+
+// NormalizeQiniuLocation 统一归一化七牛云 Kodo 的 S3 兼容 Region 与默认 Endpoint（https://s3.<region>.qiniucs.com）。
+func NormalizeQiniuLocation(region, endpoint string) (string, string) {
+	region = strings.TrimSpace(region)
+	endpoint = strings.TrimRight(strings.TrimSpace(endpoint), "/")
+	mapped := qiniuS3Region(region, endpoint)
+	if mapped == "" {
+		return region, endpoint
+	}
+	if endpoint == "" {
+		endpoint = "https://s3." + mapped + ".qiniucs.com"
+	}
+	return mapped, endpoint
 }
 
 func NormalizeSettings(value Settings) Settings {
@@ -122,6 +171,9 @@ func NormalizeSettings(value Settings) Settings {
 	}
 	if value.Provider == ProviderAliyun && value.Endpoint == "" && strings.HasPrefix(value.Region, "oss-") {
 		value.Endpoint = "https://" + value.Region + ".aliyuncs.com"
+	}
+	if value.Provider == ProviderQiniu {
+		value.Region, value.Endpoint = NormalizeQiniuLocation(value.Region, value.Endpoint)
 	}
 	value.Bucket = strings.TrimSpace(value.Bucket)
 	if value.Provider == ProviderVolcengine {

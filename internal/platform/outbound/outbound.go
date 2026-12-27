@@ -1,11 +1,9 @@
 package outbound
 
 import (
+	"container/list"
 	"context"
-	"encoding/base64"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"mfncanvas/internal/platform/kernel"
 	"net"
 	"net/http"
@@ -17,10 +15,8 @@ import (
 
 const (
 	maxOutboundRedirects     = 5
-	maxOutboundHeaderCount   = 32
-	maxOutboundHeaderBytes   = 16 << 10
 	maxProxyURLBytes         = 512
-	CustomRelayHeadersHeader = "X-Canvas-Upstream-Headers"
+	maxProxyTransports       = 64
 	DefaultOutboundUserAgent = "CanvasViewport/1.0 (+https://github.com/ddcat-ai/open-ai-canvas)"
 )
 
@@ -29,27 +25,51 @@ type OutboundHeader struct {
 	Value string `json:"value"`
 }
 
+type proxyTransportEntry struct {
+	url       string
+	transport *http.Transport
+}
+
 // Pool 按安全策略隔离连接，避免不同出口复用已建立的连接。
+// proxies 采用有界 LRU（默认上限 64），淘汰时关闭空闲连接防止动态代理配置导致连接池泄漏。
 type Pool struct {
-	normal  *http.Transport
-	mu      sync.Mutex
-	proxies map[string]*http.Transport
-	relay   *http.Transport
-	mcp     *http.Transport
+	normal     *http.Transport
+	mu         sync.Mutex
+	proxies    map[string]*list.Element
+	proxyOrder *list.List
+	maxProxies int
+	relay      *http.Transport
+	mcp        *http.Transport
 }
 
 func NewPool() *Pool {
-	return &Pool{normal: newOutboundTransport(resolveOutboundHost), proxies: make(map[string]*http.Transport), relay: newOutboundTransport(resolveCustomRelayHost), mcp: newMCPTransport()}
+	return &Pool{
+		normal:     newOutboundTransport(resolveOutboundHost),
+		proxies:    make(map[string]*list.Element),
+		proxyOrder: list.New(),
+		maxProxies: maxProxyTransports,
+		relay:      newOutboundTransport(resolveCustomRelayHost),
+		mcp:        newMCPTransport(),
+	}
 }
 
 func (p *Pool) Close() {
 	p.normal.CloseIdleConnections()
 	p.mu.Lock()
-	for _, transport := range p.proxies {
-		transport.CloseIdleConnections()
+	transports := make([]*http.Transport, 0, len(p.proxies))
+	for _, elem := range p.proxies {
+		if entry, ok := elem.Value.(*proxyTransportEntry); ok && entry.transport != nil {
+			transports = append(transports, entry.transport)
+		}
 	}
 	clear(p.proxies)
+	if p.proxyOrder != nil {
+		p.proxyOrder.Init()
+	}
 	p.mu.Unlock()
+	for _, transport := range transports {
+		transport.CloseIdleConnections()
+	}
 	p.relay.CloseIdleConnections()
 	p.mcp.CloseIdleConnections()
 }
@@ -109,35 +129,6 @@ func parseOutboundURL(rawURL string) (*url.URL, error) {
 	}
 	if parsed.User != nil {
 		return nil, BadRequest("外部服务地址不允许包含认证信息")
-	}
-	return parsed, nil
-}
-
-// 用户自定义渠道必须使用更严格的出口策略：不接受 URL 凭据，且仅部署者精确配置的
-// 主机可以路由到私网或使用会明文传输 API Key 的 HTTP。
-func ValidateCustomRelayURL(rawURL string) (*url.URL, error) {
-	if len(strings.TrimSpace(rawURL)) > 4096 {
-		return nil, BadRequest("自定义渠道地址过长")
-	}
-	parsed, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil || parsed.Hostname() == "" || !parsed.IsAbs() {
-		return nil, BadRequest("自定义渠道地址无效")
-	}
-	scheme := strings.ToLower(parsed.Scheme)
-	if scheme != "https" && scheme != "http" {
-		return nil, BadRequest("自定义渠道地址只支持 http/https")
-	}
-	if scheme == "http" && !AllowedPrivateUpstreamHost(outboundURLHostPort(parsed)) {
-		return nil, BadRequest("自定义渠道 HTTP 仅允许访问已配置的可信上游主机")
-	}
-	if parsed.User != nil {
-		return nil, BadRequest("自定义渠道地址不允许包含认证信息")
-	}
-	if parsed.Fragment != "" {
-		return nil, BadRequest("自定义渠道地址不允许包含片段")
-	}
-	if err := validateCustomRelayHost(outboundURLHostPort(parsed)); err != nil {
-		return nil, err
 	}
 	return parsed, nil
 }
@@ -210,11 +201,12 @@ func (t validatingOutboundTransport) RoundTrip(req *http.Request) (*http.Respons
 	return t.next.RoundTrip(req)
 }
 
-// LoopbackHTTPClient 创建只允许访问本机回环地址的客户端（无代理、逐跳校验）。
-// 由本机插件（如 Eagle）等明确只应访问 127.0.0.1/::1 的调用方使用，避免误用通用出站客户端或裸 http.Client。
-func LoopbackHTTPClient(timeout time.Duration) *http.Client {
+// archtest:immutable 只读共享回环连接池，供 LoopbackHTTPClient 复用，避免每请求新建 Transport 泄漏连接与后台协程。
+var sharedLoopbackTransport = newLoopbackTransport()
+
+func newLoopbackTransport() *http.Transport {
 	dialer := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}
-	transport := &http.Transport{
+	return &http.Transport{
 		Proxy:                 nil,
 		ForceAttemptHTTP2:     false,
 		MaxIdleConns:          20,
@@ -237,28 +229,34 @@ func LoopbackHTTPClient(timeout time.Duration) *http.Client {
 			return dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
 		},
 	}
-	checkLoopback := func(req *http.Request, via []*http.Request) error {
-		if len(via) > maxOutboundRedirects {
-			return errors.New("外部服务重定向次数过多")
-		}
-		parsed, err := parseOutboundURL(req.URL.String())
-		if err != nil {
-			return err
-		}
-		host := normalizeOutboundHost(parsed.Hostname())
-		if host == "localhost" {
-			return nil
-		}
-		ip := net.ParseIP(host)
-		if ip == nil || !ip.IsLoopback() {
-			return BadRequest("只允许访问本机回环地址")
-		}
+}
+
+func checkLoopbackRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) > maxOutboundRedirects {
+		return errors.New("外部服务重定向次数过多")
+	}
+	parsed, err := parseOutboundURL(req.URL.String())
+	if err != nil {
+		return err
+	}
+	host := normalizeOutboundHost(parsed.Hostname())
+	if host == "localhost" {
 		return nil
 	}
+	ip := net.ParseIP(host)
+	if ip == nil || !ip.IsLoopback() {
+		return BadRequest("只允许访问本机回环地址")
+	}
+	return nil
+}
+
+// LoopbackHTTPClient 创建只允许访问本机回环地址的客户端（无代理、逐跳校验），
+// 底层复用受控共享回环 Transport，避免每次调用创建独立连接池造成泄漏。
+func LoopbackHTTPClient(timeout time.Duration) *http.Client {
 	return &http.Client{
-		Transport:     transport,
+		Transport:     sharedLoopbackTransport,
 		Timeout:       timeout,
-		CheckRedirect: checkLoopback,
+		CheckRedirect: checkLoopbackRedirect,
 	}
 }
 
@@ -299,21 +297,52 @@ func (p *Pool) OutboundHTTPClientWithProxy(timeout time.Duration, proxyURL strin
 	}
 }
 
-// proxyTransport 按代理 URL 缓存独立连接池（代理地址可能包含认证信息，不跨代理复用连接）。
+// proxyTransport 按代理 URL 通过有界 LRU 缓存独立连接池（代理地址可能包含认证信息，不跨代理复用连接）。
+// 超过容量上限时淘汰最久未使用的代理连接池并主动释放其空闲连接。
 func (p *Pool) proxyTransport(proxyURL string) (*http.Transport, error) {
 	proxyURL = strings.TrimSpace(proxyURL)
 	if proxyURL == "" {
 		return p.normal, nil
 	}
+	var evicted []*http.Transport
 	p.mu.Lock()
-	transport := p.proxies[proxyURL]
-	if transport == nil {
-		transport = newOutboundTransportWithProxy(proxyURL)
-		if transport != nil {
-			p.proxies[proxyURL] = transport
+	if p.proxies == nil {
+		p.proxies = make(map[string]*list.Element)
+	}
+	if p.proxyOrder == nil {
+		p.proxyOrder = list.New()
+	}
+	if elem, ok := p.proxies[proxyURL]; ok {
+		p.proxyOrder.MoveToFront(elem)
+		transport := elem.Value.(*proxyTransportEntry).transport
+		p.mu.Unlock()
+		return transport, nil
+	}
+	transport := newOutboundTransportWithProxy(proxyURL)
+	if transport != nil {
+		elem := p.proxyOrder.PushFront(&proxyTransportEntry{url: proxyURL, transport: transport})
+		p.proxies[proxyURL] = elem
+		limit := p.maxProxies
+		if limit <= 0 {
+			limit = maxProxyTransports
+		}
+		for p.proxyOrder.Len() > limit {
+			back := p.proxyOrder.Back()
+			if back == nil {
+				break
+			}
+			p.proxyOrder.Remove(back)
+			entry := back.Value.(*proxyTransportEntry)
+			delete(p.proxies, entry.url)
+			if entry.transport != nil {
+				evicted = append(evicted, entry.transport)
+			}
 		}
 	}
 	p.mu.Unlock()
+	for _, old := range evicted {
+		old.CloseIdleConnections()
+	}
 	if transport == nil {
 		return nil, errors.New("渠道代理地址无效")
 	}
@@ -360,48 +389,6 @@ func ApplyDefaultOutboundHeaders(req *http.Request) {
 	}
 }
 
-// NormalizeOutboundHeaders 是自定义 Header 的安全边界：允许业务/WAF 校验头和 User-Agent，
-// 但禁止覆盖鉴权、请求体协议、代理内部头及 hop-by-hop 头。
-func NormalizeOutboundHeaders(headers []OutboundHeader) ([]OutboundHeader, error) {
-	if len(headers) > maxOutboundHeaderCount {
-		return nil, BadRequest(fmt.Sprintf("自定义请求头最多支持 %d 项", maxOutboundHeaderCount))
-	}
-	seen := make(map[string]struct{}, len(headers))
-	normalized := make([]OutboundHeader, 0, len(headers))
-	totalBytes := 0
-	for _, item := range headers {
-		name := strings.TrimSpace(item.Name)
-		value := strings.TrimSpace(item.Value)
-		if name == "" && value == "" {
-			continue
-		}
-		if name == "" || !validOutboundHeaderName(name) {
-			return nil, BadRequest("自定义请求头名称无效，请使用标准 HTTP Header 名称")
-		}
-		name = http.CanonicalHeaderKey(name)
-		lowerName := strings.ToLower(name)
-		if blockedOutboundHeader(lowerName) {
-			return nil, BadRequest("请求头 " + name + " 由系统管理，不允许自定义")
-		}
-		if _, exists := seen[lowerName]; exists {
-			return nil, BadRequest("自定义请求头不能重复：" + name)
-		}
-		if !validOutboundHeaderValue(value) {
-			return nil, BadRequest("请求头 " + name + " 的值包含非法控制字符")
-		}
-		if len(name) > 128 || len(value) > 4096 {
-			return nil, BadRequest("单个自定义请求头名称或值过长")
-		}
-		totalBytes += len(name) + len(value)
-		if totalBytes > maxOutboundHeaderBytes {
-			return nil, BadRequest("自定义请求头总大小不能超过 16KB")
-		}
-		seen[lowerName] = struct{}{}
-		normalized = append(normalized, OutboundHeader{Name: name, Value: value})
-	}
-	return normalized, nil
-}
-
 func ApplyOutboundHeaders(req *http.Request, headers []OutboundHeader) {
 	if req == nil {
 		return
@@ -409,66 +396,4 @@ func ApplyOutboundHeaders(req *http.Request, headers []OutboundHeader) {
 	for _, item := range headers {
 		req.Header.Set(item.Name, item.Value)
 	}
-}
-
-func ParseOutboundHeadersJSON(raw string) ([]OutboundHeader, error) {
-	if strings.TrimSpace(raw) == "" {
-		return []OutboundHeader{}, nil
-	}
-	var headers []OutboundHeader
-	if err := json.Unmarshal([]byte(raw), &headers); err != nil {
-		return nil, errors.New("渠道自定义请求头配置损坏")
-	}
-	return NormalizeOutboundHeaders(headers)
-}
-
-func DecodeRelayOutboundHeaders(encoded string) ([]OutboundHeader, error) {
-	if strings.TrimSpace(encoded) == "" {
-		return []OutboundHeader{}, nil
-	}
-	if len(encoded) > (maxOutboundHeaderBytes*2)+1024 {
-		return nil, BadRequest("自定义请求头配置过大")
-	}
-	data, err := base64.StdEncoding.DecodeString(encoded)
-	if err != nil {
-		return nil, BadRequest("自定义请求头编码无效")
-	}
-	var headers []OutboundHeader
-	if err := json.Unmarshal(data, &headers); err != nil {
-		return nil, BadRequest("自定义请求头格式无效")
-	}
-	return NormalizeOutboundHeaders(headers)
-}
-
-func validOutboundHeaderName(name string) bool {
-	if name == "" {
-		return false
-	}
-	for index := 0; index < len(name); index++ {
-		char := name[index]
-		if (char >= 'a' && char <= 'z') || (char >= 'A' && char <= 'Z') || (char >= '0' && char <= '9') || strings.ContainsRune("!#$%&'*+-.^_`|~", rune(char)) {
-			continue
-		}
-		return false
-	}
-	return true
-}
-
-func validOutboundHeaderValue(value string) bool {
-	for index := 0; index < len(value); index++ {
-		char := value[index]
-		if char == '\t' || char >= 32 && char != 127 {
-			continue
-		}
-		return false
-	}
-	return true
-}
-
-func blockedOutboundHeader(name string) bool {
-	switch name {
-	case "authorization", "proxy-authorization", "cookie", "set-cookie", "host", "content-length", "content-type", "accept", "connection", "proxy-connection", "keep-alive", "transfer-encoding", "te", "trailer", "upgrade", "forwarded", "x-goog-api-key":
-		return true
-	}
-	return strings.HasPrefix(name, "x-canvas-") || strings.HasPrefix(name, "x-forwarded-")
 }

@@ -18,7 +18,7 @@ func TestOutboundDNSFailurePreservesCauseWithoutExposingHost(t *testing.T) {
 	}}
 	t.Cleanup(func() { net.DefaultResolver = previous })
 
-	for _, validate := range []func(string) error{ValidateOutboundHost, validateCustomRelayHost} {
+	for _, validate := range []func(string) error{ValidateOutboundHost} {
 		err := validate("private-sentinel.invalid")
 		var appErr *kernel.AppError
 		var dnsErr *net.DNSError

@@ -8,6 +8,15 @@ import (
 
 func PublicOrigin(setting Settings) bool {
 	setting = NormalizeSettings(setting)
+	if setting.Provider == ProviderQiniu {
+		// 七牛云 Kodo 全链路走 S3 兼容协议：
+		// 若已显式配置合法公网 HTTPS Endpoint，即使区域不在预设 6 区域列表也放行；
+		// 未配置 Endpoint 时由 NormalizeSettings 按预设区域推导，无法推导则拒绝。
+		if setting.Endpoint != "" {
+			return publicHTTPSStorageEndpoint(setting.Endpoint)
+		}
+		return false
+	}
 	if setting.Provider == ProviderVolcengine && volcengineTOSInternalEndpoint(setting.Endpoint) {
 		return false
 	}

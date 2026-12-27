@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 )
@@ -106,6 +107,7 @@ func TestObservabilityMetricsTextAndToken(t *testing.T) {
 	metrics.IncBillingReviewAction("reconcile", "processing")
 	metrics.IncTaskCleanupResult("draft", "deleted")
 	metrics.SetWorkerPendingItems("task_billing_reconcile", 0)
+	metrics.IncGoroutinePanic("health_readyz")
 
 	engine := gin.New()
 	engine.GET("/metrics", MetricsHandler(metrics, ""))
@@ -122,6 +124,7 @@ func TestObservabilityMetricsTextAndToken(t *testing.T) {
 		"api_log_drops_total", "plugin_reload_total", "db_ping_failures_total",
 		"task_create_results_total", "billing_review_actions_total",
 		"task_cleanup_results_total", "worker_pending_items",
+		"mfncanvas_goroutine_panics_total",
 	} {
 		if !strings.Contains(text, name) {
 			t.Fatalf("metrics output missing %s", name)
@@ -149,5 +152,44 @@ func TestObservabilityMetricsTextAndToken(t *testing.T) {
 	protected.ServeHTTP(recorder, request)
 	if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), "http_requests_total") {
 		t.Fatalf("metrics valid token = %d", recorder.Code)
+	}
+}
+
+// TestObservabilityReadinessProbePanicDoesNotHangOrCrash 验证 /readyz 并发探针发生 panic 时，
+// 不崩溃进程、不卡超时、立即转为 failed 返回 503 且递增 panic 与失败指标。
+func TestObservabilityReadinessProbePanicDoesNotHangOrCrash(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	logger := slog.New(slog.NewTextHandler(httptest.NewRecorder(), nil))
+	metrics := NewMetrics()
+	health := NewHealth(logger, metrics,
+		ReadyCheck{Name: "database", Fn: func(context.Context) error { return nil }},
+		ReadyCheck{Name: "panicking", Fn: func(context.Context) error { panic("secret_db_crash_password=abc") }},
+	)
+	health.timeout = 2 * time.Second
+	engine := newHealthEngine(health)
+
+	start := time.Now()
+	recorder := httptest.NewRecorder()
+	engine.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	elapsed := time.Since(start)
+
+	if recorder.Code != http.StatusServiceUnavailable {
+		t.Fatalf("panicking readiness status = %d, want 503", recorder.Code)
+	}
+	if elapsed >= health.timeout/2 {
+		t.Fatalf("panicking probe should return immediately rather than wait for timeout, elapsed=%v", elapsed)
+	}
+	body := recorder.Body.String()
+	if !strings.Contains(body, `"database":"ok"`) || !strings.Contains(body, `"panicking":"failed"`) {
+		t.Fatalf("unexpected readiness body: %s", body)
+	}
+	if strings.Contains(body, "secret_db_crash") {
+		t.Fatalf("readiness response leaked panic detail: %s", body)
+	}
+	if got := metrics.SampleValue("mfncanvas_goroutine_panics_total", map[string]string{"component": "health_readyz"}); got != 1 {
+		t.Fatalf("mfncanvas_goroutine_panics_total{health_readyz} = %v, want 1", got)
+	}
+	if got := metrics.SampleValue("readiness_check_failures_total", map[string]string{"check": "panicking"}); got != 1 {
+		t.Fatalf("readiness_check_failures_total{panicking} = %v, want 1", got)
 	}
 }

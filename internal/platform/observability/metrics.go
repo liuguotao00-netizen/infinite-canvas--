@@ -17,9 +17,16 @@ import (
 type Metrics struct {
 	Registry *prometheus.Registry
 
-	HTTPRequestsTotal   *prometheus.CounterVec
-	HTTPRequestDuration *prometheus.HistogramVec
-	HTTPInflight        prometheus.Gauge
+	HTTPRequestsTotal    *prometheus.CounterVec
+	HTTPRequestDuration  *prometheus.HistogramVec
+	HTTPInflight         prometheus.Gauge
+	HTTPRateLimitedTotal *prometheus.CounterVec
+
+	PaymentAnomaliesOpen    prometheus.Gauge
+	BillingOrdersUncertain  prometheus.Gauge
+	WSActiveConnections     prometheus.Gauge
+	AgentRunnerUp           prometheus.Gauge
+	StorageCapacityExceeded prometheus.Gauge
 
 	WorkersActive          *prometheus.GaugeVec
 	WorkerTasksTotal       *prometheus.CounterVec
@@ -31,11 +38,38 @@ type Metrics struct {
 	PluginReloads          *prometheus.CounterVec
 	ReadinessCheckFailures *prometheus.CounterVec
 	DBPingFailures         *prometheus.CounterVec
+	GoroutinePanics        *prometheus.CounterVec
 
 	TaskCreateResults    *prometheus.CounterVec
 	BillingReviewActions *prometheus.CounterVec
 	TaskCleanupResults   *prometheus.CounterVec
 	WorkerPendingItems   *prometheus.GaugeVec
+
+	AgentRuns             *prometheus.CounterVec
+	AgentRunsActive       *prometheus.GaugeVec
+	AgentRunTransitions   *prometheus.CounterVec
+	AgentToolCalls        *prometheus.CounterVec
+	AgentNodeStarts       *prometheus.CounterVec
+	AgentRecoveryRuns     *prometheus.CounterVec
+	AgentCleanup          *prometheus.CounterVec
+	AgentLeaseTakeovers   *prometheus.CounterVec
+	AgentBridgeRequests   *prometheus.HistogramVec
+	AgentSSEConnections   prometheus.Gauge
+	AgentBudgetRejections *prometheus.CounterVec
+
+	AgentToolPolicyReadFailures *prometheus.CounterVec
+	AgentToolPolicyRejections   *prometheus.CounterVec
+	AgentToolPolicyConflicts    prometheus.Counter
+
+	AgentMemoryActions *prometheus.CounterVec
+
+	AgentToolOutcomes      *prometheus.CounterVec
+	AgentToolErrorClasses  *prometheus.CounterVec
+	AgentToolCorrections   *prometheus.CounterVec
+	AgentToolReplays       *prometheus.CounterVec
+	AgentWaitings          *prometheus.CounterVec
+	AgentApprovalDecisions *prometheus.CounterVec
+	AgentRecoveryConflicts *prometheus.CounterVec
 }
 
 // NewMetrics 构造指标集合，并注册 Go 运行时与进程指标。
@@ -60,6 +94,30 @@ func NewMetrics() *Metrics {
 		HTTPInflight: prometheus.NewGauge(prometheus.GaugeOpts{
 			Name: "http_inflight_requests",
 			Help: "当前处理中的 HTTP 请求数。",
+		}),
+		HTTPRateLimitedTotal: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "mfncanvas_http_rate_limited_total",
+			Help: "HTTP 429 限流拒绝计数，按限流规则名统计。",
+		}, []string{"rule"}),
+		PaymentAnomaliesOpen: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "mfncanvas_payment_anomalies_open",
+			Help: "当前待人工处理的支付异常数量。",
+		}),
+		BillingOrdersUncertain: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "mfncanvas_billing_orders_uncertain",
+			Help: "当前待人工核对的 uncertain 计费账单数量。",
+		}),
+		WSActiveConnections: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "mfncanvas_ws_active_connections",
+			Help: "当前活跃的 WebSocket 实时连接数量。",
+		}),
+		AgentRunnerUp: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "mfncanvas_agent_runner_up",
+			Help: "独立 Agent Runner 后台探活状态（1 可用，0 不可用）。",
+		}),
+		StorageCapacityExceeded: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "mfncanvas_storage_capacity_exceeded",
+			Help: "启用中的对象存储是否存在容量超限告警（1 告警，0 正常）。",
 		}),
 		WorkersActive: prometheus.NewGaugeVec(prometheus.GaugeOpts{
 			Name: "worker_running",
@@ -102,6 +160,10 @@ func NewMetrics() *Metrics {
 			Name: "db_ping_failures_total",
 			Help: "数据库连通性检查失败计数。",
 		}, []string{"database"}),
+		GoroutinePanics: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "mfncanvas_goroutine_panics_total",
+			Help: "后台协程 panic 捕获计数（按白名单组件归一）。",
+		}, []string{"component"}),
 		TaskCreateResults: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "task_create_results_total",
 			Help: "任务创建结果计数。",
@@ -118,11 +180,106 @@ func NewMetrics() *Metrics {
 			Name: "worker_pending_items",
 			Help: "worker 本轮已查询到的待处理候选数量。",
 		}, []string{"queue"}),
+		AgentRuns: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "agent_runs_total",
+			Help: "Agent Run 进入各生命周期状态计数。",
+		}, []string{"status"}),
+		AgentRunsActive: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "agent_runs_active",
+			Help: "当前非终态 Agent Run 数量（按 queued/running 状态，恢复扫描刷新）。",
+		}, []string{"status"}),
+		AgentRunTransitions: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "agent_run_transitions_total",
+			Help: "Agent Run 状态迁移计数。",
+		}, []string{"status"}),
+		AgentToolCalls: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "agent_tool_calls_total",
+			Help: "Agent 服务端工具调用计数。",
+		}, []string{"tool", "result"}),
+		AgentNodeStarts: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "agent_node_starts_total",
+			Help: "Agent Node 子进程启动与退出计数。",
+		}, []string{"result", "reason"}),
+		AgentRecoveryRuns: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "agent_recovery_runs_total",
+			Help: "Agent 恢复 worker 扫描与接管计数。",
+		}, []string{"result"}),
+		AgentCleanup: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "agent_cleanup_runs_total",
+			Help: "Agent 数据保留清理计数。",
+		}, []string{"result"}),
+		AgentLeaseTakeovers: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "agent_lease_takeovers_total",
+			Help: "Agent Run 租约抢占/接管计数。",
+		}, []string{"result"}),
+		AgentBridgeRequests: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "agent_bridge_request_duration_seconds",
+			Help:    "Agent Bridge 内部 HTTP 请求耗时。",
+			Buckets: prometheus.DefBuckets,
+		}, []string{"endpoint", "result"}),
+		AgentSSEConnections: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "agent_sse_connections",
+			Help: "当前 Agent Run SSE 连接数。",
+		}),
+		AgentBudgetRejections: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "agent_budget_rejections_total",
+			Help: "Agent 预算/步数拒绝计数。",
+		}, []string{"kind"}),
+		AgentToolPolicyReadFailures: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "agent_tool_policy_read_failures_total",
+			Help: "Agent 工具策略读取失败计数。",
+		}, []string{"boundary"}),
+		AgentToolPolicyRejections: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "agent_tool_policy_rejections_total",
+			Help: "Agent 因工具策略/运行条件被拒绝的调用计数。",
+		}, []string{"tool", "reason"}),
+		AgentToolPolicyConflicts: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "agent_tool_policy_conflicts_total",
+			Help: "Agent 工具策略并发保存冲突计数。",
+		}),
+		AgentMemoryActions: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "agent_memory_actions_total",
+			Help: "Agent 长期记忆写入/审批/撤销/快照读取动作计数（不含正文）。",
+		}, []string{"action", "result"}),
+		AgentToolOutcomes: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "agent_tool_outcomes_total",
+			Help: "Agent 工具终态/待处理分类计数（pending/completed/failed/deferred）。",
+		}, []string{"outcome"}),
+		AgentToolErrorClasses: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "agent_tool_error_classes_total",
+			Help: "Agent 工具真实失败的错误分类计数（低基数）。",
+		}, []string{"class"}),
+		AgentToolCorrections: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "agent_tool_corrections_total",
+			Help: "Agent 有界自动纠正状态计数（correcting/resolved/exhausted）。",
+		}, []string{"status"}),
+		AgentToolReplays: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "agent_tool_replays_total",
+			Help: "Agent 工具调用重放/冲突/中断计数。",
+		}, []string{"result"}),
+		AgentWaitings: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "agent_waitings_total",
+			Help: "Agent 审批与表单等待创建/决定/过期/让位计数（不含高基数标签）。",
+		}, []string{"kind", "result"}),
+		AgentApprovalDecisions: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "agent_approval_decisions_total",
+			Help: "Agent 审批决定计数（按自动/人工与决定类型）。",
+		}, []string{"actor", "decision"}),
+		AgentRecoveryConflicts: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "agent_recovery_conflicts_total",
+			Help: "Agent 恢复冲突/历史不明确状态诊断计数。",
+		}, []string{"reason"}),
 	}
 	registry.MustRegister(
 		metrics.HTTPRequestsTotal,
 		metrics.HTTPRequestDuration,
 		metrics.HTTPInflight,
+		metrics.HTTPRateLimitedTotal,
+		metrics.PaymentAnomaliesOpen,
+		metrics.BillingOrdersUncertain,
+		metrics.WSActiveConnections,
+		metrics.AgentRunnerUp,
+		metrics.StorageCapacityExceeded,
 		metrics.WorkersActive,
 		metrics.WorkerTasksTotal,
 		metrics.WorkerTaskDuration,
@@ -133,11 +290,35 @@ func NewMetrics() *Metrics {
 		metrics.PluginReloads,
 		metrics.ReadinessCheckFailures,
 		metrics.DBPingFailures,
+		metrics.GoroutinePanics,
 		metrics.TaskCreateResults,
 		metrics.BillingReviewActions,
 		metrics.TaskCleanupResults,
 		metrics.WorkerPendingItems,
+		metrics.AgentRuns,
+		metrics.AgentRunsActive,
+		metrics.AgentRunTransitions,
+		metrics.AgentToolCalls,
+		metrics.AgentNodeStarts,
+		metrics.AgentRecoveryRuns,
+		metrics.AgentCleanup,
+		metrics.AgentLeaseTakeovers,
+		metrics.AgentBridgeRequests,
+		metrics.AgentSSEConnections,
+		metrics.AgentBudgetRejections,
+		metrics.AgentToolPolicyReadFailures,
+		metrics.AgentToolPolicyRejections,
+		metrics.AgentToolPolicyConflicts,
+		metrics.AgentMemoryActions,
+		metrics.AgentToolOutcomes,
+		metrics.AgentToolErrorClasses,
+		metrics.AgentToolCorrections,
+		metrics.AgentToolReplays,
+		metrics.AgentWaitings,
+		metrics.AgentApprovalDecisions,
+		metrics.AgentRecoveryConflicts,
 	)
+	defaultMetrics.Store(metrics)
 	return metrics
 }
 
@@ -171,6 +352,58 @@ func (m *Metrics) SetWorkerPendingItems(queue string, n int) {
 		return
 	}
 	m.WorkerPendingItems.WithLabelValues(queue).Set(float64(n))
+}
+
+// IncGoroutinePanic 记录后台协程 panic 次数（component 经白名单归一，防止高基数）；metrics 为空时忽略。
+func (m *Metrics) IncGoroutinePanic(component string) {
+	if m == nil || m.GoroutinePanics == nil {
+		return
+	}
+	m.GoroutinePanics.WithLabelValues(normalizePanicComponent(component)).Inc()
+}
+
+// IncHTTPRateLimited 记录一次 HTTP 429 限流拒绝；metrics 为空时忽略。
+func (m *Metrics) IncHTTPRateLimited(rule string) {
+	if m == nil || m.HTTPRateLimitedTotal == nil {
+		return
+	}
+	rule = strings.TrimSpace(rule)
+	if rule == "" {
+		rule = "unknown"
+	}
+	m.HTTPRateLimitedTotal.WithLabelValues(rule).Inc()
+}
+
+// SetAgentRunnerUp 更新独立 Agent Runner 的后台探活状态指标（1/0）。
+func (m *Metrics) SetAgentRunnerUp(up bool) {
+	if m == nil || m.AgentRunnerUp == nil {
+		return
+	}
+	if up {
+		m.AgentRunnerUp.Set(1)
+		return
+	}
+	m.AgentRunnerUp.Set(0)
+}
+
+// SetStorageCapacityExceeded 更新对象存储容量超限告警状态指标（1/0）。
+func (m *Metrics) SetStorageCapacityExceeded(exceeded bool) {
+	if m == nil || m.StorageCapacityExceeded == nil {
+		return
+	}
+	if exceeded {
+		m.StorageCapacityExceeded.Set(1)
+		return
+	}
+	m.StorageCapacityExceeded.Set(0)
+}
+
+// ObserveWSConnectionDelta 增减当前活跃 WebSocket 连接数指标；metrics 为空时忽略。
+func (m *Metrics) ObserveWSConnectionDelta(delta int) {
+	if m == nil || m.WSActiveConnections == nil || delta == 0 {
+		return
+	}
+	m.WSActiveConnections.Add(float64(delta))
 }
 
 // SampleValue 读取指定指标的样本值（counter/gauge），供测试与诊断断言真实采集结果。

@@ -3,14 +3,18 @@ package config
 import (
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/caarlos0/env/v11"
 	"github.com/joho/godotenv"
@@ -27,19 +31,27 @@ type Config struct {
 	// AdminPassword 不再提供公开已知默认值；生产必须显式提供不少于 12 位且非 mfncanvas 的强密码。
 	AdminPassword string `env:"ADMIN_PASSWORD"`
 	// AdminPhone 不再默认真实手机号；按需显式配置，允许为空（管理员仅用账号密码登录）。
-	AdminPhone         string `env:"ADMIN_PHONE"`
-	JWTSecret          string `env:"JWT_SECRET"`
-	AccessTokenMinutes int    `env:"ACCESS_TOKEN_MINUTES" envDefault:"120"`
-	RefreshTokenDays   int    `env:"REFRESH_TOKEN_DAYS" envDefault:"30"`
-	DataEncryptKey     string `env:"DATA_ENCRYPT_KEY"`
-	StorageDriver      string `env:"STORAGE_DRIVER" envDefault:"postgres"`
-	DatabaseDSN        string `env:"DATABASE_DSN"`
-	RedisAddr          string `env:"REDIS_ADDR" envDefault:"127.0.0.1:6379"`
-	RedisPassword      string `env:"REDIS_PASSWORD"`
-	RedisDB            int    `env:"REDIS_DB" envDefault:"0"`
-	RedisPrefix        string `env:"REDIS_PREFIX" envDefault:"mfncanvas"`
+	AdminPhone           string        `env:"ADMIN_PHONE"`
+	JWTSecret            string        `env:"JWT_SECRET"`
+	AccessTokenMinutes   int           `env:"ACCESS_TOKEN_MINUTES" envDefault:"120"`
+	RefreshTokenDays     int           `env:"REFRESH_TOKEN_DAYS" envDefault:"30"`
+	DataEncryptKey       string        `env:"DATA_ENCRYPT_KEY"`
+	StorageDriver        string        `env:"STORAGE_DRIVER" envDefault:"postgres"`
+	DatabaseDSN          string        `env:"DATABASE_DSN"`
+	DBMaxOpenConns       int           `env:"DB_MAX_OPEN_CONNS" envDefault:"50"`
+	DBMaxIdleConns       int           `env:"DB_MAX_IDLE_CONNS" envDefault:"20"`
+	DBConnMaxLifetime    time.Duration `env:"DB_CONN_MAX_LIFETIME" envDefault:"30m"`
+	DBConnMaxIdleTime    time.Duration `env:"DB_CONN_MAX_IDLE_TIME" envDefault:"10m"`
+	DBStatementTimeoutMS int           `env:"DB_STATEMENT_TIMEOUT_MS" envDefault:"15000"`
+	DBLockTimeoutMS      int           `env:"DB_LOCK_TIMEOUT_MS" envDefault:"5000"`
+	DBIdleInTxTimeoutMS  int           `env:"DB_IDLE_IN_TX_TIMEOUT_MS" envDefault:"30000"`
+	RedisAddr            string        `env:"REDIS_ADDR" envDefault:"127.0.0.1:6379"`
+	RedisPassword        string        `env:"REDIS_PASSWORD"`
+	RedisDB              int           `env:"REDIS_DB" envDefault:"0"`
+	RedisPrefix          string        `env:"REDIS_PREFIX" envDefault:"mfncanvas"`
+	RedisTLS             bool          `env:"REDIS_TLS" envDefault:"false"`
 
-	// DataDir 是 SQLite 默认库、上传分片、临时文件与本地对象存储的统一根目录。
+	// DataDir 是上传分片、临时文件、插件运行时与本地对象存储的统一根目录。
 	DataDir string `env:"DATA_DIR" envDefault:"data"`
 	// TrustedProxies 为逗号分隔的 IP/CIDR；为空时完全不信任转发头。
 	TrustedProxies string `env:"TRUSTED_PROXIES"`
@@ -54,10 +66,10 @@ type Config struct {
 	// EnableProviderPlugins 控制 provider 插件 enrichment 是否启用。
 	EnableProviderPlugins bool `env:"ENABLE_PROVIDER_PLUGINS"`
 
-	// 观测性与优雅关停配置；默认值保证不额外配置也能以 JSON 日志与 10 秒关停超时运行。
+	// 观测性与优雅关停配置；默认值保证不额外配置也能以 JSON 日志与 35 秒关停预算运行（匹配容器 stop_grace_period: 45s）。
 	LogLevel               string `env:"LOG_LEVEL" envDefault:"info"`
 	LogFormat              string `env:"LOG_FORMAT" envDefault:"json"`
-	ShutdownTimeoutSeconds int    `env:"SHUTDOWN_TIMEOUT_SECONDS" envDefault:"10"`
+	ShutdownTimeoutSeconds int    `env:"SHUTDOWN_TIMEOUT_SECONDS" envDefault:"35"`
 	MetricsToken           string `env:"METRICS_TOKEN"`
 
 	// 运行期路径配置全部集中在配置层，业务模块禁止直接读取环境变量。
@@ -66,7 +78,30 @@ type Config struct {
 	PaymentPluginPackagesDir string `env:"PAYMENT_PLUGIN_PACKAGES_DIR"`
 	CanvasOfficialPluginDir  string `env:"CANVAS_OFFICIAL_PLUGIN_DIR"`
 	CanvasVideoFFmpegPath    string `env:"CANVAS_VIDEO_FFMPEG_PATH"`
+	FFmpegPath               string `env:"FFMPEG_PATH"`
+	FFprobePath              string `env:"FFPROBE_PATH"`
 	GinMode                  string `env:"GIN_MODE"`
+
+	// Agent 运行时与多实例租约配置（均由 bootstrap 注入 runtime/application）。
+	// 生产环境必须配置 AGENT_RUNNER_URL / AGENT_RUNNER_TOKEN / AGENT_BRIDGE_HOST 对接独立 agent-runner 容器；
+	// 本地开发未配置 AGENT_RUNNER_URL 时回退本机内嵌 Node 子进程。
+	AgentRunnerURL               string `env:"AGENT_RUNNER_URL"`
+	AgentRunnerToken             string `env:"AGENT_RUNNER_TOKEN"`
+	AgentBridgeHost              string `env:"AGENT_BRIDGE_HOST"`
+	AgentBridgeListenAddr        string `env:"AGENT_BRIDGE_LISTEN_ADDR"`
+	AgentMaxProcesses            int    `env:"AGENT_MAX_PROCESSES" envDefault:"8"`
+	AgentQueueTimeoutSeconds     int    `env:"AGENT_QUEUE_TIMEOUT_SECONDS" envDefault:"60"`
+	AgentNodeMemoryMB            int    `env:"AGENT_NODE_MEMORY_MB" envDefault:"512"`
+	AgentRuntimeDir              string `env:"AGENT_RUNTIME_DIR"`
+	AgentNodeBin                 string `env:"AGENT_NODE_BIN" envDefault:"node"`
+	AgentRunTempDir              string `env:"AGENT_RUN_TEMP_DIR"`
+	AgentInstanceID              string `env:"AGENT_INSTANCE_ID"`
+	AgentLeaseTTLSeconds         int    `env:"AGENT_LEASE_TTL_SECONDS" envDefault:"30"`
+	AgentLeaseHeartbeatSeconds   int    `env:"AGENT_LEASE_HEARTBEAT_SECONDS" envDefault:"10"`
+	AgentRecoveryIntervalSeconds int    `env:"AGENT_RECOVERY_INTERVAL_SECONDS" envDefault:"15"`
+	AgentCleanupIntervalSeconds  int    `env:"AGENT_CLEANUP_INTERVAL_SECONDS" envDefault:"3600"`
+	AgentRunRetentionDays        int    `env:"AGENT_RUN_RETENTION_DAYS" envDefault:"30"`
+	AgentRunTimeoutSeconds       int    `env:"AGENT_RUN_TIMEOUT_SECONDS" envDefault:"1800"`
 }
 
 // archtest:immutable Cfg 是进程启动时 Load 写入、运行期只读的配置哨兵；业务模块只读访问，禁止在运行期改写。
@@ -96,9 +131,9 @@ func normalize(cfg *Config) error {
 		cfg.StorageDriver = "postgres"
 	}
 	switch cfg.StorageDriver {
-	case "postgres", "sqlite":
+	case "postgres":
 	default:
-		problems = append(problems, "STORAGE_DRIVER 仅支持 postgres/sqlite")
+		problems = append(problems, "STORAGE_DRIVER 仅支持 postgres")
 	}
 	cfg.DataDir = strings.TrimSpace(cfg.DataDir)
 	if cfg.DataDir == "" {
@@ -125,6 +160,48 @@ func normalize(cfg *Config) error {
 			cfg.DatabaseDSN = devDefaultDatabaseDSN
 			slog.Warn("DATABASE_DSN 未配置，使用本地开发默认连接串", "module", "config")
 		}
+	}
+	// 数据库连接池与 PostgreSQL 会话级超时默认回退及合法性校验。
+	if cfg.DBMaxOpenConns < 0 {
+		problems = append(problems, "DB_MAX_OPEN_CONNS 不能小于 0")
+	} else if cfg.DBMaxOpenConns == 0 {
+		cfg.DBMaxOpenConns = 50
+	}
+	if cfg.DBMaxIdleConns < 0 {
+		problems = append(problems, "DB_MAX_IDLE_CONNS 不能小于 0")
+	} else if cfg.DBMaxIdleConns == 0 {
+		cfg.DBMaxIdleConns = 20
+	}
+	if cfg.DBMaxOpenConns > 0 && cfg.DBMaxIdleConns > cfg.DBMaxOpenConns {
+		problems = append(problems, "DB_MAX_IDLE_CONNS 不能大于 DB_MAX_OPEN_CONNS")
+	}
+	if cfg.DBConnMaxLifetime < 0 {
+		problems = append(problems, "DB_CONN_MAX_LIFETIME 不能为负数")
+	} else if cfg.DBConnMaxLifetime == 0 {
+		cfg.DBConnMaxLifetime = 30 * time.Minute
+	}
+	if cfg.DBConnMaxIdleTime < 0 {
+		problems = append(problems, "DB_CONN_MAX_IDLE_TIME 不能为负数")
+	} else if cfg.DBConnMaxIdleTime == 0 {
+		cfg.DBConnMaxIdleTime = 10 * time.Minute
+	}
+	if cfg.DBConnMaxLifetime > 0 && cfg.DBConnMaxIdleTime > cfg.DBConnMaxLifetime {
+		problems = append(problems, "DB_CONN_MAX_IDLE_TIME 不能大于 DB_CONN_MAX_LIFETIME")
+	}
+	if cfg.DBStatementTimeoutMS < 0 {
+		problems = append(problems, "DB_STATEMENT_TIMEOUT_MS 不能为负数")
+	} else if cfg.DBStatementTimeoutMS == 0 {
+		cfg.DBStatementTimeoutMS = 15000
+	}
+	if cfg.DBLockTimeoutMS < 0 {
+		problems = append(problems, "DB_LOCK_TIMEOUT_MS 不能为负数")
+	} else if cfg.DBLockTimeoutMS == 0 {
+		cfg.DBLockTimeoutMS = 5000
+	}
+	if cfg.DBIdleInTxTimeoutMS < 0 {
+		problems = append(problems, "DB_IDLE_IN_TX_TIMEOUT_MS 不能为负数")
+	} else if cfg.DBIdleInTxTimeoutMS == 0 {
+		cfg.DBIdleInTxTimeoutMS = 30000
 	}
 	cfg.MetricsToken = strings.TrimSpace(cfg.MetricsToken)
 	if isProduction() {
@@ -184,7 +261,110 @@ func normalize(cfg *Config) error {
 		cfg.RedisPrefix = "mfncanvas"
 	}
 	if cfg.ShutdownTimeoutSeconds <= 0 {
-		cfg.ShutdownTimeoutSeconds = 10
+		cfg.ShutdownTimeoutSeconds = 35
+	}
+	if cfg.AgentMaxProcesses <= 0 {
+		cfg.AgentMaxProcesses = 8
+	}
+	if cfg.AgentMaxProcesses > 64 {
+		cfg.AgentMaxProcesses = 64
+	}
+	if cfg.AgentQueueTimeoutSeconds <= 0 {
+		cfg.AgentQueueTimeoutSeconds = 60
+	}
+	if cfg.AgentQueueTimeoutSeconds > 3600 {
+		cfg.AgentQueueTimeoutSeconds = 3600
+	}
+	if cfg.AgentNodeMemoryMB <= 0 {
+		cfg.AgentNodeMemoryMB = 512
+	}
+	if cfg.AgentNodeMemoryMB < 64 {
+		cfg.AgentNodeMemoryMB = 64
+	}
+	if cfg.AgentNodeMemoryMB > 4096 {
+		cfg.AgentNodeMemoryMB = 4096
+	}
+	if cfg.AgentLeaseTTLSeconds <= 0 {
+		cfg.AgentLeaseTTLSeconds = 30
+	}
+	if cfg.AgentLeaseTTLSeconds < 5 {
+		cfg.AgentLeaseTTLSeconds = 5
+	}
+	if cfg.AgentLeaseHeartbeatSeconds <= 0 || cfg.AgentLeaseHeartbeatSeconds >= cfg.AgentLeaseTTLSeconds {
+		cfg.AgentLeaseHeartbeatSeconds = cfg.AgentLeaseTTLSeconds / 3
+		if cfg.AgentLeaseHeartbeatSeconds <= 0 {
+			cfg.AgentLeaseHeartbeatSeconds = 1
+		}
+	}
+	if cfg.AgentRecoveryIntervalSeconds <= 0 {
+		cfg.AgentRecoveryIntervalSeconds = 15
+	}
+	if cfg.AgentCleanupIntervalSeconds <= 0 {
+		cfg.AgentCleanupIntervalSeconds = 3600
+	}
+	if cfg.AgentRunRetentionDays <= 0 {
+		cfg.AgentRunRetentionDays = 30
+	}
+	if cfg.AgentRunTimeoutSeconds <= 0 {
+		cfg.AgentRunTimeoutSeconds = 1800
+	}
+	cfg.AgentNodeBin = strings.TrimSpace(cfg.AgentNodeBin)
+	if cfg.AgentNodeBin == "" {
+		cfg.AgentNodeBin = "node"
+	}
+	cfg.AgentRuntimeDir = strings.TrimSpace(cfg.AgentRuntimeDir)
+	cfg.AgentRunnerURL = strings.TrimRight(strings.TrimSpace(cfg.AgentRunnerURL), "/")
+	cfg.AgentRunnerToken = strings.TrimSpace(cfg.AgentRunnerToken)
+	cfg.AgentBridgeHost = strings.TrimSpace(cfg.AgentBridgeHost)
+	cfg.AgentBridgeListenAddr = strings.TrimSpace(cfg.AgentBridgeListenAddr)
+	if cfg.AgentBridgeHost != "" {
+		if err := validateBridgeHost(cfg.AgentBridgeHost); err != nil {
+			problems = append(problems, "AGENT_BRIDGE_HOST "+err.Error())
+		}
+	}
+	if cfg.AgentBridgeListenAddr != "" {
+		if err := validateBridgeListenAddr(cfg.AgentBridgeListenAddr); err != nil {
+			problems = append(problems, "AGENT_BRIDGE_LISTEN_ADDR "+err.Error())
+		}
+	}
+	if cfg.AgentRunnerURL != "" {
+		if err := validateBaseURL(cfg.AgentRunnerURL); err != nil {
+			problems = append(problems, "AGENT_RUNNER_URL "+err.Error())
+		}
+		if len(cfg.AgentRunnerToken) < 32 {
+			problems = append(problems, "AGENT_RUNNER_TOKEN 长度必须不少于 32 个字符")
+		}
+		if cfg.AgentBridgeHost == "" {
+			if production {
+				problems = append(problems, "AGENT_BRIDGE_HOST 生产环境必填")
+			} else {
+				cfg.AgentBridgeHost = "127.0.0.1"
+			}
+		}
+		if cfg.AgentBridgeListenAddr == "" {
+			if production {
+				problems = append(problems, "AGENT_BRIDGE_LISTEN_ADDR 生产环境必填且禁止使用随机端口 :0")
+			} else if cfg.AgentBridgeHost == "127.0.0.1" || cfg.AgentBridgeHost == "localhost" || cfg.AgentBridgeHost == "::1" {
+				cfg.AgentBridgeListenAddr = "127.0.0.1:0"
+			} else {
+				cfg.AgentBridgeListenAddr = "0.0.0.0:0"
+			}
+		} else if production && isZeroPortListenAddr(cfg.AgentBridgeListenAddr) {
+			problems = append(problems, "AGENT_BRIDGE_LISTEN_ADDR 生产环境禁止使用随机端口 :0")
+		}
+	} else if production {
+		problems = append(problems, "AGENT_RUNNER_URL 生产环境必填")
+		if len(cfg.AgentRunnerToken) < 32 {
+			problems = append(problems, "AGENT_RUNNER_TOKEN 生产环境必填且长度不少于 32 个字符")
+		}
+		if cfg.AgentBridgeHost == "" {
+			problems = append(problems, "AGENT_BRIDGE_HOST 生产环境必填")
+		}
+		if cfg.AgentBridgeListenAddr == "" {
+			problems = append(problems, "AGENT_BRIDGE_LISTEN_ADDR 生产环境必填且禁止使用随机端口 :0")
+		} else if isZeroPortListenAddr(cfg.AgentBridgeListenAddr) {
+			problems = append(problems, "AGENT_BRIDGE_LISTEN_ADDR 生产环境禁止使用随机端口 :0")
+		}
 	}
 	switch strings.ToLower(strings.TrimSpace(cfg.LogLevel)) {
 	case "", "debug", "info", "warn", "error":
@@ -224,29 +404,28 @@ func normalize(cfg *Config) error {
 		}
 		cfg.TrustedProxies = strings.Join(cleaned, ",")
 	}
-	// SQLite 相对路径从 DATA_DIR 派生，禁止再写死 data/upload-chunks 等相对路径。
-	if cfg.StorageDriver == "sqlite" {
-		dsn := strings.TrimSpace(cfg.DatabaseDSN)
-		if dsn == "" || strings.HasPrefix(dsn, "file:") || strings.HasPrefix(dsn, ":memory:") {
-			// 保持 memory/file 形式原样，由 database.Open 处理。
-		} else {
-			pathPart, suffix := dsn, ""
-			if index := strings.Index(dsn, "?"); index >= 0 {
-				pathPart = dsn[:index]
-				suffix = dsn[index:]
-			}
-			slash := filepath.ToSlash(pathPart)
-			if !filepath.IsAbs(pathPart) && (slash == "data" || strings.HasPrefix(slash, "data/")) {
-				relative := strings.TrimPrefix(strings.TrimPrefix(slash, "data"), "/")
-				normalized := cfg.DataDir
-				if relative != "" {
-					normalized = filepath.Join(cfg.DataDir, filepath.FromSlash(relative))
-				}
-				cfg.DatabaseDSN = normalized + suffix
-			}
+	// 打包/容器内的 FFmpeg/FFprobe 必须使用绝对且可执行的路径；配置错误在启动时直接拒绝，避免运行时才发现无法取帧或探测。
+	cfg.CanvasVideoFFmpegPath = strings.TrimSpace(cfg.CanvasVideoFFmpegPath)
+	cfg.FFmpegPath = strings.TrimSpace(cfg.FFmpegPath)
+	cfg.FFprobePath = strings.TrimSpace(cfg.FFprobePath)
+	for _, item := range []struct {
+		envName string
+		value   string
+		label   string
+	}{
+		{envName: "CANVAS_VIDEO_FFMPEG_PATH", value: cfg.CanvasVideoFFmpegPath, label: "FFmpeg"},
+		{envName: "FFMPEG_PATH", value: cfg.FFmpegPath, label: "FFmpeg"},
+		{envName: "FFPROBE_PATH", value: cfg.FFprobePath, label: "FFprobe"},
+	} {
+		if item.value == "" {
+			continue
+		}
+		if !filepath.IsAbs(item.value) {
+			problems = append(problems, item.envName+" 必须是绝对路径")
+		} else if info, err := os.Stat(item.value); err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
+			problems = append(problems, item.envName+" 指向的 "+item.label+" 不存在或不可执行")
 		}
 	}
-	normalizeDockerSQLiteDSN("/app/data", cfg)
 	if len(problems) > 0 {
 		return fmt.Errorf("配置校验失败: %s", strings.Join(problems, "; "))
 	}
@@ -292,6 +471,67 @@ func validateBaseURL(raw string) error {
 	return nil
 }
 
+// validateBridgeHost 校验 AGENT_BRIDGE_HOST 必须是纯主机名或纯 IP（不含 scheme、端口、路径、凭据或空白），
+// 避免运行期 net.JoinHostPort 拼出非法 Bridge 回调 URL。
+func validateBridgeHost(raw string) error {
+	if raw == "" {
+		return errors.New("不能为空")
+	}
+	if strings.ContainsAny(raw, " \t\r\n/?#@") || strings.Contains(raw, "://") {
+		return errors.New("必须是纯主机名或 IP，不能包含协议、路径或空白")
+	}
+	host := raw
+	if strings.ContainsAny(host, "[]") {
+		return errors.New("必须是纯主机名或纯 IP（IPv6 无需方括号）")
+	}
+	if _, err := netip.ParseAddr(host); err == nil {
+		return nil
+	}
+	if strings.Contains(host, ":") {
+		return errors.New("不能包含端口号，请通过 AGENT_BRIDGE_LISTEN_ADDR 指定端口")
+	}
+	joined := net.JoinHostPort(host, "8080")
+	parsed, err := url.Parse("http://" + joined)
+	if err != nil || parsed.Hostname() != host {
+		return errors.New("主机名格式无效")
+	}
+	return nil
+}
+
+// validateBridgeListenAddr 校验 AGENT_BRIDGE_LISTEN_ADDR 必须为合法 host:port（host 可省略，端口须在 0..65535）。
+func validateBridgeListenAddr(raw string) error {
+	if strings.ContainsAny(raw, " \t\r\n/?#@") || strings.Contains(raw, "://") {
+		return errors.New("必须是合法的 host:port 地址，不能包含协议、路径或空白")
+	}
+	host, portText, err := net.SplitHostPort(raw)
+	if err != nil {
+		return errors.New("必须是合法的 host:port 地址")
+	}
+	if portText == "" {
+		return errors.New("端口号不能为空")
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil || port < 0 || port > 65535 {
+		return errors.New("端口号必须在 0 到 65535 之间")
+	}
+	if host != "" {
+		if err := validateBridgeHost(host); err != nil {
+			return fmt.Errorf("监听主机无效: %w", err)
+		}
+	}
+	return nil
+}
+
+// isZeroPortListenAddr 判断合法的 host:port 监听地址是否使用了随机端口 0（例如 :0、0.0.0.0:0、[::]:0）。
+func isZeroPortListenAddr(raw string) bool {
+	_, portText, err := net.SplitHostPort(raw)
+	if err != nil {
+		return false
+	}
+	port, err := strconv.Atoi(portText)
+	return err == nil && port == 0
+}
+
 func IsProduction() bool {
 	return isProduction()
 }
@@ -303,33 +543,6 @@ func isProduction() bool {
 		}
 	}
 	return strings.EqualFold(strings.TrimSpace(os.Getenv("RENDER")), "true")
-}
-
-func normalizeDockerSQLiteDSN(appDataDir string, cfg *Config) {
-	driver := strings.ToLower(strings.TrimSpace(cfg.StorageDriver))
-	if driver != "" && driver != "sqlite" {
-		return
-	}
-	dsn := strings.TrimSpace(cfg.DatabaseDSN)
-	if dsn == "" || dsn == ":memory:" || strings.HasPrefix(dsn, "file:") {
-		return
-	}
-	pathPart, suffix := dsn, ""
-	if index := strings.Index(dsn, "?"); index >= 0 {
-		pathPart = dsn[:index]
-		suffix = dsn[index:]
-	}
-	if filepath.IsAbs(pathPart) {
-		return
-	}
-	slashPath := filepath.ToSlash(pathPart)
-	if slashPath != "data" && !strings.HasPrefix(slashPath, "data/") {
-		return
-	}
-	if _, err := os.Stat(appDataDir); err != nil {
-		return
-	}
-	cfg.DatabaseDSN = filepath.Join(filepath.Dir(appDataDir), filepath.FromSlash(slashPath)) + suffix
 }
 
 // DataPath 返回数据根目录下的绝对/相对路径；所有运行时落盘目录统一从 DATA_DIR 派生，
@@ -354,6 +567,41 @@ func TrustedProxyList() []string {
 		}
 	}
 	return result
+}
+
+// archtest:immutable processFallbackInstanceID 是进程启动期生成的一次性稳定回退实例标识，运行期只读。
+var processFallbackInstanceID = generateProcessInstanceID()
+
+const maxInstanceIDBytes = 128
+
+func generateProcessInstanceID() string {
+	var buf [8]byte
+	if _, err := rand.Read(buf[:]); err == nil {
+		return "inst-" + hex.EncodeToString(buf[:])
+	}
+	return fmt.Sprintf("inst-pid-%d", os.Getpid())
+}
+
+func clipInstanceID(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if len(raw) <= maxInstanceIDBytes {
+		return raw
+	}
+	return raw[:maxInstanceIDBytes]
+}
+
+// InstanceID 返回当前进程在多实例集群中的稳定节点标识：
+// 优先使用显式配置的 AGENT_INSTANCE_ID，其次回退 os.Hostname()，最终回退进程启动期一次性稳定 ID。
+func InstanceID() string {
+	if id := strings.TrimSpace(Cfg.AgentInstanceID); id != "" {
+		return clipInstanceID(id)
+	}
+	if host, err := os.Hostname(); err == nil {
+		if id := strings.TrimSpace(host); id != "" {
+			return clipInstanceID(id)
+		}
+	}
+	return processFallbackInstanceID
 }
 
 func randomSecretValue() (string, error) {

@@ -14,27 +14,39 @@ type SignedURLOptions struct {
 	CacheControl       string
 }
 
+// MultipartPart 表示已上传到对象存储的单个分片序号与 ETag，用于 CompleteMultipartUpload 合并。
+type MultipartPart struct {
+	PartNumber int    `json:"partNumber"`
+	ETag       string `json:"etag"`
+}
+
 // Driver 是对象存储多实现的统一读写契约。
-// 每个厂商只实现对象读写、删除、容量统计与源站签名；上层不感知具体 SDK。
+// 每个厂商只实现对象读写、元信息探测、删除、容量统计、源站签名与无状态分片上传；上层不感知具体 SDK。
 type Driver interface {
 	Put(ctx context.Context, objectKey, mimeType string, size int64, body io.Reader) (string, error)
 	Get(ctx context.Context, objectKey, rangeHeader string) (*ObjectStream, error)
+	Head(ctx context.Context, objectKey, rangeHeader string) (*ObjectStream, error)
 	Delete(ctx context.Context, objectKey string) error
 	Measure(ctx context.Context) (int64, error)
 	SignURL(ctx context.Context, objectKey string, options SignedURLOptions) (string, error)
+	CreateMultipartUpload(ctx context.Context, objectKey, mimeType string) (string, error)
+	UploadPart(ctx context.Context, objectKey, uploadID string, partNumber int, size int64, body io.Reader) (string, error)
+	CompleteMultipartUpload(ctx context.Context, objectKey, uploadID string, parts []MultipartPart) (string, error)
+	AbortMultipartUpload(ctx context.Context, objectKey, uploadID string) error
 }
 
 // driverFor 是厂商实现选择入口；不做 provider 名称回退，未知值在 NormalizeSettings 已归一为 S3。
+// 七牛云 Kodo 全链路统一走 AWS SDK v2 S3 兼容驱动。
 func driverFor(setting Settings) (Driver, error) {
 	switch setting.Provider {
 	case ProviderTencent:
 		return cosDriver{setting: setting}, nil
-	case ProviderQiniu:
-		return qiniuDriver{setting: setting}, nil
 	case ProviderAliyun:
 		return ossDriver{setting: setting}, nil
 	case ProviderVolcengine:
 		return tosDriver{setting: setting}, nil
+	case ProviderQiniu:
+		return s3Driver{setting: setting}, nil
 	default:
 		return s3Driver{setting: setting}, nil
 	}
@@ -47,6 +59,9 @@ func (d s3Driver) Put(ctx context.Context, objectKey, mimeType string, size int6
 }
 func (d s3Driver) Get(ctx context.Context, objectKey, rangeHeader string) (*ObjectStream, error) {
 	return getS3ObjectRange(ctx, d.setting, objectKey, rangeHeader)
+}
+func (d s3Driver) Head(ctx context.Context, objectKey, rangeHeader string) (*ObjectStream, error) {
+	return headS3Object(ctx, d.setting, objectKey, rangeHeader)
 }
 func (d s3Driver) Delete(ctx context.Context, objectKey string) error {
 	return deleteS3Object(ctx, d.setting, objectKey)
@@ -66,6 +81,9 @@ func (d ossDriver) Put(ctx context.Context, objectKey, mimeType string, size int
 func (d ossDriver) Get(ctx context.Context, objectKey, rangeHeader string) (*ObjectStream, error) {
 	return getAliyunOSSObjectRange(ctx, d.setting, objectKey, rangeHeader)
 }
+func (d ossDriver) Head(ctx context.Context, objectKey, rangeHeader string) (*ObjectStream, error) {
+	return headAliyunOSSObject(ctx, d.setting, objectKey, rangeHeader)
+}
 func (d ossDriver) Delete(ctx context.Context, objectKey string) error {
 	return deleteAliyunOSSObject(ctx, d.setting, objectKey)
 }
@@ -84,6 +102,9 @@ func (d cosDriver) Put(ctx context.Context, objectKey, mimeType string, size int
 func (d cosDriver) Get(ctx context.Context, objectKey, rangeHeader string) (*ObjectStream, error) {
 	return getCOSObjectRange(ctx, d.setting, objectKey, rangeHeader)
 }
+func (d cosDriver) Head(ctx context.Context, objectKey, rangeHeader string) (*ObjectStream, error) {
+	return headCOSObject(ctx, d.setting, objectKey, rangeHeader)
+}
 func (d cosDriver) Delete(ctx context.Context, objectKey string) error {
 	return deleteTencentCOSObject(ctx, d.setting, objectKey)
 }
@@ -92,24 +113,6 @@ func (d cosDriver) Measure(ctx context.Context) (int64, error) {
 }
 func (d cosDriver) SignURL(ctx context.Context, objectKey string, options SignedURLOptions) (string, error) {
 	return signedCOSObjectURL(ctx, d.setting, objectKey, options.signing())
-}
-
-type qiniuDriver struct{ setting Settings }
-
-func (d qiniuDriver) Put(ctx context.Context, objectKey, mimeType string, size int64, body io.Reader) (string, error) {
-	return putQiniuObject(ctx, d.setting, objectKey, mimeType, size, body)
-}
-func (d qiniuDriver) Get(ctx context.Context, objectKey, rangeHeader string) (*ObjectStream, error) {
-	return getQiniuObjectRange(ctx, d.setting, objectKey, rangeHeader)
-}
-func (d qiniuDriver) Delete(ctx context.Context, objectKey string) error {
-	return deleteQiniuObject(ctx, d.setting, objectKey)
-}
-func (d qiniuDriver) Measure(ctx context.Context) (int64, error) {
-	return measureQiniuBucket(ctx, d.setting)
-}
-func (d qiniuDriver) SignURL(ctx context.Context, objectKey string, options SignedURLOptions) (string, error) {
-	return signedQiniuS3ObjectURL(ctx, d.setting, objectKey, options.signing())
 }
 
 func (o SignedURLOptions) signing() objectURLSigning {

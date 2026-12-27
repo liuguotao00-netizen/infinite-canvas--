@@ -26,6 +26,7 @@ const (
 	DomainPaymentPluginConfig        = "payment-plugin-config"
 	DomainPaymentNotificationPayload = "payment-notify-payload"
 	DomainAuthSmsPhone               = "auth-sms-phone"
+	DomainAuthSmsSecret              = "auth-sms-secret"
 	DomainCanvasShareToken           = "canvas-share-token"
 	DomainGenerationMediaRecovery    = "generation-media-recovery"
 	DomainBillingRedeemCodes         = "billing-redeem-codes"

@@ -53,3 +53,15 @@ func ClampInt64(value, min, max, fallback int64) int64 {
 func ClampInt(value, min, max, fallback int) int {
 	return int(ClampInt64(int64(value), int64(min), int64(max), int64(fallback)))
 }
+
+// TruncateRunes 按 Unicode 字符数截断字符串；limit <= 0 时返回原字符串。
+func TruncateRunes(value string, limit int) string {
+	if limit <= 0 {
+		return value
+	}
+	runes := []rune(value)
+	if len(runes) <= limit {
+		return value
+	}
+	return string(runes[:limit])
+}
