@@ -7,7 +7,6 @@ import (
 	"crypto/cipher"
 	"crypto/rand"
 	"crypto/sha1"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -19,6 +18,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	paymentsdk "mfncanvas/payment-sdk"
 )
 
 const wechatCheckoutTTL = 2 * time.Hour
@@ -187,9 +188,13 @@ func (p *WeChatProvider) DownloadTradeBill(ctx context.Context, config Config, b
 	if err != nil {
 		return nil, err
 	}
+	authHeader, err := p.authorization(config, http.MethodGet, target.RequestURI(), nil)
+	if err != nil {
+		return nil, err
+	}
 	request.Header.Set("Accept", "application/octet-stream")
 	request.Header.Set("Wechatpay-Serial", config["wechatPayPublicKeyId"])
-	request.Header.Set("Authorization", p.authorization(config, http.MethodGet, target.RequestURI(), nil))
+	request.Header.Set("Authorization", authHeader)
 	response, err := clientWithTrustedRedirects(p.client, p.baseURL, "api.mch.weixin.qq.com", "api2.mch.weixin.qq.com").Do(request)
 	if err != nil {
 		return nil, &ProviderError{Code: "wechat_bill_download_error", Message: "下载微信交易账单失败", Temporary: true, Cause: err}
@@ -202,7 +207,7 @@ func (p *WeChatProvider) DownloadTradeBill(ctx context.Context, config Config, b
 		return nil, err
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return nil, &ProviderError{Code: "wechat_bill_http_error", Message: "微信交易账单下载失败", Temporary: response.StatusCode >= 500}
+		return nil, &ProviderError{Code: "wechat_bill_http_error", Message: "微信交易账单下载失败", Temporary: paymentsdk.IsTemporaryHTTPStatus(response.StatusCode)}
 	}
 	raw, err := io.ReadAll(io.LimitReader(response.Body, maxTradeBillBytes+1))
 	if err != nil {
@@ -266,9 +271,13 @@ func (p *WeChatProvider) do(ctx context.Context, config Config, method, path str
 	if payload != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}
+	authHeader, err := p.authorization(config, method, request.URL.RequestURI(), body)
+	if err != nil {
+		return err
+	}
 	request.Header.Set("Accept", "application/json")
 	request.Header.Set("Wechatpay-Serial", config["wechatPayPublicKeyId"])
-	request.Header.Set("Authorization", p.authorization(config, method, request.URL.RequestURI(), body))
+	request.Header.Set("Authorization", authHeader)
 	response, err := p.client.Do(request)
 	if err != nil {
 		return &ProviderError{Code: "wechat_transport_error", Message: "微信支付网络请求失败", Temporary: true, Cause: err}
@@ -290,7 +299,11 @@ func (p *WeChatProvider) do(ctx context.Context, config Config, method, path str
 		if response.StatusCode == http.StatusNotFound {
 			return fmt.Errorf("%w: %s", ErrOrderNotFound, detail.Code)
 		}
-		return &ProviderError{Code: detail.Code, Message: firstNonEmpty(detail.Message, "微信支付接口返回失败"), Temporary: response.StatusCode >= 500}
+		return &ProviderError{Code: detail.Code, Message: firstNonEmpty(detail.Message, "微信支付接口返回失败"), Temporary: paymentsdk.IsTemporaryHTTPStatus(response.StatusCode)}
+	}
+	// 所有微信支付 APIv3 2xx 应答（含查单 QueryOrder）必须校验响应头平台签名，防止未验签响应直接入账。
+	if err := p.verifyMessage(config, response.Header, responseBody); err != nil {
+		return fmt.Errorf("微信支付响应验签失败：%w", err)
 	}
 	if output == nil || len(responseBody) == 0 {
 		return nil
@@ -298,13 +311,22 @@ func (p *WeChatProvider) do(ctx context.Context, config Config, method, path str
 	return json.Unmarshal(responseBody, output)
 }
 
-func (p *WeChatProvider) authorization(config Config, method, target string, body []byte) string {
+func (p *WeChatProvider) authorization(config Config, method, target string, body []byte) (string, error) {
 	timestamp := strconv.FormatInt(p.now().Unix(), 10)
-	nonce := randomHex(16)
+	nonce, err := randomHex(16)
+	if err != nil {
+		return "", err
+	}
 	message := method + "\n" + target + "\n" + timestamp + "\n" + nonce + "\n" + string(body) + "\n"
-	privateKey, _ := parseRSAPrivateKey(config["merchantPrivateKey"])
-	signature, _ := rsaSHA256Sign(privateKey, []byte(message))
-	return fmt.Sprintf(`WECHATPAY2-SHA256-RSA2048 mchid="%s",nonce_str="%s",signature="%s",timestamp="%s",serial_no="%s"`, config["mchId"], nonce, signature, timestamp, config["merchantSerialNo"])
+	privateKey, err := parseRSAPrivateKey(config["merchantPrivateKey"])
+	if err != nil {
+		return "", err
+	}
+	signature, err := rsaSHA256Sign(privateKey, []byte(message))
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf(`WECHATPAY2-SHA256-RSA2048 mchid="%s",nonce_str="%s",signature="%s",timestamp="%s",serial_no="%s"`, config["mchId"], nonce, signature, timestamp, config["merchantSerialNo"]), nil
 }
 
 func (p *WeChatProvider) verifyMessage(config Config, headers http.Header, body []byte) error {
@@ -350,13 +372,19 @@ func decryptWeChatResource(apiV3Key, nonce, associatedData, ciphertext string) (
 	return plaintext, nil
 }
 
-func randomHex(size int) string {
-	value := make([]byte, size)
-	if _, err := rand.Read(value); err != nil {
-		sum := sha256.Sum256([]byte(strconv.FormatInt(time.Now().UnixNano(), 10)))
-		return hex.EncodeToString(sum[:size])
+func randomHex(size int) (string, error) {
+	return randomHexFrom(rand.Reader, size)
+}
+
+func randomHexFrom(reader io.Reader, size int) (string, error) {
+	if size <= 0 {
+		return "", errors.New("随机数长度必须为正数")
 	}
-	return hex.EncodeToString(value)
+	value := make([]byte, size)
+	if _, err := io.ReadFull(reader, value); err != nil {
+		return "", fmt.Errorf("生成安全随机数失败：%w", err)
+	}
+	return hex.EncodeToString(value), nil
 }
 
 func absDuration(value time.Duration) time.Duration {

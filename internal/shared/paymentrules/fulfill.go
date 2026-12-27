@@ -24,8 +24,8 @@ type FulfillOrder struct {
 	ProductSnapshotAt   string
 }
 
-// ValidateMembershipVersion 校验会员卡下单快照与当前商品版本一致，
-// 防止下单后管理员修改权益导致按旧快照履约；缺少快照必须拒绝。
+// ValidateMembershipVersion 在付款前（拉起/刷新收银台）校验会员卡下单快照与当前商品版本一致，
+// 防止下单后管理员改价导致旧价新付；已付款履约按订单冻结快照直接执行，不再回查可变商品 updated_at。
 func ValidateMembershipVersion(snapshotAt, currentUpdatedAt string) error {
 	snapshotAt = strings.TrimSpace(snapshotAt)
 	if snapshotAt == "" {

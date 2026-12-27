@@ -11,63 +11,78 @@ import (
 	"mfncanvas/internal/shared/protocol"
 )
 
-func (c *Center) PublishDeclarativeProtocol(id, expectedSHA256 string, prepare func(nextVersion string) ([]byte, error)) (PluginView, error) {
+// StagePublishDeclarativeProtocol 校验声明式请求协议标识与乐观并发摘要、生成新版本插件包并写入不可变内容寻址缓存。
+// 绝不修改持久化注册表与 c.snap，返回待提交计划与原始记录快照。
+func (c *Center) StagePublishDeclarativeProtocol(id, expectedSHA256 string, prepare func(nextVersion string) ([]byte, error)) (StagedMutation, RecordSnapshot, error) {
 	c.mutationMu.Lock()
-	defer c.mutationMu.Unlock()
-
 	stored, err := c.readRegistry()
+	plugins := c.snap.Load().plugins
+	c.mutationMu.Unlock()
 	if err != nil {
-		return PluginView{}, err
+		return StagedMutation{}, RecordSnapshot{}, err
 	}
+
 	var existingStored *registryRecord
-	for index := range stored {
-		if stored[index].ID == id {
-			existingStored = &stored[index]
-			break
-		}
+	if rec, _, found := findRegistryRecord(stored, id); found {
+		cloned := cloneRegistryRecord(rec)
+		existingStored = &cloned
 	}
 	if existingStored != nil && isBuiltInSource(existingStored.Source) {
-		return PluginView{}, kernel.BadRequest("内置插件不能覆盖，请使用新的协议标识")
+		return StagedMutation{}, RecordSnapshot{}, kernel.BadRequest("内置插件不能覆盖，请使用新的协议标识")
 	}
 
-	c.mu.RLock()
-	active, activeExists := c.plugins[id]
-	otherPlugins := make([]record, 0, len(c.plugins))
-	for otherID, rec := range c.plugins {
+	active, activeExists := plugins[id]
+	otherPlugins := make([]record, 0, len(plugins))
+	for otherID, rec := range plugins {
 		if otherID != id {
 			otherPlugins = append(otherPlugins, rec)
 		}
 	}
-	c.mu.RUnlock()
 
 	if activeExists {
 		if isBuiltInSource(active.Source) {
-			return PluginView{}, kernel.BadRequest("内置插件不能覆盖，请使用新的协议标识")
+			return StagedMutation{}, RecordSnapshot{}, kernel.BadRequest("内置插件不能覆盖，请使用新的协议标识")
 		}
 		var currentManifest protocol.Manifest
 		if err := json.Unmarshal(active.Raw, &currentManifest); err != nil || !isEditableDeclarativeManifest(currentManifest) {
-			return PluginView{}, kernel.BadRequest("该标识已被其他类型插件占用，请更换协议标识")
+			return StagedMutation{}, RecordSnapshot{}, kernel.BadRequest("该标识已被其他类型插件占用，请更换协议标识")
 		}
 		if expectedSHA256 == "" {
-			return PluginView{}, kernel.NewAppError(http.StatusConflict, "协议标识已存在，请更换标识或刷新后编辑")
+			return StagedMutation{}, RecordSnapshot{}, kernel.NewAppError(http.StatusConflict, "协议标识已存在，请更换标识或刷新后编辑")
 		}
 		if !strings.EqualFold(active.PackageSHA256, expectedSHA256) {
-			return PluginView{}, kernel.NewAppError(http.StatusConflict, "协议已被其他管理员更新，请刷新后重新编辑")
+			return StagedMutation{}, RecordSnapshot{}, kernel.NewAppError(http.StatusConflict, "协议已被其他管理员更新，请刷新后重新编辑")
 		}
 	} else if expectedSHA256 != "" {
-		return PluginView{}, kernel.NewAppError(http.StatusConflict, "协议已被卸载或变更，请刷新后重试")
+		return StagedMutation{}, RecordSnapshot{}, kernel.NewAppError(http.StatusConflict, "协议已被卸载或变更，请刷新后重试")
 	}
 
 	if err := ensureDeclarativeProviderIDAvailable(id, otherPlugins, stored); err != nil {
-		return PluginView{}, err
+		return StagedMutation{}, RecordSnapshot{}, err
 	}
 	nextVersion := nextDeclarativeProtocolVersion(existingStored)
 	pkgBytes, err := prepare(nextVersion)
 	if err != nil {
-		return PluginView{}, err
+		return StagedMutation{}, RecordSnapshot{}, err
 	}
-	result, err := c.installLocked(pkgBytes, id+".yingce-plugin")
-	return result.Plugin, err
+	initialPrev := RecordSnapshot{}
+	if existingStored != nil {
+		initialPrev = snapshotFromRegistryRecord(*existingStored, true)
+	}
+	plan, previous, err := c.stageInstall(pkgBytes, id+".yingce-plugin", "协议已被其他管理员更新，请刷新后重新编辑", func(manifest protocol.Manifest) error {
+		if manifest.Metadata.ID != id {
+			return kernel.BadRequest("声明式协议包标识与目标标识不一致")
+		}
+		return nil
+	})
+	if err != nil {
+		return StagedMutation{}, RecordSnapshot{}, err
+	}
+	if !sameRecordSnapshot(previous, initialPrev) {
+		c.DiscardStaged(plan)
+		return StagedMutation{}, RecordSnapshot{}, kernel.NewAppError(http.StatusConflict, "协议已被其他管理员更新，请刷新后重新编辑")
+	}
+	return plan, previous, nil
 }
 
 func isEditableDeclarativeManifest(manifest protocol.Manifest) bool {

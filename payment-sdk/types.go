@@ -3,7 +3,10 @@ package paymentsdk
 import (
 	"context"
 	"errors"
+	"io"
+	"net"
 	"net/http"
+	"syscall"
 	"time"
 )
 
@@ -21,6 +24,32 @@ const (
 
 type Config map[string]string
 
+// ConfigField 描述支付插件清单声明的配置字段，供宿主动态生成渠道配置表单。
+type ConfigField struct {
+	Name        string   `json:"name"`
+	Type        string   `json:"type"`
+	Label       string   `json:"label"`
+	Required    bool     `json:"required"`
+	Secret      bool     `json:"secret,omitempty"`
+	Default     string   `json:"default,omitempty"`
+	Description string   `json:"description,omitempty"`
+	Values      []string `json:"values,omitempty"`
+}
+
+// ExpiryPolicy 描述支付渠道未支付自动关单的时限边界（单位：分钟）。
+type ExpiryPolicy struct {
+	DefaultMinutes int `json:"defaultMinutes"`
+	MinMinutes     int `json:"minMinutes"`
+	MaxMinutes     int `json:"maxMinutes"`
+}
+
+// PaymentMethod 描述支付渠道内可选的支付方式元数据。
+type PaymentMethod struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Icon string `json:"icon,omitempty"`
+}
+
 type Descriptor struct {
 	ID                  string               `json:"id"`
 	PluginID            string               `json:"pluginId"`
@@ -28,7 +57,11 @@ type Descriptor struct {
 	Name                string               `json:"name"`
 	Icon                string               `json:"icon"`
 	CheckoutMode        string               `json:"checkoutMode"`
+	ExpiryPolicy        ExpiryPolicy         `json:"expiryPolicy,omitempty"`
 	IdentityFields      []string             `json:"identityFields,omitempty"`
+	ConfigFields        []ConfigField        `json:"configFields,omitempty"`
+	MethodsField        string               `json:"methodsField,omitempty"`
+	Methods             []PaymentMethod      `json:"methods,omitempty"`
 	NotificationSuccess NotificationResponse `json:"notificationSuccess,omitempty"`
 	NotificationFailure NotificationResponse `json:"notificationFailure,omitempty"`
 }
@@ -114,3 +147,35 @@ func (e *ProviderError) Error() string {
 }
 
 func (e *ProviderError) Unwrap() error { return e.Cause }
+
+// IsTemporaryHTTPStatus 判断支付渠道 HTTP 状态码是否属于瞬态错误（5xx、408 超时、429 限流）。
+func IsTemporaryHTTPStatus(statusCode int) bool {
+	return statusCode >= http.StatusInternalServerError ||
+		statusCode == http.StatusRequestTimeout ||
+		statusCode == http.StatusTooManyRequests
+}
+
+// IsTemporaryError 判断插件执行错误是否属于网络超时、5xx、连接中断等瞬态失败：
+// 瞬态失败通过 RPC ABI 透传 temporary=true，避免宿主在下单超时时误当确定拒绝立即关单退库存。
+func IsTemporaryError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var providerErr *ProviderError
+	if errors.As(err, &providerErr) && providerErr != nil {
+		if providerErr.Temporary {
+			return true
+		}
+		if providerErr.Cause != nil && IsTemporaryError(providerErr.Cause) {
+			return true
+		}
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) ||
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ECONNREFUSED) ||
+		errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ETIMEDOUT) {
+		return true
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
+}

@@ -16,6 +16,8 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+
+	"mfncanvas/internal/platform/kernel"
 )
 
 type manifestAdapter struct{ manifest Manifest }
@@ -159,7 +161,17 @@ func (a manifestAdapter) BuildCreate(_ context.Context, c RequestContext) (Reque
 	if err != nil {
 		return RequestSpec{}, err
 	}
+	if AgentWireForPath(spec.Path) == TextWireGemini {
+		spec.Body = normalizeGeminiCreateBody(spec.Body)
+	}
 	return completeCommonImageRequest(spec, operationSpec, request)
+}
+
+func (a manifestAdapter) isGeminiAgentWire() bool {
+	if wire := strings.TrimSpace(a.manifest.Metadata.AgentWire); wire != "" {
+		return wire == TextWireGemini
+	}
+	return AgentWireForPath(OperationPath(a.manifest.Metadata.Agent)) == TextWireGemini
 }
 
 func (a manifestAdapter) BuildAgent(_ context.Context, c AgentRequestContext) (RequestSpec, error) {
@@ -167,7 +179,14 @@ func (a manifestAdapter) BuildAgent(_ context.Context, c AgentRequestContext) (R
 		return RequestSpec{}, fmt.Errorf("protocol %s has no agent operation", a.manifest.Metadata.ID)
 	}
 	request := GenerationRequest{Model: c.Model, Extra: map[string]any{"agent": c.Request}}
-	return buildManifestOperation(*a.manifest.Agent, a.manifest.Auth, request, "")
+	spec, err := buildManifestOperation(*a.manifest.Agent, a.manifest.Auth, request, "")
+	if err != nil {
+		return RequestSpec{}, err
+	}
+	if a.isGeminiAgentWire() {
+		spec.Body = normalizeGeminiAgentBody(spec.Body)
+	}
+	return spec, nil
 }
 
 func (a manifestAdapter) ParseAgent(_ context.Context, body []byte) (AgentResult, error) {
@@ -178,8 +197,20 @@ func (a manifestAdapter) ParseAgent(_ context.Context, body []byte) (AgentResult
 	if err != nil {
 		return AgentResult{}, err
 	}
+	if reason := agentResponseIncompleteReason(payload); reason != "" {
+		return AgentResult{}, fmt.Errorf("文本模型输出被截断或未完整返回（%s）", reason)
+	}
 	response := a.manifest.AgentResponse
-	result := AgentResult{Text: firstPathValue(payload, response.TextPaths...), Reasoning: firstPathValue(payload, response.ReasoningPaths...)}
+	env := map[string]any{"response": payload}
+	text := manifestResponseString(response.Text, env)
+	if text == "" {
+		text = firstPathValue(payload, response.TextPaths...)
+	}
+	reasoning := manifestResponseString(response.Reasoning, env)
+	if reasoning == "" {
+		reasoning = firstPathValue(payload, response.ReasoningPaths...)
+	}
+	result := AgentResult{Text: text, Reasoning: reasoning}
 	if response.ToolCallsPath == "" {
 		return result, nil
 	}
@@ -200,14 +231,77 @@ func (a manifestAdapter) ParseAgent(_ context.Context, body []byte) (AgentResult
 				break
 			}
 		}
-		if strings.TrimSpace(call.Name) != "" {
-			if strings.TrimSpace(call.ID) == "" {
-				call.ID = syntheticAgentToolCallID(body, index)
-			}
-			result.ToolCalls = append(result.ToolCalls, call)
+		// 路径指向整个内容数组（如 Responses output / Claude content / Gemini parts）时，
+		// 跳过纯文本、消息、思考等非工具调用内容块；对真实工具调用项若缺少名称则显式报错，绝不静默吞掉。
+		if !isAgentToolCallItem(object, call) {
+			continue
 		}
+		if strings.TrimSpace(call.Name) == "" {
+			appErr := kernel.NewBusinessError(kernel.ReasonOutputIncomplete, fmt.Sprintf("文本模型返回了缺少工具名称的工具调用（index=%d）", index))
+			appErr.Retryable = true
+			return AgentResult{}, appErr
+		}
+		// 协议声明了原生调用 ID 而响应缺失时保留空 ID，由 Agent 网关整步拒绝，不伪造可配对身份；
+		// 仅原生无 ID 语义的 Gemini 协议使用稳定合成 ID（官方协议契约验收要求）。
+		if strings.TrimSpace(call.ID) == "" && a.isGeminiAgentWire() {
+			call.ID = syntheticAgentToolCallID(body, index)
+		}
+		call.ArgumentsError = ToolArgumentsIssue(call.Arguments)
+		// 无效参数也必须保留在原生调用批次中，由网关判定整步拒绝或逐调用纠偏。
+		result.ToolCalls = append(result.ToolCalls, call)
 	}
 	return result, nil
+}
+
+// isAgentToolCallItem 区分内容数组中的非工具内容块（text/message/reasoning/thinking）与工具调用项。
+func isAgentToolCallItem(object map[string]any, call AgentToolCall) bool {
+	if object == nil {
+		return false
+	}
+	hasFunctionPayload := object["functionCall"] != nil || object["function"] != nil
+	if rawType, ok := object["type"].(string); ok {
+		switch strings.ToLower(strings.TrimSpace(rawType)) {
+		case "function_call", "tool_use", "function":
+			return true
+		case "message", "reasoning", "text", "thinking", "redacted_thinking", "output_text", "input_text":
+			if !hasFunctionPayload {
+				return false
+			}
+		}
+	}
+	if hasFunctionPayload {
+		return true
+	}
+	return strings.TrimSpace(call.ID) != "" || strings.TrimSpace(call.Name) != "" || strings.TrimSpace(call.Arguments) != ""
+}
+
+// agentResponseIncompleteReason 识别四类文本协议的原生完成/截断标记。
+func agentResponseIncompleteReason(payload map[string]any) string {
+	if payload == nil {
+		return ""
+	}
+	if strings.EqualFold(strings.TrimSpace(manifestString(payload["status"])), "incomplete") {
+		return "response_incomplete"
+	}
+	switch strings.ToLower(strings.TrimSpace(manifestString(payload["stop_reason"]))) {
+	case "max_tokens", "content_filter", "length":
+		return "stop_reason_" + strings.ToLower(strings.TrimSpace(manifestString(payload["stop_reason"])))
+	}
+	for _, raw := range arrayValue(payload["choices"]) {
+		choice, _ := raw.(map[string]any)
+		switch reason := strings.ToLower(strings.TrimSpace(manifestString(choice["finish_reason"]))); reason {
+		case "length", "content_filter":
+			return "finish_reason_" + reason
+		}
+	}
+	for _, raw := range arrayValue(payload["candidates"]) {
+		candidate, _ := raw.(map[string]any)
+		switch reason := strings.ToUpper(strings.TrimSpace(manifestString(candidate["finishReason"]))); reason {
+		case "MAX_TOKENS", "SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "OTHER":
+			return "gemini_finish_" + reason
+		}
+	}
+	return ""
 }
 
 func syntheticAgentToolCallID(body []byte, index int) string {

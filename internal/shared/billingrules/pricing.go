@@ -15,6 +15,10 @@ const Mode = "image_usage"
 const (
 	UsageSourceProvider     = "provider"
 	UsageSourceVideoFormula = "video_formula"
+
+	// MaxManualTokenSettlementMicrocredits 为无消费上限（ChargeLimitMicrocredits <= 0）的 Token 按量账单
+	// 管理员人工核定时的单笔安全上限（10,000 积分）。
+	MaxManualTokenSettlementMicrocredits int64 = 10_000 * 1_000_000
 )
 
 // ImagePricing 是图片用量计价的只读输入。
@@ -157,34 +161,4 @@ func MapPrices(p *ImagePricing, convert func(int64) (int64, error)) (*ImagePrici
 		}
 	}
 	return &result, nil
-}
-
-// OrderCostMicrocredits 统一计算账单成本口径（成本价 × 用量，按 4 位小数向上取整）。
-// 仅当价格已配置且单价/用量有效时返回成本，否则返回 0。
-func OrderCostMicrocredits(configured bool, billingMode string, unitPriceMicrocredits, outputTokenPriceMicrocredits, costQuantity, quantity int64) int64 {
-	if !configured {
-		return 0
-	}
-	qty := costQuantity
-	if qty <= 0 {
-		qty = quantity
-	}
-	if qty <= 0 {
-		qty = 1
-	}
-	unit := unitPriceMicrocredits
-	if billingMode == "token" && outputTokenPriceMicrocredits > 0 {
-		unit = outputTokenPriceMicrocredits
-	}
-	if unit < 0 || qty < 0 || unit == 0 || qty == 0 {
-		return 0
-	}
-	product := new(big.Int).Mul(big.NewInt(unit), big.NewInt(qty))
-	product.Mul(product, big.NewInt(10000))
-	product.Add(product, big.NewInt(9_999))
-	product.Quo(product, big.NewInt(10_000))
-	if !product.IsInt64() {
-		return 0
-	}
-	return product.Int64()
 }

@@ -27,10 +27,11 @@ type rpcRequest struct {
 }
 
 type rpcResponse struct {
-	OK      bool   `json:"ok"`
-	Code    string `json:"code,omitempty"`
-	Message string `json:"message,omitempty"`
-	Data    any    `json:"data,omitempty"`
+	OK        bool   `json:"ok"`
+	Code      string `json:"code,omitempty"`
+	Message   string `json:"message,omitempty"`
+	Temporary bool   `json:"temporary,omitempty"`
+	Data      any    `json:"data,omitempty"`
 }
 
 // RunRPC 实现 yingce.payment/v1 进程 ABI：stdin 一请求，stdout 一响应。
@@ -86,7 +87,11 @@ func RunRPC(provider Provider, input io.Reader, output io.Writer) error {
 		err = fmt.Errorf("unknown payment operation %q", request.Operation)
 	}
 	if err != nil {
-		response := rpcResponse{Code: "provider_error", Message: err.Error()}
+		response := rpcResponse{
+			Code:      "provider_error",
+			Message:   err.Error(),
+			Temporary: paymentsdk.IsTemporaryError(err),
+		}
 		var providerErr *ProviderError
 		switch {
 		case errors.Is(err, ErrOrderNotFound):
@@ -100,9 +105,30 @@ func RunRPC(provider Provider, input io.Reader, output io.Writer) error {
 		}
 		return writeRPC(output, response)
 	}
+	if request.Operation == "download_trade_bill" {
+		return writeBoundedBillRPC(output, rpcResponse{OK: true, Data: value})
+	}
 	return writeRPC(output, rpcResponse{OK: true, Data: value})
 }
 
 func writeRPC(output io.Writer, response rpcResponse) error {
 	return json.NewEncoder(output).Encode(response)
+}
+
+// writeBoundedBillRPC 在写出 download_trade_bill JSON 前校验响应体不超过宿主 32 MiB RPC 安全上限，
+// 超限时主动返回结构化错误而非写出超限 stdout 触发宿主静默 SIGKILL。
+func writeBoundedBillRPC(output io.Writer, response rpcResponse) error {
+	payload, err := json.Marshal(response)
+	if err != nil {
+		return err
+	}
+	if len(payload)+1 > maxTradeBillRPCBytes {
+		return writeRPC(output, rpcResponse{
+			Code:    "bill_too_large",
+			Message: "交易账单响应超过安全限制",
+		})
+	}
+	payload = append(payload, '\n')
+	_, err = output.Write(payload)
+	return err
 }

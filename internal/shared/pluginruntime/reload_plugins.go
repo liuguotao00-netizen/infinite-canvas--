@@ -1,14 +1,36 @@
 package pluginruntime
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
+	"path"
+	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
 
 	"mfncanvas/internal/shared/protocol"
+	paymentsdk "mfncanvas/payment-sdk"
 )
 
-func (c *Center) reloadLocked() (reloadErr error) {
+const unpackedReadyFileName = ".ready"
+
+func (c *Center) reloadLocked() error {
+	return c.reloadWithContextLocked(context.Background())
+}
+
+func (c *Center) reloadWithContextLocked(ctx context.Context) error {
+	stored, remoteRev, err := c.readRegistryLocked(ctx)
+	if err != nil {
+		return err
+	}
+	return c.applyReloadLocked(ctx, stored, remoteRev)
+}
+
+func (c *Center) applyReloadLocked(ctx context.Context, stored []registryRecord, remoteRev int64) (reloadErr error) {
 	defer func() {
 		if c.reloadObserver == nil {
 			return
@@ -19,7 +41,7 @@ func (c *Center) reloadLocked() (reloadErr error) {
 		}
 		c.reloadObserver("ok")
 	}()
-	stored, err := c.readRegistry()
+	packageErrors, err := c.ensurePackagesMaterializedLocked(ctx, stored)
 	if err != nil {
 		return err
 	}
@@ -30,6 +52,17 @@ func (c *Center) reloadLocked() (reloadErr error) {
 	plugins := make(map[string]record, len(stored))
 	for _, row := range stored {
 		if row.Withdrawn {
+			continue
+		}
+		if pkgErr := packageErrors[row.ID]; pkgErr != "" {
+			item := c.prepareStoredRecord(row, registry)
+			if item.Error == "" {
+				item.Error = pkgErr
+				item.Status = "invalid"
+				item.Metadata.Enabled = false
+				item.Metadata.UnavailableReason = pkgErr
+			}
+			plugins[row.ID] = item
 			continue
 		}
 		plugins[row.ID] = c.prepareStoredRecord(row, registry)
@@ -126,10 +159,253 @@ func (c *Center) reloadLocked() (reloadErr error) {
 	for id, item := range plugins {
 		plugins[id] = item.withViewCache()
 	}
-	c.plugins = plugins
-	c.protocolRegistry = registry
-	c.paymentRegistry = paymentRegistry
+	c.snap.Store(&runtimeSnapshot{plugins: plugins, protocol: registry, payment: paymentRegistry})
+	c.localRevision.Store(remoteRev)
+	c.gcUnpackedPackagesLocked(stored)
 	return nil
+}
+
+// gcUnpackedPackagesLocked 在新原子快照发布后，清理不再被任何活跃插件或其历史发行版引用的过期 unpacked/<sha256>/ 目录；
+// 宽限期（默认 30s）严格从目录首次脱离活跃快照（unpackedUnreferencedAt）起算，
+// 彻底杜绝已运行超过 30s 的插件热切升级/卸载瞬间被 0ms 误删。
+func (c *Center) gcUnpackedPackagesLocked(stored []registryRecord) {
+	if c.unpackedDir == "" {
+		return
+	}
+	if c.unpackedUnreferencedAt == nil {
+		c.unpackedUnreferencedAt = make(map[string]time.Time)
+	}
+	keep := make(map[string]struct{})
+	for _, row := range stored {
+		if row.Withdrawn {
+			continue
+		}
+		for _, digest := range collectRecordPackageDigests(row) {
+			keep[digest] = struct{}{}
+			delete(c.unpackedUnreferencedAt, digest)
+		}
+	}
+	entries, err := os.ReadDir(c.unpackedDir)
+	if err != nil {
+		return
+	}
+	now := time.Now()
+	if c.nowFn != nil {
+		now = c.nowFn()
+	}
+	grace := c.unpackedGCGracePeriod
+	present := make(map[string]struct{}, len(entries))
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if strings.HasPrefix(name, ".") || !isValidSHA256Hex(name) {
+			continue
+		}
+		normalized := strings.ToLower(name)
+		present[normalized] = struct{}{}
+		if _, referenced := keep[normalized]; referenced {
+			continue
+		}
+		targetDir := filepath.Join(c.unpackedDir, name)
+		if grace > 0 {
+			firstUnref, tracked := c.unpackedUnreferencedAt[normalized]
+			if !tracked {
+				c.unpackedUnreferencedAt[normalized] = now
+				continue
+			}
+			if now.Sub(firstUnref) < grace {
+				continue
+			}
+		}
+		if os.RemoveAll(targetDir) == nil {
+			delete(c.unpackedUnreferencedAt, normalized)
+		}
+	}
+	for digest := range c.unpackedUnreferencedAt {
+		if _, exists := present[digest]; !exists {
+			delete(c.unpackedUnreferencedAt, digest)
+		}
+	}
+}
+
+// ensurePackagesMaterializedLocked 确保所有活跃插件及其历史发行版的包文件已落盘到本地内容寻址缓存
+// （packageDir/<sha256>.yingce-plugin）并原子解包至不可变目录（unpacked/<sha256>/）。
+// 单包缺失或损坏会隔离到返回 map 中标记为 invalid；基础设施/上下文错误直接返回以保护旧快照。
+func (c *Center) ensurePackagesMaterializedLocked(ctx context.Context, stored []registryRecord) (map[string]string, error) {
+	pkgErrors := make(map[string]string)
+	materialized := make(map[string]struct{})
+	for _, row := range stored {
+		if row.Withdrawn {
+			continue
+		}
+		digests := collectRecordPackageDigests(row)
+		for _, digest := range digests {
+			if _, done := materialized[digest]; done {
+				continue
+			}
+			data, found, err := c.ensurePackageArchiveCached(ctx, digest)
+			if err != nil {
+				if errors.Is(err, ErrBlobNotFound) {
+					pkgErrors[row.ID] = fmt.Sprintf("共享存储缺少插件包体 %s", digest)
+					break
+				}
+				return nil, err
+			}
+			if !found {
+				// 无 store 单机模式下本地包缺失时交由后续 prepareStoredRecord 沿既有逻辑处理。
+				continue
+			}
+			if _, err := c.materializeUnpackedPackage(digest, data); err != nil {
+				pkgErrors[row.ID] = fmt.Sprintf("解包插件 %s 失败: %v", digest, err)
+				break
+			}
+			materialized[digest] = struct{}{}
+		}
+	}
+	return pkgErrors, nil
+}
+
+func collectRecordPackageDigests(row registryRecord) []string {
+	var digests []string
+	seen := make(map[string]struct{})
+	add := func(raw string) {
+		normalized := normalizeSHA256Hex(raw)
+		if normalized == "" {
+			return
+		}
+		if _, dup := seen[normalized]; dup {
+			return
+		}
+		seen[normalized] = struct{}{}
+		digests = append(digests, normalized)
+	}
+	if row.Source == OriginUploaded || strings.HasSuffix(strings.ToLower(strings.TrimSpace(row.PackagePath)), ".yingce-plugin") {
+		add(row.PackageSHA256)
+	}
+	for _, release := range row.History {
+		add(release.SHA256)
+	}
+	return digests
+}
+
+// ensurePackageArchiveCached 确保 packageDir/<digest>.yingce-plugin 存在且 SHA-256 完整；
+// 配置 RegistryStore 时，若本地缺失或摘要异常会自动从 PG 拉取并原子落盘。
+func (c *Center) ensurePackageArchiveCached(ctx context.Context, digest string) ([]byte, bool, error) {
+	normalized := normalizeSHA256Hex(digest)
+	if normalized == "" {
+		return nil, false, nil
+	}
+	pkgPath := filepath.Join(c.packageDir, normalized+".yingce-plugin")
+	if data, err := os.ReadFile(pkgPath); err == nil && pluginHash(data) == normalized {
+		return data, true, nil
+	}
+	if c.store == nil {
+		return nil, false, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	blob, err := c.store.GetBlob(ctx, normalized)
+	if err != nil {
+		return nil, false, err
+	}
+	if pluginHash(blob) != normalized {
+		return nil, false, fmt.Errorf("共享存储插件包 %s 摘要校验失败", normalized)
+	}
+	if _, err := writePluginFile(pkgPath, blob, normalized); err != nil {
+		return nil, false, fmt.Errorf("写入本地插件包缓存 %s 失败: %w", normalized, err)
+	}
+	return blob, true, nil
+}
+
+// materializeUnpackedPackage 将插件包不可变解包至 unpacked/<sha256>/：
+// 先写入同文件系统临时目录并落盘 .ready 哨兵，再原子 os.Rename 发布；
+// 绝不对已有在用 <sha256> 目录执行 os.RemoveAll，彻底消除并发重载/共享卷删在用目录风险。
+func (c *Center) materializeUnpackedPackage(digest string, data []byte) (string, error) {
+	normalized := normalizeSHA256Hex(digest)
+	if normalized == "" {
+		return "", errors.New("插件包 SHA-256 摘要无效")
+	}
+	targetDir := filepath.Join(c.unpackedDir, normalized)
+	if unpackedPackageReady(targetDir, normalized) {
+		return targetDir, nil
+	}
+	if pluginHash(data) != normalized {
+		return "", fmt.Errorf("插件包 %s 完整性校验失败", normalized)
+	}
+	pkg, err := protocol.ParsePluginPackage(data)
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(c.unpackedDir, 0o700); err != nil {
+		return "", fmt.Errorf("创建插件解包根目录失败: %w", err)
+	}
+	tmpDir, err := os.MkdirTemp(c.unpackedDir, ".unpack-"+normalized[:12]+"-*")
+	if err != nil {
+		return "", fmt.Errorf("创建插件临时解包目录失败: %w", err)
+	}
+	cleanupTmp := true
+	defer func() {
+		if cleanupTmp {
+			_ = os.RemoveAll(tmpDir)
+		}
+	}()
+
+	wroteManifest := false
+	for name, content := range pkg.Files {
+		if content == nil || strings.HasSuffix(name, "/") {
+			continue
+		}
+		clean := path.Clean(strings.TrimSpace(name))
+		if clean == "" || clean == "." || clean == ".." || strings.HasPrefix(clean, "/") || strings.HasPrefix(clean, "../") {
+			return "", fmt.Errorf("插件包包含非法路径 %q", name)
+		}
+		dst := filepath.Join(tmpDir, filepath.FromSlash(clean))
+		if !strings.HasPrefix(dst, tmpDir+string(filepath.Separator)) {
+			return "", fmt.Errorf("插件包路径越界 %q", name)
+		}
+		if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+			return "", err
+		}
+		perm := os.FileMode(0o600)
+		if strings.HasPrefix(clean, "backend/") {
+			perm = 0o700
+		}
+		if err := os.WriteFile(dst, content, perm); err != nil {
+			return "", fmt.Errorf("写入插件解包文件 %s 失败: %w", clean, err)
+		}
+		if clean == manifestFileName {
+			wroteManifest = true
+		}
+	}
+	if !wroteManifest && len(pkg.ManifestRaw) > 0 {
+		if err := os.WriteFile(filepath.Join(tmpDir, manifestFileName), pkg.ManifestRaw, 0o600); err != nil {
+			return "", fmt.Errorf("写入插件清单失败: %w", err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(tmpDir, unpackedReadyFileName), []byte(normalized+"\n"), 0o600); err != nil {
+		return "", fmt.Errorf("写入插件解包就绪标记失败: %w", err)
+	}
+	if err := os.Rename(tmpDir, targetDir); err != nil {
+		// 并发竞态下另一协程或实例可能已完成同一不可变摘要目录的原子发布：直接复用，绝不删除 targetDir。
+		if unpackedPackageReady(targetDir, normalized) {
+			return targetDir, nil
+		}
+		return "", fmt.Errorf("原子发布不可变插件解包目录 %s 失败: %w", normalized, err)
+	}
+	cleanupTmp = false
+	return targetDir, nil
+}
+
+func unpackedPackageReady(targetDir, digest string) bool {
+	readyRaw, err := os.ReadFile(filepath.Join(targetDir, unpackedReadyFileName))
+	if err != nil || strings.TrimSpace(string(readyRaw)) != digest {
+		return false
+	}
+	info, err := os.Stat(filepath.Join(targetDir, manifestFileName))
+	return err == nil && info.Mode().IsRegular()
 }
 
 // prepareStoredRecord 解析并校验单个已存储插件；任一步失败只把该插件标记为 invalid。
@@ -238,7 +514,171 @@ func (c *Center) buildPaymentRegistry(plugins map[string]record) (PaymentRegistr
 	for id, message := range result.Invalid {
 		markInvalid(plugins, id, message)
 	}
-	return result.Registry, nil
+	if result.Registry == nil {
+		return nil, nil
+	}
+	configFieldsByProvider := collectPaymentManifestConfigFields(plugins, result.Invalid)
+	if len(configFieldsByProvider) == 0 {
+		return result.Registry, nil
+	}
+	return &manifestConfigPaymentRegistry{
+		base:         result.Registry,
+		configFields: configFieldsByProvider,
+	}, nil
+}
+
+// collectPaymentManifestConfigFields 从已启用且有效的支付插件清单中提取各支付 Provider 的配置字段，
+// 确保宿主管理端配置表单直接以插件 manifest.Configuration.Fields 为准。
+func collectPaymentManifestConfigFields(plugins map[string]record, invalid map[string]string) map[string][]paymentsdk.ConfigField {
+	byProvider := make(map[string][]paymentsdk.ConfigField)
+	for id, item := range plugins {
+		if item.Status != "enabled" || invalid[id] != "" {
+			continue
+		}
+		var manifest protocol.Manifest
+		if err := json.Unmarshal(item.Raw, &manifest); err != nil {
+			continue
+		}
+		if !manifest.Metadata.Enabled || len(manifest.Contributes.PaymentProviders) == 0 {
+			continue
+		}
+		fields := configFieldsFromManifest(manifest)
+		if len(fields) == 0 {
+			continue
+		}
+		for _, contribution := range manifest.Contributes.PaymentProviders {
+			providerID := strings.TrimSpace(contribution.ID)
+			if providerID == "" {
+				continue
+			}
+			byProvider[providerID] = clonePaymentConfigFields(fields)
+		}
+	}
+	return byProvider
+}
+
+func configFieldsFromManifest(manifest protocol.Manifest) []paymentsdk.ConfigField {
+	if len(manifest.Configuration.Fields) == 0 {
+		return nil
+	}
+	fields := make([]paymentsdk.ConfigField, 0, len(manifest.Configuration.Fields))
+	for _, field := range manifest.Configuration.Fields {
+		name := strings.TrimSpace(field.Name)
+		if name == "" {
+			continue
+		}
+		fieldType := strings.TrimSpace(field.Type)
+		if fieldType == "" {
+			fieldType = "string"
+		}
+		label := strings.TrimSpace(field.Label)
+		if label == "" {
+			label = name
+		}
+		fields = append(fields, paymentsdk.ConfigField{
+			Name:        name,
+			Type:        fieldType,
+			Label:       label,
+			Required:    field.Required,
+			Secret:      field.Secret,
+			Default:     manifestFieldDefaultString(field.Default),
+			Description: strings.TrimSpace(field.Description),
+		})
+	}
+	if len(fields) == 0 {
+		return nil
+	}
+	return fields
+}
+
+func manifestFieldDefaultString(value any) string {
+	switch v := value.(type) {
+	case nil:
+		return ""
+	case string:
+		return v
+	case bool:
+		return strconv.FormatBool(v)
+	case float64:
+		return strconv.FormatFloat(v, 'f', -1, 64)
+	case int:
+		return strconv.Itoa(v)
+	case int64:
+		return strconv.FormatInt(v, 10)
+	case json.Number:
+		return v.String()
+	default:
+		return fmt.Sprint(v)
+	}
+}
+
+func clonePaymentConfigFields(fields []paymentsdk.ConfigField) []paymentsdk.ConfigField {
+	if len(fields) == 0 {
+		return nil
+	}
+	out := make([]paymentsdk.ConfigField, len(fields))
+	copy(out, fields)
+	return out
+}
+
+type manifestConfigPaymentRegistry struct {
+	base         PaymentRegistry
+	configFields map[string][]paymentsdk.ConfigField
+}
+
+func (r *manifestConfigPaymentRegistry) Get(id string) (paymentsdk.Provider, bool) {
+	provider, ok := r.base.Get(id)
+	if !ok || provider == nil {
+		return nil, false
+	}
+	return r.wrapProvider(provider), true
+}
+
+func (r *manifestConfigPaymentRegistry) Descriptors() []paymentsdk.Descriptor {
+	items := r.base.Descriptors()
+	out := make([]paymentsdk.Descriptor, len(items))
+	for i, desc := range items {
+		out[i] = r.enrichDescriptor(desc)
+	}
+	return out
+}
+
+func (r *manifestConfigPaymentRegistry) Providers() []paymentsdk.Provider {
+	items := r.base.Providers()
+	out := make([]paymentsdk.Provider, len(items))
+	for i, provider := range items {
+		out[i] = r.wrapProvider(provider)
+	}
+	return out
+}
+
+func (r *manifestConfigPaymentRegistry) wrapProvider(provider paymentsdk.Provider) paymentsdk.Provider {
+	if provider == nil {
+		return nil
+	}
+	fields := r.configFields[strings.TrimSpace(provider.Descriptor().ID)]
+	if len(fields) == 0 {
+		return provider
+	}
+	return manifestConfigPaymentProvider{Provider: provider, configFields: clonePaymentConfigFields(fields)}
+}
+
+func (r *manifestConfigPaymentRegistry) enrichDescriptor(desc paymentsdk.Descriptor) paymentsdk.Descriptor {
+	if fields := r.configFields[strings.TrimSpace(desc.ID)]; len(fields) > 0 {
+		desc.ConfigFields = clonePaymentConfigFields(fields)
+	}
+	return desc
+}
+
+type manifestConfigPaymentProvider struct {
+	paymentsdk.Provider
+	configFields []paymentsdk.ConfigField
+}
+
+func (p manifestConfigPaymentProvider) Descriptor() paymentsdk.Descriptor {
+	desc := p.Provider.Descriptor()
+	desc.ConfigFields = clonePaymentConfigFields(p.configFields)
+	return desc
 }
 
 func markInvalid(plugins map[string]record, id string, message string) {

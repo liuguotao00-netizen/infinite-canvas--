@@ -1,6 +1,7 @@
 package pluginruntime
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -12,12 +13,22 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+
+	"github.com/google/uuid"
+	"github.com/redis/go-redis/v9"
 
 	"mfncanvas/internal/shared/protocol"
 )
 
-const manifestFileName = "manifest.json"
+const (
+	manifestFileName             = "manifest.json"
+	defaultClusterSyncInterval   = 60 * time.Second
+	clusterBroadcastTimeout      = 2 * time.Second
+	clusterReconnectDelay        = time.Second
+	defaultUnpackedGCGracePeriod = 30 * time.Second
+)
 
 type record struct {
 	Raw           []byte
@@ -43,30 +54,90 @@ type registryRecord struct {
 	FileName      string           `json:"fileName,omitempty"`
 	PackagePath   string           `json:"packagePath,omitempty"`
 	PackageSHA256 string           `json:"packageSha256,omitempty"`
+	Revision      int64            `json:"revision,omitempty"`
 	InstalledAt   time.Time        `json:"installedAt"`
 	UpdatedAt     time.Time        `json:"updatedAt"`
 	History       []PackageVersion `json:"requestReleases,omitempty"`
 	Withdrawn     bool             `json:"withdrawn,omitempty"`
 }
 
+// runtimeSnapshot 是一次 reload 的完整只读结果，发布后不得修改。
+type runtimeSnapshot struct {
+	plugins  map[string]record
+	protocol *protocol.Registry
+	payment  PaymentRegistry
+}
+
 type Center struct {
-	resync           bundledResyncState
-	packages         *officialPluginPackageCacheState
-	mu               sync.RWMutex
-	mutationMu       sync.Mutex
-	registryPath     string
-	packageDir       string
-	plugins          map[string]record
-	paymentRegistry  PaymentRegistry
-	paymentBuilder   PaymentRegistryBuilder
-	protocolRegistry *protocol.Registry
-	reloadObserver   func(result string)
+	resync                bundledResyncState
+	packages              *officialPluginPackageCacheState
+	mutationMu            sync.Mutex
+	packageDir            string
+	unpackedDir           string
+	unpackedGCGracePeriod time.Duration
+	// unpackedUnreferencedAt 记录各解包目录首次脱离活跃快照的时间（受 mutationMu 保护），
+	// 30s 宽限期严格从脱离活跃快照起算，彻底杜绝已运行 >30s 的插件热切瞬间 0ms 被误删。
+	unpackedUnreferencedAt map[string]time.Time
+	nowFn                  func() time.Time
+	paymentBuilder         PaymentRegistryBuilder
+	// store 为插件注册表权威存储（生产为 PostgreSQL，未显式注入时默认纯内存 RegistryStore）。
+	store               RegistryStore
+	redisClient         *redis.Client
+	broadcaster         func(ctx context.Context, rev int64) error
+	clusterSyncInterval time.Duration
+	instanceID          string
+	localRevision       atomic.Int64
+	// bundledRecords 保存本机只读镜像内的内置/官方插件基线（受 mutationMu 保护）。
+	bundledRecords map[string]registryRecord
+	// snap 是插件/协议注册表/支付注册表的单一不可变快照；读路径只 Load，reload 构建完整新快照后一次性替换。
+	snap           atomic.Pointer[runtimeSnapshot]
+	reloadObserver func(result string)
 }
 
 // WithReloadObserver 注入插件运行时重载结果观察者（ok/error），由 bootstrap 接入指标采集。
 func WithReloadObserver(observer func(result string)) Option {
 	return func(c *Center) {
 		c.reloadObserver = observer
+	}
+}
+
+// WithRegistryStore 注入跨实例共享的 PostgreSQL 插件注册表持久层实现；
+// 未注入时默认使用纯内存 RegistryStore（不再支持本地 plugin_registry.json 文件模式）。
+func WithRegistryStore(store RegistryStore) Option {
+	return func(c *Center) {
+		c.store = store
+	}
+}
+
+// WithUnpackedGCGracePeriod 覆盖过期解包目录回收宽限期（默认 30s）；传 0 时立即回收，便于单测确定性验证。
+func WithUnpackedGCGracePeriod(grace time.Duration) Option {
+	return func(c *Center) {
+		if grace >= 0 {
+			c.unpackedGCGracePeriod = grace
+		}
+	}
+}
+
+// WithRedisBroadcaster 注入自定义跨实例热重载广播回调（载荷为持久化后的最新 revision）。
+func WithRedisBroadcaster(pub func(ctx context.Context, rev int64) error) Option {
+	return func(c *Center) {
+		c.broadcaster = pub
+	}
+}
+
+// WithRedisClient 注入共享 Redis 客户端，用于向标准频道 mfncanvas:plugins:reload:v1 发布与订阅重载通知。
+func WithRedisClient(client *redis.Client) Option {
+	return func(c *Center) {
+		c.redisClient = client
+	}
+}
+
+// WithClusterSyncInterval 覆盖保底周期对账间隔（默认 60 秒）；传入非正值时忽略。
+func WithClusterSyncInterval(interval time.Duration) Option {
+	return func(c *Center) {
+		if interval > 0 {
+			c.clusterSyncInterval = interval
+		}
 	}
 }
 
@@ -94,16 +165,27 @@ func New(dataDir string, options ...Option) (*Center, error) {
 	if err := os.MkdirAll(packageDir, 0o700); err != nil {
 		return nil, fmt.Errorf("create plugin package cache: %w", err)
 	}
+	unpackedDir := filepath.Join(abs, "unpacked")
+	if err := os.MkdirAll(unpackedDir, 0o700); err != nil {
+		return nil, fmt.Errorf("create plugin unpacked cache: %w", err)
+	}
 	center := &Center{
-		packages:     newOfficialPluginPackageCacheState(),
-		registryPath: filepath.Join(abs, "plugin_registry.json"),
-		packageDir:   packageDir,
-		plugins:      make(map[string]record),
+		packages:               newOfficialPluginPackageCacheState(),
+		packageDir:             packageDir,
+		unpackedDir:            unpackedDir,
+		unpackedGCGracePeriod:  defaultUnpackedGCGracePeriod,
+		unpackedUnreferencedAt: make(map[string]time.Time),
+		nowFn:                  time.Now,
+		clusterSyncInterval:    defaultClusterSyncInterval,
+		instanceID:             uuid.NewString(),
 	}
 	for _, option := range options {
 		if option != nil {
 			option(center)
 		}
+	}
+	if center.store == nil {
+		center.store = NewMemoryRegistryStore()
 	}
 	if err := center.bootstrapBundled(); err != nil {
 		return nil, err
@@ -115,22 +197,17 @@ func New(dataDir string, options ...Option) (*Center, error) {
 }
 
 func (c *Center) PaymentRegistry() PaymentRegistry {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	return c.paymentRegistry
+	return c.snap.Load().payment
 }
 
 func (c *Center) ProtocolRegistry() *protocol.Registry {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	return c.protocolRegistry
+	return c.snap.Load().protocol
 }
 
 func (c *Center) List() []PluginView {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	items := make([]PluginView, 0, len(c.plugins))
-	for _, item := range c.plugins {
+	plugins := c.snap.Load().plugins
+	items := make([]PluginView, 0, len(plugins))
+	for _, item := range plugins {
 		items = append(items, item.view())
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].Manifest.ID < items[j].Manifest.ID })
@@ -164,13 +241,9 @@ func (item record) withViewCache() record {
 }
 
 func (c *Center) bootstrapBundled() error {
-	stored, err := c.readRegistry()
-	if err != nil {
-		return err
-	}
-	byID := make(map[string]registryRecord, len(stored))
-	for _, row := range stored {
-		byID[row.ID] = row
+	byID := make(map[string]registryRecord, len(c.bundledRecords))
+	for id, row := range c.bundledRecords {
+		byID[id] = cloneRegistryRecord(row)
 	}
 	roots, err := packageRoots()
 	if err != nil {
@@ -178,6 +251,26 @@ func (c *Center) bootstrapBundled() error {
 	}
 	now := time.Now().UTC()
 	packageZipIDs := make(map[string]struct{})
+	discoveredBundledIDs := make(map[string]struct{})
+	preserveTimestamps := func(prev, next registryRecord) registryRecord {
+		if !prev.InstalledAt.IsZero() {
+			next.InstalledAt = prev.InstalledAt
+		} else {
+			next.InstalledAt = now
+		}
+		if prev.ID == next.ID &&
+			prev.Source == next.Source &&
+			prev.FileName == next.FileName &&
+			prev.PackagePath == next.PackagePath &&
+			prev.PackageSHA256 == next.PackageSHA256 &&
+			string(prev.Raw) == string(next.Raw) &&
+			!prev.UpdatedAt.IsZero() {
+			next.UpdatedAt = prev.UpdatedAt
+		} else {
+			next.UpdatedAt = now
+		}
+		return next
+	}
 	for _, root := range roots {
 		entries, err := os.ReadDir(root)
 		if err != nil {
@@ -203,17 +296,17 @@ func (c *Center) bootstrapBundled() error {
 				continue
 			}
 			packageZipIDs[id] = struct{}{}
+			discoveredBundledIDs[id] = struct{}{}
 			manifest := pkg.Manifest
-			row := byID[id]
-			diskEnabled := packageManifestEnabled(pkg.ManifestRaw, manifest)
-			if diskEnabled {
+			prev := byID[id]
+			if manifest.Metadata.Enabled {
 				manifest.Metadata.Enabled = true
-			} else if len(row.Raw) > 0 {
+			} else if len(prev.Raw) > 0 {
 				var previous protocol.Manifest
-				if err := json.Unmarshal(row.Raw, &previous); err == nil {
+				if err := json.Unmarshal(prev.Raw, &previous); err == nil {
 					manifest.Metadata.Enabled = previous.Metadata.Enabled
 				}
-			} else if !manifest.Metadata.Enabled {
+			} else {
 				manifest.Metadata.Enabled = true
 			}
 			encoded, err := json.Marshal(manifest)
@@ -225,17 +318,14 @@ func (c *Center) bootstrapBundled() error {
 			if err := cachePluginPackage(filepath.Join(c.packageDir, packageName), official); err != nil {
 				return fmt.Errorf("缓存官方插件 %q：%w", id, err)
 			}
-			if row.InstalledAt.IsZero() {
-				row.InstalledAt = now
-			}
+			row := cloneRegistryRecord(prev)
 			row.ID = id
 			row.Raw = encoded
 			row.Source = bundledSource(id)
 			row.FileName = entry.Name()
 			row.PackagePath = packageName
 			row.PackageSHA256 = hash
-			row.UpdatedAt = now
-			byID[id] = row
+			byID[id] = preserveTimestamps(prev, row)
 		}
 	}
 	for _, root := range roots {
@@ -263,32 +353,29 @@ func (c *Center) bootstrapBundled() error {
 			if _, fromZip := packageZipIDs[id]; fromZip {
 				continue
 			}
-			row := byID[id]
-			diskEnabled := packageManifestEnabled(raw, manifest)
-			if diskEnabled {
+			discoveredBundledIDs[id] = struct{}{}
+			prev := byID[id]
+			if manifest.Metadata.Enabled {
 				manifest.Metadata.Enabled = true
-			} else if len(row.Raw) > 0 {
+			} else if len(prev.Raw) > 0 {
 				var previous protocol.Manifest
-				if err := json.Unmarshal(row.Raw, &previous); err == nil {
+				if err := json.Unmarshal(prev.Raw, &previous); err == nil {
 					manifest.Metadata.Enabled = previous.Metadata.Enabled
 				}
-			} else if !manifest.Metadata.Enabled && manifest.Metadata.ID != "" {
+			} else if manifest.Metadata.ID != "" {
 				manifest.Metadata.Enabled = true
 			}
 			encoded, err := json.Marshal(manifest)
 			if err != nil {
 				return err
 			}
-			if row.InstalledAt.IsZero() {
-				row.InstalledAt = now
-			}
+			row := cloneRegistryRecord(prev)
 			row.ID = id
 			row.Raw = encoded
 			row.Source = bundledSource(id)
 			row.FileName = filepath.Join(entry.Name(), manifestFileName)
 			row.PackagePath = filepath.Join(root, entry.Name())
-			row.UpdatedAt = now
-			byID[id] = row
+			byID[id] = preserveTimestamps(prev, row)
 		}
 	}
 	builtInIDs := make(map[string]struct{}, len(byID))
@@ -301,14 +388,15 @@ func (c *Center) bootstrapBundled() error {
 			continue
 		}
 		builtInIDs[id] = struct{}{}
-		row := byID[id]
-		if strings.TrimSpace(row.PackagePath) != "" && isSystemPaymentPluginID(id) {
+		discoveredBundledIDs[id] = struct{}{}
+		prev := byID[id]
+		if strings.TrimSpace(prev.PackagePath) != "" && isSystemPaymentPluginID(id) {
 			continue
 		}
 		manifest := bundled
-		if len(row.Raw) > 0 {
+		if len(prev.Raw) > 0 {
 			var previous protocol.Manifest
-			if err := json.Unmarshal(row.Raw, &previous); err == nil {
+			if err := json.Unmarshal(prev.Raw, &previous); err == nil {
 				manifest.Metadata.Enabled = previous.Metadata.Enabled
 			}
 		}
@@ -316,16 +404,13 @@ func (c *Center) bootstrapBundled() error {
 		if err != nil {
 			return fmt.Errorf("编码内置支付插件 %q：%w", id, err)
 		}
-		if row.InstalledAt.IsZero() {
-			row.InstalledAt = now
-		}
+		row := cloneRegistryRecord(prev)
 		row.ID = id
 		row.Raw = encoded
 		row.Source = bundledSource(id)
 		row.FileName = ""
 		row.PackagePath = ""
-		row.UpdatedAt = now
-		byID[id] = row
+		byID[id] = preserveTimestamps(prev, row)
 	}
 	for _, bundled := range bundledWorkflowPluginManifests() {
 		id := strings.TrimSpace(bundled.Metadata.ID)
@@ -333,14 +418,15 @@ func (c *Center) bootstrapBundled() error {
 			continue
 		}
 		builtInIDs[id] = struct{}{}
-		row := byID[id]
-		if strings.TrimSpace(row.PackagePath) != "" {
+		discoveredBundledIDs[id] = struct{}{}
+		prev := byID[id]
+		if strings.TrimSpace(prev.PackagePath) != "" {
 			continue
 		}
 		manifest := bundled
-		if len(row.Raw) > 0 {
+		if len(prev.Raw) > 0 {
 			var previous protocol.Manifest
-			if err := json.Unmarshal(row.Raw, &previous); err == nil {
+			if err := json.Unmarshal(prev.Raw, &previous); err == nil {
 				manifest.Metadata.Enabled = previous.Metadata.Enabled
 			}
 		}
@@ -348,35 +434,20 @@ func (c *Center) bootstrapBundled() error {
 		if err != nil {
 			return fmt.Errorf("编码内置工作流插件 %q：%w", id, err)
 		}
-		if row.InstalledAt.IsZero() {
-			row.InstalledAt = now
-		}
+		row := cloneRegistryRecord(prev)
 		row.ID = id
 		row.Raw = encoded
 		row.Source = "official"
 		row.FileName = ""
 		row.PackagePath = ""
-		row.UpdatedAt = now
-		byID[id] = row
+		byID[id] = preserveTimestamps(prev, row)
 	}
-	records := make([]registryRecord, 0, len(byID))
-	for _, row := range byID {
-		if isBuiltInSource(row.Source) {
-			if _, exists := builtInIDs[row.ID]; !exists {
-				var manifest protocol.Manifest
-				if err := json.Unmarshal(row.Raw, &manifest); err != nil {
-					return err
-				}
-				if row.PackageSHA256 == "" && len(manifest.Contributes.Providers) == 0 {
-					continue
-				}
-				row.Withdrawn = true
-			}
-		}
-		records = append(records, row)
+	nextBundled := make(map[string]registryRecord, len(discoveredBundledIDs))
+	for id := range discoveredBundledIDs {
+		nextBundled[id] = cloneRegistryRecord(byID[id])
 	}
-	sort.Slice(records, func(i, j int) bool { return records[i].ID < records[j].ID })
-	return c.writeRegistry(records)
+	c.bundledRecords = nextBundled
+	return nil
 }
 
 func bundledSource(pluginID string) string {
@@ -387,36 +458,84 @@ func bundledSource(pluginID string) string {
 }
 
 func (c *Center) reload() error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.mutationMu.Lock()
+	defer c.mutationMu.Unlock()
 	return c.reloadLocked()
 }
 
 func (c *Center) readRegistry() ([]registryRecord, error) {
-	raw, err := os.ReadFile(c.registryPath)
+	return c.readAndSyncIfStaleLocked(context.Background())
+}
+
+func (c *Center) readAndSyncIfStaleLocked(ctx context.Context) ([]registryRecord, error) {
+	records, remoteRev, err := c.readRegistryLocked(ctx)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return []registryRecord{}, nil
-		}
 		return nil, err
 	}
-	var records []registryRecord
-	if err := json.Unmarshal(raw, &records); err != nil {
-		return nil, fmt.Errorf("decode plugin registry: %w", err)
+	if remoteRev > c.localRevision.Load() {
+		if err := c.applyReloadLocked(ctx, records, remoteRev); err != nil {
+			return nil, err
+		}
 	}
 	return records, nil
 }
 
-func (c *Center) writeRegistry(records []registryRecord) error {
-	raw, err := json.MarshalIndent(records, "", "  ")
+func (c *Center) readRegistryLocked(ctx context.Context) ([]registryRecord, int64, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	entries, maxRev, err := c.store.ListEntries(ctx)
 	if err != nil {
-		return err
+		return nil, 0, err
 	}
-	tmp := c.registryPath + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		return err
+	records, err := c.mergeBundledAndPersistedLocked(entries)
+	if err != nil {
+		return nil, 0, err
 	}
-	return os.Rename(tmp, c.registryPath)
+	return records, maxRev, nil
+}
+
+func findRegistryRecord(records []registryRecord, id string) (registryRecord, int, bool) {
+	for index, item := range records {
+		if item.ID == id {
+			return item, index, true
+		}
+	}
+	return registryRecord{}, -1, false
+}
+
+// packageReferencedInRegistry 判断内容寻址包文件是否仍被任一活跃记录或历史发行版引用。
+func packageReferencedInRegistry(records []registryRecord, packageFileName string) bool {
+	base := filepath.Base(strings.TrimSpace(packageFileName))
+	if base == "" || base == "." {
+		return false
+	}
+	for _, rec := range records {
+		if rec.PackagePath != "" && filepath.Base(rec.PackagePath) == base {
+			return true
+		}
+		if rec.PackageSHA256 != "" && rec.PackageSHA256+".yingce-plugin" == base {
+			return true
+		}
+		for _, release := range rec.History {
+			if release.SHA256 != "" && release.SHA256+".yingce-plugin" == base {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// removeUnreferencedPackageLocked 仅在确认包文件属于内容寻址缓存且全量注册表零引用时安全删除。
+func (c *Center) removeUnreferencedPackageLocked(records []registryRecord, packageFileName string) {
+	base := filepath.Base(strings.TrimSpace(packageFileName))
+	if base == "" || base == "." || !strings.HasSuffix(strings.ToLower(base), ".yingce-plugin") {
+		return
+	}
+	if packageReferencedInRegistry(records, base) {
+		return
+	}
+	_ = os.Remove(filepath.Join(c.packageDir, base))
 }
 
 func pluginHash(data []byte) string {

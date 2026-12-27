@@ -3,6 +3,7 @@ package protocol
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -56,6 +57,29 @@ func TestManifestAgentMapsRequestAndResponse(t *testing.T) {
 	}
 	if got := result.ToolCalls[0].Arguments; got != `{"q":"object"}` {
 		t.Fatalf("object tool arguments = %q", got)
+	}
+
+	// 参数解析失败保留原始文本与解析状态，不得被适配器当作合法空对象；截断响应直接拒绝。
+	invalid, err := agent.ParseAgent(context.Background(), []byte(`{"choices":[{"message":{"tool_calls":[{"id":"call-bad","function":{"name":"search","arguments":"{broken"}}]}}]}`))
+	if err != nil || len(invalid.ToolCalls) != 1 || invalid.ToolCalls[0].ArgumentsError != "invalid_json" || invalid.ToolCalls[0].Arguments != "{broken" {
+		t.Fatalf("invalid arguments mapping = %#v err=%v", invalid, err)
+	}
+	nonObject, err := agent.ParseAgent(context.Background(), []byte(`{"choices":[{"message":{"tool_calls":[{"id":"call-arr","function":{"name":"search","arguments":"[1,2]"}}]}}]}`))
+	if err != nil || len(nonObject.ToolCalls) != 1 || nonObject.ToolCalls[0].ArgumentsError != "not_object" {
+		t.Fatalf("non-object arguments mapping = %#v err=%v", nonObject, err)
+	}
+	missingID, err := agent.ParseAgent(context.Background(), []byte(`{"choices":[{"message":{"tool_calls":[{"function":{"name":"search","arguments":"{}"}}]}}]}`))
+	if err != nil || len(missingID.ToolCalls) != 1 || missingID.ToolCalls[0].ID != "" {
+		t.Fatalf("missing native id must be preserved empty for structural rejection = %#v err=%v", missingID, err)
+	}
+	truncated, err := agent.ParseAgent(context.Background(), []byte(`{"choices":[{"finish_reason":"length","message":{"tool_calls":[{"id":"call-t","function":{"name":"search","arguments":"{}"}}]}}]}`))
+	if err == nil || !strings.Contains(err.Error(), "截断") || len(truncated.ToolCalls) != 0 {
+		t.Fatalf("truncated agent response must be rejected = %#v err=%v", truncated, err)
+	}
+	// 正文中的合法 JSON/tool_calls 示例只作为正文，不产生工具调用。
+	bodyOnly, err := agent.ParseAgent(context.Background(), []byte(`{"choices":[{"message":{"content":"{\"actions\":[{\"tool\":\"create_text_node\",\"arguments\":{}}],\"tool_calls\":[{\"id\":\"fake\"}]}"}}]}`))
+	if err != nil || len(bodyOnly.ToolCalls) != 0 || !strings.Contains(bodyOnly.Text, "actions") {
+		t.Fatalf("body content must not become tool calls: %#v err=%v", bodyOnly, err)
 	}
 }
 

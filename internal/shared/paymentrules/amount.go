@@ -14,15 +14,12 @@ const RateScale int64 = 1_000_000
 
 var ratePattern = regexp.MustCompile(`^(\d{1,5})(?:\.(\d{1,6}))?$`)
 
-// ConvertPaymentAmount 创建订单和校验快照使用同一舍入规则。
+// ConvertPaymentAmount 创建订单和校验快照使用同一舍入规则；空币种严格 fail-closed 拒单。
 func ConvertPaymentAmount(amountFen int64, from, to string, rateMicros int64) (int64, int64, error) {
 	from = strings.ToUpper(strings.TrimSpace(from))
 	to = strings.ToUpper(strings.TrimSpace(to))
-	if from == "" {
-		from = "CNY"
-	}
-	if to == "" {
-		to = "CNY"
+	if from == "" || to == "" {
+		return 0, 0, errors.New("支付币种不能为空")
 	}
 	if from == to {
 		return amountFen, 0, nil

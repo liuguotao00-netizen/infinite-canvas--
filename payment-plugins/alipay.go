@@ -11,9 +11,16 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	paymentsdk "mfncanvas/payment-sdk"
 )
 
-const defaultAlipayGateway = "https://openapi.alipay.com/gateway.do"
+const (
+	defaultAlipayGateway = "https://openapi.alipay.com/gateway.do"
+	alipayNotifyMaxDrift = 15 * time.Minute
+)
+
+var alipayCSTZone = time.FixedZone("CST", 8*60*60)
 
 type AlipayProvider struct {
 	client *http.Client
@@ -150,22 +157,50 @@ func (p *AlipayProvider) VerifyNotification(_ context.Context, config Config, _ 
 	if err := rsaSHA256Verify(publicKey, []byte(canonicalAlipayParams(verifyValues)), signature); err != nil {
 		return Notification{}, err
 	}
-	status := values.Get("trade_status")
-	if values.Get("app_id") != config["appId"] || values.Get("seller_id") != config["sellerId"] || (status != "TRADE_SUCCESS" && status != "TRADE_FINISHED") {
-		return Notification{}, errors.New("支付宝异步通知商户身份或交易状态不匹配")
+	status := strings.TrimSpace(values.Get("trade_status"))
+	if values.Get("app_id") != config["appId"] || values.Get("seller_id") != config["sellerId"] {
+		return Notification{}, errors.New("支付宝异步通知商户身份不匹配")
+	}
+	var paid, closed bool
+	switch status {
+	case "TRADE_SUCCESS", "TRADE_FINISHED":
+		paid = true
+	case "TRADE_CLOSED":
+		// 验签通过的非成功终态通知需由宿主记录并返回 200 success，避免返回 400 触发支付宝重试风暴。
+		closed = true
+	case "WAIT_BUYER_PAY":
+		// 验签通过的待支付状态通知同样返回非支付结果供宿主记录并应答 200 success。
+	default:
+		return Notification{}, errors.New("支付宝异步通知交易状态无效")
+	}
+	// 防重放时间窗校验：优先校验支付宝本次通知发送时间 notify_time，缺失时回退 gmt_payment，超出 ±15 分钟直接拒绝。
+	notifyTimeRaw := strings.TrimSpace(values.Get("notify_time"))
+	if notifyTimeRaw == "" {
+		notifyTimeRaw = strings.TrimSpace(values.Get("gmt_payment"))
+	}
+	notifyTime, err := time.ParseInLocation("2006-01-02 15:04:05", notifyTimeRaw, alipayCSTZone)
+	if err != nil {
+		return Notification{}, errors.New("支付宝异步通知时间参数缺失或无效")
+	}
+	if absDuration(p.now().Sub(notifyTime)) > alipayNotifyMaxDrift {
+		return Notification{}, errors.New("支付宝异步通知时间戳超出有效时间窗")
 	}
 	amount, err := parseYuanToFen(values.Get("total_amount"))
 	if err != nil {
 		return Notification{}, errors.New("支付宝异步通知金额无效")
 	}
-	paidAt, _ := time.ParseInLocation("2006-01-02 15:04:05", values.Get("gmt_payment"), time.FixedZone("CST", 8*60*60))
+	paidAt, _ := time.ParseInLocation("2006-01-02 15:04:05", values.Get("gmt_payment"), alipayCSTZone)
 	eventID := strings.TrimSpace(values.Get("notify_id"))
 	if eventID == "" {
-		eventID = values.Get("trade_no") + ":" + status + ":" + values.Get("gmt_payment")
+		stamp := strings.TrimSpace(values.Get("gmt_payment"))
+		if stamp == "" {
+			stamp = notifyTimeRaw
+		}
+		eventID = values.Get("trade_no") + ":" + status + ":" + stamp
 	}
 	return Notification{EventID: eventID, Result: Result{
 		MerchantOrderNo: values.Get("out_trade_no"), ProviderTradeNo: values.Get("trade_no"), ProviderStatus: status,
-		AmountFen: amount, Currency: "CNY", Paid: true, PaidAt: paidAt,
+		AmountFen: amount, Currency: "CNY", Paid: paid, Closed: closed, PaidAt: paidAt,
 	}}, nil
 }
 
@@ -202,7 +237,7 @@ func (p *AlipayProvider) DownloadTradeBill(ctx context.Context, config Config, b
 		return nil, err
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return nil, &ProviderError{Code: "alipay_bill_http_error", Message: "支付宝交易账单下载失败", Temporary: response.StatusCode >= 500}
+		return nil, &ProviderError{Code: "alipay_bill_http_error", Message: "支付宝交易账单下载失败", Temporary: paymentsdk.IsTemporaryHTTPStatus(response.StatusCode)}
 	}
 	raw, err := io.ReadAll(io.LimitReader(response.Body, maxTradeBillBytes+1))
 	if err != nil {
@@ -270,7 +305,7 @@ func (p *AlipayProvider) callJSON(ctx context.Context, config Config, method str
 		return &ProviderError{Code: "alipay_response_read_error", Message: "读取支付宝响应失败", Temporary: true, Cause: err}
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return &ProviderError{Code: "alipay_http_error", Message: "支付宝接口返回失败", Temporary: response.StatusCode >= 500}
+		return &ProviderError{Code: "alipay_http_error", Message: "支付宝接口返回失败", Temporary: paymentsdk.IsTemporaryHTTPStatus(response.StatusCode)}
 	}
 	responseKey := strings.ReplaceAll(method, ".", "_") + "_response"
 	var envelope map[string]json.RawMessage
@@ -306,12 +341,29 @@ func (p *AlipayProvider) callJSON(ctx context.Context, config Config, method str
 		if status.SubCode == "BILL_NOT_EXIST" {
 			return fmt.Errorf("%w: %s", ErrTradeBillNotFound, status.SubCode)
 		}
-		return &ProviderError{Code: status.SubCode, Message: "支付宝业务请求失败", Temporary: false}
+		errCode := strings.TrimSpace(status.SubCode)
+		if errCode == "" {
+			errCode = strings.TrimSpace(status.Code)
+		}
+		return &ProviderError{
+			Code:      errCode,
+			Message:   "支付宝业务请求失败",
+			Temporary: isAlipayTemporaryError(status.Code, status.SubCode),
+		}
 	}
 	if output == nil {
 		return nil
 	}
 	return json.Unmarshal(responseRaw, output)
+}
+
+// isAlipayTemporaryError 识别支付宝网关级瞬态故障码，避免瞬态抖动被宿主误判为确定拒绝而关单退库存。
+func isAlipayTemporaryError(code, subCode string) bool {
+	if strings.TrimSpace(code) == "20000" {
+		return true
+	}
+	sub := strings.ToUpper(strings.TrimSpace(subCode))
+	return strings.HasPrefix(sub, "ISP.") || sub == "ACQ.SYSTEM_ERROR" || sub == "SYSTEM_ERROR"
 }
 
 func (p *AlipayProvider) commonParams(config Config, method string) url.Values {

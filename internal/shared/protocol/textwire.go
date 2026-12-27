@@ -9,16 +9,14 @@ const (
 	TextWireChatCompletion = "chat-completion"
 	TextWireResponses      = "responses"
 	TextWireClaude         = "claude-api"
+	// TextWireGemini 仅用于 Agent 线格式识别（普通文本 create 仍走插件声明的映射）。
+	TextWireGemini = "gemini"
 )
 
 // TextWireForPath 按声明路径的末段端点识别文本线格式，识别不出时返回空字符串。
 // 路径里的 {{model}} 等模板变量和版本前缀不影响结果。
 func TextWireForPath(path string) string {
-	path = strings.ToLower(strings.TrimSpace(path))
-	if index := strings.IndexAny(path, "?#"); index >= 0 {
-		path = path[:index]
-	}
-	path = strings.TrimRight(path, "/")
+	path = normalizeWirePath(path)
 	switch {
 	case strings.HasSuffix(path, "/chat/completions"):
 		return TextWireChatCompletion
@@ -29,6 +27,27 @@ func TextWireForPath(path string) string {
 	default:
 		return ""
 	}
+}
+
+// AgentWireForPath 识别声明了 agent 操作的文本协议线格式（含 Gemini generateContent）。
+// 返回空字符串表示宿主无法为该路径构造 Agent 工具调用请求体，加载期必须拒绝。
+func AgentWireForPath(path string) string {
+	if wire := TextWireForPath(path); wire != "" {
+		return wire
+	}
+	normalized := normalizeWirePath(path)
+	if strings.HasSuffix(normalized, ":generatecontent") || strings.HasSuffix(normalized, ":streamgeneratecontent") {
+		return TextWireGemini
+	}
+	return ""
+}
+
+func normalizeWirePath(path string) string {
+	path = strings.ToLower(strings.TrimSpace(path))
+	if index := strings.IndexAny(path, "?#"); index >= 0 {
+		path = path[:index]
+	}
+	return strings.TrimRight(path, "/")
 }
 
 // TextWireForOperation 解析 "METHOD /path" 形式的操作摘要；文本请求只认 POST。

@@ -92,3 +92,18 @@ func TestMembershipCreditsMicrocredits(t *testing.T) {
 		t.Fatalf("missing micro credits = %d", got)
 	}
 }
+
+func TestConvertPaymentAmountRejectsEmptyCurrencyFailClosed(t *testing.T) {
+	if _, _, err := ConvertPaymentAmount(100, "", "CNY", 0); err == nil {
+		t.Fatal("empty source currency must fail closed")
+	}
+	if _, _, err := ConvertPaymentAmount(100, "CNY", "   ", 0); err == nil {
+		t.Fatal("empty target currency must fail closed")
+	}
+	if _, _, err := ConvertPaymentAmount(100, "", "", 0); err == nil {
+		t.Fatal("both empty currencies must fail closed")
+	}
+	if got, rate, err := ConvertPaymentAmount(100, "CNY", "CNY", 0); err != nil || got != 100 || rate != 0 {
+		t.Fatalf("valid CNY->CNY got=(%d,%d,%v)", got, rate, err)
+	}
+}

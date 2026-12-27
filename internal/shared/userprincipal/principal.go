@@ -15,6 +15,7 @@ type PublicUserGroup struct {
 type AuthUser struct {
 	ID          string          `json:"id"`
 	Username    string          `json:"username"`
+	DisplayName string          `json:"displayName,omitempty"`
 	PhoneMasked string          `json:"phoneMasked"`
 	AvatarURL   string          `json:"avatarUrl"`
 	Role        UserRole        `json:"role"`

@@ -1,0 +1,585 @@
+[
+  {
+    "name": "dedupe-same-resource-different-preview",
+    "prompt": "一只猫",
+    "candidates": [
+      {
+        "nodeId": "a",
+        "resourceId": "resource:abc",
+        "kind": "image",
+        "url": "https://cdn.example/a.png?sig=1",
+        "label": "图片1"
+      },
+      {
+        "nodeId": "a",
+        "resourceId": "resource:abc",
+        "kind": "image",
+        "url": "https://cdn.example/a.png?sig=2",
+        "label": "图片1"
+      },
+      {
+        "nodeId": "b",
+        "resourceId": "resource:def",
+        "kind": "image",
+        "url": "https://cdn.example/b.png",
+        "label": "图片2"
+      },
+      {
+        "nodeId": "t",
+        "kind": "text",
+        "text": "原始要求",
+        "label": "文本1"
+      }
+    ],
+    "expected": {
+      "references": [
+        {
+          "nodeId": "a",
+          "role": "reference",
+          "kind": "image",
+          "order": 0,
+          "resolution": "latest",
+          "origin": "connection"
+        },
+        {
+          "nodeId": "b",
+          "role": "reference",
+          "kind": "image",
+          "order": 2,
+          "resolution": "latest",
+          "origin": "connection"
+        },
+        {
+          "nodeId": "t",
+          "role": "source-text",
+          "kind": "text",
+          "order": 3,
+          "resolution": "latest",
+          "origin": "connection"
+        }
+      ],
+      "counts": {
+        "image": 2,
+        "video": 0,
+        "audio": 0,
+        "text": 1
+      },
+      "issues": []
+    }
+  },
+  {
+    "name": "same-image-first-and-last-frame",
+    "prompt": "",
+    "firstFrameNodeId": "a",
+    "lastFrameNodeId": "a",
+    "candidates": [
+      {
+        "nodeId": "a",
+        "resourceId": "resource:abc",
+        "kind": "image",
+        "url": "https://cdn.example/a.png",
+        "role": "first-frame",
+        "order": 0
+      },
+      {
+        "nodeId": "a",
+        "resourceId": "resource:abc",
+        "kind": "image",
+        "url": "https://cdn.example/a.png",
+        "role": "last-frame",
+        "order": 1
+      }
+    ],
+    "expected": {
+      "references": [
+        {
+          "nodeId": "a",
+          "role": "first-frame",
+          "kind": "image",
+          "order": 0,
+          "resolution": "latest",
+          "origin": "connection"
+        },
+        {
+          "nodeId": "a",
+          "role": "last-frame",
+          "kind": "image",
+          "order": 1,
+          "resolution": "latest",
+          "origin": "connection"
+        }
+      ],
+      "firstFrameNodeId": "a",
+      "lastFrameNodeId": "a",
+      "counts": {
+        "image": 2,
+        "video": 0,
+        "audio": 0,
+        "text": 0
+      },
+      "issues": []
+    }
+  },
+  {
+    "name": "explicit-mention-selects-only-referenced",
+    "prompt": "@图片2 请改为夜景",
+    "candidates": [
+      {
+        "nodeId": "a",
+        "resourceId": "resource:abc",
+        "kind": "image",
+        "url": "https://cdn.example/a.png",
+        "label": "图片1"
+      },
+      {
+        "nodeId": "b",
+        "resourceId": "resource:def",
+        "kind": "image",
+        "url": "https://cdn.example/b.png",
+        "label": "图片2"
+      }
+    ],
+    "expected": {
+      "references": [
+        {
+          "nodeId": "b",
+          "role": "reference",
+          "kind": "image",
+          "order": 0,
+          "resolution": "latest",
+          "origin": "mention"
+        }
+      ],
+      "counts": {
+        "image": 1,
+        "video": 0,
+        "audio": 0,
+        "text": 0
+      },
+      "issues": []
+    }
+  },
+  {
+    "name": "confirmed-spec-bindings-priority",
+    "prompt": "@图片1",
+    "candidates": [
+      {
+        "nodeId": "a",
+        "resourceId": "resource:abc",
+        "kind": "image",
+        "url": "https://cdn.example/a.png"
+      },
+      {
+        "nodeId": "t",
+        "kind": "text",
+        "text": "描述"
+      }
+    ],
+    "spec": {
+      "version": 1,
+      "mode": "image",
+      "prompt": "按文本",
+      "options": {},
+      "textInputMode": "append-sources",
+      "referenceBindings": [
+        {
+          "id": "b1",
+          "nodeId": "t",
+          "mediaType": "text",
+          "role": "source-text",
+          "order": 1,
+          "resolution": "snapshot"
+        },
+        {
+          "id": "b2",
+          "resourceId": "abc",
+          "mediaType": "image",
+          "role": "reference",
+          "order": 0,
+          "resolution": "latest"
+        },
+        {
+          "id": "b3",
+          "nodeId": "ghost",
+          "mediaType": "image",
+          "role": "reference",
+          "order": 2,
+          "resolution": "latest"
+        },
+        {
+          "id": "b4",
+          "nodeId": "a",
+          "mediaType": "image",
+          "role": "mask",
+          "order": 2,
+          "resolution": "latest"
+        },
+        {
+          "id": "b5",
+          "nodeId": "a",
+          "mediaType": "image",
+          "role": "source-text",
+          "order": 3,
+          "resolution": "latest"
+        }
+      ]
+    },
+    "expected": {
+      "references": [
+        {
+          "bindingId": "b2",
+          "nodeId": "a",
+          "role": "reference",
+          "kind": "image",
+          "order": 0,
+          "resolution": "latest",
+          "origin": "binding"
+        },
+        {
+          "bindingId": "b1",
+          "nodeId": "t",
+          "role": "source-text",
+          "kind": "text",
+          "order": 1,
+          "resolution": "snapshot",
+          "origin": "binding"
+        }
+      ],
+      "counts": {
+        "image": 1,
+        "video": 0,
+        "audio": 0,
+        "text": 1
+      },
+      "issues": [
+        "missing-binding-source",
+        "duplicate-binding-order",
+        "invalid-role"
+      ]
+    }
+  },
+  {
+    "name": "video-frames-mode-filters-media",
+    "prompt": "",
+    "firstFrameNodeId": "a",
+    "videoReferenceMode": "frames",
+    "candidates": [
+      {
+        "nodeId": "a",
+        "resourceId": "resource:abc",
+        "kind": "image",
+        "url": "https://cdn.example/a.png"
+      },
+      {
+        "nodeId": "v",
+        "resourceId": "resource:vid",
+        "kind": "video",
+        "url": "https://cdn.example/v.mp4"
+      },
+      {
+        "nodeId": "t",
+        "kind": "text",
+        "text": "镜头推进"
+      }
+    ],
+    "expected": {
+      "references": [
+        {
+          "nodeId": "a",
+          "role": "first-frame",
+          "kind": "image",
+          "order": 0,
+          "resolution": "latest",
+          "origin": "connection"
+        },
+        {
+          "nodeId": "t",
+          "role": "source-text",
+          "kind": "text",
+          "order": 2,
+          "resolution": "latest",
+          "origin": "connection"
+        }
+      ],
+      "firstFrameNodeId": "a",
+      "counts": {
+        "image": 1,
+        "video": 0,
+        "audio": 0,
+        "text": 1
+      },
+      "issues": [
+        "input-not-allowed"
+      ]
+    }
+  },
+  {
+    "name": "video-text-mode-filters-media",
+    "prompt": "",
+    "videoReferenceMode": "text",
+    "candidates": [
+      {
+        "nodeId": "a",
+        "resourceId": "resource:abc",
+        "kind": "image",
+        "url": "https://cdn.example/a.png"
+      },
+      {
+        "nodeId": "v",
+        "resourceId": "resource:vid",
+        "kind": "video",
+        "url": "https://cdn.example/v.mp4"
+      },
+      {
+        "nodeId": "t",
+        "kind": "text",
+        "text": "镜头推进"
+      }
+    ],
+    "expected": {
+      "references": [
+        {
+          "nodeId": "t",
+          "role": "source-text",
+          "kind": "text",
+          "order": 2,
+          "resolution": "latest",
+          "origin": "connection"
+        }
+      ],
+      "counts": {
+        "image": 0,
+        "video": 0,
+        "audio": 0,
+        "text": 1
+      },
+      "issues": [
+        "input-not-allowed",
+        "input-not-allowed"
+      ]
+    }
+  },
+  {
+    "name": "storage-key-only-image-and-data-url-fallback",
+    "prompt": "",
+    "candidates": [
+      {
+        "nodeId": "key-only",
+        "kind": "image",
+        "storageKey": "resource:key-only"
+      },
+      {
+        "nodeId": "empty",
+        "kind": "image",
+        "url": "",
+        "storageKey": ""
+      },
+      {
+        "nodeId": "data-url",
+        "kind": "image",
+        "dataUrl": "data:image/png;base64,QUJD"
+      }
+    ],
+    "expected": {
+      "references": [
+        {
+          "nodeId": "key-only",
+          "role": "reference",
+          "kind": "image",
+          "order": 0,
+          "resolution": "latest",
+          "origin": "connection"
+        },
+        {
+          "nodeId": "data-url",
+          "role": "reference",
+          "kind": "image",
+          "order": 2,
+          "resolution": "latest",
+          "origin": "connection"
+        }
+      ],
+      "counts": {
+        "image": 2,
+        "video": 0,
+        "audio": 0,
+        "text": 0
+      },
+      "issues": [
+        "missing-media"
+      ]
+    }
+  },
+  {
+    "name": "audio-mask-frame-bindings-order",
+    "prompt": "",
+    "candidates": [
+      {
+        "nodeId": "voice",
+        "kind": "audio",
+        "storageKey": "resource:voice"
+      },
+      {
+        "nodeId": "mask",
+        "kind": "image",
+        "storageKey": "resource:mask"
+      },
+      {
+        "nodeId": "start",
+        "kind": "image",
+        "storageKey": "resource:start"
+      }
+    ],
+    "spec": {
+      "version": 1,
+      "mode": "video",
+      "prompt": "按绑定生成",
+      "options": {},
+      "textInputMode": "prompt-only",
+      "referenceBindings": [
+        { "id": "a", "nodeId": "voice", "mediaType": "audio", "role": "reference", "order": 0, "resolution": "latest" },
+        { "id": "m", "nodeId": "mask", "mediaType": "image", "role": "mask", "order": 1, "resolution": "snapshot" },
+        { "id": "f", "nodeId": "start", "mediaType": "image", "role": "first-frame", "order": 2, "resolution": "latest" }
+      ]
+    },
+    "expected": {
+      "references": [
+        {
+          "bindingId": "a",
+          "nodeId": "voice",
+          "role": "reference",
+          "kind": "audio",
+          "order": 0,
+          "resolution": "latest",
+          "origin": "binding"
+        },
+        {
+          "bindingId": "m",
+          "nodeId": "mask",
+          "role": "mask",
+          "kind": "image",
+          "order": 1,
+          "resolution": "snapshot",
+          "origin": "binding"
+        },
+        {
+          "bindingId": "f",
+          "nodeId": "start",
+          "role": "first-frame",
+          "kind": "image",
+          "order": 2,
+          "resolution": "latest",
+          "origin": "binding"
+        }
+      ],
+      "firstFrameNodeId": "start",
+      "counts": {
+        "image": 2,
+        "video": 0,
+        "audio": 1,
+        "text": 0
+      },
+      "issues": []
+    }
+  },
+  {
+    "name": "duplicate-same-resource-across-nodes",
+    "prompt": "",
+    "candidates": [
+      {
+        "nodeId": "a",
+        "resourceId": "resource:same",
+        "kind": "image",
+        "url": "https://cdn.example/same.png?sig=1"
+      },
+      {
+        "nodeId": "b",
+        "resourceId": "resource:same",
+        "kind": "image",
+        "url": "https://cdn.example/same.png?sig=2"
+      }
+    ],
+    "expected": {
+      "references": [
+        {
+          "nodeId": "a",
+          "role": "reference",
+          "kind": "image",
+          "order": 0,
+          "resolution": "latest",
+          "origin": "connection"
+        }
+      ],
+      "counts": {
+        "image": 1,
+        "video": 0,
+        "audio": 0,
+        "text": 0
+      },
+      "issues": []
+    }
+  },
+  {
+    "name": "duplicate-mention-and-node-token-once",
+    "prompt": "@图片1 参考 @[node:a] 再生成",
+    "candidates": [
+      {
+        "nodeId": "a",
+        "resourceId": "resource:same",
+        "kind": "image",
+        "url": "https://cdn.example/same.png",
+        "label": "图片1"
+      }
+    ],
+    "expected": {
+      "references": [
+        {
+          "nodeId": "a",
+          "role": "reference",
+          "kind": "image",
+          "order": 0,
+          "resolution": "latest",
+          "origin": "mention"
+        }
+      ],
+      "counts": {
+        "image": 1,
+        "video": 0,
+        "audio": 0,
+        "text": 0
+      },
+      "issues": []
+    }
+  },
+  {
+    "name": "no-media-text-only",
+    "prompt": "写一段旁白",
+    "candidates": [
+      {
+        "nodeId": "t",
+        "kind": "text",
+        "text": "镜头缓慢推进",
+        "label": "文本1"
+      }
+    ],
+    "expected": {
+      "references": [
+        {
+          "nodeId": "t",
+          "role": "source-text",
+          "kind": "text",
+          "order": 0,
+          "resolution": "latest",
+          "origin": "connection"
+        }
+      ],
+      "counts": {
+        "image": 0,
+        "video": 0,
+        "audio": 0,
+        "text": 1
+      },
+      "issues": []
+    }
+  }
+]

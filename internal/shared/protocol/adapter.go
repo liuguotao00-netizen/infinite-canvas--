@@ -1,6 +1,10 @@
 package protocol
 
-import "context"
+import (
+	"context"
+	"encoding/json"
+	"strings"
+)
 
 // Adapter owns only protocol translation. The host owns credentials, outbound
 // security, polling leases, billing, result downloads and task recovery.
@@ -80,6 +84,24 @@ type AgentToolCall struct {
 	Name             string
 	Arguments        string
 	ThoughtSignature string
+	// ArgumentsError 记录上游工具参数解析状态（invalid_json / not_object），空表示合法 JSON 对象或未提供。
+	ArgumentsError string
+}
+
+// ToolArgumentsIssue 判断工具参数文本能否解析为 JSON 对象；空文本按空对象处理，非空非法/非对象返回稳定原因。
+func ToolArgumentsIssue(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	var value any
+	if err := json.Unmarshal([]byte(trimmed), &value); err != nil {
+		return "invalid_json"
+	}
+	if _, ok := value.(map[string]any); !ok {
+		return "not_object"
+	}
+	return ""
 }
 
 type AgentResult struct {

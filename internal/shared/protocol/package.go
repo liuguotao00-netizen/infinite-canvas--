@@ -17,6 +17,11 @@ const (
 	PluginManifestMaxBytes = 512 << 10
 	pluginPackageMaxFiles  = 256
 	pluginPackageMaxEntry  = 16 << 20
+	// pluginPackageMaxTotalBytes 限制单包解压总字节硬上限，防止 256*16MiB=4GiB Zip Bomb OOM；
+	// 设为 64 MiB 以兼容官方多平台支付插件全量解压（约 42 MiB）并匹配 48 MiB 压缩包上限。
+	pluginPackageMaxTotalBytes       = 64 << 20
+	pluginPackageMaxCompressionRatio = 100
+	pluginPackageRatioCheckMinBytes  = 1 << 20
 )
 
 // PluginPackage is the transport envelope for every uploaded plugin. The
@@ -83,6 +88,9 @@ func readPluginPackage(data []byte, keep func(name string) bool) (PluginPackage,
 	}
 	files := make(map[string][]byte, len(reader.File))
 	var manifestRaw []byte
+	var declaredTotalBytes uint64
+	var totalBytes uint64
+	archiveBytes := uint64(len(data))
 	for _, file := range reader.File {
 		name, err := validatePluginPackagePath(file.Name)
 		if err != nil {
@@ -100,15 +108,30 @@ func readPluginPackage(data []byte, keep func(name string) bool) (PluginPackage,
 		if file.UncompressedSize64 > pluginPackageMaxEntry {
 			return PluginPackage{}, fmt.Errorf("plugin package file %q exceeds %d bytes", name, pluginPackageMaxEntry)
 		}
+		if file.UncompressedSize64 > pluginPackageMaxTotalBytes-declaredTotalBytes {
+			return PluginPackage{}, fmt.Errorf("plugin package total uncompressed size exceeds %d bytes", pluginPackageMaxTotalBytes)
+		}
+		declaredTotalBytes += file.UncompressedSize64
+		if exceedsCompressionRatio(file.UncompressedSize64, file.CompressedSize64) {
+			return PluginPackage{}, fmt.Errorf("plugin package file %q exceeds maximum compression ratio", name)
+		}
 		if keep != nil && name != "manifest.json" && !keep(name) {
 			files[name] = nil
 			continue
+		}
+		if totalBytes >= pluginPackageMaxTotalBytes {
+			return PluginPackage{}, fmt.Errorf("plugin package total uncompressed size exceeds %d bytes", pluginPackageMaxTotalBytes)
+		}
+		remaining := pluginPackageMaxTotalBytes - totalBytes
+		entryLimit := uint64(pluginPackageMaxEntry)
+		if remaining < entryLimit {
+			entryLimit = remaining
 		}
 		stream, err := file.Open()
 		if err != nil {
 			return PluginPackage{}, fmt.Errorf("open plugin package file %q: %w", name, err)
 		}
-		content, readErr := io.ReadAll(io.LimitReader(stream, pluginPackageMaxEntry+1))
+		content, readErr := io.ReadAll(io.LimitReader(stream, int64(entryLimit)+1))
 		closeErr := stream.Close()
 		if readErr != nil {
 			return PluginPackage{}, fmt.Errorf("read plugin package file %q: %w", name, readErr)
@@ -116,8 +139,19 @@ func readPluginPackage(data []byte, keep func(name string) bool) (PluginPackage,
 		if closeErr != nil {
 			return PluginPackage{}, fmt.Errorf("close plugin package file %q: %w", name, closeErr)
 		}
-		if len(content) > pluginPackageMaxEntry {
+		actualLen := uint64(len(content))
+		if actualLen > pluginPackageMaxEntry {
 			return PluginPackage{}, fmt.Errorf("plugin package file %q exceeds %d bytes", name, pluginPackageMaxEntry)
+		}
+		if actualLen > remaining {
+			return PluginPackage{}, fmt.Errorf("plugin package total uncompressed size exceeds %d bytes", pluginPackageMaxTotalBytes)
+		}
+		if exceedsCompressionRatio(actualLen, file.CompressedSize64) {
+			return PluginPackage{}, fmt.Errorf("plugin package file %q exceeds maximum compression ratio", name)
+		}
+		totalBytes += actualLen
+		if exceedsCompressionRatio(totalBytes, archiveBytes) {
+			return PluginPackage{}, fmt.Errorf("plugin package exceeds maximum compression ratio")
 		}
 		files[name] = content
 		if name == "manifest.json" {
@@ -141,6 +175,18 @@ func readPluginPackage(data []byte, keep func(name string) bool) (PluginPackage,
 		return PluginPackage{}, err
 	}
 	return PluginPackage{Manifest: manifest, ManifestRaw: manifestRaw, Files: files}, nil
+}
+
+// exceedsCompressionRatio 拦截 Zip Bomb：解压字节超过 1 MiB 且压缩比高于 100 倍（或压缩字节为 0）即拒。
+func exceedsCompressionRatio(uncompressedBytes, compressedBytes uint64) bool {
+	if uncompressedBytes <= pluginPackageRatioCheckMinBytes {
+		return false
+	}
+	if compressedBytes == 0 {
+		return true
+	}
+	return uncompressedBytes/pluginPackageMaxCompressionRatio > compressedBytes ||
+		(uncompressedBytes/pluginPackageMaxCompressionRatio == compressedBytes && uncompressedBytes%pluginPackageMaxCompressionRatio > 0)
 }
 
 func validatePluginPackagePath(name string) (string, error) {

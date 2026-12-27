@@ -31,8 +31,9 @@ func workflowPluginManifest(id, name, description string) protocol.Manifest {
 			Vendor:        "内置工作流",
 			Description:   description,
 			Documentation: "# " + name + "\n\n## 宿主运行时合同\n\n该工作流能力由插件运行时统一管理。",
-			Enabled:       false,
-			Installable:   true,
+			// 空库冷启动默认与平台可用状态对齐，避免管理端开放 RunningHub 工作流而普通用户执行被 403 阻断。
+			Enabled:     true,
+			Installable: true,
 		},
 		Surfaces:    []string{"node", "settings"},
 		Runtime:     protocol.ManifestRuntime{Backend: "trusted-backend", Web: "trusted-backend"},

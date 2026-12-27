@@ -22,7 +22,6 @@ type Surface string
 
 const (
 	SurfaceAdminSystemChannel Surface = "admin.system-channel"
-	SurfaceUserCustomChannel  Surface = "user.custom-channel"
 	SurfaceCanvas             Surface = "canvas"
 	SurfaceCreation           Surface = "creation"
 	SurfaceAgent              Surface = "agent"

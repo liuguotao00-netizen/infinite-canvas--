@@ -1,0 +1,63 @@
+[
+  {
+    "name": "signed-resource-url-ignores-temp-signature",
+    "input": {
+      "sourceKind": "task",
+      "taskId": "task-1",
+      "outputIndex": 0,
+      "targetNodeId": "node-a",
+      "intent": "replace",
+      "resourceKey": "resource:r1?sig=old"
+    },
+    "expectedKey": "task|task-1|0|replace|node-a||resource:r1"
+  },
+  {
+    "name": "http-url-not-stable-resource",
+    "input": {
+      "sourceKind": "task",
+      "taskId": "task-2",
+      "outputIndex": 1,
+      "targetNodeId": "node-b",
+      "intent": "append-version",
+      "resourceKey": "https://cdn.example/a.png?sig=temp"
+    },
+    "expectedKey": "task|task-2|1|append-version|node-b||https://cdn.example/a.png"
+  },
+  {
+    "name": "local-step-uses-step-id-and-resource-key",
+    "input": {
+      "sourceKind": "media-tool",
+      "stepId": "source-1:frame:1000:画面",
+      "outputIndex": 0,
+      "targetNodeId": "node-c",
+      "intent": "sidecar",
+      "resourceKey": "resource:frame-1"
+    },
+    "expectedKey": "media-tool|source-1:frame:1000:画面|0|sidecar|node-c||resource:frame-1"
+  },
+  {
+    "name": "version-id-participates-in-key",
+    "input": {
+      "sourceKind": "task",
+      "taskId": "task-3",
+      "outputIndex": 0,
+      "targetNodeId": "node-d",
+      "intent": "append-version",
+      "resourceKey": "asset-42",
+      "versionId": "v2"
+    },
+    "expectedKey": "task|task-3|0|append-version|node-d|v2|asset-42"
+  },
+  {
+    "name": "data-url-not-stable-resource",
+    "input": {
+      "sourceKind": "local-step",
+      "stepId": "local-1",
+      "outputIndex": 2,
+      "targetNodeId": "node-e",
+      "intent": "layer-group",
+      "resourceKey": "data:image/png;base64,AAAA"
+    },
+    "expectedKey": "local-step|local-1|2|layer-group|node-e||data:image/png;base64,AAAA"
+  }
+]

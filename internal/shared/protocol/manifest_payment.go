@@ -72,7 +72,10 @@ func normalizeManifestForProvider(manifest *Manifest, index int) error {
 	if hasCapability(provider.Capabilities, CapabilityText) {
 		manifest.Metadata.TextWire = TextWireForPath(provider.Create.Path)
 		if provider.Agent != nil {
-			manifest.Metadata.AgentWire = TextWireForPath(provider.Agent.Path)
+			manifest.Metadata.AgentWire = AgentWireForPath(provider.Agent.Path)
+			if manifest.Metadata.AgentWire == "" {
+				return fmt.Errorf("provider %q declares agent operation with unsupported wire path %q", provider.ID, provider.Agent.Path)
+			}
 		}
 	}
 	manifest.Metadata.Auth = provider.Auth

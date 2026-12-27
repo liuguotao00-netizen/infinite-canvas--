@@ -3,6 +3,9 @@ package protocol
 import (
 	"archive/zip"
 	"bytes"
+	"crypto/sha256"
+	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -137,4 +140,65 @@ func zipPluginPackage(t *testing.T, files map[string][]byte) []byte {
 		t.Fatal(err)
 	}
 	return buffer.Bytes()
+}
+
+func TestParsePluginPackageBlocksZipBombAndTotalSizeLimit(t *testing.T) {
+	manifest := []byte(`{
+		"apiVersion":"yingce.plugin/v1",
+		"id":"zip-bomb-test",
+		"name":"Zip Bomb Test",
+		"version":"1.0.0",
+		"author":"Test",
+		"contributes":{"smsProviders":[{"id":"zip-bomb-sms","label":"Bomb"}]}
+	}`)
+
+	t.Run("单文件高压缩比 Zip Bomb 立即拦截", func(t *testing.T) {
+		// 4 MiB 全零数据经 DEFLATE 压缩后约 ~4 KiB，压缩比 > 900x，远超 100x 上限。
+		bomb := zipPluginPackage(t, map[string][]byte{
+			"manifest.json":   manifest,
+			"assets/bomb.bin": bytes.Repeat([]byte{0}, 4<<20),
+		})
+		if _, err := ParsePluginPackage(bomb); err == nil || !strings.Contains(err.Error(), "compression ratio") {
+			t.Fatalf("single-file zip bomb expected compression ratio error, got %v", err)
+		}
+		if _, err := InspectPluginPackage(bomb); err == nil || !strings.Contains(err.Error(), "compression ratio") {
+			t.Fatalf("InspectPluginPackage single-file zip bomb expected compression ratio error, got %v", err)
+		}
+	})
+
+	t.Run("拆分多小文件绕过单文件阈值的高压缩比 Zip Bomb 被整包比率拦截", func(t *testing.T) {
+		files := map[string][]byte{"manifest.json": manifest}
+		// 6 个 800 KiB 全零文件（每个 < 1 MiB 阈值，总计 4.8 MiB，压缩后不足 10 KiB，整包压缩比 > 400x）。
+		chunk := bytes.Repeat([]byte{0}, 800<<10)
+		for i := 0; i < 6; i++ {
+			files[fmt.Sprintf("assets/part-%d.bin", i)] = chunk
+		}
+		bomb := zipPluginPackage(t, files)
+		if _, err := ParsePluginPackage(bomb); err == nil || !strings.Contains(err.Error(), "compression ratio") {
+			t.Fatalf("multi-file zip bomb expected compression ratio error, got %v", err)
+		}
+	})
+
+	t.Run("总解压大小超过硬上限立即拦截", func(t *testing.T) {
+		// 用重复模式加高熵填充生成低压缩比数据：压缩比 ~1.5x（低于 100x），但总解压超过 64 MiB 且压缩包本身 <= 48 MiB。
+		// 构造 6 个 12 MiB 文件 = 72 MiB 解压大小，使用伪随机高熵块让每个文件压成 ~6 MiB（整包 ~36 MiB < 48 MiB）。
+		incompressible := make([]byte, 12<<20)
+		// 每 64 字节填充 32 字节 SHA-256 哈希 + 32 字节重复字节 -> 压缩比约 2x，6 份压缩后 ~36 MiB，解压 72 MiB > 64 MiB。
+		var seed [32]byte
+		for offset := 0; offset+64 <= len(incompressible); offset += 64 {
+			seed = sha256.Sum256(seed[:])
+			copy(incompressible[offset:offset+32], seed[:])
+		}
+		files := map[string][]byte{"manifest.json": manifest}
+		for i := 0; i < 6; i++ {
+			files[fmt.Sprintf("assets/blob-%d.bin", i)] = incompressible
+		}
+		oversized := zipPluginPackage(t, files)
+		if len(oversized) > PluginPackageMaxBytes {
+			t.Fatalf("test archive unexpectedly exceeded PluginPackageMaxBytes: %d", len(oversized))
+		}
+		if _, err := ParsePluginPackage(oversized); err == nil || !strings.Contains(err.Error(), "total uncompressed size") {
+			t.Fatalf("oversized uncompressed package expected total size error, got %v", err)
+		}
+	})
 }

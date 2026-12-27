@@ -119,21 +119,3 @@ func TestMapPricesPreservesValidationAndCopiesTiers(t *testing.T) {
 		t.Fatal("converter error must propagate")
 	}
 }
-
-func TestOrderCostMicrocredits(t *testing.T) {
-	if got := OrderCostMicrocredits(false, "", 100, 0, 1, 1); got != 0 {
-		t.Fatalf("unconfigured pricing should yield 0, got %d", got)
-	}
-	if got := OrderCostMicrocredits(true, "", 25, 999, 3, 1); got != 75 {
-		t.Fatalf("unit*qty cost mismatch: %d", got)
-	}
-	if got := OrderCostMicrocredits(true, "token", 25, 40, 0, 2); got != 80 {
-		t.Fatalf("token billing should use output token price: %d", got)
-	}
-	if got := OrderCostMicrocredits(true, "", 10, 0, 1, 1); got != 10 {
-		t.Fatalf("cost quantity defaults to 1: %d", got)
-	}
-	if got := OrderCostMicrocredits(true, "", -1, 0, 1, 1); got != 0 {
-		t.Fatalf("negative unit should yield 0, got %d", got)
-	}
-}

@@ -32,6 +32,19 @@ func TestTextWireForPath(t *testing.T) {
 	if got := TextWireForOperation("GET /v1/chat/completions"); got != "" {
 		t.Fatalf("TextWireForOperation(GET) = %q, want empty", got)
 	}
+	agentTests := map[string]string{
+		"/v1/chat/completions": TextWireChatCompletion,
+		"/v1/responses":        TextWireResponses,
+		"/v1/messages":         TextWireClaude,
+		"/v1beta/models/{{model}}:generateContent":       TextWireGemini,
+		"/v1beta/models/{{model}}:streamGenerateContent": TextWireGemini,
+		"/v2/custom/agent":                               "",
+	}
+	for path, want := range agentTests {
+		if got := AgentWireForPath(path); got != want {
+			t.Errorf("AgentWireForPath(%q) = %q, want %q", path, got, want)
+		}
+	}
 }
 
 // 官方文本插件的 ID 大多不是 chat-completion；宿主必须按声明路径识别线格式，
@@ -85,7 +98,10 @@ func TestOfficialTextProvidersDeclareTextWireByPath(t *testing.T) {
 	if agentWires["deepseek-chat"] != TextWireChatCompletion {
 		t.Errorf("deepseek-chat agent wire = %q", agentWires["deepseek-chat"])
 	}
-	for _, id := range []string{"cohere-chat-v2", "ollama-chat", "minimax-text-native", "gemini-generate-content", "aws-bedrock-converse"} {
+	if wires["gemini-generate-content"] != "" || agentWires["gemini-generate-content"] != TextWireGemini {
+		t.Errorf("gemini-generate-content wires = %q/%q, want empty/%q", wires["gemini-generate-content"], agentWires["gemini-generate-content"], TextWireGemini)
+	}
+	for _, id := range []string{"cohere-chat-v2", "ollama-chat", "minimax-text-native", "aws-bedrock-converse"} {
 		if _, ok := wires[id]; !ok {
 			t.Errorf("official text provider %s is missing from the package catalog", id)
 			continue
@@ -93,6 +109,32 @@ func TestOfficialTextProvidersDeclareTextWireByPath(t *testing.T) {
 		if wires[id] != "" || agentWires[id] != "" {
 			t.Errorf("%s must keep its plugin-defined wire, got %q/%q", id, wires[id], agentWires[id])
 		}
+	}
+}
+
+func TestManifestRejectsUnsupportedAgentWirePath(t *testing.T) {
+	raw := []byte(`{
+		"apiVersion": "yingce.plugin/v1",
+		"id": "custom-bad-agent",
+		"version": "1.0.0",
+		"name": "Custom Bad Agent",
+		"author": "Test",
+		"documentation": "# Test",
+		"contributes": {
+			"providers": [{
+				"id": "custom-bad-agent",
+				"label": "Custom Bad Agent",
+				"capabilities": ["text"],
+				"scopes": ["canvas"],
+				"create": { "method": "POST", "path": "/v2/chat", "body": { "messages": [] } },
+				"agent": { "method": "POST", "path": "/v2/custom/agent", "body": { "messages": [] } },
+				"response": { "textPaths": ["text"], "resultKind": "text" },
+				"agentResponse": { "textPaths": ["text"] }
+			}]
+		}
+	}`)
+	if _, err := LoadInstalledProviders(raw); err == nil || !strings.Contains(err.Error(), "unsupported wire path") {
+		t.Fatalf("LoadInstalledProviders() err = %v, want unsupported wire path error", err)
 	}
 }
 

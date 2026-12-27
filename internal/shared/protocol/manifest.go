@@ -88,6 +88,8 @@ type ManifestResponse struct {
 // tool-capable text request. Tool call paths are resolved against each item in
 // ToolCallsPath.
 type ManifestAgentResponse struct {
+	Text                   any      `json:"text,omitempty"`
+	Reasoning              any      `json:"reasoning,omitempty"`
 	TextPaths              []string `json:"textPaths,omitempty"`
 	ReasoningPaths         []string `json:"reasoningPaths,omitempty"`
 	ToolCallsPath          string   `json:"toolCallsPath,omitempty"`
@@ -201,7 +203,7 @@ func ValidateManifest(manifest Manifest) error {
 	backend := strings.TrimSpace(manifest.Runtime.Backend)
 	switch backend {
 	case "", "declarative":
-	case "rpc", "wasm":
+	case "rpc":
 		if len(manifest.Contributes.Providers) > 0 {
 			return fmt.Errorf("provider contributions must declare the declarative backend")
 		}
@@ -259,7 +261,7 @@ func ValidateManifest(manifest Manifest) error {
 		}
 		for _, scope := range provider.Scopes {
 			switch scope {
-			case SurfaceAdminSystemChannel, SurfaceUserCustomChannel, SurfaceCanvas, SurfaceCreation, SurfaceAgent:
+			case SurfaceAdminSystemChannel, SurfaceCanvas, SurfaceCreation, SurfaceAgent:
 			default:
 				return fmt.Errorf("unsupported protocol scope %q", scope)
 			}

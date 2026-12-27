@@ -17,8 +17,11 @@ import (
 )
 
 const (
-	maxTradeBillBytes   = 64 << 20
-	maxTradeBillRecords = 500_000
+	// 与宿主 RPC 通道 pluginRPCBillMaxOutput (32 MiB) 对齐：
+	// 单条 BillRecord JSON 约 200B，120,000 条约 24 MiB，确保在 32 MiB RPC 预算内安全序列化且不被宿主 SIGKILL。
+	maxTradeBillBytes    = 32 << 20
+	maxTradeBillRecords  = 120_000
+	maxTradeBillRPCBytes = 32 << 20
 )
 
 func parseWeChatTradeBill(raw []byte) ([]BillRecord, error) {
@@ -144,7 +147,8 @@ func alipayBillFiles(raw []byte) ([][]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		data, readErr := io.ReadAll(io.LimitReader(stream, maxTradeBillBytes+1))
+		remaining := maxTradeBillBytes - total
+		data, readErr := io.ReadAll(io.LimitReader(stream, remaining+1))
 		closeErr := stream.Close()
 		if readErr != nil {
 			return nil, readErr
@@ -152,10 +156,13 @@ func alipayBillFiles(raw []byte) ([][]byte, error) {
 		if closeErr != nil {
 			return nil, closeErr
 		}
-		if len(data) > maxTradeBillBytes {
-			return nil, errors.New("支付宝账单文件超过安全限制")
+		if int64(len(data)) > remaining {
+			return nil, errors.New("支付宝账单压缩包超过安全限制")
 		}
 		total += int64(len(data))
+		if total > maxTradeBillBytes {
+			return nil, errors.New("支付宝账单压缩包超过安全限制")
+		}
 		files = append(files, data)
 	}
 	if len(files) == 0 {

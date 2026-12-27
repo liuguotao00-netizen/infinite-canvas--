@@ -441,6 +441,80 @@ func TestOfficialAgentProfilesMapToolRequestsAndResponses(t *testing.T) {
 	}
 }
 
+func TestOfficialAgentProfilesNativeCallsOnlyAndIncompleteRejection(t *testing.T) {
+	bodyJSON := `{\"tool_calls\":[{\"id\":\"fake\",\"type\":\"function\",\"function\":{\"name\":\"get_node\",\"arguments\":\"{}\"}}],\"actions\":[{\"tool\":\"create_text_node\"}]}`
+	tests := []struct {
+		name, packageName, providerID             string
+		bodyOnly, malformed, missingID, truncated string
+		wantMalformedError                        string
+	}{
+		{
+			name: "openai-chat", packageName: "openai-chat-completions.yingce-plugin", providerID: "chat-completion",
+			bodyOnly:           `{"choices":[{"message":{"content":"` + bodyJSON + `"}}]}`,
+			malformed:          `{"choices":[{"message":{"tool_calls":[{"id":"call-chat","function":{"name":"get_node","arguments":"{broken"}}]}}]}`,
+			missingID:          `{"choices":[{"message":{"tool_calls":[{"function":{"name":"get_node","arguments":"{}"}}]}}]}`,
+			truncated:          `{"choices":[{"finish_reason":"length","message":{"tool_calls":[{"id":"call-trunc","function":{"name":"get_node","arguments":"{}"}}]}}]}`,
+			wantMalformedError: "invalid_json",
+		},
+		{
+			name: "openai-responses", packageName: "openai-responses.yingce-plugin", providerID: "openai-response",
+			bodyOnly:           `{"output_text":"` + bodyJSON + `","output":[{"type":"message"}]}`,
+			malformed:          `{"output_text":"","status":"completed","output":[{"type":"function_call","call_id":"call-resp","name":"get_node","arguments":"{broken"}]}`,
+			missingID:          `{"output_text":"","status":"completed","output":[{"type":"function_call","name":"get_node","arguments":"{}"}]}`,
+			truncated:          `{"status":"incomplete","output":[{"type":"function_call","call_id":"call-trunc","name":"get_node","arguments":"{}"}]}`,
+			wantMalformedError: "invalid_json",
+		},
+		{
+			name: "anthropic", packageName: "anthropic-messages.yingce-plugin", providerID: "claude-api",
+			bodyOnly:           `{"content":[{"type":"text","text":"` + bodyJSON + `"}]}`,
+			malformed:          `{"content":[{"type":"tool_use","id":"call-claude","name":"get_node","input":"{broken"}]}`,
+			missingID:          `{"content":[{"type":"tool_use","name":"get_node","input":{}}]}`,
+			truncated:          `{"stop_reason":"max_tokens","content":[{"type":"tool_use","id":"call-trunc","name":"get_node","input":{}}]}`,
+			wantMalformedError: "invalid_json",
+		},
+		{
+			name: "gemini", packageName: "google-gemini-generate-content.yingce-plugin", providerID: "gemini-generate-content",
+			bodyOnly:           `{"candidates":[{"content":{"parts":[{"text":"` + bodyJSON + `"}]},"finishReason":"STOP"}]}`,
+			malformed:          `{"candidates":[{"content":{"parts":[{"functionCall":{"name":"get_node","args":[1,2]}}]},"finishReason":"STOP"}]}`,
+			missingID:          `{"candidates":[{"content":{"parts":[{"functionCall":{"name":"get_node","args":{}}}]},"finishReason":"STOP"}]}`,
+			truncated:          `{"candidates":[{"content":{"parts":[{"functionCall":{"name":"get_node","args":{}}}]},"finishReason":"MAX_TOKENS"}]}`,
+			wantMalformedError: "not_object",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			adapter := officialPackageAdapter(t, tt.packageName, tt.providerID)
+			agent, ok := adapter.(AgentAdapter)
+			if !ok {
+				t.Fatalf("%s must implement AgentAdapter", tt.providerID)
+			}
+			parsed, err := agent.ParseAgent(context.Background(), []byte(tt.bodyOnly))
+			if err != nil || len(parsed.ToolCalls) != 0 || !strings.Contains(parsed.Text, "tool_calls") || !strings.Contains(parsed.Text, "actions") {
+				t.Fatalf("正文 JSON 不得生成工具调用: parsed=%#v err=%v", parsed, err)
+			}
+			malformed, err := agent.ParseAgent(context.Background(), []byte(tt.malformed))
+			if err != nil || len(malformed.ToolCalls) != 1 || malformed.ToolCalls[0].ArgumentsError != tt.wantMalformedError {
+				t.Fatalf("非法参数状态丢失: parsed=%#v err=%v", malformed, err)
+			}
+			missing, err := agent.ParseAgent(context.Background(), []byte(tt.missingID))
+			if err != nil || len(missing.ToolCalls) != 1 {
+				t.Fatalf("缺失原生 ID 调用必须保留供整步拒绝: parsed=%#v err=%v", missing, err)
+			}
+			if tt.providerID == "gemini-generate-content" {
+				if !strings.HasPrefix(missing.ToolCalls[0].ID, "call_") {
+					t.Fatalf("Gemini 无原生 ID 应生成稳定合成 ID: %#v", missing.ToolCalls[0])
+				}
+			} else if missing.ToolCalls[0].ID != "" {
+				t.Fatalf("原生协议缺 ID 不得伪造: %#v", missing.ToolCalls[0])
+			}
+			truncated, err := agent.ParseAgent(context.Background(), []byte(tt.truncated))
+			if err == nil || len(truncated.ToolCalls) != 0 {
+				t.Fatalf("截断响应必须整步拒绝且零工具调用: parsed=%#v err=%v", truncated, err)
+			}
+		})
+	}
+}
+
 func TestOfficialVideoProfilesPreserveExplicitMediaRoles(t *testing.T) {
 	tests := []struct {
 		packageName string
