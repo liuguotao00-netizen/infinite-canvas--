@@ -102,6 +102,7 @@ func (svc Service) ResourceAccessBatch(ctx context.Context, requests []ResourceA
 	if len(requests) == 0 || len(requests) > 100 {
 		return nil, kernel.BadRequest("每批资源访问请求须为 1–100 项")
 	}
+	svc = svc.WithContext(ctx)
 	storageSetting, err := svc.loadStorageSettings()
 	if err != nil {
 		return nil, err

@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 
+	"mfncanvas/internal/modules/canvas/contract"
 	"mfncanvas/internal/platform/kernel"
 )
 
@@ -47,6 +48,54 @@ func optionalOperationField(field string) bool {
 // isNodeBookkeepingField 标记节点顶层簿记字段，不参与冲突基线比较。
 func isNodeBookkeepingField(field string) bool {
 	return field == "updatedAt"
+}
+
+// nodeLocked 读取节点锁定状态；锁定节点只允许修改 metadata.locked 本身（解锁），
+// 其他写入（含任务迟到回写）必须由客户端保留待接收或先显式解锁，服务端不信任客户端声明。
+// 锁值不是布尔时的损坏文档按锁定处理，避免绕过锁定保护。
+func nodeLocked(node map[string]any) bool {
+	value, exists := canvasPathValue(node, "metadata.locked")
+	if !exists || value == nil {
+		return false
+	}
+	locked, ok := value.(bool)
+	if !ok {
+		return true
+	}
+	return locked
+}
+
+// onlyNodeLockPatch 仅允许锁定节点执行合法解锁：补丁必须只包含 metadata.locked 且值为布尔 false。
+func onlyNodeLockPatch(patch map[string]json.RawMessage) bool {
+	if len(patch) != 1 {
+		return false
+	}
+	raw, ok := patch["metadata.locked"]
+	if !ok || !validLockValue(raw) {
+		return false
+	}
+	var locked bool
+	if err := json.Unmarshal(raw, &locked); err != nil {
+		return false
+	}
+	return !locked
+}
+
+// validLockValue 校验直接写入 metadata.locked 的值必须为 JSON 布尔。
+func validLockValue(raw json.RawMessage) bool {
+	var value bool
+	return json.Unmarshal(raw, &value) == nil && strings.TrimSpace(string(raw)) != "null"
+}
+
+func isJSONBool(value any) bool {
+	_, ok := value.(bool)
+	return ok
+}
+
+// nodeInputReferences 判断其他节点是否把目标节点作为节点引用（帧/蒙版/音频/结构化绑定/图层/派生来源/提示词引用等），
+// 引用字段清单与用途统一由 canvas contract 节点引用契约声明，删除来源前必须拒绝悬空引用。
+func nodeInputReferences(node map[string]any, targetID string) bool {
+	return contract.NodeReferencesTarget(node, targetID, contract.NodeReferencePurposeDelete)
 }
 
 // DiffDocuments 把完整文档变成对象级操作。已有节点按叶子路径打补丁，
@@ -159,6 +208,28 @@ func diffObject(before, after map[string]any, prefix string) (map[string]json.Ra
 func ApplyOperations(payload map[string]json.RawMessage, operations []Operation) error {
 	nodes := orderedCanvasObjects(rawJSON(payload["nodes"]))
 	connections := orderedCanvasObjects(rawJSON(payload["connections"]))
+	// 共同删除引用者与被引用者按整批操作后的最终节点集合判断，不受操作输入顺序影响；
+	// 单删仍拒绝悬空引用；同批后续重新创建的节点 ID 视为最终存在，不能跳过其引用校验。
+	batchRemoved := map[string]bool{}
+	for _, op := range operations {
+		switch op.Type {
+		case "remove_node":
+			if strings.TrimSpace(op.ID) != "" {
+				batchRemoved[op.ID] = true
+			}
+		case "create_node":
+			var node map[string]any
+			if err := json.Unmarshal(op.Node, &node); err == nil {
+				if id := strings.TrimSpace(canvasString(node["id"])); id != "" {
+					delete(batchRemoved, id)
+				}
+			}
+		}
+	}
+	// 记录进入本批次时已锁定的节点：锁定节点只允许独立解锁请求，禁止在同一批次内先解锁再修改或删除。
+	unlockedInBatch := map[string]bool{}
+	// 记录本批次最终被删除的节点 ID，整批执行结束后再校验最终存活节点不引入对已删节点的悬空引用。
+	removedIDs := map[string]bool{}
 	for _, op := range operations {
 		switch op.Type {
 		case "create_node":
@@ -167,12 +238,16 @@ func ApplyOperations(payload map[string]json.RawMessage, operations []Operation)
 				return kernel.NewAppError(400, "create_node 缺少有效节点")
 			}
 			id := canvasString(node["id"])
+			if locked, exists := canvasPathValue(node, "metadata.locked"); exists && !isJSONBool(locked) {
+				return kernel.NewAppError(400, "节点锁定状态必须为布尔值")
+			}
 			if index := indexOfCanvasObject(nodes, id); index >= 0 {
 				if canvasObjectExpectedMatches(nodes[index], op.Node) {
 					continue
 				}
 				return NewConflictError(kernel.ReasonCanvasFieldConflict, fmt.Sprintf("节点 %q 已存在，显式新增不能覆盖已有节点", id))
 			}
+			delete(removedIDs, id)
 			nodes = append(nodes, node)
 		case "patch_node":
 			if strings.TrimSpace(op.ID) == "" {
@@ -181,9 +256,37 @@ func ApplyOperations(payload map[string]json.RawMessage, operations []Operation)
 			if len(op.Patch) == 0 || len(op.Before) == 0 {
 				return kernel.NewAppError(400, "节点补丁缺少字段基线")
 			}
+			keys := make([]string, 0, len(op.Patch))
+			for key := range op.Patch {
+				if key == "id" {
+					return kernel.NewAppError(400, "节点 ID 不可修改")
+				}
+				if !isNodeBookkeepingField(key) {
+					if _, declared := op.Before[key]; !declared {
+						return kernel.NewAppError(400, fmt.Sprintf("节点补丁字段 %q 缺少基线声明", key))
+					}
+				}
+				keys = append(keys, key)
+			}
+			sort.Strings(keys)
+			for i := 0; i < len(keys); i++ {
+				prefix := keys[i] + "."
+				for j := i + 1; j < len(keys); j++ {
+					if strings.HasPrefix(keys[j], prefix) {
+						return kernel.NewAppError(400, fmt.Sprintf("节点补丁禁止同时修改祖先路径 %q 与子路径 %q", keys[i], keys[j]))
+					}
+					if !strings.HasPrefix(keys[j], keys[i]) {
+						break
+					}
+				}
+			}
 			index := indexOfCanvasObject(nodes, op.ID)
 			if index < 0 {
 				return NewConflictError(kernel.ReasonCanvasObjectMissing, fmt.Sprintf("节点 %q 已删除，迟到更新未应用", op.ID))
+			}
+			wasLocked := nodeLocked(nodes[index])
+			if (wasLocked || unlockedInBatch[op.ID]) && !onlyNodeLockPatch(op.Patch) {
+				return NewConflictError(kernel.ReasonCanvasFieldConflict, fmt.Sprintf("节点 %q 已锁定，禁止修改", op.ID))
 			}
 			mergeTaskTimestamp := hasTaskIdentityFence(nodes[index], op.Before) && taskTimestampPatchIsMergeable(op.Patch, op.Before)
 			for path, expected := range op.Before {
@@ -204,14 +307,11 @@ func ApplyOperations(payload map[string]json.RawMessage, operations []Operation)
 					return NewConflictError(kernel.ReasonCanvasFieldConflict, fmt.Sprintf("节点 %q 的字段 %q 已被其他写入修改", op.ID, path))
 				}
 			}
-			keys := make([]string, 0, len(op.Patch))
-			for key := range op.Patch {
-				if key == "id" {
-					return kernel.NewAppError(400, "节点 ID 不可修改")
+			for _, key := range keys {
+				if key == "metadata.locked" && !validLockValue(op.Patch[key]) {
+					return kernel.NewAppError(400, "节点锁定状态必须为布尔值")
 				}
-				keys = append(keys, key)
 			}
-			sort.Strings(keys)
 			for _, path := range keys {
 				if path == "metadata.taskUpdatedAt" && mergeTaskTimestamp {
 					if err := mergeTaskUpdatedAtMonotonically(nodes[index], op.Patch[path]); err != nil {
@@ -222,6 +322,13 @@ func ApplyOperations(payload map[string]json.RawMessage, operations []Operation)
 				if err := setCanvasPath(nodes[index], path, op.Patch[path]); err != nil {
 					return kernel.NewAppError(400, err.Error())
 				}
+			}
+			// 防止通过整块替换 Patch["metadata"] 绕过 metadata.locked 的布尔类型校验。
+			if locked, exists := canvasPathValue(nodes[index], "metadata.locked"); exists && !isJSONBool(locked) {
+				return kernel.NewAppError(400, "节点锁定状态必须为布尔值")
+			}
+			if wasLocked && onlyNodeLockPatch(op.Patch) {
+				unlockedInBatch[op.ID] = true
 			}
 		case "remove_node":
 			if strings.TrimSpace(op.ID) == "" {
@@ -237,6 +344,19 @@ func ApplyOperations(payload map[string]json.RawMessage, operations []Operation)
 			if !canvasObjectExpectedMatches(nodes[index], op.Expected) {
 				return NewConflictError(kernel.ReasonCanvasFieldConflict, fmt.Sprintf("节点 %q 已被其他写入修改，拒绝删除", op.ID))
 			}
+			if nodeLocked(nodes[index]) || unlockedInBatch[op.ID] {
+				return NewConflictError(kernel.ReasonCanvasFieldConflict, fmt.Sprintf("节点 %q 已锁定，拒绝删除", op.ID))
+			}
+			for _, other := range nodes {
+				otherID := canvasString(other["id"])
+				if otherID == op.ID || batchRemoved[otherID] {
+					continue
+				}
+				if nodeInputReferences(other, op.ID) {
+					return NewConflictError(kernel.ReasonCanvasFieldConflict, fmt.Sprintf("节点 %q 仍被其他节点引用，拒绝删除", op.ID))
+				}
+			}
+			removedIDs[op.ID] = true
 			nodes = append(nodes[:index], nodes[index+1:]...)
 			next := connections[:0]
 			for _, edge := range connections {
@@ -331,6 +451,21 @@ func ApplyOperations(payload map[string]json.RawMessage, operations []Operation)
 			}
 		default:
 			return kernel.NewAppError(400, "不支持的画布操作："+op.Type)
+		}
+	}
+	// 整批应用结束后复核最终存活节点，防止 [remove_node(src), create_node/patch_node(ref->src)] 留下悬空引用。
+	if len(removedIDs) > 0 {
+		orderedRemoved := make([]string, 0, len(removedIDs))
+		for id := range removedIDs {
+			orderedRemoved = append(orderedRemoved, id)
+		}
+		sort.Strings(orderedRemoved)
+		for _, removedID := range orderedRemoved {
+			for _, other := range nodes {
+				if nodeInputReferences(other, removedID) {
+					return NewConflictError(kernel.ReasonCanvasFieldConflict, fmt.Sprintf("节点 %q 仍被其他节点引用，拒绝删除", removedID))
+				}
+			}
 		}
 	}
 	payload["nodes"], _ = json.Marshal(nodes)

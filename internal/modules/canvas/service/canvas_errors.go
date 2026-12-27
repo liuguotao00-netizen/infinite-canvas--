@@ -20,3 +20,10 @@ func CanvasConcurrentWrite(message string, currentRevision int64) error {
 	}
 	return err
 }
+
+// CanvasAgentBusyError 在高影响操作与活跃 Agent Run 命中时返回稳定原因与活动摘要。
+func CanvasAgentBusyError(canvasID string, activity CanvasAgentActivityView) *kernel.AppError {
+	err := ConflictReason(kernel.ReasonCanvasAgentBusy, "画布存在进行中的 Agent 活动，请等待结束后再操作")
+	err.Details = map[string]any{"canvasId": canvasID, "agent": activity}
+	return err
+}

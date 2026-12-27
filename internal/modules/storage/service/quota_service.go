@@ -11,6 +11,7 @@ import (
 
 	storageMod "mfncanvas/internal/modules/storage"
 	storagedto "mfncanvas/internal/modules/storage/dto"
+	storagemodel "mfncanvas/internal/modules/storage/model"
 	storagerepository "mfncanvas/internal/modules/storage/repository"
 	kernel "mfncanvas/internal/platform/kernel"
 )
@@ -24,7 +25,7 @@ const (
 
 // reserveFileUpload 在账号配额锁 + 用户存储状态行锁 + 单事务内校验配额并写入预留记录：
 // 同时检查 used + active_reserved + 本次预留 <= 总配额，并从源头阻止并发请求超卖。
-func (svc Service) reserveFileUpload(userID string, incomingBytes int64, generated bool, kind, reservationID string, ttl time.Duration, maxActive int) (*storagedto.UploadReservation, error) {
+func (svc Service) reserveFileUpload(userID string, incomingBytes int64, generated bool, kind, reservationID string, ttl time.Duration, maxActive int) (*storagemodel.UploadReservation, error) {
 	userID = strings.TrimSpace(userID)
 	if userID == "" {
 		return nil, errors.New("存储预留缺少归属用户")
@@ -38,7 +39,7 @@ func (svc Service) reserveFileUpload(userID string, incomingBytes int64, generat
 	if ttl <= 0 {
 		ttl = UploadReservationTempTTL
 	}
-	var created *storagedto.UploadReservation
+	var created *storagemodel.UploadReservation
 	err := svc.runtime().WithQuota(userID, func() error {
 		if err := svc.requireStorageWritable(userID); err != nil {
 			return err
@@ -102,7 +103,7 @@ func (svc Service) reserveFileUpload(userID string, incomingBytes int64, generat
 					return dailyErr
 				}
 			}
-			item := &storagedto.UploadReservation{
+			item := &storagemodel.UploadReservation{
 				ID: reservationID, UserID: userID, Size: incomingBytes, ReservedBytes: incomingBytes,
 				Day: day, Kind: kind, Status: storagedto.UploadReservationStatusActive,
 				ExpiresAt: now.Add(ttl).Format(time.RFC3339), CreatedAt: nowText,
@@ -186,7 +187,9 @@ func (svc Service) ComputeAccountFileStorageUsage(userID string, now time.Time, 
 	}
 	if !usage.OverLimit {
 		if observe && state != nil && state.OverLimitSince != "" {
-			_ = storagerepository.NewStore(svc.store).ClearUserStorageOverLimit(userID, now)
+			if err := storagerepository.NewStore(svc.store).ClearUserStorageOverLimit(userID, now); err != nil {
+				return nil, err
+			}
 		}
 		return usage, nil
 	}
@@ -241,17 +244,6 @@ func (svc Service) AdmitFileUpload(ctx context.Context, incomingBytes int64, gen
 	}
 	return svc.runtime().WithQuota(userID, func() error {
 		return svc.admitFileUploadLocked(ctx, incomingBytes, generated)
-	})
-}
-
-// admitGeneratedResource 生成结果落盘前的配额/只读准入（不要求请求上下文中的登录 Actor）。
-func (svc Service) admitGeneratedResource(userID string, incomingBytes int64) error {
-	userID = strings.TrimSpace(userID)
-	if userID == "" {
-		return errors.New("生成结果缺少归属用户")
-	}
-	return svc.runtime().WithQuota(userID, func() error {
-		return svc.admitFileUploadForUser(userID, incomingBytes, true)
 	})
 }
 

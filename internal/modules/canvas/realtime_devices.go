@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"mfncanvas/internal/platform/kernel"
+	platformredis "mfncanvas/internal/platform/redis"
 	"strconv"
 	"time"
 
@@ -39,6 +40,10 @@ redis.call('EXPIRE', KEYS[1], 120)
 return 1
 `)
 
+func realtimeDevicesKey(room string) string {
+	return platformredis.Key("canvas", "devices", "v1", room)
+}
+
 func (s *RealtimeSession) deviceMember() string {
 	return strconv.Itoa(s.peer.Number) + ":" + s.peer.ID
 }
@@ -46,7 +51,7 @@ func (s *RealtimeSession) deviceMember() string {
 func (s *RealtimeSession) claimDeviceNumber() error {
 	ctx, cancel := context.WithTimeout(s.ctx, 3*time.Second)
 	defer cancel()
-	number, err := claimRealtimeDevice.Run(ctx, s.hub.redis, []string{s.room + ":devices"}, s.peer.ID).Int()
+	number, err := claimRealtimeDevice.Run(ctx, s.hub.redis, []string{realtimeDevicesKey(s.room)}, s.peer.ID).Int()
 	if err != nil {
 		return err
 	}
@@ -60,7 +65,7 @@ func (s *RealtimeSession) claimDeviceNumber() error {
 func (s *RealtimeSession) renewDeviceNumber() bool {
 	ctx, cancel := context.WithTimeout(s.ctx, time.Second)
 	defer cancel()
-	renewed, err := renewRealtimeDevice.Run(ctx, s.hub.redis, []string{s.room + ":devices"}, s.deviceMember()).Int()
+	renewed, err := renewRealtimeDevice.Run(ctx, s.hub.redis, []string{realtimeDevicesKey(s.room)}, s.deviceMember()).Int()
 	if err != nil {
 		slog.Warn("画布设备编号续期失败，将重建实时连接", "error", err)
 	}
@@ -70,7 +75,7 @@ func (s *RealtimeSession) renewDeviceNumber() bool {
 func (s *RealtimeSession) releaseDeviceNumber() {
 	ctx, cancel := kernel.BoundedContext(time.Second)
 	defer cancel()
-	if err := s.hub.redis.ZRem(ctx, s.room+":devices", s.deviceMember()).Err(); err != nil {
+	if err := s.hub.redis.ZRem(ctx, realtimeDevicesKey(s.room), s.deviceMember()).Err(); err != nil {
 		slog.Warn("画布设备编号释放失败，将按租期清理", "error", err)
 	}
 }

@@ -1,7 +1,7 @@
 package repository
 
 import (
-	storagedto "mfncanvas/internal/modules/storage/dto"
+	storagemodel "mfncanvas/internal/modules/storage/model"
 )
 
 // StorageJobBacklogCounts 返回后台存储任务按 kind/status 聚合的积压数量，供指标刷新。
@@ -15,7 +15,7 @@ func (store *Store) StorageJobBacklogCounts() (map[string]map[string]int64, erro
 		Status string
 		Count  int64
 	}
-	if err := db.Model(&storagedto.ResourceDeletionJob{}).
+	if err := db.Model(&storagemodel.ResourceDeletionJob{}).
 		Select("status, count(*) as count").
 		Group("status").Scan(&deletionRows).Error; err != nil {
 		return nil, err
@@ -27,7 +27,7 @@ func (store *Store) StorageJobBacklogCounts() (map[string]map[string]int64, erro
 		Status string
 		Count  int64
 	}
-	if err := db.Model(&storagedto.ResourceOffloadJob{}).
+	if err := db.Model(&storagemodel.ResourceOffloadJob{}).
 		Select("status, count(*) as count").
 		Group("status").Scan(&offloadRows).Error; err != nil {
 		return nil, err

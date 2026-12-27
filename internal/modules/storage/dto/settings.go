@@ -36,10 +36,12 @@ type StorageProvider struct {
 	CapacityExceeded  bool   `json:"capacityExceeded"`
 	TestTicket        string `json:"testTicket,omitempty"`
 	// SecretError 仅用于服务端校验错误传递，不进入持久化或响应。
-	SecretError string `json:"-" gorm:"-"`
+	SecretError string `json:"-"`
 	// 管理端回显的凭据存在标记：保存请求可能原样回传，解码时接受但不会持久化。
-	HasSecretAccessKey bool `json:"hasSecretAccessKey,omitempty" gorm:"-"`
-	HasSessionToken    bool `json:"hasSessionToken,omitempty" gorm:"-"`
+	HasSecretAccessKey bool `json:"hasSecretAccessKey,omitempty"`
+	HasSessionToken    bool `json:"hasSessionToken,omitempty"`
+	// ClearSessionToken 仅用于保存/测试请求显式清空旧 STS 临时令牌（切回永久 AK/SK），不持久化。
+	ClearSessionToken bool `json:"clearSessionToken,omitempty"`
 }
 
 type StorageCapacityCheckSetting struct {

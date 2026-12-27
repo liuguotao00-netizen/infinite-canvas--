@@ -8,10 +8,14 @@ import (
 	"time"
 
 	"github.com/robfig/cron/v3"
+
+	"mfncanvas/internal/platform/observability"
 )
 
 const defaultCapacityStopTimeout = 5 * time.Second
 
+// Capacity 是存储容量定时巡检调度器。
+// 通过零参构造并在 Run 时绑定计划/执行回调，避免与 storageService 装配产生双向延迟引用。
 type Capacity struct {
 	mu          sync.Mutex
 	cron        *cron.Cron
@@ -21,17 +25,21 @@ type Capacity struct {
 	stopTimeout time.Duration
 }
 
-func NewCapacity(load func() (string, error), run func(context.Context)) *Capacity {
-	return &Capacity{load: load, run: run, stopTimeout: defaultCapacityStopTimeout}
+// NewCapacity 构造不可变句柄的容量调度器，可在 storageService 构造前将 Refresh 回调直接注入。
+func NewCapacity() *Capacity {
+	return &Capacity{stopTimeout: defaultCapacityStopTimeout}
 }
 
-func (c *Capacity) Run(ctx context.Context) error {
+// Run 绑定计划读取与巡检执行回调并运行定时调度，ctx 取消后在 stopTimeout 内等待在途任务收尾。
+func (c *Capacity) Run(ctx context.Context, load func() (string, error), run func(context.Context)) error {
 	jobCtx, cancelJobs := context.WithCancel(ctx)
 	defer cancelJobs()
 	c.mu.Lock()
 	runner := cron.New()
 	c.cron = runner
 	c.jobCtx = jobCtx
+	c.load = load
+	c.run = run
 	runner.Start()
 	c.mu.Unlock()
 	c.Refresh()
@@ -56,10 +64,11 @@ func (c *Capacity) Run(ctx context.Context) error {
 	return nil
 }
 
+// Refresh 重新加载存储容量巡检 cron 计划；调度未启动或已停止时为安全空操作。
 func (c *Capacity) Refresh() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.cron == nil {
+	if c.cron == nil || c.load == nil || c.run == nil {
 		return
 	}
 	for _, e := range c.cron.Entries() {
@@ -77,7 +86,11 @@ func (c *Capacity) Refresh() {
 	if jobCtx == nil {
 		jobCtx = context.Background()
 	}
-	if _, err := c.cron.AddFunc(spec, func() { c.run(jobCtx) }); err != nil {
+	run := c.run
+	if _, err := c.cron.AddFunc(spec, func() {
+		defer observability.RecoverGoroutine("storage_worker", nil)
+		run(jobCtx)
+	}); err != nil {
 		slog.Warn(fmt.Sprintf("add Capacity cron failed cron=%s err=%v", spec, err))
 	}
 }

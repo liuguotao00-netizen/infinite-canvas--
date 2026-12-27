@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"mfncanvas/internal/testutil/testdb"
 	"os"
 	"strings"
 	"testing"
@@ -14,7 +15,6 @@ import (
 	storagedto "mfncanvas/internal/modules/storage/dto"
 	storagerepository "mfncanvas/internal/modules/storage/repository"
 	"mfncanvas/internal/platform/config"
-	database "mfncanvas/internal/platform/database"
 	kernel "mfncanvas/internal/platform/kernel"
 	"mfncanvas/internal/platform/outbound"
 )
@@ -23,7 +23,7 @@ type fakeSettingsGateway struct {
 	runtime storagedto.RuntimePolicy
 }
 
-func (f *fakeSettingsGateway) LoadRuntimePolicy() (storagedto.RuntimePolicy, error) {
+func (f *fakeSettingsGateway) LoadRuntimePolicy(*gorm.DB) (storagedto.RuntimePolicy, error) {
 	if f.runtime == (storagedto.RuntimePolicy{}) {
 		return DefaultRuntimePolicy(), nil
 	}
@@ -70,7 +70,7 @@ func (f fakeStorageProfile) CreditAccountPublic(userID string) (storagedto.Credi
 
 type fakeReferences struct{ refs []storagedto.StorageObjectRef }
 
-func (f fakeReferences) ListReferences(resourceID string) ([]storagedto.StorageObjectRef, error) {
+func (f fakeReferences) ListReferences(_ *gorm.DB, resourceID string) ([]storagedto.StorageObjectRef, error) {
 	return f.refs, nil
 }
 
@@ -162,7 +162,7 @@ func TestStorageSettingsNormalizeTicketAndSecrets(t *testing.T) {
 
 func TestUploadResourceIdempotentAccessAndDeleteOutbox(t *testing.T) {
 	withTempDataDir(t)
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	users := &fakeStorageUsers{actor: Actor{ID: "u1", Role: "user"}, users: map[string]UserInfo{"u1": {ID: "u1", Username: "alice", Role: "user"}}}
 	svc := localStorageService(t, store, users)
 	payload := []byte("hello-storage")
@@ -229,7 +229,7 @@ func TestUploadResourceIdempotentAccessAndDeleteOutbox(t *testing.T) {
 
 func TestUploadSessionChunkLifecycle(t *testing.T) {
 	withTempDataDir(t)
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	users := &fakeStorageUsers{actor: Actor{ID: "u1", Role: "user"}}
 	svc := localStorageService(t, store, users)
 	payload := []byte("chunked-content")
@@ -264,7 +264,7 @@ func TestUploadSessionChunkLifecycle(t *testing.T) {
 
 func TestStorageUsageQuotaAndGrants(t *testing.T) {
 	withTempDataDir(t)
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	users := &fakeStorageUsers{
 		actor: Actor{ID: "u1", Role: "user", UserGroup: "vip"},
 		users: map[string]UserInfo{"u1": {ID: "u1", Username: "alice", UserGroup: "vip"}},
@@ -322,7 +322,7 @@ func TestStorageUsageQuotaAndGrants(t *testing.T) {
 
 func TestStorageAdminObjectsAndOffloadAdmin(t *testing.T) {
 	withTempDataDir(t)
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	users := &fakeStorageUsers{
 		actor:    Actor{ID: "u1", Role: "user"},
 		users:    map[string]UserInfo{"u1": {ID: "u1", Username: "alice", Role: "user"}},

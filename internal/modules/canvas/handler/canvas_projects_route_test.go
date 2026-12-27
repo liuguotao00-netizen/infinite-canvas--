@@ -2,10 +2,12 @@ package canvas
 
 import (
 	"testing"
+
+	canvasdto "mfncanvas/internal/modules/canvas/dto"
 )
 
 func TestCanvasProjectETagMatch(t *testing.T) {
-	etag := canvasProjectResponseETag(CanvasProject{Revision: 3})
+	etag := canvasProjectResponseETag(canvasdto.CanvasProject{Revision: 3})
 	if etag != `W/"canvas-3"` {
 		t.Fatalf("etag = %s", etag)
 	}

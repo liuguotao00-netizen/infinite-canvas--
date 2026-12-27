@@ -2,12 +2,13 @@ package repository
 
 import (
 	storagedto "mfncanvas/internal/modules/storage/dto"
+	storagemodel "mfncanvas/internal/modules/storage/model"
 	"time"
 
 	"gorm.io/gorm"
 )
 
-func (store *Store) CreateStorageLocationTx(tx *gorm.DB, location *storagedto.StorageLocation) error {
+func (store *Store) CreateStorageLocationTx(tx *gorm.DB, location *storagemodel.StorageLocation) error {
 	db, err := store.queryDB(tx)
 	if err != nil {
 		return err
@@ -15,7 +16,7 @@ func (store *Store) CreateStorageLocationTx(tx *gorm.DB, location *storagedto.St
 	return db.Create(location).Error
 }
 
-func (store *Store) SaveStorageLocationTx(tx *gorm.DB, location *storagedto.StorageLocation) error {
+func (store *Store) SaveStorageLocationTx(tx *gorm.DB, location *storagemodel.StorageLocation) error {
 	db, err := store.queryDB(tx)
 	if err != nil {
 		return err
@@ -23,21 +24,21 @@ func (store *Store) SaveStorageLocationTx(tx *gorm.DB, location *storagedto.Stor
 	return db.Save(location).Error
 }
 
-func (store *Store) GetStorageLocation(id string) (*storagedto.StorageLocation, error) {
+func (store *Store) GetStorageLocation(id string) (*storagemodel.StorageLocation, error) {
 	db := store.DB()
-	var location storagedto.StorageLocation
+	var location storagemodel.StorageLocation
 	if err := db.First(&location, "id = ?", id).Error; err != nil {
 		return nil, err
 	}
 	return &location, nil
 }
 
-func (store *Store) StorageLocationByDigestTx(tx *gorm.DB, scope, ownerID, provider, digest string) (*storagedto.StorageLocation, error) {
+func (store *Store) StorageLocationByDigestTx(tx *gorm.DB, scope, ownerID, provider, digest string) (*storagemodel.StorageLocation, error) {
 	db, err := store.queryDB(tx)
 	if err != nil {
 		return nil, err
 	}
-	var location storagedto.StorageLocation
+	var location storagemodel.StorageLocation
 	err = db.Where("scope = ? AND owner_id = ? AND provider = ? AND location_digest = ?", scope, ownerID, provider, digest).First(&location).Error
 	if err != nil {
 		return nil, err
@@ -61,14 +62,14 @@ func (store *Store) OffloadJobSummary() (OffloadJobSummaryResult, error) {
 		Count int64
 		Bytes int64
 	}
-	if err := db.Model(&storagedto.ResourceOffloadJob{}).
+	if err := db.Model(&storagemodel.ResourceOffloadJob{}).
 		Select("COUNT(*) AS count, COALESCE(SUM(size), 0) AS bytes").
 		Where("status IN ?", active).
 		Scan(&row).Error; err != nil {
 		return OffloadJobSummaryResult{}, err
 	}
 	var failed int64
-	if err := db.Model(&storagedto.ResourceOffloadJob{}).Where("status = ?", storagedto.ResourceOffloadFailed).Count(&failed).Error; err != nil {
+	if err := db.Model(&storagemodel.ResourceOffloadJob{}).Where("status = ?", storagedto.ResourceOffloadFailed).Count(&failed).Error; err != nil {
 		return OffloadJobSummaryResult{}, err
 	}
 	out := OffloadJobSummaryResult{
@@ -76,7 +77,7 @@ func (store *Store) OffloadJobSummary() (OffloadJobSummaryResult, error) {
 		PendingBytes: row.Bytes,
 		Failed:       failed,
 	}
-	var oldest storagedto.ResourceOffloadJob
+	var oldest storagemodel.ResourceOffloadJob
 	result := db.Where("status IN ?", active).Order("created_at asc").Limit(1).Find(&oldest)
 	if result.Error != nil {
 		return OffloadJobSummaryResult{}, result.Error
@@ -84,7 +85,7 @@ func (store *Store) OffloadJobSummary() (OffloadJobSummaryResult, error) {
 	if result.RowsAffected == 1 {
 		createdAt := oldest.CreatedAt
 		out.OldestPending = &createdAt
-		var latest storagedto.ResourceOffloadJob
+		var latest storagemodel.ResourceOffloadJob
 		if err := db.Where("status IN ? AND last_error_code <> ''", active).Order("updated_at desc").Limit(1).Find(&latest).Error; err != nil {
 			return OffloadJobSummaryResult{}, err
 		}

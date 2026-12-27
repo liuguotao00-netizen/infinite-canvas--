@@ -4,21 +4,22 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"mfncanvas/internal/testutil/testdb"
 	"os"
 	"sync"
 	"testing"
 	"time"
 
 	storagedto "mfncanvas/internal/modules/storage/dto"
+	storagemodel "mfncanvas/internal/modules/storage/model"
 	storagerepository "mfncanvas/internal/modules/storage/repository"
 	"mfncanvas/internal/platform/config"
-	"mfncanvas/internal/platform/database"
 	kernel "mfncanvas/internal/platform/kernel"
 )
 
 func TestUploadSessionCompletionFailureRetainsChunksForRetry(t *testing.T) {
 	withTempDataDir(t)
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	users := &fakeStorageUsers{actor: Actor{ID: "retry-user", Role: "user"}}
 	app := localStorageService(t, store, users)
 	ctx := context.Background()
@@ -60,7 +61,7 @@ func TestUploadSessionCompletionFailureRetainsChunksForRetry(t *testing.T) {
 
 func TestConcurrentUploadSessionsReserveQuotaWithoutOversell(t *testing.T) {
 	withTempDataDir(t)
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	users := &fakeStorageUsers{actor: Actor{ID: "quota-user", Role: "user"}}
 	policy := DefaultRuntimePolicy()
 	policy.Resource.ResourceUploadMB = 999
@@ -105,7 +106,7 @@ func TestConcurrentUploadSessionsReserveQuotaWithoutOversell(t *testing.T) {
 		t.Fatalf("concurrent quota reservations success=%d failed=%d errs=%v", success, failed, errs)
 	}
 	// 过期清理释放预留后可以重新创建。
-	CleanupExpiredUploadSessions(store, time.Now().UTC().Add(UploadReservationTTL+time.Minute))
+	app.CleanupExpiredUploadSessionsContext(ctx, time.Now().UTC().Add(UploadReservationTTL+time.Minute))
 	if _, err := app.CreateUploadSession(ctx, CreateUploadSessionRequest{
 		Size: int64(700) << 20, Filename: "after-cleanup.bin", ContentType: "application/octet-stream",
 	}); err != nil {
@@ -115,7 +116,7 @@ func TestConcurrentUploadSessionsReserveQuotaWithoutOversell(t *testing.T) {
 
 func TestGeneratedResourceUsesActiveReservationQuota(t *testing.T) {
 	withTempDataDir(t)
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	users := &fakeStorageUsers{actor: Actor{ID: "gen-quota-user", Role: "user"}}
 	policy := DefaultRuntimePolicy()
 	policy.Resource.GeneratedFileMB = 999
@@ -127,7 +128,7 @@ func TestGeneratedResourceUsesActiveReservationQuota(t *testing.T) {
 		GoAsync:  func(fn func(context.Context)) { fn(context.Background()) },
 	})
 	now := time.Now().UTC()
-	held := &storagedto.UploadReservation{
+	held := &storagemodel.UploadReservation{
 		ID: "held-reservation", UserID: "gen-quota-user", Size: 1 << 30, ReservedBytes: 1 << 30,
 		Day: now.Format("2006-01-02"), Kind: storagedto.UploadReservationChunk,
 		Status: storagedto.UploadReservationStatusActive, ExpiresAt: now.Add(time.Hour).Format(time.RFC3339), CreatedAt: now.Format(time.RFC3339),
@@ -152,14 +153,14 @@ func TestGeneratedResourceUsesActiveReservationQuota(t *testing.T) {
 		t.Fatalf("generated result after release = %#v err=%v", stored, err)
 	}
 	var active int64
-	if err := store.Model(&storagedto.UploadReservation{}).Where("user_id = ? AND status = ?", "gen-quota-user", storagedto.UploadReservationStatusActive).Count(&active).Error; err != nil || active != 0 {
+	if err := store.Model(&storagemodel.UploadReservation{}).Where("user_id = ? AND status = ?", "gen-quota-user", storagedto.UploadReservationStatusActive).Count(&active).Error; err != nil || active != 0 {
 		t.Fatalf("active reservations = %d err=%v", active, err)
 	}
 }
 
 func TestConcurrentSameUploadKeyIsIdempotentAndConsumesReservations(t *testing.T) {
 	withTempDataDir(t)
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	users := &fakeStorageUsers{actor: Actor{ID: "idem-user", Role: "user"}}
 	app := localStorageService(t, store, users)
 	ctx := context.Background()
@@ -188,11 +189,11 @@ func TestConcurrentSameUploadKeyIsIdempotentAndConsumesReservations(t *testing.T
 		t.Fatalf("concurrent same uploadKey ids = %v", ids)
 	}
 	var resourceCount int64
-	if err := store.Model(&storagedto.Resource{}).Where("user_id = ? AND status = ?", "idem-user", storagedto.ResourceStatusReady).Count(&resourceCount).Error; err != nil || resourceCount != 1 {
+	if err := store.Model(&storagemodel.Resource{}).Where("user_id = ? AND status = ?", "idem-user", storagedto.ResourceStatusReady).Count(&resourceCount).Error; err != nil || resourceCount != 1 {
 		t.Fatalf("resource count = %d err=%v", resourceCount, err)
 	}
 	var activeReservations int64
-	if err := store.Model(&storagedto.UploadReservation{}).Where("user_id = ? AND status = ?", "idem-user", storagedto.UploadReservationStatusActive).Count(&activeReservations).Error; err != nil || activeReservations != 0 {
+	if err := store.Model(&storagemodel.UploadReservation{}).Where("user_id = ? AND status = ?", "idem-user", storagedto.UploadReservationStatusActive).Count(&activeReservations).Error; err != nil || activeReservations != 0 {
 		t.Fatalf("active reservations = %d err=%v", activeReservations, err)
 	}
 }

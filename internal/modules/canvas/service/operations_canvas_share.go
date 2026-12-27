@@ -1,8 +1,6 @@
 package service
 
 import (
-	settingssvc "mfncanvas/internal/modules/settings/service"
-
 	gorm "gorm.io/gorm"
 
 	canvasmodel "mfncanvas/internal/modules/canvas/model"
@@ -20,7 +18,7 @@ import (
 )
 
 func CanvasShareStatusForUser(store *gorm.DB, userID, projectID string) (CanvasShareStatus, error) {
-	if _, found, err := canvasrepository.NewStore(store).FindUserCanvasProject(userID, projectID); err != nil {
+	if _, found, err := canvasrepository.NewStore(store).FindUserCanvasProjectMeta(userID, projectID); err != nil {
 		return CanvasShareStatus{}, err
 	} else if !found {
 		return CanvasShareStatus{}, kernel.NewAppError(404, "画布不存在")
@@ -37,13 +35,13 @@ func CanvasShareStatusForUser(store *gorm.DB, userID, projectID string) (CanvasS
 
 func CreateCanvasShare(store *gorm.DB, userID, projectID string, req CanvasShareRequest) (CanvasShareStatus, error) {
 	if req.ExpiresDays < 0 || req.ExpiresDays > 365 {
-		return CanvasShareStatus{}, settingssvc.BadRequest("分享有效期必须在 0 到 365 天之间")
+		return CanvasShareStatus{}, kernel.BadRequest("分享有效期必须在 0 到 365 天之间")
 	}
-	project, found, err := canvasrepository.NewStore(store).FindUserCanvasProject(userID, projectID)
+	_, found, err := canvasrepository.NewStore(store).FindUserCanvasProjectMeta(userID, projectID)
 	if err != nil {
 		return CanvasShareStatus{}, err
 	}
-	if !found || project.DeletedAt != "" {
+	if !found {
 		return CanvasShareStatus{}, kernel.NewAppError(404, "画布不存在")
 	}
 	share, err := canvasrepository.NewStore(store).CanvasShareForProject(userID, projectID)
@@ -77,7 +75,7 @@ func CreateCanvasShare(store *gorm.DB, userID, projectID string, req CanvasShare
 }
 
 func DeleteCanvasShare(store *gorm.DB, userID, projectID string) error {
-	if _, found, err := canvasrepository.NewStore(store).FindUserCanvasProject(userID, projectID); err != nil {
+	if _, found, err := canvasrepository.NewStore(store).FindUserCanvasProjectMeta(userID, projectID); err != nil {
 		return err
 	} else if !found {
 		return kernel.NewAppError(404, "画布不存在")

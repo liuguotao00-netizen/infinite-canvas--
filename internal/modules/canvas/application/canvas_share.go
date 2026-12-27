@@ -6,7 +6,7 @@ import (
 	"gorm.io/gorm"
 )
 
-func (svc CanvasProjects) SharedResourceOwner(token, resourceID string) (string, error) {
+func (svc CanvasDocumentService) SharedResourceOwner(token, resourceID string) (string, error) {
 	store := svc.Store
 	share, project, err := canvassvc.SharedCanvasProject(store, token)
 	if err != nil {

@@ -2,38 +2,20 @@ package service
 
 import (
 	"context"
-	"os"
-	"strings"
+	"mfncanvas/internal/testutil/testdb"
 	"sync"
 	"testing"
 
 	storagedto "mfncanvas/internal/modules/storage/dto"
-	"mfncanvas/internal/platform/config"
-	"mfncanvas/internal/platform/database"
+	storagemodel "mfncanvas/internal/modules/storage/model"
 	kernel "mfncanvas/internal/platform/kernel"
 )
 
-// TestPostgresConcurrentUploadKeyIdempotency 在 TEST_DATABASE_DSN 指定的 PostgreSQL 测试库验证
+// TestPostgresConcurrentUploadKeyIdempotency 在隔离 schema 的 PostgreSQL 测试库验证
 // OnConflict DoNothing 路径下并发同 uploadKey 不会触发事务中止或产生重复资源。
 func TestPostgresConcurrentUploadKeyIdempotency(t *testing.T) {
-	dsn := strings.TrimSpace(os.Getenv("TEST_DATABASE_DSN"))
-	if dsn == "" {
-		t.Skip("TEST_DATABASE_DSN 未设置，跳过 PostgreSQL 并发幂等测试")
-	}
 	withTempDataDir(t)
-	previousKey := config.Cfg.DataEncryptKey
-	if previousKey == "" {
-		config.Cfg.DataEncryptKey = "mfncanvas-pg-test-key"
-		t.Cleanup(func() { config.Cfg.DataEncryptKey = previousKey })
-	}
-	db, err := database.Open("postgres", dsn)
-	if err != nil {
-		t.Fatalf("open postgres: %v", err)
-	}
-	t.Cleanup(func() { _ = database.Close(db) })
-	if err := database.Up(kernel.RootContext(), db); err != nil {
-		t.Fatalf("migrate postgres: %v", err)
-	}
+	db := testdb.OpenTestDB(t)
 	userID := kernel.PrefixedID("pg-idem")
 	users := &fakeStorageUsers{actor: Actor{ID: userID, Role: "user"}}
 	app := localStorageService(t, db, users)
@@ -64,7 +46,7 @@ func TestPostgresConcurrentUploadKeyIdempotency(t *testing.T) {
 		}
 	}
 	var count int64
-	if err := db.Model(&storagedto.Resource{}).Where("user_id = ? AND status = ?", userID, storagedto.ResourceStatusReady).Count(&count).Error; err != nil || count != 1 {
+	if err := db.Model(&storagemodel.Resource{}).Where("user_id = ? AND status = ?", userID, storagedto.ResourceStatusReady).Count(&count).Error; err != nil || count != 1 {
 		t.Fatalf("pg resource count = %d err=%v", count, err)
 	}
 }

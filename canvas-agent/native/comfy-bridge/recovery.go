@@ -2,47 +2,29 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"os"
-	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
 
-const bridgeLeaseRenewInterval = 30 * time.Second
+const (
+	bridgeLeaseRenewInterval = 30 * time.Second
+	// bridgeDispatch* 是回传服务端的派发/执行结果标记，与服务端 workflows/taskstate 契约对齐。
+	bridgeDispatchUnknown                 = "unknown"
+	bridgeDispatchRejected                = "rejected"
+	bridgeDispatchUpstreamFailed          = "upstream_failed"
+	bridgeDispatchResultPersistenceFailed = "result_persistence_failed"
+)
 
 var (
 	errLeaseRejected = errors.New("Bridge 租约续期未被接受")
 	errLeaseExpired  = errors.New("Bridge 租约已到期")
 )
-
-type recoveryStore struct {
-	jobsDir    string
-	outboxDir  string
-	outputsDir string
-	mu         sync.Mutex
-}
-
-type durableJob struct {
-	Version   int           `json:"version"`
-	Request   bridgeRequest `json:"request"`
-	PromptID  string        `json:"promptId,omitempty"`
-	CreatedAt time.Time     `json:"createdAt"`
-	UpdatedAt time.Time     `json:"updatedAt"`
-}
-
-type outboxItem struct {
-	Version       int       `json:"version"`
-	RequestID     string    `json:"requestId"`
-	Body          jsonMap   `json:"body"`
-	Acknowledged  bool      `json:"acknowledged,omitempty"`
-	LeaseRejected bool      `json:"leaseRejected,omitempty"`
-	CreatedAt     time.Time `json:"createdAt"`
-}
 
 type leaseResponse struct {
 	Accepted       bool      `json:"accepted"`
@@ -88,232 +70,6 @@ func (value *promptCheckpoint) get() jsonMap {
 		checkpoint["promptId"] = promptID
 	}
 	return checkpoint
-}
-
-func newRecoveryStore(options bridgeOptions) (*recoveryStore, error) {
-	configPath, err := bridgeOptionsPath()
-	if err != nil {
-		return nil, err
-	}
-	key := sha256.Sum256([]byte(
-		options.Server + "\n" + options.Token + "\n" + options.Comfy,
-	))
-	root := filepath.Join(
-		filepath.Dir(configPath),
-		"comfy-bridge-state",
-		fmt.Sprintf("%x", key[:]),
-	)
-	store := &recoveryStore{
-		jobsDir:    filepath.Join(root, "jobs"),
-		outboxDir:  filepath.Join(root, "outbox"),
-		outputsDir: filepath.Join(root, "outputs"),
-	}
-	for _, directory := range []string{root, store.jobsDir, store.outboxDir, store.outputsDir} {
-		if err := os.MkdirAll(directory, 0700); err != nil {
-			return nil, err
-		}
-		if err := os.Chmod(directory, 0700); err != nil {
-			return nil, err
-		}
-	}
-	return store, nil
-}
-
-func recoveryFilename(directory, requestID string) string {
-	hash := sha256.Sum256([]byte(requestID))
-	return filepath.Join(directory, fmt.Sprintf("%x.json", hash[:]))
-}
-
-func writeJSONAtomic(path string, value any) error {
-	data, err := json.Marshal(value)
-	if err != nil {
-		return err
-	}
-	temporary, err := os.CreateTemp(filepath.Dir(path), ".tmp-*")
-	if err != nil {
-		return err
-	}
-	temporaryPath := temporary.Name()
-	removeTemporary := true
-	defer func() {
-		_ = temporary.Close()
-		if removeTemporary {
-			_ = os.Remove(temporaryPath)
-		}
-	}()
-	if err := temporary.Chmod(0600); err != nil {
-		return err
-	}
-	if _, err := temporary.Write(data); err != nil {
-		return err
-	}
-	if err := temporary.Sync(); err != nil {
-		return err
-	}
-	if err := temporary.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(temporaryPath, path); err != nil {
-		return err
-	}
-	removeTemporary = false
-	return os.Chmod(path, 0600)
-}
-
-func readJSONFile(path string, target any) error {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return err
-	}
-	return json.Unmarshal(data, target)
-}
-
-func (store *recoveryStore) saveJob(job durableJob) error {
-	job.Version = 1
-	if job.CreatedAt.IsZero() {
-		job.CreatedAt = time.Now()
-	}
-	job.UpdatedAt = time.Now()
-	return writeJSONAtomic(
-		recoveryFilename(store.jobsDir, job.Request.ID),
-		job,
-	)
-}
-
-func (store *recoveryStore) loadJob(requestID string) (durableJob, error) {
-	var job durableJob
-	err := readJSONFile(recoveryFilename(store.jobsDir, requestID), &job)
-	return job, err
-}
-
-func (store *recoveryStore) removeJob(requestID string) error {
-	err := os.Remove(recoveryFilename(store.jobsDir, requestID))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	return err
-}
-
-func (store *recoveryStore) saveOutbox(item outboxItem) error {
-	store.mu.Lock()
-	defer store.mu.Unlock()
-	return store.saveOutboxLocked(item)
-}
-
-func (store *recoveryStore) saveOutboxLocked(item outboxItem) error {
-	item.Version = 1
-	if item.CreatedAt.IsZero() {
-		item.CreatedAt = time.Now()
-	}
-	return writeJSONAtomic(
-		recoveryFilename(store.outboxDir, item.RequestID),
-		item,
-	)
-}
-
-func (store *recoveryStore) loadOutboxLocked(requestID string) (outboxItem, error) {
-	var item outboxItem
-	err := readJSONFile(recoveryFilename(store.outboxDir, requestID), &item)
-	return item, err
-}
-
-func (store *recoveryStore) hasOutbox(requestID string) bool {
-	store.mu.Lock()
-	defer store.mu.Unlock()
-	_, err := os.Stat(recoveryFilename(store.outboxDir, requestID))
-	return err == nil
-}
-
-func (store *recoveryStore) replaceOutboxLease(
-	requestID, leaseToken string,
-) (bool, error) {
-	store.mu.Lock()
-	defer store.mu.Unlock()
-	item, err := store.loadOutboxLocked(requestID)
-	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	if item.Body == nil {
-		return false, errors.New("Bridge 本地待回传结果无效")
-	}
-	item.Body["leaseToken"] = leaseToken
-	item.LeaseRejected = false
-	return true, store.saveOutboxLocked(item)
-}
-
-func (store *recoveryStore) rejectOutboxLease(
-	requestID, leaseToken string,
-) error {
-	store.mu.Lock()
-	defer store.mu.Unlock()
-	item, err := store.loadOutboxLocked(requestID)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil || stringValue(item.Body["leaseToken"]) != leaseToken {
-		return err
-	}
-	item.LeaseRejected = true
-	return store.saveOutboxLocked(item)
-}
-
-func (store *recoveryStore) acknowledgeOutboxLease(
-	requestID, leaseToken string,
-) error {
-	store.mu.Lock()
-	defer store.mu.Unlock()
-	item, err := store.loadOutboxLocked(requestID)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil || stringValue(item.Body["leaseToken"]) != leaseToken {
-		return err
-	}
-	item.Acknowledged = true
-	return store.saveOutboxLocked(item)
-}
-
-func (store *recoveryStore) removeOutboxLease(
-	requestID, leaseToken string,
-) error {
-	store.mu.Lock()
-	defer store.mu.Unlock()
-	item, err := store.loadOutboxLocked(requestID)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil || stringValue(item.Body["leaseToken"]) != leaseToken {
-		return err
-	}
-	err = os.Remove(recoveryFilename(store.outboxDir, requestID))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	return err
-}
-
-func loadRecoveryFiles[T any](directory string) []T {
-	entries, err := os.ReadDir(directory)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "ComfyUI Bridge 读取恢复目录失败：%v\n", err)
-		return nil
-	}
-	items := make([]T, 0, len(entries))
-	for _, entry := range entries {
-		if entry.IsDir() || filepath.Ext(entry.Name()) != ".json" {
-			continue
-		}
-		var item T
-		if err := readJSONFile(filepath.Join(directory, entry.Name()), &item); err != nil {
-			fmt.Fprintf(os.Stderr, "ComfyUI Bridge 读取恢复文件失败（%s）：%v\n", entry.Name(), err)
-			continue
-		}
-		items = append(items, item)
-	}
-	return items
 }
 
 func updateLease(
@@ -427,10 +183,14 @@ func renewLeaseLoop(
 }
 
 func executeDurableRequest(
+	ctx context.Context,
 	options bridgeOptions,
 	store *recoveryStore,
 	request bridgeRequest,
 ) {
+	if ctx.Err() != nil {
+		return
+	}
 	if request.LeaseToken == "" {
 		fmt.Fprintf(os.Stderr, "ComfyUI Bridge 请求 %s 缺少租约令牌\n", request.ID)
 		return
@@ -470,7 +230,7 @@ func executeDurableRequest(
 	if request.LeaseExpiresAt.IsZero() ||
 		!time.Now().Before(request.LeaseExpiresAt) {
 		renewed, err := updateLease(
-			context.Background(),
+			ctx,
 			options,
 			request,
 			checkpoint.get(),
@@ -481,6 +241,9 @@ func executeDurableRequest(
 			_ = store.saveJob(job)
 		}
 		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
 			if leaseWasReplaced(err) {
 				fmt.Fprintf(os.Stderr, "ComfyUI Bridge 请求 %s 已由新租约接管，保留本地恢复记录\n", request.ID)
 			} else {
@@ -490,8 +253,8 @@ func executeDurableRequest(
 		}
 	}
 
-	executionContext, cancelExecution := context.WithCancel(context.Background())
-	leaseContext, cancelLease := context.WithCancel(context.Background())
+	executionContext, cancelExecution := context.WithCancel(ctx)
+	leaseContext, cancelLease := context.WithCancel(ctx)
 	leaseDone := make(chan struct{})
 	leaseLost := make(chan error, 1)
 	reportLeaseLoss := func(err error) {
@@ -527,40 +290,78 @@ func executeDurableRequest(
 				}
 				return nil
 			}
-			fmt.Fprintf(os.Stderr, "ComfyUI Bridge 保存执行检查点失败（请求 %s），稍后重试：%v\n", request.ID, errors.Join(localErr, remoteErr))
-			timer := time.NewTimer(time.Second)
-			select {
-			case <-executionContext.Done():
-				if !timer.Stop() {
-					<-timer.C
-				}
+			if executionContext.Err() != nil {
 				return executionContext.Err()
-			case <-timer.C:
+			}
+			fmt.Fprintf(os.Stderr, "ComfyUI Bridge 保存执行检查点失败（请求 %s），稍后重试：%v\n", request.ID, errors.Join(localErr, remoteErr))
+			if !sleepContext(executionContext, time.Second) {
+				return executionContext.Err()
 			}
 		}
 	}
 
 	var result jsonMap
 	var runErr error
+	dispatch := ""
 	if job.PromptID == "" && checkpointState == "submitting" {
-		runErr = errors.New("Bridge 在提交 ComfyUI 任务期间中断；为避免重复提交，任务已终止")
+		// 提交 ComfyUI 期间中断且未拿到 prompt_id：先按原幂等键（稳定 client_id/请求 ID）查询 ComfyUI 队列与历史核对；
+		// 查到则沿用原任务继续等待结果；查不到或查询失败则回传 failed + dispatch=unknown，绝不换键重发或自动退款。
+		promptID, recoverErr := recoverSubmittedPromptID(executionContext, options.Comfy, request.ID)
+		switch {
+		case recoverErr != nil:
+			runErr = fmt.Errorf("Bridge 在提交 ComfyUI 任务期间中断，核对 ComfyUI 提交结果失败；未自动重发，费用待核对：%w", recoverErr)
+			dispatch = bridgeDispatchUnknown
+		case promptID == "":
+			runErr = errors.New("Bridge 在提交 ComfyUI 任务期间中断，无法确认 ComfyUI 是否已受理；未自动重发，费用待核对")
+			dispatch = bridgeDispatchUnknown
+		default:
+			job.PromptID = promptID
+			checkpoint.set(promptID)
+			job.Request.Checkpoint = checkpoint.get()
+			if err := syncCheckpoint(true); err != nil {
+				runErr = fmt.Errorf("保存 ComfyUI prompt_id 失败：%w", err)
+			} else {
+				result, runErr = runComfyRequestFromCheckpoint(executionContext, options, store, request.Payload, request.ID, job.PromptID, nil, nil)
+			}
+		}
 	} else {
 		result, runErr = runComfyRequestFromCheckpoint(
 			executionContext,
 			options,
 			store,
 			request.Payload,
+			request.ID,
 			job.PromptID,
 			func() error {
 				checkpoint.setState("submitting")
-				return syncCheckpoint(false)
+				// 本地也持久化 submitting 检查点，进程重启后可先查询 ComfyUI 核对而无需重发。
+				job.Request.Checkpoint = checkpoint.get()
+				return syncCheckpoint(true)
 			},
 			func(promptID string) error {
 				job.PromptID = promptID
 				checkpoint.set(promptID)
+				job.Request.Checkpoint = checkpoint.get()
 				return syncCheckpoint(true)
 			},
 		)
+		if runErr != nil {
+			var unknownErr *submissionUnknownError
+			var rejectedErr *submissionRejectedError
+			var upstreamErr *upstreamFailedError
+			switch {
+			case errors.As(runErr, &unknownErr):
+				dispatch = bridgeDispatchUnknown
+				runErr = fmt.Errorf("ComfyUI 提交/执行结果未知；未自动重发，费用待核对：%w", unknownErr.cause)
+			case errors.As(runErr, &rejectedErr):
+				dispatch = bridgeDispatchRejected
+			case errors.As(runErr, &upstreamErr):
+				dispatch = bridgeDispatchUpstreamFailed
+			case strings.TrimSpace(job.PromptID) != "":
+				// 已获得 promptID 后的任意未分类错误（如产物拉取断连/解析异常）不得按确认未受理或确认上游失败退款。
+				dispatch = bridgeDispatchUnknown
+			}
+		}
 	}
 	cancelExecution()
 	cancelLease()
@@ -570,6 +371,10 @@ func executeDurableRequest(
 		fmt.Fprintf(os.Stderr, "ComfyUI Bridge 请求 %s 的租约已被替换：%v\n", request.ID, err)
 		return
 	default:
+	}
+	if ctx.Err() != nil {
+		// 进程优雅关停中断执行：保留 durableJob 等待重启后通过检查点无损恢复，不误写失败终态。
+		return
 	}
 
 	body := jsonMap{
@@ -581,11 +386,15 @@ func executeDurableRequest(
 	if runErr != nil {
 		body["status"] = "failed"
 		body["error"] = runErr.Error()
+		if dispatch != "" {
+			body["dispatch"] = dispatch
+		}
 	} else {
 		resultJSON, resultErr := json.Marshal(result)
 		if resultErr != nil {
 			body["status"] = "failed"
 			body["error"] = "Bridge 结果格式无效"
+			body["dispatch"] = bridgeDispatchResultPersistenceFailed
 		} else {
 			body["result"] = result
 			resultTooLarge = len(resultJSON) > 128<<20
@@ -596,10 +405,12 @@ func executeDurableRequest(
 		delete(body, "result")
 		body["status"] = "failed"
 		body["error"] = "Bridge 结果格式无效"
+		body["dispatch"] = bridgeDispatchResultPersistenceFailed
 	} else if resultTooLarge || len(bodyJSON) > 129<<20 {
 		delete(body, "result")
 		body["status"] = "failed"
-		body["error"] = "多个产物合计超过 128MB"
+		body["error"] = "artifact_size_exceeded: 多个产物合计超过 128MB"
+		body["dispatch"] = bridgeDispatchResultPersistenceFailed
 	}
 	item := outboxItem{
 		RequestID: request.ID,
@@ -622,6 +433,107 @@ func checkpointPromptID(checkpoint jsonMap) string {
 	)
 }
 
+// recoverSubmittedPromptID 按原提交幂等键（稳定 client_id / extra_data 中的请求 ID）查询 ComfyUI 队列与历史，
+// 核对中断在 submitting 状态的提交是否已被 ComfyUI 受理；查询失败与未命中均返回空 ID（调用方按结果未知处理）。
+func recoverSubmittedPromptID(ctx context.Context, comfy, requestID string) (string, error) {
+	requestID = strings.TrimSpace(requestID)
+	if requestID == "" {
+		return "", errors.New("缺少提交幂等键")
+	}
+	root := strings.TrimRight(comfy, "/")
+	var queueErr error
+	var queue jsonMap
+	if err := requestComfyJSONContext(ctx, http.MethodGet, root+"/queue", nil, &queue); err != nil {
+		queueErr = err
+	} else {
+		for _, key := range []string{"queue_running", "queue_pending"} {
+			for _, item := range sliceValue(queue[key]) {
+				if promptID := promptIDFromQueueItem(item, requestID); promptID != "" {
+					return promptID, nil
+				}
+			}
+		}
+	}
+	var historyErr error
+	var history jsonMap
+	if err := requestComfyJSONContext(ctx, http.MethodGet, root+"/history", nil, &history); err != nil {
+		historyErr = err
+	} else if promptID := promptIDFromHistory(history, requestID); promptID != "" {
+		return promptID, nil
+	}
+	if queueErr != nil && historyErr != nil {
+		return "", errors.Join(queueErr, historyErr)
+	}
+	return "", nil
+}
+
+func promptIDFromQueueItem(raw any, requestID string) string {
+	if !promptSlotMatchesRequest(raw, requestID) {
+		return ""
+	}
+	if slots := sliceValue(raw); len(slots) >= 2 {
+		return stringValue(slots[1])
+	}
+	item, ok := mapValue(raw)
+	if !ok {
+		return ""
+	}
+	return firstNonEmpty(stringValue(item["prompt_id"]), stringValue(item["promptId"]))
+}
+
+func promptIDFromHistory(history jsonMap, requestID string) string {
+	for promptID, raw := range history {
+		entry, ok := mapValue(raw)
+		if !ok {
+			continue
+		}
+		if prompt, exists := entry["prompt"]; exists && promptSlotMatchesRequest(prompt, requestID) {
+			if slots := sliceValue(prompt); len(slots) >= 2 {
+				if id := stringValue(slots[1]); id != "" {
+					return id
+				}
+			}
+			if strings.TrimSpace(promptID) != "" {
+				return strings.TrimSpace(promptID)
+			}
+		}
+		if promptExtraMatches(entry["extra_data"], requestID) || promptExtraMatches(entry, requestID) {
+			if strings.TrimSpace(promptID) != "" {
+				return strings.TrimSpace(promptID)
+			}
+		}
+	}
+	return ""
+}
+
+// promptSlotMatchesRequest 识别 ComfyUI 队列/历史项是否属于原提交：
+// 队列项为 [number, prompt_id, prompt, extra_data, outputs]，历史项常把同结构放在 prompt 字段。
+func promptSlotMatchesRequest(raw any, requestID string) bool {
+	if slots := sliceValue(raw); len(slots) >= 4 {
+		if promptExtraMatches(slots[3], requestID) {
+			return true
+		}
+	}
+	item, ok := mapValue(raw)
+	if !ok {
+		return false
+	}
+	return promptExtraMatches(item["extra_data"], requestID) || promptExtraMatches(item, requestID)
+}
+
+func promptExtraMatches(raw any, requestID string) bool {
+	item, ok := mapValue(raw)
+	if !ok {
+		return false
+	}
+	for _, key := range []string{"client_id", "clientId", "mfncanvas_request_id", "requestId"} {
+		if strings.TrimSpace(stringValue(item[key])) == requestID {
+			return true
+		}
+	}
+	return false
+}
+
 func prepareRecovery(store *recoveryStore) {
 	for _, item := range loadRecoveryFiles[outboxItem](store.outboxDir) {
 		if item.RequestID == "" {
@@ -631,28 +543,37 @@ func prepareRecovery(store *recoveryStore) {
 			fmt.Fprintf(os.Stderr, "ComfyUI Bridge 清理已完成执行记录失败（请求 %s）：%v\n", item.RequestID, err)
 		}
 	}
+	now := time.Now().UTC()
+	store.cleanupExpiredOutputs(now, defaultLocalOutputTTL, defaultLocalOutputMaxCount)
+	store.cleanupRejectedOutbox(now, defaultRejectedOutboxTTL, defaultRejectedOutboxMaxCount)
 }
 
-func resumeDurableJobs(options bridgeOptions, store *recoveryStore) {
+func resumeDurableJobs(ctx context.Context, options bridgeOptions, store *recoveryStore) {
 	for _, job := range loadRecoveryFiles[durableJob](store.jobsDir) {
+		if ctx.Err() != nil {
+			return
+		}
 		if job.Request.ID == "" || store.hasOutbox(job.Request.ID) {
 			continue
 		}
-		if job.PromptID == "" {
+		if job.PromptID == "" && stringValue(job.Request.Checkpoint["state"]) != "submitting" {
 			// A request without a durable prompt_id must be reclaimed before it can
-			// safely submit again. The poll response supplies the current lease.
+			// safely proceed. Interrupted submitting checkpoints are resumed by
+			// querying ComfyUI queue/history with the original idempotency key first.
 			continue
 		}
-		executeDurableRequest(options, store, job.Request)
+		executeDurableRequest(ctx, options, store, job.Request)
 	}
 }
 
 func submitResult(
+	ctx context.Context,
 	options bridgeOptions,
 	body jsonMap,
 ) (bool, error) {
 	var response resultResponse
-	err := requestBridgeJSON(
+	err := requestBridgeJSONContext(
+		ctx,
 		options,
 		http.MethodPost,
 		options.Server+"/api/bridge/comfy/result",
@@ -665,10 +586,13 @@ func submitResult(
 	return response.Acknowledged, nil
 }
 
-func outboxLoop(options bridgeOptions, store *recoveryStore) {
-	for {
+func outboxLoop(ctx context.Context, options bridgeOptions, store *recoveryStore) {
+	for ctx.Err() == nil {
 		items := loadRecoveryFiles[outboxItem](store.outboxDir)
 		for _, item := range items {
+			if ctx.Err() != nil {
+				return
+			}
 			if item.RequestID == "" || len(item.Body) == 0 {
 				continue
 			}
@@ -681,8 +605,11 @@ func outboxLoop(options bridgeOptions, store *recoveryStore) {
 			if item.Acknowledged {
 				continue
 			}
-			acknowledged, err := submitResult(options, item.Body)
+			acknowledged, err := submitResult(ctx, options, item.Body)
 			if err != nil {
+				if ctx.Err() != nil {
+					return
+				}
 				if leaseWasReplaced(err) {
 					if saveErr := store.rejectOutboxLease(
 						item.RequestID,
@@ -706,6 +633,8 @@ func outboxLoop(options bridgeOptions, store *recoveryStore) {
 				fmt.Fprintf(os.Stderr, "ComfyUI Bridge 保存结果确认失败（请求 %s）：%v\n", item.RequestID, err)
 			}
 		}
-		time.Sleep(5 * time.Second)
+		if !sleepContext(ctx, 5*time.Second) {
+			return
+		}
 	}
 }

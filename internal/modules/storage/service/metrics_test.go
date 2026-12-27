@@ -2,17 +2,18 @@ package service
 
 import (
 	"context"
+	"mfncanvas/internal/testutil/testdb"
 	"testing"
 	"time"
 
 	storagedto "mfncanvas/internal/modules/storage/dto"
-	"mfncanvas/internal/platform/database"
+	storagemodel "mfncanvas/internal/modules/storage/model"
 	"mfncanvas/internal/platform/observability"
 )
 
 func TestStorageOperationsAndBacklogMetricsCollected(t *testing.T) {
 	withTempDataDir(t)
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	metrics := observability.NewMetrics()
 	users := &fakeStorageUsers{actor: Actor{ID: "u-metric-store", Role: "user"}}
 	svc := NewService(store, ServiceDeps{
@@ -28,7 +29,7 @@ func TestStorageOperationsAndBacklogMetricsCollected(t *testing.T) {
 		t.Fatalf("storage put metric=%v", got)
 	}
 	// 生成一条删除任务后刷新积压指标。
-	job := storagedto.ResourceDeletionJob{
+	job := storagemodel.ResourceDeletionJob{
 		ID: "metric-del-job", UserID: "u-metric-store", ResourceID: "res-1", ObjectKey: "obj-1",
 		Status: storagedto.ResourceDeletionStatusPending, NextAttemptAt: time.Now().UTC(),
 		CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(),

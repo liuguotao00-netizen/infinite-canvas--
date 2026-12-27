@@ -7,50 +7,82 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mfncanvas/internal/platform/config"
 	"mfncanvas/internal/platform/kernel"
 	"mime/multipart"
-
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
+	goredis "github.com/redis/go-redis/v9"
+	"golang.org/x/sync/singleflight"
 )
 
 const (
 	MaxCanvasAnalysisVideoBytes = 100_000_000
+	// DefaultMaxCanvasVideoTempBytes 限制 DATA_DIR/tmp/video-analysis 临时目录总磁盘占用硬上限（默认 1 GiB）。
+	DefaultMaxCanvasVideoTempBytes = int64(1) << 30
 	// 视频分析会占用磁盘与 FFmpeg 进程，按用户和全局分别设置并发上限，防止资源耗尽。
 	maxCanvasVideoAnalysesPerUser = 4
 	maxCanvasVideoAnalysesGlobal  = 64
+	// 会话最长保留 20 分钟；到期由 taskCtx 的 AfterFunc 回收目录并释放配额。
+	canvasVideoAnalysisDefaultTimeout = 20 * time.Minute
 )
 
 var (
+	ErrCanvasVideoInvalidSource     = errors.New("仅支持有效的 HTTP(S) 视频地址")
 	ErrCanvasVideoSourceUnavailable = errors.New("Go 无法直接读取该视频来源")
 	ErrCanvasVideoAnalysisNotFound  = errors.New("视频分析已结束或不存在")
 	ErrCanvasVideoAnalysisBusy      = errors.New("该视频分析任务正在取帧，请稍后再试")
 	ErrCanvasVideoTooLarge          = errors.New("视频文件超过 100 MB")
 	ErrCanvasVideoSourceForm        = errors.New("每次分析只提交一个视频来源")
+	ErrCanvasVideoInvalidWindow     = errors.New("无效的视频取帧区间")
 	ErrCanvasVideoNoDecoder         = errors.New("服务端未能准备视频分析所需的精简 FFmpeg")
 )
 
 // VideoAnalyses 的配额包含正在准备的任务。关停后禁止新增，等待取帧与清理结束。
+// 临时目录统一收口至 DATA_DIR/tmp/video-analysis，并在接入 Redis 后支持跨实例会话元数据同步与按需恢复。
 type VideoAnalyses struct {
-	mu      sync.Mutex
-	entries map[string]*canvasVideoAnalysis
-	owners  map[string]int
-	active  int
-	closed  bool
-	wg      sync.WaitGroup
-	prepare func(context.Context) (string, error)
-	open    func(context.Context, string, string) (io.ReadCloser, error)
+	mu            sync.Mutex
+	entries       map[string]*canvasVideoAnalysis
+	owners        map[string]int
+	active        int
+	closed        bool
+	wg            sync.WaitGroup
+	prepare       func(context.Context) (string, error)
+	open          func(context.Context, string, string) (io.ReadCloser, error)
+	timeout       time.Duration
+	maxInputBytes int64
+	tempRoot      string
+	maxTempBytes  int64
+	orphanMaxAge  time.Duration
+
+	redisMu    sync.RWMutex
+	redis      *goredis.Client
+	instanceID string
+	rehydrate  singleflight.Group
 }
 
 func NewVideoAnalyses(prepare func(context.Context) (string, error), open func(context.Context, string, string) (io.ReadCloser, error)) *VideoAnalyses {
-	return &VideoAnalyses{entries: make(map[string]*canvasVideoAnalysis), owners: make(map[string]int), prepare: prepare, open: open}
+	v := &VideoAnalyses{
+		entries:       make(map[string]*canvasVideoAnalysis),
+		owners:        make(map[string]int),
+		prepare:       prepare,
+		open:          open,
+		timeout:       canvasVideoAnalysisDefaultTimeout,
+		maxInputBytes: MaxCanvasAnalysisVideoBytes,
+		maxTempBytes:  DefaultMaxCanvasVideoTempBytes,
+		orphanMaxAge:  canvasVideoAnalysisDefaultTimeout,
+		instanceID:    config.InstanceID(),
+	}
+	v.CleanupOrphanDirs(v.orphanMaxAge)
+	return v
 }
 func (v *VideoAnalyses) reserve(owner string) bool {
 	v.mu.Lock()
@@ -93,7 +125,11 @@ type canvasVideoAnalysis struct {
 	dir        string
 	input      string
 	ffmpeg     string
+	sourceURL  string
 	durationMs int64
+	sizeBytes  int64
+	createdAt  time.Time
+	expiresAt  time.Time
 	ctx        context.Context
 	cancel     context.CancelFunc
 	mu         sync.Mutex
@@ -114,6 +150,9 @@ func (v *VideoAnalyses) Start(
 			v.release(owner)
 		}
 	}()
+	if err := v.ensureTempBudget(1); err != nil {
+		return CanvasVideoAnalysis{}, err
+	}
 	ffmpeg, err := v.prepare(ctx)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -121,7 +160,7 @@ func (v *VideoAnalyses) Start(
 		}
 		return CanvasVideoAnalysis{}, fmt.Errorf("%w: %v", ErrCanvasVideoNoDecoder, err)
 	}
-	dir, err := os.MkdirTemp("", "canvas-video-analysis-")
+	dir, err := v.createSessionTempDir()
 	if err != nil {
 		return CanvasVideoAnalysis{}, errors.New("无法创建视频分析临时目录")
 	}
@@ -133,8 +172,9 @@ func (v *VideoAnalyses) Start(
 	}()
 
 	input := filepath.Join(dir, "input.media")
+	trimmedURL := strings.TrimSpace(videoURL)
 	if upload == nil {
-		source, err := v.open(ctx, owner, videoURL)
+		source, err := v.open(ctx, owner, trimmedURL)
 		if err != nil {
 			return CanvasVideoAnalysis{}, err
 		}
@@ -144,33 +184,23 @@ func (v *VideoAnalyses) Start(
 		upload = source
 	}
 
-	file, err := os.Create(input)
+	writtenBytes, err := v.writeVideoTempInput(ctx, input, upload, trimmedURL)
 	if err != nil {
-		return CanvasVideoAnalysis{}, errors.New("无法写入视频分析临时文件")
-	}
-	bytes, copyErr := io.Copy(file, io.LimitReader(upload, MaxCanvasAnalysisVideoBytes+1))
-	closeErr := file.Close()
-	if copyErr != nil {
-		var diskErr *os.PathError
-		if videoURL != "" && ctx.Err() == nil && !errors.As(copyErr, &diskErr) {
-			return CanvasVideoAnalysis{}, ErrCanvasVideoSourceUnavailable
-		}
-		return CanvasVideoAnalysis{}, copyErr
-	}
-	if closeErr != nil || bytes == 0 {
-		return CanvasVideoAnalysis{}, errors.New("视频文件为空或写入失败")
-	}
-	if bytes > MaxCanvasAnalysisVideoBytes {
-		return CanvasVideoAnalysis{}, ErrCanvasVideoTooLarge
+		return CanvasVideoAnalysis{}, err
 	}
 	if verifyUploadEnd != nil {
 		if err := verifyUploadEnd(); err != nil {
 			return CanvasVideoAnalysis{}, err
 		}
 	}
+	// 落盘后再次校验临时目录总占用，超过上限先淘汰最旧过期会话，否则拒绝本次会话并释放临时目录。
+	if err := v.ensureTempBudget(0); err != nil {
+		return CanvasVideoAnalysis{}, err
+	}
 
-	deadline := time.Now().Add(20 * time.Minute)
-	probeCtx, cancelProbe := context.WithDeadline(ctx, deadline)
+	timeout := v.sessionTimeout()
+	// 探测阶段使用独立的准备上限，不占用会话 TTL；会话 TTL 从会话创建完成后开始计算。
+	probeCtx, cancelProbe := context.WithDeadline(ctx, time.Now().Add(canvasVideoAnalysisDefaultTimeout))
 	durationMs, err := readCanvasVideoDuration(probeCtx, ffmpeg, input)
 	cancelProbe()
 	if err != nil {
@@ -180,14 +210,17 @@ func (v *VideoAnalyses) Start(
 		return CanvasVideoAnalysis{}, err
 	}
 
-	taskCtx, cancel := kernel.BoundedContextDeadline(deadline)
+	now := time.Now().UTC()
+	expiresAt := now.Add(timeout)
+	taskCtx, cancel := kernel.BoundedContextDeadline(expiresAt)
 	if err := taskCtx.Err(); err != nil {
 		cancel()
 		return CanvasVideoAnalysis{}, err
 	}
 	id := uuid.NewString()
 	task := &canvasVideoAnalysis{
-		owner: owner, dir: dir, input: input, ffmpeg: ffmpeg, durationMs: durationMs,
+		owner: owner, dir: dir, input: input, ffmpeg: ffmpeg, sourceURL: trimmedURL,
+		durationMs: durationMs, sizeBytes: writtenBytes, createdAt: now, expiresAt: expiresAt,
 		ctx: taskCtx, cancel: cancel,
 	}
 	v.mu.Lock()
@@ -199,6 +232,7 @@ func (v *VideoAnalyses) Start(
 	v.entries[id] = task
 	v.mu.Unlock()
 	published = true
+	v.saveSessionToRedis(id, task)
 	context.AfterFunc(taskCtx, func() { v.remove(id, task) })
 	return CanvasVideoAnalysis{ID: id, DurationMs: durationMs}, nil
 }
@@ -215,7 +249,10 @@ func (v *VideoAnalyses) lookup(owner, id string) *canvasVideoAnalysis {
 func (v *VideoAnalyses) End(owner, id string) {
 	if task := v.lookup(owner, id); task != nil {
 		v.remove(id, task)
+		v.deleteSessionFromRedis(owner, id, true)
+		return
 	}
+	v.deleteSessionFromRedis(owner, id, false)
 }
 func (v *VideoAnalyses) remove(id string, task *canvasVideoAnalysis) {
 	v.mu.Lock()
@@ -237,7 +274,7 @@ var canvasVideoDuration = regexp.MustCompile(`(?m)^  Duration: (\d+):(\d{2}):(\d
 func readCanvasVideoDuration(ctx context.Context, ffmpeg, input string) (int64, error) {
 	cmd := exec.CommandContext(ctx, ffmpeg,
 		"-hide_banner", "-nostdin", "-loglevel", "info", "-xerror", "-nostats",
-		"-protocol_whitelist", "file", "-format_whitelist", "mov", "-i", input,
+		"-protocol_whitelist", "file", "-format_whitelist", "mov,matroska,webm", "-i", input,
 		"-map", "0:V:0", "-an", "-sn", "-dn", "-c:v", "copy", "-frames:v", "0",
 		"-f", "null", "-",
 	)
@@ -261,8 +298,7 @@ func readCanvasVideoDuration(ctx context.Context, ffmpeg, input string) (int64, 
 	if err != nil {
 		return 0, errors.New("视频时长无效")
 	}
-	// FFmpeg 四舍五入到百分之一秒。留出 5 毫秒，避免舍入向下时少取末帧。
-	return duration.Milliseconds() + 5, nil
+	return duration.Milliseconds(), nil
 }
 
 type CanvasVideoFrameWindow struct {
@@ -290,13 +326,20 @@ func (v *VideoAnalyses) Frames(
 ) (CanvasVideoAnalysisBatch, error) {
 	task := v.lookup(owner, id)
 	if task == nil {
-		return CanvasVideoAnalysisBatch{}, ErrCanvasVideoAnalysisNotFound
+		var err error
+		task, err = v.rehydrateFromRedis(ctx, owner, id)
+		if err != nil {
+			return CanvasVideoAnalysisBatch{}, err
+		}
+		if task == nil {
+			return CanvasVideoAnalysisBatch{}, ErrCanvasVideoAnalysisNotFound
+		}
 	}
 	if window.StartMs < 0 || window.EndMs <= window.StartMs ||
 		window.EndMs > task.durationMs || window.EndMs-window.StartMs > 4000 ||
 		(window.Original && window.EndMs-window.StartMs > 250) ||
 		(window.PreviousFrameUs != nil && *window.PreviousFrameUs < 0) {
-		return CanvasVideoAnalysisBatch{}, errors.New("无效的视频取帧区间")
+		return CanvasVideoAnalysisBatch{}, ErrCanvasVideoInvalidWindow
 	}
 	if !task.mu.TryLock() {
 		return CanvasVideoAnalysisBatch{}, ErrCanvasVideoAnalysisBusy
@@ -319,6 +362,10 @@ func (task *canvasVideoAnalysis) extractFrames(
 	spacingUs := 1_000_000
 	if window.Detailed {
 		spacingUs = 500_000
+	}
+	// 短区间改用 0.1 秒原帧间隔，避免 250ms 区间只取到一帧而丢掉区间内的画面变化。
+	if window.Original {
+		spacingUs = 100_000
 	}
 	first := "1"
 	if window.PreviousFrameUs != nil {
@@ -346,7 +393,7 @@ func (task *canvasVideoAnalysis) extractFrames(
 	cmd := exec.CommandContext(ctx, task.ffmpeg,
 		"-hide_banner", "-nostdin", "-loglevel", "info", "-xerror", "-nostats",
 		"-copyts", "-start_at_zero", "-protocol_whitelist", "file",
-		"-format_whitelist", "mov", "-threads", "2",
+		"-format_whitelist", "mov,matroska,webm", "-threads", "2",
 		"-ss", start, "-i", task.input,
 		"-map", "0:V:0", "-an", "-sn", "-dn", "-filter_threads", "1",
 		"-vf", filter, "-fps_mode", "passthrough",

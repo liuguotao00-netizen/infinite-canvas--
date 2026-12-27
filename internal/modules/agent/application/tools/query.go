@@ -1,0 +1,268 @@
+package tools
+
+import (
+	"context"
+	"errors"
+	"strings"
+
+	agentdto "mfncanvas/internal/modules/agent/dto"
+	"mfncanvas/internal/platform/kernel"
+)
+
+func (r *Registry) executeQuery(ctx context.Context, execCtx *ExecContext, name string, args map[string]any) (map[string]any, bool, error) {
+	snapshot := execCtx.ReadSnapshot
+	if snapshot == nil {
+		fresh, err := r.deps.canvas.GetProject(ctx, execCtx.UserID, execCtx.ProjectID)
+		if err != nil {
+			return map[string]any{"ok": false, "code": "canvas_not_found", "message": err.Error()}, false, nil
+		}
+		snapshot = &fresh
+	}
+	project := *snapshot
+	switch name {
+	case "get_canvas_summary":
+		nodes := make([]map[string]any, 0, min(120, len(project.Nodes)))
+		for index, node := range project.Nodes {
+			if index >= 120 {
+				break
+			}
+			nodes = append(nodes, nodeSummary(node))
+		}
+		connections := project.Connections
+		if len(connections) > 240 {
+			connections = connections[:240]
+		}
+		return map[string]any{
+			"ok":              true,
+			"project":         map[string]any{"id": project.ID, "title": project.Title},
+			"selectedNodeIds": execCtx.SelectedNodeIDs,
+			"nodes":           nodes, "connections": connections,
+		}, false, nil
+	case "get_selected_nodes":
+		selected := map[string]bool{}
+		for _, id := range execCtx.SelectedNodeIDs {
+			selected[id] = true
+		}
+		nodes := []map[string]any{}
+		for _, node := range project.Nodes {
+			if selected[nodeIDOf(node)] {
+				nodes = append(nodes, nodeSummary(node))
+			}
+		}
+		return map[string]any{"ok": true, "nodes": nodes}, false, nil
+	case "query_canvas_nodes":
+		nodeID := stringArg(args, "nodeId")
+		keyword := strings.ToLower(stringArg(args, "keyword"))
+		nodeType := stringArg(args, "type")
+		page, _ := intArg(args, "page")
+		if page < 1 {
+			page = 1
+		}
+		pageSize, _ := intArg(args, "pageSize")
+		if pageSize < 1 {
+			pageSize = 20
+		}
+		if pageSize > 50 {
+			pageSize = 50
+		}
+		filtered := []map[string]any{}
+		for _, node := range project.Nodes {
+			if nodeID != "" && nodeIDOf(node) != nodeID {
+				continue
+			}
+			if nodeType != "" && nodeTypeOf(node) != nodeType {
+				continue
+			}
+			if keyword != "" {
+				content := ""
+				switch nodeTypeOf(node) {
+				case "text":
+					content = stringValue(metadataOf(node)["content"])
+				case "image", "panorama", "video", "audio":
+					content = ""
+				default:
+					content = stringValue(metadataOf(node)["content"])
+				}
+				haystack := strings.ToLower(nodeTitleOf(node) + " " + content + " " + nodePrompt(node))
+				if !strings.Contains(haystack, keyword) {
+					continue
+				}
+			}
+			filtered = append(filtered, node)
+		}
+		start := (page - 1) * pageSize
+		items := []map[string]any{}
+		if start < len(filtered) {
+			end := min(start+pageSize, len(filtered))
+			for _, node := range filtered[start:end] {
+				metadata := metadataOf(node)
+				items = append(items, map[string]any{
+					"id": nodeIDOf(node), "type": nodeTypeOf(node), "title": nodeTitleOf(node),
+					"status": stringValue(metadata["status"]), "groupId": stringValue(metadata["groupId"]),
+				})
+			}
+		}
+		return map[string]any{"ok": true, "items": items, "total": len(filtered), "page": page, "pageSize": pageSize}, false, nil
+	case "get_node":
+		node := findNode(project.Nodes, stringArg(args, "nodeId"))
+		if node == nil {
+			return nodeNotFound(stringArg(args, "nodeId")), false, nil
+		}
+		return map[string]any{"ok": true, "node": nodeSummary(node)}, false, nil
+	case "get_upstream_nodes", "get_downstream_nodes", "get_connected_nodes":
+		nodeID := stringArg(args, "nodeId")
+		if findNode(project.Nodes, nodeID) == nil {
+			return nodeNotFound(nodeID), false, nil
+		}
+		ids := map[string]bool{}
+		for _, connection := range project.Connections {
+			fromID := stringValue(connection["fromNodeId"])
+			toID := stringValue(connection["toNodeId"])
+			switch name {
+			case "get_upstream_nodes":
+				if toID == nodeID {
+					ids[fromID] = true
+				}
+			case "get_downstream_nodes":
+				if fromID == nodeID {
+					ids[toID] = true
+				}
+			default:
+				if toID == nodeID {
+					ids[fromID] = true
+				}
+				if fromID == nodeID {
+					ids[toID] = true
+				}
+			}
+		}
+		nodes := []map[string]any{}
+		for _, node := range project.Nodes {
+			if ids[nodeIDOf(node)] {
+				nodes = append(nodes, nodeSummary(node))
+			}
+		}
+		return map[string]any{"ok": true, "nodes": nodes}, false, nil
+	case "get_generation_config":
+		config := map[string]any{}
+		if r.deps.catalog != nil {
+			if loaded, err := r.deps.catalog.GenerationConfig(ctx, execCtx.UserID, execCtx.Selection); err == nil && loaded != nil {
+				config = loaded
+			}
+		}
+		config["ok"] = true
+		config["budgets"] = map[string]any{
+			"maxCredits": execCtx.MaxCredits, "maxSteps": execCtx.MaxSteps,
+			"maxGenerationTasks": execCtx.MaxGenerationTasks, "maxVideoSeconds": execCtx.MaxVideoSeconds,
+		}
+		return config, false, nil
+	case "list_models":
+		mode := stringArg(args, "mode")
+		if r.deps.catalog == nil {
+			return map[string]any{"ok": false, "code": "catalog_unavailable", "message": "模型目录能力未配置"}, false, nil
+		}
+		models, err := r.deps.catalog.ListMediaModels(ctx, execCtx.UserID, mode, stringArg(args, "query"), stringArg(args, "videoOperation"), stringListArg(args, "referenceNodeIds"))
+		if err != nil {
+			return map[string]any{"ok": false, "code": "catalog_error", "message": err.Error()}, false, nil
+		}
+		return map[string]any{"ok": true, "mode": mode, "models": models}, false, nil
+	case "preflight_media":
+		if r.deps.catalog == nil {
+			return map[string]any{"ok": false, "code": "catalog_unavailable", "message": "模型能力预检未配置"}, false, nil
+		}
+		input := jsonCloneMap(args)
+		sourceIDs := stringListArg(args, "sourceNodeIds")
+		sourceTypes := make([]string, 0, len(sourceIDs))
+		for _, id := range sourceIDs {
+			if node := findNode(project.Nodes, id); node != nil {
+				sourceTypes = append(sourceTypes, nodeTypeOf(node))
+			} else {
+				return nodeNotFound(id), false, nil
+			}
+		}
+		input["sourceTypes"] = sourceTypes
+		applyMediaDefaults(input, execCtx.Selection.Media[stringValue(input["mode"])])
+		result, err := r.deps.catalog.PreflightMedia(ctx, execCtx.UserID, input)
+		if err != nil {
+			return map[string]any{"ok": false, "code": "preflight_failed", "message": err.Error()}, false, nil
+		}
+		return result, false, nil
+	case "get_generation_task", "get_media_task_status":
+		nodeID := stringArg(args, "nodeId")
+		node := findNode(project.Nodes, nodeID)
+		if node == nil {
+			return nodeNotFound(nodeID), false, nil
+		}
+		taskID := taskIDFromNode(node)
+		if taskID == "" && r.deps.media != nil {
+			attempt := stringValue(metadataOf(node)["clientTaskId"])
+			if attempt != "" {
+				taskID, _ = r.deps.media.AgentMediaTaskID(ctx, execCtx.UserID, execCtx.ProjectID, nodeID, attempt)
+			}
+		}
+		if taskID == "" {
+			return map[string]any{"ok": false, "code": "task_not_found", "message": "节点没有可查询的生成任务"}, false, nil
+		}
+		if r.deps.media == nil {
+			return map[string]any{"ok": false, "code": "media_unavailable", "message": "媒体任务查询能力未配置"}, false, nil
+		}
+		task, err := r.deps.media.GetTask(ctx, execCtx.UserID, taskID)
+		if err != nil {
+			return map[string]any{"ok": false, "code": "task_not_found", "message": err.Error()}, false, nil
+		}
+		result := map[string]any{
+			"ok": true, "nodeId": nodeID, "taskId": task.TaskID, "status": task.Status,
+			"stage": task.Stage, "progress": task.Progress, "canRecoverMedia": task.CanRecoverMedia,
+			"result": task.Result, "taskFacts": task.TaskFacts, "billing": task.Billing,
+			"error": task.Error,
+		}
+		mediaFields := extractMediaFields(task.Result, task.Text)
+		if mediaURL := nonDataContent(stringValue(mediaFields["content"])); mediaURL != "" {
+			result["mediaUrl"] = mediaURL
+		}
+		if assetID := stringValue(mediaFields["assetId"]); assetID != "" {
+			result["assetId"] = assetID
+		}
+		return result, false, nil
+	case "analyze_video":
+		nodeID := stringArg(args, "nodeId")
+		node := findNode(project.Nodes, nodeID)
+		if node == nil {
+			return nodeNotFound(nodeID), false, nil
+		}
+		if nodeTypeOf(node) != "video" {
+			return map[string]any{"ok": false, "code": "invalid_node_type", "message": "analyze_video 只能分析视频节点"}, false, nil
+		}
+		if r.deps.video == nil {
+			return map[string]any{"ok": false, "code": "video_analysis_unavailable", "message": "视频分析能力未配置"}, false, nil
+		}
+		detailed, _ := boolArg(args, "detailed")
+		startMs, _ := intArg(args, "startMs")
+		endMs, _ := intArg(args, "endMs")
+		result, err := r.deps.video.AnalyzeVideo(ctx, agentdto.MediaAnalyzeRequest{
+			UserID: execCtx.UserID, ProjectID: execCtx.ProjectID,
+			RunID: execCtx.RunID, ConversationID: execCtx.ConversationID, CallID: execCtx.CallID,
+			NodeID: nodeID, Question: stringArg(args, "question"), Selection: execCtx.Selection,
+			Detailed: detailed, StartMs: startMs, EndMs: endMs,
+			AgentTurnID: execCtx.AgentTurnID, MaxCredits: execCtx.MaxCredits,
+		})
+		if err != nil {
+			code := "video_analysis_failed"
+			var appErr *kernel.AppError
+			if errors.As(err, &appErr) && appErr != nil && appErr.Reason != "" {
+				code = string(appErr.Reason)
+			}
+			return map[string]any{
+				"ok": false, "code": code, "message": err.Error(),
+				"errorClass": "upstream_failure", "retryable": false, "requiredAction": "report_to_user",
+			}, false, nil
+		}
+		return result, false, nil
+	default:
+		return errorResult("unsupported_tool", "未实现查询工具 "+name), false, nil
+	}
+}
+
+func nodeNotFound(nodeID string) map[string]any {
+	return map[string]any{"ok": false, "code": "node_not_found", "message": "找不到节点 " + nodeID}
+}

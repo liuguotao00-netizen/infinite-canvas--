@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"mfncanvas/internal/modules/canvas/document"
+	canvasdto "mfncanvas/internal/modules/canvas/dto"
 	canvasmodel "mfncanvas/internal/modules/canvas/model"
 	"strings"
 )
@@ -14,30 +15,45 @@ type CanvasEditLeaseRequest struct {
 	NodeID    string `json:"nodeId"`
 	SessionID string `json:"sessionId"`
 	Token     string `json:"token"`
-	Field     string `json:"field,omitempty"` // 字段级租约维度；空串表示整节点租约
-	Action    string `json:"action"`          // acquire | renew | release
+	Action    string `json:"action"` // acquire | renew | release
 }
 
 type CanvasOperationsRequest struct {
-	MutationID string                        `json:"mutationId"`
-	Operations []document.Operation          `json:"operations"`
-	EditProofs []canvasmodel.CanvasEditProof `json:"editProofs"`
+	MutationID   string                        `json:"mutationId"`
+	BaseRevision int64                         `json:"baseRevision,omitempty"`
+	Operations   []document.Operation          `json:"operations"`
+	EditProofs   []canvasmodel.CanvasEditProof `json:"editProofs"`
 }
 
-// CanvasSyncStatusView 画布同步状态与有效租约。
+// CanvasAgentActivityView 是 sync-status 的 Agent 活动只读投影：只含控制字段，不加载会话正文。
+type CanvasAgentActivityView struct {
+	RunID          string `json:"runId"`
+	Status         string `json:"status"`
+	CleanupPending bool   `json:"cleanupPending"`
+}
+
+// CanvasEditLeaseView 是租约列表投影：只含节点、会话与期限，凭证只返回给持有者。
+type CanvasEditLeaseView struct {
+	NodeID    string `json:"nodeId"`
+	SessionID string `json:"sessionId"`
+	ExpiresAt string `json:"expiresAt"`
+}
+
+// CanvasSyncStatusView 画布同步状态、有效租约与 Agent 活动投影。
 type CanvasSyncStatusView struct {
-	Revision   int64                         `json:"revision"`
-	Exists     bool                          `json:"exists"`
-	ServerTime string                        `json:"serverTime"`
-	Leases     []canvasmodel.CanvasEditLease `json:"leases"`
+	Revision   int64                    `json:"revision"`
+	Exists     bool                     `json:"exists"`
+	ServerTime string                   `json:"serverTime"`
+	Leases     []CanvasEditLeaseView    `json:"leases"`
+	Agent      *CanvasAgentActivityView `json:"agent"`
 }
 
 // CanvasEditLeaseResult 租约变更结果。
 type CanvasEditLeaseResult struct {
-	Lease      *canvasmodel.CanvasEditLease `json:"lease,omitempty"`
-	Token      string                       `json:"token,omitempty"`
-	Released   bool                         `json:"released,omitempty"`
-	ServerTime string                       `json:"serverTime"`
+	Lease      *canvasdto.CanvasEditLease `json:"lease,omitempty"`
+	Token      string                     `json:"token,omitempty"`
+	Released   bool                       `json:"released,omitempty"`
+	ServerTime string                     `json:"serverTime"`
 }
 
 // CanvasOperationsResult 画布操作应用结果。
@@ -45,9 +61,36 @@ type CanvasOperationsResult struct {
 	Revision   int64           `json:"revision"`
 	MutationID string          `json:"mutationId,omitempty"`
 	Replayed   bool            `json:"replayed,omitempty"`
-	Project    json.RawMessage `json:"project"`
+	Project    json.RawMessage `json:"project,omitempty"`
 }
 
+// CanvasMutationReceiptSummary 是 canvas_mutation_receipts.result_json 中落库的轻量摘要：
+// 绝不持久化整份画布文档，避免回执表随编辑次数线性膨胀。
+type CanvasMutationReceiptSummary struct {
+	ID         string `json:"id"`
+	Title      string `json:"title,omitempty"`
+	CreatedAt  string `json:"createdAt,omitempty"`
+	UpdatedAt  string `json:"updatedAt,omitempty"`
+	Revision   int64  `json:"revision"`
+	MutationID string `json:"mutationId,omitempty"`
+}
+
+type canvasMutationReceiptEnvelope struct {
+	Summary CanvasMutationReceiptSummary `json:"summary"`
+}
+
+// EncodeCanvasOperationsReceipt 将画布操作回执编码为仅含轻量摘要的 JSON。
+func EncodeCanvasOperationsReceipt(summary CanvasMutationReceiptSummary) (string, error) {
+	encoded, err := json.Marshal(canvasMutationReceiptEnvelope{Summary: summary})
+	if err != nil {
+		return "", err
+	}
+	return string(encoded), nil
+}
+
+// CanvasOperationsDigest 是封存业务身份摘要：账号与画布由请求作用域承载，
+// 摘要覆盖 mutationId、baseRevision、操作顺序、目标及前后值；临时 editProofs 不属于业务摘要。
+// 临时凭证失效后按原业务身份重取凭证重放时摘要保持不变。
 func CanvasOperationsDigest(req CanvasOperationsRequest) string {
 	req.EditProofs = nil
 	raw, _ := json.Marshal(req)
@@ -55,9 +98,19 @@ func CanvasOperationsDigest(req CanvasOperationsRequest) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// DecodeCanvasOperationsReceipt 解码画布变更回执：优先解析新格式轻量 Summary，
+// 同时向后兼容读取历史回执中的旧格式 CanvasOperationsResult。
 func DecodeCanvasOperationsReceipt(raw string, result *CanvasOperationsResult) error {
-	if strings.TrimSpace(raw) == "" {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
 		return errors.New("canvas mutation receipt requires a committed result")
 	}
-	return json.Unmarshal([]byte(raw), result)
+	var envelope canvasMutationReceiptEnvelope
+	if err := json.Unmarshal([]byte(trimmed), &envelope); err == nil &&
+		(envelope.Summary.ID != "" || envelope.Summary.Revision > 0 || envelope.Summary.MutationID != "") {
+		result.Revision = envelope.Summary.Revision
+		result.MutationID = envelope.Summary.MutationID
+		return nil
+	}
+	return json.Unmarshal([]byte(trimmed), result)
 }

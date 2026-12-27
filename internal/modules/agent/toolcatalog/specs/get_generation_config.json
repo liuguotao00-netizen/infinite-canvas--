@@ -1,0 +1,1 @@
+{"name":"get_generation_config","description":"读取当前全局模型、渠道、Agent 媒体规格设置与预算设置。","domain":"read","risk":"read","inputSchema":{"type":"object","properties":{},"additionalProperties":false},"policy":{"readOnly":true,"write":false,"billing":false,"alwaysApprove":false,"undoable":false,"cacheScope":"","scope":"user","environments":["api","external"]}}

@@ -1,0 +1,1 @@
+{"name":"get_selected_nodes","description":"读取用户当前选中的真实画布节点。","domain":"read","risk":"read","inputSchema":{"type":"object","properties":{},"additionalProperties":false},"policy":{"readOnly":true,"write":false,"billing":false,"alwaysApprove":false,"undoable":false,"cacheScope":"canvas_revision","scope":"canvas","environments":["api","external"]}}

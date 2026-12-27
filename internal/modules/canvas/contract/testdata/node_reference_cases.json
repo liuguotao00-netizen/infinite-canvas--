@@ -1,0 +1,180 @@
+{
+  "cases": [
+    {
+      "name": "first-frame",
+      "node": { "id": "consumer", "type": "video", "metadata": { "firstFrameNodeId": "src" } },
+      "expected": { "all": ["src"], "delete": ["src"], "dependency": ["src"] },
+      "contains": { "target": "src", "all": true, "delete": true, "dependency": true }
+    },
+    {
+      "name": "last-frame",
+      "node": { "id": "consumer", "type": "video", "metadata": { "lastFrameNodeId": "src" } },
+      "expected": { "all": ["src"], "delete": ["src"], "dependency": ["src"] },
+      "contains": { "target": "src", "all": true, "delete": true, "dependency": true }
+    },
+    {
+      "name": "region-mask",
+      "node": { "id": "consumer", "type": "image", "metadata": { "regionMaskNodeId": "src" } },
+      "expected": { "all": ["src"], "delete": ["src"], "dependency": ["src"] },
+      "contains": { "target": "src", "all": true, "delete": true, "dependency": true }
+    },
+    {
+      "name": "reference-audio",
+      "node": { "id": "consumer", "type": "audio", "metadata": { "referenceAudioNodeId": "src" } },
+      "expected": { "all": ["src"], "delete": ["src"], "dependency": ["src"] },
+      "contains": { "target": "src", "all": true, "delete": true, "dependency": true }
+    },
+    {
+      "name": "video-frame-source",
+      "node": { "id": "consumer", "type": "image", "metadata": { "videoFrameSourceNodeId": "src" } },
+      "expected": { "all": ["src"], "delete": ["src"], "dependency": ["src"] },
+      "contains": { "target": "src", "all": true, "delete": true, "dependency": true }
+    },
+    {
+      "name": "references-list",
+      "node": { "id": "consumer", "type": "image", "metadata": { "references": ["src", "alt", "src"] } },
+      "expected": { "all": ["src", "alt"], "delete": ["src", "alt"], "dependency": ["src", "alt"] },
+      "contains": { "target": "alt", "all": true, "delete": true, "dependency": true }
+    },
+    {
+      "name": "image-layer-group-layers",
+      "node": {
+        "id": "root",
+        "type": "image",
+        "metadata": { "imageLayerGroup": { "layers": [{ "nodeId": "src", "visible": true }, { "nodeId": "alt", "visible": false }] } }
+      },
+      "expected": { "all": ["src", "alt"], "delete": ["src", "alt"], "dependency": ["src", "alt"] },
+      "contains": { "target": "src", "all": true, "delete": true, "dependency": true }
+    },
+    {
+      "name": "generation-spec-reference-bindings",
+      "node": {
+        "id": "consumer",
+        "type": "image",
+        "metadata": {
+          "generationSpec": {
+            "referenceBindings": [
+              { "id": "b1", "nodeId": "src", "mediaType": "image", "role": "reference", "order": 0, "resolution": "latest" },
+              { "id": "b2", "nodeId": "alt", "mediaType": "image", "role": "reference", "order": 1, "resolution": "snapshot" }
+            ]
+          }
+        }
+      },
+      "expected": { "all": ["src", "alt"], "delete": ["src", "alt"], "dependency": ["src", "alt"] },
+      "contains": { "target": "alt", "all": true, "delete": true, "dependency": true }
+    },
+    {
+      "name": "audio-voice-bindings",
+      "node": {
+        "id": "consumer",
+        "type": "audio",
+        "metadata": { "audioVoiceBindings": [{ "characterNodeId": "src", "audioNodeId": "alt" }] }
+      },
+      "expected": { "all": ["src", "alt"], "delete": ["src", "alt"], "dependency": ["src", "alt"] },
+      "contains": { "target": "src", "all": true, "delete": true, "dependency": true }
+    },
+    {
+      "name": "video-enhance-source",
+      "node": { "id": "consumer", "type": "video", "metadata": { "videoEnhance": { "sourceNodeId": "src", "model": "enhance" } } },
+      "expected": { "all": ["src"], "delete": ["src"], "dependency": ["src"] },
+      "contains": { "target": "src", "all": true, "delete": true, "dependency": true }
+    },
+    {
+      "name": "video-depth-source",
+      "node": { "id": "consumer", "type": "video", "metadata": { "videoDepth": { "sourceNodeId": "src", "model": "depth" } } },
+      "expected": { "all": ["src"], "delete": ["src"], "dependency": ["src"] },
+      "contains": { "target": "src", "all": true, "delete": true, "dependency": true }
+    },
+    {
+      "name": "layer-decomposition-source",
+      "node": { "id": "root", "type": "image", "metadata": { "layerDecomposition": { "sourceNodeId": "src" } } },
+      "expected": { "all": ["src"], "delete": ["src"], "dependency": ["src"] },
+      "contains": { "target": "src", "all": true, "delete": true, "dependency": true }
+    },
+    {
+      "name": "image-layer-workflow-source",
+      "node": { "id": "root", "type": "image", "metadata": { "imageLayerWorkflow": { "sourceNodeId": "src", "startedAt": "2026-01-01T00:00:00Z", "stage": "planning", "plannerModel": "m" } } },
+      "expected": { "all": ["src"], "delete": ["src"], "dependency": ["src"] },
+      "contains": { "target": "src", "all": true, "delete": true, "dependency": true }
+    },
+    {
+      "name": "experimental-layer-plan",
+      "node": {
+        "id": "root",
+        "type": "image",
+        "metadata": {
+          "experimentalLayerPlan": {
+            "sourceNodeId": "src",
+            "requests": [{ "nodeId": "layer-1", "target": "主体" }, { "nodeId": "layer-2", "target": "背景" }]
+          }
+        }
+      },
+      "expected": { "all": ["src", "layer-1", "layer-2"], "delete": ["src", "layer-1", "layer-2"], "dependency": ["src"] },
+      "contains": { "target": "layer-1", "all": true, "delete": true, "dependency": false }
+    },
+    {
+      "name": "structural-group-and-batch",
+      "node": {
+        "id": "root",
+        "type": "image",
+        "metadata": {
+          "groupId": "group",
+          "batchRootId": "batch-root",
+          "primaryImageId": "primary",
+          "batchChildIds": ["child-a", "child-b"]
+        }
+      },
+      "expected": { "all": ["group", "batch-root", "primary", "child-a", "child-b"], "delete": ["group", "batch-root", "primary", "child-a", "child-b"], "dependency": [] },
+      "contains": { "target": "batch-root", "all": true, "delete": true, "dependency": false }
+    },
+    {
+      "name": "prompt-mentions",
+      "node": {
+        "id": "consumer",
+        "type": "image",
+        "metadata": {
+          "prompt": "用 @[node:src] 和 @[node:src] 与 @[node:alt]",
+          "composerContent": "@[node:comp] 继续",
+          "generationSpec": { "prompt": "@[node:spec]" }
+        }
+      },
+      "expected": { "all": ["src", "alt", "comp", "spec"], "delete": ["src", "alt", "comp", "spec"], "dependency": ["src", "alt", "comp", "spec"] },
+      "contains": { "target": "spec", "all": true, "delete": true, "dependency": true }
+    },
+    {
+      "name": "mixed-reference-dedupe",
+      "node": {
+        "id": "consumer",
+        "type": "video",
+        "metadata": {
+          "firstFrameNodeId": "src",
+          "references": ["src", "alt"],
+          "generationSpec": { "referenceBindings": [{ "id": "b", "nodeId": "src", "mediaType": "image", "role": "first-frame", "order": 0, "resolution": "latest" }] },
+          "composerContent": "@[node:src]"
+        }
+      },
+      "expected": { "all": ["src", "alt"], "delete": ["src", "alt"], "dependency": ["src", "alt"] },
+      "contains": { "target": "src", "all": true, "delete": true, "dependency": true }
+    },
+    {
+      "name": "provenance-only",
+      "node": {
+        "id": "consumer",
+        "type": "image",
+        "metadata": { "versionOfNodeId": "src", "copiedFromNodeId": "origin" }
+      },
+      "expected": { "all": ["src", "origin"], "delete": [], "dependency": [] },
+      "contains": { "target": "origin", "all": true, "delete": false, "dependency": false }
+    },
+    {
+      "name": "director-project-json-reference",
+      "node": {
+        "id": "director",
+        "type": "director",
+        "metadata": { "directorProject": { "shots": [{ "sourceNodeId": "src" }, { "camera": { "nodeId": "alt" } }] } }
+      },
+      "expected": { "all": [], "delete": [], "dependency": [] },
+      "contains": { "target": "src", "all": true, "delete": true, "dependency": false }
+    }
+  ]
+}

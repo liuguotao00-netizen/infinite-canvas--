@@ -1,0 +1,42 @@
+{
+  "name": "present_choices",
+  "description": "只在下一步确实需要用户选择或补充结构化信息时调用。提交 fields 与当前 workVersion，平台创建等待表单并暂停原调用，用户提交后自动携带真实答案恢复；不构成付费授权。",
+  "domain": "control",
+  "risk": "control",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "workVersion": { "type": "integer", "minimum": 0 },
+      "fields": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 16,
+        "items": {
+          "type": "object",
+          "properties": {
+            "id": { "type": "string", "minLength": 1 },
+            "label": { "type": "string", "minLength": 1 },
+            "kind": { "type": "string", "enum": ["text", "number", "parameter", "single", "multiple", "node", "asset"] },
+            "options": { "type": "array", "items": { "type": "string" } },
+            "min": { "type": "number" },
+            "max": { "type": "number" }
+          },
+          "required": ["id", "label", "kind"],
+          "additionalProperties": false
+        }
+      }
+    },
+    "required": ["fields", "workVersion"],
+    "additionalProperties": false
+  },
+  "policy": {
+    "readOnly": false,
+    "write": false,
+    "billing": false,
+    "alwaysApprove": false,
+    "undoable": false,
+    "cacheScope": "",
+    "scope": "conversation",
+    "environments": ["api", "external"]
+  }
+}

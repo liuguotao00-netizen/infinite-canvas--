@@ -8,6 +8,7 @@ import (
 	"io"
 
 	storagedto "mfncanvas/internal/modules/storage/dto"
+	storagemodel "mfncanvas/internal/modules/storage/model"
 	kernel "mfncanvas/internal/platform/kernel"
 
 	"mfncanvas/internal/platform/config"
@@ -59,7 +60,7 @@ func ValidUploadID(uploadID string) bool {
 		uploadID == path.Base(uploadID) && !strings.ContainsAny(uploadID, `/\`)
 }
 
-func ValidateUploadReservation(reservation *storagedto.UploadReservation, userID string) error {
+func ValidateUploadReservation(reservation *storagemodel.UploadReservation, userID string) error {
 	if reservation == nil {
 		return errors.New("上传会话不存在")
 	}
@@ -131,7 +132,7 @@ func AcquireUploadCompleteLock(dir string) (func(), error) {
 	}
 }
 
-func VerifyUploadSessionChunks(dir string, reservation *storagedto.UploadReservation) (int, error) {
+func VerifyUploadSessionChunks(dir string, reservation *storagemodel.UploadReservation) (int, error) {
 	expectedCount := int((reservation.Size + UploadChunkSizeBytes - 1) / UploadChunkSizeBytes)
 	entries, err := os.ReadDir(dir)
 	if err != nil {

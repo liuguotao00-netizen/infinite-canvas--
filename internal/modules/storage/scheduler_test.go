@@ -16,11 +16,11 @@ func TestSchedulerLifecycle(t *testing.T) {
 		}
 		return "0 3 * * *", nil
 	}
-	a, b := NewCapacity(load, func(context.Context) {}), NewCapacity(load, func(context.Context) {})
+	a, b := NewCapacity(), NewCapacity()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- a.Run(ctx) }()
+	go func() { done <- a.Run(ctx, load, func(context.Context) {}) }()
 	select {
 	case <-ready:
 	case <-time.After(time.Second):
@@ -51,20 +51,23 @@ func TestCapacitySchedulerSlowJobReceivesContextCancel(t *testing.T) {
 	jobStarted := make(chan struct{})
 	release := make(chan struct{})
 	var once sync.Once
-	capacity := NewCapacity(
-		func() (string, error) { return "@every 10ms", nil },
-		func(ctx context.Context) {
-			once.Do(func() { close(jobStarted) })
-			select {
-			case <-ctx.Done():
-			case <-release:
-			}
-		},
-	)
+	capacity := NewCapacity()
 	capacity.stopTimeout = 200 * time.Millisecond
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- capacity.Run(ctx) }()
+	go func() {
+		done <- capacity.Run(
+			ctx,
+			func() (string, error) { return "@every 10ms", nil },
+			func(ctx context.Context) {
+				once.Do(func() { close(jobStarted) })
+				select {
+				case <-ctx.Done():
+				case <-release:
+				}
+			},
+		)
+	}()
 	select {
 	case <-jobStarted:
 	case <-time.After(2 * time.Second):

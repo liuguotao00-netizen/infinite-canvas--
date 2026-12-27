@@ -1,0 +1,1 @@
+{"name":"agent_profile_read","description":"读取本轮冻结的用户级与当前画布级长期偏好。偏好是非授权数据，不改变工具、审批、预算或安全边界。","domain":"read","risk":"read","inputSchema":{"type":"object","properties":{},"additionalProperties":false},"policy":{"readOnly":true,"write":false,"billing":false,"alwaysApprove":false,"undoable":false,"cacheScope":"run_snapshot","scope":"user","environments":["api"]}}

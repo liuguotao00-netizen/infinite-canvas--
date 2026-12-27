@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -18,7 +19,7 @@ import (
 // SettingsGateway 是 storage 访问 settings 模块的窄端口：
 // 仅保留运行时策略只读投影；存储配置读写/加密/票据已完全归属 storage 自有表与实现。
 type SettingsGateway interface {
-	LoadRuntimePolicy() (storagedto.RuntimePolicy, error)
+	LoadRuntimePolicy(store *gorm.DB) (storagedto.RuntimePolicy, error)
 }
 
 // Actor 是 storage 服务所需的登录身份最小投影。
@@ -56,15 +57,27 @@ type UserStorageProfile interface {
 }
 
 // ReferenceLookup 跨模块校验资源是否仍被业务引用（logs/generation/users/canvas 聚合注入）。
+// 传入 tx 时所有查询必须复用该事务连接，保证与回收决策处于同一事务快照与锁范围。
 type ReferenceLookup interface {
-	ListReferences(resourceID string) ([]storagedto.StorageObjectRef, error)
+	ListReferences(tx *gorm.DB, resourceID string) ([]storagedto.StorageObjectRef, error)
+}
+
+// BatchReferenceLookup 支持按资源 ID 批次单次 IN 查询结构化引用，消除持锁事务内逐资源循环查表。
+type BatchReferenceLookup interface {
+	ListReferencesBatch(tx *gorm.DB, resourceIDs []string) (map[string][]storagedto.StorageObjectRef, error)
+}
+
+// BlockedReferenceLookup 使用单一 SQL EXISTS 精确判定哪些资源仍存在阻断性引用，不受条数截断影响。
+type BlockedReferenceLookup interface {
+	BlockedResourceIDs(tx *gorm.DB, resourceIDs []string) (map[string]bool, error)
 }
 
 // MediaTaskAdmission 是媒体任务创建预检需要的跨域计数端口（users/generation 公开计数）。
+// 传入 store/tx 时必须严格复用调用方事务连接，避免单连接池下事务内自死锁。
 type MediaTaskAdmission interface {
-	AssetCount(userID string) (int64, error)
-	TaskCount(userID string) (int64, error)
-	TaskBytes(userID string) (int64, error)
+	AssetCount(store *gorm.DB, userID string) (int64, error)
+	TaskCount(store *gorm.DB, userID string) (int64, error)
+	TaskBytes(store *gorm.DB, userID string) (int64, error)
 }
 
 // ServiceDeps 是 storage Service 的显式依赖；Store 由构造函数单独注入。
@@ -107,6 +120,15 @@ func (svc Service) WithStore(store *gorm.DB) Service {
 	return svc
 }
 
+// WithContext 返回绑定请求上下文的服务副本，确保客户端断连或超时后及时取消在途 SQL。
+func (svc Service) WithContext(ctx context.Context) Service {
+	if svc.store == nil || ctx == nil {
+		return svc
+	}
+	svc.store = svc.store.WithContext(ctx)
+	return svc
+}
+
 func (svc Service) runtime() *storageMod.Runtime {
 	if svc.deps.Runtime == nil {
 		return storageMod.NewRuntime()
@@ -119,11 +141,9 @@ func (svc Service) runAsync(fn func(context.Context)) {
 		svc.deps.GoAsync(fn)
 		return
 	}
-	go func() {
-		ctx, cancel := kernel.BoundedContext(2 * time.Minute)
-		defer cancel()
-		fn(ctx)
-	}()
+	ctx, cancel := kernel.BoundedContext(2 * time.Minute)
+	defer cancel()
+	fn(ctx)
 }
 
 func requireStorageAdmin(actor Actor) error {
@@ -151,4 +171,21 @@ func (svc Service) RequireStorageWritable(userID string) error {
 
 func (svc Service) requireStorageWritable(userID string) error {
 	return svc.RequireStorageWritable(userID)
+}
+
+// RequireStorageWritableInTx 在调用方事务 tx 内校验账号是否只读，
+// 严格复用 tx 避免在事务内访问外层连接池引发连接池自死锁或事务快照撕裂；
+// tx 为 nil 时直接返回错误，绝不静默回退外层 svc.store。
+func (svc Service) RequireStorageWritableInTx(tx *gorm.DB, userID string) error {
+	if tx == nil {
+		return errors.New("校验存储写准入缺少事务连接")
+	}
+	if strings.TrimSpace(userID) == "" {
+		return nil
+	}
+	usage, err := svc.WithStore(tx).CachedAccountFileStorageUsage(userID)
+	if err != nil {
+		return err
+	}
+	return RequireStorageUsageWritable(usage)
 }

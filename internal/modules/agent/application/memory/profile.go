@@ -1,0 +1,150 @@
+package memory
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	"github.com/google/uuid"
+
+	agentdto "mfncanvas/internal/modules/agent/dto"
+	agentmodel "mfncanvas/internal/modules/agent/model"
+	"mfncanvas/internal/modules/agent/repository"
+	agentservice "mfncanvas/internal/modules/agent/service"
+	"mfncanvas/internal/platform/kernel"
+)
+
+func buildProfileView(userID, canvasID string, userProfile, canvasProfile *agentmodel.AgentProfile) agentdto.AgentProfileView {
+	layers := make([]agentdto.AgentProfileLayerView, 0, 2)
+	userLayer := agentdto.AgentProfileLayerView{Scope: agentdto.AgentProfileScopeUser}
+	if userProfile != nil {
+		userLayer.Content, userLayer.Revision, userLayer.Hash, userLayer.UpdatedAt = userProfile.Content, userProfile.Revision, userProfile.Hash, userProfile.UpdatedAt
+	}
+	layers = append(layers, userLayer)
+	if strings.TrimSpace(canvasID) != "" {
+		canvasLayer := agentdto.AgentProfileLayerView{Scope: agentdto.AgentProfileScopeCanvas, CanvasID: strings.TrimSpace(canvasID)}
+		if canvasProfile != nil {
+			canvasLayer.Content, canvasLayer.Revision, canvasLayer.Hash, canvasLayer.UpdatedAt = canvasProfile.Content, canvasProfile.Revision, canvasProfile.Hash, canvasProfile.UpdatedAt
+		}
+		layers = append(layers, canvasLayer)
+	}
+	raw, _ := json.Marshal(layers)
+	sum := sha256.Sum256(raw)
+	parts := make([]string, 0, len(layers))
+	for _, layer := range layers {
+		parts = append(parts, fmt.Sprintf("%s:%s:%d", layer.Scope, layer.CanvasID, layer.Revision))
+	}
+	return agentdto.AgentProfileView{Revision: strings.Join(parts, "|"), Hash: hex.EncodeToString(sum[:]), Layers: layers}
+}
+
+func (s *Service) Profile(ctx context.Context, userID, canvasID string) (agentdto.AgentProfileView, error) {
+	userProfile, _, err := s.store.GetProfile(ctx, userID, agentdto.AgentProfileScopeUser, "")
+	if err != nil {
+		return agentdto.AgentProfileView{}, err
+	}
+	var canvasProfile *agentmodel.AgentProfile
+	if strings.TrimSpace(canvasID) != "" {
+		canvasProfile, _, err = s.store.GetProfile(ctx, userID, agentdto.AgentProfileScopeCanvas, strings.TrimSpace(canvasID))
+		if err != nil {
+			return agentdto.AgentProfileView{}, err
+		}
+	}
+	return buildProfileView(userID, canvasID, userProfile, canvasProfile), nil
+}
+
+func (s *Service) UpdateProfile(ctx context.Context, userID string, input agentdto.AgentProfileUpdateRequest) (agentdto.AgentProfileView, error) {
+	scope := strings.TrimSpace(input.Scope)
+	canvasID := strings.TrimSpace(input.CanvasID)
+	switch scope {
+	case agentdto.AgentProfileScopeUser:
+		if canvasID != "" {
+			return agentdto.AgentProfileView{}, kernel.BadRequest("用户级长期偏好不能带 canvasId")
+		}
+	case agentdto.AgentProfileScopeCanvas:
+		if canvasID == "" {
+			return agentdto.AgentProfileView{}, kernel.BadRequest("画布级长期偏好缺少 canvasId")
+		}
+	default:
+		return agentdto.AgentProfileView{}, kernel.BadRequest("长期偏好作用域无效")
+	}
+	content := strings.TrimSpace(input.Content)
+	if err := agentservice.ValidateProfileContent(content); err != nil {
+		return agentdto.AgentProfileView{}, badRequest(err)
+	}
+	var view agentdto.AgentProfileView
+	err := s.store.Transaction(ctx, func(tx *repository.Store) error {
+		existing, found, err := tx.GetProfileForUpdate(ctx, userID, scope, canvasID)
+		if err != nil {
+			return err
+		}
+		now := nowUTC()
+		if !found || existing == nil {
+			if input.ExpectedRevision != 0 {
+				return conflict("长期偏好已被其他操作修改，请刷新后重试")
+			}
+			if content == "" {
+				return nil
+			}
+			profile := &agentmodel.AgentProfile{
+				ID: uuid.NewString(), UserID: strings.TrimSpace(userID), Scope: scope, CanvasID: canvasID,
+				Content: content, Revision: 1, Hash: agentservice.HashProfileContent(content), CreatedAt: now, UpdatedAt: now,
+			}
+			if err := tx.CreateProfile(ctx, profile); err != nil {
+				return conflict("长期偏好已被其他操作创建，请刷新后重试")
+			}
+		} else {
+			if existing.Revision != input.ExpectedRevision {
+				return conflict("长期偏好已被其他操作修改，请刷新后重试")
+			}
+			existing.Content = content
+			existing.Revision++
+			existing.Hash = agentservice.HashProfileContent(content)
+			existing.UpdatedAt = now
+			if err := tx.SaveProfile(ctx, existing); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		s.record("profile_update", "error")
+		return agentdto.AgentProfileView{}, err
+	}
+	view, err = s.Profile(ctx, userID, canvasID)
+	if err != nil {
+		return agentdto.AgentProfileView{}, err
+	}
+	s.record("profile_update", "ok")
+	s.logger.Info("agent profile updated", "user_id", userID, "scope", scope, "canvas_id", canvasID)
+	return view, nil
+}
+
+func profileSnapshotLayers(view agentdto.AgentProfileView) []agentservice.ProfileLayerContent {
+	layers := make([]agentservice.ProfileLayerContent, 0, len(view.Layers))
+	for _, layer := range view.Layers {
+		if strings.TrimSpace(layer.Content) == "" {
+			continue
+		}
+		layers = append(layers, agentservice.ProfileLayerContent{
+			Scope: layer.Scope, CanvasID: layer.CanvasID, Content: layer.Content, Revision: layer.Revision, Hash: layer.Hash,
+		})
+	}
+	return layers
+}
+
+func decodeProfileSnapshot(raw string) (agentservice.ProfileSnapshotPayload, error) {
+	payload := agentservice.ProfileSnapshotPayload{}
+	if strings.TrimSpace(raw) == "" {
+		return payload, nil
+	}
+	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
+		return agentservice.ProfileSnapshotPayload{}, err
+	}
+	if payload.Layers == nil {
+		payload.Layers = []agentservice.ProfileLayerContent{}
+	}
+	return payload, nil
+}

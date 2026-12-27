@@ -1,25 +1,4 @@
 package service
 
-import (
-	"fmt"
-	"log/slog"
-	canvasrepository "mfncanvas/internal/modules/canvas/repository"
-	"time"
-
-	gorm "gorm.io/gorm"
-)
-
+// CanvasProjectCleanupCron 是画布到期回收与归档素材清理调度器使用的 cron 表达式（每日 03:00）。
 const CanvasProjectCleanupCron = "0 3 * * *"
-
-func CleanupExpiredCanvasProjects(store *gorm.DB) {
-	if err := canvasrepository.NewStore(store).CleanupDeletedCanvasProjects(
-		time.Now().UTC().
-			Add(-7 * 24 * time.Hour).
-			Format(time.RFC3339Nano),
-	); err != nil {
-		slog.Warn(fmt.Sprintf(
-			"cleanup canvas projects failed err=%v",
-			err,
-		))
-	}
-}

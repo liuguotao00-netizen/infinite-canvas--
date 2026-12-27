@@ -3,7 +3,9 @@ package canvas
 import (
 	context "context"
 	json "encoding/json"
+	io "io"
 	canvas "mfncanvas/internal/modules/canvas"
+	canvasdto "mfncanvas/internal/modules/canvas/dto"
 	canvassvc "mfncanvas/internal/modules/canvas/service"
 	storagedto "mfncanvas/internal/modules/storage/dto"
 	http "net/http"
@@ -14,18 +16,29 @@ import (
 type Handler struct {
 	WriteResourceFile         func(http.ResponseWriter, *http.Request, storagedto.Resource, string)
 	Rates                     *canvas.RateLimiter
-	Videos                    *canvas.VideoAnalyses
 	UserFromContext           func(ctx context.Context) (AuthUser, bool)
 	RealtimeHeartbeatInterval time.Duration
-	CanvasProjectsUseCases    CanvasProjectsUseCases
-	CanvasRealtimeUseCases    CanvasRealtimeUseCases
-	CanvasShareUseCases       CanvasShareUseCases
-	CanvasTaskUseCases        CanvasTaskUseCases
+	RealtimePongWait          time.Duration
+	// ShutdownCh 收到关闭信号时通知所有活跃画布 WebSocket 长连接体面发送 CloseGoingAway 并退出。
+	ShutdownCh             <-chan struct{}
+	CanvasProjectsUseCases CanvasProjectsUseCases
+	CanvasVersionUseCases  CanvasVersionUseCases
+	CanvasRealtimeUseCases CanvasRealtimeUseCases
+	CanvasShareUseCases    CanvasShareUseCases
+	CanvasTaskUseCases     CanvasTaskUseCases
+	CanvasVideoUseCases    CanvasVideoUseCases
+}
+
+// CanvasVideoUseCases 是独立视频分析会话用例的显式绑定，底层共享 canvas.VideoAnalyses，不依赖 Agent。
+type CanvasVideoUseCases struct {
+	Start  func(ctx context.Context, owner string, upload io.Reader, videoURL string, verifyUploadEnd func() error) (canvas.CanvasVideoAnalysis, error)
+	Frames func(ctx context.Context, owner string, id string, window canvas.CanvasVideoFrameWindow) (canvas.CanvasVideoAnalysisBatch, error)
+	Close  func(owner string, id string)
 }
 
 type CanvasProjectsUseCases struct {
 	CurrentUserCanvasProjectsPage   func(ctx context.Context, page int, pageSize int, search string, sort string) (canvassvc.CanvasLibraryPage, error)
-	CurrentUserCanvasProject        func(ctx context.Context, canvasID string) (json.RawMessage, CanvasProject, error)
+	CurrentUserCanvasProject        func(ctx context.Context, canvasID string) (json.RawMessage, canvasdto.CanvasProject, error)
 	CanvasSyncStatus                func(ctx context.Context, canvasID string) (canvassvc.CanvasSyncStatusView, error)
 	CanvasOwnerKey                  func(ctx context.Context) (string, error)
 	ChangeCanvasEditLease           func(ctx context.Context, canvasID string, req canvassvc.CanvasEditLeaseRequest) (canvassvc.CanvasEditLeaseResult, error)
@@ -33,6 +46,14 @@ type CanvasProjectsUseCases struct {
 	RenameCanvasProject             func(ctx context.Context, canvasID string, title string) (json.RawMessage, error)
 	DeleteCurrentUserCanvasProject  func(ctx context.Context, canvasID string) error
 	DeleteCurrentUserCanvasProjects func(ctx context.Context, projectIDs []string) error
+}
+
+// CanvasVersionUseCases 是画布媒体版本历史用例的显式绑定。
+type CanvasVersionUseCases struct {
+	CanvasOwnerKey           func(ctx context.Context) (string, error)
+	ListCanvasMediaVersions  func(ctx context.Context, canvasID string, nodeID string, page int, pageSize int) (canvassvc.CanvasMediaVersionPage, error)
+	CreateCanvasMediaVersion func(ctx context.Context, canvasID string, req canvassvc.CanvasMediaVersionCreateRequest) (canvassvc.CanvasMediaVersionRecord, error)
+	DeleteCanvasMediaVersion func(ctx context.Context, canvasID string, versionID string) error
 }
 
 type CanvasRealtimeUseCases struct {

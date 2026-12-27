@@ -3,17 +3,16 @@ package service
 import (
 	"context"
 	"errors"
+	"mfncanvas/internal/testutil/testdb"
 	"testing"
 	"time"
 
 	"gorm.io/gorm"
-
-	"mfncanvas/internal/platform/database"
 )
 
 func TestStorageUsageQueryFailureIsExplicit(t *testing.T) {
 	withTempDataDir(t)
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	users := &fakeStorageUsers{actor: Actor{ID: "u-usage", Role: "user"}}
 	svc := NewService(store, ServiceDeps{
 		Settings: &fakeSettingsGateway{},

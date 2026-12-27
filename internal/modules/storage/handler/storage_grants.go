@@ -2,7 +2,6 @@ package storage
 
 import (
 	storagesvc "mfncanvas/internal/modules/storage/service"
-	audit "mfncanvas/internal/platform/audit"
 	"mfncanvas/internal/platform/httpx"
 	"net/http"
 	"strings"
@@ -15,7 +14,7 @@ func (endpoints Endpoints) AdminUserStorageDetail(w http.ResponseWriter, r *http
 		httpx.FailWithStatus(w, http.StatusUnauthorized, "未登录")
 		return
 	}
-	result, err := endpoints.StorageGrantsUseCases.AdminUserStorage(actor, userID)
+	result, err := endpoints.StorageGrantsUseCases.AdminUserStorage(actor.Actor(), userID)
 	if err != nil {
 		httpx.FailError(w, err)
 		return
@@ -34,7 +33,7 @@ func (endpoints Endpoints) AdminGrantUserStorage(w http.ResponseWriter, r *http.
 	if err := httpx.DecodeJSON(w, r, &req); err != nil {
 		return
 	}
-	grant, err := endpoints.StorageGrantsUseCases.AdminGrantUserStorage(actor, userID, req)
+	grant, err := endpoints.StorageGrantsUseCases.AdminGrantUserStorage(actor.Actor(), userID, req)
 	if err != nil {
 		httpx.FailError(w, err)
 		return
@@ -53,7 +52,7 @@ func (endpoints Endpoints) AdminRevokeUserStorageGrant(w http.ResponseWriter, r 
 	if err := httpx.DecodeJSON(w, r, &req); err != nil {
 		return
 	}
-	grant, err := endpoints.StorageGrantsUseCases.AdminRevokeUserStorageGrant(actor, strings.TrimSpace(grantID), req)
+	grant, err := endpoints.StorageGrantsUseCases.AdminRevokeUserStorageGrant(actor.Actor(), strings.TrimSpace(grantID), req)
 	if err != nil {
 		httpx.FailError(w, err)
 		return
@@ -68,21 +67,10 @@ func (endpoints Endpoints) UserStorageGrants(w http.ResponseWriter, r *http.Requ
 		httpx.FailWithStatus(w, http.StatusUnauthorized, "未登录")
 		return
 	}
-	items, err := endpoints.StorageGrantsUseCases.UserStorageGrants(actor)
+	items, err := endpoints.StorageGrantsUseCases.UserStorageGrants(actor.Actor())
 	if err != nil {
 		httpx.FailError(w, err)
 		return
 	}
 	httpx.OK(w, items)
-}
-
-// AdminAuditEvents 管理端分页查询审计事件。
-func (endpoints Endpoints) AdminAuditEvents(w http.ResponseWriter, r *http.Request) {
-	query := httpx.ParseQuery(r)
-	result, err := endpoints.StorageGrantsUseCases.ListAdminAuditEvents(audit.ListQuery{Keyword: query.Keyword, Page: query.Page, PageSize: query.PageSize})
-	if err != nil {
-		httpx.FailError(w, err)
-		return
-	}
-	httpx.OK(w, result)
 }

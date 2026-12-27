@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	canvasmod "mfncanvas/internal/modules/canvas"
+	"mfncanvas/internal/platform/config"
 	"mfncanvas/internal/platform/httpx"
+	"mfncanvas/internal/platform/observability"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -34,18 +37,105 @@ func newCanvasRealtimeUpgrader() *websocket.Upgrader {
 	}
 }
 
-// canvasRealtimeOriginAllowed 同源才升级：浏览器 Cookie 认证连接必须携带非空同源 Origin，
-// 空 Origin、null 或跨源一律拒绝，避免跨站 WebSocket 劫持。
+// canvasRealtimeOriginAllowed 严格按 scheme + host（含端口归一化）校验同源：
+// 拒绝空 Origin、null、非 http(s) 协议、带凭据 Origin、跨主机及 http/https 降级跨协议，避免跨站 WebSocket 劫持。
 func canvasRealtimeOriginAllowed(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
 	origin := strings.TrimSpace(r.Header.Get("Origin"))
 	if origin == "" || strings.EqualFold(origin, "null") {
 		return false
 	}
-	parsed, err := url.Parse(origin)
-	if err != nil || parsed.Host == "" {
+	originScheme, originHost, ok := canonicalOriginSchemeHost(origin)
+	if !ok {
 		return false
 	}
-	return strings.EqualFold(parsed.Host, r.Host)
+	reqScheme, reqHost, ok := expectedCanvasRealtimeSchemeHost(r)
+	if !ok {
+		return false
+	}
+	return originScheme == reqScheme && originHost == reqHost
+}
+
+func canonicalOriginSchemeHost(raw string) (string, string, bool) {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || parsed.User != nil || parsed.Hostname() == "" {
+		return "", "", false
+	}
+	scheme := strings.ToLower(strings.TrimSpace(parsed.Scheme))
+	if scheme != "http" && scheme != "https" {
+		return "", "", false
+	}
+	host := canonicalHostPort(scheme, parsed.Host)
+	if host == "" {
+		return "", "", false
+	}
+	return scheme, host, true
+}
+
+func expectedCanvasRealtimeSchemeHost(r *http.Request) (string, string, bool) {
+	rawHost := strings.TrimSpace(r.Host)
+	if rawHost == "" {
+		return "", "", false
+	}
+	scheme := "http"
+	switch {
+	case r.TLS != nil:
+		scheme = "https"
+	case r.URL != nil && (strings.EqualFold(r.URL.Scheme, "https") || strings.EqualFold(r.URL.Scheme, "wss")):
+		scheme = "https"
+	case httpx.IsTrustedProxyRemoteAddr(r.RemoteAddr) && isForwardedHTTPS(r.Header.Get("X-Forwarded-Proto")):
+		scheme = "https"
+	default:
+		// 反向代理 TLS 终结且未透传 X-Forwarded-Proto 时，若 PublicBaseURL 同主机声明为 https，仍禁止明文 http Origin 降级。
+		if baseScheme, baseHost, ok := canonicalOriginSchemeHost(config.Cfg.PublicBaseURL); ok && baseScheme == "https" {
+			if canonicalHostPort("https", rawHost) == baseHost {
+				scheme = "https"
+			}
+		}
+	}
+	host := canonicalHostPort(scheme, rawHost)
+	if host == "" {
+		return "", "", false
+	}
+	return scheme, host, true
+}
+
+func isForwardedHTTPS(header string) bool {
+	if header == "" {
+		return false
+	}
+	first := strings.TrimSpace(strings.Split(header, ",")[0])
+	return strings.EqualFold(first, "https") || strings.EqualFold(first, "wss")
+}
+
+func canonicalHostPort(scheme, rawHost string) string {
+	rawHost = strings.TrimSpace(rawHost)
+	if rawHost == "" || strings.ContainsAny(rawHost, " /\\@?#") {
+		return ""
+	}
+	host := rawHost
+	port := ""
+	if parsedHost, parsedPort, err := net.SplitHostPort(rawHost); err == nil {
+		host, port = parsedHost, parsedPort
+	} else {
+		host = strings.TrimSuffix(strings.TrimPrefix(rawHost, "["), "]")
+	}
+	host = strings.ToLower(strings.TrimSpace(host))
+	if host == "" {
+		return ""
+	}
+	if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
+		port = ""
+	}
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	if port != "" {
+		return host + ":" + port
+	}
+	return host
 }
 
 func (endpoints Handler) CanvasProjectRealtime(w http.ResponseWriter, r *http.Request, canvasID string) {
@@ -61,28 +151,50 @@ func (endpoints Handler) CanvasProjectRealtime(w http.ResponseWriter, r *http.Re
 		httpx.FailError(w, err)
 		return
 	}
+	doneHandler := session.TrackHandler()
+	if doneHandler == nil {
+		session.Close()
+		httpx.FailError(w, context.Canceled)
+		return
+	}
+	// defer 顺序：先关 conn 并等读泵退出 → 再 session.Close() → 最后通知 RealtimeHub.Close 本 handler 已完全退出。
+	defer doneHandler()
 	defer session.Close()
 	conn, err := newCanvasRealtimeUpgrader().Upgrade(w, r, nil)
 	if err != nil {
 		return
 	}
-	defer conn.Close()
+	readDone := make(chan struct{})
+	defer func() {
+		// 先关闭连接唤醒阻塞中的 ReadMessage，再等待读泵协程退出，彻底杜绝僵死连接协程泄漏。
+		_ = conn.Close()
+		<-readDone
+	}()
+	pongWait := endpoints.realtimePongWait()
 	conn.SetReadLimit(32768)
+	_ = conn.SetReadDeadline(time.Now().Add(pongWait))
+	conn.SetPongHandler(func(string) error {
+		return conn.SetReadDeadline(time.Now().Add(pongWait))
+	})
 	write := func(value any) error {
 		_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 		return conn.WriteJSON(value)
 	}
 	if write(canvasRealtimeWelcomeMessage{Type: "welcome", SelfID: session.ID(), Peers: peers}) != nil {
+		close(readDone)
 		return
 	}
 	go func() {
+		defer close(readDone)
 		defer cancel()
+		defer observability.RecoverGoroutine("canvas_realtime_reader", nil)
 		window, count := time.Now(), 0
 		for {
 			_, payload, err := conn.ReadMessage()
 			if err != nil {
 				return
 			}
+			_ = conn.SetReadDeadline(time.Now().Add(pongWait))
 			var message struct {
 				Type   string                   `json:"type"`
 				Cursor *canvasmod.PresencePoint `json:"cursor"`
@@ -110,6 +222,9 @@ func (endpoints Handler) CanvasProjectRealtime(w http.ResponseWriter, r *http.Re
 	for {
 		select {
 		case <-ctx.Done():
+			return
+		case <-endpoints.ShutdownCh:
+			_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseGoingAway, "server shutting down"), time.Now().Add(time.Second))
 			return
 		case <-session.Done():
 			return
@@ -161,4 +276,11 @@ func (endpoints Handler) realtimeHeartbeatInterval() time.Duration {
 		return endpoints.RealtimeHeartbeatInterval
 	}
 	return 15 * time.Second
+}
+
+func (endpoints Handler) realtimePongWait() time.Duration {
+	if endpoints.RealtimePongWait > 0 {
+		return endpoints.RealtimePongWait
+	}
+	return 60 * time.Second
 }

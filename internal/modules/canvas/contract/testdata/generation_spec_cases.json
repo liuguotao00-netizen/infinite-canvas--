@@ -1,0 +1,108 @@
+[
+  {
+    "name": "valid-image-channel-sample",
+    "valid": true,
+    "input": {
+      "version": 1,
+      "mode": "image",
+      "prompt": "海报",
+      "modelSelection": { "kind": "channel", "channelId": "ch", "modelKey": "img" },
+      "options": { "size": "1024x1024", "quality": "high", "count": 2, "transparentBackground": true },
+      "referenceBindings": [
+        { "id": "b1", "nodeId": "n1", "mediaType": "image", "role": "reference", "order": 0, "resolution": "latest" }
+      ],
+      "textInputMode": "append-sources"
+    },
+    "expectedMetadata": {
+      "prompt": "海报",
+      "composerContent": "海报",
+      "size": "1024x1024",
+      "quality": "high",
+      "count": 2,
+      "transparentBackground": "true",
+      "channelId": "ch",
+      "model": "img"
+    },
+    "expectedTask": { "size": "1024x1024", "quality": "high", "count": "2", "transparentBackground": "true" }
+  },
+  {
+    "name": "valid-video-logical-sample",
+    "valid": true,
+    "input": {
+      "version": 1,
+      "mode": "video",
+      "prompt": "视频",
+      "modelSelection": { "kind": "logical", "logicalModelId": "logical-video" },
+      "options": { "durationSeconds": 5, "resolution": "1080p", "generateAudio": false, "watermark": true },
+      "referenceBindings": [
+        { "id": "b1", "nodeId": "n2", "mediaType": "video", "role": "reference", "order": 0, "resolution": "snapshot" }
+      ],
+      "textInputMode": "prompt-only"
+    },
+    "expectedMetadata": {
+      "prompt": "视频",
+      "composerContent": "视频",
+      "seconds": "5",
+      "vquality": "1080p",
+      "generateAudio": "false",
+      "watermark": "true",
+      "logicalModelId": "logical-video"
+    },
+    "expectedTask": { "videoSeconds": "5", "vquality": "1080p", "videoGenerateAudio": "false", "videoWatermark": "true" }
+  },
+  {
+    "name": "reject-image-with-video-option",
+    "valid": false,
+    "input": {
+      "version": 1,
+      "mode": "image",
+      "prompt": "错误",
+      "options": { "durationSeconds": 5 },
+      "referenceBindings": [],
+      "textInputMode": "prompt-only"
+    },
+    "errorPath": "options.durationSeconds"
+  },
+  {
+    "name": "reject-mixed-logical-and-channel",
+    "valid": false,
+    "input": {
+      "version": 1,
+      "mode": "image",
+      "prompt": "错误",
+      "modelSelection": { "kind": "logical", "logicalModelId": "m", "channelId": "ch" },
+      "options": {},
+      "referenceBindings": [],
+      "textInputMode": "prompt-only"
+    },
+    "errorPath": "modelSelection"
+  },
+  {
+    "name": "reject-unsupported-version",
+    "valid": false,
+    "input": {
+      "version": 2,
+      "mode": "image",
+      "prompt": "错误",
+      "options": {},
+      "referenceBindings": [],
+      "textInputMode": "prompt-only"
+    },
+    "errorPath": "generationSpec.version"
+  },
+  {
+    "name": "reject-frame-role-with-video",
+    "valid": false,
+    "input": {
+      "version": 1,
+      "mode": "video",
+      "prompt": "错误",
+      "options": {},
+      "referenceBindings": [
+        { "id": "b1", "nodeId": "n1", "mediaType": "video", "role": "first-frame", "order": 0, "resolution": "latest" }
+      ],
+      "textInputMode": "prompt-only"
+    },
+    "errorPath": "referenceBindings[0].role"
+  }
+]

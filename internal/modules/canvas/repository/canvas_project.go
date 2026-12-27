@@ -1,12 +1,18 @@
 package repository
 
 import (
+	"encoding/json"
 	"errors"
-	canvasmodel "mfncanvas/internal/modules/canvas/model"
 	"strings"
+	"time"
+	"unicode/utf8"
+
+	canvasmodel "mfncanvas/internal/modules/canvas/model"
+	storagedto "mfncanvas/internal/modules/storage/dto"
+	"mfncanvas/internal/platform/database"
+	sharedassets "mfncanvas/internal/shared/assets"
 
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 // ErrCanvasRevisionConflict 表示行级 revision CAS 未命中，由服务层映射为 canvas_revision_conflict。
@@ -23,42 +29,61 @@ func (store *Store) FindUserCanvasProject(userID, id string) (canvasmodel.Canvas
 	return project, err == nil, err
 }
 
+// FindUserCanvasProjectMeta 只读取归属与版本元信息，不装载 project_data。
+// 供 sync-status 轮询、实时房间心跳与准入校验等高频只读路径使用。
+func (store *Store) FindUserCanvasProjectMeta(userID, id string) (canvasmodel.CanvasProject, bool, error) {
+	db := store.DB()
+	var project canvasmodel.CanvasProject
+	err := db.Select("owner_key", "id", "revision", "created_at", "updated_at").
+		Where("owner_key = ? AND id = ?", userID, id).First(&project).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return canvasmodel.CanvasProject{}, false, nil
+	}
+	return project, err == nil, err
+}
+
+// LiveCanvasProjectExistsTx 在事务内以轻量 Select("id") 校验画布存在，
+// 避免每 5s 编辑租约心跳或启动锁校验空读数 MB 的 project_data TOAST 正文。
+func LiveCanvasProjectExistsTx(tx *gorm.DB, ownerKey, canvasID string) (bool, error) {
+	var row struct{ ID string }
+	err := tx.Model(&canvasmodel.CanvasProject{}).
+		Select("id").
+		Where("owner_key = ? AND id = ?", ownerKey, canvasID).
+		Take(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// FindCanvasProjectTx 在事务内按 owner 读取画布；未找到返回 found=false。
+func FindCanvasProjectTx(tx *gorm.DB, ownerKey, canvasID string) (canvasmodel.CanvasProject, bool, error) {
+	var project canvasmodel.CanvasProject
+	err := tx.Where("owner_key = ? AND id = ?", ownerKey, canvasID).First(&project).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return canvasmodel.CanvasProject{}, false, nil
+	}
+	return project, err == nil, err
+}
+
 func (store *Store) ListUserCanvasProjects(userID string) ([]canvasmodel.CanvasProject, error) {
 	db := store.DB()
 	var err error
 
 	var projects []canvasmodel.CanvasProject
 	err = db.Where(
-		"owner_key = ? AND deleted_at = ''",
+		"owner_key = ?",
 		strings.TrimSpace(userID),
 	).Order("updated_at DESC").Limit(1000).Find(&projects).Error
 	return projects, err
 }
 
-func canvasTitleExpr(db *gorm.DB) string {
-	switch db.Dialector.Name() {
-	case "postgres":
-		return "COALESCE(project_data::jsonb->>'title', '')"
-	default:
-		return "COALESCE(json_extract(project_data, '$.title'), '')"
-	}
-}
-
-func canvasNodeCountExpr(db *gorm.DB) string {
-	switch db.Dialector.Name() {
-	case "postgres":
-		return "COALESCE(jsonb_array_length(project_data::jsonb->'nodes'), 0)"
-	default:
-		return "COALESCE(json_array_length(project_data, '$.nodes'), 0)"
-	}
-}
-
+// ListUserCanvasProjectsPage 按标量列过滤与排序，显式 Omit("project_data") 避免动态解析 TOAST JSONB。
 func (store *Store) ListUserCanvasProjectsPage(userID string, page, pageSize int, search, sort string) ([]canvasmodel.CanvasProject, int64, error) {
 	db := store.DB()
-	var err error
-	query := db.Model(&canvasmodel.CanvasProject{}).Where("owner_key = ? AND deleted_at = ''", strings.TrimSpace(userID))
+	query := db.Model(&canvasmodel.CanvasProject{}).Where("owner_key = ?", strings.TrimSpace(userID))
 	if search = strings.TrimSpace(search); search != "" {
-		query = query.Where("LOWER("+canvasTitleExpr(db)+") LIKE ?", "%"+strings.ToLower(search)+"%")
+		query = query.Where("LOWER(title) LIKE ?", "%"+strings.ToLower(search)+"%")
 	}
 	var total int64
 	if err := query.Count(&total).Error; err != nil {
@@ -67,16 +92,59 @@ func (store *Store) ListUserCanvasProjectsPage(userID string, page, pageSize int
 	order := "updated_at desc, id asc"
 	switch strings.TrimSpace(sort) {
 	case "name":
-		order = canvasTitleExpr(db) + " asc, id asc"
+		order = "title asc, id asc"
 	case "nodes":
-		order = canvasNodeCountExpr(db) + " desc, id asc"
+		order = "node_count desc, id asc"
 	}
 	var projects []canvasmodel.CanvasProject
-	err = query.Order(order).Offset((page - 1) * pageSize).Limit(pageSize).Find(&projects).Error
+	err := query.Omit("project_data").Order(order).Offset((page - 1) * pageSize).Limit(pageSize).Find(&projects).Error
 	return projects, total, err
 }
 
+// syncCanvasProjectSummaryColumns 写入前保证标量列表列与 project_data 保持一致。
+func syncCanvasProjectSummaryColumns(project *canvasmodel.CanvasProject) {
+	if project == nil || strings.TrimSpace(project.ProjectData) == "" {
+		return
+	}
+	var doc struct {
+		Title string           `json:"title"`
+		Nodes []map[string]any `json:"nodes"`
+	}
+	if json.Unmarshal([]byte(project.ProjectData), &doc) != nil {
+		return
+	}
+	title := strings.TrimSpace(doc.Title)
+	if utf8.RuneCountInString(title) > 200 {
+		title = string([]rune(title)[:200])
+	}
+	project.Title = title
+	project.NodeCount = len(doc.Nodes)
+	project.ThumbnailURL = ""
+	for _, node := range doc.Nodes {
+		nodeType, _ := node["type"].(string)
+		if nodeType != "image" && nodeType != "video" && nodeType != "panorama" {
+			continue
+		}
+		meta, _ := node["metadata"].(map[string]any)
+		if meta == nil {
+			continue
+		}
+		for _, key := range []string{"storageKey", "previewContent", "content"} {
+			if raw, ok := meta[key].(string); ok {
+				trimmed := strings.TrimSpace(raw)
+				if trimmed != "" && !strings.HasPrefix(trimmed, "data:") && len(trimmed) <= 512 {
+					project.ThumbnailURL = trimmed
+					return
+				}
+			}
+		}
+	}
+}
+
 func LockCanvasMutation(tx *gorm.DB, userID, canvasID string) error {
+	if tx == nil {
+		return nil
+	}
 	return tx.Model(&canvasmodel.CanvasProject{}).
 		Where("id = ? AND owner_key = ?", canvasID, userID).
 		UpdateColumn("revision", gorm.Expr("revision")).Error
@@ -86,16 +154,29 @@ func (store *Store) SaveUserCanvasProject(
 	project canvasmodel.CanvasProject,
 ) (canvasmodel.CanvasProject, error) {
 	db := store.DB()
-	return saveUserCanvasProjectTx(db, project, 0)
+	var saved canvasmodel.CanvasProject
+	err := db.Transaction(func(tx *gorm.DB) error {
+		var saveErr error
+		saved, saveErr = saveUserCanvasProjectTx(tx, project, 0)
+		return saveErr
+	})
+	return saved, err
 }
 
 func SaveUserCanvasProjectTx(tx *gorm.DB, project canvasmodel.CanvasProject, expectedRevision int64) (canvasmodel.CanvasProject, error) {
 	return saveUserCanvasProjectTx(tx, project, expectedRevision)
 }
 
+func syncCanvasProjectResourceReferencesTx(tx *gorm.DB, project canvasmodel.CanvasProject) error {
+	ownerID := sharedassets.CanvasProjectReferenceOwnerID(project.OwnerKey, project.ID)
+	ids := sharedassets.ExtractResourceIDsFromTexts(project.ProjectData)
+	return database.SyncResourceReferencesTx(tx, storagedto.ResourceReferenceOwnerCanvasProject, ownerID, project.OwnerKey, ids, time.Now().UTC())
+}
+
 func saveUserCanvasProjectTx(db *gorm.DB, project canvasmodel.CanvasProject, expectedRevision int64) (canvasmodel.CanvasProject, error) {
 	project.OwnerKey = strings.TrimSpace(project.OwnerKey)
 	project.ID = strings.TrimSpace(project.ID)
+	syncCanvasProjectSummaryColumns(&project)
 
 	var current canvasmodel.CanvasProject
 	err := db.First(
@@ -118,31 +199,13 @@ func saveUserCanvasProjectTx(db *gorm.DB, project canvasmodel.CanvasProject, exp
 		if result.RowsAffected != 1 {
 			return project, ErrCanvasRevisionConflict
 		}
+		if refErr := syncCanvasProjectResourceReferencesTx(db, project); refErr != nil {
+			return project, refErr
+		}
 		return project, nil
 	}
 	if err != nil {
 		return project, err
-	}
-	if current.DeletedAt != "" {
-		if project.Revision < 1 {
-			project.Revision = 1
-		}
-		result := db.Model(&canvasmodel.CanvasProject{}).
-			Where("owner_key = ? AND id = ?", project.OwnerKey, project.ID).
-			Updates(map[string]any{
-				"project_data": project.ProjectData,
-				"created_at":   project.CreatedAt,
-				"updated_at":   project.UpdatedAt,
-				"deleted_at":   "",
-				"revision":     project.Revision,
-			})
-		if result.Error != nil {
-			return project, result.Error
-		}
-		if result.RowsAffected != 1 {
-			return project, ErrCanvasRevisionConflict
-		}
-		return project, nil
 	}
 
 	nextRevision := project.Revision
@@ -157,11 +220,14 @@ func saveUserCanvasProjectTx(db *gorm.DB, project canvasmodel.CanvasProject, exp
 		expected = current.Revision
 	}
 	result := db.Model(&canvasmodel.CanvasProject{}).
-		Where("owner_key = ? AND id = ? AND deleted_at = '' AND revision = ?", project.OwnerKey, project.ID, expected).
+		Where("owner_key = ? AND id = ? AND revision = ?", project.OwnerKey, project.ID, expected).
 		Updates(map[string]any{
-			"project_data": project.ProjectData,
-			"updated_at":   project.UpdatedAt,
-			"revision":     nextRevision,
+			"project_data":  project.ProjectData,
+			"title":         project.Title,
+			"node_count":    project.NodeCount,
+			"thumbnail_url": project.ThumbnailURL,
+			"updated_at":    project.UpdatedAt,
+			"revision":      nextRevision,
 		})
 	if result.Error != nil {
 		return project, result.Error
@@ -170,66 +236,30 @@ func saveUserCanvasProjectTx(db *gorm.DB, project canvasmodel.CanvasProject, exp
 		return project, ErrCanvasRevisionConflict
 	}
 	project.Revision = nextRevision
+	if refErr := syncCanvasProjectResourceReferencesTx(db, project); refErr != nil {
+		return project, refErr
+	}
 	return project, nil
 }
 
-func SoftDeleteUserCanvasProjectsTx(db *gorm.DB, userID string, ids []string, deletedAt string) error {
-	ids = uniqueTrimmedValues(ids...)
-	if len(ids) == 0 {
-		return nil
+// DeleteCanvasProjectHardTx 在调用方事务内立即物理删除画布行并同步清理该画布在 resource_references 的文档引用；
+// 调用方必须已持有配额锁与 owner → canvas 锁，且已同步清理租约、分享、回执、版本与计数器行。
+func (store *Store) DeleteCanvasProjectHardTx(tx *gorm.DB, ownerKey, canvasID string) (bool, error) {
+	ownerKey = strings.TrimSpace(ownerKey)
+	canvasID = strings.TrimSpace(canvasID)
+	if err := database.DeleteResourceReferencesByOwnerTx(
+		tx,
+		storagedto.ResourceReferenceOwnerCanvasProject,
+		sharedassets.CanvasProjectReferenceOwnerID(ownerKey, canvasID),
+	); err != nil {
+		return false, err
 	}
-	records := make([]canvasmodel.CanvasProject, 0, len(ids))
-	for _, id := range ids {
-		records = append(records, canvasmodel.CanvasProject{
-			OwnerKey:  strings.TrimSpace(userID),
-			ID:        id,
-			CreatedAt: deletedAt,
-			UpdatedAt: deletedAt,
-			DeletedAt: deletedAt,
-		})
-	}
-
-	return db.Clauses(clause.OnConflict{
-		Columns: []clause.Column{
-			{Name: "owner_key"},
-			{Name: "id"},
-		},
-		DoUpdates: clause.AssignmentColumns([]string{
-			"project_data",
-			"updated_at",
-			"deleted_at",
-		}),
-	}).Create(&records).Error
+	result := tx.Where("owner_key = ? AND id = ?", ownerKey, canvasID).
+		Delete(&canvasmodel.CanvasProject{})
+	return result.RowsAffected == 1, result.Error
 }
 
-func (store *Store) CleanupDeletedCanvasProjects(before string) error {
-	db := store.DB()
-
-	return db.Where(
-		"deleted_at <> '' AND deleted_at < ?",
-		before,
-	).Delete(&canvasmodel.CanvasProject{}).Error
-}
-
-// isUniqueConstraintError 识别主键/唯一索引冲突，统一映射为可重放的 revision 冲突。
+// isUniqueConstraintError 识别 PostgreSQL 主键/唯一索引冲突（SQLSTATE 23505），统一映射为可重放的 revision 冲突。
 func isUniqueConstraintError(err error) bool {
-	if err == nil {
-		return false
-	}
-	message := strings.ToLower(err.Error())
-	return strings.Contains(message, "unique constraint") || strings.Contains(message, "duplicate key") ||
-		strings.Contains(message, "unique failed") || strings.Contains(message, "constraint failed")
-}
-
-func uniqueTrimmedValues(values ...string) []string {
-	result := make([]string, 0, len(values))
-	seen := map[string]bool{}
-	for _, value := range values {
-		value = strings.TrimSpace(value)
-		if value != "" && !seen[value] {
-			result = append(result, value)
-			seen[value] = true
-		}
-	}
-	return result
+	return database.IsUniqueViolation(err)
 }

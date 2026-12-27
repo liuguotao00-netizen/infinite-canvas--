@@ -37,3 +37,26 @@ func TestStorageIsolation(t *testing.T) {
 		t.Fatal("熔断泄漏")
 	}
 }
+
+func TestRuntimeCacheEvictsLRUInsteadOfClearingAll(t *testing.T) {
+	rt := newRuntimeWithCap(3)
+	_, epoch, _ := rt.Lookup("u1")
+	rt.Store("u1", AccountFileStorageUsage{UsedBytes: 1}, epoch)
+	rt.Store("u2", AccountFileStorageUsage{UsedBytes: 2}, epoch)
+	rt.Store("u3", AccountFileStorageUsage{UsedBytes: 3}, epoch)
+
+	// 访问 u1 使其成为最近使用，此时最久未使用的是 u2。
+	if got, _, ok := rt.Lookup("u1"); !ok || got.UsedBytes != 1 {
+		t.Fatalf("u1 lookup failed: ok=%v got=%+v", ok, got)
+	}
+	// 写入 u4：应只淘汰 u2，保留 u1、u3、u4（绝不全量 clear）。
+	rt.Store("u4", AccountFileStorageUsage{UsedBytes: 4}, epoch)
+	if _, _, ok := rt.Lookup("u2"); ok {
+		t.Fatal("least recently used u2 should have been evicted")
+	}
+	for _, id := range []string{"u1", "u3", "u4"} {
+		if _, _, ok := rt.Lookup(id); !ok {
+			t.Fatalf("hot entry %s should remain cached after LRU eviction", id)
+		}
+	}
+}

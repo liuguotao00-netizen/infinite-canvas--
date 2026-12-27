@@ -84,12 +84,54 @@ func PutLocalObjectStream(objectKey string, open func() (io.ReadCloser, error)) 
 	return nil
 }
 
+// limitReadCloser 把有界读取器与底层文件句柄绑定，确保 Range 响应体关闭时释放文件描述符。
+type limitReadCloser struct {
+	io.Reader
+	io.Closer
+}
+
 func GetLocalObjectStream(objectKey string, rangeHeader string) (storage.ObjectStream, error) {
 	path, err := LocalObjectPath(objectKey)
 	if err != nil {
 		return storage.ObjectStream{}, err
 	}
 	return openLocalFileStream(path, rangeHeader)
+}
+
+// HeadLocalObject 仅通过 os.Stat 读取本机文件元信息与 Range 头语义，不打开文件描述符。
+func HeadLocalObject(objectKey string, rangeHeader string) (storage.ObjectStream, error) {
+	path, err := LocalObjectPath(objectKey)
+	if err != nil {
+		return storage.ObjectStream{}, err
+	}
+	return headLocalFileStream(path, rangeHeader)
+}
+
+func headLocalFileStream(path string, rangeHeader string) (storage.ObjectStream, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return storage.ObjectStream{}, err
+	}
+	size := info.Size()
+	rangeHeader = strings.TrimSpace(rangeHeader)
+	if rangeHeader != "" {
+		parsed, ok := parseStorageByteRange(rangeHeader, size)
+		if !ok {
+			return storage.ObjectStream{
+				Body: http.NoBody, StatusCode: http.StatusRequestedRangeNotSatisfiable,
+				ContentLength: 0, ContentRange: fmt.Sprintf("bytes */%d", size), AcceptRanges: "bytes",
+			}, nil
+		}
+		end := parsed.offset + parsed.length - 1
+		return storage.ObjectStream{
+			Body:          http.NoBody,
+			StatusCode:    http.StatusPartialContent,
+			ContentLength: parsed.length,
+			ContentRange:  fmt.Sprintf("bytes %d-%d/%d", parsed.offset, end, size),
+			AcceptRanges:  "bytes",
+		}, nil
+	}
+	return storage.ObjectStream{Body: http.NoBody, StatusCode: http.StatusOK, ContentLength: size, AcceptRanges: "bytes"}, nil
 }
 
 func openLocalFileStream(path string, rangeHeader string) (storage.ObjectStream, error) {
@@ -119,7 +161,7 @@ func openLocalFileStream(path string, rangeHeader string) (storage.ObjectStream,
 		}
 		end := parsed.offset + parsed.length - 1
 		return storage.ObjectStream{
-			Body:          io.NopCloser(io.LimitReader(file, parsed.length)),
+			Body:          &limitReadCloser{Reader: io.LimitReader(file, parsed.length), Closer: file},
 			StatusCode:    http.StatusPartialContent,
 			ContentLength: parsed.length,
 			ContentRange:  fmt.Sprintf("bytes %d-%d/%d", parsed.offset, end, size),

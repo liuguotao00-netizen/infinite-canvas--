@@ -2,7 +2,9 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"io"
+	"mfncanvas/internal/testutil/testdb"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -11,15 +13,15 @@ import (
 	"time"
 
 	storagedto "mfncanvas/internal/modules/storage/dto"
+	storagemodel "mfncanvas/internal/modules/storage/model"
 	storagerepository "mfncanvas/internal/modules/storage/repository"
 	"mfncanvas/internal/platform/config"
-	"mfncanvas/internal/platform/database"
 	"mfncanvas/internal/shared/assets"
 )
 
 func TestOpenResourceFilePlaybackFallsBackAndSkipsResourceSize(t *testing.T) {
 	withTempDataDir(t)
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	app := localStorageService(t, store, &fakeStorageUsers{actor: Actor{ID: "u", Role: "user"}})
 	key := "users/u/video/clip.mp4"
 	if err := PutLocalObject(key, []byte("original-bytes")); err != nil {
@@ -90,7 +92,7 @@ func TestOpenResourceFilePlaybackFallsBackAndSkipsResourceSize(t *testing.T) {
 
 func TestUploadRejectsExecutableContent(t *testing.T) {
 	withTempDataDir(t)
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	app := localStorageService(t, store, &fakeStorageUsers{actor: Actor{ID: "u", Role: "user"}})
 	if _, err := app.UploadUserResourceContext(context.Background(), "u", "x.html", "text/html", []byte("<html><script>alert(1)</script></html>"), "", 0, 0, 0); err == nil {
 		t.Fatal("HTML upload must be rejected")
@@ -110,7 +112,7 @@ func TestUploadRejectsExecutableContent(t *testing.T) {
 
 func TestSignedResourceAccessURL(t *testing.T) {
 	withTempDataDir(t)
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	app := localStorageService(t, store, &fakeStorageUsers{actor: Actor{ID: "u", Role: "user"}})
 	resource := &storagedto.Resource{ID: "res-1"}
 	expires := time.Now().UTC().Add(time.Hour)
@@ -136,7 +138,7 @@ func TestSignedResourceAccessURL(t *testing.T) {
 
 func TestResolveResourceFileAccessWithNameForLocalDownload(t *testing.T) {
 	withTempDataDir(t)
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	app := localStorageService(t, store, &fakeStorageUsers{actor: Actor{ID: "u", Role: "user"}})
 	resource := storagedto.Resource{ID: "local-download-res", Status: storagedto.ResourceStatusReady, Provider: "local", ObjectKey: "users/u/image/original.png", MimeType: "image/png"}
 	access, err := app.ResolveResourceFileAccessWithName(resource, true, true, "original", "自定义 报告.pdf")
@@ -161,7 +163,7 @@ func TestResolveResourceFileAccessWithNameForLocalDownload(t *testing.T) {
 
 func TestStorageProviderForResourceRequiresSnapshot(t *testing.T) {
 	withTempDataDir(t)
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	app := localStorageService(t, store, &fakeStorageUsers{actor: Actor{ID: "u", Role: "user"}})
 	_, err := app.providerForResource(storagedto.Resource{
 		Provider: "s3", StorageSettingID: "missing-location",
@@ -174,7 +176,7 @@ func TestStorageProviderForResourceRequiresSnapshot(t *testing.T) {
 
 func TestProviderResourceURLUsesLocationSnapshot(t *testing.T) {
 	withTempDataDir(t)
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	prevKey := config.Cfg.DataEncryptKey
 	config.Cfg.DataEncryptKey = "provider-url-test-key"
 	t.Cleanup(func() { config.Cfg.DataEncryptKey = prevKey })
@@ -209,5 +211,67 @@ func TestProviderResourceURLUsesLocationSnapshot(t *testing.T) {
 	}
 	if !strings.Contains(signed, "media.s3.us-east-1.amazonaws.com/path/media-obj-1.png?") || !strings.Contains(signed, "X-Amz-Signature=") {
 		t.Fatalf("url = %q", signed)
+	}
+}
+
+func TestCloudUploadSyncsStorageLocationWithoutNilTxPanic(t *testing.T) {
+	withTempDataDir(t)
+	store := testdb.OpenTestDB(t)
+	app := localStorageService(t, store, &fakeStorageUsers{actor: Actor{ID: "u-cloud", Role: "user"}})
+	provider := storagedto.StorageProvider{
+		ID:              "provider-cloud",
+		Name:            "阿里云 OSS",
+		Vendor:          storagedto.StorageVendorAliyun,
+		Type:            storagedto.StorageProviderTypeS3,
+		Endpoint:        "https://oss-cn-hangzhou.aliyuncs.com",
+		Region:          "oss-cn-hangzhou",
+		Bucket:          "demo-bucket",
+		BucketInHost:    true,
+		AccessKeyID:     "ak-demo",
+		SecretAccessKey: "sk-demo",
+		PathPrefix:      "mfncanvas",
+		Enabled:         true,
+	}
+
+	// 1. 显式传入 nil tx 时必须返回明确错误，禁止 nil pointer panic。
+	if _, err := app.upsertPlatformStorageLocationTx(nil, provider); err == nil {
+		t.Fatalf("expected error for nil tx")
+	}
+
+	// 2. 配置启用云存储（经正常凭据加密入库）后，storeResourceBytesContext 必须以非空连接同步 storage_locations 且不 panic
+	// （即使外网上传失败也会通过 offloadEnabled=true 正常兜底并登记补传任务）。
+	encryptedProvider, err := EncryptStorageProviderSecrets(provider)
+	if err != nil {
+		t.Fatalf("encrypt provider secrets: %v", err)
+	}
+	offloadEnabled := true
+	setting := NormalizePrivateStorageSetting(storagedto.PrivateStorageSetting{
+		Mode:           "server_s3",
+		OffloadEnabled: &offloadEnabled,
+		Providers:      []storagedto.StorageProvider{encryptedProvider},
+	})
+	encoded, err := json.Marshal(setting)
+	if err != nil {
+		t.Fatalf("marshal storage setting: %v", err)
+	}
+	if err := storagerepository.NewStore(store).SaveStorageSettingTx(store, storagemodel.StorageSetting{
+		ID:        storagerepository.StorageSettingID,
+		ValueJSON: string(encoded),
+		UpdatedAt: time.Now().UTC().Format(time.RFC3339),
+	}); err != nil {
+		t.Fatalf("save storage setting: %v", err)
+	}
+
+	resource, err := app.storeResourceBytesContext(context.Background(), "u-cloud", "image", "demo.png", "image/png", []byte("png-bytes"), 10, 10, 0, nil)
+	if err != nil {
+		t.Fatalf("storeResourceBytesContext failed: %v", err)
+	}
+	if resource == nil || resource.Status != storagedto.ResourceStatusReady {
+		t.Fatalf("expected ready resource, got %+v", resource)
+	}
+	digest := storageLocationDigest(provider)
+	loc, err := storagerepository.NewStore(store).StorageLocationByDigestTx(store, "platform", "", storageLocationVendor(provider), digest)
+	if err != nil || loc == nil || loc.ID == "" {
+		t.Fatalf("expected platform storage_location persisted without nil tx panic: loc=%+v err=%v", loc, err)
 	}
 }

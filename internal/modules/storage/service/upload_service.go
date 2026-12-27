@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	storagedto "mfncanvas/internal/modules/storage/dto"
+	storagemodel "mfncanvas/internal/modules/storage/model"
 	storagerepository "mfncanvas/internal/modules/storage/repository"
 	"mfncanvas/internal/platform/config"
 	kernel "mfncanvas/internal/platform/kernel"
@@ -73,7 +74,7 @@ func (svc Service) CreateUploadSession(ctx context.Context, req CreateUploadSess
 	if err != nil {
 		return nil, err
 	}
-	_ = storageSetting
+	storageSetting = NormalizePrivateStorageSetting(storageSetting)
 	policy, err := svc.runtimePolicy()
 	if err != nil {
 		return nil, err
@@ -81,6 +82,10 @@ func (svc Service) CreateUploadSession(ctx context.Context, req CreateUploadSess
 	maxFile := storageMegabytes(policy.Resource.ResourceUploadMB)
 	if maxFile > 0 && req.Size >= maxFile {
 		return nil, StorageCapacityError(kernel.ReasonUploadFileTooLarge, fmt.Sprintf("单个上传文件必须小于 %dMB", policy.Resource.ResourceUploadMB))
+	}
+	// 云对象存储启用时走 S3/OSS/COS/TOS Multipart 无状态分片上传，任意实例均可接收分片并完成合并。
+	if HasAdminStorageProvider(storageSetting) {
+		return svc.createCloudUploadSession(ctx, actor, req, storageSetting)
 	}
 	uploadID := "upl-" + uuid.NewString()
 	reservation, err := svc.reserveFileUpload(actor.ID, req.Size, false, storagedto.UploadReservationChunk, uploadID, UploadReservationTTL, UploadMaxActiveSessions)
@@ -146,6 +151,9 @@ func (svc Service) PutUploadChunk(ctx context.Context, uploadID string, index in
 	if contentLength > expectedChunk {
 		return StorageCapacityError(kernel.ReasonUploadFileTooLarge, "分片过大")
 	}
+	if strings.TrimSpace(reservation.MultipartUploadID) != "" {
+		return svc.putCloudUploadChunk(ctx, actor, reservation, index, expectedChunk, body)
+	}
 	dir := ChunkUploadDir(uploadID)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
@@ -210,6 +218,9 @@ func (svc Service) CompleteUploadSession(ctx context.Context, uploadID string) (
 	if err := ValidateUploadReservation(initial, actor.ID); err != nil {
 		return UploadedStorageObject{}, err
 	}
+	if strings.TrimSpace(initial.MultipartUploadID) != "" {
+		return svc.completeCloudUploadSession(ctx, actor, initial)
+	}
 	dir := ChunkUploadDir(uploadID)
 	if info, statErr := os.Stat(dir); statErr != nil || !info.IsDir() {
 		return UploadedStorageObject{}, errors.New("分片不完整，请重新上传")
@@ -255,7 +266,7 @@ func (svc Service) CompleteUploadSession(ctx context.Context, uploadID string) (
 }
 
 // completedUploadResult 读取已完成上传会话对应的唯一资源（优先预留记录的 ResourceID）。
-func (svc Service) completedUploadResult(userID, uploadID string, reservation *storagedto.UploadReservation) (UploadedStorageObject, error) {
+func (svc Service) completedUploadResult(userID, uploadID string, reservation *storagemodel.UploadReservation) (UploadedStorageObject, error) {
 	store := storagerepository.NewStore(svc.store)
 	var resource storagedto.Resource
 	var err error
@@ -409,10 +420,6 @@ func (svc Service) uploadStorageObjectFromFile(ctx context.Context, filename, co
 		return UploadedStorageObject{}, err
 	}
 	return stored.toUploadedObject(), nil
-}
-
-func (svc Service) admitStorageUpload(ctx context.Context, incomingBytes int64) error {
-	return svc.AdmitFileUpload(ctx, incomingBytes, false)
 }
 
 func (stored StoredResource) toUploadedObject() UploadedStorageObject {

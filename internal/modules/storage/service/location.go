@@ -1,7 +1,6 @@
 package service
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -16,6 +15,7 @@ import (
 	"gorm.io/gorm"
 
 	storagedto "mfncanvas/internal/modules/storage/dto"
+	storagemodel "mfncanvas/internal/modules/storage/model"
 	storagerepository "mfncanvas/internal/modules/storage/repository"
 	"mfncanvas/internal/platform/config"
 	kernel "mfncanvas/internal/platform/kernel"
@@ -24,28 +24,54 @@ import (
 
 // loadStorageSettings 从 storage_settings 表读取并解密/归一化平台存储配置；无记录时返回默认本地模式。
 func (svc Service) loadStorageSettings() (storagedto.PrivateStorageSetting, error) {
-	record, found, err := storagerepository.NewStore(svc.store).GetStorageSetting()
+	setting, _, err := svc.loadStorageSettingsTx(svc.store, false)
+	return setting, err
+}
+
+// loadStorageSettingsTx 在指定连接或事务上读取并解密/归一化平台存储配置；forUpdate=true 时加行锁防并发覆写。
+func (svc Service) loadStorageSettingsTx(db *gorm.DB, forUpdate bool) (storagedto.PrivateStorageSetting, bool, error) {
+	if db == nil {
+		return storagedto.PrivateStorageSetting{}, false, errors.New("数据库连接未初始化")
+	}
+	store := storagerepository.NewStore(db)
+	var (
+		record storagemodel.StorageSetting
+		found  bool
+		err    error
+	)
+	if forUpdate {
+		record, found, err = store.GetStorageSettingForUpdateTx(db)
+	} else {
+		record, found, err = store.GetStorageSetting()
+	}
 	if err != nil {
-		return storagedto.PrivateStorageSetting{}, err
+		return storagedto.PrivateStorageSetting{}, false, err
 	}
 	if !found {
-		return NormalizePrivateStorageSetting(storagedto.PrivateStorageSetting{}), nil
+		return NormalizePrivateStorageSetting(storagedto.PrivateStorageSetting{}), false, nil
 	}
 	var setting storagedto.PrivateStorageSetting
 	if err := json.Unmarshal([]byte(record.ValueJSON), &setting); err != nil {
-		return storagedto.PrivateStorageSetting{}, errors.New("存储配置格式损坏")
+		return storagedto.PrivateStorageSetting{}, false, errors.New("存储配置格式损坏")
 	}
 	for i := range setting.Providers {
 		setting.Providers[i] = DecryptStorageProviderSecrets(setting.Providers[i])
 	}
-	return NormalizePrivateStorageSetting(setting), nil
+	return NormalizePrivateStorageSetting(setting), true, nil
 }
 
 func (svc Service) runtimePolicy() (storagedto.RuntimePolicy, error) {
+	return svc.runtimePolicyInTx(svc.store)
+}
+
+func (svc Service) runtimePolicyInTx(store *gorm.DB) (storagedto.RuntimePolicy, error) {
 	if svc.deps.Settings == nil {
 		return storagedto.RuntimePolicy{}, errors.New("运行时策略读取能力未配置")
 	}
-	policy, err := svc.deps.Settings.LoadRuntimePolicy()
+	if store == nil {
+		store = svc.store
+	}
+	policy, err := svc.deps.Settings.LoadRuntimePolicy(store)
 	if err != nil {
 		return storagedto.RuntimePolicy{}, errors.New("读取运行时策略失败: " + err.Error())
 	}
@@ -74,14 +100,17 @@ func storageLocationVendor(provider storagedto.StorageProvider) string {
 	return kernel.FirstNonBlankRaw(provider.Vendor, provider.Type)
 }
 
-func (svc Service) upsertPlatformStorageLocationTx(tx *gorm.DB, provider storagedto.StorageProvider) (*storagedto.StorageLocation, error) {
+func (svc Service) upsertPlatformStorageLocationTx(tx *gorm.DB, provider storagedto.StorageProvider) (*storagemodel.StorageLocation, error) {
+	if tx == nil {
+		return nil, errors.New("数据库连接未初始化")
+	}
 	provider = NormalizeStorageProvider(provider)
 	if provider.Type == storageProviderTypeLocal {
 		return nil, nil
 	}
 	digest := storageLocationDigest(provider)
 	vendor := storageLocationVendor(provider)
-	store := storagerepository.NewStore(svc.store)
+	store := storagerepository.NewStore(tx)
 	location, err := store.StorageLocationByDigestTx(tx, "platform", "", vendor, digest)
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, err
@@ -97,7 +126,7 @@ func (svc Service) upsertPlatformStorageLocationTx(tx *gorm.DB, provider storage
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	if location == nil {
-		location = &storagedto.StorageLocation{
+		location = &storagemodel.StorageLocation{
 			ID: kernel.PrefixedID("sloc"), Scope: "platform", OwnerID: "", Provider: vendor,
 			LocationDigest: digest, ValueJSON: string(encoded), Active: true,
 			CreatedAt: now, UpdatedAt: now,
@@ -161,11 +190,16 @@ func (svc Service) storageRuntimePolicy() (storage.RuntimePolicy, error) {
 		}
 		return time.Duration(value) * time.Second
 	}
+	nonSeekableBytes := storagePolicy.NonSeekableBufferMB * 1024 * 1024
+	if nonSeekableBytes <= 0 {
+		nonSeekableBytes = 64 * 1024 * 1024
+	}
 	return storage.RuntimePolicy{
-		Pool:                 svc.deps.OutboundPool,
-		TransferTimeout:      seconds(storagePolicy.TransferTimeoutSeconds, 2*time.Minute),
-		AccessURLTTL:         seconds(storagePolicy.AccessURLTTLSeconds, 4*time.Hour),
-		ProviderAccessURLTTL: seconds(storagePolicy.ProviderAccessURLTTLSeconds, 4*time.Hour),
+		Pool:                   svc.deps.OutboundPool,
+		TransferTimeout:        seconds(storagePolicy.TransferTimeoutSeconds, 2*time.Minute),
+		AccessURLTTL:           seconds(storagePolicy.AccessURLTTLSeconds, 4*time.Hour),
+		ProviderAccessURLTTL:   seconds(storagePolicy.ProviderAccessURLTTLSeconds, 4*time.Hour),
+		NonSeekableBufferBytes: nonSeekableBytes,
 	}, nil
 }
 
@@ -215,12 +249,6 @@ func (svc Service) RefreshStorageJobBacklog() {
 	}
 }
 
-func (svc Service) putStorageObjectContext(ctx context.Context, provider storagedto.StorageProvider, objectKey, contentType string, data []byte) error {
-	return svc.putStorageObjectStreamContext(ctx, provider, objectKey, contentType, int64(len(data)), func() (io.ReadCloser, error) {
-		return io.NopCloser(bytes.NewReader(data)), nil
-	})
-}
-
 func (svc Service) putStorageObjectStreamContext(ctx context.Context, provider storagedto.StorageProvider, objectKey, contentType string, size int64, open func() (io.ReadCloser, error)) error {
 	if provider.Type == storageProviderTypeLocal {
 		err := PutLocalObjectStream(objectKey, open)
@@ -232,13 +260,21 @@ func (svc Service) putStorageObjectStreamContext(ctx context.Context, provider s
 		svc.observeStorageOperation(provider, "put", err)
 		return err
 	}
-	reader, err := open()
-	if err != nil {
-		svc.observeStorageOperation(provider, "put", err)
-		return err
+	write := func() error {
+		reader, openErr := open()
+		if openErr != nil {
+			return openErr
+		}
+		defer reader.Close()
+		_, putErr := storage.PutObjectContext(kernel.EnsureContext(ctx), setting, objectKey, contentType, size, reader)
+		return putErr
 	}
-	defer reader.Close()
-	_, err = storage.PutObjectContext(kernel.EnsureContext(ctx), setting, objectKey, contentType, size, reader)
+	// 所有对象存储主写入与补传共享同一个 provider+bucket 维度的 storageBreaker，防止上游故障雪崩。
+	if svc.deps.Runtime != nil {
+		err = svc.deps.Runtime.Write(storageBreakerKey(provider), write)
+	} else {
+		err = write()
+	}
 	svc.observeStorageOperation(provider, "put", err)
 	return err
 }
@@ -265,6 +301,28 @@ func (svc Service) getStorageObjectStreamContext(ctx context.Context, provider s
 	return *stream, nil
 }
 
+func (svc Service) headStorageObjectContext(ctx context.Context, provider storagedto.StorageProvider, objectKey, rangeHeader string) (storage.ObjectStream, error) {
+	if provider.Type == storageProviderTypeLocal {
+		stream, err := HeadLocalObject(objectKey, rangeHeader)
+		svc.observeStorageOperation(provider, "head", err)
+		return stream, err
+	}
+	setting, err := svc.settingsForProvider(provider, true)
+	if err != nil {
+		svc.observeStorageOperation(provider, "head", err)
+		return storage.ObjectStream{}, err
+	}
+	stream, err := storage.HeadObjectContext(kernel.EnsureContext(ctx), setting, objectKey, rangeHeader)
+	svc.observeStorageOperation(provider, "head", err)
+	if err != nil {
+		return storage.ObjectStream{}, err
+	}
+	if stream == nil {
+		return storage.ObjectStream{}, nil
+	}
+	return *stream, nil
+}
+
 func (svc Service) deleteStorageObjectDataContext(ctx context.Context, provider storagedto.StorageProvider, objectKey string) error {
 	if provider.Type == storageProviderTypeLocal {
 		err := DeleteLocalObject(objectKey)
@@ -281,11 +339,78 @@ func (svc Service) deleteStorageObjectDataContext(ctx context.Context, provider 
 	return err
 }
 
-func (svc Service) measureStorageProvider(provider storagedto.StorageProvider) (int64, error) {
-	// 容量统计可能较长，无 ctx 入口使用 5 分钟有界上下文。
-	ctx, cancel := kernel.BoundedContext(5 * time.Minute)
-	defer cancel()
-	return svc.measureStorageProviderContext(ctx, provider)
+func (svc Service) createMultipartUploadContext(ctx context.Context, provider storagedto.StorageProvider, objectKey, contentType string) (string, error) {
+	setting, err := svc.settingsForProvider(provider, true)
+	if err != nil {
+		svc.observeStorageOperation(provider, "multipart_create", err)
+		return "", err
+	}
+	var uploadID string
+	op := func() error {
+		var opErr error
+		uploadID, opErr = storage.CreateMultipartUploadContext(kernel.EnsureContext(ctx), setting, objectKey, contentType)
+		return opErr
+	}
+	if svc.deps.Runtime != nil {
+		err = svc.deps.Runtime.Write(storageBreakerKey(provider), op)
+	} else {
+		err = op()
+	}
+	svc.observeStorageOperation(provider, "multipart_create", err)
+	return uploadID, err
+}
+
+func (svc Service) uploadMultipartPartContext(ctx context.Context, provider storagedto.StorageProvider, objectKey, uploadID string, partNumber int, size int64, body io.Reader) (string, error) {
+	setting, err := svc.settingsForProvider(provider, true)
+	if err != nil {
+		svc.observeStorageOperation(provider, "multipart_part", err)
+		return "", err
+	}
+	var etag string
+	op := func() error {
+		var opErr error
+		etag, opErr = storage.UploadPartContext(kernel.EnsureContext(ctx), setting, objectKey, uploadID, partNumber, size, body)
+		return opErr
+	}
+	if svc.deps.Runtime != nil {
+		err = svc.deps.Runtime.Write(storageBreakerKey(provider), op)
+	} else {
+		err = op()
+	}
+	svc.observeStorageOperation(provider, "multipart_part", err)
+	return etag, err
+}
+
+func (svc Service) completeMultipartUploadContext(ctx context.Context, provider storagedto.StorageProvider, objectKey, uploadID string, parts []storage.MultipartPart) (string, error) {
+	setting, err := svc.settingsForProvider(provider, true)
+	if err != nil {
+		svc.observeStorageOperation(provider, "multipart_complete", err)
+		return "", err
+	}
+	var etag string
+	op := func() error {
+		var opErr error
+		etag, opErr = storage.CompleteMultipartUploadContext(kernel.EnsureContext(ctx), setting, objectKey, uploadID, parts)
+		return opErr
+	}
+	if svc.deps.Runtime != nil {
+		err = svc.deps.Runtime.Write(storageBreakerKey(provider), op)
+	} else {
+		err = op()
+	}
+	svc.observeStorageOperation(provider, "multipart_complete", err)
+	return etag, err
+}
+
+func (svc Service) abortMultipartUploadContext(ctx context.Context, provider storagedto.StorageProvider, objectKey, uploadID string) error {
+	setting, err := svc.settingsForProvider(provider, true)
+	if err != nil {
+		svc.observeStorageOperation(provider, "multipart_abort", err)
+		return err
+	}
+	err = storage.AbortMultipartUploadContext(kernel.EnsureContext(ctx), setting, objectKey, uploadID)
+	svc.observeStorageOperation(provider, "multipart_abort", err)
+	return err
 }
 
 func (svc Service) measureStorageProviderContext(ctx context.Context, provider storagedto.StorageProvider) (int64, error) {

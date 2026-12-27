@@ -1,46 +1,13 @@
 package storage
 
 import (
-	"encoding/json"
 	"net/http"
+	"strings"
 
 	storagedto "mfncanvas/internal/modules/storage/dto"
 	"mfncanvas/internal/platform/httpx"
+	"mfncanvas/internal/platform/kernel"
 )
-
-type storageSettingsStoragePayload struct {
-	Mode                    string                                 `json:"mode"`
-	ServerPublicBaseURL     string                                 `json:"serverPublicBaseUrl"`
-	AllowPrivateProxy       *bool                                  `json:"allowPrivateProxy"`
-	LocalOffloadBudgetBytes int64                                  `json:"localOffloadBudgetBytes"`
-	OffloadEnabled          *bool                                  `json:"offloadEnabled"`
-	Providers               []storagedto.StorageProvider           `json:"providers"`
-	CapacityCheck           storagedto.StorageCapacityCheckSetting `json:"capacityCheck"`
-	CapacityLimitBytes      int64                                  `json:"capacityLimitBytes"`
-}
-
-// adminStorageSettingsSaveRequest 兼容管理端完整 AdminSettings 回传：只采用 private.storage，
-// 其余已知字段接受但忽略；未知字段仍由统一严格解码拒绝。
-type adminStorageSettingsSaveRequest struct {
-	Public  json.RawMessage `json:"public,omitempty"`
-	Private struct {
-		Channels json.RawMessage               `json:"channels,omitempty"`
-		APILog   json.RawMessage               `json:"apiLog,omitempty"`
-		Auth     json.RawMessage               `json:"auth,omitempty"`
-		Storage  storageSettingsStoragePayload `json:"storage"`
-		Runtime  json.RawMessage               `json:"runtime,omitempty"`
-		Payment  json.RawMessage               `json:"payment,omitempty"`
-	} `json:"private"`
-}
-
-func fromStorageSettingsPayload(payload storageSettingsStoragePayload) storagedto.PrivateStorageSetting {
-	return storagedto.PrivateStorageSetting{
-		Mode: payload.Mode, ServerPublicBaseURL: payload.ServerPublicBaseURL,
-		AllowPrivateProxy: payload.AllowPrivateProxy, LocalOffloadBudgetBytes: payload.LocalOffloadBudgetBytes,
-		OffloadEnabled: payload.OffloadEnabled, Providers: payload.Providers,
-		CapacityCheck: payload.CapacityCheck, CapacityLimitBytes: payload.CapacityLimitBytes,
-	}
-}
 
 // AdminStorageSettings GET /api/admin/settings/storage：返回 storage 模块自有的脱敏配置视图。
 func (endpoints Endpoints) AdminStorageSettings(w http.ResponseWriter, r *http.Request) {
@@ -52,20 +19,27 @@ func (endpoints Endpoints) AdminStorageSettings(w http.ResponseWriter, r *http.R
 	httpx.OK(w, result)
 }
 
-// AdminSaveStorageSettings POST /api/admin/settings/storage：保存存储配置并返回完整管理端设置视图。
+// AdminSaveStorageSettings POST /api/admin/settings/storage：保存存储配置并返回 storage 模块脱敏视图；
+// 空操作者身份强制 403 拒绝，绝不允许无操作者写配置或跳过审计。
 func (endpoints Endpoints) AdminSaveStorageSettings(w http.ResponseWriter, r *http.Request) {
-	var request adminStorageSettingsSaveRequest
-	if err := httpx.DecodeJSON(w, r, &request); err != nil {
+	var payload storagedto.PrivateStorageSetting
+	if err := httpx.DecodeJSON(w, r, &payload); err != nil {
 		return
 	}
 	actorID := ""
-	if user, ok := endpoints.UserFromContext(r.Context()); ok {
-		actorID = user.ID
+	if endpoints.UserFromContext != nil {
+		if user, ok := endpoints.UserFromContext(r.Context()); ok {
+			actorID = strings.TrimSpace(user.ID)
+		}
 	}
-	raw, err := endpoints.StorageUseCases.SaveAdminStorageSettings(actorID, fromStorageSettingsPayload(request.Private.Storage))
+	if actorID == "" {
+		httpx.FailError(w, kernel.NewBusinessError(kernel.ReasonForbidden, "缺少操作者身份"))
+		return
+	}
+	result, err := endpoints.StorageUseCases.SaveAdminStorageSettings(actorID, payload)
 	if err != nil {
 		httpx.FailError(w, err)
 		return
 	}
-	httpx.OK(w, json.RawMessage(raw))
+	httpx.OK(w, result)
 }

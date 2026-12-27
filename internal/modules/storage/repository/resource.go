@@ -2,31 +2,131 @@ package repository
 
 import (
 	storagedto "mfncanvas/internal/modules/storage/dto"
+	storagemodel "mfncanvas/internal/modules/storage/model"
+	"mfncanvas/internal/platform/database"
 	kernel "mfncanvas/internal/platform/kernel"
+	"mfncanvas/internal/shared/workspace"
+	"sort"
 	"strings"
+	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // CreateResource 新建资源行。
 func (store *Store) CreateResource(resource *storagedto.Resource) error {
 	db := store.DB()
-	return db.Create(resource).Error
+	row := storagemodel.Resource(*resource)
+	return db.Create(&row).Error
+}
+
+// CreateResourceOnConflictDoNothingTx 在调用方事务内幂等插入资源行，返回是否成功插入新行。
+func (store *Store) CreateResourceOnConflictDoNothingTx(tx *gorm.DB, resource *storagedto.Resource) (bool, error) {
+	db, err := store.queryDB(tx)
+	if err != nil {
+		return false, err
+	}
+	row := storagemodel.Resource(*resource)
+	result := db.Clauses(clause.OnConflict{DoNothing: true}).Create(&row)
+	if result.Error != nil {
+		return false, result.Error
+	}
+	return result.RowsAffected > 0, nil
 }
 
 // GetResourceByUploadKey 按用户+幂等键取资源（影策 UploadKey）。
 func (store *Store) GetResourceByUploadKey(userID, uploadKey string) (storagedto.Resource, error) {
 	db := store.DB()
 	var err error
-	var resource storagedto.Resource
-	err = db.First(&resource, "user_id = ? AND upload_key = ?", userID, uploadKey).Error
-	return resource, err
+	var row storagemodel.Resource
+	err = db.First(&row, "user_id = ? AND upload_key = ?", userID, uploadKey).Error
+	return storagedto.Resource(row), err
 }
 
 // DeleteResourceRow 硬删资源行（失败重传前清幂等键占用）。
 func (store *Store) DeleteResourceRow(id string) error {
 	db := store.DB()
-	return db.Delete(&storagedto.Resource{}, "id = ?", id).Error
+	return db.Delete(&storagemodel.Resource{}, "id = ?", id).Error
+}
+
+// ListStaleUnreadyResources 按 (updated_at, id) 稳定游标列出超过截止时间仍未就绪（pending/failed）的僵尸资源。
+// 调用方必须把游标推进到本页最后一条之后，持续被引用/活跃上传占用的条目不会阻塞后续可清理条目。
+func (store *Store) ListStaleUnreadyResources(cutoff, afterUpdatedAt time.Time, afterID string, limit int) ([]storagedto.Resource, error) {
+	if limit <= 0 {
+		limit = 64
+	}
+	query := store.DB().
+		Where("status IN ? AND updated_at < ?", []storagedto.ResourceStatus{storagedto.ResourceStatusPending, storagedto.ResourceStatusFailed}, cutoff)
+	if !afterUpdatedAt.IsZero() {
+		query = query.Where("(updated_at > ? OR (updated_at = ? AND id > ?))", afterUpdatedAt, afterUpdatedAt, afterID)
+	}
+	var rows []storagemodel.Resource
+	err := query.Order("updated_at ASC, id ASC").Limit(limit).Find(&rows).Error
+	items := make([]storagedto.Resource, len(rows))
+	for i := range rows {
+		items[i] = storagedto.Resource(rows[i])
+	}
+	return items, err
+}
+
+// LockResourceOwnerTx 获取与素材/画布写入相同的账号级 owner 锁（事务级咨询锁），
+// 用于串行化资源完成/回收与新增素材引用。
+func LockResourceOwnerTx(tx *gorm.DB, ownerKey string) error {
+	if tx == nil {
+		return kernel.NewAppError(500, "缺失资源写事务")
+	}
+	ownerKey = strings.TrimSpace(ownerKey)
+	if ownerKey == "" {
+		return kernel.NewAppError(500, "资源归属键无效")
+	}
+	return database.AdvisoryXactLockKey(tx, workspace.CanvasOwnerAdvisoryLockKey(ownerKey))
+}
+
+// ClaimStaleUnreadyResourceWithJobs 以单事务条件更新认领一条僵尸未就绪资源：
+// 只有仍处于 pending/failed、更新时间早于 cutoff 且不存在关联活跃上传预留时才标记 deleted，
+// 同事务登记物理删除 outbox 并取消挂起的补传任务；条件不满足（如已推进为 ready）返回 false 且不产生副作用。
+func (store *Store) ClaimStaleUnreadyResourceWithJobs(resourceID string, cutoff, now time.Time, jobs []storagemodel.ResourceDeletionJob) (bool, error) {
+	claimed := false
+	err := store.DB().Transaction(func(tx *gorm.DB) error {
+		var claimErr error
+		claimed, claimErr = store.ClaimStaleUnreadyResourceWithJobsTx(tx, resourceID, cutoff, now, jobs)
+		return claimErr
+	})
+	return claimed, err
+}
+
+// ClaimStaleUnreadyResourceWithJobsTx 在调用方事务内（已持有 owner 锁并完成最终引用检查）认领僵尸资源并登记删除 outbox。
+func (store *Store) ClaimStaleUnreadyResourceWithJobsTx(tx *gorm.DB, resourceID string, cutoff, now time.Time, jobs []storagemodel.ResourceDeletionJob) (bool, error) {
+	resourceID = strings.TrimSpace(resourceID)
+	if resourceID == "" {
+		return false, nil
+	}
+	result := tx.Model(&storagemodel.Resource{}).
+		Where("id = ? AND status IN ? AND updated_at < ?", resourceID,
+			[]storagedto.ResourceStatus{storagedto.ResourceStatusPending, storagedto.ResourceStatusFailed}, cutoff).
+		Where("NOT EXISTS (SELECT 1 FROM upload_reservations WHERE resource_id = ? AND status = ? AND consumed_at = '' AND expires_at > ?)",
+			resourceID, storagedto.UploadReservationStatusActive, now.UTC().Format(time.RFC3339)).
+		Updates(map[string]any{"status": storagedto.ResourceStatusDeleted, "updated_at": now})
+	if result.Error != nil {
+		return false, result.Error
+	}
+	if result.RowsAffected == 0 {
+		return false, nil
+	}
+	if len(jobs) > 0 {
+		if err := tx.Create(&jobs).Error; err != nil {
+			return false, err
+		}
+	}
+	if err := tx.Model(&storagemodel.ResourceOffloadJob{}).
+		Where("resource_id = ? AND status IN ?", resourceID, []storagedto.ResourceOffloadStatus{
+			storagedto.ResourceOffloadPending, storagedto.ResourceOffloadProcessing, storagedto.ResourceOffloadFailed,
+		}).
+		Updates(map[string]any{"status": storagedto.ResourceOffloadCancelled, "updated_at": now}).Error; err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // SumResourceBytesByUser 按用户汇总就绪资源字节数（配额真相源）。
@@ -34,7 +134,7 @@ func (store *Store) SumResourceBytesByUser(userID string) (int64, error) {
 	db := store.DB()
 	var err error
 	var total int64
-	query := db.Model(&storagedto.Resource{}).Where("status = ?", storagedto.ResourceStatusReady)
+	query := db.Model(&storagemodel.Resource{}).Where("status = ?", storagedto.ResourceStatusReady)
 	if userID != "" {
 		query = query.Where("user_id = ?", userID)
 	}
@@ -47,7 +147,7 @@ func (store *Store) ListResources(query kernel.Query, offsetOverride ...int) ([]
 	query.Normalize()
 	db := store.DB()
 	var err error
-	tx := db.Model(&storagedto.Resource{})
+	tx := db.Model(&storagemodel.Resource{})
 	if status := strings.ToLower(strings.TrimSpace(query.Status)); status != "" {
 		tx = tx.Where("status = ?", status)
 	} else {
@@ -77,13 +177,17 @@ func (store *Store) ListResources(query kernel.Query, offsetOverride ...int) ([]
 	if len(offsetOverride) > 0 {
 		offset = offsetOverride[0]
 	}
-	var rows []storagedto.Resource
+	var rows []storagemodel.Resource
 	err = tx.Order("created_at DESC").Offset(offset).Limit(query.PageSize).Find(&rows).Error
-	return rows, total, err
+	items := make([]storagedto.Resource, len(rows))
+	for i := range rows {
+		items[i] = storagedto.Resource(rows[i])
+	}
+	return items, total, err
 }
 
-// resourceProviderSQL 把空 provider 与本地别名折叠成 local，便于物理字节去重。
-const resourceProviderSQL = "CASE WHEN COALESCE(provider, '') IN ('', 'local', 'local-disk') THEN 'local' ELSE provider END"
+// resourceProviderSQL 把空 provider 折叠成 local，便于物理字节去重。
+const resourceProviderSQL = "CASE WHEN COALESCE(provider, '') IN ('', 'local') THEN 'local' ELSE provider END"
 
 // ResourceStorageSummary 全量逻辑占用，以及 ready 资源按对象身份去重后的物理占用。
 type ResourceStorageSummary struct {
@@ -122,7 +226,7 @@ func (store *Store) ResourceStorageSummaryStats() (ResourceStorageSummary, error
 	db := store.DB()
 	var err error
 	var summary ResourceStorageSummary
-	err = db.Model(&storagedto.Resource{}).Select(`
+	err = db.Model(&storagemodel.Resource{}).Select(`
 		COUNT(*) AS resource_count,
 		COALESCE(SUM(CASE WHEN status = 'ready' THEN 1 ELSE 0 END), 0) AS ready_count,
 		COALESCE(SUM(size), 0) AS logical_bytes
@@ -151,7 +255,7 @@ func (store *Store) ResourceKindStats() ([]ResourceKindStat, error) {
 	db := store.DB()
 	var err error
 	var stats []ResourceKindStat
-	err = db.Model(&storagedto.Resource{}).
+	err = db.Model(&storagemodel.Resource{}).
 		Select("kind, kind AS key, COUNT(*) AS count, COALESCE(SUM(size), 0) AS logical_bytes, COALESCE(SUM(size), 0) AS bytes").
 		Group("kind").
 		Order("logical_bytes desc, kind asc").
@@ -184,7 +288,7 @@ func (store *Store) ResourceProviderStats() ([]ResourceProviderStat, error) {
 	db := store.DB()
 	var err error
 	var stats []ResourceProviderStat
-	err = db.Model(&storagedto.Resource{}).
+	err = db.Model(&storagemodel.Resource{}).
 		Select(resourceProviderSQL + " AS provider, " + resourceProviderSQL + " AS key, COUNT(*) AS count, COALESCE(SUM(size), 0) AS logical_bytes, COALESCE(SUM(size), 0) AS bytes").
 		Group(resourceProviderSQL).
 		Order("logical_bytes desc, provider asc").
@@ -252,9 +356,38 @@ func resourcePhysicalStats(db *gorm.DB, dimensionSQL string) (map[string]int64, 
 func (store *Store) GetResource(id string) (storagedto.Resource, error) {
 	db := store.DB()
 	var err error
-	var resource storagedto.Resource
-	err = db.First(&resource, "id = ? AND status <> ?", id, storagedto.ResourceStatusDeleted).Error
-	return resource, err
+	var row storagemodel.Resource
+	err = db.First(&row, "id = ? AND status <> ?", id, storagedto.ResourceStatusDeleted).Error
+	return storagedto.Resource(row), err
+}
+
+// GetResourcesByIDs 按 ID 批次一次性读取未软删资源，供批量回收消除循环单条查询。
+func (store *Store) GetResourcesByIDs(ids []string) (map[string]storagedto.Resource, error) {
+	cleaned := make([]string, 0, len(ids))
+	seen := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if _, exists := seen[id]; exists {
+			continue
+		}
+		seen[id] = struct{}{}
+		cleaned = append(cleaned, id)
+	}
+	out := make(map[string]storagedto.Resource, len(cleaned))
+	if len(cleaned) == 0 {
+		return out, nil
+	}
+	var rows []storagemodel.Resource
+	if err := store.DB().Where("id IN ? AND status <> ?", cleaned, storagedto.ResourceStatusDeleted).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		out[row.ID] = storagedto.Resource(row)
+	}
+	return out, nil
 }
 
 func (store *Store) ResourcesForUserIDsTx(tx *gorm.DB, userID string, ids []string) ([]storagedto.Resource, error) {
@@ -278,17 +411,71 @@ func (store *Store) ResourcesForUserIDsTx(tx *gorm.DB, userID string, ids []stri
 		db := store.DB()
 		tx = db
 	}
-	var items []storagedto.Resource
+	var rows []storagemodel.Resource
 	// 批量资源 ID 查询限制 1000 条，配合上层批量接口上限。
-	err := tx.Where("user_id = ? AND id IN ?", userID, cleaned).Limit(1000).Find(&items).Error
+	err := tx.Where("user_id = ? AND id IN ?", userID, cleaned).Limit(1000).Find(&rows).Error
+	items := make([]storagedto.Resource, len(rows))
+	for i := range rows {
+		items[i] = storagedto.Resource(rows[i])
+	}
 	return items, err
+}
+
+// GetResourceForUpdateTx 在调用方事务内以 FOR UPDATE 行锁读取未软删资源，防止删除前 TOCTOU 竞态。
+func (store *Store) GetResourceForUpdateTx(tx *gorm.DB, id string) (storagedto.Resource, error) {
+	db, err := store.queryDB(tx)
+	if err != nil {
+		return storagedto.Resource{}, err
+	}
+	var row storagemodel.Resource
+	err = db.Clauses(clause.Locking{Strength: "UPDATE"}).
+		First(&row, "id = ? AND status <> ?", id, storagedto.ResourceStatusDeleted).Error
+	return storagedto.Resource(row), err
+}
+
+// LockResourcesByIDsForUpdateTx 在调用方事务内按字典序 ID 批量加 FOR UPDATE 行锁读取未软删资源，
+// 固定加锁顺序避免并发批量删除死锁，并保证与后续引用检查及软删在同一事务快照内完成。
+func (store *Store) LockResourcesByIDsForUpdateTx(tx *gorm.DB, ids []string) (map[string]storagedto.Resource, error) {
+	db, err := store.queryDB(tx)
+	if err != nil {
+		return nil, err
+	}
+	cleaned := make([]string, 0, len(ids))
+	seen := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if _, exists := seen[id]; exists {
+			continue
+		}
+		seen[id] = struct{}{}
+		cleaned = append(cleaned, id)
+	}
+	sort.Strings(cleaned)
+	out := make(map[string]storagedto.Resource, len(cleaned))
+	if len(cleaned) == 0 {
+		return out, nil
+	}
+	var rows []storagemodel.Resource
+	if err := db.Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("id IN ? AND status <> ?", cleaned, storagedto.ResourceStatusDeleted).
+		Order("id ASC").
+		Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		out[row.ID] = storagedto.Resource(row)
+	}
+	return out, nil
 }
 
 // GetResourceForUser 按用户取资源。
 func (store *Store) GetResourceForUser(userID, id string) (storagedto.Resource, error) {
 	db := store.DB()
 	var err error
-	var resource storagedto.Resource
-	err = db.First(&resource, "id = ? AND user_id = ? AND status <> ?", id, userID, storagedto.ResourceStatusDeleted).Error
-	return resource, err
+	var row storagemodel.Resource
+	err = db.First(&row, "id = ? AND user_id = ? AND status <> ?", id, userID, storagedto.ResourceStatusDeleted).Error
+	return storagedto.Resource(row), err
 }

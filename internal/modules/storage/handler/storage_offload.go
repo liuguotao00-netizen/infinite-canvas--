@@ -12,7 +12,7 @@ func (endpoints Endpoints) AdminListOffloadJobs(w http.ResponseWriter, r *http.R
 		httpx.FailWithStatus(w, http.StatusUnauthorized, "未登录")
 		return
 	}
-	result, err := endpoints.StorageOffloadUseCases.AdminListOffloadJobs(actor, httpx.ParseQuery(r))
+	result, err := endpoints.StorageOffloadUseCases.AdminListOffloadJobs(actor.Actor(), httpx.ParseQuery(r))
 	if err != nil {
 		httpx.FailError(w, err)
 		return
@@ -27,7 +27,7 @@ func (endpoints Endpoints) AdminCancelOffloadJob(w http.ResponseWriter, r *http.
 		httpx.FailWithStatus(w, http.StatusUnauthorized, "未登录")
 		return
 	}
-	job, err := endpoints.StorageOffloadUseCases.AdminCancelOffloadJob(actor, id)
+	job, err := endpoints.StorageOffloadUseCases.AdminCancelOffloadJob(actor.Actor(), id)
 	if err != nil {
 		httpx.FailError(w, err)
 		return

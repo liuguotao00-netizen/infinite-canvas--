@@ -1,0 +1,1 @@
+{"name":"get_canvas_summary","description":"读取当前画布摘要、节点、连线、模型配置和任务状态。","domain":"read","risk":"read","inputSchema":{"type":"object","properties":{},"additionalProperties":false},"policy":{"readOnly":true,"write":false,"billing":false,"alwaysApprove":false,"undoable":false,"cacheScope":"canvas_revision","scope":"canvas","environments":["api","external"]}}

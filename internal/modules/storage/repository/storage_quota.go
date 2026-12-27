@@ -2,6 +2,7 @@ package repository
 
 import (
 	storagedto "mfncanvas/internal/modules/storage/dto"
+	storagemodel "mfncanvas/internal/modules/storage/model"
 	"time"
 
 	"gorm.io/gorm"
@@ -11,7 +12,7 @@ import (
 func (store *Store) SumActiveStorageGrantBytes(userID string, now time.Time) (int64, *time.Time, error) {
 	db := store.DB()
 	nowStr := now.UTC().Format(time.RFC3339)
-	var grants []storagedto.UserStorageGrant
+	var grants []storagemodel.UserStorageGrant
 	// 单用户有效扩容授权为管理赠送/购买记录，限制上限避免异常数据无限增长。
 	if err := db.Where("user_id = ? AND revoked_at = '' AND starts_at <= ?", userID, nowStr).Limit(500).Find(&grants).Error; err != nil {
 		return 0, nil, err
@@ -34,26 +35,26 @@ func (store *Store) SumActiveStorageGrantBytes(userID string, now time.Time) (in
 	return total, nextExpiry, nil
 }
 
-// LockUserStorageStateTx 确保用户存储状态行存在并在事务内锁定（PostgreSQL FOR UPDATE / SQLite immediate 事务写锁）。
+// LockUserStorageStateTx 确保用户存储状态行存在并在事务内以 FOR UPDATE 锁定。
 func (store *Store) LockUserStorageStateTx(tx *gorm.DB, userID, now string) error {
 	if tx == nil {
 		tx = store.DB()
 	}
-	state := storagedto.UserStorageState{UserID: userID, UpdatedAt: now}
+	state := storagemodel.UserStorageState{UserID: userID, UpdatedAt: now}
 	if err := tx.Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "user_id"}},
 		DoNothing: true,
 	}).Create(&state).Error; err != nil {
 		return err
 	}
-	var locked storagedto.UserStorageState
+	var locked storagemodel.UserStorageState
 	return tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("user_id = ?", userID).First(&locked).Error
 }
 
-func (store *Store) GetUserStorageState(userID string) (*storagedto.UserStorageState, error) {
+func (store *Store) GetUserStorageState(userID string) (*storagemodel.UserStorageState, error) {
 	db := store.DB()
 	var err error
-	var state storagedto.UserStorageState
+	var state storagemodel.UserStorageState
 	err = db.Where("user_id = ?", userID).First(&state).Error
 	if err == gorm.ErrRecordNotFound {
 		return nil, nil
@@ -64,58 +65,67 @@ func (store *Store) GetUserStorageState(userID string) (*storagedto.UserStorageS
 	return &state, nil
 }
 
+// MarkUserStorageOverLimit 原子登记用户超额起点：使用 ON CONFLICT DO NOTHING 杜绝并发裸插触发 23505 污染 PG 事务，
+// 已存在但 over_limit_since 为空的行再做条件补写，绝不覆盖更早的宽限起点。
 func (store *Store) MarkUserStorageOverLimit(userID string, since time.Time) error {
 	db := store.DB()
-	var err error
 	nowStr := since.UTC().Format(time.RFC3339)
-	var state storagedto.UserStorageState
-	err = db.Where("user_id = ?", userID).First(&state).Error
-	if err == gorm.ErrRecordNotFound {
-		return db.Create(&storagedto.UserStorageState{UserID: userID, OverLimitSince: nowStr, UpdatedAt: nowStr}).Error
+	res := db.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "user_id"}},
+		DoNothing: true,
+	}).Create(&storagemodel.UserStorageState{
+		UserID:         userID,
+		OverLimitSince: nowStr,
+		UpdatedAt:      nowStr,
+	})
+	if res.Error != nil {
+		return res.Error
 	}
-	if err != nil {
-		return err
-	}
-	if state.OverLimitSince != "" {
+	if res.RowsAffected > 0 {
 		return nil
 	}
-	return db.Model(&state).Updates(map[string]any{"over_limit_since": nowStr, "updated_at": nowStr}).Error
+	return db.Model(&storagemodel.UserStorageState{}).
+		Where("user_id = ? AND over_limit_since = ''", userID).
+		Updates(map[string]any{"over_limit_since": nowStr, "updated_at": nowStr}).Error
 }
 
 func (store *Store) ClearUserStorageOverLimit(userID string, now time.Time) error {
 	db := store.DB()
-	return db.Model(&storagedto.UserStorageState{}).Where("user_id = ? AND over_limit_since <> ''", userID).
+	return db.Model(&storagemodel.UserStorageState{}).Where("user_id = ? AND over_limit_since <> ''", userID).
 		Updates(map[string]any{"over_limit_since": "", "updated_at": now.UTC().Format(time.RFC3339)}).Error
 }
 
 func (store *Store) CreateUserStorageGrant(grant *storagedto.UserStorageGrant) error {
 	db := store.DB()
-	return db.Create(grant).Error
+	row := storagemodel.UserStorageGrant(*grant)
+	return db.Create(&row).Error
 }
 
 func (store *Store) RevokeUserStorageGrant(grantID, actorID, reason string, at time.Time) (*storagedto.UserStorageGrant, error) {
 	db := store.DB()
-	var grant storagedto.UserStorageGrant
-	if err := db.Where("id = ?", grantID).First(&grant).Error; err != nil {
+	var row storagemodel.UserStorageGrant
+	if err := db.Where("id = ?", grantID).First(&row).Error; err != nil {
 		if err == gorm.ErrRecordNotFound {
 			return nil, ErrStorageGrantNotFound
 		}
 		return nil, err
 	}
-	if grant.RevokedAt != "" {
+	if row.RevokedAt != "" {
+		grant := storagedto.UserStorageGrant(row)
 		return &grant, nil
 	}
 	atStr := at.UTC().Format(time.RFC3339)
-	if err := db.Model(&grant).Updates(map[string]any{
+	if err := db.Model(&row).Updates(map[string]any{
 		"revoked_at":    atStr,
 		"revoked_by":    actorID,
 		"revoke_reason": reason,
 	}).Error; err != nil {
 		return nil, err
 	}
-	grant.RevokedAt = atStr
-	grant.RevokedBy = actorID
-	grant.RevokeReason = reason
+	row.RevokedAt = atStr
+	row.RevokedBy = actorID
+	row.RevokeReason = reason
+	grant := storagedto.UserStorageGrant(row)
 	return &grant, nil
 }
 
@@ -125,17 +135,21 @@ func (store *Store) ListUserStorageGrants(userID string, limit int) ([]storagedt
 	if limit <= 0 {
 		limit = 100
 	}
-	var items []storagedto.UserStorageGrant
-	err = db.Where("user_id = ?", userID).Order("created_at desc").Limit(limit).Find(&items).Error
+	var rows []storagemodel.UserStorageGrant
+	err = db.Where("user_id = ?", userID).Order("created_at desc").Limit(limit).Find(&rows).Error
+	items := make([]storagedto.UserStorageGrant, len(rows))
+	for i := range rows {
+		items[i] = storagedto.UserStorageGrant(rows[i])
+	}
 	return items, err
 }
 
 func reserveDailyUploadBytesTx(tx *gorm.DB, userID string, day string, incoming, limit int64) error {
-	var usage storagedto.UserDailyUploadUsage
+	var usage storagemodel.UserDailyUploadUsage
 	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
 		Where("user_id = ? AND day = ?", userID, day).First(&usage).Error
 	if err == gorm.ErrRecordNotFound {
-		usage = storagedto.UserDailyUploadUsage{UserID: userID, Day: day, Bytes: 0}
+		usage = storagemodel.UserDailyUploadUsage{UserID: userID, Day: day, Bytes: 0}
 	} else if err != nil {
 		return err
 	}
@@ -153,7 +167,7 @@ func (store *Store) SumActiveReservedBytesTx(tx *gorm.DB, userID string, now tim
 		tx = store.DB()
 	}
 	var total int64
-	err := tx.Model(&storagedto.UploadReservation{}).
+	err := tx.Model(&storagemodel.UploadReservation{}).
 		Where("user_id = ? AND status = ? AND consumed_at = '' AND expires_at > ?", userID, storagedto.UploadReservationStatusActive, now.UTC().Format(time.RFC3339)).
 		Select("COALESCE(SUM(reserved_bytes), 0)").
 		Scan(&total).Error
@@ -166,7 +180,7 @@ func (store *Store) CountActiveUploadReservationsTx(tx *gorm.DB, userID string, 
 		tx = store.DB()
 	}
 	var count int64
-	err := tx.Model(&storagedto.UploadReservation{}).
+	err := tx.Model(&storagemodel.UploadReservation{}).
 		Where("user_id = ? AND status = ? AND consumed_at = '' AND expires_at > ?", userID, storagedto.UploadReservationStatusActive, now.UTC().Format(time.RFC3339)).
 		Count(&count).Error
 	return count, err
@@ -208,7 +222,7 @@ func (store *Store) ReserveDailyUploadWithinQuota(userID, day string, incoming, 
 func (store *Store) GetDailyUploadBytes(userID, day string) (int64, error) {
 	db := store.DB()
 	var err error
-	var usage storagedto.UserDailyUploadUsage
+	var usage storagemodel.UserDailyUploadUsage
 	err = db.Where("user_id = ? AND day = ?", userID, day).First(&usage).Error
 	if err == gorm.ErrRecordNotFound {
 		return 0, nil

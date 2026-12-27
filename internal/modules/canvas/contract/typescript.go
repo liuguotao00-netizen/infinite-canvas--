@@ -43,6 +43,10 @@ func TypeScriptDeclaration() string {
 	}
 	encoded, _ := json.MarshalIndent(fields, "", "    ")
 	fmt.Fprintf(&out, "export const GENERATION_OPTION_FIELDS = %s as const;\n", encoded)
+	referenceFields := NodeReferenceFields()
+	encodedReferenceFields, _ := json.MarshalIndent(referenceFields, "", "    ")
+	fmt.Fprintf(&out, "\nexport const NODE_REFERENCE_MENTION_PATTERN = %q;\n", NodeReferenceMentionPattern)
+	fmt.Fprintf(&out, "export const NODE_REFERENCE_FIELDS = %s as const;\n", encodedReferenceFields)
 	return out.String()
 }
 

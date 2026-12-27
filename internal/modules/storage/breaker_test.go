@@ -88,3 +88,29 @@ func TestStorageQuotaLockTableReclaimsAndSerializes(t *testing.T) {
 		t.Fatalf("quota lock table leaked %d entries", len(table.locks))
 	}
 }
+
+func TestStorageBreakerLRUEvictsOldestEntry(t *testing.T) {
+	breaker := newStorageBreakerWithCap(time.Minute, 2)
+	b1 := breaker.breakerForKey("s3\x00ep1\x00b1")
+	_ = breaker.breakerForKey("s3\x00ep2\x00b2")
+	// 再次访问 key1 刷新其 LRU 位置，使 key2 成为最久未访问项。
+	if got := breaker.breakerForKey("s3\x00ep1\x00b1"); got != b1 {
+		t.Fatal("expected cached breaker for key1")
+	}
+	_ = breaker.breakerForKey("s3\x00ep3\x00b3")
+
+	breaker.mu.Lock()
+	defer breaker.mu.Unlock()
+	if len(breaker.entries) != 2 {
+		t.Fatalf("breaker entries len = %d, want 2", len(breaker.entries))
+	}
+	if _, ok := breaker.entries["s3\x00ep2\x00b2"]; ok {
+		t.Fatal("oldest key2 should have been evicted by LRU")
+	}
+	if _, ok := breaker.entries["s3\x00ep1\x00b1"]; !ok {
+		t.Fatal("recently used key1 should be retained")
+	}
+	if _, ok := breaker.entries["s3\x00ep3\x00b3"]; !ok {
+		t.Fatal("newest key3 should be retained")
+	}
+}

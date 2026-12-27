@@ -1,26 +1,16 @@
 package model
 
-import "strings"
+import "time"
 
-// NormalizeCanvasLeaseField 统一租约字段路径：空串表示整节点；
-// metadata. 前缀与裸字段视为同一字段（如 metadata.content 与 content）。
-func NormalizeCanvasLeaseField(field string) string {
-	field = strings.TrimSpace(field)
-	if field == "" {
-		return ""
-	}
-	if strings.HasPrefix(field, "metadata.") {
-		field = strings.TrimPrefix(field, "metadata.")
-	}
-	return strings.TrimSpace(field)
+// CanvasEditLeaseTTL 是节点级编辑租约的默认有效期（服务端时间为准）。
+const CanvasEditLeaseTTL = 30 * time.Second
+
+// CanvasLeaseActive 判断租约在服务端当前时间下是否仍然有效。
+func CanvasLeaseActive(lease CanvasEditLease, now time.Time) bool {
+	return lease.ExpiresAt.After(now)
 }
 
-// CanvasLeaseFieldsConflict 判断两个租约/凭据字段作用域是否冲突：
-// 空字段表示整节点，与任意字段冲突；非空字段仅与同字段（归一化后）或整节点冲突。
-func CanvasLeaseFieldsConflict(a, b string) bool {
-	na, nb := NormalizeCanvasLeaseField(a), NormalizeCanvasLeaseField(b)
-	if na == "" || nb == "" {
-		return true
-	}
-	return na == nb
+// CanvasLeaseCredentialMatches 活跃租约只认可同一 sessionId + token 的持有者。
+func CanvasLeaseCredentialMatches(lease CanvasEditLease, proof CanvasEditProof) bool {
+	return lease.SessionID == proof.SessionID && lease.Token == proof.Token
 }

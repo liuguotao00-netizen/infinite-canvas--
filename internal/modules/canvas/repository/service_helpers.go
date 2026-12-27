@@ -23,8 +23,8 @@ func (store *Store) CanvasProjectDataBytesTx(tx *gorm.DB, projectID, userID stri
 	return int64(len(project.ProjectData)), nil
 }
 func (store *Store) queryDB(tx *gorm.DB) (*gorm.DB, error) {
-	if tx != nil {
-		return tx, nil
+	if tx == nil {
+		return nil, errors.New("数据库连接未初始化")
 	}
-	return store.db, nil
+	return tx, nil
 }

@@ -15,15 +15,8 @@ import (
 	"mfncanvas/internal/shared/workspace"
 )
 
-// VideoSourceResource 是视频分析源资源读取所需的窄投影。
-type VideoSourceResource struct {
-	ID string
-}
-
 // VideoSourceDeps 是 canvas 读取视频分析来源的跨模块窄端口。
 type VideoSourceDeps struct {
-	ReadyResource func(userID, resourceID string) (VideoSourceResource, error)
-	OpenResource  func(ctx context.Context, store *gorm.DB, resource VideoSourceResource) (io.ReadCloser, error)
 	// OpenResourceByID 允许装配层直接以 (userID, resourceID) 打开就绪资源流，避免暴露存储模型。
 	OpenResourceByID    func(ctx context.Context, store *gorm.DB, userID, resourceID string) (io.ReadCloser, error)
 	SafeProxyHTTPClient func() *http.Client
@@ -33,21 +26,10 @@ type VideoSourceDeps struct {
 func OpenCanvasVideoAnalysisURL(store *gorm.DB, ctx context.Context, userID, raw string, deps VideoSourceDeps) (io.ReadCloser, error) {
 	if match := generationsvc.CanvasVideoResourcePath.FindStringSubmatch(raw); match != nil {
 		// 资源引用必须校验归属，禁止借视频分析接口读取其他用户的资源。
-		if deps.OpenResourceByID != nil {
-			stream, err := deps.OpenResourceByID(ctx, store, userID, match[1])
-			if err != nil || stream == nil {
-				return nil, canvas.ErrCanvasVideoSourceUnavailable
-			}
-			return stream, nil
-		}
-		if deps.ReadyResource == nil || deps.OpenResource == nil {
+		if deps.OpenResourceByID == nil {
 			return nil, canvas.ErrCanvasVideoSourceUnavailable
 		}
-		resource, err := deps.ReadyResource(userID, match[1])
-		if err != nil {
-			return nil, canvas.ErrCanvasVideoSourceUnavailable
-		}
-		stream, err := deps.OpenResource(ctx, store, resource)
+		stream, err := deps.OpenResourceByID(ctx, store, userID, match[1])
 		if err != nil || stream == nil {
 			return nil, canvas.ErrCanvasVideoSourceUnavailable
 		}
@@ -57,7 +39,7 @@ func OpenCanvasVideoAnalysisURL(store *gorm.DB, ctx context.Context, userID, raw
 	address, err := url.Parse(raw)
 	if err != nil || address.Host == "" || address.User != nil ||
 		(address.Scheme != "http" && address.Scheme != "https") {
-		return nil, errors.New("仅支持有效的 HTTP(S) 视频地址")
+		return nil, canvas.ErrCanvasVideoInvalidSource
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, address.String(), nil)
 	if err != nil {

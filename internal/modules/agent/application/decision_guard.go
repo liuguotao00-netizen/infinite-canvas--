@@ -1,0 +1,174 @@
+package application
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"time"
+
+	"mfncanvas/internal/modules/agent/dto"
+	"mfncanvas/internal/modules/agent/repository"
+	"mfncanvas/internal/platform/kernel"
+)
+
+var errDecisionInvalidated = errors.New("decision authorization invalidated")
+
+// decisionCheck 在审批/自动授权决定事务内复核当前权限版本、账号归属、预算版本/有效期、
+// Run 租约或停驻等待指针与执行范围；失租、撤权、账号/预算变化一律使旧授权失效，不能继续建单。
+func (s *Service) decisionCheck(ctx context.Context, source string, c dto.ActionCard) func(tx *repository.Store, intent *dto.ActionIntent, approval *dto.Approval) error {
+	return func(tx *repository.Store, intent *dto.ActionIntent, approval *dto.Approval) error {
+		permission, err := tx.Permission(ctx, intent.UserID, intent.ProjectID, intent.ConversationID)
+		if err != nil {
+			return err
+		}
+		if permission.Mode == "read_only" || permission.Version != intent.PermissionVersion {
+			return errDecisionInvalidated
+		}
+		binding, hasBinding := dto.DecodeMediaAuthorizationBinding(intent.Command)
+		now := time.Now().UTC()
+		if intent.Stage == "media" && !hasBinding {
+			return errDecisionInvalidated
+		}
+		if intent.Runtime == "api" {
+			if err := tx.LockRunForEvents(ctx, intent.RunID); err != nil {
+				return err
+			}
+			run, found, err := tx.GetRun(ctx, intent.RunID)
+			if err != nil {
+				return err
+			}
+			if !found || run == nil || run.UserID != intent.UserID || run.ProjectID != intent.ProjectID || run.ConversationID != intent.ConversationID {
+				return errDecisionInvalidated
+			}
+			if run.Status == dto.RunStatusCancelled || run.Status == dto.RunStatusFailed {
+				return errDecisionInvalidated
+			}
+			if run.BudgetExpiresAt != nil {
+				if !now.Before(*run.BudgetExpiresAt) || run.BudgetPermissionVersion != permission.Version {
+					return errDecisionInvalidated
+				}
+			}
+			if hasBinding && binding.BudgetScopeKey != "" {
+				if binding.BudgetScopeKey != dto.APITurnBudgetScopeKey(run.ID) || binding.PermissionVersion != intent.PermissionVersion ||
+					(binding.TurnID != "" && run.AgentTurnID != "" && binding.TurnID != run.AgentTurnID) {
+					return errDecisionInvalidated
+				}
+				if binding.BudgetVersion > 0 && run.BudgetVersion > 0 && binding.BudgetVersion != run.BudgetVersion {
+					return errDecisionInvalidated
+				}
+			}
+			if source == mediaAuthorizationAuto {
+				if intent.Stage == "canvas" {
+					var canvasCmd frozenCanvas
+					if json.Unmarshal([]byte(intent.Command), &canvasCmd) != nil ||
+						canvasCmd.LeaseOwner == "" || canvasCmd.LeaseEpoch <= 0 ||
+						run.LeaseOwner != canvasCmd.LeaseOwner || run.LeaseEpoch != canvasCmd.LeaseEpoch ||
+						run.LeaseExpiresAt == nil || !now.Before(*run.LeaseExpiresAt) || !isActiveRunStatusText(run.Status) {
+						return errDecisionInvalidated
+					}
+				} else if !hasBinding || binding.LeaseOwner == "" || binding.LeaseEpoch <= 0 ||
+					run.LeaseOwner != binding.LeaseOwner || run.LeaseEpoch != binding.LeaseEpoch ||
+					run.LeaseExpiresAt == nil || !now.Before(*run.LeaseExpiresAt) || !isActiveRunStatusText(run.Status) {
+					return errDecisionInvalidated
+				}
+			} else {
+				waiting, found, waitErr := tx.GetWaitingCallByApproval(ctx, approval.ID)
+				if waitErr != nil {
+					return waitErr
+				}
+				if !found || waiting == nil || waiting.RunID != run.ID || waiting.FormID != approval.ID || waiting.FormVersion != intent.Version ||
+					run.WaitingCallID != waiting.ID || !now.Before(waiting.ExpiresAt) || waiting.Status != dto.WaitingCallStatusWaiting {
+					return errDecisionInvalidated
+				}
+				parked := run.Status == dto.RunStatusWaitingApproval || run.Status == dto.RunStatusWaitingInput
+				activeLeaseValid := run.LeaseOwner != "" && run.LeaseEpoch > 0 && run.LeaseExpiresAt != nil && now.Before(*run.LeaseExpiresAt)
+				if hasBinding {
+					activeLeaseValid = activeLeaseValid && binding.LeaseOwner != "" && binding.LeaseEpoch > 0 &&
+						run.LeaseOwner == binding.LeaseOwner && run.LeaseEpoch == binding.LeaseEpoch
+				}
+				if !parked && !activeLeaseValid {
+					return errDecisionInvalidated
+				}
+			}
+			return nil
+		}
+		if intent.Stage != "media" {
+			return nil
+		}
+		if !hasBinding || binding.BudgetScopeKey == "" {
+			return errDecisionInvalidated
+		}
+		budget, found, err := tx.GetTurnBudgetForUpdate(ctx, binding.BudgetScopeKey)
+		if err != nil {
+			return err
+		}
+		if !found || budget == nil || budget.UserID != intent.UserID || budget.ProjectID != intent.ProjectID || budget.ConversationID != intent.ConversationID ||
+			budget.Runtime != dto.TurnBudgetRuntimeExternal || budget.Version != binding.BudgetVersion ||
+			budget.PermissionVersion != intent.PermissionVersion || budget.ExecutionID != binding.ExecutionID ||
+			budget.RunID != binding.RunID || binding.RunID != intent.RunID ||
+			(binding.TurnID != "" && binding.TurnID != budget.AgentTurnID) ||
+			!now.Before(budget.ExpiresAt) ||
+			(budget.MaxCreditsMicrocredits != binding.MaxCreditsMicrocredits || budget.MaxGenerationTasks != binding.MaxGenerationTasks || budget.MaxVideoSeconds != binding.MaxVideoSeconds) {
+			return errDecisionInvalidated
+		}
+		return nil
+	}
+}
+
+func isActiveRunStatusText(status string) bool {
+	return status == dto.RunStatusQueued || status == dto.RunStatusRunning
+}
+
+// convergeRejectedPendingApproval 在授权前置复核因预算/权限/预算版本等确定拒绝时，
+// 把待审批卡片置为失效并收敛等待，避免留下无限等待卡；不创建任务或预扣费。
+func (s *Service) convergeRejectedPendingApproval(ctx context.Context, c dto.ActionCard, code, reason string, now time.Time) {
+	if c.Intent.Stage != "media" {
+		return
+	}
+	code = strings.TrimSpace(code)
+	if code == "" {
+		code = string(kernel.ReasonAgentBudgetExceeded)
+	}
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		reason = "授权已失效"
+	}
+	changed := false
+	err := s.store.Transaction(ctx, func(tx *repository.Store) error {
+		ok, invalidateErr := tx.InvalidatePendingApprovalTx(ctx, c.Approval.ID, c.Intent.ID, reason, now)
+		if invalidateErr != nil {
+			return invalidateErr
+		}
+		changed = ok
+		return nil
+	})
+	if err != nil || !changed {
+		return
+	}
+	if latest, loadErr := s.store.ActionCards(ctx, c.Intent.UserID, c.Intent.ProjectID, c.Intent.ConversationID, c.Approval.ID); loadErr == nil && len(latest) == 1 {
+		s.finishApprovalWaiting(ctx, &latest[0], "invalidated", false, "invalidated", map[string]any{
+			"decision": "invalidated", "code": code, "message": reason,
+		})
+	}
+}
+
+// invalidateFailedApprovedAction 在已批准授权执行前事务回滚后关闭未消费尝试与审批，
+// 防止 approved+ready 被恢复 worker 反复重放；未知提交（claimed/unconfirmed）不在此处理。
+func (s *Service) invalidateFailedApprovedAction(ctx context.Context, c dto.ActionCard, reason string) {
+	if c.Intent.Stage != "media" {
+		return
+	}
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		reason = "授权执行失败"
+	}
+	if err := s.store.InvalidateApprovedAction(ctx, c.Approval.ID, c.Intent.ID, reason, time.Now().UTC()); err != nil {
+		return
+	}
+	if latest, loadErr := s.store.ActionCards(ctx, c.Intent.UserID, c.Intent.ProjectID, c.Intent.ConversationID, c.Approval.ID); loadErr == nil && len(latest) == 1 {
+		s.finishApprovalWaiting(ctx, &latest[0], "invalidated", false, "invalidated", map[string]any{
+			"decision": "invalidated", "message": reason,
+		})
+	}
+}

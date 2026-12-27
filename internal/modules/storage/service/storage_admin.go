@@ -11,9 +11,7 @@ import (
 // AdminStorageObjectItem 管理端存储资源列表项。
 type AdminStorageObjectItem struct {
 	ID         string    `json:"id"`
-	ProviderID string    `json:"providerId"`
 	Provider   string    `json:"provider"`
-	Vendor     string    `json:"vendor"`
 	Endpoint   string    `json:"endpoint"`
 	Bucket     string    `json:"bucket"`
 	ObjectKey  string    `json:"objectKey"`
@@ -22,11 +20,9 @@ type AdminStorageObjectItem struct {
 	FileURL    string    `json:"fileUrl"`
 	MimeType   string    `json:"mimeType"`
 	Bytes      int64     `json:"bytes"`
-	Size       int64     `json:"size"`
 	Width      int       `json:"width"`
 	Height     int       `json:"height"`
 	DurationMs int64     `json:"durationMs"`
-	CreatedBy  string    `json:"createdBy"`
 	UserID     string    `json:"userId"`
 	UserName   string    `json:"userName"`
 	CreatedAt  time.Time `json:"createdAt"`

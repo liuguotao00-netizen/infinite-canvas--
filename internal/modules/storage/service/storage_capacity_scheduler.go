@@ -14,7 +14,8 @@ type StorageCapacityResult struct {
 	ProviderName string `json:"providerName"`
 }
 
-const DefaultStorageCapacityLimitBytes int64 = 9 * 1024 * 1024 * 1024
+// DefaultStorageCapacityLimitBytes 默认容量告警阈值：0 表示不限，仅在管理员配置正数时执行超限告警（不自动禁用）。
+const DefaultStorageCapacityLimitBytes int64 = 0
 
 type storageByteRange struct {
 	offset int64

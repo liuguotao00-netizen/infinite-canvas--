@@ -2,14 +2,13 @@ package storage
 
 import (
 	context "context"
-	json "encoding/json"
 	io "io"
 	storagedto "mfncanvas/internal/modules/storage/dto"
 	storagesvc "mfncanvas/internal/modules/storage/service"
-	audit "mfncanvas/internal/platform/audit"
 	kernel "mfncanvas/internal/platform/kernel"
 	storage "mfncanvas/internal/platform/storage"
 	assets "mfncanvas/internal/shared/assets"
+	userprincipal "mfncanvas/internal/shared/userprincipal"
 )
 
 // 按用例显式绑定依赖，处理请求时不再查找服务。
@@ -25,11 +24,12 @@ type Endpoints struct {
 }
 
 type ResourceUseCases struct {
-	GetReadyResource                  func(userID string, id string) (storagedto.Resource, error)
-	GetReadyResourceForAdmin          func(actorID string, id string) (storagedto.Resource, error)
+	GetReadyResource                  func(ctx context.Context, userID string, id string) (storagedto.Resource, error)
+	GetReadyResourceForAdmin          func(ctx context.Context, actorID string, id string) (storagedto.Resource, error)
 	ResolveResourceFileAccessWithName func(resource storagedto.Resource, download bool, proxy bool, variant string, downloadName string) (*assets.ResourceAccess, error)
-	GetPublicReadyResource            func(id string, expires string, signature string, variant string) (storagedto.Resource, error)
+	GetPublicReadyResource            func(ctx context.Context, id string, expires string, signature string, variant string) (storagedto.Resource, error)
 	OpenResourceFile                  func(ctx context.Context, resource storagedto.Resource, variant string, rangeHeader string) (storage.ObjectStream, error)
+	HeadResourceFile                  func(ctx context.Context, resource storagedto.Resource, variant string, rangeHeader string) (storage.ObjectStream, error)
 }
 
 type ResourceAccessUseCases struct {
@@ -47,20 +47,19 @@ type StorageUseCases struct {
 	TestAdminStorageProvider      func(ctx context.Context, index int, providerInput *storagedto.StorageProvider, host ...string) (storagesvc.StorageConnectionTestResult, error)
 	MeasureAdminStorageProvider   func(ctx context.Context, index int, providerInput *storagedto.StorageProvider) (storagesvc.StorageCapacityResult, error)
 	AdminStorageSettings          func() (storagedto.AdminPrivateStorageSettingView, error)
-	SaveAdminStorageSettings      func(actorID string, input storagedto.PrivateStorageSetting) (json.RawMessage, error)
+	SaveAdminStorageSettings      func(actorID string, input storagedto.PrivateStorageSetting) (storagedto.AdminPrivateStorageSettingView, error)
 }
 
 type StorageGrantsUseCases struct {
-	AdminUserStorage            func(actor AuthUser, userID string) (storagesvc.AdminUserStorageView, error)
-	AdminGrantUserStorage       func(actor AuthUser, userID string, request storagesvc.AdminStorageGrantRequest) (*storagedto.UserStorageGrant, error)
-	AdminRevokeUserStorageGrant func(actor AuthUser, grantID string, request storagesvc.RevokeStorageGrantRequest) (*storagedto.UserStorageGrant, error)
-	UserStorageGrants           func(actor AuthUser) ([]storagedto.UserStorageGrant, error)
-	ListAdminAuditEvents        func(query audit.ListQuery) (audit.AdminAuditEventList, error)
+	AdminUserStorage            func(actor userprincipal.Actor, userID string) (storagesvc.AdminUserStorageView, error)
+	AdminGrantUserStorage       func(actor userprincipal.Actor, userID string, request storagesvc.AdminStorageGrantRequest) (*storagedto.UserStorageGrant, error)
+	AdminRevokeUserStorageGrant func(actor userprincipal.Actor, grantID string, request storagesvc.RevokeStorageGrantRequest) (*storagedto.UserStorageGrant, error)
+	UserStorageGrants           func(actor userprincipal.Actor) ([]storagedto.UserStorageGrant, error)
 }
 
 type StorageOffloadUseCases struct {
-	AdminListOffloadJobs  func(actor AuthUser, query kernel.Query) (storagesvc.AdminOffloadJobList, error)
-	AdminCancelOffloadJob func(actor AuthUser, id string) (*storagedto.ResourceOffloadJob, error)
+	AdminListOffloadJobs  func(actor userprincipal.Actor, query kernel.Query) (storagesvc.AdminOffloadJobList, error)
+	AdminCancelOffloadJob func(actor userprincipal.Actor, id string) (*storagedto.ResourceOffloadJob, error)
 }
 
 type UploadSessionUseCases struct {

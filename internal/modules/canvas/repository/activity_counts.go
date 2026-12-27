@@ -16,7 +16,7 @@ func (store *Store) ActivityCounts(ids []string, from, to time.Time, loc *time.L
 	}
 	if err := db.Model(&canvasmodel.CanvasProject{}).
 		Select("owner_key AS user_id, updated_at").
-		Where("owner_key IN ? AND deleted_at = ''", ids).
+		Where("owner_key IN ?", ids).
 		Find(&canvasRows).Error; err != nil {
 		return nil, err
 	}

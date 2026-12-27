@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"mfncanvas/internal/testutil/testdb"
 	"testing"
 	"time"
 
@@ -15,14 +16,13 @@ import (
 	storagerepository "mfncanvas/internal/modules/storage/repository"
 	storagesvc "mfncanvas/internal/modules/storage/service"
 	"mfncanvas/internal/platform/config"
-	"mfncanvas/internal/platform/database"
 )
 
 func TestOpenCanvasVideoAnalysisURLEnforcesResourceOwnership(t *testing.T) {
 	previousDataDir := config.Cfg.DataDir
 	config.Cfg.DataDir = t.TempDir()
 	t.Cleanup(func() { config.Cfg.DataDir = previousDataDir })
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	owner := "video-owner-" + uuid.NewString()
 	other := "video-other-" + uuid.NewString()
 	resource := &storagedto.Resource{

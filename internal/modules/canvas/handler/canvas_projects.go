@@ -3,6 +3,7 @@ package canvas
 import (
 	"encoding/json"
 	"fmt"
+	canvasdto "mfncanvas/internal/modules/canvas/dto"
 	canvassvc "mfncanvas/internal/modules/canvas/service"
 	"mfncanvas/internal/platform/httpx"
 	"net/http"
@@ -55,7 +56,7 @@ func (endpoints Handler) CanvasProjectSyncStatus(w http.ResponseWriter, r *http.
 	httpx.OK(w, status)
 }
 
-// ChangeCanvasEditLease 获取/续期/释放字段级节点编辑租约（2 KiB 小请求体上限）。
+// ChangeCanvasEditLease 获取/续期/释放节点级编辑租约（2 KiB 小请求体上限）。
 func (endpoints Handler) ChangeCanvasEditLease(w http.ResponseWriter, r *http.Request, canvasID string) {
 	ownerKey, err := endpoints.CanvasProjectsUseCases.CanvasOwnerKey(r.Context())
 	if err != nil {
@@ -164,7 +165,7 @@ func (endpoints Handler) DeleteUserCanvasProjects(w http.ResponseWriter, r *http
 	httpx.OK(w, deletedResponse{Deleted: true})
 }
 
-func canvasProjectResponseETag(project CanvasProject) string {
+func canvasProjectResponseETag(project canvasdto.CanvasProject) string {
 	revision := project.Revision
 	if revision < 1 {
 		revision = 1

@@ -2,15 +2,15 @@ package storage
 
 import (
 	"errors"
-	storagedto "mfncanvas/internal/modules/storage/dto"
-	"mfncanvas/internal/platform/database"
+	storagemodel "mfncanvas/internal/modules/storage/model"
+	"mfncanvas/internal/testutil/testdb"
 	"testing"
 
 	"gorm.io/gorm"
 )
 
 func TestCapacityPurchaseRollbackAndReplay(t *testing.T) {
-	db := database.OpenTestDB(t)
+	db := testdb.OpenTestDB(t)
 	purchase := CapacityPurchase{UserID: "test-user", OrderID: "test-order", Reference: "payment:provider:order", Bytes: 1024, Days: 30}
 	abort := errors.New("模拟订单状态更新失败")
 	apply := func(tx *gorm.DB) error { return GrantPurchasedCapacity(tx, purchase) }
@@ -25,7 +25,7 @@ func TestCapacityPurchaseRollbackAndReplay(t *testing.T) {
 	}
 	check := func(count int) {
 		t.Helper()
-		var grants []storagedto.UserStorageGrant
+		var grants []storagemodel.UserStorageGrant
 		if err := db.Where("reference_key = ?", purchase.Reference).Find(&grants).Error; err != nil {
 			t.Fatal(err)
 		}

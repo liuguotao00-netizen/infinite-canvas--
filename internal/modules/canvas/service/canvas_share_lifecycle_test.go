@@ -3,6 +3,7 @@ package service
 import (
 	"encoding/json"
 	"errors"
+	"mfncanvas/internal/testutil/testdb"
 	"strings"
 	"testing"
 	"time"
@@ -11,7 +12,6 @@ import (
 
 	canvasmodel "mfncanvas/internal/modules/canvas/model"
 	canvasrepository "mfncanvas/internal/modules/canvas/repository"
-	"mfncanvas/internal/platform/database"
 )
 
 func createShareTestProject(t *testing.T, store *gorm.DB, owner, id string) canvasmodel.CanvasProject {
@@ -28,7 +28,12 @@ func createShareTestProject(t *testing.T, store *gorm.DB, owner, id string) canv
 				"storageKey":"resource:res-1",
 				"nested":{"apiKey":"nested-secret","ok":"keep"}
 			}},
-			{"id":"n2","type":"video","metadata":{"storageKey":"resource:res-2"}}
+			{"id":"n2","type":"video","metadata":{"storageKey":"resource:res-2"}},
+			{"id":"n3","type":"text","title":"文本","metadata":{
+				"content":"公开正文",
+				"textFormat":"markdown",
+				"richText":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"公开正文"}]}]}
+			}}
 		],
 		"connections":[],
 		"chatSessions":[{"secret":"should-not-leak"}],
@@ -37,7 +42,7 @@ func createShareTestProject(t *testing.T, store *gorm.DB, owner, id string) canv
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	project := canvasmodel.CanvasProject{
 		OwnerKey: owner, ID: id, ProjectData: projectData, Revision: 1,
-		CreatedAt: now, UpdatedAt: now, DeletedAt: "",
+		CreatedAt: now, UpdatedAt: now,
 	}
 	if err := store.Create(&project).Error; err != nil {
 		t.Fatal(err)
@@ -46,7 +51,7 @@ func createShareTestProject(t *testing.T, store *gorm.DB, owner, id string) canv
 }
 
 func TestCanvasShareLifecycleRotateExpireDeleteAndPublicProjection(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	const owner, projectID = "owner-share", "project-share"
 	project := createShareTestProject(t, store, owner, projectID)
 	// 公开投影白名单：剥离私有字段，只保留引用资源白名单。
@@ -66,6 +71,9 @@ func TestCanvasShareLifecycleRotateExpireDeleteAndPublicProjection(t *testing.T)
 	}
 	if !allowed["res-1"] || !allowed["res-2"] {
 		t.Fatalf("allowed resources=%v", allowed)
+	}
+	if !strings.Contains(serialized, `"richText"`) || !strings.Contains(serialized, "公开正文") || !strings.Contains(serialized, `"textFormat":"markdown"`) {
+		t.Fatalf("public projection should retain text richText/textFormat: %s", serialized)
 	}
 	// 分享令牌创建/轮换：旧令牌失效。
 	status, err := CreateCanvasShare(store, owner, projectID, CanvasShareRequest{ExpiresDays: 7})

@@ -3,6 +3,7 @@ package repository
 import (
 	"errors"
 	storagedto "mfncanvas/internal/modules/storage/dto"
+	storagemodel "mfncanvas/internal/modules/storage/model"
 	kernel "mfncanvas/internal/platform/kernel"
 	"strings"
 	"time"
@@ -13,7 +14,7 @@ import (
 // ListResourceOffloadJobs 按状态分页列出 Resource 补传任务。
 func (store *Store) ListResourceOffloadJobs(query kernel.Query) ([]storagedto.ResourceOffloadJob, int64, error) {
 	db := store.DB()
-	tx := db.Model(&storagedto.ResourceOffloadJob{})
+	tx := db.Model(&storagemodel.ResourceOffloadJob{})
 	if status := query.Status; status != "" {
 		tx = tx.Where("status = ?", status)
 	}
@@ -21,12 +22,13 @@ func (store *Store) ListResourceOffloadJobs(query kernel.Query) ([]storagedto.Re
 	if err := tx.Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
-	var items []storagedto.ResourceOffloadJob
-	if err := tx.Order("created_at desc").Offset((query.Page - 1) * query.PageSize).Limit(query.PageSize).Find(&items).Error; err != nil {
+	var rows []storagemodel.ResourceOffloadJob
+	if err := tx.Order("created_at desc").Offset((query.Page - 1) * query.PageSize).Limit(query.PageSize).Find(&rows).Error; err != nil {
 		return nil, 0, err
 	}
-	if items == nil {
-		items = []storagedto.ResourceOffloadJob{}
+	items := make([]storagedto.ResourceOffloadJob, len(rows))
+	for i := range rows {
+		items[i] = storagedto.ResourceOffloadJob(rows[i])
 	}
 	return items, total, nil
 }
@@ -39,7 +41,7 @@ func (store *Store) CancelResourceOffloadJob(id string) (*storagedto.ResourceOff
 		return nil, ErrOffloadJobNotFound
 	}
 	now := time.Now().UTC()
-	updated := db.Model(&storagedto.ResourceOffloadJob{}).Where("id = ? AND status = ?", id, storagedto.ResourceOffloadPending).Updates(map[string]any{
+	updated := db.Model(&storagemodel.ResourceOffloadJob{}).Where("id = ? AND status = ?", id, storagedto.ResourceOffloadPending).Updates(map[string]any{
 		"status":     storagedto.ResourceOffloadCancelled,
 		"updated_at": now,
 	})
@@ -47,7 +49,7 @@ func (store *Store) CancelResourceOffloadJob(id string) (*storagedto.ResourceOff
 		return nil, updated.Error
 	}
 	if updated.RowsAffected == 0 {
-		var existing storagedto.ResourceOffloadJob
+		var existing storagemodel.ResourceOffloadJob
 		if err := db.Where("id = ?", id).First(&existing).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return nil, ErrOffloadJobNotFound
@@ -56,9 +58,10 @@ func (store *Store) CancelResourceOffloadJob(id string) (*storagedto.ResourceOff
 		}
 		return nil, ErrOffloadJobNotPending
 	}
-	var job storagedto.ResourceOffloadJob
-	if err := db.Where("id = ?", id).First(&job).Error; err != nil {
+	var row storagemodel.ResourceOffloadJob
+	if err := db.Where("id = ?", id).First(&row).Error; err != nil {
 		return nil, err
 	}
+	job := storagedto.ResourceOffloadJob(row)
 	return &job, nil
 }

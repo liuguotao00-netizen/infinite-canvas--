@@ -3,20 +3,22 @@ package repository
 import (
 	"errors"
 	storagedto "mfncanvas/internal/modules/storage/dto"
+	storagemodel "mfncanvas/internal/modules/storage/model"
 	"strings"
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
-func (store *Store) CreateUploadReservation(item *storagedto.UploadReservation) error {
+func (store *Store) CreateUploadReservation(item *storagemodel.UploadReservation) error {
 	db := store.DB()
 	return db.Create(item).Error
 }
 
-func (store *Store) GetUploadReservation(id string) (*storagedto.UploadReservation, error) {
+func (store *Store) GetUploadReservation(id string) (*storagemodel.UploadReservation, error) {
 	db := store.DB()
-	var item storagedto.UploadReservation
+	var item storagemodel.UploadReservation
 	if err := db.Where("id = ?", id).First(&item).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, errors.New("上传会话不存在")
@@ -26,15 +28,63 @@ func (store *Store) GetUploadReservation(id string) (*storagedto.UploadReservati
 	return &item, nil
 }
 
+// SetUploadReservationCloudMultipart 记录云端无状态分片上传的存储位置、对象键、云端 UploadID 与初始元信息。
+func (store *Store) SetUploadReservationCloudMultipart(id, userID, locationID, objectKey, multipartUploadID, partsJSON string) error {
+	res := store.DB().Model(&storagemodel.UploadReservation{}).
+		Where("id = ? AND user_id = ? AND status = ? AND consumed_at = ''", id, userID, storagedto.UploadReservationStatusActive).
+		Updates(map[string]any{
+			"storage_location_id": strings.TrimSpace(locationID),
+			"object_key":          strings.TrimSpace(objectKey),
+			"multipart_upload_id": strings.TrimSpace(multipartUploadID),
+			"parts_json":          partsJSON,
+		})
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return errors.New("上传会话不存在或已失效")
+	}
+	return nil
+}
+
+// UpdateUploadReservationPartsTx 在单事务 FOR UPDATE 行锁内原子更新云端分片列表（parts_json），
+// 保证多实例并发上传不同分片时不会发生覆盖丢片。
+func (store *Store) UpdateUploadReservationPartsTx(id, userID string, mutate func(current *storagemodel.UploadReservation) (string, error)) error {
+	return store.DB().Transaction(func(tx *gorm.DB) error {
+		var row storagemodel.UploadReservation
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("id = ?", id).
+			First(&row).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return errors.New("上传会话不存在")
+			}
+			return err
+		}
+		if row.UserID != userID {
+			return errors.New("无权访问该上传会话")
+		}
+		if row.Status != storagedto.UploadReservationStatusActive || row.ConsumedAt != "" {
+			return errors.New("上传会话已完成或已失效")
+		}
+		nextJSON, err := mutate(&row)
+		if err != nil {
+			return err
+		}
+		return tx.Model(&storagemodel.UploadReservation{}).
+			Where("id = ?", row.ID).
+			Update("parts_json", nextJSON).Error
+	})
+}
+
 func (store *Store) DeleteUploadReservation(id string) error {
 	db := store.DB()
-	return db.Where("id = ?", id).Delete(&storagedto.UploadReservation{}).Error
+	return db.Where("id = ?", id).Delete(&storagemodel.UploadReservation{}).Error
 }
 
 // ReleaseUploadReservation 释放未消费的临时上传预留（普通上传/生成失败时调用）。
 func (store *Store) ReleaseUploadReservation(id string) error {
 	db := store.DB()
-	return db.Where("id = ? AND consumed_at = ''", id).Delete(&storagedto.UploadReservation{}).Error
+	return db.Where("id = ? AND consumed_at = ''", id).Delete(&storagemodel.UploadReservation{}).Error
 }
 
 // ConsumeUploadReservationWithResourceTx 以 CAS 标记上传预留已消费并按实际字节结算预留：
@@ -44,7 +94,7 @@ func (store *Store) ConsumeUploadReservationWithResourceTx(tx *gorm.DB, id, reso
 	if db == nil {
 		db = store.DB()
 	}
-	result := db.Model(&storagedto.UploadReservation{}).
+	result := db.Model(&storagemodel.UploadReservation{}).
 		Where("id = ? AND status = ? AND consumed_at = ''", id, storagedto.UploadReservationStatusActive).
 		Updates(map[string]any{
 			"status":         storagedto.UploadReservationStatusConsumed,
@@ -58,27 +108,46 @@ func (store *Store) ConsumeUploadReservationWithResourceTx(tx *gorm.DB, id, reso
 	return result.RowsAffected > 0, nil
 }
 
-func (store *Store) ConsumeUploadReservationWithResource(id, resourceID string, at time.Time) (bool, error) {
-	return store.ConsumeUploadReservationWithResourceTx(nil, id, resourceID, 0, at)
-}
+const uploadReservationDeleteBatchSize = 1000
 
-// DeleteExpiredUploadReservations 删除已消费或已过期的上传预留，返回被清理的 uploadID，
-// 供清理 worker 同步删除对应分片目录。
-func (store *Store) DeleteExpiredUploadReservations(now time.Time) ([]string, error) {
+// ListExpiredUploadReservations 按批（上限 1000）查询已消费或已过期的上传预留完整行，
+// 供清理 worker 先中止云端未完成 Multipart 上传后再删除记录。
+func (store *Store) ListExpiredUploadReservations(now time.Time) ([]storagemodel.UploadReservation, error) {
 	db := store.DB()
 	cutoff := now.UTC().Format(time.RFC3339)
-	var rows []storagedto.UploadReservation
-	if err := db.Where("status = ? OR consumed_at <> '' OR expires_at <= ?", storagedto.UploadReservationStatusConsumed, cutoff).Limit(1000).Find(&rows).Error; err != nil {
+	var rows []storagemodel.UploadReservation
+	if err := db.Where("status = ? OR consumed_at <> '' OR expires_at <= ?", storagedto.UploadReservationStatusConsumed, cutoff).
+		Order("expires_at ASC, id ASC").
+		Limit(uploadReservationDeleteBatchSize).
+		Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
+// DeleteUploadReservationsByIDs 精准删除指定 ID 集合的上传预留行。
+func (store *Store) DeleteUploadReservationsByIDs(ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	return store.DB().Where("id IN ?", ids).Delete(&storagemodel.UploadReservation{}).Error
+}
+
+// DeleteExpiredUploadReservations 按批（上限 1000）删除已消费或已过期的上传预留，
+// 严格仅删除本批查询出的 id 集合，避免第 1001+ 条数据库记录被提前删光导致分片目录泄漏。
+func (store *Store) DeleteExpiredUploadReservations(now time.Time) ([]string, error) {
+	rows, err := store.ListExpiredUploadReservations(now)
+	if err != nil {
 		return nil, err
 	}
 	if len(rows) == 0 {
 		return nil, nil
 	}
-	ids := make([]string, 0, len(rows))
-	for _, row := range rows {
-		ids = append(ids, row.ID)
+	ids := make([]string, len(rows))
+	for i, row := range rows {
+		ids[i] = row.ID
 	}
-	if err := db.Where("status = ? OR consumed_at <> '' OR expires_at <= ?", storagedto.UploadReservationStatusConsumed, cutoff).Delete(&storagedto.UploadReservation{}).Error; err != nil {
+	if err := store.DeleteUploadReservationsByIDs(ids); err != nil {
 		return nil, err
 	}
 	return ids, nil
@@ -87,7 +156,7 @@ func (store *Store) DeleteExpiredUploadReservations(now time.Time) ([]string, er
 func (store *Store) ListActiveUploadReservationIDs(now time.Time) (map[string]struct{}, error) {
 	db := store.DB()
 	var ids []string
-	if err := db.Model(&storagedto.UploadReservation{}).
+	if err := db.Model(&storagemodel.UploadReservation{}).
 		Where("status = ? AND consumed_at = '' AND expires_at > ?", storagedto.UploadReservationStatusActive, now.UTC().Format(time.RFC3339)).
 		Pluck("id", &ids).Error; err != nil {
 		return nil, err
@@ -97,14 +166,4 @@ func (store *Store) ListActiveUploadReservationIDs(now time.Time) (map[string]st
 		result[id] = struct{}{}
 	}
 	return result, nil
-}
-
-func (store *Store) CountActiveUploadReservations(userID string, now time.Time) (int64, error) {
-	db := store.DB()
-	var err error
-	var count int64
-	err = db.Model(&storagedto.UploadReservation{}).
-		Where("user_id = ? AND status = ? AND consumed_at = '' AND expires_at > ?", userID, storagedto.UploadReservationStatusActive, now.UTC().Format(time.RFC3339)).
-		Count(&count).Error
-	return count, err
 }

@@ -8,6 +8,7 @@ import (
 
 	storagerepository "mfncanvas/internal/modules/storage/repository"
 
+	"mfncanvas/internal/platform/config"
 	"mfncanvas/internal/platform/storage"
 	"strings"
 	"time"
@@ -19,7 +20,7 @@ const ResourceOffloadLocalRetention = 15 * time.Minute
 
 func CleanupResourceOffloadLocals(store *gorm.DB) {
 	now := time.Now().UTC()
-	jobs, err := storagerepository.NewStore(store).ListDoneResourceOffloadJobsForCleanup(now, 20)
+	jobs, err := storagerepository.NewStore(store).ListDoneResourceOffloadJobsForCleanup(now, config.InstanceID(), 20)
 	if err != nil {
 		slog.Warn(fmt.Sprintf("resource offload cleanup: %v", err))
 		return

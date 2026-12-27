@@ -1,11 +1,14 @@
 package repository
 
 import (
+	"errors"
 	storagedto "mfncanvas/internal/modules/storage/dto"
+	storagemodel "mfncanvas/internal/modules/storage/model"
 	"strings"
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 const localPlaybackEndpointSentinel = "__local_playback__"
@@ -18,7 +21,7 @@ func (store *Store) ResourceStorageReferenceCount(resource storagedto.Resource, 
 	db := store.DB()
 	var err error
 	provider := normalizeResourceProvider(resource.Provider)
-	tx := db.Model(&storagedto.Resource{}).Where(
+	tx := db.Model(&storagemodel.Resource{}).Where(
 		resourceProviderSQL+" = ? AND COALESCE(endpoint, '') = ? AND COALESCE(bucket, '') = ? AND COALESCE(object_key, '') = ? AND status <> ?",
 		provider, strings.TrimSpace(resource.Endpoint), strings.TrimSpace(resource.Bucket), strings.TrimSpace(resource.ObjectKey), storagedto.ResourceStatusDeleted,
 	)
@@ -40,57 +43,85 @@ func normalizeResourceProvider(provider string) string {
 
 // SoftDeleteResourcesWithJobs 同事务把资源标记为 status=deleted（软删）并写入物理删除 outbox。
 // 资源行保留用于审计/幂等追踪，物理字节由带租约的 resource_deletion_jobs worker 异步清理。
-func (store *Store) SoftDeleteResourcesWithJobs(resources []storagedto.Resource, jobs []storagedto.ResourceDeletionJob) error {
+func (store *Store) SoftDeleteResourcesWithJobs(resources []storagedto.Resource, jobs []storagemodel.ResourceDeletionJob) error {
+	return store.DB().Transaction(func(tx *gorm.DB) error {
+		return store.SoftDeleteResourcesWithJobsTx(tx, resources, jobs)
+	})
+}
+
+// SoftDeleteResourcesWithJobsTx 在调用方事务内软删资源并登记删除 outbox。
+func (store *Store) SoftDeleteResourcesWithJobsTx(tx *gorm.DB, resources []storagedto.Resource, jobs []storagemodel.ResourceDeletionJob) error {
 	if len(resources) == 0 {
 		return nil
 	}
-	db := store.DB()
 	ids := make([]string, 0, len(resources))
 	for _, resource := range resources {
 		ids = append(ids, resource.ID)
 	}
-	return db.Transaction(func(tx *gorm.DB) error {
-		if len(jobs) > 0 {
-			if err := tx.Create(&jobs).Error; err != nil {
-				return err
-			}
-		}
-		// 顺带取消仍挂着的补传任务，避免 worker 再碰已删行。
-		if err := tx.Model(&storagedto.ResourceOffloadJob{}).
-			Where("resource_id IN ? AND status IN ?", ids, []storagedto.ResourceOffloadStatus{
-				storagedto.ResourceOffloadPending, storagedto.ResourceOffloadProcessing, storagedto.ResourceOffloadFailed,
-			}).
-			Updates(map[string]any{
-				"status":     storagedto.ResourceOffloadCancelled,
-				"updated_at": time.Now().UTC(),
-			}).Error; err != nil {
+	if len(jobs) > 0 {
+		if err := tx.Create(&jobs).Error; err != nil {
 			return err
 		}
-		result := tx.Model(&storagedto.Resource{}).
-			Where("id IN ? AND status <> ?", ids, storagedto.ResourceStatusDeleted).
-			Updates(map[string]any{
-				"status":     storagedto.ResourceStatusDeleted,
-				"updated_at": time.Now().UTC(),
-			})
-		if result.Error != nil {
-			return result.Error
-		}
-		if result.RowsAffected == 0 {
-			return gorm.ErrRecordNotFound
-		}
-		return nil
-	})
+	}
+	// 顺带取消仍挂着的补传任务，避免 worker 再碰已删行。
+	if err := tx.Model(&storagemodel.ResourceOffloadJob{}).
+		Where("resource_id IN ? AND status IN ?", ids, []storagedto.ResourceOffloadStatus{
+			storagedto.ResourceOffloadPending, storagedto.ResourceOffloadProcessing, storagedto.ResourceOffloadFailed,
+		}).
+		Updates(map[string]any{
+			"status":     storagedto.ResourceOffloadCancelled,
+			"updated_at": time.Now().UTC(),
+		}).Error; err != nil {
+		return err
+	}
+	result := tx.Model(&storagemodel.Resource{}).
+		Where("id IN ? AND status <> ?", ids, storagedto.ResourceStatusDeleted).
+		Updates(map[string]any{
+			"status":     storagedto.ResourceStatusDeleted,
+			"updated_at": time.Now().UTC(),
+		})
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return gorm.ErrRecordNotFound
+	}
+	return nil
 }
 
-// ClaimNextResourceDeletionJob 领取一条到期的物理删除任务。
-func (store *Store) ClaimNextResourceDeletionJob(owner string, leaseDuration time.Duration) (*storagedto.ResourceDeletionJob, error) {
+// ResourceStorageIdentityReferenced 判断某个云端对象身份（provider/endpoint/bucket/objectKey）是否仍被未删除资源引用。
+func (store *Store) ResourceStorageIdentityReferenced(provider, endpoint, bucket, objectKey string) (bool, error) {
+	objectKey = strings.TrimSpace(objectKey)
+	if objectKey == "" {
+		return false, nil
+	}
+	var count int64
+	err := store.DB().Model(&storagemodel.Resource{}).Where(
+		resourceProviderSQL+" = ? AND COALESCE(endpoint, '') = ? AND COALESCE(bucket, '') = ? AND COALESCE(object_key, '') = ? AND status <> ?",
+		normalizeResourceProvider(provider), strings.TrimSpace(endpoint), strings.TrimSpace(bucket), objectKey, storagedto.ResourceStatusDeleted,
+	).Count(&count).Error
+	return count > 0, err
+}
+
+// CreateResourceDeletionJob 登记一条独立的物理对象删除任务（如补传 CAS 冲突产生的未采用云端对象）。
+func (store *Store) CreateResourceDeletionJob(job *storagemodel.ResourceDeletionJob) error {
+	if job == nil || strings.TrimSpace(job.ObjectKey) == "" {
+		return errors.New("删除任务无效")
+	}
+	return store.DB().Create(job).Error
+}
+
+// ClaimNextResourceDeletionJob 使用 PostgreSQL FOR UPDATE SKIP LOCKED 领取一条到期的物理删除任务，
+// 确保多实例并发排空 deletion outbox 时互不抢锁、互不重复认领。
+func (store *Store) ClaimNextResourceDeletionJob(owner string, leaseDuration time.Duration) (*storagemodel.ResourceDeletionJob, error) {
 	db := store.DB()
 	var err error
 	now := time.Now().UTC()
-	var job storagedto.ResourceDeletionJob
+	var job storagemodel.ResourceDeletionJob
 	err = db.Transaction(func(tx *gorm.DB) error {
 		available := "(status = ? OR (status = ? AND (lease_expires_at IS NULL OR lease_expires_at <= ?))) AND next_attempt_at <= ?"
-		result := tx.Where(available, storagedto.ResourceDeletionStatusPending, storagedto.ResourceDeletionStatusProcessing, now, now).
+		result := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).
+			Where(available, storagedto.ResourceDeletionStatusPending, storagedto.ResourceDeletionStatusProcessing, now, now).
 			Order("next_attempt_at asc, created_at asc").
 			Limit(1).
 			Find(&job)
@@ -98,11 +129,11 @@ func (store *Store) ClaimNextResourceDeletionJob(owner string, leaseDuration tim
 			return result.Error
 		}
 		if result.RowsAffected == 0 {
-			job = storagedto.ResourceDeletionJob{}
+			job = storagemodel.ResourceDeletionJob{}
 			return nil
 		}
-		updated := tx.Model(&storagedto.ResourceDeletionJob{}).
-			Where("id = ? AND "+available, job.ID, storagedto.ResourceDeletionStatusPending, storagedto.ResourceDeletionStatusProcessing, now, now).
+		updated := tx.Model(&storagemodel.ResourceDeletionJob{}).
+			Where("id = ?", job.ID).
 			Updates(map[string]any{
 				"status":           storagedto.ResourceDeletionStatusProcessing,
 				"attempts":         gorm.Expr("attempts + ?", 1),
@@ -114,7 +145,7 @@ func (store *Store) ClaimNextResourceDeletionJob(owner string, leaseDuration tim
 			return updated.Error
 		}
 		if updated.RowsAffected == 0 {
-			job = storagedto.ResourceDeletionJob{}
+			job = storagemodel.ResourceDeletionJob{}
 			return nil
 		}
 		return tx.First(&job, "id = ?", job.ID).Error
@@ -128,13 +159,13 @@ func (store *Store) ClaimNextResourceDeletionJob(owner string, leaseDuration tim
 // CompleteResourceDeletionJob 物理对象清理成功后删除任务行。
 func (store *Store) CompleteResourceDeletionJob(id, owner string) error {
 	db := store.DB()
-	return db.Where("id = ? AND lease_owner = ?", id, owner).Delete(&storagedto.ResourceDeletionJob{}).Error
+	return db.Where("id = ? AND lease_owner = ?", id, owner).Delete(&storagemodel.ResourceDeletionJob{}).Error
 }
 
 // RetryResourceDeletionJob 失败后回到 pending 并延期。
 func (store *Store) RetryResourceDeletionJob(id, owner, lastError string, nextAttemptAt time.Time) error {
 	db := store.DB()
-	return db.Model(&storagedto.ResourceDeletionJob{}).
+	return db.Model(&storagemodel.ResourceDeletionJob{}).
 		Where("id = ? AND lease_owner = ?", id, owner).
 		Updates(map[string]any{
 			"status":           storagedto.ResourceDeletionStatusPending,

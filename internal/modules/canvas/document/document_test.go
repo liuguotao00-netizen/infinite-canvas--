@@ -2,6 +2,7 @@ package document
 
 import (
 	"encoding/json"
+	"errors"
 	"testing"
 
 	"mfncanvas/internal/platform/kernel"
@@ -127,5 +128,285 @@ func TestApplyOperationsMergesOnlyAdvancingTaskTimestamp(t *testing.T) {
 	metadata := nodes[0]["metadata"].(map[string]any)
 	if metadata["taskUpdatedAt"] != "2026-01-02T00:00:00Z" {
 		t.Fatalf("stale timestamp must not roll back, got %#v", metadata["taskUpdatedAt"])
+	}
+}
+
+// TestApplyOperationsRejectsLockedNodeWritesUntilExplicitUnlock 锁定节点拒绝普通修改与删除，
+// 只允许仅修改 metadata.locked 的解锁操作，且服务端不信任客户端“解锁”声明。
+func TestApplyOperationsRejectsLockedNodeWritesUntilExplicitUnlock(t *testing.T) {
+	payload := map[string]json.RawMessage{
+		"nodes":       json.RawMessage(`[{"id":"n1","type":"image","metadata":{"locked":true,"content":"old","prompt":"p"}}]`),
+		"connections": json.RawMessage(`[]`),
+	}
+	err := ApplyOperations(payload, []Operation{{
+		Type: "patch_node", ID: "n1",
+		Patch:  map[string]json.RawMessage{"metadata.content": json.RawMessage(`"new"`)},
+		Before: map[string]json.RawMessage{"metadata.content": json.RawMessage(`"old"`)},
+	}})
+	var appErr *kernel.AppError
+	if !errors.As(err, &appErr) || appErr.Reason != kernel.ReasonCanvasFieldConflict {
+		t.Fatalf("expected locked field conflict, got %v", err)
+	}
+	err = ApplyOperations(payload, []Operation{{
+		Type: "patch_node", ID: "n1",
+		Patch: map[string]json.RawMessage{
+			"metadata.locked":  json.RawMessage(`false`),
+			"metadata.content": json.RawMessage(`"new"`),
+		},
+		Before: map[string]json.RawMessage{
+			"metadata.locked":  json.RawMessage(`true`),
+			"metadata.content": json.RawMessage(`"old"`),
+		},
+	}})
+	if !errors.As(err, &appErr) || appErr.Reason != kernel.ReasonCanvasFieldConflict {
+		t.Fatalf("mixed unlock+edit must be rejected, got %v", err)
+	}
+	if err := ApplyOperations(payload, []Operation{{
+		Type:     "remove_node",
+		ID:       "n1",
+		Expected: json.RawMessage(`{"id":"n1","type":"image","metadata":{"locked":true,"content":"old","prompt":"p"}}`),
+	}}); !errors.As(err, &appErr) || appErr.Reason != kernel.ReasonCanvasFieldConflict {
+		t.Fatalf("locked delete must be rejected, got %v", err)
+	}
+	if err := ApplyOperations(payload, []Operation{{
+		Type: "patch_node", ID: "n1",
+		Patch:  map[string]json.RawMessage{"metadata.locked": json.RawMessage(`false`)},
+		Before: map[string]json.RawMessage{"metadata.locked": json.RawMessage(`true`)},
+	}}); err != nil {
+		t.Fatalf("explicit unlock should succeed: %v", err)
+	}
+	if err := ApplyOperations(payload, []Operation{{
+		Type: "patch_node", ID: "n1",
+		Patch:  map[string]json.RawMessage{"metadata.content": json.RawMessage(`"new"`)},
+		Before: map[string]json.RawMessage{"metadata.content": json.RawMessage(`"old"`)},
+	}}); err != nil {
+		t.Fatalf("edit after unlock should succeed: %v", err)
+	}
+}
+
+// TestApplyOperationsRejectsDeletingReferencedSource 删除被其他节点作为帧/蒙版/参考引用的节点
+// 返回字段冲突，避免留下悬空引用。
+func TestApplyOperationsRejectsDeletingReferencedSource(t *testing.T) {
+	source := map[string]any{"id": "src", "type": "image", "metadata": map[string]any{"content": "a"}}
+	consumer := map[string]any{"id": "dst", "type": "video", "metadata": map[string]any{"firstFrameNodeId": "src", "references": []any{"src"}}}
+	snapshot, _ := json.Marshal([]map[string]any{source, consumer})
+	payload := map[string]json.RawMessage{"nodes": snapshot, "connections": json.RawMessage(`[]`)}
+	expected, _ := json.Marshal(source)
+	err := ApplyOperations(payload, []Operation{{Type: "remove_node", ID: "src", Expected: expected}})
+	var appErr *kernel.AppError
+	if !errors.As(err, &appErr) || appErr.Reason != kernel.ReasonCanvasFieldConflict {
+		t.Fatalf("expected dangling reference conflict, got %v", err)
+	}
+	// 先移除消费者引用后可正常删除。
+	if err := ApplyOperations(payload, []Operation{{
+		Type: "patch_node", ID: "dst",
+		Patch: map[string]json.RawMessage{
+			"metadata.firstFrameNodeId": json.RawMessage(`null`),
+			"metadata.references":       json.RawMessage(`[]`),
+		},
+		Before: map[string]json.RawMessage{
+			"metadata.firstFrameNodeId": json.RawMessage(`"src"`),
+			"metadata.references":       json.RawMessage(`["src"]`),
+		},
+	}}); err != nil {
+		t.Fatalf("remove reference: %v", err)
+	}
+	if err := ApplyOperations(payload, []Operation{{Type: "remove_node", ID: "src", Expected: expected}}); err != nil {
+		t.Fatalf("delete after clearing reference: %v", err)
+	}
+}
+
+// TestApplyOperationsStrictlyValidatesLockValues 锁定值必须是布尔；锁定节点只允许仅将 locked 置为 false 的解锁补丁，
+// 损坏的非布尔锁值按锁定处理，避免绕过。
+func TestApplyOperationsStrictlyValidatesLockValues(t *testing.T) {
+	lockedPayload := func() map[string]json.RawMessage {
+		return map[string]json.RawMessage{
+			"nodes":       json.RawMessage(`[{"id":"n1","type":"image","metadata":{"locked":true,"content":"old"}}]`),
+			"connections": json.RawMessage(`[]`),
+		}
+	}
+	var appErr *kernel.AppError
+	for name, patch := range map[string]map[string]json.RawMessage{
+		"relock true": {"metadata.locked": json.RawMessage(`true`)},
+		"string":      {"metadata.locked": json.RawMessage(`"false"`)},
+		"null":        {"metadata.locked": json.RawMessage(`null`)},
+		"number":      {"metadata.locked": json.RawMessage(`0`)},
+	} {
+		err := ApplyOperations(lockedPayload(), []Operation{{
+			Type: "patch_node", ID: "n1", Patch: patch,
+			Before: map[string]json.RawMessage{"metadata.locked": json.RawMessage(`true`)},
+		}})
+		if !errors.As(err, &appErr) || appErr.Status != 409 {
+			t.Fatalf("%s: expected locked conflict, got %v", name, err)
+		}
+	}
+	unlocked := lockedPayload()
+	unlocked["nodes"] = json.RawMessage(`[{"id":"n1","type":"image","metadata":{"locked":false,"content":"old"}}]`)
+	for _, raw := range []string{`"true"`, `"yes"`, `null`, `1`, `{}`} {
+		err := ApplyOperations(unlocked, []Operation{{
+			Type: "patch_node", ID: "n1",
+			Patch:  map[string]json.RawMessage{"metadata.locked": json.RawMessage(raw)},
+			Before: map[string]json.RawMessage{"metadata.locked": json.RawMessage(`false`)},
+		}})
+		if !errors.As(err, &appErr) || appErr.Status != 400 {
+			t.Fatalf("invalid lock value %s should be rejected with 400, got %v", raw, err)
+		}
+	}
+	corrupt := map[string]json.RawMessage{
+		"nodes":       json.RawMessage(`[{"id":"n1","type":"image","metadata":{"locked":"true","content":"old"}}]`),
+		"connections": json.RawMessage(`[]`),
+	}
+	err := ApplyOperations(corrupt, []Operation{{
+		Type: "patch_node", ID: "n1",
+		Patch:  map[string]json.RawMessage{"metadata.content": json.RawMessage(`"new"`)},
+		Before: map[string]json.RawMessage{"metadata.content": json.RawMessage(`"old"`)},
+	}})
+	if !errors.As(err, &appErr) || appErr.Status != 409 {
+		t.Fatalf("non-bool lock value must fail closed, got %v", err)
+	}
+	badCreate := map[string]json.RawMessage{"nodes": json.RawMessage(`[]`), "connections": json.RawMessage(`[]`)}
+	if err := ApplyOperations(badCreate, []Operation{{
+		Type: "create_node", Node: json.RawMessage(`{"id":"n2","metadata":{"locked":"false"}}`),
+	}}); !errors.As(err, &appErr) || appErr.Status != 400 {
+		t.Fatalf("create_node invalid lock should be rejected, got %v", err)
+	}
+}
+
+// TestApplyOperationsBatchDeleteIsOrderIndependent 共同删除引用者与被引用者按整批最终依赖判断，
+// 输入顺序不影响结果；单删被引用节点仍拒绝。
+func TestApplyOperationsBatchDeleteIsOrderIndependent(t *testing.T) {
+	build := func() map[string]json.RawMessage {
+		return map[string]json.RawMessage{
+			"nodes":       json.RawMessage(`[{"id":"src","type":"image","metadata":{"content":"a"}},{"id":"consumer","type":"video","metadata":{"firstFrameNodeId":"src","references":["src"]}}]`),
+			"connections": json.RawMessage(`[{"id":"edge","fromNodeId":"src","toNodeId":"consumer"}]`),
+		}
+	}
+	removeSrc := Operation{Type: "remove_node", ID: "src", Expected: json.RawMessage(`{"id":"src","type":"image","metadata":{"content":"a"}}`)}
+	removeConsumer := Operation{Type: "remove_node", ID: "consumer", Expected: json.RawMessage(`{"id":"consumer","type":"video","metadata":{"firstFrameNodeId":"src","references":["src"]}}`)}
+	for order, ops := range map[string][]Operation{
+		"source-first":   {removeSrc, removeConsumer},
+		"consumer-first": {removeConsumer, removeSrc},
+	} {
+		payload := build()
+		if err := ApplyOperations(payload, ops); err != nil {
+			t.Fatalf("%s: batch delete should succeed: %v", order, err)
+		}
+		if string(payload["nodes"]) != "[]" || string(payload["connections"]) != "[]" {
+			t.Fatalf("%s: unexpected remaining payload nodes=%s connections=%s", order, payload["nodes"], payload["connections"])
+		}
+	}
+	single := build()
+	err := ApplyOperations(single, []Operation{removeSrc})
+	var appErr *kernel.AppError
+	if !errors.As(err, &appErr) || appErr.Reason != kernel.ReasonCanvasFieldConflict {
+		t.Fatalf("single delete referenced node must be rejected, got %v", err)
+	}
+}
+
+// TestApplyOperationsBatchSecurityBoundaries 验证批操作的三类安全边界：
+// 1) 同批次 [patch_node(unlock), patch_node(edit)] 与 [patch_node(unlock), remove_node] 均被拒绝；
+// 2) 同批次 [remove_node(src), create_node/patch_node(ref->src)] 拒绝留下悬空引用；
+// 3) 整块替换 Patch["metadata"] 注入非法非布尔 locked 值返回 400。
+func TestApplyOperationsBatchSecurityBoundaries(t *testing.T) {
+	var appErr *kernel.AppError
+
+	// 1a. 同批次解锁后编辑必须拒绝。
+	unlockThenEdit := map[string]json.RawMessage{
+		"nodes":       json.RawMessage(`[{"id":"n1","type":"image","metadata":{"locked":true,"content":"old"}}]`),
+		"connections": json.RawMessage(`[]`),
+	}
+	err := ApplyOperations(unlockThenEdit, []Operation{
+		{
+			Type: "patch_node", ID: "n1",
+			Patch:  map[string]json.RawMessage{"metadata.locked": json.RawMessage(`false`)},
+			Before: map[string]json.RawMessage{"metadata.locked": json.RawMessage(`true`)},
+		},
+		{
+			Type: "patch_node", ID: "n1",
+			Patch:  map[string]json.RawMessage{"metadata.content": json.RawMessage(`"hacked"`)},
+			Before: map[string]json.RawMessage{"metadata.content": json.RawMessage(`"old"`)},
+		},
+	})
+	if !errors.As(err, &appErr) || appErr.Status != 409 || appErr.Reason != kernel.ReasonCanvasFieldConflict {
+		t.Fatalf("same-batch unlock+edit must be rejected with 409, got %v", err)
+	}
+
+	// 1b. 同批次解锁后删除必须拒绝。
+	unlockThenRemove := map[string]json.RawMessage{
+		"nodes":       json.RawMessage(`[{"id":"n1","type":"image","metadata":{"locked":true,"content":"old"}}]`),
+		"connections": json.RawMessage(`[]`),
+	}
+	err = ApplyOperations(unlockThenRemove, []Operation{
+		{
+			Type: "patch_node", ID: "n1",
+			Patch:  map[string]json.RawMessage{"metadata.locked": json.RawMessage(`false`)},
+			Before: map[string]json.RawMessage{"metadata.locked": json.RawMessage(`true`)},
+		},
+		{
+			Type: "remove_node", ID: "n1",
+			Expected: json.RawMessage(`{"id":"n1","type":"image","metadata":{"locked":false,"content":"old"}}`),
+		},
+	})
+	if !errors.As(err, &appErr) || appErr.Status != 409 || appErr.Reason != kernel.ReasonCanvasFieldConflict {
+		t.Fatalf("same-batch unlock+remove must be rejected with 409, got %v", err)
+	}
+
+	// 2a. [remove_node(src), create_node(ref->src)] 拒绝引入对已删节点的悬空引用。
+	removeThenCreateRef := map[string]json.RawMessage{
+		"nodes":       json.RawMessage(`[{"id":"src","type":"image","metadata":{"content":"a"}}]`),
+		"connections": json.RawMessage(`[]`),
+	}
+	err = ApplyOperations(removeThenCreateRef, []Operation{
+		{
+			Type: "remove_node", ID: "src",
+			Expected: json.RawMessage(`{"id":"src","type":"image","metadata":{"content":"a"}}`),
+		},
+		{
+			Type: "create_node",
+			Node: json.RawMessage(`{"id":"dst","type":"video","metadata":{"firstFrameNodeId":"src"}}`),
+		},
+	})
+	if !errors.As(err, &appErr) || appErr.Status != 409 || appErr.Reason != kernel.ReasonCanvasFieldConflict {
+		t.Fatalf("remove_node followed by create_node referencing deleted node must be rejected with 409, got %v", err)
+	}
+
+	// 2b. [remove_node(src), patch_node(ref->src)] 同样拒绝留下悬空引用。
+	removeThenPatchRef := map[string]json.RawMessage{
+		"nodes":       json.RawMessage(`[{"id":"src","type":"image","metadata":{"content":"a"}},{"id":"dst","type":"video","metadata":{}}]`),
+		"connections": json.RawMessage(`[]`),
+	}
+	err = ApplyOperations(removeThenPatchRef, []Operation{
+		{
+			Type: "remove_node", ID: "src",
+			Expected: json.RawMessage(`{"id":"src","type":"image","metadata":{"content":"a"}}`),
+		},
+		{
+			Type: "patch_node", ID: "dst",
+			Patch:  map[string]json.RawMessage{"metadata.firstFrameNodeId": json.RawMessage(`"src"`)},
+			Before: map[string]json.RawMessage{"metadata.firstFrameNodeId": json.RawMessage(`null`)},
+		},
+	})
+	if !errors.As(err, &appErr) || appErr.Status != 409 || appErr.Reason != kernel.ReasonCanvasFieldConflict {
+		t.Fatalf("remove_node followed by patch_node referencing deleted node must be rejected with 409, got %v", err)
+	}
+
+	// 3. 整块替换 Patch["metadata"] 注入非布尔 locked 必须返回 400。
+	for _, rawMeta := range []string{
+		`{"locked":"false","content":"x"}`,
+		`{"locked":1,"content":"x"}`,
+		`{"locked":null,"content":"x"}`,
+	} {
+		wholeMeta := map[string]json.RawMessage{
+			"nodes":       json.RawMessage(`[{"id":"n1","type":"image","metadata":{"content":"old"}}]`),
+			"connections": json.RawMessage(`[]`),
+		}
+		err = ApplyOperations(wholeMeta, []Operation{{
+			Type: "patch_node", ID: "n1",
+			Patch:  map[string]json.RawMessage{"metadata": json.RawMessage(rawMeta)},
+			Before: map[string]json.RawMessage{"metadata": json.RawMessage(`{"content":"old"}`)},
+		}})
+		if !errors.As(err, &appErr) || appErr.Status != 400 {
+			t.Fatalf("whole metadata replacement with invalid locked %s must return 400, got %v", rawMeta, err)
+		}
 	}
 }

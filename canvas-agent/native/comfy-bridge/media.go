@@ -12,6 +12,7 @@ import (
 	"mime/multipart"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/textproto"
 	"net/url"
 	"path/filepath"
@@ -28,7 +29,19 @@ type outputItem struct {
 	Kind      string
 }
 
-func uploadReferences(comfy string, payload jsonMap) (map[string]string, error) {
+var (
+	errReferenceTooLarge = errors.New("参考素材超过 64MB")
+	errEmptyReference    = errors.New("参考素材为空")
+)
+
+// sharedPublicMediaClient 全局复用远程参考素材下载客户端与 Transport，防止每次下载泄漏连接池。
+var sharedPublicMediaClient = newPublicMediaClient()
+
+func publicMediaClient() *http.Client {
+	return sharedPublicMediaClient
+}
+
+func uploadReferences(ctx context.Context, comfy string, payload jsonMap) (map[string]string, error) {
 	files := map[string]string{}
 	for _, group := range []any{payload["referenceImages"], payload["referenceVideos"], payload["referenceAudios"], payload["mask"]} {
 		values := sliceValue(group)
@@ -44,17 +57,23 @@ func uploadReferences(comfy string, payload jsonMap) (map[string]string, error) 
 				files[stringValue(media["id"])] = filename
 				continue
 			}
-			data, mimeType, err := mediaBytes(media)
+			reader, mimeType, closer, err := openMediaStream(ctx, media)
 			if err != nil {
 				return nil, err
 			}
-			if len(data) == 0 {
+			if reader == nil {
 				continue
 			}
 			name := safeName(firstNonEmpty(stringValue(media["id"]), randomID())) + extensionForMime(mimeType)
-			uploadedName, err := uploadComfyMedia(comfy, name, mimeType, data)
-			if err != nil {
-				return nil, err
+			uploadedName, uploadErr := uploadComfyMediaStream(ctx, comfy, name, mimeType, reader, maxReferenceBytes)
+			if closer != nil {
+				_ = closer.Close()
+			}
+			if errors.Is(uploadErr, errEmptyReference) {
+				continue
+			}
+			if uploadErr != nil {
+				return nil, uploadErr
 			}
 			if id := stringValue(media["id"]); id != "" {
 				files[id] = uploadedName
@@ -64,83 +83,168 @@ func uploadReferences(comfy string, payload jsonMap) (map[string]string, error) 
 	return files, nil
 }
 
-func mediaBytes(media jsonMap) ([]byte, string, error) {
+// estimateBase64DecodedLen 在解码前预估 base64 解码后字节数（精确扣除末尾 padding），
+// 防止超大 dataUrl 在 base64 解码前把整块内存撑爆。
+func estimateBase64DecodedLen(encoded string) int64 {
+	rawLen := len(encoded)
+	if rawLen == 0 {
+		return 0
+	}
+	padding := 0
+	if encoded[rawLen-1] == '=' {
+		padding++
+	}
+	if rawLen >= 2 && encoded[rawLen-2] == '=' {
+		padding++
+	}
+	decoded := base64.StdEncoding.DecodedLen(rawLen) - padding
+	if decoded < 0 {
+		return 0
+	}
+	return int64(decoded)
+}
+
+func openMediaStream(ctx context.Context, media jsonMap) (io.Reader, string, io.Closer, error) {
 	dataURL := stringValue(media["dataUrl"])
 	mimeType := firstNonEmpty(stringValue(media["mimeType"]), stringValue(media["type"]))
 	if strings.HasPrefix(dataURL, "data:") {
 		comma := strings.IndexByte(dataURL, ',')
 		if comma < 0 {
-			return nil, "", errors.New("参考素材 data URL 格式无效")
+			return nil, "", nil, errors.New("参考素材 data URL 格式无效")
 		}
 		header := dataURL[5:comma]
 		if mimeType == "" {
 			mimeType = strings.Split(header, ";")[0]
 		}
-		data, err := base64.StdEncoding.DecodeString(dataURL[comma+1:])
-		if err != nil {
-			return nil, "", errors.New("参考素材 data URL 编码无效")
+		encoded := strings.TrimSpace(dataURL[comma+1:])
+		// 先用 DecodedLen 预拒超 64MB 载荷，避免为超大 base64 分配解码缓冲区。
+		if estimateBase64DecodedLen(encoded) > maxReferenceBytes {
+			return nil, "", nil, errReferenceTooLarge
 		}
-		if int64(len(data)) > maxReferenceBytes {
-			return nil, "", errors.New("参考素材超过 64MB")
-		}
-		return data, firstNonEmpty(mimeType, "application/octet-stream"), nil
+		decoder := base64.NewDecoder(base64.StdEncoding, strings.NewReader(encoded))
+		return decoder, firstNonEmpty(mimeType, "application/octet-stream"), nil, nil
 	}
 	remoteURL := stringValue(media["url"])
 	if remoteURL == "" {
-		return nil, "", nil
+		return nil, "", nil, nil
 	}
 	if err := assertPublicRemoteURL(remoteURL); err != nil {
-		return nil, "", err
+		return nil, "", nil, err
 	}
-	client := publicMediaClient()
-	response, err := client.Get(remoteURL)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, remoteURL, nil)
 	if err != nil {
-		return nil, "", fmt.Errorf("下载远程参考素材失败：%w", err)
+		return nil, "", nil, fmt.Errorf("构造远程参考素材请求失败：%w", err)
 	}
-	defer response.Body.Close()
+	response, err := publicMediaClient().Do(request)
+	if err != nil {
+		return nil, "", nil, fmt.Errorf("下载远程参考素材失败：%w", err)
+	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return nil, "", fmt.Errorf("下载远程参考素材失败 HTTP %d", response.StatusCode)
+		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
+		_ = response.Body.Close()
+		return nil, "", nil, fmt.Errorf("下载远程参考素材失败 HTTP %d", response.StatusCode)
 	}
 	if response.ContentLength > maxReferenceBytes {
-		return nil, "", errors.New("远程参考素材超过 64MB")
-	}
-	data, err := io.ReadAll(io.LimitReader(response.Body, maxReferenceBytes+1))
-	if err != nil {
-		return nil, "", err
-	}
-	if int64(len(data)) > maxReferenceBytes {
-		return nil, "", errors.New("远程参考素材超过 64MB")
+		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
+		_ = response.Body.Close()
+		return nil, "", nil, errors.New("远程参考素材超过 64MB")
 	}
 	if mimeType == "" {
 		mimeType = strings.TrimSpace(strings.Split(response.Header.Get("Content-Type"), ";")[0])
 	}
-	return data, firstNonEmpty(mimeType, "application/octet-stream"), nil
+	return response.Body, firstNonEmpty(mimeType, "application/octet-stream"), response.Body, nil
 }
 
-func uploadComfyMedia(comfy, name, mimeType string, data []byte) (string, error) {
-	body := &bytes.Buffer{}
-	writer := multipart.NewWriter(body)
-	header := make(textproto.MIMEHeader)
-	header.Set("Content-Disposition", mime.FormatMediaType("form-data", map[string]string{"name": "image", "filename": name}))
-	header.Set("Content-Type", mimeType)
-	part, err := writer.CreatePart(header)
+// uploadComfyMediaStream 通过 io.Pipe() 流式构造 multipart 请求体上传至 ComfyUI，
+// 消除 64MB 媒体经 bytes.Buffer 全量拷贝带来的 ~200MB 峰值内存与 OOM 风险。
+func uploadComfyMediaStream(
+	ctx context.Context,
+	comfy, name, mimeType string,
+	content io.Reader,
+	maxBytes int64,
+) (string, error) {
+	if maxBytes <= 0 {
+		maxBytes = maxReferenceBytes
+	}
+	// 先探测首字节，避免空素材仍建立上游上传请求，同时提前触发非法 base64 首块校验。
+	first := make([]byte, 1)
+	n, firstErr := content.Read(first)
+	if n == 0 {
+		if errors.Is(firstErr, io.EOF) {
+			return "", errEmptyReference
+		}
+		if firstErr != nil {
+			return "", fmt.Errorf("读取参考素材失败：%w", firstErr)
+		}
+		return "", errEmptyReference
+	}
+	var combined io.Reader = bytes.NewReader(first[:n])
+	if !errors.Is(firstErr, io.EOF) {
+		combined = io.MultiReader(combined, content)
+	}
+
+	pipeReader, pipeWriter := io.Pipe()
+	writer := multipart.NewWriter(pipeWriter)
+	contentType := writer.FormDataContentType()
+
+	writeErrCh := make(chan error, 1)
+	go func() {
+		var writeErr error
+		defer func() {
+			if writeErr != nil {
+				_ = pipeWriter.CloseWithError(writeErr)
+			} else {
+				_ = pipeWriter.Close()
+			}
+			writeErrCh <- writeErr
+		}()
+		header := make(textproto.MIMEHeader)
+		header.Set("Content-Disposition", mime.FormatMediaType("form-data", map[string]string{"name": "image", "filename": name}))
+		header.Set("Content-Type", firstNonEmpty(mimeType, "application/octet-stream"))
+		part, err := writer.CreatePart(header)
+		if err != nil {
+			writeErr = err
+			return
+		}
+		limited := io.LimitReader(combined, maxBytes+1)
+		written, err := io.Copy(part, limited)
+		if err != nil {
+			writeErr = err
+			return
+		}
+		if written > maxBytes {
+			writeErr = errReferenceTooLarge
+			return
+		}
+		if err := writer.Close(); err != nil {
+			writeErr = err
+			return
+		}
+	}()
+
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(comfy, "/")+"/upload/image", pipeReader)
 	if err != nil {
+		_ = pipeReader.CloseWithError(err)
+		<-writeErrCh
 		return "", err
 	}
-	if _, err := part.Write(data); err != nil {
-		return "", err
+	request.Header.Set("Content-Type", contentType)
+
+	response, doErr := comfyHTTP.Do(request)
+	// 确保写协程必先回收（若上游提前报错退出则关闭读端唤醒阻塞中的 pipeWriter）。
+	if doErr != nil {
+		_ = pipeReader.CloseWithError(doErr)
 	}
-	if err := writer.Close(); err != nil {
-		return "", err
+	writeErr := <-writeErrCh
+	if writeErr != nil {
+		if response != nil {
+			_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
+			_ = response.Body.Close()
+		}
+		return "", writeErr
 	}
-	request, err := http.NewRequest(http.MethodPost, comfy+"/upload/image", body)
-	if err != nil {
-		return "", err
-	}
-	request.Header.Set("Content-Type", writer.FormDataContentType())
-	response, err := comfyHTTP.Do(request)
-	if err != nil {
-		return "", err
+	if doErr != nil {
+		return "", doErr
 	}
 	defer response.Body.Close()
 	dataResponse, _ := io.ReadAll(io.LimitReader(response.Body, 1<<20))
@@ -179,24 +283,31 @@ func assertPublicRemoteURL(raw string) error {
 	return nil
 }
 
-func publicMediaClient() *http.Client {
-	transport := &http.Transport{DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
-		host, port, err := net.SplitHostPort(address)
-		if err != nil {
-			return nil, err
-		}
-		addresses, err := net.DefaultResolver.LookupIPAddr(ctx, host)
-		if err != nil || len(addresses) == 0 {
-			return nil, errors.New("远程参考素材域名无法解析")
-		}
-		for _, candidate := range addresses {
-			if isPrivateIP(candidate.IP) {
-				return nil, errors.New("拒绝访问解析到本机或私网的远程参考素材地址")
+func newPublicMediaClient() *http.Client {
+	dialer := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}
+	transport := &http.Transport{
+		MaxIdleConns:          16,
+		MaxIdleConnsPerHost:   8,
+		IdleConnTimeout:       60 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: 30 * time.Second,
+		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(address)
+			if err != nil {
+				return nil, err
 			}
-		}
-		dialer := &net.Dialer{Timeout: 15 * time.Second}
-		return dialer.DialContext(ctx, network, net.JoinHostPort(addresses[0].IP.String(), port))
-	}}
+			addresses, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+			if err != nil || len(addresses) == 0 {
+				return nil, errors.New("远程参考素材域名无法解析")
+			}
+			for _, candidate := range addresses {
+				if isPrivateIP(candidate.IP) {
+					return nil, errors.New("拒绝访问解析到本机或私网的远程参考素材地址")
+				}
+			}
+			return dialer.DialContext(ctx, network, net.JoinHostPort(addresses[0].IP.String(), port))
+		},
+	}
 	return &http.Client{
 		Timeout:   2 * time.Minute,
 		Transport: transport,
@@ -209,12 +320,44 @@ func publicMediaClient() *http.Client {
 	}
 }
 
+var blockedRemoteIPPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("127.0.0.0/8"),
+	netip.MustParsePrefix("169.254.0.0/16"),
+	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("192.0.2.0/24"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("198.51.100.0/24"),
+	netip.MustParsePrefix("203.0.113.0/24"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("255.255.255.255/32"),
+	// IPv6 特殊保留与过渡隧道段：与后端出站策略保持一致，拦截 NAT64、IPv4-compatible/translated、6to4、Teredo 等。
+	netip.MustParsePrefix("::/96"),
+	netip.MustParsePrefix("::ffff:0:0:0/96"),
+	netip.MustParsePrefix("64:ff9b::/96"),
+	netip.MustParsePrefix("64:ff9b:1::/48"),
+	netip.MustParsePrefix("100::/64"),
+	netip.MustParsePrefix("2001::/32"),
+	netip.MustParsePrefix("2001:2::/48"),
+	netip.MustParsePrefix("2001:db8::/32"),
+	netip.MustParsePrefix("2002::/16"),
+	netip.MustParsePrefix("fec0::/10"),
+}
+
 func isPrivateIP(ip net.IP) bool {
 	if ip == nil || ip.IsUnspecified() || ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() {
 		return true
 	}
-	if ipv4 := ip.To4(); ipv4 != nil {
-		return ipv4[0] == 0 || (ipv4[0] == 100 && ipv4[1] >= 64 && ipv4[1] <= 127) || (ipv4[0] == 192 && ipv4[1] == 0) || (ipv4[0] == 198 && (ipv4[1] == 18 || ipv4[1] == 19)) || ipv4[0] >= 224
+	address, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return true
+	}
+	address = address.Unmap()
+	for _, prefix := range blockedRemoteIPPrefixes {
+		if prefix.Contains(address) {
+			return true
+		}
 	}
 	return false
 }
@@ -245,7 +388,7 @@ func collectResult(store *recoveryStore, mode string, history jsonMap) (jsonMap,
 			return nil, fmt.Errorf("保存 ComfyUI 本地结果索引失败：%w", err)
 		}
 		value := jsonMap{
-			"url":      bridgeOutputURL(resultID),
+			"url":      bridgeOutputURL(resultID, store.sessionToken()),
 			"resultId": resultID,
 			"mimeType": mimeType,
 			"name":     item.Filename,

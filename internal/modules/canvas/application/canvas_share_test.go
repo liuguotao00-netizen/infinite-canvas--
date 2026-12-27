@@ -1,6 +1,7 @@
 package application
 
 import (
+	"mfncanvas/internal/testutil/testdb"
 	"testing"
 	"time"
 
@@ -8,11 +9,10 @@ import (
 
 	canvasmodel "mfncanvas/internal/modules/canvas/model"
 	canvassvc "mfncanvas/internal/modules/canvas/service"
-	"mfncanvas/internal/platform/database"
 )
 
 func TestSharedResourceOwnerAllowlist(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	owner, projectID := "owner-white", "project-white"
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	project := canvasmodel.CanvasProject{
@@ -26,7 +26,7 @@ func TestSharedResourceOwnerAllowlist(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc := CanvasProjects{Store: store}
+	svc := CanvasProjects{CanvasDocumentService: CanvasDocumentService{Store: store}}
 	if got, err := svc.SharedResourceOwner(status.Token, "res-allowed"); err != nil || got != owner {
 		t.Fatalf("allowed resource owner=%q err=%v", got, err)
 	}

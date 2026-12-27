@@ -4,14 +4,15 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"os"
+	"path/filepath"
+	"time"
 
 	gorm "gorm.io/gorm"
 
 	storagerepository "mfncanvas/internal/modules/storage/repository"
 	"mfncanvas/internal/platform/config"
-	"os"
-	"path/filepath"
-	"time"
+	"mfncanvas/internal/platform/database"
 )
 
 const uploadSessionCleanupInterval = 10 * time.Minute
@@ -19,10 +20,10 @@ const uploadSessionCleanupInterval = 10 * time.Minute
 // UploadTempRetention 是普通上传临时文件的最长保留时间；超过后视为进程崩溃残留。
 const UploadTempRetention = 2 * time.Hour
 
-// RunUploadSessionCleanupWorker 定期清理过期/已完成的上传预留与分片目录，并回收无主残留目录。
+// RunUploadSessionCleanupWorkerContext 使用注入依赖的 Service 定期清理过期上传会话与云端未完成 Multipart 碎片。
 // ctx 取消后立即退出，不阻塞进程优雅关停。
-func RunUploadSessionCleanupWorker(store *gorm.DB, ctx context.Context) error {
-	CleanupExpiredUploadSessions(store, time.Now().UTC())
+func (svc Service) RunUploadSessionCleanupWorkerContext(ctx context.Context) error {
+	svc.CleanupExpiredUploadSessionsContext(ctx, time.Now().UTC())
 	ticker := time.NewTicker(uploadSessionCleanupInterval)
 	defer ticker.Stop()
 	for {
@@ -30,25 +31,62 @@ func RunUploadSessionCleanupWorker(store *gorm.DB, ctx context.Context) error {
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
-			CleanupExpiredUploadSessions(store, time.Now().UTC())
+			svc.CleanupExpiredUploadSessionsContext(ctx, time.Now().UTC())
 		}
 	}
 }
 
-// CleanupExpiredUploadSessions 删除已消费/过期的 upload_reservations 行并同步清理对应 chunk 目录。
-func CleanupExpiredUploadSessions(store *gorm.DB, now time.Time) {
+// CleanupExpiredUploadSessionsContext 使用当前 Service 的出站连接池与策略中止过期云端分片会话并清理预留记录。
+func (svc Service) CleanupExpiredUploadSessionsContext(ctx context.Context, now time.Time) {
+	cleanupExpiredUploadSessions(ctx, svc.store, &svc, now)
+}
+
+func cleanupExpiredUploadSessions(ctx context.Context, store *gorm.DB, svc *Service, now time.Time) {
+	// 本机临时目录（普通上传中转、生成暂存、流式媒体临时文件）归属各实例本地磁盘，必须每台实例独立清理。
 	CleanupStaleUploadTempFiles(now)
 	CleanupStaleMediaStagingFiles(now)
-	ids, err := storagerepository.NewStore(store).DeleteExpiredUploadReservations(now)
-	if err != nil {
-		slog.Warn(fmt.Sprintf("cleanup expired upload reservations failed err=%v", err))
-		return
-	}
-	for _, id := range ids {
-		if ValidUploadID(id) {
-			_ = os.RemoveAll(ChunkUploadDir(id))
+	CleanupStaleMediaStreamFiles(now)
+	// 数据库过期预留扫描与云端 Multipart 中止通过 PG 咨询锁跨实例互斥，避免多副本重复中止同一云端分片会话。
+	if store != nil {
+		if _, lockErr := database.TryWithAdvisoryLock(ctx, store, "upload-session-cleanup", func(lockCtx context.Context) error {
+			cleanupExpiredUploadReservationsLocked(lockCtx, store, svc, now)
+			return nil
+		}); lockErr != nil && ctx.Err() == nil {
+			slog.Warn("upload session cleanup advisory lock failed", "err", lockErr)
 		}
 	}
+	cleanupOrphanUploadChunkDirs(store, now)
+}
+
+func cleanupExpiredUploadReservationsLocked(ctx context.Context, store *gorm.DB, svc *Service, now time.Time) {
+	repo := storagerepository.NewStore(store)
+	rows, err := repo.ListExpiredUploadReservations(now)
+	if err != nil {
+		slog.Warn(fmt.Sprintf("list expired upload reservations failed err=%v", err))
+		return
+	}
+	deletableIDs := make([]string, 0, len(rows))
+	for _, row := range rows {
+		if !abortExpiredCloudUploadReservation(ctx, svc, row) {
+			slog.Warn("abort expired cloud multipart upload failed; retaining reservation for retry", "upload_id", row.ID, "object_key", row.ObjectKey)
+			continue
+		}
+		deletableIDs = append(deletableIDs, row.ID)
+	}
+	if len(deletableIDs) > 0 {
+		if err := repo.DeleteUploadReservationsByIDs(deletableIDs); err != nil {
+			slog.Warn(fmt.Sprintf("delete expired upload reservations failed err=%v", err))
+			return
+		}
+		for _, id := range deletableIDs {
+			if ValidUploadID(id) {
+				_ = os.RemoveAll(ChunkUploadDir(id))
+			}
+		}
+	}
+}
+
+func cleanupOrphanUploadChunkDirs(store *gorm.DB, now time.Time) {
 	active, err := storagerepository.NewStore(store).ListActiveUploadReservationIDs(now)
 	if err != nil {
 		slog.Warn(fmt.Sprintf("list active upload reservations failed err=%v", err))
@@ -103,11 +141,19 @@ func CleanupStaleUploadTempFiles(now time.Time) {
 
 // CleanupStaleMediaStagingFiles 清理生成媒体暂存目录（DATA_DIR/media-staging）中进程崩溃遗留的过期文件。
 func CleanupStaleMediaStagingFiles(now time.Time) {
-	root := config.DataPath("media-staging")
+	cleanupStaleFilesInDir(config.DataPath("media-staging"), "media staging", now)
+}
+
+// CleanupStaleMediaStreamFiles 清理流式媒体中转目录（DATA_DIR/tmp/media-stream）中进程异常退出遗留的过期临时文件。
+func CleanupStaleMediaStreamFiles(now time.Time) {
+	cleanupStaleFilesInDir(MediaStreamTempDir(), "media stream", now)
+}
+
+func cleanupStaleFilesInDir(root, label string, now time.Time) {
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		if !os.IsNotExist(err) {
-			slog.Warn(fmt.Sprintf("scan media staging failed err=%v", err))
+			slog.Warn(fmt.Sprintf("scan %s failed err=%v", label, err))
 		}
 		return
 	}

@@ -74,7 +74,7 @@ type PublicCanvasShare struct {
 // isPublicCanvasMetadataKey 判断节点 metadata 字段是否允许出现在公开分享中。
 func isPublicCanvasMetadataKey(key string) bool {
 	switch key {
-	case "content", "textFormat", "composerContent", "prompt", "status", "fontSize",
+	case "content", "richText", "textFormat", "composerContent", "prompt", "status", "fontSize",
 		"generationMode", "generationType", "model", "size", "quality", "transparentBackground",
 		"count", "seconds", "vquality", "generateAudio", "watermark",
 		"audioVoice", "audioFormat", "audioSpeed", "audioInstructions",
@@ -118,7 +118,7 @@ func SharedCanvasProject(store *gorm.DB, token string) (*canvasmodel.CanvasShare
 	if err != nil {
 		return nil, canvasmodel.CanvasProject{}, err
 	}
-	if !found || project.DeletedAt != "" {
+	if !found {
 		return nil, canvasmodel.CanvasProject{}, gorm.ErrRecordNotFound
 	}
 	return share, project, nil

@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"mfncanvas/internal/testutil/testdb"
 	"os"
 	"strings"
 	"sync"
@@ -13,12 +14,11 @@ import (
 
 	storagerepository "mfncanvas/internal/modules/storage/repository"
 	"mfncanvas/internal/platform/config"
-	"mfncanvas/internal/platform/database"
 )
 
 func TestUploadSessionStreamsCompleteAndCleansChunks(t *testing.T) {
 	withTempDataDir(t)
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	users := &fakeStorageUsers{actor: Actor{ID: "upload-stream-user", Role: "user"}}
 	app := localStorageService(t, store, users)
 	ctx := context.Background()
@@ -72,7 +72,7 @@ func TestUploadSessionStreamsCompleteAndCleansChunks(t *testing.T) {
 
 func TestUploadSessionConcurrentCompleteOnlyOnce(t *testing.T) {
 	withTempDataDir(t)
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	users := &fakeStorageUsers{actor: Actor{ID: "upload-race-user", Role: "user"}}
 	app := localStorageService(t, store, users)
 	ctx := context.Background()
@@ -121,7 +121,7 @@ func TestUploadSessionConcurrentCompleteOnlyOnce(t *testing.T) {
 
 func TestUploadSessionRejectsWrongChunkSize(t *testing.T) {
 	withTempDataDir(t)
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	users := &fakeStorageUsers{actor: Actor{ID: "upload-size-user", Role: "user"}}
 	app := localStorageService(t, store, users)
 	ctx := context.Background()
@@ -148,7 +148,7 @@ func TestUploadSessionRejectsWrongChunkSize(t *testing.T) {
 
 func TestCleanupExpiredUploadSessionsRemovesReservationAndDir(t *testing.T) {
 	withTempDataDir(t)
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	users := &fakeStorageUsers{actor: Actor{ID: "upload-cleanup-user", Role: "user"}}
 	app := localStorageService(t, store, users)
 	ctx := context.Background()
@@ -161,7 +161,7 @@ func TestCleanupExpiredUploadSessionsRemovesReservationAndDir(t *testing.T) {
 	if err := app.PutUploadChunk(ctx, session.UploadID, 0, bytes.NewReader([]byte("data")), 4); err != nil {
 		t.Fatalf("put chunk: %v", err)
 	}
-	CleanupExpiredUploadSessions(store, time.Now().UTC().Add(UploadReservationTTL+time.Minute))
+	app.CleanupExpiredUploadSessionsContext(ctx, time.Now().UTC().Add(UploadReservationTTL+time.Minute))
 	if _, err := storagerepository.NewStore(store).GetUploadReservation(session.UploadID); err == nil {
 		t.Fatal("expired upload reservation should be deleted")
 	}
@@ -172,7 +172,7 @@ func TestCleanupExpiredUploadSessionsRemovesReservationAndDir(t *testing.T) {
 
 func TestUploadStorageObjectFromReaderRejectsSizeMismatch(t *testing.T) {
 	withTempDataDir(t)
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	users := &fakeStorageUsers{actor: Actor{ID: "direct-upload-user", Role: "user"}}
 	app := localStorageService(t, store, users)
 	_, err := app.UploadStorageObjectFromReader(context.Background(), "a.txt", "text/plain", 10, strings.NewReader("short"), UploadMediaMeta{})
@@ -217,7 +217,7 @@ func TestCleanupStaleUploadTempFilesRemovesOnlyExpired(t *testing.T) {
 
 func TestStoreGeneratedResourceFallsBackToLocalWithoutProviders(t *testing.T) {
 	withTempDataDir(t)
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	users := &fakeStorageUsers{actor: Actor{ID: "generated-user", Role: "user"}}
 	app := localStorageService(t, store, users)
 	stored, err := app.StoreGeneratedResourceContext(context.Background(), "generated-user", "image/png", []byte("png-bytes"), 0, 0, 0)

@@ -4,14 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	canvassvc "mfncanvas/internal/modules/canvas/service"
+	"strings"
+
+	"gorm.io/gorm"
 
 	canvasrepository "mfncanvas/internal/modules/canvas/repository"
-
-	gorm "gorm.io/gorm"
-
-	"strings"
-	"time"
+	canvassvc "mfncanvas/internal/modules/canvas/service"
 )
 
 func CurrentUserCanvasProjects(store *gorm.DB,
@@ -43,15 +41,5 @@ func (projectsService CanvasProjects) DeleteCurrentUserCanvasProjects(
 	if len(ids) == 0 {
 		return errors.New("画布项目参数无效")
 	}
-	if err := canvassvc.DeleteCanvasProjectsClearingLeases(projectsService.Store,
-		ownerKey,
-		ids,
-		time.Now().UTC().Format(time.RFC3339Nano),
-	); err != nil {
-		return err
-	}
-	for _, id := range ids {
-		projectsService.changed(ownerKey, id)
-	}
-	return nil
+	return projectsService.deleteCanvasProjectsHard(ctx, ownerKey, ids)
 }

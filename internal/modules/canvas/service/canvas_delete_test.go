@@ -1,23 +1,26 @@
 package service
 
 import (
+	"errors"
+	"mfncanvas/internal/testutil/testdb"
 	"testing"
 	"time"
 
+	"gorm.io/gorm"
 	canvasmodel "mfncanvas/internal/modules/canvas/model"
 	canvasrepository "mfncanvas/internal/modules/canvas/repository"
-	"mfncanvas/internal/platform/database"
+	storagesvc "mfncanvas/internal/modules/storage/service"
 )
 
 func TestDeleteCanvasProjectsTransactionalAndRetryable(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	const owner, projectID = "owner-del", "project-del"
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	project := canvasmodel.CanvasProject{
 		OwnerKey: owner, ID: projectID, Revision: 1, CreatedAt: now, UpdatedAt: now,
-		ProjectData: `{"id":"` + projectID + `","title":"删除测试","nodes":[],"connections":[]}`,
+		ProjectData: `{"id":"` + projectID + `","title":"删除测试","nodes":[{"id":"n1","type":"image","metadata":{"storageKey":"resource:res-del-1"}}],"connections":[]}`,
 	}
-	if err := store.Create(&project).Error; err != nil {
+	if _, err := canvasrepository.NewStore(store).SaveUserCanvasProject(project); err != nil {
 		t.Fatal(err)
 	}
 	repo := canvasrepository.NewStore(store)
@@ -28,26 +31,42 @@ func TestDeleteCanvasProjectsTransactionalAndRetryable(t *testing.T) {
 		t.Fatal(err)
 	}
 	// 有活跃租约时删除事务失败且不产生部分删除。
-	if err := DeleteCanvasProjectsClearingLeases(store, owner, []string{projectID}, now); err == nil {
+	if _, err := DeleteCanvasProjectsClearingLeases(store, owner, []string{projectID}, nil, nil); err == nil {
 		t.Fatal("delete with active edit lease must be rejected")
 	}
-	loaded, found, err := repo.FindUserCanvasProject(owner, projectID)
-	if err != nil || !found || loaded.DeletedAt != "" {
+	_, found, err := repo.FindUserCanvasProject(owner, projectID)
+	if err != nil || !found {
 		t.Fatalf("failed delete must not partially delete project: found=%v err=%v", found, err)
 	}
 	if _, err := repo.CanvasShareForProject(owner, projectID); err != nil {
 		t.Fatalf("failed delete must not remove share: %v", err)
 	}
-	// 释放租约后删除成功：项目软删、租约与分享同事务清理。
+	// 释放租约后若资源释放回调失败，整体事务原子回滚（画布、分享保留）。
 	if _, err := repo.ChangeCanvasEditLease(owner, projectID, canvasmodel.CanvasEditProof{NodeID: "n1", SessionID: "s1", Token: "t1"}, "release", "", time.Now().UTC()); err != nil {
 		t.Fatal(err)
 	}
-	if err := DeleteCanvasProjectsClearingLeases(store, owner, []string{projectID}, now); err != nil {
-		t.Fatalf("delete project: %v", err)
+	if _, err := DeleteCanvasProjectsClearingLeases(store, owner, []string{projectID}, nil, func(_ *gorm.DB, _ string, _ []string) (storagesvc.ResourceReleaseResult, error) {
+		return storagesvc.ResourceReleaseResult{}, errors.New("storage release unavailable")
+	}); err == nil {
+		t.Fatal("release error must roll back hard delete")
 	}
-	loaded, found, err = repo.FindUserCanvasProject(owner, projectID)
-	if err != nil || !found || loaded.DeletedAt == "" {
-		t.Fatalf("soft delete not persisted: loaded=%+v found=%v err=%v", loaded, found, err)
+	if _, found, err := repo.FindUserCanvasProject(owner, projectID); err != nil || !found {
+		t.Fatalf("rollback must preserve project row: found=%v err=%v", found, err)
+	}
+	// 删除成功：项目行、租约、分享同事务物理硬删，并释放候选资源。
+	var releasedIDs []string
+	released, err := DeleteCanvasProjectsClearingLeases(store, owner, []string{projectID}, nil, func(_ *gorm.DB, _ string, resourceIDs []string) (storagesvc.ResourceReleaseResult, error) {
+		releasedIDs = append([]string(nil), resourceIDs...)
+		return storagesvc.ResourceReleaseResult{Deleted: resourceIDs}, nil
+	})
+	if err != nil || !released {
+		t.Fatalf("hard delete project: released=%v err=%v", released, err)
+	}
+	if len(releasedIDs) != 1 || releasedIDs[0] != "res-del-1" {
+		t.Fatalf("released ids = %v, want [res-del-1]", releasedIDs)
+	}
+	if _, found, err := repo.FindUserCanvasProject(owner, projectID); err != nil || found {
+		t.Fatalf("hard delete must remove project row: found=%v err=%v", found, err)
 	}
 	if _, err := repo.CanvasShareForProject(owner, projectID); !canvasrepository.IsCanvasShareNotFound(err) {
 		t.Fatalf("share should be deleted with project: %v", err)
@@ -57,7 +76,7 @@ func TestDeleteCanvasProjectsTransactionalAndRetryable(t *testing.T) {
 		t.Fatalf("leases should be cleared: %+v err=%v", leases, err)
 	}
 	// 重试删除幂等成功。
-	if err := DeleteCanvasProjectsClearingLeases(store, owner, []string{projectID}, now); err != nil {
-		t.Fatalf("retry delete should be idempotent: %v", err)
+	if releasedAgain, err := DeleteCanvasProjectsClearingLeases(store, owner, []string{projectID}, nil, nil); err != nil || releasedAgain {
+		t.Fatalf("retry delete should be idempotent: released=%v err=%v", releasedAgain, err)
 	}
 }

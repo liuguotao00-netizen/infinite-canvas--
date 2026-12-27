@@ -52,7 +52,7 @@ type StorageTestTicketPayload struct {
 // StorageEffectiveMode 根据是否存在可用云存储返回公开模式。
 func StorageEffectiveMode(setting storagedto.PrivateStorageSetting) string {
 	if HasAdminStorageProvider(setting) {
-		return "server_sqlite_s3"
+		return "server_s3"
 	}
 	// 无云存储时默认本机资源/本地盘，不再停留在旧模式。
 	return "server_local"
@@ -94,8 +94,8 @@ func NormalizePrivateStorageSetting(setting storagedto.PrivateStorageSetting) st
 		enabled := false
 		setting.AllowPrivateProxy = &enabled
 	}
-	if setting.CapacityLimitBytes <= 0 {
-		setting.CapacityLimitBytes = 9 * 1024 * 1024 * 1024
+	if setting.CapacityLimitBytes < 0 {
+		setting.CapacityLimitBytes = 0
 	}
 	if setting.LocalOffloadBudgetBytes <= 0 {
 		setting.LocalOffloadBudgetBytes = 10 << 30
@@ -156,7 +156,10 @@ func NormalizeStorageProvider(provider storagedto.StorageProvider) storagedto.St
 	if provider.S3Preset == "" {
 		provider.S3Preset = "custom"
 	}
-	if provider.Type == storagedto.StorageProviderTypeS3 && provider.Region == "" && provider.Vendor != storagedto.StorageVendorVolcengine && provider.Vendor != storagedto.StorageVendorTencent {
+	if provider.Type == storagedto.StorageProviderTypeS3 && provider.Region == "" &&
+		provider.Vendor != storagedto.StorageVendorVolcengine &&
+		provider.Vendor != storagedto.StorageVendorTencent &&
+		provider.Vendor != storagedto.StorageVendorQiniu {
 		provider.Region = "auto"
 	}
 	if provider.Type == storagedto.StorageProviderTypeS3 {
@@ -188,6 +191,8 @@ func ApplyVendorLocation(provider storagedto.StorageProvider) storagedto.Storage
 			provider.Endpoint = "https://" + provider.Region + ".aliyuncs.com"
 		}
 		provider.BucketInHost = true
+	case storagedto.StorageVendorQiniu:
+		provider.Region, provider.Endpoint = storage.NormalizeQiniuLocation(provider.Region, provider.Endpoint)
 	case storagedto.StorageVendorS3:
 		if provider.PathStyle {
 			provider.BucketInHost = false
@@ -261,7 +266,7 @@ func ValidateEnabledStorageDraft(provider storagedto.StorageProvider) error {
 		case storagedto.StorageVendorTencent:
 			return StorageSettingError{Message: "请填写腾讯云 COS Region 或 Endpoint"}
 		case storagedto.StorageVendorQiniu:
-			return StorageSettingError{Message: "请填写七牛云 Kodo 上传 Endpoint"}
+			return StorageSettingError{Message: "请填写七牛云 S3 兼容 Endpoint（如 https://s3.cn-east-1.qiniucs.com）"}
 		case storagedto.StorageVendorVolcengine:
 			return StorageSettingError{Message: "请填写火山引擎 TOS Region 或 Endpoint"}
 		case storagedto.StorageVendorS3:
@@ -272,6 +277,9 @@ func ValidateEnabledStorageDraft(provider storagedto.StorageProvider) error {
 	}
 	if vendor == storagedto.StorageVendorS3 && strings.TrimSpace(provider.Region) == "" {
 		return StorageSettingError{Message: "请填写 S3 Region"}
+	}
+	if vendor == storagedto.StorageVendorQiniu && strings.TrimSpace(provider.Region) == "" {
+		return StorageSettingError{Message: "请填写七牛云 Kodo Region（如 cn-east-1）"}
 	}
 	if vendor == storagedto.StorageVendorVolcengine {
 		if strings.TrimSpace(provider.Region) == "" {
@@ -296,9 +304,58 @@ func ValidateEnabledStorageDraft(provider storagedto.StorageProvider) error {
 	return nil
 }
 
-// ValidateAdminStorageSettings 校验完整存储配置；默认站点根地址由调用方传入（bootstrap 中的 PUBLIC_BASE_URL）。
-func ValidateAdminStorageSettings(storageSetting storagedto.PrivateStorageSetting, defaultPublicBaseURL string) error {
-	if len(storageSetting.Providers) == 0 || !HasAdminStorageProvider(storageSetting) {
+// storageProviderSecretInheritable 判定草稿是否允许继承已保存的隐藏凭据：
+// 一旦修改 Endpoint、Vendor 或 Type，严禁继续继承旧 SecretAccessKey/SessionToken，防止 SSRF 窃取密钥。
+func storageProviderSecretInheritable(draft, saved storagedto.StorageProvider) bool {
+	draft = NormalizeStorageProvider(draft)
+	saved = NormalizeStorageProvider(saved)
+	if draft.Vendor != saved.Vendor || draft.Type != saved.Type {
+		return false
+	}
+	return draft.Endpoint != "" && strings.EqualFold(draft.Endpoint, saved.Endpoint)
+}
+
+// storageProviderConnectionEqual 比较两个对象存储配置的全部连接关键字段是否完全一致。
+func storageProviderConnectionEqual(a, b storagedto.StorageProvider) bool {
+	a = NormalizeStorageProvider(a)
+	b = NormalizeStorageProvider(b)
+	return a.Vendor == b.Vendor &&
+		a.Type == b.Type &&
+		strings.EqualFold(a.Endpoint, b.Endpoint) &&
+		a.Bucket == b.Bucket &&
+		a.Region == b.Region &&
+		a.AccessKeyID == b.AccessKeyID &&
+		hmac.Equal([]byte(a.SecretAccessKey), []byte(b.SecretAccessKey)) &&
+		hmac.Equal([]byte(a.SessionToken), []byte(b.SessionToken)) &&
+		a.PathStyle == b.PathStyle
+}
+
+func hasMatchingSavedEnabledProvider(incoming storagedto.StorageProvider, saved storagedto.PrivateStorageSetting) bool {
+	for _, item := range saved.Providers {
+		if !item.Enabled || !StorageProviderConfigured(item) {
+			continue
+		}
+		if storageProviderConnectionEqual(incoming, item) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasEnabledStorageProvider(setting storagedto.PrivateStorageSetting) bool {
+	for _, provider := range setting.Providers {
+		if provider.Enabled {
+			return true
+		}
+	}
+	return false
+}
+
+// ValidateAdminStorageSettings 按实质连接变更规则校验存储配置：
+// 若启用中的 provider 连接关键字段与数据库中已保存的启用 provider 完全一致，则放行保存无需重新测试；
+// 仅当连接关键字段发生实质变更或新启用云存储时强校验短时连接测试票据。
+func ValidateAdminStorageSettings(storageSetting storagedto.PrivateStorageSetting, saved *storagedto.PrivateStorageSetting, defaultPublicBaseURL string) error {
+	if !hasEnabledStorageProvider(storageSetting) {
 		base := strings.TrimSpace(storageSetting.ServerPublicBaseURL)
 		if base == "" {
 			base = strings.TrimSpace(defaultPublicBaseURL)
@@ -321,6 +378,9 @@ func ValidateAdminStorageSettings(storageSetting storagedto.PrivateStorageSettin
 		}
 		if err := ValidateEnabledStorageDraft(provider); err != nil {
 			return err
+		}
+		if saved != nil && hasMatchingSavedEnabledProvider(provider, *saved) {
+			continue
 		}
 		if !StorageProviderTestMatches(provider, time.Now().UTC(), expectedHosts...) {
 			return StorageSettingError{Message: "对象存储尚未通过连接测试或测试票据已过期，请重新测试连接"}

@@ -6,6 +6,7 @@ import (
 	storagesvc "mfncanvas/internal/modules/storage/service"
 	"mfncanvas/internal/platform/httpx"
 	"mfncanvas/internal/platform/kernel"
+	"mfncanvas/internal/platform/storage"
 	assets "mfncanvas/internal/shared/assets"
 	"mime"
 	"net/http"
@@ -26,9 +27,9 @@ func (endpoints Endpoints) ResourceFile(w http.ResponseWriter, r *http.Request, 
 		err      error
 	)
 	if user.Role == "admin" {
-		resource, err = endpoints.ResourceUseCases.GetReadyResourceForAdmin(user.ID, id)
+		resource, err = endpoints.ResourceUseCases.GetReadyResourceForAdmin(r.Context(), user.ID, id)
 	} else {
-		resource, err = endpoints.ResourceUseCases.GetReadyResource(user.ID, id)
+		resource, err = endpoints.ResourceUseCases.GetReadyResource(r.Context(), user.ID, id)
 	}
 	if err != nil {
 		httpx.FailError(w, err)
@@ -52,7 +53,7 @@ func (endpoints Endpoints) ResourceFile(w http.ResponseWriter, r *http.Request, 
 // PublicResourceFile 供应商签名拉取：GET/HEAD /api/public/resources/:id/file
 func (endpoints Endpoints) PublicResourceFile(w http.ResponseWriter, r *http.Request, id string) {
 	q := r.URL.Query()
-	resource, err := endpoints.ResourceUseCases.GetPublicReadyResource(id, q.Get("expires"), q.Get("signature"), q.Get("variant"))
+	resource, err := endpoints.ResourceUseCases.GetPublicReadyResource(r.Context(), id, q.Get("expires"), q.Get("signature"), q.Get("variant"))
 	if err != nil {
 		httpx.FailError(w, err)
 		return
@@ -84,7 +85,15 @@ func (endpoints Endpoints) WriteResourceFile(w http.ResponseWriter, r *http.Requ
 }
 
 func (endpoints Endpoints) writeResourceStream(w http.ResponseWriter, r *http.Request, resource storagedto.Resource, variant string, attachment bool, downloadName string, cacheControl string) {
-	stream, err := endpoints.ResourceUseCases.OpenResourceFile(r.Context(), resource, variant, r.Header.Get("Range"))
+	var (
+		stream storage.ObjectStream
+		err    error
+	)
+	if r.Method == http.MethodHead && endpoints.ResourceUseCases.HeadResourceFile != nil {
+		stream, err = endpoints.ResourceUseCases.HeadResourceFile(r.Context(), resource, variant, r.Header.Get("Range"))
+	} else {
+		stream, err = endpoints.ResourceUseCases.OpenResourceFile(r.Context(), resource, variant, r.Header.Get("Range"))
+	}
 	if err != nil {
 		httpx.FailError(w, err)
 		return

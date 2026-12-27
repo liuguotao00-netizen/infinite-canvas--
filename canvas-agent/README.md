@@ -1,8 +1,8 @@
 # Canvas Agent
 
-网页对话通过本地服务运行 Codex，插件通过同一个 MCP 操作画布。工具定义、节点操作和生成流程继续使用网页现有实现。
+网页对话通过本地服务运行 Codex，插件通过同一个 MCP 操作画布。工具定义由服务端 `toolcatalog` 生成；画布/媒体/控制动作与只读查询统一调用服务端 Agent 接口完成鉴权、策略校验、审批和审计，网页只负责同步当前画布与展示结果。
 
-当前 npm 包版本：`0.1.6`（`canvas-agent/package.json`、`.codex-plugin/plugin.json`、`index.mjs` MCP Server 与 `codex.mjs` 客户端标识保持同一版本）。
+当前 npm 包版本：`0.1.6`（`canvas-agent/package.json`、`canvas-agent/.codex-plugin/plugin.json`、`index.mjs` MCP Server 与 `codex.mjs` 客户端标识保持同一版本）。
 
 ## 启动
 
@@ -27,6 +27,8 @@ Codex 尚未登录时执行 `npx -y @openai/codex@0.169.1 login` 并完成登录
 - 视频分析：优先由网页上传 Blob；仅在必须传远程 URL 时才由本地 Agent 下载，且只允许 http/https 公网地址（拒绝回环/私网/链路本地/CGNAT/IPv6 本地地址）、禁止重定向，单文件最大 256MB，防止被网页诱导访问本机或内网资源。
 - 浏览器/网页侧：站点账号登录态只由 HttpOnly Cookie（`mfncanvas_access` / `mfncanvas_refresh`）承载；本地 Agent Token 仅用于连接本机 `127.0.0.1` 服务，与站点会话 Cookie 相互独立。插件打开画布时会通过 URL hash 传入 `agentUrl` / `agentToken`，页面消费后立即从地址栏移除，不写入 `localStorage`（网页端仅保留当前会话内存连接信息）。
 - 断开连接会结束对应 Codex 进程，已提交的生成任务仍由现有画布流程处理。
+- 网页删除 Codex 会话时分别执行平台 Agent 会话清理（幂等）与本地 `thread/archive` 归档：未连接本机服务或线程属于其他本地服务时归档显式失败，网页保留该会话并允许重试，不伪装删除成功；删除前会先停止该会话的在途 turn。
+- 工具调用：Codex/MCP 只使用原生工具调用与服务端生成的工具目录，不从正文或 Markdown/JSON 示例提取执行指令，不启用文本协议回退。无 `steps` 的 `set_agent_state` 走受工作版本校验的会话状态更新用例并校验节点归属；模型步的进度、阶段、可恢复性、媒体地址/素材 ID 与视频时长约束来自同一服务端工具事实。模型不支持视觉时不会假装已查看图片。
 
 ## 插件自动连接
 
@@ -67,7 +69,7 @@ codex mcp add mfncanvas -- npx -y @mfncanvas/canvas-agent@latest mcp
 
 ## ComfyUI Bridge（独立 Go 模块）
 
-`canvas-agent/native/comfy-bridge/` 是独立的 Go 模块（`module mfncanvas/comfy-bridge`），实现本地 ComfyUI Bridge 客户端与恢复/输出逻辑，不随 npm 包发布（`package.json` 的 `files` 仅包含 `index.mjs` 与 `codex.mjs`）。
+`canvas-agent/native/comfy-bridge/` 是独立的 Go 模块（`module mfncanvas/comfy-bridge`），实现本地 ComfyUI Bridge 客户端与恢复/输出逻辑，不随 npm 包发布（`package.json` 的 `files` 仅包含 `index.mjs`、`codex.mjs` 与 `suggestions.mjs`）。
 
 - 构建：`cd canvas-agent/native/comfy-bridge && go build -trimpath -ldflags="-s -w" -o MfnCanvas-ComfyBridge .`
 - 测试：`cd canvas-agent/native/comfy-bridge && go vet ./... && go test -count=1 ./...`

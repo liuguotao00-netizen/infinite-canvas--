@@ -6,10 +6,14 @@ import (
 	"gorm.io/gorm"
 )
 
-// CanvasStorageUsage 按个人用户统计占用；任一项查询失败都显式返回，禁止把失败当成 0。
+// CanvasStorageUsage 按个人用户统计占用（含画布正文与画布媒体版本表）；任一项查询失败都显式返回，禁止把失败当成 0。
 func CanvasStorageUsage(db *gorm.DB, userID string) (bytes, count int64, err error) {
 	store := repo.NewStore(db)
-	bytes, err = store.SumCanvasProjectDataBytes(userID)
+	projectBytes, err := store.SumCanvasProjectDataBytes(userID)
+	if err != nil {
+		return 0, 0, err
+	}
+	versionBytes, err := store.SumCanvasMediaVersionBytesTx(db, userID)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -17,5 +21,5 @@ func CanvasStorageUsage(db *gorm.DB, userID string) (bytes, count int64, err err
 	if err != nil {
 		return 0, 0, err
 	}
-	return bytes, count, nil
+	return projectBytes + versionBytes, count, nil
 }

@@ -1,23 +1,34 @@
 package service
 
 import (
-	storageservice "mfncanvas/internal/modules/storage/service"
-
 	"encoding/json"
+	storageservice "mfncanvas/internal/modules/storage/service"
 	"mfncanvas/internal/platform/kernel"
 	"strings"
 )
 
-type canvasMediaAssetReference struct {
+const (
+	CanvasAssetReferenceScopePrimary = "primary"
+	CanvasAssetReferenceScopeHistory = "history"
+	CanvasAssetReferenceScopePreview = "preview"
+)
+
+type CanvasMediaAssetReference struct {
 	AssetID    string
 	ResourceID string
 	NodeID     string
 }
 
+// CanvasAssetReference 是画布文档中的一条素材/资源引用；Scope 区分主媒体、历史版本与预览/其他引用。
+type CanvasAssetReference struct {
+	AssetID    string `json:"assetId,omitempty"`
+	ResourceID string `json:"resourceId,omitempty"`
+	NodeID     string `json:"nodeId,omitempty"`
+	Scope      string `json:"scope"`
+}
+
 func CanvasMediaAssetsPendingError() *kernel.AppError {
-	err := kernel.BadRequest("画布媒体尚未进入素材库，正在重新对齐")
-	err.Reason = kernel.ReasonCanvasMediaAssetsPending
-	return err
+	return kernel.NewBusinessError(kernel.ReasonCanvasMediaAssetsPending, "画布媒体尚未进入素材库，正在重新对齐")
 }
 
 func CanvasResourcesMissingError(resourceIDs []string) *kernel.AppError {
@@ -28,34 +39,34 @@ func CanvasResourcesMissingError(resourceIDs []string) *kernel.AppError {
 	return err
 }
 
-func CanvasMediaAssetReferences(raw json.RawMessage) ([]canvasMediaAssetReference, []string, error) {
-	var payload struct {
-		Nodes []struct {
-			ID       string `json:"id"`
-			Type     string `json:"type"`
-			Metadata struct {
-				AssetID    string `json:"assetId"`
-				StorageKey string `json:"storageKey"`
-				Content    string `json:"content"`
-			} `json:"metadata"`
-		} `json:"nodes"`
-	}
+// CanvasMediaAssetReferences 解析活动媒体节点的主媒体引用与全文档资源 ID。
+// 它是画布保存校验与素材反向引用检查共用的唯一解析入口。
+func CanvasMediaAssetReferences(raw json.RawMessage) ([]CanvasMediaAssetReference, []string, error) {
+	// 单次解析即可同时抽取活动媒体引用与全文档资源 ID，避免保存校验重复解码整份画布 JSON。
+	var payload map[string]any
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		return nil, nil, err
 	}
-	references := make([]canvasMediaAssetReference, 0)
+	references := make([]CanvasMediaAssetReference, 0)
 	resourceIDs := map[string]struct{}{}
-	collectCanvasResourceIDs(raw, resourceIDs)
-	for _, node := range payload.Nodes {
-		if !isCanvasMediaKind(node.Type) {
+	walkCanvasResourceIDs(payload, resourceIDs)
+	rawNodes, _ := payload["nodes"].([]any)
+	for _, item := range rawNodes {
+		node, _ := item.(map[string]any)
+		if node == nil {
 			continue
 		}
-		resourceID := firstCanvasResourceID(node.Metadata.StorageKey, node.Metadata.Content)
+		nodeType := canvasStringValue(node["type"])
+		if !isCanvasMediaKind(nodeType) {
+			continue
+		}
+		metadata, _ := node["metadata"].(map[string]any)
+		resourceID := firstCanvasResourceID(canvasStringValue(metadata["storageKey"]), canvasStringValue(metadata["content"]))
 		if resourceID == "" {
 			continue
 		}
-		references = append(references, canvasMediaAssetReference{
-			AssetID: strings.TrimSpace(node.Metadata.AssetID), ResourceID: resourceID, NodeID: node.ID,
+		references = append(references, CanvasMediaAssetReference{
+			AssetID: strings.TrimSpace(canvasStringValue(metadata["assetId"])), ResourceID: resourceID, NodeID: canvasStringValue(node["id"]),
 		})
 		resourceIDs[resourceID] = struct{}{}
 	}
@@ -64,6 +75,236 @@ func CanvasMediaAssetReferences(raw json.RawMessage) ([]canvasMediaAssetReferenc
 		ids = append(ids, id)
 	}
 	return references, ids, nil
+}
+
+// CanvasAssetReferences 解析文档中的主媒体、历史版本与预览/其他引用。
+// 主媒体引用与保存校验使用同一节点类型集合；历史（mediaVersions、imageRotation）与预览（会话/智能体等）分开归类。
+func CanvasAssetReferences(raw json.RawMessage) ([]CanvasAssetReference, error) {
+	var payload map[string]any
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return nil, err
+	}
+	references := make([]CanvasAssetReference, 0)
+	seen := map[string]bool{}
+	add := func(ref CanvasAssetReference) {
+		ref.AssetID = strings.TrimSpace(ref.AssetID)
+		ref.ResourceID = strings.TrimSpace(ref.ResourceID)
+		ref.NodeID = strings.TrimSpace(ref.NodeID)
+		if ref.AssetID == "" && ref.ResourceID == "" {
+			return
+		}
+		if ref.Scope == "" {
+			ref.Scope = CanvasAssetReferenceScopePreview
+		}
+		key := ref.Scope + "|" + ref.NodeID + "|" + ref.AssetID + "|" + ref.ResourceID
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		references = append(references, ref)
+	}
+	nodes, _ := payload["nodes"].([]any)
+	for _, item := range nodes {
+		node, _ := item.(map[string]any)
+		if node == nil {
+			continue
+		}
+		nodeID := canvasStringValue(node["id"])
+		nodeType := canvasStringValue(node["type"])
+		metadata, _ := node["metadata"].(map[string]any)
+		if metadata == nil {
+			metadata = map[string]any{}
+		}
+		if assetID := canvasStringValue(metadata["assetId"]); assetID != "" {
+			add(CanvasAssetReference{AssetID: assetID, NodeID: nodeID, Scope: CanvasAssetReferenceScopePrimary})
+		}
+		if isCanvasMediaKind(nodeType) {
+			if resourceID := firstCanvasResourceID(canvasStringValue(metadata["storageKey"]), canvasStringValue(metadata["content"])); resourceID != "" {
+				add(CanvasAssetReference{ResourceID: resourceID, NodeID: nodeID, Scope: CanvasAssetReferenceScopePrimary})
+			}
+		}
+		if versions, ok := metadata["mediaVersions"].([]any); ok {
+			for _, rawVersion := range versions {
+				version, _ := rawVersion.(map[string]any)
+				if version == nil {
+					continue
+				}
+				if media, _ := version["media"].(map[string]any); media != nil {
+					collectCanvasMediaObjectReferences(media, nodeID, CanvasAssetReferenceScopeHistory, add)
+				}
+				if candidates, ok := version["candidates"].([]any); ok {
+					for _, rawCandidate := range candidates {
+						candidate, _ := rawCandidate.(map[string]any)
+						if candidate == nil {
+							continue
+						}
+						if media, _ := candidate["media"].(map[string]any); media != nil {
+							collectCanvasMediaObjectReferences(media, nodeID, CanvasAssetReferenceScopeHistory, add)
+						}
+						collectCanvasMediaObjectReferences(candidate, nodeID, CanvasAssetReferenceScopeHistory, add)
+					}
+				}
+			}
+		}
+		if rotation, ok := metadata["imageRotation"].(map[string]any); ok {
+			if original, ok := rotation["original"].(map[string]any); ok {
+				if resourceID := firstCanvasResourceID(canvasStringValue(original["storageKey"]), canvasStringValue(original["content"])); resourceID != "" {
+					add(CanvasAssetReference{ResourceID: resourceID, NodeID: nodeID, Scope: CanvasAssetReferenceScopeHistory})
+				}
+			}
+			if variants, ok := rotation["variants"].(map[string]any); ok {
+				for _, rawVariant := range variants {
+					variant, _ := rawVariant.(map[string]any)
+					if variant == nil {
+						continue
+					}
+					if resourceID := firstCanvasResourceID(canvasStringValue(variant["storageKey"]), canvasStringValue(variant["content"])); resourceID != "" {
+						add(CanvasAssetReference{ResourceID: resourceID, NodeID: nodeID, Scope: CanvasAssetReferenceScopeHistory})
+					}
+				}
+			}
+		}
+		for key, value := range metadata {
+			switch key {
+			case "assetId", "storageKey", "content", "mediaVersions", "imageRotation":
+				continue
+			}
+			collectCanvasPreviewReferences(value, nodeID, add)
+		}
+	}
+	for key, value := range payload {
+		if key == "nodes" {
+			continue
+		}
+		collectCanvasPreviewReferences(value, "", add)
+	}
+	return references, nil
+}
+
+// CanvasMediaVersionAssetReferences 解析 canvas_media_versions 表中的版本记录（主图、候选、生成/输入快照与回执），
+// 提取其中所有素材 ID 与资源 ID 并统一归类为历史引用（history）；任一非空字段 JSON 损坏必须返回错误以 fail-closed。
+func CanvasMediaVersionAssetReferences(nodeID, mediaJSON, candidatesJSON, generationJSON, inputSnapshotJSON, receiptJSON string) ([]CanvasAssetReference, error) {
+	references := make([]CanvasAssetReference, 0)
+	seen := map[string]bool{}
+	add := func(ref CanvasAssetReference) {
+		ref.AssetID = strings.TrimSpace(ref.AssetID)
+		ref.ResourceID = strings.TrimSpace(ref.ResourceID)
+		ref.NodeID = strings.TrimSpace(ref.NodeID)
+		if ref.AssetID == "" && ref.ResourceID == "" {
+			return
+		}
+		ref.Scope = CanvasAssetReferenceScopeHistory
+		key := ref.Scope + "|" + ref.NodeID + "|" + ref.AssetID + "|" + ref.ResourceID
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		references = append(references, ref)
+	}
+	if trimmed := strings.TrimSpace(mediaJSON); trimmed != "" {
+		var media map[string]any
+		if err := json.Unmarshal([]byte(trimmed), &media); err != nil {
+			return nil, err
+		}
+		collectCanvasMediaObjectReferences(media, nodeID, CanvasAssetReferenceScopeHistory, add)
+		collectCanvasStructuredReferences(media, nodeID, CanvasAssetReferenceScopeHistory, add)
+	}
+	if trimmed := strings.TrimSpace(candidatesJSON); trimmed != "" {
+		var candidates []any
+		if err := json.Unmarshal([]byte(trimmed), &candidates); err != nil {
+			return nil, err
+		}
+		for _, rawCandidate := range candidates {
+			candidate, _ := rawCandidate.(map[string]any)
+			if candidate == nil {
+				continue
+			}
+			if media, _ := candidate["media"].(map[string]any); media != nil {
+				collectCanvasMediaObjectReferences(media, nodeID, CanvasAssetReferenceScopeHistory, add)
+			}
+			collectCanvasMediaObjectReferences(candidate, nodeID, CanvasAssetReferenceScopeHistory, add)
+			collectCanvasStructuredReferences(candidate, nodeID, CanvasAssetReferenceScopeHistory, add)
+		}
+	}
+	for _, rawField := range []string{generationJSON, inputSnapshotJSON, receiptJSON} {
+		trimmed := strings.TrimSpace(rawField)
+		if trimmed == "" {
+			continue
+		}
+		var value any
+		if err := json.Unmarshal([]byte(trimmed), &value); err != nil {
+			return nil, err
+		}
+		collectCanvasStructuredReferences(value, nodeID, CanvasAssetReferenceScopeHistory, add)
+	}
+	return references, nil
+}
+
+func collectCanvasMediaObjectReferences(media map[string]any, nodeID, scope string, add func(CanvasAssetReference)) {
+	if media == nil {
+		return
+	}
+	if assetID := canvasStringValue(media["assetId"]); assetID != "" {
+		add(CanvasAssetReference{AssetID: assetID, NodeID: nodeID, Scope: scope})
+	}
+	for _, key := range []string{"storageKey", "content", "previewContent"} {
+		if resourceID := storageservice.ParseResourceID(canvasStringValue(media[key])); resourceID != "" {
+			add(CanvasAssetReference{ResourceID: resourceID, NodeID: nodeID, Scope: scope})
+		}
+	}
+}
+
+func collectCanvasPreviewReferences(value any, nodeID string, add func(CanvasAssetReference)) {
+	collectCanvasStructuredReferences(value, nodeID, CanvasAssetReferenceScopePreview, add)
+}
+
+func collectCanvasStructuredReferences(value any, nodeID, scope string, add func(CanvasAssetReference)) {
+	switch item := value.(type) {
+	case map[string]any:
+		for key, child := range item {
+			if key == "assetId" {
+				if assetID := canvasStringValue(child); assetID != "" {
+					add(CanvasAssetReference{AssetID: assetID, NodeID: nodeID, Scope: scope})
+				}
+				continue
+			}
+			lowerKey := strings.ToLower(strings.TrimSpace(key))
+			if lowerKey == "resourceid" || lowerKey == "resource_id" {
+				if text, ok := child.(string); ok {
+					if resourceID := storageservice.ValidResourceID(text); resourceID != "" {
+						add(CanvasAssetReference{ResourceID: resourceID, NodeID: nodeID, Scope: scope})
+						continue
+					}
+				}
+			}
+			if canvasReferenceKey(lowerKey) {
+				if text, ok := child.(string); ok {
+					if resourceID := storageservice.ParseResourceID(text); resourceID != "" {
+						add(CanvasAssetReference{ResourceID: resourceID, NodeID: nodeID, Scope: scope})
+						continue
+					}
+				}
+			}
+			collectCanvasStructuredReferences(child, nodeID, scope, add)
+		}
+	case []any:
+		for _, child := range item {
+			collectCanvasStructuredReferences(child, nodeID, scope, add)
+		}
+	case string:
+		if resourceID := storageservice.ParseResourceID(item); resourceID != "" {
+			add(CanvasAssetReference{ResourceID: resourceID, NodeID: nodeID, Scope: scope})
+		}
+	}
+}
+
+func canvasReferenceKey(lowerKey string) bool {
+	switch lowerKey {
+	case "storagekey", "resourcekey", "url", "dataurl", "content", "sourceurl", "coverurl", "sourceresultstoragekey":
+		return true
+	default:
+		return strings.HasSuffix(lowerKey, "storagekey") || strings.HasSuffix(lowerKey, "resourcekey")
+	}
 }
 
 func collectCanvasResourceIDs(raw json.RawMessage, into map[string]struct{}) {
@@ -105,6 +346,11 @@ func firstCanvasResourceID(values ...string) string {
 		}
 	}
 	return ""
+}
+
+func canvasStringValue(value any) string {
+	text, _ := value.(string)
+	return text
 }
 
 func isCanvasMediaKind(kind string) bool {

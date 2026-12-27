@@ -17,7 +17,9 @@ import (
 	"gorm.io/gorm"
 
 	storagedto "mfncanvas/internal/modules/storage/dto"
+	storagemodel "mfncanvas/internal/modules/storage/model"
 	storagerepository "mfncanvas/internal/modules/storage/repository"
+	"mfncanvas/internal/platform/database"
 	kernel "mfncanvas/internal/platform/kernel"
 	"mfncanvas/internal/platform/storage"
 )
@@ -31,7 +33,7 @@ func (svc Service) PublicStorageConfig() (storagedto.PublicStorageConfig, error)
 	storageSetting = NormalizePrivateStorageSetting(storageSetting)
 	mode := "server_local"
 	if HasAdminStorageProvider(storageSetting) {
-		mode = "server_sqlite_s3"
+		mode = "server_s3"
 	}
 	runtimePolicy, err := svc.runtimePolicy()
 	if err != nil {
@@ -74,40 +76,51 @@ func (svc Service) saveStorageSettingsTx(tx *gorm.DB, storageSetting storagedto.
 	if err != nil {
 		return err
 	}
-	return storagerepository.NewStore(tx).SaveStorageSettingTx(tx, storagedto.StorageSetting{
+	return storagerepository.NewStore(tx).SaveStorageSettingTx(tx, storagemodel.StorageSetting{
 		ID: storagerepository.StorageSettingID, ValueJSON: string(raw), UpdatedAt: kernel.Now(),
 	})
 }
 
-func (svc Service) adminStorageProviderDraft(index int, providerInput *storagedto.StorageProvider) (storagedto.StorageProvider, error) {
-	storageSetting, err := svc.loadStorageSettings()
-	if err != nil {
-		return storagedto.StorageProvider{}, err
-	}
+// resolveAdminStorageProviderDraft 解析测试/统计容量请求的目标配置：
+// 1. 传入 providerInput 时，仅按非空稳定 ID 精确匹配已保存配置，严禁按数组下标兜底；
+// 2. 仅当 Endpoint/Vendor/Type 未变更时允许继承留空的隐藏 SecretAccessKey/SessionToken；
+// 3. 只有与已保存配置连接关键字段完全一致时 matchesSaved 才为 true，未保存草稿绝不允许写库。
+func resolveAdminStorageProviderDraft(
+	storageSetting storagedto.PrivateStorageSetting,
+	index int,
+	providerInput *storagedto.StorageProvider,
+) (provider storagedto.StorageProvider, matchedSavedID string, matchesSaved bool, err error) {
 	storageSetting = NormalizePrivateStorageSetting(storageSetting)
-	if index < 0 || index >= len(storageSetting.Providers) {
-		if providerInput == nil {
-			return storagedto.StorageProvider{}, errors.New("对象存储配置不存在")
+	if providerInput == nil {
+		if index < 0 || index >= len(storageSetting.Providers) {
+			return storagedto.StorageProvider{}, "", false, errors.New("对象存储配置不存在")
 		}
-		return NormalizeStorageProvider(*providerInput), nil
-	}
-	provider := storageSetting.Providers[index]
-	if providerInput != nil {
 		saved := storageSetting.Providers[index]
-		provider = NormalizeStorageProvider(*providerInput)
-		if strings.TrimSpace(provider.SecretAccessKey) == "" {
-			provider.SecretAccessKey = saved.SecretAccessKey
-		}
-		if strings.TrimSpace(provider.SessionToken) == "" {
-			provider.SessionToken = saved.SessionToken
-		}
+		return saved, saved.ID, true, nil
 	}
-	return provider, nil
+	rawID := strings.TrimSpace(providerInput.ID)
+	draft := NormalizeStorageProvider(*providerInput)
+	saved, ok := findSavedStorageProviderByID(rawID, storageSetting.Providers)
+	if !ok {
+		if draft.ClearSessionToken {
+			draft.SessionToken = ""
+		}
+		return draft, "", false, nil
+	}
+	applyInheritedStorageProviderSecrets(&draft, saved)
+	if storageProviderConnectionEqual(draft, saved) {
+		return draft, saved.ID, true, nil
+	}
+	return draft, "", false, nil
 }
 
 // TestAdminStorageProviderContext 沿请求 ctx 执行存储连接探针（不落库）并签发测试票据。
 func (svc Service) TestAdminStorageProviderContext(ctx context.Context, index int, providerInput *storagedto.StorageProvider, host ...string) (StorageConnectionTestResult, error) {
-	provider, err := svc.adminStorageProviderDraft(index, providerInput)
+	storageSetting, err := svc.loadStorageSettings()
+	if err != nil {
+		return StorageConnectionTestResult{}, err
+	}
+	provider, _, _, err := resolveAdminStorageProviderDraft(storageSetting, index, providerInput)
 	if err != nil {
 		return StorageConnectionTestResult{}, err
 	}
@@ -164,23 +177,22 @@ func (svc Service) testStorageProviderConnectionContext(ctx context.Context, pro
 	return nil
 }
 
-// MeasureAdminStorageProviderContext 沿请求 ctx 统计指定 provider 容量并回写 capacity 字段。
+// MeasureAdminStorageProviderContext 沿请求 ctx 统计指定 provider 容量：
+//   - 若传入未保存草稿，仅执行只读临时测算绝不写库；
+//   - 若测算已保存 provider，通过行锁事务仅局部更新 CapacityBytes/CapacityCheckedAt/CapacityExceeded 三个观测字段，
+//     不覆写其他字段、不丢 SessionToken、不自动禁用。
 func (svc Service) MeasureAdminStorageProviderContext(ctx context.Context, index int, providerInput *storagedto.StorageProvider) (StorageCapacityResult, error) {
 	storageSetting, err := svc.loadStorageSettings()
 	if err != nil {
 		return StorageCapacityResult{}, err
 	}
 	storageSetting = NormalizePrivateStorageSetting(storageSetting)
-	if index < 0 || index >= len(storageSetting.Providers) {
-		return StorageCapacityResult{}, errors.New("对象存储配置不存在")
+	provider, matchedSavedID, matchesSaved, err := resolveAdminStorageProviderDraft(storageSetting, index, providerInput)
+	if err != nil {
+		return StorageCapacityResult{}, err
 	}
-	provider := storageSetting.Providers[index]
-	if providerInput != nil {
-		provider = NormalizeStorageProvider(*providerInput)
-		provider.SecretAccessKey = storageSetting.Providers[index].SecretAccessKey
-		if strings.TrimSpace(providerInput.SecretAccessKey) != "" {
-			provider.SecretAccessKey = providerInput.SecretAccessKey
-		}
+	if err := ValidateEnabledStorageDraft(provider); err != nil {
+		return StorageCapacityResult{}, err
 	}
 	bytes, err := svc.measureStorageProviderContext(ctx, provider)
 	if err != nil {
@@ -188,20 +200,74 @@ func (svc Service) MeasureAdminStorageProviderContext(ctx context.Context, index
 	}
 	checkedAt := kernel.Now()
 	limit := storageSetting.CapacityLimitBytes
-	if limit <= 0 {
-		limit = DefaultStorageCapacityLimitBytes
+	if limit < 0 {
+		limit = 0
 	}
-	provider.CapacityBytes = bytes
-	provider.CapacityCheckedAt = checkedAt
-	provider.CapacityExceeded = bytes >= limit
-	if provider.CapacityExceeded {
-		provider.Enabled = false
+	overLimit := limit > 0 && bytes >= limit
+	if !matchesSaved {
+		return StorageCapacityResult{
+			Bytes:        bytes,
+			LimitBytes:   limit,
+			OverLimit:    overLimit,
+			CheckedAt:    checkedAt,
+			ProviderName: provider.Name,
+		}, nil
 	}
-	storageSetting.Providers[index] = provider
-	if err := svc.saveStorageSettings(storageSetting); err != nil {
+	updatedLimit, updatedOverLimit, err := svc.updateProviderCapacityObservation(matchedSavedID, provider, bytes, checkedAt)
+	if err != nil {
 		return StorageCapacityResult{}, err
 	}
-	return StorageCapacityResult{Bytes: bytes, LimitBytes: limit, OverLimit: provider.CapacityExceeded, CheckedAt: checkedAt, ProviderName: provider.Name}, nil
+	return StorageCapacityResult{
+		Bytes:        bytes,
+		LimitBytes:   updatedLimit,
+		OverLimit:    updatedOverLimit,
+		CheckedAt:    checkedAt,
+		ProviderName: provider.Name,
+	}, nil
+}
+
+// updateProviderCapacityObservation 在 FOR UPDATE 行锁事务内仅局部更新匹配 provider 的三个容量观测字段，
+// 防止并发保存配置发生 Lost Update、丢失 SessionToken 或覆盖其他字段，且绝不自动禁用 provider。
+func (svc Service) updateProviderCapacityObservation(
+	providerID string,
+	measuredProvider storagedto.StorageProvider,
+	bytes int64,
+	checkedAt string,
+) (limit int64, overLimit bool, err error) {
+	err = svc.store.Transaction(func(tx *gorm.DB) error {
+		latest, found, loadErr := svc.loadStorageSettingsTx(tx, true)
+		if loadErr != nil {
+			return loadErr
+		}
+		limit = latest.CapacityLimitBytes
+		if limit < 0 {
+			limit = 0
+		}
+		overLimit = limit > 0 && bytes >= limit
+		if !found {
+			return nil
+		}
+		updated := false
+		for i := range latest.Providers {
+			if latest.Providers[i].ID != providerID {
+				continue
+			}
+			// 若测算期间该 provider 连接已被管理员并发修改，放弃陈旧测算结果。
+			if !storageProviderConnectionEqual(latest.Providers[i], measuredProvider) {
+				return nil
+			}
+			latest.Providers[i].CapacityBytes = bytes
+			latest.Providers[i].CapacityCheckedAt = checkedAt
+			latest.Providers[i].CapacityExceeded = overLimit
+			updated = true
+			break
+		}
+		if !updated {
+			return nil
+		}
+		return svc.saveStorageSettingsTx(tx, latest)
+	})
+	return limit, overLimit, err
 }
 
 // MeasureAllEnabledStorageProviders 统计全部启用 provider 容量并持久化，单个失败只记录日志。
@@ -211,20 +277,36 @@ func (svc Service) MeasureAllEnabledStorageProviders() {
 	svc.MeasureAllEnabledStorageProvidersContext(ctx)
 }
 
-// MeasureAllEnabledStorageProvidersContext 按调度器 ctx 容量巡检，取消后尽快停止后续 provider 统计。
+// MeasureAllEnabledStorageProvidersContext 按调度器 ctx 容量巡检，取消后尽快停止后续 provider 统计；
+// 多实例部署下通过 PG 独占连接咨询锁互斥执行，避免多副本重复扫描对象存储桶；
+// 每次测算在事务外完成后，通过行锁事务仅局部更新三个观测字段，绝不自动禁用 provider。
 func (svc Service) MeasureAllEnabledStorageProvidersContext(ctx context.Context) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil || svc.store == nil {
+		return
+	}
+	if _, err := database.TryWithAdvisoryLock(ctx, svc.store, "storage-capacity", func(lockCtx context.Context) error {
+		svc.measureAllEnabledStorageProvidersLocked(lockCtx)
+		return nil
+	}); err != nil && ctx.Err() == nil {
+		slog.Warn(fmt.Sprintf("storage capacity advisory lock failed err=%v", err))
+	}
+}
+
+func (svc Service) measureAllEnabledStorageProvidersLocked(ctx context.Context) {
 	storageSetting, err := svc.loadStorageSettings()
 	if err != nil {
 		slog.Warn(fmt.Sprintf("storage capacity settings load failed err=%v", err))
 		return
 	}
 	storageSetting = NormalizePrivateStorageSetting(storageSetting)
-	changed := false
-	for i, provider := range storageSetting.Providers {
+	for _, provider := range storageSetting.Providers {
 		if ctx.Err() != nil {
 			return
 		}
-		if !provider.Enabled {
+		if !provider.Enabled || !StorageProviderConfigured(provider) {
 			continue
 		}
 		bytes, err := svc.measureStorageProviderContext(ctx, provider)
@@ -235,18 +317,8 @@ func (svc Service) MeasureAllEnabledStorageProvidersContext(ctx context.Context)
 			slog.Warn(fmt.Sprintf("storage capacity measure failed provider=%s err=%v", provider.Name, err))
 			continue
 		}
-		provider.CapacityBytes = bytes
-		provider.CapacityCheckedAt = kernel.Now()
-		provider.CapacityExceeded = bytes >= storageSetting.CapacityLimitBytes
-		if provider.CapacityExceeded {
-			provider.Enabled = false
-		}
-		storageSetting.Providers[i] = provider
-		changed = true
-	}
-	if changed {
-		if err := svc.saveStorageSettings(storageSetting); err != nil {
-			slog.Warn(fmt.Sprintf("storage capacity settings save failed err=%v", err))
+		if _, _, saveErr := svc.updateProviderCapacityObservation(provider.ID, provider, bytes, kernel.Now()); saveErr != nil {
+			slog.Warn(fmt.Sprintf("storage capacity settings save failed provider=%s err=%v", provider.Name, saveErr))
 		}
 	}
 }

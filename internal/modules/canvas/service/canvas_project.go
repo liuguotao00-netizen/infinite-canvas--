@@ -33,13 +33,54 @@ func CanvasProjectFromRaw(
 		return canvasmodel.CanvasProject{}, errors.New("画布项目数据无效")
 	}
 
+	title, nodeCount, thumbnailURL := ExtractCanvasProjectSummaryFields(string(raw))
 	return canvasmodel.CanvasProject{
-		OwnerKey:    strings.TrimSpace(userID),
-		ID:          metadata.ID,
-		ProjectData: string(raw),
-		CreatedAt:   metadata.CreatedAt,
-		UpdatedAt:   metadata.UpdatedAt,
+		OwnerKey:     strings.TrimSpace(userID),
+		ID:           metadata.ID,
+		ProjectData:  string(raw),
+		Title:        title,
+		NodeCount:    nodeCount,
+		ThumbnailURL: thumbnailURL,
+		CreatedAt:    metadata.CreatedAt,
+		UpdatedAt:    metadata.UpdatedAt,
 	}, nil
+}
+
+// ExtractCanvasProjectSummaryFields 从画布 JSON 文档提取列表展示与筛选排序所需的标量列：
+// title（截断至 200 rune）、nodeCount 与首个媒体节点缩略图标识。
+func ExtractCanvasProjectSummaryFields(projectData string) (title string, nodeCount int, thumbnailURL string) {
+	if strings.TrimSpace(projectData) == "" {
+		return "", 0, ""
+	}
+	var doc struct {
+		Title string           `json:"title"`
+		Nodes []map[string]any `json:"nodes"`
+	}
+	if json.Unmarshal([]byte(projectData), &doc) != nil {
+		return "", 0, ""
+	}
+	title = truncateCanvasRunes(strings.TrimSpace(doc.Title), 200)
+	nodeCount = len(doc.Nodes)
+	for _, node := range doc.Nodes {
+		nodeType, _ := node["type"].(string)
+		if nodeType != "image" && nodeType != "video" && nodeType != "panorama" {
+			continue
+		}
+		meta, _ := node["metadata"].(map[string]any)
+		if meta == nil {
+			continue
+		}
+		for _, key := range []string{"storageKey", "previewContent", "content"} {
+			if raw, ok := meta[key].(string); ok {
+				trimmed := strings.TrimSpace(raw)
+				if trimmed != "" && !strings.HasPrefix(trimmed, "data:") && len(trimmed) <= 512 {
+					thumbnailURL = trimmed
+					return title, nodeCount, thumbnailURL
+				}
+			}
+		}
+	}
+	return title, nodeCount, thumbnailURL
 }
 
 func CanvasProjectData(
