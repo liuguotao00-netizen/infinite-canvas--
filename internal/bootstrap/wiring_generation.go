@@ -11,7 +11,7 @@ import (
 
 	"gorm.io/gorm"
 
-	adminsvc "mfncanvas/internal/modules/admin/service"
+	agentapp "mfncanvas/internal/modules/agent/application"
 	billingsvc "mfncanvas/internal/modules/billing/service"
 	channelsapp "mfncanvas/internal/modules/channels/application"
 	genmod "mfncanvas/internal/modules/generation"
@@ -69,12 +69,32 @@ type generationBootstrapDeps struct {
 	settlement     billingsvc.SettlementSources
 	protocols      func() (*protocol.Registry, error)
 	metrics        *observability.Metrics
+	agentNode      generationapp.AgentDeps
+}
+
+// generationTurnBudgetLimits 把 Agent 域轮次预算快照适配为生成域窄 DTO，供切线/确认复核本轮授权。
+func generationTurnBudgetLimits(tx *gorm.DB, userID, agentTurnID string) (generationdto.TurnBudgetLimits, bool, error) {
+	limits, found, err := agentapp.LookupTurnBudgetLimits(tx, userID, agentTurnID)
+	if err != nil || !found {
+		return generationdto.TurnBudgetLimits{}, found, err
+	}
+	return generationdto.TurnBudgetLimits{
+		MaxCreditsMicrocredits: limits.MaxCreditsMicrocredits,
+		MaxGenerationTasks:     limits.MaxGenerationTasks,
+		MaxVideoSeconds:        limits.MaxVideoSeconds,
+		ExpiresAt:              limits.ExpiresAt,
+	}, true, nil
 }
 
 // newGenerationApplication 装配 generation 域的唯一应用实例：HTTP、worker、管理层全部共享它。
 func newGenerationApplication(cfg generationBootstrapDeps) generationapp.Service {
 	store := cfg.store
+	agentDeps := cfg.agentNode
+	if agentDeps.TurnBudgetLimits == nil {
+		agentDeps.TurnBudgetLimits = generationTurnBudgetLimits
+	}
 	return generationapp.New(store, generationapp.Deps{
+		Agent: agentDeps,
 		Identity: generationapp.IdentityDeps{
 			UserFromContext: func(ctx context.Context) (generationapp.Actor, bool) {
 				user, ok := userssvc.UserFromContext(ctx)
@@ -82,6 +102,12 @@ func newGenerationApplication(cfg generationBootstrapDeps) generationapp.Service
 					return generationapp.Actor{}, false
 				}
 				return user.Actor(), true
+			},
+			UserActive: func(tx *gorm.DB, userID string) (bool, error) {
+				return userssvc.UserActive(tx, userID)
+			},
+			LockActiveUserTx: func(tx *gorm.DB, userID string) (bool, error) {
+				return userssvc.LockUserActiveTx(tx, userID)
 			},
 		},
 		Settings: generationapp.SettingsDeps{
@@ -91,6 +117,13 @@ func newGenerationApplication(cfg generationBootstrapDeps) generationapp.Service
 					return false, err
 				}
 				return value.Enabled(key)
+			},
+			AgentStepLimits: func(tx *gorm.DB) (int64, int, error) {
+				policy, err := settingssvc.ReadRuntimeResourcePolicy(tx)
+				if err != nil {
+					return 0, 0, err
+				}
+				return policy.AgentStepMaxOutputTokens, policy.AgentStepTimeoutSeconds, nil
 			},
 		},
 		Channels: generationapp.ChannelDeps{
@@ -129,8 +162,12 @@ func newGenerationApplication(cfg generationBootstrapDeps) generationapp.Service
 				*row = generationapp.ChannelModelFromChannelsDTO(loaded)
 				return nil
 			},
-			ResolveStoredChannelModelCapability: func(row generationapp.ChannelModel) (*channelssvc.ModelCapabilityConfig, error) {
-				loaded, found, err := channelssvc.LoadChannelModelForGeneration(store, row.ID, row.ChannelID, row.ModelKey)
+			ResolveStoredChannelModelCapability: func(tx *gorm.DB, row generationapp.ChannelModel) (*channelssvc.ModelCapabilityConfig, error) {
+				db := tx
+				if db == nil {
+					db = store
+				}
+				loaded, found, err := channelssvc.LoadChannelModelForGeneration(db, row.ID, row.ChannelID, row.ModelKey)
 				if err != nil {
 					return nil, err
 				}
@@ -142,6 +179,10 @@ func newGenerationApplication(cfg generationBootstrapDeps) generationapp.Service
 			ResolveLogicalModelSelection: func(tx *gorm.DB, actor generationapp.Actor, logicalModelID string, input map[string]any, taskType, operation string) (map[string]any, *channelssvc.RoutedModel, error) {
 				return cfg.channelsApp.ResolveLogicalModelTaskSelection(tx, actor.ID, logicalModelID, input, taskType, operation)
 			},
+			ResolveLogicalModelSelectionExcluding: func(tx *gorm.DB, actor generationapp.Actor, logicalModelID string, input map[string]any, taskType, operation string, excludeRouteIDs []string) (map[string]any, *channelssvc.RoutedModel, error) {
+				return cfg.channelsApp.ResolveLogicalModelTaskSelectionExcluding(tx, actor.ID, logicalModelID, input, taskType, operation, excludeRouteIDs)
+			},
+			RecordRouteUpstreamFailure: cfg.channelsApp.RecordLogicalRouteUpstreamFailure,
 			SelectModelChannel: func(modelKey, channelID string) (channelsdto.ChannelRuntime, error) {
 				return channelssvc.SelectRuntimeModelChannel(store, modelKey, channelID)
 			},
@@ -159,7 +200,7 @@ func newGenerationApplication(cfg generationBootstrapDeps) generationapp.Service
 			PrepareWorkflow: func(tx *gorm.DB, ctx context.Context, actor generationapp.Actor, channel channelsdto.ChannelRuntime, row generationapp.ChannelModel, entry generationapp.WorkflowEntry, input generationapp.WorkflowRunInput, billingOrderID string, credits float64) (generationapp.WorkflowPreparation, error) {
 				prepared, err := cfg.workflowsApp.PrepareChannelModelWorkflow(
 					tx, ctx,
-					workflowsapp.Actor{ID: actor.ID, Username: actor.Username, Role: actor.Role},
+					actor,
 					channel,
 					workflowsapp.ChannelModel{ModelKey: row.ModelKey, Protocol: row.Protocol, ProtocolRelease: row.ProtocolRelease, ChannelLabel: row.ChannelLabel},
 					workflowsEntryFromGenerationEntry(entry),
@@ -177,7 +218,7 @@ func newGenerationApplication(cfg generationBootstrapDeps) generationapp.Service
 			SubmitWorkflow: func(store *gorm.DB, ctx context.Context, actor generationapp.Actor, channel channelsdto.ChannelRuntime, row generationapp.ChannelModel, entry generationapp.WorkflowEntry, input generationapp.WorkflowRunInput, taskID, billingOrderID string, credits float64) (generationapp.WorkflowTaskResult, error) {
 				result, err := cfg.workflowsApp.SubmitPreparedChannelModelWorkflow(
 					store, ctx,
-					workflowsapp.Actor{ID: actor.ID, Username: actor.Username, Role: actor.Role},
+					actor,
 					channel,
 					workflowsapp.ChannelModel{ModelKey: row.ModelKey, Protocol: row.Protocol, ProtocolRelease: row.ProtocolRelease, ChannelLabel: row.ChannelLabel},
 					workflowsEntryFromGenerationEntry(entry),
@@ -191,9 +232,7 @@ func newGenerationApplication(cfg generationBootstrapDeps) generationapp.Service
 			},
 			RequireWorkflowPluginForUser: cfg.workflowsApp.RequireWorkflowPluginForUser,
 			QueryWorkflow: func(tx *gorm.DB, ctx context.Context, actor generationapp.Actor, taskID string) (generationapp.WorkflowTaskResult, error) {
-				result, err := cfg.workflowsApp.GetWorkflowTask(tx, ctx, workflowsapp.Actor{
-					ID: actor.ID, Username: actor.Username, Role: actor.Role,
-				}, taskID)
+				result, err := cfg.workflowsApp.GetWorkflowTask(tx, ctx, actor, taskID)
 				if err != nil {
 					return generationapp.WorkflowTaskResult{}, err
 				}
@@ -202,6 +241,7 @@ func newGenerationApplication(cfg generationBootstrapDeps) generationapp.Service
 			WorkflowTaskNotFound: func(err error) bool { return errors.Is(err, workflowssvc.ErrWorkflowTaskNotFound) },
 		},
 		Billing: generationapp.BillingDeps{
+			QuotePrice: cfg.pricing.QuoteInTx,
 			QuoteModelPrice: func(tx *gorm.DB, req billingsvc.QuoteRequest) error {
 				_, err := cfg.pricing.QuoteInTx(tx, req)
 				return err
@@ -220,22 +260,31 @@ func newGenerationApplication(cfg generationBootstrapDeps) generationapp.Service
 				}
 				return generationapp.BillingOrderViewFromBilling(order), nil
 			},
+			BatchGetBillingOrders: func(tx *gorm.DB, orderIDs []string) (map[string]*generationdto.BillingOrderView, error) {
+				orders, err := billingsvc.GetBillingOrdersByIDs(tx, orderIDs)
+				if err != nil {
+					return nil, err
+				}
+				result := make(map[string]*generationdto.BillingOrderView, len(orders))
+				for id, order := range orders {
+					result[id] = generationapp.BillingOrderViewFromBilling(order)
+				}
+				return result, nil
+			},
 			UpdateBillingOrderTaskID: func(tx *gorm.DB, orderID, taskID string) error {
 				return billingsvc.UpdateBillingOrderTaskID(tx, orderID, taskID)
 			},
-			MarkBillingRunning: billingsvc.MarkBillingRunning,
-			RefundBilling:      billingsvc.RefundBilling,
-			MarkBillingUncertain: func(tx *gorm.DB, orderID, errorText string) error {
-				return billingsvc.MarkBillingUncertain(tx, orderID, errorText)
-			},
-			SettleBilling:                  cfg.settlement.SettleBilling,
-			RestoreRefundedBilling:         cfg.settlement.RestoreRefundedBilling,
-			SettleBillingWithAudioDuration: cfg.settlement.SettleBillingWithAudioDuration,
-			BillingFailureRequiresReview:   cfg.settlement.BillingFailureRequiresReview,
+			MarkBillingRunning:           billingsvc.MarkBillingRunning,
+			BillingFailureRequiresReview: cfg.settlement.BillingFailureRequiresReview,
 			RecordBillingTokenUsage: func(tx *gorm.DB, orderID string, usageBody []byte) error {
 				return cfg.pricing.RecordBillingTokenUsageInTx(tx, orderID, usageBody)
 			},
-			FinalizeTaskOutcomeInTx: cfg.settlement.FinalizeTaskOutcomeInTx,
+			FinalizeTaskOutcomeInTx:     cfg.settlement.FinalizeTaskOutcomeInTx,
+			LockTaskSettlementAccountTx: billingsvc.LockTaskSettlementAccountInTx,
+			ApplyRouteSwitch: func(tx *gorm.DB, req billingsvc.RouteSwitchRequest) (*billingsvc.RouteSwitchResult, error) {
+				return cfg.pricing.ApplyRouteSwitchInTx(tx, req)
+			},
+			HeldCreditsForAgentTurn: billingsvc.HeldCreditsForAgentTurn,
 			ParseTokenUsage:         cfg.pricing.ParseTokenUsage,
 		},
 		Logs: generationapp.LogDeps{
@@ -275,13 +324,27 @@ func newGenerationApplication(cfg generationBootstrapDeps) generationapp.Service
 			},
 		},
 		Storage: generationapp.StorageDeps{
+			WithQuota: cfg.storageRuntime.WithQuota,
+			// 建单事务内只做无锁配额预检；配额锁已在 createTask 最外层先于事务获取。
 			AdmitMediaTaskCreate: func(tx *gorm.DB, userID string, estimatedTaskBytes int64) error {
-				return cfg.storageService.WithStore(tx).AdmitMediaTaskCreate(userID, estimatedTaskBytes)
+				return cfg.storageService.WithStore(tx).AdmitMediaTaskCreateInTx(tx, userID, estimatedTaskBytes)
 			},
 			StoreGeneratedResource: func(ctx context.Context, tx *gorm.DB, userID, mime string, data []byte, width, height int, durationMs int64) (generationdto.StoredResource, error) {
 				opCtx, cancel := context.WithTimeout(kernel.EnsureContext(ctx), 2*time.Minute)
 				defer cancel()
 				stored, err := cfg.storageService.WithStore(tx).StoreGeneratedResourceContext(opCtx, userID, mime, data, width, height, durationMs)
+				if err != nil {
+					return generationdto.StoredResource{}, err
+				}
+				return generationdto.StoredResource{
+					ID: stored.ID, URL: stored.URL, StorageKey: stored.StorageKey, Bytes: stored.Bytes,
+					MimeType: stored.MimeType, Width: stored.Width, Height: stored.Height, DurationMs: stored.DurationMs,
+				}, nil
+			},
+			StoreGeneratedResourceFile: func(ctx context.Context, tx *gorm.DB, userID, mime, filePath string, size int64, width, height int, durationMs int64) (generationdto.StoredResource, error) {
+				opCtx, cancel := context.WithTimeout(kernel.EnsureContext(ctx), 2*time.Minute)
+				defer cancel()
+				stored, err := cfg.storageService.WithStore(tx).StoreGeneratedResourceFromFileContext(opCtx, userID, mime, filePath, size, width, height, durationMs)
 				if err != nil {
 					return generationdto.StoredResource{}, err
 				}
@@ -299,6 +362,20 @@ func newGenerationApplication(cfg generationBootstrapDeps) generationapp.Service
 					ID: resource.ID, URL: storagesvc.ResourceFileURL(resource.ID), StorageKey: storagesvc.ResourceStorageKey(resource.ID),
 					MimeType: resource.MimeType, Size: resource.Size, Width: resource.Width, Height: resource.Height, DurationMs: resource.DurationMs,
 				}, nil
+			},
+			BatchGetReadyResources: func(tx *gorm.DB, userID string, resourceIDs []string) (map[string]generationdto.ReadyResource, error) {
+				resources, err := cfg.storageService.WithStore(tx).BatchGetReadyResources(userID, resourceIDs)
+				if err != nil {
+					return nil, err
+				}
+				out := make(map[string]generationdto.ReadyResource, len(resources))
+				for id, resource := range resources {
+					out[id] = generationdto.ReadyResource{
+						ID: resource.ID, URL: storagesvc.ResourceFileURL(resource.ID), StorageKey: storagesvc.ResourceStorageKey(resource.ID),
+						MimeType: resource.MimeType, Size: resource.Size, Width: resource.Width, Height: resource.Height, DurationMs: resource.DurationMs,
+					}
+				}
+				return out, nil
 			},
 			SaveGenerationAsset: cfg.usersApp.SaveGenerationAsset,
 			GeneratedFileByteLimit: func(tx *gorm.DB) (int64, error) {
@@ -369,7 +446,6 @@ func newGenerationApplication(cfg generationBootstrapDeps) generationapp.Service
 			NotifyTerminal:   cfg.runtime.Notify,
 			TryMedia:         cfg.runtime.TryMedia,
 			RunWorker:        cfg.runtime.Run,
-			WorkflowTaskID:   workflowssvc.WorkflowTaskID,
 			ProtocolRegistry: cfg.protocols,
 			Pool:             cfg.pool,
 		},
@@ -378,13 +454,6 @@ func newGenerationApplication(cfg generationBootstrapDeps) generationapp.Service
 				if err := audit.AppendAdminAudit(tx, actorID, action, resourceType, resourceID, summary, details); err != nil {
 					slog.Error("append admin audit failed", "action", action, "targetType", resourceType, "targetId", resourceID, "err", err)
 				}
-			},
-			ToolPromptResolver: func(tx *gorm.DB, userID, toolType string, toolID int64) (string, bool, string, error) {
-				tool, err := adminsvc.ToolForUser(tx, userID, toolID)
-				if err != nil {
-					return "", false, "", err
-				}
-				return tool.Prompt, tool.Enabled, tool.Type, nil
 			},
 			AdminCheck: func(actor generationapp.Actor) error {
 				if strings.TrimSpace(actor.Role) != string(usersdto.UserRoleAdmin) {

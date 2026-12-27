@@ -5,7 +5,7 @@ import (
 	adminhandlerconfiguration "mfncanvas/internal/modules/admin/handler/configuration"
 	adminhandlerplugins "mfncanvas/internal/modules/admin/handler/plugins"
 	adminhandlerprompts "mfncanvas/internal/modules/admin/handler/prompts"
-	adminhandlertools "mfncanvas/internal/modules/admin/handler/tools"
+	agenthandler "mfncanvas/internal/modules/agent/handler"
 	analyticshandler "mfncanvas/internal/modules/analytics/handler"
 	authhandler "mfncanvas/internal/modules/auth/handler"
 	billinghandlercredits "mfncanvas/internal/modules/billing/handler/credits"
@@ -30,6 +30,8 @@ import (
 	"mfncanvas/internal/platform/config"
 	"mfncanvas/internal/platform/observability"
 	"mfncanvas/internal/platform/outbound"
+	"mfncanvas/internal/platform/ratelimit"
+	"mfncanvas/internal/shared/workspace"
 	"net/http"
 	"os"
 
@@ -46,10 +48,12 @@ type Deps struct {
 	CurrentUser     middleware.CurrentUser
 	RequireWritable func(string) error
 
-	Redis *platformredis.Manager
+	Redis       *platformredis.Manager
+	RateLimiter *ratelimit.Limiter
 
 	Admin         adminhandler.Endpoints
 	Analytics     analyticshandler.Endpoints
+	Agent         agenthandler.Endpoints
 	Proxy         channelshandlerproxy.Endpoints
 	Auth          authhandler.Endpoints
 	Billing       billinghandlercredits.Endpoints
@@ -62,7 +66,6 @@ type Deps struct {
 	Settings      settingshandlerfeatures.Endpoints
 	Prompts       adminhandlerprompts.Endpoints
 	Configuration adminhandlerconfiguration.Endpoints
-	Tools         adminhandlertools.Endpoints
 	Storage       storagehandler.Endpoints
 	Generation    generationhandler.Endpoints
 	Users         usershandler.Endpoints
@@ -83,6 +86,14 @@ func New(deps Deps) *gin.Engine {
 	if deps.Health == nil {
 		deps.Health = observability.NewHealth(deps.Logger, deps.Metrics)
 	}
+	if deps.RateLimiter == nil {
+		deps.RateLimiter = ratelimit.New(deps.Redis, ratelimit.Options{
+			Logger:            deps.Logger,
+			UserIDFromContext: workspace.UserIDFromContext,
+			OnRejected:        deps.Metrics.IncHTTPRateLimited,
+		})
+	}
+	limiter := deps.RateLimiter
 	// 未显式配置 GIN_MODE 时使用 release，避免 Gin 默认调试文本污染结构化 JSON 日志。
 	if config.Cfg.GinMode == "" && os.Getenv("GIN_MODE") == "" {
 		gin.SetMode(gin.ReleaseMode)
@@ -115,54 +126,64 @@ func New(deps Deps) *gin.Engine {
 	router.GET("/readyz", deps.Health.Readiness())
 	router.GET("/metrics", observability.MetricsHandler(deps.Metrics, config.Cfg.MetricsToken))
 	api := router.Group("/api")
-	api.GET("/auth/captcha", gin.WrapF(func(w http.ResponseWriter, r *http.Request) { deps.Auth.AuthCaptcha(deps.Redis, w, r) }))
-	api.POST("/auth/sms/send", gin.WrapF(func(w http.ResponseWriter, r *http.Request) {
+	authCaptchaLimit := limiter.Middleware(ratelimit.RuleAuthCaptcha())
+	authPublicLimit := limiter.Middleware(ratelimit.RuleAuthPublic())
+	authRefreshLimit := limiter.Middleware(ratelimit.RuleAuthRefresh())
+	authSmsStatusLimit := limiter.Middleware(ratelimit.RuleAuthSmsStatus())
+	authPasswordSetupLimit := limiter.Middleware(ratelimit.RuleAuthPasswordSetup())
+	authAccountDeleteLimit := limiter.Middleware(ratelimit.RuleAuthAccountDelete())
+	authProfileUpdateLimit := limiter.Middleware(ratelimit.RuleAuthProfileUpdate())
+	authPhoneBindLimit := limiter.Middleware(ratelimit.RuleAuthPhoneBind())
+	authSmsSendBoundLimit := limiter.Middleware(ratelimit.RuleAuthSmsSendBound())
+	api.GET("/auth/captcha", authCaptchaLimit, gin.WrapF(func(w http.ResponseWriter, r *http.Request) { deps.Auth.AuthCaptcha(deps.Redis, w, r) }))
+	api.POST("/auth/sms/send", authPublicLimit, gin.WrapF(func(w http.ResponseWriter, r *http.Request) {
 		deps.Auth.AuthSendSms(deps.Redis, w, r)
 	}))
-	api.POST("/auth/sms/verify", gin.WrapF(func(w http.ResponseWriter, r *http.Request) {
+	api.POST("/auth/sms/verify", authPublicLimit, gin.WrapF(func(w http.ResponseWriter, r *http.Request) {
 		deps.Auth.AuthSmsVerify(deps.Redis, w, r)
 	}))
-	api.POST("/auth/sms/login", gin.WrapF(func(w http.ResponseWriter, r *http.Request) {
+	api.POST("/auth/sms/login", authPublicLimit, gin.WrapF(func(w http.ResponseWriter, r *http.Request) {
 		deps.Auth.AuthSmsLogin(deps.Redis, w, r)
 	}))
-	api.GET("/auth/sms/status", gin.WrapF(deps.Auth.AuthSmsStatus))
-	api.POST("/auth/register", gin.WrapF(func(w http.ResponseWriter, r *http.Request) {
+	api.GET("/auth/sms/status", authSmsStatusLimit, gin.WrapF(deps.Auth.AuthSmsStatus))
+	api.POST("/auth/register", authPublicLimit, gin.WrapF(func(w http.ResponseWriter, r *http.Request) {
 		deps.Auth.Register(deps.Redis, w, r)
 	}))
-	api.POST("/auth/login", gin.WrapF(func(w http.ResponseWriter, r *http.Request) {
+	api.POST("/auth/login", authPublicLimit, gin.WrapF(func(w http.ResponseWriter, r *http.Request) {
 		deps.Auth.Login(deps.Redis, w, r)
 	}))
-	api.POST("/auth/password/reset", gin.WrapF(func(w http.ResponseWriter, r *http.Request) {
+	api.POST("/auth/password/reset", authPublicLimit, gin.WrapF(func(w http.ResponseWriter, r *http.Request) {
 		deps.Auth.AuthPasswordReset(deps.Redis, w, r)
 	}))
-	api.POST("/auth/refresh", gin.WrapF(func(w http.ResponseWriter, r *http.Request) {
+	api.POST("/auth/refresh", authRefreshLimit, gin.WrapF(func(w http.ResponseWriter, r *http.Request) {
 		deps.Auth.AuthRefresh(deps.Redis, w, r)
 	}))
 	api.POST("/auth/logout", gin.WrapF(func(w http.ResponseWriter, r *http.Request) {
 		deps.Auth.AuthLogout(deps.Redis, w, r)
 	}))
-	api.POST("/auth/token", gin.WrapF(func(w http.ResponseWriter, r *http.Request) {
+	api.POST("/auth/token", authPublicLimit, gin.WrapF(func(w http.ResponseWriter, r *http.Request) {
 		deps.Auth.AuthToken(deps.Redis, w, r)
 	}))
-	api.POST("/auth/token/refresh", gin.WrapF(func(w http.ResponseWriter, r *http.Request) {
+	api.POST("/auth/token/refresh", authRefreshLimit, gin.WrapF(func(w http.ResponseWriter, r *http.Request) {
 		deps.Auth.AuthTokenRefresh(deps.Redis, w, r)
 	}))
 	api.POST("/auth/token/revoke", gin.WrapF(func(w http.ResponseWriter, r *http.Request) {
 		deps.Auth.AuthTokenRevoke(deps.Redis, w, r)
 	}))
 	authAccount := api.Group("/auth", func(c *gin.Context) { middleware.UserAuth(deps.CurrentUser, c) })
-	authAccount.POST("/sms/send-bound", gin.WrapF(func(w http.ResponseWriter, r *http.Request) {
+	authAccount.POST("/sms/send-bound", authSmsSendBoundLimit, gin.WrapF(func(w http.ResponseWriter, r *http.Request) {
 		deps.Auth.AuthSendBoundSms(deps.Redis, w, r)
 	}))
-	authAccount.POST("/password/setup", gin.WrapF(func(w http.ResponseWriter, r *http.Request) {
+	authAccount.POST("/password/setup", authPasswordSetupLimit, gin.WrapF(func(w http.ResponseWriter, r *http.Request) {
 		deps.Auth.AuthSetupPassword(deps.Redis, w, r)
 	}))
-	authAccount.POST("/phone/bind", gin.WrapF(func(w http.ResponseWriter, r *http.Request) {
+	authAccount.POST("/phone/bind", authPhoneBindLimit, gin.WrapF(func(w http.ResponseWriter, r *http.Request) {
 		deps.Auth.AuthBindPhone(deps.Redis, w, r)
 	}))
-	authAccount.POST("/account/delete", gin.WrapF(func(w http.ResponseWriter, r *http.Request) {
+	authAccount.POST("/account/delete", authAccountDeleteLimit, gin.WrapF(func(w http.ResponseWriter, r *http.Request) {
 		deps.Auth.AuthDeleteAccount(deps.Redis, w, r)
 	}))
+	authAccount.PATCH("/profile", authProfileUpdateLimit, gin.WrapF(deps.Auth.AuthUpdateProfile))
 	authAccount.GET("/sessions", gin.WrapF(deps.Auth.AuthSessions))
 	authAccount.POST("/sessions/revoke-others", gin.WrapF(func(w http.ResponseWriter, r *http.Request) {
 		deps.Auth.AuthRevokeOtherSessions(deps.Redis, w, r)

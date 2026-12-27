@@ -2,6 +2,7 @@ package bootstrap
 
 import (
 	"context"
+	"errors"
 	channelsapp "mfncanvas/internal/modules/channels/application"
 	kernel "mfncanvas/internal/platform/kernel"
 	"mfncanvas/internal/platform/outbound"
@@ -18,28 +19,26 @@ import (
 	generationsvc "mfncanvas/internal/modules/generation/service"
 	logsdto "mfncanvas/internal/modules/logs/dto"
 	logssvc "mfncanvas/internal/modules/logs/service"
-	storageapp "mfncanvas/internal/modules/storage/application"
 	storagesvc "mfncanvas/internal/modules/storage/service"
 	usersdto "mfncanvas/internal/modules/users/dto"
 	userssvc "mfncanvas/internal/modules/users/service"
 	workflows "mfncanvas/internal/modules/workflows"
 	workflowsapp "mfncanvas/internal/modules/workflows/application"
-	workflowssvc "mfncanvas/internal/modules/workflows/service"
 
 	channelsdto "mfncanvas/internal/modules/channels/dto"
 	channelssvc "mfncanvas/internal/modules/channels/service"
 	logsapp "mfncanvas/internal/modules/logs/application"
+	settingsapp "mfncanvas/internal/modules/settings/application"
 	settingssvc "mfncanvas/internal/modules/settings/service"
 	usersapp "mfncanvas/internal/modules/users/application"
 )
 
 // newWorkflowsApplication 在装配层向 workflows 域注入渠道/计费/日志/用户等窄能力。
-func newWorkflowsApplication(store *gorm.DB, channelsApp channelsapp.Service, logsApp logsapp.Service, pluginsApp adminapp.Plugins, poller *workflows.Poller, pool *outbound.Pool, settlement billingsvc.SettlementSources, storageService storagesvc.Service, pricing billingsvc.Pricing, usersApp usersapp.Service) workflowsapp.Service {
-	media := storageapp.MediaClient{Pool: pool}
+func newWorkflowsApplication(store *gorm.DB, settingsApp settingsapp.Service, channelsApp channelsapp.Service, logsApp logsapp.Service, pluginsApp adminapp.Plugins, poller *workflows.Poller, pool *outbound.Pool, settlement billingsvc.SettlementSources, storageService storagesvc.Service, pricing billingsvc.Pricing, usersApp usersapp.Service) workflowsapp.Service {
 	return workflowsapp.New(store, workflowsapp.Deps{
 		UserFromContext: func(ctx context.Context) (workflowsapp.Actor, bool) {
 			user, ok := userssvc.UserFromContext(ctx)
-			return workflowsapp.Actor{ID: user.ID, Username: user.Username, Role: string(user.Role)}, ok
+			return user.Actor(), ok
 		},
 		UserDisplayNameByID: func(store *gorm.DB, userID string) (string, error) {
 			accounts, err := userssvc.AuthAccountsByIDs(store, []string{userID})
@@ -51,13 +50,11 @@ func newWorkflowsApplication(store *gorm.DB, channelsApp channelsapp.Service, lo
 			}
 			return "", nil
 		},
-		ClearSystemBridgeConfig: func(tx *gorm.DB, ownerID, id string) error {
-			return settingssvc.ClearBridgeConfig(tx, ownerID, id, workflowssvc.ClearComfyBridgeReference)
-		},
-		Poller: poller,
-		Pool:   pool,
+		ClearSystemBridgeConfig: settingsApp.EditBridgeConfigTx,
+		Poller:                  poller,
+		Pool:                    pool,
 		SafeProxyHTTPClient: func() *http.Client {
-			return media.SafeProxyHTTPClient()
+			return pool.OutboundHTTPClient(5 * time.Minute)
 		},
 		SelectModelChannel: func(store *gorm.DB, modelName string) (channelsdto.ChannelRuntime, error) {
 			return channelssvc.SelectRuntimeModelChannel(store, modelName, "")
@@ -93,19 +90,23 @@ func newWorkflowsApplication(store *gorm.DB, channelsApp channelsapp.Service, lo
 			}, nil
 		},
 		UserCanUseRemoteChannel: channelsApp.UserCanUseRemoteModelChannel,
-		RequirePluginForUser:    pluginsApp.RequirePluginForUser,
-		PluginStateForUser: func(store *gorm.DB, actorID string, admin bool, pluginID string) (bool, bool, error) {
+		RequirePluginForUser:    pluginsApp.RequirePluginForUserInTx,
+		PluginStateForUser: func(tx *gorm.DB, actorID string, admin bool, pluginID string) (bool, bool, error) {
+			db := tx
+			if db == nil {
+				db = store
+			}
 			actor := usersdto.Actor{ID: strings.TrimSpace(actorID)}
 			if admin {
 				actor = usersdto.Actor{Role: "admin"}
 			}
-			states, err := pluginsApp.PluginStatesForUser(actor)
+			state, err := pluginsApp.PluginStateForUserInTx(db, actor, pluginID)
 			if err != nil {
+				var appErr *kernel.AppError
+				if errors.As(err, &appErr) && appErr.Status == http.StatusNotFound {
+					return false, false, nil
+				}
 				return false, false, err
-			}
-			state, ok := states[pluginID]
-			if !ok {
-				return false, false, nil
 			}
 			return state.PlatformAvailable, state.EffectiveEnabled, nil
 		},
@@ -121,14 +122,10 @@ func newWorkflowsApplication(store *gorm.DB, channelsApp channelsapp.Service, lo
 			}
 			return &workflowsapp.BillingOrder{ID: order.ID, BillingMode: order.BillingMode, Capability: order.Capability, Quantity: order.Quantity, Status: order.Status}, nil
 		},
-		RefundBilling: billingsvc.RefundBilling,
 		RecordBillingTokenUsage: func(store *gorm.DB, orderID string, responseBody []byte) error {
 			return pricing.RecordBillingTokenUsageInTx(store, orderID, responseBody)
 		},
-		SettleBillingOrder:             settlement.SettleBillingOrder,
-		SettleBilling:                  settlement.SettleBilling,
-		SettleBillingWithAudioDuration: settlement.SettleBillingWithAudioDuration,
-		MarkBillingRunning:             billingsvc.MarkBillingRunning,
+		MarkBillingRunning: billingsvc.MarkBillingRunning,
 		GetBillingOrder: func(store *gorm.DB, orderID string) (*workflowsapp.BillingOrder, error) {
 			order, err := billingsvc.GetBillingOrder(store, orderID)
 			if err != nil || order == nil {
@@ -140,6 +137,7 @@ func newWorkflowsApplication(store *gorm.DB, channelsApp channelsapp.Service, lo
 			return billingsvc.UpdateBillingOrderTaskID(store, orderID, taskID)
 		},
 		RecordWorkflowImageBillingUsage: generationsvc.RecordWorkflowImageBillingUsage,
+		LockTaskSettlementAccountInTx:   billingsvc.LockTaskSettlementAccountInTx,
 		FinalizeTaskOutcomeInTx: func(tx *gorm.DB, orderID string, outcome workflowsapp.WorkflowBillingOutcome) error {
 			ev := outcome.Evidence
 			return settlement.FinalizeTaskOutcomeInTx(tx, orderID, billingdto.TaskSettlementOutcome{
@@ -168,8 +166,24 @@ func newWorkflowsApplication(store *gorm.DB, channelsApp channelsapp.Service, lo
 				Width: stored.Width, Height: stored.Height, DurationMs: stored.DurationMs,
 			}, nil
 		},
-		GetReadyResourceMeta: func(userID, resourceID string) (workflowsapp.ReadyResourceMeta, error) {
-			resource, err := storageService.WithStore(store).GetReadyResource(userID, resourceID)
+		StoreTaskResultMediaFile: func(ctx context.Context, store *gorm.DB, record generationsvc.WorkflowTaskRecord, mime string, filePath string, size int64, meta generationsvc.ResultMediaMeta) (generationsvc.StoredResultRef, error) {
+			opCtx, cancel := context.WithTimeout(kernel.EnsureContext(ctx), 2*time.Minute)
+			defer cancel()
+			stored, err := storageService.WithStore(store).StoreGeneratedResourceFromFileContext(opCtx, record.UserID, mime, filePath, size, meta.Width, meta.Height, meta.DurationMs)
+			if err != nil {
+				return generationsvc.StoredResultRef{}, err
+			}
+			return generationsvc.StoredResultRef{
+				Url: stored.URL, StorageKey: stored.StorageKey, Bytes: stored.Bytes, MimeType: stored.MimeType,
+				Width: stored.Width, Height: stored.Height, DurationMs: stored.DurationMs,
+			}, nil
+		},
+		GetReadyResourceMeta: func(tx *gorm.DB, userID, resourceID string) (workflowsapp.ReadyResourceMeta, error) {
+			db := tx
+			if db == nil {
+				db = store
+			}
+			resource, err := storageService.WithStore(db).GetReadyResource(userID, resourceID)
 			if err != nil {
 				return workflowsapp.ReadyResourceMeta{}, err
 			}
@@ -189,6 +203,12 @@ func newWorkflowsApplication(store *gorm.DB, channelsApp channelsapp.Service, lo
 				UserID: meta.UserID, UserDisplayName: meta.UserDisplayName,
 				ChannelID: meta.ChannelID, ChannelName: meta.ChannelName,
 				Model: meta.Model, Capability: meta.Capability, BillingOrderID: meta.BillingOrderID,
+				APICallProtocol: logsdto.APICallProtocol{
+					ProtocolPluginID:      meta.ProtocolPluginID,
+					ProtocolPluginName:    meta.ProtocolPluginName,
+					ProtocolPluginVersion: meta.ProtocolPluginVersion,
+					ProtocolProviderID:    meta.ProtocolProviderID,
+				},
 			})
 		},
 	})
@@ -196,10 +216,17 @@ func newWorkflowsApplication(store *gorm.DB, channelsApp channelsapp.Service, lo
 
 func logsModelFromWorkflowEntry(entry workflowsapp.LogEntry) logsdto.ApiCallLog {
 	return logsdto.ApiCallLog{
+		APICallProtocol: logsdto.APICallProtocol{
+			ProtocolPluginID:      entry.ProtocolPluginID,
+			ProtocolPluginName:    entry.ProtocolPluginName,
+			ProtocolPluginVersion: entry.ProtocolPluginVersion,
+			ProtocolProviderID:    entry.ProtocolProviderID,
+		},
 		UserID: entry.UserID, TaskID: entry.TaskID,
 		TraceID: entry.TraceID, RequestID: entry.RequestID, RouteRun: entry.RouteRun,
 		BillingOrderID: entry.BillingOrderID, Source: entry.Source, Path: entry.Path, Method: entry.Method,
-		Model: entry.Model, ChannelID: entry.ChannelID,
+		UpstreamURL: entry.UpstreamURL,
+		Model:       entry.Model, ChannelID: entry.ChannelID,
 		Capability: entry.Capability, RequestKind: entry.RequestKind, StatusCode: entry.StatusCode,
 		DurationMs: entry.DurationMs, RequestBody: entry.RequestBody, ResponseBody: entry.ResponseBody,
 		Error: entry.Error, Billable: entry.Billable,

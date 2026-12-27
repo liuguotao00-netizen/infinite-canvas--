@@ -11,6 +11,7 @@ import (
 
 	"mfncanvas/internal/platform/config"
 	"mfncanvas/internal/platform/database"
+	"mfncanvas/internal/platform/outbound"
 
 	"mfncanvas/internal/modules/auth/service/sms"
 	settingssvc "mfncanvas/internal/modules/settings/service"
@@ -66,7 +67,9 @@ func main() {
 		log.Fatalf("凭据缺失：accessKeyId=%q secretLen=%d", maskID(vendor.AccessKeyID), len(vendor.AccessKeySecret))
 	}
 	fmt.Printf("provider=%s phone=%s sign=%q template=%q ak=%s secretLen=%d\n", provider, phone, vendor.SignName, templateID, maskID(vendor.AccessKeyID), len(vendor.AccessKeySecret))
-	latency, err := sms.SendContext(context.Background(), provider, vendor, phone, templateID, "888888")
+	pool := outbound.NewPool()
+	defer pool.Close()
+	latency, err := sms.SendContext(context.Background(), pool, provider, vendor, phone, templateID, "888888")
 	if err != nil {
 		log.Fatalf("发送失败 (%dms): %v", latency, err)
 	}

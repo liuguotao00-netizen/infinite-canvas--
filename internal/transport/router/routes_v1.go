@@ -1,21 +1,76 @@
 package router
 
 import (
+	"mfncanvas/internal/platform/ratelimit"
 	"mfncanvas/internal/transport/middleware"
 
 	"github.com/gin-gonic/gin"
 )
 
 func registerV1Routes(api *gin.RouterGroup, deps Deps) {
+	limiter := deps.RateLimiter
+	aiTaskCreateLimit := limiter.Middleware(ratelimit.RuleAITaskCreate())
+	workflowInspectLimit := limiter.Middleware(ratelimit.RuleWorkflowInspect())
+	mediaProxyLimit := limiter.Middleware(ratelimit.RuleMediaProxy())
+	uploadLimit := limiter.Middleware(ratelimit.RuleUpload())
+	uploadChunkLimit := limiter.Middleware(ratelimit.RuleUploadChunk())
 	canvasHTTP := deps.Canvas
 	taskHTTP := deps.Generation
+	if taskHTTP.RequireWritable == nil {
+		taskHTTP.RequireWritable = deps.RequireWritable
+	}
+	agentHTTP := deps.Agent
+	if agentHTTP.RequireWritable == nil {
+		agentHTTP.RequireWritable = deps.RequireWritable
+	}
 	canvasTasks := deps.Canvas
 	v1 := api.Group("/v1", func(c *gin.Context) { middleware.UserAuth(deps.CurrentUser, c) })
-	// 写路径默认受存储只读拦截；只读状态下的自救/清理路由直接注册在 v1 上。
+	// 写路径默认受存储只读拦截；只读状态下的自救/取消/只读查询路由直接注册在 v1 上。
 	v1Writable := v1.Group("", middleware.StorageReadOnly(deps.RequireWritable))
+	// Agent Run API：创建受写保护；取消/查询/审批决策挂于 v1（其中 decide 仅对写入决策校验只读）；SSE 事件流走只读 GET。
+	agentRuns := v1Writable.Group("/agent")
+	v1.GET("/agent/actions", gin.WrapF(agentHTTP.ListActions))
+	v1.GET("/agent/work", gin.WrapF(agentHTTP.Work))
+	agentRuns.POST("/work", gin.WrapF(agentHTTP.Work))
+	agentRuns.POST("/work/answer", gin.WrapF(agentHTTP.Work))
+	agentRuns.POST("/work/advice", gin.WrapF(agentHTTP.Work))
+	agentRuns.POST("/work/resume", gin.WrapF(agentHTTP.WorkResume))
+	v1.GET("/agent/permission", gin.WrapF(agentHTTP.SessionAccess))
+	agentRuns.PUT("/permission", gin.WrapF(agentHTTP.SessionAccess))
+	agentRuns.POST("/actions/propose", gin.WrapF(agentHTTP.PlatformCall))
+	v1.POST("/agent/actions/query", gin.WrapF(agentHTTP.PlatformQuery))
+	v1.POST("/agent/actions/decide", gin.WrapF(agentHTTP.DecideAction))
+	agentRuns.POST("/actions/requote", gin.WrapF(agentHTTP.ReviseAction))
+	agentRuns.POST("/runs", aiTaskCreateLimit, gin.WrapF(agentHTTP.CreateRun))
+	agentRuns.GET("/runs", gin.WrapF(agentHTTP.ListRuns))
+	agentRuns.GET("/runs/:id", func(c *gin.Context) {
+		agentHTTP.GetRun(c.Writer, c.Request, c.Param("id"))
+	})
+	v1.POST("/agent/runs/:id/cancel", func(c *gin.Context) {
+		agentHTTP.CancelRun(c.Writer, c.Request, c.Param("id"))
+	})
+	agentRuns.DELETE("/conversations/:id", func(c *gin.Context) {
+		agentHTTP.DeleteConversation(c.Writer, c.Request, c.Param("id"))
+	})
+	v1.GET("/agent/runs/:id/events", func(c *gin.Context) {
+		agentHTTP.StreamEvents(c.Writer, c.Request, c.Param("id"))
+	})
+	// 长期记忆与分层偏好：查询走只读组，所有写操作受存储只读保护。
+	v1.GET("/agent/memory", gin.WrapF(agentHTTP.GetMemory))
+	v1.GET("/agent/memory/revisions", gin.WrapF(agentHTTP.MemoryRevisions))
+	v1.GET("/agent/profile", gin.WrapF(agentHTTP.AgentProfile))
+	v1Writable.PUT("/agent/memory", gin.WrapF(agentHTTP.SaveMemory))
+	v1Writable.PATCH("/agent/memory/settings", gin.WrapF(agentHTTP.UpdateMemorySettings))
+	v1Writable.POST("/agent/memory/revisions/:id/undo", func(c *gin.Context) {
+		agentHTTP.UndoMemoryRevision(c.Writer, c.Request, c.Param("id"))
+	})
+	v1Writable.POST("/agent/memory/revisions/:id/decide", func(c *gin.Context) {
+		agentHTTP.DecideMemoryRevision(c.Writer, c.Request, c.Param("id"))
+	})
+	v1Writable.PATCH("/agent/profile", gin.WrapF(agentHTTP.UpdateAgentProfile))
 	v1Writable.GET("/tts/voices", gin.WrapF(deps.Proxy.AITTSVoices))
 	v1.POST("/canvas/tasks/stop", gin.WrapF(canvasTasks.StopCanvasTask))
-	v1Writable.POST("/tasks", gin.WrapF(taskHTTP.CreateTask))
+	v1Writable.POST("/tasks", aiTaskCreateLimit, gin.WrapF(taskHTTP.CreateTask))
 	v1Writable.GET("/tasks", gin.WrapF(deps.Generation.ListTasks))
 	v1.POST("/tasks/status", gin.WrapF(deps.Generation.BatchTasks))
 	v1Writable.GET("/tasks/:id/text-events", func(c *gin.Context) {
@@ -27,7 +82,7 @@ func registerV1Routes(api *gin.RouterGroup, deps Deps) {
 	v1Writable.DELETE("/tasks/:id", func(c *gin.Context) {
 		deps.Generation.DeleteTask(c.Writer, c.Request, c.Param("id"))
 	})
-	v1Writable.POST("/tasks/:id/cancel", func(c *gin.Context) {
+	v1.POST("/tasks/:id/cancel", func(c *gin.Context) {
 		taskHTTP.CancelTask(c.Writer, c.Request, c.Param("id"))
 	})
 	v1Writable.POST("/tasks/:id/recover-media", func(c *gin.Context) {
@@ -41,30 +96,21 @@ func registerV1Routes(api *gin.RouterGroup, deps Deps) {
 	videoAnalysis.DELETE("/:id", func(c *gin.Context) {
 		canvasHTTP.CloseCanvasVideoAnalysis(c.Writer, c.Request, c.Param("id"))
 	})
-	v1Writable.GET("/tools", gin.WrapF(deps.Tools.ListTools))
-	v1Writable.GET("/tools/:id", func(c *gin.Context) {
-		deps.Tools.ToolDetail(c.Writer, c.Request, c.Param("id"))
-	})
-	v1Writable.POST("/tools/:id/favorite", func(c *gin.Context) {
-		deps.Tools.SetToolFavorite(c.Writer, c.Request, c.Param("id"), true)
-	})
-	v1Writable.DELETE("/tools/:id/favorite", func(c *gin.Context) {
-		deps.Tools.SetToolFavorite(c.Writer, c.Request, c.Param("id"), false)
-	})
 	v1Writable.GET("/model-catalog", gin.WrapF(deps.Channels.ModelCatalog))
-	v1Writable.POST("/model-catalog", gin.WrapF(deps.Channels.ModelCatalog))
-	v1Writable.POST("/model-catalog/quote", gin.WrapF(deps.Channels.ModelCatalogQuote))
+	// 纯只读模型目录、可用列表与报价 POST 移出写阻断组，保障存储只读态下正常浏览与估价。
+	v1.POST("/model-catalog", gin.WrapF(deps.Channels.ModelCatalog))
+	v1.POST("/model-catalog/quote", gin.WrapF(deps.Channels.ModelCatalogQuote))
 	v1Writable.GET("/models", gin.WrapF(deps.Channels.PublicLogicalModels))
-	v1Writable.POST("/models/available", gin.WrapF(deps.Channels.PublicLogicalModelsAvailable))
-	v1Writable.POST("/models/:id/quote", func(c *gin.Context) {
+	v1.POST("/models/available", gin.WrapF(deps.Channels.PublicLogicalModelsAvailable))
+	v1.POST("/models/:id/quote", func(c *gin.Context) {
 		deps.Channels.QuoteLogicalModel(c.Writer, c.Request, c.Param("id"))
 	})
-	v1Writable.GET("/videos/:id/content", func(c *gin.Context) {
+	v1Writable.GET("/videos/:id/content", mediaProxyLimit, func(c *gin.Context) {
 		deps.Proxy.AIVideoContent(c.Writer, c.Request, c.Param("id"))
 	})
 	v1Writable.GET("/workflows", gin.WrapF(deps.Workflows.UserWorkflows))
 	v1Writable.POST("/workflows", gin.WrapF(deps.Workflows.SaveUserWorkflow))
-	v1Writable.POST("/workflows/agent-draft", gin.WrapF(deps.Workflows.DraftUserWorkflow))
+	v1Writable.POST("/workflows/agent-draft", aiTaskCreateLimit, gin.WrapF(deps.Workflows.DraftUserWorkflow))
 	v1.GET("/workflows/agent-drafts", gin.WrapF(deps.Workflows.ListAgentDrafts))
 	v1.GET("/workflows/agent-drafts/:id", func(c *gin.Context) {
 		deps.Workflows.GetAgentDraft(c.Writer, c.Request, c.Param("id"))
@@ -72,7 +118,7 @@ func registerV1Routes(api *gin.RouterGroup, deps Deps) {
 	v1Writable.POST("/workflows/:id/fork", func(c *gin.Context) {
 		deps.Workflows.ForkUserWorkflow(c.Writer, c.Request, c.Param("id"))
 	})
-	v1Writable.POST("/workflows/:id/submit", func(c *gin.Context) {
+	v1Writable.POST("/workflows/:id/submit", aiTaskCreateLimit, func(c *gin.Context) {
 		deps.Workflows.SubmitUserWorkflow(c.Writer, c.Request, c.Param("id"))
 	})
 	v1Writable.DELETE("/workflows/:id", func(c *gin.Context) {
@@ -86,39 +132,28 @@ func registerV1Routes(api *gin.RouterGroup, deps Deps) {
 	v1.POST("/resources/access", gin.WrapF(deps.Storage.ResourceAccessBatch))
 	v1Writable.GET("/storage/usage", gin.WrapF(deps.Storage.CurrentUserStorageUsage))
 	v1Writable.GET("/storage/grants", gin.WrapF(deps.Storage.UserStorageGrants))
-	v1Writable.POST("/files", gin.WrapF(deps.Storage.UploadFile))
-	v1Writable.POST("/uploads", gin.WrapF(deps.Storage.CreateUploadSession))
-	v1Writable.PUT("/uploads/:id/chunks/:index", func(c *gin.Context) {
+	v1Writable.POST("/files", uploadLimit, gin.WrapF(deps.Storage.UploadFile))
+	v1Writable.POST("/uploads", uploadLimit, gin.WrapF(deps.Storage.CreateUploadSession))
+	v1Writable.PUT("/uploads/:id/chunks/:index", uploadChunkLimit, func(c *gin.Context) {
 		deps.Storage.PutUploadChunk(c.Writer, c.Request, c.Param("id"), c.Param("index"))
 	})
-	v1Writable.POST("/uploads/:id/complete", func(c *gin.Context) {
+	v1Writable.POST("/uploads/:id/complete", uploadLimit, func(c *gin.Context) {
 		deps.Storage.CompleteUploadSession(c.Writer, c.Request, c.Param("id"))
 	})
 	v1Writable.GET("/user-config", gin.WrapF(deps.Users.UserConfig))
 	v1Writable.POST("/user-config/model", gin.WrapF(deps.Users.SaveUserModelConfig))
-	v1Writable.POST("/workflow-providers/runninghub/inspect", gin.WrapF(deps.Workflows.RunningHubInspect))
-	v1Writable.GET("/comfy-bridges", gin.WrapF(deps.Workflows.UserComfyBridges))
-	v1Writable.POST("/comfy-bridges", gin.WrapF(deps.Workflows.UserComfyBridges))
-	v1Writable.POST("/comfy-bridges/inspect", gin.WrapF(deps.Workflows.UserComfyBridgeInspect))
-	v1Writable.DELETE("/comfy-bridges/:id", func(c *gin.Context) {
-		deps.Workflows.UserDeleteComfyBridge(c.Writer, c.Request, c.Param("id"))
-	})
+	v1Writable.POST("/workflow-providers/runninghub/inspect", workflowInspectLimit, gin.WrapF(deps.Workflows.RunningHubInspect))
 	v1Writable.GET("/user-data/snapshot", gin.WrapF(deps.Users.UserDataSnapshot))
 	registerCanvasProjectRoutes(v1, canvasHTTP, deps.RequireWritable)
 	v1Writable.GET("/generation-logs/videos", gin.WrapF(deps.Logs.UserVideoGenerationLogs))
 	v1Writable.POST("/generation-logs/videos", gin.WrapF(deps.Logs.SaveUserVideoGenerationLogs))
 	v1.POST("/generation-logs/videos/delete", gin.WrapF(deps.Logs.DeleteUserVideoGenerationLogs))
-	v1Writable.DELETE("/generation-logs/videos/:id", func(c *gin.Context) {
-		deps.Logs.DeleteUserVideoGenerationLog(c.Writer, c.Request, c.Param("id"))
-	})
 	v1Writable.GET("/generation-logs/images", gin.WrapF(deps.Logs.UserImageGenerationLogs))
 	v1Writable.POST("/generation-logs/images", gin.WrapF(deps.Logs.SaveUserImageGenerationLogs))
 	v1.POST("/generation-logs/images/delete", gin.WrapF(deps.Logs.DeleteUserImageGenerationLogs))
-	v1Writable.DELETE("/generation-logs/images/:id", func(c *gin.Context) {
-		deps.Logs.DeleteUserImageGenerationLog(c.Writer, c.Request, c.Param("id"))
-	})
 	v1Writable.GET("/assets", gin.WrapF(deps.Users.UserAssets))
-	v1Writable.POST("/assets/batch", gin.WrapF(deps.Users.BatchGetUserAssets))
+	v1.POST("/assets/batch", gin.WrapF(deps.Users.BatchGetUserAssets))
+	v1.POST("/assets/by-resource-keys", gin.WrapF(deps.Users.BatchGetUserAssetsByResourceKeys))
 	v1.POST("/assets/batch-delete", gin.WrapF(deps.Users.BatchDeleteUserAssets))
 	v1Writable.PATCH("/assets/folder", gin.WrapF(deps.Users.MoveUserAssetsFolder))
 	v1Writable.PUT("/assets/:id", func(c *gin.Context) {

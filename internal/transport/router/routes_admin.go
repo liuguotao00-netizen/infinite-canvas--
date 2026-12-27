@@ -12,11 +12,12 @@ import (
 	billinghandlerrefund "mfncanvas/internal/modules/billing/handler"
 
 	usersdto "mfncanvas/internal/modules/users/dto"
-
+	"mfncanvas/internal/platform/ratelimit"
 	"mfncanvas/internal/transport/middleware"
 )
 
 func registerAdminAPIRoutes(api *gin.RouterGroup, deps Deps) {
+	adminExportLimit := deps.RateLimiter.Middleware(ratelimit.RuleAdminExport())
 	recoveryHTTP := deps.Admin
 	admin := api.Group("/admin", func(c *gin.Context) { middleware.AdminAuth(deps.CurrentUser, c) })
 	admin.GET("/users", gin.WrapF(deps.Admin.AdminUsers))
@@ -72,7 +73,7 @@ func registerAdminAPIRoutes(api *gin.RouterGroup, deps Deps) {
 	admin.DELETE("/topup-products/:id", func(c *gin.Context) {
 		deps.Billing.AdminDeleteTopupProduct(c.Writer, c.Request, c.Param("id"))
 	})
-	admin.GET("/audit-events", gin.WrapF(deps.Storage.AdminAuditEvents))
+	admin.GET("/audit-events", gin.WrapF(deps.Admin.AdminAuditEvents))
 	admin.DELETE("/users/:id", func(c *gin.Context) {
 		deps.Auth.AdminDeleteUser(deps.Redis, c.Writer, c.Request, c.Param("id"))
 	})
@@ -102,6 +103,14 @@ func registerAdminAPIRoutes(api *gin.RouterGroup, deps Deps) {
 	admin.POST("/logical-models/:id/simulate", func(c *gin.Context) {
 		deps.Channels.AdminSimulateLogicalModelRoute(c.Writer, c.Request, c.Param("id"))
 	})
+	admin.POST("/logical-models/capability-preview", gin.WrapF(deps.Channels.AdminPreviewLogicalModelCapability))
+	admin.GET("/channels", gin.WrapF(deps.Admin.AdminListChannels))
+	admin.POST("/channels", gin.WrapF(deps.Admin.AdminCreateChannel))
+	admin.POST("/channels/export", gin.WrapF(deps.Admin.AdminExportChannels))
+	admin.POST("/channels/import", gin.WrapF(deps.Admin.AdminImportChannels))
+	admin.GET("/channels/model-group-order", gin.WrapF(deps.Admin.AdminGetModelGroupOrder))
+	admin.PUT("/channels/model-group-order", gin.WrapF(deps.Admin.AdminSaveModelGroupOrder))
+	admin.PUT("/channels/display-group-order", gin.WrapF(deps.Admin.AdminSaveDisplayGroupOrder))
 	admin.GET("/channels/models/bindable-protocols", gin.WrapF(deps.Admin.AdminChannelModelBindableProtocols))
 	admin.GET("/channels/models", gin.WrapF(deps.Admin.AdminAllChannelModels))
 	admin.GET("/channels/models/health", gin.WrapF(deps.Admin.AdminChannelModelsHealth))
@@ -119,6 +128,15 @@ func registerAdminAPIRoutes(api *gin.RouterGroup, deps Deps) {
 	admin.DELETE("/channels/model-capability-templates/:id", func(c *gin.Context) {
 		deps.Admin.AdminCapabilityTemplateByID(c.Writer, c.Request, c.Param("id"))
 	})
+	admin.PATCH("/channels/:id", func(c *gin.Context) {
+		deps.Admin.AdminUpdateChannel(c.Writer, c.Request, c.Param("id"))
+	})
+	admin.DELETE("/channels/:id", func(c *gin.Context) {
+		deps.Admin.AdminDeleteChannel(c.Writer, c.Request, c.Param("id"))
+	})
+	admin.POST("/channels/:id/duplicate", func(c *gin.Context) {
+		deps.Admin.AdminDuplicateChannel(c.Writer, c.Request, c.Param("id"))
+	})
 	admin.GET("/channels/:id/protocol-suggestion", func(c *gin.Context) {
 		deps.Admin.AdminChannelProtocolSuggestion(c.Writer, c.Request, c.Param("id"))
 	})
@@ -130,9 +148,6 @@ func registerAdminAPIRoutes(api *gin.RouterGroup, deps Deps) {
 	})
 	admin.POST("/channels/:id/models/import", func(c *gin.Context) {
 		deps.Admin.AdminImportChannelModels(c.Writer, c.Request, c.Param("id"))
-	})
-	admin.PUT("/channels/:id/retired-models", func(c *gin.Context) {
-		deps.Admin.AdminSetChannelRetiredModels(c.Writer, c.Request, c.Param("id"))
 	})
 	admin.GET("/channels/models/:id", func(c *gin.Context) {
 		deps.Admin.AdminGetChannelModel(c.Writer, c.Request, c.Param("id"))
@@ -178,12 +193,11 @@ func registerAdminAPIRoutes(api *gin.RouterGroup, deps Deps) {
 	admin.POST("/payment/anomalies/:id/resolve", func(c *gin.Context) {
 		deps.Payment.AdminResolvePaymentAnomaly(c.Writer, c.Request, c.Param("id"))
 	})
-	admin.POST("/settings/payment", gin.WrapF(deps.Configuration.AdminSavePaymentSettings))
-	admin.GET("/credit-logs", gin.WrapF(deps.Auth.AdminCreditLogs))
+	admin.GET("/credit-logs", gin.WrapF(deps.Billing.AdminCreditLogs))
 
 	admin.GET("/api-logs", gin.WrapF(deps.Admin.AdminAPICallLogs))
 	admin.DELETE("/api-logs", gin.WrapF(deps.Admin.AdminDeleteAPICallLogs))
-	admin.GET("/api-logs-export.csv", gin.WrapF(deps.Admin.AdminAPICallLogsCSV))
+	admin.GET("/api-logs-export.csv", adminExportLimit, gin.WrapF(deps.Admin.AdminAPICallLogsCSV))
 	admin.POST("/api-logs/recover-batch", gin.WrapF(deps.Admin.AdminBatchRecoverAPICallLogs))
 	admin.GET("/api-logs/:id", func(c *gin.Context) {
 		deps.Admin.AdminAPICallLog(c.Writer, c.Request, c.Param("id"))
@@ -209,16 +223,22 @@ func registerAdminAPIRoutes(api *gin.RouterGroup, deps Deps) {
 	admin.POST("/api-logs/:id/recover-media", func(c *gin.Context) {
 		recoveryHTTP.AdminRecoverAPICallLogMedia(c.Writer, c.Request, c.Param("id"))
 	})
-	admin.GET("/settings", gin.WrapF(deps.Configuration.AdminSettings))
+	admin.GET("/settings/public", gin.WrapF(deps.Configuration.AdminPublicSettings))
 	admin.POST("/settings/public", gin.WrapF(deps.Configuration.AdminSavePublicSettings))
+	admin.GET("/settings/basic", gin.WrapF(deps.Configuration.AdminBasicSettings))
 	admin.POST("/settings/basic", gin.WrapF(deps.Configuration.AdminSaveBasicSettings))
+	admin.GET("/settings/sms", gin.WrapF(deps.Configuration.AdminSmsSettings))
 	admin.POST("/settings/sms", gin.WrapF(deps.Configuration.AdminSaveSmsSettings))
+	admin.GET("/settings/payment", gin.WrapF(deps.Configuration.AdminPaymentSettings))
+	admin.POST("/settings/payment", gin.WrapF(deps.Configuration.AdminSavePaymentSettings))
 	admin.GET("/settings/storage", gin.WrapF(deps.Storage.AdminStorageSettings))
 	admin.POST("/settings/storage", gin.WrapF(deps.Storage.AdminSaveStorageSettings))
 	admin.GET("/runtime-policy", gin.WrapF(deps.Configuration.AdminRuntimePolicy))
 	admin.PUT("/runtime-policy", gin.WrapF(deps.Configuration.AdminSaveRuntimePolicy))
 	admin.POST("/runtime-policy/reset", gin.WrapF(deps.Configuration.AdminResetRuntimePolicy))
-	admin.POST("/settings/channels", gin.WrapF(deps.Configuration.AdminSaveChannelSettings))
+	admin.GET("/agent/tools", gin.WrapF(deps.Agent.AdminListTools))
+	admin.PUT("/agent/tools", gin.WrapF(deps.Agent.AdminSaveToolPolicy))
+	admin.GET("/agent/memory-documents", gin.WrapF(deps.Agent.AdminMemoryDocuments))
 	admin.GET("/site", gin.WrapF(deps.Configuration.AdminSiteSettings))
 	admin.POST("/site", gin.WrapF(deps.Configuration.AdminSaveSiteSettings))
 	admin.GET("/banner-announcements", gin.WrapF(deps.Banners.AdminBannerAnnouncements))
@@ -260,7 +280,7 @@ func registerAdminAPIRoutes(api *gin.RouterGroup, deps Deps) {
 			From: c.Query("from"), To: c.Query("to"), TZ: c.Query("tz"), UserID: c.Query("userId"), Model: c.Query("model"), ChannelID: c.Query("channelId"), Capability: c.Query("capability"),
 		})
 	})
-	admin.GET("/analytics/export.csv", func(c *gin.Context) {
+	admin.GET("/analytics/export.csv", adminExportLimit, func(c *gin.Context) {
 		deps.Analytics.AdminAnalyticsCSV(c.Writer, c.Request, analytics.Query{
 			From: c.Query("from"), To: c.Query("to"), TZ: c.Query("tz"), UserID: c.Query("userId"), Model: c.Query("model"), ChannelID: c.Query("channelId"), Capability: c.Query("capability"),
 		})

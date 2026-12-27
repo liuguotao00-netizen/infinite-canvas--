@@ -2,36 +2,34 @@ package bootstrap
 
 import (
 	"context"
-	"encoding/json"
 
-	gorm "gorm.io/gorm"
-
-	adminsvc "mfncanvas/internal/modules/admin/service"
-	settingsapp "mfncanvas/internal/modules/settings/application"
 	storagedto "mfncanvas/internal/modules/storage/dto"
 	storagehandler "mfncanvas/internal/modules/storage/handler"
 	storagesvc "mfncanvas/internal/modules/storage/service"
 	userssvc "mfncanvas/internal/modules/users/service"
-	audit "mfncanvas/internal/platform/audit"
-	kernel "mfncanvas/internal/platform/kernel"
 	storage "mfncanvas/internal/platform/storage"
 )
 
-func bindStorageHTTP(store *gorm.DB, storageService storagesvc.Service, settingsApp settingsapp.Service) storagehandler.Endpoints {
+func bindStorageHTTP(storageService storagesvc.Service) storagehandler.Endpoints {
 	return storagehandler.Endpoints{
-		DownloadName: func(resource storagedto.Resource) string {
-			return storagesvc.ResourceDownloadName(resource)
-		},
-		UserFromContext: func(ctx context.Context) (storagehandler.AuthUser, bool) {
-			return userssvc.UserFromContext(ctx)
-		},
+		DownloadName:    storagesvc.ResourceDownloadName,
+		UserFromContext: userssvc.UserFromContext,
 		ResourceUseCases: storagehandler.ResourceUseCases{
-			GetReadyResource:                  storageService.GetReadyResource,
-			GetReadyResourceForAdmin:          storageService.GetReadyResourceForAdmin,
+			GetReadyResource: func(ctx context.Context, userID string, id string) (storagedto.Resource, error) {
+				return storageService.WithContext(ctx).GetReadyResource(userID, id)
+			},
+			GetReadyResourceForAdmin: func(ctx context.Context, actorID string, id string) (storagedto.Resource, error) {
+				return storageService.WithContext(ctx).GetReadyResourceForAdmin(actorID, id)
+			},
 			ResolveResourceFileAccessWithName: storageService.ResolveResourceFileAccessWithName,
-			GetPublicReadyResource:            storageService.GetPublicReadyResource,
+			GetPublicReadyResource: func(ctx context.Context, id string, expires string, signature string, variant string) (storagedto.Resource, error) {
+				return storageService.WithContext(ctx).GetPublicReadyResource(id, expires, signature, variant)
+			},
 			OpenResourceFile: func(ctx context.Context, resource storagedto.Resource, variant string, rangeHeader string) (storage.ObjectStream, error) {
-				return storageService.OpenResourceFileContext(ctx, resource, variant, rangeHeader)
+				return storageService.WithContext(ctx).OpenResourceFileContext(ctx, resource, variant, rangeHeader)
+			},
+			HeadResourceFile: func(ctx context.Context, resource storagedto.Resource, variant string, rangeHeader string) (storage.ObjectStream, error) {
+				return storageService.WithContext(ctx).HeadResourceFileContext(ctx, resource, variant, rangeHeader)
 			},
 		},
 		ResourceAccessUseCases: storagehandler.ResourceAccessUseCases{
@@ -48,53 +46,22 @@ func bindStorageHTTP(store *gorm.DB, storageService storagesvc.Service, settings
 			TestAdminStorageProvider:      storageService.TestAdminStorageProviderContext,
 			MeasureAdminStorageProvider:   storageService.MeasureAdminStorageProviderContext,
 			AdminStorageSettings:          storageService.AdminStorageSettingsView,
-			SaveAdminStorageSettings: func(actorID string, input storagedto.PrivateStorageSetting) (json.RawMessage, error) {
-				view, err := storageService.SaveAdminStorageSettings(actorID, input)
-				if err != nil {
-					return nil, err
-				}
-				result, err := settingsApp.AdminSettings()
-				if err != nil {
-					return nil, err
-				}
-				return json.Marshal(adminSettingsViewWithStorage(result, view))
-			},
+			SaveAdminStorageSettings:      storageService.SaveAdminStorageSettings,
 		},
 		StorageGrantsUseCases: storagehandler.StorageGrantsUseCases{
-			AdminUserStorage: func(actor storagehandler.AuthUser, userID string) (storagesvc.AdminUserStorageView, error) {
-				return storageService.AdminUserStorage(toStorageActor(actor), userID)
-			},
-			AdminGrantUserStorage: func(actor storagehandler.AuthUser, userID string, request storagesvc.AdminStorageGrantRequest) (*storagedto.UserStorageGrant, error) {
-				return storageService.AdminGrantUserStorage(toStorageActor(actor), userID, request)
-			},
-			AdminRevokeUserStorageGrant: func(actor storagehandler.AuthUser, grantID string, request storagesvc.RevokeStorageGrantRequest) (*storagedto.UserStorageGrant, error) {
-				return storageService.AdminRevokeUserStorageGrant(toStorageActor(actor), grantID, request)
-			},
-			UserStorageGrants: func(actor storagehandler.AuthUser) ([]storagedto.UserStorageGrant, error) {
-				return storageService.UserStorageGrants(toStorageActor(actor))
-			},
-			ListAdminAuditEvents: func(query audit.ListQuery) (audit.AdminAuditEventList, error) {
-				return adminsvc.ListAdminAuditEvents(store, query)
-			},
+			AdminUserStorage:            storageService.AdminUserStorage,
+			AdminGrantUserStorage:       storageService.AdminGrantUserStorage,
+			AdminRevokeUserStorageGrant: storageService.AdminRevokeUserStorageGrant,
+			UserStorageGrants:           storageService.UserStorageGrants,
 		},
 		StorageOffloadUseCases: storagehandler.StorageOffloadUseCases{
-			AdminListOffloadJobs: func(actor storagehandler.AuthUser, query kernel.Query) (storagesvc.AdminOffloadJobList, error) {
-				return storageService.AdminListOffloadJobs(toStorageActor(actor), query)
-			},
-			AdminCancelOffloadJob: func(actor storagehandler.AuthUser, id string) (*storagedto.ResourceOffloadJob, error) {
-				return storageService.AdminCancelOffloadJob(toStorageActor(actor), id)
-			},
+			AdminListOffloadJobs:  storageService.AdminListOffloadJobs,
+			AdminCancelOffloadJob: storageService.AdminCancelOffloadJob,
 		},
 		UploadSessionUseCases: storagehandler.UploadSessionUseCases{
 			CreateUploadSession:   storageService.CreateUploadSession,
 			PutUploadChunk:        storageService.PutUploadChunk,
 			CompleteUploadSession: storageService.CompleteUploadSession,
 		},
-	}
-}
-
-func toStorageActor(actor storagehandler.AuthUser) storagesvc.Actor {
-	return storagesvc.Actor{
-		ID: actor.ID, Username: actor.Username, Role: string(actor.Role), UserGroup: actor.UserGroup.Code,
 	}
 }

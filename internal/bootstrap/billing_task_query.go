@@ -2,7 +2,6 @@ package bootstrap
 
 import (
 	"context"
-	"encoding/json"
 	"strings"
 	"time"
 
@@ -43,7 +42,7 @@ func (q billingTaskQuerier) QueryTask(ctx context.Context, req billingsvc.TaskEx
 		result, err = q.generation.QueryBillingTask(ctx, query)
 	}
 	if err != nil {
-		return billingsvc.TaskExecutorQueryResult{Kind: billingsvc.TaskQueryFailed, Message: "任务查单失败"}, nil
+		return billingsvc.TaskExecutorQueryResult{}, err
 	}
 	return mapTaskQueryResult(result), nil
 }
@@ -51,18 +50,53 @@ func (q billingTaskQuerier) QueryTask(ctx context.Context, req billingsvc.TaskEx
 func mapTaskQueryResult(result generationsvc.TaskQueryResult) billingsvc.TaskExecutorQueryResult {
 	return billingsvc.TaskExecutorQueryResult{
 		Kind: result.Kind, Status: result.Status, ProviderRequestID: result.ProviderRequestID,
-		Evidence: decodeBillingEvidence(result.Evidence), Message: result.Message,
+		Evidence: settlementEvidenceFromQuery(result.Evidence), Message: result.Message,
 	}
 }
 
-func decodeBillingEvidence(evidence generationsvc.TaskQueryEvidence) billingdto.SettlementEvidence {
-	raw, err := json.Marshal(evidence)
-	if err != nil {
-		return billingdto.SettlementEvidence{}
+// settlementEvidenceFromQuery 直接将同构的任务查单证据转换为计费结算证据，消除 JSON Marshal/Unmarshal 往返。
+func settlementEvidenceFromQuery(ev generationsvc.TaskQueryEvidence) billingdto.SettlementEvidence {
+	var tokenUsage *billingdto.SettlementTokenUsage
+	if ev.TokenUsage != nil {
+		tokenUsage = &billingdto.SettlementTokenUsage{
+			InputTokens:      ev.TokenUsage.InputTokens,
+			OutputTokens:     ev.TokenUsage.OutputTokens,
+			CachedTokens:     ev.TokenUsage.CachedTokens,
+			CacheWriteTokens: ev.TokenUsage.CacheWriteTokens,
+			Available:        ev.TokenUsage.Available,
+			Source:           ev.TokenUsage.Source,
+			Error:            ev.TokenUsage.Error,
+		}
 	}
-	return billingdto.DecodeSettlementEvidence(string(raw))
+	return billingdto.SettlementEvidence{
+		TaskType:                ev.TaskType,
+		ModelKey:                ev.ModelKey,
+		ChannelID:               ev.ChannelID,
+		Capability:              ev.Capability,
+		BillingMode:             ev.BillingMode,
+		ProviderRequestID:       ev.ProviderRequestID,
+		TokenUsage:              tokenUsage,
+		AudioDurationMs:         ev.AudioDurationMs,
+		AudioEvidenceSource:     ev.AudioEvidenceSource,
+		AudioEvidenceError:      ev.AudioEvidenceError,
+		VideoSeconds:            ev.VideoSeconds,
+		ReferenceVideoSeconds:   ev.ReferenceVideoSeconds,
+		SubmissionOutcome:       ev.SubmissionOutcome,
+		UpstreamSucceeded:       ev.UpstreamSucceeded,
+		UpstreamFailed:          ev.UpstreamFailed,
+		ResultPersistenceFailed: ev.ResultPersistenceFailed,
+		MediaRecovery:           ev.MediaRecovery,
+		Delivered:               ev.Delivered,
+		ProviderSubmitted:       ev.ProviderSubmitted,
+		TextStreamDegraded:      ev.TextStreamDegraded,
+		Summary:                 ev.Summary,
+		RecordedAt:              ev.RecordedAt,
+	}
 }
 
-func billingQueryContext() (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.Background(), billingQueryTimeout)
+func billingQueryContext(parent context.Context) (context.Context, context.CancelFunc) {
+	if parent == nil {
+		parent = context.Background()
+	}
+	return context.WithTimeout(parent, billingQueryTimeout)
 }

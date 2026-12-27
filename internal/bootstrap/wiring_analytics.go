@@ -23,35 +23,39 @@ import (
 // newAnalyticsService 在装配层注入各模块的只读指标查询，避免 analytics 模块反向依赖其它模块仓储。
 func newAnalyticsService(db *gorm.DB) analytics.Service {
 	return analytics.Service{
-		Tasks: func(filter logsdto.AnalyticsFilter, afterCreatedAt time.Time, afterID string, limit int) ([]generationdto.TaskMetric, error) {
-			return generationsvc.AnalyticsTasksPage(db, filter, afterCreatedAt, afterID, limit)
+		Tasks: func(ctx context.Context, filter logsdto.AnalyticsFilter, afterCreatedAt time.Time, afterID string, limit int) ([]generationdto.TaskMetric, error) {
+			return generationsvc.AnalyticsTasksPage(db.WithContext(ctx), filter, afterCreatedAt, afterID, limit)
 		},
-		Calls: func(filter logsdto.AnalyticsFilter, afterCreatedAt time.Time, afterID string, limit int) ([]logsdto.CallMetric, error) {
-			return logssvc.AnalyticsCreateAPICallLogsPage(db, filter, afterCreatedAt, afterID, limit)
+		Calls: func(ctx context.Context, filter logsdto.AnalyticsFilter, afterCreatedAt time.Time, afterID string, limit int) ([]logsdto.CallMetric, error) {
+			return logssvc.AnalyticsCreateAPICallLogsPage(db.WithContext(ctx), filter, afterCreatedAt, afterID, limit)
 		},
-		Export: func(filter logsdto.AnalyticsFilter, afterCreatedAt time.Time, afterID string, limit int) ([]logsdto.CallMetric, error) {
-			return logssvc.AnalyticsAPICallLogsPage(db, filter, afterCreatedAt, afterID, limit)
+		Export: func(ctx context.Context, filter logsdto.AnalyticsFilter, afterCreatedAt time.Time, afterID string, limit int) ([]logsdto.CallMetric, error) {
+			return logssvc.AnalyticsAPICallLogsPage(db.WithContext(ctx), filter, afterCreatedAt, afterID, limit)
 		},
-		Orders: func(f logsdto.AnalyticsFilter, afterCreatedAt, afterID string, limit int) ([]billingdto.OrderMetric, error) {
-			return billingsvc.AnalyticsSettledBillingOrdersPage(db, billingdto.OrderFilter{
+		Orders: func(ctx context.Context, f logsdto.AnalyticsFilter, afterCreatedAt, afterID string, limit int) ([]billingdto.OrderMetric, error) {
+			return billingsvc.AnalyticsSettledBillingOrdersPage(db.WithContext(ctx), billingdto.OrderFilter{
 				UserID: f.UserID, Model: f.Model, ChannelID: f.ChannelID, Capability: f.Capability,
 				From: f.From, To: f.To,
 			}, afterCreatedAt, afterID, limit)
 		},
-		Balance: func() (int64, error) { return billingsvc.TotalCreditBalance(db) },
-		Queued:  func() (int64, error) { return generationsvc.CurrentQueuedTaskCount(db) },
-		Names:   func(ids []string) ([]usersdto.Name, error) { return userssvc.AnalyticsNames(db, ids) },
-		Messages: func(ids []string, from, to time.Time, channelID string) (map[string]int64, error) {
-			return generationsvc.ActivityCounts(db, ids, from, to, channelID)
+		Balance: func(ctx context.Context) (int64, error) { return billingsvc.TotalCreditBalance(db.WithContext(ctx)) },
+		Queued: func(ctx context.Context) (int64, error) {
+			return generationsvc.CurrentQueuedTaskCount(db.WithContext(ctx))
 		},
-		Days: func(ids []string, from, to time.Time, loc *time.Location) (map[string]int64, error) {
-			return canvassvc.ActivityCounts(db, ids, from, to, loc)
+		Names: func(ctx context.Context, ids []string) ([]usersdto.Name, error) {
+			return userssvc.AnalyticsNames(db.WithContext(ctx), ids)
 		},
-		Assets: func(ids []string, from, to time.Time) (map[string]int64, error) {
-			return userssvc.ActivityCounts(db, ids, from, to)
+		Messages: func(ctx context.Context, ids []string, from, to time.Time, channelID string) (map[string]int64, error) {
+			return generationsvc.ActivityCounts(db.WithContext(ctx), ids, from, to, channelID)
 		},
-		Resources: func(ids []string, from, to time.Time) (map[string]int64, error) {
-			return storagesvc.ActivityCounts(db, ids, from, to)
+		Days: func(ctx context.Context, ids []string, from, to time.Time, loc *time.Location) (map[string]int64, error) {
+			return canvassvc.ActivityCounts(db.WithContext(ctx), ids, from, to, loc)
+		},
+		Assets: func(ctx context.Context, ids []string, from, to time.Time) (map[string]int64, error) {
+			return userssvc.ActivityCounts(db.WithContext(ctx), ids, from, to)
+		},
+		Resources: func(ctx context.Context, ids []string, from, to time.Time) (map[string]int64, error) {
+			return storagesvc.ActivityCounts(db.WithContext(ctx), ids, from, to)
 		},
 	}
 }

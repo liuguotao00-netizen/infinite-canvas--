@@ -25,7 +25,7 @@ func newLogsApplication(store *gorm.DB, plugins *pluginruntime.Center, metrics *
 		Metrics: metrics,
 		UserFromContext: func(ctx context.Context) (logsapp.Actor, bool) {
 			user, ok := userssvc.UserFromContext(ctx)
-			return logsapp.Actor{ID: user.ID, Role: string(user.Role)}, ok
+			return user.Actor(), ok
 		},
 		NormalizeAnalyticsFilter: func(q logsapp.AnalyticsQuery) logsdto.AnalyticsFilter {
 			return analytics.NormalizeFilter(analytics.Query{

@@ -32,7 +32,7 @@ func TestRenameCanvasProjectKeepsOwnerLeaseRevisionAndProjection(t *testing.T) {
 		t.Fatal(err)
 	}
 	lease, err := projects.ChangeCanvasEditLease(ctx, "canvas-rename-1", canvassvc.CanvasEditLeaseRequest{
-		NodeID: "node-rename", SessionID: "session-rename", Field: "title", Action: "acquire",
+		NodeID: "node-rename", SessionID: "session-rename", Action: "acquire",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -60,13 +60,20 @@ func TestRenameCanvasProjectKeepsOwnerLeaseRevisionAndProjection(t *testing.T) {
 		t.Fatalf("loaded revision=%d projection=%s", metadata.Revision, loaded)
 	}
 
-	// 重命名不得清除节点字段编辑租约。
+	// 重命名不得清除节点级编辑租约；状态投影只包含节点与会话，不暴露凭证。
 	status, err := projects.CanvasSyncStatus(ctx, "canvas-rename-1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(status.Leases) != 1 || status.Leases[0].Token != lease.Token || status.Leases[0].Field != "title" {
+	if len(status.Leases) != 1 || status.Leases[0].NodeID != "node-rename" || status.Leases[0].SessionID != "session-rename" {
 		t.Fatalf("leases after rename = %#v", status.Leases)
+	}
+	statusJSON, err := json.Marshal(status)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(statusJSON), `"token"`) || strings.Contains(string(statusJSON), lease.Token) || strings.Contains(string(statusJSON), `"field"`) {
+		t.Fatalf("sync-status must not expose lease credentials or field dimension: %s", statusJSON)
 	}
 
 	// owner 隔离：其他用户不能重命名或读取该画布。

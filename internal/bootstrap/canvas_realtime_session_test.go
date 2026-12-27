@@ -9,10 +9,11 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 
-	authdto "mfncanvas/internal/modules/auth/dto"
+	authmodel "mfncanvas/internal/modules/auth/model"
 	authrepository "mfncanvas/internal/modules/auth/repository"
 	authsvc "mfncanvas/internal/modules/auth/service"
 	usersdto "mfncanvas/internal/modules/users/dto"
+	usersmodel "mfncanvas/internal/modules/users/model"
 	userssvc "mfncanvas/internal/modules/users/service"
 	"mfncanvas/internal/platform/config"
 	platformredis "mfncanvas/internal/platform/redis"
@@ -40,7 +41,7 @@ func TestCanvasRealtimeSessionRevalidationRejectsRevokedAndBanned(t *testing.T) 
 		t.Fatal(err)
 	}
 	sessionID := "sess-rt"
-	if err := authrepository.NewStore(store).SaveSession(authdto.UserSession{
+	if err := authrepository.NewStore(store).SaveSession(authmodel.UserSession{
 		ID: sessionID, UserID: account.ID, JTI: "jti-rt", RefreshTokenHash: "hash-rt",
 		CreatedAt: time.Now().UTC().Format(time.RFC3339), LastSeenAt: time.Now().UTC().Format(time.RFC3339),
 		ExpiresAt: time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
@@ -58,24 +59,24 @@ func TestCanvasRealtimeSessionRevalidationRejectsRevokedAndBanned(t *testing.T) 
 		t.Fatal(err)
 	}
 	req := httptestRequestWithBearer(token)
-	if err := revalidateCanvasRealtimeSession(context.Background(), store, redisManager, req, account.ID); err != nil {
+	if err := authsvc.RevalidateRealtimeSession(context.Background(), store, redisManager, req, account.ID); err != nil {
 		t.Fatalf("active session should validate: %v", err)
 	}
 	// 吊销会话后必须拒绝。
 	if err := authrepository.NewStore(store).RevokeSession(sessionID, time.Now().UTC().Format(time.RFC3339)); err != nil {
 		t.Fatal(err)
 	}
-	if err := revalidateCanvasRealtimeSession(context.Background(), store, redisManager, req, account.ID); err == nil {
+	if err := authsvc.RevalidateRealtimeSession(context.Background(), store, redisManager, req, account.ID); err == nil {
 		t.Fatal("revoked session must be rejected")
 	}
 	// 重新激活会话但禁用账号也必须拒绝。
-	if err := store.Model(&authdto.UserSession{}).Where("id = ?", sessionID).Update("revoked_at", "").Error; err != nil {
+	if err := store.Model(&authmodel.UserSession{}).Where("id = ?", sessionID).Update("revoked_at", "").Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Model(&usersdto.User{}).Where("id = ?", account.ID).Update("status", usersdto.UserStatusBan).Error; err != nil {
+	if err := store.Model(&usersmodel.User{}).Where("id = ?", account.ID).Update("status", usersdto.UserStatusBan).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := revalidateCanvasRealtimeSession(context.Background(), store, redisManager, req, account.ID); err == nil {
+	if err := authsvc.RevalidateRealtimeSession(context.Background(), store, redisManager, req, account.ID); err == nil {
 		t.Fatal("banned user must be rejected")
 	}
 }

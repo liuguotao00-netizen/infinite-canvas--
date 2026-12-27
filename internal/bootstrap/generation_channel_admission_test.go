@@ -3,13 +3,16 @@ package bootstrap
 import (
 	channelsservice "mfncanvas/internal/modules/channels/service"
 
-	channelsdto "mfncanvas/internal/modules/channels/dto"
+	channelsmodel "mfncanvas/internal/modules/channels/model"
 
 	"encoding/json"
+	"fmt"
+	"hash/fnv"
 	pricevalue "mfncanvas/internal/shared/pricing"
 
 	usersdto "mfncanvas/internal/modules/users/dto"
-	"mfncanvas/internal/platform/config"
+	usersmodel "mfncanvas/internal/modules/users/model"
+	"mfncanvas/internal/testutil/protocoltest"
 	"strings"
 	"testing"
 	"time"
@@ -22,7 +25,7 @@ func TestResolveSystemChannelModelSelectionRebuildsAuthoritativeExecutionSpec(t 
 	env := newBootstrapTestEnv(t, store)
 
 	profile := channelsservice.DefaultModelCapabilityConfigForProtocol("grok-image", "image", "grok-image")
-	_, channel, channelModel := createSystemChannelSelectionFixture(store, t, "image", "grok-image", profile, []channelsdto.ChannelModelPriceTier{
+	_, channel, channelModel := createSystemChannelSelectionFixture(store, t, "image", "grok-image", profile, []channelsmodel.ChannelModelPriceTier{
 		newSelectionPriceTier(t, "tier-1k", `{"operation":"text_to_image","imageResolution":"1k"}`, "provider-image-1k", "fixed_request"),
 		newSelectionPriceTier(t, "tier-2k", `{"operation":"text_to_image","imageResolution":"2k"}`, "provider-image-2k", "fixed_request"),
 	})
@@ -80,7 +83,7 @@ func TestResolveSystemChannelModelSelectionPricesImageResolutionAndQualityIndepe
 	profile := channelsservice.DefaultModelCapabilityConfigForProtocol("openai-image", "image", "gpt-image-2")
 	profile.Image.Resolution = channelsservice.ImageResolutionConfig{Supported: true, Values: []string{"1k", "2k"}, Default: "1k"}
 	profile.Image.Quality = channelsservice.ImageQualityConfig{Supported: true, Values: []string{"high", "max"}, Default: "high"}
-	_, channel, channelModel := createSystemChannelSelectionFixture(store, t, "image", "openai-image", profile, []channelsdto.ChannelModelPriceTier{
+	_, channel, channelModel := createSystemChannelSelectionFixture(store, t, "image", "openai-image", profile, []channelsmodel.ChannelModelPriceTier{
 		newSelectionPriceTier(t, "2k-max", `{"operation":"text_to_image","imageResolution":"2k","quality":"max"}`, "provider-2k-max", "fixed_request"),
 	})
 
@@ -104,7 +107,7 @@ func TestResolveSystemChannelModelSelectionMatchesMiniMax768PTier(t *testing.T) 
 	profile := channelsservice.DefaultModelCapabilityConfigForProtocol("minimax-video", "video", "MiniMax-H3")
 	profile.Video.Resolutions = []string{"768p", "1440p"}
 	profile.Video.DefaultResolution = "768p"
-	_, channel, channelModel := createSystemChannelSelectionFixture(store, t, "video", "minimax-video", profile, []channelsdto.ChannelModelPriceTier{
+	_, channel, channelModel := createSystemChannelSelectionFixture(store, t, "video", "minimax-video", profile, []channelsmodel.ChannelModelPriceTier{
 		newSelectionPriceTier(t, "tier-768p", `{"vquality":"768p"}`, "MiniMax-H3", "per_second"),
 		newSelectionPriceTier(t, "tier-2k", `{"vquality":"1440p"}`, "MiniMax-H3", "per_second"),
 	})
@@ -138,7 +141,7 @@ func TestResolveSystemChannelModelSelectionRejectsUndeclaredVideoDurationAndReso
 	profile := channelsservice.DefaultModelCapabilityConfigForProtocol("gemini-veo", "video", "veo-3")
 	profile.Video.Resolutions = []string{"720p", "1440p"}
 	profile.Video.DefaultResolution = "720p"
-	_, channel, channelModel := createSystemChannelSelectionFixture(store, t, "video", "gemini-veo", profile, []channelsdto.ChannelModelPriceTier{
+	_, channel, channelModel := createSystemChannelSelectionFixture(store, t, "video", "gemini-veo", profile, []channelsmodel.ChannelModelPriceTier{
 		newSelectionPriceTier(t, "tier-720", `{"vquality":"720p"}`, "veo", "per_second"),
 		newSelectionPriceTier(t, "tier-1440", `{"vquality":"1440p"}`, "veo", "per_second"),
 	})
@@ -180,7 +183,7 @@ func TestResolveSystemChannelModelSelectionPricesFixedVideoResolutionWithoutRewr
 	profile := channelsservice.DefaultModelCapabilityConfigForProtocol("gemini-veo", "video", "veo-3")
 	profile.Video.Resolutions = []string{"720p"}
 	profile.Video.DefaultResolution = "720p"
-	_, channel, channelModel := createSystemChannelSelectionFixture(store, t, "video", "gemini-veo", profile, []channelsdto.ChannelModelPriceTier{
+	_, channel, channelModel := createSystemChannelSelectionFixture(store, t, "video", "gemini-veo", profile, []channelsmodel.ChannelModelPriceTier{
 		newSelectionPriceTier(t, "tier-720", `{"vquality":"720p"}`, "veo", "per_second"),
 	})
 	resolved, err := env.channels.ResolveSystemChannelModelSelection(store, bundledAdmissionCheck(), generationBootstrapActor(admissionTestActor(store, t)), map[string]any{
@@ -214,7 +217,7 @@ func TestResolveSystemChannelModelSelectionAppliesServerDefaults(t *testing.T) {
 	env := newBootstrapTestEnv(t, store)
 
 	profile := channelsservice.DefaultModelCapabilityConfigForProtocol("grok-image", "image", "grok-image")
-	_, channel, channelModel := createSystemChannelSelectionFixture(store, t, "image", "grok-image", profile, []channelsdto.ChannelModelPriceTier{
+	_, channel, channelModel := createSystemChannelSelectionFixture(store, t, "image", "grok-image", profile, []channelsmodel.ChannelModelPriceTier{
 		newSelectionPriceTier(t, "tier-default", `{"operation":"text_to_image","imageResolution":"2k"}`, "provider-image-default", "fixed_request"),
 	})
 
@@ -240,7 +243,7 @@ func TestResolveSystemChannelModelSelectionIgnoresStaleQualityWhenQualityIsUnsup
 
 	profile := channelsservice.DefaultModelCapabilityConfigForProtocol("gemini-image", "image", "nano-banana-pro")
 	profile.Image.Quality = channelsservice.ImageQualityConfig{Supported: false, Default: "auto"}
-	_, channel, channelModel := createSystemChannelSelectionFixture(store, t, "image", "gemini-image", profile, []channelsdto.ChannelModelPriceTier{
+	_, channel, channelModel := createSystemChannelSelectionFixture(store, t, "image", "gemini-image", profile, []channelsmodel.ChannelModelPriceTier{
 		newSelectionPriceTier(t, "tier-any", `{}`, "provider-image", "fixed_request"),
 	})
 
@@ -270,7 +273,7 @@ func TestResolveSystemChannelModelSelectionRejectsUnsupportedRequest(t *testing.
 	env := newBootstrapTestEnv(t, store)
 
 	profile := channelsservice.DefaultModelCapabilityConfigForProtocol("grok-image", "image", "grok-image")
-	_, channel, channelModel := createSystemChannelSelectionFixture(store, t, "image", "grok-image", profile, []channelsdto.ChannelModelPriceTier{
+	_, channel, channelModel := createSystemChannelSelectionFixture(store, t, "image", "grok-image", profile, []channelsmodel.ChannelModelPriceTier{
 		newSelectionPriceTier(t, "tier-any", `{}`, "provider-image", "fixed_request"),
 	})
 
@@ -306,7 +309,7 @@ func TestResolveSystemChannelModelSelectionRejectsUnsupportedRequest(t *testing.
 	}
 
 	videoProfile := channelsservice.DefaultModelCapabilityConfigForProtocol("newapi", "video", "video-model")
-	_, videoChannel, videoModel := createSystemChannelSelectionFixture(store, t, "video", "newapi", videoProfile, []channelsdto.ChannelModelPriceTier{
+	_, videoChannel, videoModel := createSystemChannelSelectionFixture(store, t, "video", "newapi", videoProfile, []channelsmodel.ChannelModelPriceTier{
 		newSelectionPriceTier(t, "video-tier", `{}`, "provider-video", "per_second"),
 	})
 	resolved, err := env.channels.ResolveSystemChannelModelSelection(store, bundledAdmissionCheck(), generationBootstrapActor(admissionTestActor(store, t)), map[string]any{
@@ -329,10 +332,10 @@ func TestResolveSystemChannelModelSelectionRejectsCorruptCapabilityConfig(t *tes
 	env := newBootstrapTestEnv(t, store)
 
 	profile := channelsservice.DefaultModelCapabilityConfigForProtocol("grok-image", "image", "grok-image")
-	db, channel, channelModel := createSystemChannelSelectionFixture(store, t, "image", "grok-image", profile, []channelsdto.ChannelModelPriceTier{
+	db, channel, channelModel := createSystemChannelSelectionFixture(store, t, "image", "grok-image", profile, []channelsmodel.ChannelModelPriceTier{
 		newSelectionPriceTier(t, "tier-any", `{}`, "provider-image", "fixed_request"),
 	})
-	if err := db.Model(&channelsdto.ChannelModel{}).Where("id = ?", channelModel.ID).Update("capability_config_json", "{").Error; err != nil {
+	if err := db.Model(&channelsmodel.ChannelModel{}).Where("id = ?", channelModel.ID).Update("capability_config_json", "{").Error; err != nil {
 		t.Fatal(err)
 	}
 	if _, err := env.channels.ResolveSystemChannelModelSelection(store, bundledAdmissionCheck(), generationBootstrapActor(admissionTestActor(store, t)), map[string]any{
@@ -352,7 +355,7 @@ func TestResolveSystemChannelModelSelectionDoesNotFill1kWhenParametersDeclared(t
 		Name: "size", Label: "画幅", Type: "string",
 		Values: []any{"1024x1024", "1824x1024"}, Default: "1024x1024", Pricing: true,
 	}}
-	_, channel, channelModel := createSystemChannelSelectionFixture(store, t, "image", "openai-image", profile, []channelsdto.ChannelModelPriceTier{
+	_, channel, channelModel := createSystemChannelSelectionFixture(store, t, "image", "openai-image", profile, []channelsmodel.ChannelModelPriceTier{
 		newSelectionPriceTier(t, "tier-size", `{"size":"1024x1024"}`, "provider-1k", "fixed_request"),
 		newSelectionPriceTier(t, "tier-1k", `{"imageResolution":"1k"}`, "provider-fill", "fixed_request"),
 	})
@@ -372,17 +375,17 @@ func TestResolveSystemChannelModelSelectionDoesNotFill1kWhenParametersDeclared(t
 	}
 }
 
-func createSystemChannelSelectionFixture(store *gorm.DB, t *testing.T, capability string, protocol string, profile *channelsservice.ModelCapabilityConfig, tiers []channelsdto.ChannelModelPriceTier) (*gorm.DB, channelsdto.ModelChannel, channelsdto.ChannelModel) {
+func createSystemChannelSelectionFixture(store *gorm.DB, t *testing.T, capability string, protocol string, profile *channelsservice.ModelCapabilityConfig, tiers []channelsmodel.ChannelModelPriceTier) (*gorm.DB, channelsmodel.ModelChannel, channelsmodel.ChannelModel) {
 	t.Helper()
 	db := openAdmissionTestDB(store, t)
 	admissionTestActor(store, t)
-	suffix := strings.ReplaceAll(t.Name(), "/", "_") + "-" + capability + "-" + protocol
-	channel := channelsdto.ModelChannel{ID: "ch-" + suffix, Enabled: true, Name: "System Channel", APIFormat: "openai"}
+	suffix := shortAdmissionID("s", strings.ReplaceAll(t.Name(), "/", "_")+"-"+capability+"-"+protocol)
+	channel := channelsmodel.ModelChannel{ID: "ch-" + suffix, Enabled: true, Name: "System Channel", APIFormat: "openai"}
 	capabilityJSON, err := json.Marshal(profile)
 	if err != nil {
 		t.Fatal(err)
 	}
-	channelModel := channelsdto.ChannelModel{
+	channelModel := channelsmodel.ChannelModel{
 		ID: "cm-" + suffix, ChannelID: channel.ID, ModelKey: capability + "-model", ProviderModelKey: "provider-default",
 		Capability: capability, Protocol: protocol, Enabled: true, CapabilityConfigJSON: string(capabilityJSON), PriceConfigured: true,
 	}
@@ -412,7 +415,7 @@ func createSystemChannelSelectionFixture(store *gorm.DB, t *testing.T, capabilit
 	return db, channel, channelModel
 }
 
-func newSelectionPriceTier(t *testing.T, id string, selector string, providerModelKey string, billingMode string) channelsdto.ChannelModelPriceTier {
+func newSelectionPriceTier(t *testing.T, id string, selector string, providerModelKey string, billingMode string) channelsmodel.ChannelModelPriceTier {
 	t.Helper()
 	decoded := pricevalue.DecodeSKUSelector(selector)
 	_, key, err := pricevalue.CanonicalSKUSelector(decoded)
@@ -422,32 +425,36 @@ func newSelectionPriceTier(t *testing.T, id string, selector string, providerMod
 	if strings.TrimSpace(selector) == "" {
 		selector = key
 	}
-	return channelsdto.ChannelModelPriceTier{
+	return channelsmodel.ChannelModelPriceTier{
 		ID: wantTier(t, id), SelectorJSON: selector, SelectorKey: key, Resolution: "*", ProviderModelKey: providerModelKey,
 		BillingMode: billingMode, UnitPriceMicrocredits: 10, PriceConfigured: true, Enabled: true,
 	}
 }
 
+func shortAdmissionID(prefix, raw string) string {
+	if len(raw) <= 56 {
+		return raw
+	}
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(raw))
+	return fmt.Sprintf("%s_%016x", prefix, h.Sum64())
+}
+
 func wantTier(t *testing.T, id string) string {
 	t.Helper()
-	return strings.ReplaceAll(t.Name(), "/", "_") + "-" + id
+	return shortAdmissionID("tier", strings.ReplaceAll(t.Name(), "/", "_")+"-"+id)
 }
 
 func openAdmissionTestDB(store *gorm.DB, t *testing.T) *gorm.DB {
 	t.Helper()
-	if config.Cfg.StorageDriver != "sqlite" || !strings.Contains(config.Cfg.DatabaseDSN, "admission-tests") {
-		config.Cfg.StorageDriver = "sqlite"
-		config.Cfg.DatabaseDSN = "file:admission-tests?mode=memory&cache=shared"
-	}
-	db := store
-	return db
+	return store
 }
 
 func admissionTestActor(store *gorm.DB, t *testing.T) usersdto.AuthUser {
 	t.Helper()
 	db := openAdmissionTestDB(store, t)
 	now := time.Now().UTC().Format(time.RFC3339)
-	user := usersdto.User{ID: "admission-admin", Username: "admission-admin", Role: usersdto.UserRoleAdmin, Status: usersdto.UserStatusActive, CreatedAt: now, UpdatedAt: now}
+	user := usersmodel.User{ID: "admission-admin", Username: "admission-admin", Role: usersdto.UserRoleAdmin, Status: usersdto.UserStatusActive, CreatedAt: now, UpdatedAt: now}
 	if err := db.Where("id = ?", user.ID).FirstOrCreate(&user).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -455,7 +462,7 @@ func admissionTestActor(store *gorm.DB, t *testing.T) usersdto.AuthUser {
 }
 
 func bundledAdmissionCheck() func(string) (bool, error) {
-	registry := channelsservice.LoadBundledOfficialRegistryForTest()
+	registry := protocoltest.LoadBundledOfficialRegistryForTest()
 	return func(id string) (bool, error) { _, ok := registry.Resolve(id); return ok, nil }
 }
 

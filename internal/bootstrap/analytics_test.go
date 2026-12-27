@@ -1,7 +1,8 @@
 package bootstrap
 
 import (
-	database "mfncanvas/internal/platform/database"
+	"context"
+	"mfncanvas/internal/testutil/testdb"
 
 	logsrepository "mfncanvas/internal/modules/logs/repository"
 
@@ -10,8 +11,9 @@ import (
 	generationrepository "mfncanvas/internal/modules/generation/repository"
 
 	billingdto "mfncanvas/internal/modules/billing/dto"
-
+	billingmodel "mfncanvas/internal/modules/billing/model"
 	generationdto "mfncanvas/internal/modules/generation/dto"
+	generationmodel "mfncanvas/internal/modules/generation/model"
 
 	taskstate "mfncanvas/internal/shared/taskstate"
 	"testing"
@@ -19,7 +21,7 @@ import (
 )
 
 func TestAnalyticsTasksAndExtrasFilterByChannel(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 
 	now := time.Now().UTC()
 	base := now.Add(-time.Minute)
@@ -29,10 +31,10 @@ func TestAnalyticsTasksAndExtrasFilterByChannel(t *testing.T) {
 	if err := generationrepository.NewStore(store).CreateTask(&generationdto.Task{ID: "ana-task-ch2", UserID: "ana-user-2", Type: "canvas_text", Status: taskstate.TaskStatusSucceeded, Model: "m1", CreatedAt: base}); err != nil {
 		t.Fatal(err)
 	}
-	if err := generationrepository.NewStore(store).CreateRouteAttempt(&generationdto.RouteAttempt{ID: "ana-attempt-ch1", TaskID: "ana-task-ch1", RouteRun: 1, AttemptNumber: 1, ChannelID: "ch-1", Status: "succeeded"}); err != nil {
+	if err := generationrepository.NewStore(store).CreateRouteAttempt(&generationmodel.RouteAttempt{ID: "ana-attempt-ch1", TaskID: "ana-task-ch1", RouteRun: 1, AttemptNumber: 1, ChannelID: "ch-1", Status: "succeeded"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := generationrepository.NewStore(store).CreateRouteAttempt(&generationdto.RouteAttempt{ID: "ana-attempt-ch2", TaskID: "ana-task-ch2", RouteRun: 1, AttemptNumber: 1, ChannelID: "ch-2", Status: "succeeded"}); err != nil {
+	if err := generationrepository.NewStore(store).CreateRouteAttempt(&generationmodel.RouteAttempt{ID: "ana-attempt-ch2", TaskID: "ana-task-ch2", RouteRun: 1, AttemptNumber: 1, ChannelID: "ch-2", Status: "succeeded"}); err != nil {
 		t.Fatal(err)
 	}
 	filter := logsdto.AnalyticsFilter{From: now.Add(-time.Hour), To: now.Add(time.Hour), ChannelID: "ch-1"}
@@ -43,14 +45,14 @@ func TestAnalyticsTasksAndExtrasFilterByChannel(t *testing.T) {
 	if len(tasks) != 1 || tasks[0].UserID != "ana-user-1" {
 		t.Fatalf("channel filter should only return ch-1 task, got %+v", tasks)
 	}
-	extras, _ := newAnalyticsService(store).AnalyticsUserExtras(filter, []string{"ana-user-1", "ana-user-2"})
+	extras, _ := newAnalyticsService(store).AnalyticsUserExtras(context.Background(), filter, []string{"ana-user-1", "ana-user-2"})
 	if extras["ana-user-1"].AgentMessages != 1 || extras["ana-user-2"].AgentMessages != 0 {
 		t.Fatalf("agent messages should follow channel filter, got %+v", extras)
 	}
 }
 
 func TestAnalyticsAPICallLogsPagePaginates(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 
 	base := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	for i := 0; i < 5; i++ {
@@ -100,7 +102,7 @@ func TestAnalyticsAPICallLogsPagePaginates(t *testing.T) {
 }
 
 func TestAnalyticsTasksAndOrdersPageStableOrder(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 
 	now := time.Now().UTC()
 	base := now.Add(-time.Minute)
@@ -137,20 +139,20 @@ func TestAnalyticsTasksAndOrdersPageStableOrder(t *testing.T) {
 	db := store
 	var err error
 	for i, id := range []string{"ana-order-a", "ana-order-b"} {
-		if err := db.Create(&billingdto.BillingOrder{
+		if err := db.Create(&billingmodel.BillingOrder{
 			ID: id, UserID: "ana-page-user", IdempotencyKey: id, Status: billingdto.BillingStatusSettled,
 			ModelKey: "m-page", ActualAmountMicrocredits: 10, CreatedAt: base.Add(time.Duration(i) * time.Second).Format(time.RFC3339),
 		}).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
-	orders, err := newAnalyticsService(store).Orders(filter, "", "", 1)
+	orders, err := newAnalyticsService(store).Orders(context.Background(), filter, "", "", 1)
 	if err != nil || len(orders) != 1 || orders[0].ID != "ana-order-a" {
 		t.Fatalf("order page1 = %+v err=%v", orders, err)
 	}
-	orders, err = newAnalyticsService(store).Orders(filter, orders[0].CreatedAt, orders[0].ID, 1)
+	orders, err = newAnalyticsService(store).Orders(context.Background(), filter, orders[0].CreatedAt, orders[0].ID, 1)
 	if err != nil || len(orders) != 1 || orders[0].ID != "ana-order-b" {
 		t.Fatalf("order page2 = %+v err=%v", orders, err)
 	}
-	_ = db.Where("id LIKE ?", "ana-order-%").Delete(&billingdto.BillingOrder{}).Error
+	_ = db.Where("id LIKE ?", "ana-order-%").Delete(&billingmodel.BillingOrder{}).Error
 }

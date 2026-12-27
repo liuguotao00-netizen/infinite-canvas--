@@ -1,13 +1,17 @@
 package bootstrap
 
 import (
+	"context"
 	"errors"
+	"mfncanvas/internal/testutil/testdb"
 	"testing"
+	"time"
 
 	"gorm.io/gorm"
 
 	adminapp "mfncanvas/internal/modules/admin/application"
 	adminrepository "mfncanvas/internal/modules/admin/repository"
+	agentapp "mfncanvas/internal/modules/agent/application"
 	billingsvc "mfncanvas/internal/modules/billing/service"
 	"mfncanvas/internal/modules/channels"
 	channelsapp "mfncanvas/internal/modules/channels/application"
@@ -32,7 +36,6 @@ import (
 	usersrepository "mfncanvas/internal/modules/users/repository"
 	"mfncanvas/internal/modules/workflows"
 	workflowsapp "mfncanvas/internal/modules/workflows/application"
-	"mfncanvas/internal/platform/database"
 	"mfncanvas/internal/platform/outbound"
 	"mfncanvas/internal/shared/pluginruntime"
 )
@@ -59,7 +62,7 @@ type bootstrapTestEnv struct {
 
 func openTestStore(t testing.TB) *gorm.DB {
 	t.Helper()
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	if err := usersrepository.EnsureDefaultUserGroup(store); err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +85,7 @@ func newBootstrapTestEnv(t testing.TB, store *gorm.DB) *bootstrapTestEnv {
 	}
 	providers := &provider.Registry{}
 	providers.Register(bailian.New())
-	settingsApp := newSettingsApplication(store, func() {})
+	settingsApp := newSettingsApplication(store, func() {}, func() {})
 	storageRuntime := storageMod.NewRuntime()
 	paymentLifecycle := payment.NewLifecycle(paymentrepository.NewStore(store).ActivePaymentOrderCountForPlugin)
 	pluginsApp := adminapp.NewPlugins(store, center, paymentLifecycle, func(tx *gorm.DB, name string) (bool, error) {
@@ -92,11 +95,13 @@ func newBootstrapTestEnv(t testing.TB, store *gorm.DB) *bootstrapTestEnv {
 		}
 		return value.Enabled(name)
 	})
-	storageService := newStorageService(store, storageRuntime, personalStorageUsage, pool, nil, nil, nil)
+	lifecycle := NewLifecycle(context.Background(), nil, nil)
+	t.Cleanup(func() { _ = lifecycle.Shutdown(time.Second) })
+	storageService := newStorageService(store, storageRuntime, personalStorageUsage, pool, lifecycle, nil, nil)
 	writeAccess := storagesvc.WriteAccess(func(id string) (storageMod.AccountFileStorageUsage, error) {
 		return storageService.CachedAccountFileStorageUsage(id)
 	})
-	usersApp := newUsersApplication(store, storageRuntime, storageService.RequireStorageWritable, nil)
+	usersApp := newUsersApplication(store, storageRuntime, storageService.RequireStorageWritable, nil, agentAccountHooks{})
 	settlement := billingsvc.SettlementSources{
 		VideoSeconds: func(tx *gorm.DB, taskID, userID string) (int64, error) {
 			return generationrepository.NewStore(tx).VideoSeconds(taskID, userID)
@@ -115,16 +120,27 @@ func newBootstrapTestEnv(t testing.TB, store *gorm.DB) *bootstrapTestEnv {
 	}
 	pricing := newPricingService(store, usersApp)
 	logsApp := newLogsApplication(store, center, nil)
-	channelsApp := newChannelsApplication(store, pool, &channels.Health{}, &channels.Catalog[channelssvc.RouteSnapshot]{}, providers, pluginsApp, logsApp, usersApp, center, pricing, nil)
-	workflowsApp := newWorkflowsApplication(store, channelsApp, logsApp, pluginsApp, workflows.NewPoller(), pool, settlement, storageService, pricing, usersApp)
+	channelsApp := newChannelsApplication(store, pool, &channels.Health{}, &channels.Catalog[channelssvc.RouteSnapshot]{}, channelssvc.NewRouteCircuitBreaker(nil), providers, pluginsApp, logsApp, usersApp, center, pricing, nil)
+	workflowsApp := newWorkflowsApplication(store, settingsApp, channelsApp, logsApp, pluginsApp, workflows.NewPoller(), pool, settlement, storageService, pricing, usersApp)
 	protocols := protocolRegistryLoader(center)
 	runtime := genmod.NewRuntime(protocols)
 	t.Cleanup(runtime.Close)
+	agentSupersede := agentapp.NewNodeSupersede(store, agentapp.NewEventBroker(), nil, nil)
 	generationApp := newGenerationApplication(generationBootstrapDeps{
 		store: store, center: center, pool: pool, runtime: runtime,
 		storageService: storageService, storageRuntime: storageRuntime,
 		usersApp: usersApp, logsApp: logsApp, workflowsApp: workflowsApp, channelsApp: channelsApp,
 		pricing: pricing, settlement: settlement, protocols: protocols,
+		agentNode: generationapp.AgentDeps{
+			SupersedeNodeApprovalTx: func(ctx context.Context, tx *gorm.DB, userID, projectID, nodeID, taskID, taskType string) ([]string, error) {
+				return agentSupersede.SupersedeInTx(ctx, tx, agentapp.NodeSupersedeScope{
+					UserID: userID, ProjectID: projectID, NodeID: nodeID, TaskID: taskID, TaskType: taskType, TaskSource: "canvas",
+					TaskStatusInTx: generationapp.TaskStatusInTx,
+				})
+			},
+			ProjectWaitingReady: agentSupersede.ProjectWaitingReady,
+			TurnBudgetLimits:    generationTurnBudgetLimits,
+		},
 	})
 	return &bootstrapTestEnv{
 		store: store, generation: generationApp, logs: logsApp, channels: channelsApp, users: usersApp,

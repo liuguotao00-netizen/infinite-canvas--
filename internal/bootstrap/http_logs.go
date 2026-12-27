@@ -22,11 +22,9 @@ func bindLogsHTTP(generationLogs generationapp.GenerationLogs) logshandler.Endpo
 		GenerationLogUseCases: logshandler.GenerationLogUseCases{
 			CurrentUserVideoGenerationLogs:       generationLogs.CurrentUserVideoGenerationLogs,
 			SaveCurrentUserVideoGenerationLogs:   generationLogs.SaveCurrentUserVideoGenerationLogs,
-			DeleteCurrentUserVideoGenerationLog:  generationLogs.DeleteCurrentUserVideoGenerationLog,
 			DeleteCurrentUserVideoGenerationLogs: generationLogs.DeleteCurrentUserVideoGenerationLogs,
 			CurrentUserImageGenerationLogs:       generationLogs.CurrentUserImageGenerationLogs,
 			SaveCurrentUserImageGenerationLogs:   generationLogs.SaveCurrentUserImageGenerationLogs,
-			DeleteCurrentUserImageGenerationLog:  generationLogs.DeleteCurrentUserImageGenerationLog,
 			DeleteCurrentUserImageGenerationLogs: generationLogs.DeleteCurrentUserImageGenerationLogs,
 		},
 	}

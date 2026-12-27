@@ -12,8 +12,10 @@ import (
 	usersdto "mfncanvas/internal/modules/users/dto"
 
 	logsdto "mfncanvas/internal/modules/logs/dto"
+	logsmodel "mfncanvas/internal/modules/logs/model"
 	"testing"
 	"time"
+	_ "time/tzdata"
 )
 
 func TestLogAPICallMergesPollIntoCreateRoot(t *testing.T) {
@@ -21,7 +23,7 @@ func TestLogAPICallMergesPollIntoCreateRoot(t *testing.T) {
 	env := newBootstrapTestEnv(t, store)
 
 	db := openAdmissionTestDB(store, t)
-	if err := db.Where("task_id = ?", "task-merge").Delete(&logsdto.ApiCallLog{}).Error; err != nil {
+	if err := db.Where("task_id = ?", "task-merge").Delete(&logsmodel.ApiCallLog{}).Error; err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now()
@@ -44,7 +46,7 @@ func TestLogAPICallMergesPollIntoCreateRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	var count int64
-	if err := db.Model(&logsdto.ApiCallLog{}).Where("task_id = ?", "task-merge").Count(&count).Error; err != nil {
+	if err := db.Model(&logsmodel.ApiCallLog{}).Where("task_id = ?", "task-merge").Count(&count).Error; err != nil {
 		t.Fatal(err)
 	}
 	if count != 1 {
@@ -60,7 +62,7 @@ func TestLogAPICallMergesPollIntoCreateRoot(t *testing.T) {
 	if merged.DurationMs < 5000 {
 		t.Fatalf("duration should extend to poll time, got %d", merged.DurationMs)
 	}
-	_ = db.Where("task_id = ?", "task-merge").Delete(&logsdto.ApiCallLog{}).Error
+	_ = db.Where("task_id = ?", "task-merge").Delete(&logsmodel.ApiCallLog{}).Error
 }
 
 func TestAdminAPICallLogsHidesBodiesAndCSVExports(t *testing.T) {
@@ -70,7 +72,7 @@ func TestAdminAPICallLogsHidesBodiesAndCSVExports(t *testing.T) {
 
 	actor := admissionTestActor(store, t)
 	db := openAdmissionTestDB(store, t)
-	if err := db.Where("user_id = ?", actor.ID).Delete(&logsdto.ApiCallLog{}).Error; err != nil {
+	if err := db.Where("user_id = ?", actor.ID).Delete(&logsmodel.ApiCallLog{}).Error; err != nil {
 		t.Fatal(err)
 	}
 	// 分析查询按 UTC 日期边界解析，测试写入口径必须同为 UTC，避免本地午夜附近跨日误判。
@@ -82,7 +84,7 @@ func TestAdminAPICallLogsHidesBodiesAndCSVExports(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	page, err := appEnv.logs.AdminAPICallLogs(logsapp.Actor{ID: actor.ID, Role: string(actor.Role)}, logsapp.APICallLogQuery{AnalyticsQuery: logsapp.AnalyticsQuery{From: now.Add(-time.Hour).Format(time.DateOnly), To: now.Add(time.Hour).Format(time.DateOnly)}})
+	page, err := appEnv.logs.AdminAPICallLogs(context.Background(), logsapp.Actor{ID: actor.ID, Role: string(actor.Role)}, logsapp.APICallLogQuery{AnalyticsQuery: logsapp.AnalyticsQuery{From: now.Add(-time.Hour).Format(time.DateOnly), To: now.Add(time.Hour).Format(time.DateOnly)}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,21 +101,21 @@ func TestAdminAPICallLogsHidesBodiesAndCSVExports(t *testing.T) {
 	if detail.RequestBody == "" || detail.ResponseBody == "" {
 		t.Fatalf("detail should include bodies: %+v", detail)
 	}
-	csvData, err := appEnv.logs.AdminAPICallLogsCSV(logsapp.Actor{ID: actor.ID, Role: string(actor.Role)}, logsapp.APICallLogQuery{AnalyticsQuery: logsapp.AnalyticsQuery{From: now.Add(-time.Hour).Format(time.DateOnly), To: now.Add(time.Hour).Format(time.DateOnly)}})
+	csvData, err := appEnv.logs.AdminAPICallLogsCSV(context.Background(), logsapp.Actor{ID: actor.ID, Role: string(actor.Role)}, logsapp.APICallLogQuery{AnalyticsQuery: logsapp.AnalyticsQuery{From: now.Add(-time.Hour).Format(time.DateOnly), To: now.Add(time.Hour).Format(time.DateOnly)}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(csvData) < 3 || string(csvData[:3]) != "\xEF\xBB\xBF" {
 		t.Fatalf("csv should start with BOM")
 	}
-	_ = db.Where("user_id = ?", actor.ID).Delete(&logsdto.ApiCallLog{}).Error
+	_ = db.Where("user_id = ?", actor.ID).Delete(&logsmodel.ApiCallLog{}).Error
 }
 
 func TestAdminAnalyticsEmptyRangeHasNoSuccessRate(t *testing.T) {
 	store := openTestStore(t)
 
 	actor := admissionTestActor(store, t)
-	overview, err := newAnalyticsService(store).AdminAnalytics(usersdto.Actor{ID: actor.ID, Role: string(actor.Role)}, analytics.Query{})
+	overview, err := newAnalyticsService(store).AdminAnalytics(context.Background(), usersdto.Actor{ID: actor.ID, Role: string(actor.Role)}, analytics.Query{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +132,7 @@ func TestPollProcessingAndFailureDoNotCorruptRootStatus(t *testing.T) {
 	env := newBootstrapTestEnv(t, store)
 
 	db := openAdmissionTestDB(store, t)
-	_ = db.Where("task_id = ?", "task-poll-state").Delete(&logsdto.ApiCallLog{}).Error
+	_ = db.Where("task_id = ?", "task-poll-state").Delete(&logsmodel.ApiCallLog{}).Error
 	now := time.Now()
 	if err := env.logs.LogAPICall(store, context.Background(), logsdto.ApiCallLog{
 		ID: "root-poll-state", UserID: "u-poll-state", TaskID: "task-poll-state", RequestKind: logsdto.ApiCallRequestKindCreate,
@@ -174,14 +176,14 @@ func TestPollProcessingAndFailureDoNotCorruptRootStatus(t *testing.T) {
 	if merged.Status != logsdto.ApiCallStatusFailed || merged.ProviderStatus != "failed" {
 		t.Fatalf("terminal failure not applied: %+v", merged)
 	}
-	_ = db.Where("task_id = ?", "task-poll-state").Delete(&logsdto.ApiCallLog{}).Error
+	_ = db.Where("task_id = ?", "task-poll-state").Delete(&logsmodel.ApiCallLog{}).Error
 }
 
 func TestLogUpstreamCallPropagatesProviderContext(t *testing.T) {
 	store := openTestStore(t)
 
 	db := openAdmissionTestDB(store, t)
-	_ = db.Where("task_id = ?", "task-ctx").Delete(&logsdto.ApiCallLog{}).Error
+	_ = db.Where("task_id = ?", "task-ctx").Delete(&logsmodel.ApiCallLog{}).Error
 	ctx := logsapp.WithProviderAnalytics(context.Background(), logssvc.ProviderAnalyticsContext{
 		UserID: "u-ctx", TaskID: "task-ctx", ProviderRequestID: "prov-ctx", VideoSeconds: 12, RouteRun: 2,
 	})
@@ -196,7 +198,7 @@ func TestLogUpstreamCallPropagatesProviderContext(t *testing.T) {
 	if logItem.ProviderRequestID != "prov-ctx" || logItem.VideoSeconds != 12 || logItem.RouteRun != 2 {
 		t.Fatalf("context fields not propagated: %+v", logItem)
 	}
-	_ = db.Where("id = ?", "log-ctx").Delete(&logsdto.ApiCallLog{}).Error
+	_ = db.Where("id = ?", "log-ctx").Delete(&logsmodel.ApiCallLog{}).Error
 }
 
 func TestGenerationRequestParsesMediaURLAndBareResourceID(t *testing.T) {
@@ -214,7 +216,7 @@ func TestAPICallLogResourceReferencesFindsSnapshot(t *testing.T) {
 	store := openTestStore(t)
 
 	db := openAdmissionTestDB(store, t)
-	_ = db.Where("id = ?", "log-ref").Delete(&logsdto.ApiCallLog{}).Error
+	_ = db.Where("id = ?", "log-ref").Delete(&logsmodel.ApiCallLog{}).Error
 	content := `{"version":1,"prompt":"x","references":[{"id":"ref1","kind":"image","label":"图片1","name":"图片1","resourceId":"res-ref-1"}]}`
 	if err := logsrepository.NewStore(store).SaveAPICallLog(logsdto.ApiCallLog{
 		ID: "log-ref", UserID: "u-ref", RequestKind: logsdto.ApiCallRequestKindCreate, Capability: "image",
@@ -230,13 +232,13 @@ func TestAPICallLogResourceReferencesFindsSnapshot(t *testing.T) {
 	if len(refs) != 1 || refs[0].ID != "log-ref" {
 		t.Fatalf("refs=%+v", refs)
 	}
-	_ = db.Where("id = ?", "log-ref").Delete(&logsdto.ApiCallLog{}).Error
+	_ = db.Where("id = ?", "log-ref").Delete(&logsmodel.ApiCallLog{}).Error
 }
 
 func TestAnalyticsNormalizeFilterUsesClientTimezone(t *testing.T) {
 	shanghai, err := time.LoadLocation("Asia/Shanghai")
 	if err != nil {
-		t.Skip(err)
+		t.Fatalf("load Asia/Shanghai timezone: %v", err)
 	}
 	filter := analytics.NormalizeFilter(analytics.Query{From: "2026-12-18", To: "2026-12-18", TZ: "Asia/Shanghai"})
 	wantFrom := time.Date(2026, 12, 18, 0, 0, 0, 0, shanghai)
@@ -253,7 +255,7 @@ func TestPollMergeIsConcurrentSafe(t *testing.T) {
 	env := newBootstrapTestEnv(t, store)
 
 	db := openAdmissionTestDB(store, t)
-	_ = db.Where("task_id = ?", "task-concurrent").Delete(&logsdto.ApiCallLog{}).Error
+	_ = db.Where("task_id = ?", "task-concurrent").Delete(&logsmodel.ApiCallLog{}).Error
 	now := time.Now()
 	if err := env.logs.LogAPICall(store, context.Background(), logsdto.ApiCallLog{
 		ID: "root-concurrent", UserID: "u-concurrent", TaskID: "task-concurrent", RequestKind: logsdto.ApiCallRequestKindCreate,
@@ -275,7 +277,7 @@ func TestPollMergeIsConcurrentSafe(t *testing.T) {
 	if merged == nil || merged.PollCount != 10 {
 		t.Fatalf("poll count = %+v", merged)
 	}
-	_ = db.Where("task_id = ?", "task-concurrent").Delete(&logsdto.ApiCallLog{}).Error
+	_ = db.Where("task_id = ?", "task-concurrent").Delete(&logsmodel.ApiCallLog{}).Error
 }
 
 func TestLogAPICallDoesNotInferBillableFromSource(t *testing.T) {
@@ -284,7 +286,7 @@ func TestLogAPICallDoesNotInferBillableFromSource(t *testing.T) {
 
 	db := openAdmissionTestDB(store, t)
 	id := "log-no-auto-billable"
-	_ = db.Where("id = ?", id).Delete(&logsdto.ApiCallLog{}).Error
+	_ = db.Where("id = ?", id).Delete(&logsmodel.ApiCallLog{}).Error
 	now := time.Now()
 	if err := env.logs.LogAPICall(store, context.Background(), logsdto.ApiCallLog{
 		ID: id, UserID: "u-billable", Source: "backend-task", RequestKind: logsdto.ApiCallRequestKindCreate,
@@ -300,5 +302,5 @@ func TestLogAPICallDoesNotInferBillableFromSource(t *testing.T) {
 	if stored.Billable {
 		t.Fatalf("svc.LogAPICall must not auto-toggle Billable based on Source: %+v", stored)
 	}
-	_ = db.Where("id = ?", id).Delete(&logsdto.ApiCallLog{}).Error
+	_ = db.Where("id = ?", id).Delete(&logsmodel.ApiCallLog{}).Error
 }

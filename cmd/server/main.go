@@ -1,7 +1,8 @@
 package main
 
 import (
-	"log"
+	"log/slog"
+	"os"
 
 	"mfncanvas/internal/bootstrap"
 	"mfncanvas/internal/platform/config"
@@ -10,9 +11,11 @@ import (
 
 func main() {
 	if err := config.Load(); err != nil {
-		log.Fatal(err)
+		slog.Error("server config load failed", "err", err)
+		os.Exit(1)
 	}
 	if err := bootstrap.Run(kernel.RootContext()); err != nil {
-		log.Fatal(err)
+		slog.Error("server run failed", "err", err)
+		os.Exit(1)
 	}
 }

@@ -9,7 +9,6 @@ import (
 
 	billingdto "mfncanvas/internal/modules/billing/dto"
 	billingsvc "mfncanvas/internal/modules/billing/service"
-	canvassvc "mfncanvas/internal/modules/canvas/service"
 	generationsvc "mfncanvas/internal/modules/generation/service"
 	logssvc "mfncanvas/internal/modules/logs/service"
 	paymentsvc "mfncanvas/internal/modules/payment/service"
@@ -20,7 +19,6 @@ import (
 	storagesvc "mfncanvas/internal/modules/storage/service"
 	usersapp "mfncanvas/internal/modules/users/application"
 	userssvc "mfncanvas/internal/modules/users/service"
-	workflowssvc "mfncanvas/internal/modules/workflows/service"
 	"mfncanvas/internal/platform/observability"
 	"mfncanvas/internal/platform/outbound"
 
@@ -33,8 +31,11 @@ type storageSettingsAdapter struct {
 	store *gorm.DB
 }
 
-func (a storageSettingsAdapter) LoadRuntimePolicy() (storagedto.RuntimePolicy, error) {
-	modelValue, err := settingsservice.ReadRuntimePolicy(a.store)
+func (a storageSettingsAdapter) LoadRuntimePolicy(store *gorm.DB) (storagedto.RuntimePolicy, error) {
+	if store == nil {
+		store = a.store
+	}
+	modelValue, err := settingsservice.ReadRuntimePolicy(store)
 	if err != nil {
 		return storagedto.RuntimePolicy{}, err
 	}
@@ -68,7 +69,7 @@ func (d storageUserDirectory) UserFromContext(ctx context.Context) (storagesvc.A
 	if !ok {
 		return storagesvc.Actor{}, false
 	}
-	return storagesvc.Actor{ID: user.ID, Username: user.Username, Role: string(user.Role), UserGroup: user.UserGroup.Code}, true
+	return user.Actor(), true
 }
 
 func (d storageUserDirectory) UserByID(id string) (storagesvc.UserInfo, bool, error) {
@@ -107,7 +108,10 @@ func (a storageProfileAdapter) Membership(userID string) (storagesvc.UserStorage
 	if err != nil || !ok {
 		return storagesvc.UserStorageMembership{}, err
 	}
-	membership := usersapp.ResolvePublicUserGroup(a.store, fullUser, time.Now().UTC(), paymentsvc.ActiveMembershipGroup)
+	membership, err := usersapp.ResolvePublicUserGroup(a.store, fullUser, time.Now().UTC(), paymentsvc.ActiveMembershipGroup)
+	if err != nil {
+		return storagesvc.UserStorageMembership{}, err
+	}
 	return storagesvc.UserStorageMembership{
 		Active:         membership.MembershipEndsAt != "",
 		BaseGroup:      kernel.FirstNonBlankRaw(fullUser.UserGroup, userssvc.DefaultUserGroupCode),
@@ -135,51 +139,64 @@ func (a storageProfileAdapter) CreditAccountPublic(userID string) (storagedto.Cr
 
 type storageReferenceLookup struct{ store *gorm.DB }
 
-func (l storageReferenceLookup) ListReferences(resourceID string) ([]storagedto.StorageObjectRef, error) {
-	var refs []storagedto.StorageObjectRef
-	for _, lookup := range []func(string) ([]storagedto.StorageObjectRef, error){
-		func(resourceID string) ([]storagedto.StorageObjectRef, error) {
-			return canvassvc.ListStorageObjectReferences(l.store, resourceID)
-		},
-		func(resourceID string) ([]storagedto.StorageObjectRef, error) {
-			return generationsvc.ListStorageObjectReferences(l.store, resourceID)
-		},
-		func(resourceID string) ([]storagedto.StorageObjectRef, error) {
-			return userssvc.ListStorageObjectReferences(l.store, resourceID)
-		},
-		func(resourceID string) ([]storagedto.StorageObjectRef, error) {
-			return workflowssvc.ListStorageObjectReferences(l.store, resourceID)
-		},
-	} {
-		items, err := lookup(resourceID)
-		if err != nil {
-			return nil, err
-		}
-		refs = append(refs, items...)
+// ListReferences 经结构化索引表 resource_references 查询单条资源的全部业务引用，
+// 替代对 7 张业务大文本表逐表 %LIKE% 扫描。
+func (l storageReferenceLookup) ListReferences(db *gorm.DB, resourceID string) ([]storagedto.StorageObjectRef, error) {
+	if db == nil {
+		db = l.store
 	}
-	items, err := logssvc.APICallLogResourceReferences(l.store, "", []string{resourceID})
-	for _, item := range items {
-		refs = append(refs, storagedto.StorageObjectRef{Kind: item.Kind, ID: item.ID, Title: item.Title})
+	byID, err := storagesvc.ListStructuredStorageReferencesBatch(db, []string{resourceID})
+	if err != nil {
+		return nil, err
 	}
-	return refs, err
+	return byID[resourceID], nil
+}
+
+// ListReferencesBatch 单条 SQL 批量查询多个资源在 resource_references 中的业务引用明细，
+// 供管理端批量删除受阻时向管理员展示引用来源。
+func (l storageReferenceLookup) ListReferencesBatch(db *gorm.DB, resourceIDs []string) (map[string][]storagedto.StorageObjectRef, error) {
+	if db == nil {
+		db = l.store
+	}
+	return storagesvc.ListStructuredStorageReferencesBatch(db, resourceIDs)
+}
+
+// BlockedResourceIDs 使用单一 SQL EXISTS 精确判定哪些资源仍存在阻断性业务引用，不受条数截断限制。
+func (l storageReferenceLookup) BlockedResourceIDs(db *gorm.DB, resourceIDs []string) (map[string]bool, error) {
+	if db == nil {
+		db = l.store
+	}
+	ctx := context.Background()
+	if db != nil && db.Statement != nil && db.Statement.Context != nil {
+		ctx = db.Statement.Context
+	}
+	return storagesvc.BlockedResourceIDsTx(ctx, db, resourceIDs, storagedto.StorageBlockingReferenceOwnerTypes(), "", nil)
 }
 
 type storageAdmissionAdapter struct{ store *gorm.DB }
 
-func (a storageAdmissionAdapter) AssetCount(userID string) (int64, error) {
-	return userssvc.CountAssets(a.store, userID)
+func (a storageAdmissionAdapter) resolveStore(store *gorm.DB) *gorm.DB {
+	if store != nil {
+		return store
+	}
+	return a.store
 }
 
-func (a storageAdmissionAdapter) TaskCount(userID string) (int64, error) {
-	return generationsvc.CountUserTasks(a.store, userID)
+func (a storageAdmissionAdapter) AssetCount(store *gorm.DB, userID string) (int64, error) {
+	return userssvc.CountAssets(a.resolveStore(store), userID)
 }
 
-func (a storageAdmissionAdapter) TaskBytes(userID string) (int64, error) {
-	taskBytes, err := generationsvc.SumUserTaskBytes(a.store, userID)
+func (a storageAdmissionAdapter) TaskCount(store *gorm.DB, userID string) (int64, error) {
+	return generationsvc.CountUserTasks(a.resolveStore(store), userID)
+}
+
+func (a storageAdmissionAdapter) TaskBytes(store *gorm.DB, userID string) (int64, error) {
+	db := a.resolveStore(store)
+	taskBytes, err := generationsvc.SumUserTaskBytes(db, userID)
 	if err != nil {
 		return 0, err
 	}
-	logBytes, err := logssvc.SumUserAPICallLogBytes(a.store, userID)
+	logBytes, err := logssvc.SumUserAPICallLogBytes(db, userID)
 	if err != nil {
 		return 0, err
 	}
@@ -195,6 +212,9 @@ func newStorageService(
 	metrics *observability.Metrics,
 	refreshCapacity func(),
 ) storagesvc.Service {
+	if lifecycle == nil {
+		panic("newStorageService requires non-nil lifecycle")
+	}
 	media := storageapp.MediaClient{Pool: pool}
 	return storagesvc.NewService(store, storagesvc.ServiceDeps{
 		Settings:         storageSettingsAdapter{store: store},
@@ -207,14 +227,6 @@ func newStorageService(
 		ProbeStoredMedia: storageapp.ApplyStoredMediaProbeWithSource,
 		PrepareFFmpeg:    media.PrepareCanvasVideoFFmpeg,
 		GoAsync: func(fn func(context.Context)) {
-			if lifecycle == nil {
-				go func() {
-					ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-					defer cancel()
-					fn(ctx)
-				}()
-				return
-			}
 			lifecycle.GoTask("storage-async", func(ctx context.Context) error { fn(ctx); return nil })
 		},
 		OutboundPool: pool,
@@ -294,12 +306,6 @@ func (a membershipPaymentAdapter) ListMembershipPeriods(userID string, limit int
 	return out, nil
 }
 
-func (a membershipPaymentAdapter) EffectiveMembershipGroup(userID string, at time.Time) (string, string, bool) {
+func (a membershipPaymentAdapter) EffectiveMembershipGroup(userID string, at time.Time) (string, string, bool, error) {
 	return paymentsvc.ActiveMembershipGroup(a.store, userID, at)
-}
-
-type productSalesAdapter struct{ store *gorm.DB }
-
-func (a productSalesAdapter) ReservedSales(tx *gorm.DB, productID string) (int64, error) {
-	return paymentsvc.ReservedSales(tx, productID)
 }

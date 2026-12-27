@@ -1,12 +1,6 @@
 package bootstrap
 
 import (
-	"context"
-	"database/sql"
-	"net/http"
-
-	"gorm.io/gorm"
-
 	channelsapp "mfncanvas/internal/modules/channels/application"
 	channelsdto "mfncanvas/internal/modules/channels/dto"
 	channelshandlerproxy "mfncanvas/internal/modules/channels/handler/proxy"
@@ -18,148 +12,31 @@ import (
 	userssvc "mfncanvas/internal/modules/users/service"
 )
 
-func bindProxyHTTP(channelsApp channelsapp.Service, usersApp usersapp.Service, logsApp logsapp.Service) channelshandlerproxy.Endpoints {
+func bindProxyHTTP(channelsApp channelsapp.Service, usersApp usersapp.Service, logsApp logsapp.Service, ownsVideoTask func(userID, id string) (bool, error)) channelshandlerproxy.Endpoints {
 	return channelshandlerproxy.Endpoints{
-		IsMiniMaxTTSModelName: generationsvc.IsMiniMaxTTSModelName, TokenDanceRecoveryMessage: generationsvc.TokenDanceRecoveryMessage,
-		UserFromContext: func(ctx context.Context) (channelshandlerproxy.AuthUser, bool) {
-			result0, result1 := userssvc.UserFromContext(ctx)
-			return result0, result1
-		},
+		OwnsVideoTask:             ownsVideoTask,
+		IsMiniMaxTTSModelName:     generationsvc.IsMiniMaxTTSModelName,
+		TokenDanceRecoveryMessage: generationsvc.TokenDanceRecoveryMessage,
+		UserFromContext:           userssvc.UserFromContext,
 		AiUseCases: channelshandlerproxy.AiUseCases{
-			UserCanUseRemoteModelChannel: func(user channelshandlerproxy.AuthUser) bool {
-				return channelsApp.UserCanUseRemoteModelChannel(proxyActor(user))
-			},
-			SelectModelChannelForModel: func(modelName string, channelID string) (channelshandlerproxy.ModelChannel, error) {
-				result0, result1 := channelsApp.SelectModelChannelForModel(modelName, channelID)
-				return toProxyModelChannel(result0), result1
-			},
-			RequireAuthUserChannelAccess: func(actor channelshandlerproxy.AuthUser, channelID string) error {
-				return usersApp.RequireAuthUserChannelAccess(actor, channelID)
-			},
-			ApplyChannelModelOutboundAuth: func(req *http.Request, channel channelshandlerproxy.ModelChannel, modelKey string) error {
-				return channelsApp.ApplyChannelModelOutboundAuth(req, fromProxyModelChannel(channel), modelKey)
-			},
-			HTTPClientForChannel: func(channel channelshandlerproxy.ModelChannel) *http.Client {
-				return channelsApp.HTTPClientForChannel(fromProxyModelChannel(channel))
-			},
-			IsGeminiChannel: func(channel channelshandlerproxy.ModelChannel) bool {
-				return channelssvc.IsGeminiChannel(fromProxyModelChannel(channel))
-			},
-			LogUpstreamCall: func(ctx context.Context, call channelshandlerproxy.ApiCallLog) {
-				logsApp.LogUpstreamCall(ctx, fromProxyApiCallLog(call))
-
-			},
-			WithProviderAnalytics: logsapp.WithProviderAnalytics,
-			BuildModelChannelURL: func(channel channelshandlerproxy.ModelChannel, path string) string {
-				return channelsApp.BuildModelChannelURL(fromProxyModelChannel(channel), path)
+			UserCanUseRemoteModelChannel:  channelsApp.UserCanUseRemoteModelChannel,
+			SelectModelChannelForModel:    channelsApp.SelectModelChannelForModel,
+			RequireAuthUserChannelAccess:  usersApp.RequireAuthUserChannelAccess,
+			ApplyChannelModelOutboundAuth: channelsApp.ApplyChannelModelOutboundAuth,
+			HTTPClientForChannel:          channelsApp.HTTPClientForChannel,
+			IsGeminiChannel:               channelssvc.IsGeminiChannel,
+			LogUpstreamCall:               logsApp.LogUpstreamCall,
+			WithProviderAnalytics:         logsapp.WithProviderAnalytics,
+			BuildModelChannelURL:          channelsApp.BuildModelChannelURL,
+			ResolveChannelModelProtocol: func(channel channelsdto.ModelChannel, modelKey string) logsdto.APICallProtocol {
+				meta := channelsApp.ResolveProxyChannelModelProtocol(channel, modelKey)
+				return logsdto.APICallProtocol{
+					ProtocolPluginID:      meta.PluginID,
+					ProtocolPluginName:    meta.PluginName,
+					ProtocolPluginVersion: meta.PluginVersion,
+					ProtocolProviderID:    meta.ProviderID,
+				}
 			},
 		},
-	}
-}
-
-func proxyActor(user channelshandlerproxy.AuthUser) channelsapp.Actor {
-	return user.Actor()
-}
-
-func toProxyModelChannel(v channelsdto.ModelChannel) channelshandlerproxy.ModelChannel {
-	return channelshandlerproxy.ModelChannel{
-		ID:                  v.ID,
-		APIFormat:           v.APIFormat,
-		Name:                v.Name,
-		BaseURL:             v.BaseURL,
-		APIKey:              v.APIKey,
-		Models:              v.Models,
-		InventoryModelCount: v.InventoryModelCount,
-		EnabledModelCount:   v.EnabledModelCount,
-		Timeout:             v.Timeout,
-		Enabled:             v.Enabled,
-		Remark:              v.Remark,
-		UploadAPIKey:        v.UploadAPIKey,
-		BridgeID:            v.BridgeID,
-		ModelCapabilities:   v.ModelCapabilities,
-		RetiredModelsJSON:   v.RetiredModelsJSON,
-		MediaTransport:      v.MediaTransport,
-		RetiredModels:       v.RetiredModels,
-		SortOrder:           v.SortOrder,
-		CreatedAt:           v.CreatedAt,
-		UpdatedAt:           v.UpdatedAt,
-		DeletedAt:           sql.NullTime(v.DeletedAt),
-	}
-}
-
-func fromProxyModelChannel(v channelshandlerproxy.ModelChannel) channelsdto.ModelChannel {
-	return channelsdto.ModelChannel{
-		ID:                  v.ID,
-		APIFormat:           v.APIFormat,
-		Name:                v.Name,
-		BaseURL:             v.BaseURL,
-		APIKey:              v.APIKey,
-		Models:              v.Models,
-		InventoryModelCount: v.InventoryModelCount,
-		EnabledModelCount:   v.EnabledModelCount,
-		Timeout:             v.Timeout,
-		Enabled:             v.Enabled,
-		Remark:              v.Remark,
-		UploadAPIKey:        v.UploadAPIKey,
-		BridgeID:            v.BridgeID,
-		ModelCapabilities:   v.ModelCapabilities,
-		RetiredModelsJSON:   v.RetiredModelsJSON,
-		MediaTransport:      v.MediaTransport,
-		RetiredModels:       v.RetiredModels,
-		SortOrder:           v.SortOrder,
-		CreatedAt:           v.CreatedAt,
-		UpdatedAt:           v.UpdatedAt,
-		DeletedAt:           gorm.DeletedAt(v.DeletedAt),
-	}
-}
-
-func fromProxyApiCallLog(v channelshandlerproxy.ApiCallLog) logsdto.ApiCallLog {
-	return logsdto.ApiCallLog{
-		APICallProtocol:       logsdto.APICallProtocol(v.APICallProtocol),
-		ID:                    v.ID,
-		UserID:                v.UserID,
-		TraceID:               v.TraceID,
-		RequestID:             v.RequestID,
-		ChannelID:             v.ChannelID,
-		TaskID:                v.TaskID,
-		BillingOrderID:        v.BillingOrderID,
-		Source:                v.Source,
-		Capability:            v.Capability,
-		Operation:             v.Operation,
-		RequestKind:           v.RequestKind,
-		Billable:              v.Billable,
-		APIFormat:             v.APIFormat,
-		Method:                v.Method,
-		Path:                  v.Path,
-		Model:                 v.Model,
-		Status:                logsdto.ApiCallStatus(v.Status),
-		StatusCode:            v.StatusCode,
-		DurationMs:            v.DurationMs,
-		PollCount:             v.PollCount,
-		ProviderStatus:        v.ProviderStatus,
-		InputTokens:           v.InputTokens,
-		OutputTokens:          v.OutputTokens,
-		CachedTokens:          v.CachedTokens,
-		CacheWriteTokens:      v.CacheWriteTokens,
-		UsageAvailable:        v.UsageAvailable,
-		MediaCount:            v.MediaCount,
-		VideoSeconds:          v.VideoSeconds,
-		ProviderRequestID:     v.ProviderRequestID,
-		RouteRun:              v.RouteRun,
-		EstimatedCostMicros:   v.EstimatedCostMicros,
-		CostAvailable:         v.CostAvailable,
-		Currency:              v.Currency,
-		ErrorCode:             v.ErrorCode,
-		Error:                 v.Error,
-		ConcurrencyLimit:      v.ConcurrencyLimit,
-		UpstreamURL:           v.UpstreamURL,
-		RequestContentType:    v.RequestContentType,
-		RequestBody:           v.RequestBody,
-		ResponseBody:          v.ResponseBody,
-		GenerationContentJSON: v.GenerationContentJSON,
-		StartedAt:             v.StartedAt,
-		CreatedAt:             v.CreatedAt,
-		CreatedAtEpoch:        v.CreatedAtEpoch,
-		StorageBytes:          v.StorageBytes,
 	}
 }

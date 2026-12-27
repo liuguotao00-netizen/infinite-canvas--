@@ -1,0 +1,6 @@
+[
+  {"schemaVersion":1,"scope":"model_input","state":"available","source":"provider_input","step":2,"attempt":1,"tokens":1000,"contextWindow":128000,"maxOutputTokens":16384,"inputBudget":106496,"breakdown":[{"key":"skills","tokens":300},{"key":"tools","tokens":200},{"key":"conversation","tokens":400},{"key":"other","tokens":100}]},
+  {"schemaVersion":1,"scope":"session","state":"available","source":"pi_estimate","tokens":1320,"contextWindow":128000},
+  {"schemaVersion":1,"scope":"model_input","state":"invalidated","step":2,"attempt":1,"reason":"retry"},
+  {"schemaVersion":1,"scope":"session","state":"invalidated","reason":"compacted"}
+]

@@ -1,15 +1,12 @@
 package bootstrap
 
 import (
-	"encoding/json"
 	"strings"
 	"time"
 
 	"gorm.io/gorm"
 
 	adminapp "mfncanvas/internal/modules/admin/application"
-	admindto "mfncanvas/internal/modules/admin/dto"
-	adminsvc "mfncanvas/internal/modules/admin/service"
 	billingdto "mfncanvas/internal/modules/billing/dto"
 	"mfncanvas/internal/modules/channels"
 	channelsapp "mfncanvas/internal/modules/channels/application"
@@ -32,7 +29,7 @@ import (
 )
 
 // newSettingsApplication 构造 settings 域应用服务并注入跨域端口（存储设置已由 storage 模块自治）。
-func newSettingsApplication(store *gorm.DB, refreshCleanup func()) settingsapp.Service {
+func newSettingsApplication(store *gorm.DB, refreshCleanup func(), onChannelsSaved func()) settingsapp.Service {
 	paymentRate := func(raw string) string {
 		micros, err := paymenthost.ParseUSDCnyRateMicros(raw)
 		if err != nil {
@@ -41,11 +38,11 @@ func newSettingsApplication(store *gorm.DB, refreshCleanup func()) settingsapp.S
 		return paymenthost.FormatUSDCnyRate(micros)
 	}
 	return settingsapp.New(store, settingsapp.Deps{
-		Channels: channelsapp.SettingsChannelAdapter{},
 		NormalizePayment: func(value settingsdto.PrivatePaymentSetting) settingsdto.PrivatePaymentSetting {
 			return settingsservice.NormalizePrivatePaymentSetting(value, paymentRate)
 		},
 		RefreshLogCleanup: refreshCleanup,
+		OnChannelsSaved:   onChannelsSaved,
 	})
 }
 
@@ -104,6 +101,7 @@ func newBootstrapUserGroupAccess(store *gorm.DB, usersApp usersapp.Service, user
 
 func newChannelsApplication(
 	store *gorm.DB, pool *outbound.Pool, health *channels.Health, catalog *channels.Catalog[channelssvc.RouteSnapshot],
+	circuitBreaker *channelssvc.RouteCircuitBreaker,
 	providers *provider.Registry, pluginsApp adminapp.Plugins, logsApp logsapp.Service,
 	usersApp usersapp.Service, center *pluginruntime.Center, pricing billingsvc.Pricing,
 	presets *channelssvc.PresetCatalog,
@@ -114,6 +112,7 @@ func newChannelsApplication(
 		Pool:              pool,
 		Health:            health,
 		Catalog:           catalog,
+		CircuitBreaker:    circuitBreaker,
 		ProviderDiscovery: func(baseURL, apiFormat string, headers map[string]string) []channelsapp.PluginCatalogModel {
 			if !channelssvc.IsProviderCatalogPluginsEnabled() || providers == nil {
 				return nil
@@ -160,27 +159,55 @@ func newChannelsApplication(
 		},
 		WorkflowPluginStatuses: pluginsApp.WorkflowPluginStatuses,
 		AppendAudit:            audit.AppendAdminAudit,
-		ModelHealthSamples: func(from, to time.Time, channelIDs []string) ([]channels.Sample, bool, error) {
-			rows, truncated, err := logsApp.ChannelHealthSamples(from, to, channelIDs)
+		ModelHealthAggregates: func(from, to time.Time, channelIDs []string) ([]channels.HealthAggregate, error) {
+			rows, err := logsApp.ChannelHealthAggregates(from, to, channelIDs)
 			if err != nil {
-				return nil, false, err
+				return nil, err
 			}
-			samples := make([]channels.Sample, len(rows))
+			out := make([]channels.HealthAggregate, len(rows))
 			for i, item := range rows {
-				samples[i] = channels.Sample{
-					ChannelID: item.ChannelID, Model: item.Model, CreatedAt: item.CreatedAt,
-					DurationMs: item.DurationMs, Error: item.Error, ErrorCode: item.ErrorCode,
-					Succeeded: item.Succeeded,
+				out[i] = channels.HealthAggregate{
+					ChannelID:        item.ChannelID,
+					Model:            item.Model,
+					Requests24h:      item.Requests24h,
+					Succeeded24h:     item.Succeeded24h,
+					Failed24h:        item.Failed24h,
+					Requests7d:       item.Requests7d,
+					Succeeded7d:      item.Succeeded7d,
+					P95DurationMs24h: item.P95DurationMs24h,
+					RecentResults:    item.RecentResults,
+					LastError:        item.LastError,
+					LastErrorCode:    item.LastErrorCode,
+					LastFailedAt:     item.LastFailedAt,
+					LastCalledAt:     item.LastCalledAt,
 				}
 			}
-			return samples, truncated, nil
+			return out, nil
+		},
+		ModelHealthDailyAggregates: func(from, to time.Time, channelIDs []string) ([]channels.DailyAggregate, error) {
+			rows, err := logsApp.ChannelHealthDailyAggregates(from, to, channelIDs)
+			if err != nil {
+				return nil, err
+			}
+			out := make([]channels.DailyAggregate, len(rows))
+			for i, item := range rows {
+				out[i] = channels.DailyAggregate{
+					ChannelID: item.ChannelID,
+					Model:     item.Model,
+					Day:       item.Day,
+					Total:     item.Total,
+					Succeeded: item.Succeeded,
+					LatestAt:  item.LatestAt,
+				}
+			}
+			return out, nil
 		},
 		RequireChannelAccess: usersApp.RequireChannelAccessByUserID,
 		ResolveUserGroupAccess: func(store *gorm.DB, userID string) (channelsapp.UserGroupAccess, error) {
 			return newBootstrapUserGroupAccess(store, usersApp, userID)
 		},
 		GroupPricing: func(store *gorm.DB, userID, currency, modelKey string) (channelsapp.GroupPricing, error) {
-			got, err := pricing.GroupPricing(userID, currency, modelKey)
+			got, err := pricing.GroupPricingInTx(store, userID, currency, modelKey)
 			if err != nil {
 				return channelsapp.GroupPricing{}, err
 			}
@@ -192,70 +219,12 @@ func newChannelsApplication(
 		ConvertPrice: func(rateMicrocredits int64, raw int64) (int64, error) {
 			return billingsvc.GroupPricing{RateMicrocredits: rateMicrocredits}.ConvertPrice(raw)
 		},
-		CreditAmount:        billingrules.CreditAmount,
-		NormalizeResolution: billingsvc.NormalizeBillingResolution,
-		QuoteModelPrice:     modelPriceQuoteAdapter(pricing),
-		ApplyProtocolAuth:   generationapp.ApplyProtocolAuth,
-		RequestProtocolRecords: func() []channelsapp.RequestProtocolRecord {
-			return buildRequestProtocolRecords(center)
-		},
-		PublishDeclarativeProtocol: func(actorID, id, expectedSHA256 string, build func(nextVersion string) ([]byte, error)) (channelsapp.PublishedRequestProtocol, error) {
-			return publishDeclarativeProtocol(store, center, actorID, id, expectedSHA256, build)
-		},
+		CreditAmount:               billingrules.CreditAmount,
+		NormalizeResolution:        billingsvc.NormalizeBillingResolution,
+		QuoteModelPrice:            modelPriceQuoteAdapter(pricing),
+		ApplyProtocolAuth:          generationapp.ApplyProtocolAuth,
+		RequestProtocolRecords:     pluginsApp.RequestProtocolRecords,
+		PublishDeclarativeProtocol: pluginsApp.PublishDeclarativeProtocolForAdmin,
+		ActiveChannelModelTasks:    (generationapp.Service{}).ActiveChannelModelTasks,
 	})
-}
-
-func buildRequestProtocolRecords(center *pluginruntime.Center) []channelsapp.RequestProtocolRecord {
-	if center == nil {
-		return nil
-	}
-	out := []channelsapp.RequestProtocolRecord{}
-	for _, record := range center.ExportSnapshot() {
-		management := adminapp.PluginManagementFromView(record.View)
-		if management.Kind != adminsvc.PluginKindProtocol {
-			continue
-		}
-		var manifest protocol.Manifest
-		if json.Unmarshal(record.Raw, &manifest) != nil {
-			continue
-		}
-		editable := record.Source == adminsvc.PluginOriginUploaded && channelssvc.IsEditableDeclarativeProtocolManifest(manifest)
-		history := make([]channelsapp.RequestProtocolHistoryRecord, 0, len(record.History))
-		for index := len(record.History) - 1; index >= 0; index-- {
-			release := record.History[index]
-			verified, err := center.VerifiedRequestManifest(record.Metadata.ID, release, record.Metadata.Enabled)
-			if err != nil {
-				continue
-			}
-			history = append(history, channelsapp.RequestProtocolHistoryRecord{
-				Version: release.Version, SHA256: release.SHA256, Manifest: *verified,
-			})
-		}
-		out = append(out, channelsapp.RequestProtocolRecord{
-			Raw: record.Raw, SHA256: record.SHA256, Source: record.Source, Status: record.Status,
-			UpdatedAt: record.UpdatedAt, Editable: editable,
-			UpstreamKind: adminsvc.ProtocolUpstreamKind(manifest.Metadata.ID, record.Source),
-			History:      history,
-		})
-	}
-	return out
-}
-
-func publishDeclarativeProtocol(store *gorm.DB, center *pluginruntime.Center, actorID, id, expectedSHA256 string, build func(nextVersion string) ([]byte, error)) (channelsapp.PublishedRequestProtocol, error) {
-	installed, err := center.PublishDeclarativeProtocol(id, expectedSHA256, build)
-	if err != nil {
-		return channelsapp.PublishedRequestProtocol{}, err
-	}
-	now := time.Now().UTC()
-	state := &admindto.PluginPlatformState{
-		PluginID: installed.Manifest.ID, Available: installed.Status == "enabled",
-		UpdatedBy: actorID, CreatedAt: now, UpdatedAt: now,
-	}
-	if err := adminsvc.SavePluginPlatformState(store, state); err != nil {
-		return channelsapp.PublishedRequestProtocol{}, err
-	}
-	return channelsapp.PublishedRequestProtocol{
-		ID: installed.Manifest.ID, Version: installed.Manifest.Version,
-		SHA256: installed.SHA256, Status: installed.Status,
-	}, nil
 }

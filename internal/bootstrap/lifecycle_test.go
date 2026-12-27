@@ -178,3 +178,91 @@ func TestLifecycleConcurrentGoTaskShutdown(t *testing.T) {
 		t.Fatalf("idle shutdown error = %v", err)
 	}
 }
+
+// TestLifecycleGoWorkerPanicRecoversRestartsAndIncrementsMetric 验证 GoWorker 遇 panic 时
+// 捕获恢复、递增指标并按退避重启直至 ctx.Done()，且退避期间关停能立即响应。
+func TestLifecycleGoWorkerPanicRecoversRestartsAndIncrementsMetric(t *testing.T) {
+	metrics := observability.NewMetrics()
+	lifecycle := NewLifecycle(context.Background(), testLogger(), metrics)
+	lifecycle.panicBackoff = 15 * time.Millisecond
+
+	var attempts atomic.Int32
+	restarted := make(chan struct{})
+	lifecycle.GoWorker("flaky", func(ctx context.Context) error {
+		n := attempts.Add(1)
+		if n == 1 {
+			panic("worker boom")
+		}
+		if n == 2 {
+			close(restarted)
+		}
+		<-ctx.Done()
+		return nil
+	})
+
+	select {
+	case <-restarted:
+	case <-time.After(time.Second):
+		t.Fatalf("worker did not restart after panic, attempts=%d", attempts.Load())
+	}
+	if !lifecycle.WorkersReady() {
+		t.Fatal("restarted worker should keep lifecycle ready")
+	}
+	if err := lifecycle.Shutdown(time.Second); err != nil {
+		t.Fatalf("Shutdown after worker panic restart failed: %v", err)
+	}
+	if got := metrics.SampleValue("mfncanvas_goroutine_panics_total", map[string]string{"component": "lifecycle_worker"}); got != 1 {
+		t.Fatalf("mfncanvas_goroutine_panics_total{lifecycle_worker} = %v, want 1", got)
+	}
+	if got := metrics.SampleValue("worker_tasks_total", map[string]string{"worker": "flaky", "result": "panic"}); got != 1 {
+		t.Fatalf("worker_tasks_total{flaky,panic} = %v, want 1", got)
+	}
+	if got := metrics.SampleValue("worker_tasks_total", map[string]string{"worker": "flaky", "result": "ok"}); got != 1 {
+		t.Fatalf("worker_tasks_total{flaky,ok} = %v, want 1", got)
+	}
+
+	// 验证退避等待期间收到 Shutdown 时立即退出，不阻塞满退避时间。
+	lifecycle2 := NewLifecycle(context.Background(), testLogger(), observability.NewMetrics())
+	lifecycle2.panicBackoff = 10 * time.Second
+	panickedOnce := make(chan struct{})
+	lifecycle2.GoWorker("backoff-cancel", func(context.Context) error {
+		select {
+		case <-panickedOnce:
+		default:
+			close(panickedOnce)
+		}
+		panic("always panics")
+	})
+	<-panickedOnce
+	time.Sleep(15 * time.Millisecond)
+	start := time.Now()
+	if err := lifecycle2.Shutdown(time.Second); err != nil {
+		t.Fatalf("Shutdown during panic backoff failed: %v", err)
+	}
+	if time.Since(start) >= time.Second {
+		t.Fatalf("Shutdown waited for panic backoff instead of cancelling immediately")
+	}
+}
+
+// TestLifecycleGoTaskPanicRecoversAndIncrementsMetric 验证 GoTask panic 时不崩溃、
+// 正常释放活跃计数不阻塞 Shutdown，并递增 panic 指标。
+func TestLifecycleGoTaskPanicRecoversAndIncrementsMetric(t *testing.T) {
+	metrics := observability.NewMetrics()
+	lifecycle := NewLifecycle(context.Background(), testLogger(), metrics)
+	lifecycle.GoTask("panicking-task", func(context.Context) error {
+		panic("one-shot task boom")
+	})
+	lifecycle.Wait()
+	if !lifecycle.WorkersReady() {
+		t.Fatal("one-shot task panic must not mark workers unready")
+	}
+	if err := lifecycle.Shutdown(time.Second); err != nil {
+		t.Fatalf("Shutdown after panicking GoTask failed: %v", err)
+	}
+	if got := metrics.SampleValue("mfncanvas_goroutine_panics_total", map[string]string{"component": "lifecycle_task"}); got != 1 {
+		t.Fatalf("mfncanvas_goroutine_panics_total{lifecycle_task} = %v, want 1", got)
+	}
+	if got := metrics.SampleValue("worker_tasks_total", map[string]string{"worker": "panicking-task", "result": "panic"}); got != 1 {
+		t.Fatalf("worker_tasks_total{panicking-task,panic} = %v, want 1", got)
+	}
+}

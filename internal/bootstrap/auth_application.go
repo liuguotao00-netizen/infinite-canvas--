@@ -4,14 +4,13 @@ import (
 	"gorm.io/gorm"
 
 	authapp "mfncanvas/internal/modules/auth/application"
-	authhandler "mfncanvas/internal/modules/auth/handler"
 	billingsvc "mfncanvas/internal/modules/billing/service"
 	usersapp "mfncanvas/internal/modules/users/application"
 	userssvc "mfncanvas/internal/modules/users/service"
 )
 
-// newAuthApplication 按认证域依赖显式注入积分、用户组投影与注册赠送能力。
-func newAuthApplication(store *gorm.DB, usersApp usersapp.Service) authapp.Service {
+// newAuthApplication 按认证域依赖显式注入积分、用户组投影、注册赠送与账号生命周期 Agent 能力。
+func newAuthApplication(store *gorm.DB, usersApp usersapp.Service, hooks agentAccountHooks) authapp.Service {
 	return authapp.New(store, authapp.Deps{
 		Credits: func(db *gorm.DB, userID string) (float64, error) {
 			return billingsvc.AvailableCredits(db, userID)
@@ -21,7 +20,10 @@ func newAuthApplication(store *gorm.DB, usersApp usersapp.Service) authapp.Servi
 			if err != nil || !ok {
 				return authapp.PublicUserGroup{}, err
 			}
-			group := usersApp.PublicUserGroupForUser(db, user)
+			group, err := usersApp.PublicUserGroupForUser(db, user)
+			if err != nil {
+				return authapp.PublicUserGroup{}, err
+			}
 			return authapp.PublicUserGroup{
 				Code:             group.Code,
 				Name:             group.Name,
@@ -32,14 +34,8 @@ func newAuthApplication(store *gorm.DB, usersApp usersapp.Service) authapp.Servi
 			}, nil
 		},
 		EnsureSignupBonus: billingsvc.EnsureSignupBonus,
+		SuspendUserRunsTx: hooks.SuspendUserRunsTx,
+		PurgeUserDataTx:   hooks.PurgeUserDataTx,
+		StopUserRuns:      hooks.StopUserRuns,
 	})
-}
-
-func toAuthHandlerAuthSessionFromApp(v authapp.AuthSession) authhandler.AuthSession {
-	return authhandler.AuthSession{
-		Token:        v.Token,
-		RefreshToken: v.RefreshToken,
-		ExpiresIn:    v.ExpiresIn,
-		User:         v.User,
-	}
 }
