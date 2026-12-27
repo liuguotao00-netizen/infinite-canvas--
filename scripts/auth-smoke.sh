@@ -32,11 +32,21 @@ CAPTCHA_ID=$(echo "$CAPTCHA_JSON" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p' | head 
 test -n "$CAPTCHA_ID" && echo "captcha id: $CAPTCHA_ID"
 
 echo "== login =="
-LOGIN_JSON=$(curl -fsS -c "$COOKIE_JAR" -X POST "$BASE/api/auth/login" \
+# 使用 python3 / jq 安全序列化登录 JSON，防止密码含双引号、反斜杠或控制字符破坏请求体；
+# 通过 stdin 传给 curl 避免口令出现在进程命令行参数中。
+if command -v python3 >/dev/null 2>&1; then
+  LOGIN_PAYLOAD="$(SMOKE_USER="$USER" SMOKE_PASS="$PASS" SMOKE_DEVICE="$DEVICE" python3 -c 'import json, os; print(json.dumps({"username": os.environ["SMOKE_USER"], "password": os.environ["SMOKE_PASS"], "deviceId": os.environ["SMOKE_DEVICE"]}, ensure_ascii=False))')"
+elif command -v jq >/dev/null 2>&1; then
+  LOGIN_PAYLOAD="$(jq -nc --arg u "$USER" --arg p "$PASS" --arg d "$DEVICE" '{username: $u, password: $p, deviceId: $d}')"
+else
+  echo "需要 python3 或 jq 以安全序列化登录 JSON 请求体" >&2
+  exit 1
+fi
+LOGIN_JSON=$(printf '%s' "$LOGIN_PAYLOAD" | curl -fsS -c "$COOKIE_JAR" -X POST "$BASE/api/auth/login" \
   -H 'Content-Type: application/json' \
   -H "Origin: $BASE" \
   -H "Referer: $BASE/" \
-  -d "{\"username\":\"$USER\",\"password\":\"$PASS\",\"deviceId\":\"$DEVICE\"}")
+  --data-binary @-)
 LOGIN_CODE=$(echo "$LOGIN_JSON" | grep -o '"code":[0-9]*' | head -1 | cut -d: -f2)
 if [ "${LOGIN_CODE:-1}" != "0" ]; then
   echo "登录失败: $(echo "$LOGIN_JSON" | grep -o '"msg":"[^"]*"' | head -1)"

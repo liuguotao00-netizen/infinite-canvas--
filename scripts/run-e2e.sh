@@ -1,13 +1,12 @@
 #!/usr/bin/env bash
-# 本地等价 E2E 启动脚本：准备全新数据库 → 迁移 → 启动真实后端（托管 web/dist）→ 运行 Playwright。
+# 本地等价 E2E 启动脚本：准备 PostgreSQL 数据库 → 迁移 → 启动真实后端（托管 web/dist）→ 运行 Playwright。
 #
-# 默认使用 SQLite（临时目录）+ 本机 Redis；传入 E2E_DATABASE_DSN（postgresql:// 或 postgres://）时自动使用 PostgreSQL。
-# 依赖：go、bun、curl、openssl（或 python3 生成随机密钥）、Redis、已安装 Playwright 浏览器。
+# 默认连接本机 PostgreSQL + 本机 Redis；可传入 E2E_DATABASE_DSN（postgresql:// 或 postgres://）覆盖。
+# 依赖：go、bun、curl、openssl（或 python3 生成随机密钥）、PostgreSQL、Redis、已安装 Playwright 浏览器。
 #
 # 可选环境变量：
 #   E2E_PORT=3000                    后端/前端端口
-#   E2E_DATABASE_DSN=...             覆盖数据库 DSN（默认临时 SQLite 文件）
-#   E2E_STORAGE_DRIVER=sqlite|postgres
+#   E2E_DATABASE_DSN=...             覆盖 PostgreSQL DSN
 #   E2E_REDIS_ADDR=127.0.0.1:6379    Redis 地址
 #   E2E_BUILD_WEB=1                  启动前重新构建前端（默认仅在 web/dist 缺失时构建）
 #   E2E_KEEP_DATA=1                  结束后保留临时数据目录用于排查
@@ -56,21 +55,11 @@ echo "==> 准备工作目录 $DATA_DIR"
 mkdir -p "$DATA_DIR"
 
 if [[ -z "${E2E_DATABASE_DSN:-}" ]]; then
-  if [[ "${E2E_STORAGE_DRIVER:-sqlite}" == "postgres" ]]; then
-    export E2E_DATABASE_DSN="postgres://postgres:postgres@127.0.0.1:5432/infinite_canvas?sslmode=disable"
-  else
-    export E2E_DATABASE_DSN="${DATA_DIR}/e2e.db"
-  fi
-fi
-if [[ -z "${E2E_STORAGE_DRIVER:-}" ]]; then
-  case "$E2E_DATABASE_DSN" in
-    postgres://*|postgresql://*) E2E_STORAGE_DRIVER="postgres" ;;
-    *) E2E_STORAGE_DRIVER="sqlite" ;;
-  esac
+  export E2E_DATABASE_DSN="postgres://postgres:postgres@127.0.0.1:5432/infinite_canvas_e2e?sslmode=disable"
 fi
 
 export APP_ENV=development
-export STORAGE_DRIVER="$E2E_STORAGE_DRIVER"
+export STORAGE_DRIVER="postgres"
 export DATABASE_DSN="$E2E_DATABASE_DSN"
 export DATA_DIR
 export REDIS_ADDR

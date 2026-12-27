@@ -14,8 +14,8 @@ description: 当前项目已实现的主要功能与前端模块归属
 - 支持单个画布项目导出为 JSON、从 JSON 导入画布（导入时保留聊天记录并清除原 Codex 会话编号与服务标识）
 - 支持公开只读分享：创建/复制/轮换/停止分享入口，访客打开 `/share/canvas/:token` 无需登录即可只读查看，媒体经 `/api/public/canvas-shares/:token/resources/:resourceId/file` 读取
 - 未登录可浏览画布卡片列表；进入画布详情、新建并进入画布、首页提交进入画布需登录；游客本地使用独立 guest scope，与账号数据隔离
-- **本地优先同步**：画布/素材先落本地 IndexedDB 再异步同步云端；每账号 scope 维护 pending outbox/journal 与 tombstone，云端失败不回滚本地；画布列表/选择器只合并经同一搜索/筛选的本地 pending 项并标记“待同步”，素材库/选择器显示 pending 分组；删除先写 tombstone 且只作用于明确选中的可见 ID；冲突 409 保留 recovery 副本、三路 rebase 有限重放（见 [ADR 0008](../adr/0008-frontend-local-first-sync.md)）
-- 画布节点编辑支持字段级租约与乐观并发（`edit-lease` acquire/renew/release）：空字段表示整节点租约并与字段租约互斥；续期失败/Redis 异常按 fail-closed；写路由按 `owner+路由族` Redis 限流（故障写接口 fail-closed 503，429 带 `Retry-After`）
+- **本地优先同步**：画布/素材先落本地 IndexedDB 再异步同步云端；每账号 scope 维护 pending outbox/journal 与 tombstone，云端失败不回滚本地；画布列表/选择器只合并经同一搜索/筛选的本地 pending 项并标记“待同步”，素材库/选择器显示 pending 分组；删除先写 tombstone 且只作用于明确选中的可见 ID；普通 409 经三路 rebase 有限重放后只排队或确认，不产生假冲突；仅真实不可合并、修复/合并次数耗尽或本地落盘失败才保留 recovery 副本与差异提示（见 [ADR 0008](../adr/0008-frontend-local-first-sync.md)）
+- 画布节点编辑支持节点级文本租约与乐观并发（`edit-lease` acquire/renew/release）：同节点作者文本共享一份租约；续期失败/Redis 异常按 fail-closed；写路由按 `owner+路由族` Redis 限流（故障写接口 fail-closed 503，429 带 `Retry-After`）
 - 实时协作通道强制使用 Redis，房间键 `ownerKey+canvasId`；WebSocket 握手强制同源 Origin（拒绝空 Origin），心跳复查会话仍有效，失效主动断开
 
 ## 画布交互
@@ -23,20 +23,23 @@ description: 当前项目已实现的主要功能与前端模块归属
 - 支持拖动画布、滚轮缩放、缩放滑杆、触控板双指平移与 Ctrl/捏合缩放
 - 支持小地图定位；支持点阵、网格线、空白三种背景；支持浅色与深色主题
 - 支持框选、多选、全选、取消选择、删除选中；支持复制粘贴节点与节点间连线；支持从系统剪贴板粘贴文本、图片和视频文件
-- 支持撤销和重做节点、连线、视口、背景与助手会话变化；删除媒体节点后的清理会保留仍被撤销历史或其他画布/素材引用的云文件
+- 支持撤销和重做画布节点、连线、背景模式与图片信息展示（仅这 4 个画布字段，不含视口与助手会话）；删除媒体节点后的清理会保留仍被撤销历史或其他画布/素材引用的云文件
 - 删除节点或清空画布后，撤销可恢复原任务及删除期间返回的结果
 - 支持节点连线，并高亮当前节点相关的上下游节点与连线；分享只读页同样计算关联与连接目标高亮
-- 支持快捷键帮助：缩放、框选、全选、复制粘贴、撤销重做、删除、退出选择和拖入图片
+- 支持快捷键与快捷操作：缩放（`Ctrl/Cmd + +/-/0/2/3`）、`Space + 拖动`/中键平移、框选、全选、分组（`Ctrl/Cmd + G`）、复制粘贴、撤销重做、删除、退出选择、双击空白添加节点以及拖入图片/视频/音频文件
 - 画布缩放/节点渲染按视口裁剪与渐进挂载；视频预览缓存有上限与释放策略
 
 ## 节点类型
 
-- **图片节点**：展示上传图片、生成图片或素材库图片；支持等比/自由比例缩放、裁剪、本地多角度变换、替换、下载、保存到「我的素材」与失败重试
-- **文本节点**：保存提示词、说明文案与 AI 文字回答；支持流式文本任务
-- **生成配置节点**：汇总上游文本和图片，统一配置模型、比例、数量后批量生成图片或文本
-- **全景图节点**：支持文生全景、参考图生成全景与本地上传；生成固定 2048×1024；生成结果可作为球形全景背景发送到导演台
-- **导演台节点**：独立 3D 场景，支持角色/群演/基础几何体/机位、全景背景、时间轴关键帧与截图
-- 节点支持拖拽移动与自动对齐吸附辅助线、四角缩放、查看基础信息和 JSON、删除/复制/粘贴、左右连接点建立上下游关系
+- **图片节点（`image`）**：展示上传图片、生成图片或素材库图片；支持等比/自由比例缩放、裁剪、本地多角度变换、替换、下载、保存到「我的素材」与失败重试
+- **视频节点（`video`）**：支持拖入/上传本地视频或 AI 视频生成；内置原生播放器、帧提取、参考片段裁剪、字幕叠加、视频增强/深度处理与媒体版本管理
+- **音频节点（`audio`）**：支持拖入/上传本地音频或 AI 语音/音频生成；内置波形可视化播放、裁剪试听与本机人声/伴奏分离
+- **文本节点（`text`）**：保存提示词、说明文案与 AI 文字回答；支持行内编辑、放大编辑弹窗（富文本 / Markdown 预览）与流式文本任务
+- **生成配置节点（`config`）**：汇总上游文本、图片、视频与音频输入，统一配置文本/图片/视频/音频模式、模型、比例、数量后发起生成
+- **全景图节点（`panorama`）**：支持文生全景、参考图生成全景与本地上传；生成固定 2048×1024；生成结果可作为球形全景背景发送到导演台
+- **导演台节点（`director`）**：独立 3D 场景，支持角色/群演/基础几何体/机位、全景背景、时间轴关键帧与截图/视频导出
+- **分组 / 图片组节点（`group`）**：支持将多个节点组织为逻辑分组，也用于承载多图批量生成的结果组（叠卡预览、展开查看、主图切换与版本管理）
+- 节点支持拖拽移动与自动对齐吸附辅助线、四角缩放、查看基础信息和 JSON、锁定/解锁、删除/复制/粘贴、左右连接点建立上下游关系
 
 ### 摄像机
 
@@ -57,7 +60,7 @@ description: 当前项目已实现的主要功能与前端模块归属
 
 - 图、视频、音频、文本与工作流创作统一走 `POST /api/v1/tasks`；创建请求必须携带稳定 `idempotencyKey`（账号内唯一防重，同键同指纹返回原任务，同键不同请求指纹返回 409 `idempotency_key_conflict`，关闭计费时仍防重）；服务器生成 `task_`/`wf-<capability>-`/`draft_` 任务 ID，`clientTaskId` 仅作前端占位映射；`execution_kind` 区分用户任务、工作流任务与内部草稿，普通 worker 不领取工作流/草稿。任务查询/列表/批量/删除走 `/api/v1/tasks*`；文本流式走 `/api/v1/tasks/:id/text-events`（SSE，`textOptions.stream:false` 时同步返回全文）
 - 任务状态机 `queued → running → succeeded | failed | cancelled`；任务成功先持久化结果与 `settlement_evidence_json` 证据快照并交付，再在同一事务尝试结算：业务性结算失败不回滚成功任务而将账单置 `uncertain` 等人工核对；失败/取消仅在确认未提交上游、无交付/媒体恢复/结果保存失败时退款，否则 `uncertain`；结果保存失败写 `failed` + `result_persistence_failed` + 账单 `uncertain`，绝不静默退款（见 [ADR 0007](../adr/0007-task-delivery-billing-reconciliation.md)）；工作流任务为短事务预建任务与不可变计划 + 事务后提交 + 真实上游请求号同事务绑定 + 补偿（见 [ADR 0006](../adr/0006-workflow-task-two-phase-commit.md)）
-- **删除是从历史移除而非取消**：`DELETE /api/v1/tasks/:id` 只隐藏当前账号任务（重复隐藏幂等），不取消运行、不退款、不删除文件/素材；前端先确认“从历史移除（运行不会停止，仍可能继续计费）”，取消运行需单独操作。公开列表/详情/批量/文本流、作品历史、任务计数与空间统计排除隐藏任务与内部草稿；隐藏任务仍由后台收敛并在满足条件后回收正文，保留最小防重回执
+- **删除是从历史移除而非取消**：`DELETE /api/v1/tasks/:id` 只隐藏当前账号任务（重复隐藏幂等），不取消运行、不退款、不删除文件/素材；前端先确认“从历史移除（运行不会停止，仍可能继续计费）”，取消运行需单独操作。公开列表/详情/批量/取消与工作台恢复排除隐藏任务与内部草稿（`execution_kind=agent_draft`）；Agent 思考步改走同步流式 LLM Gateway（`ExecuteDirectTextStep`），不再写入异步 `tasks` 表或 `task_text_delta` 轮询；轮次生成任务数/视频秒数只统计媒体生成任务，不含对话或视频分析模型步。隐藏任务仍由后台收敛并在满足条件后回收正文，保留最小防重回执
 - **AI 创建工作流草稿**：`POST /api/v1/workflows/agent-draft` 必填 `idempotencyKey`，处理中返回 `status=processing` 不返回空草稿；新增 `GET /api/v1/workflows/agent-drafts` 与 `GET /api/v1/workflows/agent-drafts/:id`，仅本人在成功完成后 24 小时内取回，读取不续期、过期不可读；草稿不进入任务历史、活跃统计或素材库，跟随全站计费开关（关闭时仍生成并记用量/日志、不预建账单不扣费）
 - 后台收敛与人工复核：`billing-reconcile` worker 按游标收敛“任务终态但账单仍 reserved/running”；`billing-auto-refund` 默认关闭，开启后严格排除已交付/媒体恢复/结果保存失败/上游成功证据/`uncertain` 订单；新增独立 `workflow-result-convergence`（后台收敛已提交工作流任务，不依赖页面刷新）与 `task-content-cleanup`（清理到期草稿正文与可回收隐藏任务正文）worker。管理员通过 `GET /api/admin/billing-orders` 查看 `reviewVersion`/`allowedActions`，使用 `POST /api/admin/billing-orders/:id/reconcile`、`POST /api/admin/billing-orders/batch-review`（1–100 条，支持 `reconcile/settle/refund`，逐项返回结果）与 `settle-uncertain`/`refund-uncertain`/`restore-refunded`（全部校验版本、证据与备注，CAS+审计）处理待核对；活动任务只核查不改账，`restore-refunded` 以 `action=charge|waive` 显式补扣或免除，晚到成功不自动补扣；旧通用单条/批量核对入口已移除
 - 任务支持停止（单条停止、并行任务互不影响）、失败重试、刷新/切页/重开恢复；视频任务由后端全局轮询并回写结果
@@ -65,7 +68,7 @@ description: 当前项目已实现的主要功能与前端模块归属
 - 画布、工作台生成结果支持本地 WebP 缩略图缓存（后台最多并行两张），画布放大与大图查看使用原图
 - 多图结果以图片组节点展示，支持叠卡预览、展开查看、主图切换与版本历史（切换、删除非当前版本、取出为独立节点）
 - **生图工作台**：复用画布紧凑图像设置面板，支持尺寸/质量/生成张数/参考图、侧边或底部布局、分类筛选、历史同步与按原卡片配置重试
-- **视频创作台**：本地记录、刷新恢复、失败详情、远程视频下载、登录后历史同步与按原模型/参数重试；支持 Seedance 等模型的分辨率/时长/参考音频视频约束
+- **视频创作台**：本地记录、刷新恢复、失败详情、远程视频下载、登录后历史同步与按原模型/参数重试；支持 Seedance 等模型的分辨率/时长/参考音频视频约束；参考素材选择、模式切换、展示、报价与提交/重试共用规范有效输入（去重、顺序、模式与模型上限交集），未参与当前模式的引用保留草稿并提示，参考视频按实际使用资源与已知时长报价
 - 前端生成运行时统一为 `web/src/shared/generation-runtime.ts` 单轨状态机（`xstate`），通过端口注入节点/素材/任务能力，工作台与画布共享；不再保留旧双轨执行器
 
 ## AI 渠道、计费与存储
@@ -84,8 +87,8 @@ description: 当前项目已实现的主要功能与前端模块归属
 
 ## Agent、Codex 与本地插件
 
-- 画布内创作 Agent：文本问答、生成图片/视频/文本、读取选中节点与上游引用、历史会话、重试、插入画布、Skill 选择与上下文压缩
-- 视频分析：登录用户可通过视频引用/Skill 分析本地文件、已有 URL 与账号存储视频画面，本机抽帧按时间戳返回
+- 画布内创作 Agent（Go+Pi 服务端持久化 Run）：支持文本问答、同步流式 LLM 思考步（零延迟直传 SSE，脱离异步 `tasks` 队列）、生成图片/视频/音频/文本、读取选中节点与上游引用、三档会话权限（`request_approval`/`read_only`/`auto`）与逐笔收费审批、持久等待表单与审批续接、确定性项目检查点、长期记忆/画像、原生工具调用与逐调用参数纠偏、历史会话重命名与不可复用墓碑删除、重试、插入画布、Skill 选择与七类上下文用量统计
+- 视频分析：登录用户可通过视频引用/Skill 分析本地文件、已有 URL 与账号存储视频画面，服务端按来源解析并用 FFmpeg 取帧（Codex 本地模式保留本机取帧），按时间戳返回画面观察；模型不支持视觉时明确提示而不是假装已看图
 - 画布支持切换创作 Agent 与 Codex；Codex 经本机服务运行，支持模型/推理强度选择、流式回复、停止、授权与补充问题
 - 本地服务与 Codex 插件：`npx -y @mfncanvas/canvas-agent@latest`（当前版本 `0.1.6`）；插件市场 `canvas-agent@mfncanvas` 自动启动服务并经 MCP 确认画布
 - 本地 Token 策略：首次启动生成并保存到 `~/.mfncanvas/codex-agent.json`（`0600`），服务只监听 `127.0.0.1`，HTTP/SSE 使用常量时间 Token 校验；网页端连接信息仅用于本机会话，站点登录态仅由 HttpOnly Cookie 承载，本地 Agent Token 不写入 localStorage
@@ -93,10 +96,10 @@ description: 当前项目已实现的主要功能与前端模块归属
 
 ## 提示词、素材与 Skill
 
-- **提示词库**：前台按标题搜索、标签/来源筛选、查看详情/封面/结果图、复制、加入我的素材；管理端增删改查、分类、同步内置第三方 GitHub 提示词源（见 [第三方 GitHub 提示词仓库](third-party-prompt-repositories.md)）
+- **提示词库**：前台按标题搜索、标签/来源筛选、查看详情/封面/结果图、复制、加入我的素材；管理端支持提示词与分类的增删改查维护
 - **我的素材**：支持文本/图片素材新增、编辑、删除、搜索、类型筛选、分页、复制/下载；未登录保存在游客 IndexedDB scope，登录后同步到账号；云端优先返回 `resource:`；支持文件夹分类
 - **服务器素材库**：按标题/类型/标签搜索筛选、查看详情、复制文本或图片链接、加入我的素材或插入画布；管理端可维护
-- **Agent Skill**：系统 Skill、登录用户 Skill 与游客本地 Skill 统一选择（最多 5 个）；系统 Skill 支持目录与 Markdown/文本/`.py` 附属文件；单个根内容/附属文件最多 20000 Unicode 字符；全新数据库首次启动事务内 seed 内置 Skill
+- **Agent Skill**：系统 Skill、登录用户 Skill 与游客本地 Skill 统一选择（最多 5 个）；系统 Skill 支持目录与 Markdown/文本附属文件（全仓内置 Skill 均适配平台真实 33 工具，不含不可执行外部脚本）；单个根内容/附属文件最多 20000 Unicode 字符；全新数据库首次启动事务内 seed 内置 Skill
 
 ## 账号、认证与后台
 
@@ -112,7 +115,7 @@ description: 当前项目已实现的主要功能与前端模块归属
 | --- | --- |
 | `auth` | 登录/注册/短信/找回表单与认证 API、会话 store、协议与验证码组件 |
 | `account` | 账户中心：概览、安全、外观/版本、账单/充值、用户级偏好设置 |
-| `canvas` | 画布工作区（`workspace/[id]` 页面私有结构、`components/` 可复用组件、`hooks/`、`services/`、`stores/`）、生成运行时接入、同步/租约/实时 |
+| `canvas` | 画布工作区（`workspace/[id]` 页面私有结构、`components/` 可复用组件、`connection/`、`editor/`、`generation/`、`interaction/`、`lib/`、`media/`、`services/`、`stores/`、`viewport/`）、生成运行时接入、同步/租约/实时 |
 | `workbench` | 生图工作台、视频创作台、模型/媒体设置与选择器 |
 | `assets` / `asset-state` | 素材与服务器素材库 UI；`asset-state` 承载素材持久化 store 公共入口 |
 | `prompts` | 提示词库展示、详情与复用 |
@@ -135,7 +138,7 @@ description: 当前项目已实现的主要功能与前端模块归属
 
 ## 收口状态
 
-- 后端按 13 个业务模块（`settings/logs/users/auth/storage/billing/channels/payment/generation/canvas/workflows/analytics/admin`）与前端按 13 个 feature 组织；旧 `internal/service`、`internal/handler`、`internal/repository`、`internal/model` 不再参与构建，数据表归属与公开 DTO 约定见 [ADR 0001](../adr/0001-modular-monolith-dag.md) 与 [数据库说明](../backend/backend-database.md)。
+- 后端按 14 个业务模块（`settings/logs/users/auth/storage/billing/channels/payment/generation/canvas/workflows/agent/analytics/admin`）与前端按 13 个 feature 组织；旧 `internal/service`、`internal/handler`、`internal/repository`、`internal/model` 不再参与构建，数据表归属与公开 DTO 约定见 [ADR 0001](../adr/0001-modular-monolith-dag.md) 与 [数据库说明](../backend/backend-database.md)。
 - 本版本已落地任务幂等/执行归属/隐藏与正文清理/后台收敛、AI 工作流草稿 24 小时取回与全站计费开关、账单核查/批量审核/显式补扣免除与只读查单接入、支付渠道流水号部分唯一索引、前端具名强类型运行时端口/稳定操作键/历史移除与账号隔离；用户可见行为与接口以上文及 [接口响应约定](../backend/api-response.md) 为准。
 - 真实切换/发版前的生产窗口、在途数据核对与回滚演练按计划需单独授权；当前未执行部署或清库。
 - 当前可测项、实际执行过的验证命令结果、已知待人工确认项与未验证环境（真实支付/云存储凭据、托管 CI、生产切换等）统一记录在 [待测试](../progress/pending-test.md) 与 [TODO](../progress/todo.md)。

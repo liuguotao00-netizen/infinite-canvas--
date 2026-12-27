@@ -1,22 +1,30 @@
 # ADR 0003：版本化数据库迁移
 
 ## 背景
-生产数据库 schema 必须可追踪、可回滚，禁止启动路径隐式 AutoMigrate 覆盖线上结构；数据库支持范围收敛为 SQLite + PostgreSQL，且项目尚未上线，不需要旧数据兼容或在线改名迁移。多实例/多进程并发启动迁移需要互斥保护，破坏性回滚需要显式确认。
+生产数据库 schema 必须可追踪、可回滚，禁止启动路径隐式 AutoMigrate 覆盖线上结构；同时数据库支持收敛为**专一 PostgreSQL + 极薄 `Dialect` 方言扩展口**，项目尚未上线，不需要旧数据兼容或在线改名迁移。多实例/多进程并发启动迁移需要互斥保护，破坏性回滚需要显式确认，开发期基线变更需以零手写维护成本的自动化物理校验防漂移。
 
 ## 决策
-- 使用 `pressly/goose/v3` 和 `goose_db_version` 版本表；迁移入口统一为 `cmd/migrate`（`up` / `down` / `status`，支持 `-target=N`，严格校验未知命令/负数/多余参数）。
-- 迁移集合只在 `internal/platform/database/migrations/migrations.go` 的 `ForDialect` 显式注册，禁止业务包使用 goose 全局 `init` 副作用。
-- **迁移锁**：PostgreSQL 使用 goose 官方 session 级 advisory lock（`lock.NewPostgresSessionLocker()` + `goose.WithSessionLocker`）；SQLite 使用 `gofrs/flock` 对 `DATA_DIR/.migrate.lock` 加进程文件锁（未加载配置的测试退回系统临时目录）。`Up`/`UpTo`/`Down`/`DownTo` 与启动期只读预检 `EnsureUpToDate` 共用同一锁入口。
+- **专一 PostgreSQL + 极薄 `Dialect` 扩展口**：彻底移除 SQLite 依赖（`github.com/libtnb/sqlite`）与全部 SQLite 代码/测试分支；`STORAGE_DRIVER` 仅接受已注册方言 `postgres`（传入 `sqlite` 等未注册值直接报错拒绝，不自动回落）。`internal/platform/database/dialect.go` 保留极薄 `Dialect` 接口与方言注册表（收口 `EnsureDatabase`、`OpenDialector`、`AdvisoryXactLock`/`AdvisoryXactLockKey`、`SkipLockedClause`、`OctetLengthExpr`、`GooseSessionLocker`、`MigrationFS`），当前仅注册唯一实现 `postgres`；未来扩展其他关系型数据库只需新增实现，业务模块零改动。
+- **Goose 原生纯 PostgreSQL SQL 迁移**：使用 `pressly/goose/v3` 和 `goose_db_version` 版本表；迁移入口统一为 `cmd/migrate`（`up` / `down` / `status`，支持 `-target=N`，严格校验未知命令/负数/多余参数）。迁移 SQL 位于 `internal/platform/database/migrations/postgres/00001_init.sql`，由 `migrations.FSForDialect` 通过 `//go:embed postgres/*.sql` 按方言目录加载，禁止业务包使用 goose 全局 `init` 副作用。**彻底删除旧 GORM `00001_init.go`、`initschema/`（64 文件）与 ~700 行手写列/索引 `preflight`**。
+- **迁移锁与超时保护**：PostgreSQL 使用 goose 官方 session 级 advisory lock（`lock.NewPostgresSessionLocker()` + `goose.WithSessionLocker`），并经 `statementTimeoutSessionLocker` 包装在锁生效期间自动 `SET statement_timeout = 0`（解锁前 `RESET`），避免大表 DDL 受运行期 15s 超时中断；`Up`/`UpTo`/`Down`/`DownTo` 与启动期只读校验共用同一锁与预检入口。此外，7 个周期后台 Worker（`billing-reconcile`/`task-content-cleanup`/`api-log-cleanup`/`payment`/`storage-capacity`/`upload-cleanup`/`workflow-prepared-recovery`）经 `database.TryWithAdvisoryLock` 在 PG 独占连接上使用非阻塞咨询锁互斥，防止多实例重复扫描。
 - **破坏性回滚保护**：首版 `down`（删除全部表）与 `down -target=0` 默认报错拒绝，必须显式 `--allow-destructive` 或 `MIGRATE_ALLOW_DESTRUCTIVE=1`。
-- **`00001_init.go` 是最终完整 schema 的单一来源**，表结构由 `00001_init.go` 的 `initModels()` 与 `initschema/*.go` 定义。**项目尚未发布，允许直接修改 00001 基线**：任何 schema 变更（新增 `payment_anomalies`、`tasks.workflow_plan_json`/`settlement_evidence_json`、`billing_orders.request_hash` 与 `ux_billing_user_idempotency`、`upload_reservations` 预留字段、移除旧列等）直接写入 00001 + initschema，不追加“修旧数据”的 00002+ 迁移，不写回填/兼容分支。**发布冻结后只能追加新版本**，不得再改 00001。
-- 已包含于 00001 的关键约定：
-  - 画布域 `canvas_projects`、`canvas_edit_leases`、`canvas_mutation_receipts`、`canvas_shares` 直接使用 `owner_key`（无 `user_id` 列与旧索引）。
-  - `users` 无旧自定义渠道权限列（本地/自定义渠道已彻底下线）；`task_text_delta` 表名保持单数（索引名沿用历史复数命名）；`payment_anomalies` 为支付异常一等表；无数据库外键约束（`DisableForeignKeyConstraintWhenMigrating: true`，模型不声明 GORM 关系）。
-  - `api_call_logs.request_id`/`trace_id` 非空并建索引；`resources` 无 `public_url`；`storage_locations` 仅 9 列；`resource_deletion_jobs`、`resource_offload_jobs`、`upload_reservations` 为最终补偿/预留队列。
-- 数据库方言仅保留 `sqlite` 与 `postgres`；移除 MySQL 驱动与 `postgresql` 等别名分支，配置校验遇到不支持的值直接失败。
-- bootstrap 启动只做只读版本预检：`current != latest`（落后或领先）均拒绝启动，并提示执行迁移/回退代码。
-- 测试通过 `database.OpenTestDB(t)` 在 `t.TempDir()` 创建独立 SQLite 并执行全量迁移；`AutoMigrate` 仅用于迁移体内部与测试临时库，禁止用于生产启动路径。`internal/archtest` 的 schema ownership 测试对比每个运行时模型与 initschema 的列/主键/索引(含优先级)/无 FK；物理 schema 测试在真实迁移后用 SQLite `PRAGMA` 与 PostgreSQL `information_schema`/`pg_indexes`/`pg_constraint` 校验；PostgreSQL 测试使用 `TEST_DATABASE_DSN`（未设置时跳过，CI 设置后运行）。
-- 不兼容旧库/旧数据：开发与环境重置按五步流程删除/重建数据库并清空浏览器持久化（见 `docs/backend/local-development.md`）。
+- **`00001_init.sql` 是最终完整 schema 的单一来源（未发布前可直接修改）**：项目尚未上线，所有 schema 变更直接同步对应模块的 `model/` 结构体与 `migrations/postgres/00001_init.sql`（不追加“修旧数据”的 `00002+` 迁移，不写旧字段兼容或回填）；**正式发布冻结基线后只能追加新版本**（`00002_*.sql` 等），不得再修改 `00001_init.sql`。
+- **单行 SHA-256 指纹只读预检（`preflightFingerprint`）**：`00001_init.sql` 内置元数据表 `schema_meta(key VARCHAR(64) PRIMARY KEY, value TEXT NOT NULL, updated_at TIMESTAMPTZ NOT NULL)`。`Up`/`UpTo` 成功执行后将嵌入 `00001_init.sql` 的 SHA-256 指纹写入 `schema_meta(key='baseline_sha256')`；启动期 `EnsureUpToDate` 与每次迁移命令在执行前先只读检查：
+  - 未初始化库（无 `goose_db_version`）必须是纯空 schema，否则拒绝覆盖；
+  - 已初始化库必须 `current == latest` 且 `schema_meta.baseline_sha256` 与嵌入 `00001_init.sql` 指纹一致；
+  - 不匹配（含旧同号 v1、手改结构或残留旧表）时只读返回 `ErrMigrationPending` 且绝不修改原库，提示保留原库并在新空库重建。
+- **已包含于 `00001_init.sql` 的关键结构约定（89 张业务表 + 1 张 `schema_meta`，330 个索引，含 7 个部分索引 / 5 个部分唯一索引）**：
+  - 画布域 6 表统一使用 `owner_key`（无 `user_id` 列）；`canvas_projects` 新增标量列表列 `title`/`node_count`/`thumbnail_url` 与复合索引以支持 `Omit("project_data")` 分页排序，并已彻底移除软删列 `deleted_at`；`canvas_edit_leases` 复合主键 `(owner_key, canvas_id, node_id)`；`canvas_media_version_counters` 复合主键 `(owner_key, canvas_id, node_id)`；`canvas_media_versions` 已彻底移除 `pending_reason` 列与 `idx_canvas_versions_pending` 索引。
+  - 用户、渠道与插件扩展：`users` 新增 `display_name`；`channel_models` 与 `channel_model_price_tiers` 均使用 `WHERE deleted_at IS NULL` 部分唯一索引（`idx_channel_model_key_active` / `idx_channel_model_price_tier_active`）；新增 `plugin_registry_entries` 与 `plugin_package_blobs` 作为多实例插件权威存储；已移除无消费方的 `task_logs`/`tools`/`tool_favorites`、空壳表 `logical_model_price_skus` 与 3 张 `generation_execution_*` 拆层计划表（业务表总数收敛为 **89 张**，另明确保留 `billing/team` 团队钱包骨架 `teams`/`team_memberships`/`credit_transfers` 3 张表作为未来扩展项）。
+  - 存储与支付扩展：新增结构化资源反向引用表 `resource_references(resource_id, owner_type, owner_id, user_id, created_at)` 替代前导 `%` LIKE 全表扫描；`resource_offload_jobs` 新增 `origin_instance_id` 列与复合索引 `idx_resource_offload_jobs_origin`；`upload_reservations` 新增 4 列 S3 Multipart 状态列（`storage_location_id`/`object_key`/`multipart_upload_id`/`parts_json`）；支付对账明细表 `payment_reconciliation_items` 补齐 `provider_trade_no`/`amount_fen`/`currency` 3 列。
+  - 17 张 Agent 表：`agent_session_permissions` 包含 `max_credits_microcredits`/`max_generation_tasks`/`max_video_seconds` 3 预算列；`agent_conversation_deletions` 瘦身为永久不可复用墓碑并建立唯一索引 `ux_agent_conversation_deletions_scope (user_id, project_id, conversation_id)`（状态仅 `deleting`/`deleted`）；`agent_turn_budgets` 主键 `scope_key`。
+  - `tasks` 包含 `workflow_plan_json`、`settlement_evidence_json` 及 2 个调度热部分索引（`idx_tasks_claim`、`idx_tasks_next_poll_at`；已移除旧 `route_switch_*` 列与 `idx_tasks_route_switch_expiry`）；`task_text_delta` 保持单数表名（仅服务普通画布文本节点异步任务）；已清理被复合索引左前缀覆盖的冗余单列索引与低选择度单列索引，并修复 `idx_api_logs_user_storage`/`idx_tasks_user_storage`。
+  - `billing_orders` 完整包含双定价/成本快照与金额语义列及唯一索引 `ux_billing_user_idempotency (user_id, idempotency_key)`；`payment_orders` 含部分唯一索引 `ux_payment_provider_trade_no (provider_trade_no) WHERE provider_trade_no <> ''`；`payment_reconciliation_runs` 含部分唯一索引 `idx_payment_reconciliation_running_unique (provider_id, bill_date) WHERE status = 'running'`。
+  - 无数据库外键约束（`TestMigrationDisablesForeignKeyConstraints` 断言 `00001_init.sql` 与全部运行时模型零 `FOREIGN KEY`/`REFERENCES`/GORM 关系声明，逻辑引用由业务事务维护）。
+- **自动化物理校验与测试隔离**：
+  - `database.OpenTestDB(t)` 连接 `TEST_DATABASE_DSN` 指向的真实 PostgreSQL 实例（支持 Unix Domain Socket 与 TCP），为每个测试创建唯一隔离 schema（`test_<short_uuid>`）、执行嵌入的 `BaselineUpSQL("postgres")` 并在 `t.Cleanup` 自动 `DROP SCHEMA CASCADE`。
+  - `internal/archtest/schema_ownership_test.go` 汇总 14 模块 `model.Models()` + `billing/team` + `platform/audit` 共 **89 张业务表**，与 `00001_init.sql` 做双向精确对齐；`internal/archtest/schema_physical_test.go`（`TestPhysicalSchemaPostgres`）在真实 PostgreSQL 建库后，通过 `information_schema.columns`、`pg_index`、`pg_constraint`、`pg_get_expr` 自动比对全部 **89 张业务表、330 个索引（含 7 个部分索引 / 5 个部分唯一索引）** 的列、NotNull、复合主键、唯一/普通索引与部分索引 `WHERE` 谓词，**100% 机审防漂移**。
+- 不兼容旧库/旧数据：开发与环境重置按五步流程重建 PostgreSQL 空库并清空浏览器持久化（见 [本地开发](../backend/local-development.md)）。
 
 ## 结果
-SQLite 与 PostgreSQL 共享版本化迁移路径与并发锁；CI 的 `backend` job 在 SQLite、`postgres-migration` job 在 PostgreSQL 16 上分别验证 `up → status → down（显式确认）→ status → up`、物理 schema 与关键数据库测试；Docker 镜像迁移 smoke 覆盖空库建表。详细 schema 与表归属见 [数据库说明](../backend/backend-database.md)。
+PostgreSQL 版本化迁移、session 级 advisory lock（`statement_timeout = 0`）、SHA-256 基线指纹只读拒绝、`up → status → down（显式确认）→ status → up` 生命周期与 **89 张业务表 / 330 个索引**物理 schema 校验全部由真实 PostgreSQL 自动化测试（`migrate_test.go`、`schema_ownership_test.go`、`schema_physical_test.go`）与 CI 守护；开发基线仅在新空库执行 `go run ./cmd/migrate up`，确认 `current=1 latest=1`。详细表归属见 [数据库说明](../backend/backend-database.md)。

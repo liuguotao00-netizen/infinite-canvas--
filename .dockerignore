@@ -1,27 +1,57 @@
+# 版本控制、CI 与本地 IDE / Agent 配置目录
 .git
 .github
 .idea
 .vscode
+.cursor
 .agents
+
+# 超大历史/外部参考目录：按决策 D7 保留磁盘原样不动，仅从 Docker 构建上下文隔离（~1.34GB）
+qwapp
+deep-agent-composer
+
+# 依赖与构建缓存（不屏蔽 web/bun.lock、agent-runtime/pi/package*.json、plugin-packages）
+**/node_modules
 .gocache
 .gotmp
-data
+
+# 非生产镜像构建目录（根目录 scripts 不影响 web/scripts/check-boundaries.mjs）
+**/data
 docs
 canvas-agent
 assets
+testdata
+scripts
+
+# 前端构建与测试产物
 web/.next
 web/.source
 web/out
 web/dist
-web/node_modules
+web/coverage
 web/test-results
 web/playwright-report
 web/e2e
+web/src/**/*.test.*
+web/src/**/*.spec.*
+web/scripts/*.test.*
+
+# Go 与 Node 测试源码与夹具（不进入生产构建上下文）
+**/*_test.go
+**/testdata
+agent-runner/*.test.mjs
+agent-runner/test
+agent-runtime/pi/test
+
+# 本地打包与临时产物
 bin
 server
+gen-agent-tool-schemas
 release
 *.tar.gz
 *.log
+
+# 环境变量与宿主机系统文件
 .env
 .env.*
 !.env.example

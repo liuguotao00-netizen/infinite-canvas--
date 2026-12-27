@@ -1,19 +1,24 @@
-# 本地构建镜像编排：从当前源码构建，依赖与迁移流程和生产 compose 保持一致。
-# 使用前：cp .env.example .env，并在 .env 中填写 JWT_SECRET、DATA_ENCRYPT_KEY、PUBLIC_BASE_URL。
+# 本地构建镜像编排：从当前源码构建，依赖、安全策略与迁移流程和生产 compose 保持一致。
+# 使用前：cp .env.example .env，并在 .env 中填齐 POSTGRES_PASSWORD、REDIS_PASSWORD、ADMIN_PASSWORD、
+# JWT_SECRET、DATA_ENCRYPT_KEY、PUBLIC_BASE_URL、METRICS_TOKEN、AGENT_RUNNER_TOKEN。
 name: mfncanvas-local
 
 services:
   postgres:
     image: postgres:16-alpine
-    container_name: infinite-canvas-postgres
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?必须设置 PostgreSQL 强口令}
       POSTGRES_DB: ${POSTGRES_DB:-infinite_canvas}
     volumes:
       - postgres-data:/var/lib/postgresql/data
     expose:
       - "5432"
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "50m"
+        max-file: "5"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 10s
@@ -24,14 +29,32 @@ services:
 
   redis:
     image: redis:7-alpine
-    container_name: infinite-canvas-redis
-    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec"]
+    command:
+      - "redis-server"
+      - "--appendonly"
+      - "yes"
+      - "--appendfsync"
+      - "everysec"
+      - "--requirepass"
+      - "${REDIS_PASSWORD:?必须设置 Redis 口令}"
+      - "--maxmemory"
+      - "${REDIS_MAXMEMORY:-512mb}"
+      # 禁止驱逐短信队列、限流计数、幂等与防重放键，内存打满时显式报错而非静默丢状态。
+      - "--maxmemory-policy"
+      - "${REDIS_MAXMEMORY_POLICY:-noeviction}"
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?必须设置 Redis 口令}
     volumes:
       - redis-data:/data
     expose:
       - "6379"
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "50m"
+        max-file: "5"
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -49,7 +72,7 @@ services:
     environment:
       APP_ENV: production
       STORAGE_DRIVER: postgres
-      DATABASE_DSN: postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-infinite_canvas}?sslmode=disable
+      DATABASE_DSN: postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?必须设置 PostgreSQL 强口令}@postgres:5432/${POSTGRES_DB:-infinite_canvas}?sslmode=disable
       DATA_DIR: /app/data
       # 生产模式配置校验同时作用于迁移进程，以下密钥/地址必须在 .env 中填写。
       JWT_SECRET: ${JWT_SECRET:?请在 .env 填写 JWT_SECRET（openssl rand -base64 48）}
@@ -57,6 +80,16 @@ services:
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:?请在 .env 填写 PUBLIC_BASE_URL}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:?请在 .env 填写不少于 12 位的 ADMIN_PASSWORD}
       METRICS_TOKEN: ${METRICS_TOKEN:?请在 .env 填写不少于 16 位的 METRICS_TOKEN}
+      AGENT_RUNNER_URL: http://agent-runner:8081
+      AGENT_RUNNER_TOKEN: ${AGENT_RUNNER_TOKEN:?请在 .env 填写不少于 32 位的 AGENT_RUNNER_TOKEN}
+      AGENT_BRIDGE_HOST: app
+      AGENT_BRIDGE_LISTEN_ADDR: 0.0.0.0:18081
+    mem_limit: ${MIGRATE_MEMORY_LIMIT:-512m}
+    cpus: ${MIGRATE_CPUS:-1}
+    pids_limit: ${MIGRATE_PIDS_LIMIT:-128}
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
     volumes:
       - canvas-data:/app/data
     depends_on:
@@ -64,12 +97,50 @@ services:
         condition: service_healthy
     restart: "no"
 
+  agent-runner:
+    image: infinite-canvas-agent-runner:local
+    build:
+      context: .
+      dockerfile: agent-runner/Dockerfile
+    environment:
+      AGENT_RUNNER_TOKEN: ${AGENT_RUNNER_TOKEN:?请在 .env 填写不少于 32 位的 AGENT_RUNNER_TOKEN}
+      AGENT_RUNNER_MAX_SESSIONS: ${AGENT_RUNNER_MAX_SESSIONS:-8}
+      AGENT_RUNNER_NODE_MEMORY_MB: ${AGENT_RUNNER_NODE_MEMORY_MB:-512}
+      AGENT_RUNNER_MAX_QUEUE: ${AGENT_RUNNER_MAX_QUEUE:-64}
+      AGENT_RUNNER_QUEUE_TIMEOUT_SECONDS: ${AGENT_RUNNER_QUEUE_TIMEOUT_SECONDS:-60}
+      AGENT_RUNNER_BODY_TIMEOUT_SECONDS: ${AGENT_RUNNER_BODY_TIMEOUT_SECONDS:-30}
+      AGENT_RUNNER_KILL_GRACE_SECONDS: ${AGENT_RUNNER_KILL_GRACE_SECONDS:-5}
+      AGENT_RUNNER_ORPHAN_TTL_SECONDS: ${AGENT_RUNNER_ORPHAN_TTL_SECONDS:-86400}
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,noexec,size=${AGENT_RUNNER_TMPFS_SIZE:-512m},mode=1777
+    mem_limit: ${AGENT_RUNNER_MEMORY_LIMIT:-4g}
+    cpus: ${AGENT_RUNNER_CPUS:-2}
+    pids_limit: ${AGENT_RUNNER_PIDS_LIMIT:-256}
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 45s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "50m"
+        max-file: "5"
+    expose:
+      - "8081"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8081/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+    restart: unless-stopped
+
   app:
     image: infinite-canvas:local
     build:
       context: .
       dockerfile: Dockerfile
-    container_name: infinite-canvas
     env_file:
       - .env
     environment:
@@ -77,15 +148,38 @@ services:
       # 显式固定容器内监听端口，避免 .env 中的本地 PORT=8080 覆盖镜像默认 3000。
       PORT: "3000"
       REDIS_ADDR: redis:6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?必须设置 Redis 口令}
       STORAGE_DRIVER: postgres
-      DATABASE_DSN: postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-infinite_canvas}?sslmode=disable
+      DATABASE_DSN: postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?必须设置 PostgreSQL 强口令}@postgres:5432/${POSTGRES_DB:-infinite_canvas}?sslmode=disable
       DATA_DIR: /app/data
       JWT_SECRET: ${JWT_SECRET:?请在 .env 填写 JWT_SECRET（openssl rand -base64 48）}
       DATA_ENCRYPT_KEY: ${DATA_ENCRYPT_KEY:?请在 .env 填写 DATA_ENCRYPT_KEY（openssl rand -base64 32）}
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:?请在 .env 填写 PUBLIC_BASE_URL}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:?请在 .env 填写不少于 12 位的 ADMIN_PASSWORD}
       METRICS_TOKEN: ${METRICS_TOKEN:?请在 .env 填写不少于 16 位的 METRICS_TOKEN}
+      AGENT_RUNNER_URL: http://agent-runner:8081
+      AGENT_RUNNER_TOKEN: ${AGENT_RUNNER_TOKEN:?请在 .env 填写不少于 32 位的 AGENT_RUNNER_TOKEN}
+      AGENT_BRIDGE_HOST: app
+      AGENT_BRIDGE_LISTEN_ADDR: 0.0.0.0:18081
+      # 优雅停机超时与连接池上限：适配 stop_grace_period=45s 及多实例部署防打爆 PostgreSQL 默认 max_connections=100。
+      SHUTDOWN_TIMEOUT_SECONDS: ${SHUTDOWN_TIMEOUT_SECONDS:-35}
+      DB_MAX_OPEN_CONNS: ${DB_MAX_OPEN_CONNS:-20}
+      DB_MAX_IDLE_CONNS: ${DB_MAX_IDLE_CONNS:-10}
       AUTO_MIGRATE: "false"
+    mem_limit: ${APP_MEMORY_LIMIT:-2g}
+    cpus: ${APP_CPUS:-2}
+    pids_limit: ${APP_PIDS_LIMIT:-512}
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 45s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "50m"
+        max-file: "5"
+    expose:
+      - "18081"
     depends_on:
       postgres:
         condition: service_healthy
@@ -93,6 +187,8 @@ services:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
+      agent-runner:
+        condition: service_healthy
     volumes:
       - canvas-data:/app/data
     ports:

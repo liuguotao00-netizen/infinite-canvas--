@@ -7,7 +7,12 @@
 - 浏览器使用两枚 HttpOnly Cookie，前端 JS 不接触 token：
   - `mfncanvas_access`：`HttpOnly`、`Path=/api`、`SameSite=Lax`、生产环境或 TLS/HTTPS 请求 `Secure=true`、`Max-Age=ACCESS_TOKEN_MINUTES * 60`。
   - `mfncanvas_refresh`：`HttpOnly`、`Path=/api/auth`、`SameSite=Lax`、生产环境或 TLS/HTTPS 请求 `Secure=true`、`Max-Age=REFRESH_TOKEN_DAYS * 86400`。
-- 登录/注册/短信登录成功一次写入两枚 Cookie，响应体只返回用户 DTO，不返回 token；`POST /api/auth/refresh` 在事务内使用 refresh 哈希 CAS 轮换会话并重写两枚 Cookie，旧 refresh 立即失效。**错误分类**：仅认证凭证失败（缺失/过期/已撤销/重放）清除两枚 Cookie 并返回 401；数据库/Redis/网络等基础设施失败返回 5xx 且**保留 Cookie** 供重试。
+- 登录/注册/短信登录成功一次写入两枚 Cookie，响应体只返回用户 DTO，不返回 token；`POST /api/auth/refresh` 在事务内使用 refresh 哈希 CAS（`WHERE id=? AND refresh_token_hash=?`）轮换会话并同事务写入 `previous_refresh_hash` / `rotated_at` 与设备信息、重写两枚 Cookie。
+  - **8 秒并发刷新宽限窗（`RefreshRotationGrace = 8s`）**：多标签页并发携带同一旧 refresh 时，若旧 refresh 命中 `previous_refresh_hash` 且仍在 8 秒轮换宽限窗内（或并发 CAS 竞争失败），服务端返回 HTTP `409` + 顶层 `reason=refresh_in_progress`（`retryable=true`），**不吊销会话、不清除 Cookie**，前端结合 `navigator.locks` 跨 Tab 串行后携带最新 Cookie 重试；超过 8 秒宽限窗的旧 refresh 重放才判定为疑似盗用，立即吊销会话、清除两枚 Cookie 并返回 401。
+  - **错误分类**：仅认证凭证失败（缺失/过期/已撤销/窗外重放）清除两枚 Cookie 并返回 401；数据库/Redis/网络等基础设施失败返回 5xx 且**保留 Cookie** 供重试。
+- **账号生命周期与会话撤销保护**：
+  - 所有可能减少活跃管理员数量的写路径（降级、停用/禁用、删除、管理员自助注销、批量禁用）共用 `users` 管理员保护锁（PostgreSQL 事务级 advisory lock），并发至少保留一名活跃管理员，且禁止管理员禁用/降级/删除自己。
+  - 普通资料编辑保留现有会话；仅修改密码、换绑手机（吊销其他会话）、停用/禁用与管理员降级才吊销会话。删除/注销与停用在单事务内完成校验、取消非终态 Agent Run（或清理 Agent 持久化数据）、撤销会话、账号变更与审计，提交后再异步清理会话缓存与停止运行进程；入口账号状态读取失败必须 fail-closed，停用后禁止任何模型步、工具写入、审批或新建收费任务/预占。
 - `POST /api/auth/logout` 幂等清理：先解析 access token/refresh Cookie 得到需要撤销的会话；撤销基础设施失败返回 5xx 并保留 Cookie；凭证不存在/已失效时清除两枚 Cookie 并返回 200。`ClearAuthCookies` 与设置 Cookie 使用相同 `Path`/`HttpOnly`/`SameSite`/`Secure`（`Secure` 按生产环境/TLS/`https://` 的 `PUBLIC_BASE_URL` 判定）。`GET /api/auth/me` 只读不补写 Cookie。
 - 机器客户端使用独立 `/api/auth/token`、`/api/auth/token/refresh`、`/api/auth/token/revoke` 接口：响应 `{accessToken, refreshToken, expiresIn, user}`，永不设置 Cookie，拒绝仅 Cookie 认证（401）。
 - 认证优先级唯一实现（`internal/modules/auth/sessionhttp` 与 `internal/transport/middleware`）：

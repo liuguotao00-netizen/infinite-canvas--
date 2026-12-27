@@ -5,13 +5,20 @@
 .DS_Store
 ._*
 # macOS AppleDouble sidecars on non-APFS volumes (e.g. /Volumes/DEV)
+.cursor/plans/
 .idea
+.vscode/
 .next/
 web/dist/
+web/coverage/
 web/test-results/
 web/playwright-report/
 /director/
+qwapp/
+deep-agent-composer/
 data/
+*.db
+*.sqlite*
 mfncanvas-release-*.tar.gz
 node_modules/
 out/
@@ -25,3 +32,5 @@ web/public/MfnCanvas-ComfyBridge*
 # local compiled backend binary
 /server
 /bin/
+/gen-agent-tool-schemas
+canvas-agent/native/comfy-bridge/comfy-bridge

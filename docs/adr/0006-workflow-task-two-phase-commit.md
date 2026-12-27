@@ -22,12 +22,13 @@
 - `workflows.SubmitPreparedChannelModelWorkflow` 在事务外**只读取已持久化计划**执行上游提交，不重新解析/重算；无计划或计划损坏返回明确错误，任务失败并走统一终态收敛（退款/待核对）。同一操作键/workflow 任务重复调用返回既有状态，不重复提交上游。
 - 提交阶段更新状态使用条件更新/CAS（仅 `status=queued AND provider_request_id=''` 等预期状态），冲突后重新读取状态，不覆盖已 running/终态记录；空 plan/ID/失败均进入统一终态。
 - **真实供应商请求号同事务绑定**：创建阶段只把账单推进到 `running`，`MarkBillingRunning` 传入空上游 ID，禁止把内部 `task.ID` 当作上游请求号；上游实际受理后由 `generation/service.BindAcceptedProviderRequest` 在同一事务内同时写入 `tasks.provider_request_id` 与账单 `billing_orders.provider_request_id`（空 ID 忽略、冲突 CAS 失败，不伪造 ID）。请求日志只读展示任务/供应商信息，不再从日志回填或改写账单 `provider_request_id`（`logs/application/billing_side_effect_test.go`）。
-- **稳定提交键**：向上游发送前持久化 `provider_submit_key` 与 `provider_dispatch_state`（`pending/sending/accepted/unknown`），同一尝试恢复时复用持久键；未知状态不自动换上游或重复提交。
+- **稳定提交键与派发状态**：向上游发送创建/模型请求前必须在本地校验、协议编译与前置媒体上传全部完成后、实际发起供应商 HTTP 前，以租约/状态 CAS 持久化 `provider_submit_key` 与 `provider_dispatch_state=sending`（工作流域预提交同样走条件写入）；写状态失败或租约已不归当前 worker 时立即中止，绝不继续请求上游。同一尝试恢复时复用持久提交键；已进入 `sending/accepted/unknown` 但缺少 `provider_request_id` 的任务不得重排重发：领取后按幂等键查询协议回执（`ReceiptAdapter`），已受理则绑定真实上游任务号并回查，明确 `rejected` 才条件回退 `pending`、换新提交键并按条件重试/切线，无法确认则写 `failed + provider_dispatch_state=unknown` 并让账单 Finalize 转 `uncertain`。上游明确 4xx 业务拒绝（排除 408/409/425/429）才把 `sending` 回退 `pending` 允许退款/切线；5xx、网络、超时保持未知。`MarkTaskSucceeded/MarkTaskFailedWithEvidence/ReleaseTaskForWorkerShutdown/绑定上游 ID` 均要求当前租约 owner 与未过期租约，旧代次迟到不能写终态或覆盖结果；worker 关停时已发送任务保持 `running` 等待恢复核对而非回 `queued`。
+- **工作流域统一提交状态分类**：RunningHub 提交/轮询、工作流 Agent 草稿与 Comfy Bridge 统一复用 `taskstate.IsDefinitiveRejectionStatus` 唯一规则：仅非 408/409/425/429 的 4xx 业务拒绝视为确认未受理（任务 `failed + provider_dispatch_state=pending`、证据 `submissionOutcome=not_submitted`，可按失败退款或允许重试）；408/409/425/429、5xx、网络断连/超时、响应不可解析及 RunningHub 已提交任务轮询非确定拒绝状态一律按 `unknown` 转 `uncertain`，绝不自动退款或换键重发。Comfy Bridge 提交前用服务端请求 ID 派生稳定 `client_id`/`extra_data` 幂等键，恢复 `checkpoint=submitting` 且无 `prompt_id` 时按原幂等键查询 ComfyUI `/queue` 与 `/history` 核对；其失败回调/刷新统一遵循显式 4 态（`rejected`/`upstream_failed`/`result_persistence_failed`/`unknown`，详见 [ADR 0007](0007-task-delivery-billing-reconciliation.md)），凡 `result_persistence_failed`/`unknown` 或 checkpoint 已含 `promptId`/`state="submitted"` 但结果不明者均收敛账单 `uncertain` 绝不静默退款；重放回调幂等且派发标记不一致拒绝。
 
 ### 4. 隐藏、内部草稿与可见性分层
 - `tasks.user_hidden_at` 表示用户主动从历史移除，不使用 GORM 全局软删作用域（内部 worker 与对账仍可见）。`DELETE /api/v1/tasks/:id` 只条件设置 `user_hidden_at`，同账号重复隐藏幂等；不调用取消、退款或对象删除；内部草稿不能走该入口。
 - 公开读取统一使用可见性谓词：`user_id = 当前账号 AND user_hidden_at IS NULL AND execution_kind <> 'agent_draft'`，覆盖任务列表/详情/批量状态/文本 SSE/工作台恢复，先过滤再分页；隐身后晚到缓存或自动回填不得重新插入历史。
-- 任务计数、`storage_bytes`/历史额度与可见统计只统计可见非草稿任务；独立图片/视频历史仍按各自规则排除隐藏任务与内部草稿。活动并发、预占与真实文件不因隐藏释放；隐藏活动任务继续由后台执行器完成并交付/结算（或进入待核对）。
+- 任务可见性与配额口径：公开任务列表/详情/批量/取消/作品历史与可见统计排除隐藏任务与内部草稿（`execution_kind=agent_draft`）；Agent 思考步与视觉分析步已彻底硬切为 `generation/application` 同步流式 LLM Gateway（`ExecuteDirectTextStep`，内存回调零延迟流式透传，不再写入异步 `tasks` 表或 `task_text_delta` 轮询，已彻底删除旧异步代理任务过滤补丁），`task_text_delta` 仅保留给普通画布文本节点异步任务使用。账号任务配额（`CountUserTasks`/`SumUserTaskBytes`）排除隐藏任务与内部草稿；轮次生成任务数/视频秒数只统计媒体生成任务（`canvas_image`/`canvas_video`/`canvas_audio`/`video`），不含对话或视频分析模型步。活动并发、预占与真实文件不因隐藏释放；隐藏活动任务继续由后台执行器完成并交付/结算（或进入待核对）。
 - 内部草稿（`execution_kind=agent_draft`）使用同一 `tasks` 表的结果、证据与恢复机制，但不进入用户任务列表、作品历史、活跃计数与常规生成统计；AI 工作流草稿成功完成后以 `completed_at + 24h` 写入 `content_expires_at`，仅本人在期限内可取回，读取不续期；租约过期的失联草稿由清理 worker 置失败，发送阶段不明（sending/unknown）按待核对收敛，不静默退款。
 
 ### 5. 后台收敛与正文清理（不依赖页面）
@@ -37,10 +38,10 @@
   - 已隐藏且已终态的任务仅在无待恢复媒体、无未决取消请求、且关联账单为 `settled`/`refunded` 或无账单时清理正文；活动任务、待核对或未结清账单保留必要正文/证据。
   - 清理内容包括 `prompt`、`input_json`、`result_json`、`text_draft`、`error`、`workflow_plan_json`、`protocol_binding_json`、`media_recovery_json`、`storage_bytes` 与 `task_text_delta`，写入 `content_purged_at`；保留用户/操作键/请求摘要/任务与账单关联/终态/`settlement_evidence_json` 等防重与审计最小回执。
   - 清理正文前先把任务引用的资源候选（`resource:`、`/api/resources/{id}`、`resourceId` 等）写入 `execution_diagnostic_json.taskContentCleanup`；随后按候选逐个调用 storage 的 `ReleaseUnreferencedResource` 确认引用，确认无引用后软删资源并写入 `resource_deletion_jobs` 异步删除，绝不在事务内直连云存储。引用来源包括任务、素材、画布、日志、作品历史、`creative_workflows.data` 与 `user_configs.image_history`；任一路查询或解密失败则该轮不删并保留候选，部分失败可重试。任务仍被引用或资源仍被任一来源引用时返回 `retained` 不删除。
-- `billing-reconcile` 继续按游标收敛“任务已终态但账单仍 `reserved/running`”（见 [ADR 0007](0007-task-delivery-billing-reconciliation.md)）；上述三个 worker 互不替代，均通过条件更新/租约避免重复处理。
+- `billing-reconcile` 继续按游标收敛“任务已终态但账单仍 `reserved/running`”，同时兜底收敛 Agent 同步流式模型步滞留超时订单（`task_id=""` 且 `scene="agent_direct_text"` 且 `status IN ('reserved','running')` 转 `uncertain`，见 [ADR 0007](0007-task-delivery-billing-reconciliation.md)）；上述三个 worker 互不替代，均通过条件更新/租约避免重复处理。
 
 ### 6. 终态、字段 patch 与事务边界
-- 计费预占、任务记录与计划预建、账单 `taskId` 关联在同一事务；外部网络提交、结果回写等在事务外或短事务内完成。删除 workflows 侧 `WorkflowTaskRecord -> toModel -> SaveTask` 与重复退款/终态分支；`UpdateWorkflowTaskFields(tx/id/owner, expectedStatus, patch)` 仅按允许字段 patch 更新指定列并带预期状态 CAS，未投影字段不被覆盖。
+- 计费预占、任务记录与计划预建、账单 `taskId` 关联在同一事务；外部网络提交、结果回写等在事务外或短事务内完成。删除 workflows 侧 `WorkflowTaskRecord -> toModel -> SaveTask` 与重复退款/终态分支；`UpdateWorkflowTaskFields(tx/id/owner, expectedStatus, patch)` 仅按允许字段 patch 更新指定列并带预期状态 CAS，未投影字段不被覆盖；所有工作流终态事务遵循统一全局锁序，在锁/更新 `tasks` 行前先调用 `LockTaskSettlementAccountInTx` 预锁算力账户。
 - 任务终态与账单终态统一复用 `billing.FinalizeTaskOutcomeInTx`（见 ADR 0007）；关停只中止执行不写用户取消。
 
 ## 结果

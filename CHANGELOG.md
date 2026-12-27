@@ -2,37 +2,13 @@
 
 ## Unreleased
 
-+ [调整] 全栈模块化单体硬切：后端 13 个业务模块与前端 13 个 feature 边界落地，明确数据表单写者/只读投影、bootstrap 装配边界与 worker 生命周期托管；旧技术层与旧入口退出构建
-+ [修复] 渠道模型测试的视频探针提交异步任务后按协议轮询到终态，不再把上游已受理的 `PENDING` 视频任务误报为 502 失败；补充轮询成功/失败单测
-+ [功能] 任务操作键幂等与可见历史隐藏、工作流 AI 草稿 24 小时取回、任务交付/账单待核对及显式补扣免除、隐藏任务/到期草稿资源回收与任务/账单/清理可观测性指标
-+ [调整] 生成任务幂等与生命周期：任务级 `idempotencyKey`/`requestHash` 防重（关闭计费仍生效）、`execution_kind` 单一执行者、真实上游请求号同事务绑定、工作流后台结果收敛与正文清理 worker、删除任务改为从历史隐藏（不取消、不退款、保留运行与计费）
-+ [新增] AI 创建工作流草稿纳入受管内部任务并支持成功后 24 小时内按账号取回（读取不续期、过期不可读）；任务与草稿跟随全站计费开关，关闭时仍生成并记录用量/日志但不预占不扣费
-+ [调整] 账单人工核对：移除旧通用单条/批量核对入口，新增 `reconcile` 与 `batch-review`（`reviewVersion`/`allowedActions`、活动单只核查不改账、批量 1–100 条逐项结果、显式 `charge`/`waive`、晚到成功不自动补扣）；支付渠道流水号增加非空部分唯一约束
-+ [调整] 前端运行时改为 `app` 显式构造并安装具名强类型端口（移除字符串注册表），生成操作键按账号持久化复用，切号本地保存失败可见并可导出/重试，历史移除与取消运行分离并防止迟到同步复活
-+ [调整] 生成/上传视频与音频入库时用 ffprobe 写入宽高与时长；探测不可用则保持未知，不伪造尺寸
-+ [调整] 管理端渠道模型硬切影册：POST/PATCH/DELETE/batch-delete/真上游试跑；标签仅 text+color；移除 PUT 保存与占位 channel-test
-+ [新增] 渠道设置支持参考素材 mediaTransport（写入 settings）与退役上游 SKU；模型合同 inherit 展示渠道默认
-+ [新增] 模型管理新建/删除/试跑；文本能力输入素材 Tab（识图/识视频 MB 上限）
-+ [调整] 前端从 Next.js 切到 Vite + React Router SPA；开发用 Vite proxy `/api`，生产由 Go 同进程托管 `web/dist`
-+ [优化] 前端方案 1：默认 Turbopack；ProConfigProvider 仅挂管理端；根布局懒加载通知守卫；画布详情 CSR 分包；扩大 optimizePackageImports
-+ [修复] Turbopack 在 exFAT 上因 `._*` 崩溃：仅将 turbopack 持久化缓存链到本机 APFS，并禁用 COPYFILE AppleDouble
-+ [调整] 生成结果硬切影策单轨：`resultJson.media[]` 为媒体真相，outputs 仅指针；生成素材由前端 `addGenerationAsset` 主写，后端只在媒体恢复路径补登
-+ [调整] 个人库表改名 `assets`/`asset_folders`，公开库让名 `official_assets`
-+ [调整] 我的素材对齐影策目录合同：分页/文件夹/回收站、生成自动入库、刷新后保留账号目录
-+ [调整] 账号 hydrate 只走一次 user-data snapshot（画布+素材）；去掉 persist / 会话双拉
-+ [修复] 我的素材封面不再误显示「暂无封面」；画布节点右上角常驻规格角标
-+ [调整] 素材详情补齐清晰度、画幅、尺寸、格式等基础规格
-+ [调整] AI 创作与画布详情须登录；未登录画布停在卡片列表
-+ [调整] 去掉全局自定义/云端渠道开关；云端登录可用，本地直连改为用户级权限
-+ [调整] 取消游客浏览器直连上游；本地渠道经后端代理
-+ [调整] 默认数据库改为 PostgreSQL；Docker Compose 附带 Postgres 服务
-+ [调整] 用户头像改为打开账户中心左右栏弹窗，收敛设置偏好、主题与版本说明
-+ [调整] 云端默认模型与生成开关收口管理后台；纯云端用户不展示「AI 与偏好」，工作台仍可选模
-+ [调整] 云端画布默认生图张数与节点再生成行为改由管理端公开配置
-+ [调整] 有本地直连时云端与本地模型同池选用，按选中渠道分流，去掉全局模式互斥
-+ [调整] 移除用户自配 S3/WebDAV；在线占用按系统云存储索引汇总
-+ [新增] 管理端用户存储页可查看对象路径与两种删除；账户中心展示已用容量
-+ [修复] 统一前端会话引导门禁，避免冷启动鉴权竞态触发未登录错误
++ [调整] 画布与 Agent 根治方案全量落地：本地优先同步冲突重放/远删核实与恢复副本、素材身份与媒体版本生命周期（强制父画布/节点/父版本均存在，彻底移除 `pending_reason`/`canvas_version_pending`；软删除 7 天保留回收）、`POST /api/v1/assets/by-resource-keys` 批量资源键回查、画布编辑历史/交付保护与依赖重算、账号生命周期与存储清理、支付对账明细补齐 `providerTradeNo`/`amountFen`/`currency` 与后台合同收口
++ [调整] 计费与授权：逻辑模型 `unified`/`channel` 双定价与独立供应商成本快照（参考视频按总秒数对齐计费口径）、统一 `billingrules` 数量/成本/结算口径、三档会话权限（`max_credits_microcredits`/`max_generation_tasks`/`max_video_seconds` 3 预算列）与逐笔授权、受控子任务与全链路同步无感自动切线（含本机+Redis 分布式熔断，已废除旧 C 端 15m 暂停确认态与 3 张图像拆层执行计划表）、可信轮次预算与金额语义/消费上限、媒体恢复 `refundedBilling="charge"` 同事务补扣与已退款按计费模式精确恢复
++ [调整] 画布 Agent：Go+Pi 持久化 Run 与跨轮上下文、同步流式 LLM Gateway（`ExecuteDirectTextStep`，脱离异步 `tasks`/`task_text_delta` 轮询，`billing-reconcile` 超时收敛滞留直连单为 `uncertain`）、热路径纯内存/Redis PubSub 直推 `event: agent_delta` + PG 检查点落库（`message_start`/`message_end`）、双 Runner 统一 5s 进程组关停与 `POST /v1/runs/:id/cancel` 优雅保末行、`agent-runtime/pi` 模块化拆分与 `typebox` 校验、进程级单一固定共享端口 Bridge 与不可变 `RunLeaseFence`、等待调用/审批/检查点续接、会话重命名与禁止复用已删除 `conversation_id`（永久墓碑索引 `ux_agent_conversation_deletions_scope`）、仅原生工具调用与逐调用参数纠偏（连续 3 批有界纠偏，无正文/JSON 回退）、Pi 跨进程恢复、内置 H3 与 `commerce-*` 技能同步适配真实 33 工具
++ [调整] 视频与生成输入：独立视频分析会话接口、真实 FFmpeg 解码与容器运行时、助手长视频分批分析与有限复查、画布与视频工作台统一有效输入与请求快照
++ [调整] 全栈模块化单体与数据库/部署升级：专一 PostgreSQL + 极薄 `Dialect` 方言接口与 Goose 原生 `migrations/postgres/00001_init.sql`（89 业务表 + 1 张 `schema_meta` / 331 索引，含 8 个部分索引 / 6 个部分唯一索引，新增 `idx_users_phone_unique`、`idx_api_call_logs_health_7d`、`resource_references` 与 `canvas_projects` 标量列，移除 SQLite、`task_logs`/`tools`/`tool_favorites`、3 张拆层计划表及冗余索引；SHA-256 指纹只读预检 + 真实 PG 物理校验）；PG 连接池与超时保护 + 统一 `redis_rate` 分布式限流 + 全协程 `RecoverGoroutine` 与 `mfncanvas_goroutine_panics_total`（46 个业务指标）；后端 14 模块严分 `model/`/`dto/`、全仓非测试 Go `< 750` 行、`pluginruntime.Center` 两阶段原子切换移出 PG 事务、优雅关停 14s HTTP / 9s Agent / 12s Worker 独立分段预算；前后端零基线门禁（`TestNoUnmanagedGoroutines`/`TestRepositoryRequiresContext`/`TestNoDirectGormQueriesInApplication`/`TestNoDiscardedTxParam`/双向 `TestCrossEndStrictContracts`/全仓 `deadcode` 零死代码；前端静态+动态环、零死文件、硬禁 `workbench → canvas`）；管理端 5 对称 `GET/POST` 设置子域硬切（删整包 `GET /api/admin/settings`）+ 单条渠道 CRUD 与 409 占用保护、匿名 `GET /api/settings` 固定 `modelChannel.channels: []` 零内部渠道泄露、短信厂商密钥加密落库、支付会员组删除源头行锁禁删 + `paid_anomaly` 兜底终态、存储模式硬切 `server_s3`、全仓 `@ant-design/icons` 迁至 `lucide-react`、清除 `"use client";` 与管理端单行路由壳、`routes.golden` 收敛至 339 条路由；主镜像不含 Node、运行阶段内置 FFmpeg，生产使用独立 `agent-runner`（容器端口统一 3000，本地后端 8080）
++ [调整] 管理端、工作台与画布体验：前台模型入口随功能开关显示、工作台与文本节点编辑升级、生成/上传媒体规格探测、任务幂等与历史隐藏、AI 工作流草稿 24 小时取回、账单单条核查与批量审核/显式补扣免除、支付异常人工处理与支付渠道流水号部分唯一约束
++ [修复] Comfy Bridge 显式 4 态（`rejected`/`upstream_failed`/`result_persistence_failed`/`unknown`）防静默退款、RunningHub 提交后失败转 `uncertain`、任务派发 `sending/unknown` 回执核对与旧代次隔离、跨模块联合写入锁顺序与事务内复用 `tx` 防 PG 连接池自死锁、任务交付与计费一致性、人工核对消费上限、工作流后台收敛、支付/会员/兑换/对账并发与会员读取 fail-closed、Agent 权限/预算/等待时序、画布租约/限流/幂等/素材与跨账号隔离、本地持久化失败提示等稳定性问题
 
 ## v0.8.5 - 2026-12-02
 
