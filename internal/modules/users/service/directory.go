@@ -1,10 +1,12 @@
 package service
 
 import (
-	usersdto "mfncanvas/internal/modules/users/dto"
+	usersmodel "mfncanvas/internal/modules/users/model"
 
 	"gorm.io/gorm"
 )
 
-// Directory 仅暴露用户标识和显示名，供分页前按用户名筛选。
-func Directory(db *gorm.DB) *gorm.DB { return db.Model(&usersdto.User{}).Select("id", "username") }
+// Directory 仅暴露用户标识、用户名和展示昵称，供分页前按用户筛选。
+func Directory(db *gorm.DB) *gorm.DB {
+	return db.Model(&usersmodel.User{}).Select("id", "username", "display_name")
+}

@@ -49,24 +49,6 @@ func ChannelModelCatalogKey(value string) string {
 	return strings.ToLower(strings.TrimPrefix(strings.TrimSpace(value), "models/"))
 }
 
-func RetiredChannelModelKeys(raw string) map[string]bool {
-	result := map[string]bool{}
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return result
-	}
-	var values []string
-	if err := json.Unmarshal([]byte(raw), &values); err != nil {
-		return result
-	}
-	for _, value := range values {
-		if key := ChannelModelCatalogKey(value); key != "" {
-			result[key] = true
-		}
-	}
-	return result
-}
-
 func UniqueNonEmptySorted(values []string) []string {
 	seen := map[string]bool{}
 	out := make([]string, 0, len(values))

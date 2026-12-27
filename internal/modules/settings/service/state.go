@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	settingsdto "mfncanvas/internal/modules/settings/dto"
+	settingsmodel "mfncanvas/internal/modules/settings/model"
 	settingsrepository "mfncanvas/internal/modules/settings/repository"
 
 	"gorm.io/gorm"
@@ -30,12 +31,15 @@ type Policy struct {
 }
 
 func ReadPolicy(db *gorm.DB, key string) (Policy, bool, error) {
-	var row Policy
-	err := db.Model(&settingsdto.Setting{}).Select("value", "updated_at").Where("key = ?", key).Take(&row).Error
+	var item settingsmodel.Setting
+	err := db.Select("value", "updated_at").Where("key = ?", key).Take(&item).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return row, false, nil
+		return Policy{}, false, nil
 	}
-	return row, err == nil, err
+	if err != nil {
+		return Policy{}, false, err
+	}
+	return Policy{Value: append(json.RawMessage(nil), item.Value...), UpdatedAt: item.UpdatedAt}, true, nil
 }
 func WritePolicy(db *gorm.DB, key string, value json.RawMessage, now string) error {
 	return settingsrepository.NewStore(db).SaveSettingByKey(key, value, now)

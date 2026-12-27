@@ -1,7 +1,6 @@
 package service
 
 import (
-	"encoding/json"
 	channelsdto "mfncanvas/internal/modules/channels/dto"
 	"testing"
 )
@@ -38,16 +37,5 @@ func TestChannelModelCatalogKeyNormalizes(t *testing.T) {
 	}
 	if got := ChannelModelCatalogKey("Models/Foo"); got != "models/foo" {
 		t.Fatalf("only exact models/ prefix is stripped, got %q", got)
-	}
-}
-
-func TestRetiredChannelModelKeys(t *testing.T) {
-	raw, _ := json.Marshal([]string{"models/Alpha", "beta", ""})
-	keys := RetiredChannelModelKeys(string(raw))
-	if !keys["alpha"] || !keys["beta"] || keys[""] {
-		t.Fatalf("unexpected keys: %#v", keys)
-	}
-	if len(RetiredChannelModelKeys("not-json")) != 0 {
-		t.Fatal("invalid json should yield empty set")
 	}
 }

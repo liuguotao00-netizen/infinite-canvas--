@@ -91,8 +91,8 @@ func ValidateImageCapabilityConfig(value *ImageCapabilityConfig) error {
 	}
 	seenPresets := map[string]bool{}
 	for _, preset := range value.Size.Presets {
-		if value.Parameters == nil && preset.Tier != "1k" && preset.Tier != "2k" && preset.Tier != "4k" {
-			return fmt.Errorf("图片分辨率档位仅支持 1K、2K、4K")
+		if value.Parameters == nil && preset.Tier != "1k" && preset.Tier != "1.5k" && preset.Tier != "2k" && preset.Tier != "4k" {
+			return fmt.Errorf("图片分辨率档位仅支持 1K、1.5K、2K、4K")
 		}
 		if value.Parameters != nil && value.Resolution.Supported && !containsCapabilityString(value.Resolution.Values, preset.Tier) {
 			return fmt.Errorf("像素映射使用了未启用的分辨率")
@@ -219,35 +219,48 @@ func ValidateVideoCapabilityConfig(value *VideoCapabilityConfig) error {
 	if len(value.Operations) == 0 || strings.TrimSpace(value.DefaultOperation) == "" || !containsCapabilityString(value.Operations, value.DefaultOperation) {
 		return fmt.Errorf("请至少配置一个生成模式，并选择默认模式")
 	}
-	if err := validateVideoProcessingConfig(value.Processing); err != nil {
+	if err := validateVideoProcessingConfig(value.Processing, value.Operations); err != nil {
 		return err
 	}
 	return nil
 }
 
-func validateVideoProcessingConfig(value *VideoProcessingConfig) error {
+func validateVideoProcessingConfig(value *VideoProcessingConfig, operations []string) error {
 	if value == nil {
 		return nil
 	}
+	isDepth := containsCapabilityString(operations, "depth") && !containsCapabilityString(operations, "enhance")
 	switch strings.TrimSpace(value.FPSPolicy) {
 	case VideoProcessingFPSKeepSource:
 		value.FPSOptions = nil
 	case VideoProcessingFPSUserSelect:
-		if len(value.FPSOptions) == 0 {
-			return fmt.Errorf("用户可选帧率时必须配置 fpsOptions")
+		if isDepth {
+			return fmt.Errorf("深度估计视频处理仅支持保持原帧率（keep_source）")
 		}
+		if len(value.FPSOptions) == 0 || len(value.FPSOptions) > 16 {
+			return fmt.Errorf("用户可选帧率时必须配置 1-16 个 fpsOptions")
+		}
+		seen := make(map[int]struct{}, len(value.FPSOptions))
 		for _, fps := range value.FPSOptions {
-			if fps < 1 || fps > 120 {
-				return fmt.Errorf("输出帧率仅支持 1-120")
+			if fps < 15 || fps > 120 {
+				return fmt.Errorf("视频增强输出帧率仅支持 15-120")
 			}
+			if _, dup := seen[fps]; dup {
+				return fmt.Errorf("视频处理输出帧率选项不能重复")
+			}
+			seen[fps] = struct{}{}
 		}
 	case "":
 		return fmt.Errorf("请配置视频处理帧率策略")
 	default:
 		return fmt.Errorf("视频处理帧率策略仅支持 keep_source 或 user_select")
 	}
-	if value.MaxSourceSeconds < 0 || value.MaxSourceSeconds > 3600 {
-		return fmt.Errorf("源视频时长上限必须在 0-3600 秒之间")
+	maxLimit := 180
+	if isDepth {
+		maxLimit = 600
+	}
+	if value.MaxSourceSeconds < 0 || value.MaxSourceSeconds > maxLimit {
+		return fmt.Errorf("源视频时长上限必须在 0-%d 秒之间", maxLimit)
 	}
 	return nil
 }

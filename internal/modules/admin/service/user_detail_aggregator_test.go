@@ -1,54 +1,58 @@
 package service
 
 import (
-	generationdto "mfncanvas/internal/modules/generation/dto"
+	"context"
 	"testing"
 	"time"
 
-	usersdto "mfncanvas/internal/modules/users/dto"
+	billingdto "mfncanvas/internal/modules/billing/dto"
+	generationdto "mfncanvas/internal/modules/generation/dto"
+	storageMod "mfncanvas/internal/modules/storage"
+	storagesvc "mfncanvas/internal/modules/storage/service"
 	audit "mfncanvas/internal/platform/audit"
 	kernel "mfncanvas/internal/platform/kernel"
+	"mfncanvas/internal/shared/userprincipal"
 )
 
 type fakeDetailUsers struct {
-	user  AdminUserRecord
-	group AdminUserGroup
+	user  AdminUserView
+	group userprincipal.PublicUserGroup
 }
 
-func (f fakeDetailUsers) GetUser(userID string) (AdminUserRecord, bool, error) {
+func (f fakeDetailUsers) GetUser(userID string) (AdminUserView, bool, error) {
 	return f.user, f.user.ID != "", nil
 }
-func (f fakeDetailUsers) PublicUserGroup(userID string) (AdminUserGroup, error) {
+func (f fakeDetailUsers) PublicUserGroup(userID string) (userprincipal.PublicUserGroup, error) {
 	return f.group, nil
 }
 
 type fakeDetailBilling struct {
-	account    AdminUserCreditAccount
-	ledger     []AdminLedgerEntry
+	account    billingdto.CreditAccountPublic
+	ledger     []billingdto.CreditLedgerEntry
 	ledgerQ    kernel.Query
 	ledgerCnt  int64
 	countCalls int
 }
 
-func (f *fakeDetailBilling) CreditAccountPublic(userID string) (AdminUserCreditAccount, error) {
+func (f *fakeDetailBilling) CreditAccountPublic(userID string) (billingdto.CreditAccountPublic, error) {
 	return f.account, nil
 }
 func (f *fakeDetailBilling) CountLedgerByUser(userID string) (int64, error) {
 	f.countCalls++
 	return 7, nil
 }
-func (f *fakeDetailBilling) ListUserLedger(userID string, query kernel.Query) ([]AdminLedgerEntry, int64, error) {
+func (f *fakeDetailBilling) ListUserLedger(userID string, query kernel.Query) ([]billingdto.CreditLedgerEntry, int64, error) {
 	f.ledgerQ = query
 	return f.ledger, f.ledgerCnt, nil
 }
 
 type fakeDetailStorage struct{}
 
-func (fakeDetailStorage) AccountUsage(userID string, now time.Time) (*AdminUserStorageUsage, error) {
-	return &AdminUserStorageUsage{UsedBytes: 100, TotalBytes: 1000}, nil
+func (fakeDetailStorage) AccountUsage(userID string, now time.Time) (*storageMod.AccountFileStorageUsage, error) {
+	return &storageMod.AccountFileStorageUsage{UsedBytes: 100, TotalBytes: 1000}, nil
 }
-func (fakeDetailStorage) StorageMetrics(userID string, usage *AdminUserStorageUsage, now time.Time) (AdminUserStorageMetrics, error) {
-	return AdminUserStorageMetrics{File: AdminStorageMetricsFile{Label: "资源与附件", Used: 100, Limit: 1000}}, nil
+func (fakeDetailStorage) StorageMetrics(userID string, usage *storageMod.AccountFileStorageUsage, now time.Time) (storagesvc.UserStorageMetrics, error) {
+	return storagesvc.UserStorageMetrics{File: storagesvc.UserStorageMetricsFile{Label: "资源与附件", Used: 100, Limit: 1000}}, nil
 }
 
 type fakeDetailGeneration struct {
@@ -83,26 +87,26 @@ func (f *fakeDetailAudit) ListAdminAuditEventsByTarget(targetType, targetID stri
 }
 
 func TestUserDetailAggregatorComposesAndChecksAdmin(t *testing.T) {
-	billing := &fakeDetailBilling{account: AdminUserCreditAccount{AvailableMicrocredits: 9}, ledger: []AdminLedgerEntry{{ID: "l1"}}, ledgerCnt: 1}
+	billing := &fakeDetailBilling{account: billingdto.CreditAccountPublic{AvailableMicrocredits: 9}, ledger: []billingdto.CreditLedgerEntry{{ID: "l1"}}, ledgerCnt: 1}
 	auditPort := &fakeDetailAudit{}
 	gen := &fakeDetailGeneration{}
 	agg := NewUserDetailAggregator(UserDetailAggregatorDeps{
 		Users: fakeDetailUsers{
-			user:  AdminUserRecord{ID: "u1", Username: "alice", Password: "should-clear", Role: "user"},
-			group: AdminUserGroup{Code: "vip", Name: "VIP", RatioBasisPoints: 20000},
+			user:  AdminUserView{ID: "u1", Username: "alice", Role: "user"},
+			group: userprincipal.PublicUserGroup{Code: "vip", Name: "VIP", RatioBasisPoints: 20000},
 		},
 		Billing: billing, Storage: fakeDetailStorage{}, Generation: gen, Logs: fakeDetailLogs{},
 		Payment: fakeDetailPayment{}, Audit: auditPort,
 		Now: func() time.Time { return time.Date(2026, 12, 19, 0, 0, 0, 0, time.UTC) },
 	})
-	if _, err := agg.AdminUserDetail(usersdto.Actor{ID: "u1", Role: "user"}, "u1"); err == nil {
+	if _, err := agg.AdminUserDetail(context.Background(), userprincipal.Actor{ID: "u1", Role: "user"}, "u1"); err == nil {
 		t.Fatal("non-admin must be forbidden")
 	}
-	view, err := agg.AdminUserDetail(usersdto.Actor{ID: "admin", Role: "admin"}, "u1")
+	view, err := agg.AdminUserDetail(context.Background(), userprincipal.Actor{ID: "admin", Role: "admin"}, "u1")
 	if err != nil {
 		t.Fatalf("detail: %v", err)
 	}
-	if view.User.Password != "" || view.User.Username != "alice" {
+	if view.User.Username != "alice" {
 		t.Fatalf("user = %#v", view.User)
 	}
 	if view.CreditAccount.AvailableMicrocredits != 9 || view.UserGroup.Code != "vip" {
@@ -115,7 +119,7 @@ func TestUserDetailAggregatorComposesAndChecksAdmin(t *testing.T) {
 		t.Fatalf("counts = %#v", view.Counts)
 	}
 	// 流水自动补 user/account 过滤
-	list, err := agg.AdminUserLedger(usersdto.Actor{ID: "admin", Role: "admin"}, "u1", kernel.Query{Page: 2, PageSize: 10})
+	list, err := agg.AdminUserLedger(userprincipal.Actor{ID: "admin", Role: "admin"}, "u1", kernel.Query{Page: 2, PageSize: 10})
 	if err != nil || list.Total != 1 || len(list.Items) != 1 {
 		t.Fatalf("ledger = %#v err=%v", list, err)
 	}
@@ -123,14 +127,14 @@ func TestUserDetailAggregatorComposesAndChecksAdmin(t *testing.T) {
 		t.Fatalf("ledger query = %#v", billing.ledgerQ)
 	}
 	// 任务按 image/video 分组查询
-	tasks, err := agg.AdminUserTasks(usersdto.Actor{ID: "admin", Role: "admin"}, "u1")
+	tasks, err := agg.AdminUserTasks(userprincipal.Actor{ID: "admin", Role: "admin"}, "u1")
 	if err != nil || len(tasks.ImageTasks) != 1 || len(tasks.VideoTasks) != 1 {
 		t.Fatalf("tasks = %#v err=%v", tasks, err)
 	}
 	if len(gen.taskTypes) != 2 || gen.taskTypes[0][0] != "canvas_image" || gen.taskTypes[1][1] != "canvas_video" {
 		t.Fatalf("task type queries = %#v", gen.taskTypes)
 	}
-	events, err := agg.AdminUserAuditEvents(usersdto.Actor{ID: "admin", Role: "admin"}, "u1", kernel.Query{Keyword: "ban", Page: 1, PageSize: 20})
+	events, err := agg.AdminUserAuditEvents(userprincipal.Actor{ID: "admin", Role: "admin"}, "u1", kernel.Query{Keyword: "ban", Page: 1, PageSize: 20})
 	if err != nil || events.Total != 1 {
 		t.Fatalf("audit events = %#v err=%v", events, err)
 	}
@@ -141,7 +145,7 @@ func TestUserDetailAggregatorComposesAndChecksAdmin(t *testing.T) {
 
 func TestUserDetailAggregatorMissingUser(t *testing.T) {
 	agg := NewUserDetailAggregator(UserDetailAggregatorDeps{Users: fakeDetailUsers{}})
-	if _, err := agg.AdminUserDetail(usersdto.Actor{ID: "admin", Role: "admin"}, "missing"); err == nil {
+	if _, err := agg.AdminUserDetail(context.Background(), userprincipal.Actor{ID: "admin", Role: "admin"}, "missing"); err == nil {
 		t.Fatal("missing user should error")
 	}
 }

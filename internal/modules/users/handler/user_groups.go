@@ -13,7 +13,7 @@ func (endpoints Endpoints) AdminUserGroups(w http.ResponseWriter, r *http.Reques
 		httpx.FailWithStatus(w, http.StatusUnauthorized, "未登录")
 		return
 	}
-	result, err := endpoints.UserGroupsUseCases.ListUserGroups(actor)
+	result, err := endpoints.UserGroupsUseCases.ListUserGroups(actor.Actor())
 	if err != nil {
 		httpx.FailError(w, err)
 		return
@@ -32,7 +32,7 @@ func (endpoints Endpoints) AdminCreateUserGroup(w http.ResponseWriter, r *http.R
 	if err := httpx.DecodeJSON(w, r, &req); err != nil {
 		return
 	}
-	view, err := endpoints.UserGroupsUseCases.CreateUserGroup(actor, req)
+	view, err := endpoints.UserGroupsUseCases.CreateUserGroup(actor.Actor(), req)
 	if err != nil {
 		httpx.FailError(w, err)
 		return
@@ -51,7 +51,7 @@ func (endpoints Endpoints) AdminUpdateUserGroup(w http.ResponseWriter, r *http.R
 	if err := httpx.DecodeJSON(w, r, &req); err != nil {
 		return
 	}
-	view, err := endpoints.UserGroupsUseCases.UpdateUserGroup(actor, id, req)
+	view, err := endpoints.UserGroupsUseCases.UpdateUserGroup(actor.Actor(), id, req)
 	if err != nil {
 		httpx.FailError(w, err)
 		return
@@ -66,7 +66,7 @@ func (endpoints Endpoints) AdminDeleteUserGroup(w http.ResponseWriter, r *http.R
 		httpx.FailWithStatus(w, http.StatusUnauthorized, "未登录")
 		return
 	}
-	if err := endpoints.UserGroupsUseCases.DeleteUserGroup(actor, id); err != nil {
+	if err := endpoints.UserGroupsUseCases.DeleteUserGroup(actor.Actor(), id); err != nil {
 		httpx.FailError(w, err)
 		return
 	}

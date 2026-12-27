@@ -9,7 +9,7 @@ package service
 import (
 	"encoding/json"
 	"fmt"
-	settingssvc "mfncanvas/internal/modules/settings/service"
+	"mfncanvas/internal/platform/kernel"
 	"strconv"
 	"strings"
 
@@ -159,7 +159,7 @@ type CapabilityMatch struct {
 func DecodeCapabilitySpec(raw string) (CapabilitySpec, error) {
 	var spec CapabilitySpec
 	if err := json.Unmarshal([]byte(raw), &spec); err != nil {
-		return spec, settingssvc.BadRequest("能力配置不是有效 JSON")
+		return spec, kernel.BadRequest("能力配置不是有效 JSON")
 	}
 	normalized, err := NormalizeCapabilitySpec(spec)
 	if err != nil {
@@ -171,10 +171,10 @@ func DecodeCapabilitySpec(raw string) (CapabilitySpec, error) {
 func NormalizeCapabilitySpec(spec CapabilitySpec) (CapabilitySpec, error) {
 	spec.Capability = NormalizeCapability(spec.Capability)
 	if spec.Version != 1 {
-		return spec, settingssvc.BadRequest("能力配置 version 必须为 1")
+		return spec, kernel.BadRequest("能力配置 version 必须为 1")
 	}
 	if spec.Capability == "" {
-		return spec, settingssvc.BadRequest("能力配置必须声明 capability")
+		return spec, kernel.BadRequest("能力配置必须声明 capability")
 	}
 	operations := make([]string, 0, len(spec.Operations))
 	seenOperations := make(map[string]bool, len(spec.Operations))
@@ -190,10 +190,10 @@ func NormalizeCapabilitySpec(spec CapabilitySpec) (CapabilitySpec, error) {
 	for rawName, constraint := range spec.Inputs {
 		name := NormalizeCapabilityValue(rawName)
 		if name == "" || constraint.Min < 0 || constraint.Max < constraint.Min {
-			return spec, settingssvc.BadRequest("输入能力范围无效")
+			return spec, kernel.BadRequest("输入能力范围无效")
 		}
 		if _, exists := normalizedInputs[name]; exists {
-			return spec, settingssvc.BadRequest("输入能力存在重复名称：" + name)
+			return spec, kernel.BadRequest("输入能力存在重复名称：" + name)
 		}
 		normalizedInputs[name] = constraint
 	}
@@ -202,34 +202,34 @@ func NormalizeCapabilitySpec(spec CapabilitySpec) (CapabilitySpec, error) {
 	for rawName, constraint := range spec.Options {
 		name := CanonicalModelOptionName(spec.Capability, rawName)
 		if strings.TrimSpace(name) == "" {
-			return spec, settingssvc.BadRequest("能力参数名称不能为空")
+			return spec, kernel.BadRequest("能力参数名称不能为空")
 		}
 		if _, exists := normalizedOptions[name]; exists {
-			return spec, settingssvc.BadRequest("能力参数存在重复别名：" + name)
+			return spec, kernel.BadRequest("能力参数存在重复别名：" + name)
 		}
 		hasValues := len(constraint.Values) > 0
 		hasRange := constraint.Min != nil || constraint.Max != nil || constraint.Step != nil
 		if !hasValues && !hasRange {
-			return spec, settingssvc.BadRequest("能力参数必须声明 values 或数值范围")
+			return spec, kernel.BadRequest("能力参数必须声明 values 或数值范围")
 		}
 		if hasValues && hasRange {
-			return spec, settingssvc.BadRequest("能力参数不能同时声明 values 和数值范围")
+			return spec, kernel.BadRequest("能力参数不能同时声明 values 和数值范围")
 		}
 		if hasRange && (constraint.Min == nil || constraint.Max == nil) {
-			return spec, settingssvc.BadRequest("数值范围必须同时声明 min 和 max")
+			return spec, kernel.BadRequest("数值范围必须同时声明 min 和 max")
 		}
 		if constraint.Min != nil && constraint.Max != nil && *constraint.Max < *constraint.Min {
-			return spec, settingssvc.BadRequest("能力参数数值范围无效")
+			return spec, kernel.BadRequest("能力参数数值范围无效")
 		}
 		if constraint.Step != nil && *constraint.Step <= 0 {
-			return spec, settingssvc.BadRequest("能力参数 step 必须大于 0")
+			return spec, kernel.BadRequest("能力参数 step 必须大于 0")
 		}
 		normalizedOptions[name] = constraint
 	}
 	spec.Options = normalizedOptions
 	if spec.Capability == "image" && spec.ImageParameters != nil {
 		if err := protocol.ValidateImageParameters(spec.ImageParameters); err != nil {
-			return spec, settingssvc.BadRequest(err.Error())
+			return spec, kernel.BadRequest(err.Error())
 		}
 	}
 	return spec, nil

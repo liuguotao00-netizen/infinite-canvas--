@@ -26,7 +26,7 @@ func (endpoints Endpoints) AdminSetPluginAvailability(w http.ResponseWriter, r *
 	if err := httpx.DecodeJSON(w, r, &body); err != nil {
 		return
 	}
-	state, err := endpoints.PluginsUseCases.AdminSetPluginPlatformAvailability(user, pluginID, body.Available)
+	state, err := endpoints.PluginsUseCases.AdminSetPluginPlatformAvailability(user.Actor(), pluginID, body.Available)
 	if err != nil {
 		httpx.FailError(w, err)
 		return

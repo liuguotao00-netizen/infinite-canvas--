@@ -1,14 +1,31 @@
 package application
 
 import (
-	userssvc "mfncanvas/internal/modules/users/service"
-
-	usersdto "mfncanvas/internal/modules/users/dto"
 	"regexp"
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	userssvc "mfncanvas/internal/modules/users/service"
 )
+
+// forbiddenDefaultSkillTokens 列出严禁出现在内置默认技能包中的外仓残留、不可执行脚本与不存在技能名。
+var forbiddenDefaultSkillTokens = []string{
+	"python",
+	"scripts/",
+	"claude",
+	"github.com",
+	"xianyu110",
+	"ecommerce-video-skills",
+	"ecommerce-image-skills",
+	"cover-title-ab",
+	"hook-3s-script",
+	"image-to-video-shots",
+	"selling-point-storyboard",
+	"make_cards.py",
+	"live_clip.py",
+	"ecom-prompt-sop",
+}
 
 func TestDefaultAgentSkillPackagesAreValid(t *testing.T) {
 	packages, err := readDefaultAgentSkillPackages()
@@ -20,7 +37,6 @@ func TestDefaultAgentSkillPackagesAreValid(t *testing.T) {
 	}
 	roots := map[string]bool{}
 	referencedPathPattern := regexp.MustCompile(`(?:references|scripts)/[A-Za-z0-9_.-]+`)
-	pythonPackages := map[string]bool{}
 	for _, pkg := range packages {
 		root := strings.Trim(pkg.Root, "/")
 		roots[root] = true
@@ -33,22 +49,18 @@ func TestDefaultAgentSkillPackagesAreValid(t *testing.T) {
 		filePaths := map[string]bool{}
 		for _, file := range pkg.Files {
 			filePaths[file.Path] = true
-			if strings.HasPrefix(file.Path, "scripts/") && strings.HasSuffix(strings.ToLower(file.Path), ".py") {
-				pythonPackages[pkg.Root] = true
-			}
 			if utf8.RuneCountInString(file.Path) > userssvc.MaxAgentSkillPathLength {
 				t.Fatalf("skill %s file path too long: %s", pkg.Root, file.Path)
 			}
 			if strings.HasPrefix(file.Path, "/") || strings.Contains(file.Path, "..") {
 				t.Fatalf("skill %s file path escapes package: %s", pkg.Root, file.Path)
 			}
-			if file.Kind == usersdto.AgentSkillFileKindFile && strings.HasSuffix(strings.ToLower(file.Path), ".py") {
-				if !strings.Contains(file.Content, "def ") {
-					t.Fatalf("python script %s/%s appears invalid", pkg.Root, file.Path)
-				}
+			lowerPath := strings.ToLower(file.Path)
+			if strings.HasSuffix(lowerPath, ".py") || lowerPath == "scripts" || strings.HasPrefix(lowerPath, "scripts/") {
+				t.Fatalf("skill %s must not bundle executable python/scripts artifact: %s", pkg.Root, file.Path)
 			}
 		}
-		// SKILL.md 中引用的 references/scripts 路径必须随包内置，避免出现断链。
+		// SKILL.md 中引用的 references 路径必须随包内置，避免出现断链。
 		for _, ref := range referencedPathPattern.FindAllString(pkg.Content, -1) {
 			if !filePaths[ref] {
 				t.Fatalf("skill %s references missing file %s", pkg.Root, ref)
@@ -68,11 +80,6 @@ func TestDefaultAgentSkillPackagesAreValid(t *testing.T) {
 	} {
 		if !roots[required] {
 			t.Fatalf("missing default commerce skill %s", required)
-		}
-	}
-	for _, root := range []string{"skills/commerce-live-clips", "skills/commerce-unboxing-review"} {
-		if !pythonPackages[root] {
-			t.Fatalf("expected bundled python script in %s", root)
 		}
 	}
 	// commerce-product-image 必须保留“调用图片生成前必须取得用户明确同意”的授权约束，
@@ -108,5 +115,84 @@ func TestDefaultAgentSkillPackagesAreValid(t *testing.T) {
 		if !found {
 			t.Fatalf("commerce-product-image missing bundled file %s", path)
 		}
+	}
+}
+
+// TestAgentSkillDefaultsHaveNoForbiddenArtifacts 校验全仓内置技能不包含 .py 脚本、外仓链接与禁用词。
+func TestAgentSkillDefaultsHaveNoForbiddenArtifacts(t *testing.T) {
+	packages, err := readDefaultAgentSkillPackages()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, pkg := range packages {
+		lowerContent := strings.ToLower(pkg.Content)
+		for _, token := range forbiddenDefaultSkillTokens {
+			if strings.Contains(lowerContent, token) {
+				t.Fatalf("skill %s SKILL.md contains forbidden token %q", pkg.Root, token)
+			}
+		}
+		for _, file := range pkg.Files {
+			lowerPath := strings.ToLower(file.Path)
+			if strings.HasSuffix(lowerPath, ".py") || lowerPath == "scripts" || strings.HasPrefix(lowerPath, "scripts/") {
+				t.Fatalf("skill %s contains forbidden bundled script path %q", pkg.Root, file.Path)
+			}
+			lowerFile := strings.ToLower(file.Content)
+			for _, token := range forbiddenDefaultSkillTokens {
+				if strings.Contains(lowerFile, token) {
+					t.Fatalf("skill %s file %s contains forbidden token %q", pkg.Root, file.Path, token)
+				}
+			}
+		}
+	}
+}
+
+// TestAgentSkillH3CapabilitiesSynced 校验 h3-* 内置技能已同步 list_models / analyze_video 能力并修正重复编号。
+func TestAgentSkillH3CapabilitiesSynced(t *testing.T) {
+	packages, err := readDefaultAgentSkillPackages()
+	if err != nil {
+		t.Fatal(err)
+	}
+	byRoot := map[string]defaultAgentSkillPackage{}
+	for _, pkg := range packages {
+		byRoot[strings.Trim(pkg.Root, "/")] = pkg
+	}
+
+	gameIntro, ok := byRoot["skills/h3-game-intro-generator"]
+	if !ok {
+		t.Fatal("missing skills/h3-game-intro-generator")
+	}
+	if !strings.Contains(gameIntro.Content, "list_models") {
+		t.Fatal("h3-game-intro-generator must document list_models capability")
+	}
+	if strings.Contains(gameIntro.Content, "cannot select or switch models by itself") {
+		t.Fatal("h3-game-intro-generator still contains outdated model-selection limitation")
+	}
+
+	productAd, ok := byRoot["skills/h3-product-ad-generator.md"]
+	if !ok {
+		t.Fatal("missing skills/h3-product-ad-generator.md")
+	}
+	if !strings.Contains(productAd.Content, "list_models") || !strings.Contains(productAd.Content, "analyze_video") {
+		t.Fatal("h3-product-ad-generator.md must document list_models and analyze_video capabilities")
+	}
+	if strings.Contains(productAd.Content, "Agent 只能使用画布当前全局视频模型") {
+		t.Fatal("h3-product-ad-generator.md still contains outdated model-selection limitation")
+	}
+	if strings.Contains(productAd.Content, "4. **每一步都有可见进度**") {
+		t.Fatal("h3-product-ad-generator.md still contains duplicate numbered heading 4.")
+	}
+	if !strings.Contains(productAd.Content, "5. **每一步都有可见进度**") {
+		t.Fatal("h3-product-ad-generator.md missing fixed heading 5.")
+	}
+
+	brandPromo, ok := byRoot["skills/h3-brand-promo-video-generator.md"]
+	if !ok {
+		t.Fatal("missing skills/h3-brand-promo-video-generator.md")
+	}
+	if !strings.Contains(brandPromo.Content, "list_models") || !strings.Contains(brandPromo.Content, "analyze_video") {
+		t.Fatal("h3-brand-promo-video-generator.md must document list_models and analyze_video capabilities")
+	}
+	if strings.Contains(brandPromo.Content, "不要调用未提供的音乐生成、搜索、媒体分析") {
+		t.Fatal("h3-brand-promo-video-generator.md still claims no media analysis tool exists")
 	}
 }

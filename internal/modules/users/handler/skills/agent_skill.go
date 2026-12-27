@@ -1,6 +1,7 @@
 package skills
 
 import (
+	usersdto "mfncanvas/internal/modules/users/dto"
 	"mfncanvas/internal/platform/httpx"
 	"net/http"
 )
@@ -37,7 +38,7 @@ func (endpoints Endpoints) UserAgentSkills(w http.ResponseWriter, r *http.Reques
 
 // SaveUserAgentSkill 保存当前用户的技能（强制归属当前用户，不接受客户端伪造 owner）。
 func (endpoints Endpoints) SaveUserAgentSkill(w http.ResponseWriter, r *http.Request) {
-	var item AgentSkill
+	var item usersdto.AgentSkill
 	if err := httpx.DecodeJSON(w, r, &item); err != nil {
 		return
 	}
@@ -80,7 +81,7 @@ func (endpoints Endpoints) AdminAgentSkillFiles(w http.ResponseWriter, _ *http.R
 
 // AdminSaveAgentSkill 管理端保存系统技能。
 func (endpoints Endpoints) AdminSaveAgentSkill(w http.ResponseWriter, r *http.Request) {
-	var item AgentSkill
+	var item usersdto.AgentSkill
 	if err := httpx.DecodeJSON(w, r, &item); err != nil {
 		return
 	}

@@ -1,6 +1,7 @@
 package users
 
 import (
+	usersdto "mfncanvas/internal/modules/users/dto"
 	"mfncanvas/internal/platform/httpx"
 	"net/http"
 )
@@ -24,7 +25,7 @@ func (endpoints Endpoints) AdminAssets(w http.ResponseWriter, r *http.Request) {
 }
 
 func (endpoints Endpoints) AdminSaveAsset(w http.ResponseWriter, r *http.Request) {
-	var item OfficialAsset
+	var item usersdto.OfficialAsset
 	if err := httpx.DecodeJSON(w, r, &item); err != nil {
 		return
 	}

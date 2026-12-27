@@ -14,10 +14,10 @@ func (endpoints Endpoints) AdminChannelModelsHealth(w http.ResponseWriter, r *ht
 	}
 	user, ok := endpoints.UserFromContext(r.Context())
 	if !ok {
-		httpx.Fail(w, "未登录或权限不足")
+		httpx.FailWithStatus(w, http.StatusUnauthorized, "未登录或权限不足")
 		return
 	}
-	report, err := endpoints.AdminChannelModelsUseCases.GetAdminChannelModelHealth(user, r.URL.Query().Get("channelId"))
+	report, err := endpoints.AdminChannelModelsUseCases.GetAdminChannelModelHealth(user.Actor(), r.URL.Query().Get("channelId"))
 	if err != nil {
 		httpx.FailError(w, err)
 		return
@@ -32,10 +32,10 @@ func (endpoints Endpoints) AdminChannelProtocolSuggestion(w http.ResponseWriter,
 	}
 	user, ok := endpoints.UserFromContext(r.Context())
 	if !ok {
-		httpx.Fail(w, "未登录或权限不足")
+		httpx.FailWithStatus(w, http.StatusUnauthorized, "未登录或权限不足")
 		return
 	}
-	result, err := endpoints.AdminChannelModelsUseCases.AdminChannelProtocolSuggestion(user, strings.TrimSpace(channelID), r.URL.Query().Get("providerModelKey"), r.URL.Query().Get("capability"))
+	result, err := endpoints.AdminChannelModelsUseCases.AdminChannelProtocolSuggestion(user.Actor(), strings.TrimSpace(channelID), r.URL.Query().Get("providerModelKey"), r.URL.Query().Get("capability"))
 	if err != nil {
 		httpx.FailError(w, err)
 		return
@@ -50,10 +50,10 @@ func (endpoints Endpoints) AdminChannelModelBindableProtocols(w http.ResponseWri
 	}
 	user, ok := endpoints.UserFromContext(r.Context())
 	if !ok {
-		httpx.Fail(w, "未登录或权限不足")
+		httpx.FailWithStatus(w, http.StatusUnauthorized, "未登录或权限不足")
 		return
 	}
-	items, err := endpoints.AdminChannelModelsUseCases.AdminListChannelModelBindableProtocols(user, r.URL.Query().Get("capability"))
+	items, err := endpoints.AdminChannelModelsUseCases.AdminListChannelModelBindableProtocols(user.Actor(), r.URL.Query().Get("capability"))
 	if err != nil {
 		httpx.FailError(w, err)
 		return
@@ -68,10 +68,10 @@ func (endpoints Endpoints) AdminAllChannelModels(w http.ResponseWriter, r *http.
 	}
 	user, ok := endpoints.UserFromContext(r.Context())
 	if !ok {
-		httpx.Fail(w, "未登录或权限不足")
+		httpx.FailWithStatus(w, http.StatusUnauthorized, "未登录或权限不足")
 		return
 	}
-	items, err := endpoints.AdminChannelModelsUseCases.AdminAllChannelModels(user, parseAdminChannelModelsQuery(r))
+	items, err := endpoints.AdminChannelModelsUseCases.AdminAllChannelModels(user.Actor(), parseAdminChannelModelsQuery(r))
 	if err != nil {
 		httpx.FailError(w, err)
 		return
@@ -103,10 +103,10 @@ func (endpoints Endpoints) AdminGetChannelModel(w http.ResponseWriter, r *http.R
 	}
 	user, ok := endpoints.UserFromContext(r.Context())
 	if !ok {
-		httpx.Fail(w, "未登录或权限不足")
+		httpx.FailWithStatus(w, http.StatusUnauthorized, "未登录或权限不足")
 		return
 	}
-	item, err := endpoints.AdminChannelModelsUseCases.AdminGetChannelModel(user, id)
+	item, err := endpoints.AdminChannelModelsUseCases.AdminGetChannelModel(user.Actor(), id)
 	if err != nil {
 		httpx.FailError(w, err)
 		return
@@ -121,14 +121,14 @@ func (endpoints Endpoints) AdminCreateChannelModel(w http.ResponseWriter, r *htt
 	}
 	user, ok := endpoints.UserFromContext(r.Context())
 	if !ok {
-		httpx.Fail(w, "未登录或权限不足")
+		httpx.FailWithStatus(w, http.StatusUnauthorized, "未登录或权限不足")
 		return
 	}
 	var body channelssvc.AdminChannelModelSaveInput
 	if err := httpx.DecodeJSON(w, r, &body); err != nil {
 		return
 	}
-	detail, err := endpoints.AdminChannelModelsUseCases.AdminCreateChannelModel(user, strings.TrimSpace(channelID), body)
+	detail, err := endpoints.AdminChannelModelsUseCases.AdminCreateChannelModel(user.Actor(), strings.TrimSpace(channelID), body)
 	if err != nil {
 		httpx.FailError(w, err)
 		return
@@ -143,14 +143,14 @@ func (endpoints Endpoints) AdminPatchChannelModel(w http.ResponseWriter, r *http
 	}
 	user, ok := endpoints.UserFromContext(r.Context())
 	if !ok {
-		httpx.Fail(w, "未登录或权限不足")
+		httpx.FailWithStatus(w, http.StatusUnauthorized, "未登录或权限不足")
 		return
 	}
 	var body channelssvc.AdminChannelModelSaveInput
 	if err := httpx.DecodeJSON(w, r, &body); err != nil {
 		return
 	}
-	detail, err := endpoints.AdminChannelModelsUseCases.AdminPatchChannelModel(user, strings.TrimSpace(channelID), strings.TrimSpace(modelID), body)
+	detail, err := endpoints.AdminChannelModelsUseCases.AdminPatchChannelModel(user.Actor(), strings.TrimSpace(channelID), strings.TrimSpace(modelID), body)
 	if err != nil {
 		httpx.FailError(w, err)
 		return
@@ -165,10 +165,10 @@ func (endpoints Endpoints) AdminDeleteChannelModel(w http.ResponseWriter, r *htt
 	}
 	user, ok := endpoints.UserFromContext(r.Context())
 	if !ok {
-		httpx.Fail(w, "未登录或权限不足")
+		httpx.FailWithStatus(w, http.StatusUnauthorized, "未登录或权限不足")
 		return
 	}
-	deleted, err := endpoints.AdminChannelModelsUseCases.DeleteAdminChannelModels(user, strings.TrimSpace(channelID), []string{strings.TrimSpace(modelID)})
+	deleted, err := endpoints.AdminChannelModelsUseCases.DeleteAdminChannelModels(user.Actor(), strings.TrimSpace(channelID), []string{strings.TrimSpace(modelID)})
 	if err != nil {
 		httpx.FailError(w, err)
 		return
@@ -183,7 +183,7 @@ func (endpoints Endpoints) AdminBatchDeleteChannelModels(w http.ResponseWriter, 
 	}
 	user, ok := endpoints.UserFromContext(r.Context())
 	if !ok {
-		httpx.Fail(w, "未登录或权限不足")
+		httpx.FailWithStatus(w, http.StatusUnauthorized, "未登录或权限不足")
 		return
 	}
 	var body struct {
@@ -192,7 +192,7 @@ func (endpoints Endpoints) AdminBatchDeleteChannelModels(w http.ResponseWriter, 
 	if err := httpx.DecodeJSON(w, r, &body); err != nil {
 		return
 	}
-	deleted, err := endpoints.AdminChannelModelsUseCases.DeleteAdminChannelModels(user, strings.TrimSpace(channelID), body.ModelIDs)
+	deleted, err := endpoints.AdminChannelModelsUseCases.DeleteAdminChannelModels(user.Actor(), strings.TrimSpace(channelID), body.ModelIDs)
 	if err != nil {
 		httpx.FailError(w, err)
 		return
@@ -207,14 +207,14 @@ func (endpoints Endpoints) AdminTestChannelModel(w http.ResponseWriter, r *http.
 	}
 	user, ok := endpoints.UserFromContext(r.Context())
 	if !ok {
-		httpx.Fail(w, "未登录或权限不足")
+		httpx.FailWithStatus(w, http.StatusUnauthorized, "未登录或权限不足")
 		return
 	}
 	var body channelssvc.AdminChannelModelSaveInput
 	if err := httpx.DecodeJSON(w, r, &body); err != nil {
 		return
 	}
-	result, err := endpoints.AdminChannelModelsUseCases.TestAdminChannelModel(r.Context(), user, strings.TrimSpace(channelID), body)
+	result, err := endpoints.AdminChannelModelsUseCases.TestAdminChannelModel(r.Context(), user.Actor(), strings.TrimSpace(channelID), body)
 	if err != nil {
 		httpx.FailError(w, err)
 		return
@@ -229,7 +229,7 @@ func (endpoints Endpoints) AdminSetChannelModelEnabled(w http.ResponseWriter, r 
 	}
 	user, ok := endpoints.UserFromContext(r.Context())
 	if !ok {
-		httpx.Fail(w, "未登录或权限不足")
+		httpx.FailWithStatus(w, http.StatusUnauthorized, "未登录或权限不足")
 		return
 	}
 	var body struct {
@@ -238,7 +238,7 @@ func (endpoints Endpoints) AdminSetChannelModelEnabled(w http.ResponseWriter, r 
 	if err := httpx.DecodeJSON(w, r, &body); err != nil {
 		return
 	}
-	detail, err := endpoints.AdminChannelModelsUseCases.AdminSetChannelModelEnabled(user, strings.TrimSpace(id), body.Enabled)
+	detail, err := endpoints.AdminChannelModelsUseCases.AdminSetChannelModelEnabled(user.Actor(), strings.TrimSpace(id), body.Enabled)
 	if err != nil {
 		httpx.FailError(w, err)
 		return
@@ -253,10 +253,10 @@ func (endpoints Endpoints) AdminChannelCatalogStatus(w http.ResponseWriter, r *h
 	}
 	user, ok := endpoints.UserFromContext(r.Context())
 	if !ok {
-		httpx.Fail(w, "未登录或权限不足")
+		httpx.FailWithStatus(w, http.StatusUnauthorized, "未登录或权限不足")
 		return
 	}
-	status, err := endpoints.AdminChannelModelsUseCases.AdminChannelCatalogStatus(user, strings.TrimSpace(channelID))
+	status, err := endpoints.AdminChannelModelsUseCases.AdminChannelCatalogStatus(user.Actor(), strings.TrimSpace(channelID))
 	if err != nil {
 		httpx.FailError(w, err)
 		return
@@ -271,10 +271,10 @@ func (endpoints Endpoints) AdminFetchChannelCatalog(w http.ResponseWriter, r *ht
 	}
 	user, ok := endpoints.UserFromContext(r.Context())
 	if !ok {
-		httpx.Fail(w, "未登录或权限不足")
+		httpx.FailWithStatus(w, http.StatusUnauthorized, "未登录或权限不足")
 		return
 	}
-	diff, err := endpoints.AdminChannelModelsUseCases.ReadAdminChannelCatalog(user, strings.TrimSpace(channelID))
+	diff, err := endpoints.AdminChannelModelsUseCases.ReadAdminChannelCatalog(user.Actor(), strings.TrimSpace(channelID))
 	if err != nil {
 		httpx.FailError(w, err)
 		return
@@ -289,7 +289,7 @@ func (endpoints Endpoints) AdminImportChannelModels(w http.ResponseWriter, r *ht
 	}
 	user, ok := endpoints.UserFromContext(r.Context())
 	if !ok {
-		httpx.Fail(w, "未登录或权限不足")
+		httpx.FailWithStatus(w, http.StatusUnauthorized, "未登录或权限不足")
 		return
 	}
 	var body struct {
@@ -298,36 +298,12 @@ func (endpoints Endpoints) AdminImportChannelModels(w http.ResponseWriter, r *ht
 	if err := httpx.DecodeJSON(w, r, &body); err != nil {
 		return
 	}
-	result, err := endpoints.AdminChannelModelsUseCases.ImportAdminChannelModels(user, strings.TrimSpace(channelID), body.Models)
+	result, err := endpoints.AdminChannelModelsUseCases.ImportAdminChannelModels(user.Actor(), strings.TrimSpace(channelID), body.Models)
 	if err != nil {
 		httpx.FailError(w, err)
 		return
 	}
 	httpx.OK(w, result)
-}
-
-func (endpoints Endpoints) AdminSetChannelRetiredModels(w http.ResponseWriter, r *http.Request, channelID string) {
-	if r.Method != http.MethodPut {
-		httpx.FailWithStatus(w, http.StatusMethodNotAllowed, "方法不允许")
-		return
-	}
-	user, ok := endpoints.UserFromContext(r.Context())
-	if !ok {
-		httpx.Fail(w, "未登录或权限不足")
-		return
-	}
-	var body struct {
-		Models []string `json:"models"`
-	}
-	if err := httpx.DecodeJSON(w, r, &body); err != nil {
-		return
-	}
-	models, err := endpoints.AdminChannelModelsUseCases.AdminSetChannelRetiredModels(user, strings.TrimSpace(channelID), body.Models)
-	if err != nil {
-		httpx.FailError(w, err)
-		return
-	}
-	httpx.OK(w, channelRetiredModelsResponse{Models: models})
 }
 
 func (endpoints Endpoints) AdminBatchUpdateAllChannelModels(w http.ResponseWriter, r *http.Request) {
@@ -337,7 +313,7 @@ func (endpoints Endpoints) AdminBatchUpdateAllChannelModels(w http.ResponseWrite
 	}
 	user, ok := endpoints.UserFromContext(r.Context())
 	if !ok {
-		httpx.Fail(w, "未登录或权限不足")
+		httpx.FailWithStatus(w, http.StatusUnauthorized, "未登录或权限不足")
 		return
 	}
 	var body struct {
@@ -346,7 +322,7 @@ func (endpoints Endpoints) AdminBatchUpdateAllChannelModels(w http.ResponseWrite
 	if err := httpx.DecodeJSON(w, r, &body); err != nil {
 		return
 	}
-	updated, err := endpoints.AdminChannelModelsUseCases.BatchUpdateAdminAllChannelModels(user, body.Models)
+	updated, err := endpoints.AdminChannelModelsUseCases.BatchUpdateAdminAllChannelModels(user.Actor(), body.Models)
 	if err != nil {
 		httpx.FailError(w, err)
 		return

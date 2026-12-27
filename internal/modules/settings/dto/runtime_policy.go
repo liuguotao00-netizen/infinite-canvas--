@@ -7,19 +7,21 @@ type RuntimePolicySetting struct {
 }
 
 type RuntimeResourcePolicy struct {
-	ResourceUploadMB        int64 `json:"resourceUploadMB"`
-	GeneratedFileMB         int64 `json:"generatedFileMB"`
-	DailyUploadMB           int64 `json:"dailyUploadMB"`
-	StoredFileGB            int64 `json:"storedFileGB"`
-	StructuredDataMB        int64 `json:"structuredDataMB"`
-	TaskDataGB              int64 `json:"taskDataGB"`
-	AssetCount              int64 `json:"assetCount"`
-	CanvasCount             int64 `json:"canvasCount"`
-	TaskCount               int64 `json:"taskCount"`
-	APICallLogCount         int64 `json:"apiCallLogCount"`
-	RecycleBinRetentionDays int   `json:"recycleBinRetentionDays"`
-	AgentHistoryMB          int64 `json:"agentHistoryMB"`
-	AgentHistoryGlobalMB    int64 `json:"agentHistoryGlobalMB"`
+	ResourceUploadMB         int64 `json:"resourceUploadMB"`
+	GeneratedFileMB          int64 `json:"generatedFileMB"`
+	DailyUploadMB            int64 `json:"dailyUploadMB"`
+	StoredFileGB             int64 `json:"storedFileGB"`
+	StructuredDataMB         int64 `json:"structuredDataMB"`
+	TaskDataGB               int64 `json:"taskDataGB"`
+	AssetCount               int64 `json:"assetCount"`
+	CanvasCount              int64 `json:"canvasCount"`
+	TaskCount                int64 `json:"taskCount"`
+	APICallLogCount          int64 `json:"apiCallLogCount"`
+	RecycleBinRetentionDays  int   `json:"recycleBinRetentionDays"`
+	AgentHistoryMB           int64 `json:"agentHistoryMB"`
+	AgentHistoryGlobalMB     int64 `json:"agentHistoryGlobalMB"`
+	AgentStepMaxOutputTokens int64 `json:"agentStepMaxOutputTokens"`
+	AgentStepTimeoutSeconds  int   `json:"agentStepTimeoutSeconds"`
 }
 
 type RuntimeStoragePolicy struct {

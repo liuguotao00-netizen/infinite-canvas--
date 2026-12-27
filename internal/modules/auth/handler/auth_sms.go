@@ -1,8 +1,10 @@
 package auth
 
 import (
+	authdto "mfncanvas/internal/modules/auth/dto"
 	authservice "mfncanvas/internal/modules/auth/service"
 	"mfncanvas/internal/modules/auth/sessionhttp"
+	usersdto "mfncanvas/internal/modules/users/dto"
 	"mfncanvas/internal/platform/httpx"
 	kernel "mfncanvas/internal/platform/kernel"
 	platformredis "mfncanvas/internal/platform/redis"
@@ -135,7 +137,7 @@ func (endpoints Endpoints) AuthPasswordReset(redisManager *platformredis.Manager
 		return
 	}
 	if request.NewPassword != request.ConfirmPassword {
-		httpx.Fail(w, "两次输入的密码不一致")
+		httpx.FailError(w, kernel.NewBusinessError(kernel.ReasonPasswordMismatch, "两次输入的密码不一致"))
 		return
 	}
 	meta := RequestMeta(r)
@@ -216,8 +218,13 @@ func (endpoints Endpoints) AuthLogout(redisManager *platformredis.Manager, w htt
 }
 
 // AuthSmsStatus 查询短信发送记录状态。
+// 该接口对匿名客户端开放，严禁回显第三方短信厂商原始 LastError，失败时仅返回脱敏通用提示。
 func (endpoints Endpoints) AuthSmsStatus(w http.ResponseWriter, r *http.Request) {
 	requestID := strings.TrimSpace(r.URL.Query().Get("requestId"))
+	if requestID == "" {
+		httpx.Fail(w, "发送记录不存在")
+		return
+	}
 	record, ok, err := endpoints.AuthSmsUseCases.SmsSendRecordByRequestID(requestID)
 	if err != nil {
 		httpx.FailError(w, err)
@@ -227,10 +234,14 @@ func (endpoints Endpoints) AuthSmsStatus(w http.ResponseWriter, r *http.Request)
 		httpx.Fail(w, "发送记录不存在")
 		return
 	}
+	publicErr := ""
+	if record.Status == authdto.SmsSendStatusFailed {
+		publicErr = "短信发送失败，请稍后重试"
+	}
 	httpx.OK(w, smsStatusResponse{
 		RequestID: record.RequestID,
 		Status:    string(record.Status),
-		Error:     record.LastError,
+		Error:     publicErr,
 	})
 }
 
@@ -258,7 +269,7 @@ func (endpoints Endpoints) AuthToken(redisManager *platformredis.Manager, w http
 	meta := RequestMeta(r)
 	meta.DeviceID = strings.TrimSpace(kernel.FirstNonBlankRaw(request.DeviceID, meta.DeviceID))
 	var (
-		session AuthSession
+		session usersdto.AuthSession
 		err     error
 	)
 	switch {

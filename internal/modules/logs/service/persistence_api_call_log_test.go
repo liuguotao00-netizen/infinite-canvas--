@@ -2,21 +2,22 @@ package service
 
 import (
 	logsrepository "mfncanvas/internal/modules/logs/repository"
-	database "mfncanvas/internal/platform/database"
+	"mfncanvas/internal/testutil/testdb"
 
 	"fmt"
 	logsdto "mfncanvas/internal/modules/logs/dto"
+	logsmodel "mfncanvas/internal/modules/logs/model"
 
 	"testing"
 	"time"
 )
 
 func TestQueryAPICallLogsHidesInternalKindsByDefault(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 
 	db := store
 	var err error
-	if err := db.Where("1 = 1").Delete(&logsdto.ApiCallLog{}).Error; err != nil {
+	if err := db.Where("1 = 1").Delete(&logsmodel.ApiCallLog{}).Error; err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now()
@@ -49,17 +50,17 @@ func TestQueryAPICallLogsHidesInternalKindsByDefault(t *testing.T) {
 	if _, total, err = logsrepository.NewStore(store).QueryAPICallLogs(filter); err != nil || total != 2 {
 		t.Fatalf("all recordType total=%d err=%v", total, err)
 	}
-	if res := db.Where("1 = 1").Delete(&logsdto.ApiCallLog{}); res.Error != nil {
+	if res := db.Where("1 = 1").Delete(&logsmodel.ApiCallLog{}); res.Error != nil {
 		t.Fatal(res.Error)
 	}
 }
 
 func TestFailedAPICallLogHistoryRemainsCompleteAtQuota(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 
 	db := store
 	const userID = "u-fail-history"
-	if err := db.Where("user_id = ?", userID).Delete(&logsdto.ApiCallLog{}).Error; err != nil {
+	if err := db.Where("user_id = ?", userID).Delete(&logsmodel.ApiCallLog{}).Error; err != nil {
 		t.Fatal(err)
 	}
 	base := time.Now().Add(-time.Hour)
@@ -82,17 +83,17 @@ func TestFailedAPICallLogHistoryRemainsCompleteAtQuota(t *testing.T) {
 		t.Fatal(err)
 	}
 	var failed, succeeded int64
-	db.Model(&logsdto.ApiCallLog{}).Where("user_id = ? AND status = ?", userID, logsdto.ApiCallStatusFailed).Count(&failed)
-	db.Model(&logsdto.ApiCallLog{}).Where("user_id = ? AND status = ?", userID, logsdto.ApiCallStatusSucceeded).Count(&succeeded)
+	db.Model(&logsmodel.ApiCallLog{}).Where("user_id = ? AND status = ?", userID, logsdto.ApiCallStatusFailed).Count(&failed)
+	db.Model(&logsmodel.ApiCallLog{}).Where("user_id = ? AND status = ?", userID, logsdto.ApiCallStatusSucceeded).Count(&succeeded)
 	if failed != failures || succeeded != 1 {
 		t.Fatalf("failed=%d succeeded=%d, want full failure history %d", failed, succeeded, failures)
 	}
-	var oldestKept logsdto.ApiCallLog
+	var oldestKept logsmodel.ApiCallLog
 	if err := db.Where("user_id = ? AND status = ?", userID, logsdto.ApiCallStatusFailed).Order("created_at asc").First(&oldestKept).Error; err != nil {
 		t.Fatal(err)
 	}
 	if !oldestKept.CreatedAt.Equal(base) {
 		t.Fatalf("oldest failure should be preserved, got %v", oldestKept.CreatedAt)
 	}
-	_ = db.Where("user_id = ?", userID).Delete(&logsdto.ApiCallLog{}).Error
+	_ = db.Where("user_id = ?", userID).Delete(&logsmodel.ApiCallLog{}).Error
 }

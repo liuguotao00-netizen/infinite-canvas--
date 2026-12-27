@@ -2,6 +2,7 @@ package application
 
 import (
 	"encoding/json"
+	"gorm.io/gorm"
 	"sort"
 	"strings"
 	"time"
@@ -9,9 +10,10 @@ import (
 	"github.com/google/uuid"
 
 	channelsdto "mfncanvas/internal/modules/channels/dto"
+	channelsmodel "mfncanvas/internal/modules/channels/model"
 	channelsrepository "mfncanvas/internal/modules/channels/repository"
 	channelssvc "mfncanvas/internal/modules/channels/service"
-	settingsservice "mfncanvas/internal/modules/settings/service"
+	"mfncanvas/internal/platform/kernel"
 )
 
 // AdminChannelCatalogStatus 读取渠道上游目录快照状态。
@@ -73,7 +75,7 @@ func (svc Service) ReadAdminChannelCatalog(actor Actor, channelID string) (*chan
 	old := map[string]bool{}
 	if previous != nil {
 		if previous.ReadAt.After(started) {
-			return nil, settingsservice.BadRequest("同一渠道的模型目录已刷新，请重新读取")
+			return nil, kernel.BadRequest("同一渠道的模型目录已刷新，请重新读取")
 		}
 		prevReadAt := previous.ReadAt
 		result.PreviousReadAt = &prevReadAt
@@ -103,53 +105,60 @@ func (svc Service) ReadAdminChannelCatalog(actor Actor, channelID string) (*chan
 	}
 	sort.Strings(result.Missing)
 
-	channelModels, err := channelsrepository.NewStore(store).ListChannelModelsByChannelID(channel.ID)
-	if err != nil {
-		return nil, err
-	}
-	for i := range channelModels {
-		if err := channelsrepository.NewStore(store).AttachChannelModelPriceTiers(&channelModels[i]); err != nil {
-			return nil, err
+	// 停用上游已消失模型与目录快照写入同事务，并留审计、失效路由缓存。
+	err = svc.mutateCatalog(actor, "channel.catalog.read", "model_channel", channel.ID, "读取上游模型目录并停用已消失模型", nil, func(store *gorm.DB) error {
+		channelModels, err := channelsrepository.NewStore(store).ListChannelModelsByChannelID(channel.ID)
+		if err != nil {
+			return err
 		}
-		item := channelModels[i]
-		upstream := channelssvc.AdminFirstNonEmpty(item.ProviderModelKey, item.ModelKey)
-		removed := !available[upstream]
-		for _, tier := range item.PriceTiers {
-			if !tier.Enabled {
+		for i := range channelModels {
+			if err := channelsrepository.NewStore(store).AttachChannelModelPriceTiers(&channelModels[i]); err != nil {
+				return err
+			}
+			item := channelModels[i]
+			upstream := channelssvc.AdminFirstNonEmpty(item.ProviderModelKey, item.ModelKey)
+			removed := !available[upstream]
+			for _, tier := range item.PriceTiers {
+				if !tier.Enabled {
+					continue
+				}
+				tierUpstream := channelssvc.AdminFirstNonEmpty(tier.ProviderModelKey, upstream)
+				if !available[tierUpstream] {
+					removed = true
+					break
+				}
+			}
+			if !removed {
 				continue
 			}
-			tierUpstream := channelssvc.AdminFirstNonEmpty(tier.ProviderModelKey, upstream)
-			if !available[tierUpstream] {
-				removed = true
-				break
+			result.Unavailable = append(result.Unavailable, item.ModelKey)
+			if !item.Enabled {
+				continue
 			}
+			if _, ok, err := channelsrepository.NewStore(store).SetChannelModelEnabled(item.ID, false); err != nil {
+				return err
+			} else if !ok {
+				return kernel.BadRequest("停用上游已消失模型失败：" + item.ModelKey)
+			}
+			result.Disabled = append(result.Disabled, item.ModelKey)
 		}
-		if !removed {
-			continue
-		}
-		result.Unavailable = append(result.Unavailable, item.ModelKey)
-		if !item.Enabled {
-			continue
-		}
-		if _, ok, err := channelsrepository.NewStore(store).SetChannelModelEnabled(item.ID, false); err != nil {
-			return nil, err
-		} else if !ok {
-			return nil, settingsservice.BadRequest("停用上游已消失模型失败：" + item.ModelKey)
-		}
-		result.Disabled = append(result.Disabled, item.ModelKey)
-	}
 
-	encoded, err := json.Marshal(models)
+		encoded, err := json.Marshal(models)
+		if err != nil {
+			return err
+		}
+		if err := channelsrepository.NewStore(store).SaveChannelCatalogSnapshot(&channelsmodel.ChannelCatalogSnapshot{
+			ChannelID: channel.ID, SourceDigest: digest, ModelsJSON: string(encoded), ReadAt: result.ReadAt,
+		}); err != nil {
+			return err
+		}
+		if len(result.Disabled) > 0 {
+			return channelssvc.RefreshChannelModelsCache(store, channel.ID)
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, err
-	}
-	if err := channelsrepository.NewStore(store).SaveChannelCatalogSnapshot(&channelsdto.ChannelCatalogSnapshot{
-		ChannelID: channel.ID, SourceDigest: digest, ModelsJSON: string(encoded), ReadAt: result.ReadAt,
-	}); err != nil {
-		return nil, err
-	}
-	if len(result.Disabled) > 0 {
-		_ = channelssvc.RefreshChannelModelsCache(store, channel.ID)
 	}
 	return result, nil
 }
@@ -170,10 +179,10 @@ func (svc Service) ImportAdminChannelModels(actor Actor, channelID string, selec
 	}
 	catalogIDs := diff.Models
 	if len(selected) == 0 {
-		return nil, settingsservice.BadRequest("请至少选择一个要导入的模型")
+		return nil, kernel.BadRequest("请至少选择一个要导入的模型")
 	}
 	if len(selected) > 500 {
-		return nil, settingsservice.BadRequest("单次最多导入 500 个模型")
+		return nil, kernel.BadRequest("单次最多导入 500 个模型")
 	}
 	available := make(map[string]string, len(catalogIDs))
 	for _, name := range catalogIDs {
@@ -190,7 +199,7 @@ func (svc Service) ImportAdminChannelModels(actor Actor, channelID string, selec
 		}
 		canonical, ok := available[key]
 		if !ok {
-			return nil, settingsservice.BadRequest("所选模型不在上游模型目录中：" + name)
+			return nil, kernel.BadRequest("所选模型不在上游模型目录中：" + name)
 		}
 		if _, ok := seen[key]; ok {
 			continue
@@ -199,7 +208,7 @@ func (svc Service) ImportAdminChannelModels(actor Actor, channelID string, selec
 		chosen = append(chosen, canonical)
 	}
 	if len(chosen) == 0 {
-		return nil, settingsservice.BadRequest("请至少选择一个有效的模型")
+		return nil, kernel.BadRequest("请至少选择一个有效的模型")
 	}
 
 	existing, err := channelsrepository.NewStore(store).ListChannelModelsByChannelID(channel.ID)
@@ -211,12 +220,11 @@ func (svc Service) ImportAdminChannelModels(actor Actor, channelID string, selec
 		providerKey := channelssvc.AdminFirstNonEmpty(item.ProviderModelKey, item.ModelKey)
 		known[channelssvc.ChannelModelCatalogKey(providerKey)] = struct{}{}
 	}
-	retired := channelssvc.RetiredChannelModelKeys(channel.RetiredModelsJSON)
 	missing := make([]channelsdto.ChannelModel, 0, len(chosen))
 	now := time.Now()
 	for _, name := range chosen {
 		key := channelssvc.ChannelModelCatalogKey(name)
-		if _, ok := known[key]; ok || retired[key] {
+		if _, ok := known[key]; ok {
 			continue
 		}
 		missing = append(missing, channelsdto.ChannelModel{
@@ -227,33 +235,18 @@ func (svc Service) ImportAdminChannelModels(actor Actor, channelID string, selec
 		})
 		known[key] = struct{}{}
 	}
-	added, err := channelsrepository.NewStore(store).CreateMissingChannelModels(missing)
+	var added int64
+	err = svc.mutateCatalog(actor, "channel_model.import", "model_channel", channel.ID, "导入上游渠道模型", map[string]any{"models": chosen}, func(tx *gorm.DB) (err error) {
+		if added, err = channelsrepository.NewStore(tx).CreateMissingChannelModels(missing); err != nil {
+			return err
+		}
+		if added > 0 {
+			return channelssvc.RefreshChannelModelsCache(tx, channel.ID)
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, err
-	}
-	if added > 0 {
-		_ = channelssvc.RefreshChannelModelsCache(store, channel.ID)
 	}
 	return &channelssvc.AdminChannelModelImportResult{Models: chosen, Added: added}, nil
-}
-
-// AdminSetChannelRetiredModels 写入已退役/吸收的上游模型列表，导入时跳过。
-func (svc Service) AdminSetChannelRetiredModels(actor Actor, channelID string, models []string) ([]string, error) {
-	store := svc.store
-	if err := requireAdminChannelActor(actor); err != nil {
-		return nil, err
-	}
-	channel, err := svc.loadAdminSystemChannel(channelID)
-	if err != nil {
-		return nil, err
-	}
-	cleaned := channelssvc.UniqueNonEmptySorted(models)
-	encoded, err := json.Marshal(cleaned)
-	if err != nil {
-		return nil, err
-	}
-	if err := channelsrepository.NewStore(store).UpdateModelChannelRetiredModels(channel.ID, string(encoded)); err != nil {
-		return nil, err
-	}
-	return cleaned, nil
 }

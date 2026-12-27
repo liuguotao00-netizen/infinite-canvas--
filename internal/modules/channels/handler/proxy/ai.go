@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	channelsdto "mfncanvas/internal/modules/channels/dto"
+	logsdto "mfncanvas/internal/modules/logs/dto"
 	logssvc "mfncanvas/internal/modules/logs/service"
 	"mfncanvas/internal/platform/httpx"
 	"mfncanvas/internal/platform/kernel"
@@ -23,16 +25,16 @@ import (
 	"time"
 )
 
-func (endpoints Endpoints) selectAIRequestChannel(user AuthUser, modelName string, channelID string) (ModelChannel, string, error) {
-	if !endpoints.AiUseCases.UserCanUseRemoteModelChannel(user) {
-		return ModelChannel{}, "", fmt.Errorf("%s", "请先登录")
+func (endpoints Endpoints) selectAIRequestChannel(user AuthUser, modelName string, channelID string) (channelsdto.ModelChannel, string, error) {
+	if !endpoints.AiUseCases.UserCanUseRemoteModelChannel(user.Actor()) {
+		return channelsdto.ModelChannel{}, "", fmt.Errorf("%s", "请先登录")
 	}
 	channel, err := endpoints.AiUseCases.SelectModelChannelForModel(modelName, channelID)
 	if err != nil {
 		return channel, "", err
 	}
 	if err := endpoints.AiUseCases.RequireAuthUserChannelAccess(user, channel.ID); err != nil {
-		return ModelChannel{}, "", err
+		return channelsdto.ModelChannel{}, "", err
 	}
 	return channel, "", nil
 }
@@ -56,8 +58,40 @@ func (endpoints Endpoints) AITTSVoices(w http.ResponseWriter, r *http.Request) {
 	endpoints.proxyAIGetRequest(w, r, "/tts/voices?model="+url.QueryEscape(modelName))
 }
 
+// aiVideoIDPattern 限定视频 ID 字符集；额外禁止 ".." 以杜绝路径穿越。
+var aiVideoIDPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
+
+func validAIVideoID(id string) bool {
+	return aiVideoIDPattern.MatchString(id) && !strings.Contains(id, "..")
+}
+
+// AIVideoContent 代理上游视频内容：ID 严格白名单 + PathEscape，且必须是当前登录用户自己的视频任务。
 func (endpoints Endpoints) AIVideoContent(w http.ResponseWriter, r *http.Request, id string) {
-	endpoints.proxyAIGetRequest(w, r, "/videos/"+id+"/content")
+	if !validAIVideoID(id) {
+		httpx.FailWithStatus(w, http.StatusBadRequest, "视频 ID 无效")
+		return
+	}
+	user, ok := endpoints.UserFromContext(r.Context())
+	if !ok {
+		httpx.Fail(w, "未登录或权限不足")
+		return
+	}
+	if endpoints.OwnsVideoTask == nil {
+		slog.Error("AI video ownership checker is not configured")
+		httpx.FailWithStatus(w, http.StatusInternalServerError, "视频归属校验未配置")
+		return
+	}
+	owned, err := endpoints.OwnsVideoTask(user.ID, id)
+	if err != nil {
+		slog.Warn("AI video ownership check failed", "err", err)
+		httpx.Fail(w, "AI 接口请求失败")
+		return
+	}
+	if !owned {
+		httpx.FailWithStatus(w, http.StatusNotFound, "视频不存在")
+		return
+	}
+	endpoints.proxyAIGetRequest(w, r, "/videos/"+url.PathEscape(id)+"/content")
 }
 
 const (
@@ -110,7 +144,7 @@ func (endpoints Endpoints) proxyAIGetRequest(w http.ResponseWriter, r *http.Requ
 	targetURL := endpoints.resolveAIProxyURL(channel, modelName, upstreamPath)
 	// 用户自定义渠道同样可能是内网地址：请求前统一做 URL 与 DNS/IP 校验，代理模式下按代理规则校验。
 	if _, validateErr := outbound.ValidateOutboundURLWithProxy(targetURL, outbound.ProxyURLFor(targetURL)); validateErr != nil {
-		slog.Warn("AI proxy reject upstream", "url", targetURL, "err", validateErr)
+		slog.Warn("AI proxy reject upstream", "url", logssvc.RedactLogURL(targetURL), "err", logssvc.RedactLogURL(validateErr.Error()))
 		httpx.Fail(w, "AI 接口请求失败")
 		return
 	}
@@ -128,7 +162,7 @@ func (endpoints Endpoints) proxyAIGetRequest(w http.ResponseWriter, r *http.Requ
 	}
 	replyCtx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
 	defer cancel()
-	endpoints.copyAIResponse(w, request.WithContext(replyCtx), channel, apiLogContext{Context: replyCtx, StartedAt: startedAt, Endpoint: path, Method: method, Model: modelName, Channel: channel, UserID: user.ID, UserDisplayName: user.Username, RequestBody: summarizeQueryParams(r.URL.Query())}, nil)
+	endpoints.copyAIResponse(w, request.WithContext(replyCtx), channel, apiLogContext{Context: replyCtx, StartedAt: startedAt, Endpoint: path, Method: method, UpstreamURL: targetURL, Model: modelName, Channel: channel, UserID: user.ID, UserDisplayName: user.Username, RequestBody: summarizeQueryParams(r.URL.Query())}, nil)
 }
 
 type apiLogContext struct {
@@ -136,23 +170,29 @@ type apiLogContext struct {
 	StartedAt       time.Time
 	Endpoint        string
 	Method          string
+	UpstreamURL     string
 	Model           string
-	Channel         ModelChannel
+	Channel         channelsdto.ModelChannel
 	UserID          string
 	UserDisplayName string
 	RequestBody     string
 	BillingOrderID  string
 	Capability      string
+	Protocol        logsdto.APICallProtocol
 }
 
-func (endpoints Endpoints) copyAIResponse(w http.ResponseWriter, request *http.Request, channel ModelChannel, logCtx apiLogContext, onFailure func()) string {
+func (endpoints Endpoints) copyAIResponse(w http.ResponseWriter, request *http.Request, channel channelsdto.ModelChannel, logCtx apiLogContext, onFailure func()) string {
+	if strings.TrimSpace(logCtx.UpstreamURL) == "" && request != nil && request.URL != nil {
+		logCtx.UpstreamURL = request.URL.String()
+	}
 	response, err := endpoints.AiUseCases.HTTPClientForChannel(channel).Do(request)
 	if err != nil {
-		slog.Warn("AI proxy request failed", "url", request.URL.String(), "err", err)
+		safeErr := logssvc.RedactLogURL(err.Error())
+		slog.Warn("AI proxy request failed", "url", logssvc.RedactLogURL(request.URL.String()), "err", safeErr)
 		if onFailure != nil {
 			onFailure()
 		}
-		endpoints.saveAPIProxyLog(logCtx, 0, "", err.Error())
+		endpoints.saveAPIProxyLog(logCtx, 0, "", safeErr)
 		httpx.Fail(w, "AI 接口请求失败")
 		return ""
 	}
@@ -162,7 +202,7 @@ func (endpoints Endpoints) copyAIResponse(w http.ResponseWriter, request *http.R
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		payload, _ := io.ReadAll(io.LimitReader(response.Body, 256*1024))
 		// AI 代理错误日志只记录脱敏截断摘要，禁止输出请求体或上游原文。
-		slog.Warn("AI upstream error", "url", request.URL.String(), "status", response.StatusCode, "bodyBytes", len(payload), "summary", sanitizeUpstreamLogSnippet(payload))
+		slog.Warn("AI upstream error", "url", logssvc.RedactLogURL(request.URL.String()), "status", response.StatusCode, "bodyBytes", len(payload), "summary", sanitizeUpstreamLogSnippet(payload))
 		if onFailure != nil {
 			onFailure()
 		}
@@ -323,6 +363,26 @@ func (endpoints Endpoints) saveAPIProxyLog(entry apiLogContext, statusCode int, 
 	if entry.StartedAt.IsZero() {
 		entry.StartedAt = time.Now()
 	}
+	proto := entry.Protocol
+	if proto.ProtocolPluginID == "" && proto.ProtocolProviderID == "" {
+		if endpoints.AiUseCases.ResolveChannelModelProtocol != nil {
+			proto = endpoints.AiUseCases.ResolveChannelModelProtocol(entry.Channel, entry.Model)
+		}
+		if proto.ProtocolPluginID == "" && proto.ProtocolProviderID == "" {
+			if endpoints.AiUseCases.IsGeminiChannel != nil && endpoints.AiUseCases.IsGeminiChannel(entry.Channel) {
+				proto.ProtocolProviderID = "google-gemini-generate-content"
+			} else if apiFormat := strings.TrimSpace(entry.Channel.APIFormat); apiFormat != "" {
+				switch strings.ToLower(apiFormat) {
+				case "openai":
+					proto.ProtocolProviderID = "openai-chat-completions"
+				case "gemini":
+					proto.ProtocolProviderID = "google-gemini-generate-content"
+				default:
+					proto.ProtocolProviderID = apiFormat
+				}
+			}
+		}
+	}
 	meta := logssvc.ProviderAnalyticsMeta{
 		UserID:          entry.UserID,
 		UserDisplayName: entry.UserDisplayName,
@@ -331,8 +391,9 @@ func (endpoints Endpoints) saveAPIProxyLog(entry apiLogContext, statusCode int, 
 		ChannelName:     entry.Channel.Name,
 		BillingOrderID:  entry.BillingOrderID,
 		Capability:      entry.Capability,
+		APICallProtocol: proto,
 	}
-	if endpoints.AiUseCases.IsGeminiChannel(entry.Channel) {
+	if endpoints.AiUseCases.IsGeminiChannel != nil && endpoints.AiUseCases.IsGeminiChannel(entry.Channel) {
 		if entry.Endpoint == "/images/generations" || entry.Endpoint == "/images/edits" || entry.Endpoint == "/audio/speech" {
 			responseBody = "[redacted Gemini media response]"
 		} else if strings.TrimSpace(responseBody) != "" {
@@ -345,15 +406,15 @@ func (endpoints Endpoints) saveAPIProxyLog(entry apiLogContext, statusCode int, 
 	}
 	// entry.Context 正常情况下来自请求；直接调用测试未传时使用带值载体，不执行额外 I/O。
 	ctx := kernel.EnsureContext(entry.Context)
-	endpoints.AiUseCases.LogUpstreamCall(endpoints.AiUseCases.WithProviderAnalytics(ctx, meta), ApiCallLog{
+	endpoints.AiUseCases.LogUpstreamCall(endpoints.AiUseCases.WithProviderAnalytics(ctx, meta), logsdto.ApiCallLog{
+		APICallProtocol: proto,
 		UserID:          entry.UserID,
-		UserDisplayName: entry.UserDisplayName,
 		Source:          "proxy",
 		Path:            entry.Endpoint,
 		Method:          entry.Method,
+		UpstreamURL:     logssvc.RedactLogURL(entry.UpstreamURL),
 		Model:           entry.Model,
 		ChannelID:       entry.Channel.ID,
-		ChannelName:     entry.Channel.Name,
 		Capability:      entry.Capability,
 		BillingOrderID:  entry.BillingOrderID,
 		RequestKind:     requestKind,
@@ -361,7 +422,7 @@ func (endpoints Endpoints) saveAPIProxyLog(entry apiLogContext, statusCode int, 
 		DurationMs:      time.Since(entry.StartedAt).Milliseconds(),
 		RequestBody:     entry.RequestBody,
 		ResponseBody:    responseBody,
-		Error:           errorMessage,
+		Error:           logssvc.RedactLogText(errorMessage),
 		Billable:        false,
 	})
 }
@@ -403,11 +464,11 @@ type multipartAIFile struct {
 func summarizeMultipartAIRequest(body []byte, contentType string) string {
 	_, params, err := mime.ParseMediaType(contentType)
 	if err != nil {
-
+		return ""
 	}
 	form, err := multipart.NewReader(bytes.NewReader(body), params["boundary"]).ReadForm(32 << 20)
 	if err != nil {
-
+		return ""
 	}
 	defer form.RemoveAll()
 	summary := multipartAISummary{Fields: form.Value, Files: []multipartAIFile{}}
@@ -483,12 +544,12 @@ func looksLikeBase64(value string) bool {
 	return true
 }
 
-func (endpoints Endpoints) resolveAIProxyURL(channel ModelChannel, modelName string, path string) string {
+func (endpoints Endpoints) resolveAIProxyURL(channel channelsdto.ModelChannel, modelName string, path string) string {
 	_ = modelName
 	return endpoints.AiUseCases.BuildModelChannelURL(channel, path)
 }
 
-func resolveAIProxyPath(channel ModelChannel, modelName string, path string) string {
+func resolveAIProxyPath(channel channelsdto.ModelChannel, modelName string, path string) string {
 	_ = channel
 	_ = modelName
 	return path

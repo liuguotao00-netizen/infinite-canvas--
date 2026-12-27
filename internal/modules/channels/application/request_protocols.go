@@ -12,7 +12,7 @@ import (
 	"time"
 
 	channelssvc "mfncanvas/internal/modules/channels/service"
-	settingsservice "mfncanvas/internal/modules/settings/service"
+	"mfncanvas/internal/platform/kernel"
 	"mfncanvas/internal/shared/protocol"
 )
 
@@ -64,10 +64,10 @@ func checkDeclarativeRequestProtocol(ctx context.Context, check channelssvc.Requ
 	check.Request.Extra = sampleExtra
 	create, err := adapter.BuildCreate(ctx, protocol.RequestContext{BaseURL: "https://example.com", Request: check.Request})
 	if err != nil {
-		return nil, settingsservice.BadRequest("请求参数映射失败：" + err.Error())
+		return nil, kernel.BadRequest("请求参数映射失败：" + err.Error())
 	}
 	if err := create.Validate(); err != nil {
-		return nil, settingsservice.BadRequest("创建请求无效：" + err.Error())
+		return nil, kernel.BadRequest("创建请求无效：" + err.Error())
 	}
 	result := &channelssvc.RequestProtocolCheckResult{Create: create, Warnings: []string{}}
 	taskID := strings.TrimSpace(check.TaskID)
@@ -79,33 +79,33 @@ func checkDeclarativeRequestProtocol(ctx context.Context, check channelssvc.Requ
 	if provider.Poll != nil {
 		poll, err := adapter.BuildPoll(ctx, pollContext)
 		if err != nil {
-			return nil, settingsservice.BadRequest("查询接口映射失败：" + err.Error())
+			return nil, kernel.BadRequest("查询接口映射失败：" + err.Error())
 		}
 		if err := poll.Validate(); err != nil {
-			return nil, settingsservice.BadRequest("查询请求无效：" + err.Error())
+			return nil, kernel.BadRequest("查询请求无效：" + err.Error())
 		}
 		result.Poll = &poll
 	}
 	if provider.Result != nil {
 		resultAdapter, ok := adapter.(protocol.ResultAdapter)
 		if !ok {
-			return nil, settingsservice.BadRequest("当前协议不支持独立下载接口")
+			return nil, kernel.BadRequest("当前协议不支持独立下载接口")
 		}
 		download, err := resultAdapter.BuildResult(ctx, pollContext)
 		if err != nil {
-			return nil, settingsservice.BadRequest("下载接口映射失败：" + err.Error())
+			return nil, kernel.BadRequest("下载接口映射失败：" + err.Error())
 		}
 		if err := download.Validate(); err != nil {
-			return nil, settingsservice.BadRequest("下载请求无效：" + err.Error())
+			return nil, kernel.BadRequest("下载请求无效：" + err.Error())
 		}
 		result.Download = &download
 		result.Warnings = append(result.Warnings, "独立下载接口仅校验请求映射，文件下载仍需用已有任务联调")
 	}
 	if len(check.Response) == 0 {
-		return nil, settingsservice.BadRequest("请提供示例响应，验证任务状态和结果解析")
+		return nil, kernel.BadRequest("请提供示例响应，验证任务状态和结果解析")
 	}
 	if !json.Valid(check.Response) || len(check.Response) > protocol.PluginManifestMaxBytes {
-		return nil, settingsservice.BadRequest("示例响应不是有效 JSON，或超出大小限制")
+		return nil, kernel.BadRequest("示例响应不是有效 JSON，或超出大小限制")
 	}
 	var status protocol.Status
 	var output *protocol.Result
@@ -113,30 +113,30 @@ func checkDeclarativeRequestProtocol(ctx context.Context, check channelssvc.Requ
 	case "create":
 		parsed, err := adapter.ParseCreate(ctx, check.Response)
 		if err != nil {
-			return nil, settingsservice.BadRequest("创建响应解析失败：" + err.Error())
+			return nil, kernel.BadRequest("创建响应解析失败：" + err.Error())
 		}
 		result.Parsed, status, output = parsed, parsed.Status, parsed.Result
 		if (status == protocol.StatusPending || status == protocol.StatusProcessing) && (parsed.TaskID == "" || provider.Poll == nil) {
-			return nil, settingsservice.BadRequest("异步创建响应缺少任务 ID，或尚未配置查询接口")
+			return nil, kernel.BadRequest("异步创建响应缺少任务 ID，或尚未配置查询接口")
 		}
 	case "poll":
 		if provider.Poll == nil {
-			return nil, settingsservice.BadRequest("当前协议没有查询接口，请校验创建响应")
+			return nil, kernel.BadRequest("当前协议没有查询接口，请校验创建响应")
 		}
 		parsed, err := adapter.ParsePoll(ctx, pollContext, check.Response)
 		if err != nil {
-			return nil, settingsservice.BadRequest("查询响应解析失败：" + err.Error())
+			return nil, kernel.BadRequest("查询响应解析失败：" + err.Error())
 		}
 		result.Parsed, status, output = parsed, parsed.Status, parsed.Result
 	default:
-		return nil, settingsservice.BadRequest("响应阶段只支持 create 或 poll")
+		return nil, kernel.BadRequest("响应阶段只支持 create 或 poll")
 	}
 	capability := ""
 	if len(provider.Capabilities) > 0 {
 		capability = string(provider.Capabilities[0])
 	}
 	if status == protocol.StatusSucceeded && !protocolResultHasOutput(capability, output) && provider.Result == nil {
-		return nil, settingsservice.BadRequest("示例响应表示成功，但没有解析出作品内容或地址，请检查结果映射")
+		return nil, kernel.BadRequest("示例响应表示成功，但没有解析出作品内容或地址，请检查结果映射")
 	}
 	if status == protocol.StatusFailed || status == protocol.StatusCancelled {
 		result.Warnings = append(result.Warnings, "示例响应被识别为失败或取消，请确认这是预期结果")
@@ -280,12 +280,12 @@ func (svc Service) AdminPublishRequestProtocol(ctx context.Context, actor Actor,
 		return nil, err
 	}
 	if !channelssvc.RequestProtocolIDPattern.MatchString(request.ID) {
-		return nil, settingsservice.BadRequest("协议标识需以小写字母开头，使用小写字母、数字和连字符，最多 40 位")
+		return nil, kernel.BadRequest("协议标识需以小写字母开头，使用小写字母、数字和连字符，最多 40 位")
 	}
 	expectedSHA256 := strings.ToLower(strings.TrimSpace(request.ExpectedSHA256))
 	if expectedSHA256 != "" {
 		if decoded, err := hex.DecodeString(expectedSHA256); err != nil || len(decoded) != 32 {
-			return nil, settingsservice.BadRequest("期望的协议包摘要格式无效")
+			return nil, kernel.BadRequest("期望的协议包摘要格式无效")
 		}
 	}
 	if svc.deps.PublishDeclarativeProtocol == nil {

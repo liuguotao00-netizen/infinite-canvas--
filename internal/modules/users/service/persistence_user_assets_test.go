@@ -1,7 +1,7 @@
 package service
 
 import (
-	database "mfncanvas/internal/platform/database"
+	"mfncanvas/internal/testutil/testdb"
 
 	usersdto "mfncanvas/internal/modules/users/dto"
 
@@ -12,7 +12,7 @@ import (
 
 // 素材表归属列仍是 user_id，只有画布四表迁移为 owner_key；计数查询必须与表结构一致，否则配额会被绕过。
 func TestCountAssetsUsesUserIDColumn(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 
 	now := time.Now().UTC().Format(time.RFC3339)
 	if err := usersrepository.NewStore(store).SaveAssetRow(&usersdto.Asset{ID: "asset-count-1", UserID: "asset-owner-a", Title: "a1", Status: usersdto.AssetStatusConfirmed, CreatedAt: now, UpdatedAt: now}); err != nil {

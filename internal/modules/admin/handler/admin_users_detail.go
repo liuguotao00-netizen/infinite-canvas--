@@ -12,7 +12,7 @@ func (endpoints Endpoints) AdminUsers(w http.ResponseWriter, r *http.Request) {
 		httpx.FailWithStatus(w, http.StatusUnauthorized, "未登录")
 		return
 	}
-	result, err := endpoints.AdminUsersDetailUseCases.AdminListUsers(actor, httpx.ParseQuery(r), r.URL.Query().Get("role"), r.URL.Query().Get("group"))
+	result, err := endpoints.AdminUsersDetailUseCases.AdminListUsers(actor.Actor(), httpx.ParseQuery(r), r.URL.Query().Get("role"), r.URL.Query().Get("group"))
 	if err != nil {
 		httpx.FailError(w, err)
 		return
@@ -31,7 +31,7 @@ func (endpoints Endpoints) AdminSaveUser(w http.ResponseWriter, r *http.Request)
 	if err := httpx.DecodeJSON(w, r, &request); err != nil {
 		return
 	}
-	user, err := endpoints.AdminUsersDetailUseCases.AdminSaveUser(r.Context(), actor, request)
+	user, err := endpoints.AdminUsersDetailUseCases.AdminSaveUser(r.Context(), actor.Actor(), request)
 	if err != nil {
 		httpx.FailError(w, err)
 		return
@@ -45,7 +45,7 @@ func (endpoints Endpoints) AdminUserDetail(w http.ResponseWriter, r *http.Reques
 		httpx.FailWithStatus(w, http.StatusUnauthorized, "未登录")
 		return
 	}
-	result, err := endpoints.AdminUsersDetailUseCases.AdminUserDetail(actor, userID)
+	result, err := endpoints.AdminUsersDetailUseCases.AdminUserDetail(r.Context(), actor.Actor(), userID)
 	if err != nil {
 		httpx.FailError(w, err)
 		return
@@ -65,7 +65,7 @@ func (endpoints Endpoints) AdminBulkDisableUsers(w http.ResponseWriter, r *http.
 	if err := httpx.DecodeJSON(w, r, &req); err != nil {
 		return
 	}
-	result, err := endpoints.AdminUsersDetailUseCases.AdminBulkDisableUsers(actor, req.IDs)
+	result, err := endpoints.AdminUsersDetailUseCases.AdminBulkDisableUsers(r.Context(), actor.Actor(), req.IDs)
 	if err != nil {
 		httpx.FailError(w, err)
 		return
@@ -79,7 +79,7 @@ func (endpoints Endpoints) AdminUserLedger(w http.ResponseWriter, r *http.Reques
 		httpx.FailWithStatus(w, http.StatusUnauthorized, "未登录")
 		return
 	}
-	result, err := endpoints.AdminUsersDetailUseCases.AdminUserLedger(actor, userID, httpx.ParseQuery(r))
+	result, err := endpoints.AdminUsersDetailUseCases.AdminUserLedger(actor.Actor(), userID, httpx.ParseQuery(r))
 	if err != nil {
 		httpx.FailError(w, err)
 		return
@@ -93,7 +93,7 @@ func (endpoints Endpoints) AdminUserTasks(w http.ResponseWriter, r *http.Request
 		httpx.FailWithStatus(w, http.StatusUnauthorized, "未登录")
 		return
 	}
-	result, err := endpoints.AdminUsersDetailUseCases.AdminUserTasks(actor, userID)
+	result, err := endpoints.AdminUsersDetailUseCases.AdminUserTasks(actor.Actor(), userID)
 	if err != nil {
 		httpx.FailError(w, err)
 		return
@@ -107,7 +107,7 @@ func (endpoints Endpoints) AdminUserAuditEvents(w http.ResponseWriter, r *http.R
 		httpx.FailWithStatus(w, http.StatusUnauthorized, "未登录")
 		return
 	}
-	result, err := endpoints.AdminUsersDetailUseCases.AdminUserAuditEvents(actor, userID, httpx.ParseQuery(r))
+	result, err := endpoints.AdminUsersDetailUseCases.AdminUserAuditEvents(actor.Actor(), userID, httpx.ParseQuery(r))
 	if err != nil {
 		httpx.FailError(w, err)
 		return

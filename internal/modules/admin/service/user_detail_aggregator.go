@@ -1,31 +1,35 @@
 package service
 
 import (
+	"context"
 	"errors"
-	generationdto "mfncanvas/internal/modules/generation/dto"
 	"strings"
 	"time"
 
-	usersdto "mfncanvas/internal/modules/users/dto"
+	billingdto "mfncanvas/internal/modules/billing/dto"
+	generationdto "mfncanvas/internal/modules/generation/dto"
+	storageMod "mfncanvas/internal/modules/storage"
+	storagesvc "mfncanvas/internal/modules/storage/service"
 	audit "mfncanvas/internal/platform/audit"
 	kernel "mfncanvas/internal/platform/kernel"
+	"mfncanvas/internal/shared/userprincipal"
 )
 
-// 用户详情聚合的跨模块端口：均只暴露公开查询结果 DTO，不跨模块读 repository/model。
+// 用户详情聚合的跨模块端口：均只暴露公开查询结果 canonical DTO，不跨模块读 repository/model。
 type UserDetailUsers interface {
-	GetUser(userID string) (AdminUserRecord, bool, error)
-	PublicUserGroup(userID string) (AdminUserGroup, error)
+	GetUser(userID string) (AdminUserView, bool, error)
+	PublicUserGroup(userID string) (userprincipal.PublicUserGroup, error)
 }
 
 type UserDetailBilling interface {
-	CreditAccountPublic(userID string) (AdminUserCreditAccount, error)
+	CreditAccountPublic(userID string) (billingdto.CreditAccountPublic, error)
 	CountLedgerByUser(userID string) (int64, error)
-	ListUserLedger(userID string, query kernel.Query) ([]AdminLedgerEntry, int64, error)
+	ListUserLedger(userID string, query kernel.Query) ([]billingdto.CreditLedgerEntry, int64, error)
 }
 
 type UserDetailStorage interface {
-	AccountUsage(userID string, now time.Time) (*AdminUserStorageUsage, error)
-	StorageMetrics(userID string, usage *AdminUserStorageUsage, now time.Time) (AdminUserStorageMetrics, error)
+	AccountUsage(userID string, now time.Time) (*storageMod.AccountFileStorageUsage, error)
+	StorageMetrics(userID string, usage *storageMod.AccountFileStorageUsage, now time.Time) (storagesvc.UserStorageMetrics, error)
 }
 
 type UserDetailGeneration interface {
@@ -74,15 +78,21 @@ func (svc UserDetailAggregator) now() time.Time {
 	return time.Now().UTC()
 }
 
-func requireAdminAggregator(actor usersdto.Actor) error {
+func requireAdminAggregator(actor userprincipal.Actor) error {
 	if actor.Role != "admin" {
 		return kernel.Forbidden("权限不足")
 	}
 	return nil
 }
 
-// AdminUserDetail 组合用户、算力账户、用户组、存储用量/指标与关联计数。
-func (svc UserDetailAggregator) AdminUserDetail(actor usersdto.Actor, userID string) (AdminUserDetailView, error) {
+// AdminUserDetail 组合用户、算力账户、用户组、存储用量/指标与关联计数（响应请求上下文取消）。
+func (svc UserDetailAggregator) AdminUserDetail(ctx context.Context, actor userprincipal.Actor, userID string) (AdminUserDetailView, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return AdminUserDetailView{}, err
+	}
 	if err := requireAdminAggregator(actor); err != nil {
 		return AdminUserDetailView{}, err
 	}
@@ -94,9 +104,11 @@ func (svc UserDetailAggregator) AdminUserDetail(actor usersdto.Actor, userID str
 		return AdminUserDetailView{}, err
 	}
 	if !ok {
-		return AdminUserDetailView{}, errors.New("用户不存在")
+		return AdminUserDetailView{}, kernel.NotFound("用户不存在")
 	}
-	user.Password = ""
+	if err := ctx.Err(); err != nil {
+		return AdminUserDetailView{}, err
+	}
 	if svc.deps.Billing == nil {
 		return AdminUserDetailView{}, errors.New("积分账户查询端口未配置")
 	}
@@ -104,13 +116,17 @@ func (svc UserDetailAggregator) AdminUserDetail(actor usersdto.Actor, userID str
 	if err != nil {
 		return AdminUserDetailView{}, err
 	}
+	user.Credits = float64(account.AvailableMicrocredits) / 1_000_000
 	group, err := svc.deps.Users.PublicUserGroup(user.ID)
 	if err != nil {
 		return AdminUserDetailView{}, err
 	}
+	if err := ctx.Err(); err != nil {
+		return AdminUserDetailView{}, err
+	}
 	now := svc.now()
-	var usage *AdminUserStorageUsage
-	var metrics AdminUserStorageMetrics
+	var usage *storageMod.AccountFileStorageUsage
+	var metrics storagesvc.UserStorageMetrics
 	var partitionErrors AdminUserDetailErrors
 	if svc.deps.Storage == nil {
 		partitionErrors.Storage = "存储用量查询端口未配置"
@@ -163,7 +179,7 @@ func (svc UserDetailAggregator) AdminUserDetail(actor usersdto.Actor, userID str
 }
 
 // AdminUserLedger 查询指定用户的积分流水；自动补齐 user/account 过滤条件。
-func (svc UserDetailAggregator) AdminUserLedger(actor usersdto.Actor, userID string, query kernel.Query) (AdminUserLedgerList, error) {
+func (svc UserDetailAggregator) AdminUserLedger(actor userprincipal.Actor, userID string, query kernel.Query) (AdminUserLedgerList, error) {
 	if err := requireAdminAggregator(actor); err != nil {
 		return AdminUserLedgerList{}, err
 	}
@@ -181,7 +197,7 @@ func (svc UserDetailAggregator) AdminUserLedger(actor usersdto.Actor, userID str
 }
 
 // AdminUserTasks 查询用户图片/视频任务概览。
-func (svc UserDetailAggregator) AdminUserTasks(actor usersdto.Actor, userID string) (AdminUserTasksView, error) {
+func (svc UserDetailAggregator) AdminUserTasks(actor userprincipal.Actor, userID string) (AdminUserTasksView, error) {
 	if err := requireAdminAggregator(actor); err != nil {
 		return AdminUserTasksView{}, err
 	}
@@ -201,7 +217,7 @@ func (svc UserDetailAggregator) AdminUserTasks(actor usersdto.Actor, userID stri
 }
 
 // AdminUserAuditEvents 查询指定用户的管理端审计事件。
-func (svc UserDetailAggregator) AdminUserAuditEvents(actor usersdto.Actor, userID string, query kernel.Query) (audit.AdminAuditEventList, error) {
+func (svc UserDetailAggregator) AdminUserAuditEvents(actor userprincipal.Actor, userID string, query kernel.Query) (audit.AdminAuditEventList, error) {
 	if err := requireAdminAggregator(actor); err != nil {
 		return audit.AdminAuditEventList{}, err
 	}

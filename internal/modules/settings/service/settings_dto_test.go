@@ -1,9 +1,13 @@
 package service
 
 import (
+	"encoding/json"
+	"strings"
 	"testing"
 
 	settingsdto "mfncanvas/internal/modules/settings/dto"
+	"mfncanvas/internal/platform/config"
+	"mfncanvas/internal/platform/secret"
 )
 
 func TestPaymentRateFormatting(t *testing.T) {
@@ -30,40 +34,96 @@ func TestPaymentRateFormatting(t *testing.T) {
 }
 
 func TestSettingsNormalizeHelpers(t *testing.T) {
-	saved := settingsdto.Settings[settingsdto.ChannelConfig]{Private: settingsdto.PrivateSetting[settingsdto.ChannelConfig]{
-		Channels: []settingsdto.ChannelConfig{
-			{ID: "c1", Name: "渠道", BaseURL: "https://api.example", APIKey: "k1", UploadAPIKey: "u1"},
-			{Name: "按名匹配", BaseURL: "https://b.example", APIKey: "k2"},
-		},
-		Auth: settingsdto.PrivateAuthSetting{Sms: settingsdto.SmsAuthSetting{Aliyun: settingsdto.SmsVendorSetting{AccessKeySecret: "sms-old"}}},
+	oldKey := config.Cfg.DataEncryptKey
+	config.Cfg.DataEncryptKey = "test-settings-dto-encrypt-key-32b!"
+	t.Cleanup(func() { config.Cfg.DataEncryptKey = oldKey })
+
+	encryptedOld, err := secret.EncryptFor(secret.DomainAuthSmsSecret, "sms-old")
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := settingsdto.Settings{Private: settingsdto.PrivateSetting{
+		Auth: settingsdto.PrivateAuthSetting{Sms: settingsdto.SmsAuthSetting{Aliyun: settingsdto.SmsVendorSetting{AccessKeySecret: encryptedOld}}},
 	}}
-	channels := []settingsdto.ChannelConfig{
-		{ID: "c1", APIKey: "", UploadAPIKey: ""},
-		{Name: "按名匹配", BaseURL: "https://b.example", APIKey: ""},
-	}
-	KeepPrivateAPIKeys(channels, saved.Private.Channels)
-	if channels[0].APIKey != "k1" || channels[0].UploadAPIKey != "u1" || channels[1].APIKey != "k2" {
-		t.Fatalf("private api keys not kept: %#v", channels)
-	}
-	settings := settingsdto.Settings[settingsdto.ChannelConfig]{Private: settingsdto.PrivateSetting[settingsdto.ChannelConfig]{
+	settings := settingsdto.Settings{Private: settingsdto.PrivateSetting{
 		Auth: settingsdto.PrivateAuthSetting{Sms: settingsdto.SmsAuthSetting{Aliyun: settingsdto.SmsVendorSetting{AccessKeySecret: ""}}},
 	}}
-	KeepPrivateSmsSecrets(&settings, saved)
-	if settings.Private.Auth.Sms.Aliyun.AccessKeySecret != "sms-old" {
-		t.Fatal("sms secret must be kept")
+	if err := KeepPrivateSmsSecrets(&settings, saved); err != nil {
+		t.Fatal(err)
 	}
-	hidden := HidePrivateSecrets(settingsdto.Settings[settingsdto.ChannelConfig]{Private: settingsdto.PrivateSetting[settingsdto.ChannelConfig]{
-		Channels: []settingsdto.ChannelConfig{{ID: "c1", APIKey: "k", UploadAPIKey: "u"}},
-		Auth:     settingsdto.PrivateAuthSetting{Sms: settingsdto.SmsAuthSetting{Aliyun: settingsdto.SmsVendorSetting{AccessKeySecret: "s"}}},
+	if settings.Private.Auth.Sms.Aliyun.AccessKeySecret != encryptedOld {
+		t.Fatal("sms secret ciphertext must be kept")
+	}
+	hidden := HidePrivateSecrets(settingsdto.Settings{Private: settingsdto.PrivateSetting{
+		Auth: settingsdto.PrivateAuthSetting{Sms: settingsdto.SmsAuthSetting{Aliyun: settingsdto.SmsVendorSetting{AccessKeySecret: "s"}}},
 	}})
-	if hidden.Private.Channels[0].APIKey != "" || hidden.Private.Channels[0].UploadAPIKey != "" || hidden.Private.Auth.Sms.Aliyun.AccessKeySecret != "" {
+	if hidden.Private.Auth.Sms.Aliyun.AccessKeySecret != "" {
 		t.Fatalf("secrets not hidden: %#v", hidden.Private)
 	}
-	public := NormalizePublicProjection(settingsdto.PublicSetting{}, []settingsdto.ChannelConfig{
-		{ID: "c1", Name: "a", BaseURL: "https://a", Enabled: true, Models: []string{"t1", "i1"}, ModelCapabilities: map[string]string{"t1": "text", "i1": "image"}},
-		{ID: "c2", Name: "b", BaseURL: "https://b", Enabled: false, Models: []string{"x"}},
+	public := NormalizePublicProjection(settingsdto.PublicSetting{
+		ModelChannel: settingsdto.PublicModelChannelSetting{
+			Channels: []settingsdto.PublicModelChannelInfo{
+				{ID: "c1", Name: "a", BaseURL: "https://a", Enabled: true, Models: []string{"t1", "i1"}},
+			},
+		},
 	})
-	if len(public.ModelChannel.Channels) != 1 || public.ModelChannel.Channels[0].ID != "c1" || len(public.ModelChannel.Channels[0].Models) != 2 {
-		t.Fatalf("public projection = %#v", public.ModelChannel)
+	if public.ModelChannel.Channels == nil || len(public.ModelChannel.Channels) != 0 {
+		t.Fatalf("public projection must always clear channels, got %#v", public.ModelChannel)
+	}
+}
+
+func TestHidePrivateSmsSecretsPopulatesHasAccessKeySecretAndPreservesRegion(t *testing.T) {
+	// 1. 阿里云已配密钥、腾讯云仅配了空白密钥：脱敏后分别标记 true/false，明文密钥清空，Region 保留。
+	raw := settingsdto.Settings{
+		Private: settingsdto.PrivateSetting{
+			Auth: settingsdto.PrivateAuthSetting{
+				Sms: settingsdto.SmsAuthSetting{
+					Provider: "tencent",
+					Aliyun: settingsdto.SmsVendorSetting{
+						AccessKeyID:     "ali-ak",
+						AccessKeySecret: "ali-secret",
+						Region:          "cn-hangzhou",
+					},
+					Tencent: settingsdto.SmsVendorSetting{
+						AccessKeyID:     "tc-ak",
+						AccessKeySecret: "   ",
+						Region:          "ap-beijing",
+						SDKAppID:        "1400000001",
+					},
+				},
+			},
+		},
+	}
+	hidden := HidePrivateSmsSecrets(raw)
+	if hidden.Private.Auth.Sms.Aliyun.AccessKeySecret != "" || !hidden.Private.Auth.Sms.Aliyun.HasAccessKeySecret {
+		t.Fatalf("aliyun should have HasAccessKeySecret=true and empty secret: %#v", hidden.Private.Auth.Sms.Aliyun)
+	}
+	if hidden.Private.Auth.Sms.Tencent.AccessKeySecret != "" || hidden.Private.Auth.Sms.Tencent.HasAccessKeySecret {
+		t.Fatalf("tencent blank secret should have HasAccessKeySecret=false and empty secret: %#v", hidden.Private.Auth.Sms.Tencent)
+	}
+	if hidden.Private.Auth.Sms.Tencent.Region != "ap-beijing" || hidden.Private.Auth.Sms.Aliyun.Region != "cn-hangzhou" {
+		t.Fatalf("vendor regions must be preserved: aliyun=%q tencent=%q", hidden.Private.Auth.Sms.Aliyun.Region, hidden.Private.Auth.Sms.Tencent.Region)
+	}
+
+	// 2. JSON 序列化必须显式输出 hasAccessKeySecret:false，避免前端缺省误判已配置。
+	encoded, err := json.Marshal(hidden.Private.Auth.Sms.Tencent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(encoded), `"hasAccessKeySecret":false`) {
+		t.Fatalf("JSON must explicitly include hasAccessKeySecret:false, got %s", string(encoded))
+	}
+
+	// 3. NormalizeSmsAuthSetting 必须清零客户端伪造的 HasAccessKeySecret 并保留 trim 后的 Region。
+	normalized := NormalizeSmsAuthSetting(settingsdto.SmsAuthSetting{
+		Provider: "tencent",
+		Aliyun:   settingsdto.SmsVendorSetting{HasAccessKeySecret: true, Region: " cn-shanghai "},
+		Tencent:  settingsdto.SmsVendorSetting{HasAccessKeySecret: true, Region: " ap-guangzhou "},
+	})
+	if normalized.Aliyun.HasAccessKeySecret || normalized.Tencent.HasAccessKeySecret {
+		t.Fatalf("normalize must clear client-supplied HasAccessKeySecret: %#v", normalized)
+	}
+	if normalized.Aliyun.Region != "cn-shanghai" || normalized.Tencent.Region != "ap-guangzhou" {
+		t.Fatalf("normalize must preserve trimmed regions: aliyun=%q tencent=%q", normalized.Aliyun.Region, normalized.Tencent.Region)
 	}
 }

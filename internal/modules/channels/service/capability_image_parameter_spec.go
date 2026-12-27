@@ -83,18 +83,24 @@ func EffectiveImageParameterSpec(spec CapabilitySpec, routes []CapabilitySpec) C
 			continue
 		}
 		p := sources[name]
+		explicitlyDisabled := false
+		known := false
+		for _, previous := range spec.ImageParameters {
+			if previous.Name == name {
+				known = true
+				if previous.Enabled != nil && !*previous.Enabled {
+					explicitlyDisabled = true
+				}
+				break
+			}
+		}
 		constraint, selected := spec.Options[name]
-		if !selected {
-			known := false
-			for _, previous := range spec.ImageParameters {
-				known = known || previous.Name == name
-			}
-			if known {
-				disabled := false
-				p.Enabled = &disabled
-				result.ImageParameters = append(result.ImageParameters, p)
-				continue
-			}
+		if explicitlyDisabled || (!selected && known) {
+			disabled := false
+			p.Enabled = &disabled
+			p.Binding, p.Models, p.Encoding = "", nil, ""
+			result.ImageParameters = append(result.ImageParameters, p)
+			continue
 		}
 		if selected {
 			if len(constraint.Values) > 0 && !isWildcardOptionConstraint(constraint) {

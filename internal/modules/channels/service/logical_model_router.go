@@ -97,10 +97,7 @@ func LoadRouteCatalog(store *gorm.DB) (*RouteSnapshot, error) {
 			if !ok || !channelModel.Enabled || !enabledSystemChannels[channelModel.ChannelID] {
 				continue
 			}
-			if item.PricePolicy == "unified" && item.BillingMode == "token" && !SupportsTokenBilling(item.Capability, channelModel.Protocol) {
-				continue
-			}
-			if item.PricePolicy == "channel" && !ChannelModelHasActivePriceTier(channelModel) {
+			if !LogicalModelRouteBillingReady(item, channelModel) {
 				continue
 			}
 			capabilitySpec, specErr := ChannelModelCapabilitySpec(channelModel)

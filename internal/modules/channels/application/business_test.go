@@ -3,6 +3,7 @@ package application
 import (
 	"context"
 	"encoding/json"
+	"mfncanvas/internal/testutil/testdb"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,21 +15,21 @@ import (
 	channelsdto "mfncanvas/internal/modules/channels/dto"
 	channelsrepository "mfncanvas/internal/modules/channels/repository"
 	channelssvc "mfncanvas/internal/modules/channels/service"
-	settingsdto "mfncanvas/internal/modules/settings/dto"
 	"mfncanvas/internal/platform/config"
-	"mfncanvas/internal/platform/database"
 	"mfncanvas/internal/platform/outbound"
 	"mfncanvas/internal/shared/mediaconfig"
+	pricevalue "mfncanvas/internal/shared/pricing"
 	"mfncanvas/internal/shared/protocol"
+	"mfncanvas/internal/testutil/protocoltest"
 )
 
 func testAdmin() Actor { return Actor{ID: "admin-1", Role: "admin"} }
 
 func testRegistry(t *testing.T) *protocol.Registry {
 	t.Helper()
-	registry := channelssvc.LoadBundledOfficialRegistryForTest()
+	registry := protocoltest.LoadBundledOfficialRegistryForTest()
 	if len(registry.List("", "", true)) == 0 {
-		t.Skip("official protocol plugins are not available")
+		t.Fatalf("official protocol plugins are not available")
 	}
 	return registry
 }
@@ -40,45 +41,12 @@ func audioProtocolID(t *testing.T, registry *protocol.Registry) string {
 			return item.ID
 		}
 	}
-	t.Skip("no installed audio protocol")
+	t.Fatalf("no installed audio protocol")
 	return ""
 }
 
-func TestSettingsChannelAdapterRoundTrip(t *testing.T) {
-	db := database.OpenTestDB(t)
-	adapter := SettingsChannelAdapter{}
-	incoming := []settingsdto.ChannelConfig{{
-		ID: "c1", Name: "渠道", BaseURL: "https://api.example", APIKey: "k", Enabled: true,
-		MediaTransport: &mediaconfig.ReferenceMediaTransport{Image: "url"},
-	}}
-	if err := adapter.SaveChannels(db, incoming); err != nil {
-		t.Fatal(err)
-	}
-	channels, err := adapter.ListChannels(db)
-	if err != nil || len(channels) != 1 {
-		t.Fatalf("list = %#v err=%v", channels, err)
-	}
-	if channels[0].APIFormat != channelssvc.ChannelAPIFormatOpenAI || channels[0].Timeout != 600 {
-		t.Fatalf("normalized channel = %#v", channels[0])
-	}
-	if channels[0].MediaTransport == nil || channels[0].MediaTransport.Image != "url" {
-		t.Fatalf("media transport = %#v", channels[0].MediaTransport)
-	}
-	hydrated, err := adapter.HydrateChannels(db, channels)
-	if err != nil || len(hydrated) != 1 {
-		t.Fatalf("hydrate = %#v err=%v", hydrated, err)
-	}
-	if err := adapter.AttachInventoryStats(db, hydrated); err != nil {
-		t.Fatal(err)
-	}
-	normalized := adapter.NormalizeChannels([]settingsdto.ChannelConfig{{Name: "仅名称", BaseURL: "https://b.example"}})
-	if normalized[0].ID == "" || normalized[0].Timeout != 600 || normalized[0].Models == nil {
-		t.Fatalf("normalized = %#v", normalized[0])
-	}
-}
-
 func TestAdminChannelModelLifecycle(t *testing.T) {
-	db := database.OpenTestDB(t)
+	db := testdb.OpenTestDB(t)
 	registry := testRegistry(t)
 	protoID := audioProtocolID(t, registry)
 	if err := channelsrepository.NewStore(db).UpsertModelChannel(channelsdto.ModelChannel{
@@ -177,7 +145,7 @@ func TestAdminChannelModelLifecycle(t *testing.T) {
 		t.Fatalf("batch changed=%d err=%v", changed, err)
 	}
 	updated, err := svc.AdminGetChannelModel(admin, patched.ID)
-	if err != nil || updated.DisplayName != "批量改名" || updated.PriceVersion != current.PriceVersion+1 {
+	if err != nil || updated.DisplayName != "批量改名" || updated.PriceVersion != current.PriceVersion {
 		t.Fatalf("updated = %#v err=%v", updated, err)
 	}
 	if _, err := svc.BatchUpdateAdminAllChannelModels(admin, []channelssvc.BatchChannelModelUpdate{{
@@ -204,7 +172,7 @@ func TestAdminChannelModelLifecycle(t *testing.T) {
 }
 
 func TestAdminCapabilityTemplatesAndDefaults(t *testing.T) {
-	db := database.OpenTestDB(t)
+	db := testdb.OpenTestDB(t)
 	registry := testRegistry(t)
 	protoID := audioProtocolID(t, registry)
 	svc := New(db, Deps{ProtocolRegistry: func() (*protocol.Registry, error) { return registry, nil }})
@@ -270,7 +238,7 @@ func TestFetchChannelCatalogAndAdminCatalogImport(t *testing.T) {
 	}))
 	defer server.Close()
 
-	db := database.OpenTestDB(t)
+	db := testdb.OpenTestDB(t)
 	registry := testRegistry(t)
 	svc := New(db, Deps{
 		Pool:             pool,
@@ -296,10 +264,6 @@ func TestFetchChannelCatalogAndAdminCatalogImport(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	retired, err := svc.AdminSetChannelRetiredModels(admin, "c1", []string{" z-model ", "old", "old"})
-	if err != nil || len(retired) != 2 || retired[0] != "old" || retired[1] != "z-model" {
-		t.Fatalf("retired = %#v err=%v", retired, err)
-	}
 	diff, err := svc.ReadAdminChannelCatalog(admin, "c1")
 	if err != nil || len(diff.Added) != 2 || !diff.FirstRead {
 		t.Fatalf("diff = %#v err=%v", diff, err)
@@ -322,7 +286,7 @@ func TestFetchChannelCatalogAndAdminCatalogImport(t *testing.T) {
 }
 
 func TestModelCatalogAndLogicalModelRouting(t *testing.T) {
-	db := database.OpenTestDB(t)
+	db := testdb.OpenTestDB(t)
 	registry := testRegistry(t)
 	if err := channelsrepository.NewStore(db).UpsertModelChannel(channelsdto.ModelChannel{
 		ID: "c1", Name: "渠道", APIFormat: "openai", BaseURL: "https://api.example", Enabled: true,
@@ -336,6 +300,7 @@ func TestModelCatalogAndLogicalModelRouting(t *testing.T) {
 		PriceTiers: []channelsdto.ChannelModelPriceTier{{
 			ID: "tier-1", ChannelModelID: "cm1", SelectorKey: "{}", BillingMode: "fixed_request",
 			UnitPriceMicrocredits: 1000, Enabled: true, PriceConfigured: true,
+			CostPricing: pricevalue.CreditCostPricing{Configured: true, UnitPriceMicrocredits: 400},
 		}},
 	}
 	if err := channelsrepository.NewStore(db).SaveChannelModelWithPriceTiers(&model); err != nil {
@@ -383,9 +348,18 @@ func TestModelCatalogAndLogicalModelRouting(t *testing.T) {
 	if _, err := svc.AdminLogicalModels(actor); err == nil {
 		t.Fatal("non-admin logical models must be rejected")
 	}
+	if _, err := svc.SaveAdminLogicalModel(admin, "", channelssvc.LogicalModelRequest{
+		Code: "tts-unified", Name: "非法统一价", Capability: "audio", Enabled: true,
+		PricePolicy: "unified", BillingMode: "fixed_request", UnitPriceMicrocredits: -1,
+		CapabilitySpec: channelssvc.CapabilitySpec{Version: 1, Capability: "audio"},
+		DefaultOptions: map[string]any{},
+		Routes:         []channelssvc.LogicalRouteRequest{{ChannelModelID: "cm1", Enabled: true, Priority: 100, Weight: 100}},
+	}); err == nil {
+		t.Fatal("negative unified price must be rejected")
+	}
 	created, err := svc.SaveAdminLogicalModel(admin, "", channelssvc.LogicalModelRequest{
 		Code: "tts-pro", Name: "语音模型", Capability: "audio", Enabled: true,
-		PricePolicy: "unified", BillingMode: "fixed_request", UnitPriceMicrocredits: 500,
+		PricePolicy:    "channel",
 		CapabilitySpec: channelssvc.CapabilitySpec{Version: 1, Capability: "audio"},
 		DefaultOptions: map[string]any{},
 		Routes:         []channelssvc.LogicalRouteRequest{{ChannelModelID: "cm1", Enabled: true, Priority: 100, Weight: 100}},
@@ -404,7 +378,7 @@ func TestModelCatalogAndLogicalModelRouting(t *testing.T) {
 	if err != nil || len(publicModels) != 1 || publicModels[0].Code != "tts-pro" {
 		t.Fatalf("public logical models = %#v err=%v", publicModels, err)
 	}
-	// 统一定价按分组倍率换算。
+	// 跟随渠道价档报价走注入端口。
 	quote, err := svc.QuoteLogicalModel("u1", created.ID, channelssvc.ModelRequestIntent{Capability: "audio", Operation: "tts"})
 	if err != nil {
 		t.Fatal(err)
@@ -439,7 +413,7 @@ func TestModelCatalogAndLogicalModelRouting(t *testing.T) {
 }
 
 func TestRequestProtocolAdminBasics(t *testing.T) {
-	db := database.OpenTestDB(t)
+	db := testdb.OpenTestDB(t)
 	svc := New(db, Deps{})
 	admin := testAdmin()
 	if _, err := svc.AdminCheckRequestProtocol(context.Background(), Actor{ID: "u", Role: "user"}, channelssvc.RequestProtocolCheck{}); err == nil {
@@ -458,7 +432,7 @@ func TestRequestProtocolAdminBasics(t *testing.T) {
 }
 
 func TestBindableProtocolsIncludeWorkflows(t *testing.T) {
-	db := database.OpenTestDB(t)
+	db := testdb.OpenTestDB(t)
 	svc := New(db, Deps{
 		PluginProtocolCatalog: func(capability string) ([]PluginProtocolItem, error) {
 			return []PluginProtocolItem{{ID: "openai-image", PluginID: "openai-image", Name: "OpenAI 图片", Enabled: true, Categories: []string{"image"}}}, nil
@@ -485,12 +459,12 @@ func TestBindableProtocolsIncludeWorkflows(t *testing.T) {
 }
 
 func TestCapabilityConfigNormalizeAndWorkflowProtocol(t *testing.T) {
-	db := database.OpenTestDB(t)
+	db := testdb.OpenTestDB(t)
 	registry := testRegistry(t)
 	svc := New(db, Deps{ProtocolRegistry: func() (*protocol.Registry, error) { return registry, nil }})
 	adapter, ok := registry.Resolve("openai-image")
 	if !ok {
-		t.Skip("openai-image protocol not installed")
+		t.Fatalf("openai-image protocol not installed")
 	}
 	profile := channelssvc.DefaultModelCapabilityConfigForProtocol("openai-image", "image", "gpt-image-2")
 	params, err := protocol.ResolveImageParameters(adapter.Metadata().ImageParameters, nil, "gpt-image-2")
@@ -556,7 +530,7 @@ func TestChannelModelCatalogAuthAndMediaTransport(t *testing.T) {
 }
 
 func TestAdminCapabilityNormalizationAndReadyGate(t *testing.T) {
-	db := database.OpenTestDB(t)
+	db := testdb.OpenTestDB(t)
 	registry := testRegistry(t)
 	svc := New(db, Deps{ProtocolRegistry: func() (*protocol.Registry, error) { return registry, nil }})
 
@@ -667,7 +641,7 @@ func TestAdminCapabilityNormalizationAndReadyGate(t *testing.T) {
 }
 
 func TestSanitizePublicChannelModelContracts(t *testing.T) {
-	db := database.OpenTestDB(t)
+	db := testdb.OpenTestDB(t)
 	svc := New(db, Deps{})
 	if _, err := svc.sanitizePublicChannelModel("", &channelsdto.ChannelModel{
 		ModelKey: "img-1", Capability: "image", Protocol: "openai-images",
@@ -692,30 +666,89 @@ func TestSanitizePublicChannelModelContracts(t *testing.T) {
 	}
 }
 
-func TestSettingsChannelAdapterPreservesAPIFormats(t *testing.T) {
-	db := database.OpenTestDB(t)
-	adapter := SettingsChannelAdapter{}
-	channels := adapter.NormalizeChannels([]settingsdto.ChannelConfig{
-		{ID: "o", APIFormat: " OPENAI ", BaseURL: "https://api.example/v1", Models: []string{"m1"}},
-		{ID: "g", APIFormat: " GEMINI ", BaseURL: "https://generativelanguage.googleapis.com", Models: []string{"g1"}},
-		{ID: "r", BaseURL: "https://www.runninghub.cn"},
-	})
-	if channels[0].APIFormat != channelssvc.ChannelAPIFormatOpenAI || channels[1].APIFormat != channelssvc.ChannelAPIFormatGemini || channels[2].APIFormat != channelssvc.ChannelAPIFormatOpenAI {
-		t.Fatalf("api formats = %#v", channels)
+func TestNormalizeModelChannelPreservesAPIFormats(t *testing.T) {
+	normalized := []channelsdto.ModelChannel{
+		channelssvc.NormalizeModelChannel(channelsdto.ModelChannel{ID: "o", APIFormat: " OPENAI ", BaseURL: "https://api.example/v1", Models: []string{"m1"}}),
+		channelssvc.NormalizeModelChannel(channelsdto.ModelChannel{ID: "g", APIFormat: " GEMINI ", BaseURL: "https://generativelanguage.googleapis.com", Models: []string{"g1"}}),
+		channelssvc.NormalizeModelChannel(channelsdto.ModelChannel{ID: "r", BaseURL: "https://www.runninghub.cn"}),
 	}
-	rows, err := channelsserviceList(adapter, db)
-	if err != nil || len(rows) != 0 {
-		t.Fatalf("empty adapter list = %#v err=%v", rows, err)
+	if normalized[0].APIFormat != channelssvc.ChannelAPIFormatOpenAI || normalized[1].APIFormat != channelssvc.ChannelAPIFormatGemini || normalized[2].APIFormat != channelssvc.ChannelAPIFormatOpenAI {
+		t.Fatalf("api formats = %#v", normalized)
 	}
-}
-
-func channelsserviceList(adapter SettingsChannelAdapter, db *gorm.DB) ([]settingsdto.ChannelConfig, error) {
-	return adapter.ListChannels(db)
 }
 
 func TestSyncChannelModelsForChannelNoopsWithoutID(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	if err := channelssvc.SyncChannelModelsForChannel(store, channelsdto.ModelChannel{Models: []string{"a"}}); err != nil {
 		t.Fatalf("expected no-op without channel id, got %v", err)
+	}
+}
+
+func TestSaveAdminLogicalModelUnifiedReadbackAndPricePolicyValidation(t *testing.T) {
+	db := testdb.OpenTestDB(t)
+	repo := channelsrepository.NewStore(db)
+	if err := repo.UpsertModelChannel(channelsdto.ModelChannel{
+		ID: "c1", Name: "渠道一", APIFormat: channelssvc.ChannelAPIFormatOpenAI, BaseURL: "https://api.example", Enabled: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	model := channelsdto.ChannelModel{
+		ChannelID: "c1", ModelKey: "tts-1", ProviderModelKey: "tts-1", DisplayName: "TTS",
+		Capability: "audio", Protocol: "openai-audio", Enabled: true, PriceConfigured: true, PriceCurrency: "credits",
+		BillingMode: "fixed_request", PriceVersion: 1,
+		PriceTiers: []channelsdto.ChannelModelPriceTier{{
+			ID: "tier-1", SelectorKey: "{}", BillingMode: "fixed_request",
+			UnitPriceMicrocredits: 1000, Enabled: true, PriceConfigured: true,
+			CostPricing: pricevalue.CreditCostPricing{Configured: true, UnitPriceMicrocredits: 400},
+		}},
+	}
+	if err := repo.SaveChannelModelWithPriceTiers(&model); err != nil {
+		t.Fatal(err)
+	}
+	svc := New(db, Deps{AppendAudit: func(*gorm.DB, string, string, string, string, string, map[string]any) error { return nil }})
+	admin := testAdmin()
+	created, err := svc.SaveAdminLogicalModel(admin, "", channelssvc.LogicalModelRequest{
+		Code: "tts-unified", Name: "语音统一价", Capability: "audio", Enabled: true,
+		PricePolicy: "unified", BillingMode: "fixed_request", UnitPriceMicrocredits: 500,
+		CapabilitySpec: channelssvc.CapabilitySpec{Version: 1, Capability: "audio"},
+		DefaultOptions: map[string]any{},
+		Routes:         []channelssvc.LogicalRouteRequest{{ChannelModelID: model.ID, Enabled: true, Priority: 100, Weight: 100}},
+	})
+	if err != nil {
+		t.Fatalf("save unified: %v", err)
+	}
+	if created.PricePolicy != "unified" || created.BillingMode != "fixed_request" || created.UnitPriceMicrocredits != 500 {
+		t.Fatalf("unified readback = %#v", created.PublicLogicalModel)
+	}
+	// 再次保存不得把 unified 改写成 channel，且可继续编辑价格。
+	updated, err := svc.SaveAdminLogicalModel(admin, created.ID, channelssvc.LogicalModelRequest{
+		Code: "tts-unified", Name: "语音统一价二", Capability: "audio", Enabled: true,
+		PricePolicy: "unified", BillingMode: "fixed_request", UnitPriceMicrocredits: 650,
+		CapabilitySpec: channelssvc.CapabilitySpec{Version: 1, Capability: "audio"},
+		DefaultOptions: map[string]any{},
+		Routes:         []channelssvc.LogicalRouteRequest{{ChannelModelID: model.ID, Enabled: true, Priority: 100, Weight: 100}},
+	})
+	if err != nil {
+		t.Fatalf("resave unified: %v", err)
+	}
+	if updated.PricePolicy != "unified" || updated.UnitPriceMicrocredits != 650 || updated.Name != "语音统一价二" {
+		t.Fatalf("resaved unified = %#v", updated.PublicLogicalModel)
+	}
+	items, err := svc.AdminLogicalModels(admin)
+	if err != nil || len(items) != 1 || items[0].PricePolicy != "unified" || items[0].UnitPriceMicrocredits != 650 {
+		t.Fatalf("admin readback = %#v err=%v", items, err)
+	}
+	// 渠道策略不接受统一价字段残值。
+	channelSaved, err := svc.SaveAdminLogicalModel(admin, created.ID, channelssvc.LogicalModelRequest{
+		Code: "tts-unified", Name: "语音渠道价", Capability: "audio", Enabled: true,
+		PricePolicy: "channel", BillingMode: "token", UnitPriceMicrocredits: 999, ImagePricing: &pricevalue.ImagePricing{},
+		CapabilitySpec: channelssvc.CapabilitySpec{Version: 1, Capability: "audio"}, DefaultOptions: map[string]any{},
+		Routes: []channelssvc.LogicalRouteRequest{{ChannelModelID: model.ID, Enabled: true, Priority: 100, Weight: 100}},
+	})
+	if err != nil {
+		t.Fatalf("save channel: %v", err)
+	}
+	if channelSaved.PricePolicy != "channel" || channelSaved.BillingMode != "fixed_request" || channelSaved.UnitPriceMicrocredits != 0 || channelSaved.ImagePricing != nil {
+		t.Fatalf("channel residual fields not cleared: %#v", channelSaved.PublicLogicalModel)
 	}
 }

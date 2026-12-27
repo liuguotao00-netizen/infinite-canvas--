@@ -14,6 +14,60 @@ import (
 	"unicode/utf8"
 )
 
+// AgentSkillSelection 描述调用方选中的技能定位。
+type AgentSkillSelection struct {
+	Source string
+	ID     string
+}
+
+// ResolveSelectedAgentSkills 批量加载并按请求顺序解析选中的可用系统/用户 Skill（复用批量 HasFiles 标记，无 N+1 查文件）。
+func ResolveSelectedAgentSkills(store *gorm.DB, userID string, selected []AgentSkillSelection) ([]usersdto.AgentSkill, error) {
+	if len(selected) == 0 {
+		return nil, nil
+	}
+	repo := usersrepository.NewStore(store)
+	systemSkills, err := repo.ListEnabledSystemAgentSkills()
+	if err != nil {
+		return nil, err
+	}
+	systemByID := make(map[string]usersdto.AgentSkill, len(systemSkills))
+	for _, item := range systemSkills {
+		systemByID[item.ID] = item
+	}
+	userByID := map[string]usersdto.AgentSkill{}
+	if trimmedUserID := strings.TrimSpace(userID); trimmedUserID != "" {
+		userSkills, userErr := repo.ListUserAgentSkills(trimmedUserID)
+		if userErr != nil {
+			return nil, userErr
+		}
+		userByID = make(map[string]usersdto.AgentSkill, len(userSkills))
+		for _, item := range userSkills {
+			if item.Enabled {
+				userByID[item.ID] = item
+			}
+		}
+	}
+	result := make([]usersdto.AgentSkill, 0, len(selected))
+	for _, sel := range selected {
+		source, id := strings.TrimSpace(sel.Source), strings.TrimSpace(sel.ID)
+		if (source == usersdto.AgentSkillSourceSystem || source == "") && id != "" {
+			if item, ok := systemByID[id]; ok {
+				result = append(result, item)
+				continue
+			}
+		}
+		if (source == usersdto.AgentSkillSourceUser || source == "") && id != "" {
+			if item, ok := userByID[id]; ok {
+				result = append(result, item)
+			}
+		}
+	}
+	if len(result) == 0 {
+		return nil, errors.New("所选 Skill 不可用")
+	}
+	return result, nil
+}
+
 func ListEnabledSystemAgentSkills(store *gorm.DB) ([]usersdto.AgentSkill, error) {
 	return usersrepository.NewStore(store).ListEnabledSystemAgentSkills()
 }

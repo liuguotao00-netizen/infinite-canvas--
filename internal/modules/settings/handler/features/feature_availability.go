@@ -18,7 +18,7 @@ func (endpoints Endpoints) AdminFeatureAvailability(w http.ResponseWriter, r *ht
 		httpx.Fail(w, "未登录或权限不足")
 		return
 	}
-	features, err := endpoints.FeatureAvailabilityUseCases.AdminFeatureAvailability(actor)
+	features, err := endpoints.FeatureAvailabilityUseCases.AdminFeatureAvailability(actor.Actor())
 	if err != nil {
 		httpx.FailError(w, err)
 		return
@@ -46,12 +46,12 @@ func (endpoints Endpoints) AdminSaveFeatureAvailability(w http.ResponseWriter, r
 		httpx.Fail(w, "请求参数无效")
 		return
 	}
-	current, err := endpoints.FeatureAvailabilityUseCases.AdminFeatureAvailability(actor)
+	current, err := endpoints.FeatureAvailabilityUseCases.AdminFeatureAvailability(actor.Actor())
 	if err != nil {
 		httpx.FailError(w, err)
 		return
 	}
-	saved, err := endpoints.FeatureAvailabilityUseCases.UpdateFeatureAvailability(actor, settingssvc.ApplyFeatureAvailabilityPatch(current, patch))
+	saved, err := endpoints.FeatureAvailabilityUseCases.UpdateFeatureAvailability(actor.Actor(), settingssvc.ApplyFeatureAvailabilityPatch(current, patch))
 	if err != nil {
 		httpx.FailError(w, err)
 		return

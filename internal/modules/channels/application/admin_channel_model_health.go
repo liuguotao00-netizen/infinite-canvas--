@@ -14,19 +14,19 @@ func (svc Service) GetAdminChannelModelHealth(actor Actor, channelID string) (*c
 	if err := requireAdminChannelActor(actor); err != nil {
 		return nil, err
 	}
-	report, err := svc.deps.Health.Report(time.Now().UTC(), func(from, now time.Time) ([]channelsmod.Sample, bool, error) {
-		system, err := channelssvc.LoadSystemChannels(store)
-		if err != nil {
-			return nil, false, err
+	report, err := svc.deps.Health.ReportFromAggregates(time.Now().UTC(), func(from, now time.Time) ([]channelsmod.HealthAggregate, error) {
+		if svc.deps.ModelHealthAggregates == nil {
+			return []channelsmod.HealthAggregate{}, nil
+		}
+		system, loadErr := channelssvc.LoadSystemChannels(store)
+		if loadErr != nil {
+			return nil, loadErr
 		}
 		channelIDs := make([]string, 0, len(system))
 		for _, channel := range system {
 			channelIDs = append(channelIDs, channel.ID)
 		}
-		if svc.deps.ModelHealthSamples == nil {
-			return []channelsmod.Sample{}, false, nil
-		}
-		return svc.deps.ModelHealthSamples(from, now, channelIDs)
+		return svc.deps.ModelHealthAggregates(from, now, channelIDs)
 	})
 	if err != nil {
 		return nil, err

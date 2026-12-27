@@ -9,11 +9,11 @@ import (
 
 	channelsdto "mfncanvas/internal/modules/channels/dto"
 	channelsrepository "mfncanvas/internal/modules/channels/repository"
-	settingsservice "mfncanvas/internal/modules/settings/service"
+	kernel "mfncanvas/internal/platform/kernel"
 	mediaconfig "mfncanvas/internal/shared/mediaconfig"
 )
 
-// NormalizeModelChannel 归一化系统渠道：APIFormat、稳定 ID、超时、退役模型与媒体传输默认值。
+// NormalizeModelChannel 归一化系统渠道：APIFormat、稳定 ID、超时与媒体传输默认值。
 func NormalizeModelChannel(channel channelsdto.ModelChannel) channelsdto.ModelChannel {
 	channel.APIFormat = NormalizeChannelAPIFormat(channel.APIFormat)
 	if channel.ID == "" {
@@ -24,16 +24,6 @@ func NormalizeModelChannel(channel channelsdto.ModelChannel) channelsdto.ModelCh
 	}
 	if channel.Timeout <= 0 {
 		channel.Timeout = 600
-	}
-	if strings.TrimSpace(channel.RetiredModelsJSON) != "" {
-		var retired []string
-		if err := json.Unmarshal([]byte(channel.RetiredModelsJSON), &retired); err == nil {
-			channel.RetiredModels = retired
-		}
-	} else if len(channel.RetiredModels) > 0 {
-		if encoded, err := json.Marshal(channel.RetiredModels); err == nil {
-			channel.RetiredModelsJSON = string(encoded)
-		}
 	}
 	if channel.MediaTransport == nil && strings.TrimSpace(channel.MediaTransportJSON) != "" {
 		var parsed mediaconfig.ReferenceMediaTransport
@@ -52,7 +42,7 @@ func NormalizeModelChannel(channel channelsdto.ModelChannel) channelsdto.ModelCh
 
 // StableModelChannelID 按渠道名称与地址生成稳定 ID。
 func StableModelChannelID(channel channelsdto.ModelChannel) string {
-	return "channel-" + settingsservice.ProviderSecureHash([]string{channel.Name, channel.BaseURL})
+	return "channel-" + ProviderSecureHash([]string{channel.Name, channel.BaseURL})
 }
 
 // LoadSystemChannels 读取系统渠道真相源（model_channels），媒体传输配置随渠道列一并加载。
@@ -107,7 +97,7 @@ func NormalizeMediaTransport(input *mediaconfig.ReferenceMediaTransport) (*media
 		switch *field {
 		case "", "inherit", "protocol", "url", "base64":
 		default:
-			return nil, settingsservice.BadRequest("参考素材发送方式只能是跟随上级、协议默认、URL 或 Base64")
+			return nil, kernel.BadRequest("参考素材发送方式只能是跟随上级、协议默认、URL 或 Base64")
 		}
 	}
 	return &value, nil
@@ -117,7 +107,7 @@ func NormalizeMediaTransport(input *mediaconfig.ReferenceMediaTransport) (*media
 func SaveChannelMediaTransportSetting(store *gorm.DB, channelID string, value *mediaconfig.ReferenceMediaTransport) error {
 	channelID = strings.TrimSpace(channelID)
 	if channelID == "" {
-		return settingsservice.BadRequest("渠道 ID 无效")
+		return kernel.BadRequest("渠道 ID 无效")
 	}
 	normalized, err := NormalizeMediaTransport(value)
 	if err != nil {
@@ -165,7 +155,7 @@ func SelectModelChannelForModel(store *gorm.DB, modelName string, channelID stri
 			return channelsdto.ModelChannel{}, err
 		}
 		if !found || !channel.Enabled {
-			return channelsdto.ModelChannel{}, errors.New("指定模型渠道不可用")
+			return channelsdto.ModelChannel{}, kernel.NewBusinessError(kernel.ReasonInvalidArgument, "指定模型渠道不可用")
 		}
 		if modelName != "" {
 			row, ok, err := channelsrepository.NewStore(store).GetChannelModel(channel.ID, modelName)
@@ -173,13 +163,13 @@ func SelectModelChannelForModel(store *gorm.DB, modelName string, channelID stri
 				return channelsdto.ModelChannel{}, err
 			}
 			if !ok || !row.Enabled {
-				return channelsdto.ModelChannel{}, errors.New("指定模型渠道不可用")
+				return channelsdto.ModelChannel{}, kernel.NewBusinessError(kernel.ReasonInvalidArgument, "指定模型渠道不可用")
 			}
 		}
 		return channel, nil
 	}
 	if modelName == "" {
-		return channelsdto.ModelChannel{}, errors.New("缺少模型")
+		return channelsdto.ModelChannel{}, kernel.NewBusinessError(kernel.ReasonInvalidArgument, "缺少模型")
 	}
 	enabled := true
 	rows, err := channelsrepository.NewStore(store).ListChannelModels(channelsrepository.ChannelModelListFilter{Enabled: &enabled})
@@ -198,7 +188,7 @@ func SelectModelChannelForModel(store *gorm.DB, modelName string, channelID stri
 			return channel, nil
 		}
 	}
-	return channelsdto.ModelChannel{}, errors.New("没有可用供应线路")
+	return channelsdto.ModelChannel{}, kernel.NewBusinessError(kernel.ReasonInvalidArgument, "没有可用供应线路")
 }
 
 // BuildModelChannelURL 拼接渠道请求地址；Gemini 走专用路径，OpenAI 兼容自动补 /v1。
@@ -211,7 +201,7 @@ func BuildModelChannelURL(channel channelsdto.ModelChannel, path string) string 
 
 // BuildOpenAIModelChannelURL 拼接 OpenAI 兼容渠道地址（不覆盖已有版本后缀）。
 func BuildOpenAIModelChannelURL(channel channelsdto.ModelChannel, path string) string {
-	baseURL := settingsservice.NormalizeModelChannelBaseURL(channel.BaseURL)
+	baseURL := NormalizeModelChannelBaseURL(channel.BaseURL)
 	lowerBaseURL := strings.ToLower(baseURL)
 	if !strings.HasSuffix(lowerBaseURL, "/v1") && !strings.HasSuffix(lowerBaseURL, "/api/v3") && !strings.HasSuffix(lowerBaseURL, "/api/plan/v3") && !strings.HasSuffix(lowerBaseURL, "/api/paas/v4") {
 		baseURL += "/v1"

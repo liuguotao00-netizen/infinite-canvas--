@@ -3,6 +3,7 @@ package users
 
 import (
 	"encoding/json"
+	usersdto "mfncanvas/internal/modules/users/dto"
 )
 
 type deletedResponse struct {
@@ -14,7 +15,7 @@ type idResponse struct {
 }
 
 type assetResponse struct {
-	Asset AssetSummary `json:"asset"`
+	Asset usersdto.AssetSummary `json:"asset"`
 }
 
 type assetsResponse struct {
@@ -26,11 +27,11 @@ type assetIDsResponse struct {
 }
 
 type assetFoldersResponse struct {
-	Folders []AssetFolder `json:"folders"`
+	Folders []usersdto.AssetFolder `json:"folders"`
 }
 
 type assetFolderResponse struct {
-	Folder AssetFolder `json:"folder"`
+	Folder usersdto.AssetFolder `json:"folder"`
 }
 
 type moveAssetsToFolderResponse struct {

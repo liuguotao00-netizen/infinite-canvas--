@@ -1,8 +1,6 @@
 package service
 
 import (
-	"encoding/json"
-
 	"gorm.io/gorm"
 
 	"mfncanvas/internal/modules/settings/repository"
@@ -18,7 +16,7 @@ type PaymentSettings struct {
 
 // ReadPaymentSettings 读取私有支付设置；不向其它模块暴露设置模型与仓储。
 func ReadPaymentSettings(db *gorm.DB) (PaymentSettings, error) {
-	s, err := repository.GetSettings[json.RawMessage](db)
+	s, err := repository.GetSettings(db)
 	if err != nil {
 		return PaymentSettings{}, err
 	}

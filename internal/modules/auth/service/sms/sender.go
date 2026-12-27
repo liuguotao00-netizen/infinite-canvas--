@@ -4,21 +4,54 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	settingsdto "mfncanvas/internal/modules/settings/dto"
-	"mfncanvas/internal/platform/kernel"
-
+	"net/http"
 	"strings"
 	"time"
 
-	openapi "github.com/alibabacloud-go/darabonba-openapi/v2/client"
-	util "github.com/alibabacloud-go/tea-utils/v2/service"
+	settingsdto "mfncanvas/internal/modules/settings/dto"
+	"mfncanvas/internal/platform/kernel"
+	"mfncanvas/internal/platform/outbound"
+	"mfncanvas/internal/platform/secret"
 
+	openapi "github.com/alibabacloud-go/darabonba-openapi/v2/client"
 	dysmsapi "github.com/alibabacloud-go/dysmsapi-20170525/v3/client"
+	util "github.com/alibabacloud-go/tea-utils/v2/service"
 	"github.com/tencentcloud/tencentcloud-sdk-go/tencentcloud/common"
 	"github.com/tencentcloud/tencentcloud-sdk-go/tencentcloud/common/profile"
-
 	sms "github.com/tencentcloud/tencentcloud-sdk-go/tencentcloud/sms/v20210111"
 )
+
+const defaultSMSSendTimeout = 20 * time.Second
+
+// outboundAliyunHTTPClient 将阿里云 OpenAPI SDK 的 HTTP 出站收口到 platform/outbound，
+// 忽略 SDK 内部自建的裸 Transport，确保 SSRF 防护、代理策略、逐跳重定向拦截与 ctx 取消生效。
+type outboundAliyunHTTPClient struct {
+	ctx    context.Context
+	client *http.Client
+}
+
+func (c *outboundAliyunHTTPClient) Call(request *http.Request, _ *http.Transport) (*http.Response, error) {
+	if request == nil {
+		return nil, fmt.Errorf("短信请求无效")
+	}
+	if c.ctx != nil {
+		request = request.WithContext(c.ctx)
+	}
+	outbound.ApplyDefaultOutboundHeaders(request)
+	return c.client.Do(request)
+}
+
+func smsTimeoutFromContext(ctx context.Context) time.Duration {
+	if ctx != nil {
+		if deadline, ok := ctx.Deadline(); ok {
+			remaining := time.Until(deadline)
+			if remaining > 0 && remaining < defaultSMSSendTimeout {
+				return remaining
+			}
+		}
+	}
+	return defaultSMSSendTimeout
+}
 
 // humanizeSendError 将厂商 SDK 报错转为便于后台日志排查的简短说明。
 func humanizeSendError(err error) error {
@@ -45,37 +78,64 @@ func humanizeSendError(err error) error {
 }
 
 // SendContext 沿请求/worker ctx 向手机号发送验证码，provider 为 aliyun 或 tencent。
-func SendContext(ctx context.Context, provider string, vendor settingsdto.SmsVendorSetting, phone string, templateID string, code string) (latencyMs int64, err error) {
+// 所有厂商 SDK HTTP 请求统一经 platform/outbound.Pool 发出，不绕过统一出站策略。
+func SendContext(ctx context.Context, pool *outbound.Pool, provider string, vendor settingsdto.SmsVendorSetting, phone string, templateID string, code string) (latencyMs int64, err error) {
 	start := time.Now()
 	if ctx == nil {
 		var cancel context.CancelFunc
-		ctx, cancel = kernel.BoundedContext(20 * time.Second)
+		ctx, cancel = kernel.BoundedContext(defaultSMSSendTimeout)
 		defer cancel()
+	}
+	if pool == nil {
+		localPool := outbound.NewPool()
+		defer localPool.Close()
+		pool = localPool
 	}
 	switch strings.ToLower(strings.TrimSpace(provider)) {
 	case "aliyun":
-		err = sendAliyun(ctx, vendor, phone, templateID, code)
+		err = sendAliyun(ctx, pool, vendor, phone, templateID, code)
 	case "tencent":
-		err = sendTencent(ctx, vendor, phone, templateID, code)
+		err = sendTencent(ctx, pool, vendor, phone, templateID, code)
 	default:
 		err = fmt.Errorf("不支持的短信厂商: %s", provider)
 	}
 	return time.Since(start).Milliseconds(), err
 }
 
-func sendAliyun(ctx context.Context, vendor settingsdto.SmsVendorSetting, phone string, templateID string, code string) error {
+// resolveVendorAccessKeySecret 在发送前将密文形态的 AccessKeySecret 解密为明文；
+// 若上游调用方已解密为明文则直接透传，绝不把密文直接提交给短信厂商。
+func resolveVendorAccessKeySecret(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if strings.HasPrefix(trimmed, secret.CipherPrefix) {
+		plain, err := secret.DecryptFor(secret.DomainAuthSmsSecret, trimmed)
+		if err != nil {
+			return "", fmt.Errorf("短信 AccessKey Secret 解密失败，请重新保存短信配置: %w", err)
+		}
+		return plain, nil
+	}
+	return raw, nil
+}
+
+func sendAliyun(ctx context.Context, pool *outbound.Pool, vendor settingsdto.SmsVendorSetting, phone string, templateID string, code string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	secretValue, err := resolveVendorAccessKeySecret(vendor.AccessKeySecret)
+	if err != nil {
+		return err
+	}
+	httpClient := pool.OutboundHTTPClient(smsTimeoutFromContext(ctx))
+	endpoint := "dysmsapi.aliyuncs.com"
 	cfg := &openapi.Config{
 		AccessKeyId:     &vendor.AccessKeyID,
-		AccessKeySecret: &vendor.AccessKeySecret,
+		AccessKeySecret: &secretValue,
+		Endpoint:        &endpoint,
+		HttpClient:      &outboundAliyunHTTPClient{ctx: ctx, client: httpClient},
 	}
 	region := strings.TrimSpace(vendor.Region)
 	if region == "" {
 		region = "cn-hangzhou"
 	}
-	cfg.Endpoint = &[]string{"dysmsapi.aliyuncs.com"}[0]
 	client, err := dysmsapi.NewClient(cfg)
 	if err != nil {
 		return err
@@ -88,7 +148,7 @@ func sendAliyun(ctx context.Context, vendor settingsdto.SmsVendorSetting, phone 
 		TemplateParam: &[]string{string(param)}[0],
 	}
 	_ = region
-	// 阿里云 SDK 未暴露 context 参数：调用前检查取消信号，并用剩余 deadline 约束单次请求超时。
+	// 阿里云 SDK 未暴露 context 参数：除通过 outboundAliyunHTTPClient 绑定 ctx 外，同步按剩余 deadline 约束超时。
 	runtime := &util.RuntimeOptions{}
 	if deadline, ok := ctx.Deadline(); ok {
 		remaining := int(time.Until(deadline).Milliseconds())
@@ -115,11 +175,15 @@ func sendAliyun(ctx context.Context, vendor settingsdto.SmsVendorSetting, phone 
 	return nil
 }
 
-func sendTencent(ctx context.Context, vendor settingsdto.SmsVendorSetting, phone string, templateID string, code string) error {
+func sendTencent(ctx context.Context, pool *outbound.Pool, vendor settingsdto.SmsVendorSetting, phone string, templateID string, code string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	credential := common.NewCredential(vendor.AccessKeyID, vendor.AccessKeySecret)
+	secretValue, err := resolveVendorAccessKeySecret(vendor.AccessKeySecret)
+	if err != nil {
+		return err
+	}
+	credential := common.NewCredential(vendor.AccessKeyID, secretValue)
 	region := strings.TrimSpace(vendor.Region)
 	if region == "" {
 		region = "ap-guangzhou"
@@ -129,6 +193,9 @@ func sendTencent(ctx context.Context, vendor settingsdto.SmsVendorSetting, phone
 	if err != nil {
 		return err
 	}
+	// 注入 platform/outbound 的受控 RoundTripper，保证每一跳均经过 SSRF 与代理策略校验。
+	httpClient := pool.OutboundHTTPClient(smsTimeoutFromContext(ctx))
+	client.WithHttpTransport(httpClient.Transport)
 	request := sms.NewSendSmsRequest()
 	request.SmsSdkAppId = &vendor.SDKAppID
 	request.SignName = &vendor.SignName
@@ -137,7 +204,7 @@ func sendTencent(ctx context.Context, vendor settingsdto.SmsVendorSetting, phone
 	request.PhoneNumberSet = common.StringPtrs([]string{"+86" + phone})
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, 20*time.Second)
+		ctx, cancel = context.WithTimeout(ctx, defaultSMSSendTimeout)
 		defer cancel()
 	}
 	_, err = client.SendSmsWithContext(ctx, request)

@@ -1,6 +1,7 @@
 package admin
 
 import (
+	billingdto "mfncanvas/internal/modules/billing/dto"
 	"mfncanvas/internal/platform/httpx"
 	"net/http"
 )
@@ -27,15 +28,16 @@ func (endpoints Endpoints) AdminSaveCreditPolicy(w http.ResponseWriter, r *http.
 		httpx.FailWithStatus(w, http.StatusMethodNotAllowed, "方法不允许")
 		return
 	}
-	if _, ok := endpoints.UserFromContext(r.Context()); !ok {
+	user, ok := endpoints.UserFromContext(r.Context())
+	if !ok {
 		httpx.Fail(w, "未登录或权限不足")
 		return
 	}
-	var policy CreditPolicy
+	var policy billingdto.CreditPolicy
 	if err := httpx.DecodeJSON(w, r, &policy); err != nil {
 		return
 	}
-	saved, err := endpoints.AdminFinanceUseCases.SaveCreditPolicy(policy)
+	saved, err := endpoints.AdminFinanceUseCases.SaveCreditPolicy(user.ID, policy)
 	if err != nil {
 		httpx.FailError(w, err)
 		return

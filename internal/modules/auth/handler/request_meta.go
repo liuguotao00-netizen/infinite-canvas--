@@ -8,7 +8,7 @@ import (
 
 func RequestMeta(r *http.Request) authsvc.SessionMeta {
 	return authsvc.SessionMetaFromRequest(
-		httpx.ClientIP(r.RemoteAddr, r.Header.Get("X-Forwarded-For")),
+		httpx.ClientIPFromRequest(r),
 		r.UserAgent(),
 		r.Header.Get("X-Device-Id"),
 		r.Header.Get("X-Device-Name"),

@@ -38,15 +38,6 @@ func (endpoints Endpoints) SaveUserVideoGenerationLogs(w http.ResponseWriter, r 
 	httpx.OK(w, logs)
 }
 
-// DeleteUserVideoGenerationLog 删除单条视频生成日志。
-func (endpoints Endpoints) DeleteUserVideoGenerationLog(w http.ResponseWriter, r *http.Request, id string) {
-	if err := endpoints.GenerationLogUseCases.DeleteCurrentUserVideoGenerationLog(r.Context(), id); err != nil {
-		httpx.FailError(w, err)
-		return
-	}
-	httpx.OK(w, deletedResponse{Deleted: true})
-}
-
 // DeleteUserVideoGenerationLogs 批量删除视频生成日志。
 func (endpoints Endpoints) DeleteUserVideoGenerationLogs(w http.ResponseWriter, r *http.Request) {
 	var request generationLogIDsRequest
@@ -84,15 +75,6 @@ func (endpoints Endpoints) SaveUserImageGenerationLogs(w http.ResponseWriter, r 
 		return
 	}
 	httpx.OK(w, logs)
-}
-
-// DeleteUserImageGenerationLog 删除单条图片生成日志。
-func (endpoints Endpoints) DeleteUserImageGenerationLog(w http.ResponseWriter, r *http.Request, id string) {
-	if err := endpoints.GenerationLogUseCases.DeleteCurrentUserImageGenerationLog(r.Context(), id); err != nil {
-		httpx.FailError(w, err)
-		return
-	}
-	httpx.OK(w, deletedResponse{Deleted: true})
 }
 
 // DeleteUserImageGenerationLogs 批量删除图片生成日志。

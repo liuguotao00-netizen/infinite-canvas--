@@ -27,13 +27,42 @@ func ParseTokenUsageFromResponse(body []byte, capability string) TokenUsage {
 			}
 			continue
 		}
-		rawUsage, _ := payload["usage"].(map[string]any)
-		if rawUsage == nil {
-			continue
+		if rawUsage, ok := payload["usage"].(map[string]any); ok && rawUsage != nil {
+			applyTextTokenUsage(&usage, rawUsage)
 		}
-		applyTextTokenUsage(&usage, rawUsage)
+		if meta, ok := payload["usageMetadata"].(map[string]any); ok && meta != nil {
+			applyGeminiUsageMetadata(&usage, meta)
+		}
 	}
 	return usage
+}
+
+// applyGeminiUsageMetadata 解析 Gemini 原生 usageMetadata，并将 thoughtsTokenCount 累加计入输出 Token，避免丢弃思考成本。
+func applyGeminiUsageMetadata(dest *TokenUsage, meta map[string]any) {
+	if dest == nil || len(meta) == 0 {
+		return
+	}
+	promptTokens, hasPrompt := firstInt64Value(meta, "promptTokenCount")
+	candidatesTokens, hasCandidates := firstInt64Value(meta, "candidatesTokenCount")
+	thoughtsTokens, hasThoughts := firstInt64Value(meta, "thoughtsTokenCount")
+	if hasPrompt && promptTokens >= 0 {
+		dest.InputTokens = promptTokens
+		dest.Available = true
+	}
+	if (hasCandidates && candidatesTokens >= 0) || (hasThoughts && thoughtsTokens >= 0) {
+		var out int64
+		if hasCandidates && candidatesTokens > 0 {
+			out += candidatesTokens
+		}
+		if hasThoughts && thoughtsTokens > 0 {
+			out += thoughtsTokens
+		}
+		dest.OutputTokens = out
+		dest.Available = true
+	}
+	if cached, ok := firstInt64Value(meta, "cachedContentTokenCount"); ok && cached >= 0 {
+		dest.CachedTokens = cached
+	}
 }
 
 func applyTextTokenUsage(dest *TokenUsage, usage map[string]any) {

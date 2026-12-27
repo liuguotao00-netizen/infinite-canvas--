@@ -16,25 +16,28 @@ import (
 var LogicalModelCodePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{1,79}$`)
 
 type LogicalModelRequest struct {
-	ImagePricing                *pricevalue.ImagePricing `json:"imagePricing,omitempty"`
-	Code                        string                   `json:"code"`
-	Name                        string                   `json:"name"`
-	Icon                        string                   `json:"icon"`
-	Description                 string                   `json:"description"`
-	Capability                  string                   `json:"capability"`
-	Enabled                     bool                     `json:"enabled"`
-	SortOrder                   int                      `json:"sortOrder"`
-	PricePolicy                 string                   `json:"pricePolicy"`
-	BillingMode                 string                   `json:"billingMode"`
-	UnitPriceMicrocredits       int64                    `json:"unitPriceMicrocredits"`
-	InputPriceMicrocredits      int64                    `json:"inputPriceMicrocredits"`
-	OutputPriceMicrocredits     int64                    `json:"outputPriceMicrocredits"`
-	CachedPriceMicrocredits     int64                    `json:"cachedPriceMicrocredits"`
-	CacheWritePriceMicrocredits int64                    `json:"cacheWritePriceMicrocredits"`
-	CapabilitySpec              CapabilitySpec           `json:"capabilitySpec"`
-	DefaultOptions              map[string]any           `json:"defaultOptions"`
-	Routes                      []LogicalRouteRequest    `json:"routes"`
-	// SourceChannelModelID 仅供系统渠道同步流程使用，前台模型不再拥有独立的能力和价格真相。
+	ImagePricing                               *pricevalue.ImagePricing `json:"imagePricing,omitempty"`
+	Code                                       string                   `json:"code"`
+	Name                                       string                   `json:"name"`
+	Icon                                       string                   `json:"icon"`
+	Description                                string                   `json:"description"`
+	Capability                                 string                   `json:"capability"`
+	Enabled                                    bool                     `json:"enabled"`
+	SortOrder                                  int                      `json:"sortOrder"`
+	PricePolicy                                string                   `json:"pricePolicy"`
+	BillingMode                                string                   `json:"billingMode"`
+	UnitPriceMicrocredits                      int64                    `json:"unitPriceMicrocredits"`
+	InputPriceMicrocredits                     int64                    `json:"inputPriceMicrocredits"`
+	OutputPriceMicrocredits                    int64                    `json:"outputPriceMicrocredits"`
+	CachedPriceMicrocredits                    int64                    `json:"cachedPriceMicrocredits"`
+	CacheWritePriceMicrocredits                int64                    `json:"cacheWritePriceMicrocredits"`
+	ReferenceVideoBilling                      bool                     `json:"referenceVideoBilling"`
+	ReferenceVideoUnitPriceMicrocredits        int64                    `json:"referenceVideoUnitPriceMicrocredits"`
+	ReferenceVideoOutputTokenPriceMicrocredits int64                    `json:"referenceVideoOutputTokenPriceMicrocredits"`
+	CapabilitySpec                             CapabilitySpec           `json:"capabilitySpec"`
+	DefaultOptions                             map[string]any           `json:"defaultOptions"`
+	Routes                                     []LogicalRouteRequest    `json:"routes"`
+	// SourceChannelModelID 仅用于标识系统渠道模型同步投影来源；同步只补默认能力合同与线路，不覆盖已选价格策略与统一价字段。
 	SourceChannelModelID string `json:"-"`
 }
 
@@ -46,30 +49,37 @@ type LogicalRouteRequest struct {
 }
 
 type PublicLogicalModel struct {
-	ImagePricing                *pricevalue.ImagePricing      `json:"imagePricing,omitempty"`
-	ID                          string                        `json:"id"`
-	Code                        string                        `json:"code"`
-	Name                        string                        `json:"name"`
-	Icon                        string                        `json:"icon"`
-	Description                 string                        `json:"description"`
-	Capability                  string                        `json:"capability"`
-	SortOrder                   int                           `json:"sortOrder"`
-	PricePolicy                 string                        `json:"pricePolicy"`
-	PricingMode                 string                        `json:"pricingMode"`
-	DisplayPrice                *int64                        `json:"displayPrice,omitempty"`
-	PriceLabel                  string                        `json:"priceLabel"`
-	BillingMode                 string                        `json:"billingMode"`
-	UnitPriceMicrocredits       int64                         `json:"unitPriceMicrocredits"`
-	InputPriceMicrocredits      int64                         `json:"inputPriceMicrocredits"`
-	OutputPriceMicrocredits     int64                         `json:"outputPriceMicrocredits"`
-	CachedPriceMicrocredits     int64                         `json:"cachedPriceMicrocredits"`
-	CacheWritePriceMicrocredits int64                         `json:"cacheWritePriceMicrocredits"`
-	PriceTiers                  []PublicLogicalModelPriceTier `json:"priceTiers"`
-	CapabilitySpec              CapabilitySpec                `json:"capabilitySpec"`
+	ImagePricing                               *pricevalue.ImagePricing      `json:"imagePricing,omitempty"`
+	ID                                         string                        `json:"id"`
+	Code                                       string                        `json:"code"`
+	Name                                       string                        `json:"name"`
+	Icon                                       string                        `json:"icon"`
+	Description                                string                        `json:"description"`
+	Capability                                 string                        `json:"capability"`
+	SortOrder                                  int                           `json:"sortOrder"`
+	PricePolicy                                string                        `json:"pricePolicy"`
+	PricingMode                                string                        `json:"pricingMode"`
+	DisplayPrice                               *int64                        `json:"displayPrice,omitempty"`
+	PriceLabel                                 string                        `json:"priceLabel"`
+	BillingMode                                string                        `json:"billingMode"`
+	UnitPriceMicrocredits                      int64                         `json:"unitPriceMicrocredits"`
+	InputPriceMicrocredits                     int64                         `json:"inputPriceMicrocredits"`
+	OutputPriceMicrocredits                    int64                         `json:"outputPriceMicrocredits"`
+	CachedPriceMicrocredits                    int64                         `json:"cachedPriceMicrocredits"`
+	CacheWritePriceMicrocredits                int64                         `json:"cacheWritePriceMicrocredits"`
+	ReferenceVideoBilling                      bool                          `json:"referenceVideoBilling"`
+	ReferenceVideoUnitPriceMicrocredits        int64                         `json:"referenceVideoUnitPriceMicrocredits"`
+	ReferenceVideoOutputTokenPriceMicrocredits int64                         `json:"referenceVideoOutputTokenPriceMicrocredits"`
+	PriceTiers                                 []PublicLogicalModelPriceTier `json:"priceTiers"`
+	CapabilitySpec                             CapabilitySpec                `json:"capabilitySpec"`
 	// CapabilityProfiles 是创作端可见的匿名能力组合，不暴露其背后的供应线路关系。
 	CapabilityProfiles []CapabilitySpec `json:"capabilityProfiles"`
 	DefaultOptions     map[string]any   `json:"defaultOptions"`
 	Available          bool             `json:"available"`
+	// ThinkingLevels/ThinkingDefault/SupportsThinking 暴露文本模型可选思考深度（按路由能力合同聚合）。
+	ThinkingLevels   []string `json:"thinkingLevels,omitempty"`
+	ThinkingDefault  string   `json:"thinkingDefault,omitempty"`
+	SupportsThinking bool     `json:"supportsThinking"`
 }
 
 // PublicLogicalModelPriceTier 是创作端用于约束规格选择和展示当前报价的安全投影，
@@ -102,6 +112,8 @@ type AdminLogicalRoute struct {
 	Priority              int    `json:"priority"`
 	Weight                int    `json:"weight"`
 	Available             bool   `json:"available"`
+	Broken                bool   `json:"broken,omitempty"`
+	BrokenReason          string `json:"brokenReason,omitempty"`
 	structurallyAvailable bool
 	CapabilitySpec        CapabilitySpec `json:"capabilitySpec"`
 }
@@ -135,6 +147,21 @@ type RouteSimulationResult struct {
 	Candidates   []RouteSimulationCandidate `json:"candidates"`
 }
 
+// LogicalModelRouteChannelReady 统一判定单条供应线路在结构上是否可用（线路启用且权重>0、渠道模型启用、所属系统渠道启用）。
+func LogicalModelRouteChannelReady(route channelsdto.LogicalModelRoute, channelModel channelsdto.ChannelModel, channel channelsdto.ModelChannel, channelExists bool) bool {
+	return route.Enabled && route.Weight > 0 && channelModel.Enabled && channelExists && channel.Enabled
+}
+
+// LogicalModelRouteBillingReady 统一判定渠道模型是否满足逻辑模型的计费策略与 Token 计费协议约束。
+// 管理端诊断（BuildAdminLogicalModel）、保存校验与运行时路由目录（LoadRouteCatalog）共用此唯一实现，
+// 避免后台诊断显示可用而运行时不可选。
+func LogicalModelRouteBillingReady(item channelsdto.LogicalModel, channelModel channelsdto.ChannelModel) bool {
+	if item.PricePolicy == "unified" && item.BillingMode == "token" && !SupportsTokenBilling(item.Capability, channelModel.Protocol) {
+		return false
+	}
+	return ChannelModelSupportsPricePolicy(channelModel, item.PricePolicy)
+}
+
 func BuildAdminLogicalModel(item channelsdto.LogicalModel, graph *channelsrepository.LogicalModelGraph, systemChannelByID map[string]channelsdto.ModelChannel) (*AdminLogicalModel, error) {
 	productSpec, err := DecodeCapabilitySpec(graph.Revision.CapabilitySpecJSON)
 	if err != nil {
@@ -146,27 +173,55 @@ func BuildAdminLogicalModel(item channelsdto.LogicalModel, graph *channelsreposi
 	}
 	admin := AdminLogicalModel{PublicLogicalModel: BuildPublicLogicalModel(CachedLogicalModel{Model: item, ProductSpec: productSpec, Defaults: map[string]any{}}, false), Enabled: item.Enabled, ActiveRevisionID: graph.Revision.ID, RevisionVersion: graph.Revision.Version, Routes: []AdminLogicalRoute{}}
 	projectionRoutes := make([]CachedLogicalRoute, 0, len(graph.Routes))
+	brokenRouteCount := 0
 	for _, route := range graph.Routes {
 		channelModel, channelOK := channelModelByID[route.ChannelModelID]
 		if !channelOK {
-			return nil, errors.New("供应线路引用的渠道模型不存在")
+			brokenRouteCount++
+			admin.Routes = append(admin.Routes, AdminLogicalRoute{
+				ID:             route.ID,
+				ChannelModelID: route.ChannelModelID,
+				Enabled:        route.Enabled,
+				Priority:       route.Priority,
+				Weight:         route.Weight,
+				Available:      false,
+				Broken:         true,
+				BrokenReason:   "供应线路引用的渠道模型不存在或已删除",
+			})
+			continue
 		}
 		capabilitySpec, specErr := ChannelModelCapabilitySpec(channelModel)
 		if specErr != nil {
-			return nil, specErr
+			brokenRouteCount++
+			admin.Routes = append(admin.Routes, AdminLogicalRoute{
+				ID:               route.ID,
+				ChannelModelID:   channelModel.ID,
+				ChannelID:        channelModel.ChannelID,
+				ChannelModelKey:  channelModel.ModelKey,
+				ChannelModelName: channelModel.DisplayName,
+				Enabled:          route.Enabled,
+				Priority:         route.Priority,
+				Weight:           route.Weight,
+				Available:        false,
+				Broken:           true,
+				BrokenReason:     specErr.Error(),
+			})
+			continue
 		}
-		_, channelOK = systemChannelByID[channelModel.ChannelID]
-		structurallyAvailable := route.Enabled && route.Weight > 0 && channelModel.Enabled && channelOK
+		systemChannel, systemChannelOK := systemChannelByID[channelModel.ChannelID]
+		structurallyAvailable := LogicalModelRouteChannelReady(route, channelModel, systemChannel, systemChannelOK)
+		billingAvailable := LogicalModelRouteBillingReady(item, channelModel)
+		available := structurallyAvailable && billingAvailable
 		if structurallyAvailable {
 			projectionRoutes = append(projectionRoutes, CachedLogicalRoute{Route: route, CapabilitySpec: capabilitySpec, ChannelModel: channelModel})
 		}
-		billingAvailable := item.PricePolicy != "unified" || item.BillingMode != "token" || SupportsTokenBilling(item.Capability, channelModel.Protocol)
-		available := structurallyAvailable && billingAvailable && (item.PricePolicy != "channel" || channelModel.PriceConfigured)
 		admin.Routes = append(admin.Routes, AdminLogicalRoute{ID: route.ID, ChannelModelID: channelModel.ID, ChannelID: channelModel.ChannelID, ChannelModelKey: channelModel.ModelKey, ChannelModelName: channelModel.DisplayName, Enabled: route.Enabled, Priority: route.Priority, Weight: route.Weight, Available: available, structurallyAvailable: structurallyAvailable, CapabilitySpec: capabilitySpec})
 	}
 	routeSpecs := make([]CapabilitySpec, 0, len(admin.Routes))
 	for _, route := range admin.Routes {
-		routeSpecs = append(routeSpecs, route.CapabilitySpec)
+		if !route.Broken {
+			routeSpecs = append(routeSpecs, route.CapabilitySpec)
+		}
 	}
 	productSpec = CapabilitySpecWithRoutePresets(productSpec, routeSpecs)
 	defaults, err := decodeLogicalDefaults(graph.Revision.DefaultOptionsJSON, productSpec)
@@ -180,6 +235,9 @@ func BuildAdminLogicalModel(item channelsdto.LogicalModel, graph *channelsreposi
 	structuralRouteSpecs := structuralAdminRouteSpecs(admin.Routes)
 	settlementRouteSpecs := settlementReadyAdminRouteSpecs(admin.Routes)
 	admin.ConfigurationError = logicalModelConfigurationError(productSpec, structuralRouteSpecs)
+	if admin.ConfigurationError == "" && brokenRouteCount > 0 && len(structuralRouteSpecs) == 0 {
+		admin.ConfigurationError = "存在失效的供应线路，请清理或重新绑定渠道模型"
+	}
 	admin.AvailabilityError = LogicalModelAvailabilityError(item.PricePolicy, productSpec, structuralRouteSpecs, settlementRouteSpecs)
 	admin.Available = len(settlementRouteSpecs) > 0 && admin.ConfigurationError == "" && admin.AvailabilityError == ""
 	return &admin, nil
@@ -225,9 +283,9 @@ func AvailableCachedRouteSpecs(routes []CachedLogicalRoute) []CapabilitySpec {
 	return result
 }
 
-func HasHealthyCachedRoute(routes []CachedLogicalRoute) bool {
+func HasHealthyCachedRoute(routes []CachedLogicalRoute, isBlocked func(CachedLogicalRoute) bool) bool {
 	for _, route := range routes {
-		if route.Route.Enabled && route.Route.Weight > 0 {
+		if route.Route.Enabled && route.Route.Weight > 0 && (isBlocked == nil || !isBlocked(route)) {
 			return true
 		}
 	}
@@ -246,14 +304,24 @@ func logicalModelConfigurationError(product CapabilitySpec, routeSpecs []Capabil
 }
 
 func LogicalModelAvailabilityError(pricePolicy string, product CapabilitySpec, structuralRouteSpecs, settlementRouteSpecs []CapabilitySpec) string {
-	if pricePolicy != "channel" || len(structuralRouteSpecs) == 0 {
+	if len(structuralRouteSpecs) == 0 {
 		return ""
 	}
-	if len(settlementRouteSpecs) == 0 {
-		return "供应线路尚未配置可结算价格，请先完善渠道模型价格"
-	}
-	if !LogicalModelCapabilityCovered(product, settlementRouteSpecs) {
-		return "部分创作端能力只能由未配置价格的渠道模型承接，请完善对应价格"
+	switch pricePolicy {
+	case "channel":
+		if len(settlementRouteSpecs) == 0 {
+			return "供应线路尚未配置可结算价格及必需成本，请先完善渠道模型价格与成本价"
+		}
+		if !LogicalModelCapabilityCovered(product, settlementRouteSpecs) {
+			return "部分创作端能力只能由未配置价格或必需成本的渠道模型承接，请完善对应价格与成本"
+		}
+	case "unified":
+		if len(settlementRouteSpecs) == 0 {
+			return "供应线路尚未配置可结算成本，请先完善渠道模型成本价"
+		}
+		if !LogicalModelCapabilityCovered(product, settlementRouteSpecs) {
+			return "部分创作端能力只能由未配置成本的渠道模型承接，请完善对应成本价"
+		}
 	}
 	return ""
 }

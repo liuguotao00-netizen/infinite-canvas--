@@ -1,7 +1,7 @@
 package service
 
 import (
-	settingssvc "mfncanvas/internal/modules/settings/service"
+	"mfncanvas/internal/platform/kernel"
 
 	"fmt"
 	"math"
@@ -24,25 +24,25 @@ func ApplyVideoProcessingAdmission(input map[string]any, config map[string]any, 
 	}
 	videos, _ := input["referenceVideos"].([]any)
 	if len(videos) != 1 {
-		return settingssvc.BadRequest("视频处理需要且只能提交一个源视频")
+		return kernel.BadRequest("视频处理需要且只能提交一个源视频")
 	}
 	if images, _ := input["referenceImages"].([]any); len(images) > 0 {
-		return settingssvc.BadRequest("视频处理不接受参考图片")
+		return kernel.BadRequest("视频处理不接受参考图片")
 	}
 	if audios, _ := input["referenceAudios"].([]any); len(audios) > 0 {
-		return settingssvc.BadRequest("视频处理不接受参考音频")
+		return kernel.BadRequest("视频处理不接受参考音频")
 	}
 	source, _ := videos[0].(map[string]any)
 	if source == nil {
-		return settingssvc.BadRequest("源视频引用格式无效")
+		return kernel.BadRequest("源视频引用格式无效")
 	}
 	durationMs := mediaDurationMs(source)
 	if durationMs <= 0 {
-		return settingssvc.BadRequest("无法读取源视频时长，请重新上传后再试")
+		return kernel.BadRequest("无法读取源视频时长，请重新上传后再试")
 	}
 	maxSeconds := videoProcessingMaxSourceSeconds(profile.Video)
 	if durationMs > int64(maxSeconds)*1000 {
-		return settingssvc.BadRequest(fmt.Sprintf("源视频时长超过 %d 秒上限，请先截取片段后再处理", maxSeconds))
+		return kernel.BadRequest(fmt.Sprintf("源视频时长超过 %d 秒上限，请先截取片段后再处理", maxSeconds))
 	}
 	width, height := mediaInt(source, "width"), mediaInt(source, "height")
 	isDepth := strings.TrimSpace(profile.Video.DefaultOperation) == VideoProcessingOperationDepth
@@ -56,9 +56,19 @@ func ApplyVideoProcessingAdmission(input map[string]any, config map[string]any, 
 		metadata = map[string]any{}
 		input["metadata"] = metadata
 	}
+	protocolID := strings.TrimSpace(configVideoProcessingProtocol(config))
+	allOptions, _ := metadata["providerOptions"].(map[string]any)
+	if allOptions == nil {
+		allOptions = map[string]any{}
+	}
+	options, _ := allOptions[protocolID].(map[string]any)
+	if options == nil {
+		options = map[string]any{}
+	}
 	band := ""
-	options, _ := nestedMap(metadata, "providerOptions")
 	if isDepth {
+		// 深度处理只接受固定档，不向上游透传增强参数。
+		options = map[string]any{}
 		delete(config, "vquality")
 		delete(config, "fpsBand")
 	} else {
@@ -67,6 +77,12 @@ func ApplyVideoProcessingAdmission(input map[string]any, config map[string]any, 
 		if err != nil {
 			return err
 		}
+	}
+	// 只保留当前协议命名空间，避免其它插件字段漂入上游请求。
+	if protocolID != "" {
+		metadata["providerOptions"] = map[string]any{protocolID: options}
+	} else {
+		metadata["providerOptions"] = map[string]any{}
 	}
 	metadata[videoProcessingMetadataKey] = true
 	metadata["videoEditOperation"] = profile.Video.DefaultOperation
@@ -98,6 +114,14 @@ func ApplyVideoProcessingAdmission(input map[string]any, config map[string]any, 
 	return nil
 }
 
+func configVideoProcessingProtocol(config map[string]any) string {
+	if config == nil {
+		return ""
+	}
+	value, _ := config["interfaceType"].(string)
+	return value
+}
+
 func videoProcessingMaxSourceSeconds(profile *VideoCapabilityConfig) int {
 	if profile.Processing != nil && profile.Processing.MaxSourceSeconds > 0 {
 		return profile.Processing.MaxSourceSeconds
@@ -114,7 +138,7 @@ func validateVideoProcessingSourceSize(width, height int) error {
 	}
 	short, long := min(width, height), max(width, height)
 	if short < 360 || short > 1080 || long > 1920 {
-		return settingssvc.BadRequest(fmt.Sprintf("源视频分辨率 %dx%d 不受支持：短边需在 360-1080、长边不超过 1920", width, height))
+		return kernel.BadRequest(fmt.Sprintf("源视频分辨率 %dx%d 不受支持：短边需在 360-1080、长边不超过 1920", width, height))
 	}
 	return nil
 }
@@ -130,12 +154,37 @@ func normalizeVideoProcessingOptions(processing *VideoProcessingConfig, options 
 			if bandValue := strings.TrimSpace(fmt.Sprint(options["fpsBand"])); bandValue == "le30" || bandValue == "le60" || bandValue == "le120" {
 				return bandValue, nil
 			}
-			return "", settingssvc.BadRequest("请选择后台允许的输出帧率")
+			return "", kernel.BadRequest("请选择后台允许的输出帧率")
 		}
 		options["fps"] = int(fps)
 		band = videoFPSBand(fps)
 	default:
-		return "", settingssvc.BadRequest("视频处理帧率策略无效，请联系管理员")
+		return "", kernel.BadRequest("视频处理帧率策略无效，请联系管理员")
+	}
+	if raw, exists := options["bitrate_level"]; exists && raw != nil && strings.TrimSpace(fmt.Sprint(raw)) != "" {
+		level := strings.ToLower(strings.TrimSpace(fmt.Sprint(raw)))
+		if level != "low" && level != "medium" && level != "high" {
+			return "", kernel.BadRequest("码率档位仅支持 low、medium、high")
+		}
+		options["bitrate_level"] = level
+	} else {
+		delete(options, "bitrate_level")
+	}
+	if raw, exists := options["bitrate"]; exists && raw != nil && strings.TrimSpace(fmt.Sprint(raw)) != "" {
+		bitrate, ok := NumericScalar(raw)
+		if !ok || bitrate != math.Trunc(bitrate) || bitrate < 10 || bitrate > 150000 {
+			return "", kernel.BadRequest("精确码率需为 10-150000 之间的整数（kbps）")
+		}
+		options["bitrate"] = int(bitrate)
+	} else {
+		delete(options, "bitrate")
+	}
+	for key := range options {
+		switch key {
+		case "fps", "bitrate_level", "bitrate":
+		default:
+			delete(options, key)
+		}
 	}
 	return band, nil
 }
@@ -169,14 +218,4 @@ func mediaInt(source map[string]any, key string) int {
 		return 0
 	}
 	return int(value)
-}
-
-func nestedMap(parent map[string]any, key string) (map[string]any, bool) {
-	raw, ok := parent[key].(map[string]any)
-	if !ok || raw == nil {
-		raw = map[string]any{}
-		parent[key] = raw
-		return raw, false
-	}
-	return raw, true
 }

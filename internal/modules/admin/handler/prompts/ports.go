@@ -1,6 +1,8 @@
 package prompts
 
 import (
+	"context"
+	admindto "mfncanvas/internal/modules/admin/dto"
 	kernel "mfncanvas/internal/platform/kernel"
 )
 
@@ -10,5 +12,5 @@ type Endpoints struct {
 }
 
 type PromptsUseCases struct {
-	ListPrompts func(q kernel.Query) (PromptList, error)
+	ListPrompts func(ctx context.Context, q kernel.Query) (admindto.PromptList, error)
 }

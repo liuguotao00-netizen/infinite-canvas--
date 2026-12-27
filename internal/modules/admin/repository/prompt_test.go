@@ -1,24 +1,24 @@
 package repository
 
 import (
+	"mfncanvas/internal/testutil/testdb"
 	"testing"
 	"time"
 
-	admindto "mfncanvas/internal/modules/admin/dto"
-	"mfncanvas/internal/platform/database"
+	adminmodel "mfncanvas/internal/modules/admin/model"
 	"mfncanvas/internal/platform/kernel"
 )
 
 // TestPromptCategoriesAndTagsHaveNoHardLimit 验证分类树/标签聚合不再受 500/5000 固定截断影响，
 // 分类后代计算覆盖全量分类，标签扫描覆盖全部提示词。
 func TestPromptCategoriesAndTagsHaveNoHardLimit(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	db := store
-	root := admindto.PromptCategory{Category: "root", Name: "根", Level: 1, UpdatedAt: time.Now().Format(time.RFC3339)}
-	categories := make([]admindto.PromptCategory, 0, 600)
+	root := adminmodel.PromptCategory{Category: "root", Name: "根", Level: 1, UpdatedAt: time.Now().Format(time.RFC3339)}
+	categories := make([]adminmodel.PromptCategory, 0, 600)
 	categories = append(categories, root)
 	for i := 0; i < 599; i++ {
-		categories = append(categories, admindto.PromptCategory{
+		categories = append(categories, adminmodel.PromptCategory{
 			Category: "root-child-" + itoaRepo(i), Name: "子分类", ParentID: "root", Level: 2,
 			UpdatedAt: time.Now().Format(time.RFC3339),
 		})
@@ -36,7 +36,7 @@ func TestPromptCategoriesAndTagsHaveNoHardLimit(t *testing.T) {
 		t.Fatalf("descendant codes len=%d err=%v", len(codes), err)
 	}
 	for i := 0; i < 5001; i++ {
-		item := admindto.Prompt{
+		item := adminmodel.Prompt{
 			ID: "prompt-bulk-" + itoaRepo(i), Title: "p", Prompt: "p", Category: "root-child-0",
 			Tags: []string{"tag-" + itoaRepo(i)}, CreatedAt: time.Now().Format(time.RFC3339), UpdatedAt: time.Now().Format(time.RFC3339),
 		}

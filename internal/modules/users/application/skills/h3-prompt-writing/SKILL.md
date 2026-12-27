@@ -1,7 +1,7 @@
 ---
 name: H3 官方默认 Skill
 description: 为 MiniMax H3 的五种视频生成模式（T2VA、I2VA、FL2VA、L2VA 和 Ref2VA）编写结构化的提示信息
-compatibility: Portable to any agent that can read local files — no external API calls, MiniMax Hub tools, or proprietary runtime required. The agents/openai.yaml file only adds optional ChatGPT/Codex UI metadata; it does not restrict the skill to OpenAI agents.
+compatibility: Portable to any agent that can read local files — no external API calls, MiniMax Hub tools, or proprietary runtime required.
 ---
 
 # H3 Prompt Writing
@@ -47,7 +47,7 @@ A complete rewrite output consists of six sections in the following order:
 | `overall_soundscape` | Summarizes ambience and physical sounds |
 | `non_diegetic_music` | Describes background music audible only to the audience |
 
-### 5.1 Basic Format
+## 2. Basic Format
 
 The basic format follows the Video Prompt Writing Guide (T2VA / I2VA / FL2VA / L2VA):
 
@@ -59,7 +59,7 @@ The basic format follows the Video Prompt Writing Guide (T2VA / I2VA / FL2VA / L
 
 For complete rules and examples covering camera vocabulary, group speech, voice-over, dialogue across cuts, and visible text, see the Video Prompt Writing Guide (T2VA / I2VA / FL2VA / L2VA).
 
-## 6. `overall_soundscape` and `non_diegetic_music`
+## 3. `overall_soundscape` and `non_diegetic_music`
 
 The definitions of these two sound categories follow the Video Prompt Writing Guide (T2VA / I2VA / FL2VA / L2VA).
 

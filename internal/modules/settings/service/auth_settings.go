@@ -1,7 +1,7 @@
 package service
 
 import (
-	"encoding/json"
+	"fmt"
 
 	"gorm.io/gorm"
 
@@ -16,9 +16,9 @@ type AuthSettings struct {
 	Sms           settingsdto.SmsAuthSetting
 }
 
-// ReadAuthSettings 读取并归一化认证设置；只暴露认证模块需要的字段。
+// ReadAuthSettings 读取并归一化认证设置；短信厂商 AccessKeySecret 按 DomainAuthSmsSecret 自动解密。
 func ReadAuthSettings(db *gorm.DB) (AuthSettings, error) {
-	s, err := repository.GetSettings[json.RawMessage](db)
+	s, err := repository.GetSettings(db)
 	if err != nil {
 		return AuthSettings{}, err
 	}
@@ -27,9 +27,16 @@ func ReadAuthSettings(db *gorm.DB) (AuthSettings, error) {
 	if public.Auth.AllowRegister != nil {
 		allowRegister = *public.Auth.AllowRegister
 	}
+	smsCfg := NormalizeSmsAuthSetting(s.Private.Auth.Sms)
+	if smsCfg.Aliyun.AccessKeySecret, err = DecryptSmsSecret(smsCfg.Aliyun.AccessKeySecret); err != nil {
+		return AuthSettings{}, fmt.Errorf("解密阿里云短信密钥失败: %w", err)
+	}
+	if smsCfg.Tencent.AccessKeySecret, err = DecryptSmsSecret(smsCfg.Tencent.AccessKeySecret); err != nil {
+		return AuthSettings{}, fmt.Errorf("解密腾讯云短信密钥失败: %w", err)
+	}
 	return AuthSettings{
 		AllowRegister: allowRegister,
 		SmsEnabled:    public.Auth.Sms.Enabled,
-		Sms:           NormalizeSmsAuthSetting(s.Private.Auth.Sms),
+		Sms:           smsCfg,
 	}, nil
 }

@@ -9,7 +9,7 @@ import (
 
 // ReadRuntimePolicy 读取并归一化运行时策略（事务内也可安全调用）。
 func ReadRuntimePolicy(db *gorm.DB) (settingsdto.RuntimePolicySetting, error) {
-	settings, err := settingsrepository.GetSettings[settingsdto.ChannelConfig](db)
+	settings, err := settingsrepository.GetSettings(db)
 	if err != nil {
 		return settingsdto.RuntimePolicySetting{}, err
 	}

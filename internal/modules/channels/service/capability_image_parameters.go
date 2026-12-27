@@ -1,7 +1,7 @@
 package service
 
 import (
-	settingssvc "mfncanvas/internal/modules/settings/service"
+	"mfncanvas/internal/platform/kernel"
 
 	"encoding/json"
 	"fmt"
@@ -149,11 +149,11 @@ func NormalizeLogicalDefaults(spec CapabilitySpec, defaults map[string]any) (map
 	for rawName, value := range defaults {
 		name := CanonicalModelOptionName(spec.Capability, rawName)
 		if _, exists := result[name]; exists {
-			return nil, settingssvc.BadRequest("默认参数存在重复别名：" + name)
+			return nil, kernel.BadRequest("默认参数存在重复别名：" + name)
 		}
 		constraint, ok := spec.Options[name]
 		if !ok || !MatchOptionConstraint(name, constraint, value) {
-			return nil, settingssvc.BadRequest("默认参数 " + name + " 不在前台模型能力范围内")
+			return nil, kernel.BadRequest("默认参数 " + name + " 不在前台模型能力范围内")
 		}
 		if NormalizedScalar(value) == "*" {
 			for _, candidate := range constraint.Values {

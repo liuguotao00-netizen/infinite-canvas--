@@ -19,13 +19,15 @@ type SmsAuthSetting struct {
 }
 
 // SmsVendorSetting 单个短信厂商配置。
+// HasAccessKeySecret 仅用于管理端脱敏返回标记（不加 omitempty，确保未配置密钥时明确输出 false，避免前端误判已配置）。
 type SmsVendorSetting struct {
-	AccessKeyID     string             `json:"accessKeyId"`
-	AccessKeySecret string             `json:"accessKeySecret"`
-	Region          string             `json:"region"`
-	SDKAppID        string             `json:"sdkAppId"`
-	SignName        string             `json:"signName"`
-	Templates       SmsTemplateSetting `json:"templates"`
+	AccessKeyID        string             `json:"accessKeyId"`
+	AccessKeySecret    string             `json:"accessKeySecret"`
+	HasAccessKeySecret bool               `json:"hasAccessKeySecret"`
+	Region             string             `json:"region"`
+	SDKAppID           string             `json:"sdkAppId"`
+	SignName           string             `json:"signName"`
+	Templates          SmsTemplateSetting `json:"templates"`
 }
 
 // SmsTemplateSetting 各场景模板 ID。

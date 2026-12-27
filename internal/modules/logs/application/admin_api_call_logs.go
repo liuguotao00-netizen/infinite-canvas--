@@ -1,7 +1,9 @@
 package application
 
 import (
-	storagedto "mfncanvas/internal/modules/storage/dto"
+	"context"
+	"log/slog"
+	"mfncanvas/internal/platform/kernel"
 	"strings"
 
 	"gorm.io/gorm"
@@ -9,32 +11,36 @@ import (
 	logsdto "mfncanvas/internal/modules/logs/dto"
 	logsrepository "mfncanvas/internal/modules/logs/repository"
 	logssvc "mfncanvas/internal/modules/logs/service"
-	settingssvc "mfncanvas/internal/modules/settings/service"
+	storagedto "mfncanvas/internal/modules/storage/dto"
 	audit "mfncanvas/internal/platform/audit"
 )
 
-func (svc Service) apiCallLogListFilter(query APICallLogQuery, recordType string, page, pageSize int, ids []string) logsrepository.APICallLogFilter {
+func (svc Service) apiCallLogListFilter(store *gorm.DB, query APICallLogQuery, recordType string, page, pageSize int, ids []string) logsrepository.APICallLogFilter {
 	filter := logsrepository.APICallLogFilter{
 		AnalyticsFilter: svc.normalizeAnalyticsFilter(query.AnalyticsQuery),
 		RecordType:      recordType,
 		Keyword:         query.Keyword,
+		SearchBody:      query.SearchBody,
 		Status:          strings.TrimSpace(query.Status),
 		IDs:             ids,
 		Page:            page,
 		Limit:           pageSize,
 	}
 	if svc.deps.UserDirectory != nil {
-		filter.UserDirectory = svc.deps.UserDirectory(svc.store)
+		filter.UserDirectory = svc.deps.UserDirectory(store)
 	}
 	if svc.deps.ChannelDirectory != nil {
-		filter.ChannelDirectory = svc.deps.ChannelDirectory(svc.store)
+		filter.ChannelDirectory = svc.deps.ChannelDirectory(store)
 	}
 	return filter
 }
 
-// AdminAPICallLogs 分页查询请求明细。
-func (svc Service) AdminAPICallLogs(actor Actor, query APICallLogQuery) (*logssvc.APICallLogPage, error) {
-	store := svc.store
+// AdminAPICallLogs 分页查询请求明细（透传请求上下文，支持客户端断连取消慢查询）。
+func (svc Service) AdminAPICallLogs(ctx context.Context, actor Actor, query APICallLogQuery) (*logssvc.APICallLogPage, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	store := svc.store.WithContext(ctx)
 	if err := requireAdminActor(actor); err != nil {
 		return nil, err
 	}
@@ -50,7 +56,7 @@ func (svc Service) AdminAPICallLogs(actor Actor, query APICallLogQuery) (*logssv
 	if pageSize <= 0 || pageSize > 200 {
 		pageSize = 20
 	}
-	rows, total, err := logsrepository.NewStore(store).QueryAPICallLogs(svc.apiCallLogListFilter(query, recordType, page, pageSize, nil))
+	rows, total, err := logsrepository.NewStore(store).QueryAPICallLogs(svc.apiCallLogListFilter(store, query, recordType, page, pageSize, nil))
 	if err != nil {
 		return nil, err
 	}
@@ -76,7 +82,7 @@ func (svc Service) AdminAPICallLog(actor Actor, id string) (*logsdto.APICallLogV
 		return nil, err
 	}
 	if logItem == nil {
-		return nil, settingssvc.BadRequest("请求日志不存在")
+		return nil, kernel.BadRequest("请求日志不存在")
 	}
 	logs := []logsdto.APICallLogView{logItem.View()}
 	if err := svc.decorateAPICallLogs(store, logs); err != nil {
@@ -97,31 +103,31 @@ func (svc Service) AdminAPICallLogMediaResource(actor Actor, logID string) (*sto
 		return nil, err
 	}
 	if logItem == nil {
-		return nil, settingssvc.BadRequest("请求日志不存在")
+		return nil, kernel.BadRequest("请求日志不存在")
 	}
 	if logItem.TaskID == "" || (logItem.Capability != "image" && logItem.Capability != "video" && logItem.Capability != "audio") {
-		return nil, settingssvc.BadRequest("该请求没有可预览媒体")
+		return nil, kernel.BadRequest("该请求没有可预览媒体")
 	}
 	if svc.deps.TaskSnapshotByID == nil {
-		return nil, settingssvc.BadRequest("该请求没有可预览媒体")
+		return nil, kernel.BadRequest("该请求没有可预览媒体")
 	}
 	task, err := svc.deps.TaskSnapshotByID(store, logItem.TaskID)
 	if err != nil {
 		return nil, err
 	}
 	if task == nil || task.UserID != logItem.UserID {
-		return nil, settingssvc.BadRequest("请求与媒体归属不一致")
+		return nil, kernel.BadRequest("请求与媒体归属不一致")
 	}
 	previewURL, _ := taskMediaPreview(*task)
 	if svc.deps.ResourceIDFromReference == nil {
-		return nil, settingssvc.BadRequest("该请求没有已持久化媒体")
+		return nil, kernel.BadRequest("该请求没有已持久化媒体")
 	}
 	resourceID := svc.deps.ResourceIDFromReference(previewURL)
 	if resourceID == "" {
-		return nil, settingssvc.BadRequest("该请求没有已持久化媒体")
+		return nil, kernel.BadRequest("该请求没有已持久化媒体")
 	}
 	if svc.deps.ResourceForUser == nil {
-		return nil, settingssvc.BadRequest("该请求没有已持久化媒体")
+		return nil, kernel.BadRequest("该请求没有已持久化媒体")
 	}
 	resource, err := svc.deps.ResourceForUser(store, logItem.UserID, resourceID)
 	if err != nil {
@@ -130,9 +136,12 @@ func (svc Service) AdminAPICallLogMediaResource(actor Actor, logID string) (*sto
 	return &resource, nil
 }
 
-// AdminAPICallLogsCSV 导出当前筛选（或选中）的请求明细 CSV。
-func (svc Service) AdminAPICallLogsCSV(actor Actor, query APICallLogQuery) ([]byte, error) {
-	store := svc.store
+// AdminAPICallLogsCSV 导出当前筛选（或选中）的请求明细 CSV（透传请求上下文）。
+func (svc Service) AdminAPICallLogsCSV(ctx context.Context, actor Actor, query APICallLogQuery) ([]byte, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	store := svc.store.WithContext(ctx)
 	if err := requireAdminActor(actor); err != nil {
 		return nil, err
 	}
@@ -142,12 +151,12 @@ func (svc Service) AdminAPICallLogsCSV(actor Actor, query APICallLogQuery) ([]by
 	}
 	ids := logssvc.UniqueStrings(query.IDs)
 	if len(query.IDs) > 0 && len(ids) == 0 {
-		return nil, settingssvc.BadRequest("请选择要导出的请求明细")
+		return nil, kernel.BadRequest("请选择要导出的请求明细")
 	}
 	if len(ids) > 200 {
-		return nil, settingssvc.BadRequest("单次最多导出 200 条已选请求明细")
+		return nil, kernel.BadRequest("单次最多导出 200 条已选请求明细")
 	}
-	rows, err := logsrepository.NewStore(store).ExportAPICallLogs(svc.apiCallLogListFilter(query, recordType, 0, 0, ids), 10_000)
+	rows, err := logsrepository.NewStore(store).ExportAPICallLogs(svc.apiCallLogListFilter(store, query, recordType, 0, 0, ids), 10_000)
 	if err != nil {
 		return nil, err
 	}
@@ -158,29 +167,37 @@ func (svc Service) AdminAPICallLogsCSV(actor Actor, query APICallLogQuery) ([]by
 	return logssvc.EncodeAPICallLogsCSV(logs), nil
 }
 
-// AdminDeleteAPICallLogs 手动按天清理旧请求日志。
-func (svc Service) AdminDeleteAPICallLogs(actor Actor, days int) (int, error) {
-	store := svc.store
+// AdminDeleteAPICallLogs 手动按天清理旧请求日志：与定时清理共用「api-log-cleanup 咨询锁 + 分批独立小事务」，
+// 避免单长事务锁表与并发冲突，每批提交后按统一锁序回收已脱引且无其他引用的存储资源。
+func (svc Service) AdminDeleteAPICallLogs(ctx context.Context, actor Actor, days int) (int, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	store := svc.store.WithContext(ctx)
 	if err := requireAdminActor(actor); err != nil {
 		return 0, err
 	}
 	if days <= 0 {
-		return 0, settingssvc.BadRequest("清理天数必须大于 0")
+		return 0, kernel.BadRequest("清理天数必须大于 0")
 	}
-	var removed int
-	err := store.Transaction(func(tx *gorm.DB) error {
-		deleted, deleteErr := logssvc.DeleteAPICallLogsOlderThan(tx, days)
-		if deleteErr != nil {
-			return deleteErr
+	var releaseFn func(context.Context, string, []string) error
+	if svc.deps.ReleaseUnreferencedResources != nil {
+		releaseFn = func(batchCtx context.Context, uid string, resourceIDs []string) error {
+			if releaseErr := svc.deps.ReleaseUnreferencedResources(batchCtx, uid, resourceIDs); releaseErr != nil {
+				slog.Warn("手动清理请求日志后回收脱引资源失败", "user_id", uid, "resource_count", len(resourceIDs), "err", releaseErr)
+			}
+			return nil
 		}
-		if err := audit.AppendAdminAudit(tx, actor.ID, "api_log.cleanup", "api_call_log", "", "手动清理请求明细", map[string]any{"days": days, "removed": deleted}); err != nil {
-			return err
-		}
-		removed = deleted
-		return nil
-	})
+	}
+	removed, acquired, err := logssvc.DeleteAPICallLogsOlderThanWithLock(store, days, releaseFn)
 	if err != nil {
 		return 0, err
+	}
+	if !acquired {
+		return 0, kernel.Conflict("日志清理任务正在执行中，请稍后重试")
+	}
+	if auditErr := audit.AppendAdminAudit(store, actor.ID, "api_log.cleanup", string(audit.TargetTypeAPICallLog), "", "手动清理请求明细", map[string]any{"days": days, "removed": removed}); auditErr != nil {
+		slog.Warn("手动清理请求日志后写审计失败", "actor_id", actor.ID, "days", days, "removed", removed, "err", auditErr)
 	}
 	return removed, nil
 }

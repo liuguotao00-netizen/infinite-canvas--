@@ -21,7 +21,7 @@ func (endpoints Endpoints) Register(redisManager *platformredis.Manager, w http.
 		return
 	}
 	if request.Password != request.ConfirmPassword {
-		httpx.Fail(w, "两次输入的密码不一致")
+		httpx.FailError(w, kernel.NewBusinessError(kernel.ReasonPasswordMismatch, "两次输入的密码不一致"))
 		return
 	}
 	meta := RequestMeta(r)
@@ -74,16 +74,6 @@ func (endpoints Endpoints) CurrentUser(w http.ResponseWriter, r *http.Request) {
 	httpx.OK(w, endpoints.AuthUseCases.GuestUser())
 }
 
-// AdminCreditLogs 管理端查询全局积分流水。
-func (endpoints Endpoints) AdminCreditLogs(w http.ResponseWriter, r *http.Request) {
-	logs, err := endpoints.AuthUseCases.ListAdminWalletLedger(httpx.ParseQuery(r))
-	if err != nil {
-		httpx.FailError(w, err)
-		return
-	}
-	httpx.OK(w, logs)
-}
-
 // AdminDeleteUser 管理端删除用户并吊销其全部会话。
 func (endpoints Endpoints) AdminDeleteUser(redisManager *platformredis.Manager, w http.ResponseWriter, r *http.Request, id string) {
 	actor, ok := endpoints.UserFromContext(r.Context())
@@ -91,7 +81,7 @@ func (endpoints Endpoints) AdminDeleteUser(redisManager *platformredis.Manager, 
 		httpx.FailWithStatus(w, http.StatusUnauthorized, "未登录")
 		return
 	}
-	if err := endpoints.AuthUseCases.DeleteUser(r.Context(), redisManager, actor, id); err != nil {
+	if err := endpoints.AuthUseCases.DeleteUser(r.Context(), redisManager, actor.ID, id); err != nil {
 		httpx.FailError(w, err)
 		return
 	}
@@ -105,7 +95,7 @@ func (endpoints Endpoints) AdminRevokeUserSessions(redisManager *platformredis.M
 		httpx.FailWithStatus(w, http.StatusUnauthorized, "未登录")
 		return
 	}
-	if err := endpoints.AuthUseCases.AdminRevokeUserSessions(r.Context(), redisManager, actor, id); err != nil {
+	if err := endpoints.AuthUseCases.AdminRevokeUserSessions(r.Context(), redisManager, actor.ID, id); err != nil {
 		httpx.FailError(w, err)
 		return
 	}

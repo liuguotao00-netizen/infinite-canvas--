@@ -1,7 +1,6 @@
 package application
 
 import (
-	"errors"
 	"strings"
 
 	"gorm.io/gorm"
@@ -13,70 +12,82 @@ import (
 	"mfncanvas/internal/platform/kernel"
 )
 
-// optionalActor 读取管理员操作者 ID；直接调用用例测试可省略 actor（不写审计）。
-func optionalActor(actorIDs []string) string {
-	if len(actorIDs) == 0 {
-		return ""
+// requireAdminActor 校验管理端写操作必须携带显式操作者身份；为空时直接按 403 拒绝，禁止跳过审计。
+func requireAdminActor(actorID string) (string, error) {
+	actor := strings.TrimSpace(actorID)
+	if actor == "" {
+		return "", kernel.NewBusinessError(kernel.ReasonForbidden, "缺少操作者身份")
 	}
-	return strings.TrimSpace(actorIDs[0])
+	return actor, nil
 }
 
-// PublicSettings 返回站点公开配置；渠道与功能开关分别由渠道模块与 feature_availability 行装配。
+// PublicSettings 返回站点公开配置；匿名接口永不下发任何系统渠道信息，channels 固定返回 []。
 func (svc Service) PublicSettings() (settingsdto.PublicSetting, error) {
-	settings, err := settingsrepository.GetSettings[settingsdto.ChannelConfig](svc.store)
+	settings, err := settingsrepository.GetSettings(svc.store)
 	if err != nil {
 		return settingsdto.PublicSetting{}, err
 	}
 	settings = svc.normalizeSettings(settings)
-	channels, err := svc.loadHydratedChannels(svc.store)
+	settings.Public = settingsservice.NormalizePublicProjection(settings.Public)
+	features, err := publicFeatureAvailability(svc.store)
 	if err != nil {
 		return settingsdto.PublicSetting{}, err
 	}
-	settings.Public = settingsservice.NormalizePublicProjection(settings.Public, channels)
-	features, err := settingsservice.GetFeatureAvailability(svc.store)
-	if err != nil {
-		return settingsdto.PublicSetting{}, err
-	}
-	settings.Public.Features = settingsdto.PublicFeatureAvailability{
-		CreditsEnabled:              features.CreditsEnabled,
-		FrontendModelsEnabled:       features.FrontendModelsEnabled,
-		PluginCenterEnabled:         features.PluginCenterEnabled,
-		SystemPluginsVisibleToUsers: features.SystemPluginsVisibleToUsers,
-	}
+	settings.Public.Features = features
 	return settings.Public, nil
 }
 
-// AdminSettings 返回管理端完整设置视图：装配渠道库存统计并清空所有敏感字段。
-func (svc Service) AdminSettings() (AdminSettingsView, error) {
-	settings, err := settingsrepository.GetSettings[settingsdto.ChannelConfig](svc.store)
+// AdminPublicSettings 返回管理端公开配置子域视图（GET /api/admin/settings/public）。
+func (svc Service) AdminPublicSettings() (settingsdto.PublicSetting, error) {
+	return svc.PublicSettings()
+}
+
+// AdminBasicSettings 返回管理端基础设置子域脱敏视图（GET /api/admin/settings/basic）。
+func (svc Service) AdminBasicSettings() (settingsdto.AdminBasicSettingsPayload, error) {
+	settings, err := settingsrepository.GetSettings(svc.store)
 	if err != nil {
-		return AdminSettingsView{}, err
+		return settingsdto.AdminBasicSettingsPayload{}, err
 	}
-	settings = svc.normalizeSettings(settings)
-	channels, err := svc.loadChannels(svc.store)
+	hidden := settingsservice.HidePrivateSecrets(svc.normalizeSettings(settings))
+	return settingsdto.AdminBasicSettingsPayload{
+		Auth: settingsdto.AdminBasicAuthSetting{
+			AllowRegister: hidden.Public.Auth.AllowRegister,
+			Legal:         hidden.Public.Auth.Legal,
+		},
+		APILog: hidden.Private.APILog,
+	}, nil
+}
+
+// AdminPaymentSettings 返回管理端支付设置子域视图（GET /api/admin/settings/payment）。
+func (svc Service) AdminPaymentSettings() (settingsdto.PrivatePaymentSetting, error) {
+	return svc.PaymentSettings()
+}
+
+// AdminSmsSettings 返回管理端短信登录设置子域脱敏视图（GET /api/admin/settings/sms）。
+func (svc Service) AdminSmsSettings() (settingsdto.AdminSmsSettingsPayload, error) {
+	settings, err := settingsrepository.GetSettings(svc.store)
 	if err != nil {
-		return AdminSettingsView{}, err
+		return settingsdto.AdminSmsSettingsPayload{}, err
 	}
-	if err := svc.attachInventoryStats(svc.store, channels); err != nil {
-		return AdminSettingsView{}, err
-	}
-	settings.Private.Channels = channels
-	return adminSettingsViewFromModel(settingsservice.HidePrivateSecrets(settings)), nil
+	hidden := settingsservice.HidePrivateSecrets(svc.normalizeSettings(settings))
+	return settingsdto.AdminSmsSettingsPayload{
+		Enabled: hidden.Public.Auth.Sms.Enabled,
+		Sms:     hidden.Private.Auth.Sms,
+	}, nil
 }
 
 // AdminSiteSettings 读取首页走马灯配置。
 func (svc Service) AdminSiteSettings() (settingsdto.PublicSiteSetting, error) {
-	settings, err := settingsrepository.GetSettings[settingsdto.ChannelConfig](svc.store)
+	settings, err := settingsrepository.GetSettings(svc.store)
 	if err != nil {
 		return settingsdto.PublicSiteSetting{}, err
 	}
 	return settingsservice.NormalizeSiteSetting(settings.Public.Site), nil
 }
 
-// SaveAdminSiteSettings 只更新传入的站点配置项，未传入的部分保持原样。
-func (svc Service) SaveAdminSiteSettings(site settingsdto.PublicSiteSetting, actorIDs ...string) (settingsdto.PublicSiteSetting, error) {
-	actor := optionalActor(actorIDs)
-	saved, err := svc.updateSettingsAudited(actor, "settings.site.update", "保存站点设置", func(_ *gorm.DB, current *settingsdto.Settings[settingsdto.ChannelConfig]) error {
+// SaveAdminSiteSettings 只更新传入的站点配置项，未传入的部分保持原样；强制校验操作者并同事务写审计。
+func (svc Service) SaveAdminSiteSettings(actorID string, site settingsdto.PublicSiteSetting) (settingsdto.PublicSiteSetting, error) {
+	saved, err := svc.mutateSettingsAudited(actorID, "settings.site.update", "site", "保存站点设置", func(current *settingsdto.Settings) error {
 		if site.HomeBanners != nil {
 			current.Public.Site.HomeBanners = site.HomeBanners
 		}
@@ -89,19 +100,19 @@ func (svc Service) SaveAdminSiteSettings(site settingsdto.PublicSiteSetting, act
 }
 
 // SaveAdminPublicSettings 只更新公开配置页负责的字段（提示词等），
-// 用户访问开关与站点展示保持原样。模型库存与售价真相在 channel_models。
-func (svc Service) SaveAdminPublicSettings(public settingsdto.PublicSetting, actorIDs ...string) (settingsdto.PublicSetting, error) {
-	actor := optionalActor(actorIDs)
-	saved, err := svc.updateSettingsAudited(actor, "settings.public.update", "保存公开设置", func(tx *gorm.DB, current *settingsdto.Settings[settingsdto.ChannelConfig]) error {
+// 用户访问开关与站点展示保持原样；公开响应永不下发系统渠道信息。
+func (svc Service) SaveAdminPublicSettings(actorID string, public settingsdto.PublicSetting) (settingsdto.PublicSetting, error) {
+	saved, err := svc.updateSettingsAudited(actorID, "settings.public.update", "public", "保存公开设置", func(tx *gorm.DB, current *settingsdto.Settings) error {
 		input := public.ModelChannel
 		modelChannel := &current.Public.ModelChannel
 		modelChannel.SystemPrompt = input.SystemPrompt
 		modelChannel.SystemPrompts = input.SystemPrompts
-		channels, err := svc.loadHydratedChannels(tx)
+		current.Public = settingsservice.NormalizePublicProjection(current.Public)
+		features, err := publicFeatureAvailability(tx)
 		if err != nil {
 			return err
 		}
-		current.Public = settingsservice.NormalizePublicProjection(current.Public, channels)
+		current.Public.Features = features
 		return nil
 	})
 	if err != nil {
@@ -110,55 +121,68 @@ func (svc Service) SaveAdminPublicSettings(public settingsdto.PublicSetting, act
 	return saved.Public, nil
 }
 
-// SaveAdminBasicSettings 更新基础设置：访问开关、登录与 AI 日志。
-func (svc Service) SaveAdminBasicSettings(input AdminBasicSettingsInput, actorIDs ...string) (AdminSettingsView, error) {
-	actor := optionalActor(actorIDs)
-	// 先校验原始请求值，禁止用默认化掩盖非法 cron/非正数保留天数。
-	if err := settingsservice.ValidateAPILogCleanupSetting(input.Private.APILog.Cleanup); err != nil {
-		return AdminSettingsView{}, err
-	}
-	result, err := svc.updateSettingsAudited(actor, "settings.basic.update", "保存基础设置", func(_ *gorm.DB, current *settingsdto.Settings[settingsdto.ChannelConfig]) error {
-		previous := *current
-		current.Private.APILog = input.Private.APILog
-		current.Public.Auth.AllowRegister = input.Public.Auth.AllowRegister
-		current.Public.Auth.Legal = input.Public.Auth.Legal
-		settingsservice.KeepPrivateSmsSecrets(current, previous)
-		// 再以原始值做严格校验，防止 normalize 后掩盖非法输入。
-		return settingsservice.ValidateAPILogCleanupSetting(current.Private.APILog.Cleanup)
-	})
+// SaveAdminBasicSettings 更新基础设置（访问开关、登录协议与 AI 日志）并返回规范化后的本域最小 DTO。
+func (svc Service) SaveAdminBasicSettings(actorID string, input settingsdto.AdminBasicSettingsPayload) (settingsdto.AdminBasicSettingsPayload, error) {
+	actor, err := requireAdminActor(actorID)
 	if err != nil {
-		return AdminSettingsView{}, err
+		return settingsdto.AdminBasicSettingsPayload{}, err
 	}
-	svc.refreshLogCleanup()
-	return adminSettingsViewFromModel(settingsservice.HidePrivateSecrets(result)), nil
-}
-
-// SaveAdminSmsSettings 仅更新短信登录：公开开关与私有厂商/策略配置。
-func (svc Service) SaveAdminSmsSettings(enabled bool, sms settingsdto.SmsAuthSetting, actorIDs ...string) (AdminSettingsView, error) {
-	actor := optionalActor(actorIDs)
-	result, err := svc.updateSettingsAudited(actor, "settings.sms.update", "保存短信登录设置", func(_ *gorm.DB, current *settingsdto.Settings[settingsdto.ChannelConfig]) error {
-		previous := *current
-		current.Public.Auth.Sms.Enabled = enabled
-		current.Private.Auth.Sms = sms
-		settingsservice.KeepPrivateSmsSecrets(current, previous)
+	// 先校验原始请求值，禁止用默认化掩盖非法 cron/非正数保留天数。
+	if err := settingsservice.ValidateAPILogCleanupSetting(input.APILog.Cleanup); err != nil {
+		return settingsdto.AdminBasicSettingsPayload{}, err
+	}
+	result, err := svc.mutateSettingsAudited(actor, "settings.basic.update", "basic", "保存基础设置", func(current *settingsdto.Settings) error {
+		current.Private.APILog = input.APILog
+		current.Public.Auth.AllowRegister = input.Auth.AllowRegister
+		current.Public.Auth.Legal = input.Auth.Legal
 		return nil
 	})
 	if err != nil {
-		return AdminSettingsView{}, err
+		return settingsdto.AdminBasicSettingsPayload{}, err
 	}
-	return adminSettingsViewFromModel(settingsservice.HidePrivateSecrets(result)), nil
+	svc.refreshLogCleanup()
+	hidden := settingsservice.HidePrivateSecrets(result)
+	return settingsdto.AdminBasicSettingsPayload{
+		Auth: settingsdto.AdminBasicAuthSetting{
+			AllowRegister: hidden.Public.Auth.AllowRegister,
+			Legal:         hidden.Public.Auth.Legal,
+		},
+		APILog: hidden.Private.APILog,
+	}, nil
 }
 
-// SaveAdminPaymentSettings 保存销售开关与结算汇率；渠道密钥走支付渠道配置接口。
-func (svc Service) SaveAdminPaymentSettings(input AdminPaymentSettingsInput, actorIDs ...string) (AdminSettingsView, error) {
-	actor := optionalActor(actorIDs)
-	incoming := svc.normalizePayment(input.Private.Payment)
+// SaveAdminSmsSettings 仅更新短信登录（公开开关与私有厂商/策略配置）并返回脱敏后的本域最小 DTO；
+// 厂商 AccessKeySecret 加密落库，未传入新密钥时保留既有密文。
+func (svc Service) SaveAdminSmsSettings(actorID string, input settingsdto.AdminSmsSettingsPayload) (settingsdto.AdminSmsSettingsPayload, error) {
+	result, err := svc.mutateSettingsAudited(actorID, "settings.sms.update", "sms", "保存短信登录设置", func(current *settingsdto.Settings) error {
+		previous := *current
+		current.Public.Auth.Sms.Enabled = input.Enabled
+		current.Private.Auth.Sms = input.Sms
+		return settingsservice.KeepPrivateSmsSecrets(current, previous)
+	})
+	if err != nil {
+		return settingsdto.AdminSmsSettingsPayload{}, err
+	}
+	hidden := settingsservice.HidePrivateSecrets(result)
+	return settingsdto.AdminSmsSettingsPayload{
+		Enabled: hidden.Public.Auth.Sms.Enabled,
+		Sms:     hidden.Private.Auth.Sms,
+	}, nil
+}
+
+// SaveAdminPaymentSettings 保存销售开关与结算汇率并返回归一化后的支付设置；渠道密钥走支付渠道配置接口。
+func (svc Service) SaveAdminPaymentSettings(actorID string, input settingsdto.PrivatePaymentSetting) (settingsdto.PrivatePaymentSetting, error) {
+	actor, err := requireAdminActor(actorID)
+	if err != nil {
+		return settingsdto.PrivatePaymentSetting{}, err
+	}
+	incoming := svc.normalizePayment(input)
 	if incoming.UsdCnyRate != "" {
 		if _, err := settingsservice.ParseUSDCnyRateMicros(incoming.UsdCnyRate); err != nil {
-			return AdminSettingsView{}, errors.New(err.Error())
+			return settingsdto.PrivatePaymentSetting{}, kernel.BadRequest(err.Error())
 		}
 	}
-	result, err := svc.updateSettingsAudited(actor, "settings.payment.update", "保存支付设置", func(_ *gorm.DB, current *settingsdto.Settings[settingsdto.ChannelConfig]) error {
+	result, err := svc.mutateSettingsAudited(actor, "settings.payment.update", "payment", "保存支付设置", func(current *settingsdto.Settings) error {
 		current.Private.Payment.Membership = incoming.Membership
 		current.Private.Payment.Storage = incoming.Storage
 		current.Private.Payment.DefaultCurrency = incoming.DefaultCurrency
@@ -166,79 +190,32 @@ func (svc Service) SaveAdminPaymentSettings(input AdminPaymentSettingsInput, act
 		return nil
 	})
 	if err != nil {
-		return AdminSettingsView{}, err
+		return settingsdto.PrivatePaymentSetting{}, err
 	}
-	return adminSettingsViewFromModel(settingsservice.HidePrivateSecrets(result)), nil
-}
-
-// SaveAdminChannelSettings 只更新模型渠道（写 model_channels），设置行与渠道保存同事务。
-func (svc Service) SaveAdminChannelSettings(input AdminChannelSettingsInput, actorIDs ...string) (AdminSettingsView, error) {
-	actor := optionalActor(actorIDs)
-	if svc.deps.Channels == nil {
-		return AdminSettingsView{}, errors.New("渠道配置端口尚未接入")
-	}
-	var reloaded []settingsdto.ChannelConfig
-	saved, err := svc.updateSettingsAudited(actor, "settings.channel.update", "保存渠道设置", func(tx *gorm.DB, current *settingsdto.Settings[settingsdto.ChannelConfig]) error {
-		existing, err := svc.loadChannels(tx)
-		if err != nil {
-			return err
-		}
-		incoming := svc.deps.Channels.NormalizeChannels(input.Private.Channels)
-		settingsservice.KeepPrivateAPIKeys(incoming, existing)
-		// 库存真相在 channel_models；保存渠道时忽略表单 models，避免覆盖。
-		for i := range incoming {
-			incoming[i].Models = nil
-		}
-		current.Private.Channels = incoming
-		if err := svc.deps.Channels.SaveChannels(tx, incoming); err != nil {
-			return err
-		}
-		channels, err := svc.loadChannels(tx)
-		if err != nil {
-			return err
-		}
-		if err := svc.deps.Channels.AttachInventoryStats(tx, channels); err != nil {
-			return err
-		}
-		reloaded = channels
-		current.Private.Channels = channels
-		current.Public = settingsservice.NormalizePublicProjection(current.Public, channels)
-		return nil
-	})
-	if err != nil {
-		return AdminSettingsView{}, err
-	}
-	saved.Private.Channels = reloaded
-	saved.Public.ModelChannel.Channels = settingsservice.PublicChannelInfos(reloaded)
-	return adminSettingsViewFromModel(settingsservice.HidePrivateSecrets(saved)), nil
+	return settingsservice.HidePrivateSecrets(result).Private.Payment, nil
 }
 
 // RuntimePolicy 返回归一化后的运行时配额策略。
 func (svc Service) RuntimePolicy() (settingsdto.RuntimePolicySetting, error) {
-	settings, err := settingsrepository.GetSettings[settingsdto.ChannelConfig](svc.store)
+	settings, err := settingsrepository.GetSettings(svc.store)
 	if err != nil {
 		return settingsdto.RuntimePolicySetting{}, err
 	}
 	return settingsservice.NormalizeRuntimePolicy(settings.Private.Runtime), nil
 }
 
-// SaveAdminRuntimePolicy 保存运行时配额策略。
-func (svc Service) SaveAdminRuntimePolicy(input settingsdto.RuntimePolicySetting, actorIDs ...string) (settingsdto.RuntimePolicySetting, error) {
-	actor := optionalActor(actorIDs)
-	return svc.saveAdminRuntimePolicyWithAction(input, actor, "settings.runtime_policy.update", "保存运行时策略")
+// SaveAdminRuntimePolicy 保存运行时配额策略并写审计。
+func (svc Service) SaveAdminRuntimePolicy(actorID string, input settingsdto.RuntimePolicySetting) (settingsdto.RuntimePolicySetting, error) {
+	return svc.saveAdminRuntimePolicyWithAction(input, actorID, "settings.runtime_policy.update", "保存运行时策略")
 }
 
 // ResetAdminRuntimePolicy 重置为默认运行时配额策略（同一事务写审计）。
-func (svc Service) ResetAdminRuntimePolicy(actorIDs ...string) (settingsdto.RuntimePolicySetting, error) {
-	actor := optionalActor(actorIDs)
-	if actor != "" {
-		return svc.saveAdminRuntimePolicyWithAction(settingsservice.DefaultRuntimePolicy(), actor, "settings.runtime_policy.reset", "重置运行时策略")
-	}
-	return svc.SaveAdminRuntimePolicy(settingsservice.DefaultRuntimePolicy())
+func (svc Service) ResetAdminRuntimePolicy(actorID string) (settingsdto.RuntimePolicySetting, error) {
+	return svc.saveAdminRuntimePolicyWithAction(settingsservice.DefaultRuntimePolicy(), actorID, "settings.runtime_policy.reset", "重置运行时策略")
 }
 
 func (svc Service) saveAdminRuntimePolicyWithAction(input settingsdto.RuntimePolicySetting, actor, action, summary string) (settingsdto.RuntimePolicySetting, error) {
-	saved, err := svc.updateSettingsAudited(actor, action, summary, func(_ *gorm.DB, current *settingsdto.Settings[settingsdto.ChannelConfig]) error {
+	saved, err := svc.mutateSettingsAudited(actor, action, "runtime_policy", summary, func(current *settingsdto.Settings) error {
 		current.Private.Runtime = settingsservice.NormalizeRuntimePolicy(input)
 		return nil
 	})
@@ -248,6 +225,19 @@ func (svc Service) saveAdminRuntimePolicyWithAction(input settingsdto.RuntimePol
 	return saved.Private.Runtime, nil
 }
 
+func publicFeatureAvailability(db *gorm.DB) (settingsdto.PublicFeatureAvailability, error) {
+	features, err := settingsservice.GetFeatureAvailability(db)
+	if err != nil {
+		return settingsdto.PublicFeatureAvailability{}, err
+	}
+	return settingsdto.PublicFeatureAvailability{
+		CreditsEnabled:              features.CreditsEnabled,
+		FrontendModelsEnabled:       features.FrontendModelsEnabled,
+		PluginCenterEnabled:         features.PluginCenterEnabled,
+		SystemPluginsVisibleToUsers: features.SystemPluginsVisibleToUsers,
+	}, nil
+}
+
 func (svc Service) normalizePayment(value settingsdto.PrivatePaymentSetting) settingsdto.PrivatePaymentSetting {
 	if svc.deps.NormalizePayment != nil {
 		return svc.deps.NormalizePayment(value)
@@ -255,7 +245,7 @@ func (svc Service) normalizePayment(value settingsdto.PrivatePaymentSetting) set
 	return settingsservice.NormalizePrivatePaymentSetting(value, nil)
 }
 
-func (svc Service) normalizeSettings(settings settingsdto.Settings[settingsdto.ChannelConfig]) settingsdto.Settings[settingsdto.ChannelConfig] {
+func (svc Service) normalizeSettings(settings settingsdto.Settings) settingsdto.Settings {
 	settings.Private = settingsservice.NormalizePrivateSetting(settings.Private, svc.normalizePayment)
 	settings.Public = settingsservice.NormalizePublicSetting(settings.Public)
 	return settings
@@ -267,62 +257,41 @@ func (svc Service) refreshLogCleanup() {
 	}
 }
 
-func (svc Service) loadChannels(tx *gorm.DB) ([]settingsdto.ChannelConfig, error) {
-	if svc.deps.Channels == nil {
-		return []settingsdto.ChannelConfig{}, nil
-	}
-	channels, err := svc.deps.Channels.ListChannels(tx)
+// mutateSettingsAudited 面向无需在回调中额外查询 DB 的纯内存分区配置修改，复用统一事务加锁与审计逻辑。
+func (svc Service) mutateSettingsAudited(actorID, action, targetID, summary string, mutate func(current *settingsdto.Settings) error) (settingsdto.Settings, error) {
+	return svc.saveSettingsAudited(actorID, action, targetID, summary, nil, mutate)
+}
+
+// updateSettingsAudited 在单事务内加锁读取当前配置、应用分区 patch、保存并强制写管理员审计；
+// 操作者 ID 为空直接返回 403，读改写与审计全部在同一事务内完成，任一步失败整体回滚。
+func (svc Service) updateSettingsAudited(actorID, action, targetID, summary string, mutate func(tx *gorm.DB, current *settingsdto.Settings) error) (settingsdto.Settings, error) {
+	return svc.saveSettingsAudited(actorID, action, targetID, summary, mutate, nil)
+}
+
+func (svc Service) saveSettingsAudited(
+	actorID, action, targetID, summary string,
+	mutateWithTx func(tx *gorm.DB, current *settingsdto.Settings) error,
+	mutatePure func(current *settingsdto.Settings) error,
+) (settingsdto.Settings, error) {
+	actor, err := requireAdminActor(actorID)
 	if err != nil {
-		return nil, err
+		return settingsdto.Settings{}, err
 	}
-	if channels == nil {
-		channels = []settingsdto.ChannelConfig{}
-	}
-	return channels, nil
-}
-
-func (svc Service) loadHydratedChannels(tx *gorm.DB) ([]settingsdto.ChannelConfig, error) {
-	channels, err := svc.loadChannels(tx)
-	if err != nil {
-		return nil, err
-	}
-	if svc.deps.Channels == nil {
-		return channels, nil
-	}
-	hydrated, err := svc.deps.Channels.HydrateChannels(tx, channels)
-	if err != nil {
-		return nil, err
-	}
-	if hydrated == nil {
-		hydrated = []settingsdto.ChannelConfig{}
-	}
-	return hydrated, nil
-}
-
-func (svc Service) attachInventoryStats(tx *gorm.DB, channels []settingsdto.ChannelConfig) error {
-	if svc.deps.Channels == nil {
-		return nil
-	}
-	return svc.deps.Channels.AttachInventoryStats(tx, channels)
-}
-
-// saveSettings 持久化 public/private 聚合配置（存储配置已由 storage 模块自治，不在此行）。
-func (svc Service) saveSettings(tx *gorm.DB, settings settingsdto.Settings[settingsdto.ChannelConfig], now string) (settingsdto.Settings[settingsdto.ChannelConfig], error) {
-	return settingsrepository.SaveSettings(tx, settings, now)
-}
-
-// updateSettingsAudited 在单事务内加锁读取当前配置、应用分区 patch、保存并写管理员审计；
-// 读改写全部在同一事务内完成，避免不同分区/同分区并发保存互相覆盖，任一步失败整体回滚。
-func (svc Service) updateSettingsAudited(actor, action, summary string, mutate func(tx *gorm.DB, current *settingsdto.Settings[settingsdto.ChannelConfig]) error) (settingsdto.Settings[settingsdto.ChannelConfig], error) {
-	var saved settingsdto.Settings[settingsdto.ChannelConfig]
-	err := svc.store.Transaction(func(tx *gorm.DB) error {
-		current, err := settingsrepository.GetSettingsLocked[settingsdto.ChannelConfig](tx)
+	var saved settingsdto.Settings
+	err = svc.store.Transaction(func(tx *gorm.DB) error {
+		current, err := settingsrepository.GetSettingsLocked(tx)
 		if err != nil {
 			return err
 		}
 		current = svc.normalizeSettings(current)
-		if err := mutate(tx, &current); err != nil {
-			return err
+		if mutateWithTx != nil {
+			if err := mutateWithTx(tx, &current); err != nil {
+				return err
+			}
+		} else if mutatePure != nil {
+			if err := mutatePure(&current); err != nil {
+				return err
+			}
 		}
 		current = svc.normalizeSettings(current)
 		result, err := settingsrepository.SaveSettings(tx, current, kernel.Now())
@@ -330,13 +299,10 @@ func (svc Service) updateSettingsAudited(actor, action, summary string, mutate f
 			return err
 		}
 		saved = result
-		if actor != "" {
-			return audit.AppendAdminAudit(tx, actor, action, "system_setting", string(settingsdto.SettingKeyPrivate), summary, nil)
-		}
-		return nil
+		return audit.AppendAdminAudit(tx, actor, action, "system_setting", targetID, summary, nil)
 	})
 	if err != nil {
-		return settingsdto.Settings[settingsdto.ChannelConfig]{}, err
+		return settingsdto.Settings{}, err
 	}
 	return saved, nil
 }

@@ -1,6 +1,9 @@
 package application
 
 import (
+	"encoding/json"
+	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -9,6 +12,8 @@ import (
 	admindto "mfncanvas/internal/modules/admin/dto"
 	adminrepository "mfncanvas/internal/modules/admin/repository"
 	adminservice "mfncanvas/internal/modules/admin/service"
+	channelsapp "mfncanvas/internal/modules/channels/application"
+	channelssvc "mfncanvas/internal/modules/channels/service"
 	"mfncanvas/internal/modules/payment"
 	settingssvc "mfncanvas/internal/modules/settings/service"
 	usersdto "mfncanvas/internal/modules/users/dto"
@@ -237,6 +242,31 @@ type PluginProviderCatalogItem struct {
 	VideoOutputs map[string]protocol.VideoOutputLimit `json:"videoOutputs,omitempty"`
 }
 
+// FilterUserPluginProviderCatalog 过滤普通用户不可见的内部目录项（如 admin.system-channel、不可用项与管理发行版）。
+func FilterUserPluginProviderCatalog(items []PluginProviderCatalogItem) []PluginProviderCatalogItem {
+	filtered := make([]PluginProviderCatalogItem, 0, len(items))
+	for _, item := range items {
+		if !item.Enabled {
+			continue
+		}
+		publicScopes := make([]protocol.Surface, 0, len(item.Scopes))
+		for _, scope := range item.Scopes {
+			if scope == protocol.SurfaceAdminSystemChannel {
+				continue
+			}
+			publicScopes = append(publicScopes, scope)
+		}
+		if len(publicScopes) == 0 {
+			continue
+		}
+		item.Scopes = publicScopes
+		item.UnavailableReason = ""
+		item.Releases = nil
+		filtered = append(filtered, item)
+	}
+	return filtered
+}
+
 func containsPluginSurface(items []protocol.Surface, want protocol.Surface) bool {
 	for _, item := range items {
 		if item == want {
@@ -255,58 +285,82 @@ func containsPluginCapability(items []protocol.Capability, want protocol.Capabil
 	return false
 }
 
+func validateReservedPluginID(manifest protocol.Manifest) error {
+	if _, reserved := adminservice.OfficialApplicationPolicies()[manifest.Metadata.ID]; reserved {
+		return kernel.NewAppError(kernel.CodeConflict, "该插件 ID 由官方应用保留。")
+	}
+	if _, reserved := adminservice.SystemPaymentPolicies()[manifest.Metadata.ID]; reserved {
+		return kernel.NewAppError(kernel.CodeConflict, "该插件 ID 由系统支付插件保留。")
+	}
+	return nil
+}
+
+func (svc Plugins) validatePluginInstallManifest(manifest protocol.Manifest) error {
+	if err := validateReservedPluginID(manifest); err != nil {
+		return err
+	}
+	return svc.ensurePaymentPluginLifecycleManifest(manifest)
+}
+
+// InstallPluginForAdmin 管理员安装或升级插件（两阶段事务外模式）：
+// 阶段 1（PG 事务外）：StageInstall 只读解析、验签、保留 ID 与支付升级生命周期检查，并落盘不可变内容寻址包；
+// 阶段 2（PG 事务外）：CommitPlan 在单一 mutationMu 锁下原子切换 plugin_registry.json 与内存快照；
+// 阶段 3（纯短 PG 事务）：落库 plugin_platform_states 并强制写入 admin_audit_events；若 DB 失败则事务外单锁 RestoreRecord 无损回滚。
 func (svc Plugins) InstallPluginForAdmin(actor usersdto.Actor, data []byte, fileName string) (AdminPluginListItem, error) {
-	store := svc.store
 	if err := requirePluginAdmin(actor); err != nil {
 		return AdminPluginListItem{}, err
 	}
-	center := svc.center
-	result, err := center.Install(data, fileName, func(manifest protocol.Manifest) error {
-		if err := svc.ensurePaymentPluginLifecycleManifest(store, manifest); err != nil {
-			return err
-		}
-		if _, reserved := adminservice.OfficialApplicationPolicies()[manifest.Metadata.ID]; reserved {
-			return settingssvc.NewAppError(settingssvc.CodeConflict, "该插件 ID 由官方应用保留。")
-		}
-		if _, reserved := adminservice.SystemPaymentPolicies()[manifest.Metadata.ID]; reserved && !isPaymentPluginManifest(manifest) {
-			return settingssvc.NewAppError(settingssvc.CodeConflict, "该插件 ID 由系统支付插件保留。")
-		}
-		return nil
+	// 阶段 1：事务外只读解析、业务生命周期校验与内容寻址暂存，绝不修改 plugin_registry.json 与 c.snap。
+	plan, _, err := svc.center.StageInstall(data, fileName, func(manifest protocol.Manifest) error {
+		return svc.validatePluginInstallManifest(manifest)
 	})
 	if err != nil {
 		return AdminPluginListItem{}, err
 	}
-	item := enrichPluginItem(result.Plugin)
-	if result.Changed {
-		now := time.Now().UTC()
-		if err := store.Transaction(func(tx *gorm.DB) error {
-			if err := adminrepository.NewStore(tx).SavePluginPlatformState(&admindto.PluginPlatformState{
-				PluginID: item.Manifest.ID, Available: item.Status == "enabled",
-				UpdatedBy: actor.ID, CreatedAt: now, UpdatedAt: now,
-			}); err != nil {
-				return err
-			}
-			return audit.AppendAdminAudit(tx, actor.ID, "plugin.install", "plugin", item.Manifest.ID, "安装或更新插件", map[string]any{
-				"version": item.Manifest.Version, "enabled": item.Status == "enabled",
-			})
-		}); err != nil {
-			return AdminPluginListItem{}, err
-		}
+	if !plan.Changed() {
+		return enrichPluginItem(plan.NoopView()), nil
 	}
+
+	// 阶段 2：单锁原子切换磁盘注册表与运行时快照。
+	installed, previous, err := svc.center.CommitPlan(plan)
+	if err != nil {
+		svc.center.DiscardStaged(plan)
+		return AdminPluginListItem{}, err
+	}
+	item := enrichPluginItem(installed)
+
+	// 阶段 3：纯短 PG 事务（零磁盘解压/零进程重启）落库平台状态并强制审计。
+	now := time.Now().UTC()
+	available := item.Status == "enabled"
+	if err := svc.store.Transaction(func(tx *gorm.DB) error {
+		if err := adminrepository.NewStore(tx).SavePluginPlatformState(&admindto.PluginPlatformState{
+			PluginID:  item.Manifest.ID,
+			Available: available,
+			UpdatedBy: actor.ID,
+			CreatedAt: now,
+			UpdatedAt: now,
+		}); err != nil {
+			return fmt.Errorf("保存插件平台状态：%w", err)
+		}
+		return audit.AppendAdminAudit(tx, actor.ID, "plugin.install", "plugin", item.Manifest.ID, "安装或更新插件", map[string]any{
+			"version": item.Manifest.Version,
+			"enabled": available,
+		})
+	}); err != nil {
+		if restoreErr := svc.center.RestoreRecord(item.Manifest.ID, previous); restoreErr != nil {
+			slog.Error("插件安装补偿回滚失败，磁盘/内存与数据库可能不一致", "plugin", item.Manifest.ID, "err", restoreErr)
+		}
+		return AdminPluginListItem{}, err
+	}
+	svc.center.CleanupCommittedPlan(plan)
 	return item, nil
 }
 
-func isPaymentPluginManifest(manifest protocol.Manifest) bool {
-	backend := strings.TrimSpace(manifest.Runtime.Backend)
-	return len(manifest.Contributes.PaymentProviders) > 0 && (backend == "" || strings.EqualFold(backend, "rpc"))
-}
-
-func (svc Plugins) ensurePaymentPluginLifecycleManifest(store *gorm.DB, manifest protocol.Manifest) error {
-	if len(manifest.Contributes.PaymentProviders) == 0 {
+func (svc Plugins) ensurePaymentPluginLifecycleManifest(manifest protocol.Manifest) error {
+	if len(manifest.Contributes.PaymentProviders) == 0 || svc.payment == nil {
 		return nil
 	}
-	center := svc.center
-	for _, rec := range center.ExportSnapshot() {
+	for _, rec := range svc.center.ExportSnapshot() {
 		if rec.Metadata.ID != manifest.Metadata.ID {
 			continue
 		}
@@ -319,34 +373,148 @@ func (svc Plugins) ensurePaymentPluginLifecycleManifest(store *gorm.DB, manifest
 }
 
 func (svc Plugins) PluginPackage(id string) ([]byte, string, error) {
-	center := svc.center
-	return center.PackageBytes(id)
+	return svc.center.PackageBytes(id)
 }
 
+// UninstallPluginForAdmin 管理员卸载插件（两阶段事务外模式）：
+// 阶段 1（PG 事务外）：StageUninstall 只读校验存在性、非内置与支付插件移除前置条件；
+// 阶段 2（PG 事务外）：CommitPlan 单锁原子更新注册表与内存快照（保留包文件直至 DB 提交）；
+// 阶段 3（纯短 PG 事务）：删除用户/平台状态并强制写管理员审计；若 DB 失败则单锁 RestoreRecord 无损恢复。
 func (svc Plugins) UninstallPluginForAdmin(actor usersdto.Actor, id string) error {
-	store := svc.store
 	if err := requirePluginAdmin(actor); err != nil {
 		return err
 	}
-	if err := svc.payment.CheckRemoval(id); err != nil {
+	// 阶段 1：事务外只读校验存在性、非内置与支付移除生命周期约束。
+	plan, _, err := svc.center.StageUninstall(id, func(view pluginruntime.PluginView) error {
+		if svc.payment == nil {
+			return nil
+		}
+		return svc.payment.CheckRemoval(view.Manifest.ID)
+	})
+	if err != nil {
 		return err
 	}
-	center := svc.center
-	if err := center.Uninstall(id); err != nil {
+
+	// 阶段 2：单锁原子切换磁盘注册表与内存快照。
+	_, previous, err := svc.center.CommitPlan(plan)
+	if err != nil {
 		return err
 	}
-	if err := store.Transaction(func(tx *gorm.DB) error {
-		if err := adminrepository.NewStore(tx).DeleteUserPluginStates(id); err != nil {
+
+	// 阶段 3：纯短 PG 事务清理平台/用户状态并强制写入管理员审计。
+	if err := svc.store.Transaction(func(tx *gorm.DB) error {
+		if err := adminrepository.NewStore(tx).DeleteUserPluginStates(plan.PluginID()); err != nil {
 			return err
 		}
-		if err := adminrepository.NewStore(tx).DeletePluginPlatformState(id); err != nil {
+		if err := adminrepository.NewStore(tx).DeletePluginPlatformState(plan.PluginID()); err != nil {
 			return err
 		}
-		return audit.AppendAdminAudit(tx, actor.ID, "plugin.uninstall", "plugin", id, "卸载插件", nil)
+		return audit.AppendAdminAudit(tx, actor.ID, "plugin.uninstall", "plugin", plan.PluginID(), "卸载插件", nil)
 	}); err != nil {
+		if restoreErr := svc.center.RestoreRecord(plan.PluginID(), previous); restoreErr != nil {
+			slog.Error("插件卸载补偿回滚失败，磁盘/内存与数据库可能不一致", "plugin", plan.PluginID(), "err", restoreErr)
+		}
 		return err
 	}
+	svc.center.CleanupCommittedPlan(plan)
 	return nil
+}
+
+// RequestProtocolRecords 返回插件运行时中全部请求协议插件的快照投影（含可编辑判定与倒序历史发行版），
+// 供渠道域管理端协议列表消费。
+func (svc Plugins) RequestProtocolRecords() []channelsapp.RequestProtocolRecord {
+	if svc.center == nil {
+		return nil
+	}
+	out := []channelsapp.RequestProtocolRecord{}
+	for _, record := range svc.center.ExportSnapshot() {
+		management := PluginManagementFromView(record.View)
+		if management.Kind != adminservice.PluginKindProtocol {
+			continue
+		}
+		var manifest protocol.Manifest
+		if json.Unmarshal(record.Raw, &manifest) != nil {
+			continue
+		}
+		editable := record.Source == adminservice.PluginOriginUploaded && channelssvc.IsEditableDeclarativeProtocolManifest(manifest)
+		history := make([]channelsapp.RequestProtocolHistoryRecord, 0, len(record.History))
+		for index := len(record.History) - 1; index >= 0; index-- {
+			release := record.History[index]
+			verified, err := svc.center.VerifiedRequestManifest(record.Metadata.ID, release, record.Metadata.Enabled)
+			if err != nil {
+				continue
+			}
+			history = append(history, channelsapp.RequestProtocolHistoryRecord{
+				Version: release.Version, SHA256: release.SHA256, Manifest: *verified,
+			})
+		}
+		out = append(out, channelsapp.RequestProtocolRecord{
+			Raw: record.Raw, SHA256: record.SHA256, Source: record.Source, Status: record.Status,
+			UpdatedAt: record.UpdatedAt, Editable: editable,
+			UpstreamKind: adminservice.ProtocolUpstreamKind(manifest.Metadata.ID, record.Source),
+			History:      history,
+		})
+	}
+	return out
+}
+
+// PublishDeclarativeProtocolForAdmin 管理员发布声明式请求协议插件（两阶段事务外模式）：
+// 阶段 1（PG 事务外）：StagePublishDeclarativeProtocol 校验标识与乐观并发摘要、构建新版本包并落盘内容寻址缓存；
+// 阶段 2（PG 事务外）：CommitPlan 单锁原子切换磁盘与内存快照；
+// 阶段 3（纯短 PG 事务）：落库 plugin_platform_states 并强制写入 admin_audit_events；若 DB 失败则单锁 RestoreRecord 无损回滚。
+func (svc Plugins) PublishDeclarativeProtocolForAdmin(actorID, id, expectedSHA256 string, build func(nextVersion string) ([]byte, error)) (channelsapp.PublishedRequestProtocol, error) {
+	actorID = strings.TrimSpace(actorID)
+	if actorID == "" {
+		return channelsapp.PublishedRequestProtocol{}, kernel.Forbidden("权限不足")
+	}
+	// 阶段 1：事务外校验、生成协议包并落盘不可变内容寻址缓存。
+	plan, _, err := svc.center.StagePublishDeclarativeProtocol(id, expectedSHA256, build)
+	if err != nil {
+		return channelsapp.PublishedRequestProtocol{}, err
+	}
+	if !plan.Changed() {
+		view := plan.NoopView()
+		return channelsapp.PublishedRequestProtocol{
+			ID: view.Manifest.ID, Version: view.Manifest.Version, SHA256: view.SHA256, Status: view.Status,
+		}, nil
+	}
+
+	// 阶段 2：单锁原子切换注册表与内存快照。
+	installed, previous, err := svc.center.CommitPlan(plan)
+	if err != nil {
+		svc.center.DiscardStaged(plan)
+		return channelsapp.PublishedRequestProtocol{}, err
+	}
+
+	// 阶段 3：纯短 PG 事务落库平台状态并强制审计。
+	now := time.Now().UTC()
+	available := installed.Status == "enabled"
+	if err := svc.store.Transaction(func(tx *gorm.DB) error {
+		if err := adminrepository.NewStore(tx).SavePluginPlatformState(&admindto.PluginPlatformState{
+			PluginID:  installed.Manifest.ID,
+			Available: available,
+			UpdatedBy: actorID,
+			CreatedAt: now,
+			UpdatedAt: now,
+		}); err != nil {
+			return fmt.Errorf("保存插件平台状态：%w", err)
+		}
+		return audit.AppendAdminAudit(tx, actorID, "plugin.protocol.publish", "plugin", installed.Manifest.ID, "发布声明式请求协议插件", map[string]any{
+			"version": installed.Manifest.Version,
+			"sha256":  installed.SHA256,
+			"enabled": available,
+		})
+	}); err != nil {
+		if restoreErr := svc.center.RestoreRecord(installed.Manifest.ID, previous); restoreErr != nil {
+			slog.Error("声明式协议发布补偿回滚失败，磁盘/内存与数据库可能不一致", "plugin", installed.Manifest.ID, "err", restoreErr)
+		}
+		return channelsapp.PublishedRequestProtocol{}, err
+	}
+	svc.center.CleanupCommittedPlan(plan)
+	return channelsapp.PublishedRequestProtocol{
+		ID: installed.Manifest.ID, Version: installed.Manifest.Version,
+		SHA256: installed.SHA256, Status: installed.Status,
+	}, nil
 }
 
 func (svc Plugins) RequirePluginCenterAccess(actor usersdto.Actor) error {
@@ -359,7 +527,7 @@ func (svc Plugins) RequirePluginCenterAccess(actor usersdto.Actor) error {
 		return err
 	}
 	if !enabled {
-		return settingssvc.ForbiddenError("插件中心未开放")
+		return kernel.Forbidden("插件中心未开放")
 	}
 	return nil
 }
@@ -369,16 +537,23 @@ func (svc Plugins) pluginCenterEnabled(store *gorm.DB) (bool, error) {
 }
 
 func (svc Plugins) RequirePluginForUser(userID, pluginID string) error {
-	store := svc.store
+	return svc.RequirePluginForUserInTx(svc.store, userID, pluginID)
+}
+
+// RequirePluginForUserInTx 在调用方事务/连接内校验指定用户是否启用单个插件。
+func (svc Plugins) RequirePluginForUserInTx(store *gorm.DB, userID, pluginID string) error {
+	if store == nil {
+		store = svc.store
+	}
 	state, err := svc.pluginStateForUser(store, usersdto.Actor{ID: userID}, pluginID)
 	if err != nil {
 		return err
 	}
 	if !state.EffectiveEnabled {
 		if state.BlockedReason != "" {
-			return settingssvc.ForbiddenError(state.BlockedReason)
+			return kernel.Forbidden(state.BlockedReason)
 		}
-		return settingssvc.ForbiddenError("插件未启用")
+		return kernel.Forbidden("插件未启用")
 	}
 	return nil
 }

@@ -5,17 +5,18 @@ import (
 	"fmt"
 	"strings"
 
+	"gorm.io/gorm"
+
 	channelsdto "mfncanvas/internal/modules/channels/dto"
 	channelsrepository "mfncanvas/internal/modules/channels/repository"
 	channelssvc "mfncanvas/internal/modules/channels/service"
-	settingsservice "mfncanvas/internal/modules/settings/service"
 	"mfncanvas/internal/platform/kernel"
 	"mfncanvas/internal/shared/protocol"
 )
 
 func requireAdminChannelActor(actor Actor) error {
 	if !actor.IsAdmin() {
-		return settingsservice.ForbiddenError("需要管理员权限")
+		return kernel.Forbidden("需要管理员权限")
 	}
 	return nil
 }
@@ -80,14 +81,14 @@ func capabilityModeLabel(capability protocol.Capability) string {
 func (svc Service) loadAdminSystemChannel(channelID string) (channelsdto.ModelChannel, error) {
 	channelID = strings.TrimSpace(channelID)
 	if channelID == "" {
-		return channelsdto.ModelChannel{}, settingsservice.BadRequest("渠道不存在")
+		return channelsdto.ModelChannel{}, kernel.BadRequest("渠道不存在")
 	}
 	channel, found, err := channelsrepository.NewStore(svc.store).GetModelChannel(channelID)
 	if err != nil {
 		return channelsdto.ModelChannel{}, err
 	}
 	if !found {
-		return channelsdto.ModelChannel{}, settingsservice.BadRequest("渠道不存在")
+		return channelsdto.ModelChannel{}, kernel.BadRequest("渠道不存在")
 	}
 	return channelssvc.NormalizeModelChannel(channel), nil
 }
@@ -117,6 +118,27 @@ func (svc Service) normalizedChannelModelCapability(channelModel *channelsdto.Ch
 		return nil, errors.New("渠道模型为空")
 	}
 	return svc.resolveStoredChannelModelCapability(*channelModel)
+}
+
+// mutateCatalog 是渠道域写操作的唯一入口：同一事务内执行变更并写管理审计，提交成功后统一失效路由缓存。
+// fn 必须只通过传入的 tx 访问数据库；任一步失败整体回滚且不失效缓存。
+func (svc Service) mutateCatalog(actor Actor, action, targetType, targetID, summary string, metadata map[string]any, fn func(tx *gorm.DB) error) error {
+	err := svc.store.Transaction(func(tx *gorm.DB) error {
+		if err := fn(tx); err != nil {
+			return err
+		}
+		if svc.deps.AppendAudit == nil {
+			return nil
+		}
+		return svc.deps.AppendAudit(tx, actor.ID, action, targetType, targetID, summary, metadata)
+	})
+	if err != nil {
+		return err
+	}
+	if !svc.suppressCatalogInvalidate {
+		svc.InvalidateCatalog()
+	}
+	return nil
 }
 
 func (svc Service) appendAudit(metadata map[string]any, actorID, action, targetType, targetID, summary string) error {

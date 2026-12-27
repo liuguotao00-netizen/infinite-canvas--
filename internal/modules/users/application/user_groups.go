@@ -2,7 +2,6 @@ package application
 
 import (
 	"encoding/json"
-	"errors"
 	"strings"
 	"time"
 
@@ -114,67 +113,76 @@ func (svc Service) UpdateUserGroup(actor usersdto.Actor, id string, req userssvc
 	return &view, err
 }
 
-// DeleteUserGroup 删除未被用户、会员卡或未过期支付订单引用的用户组。
+// DeleteUserGroup 在单一事务内锁定用户组行（FOR UPDATE）后，依次校验关联用户、全部会员卡（不论启停）、
+// 全部非已入账会员支付订单（含过期防迟到补单）及未到期生效会员期，均无引用时才允许删除。
 func (svc Service) DeleteUserGroup(actor usersdto.Actor, id string) error {
 	store := svc.store
 	if err := requireAdminActor(actor); err != nil {
 		return err
 	}
-	group, err := usersrepository.NewStore(store).GetUserGroupByID(id)
-	if err != nil {
-		return err
-	}
-	if group.Code == usersdto.DefaultUserGroupCode {
-		return errors.New("不能删除默认用户组")
-	}
-	count, err := usersrepository.NewStore(store).CountUsersInGroup(group.Code)
-	if err != nil {
-		return err
-	}
-	if count > 0 {
-		return kernel.NewBusinessError(kernel.ReasonUserGroupInUse, "用户组仍有用户，无法删除")
-	}
-	if svc.deps.CountMembershipProductsByGroup != nil {
-		if cards, err := svc.deps.CountMembershipProductsByGroup(store, group.Code); err != nil {
+	return store.Transaction(func(tx *gorm.DB) error {
+		repo := usersrepository.NewStore(tx)
+		group, err := repo.LockUserGroupByIDTx(id)
+		if err != nil {
 			return err
-		} else if cards > 0 {
-			return errors.New("仍有启用的会员卡引用该用户组")
 		}
-	}
-	if svc.deps.CountActiveMembershipPaymentOrdersByGroup != nil {
-		if activeOrders, err := svc.deps.CountActiveMembershipPaymentOrdersByGroup(store, group.Code, time.Now().UTC()); err != nil {
+		if group.Code == usersdto.DefaultUserGroupCode {
+			return kernel.BadRequest("不能删除默认用户组")
+		}
+		count, err := repo.CountUsersInGroup(group.Code)
+		if err != nil {
 			return err
-		} else if activeOrders > 0 {
-			return errors.New("仍有未过期会员支付订单引用该用户组")
 		}
-	}
-	if err := store.Transaction(func(tx *gorm.DB) error {
-		if err := usersrepository.NewStore(tx).DeleteUserGroup(id); err != nil {
+		if count > 0 {
+			return kernel.NewBusinessError(kernel.ReasonUserGroupInUse, "用户组仍有用户，无法删除")
+		}
+		if svc.deps.CountMembershipProductsByGroup != nil {
+			if cards, err := svc.deps.CountMembershipProductsByGroup(tx, group.Code); err != nil {
+				return err
+			} else if cards > 0 {
+				return kernel.Conflict("仍有会员卡引用该用户组，无法删除")
+			}
+		}
+		if allCards, err := repo.CountAllMembershipProductsByGroup(group.Code); err != nil {
+			return err
+		} else if allCards > 0 {
+			return kernel.Conflict("仍有会员卡引用该用户组，无法删除")
+		}
+		if svc.deps.CountActiveMembershipPaymentOrdersByGroup != nil {
+			if activeOrders, err := svc.deps.CountActiveMembershipPaymentOrdersByGroup(tx, group.Code, time.Now().UTC()); err != nil {
+				return err
+			} else if activeOrders > 0 {
+				return kernel.Conflict("仍有未完成或未到期的会员支付订单引用该用户组，无法删除")
+			}
+		}
+		if err := repo.DeleteUserGroup(id); err != nil {
 			return err
 		}
 		return audit.AppendAdminAudit(tx, actor.ID, "user_group.delete", "user_group", id, "删除用户组", map[string]any{"code": group.Code})
-	}); err != nil {
-		return err
-	}
-	return nil
+	})
 }
 
 // EffectiveUserGroupCodeForUser 计算当前生效用户组与会员到期时间。
-// 活跃会员组来自支付订单，由 bootstrap 注入的 payment 模块函数提供。
-func (svc Service) EffectiveUserGroupCodeForUser(store *gorm.DB, user usersdto.User, now time.Time) (string, string) {
+// 活跃会员组来自支付订单，由 bootstrap 注入的 payment 模块函数提供；读取失败向上返回错误，禁止回落基础组。
+func (svc Service) EffectiveUserGroupCodeForUser(store *gorm.DB, user usersdto.User, now time.Time) (string, string, error) {
 	return EffectiveUserGroupCodeWith(store, user, now, svc.deps.ActiveMembership)
 }
 
 // EffectiveUserGroupCodeWith 允许只持有会员解析函数的调用方复用同一生效用户组规则。
-func EffectiveUserGroupCodeWith(store *gorm.DB, user usersdto.User, now time.Time, activeMembership func(*gorm.DB, string, time.Time) (string, string, bool)) (string, string) {
+// 会员读取失败必须显式向上返回错误（fail-closed），避免报价/权限/权益降级到基础组。
+func EffectiveUserGroupCodeWith(store *gorm.DB, user usersdto.User, now time.Time, activeMembership func(*gorm.DB, string, time.Time) (string, string, bool, error)) (string, string, error) {
 	code := strings.TrimSpace(user.UserGroup)
 	if code == "" {
 		code = usersdto.DefaultUserGroupCode
 	}
 	endsAt := ""
 	if activeMembership != nil {
-		if groupCode, groupEnd, ok := activeMembership(store, user.ID, now); ok {
-			return groupCode, groupEnd
+		groupCode, groupEnd, ok, err := activeMembership(store, user.ID, now)
+		if err != nil {
+			return "", "", err
+		}
+		if ok {
+			return groupCode, groupEnd, nil
 		}
 	}
 	if user.MembershipUntil != "" {
@@ -182,7 +190,7 @@ func EffectiveUserGroupCodeWith(store *gorm.DB, user usersdto.User, now time.Tim
 			endsAt = user.MembershipUntil
 		}
 	}
-	return code, endsAt
+	return code, endsAt, nil
 }
 
 // AdminSetUserGroup 设置用户基础用户组。
@@ -200,14 +208,14 @@ func (svc Service) AdminSetUserGroup(actor usersdto.Actor, userID, groupCode str
 		return userssvc.AdminSetUserGroupResult{}, err
 	}
 	if group == nil {
-		return userssvc.AdminSetUserGroupResult{}, errors.New("用户组不存在")
+		return userssvc.AdminSetUserGroupResult{}, kernel.NotFound("用户组不存在")
 	}
 	user, ok, err := usersrepository.NewStore(store).GetUserByID(strings.TrimSpace(userID))
 	if err != nil {
 		return userssvc.AdminSetUserGroupResult{}, err
 	}
 	if !ok {
-		return userssvc.AdminSetUserGroupResult{}, errors.New("用户不存在")
+		return userssvc.AdminSetUserGroupResult{}, kernel.NotFound("用户不存在")
 	}
 	if err := store.Transaction(func(tx *gorm.DB) error {
 		if err := usersrepository.NewStore(tx).UpdateUserGroupCode(user.ID, group.Code); err != nil {
@@ -221,19 +229,26 @@ func (svc Service) AdminSetUserGroup(actor usersdto.Actor, userID, groupCode str
 }
 
 // PublicUserGroupForUser 构造会话公开用户组投影。
-func (svc Service) PublicUserGroupForUser(store *gorm.DB, user usersdto.User) usersdto.PublicUserGroup {
+func (svc Service) PublicUserGroupForUser(store *gorm.DB, user usersdto.User) (usersdto.PublicUserGroup, error) {
 	return ResolvePublicUserGroup(store, user, time.Now().UTC(), svc.deps.ActiveMembership)
 }
 
 // ResolvePublicUserGroup 以显式会员解析函数构造公开用户组投影，供 storage 等装配层复用。
-func ResolvePublicUserGroup(store *gorm.DB, user usersdto.User, now time.Time, activeMembership func(*gorm.DB, string, time.Time) (string, string, bool)) usersdto.PublicUserGroup {
-	code, endsAt := EffectiveUserGroupCodeWith(store, user, now, activeMembership)
+// 会员或用户组读取失败显式返回错误，不静默回落默认组。
+func ResolvePublicUserGroup(store *gorm.DB, user usersdto.User, now time.Time, activeMembership func(*gorm.DB, string, time.Time) (string, string, bool, error)) (usersdto.PublicUserGroup, error) {
+	code, endsAt, err := EffectiveUserGroupCodeWith(store, user, now, activeMembership)
+	if err != nil {
+		return usersdto.PublicUserGroup{}, err
+	}
 	group, err := usersrepository.NewStore(store).GetUserGroupByCode(code)
-	if err != nil || group == nil {
-		return usersdto.PublicUserGroup{Code: usersdto.DefaultUserGroupCode, Name: "默认组", BadgeStyle: "none", RatioBasisPoints: 10000, MembershipEndsAt: endsAt}
+	if err != nil {
+		return usersdto.PublicUserGroup{}, err
+	}
+	if group == nil {
+		return usersdto.PublicUserGroup{Code: usersdto.DefaultUserGroupCode, Name: "默认组", BadgeStyle: "none", RatioBasisPoints: 10000, MembershipEndsAt: endsAt}, nil
 	}
 	return usersdto.PublicUserGroup{
 		Code: group.Code, Name: group.Name, BadgeLabel: group.BadgeLabel, BadgeStyle: group.BadgeStyle,
 		RatioBasisPoints: group.RatioBasisPoints, MembershipEndsAt: endsAt,
-	}
+	}, nil
 }

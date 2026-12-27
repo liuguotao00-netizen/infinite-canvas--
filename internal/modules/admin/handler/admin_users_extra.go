@@ -1,6 +1,7 @@
 package admin
 
 import (
+	billingdto "mfncanvas/internal/modules/billing/dto"
 	"mfncanvas/internal/platform/httpx"
 	"net/http"
 	"strings"
@@ -17,6 +18,8 @@ func (endpoints Endpoints) AdminAdjustUserPoolCredits(w http.ResponseWriter, r *
 		Pool               string `json:"pool"`
 		AmountMicrocredits *int64 `json:"amountMicrocredits"`
 		Note               string `json:"note"`
+		IdempotencyKey     string `json:"idempotencyKey"`
+		ReferenceKey       string `json:"referenceKey"`
 	}
 	if err := httpx.DecodeJSON(w, r, &req); err != nil {
 		return
@@ -25,11 +28,18 @@ func (endpoints Endpoints) AdminAdjustUserPoolCredits(w http.ResponseWriter, r *
 		httpx.FailWithStatus(w, http.StatusBadRequest, "缺少调账数量 amountMicrocredits")
 		return
 	}
-	pool := CreditPool(strings.TrimSpace(req.Pool))
+	pool := billingdto.CreditPool(strings.TrimSpace(req.Pool))
 	if pool == "" {
-		pool = CreditPool("general")
+		pool = billingdto.CreditPool("general")
 	}
-	result, err := endpoints.AdminUsersExtraUseCases.AdminAdjustUserPoolCredits(actor, userID, pool, *req.AmountMicrocredits, req.Note)
+	idemKey := strings.TrimSpace(req.IdempotencyKey)
+	if idemKey == "" {
+		idemKey = strings.TrimSpace(req.ReferenceKey)
+	}
+	if idemKey == "" {
+		idemKey = strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+	}
+	result, err := endpoints.AdminUsersExtraUseCases.AdminAdjustUserPoolCredits(actor.Actor(), userID, pool, *req.AmountMicrocredits, req.Note, idemKey)
 	if err != nil {
 		httpx.FailError(w, err)
 		return
@@ -50,7 +60,7 @@ func (endpoints Endpoints) AdminSetUserGroup(w http.ResponseWriter, r *http.Requ
 	if err := httpx.DecodeJSON(w, r, &req); err != nil {
 		return
 	}
-	result, err := endpoints.AdminUsersExtraUseCases.AdminSetUserGroup(actor, userID, req.GroupCode)
+	result, err := endpoints.AdminUsersExtraUseCases.AdminSetUserGroup(actor.Actor(), userID, req.GroupCode)
 	if err != nil {
 		httpx.FailError(w, err)
 		return

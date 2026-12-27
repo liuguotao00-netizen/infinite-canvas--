@@ -2,10 +2,12 @@ package users
 
 import (
 	"encoding/json"
+	usersdto "mfncanvas/internal/modules/users/dto"
 	userssvc "mfncanvas/internal/modules/users/service"
 	"mfncanvas/internal/platform/httpx"
 	"net/http"
 	"strconv"
+	"strings"
 )
 
 // UserAssets 分页查询当前用户素材库，支持类型/分类/文件夹/状态过滤。
@@ -23,7 +25,7 @@ func (endpoints Endpoints) UserAssets(w http.ResponseWriter, r *http.Request) {
 		value := query.Get("folderId")
 		folderID = &value
 	}
-	result, err := endpoints.UserAssetsUseCases.CurrentAssetsPage(actor, page, pageSize, AssetPageFilter{
+	result, err := endpoints.UserAssetsUseCases.CurrentAssetsPage(actor, page, pageSize, usersdto.AssetPageFilter{
 		Kind: query.Get("kind"), Category: query.Get("category"), FolderID: folderID,
 		Uncategorized: query.Get("uncategorized") == "1", Status: query.Get("status"), Query: query.Get("q"),
 	})
@@ -56,20 +58,22 @@ func (endpoints Endpoints) UpsertUserAsset(w http.ResponseWriter, r *http.Reques
 		httpx.FailError(w, err)
 		return
 	}
-	httpx.OK(w, assetResponse{Asset: AssetSummary{
+	httpx.OK(w, assetResponse{Asset: usersdto.AssetSummary{
 		ID: item.ID, FolderID: item.FolderID, Kind: item.Kind, Category: item.Category,
 		Status: item.Status, Title: item.Title, CreatedAt: item.CreatedAt, UpdatedAt: item.UpdatedAt,
 	}})
 }
 
-// DeleteUserAsset 删除当前用户的单个素材。
+// DeleteUserAsset 删除当前用户的单个素材；支持 ?purge=true 二次确认跳过画布/历史引用强制彻底删除。
 func (endpoints Endpoints) DeleteUserAsset(w http.ResponseWriter, r *http.Request, id string) {
 	actor, ok := endpoints.UserFromContext(r.Context())
 	if !ok {
 		httpx.FailWithStatus(w, http.StatusUnauthorized, "未登录")
 		return
 	}
-	if err := endpoints.UserAssetsUseCases.DeleteCurrentAssets(actor, []string{id}); err != nil {
+	purgeRaw := strings.TrimSpace(r.URL.Query().Get("purge"))
+	purge := strings.EqualFold(purgeRaw, "true") || purgeRaw == "1"
+	if err := endpoints.UserAssetsUseCases.DeleteCurrentAssets(actor, []string{id}, purge); err != nil {
 		httpx.FailError(w, err)
 		return
 	}
@@ -101,7 +105,31 @@ func (endpoints Endpoints) BatchGetUserAssets(w http.ResponseWriter, r *http.Req
 	httpx.OK(w, assetsResponse{Assets: assets})
 }
 
-// BatchDeleteUserAssets 按 ID 批量删除当前用户素材。
+// BatchGetUserAssetsByResourceKeys 按稳定资源键批量查询当前用户既有素材（上限 200）。
+func (endpoints Endpoints) BatchGetUserAssetsByResourceKeys(w http.ResponseWriter, r *http.Request) {
+	actor, ok := endpoints.UserFromContext(r.Context())
+	if !ok {
+		httpx.FailWithStatus(w, http.StatusUnauthorized, "未登录")
+		return
+	}
+	var req struct {
+		ResourceKeys []string `json:"resourceKeys"`
+	}
+	if err := httpx.DecodeJSON(w, r, &req); err != nil {
+		return
+	}
+	assets, err := endpoints.UserAssetsUseCases.CurrentAssetsByResourceKeys(r.Context(), actor, req.ResourceKeys)
+	if err != nil {
+		httpx.FailError(w, err)
+		return
+	}
+	if assets == nil {
+		assets = []json.RawMessage{}
+	}
+	httpx.OK(w, assetsResponse{Assets: assets})
+}
+
+// BatchDeleteUserAssets 按 ID 批量删除当前用户素材；支持 purge=true 二次确认强制彻底删除。
 func (endpoints Endpoints) BatchDeleteUserAssets(w http.ResponseWriter, r *http.Request) {
 	actor, ok := endpoints.UserFromContext(r.Context())
 	if !ok {
@@ -109,7 +137,8 @@ func (endpoints Endpoints) BatchDeleteUserAssets(w http.ResponseWriter, r *http.
 		return
 	}
 	var req struct {
-		IDs []string `json:"ids"`
+		IDs   []string `json:"ids"`
+		Purge bool     `json:"purge"`
 	}
 	if err := httpx.DecodeJSON(w, r, &req); err != nil {
 		return
@@ -118,7 +147,7 @@ func (endpoints Endpoints) BatchDeleteUserAssets(w http.ResponseWriter, r *http.
 		httpx.OK(w, assetIDsResponse{IDs: []string{}})
 		return
 	}
-	if err := endpoints.UserAssetsUseCases.DeleteCurrentAssets(actor, req.IDs); err != nil {
+	if err := endpoints.UserAssetsUseCases.DeleteCurrentAssets(actor, req.IDs, req.Purge); err != nil {
 		httpx.FailError(w, err)
 		return
 	}
@@ -156,7 +185,7 @@ func (endpoints Endpoints) UserAssetFolders(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if folders == nil {
-		folders = []AssetFolder{}
+		folders = []usersdto.AssetFolder{}
 	}
 	httpx.OK(w, assetFoldersResponse{Folders: folders})
 }

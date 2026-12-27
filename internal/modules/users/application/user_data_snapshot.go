@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 
-	"gorm.io/gorm"
-
 	usersdto "mfncanvas/internal/modules/users/dto"
 	usersrepository "mfncanvas/internal/modules/users/repository"
 	userssvc "mfncanvas/internal/modules/users/service"
@@ -27,11 +25,11 @@ func (svc Service) CurrentUserDataSnapshot(ctx context.Context) (userssvc.UserDa
 	if err != nil {
 		return userssvc.UserDataSnapshot{}, err
 	}
-	projects, err := svc.deps.CanvasProjects(store, ownerKey)
+	projects, err := svc.deps.CanvasProjects(store.WithContext(ctx), ownerKey)
 	if err != nil {
 		return userssvc.UserDataSnapshot{}, err
 	}
-	revisions, err := usersrepository.NewStore(store).ListAssetRevisions(user.ID)
+	revisions, err := usersrepository.NewStore(store).WithContext(ctx).ListAssetRevisions(user.ID)
 	if err != nil {
 		return userssvc.UserDataSnapshot{}, err
 	}
@@ -40,5 +38,3 @@ func (svc Service) CurrentUserDataSnapshot(ctx context.Context) (userssvc.UserDa
 	}
 	return userssvc.UserDataSnapshot{Projects: projects, AssetRevisions: revisions}, nil
 }
-
-var _ = gorm.ErrRecordNotFound

@@ -6,9 +6,8 @@ import (
 
 	generationdto "mfncanvas/internal/modules/generation/dto"
 
-	"bytes"
+	"context"
 	"encoding/csv"
-	"errors"
 	"io"
 	logsdto "mfncanvas/internal/modules/logs/dto"
 	"mfncanvas/internal/platform/httpx"
@@ -29,18 +28,21 @@ func sortStringsCopy(values []string) []string {
 
 // AdminAnalytics 运营总览：基于 api_call_logs（create 根日志）、tasks 与已结算账单分页流式聚合。
 type Service struct {
-	Tasks             func(logsdto.AnalyticsFilter, time.Time, string, int) ([]generationdto.TaskMetric, error)
-	Calls             func(logsdto.AnalyticsFilter, time.Time, string, int) ([]logsdto.CallMetric, error)
-	Export            func(logsdto.AnalyticsFilter, time.Time, string, int) ([]logsdto.CallMetric, error)
-	Orders            func(logsdto.AnalyticsFilter, string, string, int) ([]billingdto.OrderMetric, error)
-	Balance, Queued   func() (int64, error)
-	Names             func([]string) ([]usersdto.Name, error)
-	Messages          func([]string, time.Time, time.Time, string) (map[string]int64, error)
-	Days              func([]string, time.Time, time.Time, *time.Location) (map[string]int64, error)
-	Assets, Resources func([]string, time.Time, time.Time) (map[string]int64, error)
+	Tasks             func(context.Context, logsdto.AnalyticsFilter, time.Time, string, int) ([]generationdto.TaskMetric, error)
+	Calls             func(context.Context, logsdto.AnalyticsFilter, time.Time, string, int) ([]logsdto.CallMetric, error)
+	Export            func(context.Context, logsdto.AnalyticsFilter, time.Time, string, int) ([]logsdto.CallMetric, error)
+	Orders            func(context.Context, logsdto.AnalyticsFilter, string, string, int) ([]billingdto.OrderMetric, error)
+	Balance, Queued   func(context.Context) (int64, error)
+	Names             func(context.Context, []string) ([]usersdto.Name, error)
+	Messages          func(context.Context, []string, time.Time, time.Time, string) (map[string]int64, error)
+	Days              func(context.Context, []string, time.Time, time.Time, *time.Location) (map[string]int64, error)
+	Assets, Resources func(context.Context, []string, time.Time, time.Time) (map[string]int64, error)
 }
 
-func (a Service) AdminAnalytics(actor usersdto.Actor, query Query) (*AnalyticsOverview, error) {
+func (a Service) AdminAnalytics(ctx context.Context, actor usersdto.Actor, query Query) (*AnalyticsOverview, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if err := requireAdminAuth(actor); err != nil {
 		return nil, err
 	}
@@ -51,7 +53,10 @@ func (a Service) AdminAnalytics(actor usersdto.Actor, query Query) (*AnalyticsOv
 	var taskAt time.Time
 	taskAfterID := ""
 	for {
-		tasks, err := a.Tasks(filter, taskAt, taskAfterID, analyticsOverviewBatchSize)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		tasks, err := a.Tasks(ctx, filter, taskAt, taskAfterID, analyticsOverviewBatchSize)
 		if err != nil {
 			return nil, err
 		}
@@ -72,7 +77,10 @@ func (a Service) AdminAnalytics(actor usersdto.Actor, query Query) (*AnalyticsOv
 	var callAt time.Time
 	callAfterID := ""
 	for {
-		logs, err := a.Calls(filter, callAt, callAfterID, analyticsOverviewBatchSize)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		logs, err := a.Calls(ctx, filter, callAt, callAfterID, analyticsOverviewBatchSize)
 		if err != nil {
 			return nil, err
 		}
@@ -93,7 +101,10 @@ func (a Service) AdminAnalytics(actor usersdto.Actor, query Query) (*AnalyticsOv
 	orderAfterAt := ""
 	orderAfterID := ""
 	for {
-		orders, err := a.Orders(filter, orderAfterAt, orderAfterID, analyticsOverviewBatchSize)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		orders, err := a.Orders(ctx, filter, orderAfterAt, orderAfterID, analyticsOverviewBatchSize)
 		if err != nil {
 			return nil, err
 		}
@@ -110,11 +121,14 @@ func (a Service) AdminAnalytics(actor usersdto.Actor, query Query) (*AnalyticsOv
 		}
 	}
 
-	totalBalance, err := a.Balance()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	totalBalance, err := a.Balance(ctx)
 	if err != nil {
 		return nil, err
 	}
-	queued, err := a.Queued()
+	queued, err := a.Queued(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -126,7 +140,7 @@ func (a Service) AdminAnalytics(actor usersdto.Actor, query Query) (*AnalyticsOv
 	userIDs = sortStringsCopy(userIDs)
 	var users []usersdto.Name
 	if a.Names != nil && len(userIDs) > 0 {
-		users, err = a.Names(userIDs)
+		users, err = a.Names(ctx, userIDs)
 		if err != nil {
 			return nil, err
 		}
@@ -135,38 +149,51 @@ func (a Service) AdminAnalytics(actor usersdto.Actor, query Query) (*AnalyticsOv
 	for _, user := range users {
 		userByID[user.ID] = user
 	}
-	extras, extrasStatus := a.AnalyticsUserExtras(filter, userIDs)
+	extras, extrasStatus := a.AnalyticsUserExtras(ctx, filter, userIDs)
 	return acc.buildOverview(filter, userByID, extras, extrasStatus, queued, totalBalance), nil
 }
 
 // analyticsCSVBatchSize 控制运营分析 CSV 每批读取的日志条数；批量拉取避免全量加载导致内存峰值。
 const analyticsCSVBatchSize = 500
 
+// analyticsCSVMaxRows 是单次导出行数上限，防止管理员导出拖垮数据库与连接；超限时在文件末尾追加提示行。
+const analyticsCSVMaxRows = 200000
+
+func analyticsCSVHeader() []string {
+	return []string{"时间", "用户ID", "渠道ID", "任务ID", "能力", "请求阶段", "模型", "状态", "状态码", "耗时毫秒", "输入Token", "输出Token", "缓存Token", "媒体数量", "视频秒数", "错误类型"}
+}
+
 // WriteAdminAnalyticsCSV 按 (created_at,id) keyset 流式写出运营分析 CSV。
-func (a Service) WriteAdminAnalyticsCSV(w io.Writer, actor usersdto.Actor, query Query) error {
+// 权限校验与首批查询都成功后才调用 beforeWrite（调用方在此设置下载响应头）并写出 BOM/表头；
+// 因此首字节前的失败仍可返回标准 JSON 错误信封，流式开始后的失败只返回错误由调用方记日志。
+func (a Service) WriteAdminAnalyticsCSV(ctx context.Context, w io.Writer, actor usersdto.Actor, query Query, beforeWrite func()) error {
 	if err := requireAdminAuth(actor); err != nil {
 		return err
 	}
 	filter := NormalizeFilter(query)
+	logs, err := a.Export(ctx, filter, time.Time{}, "", analyticsCSVBatchSize)
+	if err != nil {
+		return err
+	}
+	if beforeWrite != nil {
+		beforeWrite()
+	}
 	if _, err := w.Write([]byte("\xEF\xBB\xBF")); err != nil {
 		return err
 	}
 	writer := csv.NewWriter(w)
-	if err := writer.Write(httpx.SafeCSVRow([]string{"时间", "用户ID", "渠道ID", "任务ID", "能力", "请求阶段", "模型", "状态", "状态码", "耗时毫秒", "输入Token", "输出Token", "缓存Token", "媒体数量", "视频秒数", "错误类型"})); err != nil {
+	if err := writer.Write(httpx.SafeCSVRow(analyticsCSVHeader())); err != nil {
 		return err
 	}
 	loc := filter.Loc()
-	var afterAt time.Time
-	afterID := ""
-	for {
-		logs, err := a.Export(filter, afterAt, afterID, analyticsCSVBatchSize)
-		if err != nil {
-			return err
-		}
-		if len(logs) == 0 {
-			break
-		}
+	written := 0
+	for len(logs) > 0 {
 		for _, logItem := range logs {
+			if written >= analyticsCSVMaxRows {
+				_ = writer.Write(httpx.SafeCSVRow([]string{"已达到单次导出行数上限 " + strconv.Itoa(analyticsCSVMaxRows) + "，请缩小时间范围后分批导出"}))
+				writer.Flush()
+				return writer.Error()
+			}
 			inputTokens, outputTokens, cachedTokens := "", "", ""
 			if logItem.UsageAvailable {
 				inputTokens = strconv.FormatInt(logItem.InputTokens, 10)
@@ -185,25 +212,19 @@ func (a Service) WriteAdminAnalyticsCSV(w io.Writer, actor usersdto.Actor, query
 			})); err != nil {
 				return err
 			}
+			written++
 		}
-		last := logs[len(logs)-1]
-		afterAt, afterID = last.CreatedAt, last.ID
 		if len(logs) < analyticsCSVBatchSize {
 			break
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		last := logs[len(logs)-1]
+		if logs, err = a.Export(ctx, filter, last.CreatedAt, last.ID, analyticsCSVBatchSize); err != nil {
+			return err
 		}
 	}
 	writer.Flush()
 	return writer.Error()
-}
-
-// AdminAnalyticsCSV 导出运营总览明细 CSV（兼容返回 []byte 的调用方）。
-func (a Service) AdminAnalyticsCSV(actor usersdto.Actor, query Query) ([]byte, error) {
-	if actor.Role != "admin" {
-		return nil, errors.New("权限不足")
-	}
-	var buffer bytes.Buffer
-	if err := a.WriteAdminAnalyticsCSV(&buffer, actor, query); err != nil {
-		return nil, err
-	}
-	return buffer.Bytes(), nil
 }

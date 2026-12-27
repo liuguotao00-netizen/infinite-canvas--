@@ -95,6 +95,7 @@ type APICallLogQuery struct {
 	AnalyticsQuery AnalyticsQuery
 	RecordType     string
 	Keyword        string
+	SearchBody     bool
 	Status         string
 	IDs            []string
 	Page           int
@@ -121,6 +122,7 @@ type Deps struct {
 	ClassifyTaskError              func(err error) TaskErrorInfo
 	ProtocolAnalyticsMeta          func(providerID, digest, bindingJSON string) ProtocolMeta
 	CapabilityFromTaskType         func(taskType string) string
+	ReleaseUnreferencedResources   func(ctx context.Context, userID string, resourceIDs []string) error
 	Metrics                        *observability.Metrics
 }
 
@@ -132,6 +134,12 @@ type Service struct {
 
 func New(store *gorm.DB, deps Deps) Service {
 	return Service{store: store, deps: deps}
+}
+
+// WithReleaseUnreferencedResources 返回绑定脱引资源回收回调的服务浅拷贝。
+func (svc Service) WithReleaseUnreferencedResources(fn func(ctx context.Context, userID string, resourceIDs []string) error) Service {
+	svc.deps.ReleaseUnreferencedResources = fn
+	return svc
 }
 
 func requireAdminActor(actor Actor) error {

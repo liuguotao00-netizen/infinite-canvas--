@@ -67,12 +67,18 @@ func imageSizeDeclaredTiers(profile *ImageCapabilityConfig) []string {
 	tiers := make([]string, 0, 3)
 	seen := make(map[string]bool, 3)
 	add := func(value string) {
-		tier := imageResolutionTier(value)
+		tier := declaredImageResolutionTier(value)
 		if tier == "" || seen[tier] {
 			return
 		}
 		seen[tier] = true
 		tiers = append(tiers, tier)
+	}
+	if profile.Resolution.Supported {
+		for _, value := range profile.Resolution.Values {
+			add(value)
+		}
+		add(profile.Resolution.Default)
 	}
 	if profile.Quality.Supported {
 		for _, value := range profile.Quality.Values {

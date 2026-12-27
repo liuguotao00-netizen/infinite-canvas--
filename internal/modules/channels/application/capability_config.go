@@ -7,7 +7,7 @@ import (
 
 	channelsdto "mfncanvas/internal/modules/channels/dto"
 	channelssvc "mfncanvas/internal/modules/channels/service"
-	settingsservice "mfncanvas/internal/modules/settings/service"
+	"mfncanvas/internal/platform/kernel"
 	"mfncanvas/internal/shared/protocol"
 )
 
@@ -41,7 +41,7 @@ func (svc Service) normalizeCapabilityConfigForSave(capability, protocolID, mode
 		}
 	case "audio":
 	default:
-		return nil, settingsservice.BadRequest("不支持的渠道模型能力：" + capability)
+		return nil, kernel.BadRequest("不支持的渠道模型能力：" + capability)
 	}
 	out, err := json.Marshal(profile)
 	if err != nil {
@@ -52,7 +52,7 @@ func (svc Service) normalizeCapabilityConfigForSave(capability, protocolID, mode
 
 func (svc Service) normalizeTextCapabilityOnSave(profile *channelssvc.ModelCapabilityConfig, protocolID string) error {
 	if profile == nil || profile.Text == nil {
-		return settingsservice.BadRequest("请配置文本模型能力参数")
+		return kernel.BadRequest("请配置文本模型能力参数")
 	}
 	text := profile.Text
 	if text.Streaming == nil {
@@ -66,11 +66,11 @@ func (svc Service) normalizeTextCapabilityOnSave(profile *channelssvc.ModelCapab
 		text.MaxOutputTokens = 16384
 	}
 	if err := channelssvc.ValidateTextCapabilityConfig(text); err != nil {
-		return settingsservice.BadRequest(err.Error())
+		return kernel.BadRequest(err.Error())
 	}
 	thinking, err := channelssvc.NormalizeTextThinkingConfig(text.Thinking, svc.textThinkingWire(protocolID), text.MaxOutputTokens)
 	if err != nil {
-		return settingsservice.BadRequest(err.Error())
+		return kernel.BadRequest(err.Error())
 	}
 	text.Thinking = thinking
 	return nil
@@ -105,7 +105,7 @@ func (svc Service) textThinkingWire(protocolID string) string {
 
 func (svc Service) normalizeImageCapabilityOnSave(profile *channelssvc.ModelCapabilityConfig, protocolID, modelName string) error {
 	if profile == nil || profile.Image == nil {
-		return settingsservice.BadRequest("请配置图片模型能力参数")
+		return kernel.BadRequest("请配置图片模型能力参数")
 	}
 	if err := svc.resolveImageCapabilityParameters(profile.Image, protocolID, modelName); err != nil {
 		return err
@@ -114,7 +114,7 @@ func (svc Service) normalizeImageCapabilityOnSave(profile *channelssvc.ModelCapa
 		channelssvc.ProjectImageParameters(profile.Image)
 	}
 	if err := channelssvc.ValidateImageCapabilityConfig(profile.Image); err != nil {
-		return settingsservice.BadRequest(err.Error())
+		return kernel.BadRequest(err.Error())
 	}
 	return nil
 }
@@ -124,14 +124,14 @@ func (svc Service) resolveImageCapabilityParameters(image *channelssvc.ImageCapa
 	registry, err := svc.protocolRegistry()
 	if err != nil || registry == nil {
 		if err := protocol.ValidateImageParameters(configured); err != nil {
-			return settingsservice.BadRequest(err.Error())
+			return kernel.BadRequest(err.Error())
 		}
 		return nil
 	}
 	adapter, ok := registry.Resolve(protocolID)
 	if !ok {
 		if err := protocol.ValidateImageParameters(configured); err != nil {
-			return settingsservice.BadRequest(err.Error())
+			return kernel.BadRequest(err.Error())
 		}
 		return nil
 	}
@@ -148,7 +148,7 @@ func (svc Service) resolveImageCapabilityParameters(image *channelssvc.ImageCapa
 	}
 	resolved, err := protocol.ResolveImageParameters(definitions, configured, modelName)
 	if err != nil {
-		return settingsservice.BadRequest("图片参数配置无效：" + err.Error())
+		return kernel.BadRequest("图片参数配置无效：" + err.Error())
 	}
 	if resolved == nil {
 		resolved = []protocol.ImageParameter{}
@@ -159,7 +159,7 @@ func (svc Service) resolveImageCapabilityParameters(image *channelssvc.ImageCapa
 
 func (svc Service) normalizeVideoCapabilityOnSave(profile *channelssvc.ModelCapabilityConfig, protocolID, modelName string) error {
 	if profile == nil || profile.Video == nil {
-		return settingsservice.BadRequest("请配置视频模型能力参数")
+		return kernel.BadRequest("请配置视频模型能力参数")
 	}
 	video := profile.Video
 	video.ModeLimits = nil
@@ -171,7 +171,7 @@ func (svc Service) normalizeVideoCapabilityOnSave(profile *channelssvc.ModelCapa
 	}
 	channelssvc.NormalizeVideoCapabilityContract(video)
 	if err := channelssvc.ValidateVideoCapabilityConfig(video); err != nil {
-		return settingsservice.BadRequest(err.Error())
+		return kernel.BadRequest(err.Error())
 	}
 	return nil
 }
@@ -189,7 +189,7 @@ func (svc Service) applyRegistryVideoScreenSpec(video *channelssvc.VideoCapabili
 	if len(metadata.VideoModes) > 0 {
 		raw, exists := metadata.VideoModes[modelName]
 		if !exists || len(raw) == 0 {
-			return settingsservice.BadRequest("当前插件版本未声明视频型号 " + modelName)
+			return kernel.BadRequest("当前插件版本未声明视频型号 " + modelName)
 		}
 		limits := make(map[string]channelssvc.VideoModeLimit, len(raw))
 		for operation, limit := range raw {
@@ -202,7 +202,7 @@ func (svc Service) applyRegistryVideoScreenSpec(video *channelssvc.VideoCapabili
 		video.ModeLimits = limits
 		for _, operation := range video.Operations {
 			if _, ok := limits[operation]; !ok {
-				return settingsservice.BadRequest("当前插件版本的该型号不支持生成模式 " + operation)
+				return kernel.BadRequest("当前插件版本的该型号不支持生成模式 " + operation)
 			}
 		}
 		allowedRatios := map[string]bool{}
@@ -214,11 +214,11 @@ func (svc Service) applyRegistryVideoScreenSpec(video *channelssvc.VideoCapabili
 			rawAudioAllowed = rawAudioAllowed || mode.InputRoles == nil || channelssvc.ContainsString(mode.InputRoles, "reference_audio")
 		}
 		if !rawAudioAllowed && video.References.MaxAudios > 0 {
-			return settingsservice.BadRequest("当前插件版本的该型号不接受音频文件引用")
+			return kernel.BadRequest("当前插件版本的该型号不接受音频文件引用")
 		}
 		for _, ratio := range video.Ratios {
 			if !allowedRatios[ratio] {
-				return settingsservice.BadRequest("当前插件版本的该型号不支持画面比例 " + ratio)
+				return kernel.BadRequest("当前插件版本的该型号不支持画面比例 " + ratio)
 			}
 		}
 	}
@@ -229,11 +229,11 @@ func (svc Service) applyRegistryVideoScreenSpec(video *channelssvc.VideoCapabili
 		return nil
 	}
 	if output.GenerateAudio != nil && !*output.GenerateAudio && video.GenerateAudio.Supported {
-		return settingsservice.BadRequest("当前插件版本的该型号不提供生成声音开关")
+		return kernel.BadRequest("当前插件版本的该型号不提供生成声音开关")
 	}
 	for _, resolution := range video.Resolutions {
 		if !channelssvc.ContainsString(output.Resolutions, resolution) {
-			return settingsservice.BadRequest("当前插件版本的该型号不支持分辨率 " + resolution)
+			return kernel.BadRequest("当前插件版本的该型号不支持分辨率 " + resolution)
 		}
 	}
 	seconds := video.Duration.Values
@@ -242,7 +242,7 @@ func (svc Service) applyRegistryVideoScreenSpec(video *channelssvc.VideoCapabili
 	}
 	for _, value := range seconds {
 		if value < output.MinSeconds || value > output.MaxSeconds {
-			return settingsservice.BadRequest(fmt.Sprintf("当前插件版本的该型号支持 %d–%d 秒", output.MinSeconds, output.MaxSeconds))
+			return kernel.BadRequest(fmt.Sprintf("当前插件版本的该型号支持 %d–%d 秒", output.MinSeconds, output.MaxSeconds))
 		}
 	}
 	return nil
@@ -291,7 +291,7 @@ func (svc Service) ResolveChannelModelProtocol(stored, capability string) (strin
 	if channelsdto.IsWorkflowProviderProtocol(stored) {
 		want := strings.ToLower(strings.TrimSpace(capability))
 		if channelsdto.WorkflowProviderProtocolCapability(stored) != want {
-			return "", settingsservice.BadRequest("工作流协议与模型能力不匹配")
+			return "", kernel.BadRequest("工作流协议与模型能力不匹配")
 		}
 		return stored, nil
 	}
@@ -300,10 +300,10 @@ func (svc Service) ResolveChannelModelProtocol(stored, capability string) (strin
 		return "", err
 	}
 	if _, ok := registry.Resolve(stored); !ok {
-		return "", settingsservice.BadRequest("请求协议 " + stored + " 未安装或插件未启用")
+		return "", kernel.BadRequest("请求协议 " + stored + " 未安装或插件未启用")
 	}
 	if err := validateGenerationInterface(registry, capability, stored); err != nil {
-		return "", settingsservice.BadRequest(err.Error())
+		return "", kernel.BadRequest(err.Error())
 	}
 	return stored, nil
 }
@@ -312,7 +312,7 @@ func (svc Service) ResolveChannelModelProtocol(stored, capability string) (strin
 func (svc Service) CanonicalizeChannelModelProtocolForSave(protocolID, capability string) (string, error) {
 	protocolID = strings.TrimSpace(protocolID)
 	if protocolID == "" {
-		return "", settingsservice.BadRequest("请选择调用协议")
+		return "", kernel.BadRequest("请选择调用协议")
 	}
 	return svc.ResolveChannelModelProtocol(protocolID, capability)
 }

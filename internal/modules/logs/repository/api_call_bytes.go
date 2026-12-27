@@ -1,6 +1,7 @@
 package repository
 
 import (
+	logsdto "mfncanvas/internal/modules/logs/dto"
 	database "mfncanvas/internal/platform/database"
 	"strings"
 
@@ -11,7 +12,13 @@ func apiCallStorageBytesExpr(db *gorm.DB) string {
 	return database.TextBytesExpr(db, "request_body", "response_body", "error")
 }
 
-// recomputeAPICallLogStorageBytes 是 API 日志数据配额列的唯一更新入口。
+// computeAPICallLogStorageBytes 在 Go 写入前一次性计算日志 UTF-8 字节数，
+// 与 PostgreSQL OCTET_LENGTH 口径一致，避免 INSERT 后二次 UPDATE 破坏 PG HOT。
+func computeAPICallLogStorageBytes(item logsdto.ApiCallLog) int64 {
+	return int64(len(item.RequestBody) + len(item.ResponseBody) + len(item.Error))
+}
+
+// recomputeAPICallLogStorageBytes 是 API 日志局部更新后重算数据配额列的入口。
 func recomputeAPICallLogStorageBytes(db *gorm.DB, id string) error {
 	id = strings.TrimSpace(id)
 	if id == "" {

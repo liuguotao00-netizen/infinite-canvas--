@@ -5,10 +5,6 @@ import (
 	settingssvc "mfncanvas/internal/modules/settings/service"
 )
 
-type okResponse struct {
-	OK bool `json:"ok"`
-}
-
 type featureAvailabilityResponse struct {
 	Features settingssvc.FeatureAvailability `json:"features"`
 }

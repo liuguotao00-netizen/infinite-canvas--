@@ -1,13 +1,11 @@
 package repository
 
 import (
-	database "mfncanvas/internal/platform/database"
-
 	channelsdto "mfncanvas/internal/modules/channels/dto"
+	channelsmodel "mfncanvas/internal/modules/channels/model"
 
 	"encoding/json"
 	"errors"
-	audit "mfncanvas/internal/platform/audit"
 	"strings"
 	"time"
 
@@ -31,34 +29,53 @@ var (
 
 func (store *Store) ListLogicalModels(includeDisabled bool) ([]channelsdto.LogicalModel, error) {
 	db := store.DB()
-	var items []channelsdto.LogicalModel
+	var rows []channelsmodel.LogicalModel
 	query := db.Where("archived_at IS NULL").Order("sort_order asc, created_at asc")
 	if !includeDisabled {
 		query = query.Where("enabled = ?", true)
 	}
-	return items, query.Limit(1000).Find(&items).Error
+	err := query.Limit(1000).Find(&rows).Error
+	return toLogicalModelDTOs(rows), err
+}
+
+func GetLogicalModelRevisionByID(store *gorm.DB, id string) (*channelsdto.LogicalModelRevision, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return nil, nil
+	}
+	var row channelsmodel.LogicalModelRevision
+	if err := store.First(&row, "id = ?", id).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	revision := channelsdto.LogicalModelRevision(row)
+	return &revision, nil
 }
 
 func (store *Store) GetLogicalModel(id string) (*channelsdto.LogicalModel, error) {
 	db := store.DB()
-	var item channelsdto.LogicalModel
-	if err := db.First(&item, "id = ?", id).Error; err != nil {
+	var row channelsmodel.LogicalModel
+	if err := db.First(&row, "id = ?", id).Error; err != nil {
 		return nil, err
 	}
+	item := channelsdto.LogicalModel(row)
 	return &item, nil
 }
 
 func (store *Store) ChannelModelsByIDs(ids []string) ([]channelsdto.ChannelModel, error) {
 	db := store.DB()
-	var items []channelsdto.ChannelModel
+	var rows []channelsmodel.ChannelModel
 	if len(ids) == 0 {
-		return items, nil
+		return nil, nil
 	}
 	// ids 来自界内路由查询结果。
 	// 批量 ID 查询限制 1000 条，避免无界扫描。
-	if err := db.Where("id IN ?", uniqueStrings(ids)).Limit(1000).Find(&items).Error; err != nil {
+	if err := db.Where("id IN ?", uniqueStrings(ids)).Limit(1000).Find(&rows).Error; err != nil {
 		return nil, err
 	}
+	items := toChannelModelDTOs(rows)
 	for i := range items {
 		if err := store.AttachChannelModelPriceTiers(&items[i]); err != nil {
 			return nil, err
@@ -69,15 +86,16 @@ func (store *Store) ChannelModelsByIDs(ids []string) ([]channelsdto.ChannelModel
 
 func (store *Store) SystemChannelsByIDs(ids []string, includeDisabled bool) ([]channelsdto.ModelChannel, error) {
 	db := store.DB()
-	var items []channelsdto.ModelChannel
+	var rows []channelsmodel.ModelChannel
 	if len(ids) == 0 {
-		return items, nil
+		return nil, nil
 	}
 	query := db.Where("id IN ?", uniqueStrings(ids))
 	if !includeDisabled {
 		query = query.Where("enabled = ?", true)
 	}
-	return items, query.Limit(1000).Find(&items).Error
+	err := query.Limit(1000).Find(&rows).Error
+	return toModelChannelDTOs(rows), err
 }
 
 func (store *Store) LoadLogicalModelGraph(id string, includeDisabled bool) (*LogicalModelGraph, error) {
@@ -114,7 +132,7 @@ func (store *Store) LogicalModelGraphs(items []channelsdto.LogicalModel, include
 		return graphs, nil
 	}
 
-	var revisions []channelsdto.LogicalModelRevision
+	var revisions []channelsmodel.LogicalModelRevision
 	// revisionIDs 来自界内逻辑模型集合。
 	// 批量版本 ID 查询限制 1000 条。
 	if err := db.Where("id IN ?", uniqueStrings(revisionIDs)).Limit(1000).Find(&revisions).Error; err != nil {
@@ -122,7 +140,7 @@ func (store *Store) LogicalModelGraphs(items []channelsdto.LogicalModel, include
 	}
 	revisionByID := make(map[string]channelsdto.LogicalModelRevision, len(revisions))
 	for _, revision := range revisions {
-		revisionByID[revision.ID] = revision
+		revisionByID[revision.ID] = channelsdto.LogicalModelRevision(revision)
 	}
 
 	routeRevisionIDs := make([]string, 0, len(revisions))
@@ -137,7 +155,7 @@ func (store *Store) LogicalModelGraphs(items []channelsdto.LogicalModel, include
 		routeRevisionIDs = append(routeRevisionIDs, revision.ID)
 	}
 
-	var routes []channelsdto.LogicalModelRoute
+	var routes []channelsmodel.LogicalModelRoute
 	if len(routeRevisionIDs) > 0 {
 		query := db.Where("logical_model_revision_id IN ?", uniqueStrings(routeRevisionIDs)).Order("priority desc, created_at asc")
 		if !includeDisabled {
@@ -150,7 +168,7 @@ func (store *Store) LogicalModelGraphs(items []channelsdto.LogicalModel, include
 	routesByRevision := make(map[string][]channelsdto.LogicalModelRoute, len(routeRevisionIDs))
 	channelModelIDs := make([]string, 0, len(routes))
 	for _, route := range routes {
-		routesByRevision[route.LogicalModelRevisionID] = append(routesByRevision[route.LogicalModelRevisionID], route)
+		routesByRevision[route.LogicalModelRevisionID] = append(routesByRevision[route.LogicalModelRevisionID], channelsdto.LogicalModelRoute(route))
 		channelModelIDs = append(channelModelIDs, route.ChannelModelID)
 	}
 
@@ -203,11 +221,12 @@ func (store *Store) SaveLogicalModelBundle(item *channelsdto.LogicalModel, revis
 	}
 	return db.Transaction(func(tx *gorm.DB) error {
 		if creating {
-			if err := tx.Create(item).Error; err != nil {
+			row := channelsmodel.LogicalModel(*item)
+			if err := tx.Create(&row).Error; err != nil {
 				return err
 			}
 		} else {
-			result := tx.Model(&channelsdto.LogicalModel{}).Where("id = ?", item.ID).Updates(map[string]any{
+			result := tx.Model(&channelsmodel.LogicalModel{}).Where("id = ?", item.ID).Updates(map[string]any{
 				"code":                           item.Code,
 				"name":                           item.Name,
 				"icon":                           item.Icon,
@@ -223,8 +242,11 @@ func (store *Store) SaveLogicalModelBundle(item *channelsdto.LogicalModel, revis
 				"output_price_microcredits":      item.OutputPriceMicrocredits,
 				"cached_price_microcredits":      item.CachedPriceMicrocredits,
 				"cache_write_price_microcredits": item.CacheWritePriceMicrocredits,
-				"image_pricing":                  string(imagePricing),
-				"updated_at":                     item.UpdatedAt,
+				"reference_video_billing":        item.ReferenceVideoBilling,
+				"reference_video_unit_price_microcredits":         item.ReferenceVideoUnitPriceMicrocredits,
+				"reference_video_output_token_price_microcredits": item.ReferenceVideoOutputTokenPriceMicrocredits,
+				"image_pricing": string(imagePricing),
+				"updated_at":    item.UpdatedAt,
 			})
 			if result.Error != nil {
 				return result.Error
@@ -234,7 +256,7 @@ func (store *Store) SaveLogicalModelBundle(item *channelsdto.LogicalModel, revis
 			}
 		}
 
-		result := tx.Model(&channelsdto.LogicalModel{}).
+		result := tx.Model(&channelsmodel.LogicalModel{}).
 			Where("id = ?", item.ID).
 			UpdateColumn("revision_sequence", gorm.Expr("revision_sequence + ?", 1))
 		if result.Error != nil {
@@ -244,14 +266,15 @@ func (store *Store) SaveLogicalModelBundle(item *channelsdto.LogicalModel, revis
 			return gorm.ErrRecordNotFound
 		}
 		var sequence struct{ RevisionSequence int }
-		if err := tx.Model(&channelsdto.LogicalModel{}).
+		if err := tx.Model(&channelsmodel.LogicalModel{}).
 			Select("revision_sequence").
 			Where("id = ?", item.ID).
 			Take(&sequence).Error; err != nil {
 			return err
 		}
 		revision.Version = sequence.RevisionSequence
-		if err := tx.Create(revision).Error; err != nil {
+		revRow := channelsmodel.LogicalModelRevision(*revision)
+		if err := tx.Create(&revRow).Error; err != nil {
 			return err
 		}
 		for index := range routes {
@@ -259,11 +282,12 @@ func (store *Store) SaveLogicalModelBundle(item *channelsdto.LogicalModel, revis
 			if routes[index].ID == "" {
 				routes[index].ID = uuid.NewString()
 			}
-			if err := tx.Create(&routes[index]).Error; err != nil {
+			routeRow := channelsmodel.LogicalModelRoute(routes[index])
+			if err := tx.Create(&routeRow).Error; err != nil {
 				return err
 			}
 		}
-		if err := tx.Model(&channelsdto.LogicalModel{}).Where("id = ?", item.ID).Updates(map[string]any{
+		if err := tx.Model(&channelsmodel.LogicalModel{}).Where("id = ?", item.ID).Updates(map[string]any{
 			"active_revision_id": revision.ID,
 			"updated_at":         item.UpdatedAt,
 		}).Error; err != nil {
@@ -276,14 +300,11 @@ func (store *Store) SaveLogicalModelBundle(item *channelsdto.LogicalModel, revis
 }
 
 func (store *Store) ArchiveLogicalModel(usage func(*gorm.DB, string) (int64, error), id string, actorUserID string, now time.Time) error {
+	_ = actorUserID
 	db := store.DB()
 	return db.Transaction(func(tx *gorm.DB) error {
-		var item channelsdto.LogicalModel
-		query := tx.Where("id = ? AND archived_at IS NULL", id)
-		if database.IsPostgres(tx) {
-			query = query.Clauses(clause.Locking{Strength: "UPDATE"})
-		}
-		if err := query.First(&item).Error; err != nil {
+		var item channelsmodel.LogicalModel
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND archived_at IS NULL", id).First(&item).Error; err != nil {
 			return err
 		}
 		activeTasks, err := usage(tx, id)
@@ -293,7 +314,7 @@ func (store *Store) ArchiveLogicalModel(usage func(*gorm.DB, string) (int64, err
 		if activeTasks > 0 {
 			return ErrLogicalModelInUse
 		}
-		archived := tx.Model(&channelsdto.LogicalModel{}).
+		archived := tx.Model(&channelsmodel.LogicalModel{}).
 			Where("id = ? AND archived_at IS NULL", id).
 			Updates(map[string]any{"enabled": false, "archived_at": now, "updated_at": now})
 		if archived.Error != nil {
@@ -301,15 +322,6 @@ func (store *Store) ArchiveLogicalModel(usage func(*gorm.DB, string) (int64, err
 		}
 		if archived.RowsAffected != 1 {
 			return gorm.ErrRecordNotFound
-		}
-		if strings.TrimSpace(actorUserID) != "" {
-			audit := &audit.AdminAuditEvent{
-				ID: uuid.NewString(), ActorUserID: actorUserID, Action: "logical_model.archive",
-				TargetType: "logical_model", TargetID: item.ID, Summary: "归档前台模型",
-			}
-			if err := tx.Create(audit).Error; err != nil {
-				return err
-			}
 		}
 		return nil
 	})

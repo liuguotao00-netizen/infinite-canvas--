@@ -2,11 +2,12 @@ package plugins
 
 import (
 	"io"
+	adminapp "mfncanvas/internal/modules/admin/application"
 	adminservice "mfncanvas/internal/modules/admin/service"
 	channelssvc "mfncanvas/internal/modules/channels/service"
-	settingssvc "mfncanvas/internal/modules/settings/service"
 	"mfncanvas/internal/modules/users/service/eagle"
 	"mfncanvas/internal/platform/httpx"
+	"mfncanvas/internal/platform/kernel"
 	"mfncanvas/internal/shared/protocol"
 	"mime"
 	"net/http"
@@ -24,8 +25,6 @@ func (endpoints Endpoints) RegisterPluginRoutes(api *gin.RouterGroup) {
 	plugins.POST("", endpoints.pluginInstallGin)
 	endpoints.registerEaglePluginRoutes(plugins)
 	plugins.GET("/:id/package", endpoints.pluginPackageGin)
-	plugins.POST("/:id/enable", endpoints.pluginToggleGin(true))
-	plugins.POST("/:id/disable", endpoints.pluginToggleGin(false))
 	plugins.PUT("/:id/activation", endpoints.pluginActivationGin)
 	plugins.DELETE("/:id", endpoints.pluginUninstallGin)
 }
@@ -114,13 +113,14 @@ func (endpoints Endpoints) eagleItemThumbnailGin(c *gin.Context) {
 	c.DataFromReader(http.StatusOK, file.Size, file.MimeType, file.Body, nil)
 }
 
+const maxEagleAddItemBodyBytes int64 = 32 << 20
+
 func (endpoints Endpoints) eagleAddItemGin(c *gin.Context) {
 	if _, ok := endpoints.requireEaglePlugin(c); !ok {
 		return
 	}
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 160<<20)
 	var request eagle.EagleAddItemRequest
-	if err := httpx.DecodeJSON(c.Writer, c.Request, &request); err != nil {
+	if err := httpx.DecodeJSONWithLimit(c.Writer, c.Request, &request, maxEagleAddItemBodyBytes); err != nil {
 		return
 	}
 	item, err := eagle.AddEagleItem(c.Request.Context(), c.Query("baseUrl"), request)
@@ -135,12 +135,11 @@ func (endpoints Endpoints) eagleCreateFolderGin(c *gin.Context) {
 	if _, ok := endpoints.requireEaglePlugin(c); !ok {
 		return
 	}
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 16<<10)
 	var request struct {
 		Name     string `json:"name"`
 		ParentID string `json:"parentId"`
 	}
-	if err := httpx.DecodeJSON(c.Writer, c.Request, &request); err != nil {
+	if err := httpx.DecodeJSONWithLimit(c.Writer, c.Request, &request, 16<<10); err != nil {
 		return
 	}
 	if err := eagle.CreateEagleFolder(c.Request.Context(), c.Query("baseUrl"), request.Name, request.ParentID); err != nil {
@@ -164,7 +163,7 @@ func (endpoints Endpoints) pluginCenterMiddleware() gin.HandlerFunc {
 			c.Abort()
 			return
 		}
-		if err := endpoints.PluginRoutesUseCases.RequirePluginCenterAccess(user); err != nil {
+		if err := endpoints.PluginRoutesUseCases.RequirePluginCenterAccess(user.Actor()); err != nil {
 			httpx.FailError(c.Writer, err)
 			c.Abort()
 			return
@@ -179,7 +178,7 @@ func (endpoints Endpoints) pluginStatusGin(c *gin.Context) {
 		httpx.FailWithStatus(c.Writer, http.StatusUnauthorized, "未登录或权限不足")
 		return
 	}
-	states, err := endpoints.PluginRoutesUseCases.PluginStatesForUser(user)
+	states, err := endpoints.PluginRoutesUseCases.PluginStatesForUser(user.Actor())
 	if err != nil {
 		httpx.FailError(c.Writer, err)
 		return
@@ -198,12 +197,12 @@ func (endpoints Endpoints) pluginListGin(c *gin.Context) {
 		httpx.FailWithStatus(c.Writer, http.StatusUnauthorized, "未登录或权限不足")
 		return
 	}
-	plugins, err := endpoints.PluginRoutesUseCases.PluginsForUser(user)
+	plugins, err := endpoints.PluginRoutesUseCases.PluginsForUser(user.Actor())
 	if err != nil {
 		httpx.FailError(c.Writer, err)
 		return
 	}
-	states, err := endpoints.PluginRoutesUseCases.PluginStatesForUser(user)
+	states, err := endpoints.PluginRoutesUseCases.PluginStatesForUser(user.Actor())
 	if err != nil {
 		httpx.FailError(c.Writer, err)
 		return
@@ -212,17 +211,31 @@ func (endpoints Endpoints) pluginListGin(c *gin.Context) {
 }
 
 func (endpoints Endpoints) pluginCatalogGin(c *gin.Context) {
-	scope := strings.TrimSpace(c.DefaultQuery("scope", "user.custom-channel"))
+	user, ok := endpoints.UserFromContext(c.Request.Context())
+	if !ok {
+		httpx.FailWithStatus(c.Writer, http.StatusUnauthorized, "未登录或权限不足")
+		return
+	}
 	capability := strings.TrimSpace(c.Query("capability"))
-	// 影策同构：管理端 system-channel 目录需含不可用项，由前端再筛 enabled。
-	includeUnavailable := scope == string(protocol.SurfaceAdminSystemChannel)
-	httpx.OK(c.Writer, pluginProvidersResponse{Providers: endpoints.PluginRoutesUseCases.PluginProviderCatalog(scope, capability, includeUnavailable)})
+	if user.Role == "admin" {
+		scope := strings.TrimSpace(c.DefaultQuery("scope", string(protocol.SurfaceAdminSystemChannel)))
+		// 影策同构：管理端 system-channel 目录需含不可用项，由前端再筛 enabled。
+		includeUnavailable := scope == string(protocol.SurfaceAdminSystemChannel)
+		httpx.OK(c.Writer, pluginProvidersResponse{Providers: endpoints.PluginRoutesUseCases.PluginProviderCatalog(scope, capability, includeUnavailable)})
+		return
+	}
+	scope := strings.TrimSpace(c.Query("scope"))
+	if scope == string(protocol.SurfaceAdminSystemChannel) {
+		httpx.OK(c.Writer, pluginProvidersResponse{Providers: []adminapp.PluginProviderCatalogItem{}})
+		return
+	}
+	providers := endpoints.PluginRoutesUseCases.PluginProviderCatalog(scope, capability, false)
+	httpx.OK(c.Writer, pluginProvidersResponse{Providers: adminapp.FilterUserPluginProviderCatalog(providers)})
 }
 
 func (endpoints Endpoints) pluginInstallGin(c *gin.Context) {
-	user, ok := endpoints.UserFromContext(c.Request.Context())
-	if !ok || user.Role != "admin" {
-		httpx.FailWithStatus(c.Writer, http.StatusUnauthorized, "未登录或权限不足")
+	user, ok := endpoints.requireAdminUser(c)
+	if !ok {
 		return
 	}
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, protocol.PluginPackageMaxBytes)
@@ -245,7 +258,7 @@ func (endpoints Endpoints) pluginInstallGin(c *gin.Context) {
 		httpx.Fail(c.Writer, "插件包读取失败或超过大小限制")
 		return
 	}
-	plugin, err := endpoints.PluginRoutesUseCases.InstallPluginForAdmin(user, data, fileName)
+	plugin, err := endpoints.PluginRoutesUseCases.InstallPluginForAdmin(user.Actor(), data, fileName)
 	if err != nil {
 		httpx.FailError(c.Writer, err)
 		return
@@ -260,7 +273,7 @@ func (endpoints Endpoints) pluginPackageGin(c *gin.Context) {
 		return
 	}
 	id := c.Param("id")
-	visible, err := endpoints.PluginRoutesUseCases.PluginsForUser(user)
+	visible, err := endpoints.PluginRoutesUseCases.PluginsForUser(user.Actor())
 	if err != nil {
 		httpx.FailError(c.Writer, err)
 		return
@@ -273,7 +286,7 @@ func (endpoints Endpoints) pluginPackageGin(c *gin.Context) {
 		}
 	}
 	if !allowed {
-		httpx.FailError(c.Writer, settingssvc.ForbiddenError("无权访问该插件包"))
+		httpx.FailError(c.Writer, kernel.Forbidden("无权访问该插件包"))
 		return
 	}
 	data, fileName, err := endpoints.PluginRoutesUseCases.PluginPackage(id)
@@ -292,22 +305,6 @@ func (endpoints Endpoints) pluginPackageGin(c *gin.Context) {
 	_, _ = c.Writer.Write(data)
 }
 
-func (endpoints Endpoints) pluginToggleGin(enabled bool) gin.HandlerFunc {
-	return func(c *gin.Context) {
-		user, ok := endpoints.UserFromContext(c.Request.Context())
-		if !ok || user.Role != "admin" {
-			httpx.FailWithStatus(c.Writer, http.StatusUnauthorized, "未登录或权限不足")
-			return
-		}
-		state, err := endpoints.PluginRoutesUseCases.AdminSetPluginPlatformAvailability(user, c.Param("id"), enabled)
-		if err != nil {
-			httpx.FailError(c.Writer, err)
-			return
-		}
-		httpx.OK(c.Writer, adminPluginStateResponse{State: state})
-	}
-}
-
 func (endpoints Endpoints) pluginActivationGin(c *gin.Context) {
 	user, ok := endpoints.UserFromContext(c.Request.Context())
 	if !ok {
@@ -320,7 +317,7 @@ func (endpoints Endpoints) pluginActivationGin(c *gin.Context) {
 	if err := httpx.DecodeJSON(c.Writer, c.Request, &body); err != nil {
 		return
 	}
-	state, err := endpoints.PluginRoutesUseCases.SetUserPluginEnabled(user, c.Param("id"), body.Enabled)
+	state, err := endpoints.PluginRoutesUseCases.SetUserPluginEnabled(user.Actor(), c.Param("id"), body.Enabled)
 	if err != nil {
 		httpx.FailError(c.Writer, err)
 		return
@@ -329,12 +326,11 @@ func (endpoints Endpoints) pluginActivationGin(c *gin.Context) {
 }
 
 func (endpoints Endpoints) pluginUninstallGin(c *gin.Context) {
-	user, ok := endpoints.UserFromContext(c.Request.Context())
-	if !ok || user.Role != "admin" {
-		httpx.FailWithStatus(c.Writer, http.StatusUnauthorized, "未登录或权限不足")
+	user, ok := endpoints.requireAdminUser(c)
+	if !ok {
 		return
 	}
-	if err := endpoints.PluginRoutesUseCases.UninstallPluginForAdmin(user, c.Param("id")); err != nil {
+	if err := endpoints.PluginRoutesUseCases.UninstallPluginForAdmin(user.Actor(), c.Param("id")); err != nil {
 		httpx.FailError(c.Writer, err)
 		return
 	}
@@ -343,7 +339,7 @@ func (endpoints Endpoints) pluginUninstallGin(c *gin.Context) {
 
 func (endpoints Endpoints) adminRequestProtocolsGin(c *gin.Context) {
 	user, _ := endpoints.UserFromContext(c.Request.Context())
-	items, err := endpoints.PluginRoutesUseCases.AdminRequestProtocols(user)
+	items, err := endpoints.PluginRoutesUseCases.AdminRequestProtocols(user.Actor())
 	if err != nil {
 		httpx.FailError(c.Writer, err)
 		return
@@ -353,12 +349,11 @@ func (endpoints Endpoints) adminRequestProtocolsGin(c *gin.Context) {
 
 func (endpoints Endpoints) adminRequestProtocolCheckGin(c *gin.Context) {
 	user, _ := endpoints.UserFromContext(c.Request.Context())
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 3*protocol.PluginManifestMaxBytes)
 	var request channelssvc.RequestProtocolCheck
-	if err := httpx.DecodeJSON(c.Writer, c.Request, &request); err != nil {
+	if err := httpx.DecodeJSONWithLimit(c.Writer, c.Request, &request, 3*protocol.PluginManifestMaxBytes); err != nil {
 		return
 	}
-	result, err := endpoints.PluginRoutesUseCases.AdminCheckRequestProtocol(c.Request.Context(), user, request)
+	result, err := endpoints.PluginRoutesUseCases.AdminCheckRequestProtocol(c.Request.Context(), user.Actor(), request)
 	if err != nil {
 		httpx.FailError(c.Writer, err)
 		return
@@ -368,15 +363,28 @@ func (endpoints Endpoints) adminRequestProtocolCheckGin(c *gin.Context) {
 
 func (endpoints Endpoints) adminRequestProtocolPublishGin(c *gin.Context) {
 	user, _ := endpoints.UserFromContext(c.Request.Context())
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 3*protocol.PluginManifestMaxBytes)
 	var request channelssvc.PublishRequestProtocolRequest
-	if err := httpx.DecodeJSON(c.Writer, c.Request, &request); err != nil {
+	if err := httpx.DecodeJSONWithLimit(c.Writer, c.Request, &request, 3*protocol.PluginManifestMaxBytes); err != nil {
 		return
 	}
-	result, err := endpoints.PluginRoutesUseCases.AdminPublishRequestProtocol(c.Request.Context(), user, request)
+	result, err := endpoints.PluginRoutesUseCases.AdminPublishRequestProtocol(c.Request.Context(), user.Actor(), request)
 	if err != nil {
 		httpx.FailError(c.Writer, err)
 		return
 	}
 	httpx.OK(c.Writer, requestProtocolResponse{Protocol: result})
+}
+
+// requireAdminUser 区分未登录（401）与已登录但非管理员（403），失败时已写响应。
+func (endpoints Endpoints) requireAdminUser(c *gin.Context) (AuthUser, bool) {
+	user, ok := endpoints.UserFromContext(c.Request.Context())
+	if !ok {
+		httpx.FailWithStatus(c.Writer, http.StatusUnauthorized, "未登录")
+		return AuthUser{}, false
+	}
+	if user.Role != "admin" {
+		httpx.FailWithStatus(c.Writer, http.StatusForbidden, "权限不足")
+		return AuthUser{}, false
+	}
+	return user, true
 }

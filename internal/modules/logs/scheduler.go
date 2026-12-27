@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/robfig/cron/v3"
+
+	"mfncanvas/internal/platform/observability"
 )
 
 const defaultSchedulerStopTimeout = 5 * time.Second
@@ -78,6 +80,7 @@ func (s *Cleanup) Refresh() {
 		jobCtx = context.Background()
 	}
 	if _, err := s.cron.AddFunc(spec, func() {
+		defer observability.RecoverGoroutine("logs_cleanup", nil)
 		removed, err := s.run(jobCtx, days)
 		if err != nil {
 			slog.Warn(fmt.Sprintf("scheduled ai log cleanup failed err=%v", err))

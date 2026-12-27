@@ -15,6 +15,9 @@ const (
 	ThinkingLevelHigh    = "high"
 	ThinkingLevelMax     = "max"
 
+	ThinkingIntentAuto = "auto"
+	ThinkingIntentDeep = "deep"
+
 	ThinkingModeNone   = "none"
 	ThinkingModeToggle = "toggle"
 	ThinkingModeLevels = "levels"
@@ -415,7 +418,7 @@ func cloneStringMap(values map[string]string) map[string]string {
 // ValidateThinkingLevelRequest 校验请求侧思考档位：空、auto、deep 或统一档位。
 func ValidateThinkingLevelRequest(value string) error {
 	switch strings.TrimSpace(value) {
-	case "", "auto", "deep":
+	case "", ThinkingIntentAuto, ThinkingIntentDeep:
 		return nil
 	}
 	if isThinkingLevel(strings.TrimSpace(value)) {

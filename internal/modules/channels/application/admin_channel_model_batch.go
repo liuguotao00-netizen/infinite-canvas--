@@ -11,50 +11,62 @@ import (
 	channelsdto "mfncanvas/internal/modules/channels/dto"
 	channelsrepository "mfncanvas/internal/modules/channels/repository"
 	channelssvc "mfncanvas/internal/modules/channels/service"
-	settingsservice "mfncanvas/internal/modules/settings/service"
+	"mfncanvas/internal/platform/kernel"
 )
 
 // BatchUpdateAdminAllChannelModels 跨渠道批量改协议 / 能力合同 / 价档 / 元信息。
 func (svc Service) BatchUpdateAdminAllChannelModels(actor Actor, updates []channelssvc.BatchChannelModelUpdate) (int, error) {
-	store := svc.store
 	if err := requireAdminChannelActor(actor); err != nil {
 		return 0, err
 	}
 	if len(updates) == 0 || len(updates) > 100 {
-		return 0, settingsservice.BadRequest("单次请选择 1 到 100 个渠道模型")
+		return 0, kernel.BadRequest("单次请选择 1 到 100 个渠道模型")
 	}
 	seen := map[string]bool{}
 	for _, update := range updates {
 		id := strings.TrimSpace(update.ModelID)
 		if id == "" || update.PriceVersion < 0 || update.CapabilityVersion < 0 {
-			return 0, settingsservice.BadRequest("模型标识或版本无效")
+			return 0, kernel.BadRequest("模型标识或版本无效")
 		}
 		if seen[id] {
-			return 0, settingsservice.BadRequest("不能重复选择同一个模型")
+			return 0, kernel.BadRequest("不能重复选择同一个模型")
 		}
 		seen[id] = true
 		if !update.Changes.HasFields() {
-			return 0, settingsservice.BadRequest("请选择需要批量修改的项目")
+			return 0, kernel.BadRequest("请选择需要批量修改的项目")
 		}
 		if _, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(update.UpdatedAt)); err != nil {
-			return 0, settingsservice.BadRequest("模型版本已过期，请刷新后重试")
+			return 0, kernel.BadRequest("模型版本已过期，请刷新后重试")
 		}
 	}
 
 	changed := 0
-	touchedChannels := map[string]bool{}
+	ids := make([]string, 0, len(updates))
 	for _, update := range updates {
-		count, channelID, err := svc.applyBatchChannelModelUpdate(store, actor, update)
-		if err != nil {
-			return changed, err
-		}
-		changed += count
-		if channelID != "" {
-			touchedChannels[channelID] = true
-		}
+		ids = append(ids, strings.TrimSpace(update.ModelID))
 	}
-	for channelID := range touchedChannels {
-		_ = channelssvc.RefreshChannelModelsCache(store, channelID)
+	// 整批在单个事务内完成：任一模型失败则全部回滚，不再出现部分生效。
+	err := svc.mutateCatalog(actor, "channel_model.batch_update", "channel_model", "", "批量更新渠道模型", map[string]any{"modelIds": ids}, func(tx *gorm.DB) error {
+		touchedChannels := map[string]bool{}
+		for _, update := range updates {
+			count, channelID, err := svc.applyBatchChannelModelUpdate(tx, actor, update)
+			if err != nil {
+				return err
+			}
+			changed += count
+			if channelID != "" {
+				touchedChannels[channelID] = true
+			}
+		}
+		for channelID := range touchedChannels {
+			if err := channelssvc.RefreshChannelModelsCache(tx, channelID); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
 	}
 	return changed, nil
 }
@@ -62,20 +74,20 @@ func (svc Service) BatchUpdateAdminAllChannelModels(actor Actor, updates []chann
 func (svc Service) applyBatchChannelModelUpdate(store *gorm.DB, actor Actor, update channelssvc.BatchChannelModelUpdate) (int, string, error) {
 	expected, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(update.UpdatedAt))
 	if err != nil {
-		return 0, "", settingsservice.BadRequest("模型版本已过期，请刷新后重试")
+		return 0, "", kernel.BadRequest("模型版本已过期，请刷新后重试")
 	}
 	current, found, err := channelsrepository.NewStore(store).GetChannelModelByID(strings.TrimSpace(update.ModelID))
 	if err != nil {
 		return 0, "", err
 	}
 	if !found {
-		return 0, "", settingsservice.BadRequest("渠道模型不存在")
+		return 0, "", kernel.BadRequest("渠道模型不存在")
 	}
 	if int(current.PriceVersion) != update.PriceVersion || int(current.CapabilityVersion) != update.CapabilityVersion {
-		return 0, "", settingsservice.BadRequest(fmt.Sprintf("模型 %s 已被其他操作更新，请刷新后重试", current.ModelKey))
+		return 0, "", kernel.BadRequest(fmt.Sprintf("模型 %s 已被其他操作更新，请刷新后重试", current.ModelKey))
 	}
 	if !current.UpdatedAt.Equal(expected) {
-		return 0, "", settingsservice.BadRequest(fmt.Sprintf("模型 %s 已被其他操作更新，请刷新后重试", current.ModelKey))
+		return 0, "", kernel.BadRequest(fmt.Sprintf("模型 %s 已被其他操作更新，请刷新后重试", current.ModelKey))
 	}
 
 	// 兼容协议绑定弹窗：仅改协议时走轻量路径，避免重写价档。
@@ -85,7 +97,7 @@ func (svc Service) applyBatchChannelModelUpdate(store *gorm.DB, actor Actor, upd
 			return 0, "", err
 		}
 		if !ok {
-			return 0, "", settingsservice.BadRequest(fmt.Sprintf("模型 %s 已被其他操作更新，请刷新后重试", current.ModelKey))
+			return 0, "", kernel.BadRequest(fmt.Sprintf("模型 %s 已被其他操作更新，请刷新后重试", current.ModelKey))
 		}
 		return 1, current.ChannelID, nil
 	}
@@ -99,7 +111,7 @@ func (svc Service) applyBatchChannelModelUpdate(store *gorm.DB, actor Actor, upd
 
 	previousProtocol := strings.TrimSpace(current.Protocol)
 	if err := svc.prepareBatchModelUpdate(&current, update.Changes); err != nil {
-		return 0, "", settingsservice.BadRequest(fmt.Sprintf("模型 %s：%s", current.ModelKey, err.Error()))
+		return 0, "", kernel.BadRequest(fmt.Sprintf("模型 %s：%s", current.ModelKey, err.Error()))
 	}
 	if update.Changes.Enabled != nil && *update.Changes.Enabled {
 		if err := assertChannelModelReadyToEnable(store, current); err != nil {
@@ -123,7 +135,7 @@ func (svc Service) applyBatchProtocolOnly(store *gorm.DB, actor Actor, current *
 	if changes.Protocol != nil {
 		proto := strings.TrimSpace(*changes.Protocol)
 		if proto == "" {
-			return false, settingsservice.BadRequest("协议不能为空")
+			return false, kernel.BadRequest("协议不能为空")
 		}
 		nextProto, err = svc.CanonicalizeChannelModelProtocolForSave(proto, current.Capability)
 		if err != nil {
@@ -135,7 +147,7 @@ func (svc Service) applyBatchProtocolOnly(store *gorm.DB, actor Actor, current *
 				return false, registryErr
 			}
 			if err := validateGenerationInterface(registry, current.Capability, nextProto); err != nil {
-				return false, settingsservice.BadRequest(err.Error())
+				return false, kernel.BadRequest(err.Error())
 			}
 		}
 	}
@@ -296,10 +308,8 @@ func (svc Service) prepareBatchModelUpdate(row *channelsdto.ChannelModel, change
 		if len(template.PriceTiers) == 0 || len(template.PriceTiers) > 48 {
 			return fmt.Errorf("积分模板需要 1 到 48 个价格档")
 		}
-		currency := channelssvc.AdminFirstNonEmpty(strings.TrimSpace(template.PriceCurrency), "credits")
-		switch currency {
-		case "credits", "USD", "CNY":
-		default:
+		currency, currencyErr := svc.normalizePriceCurrency(template.PriceCurrency)
+		if currencyErr != nil {
 			return fmt.Errorf("请选择有效的计价货币")
 		}
 		if capability != "video" && template.ReferenceVideoBilling {
@@ -308,6 +318,7 @@ func (svc Service) prepareBatchModelUpdate(row *channelsdto.ChannelModel, change
 		row.PriceCurrency = currency
 		row.ReferenceVideoBilling = template.ReferenceVideoBilling && capability == "video"
 		tiers := make([]channelsdto.ChannelModelPriceTier, 0, len(template.PriceTiers))
+		selectors := make([]map[string]any, 0, len(template.PriceTiers))
 		seenSelectorKeys := make(map[string]bool, len(template.PriceTiers))
 		preparedConfig := row.CapabilityConfig
 		for i, tier := range template.PriceTiers {
@@ -327,6 +338,7 @@ func (svc Service) prepareBatchModelUpdate(row *channelsdto.ChannelModel, change
 			if err != nil {
 				return fmt.Errorf("价格档 %d：%s", i+1, err.Error())
 			}
+			selectors = append(selectors, parsed)
 			item := channelsdto.ChannelModelPriceTier{
 				Name:                                       tier.Name,
 				Resolution:                                 "*",
@@ -362,6 +374,9 @@ func (svc Service) prepareBatchModelUpdate(row *channelsdto.ChannelModel, change
 			seenSelectorKeys[item.SelectorKey] = true
 			tiers = append(tiers, item)
 		}
+		if err := channelssvc.ValidatePriceTierSelectorOverlap(selectors); err != nil {
+			return err
+		}
 		row.PriceTiers = tiers
 		if len(tiers) > 0 {
 			row.BillingMode = tiers[0].BillingMode
@@ -392,15 +407,18 @@ func (svc Service) prepareBatchModelUpdate(row *channelsdto.ChannelModel, change
 		return err
 	}
 	priceConfigured := false
+	costConfigured := false
 	for _, tier := range row.PriceTiers {
 		if tier.Enabled && tier.PriceConfigured {
 			priceConfigured = true
-			break
+		}
+		if tier.Enabled && channelssvc.CostPricingReady(row.Capability, tier.BillingMode, tier.CostPricing) {
+			costConfigured = true
 		}
 	}
 	row.PriceConfigured = priceConfigured
-	if row.Enabled && !priceConfigured {
-		return fmt.Errorf("启用前请先配置至少一个有效价档")
+	if row.Enabled && !priceConfigured && !costConfigured {
+		return fmt.Errorf("启用前请先配置至少一个有效价档或成本价档")
 	}
 	return nil
 }

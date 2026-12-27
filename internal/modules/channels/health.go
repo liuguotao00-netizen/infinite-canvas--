@@ -3,13 +3,18 @@ package channels
 import (
 	"sort"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"time"
+
+	"golang.org/x/sync/singleflight"
 )
 
 const (
-	adminModelHealthRecentLimit = 10
-	adminModelHealthCacheTTL    = 30 * time.Second
+	adminModelHealthCacheTTL         = 30 * time.Second
+	publicAvailabilityMinimumSamples = 10
+	publicAvailabilityStateReady     = "ready"
+	publicAvailabilityStateInsuff    = "insufficient"
+	publicAvailabilityStateNoData    = "no_data"
 )
 
 type AdminChannelModelHealth struct {
@@ -35,105 +40,246 @@ type AdminChannelModelHealthReport struct {
 	Truncated  bool                      `json:"truncated"`
 }
 
-type healthKey struct {
-	channelID string
-	modelKey  string
+// PublicAvailabilityDay 是前台模型目录 7 日按天可用率趋势的单个桶。
+type PublicAvailabilityDay struct {
+	Day         string
+	Rate        *float64
+	SampleCount int
+	DataState   string
 }
 
-// Health 封装渠道模型健康度短时缓存。
+// PublicAvailabilityEntry 是单个 (channelID, modelKey) 的前台 24h 可用率与近 10 次点条快照。
+type PublicAvailabilityEntry struct {
+	Rate24h        *float64
+	SampleCount24h int
+	Trend7d        []PublicAvailabilityDay
+	RecentResults  []bool
+	DataState      string
+	ComputedAt     time.Time
+	DataThrough    *time.Time
+}
+
+// PublicAvailabilitySnapshot 是挂在 Health 实例上的 30s TTL 前台可用率只读缓存快照。
+type PublicAvailabilitySnapshot struct {
+	Items      map[string]PublicAvailabilityEntry
+	ComputedAt time.Time
+}
+
+func publicAvailabilityMapKey(channelID, modelKey string) string {
+	return channelID + "\x00" + modelKey
+}
+
+// Health 封装渠道模型健康度短时缓存（管理端详细报告 + 前台 24h 可用率快照）：
+// 热路径使用 atomic.Pointer 无锁读，刷新使用 singleflight 去重，严格挂在结构体实例上，无包级可变缓存。
 type Health struct {
-	mu    sync.Mutex
-	cache *AdminChannelModelHealthReport
+	cache       atomic.Pointer[AdminChannelModelHealthReport]
+	group       singleflight.Group
+	publicCache atomic.Pointer[PublicAvailabilitySnapshot]
+	publicGroup singleflight.Group
 }
 
-type Sample struct {
-	ChannelID, Model, Error, ErrorCode string
-	CreatedAt                          time.Time
-	Succeeded                          bool
-	DurationMs                         int64
+// HealthAggregate 是由日志仓储 SQL 聚合产出的单模型健康度汇总（无 50,000 行全局截断）。
+type HealthAggregate struct {
+	ChannelID        string
+	Model            string
+	Requests24h      int
+	Succeeded24h     int
+	Failed24h        int
+	Requests7d       int
+	Succeeded7d      int
+	P95DurationMs24h int64
+	RecentResults    []bool
+	LastError        string
+	LastErrorCode    string
+	LastFailedAt     *time.Time
+	LastCalledAt     *time.Time
 }
 
-func (h *Health) Report(now time.Time, load func(time.Time, time.Time) ([]Sample, bool, error)) (*AdminChannelModelHealthReport, error) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.cache != nil && now.Sub(h.cache.ComputedAt) < adminModelHealthCacheTTL {
-		return h.cache, nil
+// DailyAggregate 是由日志仓储按 UTC 天 SQL 聚合产出的单模型 7 日趋势桶。
+type DailyAggregate struct {
+	ChannelID string
+	Model     string
+	Day       string
+	Total     int
+	Succeeded int
+	LatestAt  time.Time
+}
+
+// ReportFromAggregates 使用 SQL 聚合结果构建 30s TTL 缓存的管理端健康度报告（永不截断，Truncated=false）。
+func (h *Health) ReportFromAggregates(now time.Time, load func(time.Time, time.Time) ([]HealthAggregate, error)) (*AdminChannelModelHealthReport, error) {
+	now = now.UTC()
+	if cached := h.cache.Load(); cached != nil && now.Sub(cached.ComputedAt) < adminModelHealthCacheTTL {
+		return cached, nil
 	}
-	samples, truncated, err := load(now.Add(-7*24*time.Hour), now)
+	result, err, _ := h.group.Do("report-agg", func() (any, error) {
+		if cached := h.cache.Load(); cached != nil && now.Sub(cached.ComputedAt) < adminModelHealthCacheTTL {
+			return cached, nil
+		}
+		aggs, err := load(now.Add(-7*24*time.Hour), now)
+		if err != nil {
+			return nil, err
+		}
+		report := buildAdminChannelModelHealthFromAggregates(aggs, now)
+		h.cache.Store(report)
+		return report, nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	h.cache = buildAdminChannelModelHealth(samples, now)
-	h.cache.Truncated = truncated
-	return h.cache, nil
+	return result.(*AdminChannelModelHealthReport), nil
 }
-func buildAdminChannelModelHealth(logs []Sample, now time.Time) *AdminChannelModelHealthReport {
-	type accumulator struct {
-		item      AdminChannelModelHealth
-		success7d int
-		durations []int64
+
+// PublicReportFromAggregates 使用 SQL 聚合与按日趋势桶构建 30s TTL 缓存的前台可用率快照。
+func (h *Health) PublicReportFromAggregates(now time.Time, load func(time.Time, time.Time) ([]HealthAggregate, []DailyAggregate, error)) (*PublicAvailabilitySnapshot, error) {
+	now = now.UTC()
+	if cached := h.publicCache.Load(); cached != nil && now.Sub(cached.ComputedAt) < adminModelHealthCacheTTL {
+		return cached, nil
 	}
-	items := map[healthKey]*accumulator{}
-	dayAgo := now.Add(-24 * time.Hour)
-	for _, logItem := range logs {
-		key := healthKey{channelID: logItem.ChannelID, modelKey: logItem.Model}
-		acc := items[key]
-		if acc == nil {
-			acc = &accumulator{item: AdminChannelModelHealth{ChannelID: logItem.ChannelID, ModelKey: logItem.Model, RecentResults: []bool{}}}
-			items[key] = acc
+	result, err, _ := h.publicGroup.Do("public-report-agg", func() (any, error) {
+		if cached := h.publicCache.Load(); cached != nil && now.Sub(cached.ComputedAt) < adminModelHealthCacheTTL {
+			return cached, nil
 		}
-		succeeded := logItem.Succeeded
-		acc.item.Requests7d++
-		if succeeded {
-			acc.success7d++
+		dayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+		trendFrom := dayStart.AddDate(0, 0, -6)
+		aggs, daily, err := load(trendFrom, now)
+		if err != nil {
+			return nil, err
 		}
-		calledAt := logItem.CreatedAt
-		if calledAt.IsZero() {
-			calledAt = parseAPICallLogTime(logItem.CreatedAt.Format(time.RFC3339))
+		snapshot := buildPublicAvailabilitySnapshotFromAggregates(aggs, daily, trendFrom, now)
+		h.publicCache.Store(snapshot)
+		return snapshot, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return result.(*PublicAvailabilitySnapshot), nil
+}
+
+func buildAdminChannelModelHealthFromAggregates(aggs []HealthAggregate, now time.Time) *AdminChannelModelHealthReport {
+	items := make([]AdminChannelModelHealth, 0, len(aggs))
+	for _, agg := range aggs {
+		recent := append([]bool(nil), agg.RecentResults...)
+		if recent == nil {
+			recent = []bool{}
 		}
-		if acc.item.LastCalledAt == nil && !calledAt.IsZero() {
-			t := calledAt.UTC()
-			acc.item.LastCalledAt = &t
+		items = append(items, AdminChannelModelHealth{
+			ChannelID:        agg.ChannelID,
+			ModelKey:         agg.Model,
+			Requests24h:      agg.Requests24h,
+			Succeeded24h:     agg.Succeeded24h,
+			Failed24h:        agg.Failed24h,
+			SuccessRate24h:   optionalFraction(agg.Succeeded24h, agg.Requests24h),
+			Requests7d:       agg.Requests7d,
+			SuccessRate7d:    optionalFraction(agg.Succeeded7d, agg.Requests7d),
+			P95DurationMs24h: agg.P95DurationMs24h,
+			RecentResults:    recent,
+			LastError:        strings.TrimSpace(agg.LastError),
+			LastErrorCode:    strings.TrimSpace(agg.LastErrorCode),
+			LastFailedAt:     agg.LastFailedAt,
+			LastCalledAt:     agg.LastCalledAt,
+		})
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].ChannelID == items[j].ChannelID {
+			return items[i].ModelKey < items[j].ModelKey
 		}
-		if len(acc.item.RecentResults) < adminModelHealthRecentLimit {
-			acc.item.RecentResults = append(acc.item.RecentResults, succeeded)
+		return items[i].ChannelID < items[j].ChannelID
+	})
+	return &AdminChannelModelHealthReport{
+		Items:      items,
+		ComputedAt: now,
+		Truncated:  false,
+	}
+}
+
+func buildPublicAvailabilitySnapshotFromAggregates(aggs []HealthAggregate, daily []DailyAggregate, trendFrom, now time.Time) *PublicAvailabilitySnapshot {
+	dailyByKey := make(map[string]map[string]DailyAggregate)
+	for _, d := range daily {
+		key := publicAvailabilityMapKey(d.ChannelID, d.Model)
+		if dailyByKey[key] == nil {
+			dailyByKey[key] = make(map[string]DailyAggregate, 7)
 		}
-		if !succeeded && acc.item.LastFailedAt == nil {
-			if !calledAt.IsZero() {
-				t := calledAt.UTC()
-				acc.item.LastFailedAt = &t
-			}
-			acc.item.LastError = strings.TrimSpace(logItem.Error)
-			acc.item.LastErrorCode = strings.TrimSpace(logItem.ErrorCode)
-		}
-		if calledAt.IsZero() || calledAt.Before(dayAgo) {
+		dailyByKey[key][d.Day] = d
+	}
+	items := make(map[string]PublicAvailabilityEntry, len(aggs))
+	for _, agg := range aggs {
+		if strings.TrimSpace(agg.ChannelID) == "" || strings.TrimSpace(agg.Model) == "" {
 			continue
 		}
-		acc.item.Requests24h++
-		acc.durations = append(acc.durations, logItem.DurationMs)
-		if succeeded {
-			acc.item.Succeeded24h++
-		} else {
-			acc.item.Failed24h++
+		key := publicAvailabilityMapKey(agg.ChannelID, agg.Model)
+		recent := append([]bool(nil), agg.RecentResults...)
+		if recent == nil {
+			recent = []bool{}
+		}
+		entry := PublicAvailabilityEntry{
+			SampleCount24h: agg.Requests24h,
+			Trend7d:        make([]PublicAvailabilityDay, 0, 7),
+			RecentResults:  recent,
+			DataState:      publicAvailabilityDataState(agg.Requests24h),
+			ComputedAt:     now,
+			DataThrough:    agg.LastCalledAt,
+		}
+		if agg.Requests24h >= publicAvailabilityMinimumSamples {
+			entry.Rate24h = optionalFraction(agg.Succeeded24h, agg.Requests24h)
+		}
+		dayMap := dailyByKey[key]
+		for i := 0; i < 7; i++ {
+			dayStr := trendFrom.Add(time.Duration(i) * 24 * time.Hour).UTC().Format("2006-01-02")
+			b := dayMap[dayStr]
+			day := PublicAvailabilityDay{
+				Day:         dayStr,
+				SampleCount: b.Total,
+				DataState:   publicAvailabilityDataState(b.Total),
+			}
+			if b.Total >= publicAvailabilityMinimumSamples {
+				day.Rate = optionalFraction(b.Succeeded, b.Total)
+			}
+			if !b.LatestAt.IsZero() && (entry.DataThrough == nil || b.LatestAt.After(*entry.DataThrough)) {
+				latest := b.LatestAt.UTC()
+				entry.DataThrough = &latest
+			}
+			entry.Trend7d = append(entry.Trend7d, day)
+		}
+		items[key] = entry
+	}
+	return &PublicAvailabilitySnapshot{Items: items, ComputedAt: now}
+}
+
+// Lookup 从快照中查询指定 (channelID, modelKey) 的前台可用率；缺失样本时返回标准 no_data 占位对象。
+func (s *PublicAvailabilitySnapshot) Lookup(channelID, modelKey string, now time.Time) PublicAvailabilityEntry {
+	if s != nil {
+		if entry, ok := s.Items[publicAvailabilityMapKey(channelID, modelKey)]; ok {
+			return entry
 		}
 	}
-	report := &AdminChannelModelHealthReport{Items: make([]AdminChannelModelHealth, 0, len(items)), ComputedAt: now}
-	for _, acc := range items {
-		for left, right := 0, len(acc.item.RecentResults)-1; left < right; left, right = left+1, right-1 {
-			acc.item.RecentResults[left], acc.item.RecentResults[right] = acc.item.RecentResults[right], acc.item.RecentResults[left]
-		}
-		acc.item.SuccessRate24h = optionalFraction(acc.item.Succeeded24h, acc.item.Requests24h)
-		acc.item.SuccessRate7d = optionalFraction(acc.success7d, acc.item.Requests7d)
-		acc.item.P95DurationMs24h = percentile(acc.durations, 0.95)
-		report.Items = append(report.Items, acc.item)
+	now = now.UTC()
+	dayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	trendFrom := dayStart.AddDate(0, 0, -6)
+	trend := make([]PublicAvailabilityDay, 0, 7)
+	for i := 0; i < 7; i++ {
+		trend = append(trend, PublicAvailabilityDay{
+			Day:         trendFrom.Add(time.Duration(i) * 24 * time.Hour).UTC().Format("2006-01-02"),
+			SampleCount: 0,
+			DataState:   publicAvailabilityStateNoData,
+		})
 	}
-	sort.Slice(report.Items, func(i, j int) bool {
-		if report.Items[i].ChannelID == report.Items[j].ChannelID {
-			return report.Items[i].ModelKey < report.Items[j].ModelKey
-		}
-		return report.Items[i].ChannelID < report.Items[j].ChannelID
-	})
-	return report
+	return PublicAvailabilityEntry{
+		Trend7d:       trend,
+		RecentResults: []bool{},
+		DataState:     publicAvailabilityStateNoData,
+		ComputedAt:    now,
+	}
+}
+
+func publicAvailabilityDataState(samples int) string {
+	switch {
+	case samples <= 0:
+		return publicAvailabilityStateNoData
+	case samples < publicAvailabilityMinimumSamples:
+		return publicAvailabilityStateInsuff
+	default:
+		return publicAvailabilityStateReady
+	}
 }
 
 func optionalFraction(value int, total int) *float64 {
@@ -142,33 +288,4 @@ func optionalFraction(value int, total int) *float64 {
 	}
 	rate := float64(value) / float64(total)
 	return &rate
-}
-
-func percentile(values []int64, p float64) int64 {
-	if len(values) == 0 {
-		return 0
-	}
-	sorted := append([]int64(nil), values...)
-	sort.Slice(sorted, func(i, j int) bool { return sorted[i] < sorted[j] })
-	if p <= 0 {
-		return sorted[0]
-	}
-	if p >= 1 {
-		return sorted[len(sorted)-1]
-	}
-	index := int(float64(len(sorted)-1) * p)
-	return sorted[index]
-}
-
-func parseAPICallLogTime(raw string) time.Time {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return time.Time{}
-	}
-	for _, layout := range []string{time.RFC3339Nano, time.RFC3339} {
-		if t, err := time.Parse(layout, raw); err == nil {
-			return t
-		}
-	}
-	return time.Time{}
 }

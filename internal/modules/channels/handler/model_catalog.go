@@ -25,7 +25,7 @@ func (endpoints Endpoints) ModelCatalog(w http.ResponseWriter, r *http.Request) 
 		}
 		intent = &body
 	}
-	result, err := endpoints.ModelCatalogUseCases.ModelCatalogForUser(user, intent)
+	result, err := endpoints.ModelCatalogUseCases.ModelCatalogForUser(r.Context(), user.Actor(), intent)
 	if err != nil {
 		httpx.FailError(w, err)
 		return
@@ -48,7 +48,7 @@ func (endpoints Endpoints) ModelCatalogQuote(w http.ResponseWriter, r *http.Requ
 	if err := httpx.DecodeJSON(w, r, &req); err != nil {
 		return
 	}
-	quoted, err := endpoints.ModelCatalogUseCases.QuoteChannelModel(user.ID, req)
+	quoted, err := endpoints.ModelCatalogUseCases.QuoteChannelModel(r.Context(), user.ID, req)
 	if err != nil {
 		httpx.FailError(w, err)
 		return

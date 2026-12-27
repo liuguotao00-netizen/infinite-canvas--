@@ -1,8 +1,6 @@
 package service
 
 import (
-	"context"
-
 	settingsdto "mfncanvas/internal/modules/settings/dto"
 
 	verifications "mfncanvas/internal/shared/verifications"
@@ -46,27 +44,4 @@ func SmsCodeTTLSeconds(auth settingsdto.SmsAuthSetting) time.Duration {
 
 func smsCooldownKey(scene verifications.VerificationScene, phone string) string {
 	return platformredis.Key("sms:cooldown", string(scene), phone)
-}
-
-// SetSmsCooldownContext 沿请求 ctx 设置短信冷却键。
-func SetSmsCooldownContext(ctx context.Context, redisManager *platformredis.Manager, scene verifications.VerificationScene, phone string, interval time.Duration) error {
-	client, err := redisManager.Client()
-	if err != nil {
-		return err
-	}
-	ctx, cancel := boundedIfZero(ctx, 3*time.Second)
-	defer cancel()
-	return client.Set(ctx, smsCooldownKey(scene, phone), "1", interval).Err()
-}
-
-// HasSmsCooldownContext 沿请求 ctx 查询短信冷却状态。
-func HasSmsCooldownContext(ctx context.Context, redisManager *platformredis.Manager, scene verifications.VerificationScene, phone string) bool {
-	client, err := redisManager.Client()
-	if err != nil {
-		return false
-	}
-	ctx, cancel := boundedIfZero(ctx, 3*time.Second)
-	defer cancel()
-	n, err := client.Exists(ctx, smsCooldownKey(scene, phone)).Result()
-	return err == nil && n > 0
 }

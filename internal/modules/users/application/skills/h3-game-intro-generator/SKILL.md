@@ -5,14 +5,14 @@ description: 面向想制作双人合作游戏主菜单或开场动画的用户�
 
 # Co-op Game Intro Generator
 
-Use this Skill when the user wants a co-op game intro video and wants to confirm the visual direction with one image before generating the final video. The workflow collects style, player names, game title, and optional character refs, then creates a framework-preserving confirmation image before generating with the currently configured global video model. Minimax H3 is preferred, but the Agent cannot select or switch models by itself.
+Use this Skill when the user wants a co-op game intro video and wants to confirm the visual direction with one image before generating the final video. The workflow collects style, player names, game title, and optional character refs, then creates a framework-preserving confirmation image before generating video. Use `get_generation_config` to inspect the current global video model and `list_models` to check available image/video models and specs; Minimax H3 is preferred, and the Agent may target an available model returned by `list_models` only after explicit user confirmation (never silently switch models).
 
 ## Required References
 
 These two templates are mandatory runtime inputs, not optional background notes:
 
 - Use `references/h3-confirmation-image-template.md` when building the confirmation-image prompt in STEP 3 and generating the first confirmation image in STEP 4. Fill the template fields in order and do not skip framework, palette, UI, character, typography, layout, or negative-constraint fields.
-- Before STEP 6, read the current global video model. If it is Minimax H3, use `references/h3-video-prompt-template.md` for the final H3 prompt. If it is not H3, ask the user to continue with the current model or switch to H3 in video settings; after any switch, read the configuration again. Fill the prompt from the approved confirmation image, player/game data, final UI copy, event timing, motion directions, and negative constraints.
+- Before STEP 6, call `get_generation_config` to read the current global video model and call `list_models` (`mode: "video"`) when checking whether Minimax H3 is available. If Minimax H3 is confirmed as the target model, use `references/h3-video-prompt-template.md` for the final H3 prompt. If the current global model is not H3, ask the user whether to continue with the current model, explicitly select an available H3 model from `list_models` for this `generate_video` call, or switch the global default in video settings (re-reading configuration after any settings change). Fill the prompt from the approved confirmation image, player/game data, final UI copy, event timing, motion directions, and negative constraints.
 
 If either template is unavailable, stop and report that the Skill package is incomplete instead of improvising a different prompt structure.
 
@@ -46,8 +46,8 @@ Generate only one confirmation image from the filled `references/h3-confirmation
 ## STEP 5: Wait for approval
 Do not generate video until the user approves the image. If the user changes style, names, game title, identity, or image direction, return to the image prompt step.
 
-## STEP 6: Refill the video prompt and generate with the current global model
-After approval, read the current global video model. If it is Minimax H3, load `references/h3-video-prompt-template.md` and refill the final H3 prompt with confirmed style, character refs, player names, game title, UI text, event timing, motion directions, and negative constraints. If it is not H3, ask the user to continue with the current model or switch in video settings; never claim the Agent switched models. Generate only after the current global model is confirmed.
+## STEP 6: Refill the video prompt and generate with the confirmed video model
+After approval, read the current global video model with `get_generation_config` (and inspect available options via `list_models` when choosing or switching models). If Minimax H3 is confirmed, load `references/h3-video-prompt-template.md` and refill the final H3 prompt with confirmed style, character refs, player names, game title, UI text, event timing, motion directions, and negative constraints. If the current global model is not H3, ask the user whether to continue with the current model, pass an available H3 model returned by `list_models` to `generate_video`, or switch in video settings; never switch models without explicit user confirmation. Run `preflight_media` if specs need verification, and generate only after the target model is confirmed.
 
 ## STEP 7: Repair common failures
 If text is unreadable, reduce on-screen text. If identities swap, strengthen names, positions, and colors. If faces drift, reuse uploaded refs and explicitly preserve identity anchors, hairstyle, and outfit anchors while keeping the face rendered in the selected visual style. If the selected style is weak, rewrite Overall Style, Color Palette, Character Style, Background, Game UI, Buttons, Icons, and Typography instead of changing layout framework.

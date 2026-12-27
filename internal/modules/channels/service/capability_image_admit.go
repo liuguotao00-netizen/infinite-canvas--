@@ -1,7 +1,7 @@
 package service
 
 import (
-	settingssvc "mfncanvas/internal/modules/settings/service"
+	"mfncanvas/internal/platform/kernel"
 
 	"encoding/json"
 	"strings"
@@ -9,15 +9,15 @@ import (
 
 func GenerationInputFromTaskMap(task map[string]any) (Input, error) {
 	if task == nil {
-		return Input{}, settingssvc.BadRequest("任务输入不能为空")
+		return Input{}, kernel.BadRequest("任务输入不能为空")
 	}
 	encoded, err := json.Marshal(task)
 	if err != nil {
-		return Input{}, settingssvc.BadRequest("任务输入格式无效")
+		return Input{}, kernel.BadRequest("任务输入格式无效")
 	}
 	var input Input
 	if err := json.Unmarshal(encoded, &input); err != nil {
-		return Input{}, settingssvc.BadRequest("任务输入格式无效")
+		return Input{}, kernel.BadRequest("任务输入格式无效")
 	}
 	HoistConfigImageParameters(&input, task)
 	if mode, _ := task["mode"].(string); strings.TrimSpace(mode) != "" {
@@ -38,10 +38,10 @@ func AdmitImageTaskInput(task map[string]any, protocolID string, profile *ModelC
 	AttachCapabilityToInput(&gen, profile)
 	gen.Config.InterfaceType = strings.TrimSpace(protocolID)
 	if err := ImageSizePresetReadyError(profile.Image, gen.Config.InterfaceType); err != nil {
-		return settingssvc.BadRequest(err.Error())
+		return kernel.BadRequest(err.Error())
 	}
 	if err := ValidateImageTaskWithResolvedSize(task, &gen, profile.Image); err != nil {
-		return settingssvc.BadRequest(err.Error())
+		return kernel.BadRequest(err.Error())
 	}
 	return nil
 }
@@ -67,7 +67,7 @@ func AdmitVideoTaskInput(task map[string]any, protocolID string, profile *ModelC
 		config["vquality"] = gen.Config.VQuality
 	}
 	if err := ValidateVideoTask(profile.Video, &gen); err != nil {
-		return settingssvc.BadRequest(err.Error())
+		return kernel.BadRequest(err.Error())
 	}
 	writeAdmittedVideoConfig(task, gen)
 	return nil

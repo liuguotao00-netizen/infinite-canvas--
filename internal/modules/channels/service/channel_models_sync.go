@@ -126,21 +126,18 @@ func AttachChannelModelInventoryStats(store *gorm.DB, channels []channelsdto.Mod
 	return nil
 }
 
+// RefreshChannelModelsCache 仅刷新 model_channels.models 反规范化缓存列，
+// 不修改 updated_at 乐观锁版本，也不整行覆写渠道配置或重新加解密密钥。
 func RefreshChannelModelsCache(store *gorm.DB, channelID string) error {
 	channelID = strings.TrimSpace(channelID)
 	if channelID == "" {
 		return nil
 	}
-	channel, found, err := channelsrepository.NewStore(store).GetModelChannel(channelID)
-	if err != nil || !found {
-		return err
-	}
-	hydrated, err := HydrateChannelsFromChannelModels(store, []channelsdto.ModelChannel{channel})
+	hydrated, err := HydrateChannelsFromChannelModels(store, []channelsdto.ModelChannel{{ID: channelID}})
 	if err != nil || len(hydrated) == 0 {
 		return err
 	}
-	channel.Models = hydrated[0].Models
-	return channelsrepository.NewStore(store).UpsertModelChannel(channel)
+	return channelsrepository.NewStore(store).UpdateModelChannelModelsCache(channelID, hydrated[0].Models)
 }
 
 func BuildChannelModelProtocolBinding(store *gorm.DB, channel channelsdto.ModelChannel, modelKey string) (protocol, release string) {

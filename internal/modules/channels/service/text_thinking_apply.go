@@ -40,9 +40,23 @@ func resolveThinkingLevel(config *TextThinkingConfig, requested string) (string,
 		return "", nil
 	}
 	switch requested {
-	case "", "auto":
-		return config.Default, nil
-	case "deep":
+	case "", ThinkingIntentAuto:
+		if strings.TrimSpace(config.Default) != "" {
+			return config.Default, nil
+		}
+		// ThinkingModeAlways 且未配置显式 Default 时，auto 意图回落到合理开启档位（优先 medium，否则首个开启档）。
+		if config.Mode == ThinkingModeAlways {
+			if thinkingLevelsContain(config.Levels, ThinkingLevelMedium) {
+				return ThinkingLevelMedium, nil
+			}
+			for _, level := range config.Levels {
+				if level != ThinkingLevelOff {
+					return level, nil
+				}
+			}
+		}
+		return "", nil
+	case ThinkingIntentDeep:
 		deepest := ""
 		for _, level := range config.Levels {
 			if level != ThinkingLevelOff && level != ThinkingLevelMax {

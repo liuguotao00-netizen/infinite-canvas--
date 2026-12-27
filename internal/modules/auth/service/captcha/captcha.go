@@ -15,9 +15,7 @@ import (
 
 const ttl = 5 * time.Minute
 
-type memoryAnswerStore struct {
-	scene verifications.VerificationScene
-}
+type memoryAnswerStore struct{}
 
 func (memoryAnswerStore) Set(id string, value string) error {
 	return nil

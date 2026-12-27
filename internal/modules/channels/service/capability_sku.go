@@ -2,14 +2,26 @@ package service
 
 import (
 	"fmt"
-	settingssvc "mfncanvas/internal/modules/settings/service"
+	"mfncanvas/internal/platform/kernel"
 
 	channelsdto "mfncanvas/internal/modules/channels/dto"
 
+	"mfncanvas/internal/shared/billingrules"
+	pricevalue "mfncanvas/internal/shared/pricing"
 	"mfncanvas/internal/shared/protocol"
 	"strconv"
 	"strings"
 )
+
+// CostPricingReady 报告成本价档是否满足该模式必需成本配置。
+func CostPricingReady(capability, billingMode string, cost pricevalue.CreditCostPricing) bool {
+	return billingrules.CostPricingReady(capability, billingMode, cost)
+}
+
+// ValidateCostPricing 校验成本价档必需字段，缺必需成本不得按 0 默许。
+func ValidateCostPricing(capability, billingMode string, cost pricevalue.CreditCostPricing, referenceVideoBilled bool) error {
+	return billingrules.ValidateCostPricing(capability, billingMode, cost, referenceVideoBilled)
+}
 
 func ChannelModelHasActivePriceTier(channelModel channelsdto.ChannelModel) bool {
 	for _, tier := range channelModel.PriceTiers {
@@ -18,6 +30,29 @@ func ChannelModelHasActivePriceTier(channelModel channelsdto.ChannelModel) bool 
 		}
 	}
 	return false
+}
+
+// ChannelModelHasConfiguredCostTier 报告渠道模型是否至少有一个启用的且必需成本完整的成本价档。
+func ChannelModelHasConfiguredCostTier(channelModel channelsdto.ChannelModel) bool {
+	for _, tier := range channelModel.PriceTiers {
+		if tier.Enabled && CostPricingReady(channelModel.Capability, tier.BillingMode, tier.CostPricing) {
+			return true
+		}
+	}
+	return false
+}
+
+// ChannelModelSupportsPricePolicy 按双定价策略校验线路必需价格/成本：
+// channel 需要有效销售价档与必需成本价档；unified 只需要必需成本价档（允许没有渠道销售价）。
+func ChannelModelSupportsPricePolicy(channelModel channelsdto.ChannelModel, pricePolicy string) bool {
+	switch strings.ToLower(strings.TrimSpace(pricePolicy)) {
+	case "channel":
+		return ChannelModelHasActivePriceTier(channelModel) && ChannelModelHasConfiguredCostTier(channelModel)
+	case "unified":
+		return ChannelModelHasConfiguredCostTier(channelModel)
+	default:
+		return false
+	}
 }
 
 // channelModelPriceTierForIntent 精确规格优先、通配规格兜底。
@@ -91,6 +126,46 @@ func ChannelModelHasCompatiblePriceTier(channelModel channelsdto.ChannelModel, i
 		}
 	}
 	return false
+}
+
+// ChannelModelCostTierForIntent 按意图选择实际线路的成本价档；统一价模式不依赖该档的销售售价是否配置。
+func ChannelModelCostTierForIntent(channelModel channelsdto.ChannelModel, intent ModelRequestIntent, specs ...CapabilitySpec) *channelsdto.ChannelModelPriceTier {
+	selector := skuSelectorForIntent(intent)
+	parameters := imagePriceParametersForChannel(channelModel, specs...)
+	if len(parameters) == 0 {
+		parameters = nil
+	}
+	if parameters != nil {
+		selector = imagePriceSelectorForParameters(parameters, intent)
+	}
+	bestScore := -1
+	var best *channelsdto.ChannelModelPriceTier
+	for index := range channelModel.PriceTiers {
+		tier := &channelModel.PriceTiers[index]
+		if !tier.Enabled || !CostPricingReady(channelModel.Capability, tier.BillingMode, tier.CostPricing) {
+			continue
+		}
+		tierSelector := skuSelectorForTier(tier)
+		if parameters != nil {
+			tierSelector = channelsdto.ChannelModelPriceTierSelector(*tier)
+			if ValidateImageParameterPriceSelector(parameters, tierSelector) != nil {
+				continue
+			}
+		}
+		matched, score := matchSKUSelector(tierSelector, selector)
+		if !matched {
+			continue
+		}
+		if score > bestScore {
+			best, bestScore = tier, score
+		}
+	}
+	return best
+}
+
+// ChannelModelHasCompatibleCostTier 报告渠道模型是否存在与请求规格兼容的已配置成本价档。
+func ChannelModelHasCompatibleCostTier(channelModel channelsdto.ChannelModel, intent ModelRequestIntent, specs ...CapabilitySpec) bool {
+	return ChannelModelCostTierForIntent(channelModel, intent, specs...) != nil
 }
 
 func skuSelectorForIntent(intent ModelRequestIntent) map[string]string {
@@ -198,11 +273,6 @@ func matchSKUSelector(tier map[string]string, requested map[string]string) (bool
 			continue
 		}
 		if requested[key] != expected {
-			// 1.5K 请求在只配置了 1K / 2K 价格档时按相邻档命中，保证旧定价继续可用。
-			if (key == "quality" || key == "resolution" || key == "imageResolution") && strings.ToLower(strings.TrimSpace(requested[key])) == "1.5k" && (expected == "2k" || expected == "1k") {
-				score++
-				continue
-			}
 			return false, 0
 		}
 		score++
@@ -276,19 +346,19 @@ func ValidateImageParameterPriceSelector(parameters []protocol.ImageParameter, s
 	for name, value := range selector {
 		if name == "operation" {
 			if value != "text_to_image" && value != "image_to_image" && value != "" && value != "*" {
-				return settingssvc.BadRequest("图片价格生成方式无效")
+				return kernel.BadRequest("图片价格生成方式无效")
 			}
 			continue
 		}
 		p, ok := allowed[name]
 		if !ok {
-			return settingssvc.BadRequest("当前图片模型未声明此计价参数：" + name)
+			return kernel.BadRequest("当前图片模型未声明此计价参数：" + name)
 		}
 		if value == "" || value == "*" {
 			continue
 		}
 		if !p.Accepts(imageParameterValue(p, value)) {
-			return settingssvc.BadRequest("价格档参数不在支持范围内：" + p.Label)
+			return kernel.BadRequest("价格档参数不在支持范围内：" + p.Label)
 		}
 		selector[name] = fmt.Sprint(p.CanonicalValue(imageParameterValue(p, value)))
 	}

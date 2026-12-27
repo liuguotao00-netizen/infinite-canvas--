@@ -7,7 +7,6 @@ import (
 	"time"
 
 	authsvc "mfncanvas/internal/modules/auth/service"
-	settingssvc "mfncanvas/internal/modules/settings/service"
 	platformredis "mfncanvas/internal/platform/redis"
 	verifications "mfncanvas/internal/shared/verifications"
 )
@@ -48,9 +47,9 @@ func boundedApplicationContext(ctx context.Context) (context.Context, context.Ca
 func smsWrongCodeMessage(attempts int) error {
 	remaining := 5 - attempts
 	if remaining <= 0 {
-		return settingssvc.SafeMessageError{Message: "验证码错误次数过多，请重新获取"}
+		return kernel.NewBusinessError(kernel.ReasonRateLimited, "验证码错误次数过多，请重新获取")
 	}
-	return settingssvc.SafeMessageError{Message: fmt.Sprintf("验证码不正确，还可尝试 %d 次", remaining)}
+	return kernel.BadRequest(fmt.Sprintf("验证码不正确，还可尝试 %d 次", remaining))
 }
 
 // verifySmsCodeOneShot 一次性校验（短信登录等）：正确后立即删除。

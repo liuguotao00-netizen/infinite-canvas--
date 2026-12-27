@@ -51,5 +51,8 @@ func NormalizeSmsAuthSetting(auth settingsdto.SmsAuthSetting) settingsdto.SmsAut
 	}
 	auth.Aliyun.Region = strings.TrimSpace(auth.Aliyun.Region)
 	auth.Tencent.Region = strings.TrimSpace(auth.Tencent.Region)
+	// HasAccessKeySecret 仅由脱敏返回路径按真实 AccessKeySecret 实时计算，归一化与落库阶段统一清零，禁止信任客户端传入值。
+	auth.Aliyun.HasAccessKeySecret = false
+	auth.Tencent.HasAccessKeySecret = false
 	return auth
 }

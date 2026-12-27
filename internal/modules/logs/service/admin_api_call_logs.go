@@ -1,9 +1,8 @@
 package service
 
 import (
-	settingssvc "mfncanvas/internal/modules/settings/service"
-
 	logsdto "mfncanvas/internal/modules/logs/dto"
+	"mfncanvas/internal/platform/kernel"
 
 	"bytes"
 	"encoding/csv"
@@ -27,7 +26,7 @@ func NormalizeAPICallRecordType(value string) (string, error) {
 		recordType = "request"
 	}
 	if recordType != "request" && recordType != "download" && recordType != "all" {
-		return "", settingssvc.BadRequest("请求明细类型无效")
+		return "", kernel.BadRequest("请求明细类型无效")
 	}
 	return recordType, nil
 }

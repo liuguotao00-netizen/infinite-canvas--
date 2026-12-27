@@ -1,9 +1,5 @@
 package dto
 
-import (
-	"encoding/json"
-)
-
 type SettingKey string
 
 const (
@@ -12,8 +8,10 @@ const (
 	SettingKeyCreditPolicy                         SettingKey = "credit_policy"
 	SettingKeyBillingAutoRefund                    SettingKey = "billing_auto_refund"
 	SettingKeyFeatureAvailability                  SettingKey = "feature_availability"
+	SettingKeyAgentToolPolicy                      SettingKey = "agent_tool_policy"
 	SettingKeyAgentSkillsInitialized               SettingKey = "agent-skills-initialized"
 	SettingKeyCreativeWorkflowsOfficialInitialized SettingKey = "creative-workflows-official-initialized"
+	SettingKeyModelGroupOrder                      SettingKey = "model_group_order_v1"
 )
 
 type WorkflowEntry struct {
@@ -100,14 +98,12 @@ type PublicLegalSetting struct {
 	PrivacyURL string `json:"privacyUrl"`
 }
 
-// PrivateSetting 私有配置。
-// Channels 仅 API/内存装配字段；落库时由 repository 剥离，真相源是 model_channels 表。
-type PrivateSetting[C any] struct {
-	Channels []C                   `json:"channels,omitempty"`
-	APILog   APILogSetting         `json:"apiLog"`
-	Auth     PrivateAuthSetting    `json:"auth"`
-	Runtime  RuntimePolicySetting  `json:"runtime"`
-	Payment  PrivatePaymentSetting `json:"payment"`
+// PrivateSetting 私有配置。渠道模型真相源在 model_channels 表，不存储在 settings JSON。
+type PrivateSetting struct {
+	APILog  APILogSetting         `json:"apiLog"`
+	Auth    PrivateAuthSetting    `json:"auth"`
+	Runtime RuntimePolicySetting  `json:"runtime"`
+	Payment PrivatePaymentSetting `json:"payment"`
 }
 
 // PrivatePaymentSetting 销售开关与充值结算汇率；渠道密钥走 PaymentProviderConfig。
@@ -132,16 +128,26 @@ type PrivateAuthSetting struct {
 	Sms SmsAuthSetting `json:"sms"`
 }
 
-// Setting 系统配置。
-type Setting struct {
-	Key       SettingKey      `json:"key" gorm:"primaryKey"`
-	Value     json.RawMessage `json:"value" gorm:"serializer:json"`
-	CreatedAt string          `json:"createdAt" gorm:"size:64"`
-	UpdatedAt string          `json:"updatedAt" gorm:"size:64"`
+// Settings 系统公开和私有配置。
+type Settings struct {
+	Public  PublicSetting  `json:"public"`
+	Private PrivateSetting `json:"private"`
 }
 
-// Settings 系统公开和私有配置。
-type Settings[C any] struct {
-	Public  PublicSetting     `json:"public"`
-	Private PrivateSetting[C] `json:"private"`
+// AdminBasicAuthSetting 管理端基础设置中的认证子项（不含只读 sms.enabled，短信开关归口 /api/admin/settings/sms）。
+type AdminBasicAuthSetting struct {
+	AllowRegister *bool              `json:"allowRegister"`
+	Legal         PublicLegalSetting `json:"legal"`
+}
+
+// AdminBasicSettingsPayload 管理端基础设置（GET/POST /api/admin/settings/basic）最小子域 DTO。
+type AdminBasicSettingsPayload struct {
+	Auth   AdminBasicAuthSetting `json:"auth"`
+	APILog APILogSetting         `json:"apiLog"`
+}
+
+// AdminSmsSettingsPayload 管理端短信登录设置（GET/POST /api/admin/settings/sms）最小子域 DTO。
+type AdminSmsSettingsPayload struct {
+	Enabled bool           `json:"enabled"`
+	Sms     SmsAuthSetting `json:"sms"`
 }

@@ -3,18 +3,25 @@ package admin
 import (
 	context "context"
 	json "encoding/json"
+	admindto "mfncanvas/internal/modules/admin/dto"
 	adminsvc "mfncanvas/internal/modules/admin/service"
 	authdto "mfncanvas/internal/modules/auth/dto"
+	billingdto "mfncanvas/internal/modules/billing/dto"
 	billingsvc "mfncanvas/internal/modules/billing/service"
 	channels "mfncanvas/internal/modules/channels"
+	channelsapp "mfncanvas/internal/modules/channels/application"
+	channelsdto "mfncanvas/internal/modules/channels/dto"
 	channelssvc "mfncanvas/internal/modules/channels/service"
 	generationdto "mfncanvas/internal/modules/generation/dto"
 	generationsvc "mfncanvas/internal/modules/generation/service"
+	logsapp "mfncanvas/internal/modules/logs/application"
+	logsdto "mfncanvas/internal/modules/logs/dto"
 	logssvc "mfncanvas/internal/modules/logs/service"
 	storagedto "mfncanvas/internal/modules/storage/dto"
 	userssvc "mfncanvas/internal/modules/users/service"
 	audit "mfncanvas/internal/platform/audit"
 	kernel "mfncanvas/internal/platform/kernel"
+	userprincipal "mfncanvas/internal/shared/userprincipal"
 	http "net/http"
 )
 
@@ -32,75 +39,85 @@ type Endpoints struct {
 }
 
 type AdminUseCases struct {
-	ListPromptCategories func() []PromptCategory
-	CreatePromptCategory func(item PromptCategory) (PromptCategory, error)
-	DeletePromptCategory func(category string) error
-	ListPrompts          func(q kernel.Query) (PromptList, error)
-	SavePrompt           func(item Prompt) (Prompt, error)
-	DeletePrompt         func(id string) error
-	DeletePrompts        func(ids []string) error
+	ListPromptCategories func() []admindto.PromptCategory
+	CreatePromptCategory func(actorID string, item admindto.PromptCategory) (admindto.PromptCategory, error)
+	DeletePromptCategory func(actorID, category string) error
+	ListPrompts          func(ctx context.Context, q kernel.Query) (admindto.PromptList, error)
+	SavePrompt           func(actorID string, item admindto.Prompt) (admindto.Prompt, error)
+	DeletePrompt         func(actorID, id string) error
+	DeletePrompts        func(actorID string, ids []string) error
+	ListAdminAuditEvents func(ctx context.Context, query audit.ListQuery) (audit.AdminAuditEventList, error)
 }
 
 type AdminCapabilityTemplatesUseCases struct {
-	AdminDefaultCapabilityConfig  func(actor AuthUser, protocol string, capability string, modelKey string) (json.RawMessage, error)
-	AdminListCapabilityTemplates  func(actor AuthUser, capability string) ([]ModelCapabilityTemplate, error)
-	AdminCreateCapabilityTemplate func(actor AuthUser, input channelssvc.AdminCapabilityTemplateInput) (ModelCapabilityTemplate, error)
-	AdminRenameCapabilityTemplate func(actor AuthUser, id string, name string) (ModelCapabilityTemplate, error)
-	AdminDeleteCapabilityTemplate func(actor AuthUser, id string) error
+	AdminDefaultCapabilityConfig  func(actor userprincipal.Actor, protocol string, capability string, modelKey string) (json.RawMessage, error)
+	AdminListCapabilityTemplates  func(actor userprincipal.Actor, capability string) ([]channelsdto.ModelCapabilityTemplate, error)
+	AdminCreateCapabilityTemplate func(actor userprincipal.Actor, input channelssvc.AdminCapabilityTemplateInput) (channelsdto.ModelCapabilityTemplate, error)
+	AdminRenameCapabilityTemplate func(actor userprincipal.Actor, id string, name string) (channelsdto.ModelCapabilityTemplate, error)
+	AdminDeleteCapabilityTemplate func(actor userprincipal.Actor, id string) error
 }
 
 type AdminChannelModelsUseCases struct {
-	GetAdminChannelModelHealth             func(actor AuthUser, channelID string) (*channels.AdminChannelModelHealthReport, error)
-	AdminChannelProtocolSuggestion         func(actor AuthUser, channelID string, providerModelKey string, capability string) (*channelssvc.ChannelProtocolSuggestion, error)
-	AdminListChannelModelBindableProtocols func(actor AuthUser, capability string) ([]channelssvc.ChannelModelBindableProtocol, error)
-	AdminAllChannelModels                  func(actor AuthUser, query channelssvc.AdminChannelModelsListQuery) ([]channelssvc.AdminChannelModelListItem, error)
-	AdminGetChannelModel                   func(actor AuthUser, id string) (channelssvc.AdminChannelModelDetail, error)
-	AdminCreateChannelModel                func(actor AuthUser, channelID string, input channelssvc.AdminChannelModelSaveInput) (channelssvc.AdminChannelModelDetail, error)
-	AdminPatchChannelModel                 func(actor AuthUser, channelID string, modelID string, input channelssvc.AdminChannelModelSaveInput) (channelssvc.AdminChannelModelDetail, error)
-	DeleteAdminChannelModels               func(actor AuthUser, channelID string, ids []string) (int64, error)
-	TestAdminChannelModel                  func(ctx context.Context, actor AuthUser, channelID string, input channelssvc.AdminChannelModelSaveInput) (*AdminChannelModelTestResult, error)
-	AdminSetChannelModelEnabled            func(actor AuthUser, id string, enabled bool) (channelssvc.AdminChannelModelDetail, error)
-	AdminChannelCatalogStatus              func(actor AuthUser, channelID string) (*channelssvc.ChannelCatalogStatus, error)
-	ReadAdminChannelCatalog                func(actor AuthUser, channelID string) (*channelssvc.ChannelCatalogDiff, error)
-	ImportAdminChannelModels               func(actor AuthUser, channelID string, selected []string) (*channelssvc.AdminChannelModelImportResult, error)
-	AdminSetChannelRetiredModels           func(actor AuthUser, channelID string, models []string) ([]string, error)
-	BatchUpdateAdminAllChannelModels       func(actor AuthUser, updates []channelssvc.BatchChannelModelUpdate) (int, error)
+	AdminListChannels                      func(actor userprincipal.Actor) ([]channelssvc.AdminChannelView, error)
+	AdminCreateChannel                     func(actor userprincipal.Actor, input channelssvc.AdminChannelCreateInput) (channelssvc.AdminChannelView, error)
+	AdminUpdateChannel                     func(actor userprincipal.Actor, id string, input channelssvc.AdminChannelUpdateInput) (channelssvc.AdminChannelView, error)
+	AdminDeleteChannel                     func(actor userprincipal.Actor, id string) error
+	AdminDuplicateChannel                  func(actor userprincipal.Actor, id string) (channelssvc.AdminChannelView, error)
+	AdminExportChannels                    func(actor userprincipal.Actor, ids []string) (*channelssvc.AdminChannelExportPayload, error)
+	AdminImportChannels                    func(actor userprincipal.Actor, payload channelssvc.AdminChannelExportPayload) (*channelssvc.AdminChannelImportResult, error)
+	AdminModelGroupOrder                   func(actor userprincipal.Actor) (channelssvc.ModelGroupOrderConfig, error)
+	SaveAdminModelGroupOrder               func(actor userprincipal.Actor, order []string) (channelssvc.ModelGroupOrderConfig, error)
+	SaveAdminDisplayGroupOrder             func(actor userprincipal.Actor, order []string) (channelssvc.ModelGroupOrderConfig, error)
+	GetAdminChannelModelHealth             func(actor userprincipal.Actor, channelID string) (*channels.AdminChannelModelHealthReport, error)
+	AdminChannelProtocolSuggestion         func(actor userprincipal.Actor, channelID string, providerModelKey string, capability string) (*channelssvc.ChannelProtocolSuggestion, error)
+	AdminListChannelModelBindableProtocols func(actor userprincipal.Actor, capability string) ([]channelssvc.ChannelModelBindableProtocol, error)
+	AdminAllChannelModels                  func(actor userprincipal.Actor, query channelssvc.AdminChannelModelsListQuery) ([]channelssvc.AdminChannelModelListItem, error)
+	AdminGetChannelModel                   func(actor userprincipal.Actor, id string) (channelssvc.AdminChannelModelDetail, error)
+	AdminCreateChannelModel                func(actor userprincipal.Actor, channelID string, input channelssvc.AdminChannelModelSaveInput) (channelssvc.AdminChannelModelDetail, error)
+	AdminPatchChannelModel                 func(actor userprincipal.Actor, channelID string, modelID string, input channelssvc.AdminChannelModelSaveInput) (channelssvc.AdminChannelModelDetail, error)
+	DeleteAdminChannelModels               func(actor userprincipal.Actor, channelID string, ids []string) (int64, error)
+	TestAdminChannelModel                  func(ctx context.Context, actor userprincipal.Actor, channelID string, input channelssvc.AdminChannelModelSaveInput) (*channelsapp.AdminChannelModelTestResult, error)
+	AdminSetChannelModelEnabled            func(actor userprincipal.Actor, id string, enabled bool) (channelssvc.AdminChannelModelDetail, error)
+	AdminChannelCatalogStatus              func(actor userprincipal.Actor, channelID string) (*channelssvc.ChannelCatalogStatus, error)
+	ReadAdminChannelCatalog                func(actor userprincipal.Actor, channelID string) (*channelssvc.ChannelCatalogDiff, error)
+	ImportAdminChannelModels               func(actor userprincipal.Actor, channelID string, selected []string) (*channelssvc.AdminChannelModelImportResult, error)
+	BatchUpdateAdminAllChannelModels       func(actor userprincipal.Actor, updates []channelssvc.BatchChannelModelUpdate) (int, error)
 }
 
 type AdminFinanceUseCases struct {
-	GetCreditPolicy  func() (CreditPolicy, error)
-	SaveCreditPolicy func(policy CreditPolicy) (CreditPolicy, error)
+	GetCreditPolicy  func() (billingdto.CreditPolicy, error)
+	SaveCreditPolicy func(actorID string, policy billingdto.CreditPolicy) (billingdto.CreditPolicy, error)
 }
 
 type AdminUsersDetailUseCases struct {
-	AdminListUsers        func(actor AuthUser, query kernel.Query, role string, group string) (AdminUserListResponse, error)
-	AdminSaveUser         func(ctx context.Context, actor AuthUser, request AdminUserSaveRequest) (AdminUserView, error)
-	AdminUserDetail       func(actor AuthUser, userID string) (AdminUserDetailView, error)
-	AdminBulkDisableUsers func(actor AuthUser, ids []string) (adminsvc.AdminBulkDisableResult, error)
-	AdminUserLedger       func(actor AuthUser, userID string, query kernel.Query) (AdminUserLedgerList, error)
-	AdminUserTasks        func(actor AuthUser, userID string) (adminsvc.AdminUserTasksView, error)
-	AdminUserAuditEvents  func(actor AuthUser, userID string, query kernel.Query) (audit.AdminAuditEventList, error)
+	AdminListUsers        func(actor userprincipal.Actor, query kernel.Query, role string, group string) (AdminUserListResponse, error)
+	AdminSaveUser         func(ctx context.Context, actor userprincipal.Actor, request AdminUserSaveRequest) (AdminUserView, error)
+	AdminUserDetail       func(ctx context.Context, actor userprincipal.Actor, userID string) (AdminUserDetailView, error)
+	AdminBulkDisableUsers func(ctx context.Context, actor userprincipal.Actor, ids []string) (adminsvc.AdminBulkDisableResult, error)
+	AdminUserLedger       func(actor userprincipal.Actor, userID string, query kernel.Query) (adminsvc.AdminUserLedgerList, error)
+	AdminUserTasks        func(actor userprincipal.Actor, userID string) (adminsvc.AdminUserTasksView, error)
+	AdminUserAuditEvents  func(actor userprincipal.Actor, userID string, query kernel.Query) (audit.AdminAuditEventList, error)
 }
 
 type AdminUsersExtraUseCases struct {
-	AdminAdjustUserPoolCredits func(actor AuthUser, userID string, pool CreditPool, amountMicro int64, note string) (billingsvc.AdminCreditAdjustResult, error)
-	AdminSetUserGroup          func(actor AuthUser, userID string, groupCode string) (userssvc.AdminSetUserGroupResult, error)
+	AdminAdjustUserPoolCredits func(actor userprincipal.Actor, userID string, pool billingdto.CreditPool, amountMicro int64, note string, idempotencyKey ...string) (billingsvc.AdminCreditAdjustResult, error)
+	AdminSetUserGroup          func(actor userprincipal.Actor, userID string, groupCode string) (userssvc.AdminSetUserGroupResult, error)
 }
 
 type LogsUseCases struct {
-	AdminAPICallLogs                        func(actor AuthUser, query APICallLogQuery) (*logssvc.APICallLogPage, error)
-	AdminAPICallLog                         func(actor AuthUser, id string) (*ApiCallLog, error)
-	AdminAPICallLogMediaResource            func(actor AuthUser, logID string) (*storagedto.Resource, error)
-	PrepareAdminAPICallLogReferenceDelivery func(actor AuthUser, logID string, referenceID string) (*storagedto.Resource, error)
-	AdminAPICallLogsCSV                     func(actor AuthUser, query APICallLogQuery) ([]byte, error)
-	AdminDeleteAPICallLogs                  func(actor AuthUser, days int) (int, error)
-	AdminQueryFailedVideoTask               func(ctx context.Context, actor AuthUser, logID string, requestedProviderID string, charge bool) (*generationsvc.ProviderTaskQueryResult, error)
-	AdminRecoverVideoByURL                  func(ctx context.Context, actor AuthUser, logID string, rawURL string, providerRequestID string, charge bool) (*generationsvc.ProviderTaskQueryResult, error)
-	AdminRecoverTaskMedia                   func(actor AuthUser, logID string, refundedBilling string) (*generationdto.Task, error)
+	AdminAPICallLogs                        func(ctx context.Context, actor userprincipal.Actor, query logsapp.APICallLogQuery) (*logssvc.APICallLogPage, error)
+	AdminAPICallLog                         func(actor userprincipal.Actor, id string) (*logsdto.APICallLogView, error)
+	AdminAPICallLogMediaResource            func(actor userprincipal.Actor, logID string) (*storagedto.Resource, error)
+	PrepareAdminAPICallLogReferenceDelivery func(actor userprincipal.Actor, logID string, referenceID string) (*storagedto.Resource, error)
+	AdminAPICallLogsCSV                     func(ctx context.Context, actor userprincipal.Actor, query logsapp.APICallLogQuery) ([]byte, error)
+	AdminDeleteAPICallLogs                  func(ctx context.Context, actor userprincipal.Actor, days int) (int, error)
+	AdminQueryFailedVideoTask               func(ctx context.Context, actor userprincipal.Actor, logID string, requestedProviderID string, charge bool) (*generationsvc.ProviderTaskQueryResult, error)
+	AdminRecoverVideoByURL                  func(ctx context.Context, actor userprincipal.Actor, logID string, rawURL string, providerRequestID string, charge bool) (*generationsvc.ProviderTaskQueryResult, error)
+	AdminRecoverTaskMedia                   func(actor userprincipal.Actor, logID string, refundedBilling string) (*generationdto.Task, error)
 	TaskSummaryForOutput                    func(task *generationdto.Task) generationsvc.TaskSummary
-	AdminBatchQueryFailedVideoTasks         func(ctx context.Context, actor AuthUser, logIDs []string) (*generationsvc.ProviderTaskRecoveryBatchResult, error)
-	ListAdminSmsLogs                        func(q kernel.Query) ([]authdto.SmsSendRecord, int64, error)
+	AdminBatchQueryFailedVideoTasks         func(ctx context.Context, actor userprincipal.Actor, logIDs []string) (*generationsvc.ProviderTaskRecoveryBatchResult, error)
+	ListAdminSmsLogs                        func(ctx context.Context, q kernel.Query) ([]authdto.SmsSendRecord, int64, error)
 	AdminSmsStats                           func(day string) (authdto.SmsSendStats, error)
-	ListAdminLoginLogs                      func(q kernel.Query) ([]authdto.LoginLog, int64, error)
-	ListAdminRiskEvents                     func(q kernel.Query) ([]authdto.RiskEvent, int64, error)
+	ListAdminLoginLogs                      func(ctx context.Context, q kernel.Query) ([]authdto.LoginLog, int64, error)
+	ListAdminRiskEvents                     func(ctx context.Context, q kernel.Query) ([]authdto.RiskEvent, int64, error)
 }

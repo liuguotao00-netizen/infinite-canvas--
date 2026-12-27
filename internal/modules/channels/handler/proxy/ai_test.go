@@ -2,6 +2,8 @@ package proxy
 
 import (
 	"context"
+	channelsdto "mfncanvas/internal/modules/channels/dto"
+	logsdto "mfncanvas/internal/modules/logs/dto"
 	logssvc "mfncanvas/internal/modules/logs/service"
 	"mfncanvas/internal/platform/config"
 	"mfncanvas/internal/platform/outbound"
@@ -13,8 +15,8 @@ import (
 	"time"
 )
 
-func testProxyChannel(baseURL string) ModelChannel {
-	return ModelChannel{ID: "test-channel", Name: "test", BaseURL: baseURL, Timeout: 5}
+func testProxyChannel(baseURL string) channelsdto.ModelChannel {
+	return channelsdto.ModelChannel{ID: "test-channel", Name: "test", BaseURL: baseURL, Timeout: 5}
 }
 
 func TestCopyAIResponseFiltersHeadersAndRecomputesLength(t *testing.T) {
@@ -119,7 +121,66 @@ func TestCopyAIResponseBodyRejectsOversize(t *testing.T) {
 func proxyTestEndpoints(t *testing.T) Endpoints {
 	pool := outbound.NewPool()
 	t.Cleanup(pool.Close)
-	return Endpoints{AiUseCases: AiUseCases{HTTPClientForChannel: func(channel ModelChannel) *http.Client {
+	return Endpoints{AiUseCases: AiUseCases{HTTPClientForChannel: func(channel channelsdto.ModelChannel) *http.Client {
 		return pool.OutboundHTTPClient(time.Duration(channel.Timeout) * time.Second)
-	}, IsGeminiChannel: func(ModelChannel) bool { return false }, WithProviderAnalytics: func(ctx context.Context, _ logssvc.ProviderAnalyticsContext) context.Context { return ctx }, LogUpstreamCall: func(context.Context, ApiCallLog) {}}}
+	}, IsGeminiChannel: func(channelsdto.ModelChannel) bool { return false }, WithProviderAnalytics: func(ctx context.Context, _ logssvc.ProviderAnalyticsContext) context.Context { return ctx }, LogUpstreamCall: func(context.Context, logsdto.ApiCallLog) {}}}
+}
+
+func TestSaveAPIProxyLogIncludesUpstreamURLAndProtocol(t *testing.T) {
+	var logged logsdto.ApiCallLog
+	var capturedMeta logssvc.ProviderAnalyticsContext
+	endpoints := proxyTestEndpoints(t)
+	endpoints.AiUseCases.WithProviderAnalytics = func(ctx context.Context, meta logssvc.ProviderAnalyticsContext) context.Context {
+		capturedMeta = meta
+		return ctx
+	}
+	endpoints.AiUseCases.LogUpstreamCall = func(_ context.Context, call logsdto.ApiCallLog) {
+		logged = call
+	}
+	endpoints.AiUseCases.ResolveChannelModelProtocol = func(channel channelsdto.ModelChannel, modelKey string) logsdto.APICallProtocol {
+		return logsdto.APICallProtocol{
+			ProtocolPluginID:      "openai-audio",
+			ProtocolPluginName:    "OpenAI Audio",
+			ProtocolPluginVersion: "1.0.0",
+			ProtocolProviderID:    "openai-audio",
+		}
+	}
+
+	endpoints.saveAPIProxyLog(apiLogContext{
+		Context:     context.Background(),
+		Endpoint:    "/tts/voices",
+		Method:      http.MethodGet,
+		UpstreamURL: "https://api.example.com/v1/tts/voices?key=SECRET123&model=tts-1",
+		Model:       "tts-1",
+		Channel:     channelsdto.ModelChannel{ID: "ch-1", Name: "Primary", APIFormat: "openai"},
+		UserID:      "u-1",
+	}, http.StatusOK, `{"voices":[]}`, "")
+
+	if strings.Contains(logged.UpstreamURL, "SECRET123") || !strings.Contains(logged.UpstreamURL, "/v1/tts/voices") {
+		t.Fatalf("UpstreamURL = %q, want redacted target URL", logged.UpstreamURL)
+	}
+	if logged.ProtocolPluginID != "openai-audio" ||
+		logged.ProtocolPluginName != "OpenAI Audio" ||
+		logged.ProtocolPluginVersion != "1.0.0" ||
+		logged.ProtocolProviderID != "openai-audio" {
+		t.Fatalf("logged protocol = %+v", logged.APICallProtocol)
+	}
+	if capturedMeta.APICallProtocol != logged.APICallProtocol {
+		t.Fatalf("context analytics protocol mismatch: %+v vs %+v", capturedMeta.APICallProtocol, logged.APICallProtocol)
+	}
+
+	// 未注入 ResolveChannelModelProtocol 时按 channel.APIFormat 回落 ProtocolProviderID。
+	endpoints.AiUseCases.ResolveChannelModelProtocol = nil
+	endpoints.saveAPIProxyLog(apiLogContext{
+		Context:     context.Background(),
+		Endpoint:    "/videos/v1/content",
+		Method:      http.MethodGet,
+		UpstreamURL: "https://api.example.com/v1/videos/v1/content",
+		Model:       "veo-3",
+		Channel:     channelsdto.ModelChannel{ID: "ch-2", Name: "Gemini", APIFormat: "gemini"},
+		UserID:      "u-1",
+	}, http.StatusOK, "", "")
+	if logged.ProtocolProviderID != "google-gemini-generate-content" {
+		t.Fatalf("fallback ProtocolProviderID = %q, want google-gemini-generate-content", logged.ProtocolProviderID)
+	}
 }

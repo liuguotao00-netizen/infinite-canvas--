@@ -29,10 +29,6 @@ func GetAPICallLog(store *gorm.DB, id string) (*logsdto.ApiCallLog, error) {
 	return logsrepository.NewStore(store).GetAPICallLog(id)
 }
 
-func APICallLogResourceReferences(store *gorm.DB, userID string, resourceIDs []string) ([]logsdto.ResourceReference, error) {
-	return logsrepository.NewStore(store).APICallLogResourceReferences(userID, resourceIDs)
-}
-
 func CountAPICallLogsByUser(store *gorm.DB, userID string) (int64, error) {
 	return logsrepository.NewStore(store).CountAPICallLogsByUser(userID)
 }

@@ -2,23 +2,24 @@ package service
 
 import (
 	"encoding/json"
+	"mfncanvas/internal/testutil/testdb"
 	"testing"
 
 	channelsdto "mfncanvas/internal/modules/channels/dto"
+	channelsmodel "mfncanvas/internal/modules/channels/model"
 	channelsrepository "mfncanvas/internal/modules/channels/repository"
-	"mfncanvas/internal/platform/database"
 	mediaconfig "mfncanvas/internal/shared/mediaconfig"
 )
 
 func TestRuntimeChannelProjectsAllRuntimeFieldsIncludingBridgeID(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	repo := channelsrepository.NewStore(store)
 	transport := &mediaconfig.ReferenceMediaTransport{Image: "url", Video: "base64"}
 	encoded, _ := json.Marshal(transport)
 	channel := channelsdto.ModelChannel{
 		ID: "ch-runtime", Name: "Comfy渠道", BaseURL: "https://example.com", APIKey: "secret-key",
 		UploadAPIKey: "upload-key", Models: []string{"m1", "m2"}, BridgeID: "bridge-runtime-1",
-		RetiredModelsJSON: `["old-model"]`, Timeout: 120, Enabled: true, Remark: "备注",
+		Timeout: 120, Enabled: true, Remark: "备注",
 		MediaTransportJSON: string(encoded),
 	}
 	if err := repo.UpsertModelChannel(channel); err != nil {
@@ -31,7 +32,7 @@ func TestRuntimeChannelProjectsAllRuntimeFieldsIncludingBridgeID(t *testing.T) {
 	if runtime.ID != "ch-runtime" || runtime.BridgeID != "bridge-runtime-1" || runtime.APIKey != "secret-key" || runtime.UploadAPIKey != "upload-key" {
 		t.Fatalf("runtime projection incomplete: %+v", runtime)
 	}
-	if len(runtime.Models) != 2 || len(runtime.RetiredModels) != 1 || runtime.RetiredModels[0] != "old-model" {
+	if len(runtime.Models) != 2 {
 		t.Fatalf("models projection: %+v", runtime)
 	}
 	if runtime.MediaTransport == nil || runtime.MediaTransport.Image != "url" || runtime.MediaTransport.Video != "base64" {
@@ -52,7 +53,7 @@ func TestRuntimeChannelProjectsAllRuntimeFieldsIncludingBridgeID(t *testing.T) {
 }
 
 func TestEnabledModelKeysByCapabilityFiltersDisabled(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	repo := channelsrepository.NewStore(store)
 	for _, channel := range []channelsdto.ModelChannel{
 		{ID: "c1", Name: "启用渠道", BaseURL: "https://a.example", Enabled: true},
@@ -62,7 +63,7 @@ func TestEnabledModelKeysByCapabilityFiltersDisabled(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	rows := []channelsdto.ChannelModel{
+	rows := []channelsmodel.ChannelModel{
 		{ID: "cm-text", ChannelID: "c1", ModelKey: "m-text", ProviderModelKey: "m-text", DisplayName: "文本", Capability: "text", Enabled: true, PriceCurrency: "credits", BillingMode: "fixed_request"},
 		{ID: "cm-image", ChannelID: "c1", ModelKey: "m-image", ProviderModelKey: "m-image", DisplayName: "图片", Capability: "image", Enabled: true, PriceCurrency: "credits", BillingMode: "fixed_request"},
 		{ID: "cm-text-off", ChannelID: "c1", ModelKey: "m-text-off", ProviderModelKey: "m-text-off", DisplayName: "停用文本", Capability: "text", Enabled: false, PriceCurrency: "credits", BillingMode: "fixed_request"},

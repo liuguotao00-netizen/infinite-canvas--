@@ -4,53 +4,146 @@
 package service
 
 import (
+	"fmt"
 	"math"
-	settingssvc "mfncanvas/internal/modules/settings/service"
+	"mfncanvas/internal/platform/kernel"
+	"strings"
 )
 
-// 前台模型只声明供应线路真实提供的总目录；组合是否可承接仍由匿名 capabilityProfiles 按 OR 语义判断。
+// ValidateProductSpecWithinRoutes 强校验逻辑模型对外暴露的 capabilitySpec 必须是所选路由能力的合法子集，
+// 与 LogicalCapabilityBounds 共用同一套线路归一化与边界语义（含视频价档收紧与文本 thinkingLevel 隐式 "off"），
+// 超范围时明确返回 400 并指出越界项及越界取值，防止用户选到无路由可执行的规格。
 func ValidateProductSpecWithinRoutes(product CapabilitySpec, routeSpecs []CapabilitySpec) error {
+	productCap := NormalizeCapability(product.Capability)
 	for _, routeSpec := range routeSpecs {
-		if NormalizeCapability(routeSpec.Capability) != NormalizeCapability(product.Capability) {
-			return settingssvc.BadRequest("供应线路能力类型与前台模型不一致")
+		if NormalizeCapability(routeSpec.Capability) != productCap {
+			return kernel.BadRequest("供应线路能力类型与前台模型不一致")
 		}
 	}
+	normalizedRoutes := normalizeRoutesForCapabilityBounds(productCap, routeSpecs)
+	bounds := LogicalCapabilityBounds(normalizedRoutes)
 	if len(product.Operations) == 0 {
 		unrestricted := false
-		for _, routeSpec := range routeSpecs {
+		for _, routeSpec := range normalizedRoutes {
 			if len(routeSpec.Operations) == 0 {
 				unrestricted = true
 				break
 			}
 		}
 		if !unrestricted {
-			return settingssvc.BadRequest("创作端生成方式必须从供应线路支持的选项中选择")
+			return kernel.BadRequest("创作端生成方式必须从供应线路支持的选项中选择")
 		}
 	} else {
 		for _, operation := range product.Operations {
 			supported := false
-			for _, routeSpec := range routeSpecs {
+			for _, routeSpec := range normalizedRoutes {
 				if len(routeSpec.Operations) == 0 || ContainsCapabilityString(routeSpec.Operations, operation) {
 					supported = true
 					break
 				}
 			}
 			if !supported {
-				return settingssvc.BadRequest("创作端生成方式不受任何供应线路支持：" + operation)
+				return kernel.BadRequest(fmt.Sprintf("创作端生成方式「%s」不受任何供应线路支持", operation))
 			}
 		}
 	}
 	for name, constraint := range product.Inputs {
-		if !inputConstraintCovered(constraint, name, routeSpecs) {
-			return settingssvc.BadRequest("创作端输入范围超出供应线路能力：" + name)
+		if !inputConstraintCovered(constraint, name, normalizedRoutes) {
+			return kernel.BadRequest(fmt.Sprintf("创作端输入「%s (%s)」范围 %d-%d 超出供应线路能力", CapabilityInputLabel(name), name, constraint.Min, constraint.Max))
+		}
+	}
+	anyRouteThinking := false
+	if productCap == "text" {
+		for _, r := range routeSpecs {
+			if c, ok := r.Options["thinkingLevel"]; ok && len(c.Values) > 0 {
+				anyRouteThinking = true
+				break
+			}
 		}
 	}
 	for name, constraint := range product.Options {
-		if !optionConstraintCovered(constraint, name, routeSpecs) {
-			return settingssvc.BadRequest("创作端参数超出供应线路能力：" + name)
+		// 文本模型当所有线路均未声明 thinkingLevel 时，隐式支持仅选 "off"；
+		// 若线路已声明真实 thinkingLevel 档位（如 always 模式不含 off），则严格按线路声明校验。
+		if productCap == "text" && name == "thinkingLevel" && !anyRouteThinking && len(constraint.Values) > 0 {
+			onlyOff := true
+			for _, v := range constraint.Values {
+				if strings.ToLower(strings.TrimSpace(NormalizedScalar(v))) != ThinkingLevelOff {
+					onlyOff = false
+					break
+				}
+			}
+			if onlyOff {
+				continue
+			}
+		}
+		if detail := optionConstraintViolationDetail(constraint, name, normalizedRoutes); detail != "" {
+			return kernel.BadRequest(fmt.Sprintf("创作端参数「%s (%s)」超出供应线路能力：%s", CapabilityOptionLabel(name), name, detail))
+		}
+	}
+	if productCap == "image" && len(product.ImageParameters) > 0 && len(bounds.Union.ImageParameters) > 0 {
+		routeParamNames := make(map[string]bool, len(bounds.Union.ImageParameters))
+		for _, p := range bounds.Union.ImageParameters {
+			if p.IsEnabled() && strings.TrimSpace(p.Name) != "" {
+				routeParamNames[strings.TrimSpace(p.Name)] = true
+			}
+		}
+		paramConstraints := imageParameterConstraints(product.ImageParameters)
+		for _, p := range product.ImageParameters {
+			if !p.IsEnabled() {
+				continue
+			}
+			name := strings.TrimSpace(p.Name)
+			if name == "" {
+				continue
+			}
+			if !routeParamNames[name] {
+				return kernel.BadRequest(fmt.Sprintf("创作端图片参数「%s」不受任何供应线路支持", name))
+			}
+			if constraint, ok := paramConstraints[name]; ok {
+				if detail := optionConstraintViolationDetail(constraint, name, normalizedRoutes); detail != "" {
+					return kernel.BadRequest(fmt.Sprintf("创作端图片参数「%s」超出供应线路能力：%s", name, detail))
+				}
+			}
 		}
 	}
 	return nil
+}
+
+// optionConstraintViolationDetail 返回越界参数的具体说明；合法覆盖时返回空字符串。
+func optionConstraintViolationDetail(candidate OptionConstraint, name string, routeSpecs []CapabilitySpec) string {
+	routeConstraints := make([]OptionConstraint, 0, len(routeSpecs))
+	for _, routeSpec := range routeSpecs {
+		if constraint, exists := routeSpec.Options[name]; exists {
+			routeConstraints = append(routeConstraints, constraint)
+		}
+	}
+	if len(routeConstraints) == 0 {
+		return "所选供应线路均不支持该参数"
+	}
+	for _, routeConstraint := range routeConstraints {
+		if isWildcardOptionConstraint(routeConstraint) {
+			return ""
+		}
+	}
+	if len(candidate.Values) > 0 {
+		unsupported := make([]string, 0)
+		for _, value := range candidate.Values {
+			if !optionValueSupported(name, value, routeConstraints) {
+				unsupported = append(unsupported, fmt.Sprint(value))
+			}
+		}
+		if len(unsupported) > 0 {
+			return "包含不支持的取值 " + strings.Join(unsupported, "、")
+		}
+		return ""
+	}
+	if !optionConstraintCovered(candidate, name, routeSpecs) {
+		if candidate.Min != nil && candidate.Max != nil {
+			return fmt.Sprintf("范围 %v-%v 超出线路支持区间", *candidate.Min, *candidate.Max)
+		}
+		return "范围定义超出线路支持区间"
+	}
+	return ""
 }
 
 func inputConstraintCovered(candidate InputConstraint, name string, routeSpecs []CapabilitySpec) bool {
@@ -81,6 +174,12 @@ func optionConstraintCovered(candidate OptionConstraint, name string, routeSpecs
 			routeConstraints = append(routeConstraints, constraint)
 		}
 	}
+	return optionConstraintCoveredByList(candidate, name, routeConstraints)
+}
+
+// optionConstraintCoveredByList 判定候选选项约束是否被给定线路约束集合完整覆盖（无空洞）；
+// 由保存校验（ValidateProductSpecWithinRoutes）与能力预览（unionOptionConstraints）共用，确保区间语义 100% 一致。
+func optionConstraintCoveredByList(candidate OptionConstraint, name string, routeConstraints []OptionConstraint) bool {
 	if len(routeConstraints) == 0 {
 		return false
 	}

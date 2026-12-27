@@ -2,14 +2,14 @@ package application
 
 import (
 	"context"
+	"mfncanvas/internal/testutil/testdb"
 	"testing"
 
 	userssvc "mfncanvas/internal/modules/users/service"
-	"mfncanvas/internal/platform/database"
 )
 
 func TestSaveUserStrictFieldsAndSessionRevokeInput(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	svc := New(store, Deps{})
 	saved, err := svc.SaveUser(context.Background(), nil, "admin-1", userssvc.AuthAccount{
 		Username: "alice-edit", Phone: "", Role: userssvc.AuthRoleUser, Status: userssvc.AuthStatusActive, UserGroup: "default",

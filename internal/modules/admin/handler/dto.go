@@ -3,6 +3,7 @@ package admin
 
 import (
 	"encoding/json"
+	channelsdto "mfncanvas/internal/modules/channels/dto"
 	channelssvc "mfncanvas/internal/modules/channels/service"
 )
 
@@ -19,7 +20,7 @@ type adminCapabilityDefaultsResponse struct {
 }
 
 type adminCapabilityTemplatesResponse struct {
-	Templates []ModelCapabilityTemplate `json:"templates"`
+	Templates []channelsdto.ModelCapabilityTemplate `json:"templates"`
 }
 
 type channelModelBindableProtocolsResponse struct {
@@ -28,10 +29,6 @@ type channelModelBindableProtocolsResponse struct {
 
 type adminChannelModelsResponse struct {
 	Models []channelssvc.AdminChannelModelListItem `json:"models"`
-}
-
-type channelRetiredModelsResponse struct {
-	Models []string `json:"models"`
 }
 
 type channelModelsUpdatedResponse struct {

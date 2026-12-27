@@ -1,8 +1,6 @@
 package service
 
 import (
-	"encoding/json"
-
 	"gorm.io/gorm"
 
 	"mfncanvas/internal/modules/settings/repository"
@@ -15,7 +13,7 @@ type WorkflowAgentSettings struct {
 
 // ReadWorkflowAgentSettings 读取并归一化工作流 Agent 设置，不暴露 settings/model。
 func ReadWorkflowAgentSettings(db *gorm.DB) (WorkflowAgentSettings, error) {
-	s, err := repository.GetSettings[json.RawMessage](db)
+	s, err := repository.GetSettings(db)
 	if err != nil {
 		return WorkflowAgentSettings{}, err
 	}

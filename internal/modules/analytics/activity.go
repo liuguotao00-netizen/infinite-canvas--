@@ -1,6 +1,8 @@
 package analytics
 
 import (
+	"context"
+	"log/slog"
 	logsdto "mfncanvas/internal/modules/logs/dto"
 	"strings"
 )
@@ -28,7 +30,10 @@ type AnalyticsExtrasStatus struct {
 
 // AnalyticsUserExtras 聚合用户侧扩展指标：文本/Agent 消息、画布活跃天数、素材数、资源数。
 // 各分区独立查询：失败分区返回 available=false + error，不把失败伪装成 0，也不影响核心指标与其他分区。
-func (a Service) AnalyticsUserExtras(filter logsdto.AnalyticsFilter, userIDs []string) (map[string]AnalyticsUserExtra, AnalyticsExtrasStatus) {
+func (a Service) AnalyticsUserExtras(ctx context.Context, filter logsdto.AnalyticsFilter, userIDs []string) (map[string]AnalyticsUserExtra, AnalyticsExtrasStatus) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	result := map[string]AnalyticsUserExtra{}
 	status := AnalyticsExtrasStatus{}
 	ids := make([]string, 0, len(userIDs))
@@ -47,38 +52,18 @@ func (a Service) AnalyticsUserExtras(filter logsdto.AnalyticsFilter, userIDs []s
 		return result, status
 	}
 	var messages, days, assets, resources map[string]int64
-	if a.Messages == nil {
-		status.AgentMessages = AnalyticsPartitionStatus{Error: "消息指标查询端口未配置"}
-	} else if loaded, err := a.Messages(ids, filter.From, filter.To, filter.ChannelID); err != nil {
-		status.AgentMessages = AnalyticsPartitionStatus{Error: err.Error()}
-	} else {
-		messages = loaded
-		status.AgentMessages = AnalyticsPartitionStatus{Available: true}
-	}
-	if a.Days == nil {
-		status.CanvasDays = AnalyticsPartitionStatus{Error: "画布指标查询端口未配置"}
-	} else if loaded, err := a.Days(ids, filter.From, filter.To, filter.Loc()); err != nil {
-		status.CanvasDays = AnalyticsPartitionStatus{Error: err.Error()}
-	} else {
-		days = loaded
-		status.CanvasDays = AnalyticsPartitionStatus{Available: true}
-	}
-	if a.Assets == nil {
-		status.Assets = AnalyticsPartitionStatus{Error: "素材指标查询端口未配置"}
-	} else if loaded, err := a.Assets(ids, filter.From, filter.To); err != nil {
-		status.Assets = AnalyticsPartitionStatus{Error: err.Error()}
-	} else {
-		assets = loaded
-		status.Assets = AnalyticsPartitionStatus{Available: true}
-	}
-	if a.Resources == nil {
-		status.Resources = AnalyticsPartitionStatus{Error: "资源指标查询端口未配置"}
-	} else if loaded, err := a.Resources(ids, filter.From, filter.To); err != nil {
-		status.Resources = AnalyticsPartitionStatus{Error: err.Error()}
-	} else {
-		resources = loaded
-		status.Resources = AnalyticsPartitionStatus{Available: true}
-	}
+	messages, status.AgentMessages = collectExtra(ctx, a.Messages != nil, "消息", ids, func(batch []string) (map[string]int64, error) {
+		return a.Messages(ctx, batch, filter.From, filter.To, filter.ChannelID)
+	})
+	days, status.CanvasDays = collectExtra(ctx, a.Days != nil, "画布", ids, func(batch []string) (map[string]int64, error) {
+		return a.Days(ctx, batch, filter.From, filter.To, filter.Loc())
+	})
+	assets, status.Assets = collectExtra(ctx, a.Assets != nil, "素材", ids, func(batch []string) (map[string]int64, error) {
+		return a.Assets(ctx, batch, filter.From, filter.To)
+	})
+	resources, status.Resources = collectExtra(ctx, a.Resources != nil, "资源", ids, func(batch []string) (map[string]int64, error) {
+		return a.Resources(ctx, batch, filter.From, filter.To)
+	})
 	for _, id := range ids {
 		result[id] = AnalyticsUserExtra{
 			AgentMessages: int(messages[id]), CanvasDays: int(days[id]),
@@ -86,4 +71,32 @@ func (a Service) AnalyticsUserExtras(filter logsdto.AnalyticsFilter, userIDs []s
 		}
 	}
 	return result, status
+}
+
+// analyticsExtrasBatchSize 是附加指标按用户 ID 分批查询的批量，避免 IN 列表过大。
+const analyticsExtrasBatchSize = 500
+
+// collectExtra 分批查询单个附加指标分区：全部批次成功后再一次性返回聚合结果，
+// 中途任一批失败则整体丢弃局部数据并返回 available=false，防止返回体出现半污染数据。
+// 失败时原始错误只写服务端日志，响应里仅返回脱敏文案，避免 DB 原文泄露。
+func collectExtra(ctx context.Context, configured bool, label string, ids []string, load func([]string) (map[string]int64, error)) (map[string]int64, AnalyticsPartitionStatus) {
+	if !configured {
+		return nil, AnalyticsPartitionStatus{Error: label + "指标查询端口未配置"}
+	}
+	staged := make(map[string]int64, len(ids))
+	for start := 0; start < len(ids); start += analyticsExtrasBatchSize {
+		if err := ctx.Err(); err != nil {
+			return nil, AnalyticsPartitionStatus{Error: label + "指标查询已取消"}
+		}
+		end := min(start+analyticsExtrasBatchSize, len(ids))
+		loaded, err := load(ids[start:end])
+		if err != nil {
+			slog.Warn("运营分析附加指标查询失败", "partition", label, "err", err)
+			return nil, AnalyticsPartitionStatus{Error: label + "指标暂时不可用"}
+		}
+		for id, value := range loaded {
+			staged[id] = value
+		}
+	}
+	return staged, AnalyticsPartitionStatus{Available: true}
 }

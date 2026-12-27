@@ -70,6 +70,8 @@ func CapabilityOptionLabel(name string) string {
 		return "视频时长"
 	case "vquality":
 		return "输出分辨率"
+	case "thinkingLevel":
+		return "思维模式"
 	case "videoGenerateAudio":
 		return "同步音频"
 	case "videoWatermark":
@@ -194,8 +196,8 @@ func IsCapabilityOptionFor(capability string, name string) bool {
 	case "audio":
 		return name == "audioVoice" || name == "audioFormat" || name == "audioSpeed" || name == "audioInstructions"
 	case "text":
-		// systemPrompt 是请求内容，不是供应线路能力维度，不能参与路由匹配。
-		return false
+		// systemPrompt 是请求内容，不是供应线路能力维度，不能参与路由匹配；thinkingLevel 是文本思考深度能力维度。
+		return name == "thinkingLevel"
 	default:
 		return false
 	}

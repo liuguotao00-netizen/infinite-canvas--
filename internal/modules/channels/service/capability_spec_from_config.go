@@ -2,7 +2,7 @@ package service
 
 import (
 	"fmt"
-	settingssvc "mfncanvas/internal/modules/settings/service"
+	"mfncanvas/internal/platform/kernel"
 
 	channelsdto "mfncanvas/internal/modules/channels/dto"
 
@@ -21,25 +21,28 @@ func CapabilitySpecFromModelCapabilityConfig(config *ModelCapabilityConfig, capa
 	if config == nil {
 		switch capability {
 		case "text":
-			return spec, settingssvc.BadRequest("渠道文本模型尚未配置能力参数")
+			return spec, kernel.BadRequest("渠道文本模型尚未配置能力参数")
 		case "image":
-			return spec, settingssvc.BadRequest("渠道图片模型尚未配置能力参数")
+			return spec, kernel.BadRequest("渠道图片模型尚未配置能力参数")
 		case "video":
-			return spec, settingssvc.BadRequest("渠道视频模型尚未配置能力参数")
+			return spec, kernel.BadRequest("渠道视频模型尚未配置能力参数")
 		default:
-			return spec, settingssvc.BadRequest("渠道模型尚未配置能力参数")
+			return spec, kernel.BadRequest("渠道模型尚未配置能力参数")
 		}
 	}
 	switch capability {
 	case "text":
 		if config.Text == nil {
-			return spec, settingssvc.BadRequest("渠道文本模型尚未配置能力参数")
+			return spec, kernel.BadRequest("渠道文本模型尚未配置能力参数")
 		}
 		addInputConstraint(spec.Inputs, "image", 0, config.Text.References.MaxImages)
 		addInputConstraint(spec.Inputs, "video", 0, config.Text.References.MaxVideos)
+		if config.Text.Thinking != nil && !strings.EqualFold(strings.TrimSpace(config.Text.Thinking.Mode), ThinkingModeNone) && len(config.Text.Thinking.Levels) > 0 {
+			spec.Options["thinkingLevel"] = anyValues(config.Text.Thinking.Levels)
+		}
 	case "image":
 		if config.Image == nil {
-			return spec, settingssvc.BadRequest("渠道图片模型尚未配置能力参数")
+			return spec, kernel.BadRequest("渠道图片模型尚未配置能力参数")
 		}
 		image := config.Image
 		addInputConstraint(spec.Inputs, "image", 0, image.References.MaxImages)
@@ -78,7 +81,7 @@ func CapabilitySpecFromModelCapabilityConfig(config *ModelCapabilityConfig, capa
 		}
 	case "video":
 		if config.Video == nil {
-			return spec, settingssvc.BadRequest("渠道视频模型尚未配置能力参数")
+			return spec, kernel.BadRequest("渠道视频模型尚未配置能力参数")
 		}
 		video := config.Video
 		spec.Operations = append([]string(nil), video.Operations...)
@@ -124,7 +127,7 @@ func CapabilitySpecFromModelCapabilityConfig(config *ModelCapabilityConfig, capa
 	case "workflow":
 		return spec, nil
 	default:
-		return spec, settingssvc.BadRequest("未知模型能力类型")
+		return spec, kernel.BadRequest("未知模型能力类型")
 	}
 	return spec, nil
 }
@@ -264,11 +267,17 @@ func imageParameterConstraints(parameters []protocol.ImageParameter) map[string]
 
 func ChannelModelCapabilitySpec(channelModel channelsdto.ChannelModel, registries ...*protocol.Registry) (CapabilitySpec, error) {
 	_ = registries
+	return ChannelModelCapabilitySpecForPolicy(channelModel, "")
+}
+
+// ChannelModelCapabilitySpecForPolicy 按逻辑模型价格策略生成渠道模型能力规格：
+// unified 策略纳入纯成本档，channel 策略纳入有效销售档，未指定策略时兼容两者。
+func ChannelModelCapabilitySpecForPolicy(channelModel channelsdto.ChannelModel, pricePolicy string) (CapabilitySpec, error) {
 	var config *ModelCapabilityConfig
 	if strings.TrimSpace(channelModel.CapabilityConfigJSON) != "" {
 		decoded, err := DecodeModelCapabilityConfig([]byte(channelModel.CapabilityConfigJSON))
 		if err != nil {
-			return CapabilitySpec{}, settingssvc.BadRequest("渠道模型能力配置无效")
+			return CapabilitySpec{}, kernel.BadRequest("渠道模型能力配置无效").WithPublicMessage("当前模型暂不可用，请联系管理员处理")
 		}
 		config = decoded
 	}
@@ -276,17 +285,35 @@ func ChannelModelCapabilitySpec(channelModel channelsdto.ChannelModel, registrie
 	if err != nil {
 		return CapabilitySpec{}, err
 	}
-	return CapabilitySpecWithPriceTiers(spec, channelModel), nil
+	return CapabilitySpecWithPriceTiers(spec, channelModel, pricePolicy), nil
 }
 
-func CapabilitySpecWithPriceTiers(spec CapabilitySpec, channelModel channelsdto.ChannelModel) CapabilitySpec {
+func CapabilitySpecWithPriceTiers(spec CapabilitySpec, channelModel channelsdto.ChannelModel, pricePolicies ...string) CapabilitySpec {
 	if NormalizeCapability(spec.Capability) != "video" || len(channelModel.PriceTiers) == 0 {
 		return spec
 	}
+	policy := ""
+	if len(pricePolicies) > 0 {
+		policy = strings.ToLower(strings.TrimSpace(pricePolicies[0]))
+	}
 	tiers := make([]channelsdto.ChannelModelPriceTier, 0, len(channelModel.PriceTiers))
 	for _, tier := range channelModel.PriceTiers {
-		if tier.Enabled && tier.PriceConfigured {
-			tiers = append(tiers, tier)
+		if !tier.Enabled {
+			continue
+		}
+		switch policy {
+		case "unified":
+			if CostPricingReady(channelModel.Capability, tier.BillingMode, tier.CostPricing) {
+				tiers = append(tiers, tier)
+			}
+		case "channel":
+			if tier.PriceConfigured {
+				tiers = append(tiers, tier)
+			}
+		default:
+			if tier.PriceConfigured || CostPricingReady(channelModel.Capability, tier.BillingMode, tier.CostPricing) {
+				tiers = append(tiers, tier)
+			}
 		}
 	}
 	if len(tiers) == 0 {

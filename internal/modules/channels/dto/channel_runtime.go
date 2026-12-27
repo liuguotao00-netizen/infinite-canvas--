@@ -13,7 +13,6 @@ type ChannelRuntime struct {
 	UploadAPIKey   string                               `json:"-"`
 	Models         []string                             `json:"models"`
 	BridgeID       string                               `json:"bridgeId,omitempty"`
-	RetiredModels  []string                             `json:"retiredModels,omitempty"`
 	MediaTransport *mediaconfig.ReferenceMediaTransport `json:"mediaTransport,omitempty"`
 	Timeout        int                                  `json:"timeout"`
 	Enabled        bool                                 `json:"enabled"`

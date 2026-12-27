@@ -2,15 +2,16 @@ package application
 
 import (
 	"context"
+	"mfncanvas/internal/testutil/testdb"
 	"testing"
 	"time"
 
 	logsdto "mfncanvas/internal/modules/logs/dto"
-	"mfncanvas/internal/platform/database"
+	logsmodel "mfncanvas/internal/modules/logs/model"
 )
 
 func TestLogAPICallDoesNotWriteBillingProviderRequestID(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	nowText := time.Now().UTC().Format(time.RFC3339)
 	if err := store.Exec(`INSERT INTO billing_orders (id, user_id, idempotency_key, request_hash, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
 		"bill-log-1", "u-log", "k-log-1", "h-log-1", "reserved", nowText, nowText).Error; err != nil {
@@ -35,9 +36,9 @@ func TestLogAPICallDoesNotWriteBillingProviderRequestID(t *testing.T) {
 }
 
 func TestLogAPICallQuotaCountFailureIsExplicit(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	svc := New(store, Deps{})
-	if err := store.Migrator().DropTable(&logsdto.ApiCallLog{}); err != nil {
+	if err := store.Migrator().DropTable(&logsmodel.ApiCallLog{}); err != nil {
 		t.Fatal(err)
 	}
 	err := svc.LogAPICall(store, context.Background(), logsdto.ApiCallLog{

@@ -1,11 +1,13 @@
 package service
 
 import (
+	"context"
 	settingsdto "mfncanvas/internal/modules/settings/dto"
 	kernel "mfncanvas/internal/platform/kernel"
 
 	"errors"
 	"mfncanvas/internal/modules/settings/repository"
+	"mfncanvas/internal/platform/audit"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -17,6 +19,15 @@ import (
 type Service struct{ store *repository.Store }
 
 func New(db *gorm.DB) Service { return Service{store: repository.NewStore(db)} }
+
+// WithContext 返回绑定请求上下文的横幅公告服务副本，确保客户端断连或超时后及时取消在途 SQL。
+func (svc Service) WithContext(ctx context.Context) Service {
+	if svc.store == nil || ctx == nil {
+		return svc
+	}
+	svc.store = svc.store.WithContext(ctx)
+	return svc
+}
 
 type CreateBannerAnnouncementRequest struct {
 	Title      string                       `json:"title"`
@@ -117,10 +128,10 @@ func (svc Service) CreateBannerAnnouncement(actorID string, req CreateBannerAnno
 	}
 	status := strings.TrimSpace(req.Status)
 	if status != "active" && status != "disabled" {
-		return nil, errors.New("通知状态无效，仅支持 active 或 disabled")
+		return nil, kernel.BadRequest("通知状态无效，仅支持 active 或 disabled")
 	}
 	if req.StartsAt != nil && req.EndsAt != nil && req.EndsAt.Before(*req.StartsAt) {
-		return nil, errors.New("有效期结束时间不能早于开始时间")
+		return nil, kernel.BadRequest("有效期结束时间不能早于开始时间")
 	}
 	now := time.Now()
 	banner := &settingsdto.BannerAnnouncement{
@@ -137,19 +148,25 @@ func (svc Service) CreateBannerAnnouncement(actorID string, req CreateBannerAnno
 		CreatedAt:  now,
 		UpdatedAt:  now,
 	}
-	if err := store.CreateBannerAnnouncement(banner); err != nil {
+	err = store.Transaction(func(tx *gorm.DB) error {
+		if err := repository.NewStore(tx).CreateBannerAnnouncement(banner); err != nil {
+			return err
+		}
+		return audit.AppendAdminAudit(tx, actorID, "banner_announcement.create", "banner_announcement", banner.ID, "创建横幅公告："+banner.Title, nil)
+	})
+	if err != nil {
 		return nil, err
 	}
 	return banner, nil
 }
 
-func (svc Service) UpdateBannerAnnouncement(id string, req UpdateBannerAnnouncementRequest) (*settingsdto.BannerAnnouncement, error) {
+func (svc Service) UpdateBannerAnnouncement(actorID, id string, req UpdateBannerAnnouncementRequest) (*settingsdto.BannerAnnouncement, error) {
 	store := svc.store
 
 	banner, err := store.BannerAnnouncementByID(strings.TrimSpace(id))
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, errors.New("常驻通知不存在")
+			return nil, kernel.NotFound("常驻通知不存在")
 		}
 		return nil, err
 	}
@@ -167,10 +184,10 @@ func (svc Service) UpdateBannerAnnouncement(id string, req UpdateBannerAnnouncem
 	}
 	status := strings.TrimSpace(req.Status)
 	if status != "active" && status != "disabled" {
-		return nil, errors.New("通知状态无效，仅支持 active 或 disabled")
+		return nil, kernel.BadRequest("通知状态无效，仅支持 active 或 disabled")
 	}
 	if req.StartsAt != nil && req.EndsAt != nil && req.EndsAt.Before(*req.StartsAt) {
-		return nil, errors.New("有效期结束时间不能早于开始时间")
+		return nil, kernel.BadRequest("有效期结束时间不能早于开始时间")
 	}
 	banner.Title = title
 	banner.TitleRuns = titleRuns
@@ -181,22 +198,33 @@ func (svc Service) UpdateBannerAnnouncement(id string, req UpdateBannerAnnouncem
 	banner.StartsAt = req.StartsAt
 	banner.EndsAt = req.EndsAt
 	banner.UpdatedAt = time.Now()
-	if err := store.UpdateBannerAnnouncement(banner); err != nil {
+	err = store.Transaction(func(tx *gorm.DB) error {
+		if err := repository.NewStore(tx).UpdateBannerAnnouncement(banner); err != nil {
+			return err
+		}
+		return audit.AppendAdminAudit(tx, actorID, "banner_announcement.update", "banner_announcement", banner.ID, "更新横幅公告："+banner.Title, nil)
+	})
+	if err != nil {
 		return nil, err
 	}
 	return banner, nil
 }
 
-func (svc Service) DeleteBannerAnnouncement(id string) error {
+func (svc Service) DeleteBannerAnnouncement(actorID, id string) error {
 	store := svc.store
-	_, err := store.BannerAnnouncementByID(strings.TrimSpace(id))
+	banner, err := store.BannerAnnouncementByID(strings.TrimSpace(id))
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return errors.New("常驻通知不存在")
+			return kernel.NotFound("常驻通知不存在")
 		}
 		return err
 	}
-	return store.DeleteBannerAnnouncement(strings.TrimSpace(id))
+	return store.Transaction(func(tx *gorm.DB) error {
+		if err := repository.NewStore(tx).DeleteBannerAnnouncement(banner.ID); err != nil {
+			return err
+		}
+		return audit.AppendAdminAudit(tx, actorID, "banner_announcement.delete", "banner_announcement", banner.ID, "删除横幅公告："+banner.Title, nil)
+	})
 }
 
 func normalizeBannerTitle(title string, runs []settingsdto.BannerTitleRun) (string, []settingsdto.BannerTitleRun, error) {
@@ -207,19 +235,19 @@ func normalizeBannerTitle(title string, runs []settingsdto.BannerTitleRun) (stri
 	if len(normalized) == 0 {
 		plain := strings.TrimSpace(title)
 		if plain == "" {
-			return "", nil, errors.New("请填写通知标题")
+			return "", nil, kernel.BadRequest("请填写通知标题")
 		}
 		if utf8.RuneCountInString(plain) > bannerTitleMaxTextRunes {
-			return "", nil, errors.New("通知标题不能超过 120 个字符")
+			return "", nil, kernel.BadRequest("通知标题不能超过 120 个字符")
 		}
 		return plain, nil, nil
 	}
 	plain := strings.TrimSpace(bannerTitleRunsText(normalized))
 	if plain == "" {
-		return "", nil, errors.New("请填写通知标题")
+		return "", nil, kernel.BadRequest("请填写通知标题")
 	}
 	if utf8.RuneCountInString(plain) > bannerTitleMaxTextRunes {
-		return "", nil, errors.New("通知标题不能超过 120 个字符")
+		return "", nil, kernel.BadRequest("通知标题不能超过 120 个字符")
 	}
 	return plain, normalized, nil
 }
@@ -229,34 +257,34 @@ func normalizeBannerTitleRuns(runs []settingsdto.BannerTitleRun) ([]settingsdto.
 		return nil, nil
 	}
 	if len(runs) > bannerTitleMaxRuns {
-		return nil, errors.New("通知标题样式片段过多")
+		return nil, kernel.BadRequest("通知标题样式片段过多")
 	}
 	normalized := make([]settingsdto.BannerTitleRun, 0, len(runs))
 	for _, run := range runs {
 		if run.FontSize != nil {
 			value := *run.FontSize
 			if value < bannerTitleMinFontSize || value > bannerTitleMaxFontSize {
-				return nil, errors.New("标题字号需在 10 到 20 之间")
+				return nil, kernel.BadRequest("标题字号需在 10 到 20 之间")
 			}
 			run.FontSize = &value
 		}
 		if run.FontWeight != nil {
 			value := *run.FontWeight
 			if !isBannerTitleFontWeight(value) {
-				return nil, errors.New("标题字重仅支持 400 / 500 / 600 / 700")
+				return nil, kernel.BadRequest("标题字重仅支持 400 / 500 / 600 / 700")
 			}
 			run.FontWeight = &value
 		}
 		family := strings.TrimSpace(run.FontFamily)
 		if family != "" {
 			if !isBannerTitleFontFamily(family) {
-				return nil, errors.New("标题字体仅支持默认、衬线或等宽")
+				return nil, kernel.BadRequest("标题字体仅支持默认、衬线或等宽")
 			}
 		}
 		run.FontFamily = family
 		color := strings.ToUpper(strings.TrimSpace(run.Color))
 		if color != "" && !isBannerTitleHexColor(color) {
-			return nil, errors.New("标题颜色需为 #RRGGBB 格式")
+			return nil, kernel.BadRequest("标题颜色需为 #RRGGBB 格式")
 		}
 		run.Color = color
 		if run.Text == "" {
@@ -322,17 +350,17 @@ func normalizeBannerLink(link string) (string, error) {
 	lower := strings.ToLower(link)
 	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
 		if utf8.RuneCountInString(link) > 500 {
-			return "", errors.New("跳转链接不能超过 500 个字符")
+			return "", kernel.BadRequest("跳转链接不能超过 500 个字符")
 		}
 		return link, nil
 	}
 	if strings.HasPrefix(link, "/") {
 		if utf8.RuneCountInString(link) > 500 {
-			return "", errors.New("站内路径不能超过 500 个字符")
+			return "", kernel.BadRequest("站内路径不能超过 500 个字符")
 		}
 		return link, nil
 	}
-	return "", errors.New("跳转链接仅支持 http(s) 外链或以 / 开头的站内路径")
+	return "", kernel.BadRequest("跳转链接仅支持 http(s) 外链或以 / 开头的站内路径")
 }
 
 func normalizeBannerNoticeType(value string) (string, error) {
@@ -341,7 +369,7 @@ func normalizeBannerNoticeType(value string) (string, error) {
 		return bannerNoticeDefaultType, nil
 	}
 	if !isBannerNoticeType(normalized) {
-		return "", errors.New("通知类型无效，仅支持公告、活动、更新或警告")
+		return "", kernel.BadRequest("通知类型无效，仅支持公告、活动、更新或警告")
 	}
 	return normalized, nil
 }

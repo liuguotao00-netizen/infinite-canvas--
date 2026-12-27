@@ -1,38 +1,22 @@
 package application
 
 import (
-	logsdto "mfncanvas/internal/modules/logs/dto"
 	"time"
 
+	logsdto "mfncanvas/internal/modules/logs/dto"
 	logsrepository "mfncanvas/internal/modules/logs/repository"
 )
 
-// ChannelHealthSample 是渠道模型健康统计需要的单条调用样本投影。
-type ChannelHealthSample struct {
-	ChannelID  string
-	Model      string
-	CreatedAt  time.Time
-	DurationMs int64
-	Error      string
-	ErrorCode  string
-	Succeeded  bool
+// ChannelHealthAggregates 使用 PostgreSQL SQL 聚合 + 窗口函数返回各渠道模型 24h/7d 健康统计（无全局行数截断）。
+func (svc Service) ChannelHealthAggregates(from, to time.Time, channelIDs []string) ([]logsrepository.AdminModelHealthAggregate, error) {
+	return logsrepository.NewStore(svc.store).AdminModelHealthAggregates(logsdto.AdminModelHealthLogFilter{
+		From: from, To: to, ChannelIDs: channelIDs,
+	}, to)
 }
 
-// ChannelHealthSamples 读取渠道调用健康样本，并返回是否触碰读取上限。
-func (svc Service) ChannelHealthSamples(from, to time.Time, channelIDs []string) ([]ChannelHealthSample, bool, error) {
-	rows, err := logsrepository.NewStore(svc.store).AdminModelHealthLogs(logsdto.AdminModelHealthLogFilter{
-		From: from, To: to, ChannelIDs: channelIDs, Limit: logsrepository.AdminModelHealthLogLimit,
+// ChannelHealthDailyAggregates 使用 PostgreSQL 按 UTC 天 SQL 聚合返回 7 日可用率趋势桶。
+func (svc Service) ChannelHealthDailyAggregates(from, to time.Time, channelIDs []string) ([]logsrepository.AdminModelHealthDailyAggregate, error) {
+	return logsrepository.NewStore(svc.store).AdminModelHealthDailyAggregates(logsdto.AdminModelHealthLogFilter{
+		From: from, To: to, ChannelIDs: channelIDs,
 	})
-	if err != nil {
-		return nil, false, err
-	}
-	out := make([]ChannelHealthSample, 0, len(rows))
-	for _, item := range rows {
-		out = append(out, ChannelHealthSample{
-			ChannelID: item.ChannelID, Model: item.Model, CreatedAt: item.CreatedAt,
-			DurationMs: item.DurationMs, Error: item.Error, ErrorCode: item.ErrorCode,
-			Succeeded: item.Status == "succeeded",
-		})
-	}
-	return out, len(rows) >= logsrepository.AdminModelHealthLogLimit, nil
 }

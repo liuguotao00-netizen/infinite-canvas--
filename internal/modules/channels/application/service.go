@@ -1,6 +1,7 @@
 package application
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"time"
@@ -75,15 +76,18 @@ type QuotePriceRequest struct {
 	ChannelID      string
 	ModelKey       string
 	PriceTierID    string
+	LogicalModelID string
+	PricePolicy    string
 	Intent         channelssvc.ModelRequestIntent
 	AdmittedConfig map[string]any
 }
 
 // Deps 是渠道应用服务通过 bootstrap 注入的跨域能力与端口。
 type Deps struct {
-	Pool    *outbound.Pool
-	Health  *channelsmod.Health
-	Catalog *channelsmod.Catalog[channelssvc.RouteSnapshot]
+	Pool           *outbound.Pool
+	Health         *channelsmod.Health
+	Catalog        *channelsmod.Catalog[channelssvc.RouteSnapshot]
+	CircuitBreaker *channelssvc.RouteCircuitBreaker
 
 	// ProviderDiscovery 用于模型目录插件扩展；nil 表示不启用厂商扩展。
 	ProviderDiscovery func(baseURL, apiFormat string, headers map[string]string) []PluginCatalogModel
@@ -98,8 +102,10 @@ type Deps struct {
 	// 删除/归档前的审计写入。
 	AppendAudit func(tx *gorm.DB, actorID, action, targetType, targetID, summary string, metadata map[string]any) error
 
-	// ModelHealthSamples 读取日志模块的渠道调用样本（channels 不直接依赖 logs 仓储）。
-	ModelHealthSamples func(from, to time.Time, channelIDs []string) ([]channelsmod.Sample, bool, error)
+	// ModelHealthAggregates 使用 PostgreSQL SQL 聚合 + 窗口函数读取模型健康统计，彻底消除全局 50,000 行截断。
+	ModelHealthAggregates func(from, to time.Time, channelIDs []string) ([]channelsmod.HealthAggregate, error)
+	// ModelHealthDailyAggregates 读取 7 日按 UTC 天 SQL 聚合趋势桶。
+	ModelHealthDailyAggregates func(from, to time.Time, channelIDs []string) ([]channelsmod.DailyAggregate, error)
 
 	// 目录与逻辑模型权限/计价端口。
 	RequireChannelAccess   func(store *gorm.DB, userID, channelID string) error
@@ -119,6 +125,8 @@ type Deps struct {
 	RequestProtocolRecords func() []RequestProtocolRecord
 	// PublishDeclarativeProtocol 发布声明式请求协议新版本。
 	PublishDeclarativeProtocol func(actorID, id, expectedSHA256 string, build func(nextVersion string) ([]byte, error)) (PublishedRequestProtocol, error)
+	// ActiveChannelModelTasks 统计仍被排队/运行中任务占用的渠道模型数（可选注入；为空时仓储层兜底查询 tasks 表）。
+	ActiveChannelModelTasks func(tx *gorm.DB, ids []string) (int64, error)
 	// VideoModelPresets 返回官方视频能力预设目录（bootstrap 构造一次并注入，查询返回深拷贝）。
 	VideoModelPresets *channelssvc.PresetCatalog
 }
@@ -133,10 +141,36 @@ type PluginCatalogModel struct {
 
 // Service 承载渠道、渠道模型、模型目录、逻辑模型与能力合同的全部用例。
 type Service struct {
-	store   *gorm.DB
-	deps    Deps
-	catalog *channelsmod.Catalog[channelssvc.RouteSnapshot]
-	presets *channelssvc.PresetCatalog
+	store                     *gorm.DB
+	deps                      Deps
+	catalog                   *channelsmod.Catalog[channelssvc.RouteSnapshot]
+	breaker                   *channelssvc.RouteCircuitBreaker
+	presets                   *channelssvc.PresetCatalog
+	useDirectStore            bool
+	suppressCatalogInvalidate bool
+}
+
+// withStore 返回绑定指定数据库连接或事务的 Service 浅拷贝；tx 为 nil 时回退默认 store。
+// 当调用方显式传入独立事务/连接句柄（tx != svc.store）时，标记直连查询模式，
+// 避免在已持行锁的 PostgreSQL 事务内绕回外层连接池刷新共享缓存引发连接池自死锁或快照撕裂。
+func (svc Service) withStore(tx *gorm.DB) Service {
+	if tx == nil {
+		return svc
+	}
+	if tx != svc.store {
+		svc.useDirectStore = true
+	}
+	svc.store = tx
+	return svc
+}
+
+// WithContext 返回绑定请求上下文的服务副本，确保客户端断连或超时后及时取消在途 SQL。
+func (svc Service) WithContext(ctx context.Context) Service {
+	if svc.store == nil || ctx == nil {
+		return svc
+	}
+	svc.store = svc.store.WithContext(ctx)
+	return svc
 }
 
 func New(store *gorm.DB, deps Deps) Service {
@@ -149,6 +183,11 @@ func New(store *gorm.DB, deps Deps) Service {
 		health = &channelsmod.Health{}
 	}
 	deps.Health = health
+	breaker := deps.CircuitBreaker
+	if breaker == nil {
+		breaker = channelssvc.NewRouteCircuitBreaker(nil)
+	}
+	deps.CircuitBreaker = breaker
 	presets := deps.VideoModelPresets
 	if presets == nil {
 		parsed, err := channelssvc.NewPresetCatalog()
@@ -157,7 +196,7 @@ func New(store *gorm.DB, deps Deps) Service {
 		}
 		presets = parsed
 	}
-	return Service{store: store, deps: deps, catalog: catalog, presets: presets}
+	return Service{store: store, deps: deps, catalog: catalog, breaker: breaker, presets: presets}
 }
 
 func (svc Service) defaultCapabilityConfigForProtocol(protocol, capability, modelKey string) *channelssvc.ModelCapabilityConfig {

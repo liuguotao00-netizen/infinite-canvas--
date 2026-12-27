@@ -2,6 +2,7 @@
 package plugins
 
 import (
+	adminapp "mfncanvas/internal/modules/admin/application"
 	adminservice "mfncanvas/internal/modules/admin/service"
 	channelssvc "mfncanvas/internal/modules/channels/service"
 	"mfncanvas/internal/modules/users/service/eagle"
@@ -33,16 +34,16 @@ type pluginStatusesResponse struct {
 }
 
 type pluginsResponse struct {
-	Plugins []AdminPluginListItem                   `json:"plugins"`
+	Plugins []adminapp.AdminPluginListItem          `json:"plugins"`
 	States  map[string]adminservice.PluginStateView `json:"states"`
 }
 
 type pluginProvidersResponse struct {
-	Providers []PluginProviderCatalogItem `json:"providers"`
+	Providers []adminapp.PluginProviderCatalogItem `json:"providers"`
 }
 
 type pluginResponse struct {
-	Plugin AdminPluginListItem `json:"plugin"`
+	Plugin adminapp.AdminPluginListItem `json:"plugin"`
 }
 
 type adminPluginStateResponse struct {

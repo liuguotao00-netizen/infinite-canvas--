@@ -1,7 +1,7 @@
 package repository
 
 import (
-	usersdto "mfncanvas/internal/modules/users/dto"
+	usersmodel "mfncanvas/internal/modules/users/model"
 	"strings"
 	"time"
 )
@@ -13,7 +13,7 @@ func (store *Store) ActivityCounts(ids []string, from, to time.Time) (map[string
 		UserID    string
 		CreatedAt string
 	}
-	if err := db.Model(&usersdto.Asset{}).
+	if err := db.Model(&usersmodel.Asset{}).
 		Select("user_id, created_at").
 		Where("user_id IN ?", ids).
 		Find(&assetRows).Error; err != nil {

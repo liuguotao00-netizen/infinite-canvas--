@@ -3,7 +3,7 @@ package service
 import (
 	"bytes"
 	"encoding/json"
-	settingssvc "mfncanvas/internal/modules/settings/service"
+	"mfncanvas/internal/platform/kernel"
 
 	"mfncanvas/internal/shared/protocol"
 	"regexp"
@@ -106,19 +106,19 @@ func IsEditableDeclarativeProtocolManifest(manifest protocol.Manifest) bool {
 func ManagedRequestProtocol(raw []byte) (protocol.Manifest, protocol.Adapter, error) {
 	var manifest protocol.Manifest
 	if len(raw) == 0 || len(raw) > protocol.PluginManifestMaxBytes {
-		return manifest, nil, settingssvc.BadRequest("请求协议为空或超出大小限制")
+		return manifest, nil, kernel.BadRequest("请求协议为空或超出大小限制")
 	}
 	if err := json.Unmarshal(raw, &manifest); err != nil {
-		return manifest, nil, settingssvc.BadRequest("请求协议 JSON 无效：" + err.Error())
+		return manifest, nil, kernel.BadRequest("请求协议 JSON 无效：" + err.Error())
 	}
 	// This editor manages declarative request plugins only; executable or UI
 	// plugin contributions keep the standard package installation boundary.
 	if !isSingleDeclarativeProtocolManifest(manifest) {
-		return manifest, nil, settingssvc.BadRequest("请求协议只支持一个声明式请求定义，不能包含可执行代码或其他插件贡献")
+		return manifest, nil, kernel.BadRequest("请求协议只支持一个声明式请求定义，不能包含可执行代码或其他插件贡献")
 	}
 	for _, field := range manifest.Configuration.Fields {
 		if field.Type == "secret" && field.Default != nil && field.Default != "" {
-			return manifest, nil, settingssvc.BadRequest("密钥必须保存在渠道中，不能写入协议默认值")
+			return manifest, nil, kernel.BadRequest("密钥必须保存在渠道中，不能写入协议默认值")
 		}
 	}
 	provider := manifest.Contributes.Providers[0]
@@ -126,14 +126,14 @@ func ManagedRequestProtocol(raw []byte) (protocol.Manifest, protocol.Adapter, er
 	case "", "none", "bearer", "basic", "anthropic", "google-api-key", "gemini", "volcengine-v4", "aws-sigv4", "tc3":
 	case "header", "api-key", "apikey":
 		if strings.TrimSpace(provider.Auth.Header) == "" {
-			return manifest, nil, settingssvc.BadRequest("自定义鉴权需要填写请求头名称")
+			return manifest, nil, kernel.BadRequest("自定义鉴权需要填写请求头名称")
 		}
 	case "query":
 		if strings.TrimSpace(provider.Auth.Query) == "" && strings.TrimSpace(provider.Auth.Field) == "" {
-			return manifest, nil, settingssvc.BadRequest("查询参数鉴权需要填写参数名称")
+			return manifest, nil, kernel.BadRequest("查询参数鉴权需要填写参数名称")
 		}
 	default:
-		return manifest, nil, settingssvc.BadRequest("不支持该鉴权类型")
+		return manifest, nil, kernel.BadRequest("不支持该鉴权类型")
 	}
 	operations := []*protocol.ManifestOperation{&provider.Create, provider.FinalizeDraft, provider.Poll, provider.Result, provider.Cancel, provider.Agent}
 	if provider.Receipt != nil {
@@ -148,18 +148,18 @@ func ManagedRequestProtocol(raw []byte) (protocol.Manifest, protocol.Adapter, er
 		}
 		for key := range operation.Headers {
 			if sensitiveProtocolField(key) {
-				return manifest, nil, settingssvc.BadRequest("鉴权请求头请在鉴权方式中配置，密钥由渠道注入")
+				return manifest, nil, kernel.BadRequest("鉴权请求头请在鉴权方式中配置，密钥由渠道注入")
 			}
 		}
 		for key := range operation.Query {
 			if sensitiveProtocolField(key) {
-				return manifest, nil, settingssvc.BadRequest("鉴权参数请在鉴权方式中配置，密钥由渠道注入")
+				return manifest, nil, kernel.BadRequest("鉴权参数请在鉴权方式中配置，密钥由渠道注入")
 			}
 		}
 	}
 	adapters, err := protocol.LoadInstalledProviders(raw)
 	if err != nil {
-		return manifest, nil, settingssvc.BadRequest("请求协议校验失败：" + err.Error())
+		return manifest, nil, kernel.BadRequest("请求协议校验失败：" + err.Error())
 	}
 	return manifest, adapters[0], nil
 }

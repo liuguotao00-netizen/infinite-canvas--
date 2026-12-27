@@ -18,7 +18,7 @@ func (svc Service) CurrentUserConfig(ctx context.Context) (userssvc.UserConfigPa
 	if !ok || user.ID == "" {
 		return userssvc.UserConfigPayload{}, errors.New(kernel.MsgLoginRequired)
 	}
-	config, ok, err := usersrepository.NewStore(store).GetUserConfig(user.ID)
+	config, ok, err := usersrepository.NewStore(store).WithContext(ctx).GetUserConfig(user.ID)
 	if err != nil {
 		return userssvc.UserConfigPayload{}, err
 	}
@@ -59,7 +59,8 @@ func (svc Service) SaveCurrentUserModelConfig(ctx context.Context, raw json.RawM
 	if err != nil {
 		return userssvc.UserConfigPayload{}, errors.New("模型配置格式错误")
 	}
-	config, _, err := usersrepository.NewStore(store).GetUserConfig(user.ID)
+	repo := usersrepository.NewStore(store).WithContext(ctx)
+	config, _, err := repo.GetUserConfig(user.ID)
 	if err != nil {
 		return userssvc.UserConfigPayload{}, err
 	}
@@ -70,7 +71,7 @@ func (svc Service) SaveCurrentUserModelConfig(ctx context.Context, raw json.RawM
 	}
 	config.ModelConfig = string(normalized)
 	config.UpdatedAt = current
-	if _, err := usersrepository.NewStore(store).SaveUserConfig(config); err != nil {
+	if _, err := repo.SaveUserConfig(config); err != nil {
 		return userssvc.UserConfigPayload{}, err
 	}
 	return svc.CurrentUserConfig(ctx)

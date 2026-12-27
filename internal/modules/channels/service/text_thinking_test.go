@@ -57,3 +57,77 @@ func TestDefaultVideoProtocolExactMatch(t *testing.T) {
 		t.Fatalf("expected seedream 5.5 contract, got %#v", seedream)
 	}
 }
+
+func TestThinkingIntentAutoAndDeepMapping(t *testing.T) {
+	if err := ValidateThinkingLevelRequest(ThinkingIntentAuto); err != nil {
+		t.Fatalf("auto intent should be valid: %v", err)
+	}
+	if err := ValidateThinkingLevelRequest(ThinkingIntentDeep); err != nil {
+		t.Fatalf("deep intent should be valid: %v", err)
+	}
+
+	// ThinkingModeAlways 且无显式 Default（如 gemini-3-flash）时，auto 应映射到有效开启档位（medium）而非空。
+	geminiFlash, err := NormalizeTextThinkingConfig(&TextThinkingConfig{Preset: "gemini-3-flash"}, "gemini", 16384)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bodyAuto := map[string]any{}
+	if !ApplyTextThinking(bodyAuto, Input{
+		MaxOutputTokens: 16384,
+		TextOptions:     TextOptions{ThinkingLevel: ThinkingIntentAuto},
+		Config:          Config{CapabilityConfig: &ModelCapabilityConfig{Text: &TextCapabilityConfig{Thinking: geminiFlash}}},
+	}, "gemini") {
+		t.Fatal("auto intent on always-thinking model should enable thinking")
+	}
+	genCfg, _ := bodyAuto["generationConfig"].(map[string]any)
+	thinkCfg, _ := genCfg["thinkingConfig"].(map[string]any)
+	if thinkCfg["thinkingLevel"] != ThinkingLevelMedium {
+		t.Fatalf("auto intent level = %#v, want medium", thinkCfg["thinkingLevel"])
+	}
+
+	// deep 意图应映射到最高非 max 开启档（high）。
+	gpt5, err := NormalizeTextThinkingConfig(&TextThinkingConfig{Preset: "openai-gpt5"}, "chat-completion", 16384)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bodyDeep := map[string]any{"model": "gpt-5"}
+	if !ApplyTextThinking(bodyDeep, Input{
+		MaxOutputTokens: 16384,
+		TextOptions:     TextOptions{ThinkingLevel: ThinkingIntentDeep},
+		Config:          Config{CapabilityConfig: &ModelCapabilityConfig{Text: &TextCapabilityConfig{Thinking: gpt5}}},
+	}, "chat-completion") {
+		t.Fatal("deep intent should enable thinking")
+	}
+	if bodyDeep["reasoning_effort"] != ThinkingLevelHigh {
+		t.Fatalf("deep intent reasoning_effort = %#v, want high", bodyDeep["reasoning_effort"])
+	}
+}
+
+func TestValidateAudioTaskEnforcesTTSAndUnifiedEditReferences(t *testing.T) {
+	if err := ValidateTaskAgainstCapability(&Input{
+		Mode:            "audio",
+		Config:          Config{AudioMode: "tts"},
+		ReferenceAudios: []Media{{StorageKey: "resource:a1"}},
+	}); err == nil {
+		t.Fatal("tts mode with reference audio must be rejected")
+	}
+	if err := ValidateTaskAgainstCapability(&Input{
+		Mode:   "audio",
+		Config: Config{AudioMode: "unified_edit"},
+	}); err == nil {
+		t.Fatal("unified_edit mode without reference audio must be rejected")
+	}
+	if err := ValidateTaskAgainstCapability(&Input{
+		Mode:            "audio",
+		Config:          Config{AudioMode: "unified_edit"},
+		ReferenceAudios: []Media{{StorageKey: "resource:a1"}},
+	}); err != nil {
+		t.Fatalf("unified_edit with reference audio should pass: %v", err)
+	}
+	if err := ValidateTaskAgainstCapability(&Input{
+		Mode:   "audio",
+		Config: Config{AudioMode: "tts"},
+	}); err != nil {
+		t.Fatalf("tts without reference audio should pass: %v", err)
+	}
+}

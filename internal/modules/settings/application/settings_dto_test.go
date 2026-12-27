@@ -9,46 +9,27 @@ import (
 	settingsdto "mfncanvas/internal/modules/settings/dto"
 )
 
-// TestAdminSettingsDTOFieldParity 防止 model.Settings 新增字段后 DTO 映射漏字段。
-func TestAdminSettingsDTOFieldParity(t *testing.T) {
-	assertSameJSONFields(t, reflect.TypeOf(settingsdto.PublicSetting{}), reflect.TypeOf(AdminPublicSettingsView{}), "public")
-	// private.storage 由 storage 模块在装配层注入到管理端响应 DTO，不再属于 settings 私有模型。
-	assertSameJSONFieldsIgnoring(t, reflect.TypeOf(settingsdto.PrivateSetting[settingsdto.ChannelConfig]{}), reflect.TypeOf(AdminPrivateSettingsView{}), "private", "storage")
-	assertSameJSONFields(t, reflect.TypeOf(settingsdto.Settings[settingsdto.ChannelConfig]{}), reflect.TypeOf(AdminSettingsView{}), "settings")
+// TestAdminSettingsSubdomainDTOJSONContracts 固化管理端设置子域对称 DTO 的精确 JSON 字段集合。
+func TestAdminSettingsSubdomainDTOJSONContracts(t *testing.T) {
+	assertExactJSONFields(t, reflect.TypeOf(settingsdto.AdminBasicSettingsPayload{}), "AdminBasicSettingsPayload", "auth", "apiLog")
+	assertExactJSONFields(t, reflect.TypeOf(settingsdto.AdminSmsSettingsPayload{}), "AdminSmsSettingsPayload", "enabled", "sms")
+	assertExactJSONFields(t, reflect.TypeOf(settingsdto.PrivatePaymentSetting{}), "PrivatePaymentSetting", "defaultCurrency", "usdCnyRate", "membership", "storage")
+	assertExactJSONFields(t, reflect.TypeOf(settingsdto.PublicSetting{}), "PublicSetting", "modelChannel", "auth", "site", "features")
 }
 
-func assertSameJSONFieldsIgnoring(t *testing.T, modelType, dtoType reflect.Type, name string, ignore ...string) {
+func assertExactJSONFields(t *testing.T, structType reflect.Type, name string, want ...string) {
 	t.Helper()
-	modelFields := jsonFieldSet(modelType)
-	dtoFields := jsonFieldSet(dtoType)
-	for _, field := range ignore {
-		delete(modelFields, field)
-		delete(dtoFields, field)
-	}
-	for field := range modelFields {
-		if !dtoFields[field] {
+	got := jsonFieldSet(structType)
+	wantSet := make(map[string]bool, len(want))
+	for _, field := range want {
+		wantSet[field] = true
+		if !got[field] {
 			t.Errorf("%s DTO missing field %q", name, field)
 		}
 	}
-	for field := range dtoFields {
-		if !modelFields[field] {
-			t.Errorf("%s DTO has extra field %q", name, field)
-		}
-	}
-}
-
-func assertSameJSONFields(t *testing.T, modelType, dtoType reflect.Type, name string) {
-	t.Helper()
-	modelFields := jsonFieldSet(modelType)
-	dtoFields := jsonFieldSet(dtoType)
-	for field := range modelFields {
-		if !dtoFields[field] {
-			t.Errorf("%s DTO missing field %q", name, field)
-		}
-	}
-	for field := range dtoFields {
-		if !modelFields[field] {
-			t.Errorf("%s DTO has extra field %q", name, field)
+	for field := range got {
+		if !wantSet[field] {
+			t.Errorf("%s DTO has unexpected extra field %q", name, field)
 		}
 	}
 }
@@ -70,15 +51,14 @@ func jsonFieldSet(structType reflect.Type) map[string]bool {
 }
 
 func TestFeaturesJSONIsNotOmittedWhenEmpty(t *testing.T) {
-	view := adminSettingsViewFromModel(settingsdto.Settings[settingsdto.ChannelConfig]{})
-	raw, err := json.Marshal(view)
+	rawPublic, err := json.Marshal(settingsdto.PublicSetting{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(raw), `"features":{"creditsEnabled":false`) {
-		t.Fatalf("features field must be serialized even when zero: %s", raw)
+	if !strings.Contains(string(rawPublic), `"features":{"creditsEnabled":false`) {
+		t.Fatalf("public settings features field must be serialized even when zero: %s", rawPublic)
 	}
-	rawModel, err := json.Marshal(settingsdto.Settings[settingsdto.ChannelConfig]{})
+	rawModel, err := json.Marshal(settingsdto.Settings{})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -9,7 +9,7 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
-	authdto "mfncanvas/internal/modules/auth/dto"
+	authmodel "mfncanvas/internal/modules/auth/model"
 	authrepository "mfncanvas/internal/modules/auth/repository"
 	authsvc "mfncanvas/internal/modules/auth/service"
 	userssvc "mfncanvas/internal/modules/users/service"
@@ -20,9 +20,10 @@ import (
 )
 
 func (svc Service) newSession(ctx context.Context, store *gorm.DB, redisManager *platformredis.Manager, account userssvc.AuthAccount, meta authsvc.SessionMeta) (AuthSession, error) {
-	nowTime := time.Now()
+	nowTime := time.Now().UTC()
+	now := nowTime.Format(time.RFC3339)
 	refreshToken, refreshHash := authsvc.NewRefreshToken()
-	session := authdto.UserSession{
+	session := authmodel.UserSession{
 		ID:               kernel.PrefixedID("session"),
 		UserID:           account.ID,
 		JTI:              uuid.NewString(),
@@ -31,11 +32,11 @@ func (svc Service) newSession(ctx context.Context, store *gorm.DB, redisManager 
 		DeviceName:       kernel.FirstNonBlankRaw(meta.DeviceName, authsvc.DescribeDevice(meta.UserAgent)),
 		IP:               meta.IP,
 		UserAgent:        authsvc.Truncate(meta.UserAgent, 512),
-		CreatedAt:        kernel.Now(),
-		LastSeenAt:       kernel.Now(),
-		ExpiresAt:        nowTime.Add(authsvc.RefreshTokenTTL()).UTC().Format(time.RFC3339),
+		CreatedAt:        now,
+		LastSeenAt:       now,
+		ExpiresAt:        nowTime.Add(authsvc.RefreshTokenTTL()).Format(time.RFC3339),
 	}
-	if err := authrepository.NewStore(store).SaveSession(session); err != nil {
+	if err := authrepository.NewStore(store).WithContext(ctx).SaveSession(session); err != nil {
 		return AuthSession{}, err
 	}
 	authsvc.CacheSessionContext(ctx, redisManager, session)
@@ -44,18 +45,30 @@ func (svc Service) newSession(ctx context.Context, store *gorm.DB, redisManager 
 
 // RefreshSession 轮换 Refresh Token 并签发新的 Access Token。
 func (svc Service) RefreshSession(ctx context.Context, redisManager *platformredis.Manager, refreshToken string, meta authsvc.SessionMeta) (AuthSession, error) {
-	store := svc.store
+	store := svc.store.WithContext(ctx)
+	repo := authrepository.NewStore(store).WithContext(ctx)
 	refreshToken = strings.TrimSpace(refreshToken)
 	if refreshToken == "" {
 		return AuthSession{}, authsvc.NewCredentialError("登录状态已失效，请重新登录")
 	}
 	hash := authsvc.HashToken(refreshToken)
-	session, ok, err := authrepository.NewStore(store).GetSessionByRefreshHash(hash)
+	session, ok, err := repo.GetSessionByRefreshHash(hash)
 	if err != nil {
 		return AuthSession{}, err
 	}
 	if !ok {
+		// 上一代 token：宽限窗内是多 Tab 并发刷新（可重试，不吊销）；窗外重放才是盗用。
+		prev, found, prevErr := repo.GetSessionByPreviousRefreshHash(hash)
+		if prevErr != nil {
+			return AuthSession{}, prevErr
+		}
+		if found && prev.RevokedAt == "" && authsvc.WithinRefreshGrace(prev.RotatedAt, time.Now().UTC()) {
+			return AuthSession{}, authsvc.NewRefreshInProgressError()
+		}
 		reuseSessionID := authsvc.PopReuseSessionContext(ctx, redisManager, hash)
+		if reuseSessionID == "" && found {
+			reuseSessionID = prev.ID
+		}
 		if reuseSessionID != "" {
 			if revokeErr := authsvc.RevokeSessionByIDContext(ctx, store, redisManager, reuseSessionID); revokeErr != nil {
 				// 撤销重放会话失败属于基础设施错误，不能误判为凭证无效而清除前端 Cookie。
@@ -80,21 +93,32 @@ func (svc Service) RefreshSession(ctx context.Context, redisManager *platformred
 	}
 	oldHash := session.RefreshTokenHash
 	newRefreshToken, newRefreshHash := authsvc.NewRefreshToken()
+	nowTime := time.Now().UTC()
+	now := nowTime.Format(time.RFC3339)
 	session.RefreshTokenHash = newRefreshHash
-	session.ExpiresAt = time.Now().Add(authsvc.RefreshTokenTTL()).UTC().Format(time.RFC3339)
-	session.LastSeenAt = kernel.Now()
+	session.ExpiresAt = nowTime.Add(authsvc.RefreshTokenTTL()).Format(time.RFC3339)
+	session.LastSeenAt = now
 	session.DeviceID = kernel.FirstNonBlankRaw(meta.DeviceID, session.DeviceID)
 	session.IP = meta.IP
 	session.UserAgent = authsvc.Truncate(kernel.FirstNonBlankRaw(meta.UserAgent, session.UserAgent), 512)
-	// CAS 轮换：并发 refresh/旧 token 重放时 RowsAffected=0，必须拒绝并吊销会话。
-	rotated, err := authrepository.NewStore(store).RotateSessionRefresh(session.ID, oldHash, newRefreshHash, session.ExpiresAt, session.LastSeenAt)
+	// CAS 轮换：并发 refresh 时 RowsAffected=0；旧哈希与轮换时间、设备/IP/UA 同事务落库。
+	rotated, err := repo.RotateSessionRefresh(session, oldHash, session.LastSeenAt)
 	if err != nil {
 		return AuthSession{}, err
 	}
 	if !rotated {
-		// 并发 refresh 竞争失败只拒绝当前请求，不误吊销赢家刚轮换的新会话；
-		// 只有旧令牌在 Redis 重放标记中被确认时才走吊销路径（见上方 GetSessionByRefreshHash 缺失分支）。
-		authsvc.RecordRiskEventContext(ctx, store, "refresh_token_cas_conflict", session.UserID, meta.IP, meta.DeviceID, "", "刷新令牌并发轮换失败")
+		// CAS 未命中需精确区分：若会话已吊销/过期/不存在或已超出宽限窗，必须返回 401 凭证失效；
+		// 仅确认已被并发刷新赢家轮换且仍在宽限窗内时，才返回可重试的 409 refresh_in_progress。
+		latest, exists, latestErr := repo.GetSessionByID(session.ID)
+		if latestErr != nil {
+			return AuthSession{}, latestErr
+		}
+		if !exists || latest.RevokedAt != "" || authsvc.SessionExpired(latest) {
+			return AuthSession{}, authsvc.NewCredentialError("登录状态已失效，请重新登录")
+		}
+		if latest.PreviousRefreshHash == oldHash && authsvc.WithinRefreshGrace(latest.RotatedAt, time.Now().UTC()) {
+			return AuthSession{}, authsvc.NewRefreshInProgressError()
+		}
 		return AuthSession{}, authsvc.NewCredentialError("登录状态已失效，请重新登录")
 	}
 	authsvc.MarkRefreshReuseContext(ctx, redisManager, oldHash, session.ID)
@@ -121,8 +145,8 @@ func (svc Service) SessionIDByRefreshToken(refreshToken string) (string, bool, e
 
 // RevokeUserSessions 吊销用户全部会话，可保留当前会话。
 func (svc Service) RevokeUserSessions(ctx context.Context, redisManager *platformredis.Manager, userID string, exceptSessionID string) error {
-	store := svc.store
-	if err := authrepository.NewStore(store).RevokeUserSessions(userID, exceptSessionID, kernel.Now()); err != nil {
+	store := svc.store.WithContext(ctx)
+	if err := authrepository.NewStore(store).WithContext(ctx).RevokeUserSessions(userID, exceptSessionID, time.Now().UTC().Format(time.RFC3339)); err != nil {
 		return err
 	}
 	return authsvc.ClearSessionCacheContext(ctx, store, redisManager, userID, exceptSessionID)
@@ -134,8 +158,8 @@ func (svc Service) AdminRevokeUserSessions(ctx context.Context, redisManager *pl
 	if userID == "" {
 		return kernel.BadRequest("用户不存在")
 	}
-	err := svc.store.Transaction(func(tx *gorm.DB) error {
-		if err := authrepository.NewStore(tx).RevokeUserSessions(userID, "", kernel.Now()); err != nil {
+	err := svc.store.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := authrepository.NewStore(tx).WithContext(ctx).RevokeUserSessions(userID, "", time.Now().UTC().Format(time.RFC3339)); err != nil {
 			return err
 		}
 		if strings.TrimSpace(actorID) != "" {
@@ -158,7 +182,7 @@ func SessionIDFromToken(tokenText string) (string, bool) {
 	return claims.SessionID, true
 }
 
-func (svc Service) buildAuthSession(store *gorm.DB, account userssvc.AuthAccount, session authdto.UserSession, refreshToken string) (AuthSession, error) {
+func (svc Service) buildAuthSession(store *gorm.DB, account userssvc.AuthAccount, session authmodel.UserSession, refreshToken string) (AuthSession, error) {
 	token, expiresIn, err := newAccessToken(account, session)
 	if err != nil {
 		return AuthSession{}, err
@@ -175,7 +199,7 @@ func (svc Service) buildAuthSession(store *gorm.DB, account userssvc.AuthAccount
 	}, nil
 }
 
-func newAccessToken(account userssvc.AuthAccount, session authdto.UserSession) (string, time.Duration, error) {
+func newAccessToken(account userssvc.AuthAccount, session authmodel.UserSession) (string, time.Duration, error) {
 	ttl := authsvc.AccessTokenTTL()
 	claims := authsvc.TokenClaims{
 		UserID:    account.ID,

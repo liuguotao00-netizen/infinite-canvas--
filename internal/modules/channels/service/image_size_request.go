@@ -232,21 +232,6 @@ func imageDimensionGCD(left, right int) int {
 	return left
 }
 
-func imageResolutionTier(quality string) string {
-	switch strings.ToLower(strings.TrimSpace(quality)) {
-	case "1k", "low":
-		return "1k"
-	case "1.5k":
-		return "1.5k"
-	case "2k", "medium":
-		return "2k"
-	case "4k", "high":
-		return "4k"
-	default:
-		return ""
-	}
-}
-
 func declaredImageResolutionTier(value string) string {
 	switch strings.ToLower(strings.TrimSpace(value)) {
 	case "1k", "1.5k", "2k", "4k":
@@ -256,8 +241,7 @@ func declaredImageResolutionTier(value string) string {
 	}
 }
 
-// Legacy aliases are meaningful only when the model explicitly declares resolution tiers.
-// Ordinary image quality never selects a pixel preset.
+// imagePresetSelectionTier 仅匹配模型显式声明的分辨率档位（1k/1.5k/2k/4k），不映射旧 quality 别名。
 func imagePresetSelectionTier(profile *ImageCapabilityConfig, value string) string {
 	if profile == nil {
 		return ""
@@ -273,18 +257,7 @@ func imagePresetSelectionTier(profile *ImageCapabilityConfig, value string) stri
 		}
 		return ""
 	}
-	if tier := declaredImageResolutionTier(value); tier != "" {
-		return tier
-	}
-	if profile.Resolution.Supported || (profile.Quality.Supported && profile.ResolutionUsesQuality) {
-		return imageResolutionTier(value)
-	}
-	for _, quality := range profile.Quality.Values {
-		if declaredImageResolutionTier(quality) != "" {
-			return imageResolutionTier(value)
-		}
-	}
-	return ""
+	return declaredImageResolutionTier(value)
 }
 
 func imagePresetDefaultTier(profile *ImageCapabilityConfig) string {

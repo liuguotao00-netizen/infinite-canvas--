@@ -4,6 +4,7 @@ import (
 	kernel "mfncanvas/internal/platform/kernel"
 
 	usersdto "mfncanvas/internal/modules/users/dto"
+	usersmodel "mfncanvas/internal/modules/users/model"
 	"strings"
 )
 
@@ -11,10 +12,10 @@ func (store *Store) ListUsersFiltered(q kernel.Query, role, group string) ([]use
 	db := store.DB()
 	var err error
 	q.Normalize()
-	tx := db.Model(&usersdto.User{})
+	tx := db.Model(&usersmodel.User{})
 	if keyword := strings.TrimSpace(q.Keyword); keyword != "" {
-		like := "%" + keyword + "%"
-		tx = tx.Where("username LIKE ? OR phone LIKE ?", like, like)
+		like := "%" + escapeUserLikePattern(keyword) + "%"
+		tx = tx.Where("username ILIKE ? ESCAPE '\\' OR display_name ILIKE ? ESCAPE '\\' OR phone LIKE ? ESCAPE '\\'", like, like, like)
 	}
 	if status := strings.TrimSpace(q.Status); status != "" {
 		tx = tx.Where("status = ?", status)
@@ -33,15 +34,11 @@ func (store *Store) ListUsersFiltered(q kernel.Query, role, group string) ([]use
 	if err := tx.Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
-	var users []usersdto.User
-	err = tx.Order("created_at desc").Offset(q.Offset()).Limit(q.PageSize).Find(&users).Error
+	var rows []usersmodel.User
+	err = tx.Order("created_at desc").Offset(q.Offset()).Limit(q.PageSize).Find(&rows).Error
+	users := make([]usersdto.User, len(rows))
+	for i := range rows {
+		users[i] = usersdto.User(rows[i])
+	}
 	return users, total, err
-}
-
-func (store *Store) CountActiveAdmins() (int64, error) {
-	db := store.DB()
-	var err error
-	var total int64
-	err = db.Model(&usersdto.User{}).Where("role = ? AND status = ?", usersdto.UserRoleAdmin, usersdto.UserStatusActive).Count(&total).Error
-	return total, err
 }

@@ -1,18 +1,12 @@
 package service
 
 import (
-	settingssvc "mfncanvas/internal/modules/settings/service"
-
-	gorm "gorm.io/gorm"
+	"encoding/json"
+	"strings"
 
 	channelsdto "mfncanvas/internal/modules/channels/dto"
-
-	"encoding/json"
-	channelsrepository "mfncanvas/internal/modules/channels/repository"
-
+	"mfncanvas/internal/platform/kernel"
 	pricevalue "mfncanvas/internal/shared/pricing"
-
-	"strings"
 )
 
 func AdminChannelModelDisplayName(value string) string {
@@ -90,11 +84,11 @@ func AdminMapPriceTiers(tiers []channelsdto.ChannelModelPriceTier) []adminChanne
 
 func ApplyCanonicalPriceTierSelector(item *channelsdto.ChannelModelPriceTier, selector map[string]any) error {
 	if item == nil {
-		return settingssvc.BadRequest("价格档无效")
+		return kernel.BadRequest("价格档无效")
 	}
 	canonical, key, err := pricevalue.CanonicalSKUSelector(selectorStringMapFromAny(selector))
 	if err != nil {
-		return settingssvc.BadRequest("价格档选择器无法规范化")
+		return kernel.BadRequest("价格档选择器无法规范化")
 	}
 	item.Selector = canonical
 	item.SelectorKey = key
@@ -173,18 +167,18 @@ type AdminChannelModelSaveInput struct {
 
 func PrepareWorkflowCapabilityConfigForSave(modelName string, raw json.RawMessage) (json.RawMessage, error) {
 	if strings.TrimSpace(modelName) == "" {
-		return nil, settingssvc.BadRequest("请填写工作流标识")
+		return nil, kernel.BadRequest("请填写工作流标识")
 	}
 	if len(strings.TrimSpace(string(raw))) == 0 {
-		return nil, settingssvc.BadRequest("请配置工作流合同")
+		return nil, kernel.BadRequest("请配置工作流合同")
 	}
 	profile, err := DecodeModelCapabilityConfig(raw)
 	if err != nil || profile == nil || profile.Workflow == nil {
-		return nil, settingssvc.BadRequest("请配置工作流合同")
+		return nil, kernel.BadRequest("请配置工作流合同")
 	}
 	kind := strings.ToLower(strings.TrimSpace(profile.Workflow.Kind))
 	if kind != "workflow" && kind != "app" {
-		return nil, settingssvc.BadRequest("工作流类型须为 workflow 或 app")
+		return nil, kernel.BadRequest("工作流类型须为 workflow 或 app")
 	}
 	profile.Workflow.Kind = kind
 	if profile.Version <= 0 {
@@ -192,14 +186,14 @@ func PrepareWorkflowCapabilityConfigForSave(modelName string, raw json.RawMessag
 	}
 	var probe any
 	if err := json.Unmarshal(raw, &probe); err != nil {
-		return nil, settingssvc.BadRequest("capabilityConfig 须为 JSON 对象")
+		return nil, kernel.BadRequest("capabilityConfig 须为 JSON 对象")
 	}
 	if probe == nil || (func() bool { _, ok := probe.(map[string]any); return !ok })() {
-		return nil, settingssvc.BadRequest("capabilityConfig 须为 JSON 对象")
+		return nil, kernel.BadRequest("capabilityConfig 须为 JSON 对象")
 	}
 	out, err := json.Marshal(profile)
 	if err != nil {
-		return nil, settingssvc.BadRequest("capabilityConfig 无法解析")
+		return nil, kernel.BadRequest("capabilityConfig 无法解析")
 	}
 	return out, nil
 }
@@ -223,12 +217,4 @@ func SupportsTokenBilling(capability, protocol string) bool {
 		return protocol == string(channelsdto.ChannelInterfaceEvoLinkQwenAudioTTS)
 	}
 	return false
-}
-
-func ChannelModelPricingEnabled(store *gorm.DB, row channelsdto.ChannelModel) bool {
-	ok, err := channelsrepository.NewStore(store).ChannelPriceConfigured(row.ChannelID, row.ModelKey)
-	if err != nil {
-		return row.PriceConfigured
-	}
-	return ok
 }

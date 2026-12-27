@@ -9,8 +9,7 @@ import (
 const creditsScale int64 = 1_000_000
 
 var (
-	errModelPriceNotConfigured = errors.New("模型价格未配置")
-	errGroupFXNotConfigured    = errors.New("当前用户组未配置该货币兑换比例")
+	errGroupFXNotConfigured = errors.New("当前用户组未配置该货币兑换比例")
 )
 
 func (svc Service) normalizePriceCurrency(currency string) (string, error) {

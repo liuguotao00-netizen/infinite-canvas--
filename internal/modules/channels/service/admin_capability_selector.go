@@ -1,7 +1,7 @@
 package service
 
 import (
-	settingssvc "mfncanvas/internal/modules/settings/service"
+	"mfncanvas/internal/platform/kernel"
 
 	"fmt"
 	"mfncanvas/internal/shared/protocol"
@@ -134,7 +134,7 @@ func ValidatePriceTierSelectorOverlap(selectors []map[string]any) error {
 				}
 			}
 			if overlap {
-				return settingssvc.BadRequest(fmt.Sprintf("价格档 %d 与 %d 条件重复或同优先级重叠，请调整", previous+1, index+1))
+				return kernel.BadRequest(fmt.Sprintf("价格档 %d 与 %d 条件重复或同优先级重叠，请调整", previous+1, index+1))
 			}
 		}
 	}

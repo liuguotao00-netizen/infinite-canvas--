@@ -2,16 +2,16 @@ package application
 
 import (
 	"context"
+	"mfncanvas/internal/testutil/testdb"
 	"testing"
 
-	authdto "mfncanvas/internal/modules/auth/dto"
+	authmodel "mfncanvas/internal/modules/auth/model"
 	authrepository "mfncanvas/internal/modules/auth/repository"
 	userssvc "mfncanvas/internal/modules/users/service"
-	"mfncanvas/internal/platform/database"
 )
 
 func TestSaveUserAndDeleteUserRevokeSessionsInTransaction(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	svc := New(store, Deps{})
 	saved, err := svc.SaveUser(context.Background(), nil, "admin-1", userssvc.AuthAccount{
 		Username: "revoke-user", Role: userssvc.AuthRoleUser, Status: userssvc.AuthStatusActive, UserGroup: "default",
@@ -19,7 +19,7 @@ func TestSaveUserAndDeleteUserRevokeSessionsInTransaction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	session := authdto.UserSession{
+	session := authmodel.UserSession{
 		ID: "sess-save", UserID: saved.ID, JTI: "jti-save", RefreshTokenHash: "hash-save",
 		CreatedAt: "2026-01-01T00:00:00Z", LastSeenAt: "2026-01-01T00:00:00Z", ExpiresAt: "2099-01-01T00:00:00Z",
 	}
@@ -42,7 +42,7 @@ func TestSaveUserAndDeleteUserRevokeSessionsInTransaction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := authrepository.NewStore(store).SaveSession(authdto.UserSession{
+	if err := authrepository.NewStore(store).SaveSession(authmodel.UserSession{
 		ID: "sess-del", UserID: created.ID, JTI: "jti-del", RefreshTokenHash: "hash-del",
 		CreatedAt: "2026-01-01T00:00:00Z", LastSeenAt: "2026-01-01T00:00:00Z", ExpiresAt: "2099-01-01T00:00:00Z",
 	}); err != nil {

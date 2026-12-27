@@ -27,7 +27,6 @@ func RuntimeChannelFromModel(channel channelsdto.ModelChannel) channelsdto.Chann
 		ID: normalized.ID, APIFormat: normalized.APIFormat, Name: normalized.Name,
 		BaseURL: normalized.BaseURL, APIKey: normalized.APIKey, UploadAPIKey: normalized.UploadAPIKey,
 		Models: models, BridgeID: normalized.BridgeID,
-		RetiredModels:  append([]string(nil), normalized.RetiredModels...),
 		MediaTransport: mediaTransport, Timeout: normalized.Timeout, Enabled: normalized.Enabled, Remark: normalized.Remark,
 	}
 }
@@ -37,7 +36,7 @@ func ModelChannelFromRuntime(channel channelsdto.ChannelRuntime) channelsdto.Mod
 	return NormalizeModelChannel(channelsdto.ModelChannel{
 		ID: channel.ID, APIFormat: channel.APIFormat, Name: channel.Name, BaseURL: channel.BaseURL,
 		APIKey: channel.APIKey, UploadAPIKey: channel.UploadAPIKey, Models: append([]string(nil), channel.Models...),
-		BridgeID: channel.BridgeID, RetiredModels: append([]string(nil), channel.RetiredModels...),
+		BridgeID:       channel.BridgeID,
 		MediaTransport: channel.MediaTransport, Timeout: channel.Timeout, Enabled: channel.Enabled, Remark: channel.Remark,
 	})
 }

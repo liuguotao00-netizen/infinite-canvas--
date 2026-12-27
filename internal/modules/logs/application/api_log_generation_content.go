@@ -13,7 +13,7 @@ import (
 	logsdto "mfncanvas/internal/modules/logs/dto"
 	logsrepository "mfncanvas/internal/modules/logs/repository"
 	logssvc "mfncanvas/internal/modules/logs/service"
-	settingssvc "mfncanvas/internal/modules/settings/service"
+	"mfncanvas/internal/platform/kernel"
 )
 
 func safeGenerationText(value string, limit int, secrets ...string) string {
@@ -25,7 +25,7 @@ func safeGenerationText(value string, limit int, secrets ...string) string {
 	value = logssvc.GenerationLinkPattern.ReplaceAllString(value, "[媒体地址已隐藏]")
 	value = logssvc.GenerationSecretPattern.ReplaceAllString(value, "[REDACTED]")
 	value = logssvc.GenerationBearerPattern.ReplaceAllString(value, "[REDACTED]")
-	return truncateRunes(strings.ToValidUTF8(value, "\uFFFD"), limit)
+	return kernel.TruncateRunes(strings.ToValidUTF8(value, "\uFFFD"), limit)
 }
 
 // captureAPILogGenerationFromBody 使用截断前的原始请求体构建快照；请求体被截断时标记 Incomplete。
@@ -238,12 +238,12 @@ func (svc Service) PrepareAdminAPICallLogReferenceDelivery(actor Actor, logID, r
 		return nil, err
 	}
 	if log == nil {
-		return nil, settingssvc.BadRequest("请求日志不存在")
+		return nil, kernel.BadRequest("请求日志不存在")
 	}
 	view := log.View()
 	snapshot, _ := svc.apiLogGenerationSnapshotFor(store, &view)
 	if snapshot == nil {
-		return nil, settingssvc.BadRequest("原始媒体不存在或不可访问")
+		return nil, kernel.BadRequest("原始媒体不存在或不可访问")
 	}
 	for _, ref := range snapshot.References {
 		if ref.ID != referenceID {
@@ -251,5 +251,5 @@ func (svc Service) PrepareAdminAPICallLogReferenceDelivery(actor Actor, logID, r
 		}
 		return svc.apiLogReferenceResource(store, &view, ref)
 	}
-	return nil, settingssvc.BadRequest("原始媒体不存在或不可访问")
+	return nil, kernel.BadRequest("原始媒体不存在或不可访问")
 }

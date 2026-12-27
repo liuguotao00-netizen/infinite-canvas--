@@ -12,13 +12,16 @@ import (
 	kernel "mfncanvas/internal/platform/kernel"
 )
 
-// EffectiveGroupCodeForUserID 按用户 ID 解析当前生效用户组；用户不存在返回空而不报错。
+// EffectiveGroupCodeForUserID 按用户 ID 解析当前生效用户组；用户不存在返回空而不报错，会员读取失败显式返回错误。
 func (svc Service) EffectiveGroupCodeForUserID(store *gorm.DB, userID string, at time.Time) (string, string, error) {
 	user, ok, err := usersrepository.NewStore(store).GetUserByID(strings.TrimSpace(userID))
 	if err != nil || !ok {
 		return "", "", err
 	}
-	code, endsAt := svc.EffectiveUserGroupCodeForUser(store, user, at)
+	code, endsAt, err := svc.EffectiveUserGroupCodeForUser(store, user, at)
+	if err != nil {
+		return "", "", err
+	}
 	return code, endsAt, nil
 }
 
@@ -46,7 +49,10 @@ func (svc Service) GroupAccessForUser(store *gorm.DB, userID string) (usersdto.G
 	if !ok {
 		return usersdto.GroupAccess{}, kernel.BadRequest("用户不存在")
 	}
-	code, _ := svc.EffectiveUserGroupCodeForUser(store, user, time.Now().UTC())
+	code, _, err := svc.EffectiveUserGroupCodeForUser(store, user, time.Now().UTC())
+	if err != nil {
+		return usersdto.GroupAccess{}, err
+	}
 	group, err := usersrepository.NewStore(store).GetUserGroupByCode(code)
 	if err != nil {
 		return usersdto.GroupAccess{}, err
@@ -88,7 +94,7 @@ func (svc Service) RequireChannelAccessByUserID(store *gorm.DB, userID, channelI
 	if !ok {
 		return kernel.NewBusinessError(kernel.ReasonChannelNotAllowed, "用户不存在")
 	}
-	return svc.RequireUserChannelAccess(user, channelID, user.Role == usersdto.UserRoleAdmin)
+	return svc.requireUserChannelAccess(store, user, channelID, user.Role == usersdto.UserRoleAdmin)
 }
 
 func (svc Service) storeWith(store *gorm.DB) *gorm.DB {

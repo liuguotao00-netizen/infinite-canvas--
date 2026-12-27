@@ -23,7 +23,12 @@ type bindPhoneBody struct {
 }
 
 type deleteAccountBody struct {
-	Code string `json:"code"`
+	Code     string `json:"code"`
+	Password string `json:"password"`
+}
+
+type updateProfileBody struct {
+	DisplayName string `json:"displayName"`
 }
 
 type sendBoundSmsBody struct {
@@ -37,7 +42,7 @@ type sendBoundSmsBody struct {
 func (endpoints Endpoints) AuthSendBoundSms(redisManager *platformredis.Manager, w http.ResponseWriter, r *http.Request) {
 	user, ok := endpoints.UserFromContext(r.Context())
 	if !ok {
-		httpx.Fail(w, "未登录")
+		httpx.FailError(w, kernel.Unauthorized("未登录"))
 		return
 	}
 	var body sendBoundSmsBody
@@ -63,7 +68,7 @@ func (endpoints Endpoints) AuthSendBoundSms(redisManager *platformredis.Manager,
 func (endpoints Endpoints) AuthSetupPassword(redisManager *platformredis.Manager, w http.ResponseWriter, r *http.Request) {
 	user, ok := endpoints.UserFromContext(r.Context())
 	if !ok {
-		httpx.Fail(w, "未登录")
+		httpx.FailError(w, kernel.Unauthorized("未登录"))
 		return
 	}
 	var body setupPasswordBody
@@ -71,7 +76,7 @@ func (endpoints Endpoints) AuthSetupPassword(redisManager *platformredis.Manager
 		return
 	}
 	if body.Password != body.ConfirmPassword {
-		httpx.Fail(w, "两次输入的密码不一致")
+		httpx.FailError(w, kernel.NewBusinessError(kernel.ReasonPasswordMismatch, "两次输入的密码不一致"))
 		return
 	}
 	token, _, _ := sessionhttp.ParseRequestToken(r)
@@ -87,43 +92,66 @@ func (endpoints Endpoints) AuthSetupPassword(redisManager *platformredis.Manager
 func (endpoints Endpoints) AuthBindPhone(redisManager *platformredis.Manager, w http.ResponseWriter, r *http.Request) {
 	user, ok := endpoints.UserFromContext(r.Context())
 	if !ok {
-		httpx.Fail(w, "未登录")
+		httpx.FailError(w, kernel.Unauthorized("未登录"))
 		return
 	}
 	var body bindPhoneBody
 	if err := httpx.DecodeJSON(w, r, &body); err != nil {
 		return
 	}
-	if err := endpoints.AuthSecurityUseCases.BindPhone(r.Context(), redisManager, user.ID, body.NewPhone, body.NewCode, body.OldCode); err != nil {
+	token, _, _ := sessionhttp.ParseRequestToken(r)
+	sessionID, _ := endpoints.AuthSecurityUseCases.SessionIDFromToken(token)
+	if err := endpoints.AuthSecurityUseCases.BindPhone(r.Context(), redisManager, user.ID, body.NewPhone, body.NewCode, body.OldCode, sessionID); err != nil {
 		httpx.FailError(w, err)
 		return
 	}
 	httpx.OK(w, true)
 }
 
-// AuthDeleteAccount 当前用户注销账号（需短信验证码）。
+// AuthDeleteAccount 当前用户注销账号（已绑手机需短信验证码，未绑手机需当前密码）。
 func (endpoints Endpoints) AuthDeleteAccount(redisManager *platformredis.Manager, w http.ResponseWriter, r *http.Request) {
 	user, ok := endpoints.UserFromContext(r.Context())
 	if !ok {
-		httpx.Fail(w, "未登录")
+		httpx.FailError(w, kernel.Unauthorized("未登录"))
 		return
 	}
 	var body deleteAccountBody
 	if err := httpx.DecodeJSON(w, r, &body); err != nil {
 		return
 	}
-	if err := endpoints.AuthSecurityUseCases.DeleteAccount(r.Context(), redisManager, user.ID, body.Code); err != nil {
+	if err := endpoints.AuthSecurityUseCases.DeleteAccount(r.Context(), redisManager, user.ID, body.Code, body.Password); err != nil {
 		httpx.FailError(w, err)
 		return
 	}
+	// 账号已注销、会话全部吊销，同时清理浏览器 Cookie。
+	sessionhttp.ClearAuthCookies(w, r)
 	httpx.OK(w, true)
+}
+
+// AuthUpdateProfile 当前用户自助修改展示昵称（允许重名，不修改登录 username）。
+func (endpoints Endpoints) AuthUpdateProfile(w http.ResponseWriter, r *http.Request) {
+	user, ok := endpoints.UserFromContext(r.Context())
+	if !ok {
+		httpx.FailError(w, kernel.Unauthorized("未登录"))
+		return
+	}
+	var body updateProfileBody
+	if err := httpx.DecodeJSON(w, r, &body); err != nil {
+		return
+	}
+	updated, err := endpoints.AuthSecurityUseCases.UpdateProfile(r.Context(), user.ID, body.DisplayName)
+	if err != nil {
+		httpx.FailError(w, err)
+		return
+	}
+	httpx.OK(w, updated)
 }
 
 // AuthSessions 列出当前用户的全部活跃会话设备。
 func (endpoints Endpoints) AuthSessions(w http.ResponseWriter, r *http.Request) {
 	user, ok := endpoints.UserFromContext(r.Context())
 	if !ok {
-		httpx.Fail(w, "未登录")
+		httpx.FailError(w, kernel.Unauthorized("未登录"))
 		return
 	}
 	token, _, _ := sessionhttp.ParseRequestToken(r)
@@ -140,7 +168,7 @@ func (endpoints Endpoints) AuthSessions(w http.ResponseWriter, r *http.Request) 
 func (endpoints Endpoints) AuthRevokeSession(redisManager *platformredis.Manager, w http.ResponseWriter, r *http.Request, sessionID string) {
 	user, ok := endpoints.UserFromContext(r.Context())
 	if !ok {
-		httpx.Fail(w, "未登录")
+		httpx.FailError(w, kernel.Unauthorized("未登录"))
 		return
 	}
 	if err := endpoints.AuthSecurityUseCases.RevokeSession(r.Context(), redisManager, user.ID, sessionID); err != nil {
@@ -154,7 +182,7 @@ func (endpoints Endpoints) AuthRevokeSession(redisManager *platformredis.Manager
 func (endpoints Endpoints) AuthRevokeOtherSessions(redisManager *platformredis.Manager, w http.ResponseWriter, r *http.Request) {
 	user, ok := endpoints.UserFromContext(r.Context())
 	if !ok {
-		httpx.Fail(w, "未登录")
+		httpx.FailError(w, kernel.Unauthorized("未登录"))
 		return
 	}
 	token, _, _ := sessionhttp.ParseRequestToken(r)

@@ -15,22 +15,6 @@ func requireAdminAuth(actor usersdto.Actor) error {
 	return nil
 }
 
-func percentile(values []int64, p float64) int64 {
-	if len(values) == 0 {
-		return 0
-	}
-	sorted := append([]int64(nil), values...)
-	sort.Slice(sorted, func(i, j int) bool { return sorted[i] < sorted[j] })
-	if p <= 0 {
-		return sorted[0]
-	}
-	if p >= 1 {
-		return sorted[len(sorted)-1]
-	}
-	index := int(float64(len(sorted)-1) * p)
-	return sorted[index]
-}
-
 func percentileInt32(values []int32, p float64) int64 {
 	if len(values) == 0 {
 		return 0

@@ -1,6 +1,10 @@
 package application
 
 import (
+	"mfncanvas/internal/platform/config"
+	"mfncanvas/internal/platform/secret"
+	"mfncanvas/internal/testutil/testdb"
+	"strings"
 	"testing"
 
 	"gorm.io/gorm"
@@ -8,81 +12,30 @@ import (
 	settingsdto "mfncanvas/internal/modules/settings/dto"
 	settingsrepository "mfncanvas/internal/modules/settings/repository"
 	settingsservice "mfncanvas/internal/modules/settings/service"
-	"mfncanvas/internal/platform/database"
 )
-
-type fakeChannelPort struct {
-	channels    []settingsdto.ChannelConfig
-	saveErr     error
-	statsCalled bool
-}
-
-func (f *fakeChannelPort) NormalizeChannels(channels []settingsdto.ChannelConfig) []settingsdto.ChannelConfig {
-	out := make([]settingsdto.ChannelConfig, len(channels))
-	copy(out, channels)
-	for i := range out {
-		if out[i].Timeout <= 0 {
-			out[i].Timeout = 600
-		}
-		if out[i].Models == nil {
-			out[i].Models = []string{}
-		}
-	}
-	return out
-}
-
-func (f *fakeChannelPort) ListChannels(tx *gorm.DB) ([]settingsdto.ChannelConfig, error) {
-	out := make([]settingsdto.ChannelConfig, len(f.channels))
-	copy(out, f.channels)
-	return out, nil
-}
-
-func (f *fakeChannelPort) HydrateChannels(tx *gorm.DB, channels []settingsdto.ChannelConfig) ([]settingsdto.ChannelConfig, error) {
-	out := make([]settingsdto.ChannelConfig, len(channels))
-	copy(out, channels)
-	return out, nil
-}
-
-func (f *fakeChannelPort) AttachInventoryStats(tx *gorm.DB, channels []settingsdto.ChannelConfig) error {
-	f.statsCalled = true
-	for i := range channels {
-		channels[i].InventoryModelCount = len(channels[i].Models)
-		channels[i].EnabledModelCount = len(channels[i].Models)
-	}
-	return nil
-}
-
-func (f *fakeChannelPort) SaveChannels(tx *gorm.DB, channels []settingsdto.ChannelConfig) error {
-	if f.saveErr != nil {
-		return f.saveErr
-	}
-	f.channels = make([]settingsdto.ChannelConfig, len(channels))
-	copy(f.channels, channels)
-	return nil
-}
 
 func newTestSettingsService(t *testing.T, deps Deps) (Service, *gorm.DB) {
 	t.Helper()
-	db := database.OpenTestDB(t)
+	if strings.TrimSpace(config.Cfg.DataEncryptKey) == "" {
+		oldKey := config.Cfg.DataEncryptKey
+		config.Cfg.DataEncryptKey = "test-settings-encrypt-key-32bytes!"
+		t.Cleanup(func() { config.Cfg.DataEncryptKey = oldKey })
+	}
+	db := testdb.OpenTestDB(t)
 	return New(db, deps), db
 }
 
 func TestPublicAndAdminSettingsLifecycle(t *testing.T) {
-	port := &fakeChannelPort{channels: []settingsdto.ChannelConfig{
-		{
-			ID: "c1", Name: "主渠道", BaseURL: "https://api.example", Enabled: true,
-			Models: []string{"m-text", "m-image"}, ModelCapabilities: map[string]string{"m-text": "text", "m-image": "image"},
-			APIKey: "secret-key", UploadAPIKey: "upload-secret", Timeout: 600,
-		},
-	}}
-	svc, db := newTestSettingsService(t, Deps{Channels: port})
+	svc, db := newTestSettingsService(t, Deps{})
+	const adminActor = "admin-1"
 
 	public, err := svc.PublicSettings()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(public.ModelChannel.Channels) != 1 || public.ModelChannel.Channels[0].ID != "c1" {
-		t.Fatalf("public channels = %#v", public.ModelChannel.Channels)
+	// B-B1: 匿名/公开 GET /api/settings 永远返回空 channels 切片，不泄露系统渠道信息。
+	if public.ModelChannel.Channels == nil || len(public.ModelChannel.Channels) != 0 {
+		t.Fatalf("public channels must be empty slice, got %#v", public.ModelChannel.Channels)
 	}
 	if public.ModelChannel.SystemPrompt != "" || public.ModelChannel.SystemPrompts.Image != "" {
 		t.Fatalf("public prompts = %#v", public.ModelChannel)
@@ -94,19 +47,8 @@ func TestPublicAndAdminSettingsLifecycle(t *testing.T) {
 		t.Fatalf("default home banners = %#v", public.Site.HomeBanners)
 	}
 
-	admin, err := svc.AdminSettings()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(admin.Private.Channels) != 1 || admin.Private.Channels[0].APIKey != "" || admin.Private.Channels[0].UploadAPIKey != "" {
-		t.Fatalf("admin channels must hide secrets: %#v", admin.Private.Channels)
-	}
-	if admin.Private.Channels[0].InventoryModelCount != 2 || !port.statsCalled {
-		t.Fatalf("inventory stats missing: %#v", admin.Private.Channels[0])
-	}
-
 	// 站点设置只更新传入字段。
-	savedSite, err := svc.SaveAdminSiteSettings(settingsdto.PublicSiteSetting{HomeBanners: []settingsdto.SiteHomeBanner{{ImageURL: " https://img.example/a.png ", Alt: " A ", Enabled: true}}})
+	savedSite, err := svc.SaveAdminSiteSettings(adminActor, settingsdto.PublicSiteSetting{HomeBanners: []settingsdto.SiteHomeBanner{{ImageURL: " https://img.example/a.png ", Alt: " A ", Enabled: true}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,51 +56,100 @@ func TestPublicAndAdminSettingsLifecycle(t *testing.T) {
 		t.Fatalf("saved site = %#v", savedSite)
 	}
 
-	// 公开配置只更新系统提示词等字段，保持认证与站点不变。
+	// 公开配置只更新系统提示词等字段，保持认证与站点不变，且 GET /admin/settings/public 对称回读。
 	publicInput := settingsdto.PublicSetting{
 		ModelChannel: settingsdto.PublicModelChannelSetting{SystemPrompts: settingsdto.SystemPromptSetting{Image: "统一生图前缀"}},
 	}
-	savedPublic, err := svc.SaveAdminPublicSettings(publicInput)
+	savedPublic, err := svc.SaveAdminPublicSettings(adminActor, publicInput)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if savedPublic.ModelChannel.SystemPrompts.Image != "统一生图前缀" || len(savedPublic.Site.HomeBanners) != 1 {
+	if savedPublic.ModelChannel.SystemPrompts.Image != "统一生图前缀" || len(savedPublic.Site.HomeBanners) != 1 || !savedPublic.Features.CreditsEnabled {
 		t.Fatalf("saved public = %#v", savedPublic)
 	}
+	readPublic, err := svc.AdminPublicSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if readPublic.ModelChannel.SystemPrompts.Image != "统一生图前缀" || len(readPublic.Site.HomeBanners) != 1 || !readPublic.Features.CreditsEnabled {
+		t.Fatalf("admin public readback = %#v", readPublic)
+	}
 
-	// 短信配置：留空密钥保留旧值，响应清空密钥。
-	if _, err := svc.SaveAdminSmsSettings(true, settingsdto.SmsAuthSetting{
-		Provider: "aliyun", Aliyun: settingsdto.SmsVendorSetting{AccessKeyID: "ak", AccessKeySecret: "top-secret"},
+	// 短信配置：留空密钥保留旧值，保存与只读 GET 均返回脱敏最小 DTO（含 hasAccessKeySecret 标记与腾讯云 Region 透传）。
+	if _, err := svc.SaveAdminSmsSettings(adminActor, settingsdto.AdminSmsSettingsPayload{
+		Enabled: true,
+		Sms: settingsdto.SmsAuthSetting{
+			Provider: "aliyun",
+			Aliyun:   settingsdto.SmsVendorSetting{AccessKeyID: "ak", AccessKeySecret: "top-secret"},
+			Tencent:  settingsdto.SmsVendorSetting{AccessKeyID: "tc-ak", AccessKeySecret: "", HasAccessKeySecret: true, Region: "ap-beijing", SDKAppID: "1400000001"},
+		},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	view, err := svc.SaveAdminSmsSettings(true, settingsdto.SmsAuthSetting{
-		Provider: "aliyun", Aliyun: settingsdto.SmsVendorSetting{AccessKeyID: "ak", AccessKeySecret: ""},
+	smsSaved, err := svc.SaveAdminSmsSettings(adminActor, settingsdto.AdminSmsSettingsPayload{
+		Enabled: true,
+		Sms: settingsdto.SmsAuthSetting{
+			Provider: "aliyun",
+			Aliyun:   settingsdto.SmsVendorSetting{AccessKeyID: "ak", AccessKeySecret: ""},
+			Tencent:  settingsdto.SmsVendorSetting{AccessKeyID: "tc-ak", AccessKeySecret: "", Region: "ap-beijing", SDKAppID: "1400000001"},
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if view.Private.Auth.Sms.Aliyun.AccessKeySecret != "" {
-		t.Fatal("sms secret must not be returned")
+	if !smsSaved.Enabled || smsSaved.Sms.Aliyun.AccessKeySecret != "" || !smsSaved.Sms.Aliyun.HasAccessKeySecret {
+		t.Fatalf("sms response must redact aliyun secret and set hasAccessKeySecret=true: %#v", smsSaved)
+	}
+	if smsSaved.Sms.Tencent.HasAccessKeySecret || smsSaved.Sms.Tencent.Region != "ap-beijing" {
+		t.Fatalf("tencent must have hasAccessKeySecret=false and preserve region=ap-beijing: %#v", smsSaved.Sms.Tencent)
+	}
+	smsRead, err := svc.AdminSmsSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !smsRead.Enabled || smsRead.Sms.Provider != "aliyun" || smsRead.Sms.Aliyun.AccessKeyID != "ak" || smsRead.Sms.Aliyun.AccessKeySecret != "" || !smsRead.Sms.Aliyun.HasAccessKeySecret {
+		t.Fatalf("sms readback must be minimal and redacted with hasAccessKeySecret=true: %#v", smsRead)
+	}
+	if smsRead.Sms.Tencent.HasAccessKeySecret || smsRead.Sms.Tencent.Region != "ap-beijing" {
+		t.Fatalf("sms readback must keep tencent region and false secret flag: %#v", smsRead.Sms.Tencent)
+	}
+	// 验证数据库落库的是密文而非明文。
+	rawStored, err := settingsrepository.GetSettings(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(rawStored.Private.Auth.Sms.Aliyun.AccessKeySecret, secret.CipherPrefix) {
+		t.Fatalf("aliyun sms secret must be stored encrypted, got %q", rawStored.Private.Auth.Sms.Aliyun.AccessKeySecret)
 	}
 	authSettings, err := settingsservice.ReadAuthSettings(db)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if authSettings.Sms.Aliyun.AccessKeySecret != "top-secret" || !authSettings.SmsEnabled {
-		t.Fatalf("sms secret was not preserved: %#v", authSettings)
+	if authSettings.Sms.Aliyun.AccessKeySecret != "top-secret" || !authSettings.SmsEnabled || authSettings.Sms.Tencent.Region != "ap-beijing" {
+		t.Fatalf("sms secret/region was not preserved: %#v", authSettings)
 	}
 
-	// 支付设置：非法汇率拒绝，合法汇率归一化。
-	if _, err := svc.SaveAdminPaymentSettings(AdminPaymentSettingsInput{Private: AdminPaymentPrivateSettingsInput{Payment: settingsdto.PrivatePaymentSetting{UsdCnyRate: "bad"}}}); err == nil {
+	// 支付设置：非法汇率拒绝，合法汇率归一化且 GET /admin/settings/payment 对称回读。
+	if _, err := svc.SaveAdminPaymentSettings(adminActor, settingsdto.PrivatePaymentSetting{UsdCnyRate: "bad"}); err == nil {
 		t.Fatal("invalid usd/cny rate must fail")
 	}
-	if _, err := svc.SaveAdminPaymentSettings(AdminPaymentSettingsInput{Private: AdminPaymentPrivateSettingsInput{Payment: settingsdto.PrivatePaymentSetting{
+	paymentSaved, err := svc.SaveAdminPaymentSettings(adminActor, settingsdto.PrivatePaymentSetting{
 		DefaultCurrency: "usd", UsdCnyRate: "7.250000", Membership: settingsdto.MembershipSalesSetting{SalesEnabled: true},
-	}}}); err != nil {
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
-	settingsRow, err := settingsrepository.GetSettings[settingsdto.ChannelConfig](db)
+	if paymentSaved.DefaultCurrency != "USD" || paymentSaved.UsdCnyRate != "7.25" || !paymentSaved.Membership.SalesEnabled {
+		t.Fatalf("payment response = %#v", paymentSaved)
+	}
+	paymentRead, err := svc.AdminPaymentSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if paymentRead.DefaultCurrency != "USD" || paymentRead.UsdCnyRate != "7.25" || !paymentRead.Membership.SalesEnabled {
+		t.Fatalf("payment readback = %#v", paymentRead)
+	}
+	settingsRow, err := settingsrepository.GetSettings(db)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,22 +157,37 @@ func TestPublicAndAdminSettingsLifecycle(t *testing.T) {
 		t.Fatalf("payment settings = %#v", settingsRow.Private.Payment)
 	}
 
-	// 基础设置：非法 cron 拒绝，合法保存后触发清理调度刷新。
+	// 基础设置：非法 cron 拒绝，合法保存后触发清理调度刷新，且 GET /admin/settings/basic 对称回读。
 	cleanupRefreshed := false
 	svc.deps.RefreshLogCleanup = func() { cleanupRefreshed = true }
 	badCron := settingsservice.NormalizeAPILogSetting(settingsdto.APILogSetting{Cleanup: settingsdto.APICallLogCleanupSetting{Cron: "bad", RetentionDays: 7}})
-	badInput := AdminBasicSettingsInput{Private: AdminBasicPrivateSettingsInput{APILog: badCron}}
-	if _, err := svc.SaveAdminBasicSettings(badInput); err == nil {
+	badInput := settingsdto.AdminBasicSettingsPayload{APILog: badCron}
+	if _, err := svc.SaveAdminBasicSettings(adminActor, badInput); err == nil {
 		t.Fatal("invalid cleanup cron must fail")
 	}
 	disabled := false
 	allowRegister := false
-	basicInput := AdminBasicSettingsInput{
-		Public:  AdminBasicPublicSettingsInput{Auth: settingsdto.PublicAuthSetting{AllowRegister: &allowRegister, Legal: settingsdto.PublicLegalSetting{TermsURL: "https://terms.example"}}},
-		Private: AdminBasicPrivateSettingsInput{APILog: settingsdto.APILogSetting{Cleanup: settingsdto.APICallLogCleanupSetting{Enabled: &disabled, Cron: "0 4 * * *", RetentionDays: 30}}},
+	basicInput := settingsdto.AdminBasicSettingsPayload{
+		Auth:   settingsdto.AdminBasicAuthSetting{AllowRegister: &allowRegister, Legal: settingsdto.PublicLegalSetting{TermsURL: "https://terms.example"}},
+		APILog: settingsdto.APILogSetting{Cleanup: settingsdto.APICallLogCleanupSetting{Enabled: &disabled, Cron: "0 4 * * *", RetentionDays: 30}},
 	}
-	if _, err := svc.SaveAdminBasicSettings(basicInput); err != nil {
+	basicSaved, err := svc.SaveAdminBasicSettings(adminActor, basicInput)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if basicSaved.Auth.AllowRegister == nil || *basicSaved.Auth.AllowRegister || basicSaved.Auth.Legal.TermsURL != "https://terms.example" || basicSaved.APILog.Cleanup.RetentionDays != 30 {
+		t.Fatalf("basic response = %#v", basicSaved)
+	}
+	basicRead, err := svc.AdminBasicSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if basicRead.Auth.AllowRegister == nil || *basicRead.Auth.AllowRegister || basicRead.Auth.Legal.TermsURL != "https://terms.example" || basicRead.APILog.Cleanup.RetentionDays != 30 {
+		t.Fatalf("basic readback = %#v", basicRead)
+	}
+	authAfterBasic, err := settingsservice.ReadAuthSettings(db)
+	if err != nil || !authAfterBasic.SmsEnabled || authAfterBasic.Sms.Aliyun.AccessKeySecret != "top-secret" {
+		t.Fatalf("basic save must not clobber sms enabled/secrets: %#v err=%v", authAfterBasic, err)
 	}
 	if !cleanupRefreshed {
 		t.Fatal("expected cleanup scheduler refresh")
@@ -197,6 +203,7 @@ func TestPublicAndAdminSettingsLifecycle(t *testing.T) {
 
 func TestRuntimePolicyAndFeatureAvailability(t *testing.T) {
 	svc, db := newTestSettingsService(t, Deps{})
+	const adminActor = "admin-1"
 	policy, err := svc.RuntimePolicy()
 	if err != nil {
 		t.Fatal(err)
@@ -204,7 +211,7 @@ func TestRuntimePolicyAndFeatureAvailability(t *testing.T) {
 	if policy.Resource.ResourceUploadMB != 50 || policy.Storage.TransferTimeoutSeconds != 120 {
 		t.Fatalf("default runtime policy = %#v", policy)
 	}
-	clamped, err := svc.SaveAdminRuntimePolicy(settingsdto.RuntimePolicySetting{
+	clamped, err := svc.SaveAdminRuntimePolicy(adminActor, settingsdto.RuntimePolicySetting{
 		Resource: settingsdto.RuntimeResourcePolicy{ResourceUploadMB: 5000, RecycleBinRetentionDays: 999, AssetCount: -1},
 		Storage:  settingsdto.RuntimeStoragePolicy{TransferTimeoutSeconds: 1, ErrorBodyKB: 99999},
 	})
@@ -214,7 +221,7 @@ func TestRuntimePolicyAndFeatureAvailability(t *testing.T) {
 	if clamped.Resource.ResourceUploadMB != 999 || clamped.Resource.RecycleBinRetentionDays != 30 || clamped.Storage.TransferTimeoutSeconds != 10 || clamped.Storage.ErrorBodyKB != 1024 {
 		t.Fatalf("clamped policy = %#v", clamped)
 	}
-	reset, err := svc.ResetAdminRuntimePolicy()
+	reset, err := svc.ResetAdminRuntimePolicy(adminActor)
 	if err != nil || reset.Resource.ResourceUploadMB != 50 {
 		t.Fatalf("reset policy = %#v err=%v", reset, err)
 	}
@@ -222,7 +229,7 @@ func TestRuntimePolicyAndFeatureAvailability(t *testing.T) {
 	if _, err := svc.AdminFeatureAvailability(Actor{ID: "u1", Role: "user"}); err == nil {
 		t.Fatal("non-admin must be rejected")
 	}
-	admin := Actor{ID: "admin-1", Role: "admin"}
+	admin := Actor{ID: adminActor, Role: "admin"}
 	features, err := svc.AdminFeatureAvailability(admin)
 	if err != nil || !features.CreditsEnabled {
 		t.Fatalf("features = %#v err=%v", features, err)
@@ -247,32 +254,5 @@ func TestRuntimePolicyAndFeatureAvailability(t *testing.T) {
 	}
 	if auditCount != 1 {
 		t.Fatalf("audit count = %d", auditCount)
-	}
-}
-
-func TestSaveAdminChannelSettingsAndSettingsSave(t *testing.T) {
-	port := &fakeChannelPort{channels: []settingsdto.ChannelConfig{
-		{ID: "c1", Name: "旧渠道", BaseURL: "https://api.example", APIKey: "old-key", UploadAPIKey: "old-upload", Enabled: true, Models: []string{"m1"}, Timeout: 600},
-	}}
-	svc, _ := newTestSettingsService(t, Deps{Channels: port})
-	view, err := svc.SaveAdminChannelSettings(AdminChannelSettingsInput{Private: AdminChannelPrivateSettingsInput{Channels: []settingsdto.ChannelConfig{
-		{ID: "c1", Name: "新名字", BaseURL: "https://api.example", APIKey: "", UploadAPIKey: "", Enabled: true, Models: []string{"form-model"}},
-	}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(port.channels) != 1 || port.channels[0].APIKey != "old-key" || port.channels[0].UploadAPIKey != "old-upload" {
-		t.Fatalf("private keys were not preserved: %#v", port.channels)
-	}
-	if len(port.channels[0].Models) != 0 {
-		t.Fatalf("form models must not overwrite inventory: %#v", port.channels[0].Models)
-	}
-	if len(view.Private.Channels) != 1 || view.Private.Channels[0].APIKey != "" {
-		t.Fatalf("view channels = %#v", view.Private.Channels)
-	}
-	// 缺少端口时保存渠道直接报错。
-	noPortSvc, _ := newTestSettingsService(t, Deps{})
-	if _, err := noPortSvc.SaveAdminChannelSettings(AdminChannelSettingsInput{}); err == nil {
-		t.Fatal("missing channel port must fail")
 	}
 }

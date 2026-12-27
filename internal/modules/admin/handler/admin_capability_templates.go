@@ -16,11 +16,11 @@ func (endpoints Endpoints) AdminCapabilityDefaults(w http.ResponseWriter, r *htt
 	}
 	user, ok := endpoints.UserFromContext(r.Context())
 	if !ok {
-		httpx.Fail(w, "未登录或权限不足")
+		httpx.FailWithStatus(w, http.StatusUnauthorized, "未登录或权限不足")
 		return
 	}
 	q := r.URL.Query()
-	raw, err := endpoints.AdminCapabilityTemplatesUseCases.AdminDefaultCapabilityConfig(user, q.Get("protocol"), q.Get("capability"), q.Get("modelKey"))
+	raw, err := endpoints.AdminCapabilityTemplatesUseCases.AdminDefaultCapabilityConfig(user.Actor(), q.Get("protocol"), q.Get("capability"), q.Get("modelKey"))
 	if err != nil {
 		httpx.FailError(w, err)
 		return
@@ -32,12 +32,12 @@ func (endpoints Endpoints) AdminCapabilityDefaults(w http.ResponseWriter, r *htt
 func (endpoints Endpoints) AdminCapabilityTemplates(w http.ResponseWriter, r *http.Request) {
 	user, ok := endpoints.UserFromContext(r.Context())
 	if !ok {
-		httpx.Fail(w, "未登录或权限不足")
+		httpx.FailWithStatus(w, http.StatusUnauthorized, "未登录或权限不足")
 		return
 	}
 	switch r.Method {
 	case http.MethodGet:
-		items, err := endpoints.AdminCapabilityTemplatesUseCases.AdminListCapabilityTemplates(user, r.URL.Query().Get("capability"))
+		items, err := endpoints.AdminCapabilityTemplatesUseCases.AdminListCapabilityTemplates(user.Actor(), r.URL.Query().Get("capability"))
 		if err != nil {
 			httpx.FailError(w, err)
 			return
@@ -48,7 +48,7 @@ func (endpoints Endpoints) AdminCapabilityTemplates(w http.ResponseWriter, r *ht
 		if err := httpx.DecodeJSON(w, r, &body); err != nil {
 			return
 		}
-		item, err := endpoints.AdminCapabilityTemplatesUseCases.AdminCreateCapabilityTemplate(user, body)
+		item, err := endpoints.AdminCapabilityTemplatesUseCases.AdminCreateCapabilityTemplate(user.Actor(), body)
 		if err != nil {
 			httpx.FailError(w, err)
 			return
@@ -63,7 +63,7 @@ func (endpoints Endpoints) AdminCapabilityTemplates(w http.ResponseWriter, r *ht
 func (endpoints Endpoints) AdminCapabilityTemplateByID(w http.ResponseWriter, r *http.Request, id string) {
 	user, ok := endpoints.UserFromContext(r.Context())
 	if !ok {
-		httpx.Fail(w, "未登录或权限不足")
+		httpx.FailWithStatus(w, http.StatusUnauthorized, "未登录或权限不足")
 		return
 	}
 	switch r.Method {
@@ -74,14 +74,14 @@ func (endpoints Endpoints) AdminCapabilityTemplateByID(w http.ResponseWriter, r 
 		if err := httpx.DecodeJSON(w, r, &body); err != nil {
 			return
 		}
-		item, err := endpoints.AdminCapabilityTemplatesUseCases.AdminRenameCapabilityTemplate(user, strings.TrimSpace(id), body.Name)
+		item, err := endpoints.AdminCapabilityTemplatesUseCases.AdminRenameCapabilityTemplate(user.Actor(), strings.TrimSpace(id), body.Name)
 		if err != nil {
 			httpx.FailError(w, err)
 			return
 		}
 		httpx.OK(w, item)
 	case http.MethodDelete:
-		if err := endpoints.AdminCapabilityTemplatesUseCases.AdminDeleteCapabilityTemplate(user, strings.TrimSpace(id)); err != nil {
+		if err := endpoints.AdminCapabilityTemplatesUseCases.AdminDeleteCapabilityTemplate(user.Actor(), strings.TrimSpace(id)); err != nil {
 			httpx.FailError(w, err)
 			return
 		}

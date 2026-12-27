@@ -6,7 +6,7 @@ import (
 )
 
 func (endpoints Endpoints) Prompts(w http.ResponseWriter, r *http.Request) {
-	result, err := endpoints.PromptsUseCases.ListPrompts(httpx.ParseQuery(r))
+	result, err := endpoints.PromptsUseCases.ListPrompts(r.Context(), httpx.ParseQuery(r))
 	if err != nil {
 		httpx.FailError(w, err)
 		return

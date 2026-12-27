@@ -7,23 +7,31 @@ import (
 
 // Input 是画布生成任务的统一输入合同。
 type Input struct {
-	Mode            string                 `json:"mode"`
-	Prompt          string                 `json:"prompt"`
-	Config          Config                 `json:"config"`
-	ReferenceImages []Media                `json:"referenceImages"`
-	ReferenceVideos []Media                `json:"referenceVideos"`
-	ReferenceAudios []Media                `json:"referenceAudios"`
-	TextHistory     []TextMessage          `json:"textHistory"`
-	Mask            *Media                 `json:"mask"`
-	Metadata        map[string]interface{} `json:"metadata"`
-	AgentRequests   *AgentToolRequests     `json:"agentRequests"`
-	TextOptions     TextOptions            `json:"textOptions"`
-	ImageCapability *ImageCapabilityConfig `json:"-"`
-	ImageParameters map[string]any         `json:"imageParameters,omitempty"`
-	StreamText      bool                   `json:"-"`
-	MaxOutputTokens int                    `json:"-"`
-	OnTextDelta     func(string)           `json:"-"`
-	VideoCapability *VideoCapabilityConfig `json:"-"`
+	Mode            string  `json:"mode"`
+	Operation       string  `json:"operation,omitempty"`
+	Prompt          string  `json:"prompt"`
+	Config          Config  `json:"config"`
+	ReferenceImages []Media `json:"referenceImages"`
+	ReferenceVideos []Media `json:"referenceVideos"`
+	ReferenceAudios []Media `json:"referenceAudios"`
+	// Messages 是 canvas_text 的唯一消息来源，支持结构化内容分片与工具调用上下文。
+	Messages         []TextMessage          `json:"messages"`
+	SystemPrompt     string                 `json:"systemPrompt,omitempty"`
+	Tools            []map[string]any       `json:"tools,omitempty"`
+	ToolChoice       any                    `json:"toolChoice,omitempty"`
+	ResponseFormat   map[string]any         `json:"responseFormat,omitempty"`
+	PromptCacheKey   string                 `json:"promptCacheKey,omitempty"`
+	AgentTurn        *AgentTurnBudget       `json:"agentTurn,omitempty"`
+	Mask             *Media                 `json:"mask"`
+	Metadata         map[string]interface{} `json:"metadata"`
+	TextOptions      TextOptions            `json:"textOptions"`
+	ImageCapability  *ImageCapabilityConfig `json:"-"`
+	ImageParameters  map[string]any         `json:"imageParameters,omitempty"`
+	StreamText       bool                   `json:"-"`
+	MaxOutputTokens  int                    `json:"-"`
+	OnTextDelta      func(string)           `json:"-"`
+	OnReasoningDelta func(string)           `json:"-"`
+	VideoCapability  *VideoCapabilityConfig `json:"-"`
 	// ProtocolPinned 为真时，上游模型键和能力合同来自任务准入时的协议绑定。
 	ProtocolPinned bool `json:"-"`
 	// ReleaseWithdrawn 为真时，绑定的发行包已不能用来新建上游任务。
@@ -31,29 +39,33 @@ type Input struct {
 }
 
 type TextOptions struct {
-	Stream        *bool  `json:"stream"`
 	ThinkingLevel string `json:"thinkingLevel,omitempty"`
 }
 
-type AgentToolRequests struct {
-	Canonical      *CanonicalAgentRequest `json:"canonical,omitempty"`
-	Responses      map[string]interface{} `json:"responses"`
-	ChatCompletion map[string]interface{} `json:"chatCompletion"`
-	Claude         map[string]interface{} `json:"claude"`
-	Gemini         map[string]interface{} `json:"gemini"`
+// AgentTurnBudget 是画布 Agent 单轮预算，TurnID 用于后端累计本轮所有内部任务费用。
+type AgentTurnBudget struct {
+	TurnID     string  `json:"turnId"`
+	MaxCredits float64 `json:"maxCredits,omitempty"`
 }
 
-// CanonicalAgentRequest 是协议无关的画布 Agent 会话合同。
-type CanonicalAgentRequest struct {
-	Messages     []map[string]interface{} `json:"messages"`
-	Tools        []map[string]interface{} `json:"tools"`
-	ToolChoice   interface{}              `json:"toolChoice"`
-	SystemPrompt string                   `json:"systemPrompt"`
-}
-
+// TextMessage 是协议无关的文本/Agent 消息。Content 支持字符串或结构化 parts 数组
+// （text / image_url / video_url / audio_url）。
 type TextMessage struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
+	Role             string           `json:"role"`
+	Content          any              `json:"content"`
+	ToolCalls        []TextToolCall   `json:"toolCalls,omitempty"`
+	ToolCallID       string           `json:"toolCallId,omitempty"`
+	Name             string           `json:"name,omitempty"`
+	ReasoningContent string           `json:"reasoningContent,omitempty"`
+	ResponseItems    []map[string]any `json:"responseItems,omitempty"`
+}
+
+// TextToolCall 是消息内的工具调用，Arguments 保留上游 JSON 字符串或对象形态。
+type TextToolCall struct {
+	ID               string `json:"id"`
+	Name             string `json:"name"`
+	Arguments        any    `json:"arguments"`
+	ThoughtSignature string `json:"thoughtSignature,omitempty"`
 }
 
 type Config struct {

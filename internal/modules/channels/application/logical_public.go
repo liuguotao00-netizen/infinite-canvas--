@@ -1,16 +1,27 @@
 package application
 
 import (
+	"context"
 	"math"
 	"strings"
 
 	channelsdto "mfncanvas/internal/modules/channels/dto"
 	channelssvc "mfncanvas/internal/modules/channels/service"
-	settingsservice "mfncanvas/internal/modules/settings/service"
+	"mfncanvas/internal/platform/kernel"
 	"mfncanvas/internal/shared/billingrules"
 )
 
+func (svc Service) isLogicalRouteBlocked(route channelssvc.CachedLogicalRoute) bool {
+	if svc.breaker == nil {
+		return false
+	}
+	return svc.breaker.IsRouteBlocked(context.Background(), route)
+}
+
 func (svc Service) getRouteCatalogSnapshot() (*channelssvc.RouteSnapshot, error) {
+	if svc.useDirectStore {
+		return channelssvc.LoadRouteCatalog(svc.store)
+	}
 	return svc.catalog.Get(func() (*channelssvc.RouteSnapshot, error) { return channelssvc.LoadRouteCatalog(svc.store) })
 }
 
@@ -18,7 +29,7 @@ func (svc Service) getRouteCatalogSnapshot() (*channelssvc.RouteSnapshot, error)
 func (svc Service) PublicLogicalModelsForUser(actor Actor, intent *channelssvc.ModelRequestIntent) ([]channelssvc.PublicLogicalModel, error) {
 	access, err := svc.userGroupAccess(actor.ID)
 	if err != nil {
-		return nil, settingsservice.BadRequest("用户不存在")
+		return nil, kernel.BadRequest("用户不存在")
 	}
 	return svc.PublicLogicalModels(access, intent)
 }
@@ -26,7 +37,7 @@ func (svc Service) PublicLogicalModelsForUser(actor Actor, intent *channelssvc.M
 // PublicLogicalModels 只发布当前分组可用渠道上的线路；价格按分组换算为实际扣费的微积分。
 func (svc Service) PublicLogicalModels(access UserGroupAccess, intent *channelssvc.ModelRequestIntent) ([]channelssvc.PublicLogicalModel, error) {
 	if access.UserID == "" && access.GroupCode == "" {
-		return nil, settingsservice.BadRequest("请先登录")
+		return nil, kernel.BadRequest("请先登录")
 	}
 	snapshot, err := svc.getRouteCatalogSnapshot()
 	if err != nil {
@@ -40,7 +51,7 @@ func (svc Service) PublicLogicalModels(access UserGroupAccess, intent *channelss
 		}
 		structuralSpecs := channelssvc.AvailableCachedRouteSpecs(cached.Routes)
 		coverageValid := channelssvc.LogicalModelCapabilityCovered(cached.ProductSpec, structuralSpecs)
-		available := coverageValid && channelssvc.HasHealthyCachedRoute(cached.Routes)
+		available := coverageValid && channelssvc.HasHealthyCachedRoute(cached.Routes, svc.isLogicalRouteBlocked)
 		if intent != nil {
 			resolvedIntent := *intent
 			resolvedIntent.Options = channelssvc.MergeIntentDefaults(intent.Options, cached.Defaults)
@@ -51,7 +62,15 @@ func (svc Service) PublicLogicalModels(access UserGroupAccess, intent *channelss
 			available = false
 			if coverageValid {
 				for _, route := range cached.Routes {
-					priceCompatible := cached.Model.PricePolicy != "channel" || channelssvc.ChannelModelHasCompatiblePriceTier(route.ChannelModel, resolvedIntent, route.CapabilitySpec)
+					if svc.isLogicalRouteBlocked(route) {
+						continue
+					}
+					priceCompatible := cached.Model.PricePolicy != "channel" ||
+						(channelssvc.ChannelModelHasCompatiblePriceTier(route.ChannelModel, resolvedIntent, route.CapabilitySpec) &&
+							channelssvc.ChannelModelHasCompatibleCostTier(route.ChannelModel, resolvedIntent, route.CapabilitySpec))
+					if cached.Model.PricePolicy == "unified" {
+						priceCompatible = channelssvc.ChannelModelHasCompatibleCostTier(route.ChannelModel, resolvedIntent, route.CapabilitySpec)
+					}
 					if route.Route.Enabled && route.Route.Weight > 0 && MatchCapability(route.CapabilitySpec, resolvedIntent).Matched && priceCompatible {
 						available = true
 						break
@@ -66,17 +85,26 @@ func (svc Service) PublicLogicalModels(access UserGroupAccess, intent *channelss
 
 // ResolveLogicalModel 将逻辑模型解析为符合意图的供应线路。
 func (svc Service) ResolveLogicalModel(access UserGroupAccess, logicalModelID string, intent channelssvc.ModelRequestIntent) (*channelssvc.RoutedModel, error) {
-	return svc.resolveLogicalModel(access, logicalModelID, intent, "")
+	return svc.resolveLogicalModel(access, logicalModelID, intent, "", nil)
 }
 
-func (svc Service) resolveLogicalModel(access UserGroupAccess, logicalModelID string, intent channelssvc.ModelRequestIntent, requiredRouteID string) (*channelssvc.RoutedModel, error) {
+// ResolveLogicalModelExcluding 按排除线路集合解析逻辑模型，用于 Agent 重试时切换同逻辑模型备用路由。
+func (svc Service) ResolveLogicalModelExcluding(access UserGroupAccess, logicalModelID string, intent channelssvc.ModelRequestIntent, excludeRouteIDs []string) (*channelssvc.RoutedModel, error) {
+	exclude := make(map[string]bool, len(excludeRouteIDs))
+	for _, id := range excludeRouteIDs {
+		exclude[strings.TrimSpace(id)] = true
+	}
+	return svc.resolveLogicalModel(access, logicalModelID, intent, "", exclude)
+}
+
+func (svc Service) resolveLogicalModel(access UserGroupAccess, logicalModelID string, intent channelssvc.ModelRequestIntent, requiredRouteID string, excludeRouteIDs map[string]bool) (*channelssvc.RoutedModel, error) {
 	snapshot, err := svc.getRouteCatalogSnapshot()
 	if err != nil {
 		return nil, err
 	}
 	cached, ok := snapshot.Models[strings.TrimSpace(logicalModelID)]
 	if !ok {
-		return nil, settingsservice.BadRequest("所选模型不可用")
+		return nil, kernel.BadRequest("所选模型不可用")
 	}
 	intent = ResolveModelRequestIntent(cached.ProductSpec, intent, cached.Defaults)
 	if parameters := cached.ProductSpec.ImageParameters; parameters != nil {
@@ -97,17 +125,29 @@ func (svc Service) resolveLogicalModel(access UserGroupAccess, logicalModelID st
 		}
 		cached.Routes = filtered
 	}
-	eligible := eligibleLogicalRoutes(access, cached.Routes, intent, cached.Model.PricePolicy == "channel")
+	eligible := svc.eligibleLogicalRoutes(access, cached.Routes, intent, cached.Model.PricePolicy, excludeRouteIDs)
 	if len(eligible) == 0 {
-		return nil, settingsservice.BadRequest("当前模型暂时无法满足这组输入和参数")
+		return nil, kernel.BadRequest("当前模型暂时无法满足这组输入和参数")
 	}
 	selected := channelssvc.WeightedLogicalRoute(eligible)
 	var priceTier *channelsdto.ChannelModelPriceTier
-	if cached.Model.PricePolicy == "channel" {
+	switch cached.Model.PricePolicy {
+	case "channel":
 		priceTier = channelssvc.ChannelModelPriceTierForIntent(selected.ChannelModel, intent, selected.CapabilitySpec)
 		if priceTier == nil {
-			return nil, settingsservice.BadRequest("当前模型尚未配置所选规格的价格")
+			return nil, kernel.BadRequest("当前模型尚未配置所选规格的价格")
 		}
+		if !channelssvc.ChannelModelHasCompatibleCostTier(selected.ChannelModel, intent, selected.CapabilitySpec) {
+			return nil, kernel.BadRequest("当前模型供应线路尚未配置所选规格的成本价")
+		}
+	case "unified":
+		// 统一价模式仍需按实际线路确定成本价档，但该档位的销售售价不参与用户计价。
+		priceTier = channelssvc.ChannelModelCostTierForIntent(selected.ChannelModel, intent, selected.CapabilitySpec)
+		if priceTier == nil {
+			return nil, kernel.BadRequest("当前模型供应线路尚未配置所选规格的成本价")
+		}
+	default:
+		return nil, kernel.BadRequest("当前模型价格策略无效")
 	}
 	return &channelssvc.RoutedModel{
 		LogicalModel: cached.Model, Revision: cached.Revision, Route: selected.Route,
@@ -123,11 +163,17 @@ func accessAllowsChannel(access UserGroupAccess, channelID string) bool {
 	return access.AllowedChannels[strings.TrimSpace(channelID)]
 }
 
-func eligibleLogicalRoutes(access UserGroupAccess, routes []channelssvc.CachedLogicalRoute, intent channelssvc.ModelRequestIntent, requirePriceTier bool) []channelssvc.CachedLogicalRoute {
+func (svc Service) eligibleLogicalRoutes(access UserGroupAccess, routes []channelssvc.CachedLogicalRoute, intent channelssvc.ModelRequestIntent, pricePolicy string, excludeRouteIDs map[string]bool) []channelssvc.CachedLogicalRoute {
 	eligible := make([]channelssvc.CachedLogicalRoute, 0, len(routes))
 	maxPriority := math.MinInt
 	for _, route := range routes {
 		if !route.Route.Enabled || route.Route.Weight <= 0 {
+			continue
+		}
+		if excludeRouteIDs != nil && excludeRouteIDs[strings.TrimSpace(route.Route.ID)] {
+			continue
+		}
+		if svc.isLogicalRouteBlocked(route) {
 			continue
 		}
 		if !accessAllowsChannel(access, route.ChannelModel.ChannelID) {
@@ -136,7 +182,16 @@ func eligibleLogicalRoutes(access UserGroupAccess, routes []channelssvc.CachedLo
 		if match := MatchCapability(route.CapabilitySpec, intent); !match.Matched {
 			continue
 		}
-		if requirePriceTier && channelssvc.ChannelModelPriceTierForIntent(route.ChannelModel, intent, route.CapabilitySpec) == nil {
+		if pricePolicy == "channel" {
+			if channelssvc.ChannelModelPriceTierForIntent(route.ChannelModel, intent, route.CapabilitySpec) == nil ||
+				!channelssvc.ChannelModelHasCompatibleCostTier(route.ChannelModel, intent, route.CapabilitySpec) {
+				continue
+			}
+		} else if pricePolicy == "unified" {
+			if channelssvc.ChannelModelCostTierForIntent(route.ChannelModel, intent, route.CapabilitySpec) == nil {
+				continue
+			}
+		} else {
 			continue
 		}
 		if route.Route.Priority > maxPriority {
@@ -219,6 +274,8 @@ func (svc Service) groupLogicalModel(access UserGroupAccess, cached channelssvc.
 		item.OutputPriceMicrocredits = svc.effectiveCatalogPrice(item.OutputPriceMicrocredits, pricing.MultiplierBPS)
 		item.CachedPriceMicrocredits = svc.effectiveCatalogPrice(item.CachedPriceMicrocredits, pricing.MultiplierBPS)
 		item.CacheWritePriceMicrocredits = svc.effectiveCatalogPrice(item.CacheWritePriceMicrocredits, pricing.MultiplierBPS)
+		item.ReferenceVideoUnitPriceMicrocredits = svc.effectiveCatalogPrice(item.ReferenceVideoUnitPriceMicrocredits, pricing.MultiplierBPS)
+		item.ReferenceVideoOutputTokenPriceMicrocredits = svc.effectiveCatalogPrice(item.ReferenceVideoOutputTokenPriceMicrocredits, pricing.MultiplierBPS)
 		cached.Model = item
 	}
 	return cached, true

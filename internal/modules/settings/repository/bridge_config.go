@@ -1,24 +1,32 @@
 package repository
 
 import (
-	settingsdto "mfncanvas/internal/modules/settings/dto"
-
 	"encoding/json"
 	"errors"
 	"time"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+
+	settingsdto "mfncanvas/internal/modules/settings/dto"
+	settingsmodel "mfncanvas/internal/modules/settings/model"
 )
 
-func EditBridgeConfig(tx *gorm.DB, ownerID, id string, edit func([]byte, string, string) (json.RawMessage, bool, error)) error {
-	var setting settingsdto.Setting
+// EditBridgeConfig 在调用方事务内加行锁更新系统私有设置 JSON 中引用的 Bridge 配置。
+func EditBridgeConfig(tx *gorm.DB, bridgeID string, edit func(raw []byte, bridgeID string) (json.RawMessage, bool, error)) error {
+	if tx == nil {
+		return errors.New("清理 Bridge 配置必须在事务内执行")
+	}
+	if edit == nil {
+		return nil
+	}
+	var setting settingsmodel.Setting
 	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where(map[string]any{"key": settingsdto.SettingKeyPrivate}).First(&setting).Error
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return err
 	}
 	if err == nil {
-		value, changed, err := edit(setting.Value, "channels", id)
+		value, changed, err := edit(setting.Value, bridgeID)
 		if err != nil {
 			return err
 		}

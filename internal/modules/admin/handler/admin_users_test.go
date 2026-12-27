@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"mfncanvas/internal/shared/userprincipal"
 )
 
 func TestAdminSaveUserRejectsUnknownFieldsAndAcceptsWhitelist(t *testing.T) {
@@ -17,7 +19,7 @@ func TestAdminSaveUserRejectsUnknownFieldsAndAcceptsWhitelist(t *testing.T) {
 			return AuthUser{ID: "admin-1", Role: "admin"}, true
 		},
 		AdminUsersDetailUseCases: AdminUsersDetailUseCases{
-			AdminSaveUser: func(_ context.Context, _ AuthUser, request AdminUserSaveRequest) (AdminUserView, error) {
+			AdminSaveUser: func(_ context.Context, _ userprincipal.Actor, request AdminUserSaveRequest) (AdminUserView, error) {
 				called++
 				captured = request
 				return AdminUserView{ID: "u1", Username: request.Username, Credits: 1}, nil

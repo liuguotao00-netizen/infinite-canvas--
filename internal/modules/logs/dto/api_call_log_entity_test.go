@@ -5,14 +5,14 @@ import (
 	"testing"
 )
 
-// TestApiCallLogEntityHasNoDisplayOnlyGormFields 确保 api_call_logs 实体只保留持久化字段，
-// 展示字段全部位于查询 DTO APICallLogView，避免 gorm:"-" 字段污染写库模型。
-func TestApiCallLogEntityHasNoDisplayOnlyGormFields(t *testing.T) {
+// TestApiCallLogDTOHasNoGormTagsAndViewHasDisplayFields 确保 dto.ApiCallLog 不携带任何 gorm 标签，
+// 且展示字段全部位于查询 DTO APICallLogView。
+func TestApiCallLogDTOHasNoGormTagsAndViewHasDisplayFields(t *testing.T) {
 	typ := reflect.TypeOf(ApiCallLog{})
 	for i := 0; i < typ.NumField(); i++ {
 		field := typ.Field(i)
-		if field.Tag.Get("gorm") == "-" {
-			t.Fatalf("entity field %s still carries gorm:\"-\"", field.Name)
+		if _, hasGorm := field.Tag.Lookup("gorm"); hasGorm {
+			t.Fatalf("dto field %s must not carry gorm tag", field.Name)
 		}
 	}
 	view := reflect.TypeOf(APICallLogView{})

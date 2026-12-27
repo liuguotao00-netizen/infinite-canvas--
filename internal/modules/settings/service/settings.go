@@ -113,15 +113,3 @@ func normalizePublicSettingFields(setting settingsdto.PublicSetting) settingsdto
 	setting.Auth = normalizePublicAuthSetting(setting.Auth)
 	return setting
 }
-
-type SafeMessageError struct {
-	Message string
-}
-
-func (err SafeMessageError) Error() string {
-	return err.Message
-}
-
-func (err SafeMessageError) SafeMessage() string {
-	return err.Message
-}

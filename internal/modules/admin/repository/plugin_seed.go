@@ -2,7 +2,7 @@ package repository
 
 import (
 	"encoding/json"
-	admindto "mfncanvas/internal/modules/admin/dto"
+	adminmodel "mfncanvas/internal/modules/admin/model"
 	"mfncanvas/internal/platform/config"
 	"mfncanvas/internal/shared/protocol"
 	"os"
@@ -72,16 +72,17 @@ func SeedBundledPluginPlatformStates(db *gorm.DB) error {
 				continue
 			}
 			seen[pluginID] = struct{}{}
-			state := &admindto.PluginPlatformState{
+			state := &adminmodel.PluginPlatformState{
 				PluginID:  pluginID,
 				Available: true,
 				UpdatedBy: "system",
 				CreatedAt: now,
 				UpdatedAt: now,
 			}
+			// 仅在冷启动首次播种时插入；已存在的平台状态（例如被管理员手动停用）在服务重启时不得被覆盖复活。
 			if err := db.Clauses(clause.OnConflict{
 				Columns:   []clause.Column{{Name: "plugin_id"}},
-				DoUpdates: clause.AssignmentColumns([]string{"available", "updated_by", "updated_at"}),
+				DoNothing: true,
 			}).Create(state).Error; err != nil {
 				return err
 			}

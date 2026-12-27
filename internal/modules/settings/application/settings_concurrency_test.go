@@ -29,8 +29,8 @@ func TestValidateAPILogCleanupRejectsRawInvalidValues(t *testing.T) {
 		}
 	}
 	svc, _ := newTestSettingsService(t, Deps{})
-	input := AdminBasicSettingsInput{Private: AdminBasicPrivateSettingsInput{APILog: settingsdto.APILogSetting{Cleanup: settingsdto.APICallLogCleanupSetting{Cron: "0 3 * * *", RetentionDays: 0}}}}
-	if _, err := svc.SaveAdminBasicSettings(input, "admin-1"); err == nil {
+	input := settingsdto.AdminBasicSettingsPayload{APILog: settingsdto.APILogSetting{Cleanup: settingsdto.APICallLogCleanupSetting{Cron: "0 3 * * *", RetentionDays: 0}}}
+	if _, err := svc.SaveAdminBasicSettings("admin-1", input); err == nil {
 		t.Fatal("raw invalid retention must be rejected before normalization")
 	}
 }
@@ -49,7 +49,7 @@ func TestSettingsStrictJSONParsingErrorPropagates(t *testing.T) {
 	if err := db.Exec("INSERT INTO settings (key, value, created_at, updated_at) VALUES (?, ?, ?, ?)", string(settingsdto.SettingKeyPublic), "[]", "x", "x").Error; err != nil {
 		t.Fatal(err)
 	}
-	if _, err := settingsrepository.GetSettings[settingsdto.ChannelConfig](db); err == nil {
+	if _, err := settingsrepository.GetSettings(db); err == nil {
 		t.Fatal("corrupted public settings JSON must return error")
 	}
 }
@@ -64,17 +64,17 @@ func TestSettingsConcurrentPartitionSavesDoNotOverwrite(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		<-start
-		_, err := svc.SaveAdminSiteSettings(settingsdto.PublicSiteSetting{
+		_, err := svc.SaveAdminSiteSettings("admin-1", settingsdto.PublicSiteSetting{
 			HomeBanners: []settingsdto.SiteHomeBanner{{ImageURL: "https://img.example/concurrent.png", Enabled: true}},
-		}, "admin-1")
+		})
 		errs <- err
 	}()
 	go func() {
 		defer wg.Done()
 		<-start
-		_, err := svc.SaveAdminBasicSettings(AdminBasicSettingsInput{
-			Private: AdminBasicPrivateSettingsInput{APILog: settingsdto.APILogSetting{Cleanup: settingsdto.APICallLogCleanupSetting{Enabled: &disabled, Cron: "0 5 * * *", RetentionDays: 21}}},
-		}, "admin-2")
+		_, err := svc.SaveAdminBasicSettings("admin-2", settingsdto.AdminBasicSettingsPayload{
+			APILog: settingsdto.APILogSetting{Cleanup: settingsdto.APICallLogCleanupSetting{Enabled: &disabled, Cron: "0 5 * * *", RetentionDays: 21}},
+		})
 		errs <- err
 	}()
 	close(start)
@@ -82,11 +82,10 @@ func TestSettingsConcurrentPartitionSavesDoNotOverwrite(t *testing.T) {
 	close(errs)
 	for err := range errs {
 		if err != nil && !errors.Is(err, gorm.ErrInvalidTransaction) {
-			// SQLite 并发事务可能以 busy/locked 失败；失败时不得出现静默覆盖，成功时必须两者都在。
 			t.Logf("concurrent save error (acceptable if refused, not overwrite): %v", err)
 		}
 	}
-	saved, err := settingsrepository.GetSettings[settingsdto.ChannelConfig](db)
+	saved, err := settingsrepository.GetSettings(db)
 	if err != nil {
 		t.Fatal(err)
 	}

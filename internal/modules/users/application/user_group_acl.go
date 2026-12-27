@@ -4,6 +4,8 @@ import (
 	"strings"
 	"time"
 
+	"gorm.io/gorm"
+
 	usersdto "mfncanvas/internal/modules/users/dto"
 	usersrepository "mfncanvas/internal/modules/users/repository"
 	kernel "mfncanvas/internal/platform/kernel"
@@ -11,6 +13,10 @@ import (
 
 // RequireUserChannelAccess 按有效用户组渠道白名单校验；管理员可见性放行但仍应走组计价。
 func (svc Service) RequireUserChannelAccess(user usersdto.User, channelID string, isAdmin bool) error {
+	return svc.requireUserChannelAccess(svc.store, user, channelID, isAdmin)
+}
+
+func (svc Service) requireUserChannelAccess(store *gorm.DB, user usersdto.User, channelID string, isAdmin bool) error {
 	channelID = strings.TrimSpace(channelID)
 	if channelID == "" {
 		return nil
@@ -18,8 +24,11 @@ func (svc Service) RequireUserChannelAccess(user usersdto.User, channelID string
 	if isAdmin {
 		return nil
 	}
-	store := svc.store
-	code, _ := svc.EffectiveUserGroupCodeForUser(store, user, time.Now().UTC())
+	store = svc.storeWith(store)
+	code, _, err := svc.EffectiveUserGroupCodeForUser(store, user, time.Now().UTC())
+	if err != nil {
+		return err
+	}
 	group, err := usersrepository.NewStore(store).GetUserGroupByCode(code)
 	if err != nil {
 		return err
@@ -49,5 +58,5 @@ func (svc Service) RequireAuthUserChannelAccess(actor usersdto.AuthUser, channel
 	if !ok {
 		return kernel.NewBusinessError(kernel.ReasonChannelNotAllowed, "用户不存在")
 	}
-	return svc.RequireUserChannelAccess(user, channelID, actor.Role == usersdto.UserRoleAdmin)
+	return svc.requireUserChannelAccess(store, user, channelID, actor.Role == usersdto.UserRoleAdmin)
 }

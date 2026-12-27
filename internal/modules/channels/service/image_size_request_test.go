@@ -68,9 +68,24 @@ func TestImageQualityDoesNotSelectResolutionPresets(t *testing.T) {
 
 func TestImageSizePresetReadyErrorRejectsMissingTable(t *testing.T) {
 	profile := DefaultModelCapabilityConfigForProtocol("openai-image", "image", "gpt-image-1")
+	profile.Image.Resolution = ImageResolutionConfig{Supported: true, Values: []string{"1k", "2k", "4k"}, Default: "2k"}
 	profile.Image.Size.Presets = nil
 	if err := ImageSizePresetReadyError(profile.Image, "openai-image"); err == nil {
 		t.Fatal("expected missing pixel presets to be rejected")
+	}
+}
+
+func TestImagePresetSelectionTierRejectsLegacyQualityAliases(t *testing.T) {
+	profile := &ImageCapabilityConfig{
+		Resolution: ImageResolutionConfig{Supported: true, Values: []string{"1k", "2k", "4k"}, Default: "2k"},
+	}
+	for _, legacy := range []string{"low", "medium", "high"} {
+		if tier := imagePresetSelectionTier(profile, legacy); tier != "" {
+			t.Fatalf("legacy alias %q must not map to resolution tier %q", legacy, tier)
+		}
+	}
+	if tier := imagePresetSelectionTier(profile, "2k"); tier != "2k" {
+		t.Fatalf("canonical tier 2k = %q", tier)
 	}
 }
 

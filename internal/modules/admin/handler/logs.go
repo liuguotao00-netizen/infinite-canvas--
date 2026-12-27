@@ -2,6 +2,7 @@ package admin
 
 import (
 	authdto "mfncanvas/internal/modules/auth/dto"
+	logsapp "mfncanvas/internal/modules/logs/application"
 
 	// 复用存储子包的资源文件响应实现，统一日志媒体预览的缓存头与下载语义。
 	"mfncanvas/internal/platform/httpx"
@@ -19,15 +20,16 @@ func (endpoints Endpoints) AdminAPICallLogs(w http.ResponseWriter, r *http.Reque
 	}
 	actor, ok := endpoints.UserFromContext(r.Context())
 	if !ok {
-		httpx.Fail(w, "未登录或权限不足")
+		httpx.FailWithStatus(w, http.StatusUnauthorized, "未登录或权限不足")
 		return
 	}
 	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 	pageSize, _ := strconv.Atoi(r.URL.Query().Get("pageSize"))
-	result, err := endpoints.LogsUseCases.AdminAPICallLogs(actor, APICallLogQuery{
+	result, err := endpoints.LogsUseCases.AdminAPICallLogs(r.Context(), actor.Actor(), logsapp.APICallLogQuery{
 		AnalyticsQuery: analyticsQueryFromRequest(r),
 		RecordType:     r.URL.Query().Get("recordType"),
 		Keyword:        r.URL.Query().Get("keyword"),
+		SearchBody:     r.URL.Query().Get("searchBody") == "true",
 		Status:         r.URL.Query().Get("status"),
 		Page:           page,
 		PageSize:       pageSize,
@@ -46,10 +48,10 @@ func (endpoints Endpoints) AdminAPICallLog(w http.ResponseWriter, r *http.Reques
 	}
 	actor, ok := endpoints.UserFromContext(r.Context())
 	if !ok {
-		httpx.Fail(w, "未登录或权限不足")
+		httpx.FailWithStatus(w, http.StatusUnauthorized, "未登录或权限不足")
 		return
 	}
-	logItem, err := endpoints.LogsUseCases.AdminAPICallLog(actor, id)
+	logItem, err := endpoints.LogsUseCases.AdminAPICallLog(actor.Actor(), id)
 	if err != nil {
 		httpx.FailError(w, err)
 		return
@@ -64,10 +66,10 @@ func (endpoints Endpoints) AdminAPICallLogMedia(w http.ResponseWriter, r *http.R
 	}
 	actor, ok := endpoints.UserFromContext(r.Context())
 	if !ok {
-		httpx.Fail(w, "未登录或权限不足")
+		httpx.FailWithStatus(w, http.StatusUnauthorized, "未登录或权限不足")
 		return
 	}
-	resource, err := endpoints.LogsUseCases.AdminAPICallLogMediaResource(actor, id)
+	resource, err := endpoints.LogsUseCases.AdminAPICallLogMediaResource(actor.Actor(), id)
 	if err != nil {
 		httpx.FailError(w, err)
 		return
@@ -82,10 +84,10 @@ func (endpoints Endpoints) AdminAPICallLogReferenceMedia(w http.ResponseWriter, 
 	}
 	actor, ok := endpoints.UserFromContext(r.Context())
 	if !ok {
-		httpx.Fail(w, "未登录或权限不足")
+		httpx.FailWithStatus(w, http.StatusUnauthorized, "未登录或权限不足")
 		return
 	}
-	resource, err := endpoints.LogsUseCases.PrepareAdminAPICallLogReferenceDelivery(actor, id, refID)
+	resource, err := endpoints.LogsUseCases.PrepareAdminAPICallLogReferenceDelivery(actor.Actor(), id, refID)
 	if err != nil {
 		httpx.FailError(w, err)
 		return
@@ -100,7 +102,7 @@ func (endpoints Endpoints) AdminAPICallLogsCSV(w http.ResponseWriter, r *http.Re
 	}
 	actor, ok := endpoints.UserFromContext(r.Context())
 	if !ok {
-		httpx.Fail(w, "未登录或权限不足")
+		httpx.FailWithStatus(w, http.StatusUnauthorized, "未登录或权限不足")
 		return
 	}
 	selectedIDs := []string(nil)
@@ -109,10 +111,11 @@ func (endpoints Endpoints) AdminAPICallLogsCSV(w http.ResponseWriter, r *http.Re
 			selectedIDs = append(selectedIDs, strings.TrimSpace(part))
 		}
 	}
-	data, err := endpoints.LogsUseCases.AdminAPICallLogsCSV(actor, APICallLogQuery{
+	data, err := endpoints.LogsUseCases.AdminAPICallLogsCSV(r.Context(), actor.Actor(), logsapp.APICallLogQuery{
 		AnalyticsQuery: analyticsQueryFromRequest(r),
 		RecordType:     r.URL.Query().Get("recordType"),
 		Keyword:        r.URL.Query().Get("keyword"),
+		SearchBody:     r.URL.Query().Get("searchBody") == "true",
 		Status:         r.URL.Query().Get("status"),
 		IDs:            selectedIDs,
 	})
@@ -133,11 +136,11 @@ func (endpoints Endpoints) AdminDeleteAPICallLogs(w http.ResponseWriter, r *http
 	}
 	actor, ok := endpoints.UserFromContext(r.Context())
 	if !ok {
-		httpx.Fail(w, "未登录或权限不足")
+		httpx.FailWithStatus(w, http.StatusUnauthorized, "未登录或权限不足")
 		return
 	}
 	days, _ := strconv.Atoi(r.URL.Query().Get("olderThanDays"))
-	removed, err := endpoints.LogsUseCases.AdminDeleteAPICallLogs(actor, days)
+	removed, err := endpoints.LogsUseCases.AdminDeleteAPICallLogs(r.Context(), actor.Actor(), days)
 	if err != nil {
 		httpx.FailError(w, err)
 		return
@@ -152,7 +155,7 @@ func (endpoints Endpoints) AdminQueryAPICallLogTask(w http.ResponseWriter, r *ht
 	}
 	actor, ok := endpoints.UserFromContext(r.Context())
 	if !ok {
-		httpx.Fail(w, "未登录或权限不足")
+		httpx.FailWithStatus(w, http.StatusUnauthorized, "未登录或权限不足")
 		return
 	}
 	var req struct {
@@ -162,7 +165,7 @@ func (endpoints Endpoints) AdminQueryAPICallLogTask(w http.ResponseWriter, r *ht
 	if err := httpx.DecodeOptionalJSON(w, r, &req); err != nil {
 		return
 	}
-	result, err := endpoints.LogsUseCases.AdminQueryFailedVideoTask(r.Context(), actor, id, req.ProviderRequestID, req.Charge)
+	result, err := endpoints.LogsUseCases.AdminQueryFailedVideoTask(r.Context(), actor.Actor(), id, req.ProviderRequestID, req.Charge)
 	if err != nil {
 		httpx.FailError(w, err)
 		return
@@ -177,7 +180,7 @@ func (endpoints Endpoints) AdminRecoverAPICallLogVideoByURL(w http.ResponseWrite
 	}
 	actor, ok := endpoints.UserFromContext(r.Context())
 	if !ok {
-		httpx.Fail(w, "未登录或权限不足")
+		httpx.FailWithStatus(w, http.StatusUnauthorized, "未登录或权限不足")
 		return
 	}
 	var req struct {
@@ -188,7 +191,7 @@ func (endpoints Endpoints) AdminRecoverAPICallLogVideoByURL(w http.ResponseWrite
 	if err := httpx.DecodeJSON(w, r, &req); err != nil {
 		return
 	}
-	result, err := endpoints.LogsUseCases.AdminRecoverVideoByURL(r.Context(), actor, id, req.URL, req.ProviderRequestID, req.Charge)
+	result, err := endpoints.LogsUseCases.AdminRecoverVideoByURL(r.Context(), actor.Actor(), id, req.URL, req.ProviderRequestID, req.Charge)
 	if err != nil {
 		httpx.FailError(w, err)
 		return
@@ -203,7 +206,7 @@ func (endpoints Endpoints) AdminRecoverAPICallLogMedia(w http.ResponseWriter, r 
 	}
 	actor, ok := endpoints.UserFromContext(r.Context())
 	if !ok {
-		httpx.Fail(w, "未登录或权限不足")
+		httpx.FailWithStatus(w, http.StatusUnauthorized, "未登录或权限不足")
 		return
 	}
 	var req struct {
@@ -212,7 +215,7 @@ func (endpoints Endpoints) AdminRecoverAPICallLogMedia(w http.ResponseWriter, r 
 	if err := httpx.DecodeOptionalJSON(w, r, &req); err != nil {
 		return
 	}
-	task, err := endpoints.LogsUseCases.AdminRecoverTaskMedia(actor, id, req.RefundedBilling)
+	task, err := endpoints.LogsUseCases.AdminRecoverTaskMedia(actor.Actor(), id, req.RefundedBilling)
 	if err != nil {
 		httpx.FailError(w, err)
 		return
@@ -227,7 +230,7 @@ func (endpoints Endpoints) AdminBatchRecoverAPICallLogs(w http.ResponseWriter, r
 	}
 	actor, ok := endpoints.UserFromContext(r.Context())
 	if !ok {
-		httpx.Fail(w, "未登录或权限不足")
+		httpx.FailWithStatus(w, http.StatusUnauthorized, "未登录或权限不足")
 		return
 	}
 	var req struct {
@@ -236,7 +239,7 @@ func (endpoints Endpoints) AdminBatchRecoverAPICallLogs(w http.ResponseWriter, r
 	if err := httpx.DecodeJSON(w, r, &req); err != nil {
 		return
 	}
-	result, err := endpoints.LogsUseCases.AdminBatchQueryFailedVideoTasks(r.Context(), actor, req.IDs)
+	result, err := endpoints.LogsUseCases.AdminBatchQueryFailedVideoTasks(r.Context(), actor.Actor(), req.IDs)
 	if err != nil {
 		httpx.FailError(w, err)
 		return
@@ -244,9 +247,9 @@ func (endpoints Endpoints) AdminBatchRecoverAPICallLogs(w http.ResponseWriter, r
 	httpx.OK(w, result)
 }
 
-func analyticsQueryFromRequest(r *http.Request) Query {
+func analyticsQueryFromRequest(r *http.Request) logsapp.AnalyticsQuery {
 	q := r.URL.Query()
-	return Query{
+	return logsapp.AnalyticsQuery{
 		From:       q.Get("from"),
 		To:         q.Get("to"),
 		TZ:         q.Get("tz"),
@@ -258,7 +261,7 @@ func analyticsQueryFromRequest(r *http.Request) Query {
 }
 
 func (endpoints Endpoints) AdminSmsLogs(w http.ResponseWriter, r *http.Request) {
-	items, total, err := endpoints.LogsUseCases.ListAdminSmsLogs(httpx.ParseQuery(r))
+	items, total, err := endpoints.LogsUseCases.ListAdminSmsLogs(r.Context(), httpx.ParseQuery(r))
 	if err != nil {
 		httpx.FailError(w, err)
 		return
@@ -276,7 +279,7 @@ func (endpoints Endpoints) AdminSmsStats(w http.ResponseWriter, r *http.Request)
 }
 
 func (endpoints Endpoints) AdminLoginLogs(w http.ResponseWriter, r *http.Request) {
-	items, total, err := endpoints.LogsUseCases.ListAdminLoginLogs(httpx.ParseQuery(r))
+	items, total, err := endpoints.LogsUseCases.ListAdminLoginLogs(r.Context(), httpx.ParseQuery(r))
 	if err != nil {
 		httpx.FailError(w, err)
 		return
@@ -285,7 +288,7 @@ func (endpoints Endpoints) AdminLoginLogs(w http.ResponseWriter, r *http.Request
 }
 
 func (endpoints Endpoints) AdminRiskEvents(w http.ResponseWriter, r *http.Request) {
-	items, total, err := endpoints.LogsUseCases.ListAdminRiskEvents(httpx.ParseQuery(r))
+	items, total, err := endpoints.LogsUseCases.ListAdminRiskEvents(r.Context(), httpx.ParseQuery(r))
 	if err != nil {
 		httpx.FailError(w, err)
 		return

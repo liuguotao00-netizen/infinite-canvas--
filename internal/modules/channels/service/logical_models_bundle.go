@@ -4,6 +4,7 @@ import (
 	channelsdto "mfncanvas/internal/modules/channels/dto"
 
 	"mfncanvas/internal/shared/billingrules"
+	"strconv"
 )
 
 func SupportsLogicalModelTokenBilling(capability string, enabledRouteProtocols []string) bool {
@@ -76,47 +77,43 @@ func ChannelModelDefaultOptions(channelModel channelsdto.ChannelModel, spec Capa
 }
 
 func computeModelPriceDisplay(model channelsdto.LogicalModel, priceTiers []PublicLogicalModelPriceTier) (string, *int64, string) {
-	if model.PricePolicy == "unified" && model.BillingMode == billingrules.Mode {
+	if model.PricePolicy == "unified" {
+		return computeUnifiedPriceDisplay(model)
+	}
+	for _, tier := range priceTiers {
+		if tier.BillingMode == billingrules.Mode {
+			return "provider", nil, "按图片用量计费"
+		}
+	}
+	if len(priceTiers) == 0 {
+		return "provider", nil, "未配置"
+	}
+	if len(priceTiers) == 1 {
+		price := getTierDisplayPrice(priceTiers[0])
+		if price > 0 {
+			return "provider", &price, ""
+		}
+	}
+	return "provider", nil, "按渠道规格计费"
+}
+
+func computeUnifiedPriceDisplay(model channelsdto.LogicalModel) (string, *int64, string) {
+	if model.BillingMode == billingrules.Mode {
 		return "unified", nil, "按图片用量计费"
 	}
-	if model.PricePolicy == "channel" {
-		for _, tier := range priceTiers {
-			if tier.BillingMode == billingrules.Mode {
-				return "provider", nil, "按图片用量计费"
-			}
-		}
-		// 跟随渠道价格
-		if len(priceTiers) == 0 {
-			return "provider", nil, "未配置"
-		}
-		// 检查是否所有价格档都相同
-		if len(priceTiers) == 1 {
-			tier := priceTiers[0]
-			price := getTierDisplayPrice(tier)
-			if price > 0 {
-				return "provider", &price, ""
-			}
-		}
-		// 多个价格档或价格为0，显示"按渠道规格计费"
-		return "provider", nil, "按渠道规格计费"
-	}
-
-	// 统一定价模式
-	if model.BillingMode == "fixed_request" && model.UnitPriceMicrocredits > 0 {
+	if (model.BillingMode == "fixed_request" || model.BillingMode == "per_second") && model.UnitPriceMicrocredits > 0 {
 		price := model.UnitPriceMicrocredits
-		return "unified", &price, ""
-	}
-	if model.BillingMode == "per_second" && model.UnitPriceMicrocredits > 0 {
-		price := model.UnitPriceMicrocredits
-		return "unified", &price, "按秒"
+		label := strconv.FormatFloat(float64(price)/1_000_000, 'f', -1, 64) + " 积分"
+		if model.BillingMode == "per_second" {
+			return "unified", &price, label + "/秒"
+		}
+		return "unified", &price, label
 	}
 	if model.BillingMode == "token" {
-		// Token 计费显示输入/输出价格
 		if model.InputPriceMicrocredits > 0 || model.OutputPriceMicrocredits > 0 {
 			return "unified", nil, "按 Token"
 		}
 	}
-
 	return "unified", nil, "未配置"
 }
 

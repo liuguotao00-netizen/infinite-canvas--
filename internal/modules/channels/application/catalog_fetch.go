@@ -10,7 +10,6 @@ import (
 
 	channelsdto "mfncanvas/internal/modules/channels/dto"
 	channelssvc "mfncanvas/internal/modules/channels/service"
-	settingsservice "mfncanvas/internal/modules/settings/service"
 	"mfncanvas/internal/platform/kernel"
 	"mfncanvas/internal/platform/outbound"
 )
@@ -26,7 +25,7 @@ func ChannelAPIFormatForCatalog(value string) (string, error) {
 	if raw == channelssvc.ChannelAPIFormatOpenAI || raw == channelssvc.ChannelAPIFormatGemini {
 		return raw, nil
 	}
-	return "", settingsservice.SafeMessageError{Message: "接口协议不支持拉取模型"}
+	return "", kernel.BadRequest("接口协议不支持拉取模型")
 }
 
 // FetchChannelModelCatalog 拉取上游模型目录（管理端渠道与用户 POST /ai/models 共用）。
@@ -34,10 +33,10 @@ func (svc Service) FetchChannelModelCatalog(request channelssvc.ChannelModelsReq
 	baseURL := strings.TrimSpace(request.BaseURL)
 	apiKey := strings.TrimSpace(request.APIKey)
 	if baseURL == "" {
-		return nil, settingsservice.BadRequest("请填写 Base URL")
+		return nil, kernel.BadRequest("请填写 Base URL")
 	}
 	if apiKey == "" {
-		return nil, settingsservice.BadRequest("请填写 API Key")
+		return nil, kernel.BadRequest("请填写 API Key")
 	}
 	channel := request.ToModelChannel()
 	channel.APIKey = apiKey
@@ -55,7 +54,7 @@ func (svc Service) finalizeChannelModelCatalog(channel channelsdto.ModelChannel,
 }
 
 func catalogIncompleteError(detail string) error {
-	return settingsservice.SafeMessageError{Message: detail}
+	return kernel.NewBusinessError(kernel.ReasonBadGateway, detail)
 }
 
 func (svc Service) fetchAdminChannelModelCatalog(channel channelsdto.ModelChannel, extraHeaders []outbound.OutboundHeader) ([]channelssvc.ChannelModelCatalogItem, error) {
@@ -103,28 +102,28 @@ func (svc Service) fetchPaginatedAdminChannelModelCatalog(channel channelsdto.Mo
 		pool := svc.deps.Pool
 		if pool == nil {
 			cancelPage()
-			return nil, settingsservice.SafeMessageError{Message: "读取模型失败：出站客户端尚未初始化"}
+			return nil, kernel.NewBusinessError(kernel.ReasonBadGateway, "读取模型失败：出站客户端尚未初始化")
 		}
 		response, err := pool.OutboundHTTPClient(30 * time.Second).Do(httpReq)
 		if err != nil {
 			cancelPage()
-			return nil, settingsservice.SafeMessageError{Message: "读取模型失败：上游接口无响应或网络不可达"}
+			return nil, kernel.NewBusinessError(kernel.ReasonBadGateway, "读取模型失败：上游接口无响应或网络不可达")
 		}
 		body, readErr := io.ReadAll(io.LimitReader(response.Body, catalogResponseMaxBytes+1))
 		response.Body.Close()
 		cancelPage()
 		if readErr != nil {
-			return nil, settingsservice.SafeMessageError{Message: "读取模型失败：上游响应读取中断或超时"}
+			return nil, kernel.NewBusinessError(kernel.ReasonBadGateway, "读取模型失败：上游响应读取中断或超时")
 		}
 		if len(body) > catalogResponseMaxBytes {
 			return nil, catalogIncompleteError("模型目录响应超过大小限制，本次未更新读取结果")
 		}
 		if response.StatusCode >= http.StatusBadRequest {
-			return nil, settingsservice.ReadAdminChannelError(body, response.StatusCode, "读取模型失败")
+			return nil, channelssvc.ReadAdminChannelError(body, response.StatusCode, "读取模型失败")
 		}
 		var payload channelssvc.ChannelModelsPagePayload
 		if json.Unmarshal(body, &payload) != nil {
-			return nil, settingsservice.SafeMessageError{Message: "读取模型失败：上游响应无法解析"}
+			return nil, kernel.NewBusinessError(kernel.ReasonBadGateway, "读取模型失败：上游响应无法解析")
 		}
 		if payload.Code != nil && *payload.Code != 0 {
 			return nil, catalogIncompleteError("模型服务返回失败，请检查渠道配置")

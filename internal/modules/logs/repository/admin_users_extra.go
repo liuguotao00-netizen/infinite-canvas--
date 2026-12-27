@@ -1,14 +1,14 @@
 package repository
 
 import (
-	logsdto "mfncanvas/internal/modules/logs/dto"
+	logsmodel "mfncanvas/internal/modules/logs/model"
 )
 
 func (store *Store) CountAPICallLogsByUser(userID string) (int64, error) {
 	db := store.DB()
 	var err error
 	var total int64
-	err = db.Model(&logsdto.ApiCallLog{}).Where("user_id = ?", userID).Count(&total).Error
+	err = db.Model(&logsmodel.ApiCallLog{}).Where("user_id = ?", userID).Count(&total).Error
 	return total, err
 }
 
@@ -17,8 +17,8 @@ func (store *Store) CountVisibleAPICallLogsByUser(userID string) (int64, error) 
 	db := store.DB()
 	var err error
 	var total int64
-	err = db.Model(&logsdto.ApiCallLog{}).
-		Where("user_id = ? AND COALESCE(request_kind, '') NOT IN ? AND method <> ?", userID, []string{"poll", "download", "upload", "local_save", "local_fallback", "offload", "register"}, "INTERNAL").
+	err = db.Model(&logsmodel.ApiCallLog{}).
+		Where("user_id = ? AND COALESCE(request_kind, '') NOT IN ? AND method <> ?", userID, []string{"poll", "download", "upload", "offload", "register"}, "INTERNAL").
 		Count(&total).Error
 	return total, err
 }

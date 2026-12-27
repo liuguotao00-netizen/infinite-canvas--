@@ -1,7 +1,6 @@
 package service
 
 import (
-	"errors"
 	"mfncanvas/internal/platform/kernel"
 
 	settingsdto "mfncanvas/internal/modules/settings/dto"
@@ -22,6 +21,7 @@ func DefaultRuntimePolicy() settingsdto.RuntimePolicySetting {
 			StructuredDataMB: 256, TaskDataGB: 1, AssetCount: 2_000, CanvasCount: 1_000,
 			TaskCount: 20_000, APICallLogCount: 100_000, RecycleBinRetentionDays: 30,
 			AgentHistoryMB: 256, AgentHistoryGlobalMB: 8192,
+			AgentStepMaxOutputTokens: 0, AgentStepTimeoutSeconds: 0,
 		},
 		Storage: settingsdto.RuntimeStoragePolicy{
 			TransferTimeoutSeconds: 120, AccessURLTTLSeconds: 14_400, ProviderAccessURLTTLSeconds: 14_400,
@@ -62,6 +62,14 @@ func NormalizeRuntimePolicy(value settingsdto.RuntimePolicySetting) settingsdto.
 	}
 	res.AgentHistoryMB = kernel.ClampInt64(res.AgentHistoryMB, 1, maxRuntimeDataMB, def.Resource.AgentHistoryMB)
 	res.AgentHistoryGlobalMB = kernel.ClampInt64(res.AgentHistoryGlobalMB, 1, 16_777_216, def.Resource.AgentHistoryGlobalMB)
+	if res.AgentStepMaxOutputTokens < 0 || res.AgentStepMaxOutputTokens > 1_000_000 {
+		// 只有显式 0 表示不限制；非法/越界值收敛到最大有界值，禁止静默退化为无限制。
+		res.AgentStepMaxOutputTokens = 1_000_000
+	}
+	if res.AgentStepTimeoutSeconds < 0 || res.AgentStepTimeoutSeconds > 3600 {
+		// 同上：非法/越界超时收敛到最大有界值，不能变成 0（不限制）。
+		res.AgentStepTimeoutSeconds = 3600
+	}
 	st := value.Storage
 	st.TransferTimeoutSeconds = kernel.ClampInt(st.TransferTimeoutSeconds, 10, 3600, def.Storage.TransferTimeoutSeconds)
 	st.AccessURLTTLSeconds = kernel.ClampInt(st.AccessURLTTLSeconds, 60, 2_592_000, def.Storage.AccessURLTTLSeconds)
@@ -70,5 +78,3 @@ func NormalizeRuntimePolicy(value settingsdto.RuntimePolicySetting) settingsdto.
 	st.ErrorBodyKB = kernel.ClampInt64(st.ErrorBodyKB, 1, 1024, def.Storage.ErrorBodyKB)
 	return settingsdto.RuntimePolicySetting{Resource: res, Storage: st}
 }
-
-var errRuntimePolicyMissing = errors.New("runtime policy missing")

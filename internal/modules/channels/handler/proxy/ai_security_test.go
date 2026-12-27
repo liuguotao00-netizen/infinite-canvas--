@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	channelsdto "mfncanvas/internal/modules/channels/dto"
 )
 
 type roundTripperFunc func(*http.Request) (*http.Response, error)
@@ -21,7 +23,7 @@ func (f roundTripperFunc) RoundTrip(request *http.Request) (*http.Response, erro
 func fakeAIEndpoints(t *testing.T, response *http.Response) Endpoints {
 	t.Helper()
 	endpoints := proxyTestEndpoints(t)
-	endpoints.AiUseCases.HTTPClientForChannel = func(ModelChannel) *http.Client {
+	endpoints.AiUseCases.HTTPClientForChannel = func(channelsdto.ModelChannel) *http.Client {
 		return &http.Client{Transport: roundTripperFunc(func(*http.Request) (*http.Response, error) {
 			return response, nil
 		})}

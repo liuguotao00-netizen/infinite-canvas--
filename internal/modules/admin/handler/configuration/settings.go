@@ -1,12 +1,13 @@
 package configuration
 
 import (
+	"net/http"
+
 	settingsdto "mfncanvas/internal/modules/settings/dto"
 	"mfncanvas/internal/platform/httpx"
-	"net/http"
 )
 
-// actorID 返回当前管理员 ID；测试直接调用 handler 时允许为空（服务层跳过审计）。
+// actorID 返回当前管理员 ID；为空时由应用层按 403 拒绝写操作（严禁跳过管理员审计）。
 func (endpoints Endpoints) actorID(r *http.Request) string {
 	if endpoints.ActorID == nil {
 		return ""
@@ -25,9 +26,39 @@ func (endpoints Endpoints) Settings(w http.ResponseWriter, r *http.Request) {
 	httpx.OK(w, settings)
 }
 
-// AdminSettings 返回管理端完整配置视图（凭据脱敏）。
-func (endpoints Endpoints) AdminSettings(w http.ResponseWriter, r *http.Request) {
-	settings, err := endpoints.SettingsUseCases.AdminSettings()
+// AdminPublicSettings 返回管理端公开配置子域视图（GET /api/admin/settings/public）。
+func (endpoints Endpoints) AdminPublicSettings(w http.ResponseWriter, r *http.Request) {
+	settings, err := endpoints.SettingsUseCases.AdminPublicSettings()
+	if err != nil {
+		httpx.FailError(w, err)
+		return
+	}
+	httpx.OK(w, settings)
+}
+
+// AdminBasicSettings 返回管理端基础设置子域脱敏视图（GET /api/admin/settings/basic）。
+func (endpoints Endpoints) AdminBasicSettings(w http.ResponseWriter, r *http.Request) {
+	settings, err := endpoints.SettingsUseCases.AdminBasicSettings()
+	if err != nil {
+		httpx.FailError(w, err)
+		return
+	}
+	httpx.OK(w, settings)
+}
+
+// AdminPaymentSettings 返回管理端支付设置子域视图（GET /api/admin/settings/payment）。
+func (endpoints Endpoints) AdminPaymentSettings(w http.ResponseWriter, r *http.Request) {
+	settings, err := endpoints.SettingsUseCases.AdminPaymentSettings()
+	if err != nil {
+		httpx.FailError(w, err)
+		return
+	}
+	httpx.OK(w, settings)
+}
+
+// AdminSmsSettings 返回管理端短信登录设置子域脱敏视图（GET /api/admin/settings/sms）。
+func (endpoints Endpoints) AdminSmsSettings(w http.ResponseWriter, r *http.Request) {
+	settings, err := endpoints.SettingsUseCases.AdminSmsSettings()
 	if err != nil {
 		httpx.FailError(w, err)
 		return
@@ -73,9 +104,9 @@ func (endpoints Endpoints) AdminSavePublicSettings(w http.ResponseWriter, r *htt
 	httpx.OK(w, result)
 }
 
-// AdminSavePaymentSettings 保存支付设置并写审计。
+// AdminSavePaymentSettings 保存支付设置并返回脱敏后的本域最小 DTO。
 func (endpoints Endpoints) AdminSavePaymentSettings(w http.ResponseWriter, r *http.Request) {
-	var input AdminPaymentSettingsInput
+	var input settingsdto.PrivatePaymentSetting
 	if err := httpx.DecodeJSON(w, r, &input); err != nil {
 		return
 	}
@@ -87,18 +118,13 @@ func (endpoints Endpoints) AdminSavePaymentSettings(w http.ResponseWriter, r *ht
 	httpx.OK(w, result)
 }
 
-type adminSmsSettingsRequest struct {
-	Enabled bool                       `json:"enabled"`
-	Sms     settingsdto.SmsAuthSetting `json:"sms"`
-}
-
-// AdminSaveSmsSettings 保存短信认证配置并写审计。
+// AdminSaveSmsSettings 保存短信认证配置并返回脱敏后的本域最小 DTO。
 func (endpoints Endpoints) AdminSaveSmsSettings(w http.ResponseWriter, r *http.Request) {
-	var request adminSmsSettingsRequest
-	if err := httpx.DecodeJSON(w, r, &request); err != nil {
+	var input settingsdto.AdminSmsSettingsPayload
+	if err := httpx.DecodeJSON(w, r, &input); err != nil {
 		return
 	}
-	result, err := endpoints.SettingsUseCases.SaveAdminSmsSettings(endpoints.actorID(r), request.Enabled, request.Sms)
+	result, err := endpoints.SettingsUseCases.SaveAdminSmsSettings(endpoints.actorID(r), input)
 	if err != nil {
 		httpx.FailError(w, err)
 		return
@@ -106,9 +132,9 @@ func (endpoints Endpoints) AdminSaveSmsSettings(w http.ResponseWriter, r *http.R
 	httpx.OK(w, result)
 }
 
-// AdminSaveBasicSettings 保存基础设置并写审计。
+// AdminSaveBasicSettings 保存基础设置并返回规范化后的本域最小 DTO。
 func (endpoints Endpoints) AdminSaveBasicSettings(w http.ResponseWriter, r *http.Request) {
-	var input AdminBasicSettingsInput
+	var input settingsdto.AdminBasicSettingsPayload
 	if err := httpx.DecodeJSON(w, r, &input); err != nil {
 		return
 	}
@@ -147,20 +173,6 @@ func (endpoints Endpoints) AdminSaveRuntimePolicy(w http.ResponseWriter, r *http
 // AdminResetRuntimePolicy 重置运行时策略为默认值并写审计。
 func (endpoints Endpoints) AdminResetRuntimePolicy(w http.ResponseWriter, r *http.Request) {
 	result, err := endpoints.SettingsUseCases.ResetAdminRuntimePolicy(endpoints.actorID(r))
-	if err != nil {
-		httpx.FailError(w, err)
-		return
-	}
-	httpx.OK(w, result)
-}
-
-// AdminSaveChannelSettings 保存渠道设置并写审计。
-func (endpoints Endpoints) AdminSaveChannelSettings(w http.ResponseWriter, r *http.Request) {
-	var input AdminChannelSettingsInput
-	if err := httpx.DecodeJSON(w, r, &input); err != nil {
-		return
-	}
-	result, err := endpoints.SettingsUseCases.SaveAdminChannelSettings(endpoints.actorID(r), input)
 	if err != nil {
 		httpx.FailError(w, err)
 		return

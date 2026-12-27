@@ -346,7 +346,7 @@ func eagleJSONRequest(ctx context.Context, method string, baseURL *url.URL, endp
 	if payload != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}
-	// Eagle 只允许连接回环地址；本机 API 绕过系统代理并逐跳校验，避免代理改写或 SSRF。
+	// Eagle 只允许连接回环地址；复用 outbound 共享回环连接池（无代理、逐跳校验），避免每请求新建 Transport 泄漏连接。
 	client := outbound.LoopbackHTTPClient(2 * time.Minute)
 	response, err := client.Do(request)
 	if err != nil {

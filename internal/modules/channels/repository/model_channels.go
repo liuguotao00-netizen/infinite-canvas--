@@ -1,44 +1,48 @@
 package repository
 
 import (
+	"encoding/json"
 	"errors"
 	channelsdto "mfncanvas/internal/modules/channels/dto"
+	channelsmodel "mfncanvas/internal/modules/channels/model"
 	"mfncanvas/internal/platform/secret"
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
-func encryptChannelSecrets(channel channelsdto.ModelChannel) (channelsdto.ModelChannel, error) {
+func encryptChannelSecrets(channel channelsmodel.ModelChannel) (channelsmodel.ModelChannel, error) {
 	var err error
 	if channel.APIKey != "" {
 		channel.APIKey, err = secret.EncryptFor(secret.DomainChannelAPIKey, channel.APIKey)
 		if err != nil {
-			return channelsdto.ModelChannel{}, err
+			return channelsmodel.ModelChannel{}, err
 		}
 	}
 	if channel.UploadAPIKey != "" {
 		channel.UploadAPIKey, err = secret.EncryptFor(secret.DomainChannelUploadAPIKey, channel.UploadAPIKey)
 		if err != nil {
-			return channelsdto.ModelChannel{}, err
+			return channelsmodel.ModelChannel{}, err
 		}
 	}
 	return channel, nil
 }
 
-func decryptChannelSecrets(channel channelsdto.ModelChannel) (channelsdto.ModelChannel, error) {
+func decryptChannelSecrets(channel channelsmodel.ModelChannel) (channelsmodel.ModelChannel, error) {
 	var err error
 	if channel.APIKey != "" {
 		channel.APIKey, err = secret.DecryptFor(secret.DomainChannelAPIKey, channel.APIKey)
 		if err != nil {
-			return channelsdto.ModelChannel{}, errors.New("渠道 API Key 密文无效，请重新填写并保存")
+			return channelsmodel.ModelChannel{}, errors.New("渠道 API Key 密文无效，请重新填写并保存")
 		}
 	}
 	if channel.UploadAPIKey != "" {
 		channel.UploadAPIKey, err = secret.DecryptFor(secret.DomainChannelUploadAPIKey, channel.UploadAPIKey)
 		if err != nil {
-			return channelsdto.ModelChannel{}, errors.New("渠道 Upload API Key 密文无效，请重新填写并保存")
+			return channelsmodel.ModelChannel{}, errors.New("渠道 Upload API Key 密文无效，请重新填写并保存")
 		}
 	}
 	return channel, nil
@@ -47,17 +51,18 @@ func decryptChannelSecrets(channel channelsdto.ModelChannel) (channelsdto.ModelC
 // ListModelChannels 返回全部系统渠道（含停用，不含软删）。
 func (store *Store) ListModelChannels() ([]channelsdto.ModelChannel, error) {
 	db := store.DB()
-	var items []channelsdto.ModelChannel
+	var rows []channelsmodel.ModelChannel
 	// 系统渠道为运营配置的界内集合。
-	if err := db.Order("sort_order ASC, created_at ASC").Limit(500).Find(&items).Error; err != nil {
+	if err := db.Order("sort_order ASC, created_at ASC").Limit(500).Find(&rows).Error; err != nil {
 		return nil, err
 	}
-	for i := range items {
-		decrypted, err := decryptChannelSecrets(items[i])
+	items := make([]channelsdto.ModelChannel, len(rows))
+	for i := range rows {
+		decrypted, err := decryptChannelSecrets(rows[i])
 		if err != nil {
 			return nil, err
 		}
-		items[i] = decrypted
+		items[i] = toModelChannelDTO(decrypted)
 	}
 	return items, nil
 }
@@ -69,92 +74,253 @@ func (store *Store) GetModelChannel(id string) (channelsdto.ModelChannel, bool, 
 		return channelsdto.ModelChannel{}, false, nil
 	}
 	db := store.DB()
-	var item channelsdto.ModelChannel
-	if err := db.Where("id = ?", id).First(&item).Error; err != nil {
+	var row channelsmodel.ModelChannel
+	if err := db.Where("id = ?", id).First(&row).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return channelsdto.ModelChannel{}, false, nil
 		}
 		return channelsdto.ModelChannel{}, false, err
 	}
-	decrypted, err := decryptChannelSecrets(item)
+	decrypted, err := decryptChannelSecrets(row)
 	if err != nil {
 		return channelsdto.ModelChannel{}, false, err
 	}
-	return decrypted, true, nil
+	return toModelChannelDTO(decrypted), true, nil
 }
 
-// ReplaceModelChannels 全量替换系统渠道（硬切管理端保存语义）。
-func (store *Store) ReplaceModelChannels(channels []channelsdto.ModelChannel) error {
-	db := store.DB()
-	now := time.Now()
-	return db.Transaction(func(tx *gorm.DB) error {
-		var previousIDs []string
-		if err := tx.Model(&channelsdto.ModelChannel{}).Pluck("id", &previousIDs).Error; err != nil {
+// NextChannelSortOrder 返回新渠道追加使用的下一个排序号（最大 sort_order + 1）。
+func (store *Store) NextChannelSortOrder() (int, error) {
+	var maxOrder *int
+	if err := store.DB().Model(&channelsmodel.ModelChannel{}).Select("MAX(sort_order)").Scan(&maxOrder).Error; err != nil {
+		return 0, err
+	}
+	if maxOrder == nil {
+		return 0, nil
+	}
+	return *maxOrder + 1, nil
+}
+
+// CreateModelChannel 单条新建系统渠道，按微秒截断时间戳以兼容 PostgreSQL timestamptz 乐观锁精度。
+func (store *Store) CreateModelChannel(channel channelsdto.ModelChannel) (channelsdto.ModelChannel, error) {
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	row := toModelChannelModel(channel)
+	if strings.TrimSpace(row.ID) == "" {
+		row.ID = uuid.NewString()
+	}
+	if row.Models == nil {
+		row.Models = []string{}
+	}
+	row.CreatedAt = now
+	row.UpdatedAt = now
+	row.DeletedAt = gorm.DeletedAt{}
+	encrypted, err := encryptChannelSecrets(row)
+	if err != nil {
+		return channelsdto.ModelChannel{}, err
+	}
+	if err := store.DB().Create(&encrypted).Error; err != nil {
+		return channelsdto.ModelChannel{}, err
+	}
+	out := toModelChannelDTO(row)
+	return out, nil
+}
+
+// UpdateModelChannelCAS 基于 updated_at 乐观锁单条更新系统渠道；版本不匹配时返回 (zero, false, nil)。
+func (store *Store) UpdateModelChannelCAS(channel channelsdto.ModelChannel, expectedUpdatedAt time.Time) (channelsdto.ModelChannel, bool, error) {
+	id := strings.TrimSpace(channel.ID)
+	if id == "" {
+		return channelsdto.ModelChannel{}, false, errors.New("渠道 ID 无效")
+	}
+	expected := expectedUpdatedAt.UTC().Truncate(time.Microsecond)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	if !now.After(expected) {
+		now = expected.Add(time.Microsecond)
+	}
+	row := toModelChannelModel(channel)
+	encrypted, err := encryptChannelSecrets(row)
+	if err != nil {
+		return channelsdto.ModelChannel{}, false, err
+	}
+	updates := map[string]any{
+		"api_format":           encrypted.APIFormat,
+		"name":                 encrypted.Name,
+		"base_url":             encrypted.BaseURL,
+		"api_key":              encrypted.APIKey,
+		"upload_api_key":       encrypted.UploadAPIKey,
+		"timeout":              encrypted.Timeout,
+		"enabled":              encrypted.Enabled,
+		"remark":               encrypted.Remark,
+		"bridge_id":            encrypted.BridgeID,
+		"media_transport_json": encrypted.MediaTransportJSON,
+		"sort_order":           encrypted.SortOrder,
+		"updated_at":           now,
+	}
+	result := store.DB().Model(&channelsmodel.ModelChannel{}).
+		Where("id = ? AND updated_at = ?", id, expected).
+		Updates(updates)
+	if result.Error != nil {
+		return channelsdto.ModelChannel{}, false, result.Error
+	}
+	if result.RowsAffected == 0 {
+		return channelsdto.ModelChannel{}, false, nil
+	}
+	updated, found, err := store.GetModelChannel(id)
+	if err != nil {
+		return channelsdto.ModelChannel{}, false, err
+	}
+	return updated, found, nil
+}
+
+// UpdateModelChannelModelsCache 仅更新 model_channels.models 反规范化缓存列，
+// 使用 UpdateColumn 明确不修改 updated_at 乐观锁版本，也不触碰/覆写密钥与渠道配置列。
+func (store *Store) UpdateModelChannelModelsCache(id string, models []string) error {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return nil
+	}
+	if models == nil {
+		models = []string{}
+	}
+	encoded, err := json.Marshal(models)
+	if err != nil {
+		return err
+	}
+	return store.DB().Model(&channelsmodel.ModelChannel{}).
+		Where("id = ?", id).
+		UpdateColumn("models", string(encoded)).Error
+}
+
+// SoftDeleteModelChannelAndModelsWithUsage 单条软删渠道：先对渠道行加 FOR UPDATE 行锁，
+// 再校验旗下模型不被活跃逻辑模型或在途任务占用，随后同事务清空加密密钥、软删本渠道下 channel_models 与价档并清理快照。
+func (store *Store) SoftDeleteModelChannelAndModelsWithUsage(id string, now time.Time, usage func(*gorm.DB, []string) (int64, error)) (bool, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return false, nil
+	}
+	ts := now.UTC().Truncate(time.Microsecond)
+	var deleted bool
+	err := store.DB().Transaction(func(tx *gorm.DB) error {
+		var locked channelsmodel.ModelChannel
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Select("id").
+			Where("id = ?", id).
+			First(&locked).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				deleted = false
+				return nil
+			}
 			return err
 		}
-		keepIDs := make(map[string]struct{}, len(channels))
-		for i := range channels {
-			if id := strings.TrimSpace(channels[i].ID); id != "" {
-				keepIDs[id] = struct{}{}
-			}
-		}
-		if err := tx.Unscoped().Where("1 = 1").Delete(&channelsdto.ModelChannel{}).Error; err != nil {
+		var modelIDs []string
+		if err := tx.Model(&channelsmodel.ChannelModel{}).
+			Where("channel_id = ?", id).
+			Pluck("id", &modelIDs).Error; err != nil {
 			return err
 		}
-		for _, id := range previousIDs {
-			id = strings.TrimSpace(id)
-			if id == "" {
-				continue
-			}
-			if _, kept := keepIDs[id]; kept {
-				continue
-			}
-			if err := softDeleteChannelModelsNotInTx(tx, id, nil); err != nil {
-				return err
-			}
-			if err := tx.Where("channel_id = ?", id).Delete(&channelsdto.ChannelCatalogSnapshot{}).Error; err != nil {
-				return err
-			}
+		if err := checkChannelModelsInUseTx(tx, modelIDs, usage); err != nil {
+			return err
 		}
-		for i := range channels {
-			ch := channels[i]
-			if strings.TrimSpace(ch.ID) == "" {
-				continue
+		result := tx.Model(&channelsmodel.ModelChannel{}).
+			Where("id = ?", id).
+			Updates(map[string]any{
+				"api_key":        "",
+				"upload_api_key": "",
+				"enabled":        false,
+				"updated_at":     ts,
+				"deleted_at":     ts,
+			})
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected == 0 {
+			deleted = false
+			return nil
+		}
+		if err := softDeleteChannelModelsNotInTx(tx, id, nil); err != nil {
+			return err
+		}
+		if err := tx.Where("channel_id = ?", id).Delete(&channelsmodel.ChannelCatalogSnapshot{}).Error; err != nil {
+			return err
+		}
+		deleted = true
+		return nil
+	})
+	return deleted, err
+}
+
+// DuplicateModelChannelWithModels 在单事务内深拷贝渠道及其全部 channel_models 与价格档（全部生成新 UUID）。
+func (store *Store) DuplicateModelChannelWithModels(channel channelsdto.ModelChannel, sourceModels []channelsdto.ChannelModel) (channelsdto.ModelChannel, error) {
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	row := toModelChannelModel(channel)
+	if strings.TrimSpace(row.ID) == "" {
+		row.ID = uuid.NewString()
+	}
+	if row.Models == nil {
+		row.Models = []string{}
+	}
+	row.CreatedAt = now
+	row.UpdatedAt = now
+	row.DeletedAt = gorm.DeletedAt{}
+	encrypted, err := encryptChannelSecrets(row)
+	if err != nil {
+		return channelsdto.ModelChannel{}, err
+	}
+	err = store.DB().Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(&encrypted).Error; err != nil {
+			return err
+		}
+		for _, sourceModel := range sourceModels {
+			cloned := toChannelModelModel(sourceModel)
+			cloned.ID = uuid.NewString()
+			cloned.ChannelID = encrypted.ID
+			cloned.CreatedAt = now
+			cloned.UpdatedAt = now
+			cloned.DeletedAt = gorm.DeletedAt{}
+			if cloned.Tags == nil {
+				cloned.Tags = []channelsdto.ChannelModelTag{}
 			}
-			encrypted, err := encryptChannelSecrets(ch)
-			if err != nil {
+			if len(cloned.CapabilityConfig) > 0 && strings.TrimSpace(cloned.CapabilityConfigJSON) == "" {
+				cloned.CapabilityConfigJSON = string(cloned.CapabilityConfig)
+			}
+			if err := tx.Create(&cloned).Error; err != nil {
 				return err
 			}
-			ch = encrypted
-			if ch.Models == nil {
-				ch.Models = []string{}
-			}
-			ch.SortOrder = i
-			ch.UpdatedAt = now
-			if ch.CreatedAt.IsZero() {
-				ch.CreatedAt = now
-			}
-			ch.DeletedAt = gorm.DeletedAt{}
-			if err := tx.Create(&ch).Error; err != nil {
-				return err
+			for _, sourceTier := range sourceModel.PriceTiers {
+				tier := toChannelModelPriceTierModel(sourceTier)
+				tier.ID = uuid.NewString()
+				tier.ChannelModelID = cloned.ID
+				tier.CreatedAt = now
+				tier.UpdatedAt = now
+				if tier.SelectorJSON == "" && len(tier.Selector) > 0 {
+					if raw, marshalErr := json.Marshal(tier.Selector); marshalErr == nil {
+						tier.SelectorJSON = string(raw)
+					}
+				}
+				if err := tx.Create(&tier).Error; err != nil {
+					return err
+				}
 			}
 		}
 		return nil
 	})
+	if err != nil {
+		return channelsdto.ModelChannel{}, err
+	}
+	return toModelChannelDTO(row), nil
 }
 
 // UpsertModelChannel 单条写入。
 func (store *Store) UpsertModelChannel(channel channelsdto.ModelChannel) error {
 	db := store.DB()
-	now := time.Now()
-	channel.UpdatedAt = now
-	if channel.CreatedAt.IsZero() {
-		channel.CreatedAt = now
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	row := toModelChannelModel(channel)
+	row.UpdatedAt = now
+	if row.CreatedAt.IsZero() {
+		row.CreatedAt = now
 	}
-	if channel.Models == nil {
-		channel.Models = []string{}
+	if row.Models == nil {
+		row.Models = []string{}
 	}
-	encrypted, err := encryptChannelSecrets(channel)
+	encrypted, err := encryptChannelSecrets(row)
 	if err != nil {
 		return err
 	}
@@ -167,7 +333,7 @@ func (store *Store) GetModelChannelMediaTransportJSON(id string) (string, bool, 
 	if id == "" {
 		return "", false, nil
 	}
-	var item channelsdto.ModelChannel
+	var item channelsmodel.ModelChannel
 	err := store.DB().Select("id", "media_transport_json").Where("id = ?", id).First(&item).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -184,7 +350,7 @@ func (store *Store) SaveModelChannelMediaTransportJSON(id, raw string) error {
 	if id == "" {
 		return errors.New("渠道 ID 无效")
 	}
-	result := store.DB().Model(&channelsdto.ModelChannel{}).Where("id = ?", id).Update("media_transport_json", strings.TrimSpace(raw))
+	result := store.DB().Model(&channelsmodel.ModelChannel{}).Where("id = ?", id).Update("media_transport_json", strings.TrimSpace(raw))
 	if result.Error != nil {
 		return result.Error
 	}

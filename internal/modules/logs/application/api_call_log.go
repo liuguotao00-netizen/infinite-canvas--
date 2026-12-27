@@ -87,6 +87,36 @@ func (svc Service) LogAPICall(store *gorm.DB, ctx context.Context, call logsdto.
 	if call.RouteRun == 0 {
 		call.RouteRun = meta.RouteRun
 	}
+	if call.APICallProtocol.ProtocolPluginID == "" && call.APICallProtocol.ProtocolProviderID == "" && (meta.APICallProtocol.ProtocolPluginID != "" || meta.APICallProtocol.ProtocolProviderID != "") {
+		call.APICallProtocol = meta.APICallProtocol
+	}
+	// 当仅携带提供方或插件 ID 时，在唯一落库入口同时支持按 ProtocolProviderID 与 ProtocolPluginID 双向查 pluginruntime，
+	// 补全官方插件包名称、ID 与版本，保证管理端展示完整。
+	if (call.APICallProtocol.ProtocolProviderID != "" || call.APICallProtocol.ProtocolPluginID != "") &&
+		(call.APICallProtocol.ProtocolPluginName == "" || call.APICallProtocol.ProtocolPluginID == "" || call.APICallProtocol.ProtocolPluginVersion == "") {
+		if call.APICallProtocol.ProtocolProviderID != "" {
+			resolved := svc.protocolAnalyticsMeta(call.APICallProtocol.ProtocolProviderID, "", "")
+			call.APICallProtocol.ProtocolPluginID = kernel.FirstNonBlankRaw(call.APICallProtocol.ProtocolPluginID, resolved.ProtocolPluginID)
+			call.APICallProtocol.ProtocolPluginName = kernel.FirstNonBlankRaw(call.APICallProtocol.ProtocolPluginName, resolved.ProtocolPluginName)
+			call.APICallProtocol.ProtocolPluginVersion = kernel.FirstNonBlankRaw(call.APICallProtocol.ProtocolPluginVersion, resolved.ProtocolPluginVersion)
+			call.APICallProtocol.ProtocolProviderID = kernel.FirstNonBlankRaw(call.APICallProtocol.ProtocolProviderID, resolved.ProtocolProviderID)
+		}
+		if call.APICallProtocol.ProtocolPluginID != "" &&
+			(call.APICallProtocol.ProtocolPluginName == "" || call.APICallProtocol.ProtocolPluginVersion == "") {
+			bindingPayload, _ := json.Marshal(struct {
+				PluginID   string `json:"pluginId,omitempty"`
+				ProviderID string `json:"providerId,omitempty"`
+			}{
+				PluginID:   strings.TrimSpace(call.APICallProtocol.ProtocolPluginID),
+				ProviderID: strings.TrimSpace(call.APICallProtocol.ProtocolProviderID),
+			})
+			resolved := svc.protocolAnalyticsMeta(call.APICallProtocol.ProtocolPluginID, "", string(bindingPayload))
+			call.APICallProtocol.ProtocolPluginID = kernel.FirstNonBlankRaw(call.APICallProtocol.ProtocolPluginID, resolved.ProtocolPluginID)
+			call.APICallProtocol.ProtocolPluginName = kernel.FirstNonBlankRaw(call.APICallProtocol.ProtocolPluginName, resolved.ProtocolPluginName)
+			call.APICallProtocol.ProtocolPluginVersion = kernel.FirstNonBlankRaw(call.APICallProtocol.ProtocolPluginVersion, resolved.ProtocolPluginVersion)
+			call.APICallProtocol.ProtocolProviderID = kernel.FirstNonBlankRaw(call.APICallProtocol.ProtocolProviderID, resolved.ProtocolProviderID)
+		}
+	}
 	if strings.TrimSpace(call.ID) == "" {
 		call.ID = uuid.NewString()
 	}
@@ -148,13 +178,6 @@ func (svc Service) LogAPICall(store *gorm.DB, ctx context.Context, call logsdto.
 	return nil
 }
 
-func truncateRunes(value string, limit int) string {
-	if limit <= 0 || len([]rune(value)) <= limit {
-		return value
-	}
-	return string([]rune(value)[:limit])
-}
-
 func extractAPICallErrorCode(call logsdto.ApiCallLog) string {
 	if call.Status != logsdto.ApiCallStatusFailed {
 		return ""
@@ -163,11 +186,11 @@ func extractAPICallErrorCode(call logsdto.ApiCallLog) string {
 	if json.Unmarshal([]byte(call.ResponseBody), &payload) == nil {
 		if errObj, ok := payload["error"].(map[string]any); ok {
 			if code := kernel.FirstNonBlankRaw(logsservice.StringField(errObj, "code"), logsservice.StringField(errObj, "type")); code != "" {
-				return truncateRunes(code, 80)
+				return kernel.TruncateRunes(code, 80)
 			}
 		}
 		if code := kernel.FirstNonBlankRaw(logsservice.StringField(payload, "code"), logsservice.StringField(payload, "error_code")); code != "" {
-			return truncateRunes(code, 80)
+			return kernel.TruncateRunes(code, 80)
 		}
 	}
 	if call.StatusCode >= 400 {

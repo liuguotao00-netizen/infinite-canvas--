@@ -3,6 +3,7 @@ package repository
 import (
 	"errors"
 	channelsdto "mfncanvas/internal/modules/channels/dto"
+	channelsmodel "mfncanvas/internal/modules/channels/model"
 	"strings"
 	"time"
 
@@ -24,7 +25,7 @@ func (store *Store) ListAllChannelModels() ([]channelsdto.ChannelModel, error) {
 func (store *Store) ListChannelModels(filter ChannelModelListFilter) ([]channelsdto.ChannelModel, error) {
 	db := store.DB()
 	var err error
-	tx := db.Model(&channelsdto.ChannelModel{})
+	tx := db.Model(&channelsmodel.ChannelModel{})
 	if channelID := strings.TrimSpace(filter.ChannelID); channelID != "" {
 		tx = tx.Where("channel_id = ?", channelID)
 	}
@@ -34,17 +35,17 @@ func (store *Store) ListChannelModels(filter ChannelModelListFilter) ([]channels
 	if filter.Enabled != nil {
 		tx = tx.Where("enabled = ?", *filter.Enabled)
 	}
-	var items []channelsdto.ChannelModel
-	err = tx.Order("channel_id ASC, model_key ASC").Limit(5000).Find(&items).Error
-	return items, err
+	var rows []channelsmodel.ChannelModel
+	err = tx.Order("channel_id ASC, model_key ASC").Limit(5000).Find(&rows).Error
+	return toChannelModelDTOs(rows), err
 }
 
 func (store *Store) ListChannelModelsByChannelID(channelID string) ([]channelsdto.ChannelModel, error) {
 	db := store.DB()
 	var err error
-	var items []channelsdto.ChannelModel
-	err = db.Where("channel_id = ?", strings.TrimSpace(channelID)).Order("model_key ASC").Limit(2000).Find(&items).Error
-	return items, err
+	var rows []channelsmodel.ChannelModel
+	err = db.Where("channel_id = ?", strings.TrimSpace(channelID)).Order("model_key ASC").Limit(2000).Find(&rows).Error
+	return toChannelModelDTOs(rows), err
 }
 
 func softDeleteChannelModelsNotInTx(tx *gorm.DB, channelID string, keepKeys []string) error {
@@ -62,7 +63,7 @@ func softDeleteChannelModelsNotInTx(tx *gorm.DB, channelID string, keepKeys []st
 			keep[key] = struct{}{}
 		}
 	}
-	var items []channelsdto.ChannelModel
+	var items []channelsmodel.ChannelModel
 	if err := tx.Where("channel_id = ?", channelID).Limit(2000).Find(&items).Error; err != nil {
 		return err
 	}
@@ -70,7 +71,7 @@ func softDeleteChannelModelsNotInTx(tx *gorm.DB, channelID string, keepKeys []st
 		if _, ok := keep[item.ModelKey]; ok {
 			continue
 		}
-		if err := tx.Unscoped().Where("channel_model_id = ?", item.ID).Delete(&channelsdto.ChannelModelPriceTier{}).Error; err != nil {
+		if err := tx.Where("channel_model_id = ?", item.ID).Delete(&channelsmodel.ChannelModelPriceTier{}).Error; err != nil {
 			return err
 		}
 		if err := tx.Delete(&item).Error; err != nil {
@@ -83,29 +84,55 @@ func softDeleteChannelModelsNotInTx(tx *gorm.DB, channelID string, keepKeys []st
 func (store *Store) ChannelPriceConfigured(channelID, modelKey string) (bool, error) {
 	db := store.DB()
 	var err error
-	var cm channelsdto.ChannelModel
+	var cm channelsmodel.ChannelModel
 	err = db.Where("channel_id = ? AND model_key = ?", strings.TrimSpace(channelID), strings.TrimSpace(modelKey)).First(&cm).Error
-	if err != nil {
+	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return false, nil
+	}
+	if err != nil {
+		return false, err
 	}
 	if cm.PriceConfigured {
 		return true, nil
 	}
 	var count int64
-	err = db.Model(&channelsdto.ChannelModelPriceTier{}).
+	err = db.Model(&channelsmodel.ChannelModelPriceTier{}).
 		Where("channel_model_id = ? AND enabled = ? AND price_configured = ?", cm.ID, true, true).
 		Count(&count).Error
 	return count > 0, err
 }
 
+// ListPriceConfiguredChannelModelIDs 批量查询拥有已启用且已配置售价档的渠道模型 ID 集合，消除列表 N+1。
+func (store *Store) ListPriceConfiguredChannelModelIDs(modelIDs []string) (map[string]bool, error) {
+	result := make(map[string]bool)
+	if len(modelIDs) == 0 {
+		return result, nil
+	}
+	var configuredIDs []string
+	if err := store.DB().Model(&channelsmodel.ChannelModelPriceTier{}).
+		Where("channel_model_id IN ? AND enabled = ? AND price_configured = ?", modelIDs, true, true).
+		Distinct("channel_model_id").
+		Pluck("channel_model_id", &configuredIDs).Error; err != nil {
+		return nil, err
+	}
+	for _, id := range configuredIDs {
+		result[id] = true
+	}
+	return result, nil
+}
+
 func (store *Store) GetChannelModelByID(id string) (channelsdto.ChannelModel, bool, error) {
 	db := store.DB()
 	var err error
-	var item channelsdto.ChannelModel
-	err = db.Where("id = ?", strings.TrimSpace(id)).First(&item).Error
-	if err != nil {
+	var row channelsmodel.ChannelModel
+	err = db.Where("id = ?", strings.TrimSpace(id)).First(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return channelsdto.ChannelModel{}, false, nil
 	}
+	if err != nil {
+		return channelsdto.ChannelModel{}, false, err
+	}
+	item := toChannelModelDTO(row)
 	hydrateChannelModelCapability(&item)
 	return item, true, nil
 }
@@ -125,7 +152,7 @@ func hydrateChannelModelCapability(item *channelsdto.ChannelModel) {
 func (store *Store) SetChannelModelEnabled(id string, enabled bool) (channelsdto.ChannelModel, bool, error) {
 	db := store.DB()
 	id = strings.TrimSpace(id)
-	result := db.Model(&channelsdto.ChannelModel{}).Where("id = ?", id).Updates(map[string]any{
+	result := db.Model(&channelsmodel.ChannelModel{}).Where("id = ?", id).Updates(map[string]any{
 		"enabled":    enabled,
 		"updated_at": time.Now(),
 	})
@@ -141,54 +168,69 @@ func (store *Store) SetChannelModelEnabled(id string, enabled bool) (channelsdto
 func (store *Store) GetChannelModel(channelID, modelKey string) (channelsdto.ChannelModel, bool, error) {
 	db := store.DB()
 	var err error
-	var item channelsdto.ChannelModel
-	err = db.Where("channel_id = ? AND model_key = ?", strings.TrimSpace(channelID), strings.TrimSpace(modelKey)).First(&item).Error
+	var row channelsmodel.ChannelModel
+	err = db.Where("channel_id = ? AND model_key = ?", strings.TrimSpace(channelID), strings.TrimSpace(modelKey)).First(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return channelsdto.ChannelModel{}, false, nil
 	}
 	if err != nil {
 		return channelsdto.ChannelModel{}, false, err
 	}
+	item := toChannelModelDTO(row)
 	hydrateChannelModelCapability(&item)
 	return item, true, nil
 }
 
 func (store *Store) UpsertChannelModel(item channelsdto.ChannelModel) error {
 	db := store.DB()
-	var err error
-	var existing channelsdto.ChannelModel
-	err = db.Unscoped().Where("channel_id = ? AND model_key = ?", strings.TrimSpace(item.ChannelID), strings.TrimSpace(item.ModelKey)).First(&existing).Error
+	var existing channelsmodel.ChannelModel
+	var err error = gorm.ErrRecordNotFound
+	if id := strings.TrimSpace(item.ID); id != "" {
+		err = db.Where("id = ?", id).First(&existing).Error
+	}
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		err = db.Where("channel_id = ? AND model_key = ?", strings.TrimSpace(item.ChannelID), strings.TrimSpace(item.ModelKey)).First(&existing).Error
+	}
 	found := err == nil
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return err
 	}
 	now := time.Now()
-	item.UpdatedAt = now
+	row := toChannelModelModel(item)
+	row.UpdatedAt = now
 	if !found {
-		if strings.TrimSpace(item.ID) == "" {
-			item.ID = uuid.NewString()
+		if strings.TrimSpace(row.ID) == "" {
+			row.ID = uuid.NewString()
+		} else {
+			var historicalCount int64
+			if countErr := db.Unscoped().Model(&channelsmodel.ChannelModel{}).Where("id = ?", strings.TrimSpace(row.ID)).Count(&historicalCount).Error; countErr != nil {
+				return countErr
+			}
+			if historicalCount > 0 {
+				row.ID = uuid.NewString()
+			}
 		}
-		item.CreatedAt = now
-		return db.Create(&item).Error
+		row.CreatedAt = now
+		row.DeletedAt = gorm.DeletedAt{}
+		return db.Create(&row).Error
 	}
-	item.ID = existing.ID
-	item.CreatedAt = existing.CreatedAt
+	row.ID = existing.ID
+	row.CreatedAt = existing.CreatedAt
 	updates := map[string]any{
-		"provider_model_key": item.ProviderModelKey,
-		"display_name":       item.DisplayName,
-		"capability":         item.Capability,
-		"protocol":           item.Protocol,
-		"protocol_release":   item.ProtocolRelease,
-		"enabled":            item.Enabled,
-		"price_configured":   item.PriceConfigured,
-		"price_currency":     item.PriceCurrency,
-		"billing_mode":       item.BillingMode,
-		"price_version":      item.PriceVersion,
-		"capability_version": item.CapabilityVersion,
-		"updated_at":         item.UpdatedAt,
-		"deleted_at":         nil,
+		"provider_model_key": row.ProviderModelKey,
+		"display_name":       row.DisplayName,
+		"capability":         row.Capability,
+		"protocol":           row.Protocol,
+		"protocol_release":   row.ProtocolRelease,
+		"enabled":            row.Enabled,
+		"price_configured":   row.PriceConfigured,
+		"price_currency":     row.PriceCurrency,
+		"billing_mode":       row.BillingMode,
+		"price_version":      row.PriceVersion,
+		"capability_version": row.CapabilityVersion,
+		"updated_at":         row.UpdatedAt,
 	}
-	return db.Unscoped().Model(&channelsdto.ChannelModel{}).Where("id = ?", item.ID).Updates(updates).Error
+	return db.Model(&channelsmodel.ChannelModel{}).Where("id = ?", row.ID).Updates(updates).Error
 }
 
 func (store *Store) BatchUpdateChannelModelProtocol(modelID string, priceVersion, capabilityVersion int64, protocol, protocolRelease string, expectedUpdatedAt time.Time) (bool, error) {
@@ -201,7 +243,7 @@ func (store *Store) BatchUpdateChannelModelProtocol(modelID string, priceVersion
 		"capability_version": capabilityVersion,
 		"updated_at":         time.Now(),
 	}
-	result := db.Model(&channelsdto.ChannelModel{}).
+	result := db.Model(&channelsmodel.ChannelModel{}).
 		Where("id = ? AND updated_at = ?", modelID, expectedUpdatedAt).
 		Updates(updates)
 	if result.Error != nil {
@@ -224,7 +266,7 @@ func (store *Store) RecordChannelProtocolSelection(channelID, actorID string, it
 	if key == "" {
 		key = strings.TrimSpace(item.ModelKey)
 	}
-	return db.Create(&channelsdto.ChannelProtocolSelection{
+	return db.Create(&channelsmodel.ChannelProtocolSelection{
 		ChannelID:        channelID,
 		ProviderModelKey: key,
 		Capability:       strings.TrimSpace(item.Capability),
@@ -242,7 +284,7 @@ func (store *Store) ChannelProtocolHistory(channelID, key, capability string) ([
 	key = strings.TrimSpace(key)
 	capability = strings.TrimSpace(capability)
 	var protocols []string
-	err = db.Model(&channelsdto.ChannelModel{}).
+	err = db.Model(&channelsmodel.ChannelModel{}).
 		Where("channel_id = ? AND capability = ? AND protocol <> '' AND deleted_at IS NULL", channelID, capability).
 		Where("provider_model_key = ? OR model_key = ?", key, key).
 		Distinct("protocol").
@@ -254,10 +296,10 @@ func (store *Store) ChannelProtocolHistory(channelID, key, capability string) ([
 	return protocols, nil
 }
 
-func (store *Store) LatestChannelProtocolSelection(channelID, key, capability string) (*channelsdto.ChannelProtocolSelection, error) {
+func (store *Store) LatestChannelProtocolSelection(channelID, key, capability string) (*channelsmodel.ChannelProtocolSelection, error) {
 	db := store.DB()
 	var err error
-	var row channelsdto.ChannelProtocolSelection
+	var row channelsmodel.ChannelProtocolSelection
 	err = db.Where("channel_id = ? AND provider_model_key = ? AND capability = ?", strings.TrimSpace(channelID), strings.TrimSpace(key), strings.TrimSpace(capability)).
 		Order("id DESC").First(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {

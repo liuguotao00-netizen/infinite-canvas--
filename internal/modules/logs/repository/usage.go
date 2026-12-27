@@ -2,7 +2,7 @@ package repository
 
 import (
 	"errors"
-	logsdto "mfncanvas/internal/modules/logs/dto"
+	logsmodel "mfncanvas/internal/modules/logs/model"
 
 	"gorm.io/gorm"
 )
@@ -14,7 +14,7 @@ type TokenUsage struct {
 
 // LatestUsage 仅读取同一用户、同一账单的成功调用，避免混入其他用户的用量。
 func (store *Store) LatestUsage(orderID, userID string) (TokenUsage, error) {
-	var log logsdto.ApiCallLog
+	var log logsmodel.ApiCallLog
 	err := store.DB().Select("id", "input_tokens", "output_tokens", "cached_tokens", "cache_write_tokens").Where("billing_order_id = ? AND user_id = ? AND usage_available = ? AND status = ?", orderID, userID, true, "succeeded").Order("created_at desc,id desc").First(&log).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return TokenUsage{}, nil

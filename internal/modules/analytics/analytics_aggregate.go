@@ -9,14 +9,43 @@ import (
 
 	logsdto "mfncanvas/internal/modules/logs/dto"
 
+	"math/rand/v2"
 	taskstate "mfncanvas/internal/shared/taskstate"
 	"sort"
 	"strings"
 	"time"
 )
 
+// durationReservoir 使用确定性蓄水池抽样（Algorithm R）维护最多 maxAnalyticsDurationSamples 个耗时样本，
+// 避免按时间升序分页流式聚合时超过 10 万条直接截断导致的头部时间偏差。
+type durationReservoir struct {
+	samples []int32
+	seen    int64
+	rng     *rand.Rand
+}
+
+func newDurationReservoir() durationReservoir {
+	return durationReservoir{
+		rng: rand.New(rand.NewPCG(0x6d666e63616e7661, 0x73616e616c797469)),
+	}
+}
+
+func (r *durationReservoir) add(sample int32) {
+	r.seen++
+	if len(r.samples) < maxAnalyticsDurationSamples {
+		r.samples = append(r.samples, sample)
+		return
+	}
+	if r.rng == nil {
+		r.rng = rand.New(rand.NewPCG(0x6d666e63616e7661, 0x73616e616c797469))
+	}
+	if idx := r.rng.Int64N(r.seen); idx < int64(len(r.samples)) {
+		r.samples[idx] = sample
+	}
+}
+
 // analyticsAccumulator 在一个筛选区间内按批消费任务、create 根日志与已结算账单。
-// 它只保留聚合所需的计数器、去重集合与耗时列表，避免把 366 天明细整表装入内存。
+// 它只保留聚合所需的计数器、去重集合与蓄水池抽样耗时列表，避免把 366 天明细整表装入内存。
 type analyticsAccumulator struct {
 	filter logsdto.AnalyticsFilter
 	loc    *time.Location
@@ -32,7 +61,7 @@ type analyticsAccumulator struct {
 	taskTotal int
 	requests  int
 	success   int
-	durations []int32
+	durations durationReservoir
 }
 
 const maxAnalyticsDurationSamples = 100_000
@@ -61,7 +90,7 @@ type analyticsModelAcc struct {
 	users     map[string]bool
 	taskOK    int
 	reqOK     int
-	durations []int32
+	durations durationReservoir
 }
 
 type analyticsUserAcc struct {
@@ -86,6 +115,7 @@ func newAnalyticsAccumulator(filter logsdto.AnalyticsFilter) *analyticsAccumulat
 		users:       map[string]*analyticsUserAcc{},
 		failures:    map[string]*AnalyticsFailureRow{},
 		finance:     newAnalyticsFinanceState(loc),
+		durations:   newDurationReservoir(),
 	}
 }
 
@@ -125,9 +155,10 @@ func (a *analyticsAccumulator) modelAcc(modelName, capability string) *analytics
 	}
 	// 注意：map 键使用 unknown 兜底，但响应 Capability 保留原始值，保持与历史口径一致。
 	acc := &analyticsModelAcc{
-		key:   key,
-		row:   AnalyticsModelRow{Model: kernel.FirstNonEmpty(modelName, "未识别模型"), Capability: capability},
-		users: map[string]bool{},
+		key:       key,
+		row:       AnalyticsModelRow{Model: kernel.FirstNonEmpty(modelName, "未识别模型"), Capability: capability},
+		users:     map[string]bool{},
+		durations: newDurationReservoir(),
 	}
 	a.models[key] = acc
 	return acc
@@ -180,9 +211,8 @@ func (a *analyticsAccumulator) addCreateLog(logItem logsdto.CallMetric) {
 	if success {
 		a.success++
 	}
-	if len(a.durations) < maxAnalyticsDurationSamples {
-		a.durations = append(a.durations, clampDurationSampleMs(logItem.DurationMs))
-	}
+	sampleMs := clampDurationSampleMs(logItem.DurationMs)
+	a.durations.add(sampleMs)
 
 	day := a.dayKey(logItem.CreatedAt)
 	bucket := a.trendBucket(day)
@@ -203,9 +233,7 @@ func (a *analyticsAccumulator) addCreateLog(logItem logsdto.CallMetric) {
 	if logItem.UserID != "" {
 		modelRow.users[logItem.UserID] = true
 	}
-	if len(modelRow.durations) < maxAnalyticsDurationSamples {
-		modelRow.durations = append(modelRow.durations, clampDurationSampleMs(logItem.DurationMs))
-	}
+	modelRow.durations.add(sampleMs)
 	if logItem.UsageAvailable {
 		modelRow.row.UsageAvailable = true
 		modelRow.row.InputTokens += logItem.InputTokens
@@ -323,8 +351,8 @@ func (a *analyticsAccumulator) buildOverview(filter logsdto.AnalyticsFilter, use
 		row.UniqueUsers = len(acc.users)
 		row.TaskSuccessRate = optionalRatioFloat(acc.taskOK, row.Tasks)
 		row.RequestSuccessRate = optionalRatioFloat(acc.reqOK, row.Requests)
-		row.P50DurationMs = percentileInt32(acc.durations, 0.5)
-		row.P95DurationMs = percentileInt32(acc.durations, 0.95)
+		row.P50DurationMs = percentileInt32(acc.durations.samples, 0.5)
+		row.P95DurationMs = percentileInt32(acc.durations.samples, 0.95)
 		row.Finance = financeByModel[key]
 		models = append(models, row)
 	}
@@ -399,7 +427,7 @@ func (a *analyticsAccumulator) buildOverview(filter logsdto.AnalyticsFilter, use
 		GenerationTasks:          a.taskTotal,
 		UpstreamRequests:         a.requests,
 		SuccessRate:              optionalRatioFloat(a.success, a.requests),
-		P95DurationMs:            percentileInt32(a.durations, 0.95),
+		P95DurationMs:            percentileInt32(a.durations.samples, 0.95),
 		CurrentQueuedTasks:       queued,
 		Finance:                  finance,
 		TotalBalanceMicrocredits: totalBalance,

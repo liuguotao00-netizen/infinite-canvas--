@@ -13,17 +13,16 @@ type BannerTitleRun struct {
 
 // BannerAnnouncement 首页顶部常驻通知。
 type BannerAnnouncement struct {
-	ID            string           `json:"id" gorm:"primaryKey;size:64"`
-	Title         string           `json:"title" gorm:"size:120"`
-	TitleRuns     []BannerTitleRun `json:"titleRuns,omitempty" gorm:"-"`
-	TitleRunsJSON string           `json:"-" gorm:"column:title_runs;type:text"`
-	NoticeType    string           `json:"noticeType" gorm:"size:24"`
-	Link          string           `json:"link" gorm:"size:500"`
-	Status        string           `json:"status" gorm:"size:24;index"`
-	SortOrder     int              `json:"sortOrder" gorm:"index"`
-	StartsAt      *time.Time       `json:"startsAt,omitempty" gorm:"index"`
-	EndsAt        *time.Time       `json:"endsAt,omitempty" gorm:"index"`
-	CreatedBy     string           `json:"createdBy" gorm:"size:64"`
-	CreatedAt     time.Time        `json:"createdAt"`
-	UpdatedAt     time.Time        `json:"updatedAt"`
+	ID         string           `json:"id"`
+	Title      string           `json:"title"`
+	TitleRuns  []BannerTitleRun `json:"titleRuns,omitempty"`
+	NoticeType string           `json:"noticeType"`
+	Link       string           `json:"link"`
+	Status     string           `json:"status"`
+	SortOrder  int              `json:"sortOrder"`
+	StartsAt   *time.Time       `json:"startsAt,omitempty"`
+	EndsAt     *time.Time       `json:"endsAt,omitempty"`
+	CreatedBy  string           `json:"createdBy"`
+	CreatedAt  time.Time        `json:"createdAt"`
+	UpdatedAt  time.Time        `json:"updatedAt"`
 }

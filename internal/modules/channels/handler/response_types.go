@@ -9,10 +9,6 @@ type okResponse struct {
 	OK bool `json:"ok"`
 }
 
-type channelModelCatalogResponse struct {
-	Models []channelssvc.ChannelModelCatalogItem `json:"models"`
-}
-
 type publicLogicalModelsResponse struct {
 	Models []channelssvc.PublicLogicalModel `json:"models"`
 }

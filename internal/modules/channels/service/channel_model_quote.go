@@ -1,7 +1,7 @@
 package service
 
 import (
-	settingssvc "mfncanvas/internal/modules/settings/service"
+	"mfncanvas/internal/platform/kernel"
 
 	"strings"
 )
@@ -42,15 +42,25 @@ type QuoteReferenceVideo struct {
 }
 
 // ModelQuote 当前参数命中的渠道模型报价。
+// pricePolicy 标识售价策略来源：channel 取实际线路销售价档，unified 取逻辑模型统一售价规则；
+// 统一价不向用户暴露实际供应线路与渠道模型标识，只返回冻结授权所需的逻辑模型身份与规则版本。
 type ModelQuote struct {
-	ImageUsage         *ImageQuote          `json:"imageUsage,omitempty"`
-	BillingMode        string               `json:"billingMode"`
-	Quantity           int64                `json:"quantity"`
-	AmountMicrocredits int64                `json:"amountMicrocredits"`
-	Credits            float64              `json:"credits"`
-	Estimated          bool                 `json:"estimated"`
-	VideoTokenEstimate *VideoTokenEstimate  `json:"videoTokenEstimate,omitempty"`
-	ReferenceVideo     *QuoteReferenceVideo `json:"referenceVideo,omitempty"`
+	ImageUsage             *ImageQuote          `json:"imageUsage,omitempty"`
+	ChannelID              string               `json:"channelId,omitempty"`
+	ModelKey               string               `json:"modelKey,omitempty"`
+	TierID                 string               `json:"tierId,omitempty"`
+	PriceVersion           int64                `json:"priceVersion,omitempty"`
+	PricePolicy            string               `json:"pricePolicy,omitempty"`
+	LogicalModelID         string               `json:"logicalModelId,omitempty"`
+	LogicalModelRevisionID string               `json:"logicalModelRevisionId,omitempty"`
+	LogicalModelCode       string               `json:"logicalModelCode,omitempty"`
+	BillingMode            string               `json:"billingMode"`
+	Quantity               int64                `json:"quantity"`
+	AmountMicrocredits     int64                `json:"amountMicrocredits"`
+	Credits                float64              `json:"credits"`
+	Estimated              bool                 `json:"estimated"`
+	VideoTokenEstimate     *VideoTokenEstimate  `json:"videoTokenEstimate,omitempty"`
+	ReferenceVideo         *QuoteReferenceVideo `json:"referenceVideo,omitempty"`
 }
 
 // ChannelModelQuoteRequest 系统渠道直连报价。
@@ -66,11 +76,11 @@ func ValidateQuoteIntent(intent ModelRequestIntent) error {
 	switch strings.ToLower(strings.TrimSpace(intent.Capability)) {
 	case "text", "image", "video", "audio":
 	default:
-		return settingssvc.BadRequest("报价请求缺少有效的模型能力类型")
+		return kernel.BadRequest("报价请求缺少有效的模型能力类型")
 	}
 	for _, count := range intent.Inputs {
 		if count < 0 || count > 128 {
-			return settingssvc.BadRequest("报价参考素材数量必须为 0 到 128 的整数")
+			return kernel.BadRequest("报价参考素材数量必须为 0 到 128 的整数")
 		}
 	}
 	if durations := intent.ReferenceVideoDurationsMs; len(durations) > 0 {
@@ -79,11 +89,11 @@ func ValidateQuoteIntent(intent ModelRequestIntent) error {
 			videoCount = intent.Inputs["video"]
 		}
 		if len(durations) != videoCount {
-			return settingssvc.BadRequest("参考视频时长数量必须与参考视频数量一致")
+			return kernel.BadRequest("参考视频时长数量必须与参考视频数量一致")
 		}
 		for _, duration := range durations {
 			if duration <= 0 || duration > maxQuoteReferenceVideoMillis {
-				return settingssvc.BadRequest("参考视频时长必须为 1 毫秒到 1 小时之间的整数")
+				return kernel.BadRequest("参考视频时长必须为 1 毫秒到 1 小时之间的整数")
 			}
 		}
 	}

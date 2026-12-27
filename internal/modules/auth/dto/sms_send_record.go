@@ -10,29 +10,23 @@ const (
 
 // SmsSendRecord 短信发送记录，手机号只保存密文与脱敏号。
 type SmsSendRecord struct {
-	ID            string        `json:"id" gorm:"primaryKey"`
-	RequestID     string        `json:"requestId" gorm:"size:64;uniqueIndex"`
-	UserID        string        `json:"userId" gorm:"size:64;index"`
-	PhoneMasked   string        `json:"phoneMasked" gorm:"size:32"`
-	PhoneCipher   string        `json:"-" gorm:"type:text"`
-	Scene         string        `json:"scene" gorm:"size:32;index"`
-	Provider      string        `json:"provider" gorm:"size:32"`
-	TemplateID    string        `json:"templateId" gorm:"size:64"`
-	Status        SmsSendStatus `json:"status" gorm:"size:32;index"`
+	ID            string        `json:"id"`
+	RequestID     string        `json:"requestId"`
+	UserID        string        `json:"userId"`
+	PhoneMasked   string        `json:"phoneMasked"`
+	PhoneCipher   string        `json:"-"`
+	Scene         string        `json:"scene"`
+	Provider      string        `json:"provider"`
+	TemplateID    string        `json:"templateId"`
+	Status        SmsSendStatus `json:"status"`
 	Attempts      int           `json:"attempts"`
-	LastErrorCode string        `json:"lastErrorCode" gorm:"size:64"`
-	LastError     string        `json:"lastError" gorm:"size:512"`
+	LastErrorCode string        `json:"lastErrorCode"`
+	LastError     string        `json:"lastError"`
 	LatencyMs     int64         `json:"latencyMs"`
-	IP            string        `json:"ip" gorm:"size:64;index"`
-	DeviceID      string        `json:"deviceId" gorm:"size:128"`
-	CreatedAt     string        `json:"createdAt" gorm:"size:64;index"`
-	UpdatedAt     string        `json:"updatedAt" gorm:"size:64"`
-}
-
-// SmsSendRecordList 短信记录分页结果。
-type SmsSendRecordList struct {
-	Items []SmsSendRecord `json:"items"`
-	Total int             `json:"total"`
+	IP            string        `json:"ip"`
+	DeviceID      string        `json:"deviceId"`
+	CreatedAt     string        `json:"createdAt"`
+	UpdatedAt     string        `json:"updatedAt"`
 }
 
 // SmsSendStats 短信发送统计。

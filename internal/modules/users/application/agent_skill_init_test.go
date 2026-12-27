@@ -1,15 +1,15 @@
 package application
 
 import (
+	"mfncanvas/internal/testutil/testdb"
 	"testing"
 
 	settingsservice "mfncanvas/internal/modules/settings/service"
 	usersrepository "mfncanvas/internal/modules/users/repository"
-	"mfncanvas/internal/platform/database"
 )
 
 func TestEnsureDefaultAgentSkillsMarksInitializedInSameTransaction(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	if err := EnsureDefaultAgentSkills(store); err != nil {
 		t.Fatal(err)
 	}

@@ -1,7 +1,6 @@
 package service
 
 import (
-	"encoding/base64"
 	"fmt"
 	"log/slog"
 
@@ -27,28 +26,4 @@ func WarnDefaultSecurityConfig() {
 	if config.Cfg.AdminUsername == "admin" && config.Cfg.AdminPassword == "mfncanvas" {
 		slog.Info(fmt.Sprintln("WARNING: using default admin credentials, please set ADMIN_USERNAME and ADMIN_PASSWORD to safer values before deployment"))
 	}
-}
-
-func safeRedirectPath(redirect string) string {
-	cleaned := strings.Map(func(r rune) rune {
-		if r == '\t' || r == '\n' || r == '\r' {
-			return -1
-		}
-		return r
-	}, redirect)
-	if !strings.HasPrefix(cleaned, "/") || strings.HasPrefix(cleaned, "//") || strings.HasPrefix(cleaned, "/\\") {
-		return "/"
-	}
-	return cleaned
-}
-
-func decodeState(state string) string {
-	if strings.TrimSpace(state) == "" {
-		return "/"
-	}
-	raw, err := base64.RawURLEncoding.DecodeString(state)
-	if err != nil {
-		return "/"
-	}
-	return safeRedirectPath(string(raw))
 }

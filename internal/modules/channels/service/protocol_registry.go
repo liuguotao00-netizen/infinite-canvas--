@@ -61,43 +61,6 @@ func AgentProtocolAdapterForContext(ctx context.Context, id string) (protocol.Ag
 	return agentAdapter, ok && capability.AgentAvailable()
 }
 
-// LoadBundledOfficialRegistryForTest 仅供单测从 plugin-packages 装载注册表；生产路径禁止调用。
-// 单测仅调用一次，这里保持无包级缓存，避免引入需要生命周期管理的全局状态。
-func LoadBundledOfficialRegistryForTest() *protocol.Registry {
-	directory, err := OfficialPluginPackageDir()
-	if err != nil {
-		return emptyProtocolRegistry()
-	}
-	entries, err := os.ReadDir(directory)
-	if err != nil {
-		return emptyProtocolRegistry()
-	}
-	adapters := make([]protocol.Adapter, 0, len(entries))
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(strings.ToLower(entry.Name()), ".yingce-plugin") {
-			continue
-		}
-		data, err := os.ReadFile(filepath.Join(directory, entry.Name()))
-		if err != nil {
-			return emptyProtocolRegistry()
-		}
-		pkg, err := protocol.ParsePluginPackage(data)
-		if err != nil {
-			return emptyProtocolRegistry()
-		}
-		providers, err := protocol.LoadInstalledProviders(pkg.ManifestRaw)
-		if err != nil {
-			return emptyProtocolRegistry()
-		}
-		adapters = append(adapters, providers...)
-	}
-	registry, err := protocol.NewRegistry(adapters...)
-	if err != nil {
-		return emptyProtocolRegistry()
-	}
-	return registry
-}
-
 func OfficialPluginPackageDir() (string, error) {
 	if configured := strings.TrimSpace(config.Cfg.CanvasOfficialPluginDir); configured != "" {
 		info, err := os.Stat(configured)

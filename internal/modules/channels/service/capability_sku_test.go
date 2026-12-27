@@ -25,14 +25,15 @@ func TestMatchSKUSelectorExactAndWildcard(t *testing.T) {
 	}
 }
 
-func TestMatchSKUSelectorAllows15kFallback(t *testing.T) {
-	matched, _ := matchSKUSelector(map[string]string{"imageResolution": "1k"}, map[string]string{"imageResolution": "1.5k"})
-	if !matched {
-		t.Fatal("1.5k should match 1k tier per yingce")
+func TestMatchSKUSelectorDoesNotFallback15kToAdjacentTier(t *testing.T) {
+	if matched, _ := matchSKUSelector(map[string]string{"imageResolution": "1k"}, map[string]string{"imageResolution": "1.5k"}); matched {
+		t.Fatal("1.5k must not match 1k tier")
 	}
-	matched, _ = matchSKUSelector(map[string]string{"imageResolution": "2k"}, map[string]string{"imageResolution": "1.5k"})
-	if !matched {
-		t.Fatal("1.5k should match 2k tier per yingce")
+	if matched, _ := matchSKUSelector(map[string]string{"imageResolution": "2k"}, map[string]string{"imageResolution": "1.5k"}); matched {
+		t.Fatal("1.5k must not match 2k tier")
+	}
+	if matched, score := matchSKUSelector(map[string]string{"imageResolution": "1.5k"}, map[string]string{"imageResolution": "1.5k"}); !matched || score != 1 {
+		t.Fatalf("1.5k exact match = %v score %d", matched, score)
 	}
 }
 

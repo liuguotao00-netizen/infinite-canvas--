@@ -1,7 +1,7 @@
 package service
 
 import (
-	settingssvc "mfncanvas/internal/modules/settings/service"
+	"mfncanvas/internal/platform/kernel"
 
 	channelsdto "mfncanvas/internal/modules/channels/dto"
 	"mfncanvas/internal/shared/protocol"
@@ -28,7 +28,7 @@ func SelectEditedModelRelease(registry *protocol.Registry, current *channelsdto.
 
 func SelectModelRelease(registry *protocol.Registry, id, digest string) (protocol.ProviderRelease, error) {
 	if registry == nil {
-		return protocol.ProviderRelease{}, settingssvc.BadRequest("协议运行时不可用")
+		return protocol.ProviderRelease{}, kernel.BadRequest("协议运行时不可用")
 	}
 	releases := modelProtocolReleases(registry, id)
 	if len(releases) == 0 && digest == "" {
@@ -42,5 +42,5 @@ func SelectModelRelease(registry *protocol.Registry, id, digest string) (protoco
 			return release, nil
 		}
 	}
-	return protocol.ProviderRelease{}, settingssvc.BadRequest("请为协议 " + id + " 选择可用的插件发行版本")
+	return protocol.ProviderRelease{}, kernel.BadRequest("请为协议 " + id + " 选择可用的插件发行版本")
 }

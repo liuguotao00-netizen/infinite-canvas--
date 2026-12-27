@@ -135,3 +135,54 @@ func TestValidateTextTaskRejectsImagesWhenDisabled(t *testing.T) {
 		t.Fatal("expected image references to be rejected")
 	}
 }
+
+func TestValidateTextTaskCountsStructuredMessageMedia(t *testing.T) {
+	profile := &ModelCapabilityConfig{
+		Version: 1,
+		Text:    &TextCapabilityConfig{References: TextReferenceConfig{MaxImages: 1, MaxVideos: 1}},
+	}
+	message := func(partType string) []TextMessage {
+		return []TextMessage{{Role: "user", Content: []any{map[string]any{"type": partType, "image_url": map[string]any{"url": "resource:a"}}}}}
+	}
+	input := &Input{Mode: "text", Prompt: "hi", Config: Config{CapabilityConfig: profile}, Messages: message("image_url")}
+	if err := ValidateTaskAgainstCapability(input); err != nil {
+		t.Fatalf("one message image should pass: %v", err)
+	}
+	input.Messages = append(input.Messages, message("image_url")...)
+	if err := ValidateTaskAgainstCapability(input); err == nil {
+		t.Fatal("two message images must be rejected")
+	}
+	video := &Input{Mode: "text", Prompt: "hi", Config: Config{CapabilityConfig: profile}, Messages: message("video_url")}
+	if err := ValidateTaskAgainstCapability(video); err != nil {
+		t.Fatalf("one message video should pass: %v", err)
+	}
+	video.Messages = append(video.Messages, message("video_url")...)
+	if err := ValidateTaskAgainstCapability(video); err == nil {
+		t.Fatal("two message videos must be rejected")
+	}
+}
+
+func TestValidateVideoTaskModeImageLimitIsIntersection(t *testing.T) {
+	durationSupported := false
+	profile := &VideoCapabilityConfig{
+		DurationSupported: &durationSupported,
+		References:        VideoReferenceConfig{MaxImages: 4},
+		Operations:        []string{"reference_to_video"},
+		ModeLimits: map[string]VideoModeLimit{
+			"reference_to_video": {MaxImages: 2},
+		},
+	}
+	input := &Input{Mode: "video", Prompt: "hi", Metadata: map[string]interface{}{"videoEditOperation": "reference_to_video"}, ReferenceImages: []Media{{URL: "https://example.test/a.png"}, {URL: "https://example.test/b.png"}}, Config: Config{VideoSeconds: "5"}}
+	if err := ValidateVideoTask(profile, input); err != nil {
+		t.Fatalf("within intersection should pass: %v", err)
+	}
+	input.ReferenceImages = append(input.ReferenceImages, Media{URL: "https://example.test/c.png"})
+	if err := ValidateVideoTask(profile, input); err == nil {
+		t.Fatal("exceeding mode maxImages must be rejected")
+	}
+	// 模式未声明正数 maxImages 时沿用模型上限，不视为 0。
+	profile.ModeLimits["reference_to_video"] = VideoModeLimit{}
+	if err := ValidateVideoTask(profile, input); err != nil {
+		t.Fatalf("unspecified mode maxImages should use model limit: %v", err)
+	}
+}

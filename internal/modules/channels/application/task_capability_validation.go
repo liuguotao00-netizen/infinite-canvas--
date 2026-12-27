@@ -1,7 +1,6 @@
 package application
 
 import (
-	"errors"
 	"fmt"
 	"strings"
 
@@ -10,7 +9,7 @@ import (
 	channelsdto "mfncanvas/internal/modules/channels/dto"
 	channelsrepository "mfncanvas/internal/modules/channels/repository"
 	channelssvc "mfncanvas/internal/modules/channels/service"
-	settingsservice "mfncanvas/internal/modules/settings/service"
+	"mfncanvas/internal/platform/kernel"
 )
 
 func taskConfigStringValue(config map[string]any, key string) string {
@@ -43,7 +42,7 @@ func taskInputHasChannelCredentialsForValidation(input map[string]any) bool {
 // ValidateTaskCapability 是创建任务与报价的统一能力准入入口。
 func (svc Service) ValidateTaskCapability(store *gorm.DB, input map[string]any) error {
 	if input == nil {
-		return settingsservice.BadRequest("任务输入不能为空")
+		return kernel.BadRequest("任务输入不能为空")
 	}
 	config, _ := input["config"].(map[string]any)
 	if config == nil {
@@ -55,7 +54,7 @@ func (svc Service) ValidateTaskCapability(store *gorm.DB, input map[string]any) 
 		return channelssvc.InvalidModelSelection("必须指定系统渠道和模型")
 	}
 	if channelID == "custom" || taskInputHasChannelCredentialsForValidation(input) {
-		return settingsservice.BadRequest("请选择系统渠道")
+		return kernel.BadRequest("请选择系统渠道")
 	}
 	channelModel, found, err := channelsrepository.NewStore(store).GetChannelModel(channelID, modelKey)
 	if err != nil {
@@ -128,7 +127,7 @@ func (svc Service) ValidateTaskCapability(store *gorm.DB, input map[string]any) 
 		channelssvc.AttachCapabilityToInput(&gen, capabilityConfig)
 		gen.Config.InterfaceType = protocolID
 		if err := channelssvc.ValidateTaskAgainstCapability(&gen); err != nil {
-			return settingsservice.BadRequest(err.Error())
+			return kernel.BadRequest(err.Error())
 		}
 		return nil
 	default:
@@ -151,9 +150,7 @@ func (svc Service) admitAudioTaskInput(input map[string]any, protocolID string, 
 	}
 	gen.Config.InterfaceType = protocolID
 	if err := channelssvc.ValidateTaskAgainstCapability(&gen); err != nil {
-		return settingsservice.BadRequest(err.Error())
+		return kernel.BadRequest(err.Error())
 	}
 	return nil
 }
-
-var _ = errors.New

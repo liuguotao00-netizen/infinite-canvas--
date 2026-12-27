@@ -9,7 +9,6 @@ import (
 
 	authdto "mfncanvas/internal/modules/auth/dto"
 	authsvc "mfncanvas/internal/modules/auth/service"
-	settingssvc "mfncanvas/internal/modules/settings/service"
 	kernel "mfncanvas/internal/platform/kernel"
 	platformredis "mfncanvas/internal/platform/redis"
 	verifications "mfncanvas/internal/shared/verifications"
@@ -21,8 +20,8 @@ func ExchangeSmsCodeForTicket(ctx context.Context, redisManager *platformredis.M
 	if err != nil {
 		return "", 0, err
 	}
-	if !authdto.ValidVerificationScene(scene) || scene == verifications.SceneLogin {
-		return "", 0, settingssvc.SafeMessageError{Message: "当前场景不支持短信凭证"}
+	if !authdto.ValidVerificationScene(scene) || scene == verifications.SceneLogin || scene.BoundUserOnly() {
+		return "", 0, kernel.BadRequest("当前场景不支持短信凭证")
 	}
 	if err := consumeSmsCodeHash(ctx, redisManager, scene, phone, code); err != nil {
 		return "", 0, err
@@ -70,14 +69,14 @@ func RequireSmsTicket(ctx context.Context, redisManager *platformredis.Manager, 
 		return err
 	}
 	if record.Scene != string(scene) || record.Phone != phone {
-		return settingssvc.SafeMessageError{Message: "短信验证已失效，请重新验证"}
+		return kernel.BadRequest("短信验证已失效，请重新验证")
 	}
 	if subtle.ConstantTimeCompare([]byte(record.TicketHash), []byte(ticketHash)) != 1 {
-		return settingssvc.SafeMessageError{Message: "短信验证已失效，请重新验证"}
+		return kernel.BadRequest("短信验证已失效，请重新验证")
 	}
 	requestDeviceID := strings.TrimSpace(deviceID)
 	if record.DeviceID != "" && (requestDeviceID == "" || record.DeviceID != requestDeviceID) {
-		return settingssvc.SafeMessageError{Message: "短信验证设备不一致，请重新验证"}
+		return kernel.BadRequest("短信验证设备不一致，请重新验证")
 	}
 	return nil
 }
@@ -100,12 +99,12 @@ func ConsumeSmsProofForAction(ctx context.Context, redisManager *platformredis.M
 			return err
 		}
 		if !consumed {
-			return settingssvc.SafeMessageError{Message: "短信验证已失效，请重新验证"}
+			return kernel.BadRequest("短信验证已失效，请重新验证")
 		}
 		return nil
 	}
 	if strings.TrimSpace(code) == "" {
-		return settingssvc.SafeMessageError{Message: "请先完成短信验证"}
+		return kernel.BadRequest("请先完成短信验证")
 	}
 	return consumeSmsCodeHash(ctx, redisManager, scene, phone, code)
 }
@@ -113,7 +112,7 @@ func ConsumeSmsProofForAction(ctx context.Context, redisManager *platformredis.M
 func loadSmsTicket(ctx context.Context, redisManager *platformredis.Manager, ticket string) (authsvc.SmsTicketRecord, string, error) {
 	ticket = strings.TrimSpace(ticket)
 	if ticket == "" {
-		return authsvc.SmsTicketRecord{}, "", settingssvc.SafeMessageError{Message: "短信验证已失效，请重新验证"}
+		return authsvc.SmsTicketRecord{}, "", kernel.BadRequest("短信验证已失效，请重新验证")
 	}
 	client, err := redisManager.Client()
 	if err != nil {
@@ -123,11 +122,11 @@ func loadSmsTicket(ctx context.Context, redisManager *platformredis.Manager, tic
 	defer cancel()
 	raw, err := client.Get(ctx, authsvc.SmsTicketKey(ticket)).Result()
 	if err != nil {
-		return authsvc.SmsTicketRecord{}, "", settingssvc.SafeMessageError{Message: "短信验证已过期，请重新获取验证码并验证"}
+		return authsvc.SmsTicketRecord{}, "", kernel.BadRequest("短信验证已过期，请重新获取验证码并验证")
 	}
 	var record authsvc.SmsTicketRecord
 	if json.Unmarshal([]byte(raw), &record) != nil {
-		return authsvc.SmsTicketRecord{}, "", settingssvc.SafeMessageError{Message: "短信验证已失效，请重新验证"}
+		return authsvc.SmsTicketRecord{}, "", kernel.BadRequest("短信验证已失效，请重新验证")
 	}
 	return record, authsvc.SmsTicketRecordHash(ticket), nil
 }
@@ -166,7 +165,7 @@ func consumeSmsCodeHash(ctx context.Context, redisManager *platformredis.Manager
 	key := authsvc.SmsCodeRedisKey(scene, phone)
 	code = authsvc.NormalizeSmsCode(code)
 	if code == "" {
-		return settingssvc.SafeMessageError{Message: "请输入短信验证码"}
+		return kernel.BadRequest("请输入短信验证码")
 	}
 	result, err := client.Eval(ctx, consumeSmsCodeScript, []string{key},
 		authsvc.SmsCodeHash(scene, phone, code),
@@ -180,9 +179,9 @@ func consumeSmsCodeHash(ctx context.Context, redisManager *platformredis.Manager
 	case result == 100:
 		return nil
 	case result == 0:
-		return settingssvc.SafeMessageError{Message: "验证码已过期，请重新获取"}
+		return kernel.BadRequest("验证码已过期，请重新获取")
 	case result == 999:
-		return settingssvc.SafeMessageError{Message: "验证码错误次数过多，请重新获取"}
+		return kernel.NewBusinessError(kernel.ReasonRateLimited, "验证码错误次数过多，请重新获取")
 	default:
 		return smsWrongCodeMessage(int(result))
 	}

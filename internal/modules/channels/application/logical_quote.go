@@ -5,25 +5,28 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"strconv"
 	"strings"
 
 	"gorm.io/gorm"
 
 	channelsrepository "mfncanvas/internal/modules/channels/repository"
 	channelssvc "mfncanvas/internal/modules/channels/service"
-	settingsservice "mfncanvas/internal/modules/settings/service"
 	"mfncanvas/internal/platform/kernel"
 	"mfncanvas/internal/shared/billingrules"
 )
 
 func (svc Service) admitSystemChannelModelSelection(store *gorm.DB, userID string, input map[string]any, taskType, operation string) (map[string]any, error) {
-	if svc.deps.ResolveUserGroupAccess != nil {
-		if _, err := svc.userGroupAccess(userID); err != nil {
+	return svc.admitChannelModelSelectionWithPolicy(store, userID, input, taskType, operation, "channel")
+}
+
+func (svc Service) admitChannelModelSelectionWithPolicy(store *gorm.DB, userID string, input map[string]any, taskType, operation, pricePolicy string) (map[string]any, error) {
+	bound := svc.withStore(store)
+	if bound.deps.ResolveUserGroupAccess != nil {
+		if _, err := bound.userGroupAccess(userID); err != nil {
 			return input, err
 		}
 	}
-	return svc.ResolveSystemChannelModelSelection(store, svc.IsDeclarativeProtocol, Actor{ID: userID}, input, taskType, operation)
+	return bound.resolveSystemChannelModelSelection(store, bound.IsDeclarativeProtocol, Actor{ID: userID}, input, taskType, operation, pricePolicy)
 }
 
 // QuoteChannelModel 用与任务相同的价档选择给系统渠道模型报价，不预留积分。
@@ -32,7 +35,7 @@ func (svc Service) QuoteChannelModel(userID string, req channelssvc.ChannelModel
 	req.ChannelID = strings.TrimSpace(req.ChannelID)
 	req.ModelKey = strings.TrimSpace(req.ModelKey)
 	if req.ChannelID == "" || req.ModelKey == "" {
-		return nil, settingsservice.BadRequest("报价必须指定系统渠道和模型")
+		return nil, kernel.BadRequest("报价必须指定系统渠道和模型")
 	}
 	if err := channelssvc.ValidateQuoteIntent(req.Intent); err != nil {
 		return nil, err
@@ -48,10 +51,10 @@ func (svc Service) QuoteChannelModel(userID string, req channelssvc.ChannelModel
 		return nil, err
 	}
 	if !found || !row.Enabled {
-		return nil, settingsservice.BadRequest("指定的模型不存在")
+		return nil, kernel.BadRequest("指定的模型不存在")
 	}
 	if !channelssvc.RouteMatchesCapability(row.Capability, req.Intent.Capability) {
-		return nil, settingsservice.BadRequest("模型能力与报价请求不匹配")
+		return nil, kernel.BadRequest("模型能力与报价请求不匹配")
 	}
 	input := quoteInput(req.Intent, req.ModelKey)
 	config, _ := input["config"].(map[string]any)
@@ -93,7 +96,8 @@ func (svc Service) QuoteChannelModel(userID string, req channelssvc.ChannelModel
 	return quoted, nil
 }
 
-// QuoteLogicalModel 将逻辑模型解析为供应线路后，用与任务一致的价档/统一定价规则报价。
+// QuoteLogicalModel 将逻辑模型解析为供应线路后，执行与真实下单一致的模型能力准入与默认值补全，
+// 再按对应价档/统一定价规则计算报价（不预留积分）。
 func (svc Service) QuoteLogicalModel(userID string, logicalModelID string, intent channelssvc.ModelRequestIntent) (*channelssvc.ModelQuote, error) {
 	store := svc.store
 	if err := channelssvc.ValidateQuoteIntent(intent); err != nil {
@@ -101,113 +105,108 @@ func (svc Service) QuoteLogicalModel(userID string, logicalModelID string, inten
 	}
 	access, err := svc.userGroupAccess(userID)
 	if err != nil {
-		return nil, settingsservice.BadRequest("用户不存在")
+		return nil, kernel.BadRequest("用户不存在")
 	}
-	routed, err := svc.resolveLogicalModel(access, logicalModelID, intent, "")
+	routed, err := svc.resolveLogicalModel(access, logicalModelID, intent, "", nil)
 	if err != nil {
 		return nil, err
 	}
-	seed := map[string]any{}
-	for key, value := range routed.Intent.Options {
-		seed[key] = value
-	}
-	input := map[string]any{"config": seed}
-	if capability := strings.ToLower(strings.TrimSpace(routed.Intent.Capability)); capability != "" {
+	// 复用规范 quoteInput，完整保留 referenceImages/referenceVideos（含 durationMs）/referenceAudios，
+	// 保证后续视频处理准入与 ValidateTaskCapability 校验与实际下单 100% 一致。
+	quoteIntent := routed.Intent
+	quoteIntent.Inputs = intent.Inputs
+	quoteIntent.ReferenceVideoDurationsMs = append([]int64(nil), intent.ReferenceVideoDurationsMs...)
+	input := quoteInput(quoteIntent, routed.ChannelModel.ModelKey)
+	capability := strings.ToLower(strings.TrimSpace(routed.Intent.Capability))
+	if capability != "" {
 		input["mode"] = capability
 	}
 	if operation := strings.TrimSpace(routed.Intent.Operation); operation != "" {
 		input["operation"] = operation
 	}
+	seedQuoteVideoProcessingOptions(input, routed.ChannelModel.Protocol, quoteIntent.Options)
 	input = applyRoutedProviderSelection(input, routed)
-	taskType := "canvas_" + strings.ToLower(strings.TrimSpace(routed.Intent.Capability))
-	input, err = svc.admitSystemChannelModelSelection(store, userID, input, taskType, routed.Intent.Operation)
+	taskType := "canvas_" + capability
+	// 恢复模型能力准入、默认值补全、视频处理时长/帧率推导与价档重选，统一价允许仅配成本价档的供应线路。
+	input, err = svc.admitChannelModelSelectionWithPolicy(store, userID, input, taskType, routed.Intent.Operation, routed.LogicalModel.PricePolicy)
 	if err != nil {
 		return nil, err
+	}
+	if capability != "" {
+		input["mode"] = capability
+	}
+	if operation := strings.TrimSpace(routed.Intent.Operation); operation != "" {
+		input["operation"] = operation
 	}
 	if err := svc.ValidateTaskCapability(store, input); err != nil {
 		return nil, err
 	}
 	config, _ := input["config"].(map[string]any)
-	if routed.LogicalModel.PricePolicy == "channel" {
-		admittedIntent := channelssvc.ModelRequestIntentFromTaskInput(input, taskType, routed.Intent.Operation)
-		quoteReq := quotePriceRequestFromConfig(userID, admittedIntent, config)
-		quoteReq.ChannelID = routed.ChannelModel.ChannelID
-		quoteReq.ModelKey = routed.ChannelModel.ModelKey
-		quoteReq.PriceTierID = taskConfigString(config, "priceTierId")
-		if err := requireVideoQuoteQuantity(admittedIntent, quoteReq); err != nil {
-			return nil, err
-		}
-		quoted, err := svc.QuoteChannelPrice(store, quoteReq)
-		if err != nil {
-			return nil, err
-		}
-		return quoted, nil
+	admittedIntent := channelssvc.ModelRequestIntentFromTaskInput(input, taskType, routed.Intent.Operation)
+	if admittedIntent.Capability == "" {
+		admittedIntent.Capability = routed.Intent.Capability
 	}
-	if routed.LogicalModel.PricePolicy != "unified" {
-		return nil, settingsservice.BadRequest("当前模型价格策略无效")
+	// 报价用量必须沿用原始意图的输入素材数量与参考视频时长，不因路由配置写回而丢失。
+	admittedIntent.Inputs = intent.Inputs
+	admittedIntent.ReferenceVideoDurationsMs = append([]int64(nil), intent.ReferenceVideoDurationsMs...)
+	quoteReq := quotePriceRequestFromConfig(userID, admittedIntent, config)
+	quoteReq.ChannelID = routed.ChannelModel.ChannelID
+	quoteReq.ModelKey = routed.ChannelModel.ModelKey
+	quoteReq.PriceTierID = taskConfigString(config, "priceTierId")
+	quoteReq.LogicalModelID = routed.LogicalModel.ID
+	quoteReq.PricePolicy = routed.LogicalModel.PricePolicy
+	if err := requireVideoQuoteQuantity(admittedIntent, quoteReq); err != nil {
+		return nil, err
 	}
-	capability := channelssvc.NormalizeCapability(routed.Intent.Capability)
-	resolvedIntent := routed.Intent
-	resolvedIntent.Options = channelssvc.MergeIntentDefaults(intent.Options, routed.Defaults)
-	billInput := generationInputForBilling(config)
-	ctx := buildBillingQuoteContext(billInput)
-	qty := requestedBillingQuantity(capability, billInput, ctx)
-	pricing, err := svc.groupPricing(access.UserID, "credits", routed.LogicalModel.Code)
+	quoted, err := svc.QuoteChannelPrice(store, quoteReq)
 	if err != nil {
 		return nil, err
 	}
-	groupBPS := pricing.MultiplierBPS
-	var amount int64
-	switch routed.LogicalModel.BillingMode {
-	case billingrules.Mode:
-		imageInputs := int64(0)
-		imageOutputs := qty
-		if imageOutputs <= 0 {
-			imageOutputs = 1
-		}
-		if resolvedIntent.Inputs != nil {
-			imageInputs = int64(resolvedIntent.Inputs["image"])
-		}
-		amount, err = billingrules.Reserve(ToBillingImagePricing(routed.LogicalModel.ImagePricing), imageInputs, imageOutputs, groupBPS)
-		qty = imageOutputs
-	case billingModeFixedRequest:
-		qty = 1
-		amount, err = svc.creditAmount(routed.LogicalModel.UnitPriceMicrocredits, 1, groupBPS)
-	case billingModePerSecond:
-		if qty <= 0 {
-			return nil, settingsservice.BadRequest("当前模型按时长计费，但请求未提供有效时长")
-		}
-		amount, err = svc.creditAmount(routed.LogicalModel.UnitPriceMicrocredits, qty, groupBPS)
-	case billingModeToken:
-		if !channelssvc.SupportsTokenBilling(capability, routed.ChannelModel.Protocol) {
-			return nil, settingsservice.BadRequest("当前供应线路不支持 Token 计费")
-		}
-		terms := []kernel.TokenBillingTerm{{Tokens: qty * 1000, PriceMicrocredits: routed.LogicalModel.OutputPriceMicrocredits}}
-		if capability != "video" {
-			terms = append(terms, kernel.TokenBillingTerm{Tokens: 0, PriceMicrocredits: routed.LogicalModel.InputPriceMicrocredits})
-		}
-		amount, err = kernel.TokenBillingAmount(groupBPS, terms...)
-	default:
-		return nil, settingsservice.BadRequest("当前模型计费方式暂不支持")
+	quoted.LogicalModelID = routed.LogicalModel.ID
+	quoted.LogicalModelRevisionID = routed.Revision.ID
+	quoted.LogicalModelCode = routed.LogicalModel.Code
+	if strings.TrimSpace(quoted.PricePolicy) == "" {
+		quoted.PricePolicy = "channel"
 	}
-	if err != nil {
-		return nil, err
+	return quoted, nil
+}
+
+// seedQuoteVideoProcessingOptions 将报价意图中传递的视频处理参数（fps/fpsBand/bitrate 等）
+// 写入当前协议的 providerOptions 命名空间，供 ApplyVideoProcessingAdmission 推导计费档位。
+func seedQuoteVideoProcessingOptions(input map[string]any, protocolID string, options map[string]any) {
+	protocolID = strings.TrimSpace(protocolID)
+	if input == nil || protocolID == "" || len(options) == 0 {
+		return
 	}
-	quote := &channelssvc.ModelQuote{
-		BillingMode:        routed.LogicalModel.BillingMode,
-		Quantity:           qty,
-		AmountMicrocredits: amount,
-		Credits:            microToCredits(amount),
-		Estimated:          routed.LogicalModel.BillingMode == billingModeToken || routed.LogicalModel.BillingMode == billingrules.Mode,
-	}
-	if routed.LogicalModel.BillingMode == billingrules.Mode {
-		imageInputs := int64(0)
-		if resolvedIntent.Inputs != nil {
-			imageInputs = int64(resolvedIntent.Inputs["image"])
+	picked := map[string]any{}
+	for _, key := range []string{"fps", "fpsBand", "bitrate_level", "bitrate"} {
+		if value, exists := options[key]; exists && value != nil && strings.TrimSpace(fmt.Sprint(value)) != "" {
+			picked[key] = value
 		}
-		quote.ImageUsage = &channelssvc.ImageQuote{InputImages: imageInputs, MaxOutputImages: qty}
 	}
-	return quote, nil
+	if len(picked) == 0 {
+		return
+	}
+	metadata, _ := input["metadata"].(map[string]any)
+	if metadata == nil {
+		metadata = map[string]any{}
+		input["metadata"] = metadata
+	}
+	providerOptions, _ := metadata["providerOptions"].(map[string]any)
+	if providerOptions == nil {
+		providerOptions = map[string]any{}
+		metadata["providerOptions"] = providerOptions
+	}
+	scoped, _ := providerOptions[protocolID].(map[string]any)
+	if scoped == nil {
+		scoped = map[string]any{}
+		providerOptions[protocolID] = scoped
+	}
+	for key, value := range picked {
+		if _, exists := scoped[key]; !exists {
+			scoped[key] = value
+		}
+	}
 }
 
 func microToCredits(micro int64) float64 {
@@ -215,23 +214,13 @@ func microToCredits(micro int64) float64 {
 }
 
 func requireVideoQuoteQuantity(intent channelssvc.ModelRequestIntent, req QuotePriceRequest) error {
-	_ = req
-	if strings.EqualFold(intent.Capability, "video") && requestedBillingQuantity("video", req.AdmittedConfig, nil) <= 0 {
-		return settingsservice.BadRequest("缺少视频时长（videoSeconds）")
+	if strings.EqualFold(intent.Capability, "video") && billingrules.RequestedBusinessQuantity("video", req.AdmittedConfig, nil) <= 0 {
+		return kernel.BadRequest("缺少视频时长（videoSeconds）")
 	}
 	return nil
 }
 
 func quotePriceRequestFromConfig(userID string, intent channelssvc.ModelRequestIntent, admittedConfig map[string]any) QuotePriceRequest {
-	capability := strings.ToLower(strings.TrimSpace(intent.Capability))
-	billInput := generationInputForBilling(admittedConfig)
-	ctx := buildBillingQuoteContext(billInput)
-	if intent.Options != nil {
-		if text := strings.TrimSpace(channelssvc.StringifyCatalogValue(intent.Options["estimatedInputTokens"])); text != "" {
-			ctx["estimatedInputTokens"] = text
-		}
-	}
-	_ = requestedBillingQuantity(capability, billInput, ctx)
 	return QuotePriceRequest{
 		UserID:         userID,
 		Intent:         intent,
@@ -351,116 +340,6 @@ func generationInputForBilling(config map[string]any) map[string]any {
 			continue
 		default:
 			out[key] = value
-		}
-	}
-	return out
-}
-
-func stringifyBillingValue(value any) string {
-	if value == nil {
-		return ""
-	}
-	switch typed := value.(type) {
-	case string:
-		return typed
-	case float64:
-		raw, _ := json.Marshal(typed)
-		return strings.TrimRight(strings.TrimRight(string(raw), "0"), ".")
-	case bool:
-		if typed {
-			return "true"
-		}
-		return "false"
-	default:
-		raw, _ := json.Marshal(value)
-		return string(raw)
-	}
-}
-
-func parsePositiveBillingInt64(value any) int64 {
-	if value == nil {
-		return 0
-	}
-	n, err := strconv.ParseInt(strings.TrimSpace(stringifyBillingValue(value)), 10, 64)
-	if err != nil || n <= 0 {
-		return 0
-	}
-	return n
-}
-
-func billingQuantityFromMaps(input map[string]any, quoteContext map[string]string, key string) int64 {
-	if input != nil {
-		if v, ok := input[key]; ok {
-			if q := parsePositiveBillingInt64(v); q > 0 {
-				return q
-			}
-		}
-	}
-	if quoteContext != nil {
-		if v := strings.TrimSpace(quoteContext[key]); v != "" {
-			if q := parsePositiveBillingInt64(v); q > 0 {
-				return q
-			}
-		}
-	}
-	return 0
-}
-
-func requestedBillingQuantity(capability string, input map[string]any, quoteContext map[string]string) int64 {
-	capability = strings.ToLower(strings.TrimSpace(capability))
-	switch capability {
-	case "audio":
-		if q := billingQuantityFromMaps(input, quoteContext, "audioSeconds"); q > 0 {
-			return q
-		}
-		return 1
-	case "video":
-		if q := billingQuantityFromMaps(input, quoteContext, "videoSeconds"); q > 0 {
-			return q
-		}
-		return 0
-	default:
-		if q := billingQuantityFromMaps(input, quoteContext, "count"); q > 0 {
-			return q
-		}
-		return 1
-	}
-}
-
-func buildBillingQuoteContext(input map[string]any) map[string]string {
-	out := map[string]string{}
-	if input == nil {
-		return out
-	}
-	put := func(key, value string) {
-		value = strings.TrimSpace(value)
-		if value == "" {
-			return
-		}
-		out[key] = value
-	}
-	read := func(key string) string {
-		if value, ok := input[key]; ok {
-			return strings.TrimSpace(stringifyBillingValue(value))
-		}
-		return ""
-	}
-	put("size", read("size"))
-	put("quality", read("quality"))
-	put("imageResolution", read("imageResolution"))
-	put("videoSeconds", read("videoSeconds"))
-	put("audioSeconds", read("audioSeconds"))
-	put("videoGenerateAudio", read("videoGenerateAudio"))
-	put("operation", read("operation"))
-	if vquality := read("vquality"); vquality != "" {
-		put("vquality", defaultNormalizeResolution(vquality))
-	}
-	if nested, ok := input["imageParameters"].(map[string]any); ok {
-		for key, value := range nested {
-			text := strings.TrimSpace(stringifyBillingValue(value))
-			if text != "" {
-				put(key, text)
-			}
 		}
 	}
 	return out

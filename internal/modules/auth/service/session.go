@@ -1,8 +1,6 @@
 package service
 
 import (
-	kernel "mfncanvas/internal/platform/kernel"
-
 	authrepository "mfncanvas/internal/modules/auth/repository"
 
 	"context"
@@ -13,7 +11,7 @@ import (
 
 	gorm "gorm.io/gorm"
 
-	authdto "mfncanvas/internal/modules/auth/dto"
+	authmodel "mfncanvas/internal/modules/auth/model"
 	"mfncanvas/internal/platform/config"
 
 	platformredis "mfncanvas/internal/platform/redis"
@@ -53,16 +51,16 @@ func RefreshTokenTTL() time.Duration {
 	return time.Duration(config.Cfg.RefreshTokenDays) * 24 * time.Hour
 }
 
-func SessionExpired(session authdto.UserSession) bool {
+func SessionExpired(session authmodel.UserSession) bool {
 	expiresAt, err := time.Parse(time.RFC3339, session.ExpiresAt)
 	if err != nil {
 		return true
 	}
-	return time.Now().After(expiresAt)
+	return time.Now().UTC().After(expiresAt)
 }
 
 // CacheSessionContext 允许请求/worker 链路传入 ctx 刷新会话缓存。
-func CacheSessionContext(ctx context.Context, redisManager *platformredis.Manager, session authdto.UserSession) {
+func CacheSessionContext(ctx context.Context, redisManager *platformredis.Manager, session authmodel.UserSession) {
 	client, err := redisManager.Client()
 	if err != nil {
 		return
@@ -76,7 +74,7 @@ func CacheSessionContext(ctx context.Context, redisManager *platformredis.Manage
 func SessionActiveContext(ctx context.Context, store *gorm.DB, redisManager *platformredis.Manager, sessionID string) bool {
 	ctx, cancel := boundedIfZero(ctx, 3*time.Second)
 	defer cancel()
-	session, ok, err := authrepository.NewStore(store.WithContext(ctx)).GetSessionByID(sessionID)
+	session, ok, err := authrepository.NewStore(store).WithContext(ctx).GetSessionByID(sessionID)
 	if err != nil || !ok || session.RevokedAt != "" || SessionExpired(session) {
 		return false
 	}
@@ -91,7 +89,7 @@ func RevokeSessionByIDContext(ctx context.Context, store *gorm.DB, redisManager 
 	}
 	ctx, cancel := boundedIfZero(ctx, 3*time.Second)
 	defer cancel()
-	if err := authrepository.NewStore(store.WithContext(ctx)).RevokeSession(sessionID, kernel.Now()); err != nil {
+	if err := authrepository.NewStore(store).WithContext(ctx).RevokeSession(sessionID, time.Now().UTC().Format(time.RFC3339)); err != nil {
 		return err
 	}
 	if redisManager == nil {
@@ -120,7 +118,7 @@ func ClearSessionCacheContext(ctx context.Context, store *gorm.DB, redisManager 
 	}
 	ctx, cancel := boundedIfZero(ctx, 3*time.Second)
 	defer cancel()
-	sessions, err := authrepository.NewStore(store.WithContext(ctx)).ListUserSessions(userID)
+	sessions, err := authrepository.NewStore(store).WithContext(ctx).ListUserSessions(userID)
 	if err != nil {
 		return err
 	}

@@ -11,8 +11,8 @@ import (
 	channelsdto "mfncanvas/internal/modules/channels/dto"
 	channelsrepository "mfncanvas/internal/modules/channels/repository"
 	channelssvc "mfncanvas/internal/modules/channels/service"
-	settingsservice "mfncanvas/internal/modules/settings/service"
 	"mfncanvas/internal/platform/kernel"
+	"mfncanvas/internal/shared/protocol"
 )
 
 // IsDeclarativeProtocol 报告协议是否由当前插件运行时以声明式执行器提供。
@@ -35,7 +35,7 @@ func (svc Service) IsDeclarativeProtocol(protocolID string) (bool, error) {
 func validateChannelModelProtocolSelection(check func(string) (bool, error), row channelsdto.ChannelModel) error {
 	protocolID := strings.TrimSpace(row.Protocol)
 	if protocolID == "" {
-		return settingsservice.BadRequest("指定的模型未配置请求协议")
+		return kernel.BadRequest("指定的模型未配置请求协议")
 	}
 	if channelsdto.IsWorkflowProviderProtocol(protocolID) {
 		return nil
@@ -48,7 +48,7 @@ func validateChannelModelProtocolSelection(check func(string) (bool, error), row
 		return err
 	}
 	if !ok {
-		return settingsservice.BadRequest("模型协议不可执行")
+		return kernel.BadRequest("模型协议不可执行").WithPublicMessage("当前模型暂不可用，请联系管理员处理")
 	}
 	return nil
 }
@@ -56,6 +56,12 @@ func validateChannelModelProtocolSelection(check func(string) (bool, error), row
 // ResolveSystemChannelModelSelection 选择系统渠道、价档并写入协议绑定与能力默认值。
 // 渠道报价、工作流选模与生成任务共用这一套唯一规则。
 func (svc Service) ResolveSystemChannelModelSelection(store *gorm.DB, check func(string) (bool, error), actor Actor, input map[string]any, taskType, operation string) (map[string]any, error) {
+	return svc.resolveSystemChannelModelSelection(store, check, actor, input, taskType, operation, "channel")
+}
+
+// resolveSystemChannelModelSelection 是渠道与逻辑模型共用的唯一模型准入、默认值补全与价档绑定实现。
+// pricePolicy="unified" 时校验成本价档（允许仅配成本、不配渠道销售价）；其余策略校验有效销售价档。
+func (svc Service) resolveSystemChannelModelSelection(store *gorm.DB, check func(string) (bool, error), actor Actor, input map[string]any, taskType, operation, pricePolicy string) (map[string]any, error) {
 	if input == nil {
 		input = map[string]any{}
 	}
@@ -127,6 +133,9 @@ func (svc Service) ResolveSystemChannelModelSelection(store *gorm.DB, check func
 		capabilitySpec = &spec
 	}
 	channelssvc.ApplyChannelCapabilityDefaults(nextConfig, channelModel.Capability, capabilityConfig)
+	if protocolID := strings.TrimSpace(channelModel.Protocol); protocolID != "" {
+		nextConfig["interfaceType"] = protocolID
+	}
 	if err := channelssvc.ApplyVideoProcessingAdmission(input, nextConfig, capabilityConfig); err != nil {
 		return input, err
 	}
@@ -187,13 +196,24 @@ func (svc Service) ResolveSystemChannelModelSelection(store *gorm.DB, check func
 		pricingSpecs = append(pricingSpecs, *capabilitySpec)
 	}
 	var priceTier *channelsdto.ChannelModelPriceTier
-	if tier := channelssvc.ChannelModelPriceTierForIntent(channelModel, pricingIntent, pricingSpecs...); tier != nil {
-		priceTier = tier
-	} else if tier := channelssvc.ChannelModelPriceTierForIntent(channelModel, intent, pricingSpecs...); tier != nil {
-		priceTier = tier
-	}
-	if priceTier == nil || !priceTier.Enabled || !priceTier.PriceConfigured {
-		return input, channelssvc.ModelPriceNotConfigured("当前模型尚未配置所选规格的用户积分价格")
+	if strings.EqualFold(strings.TrimSpace(pricePolicy), "unified") {
+		if tier := channelssvc.ChannelModelCostTierForIntent(channelModel, pricingIntent, pricingSpecs...); tier != nil {
+			priceTier = tier
+		} else if tier := channelssvc.ChannelModelCostTierForIntent(channelModel, intent, pricingSpecs...); tier != nil {
+			priceTier = tier
+		}
+		if priceTier == nil || !priceTier.Enabled || !channelssvc.CostPricingReady(channelModel.Capability, priceTier.BillingMode, priceTier.CostPricing) {
+			return input, channelssvc.ModelPriceNotConfigured("当前模型供应线路尚未配置所选规格的成本价")
+		}
+	} else {
+		if tier := channelssvc.ChannelModelPriceTierForIntent(channelModel, pricingIntent, pricingSpecs...); tier != nil {
+			priceTier = tier
+		} else if tier := channelssvc.ChannelModelPriceTierForIntent(channelModel, intent, pricingSpecs...); tier != nil {
+			priceTier = tier
+		}
+		if priceTier == nil || !priceTier.Enabled || !priceTier.PriceConfigured {
+			return input, channelssvc.ModelPriceNotConfigured("当前模型尚未配置所选规格的用户积分价格")
+		}
 	}
 	nextConfig["channelId"] = channel.ID
 	nextConfig["model"] = channelModel.ModelKey
@@ -208,4 +228,24 @@ func (svc Service) ResolveSystemChannelModelSelection(store *gorm.DB, check func
 	nextConfig["profileRevision"] = channelModel.CapabilityVersion
 	input["config"] = nextConfig
 	return input, nil
+}
+
+// AgentToolCapable 报告已安装的声明式协议是否声明并可执行原生 Agent 工具调用。
+func (svc Service) AgentToolCapable(protocolID string) bool {
+	registry, err := svc.protocolRegistry()
+	if err != nil || registry == nil {
+		return false
+	}
+	adapter, ok := registry.Resolve(strings.TrimSpace(protocolID))
+	if !ok || adapter.Metadata().Execution != "declarative" {
+		return false
+	}
+	agentAdapter, ok := adapter.(protocol.AgentAdapter)
+	if !ok || agentAdapter == nil {
+		return false
+	}
+	if capability, ok := adapter.(protocol.AgentCapability); ok && !capability.AgentAvailable() {
+		return false
+	}
+	return true
 }

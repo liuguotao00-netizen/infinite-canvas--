@@ -7,10 +7,6 @@ import (
 	"gorm.io/gorm"
 )
 
-func GetModelChannel(store *gorm.DB, id string) (channelsdto.ModelChannel, bool, error) {
-	return channelsrepository.NewStore(store).GetModelChannel(id)
-}
-
 func GetChannelModel(store *gorm.DB, channelID, modelKey string) (channelsdto.ChannelModel, bool, error) {
 	return channelsrepository.NewStore(store).GetChannelModel(channelID, modelKey)
 }

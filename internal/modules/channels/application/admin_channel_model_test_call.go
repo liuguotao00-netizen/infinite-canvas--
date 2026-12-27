@@ -7,8 +7,8 @@ import (
 	"time"
 
 	channelsdto "mfncanvas/internal/modules/channels/dto"
+	channelsrepository "mfncanvas/internal/modules/channels/repository"
 	channelssvc "mfncanvas/internal/modules/channels/service"
-	settingsservice "mfncanvas/internal/modules/settings/service"
 	"mfncanvas/internal/platform/kernel"
 )
 
@@ -22,7 +22,7 @@ type AdminChannelModelTestResult struct {
 
 // TestAdminChannelModel 校验并测试渠道模型连通性；实际上游执行由注入的 TestChannelModel 端口完成。
 func (svc Service) TestAdminChannelModel(ctx context.Context, actor Actor, channelID string, input channelssvc.AdminChannelModelSaveInput, runProbe func(context.Context, ChannelModelProbe) error) (*AdminChannelModelTestResult, error) {
-	store := svc.store
+	store := channelsrepository.NewStore(svc.store).WithContext(ctx).DB()
 	if err := requireAdminChannelActor(actor); err != nil {
 		return nil, err
 	}
@@ -31,14 +31,14 @@ func (svc Service) TestAdminChannelModel(ctx context.Context, actor Actor, chann
 		return nil, err
 	}
 	if strings.TrimSpace(channel.BaseURL) == "" || strings.TrimSpace(channel.APIKey) == "" {
-		return nil, settingsservice.BadRequest("请先在渠道中配置 Base URL 和 API Key")
+		return nil, kernel.BadRequest("请先在渠道中配置 Base URL 和 API Key")
 	}
 	profile, capability, protocolID, modelKey, providerKey, err := svc.prepareAdminChannelModelCapabilityForProbe(input)
 	if err != nil {
 		return nil, err
 	}
 	if runProbe == nil {
-		return nil, settingsservice.BadRequest("模型测试端口尚未接入")
+		return nil, kernel.BadRequest("模型测试端口尚未接入")
 	}
 	testCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
@@ -64,14 +64,14 @@ func (svc Service) TestAdminChannelModel(ctx context.Context, actor Actor, chann
 func (svc Service) prepareAdminChannelModelCapabilityForProbe(input channelssvc.AdminChannelModelSaveInput) (*channelssvc.ModelCapabilityConfig, string, string, string, string, error) {
 	capability := strings.ToLower(strings.TrimSpace(input.Capability))
 	if capability == "" {
-		return nil, "", "", "", "", settingsservice.BadRequest("请选择模型能力")
+		return nil, "", "", "", "", kernel.BadRequest("请选择模型能力")
 	}
 	protocolID, err := svc.CanonicalizeChannelModelProtocolForSave(input.Protocol, capability)
 	if err != nil {
 		return nil, "", "", "", "", err
 	}
 	if strings.TrimSpace(protocolID) == "" {
-		return nil, "", "", "", "", settingsservice.BadRequest("请选择有效的模型请求协议")
+		return nil, "", "", "", "", kernel.BadRequest("请选择有效的模型请求协议")
 	}
 	modelKey := strings.TrimSpace(input.ModelKey)
 	providerKey := strings.TrimPrefix(strings.TrimSpace(input.ProviderModelKey), "models/")
@@ -79,7 +79,7 @@ func (svc Service) prepareAdminChannelModelCapabilityForProbe(input channelssvc.
 		providerKey = modelKey
 	}
 	if providerKey == "" {
-		return nil, "", "", "", "", settingsservice.BadRequest("请填写上游模型 ID")
+		return nil, "", "", "", "", kernel.BadRequest("请填写上游模型 ID")
 	}
 	if modelKey == "" {
 		modelKey = providerKey
@@ -92,11 +92,11 @@ func (svc Service) prepareAdminChannelModelCapabilityForProbe(input channelssvc.
 		prepared = nil
 	} else {
 		if len(strings.TrimSpace(string(input.CapabilityConfig))) == 0 {
-			return nil, "", "", "", "", settingsservice.BadRequest("请配置能力合同")
+			return nil, "", "", "", "", kernel.BadRequest("请配置能力合同")
 		}
 		prepared, err = svc.prepareCapabilityConfigForSave(capability, protocolID, modelKey, input.CapabilityConfig)
 		if err != nil {
-			return nil, "", "", "", "", settingsservice.BadRequest("capabilityConfig 无法解析")
+			return nil, "", "", "", "", kernel.BadRequest("capabilityConfig 无法解析")
 		}
 		prepared, err = svc.normalizeCapabilityConfigForSave(capability, protocolID, modelName, prepared)
 	}
@@ -105,12 +105,7 @@ func (svc Service) prepareAdminChannelModelCapabilityForProbe(input channelssvc.
 	}
 	profile, err := channelssvc.DecodeModelCapabilityConfig(prepared)
 	if err != nil || profile == nil {
-		return nil, "", "", "", "", settingsservice.BadRequest("capabilityConfig 无法解析")
+		return nil, "", "", "", "", kernel.BadRequest("capabilityConfig 无法解析")
 	}
 	return profile, capability, protocolID, modelKey, providerKey, nil
-}
-
-// AdminImageTestDefaults 返回图片能力默认测试尺寸与质量（供测试端口/外部装配使用）。
-func AdminImageTestDefaults(profile *channelssvc.ImageCapabilityConfig) (size, quality string) {
-	return channelssvc.AdminImageTestDefaults(profile)
 }

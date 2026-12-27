@@ -21,6 +21,7 @@ const (
 type AuthAccount struct {
 	ID                string
 	Username          string
+	DisplayName       string
 	Password          string
 	Phone             string
 	AvatarURL         string
@@ -41,6 +42,7 @@ func AuthAccountFromModel(user usersdto.User) AuthAccount {
 	return AuthAccount{
 		ID:                user.ID,
 		Username:          user.Username,
+		DisplayName:       user.DisplayName,
 		Password:          user.Password,
 		Phone:             user.Phone,
 		AvatarURL:         user.AvatarURL,
@@ -61,6 +63,7 @@ func (account AuthAccount) toModel() usersdto.User {
 	return usersdto.User{
 		ID:                account.ID,
 		Username:          account.Username,
+		DisplayName:       account.DisplayName,
 		Password:          account.Password,
 		Phone:             account.Phone,
 		AvatarURL:         account.AvatarURL,
@@ -103,11 +106,11 @@ func FindAuthAccountByPhone(db *gorm.DB, phone string) (AuthAccount, bool, error
 
 // CreateAuthAccount 仅用于新建账号；已存在账号必须走显式列更新。
 func CreateAuthAccount(db *gorm.DB, account AuthAccount) (AuthAccount, error) {
-	model := account.toModel()
-	if err := db.Create(&model).Error; err != nil {
+	item := account.toModel()
+	if err := usersrepository.NewStore(db).CreateUser(item); err != nil {
 		return AuthAccount{}, err
 	}
-	return AuthAccountFromModel(model), nil
+	return AuthAccountFromModel(item), nil
 }
 
 // UpdateAuthAccountFields 按显式字段集合更新账号，禁止全字段 Save 覆盖并发写入。
@@ -128,12 +131,31 @@ func HasAdminAccount(db *gorm.DB) (bool, error) {
 	return usersrepository.NewStore(db).HasAdmin()
 }
 
+// CountActiveAdminsExcept 统计除指定用户外的可用管理员数量。
+func CountActiveAdminsExcept(db *gorm.DB, excludeUserID string) (int64, error) {
+	return usersrepository.NewStore(db).CountActiveAdminsExcept(excludeUserID)
+}
+
+// UserGroupExists 判断指定 code 的用户组是否存在。
+func UserGroupExists(db *gorm.DB, code string) (bool, error) {
+	group, err := usersrepository.NewStore(db).GetUserGroupByCode(code)
+	if err != nil {
+		return false, err
+	}
+	return group != nil, nil
+}
+
 func UpdateAuthAccountPassword(db *gorm.DB, id, hash, now string) error {
 	return usersrepository.NewStore(db).UpdateUserPassword(id, hash, now)
 }
 
 func UpdateAuthAccountPhone(db *gorm.DB, id, phone, now string) error {
 	return usersrepository.NewStore(db).UpdateUserPhone(id, phone, now)
+}
+
+// UpdateAuthAccountDisplayName 仅更新用户展示昵称与更新时间，允许重名且不修改唯一登录 username。
+func UpdateAuthAccountDisplayName(db *gorm.DB, id, displayName, now string) error {
+	return usersrepository.NewStore(db).UpdateUserDisplayName(id, displayName, now)
 }
 
 // MaskPhone 输出脱敏手机号，沿用用户模块的统一规则。

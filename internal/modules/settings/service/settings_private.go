@@ -1,17 +1,16 @@
 package service
 
 import (
+	"fmt"
 	"strings"
 
 	settingsdto "mfncanvas/internal/modules/settings/dto"
+	"mfncanvas/internal/platform/secret"
 )
 
-// NormalizePrivateSetting 归一化私有设置中的通用配置（不处理渠道模型，渠道由 channels 端口负责）。
+// NormalizePrivateSetting 归一化私有设置中的通用配置（不处理渠道模型，渠道由 channels 域负责）。
 // normalizePayment 允许注入支付域汇率归一化；为空时仅做基础清洗，仍保持销售开关与币种默认值。
-func NormalizePrivateSetting(setting settingsdto.PrivateSetting[settingsdto.ChannelConfig], normalizePayment func(settingsdto.PrivatePaymentSetting) settingsdto.PrivatePaymentSetting) settingsdto.PrivateSetting[settingsdto.ChannelConfig] {
-	if setting.Channels == nil {
-		setting.Channels = []settingsdto.ChannelConfig{}
-	}
+func NormalizePrivateSetting(setting settingsdto.PrivateSetting, normalizePayment func(settingsdto.PrivatePaymentSetting) settingsdto.PrivatePaymentSetting) settingsdto.PrivateSetting {
 	setting.APILog = NormalizeAPILogSetting(setting.APILog)
 	setting.Runtime = NormalizeRuntimePolicy(setting.Runtime)
 	setting.Auth.Sms = NormalizeSmsAuthSetting(setting.Auth.Sms)
@@ -23,73 +22,47 @@ func NormalizePrivateSetting(setting settingsdto.PrivateSetting[settingsdto.Chan
 	return setting
 }
 
-// KeepPrivateAPIKeys 保存渠道时对留空的 API Key 沿用旧值；按 ID 或名称+BaseURL 匹配。
-func KeepPrivateAPIKeys(channels []settingsdto.ChannelConfig, saved []settingsdto.ChannelConfig) {
-	for i := range channels {
-		current := &channels[i]
-		savedChannel, ok := savedChannelByID(current.ID, saved)
-		if !ok {
-			savedChannel, ok = findSavedChannel(*current, saved, i)
-		}
-		if !ok {
-			continue
-		}
-		if strings.TrimSpace(current.APIKey) == "" {
-			current.APIKey = savedChannel.APIKey
-		}
-		if strings.TrimSpace(current.UploadAPIKey) == "" {
-			current.UploadAPIKey = savedChannel.UploadAPIKey
-		}
-	}
-}
-
-func savedChannelByID(id string, saved []settingsdto.ChannelConfig) (settingsdto.ChannelConfig, bool) {
-	id = strings.TrimSpace(id)
-	if id == "" {
-		return settingsdto.ChannelConfig{}, false
-	}
-	for _, item := range saved {
-		if item.ID == id {
-			return item, true
-		}
-	}
-	return settingsdto.ChannelConfig{}, false
-}
-
-func findSavedChannel(channel settingsdto.ChannelConfig, saved []settingsdto.ChannelConfig, index int) (settingsdto.ChannelConfig, bool) {
-	for _, item := range saved {
-		if item.Name == channel.Name && item.BaseURL == channel.BaseURL {
-			return item, true
-		}
-	}
-	if index >= 0 && index < len(saved) {
-		return saved[index], true
-	}
-	return settingsdto.ChannelConfig{}, false
-}
-
-// HidePrivateSecrets 返回用于管理端响应的脱敏副本：清空渠道 API Key 与短信厂商密钥。
-func HidePrivateSecrets(settings settingsdto.Settings[settingsdto.ChannelConfig]) settingsdto.Settings[settingsdto.ChannelConfig] {
-	for i := range settings.Private.Channels {
-		settings.Private.Channels[i].APIKey = ""
-		settings.Private.Channels[i].UploadAPIKey = ""
-	}
+// HidePrivateSecrets 返回用于管理端响应的脱敏副本：清空短信厂商密钥。
+func HidePrivateSecrets(settings settingsdto.Settings) settingsdto.Settings {
 	return HidePrivateSmsSecrets(settings)
 }
 
-// KeepPrivateSmsSecrets 保存短信配置时，留空的厂商密钥沿用旧值。
-func KeepPrivateSmsSecrets(settings *settingsdto.Settings[settingsdto.ChannelConfig], saved settingsdto.Settings[settingsdto.ChannelConfig]) {
-	if strings.TrimSpace(settings.Private.Auth.Sms.Aliyun.AccessKeySecret) == "" {
-		settings.Private.Auth.Sms.Aliyun.AccessKeySecret = saved.Private.Auth.Sms.Aliyun.AccessKeySecret
+// KeepPrivateSmsSecrets 保存短信配置时，留空的厂商密钥沿用既有密文，新传入的明文密钥统一按 DomainAuthSmsSecret 加密落库。
+func KeepPrivateSmsSecrets(settings *settingsdto.Settings, saved settingsdto.Settings) error {
+	var err error
+	settings.Private.Auth.Sms.Aliyun.AccessKeySecret, err = encryptOrKeepSmsSecret(
+		settings.Private.Auth.Sms.Aliyun.AccessKeySecret,
+		saved.Private.Auth.Sms.Aliyun.AccessKeySecret,
+	)
+	if err != nil {
+		return fmt.Errorf("加密阿里云短信密钥失败: %w", err)
 	}
-	if strings.TrimSpace(settings.Private.Auth.Sms.Tencent.AccessKeySecret) == "" {
-		settings.Private.Auth.Sms.Tencent.AccessKeySecret = saved.Private.Auth.Sms.Tencent.AccessKeySecret
+	settings.Private.Auth.Sms.Tencent.AccessKeySecret, err = encryptOrKeepSmsSecret(
+		settings.Private.Auth.Sms.Tencent.AccessKeySecret,
+		saved.Private.Auth.Sms.Tencent.AccessKeySecret,
+	)
+	if err != nil {
+		return fmt.Errorf("加密腾讯云短信密钥失败: %w", err)
 	}
+	return nil
 }
 
-// HidePrivateSmsSecrets 清空短信厂商密钥。
-func HidePrivateSmsSecrets(settings settingsdto.Settings[settingsdto.ChannelConfig]) settingsdto.Settings[settingsdto.ChannelConfig] {
+func encryptOrKeepSmsSecret(incoming, previous string) (string, error) {
+	trimmed := strings.TrimSpace(incoming)
+	if trimmed == "" {
+		return strings.TrimSpace(previous), nil
+	}
+	if strings.HasPrefix(trimmed, secret.CipherPrefix) {
+		return trimmed, nil
+	}
+	return secret.EncryptFor(secret.DomainAuthSmsSecret, trimmed)
+}
+
+// HidePrivateSmsSecrets 依据当前明文密钥填充 HasAccessKeySecret 标记后清空短信厂商明文密钥。
+func HidePrivateSmsSecrets(settings settingsdto.Settings) settingsdto.Settings {
+	settings.Private.Auth.Sms.Aliyun.HasAccessKeySecret = strings.TrimSpace(settings.Private.Auth.Sms.Aliyun.AccessKeySecret) != ""
 	settings.Private.Auth.Sms.Aliyun.AccessKeySecret = ""
+	settings.Private.Auth.Sms.Tencent.HasAccessKeySecret = strings.TrimSpace(settings.Private.Auth.Sms.Tencent.AccessKeySecret) != ""
 	settings.Private.Auth.Sms.Tencent.AccessKeySecret = ""
 	return settings
 }

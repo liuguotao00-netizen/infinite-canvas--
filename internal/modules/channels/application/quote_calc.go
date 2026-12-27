@@ -20,6 +20,8 @@ type ModelPriceQuoteRequest struct {
 	ModelKey              string
 	ChannelID             string
 	PriceTierID           string
+	LogicalModelID        string
+	PricePolicy           string
 	Quantity              int64
 	Context               map[string]string
 	ImageInputs           int64
@@ -32,24 +34,30 @@ type ModelPriceQuoteRequest struct {
 type ModelPriceQuoteResult struct {
 	BillingMode              string
 	Quantity                 int64
+	BusinessQuantity         int64
 	AmountMicrocredits       int64
 	ImageInputImages         int64
 	ImageMaxOutputImages     int64
 	VideoFormulaTokens       int64
+	VideoReservedTokens      int64
 	ReservedHoldMicrocredits int64
+	ReferenceVideoBilled     bool
+	TierID                   string
+	PriceVersion             int64
+	PricePolicy              string
 }
 
 // deriveChannelPriceQuoteRequest 从准入配置与意图推导报价用量，报价路径共用同一套档位/用量字段。
 func deriveChannelPriceQuoteRequest(req QuotePriceRequest) ModelPriceQuoteRequest {
 	capability := strings.ToLower(strings.TrimSpace(req.Intent.Capability))
 	billInput := generationInputForBilling(req.AdmittedConfig)
-	quoteCtx := buildBillingQuoteContext(billInput)
+	quoteCtx := billingrules.BuildBillingQuoteContext(billInput)
 	if req.Intent.Options != nil {
 		if text := strings.TrimSpace(channelssvc.StringifyCatalogValue(req.Intent.Options["estimatedInputTokens"])); text != "" {
 			quoteCtx["estimatedInputTokens"] = text
 		}
 	}
-	qty := requestedBillingQuantity(capability, billInput, quoteCtx)
+	qty := billingrules.RequestedBusinessQuantity(capability, billInput, quoteCtx)
 	imageInputs := int64(0)
 	refCount := int64(0)
 	if req.Intent.Inputs != nil {
@@ -65,6 +73,7 @@ func deriveChannelPriceQuoteRequest(req QuotePriceRequest) ModelPriceQuoteReques
 	}
 	return ModelPriceQuoteRequest{
 		UserID: req.UserID, ModelKey: req.ModelKey, ChannelID: req.ChannelID, PriceTierID: req.PriceTierID,
+		LogicalModelID: req.LogicalModelID, PricePolicy: req.PricePolicy,
 		Quantity: qty, Context: quoteCtx, ImageInputs: imageInputs, ImageOutputs: imageOutputs,
 		ReferenceVideoCount: refCount, ReferenceVideoSeconds: referenceVideoSecondsFromIntent(req.Intent),
 	}
@@ -82,7 +91,7 @@ func (svc Service) QuoteChannelPrice(store *gorm.DB, req QuotePriceRequest) (*ch
 		}
 		return nil, err
 	}
-	return modelQuoteFromQuotedPrice(quoted, req.Intent), nil
+	return modelQuoteFromQuotedPrice(quoted, req), nil
 }
 
 func referenceVideoSecondsFromIntent(intent channelssvc.ModelRequestIntent) int64 {
@@ -90,7 +99,7 @@ func referenceVideoSecondsFromIntent(intent channelssvc.ModelRequestIntent) int6
 		var total int64
 		for _, ms := range intent.ReferenceVideoDurationsMs {
 			if ms > 0 {
-				total += (ms + 999) / 1000
+				total += billingrules.MillisToCeilSeconds(ms)
 			}
 		}
 		return total
@@ -101,22 +110,41 @@ func referenceVideoSecondsFromIntent(intent channelssvc.ModelRequestIntent) int6
 	return positiveIntentInt64(intent.Options["referenceVideoSeconds"])
 }
 
-func modelQuoteFromQuotedPrice(quoted *ModelPriceQuoteResult, intent channelssvc.ModelRequestIntent) *channelssvc.ModelQuote {
+func modelQuoteFromQuotedPrice(quoted *ModelPriceQuoteResult, req QuotePriceRequest) *channelssvc.ModelQuote {
+	intent := req.Intent
 	if quoted == nil {
-		return &channelssvc.ModelQuote{}
+		return &channelssvc.ModelQuote{ChannelID: req.ChannelID, ModelKey: req.ModelKey, TierID: req.PriceTierID}
+	}
+	tierID := quoted.TierID
+	if strings.TrimSpace(tierID) == "" {
+		tierID = req.PriceTierID
+	}
+	pricePolicy := strings.TrimSpace(quoted.PricePolicy)
+	if pricePolicy == "" {
+		pricePolicy = "channel"
 	}
 	quote := &channelssvc.ModelQuote{
+		ChannelID: req.ChannelID, ModelKey: req.ModelKey, TierID: tierID, PriceVersion: quoted.PriceVersion,
+		PricePolicy: pricePolicy, LogicalModelID: strings.TrimSpace(req.LogicalModelID),
 		BillingMode: quoted.BillingMode, Quantity: quoted.Quantity,
 		AmountMicrocredits: quoted.AmountMicrocredits,
 		Credits:            microToCredits(quoted.AmountMicrocredits),
 		Estimated:          quoted.BillingMode == billingModeToken || quoted.BillingMode == billingrules.Mode,
 	}
+	if quoted.PricePolicy == "unified" {
+		// 统一价不向用户暴露实际供应线路与渠道模型标识（授权以逻辑模型及版本范围冻结）。
+		quote.ChannelID, quote.ModelKey, quote.TierID = "", "", ""
+	}
 	if quoted.BillingMode == billingrules.Mode {
 		quote.ImageUsage = &channelssvc.ImageQuote{InputImages: quoted.ImageInputImages, MaxOutputImages: quoted.ImageMaxOutputImages}
 	}
 	if strings.EqualFold(intent.Capability, "video") && quoted.BillingMode == billingModeToken {
+		businessQuantity := quoted.BusinessQuantity
+		if businessQuantity <= 0 {
+			businessQuantity = quoted.Quantity
+		}
 		quote.VideoTokenEstimate = &channelssvc.VideoTokenEstimate{
-			FormulaTokens: quoted.VideoFormulaTokens, ReservedTokens: quoted.ReservedHoldMicrocredits, OutputSeconds: quoted.Quantity,
+			FormulaTokens: quoted.VideoFormulaTokens, ReservedTokens: quoted.VideoReservedTokens, OutputSeconds: businessQuantity,
 		}
 		quote.Estimated = true
 	}
@@ -143,6 +171,16 @@ func quoteReferenceVideoFromIntent(quoted *ModelPriceQuoteResult, intent channel
 	if quoted.BillingMode != billingModePerSecond && quoted.BillingMode != billingModeToken {
 		return nil
 	}
+	generated := quoted.BusinessQuantity
+	if generated <= 0 && quoted.BillingMode != billingModeToken {
+		generated = quoted.Quantity
+	}
+	if !quoted.ReferenceVideoBilled {
+		return &channelssvc.QuoteReferenceVideo{
+			Count: count, Billed: false, GeneratedSeconds: generated,
+			ReferenceSeconds: 0, BilledSeconds: 0, Estimated: false,
+		}
+	}
 	refSeconds := float64(referenceVideoSecondsFromIntent(intent))
 	estimated := len(intent.ReferenceVideoDurationsMs) == 0 && refSeconds <= 0
 	if estimated {
@@ -151,10 +189,6 @@ func quoteReferenceVideoFromIntent(quoted *ModelPriceQuoteResult, intent channel
 	billedSeconds := int64(refSeconds)
 	if billedSeconds < 0 {
 		billedSeconds = 0
-	}
-	generated := quoted.Quantity
-	if quoted.BillingMode == billingModePerSecond && billedSeconds > 0 && generated > billedSeconds {
-		generated -= billedSeconds
 	}
 	return &channelssvc.QuoteReferenceVideo{
 		Count: count, Billed: billedSeconds > 0, GeneratedSeconds: generated,

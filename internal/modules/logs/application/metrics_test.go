@@ -2,21 +2,22 @@ package application
 
 import (
 	"context"
+	"mfncanvas/internal/testutil/testdb"
 	"testing"
 	"time"
 
 	logsdto "mfncanvas/internal/modules/logs/dto"
+	logsmodel "mfncanvas/internal/modules/logs/model"
 	logsrepository "mfncanvas/internal/modules/logs/repository"
 	settingsdto "mfncanvas/internal/modules/settings/dto"
 	settingsrepository "mfncanvas/internal/modules/settings/repository"
-	"mfncanvas/internal/platform/database"
 	"mfncanvas/internal/platform/observability"
 )
 
 func TestAPICallLogQuotaDropRecordsMetricAndKeepsFailures(t *testing.T) {
-	store := database.OpenTestDB(t)
-	if _, err := settingsrepository.SaveSettings(store, settingsdto.Settings[settingsdto.ChannelConfig]{
-		Private: settingsdto.PrivateSetting[settingsdto.ChannelConfig]{
+	store := testdb.OpenTestDB(t)
+	if _, err := settingsrepository.SaveSettings(store, settingsdto.Settings{
+		Private: settingsdto.PrivateSetting{
 			Runtime: settingsdto.RuntimePolicySetting{Resource: settingsdto.RuntimeResourcePolicy{APICallLogCount: 1}},
 		},
 	}, time.Now().UTC().Format(time.RFC3339)); err != nil {
@@ -44,7 +45,7 @@ func TestAPICallLogQuotaDropRecordsMetricAndKeepsFailures(t *testing.T) {
 		t.Fatalf("api log drops metric=%v want 1", got)
 	}
 	var count int64
-	if err := store.Model(&logsdto.ApiCallLog{}).Where("user_id = ?", "u-metric").Count(&count).Error; err != nil {
+	if err := store.Model(&logsmodel.ApiCallLog{}).Where("user_id = ?", "u-metric").Count(&count).Error; err != nil {
 		t.Fatal(err)
 	}
 	if count != 1 {

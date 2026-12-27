@@ -63,9 +63,41 @@ func matchVideoResolution(video *VideoCapabilityConfig, value string) string {
 	return ""
 }
 
+// ValidateAudioTask 校验音频模式准入规则：
+//   - tts 模式严禁携带参考音频；
+//   - unified_edit 模式必须携带至少一段参考音频。
+func ValidateAudioTask(input *Input) error {
+	if input == nil {
+		return fmt.Errorf("任务输入不能为空")
+	}
+	audioMode := strings.ToLower(strings.TrimSpace(input.Config.AudioMode))
+	switch audioMode {
+	case "":
+		return nil
+	case "tts":
+		if len(input.ReferenceAudios) > 0 {
+			return fmt.Errorf("TTS 模式（tts）不支持携带参考音频，如需参考音频请使用 unified_edit 模式")
+		}
+		return nil
+	case "unified_edit":
+		if len(input.ReferenceAudios) == 0 {
+			return fmt.Errorf("音频编辑模式（unified_edit）必须携带参考音频")
+		}
+		return nil
+	default:
+		return fmt.Errorf("音频模式 %q 无效，仅支持 tts 或 unified_edit", input.Config.AudioMode)
+	}
+}
+
 // ValidateTaskAgainstCapability 按已挂上的能力合同拒绝不合规的生成请求。
 func ValidateTaskAgainstCapability(input *Input) error {
-	if input == nil || input.Config.CapabilityConfig == nil {
+	if input == nil {
+		return nil
+	}
+	if strings.ToLower(strings.TrimSpace(input.Mode)) == "audio" {
+		return ValidateAudioTask(input)
+	}
+	if input.Config.CapabilityConfig == nil {
 		return nil
 	}
 	switch strings.ToLower(strings.TrimSpace(input.Mode)) {
@@ -87,6 +119,38 @@ func ValidateTaskAgainstCapability(input *Input) error {
 	}
 }
 
+func textMessageMediaCount(messages []TextMessage, kind string) int {
+	count := 0
+	for _, message := range messages {
+		var parts []any
+		switch typed := message.Content.(type) {
+		case []any:
+			parts = typed
+		case []map[string]any:
+			parts = make([]any, len(typed))
+			for index := range typed {
+				parts[index] = typed[index]
+			}
+		default:
+			continue
+		}
+		for _, raw := range parts {
+			part, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			partType := strings.TrimSpace(fmt.Sprint(part["type"]))
+			if kind == "image" && (partType == "image_url" || partType == "input_image") {
+				count++
+			}
+			if kind == "video" && (partType == "video_url" || partType == "input_video") {
+				count++
+			}
+		}
+	}
+	return count
+}
+
 func validateTextTask(input *Input) error {
 	text := input.Config.CapabilityConfig.Text
 	if text == nil {
@@ -98,10 +162,12 @@ func validateTextTask(input *Input) error {
 	if limit := text.References.PromptMaxChars; limit > 0 && utf8.RuneCountInString(input.Prompt) > limit {
 		return fmt.Errorf("提示词超过当前文字模型 %d 字符上限", limit)
 	}
-	if len(input.ReferenceImages) > 0 && text.References.MaxImages <= 0 {
+	imageCount := len(input.ReferenceImages) + textMessageMediaCount(input.Messages, "image")
+	videoCount := len(input.ReferenceVideos) + textMessageMediaCount(input.Messages, "video")
+	if imageCount > 0 && text.References.MaxImages <= 0 {
 		return fmt.Errorf("当前文字模型不支持图片输入")
 	}
-	if len(input.ReferenceImages) > text.References.MaxImages {
+	if imageCount > text.References.MaxImages {
 		return fmt.Errorf("当前文字模型最多发送 %d 张图片", text.References.MaxImages)
 	}
 	for _, media := range input.ReferenceImages {
@@ -109,10 +175,10 @@ func validateTextTask(input *Input) error {
 			return fmt.Errorf("参考图片文件超过当前文字模型大小限制")
 		}
 	}
-	if len(input.ReferenceVideos) > 0 && text.References.MaxVideos <= 0 {
+	if videoCount > 0 && text.References.MaxVideos <= 0 {
 		return fmt.Errorf("当前文字模型未开启视频识别")
 	}
-	if len(input.ReferenceVideos) > text.References.MaxVideos {
+	if videoCount > text.References.MaxVideos {
 		return fmt.Errorf("当前文字模型最多识别 %d 个参考视频", text.References.MaxVideos)
 	}
 	for _, media := range input.ReferenceVideos {
@@ -166,11 +232,16 @@ func ValidateVideoTask(profile *VideoCapabilityConfig, input *Input) error {
 		return fmt.Errorf("提示词超过当前视频模型 %d 字符上限", limit)
 	}
 	operation := videoOperation(input, video)
-	if limit, ok := video.ModeLimits[operation]; ok && len(input.ReferenceImages) > limit.MaxImages {
-		return fmt.Errorf("当前视频模型在 %s 模式最多发送 %d 张图片，当前有 %d 张", operation, limit.MaxImages, len(input.ReferenceImages))
+	maxImages := video.References.MaxImages
+	// 模式限额只在显式声明正数时收紧模型上限，取模式与模型上限的交集；未声明不视为 0。
+	if limit, ok := video.ModeLimits[operation]; ok && limit.MaxImages > 0 && limit.MaxImages < maxImages {
+		maxImages = limit.MaxImages
 	}
-	if _, ok := video.ModeLimits[operation]; !ok && len(input.ReferenceImages) > video.References.MaxImages {
-		return fmt.Errorf("当前视频模型最多发送 %d 张图片，当前有 %d 张", video.References.MaxImages, len(input.ReferenceImages))
+	if len(input.ReferenceImages) > maxImages {
+		if _, hasModeLimit := video.ModeLimits[operation]; hasModeLimit {
+			return fmt.Errorf("当前视频模型在 %s 模式最多发送 %d 张图片，当前有 %d 张", operation, maxImages, len(input.ReferenceImages))
+		}
+		return fmt.Errorf("当前视频模型最多发送 %d 张图片，当前有 %d 张", maxImages, len(input.ReferenceImages))
 	}
 	if len(input.ReferenceVideos) > video.References.MaxVideos {
 		return fmt.Errorf("参考视频最多支持 %d 段", video.References.MaxVideos)
@@ -289,7 +360,8 @@ func videoDraftRequest(input *Input) *protocol.VideoDraftRequest {
 func videoOperation(input *Input, video *VideoCapabilityConfig) string {
 	stored := ""
 	if input != nil && input.Metadata != nil {
-		if operation, ok := input.Metadata["operation"].(string); ok {
+		// 仅读取规范字段 videoEditOperation（处理类模型由 admission 写入）。
+		if operation, ok := input.Metadata["videoEditOperation"].(string); ok {
 			stored = strings.TrimSpace(operation)
 		}
 	}

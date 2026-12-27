@@ -2,8 +2,13 @@ package repository
 
 import (
 	"errors"
+	storagedto "mfncanvas/internal/modules/storage/dto"
 	usersdto "mfncanvas/internal/modules/users/dto"
+	usersmodel "mfncanvas/internal/modules/users/model"
+	"mfncanvas/internal/platform/database"
 	kernel "mfncanvas/internal/platform/kernel"
+	sharedassets "mfncanvas/internal/shared/assets"
+	"time"
 
 	"gorm.io/gorm"
 )
@@ -13,15 +18,19 @@ func (store *Store) ListAssets(q kernel.Query) ([]usersdto.OfficialAsset, int64,
 	db := store.DB()
 	var err error
 	q.Normalize()
-	tx := applyAssetFilters(db.Model(&usersdto.OfficialAsset{}), q)
+	tx := applyAssetFilters(db.Model(&usersmodel.OfficialAsset{}), q)
 
 	var total int64
 	if err := tx.Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
 
-	var items []usersdto.OfficialAsset
-	err = tx.Order("updated_at desc").Offset(q.Offset()).Limit(q.PageSize).Find(&items).Error
+	var rows []usersmodel.OfficialAsset
+	err = tx.Order("updated_at desc").Offset(q.Offset()).Limit(q.PageSize).Find(&rows).Error
+	items := make([]usersdto.OfficialAsset, len(rows))
+	for i := range rows {
+		items[i] = usersdto.OfficialAsset(rows[i])
+	}
 	return items, total, err
 }
 
@@ -31,9 +40,9 @@ func (store *Store) ListAssetFilters(q kernel.Query) ([]string, []string, error)
 	q.Normalize()
 	q.Tags = nil
 	q.Category = ""
-	tx := applyAssetFilters(db.Model(&usersdto.OfficialAsset{}), q)
+	tx := applyAssetFilters(db.Model(&usersmodel.OfficialAsset{}), q)
 
-	var items []usersdto.OfficialAsset
+	var items []usersmodel.OfficialAsset
 	// 公开素材库为运营配置集合，仍加硬上限防止异常膨胀。
 	if err := tx.Select("tags", "category").Limit(5000).Find(&items).Error; err != nil {
 		return nil, nil, err
@@ -49,21 +58,50 @@ func (store *Store) ListAssetFilters(q kernel.Query) ([]string, []string, error)
 	return assetTagsFromItems(items), categories, nil
 }
 
-// SaveAsset 保存公开素材，并在更新时保留原创建时间。
+// SaveAsset 在同一事务内保存公开素材并同步维护 resource_references（official_asset），
+// 更新时保留原创建时间。
 func (store *Store) SaveAsset(item usersdto.OfficialAsset) (usersdto.OfficialAsset, error) {
 	db := store.DB()
-	if saved, ok, err := findOfficialAsset(db, item.ID); err != nil {
+	var savedRow usersmodel.OfficialAsset
+	err := db.Transaction(func(tx *gorm.DB) error {
+		if saved, ok, err := findOfficialAsset(tx, item.ID); err != nil {
+			return err
+		} else if ok && item.CreatedAt == "" {
+			item.CreatedAt = saved.CreatedAt
+		}
+		row := usersmodel.OfficialAsset(item)
+		if err := tx.Save(&row).Error; err != nil {
+			return err
+		}
+		resourceIDs := sharedassets.ExtractResourceIDsFromTexts(row.CoverURL, row.Content, row.URL)
+		if err := database.SyncResourceReferencesTx(
+			tx,
+			storagedto.ResourceReferenceOwnerOfficialAsset,
+			row.ID,
+			"",
+			resourceIDs,
+			time.Now().UTC(),
+		); err != nil {
+			return err
+		}
+		savedRow = row
+		return nil
+	})
+	if err != nil {
 		return item, err
-	} else if ok && item.CreatedAt == "" {
-		item.CreatedAt = saved.CreatedAt
 	}
-	return item, db.Save(&item).Error
+	return usersdto.OfficialAsset(savedRow), nil
 }
 
-// DeleteAsset 删除指定公开素材。
+// DeleteAsset 在同一事务内删除指定公开素材并清理其 resource_references（official_asset）引用。
 func (store *Store) DeleteAsset(id string) error {
 	db := store.DB()
-	return db.Delete(&usersdto.OfficialAsset{}, "id = ?", id).Error
+	return db.Transaction(func(tx *gorm.DB) error {
+		if err := database.DeleteResourceReferencesByOwnerTx(tx, storagedto.ResourceReferenceOwnerOfficialAsset, id); err != nil {
+			return err
+		}
+		return tx.Delete(&usersmodel.OfficialAsset{}, "id = ?", id).Error
+	})
 }
 
 func applyAssetFilters(tx *gorm.DB, q kernel.Query) *gorm.DB {
@@ -81,11 +119,11 @@ func applyAssetFilters(tx *gorm.DB, q kernel.Query) *gorm.DB {
 	return applyAssetTagsFilter(tx, q.Tags)
 }
 
-func findOfficialAsset(db *gorm.DB, id string) (usersdto.OfficialAsset, bool, error) {
-	item := usersdto.OfficialAsset{}
+func findOfficialAsset(db *gorm.DB, id string) (usersmodel.OfficialAsset, bool, error) {
+	item := usersmodel.OfficialAsset{}
 	err := db.Where("id = ?", id).First(&item).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return usersdto.OfficialAsset{}, false, nil
+		return usersmodel.OfficialAsset{}, false, nil
 	}
 	return item, err == nil, err
 }
@@ -96,12 +134,12 @@ func applyAssetTagsFilter(tx *gorm.DB, tags []string) *gorm.DB {
 	}
 	condition := tx.Session(&gorm.Session{NewDB: true})
 	for _, tag := range tags {
-		condition = condition.Or(assetJSONTagsContains(tx), tag)
+		condition = condition.Or(assetJSONTagsContains(), tag)
 	}
 	return tx.Where(condition)
 }
 
-func assetTagsFromItems(items []usersdto.OfficialAsset) []string {
+func assetTagsFromItems(items []usersmodel.OfficialAsset) []string {
 	seen := map[string]bool{}
 	tags := []string{}
 	for _, item := range items {
@@ -115,13 +153,8 @@ func assetTagsFromItems(items []usersdto.OfficialAsset) []string {
 	return tags
 }
 
-func assetJSONTagsContains(tx *gorm.DB) string {
-	switch tx.Dialector.Name() {
-	case "postgres":
-		return "jsonb_exists(tags::jsonb, ?)"
-	default:
-		return "EXISTS (SELECT 1 FROM json_each(tags) WHERE value = ?)"
-	}
+func assetJSONTagsContains() string {
+	return "jsonb_exists(NULLIF(tags, '')::jsonb, ?)"
 }
 
 func isActiveAssetOption(value string) bool {

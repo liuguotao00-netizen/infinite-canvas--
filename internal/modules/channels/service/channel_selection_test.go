@@ -1,10 +1,10 @@
 package service
 
 import (
+	"mfncanvas/internal/testutil/testdb"
 	"testing"
 
-	channelsdto "mfncanvas/internal/modules/channels/dto"
-	"mfncanvas/internal/platform/database"
+	channelsmodel "mfncanvas/internal/modules/channels/model"
 )
 
 func TestPluginCatalogModelTypePicksFirstGenerationCapability(t *testing.T) {
@@ -17,8 +17,8 @@ func TestPluginCatalogModelTypePicksFirstGenerationCapability(t *testing.T) {
 }
 
 func TestLoadChannelModelForGenerationPrefersIDThenChannelKey(t *testing.T) {
-	store := database.OpenTestDB(t)
-	row := channelsdto.ChannelModel{
+	store := testdb.OpenTestDB(t)
+	row := channelsmodel.ChannelModel{
 		ID: "cm-lookup", ChannelID: "ch-lookup", ModelKey: "m-lookup", ProviderModelKey: "m-lookup",
 		DisplayName: "查找模型", Capability: "text", Enabled: true, PriceCurrency: "credits", BillingMode: "fixed_request",
 	}
@@ -41,8 +41,8 @@ func TestLoadChannelModelForGenerationPrefersIDThenChannelKey(t *testing.T) {
 }
 
 func TestLoadChannelModelPricingSnapshotProjectsSharedTiers(t *testing.T) {
-	store := database.OpenTestDB(t)
-	row := channelsdto.ChannelModel{
+	store := testdb.OpenTestDB(t)
+	row := channelsmodel.ChannelModel{
 		ID: "cm-price", ChannelID: "ch-price", ModelKey: "m-price", ProviderModelKey: "m-price",
 		DisplayName: "报价模型", Capability: "text", Enabled: true, PriceCurrency: "credits",
 		BillingMode: "fixed_request", PriceVersion: 3, ReferenceVideoBilling: true,
@@ -50,7 +50,7 @@ func TestLoadChannelModelPricingSnapshotProjectsSharedTiers(t *testing.T) {
 	if err := store.Create(&row).Error; err != nil {
 		t.Fatal(err)
 	}
-	tier := channelsdto.ChannelModelPriceTier{
+	tier := channelsmodel.ChannelModelPriceTier{
 		ID: "tier-price", ChannelModelID: row.ID, Name: "默认档", SelectorKey: "{}", SelectorJSON: "{}",
 		BillingMode: "fixed_request", UnitPriceMicrocredits: 1200, PriceConfigured: true, Enabled: true, SortOrder: 1,
 		Resolution: "*",

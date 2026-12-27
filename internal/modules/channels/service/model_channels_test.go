@@ -1,11 +1,11 @@
 package service
 
 import (
+	"mfncanvas/internal/testutil/testdb"
 	"testing"
 
 	channelsdto "mfncanvas/internal/modules/channels/dto"
 	channelsrepository "mfncanvas/internal/modules/channels/repository"
-	"mfncanvas/internal/platform/database"
 	mediaconfig "mfncanvas/internal/shared/mediaconfig"
 )
 
@@ -38,21 +38,12 @@ func TestBuildModelChannelURL(t *testing.T) {
 func TestNormalizeModelChannelDefaults(t *testing.T) {
 	got := NormalizeModelChannel(channelsdto.ModelChannel{
 		Name: "渠道", BaseURL: "https://api.example", APIFormat: " GEMINI ",
-		RetiredModels: []string{" old-model "},
 	})
 	if got.APIFormat != ChannelAPIFormatGemini || got.ID == "" || got.Timeout != 600 || got.Models == nil {
 		t.Fatalf("normalized = %#v", got)
 	}
-	if got.RetiredModelsJSON == "" || len(got.RetiredModels) != 1 {
-		t.Fatalf("retired models not encoded: %#v", got)
-	}
 	if got.MediaTransport == nil {
 		t.Fatal("media transport should default non-nil")
-	}
-	// 已有 RetiredModelsJSON 时以 JSON 为准。
-	parsed := NormalizeModelChannel(channelsdto.ModelChannel{RetiredModelsJSON: `["a","b"]`})
-	if len(parsed.RetiredModels) != 2 {
-		t.Fatalf("retired models = %#v", parsed.RetiredModels)
 	}
 	// 空 APIFormat 默认 openai。
 	if NormalizeModelChannel(channelsdto.ModelChannel{BaseURL: "https://api.example"}).APIFormat != ChannelAPIFormatOpenAI {
@@ -61,7 +52,7 @@ func TestNormalizeModelChannelDefaults(t *testing.T) {
 }
 
 func TestChannelMediaTransportRoundTrip(t *testing.T) {
-	db := database.OpenTestDB(t)
+	db := testdb.OpenTestDB(t)
 	if err := channelsrepository.NewStore(db).UpsertModelChannel(channelsdto.ModelChannel{
 		ID: "c1", Name: "渠道一", APIFormat: ChannelAPIFormatOpenAI, BaseURL: "https://api.example", Enabled: true,
 	}); err != nil {
@@ -100,7 +91,7 @@ func TestChannelMediaTransportRoundTrip(t *testing.T) {
 }
 
 func TestLoadSystemChannelsAndSelectModelChannel(t *testing.T) {
-	db := database.OpenTestDB(t)
+	db := testdb.OpenTestDB(t)
 	store := channelsrepository.NewStore(db)
 	if err := store.UpsertModelChannel(channelsdto.ModelChannel{
 		ID: "c1", Name: "渠道一", APIFormat: ChannelAPIFormatOpenAI, BaseURL: "https://api.example", Enabled: true, Models: []string{"m1"},

@@ -1,7 +1,6 @@
 package service
 
 import (
-	settingssvc "mfncanvas/internal/modules/settings/service"
 	"mfncanvas/internal/platform/kernel"
 )
 
@@ -19,7 +18,7 @@ const (
 
 // ModelError 嵌入 AppError，并附带机器可读码与详情。
 type ModelError struct {
-	*settingssvc.AppError
+	*kernel.AppError
 	ErrorCode ModelErrorCode
 	Details   map[string]any
 }
@@ -42,7 +41,7 @@ func (e *ModelError) Unwrap() error {
 }
 
 func NewModelError(code ModelErrorCode, message string) *ModelError {
-	err := settingssvc.NewAppError(400, message)
+	err := kernel.NewAppError(400, message)
 	err.Reason = kernel.ErrorReason(string(code))
 	return &ModelError{AppError: err, ErrorCode: code, Details: map[string]any{}}
 }
@@ -60,7 +59,9 @@ func InvalidModelSelection(message string) *ModelError {
 }
 
 func ModelPriceNotConfigured(message string) *ModelError {
-	return NewModelError(ErrCodeModelPriceNotConfigured, message)
+	err := NewModelError(ErrCodeModelPriceNotConfigured, message)
+	err.AppError.WithPublicMessage("当前模型暂不可用，请联系管理员处理")
+	return err
 }
 
 func ModelCapabilityNotSupported(message string) *ModelError {

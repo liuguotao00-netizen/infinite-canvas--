@@ -4,11 +4,10 @@ import (
 	gorm "gorm.io/gorm"
 
 	"encoding/json"
-	"errors"
 
 	usersdto "mfncanvas/internal/modules/users/dto"
-
 	usersrepository "mfncanvas/internal/modules/users/repository"
+	kernel "mfncanvas/internal/platform/kernel"
 	"regexp"
 	"strings"
 )
@@ -53,17 +52,37 @@ func ValidateUserGroupRequest(req UserGroupRequest, creating bool) error {
 	if creating {
 		code := strings.TrimSpace(req.Code)
 		if !userGroupCodePattern.MatchString(code) {
-			return errors.New("用户组 code 格式无效")
+			return kernel.BadRequest("用户组 code 格式无效")
 		}
 	}
 	if strings.TrimSpace(req.Name) == "" {
-		return errors.New("请填写用户组名称")
+		return kernel.BadRequest("请填写用户组名称")
 	}
 	if req.RatioBasisPoints <= 0 || req.RatioBasisPoints > 1_000_000 {
-		return errors.New("倍率 basis points 无效")
+		return kernel.BadRequest("倍率 basis points 无效")
+	}
+	if req.PointsPerUSDMicrocredits < 0 || req.PointsPerCNYMicrocredits < 0 {
+		return kernel.BadRequest("汇率配置不能为负数")
 	}
 	if len(req.ModelOverrides) > 500 {
-		return errors.New("模型覆盖最多 500 条")
+		return kernel.BadRequest("模型覆盖最多 500 条")
+	}
+	seenModels := make(map[string]struct{}, len(req.ModelOverrides))
+	for _, ov := range req.ModelOverrides {
+		modelKey := strings.TrimSpace(ov.ModelKey)
+		if modelKey == "" {
+			return kernel.BadRequest("模型覆盖的 modelKey 不能为空")
+		}
+		if _, dup := seenModels[modelKey]; dup {
+			return kernel.BadRequest("模型覆盖存在重复的 modelKey: " + modelKey)
+		}
+		seenModels[modelKey] = struct{}{}
+		if ov.RatioBasisPoints < 0 || ov.RatioBasisPoints > 1_000_000 {
+			return kernel.BadRequest("模型覆盖倍率 basis points 无效")
+		}
+		if ov.PointsPerUSDMicrocredits < 0 || ov.PointsPerCNYMicrocredits < 0 {
+			return kernel.BadRequest("模型覆盖汇率配置不能为负数")
+		}
 	}
 	return nil
 }

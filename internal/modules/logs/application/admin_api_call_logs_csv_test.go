@@ -2,7 +2,9 @@ package application_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/csv"
+	"mfncanvas/internal/testutil/testdb"
 	"testing"
 	"time"
 
@@ -12,24 +14,37 @@ import (
 	billingsvc "mfncanvas/internal/modules/billing/service"
 	logsapp "mfncanvas/internal/modules/logs/application"
 	logsdto "mfncanvas/internal/modules/logs/dto"
-	"mfncanvas/internal/platform/database"
+	logsmodel "mfncanvas/internal/modules/logs/model"
 )
 
 func TestAdminAPICallLogsCSVKeepsBillingColumnsForTenThousandRows(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	const total = 10_000
 	now := time.Now().UTC()
-	logs := make([]logsdto.ApiCallLog, 0, total)
-	orders := make([]billingdto.BillingOrder, 0, total)
+	type billingOrderRow struct {
+		ID                         string
+		UserID                     string
+		IdempotencyKey             string
+		ChannelID                  string
+		ModelKey                   string
+		Capability                 string
+		Status                     string
+		ReservedAmountMicrocredits int64
+		ActualAmountMicrocredits   int64
+		CreatedAt                  string
+		UpdatedAt                  string
+	}
+	logs := make([]logsmodel.ApiCallLog, 0, total)
+	orders := make([]billingOrderRow, 0, total)
 	for i := 0; i < total; i++ {
 		orderID := "order-csv-" + itoa(i)
-		orders = append(orders, billingdto.BillingOrder{
+		orders = append(orders, billingOrderRow{
 			ID: orderID, UserID: "u-csv", IdempotencyKey: "key-" + itoa(i), ChannelID: "ch-1",
 			ModelKey: "m", Capability: "image", Status: billingdto.BillingStatusSettled,
 			ReservedAmountMicrocredits: 10, ActualAmountMicrocredits: 20,
 			CreatedAt: now.Format(time.RFC3339), UpdatedAt: now.Format(time.RFC3339),
 		})
-		logs = append(logs, logsdto.ApiCallLog{
+		logs = append(logs, logsmodel.ApiCallLog{
 			ID: "log-csv-" + itoa(i), UserID: "u-csv", BillingOrderID: orderID,
 			ChannelID: "ch-1", Model: "m", Capability: "image", RequestKind: logsdto.ApiCallRequestKindCreate,
 			Status: logsdto.ApiCallStatusSucceeded, StatusCode: 200, Method: "POST", Path: "/v1/images",
@@ -37,7 +52,7 @@ func TestAdminAPICallLogsCSVKeepsBillingColumnsForTenThousandRows(t *testing.T) 
 			CreatedAtEpoch: now.Unix(),
 		})
 	}
-	if err := store.CreateInBatches(orders, 10).Error; err != nil {
+	if err := store.Table("billing_orders").CreateInBatches(orders, 10).Error; err != nil {
 		t.Fatalf("insert orders: %v", err)
 	}
 	if err := store.CreateInBatches(logs, 25).Error; err != nil {
@@ -60,7 +75,7 @@ func TestAdminAPICallLogsCSVKeepsBillingColumnsForTenThousandRows(t *testing.T) 
 			return out, nil
 		},
 	})
-	raw, err := svc.AdminAPICallLogsCSV(logsapp.Actor{ID: "admin", Role: "admin"}, logsapp.APICallLogQuery{})
+	raw, err := svc.AdminAPICallLogsCSV(context.Background(), logsapp.Actor{ID: "admin", Role: "admin"}, logsapp.APICallLogQuery{})
 	if err != nil {
 		t.Fatal(err)
 	}
