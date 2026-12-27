@@ -141,26 +141,28 @@ func TestProtocolRequestBodyEncodings(t *testing.T) {
 	}))
 	defer mediaServer.Close()
 
-	jsonBody, jsonType, err := svc.protocolRequestBody(store, context.Background(), generationservice.ProtocolTransportConfig{}, protocol.RequestSpec{
+	jsonPrepared, err := svc.prepareProtocolRequestBody(context.Background(), generationservice.ProtocolTransportConfig{}, protocol.RequestSpec{
 		ContentType: "application/json",
 		Body:        map[string]any{"prompt": "cat"},
 	})
-	if err != nil || jsonType != "application/json" {
-		t.Fatalf("json body: type=%s err=%v", jsonType, err)
+	if err != nil || jsonPrepared.contentType != "application/json" {
+		t.Fatalf("json body: type=%s err=%v", jsonPrepared.contentType, err)
 	}
-	raw, _ := io.ReadAll(jsonBody)
+	defer jsonPrepared.cleanup()
+	raw, _ := io.ReadAll(jsonPrepared.reader)
 	if string(raw) != `{"prompt":"cat"}` {
 		t.Fatalf("json = %s", raw)
 	}
 
-	formBody, formType, err := svc.protocolRequestBody(store, context.Background(), generationservice.ProtocolTransportConfig{}, protocol.RequestSpec{
+	formPrepared, err := svc.prepareProtocolRequestBody(context.Background(), generationservice.ProtocolTransportConfig{}, protocol.RequestSpec{
 		ContentType: "application/x-www-form-urlencoded",
 		Body:        map[string]any{"b": "two", "a": []any{"1", "3"}, "n": float64(4)},
 	})
-	if err != nil || formType != "application/x-www-form-urlencoded" {
-		t.Fatalf("form body: type=%s err=%v", formType, err)
+	if err != nil || formPrepared.contentType != "application/x-www-form-urlencoded" {
+		t.Fatalf("form body: type=%s err=%v", formPrepared.contentType, err)
 	}
-	formRaw, _ := io.ReadAll(formBody)
+	defer formPrepared.cleanup()
+	formRaw, _ := io.ReadAll(formPrepared.reader)
 	if string(formRaw) != "a=1&a=3&b=two&n=4" {
 		t.Fatalf("form = %s", formRaw)
 	}
@@ -173,15 +175,16 @@ func TestProtocolRequestBodyEncodings(t *testing.T) {
 			{Name: "remote", Filename: "remote.png", Reference: protocol.MediaReference{URL: mediaServer.URL + "/ref.png"}},
 		},
 	}
-	body, contentType, err := svc.protocolRequestBody(store, context.Background(), generationservice.ProtocolTransportConfig{BaseURL: mediaServer.URL}, spec)
+	mpPrepared, err := svc.prepareProtocolRequestBody(context.Background(), generationservice.ProtocolTransportConfig{BaseURL: mediaServer.URL}, spec)
 	if err != nil {
 		t.Fatalf("multipart: %v", err)
 	}
-	mediaType, params, err := mime.ParseMediaType(contentType)
+	defer mpPrepared.cleanup()
+	mediaType, params, err := mime.ParseMediaType(mpPrepared.contentType)
 	if err != nil || mediaType != "multipart/form-data" || params["boundary"] == "" {
-		t.Fatalf("content type %s err=%v", contentType, err)
+		t.Fatalf("content type %s err=%v", mpPrepared.contentType, err)
 	}
-	form, err := multipart.NewReader(body, params["boundary"]).ReadForm(1 << 20)
+	form, err := multipart.NewReader(mpPrepared.reader, params["boundary"]).ReadForm(1 << 20)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,18 +201,19 @@ func TestProtocolRequestBodyEncodings(t *testing.T) {
 		t.Fatalf("remote file = %q", remote)
 	}
 
-	octet, octetType, err := svc.protocolRequestBody(store, context.Background(), generationservice.ProtocolTransportConfig{}, protocol.RequestSpec{
+	octetPrepared, err := svc.prepareProtocolRequestBody(context.Background(), generationservice.ProtocolTransportConfig{}, protocol.RequestSpec{
 		ContentType: "application/octet-stream",
 		Body:        []byte("bin"),
 	})
-	if err != nil || octetType != "application/octet-stream" {
-		t.Fatalf("octet: type=%s err=%v", octetType, err)
+	if err != nil || octetPrepared.contentType != "application/octet-stream" {
+		t.Fatalf("octet: type=%s err=%v", octetPrepared.contentType, err)
 	}
-	octetRaw, _ := io.ReadAll(octet)
+	defer octetPrepared.cleanup()
+	octetRaw, _ := io.ReadAll(octetPrepared.reader)
 	if string(octetRaw) != "bin" {
 		t.Fatalf("octet = %q", octetRaw)
 	}
-	if _, _, err := svc.protocolRequestBody(store, context.Background(), generationservice.ProtocolTransportConfig{}, protocol.RequestSpec{ContentType: "text/plain", Body: "x"}); err == nil {
+	if _, err := svc.prepareProtocolRequestBody(context.Background(), generationservice.ProtocolTransportConfig{}, protocol.RequestSpec{ContentType: "text/plain", Body: "x"}); err == nil {
 		t.Fatal("expected unsupported content type")
 	}
 }

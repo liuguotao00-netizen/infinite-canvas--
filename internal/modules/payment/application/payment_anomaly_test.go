@@ -6,6 +6,7 @@ import (
 	"time"
 
 	paymentdto "mfncanvas/internal/modules/payment/dto"
+	paymentmodel "mfncanvas/internal/modules/payment/model"
 	paymentrepository "mfncanvas/internal/modules/payment/repository"
 	paymentsvc "mfncanvas/internal/modules/payment/service"
 	payment "mfncanvas/internal/modules/payment/service/gateway"
@@ -16,7 +17,7 @@ func TestClosedOrderPaidCreatesIdempotentAnomalyWithoutReconciliationRun(t *test
 	merchant := "mch-closed-paid"
 	store := openPaymentTestStore(t)
 	now := time.Now().UTC().Format(time.RFC3339)
-	order := paymentdto.PaymentOrder{
+	order := paymentmodel.PaymentOrder{
 		ID: "ord-" + merchant, UserID: "anomaly-user", IdempotencyKey: "idem-" + merchant,
 		MerchantOrderNo: merchant, ProviderID: "alipay-page-pay", ProviderConfigID: "cfg-v1",
 		Status: paymentdto.PaymentOrderStatusClosed, ProductKind: paymentdto.ProductKindCredits,
@@ -31,7 +32,7 @@ func TestClosedOrderPaidCreatesIdempotentAnomalyWithoutReconciliationRun(t *test
 			t.Fatalf("fulfill closed order #%d: %v", i, err)
 		}
 	}
-	var anomalies []paymentdto.PaymentAnomaly
+	var anomalies []paymentmodel.PaymentAnomaly
 	if err := store.Where("order_id = ? AND kind = ?", merchant, paymentdto.PaymentAnomalyKindClosedOrderPaid).Find(&anomalies).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -43,7 +44,7 @@ func TestClosedOrderPaidCreatesIdempotentAnomalyWithoutReconciliationRun(t *test
 		a.ProviderTradeNo != "trade-closed-1" || a.AmountFen != 1990 || a.Currency != "CNY" || a.OrderID != merchant {
 		t.Fatalf("anomaly = %#v", a)
 	}
-	var updated paymentdto.PaymentOrder
+	var updated paymentmodel.PaymentOrder
 	if err := store.Where("id = ?", order.ID).First(&updated).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +52,7 @@ func TestClosedOrderPaidCreatesIdempotentAnomalyWithoutReconciliationRun(t *test
 		t.Fatalf("closed order updates = %#v", updated)
 	}
 	var legacyRuns int64
-	if err := store.Model(&paymentdto.PaymentReconciliationRun{}).Where("kind = ?", "closed_paid_anomaly").Count(&legacyRuns).Error; err != nil {
+	if err := store.Model(&paymentmodel.PaymentReconciliationRun{}).Where("kind = ?", "closed_paid_anomaly").Count(&legacyRuns).Error; err != nil {
 		t.Fatal(err)
 	}
 	if legacyRuns != 0 {
@@ -62,7 +63,7 @@ func TestClosedOrderPaidCreatesIdempotentAnomalyWithoutReconciliationRun(t *test
 func TestPaymentAnomalyAdminListDetailResolveAndAudit(t *testing.T) {
 	store := openPaymentTestStore(t)
 	now := time.Now().UTC().Format(time.RFC3339)
-	row := paymentdto.PaymentAnomaly{
+	row := paymentmodel.PaymentAnomaly{
 		ID: "pan-1", ProviderID: "wechat-native", ConfigID: "cfg-1", OrderID: "mch-anomaly-1",
 		Kind: paymentdto.PaymentAnomalyKindClosedOrderPaid, ProviderTradeNo: "wx-trade-1",
 		AmountFen: 500, Currency: "CNY", Status: paymentdto.PaymentAnomalyStatusOpen,
@@ -71,7 +72,7 @@ func TestPaymentAnomalyAdminListDetailResolveAndAudit(t *testing.T) {
 	if err := store.Create(&row).Error; err != nil {
 		t.Fatal(err)
 	}
-	row2 := paymentdto.PaymentAnomaly{
+	row2 := paymentmodel.PaymentAnomaly{
 		ID: "pan-2", ProviderID: "alipay-page-pay", ConfigID: "cfg-2", OrderID: "mch-anomaly-2",
 		Kind: paymentdto.PaymentAnomalyKindClosedOrderPaid, ProviderTradeNo: "ali-trade-2",
 		AmountFen: 800, Currency: "CNY", Status: paymentdto.PaymentAnomalyStatusOpen,

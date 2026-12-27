@@ -1,13 +1,13 @@
 package application
 
 import (
+	"mfncanvas/internal/platform/kernel"
 	"strings"
 
 	"gorm.io/gorm"
 
 	generationrepository "mfncanvas/internal/modules/generation/repository"
 	generationsvc "mfncanvas/internal/modules/generation/service"
-	settingssvc "mfncanvas/internal/modules/settings/service"
 	taskstate "mfncanvas/internal/shared/taskstate"
 )
 
@@ -25,7 +25,7 @@ func (svc Service) replayExistingTask(store *gorm.DB, userID, key, requestHash, 
 		return nil, true, generationsvc.IdempotencyKeyConflict()
 	}
 	if existing.ExecutionKind == "agent_draft" {
-		return nil, true, settingssvc.BadRequest("该操作键已用于工作流草稿")
+		return nil, true, kernel.BadRequest("该操作键已用于工作流草稿")
 	}
 	summaryType := existing.Type
 	if strings.TrimSpace(taskType) != "" {

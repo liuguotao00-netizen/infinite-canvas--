@@ -3,6 +3,7 @@ package application
 import (
 	"context"
 	"io"
+	"mfncanvas/internal/platform/kernel"
 	"net/http"
 	"strings"
 	"time"
@@ -14,6 +15,7 @@ import (
 	channelsdto "mfncanvas/internal/modules/channels/dto"
 	channelsservice "mfncanvas/internal/modules/channels/service"
 	generationdto "mfncanvas/internal/modules/generation/dto"
+	generationrepository "mfncanvas/internal/modules/generation/repository"
 	generationsvc "mfncanvas/internal/modules/generation/service"
 	logssvc "mfncanvas/internal/modules/logs/service"
 	settingsdto "mfncanvas/internal/modules/settings/dto"
@@ -50,10 +52,15 @@ func BillingOrderViewFromBilling(order *billingdto.BillingOrder) *generationdto.
 	return &generationdto.BillingOrderView{
 		ID: order.ID, UserID: order.UserID, TaskID: order.TaskID, Capability: order.Capability,
 		BillingMode: order.BillingMode, Status: order.Status, Quantity: order.Quantity,
-		ProviderRequestID: order.ProviderRequestID, AmountMicrocredits: order.AmountMicrocredits,
+		BusinessQuantity: order.BusinessQuantity, ProviderRequestID: order.ProviderRequestID, AmountMicrocredits: order.AmountMicrocredits,
 		ReservedAmountMicrocredits: order.ReservedAmountMicrocredits, ActualAmountMicrocredits: order.ActualAmountMicrocredits,
 		RefundedAmountMicrocredits: order.RefundedAmountMicrocredits, UsageAvailable: order.UsageAvailable,
-		OutputTokens: order.OutputTokens,
+		InputTokens: order.InputTokens, OutputTokens: order.OutputTokens,
+		CachedTokens: order.CachedTokens, CacheWriteTokens: order.CacheWriteTokens,
+		ImageUsageJSON: order.ImageUsageJSON, ModelKey: order.ModelKey, ChannelID: order.ChannelID,
+		TierID: order.TierID, PriceVersion: order.PriceVersion, PricePolicy: order.PricePolicy,
+		AuthorizedHoldLimitMicrocredits: order.AuthorizedHoldLimitMicrocredits, ChargeLimitSet: order.ChargeLimitSet,
+		ChargeLimitMicrocredits: order.ChargeLimitMicrocredits,
 	}
 }
 
@@ -154,33 +161,58 @@ type Deps struct {
 	Media     MediaDeps
 	Runtime   RuntimeDeps
 	Admin     AdminDeps
+	Agent     AgentDeps
 	Metrics   *observability.Metrics
+}
+
+// AgentDeps 是生成用例与 Agent 模块之间的可选协作端口：
+// 用户手动提交同节点生成时在共同准入事务内关闭未决媒体审批，事务提交后按需唤醒恢复投影。
+type AgentDeps struct {
+	SupersedeNodeApprovalTx func(ctx context.Context, tx *gorm.DB, userID, projectID, nodeID, taskID, taskType string) ([]string, error)
+	ProjectWaitingReady     func(ctx context.Context, waitingIDs []string)
+	// TurnBudgetLimits 按任务所属 Agent 轮次返回轮次积分/任务数/视频秒数上限与有效期；无轮次约束返回 found=false。
+	TurnBudgetLimits func(tx *gorm.DB, userID, agentTurnID string) (generationdto.TurnBudgetLimits, bool, error)
+}
+
+// TaskStatusInTx 在当前事务内按用户归属只读查询指定任务状态，供跨模块节点占用核对收敛终态尝试。
+func TaskStatusInTx(ctx context.Context, tx *gorm.DB, userID, taskID string) (string, bool, error) {
+	if tx == nil || strings.TrimSpace(userID) == "" || strings.TrimSpace(taskID) == "" {
+		return "", false, nil
+	}
+	return generationrepository.NewStore(tx).GetTaskStatusForUser(ctx, userID, taskID)
 }
 
 // IdentityDeps 承载 Identity 领域的窄能力端口。
 type IdentityDeps struct {
 	UserFromContext func(ctx context.Context) (Actor, bool)
+	// UserActive 返回账号存在且未停用；查询失败必须显式返回，禁止继续创建新任务或预占。
+	UserActive func(store *gorm.DB, userID string) (bool, error)
+	// LockActiveUserTx 在任务建单事务内锁定用户行并返回账号是否可用，与停用/删除事务串行化。
+	LockActiveUserTx func(tx *gorm.DB, userID string) (bool, error)
 }
 
 // SettingsDeps 承载 Settings 领域的窄能力端口。
 type SettingsDeps struct {
-	FeatureEnabled func(store *gorm.DB, key string) (bool, error)
+	FeatureEnabled  func(store *gorm.DB, key string) (bool, error)
+	AgentStepLimits func(store *gorm.DB) (maxOutputTokens int64, timeoutSeconds int, err error)
 }
 
 // ChannelDeps 承载 Channels 领域的窄能力端口。
 type ChannelDeps struct {
-	GetModelChannel                     func(store *gorm.DB, id string) (channelsdto.ChannelRuntime, bool, error)
-	GetChannelModel                     func(store *gorm.DB, channelID, modelKey string) (ChannelModel, bool, error)
-	GetChannelModelByID                 func(store *gorm.DB, id string) (ChannelModel, bool, error)
-	AttachChannelModelPriceTiers        func(store *gorm.DB, row *ChannelModel) error
-	ResolveStoredChannelModelCapability func(row ChannelModel) (*channelsservice.ModelCapabilityConfig, error)
-	ResolveLogicalModelSelection        func(store *gorm.DB, actor Actor, logicalModelID string, input map[string]any, taskType, operation string) (map[string]any, *channelsservice.RoutedModel, error)
-	SelectModelChannel                  func(modelKey, channelID string) (channelsdto.ChannelRuntime, error)
-	BuildChannelModelProtocolBinding    func(store *gorm.DB, channel channelsdto.ChannelRuntime, modelKey string) (protocolID, release string)
-	IsDeclarativeProtocol               func(protocolID string) (bool, error)
-	ResolveSystemChannelModelSelection  func(store *gorm.DB, check func(string) (bool, error), actor Actor, input map[string]any, taskType, operation string) (map[string]any, error)
-	ValidateTaskCapability              func(store *gorm.DB, input map[string]any) error
-	ChannelMediaTransport               func(store *gorm.DB, channelID string) (*channelsservice.ReferenceMediaTransport, error)
+	GetModelChannel                       func(store *gorm.DB, id string) (channelsdto.ChannelRuntime, bool, error)
+	GetChannelModel                       func(store *gorm.DB, channelID, modelKey string) (ChannelModel, bool, error)
+	GetChannelModelByID                   func(store *gorm.DB, id string) (ChannelModel, bool, error)
+	AttachChannelModelPriceTiers          func(store *gorm.DB, row *ChannelModel) error
+	ResolveStoredChannelModelCapability   func(store *gorm.DB, row ChannelModel) (*channelsservice.ModelCapabilityConfig, error)
+	ResolveLogicalModelSelection          func(store *gorm.DB, actor Actor, logicalModelID string, input map[string]any, taskType, operation string) (map[string]any, *channelsservice.RoutedModel, error)
+	ResolveLogicalModelSelectionExcluding func(store *gorm.DB, actor Actor, logicalModelID string, input map[string]any, taskType, operation string, excludeRouteIDs []string) (map[string]any, *channelsservice.RoutedModel, error)
+	RecordRouteUpstreamFailure            func(ctx context.Context, channelID, channelModelID string, statusCode int, retryAfter time.Duration)
+	SelectModelChannel                    func(modelKey, channelID string) (channelsdto.ChannelRuntime, error)
+	BuildChannelModelProtocolBinding      func(store *gorm.DB, channel channelsdto.ChannelRuntime, modelKey string) (protocolID, release string)
+	IsDeclarativeProtocol                 func(protocolID string) (bool, error)
+	ResolveSystemChannelModelSelection    func(store *gorm.DB, check func(string) (bool, error), actor Actor, input map[string]any, taskType, operation string) (map[string]any, error)
+	ValidateTaskCapability                func(store *gorm.DB, input map[string]any) error
+	ChannelMediaTransport                 func(store *gorm.DB, channelID string) (*channelsservice.ReferenceMediaTransport, error)
 }
 
 // WorkflowDeps 承载 Workflows 领域的窄能力端口。
@@ -194,20 +226,24 @@ type WorkflowDeps struct {
 
 // BillingDeps 承载 Billing 领域的窄能力端口。
 type BillingDeps struct {
-	QuoteModelPrice                func(store *gorm.DB, req billingsvc.QuoteRequest) error
-	ReserveBillingForModel         func(store *gorm.DB, req billingsvc.ReserveBillingRequest) (*generationdto.BillingOrderView, error)
-	GetBillingOrder                func(store *gorm.DB, orderID string) (*generationdto.BillingOrderView, error)
-	UpdateBillingOrderTaskID       func(store *gorm.DB, orderID, taskID string) error
-	MarkBillingRunning             func(store *gorm.DB, orderID, providerRequestID string) error
-	RefundBilling                  func(store *gorm.DB, orderID, note string) error
-	MarkBillingUncertain           func(store *gorm.DB, orderID, errorText string) error
-	SettleBilling                  func(store *gorm.DB, orderID, providerRequestID string) error
-	RestoreRefundedBilling         func(store *gorm.DB, orderID, providerRequestID string) error
-	SettleBillingWithAudioDuration func(store *gorm.DB, orderID, providerRequestID string, durationMs int64) error
-	BillingFailureRequiresReview   func(store *gorm.DB, orderID, taskID string, cause error) bool
-	RecordBillingTokenUsage        func(store *gorm.DB, orderID string, usageBody []byte) error
+	QuotePrice             func(*gorm.DB, billingsvc.QuoteRequest) (*billingsvc.QuotedPrice, error)
+	QuoteModelPrice        func(store *gorm.DB, req billingsvc.QuoteRequest) error
+	ReserveBillingForModel func(store *gorm.DB, req billingsvc.ReserveBillingRequest) (*generationdto.BillingOrderView, error)
+	// BatchGetBillingOrders 可选批量读取账单视图（消除执行计划列表 N+1 查询）；未注入时回退按去重 ID 调 GetBillingOrder。
+	BatchGetBillingOrders        func(store *gorm.DB, orderIDs []string) (map[string]*generationdto.BillingOrderView, error)
+	GetBillingOrder              func(store *gorm.DB, orderID string) (*generationdto.BillingOrderView, error)
+	UpdateBillingOrderTaskID     func(store *gorm.DB, orderID, taskID string) error
+	MarkBillingRunning           func(store *gorm.DB, orderID, providerRequestID string) error
+	BillingFailureRequiresReview func(store *gorm.DB, orderID, taskID string, cause error) bool
+	RecordBillingTokenUsage      func(store *gorm.DB, orderID string, usageBody []byte) error
 	// FinalizeTaskOutcomeInTx 是任务终态与账单终态同事务收敛的唯一入口（由 billing 模块实现注入）。
 	FinalizeTaskOutcomeInTx func(tx *gorm.DB, orderID string, outcome billingdto.TaskSettlementOutcome) error
+	// LockTaskSettlementAccountTx 在任务终态事务写任务行前预锁账单归属的算力账户（统一锁序）。
+	LockTaskSettlementAccountTx func(tx *gorm.DB, orderID string) error
+	// ApplyRouteSwitch 在同一事务内同步应用线路切换：unified 锁用户售价更成本；channel 按原单时间重算并在原上限内调整预占差额。
+	ApplyRouteSwitch func(tx *gorm.DB, req billingsvc.RouteSwitchRequest) (*billingsvc.RouteSwitchResult, error)
+	// HeldCreditsForAgentTurn 统计同一 Agent 轮次已占用积分，配合轮次上限复核本次切线预留。
+	HeldCreditsForAgentTurn func(tx *gorm.DB, userID, agentTurnID string) (int64, error)
 	// ParseTokenUsage 把上游响应解析为 Token 用量证据；失败时返回错误供证据标记 unavailable。
 	ParseTokenUsage func(body []byte, capability string) (billingdto.TokenUsage, error)
 }
@@ -224,9 +260,16 @@ type LogDeps struct {
 
 // StorageDeps 承载 Storage 领域的窄能力端口。
 type StorageDeps struct {
+	// WithQuota 在开启数据库事务前获取账号级存储配额锁（进程内），最外层保护联合写入。
+	WithQuota func(userID string, fn func() error) error
+	// AdmitMediaTaskCreate 在调用方已持有配额锁的数据库事务内执行创建配额预检，禁止再获取配额锁。
 	AdmitMediaTaskCreate   func(store *gorm.DB, userID string, estimatedTaskBytes int64) error
 	StoreGeneratedResource func(ctx context.Context, store *gorm.DB, userID, mime string, data []byte, width, height int, durationMs int64) (generationdto.StoredResource, error)
-	GetReadyResource       func(store *gorm.DB, userID, resourceID string) (generationdto.ReadyResource, error)
+	// StoreGeneratedResourceFile 显式流式落库端口（按受控临时文件路径直传，避免大视频整包进堆）。
+	StoreGeneratedResourceFile func(ctx context.Context, store *gorm.DB, userID, mime, filePath string, size int64, width, height int, durationMs int64) (generationdto.StoredResource, error)
+	GetReadyResource           func(store *gorm.DB, userID, resourceID string) (generationdto.ReadyResource, error)
+	// BatchGetReadyResources 可选批量读取用户就绪资源（消除多输出登记与结果归一化循环 N+1）；未注入时回退 GetReadyResource。
+	BatchGetReadyResources func(store *gorm.DB, userID string, resourceIDs []string) (map[string]generationdto.ReadyResource, error)
 	SaveGenerationAsset    func(store *gorm.DB, userID, assetID, kind, title, url string, payload map[string]any) error
 	GeneratedFileByteLimit func(store *gorm.DB) (int64, error)
 	// ReleaseUnreferencedResource 确认无引用后软删资源并写入删除 outbox。
@@ -249,16 +292,14 @@ type RuntimeDeps struct {
 	NotifyTerminal            func(taskID string, terminal bool)
 	TryMedia                  func() func()
 	RunWorker                 func(ctx context.Context, claim func() func()) error
-	WorkflowTaskID            func(userID, kind, id string) string
 	ProtocolRegistry          func() (*protocol.Registry, error)
 	Pool                      OutboundPool
 }
 
 // AdminDeps 承载 Admin 领域的窄能力端口。
 type AdminDeps struct {
-	AppendAdminAudit   func(store *gorm.DB, actorID, action, resourceType, resourceID, summary string, details map[string]any)
-	ToolPromptResolver func(store *gorm.DB, userID string, toolType string, toolID int64) (prompt string, enabled bool, actualType string, err error)
-	AdminCheck         func(actor Actor) error
+	AppendAdminAudit func(store *gorm.DB, actorID, action, resourceType, resourceID, summary string, details map[string]any)
+	AdminCheck       func(actor Actor) error
 }
 
 // OutboundPool 是出站 HTTP 客户端端口；bootstrap 使用 platform/outbound.Pool 适配。
@@ -330,7 +371,7 @@ func (svc Service) requireAdmin(actor Actor) error {
 		return svc.deps.Admin.AdminCheck(actor)
 	}
 	if strings.TrimSpace(actor.Role) != "admin" {
-		return settingssvc.BadRequest("权限不足")
+		return kernel.BadRequest("权限不足")
 	}
 	return nil
 }

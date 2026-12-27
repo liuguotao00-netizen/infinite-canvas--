@@ -84,7 +84,7 @@ func (svc Service) handleMediaRecoveryTerminalFailure(store *gorm.DB, task *gene
 	task.Error = message
 	task.LeaseOwner = owner
 	generationsvc.RecordTaskDiagnostic(task, "persistence", "result_persistence_failed", billingdto.SubmissionOutcomeAccepted, "reconcile_submission", cause)
-	evidence := svc.baseSettlementEvidence(task)
+	evidence := svc.baseSettlementEvidence(store, task)
 	evidence.MediaRecovery = true
 	evidence.ResultPersistenceFailed = true
 	evidence.UpstreamSucceeded = true
@@ -93,6 +93,9 @@ func (svc Service) handleMediaRecoveryTerminalFailure(store *gorm.DB, task *gene
 	evidenceJSON := billingdto.EncodeSettlementEvidence(evidence)
 	task.SettlementEvidenceJSON = evidenceJSON
 	return store.Transaction(func(tx *gorm.DB) error {
+		if lockErr := svc.lockTaskSettlementAccountTx(tx, task.BillingOrderID); lockErr != nil {
+			return lockErr
+		}
 		if err := generationrepository.NewStore(tx).MarkTaskFailedWithEvidence(task.ID, owner, message, task.ExecutionDiagnosticJSON, evidenceJSON); err != nil {
 			return err
 		}

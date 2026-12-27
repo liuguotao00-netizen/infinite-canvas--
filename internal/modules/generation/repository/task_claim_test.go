@@ -1,17 +1,17 @@
 package repository
 
 import (
+	"mfncanvas/internal/testutil/testdb"
 	"testing"
 	"time"
 
 	generationdto "mfncanvas/internal/modules/generation/dto"
-	"mfncanvas/internal/platform/database"
 	taskstate "mfncanvas/internal/shared/taskstate"
 )
 
 // TestClaimNextTaskSkipsWorkflowProviderTasks 验证统一生成 worker 不领取工作流域任务（由 workflows 提交/补偿）。
 func TestClaimNextTaskSkipsWorkflowProviderTasks(t *testing.T) {
-	db := database.OpenTestDB(t)
+	db := testdb.OpenTestDB(t)
 	store := NewStore(db)
 	base := time.Now().UTC().Add(-time.Minute)
 	workflowTask := &generationdto.Task{

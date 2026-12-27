@@ -46,13 +46,16 @@ func (svc Service) normalizeGenerationResult(store *gorm.DB, task *generationdto
 
 func (svc Service) collectGenerationMedia(store *gorm.DB, task *generationdto.Task, result map[string]any, mode string) ([]generationsvc.GenerationMediaItem, error) {
 	if raw, ok := result["media"].([]any); ok && len(raw) > 0 {
-		items := make([]generationsvc.GenerationMediaItem, 0, len(raw))
+		maps := make([]map[string]any, 0, len(raw))
 		for _, entry := range raw {
-			itemMap, _ := entry.(map[string]any)
-			if itemMap == nil {
-				continue
+			if itemMap, _ := entry.(map[string]any); itemMap != nil {
+				maps = append(maps, itemMap)
 			}
-			item, err := svc.mediaItemFromMap(store, task, itemMap, kernel.FirstNonBlankRaw(generationsvc.TaskResultString(itemMap, "mediaType"), mode))
+		}
+		preloaded := svc.preloadReadyResourcesForMediaMaps(store, task, maps)
+		items := make([]generationsvc.GenerationMediaItem, 0, len(maps))
+		for _, itemMap := range maps {
+			item, err := svc.mediaItemFromMap(store, task, itemMap, kernel.FirstNonBlankRaw(generationsvc.TaskResultString(itemMap, "mediaType"), mode), preloaded)
 			if err != nil {
 				return nil, err
 			}
@@ -66,7 +69,6 @@ func (svc Service) collectGenerationMedia(store *gorm.DB, task *generationdto.Ta
 		}
 	}
 	urls, _ := TaskResultMediaURLs(result, mode)
-	items := make([]generationsvc.GenerationMediaItem, 0, len(urls))
 	rootMeta := map[string]any{
 		"storageKey": result["storageKey"],
 		"mimeType":   result["mimeType"],
@@ -75,6 +77,7 @@ func (svc Service) collectGenerationMedia(store *gorm.DB, task *generationdto.Ta
 		"height":     result["height"],
 		"durationMs": result["durationMs"],
 	}
+	maps := make([]map[string]any, 0, len(urls))
 	for index, rawURL := range urls {
 		itemMap := generationsvc.CloneStringAnyMap(rootMeta)
 		itemMap["url"] = rawURL
@@ -82,7 +85,12 @@ func (svc Service) collectGenerationMedia(store *gorm.DB, task *generationdto.Ta
 		if index > 0 {
 			delete(itemMap, "storageKey")
 		}
-		item, err := svc.mediaItemFromMap(store, task, itemMap, mode)
+		maps = append(maps, itemMap)
+	}
+	preloaded := svc.preloadReadyResourcesForMediaMaps(store, task, maps)
+	items := make([]generationsvc.GenerationMediaItem, 0, len(maps))
+	for _, itemMap := range maps {
+		item, err := svc.mediaItemFromMap(store, task, itemMap, mode, preloaded)
 		if err != nil {
 			return nil, err
 		}
@@ -94,7 +102,34 @@ func (svc Service) collectGenerationMedia(store *gorm.DB, task *generationdto.Ta
 	return items, nil
 }
 
-func (svc Service) mediaItemFromMap(store *gorm.DB, task *generationdto.Task, item map[string]any, mediaType string) (generationsvc.GenerationMediaItem, error) {
+// preloadReadyResourcesForMediaMaps 一次性批量预读多产物引用的就绪资源，消除归一化循环 N+1。
+func (svc Service) preloadReadyResourcesForMediaMaps(store *gorm.DB, task *generationdto.Task, items []map[string]any) map[string]generationdto.ReadyResource {
+	if svc.deps.Storage.BatchGetReadyResources == nil || task == nil || strings.TrimSpace(task.UserID) == "" || len(items) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(items))
+	seen := make(map[string]struct{}, len(items))
+	for _, item := range items {
+		dataURL := kernel.FirstNonBlankRaw(generationsvc.TaskResultString(item, "dataUrl"), generationsvc.TaskResultString(item, "url"))
+		storageKey := generationsvc.TaskResultString(item, "storageKey")
+		if id := kernel.FirstNonBlankRaw(storageservice.ParseResourceID(storageKey), storageservice.ParseResourceID(dataURL)); id != "" {
+			if _, dup := seen[id]; !dup {
+				seen[id] = struct{}{}
+				ids = append(ids, id)
+			}
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	loaded, err := svc.deps.Storage.BatchGetReadyResources(store, task.UserID, ids)
+	if err != nil {
+		return nil
+	}
+	return loaded
+}
+
+func (svc Service) mediaItemFromMap(store *gorm.DB, task *generationdto.Task, item map[string]any, mediaType string, preloaded map[string]generationdto.ReadyResource) (generationsvc.GenerationMediaItem, error) {
 	mediaType = strings.TrimSpace(mediaType)
 	dataURL := kernel.FirstNonBlankRaw(generationsvc.TaskResultString(item, "dataUrl"), generationsvc.TaskResultString(item, "url"))
 	storageKey := generationsvc.TaskResultString(item, "storageKey")
@@ -109,33 +144,42 @@ func (svc Service) mediaItemFromMap(store *gorm.DB, task *generationdto.Task, it
 	bytes := generationsvc.MapInt64(item, "bytes")
 	mimeType := generationsvc.TaskResultString(item, "mimeType")
 	if id := kernel.FirstNonBlankRaw(storageservice.ParseResourceID(storageKey), storageservice.ParseResourceID(dataURL)); id != "" {
-		userID := ""
-		if task != nil {
-			userID = task.UserID
+		var (
+			resource generationdto.ReadyResource
+			ok       bool
+		)
+		if preloaded != nil {
+			resource, ok = preloaded[id]
+		} else if svc.deps.Storage.GetReadyResource != nil {
+			userID := ""
+			if task != nil {
+				userID = task.UserID
+			}
+			if loaded, err := svc.deps.Storage.GetReadyResource(store, userID, id); err == nil {
+				resource, ok = loaded, true
+			}
 		}
-		if svc.deps.Storage.GetReadyResource != nil {
-			if resource, err := svc.deps.Storage.GetReadyResource(store, userID, id); err == nil {
-				if storageKey == "" {
-					storageKey = generesourceStorageKey(resource)
-				}
-				if dataURL == "" {
-					dataURL = generesourceFileURL(resource)
-				}
-				if width <= 0 {
-					width = resource.Width
-				}
-				if height <= 0 {
-					height = resource.Height
-				}
-				if durationMs <= 0 {
-					durationMs = resource.DurationMs
-				}
-				if bytes <= 0 {
-					bytes = resource.Size
-				}
-				if mimeType == "" {
-					mimeType = resource.MimeType
-				}
+		if ok {
+			if storageKey == "" {
+				storageKey = generesourceStorageKey(resource)
+			}
+			if dataURL == "" {
+				dataURL = generesourceFileURL(resource)
+			}
+			if width <= 0 {
+				width = resource.Width
+			}
+			if height <= 0 {
+				height = resource.Height
+			}
+			if durationMs <= 0 {
+				durationMs = resource.DurationMs
+			}
+			if bytes <= 0 {
+				bytes = resource.Size
+			}
+			if mimeType == "" {
+				mimeType = resource.MimeType
 			}
 		}
 	}

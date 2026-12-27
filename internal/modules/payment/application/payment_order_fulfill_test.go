@@ -1,6 +1,7 @@
 package application
 
 import (
+	"mfncanvas/internal/testutil/testdb"
 	"testing"
 	"time"
 
@@ -9,16 +10,16 @@ import (
 	"mfncanvas/internal/modules/admin/repository"
 	billingdto "mfncanvas/internal/modules/billing/dto"
 	paymentdto "mfncanvas/internal/modules/payment/dto"
+	paymentmodel "mfncanvas/internal/modules/payment/model"
 	payment "mfncanvas/internal/modules/payment/service/gateway"
 	usersdto "mfncanvas/internal/modules/users/dto"
 	usersrepository "mfncanvas/internal/modules/users/repository"
 	"mfncanvas/internal/platform/config"
-	"mfncanvas/internal/platform/database"
 )
 
 func openPaymentTestStore(t *testing.T) *gorm.DB {
 	t.Helper()
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	if err := usersrepository.EnsureDefaultUserGroup(store); err != nil {
 		t.Fatal(err)
 	}
@@ -28,10 +29,19 @@ func openPaymentTestStore(t *testing.T) *gorm.DB {
 	return store
 }
 
+func seedTopupProduct(t *testing.T, db *gorm.DB, product billingdto.TopupProduct) {
+	t.Helper()
+	if err := db.Table("topup_products").Omit("SaleStatus", "CanPurchase").Create(&product).Error; err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestFulfillPaymentOrderIdempotentByReferenceKey(t *testing.T) {
 	store := openPaymentTestStore(t)
 
-	config.Cfg = config.Config{StorageDriver: "sqlite", DatabaseDSN: ":memory:"}
+	previousCfg := config.Cfg
+	t.Cleanup(func() { config.Cfg = previousCfg })
+	config.Cfg = config.Config{StorageDriver: "postgres", DatabaseDSN: "postgres://postgres@localhost/test"}
 	db := store
 	now := time.Now().UTC().Format(time.RFC3339)
 	user := usersdto.User{ID: "u-pay", Username: "pay-user", Role: usersdto.UserRoleUser, Status: usersdto.UserStatusActive, CreatedAt: now}
@@ -39,7 +49,7 @@ func TestFulfillPaymentOrderIdempotentByReferenceKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	merchant := "merchant-fulfill-once"
-	order := paymentdto.PaymentOrder{
+	order := paymentmodel.PaymentOrder{
 		ID: "po-fulfill", UserID: user.ID, MerchantOrderNo: merchant, ProviderID: "alipay-page-pay",
 		Status: paymentdto.PaymentOrderStatusPending, ProductKind: paymentdto.ProductKindCredits,
 		ProductID: "prod-1", ProductName: "测试算力包", ProductSnapshotAt: now,
@@ -56,7 +66,7 @@ func TestFulfillPaymentOrderIdempotentByReferenceKey(t *testing.T) {
 	if err := payment.FulfillPaymentOrder(store, merchant, "trade-001", "notify:2", paidAt); err != nil {
 		t.Fatal(err)
 	}
-	var credited paymentdto.PaymentOrder
+	var credited paymentmodel.PaymentOrder
 	if err := db.Where("id = ?", order.ID).First(&credited).Error; err != nil {
 		t.Fatal(err)
 	}

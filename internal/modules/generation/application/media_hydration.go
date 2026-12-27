@@ -169,7 +169,7 @@ func (svc Service) hydrateGenerationMediaWithOps(ctx context.Context, store *gor
 	groups := [][]channelsvc.Media{input.ReferenceImages, input.ReferenceVideos, input.ReferenceAudios}
 	for groupIndex, group := range groups {
 		mediaPolicy := policy
-		inlineVision := input.Mode == "text" && ((input.AgentRequests != nil && input.AgentRequests.Canonical != nil) || generationsvc.MetadataString(input.Metadata, "edit") == "layer-planning")
+		inlineVision := input.Mode == "text" && len(input.Messages) > 0
 		if groupIndex == 0 && inlineVision {
 			mediaPolicy = generationsvc.ProviderMediaHydrationPolicy{ImageOnly: true}
 			if input.Config.CapabilityConfig != nil && input.Config.CapabilityConfig.Text != nil {
@@ -194,6 +194,20 @@ func (svc Service) hydrateGenerationMediaWithOps(ctx context.Context, store *gor
 			}
 		}
 	}
+	// 视频处理任务水合完成后强校验源视频必须具备服务端权威时长且来自站内资源，防止绕过准入发送未探测源视频。
+	if isVideoProcessingInput(input) {
+		for _, media := range input.ReferenceVideos {
+			if _, stored := generationsvc.GenerationMediaResourceID(media.StorageKey); !stored {
+				return errors.New("视频处理源视频必须使用已上传的站内素材")
+			}
+			if media.DurationMs <= 0 {
+				return errors.New("无法读取源视频权威时长，请重新上传后再试")
+			}
+		}
+	}
+	if err := svc.hydrateTextMessageMedia(ctx, store, userID, input, policy, ops); err != nil {
+		return err
+	}
 	if input.Mask != nil {
 		maskPolicy := policy
 		maskPolicy.RequireURL = false
@@ -201,6 +215,217 @@ func (svc Service) hydrateGenerationMediaWithOps(ctx context.Context, store *gor
 		maskPolicy.ForceBase64 = true
 		maskPolicy.ExplicitTransport = "base64"
 		return svc.hydrateProviderMedia(ctx, store, ops, userID, input.Mask, maskPolicy)
+	}
+	return nil
+}
+
+func textMessageMediaKind(partType string) (string, bool) {
+	switch strings.TrimSpace(partType) {
+	case "image_url", "input_image":
+		return "image", true
+	case "video_url", "input_video":
+		return "video", true
+	case "audio_url":
+		return "audio", true
+	default:
+		return "", false
+	}
+}
+
+func messagePartString(value any) string {
+	text, ok := value.(string)
+	if !ok {
+		return ""
+	}
+	return strings.TrimSpace(text)
+}
+
+func resourceIDFromResourceFileURL(value string) string {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
+		return ""
+	}
+	if index := strings.IndexAny(trimmed, "?#"); index >= 0 {
+		trimmed = trimmed[:index]
+	}
+	const prefix = "/api/resources/"
+	const suffix = "/file"
+	if !strings.HasPrefix(trimmed, prefix) || !strings.HasSuffix(trimmed, suffix) {
+		return ""
+	}
+	id := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(trimmed, prefix), suffix))
+	if id == "" || strings.Contains(id, "/") {
+		return ""
+	}
+	return id
+}
+
+// messageMediaFromPart 从结构化消息分片中提取参考媒体；resource:<id> 引用交给后续按协议补全，
+// 内嵌 data URL 保留原样，外链地址不读取。
+func messageMediaFromPart(kind string, raw any) (*channelsvc.Media, map[string]any) {
+	object, isObject := raw.(map[string]any)
+	url := ""
+	storageKey := ""
+	mimeType := ""
+	name := ""
+	if isObject {
+		url = messagePartString(object["url"])
+		storageKey = messagePartString(object["storageKey"])
+		if storageKey == "" {
+			if resourceID := strings.TrimPrefix(messagePartString(object["resourceId"]), "resource:"); resourceID != "" {
+				storageKey = "resource:" + resourceID
+			}
+		}
+		mimeType = messagePartString(object["mimeType"])
+		name = messagePartString(object["name"])
+	} else {
+		url = messagePartString(raw)
+	}
+	if storageKey == "" {
+		if strings.HasPrefix(url, "resource:") {
+			storageKey, url = url, ""
+		} else if resourceID := resourceIDFromResourceFileURL(url); resourceID != "" {
+			storageKey, url = "resource:"+resourceID, ""
+		}
+	}
+	if storageKey == "" && url == "" {
+		return nil, object
+	}
+	media := &channelsvc.Media{StorageKey: storageKey, MimeType: mimeType, Type: mimeType, Name: name}
+	if strings.HasPrefix(strings.ToLower(url), "data:") {
+		media.DataURL = url
+	} else {
+		media.URL = url
+	}
+	return media, object
+}
+
+func (svc Service) messageMediaPolicy(input *channelsvc.Input, policy generationsvc.ProviderMediaHydrationPolicy, kind string) (generationsvc.ProviderMediaHydrationPolicy, error) {
+	transportMode := ""
+	switch kind {
+	case "image":
+		transportMode = input.Config.ResolvedMediaTransport.Image
+	case "video":
+		transportMode = input.Config.ResolvedMediaTransport.Video
+	case "audio":
+		transportMode = input.Config.ResolvedMediaTransport.Audio
+	}
+	var limits *channelsvc.TextReferenceConfig
+	if input.Config.CapabilityConfig != nil && input.Config.CapabilityConfig.Text != nil {
+		limits = &input.Config.CapabilityConfig.Text.References
+	}
+	if transportMode != "" {
+		resolved, err := generationsvc.ReferenceMediaPolicy(policy, transportMode, false)
+		if err != nil {
+			return resolved, err
+		}
+		if limits != nil {
+			if kind == "image" && limits.MaxImageBytes > 0 {
+				resolved.MaxBytes = limits.MaxImageBytes
+			}
+			if kind == "video" && limits.MaxVideoBytes > 0 {
+				resolved.MaxBytes = limits.MaxVideoBytes
+			}
+		}
+		return resolved, nil
+	}
+	if kind == "image" {
+		if policy.RequireURL {
+			if limits != nil && limits.MaxImageBytes > 0 {
+				policy.MaxBytes = limits.MaxImageBytes
+			}
+			return policy, nil
+		}
+		// 看图为默认协议语义：读取图片字节内联，避免要求上游回源站资源地址。
+		inline := generationsvc.ProviderMediaHydrationPolicy{ImageOnly: true}
+		if limits != nil {
+			inline.MaxBytes = limits.MaxImageBytes
+		}
+		return inline, nil
+	}
+	if limits != nil && kind == "video" && limits.MaxVideoBytes > 0 {
+		policy.MaxBytes = limits.MaxVideoBytes
+	}
+	return policy, nil
+}
+
+// hydrateTextMessageMedia 让 canvas_text 消息中的参考媒体走与图片/视频任务相同的协议策略：
+// 前端只上传并传 resource:<id>，服务端按实际协议与渠道传输配置决定输出 URL 还是内联数据。
+func (svc Service) hydrateTextMessageMedia(ctx context.Context, store *gorm.DB, userID string, input *channelsvc.Input, policy generationsvc.ProviderMediaHydrationPolicy, ops generationsvc.GenerationMediaOps) error {
+	if input == nil || input.Mode != "text" || len(input.Messages) == 0 {
+		return nil
+	}
+	var limits *channelsvc.TextReferenceConfig
+	if input.Config.CapabilityConfig != nil && input.Config.CapabilityConfig.Text != nil {
+		limits = &input.Config.CapabilityConfig.Text.References
+	}
+	counts := map[string]int{}
+	for messageIndex := range input.Messages {
+		parts, ok := input.Messages[messageIndex].Content.([]any)
+		if !ok {
+			continue
+		}
+		for partIndex := range parts {
+			part, ok := parts[partIndex].(map[string]any)
+			if !ok {
+				continue
+			}
+			kind, ok := textMessageMediaKind(messagePartString(part["type"]))
+			if !ok {
+				continue
+			}
+			raw, exists := part[kind+"_url"]
+			if !exists {
+				continue
+			}
+			media, object := messageMediaFromPart(kind, raw)
+			if media == nil {
+				continue
+			}
+			counts[kind]++
+			if limits != nil {
+				switch kind {
+				case "image":
+					if limits.MaxImages <= 0 {
+						return errors.New("当前文字模型不支持图片输入")
+					}
+					if counts[kind] > limits.MaxImages {
+						return fmt.Errorf("当前文字模型最多发送 %d 张图片", limits.MaxImages)
+					}
+				case "video":
+					if limits.MaxVideos <= 0 {
+						return errors.New("当前文字模型未开启视频识别")
+					}
+					if counts[kind] > limits.MaxVideos {
+						return fmt.Errorf("当前文字模型最多识别 %d 个参考视频", limits.MaxVideos)
+					}
+				}
+			}
+			mediaPolicy, err := svc.messageMediaPolicy(input, policy, kind)
+			if err != nil {
+				return err
+			}
+			if err := svc.hydrateProviderMedia(ctx, store, ops, userID, media, mediaPolicy); err != nil {
+				return err
+			}
+			value := strings.TrimSpace(media.DataURL)
+			if value == "" {
+				value = strings.TrimSpace(media.URL)
+			}
+			if value == "" {
+				return errors.New("参考媒体资源不可用")
+			}
+			if object != nil {
+				object["url"] = value
+				delete(object, "storageKey")
+				delete(object, "resourceId")
+				part[kind+"_url"] = object
+			} else {
+				part[kind+"_url"] = map[string]any{"url": value}
+			}
+			parts[partIndex] = part
+		}
+		input.Messages[messageIndex].Content = parts
 	}
 	return nil
 }
@@ -242,6 +467,8 @@ func (svc Service) hydrateProviderMedia(ctx context.Context, store *gorm.DB, ops
 	if !object.Ready {
 		return errors.New("任务参考资源尚未上传完成")
 	}
+	// 优先以服务端权威元数据覆写客户端尺寸与时长（包括已带 data: URL 的提前返回分支），防止客户端伪造 DurationMs。
+	applyAuthoritativeMediaMeta(media, object)
 	if policy.ImageOnly && !strings.HasPrefix(strings.ToLower(object.MimeType), "image/") {
 		return errors.New("看图资源不是图片")
 	}
@@ -263,10 +490,7 @@ func (svc Service) hydrateProviderMedia(ctx context.Context, store *gorm.DB, ops
 		media.URL = signedURL
 		media.DataURL = ""
 		media.MimeType = kernel.FirstNonBlankRaw(media.MimeType, object.MimeType)
-		media.Bytes = object.Size
-		media.Width = object.Width
-		media.Height = object.Height
-		media.DurationMs = object.DurationMs
+		applyAuthoritativeMediaMeta(media, object)
 		return nil
 	}
 	if !policy.ImageOnly && !policy.ForceBase64 && strings.HasPrefix(strings.TrimSpace(media.DataURL), "data:") {
@@ -303,11 +527,37 @@ func (svc Service) hydrateProviderMedia(ctx context.Context, store *gorm.DB, ops
 		media.URL = ""
 	}
 	media.MimeType = mimeType
+	applyAuthoritativeMediaMeta(media, object)
 	media.Bytes = int64(len(data))
-	media.Width = object.Width
-	media.Height = object.Height
-	media.DurationMs = object.DurationMs
 	return nil
+}
+
+func applyAuthoritativeMediaMeta(media *channelsvc.Media, object generationsvc.GenerationMediaObject) {
+	if media == nil {
+		return
+	}
+	media.Bytes = object.Size
+	if object.Width > 0 && object.Height > 0 {
+		media.Width = object.Width
+		media.Height = object.Height
+	}
+	// 始终保留服务端权威时长，服务端未知（0）时清零客户端伪造值。
+	media.DurationMs = object.DurationMs
+}
+
+func isVideoProcessingInput(input *channelsvc.Input) bool {
+	if input == nil || input.Mode != "video" {
+		return false
+	}
+	if input.Config.CapabilityConfig != nil && input.Config.CapabilityConfig.Video != nil && input.Config.CapabilityConfig.Video.Processing != nil {
+		return true
+	}
+	if input.Metadata != nil {
+		if flag, ok := input.Metadata["videoProcessing"].(bool); ok && flag {
+			return true
+		}
+	}
+	return false
 }
 
 func prepareArkPrivateAssetReferences(ctx context.Context, userID string, input *channelsvc.Input) error {

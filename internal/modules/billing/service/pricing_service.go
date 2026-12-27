@@ -5,8 +5,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"math"
-	"strconv"
 	"strings"
 	"time"
 
@@ -14,6 +12,7 @@ import (
 
 	billingdto "mfncanvas/internal/modules/billing/dto"
 	billingrepository "mfncanvas/internal/modules/billing/repository"
+	kernel "mfncanvas/internal/platform/kernel"
 	"mfncanvas/internal/shared/billingrules"
 	pricevalue "mfncanvas/internal/shared/pricing"
 )
@@ -21,6 +20,11 @@ import (
 // 会话/任务报价依赖的窄端口，具体实现由 main 启动装配绑定到 channels/users/logs 的公开能力。
 type ChannelPricingCatalog interface {
 	LoadChannelPricing(tx *gorm.DB, channelID, modelKey string) (*billingdto.ChannelPricing, error)
+}
+
+// LogicalModelPricingCatalog 读取启用中逻辑模型的统一价规则快照（由 bootstrap 绑定 channels 公开读取函数）。
+type LogicalModelPricingCatalog interface {
+	LoadLogicalModelPricing(tx *gorm.DB, logicalModelID string) (*pricevalue.LogicalModelPricing, error)
 }
 
 type UserPricingDirectory interface {
@@ -41,10 +45,11 @@ func (f TokenUsageParserFunc) ParseTokenUsage(body []byte, capability string) bi
 
 // PricingDeps 是 Pricing 的显式依赖集合。
 type PricingDeps struct {
-	Catalog ChannelPricingCatalog
-	Users   UserPricingDirectory
-	Tokens  TokenUsageParser
-	Now     func() time.Time
+	Catalog        ChannelPricingCatalog
+	LogicalCatalog LogicalModelPricingCatalog
+	Users          UserPricingDirectory
+	Tokens         TokenUsageParser
+	Now            func() time.Time
 }
 
 // Pricing 负责模型报价、预授权订单与 Token 用量固化；所有持久化复用 billing repository。
@@ -72,22 +77,35 @@ func (svc Pricing) now() time.Time {
 	return time.Now()
 }
 
+func (svc Pricing) quoteTime(at time.Time) time.Time {
+	if !at.IsZero() {
+		return at
+	}
+	return svc.now()
+}
+
 // ReserveBillingRequest 对齐旧 ReserveBillingForModel 参数；priceTierID 为 admission 钉住的价档。
 type ReserveBillingRequest struct {
-	UserID                string
-	IdempotencyKey        string
-	ModelKey              string
-	Capability            string
-	ChannelID             string
-	Quantity              int64
-	Context               map[string]string
-	ImageInputs           int64
-	ImageOutputs          int64
-	ReferenceVideoCount   int64
-	ReferenceVideoSeconds int64
-	TaskID                string
-	Scene                 string
-	PriceTierID           string
+	UserID                 string
+	BillingAccountID       string
+	IdempotencyKey         string
+	ModelKey               string
+	Capability             string
+	ChannelID              string
+	LogicalModelID         string
+	PricePolicy            string
+	Quantity               int64
+	Context                map[string]string
+	BusinessQuantity       int64
+	ImageInputs            int64
+	ImageOutputs           int64
+	ReferenceVideoCount    int64
+	ReferenceVideoSeconds  int64
+	TaskID                 string
+	AgentTurnID            string
+	MaxCreditsMicrocredits int64
+	Scene                  string
+	PriceTierID            string
 }
 
 // QuoteModelPrice 按通道价档 + 用户组倍率/汇率报价；字段口径与旧实现保持一致。
@@ -96,6 +114,17 @@ func (svc Pricing) QuoteModelPrice(req QuoteRequest) (*QuotedPrice, error) {
 }
 
 func (svc Pricing) quote(db *gorm.DB, req QuoteRequest) (*QuotedPrice, error) {
+	policy, err := NormalizePricePolicy(req.PricePolicy)
+	if err != nil {
+		return nil, err
+	}
+	if policy == "unified" {
+		return svc.quoteUnified(db, req)
+	}
+	return svc.quoteChannel(db, req)
+}
+
+func (svc Pricing) quoteChannel(db *gorm.DB, req QuoteRequest) (*QuotedPrice, error) {
 	if db == nil {
 		db = svc.store
 	}
@@ -146,11 +175,25 @@ func (svc Pricing) quote(db *gorm.DB, req QuoteRequest) (*QuotedPrice, error) {
 	if billingMode == "" {
 		billingMode = strings.TrimSpace(source.BillingMode)
 	}
+	capability := strings.TrimSpace(source.Capability)
+	resolved, err := resolveQuotedCharge(req, capability, billingMode, source.ReferenceVideoBilling, billingMode, source.ReferenceVideoBilling, modelKey)
+	if err != nil {
+		return nil, err
+	}
+	refBilled := resolved.Charge.ReferenceVideoBilled
 	pricedTier := tier
-	if referenceVideoBilled(source.ReferenceVideoBilling, billingMode, req.ReferenceVideoCount) {
+	if refBilled {
+		// 运行期兜底拦截：开启了参考视频计费但对应带参考视频单价为 0 时拒绝报价，避免免费放行。
+		if billingMode == billingdto.BillingModePerSecond && tier.UnitPriceMicrocredits > 0 && tier.ReferenceVideoUnitPriceMicrocredits <= 0 {
+			return nil, ErrModelPriceNotConfigured
+		}
+		if billingMode == billingdto.BillingModeToken && tier.OutputTokenPriceMicrocredits > 0 && tier.ReferenceVideoOutputTokenPriceMicrocredits <= 0 {
+			return nil, ErrModelPriceNotConfigured
+		}
 		pricedTier = applyReferenceVideoModelTierPrices(tier, billingMode)
 	}
-	pricing, err := svc.loadGroupPricing(db, req.UserID, source.PriceCurrency, modelKey)
+	at := svc.quoteTime(req.At)
+	pricing, err := svc.loadGroupPricingAt(db, req.UserID, source.PriceCurrency, modelKey, at)
 	if err != nil {
 		return nil, err
 	}
@@ -168,26 +211,39 @@ func (svc Pricing) quote(db *gorm.DB, req QuoteRequest) (*QuotedPrice, error) {
 	}
 	multiplier := CombineMultiplierBPS(policyBPS, pricing.MultiplierBPS, 10_000)
 
-	qty := req.Quantity
-	if qty <= 0 {
-		qty = 1
+	charge := resolved.Charge
+	if billingMode == billingdto.BillingModeImageUsage {
+		capQuoteImageOutputs(&charge, source.ImageMaxOutputs)
 	}
-	if billingMode == billingdto.BillingModePerSecond && referenceVideoBilled(source.ReferenceVideoBilling, billingMode, req.ReferenceVideoCount) && req.ReferenceVideoSeconds > 0 {
-		if req.ReferenceVideoSeconds > math.MaxInt64-qty {
-			return nil, errors.New("计费参数无效")
+	costPricing := pricedTier.CostPricing
+	if !resolved.CostReferenceVideoBilled {
+		// 本次订单成本侧未启用参考视频计费时清零快照上的参考单价，防止结算/核对误计参考视频成本。
+		costPricing.ReferenceVideoUnitPriceMicrocredits = 0
+		costPricing.ReferenceVideoOutputTokenPriceMicrocredits = 0
+	}
+	// 普通渠道（channel）模式成本价为可选项：未开启成本价时成本记 0 不阻塞业务；
+	// 若管理员显式开启了 costConfigured 但缺少必需单价，仍报错防止残缺成本污染账本。
+	var costResult billingrules.CostResult
+	if costPricing.Configured {
+		costResolved := resolved
+		costResolved.Charge = charge
+		var costErr error
+		costResult, costErr = buildQuotedCost(capability, billingMode, costPricing, costResolved)
+		if costErr != nil {
+			return nil, costErr
 		}
-		qty += req.ReferenceVideoSeconds
 	}
-	capability := strings.TrimSpace(source.Capability)
+	qty := charge.Quantity
 	channelID := strings.TrimSpace(source.ChannelID)
 	if channelID == "" {
 		channelID = preferredChannelID
 	}
-	var amount int64
+	var amount, reserved int64
 	var imagePricing *pricevalue.ImagePricing
-	var videoFormulaTokens int64
+	videoFormulaTokens, videoReservedTokens := charge.VideoFormulaTokens, charge.VideoReservedTokens
 	var imageInputs, imageMaxOutputs int64
-	at := svc.now()
+	var baseInputPrice, baseOutputPrice, baseCachedPrice, baseCacheWritePrice int64
+	var tokenRulesJSON string
 	switch billingMode {
 	case billingdto.BillingModeImageUsage:
 		ip := tier.ImagePricing
@@ -200,11 +256,8 @@ func (svc Pricing) quote(db *gorm.DB, req QuoteRequest) (*QuotedPrice, error) {
 		}
 		mapped := FromBillingImagePricing(mappedPure)
 		imagePricing = mapped
-		inputs := req.ImageInputs
-		if inputs < 0 {
-			inputs = 0
-		}
-		outputs := req.ImageOutputs
+		inputs := max(int64(0), charge.ImageInputs)
+		outputs := charge.ImageOutputs
 		if outputs <= 0 {
 			outputs = qty
 		}
@@ -215,6 +268,7 @@ func (svc Pricing) quote(db *gorm.DB, req QuoteRequest) (*QuotedPrice, error) {
 		if err != nil {
 			return nil, err
 		}
+		reserved = amount
 		imageInputs, imageMaxOutputs = inputs, outputs
 		qty = outputs
 	case billingdto.BillingModeToken:
@@ -222,7 +276,12 @@ func (svc Pricing) quote(db *gorm.DB, req QuoteRequest) (*QuotedPrice, error) {
 		if convErr != nil {
 			return nil, convErr
 		}
-		if basePrices.Output <= 0 && basePrices.Input <= 0 {
+		if strings.EqualFold(capability, "video") {
+			// 视频 Token 计费仅按输出 Token 计价：必须配置正数输出单价且具备有效公式 Token。
+			if basePrices.Output <= 0 || videoFormulaTokens <= 0 || videoReservedTokens <= 0 {
+				return nil, ErrModelPriceNotConfigured
+			}
+		} else if basePrices.Output <= 0 && basePrices.Input <= 0 {
 			return nil, ErrModelPriceNotConfigured
 		}
 		tokenRules, ruleErr := TokenPriceRuleSnapshot(pricing, capability, pricedTier, at)
@@ -230,70 +289,74 @@ func (svc Pricing) quote(db *gorm.DB, req QuoteRequest) (*QuotedPrice, error) {
 			return nil, ruleErr
 		}
 		holdPrices := basePrices
-		estimateInput := int64(0)
-		if req.Context != nil {
-			if v := strings.TrimSpace(req.Context["estimatedInputTokens"]); v != "" {
-				if n, parseErr := strconv.ParseInt(v, 10, 64); parseErr == nil && n >= 0 {
-					estimateInput = n
-				}
-			}
-		}
+		estimateInput := resolved.EstimatedInputTokens
 		if rule, ok := billingdto.MatchBillingTokenPriceRule(tokenRules, estimateInput); ok {
 			holdPrices = TierCreditPrices{Input: rule.Input, Output: rule.Output, Cached: rule.Cached, CacheWrite: rule.CacheWrite}
 		}
-		outputEst := qty
-		if outputEst <= 0 {
-			outputEst = 1
+		if strings.EqualFold(capability, "video") {
+			if holdPrices.Output <= 0 {
+				return nil, ErrModelPriceNotConfigured
+			}
+			amount, err = TokenEstimateAmount(capability, holdPrices, 0, videoFormulaTokens, multiplier)
+		} else {
+			outputEst := charge.Quantity
+			if outputEst <= 0 {
+				outputEst = 1
+			}
+			amount, err = TokenEstimateAmount(capability, holdPrices, estimateInput, outputEst, multiplier)
 		}
-		if capability == "video" {
-			videoFormulaTokens = outputEst
-		}
-		amount, err = TokenEstimateAmount(capability, holdPrices, estimateInput, outputEst, multiplier)
 		if err != nil {
 			return nil, err
 		}
-		chargeLimit := amount
-		reserved := amount
-		if capability == "video" {
-			hold, holdErr := ApplyVideoTokenHoldBuffer(amount)
+		reserved = amount
+		if strings.EqualFold(capability, "video") {
+			hold, holdErr := TokenEstimateAmount(capability, holdPrices, 0, videoReservedTokens, multiplier)
 			if holdErr != nil {
 				return nil, holdErr
 			}
 			reserved = hold
 		}
-		tokenRulesJSON, encErr := billingdto.EncodeBillingTokenPriceRules(tokenRules)
-		if encErr != nil {
-			return nil, encErr
+		tokenRulesJSON, err = billingdto.EncodeBillingTokenPriceRules(tokenRules)
+		if err != nil {
+			return nil, err
 		}
-		return &QuotedPrice{
-			ModelKey: modelKey, BillingMode: billingMode, PriceCurrency: source.PriceCurrency,
-			UnitPriceMicrocredits: unit, MultiplierBPS: multiplier, Quantity: outputEst,
-			AmountMicrocredits: chargeLimit, ReservedHoldMicrocredits: reserved,
-			ChargeLimitMicrocredits: chargeLimit, Credits: billingdto.MicroToCredits(chargeLimit),
-			Capability: capability, TierID: tier.ID, ChannelID: channelID, PriceVersion: source.PriceVersion, GroupCode: pricing.GroupCode,
-			ImagePricing: imagePricing, CostPricing: pricedTier.CostPricing, CostBillingMode: billingMode,
-			InputTokenPriceMicrocredits: basePrices.Input, OutputTokenPriceMicrocredits: basePrices.Output,
-			CachedTokenPriceMicrocredits: basePrices.Cached, CacheWriteTokenPriceMicrocredits: basePrices.CacheWrite,
-			TokenPriceRulesJSON: tokenRulesJSON, VideoFormulaTokens: videoFormulaTokens,
-			PriceSelectorJSON: ModelPriceTierSelectorKey(*tier), CurrencyRateMicrocredits: pricing.RateMicrocredits,
-		}, nil
+		baseInputPrice, baseOutputPrice, baseCachedPrice, baseCacheWritePrice = basePrices.Input, basePrices.Output, basePrices.Cached, basePrices.CacheWrite
 	default:
+		if billingMode == billingdto.BillingModeFixedRequest || billingMode == billingdto.BillingModePerSecond {
+			if unit <= 0 {
+				return nil, ErrModelPriceNotConfigured
+			}
+		}
 		amount, err = billingrules.CreditAmount(unit, qty, multiplier)
+		if err != nil {
+			return nil, err
+		}
+		reserved = amount
 	}
 	if err != nil {
 		return nil, err
 	}
-	reserved := amount
+	if amount <= 0 || reserved <= 0 {
+		return nil, ErrModelPriceNotConfigured
+	}
 	chargeLimit := amount
 	return &QuotedPrice{
 		ModelKey: modelKey, BillingMode: billingMode, PriceCurrency: source.PriceCurrency,
-		UnitPriceMicrocredits: unit, MultiplierBPS: multiplier, Quantity: qty,
+		UnitPriceMicrocredits: unit, MultiplierBPS: multiplier, Quantity: qty, BusinessQuantity: charge.BusinessQuantity,
 		AmountMicrocredits: chargeLimit, ReservedHoldMicrocredits: reserved, ChargeLimitMicrocredits: chargeLimit,
-		Credits: billingdto.MicroToCredits(chargeLimit), Capability: capability,
+		AuthorizedHoldLimitMicrocredits: max(reserved, chargeLimit),
+		Credits:                         billingdto.MicroToCredits(chargeLimit), Capability: capability,
 		TierID: tier.ID, ChannelID: channelID, PriceVersion: source.PriceVersion, GroupCode: pricing.GroupCode,
-		ImagePricing: imagePricing, CostPricing: pricedTier.CostPricing, CostBillingMode: billingMode,
-		ImageInputImages: imageInputs, ImageMaxOutputImages: imageMaxOutputs, VideoFormulaTokens: videoFormulaTokens,
+		ImagePricing: imagePricing, CostPricing: costPricing, CostBillingMode: billingMode,
+		CostQuantity: costResult.Quantity, CostAmountMicrocredits: costResult.AmountMicrocredits,
+		InputTokenPriceMicrocredits: baseInputPrice, OutputTokenPriceMicrocredits: baseOutputPrice,
+		CachedTokenPriceMicrocredits: baseCachedPrice, CacheWriteTokenPriceMicrocredits: baseCacheWritePrice,
+		TokenPriceRulesJSON: tokenRulesJSON,
+		ImageInputImages:    imageInputs, ImageMaxOutputImages: imageMaxOutputs,
+		VideoFormulaTokens: videoFormulaTokens, VideoReservedTokens: videoReservedTokens,
+		ReferenceVideoBilled: refBilled, ReferenceVideoSeconds: req.ReferenceVideoSeconds,
 		PriceSelectorJSON: ModelPriceTierSelectorKey(*tier), CurrencyRateMicrocredits: pricing.RateMicrocredits,
+		PricePolicy: "channel",
 	}, nil
 }
 
@@ -314,6 +377,7 @@ func (svc Pricing) reserveBillingForModel(db *gorm.DB, req ReserveBillingRequest
 	idempotencyKey := strings.TrimSpace(req.IdempotencyKey)
 	quote, err := svc.quote(db, QuoteRequest{
 		UserID: req.UserID, ModelKey: req.ModelKey, ChannelID: req.ChannelID, PriceTierID: strings.TrimSpace(req.PriceTierID), Quantity: req.Quantity,
+		BusinessQuantity: req.BusinessQuantity, LogicalModelID: strings.TrimSpace(req.LogicalModelID), PricePolicy: req.PricePolicy,
 		Context: req.Context, ImageInputs: req.ImageInputs, ImageOutputs: req.ImageOutputs,
 		ReferenceVideoCount: req.ReferenceVideoCount, ReferenceVideoSeconds: req.ReferenceVideoSeconds,
 	})
@@ -329,13 +393,14 @@ func (svc Pricing) reserveBillingForModel(db *gorm.DB, req ReserveBillingRequest
 		raw, _ := json.Marshal(quote.ImagePricing)
 		imagePricingJSON = string(raw)
 	}
-	billingAccountID := billingdto.PersonalAccountID(req.UserID)
+	// 扣款账户必须来自显式字段 BillingAccountID，严禁从客户端可影响的 req.Context 读取 teamMembershipId。
+	billingAccountID := strings.TrimSpace(req.BillingAccountID)
+	if billingAccountID == "" {
+		billingAccountID = billingdto.PersonalAccountID(req.UserID)
+	}
 	membershipID := ""
-	if req.Context != nil {
-		membershipID = strings.TrimSpace(req.Context["teamMembershipId"])
-		if membershipID != "" {
-			billingAccountID = "team_member:" + membershipID
-		}
+	if id, ok := strings.CutPrefix(billingAccountID, "team_member:"); ok {
+		membershipID = strings.TrimSpace(id)
 	}
 	reserved := quote.ReservedHoldMicrocredits
 	if reserved <= 0 {
@@ -345,23 +410,61 @@ func (svc Pricing) reserveBillingForModel(db *gorm.DB, req ReserveBillingRequest
 	if chargeLimit <= 0 {
 		chargeLimit = quote.AmountMicrocredits
 	}
+	holdLimit := quote.AuthorizedHoldLimitMicrocredits
+	if holdLimit <= 0 {
+		holdLimit = max(reserved, chargeLimit)
+	}
+	if holdLimit > 0 && reserved > holdLimit {
+		return nil, kernel.NewBusinessError(kernel.ReasonConflict, "授权冻结上限不足以覆盖实际预占")
+	}
+	agentTurnID := strings.TrimSpace(req.AgentTurnID)
+	var agentTurnUsed int64
+	if req.MaxCreditsMicrocredits > 0 {
+		if agentTurnID != "" {
+			used, usageErr := billingrepository.NewStore(db).SumAgentTurnHeldMicrocredits(req.UserID, agentTurnID)
+			if usageErr != nil {
+				return nil, usageErr
+			}
+			agentTurnUsed = used
+		}
+		remaining := req.MaxCreditsMicrocredits - agentTurnUsed
+		if remaining <= 0 || reserved > remaining || chargeLimit > remaining {
+			return nil, kernel.NewBusinessError(kernel.ReasonAgentBudgetExceeded, "本轮 Agent 积分预算不足")
+		}
+	}
+	// 全量 Token 按量计费（文本与视频）统一采用「估算预占 + 终态多退少补」：
+	//   - 若传入了显式正数预算上限 MaxCreditsMicrocredits（无论 AgentTurnID 是否为空），消费上限严格不突破剩余预算；
+	//   - 否则不把估算预占金额设为实扣硬上限，终态按上游实际 Token 用量多退少补结算。
+	// 非 Token 计费（fixed_request / per_second / image_usage）以报价金额作为消费上限（且已在上方确保 <= remaining）。
+	chargeLimitSet := true
+	orderChargeLimit := chargeLimit
+	if quote.BillingMode == billingdto.BillingModeToken {
+		if req.MaxCreditsMicrocredits > 0 {
+			orderChargeLimit = req.MaxCreditsMicrocredits - agentTurnUsed
+		} else {
+			chargeLimitSet = false
+			orderChargeLimit = 0
+		}
+	}
 	order := &billingdto.BillingOrder{
 		UserID: req.UserID, IdempotencyKey: idempotencyKey, RequestHash: BillingRequestHash(req), ModelKey: quote.ModelKey,
 		ChannelID: quote.ChannelID, TierID: quote.TierID, PriceVersion: quote.PriceVersion, GroupCode: quote.GroupCode,
-		Capability: quote.Capability, Pool: string(pool), BillingMode: quote.BillingMode, PriceCurrency: quote.PriceCurrency,
+		Capability: quote.Capability, Pool: string(pool), PricePolicy: quote.PricePolicy, BillingMode: quote.BillingMode, PriceCurrency: quote.PriceCurrency,
 		UnitPriceMicrocredits: quote.UnitPriceMicrocredits, MultiplierBasisPoints: quote.MultiplierBPS, Quantity: quote.Quantity,
+		BusinessQuantity: quote.BusinessQuantity, ReferenceVideoSeconds: quote.ReferenceVideoSeconds,
 		ReservedAmountMicrocredits: reserved, AmountMicrocredits: chargeLimit,
 		Status: billingdto.BillingStatusReserved, BillingAccountID: billingAccountID, MembershipID: membershipID,
-		TaskID: strings.TrimSpace(req.TaskID), Scene: strings.TrimSpace(req.Scene),
+		TaskID: strings.TrimSpace(req.TaskID), AgentTurnID: agentTurnID, Scene: strings.TrimSpace(req.Scene),
 		PriceSelectorJSON: quote.PriceSelectorJSON, CurrencyRateMicrocredits: quote.CurrencyRateMicrocredits,
-		ChargeLimitSet: true, ChargeLimitMicrocredits: chargeLimit,
+		ChargeLimitSet: chargeLimitSet, ChargeLimitMicrocredits: orderChargeLimit, AuthorizedHoldLimitMicrocredits: holdLimit,
 		InputTokenPriceMicrocredits: quote.InputTokenPriceMicrocredits, OutputTokenPriceMicrocredits: quote.OutputTokenPriceMicrocredits,
 		CachedTokenPriceMicrocredits: quote.CachedTokenPriceMicrocredits, CacheWriteTokenPriceMicrocredits: quote.CacheWriteTokenPriceMicrocredits,
 		TokenPriceRulesJSON: quote.TokenPriceRulesJSON, VideoFormulaTokens: quote.VideoFormulaTokens,
 		ImageInputImages: quote.ImageInputImages, ImageMaxOutputImages: quote.ImageMaxOutputImages,
-		ImagePricingJSON: imagePricingJSON,
+		ImagePricingJSON: imagePricingJSON, ReferenceVideoBilled: quote.ReferenceVideoBilled,
 		BillingCostSnapshot: billingdto.BillingCostSnapshot{
-			CostPricing: quote.CostPricing, CostBillingMode: quote.CostBillingMode, CostQuantity: quote.Quantity,
+			CostPricing: quote.CostPricing, CostBillingMode: quote.CostBillingMode,
+			CostQuantity: quote.CostQuantity, CostAmountMicrocredits: quote.CostAmountMicrocredits,
 		},
 	}
 	return billingrepository.NewStore(db).ReserveBillingOrder(order)
@@ -370,22 +473,31 @@ func (svc Pricing) reserveBillingForModel(db *gorm.DB, req ReserveBillingRequest
 // BillingRequestHash 生成预授权请求指纹：同幂等键重复请求必须指纹一致，否则返回 409 冲突。
 func BillingRequestHash(req ReserveBillingRequest) string {
 	fingerprint := struct {
-		ModelKey              string            `json:"modelKey"`
-		Capability            string            `json:"capability"`
-		ChannelID             string            `json:"channelId"`
-		PriceTierID           string            `json:"priceTierId"`
-		Quantity              int64             `json:"quantity"`
-		Context               map[string]string `json:"context,omitempty"`
-		ImageInputs           int64             `json:"imageInputs"`
-		ImageOutputs          int64             `json:"imageOutputs"`
-		ReferenceVideoCount   int64             `json:"referenceVideoCount"`
-		ReferenceVideoSeconds int64             `json:"referenceVideoSeconds"`
-		Scene                 string            `json:"scene"`
+		BillingAccountID       string            `json:"billingAccountId,omitempty"`
+		ModelKey               string            `json:"modelKey"`
+		Capability             string            `json:"capability"`
+		ChannelID              string            `json:"channelId"`
+		PriceTierID            string            `json:"priceTierId"`
+		LogicalModelID         string            `json:"logicalModelId,omitempty"`
+		PricePolicy            string            `json:"pricePolicy,omitempty"`
+		Quantity               int64             `json:"quantity"`
+		BusinessQuantity       int64             `json:"businessQuantity,omitempty"`
+		Context                map[string]string `json:"context,omitempty"`
+		ImageInputs            int64             `json:"imageInputs"`
+		ImageOutputs           int64             `json:"imageOutputs"`
+		ReferenceVideoCount    int64             `json:"referenceVideoCount"`
+		ReferenceVideoSeconds  int64             `json:"referenceVideoSeconds"`
+		AgentTurnID            string            `json:"agentTurnId,omitempty"`
+		MaxCreditsMicrocredits int64             `json:"maxCreditsMicrocredits,omitempty"`
+		Scene                  string            `json:"scene"`
 	}{
-		ModelKey: strings.TrimSpace(req.ModelKey), Capability: strings.TrimSpace(req.Capability),
+		BillingAccountID: strings.TrimSpace(req.BillingAccountID),
+		ModelKey:         strings.TrimSpace(req.ModelKey), Capability: strings.TrimSpace(req.Capability),
 		ChannelID: strings.TrimSpace(req.ChannelID), PriceTierID: strings.TrimSpace(req.PriceTierID),
-		Quantity: req.Quantity, Context: req.Context, ImageInputs: req.ImageInputs, ImageOutputs: req.ImageOutputs,
+		LogicalModelID: strings.TrimSpace(req.LogicalModelID), PricePolicy: strings.TrimSpace(req.PricePolicy),
+		Quantity: req.Quantity, BusinessQuantity: req.BusinessQuantity, Context: req.Context, ImageInputs: req.ImageInputs, ImageOutputs: req.ImageOutputs,
 		ReferenceVideoCount: req.ReferenceVideoCount, ReferenceVideoSeconds: req.ReferenceVideoSeconds,
+		AgentTurnID: strings.TrimSpace(req.AgentTurnID), MaxCreditsMicrocredits: req.MaxCreditsMicrocredits,
 		Scene: strings.TrimSpace(req.Scene),
 	}
 	raw, _ := json.Marshal(fingerprint)
@@ -465,8 +577,17 @@ func (svc Pricing) GroupPricing(userID, currency, modelKey string) (GroupPricing
 	return svc.loadGroupPricing(svc.store, userID, currency, modelKey)
 }
 
+// GroupPricingInTx 在指定事务/连接内计算有效用户组的汇率与倍率，避免事务内查询逃逸到外层连接池。
+func (svc Pricing) GroupPricingInTx(store *gorm.DB, userID, currency, modelKey string) (GroupPricing, error) {
+	return svc.loadGroupPricing(store, userID, currency, modelKey)
+}
+
 // loadGroupPricing 计算有效用户组的汇率与倍率，规则与旧层保持逐字段一致。
 func (svc Pricing) loadGroupPricing(db *gorm.DB, userID, currency, modelKey string) (GroupPricing, error) {
+	return svc.loadGroupPricingAt(db, userID, currency, modelKey, svc.now())
+}
+
+func (svc Pricing) loadGroupPricingAt(db *gorm.DB, userID, currency, modelKey string, at time.Time) (GroupPricing, error) {
 	if db == nil {
 		db = svc.store
 	}
@@ -479,7 +600,7 @@ func (svc Pricing) loadGroupPricing(db *gorm.DB, userID, currency, modelKey stri
 		if svc.deps.Users == nil {
 			return GroupPricing{}, ErrPricingUsersUnavailable
 		}
-		effective, _, lookupErr := svc.deps.Users.EffectiveGroupCode(db, userID, svc.now())
+		effective, _, lookupErr := svc.deps.Users.EffectiveGroupCode(db, userID, svc.quoteTime(at))
 		if lookupErr != nil {
 			return GroupPricing{}, lookupErr
 		}
@@ -565,18 +686,6 @@ type ReferenceVideoUsage struct {
 	AllDurationsKnown bool
 }
 
-func referenceVideoBilled(enabled bool, billingMode string, count int64) bool {
-	if !enabled || count <= 0 {
-		return false
-	}
-	switch billingMode {
-	case billingdto.BillingModePerSecond, billingdto.BillingModeToken:
-		return true
-	default:
-		return false
-	}
-}
-
 func applyReferenceVideoModelTierPrices(tier *billingdto.ModelPriceTier, billingMode string) *billingdto.ModelPriceTier {
 	if tier == nil {
 		return tier
@@ -585,14 +694,8 @@ func applyReferenceVideoModelTierPrices(tier *billingdto.ModelPriceTier, billing
 	switch billingMode {
 	case billingdto.BillingModePerSecond:
 		priced.UnitPriceMicrocredits = tier.ReferenceVideoUnitPriceMicrocredits
-		cost := priced.CostPricing
-		cost.UnitPriceMicrocredits = tier.CostPricing.ReferenceVideoUnitPriceMicrocredits
-		priced.CostPricing = cost
 	case billingdto.BillingModeToken:
 		priced.OutputTokenPriceMicrocredits = tier.ReferenceVideoOutputTokenPriceMicrocredits
-		cost := priced.CostPricing
-		cost.OutputTokenPriceMicrocredits = tier.CostPricing.ReferenceVideoOutputTokenPriceMicrocredits
-		priced.CostPricing = cost
 	}
 	return &priced
 }

@@ -74,44 +74,71 @@ func (svc Service) uploadProtocolMedia(store *gorm.DB, ctx context.Context, inpu
 }
 
 func (svc Service) lookupProtocolSubmission(store *gorm.DB, ctx context.Context, transport generationsvc.ProtocolTransportConfig, request protocol.GenerationRequest, lookup protocol.ReceiptAdapter, delay time.Duration) (string, error) {
-	spec, err := lookup.BuildReceipt(ctx, protocol.RequestContext{BaseURL: transport.BaseURL, Request: request})
-	if err == nil {
-		for attempt := 1; attempt <= generationsvc.ProtocolReceiptLookupAttempts; attempt++ {
-			if err = generationsvc.SleepContext(ctx, delay); err != nil {
-				break
-			}
-			var body []byte
-			body, err = svc.executeProtocolRequest(store, ctx, transport, spec)
-			if err == nil {
-				var state protocol.ReceiptResult
-				state, err = lookup.ParseReceipt(ctx, body)
-				if err == nil && state.State == protocol.ReceiptProcessing {
-					delay = 2 * time.Second
-					err = errors.New("原订单仍在受理中")
-					continue
-				}
-				if err == nil && state.State == protocol.ReceiptRejected {
-					return "", errors.New("原订单未受理")
-				}
-				if err == nil {
-					taskID := strings.TrimSpace(state.TaskID)
-					if taskID == "" {
-						err = errors.New("上游已受理的回执缺少任务 ID")
-						break
-					}
-					return taskID, nil
-				}
-				break
-			}
-			if !generationsvc.RetryableReceiptLookup(err) {
-				break
-			}
-			delay = generationsvc.MaxDuration(time.Duration(attempt)*10*time.Second, generationsvc.ProtocolRetryAfter(err))
-		}
+	taskID, rejected, err := svc.queryProtocolSubmissionReceipt(store, ctx, transport, request, lookup, delay)
+	if err == nil && !rejected && strings.TrimSpace(taskID) != "" {
+		return strings.TrimSpace(taskID), nil
 	}
 	key := ""
 	if request.Extra != nil {
 		key, _ = request.Extra["idempotencyKey"].(string)
 	}
+	if rejected {
+		return "", fmt.Errorf("原订单 %s 的提交回执尚未确认，请使用原订单键核对：%v", strings.TrimSpace(key), errors.New("原订单未受理"))
+	}
+	if err == nil {
+		err = errors.New("上游已受理的回执缺少任务 ID")
+	}
 	return "", fmt.Errorf("原订单 %s 的提交回执尚未确认，请使用原订单键核对：%v", strings.TrimSpace(key), err)
+}
+
+// queryProtocolSubmissionReceipt 用原提交幂等键查询上游回执：
+// 返回真实上游任务 ID、明确未受理（rejected）或无法确认的错误；回执请求自身不标记发送状态。
+func (svc Service) queryProtocolSubmissionReceipt(store *gorm.DB, ctx context.Context, transport generationsvc.ProtocolTransportConfig, request protocol.GenerationRequest, lookup protocol.ReceiptAdapter, delay time.Duration) (string, bool, error) {
+	if lookup == nil {
+		return "", false, errors.New("协议不支持提交回执查询")
+	}
+	spec, err := lookup.BuildReceipt(ctx, protocol.RequestContext{BaseURL: transport.BaseURL, Request: request})
+	if err != nil {
+		return "", false, err
+	}
+	receiptCtx := generationsvc.WithProviderRequestKind(ctx, "receipt")
+	for attempt := 1; attempt <= generationsvc.ProtocolReceiptLookupAttempts; attempt++ {
+		if delay > 0 {
+			if err = generationsvc.SleepContext(receiptCtx, delay); err != nil {
+				break
+			}
+		}
+		var body []byte
+		body, err = svc.executeProtocolRequest(store, receiptCtx, transport, spec)
+		if err == nil {
+			var state protocol.ReceiptResult
+			state, err = lookup.ParseReceipt(receiptCtx, body)
+			if err == nil {
+				switch state.State {
+				case protocol.ReceiptRejected:
+					return "", true, nil
+				case protocol.ReceiptProcessing:
+					delay = 2 * time.Second
+					err = errors.New("原订单仍在受理中")
+					continue
+				default:
+					taskID := strings.TrimSpace(state.TaskID)
+					if taskID == "" {
+						err = errors.New("上游已受理的回执缺少任务 ID")
+						break
+					}
+					return taskID, false, nil
+				}
+			}
+			break
+		}
+		if !generationsvc.RetryableReceiptLookup(err) {
+			break
+		}
+		delay = generationsvc.MaxDuration(time.Duration(attempt)*10*time.Second, generationsvc.ProtocolRetryAfter(err))
+	}
+	if err == nil {
+		err = errors.New("提交回执尚未确认")
+	}
+	return "", false, err
 }

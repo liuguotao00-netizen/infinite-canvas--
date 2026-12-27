@@ -35,13 +35,13 @@ func PoolInsufficientMessage(pool CreditPool) string {
 	}
 }
 
-// CreditAccount 算力账户。个人为三池；团队池与成员账户只用通用池。
+// CreditAccount 算力账户 DTO。个人为三池；团队池与成员账户只用通用池。
 type CreditAccount struct {
-	ID                         string `json:"id" gorm:"primaryKey"`
-	Kind                       string `json:"kind" gorm:"size:24;index"`
-	UserID                     string `json:"userId" gorm:"index;size:64"`
-	TeamID                     string `json:"teamId,omitempty" gorm:"size:64;index"`
-	MembershipID               string `json:"membershipId,omitempty" gorm:"size:64;index"`
+	ID                         string `json:"id"`
+	Kind                       string `json:"kind"`
+	UserID                     string `json:"userId"`
+	TeamID                     string `json:"teamId,omitempty"`
+	MembershipID               string `json:"membershipId,omitempty"`
 	AvailableMicrocredits      int64  `json:"availableMicrocredits"`
 	ReservedMicrocredits       int64  `json:"reservedMicrocredits"`
 	ImageAvailableMicrocredits int64  `json:"imageAvailableMicrocredits"`
@@ -49,8 +49,8 @@ type CreditAccount struct {
 	VideoAvailableMicrocredits int64  `json:"videoAvailableMicrocredits"`
 	VideoReservedMicrocredits  int64  `json:"videoReservedMicrocredits"`
 	Version                    int64  `json:"version"`
-	CreatedAt                  string `json:"createdAt" gorm:"size:64"`
-	UpdatedAt                  string `json:"updatedAt" gorm:"size:64"`
+	CreatedAt                  string `json:"createdAt"`
+	UpdatedAt                  string `json:"updatedAt"`
 }
 
 // CreditAccountPublic 对外返回的算力账户投影（不含 ID/用户等内部字段）。
@@ -86,9 +86,19 @@ func FillCreditLedger(entry *CreditLedgerEntry, account *CreditAccount, availabl
 	}
 	entry.Amount = MicroToCredits(entry.AmountMicrocredits)
 	if account != nil {
-		entry.AvailableAfterMicrocredits = account.AvailableMicrocredits
-		entry.ReservedAfterMicrocredits = account.ReservedMicrocredits
-		entry.BalanceMicrocredits = account.AvailableMicrocredits
+		avail := account.AvailableMicrocredits
+		reserved := account.ReservedMicrocredits
+		switch CreditPool(strings.ToLower(strings.TrimSpace(entry.Pool))) {
+		case CreditPoolImage:
+			avail = account.ImageAvailableMicrocredits
+			reserved = account.ImageReservedMicrocredits
+		case CreditPoolVideo:
+			avail = account.VideoAvailableMicrocredits
+			reserved = account.VideoReservedMicrocredits
+		}
+		entry.AvailableAfterMicrocredits = avail
+		entry.ReservedAfterMicrocredits = reserved
+		entry.BalanceMicrocredits = avail
 		entry.Balance = MicroToCredits(entry.BalanceMicrocredits)
 	}
 }

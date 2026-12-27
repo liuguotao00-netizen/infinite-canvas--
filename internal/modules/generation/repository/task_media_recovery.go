@@ -2,6 +2,7 @@ package repository
 
 import (
 	generationdto "mfncanvas/internal/modules/generation/dto"
+	generationmodel "mfncanvas/internal/modules/generation/model"
 	taskstate "mfncanvas/internal/shared/taskstate"
 	"strings"
 	"time"
@@ -13,7 +14,7 @@ func (store *Store) SaveTaskMediaCheckpoint(task *generationdto.Task, encrypted,
 		return ErrTaskStateConflict
 	}
 	db := store.DB()
-	result := taskLeaseWriter(db.Model(&generationdto.Task{}), task.LeaseOwner).
+	result := taskLeaseWriter(db.Model(&generationmodel.Task{}), task.LeaseOwner).
 		Where("id = ? AND user_id = ? AND status = ? AND route_run = ?", task.ID, task.UserID, taskstate.TaskStatusRunning, task.RouteRun).
 		Updates(map[string]any{
 			"media_recovery_json": encrypted,
@@ -38,7 +39,7 @@ func (store *Store) RequeueTaskMediaRecovery(task *generationdto.Task, encrypted
 	}
 	db := store.DB()
 	now := time.Now()
-	result := db.Model(&generationdto.Task{}).
+	result := db.Model(&generationmodel.Task{}).
 		Where("id = ? AND user_id = ? AND status = ? AND media_recovery_json = ? AND (lease_expires_at IS NULL OR lease_expires_at <= ?)", task.ID, task.UserID, taskstate.TaskStatusFailed, task.MediaRecoveryJSON, now).
 		Updates(map[string]any{
 			"status": taskstate.TaskStatusQueued, "stage": "等待恢复作品保存", "error": "", "progress": 90,
@@ -51,8 +52,7 @@ func (store *Store) RequeueTaskMediaRecovery(task *generationdto.Task, encrypted
 	if result.RowsAffected != 1 {
 		return ErrTaskStateConflict
 	}
-	_ = recomputeTaskStorageBytes(db, task.ID)
-	return nil
+	return recomputeTaskStorageBytes(db, task.ID)
 }
 
 // TasksWithPendingMediaCheckpoint 返回作品地址已记下、仍可能需要重新下载的任务。
@@ -62,12 +62,12 @@ func (store *Store) TasksWithPendingMediaCheckpoint(updatedSince time.Time, afte
 	if limit <= 0 || limit > 1000 {
 		limit = 500
 	}
-	var tasks []generationdto.Task
+	var tasks []generationmodel.Task
 	query := db.Select("id", "user_id", "media_recovery_json").
 		Where("COALESCE(media_recovery_json, '') <> '' AND status IN ? AND updated_at >= ?", []taskstate.TaskStatus{taskstate.TaskStatusQueued, taskstate.TaskStatusRunning, taskstate.TaskStatusFailed}, updatedSince)
 	if strings.TrimSpace(afterID) != "" {
 		query = query.Where("id > ?", strings.TrimSpace(afterID))
 	}
 	err = query.Order("id ASC").Limit(limit).Find(&tasks).Error
-	return tasks, err
+	return tasksToDTO(tasks), err
 }

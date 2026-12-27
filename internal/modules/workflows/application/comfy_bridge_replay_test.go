@@ -4,20 +4,19 @@ import (
 	"context"
 	"errors"
 	workflowsdto "mfncanvas/internal/modules/workflows/dto"
+	"mfncanvas/internal/testutil/testdb"
 	"testing"
 	"time"
 
+	"gorm.io/gorm"
 	"mfncanvas/internal/modules/workflows"
 	"mfncanvas/internal/modules/workflows/model"
 	workflowssvc "mfncanvas/internal/modules/workflows/service"
-	"mfncanvas/internal/platform/database"
-
-	"gorm.io/gorm"
 )
 
-func newComfyBridgeFixture(t *testing.T) (Service, *gorm.DB, model.ComfyBridge, string) {
+func newComfyBridgeFixture(t *testing.T) (Service, *gorm.DB, workflowsdto.ComfyBridge, string) {
 	t.Helper()
-	db := database.OpenTestDB(t)
+	db := testdb.OpenTestDB(t)
 	svc := New(db, Deps{Poller: workflows.NewPoller()})
 	registration, err := workflowssvc.RegisterComfyBridge(db, "personal", "owner-1", "测试桥接")
 	if err != nil {
@@ -37,7 +36,7 @@ func newComfyBridgeFixture(t *testing.T) (Service, *gorm.DB, model.ComfyBridge, 
 	return svc, db, bridge, registration.Token
 }
 
-func comfyBridgeRef(bridge model.ComfyBridge) ComfyBridgeRef {
+func comfyBridgeRef(bridge workflowsdto.ComfyBridge) ComfyBridgeRef {
 	return ComfyBridgeRef{ID: bridge.ID, OwnerScope: bridge.OwnerScope, OwnerID: bridge.OwnerID}
 }
 
@@ -70,20 +69,20 @@ func TestComfyBridgePollLeaseReplayAndCleanupAck(t *testing.T) {
 	}
 
 	// 错误租约回传失败。
-	if _, err := svc.CompleteComfyBridge(context.Background(), comfyBridgeRef(bridge), job.ID, "wrong-token", "succeeded", map[string]any{"workflowJson": map[string]any{"1": map[string]any{}}}, ""); !errors.Is(err, workflowsdto.ErrComfyBridgeLeaseLost) {
+	if _, err := svc.CompleteComfyBridge(context.Background(), comfyBridgeRef(bridge), job.ID, "wrong-token", "succeeded", map[string]any{"workflowJson": map[string]any{"1": map[string]any{}}}, "", ""); !errors.Is(err, workflowsdto.ErrComfyBridgeLeaseLost) {
 		t.Fatalf("wrong lease complete err=%v", err)
 	}
 	result := map[string]any{"workflowJson": map[string]any{"1": map[string]any{"class_type": "SaveImage"}}}
-	ok, err := svc.CompleteComfyBridge(context.Background(), comfyBridgeRef(bridge), job.ID, job.LeaseToken, "succeeded", result, "")
+	ok, err := svc.CompleteComfyBridge(context.Background(), comfyBridgeRef(bridge), job.ID, job.LeaseToken, "succeeded", result, "", "")
 	if err != nil || !ok {
 		t.Fatalf("complete ok=%v err=%v", ok, err)
 	}
 	// 完全相同结果的重放幂等返回 true；结果不一致必须拒绝。
-	replay, err := svc.CompleteComfyBridge(context.Background(), comfyBridgeRef(bridge), job.ID, job.LeaseToken, "succeeded", result, "")
+	replay, err := svc.CompleteComfyBridge(context.Background(), comfyBridgeRef(bridge), job.ID, job.LeaseToken, "succeeded", result, "", "")
 	if err != nil || !replay {
 		t.Fatalf("idempotent replay ok=%v err=%v", replay, err)
 	}
-	if _, err := svc.CompleteComfyBridge(context.Background(), comfyBridgeRef(bridge), job.ID, job.LeaseToken, "succeeded", map[string]any{"workflowJson": map[string]any{"2": map[string]any{}}}, ""); !errors.Is(err, workflowsdto.ErrComfyBridgeLeaseLost) {
+	if _, err := svc.CompleteComfyBridge(context.Background(), comfyBridgeRef(bridge), job.ID, job.LeaseToken, "succeeded", map[string]any{"workflowJson": map[string]any{"2": map[string]any{}}}, "", ""); !errors.Is(err, workflowsdto.ErrComfyBridgeLeaseLost) {
 		t.Fatalf("conflicting replay err=%v", err)
 	}
 
@@ -112,7 +111,7 @@ func TestComfyBridgeRejectsExpiredRequestAndForeignBridge(t *testing.T) {
 	if err := svc.store.Model(&model.ComfyBridgeRequest{}).Where("id = ?", queued.ID).Update("expires_at", time.Now().Add(-time.Minute)).Error; err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.CompleteComfyBridge(context.Background(), comfyBridgeRef(bridge), job.ID, job.LeaseToken, "succeeded", map[string]any{"workflowJson": map[string]any{"1": map[string]any{}}}, ""); !errors.Is(err, workflowsdto.ErrComfyBridgeLeaseLost) {
+	if _, err := svc.CompleteComfyBridge(context.Background(), comfyBridgeRef(bridge), job.ID, job.LeaseToken, "succeeded", map[string]any{"workflowJson": map[string]any{"1": map[string]any{}}}, "", ""); !errors.Is(err, workflowsdto.ErrComfyBridgeLeaseLost) {
 		t.Fatalf("expired complete err=%v", err)
 	}
 
@@ -131,7 +130,7 @@ func TestComfyBridgeRejectsExpiredRequestAndForeignBridge(t *testing.T) {
 	if _, ok, err := workflowsrepositoryGetRequest(svc.store, queued.ID); err != nil || !ok {
 		t.Fatalf("queued request missing ok=%v err=%v", ok, err)
 	}
-	if _, err := svc.CompleteComfyBridge(context.Background(), comfyBridgeRef(otherBridge), queued.ID, job.LeaseToken, "succeeded", map[string]any{"workflowJson": map[string]any{"1": map[string]any{}}}, ""); !errors.Is(err, workflowsdto.ErrComfyBridgeLeaseLost) {
+	if _, err := svc.CompleteComfyBridge(context.Background(), comfyBridgeRef(otherBridge), queued.ID, job.LeaseToken, "succeeded", map[string]any{"workflowJson": map[string]any{"1": map[string]any{}}}, "", ""); !errors.Is(err, workflowsdto.ErrComfyBridgeLeaseLost) {
 		t.Fatalf("foreign bridge complete err=%v", err)
 	}
 	if token == "" {

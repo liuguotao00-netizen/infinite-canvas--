@@ -2,6 +2,7 @@ package application
 
 import (
 	"context"
+	"mfncanvas/internal/testutil/testdb"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,7 +11,6 @@ import (
 	channelsdto "mfncanvas/internal/modules/channels/dto"
 	channelsvc "mfncanvas/internal/modules/channels/service"
 	"mfncanvas/internal/platform/config"
-	"mfncanvas/internal/platform/database"
 	"mfncanvas/internal/platform/outbound"
 	"mfncanvas/internal/shared/protocol"
 )
@@ -77,7 +77,7 @@ func TestDeclarativeSubmitPollAndCancelWithFakeAdapter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	svc := New(store, Deps{
 		Runtime: RuntimeDeps{
 			Pool:             outbound.NewPool(),
@@ -141,7 +141,7 @@ func TestDeclarativeMediaResultPreparesCheckpoint(t *testing.T) {
 	prevKey := config.Cfg.DataEncryptKey
 	config.Cfg.DataEncryptKey = "test-declarative-checkpoint-secret"
 	t.Cleanup(func() { config.Cfg.DataEncryptKey = prevKey })
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	adapter := fakeDeclarativeAdapter{}
 	registry, _ := protocol.NewRegistry(adapter)
 	svc := New(store, Deps{

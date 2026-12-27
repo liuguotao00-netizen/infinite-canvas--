@@ -1,13 +1,20 @@
 package service
 
 import (
+	"context"
 	"strings"
 
 	"gorm.io/gorm"
 
+	billingdto "mfncanvas/internal/modules/billing/dto"
 	billingrepository "mfncanvas/internal/modules/billing/repository"
 	"mfncanvas/internal/shared/taskreview"
 )
+
+// CountUncertainBillingOrders 返回当前处于 uncertain（待人工核对）状态的账单总数，供 /metrics 观测。
+func CountUncertainBillingOrders(ctx context.Context, store *gorm.DB) (int64, error) {
+	return billingrepository.NewStore(store).WithContext(ctx).CountBillingOrdersByStatus(billingdto.BillingStatusUncertain)
+}
 
 func ListAdminBillingOrders(store *gorm.DB, failedTaskIDs func(*gorm.DB, bool) *gorm.DB, snapshots TaskSnapshotReader, status, keyword string, page, pageSize int) (AdminBillingOrderList, error) {
 	if err := requireTaskSnapshots(snapshots); err != nil {

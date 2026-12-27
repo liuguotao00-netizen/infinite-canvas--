@@ -23,5 +23,6 @@ type taskTextErrorPayload struct {
 
 type taskTextDeltaPayload struct {
 	Sequence int64  `json:"sequence"`
+	Kind     string `json:"kind,omitempty"`
 	Content  string `json:"content"`
 }

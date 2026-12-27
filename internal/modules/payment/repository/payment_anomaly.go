@@ -9,6 +9,8 @@ import (
 	"gorm.io/gorm/clause"
 
 	paymentdto "mfncanvas/internal/modules/payment/dto"
+	paymentmodel "mfncanvas/internal/modules/payment/model"
+	database "mfncanvas/internal/platform/database"
 )
 
 // CreatePaymentAnomalyTx 在同一事务内幂等创建支付异常（唯一键 order_id+kind）。
@@ -20,17 +22,19 @@ func (store *Store) CreatePaymentAnomalyTx(tx *gorm.DB, anomaly *paymentdto.Paym
 	if db == nil {
 		db = store.DB()
 	}
+	input := paymentmodel.PaymentAnomaly(*anomaly)
 	if err := db.Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "order_id"}, {Name: "kind"}},
 		DoNothing: true,
-	}).Create(anomaly).Error; err != nil {
+	}).Create(&input).Error; err != nil {
 		return nil, err
 	}
-	var row paymentdto.PaymentAnomaly
+	var row paymentmodel.PaymentAnomaly
 	if err := db.Where("order_id = ? AND kind = ?", anomaly.OrderID, anomaly.Kind).First(&row).Error; err != nil {
 		return nil, err
 	}
-	return &row, nil
+	out := paymentdto.PaymentAnomaly(row)
+	return &out, nil
 }
 
 func (store *Store) GetPaymentAnomaly(id string) (*paymentdto.PaymentAnomaly, error) {
@@ -38,14 +42,15 @@ func (store *Store) GetPaymentAnomaly(id string) (*paymentdto.PaymentAnomaly, er
 	if id == "" {
 		return nil, nil
 	}
-	var row paymentdto.PaymentAnomaly
+	var row paymentmodel.PaymentAnomaly
 	if err := store.DB().Where("id = ?", id).First(&row).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, nil
 		}
 		return nil, err
 	}
-	return &row, nil
+	out := paymentdto.PaymentAnomaly(row)
+	return &out, nil
 }
 
 func (store *Store) ListPaymentAnomalies(status, providerID, orderID, from, to string, page, pageSize int) ([]paymentdto.PaymentAnomaly, int64, error) {
@@ -58,7 +63,7 @@ func (store *Store) ListPaymentAnomalies(status, providerID, orderID, from, to s
 	if pageSize > 100 {
 		pageSize = 100
 	}
-	query := store.DB().Model(&paymentdto.PaymentAnomaly{})
+	query := store.DB().Model(&paymentmodel.PaymentAnomaly{})
 	if value := strings.TrimSpace(status); value != "" {
 		query = query.Where("status = ?", value)
 	}
@@ -69,18 +74,26 @@ func (store *Store) ListPaymentAnomalies(status, providerID, orderID, from, to s
 		query = query.Where("order_id = ?", value)
 	}
 	if value := strings.TrimSpace(from); value != "" {
-		query = query.Where("SUBSTR(created_at, 1, 10) >= ?", value)
+		if start, _, ok := database.DateStringRange(value); ok {
+			query = query.Where("created_at >= ?", start)
+		} else {
+			query = query.Where("1 = 0")
+		}
 	}
 	if value := strings.TrimSpace(to); value != "" {
-		query = query.Where("SUBSTR(created_at, 1, 10) <= ?", value)
+		if _, nextDay, ok := database.DateStringRange(value); ok {
+			query = query.Where("created_at < ?", nextDay)
+		} else {
+			query = query.Where("1 = 0")
+		}
 	}
 	var total int64
 	if err := query.Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
-	var rows []paymentdto.PaymentAnomaly
+	var rows []paymentmodel.PaymentAnomaly
 	err := query.Order("created_at desc, id desc").Offset((page - 1) * pageSize).Limit(pageSize).Find(&rows).Error
-	return rows, total, err
+	return paymentAnomaliesToDTO(rows), total, err
 }
 
 // ResolvePaymentAnomalyTx 以 CAS 仅允许 open -> resolved|ignored。
@@ -90,7 +103,7 @@ func (store *Store) ResolvePaymentAnomalyTx(tx *gorm.DB, id, status, resolution,
 		db = store.DB()
 	}
 	atText := at.UTC().Format(time.RFC3339)
-	result := db.Model(&paymentdto.PaymentAnomaly{}).
+	result := db.Model(&paymentmodel.PaymentAnomaly{}).
 		Where("id = ? AND status = ?", strings.TrimSpace(id), paymentdto.PaymentAnomalyStatusOpen).
 		Updates(map[string]any{
 			"status":             status,
@@ -105,4 +118,15 @@ func (store *Store) ResolvePaymentAnomalyTx(tx *gorm.DB, id, status, resolution,
 		return false, result.Error
 	}
 	return result.RowsAffected > 0, nil
+}
+
+func paymentAnomaliesToDTO(rows []paymentmodel.PaymentAnomaly) []paymentdto.PaymentAnomaly {
+	if rows == nil {
+		return nil
+	}
+	out := make([]paymentdto.PaymentAnomaly, len(rows))
+	for i, row := range rows {
+		out[i] = paymentdto.PaymentAnomaly(row)
+	}
+	return out
 }

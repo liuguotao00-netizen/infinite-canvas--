@@ -1,11 +1,10 @@
 package application
 
 import (
+	"mfncanvas/internal/platform/kernel"
 	"strings"
 
 	"gorm.io/gorm"
-
-	settingssvc "mfncanvas/internal/modules/settings/service"
 )
 
 const workflowPluginRunningHub = "runninghub-workflow-provider"
@@ -42,16 +41,16 @@ func workflowPluginIDForInterface(value string) (string, bool) {
 func (svc Service) RequireWorkflowPluginForUser(store *gorm.DB, userID, interfaceType string) error {
 	pluginID, ok := workflowPluginIDForInterface(interfaceType)
 	if !ok {
-		return settingssvc.ForbiddenError("未知工作流插件")
+		return kernel.Forbidden("未知工作流插件")
 	}
 	if svc.deps.RequirePluginForUser == nil {
-		return settingssvc.ForbiddenError("工作流插件未启用")
+		return kernel.Forbidden("工作流插件未启用")
 	}
-	if err := svc.deps.RequirePluginForUser(userID, pluginID); err != nil {
+	if err := svc.deps.RequirePluginForUser(store, userID, pluginID); err != nil {
 		if pluginID == workflowPluginRunningHub {
-			return settingssvc.ForbiddenError("RunningHub 工作流插件未启用")
+			return kernel.Forbidden("RunningHub 工作流插件未启用")
 		}
-		return settingssvc.ForbiddenError("工作流插件未启用")
+		return kernel.Forbidden("工作流插件未启用")
 	}
 	return nil
 }

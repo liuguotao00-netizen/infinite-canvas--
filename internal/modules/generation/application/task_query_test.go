@@ -2,6 +2,8 @@ package application
 
 import (
 	"context"
+	"encoding/json"
+	"mfncanvas/internal/testutil/testdb"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -20,7 +22,6 @@ import (
 	generationsvc "mfncanvas/internal/modules/generation/service"
 	usersdto "mfncanvas/internal/modules/users/dto"
 	"mfncanvas/internal/platform/config"
-	"mfncanvas/internal/platform/database"
 	"mfncanvas/internal/platform/outbound"
 	"mfncanvas/internal/shared/protocol"
 	taskstate "mfncanvas/internal/shared/taskstate"
@@ -127,7 +128,7 @@ func TestQueryBillingTaskDoesNotMutateOrDownload(t *testing.T) {
 }
 
 func TestQueryBillingTaskRejectsTaskIDAndUnsupportedPoll(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	task := generationdto.Task{
 		ID: "task-query-id", UserID: "u1", Type: "canvas_image", Status: taskstate.TaskStatusRunning,
 		ExecutionKind: generationdto.ExecutionKindStandard, ProviderRequestID: "task-query-id",
@@ -224,7 +225,7 @@ func TestReconcileQueryKeepsReviewVersionAndMissingEvidenceUncertain(t *testing.
 		t.Fatal(err)
 	}
 	failOrder := seedQueryBillingOrder(t, store, "u1", failed.ID, "k-missing-ev", 800)
-	if err := generationrepository.NewStore(store).UpdateTaskFields(failed.ID, map[string]any{"billing_order_id": failOrder.ID}); err != nil {
+	if err := store.Exec("UPDATE tasks SET billing_order_id = ? WHERE id = ?", failOrder.ID, failed.ID).Error; err != nil {
 		t.Fatal(err)
 	}
 	missing, err := billingsvc.ReconcileBillingOrderWithQuerier(context.Background(), store, admin, failOrder.ID, billingsvc.AdminReconcileBillingRequest{
@@ -261,7 +262,7 @@ func (q generationBillingQuerier) QueryTask(ctx context.Context, req billingsvc.
 
 func seedStandardQueryFixture(t *testing.T, baseURL, providerID string, status taskstate.TaskStatus, mode string) (*gorm.DB, Service, generationdto.Task, *billingdto.BillingOrder) {
 	t.Helper()
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	adapter := queryFakeAdapter{baseURL: baseURL}
 	switch mode {
 	case "nopoll":
@@ -278,34 +279,53 @@ func seedStandardQueryFixture(t *testing.T, baseURL, providerID string, status t
 	if err != nil {
 		t.Fatal(err)
 	}
+	const releaseDigest = "sha256-query-fixture-digest"
+	if err := registry.RegisterRelease("fake-image-plugin", "1.0.0", releaseDigest, true, true, []protocol.Adapter{adapter}, nil); err != nil {
+		t.Fatal(err)
+	}
+	channel := channelsdto.ChannelRuntime{ID: "ch-1", Name: "系统渠道", BaseURL: baseURL, APIKey: "k", Enabled: true}
+	connRef, err := protocolConnectionRef(&channel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const capJSON = `{"version":1,"image":{"maxOutputs":1}}`
+	bindingRaw, err := json.Marshal(generationsvc.TaskProtocolBinding{
+		PluginID: "fake-image-plugin", Version: "1.0.0", Digest: releaseDigest, ProviderID: "fake-image",
+		ChannelID: channel.ID, ChannelModelID: "cm-1", ConnectionRef: connRef,
+		UpstreamModel: "demo", ProfileModel: "demo", Capability: "image", CapabilityConfig: capJSON,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	inputJSON, err := generationsvc.WithTaskExecEnvelope(map[string]any{
 		"mode": "image", "prompt": "cat",
-		"config": map[string]any{"interfaceType": "fake-image", "model": "demo"},
-	}, generationsvc.TaskExecEnvelope{ModelKey: "demo", Protocol: "fake-image", Mode: "image", Capability: "image"})
+		"config": map[string]any{"channelId": channel.ID, "interfaceType": "fake-image", "model": "demo"},
+	}, generationsvc.TaskExecEnvelope{ChannelID: channel.ID, ChannelModelID: "cm-1", ModelKey: "demo", Protocol: "fake-image", Mode: "image", Capability: "image"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	task := generationdto.Task{
 		ID: "task-query-" + providerID, UserID: "u1", Type: "canvas_image", Status: status,
-		ExecutionKind: generationdto.ExecutionKindStandard, ProviderRequestID: providerID, InputJSON: inputJSON, Model: "demo",
+		ExecutionKind: generationdto.ExecutionKindStandard, ProviderRequestID: providerID,
+		InputJSON: inputJSON, ProtocolBindingJSON: string(bindingRaw), Model: "demo",
 	}
 	if err := generationrepository.NewStore(store).CreateTask(&task); err != nil {
 		t.Fatal(err)
 	}
 	order := seedQueryBillingOrder(t, store, "u1", task.ID, "k-"+providerID, 1000)
-	if err := generationrepository.NewStore(store).UpdateTaskFields(task.ID, map[string]any{"billing_order_id": order.ID}); err != nil {
+	if err := store.Exec("UPDATE tasks SET billing_order_id = ? WHERE id = ?", order.ID, task.ID).Error; err != nil {
 		t.Fatal(err)
 	}
 	task.BillingOrderID = order.ID
 	svc := New(store, Deps{
 		Channels: ChannelDeps{
 			GetModelChannel: func(*gorm.DB, string) (channelsdto.ChannelRuntime, bool, error) {
-				return channelsdto.ChannelRuntime{BaseURL: baseURL, APIKey: "k"}, true, nil
+				return channel, true, nil
 			},
 			GetChannelModel: func(*gorm.DB, string, string) (ChannelModel, bool, error) {
-				return ChannelModel{ModelKey: "demo", Protocol: "fake-image", Capability: "image", Enabled: true, CapabilityConfigJSON: `{"version":1,"image":{"maxOutputs":1}}`}, true, nil
+				return ChannelModel{ID: "cm-1", ChannelID: channel.ID, ModelKey: "demo", Protocol: "fake-image", Capability: "image", Enabled: true, CapabilityConfigJSON: capJSON}, true, nil
 			},
-			ResolveStoredChannelModelCapability: func(ChannelModel) (*channelsvc.ModelCapabilityConfig, error) {
+			ResolveStoredChannelModelCapability: func(*gorm.DB, ChannelModel) (*channelsvc.ModelCapabilityConfig, error) {
 				return &channelsvc.ModelCapabilityConfig{Image: &channelsvc.ImageCapabilityConfig{MaxOutputs: 1}}, nil
 			},
 		},

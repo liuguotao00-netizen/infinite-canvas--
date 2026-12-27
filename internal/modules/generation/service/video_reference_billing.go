@@ -1,7 +1,7 @@
 package service
 
 import (
-	settingssvc "mfncanvas/internal/modules/settings/service"
+	"mfncanvas/internal/platform/kernel"
 )
 
 // ReferenceVideoUsage 描述一次视频请求中的参考视频（用于报价/预授权）。
@@ -16,7 +16,7 @@ func ValidateReferenceVideoUsageForReserve(enabled bool, usage ReferenceVideoUsa
 		return nil
 	}
 	if !usage.AllDurationsKnown {
-		return settingssvc.BadRequest("参考视频时长无法确认，暂不能按参考视频计费提交，请确保参考视频已上传并包含时长信息")
+		return kernel.BadRequest("参考视频时长无法确认，暂不能按参考视频计费提交，请确保参考视频已上传并包含时长信息")
 	}
 	return nil
 }

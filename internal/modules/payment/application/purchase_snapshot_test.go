@@ -3,16 +3,18 @@ package application
 import (
 	billingdto "mfncanvas/internal/modules/billing/dto"
 	paymentdto "mfncanvas/internal/modules/payment/dto"
+	paymentmodel "mfncanvas/internal/modules/payment/model"
 	gateway "mfncanvas/internal/modules/payment/service/gateway"
 	"testing"
 )
 
 func TestPurchaseSnapshotAndStock(t *testing.T) {
 	db := openPaymentTestStore(t)
-	p := billingdto.TopupProduct{ID: "inventory", Name: "测试", Kind: billingdto.TopupProductKindCredits, Enabled: true, Currency: "CNY", AmountFen: 100, CreditsMicrocredits: 123, SaleStrategy: billingdto.TopupSaleStrategyInventory, StockTotal: 1, StockRemaining: 1, UpdatedAt: "2026-01-01T00:00:00Z"}
-	if err := db.Create(&p).Error; err != nil {
+	if err := db.Exec("INSERT INTO users (id, username, role, status) VALUES (?, ?, 'user', 'active')", "test", "test-user").Error; err != nil {
 		t.Fatal(err)
 	}
+	p := billingdto.TopupProduct{ID: "inventory", Name: "测试", Kind: billingdto.TopupProductKindCredits, Enabled: true, Currency: "CNY", AmountFen: 100, CreditsMicrocredits: 123, SaleStrategy: billingdto.TopupSaleStrategyInventory, StockTotal: 1, StockRemaining: 1, UpdatedAt: "2026-01-01T00:00:00Z"}
+	seedTopupProduct(t, db, p)
 	o := paymentdto.PaymentOrder{ID: "one", UserID: "test", MerchantOrderNo: "test", IdempotencyKey: "key", ProductID: p.ID, ProductName: p.Name, ProductKind: "credits", ProductSnapshotAt: p.UpdatedAt, AmountFen: 100, ChargeAmountFen: 100, Currency: "CNY", ChargeCurrency: "CNY", CreditsMicrocredits: 124, Status: paymentdto.PaymentOrderStatusCreated}
 	if _, err := CreatePaymentOrderWithProduct(db, &o, true, true); err == nil {
 		t.Fatal("权益变更仍然扣库")
@@ -23,10 +25,10 @@ func TestPurchaseSnapshotAndStock(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := db.First(&p, "id = ?", p.ID).Error; err != nil || p.StockRemaining != 0 {
+	if err := db.Table("topup_products").Where("id = ?", p.ID).Take(&p).Error; err != nil || p.StockRemaining != 0 {
 		t.Fatal(err, p.StockRemaining)
 	}
-	if err := db.Model(&o).UpdateColumn("credits_microcredits", 0).Error; err != nil {
+	if err := db.Model(&paymentmodel.PaymentOrder{}).Where("id = ?", o.ID).UpdateColumn("credits_microcredits", 0).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := gateway.FulfillPaymentOrder(db, o.MerchantOrderNo, "trade", "", " "); err == nil {

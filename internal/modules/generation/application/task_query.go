@@ -128,7 +128,7 @@ func (svc Service) mapStandardPollQuery(task *generationdto.Task, providerID str
 }
 
 func (svc Service) queryEvidenceFromTask(task *generationdto.Task, providerID string) generationsvc.TaskQueryEvidence {
-	base := svc.baseSettlementEvidence(task)
+	base := svc.baseSettlementEvidence(svc.store, task)
 	if providerID != "" {
 		base.ProviderRequestID = providerID
 	} else if task != nil {

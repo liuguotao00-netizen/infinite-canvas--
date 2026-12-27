@@ -1,29 +1,72 @@
 package payment
 
-import "strings"
+import (
+	"strings"
 
-// ConfigField 渠道配置表单字段（对齐影策清单 Configuration.Fields）。
-type ConfigField struct {
-	Name        string `json:"name"`
-	Type        string `json:"type"` // string|textarea|password|url|bool
-	Label       string `json:"label"`
-	Required    bool   `json:"required"`
-	Secret      bool   `json:"secret,omitempty"`
-	Default     string `json:"default,omitempty"`
-	Description string `json:"description,omitempty"`
-}
+	paymentsdk "mfncanvas/payment-sdk"
+)
 
-// ExpiryPolicy 未支付关单时限策略。
-type ExpiryPolicy struct {
-	DefaultMinutes int `json:"defaultMinutes"`
-	MinMinutes     int `json:"minMinutes"`
-	MaxMinutes     int `json:"maxMinutes"`
-}
+// ConfigField 渠道配置表单字段（复用 payment-sdk 权威定义，对齐插件清单 Configuration.Fields）。
+type ConfigField = paymentsdk.ConfigField
+
+// ExpiryPolicy 未支付关单时限策略（复用 payment-sdk 权威定义）。
+type ExpiryPolicy = paymentsdk.ExpiryPolicy
 
 func DefaultExpiryPolicy() ExpiryPolicy {
 	return ExpiryPolicy{DefaultMinutes: 30, MinMinutes: 5, MaxMinutes: 1440}
 }
 
+// ExpiryPolicyForDescriptor 返回渠道生效的未支付关单时限策略：
+// 优先采用插件 manifest 声明的合法边界（如支付FM 10/3/15 分钟），未声明或非法时回落默认 30/5/1440。
+func ExpiryPolicyForDescriptor(desc Descriptor) ExpiryPolicy {
+	return normalizeExpiryPolicy(desc.ExpiryPolicy)
+}
+
+func normalizeExpiryPolicy(policy ExpiryPolicy) ExpiryPolicy {
+	if policy.MinMinutes > 0 && policy.MaxMinutes >= policy.MinMinutes &&
+		policy.DefaultMinutes >= policy.MinMinutes && policy.DefaultMinutes <= policy.MaxMinutes {
+		return policy
+	}
+	return DefaultExpiryPolicy()
+}
+
+// ConfigFieldsForDescriptor 优先返回插件 manifest 声明的配置字段；
+// 仅当插件未提供字段时才按精确内置 providerID 回退，绝不将未知渠道误配为支付宝字段。
+// 对支付宝渠道自动确保包含可选的 returnUrl 同步回跳字段，避免官方包清单缺失该项导致无法配置回跳地址。
+func ConfigFieldsForDescriptor(desc Descriptor) []ConfigField {
+	if len(desc.ConfigFields) > 0 {
+		out := make([]ConfigField, len(desc.ConfigFields))
+		for i, field := range desc.ConfigFields {
+			copied := field
+			if len(field.Values) > 0 {
+				copied.Values = append([]string(nil), field.Values...)
+			}
+			out[i] = copied
+		}
+		return ensureAlipayReturnURLField(desc.ID, out)
+	}
+	return ConfigFieldsForProvider(desc.ID)
+}
+
+// ensureAlipayReturnURLField 为支付宝电脑网站支付确保存在可选的 returnUrl 同步回跳配置项（幂等）。
+func ensureAlipayReturnURLField(providerID string, fields []ConfigField) []ConfigField {
+	if strings.TrimSpace(providerID) != paymentpluginsProviderAlipayPage() {
+		return fields
+	}
+	for _, field := range fields {
+		if strings.TrimSpace(field.Name) == "returnUrl" {
+			return fields
+		}
+	}
+	return append(fields, ConfigField{
+		Name:        "returnUrl",
+		Type:        "url",
+		Label:       "同步回跳地址",
+		Description: "支付完成后浏览器同步跳回的页面地址（可选）。",
+	})
+}
+
+// ConfigFieldsForProvider 仅对内置微信/支付宝渠道提供兜底配置字段，其他渠道必须由插件 manifest.Configuration.Fields 声明。
 func ConfigFieldsForProvider(providerID string) []ConfigField {
 	common := []ConfigField{
 		{Name: "settlementCurrency", Type: "string", Label: "结算货币", Required: true, Default: "CNY", Description: "渠道实收货币，通常为 CNY。"},
@@ -41,7 +84,7 @@ func ConfigFieldsForProvider(providerID string) []ConfigField {
 			{Name: "wechatPayPublicKeyId", Type: "string", Label: "微信支付公钥 ID", Required: true},
 			{Name: "wechatPayPublicKey", Type: "textarea", Label: "微信支付公钥", Required: true, Secret: true},
 		}, common...)
-	default:
+	case paymentpluginsProviderAlipayPage():
 		return append([]ConfigField{
 			{Name: "siteOrigin", Type: "url", Label: "服务器公网地址", Required: true, Description: "用于生成支付宝异步通知地址。"},
 			{Name: "appId", Type: "string", Label: "应用 AppID", Required: true},
@@ -52,11 +95,25 @@ func ConfigFieldsForProvider(providerID string) []ConfigField {
 			{Name: "sandbox", Type: "bool", Label: "沙箱环境", Default: "false"},
 			{Name: "returnUrl", Type: "url", Label: "同步回跳地址"},
 		}, common...)
+	default:
+		return nil
 	}
 }
 
 func paymentpluginsProviderWeChat() string {
 	return "wechat-native"
+}
+
+func paymentpluginsProviderAlipayPage() string {
+	return "alipay-page-pay"
+}
+
+// IdentityFieldsForDescriptor 优先使用插件声明的商户身份字段，未声明时再按精确内置 providerID 回退。
+func IdentityFieldsForDescriptor(desc Descriptor) []string {
+	if len(desc.IdentityFields) > 0 {
+		return append([]string(nil), desc.IdentityFields...)
+	}
+	return IdentityFieldsForProvider(desc.ID)
 }
 
 func IdentityFieldsForProvider(providerID string) []string {
@@ -66,17 +123,6 @@ func IdentityFieldsForProvider(providerID string) []string {
 	case "alipay-page-pay":
 		return []string{"appId", "sellerId"}
 	default:
-		return []string{"appId"}
-	}
-}
-
-func SummaryFromConfig(providerID string, values Config) map[string]any {
-	switch strings.TrimSpace(providerID) {
-	case "wechat-native":
-		return map[string]any{"appId": values["appId"], "mchId": values["mchId"], "merchantSerialNo": values["merchantSerialNo"]}
-	case "alipay-page-pay":
-		return map[string]any{"appId": values["appId"], "sellerId": values["sellerId"], "gateway": values["gateway"]}
-	default:
-		return map[string]any{"appId": values["appId"], "sandbox": values["sandbox"], "returnUrl": values["returnUrl"]}
+		return nil
 	}
 }

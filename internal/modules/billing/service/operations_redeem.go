@@ -9,6 +9,7 @@ import (
 	"gorm.io/gorm"
 
 	billingdto "mfncanvas/internal/modules/billing/dto"
+	billingmodel "mfncanvas/internal/modules/billing/model"
 	billingrepository "mfncanvas/internal/modules/billing/repository"
 	usersdto "mfncanvas/internal/modules/users/dto"
 	audit "mfncanvas/internal/platform/audit"
@@ -22,27 +23,35 @@ func AdminCreateRedeemBatch(store *gorm.DB, actor usersdto.Actor, req CreateRede
 	}
 	micro := req.AmountMicrocredits
 	if micro <= 0 {
-		return nil, errors.New("兑换额度必须大于 0")
+		return nil, kernel.BadRequest("兑换额度必须大于 0")
 	}
 	if micro > MaxTopupCreditsMicrocredits {
-		return nil, errors.New("兑换额度超出上限")
+		return nil, kernel.BadRequest("兑换额度超出上限")
 	}
 	if req.Count <= 0 || req.Count > 5000 {
-		return nil, errors.New("兑换码数量须在 1-5000")
+		return nil, kernel.BadRequest("兑换码数量须在 1-5000")
 	}
 	cap := strings.ToLower(strings.TrimSpace(req.AllowedCapability))
 	if cap != "" && cap != "image" && cap != "video" {
-		return nil, errors.New("allowedCapability 仅支持 image/video")
+		return nil, kernel.BadRequest("allowedCapability 仅支持 image/video")
 	}
 	now := time.Now().UTC()
+	expiresAt := strings.TrimSpace(req.ExpiresAt)
+	if expiresAt != "" {
+		parsedExp, err := time.Parse(time.RFC3339, expiresAt)
+		if err != nil {
+			return nil, kernel.BadRequest("过期时间格式无效，请使用 RFC3339 格式")
+		}
+		expiresAt = parsedExp.UTC().Format(time.RFC3339)
+	}
 	batch := billingdto.RedeemBatch{
 		ID: kernel.PrefixedID("rdb"), AmountMicrocredits: micro, Count: req.Count,
 		Note: truncateRedeemNote(req.Note), OnePerUser: req.OnePerUser,
-		AllowedCapability: cap, CreatedBy: actor.ID, ExpiresAt: strings.TrimSpace(req.ExpiresAt),
+		AllowedCapability: cap, CreatedBy: actor.ID, ExpiresAt: expiresAt,
 		CreatedAt: now.Format(time.RFC3339),
 	}
 	plainCodes := make([]string, 0, req.Count)
-	codes := make([]billingdto.RedeemCode, 0, req.Count)
+	codes := make([]billingmodel.RedeemCode, 0, req.Count)
 	for i := 0; i < req.Count; i++ {
 		plain, err := GenerateRedeemCodePlain()
 		if err != nil {
@@ -53,7 +62,7 @@ func AdminCreateRedeemBatch(store *gorm.DB, actor usersdto.Actor, req CreateRede
 		if len(suffix) > 4 {
 			suffix = suffix[len(suffix)-4:]
 		}
-		codes = append(codes, billingdto.RedeemCode{
+		codes = append(codes, billingmodel.RedeemCode{
 			ID: kernel.PrefixedID("rdc"), BatchID: batch.ID, CodeHash: hash, CodeSuffix: suffix,
 			AmountMicrocredits: micro, Status: billingdto.RedeemCodeUnused,
 			ExpiresAt: batch.ExpiresAt, CreatedAt: batch.CreatedAt,
@@ -118,7 +127,7 @@ func AdminDisableRedeemBatch(store *gorm.DB, actor usersdto.Actor, batchID strin
 
 func ApplyRedeemCode(store *gorm.DB, actor usersdto.Actor, plainCode, clientIP string) (RedeemCodeResult, error) {
 	if actor.ID == "" {
-		return RedeemCodeResult{}, errors.New(kernel.MsgLoginRequired)
+		return RedeemCodeResult{}, kernel.Unauthorized(kernel.MsgLoginRequired)
 	}
 	plain := strings.ToUpper(strings.TrimSpace(plainCode))
 	plain = strings.ReplaceAll(plain, "-", "")
@@ -133,21 +142,35 @@ func ApplyRedeemCode(store *gorm.DB, actor usersdto.Actor, plainCode, clientIP s
 	if preview == nil {
 		return RedeemCodeResult{}, kernel.NewBusinessError(kernel.ReasonRedeemInvalid, billingrepository.ErrRedeemInvalid.Error())
 	}
-	batch, _ := billingrepository.NewStore(store).GetRedeemBatchByID(preview.BatchID)
-	batchOnePerUser := batch != nil && batch.OnePerUser
+	// 必须严格 fail-closed：批次查询报错或批次不存在时严禁继续核销，避免绕过 OnePerUser 或错充通用池。
+	batch, err := billingrepository.NewStore(store).GetRedeemBatchByID(preview.BatchID)
+	if err != nil {
+		return RedeemCodeResult{}, err
+	}
+	if batch == nil {
+		return RedeemCodeResult{}, kernel.NewBusinessError(kernel.ReasonRedeemInvalid, billingrepository.ErrRedeemInvalid.Error())
+	}
+	batchOnePerUser := batch.OnePerUser
 	now := time.Now().UTC()
-	pool := billingdto.CreditPoolGeneral
-	if batch != nil {
-		switch batch.AllowedCapability {
-		case "image":
-			pool = billingdto.CreditPoolImage
-		case "video":
-			pool = billingdto.CreditPoolVideo
+	if expRaw := strings.TrimSpace(batch.ExpiresAt); expRaw != "" {
+		exp, parseErr := time.Parse(time.RFC3339, expRaw)
+		if parseErr != nil {
+			return RedeemCodeResult{}, kernel.NewBusinessError(kernel.ReasonRedeemInvalid, billingrepository.ErrRedeemInvalid.Error())
+		}
+		if !exp.After(now) {
+			return RedeemCodeResult{}, kernel.NewBusinessError(kernel.ReasonRedeemExpired, billingrepository.ErrRedeemExpired.Error())
 		}
 	}
+	pool := billingdto.CreditPoolGeneral
+	switch batch.AllowedCapability {
+	case "image":
+		pool = billingdto.CreditPoolImage
+	case "video":
+		pool = billingdto.CreditPoolVideo
+	}
 	entry := billingdto.CreditLedgerEntry{
-		ID: kernel.PrefixedID("credit"), UserID: actor.ID, Type: billingdto.CreditLedgerRedeem,
-		Pool: string(pool), RedeemCodeID: preview.ID, Note: "兑换码兑换", CreatedAt: now.Format(time.RFC3339),
+		UserID: actor.ID, Type: billingdto.CreditLedgerRedeem,
+		Pool: string(pool), RedeemCodeID: preview.ID, Note: "兑换码兑换",
 	}
 	code, account, err := billingrepository.NewStore(store).RedeemCodeAtomic(hash, actor.ID, clientIP, batchOnePerUser, preview.BatchID, now, pool, entry)
 	if err != nil {

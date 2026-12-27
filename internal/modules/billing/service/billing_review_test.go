@@ -2,6 +2,7 @@ package service
 
 import (
 	"fmt"
+	"mfncanvas/internal/testutil/testdb"
 	"sync"
 	"testing"
 	"time"
@@ -12,7 +13,6 @@ import (
 	billingrepository "mfncanvas/internal/modules/billing/repository"
 	usersdto "mfncanvas/internal/modules/users/dto"
 	"mfncanvas/internal/platform/audit"
-	"mfncanvas/internal/platform/database"
 	kernel "mfncanvas/internal/platform/kernel"
 )
 
@@ -26,7 +26,7 @@ func seedReviewTask(t *testing.T, store *gorm.DB, id, userID, status, orderID st
 }
 
 func TestReconcileActiveTaskDoesNotSettleOrRefund(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	order := seedBillingOrder(t, store, billingdto.BillingOrder{
 		UserID: "u1", IdempotencyKey: "k-active", ReservedAmountMicrocredits: 1000, RequestHash: "h-active", TaskID: "task-active",
 	}, 2000)
@@ -59,7 +59,7 @@ func TestReconcileActiveTaskDoesNotSettleOrRefund(t *testing.T) {
 }
 
 func TestReconcileUnauthorizedAndVersionConflict(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	order := seedBillingOrder(t, store, billingdto.BillingOrder{
 		UserID: "u1", IdempotencyKey: "k-auth", ReservedAmountMicrocredits: 500, RequestHash: "h-auth",
 	}, 500)
@@ -79,7 +79,7 @@ func TestReconcileUnauthorizedAndVersionConflict(t *testing.T) {
 }
 
 func TestBatchReviewDedupConflictAndPartialFailure(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	admin := usersdto.Actor{ID: "admin-1", Role: "admin"}
 	first := seedBillingOrder(t, store, billingdto.BillingOrder{UserID: "u1", IdempotencyKey: "k-b1", ReservedAmountMicrocredits: 400, RequestHash: "hb1"}, 800)
 	second := seedBillingOrder(t, store, billingdto.BillingOrder{UserID: "u1", IdempotencyKey: "k-b2", ReservedAmountMicrocredits: 400, RequestHash: "hb2"}, 0)
@@ -123,7 +123,7 @@ func TestBatchReviewDedupConflictAndPartialFailure(t *testing.T) {
 }
 
 func TestSettleBillingDoesNotRestoreRefunded(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	order := seedBillingOrder(t, store, billingdto.BillingOrder{
 		UserID: "u1", IdempotencyKey: "k-no-auto", ReservedAmountMicrocredits: 700, RequestHash: "h-no-auto",
 	}, 700)
@@ -144,7 +144,7 @@ func TestSettleBillingDoesNotRestoreRefunded(t *testing.T) {
 }
 
 func TestRestoreWaiveKeepsRefundedAndAudits(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	order := seedBillingOrder(t, store, billingdto.BillingOrder{
 		UserID: "u1", IdempotencyKey: "k-waive", ReservedAmountMicrocredits: 300, RequestHash: "h-waive",
 	}, 300)
@@ -178,7 +178,7 @@ func TestBillingFailureUncertainUsesTypedErrors(t *testing.T) {
 }
 
 func TestConcurrentSettleSameReviewVersionOnlyOnce(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	order := seedBillingOrder(t, store, billingdto.BillingOrder{
 		UserID: "u1", IdempotencyKey: "k-race-review", ReservedAmountMicrocredits: 800, RequestHash: "h-race-review",
 	}, 800)

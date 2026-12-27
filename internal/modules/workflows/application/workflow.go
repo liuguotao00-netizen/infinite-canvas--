@@ -34,7 +34,7 @@ func (svc Service) ListPublicCreativeWorkflows(catalog string) ([]workflowssvc.C
 }
 
 func (svc Service) ListCreativeWorkflows(ctx context.Context, catalog string) ([]workflowssvc.CreativeWorkflowPayload, error) {
-	store := svc.store
+	store := svc.store.WithContext(ctx)
 	user, ok := svc.currentUser(ctx)
 	if !ok {
 		return nil, errors.New(kernel.MsgLoginRequired)
@@ -47,7 +47,7 @@ func (svc Service) ListCreativeWorkflows(ctx context.Context, catalog string) ([
 	var err error
 	switch catalog {
 	case workflowsmodel.WorkflowCatalogPersonal:
-		records, err = workflowsrepository.NewStore(store).ListPersonalCreativeWorkflows(user.ID)
+		records, err = workflowsrepository.NewStore(store).WithContext(ctx).ListPersonalCreativeWorkflows(user.ID)
 	default:
 		return nil, errors.New("请使用公开接口浏览官方或社区工作流")
 	}
@@ -58,7 +58,8 @@ func (svc Service) ListCreativeWorkflows(ctx context.Context, catalog string) ([
 }
 
 func (svc Service) SaveCreativeWorkflow(ctx context.Context, payload workflowssvc.CreativeWorkflowPayload) (workflowssvc.CreativeWorkflowPayload, error) {
-	store := svc.store
+	store := svc.store.WithContext(ctx)
+	repo := workflowsrepository.NewStore(store).WithContext(ctx)
 	user, ok := svc.currentUser(ctx)
 	if !ok {
 		return workflowssvc.CreativeWorkflowPayload{}, errors.New(kernel.MsgLoginRequired)
@@ -67,7 +68,7 @@ func (svc Service) SaveCreativeWorkflow(ctx context.Context, payload workflowssv
 	id := strings.TrimSpace(payload.ID)
 	var existing workflowsmodel.CreativeWorkflow
 	if id != "" {
-		record, found, err := workflowsrepository.NewStore(store).GetCreativeWorkflow(id)
+		record, found, err := repo.GetCreativeWorkflow(id)
 		if err != nil {
 			return workflowssvc.CreativeWorkflowPayload{}, err
 		}
@@ -123,7 +124,7 @@ func (svc Service) SaveCreativeWorkflow(ctx context.Context, payload workflowssv
 	if strings.TrimSpace(record.Data) == "" {
 		record.Data = "{}"
 	}
-	saved, err := workflowsrepository.NewStore(store).SaveCreativeWorkflow(record)
+	saved, err := repo.SaveCreativeWorkflow(record)
 	if err != nil {
 		return workflowssvc.CreativeWorkflowPayload{}, err
 	}
@@ -131,12 +132,12 @@ func (svc Service) SaveCreativeWorkflow(ctx context.Context, payload workflowssv
 }
 
 func (svc Service) ForkCreativeWorkflow(ctx context.Context, id string) (workflowssvc.CreativeWorkflowPayload, error) {
-	store := svc.store
+	repo := workflowsrepository.NewStore(svc.store).WithContext(ctx)
 	user, ok := svc.currentUser(ctx)
 	if !ok {
 		return workflowssvc.CreativeWorkflowPayload{}, errors.New(kernel.MsgLoginRequired)
 	}
-	source, found, err := workflowsrepository.NewStore(store).GetCreativeWorkflow(id)
+	source, found, err := repo.GetCreativeWorkflow(id)
 	if err != nil {
 		return workflowssvc.CreativeWorkflowPayload{}, err
 	}
@@ -168,7 +169,7 @@ func (svc Service) ForkCreativeWorkflow(ctx context.Context, id string) (workflo
 		CreatedAt:        current,
 		UpdatedAt:        current,
 	}
-	saved, err := workflowsrepository.NewStore(store).SaveCreativeWorkflow(record)
+	saved, err := repo.SaveCreativeWorkflow(record)
 	if err != nil {
 		return workflowssvc.CreativeWorkflowPayload{}, err
 	}
@@ -176,12 +177,12 @@ func (svc Service) ForkCreativeWorkflow(ctx context.Context, id string) (workflo
 }
 
 func (svc Service) SubmitCreativeWorkflow(ctx context.Context, id string) (workflowssvc.CreativeWorkflowPayload, error) {
-	store := svc.store
+	repo := workflowsrepository.NewStore(svc.store).WithContext(ctx)
 	user, ok := svc.currentUser(ctx)
 	if !ok {
 		return workflowssvc.CreativeWorkflowPayload{}, errors.New(kernel.MsgLoginRequired)
 	}
-	record, found, err := workflowsrepository.NewStore(store).GetCreativeWorkflow(id)
+	record, found, err := repo.GetCreativeWorkflow(id)
 	if err != nil {
 		return workflowssvc.CreativeWorkflowPayload{}, err
 	}
@@ -199,7 +200,7 @@ func (svc Service) SubmitCreativeWorkflow(ctx context.Context, id string) (workf
 	record.PublishNote = ""
 	record.SubmittedAt = current
 	record.UpdatedAt = current
-	saved, err := workflowsrepository.NewStore(store).SaveCreativeWorkflow(record)
+	saved, err := repo.SaveCreativeWorkflow(record)
 	if err != nil {
 		return workflowssvc.CreativeWorkflowPayload{}, err
 	}
@@ -207,12 +208,12 @@ func (svc Service) SubmitCreativeWorkflow(ctx context.Context, id string) (workf
 }
 
 func (svc Service) DeleteCreativeWorkflow(ctx context.Context, id string) error {
-	store := svc.store
+	repo := workflowsrepository.NewStore(svc.store).WithContext(ctx)
 	user, ok := svc.currentUser(ctx)
 	if !ok {
 		return errors.New(kernel.MsgLoginRequired)
 	}
-	record, found, err := workflowsrepository.NewStore(store).GetCreativeWorkflow(id)
+	record, found, err := repo.GetCreativeWorkflow(id)
 	if err != nil {
 		return err
 	}
@@ -222,7 +223,7 @@ func (svc Service) DeleteCreativeWorkflow(ctx context.Context, id string) error 
 	if record.Catalog != workflowsmodel.WorkflowCatalogPersonal || record.OwnerUserID != user.ID {
 		return errors.New("只能删除自己的个人工作流")
 	}
-	return workflowsrepository.NewStore(store).DeleteCreativeWorkflow(id)
+	return repo.DeleteCreativeWorkflow(id)
 }
 
 func (svc Service) workflowPayloadsFromRecords(store *gorm.DB, records []workflowsmodel.CreativeWorkflow, currentUserID string) []workflowssvc.CreativeWorkflowPayload {

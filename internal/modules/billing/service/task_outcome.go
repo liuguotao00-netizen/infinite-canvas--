@@ -11,6 +11,19 @@ import (
 	billingrepository "mfncanvas/internal/modules/billing/repository"
 )
 
+// LockPersonalCreditAccountInTx 在事务内按用户锁定/创建个人算力账户，
+// 供支付履约等跨模块联合写入在锁定订单前预锁算力账户（保持统一锁序）。
+func LockPersonalCreditAccountInTx(tx *gorm.DB, userID string) error {
+	_, err := billingrepository.LockCreditAccountInTx(tx, userID)
+	return err
+}
+
+// LockTaskSettlementAccountInTx 供任务终态联合事务在写任务行前预锁账单归属的算力账户，
+// 保证联合事务内算力账户锁先于任务/账单/订单锁，避免与建单预占/退款的归账顺序反转。
+func LockTaskSettlementAccountInTx(tx *gorm.DB, orderID string) error {
+	return billingrepository.LockOrderCreditAccountInTx(tx, orderID)
+}
+
 // FinalizeTaskOutcomeInTx 是任务终态与账单终态同事务收敛的唯一入口：
 //   - succeeded：证据完整则结算；业务原因（证据缺失/金额非法/超过预授权）不返回错误，
 //     而是在同一事务内把账单置为 uncertain + error_text；数据库/状态冲突错误返回 error 让事务回滚重试。
@@ -20,6 +33,10 @@ func (s SettlementSources) FinalizeTaskOutcomeInTx(tx *gorm.DB, orderID string, 
 	orderID = strings.TrimSpace(orderID)
 	if orderID == "" {
 		return nil
+	}
+	// 算力账户锁必须先于账单锁获取（结算/退款会在已锁账单后更新账户）。
+	if err := billingrepository.LockOrderCreditAccountInTx(tx, orderID); err != nil {
+		return err
 	}
 	store := billingrepository.NewStore(tx)
 	order, err := billingrepository.LockBillingOrder(tx, orderID)
@@ -47,12 +64,44 @@ func (s SettlementSources) FinalizeTaskOutcomeInTx(tx *gorm.DB, orderID string, 
 			s.recordBillingTransition(previousStatus, billingdto.BillingStatusUncertain)
 			return nil
 		}
-		settleEvidence := billingrepository.SettlementEvidence{VideoSeconds: evidence.VideoSeconds}
-		if order.BillingMode == billingdto.BillingModeToken {
-			settleEvidence.Usage = taskOutcomeTokenUsage(order, evidence.TokenUsage)
+		if !evidence.Delivered {
+			reason := firstNonBlankText(outcome.Reason, "任务尚未完成结果交付，费用待人工核对")
+			if err := markLockedOrderUncertain(tx, order, reason); err != nil {
+				return err
+			}
+			s.recordBillingTransition(previousStatus, billingdto.BillingStatusUncertain)
+			return nil
 		}
-		businessFailure, settleErr := store.SettleLockedOrderWithEvidence(tx, order, settleEvidence, evidence.AudioDurationMs, providerRequestID)
-		if businessFailure {
+		if order.BillingMode == billingdto.BillingModeImageUsage && strings.TrimSpace(order.ImageUsageJSON) == "" {
+			if evidence.ImageUsage == nil {
+				reason := "生成成功但积分结算失败：缺少图片实际用量证据"
+				if err := markLockedOrderUncertain(tx, order, reason); err != nil {
+					return err
+				}
+				s.recordBillingTransition(previousStatus, billingdto.BillingStatusUncertain)
+				return nil
+			}
+			if err := store.RecordImageBillingUsageInTx(tx, order.ID, evidence.ImageUsage); err != nil {
+				reason := "生成成功但积分结算失败：图片实际用量证据无效：" + err.Error()
+				if markErr := markLockedOrderUncertain(tx, order, reason); markErr != nil {
+					return markErr
+				}
+				s.recordBillingTransition(previousStatus, billingdto.BillingStatusUncertain)
+				return nil
+			}
+			reloaded, loadErr := billingrepository.GetBillingOrderInTx(tx, order.ID)
+			if loadErr != nil {
+				return loadErr
+			}
+			if reloaded != nil {
+				*order = *reloaded
+			}
+		}
+		if providerRequestID != "" {
+			order.ProviderRequestID = providerRequestID
+		}
+		settlePatch, businessFailure, settleErr := settlementEvidenceForOrder(order, evidence, evidence.AudioDurationMs)
+		if businessFailure || settleErr != nil {
 			reason := "生成成功但积分结算失败：" + firstNonBlankText(errorText(settleErr), "结算证据不完整")
 			if err := markLockedOrderUncertain(tx, order, reason); err != nil {
 				return err
@@ -60,8 +109,8 @@ func (s SettlementSources) FinalizeTaskOutcomeInTx(tx *gorm.DB, orderID string, 
 			s.recordBillingTransition(previousStatus, billingdto.BillingStatusUncertain)
 			return nil
 		}
-		if settleErr != nil {
-			return settleErr
+		if err := store.ApplySettlementToLockedOrder(tx, order, settlePatch); err != nil {
+			return err
 		}
 		s.recordBillingTransition(previousStatus, billingdto.BillingStatusSettled)
 		return nil
@@ -108,25 +157,6 @@ func taskOutcomeRequiresReview(outcome billingdto.TaskSettlementOutcome, evidenc
 	return false
 }
 
-func taskOutcomeTokenUsage(order *billingdto.BillingOrder, evidence *billingdto.SettlementTokenUsage) billingrepository.BillingTokenUsage {
-	if evidence != nil && evidence.Available {
-		return billingrepository.BillingTokenUsage{
-			InputTokens: evidence.InputTokens, OutputTokens: evidence.OutputTokens,
-			CachedTokens: evidence.CachedTokens, CacheWriteTokens: evidence.CacheWriteTokens,
-			Available: true,
-		}
-	}
-	// 兼容已在同一事务前固化用量（如工作流预写）；若证据明确标记不可用则不再回退，交由 uncertain。
-	if evidence == nil && order.UsageAvailable && (order.Capability != "video" || order.OutputTokens > 0) {
-		return billingrepository.BillingTokenUsage{
-			InputTokens: order.InputTokens, OutputTokens: order.OutputTokens,
-			CachedTokens: order.CachedTokens, CacheWriteTokens: order.CacheWriteTokens,
-			Available: true,
-		}
-	}
-	return billingrepository.BillingTokenUsage{}
-}
-
 func markLockedOrderUncertain(tx *gorm.DB, order *billingdto.BillingOrder, reason string) error {
 	if order == nil {
 		return billingrepository.ErrBillingStateConflict
@@ -140,6 +170,25 @@ func markLockedOrderUncertain(tx *gorm.DB, order *billingdto.BillingOrder, reaso
 		"error_text": reason,
 		"note":       reason,
 		"updated_at": now,
+	}
+	// 同步持久化已计算出的超限未截断金额与真实用量快照，避免转 uncertain 后丢失核对依据。
+	if order.UncappedAmountMicrocredits > 0 {
+		updates["uncapped_amount_microcredits"] = order.UncappedAmountMicrocredits
+	}
+	if order.Quantity > 0 {
+		updates["quantity"] = order.Quantity
+	}
+	if order.UsageAvailable {
+		updates["input_tokens"] = order.InputTokens
+		updates["output_tokens"] = order.OutputTokens
+		updates["cached_tokens"] = order.CachedTokens
+		updates["cache_write_tokens"] = order.CacheWriteTokens
+		updates["token_price_rule"] = order.TokenPriceRule
+		updates["usage_source"] = order.UsageSource
+		updates["usage_available"] = order.UsageAvailable
+	}
+	if strings.TrimSpace(order.ProviderRequestID) != "" {
+		updates["provider_request_id"] = strings.TrimSpace(order.ProviderRequestID)
 	}
 	if err := billingrepository.TransitionBillingOrderTx(tx, order.ID, order.Status, billingdto.BillingStatusUncertain, updates); err != nil {
 		return err

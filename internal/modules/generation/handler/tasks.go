@@ -24,7 +24,7 @@ func (endpoints Endpoints) CreateTask(w http.ResponseWriter, r *http.Request) {
 	if err := httpx.DecodeJSON(w, r, &body); err != nil {
 		return
 	}
-	result, err := endpoints.TasksUseCases.CreateTask(r.Context(), user, body)
+	result, err := endpoints.TasksUseCases.CreateTask(r.Context(), user.Actor(), body)
 	if err != nil {
 		httpx.FailError(w, err)
 		return
@@ -139,7 +139,7 @@ func (endpoints Endpoints) GetTask(w http.ResponseWriter, r *http.Request, id st
 		httpx.Fail(w, "未登录或权限不足")
 		return
 	}
-	result, err := endpoints.TasksUseCases.GetTask(r.Context(), user, id)
+	result, err := endpoints.TasksUseCases.GetTask(r.Context(), user.Actor(), id)
 	if err != nil {
 		httpx.FailError(w, err)
 		return
@@ -195,7 +195,7 @@ func (endpoints Endpoints) CancelTask(w http.ResponseWriter, r *http.Request, id
 		httpx.Fail(w, "未登录或权限不足")
 		return
 	}
-	if err := endpoints.TasksUseCases.CancelTask(user, id); err != nil {
+	if err := endpoints.TasksUseCases.CancelTask(user.Actor(), id); err != nil {
 		httpx.FailError(w, err)
 		return
 	}

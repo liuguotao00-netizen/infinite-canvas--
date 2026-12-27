@@ -10,7 +10,8 @@ import (
 	channelsdto "mfncanvas/internal/modules/channels/dto"
 	channelssvc "mfncanvas/internal/modules/channels/service"
 	generationsvc "mfncanvas/internal/modules/generation/service"
-	settingssvc "mfncanvas/internal/modules/settings/service"
+	logssvc "mfncanvas/internal/modules/logs/service"
+	kernel "mfncanvas/internal/platform/kernel"
 	"mfncanvas/internal/shared/protocol"
 )
 
@@ -30,6 +31,18 @@ func (svc Service) RunChannelModelProbe(ctx context.Context, probe channelssvc.C
 	if err != nil {
 		return err
 	}
+	// 为渠道模型连通性探测注入完整日志归属（渠道/模型/能力/协议），避免管理端日志出现空白模型与未记录协议插件。
+	probeMeta := logssvc.ProviderAnalyticsFromContext(testCtx)
+	probeMeta.ChannelID = kernel.FirstNonBlankRaw(strings.TrimSpace(probe.Channel.ID), probeMeta.ChannelID)
+	probeMeta.ChannelName = kernel.FirstNonBlankRaw(strings.TrimSpace(probe.Channel.Name), probeMeta.ChannelName)
+	probeMeta.Model = kernel.FirstNonBlankRaw(strings.TrimSpace(modelKey), strings.TrimSpace(providerKey), probeMeta.Model)
+	probeMeta.Capability = kernel.FirstNonBlankRaw(strings.TrimSpace(capability), probeMeta.Capability)
+	probeMeta.Operation = kernel.FirstNonBlankRaw(probeMeta.Operation, "channel_probe")
+	if strings.TrimSpace(protocolID) != "" {
+		probeMeta.APICallProtocol.ProtocolProviderID = kernel.FirstNonBlankRaw(probeMeta.APICallProtocol.ProtocolProviderID, strings.TrimSpace(protocolID))
+	}
+	testCtx = context.WithValue(testCtx, logssvc.ProviderAnalyticsKey{}, probeMeta)
+	testCtx = generationsvc.WithProviderLogSource(testCtx, "channel-probe")
 	switch capability {
 	case "text":
 		row := ChannelModel{Protocol: protocolID, ModelKey: modelKey, ProviderModelKey: providerKey}
@@ -52,14 +65,14 @@ func (svc Service) RunChannelModelProbe(ctx context.Context, probe channelssvc.C
 			if submitErr != nil {
 				return submitErr
 			}
-			return settingssvc.BadRequest("当前模型协议未安装或未启用")
+			return kernel.BadRequest("当前模型协议未安装或未启用")
 		}
 		if submitErr != nil {
 			return submitErr
 		}
 		_ = out
 	default:
-		return settingssvc.BadRequest("不支持的能力类型")
+		return kernel.BadRequest("不支持的能力类型")
 	}
 	return err
 }
@@ -75,7 +88,7 @@ func (svc Service) runVideoChannelModelProbe(store *gorm.DB, ctx context.Context
 		return err
 	}
 	if !handled || adapter == nil {
-		return settingssvc.BadRequest("当前模型协议未安装或未启用")
+		return kernel.BadRequest("当前模型协议未安装或未启用")
 	}
 	request := protocolRequestFromInput(gen)
 	out, submitErr := svc.SubmitDeclarativeProtocolTask(store, testCtx, gen, adapter)
@@ -95,10 +108,10 @@ func (svc Service) runVideoChannelModelProbe(store *gorm.DB, ctx context.Context
 		taskID = strings.TrimSpace(taskID)
 	}
 	if taskID == "" {
-		return settingssvc.BadRequest("视频测试未返回上游任务 ID 或结果")
+		return kernel.BadRequest("视频测试未返回上游任务 ID 或结果")
 	}
 	if strings.TrimSpace(adapter.Metadata().Poll) == "" {
-		return settingssvc.BadRequest("视频测试任务已提交但当前协议未配置结果查询")
+		return kernel.BadRequest("视频测试任务已提交但当前协议未配置结果查询")
 	}
 	return svc.waitVideoProbeTask(testCtx, store, gen, adapter, request, taskID)
 }
@@ -140,7 +153,7 @@ func (svc Service) waitVideoProbeTask(ctx context.Context, store *gorm.DB, input
 		return nil
 	}
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "轮询超时") {
-		return settingssvc.BadRequest("视频测试超时：上游任务已提交但未在时限内完成，请到创作中心查看")
+		return kernel.BadRequest("视频测试超时：上游任务已提交但未在时限内完成，请到创作中心查看")
 	}
 	return err
 }

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"mfncanvas/internal/testutil/testdb"
 	"testing"
 
 	billingdto "mfncanvas/internal/modules/billing/dto"
@@ -8,12 +9,11 @@ import (
 	billingsvc "mfncanvas/internal/modules/billing/service"
 	generationdto "mfncanvas/internal/modules/generation/dto"
 	generationrepository "mfncanvas/internal/modules/generation/repository"
-	"mfncanvas/internal/platform/database"
 	taskstate "mfncanvas/internal/shared/taskstate"
 )
 
 func TestBindAcceptedProviderRequestWritesTaskAndBillingTogether(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	if _, err := billingrepository.NewStore(store).AddPoolAvailable("u1", billingdto.CreditPoolGeneral, 2000); err != nil {
 		t.Fatal(err)
 	}

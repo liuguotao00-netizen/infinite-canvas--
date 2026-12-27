@@ -9,6 +9,7 @@ const (
 	PaymentOrderStatusClosed       PaymentOrderStatus = "closed"
 	PaymentOrderStatusCredited     PaymentOrderStatus = "credited"
 	PaymentOrderStatusCreateFailed PaymentOrderStatus = "create_failed"
+	PaymentOrderStatusPaidAnomaly  PaymentOrderStatus = "paid_anomaly"
 )
 
 const (
@@ -19,51 +20,51 @@ const (
 
 // PaymentOrder 充值支付订单（credits|storage|membership）。
 type PaymentOrder struct {
-	ID                    string             `json:"id" gorm:"primaryKey"`
-	UserID                string             `json:"userId" gorm:"index;uniqueIndex:idx_payment_user_idempotency,priority:1"`
-	IdempotencyKey        string             `json:"idempotencyKey" gorm:"size:120;uniqueIndex:idx_payment_user_idempotency,priority:2"`
-	ProductID             string             `json:"productId" gorm:"index"`
-	ProductName           string             `json:"productName" gorm:"size:191"`
-	ProductKind           string             `json:"productKind" gorm:"size:32;index"`
-	ProductSnapshotAt     string             `json:"productSnapshotAt" gorm:"size:64"`
+	ID                    string             `json:"id"`
+	UserID                string             `json:"userId"`
+	IdempotencyKey        string             `json:"idempotencyKey"`
+	ProductID             string             `json:"productId"`
+	ProductName           string             `json:"productName"`
+	ProductKind           string             `json:"productKind"`
+	ProductSnapshotAt     string             `json:"productSnapshotAt"`
 	CreditsMicrocredits   int64              `json:"creditsMicrocredits"`
 	StorageBytes          int64              `json:"storageBytes"`
 	StorageDurationDays   int                `json:"storageDurationDays"`
 	MembershipDays        int                `json:"membershipDays"`
-	MembershipGroup       string             `json:"membershipGroup" gorm:"size:40"`
-	MembershipStartsAt    string             `json:"membershipStartsAt" gorm:"size:64"`
-	MembershipEndsAt      string             `json:"membershipEndsAt" gorm:"size:64"`
+	MembershipGroup       string             `json:"membershipGroup"`
+	MembershipStartsAt    string             `json:"membershipStartsAt"`
+	MembershipEndsAt      string             `json:"membershipEndsAt"`
 	AmountFen             int64              `json:"amountFen"`
-	Currency              string             `json:"currency" gorm:"size:16"`
+	Currency              string             `json:"currency"`
 	ChargeAmountFen       int64              `json:"chargeAmountFen"`
-	ChargeCurrency        string             `json:"chargeCurrency" gorm:"size:8"`
+	ChargeCurrency        string             `json:"chargeCurrency"`
 	ExchangeRateMicros    int64              `json:"exchangeRateMicros"`
-	PaymentMethod         string             `json:"paymentMethod" gorm:"size:40"`
-	Status                PaymentOrderStatus `json:"status" gorm:"size:32;index"`
-	ProviderID            string             `json:"providerId" gorm:"size:80;index"`
-	PluginID              string             `json:"pluginId" gorm:"size:120"`
-	PluginVersion         string             `json:"pluginVersion" gorm:"size:40"`
-	ConfigVersion         string             `json:"configVersion" gorm:"size:64"`
-	ProviderConfigID      string             `json:"providerConfigId" gorm:"size:64;index"`
+	PaymentMethod         string             `json:"paymentMethod"`
+	Status                PaymentOrderStatus `json:"status"`
+	ProviderID            string             `json:"providerId"`
+	PluginID              string             `json:"pluginId"`
+	PluginVersion         string             `json:"pluginVersion"`
+	ConfigVersion         string             `json:"configVersion"`
+	ProviderConfigID      string             `json:"providerConfigId"`
 	ProviderConfigVersion int64              `json:"providerConfigVersion"`
-	CheckoutMode          string             `json:"checkoutMode,omitempty" gorm:"size:24"`
-	CheckoutValue         string             `json:"-" gorm:"type:text"`
-	CheckoutExpiresAt     string             `json:"checkoutExpiresAt,omitempty" gorm:"size:64"`
-	ExpiresAt             string             `json:"expiresAt" gorm:"size:64;index"`
-	StockReserved         bool               `json:"-" gorm:"not null;default:false"`
-	MerchantOrderNo       string             `json:"merchantOrderNo" gorm:"size:64;uniqueIndex"`
-	ProviderTradeNo       string             `json:"providerTradeNo,omitempty" gorm:"size:96;uniqueIndex:ux_payment_provider_trade_no,where:provider_trade_no <> ''"`
-	ProviderStatus        string             `json:"providerStatus,omitempty" gorm:"size:40"`
-	NotifyRaw             string             `json:"-" gorm:"type:text"`
-	PaidAt                string             `json:"paidAt" gorm:"size:64"`
-	CreditedAt            string             `json:"creditedAt,omitempty" gorm:"size:64"`
-	ClosedAt              string             `json:"closedAt,omitempty" gorm:"size:64"`
-	LastQueriedAt         string             `json:"lastQueriedAt,omitempty" gorm:"size:64"`
-	LastError             string             `json:"lastError,omitempty" gorm:"size:1000"`
-	CreatedAt             string             `json:"createdAt" gorm:"size:64"`
-	UpdatedAt             string             `json:"updatedAt" gorm:"size:64"`
+	CheckoutMode          string             `json:"checkoutMode,omitempty"`
+	CheckoutValue         string             `json:"-"`
+	CheckoutExpiresAt     string             `json:"checkoutExpiresAt,omitempty"`
+	ExpiresAt             string             `json:"expiresAt"`
+	StockReserved         bool               `json:"-"`
+	MerchantOrderNo       string             `json:"merchantOrderNo"`
+	ProviderTradeNo       string             `json:"providerTradeNo,omitempty"`
+	ProviderStatus        string             `json:"providerStatus,omitempty"`
+	NotifyRaw             string             `json:"-"`
+	PaidAt                string             `json:"paidAt"`
+	CreditedAt            string             `json:"creditedAt,omitempty"`
+	ClosedAt              string             `json:"closedAt,omitempty"`
+	LastQueriedAt         string             `json:"lastQueriedAt,omitempty"`
+	LastError             string             `json:"lastError,omitempty"`
+	CreatedAt             string             `json:"createdAt"`
+	UpdatedAt             string             `json:"updatedAt"`
 
-	UserDisplayName string `json:"userDisplayName" gorm:"->;-:migration"`
+	UserDisplayName string `json:"userDisplayName"`
 }
 
 type PaymentOrderList struct {

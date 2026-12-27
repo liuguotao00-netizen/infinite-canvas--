@@ -62,14 +62,16 @@ func (svc Refunds) autoRefundReviewBilling(ctx context.Context) int {
 
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
+	ctxStore := store.WithContext(ctx)
+	repo := billingrepository.NewStore(store).WithContext(ctx)
 
-	enabled, err := BillingAutoRefundEnabled(store)
+	enabled, err := BillingAutoRefundEnabled(ctxStore)
 	if err != nil || !enabled {
 		state.cursor, state.failures = nil, map[string]billingAutoRefundFailure{}
 		return 0
 	}
 
-	orders, err := billingrepository.NewStore(store).AutoRefundableBillingOrders(svc.failedTaskIDs(store, true), BillingAutoRefundBatch, state.cursor)
+	orders, err := repo.AutoRefundableBillingOrders(svc.failedTaskIDs(ctxStore, true), BillingAutoRefundBatch, state.cursor)
 	if err != nil {
 		slog.Warn("billing auto-refund query failed", "err", err)
 		return 0
@@ -85,7 +87,7 @@ func (svc Refunds) autoRefundReviewBilling(ctx context.Context) int {
 			state.cursor = &billingrepository.BillingAutoRefundCursor{CreatedAt: order.CreatedAt, ID: order.ID}
 			continue
 		}
-		changed, err := billingrepository.NewStore(store).AutoRefundBillingOrder(svc.lockRefundTask, order.ID, "")
+		changed, err := repo.AutoRefundBillingOrder(svc.lockRefundTask, order.ID, "")
 		if ctx.Err() != nil && err != nil {
 			return refunded
 		}

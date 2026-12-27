@@ -2,7 +2,7 @@ package repository
 
 import (
 	billingdto "mfncanvas/internal/modules/billing/dto"
-	billingrules "mfncanvas/internal/shared/billingrules"
+	billingmodel "mfncanvas/internal/modules/billing/model"
 	"time"
 
 	"gorm.io/gorm"
@@ -11,7 +11,7 @@ import (
 // analyticsSettledBillingOrdersQuery 构造已结算账单筛选查询，时间与过滤条件下推到 SQL。
 func (store *Store) analyticsSettledBillingOrdersQuery(filter billingdto.OrderFilter) (*gorm.DB, error) {
 	db := store.DB()
-	query := db.Model(&billingdto.BillingOrder{}).Where("status = ?", billingdto.BillingStatusSettled)
+	query := db.Model(&billingmodel.BillingOrder{}).Where("status = ?", billingdto.BillingStatusSettled)
 	if filter.UserID != "" {
 		query = query.Where("user_id = ?", filter.UserID)
 	}
@@ -24,12 +24,33 @@ func (store *Store) analyticsSettledBillingOrdersQuery(filter billingdto.OrderFi
 	if filter.Capability != "" {
 		query = query.Where("capability = ?", filter.Capability)
 	}
-	effectiveAt := "COALESCE(NULLIF(settled_at, ''), created_at)"
-	if !filter.From.IsZero() {
-		query = query.Where(effectiveAt+" >= ?", filter.From.UTC().Format(time.RFC3339))
+	// 避免对 settled_at/created_at 使用 COALESCE/NULLIF 函数包裹而屏蔽索引；拆分为可直接命中索引的范围条件。
+	hasFrom := !filter.From.IsZero()
+	hasTo := !filter.To.IsZero()
+	fromText := ""
+	toText := ""
+	if hasFrom {
+		fromText = filter.From.UTC().Format(time.RFC3339)
 	}
-	if !filter.To.IsZero() {
-		query = query.Where(effectiveAt+" < ?", filter.To.UTC().Format(time.RFC3339))
+	if hasTo {
+		toText = filter.To.UTC().Format(time.RFC3339)
+	}
+	switch {
+	case hasFrom && hasTo:
+		query = query.Where(
+			"((settled_at <> '' AND settled_at >= ? AND settled_at < ?) OR (settled_at = '' AND created_at >= ? AND created_at < ?))",
+			fromText, toText, fromText, toText,
+		)
+	case hasFrom:
+		query = query.Where(
+			"((settled_at <> '' AND settled_at >= ?) OR (settled_at = '' AND created_at >= ?))",
+			fromText, fromText,
+		)
+	case hasTo:
+		query = query.Where(
+			"((settled_at <> '' AND settled_at < ?) OR (settled_at = '' AND created_at < ?))",
+			toText, toText,
+		)
 	}
 	return query, nil
 }
@@ -47,12 +68,12 @@ func (store *Store) AnalyticsSettledBillingOrdersPage(filter billingdto.OrderFil
 	if afterID != "" {
 		query = query.Where("(created_at > ? OR (created_at = ? AND id > ?))", afterCreatedAt, afterCreatedAt, afterID)
 	}
-	var orders []billingdto.BillingOrder
-	err = query.Select("id", "status", "model_key", "capability", "settled_at", "created_at", "actual_amount_microcredits", "cost_billing_mode", "cost_quantity", "cost_configured", "cost_unit_price_microcredits", "cost_output_token_price_microcredits", "quantity").
+	var orders []billingmodel.BillingOrder
+	err = query.Select("id", "status", "model_key", "capability", "settled_at", "created_at", "actual_amount_microcredits", "cost_amount_microcredits", "cost_configured").
 		Order("created_at asc, id asc").Limit(limit).Find(&orders).Error
 	items := make([]billingdto.OrderMetric, 0, len(orders))
 	for _, o := range orders {
-		items = append(items, billingdto.OrderMetric{ID: o.ID, Status: string(o.Status), ModelKey: o.ModelKey, Capability: o.Capability, SettledAt: o.SettledAt, CreatedAt: o.CreatedAt, ActualAmountMicrocredits: o.ActualAmountMicrocredits, CostConfigured: o.CostPricing.Configured, CostMicrocredits: billingrules.OrderCostMicrocredits(o.CostPricing.Configured, o.CostBillingMode, o.CostPricing.UnitPriceMicrocredits, o.CostPricing.OutputTokenPriceMicrocredits, o.CostQuantity, o.Quantity)})
+		items = append(items, billingdto.OrderMetric{ID: o.ID, Status: string(o.Status), ModelKey: o.ModelKey, Capability: o.Capability, SettledAt: o.SettledAt, CreatedAt: o.CreatedAt, ActualAmountMicrocredits: o.ActualAmountMicrocredits, CostConfigured: o.CostPricing.Configured, CostMicrocredits: o.CostAmountMicrocredits})
 	}
 	return items, err
 }

@@ -2,12 +2,13 @@ package repository
 
 import (
 	generationdto "mfncanvas/internal/modules/generation/dto"
+	generationmodel "mfncanvas/internal/modules/generation/model"
 )
 
 func (store *Store) CountUserTasks(userID string) (int64, error) {
 	db := store.DB()
 	var total int64
-	if err := visibleUserTaskQuery(db.Model(&generationdto.Task{}), userID).Count(&total).Error; err != nil {
+	if err := quotaUserTaskQuery(db.Model(&generationmodel.Task{}), userID).Count(&total).Error; err != nil {
 		return 0, err
 	}
 	return total, nil

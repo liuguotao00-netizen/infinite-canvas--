@@ -3,6 +3,7 @@ package service
 import (
 	"encoding/json"
 	"errors"
+	"mfncanvas/internal/testutil/testdb"
 	"testing"
 	"time"
 
@@ -10,7 +11,6 @@ import (
 
 	billingdto "mfncanvas/internal/modules/billing/dto"
 	billingrepository "mfncanvas/internal/modules/billing/repository"
-	database "mfncanvas/internal/platform/database"
 	"mfncanvas/internal/platform/kernel"
 	pricevalue "mfncanvas/internal/shared/pricing"
 )
@@ -30,9 +30,13 @@ func (f fakePricingCatalog) LoadChannelPricing(_ *gorm.DB, channelID, modelKey s
 type fakeUserPricing struct {
 	effective string
 	groups    map[string]billingdto.UserGroupPricing
+	err       error
 }
 
 func (f fakeUserPricing) EffectiveGroupCode(_ *gorm.DB, userID string, at time.Time) (string, string, error) {
+	if f.err != nil {
+		return "", "", f.err
+	}
 	return f.effective, "", nil
 }
 func (f fakeUserPricing) UserGroup(_ *gorm.DB, code string) (*billingdto.UserGroupPricing, error) {
@@ -61,12 +65,29 @@ func billingPricingFixture(channelID, modelKey string) *billingdto.ChannelPricin
 		Tiers: []billingdto.ChannelPriceTier{{
 			ID: "tier-1", BillingMode: billingdto.BillingModeFixedRequest, UnitPriceMicrocredits: 1_000_000,
 			PriceConfigured: true, Enabled: true,
+			CostPricing: pricevalue.CreditCostPricing{Configured: true, UnitPriceMicrocredits: 500_000},
 		}},
 	}
 }
 
+func TestPricingFailsClosedWhenEffectiveGroupLookupFails(t *testing.T) {
+	store := testdb.OpenTestDB(t)
+	readErr := errors.New("payment membership read failed")
+	svc := NewPricing(store, PricingDeps{
+		Catalog: fakePricingCatalog{items: map[string]*billingdto.ChannelPricing{"ch1\x00m1": billingPricingFixture("ch1", "m1")}},
+		Users:   fakeUserPricing{err: readErr},
+		Now:     func() time.Time { return time.Date(2026, 12, 19, 8, 0, 0, 0, time.UTC) },
+	})
+	if _, err := svc.GroupPricing("u1", billingdto.PriceCurrencyCredits, "m1"); !errors.Is(err, readErr) {
+		t.Fatalf("group pricing must fail closed instead of default multiplier: %v", err)
+	}
+	if _, err := svc.QuoteModelPrice(QuoteRequest{UserID: "u1", ModelKey: "m1", ChannelID: "ch1", PriceTierID: "tier-1", Quantity: 1}); !errors.Is(err, readErr) {
+		t.Fatalf("quote must not degrade to default group when membership lookup fails: %v", err)
+	}
+}
+
 func TestQuoteModelPriceFixedRequestUsesGroupAndOverride(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	now := time.Date(2026, 12, 19, 8, 0, 0, 0, time.UTC)
 	overrides, _ := json.Marshal([]map[string]any{{"modelKey": "m1", "ratioBasisPoints": 15000}})
 	svc := NewPricing(store, PricingDeps{
@@ -84,9 +105,9 @@ func TestQuoteModelPriceFixedRequestUsesGroupAndOverride(t *testing.T) {
 	if quote.MultiplierBPS != 30000 {
 		t.Fatalf("multiplier = %d", quote.MultiplierBPS)
 	}
-	// 1_000_000 * 2 * 30000 / 10000
-	if quote.AmountMicrocredits != 6_000_000 || quote.ReservedHoldMicrocredits != 6_000_000 {
-		t.Fatalf("amount/reserved = %d/%d", quote.AmountMicrocredits, quote.ReservedHoldMicrocredits)
+	// 1_000_000 × 2（文本固定按次按规范请求次数 2）× 30000 / 10000
+	if quote.Quantity != 2 || quote.AmountMicrocredits != 6_000_000 || quote.ReservedHoldMicrocredits != 6_000_000 {
+		t.Fatalf("quantity/amount/reserved = %d/%d/%d", quote.Quantity, quote.AmountMicrocredits, quote.ReservedHoldMicrocredits)
 	}
 	if quote.GroupCode != "vip" || quote.ChannelID != "ch1" || quote.TierID != "tier-1" {
 		t.Fatalf("identity fields = %#v", quote)
@@ -94,7 +115,7 @@ func TestQuoteModelPriceFixedRequestUsesGroupAndOverride(t *testing.T) {
 }
 
 func TestQuoteModelPriceMissingChannelOrTier(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	svc := NewPricing(store, PricingDeps{Catalog: fakePricingCatalog{items: map[string]*billingdto.ChannelPricing{}}})
 	if _, err := svc.QuoteModelPrice(QuoteRequest{ModelKey: "m1"}); !errors.Is(err, ErrModelPriceNotConfigured) {
 		t.Fatalf("empty channel err = %v", err)
@@ -110,7 +131,7 @@ func TestQuoteModelPriceMissingChannelOrTier(t *testing.T) {
 }
 
 func TestQuoteModelPriceTokenAndVideoHold(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	now := time.Date(2026, 12, 19, 8, 0, 0, 0, time.UTC)
 	source := &billingdto.ChannelPricing{
 		ChannelID: "ch1", ModelKey: "v1", Capability: "video", BillingMode: billingdto.BillingModeToken,
@@ -119,6 +140,7 @@ func TestQuoteModelPriceTokenAndVideoHold(t *testing.T) {
 			ID: "t1", BillingMode: billingdto.BillingModeToken,
 			InputTokenPriceMicrocredits: 100_000, OutputTokenPriceMicrocredits: 200_000,
 			PriceConfigured: true, Enabled: true,
+			CostPricing: pricevalue.CreditCostPricing{Configured: true, OutputTokenPriceMicrocredits: 100_000},
 		}},
 	}
 	svc := NewPricing(store, PricingDeps{
@@ -126,26 +148,38 @@ func TestQuoteModelPriceTokenAndVideoHold(t *testing.T) {
 		Now:     func() time.Time { return now },
 	})
 	quote, err := svc.QuoteModelPrice(QuoteRequest{
-		ModelKey: "v1", ChannelID: "ch1", PriceTierID: "t1", Quantity: 50,
-		Context: map[string]string{"estimatedInputTokens": "100"},
+		ModelKey: "v1", ChannelID: "ch1", PriceTierID: "t1", Quantity: 5,
+		Context: map[string]string{"vquality": "720p", "size": "16:9", "estimatedInputTokens": "100"},
 	})
 	if err != nil {
 		t.Fatalf("token quote: %v", err)
 	}
-	// 视频 token 只按输出计费：50 * 200000 * 10000 / 1e10 = 10 microcredits；hold 110% = 11
-	if quote.AmountMicrocredits != 10 || quote.ReservedHoldMicrocredits != 11 || quote.VideoFormulaTokens != 50 {
+	// 视频 token 按官方公式：5s * 1280 * 720 * 24 / 1024 = 108000 tokens（10% 缓冲 = 118800 tokens）
+	// 108000 * 200000 / 1e6 = 21600 microcredits；118800 * 200000 / 1e6 = 23760 microcredits
+	if quote.AmountMicrocredits != 21600 || quote.ReservedHoldMicrocredits != 23760 || quote.VideoFormulaTokens != 108000 || quote.VideoReservedTokens != 118800 {
 		t.Fatalf("quote = %#v", quote)
+	}
+
+	// 开启参考视频计费但带参考视频单价为 0 时，运行时报价必须拦截。
+	source.ReferenceVideoBilling = true
+	if _, err := svc.QuoteModelPrice(QuoteRequest{
+		ModelKey: "v1", ChannelID: "ch1", PriceTierID: "t1", Quantity: 5,
+		ReferenceVideoCount: 1, ReferenceVideoSeconds: 3,
+		Context: map[string]string{"vquality": "720p", "size": "16:9"},
+	}); err == nil {
+		t.Fatal("expected error when referenceVideoBilling is enabled but reference token price is 0")
 	}
 }
 
 func TestQuoteModelPriceImageUsageCapsOutputs(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	source := &billingdto.ChannelPricing{
 		ChannelID: "ch1", ModelKey: "img", Capability: "image", BillingMode: billingdto.BillingModeImageUsage,
 		PriceCurrency: billingdto.PriceCurrencyCredits, ImageMaxOutputs: 1,
 		Tiers: []billingdto.ChannelPriceTier{{
 			ID: "t1", BillingMode: billingdto.BillingModeImageUsage, PriceConfigured: true, Enabled: true,
 			ImagePricing: &pricevalue.ImagePricing{InputPriceMicrocredits: 100, FreeInputImages: 0, OutputTiers: []pricevalue.ImagePriceTier{{MaxPixels: 10_000, UnitPriceMicrocredits: 500}}},
+			CostPricing:  pricevalue.CreditCostPricing{Configured: true, ImagePricing: &pricevalue.ImagePricing{InputPriceMicrocredits: 50, FreeInputImages: 0, OutputTiers: []pricevalue.ImagePriceTier{{MaxPixels: 10_000, UnitPriceMicrocredits: 200}}}},
 		}},
 	}
 	svc := NewPricing(store, PricingDeps{Catalog: fakePricingCatalog{items: map[string]*billingdto.ChannelPricing{"ch1\x00img": source}}})
@@ -159,7 +193,7 @@ func TestQuoteModelPriceImageUsageCapsOutputs(t *testing.T) {
 }
 
 func TestReserveBillingForModelIdempotentAndBalance(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	svc := NewPricing(store, PricingDeps{Catalog: fakePricingCatalog{items: map[string]*billingdto.ChannelPricing{
 		"ch1\x00m1": billingPricingFixture("ch1", "m1"),
 	}}, Users: defaultPricingUsers()})
@@ -201,7 +235,7 @@ func TestReserveBillingForModelInsufficientCreditsReturnsBusinessError(t *testin
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			store := database.OpenTestDB(t)
+			store := testdb.OpenTestDB(t)
 			pricing := billingPricingFixture("ch1", "m1")
 			pricing.Capability = tc.capability
 			svc := NewPricing(store, PricingDeps{Catalog: fakePricingCatalog{items: map[string]*billingdto.ChannelPricing{
@@ -220,13 +254,14 @@ func TestReserveBillingForModelInsufficientCreditsReturnsBusinessError(t *testin
 }
 
 func TestRecordBillingTokenUsageAndUncertain(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	source := &billingdto.ChannelPricing{
 		ChannelID: "ch1", ModelKey: "tm", Capability: "text", BillingMode: billingdto.BillingModeToken,
 		PriceCurrency: billingdto.PriceCurrencyCredits,
 		Tiers: []billingdto.ChannelPriceTier{{
 			ID: "t1", BillingMode: billingdto.BillingModeToken, InputTokenPriceMicrocredits: 10, OutputTokenPriceMicrocredits: 20,
 			PriceConfigured: true, Enabled: true,
+			CostPricing: pricevalue.CreditCostPricing{Configured: true, InputTokenPriceMicrocredits: 5, OutputTokenPriceMicrocredits: 10},
 		}},
 	}
 	svc := NewPricing(store, PricingDeps{
@@ -264,7 +299,7 @@ func TestRecordBillingTokenUsageAndUncertain(t *testing.T) {
 }
 
 func TestQuoteRequiresCatalogAndUsersOnCriticalPath(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	svc := NewPricing(store, PricingDeps{})
 	if _, err := svc.QuoteModelPrice(QuoteRequest{ModelKey: "m1", ChannelID: "ch1", PriceTierID: "tier-1"}); !errors.Is(err, ErrPricingCatalogUnavailable) {
 		t.Fatalf("missing catalog err = %v", err)
@@ -274,6 +309,66 @@ func TestQuoteRequiresCatalogAndUsersOnCriticalPath(t *testing.T) {
 	}}})
 	if _, err := svc.QuoteModelPrice(QuoteRequest{UserID: "u1", ModelKey: "m1", ChannelID: "ch1", PriceTierID: "tier-1", Quantity: 1}); !errors.Is(err, ErrPricingUsersUnavailable) {
 		t.Fatalf("missing users err = %v", err)
+	}
+}
+
+func TestTextTokenReserveUsesTurnBudgetAndSettlesWithoutFalseUncertain(t *testing.T) {
+	store := testdb.OpenTestDB(t)
+	source := &billingdto.ChannelPricing{
+		ChannelID: "ch1", ModelKey: "deepseek-v4.1-flash", Capability: "text", BillingMode: billingdto.BillingModeToken,
+		PriceCurrency: billingdto.PriceCurrencyCredits,
+		Tiers: []billingdto.ChannelPriceTier{{
+			ID: "t1", BillingMode: billingdto.BillingModeToken,
+			InputTokenPriceMicrocredits: 1_000_000, OutputTokenPriceMicrocredits: 1_000_000, CachedTokenPriceMicrocredits: 1_000_000,
+			PriceConfigured: true, Enabled: true,
+		}},
+	}
+	svc := NewPricing(store, PricingDeps{
+		Catalog: fakePricingCatalog{items: map[string]*billingdto.ChannelPricing{"ch1\x00deepseek-v4.1-flash": source}},
+		Users:   defaultPricingUsers(),
+	})
+	if _, err := billingrepository.NewStore(store).AddPoolAvailable("u1", billingdto.CreditPoolGeneral, 500_000_000); err != nil {
+		t.Fatal(err)
+	}
+	order, err := svc.ReserveBillingForModel(ReserveBillingRequest{
+		UserID: "u1", IdempotencyKey: "agent-direct-1", ModelKey: "deepseek-v4.1-flash", Capability: "text",
+		ChannelID: "ch1", PriceTierID: "t1", Quantity: 1, Scene: billingdto.SceneAgentDirectText,
+		AgentTurnID: "turn-1", MaxCreditsMicrocredits: 200_000_000,
+	})
+	if err != nil {
+		t.Fatalf("reserve agent_direct_text order: %v", err)
+	}
+	if !order.ChargeLimitSet || order.ChargeLimitMicrocredits != 200_000_000 {
+		t.Fatalf("charge limit = set:%v limit:%d, want true / 200_000_000", order.ChargeLimitSet, order.ChargeLimitMicrocredits)
+	}
+	sources := SettlementSources{
+		LatestUsage: func(tx *gorm.DB, orderID, userID string) (SettlementUsage, error) {
+			return SettlementUsage{InputTokens: 19566, OutputTokens: 221, CachedTokens: 13312, Available: true}, nil
+		},
+	}
+	if err := store.Transaction(func(tx *gorm.DB) error {
+		return sources.SettleBilling(tx, order.ID, "")
+	}); err != nil {
+		t.Fatalf("settle token order: %v", err)
+	}
+	settled, err := billingrepository.NewStore(store).GetBillingOrder(order.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if settled.Status != billingdto.BillingStatusSettled || settled.ActualAmountMicrocredits <= 1 {
+		t.Fatalf("settled order = status:%s actual:%d err:%q", settled.Status, settled.ActualAmountMicrocredits, settled.ErrorText)
+	}
+
+	// 普通文本未设置轮次上限时不把 1 微算力预占价设为硬上限。
+	plain, err := svc.ReserveBillingForModel(ReserveBillingRequest{
+		UserID: "u1", IdempotencyKey: "plain-text-1", ModelKey: "deepseek-v4.1-flash", Capability: "text",
+		ChannelID: "ch1", PriceTierID: "t1", Quantity: 1, Scene: "canvas_text",
+	})
+	if err != nil {
+		t.Fatalf("reserve plain text order: %v", err)
+	}
+	if plain.ChargeLimitSet || plain.ChargeLimitMicrocredits != 0 {
+		t.Fatalf("plain text charge limit = set:%v limit:%d, want false / 0", plain.ChargeLimitSet, plain.ChargeLimitMicrocredits)
 	}
 }
 

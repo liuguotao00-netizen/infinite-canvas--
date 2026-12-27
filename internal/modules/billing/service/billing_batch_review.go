@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 
 	"gorm.io/gorm"
 
@@ -51,7 +52,9 @@ type BillingBatchReviewResult struct {
 }
 
 func ReviewBillingOrders(store *gorm.DB, actor usersdto.Actor, req AdminBillingBatchReviewRequest, snapshots TaskSnapshotReader) (BillingBatchReviewResult, error) {
-	return ReviewBillingOrdersWithQuerier(context.Background(), store, actor, req, nil, snapshots)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	return ReviewBillingOrdersWithQuerier(ctx, store, actor, req, nil, snapshots)
 }
 
 func ReviewBillingOrdersWithQuerier(ctx context.Context, store *gorm.DB, actor usersdto.Actor, req AdminBillingBatchReviewRequest, querier TaskExecutorQuerier, snapshots TaskSnapshotReader) (BillingBatchReviewResult, error) {
@@ -59,6 +62,14 @@ func ReviewBillingOrdersWithQuerier(ctx context.Context, store *gorm.DB, actor u
 }
 
 func ReviewBillingOrdersWithQuerierMetrics(ctx context.Context, store *gorm.DB, actor usersdto.Actor, req AdminBillingBatchReviewRequest, querier TaskExecutorQuerier, snapshots TaskSnapshotReader, metrics *observability.Metrics) (BillingBatchReviewResult, error) {
+	if ctx == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+	}
+	if store != nil {
+		store = store.WithContext(ctx)
+	}
 	if err := requireTaskSnapshots(snapshots); err != nil {
 		return BillingBatchReviewResult{}, err
 	}

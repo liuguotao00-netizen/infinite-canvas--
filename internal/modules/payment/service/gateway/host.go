@@ -55,8 +55,9 @@ func CheckoutPinned(ctx context.Context, provider Provider, config Config, provi
 	if amountFen <= 0 {
 		return CheckoutResult{}, errors.New("支付金额无效")
 	}
+	currency = strings.ToUpper(strings.TrimSpace(currency))
 	if currency == "" {
-		currency = "CNY"
+		return CheckoutResult{}, errors.New("支付币种无效")
 	}
 	siteOrigin := strings.TrimRight(strings.TrimSpace(config["siteOrigin"]), "/")
 	return provider.CreateOrder(ctx, config, CreateRequest{

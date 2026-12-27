@@ -14,6 +14,10 @@ import (
 
 var ErrRunningHubTaskTerminal = errors.New("RunningHub 任务已终止")
 
+// ErrRunningHubResultUncertain 表示 RunningHub 上游已返回 code == 0（已执行完成/可能已扣费），
+// 但未返回产物或产物 URL 非法/无法解析；必须按 failed + uncertain 交人工核对，严禁静默退款。
+var ErrRunningHubResultUncertain = errors.New("RunningHub 任务已完成但产物异常，费用待核对")
+
 func RunningHubScalarString(value any) string {
 	if text, ok := value.(string); ok {
 		return text

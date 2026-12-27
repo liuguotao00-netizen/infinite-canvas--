@@ -2,6 +2,7 @@ package application
 
 import (
 	"context"
+	"mfncanvas/internal/testutil/testdb"
 	"testing"
 	"time"
 
@@ -12,12 +13,11 @@ import (
 	generationrepository "mfncanvas/internal/modules/generation/repository"
 	generationsvc "mfncanvas/internal/modules/generation/service"
 	workflowssvc "mfncanvas/internal/modules/workflows/service"
-	"mfncanvas/internal/platform/database"
 	taskstate "mfncanvas/internal/shared/taskstate"
 )
 
 func TestPrepareWorkflowMarksBillingRunningWithoutTaskID(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	var marked string
 	svc := New(store, Deps{
 		MarkBillingRunning: func(_ *gorm.DB, orderID, providerRequestID string) error {
@@ -46,7 +46,7 @@ func TestPrepareWorkflowMarksBillingRunningWithoutTaskID(t *testing.T) {
 }
 
 func TestMarkRunningHubTaskBindsRealUpstreamID(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	task := generationdto.Task{
 		ID: "wf-bind", UserID: "u1", Type: "canvas_image", Provider: taskstate.WorkflowProviderRunningHub,
 		Status: taskstate.TaskStatusQueued, ExecutionKind: generationdto.ExecutionKindWorkflow,
@@ -65,12 +65,12 @@ func TestMarkRunningHubTaskBindsRealUpstreamID(t *testing.T) {
 }
 
 func TestDraftReplayProcessingExpiryAndNoDuplicateCreate(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	now := time.Now()
 	processing := generationdto.Task{
 		ID: "draft-processing", UserID: "u1", Type: "canvas_text", Status: taskstate.TaskStatusRunning,
 		ExecutionKind: generationdto.ExecutionKindAgentDraft, IdempotencyKey: "draft-proc",
-		RequestHash: generationsvc.DraftRequestHash("画一个流程", "", "", "", nil), Model: "m-text",
+		RequestHash: generationsvc.DraftRequestHash("画一个流程", "", "", nil), Model: "m-text",
 	}
 	if err := generationrepository.NewStore(store).CreateTask(&processing); err != nil {
 		t.Fatal(err)
@@ -90,7 +90,7 @@ func TestDraftReplayProcessingExpiryAndNoDuplicateCreate(t *testing.T) {
 	ready := generationdto.Task{
 		ID: "draft-ready", UserID: "u1", Type: "canvas_text", Status: taskstate.TaskStatusSucceeded,
 		ExecutionKind: generationdto.ExecutionKindAgentDraft, IdempotencyKey: "draft-ready",
-		RequestHash: generationsvc.DraftRequestHash("已完成草稿", "", "", "", nil), Model: "m-text",
+		RequestHash: generationsvc.DraftRequestHash("已完成草稿", "", "", nil), Model: "m-text",
 		ResultJSON: `{"draft":{"name":"ok"},"warnings":[],"model":"m-text"}`, ContentExpiresAt: &validUntil, CompletedAt: &now,
 	}
 	if err := generationrepository.NewStore(store).CreateTask(&ready); err != nil {
@@ -101,7 +101,7 @@ func TestDraftReplayProcessingExpiryAndNoDuplicateCreate(t *testing.T) {
 		t.Fatalf("valid draft=%+v err=%v", okResp, err)
 	}
 	boundary := time.Now()
-	if err := generationrepository.NewStore(store).UpdateTaskFields(ready.ID, map[string]any{"content_expires_at": boundary}); err != nil {
+	if err := store.Exec("UPDATE tasks SET content_expires_at = ? WHERE id = ?", boundary, ready.ID).Error; err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.DraftCreativeWorkflow(context.Background(), workflowssvc.WorkflowAgentDraftRequest{Prompt: "已完成草稿", IdempotencyKey: "draft-ready"}); err == nil {
@@ -112,7 +112,7 @@ func TestDraftReplayProcessingExpiryAndNoDuplicateCreate(t *testing.T) {
 	expired := generationdto.Task{
 		ID: "draft-expired-replay", UserID: "u1", Type: "canvas_text", Status: taskstate.TaskStatusSucceeded,
 		ExecutionKind: generationdto.ExecutionKindAgentDraft, IdempotencyKey: "draft-expired",
-		RequestHash: generationsvc.DraftRequestHash("过期草稿", "", "", "", nil), Model: "m-text",
+		RequestHash: generationsvc.DraftRequestHash("过期草稿", "", "", nil), Model: "m-text",
 		ResultJSON: `{"draft":{"name":"old"}}`, ContentExpiresAt: &expiredAt,
 	}
 	if err := generationrepository.NewStore(store).CreateTask(&expired); err != nil {
@@ -122,7 +122,7 @@ func TestDraftReplayProcessingExpiryAndNoDuplicateCreate(t *testing.T) {
 		t.Fatal("expected expired replay error")
 	}
 	count := int64(0)
-	if err := store.Model(&generationdto.Task{}).Where("user_id = ? AND idempotency_key = ?", "u1", "draft-expired").Count(&count).Error; err != nil {
+	if err := store.Table("tasks").Where("user_id = ? AND idempotency_key = ?", "u1", "draft-expired").Count(&count).Error; err != nil {
 		t.Fatal(err)
 	}
 	if count != 1 {
@@ -131,7 +131,7 @@ func TestDraftReplayProcessingExpiryAndNoDuplicateCreate(t *testing.T) {
 }
 
 func TestWorkflowResultConvergenceCancel(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	svc := New(store, Deps{})
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)

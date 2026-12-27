@@ -34,15 +34,6 @@ func (svc Service) getBillingOrder(store *gorm.DB, orderID string) (*generationd
 	return svc.deps.Billing.GetBillingOrder(store, orderID)
 }
 
-// 以下账单恢复操作保留给上游取消对账与人工恢复等非任务终态路径；任务终态统一走 FinalizeTaskOutcomeInTx。
-func (svc Service) restoreRefundedBilling(store *gorm.DB, orderID, providerRequestID string) error {
-	orderID = strings.TrimSpace(orderID)
-	if orderID == "" || svc.deps.Billing.RestoreRefundedBilling == nil {
-		return nil
-	}
-	return svc.deps.Billing.RestoreRefundedBilling(store, orderID, providerRequestID)
-}
-
 func (svc Service) billingFailureRequiresReview(store *gorm.DB, orderID, taskID string, cause error) bool {
 	if strings.TrimSpace(orderID) == "" {
 		return false
@@ -67,17 +58,25 @@ func (svc Service) billingFailureRequiresReview(store *gorm.DB, orderID, taskID 
 	return false
 }
 
-// billingSubmissionOutcome 判断失败/取消时上游提交状态：有上游 ID 为 accepted；超时/网络等未知为 unknown；
-// 本地校验/准备阶段显式失败为 not_submitted（允许自动退款）。
+// billingSubmissionOutcome 判断失败/取消时上游提交状态：有上游 ID/accepted 为 accepted；
+// sending/unknown 或超时/网络等未知为 unknown（必须待核对，绝不静默退款）；
+// 本地校验/准备阶段显式失败或明确未受理为 not_submitted（允许自动退款/切线）。
 func billingSubmissionOutcome(task *generationdto.Task, channelSlotFailedBeforeRequest bool, providerSucceeded bool, cause error) string {
 	if providerSucceeded {
 		return billingdto.SubmissionOutcomeAccepted
 	}
-	if task != nil && strings.TrimSpace(task.ProviderRequestID) != "" {
-		return billingdto.SubmissionOutcomeAccepted
+	var dispatch string
+	if task != nil {
+		dispatch = strings.TrimSpace(task.ProviderDispatchState)
+		if strings.TrimSpace(task.ProviderRequestID) != "" || dispatch == generationdto.ProviderDispatchAccepted {
+			return billingdto.SubmissionOutcomeAccepted
+		}
 	}
 	if channelSlotFailedBeforeRequest {
 		return billingdto.SubmissionOutcomeNotSubmitted
+	}
+	if dispatch == generationdto.ProviderDispatchSending || dispatch == generationdto.ProviderDispatchUnknown {
+		return billingdto.SubmissionOutcomeUnknown
 	}
 	if billingsvc.BillingFailureUncertain(cause) {
 		return billingdto.SubmissionOutcomeUnknown
@@ -101,12 +100,15 @@ func (svc Service) handleExecutionFailure(store *gorm.DB, task *generationdto.Ta
 		now := time.Now()
 		task.CancellationSource, task.CancellationRequestedAt = taskstate.TaskCancellationUserRequest, &now
 		generationsvc.RecordTaskDiagnostic(task, "cancellation", "task_cancelled", billingSubmissionOutcome(task, channelSlotFailedBeforeRequest, false, cause), "reconcile_cancellation", cause)
-		evidence := svc.baseSettlementEvidence(task)
+		evidence := svc.baseSettlementEvidence(store, task)
 		evidence.SubmissionOutcome = billingSubmissionOutcome(task, channelSlotFailedBeforeRequest, false, cause)
 		evidence.ProviderSubmitted = strings.TrimSpace(task.ProviderRequestID) != ""
 		evidence.ResultPersistenceFailed = false
 		task.SettlementEvidenceJSON = billingdto.EncodeSettlementEvidence(evidence)
 		txErr := store.Transaction(func(tx *gorm.DB) error {
+			if lockErr := svc.lockTaskSettlementAccountTx(tx, task.BillingOrderID); lockErr != nil {
+				return lockErr
+			}
 			if terminalErr := generationsvc.MarkTerminalState(tx, task); terminalErr != nil {
 				return terminalErr
 			}
@@ -138,22 +140,26 @@ func (svc Service) handleExecutionFailure(store *gorm.DB, task *generationdto.Ta
 	}
 	outcome := billingSubmissionOutcome(task, channelSlotFailedBeforeRequest, providerSucceeded, cause)
 	generationsvc.RecordTaskDiagnostic(task, "execution", "provider_execution_failed", outcome, retryClassForOutcome(outcome), cause)
-	evidence := svc.baseSettlementEvidence(task)
+	evidence := svc.baseSettlementEvidence(store, task)
 	evidence.SubmissionOutcome = outcome
 	evidence.UpstreamSucceeded = providerSucceeded
 	evidence.ProviderSubmitted = strings.TrimSpace(task.ProviderRequestID) != ""
-	task.SettlementEvidenceJSON = billingdto.EncodeSettlementEvidence(evidence)
-	requiresReview := providerSucceeded
+	// sending / unknown / accepted 状态严禁被 UpstreamFailed=true 覆盖走静默退款。
+	requiresReview := providerSucceeded || outcome == billingdto.SubmissionOutcomeAccepted || outcome == billingdto.SubmissionOutcomeUnknown
 	txErr := store.Transaction(func(tx *gorm.DB) error {
-		if terminalErr := generationsvc.MarkTerminalState(tx, task); terminalErr != nil {
-			return terminalErr
+		if lockErr := svc.lockTaskSettlementAccountTx(tx, task.BillingOrderID); lockErr != nil {
+			return lockErr
 		}
 		if !requiresReview && !channelSlotFailedBeforeRequest {
 			requiresReview = svc.billingFailureRequiresReview(tx, task.BillingOrderID, task.ID, cause)
 		}
-		if !requiresReview {
+		if !requiresReview && outcome == billingdto.SubmissionOutcomeNotSubmitted {
 			evidence.UpstreamFailed = true
-			task.SettlementEvidenceJSON = billingdto.EncodeSettlementEvidence(evidence)
+		}
+		// 证据全部定齐后再落库，避免 MarkTerminalState 持久化不完整的旧快照。
+		task.SettlementEvidenceJSON = billingdto.EncodeSettlementEvidence(evidence)
+		if terminalErr := generationsvc.MarkTerminalState(tx, task); terminalErr != nil {
+			return terminalErr
 		}
 		return svc.finalizeTaskOutcomeInTx(tx, task.BillingOrderID, billingdto.TaskSettlementOutcome{
 			Status: billingdto.TaskOutcomeFailed, Reason: kernel.FirstNonBlankRaw(task.Error, causeText(cause), "任务失败"),
@@ -183,11 +189,19 @@ func causeText(cause error) string {
 
 func (svc Service) handleCancelledResult(store *gorm.DB, task generationdto.Task) error {
 	task.Status = taskstate.TaskStatusCancelled
-	evidence := svc.baseSettlementEvidence(&task)
+	evidence := svc.baseSettlementEvidence(store, &task)
 	evidence.SubmissionOutcome = billingdto.SubmissionOutcomeAccepted
 	evidence.ProviderSubmitted = strings.TrimSpace(task.ProviderRequestID) != ""
 	evidence.UpstreamSucceeded = true
+	evidence.Summary = "上游已返回结果，但任务被取消"
 	err := store.Transaction(func(tx *gorm.DB) error {
+		if lockErr := svc.lockTaskSettlementAccountTx(tx, task.BillingOrderID); lockErr != nil {
+			return lockErr
+		}
+		// 证据先持久化，保证 billing-reconcile 与人工核对可重放；账单置待核对，不自动结算也不退款。
+		if err := generationrepository.UpdateTaskSettlementEvidenceInTx(tx, task.ID, billingdto.EncodeSettlementEvidence(evidence)); err != nil {
+			return err
+		}
 		return svc.finalizeTaskOutcomeInTx(tx, task.BillingOrderID, billingdto.TaskSettlementOutcome{
 			Status: billingdto.TaskOutcomeCancelled, Reason: "上游已返回结果，但任务被取消",
 			Review: true, ProviderRequestID: task.ProviderRequestID, Evidence: evidence,
@@ -220,12 +234,15 @@ func (svc Service) markPreparationFailure(store *gorm.DB, task *generationdto.Ta
 		outcome, retryClass = billingdto.SubmissionOutcomeUnknown, "reconcile_submission"
 	}
 	generationsvc.RecordTaskDiagnostic(task, "preparation", "preparation_failed", outcome, retryClass, cause)
-	evidence := svc.baseSettlementEvidence(task)
+	evidence := svc.baseSettlementEvidence(store, task)
 	evidence.SubmissionOutcome = outcome
 	task.SettlementEvidenceJSON = billingdto.EncodeSettlementEvidence(evidence)
 	reason := kernel.FirstNonBlankRaw(storagesvc.TruncateRunes(refundReason, 400), task.Error, "任务准备失败")
 	if task.BillingOrderID != "" {
 		if err := store.Transaction(func(tx *gorm.DB) error {
+			if lockErr := svc.lockTaskSettlementAccountTx(tx, task.BillingOrderID); lockErr != nil {
+				return lockErr
+			}
 			if terminalErr := generationsvc.MarkTerminalState(tx, task); terminalErr != nil {
 				return terminalErr
 			}
@@ -280,6 +297,9 @@ func (svc Service) failUnifiedTaskForPersistence(task *generationdto.Task, owner
 	evidenceJSON := billingdto.EncodeSettlementEvidence(evidence)
 	task.SettlementEvidenceJSON = evidenceJSON
 	txErr := store.Transaction(func(tx *gorm.DB) error {
+		if lockErr := svc.lockTaskSettlementAccountTx(tx, task.BillingOrderID); lockErr != nil {
+			return lockErr
+		}
 		if err := generationrepository.NewStore(tx).MarkTaskFailedWithEvidence(task.ID, owner, message, task.ExecutionDiagnosticJSON, evidenceJSON); err != nil {
 			return err
 		}
@@ -305,7 +325,7 @@ func (svc Service) completeUnifiedTextTaskWithEvidence(ctx context.Context, task
 	if text, ok := result["text"].(string); ok {
 		task.TextDraft = text
 	}
-	evidence := svc.baseSettlementEvidence(task)
+	evidence := svc.baseSettlementEvidence(svc.store, task)
 	if len(usageBody) == 0 {
 		usageBody = generationsvc.TextUsageBody(out)
 	}
@@ -319,29 +339,35 @@ func (svc Service) completeUnifiedTextTaskWithEvidence(ctx context.Context, task
 	if extra != nil {
 		extra(&evidence)
 	}
-	return svc.finishUnifiedTaskWithEvidence(ctx, task, owner, result, 100, false, evidence)
+	return svc.finishUnifiedTaskWithEvidence(ctx, task, owner, result, 100, false, evidence, mediaRecoveryBillingDecision{})
+}
+
+type mediaRecoveryBillingDecision struct {
+	RefundedBilling string
+	ActorID         string
+	ActorRole       string
 }
 
 func (svc Service) succeedUnifiedTask(ctx context.Context, task *generationdto.Task, owner string, result map[string]any, progress int) error {
-	return svc.finishUnifiedTask(ctx, task, owner, result, progress, false)
+	return svc.finishUnifiedTask(ctx, task, owner, result, progress, false, mediaRecoveryBillingDecision{})
 }
 
-func (svc Service) succeedUnifiedTaskWithAssetRecovery(ctx context.Context, task *generationdto.Task, owner string, result map[string]any, progress int) error {
-	return svc.finishUnifiedTask(ctx, task, owner, result, progress, true)
+func (svc Service) succeedUnifiedTaskWithMediaRecovery(ctx context.Context, task *generationdto.Task, owner string, result map[string]any, progress int, decision mediaRecoveryBillingDecision) error {
+	return svc.finishUnifiedTask(ctx, task, owner, result, progress, true, decision)
 }
 
-func (svc Service) finishUnifiedTask(ctx context.Context, task *generationdto.Task, owner string, result map[string]any, progress int, recoverAssets bool) error {
-	evidence := svc.baseSettlementEvidence(task)
+func (svc Service) finishUnifiedTask(ctx context.Context, task *generationdto.Task, owner string, result map[string]any, progress int, recoverAssets bool, decision mediaRecoveryBillingDecision) error {
+	evidence := svc.baseSettlementEvidence(svc.store, task)
 	if task != nil && task.Type == "canvas_audio" {
 		ms, source, errMsg := audioEvidenceFromResult(result)
 		evidence.AudioDurationMs, evidence.AudioEvidenceSource, evidence.AudioEvidenceError = ms, source, errMsg
 	}
-	return svc.finishUnifiedTaskWithEvidence(ctx, task, owner, result, progress, recoverAssets, evidence)
+	return svc.finishUnifiedTaskWithEvidence(ctx, task, owner, result, progress, recoverAssets, evidence, decision)
 }
 
 // finishUnifiedTaskWithEvidence 把结果回写、任务成功终态与计费终态放进同一事务；
 // 媒体存储等外部操作在事务前完成；业务结算失败由 Finalize 在事务内置 uncertain，不影响任务成功与结果可读。
-func (svc Service) finishUnifiedTaskWithEvidence(ctx context.Context, task *generationdto.Task, owner string, result map[string]any, progress int, recoverAssets bool, evidence billingdto.SettlementEvidence) error {
+func (svc Service) finishUnifiedTaskWithEvidence(ctx context.Context, task *generationdto.Task, owner string, result map[string]any, progress int, recoverAssets bool, evidence billingdto.SettlementEvidence, decision mediaRecoveryBillingDecision) error {
 	store := svc.store
 	durable, err := taskResultReferencesOnly(ctx, task, result, func(taskCtx context.Context, v0 *generationdto.Task, v1 string, v2 []byte, v3 generationsvc.ResultMediaMeta) (generationsvc.StoredResultRef, error) {
 		return svc.storeTaskResultMedia(taskCtx, store, v0, v1, v2, v3)
@@ -362,9 +388,21 @@ func (svc Service) finishUnifiedTaskWithEvidence(ctx context.Context, task *gene
 	if err != nil {
 		return svc.failUnifiedTaskForPersistence(task, owner, err, evidence)
 	}
-	if strings.TrimSpace(task.ProviderRequestID) != "" {
-		if err := generationsvc.BindAcceptedProviderRequest(store, task.ID, task.ProviderRequestID); err != nil {
-			return svc.failUnifiedTaskForPersistence(task, owner, err, evidence)
+	if task != nil && task.Type == "canvas_image" && evidence.ImageUsage == nil {
+		usageTask := *task
+		usageTask.ResultJSON = string(raw)
+		evidence.ImageUsage = generationsvc.BuildImageBillingUsageFromTask(&usageTask, 0)
+	}
+	// 媒体恢复（recoverAssets=true）面向已失败/待核对/已退款的历史任务，账单可能已进入终态，
+	// 不得再调用 MarkBillingRunning 回退账单状态；账单终态统一由下方事务按恢复决策收敛。
+	if !recoverAssets && strings.TrimSpace(task.ProviderRequestID) != "" {
+		if err := generationsvc.BindAcceptedProviderRequestForLease(store, task.ID, owner, task.ProviderRequestID); err != nil {
+			if errors.Is(err, generationrepository.ErrTaskStateConflict) {
+				if latest, readErr := generationrepository.NewStore(store).GetTask(task.ID); readErr == nil && latest != nil && latest.Status == taskstate.TaskStatusCancelled {
+					return svc.handleCancelledResult(store, *latest)
+				}
+			}
+			return svc.failUnifiedTaskForLeaseConflict(task, owner, err)
 		}
 	}
 	if evidence.ProviderRequestID == "" {
@@ -373,10 +411,34 @@ func (svc Service) finishUnifiedTaskWithEvidence(ctx context.Context, task *gene
 	if evidence.RecordedAt == "" {
 		evidence.RecordedAt = time.Now().UTC().Format(time.RFC3339)
 	}
+	if evidence.SubmissionOutcome == "" {
+		evidence.SubmissionOutcome = billingdto.SubmissionOutcomeAccepted
+	}
+	evidence.UpstreamSucceeded = true
+	evidence.Delivered = true
 	evidenceJSON := billingdto.EncodeSettlementEvidence(evidence)
 	txErr := store.Transaction(func(tx *gorm.DB) error {
+		if lockErr := svc.lockTaskSettlementAccountTx(tx, task.BillingOrderID); lockErr != nil {
+			return lockErr
+		}
 		if err := generationrepository.NewStore(tx).MarkTaskSucceeded(task.ID, owner, string(raw), evidenceJSON, progress); err != nil {
 			return err
+		}
+		if strings.TrimSpace(task.BillingOrderID) != "" && decision.RefundedBilling == generationsvc.RefundedBillingCharge {
+			// 管理员显式选择补扣已退款订单：在事务锁内复核账单最新状态，若仍为 refunded 则走唯一补扣入口；
+			// 余额不足或管理员身份缺失直接报错回滚，绝不白送作品。
+			order, orderErr := svc.getBillingOrder(tx, task.BillingOrderID)
+			if orderErr != nil {
+				return orderErr
+			}
+			if order != nil && order.Status == billingStatusRefunded {
+				restoreReq := buildRestoreRefundedChargeRequest(order, task, evidence, "管理员媒体恢复完成补扣")
+				adminActor := Actor{ID: strings.TrimSpace(decision.ActorID), Role: strings.TrimSpace(decision.ActorRole)}
+				if _, err := billingsvc.RestoreRefundedOrderChargeInTx(tx, adminActor, order.ID, restoreReq); err != nil {
+					return err
+				}
+				return nil
+			}
 		}
 		return svc.finalizeTaskOutcomeInTx(tx, task.BillingOrderID, billingdto.TaskSettlementOutcome{
 			Status: billingdto.TaskOutcomeSucceeded, ProviderRequestID: task.ProviderRequestID, Evidence: evidence,
@@ -404,8 +466,19 @@ func (svc Service) finalizeFailedUnifiedTask(task *generationdto.Task, owner, me
 	diagnosticJSON := task.ExecutionDiagnosticJSON
 	evidenceJSON := billingdto.EncodeSettlementEvidence(evidence)
 	task.SettlementEvidenceJSON = evidenceJSON
+	// sending/unknown 失败时在终态 CAS 内固化未知发送状态，供对账与人工恢复判定。
+	dispatchState := ""
+	if task != nil {
+		switch strings.TrimSpace(task.ProviderDispatchState) {
+		case generationdto.ProviderDispatchSending, generationdto.ProviderDispatchUnknown:
+			dispatchState = generationdto.ProviderDispatchUnknown
+		}
+	}
 	txErr := store.Transaction(func(tx *gorm.DB) error {
-		if err := generationrepository.NewStore(tx).MarkTaskFailedWithEvidence(task.ID, owner, message, diagnosticJSON, evidenceJSON); err != nil {
+		if lockErr := svc.lockTaskSettlementAccountTx(tx, task.BillingOrderID); lockErr != nil {
+			return lockErr
+		}
+		if err := generationrepository.NewStore(tx).MarkTaskFailedWithEvidenceAndDispatchState(task.ID, owner, message, diagnosticJSON, evidenceJSON, dispatchState); err != nil {
 			return err
 		}
 		return svc.finalizeTaskOutcomeInTx(tx, task.BillingOrderID, billingdto.TaskSettlementOutcome{
@@ -416,6 +489,9 @@ func (svc Service) finalizeFailedUnifiedTask(task *generationdto.Task, owner, me
 	if txErr != nil {
 		return txErr
 	}
+	if dispatchState != "" {
+		task.ProviderDispatchState = dispatchState
+	}
 	task.Status = taskstate.TaskStatusFailed
 	task.Stage = "失败"
 	task.Error = message
@@ -423,10 +499,24 @@ func (svc Service) finalizeFailedUnifiedTask(task *generationdto.Task, owner, me
 	return nil
 }
 
+// failUnifiedTaskForLeaseConflict 在任务上下文绑定上游 ID 阶段处理租约冲突：
+// 旧代次直接返回冲突不写终态；非租约基础设施错误沿用“结果保存失败 + 账单待核对”。
+func (svc Service) failUnifiedTaskForLeaseConflict(task *generationdto.Task, owner string, cause error) error {
+	if errors.Is(cause, generationrepository.ErrTaskStateConflict) {
+		return cause
+	}
+	evidence := svc.baseSettlementEvidence(svc.store, task)
+	return svc.failUnifiedTaskForPersistence(task, owner, cause, evidence)
+}
+
 // failUnifiedTask 处理执行失败/取消：worker 关停不写取消、业务失败/取消与账单终态同事务。
+// 任何租约状态冲突（旧代次/失租）直接退出，绝不切线、退款或覆盖终态。
 func (svc Service) failUnifiedTask(ctx context.Context, task *generationdto.Task, owner string, cause error) error {
 	store := svc.store
 	if task == nil {
+		return cause
+	}
+	if errors.Is(cause, generationrepository.ErrTaskStateConflict) {
 		return cause
 	}
 	var recovery *generationsvc.MediaRecoveryError
@@ -471,7 +561,7 @@ func (svc Service) failUnifiedTask(ctx context.Context, task *generationdto.Task
 	task.Stage = "失败"
 	submissionOutcome := billingSubmissionOutcome(task, false, false, cause)
 	generationsvc.RecordTaskDiagnostic(task, "execution", "provider_execution_failed", submissionOutcome, retryClassForOutcome(submissionOutcome), cause)
-	evidence := svc.baseSettlementEvidence(task)
+	evidence := svc.baseSettlementEvidence(store, task)
 	evidence.SubmissionOutcome = submissionOutcome
 	evidence.ProviderSubmitted = strings.TrimSpace(task.ProviderRequestID) != ""
 	if evidence.RecordedAt == "" {

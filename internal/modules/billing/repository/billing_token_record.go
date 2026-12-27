@@ -10,6 +10,8 @@ import (
 	"gorm.io/gorm"
 )
 
+var ErrBillingUsageUnavailable = errors.New("billing usage unavailable")
+
 type BillingTokenUsageRecord struct {
 	InputTokens      int64
 	OutputTokens     int64

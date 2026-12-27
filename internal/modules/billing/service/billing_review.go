@@ -64,7 +64,7 @@ func billingReviewVersion(order *billingdto.BillingOrder, task *taskreview.Snaps
 		itoa64(order.InputTokens), itoa64(order.OutputTokens), itoa64(order.CachedTokens), itoa64(order.CacheWriteTokens),
 	}
 	if task != nil {
-		parts = append(parts, task.ID, task.Status, task.ProviderRequestID, task.SettlementEvidenceJSON, task.UpdatedAt, task.BillingOrderID, task.UserID)
+		parts = append(parts, task.ID, task.Status, task.ProviderRequestID, task.SettlementEvidenceJSON, task.UpdatedAt.String(), task.BillingOrderID, task.UserID)
 	}
 	sum := sha256.Sum256([]byte(strings.Join(parts, "\x1f")))
 	return hex.EncodeToString(sum[:])
@@ -178,15 +178,6 @@ func requireReviewVersion(expected, actual string) error {
 	return nil
 }
 
-func actionAllowed(actions []string, action string) bool {
-	for _, item := range actions {
-		if item == action {
-			return true
-		}
-	}
-	return false
-}
-
 func recordBillingReviewAction(metrics *observability.Metrics, action string, result BillingReviewResult, err error) {
 	metrics.IncBillingReviewAction(action, billingReviewMetricOutcome(result, err))
 }
@@ -219,7 +210,7 @@ func billingReviewMetricOutcome(result BillingReviewResult, err error) string {
 	}
 }
 
-// lockBillingReviewTargets 按任务 → 账单顺序加锁，并复核归属。
+// lockBillingReviewTargets 按算力账户 → 任务 → 账单顺序加锁（credit_accounts → tasks → billing_orders），并复核归属。
 func lockBillingReviewTargets(tx *gorm.DB, snapshots TaskSnapshotReader, orderID string) (*billingdto.BillingOrder, *taskreview.Snapshot, error) {
 	if err := requireTaskSnapshots(snapshots); err != nil {
 		return nil, nil, err
@@ -230,6 +221,9 @@ func lockBillingReviewTargets(tx *gorm.DB, snapshots TaskSnapshotReader, orderID
 	}
 	if preview == nil {
 		return nil, nil, kernel.NotFound("账单不存在")
+	}
+	if err := billingrepository.LockOrderCreditAccountInTx(tx, orderID); err != nil {
+		return nil, nil, err
 	}
 	var task *taskreview.Snapshot
 	if taskID := strings.TrimSpace(preview.TaskID); taskID != "" {

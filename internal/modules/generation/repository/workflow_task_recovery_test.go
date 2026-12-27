@@ -2,25 +2,26 @@ package repository
 
 import (
 	"fmt"
+	"mfncanvas/internal/testutil/testdb"
 	"testing"
 	"time"
 
 	generationdto "mfncanvas/internal/modules/generation/dto"
-	"mfncanvas/internal/platform/database"
+	generationmodel "mfncanvas/internal/modules/generation/model"
 	taskstate "mfncanvas/internal/shared/taskstate"
 
 	"gorm.io/gorm"
 )
 
 func TestListRecoverablePreparedWorkflowTasksRequiresBridgeProjection(t *testing.T) {
-	store := NewStore(database.OpenTestDB(t))
+	store := NewStore(testdb.OpenTestDB(t))
 	if _, err := store.ListRecoverablePreparedWorkflowTasks(nil, time.Now(), time.Time{}, "", 20); err == nil {
 		t.Fatal("missing bridge projection must fail")
 	}
 }
 
 func TestListRecoverablePreparedWorkflowTasksAvoidsBridgeStarvation(t *testing.T) {
-	db := database.OpenTestDB(t)
+	db := testdb.OpenTestDB(t)
 	store := NewStore(db)
 	old := time.Now().UTC().Add(-10 * time.Minute)
 	bridgeIDs := db.Table("comfy_bridge_requests").Select("task_id").Where("task_id <> ''")
@@ -72,20 +73,18 @@ func TestListRecoverablePreparedWorkflowTasksAvoidsBridgeStarvation(t *testing.T
 }
 
 func TestListRecoverablePreparedWorkflowTasksUsesTasksIndexColumns(t *testing.T) {
-	db := database.OpenTestDB(t)
-	var plan []struct {
-		Detail string `gorm:"column:detail"`
-	}
+	db := testdb.OpenTestDB(t)
+	var plan []string
 	bridgeIDs := db.Table("comfy_bridge_requests").Select("task_id").Where("task_id <> ''")
 	sql := db.ToSQL(func(tx *gorm.DB) *gorm.DB {
-		var rows []generationdto.Task
-		return tx.Model(&generationdto.Task{}).
+		var rows []generationmodel.Task
+		return tx.Model(&generationmodel.Task{}).
 			Where("provider IN ? AND status = ? AND provider_request_id = '' AND created_at < ?",
 				taskstate.WorkflowProviders(), taskstate.TaskStatusQueued, time.Now()).
 			Where("NOT EXISTS (SELECT 1 FROM (?) AS bridge_task_ids WHERE bridge_task_ids.task_id = tasks.id)", bridgeIDs).
 			Order("created_at asc, id asc").Limit(100).Find(&rows)
 	})
-	if err := db.Raw("EXPLAIN QUERY PLAN " + sql).Scan(&plan).Error; err != nil {
+	if err := db.Raw("EXPLAIN " + sql).Scan(&plan).Error; err != nil {
 		t.Fatal(err)
 	}
 	if len(plan) == 0 {

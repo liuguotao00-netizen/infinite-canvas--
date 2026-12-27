@@ -4,29 +4,34 @@ import (
 	"context"
 	"mfncanvas/internal/platform/kernel"
 	"strings"
+	"sync/atomic"
 
 	"gorm.io/gorm"
 
 	channelsvc "mfncanvas/internal/modules/channels/service"
 	generationsvc "mfncanvas/internal/modules/generation/service"
-	settingssvc "mfncanvas/internal/modules/settings/service"
 	"mfncanvas/internal/shared/protocol"
 )
 
 // ExecuteCanvasText 同步跑完文本。有工具或结构化输出时走声明式 Agent；其余用已经准备好的 Input。
 // stream 非空且模型允许流式时，已知文本线会在生成过程中调用 OnTextDelta。
 func (svc Service) ExecuteCanvasText(store *gorm.DB, ctx context.Context, row ChannelModel, input channelsvc.Input, stream *generationsvc.TaskTextStreamPublisher) (map[string]interface{}, []byte, error) {
+	closeStream := generationsvc.BindCanvasTextStream(&input, stream)
+	defer closeStream()
+	return svc.executePreparedCanvasText(store, ctx, row, input)
+}
+
+// executePreparedCanvasText 执行已准备流式回调的文本请求（画布异步文本与 Agent 同步直连步共用唯一执行入口）。
+func (svc Service) executePreparedCanvasText(store *gorm.DB, ctx context.Context, row ChannelModel, input channelsvc.Input) (map[string]interface{}, []byte, error) {
 	if strings.TrimSpace(input.Mode) == "" {
 		input.Mode = "text"
 	}
 	ctx = svc.contextWithProtocolRegistry(ctx)
-	closeStream := generationsvc.BindCanvasTextStream(&input, stream)
-	defer closeStream()
 	protocolID := channelsvc.AdminFirstNonEmpty(input.Config.InterfaceType, row.Protocol)
 	if generationsvc.CanvasTextNeedsAgent(input) {
 		agent, ok := svc.agentAdapterFor(ctx, protocolID)
 		if !ok {
-			return nil, nil, settingssvc.BadRequest("当前文本协议不支持工具调用")
+			return nil, nil, kernel.NewBusinessError(kernel.ReasonAgentNotSupported, "当前文本协议不支持工具调用")
 		}
 		return svc.runCanvasTextAgent(store, ctx, input, agent)
 	}
@@ -90,7 +95,7 @@ func (svc Service) runPreparedDeclarativeText(store *gorm.DB, ctx context.Contex
 		}
 	}
 	if !found || adapter == nil {
-		return nil, settingssvc.BadRequest("请求协议 " + protocolID + " 未安装")
+		return nil, kernel.BadRequest("请求协议 " + protocolID + " 未安装")
 	}
 	if generationsvc.ProtocolDetachedPolling(adapter, "text") {
 		return svc.SubmitDeclarativeProtocolTask(store, ctx, input, adapter)
@@ -99,12 +104,11 @@ func (svc Service) runPreparedDeclarativeText(store *gorm.DB, ctx context.Contex
 }
 
 func (svc Service) runCanvasTextAgent(store *gorm.DB, ctx context.Context, input channelsvc.Input, adapter protocol.AgentAdapter) (map[string]interface{}, []byte, error) {
-	generationsvc.FillAgentWire(adapter, input.AgentRequests)
-	request := map[string]any{
-		"chatCompletion": input.AgentRequests.ChatCompletion,
-		"responses":      input.AgentRequests.Responses,
-		"claude":         input.AgentRequests.Claude,
-		"gemini":         input.AgentRequests.Gemini,
+	ctx = withAdapterProtocolAnalytics(ctx, adapter)
+	wire := generationsvc.AgentWireForAdapter(adapter)
+	request, buildErr := generationsvc.BuildAgentRequest(input, wire)
+	if buildErr != nil {
+		return nil, nil, generationsvc.CanvasTextClientError(buildErr)
 	}
 	spec, err := adapter.BuildAgent(ctx, protocol.AgentRequestContext{
 		BaseURL: input.Config.BaseURL,
@@ -115,38 +119,121 @@ func (svc Service) runCanvasTextAgent(store *gorm.DB, ctx context.Context, input
 		return nil, nil, generationsvc.CanvasTextClientError(err)
 	}
 	svc.applyDeclarativeTextThinking(input, &spec)
+	sendCtx := generationsvc.WithProviderRequestKind(ctx, requestKindCreate)
 	if input.StreamText {
-		if wire := generationsvc.AgentTextStreamWire(adapter, spec); wire != "" {
-			return svc.runCanvasTextAgentStream(store, ctx, input, adapter, spec, wire)
+		if streamWire := generationsvc.AgentTextStreamWire(adapter, spec); streamWire != "" {
+			var emittedAny atomic.Bool
+			streamInput := input
+			if origText := input.OnTextDelta; origText != nil {
+				streamInput.OnTextDelta = func(delta string) {
+					if delta != "" {
+						emittedAny.Store(true)
+					}
+					origText(delta)
+				}
+			} else {
+				streamInput.OnTextDelta = func(delta string) {
+					if delta != "" {
+						emittedAny.Store(true)
+					}
+				}
+			}
+			if origReasoning := input.OnReasoningDelta; origReasoning != nil {
+				streamInput.OnReasoningDelta = func(delta string) {
+					if delta != "" {
+						emittedAny.Store(true)
+					}
+					origReasoning(delta)
+				}
+			} else {
+				streamInput.OnReasoningDelta = func(delta string) {
+					if delta != "" {
+						emittedAny.Store(true)
+					}
+				}
+			}
+			out, raw, streamErr := svc.runCanvasTextAgentStream(store, sendCtx, streamInput, adapter, cloneProtocolRequestSpec(spec), streamWire)
+			if streamErr == nil {
+				return out, raw, nil
+			}
+			// 仅在首字节（任何增量）尚未发出且上游明确拒流时自动降级为非流式；已吐字后绝不重跑。
+			if emittedAny.Load() || !isStreamRejectedBeforeFirstByte(streamErr) {
+				return nil, raw, streamErr
+			}
 		}
 	}
-	raw, err := svc.executeProtocolRequest(store, ctx, generationsvc.ProtocolTransportFromInput(input), spec)
+	raw, err := svc.executeProtocolRequest(store, sendCtx, generationsvc.ProtocolTransportFromInput(input), spec)
+	activeSpec := spec
+	if err != nil && strings.TrimSpace(input.PromptCacheKey) != "" && generationsvc.IsPromptCacheKeyRejected(err) {
+		input.PromptCacheKey = ""
+		if retryRequest, retryErr := generationsvc.BuildAgentRequest(input, wire); retryErr == nil {
+			if retrySpec, specErr := adapter.BuildAgent(sendCtx, protocol.AgentRequestContext{
+				BaseURL: input.Config.BaseURL,
+				Model:   input.Config.Model,
+				Request: retryRequest,
+			}); specErr == nil {
+				svc.applyDeclarativeTextThinking(input, &retrySpec)
+				raw, err = svc.executeProtocolRequest(store, sendCtx, generationsvc.ProtocolTransportFromInput(input), retrySpec)
+				activeSpec = retrySpec
+			}
+		}
+	}
 	if err != nil {
 		return nil, nil, generationsvc.CanvasTextClientError(err)
 	}
-	return generationsvc.FinishParsedCanvasTextAgent(ctx, adapter, raw)
+	out, raw, parseErr := generationsvc.FinishParsedCanvasTextAgent(ctx, adapter, raw)
+	if parseErr != nil {
+		return nil, raw, parseErr
+	}
+	attachTextExecutionFacts(out, wire, input, generationsvc.ProtocolBodyObject(activeSpec.Body))
+	return out, raw, nil
+}
+
+func attachTextExecutionFacts(out map[string]interface{}, wire string, input channelsvc.Input, finalBody map[string]any) {
+	if out == nil {
+		return
+	}
+	usage, _ := out["usage"].(map[string]any)
+	out["execution"] = generationsvc.BuildTextExecutionFacts(wire, input, finalBody, usage)
 }
 
 func (svc Service) runCanvasTextAgentStream(store *gorm.DB, ctx context.Context, input channelsvc.Input, adapter protocol.AgentAdapter, spec protocol.RequestSpec, wire string) (map[string]interface{}, []byte, error) {
 	body := generationsvc.ProtocolBodyObject(spec.Body)
 	if body == nil {
-		return nil, nil, settingssvc.BadRequest("声明式文本请求体必须是 JSON 对象")
+		return nil, nil, kernel.BadRequest("声明式文本请求体必须是 JSON 对象")
 	}
-	body["stream"] = true
-	spec.Body = body
-	if wire == protocol.TextWireChatCompletion {
-		if err := generationsvc.EnsureChatCompletionStreamUsage(body); err != nil {
-			return nil, nil, generationsvc.CanvasTextClientError(err)
+	if wire == "gemini" {
+		spec.Path = strings.ReplaceAll(spec.Path, ":generateContent", ":streamGenerateContent")
+		if !strings.Contains(spec.Path, "alt=sse") {
+			if strings.Contains(spec.Path, "?") {
+				spec.Path += "&alt=sse"
+			} else {
+				spec.Path += "?alt=sse"
+			}
+		}
+		delete(body, "stream")
+	} else {
+		body["stream"] = true
+		if wire == protocol.TextWireChatCompletion {
+			if err := generationsvc.EnsureChatCompletionStreamUsage(body); err != nil {
+				return nil, nil, generationsvc.CanvasTextClientError(err)
+			}
 		}
 	}
+	spec.Body = body
 	raw, mimeType, parser, err := svc.executeTextWireStream(store, ctx, generationsvc.ProtocolTransportFromInput(input), spec, body, wire, func() *generationsvc.StreamingAgentParser {
-		return generationsvc.NewStreamingAgentParser(wire, input.OnTextDelta)
+		return generationsvc.NewStreamingAgentParser(wire, input.OnTextDelta, input.OnReasoningDelta)
 	})
 	if err != nil {
 		return nil, nil, generationsvc.CanvasTextClientError(err)
 	}
 	if !strings.Contains(strings.ToLower(mimeType), "event-stream") {
-		return generationsvc.FinishParsedCanvasTextAgent(ctx, adapter, raw)
+		out, raw, parseErr := generationsvc.FinishParsedCanvasTextAgent(ctx, adapter, raw)
+		if parseErr != nil {
+			return nil, raw, parseErr
+		}
+		attachTextExecutionFacts(out, wire, input, generationsvc.ProtocolBodyObject(spec.Body))
+		return out, raw, nil
 	}
 	parser.Flush()
 	parsed, err := parser.Result()
@@ -160,7 +247,7 @@ func (svc Service) runCanvasTextAgentStream(store *gorm.DB, ctx context.Context,
 		calls = []any{}
 	}
 	if strings.TrimSpace(text) == "" && len(calls) == 0 {
-		return nil, raw, settingssvc.BadRequest("文本模型没有返回内容")
+		return nil, raw, kernel.BadRequest("文本模型没有返回内容")
 	}
 	out := map[string]interface{}{"mode": "text", "text": text, "toolCalls": calls}
 	if strings.TrimSpace(reasoning) != "" {
@@ -169,5 +256,15 @@ func (svc Service) runCanvasTextAgentStream(store *gorm.DB, ctx context.Context,
 	if usage, ok := parsed["usage"].(map[string]any); ok && len(usage) > 0 {
 		out["usage"] = usage
 	}
-	return generationsvc.CanvasTextDeliver(out, raw)
+	if items, ok := parsed["responseItems"].([]map[string]any); ok && len(items) > 0 {
+		out["responseItems"] = items
+	} else if items, ok := parsed["responseItems"].([]any); ok && len(items) > 0 {
+		out["responseItems"] = items
+	}
+	delivered, usageBody, deliverErr := generationsvc.CanvasTextDeliver(out, raw)
+	if deliverErr != nil {
+		return nil, raw, deliverErr
+	}
+	attachTextExecutionFacts(delivered, wire, input, generationsvc.ProtocolBodyObject(spec.Body))
+	return delivered, usageBody, nil
 }

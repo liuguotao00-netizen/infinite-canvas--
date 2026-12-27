@@ -1,18 +1,18 @@
 package repository
 
 import (
+	"mfncanvas/internal/testutil/testdb"
 	"testing"
 	"time"
 
 	billingdto "mfncanvas/internal/modules/billing/dto"
 	billingrepository "mfncanvas/internal/modules/billing/repository"
 	generationdto "mfncanvas/internal/modules/generation/dto"
-	"mfncanvas/internal/platform/database"
 	taskstate "mfncanvas/internal/shared/taskstate"
 )
 
 func TestListBillingReconcileCandidatesUsesBillingProjection(t *testing.T) {
-	db := database.OpenTestDB(t)
+	db := testdb.OpenTestDB(t)
 	store := NewStore(db)
 	if _, err := store.ListBillingReconcileCandidates(nil, nil, 20); err == nil {
 		t.Fatal("missing billing projection must fail")
@@ -27,9 +27,9 @@ func TestListBillingReconcileCandidatesUsesBillingProjection(t *testing.T) {
 		}
 	}
 	createOrder := func(id, taskID, status string) {
-		if err := db.Create(&billingdto.BillingOrder{
-			ID: id, UserID: "u1", IdempotencyKey: id, RequestHash: id, TaskID: taskID, Status: status,
-			ReservedAmountMicrocredits: 100, CreatedAt: base.Format(time.RFC3339), UpdatedAt: base.Format(time.RFC3339),
+		if err := db.Table("billing_orders").Create(map[string]any{
+			"id": id, "user_id": "u1", "idempotency_key": id, "request_hash": id, "task_id": taskID, "status": status,
+			"reserved_amount_microcredits": 100, "created_at": base.Format(time.RFC3339), "updated_at": base.Format(time.RFC3339),
 		}).Error; err != nil {
 			t.Fatal(err)
 		}

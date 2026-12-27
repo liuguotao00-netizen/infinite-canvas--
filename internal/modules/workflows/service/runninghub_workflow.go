@@ -36,7 +36,42 @@ func RunningHubBaseURL(value string) (string, error) {
 	if err != nil || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
 		return "", errors.New("RunningHub Base URL 格式错误")
 	}
+	parsed.Scheme = strings.ToLower(parsed.Scheme)
+	parsed.Host = strings.ToLower(parsed.Host)
 	return strings.TrimRight(parsed.String(), "/"), nil
+}
+
+// ValidateUserRunningHubBaseURL 限制普通用户 RunningHub 探查入口仅允许访问 RunningHub 官方 HTTPS 域名，
+// 防止普通用户传入任意外网或中转地址将服务端当作外网探针/SSRF 代理。
+func ValidateUserRunningHubBaseURL(value string) (string, error) {
+	root, err := RunningHubBaseURL(value)
+	if err != nil {
+		return "", err
+	}
+	parsed, err := url.Parse(root)
+	if err != nil {
+		return "", errors.New("RunningHub Base URL 格式错误")
+	}
+	if !strings.EqualFold(parsed.Scheme, "https") {
+		return "", errors.New("普通用户仅允许使用 RunningHub 官方 HTTPS 域名")
+	}
+	if port := parsed.Port(); port != "" && port != "443" {
+		return "", errors.New("普通用户仅允许使用 RunningHub 官方 HTTPS 域名")
+	}
+	host := strings.ToLower(strings.TrimSuffix(parsed.Hostname(), "."))
+	switch host {
+	case "www.runninghub.cn", "runninghub.cn", "www.runninghub.ai", "runninghub.ai":
+		return root, nil
+	default:
+		return "", errors.New("普通用户仅允许使用 RunningHub 官方 HTTPS 域名")
+	}
+}
+
+// SameRunningHubBaseURL 比较两个 RunningHub BaseURL 归一化后是否指向同一目标，用于判断渠道回填密钥安全性。
+func SameRunningHubBaseURL(left, right string) bool {
+	a, errA := RunningHubBaseURL(left)
+	b, errB := RunningHubBaseURL(right)
+	return errA == nil && errB == nil && a == b
 }
 
 func RunningHubResponseCode(payload map[string]any) (int, bool) {

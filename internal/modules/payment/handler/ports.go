@@ -27,7 +27,7 @@ type PaymentUseCases struct {
 	AdminPaymentProviders                  func() ([]paymentsvc.AdminPaymentProviderView, error)
 	UpdatePaymentProviderConfig            func(actor AuthUser, providerID string, request paymentsvc.UpdatePaymentProviderConfigRequest) (*paymentsvc.AdminPaymentProviderView, error)
 	AdminSyncPendingPaymentOrders          func(ctx context.Context, limit int) (paymentsvc.PaymentSyncPendingResult, error)
-	AdminRunPaymentTradeBillReconciliation func(ctx context.Context, req paymentsvc.RunPaymentReconciliationRequest) (*paymentdto.PaymentReconciliationRun, error)
+	AdminRunPaymentTradeBillReconciliation func(ctx context.Context, actorID string, req paymentsvc.RunPaymentReconciliationRequest) (*paymentdto.PaymentReconciliationRun, error)
 	PublicPaymentSettings                  func() (paymentsvc.PublicPaymentSettingsView, error)
 	AdminListPaymentReconciliationRuns     func(q kernel.Query) ([]paymentsvc.PaymentReconcileRunView, int64, error)
 	AdminPaymentReconciliationDetail       func(runID string, result string, page, pageSize int) (paymentsvc.PaymentReconcileRunView, []paymentsvc.PaymentReconcileItemView, int64, int, int, error)

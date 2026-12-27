@@ -68,25 +68,16 @@ func RefundBilling(tx *gorm.DB, orderID, note string) error {
 	return repository.NewStore(tx).RefundBillingOrder(orderID, note)
 }
 
-func (s SettlementSources) RestoreRefundedBilling(_ *gorm.DB, orderID, _ string) error {
-	// 普通晚到成功、作品恢复与自动任务不得隐式补扣已退款账单；仅管理员 restore-refunded 的 charge 可恢复扣款。
-	if strings.TrimSpace(orderID) == "" {
-		return nil
-	}
-	return nil
-}
-
 func (s SettlementSources) SettleBilling(tx *gorm.DB, orderID, requestID string) error {
 	return s.settle(tx, orderID, requestID, nil)
-}
-
-func (s SettlementSources) SettleBillingWithAudioDuration(tx *gorm.DB, orderID, requestID string, durationMs int64) error {
-	return s.settle(tx, orderID, requestID, &durationMs)
 }
 
 func (s SettlementSources) settle(tx *gorm.DB, orderID, requestID string, durationMs *int64) error {
 	if strings.TrimSpace(orderID) == "" {
 		return nil
+	}
+	if durationMs != nil && *durationMs <= 0 {
+		return errors.New("音频实际时长不可用，无法按秒结算")
 	}
 	store := repository.NewStore(tx)
 	order, err := store.GetBillingOrder(orderID)
@@ -102,17 +93,32 @@ func (s SettlementSources) settle(tx *gorm.DB, orderID, requestID string, durati
 			return nil
 		}
 	}
+	audioMs := int64(0)
 	if durationMs != nil {
-		return store.SettleBillingOrderWithAudioDuration(s.evidence, orderID, requestID, *durationMs)
+		audioMs = *durationMs
 	}
-	return store.SettleBillingOrder(s.evidence, orderID, requestID)
-}
-
-func (s SettlementSources) SettleBillingOrder(tx *gorm.DB, orderID string) error {
-	err := s.SettleBilling(tx, orderID, "")
-	if err != nil {
-		_ = MarkBillingUncertain(tx, orderID, err.Error())
-	}
+	_, err = store.SettleBillingAtomic(orderID, func(readTx *gorm.DB, locked *billingdto.BillingOrder) (repository.BillingSettlePatch, error) {
+		if strings.TrimSpace(requestID) != "" {
+			locked.ProviderRequestID = strings.TrimSpace(requestID)
+		}
+		evidence, evidenceErr := s.evidence(readTx, locked)
+		if evidenceErr != nil {
+			return repository.BillingSettlePatch{}, evidenceErr
+		}
+		dtoEvidence := billingdto.SettlementEvidence{Capability: locked.Capability, VideoSeconds: evidence.VideoSeconds}
+		if evidence.Usage.Available {
+			dtoEvidence.TokenUsage = &billingdto.SettlementTokenUsage{
+				InputTokens: evidence.Usage.InputTokens, OutputTokens: evidence.Usage.OutputTokens,
+				CachedTokens: evidence.Usage.CachedTokens, CacheWriteTokens: evidence.Usage.CacheWriteTokens,
+				Available: true,
+			}
+		}
+		patch, _, computeErr := settlementEvidenceForOrder(locked, dtoEvidence, audioMs)
+		if computeErr != nil {
+			return repository.BillingSettlePatch{}, computeErr
+		}
+		return patch, nil
+	})
 	return err
 }
 

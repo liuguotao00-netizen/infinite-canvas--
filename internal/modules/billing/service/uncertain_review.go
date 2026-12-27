@@ -12,6 +12,7 @@ import (
 	audit "mfncanvas/internal/platform/audit"
 	kernel "mfncanvas/internal/platform/kernel"
 	"mfncanvas/internal/platform/observability"
+	"mfncanvas/internal/shared/billingrules"
 )
 
 // AdminSettlementEvidenceRequest 是管理员人工核对结算/恢复补扣必须携带的证据与备注。
@@ -51,48 +52,87 @@ func requireBillingAdmin(actor usersdto.Actor) error {
 }
 
 // manualSettlementAmount 根据请求证据和订单快照解析人工核定金额与需回写的证据字段。
-func manualSettlementAmount(store *gorm.DB, order *billingdto.BillingOrder, req AdminSettlementEvidenceRequest) (int64, error) {
+// 非 Token 账单受预授权金额与正数消费上限双约束；Token 按量账单放宽至正数 ChargeLimit，
+// 无消费上限时受 billingrules.MaxManualTokenSettlementMicrocredits 单笔安全上限约束。
+func manualSettlementAmount(order *billingdto.BillingOrder, req AdminSettlementEvidenceRequest) (int64, error) {
 	if req.AmountMicrocredits < 0 || req.DurationMs < 0 || req.InputTokens < 0 || req.OutputTokens < 0 || req.CachedTokens < 0 || req.CacheWriteTokens < 0 {
 		return 0, kernel.BadRequest("核对证据不能为负数")
 	}
+	resolve := func(amount int64) (int64, error) {
+		if err := validateManualSettlementAmountLimit(order, amount); err != nil {
+			return 0, kernel.BadRequest(err.Error())
+		}
+		return amount, nil
+	}
 	hasTokens := req.InputTokens > 0 || req.OutputTokens > 0 || req.CachedTokens > 0 || req.CacheWriteTokens > 0
 	if req.AmountMicrocredits == 0 && req.DurationMs == 0 && !hasTokens {
-		if order.UsageAvailable || (order.BillingMode == billingdto.BillingModeFixedRequest && order.ReservedAmountMicrocredits > 0) || (order.BillingMode == billingdto.BillingModeImageUsage && strings.TrimSpace(order.ImageUsageJSON) != "") {
+		if order.BillingMode == billingdto.BillingModeImageUsage && strings.TrimSpace(order.ImageUsageJSON) != "" {
 			if order.ActualAmountMicrocredits > 0 {
-				return order.ActualAmountMicrocredits, nil
+				return resolve(order.ActualAmountMicrocredits)
+			}
+			patch, resolvedOrder, err := computeSettlementPatchForOrder(order, billingdto.SettlementEvidence{Capability: order.Capability}, 0)
+			if err != nil {
+				return 0, kernel.BadRequest("结算金额无法核定：" + err.Error())
+			}
+			amount, err := resolve(patch.ActualMicro)
+			if err != nil {
+				return 0, err
+			}
+			order.Quantity = resolvedOrder.Quantity
+			order.UncappedAmountMicrocredits = resolvedOrder.UncappedAmountMicrocredits
+			return amount, nil
+		}
+		if order.UsageAvailable || (order.BillingMode == billingdto.BillingModeFixedRequest && order.ReservedAmountMicrocredits > 0) {
+			if order.ActualAmountMicrocredits > 0 {
+				return resolve(order.ActualAmountMicrocredits)
 			}
 			if order.BillingMode == billingdto.BillingModeFixedRequest {
-				return order.ReservedAmountMicrocredits, nil
+				return resolve(order.ReservedAmountMicrocredits)
 			}
 		}
 		return 0, kernel.BadRequest("必须提供核定金额、实测时长或 Token 使用量证据")
 	}
 	if req.AmountMicrocredits > 0 {
-		if req.AmountMicrocredits > order.ReservedAmountMicrocredits && order.ReservedAmountMicrocredits > 0 {
-			return 0, kernel.BadRequest("核定金额不能超过预授权金额")
-		}
-		return req.AmountMicrocredits, nil
+		return resolve(req.AmountMicrocredits)
 	}
 	switch order.BillingMode {
 	case billingdto.BillingModePerSecond:
 		if req.DurationMs <= 0 {
 			return 0, kernel.BadRequest("按秒计费必须提供实测时长（durationMs）")
 		}
+		seconds := billingrules.MillisToCeilSeconds(req.DurationMs)
 		if order.Capability == "audio" {
-			order.Quantity = (req.DurationMs + 999) / 1000
-			patch, err := billingrepository.NewStore(store).ComputeSettlementPatchForOrder(order, billingrepository.SettlementEvidence{}, req.DurationMs)
+			patch, resolvedOrder, err := computeSettlementPatchForOrder(order, billingdto.SettlementEvidence{Capability: order.Capability}, req.DurationMs)
 			if err != nil {
 				return 0, kernel.BadRequest("结算金额无法核定：" + err.Error())
 			}
-			return patch.ActualMicro, nil
+			amount, err := resolve(patch.ActualMicro)
+			if err != nil {
+				return 0, err
+			}
+			order.BusinessQuantity = seconds
+			order.Quantity = resolvedOrder.Quantity
+			order.UncappedAmountMicrocredits = resolvedOrder.UncappedAmountMicrocredits
+			return amount, nil
 		}
-		seconds := (req.DurationMs + 999) / 1000
-		order.Quantity = seconds
-		patch, err := billingrepository.NewStore(store).ComputeSettlementPatchForOrder(order, billingrepository.SettlementEvidence{VideoSeconds: seconds}, 0)
+		// 按实测视频时长核对时透传订单已固化的参考视频秒数，确保用户实收与独立成本口径一致。
+		evidence := billingdto.SettlementEvidence{
+			Capability:            order.Capability,
+			VideoSeconds:          seconds,
+			ReferenceVideoSeconds: order.ReferenceVideoSeconds,
+		}
+		patch, resolvedOrder, err := computeSettlementPatchForOrder(order, evidence, 0)
 		if err != nil {
 			return 0, kernel.BadRequest("结算金额无法核定：" + err.Error())
 		}
-		return patch.ActualMicro, nil
+		amount, err := resolve(patch.ActualMicro)
+		if err != nil {
+			return 0, err
+		}
+		order.BusinessQuantity = seconds
+		order.Quantity = resolvedOrder.Quantity
+		order.UncappedAmountMicrocredits = resolvedOrder.UncappedAmountMicrocredits
+		return amount, nil
 	case billingdto.BillingModeToken:
 		if !hasTokens || req.OutputTokens <= 0 && order.Capability == "video" {
 			return 0, kernel.BadRequest("Token 计费必须提供输入/输出 Token 用量证据")
@@ -103,15 +143,22 @@ func manualSettlementAmount(store *gorm.DB, order *billingdto.BillingOrder, req 
 		order.CacheWriteTokens = req.CacheWriteTokens
 		order.UsageAvailable = true
 		order.UsageSource = "admin_evidence"
-		evidence := billingrepository.SettlementEvidence{Usage: billingrepository.BillingTokenUsage{
+		evidence := billingdto.SettlementEvidence{Capability: order.Capability, TokenUsage: &billingdto.SettlementTokenUsage{
 			InputTokens: req.InputTokens, OutputTokens: req.OutputTokens,
 			CachedTokens: req.CachedTokens, CacheWriteTokens: req.CacheWriteTokens, Available: true,
 		}}
-		patch, err := billingrepository.NewStore(store).ComputeSettlementPatchForOrder(order, evidence, 0)
+		patch, resolvedOrder, err := computeSettlementPatchForOrder(order, evidence, 0)
 		if err != nil {
 			return 0, kernel.BadRequest("结算金额无法核定：" + err.Error())
 		}
-		return patch.ActualMicro, nil
+		amount, err := resolve(patch.ActualMicro)
+		if err != nil {
+			return 0, err
+		}
+		order.Quantity = resolvedOrder.Quantity
+		order.TokenPriceRule = resolvedOrder.TokenPriceRule
+		order.UncappedAmountMicrocredits = resolvedOrder.UncappedAmountMicrocredits
+		return amount, nil
 	default:
 		return 0, kernel.BadRequest("当前计费模式必须提供核定金额（amountMicrocredits）")
 	}
@@ -173,11 +220,11 @@ func settleUncertainBillingOrder(store *gorm.DB, actor usersdto.Actor, orderID s
 		if decision.TaskActive {
 			return kernel.Conflict("任务仍在执行，不能直接结算")
 		}
-		amount, err := manualSettlementAmount(tx, order, req)
+		amount, err := manualSettlementAmount(order, req)
 		if err != nil {
 			return err
 		}
-		if err := billingrepository.NewStore(tx).SettleLockedOrderWithAmountInTx(tx, order, amount, note, req.ProviderRequestID); err != nil {
+		if err := applyManualSettlementPatch(tx, order, amount, note, req.ProviderRequestID); err != nil {
 			if errors.Is(err, billingrepository.ErrBillingStateConflict) {
 				return kernel.Conflict("账单状态已变化，请刷新后重试")
 			}
@@ -332,29 +379,74 @@ func restoreRefundedBillingCharge(store *gorm.DB, actor usersdto.Actor, orderID 
 			result, err = reviewResultFromLocked(tx, snapshots, order, "waived", "", "已免除补扣，账单保持已退款")
 			return err
 		}
-		amount, err := manualSettlementAmount(tx, order, req)
-		if err != nil {
+		if err := restoreRefundedLockedOrderChargeInTx(tx, actor, order, req); err != nil {
 			return err
 		}
-		if err := billingrepository.NewStore(tx).RestoreRefundedOrderWithAmountInTx(tx, order, amount, note, req.ProviderRequestID); err != nil {
-			if errors.Is(err, billingrepository.ErrBillingStateConflict) {
-				return kernel.Conflict("账单状态已变化，请刷新后重试")
-			}
-			return err
-		}
-		if err := billingrepository.UpdateBillingOrderResolutionInTx(tx, order.ID, actor.ID, note); err != nil {
-			return err
-		}
-		if err := audit.AppendAdminAudit(tx, actor.ID, "billing_order.restore_refunded", "billing_order", order.ID, "管理员恢复已退款账单补扣", map[string]any{
-			"orderId": order.ID, "amountMicrocredits": amount, "durationMs": req.DurationMs,
-			"inputTokens": req.InputTokens, "outputTokens": req.OutputTokens, "note": note, "action": "charge",
-		}); err != nil {
-			return err
-		}
-		order.ResolvedBy = actor.ID
-		order.ResolutionNote = note
 		result, err = reviewResultFromLocked(tx, snapshots, order, "charged", "", "已按证据补扣")
 		return err
 	})
 	return result, err
+}
+
+// RestoreRefundedOrderChargeInTx 供恢复失败任务等联合事务复用唯一的已退款账单补扣逻辑：
+// 调用方必须按统一锁序先预锁算力账户再进入本函数；本函数锁定账单行并执行 CAS 补扣、写流水与管理员审计，
+// 余额不足或状态冲突时直接返回错误并回滚事务，绝不白送。
+func RestoreRefundedOrderChargeInTx(tx *gorm.DB, actor usersdto.Actor, orderID string, req AdminSettlementEvidenceRequest) (*billingdto.BillingOrder, error) {
+	if tx == nil {
+		return nil, errors.New("补扣缺少事务")
+	}
+	if err := requireBillingAdmin(actor); err != nil {
+		return nil, err
+	}
+	orderID = strings.TrimSpace(orderID)
+	if orderID == "" {
+		return nil, kernel.BadRequest("账单 ID 无效")
+	}
+	if strings.TrimSpace(req.Note) == "" {
+		return nil, kernel.BadRequest("请填写补扣备注")
+	}
+	order, err := billingrepository.LockBillingOrder(tx, orderID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, kernel.BadRequest("账单不存在")
+		}
+		return nil, err
+	}
+	if order.Status != billingdto.BillingStatusRefunded {
+		return nil, kernel.Conflict("仅已退款账单可恢复补扣或免除")
+	}
+	if err := restoreRefundedLockedOrderChargeInTx(tx, actor, order, req); err != nil {
+		return nil, err
+	}
+	return order, nil
+}
+
+// restoreRefundedLockedOrderChargeInTx 是已退款账单补扣的唯一账务核心实现（人工核对与恢复失败任务共用）。
+func restoreRefundedLockedOrderChargeInTx(tx *gorm.DB, actor usersdto.Actor, order *billingdto.BillingOrder, req AdminSettlementEvidenceRequest) error {
+	note := strings.TrimSpace(req.Note)
+	amount, err := manualSettlementAmount(order, req)
+	if err != nil {
+		return err
+	}
+	if err := refreshOrderCostFromStoredUsage(order); err != nil {
+		return kernel.BadRequest("成本核算失败：" + err.Error())
+	}
+	if err := billingrepository.NewStore(tx).RestoreRefundedOrderWithAmountInTx(tx, order, amount, note, req.ProviderRequestID); err != nil {
+		if errors.Is(err, billingrepository.ErrBillingStateConflict) {
+			return kernel.Conflict("账单状态已变化，请刷新后重试")
+		}
+		return err
+	}
+	if err := billingrepository.UpdateBillingOrderResolutionInTx(tx, order.ID, actor.ID, note); err != nil {
+		return err
+	}
+	if err := audit.AppendAdminAudit(tx, actor.ID, "billing_order.restore_refunded", "billing_order", order.ID, "管理员恢复已退款账单补扣", map[string]any{
+		"orderId": order.ID, "amountMicrocredits": amount, "durationMs": req.DurationMs,
+		"inputTokens": req.InputTokens, "outputTokens": req.OutputTokens, "note": note, "action": "charge",
+	}); err != nil {
+		return err
+	}
+	order.ResolvedBy = actor.ID
+	order.ResolutionNote = note
+	return nil
 }

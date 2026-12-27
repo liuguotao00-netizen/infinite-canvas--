@@ -2,7 +2,9 @@ package service
 
 import (
 	"context"
+	"errors"
 	"strings"
+	"time"
 
 	"gorm.io/gorm"
 
@@ -15,9 +17,100 @@ import (
 	"mfncanvas/internal/shared/taskreview"
 )
 
+const (
+	// DefaultDirectTextStepReconcileTimeout 是 Agent 同步思考步直连预占单兜底收敛的默认阈值（stepTimeout + grace）。
+	DefaultDirectTextStepReconcileTimeout = 20 * time.Minute
+	// DefaultDirectTextStepReconcileGrace 是在运行时 stepTimeout 基础上追加的收口宽限时长。
+	DefaultDirectTextStepReconcileGrace = 10 * time.Minute
+	// DirectTextStepStaleUncertainReason 是直连思考步超时未收口转为 uncertain 时的固定说明。
+	DirectTextStepStaleUncertainReason = "Agent 同步思考步超时未收口，待人工核对"
+)
+
+// ReconcileStaleDirectTextOrders 兜底扫描超时未收口的 Agent 同步思考步直连账单
+// （task_id=” AND scene='agent_direct_text' AND status IN ('reserved','running')），
+// 按统一锁序（算力账户 → 账单）加锁复核后经唯一 CAS 状态机收敛为 uncertain，
+// 绝不自动退款、也不让冻结算力永久滞留。now 为零时取当前 UTC 时间；staleAfter <= 0 时取默认 20 分钟。
+func ReconcileStaleDirectTextOrders(store *gorm.DB, now time.Time, staleAfter time.Duration, limit int) (int, error) {
+	if store == nil {
+		return 0, errors.New("缺少数据库连接")
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	} else {
+		now = now.UTC()
+	}
+	if staleAfter <= 0 {
+		staleAfter = DefaultDirectTextStepReconcileTimeout
+	}
+	cutoff := now.Add(-staleAfter)
+	ids, err := billingrepository.ListStaleDirectTextBillingOrderIDs(store, cutoff, limit)
+	if err != nil {
+		return 0, err
+	}
+	reconciled := 0
+	for _, orderID := range ids {
+		changed := false
+		txErr := store.Transaction(func(tx *gorm.DB) error {
+			// 保持全局统一锁序：先预锁算力账户，再锁账单行。
+			if lockErr := billingrepository.LockOrderCreditAccountInTx(tx, orderID); lockErr != nil {
+				return lockErr
+			}
+			order, lockErr := billingrepository.LockBillingOrder(tx, orderID)
+			if errors.Is(lockErr, gorm.ErrRecordNotFound) {
+				return nil
+			}
+			if lockErr != nil {
+				return lockErr
+			}
+			if strings.TrimSpace(order.TaskID) != "" || strings.TrimSpace(order.Scene) != billingdto.SceneAgentDirectText {
+				return nil
+			}
+			if order.Status != billingdto.BillingStatusReserved && order.Status != billingdto.BillingStatusRunning {
+				return nil
+			}
+			if !directTextOrderStaleAt(order, cutoff) {
+				return nil
+			}
+			if markErr := markLockedOrderUncertain(tx, order, DirectTextStepStaleUncertainReason); markErr != nil {
+				if errors.Is(markErr, billingrepository.ErrBillingStateConflict) {
+					return nil
+				}
+				return markErr
+			}
+			changed = true
+			return nil
+		})
+		if txErr != nil {
+			return reconciled, txErr
+		}
+		if changed {
+			reconciled++
+		}
+	}
+	return reconciled, nil
+}
+
+// directTextOrderStaleAt 校验订单最后活跃时间（优先 updated_at，缺省回退 created_at）是否已早于或等于 cutoff。
+func directTextOrderStaleAt(order *billingdto.BillingOrder, cutoff time.Time) bool {
+	if order == nil {
+		return false
+	}
+	raw := firstNonBlankText(order.UpdatedAt, order.CreatedAt)
+	if raw == "" {
+		return false
+	}
+	parsed, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		return raw <= cutoff.UTC().Format(time.RFC3339)
+	}
+	return !parsed.After(cutoff)
+}
+
 // ReconcileBillingOrder 管理员发起单条核查。未注入执行器时只读取已落库任务状态与结算证据。
 func ReconcileBillingOrder(store *gorm.DB, actor usersdto.Actor, orderID string, req AdminReconcileBillingRequest, snapshots TaskSnapshotReader) (BillingReviewResult, error) {
-	return ReconcileBillingOrderWithQuerier(context.Background(), store, actor, orderID, req, nil, snapshots)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	return ReconcileBillingOrderWithQuerier(ctx, store, actor, orderID, req, nil, snapshots)
 }
 
 // ReconcileBillingOrderWithQuerier 在事务外按任务执行器查单，再用返回状态/证据进入现有结算状态机。
@@ -48,10 +141,15 @@ func reconcileBillingOrderWithQuerier(ctx context.Context, store *gorm.DB, actor
 		return BillingReviewResult{}, kernel.BadRequest("请填写核对依据")
 	}
 	if ctx == nil {
-		ctx = context.Background()
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+	}
+	if store != nil {
+		store = store.WithContext(ctx)
 	}
 
-	preview, err := billingrepository.GetBillingOrderInTx(store, orderID)
+	preview, err := billingrepository.NewStore(store).WithContext(ctx).GetBillingOrder(orderID)
 	if err != nil {
 		return BillingReviewResult{}, err
 	}
@@ -136,6 +234,15 @@ func applyReconcileLocked(tx *gorm.DB, snapshots TaskSnapshotReader, actor users
 		return attach(result, err)
 	}
 
+	decision := decideBillingReview(order, task)
+	if decision.TaskActive {
+		if err := recordReconcileAudit(tx, actor, order, note, "active"); err != nil {
+			return BillingReviewResult{}, err
+		}
+		result, err := reviewResultFromLocked(tx, snapshots, order, "processing", "task_active", firstNonBlankText(query.Message, "任务仍在执行，已记录核查，未改账"))
+		return attach(result, err)
+	}
+
 	if queryResultTerminal(query) {
 		if query.Status != billingdto.TaskOutcomeSucceeded && !queryFailureSafeToFinalize(query.Evidence) {
 			reason := "查单终态但证据不足，已转人工核查，未猜测退款"
@@ -157,15 +264,6 @@ func applyReconcileLocked(tx *gorm.DB, snapshots TaskSnapshotReader, actor users
 			return BillingReviewResult{}, err
 		}
 		return finishReconcileAfterFinalize(tx, snapshots, actor, order.ID, note, query)
-	}
-
-	decision := decideBillingReview(order, task)
-	if decision.TaskActive {
-		if err := recordReconcileAudit(tx, actor, order, note, "active"); err != nil {
-			return BillingReviewResult{}, err
-		}
-		result, err := reviewResultFromLocked(tx, snapshots, order, "processing", "task_active", firstNonBlankText(query.Message, "任务仍在执行，已记录核查，未改账"))
-		return attach(result, err)
 	}
 
 	if task != nil && taskIsTerminal(task.Status) {

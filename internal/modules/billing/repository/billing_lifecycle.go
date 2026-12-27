@@ -9,38 +9,9 @@ import (
 	"gorm.io/gorm"
 
 	billingdto "mfncanvas/internal/modules/billing/dto"
+	billingmodel "mfncanvas/internal/modules/billing/model"
+	"mfncanvas/internal/platform/kernel"
 )
-
-func releasePoolHoldInTx(tx *gorm.DB, hold PoolHold) (*billingdto.CreditAccount, error) {
-	if hold.FromPreferred == 0 && hold.FromGeneral == 0 {
-		return lockHoldAccount(tx, hold)
-	}
-	now := time.Now().UTC().Format(time.RFC3339)
-	account, err := lockHoldAccount(tx, hold)
-	if err != nil {
-		return nil, err
-	}
-	preferred := hold.Preferred
-	if preferred == "" {
-		preferred = billingdto.CreditPoolGeneral
-	}
-	if hold.FromPreferred > 0 {
-		if err := applyPoolDelta(account, preferred, hold.FromPreferred, -hold.FromPreferred); err != nil {
-			return nil, err
-		}
-	}
-	if hold.FromGeneral > 0 {
-		if err := applyPoolDelta(account, billingdto.CreditPoolGeneral, hold.FromGeneral, -hold.FromGeneral); err != nil {
-			return nil, err
-		}
-	}
-	account.UpdatedAt = now
-	account.Version++
-	if err := tx.Save(account).Error; err != nil {
-		return nil, err
-	}
-	return account, nil
-}
 
 func isUniqueConstraintError(err error) bool {
 	if err == nil {
@@ -70,13 +41,14 @@ func (store *Store) ReserveBillingAtomic(order *billingdto.BillingOrder, ledger 
 	var saved *billingdto.BillingOrder
 	err = db.Transaction(func(tx *gorm.DB) error {
 		if key != "" {
-			var existing billingdto.BillingOrder
+			var existing billingmodel.BillingOrder
 			findErr := tx.Where("user_id = ? AND idempotency_key = ?", order.UserID, key).First(&existing).Error
 			if findErr == nil {
 				if existing.RequestHash != strings.TrimSpace(order.RequestHash) {
 					return newIdempotencyKeyConflictError()
 				}
-				saved = &existing
+				existingDTO := toBillingOrderDTO(existing)
+				saved = &existingDTO
 				return nil
 			}
 			if !errors.Is(findErr, gorm.ErrRecordNotFound) {
@@ -86,33 +58,87 @@ func (store *Store) ReserveBillingAtomic(order *billingdto.BillingOrder, ledger 
 		now := time.Now().UTC().Format(time.RFC3339)
 		var hold PoolHold
 		var account *billingdto.CreditAccount
+		var steps []poolLedgerStep
 		accountID := strings.TrimSpace(order.BillingAccountID)
+		pool := NormalizePool(order.Pool)
 		if accountID != "" && accountID != billingdto.PersonalAccountID(order.UserID) {
+			var txErr error
+			account, txErr = lockAccountByID(tx, accountID)
+			if txErr != nil {
+				if errors.Is(txErr, gorm.ErrRecordNotFound) {
+					return kernel.Forbidden("无权使用该计费账户")
+				}
+				return txErr
+			}
+			// 强制校验非个人计费账户归属权，彻底封堵跨账号盗刷他人个人户、团队池或其他成员算力账户。
+			if strings.TrimSpace(account.UserID) != order.UserID {
+				membershipID := strings.TrimSpace(account.MembershipID)
+				if account.Kind != billingdto.CreditAccountTeamMember || membershipID == "" || account.ID != "team_member:"+membershipID {
+					return kernel.Forbidden("无权使用该计费账户")
+				}
+				if strings.TrimSpace(order.MembershipID) != "" && strings.TrimSpace(order.MembershipID) != membershipID {
+					return kernel.Forbidden("无权使用该计费账户")
+				}
+				var activeMembershipCount int64
+				q := tx.Table("team_memberships").
+					Where("id = ? AND user_id = ? AND status = ?", membershipID, order.UserID, "active")
+				if teamID := strings.TrimSpace(account.TeamID); teamID != "" {
+					q = q.Where("team_id = ?", teamID)
+				}
+				if err := q.Count(&activeMembershipCount).Error; err != nil {
+					return err
+				}
+				if activeMembershipCount == 0 {
+					return kernel.Forbidden("无权使用该计费账户")
+				}
+				order.MembershipID = membershipID
+				if teamID := strings.TrimSpace(account.TeamID); teamID != "" {
+					order.TeamID = teamID
+				}
+			}
 			hold = PoolHold{
 				AccountID:   accountID,
 				Preferred:   billingdto.CreditPoolGeneral,
 				Amount:      order.ReservedAmountMicrocredits,
 				FromGeneral: order.ReservedAmountMicrocredits,
 			}
-			var txErr error
-			account, txErr = lockAccountByID(tx, accountID)
-			if txErr != nil {
-				return txErr
-			}
-			if err := applyPoolDelta(account, billingdto.CreditPoolGeneral, -hold.FromGeneral, hold.FromGeneral); err != nil {
-				return insufficientPoolCreditsError(billingdto.CreditPool(order.Pool))
-			}
-			account.UpdatedAt = now
-			account.Version++
-			if err := tx.Save(account).Error; err != nil {
-				return err
-			}
+			steps = append(steps, poolLedgerStep{
+				Pool: billingdto.CreditPoolGeneral, AvailableDelta: -hold.FromGeneral, ReservedDelta: hold.FromGeneral,
+				AmountMicrocredits: -hold.FromGeneral, InsufficientPool: pool,
+				Entry: cloneLedgerTemplate(ledger, false),
+			})
 		} else {
-			pool := NormalizePool(order.Pool)
 			var txErr error
-			hold, account, txErr = reservePoolCreditsInTx(tx, order.UserID, pool, order.ReservedAmountMicrocredits)
+			account, txErr = lockCreditAccount(tx, order.UserID)
 			if txErr != nil {
 				return txErr
+			}
+			fromPreferred, fromGeneral := planPoolSplit(account, pool, order.ReservedAmountMicrocredits)
+			if fromGeneral > 0 && fromGeneral > account.AvailableMicrocredits {
+				return insufficientPoolCreditsError(pool)
+			}
+			hold = PoolHold{
+				UserID: order.UserID, AccountID: account.ID, Preferred: pool,
+				Amount: order.ReservedAmountMicrocredits, FromPreferred: fromPreferred, FromGeneral: fromGeneral,
+			}
+			if fromPreferred > 0 {
+				steps = append(steps, poolLedgerStep{
+					Pool: pool, AvailableDelta: -fromPreferred, ReservedDelta: fromPreferred,
+					AmountMicrocredits: -fromPreferred, InsufficientPool: pool,
+					Entry: cloneLedgerTemplate(ledger, false),
+				})
+			}
+			if fromGeneral > 0 {
+				steps = append(steps, poolLedgerStep{
+					Pool: billingdto.CreditPoolGeneral, AvailableDelta: -fromGeneral, ReservedDelta: fromGeneral,
+					AmountMicrocredits: -fromGeneral, InsufficientPool: pool,
+					Entry: cloneLedgerTemplate(ledger, len(steps) > 0),
+				})
+			}
+			if len(steps) == 0 {
+				steps = append(steps, poolLedgerStep{
+					Pool: pool, AmountMicrocredits: 0, Entry: cloneLedgerTemplate(ledger, false),
+				})
 			}
 		}
 		if order.ID == "" {
@@ -131,21 +157,25 @@ func (store *Store) ReserveBillingAtomic(order *billingdto.BillingOrder, ledger 
 		order.BillingAccountID = hold.AccountID
 		order.FromPreferredMicro = hold.FromPreferred
 		order.FromGeneralMicro = hold.FromGeneral
-		if err := tx.Create(order).Error; err != nil {
+		for i := range steps {
+			steps[i].Entry.BillingOrderID = order.ID
+			if steps[i].Entry.AccountID == "" {
+				steps[i].Entry.AccountID = hold.AccountID
+			}
+			if steps[i].Entry.UserID == "" {
+				steps[i].Entry.UserID = order.UserID
+			}
+		}
+		// 保持锁顺序：先锁并更新 credit_accounts → 插入 billing_orders → 按单池守恒写入 credit_ledger_entries。
+		entries, stepErr := preparePoolLedgerSteps(tx, account, now, steps)
+		if stepErr != nil {
+			return stepErr
+		}
+		orderRow := toBillingOrderModel(*order)
+		if err := tx.Create(&orderRow).Error; err != nil {
 			return err
 		}
-		ledger.BillingOrderID = order.ID
-		if ledger.AccountID == "" {
-			ledger.AccountID = hold.AccountID
-		}
-		billingdto.FillCreditLedger(&ledger, account, -order.ReservedAmountMicrocredits, order.ReservedAmountMicrocredits)
-		if ledger.ID == "" {
-			ledger.ID = "credit-" + uuid.NewString()
-		}
-		if ledger.CreatedAt == "" {
-			ledger.CreatedAt = now
-		}
-		if err := tx.Create(&ledger).Error; err != nil {
+		if err := createPoolLedgerEntries(tx, entries); err != nil {
 			return err
 		}
 		saved = order
@@ -153,12 +183,13 @@ func (store *Store) ReserveBillingAtomic(order *billingdto.BillingOrder, ledger 
 	})
 	if err != nil && key != "" && isUniqueConstraintError(err) {
 		// 并发同键插入冲突：事务已回滚，事务外重查以区分幂等重放与参数冲突。
-		var existing billingdto.BillingOrder
+		var existing billingmodel.BillingOrder
 		if findErr := db.Where("user_id = ? AND idempotency_key = ?", order.UserID, key).First(&existing).Error; findErr == nil {
 			if existing.RequestHash != strings.TrimSpace(order.RequestHash) {
 				return nil, newIdempotencyKeyConflictError()
 			}
-			return &existing, nil
+			existingDTO := toBillingOrderDTO(existing)
+			return &existingDTO, nil
 		}
 	}
 	return saved, err
@@ -171,13 +202,14 @@ type BillingSettlePatch struct {
 }
 
 // applySettlementToLockedOrder 对已锁定的账单执行结算入账并 CAS 迁移到 settled。
+// 先按实际扣款池核销预占/补扣、再逐池退回多余预占，每步实时采集单池快照确保流水余额数学守恒。
 func applySettlementToLockedOrder(tx *gorm.DB, order *billingdto.BillingOrder, patchResult BillingSettlePatch) error {
 	actualMicro := patchResult.ActualMicro
 	if actualMicro < 0 {
 		return errors.New("结算金额非法")
 	}
 	hold := HoldFromOrder(order)
-	account, err := settlePoolHoldInTx(tx, hold, actualMicro, true)
+	account, err := lockHoldAccount(tx, hold)
 	if err != nil {
 		return err
 	}
@@ -185,6 +217,43 @@ func applySettlementToLockedOrder(tx *gorm.DB, order *billingdto.BillingOrder, p
 	refund := order.ReservedAmountMicrocredits - actualMicro
 	if refund < 0 {
 		refund = 0
+	}
+	consumeTemplate := patchResult.Consume
+	consumeTemplate.BillingOrderID = order.ID
+	if consumeTemplate.UserID == "" {
+		consumeTemplate.UserID = order.UserID
+	}
+	if consumeTemplate.AccountID == "" {
+		consumeTemplate.AccountID = order.BillingAccountID
+	}
+	if consumeTemplate.Type == "" {
+		consumeTemplate.Type = billingdto.CreditLedgerConsume
+	}
+	var refundTemplate *billingdto.CreditLedgerEntry
+	if refund > 0 || hold.FromPreferred+hold.FromGeneral > actualMicro {
+		tpl := billingdto.CreditLedgerEntry{
+			UserID: order.UserID, Type: billingdto.CreditLedgerRefund, Pool: order.Pool,
+			Model: order.ModelKey, Scene: order.Scene, Note: "预授权差额退回",
+		}
+		if patchResult.Refund != nil {
+			tpl = *patchResult.Refund
+		}
+		tpl.BillingOrderID = order.ID
+		if tpl.UserID == "" {
+			tpl.UserID = order.UserID
+		}
+		if tpl.AccountID == "" {
+			tpl.AccountID = order.BillingAccountID
+		}
+		if tpl.Type == "" {
+			tpl.Type = billingdto.CreditLedgerRefund
+		}
+		refundTemplate = &tpl
+	}
+	steps := buildSettlePoolSteps(account, hold, actualMicro, true, consumeTemplate, refundTemplate)
+	entries, err := preparePoolLedgerSteps(tx, account, now, steps)
+	if err != nil {
+		return err
 	}
 	expectedStatus := order.Status
 	order.ActualAmountMicrocredits = actualMicro
@@ -197,48 +266,7 @@ func applySettlementToLockedOrder(tx *gorm.DB, order *billingdto.BillingOrder, p
 		return err
 	}
 	order.Status = billingdto.BillingStatusSettled
-	consumeEntry := patchResult.Consume
-	consumeEntry.BillingOrderID = order.ID
-	if consumeEntry.AccountID == "" {
-		consumeEntry.AccountID = order.BillingAccountID
-	}
-	billingdto.FillCreditLedger(&consumeEntry, account, 0, -actualMicro)
-	if consumeEntry.ID == "" {
-		consumeEntry.ID = "credit-" + uuid.NewString()
-	}
-	if consumeEntry.CreatedAt == "" {
-		consumeEntry.CreatedAt = now
-	}
-	if err := tx.Create(&consumeEntry).Error; err != nil {
-		return err
-	}
-	refundEntry := patchResult.Refund
-	if refundEntry == nil && refund > 0 {
-		refundEntry = &billingdto.CreditLedgerEntry{
-			UserID: order.UserID, Type: billingdto.CreditLedgerRefund, Pool: order.Pool,
-			AmountMicrocredits: refund, Note: "预授权差额退回",
-		}
-	}
-	if refundEntry != nil && refund > 0 {
-		refundEntry.BillingOrderID = order.ID
-		if refundEntry.AccountID == "" {
-			refundEntry.AccountID = order.BillingAccountID
-		}
-		if refundEntry.AmountMicrocredits == 0 {
-			refundEntry.AmountMicrocredits = refund
-		}
-		billingdto.FillCreditLedger(refundEntry, account, refund, -refund)
-		if refundEntry.ID == "" {
-			refundEntry.ID = "credit-" + uuid.NewString()
-		}
-		if refundEntry.CreatedAt == "" {
-			refundEntry.CreatedAt = now
-		}
-		if err := tx.Create(refundEntry).Error; err != nil {
-			return err
-		}
-	}
-	return nil
+	return createPoolLedgerEntries(tx, entries)
 }
 
 // SettleBillingAtomic 池子结算 + 更新订单 + 消费/退回账本，同一事务。
@@ -246,6 +274,10 @@ func (store *Store) SettleBillingAtomic(orderID string, patch func(*gorm.DB, *bi
 	db := store.DB()
 	var updated *billingdto.BillingOrder
 	err := db.Transaction(func(tx *gorm.DB) error {
+		// 统一锁序：算力账户先于账单行锁定（credit_accounts → billing_orders）。
+		if err := LockOrderCreditAccountInTx(tx, orderID); err != nil {
+			return err
+		}
 		order, err := LockBillingOrder(tx, orderID)
 		if err != nil {
 			return err
@@ -267,58 +299,13 @@ func (store *Store) SettleBillingAtomic(orderID string, patch func(*gorm.DB, *bi
 	return updated, err
 }
 
-// SettleLockedOrderWithAmountInTx 按管理员人工核定的金额结算已锁定账单（不超过预授权金额，写消费流水与补扣备注）。
-func (store *Store) SettleLockedOrderWithAmountInTx(tx *gorm.DB, order *billingdto.BillingOrder, amountMicro int64, note, providerRequestID string) error {
-	if order == nil {
-		return ErrBillingStateConflict
-	}
-	if amountMicro <= 0 || amountMicro > order.ReservedAmountMicrocredits {
-		return errors.New("结算金额必须大于 0 且不超过预授权金额")
-	}
-	if strings.TrimSpace(providerRequestID) != "" {
-		order.ProviderRequestID = strings.TrimSpace(providerRequestID)
-	}
-	order.CostQuantity = order.Quantity
-	entry := billingdto.CreditLedgerEntry{
-		UserID: order.UserID, Type: billingdto.CreditLedgerConsume,
-		AmountMicrocredits: -amountMicro, Pool: order.Pool, Model: order.ModelKey, Scene: order.Scene, Note: note,
-	}
-	if strings.TrimSpace(entry.Note) == "" {
-		entry.Note = "人工核对结算 " + order.ModelKey
-	}
-	return applySettlementToLockedOrder(tx, order, BillingSettlePatch{ActualMicro: amountMicro, Consume: entry})
+// ApplySettlementToLockedOrder 执行由 billing/service 计算好的结算 patch：
+// 更新池子与账本、按 CAS 将已锁定订单迁移为 settled，并持久化订单上的计费数量、用量证据与独立成本快照。
+func (store *Store) ApplySettlementToLockedOrder(tx *gorm.DB, order *billingdto.BillingOrder, patch BillingSettlePatch) error {
+	return applySettlementToLockedOrder(tx, order, patch)
 }
 
-// ComputeSettlementPatchForOrder 按订单快照与证据计算人工核对/恢复所需金额，不写数据库。
-func (store *Store) ComputeSettlementPatchForOrder(order *billingdto.BillingOrder, evidence SettlementEvidence, audioDurationMs int64) (BillingSettlePatch, error) {
-	if order == nil {
-		return BillingSettlePatch{}, ErrBillingStateConflict
-	}
-	clone := *order
-	if audioDurationMs > 0 && clone.BillingMode == billingdto.BillingModePerSecond && clone.Capability == "audio" {
-		clone.Quantity = (audioDurationMs + 999) / 1000
-	}
-	amount, note, uncertain, err := store.computeBillingSettleAmount(&clone, evidence)
-	if uncertain || err != nil {
-		if err == nil {
-			err = errors.New("结算金额无法确认")
-		}
-		return BillingSettlePatch{}, err
-	}
-	if amount <= 0 {
-		return BillingSettlePatch{}, errors.New("结算金额非法")
-	}
-	clone.CostQuantity = clone.Quantity
-	return BillingSettlePatch{
-		ActualMicro: amount,
-		Consume: billingdto.CreditLedgerEntry{
-			UserID: clone.UserID, Type: billingdto.CreditLedgerConsume,
-			AmountMicrocredits: -amount, Pool: clone.Pool, Model: clone.ModelKey, Scene: clone.Scene, Note: note,
-		},
-	}, nil
-}
-
-// RestoreRefundedOrderWithAmountInTx 管理员对已退款账单显式补扣并结清（写补扣流水）。
+// RestoreRefundedOrderWithAmountInTx 管理员对已退款账单显式补扣并结清（按实际扣款池写守恒补扣流水）。
 func (store *Store) RestoreRefundedOrderWithAmountInTx(tx *gorm.DB, order *billingdto.BillingOrder, actualMicro int64, note, providerRequestID string) error {
 	if order == nil {
 		return ErrBillingStateConflict
@@ -330,13 +317,26 @@ func (store *Store) RestoreRefundedOrderWithAmountInTx(tx *gorm.DB, order *billi
 		return errors.New("补扣金额必须大于 0")
 	}
 	if strings.TrimSpace(order.TeamID) != "" {
-		return errors.New("团队订单已退款，不能自动恢复扣款")
+		return kernel.BadRequest("团队订单已退款，不能自动恢复扣款")
 	}
-	account, err := chargeBillingAvailableInTx(tx, order, actualMicro)
+	account, err := lockHoldAccount(tx, HoldFromOrder(order))
 	if err != nil {
 		return err
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
+	if strings.TrimSpace(note) == "" {
+		note = "管理员恢复已退款账单补扣"
+	}
+	consumeTemplate := billingdto.CreditLedgerEntry{
+		UserID: order.UserID, Type: billingdto.CreditLedgerConsume,
+		Pool: order.Pool, Model: order.ModelKey, Scene: order.Scene,
+		Note: note, BillingOrderID: order.ID, AccountID: order.BillingAccountID,
+	}
+	steps := buildChargeAvailableSteps(account, order, actualMicro, consumeTemplate)
+	entries, err := preparePoolLedgerSteps(tx, account, now, steps)
+	if err != nil {
+		return err
+	}
 	order.ActualAmountMicrocredits = actualMicro
 	order.RefundedAmountMicrocredits = 0
 	order.SettledAt = now
@@ -350,59 +350,10 @@ func (store *Store) RestoreRefundedOrderWithAmountInTx(tx *gorm.DB, order *billi
 		return err
 	}
 	order.Status = billingdto.BillingStatusSettled
-	if strings.TrimSpace(note) == "" {
-		note = "管理员恢复已退款账单补扣"
-	}
-	consumeEntry := billingdto.CreditLedgerEntry{
-		UserID: order.UserID, Type: billingdto.CreditLedgerConsume,
-		AmountMicrocredits: -actualMicro, Pool: order.Pool, Model: order.ModelKey, Scene: order.Scene,
-		Note: note, BillingOrderID: order.ID, AccountID: order.BillingAccountID,
-	}
-	billingdto.FillCreditLedger(&consumeEntry, account, -actualMicro, 0)
-	consumeEntry.ID = "credit-" + uuid.NewString()
-	consumeEntry.CreatedAt = now
-	return tx.Create(&consumeEntry).Error
+	return createPoolLedgerEntries(tx, entries)
 }
 
-// SettleLockedOrderWithEvidence 在调用方事务内按证据结算已锁定订单。
-// 返回 businessFailure=true 表示业务原因（证据缺失/金额非法/超过预授权等）无法结算，
-// 调用方应在同一事务内把账单置为 uncertain；err 非空仅表示数据库/状态冲突等基础设施错误，必须回滚。
-func (store *Store) SettleLockedOrderWithEvidence(tx *gorm.DB, order *billingdto.BillingOrder, evidence SettlementEvidence, audioDurationMs int64, providerRequestID string) (bool, error) {
-	if order == nil {
-		return false, ErrBillingStateConflict
-	}
-	if providerRequestID != "" {
-		order.ProviderRequestID = providerRequestID
-	}
-	if audioDurationMs > 0 && order.BillingMode == billingdto.BillingModePerSecond && order.Capability == "audio" {
-		order.Quantity = (audioDurationMs + 999) / 1000
-	}
-	amount, note, uncertain, err := store.computeBillingSettleAmount(order, evidence)
-	if uncertain || err != nil {
-		if err == nil {
-			err = errors.New("结算金额无法确认")
-		}
-		return true, err
-	}
-	if amount <= 0 {
-		return true, errors.New("结算金额非法")
-	}
-	order.CostQuantity = order.Quantity
-	entry := billingdto.CreditLedgerEntry{
-		UserID: order.UserID, Type: billingdto.CreditLedgerConsume,
-		AmountMicrocredits: -amount, Pool: order.Pool, Model: order.ModelKey, Scene: order.Scene,
-		Note: note,
-	}
-	if entry.Note == "" {
-		entry.Note = "账单结算 " + order.ModelKey
-	}
-	if err := applySettlementToLockedOrder(tx, order, BillingSettlePatch{ActualMicro: amount, Consume: entry}); err != nil {
-		return false, err
-	}
-	return false, nil
-}
-
-// RefundLockedOrderInTx 在调用方事务内对已锁定账单释放预授权并 CAS 迁移到 refunded。
+// RefundLockedOrderInTx 在调用方事务内对已锁定账单按原预占池分拆释放并 CAS 迁移到 refunded。
 func (store *Store) RefundLockedOrderInTx(tx *gorm.DB, order *billingdto.BillingOrder, note string, entry billingdto.CreditLedgerEntry) error {
 	if order == nil {
 		return ErrBillingStateConflict
@@ -414,20 +365,12 @@ func (store *Store) RefundLockedOrderInTx(tx *gorm.DB, order *billingdto.Billing
 		return errors.New("已结算账单不能退回冻结")
 	}
 	hold := HoldFromOrder(order)
-	account, err := releasePoolHoldInTx(tx, hold)
+	account, err := lockHoldAccount(tx, hold)
 	if err != nil {
 		return err
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	releaseMicro := order.ReservedAmountMicrocredits
-	expectedStatus := order.Status
-	order.RefundedAmountMicrocredits = releaseMicro
-	order.Note = note
-	order.UpdatedAt = now
-	if err := TransitionBillingOrderTx(tx, order.ID, expectedStatus, billingdto.BillingStatusRefunded, BillingOrderRefundUpdates(order, note, now)); err != nil {
-		return err
-	}
-	order.Status = billingdto.BillingStatusRefunded
 	entry.BillingOrderID = order.ID
 	if entry.AccountID == "" {
 		entry.AccountID = order.BillingAccountID
@@ -436,17 +379,38 @@ func (store *Store) RefundLockedOrderInTx(tx *gorm.DB, order *billingdto.Billing
 	if entry.UserID == "" {
 		entry.UserID = order.UserID
 	}
-	if entry.Pool == "" {
-		entry.Pool = order.Pool
+	preferred := NormalizePool(string(hold.Preferred))
+	steps := make([]poolLedgerStep, 0, 2)
+	if hold.FromPreferred > 0 {
+		steps = append(steps, poolLedgerStep{
+			Pool: preferred, AvailableDelta: hold.FromPreferred, ReservedDelta: -hold.FromPreferred,
+			AmountMicrocredits: hold.FromPreferred, Entry: cloneLedgerTemplate(entry, false),
+		})
 	}
-	billingdto.FillCreditLedger(&entry, account, releaseMicro, -releaseMicro)
-	if entry.ID == "" {
-		entry.ID = "credit-" + uuid.NewString()
+	if hold.FromGeneral > 0 {
+		steps = append(steps, poolLedgerStep{
+			Pool: billingdto.CreditPoolGeneral, AvailableDelta: hold.FromGeneral, ReservedDelta: -hold.FromGeneral,
+			AmountMicrocredits: hold.FromGeneral, Entry: cloneLedgerTemplate(entry, len(steps) > 0),
+		})
 	}
-	if entry.CreatedAt == "" {
-		entry.CreatedAt = now
+	if len(steps) == 0 {
+		steps = append(steps, poolLedgerStep{
+			Pool: preferred, AmountMicrocredits: 0, Entry: cloneLedgerTemplate(entry, false),
+		})
 	}
-	return tx.Create(&entry).Error
+	entries, err := preparePoolLedgerSteps(tx, account, now, steps)
+	if err != nil {
+		return err
+	}
+	expectedStatus := order.Status
+	order.RefundedAmountMicrocredits = releaseMicro
+	order.Note = note
+	order.UpdatedAt = now
+	if err := TransitionBillingOrderTx(tx, order.ID, expectedStatus, billingdto.BillingStatusRefunded, BillingOrderRefundUpdates(order, note, now)); err != nil {
+		return err
+	}
+	order.Status = billingdto.BillingStatusRefunded
+	return createPoolLedgerEntries(tx, entries)
 }
 
 // RefundBillingAtomic 释放预留 + 更新订单 + refund 账本，同一事务。
@@ -454,6 +418,10 @@ func (store *Store) RefundBillingAtomic(orderID string, note string, entry billi
 	db := store.DB()
 	var updated *billingdto.BillingOrder
 	err := db.Transaction(func(tx *gorm.DB) error {
+		// 统一锁序：算力账户先于账单行锁定（credit_accounts → billing_orders）。
+		if err := LockOrderCreditAccountInTx(tx, orderID); err != nil {
+			return err
+		}
 		order, err := LockBillingOrder(tx, orderID)
 		if err != nil {
 			return err
@@ -468,67 +436,3 @@ func (store *Store) RefundBillingAtomic(orderID string, note string, entry billi
 }
 
 var ErrBillingStateConflict = errors.New("billing order state conflict")
-
-// RestoreRefundedBillingAtomic 已退款订单按实际用量从可用余额补扣并结清。
-func (store *Store) RestoreRefundedBillingAtomic(orderID, providerRequestID string, patch func(*gorm.DB, *billingdto.BillingOrder) (BillingSettlePatch, error)) (*billingdto.BillingOrder, error) {
-	db := store.DB()
-	var updated *billingdto.BillingOrder
-	err := db.Transaction(func(tx *gorm.DB) error {
-		order, err := LockBillingOrder(tx, orderID)
-		if err != nil {
-			return err
-		}
-		if order.Status == billingdto.BillingStatusSettled {
-			updated = order
-			return nil
-		}
-		if order.Status != billingdto.BillingStatusRefunded {
-			return ErrBillingStateConflict
-		}
-		if strings.TrimSpace(order.TeamID) != "" {
-			return errors.New("团队订单已退款，不能自动恢复扣款")
-		}
-		patchResult, err := patch(tx, order)
-		if err != nil {
-			return err
-		}
-		actualMicro := patchResult.ActualMicro
-		if actualMicro < 0 {
-			return errors.New("结算金额非法")
-		}
-		account, err := chargeBillingAvailableInTx(tx, order, actualMicro)
-		if err != nil {
-			return err
-		}
-		now := time.Now().UTC().Format(time.RFC3339)
-		order.ActualAmountMicrocredits = actualMicro
-		order.RefundedAmountMicrocredits = 0
-		order.SettledAt = now
-		order.UpdatedAt = now
-		if providerRequestID != "" {
-			order.ProviderRequestID = providerRequestID
-		}
-		// 恢复扣款必须用数据库中的期望状态 refunded 做 CAS 条件，不能在更新前改写内存状态下发 WHERE。
-		updates := BillingOrderSettlementUpdates(order, now)
-		updates["status"] = billingdto.BillingStatusSettled
-		if err := TransitionBillingOrderTx(tx, order.ID, billingdto.BillingStatusRefunded, billingdto.BillingStatusSettled, updates); err != nil {
-			return err
-		}
-		order.Status = billingdto.BillingStatusSettled
-		consumeEntry := patchResult.Consume
-		consumeEntry.BillingOrderID = order.ID
-		if consumeEntry.AccountID == "" {
-			consumeEntry.AccountID = order.BillingAccountID
-		}
-		billingdto.FillCreditLedger(&consumeEntry, account, -actualMicro, 0)
-		if consumeEntry.ID == "" {
-			consumeEntry.ID = "credit-" + uuid.NewString()
-		}
-		if consumeEntry.CreatedAt == "" {
-			consumeEntry.CreatedAt = now
-		}
-		updated = order
-		return tx.Create(&consumeEntry).Error
-	})
-	return updated, err
-}

@@ -8,14 +8,12 @@ import (
 
 const taskExecEnvelopeKey = "_exec"
 
-// taskExecEnvelope 存在 InputJSON 里，供 worker 重建提交/回查所需字段。
+// TaskExecEnvelope 存在 InputJSON 里，供 worker 重建提交/回查所需字段。
 type TaskExecEnvelope struct {
 	ChannelID      string `json:"channelId,omitempty"`
-	UserChannelID  string `json:"userChannelId,omitempty"`
 	ChannelName    string `json:"channelName,omitempty"`
 	ChannelModelID string `json:"channelModelId,omitempty"`
 	ModelKey       string `json:"modelKey"`
-	Custom         bool   `json:"custom"`
 	Source         string `json:"source,omitempty"`
 	SourceID       string `json:"sourceId,omitempty"`
 	NodeID         string `json:"nodeId,omitempty"`

@@ -2,9 +2,10 @@ package dto
 
 import pricevalue "mfncanvas/internal/shared/pricing"
 
-// BillingCostSnapshot settle 时固化的成本快照。
+// BillingCostSnapshot settle 时固化的成本快照 DTO。
 type BillingCostSnapshot struct {
-	CostPricing     pricevalue.CreditCostPricing `json:"-" gorm:"embedded;embeddedPrefix:cost_"`
-	CostBillingMode string                       `json:"-" gorm:"size:32;not null;default:''"`
-	CostQuantity    int64                        `json:"-" gorm:"not null;default:0"`
+	CostPricing            pricevalue.CreditCostPricing `json:"-"`
+	CostBillingMode        string                       `json:"-"`
+	CostQuantity           int64                        `json:"-"`
+	CostAmountMicrocredits int64                        `json:"-"`
 }

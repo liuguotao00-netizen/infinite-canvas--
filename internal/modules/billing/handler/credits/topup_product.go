@@ -24,7 +24,7 @@ func (endpoints Endpoints) AdminTopupProducts(w http.ResponseWriter, r *http.Req
 		return
 	}
 	kind := strings.TrimSpace(r.URL.Query().Get("kind"))
-	items, err := endpoints.TopupProductUseCases.AdminListTopupProducts(actor, kind)
+	items, err := endpoints.TopupProductUseCases.AdminListTopupProducts(actor.Actor(), kind)
 	if err != nil {
 		httpx.FailError(w, err)
 		return
@@ -42,7 +42,7 @@ func (endpoints Endpoints) AdminSaveTopupProduct(w http.ResponseWriter, r *http.
 	if err := httpx.DecodeJSON(w, r, &req); err != nil {
 		return
 	}
-	item, err := endpoints.TopupProductUseCases.AdminSaveTopupProduct(actor, req)
+	item, err := endpoints.TopupProductUseCases.AdminSaveTopupProduct(actor.Actor(), req)
 	if err != nil {
 		httpx.FailError(w, err)
 		return
@@ -56,7 +56,7 @@ func (endpoints Endpoints) AdminDeleteTopupProduct(w http.ResponseWriter, r *htt
 		httpx.FailWithStatus(w, http.StatusUnauthorized, "未登录")
 		return
 	}
-	if err := endpoints.TopupProductUseCases.AdminDeleteTopupProduct(actor, id); err != nil {
+	if err := endpoints.TopupProductUseCases.AdminDeleteTopupProduct(actor.Actor(), id); err != nil {
 		httpx.FailError(w, err)
 		return
 	}

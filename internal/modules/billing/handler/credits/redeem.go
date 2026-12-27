@@ -17,7 +17,7 @@ func (endpoints Endpoints) AdminCreateRedeemBatch(w http.ResponseWriter, r *http
 	if err := httpx.DecodeJSON(w, r, &req); err != nil {
 		return
 	}
-	result, err := endpoints.RedeemUseCases.AdminCreateRedeemBatch(actor, req)
+	result, err := endpoints.RedeemUseCases.AdminCreateRedeemBatch(actor.Actor(), req)
 	if err != nil {
 		httpx.FailError(w, err)
 		return
@@ -32,7 +32,7 @@ func (endpoints Endpoints) AdminRedeemBatches(w http.ResponseWriter, r *http.Req
 		httpx.FailWithStatus(w, http.StatusUnauthorized, "未登录")
 		return
 	}
-	result, err := endpoints.RedeemUseCases.AdminListRedeemBatches(actor)
+	result, err := endpoints.RedeemUseCases.AdminListRedeemBatches(actor.Actor())
 	if err != nil {
 		httpx.FailError(w, err)
 		return
@@ -47,7 +47,7 @@ func (endpoints Endpoints) AdminDisableRedeemBatch(w http.ResponseWriter, r *htt
 		httpx.FailWithStatus(w, http.StatusUnauthorized, "未登录")
 		return
 	}
-	if err := endpoints.RedeemUseCases.AdminDisableRedeemBatch(actor, id); err != nil {
+	if err := endpoints.RedeemUseCases.AdminDisableRedeemBatch(actor.Actor(), id); err != nil {
 		httpx.FailError(w, err)
 		return
 	}
@@ -67,8 +67,8 @@ func (endpoints Endpoints) RedeemCode(w http.ResponseWriter, r *http.Request) {
 	if err := httpx.DecodeJSON(w, r, &req); err != nil {
 		return
 	}
-	ip := httpx.ClientIP(r.RemoteAddr, r.Header.Get("X-Forwarded-For"))
-	result, err := endpoints.RedeemUseCases.RedeemCode(actor, req.Code, ip)
+	ip := httpx.ClientIPFromRequest(r)
+	result, err := endpoints.RedeemUseCases.RedeemCode(actor.Actor(), req.Code, ip)
 	if err != nil {
 		httpx.FailError(w, err)
 		return

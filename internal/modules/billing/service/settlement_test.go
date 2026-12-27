@@ -2,18 +2,18 @@ package service
 
 import (
 	"errors"
+	"mfncanvas/internal/testutil/testdb"
 	"testing"
 	"time"
 
 	"gorm.io/gorm"
 
 	billingdto "mfncanvas/internal/modules/billing/dto"
-	"mfncanvas/internal/platform/database"
 )
 
 func TestSettlementEvidenceIsolationAndRollback(t *testing.T) {
-	db := database.OpenTestDB(t)
-	if err := db.Exec("CREATE TABLE settlement_evidence_logs (id TEXT PRIMARY KEY, user_id TEXT, billing_order_id TEXT, input_tokens INTEGER, usage_available INTEGER, status TEXT, created_at TEXT)").Error; err != nil {
+	db := testdb.OpenTestDB(t)
+	if err := db.Exec("CREATE TABLE settlement_evidence_logs (id TEXT PRIMARY KEY, user_id TEXT, billing_order_id TEXT, input_tokens INTEGER, usage_available BOOLEAN, status TEXT, created_at TEXT)").Error; err != nil {
 		t.Fatal(err)
 	}
 	order := billingdto.BillingOrder{ID: "evidence", UserID: "alice", BillingMode: billingdto.BillingModeToken}

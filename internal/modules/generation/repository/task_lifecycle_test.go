@@ -1,17 +1,18 @@
 package repository
 
 import (
+	"mfncanvas/internal/testutil/testdb"
 	"sync"
 	"testing"
 	"time"
 
 	generationdto "mfncanvas/internal/modules/generation/dto"
-	"mfncanvas/internal/platform/database"
+	generationmodel "mfncanvas/internal/modules/generation/model"
 	taskstate "mfncanvas/internal/shared/taskstate"
 )
 
 func TestHideTaskIsIdempotentAndExcludedFromVisibleList(t *testing.T) {
-	store := NewStore(database.OpenTestDB(t))
+	store := NewStore(testdb.OpenTestDB(t))
 	task := generationdto.Task{ID: "t-hide", UserID: "u1", Type: "canvas_image", Status: taskstate.TaskStatusRunning, Prompt: "p"}
 	if err := store.CreateTask(&task); err != nil {
 		t.Fatal(err)
@@ -44,7 +45,7 @@ func TestHideTaskIsIdempotentAndExcludedFromVisibleList(t *testing.T) {
 }
 
 func TestClaimNextTaskSkipsWorkflowAndDraft(t *testing.T) {
-	store := NewStore(database.OpenTestDB(t))
+	store := NewStore(testdb.OpenTestDB(t))
 	now := time.Now()
 	rows := []generationdto.Task{
 		{ID: "std", UserID: "u1", Type: "canvas_image", Status: taskstate.TaskStatusQueued, ExecutionKind: generationdto.ExecutionKindStandard, Provider: "openai", CreatedAt: now},
@@ -66,7 +67,7 @@ func TestClaimNextTaskSkipsWorkflowAndDraft(t *testing.T) {
 }
 
 func TestIdempotencyUniqueAndReplayLookup(t *testing.T) {
-	store := NewStore(database.OpenTestDB(t))
+	store := NewStore(testdb.OpenTestDB(t))
 	first := generationdto.Task{ID: "t1", UserID: "u1", IdempotencyKey: "same", RequestHash: "h1", Type: "canvas_image", Status: taskstate.TaskStatusQueued}
 	if err := store.CreateTask(&first); err != nil {
 		t.Fatal(err)
@@ -82,7 +83,7 @@ func TestIdempotencyUniqueAndReplayLookup(t *testing.T) {
 }
 
 func TestConcurrentHideAndCount(t *testing.T) {
-	store := NewStore(database.OpenTestDB(t))
+	store := NewStore(testdb.OpenTestDB(t))
 	task := generationdto.Task{ID: "t-conc", UserID: "u1", Type: "video", Status: taskstate.TaskStatusRunning}
 	if err := store.CreateTask(&task); err != nil {
 		t.Fatal(err)
@@ -103,7 +104,7 @@ func TestConcurrentHideAndCount(t *testing.T) {
 }
 
 func TestAgentDraftExpiryWindow(t *testing.T) {
-	store := NewStore(database.OpenTestDB(t))
+	store := NewStore(testdb.OpenTestDB(t))
 	completed := time.Now().Add(-23 * time.Hour)
 	expires := completed.Add(generationdto.AgentDraftRetention)
 	task := generationdto.Task{
@@ -119,7 +120,7 @@ func TestAgentDraftExpiryWindow(t *testing.T) {
 		t.Fatalf("rows=%d err=%v", len(rows), err)
 	}
 	expiredAt := time.Now().Add(-time.Minute)
-	if err := store.UpdateTaskFields("draft-1", map[string]any{"content_expires_at": expiredAt}); err != nil {
+	if err := store.DB().Exec("UPDATE tasks SET content_expires_at = ? WHERE id = ?", expiredAt, "draft-1").Error; err != nil {
 		t.Fatal(err)
 	}
 	rows, err = store.ListAgentDrafts("u1", time.Now(), 0, 10)
@@ -129,7 +130,7 @@ func TestAgentDraftExpiryWindow(t *testing.T) {
 }
 
 func TestPurgeTaskContentKeepsIdempotencyReceipt(t *testing.T) {
-	store := NewStore(database.OpenTestDB(t))
+	store := NewStore(testdb.OpenTestDB(t))
 	task := generationdto.Task{
 		ID: "t-purge", UserID: "u1", IdempotencyKey: "purge-key", RequestHash: "purge-hash",
 		Type: "canvas_image", Status: taskstate.TaskStatusSucceeded, Prompt: "secret prompt", ResultJSON: `{"ok":true}`,
@@ -153,7 +154,7 @@ func TestPurgeTaskContentKeepsIdempotencyReceipt(t *testing.T) {
 }
 
 func TestPendingCleanupAndVisibleHistoryReferences(t *testing.T) {
-	store := NewStore(database.OpenTestDB(t))
+	store := NewStore(testdb.OpenTestDB(t))
 	now := time.Now()
 	task := generationdto.Task{
 		ID: "t-pending", UserID: "u1", Type: "canvas_image", Status: taskstate.TaskStatusSucceeded,
@@ -173,7 +174,7 @@ func TestPendingCleanupAndVisibleHistoryReferences(t *testing.T) {
 	if err := store.CreateTask(&visible); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.UpsertImageGenerationLogs("u1", []generationdto.ImageGenerationLog{{
+	if err := store.UpsertImageGenerationLogs("u1", []generationmodel.ImageGenerationLog{{
 		ID: "hist-keep", TaskID: visible.ID, ImageID: "img-1", Status: "succeeded",
 		PayloadJSON: `{"storageKey":"resource:res-h"}`, CreatedAt: now.UTC().Format(time.RFC3339), UpdatedAt: now.UTC().Format(time.RFC3339),
 	}}); err != nil {
@@ -187,10 +188,37 @@ func TestPendingCleanupAndVisibleHistoryReferences(t *testing.T) {
 	if err != nil || held {
 		t.Fatalf("missing history held=%v err=%v", held, err)
 	}
+	// 视频作品历史同样写入结构化 resource_references 并受 SELECT 1 LIMIT 1 真短路查询保护。
+	if err := store.UpsertVideoGenerationLogs("u1", []generationmodel.VideoGenerationLog{{
+		ID: "vid-keep", TaskID: visible.ID, VideoID: "res-v", Status: "succeeded",
+		PayloadJSON: `{"storageKey":"resource:res-v-payload"}`, CreatedAt: now.UTC().Format(time.RFC3339), UpdatedAt: now.UTC().Format(time.RFC3339),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if held, err := store.VisibleHistoryReferencesResource("res-v"); err != nil || !held {
+		t.Fatalf("video direct id history held=%v err=%v", held, err)
+	}
+	if held, err := store.VisibleHistoryReferencesResource("res-v-payload"); err != nil || !held {
+		t.Fatalf("video payload history held=%v err=%v", held, err)
+	}
+	// 软删历史后同步清理 resource_references，不再阻断回收。
+	if err := store.SoftDeleteImageGenerationLog("u1", "hist-keep", now.UTC().Format(time.RFC3339)); err != nil {
+		t.Fatal(err)
+	}
+	if held, err := store.VisibleHistoryReferencesResource("res-h"); err != nil || held {
+		t.Fatalf("soft-deleted image history must release reference: held=%v err=%v", held, err)
+	}
+	// 隐藏关联任务后，作品历史对用户不可见，不再阻断回收。
+	if err := store.HideTaskForUser("u1", visible.ID); err != nil {
+		t.Fatal(err)
+	}
+	if held, err := store.VisibleHistoryReferencesResource("res-v-payload"); err != nil || held {
+		t.Fatalf("hidden task video history must not hold reference: held=%v err=%v", held, err)
+	}
 }
 
 func TestVisibleHistoryReferencesResourceReturnsQueryError(t *testing.T) {
-	db := database.OpenTestDB(t)
+	db := testdb.OpenTestDB(t)
 	sqlDB, err := db.DB()
 	if err != nil {
 		t.Fatal(err)

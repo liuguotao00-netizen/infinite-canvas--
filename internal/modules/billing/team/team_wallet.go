@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -12,7 +13,7 @@ import (
 	"gorm.io/gorm/clause"
 
 	billingdto "mfncanvas/internal/modules/billing/dto"
-	billingrepository "mfncanvas/internal/modules/billing/repository"
+	billingmodel "mfncanvas/internal/modules/billing/model"
 	usersservice "mfncanvas/internal/modules/users/service"
 	"mfncanvas/internal/shared/billingrules"
 )
@@ -80,14 +81,16 @@ type TeamWalletView struct {
 
 func TeamWallet(db *gorm.DB, member *TeamMembership, owner bool) (*TeamWalletView, error) {
 
-	var mine billingdto.CreditAccount
-	if err := db.First(&mine, "id = ?", TeamMemberAccountID(member.ID)).Error; err != nil {
+	var mineRow billingmodel.CreditAccount
+	if err := db.First(&mineRow, "id = ?", TeamMemberAccountID(member.ID)).Error; err != nil {
 		return nil, err
 	}
-	var pool billingdto.CreditAccount
-	if err := db.First(&pool, "id = ?", TeamPoolAccountID(member.TeamID)).Error; err != nil {
+	var poolRow billingmodel.CreditAccount
+	if err := db.First(&poolRow, "id = ?", TeamPoolAccountID(member.TeamID)).Error; err != nil {
 		return nil, err
 	}
+	mine := billingdto.CreditAccount(mineRow)
+	pool := billingdto.CreditAccount(poolRow)
 	view := &TeamWalletView{MyAccount: mine, PoolAvailableMicrocredits: pool.AvailableMicrocredits}
 	if !owner {
 		return view, nil
@@ -136,30 +139,33 @@ func TransferTeamCredits(db *gorm.DB, actorID, teamID, membershipID, operation s
 				return ErrTeamWalletForbidden
 			}
 		}
+		now := time.Now().UTC().Format(time.RFC3339)
 		poolID := TeamPoolAccountID(teamID)
 		var sourceID, targetID string
+		sourceUserID, targetUserID := actorID, actorID
 		switch operation {
 		case "fund":
-			personal, err := lockCreditAccount(tx, actorID)
+			personalID, err := ensurePersonalCreditAccount(tx, actorID, now)
 			if err != nil {
 				return err
 			}
-			sourceID, targetID = personal.ID, poolID
+			sourceID, targetID = personalID, poolID
 		case "withdraw":
-			personal, err := lockCreditAccount(tx, actorID)
+			personalID, err := ensurePersonalCreditAccount(tx, actorID, now)
 			if err != nil {
 				return err
 			}
-			sourceID, targetID = poolID, personal.ID
+			sourceID, targetID = poolID, personalID
 		case "allocate":
 			sourceID, targetID = poolID, TeamMemberAccountID(member.ID)
+			targetUserID = member.UserID
 		case "reclaim":
 			sourceID, targetID = TeamMemberAccountID(member.ID), poolID
+			sourceUserID = member.UserID
 		default:
 			return ErrTeamWalletForbidden
 		}
-		now := time.Now().UTC().Format(time.RFC3339)
-		if err := moveGeneral(tx, sourceID, targetID, amount, now, teamID, actorID, operation, key); err != nil {
+		if err := moveGeneral(tx, sourceID, targetID, sourceUserID, targetUserID, amount, now, teamID, actorID, operation, key); err != nil {
 			return err
 		}
 		transfer = &CreditTransfer{
@@ -200,21 +206,50 @@ func AddTeamMember(db *gorm.DB, teamID, actorID, userID string) (*TeamMembership
 }
 
 func openTeamAccounts(tx *gorm.DB, teamID, membershipID, now string) error {
-	pool := billingdto.CreditAccount{ID: TeamPoolAccountID(teamID), Kind: billingdto.CreditAccountTeamPool, TeamID: teamID, CreatedAt: now, UpdatedAt: now}
-	member := billingdto.CreditAccount{ID: TeamMemberAccountID(membershipID), Kind: billingdto.CreditAccountTeamMember, TeamID: teamID, MembershipID: membershipID, CreatedAt: now, UpdatedAt: now}
+	pool := billingmodel.CreditAccount{ID: TeamPoolAccountID(teamID), Kind: billingdto.CreditAccountTeamPool, TeamID: teamID, CreatedAt: now, UpdatedAt: now}
+	member := billingmodel.CreditAccount{ID: TeamMemberAccountID(membershipID), Kind: billingdto.CreditAccountTeamMember, TeamID: teamID, MembershipID: membershipID, CreatedAt: now, UpdatedAt: now}
 	if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&pool).Error; err != nil {
 		return err
 	}
 	return tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&member).Error
 }
 
-func moveGeneral(tx *gorm.DB, sourceID, targetID string, amount int64, now, teamID, actorID, operation, key string) error {
-	var source, target billingdto.CreditAccount
-	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&source, "id = ?", sourceID).Error; err != nil {
+// ensurePersonalCreditAccount 仅幂等确保个人账户行存在（不提前加行锁），
+// 真实行锁统一在 moveGeneral 内按 account_id 字典序获取，避免双向划转 AB-BA 死锁。
+func ensurePersonalCreditAccount(tx *gorm.DB, userID, now string) (string, error) {
+	userID = strings.TrimSpace(userID)
+	if userID == "" {
+		return "", errors.New("积分账户缺少用户标识")
+	}
+	id := billingdto.PersonalAccountID(userID)
+	row := billingmodel.CreditAccount{
+		ID: id, UserID: userID, Kind: billingdto.CreditAccountPersonal, CreatedAt: now, UpdatedAt: now,
+	}
+	if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&row).Error; err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
+func moveGeneral(tx *gorm.DB, sourceID, targetID, sourceUserID, targetUserID string, amount int64, now, teamID, actorID, operation, key string) error {
+	if sourceID == "" || targetID == "" || sourceID == targetID {
+		return ErrTeamWalletAmount
+	}
+	// 锁定多个算力账户时始终按 account_id 字典序加锁，彻底消除互相划转 AB-BA 死锁。
+	firstID, secondID := sourceID, targetID
+	if secondID < firstID {
+		firstID, secondID = secondID, firstID
+	}
+	var first, second billingmodel.CreditAccount
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&first, "id = ?", firstID).Error; err != nil {
 		return err
 	}
-	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&target, "id = ?", targetID).Error; err != nil {
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&second, "id = ?", secondID).Error; err != nil {
 		return err
+	}
+	source, target := &first, &second
+	if sourceID != firstID {
+		source, target = &second, &first
 	}
 	if source.AvailableMicrocredits < amount {
 		return ErrTeamWalletAmount
@@ -232,22 +267,52 @@ func moveGeneral(tx *gorm.DB, sourceID, targetID string, amount int64, now, team
 	source.UpdatedAt, target.UpdatedAt = now, now
 	source.Version++
 	target.Version++
-	if err := tx.Save(&source).Error; err != nil {
+	if err := tx.Save(source).Error; err != nil {
 		return err
 	}
-	if err := tx.Save(&target).Error; err != nil {
+	if err := tx.Save(target).Error; err != nil {
 		return err
 	}
-	ref := "team:" + teamID + ":" + key + ":" + operation
-	log := billingdto.CreditLedgerEntry{
-		ID: "credit-" + uuid.NewString(), UserID: actorID, Type: billingdto.CreditLedgerTeamTransfer,
-		AmountMicrocredits: -amount, Pool: string(billingdto.CreditPoolGeneral),
-		ReferenceKey: &ref, Note: operation, CreatedAt: now,
+	// 写入双边账本流水：转出方负向流水 + 收款方正向流水，分别绑定各自 account_id / user_id 与独立唯一 reference_key。
+	if strings.TrimSpace(source.UserID) != "" {
+		sourceUserID = strings.TrimSpace(source.UserID)
 	}
-	billingdto.FillCreditLedger(&log, &source, -amount, 0)
-	return tx.Create(&log).Error
-}
-
-func lockCreditAccount(tx *gorm.DB, userID string) (*billingdto.CreditAccount, error) {
-	return billingrepository.LockCreditAccountInTx(tx, userID)
+	if strings.TrimSpace(sourceUserID) == "" {
+		sourceUserID = actorID
+	}
+	if strings.TrimSpace(target.UserID) != "" {
+		targetUserID = strings.TrimSpace(target.UserID)
+	}
+	if strings.TrimSpace(targetUserID) == "" {
+		targetUserID = actorID
+	}
+	refBase := "team:" + teamID + ":" + key + ":" + operation
+	refOut := refBase + ":out"
+	refIn := refBase + ":in"
+	outRaw := strings.ReplaceAll(uuid.NewString(), "-", "")
+	inRaw := strings.ReplaceAll(uuid.NewString(), "-", "")
+	outLog := billingdto.CreditLedgerEntry{
+		ID:     fmt.Sprintf("credit-%012d-00-%s", source.Version, outRaw[:8]),
+		UserID: sourceUserID, AccountID: source.ID,
+		Type: billingdto.CreditLedgerTeamTransfer, AmountMicrocredits: -amount,
+		Pool: string(billingdto.CreditPoolGeneral), ReferenceKey: &refOut,
+		Note: operation + " (转出)", CreatedAt: now,
+	}
+	sourceDTO := billingdto.CreditAccount(*source)
+	billingdto.FillCreditLedger(&outLog, &sourceDTO, -amount, 0)
+	outRow := billingmodel.CreditLedgerEntry(outLog)
+	if err := tx.Create(&outRow).Error; err != nil {
+		return err
+	}
+	inLog := billingdto.CreditLedgerEntry{
+		ID:     fmt.Sprintf("credit-%012d-01-%s", target.Version, inRaw[:8]),
+		UserID: targetUserID, AccountID: target.ID,
+		Type: billingdto.CreditLedgerTeamTransfer, AmountMicrocredits: amount,
+		Pool: string(billingdto.CreditPoolGeneral), ReferenceKey: &refIn,
+		Note: operation + " (转入)", CreatedAt: now,
+	}
+	targetDTO := billingdto.CreditAccount(*target)
+	billingdto.FillCreditLedger(&inLog, &targetDTO, amount, 0)
+	inRow := billingmodel.CreditLedgerEntry(inLog)
+	return tx.Create(&inRow).Error
 }

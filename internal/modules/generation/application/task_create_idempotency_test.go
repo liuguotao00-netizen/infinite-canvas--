@@ -3,6 +3,7 @@ package application
 import (
 	"context"
 	"errors"
+	"mfncanvas/internal/testutil/testdb"
 	"testing"
 	"time"
 
@@ -14,7 +15,6 @@ import (
 	generationdto "mfncanvas/internal/modules/generation/dto"
 	generationrepository "mfncanvas/internal/modules/generation/repository"
 	generationsvc "mfncanvas/internal/modules/generation/service"
-	"mfncanvas/internal/platform/database"
 	kernel "mfncanvas/internal/platform/kernel"
 	taskstate "mfncanvas/internal/shared/taskstate"
 )
@@ -46,7 +46,7 @@ func idempotentWorkflowCreateService(t *testing.T, store *gorm.DB, submitCalls *
 				}, true, nil
 			},
 			AttachChannelModelPriceTiers: func(*gorm.DB, *ChannelModel) error { return nil },
-			ResolveStoredChannelModelCapability: func(ChannelModel) (*channelsvc.ModelCapabilityConfig, error) {
+			ResolveStoredChannelModelCapability: func(*gorm.DB, ChannelModel) (*channelsvc.ModelCapabilityConfig, error) {
 				return &channelsvc.ModelCapabilityConfig{Workflow: &channelsvc.WorkflowCapabilityConfig{Kind: "workflow"}}, nil
 			},
 		},
@@ -56,7 +56,8 @@ func idempotentWorkflowCreateService(t *testing.T, store *gorm.DB, submitCalls *
 				if err := generationrepository.NewStore(tx).CreateTask(&generationdto.Task{
 					ID: taskID, UserID: actor.ID, IdempotencyKey: input.IdempotencyKey, RequestHash: input.RequestHash,
 					ClientTaskID: input.ClientTaskID, ExecutionKind: generationdto.ExecutionKindWorkflow,
-					Type: "canvas_image", Provider: taskstate.WorkflowProviderRunningHub,
+					ProjectID: input.SourceID, Source: input.Source, Type: "canvas_image",
+					Provider: taskstate.WorkflowProviderRunningHub, Model: "wf-model-1",
 					Status: taskstate.TaskStatusQueued, BillingOrderID: billingOrderID, CreatedAt: time.Now(), UpdatedAt: time.Now(),
 				}); err != nil {
 					return WorkflowPreparation{}, err
@@ -72,7 +73,7 @@ func idempotentWorkflowCreateService(t *testing.T, store *gorm.DB, submitCalls *
 }
 
 func TestCreateTaskIdempotentReplayAndConflictWithoutCredits(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	submitCalls, reserved := 0, 0
 	svc := idempotentWorkflowCreateService(t, store, &submitCalls, &reserved)
 	req := generationsvc.CreateTaskRequest{
@@ -108,7 +109,7 @@ func TestCreateTaskIdempotentReplayAndConflictWithoutCredits(t *testing.T) {
 }
 
 func TestCreateTaskReplayAfterHideDoesNotCreateAgain(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	submitCalls, reserved := 0, 0
 	svc := idempotentWorkflowCreateService(t, store, &submitCalls, &reserved)
 	req := generationsvc.CreateTaskRequest{

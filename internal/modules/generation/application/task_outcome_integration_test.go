@@ -3,6 +3,7 @@ package application
 import (
 	"context"
 	"errors"
+	"mfncanvas/internal/testutil/testdb"
 	"strings"
 	"testing"
 	"time"
@@ -13,8 +14,8 @@ import (
 	billingrepository "mfncanvas/internal/modules/billing/repository"
 	billingsvc "mfncanvas/internal/modules/billing/service"
 	generationdto "mfncanvas/internal/modules/generation/dto"
+	generationmodel "mfncanvas/internal/modules/generation/model"
 	generationrepository "mfncanvas/internal/modules/generation/repository"
-	"mfncanvas/internal/platform/database"
 	kernel "mfncanvas/internal/platform/kernel"
 	taskstate "mfncanvas/internal/shared/taskstate"
 )
@@ -89,7 +90,7 @@ func billingFinalizeService(store *gorm.DB, extra func(*Deps)) Service {
 }
 
 func TestSuccessTaskWithMissingAudioEvidenceKeepsResultAndMarksUncertain(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	order := seedGenerationBillingOrder(t, store, billingdto.BillingOrder{
 		UserID: "u1", IdempotencyKey: "audio-missing", Capability: "audio", BillingMode: billingdto.BillingModePerSecond,
 		UnitPriceMicrocredits: 500_000, ReservedAmountMicrocredits: 2_000_000, RequestHash: "audio-missing",
@@ -115,7 +116,7 @@ func TestSuccessTaskWithMissingAudioEvidenceKeepsResultAndMarksUncertain(t *test
 }
 
 func TestSuccessTaskWithTokenParseFailureKeepsSuccessAndMarksUncertain(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	order := seedGenerationBillingOrder(t, store, billingdto.BillingOrder{
 		UserID: "u1", IdempotencyKey: "token-bad", Capability: "text", BillingMode: billingdto.BillingModeToken,
 		ReservedAmountMicrocredits: 1000, RequestHash: "token-bad",
@@ -146,7 +147,7 @@ func TestSuccessTaskWithTokenParseFailureKeepsSuccessAndMarksUncertain(t *testin
 }
 
 func TestResultPersistenceFailureMarksTaskFailedAndBillingUncertain(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	order := seedGenerationBillingOrder(t, store, billingdto.BillingOrder{
 		UserID: "u1", IdempotencyKey: "persist-fail", Capability: "image", BillingMode: billingdto.BillingModeFixedRequest,
 		ReservedAmountMicrocredits: 1000, RequestHash: "persist-fail",
@@ -177,7 +178,7 @@ func TestResultPersistenceFailureMarksTaskFailedAndBillingUncertain(t *testing.T
 }
 
 func TestFailureRefundVsReviewAndWorkerShutdown(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	refundOrder := seedGenerationBillingOrder(t, store, billingdto.BillingOrder{
 		UserID: "u1", IdempotencyKey: "fail-refund", ReservedAmountMicrocredits: 1000, RequestHash: "fail-refund",
 	}, 2000)
@@ -225,7 +226,7 @@ func TestFailureRefundVsReviewAndWorkerShutdown(t *testing.T) {
 }
 
 func TestReconcileWorkerProcessesCandidatesAndContinuesOnSingleError(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	svc := billingFinalizeService(store, nil)
 	makeSucceededTask := func(id, orderKey, mode, capability string, evidence billingdto.SettlementEvidence, reserved int64) (*billingdto.BillingOrder, *generationdto.Task) {
 		order := seedGenerationBillingOrder(t, store, billingdto.BillingOrder{
@@ -237,13 +238,13 @@ func TestReconcileWorkerProcessesCandidatesAndContinuesOnSingleError(t *testing.
 			SettlementEvidenceJSON: billingdto.EncodeSettlementEvidence(evidence),
 		})
 		// 模拟已成功但账单仍 running（终态事务中断后需后台收敛）。
-		if err := store.Model(&generationdto.Task{}).Where("id = ?", id).Updates(map[string]any{"lease_owner": "", "lease_expires_at": nil}).Error; err != nil {
+		if err := store.Model(&generationmodel.Task{}).Where("id = ?", id).Updates(map[string]any{"lease_owner": "", "lease_expires_at": nil}).Error; err != nil {
 			t.Fatal(err)
 		}
 		return order, task
 	}
 	audioOrder, _ := makeSucceededTask("reconcile-audio-ok", "reconcile-audio-ok", billingdto.BillingModePerSecond, "audio",
-		billingdto.SettlementEvidence{TaskType: "canvas_audio", AudioDurationMs: 2000, AudioEvidenceSource: billingdto.AudioEvidenceFFmpeg, SubmissionOutcome: billingdto.SubmissionOutcomeAccepted}, 2_000_000)
+		billingdto.SettlementEvidence{TaskType: "canvas_audio", AudioDurationMs: 2000, AudioEvidenceSource: billingdto.AudioEvidenceFFmpeg, SubmissionOutcome: billingdto.SubmissionOutcomeAccepted, Delivered: true}, 2_000_000)
 	missingOrder, _ := makeSucceededTask("reconcile-audio-missing", "reconcile-audio-missing", billingdto.BillingModePerSecond, "audio",
 		billingdto.SettlementEvidence{TaskType: "canvas_audio", AudioEvidenceSource: billingdto.AudioEvidenceUnavailable, SubmissionOutcome: billingdto.SubmissionOutcomeAccepted}, 2_000_000)
 
@@ -281,7 +282,7 @@ func TestReconcileWorkerProcessesCandidatesAndContinuesOnSingleError(t *testing.
 }
 
 func TestTaskOutcomeEvidenceAndReconcileSkippedForUncertain(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	order := seedGenerationBillingOrder(t, store, billingdto.BillingOrder{
 		UserID: "u1", IdempotencyKey: "recon-uncertain", ReservedAmountMicrocredits: 1000, RequestHash: "recon-uncertain",
 	}, 1000)

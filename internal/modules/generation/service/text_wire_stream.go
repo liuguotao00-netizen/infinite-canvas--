@@ -46,6 +46,9 @@ func AgentTextStreamWire(adapter protocol.AgentAdapter, spec protocol.RequestSpe
 	if wire := protocol.TextWireForOperation(meta.Agent); wire != "" {
 		return wire
 	}
+	if path := strings.ToLower(protocol.OperationPath(meta.Agent)); strings.Contains(path, ":generatecontent") || strings.Contains(path, ":streamgeneratecontent") {
+		return "gemini"
+	}
 	return protocol.TextWireForPath(protocol.OperationPath(meta.Agent))
 }
 

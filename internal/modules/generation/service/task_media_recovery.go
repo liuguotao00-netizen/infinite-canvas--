@@ -28,6 +28,9 @@ type mediaCheckpoint struct {
 	// RefundedBilling 是管理员恢复已退款订单时的计费决定：charge 补扣，waive 免除。
 	// 为空时，已退款订单交付成功后也不会自动补扣。
 	RefundedBilling string `json:"refundedBilling,omitempty"`
+	// ActorID 与 ActorRole 记录发起补扣决策的管理员身份，供后台媒体恢复成功时同事务补扣与审计。
+	ActorID   string `json:"actorId,omitempty"`
+	ActorRole string `json:"actorRole,omitempty"`
 }
 
 const (
@@ -63,10 +66,11 @@ func (e *MediaRecoveryError) Unwrap() error {
 	return e.Cause
 }
 
-// mediaRecoveryLimiter 封装媒体恢复并发槽位。
+// MediaExecution 携带任务上下文与当前领取租约 owner，供发送前 sending CAS 与媒体恢复并发槽使用。
 type MediaExecution struct {
-	Task *generationdto.Task
-	Try  func() func()
+	Task       *generationdto.Task
+	LeaseOwner string
+	Try        func() func()
 }
 
 func MediaRecoveryDelays() []time.Duration {

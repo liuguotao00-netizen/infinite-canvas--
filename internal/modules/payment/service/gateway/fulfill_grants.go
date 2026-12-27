@@ -9,6 +9,7 @@ import (
 
 	billingservice "mfncanvas/internal/modules/billing/service"
 	paymentdto "mfncanvas/internal/modules/payment/dto"
+	paymentmodel "mfncanvas/internal/modules/payment/model"
 	paymentrepository "mfncanvas/internal/modules/payment/repository"
 	storage "mfncanvas/internal/modules/storage"
 	usersservice "mfncanvas/internal/modules/users/service"
@@ -32,6 +33,10 @@ func grantMembershipFromPaymentTx(tx *gorm.DB, order *paymentdto.PaymentOrder, c
 			now = t.UTC()
 		}
 	}
+	// 先锁定用户行再计算当前有效会员链尾，杜绝同用户并发两笔会员支付回调导致续期窗口重叠。
+	if err := usersservice.LockUserTx(tx, order.UserID); err != nil {
+		return "", "", err
+	}
 	starts, err := paymentrepository.LatestMembershipChainEndTx(tx, order.UserID, order.ID, now)
 	if err != nil {
 		return "", "", err
@@ -39,7 +44,7 @@ func grantMembershipFromPaymentTx(tx *gorm.DB, order *paymentdto.PaymentOrder, c
 	ends := starts.Add(time.Duration(days) * 24 * time.Hour)
 	startsAt := starts.Format(time.RFC3339)
 	endsAt := ends.Format(time.RFC3339)
-	if err := tx.Model(&paymentdto.PaymentOrder{}).Where("id = ?", order.ID).Updates(map[string]any{
+	if err := tx.Model(&paymentmodel.PaymentOrder{}).Where("id = ?", order.ID).Updates(map[string]any{
 		"membership_starts_at": startsAt,
 		"membership_ends_at":   endsAt,
 		"membership_group":     groupCode,
@@ -50,7 +55,7 @@ func grantMembershipFromPaymentTx(tx *gorm.DB, order *paymentdto.PaymentOrder, c
 	order.MembershipEndsAt = endsAt
 	order.MembershipGroup = groupCode
 	updatedAt := now.Format(time.RFC3339)
-	if err := usersservice.ApplyMembership(tx, order.UserID, endsAt, groupCode, updatedAt); err != nil {
+	if err := usersservice.ApplyMembership(tx, order.UserID, endsAt, updatedAt); err != nil {
 		return "", "", err
 	}
 	if creditsMicro > 0 {

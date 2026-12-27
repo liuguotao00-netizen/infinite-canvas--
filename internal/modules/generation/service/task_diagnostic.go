@@ -3,8 +3,8 @@ package service
 import (
 	"encoding/json"
 	"errors"
-	settingssvc "mfncanvas/internal/modules/settings/service"
 	storagesvc "mfncanvas/internal/modules/storage/service"
+	"mfncanvas/internal/platform/kernel"
 
 	generationdto "mfncanvas/internal/modules/generation/dto"
 	"strings"
@@ -25,11 +25,16 @@ func safeTaskDiagnosticMessage(message string) string {
 	return storagesvc.TruncateRunes(message, 240)
 }
 
+// SafeTaskErrorMessage 返回可向用户展示的任务错误文案，过滤 URL/密钥/堆栈等敏感内容。
+func SafeTaskErrorMessage(message string) string {
+	return safeTaskDiagnosticMessage(message)
+}
+
 func RecordTaskDiagnostic(task *generationdto.Task, phase, code, outcome, retryClass string, cause error) {
 	if task == nil {
 		return
 	}
-	var appErr *settingssvc.AppError
+	var appErr *kernel.AppError
 	if errors.As(cause, &appErr) && appErr.Reason != "" {
 		code = string(appErr.Reason)
 	}

@@ -87,7 +87,7 @@ func ClearComfyBridgeReference(raw []byte, channelsKey, bridgeID string) (json.R
 	return encoded, true, err
 }
 
-func (store *Store) DeleteComfyBridge(clear func(*gorm.DB, string, string, string) error, id, scope, ownerID string) ([]string, error) {
+func (store *Store) DeleteComfyBridge(clear func(*gorm.DB, string) error, id, scope, ownerID string) ([]string, error) {
 	db := store.DB()
 	var err error
 	var taskIDs []string
@@ -100,8 +100,10 @@ func (store *Store) DeleteComfyBridge(clear func(*gorm.DB, string, string, strin
 		if deleted.RowsAffected == 0 {
 			return gorm.ErrRecordNotFound
 		}
-		if err := clear(tx, scope, ownerID, id); err != nil {
-			return err
+		if clear != nil {
+			if err := clear(tx, id); err != nil {
+				return err
+			}
 		}
 		activeStatuses := []string{"pending", "claimed"}
 		var requests []workflowsmodel.ComfyBridgeRequest

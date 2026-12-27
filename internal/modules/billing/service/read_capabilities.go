@@ -13,6 +13,11 @@ func GetOrCreateCreditAccount(store *gorm.DB, userID string) (*billingdto.Credit
 	return billingrepository.NewStore(store).GetOrCreateCreditAccount(userID)
 }
 
+// GetCreditAccountsByUserIDs 批量只读查询一页用户的个人算力账户，消除管理端用户列表 N+1。
+func GetCreditAccountsByUserIDs(store *gorm.DB, userIDs []string) (map[string]*billingdto.CreditAccount, error) {
+	return billingrepository.NewStore(store).GetPersonalCreditAccountsByUserIDs(userIDs)
+}
+
 func CountCreditLedgerByUser(store *gorm.DB, userID string) (int64, error) {
 	return billingrepository.NewStore(store).CountCreditLedgerByUser(userID)
 }
@@ -32,6 +37,10 @@ func ToCreditAccountPublic(account *billingdto.CreditAccount) billingdto.CreditA
 
 func GetBillingOrder(store *gorm.DB, id string) (*billingdto.BillingOrder, error) {
 	return billingrepository.NewStore(store).GetBillingOrder(id)
+}
+
+func GetBillingOrdersByIDs(store *gorm.DB, ids []string) (map[string]*billingdto.BillingOrder, error) {
+	return billingrepository.NewStore(store).GetBillingOrdersByIDs(ids)
 }
 
 func UpdateBillingOrderTaskID(store *gorm.DB, orderID, taskID string) error {

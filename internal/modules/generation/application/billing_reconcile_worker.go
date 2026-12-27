@@ -14,6 +14,7 @@ import (
 	billingsvc "mfncanvas/internal/modules/billing/service"
 	generationdto "mfncanvas/internal/modules/generation/dto"
 	generationrepository "mfncanvas/internal/modules/generation/repository"
+	"mfncanvas/internal/platform/database"
 	taskstate "mfncanvas/internal/shared/taskstate"
 
 	"github.com/google/uuid"
@@ -43,6 +44,19 @@ func (svc Service) RunBillingReconcileWorker(ctx context.Context) error {
 }
 
 func (svc Service) reconcileBillingOnce(ctx context.Context, cursor **generationrepository.BillingReconcileCursor) {
+	if ctx.Err() != nil || svc.store == nil {
+		return
+	}
+	// 多实例部署下通过 PG 独占连接咨询锁互斥执行账单对账批扫描，避免同批任务行锁争抢。
+	if _, err := database.TryWithAdvisoryLock(ctx, svc.store, "billing-reconcile", func(lockCtx context.Context) error {
+		svc.reconcileBillingLocked(lockCtx, cursor)
+		return nil
+	}); err != nil && ctx.Err() == nil {
+		slog.Warn("billing reconcile advisory lock failed", "err", err)
+	}
+}
+
+func (svc Service) reconcileBillingLocked(ctx context.Context, cursor **generationrepository.BillingReconcileCursor) {
 	if ctx.Err() != nil {
 		return
 	}
@@ -59,6 +73,9 @@ func (svc Service) reconcileBillingOnce(ctx context.Context, cursor **generation
 			return
 		}
 		processErr := store.Transaction(func(tx *gorm.DB) error {
+			if lockErr := svc.lockTaskSettlementAccountTx(tx, row.BillingOrderID); lockErr != nil {
+				return lockErr
+			}
 			locked, lockErr := generationrepository.NewStore(tx).LockTaskForBillingReconcile(tx, row.ID, owner)
 			if lockErr != nil {
 				return lockErr
@@ -86,6 +103,24 @@ func (svc Service) reconcileBillingOnce(ctx context.Context, cursor **generation
 	if len(rows) < billingReconcileBatch {
 		*cursor = nil
 	}
+	svc.reconcileStaleDirectTextOrdersOnce(ctx)
+}
+
+// reconcileStaleDirectTextOrdersOnce 兜底收敛超时未收口的 Agent 同步直连思考步预占单：
+// 按运行时单步超时 + 宽限时间（默认 20 分钟）把 task_id=” AND scene='agent_direct_text' 且仍为 reserved/running 的账单转 uncertain。
+func (svc Service) reconcileStaleDirectTextOrdersOnce(ctx context.Context) {
+	if ctx.Err() != nil {
+		return
+	}
+	staleAfter := billingsvc.DefaultDirectTextStepReconcileTimeout
+	if svc.deps.Settings.AgentStepLimits != nil {
+		if _, timeoutSeconds, err := svc.deps.Settings.AgentStepLimits(svc.store); err == nil && timeoutSeconds > 0 {
+			staleAfter = time.Duration(timeoutSeconds)*time.Second + billingsvc.DefaultDirectTextStepReconcileGrace
+		}
+	}
+	if _, err := billingsvc.ReconcileStaleDirectTextOrders(svc.store, time.Now().UTC(), staleAfter, billingReconcileBatch); err != nil {
+		slog.Warn("direct text billing reconcile failed", "err", err)
+	}
 }
 
 // settlementOutcomeFromTask 从已终态任务 + 已持久化证据快照还原 Finalize 输入。
@@ -103,6 +138,10 @@ func settlementOutcomeFromTask(task *generationdto.Task) (billingdto.TaskSettlem
 	}
 	switch task.Status {
 	case taskstate.TaskStatusSucceeded:
+		if !evidence.Delivered && !evidence.ResultPersistenceFailed && strings.TrimSpace(task.ResultJSON) != "" {
+			evidence.Delivered = true
+		}
+		outcome.Evidence = evidence
 		outcome.Status = billingdto.TaskOutcomeSucceeded
 		outcome.Review = evidence.ResultPersistenceFailed
 		outcome.Reason = evidence.Summary

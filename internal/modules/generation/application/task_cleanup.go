@@ -3,6 +3,7 @@ package application
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"regexp"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	generationrepository "mfncanvas/internal/modules/generation/repository"
 	generationsvc "mfncanvas/internal/modules/generation/service"
 	storagesvc "mfncanvas/internal/modules/storage/service"
+	"mfncanvas/internal/platform/database"
 	taskstate "mfncanvas/internal/shared/taskstate"
 )
 
@@ -50,6 +52,19 @@ func (svc Service) RunTaskContentCleanup(ctx context.Context) error {
 }
 
 func (svc Service) cleanupTaskContentsOnce(ctx context.Context, now time.Time) {
+	if ctx.Err() != nil || svc.store == nil {
+		return
+	}
+	// 多实例部署下通过 PG 独占连接咨询锁保证每周期仅一个实例执行全表草稿/隐藏任务正文清理。
+	if _, err := database.TryWithAdvisoryLock(ctx, svc.store, "task-content-cleanup", func(lockCtx context.Context) error {
+		svc.cleanupTaskContentsLocked(lockCtx, now)
+		return nil
+	}); err != nil && ctx.Err() == nil {
+		slog.Warn("task content cleanup advisory lock failed", "err", err)
+	}
+}
+
+func (svc Service) cleanupTaskContentsLocked(ctx context.Context, now time.Time) {
 	if ctx.Err() != nil {
 		return
 	}
@@ -355,19 +370,31 @@ func (svc Service) hiddenTaskReadyToPurge(task generationdto.Task) bool {
 	}
 }
 
+// failStaleAgentDraft 清理租约过期的草稿：提交分类走唯一规则 taskstate.ClassifySubmission，
+// 非未提交一律待核对；终态写入走状态 CAS 并持久化证据，已被执行方收尾的草稿不会被覆盖。
 func (svc Service) failStaleAgentDraft(task generationdto.Task, now time.Time) {
-	review := task.ProviderDispatchState == generationdto.ProviderDispatchSending || task.ProviderDispatchState == generationdto.ProviderDispatchUnknown
+	class := taskstate.ClassifySubmission(task.Status, task.ProviderDispatchState, task.ProviderRequestID)
+	review := !taskstate.DirectRefundAllowed(class, false)
+	evidence := svc.baseSettlementEvidence(svc.store, &task)
+	evidence.SubmissionOutcome = string(class)
+	evidence.ProviderSubmitted = class == taskstate.SubmissionSubmitted
 	fields := map[string]any{
 		"status": taskstate.TaskStatusFailed, "completed_at": now, "lease_owner": "", "lease_expires_at": nil,
 	}
 	if review {
 		fields["error"] = "草稿执行中断，结果待核对"
 		fields["provider_dispatch_state"] = generationdto.ProviderDispatchUnknown
+		evidence.Summary = "草稿执行中断，上游结果未知"
 	} else {
 		fields["error"] = "草稿执行中断"
+		evidence.UpstreamFailed = true
 	}
-	_ = svc.store.Transaction(func(tx *gorm.DB) error {
-		if err := generationrepository.NewStore(tx).UpdateTaskFields(task.ID, fields); err != nil {
+	fields["settlement_evidence_json"] = billingdto.EncodeSettlementEvidence(evidence)
+	err := svc.store.Transaction(func(tx *gorm.DB) error {
+		if lockErr := svc.lockTaskSettlementAccountTx(tx, task.BillingOrderID); lockErr != nil {
+			return lockErr
+		}
+		if err := generationrepository.NewStore(tx).CompleteAgentDraftCAS(task.ID, "", now, fields); err != nil {
 			return err
 		}
 		if strings.TrimSpace(task.BillingOrderID) == "" || svc.deps.Billing.FinalizeTaskOutcomeInTx == nil {
@@ -375,6 +402,10 @@ func (svc Service) failStaleAgentDraft(task generationdto.Task, now time.Time) {
 		}
 		return svc.finalizeTaskOutcomeInTx(tx, task.BillingOrderID, billingdto.TaskSettlementOutcome{
 			Status: billingdto.TaskOutcomeFailed, Reason: fields["error"].(string), Review: review,
+			ProviderRequestID: task.ProviderRequestID, Evidence: evidence,
 		})
 	})
+	if err != nil && !errors.Is(err, generationrepository.ErrTaskStateConflict) {
+		slog.Warn("fail stale agent draft failed", "task", task.ID, "err", err)
+	}
 }

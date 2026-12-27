@@ -7,16 +7,16 @@ const (
 	MembershipTermYear    = "year"
 )
 
-// MembershipPeriod 会员权益时间段（叠加在基础 UserGroup 之上）。
+// MembershipPeriod 会员权益时间段 DTO（叠加在基础 UserGroup 之上）。
 type MembershipPeriod struct {
-	ID        string `json:"id" gorm:"primaryKey"`
-	UserID    string `json:"userId" gorm:"index:idx_membership_user_end,priority:1;size:64"`
-	GroupCode string `json:"groupCode" gorm:"size:40"`
-	StartsAt  string `json:"startsAt" gorm:"size:64"`
-	EndsAt    string `json:"endsAt" gorm:"size:64;index:idx_membership_user_end,priority:2"`
-	Source    string `json:"source" gorm:"size:32"` // payment | admin
-	OrderID   string `json:"orderId" gorm:"size:64;index"`
-	CreatedAt string `json:"createdAt" gorm:"size:64"`
+	ID        string `json:"id"`
+	UserID    string `json:"userId"`
+	GroupCode string `json:"groupCode"`
+	StartsAt  string `json:"startsAt"`
+	EndsAt    string `json:"endsAt"`
+	Source    string `json:"source"` // payment | admin
+	OrderID   string `json:"orderId"`
+	CreatedAt string `json:"createdAt"`
 }
 
 // MembershipCard 固定四卡之一（week/month/quarter/year）。

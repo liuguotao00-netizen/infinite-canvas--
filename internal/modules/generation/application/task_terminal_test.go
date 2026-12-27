@@ -2,12 +2,11 @@ package application
 
 import (
 	"errors"
+	"mfncanvas/internal/platform/kernel"
 
 	billingsvc "mfncanvas/internal/modules/billing/service"
-	generationsvc "mfncanvas/internal/modules/generation/service"
-	settingssvc "mfncanvas/internal/modules/settings/service"
-
 	generationdto "mfncanvas/internal/modules/generation/dto"
+	generationsvc "mfncanvas/internal/modules/generation/service"
 	"mfncanvas/internal/shared/protocol"
 	"testing"
 )
@@ -24,7 +23,7 @@ func TestBillingFailureHeuristics(t *testing.T) {
 	if !billingsvc.BillingFailureUncertain(errors.New("提示词不能为空")) {
 		t.Fatal("untyped failure should be uncertain")
 	}
-	if billingsvc.BillingFailureUncertain(settingssvc.BadRequest("提示词不能为空")) {
+	if billingsvc.BillingFailureUncertain(kernel.BadRequest("提示词不能为空")) {
 		t.Fatal("typed validation should not be uncertain")
 	}
 	if !billingsvc.BillingFailureUncertain(errors.New("upstream HTTP 524")) {
@@ -44,7 +43,7 @@ func TestClassifyProviderCancellation(t *testing.T) {
 		t.Fatalf("chat=%s", got)
 	}
 	pollOnly := &declarativeProtocolStub{meta: protocol.Metadata{DetachedPolling: true, Poll: "GET /poll"}}
-	if got := generationsvc.ClassifyProviderCancellation(pollOnly); got != generationsvc.ProviderCancelUnsupported {
+	if got := generationsvc.ClassifyProviderCancellation(pollOnly); got != generationsvc.ProviderCancelPollOnly {
 		t.Fatalf("poll only=%s", got)
 	}
 }

@@ -18,29 +18,30 @@ const (
 	TopupSaleStrategyTimed     TopupSaleStrategy = "timed"
 )
 
+// TopupProduct 充值/存储/会员商品 DTO。
 type TopupProduct struct {
-	ID                  string            `json:"id" gorm:"primaryKey;size:64"`
-	Name                string            `json:"name" gorm:"size:120"`
-	Description         string            `json:"description,omitempty" gorm:"size:500"`
-	Kind                TopupProductKind  `json:"kind" gorm:"size:24;index"`
+	ID                  string            `json:"id"`
+	Name                string            `json:"name"`
+	Description         string            `json:"description,omitempty"`
+	Kind                TopupProductKind  `json:"kind"`
 	AmountFen           int64             `json:"amountFen"`
-	Currency            string            `json:"currency" gorm:"size:8"`
+	Currency            string            `json:"currency"`
 	CreditsMicrocredits int64             `json:"creditsMicrocredits"`
 	StorageBytes        int64             `json:"storageBytes"`
 	StorageDurationDays int               `json:"storageDurationDays"`
-	MembershipGroup     string            `json:"membershipGroup" gorm:"size:40"`
+	MembershipGroup     string            `json:"membershipGroup"`
 	MembershipDays      int               `json:"membershipDays"`
-	Enabled             bool              `json:"enabled" gorm:"index"`
+	Enabled             bool              `json:"enabled"`
 	SortOrder           int               `json:"sortOrder"`
-	SaleStrategy        TopupSaleStrategy `json:"saleStrategy" gorm:"size:24"`
+	SaleStrategy        TopupSaleStrategy `json:"saleStrategy"`
 	PeriodDays          int               `json:"periodDays,omitempty"`
 	PeriodPurchaseLimit int               `json:"periodPurchaseLimit,omitempty"`
 	StockTotal          int64             `json:"stockTotal,omitempty"`
 	StockRemaining      int64             `json:"stockRemaining,omitempty"`
 	SaleStartAt         *time.Time        `json:"saleStartAt,omitempty"`
 	SaleEndAt           *time.Time        `json:"saleEndAt,omitempty"`
-	SaleStatus          string            `json:"saleStatus,omitempty" gorm:"-"`
-	CanPurchase         bool              `json:"canPurchase" gorm:"-"`
-	CreatedAt           string            `json:"createdAt" gorm:"size:64"`
-	UpdatedAt           string            `json:"updatedAt" gorm:"size:64"`
+	SaleStatus          string            `json:"saleStatus,omitempty"`
+	CanPurchase         bool              `json:"canPurchase"`
+	CreatedAt           string            `json:"createdAt"`
+	UpdatedAt           string            `json:"updatedAt"`
 }

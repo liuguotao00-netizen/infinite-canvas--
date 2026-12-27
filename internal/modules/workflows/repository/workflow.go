@@ -2,8 +2,12 @@ package repository
 
 import (
 	"errors"
+	"time"
 
+	storagedto "mfncanvas/internal/modules/storage/dto"
 	workflowsmodel "mfncanvas/internal/modules/workflows/model"
+	"mfncanvas/internal/platform/database"
+	sharedassets "mfncanvas/internal/shared/assets"
 
 	"gorm.io/gorm"
 )
@@ -87,10 +91,22 @@ func (store *Store) GetCreativeWorkflow(id string) (workflowsmodel.CreativeWorkf
 
 func (store *Store) SaveCreativeWorkflow(workflow workflowsmodel.CreativeWorkflow) (workflowsmodel.CreativeWorkflow, error) {
 	db := store.DB()
-	return workflow, db.Save(&workflow).Error
+	err := db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Save(&workflow).Error; err != nil {
+			return err
+		}
+		ids := sharedassets.ExtractResourceIDsFromTexts(workflow.Data)
+		return database.SyncResourceReferencesTx(tx, storagedto.ResourceReferenceOwnerWorkflow, workflow.ID, workflow.OwnerUserID, ids, time.Now().UTC())
+	})
+	return workflow, err
 }
 
 func (store *Store) DeleteCreativeWorkflow(id string) error {
 	db := store.DB()
-	return db.Delete(&workflowsmodel.CreativeWorkflow{}, "id = ?", id).Error
+	return db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Delete(&workflowsmodel.CreativeWorkflow{}, "id = ?", id).Error; err != nil {
+			return err
+		}
+		return database.DeleteResourceReferencesByOwnerTx(tx, storagedto.ResourceReferenceOwnerWorkflow, id)
+	})
 }

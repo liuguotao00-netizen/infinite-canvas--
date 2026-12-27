@@ -18,7 +18,9 @@ func MarkPaymentOrderClosedWithStatus(store *gorm.DB, id, providerStatus string)
 		if err != nil {
 			return err
 		}
-		if order.Status == paymentdto.PaymentOrderStatusCredited || order.Status == paymentdto.PaymentOrderStatusClosed {
+		if order.Status == paymentdto.PaymentOrderStatusCredited ||
+			order.Status == paymentdto.PaymentOrderStatusClosed ||
+			order.Status == paymentdto.PaymentOrderStatusPaidAnomaly {
 			return nil
 		}
 		reserved := order.StockReserved

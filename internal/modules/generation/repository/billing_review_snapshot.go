@@ -7,7 +7,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
-	generationdto "mfncanvas/internal/modules/generation/dto"
+	generationmodel "mfncanvas/internal/modules/generation/model"
 	"mfncanvas/internal/shared/taskreview"
 )
 
@@ -30,7 +30,7 @@ func loadBillingReviewSnapshot(tx *gorm.DB, taskID string, lock bool) (*taskrevi
 	if tx == nil || taskID == "" {
 		return nil, nil
 	}
-	query := tx.Model(&generationdto.Task{}).Select(billingReviewSnapshotColumns).Where("id = ?", taskID)
+	query := tx.Model(&generationmodel.Task{}).Select(billingReviewSnapshotColumns).Where("id = ?", taskID)
 	if lock {
 		query = query.Clauses(clause.Locking{Strength: "UPDATE"})
 	}
@@ -68,7 +68,7 @@ func LoadBillingReviewSnapshots(tx *gorm.DB, taskIDs []string) (map[string]taskr
 		return nil, errors.New("任务核对投影批量超过上限")
 	}
 	var rows []taskreview.Snapshot
-	if err := tx.Model(&generationdto.Task{}).
+	if err := tx.Model(&generationmodel.Task{}).
 		Select(billingReviewSnapshotColumns).
 		Where("id IN ?", ids).
 		Find(&rows).Error; err != nil {

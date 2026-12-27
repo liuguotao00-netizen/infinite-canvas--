@@ -2,6 +2,7 @@ package service
 
 import (
 	"errors"
+	"mfncanvas/internal/testutil/testdb"
 	"sync"
 	"testing"
 
@@ -11,7 +12,6 @@ import (
 	billingrepository "mfncanvas/internal/modules/billing/repository"
 	usersdto "mfncanvas/internal/modules/users/dto"
 	"mfncanvas/internal/platform/audit"
-	"mfncanvas/internal/platform/database"
 	kernel "mfncanvas/internal/platform/kernel"
 )
 
@@ -77,11 +77,11 @@ func orderAccount(t *testing.T, store *gorm.DB, userID string) *billingdto.Credi
 }
 
 func TestFinalizeTaskOutcomeSucceededSettlesOnce(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	order := seedBillingOrder(t, store, billingdto.BillingOrder{
 		UserID: "u1", IdempotencyKey: "k-settle", ReservedAmountMicrocredits: 1000, RequestHash: "h1",
 	}, 2000)
-	outcome := billingdto.TaskSettlementOutcome{Status: billingdto.TaskOutcomeSucceeded, ProviderRequestID: "up-1"}
+	outcome := billingdto.TaskSettlementOutcome{Status: billingdto.TaskOutcomeSucceeded, ProviderRequestID: "up-1", Evidence: billingdto.SettlementEvidence{Delivered: true}}
 	if err := finalizeOutcome(t, store, order.ID, outcome); err != nil {
 		t.Fatalf("finalize: %v", err)
 	}
@@ -103,7 +103,7 @@ func TestFinalizeTaskOutcomeSucceededSettlesOnce(t *testing.T) {
 }
 
 func TestFinalizeTaskOutcomeBusinessFailureMarksUncertain(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	order := seedBillingOrder(t, store, billingdto.BillingOrder{
 		UserID: "u1", IdempotencyKey: "k-audio", Capability: "audio", BillingMode: billingdto.BillingModePerSecond,
 		UnitPriceMicrocredits: 500, ReservedAmountMicrocredits: 2000, RequestHash: "h2",
@@ -135,14 +135,14 @@ func TestFinalizeTaskOutcomeBusinessFailureMarksUncertain(t *testing.T) {
 }
 
 func TestFinalizeTaskOutcomeAudioDurationSettlesBySeconds(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	order := seedBillingOrder(t, store, billingdto.BillingOrder{
 		UserID: "u1", IdempotencyKey: "k-audio-ok", Capability: "audio", BillingMode: billingdto.BillingModePerSecond,
 		UnitPriceMicrocredits: 500_000, ReservedAmountMicrocredits: 2_000_000, RequestHash: "h3",
 	}, 3_000_000)
 	if err := finalizeOutcome(t, store, order.ID, billingdto.TaskSettlementOutcome{
 		Status:   billingdto.TaskOutcomeSucceeded,
-		Evidence: billingdto.SettlementEvidence{AudioDurationMs: 2500, AudioEvidenceSource: billingdto.AudioEvidenceFFmpeg, Capability: "audio"},
+		Evidence: billingdto.SettlementEvidence{AudioDurationMs: 2500, AudioEvidenceSource: billingdto.AudioEvidenceFFmpeg, Capability: "audio", Delivered: true},
 	}); err != nil {
 		t.Fatalf("finalize: %v", err)
 	}
@@ -153,7 +153,7 @@ func TestFinalizeTaskOutcomeAudioDurationSettlesBySeconds(t *testing.T) {
 }
 
 func TestFinalizeTaskOutcomeFailureRefundVsReview(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	refundable := seedBillingOrder(t, store, billingdto.BillingOrder{
 		UserID: "u1", IdempotencyKey: "k-fail-refund", ReservedAmountMicrocredits: 1000, RequestHash: "h4",
 	}, 2000)
@@ -201,7 +201,7 @@ func TestFinalizeTaskOutcomeFailureRefundVsReview(t *testing.T) {
 }
 
 func TestFinalizeTaskOutcomeConcurrentOnlyOneSettlement(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	order := seedBillingOrder(t, store, billingdto.BillingOrder{
 		UserID: "u1", IdempotencyKey: "k-race", ReservedAmountMicrocredits: 1000, RequestHash: "h7",
 	}, 2000)
@@ -211,7 +211,7 @@ func TestFinalizeTaskOutcomeConcurrentOnlyOneSettlement(t *testing.T) {
 		wg.Add(1)
 		go func(index int) {
 			defer wg.Done()
-			errs[index] = finalizeOutcome(t, store, order.ID, billingdto.TaskSettlementOutcome{Status: billingdto.TaskOutcomeSucceeded})
+			errs[index] = finalizeOutcome(t, store, order.ID, billingdto.TaskSettlementOutcome{Status: billingdto.TaskOutcomeSucceeded, Evidence: billingdto.SettlementEvidence{Delivered: true}})
 		}(i)
 	}
 	wg.Wait()
@@ -231,7 +231,7 @@ func TestFinalizeTaskOutcomeConcurrentOnlyOneSettlement(t *testing.T) {
 }
 
 func TestRestoreRefundedBillingOrderCASAndBalance(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	order := seedBillingOrder(t, store, billingdto.BillingOrder{
 		UserID: "u1", IdempotencyKey: "k-restore", ReservedAmountMicrocredits: 1000, RequestHash: "h8",
 	}, 1500)
@@ -241,26 +241,15 @@ func TestRestoreRefundedBillingOrderCASAndBalance(t *testing.T) {
 	if account := orderAccount(t, store, "u1"); account.AvailableMicrocredits != 1500 || account.ReservedMicrocredits != 0 {
 		t.Fatalf("after refund=%+v", account)
 	}
-	if err := (SettlementSources{}).RestoreRefundedBilling(store, order.ID, "up-1"); err != nil {
-		t.Fatalf("restore: %v", err)
-	}
-	stored, _ := billingrepository.NewStore(store).GetBillingOrder(order.ID)
-	if stored.Status != billingdto.BillingStatusRefunded {
-		t.Fatalf("automatic restore charged refunded order: %+v", stored)
-	}
-	account := orderAccount(t, store, "u1")
-	if account.AvailableMicrocredits != 1500 || account.ReservedMicrocredits != 0 {
-		t.Fatalf("automatic restore changed account = %+v", account)
-	}
 	admin := usersdto.Actor{ID: "admin-1", Role: "admin"}
 	if _, err := RestoreRefundedBillingCharge(store, admin, order.ID, AdminSettlementEvidenceRequest{ReviewVersion: currentReviewVersion(t, store, order.ID), AmountMicrocredits: 1000, Note: "管理员显式补扣"}, testTaskSnapshots()); err != nil {
 		t.Fatalf("admin restore: %v", err)
 	}
-	stored, _ = billingrepository.NewStore(store).GetBillingOrder(order.ID)
+	stored, _ := billingrepository.NewStore(store).GetBillingOrder(order.ID)
 	if stored.Status != billingdto.BillingStatusSettled || stored.ActualAmountMicrocredits != 1000 || stored.RefundedAmountMicrocredits != 0 {
 		t.Fatalf("restored stored = %+v", stored)
 	}
-	account = orderAccount(t, store, "u1")
+	account := orderAccount(t, store, "u1")
 	if account.AvailableMicrocredits != 500 || account.ReservedMicrocredits != 0 {
 		t.Fatalf("restored account = %+v", account)
 	}
@@ -271,7 +260,7 @@ func TestRestoreRefundedBillingOrderCASAndBalance(t *testing.T) {
 }
 
 func TestReserveBillingIdempotencyUserKeyAndHash(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	repo := billingrepository.NewStore(store)
 	for _, user := range []string{"u1", "u2"} {
 		if _, err := repo.AddPoolAvailable(user, billingdto.CreditPoolGeneral, 5000); err != nil {
@@ -310,7 +299,7 @@ func TestReserveBillingIdempotencyUserKeyAndHash(t *testing.T) {
 }
 
 func TestManualReviewSettlementRefundRestore(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	repo := billingrepository.NewStore(store)
 	makeUncertain := func(key string, mode string, reserved, unit int64) *billingdto.BillingOrder {
 		order := seedBillingOrder(t, store, billingdto.BillingOrder{
@@ -390,7 +379,7 @@ func TestManualReviewSettlementRefundRestore(t *testing.T) {
 }
 
 func TestMarkBillingRunningCASAndRestoreRequiresRefunded(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	order := seedBillingOrder(t, store, billingdto.BillingOrder{
 		UserID: "u1", IdempotencyKey: "k-state", ReservedAmountMicrocredits: 100, RequestHash: "h9",
 	}, 100)
@@ -410,11 +399,98 @@ func TestMarkBillingRunningCASAndRestoreRequiresRefunded(t *testing.T) {
 	running := seedBillingOrder(t, store, billingdto.BillingOrder{
 		UserID: "u2", IdempotencyKey: "k-state-running", ReservedAmountMicrocredits: 100, RequestHash: "h10",
 	}, 100)
-	repo := billingrepository.NewStore(store)
-	_, err := repo.RestoreRefundedBillingAtomic(running.ID, "", func(_ *gorm.DB, _ *billingdto.BillingOrder) (billingrepository.BillingSettlePatch, error) {
-		return billingrepository.BillingSettlePatch{ActualMicro: 100}, nil
+	err := store.Transaction(func(tx *gorm.DB) error {
+		locked, lockErr := billingrepository.LockBillingOrder(tx, running.ID)
+		if lockErr != nil {
+			return lockErr
+		}
+		return billingrepository.NewStore(tx).RestoreRefundedOrderWithAmountInTx(tx, locked, 100, "非法恢复", "")
 	})
 	if !errors.Is(err, billingrepository.ErrBillingStateConflict) {
 		t.Fatalf("restore non-refunded err=%v", err)
+	}
+}
+
+// TestManualSettlementCannotExceedChargeLimit 固化人工核对结算/恢复补扣必须同时受预授权金额与正数消费上限约束：
+// 超过 ChargeLimit 的核定金额被拒绝且事务回滚，账单保持 uncertain/refunded、余额不变、不写结算审计。
+func TestManualSettlementCannotExceedChargeLimit(t *testing.T) {
+	store := testdb.OpenTestDB(t)
+	admin := usersdto.Actor{ID: "admin-1", Role: "admin"}
+	makeUncertain := func(key, mode string, reserved, unit, chargeLimit int64) *billingdto.BillingOrder {
+		order := seedBillingOrder(t, store, billingdto.BillingOrder{
+			UserID: "u1", IdempotencyKey: key, BillingMode: mode, Capability: "video",
+			ReservedAmountMicrocredits: reserved, UnitPriceMicrocredits: unit, RequestHash: key,
+			ChargeLimitSet: true, ChargeLimitMicrocredits: chargeLimit,
+		}, reserved)
+		if err := MarkBillingRunning(store, order.ID, ""); err != nil {
+			t.Fatal(err)
+		}
+		if err := MarkBillingUncertain(store, order.ID, "待核对"); err != nil {
+			t.Fatal(err)
+		}
+		return order
+	}
+
+	fixed := makeUncertain("k-charge-limit-fixed", billingdto.BillingModeFixedRequest, 2000, 0, 1000)
+	version := currentReviewVersion(t, store, fixed.ID)
+	_, err := SettleUncertainBillingOrder(store, admin, fixed.ID, AdminSettlementEvidenceRequest{
+		ReviewVersion: version, AmountMicrocredits: 1001, Note: "超过消费上限",
+	}, testTaskSnapshots())
+	var appErr *kernel.AppError
+	if !errors.As(err, &appErr) || appErr.Reason != kernel.ReasonInvalidArgument {
+		t.Fatalf("超过消费上限必须明确拒绝: err=%v", err)
+	}
+	stored, _ := billingrepository.NewStore(store).GetBillingOrder(fixed.ID)
+	if stored.Status != billingdto.BillingStatusUncertain || stored.ResolvedBy != "" {
+		t.Fatalf("超上限拒绝不得改变待核对状态: %+v", stored)
+	}
+	account := orderAccount(t, store, "u1")
+	if account.AvailableMicrocredits != 0 || account.ReservedMicrocredits != 2000 {
+		t.Fatalf("超上限拒绝不得扣款或释放预占: %+v", account)
+	}
+	var settleAudits int64
+	if err := store.Model(&audit.AdminAuditEvent{}).Where("action = ? AND target_id = ?", "billing_order.settle_uncertain", fixed.ID).Count(&settleAudits).Error; err != nil || settleAudits != 0 {
+		t.Fatalf("超上限拒绝不得写结算审计: count=%d err=%v", settleAudits, err)
+	}
+	// 恰好等于消费上限（小于预授权）允许结算，实际扣款不超过上限。
+	if _, err := SettleUncertainBillingOrder(store, admin, fixed.ID, AdminSettlementEvidenceRequest{
+		ReviewVersion: version, AmountMicrocredits: 1000, Note: "按消费上限结算",
+	}, testTaskSnapshots()); err != nil {
+		t.Fatalf("等于消费上限应允许结算: %v", err)
+	}
+	stored, _ = billingrepository.NewStore(store).GetBillingOrder(fixed.ID)
+	if stored.Status != billingdto.BillingStatusSettled || stored.ActualAmountMicrocredits != 1000 {
+		t.Fatalf("按消费上限结算结果异常: %+v", stored)
+	}
+
+	// 按秒证据计算出的金额超过消费上限同样拒绝，账单保持待核对。
+	perSecond := makeUncertain("k-charge-limit-second", billingdto.BillingModePerSecond, 2000, 500, 1000)
+	_, err = SettleUncertainBillingOrder(store, admin, perSecond.ID, AdminSettlementEvidenceRequest{
+		ReviewVersion: currentReviewVersion(t, store, perSecond.ID), DurationMs: 2500, Note: "实测时长超上限",
+	}, testTaskSnapshots())
+	if !errors.As(err, &appErr) || appErr.Reason != kernel.ReasonInvalidArgument {
+		t.Fatalf("按秒核定超过消费上限必须拒绝: err=%v", err)
+	}
+	stored, _ = billingrepository.NewStore(store).GetBillingOrder(perSecond.ID)
+	if stored.Status != billingdto.BillingStatusUncertain {
+		t.Fatalf("按秒超上限后账单必须保持待核对: %+v", stored)
+	}
+
+	// 已退款账单的显式恢复补扣同样不得突破消费上限。
+	refunded := makeUncertain("k-charge-limit-restore", billingdto.BillingModeFixedRequest, 2000, 0, 1000)
+	if _, err := RefundUncertainBillingOrder(store, admin, refunded.ID, AdminRefundUncertainRequest{
+		ReviewVersion: currentReviewVersion(t, store, refunded.ID), Note: "退回待补扣",
+	}, testTaskSnapshots()); err != nil {
+		t.Fatalf("退款失败: %v", err)
+	}
+	_, err = RestoreRefundedBillingCharge(store, admin, refunded.ID, AdminSettlementEvidenceRequest{
+		ReviewVersion: currentReviewVersion(t, store, refunded.ID), AmountMicrocredits: 1001, Note: "超上限补扣",
+	}, testTaskSnapshots())
+	if !errors.As(err, &appErr) || appErr.Reason != kernel.ReasonInvalidArgument {
+		t.Fatalf("恢复补扣超过消费上限必须拒绝: err=%v", err)
+	}
+	stored, _ = billingrepository.NewStore(store).GetBillingOrder(refunded.ID)
+	if stored.Status != billingdto.BillingStatusRefunded {
+		t.Fatalf("恢复补扣拒绝后账单必须保持已退款: %+v", stored)
 	}
 }

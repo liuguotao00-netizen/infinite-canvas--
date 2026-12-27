@@ -3,6 +3,7 @@ package application
 import (
 	"context"
 	"errors"
+	"mfncanvas/internal/testutil/testdb"
 	"testing"
 	"time"
 
@@ -16,13 +17,12 @@ import (
 	workflowsmodel "mfncanvas/internal/modules/workflows/model"
 	workflowsrepository "mfncanvas/internal/modules/workflows/repository"
 	workflowssvc "mfncanvas/internal/modules/workflows/service"
-	"mfncanvas/internal/platform/database"
 	taskstate "mfncanvas/internal/shared/taskstate"
 )
 
 func seedComfyWorkflowFixture(t *testing.T) (*gorm.DB, Service) {
 	t.Helper()
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	now := time.Now()
 	if err := workflowsrepository.NewStore(store).SaveComfyBridge(workflowsmodel.ComfyBridge{
 		ID: "bridge-runtime-1", OwnerScope: "system", OwnerID: "system", Name: "Bridge",
@@ -170,7 +170,7 @@ func TestWorkflowRecoveryDoesNotStarveBehindManyBridgeRequests(t *testing.T) {
 }
 
 func TestWorkflowTaskRunningCASAndFieldPatch(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	task := generationdto.Task{
 		ID: "wf-cas-1", UserID: "u1", Type: "canvas_image", Provider: taskstate.WorkflowProviderRunningHub,
 		Status: taskstate.TaskStatusQueued, Stage: "queued", Prompt: "原始提示词", InputJSON: `{"custom":true}`,

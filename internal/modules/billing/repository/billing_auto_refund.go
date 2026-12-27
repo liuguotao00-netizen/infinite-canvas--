@@ -3,6 +3,7 @@ package repository
 import (
 	"errors"
 	billingdto "mfncanvas/internal/modules/billing/dto"
+	billingmodel "mfncanvas/internal/modules/billing/model"
 	"mfncanvas/internal/platform/audit"
 	"strings"
 	"time"
@@ -21,7 +22,7 @@ type BillingAutoRefundCursor struct {
 // 明确排除 uncertain（待人工核对）与 succeeded。
 func autoRefundableBillingQuery(db *gorm.DB) *gorm.DB {
 	graceCutoff := time.Now().UTC().Add(-10 * time.Minute).Format(time.RFC3339)
-	q := db.Model(&billingdto.BillingOrder{}).Where("billing_orders.task_id <> ?", "")
+	q := db.Model(&billingmodel.BillingOrder{}).Where("billing_orders.task_id <> ?", "")
 	return q.Where("(billing_orders.team_id = '' OR billing_orders.team_id IS NULL)").
 		Where("billing_orders.status IN ?", []string{billingdto.BillingStatusReserved, billingdto.BillingStatusRunning}).
 		Where("billing_orders.updated_at < ?", graceCutoff)
@@ -65,12 +66,16 @@ func (store *Store) AutoRefundBillingOrder(lockTask func(*gorm.DB, string, strin
 	var err error
 	refunded := false
 	err = db.Transaction(func(tx *gorm.DB) error {
-		var candidate billingdto.BillingOrder
+		var candidate billingmodel.BillingOrder
 		if err := tx.Select("id", "task_id", "user_id").Where("id = ?", id).First(&candidate).Error; err != nil {
 			return err
 		}
 		if candidate.TaskID == "" {
 			return nil
+		}
+		// 统一锁序：先预锁算力账户，再锁任务行，最后锁账单行（credit_accounts → tasks → billing_orders）。
+		if err := LockOrderCreditAccountInTx(tx, id); err != nil {
+			return err
 		}
 		ok, err := lockTask(tx, candidate.TaskID, candidate.UserID)
 		if err != nil || !ok {

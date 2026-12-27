@@ -1,15 +1,16 @@
 package repository
 
 import (
+	"mfncanvas/internal/testutil/testdb"
 	"sync"
 	"testing"
 
 	billingdto "mfncanvas/internal/modules/billing/dto"
-	"mfncanvas/internal/platform/database"
+	billingmodel "mfncanvas/internal/modules/billing/model"
 )
 
 func TestPersonalCreditAccountCreationIsIdempotent(t *testing.T) {
-	store := NewStore(database.OpenTestDB(t))
+	store := NewStore(testdb.OpenTestDB(t))
 	accounts := make([]*billingdto.CreditAccount, 4)
 	errs := make([]error, 4)
 	var wg sync.WaitGroup
@@ -22,7 +23,7 @@ func TestPersonalCreditAccountCreationIsIdempotent(t *testing.T) {
 	}
 	wg.Wait()
 	var count int64
-	if err := store.DB().Model(&billingdto.CreditAccount{}).Where("user_id = ?", "concurrent-user").Count(&count).Error; err != nil {
+	if err := store.DB().Model(&billingmodel.CreditAccount{}).Where("user_id = ?", "concurrent-user").Count(&count).Error; err != nil {
 		t.Fatal(err)
 	}
 	if count != 1 {
@@ -39,12 +40,12 @@ func TestPersonalCreditAccountCreationIsIdempotent(t *testing.T) {
 }
 
 func TestAddPoolAvailableWithLedgerRollsBackOnLedgerFailure(t *testing.T) {
-	store := NewStore(database.OpenTestDB(t))
+	store := NewStore(testdb.OpenTestDB(t))
 	account, err := store.AddPoolAvailable("ledger-user", billingdto.CreditPoolGeneral, 100)
 	if err != nil {
 		t.Fatal(err)
 	}
-	duplicate := billingdto.CreditLedgerEntry{
+	duplicate := billingmodel.CreditLedgerEntry{
 		ID: "duplicate-ledger", UserID: "ledger-user", AccountID: account.ID, Type: billingdto.CreditLedgerAdminAdjust,
 		AmountMicrocredits: 50, Pool: string(billingdto.CreditPoolGeneral), CreatedAt: "2026-01-01T00:00:00Z",
 	}

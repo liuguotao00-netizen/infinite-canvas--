@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"mfncanvas/internal/platform/kernel"
+	"mfncanvas/internal/testutil/testdb"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -19,16 +21,14 @@ import (
 	generationdto "mfncanvas/internal/modules/generation/dto"
 	generationrepository "mfncanvas/internal/modules/generation/repository"
 	generationsvc "mfncanvas/internal/modules/generation/service"
-	settingssvc "mfncanvas/internal/modules/settings/service"
 	"mfncanvas/internal/platform/config"
-	"mfncanvas/internal/platform/database"
 	"mfncanvas/internal/platform/outbound"
 	"mfncanvas/internal/shared/protocol"
 	taskstate "mfncanvas/internal/shared/taskstate"
 )
 
 func TestTaskQueryResponseAndCancelFlow(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	finalized := []string{}
 	var notified []string
 
@@ -54,7 +54,6 @@ func TestTaskQueryResponseAndCancelFlow(t *testing.T) {
 					notified = append(notified, taskID)
 				}
 			},
-			WorkflowTaskID: func(userID, kind, id string) string { return "wf-" + kind + "-" + userID + "-" + id },
 		},
 	})
 
@@ -177,7 +176,7 @@ func TestTaskQueryResponseAndCancelFlow(t *testing.T) {
 }
 
 func TestRecoverTaskMediaRequeuesAndChecksOrder(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	prevKey := config.Cfg.DataEncryptKey
 	config.Cfg.DataEncryptKey = "test-generation-media-secret"
 	t.Cleanup(func() { config.Cfg.DataEncryptKey = prevKey })
@@ -207,7 +206,7 @@ func TestRecoverTaskMediaRequeuesAndChecksOrder(t *testing.T) {
 	if err := generationsvc.SaveDeclarativeMediaCheckpoint(store, task, "image", refs); err != nil {
 		t.Fatal(err)
 	}
-	if err := generationrepository.NewStore(store).MarkTaskFailed(task.ID, "worker-1", "保存失败"); err != nil {
+	if err := generationrepository.NewStore(store).MarkTaskFailedWithEvidence(task.ID, "worker-1", "保存失败", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	requeued, err := svc.RecoverTaskMedia(generationdto.MediaRecoveryInput{UserID: "u1", TaskID: task.ID})
@@ -225,7 +224,7 @@ func TestRecoverTaskMediaRequeuesAndChecksOrder(t *testing.T) {
 		t.Fatalf("checkpoint=%+v", checkpoint)
 	}
 	// 一分钟内再次手动恢复被拒绝。
-	if err := generationrepository.NewStore(store).MarkTaskFailed(task.ID, "", "再次失败"); err != nil {
+	if err := generationrepository.NewStore(store).MarkTaskFailedWithEvidence(task.ID, "", "再次失败", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.RecoverTaskMedia(generationdto.MediaRecoveryInput{UserID: "u1", TaskID: task.ID}); err == nil {
@@ -238,7 +237,7 @@ func TestRecoverTaskMediaRequeuesAndChecksOrder(t *testing.T) {
 }
 
 func TestAdminRecoverTaskMediaRequiresChargeDecisionWhenRefunded(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	prevKey := config.Cfg.DataEncryptKey
 	config.Cfg.DataEncryptKey = "test-generation-admin-media-secret"
 	t.Cleanup(func() { config.Cfg.DataEncryptKey = prevKey })
@@ -274,7 +273,7 @@ func TestAdminRecoverTaskMediaRequiresChargeDecisionWhenRefunded(t *testing.T) {
 	if err := generationsvc.SaveDeclarativeMediaCheckpoint(store, task, "image", refs); err != nil {
 		t.Fatal(err)
 	}
-	if err := generationrepository.NewStore(store).MarkTaskFailed(task.ID, "worker-1", "保存失败"); err != nil {
+	if err := generationrepository.NewStore(store).MarkTaskFailedWithEvidence(task.ID, "worker-1", "保存失败", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.AdminRecoverTaskMedia(Actor{ID: "admin", Role: "admin"}, "log-1", ""); err == nil {
@@ -294,7 +293,7 @@ func TestAdminRecoverTaskMediaRequiresChargeDecisionWhenRefunded(t *testing.T) {
 }
 
 func TestTerminalSuccessSettlesAndFailureRefunds(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	type finalizedCall struct {
 		orderID string
 		outcome billingdto.TaskSettlementOutcome
@@ -353,7 +352,7 @@ func TestTerminalSuccessSettlesAndFailureRefunds(t *testing.T) {
 	if err := generationrepository.NewStore(store).CreateTask(failTask); err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.failUnifiedTask(context.Background(), failTask, "worker-2", settingssvc.BadRequest("提示词不能为空")); err == nil {
+	if err := svc.failUnifiedTask(context.Background(), failTask, "worker-2", kernel.BadRequest("提示词不能为空")); err == nil {
 		t.Fatal("expected failure error")
 	}
 	storedFail, _ := generationrepository.NewStore(store).GetTask("task-fail")
@@ -385,7 +384,7 @@ func TestTerminalSuccessSettlesAndFailureRefunds(t *testing.T) {
 }
 
 func TestEnqueueUnifiedGenerationTaskPersistsEnvelope(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	wakes := 0
 	svc := New(store, Deps{
 		Storage: StorageDeps{
@@ -419,7 +418,7 @@ func TestEnqueueUnifiedGenerationTaskPersistsEnvelope(t *testing.T) {
 		t.Fatalf("task=%+v wakes=%d", task, wakes)
 	}
 	exec := generationsvc.ParseTaskExecEnvelope(task.InputJSON)
-	if exec.Custom || exec.Mode != "image" || exec.ModelKey != "demo" || exec.ChannelID != "c1" || exec.ChannelName != "系统渠道" || exec.Source != "canvas" || exec.NodeID != "n1" {
+	if exec.Mode != "image" || exec.ModelKey != "demo" || exec.ChannelID != "c1" || exec.ChannelName != "系统渠道" || exec.Source != "canvas" || exec.NodeID != "n1" {
 		t.Fatalf("exec=%+v", exec)
 	}
 	summary := svc.TaskSummaryForOutput(task)
@@ -429,7 +428,7 @@ func TestEnqueueUnifiedGenerationTaskPersistsEnvelope(t *testing.T) {
 }
 
 func TestValidateTaskCapabilityRejectsMismatch(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	svc := New(store, Deps{
 		Channels: ChannelDeps{
 			GetChannelModel: func(_ *gorm.DB, channelID, modelKey string) (ChannelModel, bool, error) {
@@ -438,7 +437,7 @@ func TestValidateTaskCapabilityRejectsMismatch(t *testing.T) {
 					Protocol: "openai-image", Enabled: true, CapabilityConfigJSON: `{"version":1}`,
 				}, true, nil
 			},
-			ResolveStoredChannelModelCapability: func(row ChannelModel) (*channelsvc.ModelCapabilityConfig, error) {
+			ResolveStoredChannelModelCapability: func(_ *gorm.DB, row ChannelModel) (*channelsvc.ModelCapabilityConfig, error) {
 				return &channelsvc.ModelCapabilityConfig{}, nil
 			},
 		},
@@ -459,7 +458,7 @@ func TestProtocolExecutorRequestAndLog(t *testing.T) {
 	prev := config.Cfg.AllowedPrivateUpstreamHosts
 	config.Cfg.AllowedPrivateUpstreamHosts = "127.0.0.1,localhost"
 	t.Cleanup(func() { config.Cfg.AllowedPrivateUpstreamHosts = prev })
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	var logged []generationdto.TaskLogEntry
 	svc := New(store, Deps{
 		Logs: LogDeps{
@@ -508,14 +507,15 @@ func TestProtocolExecutorRequestAndLog(t *testing.T) {
 }
 
 func TestProtocolRequestBodyFormAndMultipart(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	svc := New(store, Deps{})
 	spec := protocol.RequestSpec{ContentType: "application/x-www-form-urlencoded", Body: map[string]any{"a": "1", "b": []any{"x", "y"}}}
-	reader, contentType, err := svc.protocolRequestBody(store, context.Background(), generationsvc.ProtocolTransportConfig{}, spec)
-	if err != nil || contentType != "application/x-www-form-urlencoded" {
-		t.Fatalf("contentType=%s err=%v", contentType, err)
+	prepared, err := svc.prepareProtocolRequestBody(context.Background(), generationsvc.ProtocolTransportConfig{}, spec)
+	if err != nil || prepared.contentType != "application/x-www-form-urlencoded" {
+		t.Fatalf("contentType=%s err=%v", prepared.contentType, err)
 	}
-	buf, _ := io.ReadAll(reader)
+	defer prepared.cleanup()
+	buf, _ := io.ReadAll(prepared.reader)
 	if !strings.Contains(string(buf), "a=1") || !strings.Contains(string(buf), "b=x") {
 		t.Fatalf("form body=%s", buf)
 	}
@@ -528,18 +528,19 @@ func TestProtocolRequestBodyFormAndMultipart(t *testing.T) {
 			Reference: protocol.MediaReference{DataURL: "data:image/png;base64,AQID"},
 		}},
 	}
-	reader, contentType, err = svc.protocolRequestBody(store, context.Background(), generationsvc.ProtocolTransportConfig{}, multipartSpec)
-	if err != nil || !strings.HasPrefix(contentType, "multipart/form-data;") {
-		t.Fatalf("contentType=%s err=%v", contentType, err)
+	mpPrepared, err := svc.prepareProtocolRequestBody(context.Background(), generationsvc.ProtocolTransportConfig{}, multipartSpec)
+	if err != nil || !strings.HasPrefix(mpPrepared.contentType, "multipart/form-data;") {
+		t.Fatalf("contentType=%s err=%v", mpPrepared.contentType, err)
 	}
-	body, _ := io.ReadAll(reader)
+	defer mpPrepared.cleanup()
+	body, _ := io.ReadAll(mpPrepared.reader)
 	if !strings.Contains(string(body), "name=\"image\"") || !strings.Contains(string(body), "prompt") {
 		t.Fatalf("multipart body invalid: %s", body)
 	}
 }
 
 func TestDeferProviderPollAndUnsupportedTaskTypeFail(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	svc := New(store, Deps{
 		Billing: BillingDeps{
 			GetBillingOrder: func(_ *gorm.DB, orderID string) (*generationdto.BillingOrderView, error) {

@@ -3,6 +3,7 @@ package application
 import (
 	"context"
 	"errors"
+	"mfncanvas/internal/testutil/testdb"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -18,13 +19,12 @@ import (
 	generationrepository "mfncanvas/internal/modules/generation/repository"
 	generationsvc "mfncanvas/internal/modules/generation/service"
 	usersdto "mfncanvas/internal/modules/users/dto"
-	"mfncanvas/internal/platform/database"
 	kernel "mfncanvas/internal/platform/kernel"
 	taskstate "mfncanvas/internal/shared/taskstate"
 )
 
 func TestCreateTaskMarksBillingRunningWithoutFakeProviderID(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	var marked []string
 	svc := New(store, Deps{
 		Billing: BillingDeps{
@@ -52,7 +52,7 @@ func TestCreateTaskMarksBillingRunningWithoutFakeProviderID(t *testing.T) {
 }
 
 func TestConcurrentCreateAdmissionSerializesSameAccount(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	var admitted atomic.Int32
 	svc := New(store, Deps{
 		Storage: StorageDeps{
@@ -105,7 +105,7 @@ func TestConcurrentCreateAdmissionSerializesSameAccount(t *testing.T) {
 }
 
 func TestHiddenTaskStillCompletesInBackground(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	order := seedGenerationBillingOrder(t, store, billingdto.BillingOrder{
 		UserID: "u1", IdempotencyKey: "hide-complete", Capability: "image", BillingMode: billingdto.BillingModeFixedRequest,
 		UnitPriceMicrocredits: 1000, ReservedAmountMicrocredits: 1000, RequestHash: "hide-complete",
@@ -140,7 +140,7 @@ func TestHiddenTaskStillCompletesInBackground(t *testing.T) {
 }
 
 func TestRefundedRecoveryDoesNotAutoChargeUntilAdminRestore(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	order := seedGenerationBillingOrder(t, store, billingdto.BillingOrder{
 		UserID: "u1", IdempotencyKey: "refund-recover", Capability: "image", BillingMode: billingdto.BillingModeFixedRequest,
 		UnitPriceMicrocredits: 1000, ReservedAmountMicrocredits: 1000, RequestHash: "refund-recover",
@@ -152,7 +152,6 @@ func TestRefundedRecoveryDoesNotAutoChargeUntilAdminRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc := billingFinalizeService(store, func(deps *Deps) {
-		deps.Billing.RestoreRefundedBilling = billingsvc.SettlementSources{}.RestoreRefundedBilling
 		deps.Billing.GetBillingOrder = func(tx *gorm.DB, orderID string) (*generationdto.BillingOrderView, error) {
 			loaded, err := billingsvc.GetBillingOrder(tx, orderID)
 			if err != nil || loaded == nil {
@@ -173,7 +172,8 @@ func TestRefundedRecoveryDoesNotAutoChargeUntilAdminRestore(t *testing.T) {
 	}
 	failed, _ := generationrepository.NewStore(store).GetTask(task.ID)
 	result := map[string]any{"mode": "image", "media": []any{map[string]any{"mediaType": "image", "dataUrl": "data:image/png;base64,AQID"}}}
-	if _, err := svc.completeRecoveredTask(context.Background(), failed, result, false); err != nil {
+	adminActor := Actor{ID: "admin-recover", Role: "admin"}
+	if _, err := svc.completeRecoveredTask(context.Background(), adminActor, failed, result, false); err != nil {
 		t.Fatal(err)
 	}
 	afterRecover, _ := billingrepository.NewStore(store).GetBillingOrder(order.ID)
@@ -195,39 +195,39 @@ func TestRefundedRecoveryDoesNotAutoChargeUntilAdminRestore(t *testing.T) {
 		t.Fatal("expected failure cause")
 	}
 	failed2, _ := generationrepository.NewStore(store).GetTask(task2.ID)
-	if _, err := svc.completeRecoveredTask(context.Background(), failed2, result, true); err != nil {
+	if _, err := svc.completeRecoveredTask(context.Background(), adminActor, failed2, result, true); err != nil {
 		t.Fatal(err)
 	}
-	stillRefunded, _ := billingrepository.NewStore(store).GetBillingOrder(order2.ID)
-	if stillRefunded.Status != billingdto.BillingStatusRefunded {
-		t.Fatalf("RestoreRefundedBilling must stay no-op: %+v", stillRefunded)
+	chargedOrder, _ := billingrepository.NewStore(store).GetBillingOrder(order2.ID)
+	if chargedOrder.Status != billingdto.BillingStatusSettled || chargedOrder.ActualAmountMicrocredits != 1000 {
+		t.Fatalf("charge=true must really settle via RestoreRefundedOrderChargeInTx: %+v", chargedOrder)
 	}
-	listed, err := billingsvc.ListAdminBillingOrders(store, generationsvc.FailedTaskIDs, testBillingTaskSnapshots(), "refunded", order2.ID, 1, 20)
+	listed, err := billingsvc.ListAdminBillingOrders(store, generationsvc.FailedTaskIDs, testBillingTaskSnapshots(), "refunded", order.ID, 1, 20)
 	if err != nil {
 		t.Fatal(err)
 	}
 	reviewVersion := ""
 	for _, item := range listed.Orders {
-		if item.ID == order2.ID {
+		if item.ID == order.ID {
 			reviewVersion = item.ReviewVersion
 		}
 	}
 	if reviewVersion == "" {
 		t.Fatalf("missing review version: %+v", listed)
 	}
-	if _, err := billingsvc.RestoreRefundedBillingCharge(store, usersdto.Actor{ID: "admin-1", Role: "admin"}, order2.ID, billingsvc.AdminSettlementEvidenceRequest{
+	if _, err := billingsvc.RestoreRefundedBillingCharge(store, usersdto.Actor{ID: "admin-1", Role: "admin"}, order.ID, billingsvc.AdminSettlementEvidenceRequest{
 		ReviewVersion: reviewVersion, AmountMicrocredits: 1000, Note: "管理员显式补扣",
 	}, testBillingTaskSnapshots()); err != nil {
 		t.Fatal(err)
 	}
-	charged, _ := billingrepository.NewStore(store).GetBillingOrder(order2.ID)
+	charged, _ := billingrepository.NewStore(store).GetBillingOrder(order.ID)
 	if charged.Status != billingdto.BillingStatusSettled {
 		t.Fatalf("manual charge=%+v", charged)
 	}
 }
 
 func TestTaskContentCleanupStartupScanAndCancel(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	expired := time.Now().Add(-time.Minute)
 	task := generationdto.Task{
 		ID: "draft-expired", UserID: "u1", Type: "canvas_text", Status: taskstate.TaskStatusSucceeded,
@@ -264,7 +264,7 @@ func TestTaskContentCleanupStartupScanAndCancel(t *testing.T) {
 }
 
 func TestClaimNextTaskDoesNotRequireProviderRequestID(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	task := generationdto.Task{ID: "claim-empty-provider", UserID: "u1", Type: "canvas_image", Status: taskstate.TaskStatusQueued, Provider: "declarative-image"}
 	if err := generationrepository.NewStore(store).CreateTask(&task); err != nil {
 		t.Fatal(err)

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	taskstate "mfncanvas/internal/shared/taskstate"
 	"strings"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	generationsvc "mfncanvas/internal/modules/generation/service"
 	workflowsrepository "mfncanvas/internal/modules/workflows/repository"
 	workflowssvc "mfncanvas/internal/modules/workflows/service"
+	"mfncanvas/internal/platform/database"
 	kernel "mfncanvas/internal/platform/kernel"
 )
 
@@ -135,15 +137,12 @@ func (svc Service) SubmitPreparedChannelModelWorkflow(store *gorm.DB, ctx contex
 		return workflowssvc.WorkflowTaskResult{}, errors.Join(planErr, svc.finishWorkflowTask(ctx, store, taskID, "failed", nil, planErr.Error()))
 	}
 	// 已发起或已终态的任务直接返回当前状态，保证重试幂等且不重复提交上游。
-	if snapshot.result.Status != "queued" || strings.TrimSpace(snapshot.upstreamID) != "" {
+	if snapshot.result.Status != "queued" || strings.TrimSpace(snapshot.upstreamID) != "" || snapshot.dispatchState == taskstate.DispatchAccepted {
 		return snapshot.result, nil
 	}
 	submitKey := strings.TrimSpace(taskID)
 	if record, recErr := generationsvc.GetWorkflowTaskRecordByID(store, taskID); recErr == nil && record != nil && strings.TrimSpace(record.ProviderSubmitKey) != "" {
 		submitKey = record.ProviderSubmitKey
-	}
-	if err := generationsvc.PersistProviderSubmitKey(store, taskID, submitKey); err != nil {
-		return workflowssvc.WorkflowTaskResult{}, err
 	}
 	entry := plan.Entry
 	entry.Provider = plan.Provider
@@ -168,7 +167,14 @@ func (svc Service) SubmitPreparedChannelModelWorkflow(store *gorm.DB, ctx contex
 	if traceTask, traceErr := generationsvc.GetWorkflowTaskRecordByID(store, taskID); traceErr == nil && traceTask != nil {
 		traceID, requestID, routeRun = traceTask.TraceID, traceTask.RequestID, traceTask.RouteRun
 	}
-	logInput := LogEntry{UserID: actor.ID, UserDisplayName: actor.Username, TaskID: taskID, TraceID: traceID, RequestID: requestID, RouteRun: routeRun, BillingOrderID: billingOrderID, Source: "workflow", Path: "/api/v1/tasks", Method: "POST", Model: plan.ModelKey, ChannelID: plan.ChannelID, ChannelName: plan.ChannelName, Capability: plan.Capability, Billable: false}
+	protocolPluginID, protocolPluginName, protocolPluginVersion, protocolProviderID := workflowLogProtocol(plan.Provider, plan.Protocol, plan.Capability, plan.ProtocolRelease)
+	logInput := LogEntry{
+		UserID: actor.ID, UserDisplayName: actor.Username, TaskID: taskID, TraceID: traceID, RequestID: requestID,
+		RouteRun: routeRun, BillingOrderID: billingOrderID, Source: "workflow", Path: "/api/v1/tasks", Method: "POST",
+		Model: plan.ModelKey, ChannelID: plan.ChannelID, ChannelName: plan.ChannelName, Capability: plan.Capability,
+		Billable: false, ProtocolPluginID: protocolPluginID, ProtocolPluginName: protocolPluginName,
+		ProtocolPluginVersion: protocolPluginVersion, ProtocolProviderID: protocolProviderID,
+	}
 	defer func() {
 		upstreamStatus := logInput.StatusCode
 		logInput.DurationMs = time.Since(startedAt).Milliseconds()
@@ -182,14 +188,16 @@ func (svc Service) SubmitPreparedChannelModelWorkflow(store *gorm.DB, ctx contex
 			response["upstreamHttpStatus"] = upstreamStatus
 		}
 		if logInput.ResponseBody != "" {
-			response["responseBody"] = json.RawMessage(logInput.ResponseBody)
+			response["responseBody"] = jsonOrString(logInput.ResponseBody)
 		}
 		if err != nil {
 			response["error"] = err.Error()
 		}
 		encoded, _ := json.Marshal(response)
 		logInput.ResponseBody = string(encoded)
-		logInput.TaskID = result.ID
+		if id := strings.TrimSpace(result.ID); id != "" {
+			logInput.TaskID = id
+		}
 		if svc.deps.LogAPICall != nil {
 			logCtx, cancelLog := kernel.BoundedContext(10 * time.Second)
 			_ = svc.deps.LogAPICall(store, logCtx, logInput)
@@ -197,20 +205,37 @@ func (svc Service) SubmitPreparedChannelModelWorkflow(store *gorm.DB, ctx contex
 		}
 	}()
 	if plan.Provider == "comfyui" {
+		if baseURL := strings.TrimSpace(channel.BaseURL); baseURL != "" {
+			logInput.UpstreamURL = baseURL
+		} else if bridgeID := strings.TrimSpace(channel.BridgeID); bridgeID != "" {
+			logInput.UpstreamURL = "comfyui-bridge://" + bridgeID
+		}
 		payload := comfyWorkflowPayload(entry, input, plan.Overrides)
 		encoded, _ := json.Marshal(payload)
 		logInput.RequestBody = string(workflowssvc.WorkflowLogJSON(string(encoded), ""))
 		request, queueErr := svc.QueueComfyBridge(store, "system", "system", channel.BridgeID, taskID, plan.Capability, payload)
 		if queueErr != nil {
-			return workflowssvc.WorkflowTaskResult{}, errors.Join(queueErr, svc.finishWorkflowTask(ctx, store, taskID, "failed", nil, queueErr.Error()))
+			return workflowssvc.WorkflowTaskResult{}, errors.Join(queueErr, svc.finishWorkflowTaskWithReview(ctx, store, taskID, "failed", nil, queueErr.Error(), failureRejected))
 		}
 		logInput.RequestBody = string(workflowssvc.WorkflowLogJSON(request.PayloadJSON, ""))
 		return workflowssvc.WorkflowTaskResult{ID: taskID, Status: "queued", Progress: 0}, nil
 	}
-	upstreamID, submitErr := svc.SubmitRunningHubTask(ctx, channel, entry, input, plan.Overrides, &logInput)
+	// RunningHub 先完成参考素材上传，仅在真正提交上游前一行才 CAS 写 sending；
+	// 上传阶段失败或崩溃时任务保持未发送（pending），可安全自动退款，避免误落 uncertain。
+	upstreamID, submitErr := svc.submitRunningHubTask(ctx, channel, entry, input, plan.Overrides, &logInput, func() error {
+		return generationsvc.BeginWorkflowProviderDispatch(store, taskID, submitKey)
+	})
 	if submitErr != nil {
-		review := errors.Is(submitErr, context.DeadlineExceeded)
-		if finishErr := svc.finishWorkflowTaskWithReview(ctx, store, taskID, "failed", nil, submitErr.Error(), review); finishErr != nil {
+		if generationsvc.IsWorkflowTaskStateConflict(submitErr) {
+			return workflowssvc.WorkflowTaskResult{}, submitErr
+		}
+		// 仅创建请求的传输层错误/5xx/408/409/425/断连/响应不可解析视为结果未知
+		// （任务 failed + dispatch=unknown → 待核对，绝不重发）；素材上传失败、本地校验失败与其余 4xx 业务拒绝（含 429 限流）为确认未受理。
+		kind := failureRejected
+		if isRunningHubSubmitAmbiguous(submitErr) {
+			kind = failureUnknownSubmission
+		}
+		if finishErr := svc.finishWorkflowTaskWithReview(ctx, store, taskID, "failed", nil, submitErr.Error(), kind); finishErr != nil {
 			return workflowssvc.WorkflowTaskResult{}, errors.Join(submitErr, finishErr)
 		}
 		return workflowssvc.WorkflowTaskResult{}, settingsSafeMessage(submitErr.Error())
@@ -221,7 +246,9 @@ func (svc Service) SubmitPreparedChannelModelWorkflow(store *gorm.DB, ctx contex
 				return workflowssvc.WorkflowTaskResult{ID: taskID, Status: "running", Progress: 10}, nil
 			}
 		}
-		return workflowssvc.WorkflowTaskResult{}, errors.Join(err, svc.finishWorkflowTask(ctx, store, taskID, "failed", nil, err.Error()))
+		// 上游已受理但本地落库失败：绝不静默退款，带上 upstreamID 转待核对。
+		review := workflowFailure{Review: true, UpstreamID: upstreamID}
+		return workflowssvc.WorkflowTaskResult{}, errors.Join(err, svc.finishWorkflowTaskWithReview(ctx, store, taskID, "failed", nil, err.Error(), review))
 	}
 	return workflowssvc.WorkflowTaskResult{ID: taskID, Status: "running", Progress: 10}, nil
 }
@@ -249,12 +276,32 @@ func (svc Service) RecoverStalePreparedWorkflowTasks(ctx context.Context, create
 			cursor = &generationsvc.PreparedWorkflowCursor{CreatedAt: row.CreatedAt, ID: row.ID}
 			changed := false
 			txErr := svc.store.Transaction(func(tx *gorm.DB) error {
-				evidence := WorkflowSettlementEvidence{
-					TaskType: row.Type, ModelKey: row.Model, Capability: channelssvc.CapabilityFromTaskType(row.Type),
-					ChannelID: workflowTaskChannelID(row.InputJSON), SubmissionOutcome: "not_submitted",
-					Summary: "工作流提交中断，上游请求未发出，自动退款", RecordedAt: time.Now().UTC().Format(time.RFC3339),
+				// 统一锁序：先锁账单归属的算力账户，再锁 tasks 写终态，最后调用 FinalizeTaskOutcomeInTx。
+				if err := svc.lockTaskSettlementAccountTx(tx, row.BillingOrderID); err != nil {
+					return err
 				}
-				completion, didChange, completeErr := generationsvc.CompletePreparedWorkflowTaskFailedInTx(tx, row.ID, "工作流提交中断，已自动退款", encodeWorkflowEvidence(evidence))
+				var evidence WorkflowSettlementEvidence
+				var outcome WorkflowBillingOutcome
+				// 锁行后依据最新 dispatch state 走唯一提交分类：仅未提交可退款，sending/unknown/accepted 一律待核对。
+				completion, didChange, completeErr := generationsvc.CompletePreparedWorkflowTaskFailedInTx(tx, row.ID, func(locked generationsvc.WorkflowTaskRecord) (string, string) {
+					class := taskstate.ClassifySubmission(taskstate.TaskStatus(locked.Status), locked.ProviderDispatchState, locked.ProviderRequestID)
+					review := !taskstate.DirectRefundAllowed(class, false)
+					evidence = WorkflowSettlementEvidence{
+						TaskType: locked.Type, ModelKey: locked.Model, Capability: channelssvc.CapabilityFromTaskType(locked.Type),
+						ChannelID: workflowTaskChannelID(locked.InputJSON), SubmissionOutcome: string(class),
+						ProviderSubmitted: class == taskstate.SubmissionSubmitted, RecordedAt: time.Now().UTC().Format(time.RFC3339),
+					}
+					reason := "工作流提交中断，已自动退款"
+					evidence.Summary = "工作流提交中断，上游请求未发出，自动退款"
+					if review {
+						reason = "工作流提交中断，上游结果未知，费用待核对"
+						evidence.Summary = reason
+					} else {
+						evidence.UpstreamFailed = true
+					}
+					outcome = WorkflowBillingOutcome{Status: "failed", Reason: reason, Review: review, Evidence: evidence}
+					return reason, encodeWorkflowEvidence(evidence)
+				})
 				if completeErr != nil {
 					return completeErr
 				}
@@ -265,10 +312,8 @@ func (svc Service) RecoverStalePreparedWorkflowTasks(ctx context.Context, create
 				if completion.BillingOrderID == "" || svc.deps.FinalizeTaskOutcomeInTx == nil {
 					return nil
 				}
-				return svc.deps.FinalizeTaskOutcomeInTx(tx, completion.BillingOrderID, WorkflowBillingOutcome{
-					Status: "failed", Reason: "工作流提交中断，已自动退款", Review: false,
-					ProviderRequestID: completion.ProviderRequestID, Evidence: evidence,
-				})
+				outcome.ProviderRequestID = completion.ProviderRequestID
+				return svc.deps.FinalizeTaskOutcomeInTx(tx, completion.BillingOrderID, outcome)
 			})
 			if txErr != nil {
 				if generationsvc.IsWorkflowTaskStateConflict(txErr) {
@@ -288,13 +333,19 @@ func (svc Service) RecoverStalePreparedWorkflowTasks(ctx context.Context, create
 	return recovered, nil
 }
 
-// RunPreparedWorkflowRecovery 周期执行工作流预建中断补偿，跟随 lifecycle ctx 退出。
+// RunPreparedWorkflowRecovery 周期执行工作流预建中断补偿，跟随 lifecycle ctx 退出；
+// 多实例下通过 PG 独占连接咨询锁互斥，避免并发重复扫表。
 func (svc Service) RunPreparedWorkflowRecovery(ctx context.Context) error {
 	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
 	for {
-		if _, err := svc.RecoverStalePreparedWorkflowTasks(ctx, time.Now().Add(-preparedWorkflowTimeout)); err != nil && ctx.Err() == nil {
-			slog.Warn("recover stale prepared workflow tasks failed", "err", err)
+		if svc.store != nil {
+			if _, err := database.TryWithAdvisoryLock(ctx, svc.store, "workflow-prepared-recovery", func(lockCtx context.Context) error {
+				_, recoverErr := svc.RecoverStalePreparedWorkflowTasks(lockCtx, time.Now().Add(-preparedWorkflowTimeout))
+				return recoverErr
+			}); err != nil && ctx.Err() == nil {
+				slog.Warn("recover stale prepared workflow tasks failed", "err", err)
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -339,6 +390,13 @@ func (svc Service) GetWorkflowTask(store *gorm.DB, ctx context.Context, user Act
 		if snapshot.result.Status == "failed" || snapshot.result.Status == "succeeded" {
 			return snapshot.result, nil
 		}
+		if started, parseErr := time.Parse(time.RFC3339Nano, snapshot.createdAt); parseErr == nil && time.Since(started) > svc.runningHubTaskMaxDuration() {
+			if err := svc.finishWorkflowTaskWithReview(ctx, store, taskID, "failed", nil, "RunningHub 工作流任务超过最大执行时长仍未完成，费用待核对", failureUnknownSubmission); err != nil {
+				return workflowssvc.WorkflowTaskResult{}, err
+			}
+			latest, _, err := svc.workflowTaskSnapshot(store, user.ID, taskID)
+			return latest.result, err
+		}
 	}
 	if !hasBridge && snapshot.result.Status != "succeeded" && snapshot.upstreamID == "" {
 		if started, parseErr := time.Parse(time.RFC3339, snapshot.createdAt); parseErr == nil && time.Since(started) > workflowssvc.WorkflowTaskTimeout {
@@ -367,13 +425,33 @@ func (svc Service) GetWorkflowTask(store *gorm.DB, ctx context.Context, user Act
 		}
 		switch bridgeRequest.Status {
 		case "failed":
-			if err := svc.finishWorkflowTask(ctx, store, taskID, "failed", nil, bridgeRequest.Error); err != nil {
+			// Bridge 提交结果未知、已拿到 promptID 或已认领/sending 但缺明确上游失败/拒绝标记、
+			// 或上游成功但产物持久化失败时，均不得按确认失败退款：统一收敛账单 uncertain。
+			kind := failureDerived
+			switch {
+			case workflowsrepository.ComfyBridgeCheckpointResultPersistenceFailed(bridgeRequest.CheckpointJSON):
+				kind = failureResultPersistence
+			case workflowsrepository.ComfyBridgeCheckpointSubmissionUnknown(bridgeRequest.CheckpointJSON):
+				kind = failureUnknownSubmission
+			case workflowsrepository.ComfyBridgeCheckpointSubmitted(bridgeRequest.CheckpointJSON) && !workflowsrepository.ComfyBridgeCheckpointUpstreamFailed(bridgeRequest.CheckpointJSON):
+				kind = failureUnknownSubmission
+			case workflowsrepository.ComfyBridgeCheckpointUpstreamFailed(bridgeRequest.CheckpointJSON):
+				kind = failureConfirmed
+			case workflowsrepository.ComfyBridgeCheckpointRejected(bridgeRequest.CheckpointJSON):
+				kind = failureRejected
+			case snapshot.dispatchState == taskstate.DispatchSending ||
+				snapshot.dispatchState == taskstate.DispatchUnknown ||
+				snapshot.dispatchState == taskstate.DispatchAccepted ||
+				bridgeRequest.ClaimedAt != nil:
+				kind = failureUnknownSubmission
+			}
+			if err := svc.finishWorkflowTaskWithReview(ctx, store, taskID, "failed", nil, bridgeRequest.Error, kind); err != nil {
 				return workflowssvc.WorkflowTaskResult{}, err
 			}
 		case "succeeded":
 			urls, err := workflowResultURLs(bridgeRequest.ResultJSON)
 			if err != nil {
-				if finishErr := svc.finishWorkflowTaskWithReview(ctx, store, taskID, "failed", nil, "上游已成功但结果无法解析："+err.Error(), true); finishErr != nil {
+				if finishErr := svc.finishWorkflowTaskWithReview(ctx, store, taskID, "failed", nil, "上游已成功但结果无法解析："+err.Error(), failureResultPersistence); finishErr != nil {
 					return workflowssvc.WorkflowTaskResult{}, errors.Join(err, finishErr)
 				}
 			} else {
@@ -394,9 +472,17 @@ func (svc Service) GetWorkflowTask(store *gorm.DB, ctx context.Context, user Act
 	return latest.result, err
 }
 
+func (svc Service) runningHubTaskMaxDuration() time.Duration {
+	if svc.deps.RunningHubTaskMaxDuration > 0 {
+		return svc.deps.RunningHubTaskMaxDuration
+	}
+	return workflowssvc.RunningHubTaskMaxDuration
+}
+
 type workflowSnapshot struct {
 	result         workflowssvc.WorkflowTaskResult
 	upstreamID     string
+	dispatchState  string
 	billingOrderID string
 	createdAt      string
 	planJSON       string
@@ -432,8 +518,12 @@ func (svc Service) refreshRunningHubWorkflowTask(store *gorm.DB, ctx context.Con
 	}
 	urls, done, err := svc.PollRunningHubTask(ctx, channel, snapshot.upstreamID, nil)
 	if err != nil {
+		if errors.Is(err, workflowssvc.ErrRunningHubResultUncertain) {
+			// 上游已返回 code == 0 但产物缺失或 URL 非法：按 unknown 收敛账单 uncertain，绝不静默全额退款。
+			return svc.finishWorkflowTaskWithReview(ctx, store, taskID, "failed", nil, err.Error(), failureUnknownSubmission, nil)
+		}
 		if errors.Is(err, workflowssvc.ErrRunningHubTaskTerminal) {
-			return svc.finishWorkflowTask(ctx, store, taskID, "failed", nil, err.Error(), nil)
+			return svc.finishWorkflowTaskWithReview(ctx, store, taskID, "failed", nil, err.Error(), failureConfirmed, nil)
 		}
 		return nil
 	}
@@ -466,6 +556,7 @@ func (svc Service) workflowTaskSnapshot(store *gorm.DB, userID, taskID string) (
 			Error:    record.Error,
 		},
 		upstreamID:     record.ProviderRequestID,
+		dispatchState:  strings.TrimSpace(record.ProviderDispatchState),
 		billingOrderID: record.BillingOrderID,
 		createdAt:      createdAt,
 		planJSON:       record.WorkflowPlanJSON,
@@ -476,7 +567,7 @@ func (svc Service) workflowTaskSnapshot(store *gorm.DB, userID, taskID string) (
 			RouteRun:       record.RouteRun,
 			BillingOrderID: record.BillingOrderID,
 			Model:          record.Model,
-			ChannelID:      kernel.FirstNonBlankRaw(exec.ChannelID, exec.UserChannelID),
+			ChannelID:      strings.TrimSpace(exec.ChannelID),
 			ChannelName:    exec.ChannelName,
 			Capability:     channelssvc.CapabilityFromTaskType(record.Type),
 		},

@@ -35,12 +35,6 @@ func mediaTempPath(name string) string {
 	return filepath.Join(mediaStagingDir(), name)
 }
 
-func RemoveStagedMedia(name string) {
-	if path := mediaTempPath(name); path != "" {
-		_ = os.Remove(path)
-	}
-}
-
 func readStagedOrStoredMedia(item mediaCheckpointItem) ([]byte, string, bool) {
 	if id := strings.TrimSpace(item.ResourceID); id != "" {
 		if path, err := storagesvc.LocalObjectPath(id); err == nil {

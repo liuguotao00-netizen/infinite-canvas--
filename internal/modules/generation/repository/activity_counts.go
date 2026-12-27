@@ -4,6 +4,7 @@ import (
 	database "mfncanvas/internal/platform/database"
 
 	generationdto "mfncanvas/internal/modules/generation/dto"
+	generationmodel "mfncanvas/internal/modules/generation/model"
 	"time"
 )
 
@@ -15,7 +16,7 @@ func (store *Store) ActivityCounts(ids []string, from, to time.Time, channelID s
 		Total  int64
 	}
 	var textRows []countRow
-	textQuery := database.CreatedRange(db.Model(&generationdto.Task{}), "created_at", from, to).
+	textQuery := database.CreatedRange(db.Model(&generationmodel.Task{}), "created_at", from, to).
 		Select("user_id, COUNT(*) AS total").
 		Where("user_id IN ? AND type = ?", ids, "canvas_text").
 		Where("user_hidden_at IS NULL AND execution_kind <> ?", generationdto.ExecutionKindAgentDraft)

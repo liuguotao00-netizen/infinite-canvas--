@@ -2,17 +2,16 @@ package service
 
 import (
 	"errors"
+	"mfncanvas/internal/testutil/testdb"
 	"strings"
 	"testing"
 	"time"
 
-	"gorm.io/gorm"
-
 	billingdto "mfncanvas/internal/modules/billing/dto"
 	billingrepository "mfncanvas/internal/modules/billing/repository"
 	usersdto "mfncanvas/internal/modules/users/dto"
-	database "mfncanvas/internal/platform/database"
 	kernel "mfncanvas/internal/platform/kernel"
+	"mfncanvas/internal/shared/billingrules"
 )
 
 type fakeSalesSettings struct {
@@ -51,25 +50,24 @@ type fakeMembershipPayment struct {
 	periods []billingdto.MembershipPeriod
 	group   string
 	ends    string
+	err     error
 }
 
 func (f fakeMembershipPayment) ListMembershipPeriods(userID string, limit int) ([]billingdto.MembershipPeriod, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
 	return f.periods, nil
 }
-func (f fakeMembershipPayment) EffectiveMembershipGroup(userID string, at time.Time) (string, string, bool) {
-	return f.group, f.ends, f.group != ""
-}
-
-type fakeProductSales struct{}
-
-func (fakeProductSales) ReservedSales(tx *gorm.DB, productID string) (int64, error) {
-	var count int64
-	err := tx.Model(&billingdto.TopupProduct{}).Where("id <> ''").Count(&count).Error
-	return 0, err
+func (f fakeMembershipPayment) EffectiveMembershipGroup(userID string, at time.Time) (string, string, bool, error) {
+	if f.err != nil {
+		return "", "", false, f.err
+	}
+	return f.group, f.ends, f.group != "", nil
 }
 
 func TestMembershipStatusComposesGroupsAndCards(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	now := time.Date(2026, 12, 19, 8, 0, 0, 0, time.UTC)
 	svc := NewMembershipService(store, MembershipDeps{
 		Settings: fakeSalesSettings{flags: billingdto.PaymentSalesFlags{MembershipEnabled: true}},
@@ -92,8 +90,22 @@ func TestMembershipStatusComposesGroupsAndCards(t *testing.T) {
 	}
 }
 
+func TestMembershipStatusFailsClosedWhenPaymentMembershipReadFails(t *testing.T) {
+	store := testdb.OpenTestDB(t)
+	now := time.Date(2026, 12, 19, 8, 0, 0, 0, time.UTC)
+	svc := NewMembershipService(store, MembershipDeps{
+		Settings: fakeSalesSettings{flags: billingdto.PaymentSalesFlags{MembershipEnabled: true}},
+		Users:    fakeAccountDirectory{user: billingdto.UserIdentity{ID: "u1", UserGroup: "default"}},
+		Payment:  fakeMembershipPayment{err: errors.New("payment membership read failed")},
+		Now:      func() time.Time { return now },
+	})
+	if _, err := svc.GetMembershipStatus(usersdto.Actor{ID: "u1", Role: "user"}); err == nil || !strings.Contains(err.Error(), "payment membership read failed") {
+		t.Fatalf("membership status must fail closed instead of falling back to base group, got %v", err)
+	}
+}
+
 func TestAdminSaveMembershipSalesRequiresAdminAndAudits(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	var calls []bool
 	svc := NewMembershipService(store, MembershipDeps{Settings: fakeSalesSettings{memberLog: &calls}})
 	if _, err := svc.AdminSaveMembershipSales(usersdto.Actor{ID: "u1", Role: "user"}, true); err == nil {
@@ -109,7 +121,7 @@ func TestAdminSaveMembershipSalesRequiresAdminAndAudits(t *testing.T) {
 }
 
 func TestAdminSaveMembershipCardValidatesGroupAndPersists(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	missing := NewMembershipService(store, MembershipDeps{Users: fakeAccountDirectory{exists: false}})
 	_, err := missing.AdminSaveMembershipCard(usersdto.Actor{ID: "admin", Role: "admin"}, "month", billingdto.MembershipCard{MembershipGroup: "vip", AmountFen: 100})
 	var appErr *kernel.AppError
@@ -143,18 +155,18 @@ func TestAdminSaveMembershipCardValidatesGroupAndPersists(t *testing.T) {
 }
 
 func TestTopupProductPublicFilterAdminSaveAndDelete(t *testing.T) {
-	store := database.OpenTestDB(t)
-	if err := billingrepository.NewStore(store).SaveTopupProduct(func(*gorm.DB, string) (int64, error) { return 0, nil }, &billingdto.TopupProduct{
+	store := testdb.OpenTestDB(t)
+	if err := billingrepository.NewStore(store).SaveTopupProduct(&billingdto.TopupProduct{
 		ID: "membership-month", Name: "月卡", Kind: billingdto.TopupProductKindMembership, Enabled: true, AmountFen: 100,
 	}); err != nil {
 		t.Fatal(err)
 	}
-	svc := NewTopupService(store, TopupDeps{Settings: fakeSalesSettings{}, Sales: fakeProductSales{}})
+	svc := NewTopupService(store, TopupDeps{Settings: fakeSalesSettings{}})
 	items, err := svc.ListPublicTopupProducts(string(billingdto.TopupProductKindMembership))
 	if err != nil || len(items) != 0 {
 		t.Fatalf("closed membership list = %#v err=%v", items, err)
 	}
-	enabled := NewTopupService(store, TopupDeps{Settings: fakeSalesSettings{flags: billingdto.PaymentSalesFlags{MembershipEnabled: true}}, Sales: fakeProductSales{}})
+	enabled := NewTopupService(store, TopupDeps{Settings: fakeSalesSettings{flags: billingdto.PaymentSalesFlags{MembershipEnabled: true}}})
 	items, err = enabled.ListPublicTopupProducts(string(billingdto.TopupProductKindMembership))
 	if err != nil || len(items) != 1 || items[0].SaleStrategy != billingdto.TopupSaleStrategyUnlimited {
 		t.Fatalf("membership list = %#v err=%v", items, err)
@@ -186,7 +198,7 @@ func TestTopupProductPublicFilterAdminSaveAndDelete(t *testing.T) {
 }
 
 func TestBuildBillingQuoteContextAndQuantity(t *testing.T) {
-	got := BuildBillingQuoteContext(map[string]any{
+	got := billingrules.BuildBillingQuoteContext(map[string]any{
 		"size": "16:9", "vquality": "720P", "operation": "text_to_video",
 		"videoSeconds": 8, "videoGenerateAudio": "true",
 		"imageParameters": map[string]any{"quality": "high", "imageResolution": "2k"},
@@ -200,26 +212,26 @@ func TestBuildBillingQuoteContextAndQuantity(t *testing.T) {
 	if _, ok := got["ratio"]; ok {
 		t.Fatalf("ratio must not be mirrored from size, got %#v", got)
 	}
-	nested := BuildBillingQuoteContext(map[string]any{
+	nested := billingrules.BuildBillingQuoteContext(map[string]any{
 		"imageParameters": map[string]any{"size": "1024x1024", "quality": "high", "imageResolution": "2k"},
 	})
 	if nested["size"] != "1024x1024" || nested["quality"] != "high" || nested["imageResolution"] != "2k" {
 		t.Fatalf("nested image ctx = %#v", nested)
 	}
-	alias := BuildBillingQuoteContext(map[string]any{"mode": "image_to_video", "videoMode": "std"})
+	alias := billingrules.BuildBillingQuoteContext(map[string]any{"mode": "image_to_video", "videoMode": "std"})
 	if alias["operation"] != "" || len(alias) != 0 {
 		t.Fatalf("alias ctx = %#v", alias)
 	}
-	if RequestedBillingQuantity("video", map[string]any{}, nil) != 0 {
+	if billingrules.RequestedBusinessQuantity("video", map[string]any{}, nil) != 0 {
 		t.Fatal("video missing seconds must be 0")
 	}
-	if RequestedBillingQuantity("video", map[string]any{"videoSeconds": float64(5)}, nil) != 5 {
+	if billingrules.RequestedBusinessQuantity("video", map[string]any{"videoSeconds": float64(5)}, nil) != 5 {
 		t.Fatal("video seconds parse")
 	}
-	if RequestedBillingQuantity("audio", map[string]any{"audioSeconds": "3"}, nil) != 3 {
+	if billingrules.RequestedBusinessQuantity("audio", map[string]any{"audioSeconds": "3"}, nil) != 3 {
 		t.Fatal("audio seconds parse")
 	}
-	if RequestedBillingQuantity("image", map[string]any{"count": 4}, nil) != 4 {
+	if billingrules.RequestedBusinessQuantity("image", map[string]any{"count": 4}, nil) != 4 {
 		t.Fatal("image count parse")
 	}
 }

@@ -1,9 +1,8 @@
 package service
 
 import (
-	settingssvc "mfncanvas/internal/modules/settings/service"
-
 	channelsservice "mfncanvas/internal/modules/channels/service"
+	"mfncanvas/internal/platform/kernel"
 
 	"encoding/json"
 
@@ -23,6 +22,19 @@ type CreateTaskRequest struct {
 	NodeID         string         `json:"nodeId,omitempty"`
 	ClientTaskID   string         `json:"clientTaskId,omitempty"`
 	IdempotencyKey string         `json:"idempotencyKey,omitempty"`
+	// Trusted 仅服务端内部可信编排方设置（HTTP JSON 永不携带），承载 Agent 轮次预算与上限；
+	// 客户端字段（source/sourceId/input.agentTurn 等）不能替代受信上下文。
+	Trusted *TrustedTaskContext `json:"-"`
+}
+
+// TrustedTaskContext 是服务端内部建单上下文：锁定 Agent 轮次、预算上限与媒体生成计数范围。
+type TrustedTaskContext struct {
+	Agent              bool
+	AgentTurnID        string
+	MaxCredits         float64
+	MaxGenerationTasks int
+	MaxVideoSeconds    int
+	MediaGeneration    bool
 }
 
 type CreateTaskResult struct {
@@ -41,7 +53,7 @@ func CreateTaskMode(taskType string) (string, error) {
 	case "canvas_text":
 		return "text", nil
 	default:
-		return "", settingssvc.BadRequest("不支持的任务类型")
+		return "", kernel.BadRequest("不支持的任务类型")
 	}
 }
 

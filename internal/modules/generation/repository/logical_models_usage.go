@@ -1,7 +1,7 @@
 package repository
 
 import (
-	generationdto "mfncanvas/internal/modules/generation/dto"
+	generationmodel "mfncanvas/internal/modules/generation/model"
 
 	taskstate "mfncanvas/internal/shared/taskstate"
 
@@ -10,7 +10,7 @@ import (
 
 func ActiveLogicalModelTasks(tx *gorm.DB, id string) (int64, error) {
 	var activeTasks int64
-	if err := tx.Model(&generationdto.Task{}).
+	if err := tx.Model(&generationmodel.Task{}).
 		Where("logical_model_id = ? AND status IN ?", id, []taskstate.TaskStatus{taskstate.TaskStatusQueued, taskstate.TaskStatusRunning}).
 		Count(&activeTasks).Error; err != nil {
 		return 0, err

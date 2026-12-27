@@ -17,17 +17,18 @@ import (
 )
 
 // baseSettlementEvidence 从任务输入/执行信封构造计费证据基础字段（不含终态判定与音频/Token 实测证据）。
-func (svc Service) baseSettlementEvidence(task *generationdto.Task) billingdto.SettlementEvidence {
+// 必须透传调用方事务 tx（或外层 store），禁止在事务内逃逸访问外层连接池。
+func (svc Service) baseSettlementEvidence(store *gorm.DB, task *generationdto.Task) billingdto.SettlementEvidence {
 	evidence := billingdto.SettlementEvidence{RecordedAt: time.Now().UTC().Format(time.RFC3339)}
 	if task == nil {
 		return evidence
 	}
+	if store == nil {
+		store = svc.store
+	}
 	input := generationsvc.ParseTaskInputMap(task.InputJSON)
 	exec := generationsvc.ParseTaskExecEnvelope(task.InputJSON)
 	channelID := strings.TrimSpace(exec.ChannelID)
-	if channelID == "" {
-		channelID = strings.TrimSpace(exec.UserChannelID)
-	}
 	if channelID == "" {
 		if config, ok := input["config"].(map[string]any); ok {
 			channelID = strings.TrimSpace(generationsvc.TaskConfigString(config, "channelId"))
@@ -38,11 +39,76 @@ func (svc Service) baseSettlementEvidence(task *generationdto.Task) billingdto.S
 	evidence.ChannelID = channelID
 	evidence.Capability = taskCapability(task.Type, exec.Capability)
 	evidence.ProviderRequestID = strings.TrimSpace(task.ProviderRequestID)
-	evidence.VideoSeconds = taskVideoSeconds(input, exec)
-	if usage := referenceVideoUsageFromInput(input); usage.Count > 0 {
+	evidence.VideoSeconds = taskVideoSeconds(task.Type, input, exec)
+	if store != nil && strings.TrimSpace(task.UserID) != "" {
+		// 构造终态计费证据时复核站内参考视频权威时长，绝不盲信任务 JSON 中历史客户端传值。
+		_ = resolveAuthoritativeReferenceVideos(store, task.UserID, input, false)
+	}
+	billInput := generationsvc.GenerationInputForBilling(input)
+	if usage := referenceVideoUsageFromTaskInput(input, billInput); usage.Count > 0 {
 		evidence.ReferenceVideoSeconds = usage.Seconds
 	}
 	return evidence
+}
+
+// buildRestoreRefundedChargeRequest 严格按已退款账单的 BillingMode 构造补扣证据，
+// 避免对 fixed_request / token / image_usage 无条件塞入 DurationMs 导致 400 拒绝。
+func buildRestoreRefundedChargeRequest(order *generationdto.BillingOrderView, task *generationdto.Task, evidence billingdto.SettlementEvidence, note string) billingsvc.AdminSettlementEvidenceRequest {
+	providerReqID := ""
+	if task != nil {
+		providerReqID = strings.TrimSpace(task.ProviderRequestID)
+	}
+	if providerReqID == "" {
+		providerReqID = strings.TrimSpace(evidence.ProviderRequestID)
+	}
+	req := billingsvc.AdminSettlementEvidenceRequest{
+		ProviderRequestID: providerReqID,
+		Note:              note,
+		Action:            "charge",
+	}
+	if order == nil {
+		return req
+	}
+	switch strings.ToLower(strings.TrimSpace(order.BillingMode)) {
+	case billingdto.BillingModePerSecond:
+		if evidence.AudioDurationMs > 0 {
+			req.DurationMs = evidence.AudioDurationMs
+		} else if evidence.VideoSeconds > 0 {
+			req.DurationMs = evidence.VideoSeconds * 1000
+		} else if order.BusinessQuantity > 0 {
+			req.DurationMs = order.BusinessQuantity * 1000
+		} else if order.ReservedAmountMicrocredits > 0 {
+			req.AmountMicrocredits = order.ReservedAmountMicrocredits
+		}
+	case billingdto.BillingModeToken:
+		if evidence.TokenUsage != nil && evidence.TokenUsage.Available &&
+			(evidence.TokenUsage.InputTokens > 0 || evidence.TokenUsage.OutputTokens > 0 || evidence.TokenUsage.CachedTokens > 0 || evidence.TokenUsage.CacheWriteTokens > 0) {
+			req.InputTokens = evidence.TokenUsage.InputTokens
+			req.OutputTokens = evidence.TokenUsage.OutputTokens
+			req.CachedTokens = evidence.TokenUsage.CachedTokens
+			req.CacheWriteTokens = evidence.TokenUsage.CacheWriteTokens
+		} else if order.UsageAvailable && (order.InputTokens > 0 || order.OutputTokens > 0 || order.CachedTokens > 0 || order.CacheWriteTokens > 0) {
+			req.InputTokens = order.InputTokens
+			req.OutputTokens = order.OutputTokens
+			req.CachedTokens = order.CachedTokens
+			req.CacheWriteTokens = order.CacheWriteTokens
+		} else if order.ActualAmountMicrocredits > 0 {
+			req.AmountMicrocredits = order.ActualAmountMicrocredits
+		} else if order.ReservedAmountMicrocredits > 0 {
+			req.AmountMicrocredits = order.ReservedAmountMicrocredits
+		}
+	case billingdto.BillingModeImageUsage:
+		// 订单已保存 ImageUsageJSON 时保持零参，由计费服务按图片实际用量快照精准核定；否则回退预授权金额。
+		if strings.TrimSpace(order.ImageUsageJSON) == "" && order.ReservedAmountMicrocredits > 0 {
+			req.AmountMicrocredits = order.ReservedAmountMicrocredits
+		}
+	default:
+		// fixed_request 及兜底模式直接按预授权金额补扣，绝不附加 DurationMs。
+		if order.ReservedAmountMicrocredits > 0 {
+			req.AmountMicrocredits = order.ReservedAmountMicrocredits
+		}
+	}
+	return req
 }
 
 func kernelFirstNonBlank(values ...string) string {
@@ -72,7 +138,10 @@ func taskCapability(taskType, execCapability string) string {
 	}
 }
 
-func taskVideoSeconds(input map[string]any, exec generationsvc.TaskExecEnvelope) int64 {
+func taskVideoSeconds(taskType string, input map[string]any, exec generationsvc.TaskExecEnvelope) int64 {
+	if seconds := int64(generationsvc.CanonicalVideoSeconds(taskType, input)); seconds > 0 {
+		return seconds
+	}
 	if seconds := parsePositiveSeconds(exec.VideoSeconds); seconds > 0 {
 		return seconds
 	}
@@ -178,4 +247,13 @@ func (svc Service) finalizeTaskOutcomeInTx(tx *gorm.DB, orderID string, outcome 
 		return nil
 	}
 	return svc.deps.Billing.FinalizeTaskOutcomeInTx(tx, orderID, outcome)
+}
+
+// lockTaskSettlementAccountTx 在任务终态事务写入任务行前预锁账单归属算力账户：
+// 统一锁序为 用户行 → 算力账户 → ... → 任务/账单/订单。
+func (svc Service) lockTaskSettlementAccountTx(tx *gorm.DB, orderID string) error {
+	if strings.TrimSpace(orderID) == "" || svc.deps.Billing.LockTaskSettlementAccountTx == nil {
+		return nil
+	}
+	return svc.deps.Billing.LockTaskSettlementAccountTx(tx, orderID)
 }

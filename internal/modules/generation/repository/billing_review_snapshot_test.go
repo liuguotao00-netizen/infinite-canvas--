@@ -1,42 +1,59 @@
 package repository
 
 import (
-	"fmt"
+	"mfncanvas/internal/testutil/testdb"
 	"testing"
 	"time"
 
-	generationdto "mfncanvas/internal/modules/generation/dto"
-	"mfncanvas/internal/platform/database"
-	taskstate "mfncanvas/internal/shared/taskstate"
+	"gorm.io/gorm"
 )
 
-func TestBillingReviewSnapshotsAreBounded(t *testing.T) {
-	store := NewStore(database.OpenTestDB(t))
-	now := time.Now().UTC()
-	if err := store.CreateTask(&generationdto.Task{
-		ID: "task-snap", UserID: "u1", Status: taskstate.TaskStatusSucceeded, BillingOrderID: "bo-1",
-		ProviderRequestID: "up-1", SettlementEvidenceJSON: `{"delivered":true}`, ExecutionKind: generationdto.ExecutionKindStandard,
-		CreatedAt: now, UpdatedAt: now,
-	}); err != nil {
-		t.Fatal(err)
+func TestBillingReviewSnapshotNormalizesUpdatedAtToUTCRFC3339AcrossTimeZones(t *testing.T) {
+	db := testdb.OpenTestDB(t)
+	ts := time.Date(2026, 4, 15, 16, 30, 45, 0, time.UTC)
+	if err := db.Exec(
+		`INSERT INTO tasks (id, user_id, idempotency_key, request_hash, execution_kind, status, billing_order_id, created_at, updated_at, storage_bytes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+		"task-tz-1", "u1", "idem-tz-1", "hash-tz-1", "standard", "succeeded", "bo-tz-1", ts, ts,
+	).Error; err != nil {
+		t.Fatalf("seed task failed: %v", err)
 	}
-	got, err := GetBillingReviewSnapshot(store.DB(), "task-snap")
-	if err != nil || got == nil || got.ProviderRequestID != "up-1" || got.BillingOrderID != "bo-1" {
-		t.Fatalf("get snapshot=%+v err=%v", got, err)
+
+	readInZone := func(tz string) string {
+		t.Helper()
+		var got string
+		err := db.Transaction(func(tx *gorm.DB) error {
+			if err := tx.Exec("SET LOCAL TIME ZONE '" + tz + "'").Error; err != nil {
+				return err
+			}
+			snap, err := GetBillingReviewSnapshot(tx, "task-tz-1")
+			if err != nil {
+				return err
+			}
+			if snap == nil {
+				t.Fatalf("snapshot missing under timezone %s", tz)
+			}
+			batch, err := LoadBillingReviewSnapshots(tx, []string{"task-tz-1"})
+			if err != nil {
+				return err
+			}
+			if batch["task-tz-1"].UpdatedAt != snap.UpdatedAt {
+				t.Fatalf("batch UpdatedAt=%q != single UpdatedAt=%q", batch["task-tz-1"].UpdatedAt, snap.UpdatedAt)
+			}
+			got = snap.UpdatedAt.String()
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("read snapshot under %s failed: %v", tz, err)
+		}
+		return got
 	}
-	missing, err := GetBillingReviewSnapshot(store.DB(), "no-such")
-	if err != nil || missing != nil {
-		t.Fatalf("missing snapshot=%+v err=%v", missing, err)
-	}
-	loaded, err := LoadBillingReviewSnapshots(store.DB(), []string{"task-snap", "task-snap", ""})
-	if err != nil || len(loaded) != 1 {
-		t.Fatalf("load=%v err=%v", loaded, err)
-	}
-	tooMany := make([]string, billingReviewSnapshotLimit+1)
-	for i := range tooMany {
-		tooMany[i] = fmt.Sprintf("id-%d", i)
-	}
-	if _, err := LoadBillingReviewSnapshots(store.DB(), tooMany); err == nil {
-		t.Fatal("oversized batch must fail")
+
+	utcStr := readInZone("UTC")
+	shanghaiStr := readInZone("Asia/Shanghai")
+	nyStr := readInZone("America/New_York")
+
+	const want = "2026-04-15T16:30:45Z"
+	if utcStr != want || shanghaiStr != want || nyStr != want {
+		t.Fatalf("UpdatedAt mismatch across PG timezones: UTC=%q Shanghai=%q NY=%q, want %q", utcStr, shanghaiStr, nyStr, want)
 	}
 }

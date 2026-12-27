@@ -40,3 +40,31 @@ func BindAcceptedProviderRequest(store *gorm.DB, taskID, providerRequestID strin
 		return nil
 	})
 }
+
+// BindAcceptedProviderRequestForLease 是统一任务 worker 绑定真实上游 ID 的严格入口：
+// CAS 要求任务仍运行、租约归当前 owner 且未过期、已有上游 ID 为空或相同；失租返回 ErrTaskStateConflict，
+// 旧代次不得在丢失租约后覆盖任务/账单。
+func BindAcceptedProviderRequestForLease(store *gorm.DB, taskID, owner, providerRequestID string) error {
+	taskID = strings.TrimSpace(taskID)
+	providerRequestID = strings.TrimSpace(providerRequestID)
+	if store == nil || taskID == "" || providerRequestID == "" {
+		return nil
+	}
+	return store.Transaction(func(tx *gorm.DB) error {
+		repo := generationrepository.NewStore(tx)
+		task, err := repo.GetTask(taskID)
+		if err != nil {
+			return err
+		}
+		if task == nil {
+			return errors.New("任务不存在")
+		}
+		if err := repo.MarkProviderDispatchAcceptedForLease(taskID, owner, providerRequestID); err != nil {
+			return err
+		}
+		if orderID := strings.TrimSpace(task.BillingOrderID); orderID != "" {
+			return billingsvc.MarkBillingRunning(tx, orderID, providerRequestID)
+		}
+		return nil
+	})
+}

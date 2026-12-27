@@ -3,17 +3,16 @@ package service
 import (
 	"errors"
 	generationrepository "mfncanvas/internal/modules/generation/repository"
+	"mfncanvas/internal/testutil/testdb"
 
 	generationdto "mfncanvas/internal/modules/generation/dto"
-	"mfncanvas/internal/platform/database"
-
 	taskstate "mfncanvas/internal/shared/taskstate"
 	"testing"
 	"time"
 )
 
 func TestClaimTaskProviderCancellationOnlySucceedsOnce(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 
 	task := &generationdto.Task{ID: "p1-cancel-once", UserID: "user-p1", Status: taskstate.TaskStatusCancelled, Type: "canvas_video"}
 	if err := generationrepository.NewStore(store).CreateTask(task); err != nil {
@@ -33,7 +32,7 @@ func TestClaimTaskProviderCancellationOnlySucceedsOnce(t *testing.T) {
 		t.Fatalf("status=%s attempts=%d", stored.ProviderCancelStatus, stored.ProviderCancelAttempts)
 	}
 	past := time.Now().Add(-time.Second)
-	if err := generationrepository.NewStore(store).UpdateTaskProviderCancellation(task.ID, taskstate.ProviderCancelStatusRequested, taskstate.ProviderCancelStatusRequested, "", &past, nil); err != nil {
+	if err := generationrepository.NewStore(store).UpdateTaskProviderCancellation(task.ID, "", taskstate.ProviderCancelStatusRequested, taskstate.ProviderCancelStatusRequested, "", &past, nil); err != nil {
 		t.Fatal(err)
 	}
 	claimed, err := generationrepository.NewStore(store).ClaimNextTaskProviderCancellation("worker-p1", time.Minute)
@@ -50,10 +49,21 @@ func TestClaimTaskProviderCancellationOnlySucceedsOnce(t *testing.T) {
 	if again != nil && again.ID == task.ID {
 		t.Fatalf("lease did not fence second claim: %+v", again)
 	}
+	// 错误租约 owner 或空 owner 不得覆盖当前持租约的取消对账任务。
+	if err := generationrepository.NewStore(store).UpdateTaskProviderCancellation(task.ID, "worker-stale", taskstate.ProviderCancelStatusRequested, taskstate.ProviderCancelStatusUncertain, "stale", nil, nil); !errors.Is(err, generationrepository.ErrTaskProviderCancellationConflict) {
+		t.Fatalf("stale owner update err=%v, want conflict", err)
+	}
+	if err := generationrepository.NewStore(store).UpdateTaskProviderCancellation(task.ID, "", taskstate.ProviderCancelStatusRequested, taskstate.ProviderCancelStatusUncertain, "unleased", nil, nil); !errors.Is(err, generationrepository.ErrTaskProviderCancellationConflict) {
+		t.Fatalf("unleased update while leased err=%v, want conflict", err)
+	}
+	// 正确租约 owner 可成功推进取消状态并释放租约。
+	if err := generationrepository.NewStore(store).UpdateTaskProviderCancellation(task.ID, claimed.LeaseOwner, taskstate.ProviderCancelStatusRequested, taskstate.ProviderCancelStatusConfirmed, "", nil, &past); err != nil {
+		t.Fatalf("leased owner update failed: %v", err)
+	}
 }
 
 func TestUpdateTaskTerminalDiagnosticRequiresLease(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 
 	expires := time.Now().Add(time.Minute)
 	task := &generationdto.Task{
@@ -86,7 +96,7 @@ func TestUpdateTaskTerminalDiagnosticRequiresLease(t *testing.T) {
 }
 
 func TestSaveAndRequeueTaskMediaCheckpoint(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 
 	expires := time.Now().Add(time.Minute)
 	task := &generationdto.Task{
@@ -115,7 +125,7 @@ func TestSaveAndRequeueTaskMediaCheckpoint(t *testing.T) {
 	if !found {
 		t.Fatalf("pending=%+v", pending)
 	}
-	if err := generationrepository.NewStore(store).MarkTaskFailed(task.ID, task.LeaseOwner, "下载结果失败"); err != nil {
+	if err := generationrepository.NewStore(store).MarkTaskFailedWithEvidence(task.ID, task.LeaseOwner, "下载结果失败", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	failed, err := generationrepository.NewStore(store).GetTask(task.ID)

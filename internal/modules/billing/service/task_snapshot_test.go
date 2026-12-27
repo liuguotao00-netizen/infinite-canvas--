@@ -2,17 +2,17 @@ package service
 
 import (
 	"errors"
+	"mfncanvas/internal/testutil/testdb"
 	"testing"
 
 	"gorm.io/gorm"
 
 	billingdto "mfncanvas/internal/modules/billing/dto"
 	usersdto "mfncanvas/internal/modules/users/dto"
-	"mfncanvas/internal/platform/database"
 )
 
 func TestReviewPathsRequireTaskSnapshotPort(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	admin := usersdto.Actor{ID: "admin-1", Role: "admin"}
 	if _, err := ListAdminBillingOrders(store, func(db *gorm.DB, _ bool) *gorm.DB { return db }, nil, "review", "", 1, 20); err == nil {
 		t.Fatal("list must fail without snapshot port")
@@ -23,7 +23,7 @@ func TestReviewPathsRequireTaskSnapshotPort(t *testing.T) {
 }
 
 func TestReviewSnapshotReadFailureIsExplicit(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	order := seedBillingOrder(t, store, billingdto.BillingOrder{
 		UserID: "u1", IdempotencyKey: "k-snap-fail", ReservedAmountMicrocredits: 400, RequestHash: "h-snap-fail", TaskID: "task-snap-fail",
 	}, 400)

@@ -1,7 +1,7 @@
 package repository
 
 import (
-	database "mfncanvas/internal/platform/database"
+	"mfncanvas/internal/testutil/testdb"
 
 	generationdto "mfncanvas/internal/modules/generation/dto"
 
@@ -11,7 +11,7 @@ import (
 )
 
 func TestSumUserTaskBytesUsesStorageBytesColumn(t *testing.T) {
-	store := NewStore(database.OpenTestDB(t))
+	store := NewStore(testdb.OpenTestDB(t))
 
 	now := time.Now().UTC()
 	userID := "user-task-bytes"
@@ -40,9 +40,12 @@ func TestSumUserTaskBytesUsesStorageBytesColumn(t *testing.T) {
 	if total != stored.StorageBytes {
 		t.Fatalf("expected %d got %d", stored.StorageBytes, total)
 	}
-	stored.ResultJSON = `{"url":"updated-longer-value"}`
-	if err := store.SaveTask(stored); err != nil {
-		t.Fatalf("save task: %v", err)
+	claimed, err := store.ClaimNextTask("worker-bytes", time.Minute)
+	if err != nil || claimed == nil || claimed.ID != stored.ID {
+		t.Fatalf("claim task: claimed=%+v err=%v", claimed, err)
+	}
+	if err := store.MarkTaskSucceeded(stored.ID, "worker-bytes", `{"url":"updated-longer-value"}`, "", 100); err != nil {
+		t.Fatalf("mark task succeeded: %v", err)
 	}
 	after, err := store.SumUserTaskBytes(userID)
 	if err != nil {
@@ -54,7 +57,7 @@ func TestSumUserTaskBytesUsesStorageBytesColumn(t *testing.T) {
 }
 
 func TestSumUserTaskBytesCountsUTF8BytesInSQLite(t *testing.T) {
-	store := NewStore(database.OpenTestDB(t))
+	store := NewStore(testdb.OpenTestDB(t))
 
 	db := store.DB()
 	var err error

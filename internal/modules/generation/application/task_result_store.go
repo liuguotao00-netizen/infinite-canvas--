@@ -87,6 +87,39 @@ func (svc Service) storeTaskResultMedia(ctx context.Context, store *gorm.DB, tas
 	}, nil
 }
 
+// storeTaskResultMediaFile 将已流式落盘的受控临时文件直接提交至资源存储，避免大视频/音频整包进入 Go 堆内存。
+// 必须显式注入 StorageDeps.StoreGeneratedResourceFile 端口；缺失时直接报错，不走隐式 context 暗道。
+func (svc Service) storeTaskResultMediaFile(ctx context.Context, store *gorm.DB, task *generationdto.Task, mime string, stream *storagesvc.MediaStreamFile, meta generationsvc.ResultMediaMeta) (generationsvc.StoredResultRef, error) {
+	if task == nil || strings.TrimSpace(task.UserID) == "" || svc.deps.Storage.StoreGeneratedResourceFile == nil {
+		return generationsvc.StoredResultRef{}, errors.New("生成结果无法保存为存储引用")
+	}
+	limit, err := svc.generatedFileByteLimit(store)
+	if err != nil {
+		return generationsvc.StoredResultRef{}, err
+	}
+	if stream == nil || stream.Size <= 0 || strings.TrimSpace(stream.Path) == "" {
+		return generationsvc.StoredResultRef{}, errors.New("生成结果内容为空")
+	}
+	if stream.Size > limit {
+		return generationsvc.StoredResultRef{}, fmt.Errorf("生成结果超过单文件 %dMB 限制", limit>>20)
+	}
+	mime = strings.TrimSpace(strings.Split(mime, ";")[0])
+	if mime == "" {
+		mime = http.DetectContentType(stream.Head)
+	}
+	stored, err := svc.deps.Storage.StoreGeneratedResourceFile(ctx, store, task.UserID, mime, stream.Path, stream.Size, meta.Width, meta.Height, meta.DurationMs)
+	if err != nil {
+		return generationsvc.StoredResultRef{}, err
+	}
+	if !generationsvc.DurableResultReference(stored.URL) && !generationsvc.DurableResultReference(stored.StorageKey) {
+		return generationsvc.StoredResultRef{}, errors.New("生成结果没有存储引用")
+	}
+	return generationsvc.StoredResultRef{
+		Url: stored.URL, StorageKey: stored.StorageKey, Bytes: stored.Bytes, MimeType: stored.MimeType,
+		Width: stored.Width, Height: stored.Height, DurationMs: stored.DurationMs,
+	}, nil
+}
+
 func (rewrite *resultRewrite) value(value any) (any, error) {
 	switch item := value.(type) {
 	case map[string]any:
@@ -209,6 +242,7 @@ func (rewrite *resultRewrite) storePayload(payload, mime string, data []byte, me
 }
 
 // registerGenerationAssets 仅媒体恢复时把 media[] 登记进个人库；普通成功由前端物化写入。行已存在则跳过。
+// 遵循全局统一锁序：在开启数据库事务前先持有账号存储配额锁（WithQuota），再在事务 tx 内调用 SaveGenerationAsset。
 func (svc Service) registerGenerationAssets(store *gorm.DB, task *generationdto.Task, result map[string]any) error {
 	if task == nil || strings.TrimSpace(task.UserID) == "" {
 		return errors.New("生成素材登记缺少用户")
@@ -220,17 +254,14 @@ func (svc Service) registerGenerationAssets(store *gorm.DB, task *generationdto.
 	if len(rawMedia) == 0 {
 		return nil
 	}
-	mediaCount := 0
-	for _, entry := range rawMedia {
-		item, _ := entry.(map[string]any)
-		if item == nil {
-			continue
-		}
-		kind := strings.TrimSpace(generationsvc.TaskResultString(item, "mediaType"))
-		if kind == "image" || kind == "video" || kind == "audio" {
-			mediaCount++
-		}
+	type pendingMediaAsset struct {
+		index      int
+		kind       string
+		resourceID string
 	}
+	entries := make([]pendingMediaAsset, 0, len(rawMedia))
+	resourceIDs := make([]string, 0, len(rawMedia))
+	seenResources := make(map[string]struct{}, len(rawMedia))
 	for index, entry := range rawMedia {
 		item, _ := entry.(map[string]any)
 		if item == nil {
@@ -243,73 +274,115 @@ func (svc Service) registerGenerationAssets(store *gorm.DB, task *generationdto.
 		storageKey := generationsvc.TaskResultString(item, "storageKey")
 		dataURL := kernel.FirstNonBlankRaw(generationsvc.TaskResultString(item, "dataUrl"), generationsvc.TaskResultString(item, "url"))
 		resourceID := kernel.FirstNonBlankRaw(storagesvc.ParseResourceID(storageKey), storagesvc.ParseResourceID(dataURL))
-		if resourceID == "" || svc.deps.Storage.GetReadyResource == nil {
-			return errors.New("生成素材缺少 resource 引用")
-		}
-		resource, err := svc.deps.Storage.GetReadyResource(store, task.UserID, resourceID)
-		if err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return errors.New("作品文件尚未保存完成")
+		entries = append(entries, pendingMediaAsset{index: index, kind: kind, resourceID: resourceID})
+		if resourceID != "" {
+			if _, dup := seenResources[resourceID]; !dup {
+				seenResources[resourceID] = struct{}{}
+				resourceIDs = append(resourceIDs, resourceID)
 			}
-			return err
-		}
-		effectKey := generationsvc.GenerationMediaEffectKey(task.ID, index)
-		assetID := generationsvc.GenerationMediaAssetID(task.ID, index)
-		if svc.deps.Storage.SaveGenerationAsset == nil {
-			continue
-		}
-		url := resource.URL
-		if url == "" && resource.ID != "" {
-			url = "/api/resources/" + resource.ID + "/file"
-		}
-		data := map[string]any{
-			"storageKey": resource.StorageKey,
-			"mimeType":   resource.MimeType,
-			"bytes":      resource.Size,
-			"width":      resource.Width,
-			"height":     resource.Height,
-			"durationMs": resource.DurationMs,
-		}
-		if kind == "image" {
-			data["dataUrl"] = url
-		} else {
-			data["url"] = url
-		}
-		now := time.Now().UTC().Format(time.RFC3339Nano)
-		title := generationsvc.GenerationMediaAssetTitle(task, kind, index, mediaCount)
-		payload := map[string]any{
-			"id":        assetID,
-			"kind":      kind,
-			"category":  "material",
-			"status":    "confirmed",
-			"source":    "生成任务",
-			"title":     title,
-			"coverUrl":  url,
-			"tags":      []string{"生成"},
-			"createdAt": now,
-			"updatedAt": now,
-			"data":      data,
-			"metadata": map[string]any{
-				"source":              "generation-task",
-				"generationEffectKey": effectKey,
-				"taskId":              task.ID,
-				"outputIndex":         index,
-			},
-		}
-		if generation := generationAssetMetadata(task); len(generation) > 0 {
-			payload["generation"] = generation
-		}
-		if _, err := json.Marshal(payload); err != nil {
-			return err
-		}
-		if utf8.RuneCountInString(assetID) > 80 {
-			return errors.New("素材 ID 不能超过 80 个字符")
-		}
-		if err := svc.deps.Storage.SaveGenerationAsset(store, task.UserID, assetID, kind, title, url, payload); err != nil {
-			return err
 		}
 	}
-	return nil
+	mediaCount := len(entries)
+	if mediaCount == 0 {
+		return nil
+	}
+	run := func(tx *gorm.DB) error {
+		for _, entry := range entries {
+			if entry.resourceID == "" || (svc.deps.Storage.BatchGetReadyResources == nil && svc.deps.Storage.GetReadyResource == nil) {
+				return errors.New("生成素材缺少 resource 引用")
+			}
+		}
+		// 一次性批量查询本次登记涉及的全部就绪资源，消除多产物循环逐条查询（N+1）。
+		readyByID := make(map[string]generationdto.ReadyResource, len(resourceIDs))
+		if svc.deps.Storage.BatchGetReadyResources != nil {
+			loaded, err := svc.deps.Storage.BatchGetReadyResources(tx, task.UserID, resourceIDs)
+			if err != nil {
+				return err
+			}
+			readyByID = loaded
+		} else {
+			for _, resourceID := range resourceIDs {
+				resource, err := svc.deps.Storage.GetReadyResource(tx, task.UserID, resourceID)
+				if err != nil {
+					if errors.Is(err, gorm.ErrRecordNotFound) {
+						return errors.New("作品文件尚未保存完成")
+					}
+					return err
+				}
+				readyByID[resourceID] = resource
+			}
+		}
+		for _, entry := range entries {
+			resource, ok := readyByID[entry.resourceID]
+			if !ok {
+				return errors.New("作品文件尚未保存完成")
+			}
+			index := entry.index
+			kind := entry.kind
+			effectKey := generationsvc.GenerationMediaEffectKey(task.ID, index)
+			assetID := generationsvc.GenerationMediaAssetID(task.ID, index)
+			if svc.deps.Storage.SaveGenerationAsset == nil {
+				continue
+			}
+			url := resource.URL
+			if url == "" && resource.ID != "" {
+				url = "/api/resources/" + resource.ID + "/file"
+			}
+			data := map[string]any{
+				"storageKey": resource.StorageKey,
+				"mimeType":   resource.MimeType,
+				"bytes":      resource.Size,
+				"width":      resource.Width,
+				"height":     resource.Height,
+				"durationMs": resource.DurationMs,
+			}
+			if kind == "image" {
+				data["dataUrl"] = url
+			} else {
+				data["url"] = url
+			}
+			now := time.Now().UTC().Format(time.RFC3339Nano)
+			title := generationsvc.GenerationMediaAssetTitle(task, kind, index, mediaCount)
+			payload := map[string]any{
+				"id":        assetID,
+				"kind":      kind,
+				"category":  "material",
+				"status":    "confirmed",
+				"source":    "生成任务",
+				"title":     title,
+				"coverUrl":  url,
+				"tags":      []string{"生成"},
+				"createdAt": now,
+				"updatedAt": now,
+				"data":      data,
+				"metadata": map[string]any{
+					"source":              "generation-task",
+					"generationEffectKey": effectKey,
+					"taskId":              task.ID,
+					"outputIndex":         index,
+				},
+			}
+			if generation := generationAssetMetadata(task); len(generation) > 0 {
+				payload["generation"] = generation
+			}
+			if _, err := json.Marshal(payload); err != nil {
+				return err
+			}
+			if utf8.RuneCountInString(assetID) > 80 {
+				return errors.New("素材 ID 不能超过 80 个字符")
+			}
+			if err := svc.deps.Storage.SaveGenerationAsset(tx, task.UserID, assetID, kind, title, url, payload); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	return svc.withStorageQuota(task.UserID, func() error {
+		if store == nil {
+			return errors.New("数据库连接未初始化")
+		}
+		return store.Transaction(run)
+	})
 }
 
 func generationAssetMetadata(task *generationdto.Task) map[string]any {

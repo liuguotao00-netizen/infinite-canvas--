@@ -10,7 +10,7 @@ import (
 	"time"
 
 	billingdto "mfncanvas/internal/modules/billing/dto"
-	"mfncanvas/internal/modules/payment/dto"
+	paymentmodel "mfncanvas/internal/modules/payment/model"
 	paymentrepository "mfncanvas/internal/modules/payment/repository"
 	paymentsvc "mfncanvas/internal/modules/payment/service"
 	payment "mfncanvas/internal/modules/payment/service/gateway"
@@ -29,9 +29,7 @@ func TestCreatePaymentOrderRejectsIncompatiblePluginConfig(t *testing.T) {
 		ID: "prod-upgrade", Name: "算力包", Kind: billingdto.TopupProductKindCredits, AmountFen: 100, Currency: "CNY",
 		CreditsMicrocredits: 2_000_000, Enabled: true, SaleStrategy: billingdto.TopupSaleStrategyUnlimited, UpdatedAt: now,
 	}
-	if err := store.Create(&product).Error; err != nil {
-		t.Fatal(err)
-	}
+	seedTopupProduct(t, store, product)
 	provider := &raceTestProvider{descriptor: payment.Descriptor{
 		ID: "alipay-page-pay", PluginID: "official-payment-alipay-page", PluginVersion: "2.0.0", Name: "支付宝", CheckoutMode: "redirect",
 	}}
@@ -52,9 +50,9 @@ func TestCreatePaymentOrderRejectsIncompatiblePluginConfig(t *testing.T) {
 	}
 	plain, _ := json.Marshal(cfgValues)
 	digest := sha256.Sum256(plain)
-	cfgRow := &dto.PaymentProviderConfig{
+	cfgRow := &paymentmodel.PaymentProviderConfig{
 		ID: "ppc-old-plugin", ProviderID: "alipay-page-pay", PluginID: "official-payment-alipay-page", PluginVersion: "1.0.0",
-		Enabled: true, CloseAfterMinutes: 30, ConfigCipher: cipher, ConfigDigest: hex.EncodeToString(digest[:]), SummaryJSON: "{}", CreatedAt: now,
+		Enabled: true, CloseAfterMinutes: 30, ConfigCipher: cipher, ConfigDigest: hex.EncodeToString(digest[:]), CreatedAt: now,
 	}
 	if err := paymentrepository.NewStore(store).CreatePaymentProviderConfig(cfgRow); err != nil {
 		t.Fatal(err)
@@ -67,7 +65,7 @@ func TestCreatePaymentOrderRejectsIncompatiblePluginConfig(t *testing.T) {
 		t.Fatalf("outdated plugin config must block order creation: %v", err)
 	}
 	var count int64
-	if err := store.Model(&dto.PaymentOrder{}).Where("user_id = ?", user.ID).Count(&count).Error; err != nil || count != 0 {
+	if err := store.Model(&paymentmodel.PaymentOrder{}).Where("user_id = ?", user.ID).Count(&count).Error; err != nil || count != 0 {
 		t.Fatalf("no order should be created, count=%d err=%v", count, err)
 	}
 }

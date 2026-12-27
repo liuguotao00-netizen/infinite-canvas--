@@ -2,14 +2,17 @@ package application
 
 import (
 	"context"
+	"encoding/json"
+	"mfncanvas/internal/platform/kernel"
 	"net/http"
+	"strings"
+	"time"
 
 	"gorm.io/gorm"
 
 	channelsdto "mfncanvas/internal/modules/channels/dto"
 	generationsvc "mfncanvas/internal/modules/generation/service"
 	settingsdto "mfncanvas/internal/modules/settings/dto"
-	settingssvc "mfncanvas/internal/modules/settings/service"
 	"mfncanvas/internal/modules/workflows"
 	outbound "mfncanvas/internal/platform/outbound"
 	userprincipal "mfncanvas/internal/shared/userprincipal"
@@ -27,15 +30,15 @@ type ComfyBridgeRef struct {
 
 // WorkflowEntry 是工作流执行配置的跨模块窄投影（不暴露 settings/model）。
 type WorkflowEntry struct {
-	Provider      string
-	Kind          string
-	WorkflowID    string
-	Title         string
-	Capability    string
-	Enabled       bool
-	Fields        []settingsdto.WorkflowFieldMapping
-	WorkflowJSON  map[string]any
-	WorkflowGraph map[string]any
+	Provider      string                             `json:"provider"`
+	Kind          string                             `json:"kind"`
+	WorkflowID    string                             `json:"workflowId"`
+	Title         string                             `json:"title"`
+	Capability    string                             `json:"capability"`
+	Enabled       bool                               `json:"enabled"`
+	Fields        []settingsdto.WorkflowFieldMapping `json:"fields"`
+	WorkflowJSON  map[string]any                     `json:"workflowJson,omitempty"`
+	WorkflowGraph map[string]any                     `json:"workflowGraph,omitempty"`
 }
 
 // ChannelModel 是工作流执行需要的渠道模型窄投影。
@@ -75,38 +78,47 @@ type ReserveBillingRequest struct {
 
 // LogEntry 是工作流调用日志的窄投影，由 bootstrap 转换到 logs 应用。
 type LogEntry struct {
-	UserID          string
-	UserDisplayName string
-	TaskID          string
-	TraceID         string
-	RequestID       string
-	RouteRun        int
-	BillingOrderID  string
-	Source          string
-	Path            string
-	Method          string
-	Model           string
-	ChannelID       string
-	ChannelName     string
-	Capability      string
-	RequestKind     string
-	StatusCode      int
-	DurationMs      int64
-	RequestBody     string
-	ResponseBody    string
-	Error           string
-	Billable        bool
+	UserID                string
+	UserDisplayName       string
+	TaskID                string
+	TraceID               string
+	RequestID             string
+	RouteRun              int
+	BillingOrderID        string
+	Source                string
+	Path                  string
+	Method                string
+	UpstreamURL           string
+	Model                 string
+	ChannelID             string
+	ChannelName           string
+	Capability            string
+	RequestKind           string
+	StatusCode            int
+	DurationMs            int64
+	RequestBody           string
+	ResponseBody          string
+	Error                 string
+	Billable              bool
+	ProtocolPluginID      string
+	ProtocolPluginName    string
+	ProtocolPluginVersion string
+	ProtocolProviderID    string
 }
 
 // ProviderLogMeta 是日志上下文归属窄投影。
 type ProviderLogMeta struct {
-	UserID          string
-	UserDisplayName string
-	ChannelID       string
-	ChannelName     string
-	Model           string
-	Capability      string
-	BillingOrderID  string
+	UserID                string
+	UserDisplayName       string
+	ChannelID             string
+	ChannelName           string
+	Model                 string
+	Capability            string
+	BillingOrderID        string
+	ProtocolPluginID      string
+	ProtocolPluginName    string
+	ProtocolPluginVersion string
+	ProtocolProviderID    string
 }
 
 // ReadyResourceMeta 是结果归一化需要的存储资源元数据。
@@ -124,7 +136,7 @@ type ReadyResourceMeta struct {
 type Deps struct {
 	UserFromContext         func(ctx context.Context) (Actor, bool)
 	UserDisplayNameByID     func(store *gorm.DB, userID string) (string, error)
-	ClearSystemBridgeConfig func(tx *gorm.DB, ownerID, id string) error
+	ClearSystemBridgeConfig func(tx *gorm.DB, bridgeID string, edit func(raw []byte, bridgeID string) (json.RawMessage, bool, error)) error
 
 	Poller              *workflows.Poller
 	Pool                *outbound.Pool
@@ -147,29 +159,31 @@ type Deps struct {
 
 	// users / plugins
 	UserCanUseRemoteChannel func(actor Actor) bool
-	RequirePluginForUser    func(userID, pluginID string) error
+	RequirePluginForUser    func(store *gorm.DB, userID, pluginID string) error
 	PluginStateForUser      func(store *gorm.DB, actorID string, admin bool, pluginID string) (platformAvailable bool, effectiveEnabled bool, err error)
 
 	// billing
 	ReserveBillingForModel          func(store *gorm.DB, req ReserveBillingRequest) (*BillingOrder, error)
-	RefundBilling                   func(store *gorm.DB, orderID, note string) error
 	RecordBillingTokenUsage         func(store *gorm.DB, orderID string, responseBody []byte) error
-	SettleBillingOrder              func(store *gorm.DB, orderID string) error
-	SettleBilling                   func(store *gorm.DB, orderID, providerRequestID string) error
-	SettleBillingWithAudioDuration  func(store *gorm.DB, orderID, providerRequestID string, durationMs int64) error
 	MarkBillingRunning              func(store *gorm.DB, orderID, providerRequestID string) error
 	GetBillingOrder                 func(store *gorm.DB, orderID string) (*BillingOrder, error)
 	UpdateBillingOrderTaskID        func(store *gorm.DB, orderID, taskID string) error
 	RecordWorkflowImageBillingUsage func(store *gorm.DB, orderID, userID, taskID string, reservedOutputs int64) error
+	// RunningHubTaskMaxDuration 可选覆盖已绑定上游 ID 的 RunningHub 工作流有界总超时（默认 6h）。
+	RunningHubTaskMaxDuration time.Duration
+	// LockTaskSettlementAccountInTx 在工作流任务终态事务写任务行前预锁账单归属的算力账户，
+	// 保证与统一锁序一致：credit_accounts → tasks → billing_orders。
+	LockTaskSettlementAccountInTx func(tx *gorm.DB, billingOrderID string) error
 	// FinalizeTaskOutcomeInTx 统一调用 billing 终态事务入口（任务终态与账单终态同事务收敛）。
 	FinalizeTaskOutcomeInTx func(tx *gorm.DB, orderID string, outcome WorkflowBillingOutcome) error
 
 	// generation result persistence / logs
-	StoreTaskResultMedia  func(ctx context.Context, store *gorm.DB, record generationsvc.WorkflowTaskRecord, mime string, data []byte, meta generationsvc.ResultMediaMeta) (generationsvc.StoredResultRef, error)
-	GetReadyResourceMeta  func(userID, resourceID string) (ReadyResourceMeta, error)
-	LogAPICall            func(store *gorm.DB, ctx context.Context, entry LogEntry) error
-	LogUpstreamCall       func(ctx context.Context, entry LogEntry)
-	WithProviderAnalytics func(ctx context.Context, meta ProviderLogMeta) context.Context
+	StoreTaskResultMedia     func(ctx context.Context, store *gorm.DB, record generationsvc.WorkflowTaskRecord, mime string, data []byte, meta generationsvc.ResultMediaMeta) (generationsvc.StoredResultRef, error)
+	StoreTaskResultMediaFile func(ctx context.Context, store *gorm.DB, record generationsvc.WorkflowTaskRecord, mime, filePath string, size int64, meta generationsvc.ResultMediaMeta) (generationsvc.StoredResultRef, error)
+	GetReadyResourceMeta     func(store *gorm.DB, userID, resourceID string) (ReadyResourceMeta, error)
+	LogAPICall               func(store *gorm.DB, ctx context.Context, entry LogEntry) error
+	LogUpstreamCall          func(ctx context.Context, entry LogEntry)
+	WithProviderAnalytics    func(ctx context.Context, meta ProviderLogMeta) context.Context
 }
 
 // WorkflowAgentSettings 是 Agent 草稿生成需要的默认模型与系统提示词。
@@ -198,10 +212,18 @@ func (svc Service) currentUser(ctx context.Context) (Actor, bool) {
 	return user, true
 }
 
+func (svc Service) lockTaskSettlementAccountTx(tx *gorm.DB, billingOrderID string) error {
+	billingOrderID = strings.TrimSpace(billingOrderID)
+	if tx == nil || billingOrderID == "" || svc.deps.LockTaskSettlementAccountInTx == nil {
+		return nil
+	}
+	return svc.deps.LockTaskSettlementAccountInTx(tx, billingOrderID)
+}
+
 func settingsBadRequest(message string) error {
-	return settingssvc.BadRequest(message)
+	return kernel.BadRequest(message)
 }
 
 func settingsSafeMessage(message string) error {
-	return settingssvc.SafeMessageError{Message: message}
+	return kernel.BadRequest(message)
 }

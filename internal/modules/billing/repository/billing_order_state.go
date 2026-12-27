@@ -6,6 +6,7 @@ import (
 	"time"
 
 	billingdto "mfncanvas/internal/modules/billing/dto"
+	billingmodel "mfncanvas/internal/modules/billing/model"
 
 	"gorm.io/gorm"
 )
@@ -69,22 +70,7 @@ func (store *Store) MarkBillingUncertainAtomic(orderID, errorText string) error 
 
 // UpdateBillingOrderResolutionInTx 在调用方事务内记录人工核对人/依据（不改账单状态）。
 func UpdateBillingOrderResolutionInTx(tx *gorm.DB, orderID, actorUserID, note string) error {
-	return tx.Model(&billingdto.BillingOrder{}).Where("id = ?", strings.TrimSpace(orderID)).Updates(map[string]any{
+	return tx.Model(&billingmodel.BillingOrder{}).Where("id = ?", strings.TrimSpace(orderID)).Updates(map[string]any{
 		"resolved_by": actorUserID, "resolution_note": note, "updated_at": time.Now().UTC().Format(time.RFC3339),
 	}).Error
-}
-
-func (store *Store) RecordBillingResolution(orderID, actorUserID, note string) error {
-	db := store.DB()
-	return db.Transaction(func(tx *gorm.DB) error {
-		order, err := LockBillingOrder(tx, orderID)
-		if err != nil {
-			return err
-		}
-		return updateBillingOrderState(tx, order, map[string]any{
-			"resolved_by":     actorUserID,
-			"resolution_note": note,
-			"updated_at":      time.Now().UTC().Format(time.RFC3339),
-		})
-	})
 }

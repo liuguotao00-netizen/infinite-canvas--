@@ -1,7 +1,6 @@
 package repository
 
 import (
-	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -10,6 +9,7 @@ import (
 	"gorm.io/gorm/clause"
 
 	generationdto "mfncanvas/internal/modules/generation/dto"
+	generationmodel "mfncanvas/internal/modules/generation/model"
 	taskstate "mfncanvas/internal/shared/taskstate"
 )
 
@@ -42,7 +42,7 @@ func (store *Store) UpdateWorkflowTaskFields(tx *gorm.DB, taskID, userID, expect
 	if _, ok := updates["updated_at"]; !ok {
 		updates["updated_at"] = time.Now()
 	}
-	query := tx.Model(&generationdto.Task{}).Where("id = ?", strings.TrimSpace(taskID))
+	query := tx.Model(&generationmodel.Task{}).Where("id = ?", strings.TrimSpace(taskID))
 	if userID = strings.TrimSpace(userID); userID != "" {
 		query = query.Where("user_id = ?", userID)
 	}
@@ -50,6 +50,37 @@ func (store *Store) UpdateWorkflowTaskFields(tx *gorm.DB, taskID, userID, expect
 		query = query.Where("status = ?", expectedStatus)
 	}
 	result := query.Updates(updates)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != 1 {
+		return ErrTaskStateConflict
+	}
+	if taskFieldsTouchResourceRefs(updates) {
+		if err := syncTaskResourceReferencesByIDTx(tx, taskID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// BeginWorkflowProviderDispatch 在工作流发起上游请求前以严格一次性 CAS 持久化 submitKey 与 sending：
+// 仅允许 status=queued、provider_request_id=” 且 provider_dispatch_state IN (”, 'pending') 的任务成功抢占；
+// 任务已处于 sending/accepted/unknown 或已取消/终态时返回 ErrTaskStateConflict，调用方必须中止，绝不发起上游请求或并发双发。
+func (store *Store) BeginWorkflowProviderDispatch(taskID, submitKey string) error {
+	taskID = strings.TrimSpace(taskID)
+	submitKey = strings.TrimSpace(submitKey)
+	if taskID == "" || submitKey == "" {
+		return errors.New("缺少提交键")
+	}
+	result := store.DB().Model(&generationmodel.Task{}).
+		Where("id = ? AND status = ? AND provider_request_id = '' AND COALESCE(provider_dispatch_state, '') IN ?",
+			taskID, taskstate.TaskStatusQueued, []string{"", generationdto.ProviderDispatchPending}).
+		Updates(map[string]any{
+			"provider_submit_key":     submitKey,
+			"provider_dispatch_state": generationdto.ProviderDispatchSending,
+			"updated_at":              time.Now(),
+		})
 	if result.Error != nil {
 		return result.Error
 	}
@@ -70,7 +101,7 @@ func (store *Store) MarkWorkflowTaskRunning(taskID, userID, upstreamID string) e
 		return ErrTaskStateConflict
 	}
 	now := time.Now()
-	result := db.Model(&generationdto.Task{}).
+	result := db.Model(&generationmodel.Task{}).
 		Where("id = ? AND user_id = ? AND status = ? AND provider_request_id = ''", taskID, userID, taskstate.TaskStatusQueued).
 		Updates(map[string]any{
 			"status":              taskstate.TaskStatusRunning,
@@ -87,7 +118,7 @@ func (store *Store) MarkWorkflowTaskRunning(taskID, userID, upstreamID string) e
 	if result.RowsAffected == 1 {
 		return nil
 	}
-	var latest generationdto.Task
+	var latest generationmodel.Task
 	if err := db.First(&latest, "id = ?", taskID).Error; err != nil {
 		return err
 	}
@@ -99,7 +130,8 @@ func (store *Store) MarkWorkflowTaskRunning(taskID, userID, upstreamID string) e
 
 // CompleteWorkflowTaskInTx 在调用方事务内把工作流任务写入统一 tasks 终态并持久化计费证据；
 // 仅允许从 queued/running CAS 迁移，重复终态幂等返回 changed=false。
-func (store *Store) CompleteWorkflowTaskInTx(tx *gorm.DB, taskID, status, resultJSON, failure, settlementEvidenceJSON string) (*generationdto.Task, bool, error) {
+// dispatchState 非空时与终态同事务写入 provider_dispatch_state（unknown=提交结果未知，pending=确认未受理）。
+func (store *Store) CompleteWorkflowTaskInTx(tx *gorm.DB, taskID, status, resultJSON, failure, settlementEvidenceJSON, dispatchState string) (*generationdto.Task, bool, error) {
 	if tx == nil {
 		return nil, false, errors.New("缺少事务")
 	}
@@ -107,7 +139,7 @@ func (store *Store) CompleteWorkflowTaskInTx(tx *gorm.DB, taskID, status, result
 	if taskID == "" {
 		return nil, false, errors.New("工作流任务 ID 无效")
 	}
-	var task generationdto.Task
+	var task generationmodel.Task
 	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&task, "id = ?", taskID).Error; err != nil {
 		return nil, false, err
 	}
@@ -127,6 +159,9 @@ func (store *Store) CompleteWorkflowTaskInTx(tx *gorm.DB, taskID, status, result
 	if strings.TrimSpace(settlementEvidenceJSON) != "" {
 		updates["settlement_evidence_json"] = settlementEvidenceJSON
 	}
+	if strings.TrimSpace(dispatchState) != "" {
+		updates["provider_dispatch_state"] = strings.TrimSpace(dispatchState)
+	}
 	normalized := strings.TrimSpace(status)
 	if normalized == "completed" || normalized == "succeeded" {
 		updates["status"] = taskstate.TaskStatusSucceeded
@@ -143,7 +178,7 @@ func (store *Store) CompleteWorkflowTaskInTx(tx *gorm.DB, taskID, status, result
 			updates["error"] = "工作流任务失败"
 		}
 	}
-	update := tx.Model(&generationdto.Task{}).
+	update := tx.Model(&generationmodel.Task{}).
 		Where("id = ? AND status IN ?", task.ID, []taskstate.TaskStatus{taskstate.TaskStatusQueued, taskstate.TaskStatusRunning}).
 		Updates(updates)
 	if update.Error != nil {
@@ -158,16 +193,28 @@ func (store *Store) CompleteWorkflowTaskInTx(tx *gorm.DB, taskID, status, result
 	if err := tx.First(&task, "id = ?", task.ID).Error; err != nil {
 		return nil, false, err
 	}
-	return &task, true, nil
+	out := generationdto.Task(task)
+	if err := syncTaskResourceReferencesTx(tx, &out); err != nil {
+		return nil, false, err
+	}
+	return &out, true, nil
 }
 
-// CompletePreparedWorkflowTaskFailedInTx 仅当任务仍为 queued 且上游任务 ID 为空时写入预建中断失败终态，
-// 防止覆盖已提交 running 或终态任务。
-func (store *Store) CompletePreparedWorkflowTaskFailedInTx(tx *gorm.DB, taskID, failure, settlementEvidenceJSON string) (*generationdto.Task, bool, error) {
+// CompletePreparedWorkflowTaskFailedInTx 锁行后仅当任务仍为 queued 且上游任务 ID 为空时写入预建中断失败终态，
+// 防止覆盖已提交 running 或终态任务；失败文案与证据由 build 基于锁内最新投影（含 dispatch state）决定。
+func (store *Store) CompletePreparedWorkflowTaskFailedInTx(tx *gorm.DB, taskID string, build func(task generationdto.Task) (failure, settlementEvidenceJSON string)) (*generationdto.Task, bool, error) {
 	if tx == nil {
 		return nil, false, errors.New("缺少事务")
 	}
 	taskID = strings.TrimSpace(taskID)
+	var locked generationmodel.Task
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&locked, "id = ?", taskID).Error; err != nil {
+		return nil, false, err
+	}
+	if locked.Status != taskstate.TaskStatusQueued || strings.TrimSpace(locked.ProviderRequestID) != "" {
+		return nil, false, nil
+	}
+	failure, settlementEvidenceJSON := build(generationdto.Task(locked))
 	now := time.Now()
 	message := strings.TrimSpace(failure)
 	if message == "" {
@@ -187,7 +234,7 @@ func (store *Store) CompletePreparedWorkflowTaskFailedInTx(tx *gorm.DB, taskID, 
 	if strings.TrimSpace(settlementEvidenceJSON) != "" {
 		updates["settlement_evidence_json"] = settlementEvidenceJSON
 	}
-	result := tx.Model(&generationdto.Task{}).
+	result := tx.Model(&generationmodel.Task{}).
 		Where("id = ? AND status = ? AND provider_request_id = ''", taskID, taskstate.TaskStatusQueued).
 		Updates(updates)
 	if result.Error != nil {
@@ -199,11 +246,12 @@ func (store *Store) CompletePreparedWorkflowTaskFailedInTx(tx *gorm.DB, taskID, 
 	if err := recomputeTaskStorageBytes(tx, taskID); err != nil {
 		return nil, false, err
 	}
-	var task generationdto.Task
+	var task generationmodel.Task
 	if err := tx.First(&task, "id = ?", taskID).Error; err != nil {
 		return nil, false, err
 	}
-	return &task, true, nil
+	out := generationdto.Task(task)
+	return &out, true, nil
 }
 
 // ListRecoverablePreparedWorkflowTasks 在 SQL 中以 NOT EXISTS 排除已有 Comfy Bridge 请求的任务，
@@ -217,58 +265,14 @@ func (store *Store) ListRecoverablePreparedWorkflowTasks(bridgeTaskIDs *gorm.DB,
 		limit = 100
 	}
 	db := store.DB()
-	query := db.Model(&generationdto.Task{}).
+	query := db.Model(&generationmodel.Task{}).
 		Where("provider IN ? AND status = ? AND provider_request_id = '' AND created_at < ?",
 			taskstate.WorkflowProviders(), taskstate.TaskStatusQueued, createdBefore).
 		Where("NOT EXISTS (SELECT 1 FROM (?) AS bridge_task_ids WHERE bridge_task_ids.task_id = tasks.id)", bridgeTaskIDs)
 	if !afterCreatedAt.IsZero() || strings.TrimSpace(afterID) != "" {
 		query = query.Where("(created_at > ? OR (created_at = ? AND id > ?))", afterCreatedAt, afterCreatedAt, strings.TrimSpace(afterID))
 	}
-	var rows []generationdto.Task
+	var rows []generationmodel.Task
 	err := query.Order("created_at asc, id asc").Limit(limit).Find(&rows).Error
-	return rows, err
-}
-
-// CompleteWorkflowTask 历史入口：单事务调用 CompleteWorkflowTaskInTx（保留给测试/旧调用）。
-func (store *Store) CompleteWorkflowTask(taskID, status, resultJSON, failure string) (bool, string, string, string, error) {
-	db := store.DB()
-	var changed bool
-	var billingOrderID, channelID, userID string
-	err := db.Transaction(func(tx *gorm.DB) error {
-		task, didChange, completeErr := store.CompleteWorkflowTaskInTx(tx, taskID, status, resultJSON, failure, "")
-		if completeErr != nil || !didChange {
-			return completeErr
-		}
-		changed = true
-		billingOrderID = task.BillingOrderID
-		userID = task.UserID
-		channelID = workflowChannelIDFromInput(task.InputJSON)
-		return nil
-	})
-	return changed, billingOrderID, channelID, userID, err
-}
-
-func workflowChannelIDFromInput(raw string) string {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return ""
-	}
-	var payload map[string]any
-	if json.Unmarshal([]byte(raw), &payload) != nil {
-		return ""
-	}
-	if exec, _ := payload["_exec"].(map[string]any); exec != nil {
-		if id, _ := exec["channelId"].(string); strings.TrimSpace(id) != "" {
-			return strings.TrimSpace(id)
-		}
-		if id, _ := exec["userChannelId"].(string); strings.TrimSpace(id) != "" {
-			return strings.TrimSpace(id)
-		}
-	}
-	if cfg, _ := payload["config"].(map[string]any); cfg != nil {
-		if id, _ := cfg["channelId"].(string); strings.TrimSpace(id) != "" {
-			return strings.TrimSpace(id)
-		}
-	}
-	return ""
+	return tasksToDTO(rows), err
 }

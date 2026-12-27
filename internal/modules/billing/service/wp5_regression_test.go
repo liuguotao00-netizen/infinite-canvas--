@@ -2,19 +2,20 @@ package service
 
 import (
 	"errors"
+	"mfncanvas/internal/testutil/testdb"
 	"testing"
 
 	"gorm.io/gorm"
 
 	billingdto "mfncanvas/internal/modules/billing/dto"
+	billingmodel "mfncanvas/internal/modules/billing/model"
 	billingrepository "mfncanvas/internal/modules/billing/repository"
 	usersdto "mfncanvas/internal/modules/users/dto"
-	"mfncanvas/internal/platform/database"
 	kernel "mfncanvas/internal/platform/kernel"
 )
 
 func TestReserveBillingIdempotencyConflictThroughPricing(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	svc := NewPricing(store, PricingDeps{Catalog: fakePricingCatalog{items: map[string]*billingdto.ChannelPricing{
 		"ch1\x00m1": billingPricingFixture("ch1", "m1"),
 	}}, Users: defaultPricingUsers()})
@@ -48,8 +49,8 @@ func TestReserveBillingIdempotencyConflictThroughPricing(t *testing.T) {
 }
 
 func TestInventoryProductNewAndStockEditWithoutOrderRecalculation(t *testing.T) {
-	store := database.OpenTestDB(t)
-	svc := NewTopupService(store, TopupDeps{Settings: fakeSalesSettings{}, Sales: nil})
+	store := testdb.OpenTestDB(t)
+	svc := NewTopupService(store, TopupDeps{Settings: fakeSalesSettings{}})
 	admin := usersdto.Actor{ID: "admin", Role: "admin"}
 	saved, err := svc.AdminSaveTopupProduct(admin, TopupProductRequest{
 		Name: "限量充值", Kind: billingdto.TopupProductKindCredits, AmountFen: 1000, Currency: "CNY",
@@ -92,7 +93,7 @@ func TestInventoryProductNewAndStockEditWithoutOrderRecalculation(t *testing.T) 
 		t.Fatal("stock below occupied must be rejected")
 	}
 	// 会员卡拒绝库存销售策略。
-	if err := store.Create(&billingdto.TopupProduct{ID: "membership-month", Name: "月卡", Kind: billingdto.TopupProductKindMembership, AmountFen: 100, Enabled: true, SaleStrategy: billingdto.TopupSaleStrategyInventory}).Error; err != nil {
+	if err := store.Create(&billingmodel.TopupProduct{ID: "membership-month", Name: "月卡", Kind: billingdto.TopupProductKindMembership, AmountFen: 100, Enabled: true, SaleStrategy: billingdto.TopupSaleStrategyInventory}).Error; err != nil {
 		t.Fatal(err)
 	}
 	membership := NewMembershipService(store, MembershipDeps{Users: fakeAccountDirectory{exists: true}})
@@ -104,7 +105,7 @@ func TestInventoryProductNewAndStockEditWithoutOrderRecalculation(t *testing.T) 
 }
 
 func TestCreditPolicyMultiplierFallsBackToDefault(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	got, err := CreditPolicyMultiplier(store, "m-default")
 	if err != nil || got != 10000 {
 		t.Fatalf("default multiplier=%d err=%v", got, err)
@@ -112,7 +113,7 @@ func TestCreditPolicyMultiplierFallsBackToDefault(t *testing.T) {
 }
 
 func TestRedeemCodeUsesIntegerMicrocredits(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	if err := store.Exec("INSERT INTO users (id, username, role, status) VALUES ('u1', 'u1', 'user', 'active')").Error; err != nil {
 		t.Fatal(err)
 	}

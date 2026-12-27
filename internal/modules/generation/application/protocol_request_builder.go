@@ -41,7 +41,7 @@ func protocolRequestFromInput(input channelsvc.Input) protocol.GenerationRequest
 		Capability:      protocol.Capability(input.Mode),
 		Model:           input.Config.Model,
 		Prompt:          input.Prompt,
-		Instructions:    strings.TrimSpace(input.Config.SystemPrompt),
+		Instructions:    kernel.FirstNonBlankRaw(strings.TrimSpace(input.SystemPrompt), strings.TrimSpace(input.Config.SystemPrompt)),
 		Images:          images,
 		Videos:          protocolMediaReferences(input.ReferenceVideos, "video"),
 		Audios:          protocolMediaReferences(input.ReferenceAudios, "audio"),
@@ -65,14 +65,16 @@ func protocolRequestFromInput(input channelsvc.Input) protocol.GenerationRequest
 			"count":             input.Config.Count,
 		},
 	}
-	for _, message := range input.TextHistory {
+	for _, message := range input.Messages {
 		role := strings.ToLower(strings.TrimSpace(message.Role))
 		if role != "user" && role != "assistant" && role != "system" {
 			continue
 		}
-		if content := strings.TrimSpace(message.Content); content != "" {
-			request.Messages = append(request.Messages, protocol.Message{Role: role, Content: content})
+		content, ok := protocolTextMessageContent(message.Content)
+		if !ok {
+			continue
 		}
+		request.Messages = append(request.Messages, protocol.Message{Role: role, Content: content})
 	}
 	request.Inputs = append(request.Inputs, request.Images...)
 	request.Inputs = append(request.Inputs, request.Videos...)
@@ -133,6 +135,24 @@ func protocolRequestFromInput(input channelsvc.Input) protocol.GenerationRequest
 		}
 	}
 	return request
+}
+
+func protocolTextMessageContent(content any) (any, bool) {
+	switch typed := content.(type) {
+	case string:
+		text := strings.TrimSpace(typed)
+		if text == "" {
+			return nil, false
+		}
+		return text, true
+	case []any:
+		if len(typed) == 0 {
+			return nil, false
+		}
+		return typed, true
+	default:
+		return nil, false
+	}
 }
 
 func protocolImageReferences(input channelsvc.Input) []protocol.MediaReference {

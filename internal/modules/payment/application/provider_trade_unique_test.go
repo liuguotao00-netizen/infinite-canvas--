@@ -1,52 +1,23 @@
 package application
 
 import (
-	"os"
-	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	paymentdto "mfncanvas/internal/modules/payment/dto"
+	paymentmodel "mfncanvas/internal/modules/payment/model"
 	payment "mfncanvas/internal/modules/payment/service/gateway"
 	usersdto "mfncanvas/internal/modules/users/dto"
-	usersrepository "mfncanvas/internal/modules/users/repository"
-	"mfncanvas/internal/platform/config"
-	"mfncanvas/internal/platform/database"
 	kernel "mfncanvas/internal/platform/kernel"
 
 	"gorm.io/gorm"
 )
 
-func TestProviderTradeNoPartialUniqueIndexSQLite(t *testing.T) {
+func TestProviderTradeNoPartialUniqueIndexPostgres(t *testing.T) {
 	store := openPaymentTestStore(t)
 	assertProviderTradeNoUniqueIndex(t, store)
-	assertConcurrentTradeNoOnlyOneCredits(t, store, "sqlite-trade")
-}
-
-func TestProviderTradeNoPartialUniqueIndexPostgres(t *testing.T) {
-	dsn := strings.TrimSpace(os.Getenv("TEST_DATABASE_DSN"))
-	if dsn == "" {
-		t.Skip("TEST_DATABASE_DSN 未设置，跳过 PostgreSQL 渠道流水唯一测试")
-	}
-	previousKey := config.Cfg.DataEncryptKey
-	if previousKey == "" {
-		config.Cfg.DataEncryptKey = "mfncanvas-pg-test-key"
-		t.Cleanup(func() { config.Cfg.DataEncryptKey = previousKey })
-	}
-	db, err := database.Open("postgres", dsn)
-	if err != nil {
-		t.Fatalf("open postgres: %v", err)
-	}
-	t.Cleanup(func() { _ = database.Close(db) })
-	if err := database.Up(kernel.RootContext(), db); err != nil {
-		t.Fatalf("migrate postgres: %v", err)
-	}
-	if err := usersrepository.EnsureDefaultUserGroup(db); err != nil {
-		t.Fatal(err)
-	}
-	assertProviderTradeNoUniqueIndex(t, db)
-	assertConcurrentTradeNoOnlyOneCredits(t, db, "pg-trade-"+kernel.PrefixedID("t"))
+	assertConcurrentTradeNoOnlyOneCredits(t, store, "pg-trade-"+kernel.PrefixedID("t"))
 }
 
 func assertProviderTradeNoUniqueIndex(t *testing.T, store *gorm.DB) {
@@ -58,7 +29,7 @@ func assertProviderTradeNoUniqueIndex(t *testing.T, store *gorm.DB) {
 		t.Fatal(err)
 	}
 	trade := "uniq-" + kernel.PrefixedID("tr")
-	first := paymentdto.PaymentOrder{
+	first := paymentmodel.PaymentOrder{
 		ID: kernel.PrefixedID("po"), UserID: userID, MerchantOrderNo: kernel.PrefixedID("mch"), IdempotencyKey: kernel.PrefixedID("idem"),
 		ProviderID: "alipay-page-pay", Status: paymentdto.PaymentOrderStatusPending, ProductKind: paymentdto.ProductKindCredits,
 		ProductID: "prod-1", ProductName: "包", ProductSnapshotAt: now, Currency: "CNY", AmountFen: 100, ChargeAmountFen: 100, ChargeCurrency: "CNY",
@@ -99,7 +70,7 @@ func assertConcurrentTradeNoOnlyOneCredits(t *testing.T, store *gorm.DB, tradeNo
 	if err := store.Create(&user).Error; err != nil {
 		t.Fatal(err)
 	}
-	orders := []paymentdto.PaymentOrder{
+	orders := []paymentmodel.PaymentOrder{
 		{ID: kernel.PrefixedID("po"), UserID: userID, MerchantOrderNo: kernel.PrefixedID("mch"), ProviderID: "alipay-page-pay", Status: paymentdto.PaymentOrderStatusPending, ProductKind: paymentdto.ProductKindCredits, ProductID: "prod-1", ProductName: "包", ProductSnapshotAt: now, Currency: "CNY", AmountFen: 100, ChargeAmountFen: 100, ChargeCurrency: "CNY", CreditsMicrocredits: 500_000, CreatedAt: now, UpdatedAt: now, IdempotencyKey: kernel.PrefixedID("idem")},
 		{ID: kernel.PrefixedID("po"), UserID: userID, MerchantOrderNo: kernel.PrefixedID("mch"), ProviderID: "alipay-page-pay", Status: paymentdto.PaymentOrderStatusPending, ProductKind: paymentdto.ProductKindCredits, ProductID: "prod-1", ProductName: "包", ProductSnapshotAt: now, Currency: "CNY", AmountFen: 100, ChargeAmountFen: 100, ChargeCurrency: "CNY", CreditsMicrocredits: 500_000, CreatedAt: now, UpdatedAt: now, IdempotencyKey: kernel.PrefixedID("idem")},
 	}
@@ -119,7 +90,7 @@ func assertConcurrentTradeNoOnlyOneCredits(t *testing.T, store *gorm.DB, tradeNo
 	}
 	wg.Wait()
 	var credited int64
-	if err := store.Model(&paymentdto.PaymentOrder{}).Where("provider_trade_no = ?", tradeNo).Count(&credited).Error; err != nil {
+	if err := store.Model(&paymentmodel.PaymentOrder{}).Where("provider_trade_no = ?", tradeNo).Count(&credited).Error; err != nil {
 		t.Fatal(err)
 	}
 	if credited != 1 {

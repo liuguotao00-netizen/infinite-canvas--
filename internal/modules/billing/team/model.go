@@ -29,7 +29,7 @@ func (TeamMembership) TableName() string { return "team_memberships" }
 
 type TeamMembership struct {
 	ID        string `json:"id" gorm:"primaryKey;size:64"`
-	TeamID    string `json:"teamId" gorm:"size:64;index;uniqueIndex:idx_team_member,priority:1"`
+	TeamID    string `json:"teamId" gorm:"size:64;uniqueIndex:idx_team_member,priority:1"`
 	UserID    string `json:"userId" gorm:"size:64;index;uniqueIndex:idx_team_member,priority:2"`
 	Role      string `json:"role" gorm:"size:24"`
 	Status    string `json:"status" gorm:"size:24;index"`
@@ -40,7 +40,7 @@ func (CreditTransfer) TableName() string { return "credit_transfers" }
 
 type CreditTransfer struct {
 	ID                 string `json:"id" gorm:"primaryKey;size:64"`
-	TeamID             string `json:"teamId" gorm:"size:64;index;uniqueIndex:idx_team_transfer_key,priority:1"`
+	TeamID             string `json:"teamId" gorm:"size:64;uniqueIndex:idx_team_transfer_key,priority:1"`
 	ActorUserID        string `json:"actorUserId" gorm:"size:64;uniqueIndex:idx_team_transfer_key,priority:2"`
 	Operation          string `json:"operation" gorm:"size:32"`
 	SourceAccountID    string `json:"sourceAccountId" gorm:"size:80"`

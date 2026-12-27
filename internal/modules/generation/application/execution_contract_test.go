@@ -3,6 +3,7 @@ package application
 import (
 	"context"
 	"errors"
+	"mfncanvas/internal/testutil/testdb"
 	"strings"
 	"testing"
 	"time"
@@ -14,7 +15,6 @@ import (
 	generationrepository "mfncanvas/internal/modules/generation/repository"
 	generationsvc "mfncanvas/internal/modules/generation/service"
 	"mfncanvas/internal/platform/config"
-	"mfncanvas/internal/platform/database"
 	"mfncanvas/internal/shared/protocol"
 	taskstate "mfncanvas/internal/shared/taskstate"
 )
@@ -40,7 +40,7 @@ func createRunningTaskForExecutionTest(t *testing.T, store *gorm.DB, task *gener
 // TestSucceededMediaTaskWithoutMediaSettlesOnceAndReportsNotAvailable 校验媒体任务完成但没有媒体时的契约：
 // 任务保留成功终态并完成一次计费结算，公开读模型明确给出 NOT_AVAILABLE，重复完成不会二次结算或覆盖结果。
 func TestSucceededMediaTaskWithoutMediaSettlesOnceAndReportsNotAvailable(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	order := &generationdto.BillingOrderView{
 		ID: "order-no-media", UserID: "u1", TaskID: "task-no-media", Capability: "image",
 		BillingMode: "fixed", Status: "running",
@@ -130,7 +130,7 @@ func TestSucceededMediaTaskWithoutMediaSettlesOnceAndReportsNotAvailable(t *test
 // TestSucceededTextTaskWithoutMediaSettlesAndRecordsUsageOnce 校验无媒体的文本任务定稿路径：
 // completeUnifiedTextTask 落文本结果、只结算一次并只记录一次 token 用量。
 func TestSucceededTextTaskWithoutMediaSettlesAndRecordsUsageOnce(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	order := &generationdto.BillingOrderView{
 		ID: "order-text", UserID: "u1", TaskID: "task-text", Capability: "text",
 		BillingMode: "token", Status: "running", ReservedAmountMicrocredits: 50,
@@ -197,7 +197,7 @@ func TestSucceededTextTaskWithoutMediaSettlesAndRecordsUsageOnce(t *testing.T) {
 // TestPollResultRaceWithUserCancelBecomesUncertain 校验回查与用户取消竞态：
 // 上游结果到达时任务已被用户取消，结果必须被丢弃、任务保持 cancelled、账单转待核对，不能结算或退款。
 func TestPollResultRaceWithUserCancelBecomesUncertain(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	uncertain := []string{}
 	settleCalls := 0
 	refundCalls := 0
@@ -231,7 +231,7 @@ func TestPollResultRaceWithUserCancelBecomesUncertain(t *testing.T) {
 	createRunningTaskForExecutionTest(t, store, task)
 
 	// 用户在回查期间取消任务（取消接口已清租约并落 cancelled）。
-	cancelled, changed, err := generationrepository.NewStore(store).CancelTaskForUser("u1", task.ID, "u1")
+	cancelled, _, changed, err := generationrepository.NewStore(store).CancelTaskForUser("u1", task.ID, "u1")
 	if err != nil || !changed || cancelled == nil || cancelled.Status != taskstate.TaskStatusCancelled {
 		t.Fatalf("cancel task: task=%+v changed=%v err=%v", cancelled, changed, err)
 	}
@@ -271,7 +271,7 @@ func TestPollResultRaceWithUserCancelBecomesUncertain(t *testing.T) {
 // TestLateFailureAfterSuccessKeepsTerminalStateAndBilling 校验重复终态/迟到失败的一致性：
 // 已成功任务再收到失败回调不能改写为 failed、不能覆盖结果或触发退款；已结算账单不会二次结算。
 func TestLateFailureAfterSuccessKeepsTerminalStateAndBilling(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	order := &generationdto.BillingOrderView{
 		ID: "order-late", UserID: "u1", TaskID: "task-late", Capability: "image",
 		BillingMode: "fixed", Status: "running",
@@ -355,14 +355,14 @@ func TestLateFailureAfterSuccessKeepsTerminalStateAndBilling(t *testing.T) {
 // TestMediaRecoveryFailureRequiresLiveLease 校验媒体恢复失败处理的一致性：
 // 租约已丢失（例如任务被取消或已换 worker）时不得写检查点、失败状态或账单状态。
 func TestMediaRecoveryFailureRequiresLiveLease(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	prevKey := config.Cfg.DataEncryptKey
 	config.Cfg.DataEncryptKey = "execution-contract-media-secret"
 	t.Cleanup(func() { config.Cfg.DataEncryptKey = prevKey })
 	uncertainCalls := 0
 	svc := New(store, Deps{
 		Billing: BillingDeps{
-			MarkBillingUncertain: func(_ *gorm.DB, _, _ string) error {
+			FinalizeTaskOutcomeInTx: func(_ *gorm.DB, _ string, _ billingdto.TaskSettlementOutcome) error {
 				uncertainCalls++
 				return nil
 			},
@@ -378,7 +378,7 @@ func TestMediaRecoveryFailureRequiresLiveLease(t *testing.T) {
 		t.Fatal(err)
 	}
 	// 租约失效：任务改为 cancelled，原 worker 的后续媒体恢复失败回调必须被拒绝。
-	if _, changed, err := generationrepository.NewStore(store).CancelTaskForUser("u1", task.ID, "u1"); err != nil || !changed {
+	if _, _, changed, err := generationrepository.NewStore(store).CancelTaskForUser("u1", task.ID, "u1"); err != nil || !changed {
 		t.Fatalf("cancel task changed=%v err=%v", changed, err)
 	}
 	cause := &generationsvc.MediaRecoveryError{Stage: "download", Retryable: true, Cause: errors.New("connection reset")}
@@ -397,7 +397,7 @@ func TestMediaRecoveryFailureRequiresLiveLease(t *testing.T) {
 // TestCompleteRecoveredTaskRevertsOnBillingFailureAndIsIdempotent 校验人工恢复失败的计费一致性：
 // 结算失败时任务回滚为 failed 并转待核对；失败修复后的首次恢复成功；并发/重复恢复返回既有成功且不重复结算。
 func TestCompleteRecoveredTaskRevertsOnBillingFailureAndIsIdempotent(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	order := &generationdto.BillingOrderView{
 		ID: "order-recovered", UserID: "u1", TaskID: "task-recovered", Capability: "image",
 		BillingMode: "fixed", Status: "running", ReservedAmountMicrocredits: 100,
@@ -440,7 +440,7 @@ func TestCompleteRecoveredTaskRevertsOnBillingFailureAndIsIdempotent(t *testing.
 		LeaseOwner: "worker-failed", LeaseExpiresAt: &expires, BillingOrderID: order.ID, ProviderRequestID: "up-recovered", RouteRun: 1,
 	}
 	createRunningTaskForExecutionTest(t, store, task)
-	if err := generationrepository.NewStore(store).MarkTaskFailed(task.ID, "worker-failed", "上游超时"); err != nil {
+	if err := generationrepository.NewStore(store).MarkTaskFailedWithEvidence(task.ID, "worker-failed", "上游超时", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	failedTask, _ := generationrepository.NewStore(store).GetTask(task.ID)
@@ -455,7 +455,7 @@ func TestCompleteRecoveredTaskRevertsOnBillingFailureAndIsIdempotent(t *testing.
 	}
 
 	// 第一次恢复：终态事务遇到基础设施错误 -> 整笔事务回滚，任务保持 failed 且不误写结果。
-	if _, err := svc.completeRecoveredTask(context.Background(), failedTask, result, false); !errors.Is(err, settleErr) {
+	if _, err := svc.completeRecoveredTask(context.Background(), Actor{ID: "admin-recover", Role: "admin"}, failedTask, result, false); !errors.Is(err, settleErr) {
 		t.Fatalf("recover with billing failure err=%v want %v", err, settleErr)
 	}
 	reverted, _ := generationrepository.NewStore(store).GetTask(task.ID)
@@ -472,7 +472,7 @@ func TestCompleteRecoveredTaskRevertsOnBillingFailureAndIsIdempotent(t *testing.
 	// 故障修复后恢复成功；并发重复恢复按最新成功终态幂等返回，不重复结算。
 	settleErr = nil
 	stale := *reverted
-	if settled, err := svc.completeRecoveredTask(context.Background(), reverted, result, false); err != nil || !settled {
+	if settled, err := svc.completeRecoveredTask(context.Background(), Actor{ID: "admin-recover", Role: "admin"}, reverted, result, false); err != nil || !settled {
 		t.Fatalf("recover retry settled=%v err=%v", settled, err)
 	}
 	recovered, _ := generationrepository.NewStore(store).GetTask(task.ID)
@@ -484,7 +484,7 @@ func TestCompleteRecoveredTaskRevertsOnBillingFailureAndIsIdempotent(t *testing.
 	}
 
 	// 重复/并发恢复：CAS 失败后按最新成功终态幂等返回，不重复结算、不覆盖结果。
-	settled, err := svc.completeRecoveredTask(context.Background(), &stale, map[string]any{"mode": "image", "media": []any{}}, false)
+	settled, err := svc.completeRecoveredTask(context.Background(), Actor{ID: "admin-recover", Role: "admin"}, &stale, map[string]any{"mode": "image", "media": []any{}}, false)
 	if err != nil || !settled {
 		t.Fatalf("duplicate recovery settled=%v err=%v", settled, err)
 	}

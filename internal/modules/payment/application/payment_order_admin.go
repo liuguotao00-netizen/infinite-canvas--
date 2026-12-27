@@ -3,6 +3,8 @@ package application
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -25,10 +27,18 @@ func (svc Service) AdminSyncPaymentOrderContext(ctx context.Context, orderID str
 	if !ok {
 		return paymentdto.PaymentOrder{}, paymentUserError(paymentSafe("订单不存在"))
 	}
-	if order.Status == paymentdto.PaymentOrderStatusCredited || order.Status == paymentdto.PaymentOrderStatusClosed {
+	if order.Status == paymentdto.PaymentOrderStatusCredited ||
+		order.Status == paymentdto.PaymentOrderStatusClosed ||
+		order.Status == paymentdto.PaymentOrderStatusPaidAnomaly {
 		order.NotifyRaw = ""
 		order.CheckoutValue = ""
 		return order, nil
+	}
+	// 先记录本轮查单时间，再进入运行时校验与上游查单：
+	// 插件版本不匹配、配置不可用或提前失败等不可查询订单也参与 30 秒退避与分页轮转，
+	// 避免 last_queried_at 为空长期占据队首阻塞其他订单。
+	if err := paymentrepository.NewStore(store).TouchPaymentOrderQueriedAt(order.ID, paymentNowUTC()); err != nil {
+		return paymentdto.PaymentOrder{}, err
 	}
 	provider, config, _, err := svc.paymentRuntimeForOrder(store, order)
 	if err != nil {
@@ -71,7 +81,7 @@ func (svc Service) AdminClosePaymentOrderContext(ctx context.Context, orderID st
 	if !ok {
 		return paymentdto.PaymentOrder{}, paymentUserError(paymentSafe("订单不存在"))
 	}
-	if order.Status == paymentdto.PaymentOrderStatusCredited {
+	if order.Status == paymentdto.PaymentOrderStatusCredited || order.Status == paymentdto.PaymentOrderStatusPaidAnomaly {
 		return paymentdto.PaymentOrder{}, paymentUserError(paymentSafe("已支付订单不可关闭"))
 	}
 	if order.Status == paymentdto.PaymentOrderStatusClosed {
@@ -153,17 +163,33 @@ func (svc Service) closePaymentOrder(store *gorm.DB, ctx context.Context, order 
 }
 
 func (svc Service) reconcileExpiredPaymentOrders(store *gorm.DB, ctx context.Context) {
-	orders, err := paymentrepository.NewStore(store).ClaimExpiredPaymentOrders(32)
+	if ctx.Err() != nil {
+		return
+	}
+	claims, err := paymentrepository.NewStore(store).WithContext(ctx).ClaimExpiredPaymentOrders(32)
 	if err != nil {
 		return
 	}
-	for i := range orders {
-		order := &orders[i]
+	for i := range claims {
+		if ctx.Err() != nil {
+			return
+		}
+		claim := &claims[i]
 		opCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
-		err := svc.closePaymentOrder(store, opCtx, order)
+		err := svc.closePaymentOrder(store, opCtx, &claim.Order)
 		cancel()
-		if err != nil {
-			_ = paymentrepository.NewStore(store).RestoreClosingPaymentOrder(order.ID, err.Error())
+		if err == nil {
+			continue
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		// 失败恢复携带认领代次与原状态：create_failed 不误转 pending，迟到/被接管的恢复按 fencing 忽略。
+		restored, restoreErr := paymentrepository.NewStore(store).RestoreExpiredPaymentOrder(*claim, paymentsvc.TruncatePaymentError(err))
+		if restoreErr != nil {
+			slog.Warn(fmt.Sprintf("restore expired payment order failed: order=%s err=%v", claim.Order.ID, restoreErr))
+		} else if !restored {
+			slog.Warn(fmt.Sprintf("restore expired payment order skipped: order=%s claim superseded", claim.Order.ID))
 		}
 	}
 }
@@ -207,15 +233,24 @@ func (svc Service) AdminPaymentReconciliationDetail(runID, result string, page, 
 		view := paymentsvc.PaymentReconcileItemView{
 			ID: item.ID, RunID: item.RunID, ProviderID: item.ProviderID,
 			PaymentOrderID: item.PaymentOrderID, MerchantOrderNo: item.MerchantOrderNo,
+			ProviderTradeNo: item.ProviderTradeNo, AmountFen: item.AmountFen, Currency: item.Currency,
 			Result: item.Result, Detail: item.Detail, CreatedAt: item.CreatedAt,
 		}
 		if order, ok := orders[item.PaymentOrderID]; ok {
-			view.ProviderTradeNo = order.ProviderTradeNo
-			view.AmountFen = order.ChargeAmountFen
-			view.Currency = order.ChargeCurrency
+			if view.ProviderTradeNo == "" {
+				view.ProviderTradeNo = order.ProviderTradeNo
+			}
 			if view.AmountFen == 0 {
-				view.AmountFen = order.AmountFen
-				view.Currency = order.Currency
+				view.AmountFen = order.ChargeAmountFen
+				if view.AmountFen == 0 {
+					view.AmountFen = order.AmountFen
+				}
+			}
+			if view.Currency == "" {
+				view.Currency = order.ChargeCurrency
+				if view.Currency == "" {
+					view.Currency = order.Currency
+				}
 			}
 		}
 		views = append(views, view)
@@ -224,12 +259,14 @@ func (svc Service) AdminPaymentReconciliationDetail(runID, result string, page, 
 }
 
 // AdminSyncPendingPaymentOrdersContext 批量同步待支付订单，逐单继承请求/worker ctx 与超时。
+// 按 last_queried_at 30 秒节流并覆盖 created/pending/create_failed 三种待定状态，防止订单饥饿与重复轮询风暴。
 func (svc Service) AdminSyncPendingPaymentOrdersContext(ctx context.Context, limit int) (paymentsvc.PaymentSyncPendingResult, error) {
 	store := svc.store
 	if limit <= 0 || limit > 100 {
 		limit = 50
 	}
-	orders, err := paymentrepository.NewStore(store).ListPendingPaymentOrders(limit)
+	queriedBefore := time.Now().UTC().Add(-30 * time.Second).Format(time.RFC3339)
+	orders, err := paymentrepository.NewStore(store).ListPaymentOrdersNeedingQuery(queriedBefore, limit)
 	if err != nil {
 		return paymentsvc.PaymentSyncPendingResult{}, err
 	}

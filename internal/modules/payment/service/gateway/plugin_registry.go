@@ -25,6 +25,8 @@ func BuildPluginRegistry(packageDir string, plugins []pluginruntime.PaymentPlugi
 		Digests: map[string]string{},
 	}
 	providers := make([]Provider, 0)
+	// 所有支付插件共享单一有界信号量，防止多渠道/多版本并发叠加打满进程与 FD。
+	sharedSem := make(chan struct{}, defaultRPCConcurrency)
 	seen := map[string]string{}
 	invalid := func(id, message string) {
 		result.Invalid[id] = message
@@ -106,7 +108,11 @@ func BuildPluginRegistry(packageDir string, plugins []pluginruntime.PaymentPlugi
 				continue
 			}
 			commitPlugin(item.ID, manifest, providerIDs, func(contribution protocol.ManifestPaymentProvider) (Provider, error) {
-				return NewRPCProvider(DescriptorFromManifest(manifest, contribution), runtimeDir, backendEntry)
+				p, err := NewRPCProvider(DescriptorFromManifest(manifest, contribution), runtimeDir, backendEntry)
+				if err == nil {
+					p.SetConcurrencyLimiter(sharedSem)
+				}
+				return p, err
 			})
 			continue
 		}
@@ -133,7 +139,11 @@ func BuildPluginRegistry(packageDir string, plugins []pluginruntime.PaymentPlugi
 			continue
 		}
 		commitPlugin(item.ID, manifest, providerIDs, func(contribution protocol.ManifestPaymentProvider) (Provider, error) {
-			return NewExecRPCProvider(DescriptorFromManifest(manifest, contribution), command)
+			p, err := NewExecRPCProvider(DescriptorFromManifest(manifest, contribution), command)
+			if err == nil {
+				p.SetConcurrencyLimiter(sharedSem)
+			}
+			return p, err
 		})
 	}
 	var registry *Registry

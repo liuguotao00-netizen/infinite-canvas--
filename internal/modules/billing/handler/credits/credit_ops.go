@@ -14,7 +14,7 @@ func (endpoints Endpoints) GetWallet(w http.ResponseWriter, r *http.Request) {
 		httpx.FailWithStatus(w, http.StatusUnauthorized, "请先登录")
 		return
 	}
-	summary, err := endpoints.CreditOpsUseCases.GetUserWallet(user.ID, httpx.ParseQuery(r))
+	summary, err := endpoints.CreditOpsUseCases.GetUserWallet(r.Context(), user.ID, httpx.ParseQuery(r))
 	if err != nil {
 		httpx.FailError(w, err)
 		return
@@ -29,7 +29,7 @@ func (endpoints Endpoints) WalletCheckin(w http.ResponseWriter, r *http.Request)
 		httpx.FailWithStatus(w, http.StatusUnauthorized, "请先登录")
 		return
 	}
-	result, err := endpoints.CreditOpsUseCases.CheckinCredits(user)
+	result, err := endpoints.CreditOpsUseCases.CheckinCredits(r.Context(), user.ID)
 	if err != nil {
 		httpx.FailError(w, err)
 		return
@@ -37,11 +37,21 @@ func (endpoints Endpoints) WalletCheckin(w http.ResponseWriter, r *http.Request)
 	httpx.OK(w, result)
 }
 
+// AdminCreditLogs 管理端查询全局积分流水。
+func (endpoints Endpoints) AdminCreditLogs(w http.ResponseWriter, r *http.Request) {
+	logs, err := endpoints.CreditOpsUseCases.ListAdminWalletLedger(httpx.ParseQuery(r))
+	if err != nil {
+		httpx.FailError(w, err)
+		return
+	}
+	httpx.OK(w, logs)
+}
+
 // AdminBillingOrders 管理端分页查询计费订单。
 func (endpoints Endpoints) AdminBillingOrders(w http.ResponseWriter, r *http.Request) {
 	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 	pageSize, _ := strconv.Atoi(r.URL.Query().Get("pageSize"))
-	result, err := endpoints.CreditOpsUseCases.ListAdminBillingOrders(r.URL.Query().Get("status"), r.URL.Query().Get("keyword"), page, pageSize)
+	result, err := endpoints.CreditOpsUseCases.ListAdminBillingOrders(r.Context(), r.URL.Query().Get("status"), r.URL.Query().Get("keyword"), page, pageSize)
 	if err != nil {
 		httpx.FailError(w, err)
 		return
@@ -60,7 +70,7 @@ func (endpoints Endpoints) AdminReconcileBillingOrder(w http.ResponseWriter, r *
 	if err := httpx.DecodeJSON(w, r, &body); err != nil {
 		return
 	}
-	result, err := endpoints.CreditOpsUseCases.ReconcileBillingOrder(actor, id, body)
+	result, err := endpoints.CreditOpsUseCases.ReconcileBillingOrder(r.Context(), actor.Actor(), id, body)
 	if err != nil {
 		httpx.FailError(w, err)
 		return
@@ -79,7 +89,7 @@ func (endpoints Endpoints) AdminSettleUncertainBillingOrder(w http.ResponseWrite
 	if err := httpx.DecodeJSON(w, r, &body); err != nil {
 		return
 	}
-	result, err := endpoints.CreditOpsUseCases.SettleUncertainOrder(actor, id, body)
+	result, err := endpoints.CreditOpsUseCases.SettleUncertainOrder(r.Context(), actor.Actor(), id, body)
 	if err != nil {
 		httpx.FailError(w, err)
 		return
@@ -98,7 +108,7 @@ func (endpoints Endpoints) AdminRefundUncertainBillingOrder(w http.ResponseWrite
 	if err := httpx.DecodeJSON(w, r, &body); err != nil {
 		return
 	}
-	result, err := endpoints.CreditOpsUseCases.RefundUncertainOrder(actor, id, body)
+	result, err := endpoints.CreditOpsUseCases.RefundUncertainOrder(r.Context(), actor.Actor(), id, body)
 	if err != nil {
 		httpx.FailError(w, err)
 		return
@@ -117,7 +127,7 @@ func (endpoints Endpoints) AdminRestoreRefundedBillingOrder(w http.ResponseWrite
 	if err := httpx.DecodeJSON(w, r, &body); err != nil {
 		return
 	}
-	result, err := endpoints.CreditOpsUseCases.RestoreRefundedOrder(actor, id, body)
+	result, err := endpoints.CreditOpsUseCases.RestoreRefundedOrder(r.Context(), actor.Actor(), id, body)
 	if err != nil {
 		httpx.FailError(w, err)
 		return
@@ -136,7 +146,7 @@ func (endpoints Endpoints) AdminBatchReviewBillingOrders(w http.ResponseWriter, 
 	if err := httpx.DecodeJSON(w, r, &body); err != nil {
 		return
 	}
-	result, err := endpoints.CreditOpsUseCases.BatchReviewOrders(actor, body)
+	result, err := endpoints.CreditOpsUseCases.BatchReviewOrders(r.Context(), actor.Actor(), body)
 	if err != nil {
 		httpx.FailError(w, err)
 		return

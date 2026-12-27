@@ -3,19 +3,18 @@ package application
 import (
 	"context"
 	"errors"
+	"mfncanvas/internal/testutil/testdb"
 	"testing"
 	"time"
 
 	"gorm.io/gorm"
 
-	canvasmodel "mfncanvas/internal/modules/canvas/model"
 	generationdto "mfncanvas/internal/modules/generation/dto"
+	generationmodel "mfncanvas/internal/modules/generation/model"
 	generationrepository "mfncanvas/internal/modules/generation/repository"
 	storagedto "mfncanvas/internal/modules/storage/dto"
 	storagerepository "mfncanvas/internal/modules/storage/repository"
 	storagesvc "mfncanvas/internal/modules/storage/service"
-	usersdto "mfncanvas/internal/modules/users/dto"
-	"mfncanvas/internal/platform/database"
 	taskstate "mfncanvas/internal/shared/taskstate"
 )
 
@@ -25,7 +24,7 @@ type cleanupRefLookup struct {
 	extra []storagedto.StorageObjectRef
 }
 
-func (l cleanupRefLookup) ListReferences(resourceID string) ([]storagedto.StorageObjectRef, error) {
+func (l cleanupRefLookup) ListReferences(_ *gorm.DB, resourceID string) ([]storagedto.StorageObjectRef, error) {
 	if l.fail != nil {
 		return nil, l.fail
 	}
@@ -34,25 +33,48 @@ func (l cleanupRefLookup) ListReferences(resourceID string) ([]storagedto.Storag
 	}
 	var refs []storagedto.StorageObjectRef
 	like := "%resource:" + resourceID + "%"
-	var projects []canvasmodel.CanvasProject
-	if err := l.store.Where("project_data LIKE ?", like).Find(&projects).Error; err != nil {
+	var projects []struct {
+		ID       string
+		OwnerKey string
+	}
+	if err := l.store.Table("canvas_projects").Select("id, owner_key").Where("project_data LIKE ?", like).Find(&projects).Error; err != nil {
 		return nil, err
 	}
 	for _, item := range projects {
 		refs = append(refs, storagedto.StorageObjectRef{Kind: "画布项目", ID: item.ID, Title: item.OwnerKey})
 	}
-	var assets []usersdto.Asset
-	if err := l.store.Where("payload LIKE ? OR cover_url LIKE ?", like, like).Find(&assets).Error; err != nil {
+	var assets []struct {
+		ID    string
+		Title string
+	}
+	if err := l.store.Table("assets").Select("id, title").Where("payload LIKE ? OR cover_url LIKE ?", like, like).Find(&assets).Error; err != nil {
 		return nil, err
 	}
 	for _, item := range assets {
 		refs = append(refs, storagedto.StorageObjectRef{Kind: "素材", ID: item.ID, Title: item.Title})
 	}
-	taskRefs, err := generationrepository.NewStore(l.store).ListStorageObjectReferences(resourceID)
-	if err != nil {
+	var taskRows []struct {
+		ID     string `gorm:"column:id"`
+		Type   string `gorm:"column:type"`
+		Prompt string `gorm:"column:prompt"`
+	}
+	if err := l.store.Table("resource_references AS r").
+		Select("t.id, t.type, t.prompt").
+		Joins("JOIN tasks AS t ON t.id = r.owner_id").
+		Where("r.owner_type = ? AND r.resource_id = ?", storagedto.ResourceReferenceOwnerTask, resourceID).
+		Order("t.id asc").
+		Limit(20).
+		Scan(&taskRows).Error; err != nil {
 		return nil, err
 	}
-	return append(refs, taskRefs...), nil
+	for _, item := range taskRows {
+		title := item.Type
+		if item.Prompt != "" {
+			title = item.Prompt
+		}
+		refs = append(refs, storagedto.StorageObjectRef{Kind: "生成任务", ID: item.ID, Title: title})
+	}
+	return refs, nil
 }
 
 func seedCleanupResource(t *testing.T, store *gorm.DB, id, userID string) {
@@ -103,22 +125,22 @@ func seedHiddenImageTask(t *testing.T, store *gorm.DB, id, resourceID string) ge
 }
 
 func TestHiddenTaskCleanupKeepsCanvasAssetAndHistoryReferences(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	seedCleanupResource(t, store, "res-canvas", "u1")
 	seedCleanupResource(t, store, "res-asset", "u1")
 	seedCleanupResource(t, store, "res-history", "u1")
 	seedHiddenImageTask(t, store, "task-canvas", "res-canvas")
 	seedHiddenImageTask(t, store, "task-asset", "res-asset")
 	seedHiddenImageTask(t, store, "task-history", "res-history")
-	if err := store.Create(&canvasmodel.CanvasProject{
-		OwnerKey: "u1", ID: "p-keep", ProjectData: `{"src":"resource:res-canvas"}`,
-		CreatedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z",
+	if err := store.Table("canvas_projects").Create(map[string]any{
+		"owner_key": "u1", "id": "p-keep", "project_data": `{"src":"resource:res-canvas"}`,
+		"created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z",
 	}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Create(&usersdto.Asset{
-		ID: "asset-keep", UserID: "u1", Title: "keep", Payload: `{"storageKey":"resource:res-asset"}`,
-		CreatedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z",
+	if err := store.Table("assets").Create(map[string]any{
+		"id": "asset-keep", "user_id": "u1", "title": "keep", "payload": `{"storageKey":"resource:res-asset"}`,
+		"created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z",
 	}).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +151,7 @@ func TestHiddenTaskCleanupKeepsCanvasAssetAndHistoryReferences(t *testing.T) {
 	if err := generationrepository.NewStore(store).CreateTask(&visible); err != nil {
 		t.Fatal(err)
 	}
-	if err := generationrepository.NewStore(store).UpsertImageGenerationLogs("u1", []generationdto.ImageGenerationLog{{
+	if err := generationrepository.NewStore(store).UpsertImageGenerationLogs("u1", []generationmodel.ImageGenerationLog{{
 		ID: "hist-1", TaskID: visible.ID, ImageID: "res-history", Status: "succeeded",
 		PayloadJSON: `{"storageKey":"resource:res-history"}`, CreatedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z",
 	}}); err != nil {
@@ -146,7 +168,7 @@ func TestHiddenTaskCleanupKeepsCanvasAssetAndHistoryReferences(t *testing.T) {
 }
 
 func TestHiddenTaskCleanupEnqueuesUniqueResourceAndIsIdempotent(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	seedCleanupResource(t, store, "res-unique", "u1")
 	seedHiddenImageTask(t, store, "task-unique", "res-unique")
 	svc := cleanupGenerationService(store, cleanupStorageService(store, cleanupRefLookup{store: store}))
@@ -160,25 +182,25 @@ func TestHiddenTaskCleanupEnqueuesUniqueResourceAndIsIdempotent(t *testing.T) {
 		t.Fatal("unique resource should enter deletion")
 	}
 	var jobs int64
-	if err := store.Model(&storagedto.ResourceDeletionJob{}).Where("resource_id = ?", "res-unique").Count(&jobs).Error; err != nil || jobs == 0 {
+	if err := store.Table("resource_deletion_jobs").Where("resource_id = ?", "res-unique").Count(&jobs).Error; err != nil || jobs == 0 {
 		t.Fatalf("outbox jobs=%d err=%v", jobs, err)
 	}
 	var tasks int64
-	if err := store.Model(&generationdto.Task{}).Count(&tasks).Error; err != nil {
+	if err := store.Model(&generationmodel.Task{}).Count(&tasks).Error; err != nil {
 		t.Fatal(err)
 	}
 	svc.cleanupTaskContentsOnce(context.Background(), time.Now())
 	var tasksAgain, jobsAgain int64
-	if err := store.Model(&generationdto.Task{}).Count(&tasksAgain).Error; err != nil || tasksAgain != tasks {
+	if err := store.Model(&generationmodel.Task{}).Count(&tasksAgain).Error; err != nil || tasksAgain != tasks {
 		t.Fatalf("repeat cleanup changed task count %d -> %d err=%v", tasks, tasksAgain, err)
 	}
-	if err := store.Model(&storagedto.ResourceDeletionJob{}).Where("resource_id = ?", "res-unique").Count(&jobsAgain).Error; err != nil || jobsAgain != jobs {
+	if err := store.Table("resource_deletion_jobs").Where("resource_id = ?", "res-unique").Count(&jobsAgain).Error; err != nil || jobsAgain != jobs {
 		t.Fatalf("repeat cleanup changed jobs %d -> %d err=%v", jobs, jobsAgain, err)
 	}
 }
 
 func TestHiddenTaskCleanupQueryFailureDoesNotDeleteAndRetries(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	seedCleanupResource(t, store, "res-retry", "u1")
 	seedHiddenImageTask(t, store, "task-retry", "res-retry")
 	failing := cleanupStorageService(store, cleanupRefLookup{store: store, fail: errors.New("lookup down")})
@@ -209,7 +231,7 @@ func TestHiddenTaskCleanupQueryFailureDoesNotDeleteAndRetries(t *testing.T) {
 }
 
 func TestExpiredDraftCleanupReleasesUniqueResource(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	seedCleanupResource(t, store, "res-draft", "u1")
 	expired := time.Now().Add(-time.Minute)
 	task := generationdto.Task{

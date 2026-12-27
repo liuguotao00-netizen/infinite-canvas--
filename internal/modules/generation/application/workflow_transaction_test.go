@@ -2,6 +2,7 @@ package application
 
 import (
 	"context"
+	"mfncanvas/internal/testutil/testdb"
 	"testing"
 	"time"
 
@@ -14,7 +15,6 @@ import (
 	generationdto "mfncanvas/internal/modules/generation/dto"
 	generationrepository "mfncanvas/internal/modules/generation/repository"
 	generationsvc "mfncanvas/internal/modules/generation/service"
-	"mfncanvas/internal/platform/database"
 	kernel "mfncanvas/internal/platform/kernel"
 	taskstate "mfncanvas/internal/shared/taskstate"
 )
@@ -22,7 +22,7 @@ import (
 // TestWorkflowCreatePreparesTaskInsideTxAndSubmitsAfterCommit 验证工作流创建不再在数据库事务内做上游提交：
 // PrepareWorkflow 在事务内落任务记录，SubmitWorkflow 在事务提交后执行并能看到已提交的子任务记录。
 func TestWorkflowCreatePreparesTaskInsideTxAndSubmitsAfterCommit(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	prepareInTx := false
 	submitSawCommitted := false
 	submitCalls := 0
@@ -45,7 +45,7 @@ func TestWorkflowCreatePreparesTaskInsideTxAndSubmitsAfterCommit(t *testing.T) {
 				}, true, nil
 			},
 			AttachChannelModelPriceTiers: func(*gorm.DB, *ChannelModel) error { return nil },
-			ResolveStoredChannelModelCapability: func(ChannelModel) (*channelsvc.ModelCapabilityConfig, error) {
+			ResolveStoredChannelModelCapability: func(*gorm.DB, ChannelModel) (*channelsvc.ModelCapabilityConfig, error) {
 				return &channelsvc.ModelCapabilityConfig{Workflow: &channelsvc.WorkflowCapabilityConfig{Kind: "workflow"}}, nil
 			},
 		},
@@ -87,7 +87,7 @@ func TestWorkflowCreatePreparesTaskInsideTxAndSubmitsAfterCommit(t *testing.T) {
 
 // TestWorkflowPrepareFailureRollsBackBillingAndTask 验证预建阶段失败时事务整体回滚，不留下任务记录。
 func TestWorkflowPrepareFailureRollsBackBillingAndTask(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	svc := New(store, Deps{
 		Settings: SettingsDeps{
 			FeatureEnabled: func(*gorm.DB, string) (bool, error) { return true, nil },
@@ -97,15 +97,14 @@ func TestWorkflowPrepareFailureRollsBackBillingAndTask(t *testing.T) {
 				return nil
 			},
 			ReserveBillingForModel: func(tx *gorm.DB, req billingsvc.ReserveBillingRequest) (*generationdto.BillingOrderView, error) {
-				order := billingdto.BillingOrder{
-					ID: "order-rollback", UserID: req.UserID, IdempotencyKey: "rollback-key", RequestHash: "rollback-hash",
-					ModelKey: req.ModelKey, Capability: req.Capability, Status: billingdto.BillingStatusReserved,
-					ReservedAmountMicrocredits: 100, BillingAccountID: billingdto.PersonalAccountID(req.UserID),
-				}
-				if err := tx.Create(&order).Error; err != nil {
+				if err := tx.Table("billing_orders").Create(map[string]any{
+					"id": "order-rollback", "user_id": req.UserID, "idempotency_key": "rollback-key", "request_hash": "rollback-hash",
+					"model_key": req.ModelKey, "capability": req.Capability, "status": billingdto.BillingStatusReserved,
+					"reserved_amount_microcredits": 100, "billing_account_id": billingdto.PersonalAccountID(req.UserID),
+				}).Error; err != nil {
 					return nil, err
 				}
-				return &generationdto.BillingOrderView{ID: order.ID, UserID: req.UserID, Capability: req.Capability, Status: order.Status, ReservedAmountMicrocredits: 100}, nil
+				return &generationdto.BillingOrderView{ID: "order-rollback", UserID: req.UserID, Capability: req.Capability, Status: billingdto.BillingStatusReserved, ReservedAmountMicrocredits: 100}, nil
 			},
 		},
 		Channels: ChannelDeps{
@@ -123,7 +122,7 @@ func TestWorkflowPrepareFailureRollsBackBillingAndTask(t *testing.T) {
 				}, true, nil
 			},
 			AttachChannelModelPriceTiers: func(*gorm.DB, *ChannelModel) error { return nil },
-			ResolveStoredChannelModelCapability: func(ChannelModel) (*channelsvc.ModelCapabilityConfig, error) {
+			ResolveStoredChannelModelCapability: func(*gorm.DB, ChannelModel) (*channelsvc.ModelCapabilityConfig, error) {
 				return &channelsvc.ModelCapabilityConfig{Workflow: &channelsvc.WorkflowCapabilityConfig{Kind: "workflow"}}, nil
 			},
 		},
@@ -151,8 +150,8 @@ func TestWorkflowPrepareFailureRollsBackBillingAndTask(t *testing.T) {
 		t.Fatalf("rolled back task = %+v err=%v", task, err)
 	}
 	// 开启 FeatureCredits 后预授权订单与任务必须同事务回滚，不能留下孤儿账单。
-	var order billingdto.BillingOrder
-	if err := store.First(&order, "id = ?", "order-rollback").Error; err == nil {
-		t.Fatalf("billing order not rolled back: %+v", order)
+	var orderCount int64
+	if err := store.Table("billing_orders").Where("id = ?", "order-rollback").Count(&orderCount).Error; err != nil || orderCount != 0 {
+		t.Fatalf("billing order not rolled back: count=%d err=%v", orderCount, err)
 	}
 }

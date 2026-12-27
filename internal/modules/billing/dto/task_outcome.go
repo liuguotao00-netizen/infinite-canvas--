@@ -52,6 +52,7 @@ type SettlementEvidence struct {
 	AudioEvidenceError    string                `json:"audioEvidenceError,omitempty"`
 	VideoSeconds          int64                 `json:"videoSeconds,omitempty"`
 	ReferenceVideoSeconds int64                 `json:"referenceVideoSeconds,omitempty"`
+	ImageUsage            *ImageBillingUsage    `json:"imageUsage,omitempty"`
 	// 失败/取消终态判定事实。
 	SubmissionOutcome       string `json:"submissionOutcome,omitempty"`
 	UpstreamSucceeded       bool   `json:"upstreamSucceeded,omitempty"`

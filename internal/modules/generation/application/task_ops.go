@@ -2,6 +2,7 @@ package application
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -12,7 +13,6 @@ import (
 	generationdto "mfncanvas/internal/modules/generation/dto"
 	generationrepository "mfncanvas/internal/modules/generation/repository"
 	generationsvc "mfncanvas/internal/modules/generation/service"
-	settingssvc "mfncanvas/internal/modules/settings/service"
 	storagesvc "mfncanvas/internal/modules/storage/service"
 	kernel "mfncanvas/internal/platform/kernel"
 	taskstate "mfncanvas/internal/shared/taskstate"
@@ -35,20 +35,35 @@ func (svc Service) TaskSummaryForOutput(task *generationdto.Task) generationsvc.
 
 // TaskSummariesForOutput 批量投影公开读模型。
 func (svc Service) TaskSummariesForOutput(tasks []generationdto.Task) []generationsvc.TaskSummary {
-	orders := map[string]*generationdto.BillingOrderView{}
+	orderIDs := make([]string, 0, len(tasks))
+	seen := make(map[string]struct{}, len(tasks))
 	for i := range tasks {
 		id := strings.TrimSpace(tasks[i].BillingOrderID)
-		if id == "" || svc.deps.Billing.GetBillingOrder == nil {
+		if id == "" {
 			continue
 		}
-		if _, ok := orders[id]; ok {
+		if _, dup := seen[id]; dup {
 			continue
 		}
-		order, err := svc.deps.Billing.GetBillingOrder(svc.store, id)
-		if err != nil || order == nil {
-			continue
+		seen[id] = struct{}{}
+		orderIDs = append(orderIDs, id)
+	}
+	orders := map[string]*generationdto.BillingOrderView{}
+	if len(orderIDs) > 0 {
+		// 优先单次批量拉取全部关联账单，消除任务分页列表循环 N+1 查询；未注入时回退去重逐条读取。
+		if svc.deps.Billing.BatchGetBillingOrders != nil {
+			if loaded, err := svc.deps.Billing.BatchGetBillingOrders(svc.store, orderIDs); err == nil && loaded != nil {
+				orders = loaded
+			}
+		} else if svc.deps.Billing.GetBillingOrder != nil {
+			for _, id := range orderIDs {
+				order, err := svc.deps.Billing.GetBillingOrder(svc.store, id)
+				if err != nil || order == nil {
+					continue
+				}
+				orders[id] = order
+			}
 		}
-		orders[id] = order
 	}
 	result := make([]generationsvc.TaskSummary, 0, len(tasks))
 	for i := range tasks {
@@ -97,7 +112,9 @@ func taskSummaryForOutput(task generationdto.Task, order *generationdto.BillingO
 		ClientContext:             taskClientContext(input, exec),
 	}
 	if task.Status == taskstate.TaskStatusFailed {
-		summary.Error = strings.TrimSpace(task.Error)
+		if strings.TrimSpace(task.Error) != "" {
+			summary.Error = generationsvc.SafeTaskErrorMessage(task.Error)
+		}
 	}
 	if order != nil {
 		summary.Billing = taskBillingSummary(*order)
@@ -105,7 +122,36 @@ func taskSummaryForOutput(task generationdto.Task, order *generationdto.BillingO
 			summary.ProviderRequestID = strings.TrimSpace(order.ProviderRequestID)
 		}
 	}
+	summary.TaskFacts = taskFactsForOutput(task)
 	return summary
+}
+
+func taskFactsForOutput(task generationdto.Task) *generationsvc.TaskFactsSummary {
+	var diagnostic generationdto.TaskExecutionDiagnostic
+	if strings.TrimSpace(task.ExecutionDiagnosticJSON) != "" {
+		_ = json.Unmarshal([]byte(task.ExecutionDiagnosticJSON), &diagnostic)
+	} else if task.Diagnostic != nil {
+		diagnostic = *task.Diagnostic
+	}
+	if diagnostic.Code == "" && diagnostic.SubmissionOutcome == "" && diagnostic.DiagnosticID == "" {
+		if task.Status != taskstate.TaskStatusFailed && task.Status != taskstate.TaskStatusCancelled {
+			return nil
+		}
+	}
+	canRetry := strings.TrimSpace(diagnostic.RetryClass) != "" && !strings.Contains(strings.ToLower(diagnostic.RetryClass), "reconcile") && !diagnostic.TaskSubmitted
+	safeMessage := ""
+	if raw := kernel.FirstNonBlankRaw(diagnostic.SafeMessage, task.Error); strings.TrimSpace(raw) != "" {
+		safeMessage = generationsvc.SafeTaskErrorMessage(raw)
+	}
+	return &generationsvc.TaskFactsSummary{
+		Code:              diagnostic.Code,
+		SubmissionOutcome: diagnostic.SubmissionOutcome,
+		RetryClass:        diagnostic.RetryClass,
+		DiagnosticID:      kernel.FirstNonBlankRaw(diagnostic.DiagnosticID, task.ID),
+		SafeMessage:       safeMessage,
+		TaskSubmitted:     diagnostic.TaskSubmitted,
+		CanRetry:          canRetry,
+	}
 }
 
 func taskBillingSummary(order generationdto.BillingOrderView) *generationsvc.TaskBillingSummary {
@@ -178,18 +224,18 @@ func (svc Service) GetTask(ctx context.Context, actor Actor, id string) (*genera
 	store := svc.store
 	id = strings.TrimSpace(id)
 	if id == "" {
-		return nil, settingssvc.BadRequest("缺少任务 ID")
+		return nil, kernel.BadRequest("缺少任务 ID")
 	}
 	resolved, resolveErr := svc.resolveOwnedTaskID(actor.ID, id)
 	if resolveErr != nil {
 		return nil, resolveErr
 	}
-	task, found, err := generationrepository.NewStore(store).GetVisibleTaskForUser(actor.ID, resolved)
+	task, found, err := generationrepository.NewStore(store).GetOwnedTaskForUser(actor.ID, resolved)
 	if err != nil {
 		return nil, err
 	}
 	if !found || task == nil {
-		return nil, settingssvc.BadRequest("任务不存在")
+		return nil, kernel.BadRequest("任务不存在")
 	}
 	if task.ExecutionKind == "workflow" && svc.deps.Workflows.QueryWorkflow != nil {
 		if _, err := svc.deps.Workflows.QueryWorkflow(store, ctx, actor, task.ID); err != nil {
@@ -198,12 +244,12 @@ func (svc Service) GetTask(ctx context.Context, actor Actor, id string) (*genera
 				return nil, err
 			}
 		}
-		task, found, err = generationrepository.NewStore(store).GetVisibleTaskForUser(actor.ID, task.ID)
+		task, found, err = generationrepository.NewStore(store).GetOwnedTaskForUser(actor.ID, task.ID)
 		if err != nil {
 			return nil, err
 		}
 		if !found || task == nil {
-			return nil, settingssvc.BadRequest("任务不存在")
+			return nil, kernel.BadRequest("任务不存在")
 		}
 	}
 	return &generationsvc.CreateTaskResult{Type: task.Type, Task: svc.TaskSummaryForOutput(task)}, nil
@@ -219,7 +265,7 @@ func (svc Service) ListTasksPublic(query generationdto.TaskListQuery) ([]generat
 	}
 	statuses, matchNone, err := generationsvc.ResolveTaskListStatuses(query.ActiveOnly, query.Statuses)
 	if err != nil {
-		return nil, settingssvc.BadRequest(err.Error())
+		return nil, kernel.BadRequest(err.Error())
 	}
 	if matchNone {
 		return []generationsvc.TaskSummary{}, nil
@@ -250,7 +296,7 @@ func (svc Service) GetUserTask(userID, id string) (*generationdto.Task, bool, er
 	if err != nil {
 		return nil, false, err
 	}
-	return generationrepository.NewStore(svc.store).GetVisibleTaskForUser(strings.TrimSpace(userID), resolved)
+	return generationrepository.NewStore(svc.store).GetOwnedTaskForUser(strings.TrimSpace(userID), resolved)
 }
 
 // resolveOwnedTaskID 先按服务器任务 ID 定位，找不到再按前端占位 client_task_id 映射。
@@ -292,7 +338,7 @@ func (svc Service) BatchTasksPublic(query generationdto.TaskBatchQuery) ([]gener
 func (svc Service) DeleteTaskPublic(userID, id string) error {
 	id = strings.TrimSpace(id)
 	if id == "" {
-		return settingssvc.BadRequest("缺少任务 ID")
+		return kernel.BadRequest("缺少任务 ID")
 	}
 	resolved, resolveErr := svc.resolveOwnedTaskID(userID, id)
 	if resolveErr != nil {
@@ -300,7 +346,7 @@ func (svc Service) DeleteTaskPublic(userID, id string) error {
 	}
 	if err := generationrepository.NewStore(svc.store).HideTaskForUser(strings.TrimSpace(userID), resolved); err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return settingssvc.BadRequest("任务不存在")
+			return kernel.BadRequest("任务不存在")
 		}
 		return err
 	}
@@ -316,7 +362,7 @@ func (svc Service) CancelTask(actor Actor, id string) error {
 func (svc Service) cancelTaskWithBilling(userID, id, actorID string) error {
 	id = strings.TrimSpace(id)
 	if id == "" {
-		return settingssvc.BadRequest("缺少任务 ID")
+		return kernel.BadRequest("缺少任务 ID")
 	}
 	resolved, resolveErr := svc.resolveOwnedTaskID(userID, id)
 	if resolveErr != nil {
@@ -325,42 +371,54 @@ func (svc Service) cancelTaskWithBilling(userID, id, actorID string) error {
 	id = resolved
 	store := svc.store
 	var task *generationdto.Task
+	var previousStatus taskstate.TaskStatus
+	var class taskstate.Submission
 	changed := false
+	orderID := ""
+	if existing, found, readErr := generationrepository.NewStore(store).GetTaskForUser(userID, id); readErr != nil {
+		return readErr
+	} else if found && existing != nil {
+		orderID = existing.BillingOrderID
+	}
 	txErr := store.Transaction(func(tx *gorm.DB) error {
-		cancelled, didChange, err := generationrepository.NewStore(tx).CancelTaskForUser(userID, id, actorID)
+		if lockErr := svc.lockTaskSettlementAccountTx(tx, orderID); lockErr != nil {
+			return lockErr
+		}
+		cancelled, prior, didChange, err := generationrepository.NewStore(tx).CancelTaskForUser(userID, id, actorID)
 		if err != nil {
 			return err
 		}
-		task, changed = cancelled, didChange
+		task, previousStatus, changed = cancelled, prior, didChange
 		if task == nil || !changed {
 			return nil
 		}
-		evidence := svc.baseSettlementEvidence(task)
-		evidence.ProviderSubmitted = strings.TrimSpace(task.ProviderRequestID) != ""
-		if strings.TrimSpace(task.ProviderRequestID) != "" {
-			// 已提交上游：等待 provider-cancellation worker 对账后确认退款或待核对。
-			evidence.SubmissionOutcome = billingdto.SubmissionOutcomeAccepted
-			task.SettlementEvidenceJSON = billingdto.EncodeSettlementEvidence(evidence)
-			return generationrepository.UpdateTaskSettlementEvidenceInTx(tx, task.ID, task.SettlementEvidenceJSON)
-		}
-		evidence.SubmissionOutcome = billingdto.SubmissionOutcomeNotSubmitted
+		class = taskstate.ClassifySubmission(previousStatus, task.ProviderDispatchState, task.ProviderRequestID)
+		evidence := svc.baseSettlementEvidence(tx, task)
+		evidence.SubmissionOutcome = string(class)
+		evidence.ProviderSubmitted = class == taskstate.SubmissionSubmitted
 		task.SettlementEvidenceJSON = billingdto.EncodeSettlementEvidence(evidence)
 		if err := generationrepository.UpdateTaskSettlementEvidenceInTx(tx, task.ID, task.SettlementEvidenceJSON); err != nil {
 			return err
 		}
+		if class == taskstate.SubmissionSubmitted {
+			// 已提交上游：等待 provider-cancellation worker 对账后确认退款或待核对。
+			return nil
+		}
+		// 未提交直接退款；结果未知（同步请求在途、运行中无上游 ID）一律待核对，绝不静默退款。
 		return svc.finalizeTaskOutcomeInTx(tx, task.BillingOrderID, billingdto.TaskSettlementOutcome{
 			Status: billingdto.TaskOutcomeCancelled, Reason: "任务已取消", ProviderRequestID: task.ProviderRequestID, Evidence: evidence,
+			Review: !taskstate.DirectRefundAllowed(class, false),
 		})
 	})
 	if txErr != nil {
 		return txErr
 	}
 	if task == nil {
-		return settingssvc.BadRequest("任务不存在")
+		return kernel.BadRequest("任务不存在")
 	}
 	if changed {
-		svc.recordTaskTransition(task.Type, taskstate.TaskStatusQueued, taskstate.TaskStatusCancelled)
-		if strings.TrimSpace(task.ProviderRequestID) != "" {
+		svc.recordTaskTransition(task.Type, previousStatus, taskstate.TaskStatusCancelled)
+		if class == taskstate.SubmissionSubmitted {
 			cancelCtx, cancel := kernel.BoundedContext(20 * time.Second)
 			defer cancel()
 			if err := svc.requestProviderCancellation(store, cancelCtx, task); err != nil {
@@ -412,17 +470,17 @@ func (svc Service) RecoverTaskMedia(input generationdto.MediaRecoveryInput) (*ge
 		return nil, err
 	}
 	if !found || task == nil {
-		return nil, settingssvc.BadRequest("任务不存在")
+		return nil, kernel.BadRequest("任务不存在")
 	}
 	if strings.TrimSpace(task.MediaRecoveryJSON) == "" {
-		return nil, settingssvc.BadRequest("该任务没有可恢复的作品，请先核对上游结果")
+		return nil, kernel.BadRequest("该任务没有可恢复的作品，请先核对上游结果")
 	}
 	switch task.Status {
 	case taskstate.TaskStatusRunning, taskstate.TaskStatusQueued, taskstate.TaskStatusSucceeded:
 		return task, nil
 	case taskstate.TaskStatusFailed:
 	default:
-		return nil, settingssvc.BadRequest("仅保存失败的作品可以恢复")
+		return nil, kernel.BadRequest("仅保存失败的作品可以恢复")
 	}
 	if strings.TrimSpace(task.BillingOrderID) != "" && svc.deps.Billing.GetBillingOrder != nil {
 		order, orderErr := svc.deps.Billing.GetBillingOrder(svc.store, task.BillingOrderID)
@@ -430,10 +488,10 @@ func (svc Service) RecoverTaskMedia(input generationdto.MediaRecoveryInput) (*ge
 			return nil, orderErr
 		}
 		if order == nil || order.UserID != task.UserID || (order.TaskID != "" && order.TaskID != task.ID) {
-			return nil, settingssvc.BadRequest("任务与计费订单归属不一致")
+			return nil, kernel.BadRequest("任务与计费订单归属不一致")
 		}
 		if order.Status == "refunded" {
-			return nil, settingssvc.BadRequest("原任务已退款，不会自动重新扣费")
+			return nil, kernel.BadRequest("原任务已退款，不会自动重新扣费")
 		}
 	}
 	checkpoint, err := generationsvc.DecodeMediaCheckpoint(task)
@@ -441,10 +499,10 @@ func (svc Service) RecoverTaskMedia(input generationdto.MediaRecoveryInput) (*ge
 		return nil, err
 	}
 	if checkpoint.ManualAttempts >= 3 {
-		return nil, settingssvc.BadRequest("已达到重试保存上限，请联系管理员核对渠道结果")
+		return nil, kernel.BadRequest("已达到重试保存上限，请联系管理员核对渠道结果")
 	}
 	if !checkpoint.LastManualAt.IsZero() && time.Since(checkpoint.LastManualAt) < time.Minute {
-		return nil, settingssvc.BadRequest("请稍后再试，重试保存间隔至少一分钟")
+		return nil, kernel.BadRequest("请稍后再试，重试保存间隔至少一分钟")
 	}
 	checkpoint.ManualAttempts++
 	checkpoint.LastManualAt = time.Now()
@@ -469,7 +527,7 @@ func (svc Service) RecoverTaskMedia(input generationdto.MediaRecoveryInput) (*ge
 		return nil, err
 	}
 	if !ok || next == nil {
-		return nil, settingssvc.BadRequest("任务不存在")
+		return nil, kernel.BadRequest("任务不存在")
 	}
 	return next, nil
 }
@@ -482,34 +540,34 @@ func (svc Service) AdminRecoverTaskMedia(actor Actor, logID, refundedBilling str
 		return nil, err
 	}
 	if svc.deps.Logs.LookupLogTask == nil {
-		return nil, settingssvc.BadRequest("日志查询能力未配置")
+		return nil, kernel.BadRequest("日志查询能力未配置")
 	}
 	taskID, logUserID, found, err := svc.deps.Logs.LookupLogTask(svc.store, strings.TrimSpace(logID))
 	if err != nil {
 		return nil, err
 	}
 	if !found || strings.TrimSpace(taskID) == "" {
-		return nil, settingssvc.BadRequest("该请求没有关联任务")
+		return nil, kernel.BadRequest("该请求没有关联任务")
 	}
 	task, err := generationrepository.NewStore(svc.store).GetTask(taskID)
 	if err != nil {
 		return nil, err
 	}
 	if task == nil {
-		return nil, settingssvc.BadRequest("任务不存在")
+		return nil, kernel.BadRequest("任务不存在")
 	}
 	if task.UserID != logUserID {
-		return nil, settingssvc.BadRequest("请求与任务归属不一致")
+		return nil, kernel.BadRequest("请求与任务归属不一致")
 	}
 	if strings.TrimSpace(task.MediaRecoveryJSON) == "" {
-		return nil, settingssvc.BadRequest("该任务没有作品恢复信息，请改用查询上游或 URL 转存")
+		return nil, kernel.BadRequest("该任务没有作品恢复信息，请改用查询上游或 URL 转存")
 	}
 	switch task.Status {
 	case taskstate.TaskStatusQueued, taskstate.TaskStatusRunning, taskstate.TaskStatusSucceeded:
 		return task, nil
 	case taskstate.TaskStatusFailed:
 	default:
-		return nil, settingssvc.BadRequest("仅保存失败的作品可以恢复")
+		return nil, kernel.BadRequest("仅保存失败的作品可以恢复")
 	}
 	refundedBilling = strings.TrimSpace(refundedBilling)
 	if strings.TrimSpace(task.BillingOrderID) != "" && svc.deps.Billing.GetBillingOrder != nil {
@@ -518,7 +576,7 @@ func (svc Service) AdminRecoverTaskMedia(actor Actor, logID, refundedBilling str
 			return nil, orderErr
 		}
 		if order == nil || order.UserID != task.UserID || (order.TaskID != "" && order.TaskID != task.ID) {
-			return nil, settingssvc.BadRequest("任务与计费订单归属不一致")
+			return nil, kernel.BadRequest("任务与计费订单归属不一致")
 		}
 		action, actionErr := adminRefundedBillingAction(order.Status, refundedBilling)
 		if actionErr != nil {
@@ -535,6 +593,13 @@ func (svc Service) AdminRecoverTaskMedia(actor Actor, logID, refundedBilling str
 	checkpoint.Attempts = 0
 	checkpoint.StartedAt = time.Now()
 	checkpoint.RefundedBilling = refundedBilling
+	if refundedBilling == generationsvc.RefundedBillingCharge {
+		checkpoint.ActorID = strings.TrimSpace(actor.ID)
+		checkpoint.ActorRole = strings.TrimSpace(actor.Role)
+	} else {
+		checkpoint.ActorID = ""
+		checkpoint.ActorRole = ""
+	}
 	encoded, err := generationsvc.EncodeMediaCheckpoint(checkpoint)
 	if err != nil {
 		return nil, err
@@ -544,7 +609,7 @@ func (svc Service) AdminRecoverTaskMedia(actor Actor, logID, refundedBilling str
 			if latest, readErr := generationrepository.NewStore(svc.store).GetTask(task.ID); readErr == nil && latest != nil && (latest.Status == taskstate.TaskStatusQueued || latest.Status == taskstate.TaskStatusRunning || latest.Status == taskstate.TaskStatusSucceeded) {
 				return latest, nil
 			}
-			return nil, settingssvc.BadRequest("任务状态已变化，请刷新后重试")
+			return nil, kernel.BadRequest("任务状态已变化，请刷新后重试")
 		}
 		return nil, err
 	}
@@ -553,7 +618,7 @@ func (svc Service) AdminRecoverTaskMedia(actor Actor, logID, refundedBilling str
 		return nil, err
 	}
 	if next == nil {
-		return nil, settingssvc.BadRequest("任务不存在")
+		return nil, kernel.BadRequest("任务不存在")
 	}
 	if svc.deps.Runtime.Wake != nil {
 		svc.deps.Runtime.Wake()
@@ -569,46 +634,6 @@ func adminRefundedBillingAction(orderStatus, requested string) (string, error) {
 	case generationsvc.RefundedBillingCharge, generationsvc.RefundedBillingWaive:
 		return strings.TrimSpace(requested), nil
 	default:
-		return "", settingssvc.BadRequest("原订单已退款，请选择恢复后补扣或免除扣费")
+		return "", kernel.BadRequest("原订单已退款，请选择恢复后补扣或免除扣费")
 	}
-}
-
-// rememberRecoveredMedia 把下载完成后的资源 ID/暂存信息写回恢复检查点。
-func rememberRecoveredMedia(store *gorm.DB, task *generationdto.Task, items []interface{}) {
-	if task == nil || strings.TrimSpace(task.MediaRecoveryJSON) == "" || len(items) == 0 {
-		return
-	}
-	checkpoint, err := generationsvc.DecodeMediaCheckpoint(task)
-	if err != nil {
-		return
-	}
-	changed := false
-	for index := range checkpoint.Items {
-		targetURL := strings.TrimSpace(checkpoint.Items[index].Reference.URL)
-		for _, raw := range items {
-			item, ok := raw.(map[string]interface{})
-			if !ok {
-				continue
-			}
-			if generationsvc.MapString(item, "url") != targetURL && generationsvc.MapString(item, "dataUrl") != targetURL {
-				continue
-			}
-			if id := strings.TrimSpace(generationsvc.MapString(item, "resourceId")); id != "" {
-				checkpoint.Items[index].ResourceID = id
-				if name := checkpoint.Items[index].TempName; name != "" {
-					generationsvc.RemoveStagedMedia(name)
-				}
-				checkpoint.Items[index].TempName = ""
-				changed = true
-			} else if name := strings.TrimSpace(generationsvc.MapString(item, "tempName")); name != "" && checkpoint.Items[index].TempName != name {
-				checkpoint.Items[index].TempName = name
-				changed = true
-			}
-			break
-		}
-	}
-	if !changed {
-		return
-	}
-	_ = generationsvc.SaveMediaCheckpoint(store, task, checkpoint, kernel.FirstNonBlankRaw(task.MediaStage, "download"))
 }

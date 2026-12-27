@@ -2,6 +2,7 @@ package application
 
 import (
 	"context"
+	"mfncanvas/internal/testutil/testdb"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -14,12 +15,11 @@ import (
 	generationrepository "mfncanvas/internal/modules/generation/repository"
 	generationsvc "mfncanvas/internal/modules/generation/service"
 	workflowsmodel "mfncanvas/internal/modules/workflows/model"
-	"mfncanvas/internal/platform/database"
 	taskstate "mfncanvas/internal/shared/taskstate"
 )
 
 func TestQueryBillingTaskDraftUnsupportedAndComfyReadonly(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	draft := generationdto.Task{
 		ID: "draft-query", UserID: "u1", Type: "canvas_text", Status: taskstate.TaskStatusRunning,
 		ExecutionKind: generationdto.ExecutionKindAgentDraft,
@@ -92,7 +92,7 @@ func TestQueryBillingTaskDraftUnsupportedAndComfyReadonly(t *testing.T) {
 }
 
 func TestQueryBillingTaskRunningHubPendingAndUnauthorized(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	planJSON, err := encodeWorkflowPlan(WorkflowPlan{
 		Provider: "runninghub", ModelKey: "wf", ModelName: "wf", ChannelID: "ch-rh", Kind: "workflow", Capability: "image",
 	})

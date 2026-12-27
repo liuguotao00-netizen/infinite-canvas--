@@ -3,12 +3,12 @@ package service
 import (
 	"context"
 	"errors"
+	"mfncanvas/internal/testutil/testdb"
 	"testing"
 
 	billingdto "mfncanvas/internal/modules/billing/dto"
 	billingrepository "mfncanvas/internal/modules/billing/repository"
 	usersdto "mfncanvas/internal/modules/users/dto"
-	"mfncanvas/internal/platform/database"
 )
 
 type stubTaskQuerier struct {
@@ -23,7 +23,7 @@ func (s *stubTaskQuerier) QueryTask(context.Context, TaskExecutorQueryRequest) (
 }
 
 func TestReconcileQuerierUnsupportedDoesNotRefund(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	order := seedBillingOrder(t, store, billingdto.BillingOrder{
 		UserID: "u1", IdempotencyKey: "k-unsup", ReservedAmountMicrocredits: 600, RequestHash: "h-unsup", TaskID: "task-unsup",
 	}, 600)
@@ -49,14 +49,14 @@ func TestReconcileQuerierUnsupportedDoesNotRefund(t *testing.T) {
 }
 
 func TestReconcileQuerierFailedWithoutEvidenceMarksUncertain(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	order := seedBillingOrder(t, store, billingdto.BillingOrder{
 		UserID: "u1", IdempotencyKey: "k-qfail", ReservedAmountMicrocredits: 700, RequestHash: "h-qfail", TaskID: "task-qfail",
 	}, 700)
 	if err := MarkBillingRunning(store, order.ID, "up-qfail"); err != nil {
 		t.Fatal(err)
 	}
-	seedReviewTask(t, store, "task-qfail", "u1", "running", order.ID)
+	seedReviewTask(t, store, "task-qfail", "u1", "failed", order.ID)
 	querier := &stubTaskQuerier{result: TaskExecutorQueryResult{Kind: TaskQueryTerminal, Status: billingdto.TaskOutcomeFailed}}
 	admin := usersdto.Actor{ID: "admin-1", Role: "admin"}
 	result, err := ReconcileBillingOrderWithQuerier(context.Background(), store, admin, order.ID, AdminReconcileBillingRequest{
@@ -75,14 +75,14 @@ func TestReconcileQuerierFailedWithoutEvidenceMarksUncertain(t *testing.T) {
 }
 
 func TestReconcileQuerierSucceededSettlesFromEvidence(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	order := seedBillingOrder(t, store, billingdto.BillingOrder{
 		UserID: "u1", IdempotencyKey: "k-qok", ReservedAmountMicrocredits: 1000, RequestHash: "h-qok", TaskID: "task-qok",
 	}, 1000)
 	if err := MarkBillingRunning(store, order.ID, "up-qok"); err != nil {
 		t.Fatal(err)
 	}
-	seedReviewTask(t, store, "task-qok", "u1", "running", order.ID)
+	seedReviewTask(t, store, "task-qok", "u1", "succeeded", order.ID)
 	querier := &stubTaskQuerier{result: TaskExecutorQueryResult{
 		Kind: TaskQueryTerminal, Status: billingdto.TaskOutcomeSucceeded, ProviderRequestID: "up-qok",
 		Evidence: billingdto.SettlementEvidence{Delivered: true, ProviderSubmitted: true},
@@ -104,7 +104,7 @@ func TestReconcileQuerierSucceededSettlesFromEvidence(t *testing.T) {
 }
 
 func TestReconcileQuerierErrorDoesNotRefund(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	order := seedBillingOrder(t, store, billingdto.BillingOrder{
 		UserID: "u1", IdempotencyKey: "k-qerr", ReservedAmountMicrocredits: 400, RequestHash: "h-qerr", TaskID: "task-qerr",
 	}, 400)
@@ -130,7 +130,7 @@ func TestReconcileQuerierErrorDoesNotRefund(t *testing.T) {
 }
 
 func TestReconcileStaleVersionSkipsQuerier(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	order := seedBillingOrder(t, store, billingdto.BillingOrder{
 		UserID: "u1", IdempotencyKey: "k-qstale", ReservedAmountMicrocredits: 300, RequestHash: "h-qstale", TaskID: "task-qstale",
 	}, 300)

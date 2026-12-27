@@ -1,10 +1,9 @@
 package service
 
 import (
-	settingssvc "mfncanvas/internal/modules/settings/service"
-
 	"context"
 	"errors"
+	"mfncanvas/internal/platform/kernel"
 
 	channelsservice "mfncanvas/internal/modules/channels/service"
 
@@ -22,7 +21,7 @@ func NormalizeReferenceMediaTransport(input *channelsservice.ReferenceMediaTrans
 		switch *field {
 		case "", "inherit", "protocol", "url", "base64":
 		default:
-			return nil, settingssvc.BadRequest("参考素材发送方式只能是跟随上级、协议默认、URL 或 Base64")
+			return nil, kernel.BadRequest("参考素材发送方式只能是跟随上级、协议默认、URL 或 Base64")
 		}
 	}
 	return &value, nil

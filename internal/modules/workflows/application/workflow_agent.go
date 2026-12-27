@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -16,7 +17,6 @@ import (
 	channelssvc "mfncanvas/internal/modules/channels/service"
 	generationdto "mfncanvas/internal/modules/generation/dto"
 	generationsvc "mfncanvas/internal/modules/generation/service"
-	settingssvc "mfncanvas/internal/modules/settings/service"
 	workflowsmodel "mfncanvas/internal/modules/workflows/model"
 	workflowssvc "mfncanvas/internal/modules/workflows/service"
 	kernel "mfncanvas/internal/platform/kernel"
@@ -30,17 +30,17 @@ func (svc Service) DraftCreativeWorkflow(ctx context.Context, request workflowss
 	store := svc.store
 	user, ok := svc.currentUser(ctx)
 	if !ok {
-		return workflowssvc.WorkflowAgentDraftResponse{}, settingssvc.SafeMessageError{Message: kernel.MsgLoginRequired}
+		return workflowssvc.WorkflowAgentDraftResponse{}, kernel.Unauthorized(kernel.MsgLoginRequired)
 	}
 	prompt := strings.TrimSpace(request.Prompt)
 	if prompt == "" {
-		return workflowssvc.WorkflowAgentDraftResponse{}, settingssvc.SafeMessageError{Message: "请输入工作流需求"}
+		return workflowssvc.WorkflowAgentDraftResponse{}, kernel.BadRequest("请输入工作流需求")
 	}
 	key, err := generationsvc.NormalizeIdempotencyKey(request.IdempotencyKey)
 	if err != nil {
 		return workflowssvc.WorkflowAgentDraftResponse{}, err
 	}
-	requestHash := generationsvc.DraftRequestHash(prompt, request.Model, request.ChannelID, request.Protocol, request.References)
+	requestHash := generationsvc.DraftRequestHash(prompt, request.Model, request.ChannelID, request.References)
 	if existing, found, lookupErr := generationsvc.GetTaskByIdempotency(store, user.ID, key); lookupErr != nil {
 		return workflowssvc.WorkflowAgentDraftResponse{}, lookupErr
 	} else if found && existing != nil {
@@ -51,11 +51,8 @@ func (svc Service) DraftCreativeWorkflow(ctx context.Context, request workflowss
 	if err != nil {
 		return workflowssvc.WorkflowAgentDraftResponse{}, err
 	}
-	if request.ChannelMode == "local" {
-		return workflowssvc.WorkflowAgentDraftResponse{}, settingssvc.SafeMessageError{Message: "请选择系统渠道"}
-	}
 	if svc.deps.UserCanUseRemoteChannel == nil || !svc.deps.UserCanUseRemoteChannel(user) {
-		return workflowssvc.WorkflowAgentDraftResponse{}, settingssvc.SafeMessageError{Message: kernel.MsgLoginRequired}
+		return workflowssvc.WorkflowAgentDraftResponse{}, kernel.Unauthorized(kernel.MsgLoginRequired)
 	}
 	channel, err := svc.workflowDraftChannel(store, user.ID, request, modelName)
 	if err != nil {
@@ -72,7 +69,7 @@ func (svc Service) DraftCreativeWorkflow(ctx context.Context, request workflowss
 	taskID := "draft_" + uuid.NewString()
 	traceID, requestID := generationsvc.TaskTraceIDs(ctx)
 	inputJSON, _ := json.Marshal(map[string]any{
-		"prompt": prompt, "model": modelName, "channelId": channel.ID, "protocol": request.Protocol,
+		"prompt": prompt, "model": modelName, "channelId": channel.ID,
 		"references": request.References, "creditsEnabled": creditsEnabled,
 	})
 	task := &generationdto.Task{
@@ -91,11 +88,13 @@ func (svc Service) DraftCreativeWorkflow(ctx context.Context, request workflowss
 			task = existing
 			return nil
 		}
+		var resolved map[string]any
 		if creditsEnabled {
 			if svc.deps.ResolveSystemChannelModelSelection == nil || svc.deps.ReserveBillingForModel == nil {
 				return errors.New("工作流模型选择或计费未初始化")
 			}
-			resolved, resolveErr := svc.deps.ResolveSystemChannelModelSelection(tx, svc.deps.IsDeclarativeProtocol, user, map[string]any{"config": map[string]any{"channelId": channel.ID, "model": modelName}}, "text", "")
+			var resolveErr error
+			resolved, resolveErr = svc.deps.ResolveSystemChannelModelSelection(tx, svc.deps.IsDeclarativeProtocol, user, map[string]any{"config": map[string]any{"channelId": channel.ID, "model": modelName}}, "text", "")
 			if resolveErr != nil {
 				return resolveErr
 			}
@@ -122,9 +121,14 @@ func (svc Service) DraftCreativeWorkflow(ctx context.Context, request workflowss
 			if svc.deps.ResolveSystemChannelModelSelection == nil {
 				return errors.New("工作流模型选择未初始化")
 			}
-			if _, resolveErr := svc.deps.ResolveSystemChannelModelSelection(tx, svc.deps.IsDeclarativeProtocol, user, map[string]any{"config": map[string]any{"channelId": channel.ID, "model": modelName}}, "text", ""); resolveErr != nil {
+			var resolveErr error
+			resolved, resolveErr = svc.deps.ResolveSystemChannelModelSelection(tx, svc.deps.IsDeclarativeProtocol, user, map[string]any{"config": map[string]any{"channelId": channel.ID, "model": modelName}}, "text", "")
+			if resolveErr != nil {
 				return resolveErr
 			}
+		}
+		if bindingJSON := agentDraftProtocolBindingJSON(resolved, channel.ID, modelName); bindingJSON != "" {
+			task.ProtocolBindingJSON = bindingJSON
 		}
 		return generationsvc.CreateTaskRecord(tx, task)
 	})
@@ -142,10 +146,13 @@ func (svc Service) DraftCreativeWorkflow(ctx context.Context, request workflowss
 		return svc.draftResponseFromTask(task, requestHash, false)
 	}
 	if billingOrder != nil && svc.deps.UpdateBillingOrderTaskID != nil {
-		_ = svc.deps.UpdateBillingOrderTaskID(store, billingOrder.ID, task.ID)
+		if err := svc.deps.UpdateBillingOrderTaskID(store, billingOrder.ID, task.ID); err != nil {
+			slog.Warn("update workflow agent billing order task id failed", "orderId", billingOrder.ID, "taskId", task.ID, "err", err)
+			return workflowssvc.WorkflowAgentDraftResponse{}, err
+		}
 	}
 
-	claimed, claimErr := generationsvc.ClaimAgentDraftExecution(store, task.ID, "agent-draft:"+task.ID, 2*time.Minute)
+	claimed, claimErr := generationsvc.ClaimAgentDraftExecution(store, task.ID, agentDraftLeaseOwner(task.ID), 2*time.Minute)
 	if claimErr != nil {
 		return workflowssvc.WorkflowAgentDraftResponse{}, claimErr
 	}
@@ -159,13 +166,21 @@ func (svc Service) DraftCreativeWorkflow(ctx context.Context, request workflowss
 	return svc.executeAgentDraft(ctx, user, channel, modelName, prompt, request.References, task, billingOrder, creditsEnabled)
 }
 
+// agentDraftMaxResponseBytes 是 Agent 草稿上游响应体读取上限。
+const agentDraftMaxResponseBytes = 8 << 20
+
+func agentDraftLeaseOwner(taskID string) string { return "agent-draft:" + taskID }
+
 func (svc Service) executeAgentDraft(ctx context.Context, user Actor, channel channelsdto.ChannelRuntime, modelName, prompt string, references []string, task *generationdto.Task, billingOrder *BillingOrder, creditsEnabled bool) (workflowssvc.WorkflowAgentDraftResponse, error) {
 	store := svc.store
 	startedAt := time.Now()
-	failDraft := func(cause error, review bool) (workflowssvc.WorkflowAgentDraftResponse, error) {
-		_ = svc.finishAgentDraft(store, task, billingOrder, "failed", "", cause.Error(), review, nil)
+	failDraft := func(cause error, review bool, dispatchState string) (workflowssvc.WorkflowAgentDraftResponse, error) {
+		_ = svc.finishAgentDraft(store, task, billingOrder, "failed", "", cause.Error(), review, dispatchState, nil)
 		return workflowssvc.WorkflowAgentDraftResponse{DraftID: task.ID, Status: "failed", Model: modelName, Warnings: []string{}}, cause
 	}
+	// 本地校验/发送前失败确认未受理：记录 pending；上游结果未知：记录 unknown。
+	preSendFailure := taskstate.DispatchPending
+	unknownFailure := taskstate.DispatchUnknown
 	messages := svc.workflowAgentMessages(store, prompt, references)
 	body, _ := json.Marshal(map[string]any{"model": modelName, "messages": messages, "temperature": 0.2})
 	upstreamPath := "/chat/completions"
@@ -179,42 +194,57 @@ func (svc Service) executeAgentDraft(ctx context.Context, user Actor, channel ch
 		requestLogBody = "[redacted Gemini workflow request]"
 	}
 	if err := generationsvc.PersistProviderSubmitKey(store, task.ID, task.ProviderSubmitKey); err != nil {
-		return failDraft(err, false)
+		return failDraft(err, false, preSendFailure)
 	}
-	httpRequest, err := http.NewRequest(http.MethodPost, svc.deps.BuildModelChannelURL(channel, upstreamPath), bytes.NewReader(body))
+	upstreamURL := svc.deps.BuildModelChannelURL(channel, upstreamPath)
+	protocolPluginID, protocolPluginName, protocolPluginVersion, protocolProviderID := svc.agentDraftLogProtocol(channel, task)
+	httpRequest, err := http.NewRequest(http.MethodPost, upstreamURL, bytes.NewReader(body))
 	if err != nil {
-		return failDraft(err, false)
+		return failDraft(err, false, preSendFailure)
 	}
 	if svc.deps.SetModelChannelAuthHeader != nil {
 		svc.deps.SetModelChannelAuthHeader(httpRequest, channel)
 	}
 	httpRequest.Header.Set("Content-Type", "application/json")
-	traceCtx := svc.withWorkflowAgentLogMeta(ctx, user, channel, modelName, billingOrder)
+	traceCtx := svc.withWorkflowAgentLogMeta(ctx, user, channel, modelName, billingOrder, protocolPluginID, protocolPluginName, protocolPluginVersion, protocolProviderID)
 	if svc.deps.Pool == nil {
-		return failDraft(errors.New("出站连接池未初始化"), false)
+		return failDraft(errors.New("出站连接池未初始化"), false, preSendFailure)
 	}
 	client := svc.deps.Pool.OutboundHTTPClient(time.Duration(workflowssvc.MaxInt(channel.Timeout, 600)) * time.Second)
 	response, err := client.Do(httpRequest.WithContext(traceCtx))
 	if err != nil {
 		svc.logAgentCall(traceCtx, LogEntry{
 			UserID: user.ID, UserDisplayName: user.Username, TaskID: task.ID, Source: "workflow", Path: "/workflows/agent-draft",
-			Method: http.MethodPost, Model: modelName, ChannelID: channel.ID, ChannelName: channel.Name,
+			Method: http.MethodPost, UpstreamURL: upstreamURL, Model: modelName, ChannelID: channel.ID, ChannelName: channel.Name,
 			Capability: "text", RequestKind: "create", StatusCode: 0, DurationMs: time.Since(startedAt).Milliseconds(),
 			RequestBody: requestLogBody, Error: err.Error(), Billable: false,
+			ProtocolPluginID: protocolPluginID, ProtocolPluginName: protocolPluginName,
+			ProtocolPluginVersion: protocolPluginVersion, ProtocolProviderID: protocolProviderID,
 		})
-		return failDraft(err, true)
+		return failDraft(err, true, unknownFailure)
 	}
 	defer response.Body.Close()
-	responseBody, _ := io.ReadAll(response.Body)
+	// 响应体有界读取：超限或读取失败时上游结果未知，转待核对。
+	responseBody, readErr := io.ReadAll(io.LimitReader(response.Body, agentDraftMaxResponseBytes+1))
+	if readErr != nil || len(responseBody) > agentDraftMaxResponseBytes {
+		return failDraft(errors.New("工作流 Agent 上游响应过大或读取失败"), true, unknownFailure)
+	}
 	if response.StatusCode >= http.StatusBadRequest {
 		svc.logAgentCall(traceCtx, LogEntry{
 			UserID: user.ID, UserDisplayName: user.Username, TaskID: task.ID, Source: "workflow", Path: "/workflows/agent-draft",
-			Method: http.MethodPost, Model: modelName, ChannelID: channel.ID, ChannelName: channel.Name,
+			Method: http.MethodPost, UpstreamURL: upstreamURL, Model: modelName, ChannelID: channel.ID, ChannelName: channel.Name,
 			Capability: "text", RequestKind: "create", StatusCode: response.StatusCode,
 			DurationMs: time.Since(startedAt).Milliseconds(), RequestBody: requestLogBody,
 			ResponseBody: string(responseBody), Error: string(responseBody), Billable: false,
+			ProtocolPluginID: protocolPluginID, ProtocolPluginName: protocolPluginName,
+			ProtocolPluginVersion: protocolPluginVersion, ProtocolProviderID: protocolProviderID,
 		})
-		return failDraft(readChannelError(string(responseBody), "工作流 Agent 请求失败"), false)
+		// 与 generation/provider_dispatch 共用唯一状态规则：408/409/425、5xx 与未知状态上游可能已处理，
+		// 转待核对且不自动退款/重发；只有其余 4xx 业务拒绝（含 429 限流）才确认未受理按失败退款。
+		if taskstate.IsDefinitiveRejectionStatus(response.StatusCode) {
+			return failDraft(readChannelError(string(responseBody), "工作流 Agent 请求失败"), false, preSendFailure)
+		}
+		return failDraft(readChannelError(string(responseBody), "工作流 Agent 请求失败"), true, unknownFailure)
 	}
 	content := workflowssvc.ExtractChatMessage(string(responseBody))
 	if svc.deps.IsGeminiChannel != nil && svc.deps.IsGeminiChannel(channel) {
@@ -224,12 +254,14 @@ func (svc Service) executeAgentDraft(ctx context.Context, user Actor, channel ch
 	if parseErr != nil {
 		svc.logAgentCall(traceCtx, LogEntry{
 			UserID: user.ID, UserDisplayName: user.Username, TaskID: task.ID, Source: "workflow", Path: "/workflows/agent-draft",
-			Method: http.MethodPost, Model: modelName, ChannelID: channel.ID, ChannelName: channel.Name,
+			Method: http.MethodPost, UpstreamURL: upstreamURL, Model: modelName, ChannelID: channel.ID, ChannelName: channel.Name,
 			Capability: "text", RequestKind: "create", StatusCode: response.StatusCode,
 			DurationMs: time.Since(startedAt).Milliseconds(), RequestBody: requestLogBody,
 			ResponseBody: string(responseBody), Error: parseErr.Error(), Billable: false,
+			ProtocolPluginID: protocolPluginID, ProtocolPluginName: protocolPluginName,
+			ProtocolPluginVersion: protocolPluginVersion, ProtocolProviderID: protocolProviderID,
 		})
-		return failDraft(parseErr, true)
+		return failDraft(parseErr, true, unknownFailure)
 	}
 	encoded, _ := json.Marshal(map[string]any{"draft": draft, "warnings": warnings, "model": modelName})
 	if upstreamID := upstreamRequestIDFromDraftResponse(responseBody); upstreamID != "" {
@@ -238,15 +270,17 @@ func (svc Service) executeAgentDraft(ctx context.Context, user Actor, channel ch
 		}
 		task.ProviderRequestID = upstreamID
 	}
-	if err := svc.finishAgentDraft(store, task, billingOrder, "succeeded", string(encoded), "", false, responseBody); err != nil {
+	if err := svc.finishAgentDraft(store, task, billingOrder, "succeeded", string(encoded), "", false, "", responseBody); err != nil {
 		return workflowssvc.WorkflowAgentDraftResponse{}, err
 	}
 	svc.logAgentCall(traceCtx, LogEntry{
 		UserID: user.ID, UserDisplayName: user.Username, TaskID: task.ID, Source: "workflow", Path: "/workflows/agent-draft",
-		Method: http.MethodPost, Model: modelName, ChannelID: channel.ID, ChannelName: channel.Name,
+		Method: http.MethodPost, UpstreamURL: upstreamURL, Model: modelName, ChannelID: channel.ID, ChannelName: channel.Name,
 		Capability: "text", RequestKind: "create", StatusCode: response.StatusCode,
 		DurationMs: time.Since(startedAt).Milliseconds(), RequestBody: requestLogBody,
 		ResponseBody: "[redacted draft]", Billable: creditsEnabled,
+		ProtocolPluginID: protocolPluginID, ProtocolPluginName: protocolPluginName,
+		ProtocolPluginVersion: protocolPluginVersion, ProtocolProviderID: protocolProviderID,
 	})
 	latest, _, _ := generationsvc.GetAgentDraftForUser(store, user.ID, task.ID)
 	if latest == nil {
@@ -255,12 +289,25 @@ func (svc Service) executeAgentDraft(ctx context.Context, user Actor, channel ch
 	return svc.draftResponseFromTask(latest, task.RequestHash, false)
 }
 
-func (svc Service) finishAgentDraft(store *gorm.DB, task *generationdto.Task, order *BillingOrder, status, resultJSON, failure string, review bool, responseBody []byte) error {
+func (svc Service) finishAgentDraft(store *gorm.DB, task *generationdto.Task, order *BillingOrder, status, resultJSON, failure string, review bool, dispatchState string, responseBody []byte) error {
 	now := time.Now()
+	lockOrderID := ""
+	if order != nil && strings.TrimSpace(order.ID) != "" {
+		lockOrderID = strings.TrimSpace(order.ID)
+	} else if task != nil && strings.TrimSpace(task.BillingOrderID) != "" {
+		lockOrderID = strings.TrimSpace(task.BillingOrderID)
+	}
 	return store.Transaction(func(tx *gorm.DB) error {
+		// 统一锁序：先锁账单归属的算力账户，再以 CAS 更新 tasks 终态，最后收敛账单终态。
+		if err := svc.lockTaskSettlementAccountTx(tx, lockOrderID); err != nil {
+			return err
+		}
 		fields := map[string]any{
 			"status": status, "result_json": resultJSON, "error": failure, "progress": 100,
 			"completed_at": now, "lease_owner": "", "lease_expires_at": nil,
+		}
+		if strings.TrimSpace(dispatchState) != "" {
+			fields["provider_dispatch_state"] = strings.TrimSpace(dispatchState)
 		}
 		if status == "succeeded" {
 			expires := now.Add(generationdto.AgentDraftRetention)
@@ -276,10 +323,13 @@ func (svc Service) finishAgentDraft(store *gorm.DB, task *generationdto.Task, or
 			evidence.UpstreamFailed = !review
 			if review {
 				evidence.SubmissionOutcome = "unknown"
+			} else {
+				evidence.SubmissionOutcome = "not_submitted"
 			}
 		}
 		fields["settlement_evidence_json"] = encodeWorkflowEvidence(evidence)
-		if err := generationsvc.UpdateTaskFields(tx, task.ID, fields); err != nil {
+		// CAS：仅允许仍持有执行租约的 queued/running 草稿落终态，避免覆盖清理 worker 已写入的终态。
+		if err := generationsvc.CompleteAgentDraftCAS(tx, task.ID, agentDraftLeaseOwner(task.ID), fields); err != nil {
 			return err
 		}
 		if order == nil || strings.TrimSpace(order.ID) == "" || svc.deps.FinalizeTaskOutcomeInTx == nil {
@@ -300,17 +350,17 @@ func (svc Service) finishAgentDraft(store *gorm.DB, task *generationdto.Task, or
 
 func (svc Service) draftResponseFromTask(task *generationdto.Task, requestHash string, allowProcessing bool) (workflowssvc.WorkflowAgentDraftResponse, error) {
 	if task == nil {
-		return workflowssvc.WorkflowAgentDraftResponse{}, settingssvc.BadRequest("草稿不存在")
+		return workflowssvc.WorkflowAgentDraftResponse{}, kernel.BadRequest("草稿不存在")
 	}
 	if strings.TrimSpace(requestHash) != "" && strings.TrimSpace(task.RequestHash) != strings.TrimSpace(requestHash) {
 		return workflowssvc.WorkflowAgentDraftResponse{}, generationsvc.IdempotencyKeyConflict()
 	}
 	if task.ExecutionKind != generationdto.ExecutionKindAgentDraft {
-		return workflowssvc.WorkflowAgentDraftResponse{}, settingssvc.BadRequest("该操作键已用于其他任务")
+		return workflowssvc.WorkflowAgentDraftResponse{}, kernel.BadRequest("该操作键已用于其他任务")
 	}
 	now := time.Now()
 	if task.ContentPurgedAt != nil || (task.ContentExpiresAt != nil && !now.Before(*task.ContentExpiresAt)) {
-		return workflowssvc.WorkflowAgentDraftResponse{}, settingssvc.BadRequest("草稿已过期")
+		return workflowssvc.WorkflowAgentDraftResponse{}, kernel.BadRequest("草稿已过期")
 	}
 	billingStatus := ""
 	if strings.TrimSpace(task.BillingOrderID) != "" && svc.deps.GetBillingOrder != nil {
@@ -346,7 +396,7 @@ func (svc Service) draftResponseFromTask(task *generationdto.Task, requestHash s
 			raw = strings.TrimSpace(task.TextDraft)
 		}
 		if err := json.Unmarshal([]byte(raw), &payload); err != nil || payload.Draft == nil {
-			return workflowssvc.WorkflowAgentDraftResponse{}, settingssvc.BadRequest("草稿内容不可用")
+			return workflowssvc.WorkflowAgentDraftResponse{}, kernel.BadRequest("草稿内容不可用")
 		}
 		resp.Draft = payload.Draft
 		resp.Warnings = payload.Warnings
@@ -359,7 +409,7 @@ func (svc Service) draftResponseFromTask(task *generationdto.Task, requestHash s
 		if msg == "" {
 			msg = "工作流草稿生成失败"
 		}
-		return resp, settingssvc.SafeMessageError{Message: msg}
+		return resp, kernel.BadRequest(msg)
 	}
 }
 
@@ -367,7 +417,7 @@ func (svc Service) draftResponseFromTask(task *generationdto.Task, requestHash s
 func (svc Service) ListAgentDrafts(ctx context.Context, page, pageSize int) (workflowssvc.WorkflowAgentDraftList, error) {
 	user, ok := svc.currentUser(ctx)
 	if !ok {
-		return workflowssvc.WorkflowAgentDraftList{}, settingssvc.SafeMessageError{Message: kernel.MsgLoginRequired}
+		return workflowssvc.WorkflowAgentDraftList{}, kernel.Unauthorized(kernel.MsgLoginRequired)
 	}
 	if page <= 0 {
 		page = 1
@@ -398,7 +448,7 @@ func (svc Service) ListAgentDrafts(ctx context.Context, page, pageSize int) (wor
 func (svc Service) GetAgentDraft(ctx context.Context, id string) (workflowssvc.WorkflowAgentDraftResponse, error) {
 	user, ok := svc.currentUser(ctx)
 	if !ok {
-		return workflowssvc.WorkflowAgentDraftResponse{}, settingssvc.SafeMessageError{Message: kernel.MsgLoginRequired}
+		return workflowssvc.WorkflowAgentDraftResponse{}, kernel.Unauthorized(kernel.MsgLoginRequired)
 	}
 	task, found, err := generationsvc.GetAgentDraftForUser(svc.store, user.ID, strings.TrimSpace(id))
 	if err != nil {
@@ -416,18 +466,78 @@ func (svc Service) logAgentCall(ctx context.Context, entry LogEntry) {
 	}
 }
 
-func (svc Service) withWorkflowAgentLogMeta(ctx context.Context, user Actor, channel channelsdto.ChannelRuntime, modelName string, order *BillingOrder) context.Context {
+func (svc Service) withWorkflowAgentLogMeta(ctx context.Context, user Actor, channel channelsdto.ChannelRuntime, modelName string, order *BillingOrder, protocolPluginID, protocolPluginName, protocolPluginVersion, protocolProviderID string) context.Context {
 	if svc.deps.WithProviderAnalytics == nil {
 		return ctx
 	}
 	meta := ProviderLogMeta{
 		UserID: user.ID, UserDisplayName: user.Username,
 		ChannelID: channel.ID, ChannelName: channel.Name, Model: modelName, Capability: "text",
+		ProtocolPluginID: protocolPluginID, ProtocolPluginName: protocolPluginName,
+		ProtocolPluginVersion: protocolPluginVersion, ProtocolProviderID: protocolProviderID,
 	}
 	if order != nil {
 		meta.BillingOrderID = order.ID
 	}
 	return svc.deps.WithProviderAnalytics(ctx, meta)
+}
+
+func agentDraftProtocolBindingJSON(resolved map[string]any, channelID, modelName string) string {
+	cfg, _ := resolved["config"].(map[string]any)
+	if cfg == nil {
+		return ""
+	}
+	providerID, _ := cfg["interfaceType"].(string)
+	release, _ := cfg["protocolRelease"].(string)
+	providerID = strings.TrimSpace(providerID)
+	release = strings.TrimSpace(release)
+	if providerID == "" {
+		return ""
+	}
+	raw, err := json.Marshal(generationsvc.TaskProtocolBinding{
+		ProviderID:    providerID,
+		Version:       release,
+		ChannelID:     strings.TrimSpace(channelID),
+		UpstreamModel: strings.TrimSpace(modelName),
+		Capability:    "text",
+	})
+	if err != nil {
+		return ""
+	}
+	return string(raw)
+}
+
+func (svc Service) agentDraftLogProtocol(channel channelsdto.ChannelRuntime, task *generationdto.Task) (pluginID, pluginName, pluginVersion, providerID string) {
+	if task != nil && strings.TrimSpace(task.ProtocolBindingJSON) != "" {
+		var binding struct {
+			PluginID   string `json:"pluginId"`
+			PluginName string `json:"pluginName"`
+			Version    string `json:"version"`
+			ProviderID string `json:"providerId"`
+		}
+		if err := json.Unmarshal([]byte(task.ProtocolBindingJSON), &binding); err == nil {
+			pluginID = strings.TrimSpace(binding.PluginID)
+			pluginName = strings.TrimSpace(binding.PluginName)
+			pluginVersion = strings.TrimSpace(binding.Version)
+			providerID = strings.TrimSpace(binding.ProviderID)
+		}
+	}
+	if providerID == "" {
+		if svc.deps.IsGeminiChannel != nil && svc.deps.IsGeminiChannel(channel) {
+			providerID = "google-gemini-generate-content"
+		} else {
+			apiFormat := strings.ToLower(strings.TrimSpace(channel.APIFormat))
+			switch apiFormat {
+			case "", "openai":
+				providerID = "openai-chat-completions"
+			case "gemini":
+				providerID = "google-gemini-generate-content"
+			default:
+				providerID = strings.TrimSpace(channel.APIFormat)
+			}
+		}
+	}
+	return pluginID, pluginName, pluginVersion, providerID
 }
 
 func (svc Service) workflowDraftModel(store *gorm.DB, modelName string) (string, error) {
@@ -445,10 +555,10 @@ func (svc Service) workflowDraftModel(store *gorm.DB, modelName string) (string,
 				return model, nil
 			}
 		}
-		return "", settingssvc.SafeMessageError{Message: "请先配置文本模型"}
+		return "", kernel.BadRequest("请先配置文本模型")
 	}
 	if svc.deps.LoadSystemChannels == nil {
-		return "", settingssvc.SafeMessageError{Message: "请先配置文本模型"}
+		return "", kernel.BadRequest("请先配置文本模型")
 	}
 	channels, err := svc.deps.LoadSystemChannels(store)
 	if err != nil {
@@ -467,13 +577,10 @@ func (svc Service) workflowDraftModel(store *gorm.DB, modelName string) (string,
 			}
 		}
 	}
-	return "", settingssvc.SafeMessageError{Message: "请先配置文本模型"}
+	return "", kernel.BadRequest("请先配置文本模型")
 }
 
 func (svc Service) workflowDraftChannel(store *gorm.DB, userID string, request workflowssvc.WorkflowAgentDraftRequest, modelName string) (channelsdto.ChannelRuntime, error) {
-	if request.ChannelMode == "local" {
-		return channelsdto.ChannelRuntime{}, settingssvc.BadRequest("请选择系统渠道")
-	}
 	if svc.deps.SelectModelChannel == nil {
 		return channelsdto.ChannelRuntime{}, errors.New("模型渠道选择未初始化")
 	}
@@ -528,7 +635,7 @@ func normalizeWorkflowDraft(content string) (any, []string, error) {
 	}
 	var draft map[string]any
 	if err := json.Unmarshal([]byte(content), &draft); err != nil {
-		return nil, nil, settingssvc.SafeMessageError{Message: "工作流 Agent 返回内容格式异常，请重试"}
+		return nil, nil, kernel.BadRequest("工作流 Agent 返回内容格式异常，请重试")
 	}
 	warnings := []string{}
 	draft["catalog"] = workflowsmodel.WorkflowCatalogPersonal
@@ -562,7 +669,7 @@ func upstreamRequestIDFromDraftResponse(body []byte) string {
 	return ""
 }
 
-func readChannelError(body string, fallback string) settingssvc.SafeMessageError {
+func readChannelError(body string, fallback string) error {
 	var payload struct {
 		Error struct {
 			Message string `json:"message"`
@@ -571,11 +678,11 @@ func readChannelError(body string, fallback string) settingssvc.SafeMessageError
 	}
 	if err := json.Unmarshal([]byte(body), &payload); err == nil {
 		if strings.TrimSpace(payload.Error.Message) != "" {
-			return settingssvc.SafeMessageError{Message: payload.Error.Message}
+			return kernel.BadRequest(payload.Error.Message)
 		}
 		if strings.TrimSpace(payload.Msg) != "" {
-			return settingssvc.SafeMessageError{Message: payload.Msg}
+			return kernel.BadRequest(payload.Msg)
 		}
 	}
-	return settingssvc.SafeMessageError{Message: fallback}
+	return kernel.BadRequest(fallback)
 }

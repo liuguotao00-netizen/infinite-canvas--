@@ -4,11 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"strings"
+	"time"
 
 	"gorm.io/gorm"
 
-	generationdto "mfncanvas/internal/modules/generation/dto"
+	generationmodel "mfncanvas/internal/modules/generation/model"
 	generationrepository "mfncanvas/internal/modules/generation/repository"
 	generationsvc "mfncanvas/internal/modules/generation/service"
 	kernel "mfncanvas/internal/platform/kernel"
@@ -56,7 +56,7 @@ func (svc GenerationLogs) SaveCurrentUserVideoGenerationLogs(ctx context.Context
 	}
 	store := svc.store
 	generationsvc.CleanupGenerationLogs(store)
-	logs := make([]generationdto.VideoGenerationLog, 0, len(raws))
+	logs := make([]generationmodel.VideoGenerationLog, 0, len(raws))
 	for _, raw := range raws {
 		log := videoGenerationLogFromPayload(raw)
 		if log.ID != "" {
@@ -69,16 +69,6 @@ func (svc GenerationLogs) SaveCurrentUserVideoGenerationLogs(ctx context.Context
 	return generationsvc.VideoGenerationPayloads(logs), nil
 }
 
-func (svc GenerationLogs) DeleteCurrentUserVideoGenerationLog(ctx context.Context, id string) error {
-	userID, err := svc.currentUserID(ctx)
-	if err != nil {
-		return err
-	}
-	store := svc.store
-	generationsvc.CleanupGenerationLogs(store)
-	return generationrepository.NewStore(store).SoftDeleteVideoGenerationLog(userID, strings.TrimSpace(id), kernel.Now())
-}
-
 func (svc GenerationLogs) DeleteCurrentUserVideoGenerationLogs(ctx context.Context, ids []string) error {
 	userID, err := svc.currentUserID(ctx)
 	if err != nil {
@@ -86,7 +76,7 @@ func (svc GenerationLogs) DeleteCurrentUserVideoGenerationLogs(ctx context.Conte
 	}
 	store := svc.store
 	generationsvc.CleanupGenerationLogs(store)
-	return generationrepository.NewStore(store).SoftDeleteVideoGenerationLogs(userID, ids, kernel.Now())
+	return generationrepository.NewStore(store).SoftDeleteVideoGenerationLogs(userID, ids, time.Now().UTC().Format(time.RFC3339))
 }
 
 func (svc GenerationLogs) CurrentUserImageGenerationLogs(ctx context.Context) ([]json.RawMessage, error) {
@@ -110,7 +100,7 @@ func (svc GenerationLogs) SaveCurrentUserImageGenerationLogs(ctx context.Context
 	}
 	store := svc.store
 	generationsvc.CleanupGenerationLogs(store)
-	logs := make([]generationdto.ImageGenerationLog, 0, len(raws))
+	logs := make([]generationmodel.ImageGenerationLog, 0, len(raws))
 	for _, raw := range raws {
 		log := imageGenerationLogFromPayload(raw)
 		if log.ID != "" {
@@ -123,16 +113,6 @@ func (svc GenerationLogs) SaveCurrentUserImageGenerationLogs(ctx context.Context
 	return generationsvc.ImageGenerationPayloads(logs), nil
 }
 
-func (svc GenerationLogs) DeleteCurrentUserImageGenerationLog(ctx context.Context, id string) error {
-	userID, err := svc.currentUserID(ctx)
-	if err != nil {
-		return err
-	}
-	store := svc.store
-	generationsvc.CleanupGenerationLogs(store)
-	return generationrepository.NewStore(store).SoftDeleteImageGenerationLog(userID, strings.TrimSpace(id), kernel.Now())
-}
-
 func (svc GenerationLogs) DeleteCurrentUserImageGenerationLogs(ctx context.Context, ids []string) error {
 	userID, err := svc.currentUserID(ctx)
 	if err != nil {
@@ -140,19 +120,19 @@ func (svc GenerationLogs) DeleteCurrentUserImageGenerationLogs(ctx context.Conte
 	}
 	store := svc.store
 	generationsvc.CleanupGenerationLogs(store)
-	return generationrepository.NewStore(store).SoftDeleteImageGenerationLogs(userID, ids, kernel.Now())
+	return generationrepository.NewStore(store).SoftDeleteImageGenerationLogs(userID, ids, time.Now().UTC().Format(time.RFC3339))
 }
 
-func videoGenerationLogFromPayload(raw json.RawMessage) generationdto.VideoGenerationLog {
+func videoGenerationLogFromPayload(raw json.RawMessage) generationmodel.VideoGenerationLog {
 	record := generationsvc.ParseGenerationLogRecord(raw)
 	task := generationsvc.GenerationLogRecord(record["task"])
 	video := generationsvc.GenerationLogRecord(record["video"])
-	current := kernel.Now()
+	current := time.Now().UTC().Format(time.RFC3339)
 	createdAt := generationsvc.GenerationLogCreatedAt(record)
 	if createdAt == "" {
 		createdAt = current
 	}
-	return generationdto.VideoGenerationLog{
+	return generationmodel.VideoGenerationLog{
 		ID:          generationsvc.GenerationLogString(record["id"]),
 		TaskID:      generationsvc.GenerationLogString(task["id"]),
 		VideoID:     generationsvc.FirstGenerationLogValue(generationsvc.GenerationLogString(task["video_id"]), generationsvc.GenerationLogString(video["id"])),
@@ -164,16 +144,16 @@ func videoGenerationLogFromPayload(raw json.RawMessage) generationdto.VideoGener
 	}
 }
 
-func imageGenerationLogFromPayload(raw json.RawMessage) generationdto.ImageGenerationLog {
+func imageGenerationLogFromPayload(raw json.RawMessage) generationmodel.ImageGenerationLog {
 	record := generationsvc.ParseGenerationLogRecord(raw)
 	task := generationsvc.GenerationLogRecord(record["task"])
 	image := generationsvc.FirstGenerationLogRecord(record["image"], record["result"], record["output"])
-	current := kernel.Now()
+	current := time.Now().UTC().Format(time.RFC3339)
 	createdAt := generationsvc.GenerationLogCreatedAt(record)
 	if createdAt == "" {
 		createdAt = current
 	}
-	return generationdto.ImageGenerationLog{
+	return generationmodel.ImageGenerationLog{
 		ID:          generationsvc.GenerationLogString(record["id"]),
 		TaskID:      generationsvc.GenerationLogString(task["id"]),
 		ImageID:     generationsvc.FirstGenerationLogValue(generationsvc.GenerationLogString(image["id"]), generationsvc.GenerationLogString(image["storageKey"]), generationsvc.GenerationLogString(image["url"])),

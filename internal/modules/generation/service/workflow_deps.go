@@ -38,6 +38,7 @@ type WorkflowTaskRecord struct {
 	Provider               string
 	Model                  string
 	ProviderRequestID      string
+	ProviderDispatchState  string
 	PollStage              string
 	BillingOrderID         string
 	InputJSON              string
@@ -64,7 +65,7 @@ func workflowTaskRecord(task generationdto.Task) WorkflowTaskRecord {
 		ExecutionKind: task.ExecutionKind, ProviderSubmitKey: task.ProviderSubmitKey,
 		ProjectID: task.ProjectID, Type: task.Type, Status: string(task.Status), Stage: task.Stage,
 		Prompt: task.Prompt, Operation: task.Operation, Provider: task.Provider, Model: task.Model,
-		ProviderRequestID: task.ProviderRequestID, PollStage: task.PollStage, BillingOrderID: task.BillingOrderID,
+		ProviderRequestID: task.ProviderRequestID, ProviderDispatchState: task.ProviderDispatchState, PollStage: task.PollStage, BillingOrderID: task.BillingOrderID,
 		InputJSON: task.InputJSON, WorkflowPlanJSON: task.WorkflowPlanJSON, ResultJSON: task.ResultJSON,
 		SettlementEvidenceJSON: task.SettlementEvidenceJSON, Error: task.Error,
 		Progress: task.Progress, RouteRun: task.RouteRun, StartedAt: task.StartedAt, CreatedAt: task.CreatedAt,
@@ -78,7 +79,7 @@ func workflowTaskModel(record WorkflowTaskRecord) generationdto.Task {
 		ExecutionKind: record.ExecutionKind, ProviderSubmitKey: record.ProviderSubmitKey,
 		ProjectID: record.ProjectID, Type: record.Type, Status: taskstate.TaskStatus(record.Status), Stage: record.Stage,
 		Prompt: record.Prompt, Operation: record.Operation, Provider: record.Provider, Model: record.Model,
-		ProviderRequestID: record.ProviderRequestID, PollStage: record.PollStage, BillingOrderID: record.BillingOrderID,
+		ProviderRequestID: record.ProviderRequestID, ProviderDispatchState: record.ProviderDispatchState, PollStage: record.PollStage, BillingOrderID: record.BillingOrderID,
 		InputJSON: record.InputJSON, WorkflowPlanJSON: record.WorkflowPlanJSON, ResultJSON: record.ResultJSON,
 		SettlementEvidenceJSON: record.SettlementEvidenceJSON, Error: record.Error,
 		Progress: record.Progress, RouteRun: record.RouteRun, StartedAt: record.StartedAt, CreatedAt: record.CreatedAt,
@@ -116,14 +117,21 @@ func UpdateWorkflowTaskFields(store *gorm.DB, taskID, userID, expectedStatus str
 	return generationrepository.NewStore(store).UpdateWorkflowTaskFields(store, taskID, userID, expectedStatus, fields)
 }
 
+// BeginWorkflowProviderDispatch 在工作流提交上游前以严格一次性 CAS 持久化 submitKey 与 sending。
+// 仅允许 queued + 空上游 ID + 未发送（空/pending）通过；状态冲突或写库失败必须中止提交。
+func BeginWorkflowProviderDispatch(store *gorm.DB, taskID, submitKey string) error {
+	return generationrepository.NewStore(store).BeginWorkflowProviderDispatch(taskID, submitKey)
+}
+
 // MarkWorkflowTaskRunning 以 queued + 空上游 ID 条件 CAS 写入 RunningHub 上游任务 ID。
 func MarkWorkflowTaskRunning(store *gorm.DB, taskID, userID, upstreamID string) error {
 	return generationrepository.NewStore(store).MarkWorkflowTaskRunning(taskID, userID, upstreamID)
 }
 
 // CompleteWorkflowTaskInTx 在外部事务内写工作流任务终态并返回完成后的任务投影。
-func CompleteWorkflowTaskInTx(tx *gorm.DB, taskID, status, resultJSON, failure, evidenceJSON string) (*WorkflowTaskRecord, bool, error) {
-	task, changed, err := generationrepository.NewStore(tx).CompleteWorkflowTaskInTx(tx, taskID, status, resultJSON, failure, evidenceJSON)
+// dispatchState 非空时与终态同事务写入 provider_dispatch_state。
+func CompleteWorkflowTaskInTx(tx *gorm.DB, taskID, status, resultJSON, failure, evidenceJSON, dispatchState string) (*WorkflowTaskRecord, bool, error) {
+	task, changed, err := generationrepository.NewStore(tx).CompleteWorkflowTaskInTx(tx, taskID, status, resultJSON, failure, evidenceJSON, dispatchState)
 	if err != nil || !changed || task == nil {
 		return nil, changed, err
 	}
@@ -132,8 +140,11 @@ func CompleteWorkflowTaskInTx(tx *gorm.DB, taskID, status, resultJSON, failure, 
 }
 
 // CompletePreparedWorkflowTaskFailedInTx 仅在仍为 queued 且无上游任务 ID 时写预建补偿失败终态。
-func CompletePreparedWorkflowTaskFailedInTx(tx *gorm.DB, taskID, failure, evidenceJSON string) (*WorkflowTaskRecord, bool, error) {
-	task, changed, err := generationrepository.NewStore(tx).CompletePreparedWorkflowTaskFailedInTx(tx, taskID, failure, evidenceJSON)
+// build 在行锁内基于最新任务投影（含 provider_dispatch_state）决定失败文案与证据快照。
+func CompletePreparedWorkflowTaskFailedInTx(tx *gorm.DB, taskID string, build func(WorkflowTaskRecord) (failure, evidenceJSON string)) (*WorkflowTaskRecord, bool, error) {
+	task, changed, err := generationrepository.NewStore(tx).CompletePreparedWorkflowTaskFailedInTx(tx, taskID, func(task generationdto.Task) (string, string) {
+		return build(workflowTaskRecord(task))
+	})
 	if err != nil || !changed || task == nil {
 		return nil, changed, err
 	}

@@ -3,6 +3,7 @@ package application
 import (
 	"context"
 	"fmt"
+	"mfncanvas/internal/testutil/testdb"
 	"testing"
 	"time"
 
@@ -11,12 +12,11 @@ import (
 	generationdto "mfncanvas/internal/modules/generation/dto"
 	generationrepository "mfncanvas/internal/modules/generation/repository"
 	workflowsmodel "mfncanvas/internal/modules/workflows/model"
-	"mfncanvas/internal/platform/database"
 	taskstate "mfncanvas/internal/shared/taskstate"
 )
 
 func TestRecoverStalePreparedWorkflowTasksCompensatesFailedBilling(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	type finalized struct {
 		orderID    string
 		status     string
@@ -84,7 +84,7 @@ func TestRecoverStalePreparedWorkflowTasksCompensatesFailedBilling(t *testing.T)
 }
 
 func TestRecoverStalePreparedWorkflowTasksSkipsManyBridgeRequests(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	refunded := 0
 	svc := New(store, Deps{
 		FinalizeTaskOutcomeInTx: func(_ *gorm.DB, _ string, _ WorkflowBillingOutcome) error {

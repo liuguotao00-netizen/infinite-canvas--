@@ -10,6 +10,7 @@ import (
 
 	gorm "gorm.io/gorm"
 
+	workflowsdto "mfncanvas/internal/modules/workflows/dto"
 	workflowsmodel "mfncanvas/internal/modules/workflows/model"
 	"strings"
 	"time"
@@ -50,23 +51,23 @@ func ListComfyBridges(store *gorm.DB, scope, ownerID string) ([]ComfyBridgeSumma
 // AuthenticateComfyBridge 以常量时间摘要比较校验 Bridge Token：
 // 先校验 token 形状（64 位 hex），再按 SHA-256 摘要查库并用 subtle.ConstantTimeCompare 复核，
 // 避免按原始 token 比较带来的时序泄漏。
-func AuthenticateComfyBridge(store *gorm.DB, token string) (workflowsmodel.ComfyBridge, error) {
+func AuthenticateComfyBridge(store *gorm.DB, token string) (workflowsdto.ComfyBridge, error) {
 	token = strings.TrimSpace(token)
 	if len(token) != 64 {
-		return workflowsmodel.ComfyBridge{}, errors.New("Bridge Token 无效")
+		return workflowsdto.ComfyBridge{}, errors.New("Bridge Token 无效")
 	}
 	if _, err := hex.DecodeString(token); err != nil {
-		return workflowsmodel.ComfyBridge{}, errors.New("Bridge Token 无效")
+		return workflowsdto.ComfyBridge{}, errors.New("Bridge Token 无效")
 	}
 	digest := ComfyBridgeTokenHash(token)
 	bridge, err := workflowsrepository.NewStore(store).GetComfyBridgeByTokenHash(digest)
 	if err != nil || !bridge.Enabled {
-		return workflowsmodel.ComfyBridge{}, errors.New("Bridge Token 无效")
+		return workflowsdto.ComfyBridge{}, errors.New("Bridge Token 无效")
 	}
 	if subtle.ConstantTimeCompare([]byte(bridge.TokenHash), []byte(digest)) != 1 {
-		return workflowsmodel.ComfyBridge{}, errors.New("Bridge Token 无效")
+		return workflowsdto.ComfyBridge{}, errors.New("Bridge Token 无效")
 	}
-	return bridge, nil
+	return workflowsdto.ComfyBridge(bridge), nil
 }
 
 func HeartbeatComfyBridge(store *gorm.DB, bridgeID string, capabilities map[string]any) error {

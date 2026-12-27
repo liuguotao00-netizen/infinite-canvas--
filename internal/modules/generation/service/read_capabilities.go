@@ -4,7 +4,6 @@ import (
 	generationdto "mfncanvas/internal/modules/generation/dto"
 	generationrepository "mfncanvas/internal/modules/generation/repository"
 	logsdto "mfncanvas/internal/modules/logs/dto"
-	storagedto "mfncanvas/internal/modules/storage/dto"
 	"mfncanvas/internal/shared/taskreview"
 	"time"
 
@@ -30,10 +29,6 @@ func SumUserTaskBytes(store *gorm.DB, userID string) (int64, error) {
 
 func ListUserTasksByTypes(store *gorm.DB, userID string, types []string, limit int) ([]generationdto.Task, error) {
 	return generationrepository.NewStore(store).ListUserTasksByTypes(userID, types, limit)
-}
-
-func ListStorageObjectReferences(store *gorm.DB, objectID string) ([]storagedto.StorageObjectRef, error) {
-	return generationrepository.NewStore(store).ListStorageObjectReferences(objectID)
 }
 
 // 运营分析只读分页入口：由 analytics 装配层通过公开 service 能力调用，避免 bootstrap 直接访问仓储。
@@ -72,4 +67,9 @@ func LockBillingReviewSnapshot(tx *gorm.DB, taskID string) (*taskreview.Snapshot
 // LoadBillingReviewSnapshots 按任务 ID 批量读取计费核对投影，禁止全表加载。
 func LoadBillingReviewSnapshots(tx *gorm.DB, taskIDs []string) (map[string]taskreview.Snapshot, error) {
 	return generationrepository.LoadBillingReviewSnapshots(tx, taskIDs)
+}
+
+// ActiveTaskResourceIDsTx 查询候选资源中仍被非终态生成任务引用的资源 ID 集合，用于强删素材前保护在途任务。
+func ActiveTaskResourceIDsTx(tx *gorm.DB, userID string, resourceIDs []string) ([]string, error) {
+	return generationrepository.ActiveTaskResourceIDsTx(tx, userID, resourceIDs)
 }

@@ -1,6 +1,8 @@
 package service
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -8,32 +10,45 @@ import (
 	"sort"
 	"strings"
 
+	kernel "mfncanvas/internal/platform/kernel"
 	"mfncanvas/internal/shared/eventstream"
 	"mfncanvas/internal/shared/protocol"
 )
 
 type streamingToolCall struct {
-	id        string
-	name      string
-	arguments string
+	id               string
+	name             string
+	arguments        string
+	thoughtSignature string
 }
 
-// streamingAgentParser 把 Chat Completions、Responses、Claude Messages 的 SSE 增量拼成正文和工具调用。
-// 正文增量在每个 data 事件到达时通过 emit 回调，不等待响应结束。
+// StreamingAgentParser 把 Chat Completions、Responses、Claude Messages、Gemini SSE 增量
+// 拼成正文、思考和工具调用，并通过回调实时输出 text/reasoning 增量。
 type StreamingAgentParser struct {
-	protocol  string
-	frames    eventstream.Decoder
-	text      strings.Builder
-	reasoning strings.Builder
-	usage     map[string]any
-	toolCalls map[int]*streamingToolCall
-	terminal  bool
-	err       error
-	emit      func(string)
+	protocol         string
+	frames           eventstream.Decoder
+	text             strings.Builder
+	reasoning        strings.Builder
+	usage            map[string]any
+	toolCalls        map[int]*streamingToolCall
+	responseItems    []map[string]any
+	responseOutputs  map[int]map[string]any
+	responseCallIDs  map[string]int
+	claudeBlocks     map[int]map[string]any
+	claudeToolJSON   map[int]*strings.Builder
+	terminal         bool
+	incompleteReason string
+	err              error
+	emitText         func(string)
+	emitReasoning    func(string)
 }
 
-func NewStreamingAgentParser(protocol string, emit func(string)) *StreamingAgentParser {
-	return &StreamingAgentParser{protocol: protocol, emit: emit}
+func NewStreamingAgentParser(protocol string, onText func(string), onReasoning ...func(string)) *StreamingAgentParser {
+	parser := &StreamingAgentParser{protocol: protocol, emitText: onText}
+	if len(onReasoning) > 0 {
+		parser.emitReasoning = onReasoning[0]
+	}
+	return parser
 }
 
 func (p *StreamingAgentParser) Consume(mimeType string, chunk []byte) {
@@ -74,126 +89,137 @@ func (p *StreamingAgentParser) consumeEvent(eventName, data string) {
 		p.consumeResponsesEvent(eventName, payload)
 	case protocol.TextWireClaude:
 		p.consumeClaudeEvent(payload)
+	case protocol.TextWireGemini:
+		p.consumeGeminiEvent(payload)
 	default:
 		p.consumeChatCompletionEvent(payload)
 	}
 }
 
 func (p *StreamingAgentParser) captureUsage(payload map[string]any) {
-	if usage, ok := payload["usage"].(map[string]any); ok && len(usage) > 0 {
-		p.usage = usage
+	merge := func(candidate map[string]any) {
+		sanitized := sanitizeUsageMap(candidate)
+		if len(sanitized) == 0 {
+			return
+		}
+		if p.usage == nil {
+			p.usage = map[string]any{}
+		}
+		mergeUsageMap(p.usage, sanitized)
+	}
+	if usage, ok := payload["usage"].(map[string]any); ok {
+		merge(usage)
+	}
+	if usage, ok := payload["usageMetadata"].(map[string]any); ok {
+		mapped := map[string]any{}
+		if value, ok := streamUsageInt(usage, "promptTokenCount"); ok {
+			mapped["prompt_tokens"] = value
+		}
+		// Gemini Thinking 思考 Token（thoughtsTokenCount）独立于 candidatesTokenCount，按输出计费必须累加计入 completion_tokens。
+		candidates, hasCandidates := streamUsageInt(usage, "candidatesTokenCount")
+		thoughts, hasThoughts := streamUsageInt(usage, "thoughtsTokenCount")
+		if hasCandidates || hasThoughts {
+			mapped["completion_tokens"] = candidates + thoughts
+		}
+		if hasThoughts {
+			mapped["thoughts_tokens"] = thoughts
+		}
+		if value, ok := streamUsageInt(usage, "totalTokenCount"); ok {
+			mapped["total_tokens"] = value
+		}
+		if value, ok := streamUsageInt(usage, "cachedContentTokenCount"); ok {
+			// Gemini promptTokenCount 已包含缓存内容，仅保留独立元数据，不参与输入相加。
+			mapped["cached_tokens"] = value
+		}
+		merge(mapped)
 	}
 	for _, key := range []string{"response", "message"} {
 		nested, _ := payload[key].(map[string]any)
-		if usage, ok := nested["usage"].(map[string]any); ok && len(usage) > 0 {
-			p.usage = usage
+		if usage, ok := nested["usage"].(map[string]any); ok {
+			merge(usage)
 		}
 	}
 }
 
-func (p *StreamingAgentParser) consumeResponsesEvent(eventName string, payload map[string]any) {
-	eventType := firstStreamName(eventName, streamStringField(payload, "type"))
-	switch eventType {
-	case "response.output_text.delta", "output_text.delta":
-		p.appendText(streamStringField(payload, "delta"))
-	case "response.reasoning.delta", "response.reasoning_text.delta", "response.reasoning_summary_text.delta":
-		p.appendReasoning(streamStringField(payload, "delta"))
-	case "response.completed", "response.incomplete":
-		p.terminal = true
-	case "response.output_item.added":
-		item, _ := payload["item"].(map[string]any)
-		if streamStringField(item, "type") == "function_call" {
-			index := streamIntField(payload, "output_index", len(p.toolCalls))
-			p.setToolCall(index, firstRawStreamString(streamStringField(item, "call_id"), streamStringField(item, "id")), streamStringField(item, "name"), streamStringField(item, "arguments"))
+// sanitizeUsageMap 只保留非负整数用量字段并递归合并嵌套明细，忽略小数、负数、溢出与非数字值。
+func sanitizeUsageMap(source map[string]any) map[string]any {
+	if len(source) == 0 {
+		return nil
+	}
+	out := map[string]any{}
+	for key, value := range source {
+		switch typed := value.(type) {
+		case map[string]any:
+			if nested := sanitizeUsageMap(typed); len(nested) > 0 {
+				out[key] = nested
+			}
+		case float64:
+			if math.IsNaN(typed) || math.IsInf(typed, 0) || typed < 0 || typed > float64(1<<53) || math.Trunc(typed) != typed {
+				continue
+			}
+			out[key] = typed
+		case int:
+			if typed >= 0 {
+				out[key] = typed
+			}
+		case int64:
+			if typed >= 0 {
+				out[key] = typed
+			}
+		case json.Number:
+			if parsed, err := typed.Int64(); err == nil && parsed >= 0 {
+				out[key] = float64(parsed)
+			}
 		}
-	case "response.function_call_arguments.delta":
-		p.toolCall(p.responseToolCallIndex(payload)).arguments += streamStringField(payload, "delta")
-	case "response.function_call_arguments.done":
-		if arguments := streamStringField(payload, "arguments"); arguments != "" {
-			p.toolCall(p.responseToolCallIndex(payload)).arguments = arguments
+	}
+	return out
+}
+
+// mergeUsageMap 按字段存在性合并累计值：已出现的输入/缓存字段不会被后续仅含输出的部分帧覆盖，也绝不相加。
+func mergeUsageMap(dst, src map[string]any) {
+	for key, value := range src {
+		if incoming, ok := value.(map[string]any); ok {
+			existing, _ := dst[key].(map[string]any)
+			if existing == nil {
+				existing = map[string]any{}
+			}
+			mergeUsageMap(existing, incoming)
+			dst[key] = existing
+			continue
 		}
-	case "response.failed":
-		p.terminal = true
-		response, _ := payload["response"].(map[string]any)
-		errorValue, _ := response["error"].(map[string]any)
-		message := strings.TrimSpace(streamStringField(errorValue, "message"))
-		if message == "" {
-			message = "Responses 上游返回失败"
-		}
-		p.err = errors.New(message)
+		dst[key] = value
 	}
 }
 
-func (p *StreamingAgentParser) consumeChatCompletionEvent(payload map[string]any) {
-	choices, _ := payload["choices"].([]any)
-	for _, value := range choices {
-		choice, _ := value.(map[string]any)
-		if streamStringField(choice, "finish_reason") != "" {
-			p.terminal = true
-		}
-		delta, _ := choice["delta"].(map[string]any)
-		p.appendText(streamContentText(delta["content"]))
-		p.appendReasoning(firstRawStreamString(streamStringField(delta, "reasoning_content"), streamStringField(delta, "reasoning"), streamStringField(delta, "reasoning_text")))
-		calls, _ := delta["tool_calls"].([]any)
-		for fallback, toolValue := range calls {
-			tool, _ := toolValue.(map[string]any)
-			function, _ := tool["function"].(map[string]any)
-			current := p.toolCall(streamIntField(tool, "index", fallback))
-			if id := streamStringField(tool, "id"); id != "" {
-				current.id = id
-			}
-			if name := streamStringField(function, "name"); name != "" {
-				current.name += name
-			}
-			current.arguments += streamStringField(function, "arguments")
-		}
+func streamUsageInt(payload map[string]any, key string) (float64, bool) {
+	value, exists := payload[key]
+	if !exists {
+		return 0, false
 	}
-}
-
-func (p *StreamingAgentParser) consumeClaudeEvent(payload map[string]any) {
-	switch streamStringField(payload, "type") {
-	case "content_block_start":
-		block, _ := payload["content_block"].(map[string]any)
-		index := streamIntField(payload, "index", len(p.toolCalls))
-		switch streamStringField(block, "type") {
-		case "text":
-			p.appendText(streamStringField(block, "text"))
-		case "thinking":
-			p.appendReasoning(firstRawStreamString(streamStringField(block, "thinking"), streamStringField(block, "text")))
-		case "tool_use":
-			arguments := ""
-			if input := block["input"]; input != nil {
-				if encoded, err := json.Marshal(input); err == nil && string(encoded) != "{}" && string(encoded) != "null" {
-					arguments = string(encoded)
-				}
-			}
-			p.setToolCall(index, streamStringField(block, "id"), streamStringField(block, "name"), arguments)
+	switch typed := value.(type) {
+	case float64:
+		if math.IsNaN(typed) || math.IsInf(typed, 0) || typed < 0 || typed > float64(1<<53) || math.Trunc(typed) != typed {
+			return 0, false
 		}
-	case "content_block_delta":
-		delta, _ := payload["delta"].(map[string]any)
-		index := streamIntField(payload, "index", len(p.toolCalls)-1)
-		switch streamStringField(delta, "type") {
-		case "text_delta":
-			p.appendText(streamStringField(delta, "text"))
-		case "thinking_delta":
-			p.appendReasoning(firstRawStreamString(streamStringField(delta, "thinking"), streamStringField(delta, "text")))
-		case "input_json_delta":
-			p.toolCall(index).arguments += streamStringField(delta, "partial_json")
+		return typed, true
+	case int:
+		if typed < 0 {
+			return 0, false
 		}
-	case "message_delta":
-		delta, _ := payload["delta"].(map[string]any)
-		if streamStringField(delta, "stop_reason") != "" {
-			p.terminal = true
+		return float64(typed), true
+	case int64:
+		if typed < 0 {
+			return 0, false
 		}
-	case "message_stop":
-		p.terminal = true
-	case "error":
-		errValue, _ := payload["error"].(map[string]any)
-		message := strings.TrimSpace(streamStringField(errValue, "message"))
-		if message == "" {
-			message = "Claude 上游返回失败"
+		return float64(typed), true
+	case json.Number:
+		parsed, err := typed.Int64()
+		if err != nil || parsed < 0 {
+			return 0, false
 		}
-		p.err = errors.New(message)
+		return float64(parsed), true
+	default:
+		return 0, false
 	}
 }
 
@@ -202,8 +228,8 @@ func (p *StreamingAgentParser) appendText(delta string) {
 		return
 	}
 	p.text.WriteString(delta)
-	if p.emit != nil {
-		p.emit(delta)
+	if p.emitText != nil {
+		p.emitText(delta)
 	}
 }
 
@@ -212,6 +238,21 @@ func (p *StreamingAgentParser) appendReasoning(delta string) {
 		return
 	}
 	p.reasoning.WriteString(delta)
+	if p.emitReasoning != nil {
+		p.emitReasoning(delta)
+	}
+}
+
+func (p *StreamingAgentParser) markIncomplete(reason string) {
+	if p.incompleteReason == "" {
+		p.incompleteReason = reason
+	}
+}
+
+func newOutputIncompleteError(message string) *kernel.AppError {
+	appErr := kernel.NewBusinessError(kernel.ReasonOutputIncomplete, message)
+	appErr.Retryable = true
+	return appErr
 }
 
 func (p *StreamingAgentParser) Result() (map[string]any, error) {
@@ -221,8 +262,11 @@ func (p *StreamingAgentParser) Result() (map[string]any, error) {
 	if p.err != nil {
 		return nil, p.err
 	}
+	if p.incompleteReason != "" {
+		return nil, newOutputIncompleteError("文本模型输出被截断或未完整返回")
+	}
 	if !p.terminal {
-		return nil, errors.New("上游流式响应提前中断：未收到结束标记")
+		return nil, newOutputIncompleteError("上游流式响应提前中断：未收到结束标记")
 	}
 	parsed := map[string]any{"mode": "text", "text": p.text.String()}
 	if p.reasoning.Len() > 0 {
@@ -231,51 +275,27 @@ func (p *StreamingAgentParser) Result() (map[string]any, error) {
 	if len(p.usage) > 0 {
 		parsed["usage"] = p.usage
 	}
-	if calls := p.toolCallList(); len(calls) > 0 {
+	calls, err := p.toolCallList()
+	if err != nil {
+		return nil, err
+	}
+	if len(calls) > 0 {
 		parsed["toolCalls"] = calls
+	}
+	if items := p.responseItemList(); len(items) > 0 {
+		parsed["responseItems"] = items
 	}
 	return parsed, nil
 }
 
-func (p *StreamingAgentParser) toolCall(index int) *streamingToolCall {
-	if index < 0 {
-		index = 0
-	}
-	if p.toolCalls == nil {
-		p.toolCalls = map[int]*streamingToolCall{}
-	}
-	if p.toolCalls[index] == nil {
-		p.toolCalls[index] = &streamingToolCall{}
-	}
-	return p.toolCalls[index]
-}
-
-func (p *StreamingAgentParser) setToolCall(index int, id, name, arguments string) {
-	call := p.toolCall(index)
-	call.id = id
-	call.name = name
-	call.arguments = arguments
-}
-
-func (p *StreamingAgentParser) responseToolCallIndex(payload map[string]any) int {
-	itemID := firstRawStreamString(streamStringField(payload, "item_id"), streamStringField(payload, "call_id"))
-	if itemID != "" {
-		for index, call := range p.toolCalls {
-			if call != nil && call.id == itemID {
-				return index
-			}
-		}
-	}
-	return streamIntField(payload, "output_index", len(p.toolCalls))
-}
-
-func (p *StreamingAgentParser) toolCallList() []any {
+// toolCallList 汇总并校验流式原生工具调用：空名称的非空调用必须显式报错，与非流式口径一致，绝不静默丢弃或透传。
+func (p *StreamingAgentParser) toolCallList() ([]any, error) {
 	if len(p.toolCalls) == 0 {
-		return nil
+		return nil, nil
 	}
 	indices := make([]int, 0, len(p.toolCalls))
 	for index, call := range p.toolCalls {
-		if call == nil || strings.TrimSpace(call.name) == "" {
+		if call == nil || (strings.TrimSpace(call.name) == "" && strings.TrimSpace(call.id) == "" && call.arguments == "" && call.thoughtSignature == "") {
 			continue
 		}
 		indices = append(indices, index)
@@ -284,15 +304,30 @@ func (p *StreamingAgentParser) toolCallList() []any {
 	calls := make([]any, 0, len(indices))
 	for _, index := range indices {
 		call := p.toolCalls[index]
-		calls = append(calls, map[string]any{
+		if strings.TrimSpace(call.name) == "" {
+			return nil, newOutputIncompleteError("模型返回了空名称的工具调用")
+		}
+		mapped := map[string]any{
 			"id":        call.id,
 			"name":      call.name,
 			"arguments": call.arguments,
 			"type":      "function",
 			"function":  map[string]any{"name": call.name, "arguments": call.arguments},
-		})
+		}
+		if issue := protocol.ToolArgumentsIssue(call.arguments); issue != "" {
+			mapped["argumentsError"] = issue
+		}
+		if call.thoughtSignature != "" {
+			mapped["thoughtSignature"] = call.thoughtSignature
+		}
+		calls = append(calls, mapped)
 	}
-	return calls
+	return calls, nil
+}
+
+func syntheticStreamingToolCallID(name, argsJSON, signature string, index int) string {
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%s\x00%s\x00%s\x00%d", name, argsJSON, signature, index)))
+	return "call_" + hex.EncodeToString(sum[:8])
 }
 
 func validateTextStreamPayload(payload map[string]any) error {

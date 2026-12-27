@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"mfncanvas/internal/modules/payment/dto"
+	paymentmodel "mfncanvas/internal/modules/payment/model"
 	paymentrepository "mfncanvas/internal/modules/payment/repository"
 	payment "mfncanvas/internal/modules/payment/service/gateway"
 	usersdto "mfncanvas/internal/modules/users/dto"
@@ -70,16 +71,16 @@ func TestRefreshPaymentOrderPaySucceedsWhenNotificationCreditsFirst(t *testing.T
 	}
 	plain, _ := json.Marshal(cfgValues)
 	digest := sha256.Sum256(plain)
-	cfgRow := &dto.PaymentProviderConfig{
+	cfgRow := &paymentmodel.PaymentProviderConfig{
 		ID: "ppc-race", ProviderID: provider.descriptor.ID, PluginID: provider.descriptor.PluginID, PluginVersion: provider.descriptor.PluginVersion,
 		Enabled: true, CloseAfterMinutes: 30, ConfigCipher: cipher, ConfigDigest: hex.EncodeToString(digest[:]),
-		SummaryJSON: "{}", CreatedAt: now,
+		CreatedAt: now,
 	}
 	if err := paymentrepository.NewStore(store).CreatePaymentProviderConfig(cfgRow); err != nil {
 		t.Fatal(err)
 	}
 	merchant := "mch-race-1"
-	order := dto.PaymentOrder{
+	order := paymentmodel.PaymentOrder{
 		ID: "ord-race-1", UserID: user.ID, IdempotencyKey: "idem-race-1", MerchantOrderNo: merchant,
 		ProductID: "prod-1", ProductName: "算力包", ProductKind: dto.ProductKindCredits, ProductSnapshotAt: now,
 		CreditsMicrocredits: 2_000_000, AmountFen: 100, Currency: "CNY", ChargeAmountFen: 100, ChargeCurrency: "CNY",
@@ -105,7 +106,7 @@ func TestRefreshPaymentOrderPaySucceedsWhenNotificationCreditsFirst(t *testing.T
 	if result.OrderID != order.ID || result.ProviderID != order.ProviderID {
 		t.Fatalf("result = %#v", result)
 	}
-	var stored dto.PaymentOrder
+	var stored paymentmodel.PaymentOrder
 	if err := store.Where("id = ?", order.ID).First(&stored).Error; err != nil {
 		t.Fatal(err)
 	}

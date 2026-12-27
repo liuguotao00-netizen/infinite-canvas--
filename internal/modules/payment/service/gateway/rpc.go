@@ -29,17 +29,38 @@ import (
 const (
 	pluginRPCVersion   = "yingce.payment/v1"
 	pluginRPCMaxOutput = 2 << 20
-	pluginRPCTimeout   = 30 * time.Second
+	// pluginRPCBillMaxOutput 与插件侧 maxTradeBillBytes / maxTradeBillRecords / maxTradeBillRPCBytes 对齐，
+	// 防止日对账 JSON 输出超限被宿主静默 SIGKILL。
+	pluginRPCBillMaxOutput = 32 << 20
+	pluginRPCTimeout       = 30 * time.Second
+	pluginRPCBillTimeout   = 2 * time.Minute
+	defaultRPCConcurrency  = 16
 )
+
+func rpcLimitsForOperation(operation string) (int64, time.Duration) {
+	if strings.TrimSpace(operation) == "download_trade_bill" {
+		return pluginRPCBillMaxOutput, pluginRPCBillTimeout
+	}
+	return pluginRPCMaxOutput, pluginRPCTimeout
+}
 
 var paymentPluginNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
 
 // RPCProvider 宿主侧 yingce.payment/v1 进程 ABI；禁止进程内回退。
-// command 在构造期解析为只读字段，避免并发调用竞态。
+// command 在构造期解析为只读字段，避免并发调用竞态；
+// sem 为由注册表装配层共享注入的有界信号量，限制全进程支付插件子进程总并发数。
 type RPCProvider struct {
 	descriptor Descriptor
 	command    string
 	dir        string
+	sem        chan struct{}
+}
+
+// SetConcurrencyLimiter 注入共享有界信号量，供插件注册表统一控制所有支付插件子进程的全局并发上限。
+func (p *RPCProvider) SetConcurrencyLimiter(sem chan struct{}) {
+	if p != nil && sem != nil {
+		p.sem = sem
+	}
 }
 
 func NewRPCProvider(descriptor Descriptor, packageDir, entry string) (*RPCProvider, error) {
@@ -64,7 +85,7 @@ func NewRPCProvider(descriptor Descriptor, packageDir, entry string) (*RPCProvid
 	if err != nil {
 		return nil, err
 	}
-	return &RPCProvider{descriptor: descriptor, command: command, dir: packageDir}, nil
+	return &RPCProvider{descriptor: descriptor, command: command, dir: packageDir, sem: make(chan struct{}, defaultRPCConcurrency)}, nil
 }
 
 func NewExecRPCProvider(descriptor Descriptor, command string) (*RPCProvider, error) {
@@ -72,7 +93,7 @@ func NewExecRPCProvider(descriptor Descriptor, command string) (*RPCProvider, er
 	if strings.TrimSpace(descriptor.ID) == "" || command == "" {
 		return nil, errors.New("payment RPC provider requires id and command")
 	}
-	return &RPCProvider{descriptor: descriptor, command: command}, nil
+	return &RPCProvider{descriptor: descriptor, command: command, sem: make(chan struct{}, defaultRPCConcurrency)}, nil
 }
 
 func (p *RPCProvider) Descriptor() Descriptor { return p.descriptor }
@@ -130,11 +151,12 @@ type rpcRequest struct {
 }
 
 type rpcResponse struct {
-	OK      bool            `json:"ok"`
-	Error   string          `json:"error,omitempty"`
-	Code    string          `json:"code,omitempty"`
-	Message string          `json:"message,omitempty"`
-	Data    json.RawMessage `json:"data,omitempty"`
+	OK        bool            `json:"ok"`
+	Error     string          `json:"error,omitempty"`
+	Code      string          `json:"code,omitempty"`
+	Message   string          `json:"message,omitempty"`
+	Temporary bool            `json:"temporary,omitempty"`
+	Data      json.RawMessage `json:"data,omitempty"`
 }
 
 // executable 只读返回构造期解析好的可执行路径，禁止运行期写入字段。
@@ -171,6 +193,14 @@ func (p *RPCProvider) call(ctx context.Context, request rpcRequest, output any) 
 	if p == nil {
 		return errors.New("payment plugin runtime is unavailable")
 	}
+	if p.sem != nil {
+		select {
+		case p.sem <- struct{}{}:
+			defer func() { <-p.sem }()
+		case <-ctx.Done():
+			return &ProviderError{Code: "plugin_timeout", Message: "支付插件并发排队超时", Temporary: true, Cause: ctx.Err()}
+		}
+	}
 	command, err := p.executable()
 	if err != nil {
 		return p.startError(err)
@@ -194,9 +224,11 @@ func (p *RPCProvider) call(ctx context.Context, request rpcRequest, output any) 
 	}
 	payload = append(payload, '\n')
 
-	runCtx, cancel := context.WithTimeout(ctx, pluginRPCTimeout)
+	maxOutput, rpcTimeout := rpcLimitsForOperation(request.Operation)
+	runCtx, cancel := context.WithTimeout(ctx, rpcTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(runCtx, command)
+	configurePaymentPluginCmd(cmd)
 	cmd.Dir = p.dir
 	cmd.Env = paymentPluginCommandEnv()
 	cmd.Stdin = bytes.NewReader(payload)
@@ -216,14 +248,14 @@ func (p *RPCProvider) call(ctx context.Context, request rpcRequest, output any) 
 	var killOnce sync.Once
 	killProcess := func() {
 		killOnce.Do(func() {
-			if cmd.Process != nil {
-				_ = cmd.Process.Kill()
-			}
+			_ = killPaymentPluginProcessGroup(cmd.Process)
 		})
 	}
 	go func() {
-		data, readErr := io.ReadAll(io.LimitReader(stdout, pluginRPCMaxOutput+1))
-		if len(data) > pluginRPCMaxOutput {
+		var buf bytes.Buffer
+		_, readErr := io.Copy(&buf, io.LimitReader(stdout, maxOutput+1))
+		data := buf.Bytes()
+		if int64(len(data)) > maxOutput {
 			readErr = errors.New("支付插件响应超过安全限制")
 			cancel()
 			killProcess()
@@ -242,7 +274,7 @@ func (p *RPCProvider) call(ctx context.Context, request rpcRequest, output any) 
 	stderrResult := <-stderrCh
 	waitErr := cmd.Wait()
 	if stdoutResult.err != nil && !errors.Is(stdoutResult.err, io.EOF) {
-		if runCtx.Err() != nil && len(stdoutResult.data) > pluginRPCMaxOutput {
+		if runCtx.Err() != nil && int64(len(stdoutResult.data)) > maxOutput {
 			return errors.New("支付插件响应超过安全限制")
 		}
 		if runCtx.Err() != nil {
@@ -252,7 +284,7 @@ func (p *RPCProvider) call(ctx context.Context, request rpcRequest, output any) 
 	}
 	_ = stderrResult
 	data := stdoutResult.data
-	if len(data) > pluginRPCMaxOutput {
+	if int64(len(data)) > maxOutput {
 		return errors.New("支付插件响应超过安全限制")
 	}
 	if ctx.Err() != nil {
@@ -277,7 +309,7 @@ func (p *RPCProvider) call(ctx context.Context, request rpcRequest, output any) 
 		if message == "" {
 			message = "支付插件返回失败"
 		}
-		providerErr := &ProviderError{Code: response.Code, Message: message}
+		providerErr := &ProviderError{Code: response.Code, Message: message, Temporary: response.Temporary}
 		switch response.Code {
 		case paymentsdk.RPCCodeOrderNotFound:
 			providerErr.Cause = ErrOrderNotFound
@@ -292,14 +324,6 @@ func (p *RPCProvider) call(ctx context.Context, request rpcRequest, output any) 
 		return nil
 	}
 	return json.Unmarshal(response.Data, output)
-}
-
-func truncateRunes(value string, max int) string {
-	runes := []rune(strings.TrimSpace(value))
-	if len(runes) <= max {
-		return string(runes)
-	}
-	return string(runes[:max])
 }
 
 func ResolvePluginCommand(name string) (string, error) {
@@ -392,7 +416,7 @@ func ensurePluginBinary(name string) (string, error) {
 		if msg == "" {
 			msg = err.Error()
 		}
-		return "", fmt.Errorf("构建支付插件 %s 失败: %s", name, truncateRunes(msg, 300))
+		return "", fmt.Errorf("构建支付插件 %s 失败: %s", name, kernel.TruncateRunes(strings.TrimSpace(msg), 300))
 	}
 	if err := os.Rename(tempPath, outPath); err != nil {
 		return "", err

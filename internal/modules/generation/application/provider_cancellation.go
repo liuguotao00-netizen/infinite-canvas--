@@ -72,6 +72,12 @@ func (svc Service) requestProviderCancellation(store *gorm.DB, ctx context.Conte
 	switch mode {
 	case generationsvc.ProviderCancelDeclarative:
 		cancelErr = svc.cancelDeclarativeProviderTask(requestCtx, input, adapter, task.ProviderRequestID)
+	case generationsvc.ProviderCancelPollOnly:
+		next := time.Now().Add(15 * time.Second)
+		return generationrepository.NewStore(store).UpdateTaskProviderCancellation(
+			task.ID, task.LeaseOwner, taskstate.ProviderCancelStatusRequested, taskstate.ProviderCancelStatusRequested,
+			"当前上游不支持取消，将等待任务终态核对费用", &next, nil,
+		)
 	default:
 		return svc.markProviderCancellationUncertain(store, task, "当前上游协议不支持取消，费用待核对")
 	}
@@ -99,7 +105,7 @@ func (svc Service) reconcileProviderCancellation(ctx context.Context, task *gene
 	var providerStatus string
 	var queryErr error
 	switch mode {
-	case generationsvc.ProviderCancelDeclarative:
+	case generationsvc.ProviderCancelDeclarative, generationsvc.ProviderCancelPollOnly:
 		outcome, providerStatus, queryErr = svc.queryDeclarativeProviderCancellation(execCtx, input, adapter, task.ProviderRequestID)
 	default:
 		return svc.markProviderCancellationUncertain(store, task, "读取上游对账配置失败，费用待核对")
@@ -109,60 +115,89 @@ func (svc Service) reconcileProviderCancellation(ctx context.Context, task *gene
 			return svc.markProviderCancellationUncertain(store, task, "连续查询上游取消状态失败，费用待核对："+storagesvc.TruncateRunes(queryErr.Error(), 240))
 		}
 		next := time.Now().Add(30 * time.Second)
-		return generationrepository.NewStore(store).UpdateTaskProviderCancellation(task.ID, taskstate.ProviderCancelStatusRequested, taskstate.ProviderCancelStatusRequested, storagesvc.TruncateRunes(queryErr.Error(), 1000), &next, nil)
+		return generationrepository.NewStore(store).UpdateTaskProviderCancellation(task.ID, task.LeaseOwner, taskstate.ProviderCancelStatusRequested, taskstate.ProviderCancelStatusRequested, storagesvc.TruncateRunes(queryErr.Error(), 1000), &next, nil)
 	}
 	switch outcome {
 	case generationsvc.ProviderCancellationConfirmed:
 		now := time.Now()
 		if err := store.Transaction(func(tx *gorm.DB) error {
-			evidence := svc.baseSettlementEvidence(task)
-			evidence.ProviderSubmitted = false
-			evidence.UpstreamFailed = true
-			if err := svc.finalizeTaskOutcomeInTx(tx, task.BillingOrderID, billingdto.TaskSettlementOutcome{
-				Status: billingdto.TaskOutcomeCancelled, Reason: "上游已确认取消", ProviderRequestID: task.ProviderRequestID, Evidence: evidence,
-			}); err != nil {
+			// 全局锁序：先锁账单归属的算力账户，再以 lease_owner fencing 锁并更新 tasks，最后收敛账单。
+			if err := svc.lockTaskSettlementAccountTx(tx, task.BillingOrderID); err != nil {
 				return err
 			}
-			return generationrepository.NewStore(tx).UpdateTaskProviderCancellation(task.ID, taskstate.ProviderCancelStatusRequested, taskstate.ProviderCancelStatusConfirmed, "", nil, &now)
+			if err := generationrepository.NewStore(tx).UpdateTaskProviderCancellation(task.ID, task.LeaseOwner, taskstate.ProviderCancelStatusRequested, taskstate.ProviderCancelStatusConfirmed, "", nil, &now); err != nil {
+				return err
+			}
+			evidence := svc.baseSettlementEvidence(tx, task)
+			evidence.ProviderSubmitted = false
+			evidence.UpstreamFailed = true
+			return svc.finalizeTaskOutcomeInTx(tx, task.BillingOrderID, billingdto.TaskSettlementOutcome{
+				Status: billingdto.TaskOutcomeCancelled, Reason: "上游已确认取消", ProviderRequestID: task.ProviderRequestID, Evidence: evidence,
+			})
 		}); err != nil {
+			if errors.Is(err, generationrepository.ErrTaskProviderCancellationConflict) {
+				return err
+			}
 			return generationsvc.DeferProviderCancellation(store, task, "上游已取消，但积分退回失败："+err.Error())
 		}
 		slog.Warn(fmt.Sprintf("provider cancellation confirmed id=%s status=%s", task.ID, providerStatus))
 	case generationsvc.ProviderCancellationSucceeded:
-		errorText := "取消请求发出前上游已完成，费用已核对"
+		// 取消请求发出前上游已完成：结果已被丢弃，费用不自动结算，转待核对由人工确认。
+		errorText := "取消请求发出前上游已完成，费用待人工核对"
 		evidence := billingdto.DecodeSettlementEvidence(task.SettlementEvidenceJSON)
 		if evidence.ProviderRequestID == "" {
 			evidence.ProviderRequestID = task.ProviderRequestID
 		}
+		evidence.UpstreamSucceeded = true
+		evidence.ProviderSubmitted = true
+		evidence.SubmissionOutcome = billingdto.SubmissionOutcomeAccepted
+		evidence.Summary = errorText
 		if err := store.Transaction(func(tx *gorm.DB) error {
-			if err := svc.finalizeTaskOutcomeInTx(tx, task.BillingOrderID, billingdto.TaskSettlementOutcome{
-				Status: billingdto.TaskOutcomeSucceeded, ProviderRequestID: task.ProviderRequestID, Evidence: evidence,
-			}); err != nil {
+			// 全局锁序：先锁算力账户，再以 lease_owner fencing 锁并写 tasks 状态与证据，最后收敛账单。
+			if err := svc.lockTaskSettlementAccountTx(tx, task.BillingOrderID); err != nil {
 				return err
 			}
-			return generationrepository.NewStore(tx).UpdateTaskProviderCancellation(task.ID, taskstate.ProviderCancelStatusRequested, taskstate.ProviderCancelStatusUncertain, errorText, nil, nil)
+			if err := generationrepository.NewStore(tx).UpdateTaskProviderCancellation(task.ID, task.LeaseOwner, taskstate.ProviderCancelStatusRequested, taskstate.ProviderCancelStatusUncertain, errorText, nil, nil); err != nil {
+				return err
+			}
+			if err := generationrepository.UpdateTaskSettlementEvidenceInTx(tx, task.ID, billingdto.EncodeSettlementEvidence(evidence)); err != nil {
+				return err
+			}
+			return svc.finalizeTaskOutcomeInTx(tx, task.BillingOrderID, billingdto.TaskSettlementOutcome{
+				Status: billingdto.TaskOutcomeCancelled, Reason: errorText, Review: true, ProviderRequestID: task.ProviderRequestID, Evidence: evidence,
+			})
 		}); err != nil {
-			return generationsvc.DeferProviderCancellation(store, task, "取消请求发出前上游已完成，但费用结算失败："+err.Error())
+			if errors.Is(err, generationrepository.ErrTaskProviderCancellationConflict) {
+				return err
+			}
+			return generationsvc.DeferProviderCancellation(store, task, "取消请求发出前上游已完成，但转待核对失败："+err.Error())
 		}
 		slog.Warn(fmt.Sprintf("provider finished before cancellation id=%s status=%s", task.ID, providerStatus))
 	case generationsvc.ProviderCancellationFailed:
 		errorText := "上游任务已失败，取消状态无法确认，积分已退回"
 		if err := store.Transaction(func(tx *gorm.DB) error {
-			evidence := svc.baseSettlementEvidence(task)
-			evidence.UpstreamFailed = true
-			if err := svc.finalizeTaskOutcomeInTx(tx, task.BillingOrderID, billingdto.TaskSettlementOutcome{
-				Status: billingdto.TaskOutcomeCancelled, Reason: errorText, ProviderRequestID: task.ProviderRequestID, Evidence: evidence,
-			}); err != nil {
+			// 全局锁序：先锁算力账户，再以 lease_owner fencing 锁并更新 tasks，最后收敛账单。
+			if err := svc.lockTaskSettlementAccountTx(tx, task.BillingOrderID); err != nil {
 				return err
 			}
-			return generationrepository.NewStore(tx).UpdateTaskProviderCancellation(task.ID, taskstate.ProviderCancelStatusRequested, taskstate.ProviderCancelStatusUncertain, errorText, nil, nil)
+			if err := generationrepository.NewStore(tx).UpdateTaskProviderCancellation(task.ID, task.LeaseOwner, taskstate.ProviderCancelStatusRequested, taskstate.ProviderCancelStatusUncertain, errorText, nil, nil); err != nil {
+				return err
+			}
+			evidence := svc.baseSettlementEvidence(tx, task)
+			evidence.UpstreamFailed = true
+			return svc.finalizeTaskOutcomeInTx(tx, task.BillingOrderID, billingdto.TaskSettlementOutcome{
+				Status: billingdto.TaskOutcomeCancelled, Reason: errorText, ProviderRequestID: task.ProviderRequestID, Evidence: evidence,
+			})
 		}); err != nil {
+			if errors.Is(err, generationrepository.ErrTaskProviderCancellationConflict) {
+				return err
+			}
 			return generationsvc.DeferProviderCancellation(store, task, "上游任务已失败，但积分退回失败："+err.Error())
 		}
 		slog.Warn(fmt.Sprintf("provider failed before cancellation confirm id=%s status=%s", task.ID, providerStatus))
 	default:
 		next := time.Now().Add(15 * time.Second)
-		return generationrepository.NewStore(store).UpdateTaskProviderCancellation(task.ID, taskstate.ProviderCancelStatusRequested, taskstate.ProviderCancelStatusRequested, "", &next, nil)
+		return generationrepository.NewStore(store).UpdateTaskProviderCancellation(task.ID, task.LeaseOwner, taskstate.ProviderCancelStatusRequested, taskstate.ProviderCancelStatusRequested, "", &next, nil)
 	}
 	return nil
 }
@@ -170,15 +205,19 @@ func (svc Service) reconcileProviderCancellation(ctx context.Context, task *gene
 func (svc Service) markProviderCancellationUncertain(store *gorm.DB, task *generationdto.Task, errorText string) error {
 	message := storagesvc.TruncateRunes(errorText, 1000)
 	err := store.Transaction(func(tx *gorm.DB) error {
-		evidence := svc.baseSettlementEvidence(task)
-		evidence.ProviderSubmitted = true
-		if err := svc.finalizeTaskOutcomeInTx(tx, task.BillingOrderID, billingdto.TaskSettlementOutcome{
-			Status: billingdto.TaskOutcomeCancelled, Reason: message, Review: true,
-			ProviderRequestID: task.ProviderRequestID, Evidence: evidence,
-		}); err != nil {
+		// 全局锁序：先锁算力账户，再以 lease_owner fencing 锁并更新 tasks，最后收敛账单。
+		if err := svc.lockTaskSettlementAccountTx(tx, task.BillingOrderID); err != nil {
 			return err
 		}
-		return generationrepository.NewStore(tx).UpdateTaskProviderCancellation(task.ID, taskstate.ProviderCancelStatusRequested, taskstate.ProviderCancelStatusUncertain, message, nil, nil)
+		if err := generationrepository.NewStore(tx).UpdateTaskProviderCancellation(task.ID, task.LeaseOwner, taskstate.ProviderCancelStatusRequested, taskstate.ProviderCancelStatusUncertain, message, nil, nil); err != nil {
+			return err
+		}
+		evidence := svc.baseSettlementEvidence(tx, task)
+		evidence.ProviderSubmitted = true
+		return svc.finalizeTaskOutcomeInTx(tx, task.BillingOrderID, billingdto.TaskSettlementOutcome{
+			Status: billingdto.TaskOutcomeCancelled, Reason: message, Review: true,
+			ProviderRequestID: task.ProviderRequestID, Evidence: evidence,
+		})
 	})
 	if err != nil {
 		slog.Warn(fmt.Sprintf("provider cancellation uncertain but billing update failed id=%s err=%v", task.ID, err))
@@ -192,6 +231,7 @@ func (svc Service) cancelDeclarativeProviderTask(ctx context.Context, input chan
 	if adapter == nil {
 		return errors.New("当前上游协议不支持取消")
 	}
+	ctx = withAdapterProtocolAnalytics(ctx, adapter)
 	request := protocolRequestFromInput(input)
 	transport := generationsvc.ProtocolTransportFromInput(input)
 	spec, err := adapter.BuildCancel(ctx, protocol.PollContext{

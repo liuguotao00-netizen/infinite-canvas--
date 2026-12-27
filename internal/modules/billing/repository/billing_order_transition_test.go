@@ -2,10 +2,11 @@ package repository
 
 import (
 	"errors"
+	"mfncanvas/internal/testutil/testdb"
 	"testing"
 
 	billingdto "mfncanvas/internal/modules/billing/dto"
-	"mfncanvas/internal/platform/database"
+	billingmodel "mfncanvas/internal/modules/billing/model"
 )
 
 func TestBillingTransitionAllowedMatrix(t *testing.T) {
@@ -42,8 +43,8 @@ func TestBillingTransitionAllowedMatrix(t *testing.T) {
 }
 
 func TestTransitionBillingOrderRejectsIllegalPair(t *testing.T) {
-	db := database.OpenTestDB(t)
-	order := billingdto.BillingOrder{ID: "bo-illegal", UserID: "u1", IdempotencyKey: "k-illegal", Status: billingdto.BillingStatusSettled, CreatedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z"}
+	db := testdb.OpenTestDB(t)
+	order := billingmodel.BillingOrder{ID: "bo-illegal", UserID: "u1", IdempotencyKey: "k-illegal", Status: billingdto.BillingStatusSettled, CreatedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z"}
 	if err := db.Create(&order).Error; err != nil {
 		t.Fatal(err)
 	}

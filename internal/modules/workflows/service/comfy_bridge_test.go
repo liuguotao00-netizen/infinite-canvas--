@@ -1,15 +1,14 @@
 package service
 
 import (
+	"mfncanvas/internal/testutil/testdb"
 	"strings"
 	"testing"
 	"time"
-
-	"mfncanvas/internal/platform/database"
 )
 
 func TestComfyBridgeRegistrationHeartbeatAndCredentials(t *testing.T) {
-	db := database.OpenTestDB(t)
+	db := testdb.OpenTestDB(t)
 
 	registration, err := RegisterComfyBridge(db, "personal", "owner-1", "本机 Comfy")
 	if err != nil {

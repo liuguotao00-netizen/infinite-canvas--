@@ -7,6 +7,7 @@ import (
 	kernel "mfncanvas/internal/platform/kernel"
 
 	generationdto "mfncanvas/internal/modules/generation/dto"
+	generationmodel "mfncanvas/internal/modules/generation/model"
 
 	taskstate "mfncanvas/internal/shared/taskstate"
 	"strings"
@@ -29,20 +30,21 @@ func (store *Store) GetTask(id string) (*generationdto.Task, error) {
 	if id == "" {
 		return nil, nil
 	}
-	var task generationdto.Task
+	var task generationmodel.Task
 	if err := db.First(&task, "id = ?", id).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, nil
 		}
 		return nil, err
 	}
-	return &task, nil
+	out := generationdto.Task(task)
+	return &out, nil
 }
 
 func (store *Store) GetTaskForUser(userID, id string) (*generationdto.Task, bool, error) {
 	db := store.DB()
 	var err error
-	var task generationdto.Task
+	var task generationmodel.Task
 	err = db.First(&task, "id = ? AND user_id = ?", strings.TrimSpace(id), strings.TrimSpace(userID)).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, false, nil
@@ -50,7 +52,8 @@ func (store *Store) GetTaskForUser(userID, id string) (*generationdto.Task, bool
 	if err != nil {
 		return nil, false, err
 	}
-	return &task, true, nil
+	out := generationdto.Task(task)
+	return &out, true, nil
 }
 
 func (store *Store) CreateTask(task *generationdto.Task) error {
@@ -73,44 +76,19 @@ func (store *Store) CreateTask(task *generationdto.Task) error {
 		task.Source = taskSourceFromInputJSON(task.InputJSON)
 	}
 	generationdto.FillTaskIdentityDefaults(task)
+	task.StorageBytes = computeTaskStorageBytes(task)
 	return db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Create(task).Error; err != nil {
+		if err := tx.Create((*generationmodel.Task)(task)).Error; err != nil {
 			return err
 		}
-		return recomputeTaskStorageBytes(tx, task.ID)
+		return syncTaskResourceReferencesTx(tx, task)
 	})
-}
-
-func (store *Store) SaveTask(task *generationdto.Task) error {
-	db := store.DB()
-	if task == nil || strings.TrimSpace(task.ID) == "" {
-		return errors.New("缺少任务")
-	}
-	task.UpdatedAt = time.Now()
-	if task.CreatedAtEpoch == 0 {
-		if task.CreatedAt.IsZero() {
-			task.CreatedAtEpoch = time.Now().Unix()
-		} else {
-			task.CreatedAtEpoch = task.CreatedAt.Unix()
-		}
-	}
-	return db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Save(task).Error; err != nil {
-			return err
-		}
-		return recomputeTaskStorageBytes(tx, task.ID)
-	})
-}
-
-// MarkTaskRecoveredFromFailed 以 CAS 把失败任务一次性标记为成功，防止并发恢复重复结算。
-func (store *Store) MarkTaskRecoveredFromFailed(taskID, userID, resultJSON string, completedAt time.Time) (bool, error) {
-	return store.MarkTaskRecoveredFromFailedWithEvidence(taskID, userID, resultJSON, "", completedAt)
 }
 
 // MarkTaskRecoveredFromFailedWithEvidence 在人工恢复成功时同时写入计费证据快照。
 func (store *Store) MarkTaskRecoveredFromFailedWithEvidence(taskID, userID, resultJSON, settlementEvidenceJSON string, completedAt time.Time) (bool, error) {
 	db := store.DB()
-	res := db.Model(&generationdto.Task{}).
+	res := db.Model(&generationmodel.Task{}).
 		Where("id = ? AND user_id = ? AND status = ?", taskID, userID, taskstate.TaskStatusFailed).
 		Updates(map[string]any{
 			"status":                   taskstate.TaskStatusSucceeded,
@@ -121,27 +99,19 @@ func (store *Store) MarkTaskRecoveredFromFailedWithEvidence(taskID, userID, resu
 			"completed_at":             completedAt,
 			"updated_at":               completedAt,
 		})
-	if res.Error == nil && res.RowsAffected > 0 {
-		_ = recomputeTaskStorageBytes(db, taskID)
+	if res.Error != nil {
+		return false, res.Error
 	}
-	return res.RowsAffected > 0, res.Error
-}
-
-// RevertRecoveredTaskToFailed 在人工恢复结算失败时把成功状态回滚为失败，便于重试。
-func (store *Store) RevertRecoveredTaskToFailed(taskID, userID, reason string, updatedAt time.Time) error {
-	db := store.DB()
-	res := db.Model(&generationdto.Task{}).
-		Where("id = ? AND user_id = ? AND status = ?", taskID, userID, taskstate.TaskStatusSucceeded).
-		Updates(map[string]any{
-			"status":       taskstate.TaskStatusFailed,
-			"error":        reason,
-			"completed_at": nil,
-			"updated_at":   updatedAt,
-		})
-	if res.Error == nil && res.RowsAffected > 0 {
-		_ = recomputeTaskStorageBytes(db, taskID)
+	if res.RowsAffected == 0 {
+		return false, nil
 	}
-	return res.Error
+	if err := recomputeTaskStorageBytes(db, taskID); err != nil {
+		return false, err
+	}
+	if err := syncTaskResourceReferencesByIDTx(db, taskID); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // ClaimNextTask 以数据库租约为真相领取下一条可执行任务。
@@ -155,7 +125,7 @@ func (store *Store) ClaimNextTask(owner string, leaseDuration time.Duration) (*g
 	}
 	db := store.DB()
 	var err error
-	var task generationdto.Task
+	var task generationmodel.Task
 	now := time.Now()
 	leaseExpiresAt := now.Add(leaseDuration)
 	err = db.Transaction(func(tx *gorm.DB) error {
@@ -163,24 +133,20 @@ func (store *Store) ClaimNextTask(owner string, leaseDuration time.Duration) (*g
 			Where("provider NOT IN ?", taskstate.WorkflowProviders()).
 			Where("(status = ? OR (status = ? AND (lease_expires_at IS NULL OR lease_expires_at <= ?))) AND (next_poll_at IS NULL OR next_poll_at <= ?)",
 				taskstate.TaskStatusQueued, taskstate.TaskStatusRunning, now, now).
-			Order("created_at asc").Limit(1)
-		if database.IsPostgres(tx) {
-			query = query.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"})
-		}
+			Order("created_at asc").Limit(1).
+			Clauses(database.SkipLockedClause(tx))
 		// 已显式 Limit(1)，按 created_at 顺序领取单条任务。
 		result := query.Find(&task)
 		if result.Error != nil {
 			return result.Error
 		}
 		if result.RowsAffected == 0 {
-			task = generationdto.Task{}
+			task = generationmodel.Task{}
 			return nil
 		}
-		claim := tx.Model(&generationdto.Task{}).Where("id = ?", task.ID)
-		if !database.IsPostgres(tx) {
-			claim = claim.Where("(status = ? OR (status = ? AND (lease_expires_at IS NULL OR lease_expires_at <= ?))) AND (next_poll_at IS NULL OR next_poll_at <= ?)",
+		claim := tx.Model(&generationmodel.Task{}).Where("id = ?", task.ID).
+			Where("(status = ? OR (status = ? AND (lease_expires_at IS NULL OR lease_expires_at <= ?))) AND (next_poll_at IS NULL OR next_poll_at <= ?)",
 				taskstate.TaskStatusQueued, taskstate.TaskStatusRunning, now, now)
-		}
 		updated := claim.Updates(map[string]any{
 			"status":           taskstate.TaskStatusRunning,
 			"stage":            gorm.Expr("CASE WHEN provider_request_id <> '' THEN stage ELSE ? END", "后端接管任务"),
@@ -196,7 +162,7 @@ func (store *Store) ClaimNextTask(owner string, leaseDuration time.Duration) (*g
 			return updated.Error
 		}
 		if updated.RowsAffected == 0 {
-			task = generationdto.Task{}
+			task = generationmodel.Task{}
 			return nil
 		}
 		return tx.First(&task, "id = ?", task.ID).Error
@@ -204,21 +170,8 @@ func (store *Store) ClaimNextTask(owner string, leaseDuration time.Duration) (*g
 	if err != nil || task.ID == "" {
 		return nil, err
 	}
-	return &task, nil
-}
-
-// ListStalePreparedWorkflowTasks 查找已预建但超过指定时间仍未登记的 workflow 任务，用于提交中断补偿。
-// 仅返回 provider_request_id 为空且无 Comfy Bridge 绑定判断由调用方结合 bridge 表进一步过滤。
-func (store *Store) ListStalePreparedWorkflowTasks(createdBefore time.Time, limit int) ([]generationdto.Task, error) {
-	db := store.DB()
-	if limit <= 0 || limit > 200 {
-		limit = 100
-	}
-	var rows []generationdto.Task
-	err := db.Where("(execution_kind = ? OR provider IN ?) AND status = ? AND provider_request_id = '' AND created_at < ?",
-		generationdto.ExecutionKindWorkflow, taskstate.WorkflowProviders(), taskstate.TaskStatusQueued, createdBefore).
-		Order("created_at asc").Limit(limit).Find(&rows).Error
-	return rows, err
+	out := generationdto.Task(task)
+	return &out, nil
 }
 
 func (store *Store) RenewTaskLease(id, owner string, leaseDuration time.Duration) error {
@@ -226,7 +179,7 @@ func (store *Store) RenewTaskLease(id, owner string, leaseDuration time.Duration
 	if leaseDuration <= 0 {
 		leaseDuration = TaskLease
 	}
-	result := db.Model(&generationdto.Task{}).
+	result := db.Model(&generationmodel.Task{}).
 		Where("id = ? AND status = ? AND lease_owner = ? AND lease_expires_at > ?", id, taskstate.TaskStatusRunning, owner, time.Now()).
 		Updates(map[string]any{"lease_expires_at": time.Now().Add(leaseDuration), "updated_at": time.Now()})
 	if result.Error != nil {
@@ -238,22 +191,13 @@ func (store *Store) RenewTaskLease(id, owner string, leaseDuration time.Duration
 	return nil
 }
 
-func (store *Store) UpdateTaskProviderState(id, providerRequestID, pollStage string, nextPollAt *time.Time) error {
-	db := store.DB()
-	updates := map[string]any{"poll_stage": pollStage, "next_poll_at": nextPollAt, "updated_at": time.Now()}
-	if strings.TrimSpace(providerRequestID) != "" {
-		updates["provider_request_id"] = strings.TrimSpace(providerRequestID)
-	}
-	return db.Model(&generationdto.Task{}).Where("id = ?", id).Updates(updates).Error
-}
-
 func (store *Store) DeferRunningTaskForProviderPoll(id, owner, stage string, delay time.Duration) error {
 	db := store.DB()
 	now := time.Now()
 	if delay < 0 {
 		delay = 0
 	}
-	result := db.Model(&generationdto.Task{}).
+	result := db.Model(&generationmodel.Task{}).
 		Where("id = ? AND status = ? AND lease_owner = ?", id, taskstate.TaskStatusRunning, owner).
 		Updates(map[string]any{
 			"stage": stage, "error": "", "completed_at": nil, "next_poll_at": now.Add(delay),
@@ -265,14 +209,13 @@ func (store *Store) DeferRunningTaskForProviderPoll(id, owner, stage string, del
 	if result.RowsAffected != 1 {
 		return ErrTaskStateConflict
 	}
-	_ = recomputeTaskStorageBytes(db, id)
-	return nil
+	return recomputeTaskStorageBytes(db, id)
 }
 
 func (store *Store) ReleaseTaskLease(id, owner string) error {
 	db := store.DB()
 	now := time.Now()
-	return db.Model(&generationdto.Task{}).
+	return db.Model(&generationmodel.Task{}).
 		Where("id = ? AND lease_owner = ?", id, owner).
 		Updates(map[string]any{
 			"lease_owner": "", "lease_expires_at": nil, "updated_at": now,
@@ -281,7 +224,7 @@ func (store *Store) ReleaseTaskLease(id, owner string) error {
 
 func (store *Store) UpdateTaskProgressForLease(id, owner, stage string, progress int) error {
 	db := store.DB()
-	result := db.Model(&generationdto.Task{}).
+	result := db.Model(&generationmodel.Task{}).
 		Where("id = ? AND status = ? AND lease_owner = ?", id, taskstate.TaskStatusRunning, owner).
 		Updates(map[string]any{
 			"stage": stage, "progress": progress, "updated_at": time.Now(),
@@ -295,6 +238,7 @@ func (store *Store) UpdateTaskProgressForLease(id, owner, stage string, progress
 	return nil
 }
 
+// MarkTaskSucceeded 在租约仍有效且任务仍在运行时写入成功终态（旧代次 CAS 不命中）。
 func (store *Store) MarkTaskSucceeded(id, owner, resultJSON, settlementEvidenceJSON string, progress int) error {
 	db := store.DB()
 	now := time.Now()
@@ -314,10 +258,7 @@ func (store *Store) MarkTaskSucceeded(id, owner, resultJSON, settlementEvidenceJ
 		"next_poll_at":             nil,
 		"updated_at":               now,
 	}
-	query := db.Model(&generationdto.Task{}).Where("id = ? AND status = ?", id, taskstate.TaskStatusRunning)
-	if strings.TrimSpace(owner) != "" {
-		query = query.Where("lease_owner = ?", owner)
-	}
+	query := taskLeaseWriter(db.Model(&generationmodel.Task{}).Where("id = ? AND status = ?", id, taskstate.TaskStatusRunning), owner)
 	result := query.Updates(updates)
 	if result.Error != nil {
 		return result.Error
@@ -325,16 +266,20 @@ func (store *Store) MarkTaskSucceeded(id, owner, resultJSON, settlementEvidenceJ
 	if result.RowsAffected != 1 {
 		return ErrTaskStateConflict
 	}
-	_ = recomputeTaskStorageBytes(db, id)
-	return nil
+	if err := recomputeTaskStorageBytes(db, id); err != nil {
+		return err
+	}
+	return syncTaskResourceReferencesByIDTx(db, id)
 }
 
-func (store *Store) MarkTaskFailed(id, owner, message string) error {
-	return store.MarkTaskFailedWithEvidence(id, owner, message, "", "")
-}
-
-// MarkTaskFailedWithEvidence 在同一 CAS 更新中写入失败终态、执行诊断与计费证据快照。
+// MarkTaskFailedWithEvidence 在同一 CAS 更新中写入失败终态、执行诊断与计费证据快照：
+// 租约 owner 非空时必须严格匹配且租约未过期（旧代次不能写终态）；owner 为空仅允许无租约任务（如清理）。
 func (store *Store) MarkTaskFailedWithEvidence(id, owner, message, diagnosticJSON, settlementEvidenceJSON string) error {
+	return store.MarkTaskFailedWithEvidenceAndDispatchState(id, owner, message, diagnosticJSON, settlementEvidenceJSON, "")
+}
+
+// MarkTaskFailedWithEvidenceAndDispatchState 在失败终态 CAS 中同步写入发送状态（如 sending 无回执转 unknown）。
+func (store *Store) MarkTaskFailedWithEvidenceAndDispatchState(id, owner, message, diagnosticJSON, settlementEvidenceJSON, dispatchState string) error {
 	db := store.DB()
 	now := time.Now()
 	message = strings.TrimSpace(message)
@@ -353,12 +298,17 @@ func (store *Store) MarkTaskFailedWithEvidence(id, owner, message, diagnosticJSO
 		"next_poll_at":             nil,
 		"updated_at":               now,
 	}
+	if strings.TrimSpace(dispatchState) != "" {
+		updates["provider_dispatch_state"] = strings.TrimSpace(dispatchState)
+	}
 	if strings.TrimSpace(diagnosticJSON) != "" {
 		updates["execution_diagnostic_json"] = diagnosticJSON
 	}
-	query := db.Model(&generationdto.Task{}).Where("id = ? AND status IN ?", id, []taskstate.TaskStatus{taskstate.TaskStatusQueued, taskstate.TaskStatusRunning})
+	query := db.Model(&generationmodel.Task{}).Where("id = ? AND status IN ?", id, []taskstate.TaskStatus{taskstate.TaskStatusQueued, taskstate.TaskStatusRunning})
 	if strings.TrimSpace(owner) != "" {
-		query = query.Where("(lease_owner = ? OR lease_owner = '' OR lease_owner IS NULL)", owner)
+		query = taskLeaseWriter(query, owner)
+	} else {
+		query = query.Where("(lease_owner = '' OR lease_owner IS NULL)")
 	}
 	result := query.Updates(updates)
 	if result.Error != nil {
@@ -367,22 +317,23 @@ func (store *Store) MarkTaskFailedWithEvidence(id, owner, message, diagnosticJSO
 	if result.RowsAffected != 1 {
 		return ErrTaskStateConflict
 	}
-	_ = recomputeTaskStorageBytes(db, id)
-	return nil
+	return recomputeTaskStorageBytes(db, id)
 }
 
 // UpdateTaskSettlementEvidenceInTx 在终态事务内写入计费证据快照（用于取消终态等未走 MarkTaskSucceeded/Failed 的路径）。
 func UpdateTaskSettlementEvidenceInTx(tx *gorm.DB, taskID, evidenceJSON string) error {
-	return tx.Model(&generationdto.Task{}).Where("id = ?", strings.TrimSpace(taskID)).
+	return tx.Model(&generationmodel.Task{}).Where("id = ?", strings.TrimSpace(taskID)).
 		Updates(map[string]any{"settlement_evidence_json": evidenceJSON, "updated_at": time.Now()}).Error
 }
 
 // ReleaseTaskForWorkerShutdown 在 worker 关停时中止执行但不写用户取消：
-// 未获得上游任务 ID 的任务释放租约回到 queued；已提交/结果未知的保持 running 并设置立即回查标记待恢复。
+// 只有确认尚未发送（无上游任务号且 dispatch 为空/pending）的任务释放租约回到 queued；
+// 已取得上游任务号或发送状态为 sending/accepted/unknown 的任务保持 running 并设置立即恢复标记，
+// 重启后由统一 worker 按幂等键/回执核对，禁止重新排队导致重复发送上游。
 func (store *Store) ReleaseTaskForWorkerShutdown(id, owner string) error {
 	db := store.DB()
 	now := time.Now()
-	var task generationdto.Task
+	var task generationmodel.Task
 	err := db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&task, "id = ?", id).Error; err != nil {
 			return err
@@ -395,17 +346,22 @@ func (store *Store) ReleaseTaskForWorkerShutdown(id, owner string) error {
 			"lease_expires_at": nil,
 			"updated_at":       now,
 		}
-		if strings.TrimSpace(task.ProviderRequestID) == "" {
+		dispatch := strings.TrimSpace(task.ProviderDispatchState)
+		maySubmitted := strings.TrimSpace(task.ProviderRequestID) != "" ||
+			dispatch == generationdto.ProviderDispatchSending ||
+			dispatch == generationdto.ProviderDispatchAccepted ||
+			dispatch == generationdto.ProviderDispatchUnknown
+		if !maySubmitted {
 			updates["status"] = taskstate.TaskStatusQueued
 			updates["stage"] = "等待重新调度"
 			updates["progress"] = 0
 			updates["next_poll_at"] = nil
 		} else {
-			// 已向上游提交或结果未知：保持 running，等待恢复 worker 回查/超时转失败+待核对。
-			updates["stage"] = "等待恢复回查"
+			// 已向上游提交或结果未知：保持 running，下一次领取进入回执核对/回查，绝不重排重发。
+			updates["stage"] = "等待恢复核对"
 			updates["next_poll_at"] = now
 		}
-		result := tx.Model(&generationdto.Task{}).
+		result := tx.Model(&generationmodel.Task{}).
 			Where("id = ? AND status = ? AND lease_owner = ?", id, taskstate.TaskStatusRunning, owner).
 			Updates(updates)
 		if result.Error != nil {
@@ -419,11 +375,12 @@ func (store *Store) ReleaseTaskForWorkerShutdown(id, owner string) error {
 	return err
 }
 
-// CancelTaskForUser 取消用户任务。changed=true 表示本次从排队/运行切到取消。
-func (store *Store) CancelTaskForUser(userID, id, actorID string) (task *generationdto.Task, changed bool, err error) {
+// CancelTaskForUser 取消用户任务。changed=true 表示本次从排队/运行切到取消；
+// previousStatus 为取消前状态，供调用方结合 dispatch state 做提交分类（仅 queued 且未发出请求才可直接退款）。
+func (store *Store) CancelTaskForUser(userID, id, actorID string) (task *generationdto.Task, previousStatus taskstate.TaskStatus, changed bool, err error) {
 	db := store.DB()
 	now := time.Now()
-	var row generationdto.Task
+	var row generationmodel.Task
 	changed = false
 	err = db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.First(&row, "id = ? AND user_id = ?", strings.TrimSpace(id), strings.TrimSpace(userID)).Error; err != nil {
@@ -433,8 +390,9 @@ func (store *Store) CancelTaskForUser(userID, id, actorID string) (task *generat
 		case taskstate.TaskStatusSucceeded, taskstate.TaskStatusFailed, taskstate.TaskStatusCancelled:
 			return nil
 		}
-		result := tx.Model(&generationdto.Task{}).
-			Where("id = ? AND status IN ?", row.ID, []taskstate.TaskStatus{taskstate.TaskStatusQueued, taskstate.TaskStatusRunning}).
+		previousStatus = row.Status
+		result := tx.Model(&generationmodel.Task{}).
+			Where("id = ? AND status = ? AND provider_request_id = ? AND COALESCE(provider_dispatch_state, '') = ?", row.ID, row.Status, row.ProviderRequestID, row.ProviderDispatchState).
 			Updates(map[string]any{
 				"status":                    taskstate.TaskStatusCancelled,
 				"stage":                     "已取消",
@@ -455,15 +413,21 @@ func (store *Store) CancelTaskForUser(userID, id, actorID string) (task *generat
 			return ErrTaskStateConflict
 		}
 		changed = true
-		return tx.First(&row, "id = ?", row.ID).Error
+		var refreshed generationmodel.Task
+		if err := tx.First(&refreshed, "id = ?", row.ID).Error; err != nil {
+			return err
+		}
+		row = refreshed
+		return nil
 	})
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, false, nil
+			return nil, "", false, nil
 		}
-		return nil, false, err
+		return nil, "", false, err
 	}
-	return &row, changed, nil
+	out := generationdto.Task(row)
+	return &out, previousStatus, changed, nil
 }
 
 // taskSourceFromInputJSON 从输入信封提取任务来源，保证按来源过滤可下推到 source 列。

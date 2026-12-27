@@ -3,6 +3,7 @@ package repository
 import (
 	"errors"
 	generationdto "mfncanvas/internal/modules/generation/dto"
+	generationmodel "mfncanvas/internal/modules/generation/model"
 	"strings"
 	"time"
 
@@ -12,32 +13,37 @@ import (
 
 const taskTextDeltaRetention = 7 * 24 * time.Hour
 
-func (store *Store) AppendTaskTextDelta(userID, taskID, content string) (generationdto.TaskTextDelta, error) {
+func (store *Store) AppendTaskTextDelta(userID, taskID, kind, content string) (generationdto.TaskTextDelta, error) {
 	userID = strings.TrimSpace(userID)
 	taskID = strings.TrimSpace(taskID)
+	kind = strings.TrimSpace(kind)
+	if kind != "reasoning" {
+		kind = "text"
+	}
 	if userID == "" || taskID == "" || content == "" {
 		return generationdto.TaskTextDelta{}, errors.New("文本增量缺少用户、任务或内容")
 	}
 	db := store.DB()
-	var created generationdto.TaskTextDelta
+	var created generationmodel.TaskTextDelta
 	var lastErr error
 	for attempt := 0; attempt < 3; attempt++ {
 		lastErr = db.Transaction(func(tx *gorm.DB) error {
 			var usage struct {
 				Max int64
 			}
-			if err := tx.Model(&generationdto.TaskTextDelta{}).
+			if err := tx.Model(&generationmodel.TaskTextDelta{}).
 				Select("COALESCE(MAX(sequence), 0) AS max").
 				Where("task_id = ?", taskID).
 				Scan(&usage).Error; err != nil {
 				return err
 			}
 			now := time.Now()
-			created = generationdto.TaskTextDelta{
+			created = generationmodel.TaskTextDelta{
 				ID:        uuid.NewString(),
 				UserID:    userID,
 				TaskID:    taskID,
 				Sequence:  usage.Max + 1,
+				Kind:      kind,
 				Content:   content,
 				ByteCount: int64(len([]byte(content))),
 				CreatedAt: now,
@@ -46,7 +52,7 @@ func (store *Store) AppendTaskTextDelta(userID, taskID, content string) (generat
 			return tx.Create(&created).Error
 		})
 		if lastErr == nil {
-			return created, nil
+			return generationdto.TaskTextDelta(created), nil
 		}
 		if !isTaskTextDeltaConflict(lastErr) {
 			return generationdto.TaskTextDelta{}, lastErr
@@ -61,12 +67,12 @@ func (store *Store) ListTaskTextDeltas(userID, taskID string, after int64, limit
 	if limit <= 0 || limit > 1000 {
 		limit = 1000
 	}
-	var items []generationdto.TaskTextDelta
+	var items []generationmodel.TaskTextDelta
 	err = db.Where("user_id = ? AND task_id = ? AND sequence > ?", strings.TrimSpace(userID), strings.TrimSpace(taskID), after).
 		Order("sequence asc").
 		Limit(limit).
 		Find(&items).Error
-	return items, err
+	return taskTextDeltasToDTO(items), err
 }
 
 func isTaskTextDeltaConflict(err error) bool {

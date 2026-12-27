@@ -14,10 +14,6 @@ type deletedResponse struct {
 	Deleted bool `json:"deleted"`
 }
 
-type acceptedResponse struct {
-	Accepted bool `json:"accepted"`
-}
-
 type acknowledgedResponse struct {
 	Acknowledged bool `json:"acknowledged"`
 }

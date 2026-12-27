@@ -1,15 +1,15 @@
 package service
 
 import (
+	"mfncanvas/internal/testutil/testdb"
 	"testing"
 	"time"
 
 	workflowsmodel "mfncanvas/internal/modules/workflows/model"
-	"mfncanvas/internal/platform/database"
 )
 
 func TestActiveComfyBridgeRequestTaskIDsSubquery(t *testing.T) {
-	db := database.OpenTestDB(t)
+	db := testdb.OpenTestDB(t)
 	now := time.Now().UTC()
 	if err := db.Create(&workflowsmodel.ComfyBridgeRequest{
 		ID: "req-1", BridgeID: "bridge-1", OwnerScope: "system", OwnerID: "system",

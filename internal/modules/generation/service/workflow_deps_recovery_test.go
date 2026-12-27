@@ -1,14 +1,13 @@
 package service
 
 import (
+	"mfncanvas/internal/testutil/testdb"
 	"testing"
 	"time"
-
-	"mfncanvas/internal/platform/database"
 )
 
 func TestListRecoverablePreparedWorkflowTasksRequiresBridgeProjection(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	if _, err := ListRecoverablePreparedWorkflowTasks(store, nil, time.Now(), nil, 20); err == nil {
 		t.Fatal("missing bridge projection must fail")
 	}

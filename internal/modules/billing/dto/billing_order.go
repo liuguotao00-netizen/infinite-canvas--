@@ -6,24 +6,31 @@ const (
 	BillingStatusSettled   = "settled"
 	BillingStatusRefunded  = "refunded"
 	BillingStatusUncertain = "uncertain"
+
+	// SceneAgentDirectText 标识 Agent 同步流式模型步直连预占账单（不创建 tasks 行）。
+	SceneAgentDirectText = "agent_direct_text"
 )
 
-// BillingOrder 系统渠道 AI 预授权账单。
+// BillingOrder 系统渠道 AI 预授权账单 DTO。
 type BillingOrder struct {
-	ID                               string `json:"id" gorm:"primaryKey;size:64"`
-	UserID                           string `json:"userId" gorm:"index;size:64;not null;uniqueIndex:ux_billing_user_idempotency,priority:1"`
-	RequestHash                      string `json:"-" gorm:"size:64"`
-	BillingAccountID                 string `json:"billingAccountId" gorm:"size:80"`
-	IdempotencyKey                   string `json:"idempotencyKey" gorm:"size:190;not null;uniqueIndex:ux_billing_user_idempotency,priority:2"`
-	ModelKey                         string `json:"modelKey" gorm:"index;size:160"`
-	ChannelID                        string `json:"channelId" gorm:"size:64;index"`
-	TierID                           string `json:"tierId" gorm:"size:64"`
+	ID                               string `json:"id"`
+	UserID                           string `json:"userId"`
+	RequestHash                      string `json:"-"`
+	BillingAccountID                 string `json:"billingAccountId"`
+	IdempotencyKey                   string `json:"idempotencyKey"`
+	ModelKey                         string `json:"modelKey"`
+	ChannelID                        string `json:"channelId"`
+	TierID                           string `json:"tierId"`
 	PriceVersion                     int64  `json:"priceVersion"`
-	GroupCode                        string `json:"groupCode" gorm:"size:40"`
-	Capability                       string `json:"capability" gorm:"size:32"`
-	Pool                             string `json:"pool" gorm:"size:16"`
-	BillingMode                      string `json:"billingMode" gorm:"size:32"`
-	PriceCurrency                    string `json:"priceCurrency" gorm:"size:16"`
+	GroupCode                        string `json:"groupCode"`
+	Capability                       string `json:"capability"`
+	Pool                             string `json:"pool"`
+	PricePolicy                      string `json:"pricePolicy,omitempty"`
+	BillingMode                      string `json:"billingMode"`
+	PriceCurrency                    string `json:"priceCurrency"`
+	ReferenceVideoBilled             bool   `json:"referenceVideoBilled,omitempty"`
+	BusinessQuantity                 int64  `json:"businessQuantity,omitempty"`
+	ReferenceVideoSeconds            int64  `json:"referenceVideoSeconds,omitempty"`
 	UnitPriceMicrocredits            int64  `json:"unitPriceMicrocredits"`
 	InputTokenPriceMicrocredits      int64  `json:"inputTokenPriceMicrocredits"`
 	OutputTokenPriceMicrocredits     int64  `json:"outputTokenPriceMicrocredits"`
@@ -32,19 +39,21 @@ type BillingOrder struct {
 	ReservedAmountMicrocredits       int64  `json:"reservedAmountMicrocredits"`
 	ActualAmountMicrocredits         int64  `json:"actualAmountMicrocredits"`
 	RefundedAmountMicrocredits       int64  `json:"refundedAmountMicrocredits"`
-	AmountMicrocredits               int64  `json:"amountMicrocredits"` // 预估应付（与 reserved 对齐）
-	Status                           string `json:"status" gorm:"size:24;index"`
+	AmountMicrocredits               int64  `json:"amountMicrocredits"` // 报价预计金额（展示/消费上限来源，不等于实际冻结）
+	Status                           string `json:"status"`
 	FromPreferredMicro               int64  `json:"fromPreferredMicro"`
 	FromGeneralMicro                 int64  `json:"fromGeneralMicro"`
-	TeamID                           string `json:"teamId,omitempty" gorm:"size:64;index"`
-	MembershipID                     string `json:"membershipId,omitempty" gorm:"size:64;index"`
-	TaskID                           string `json:"taskId,omitempty" gorm:"size:64;index"`
-	ChargeLimitSet                   bool   `json:"chargeLimitSet" gorm:"not null;default:false"`
+	TeamID                           string `json:"teamId,omitempty"`
+	MembershipID                     string `json:"membershipId,omitempty"`
+	TaskID                           string `json:"taskId,omitempty"`
+	AgentTurnID                      string `json:"agentTurnId,omitempty"`
+	ChargeLimitSet                   bool   `json:"chargeLimitSet"`
 	ChargeLimitMicrocredits          int64  `json:"chargeLimitMicrocredits"`
+	AuthorizedHoldLimitMicrocredits  int64  `json:"authorizedHoldLimitMicrocredits"`
 	UncappedAmountMicrocredits       int64  `json:"uncappedAmountMicrocredits"`
 	CachedTokenPriceMicrocredits     int64  `json:"cachedTokenPriceMicrocredits"`
 	CacheWriteTokenPriceMicrocredits int64  `json:"cacheWriteTokenPriceMicrocredits"`
-	TokenPriceRulesJSON              string `json:"-" gorm:"type:text"`
+	TokenPriceRulesJSON              string `json:"-"`
 	TokenPriceRule                   int    `json:"tokenPriceRule"`
 	InputTokens                      int64  `json:"inputTokens"`
 	OutputTokens                     int64  `json:"outputTokens"`
@@ -53,22 +62,22 @@ type BillingOrder struct {
 	VideoFormulaTokens               int64  `json:"videoFormulaTokens"`
 	ImageInputImages                 int64  `json:"imageInputImages"`
 	ImageMaxOutputImages             int64  `json:"imageMaxOutputImages"`
-	UsageSource                      string `json:"usageSource,omitempty" gorm:"size:32"`
+	UsageSource                      string `json:"usageSource,omitempty"`
 	UsageAvailable                   bool   `json:"usageAvailable"`
-	ErrorText                        string `json:"error,omitempty" gorm:"size:1000"`
-	ProviderRequestID                string `json:"providerRequestId,omitempty" gorm:"size:190"`
-	ImagePricingJSON                 string `json:"-" gorm:"type:text"`
-	ImageUsageJSON                   string `json:"-" gorm:"type:text"`
-	Note                             string `json:"note,omitempty" gorm:"size:500"`
-	Scene                            string `json:"scene,omitempty" gorm:"size:80;index"`
-	PriceSelectorJSON                string `json:"-" gorm:"type:text"`
-	CurrencyRateMicrocredits         int64  `json:"currencyRateMicrocredits" gorm:"not null;default:0"`
-	ResolvedBy                       string `json:"resolvedBy,omitempty" gorm:"size:64;index"`
-	ResolutionNote                   string `json:"resolutionNote,omitempty" gorm:"size:500"`
-	RefundedAt                       string `json:"refundedAt,omitempty" gorm:"size:64"`
-	CreatedAt                        string `json:"createdAt" gorm:"size:64"`
-	UpdatedAt                        string `json:"updatedAt" gorm:"size:64"`
-	SettledAt                        string `json:"settledAt,omitempty" gorm:"size:64"`
+	ErrorText                        string `json:"error,omitempty"`
+	ProviderRequestID                string `json:"providerRequestId,omitempty"`
+	ImagePricingJSON                 string `json:"-"`
+	ImageUsageJSON                   string `json:"-"`
+	Note                             string `json:"note,omitempty"`
+	Scene                            string `json:"scene,omitempty"`
+	PriceSelectorJSON                string `json:"-"`
+	CurrencyRateMicrocredits         int64  `json:"currencyRateMicrocredits"`
+	ResolvedBy                       string `json:"resolvedBy,omitempty"`
+	ResolutionNote                   string `json:"resolutionNote,omitempty"`
+	RefundedAt                       string `json:"refundedAt,omitempty"`
+	CreatedAt                        string `json:"createdAt"`
+	UpdatedAt                        string `json:"updatedAt"`
+	SettledAt                        string `json:"settledAt,omitempty"`
 
 	BillingCostSnapshot
 }

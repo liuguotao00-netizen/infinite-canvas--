@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	paymentdto "mfncanvas/internal/modules/payment/dto"
+	paymentmodel "mfncanvas/internal/modules/payment/model"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -16,41 +17,45 @@ func FindPaymentOrderByUserIdempotency(tx *gorm.DB, userID, key string) (*paymen
 	if tx == nil || key == "" {
 		return nil, nil
 	}
-	var existing paymentdto.PaymentOrder
-	err := tx.Where("user_id = ? AND idempotency_key = ?", userID, key).First(&existing).Error
+	var row paymentmodel.PaymentOrder
+	err := tx.Where("user_id = ? AND idempotency_key = ?", userID, key).First(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
+	existing := paymentdto.PaymentOrder(row)
 	return &existing, nil
 }
 
 // CountPeriodPurchases 统计周期窗口内占用限购名额的订单数。
 func CountPeriodPurchases(tx *gorm.DB, userID, productID, cutoff string) (int64, error) {
 	var count int64
-	err := tx.Model(&paymentdto.PaymentOrder{}).Where("user_id = ? AND product_id = ? AND status IN ? AND created_at >= ?", userID, productID, []paymentdto.PaymentOrderStatus{
+	err := tx.Model(&paymentmodel.PaymentOrder{}).Where("user_id = ? AND product_id = ? AND status IN ? AND created_at >= ?", userID, productID, []paymentdto.PaymentOrderStatus{
 		paymentdto.PaymentOrderStatusCreated,
 		paymentdto.PaymentOrderStatusPending,
 		paymentdto.PaymentOrderStatusClosing,
 		paymentdto.PaymentOrderStatusCreateFailed,
 		paymentdto.PaymentOrderStatusCredited,
+		paymentdto.PaymentOrderStatusPaidAnomaly,
 	}, cutoff).Count(&count).Error
 	return count, err
 }
 
 // CreatePaymentOrder 在调用方事务内插入支付订单。
 func CreatePaymentOrder(tx *gorm.DB, order *paymentdto.PaymentOrder) error {
-	return tx.Create(order).Error
+	row := paymentmodel.PaymentOrder(*order)
+	return tx.Create(&row).Error
 }
 
 // LockPaymentOrderByID 在事务内锁定支付订单。
 func LockPaymentOrderByID(tx *gorm.DB, id string) (*paymentdto.PaymentOrder, error) {
-	var order paymentdto.PaymentOrder
-	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", id).First(&order).Error; err != nil {
+	var row paymentmodel.PaymentOrder
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", id).First(&row).Error; err != nil {
 		return nil, err
 	}
+	order := paymentdto.PaymentOrder(row)
 	return &order, nil
 }
 
@@ -60,9 +65,9 @@ func LockPaymentOrdersByTradeNo(tx *gorm.DB, tradeNo, excludeID string) ([]payme
 	if tradeNo == "" {
 		return nil, nil
 	}
-	var rows []paymentdto.PaymentOrder
+	var rows []paymentmodel.PaymentOrder
 	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
 		Where("provider_trade_no = ? AND id <> ?", tradeNo, excludeID).
 		Find(&rows).Error
-	return rows, err
+	return paymentOrdersToDTO(rows), err
 }

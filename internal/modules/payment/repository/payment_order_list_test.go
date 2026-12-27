@@ -1,23 +1,24 @@
 package repository
 
 import (
+	"mfncanvas/internal/testutil/testdb"
 	"testing"
 	"time"
 
 	paymentdto "mfncanvas/internal/modules/payment/dto"
+	paymentmodel "mfncanvas/internal/modules/payment/model"
 	usersservice "mfncanvas/internal/modules/users/service"
-	"mfncanvas/internal/platform/database"
 	kernel "mfncanvas/internal/platform/kernel"
 )
 
 func TestListPaymentOrdersUsesDirectoryProjection(t *testing.T) {
-	db := database.OpenTestDB(t)
+	db := testdb.OpenTestDB(t)
 	store := NewStore(db)
 	now := time.Now().UTC().Format(time.RFC3339)
 	if err := db.Exec("INSERT INTO users (id, username, role, status) VALUES (?, ?, 'user', 'active')", "u-pay", "alice-pay").Error; err != nil {
 		t.Fatal(err)
 	}
-	order := paymentdto.PaymentOrder{
+	order := paymentmodel.PaymentOrder{
 		ID: "po-1", UserID: "u-pay", IdempotencyKey: "idem-1", ProductID: "prod-1", ProductName: "积分包",
 		ProductKind: paymentdto.ProductKindCredits, ProductSnapshotAt: now, AmountFen: 100, Currency: "CNY",
 		ChargeAmountFen: 100, ChargeCurrency: "CNY", Status: paymentdto.PaymentOrderStatusPending,

@@ -92,6 +92,96 @@ func TestApplyGenerationStyleProfile(t *testing.T) {
 	}
 }
 
+func TestHydrateTextMessageMediaInlinesResourceAndKeepsTextNote(t *testing.T) {
+	store := openTestStore(t)
+	svc := testService(t, store)
+	ops := testGenerationMediaOps(t, func(userID, resourceID string) (generationsvc.GenerationMediaObject, error) {
+		if resourceID != "img-1" {
+			t.Fatalf("resource = %s", resourceID)
+		}
+		return generationsvc.GenerationMediaObject{
+			ID: resourceID, OwnerID: userID, MimeType: "image/png", Size: 3,
+			Ready: true, ObjectStorage: true,
+		}, nil
+	}, func(context.Context, generationsvc.GenerationMediaObject) (io.ReadCloser, error) {
+		return io.NopCloser(bytes.NewReader([]byte("png"))), nil
+	}, func() int64 { return 1 << 20 })
+
+	input := channelsservice.Input{
+		Mode: "text",
+		Messages: []channelsservice.TextMessage{{
+			Role: "user",
+			Content: []any{
+				map[string]any{"type": "text", "text": "参考提示\n[参考视频] demo.mp4"},
+				map[string]any{"type": "image_url", "image_url": map[string]any{"url": "", "storageKey": "resource:img-1"}},
+			},
+		}},
+	}
+	if err := svc.hydrateGenerationMediaWithOps(context.Background(), store, "user-1", &input, generationsvc.ProviderMediaHydrationPolicy{PreferURL: true}, ops); err != nil {
+		t.Fatal(err)
+	}
+	parts := input.Messages[0].Content.([]any)
+	if parts[0].(map[string]any)["text"] != "参考提示\n[参考视频] demo.mp4" {
+		t.Fatalf("text part = %#v", parts[0])
+	}
+	image := parts[1].(map[string]any)["image_url"].(map[string]any)
+	if !strings.HasPrefix(image["url"].(string), "data:image/png;base64,") || image["storageKey"] != nil {
+		t.Fatalf("image part = %#v", image)
+	}
+}
+
+func TestHydrateTextMessageMediaHonorsExplicitURLTransport(t *testing.T) {
+	store := openTestStore(t)
+	svc := testService(t, store)
+	seedCloudResource(store, t, "obj-msg")
+	ops := testGenerationMediaOps(t, func(userID, resourceID string) (generationsvc.GenerationMediaObject, error) {
+		return generationsvc.GenerationMediaObject{
+			ID: resourceID, OwnerID: userID, MimeType: "image/png", Size: 8,
+			Ready: true, ObjectStorage: true,
+		}, nil
+	}, func(context.Context, generationsvc.GenerationMediaObject) (io.ReadCloser, error) {
+		return nil, errors.New("explicit url 不应读取字节")
+	}, nil)
+
+	input := channelsservice.Input{
+		Mode:   "text",
+		Config: channelsservice.Config{ResolvedMediaTransport: channelsservice.ReferenceMediaTransport{Image: "url"}},
+		Messages: []channelsservice.TextMessage{{
+			Role: "user",
+			Content: []any{
+				map[string]any{"type": "image_url", "image_url": map[string]any{"url": "", "storageKey": "resource:obj-msg"}},
+			},
+		}},
+	}
+	if err := svc.hydrateGenerationMediaWithOps(context.Background(), store, "user-1", &input, generationsvc.ProviderMediaHydrationPolicy{}, ops); err != nil {
+		t.Fatal(err)
+	}
+	image := input.Messages[0].Content.([]any)[0].(map[string]any)["image_url"].(map[string]any)
+	url, _ := image["url"].(string)
+	if !strings.Contains(url, "X-Amz-Signature=") || image["storageKey"] != nil {
+		t.Fatalf("image part = %#v", image)
+	}
+}
+
+func TestHydrateTextMessageMediaRejectsUnsupportedImageWhenModelHasNoVision(t *testing.T) {
+	store := openTestStore(t)
+	svc := testService(t, store)
+	ops := testGenerationMediaOps(t, nil, nil, nil)
+	input := channelsservice.Input{
+		Mode: "text",
+		Config: channelsservice.Config{CapabilityConfig: &channelsservice.ModelCapabilityConfig{
+			Text: &channelsservice.TextCapabilityConfig{References: channelsservice.TextReferenceConfig{MaxImages: 0}},
+		}},
+		Messages: []channelsservice.TextMessage{{
+			Role:    "user",
+			Content: []any{map[string]any{"type": "image_url", "image_url": map[string]any{"url": "", "storageKey": "resource:img-1"}}},
+		}},
+	}
+	if err := svc.hydrateGenerationMediaWithOps(context.Background(), store, "user-1", &input, generationsvc.ProviderMediaHydrationPolicy{}, ops); err == nil {
+		t.Fatal("模型不支持参考图片时必须显式拒绝，不能静默丢图")
+	}
+}
+
 func testGenerationMediaOps(t *testing.T, load func(string, string) (generationsvc.GenerationMediaObject, error), open func(context.Context, generationsvc.GenerationMediaObject) (io.ReadCloser, error), limit func() int64) generationsvc.GenerationMediaOps {
 	t.Helper()
 	return generationsvc.GenerationMediaOps{Load: load, Open: open, ByteLimit: func() (int64, error) {

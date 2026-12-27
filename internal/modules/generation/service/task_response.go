@@ -40,6 +40,18 @@ type TaskSummary struct {
 	UpdatedAt                 time.Time                      `json:"updatedAt"`
 	Billing                   *TaskBillingSummary            `json:"billing,omitempty"`
 	ClientContext             *TaskClientContext             `json:"clientContext,omitempty"`
+	TaskFacts                 *TaskFactsSummary              `json:"taskFacts,omitempty"`
+}
+
+// TaskFactsSummary 是任务执行事实的安全投影，供 Agent 工具和前端展示重试/诊断信息。
+type TaskFactsSummary struct {
+	Code              string `json:"code,omitempty"`
+	SubmissionOutcome string `json:"submissionOutcome,omitempty"`
+	RetryClass        string `json:"retryClass,omitempty"`
+	DiagnosticID      string `json:"diagnosticId,omitempty"`
+	SafeMessage       string `json:"safeMessage,omitempty"`
+	TaskSubmitted     bool   `json:"taskSubmitted"`
+	CanRetry          bool   `json:"canRetry"`
 }
 
 // TaskOutputSummary 是物化指针；媒体地址与规格只在 resultJson.media[]。

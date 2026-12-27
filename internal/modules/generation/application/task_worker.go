@@ -17,8 +17,8 @@ import (
 	generationrepository "mfncanvas/internal/modules/generation/repository"
 	generationsvc "mfncanvas/internal/modules/generation/service"
 	logssvc "mfncanvas/internal/modules/logs/service"
-	settingssvc "mfncanvas/internal/modules/settings/service"
 	kernel "mfncanvas/internal/platform/kernel"
+	"mfncanvas/internal/platform/observability"
 	"mfncanvas/internal/platform/outbound"
 	"mfncanvas/internal/shared/protocol"
 	taskstate "mfncanvas/internal/shared/taskstate"
@@ -78,6 +78,10 @@ func (svc Service) processClaimedUnifiedTask(parent context.Context, task *gener
 	defer func() { close(leaseDone); <-renewed }()
 	go func() {
 		defer close(renewed)
+		defer observability.RecoverGoroutine("generation_runtime", func(recovered any) {
+			slog.Error("task lease renewer panicked", "taskId", task.ID, "panic", observability.RedactString(fmt.Sprint(recovered)))
+			cancel()
+		})
 		ticker := time.NewTicker(15 * time.Second)
 		defer ticker.Stop()
 		for {
@@ -105,14 +109,17 @@ func (svc Service) processClaimedUnifiedTask(parent context.Context, task *gener
 		_ = generationrepository.NewStore(svc.store).ReleaseTaskLease(task.ID, owner)
 		return nil
 	}
-	ctx = context.WithValue(ctx, generationsvc.MediaExecutionTaskKey{}, generationsvc.MediaExecution{Task: task, Try: svc.deps.Runtime.TryMedia})
+	ctx = context.WithValue(ctx, generationsvc.MediaExecutionTaskKey{}, generationsvc.MediaExecution{Task: task, LeaseOwner: owner, Try: svc.deps.Runtime.TryMedia})
 	if strings.TrimSpace(task.MediaRecoveryJSON) != "" {
 		return svc.resumeUnifiedTaskMedia(ctx, task, owner)
 	}
 	return svc.processCanvasGenerationTask(ctx, task, owner)
 }
 
-// processCanvasGenerationTask 是画布统一任务的执行壳：还原类型化输入、钉扎协议发行包，再提交或回查。
+// processCanvasGenerationTask 是画布统一任务的执行壳（对齐影策同步自动切线模型）：
+// 在同一次 worker 租约内执行还原输入、钉扎协议发行包、提交或回查；若明确未提交上游且有可用备用线路，
+// 触发分布式熔断并原地同步切换至下一候选线路继续执行，最多尝试 maxRouteSwitchAttempts 次；
+// 无法切线、超原授权上限或余额不足时保留原始失败原因并收敛终态退款，绝不进入暂停确认态。
 func (svc Service) processCanvasGenerationTask(ctx context.Context, task *generationdto.Task, owner string) error {
 	if task == nil {
 		return nil
@@ -120,26 +127,65 @@ func (svc Service) processCanvasGenerationTask(ctx context.Context, task *genera
 	switch strings.TrimSpace(task.Type) {
 	case "canvas_text", "canvas_image", "canvas_audio", "canvas_video", "video":
 	default:
-		return svc.failUnifiedTask(ctx, task, owner, settingssvc.BadRequest("不支持的任务类型"))
+		return svc.failUnifiedTask(ctx, task, owner, kernel.BadRequest("不支持的任务类型"))
 	}
+	for attempt := 0; attempt < maxRouteSwitchAttempts; attempt++ {
+		done, attemptErr := svc.executeCanvasGenerationAttempt(ctx, task, owner)
+		if done || attemptErr == nil {
+			return attemptErr
+		}
+		if errors.Is(attemptErr, generationrepository.ErrTaskStateConflict) {
+			return attemptErr
+		}
+		var recovery *generationsvc.MediaRecoveryError
+		if errors.As(attemptErr, &recovery) || errors.Is(attemptErr, context.Canceled) {
+			return svc.failUnifiedTask(ctx, task, owner, attemptErr)
+		}
+		svc.recordTaskRouteUpstreamFailure(ctx, task, attemptErr)
+		if attempt+1 < maxRouteSwitchAttempts && canAttemptTaskRouteSwitch(task) {
+			switched, switchErr := svc.trySwitchFailedTaskRoute(ctx, task, owner, attemptErr)
+			if switched {
+				slog.Warn("logical route switched synchronously", "taskId", task.ID, "routeId", task.RouteID, "attempt", attempt+1)
+				continue
+			}
+			if switchErr != nil {
+				if isFatalRouteSwitchError(switchErr) {
+					attemptErr = switchErr
+				} else {
+					slog.Warn("logical route fallback unavailable, keeping original failure", "taskId", task.ID, "cause", attemptErr, "switchErr", switchErr)
+				}
+			}
+		}
+		finalErr := svc.failUnifiedTask(ctx, task, owner, attemptErr)
+		if strings.TrimSpace(task.Type) == "canvas_text" && svc.deps.Runtime.NotifyTerminal != nil {
+			svc.deps.Runtime.NotifyTerminal(task.ID, true)
+		}
+		return finalErr
+	}
+	return nil
+}
+
+// executeCanvasGenerationAttempt 执行单次线路提交或回查：
+// done=true 表示任务已终态、已转入回查或已明确不得换线；done=false 且 err!=nil 表示可进入熔断与同步切线判定。
+func (svc Service) executeCanvasGenerationAttempt(ctx context.Context, task *generationdto.Task, owner string) (bool, error) {
 	exec := generationsvc.ParseTaskExecEnvelope(task.InputJSON)
 	mode := strings.TrimSpace(exec.Mode)
 	if mode == "" {
 		var modeErr error
 		mode, modeErr = generationsvc.CreateTaskMode(task.Type)
 		if modeErr != nil {
-			return svc.failUnifiedTask(ctx, task, owner, modeErr)
+			return false, modeErr
 		}
 	}
 	channel, row, err := svc.resolveUnifiedTaskChannel(task.UserID, generationsvc.ParseTaskInputMap(task.InputJSON), exec)
 	if err != nil {
-		return svc.failUnifiedTask(ctx, task, owner, err)
+		return false, err
 	}
 	ctx = svc.withTaskAnalytics(ctx, task, channel, row, exec.ModelKey, kernel.FirstNonBlankRaw(exec.Mode, exec.Capability), mode, positiveVideoSeconds(exec.VideoSeconds))
 	ctx = generationsvc.WithCanvasPromptPrecreate(ctx)
 	ctx, input, row, err := svc.preparePinnedCanvasInput(svc.store, ctx, task, channel, row, mode)
 	if err != nil {
-		return svc.failUnifiedTask(ctx, task, owner, err)
+		return false, err
 	}
 	if isWorkflowProviderProtocol(kernel.FirstNonBlankRaw(input.Config.InterfaceType, row.Protocol)) {
 		workflowConfig := input.Config
@@ -147,22 +193,30 @@ func (svc Service) processCanvasGenerationTask(ctx context.Context, task *genera
 			workflowConfig.InterfaceType = row.Protocol
 		}
 		if err := validateWorkflowProviderConfig(mode, workflowConfig); err != nil {
-			return svc.failUnifiedTask(ctx, task, owner, err)
+			return false, err
 		}
 		// 工作流在 CreateTask 里同步走工作流执行，不进入统一生成队列。
-		return svc.failUnifiedTask(ctx, task, owner, settingssvc.BadRequest("工作流协议不在统一生成队列执行"))
+		return true, svc.failUnifiedTask(ctx, task, owner, kernel.BadRequest("工作流协议不在统一生成队列执行"))
 	}
 	if input.ReleaseWithdrawn && strings.TrimSpace(task.ProviderRequestID) == "" {
-		return svc.failUnifiedTask(ctx, task, owner, errors.New("原任务的插件已撤下，无法创建新的上游任务"))
+		return false, errors.New("原任务的插件已撤下，无法创建新的上游任务")
 	}
 	if strings.TrimSpace(task.ProviderRequestID) != "" {
-		return svc.pollUnifiedTaskUpstream(ctx, task, owner, channel, exec, mode, input)
+		return true, svc.pollUnifiedTaskUpstream(ctx, task, owner, channel, exec, mode, input)
 	}
 	if err := ApplyGenerationStyleProfile(&input); err != nil {
-		return svc.failUnifiedTask(ctx, task, owner, err)
+		return false, err
 	}
 	if err := svc.prepareCanvasGenerationMedia(svc.store, ctx, task.UserID, &input); err != nil {
-		return svc.failUnifiedTask(ctx, task, owner, err)
+		return false, err
+	}
+	// 已进入 sending/accepted/unknown 但缺失上游任务号的任务绝不重排重发：先按幂等键/回执核对，
+	// 只有确认未受理才返回 retry=true 继续本次提交，未知则写 unknown 终态并保留账单 uncertain。
+	if strings.TrimSpace(task.ProviderRequestID) == "" && isSentProviderDispatchState(task.ProviderDispatchState) {
+		retry, err := svc.reconcileUncertainProviderDispatch(ctx, task, owner, channel, exec, mode, input)
+		if err != nil || !retry {
+			return true, err
+		}
 	}
 	switch strings.TrimSpace(task.Type) {
 	case "canvas_text":
@@ -170,7 +224,7 @@ func (svc Service) processCanvasGenerationTask(ctx context.Context, task *genera
 	case "canvas_image", "canvas_audio", "canvas_video", "video":
 		return svc.submitUnifiedDeclarativeTask(ctx, task, owner, exec, mode, input)
 	default:
-		return svc.failUnifiedTask(ctx, task, owner, settingssvc.BadRequest("不支持的任务类型"))
+		return true, svc.failUnifiedTask(ctx, task, owner, kernel.BadRequest("不支持的任务类型"))
 	}
 }
 
@@ -205,7 +259,8 @@ func (svc Service) withTaskAnalytics(ctx context.Context, task *generationdto.Ta
 }
 
 func (svc Service) resolveUnifiedTaskChannel(userID string, input map[string]any, exec generationsvc.TaskExecEnvelope) (channelsdto.ChannelRuntime, ChannelModel, error) {
-	if exec.Custom || strings.TrimSpace(exec.UserChannelID) != "" || taskInputUsesLegacyChannel(input) || taskInputHasChannelCredentials(input) {
+	_ = userID
+	if strings.EqualFold(strings.TrimSpace(exec.ChannelID), "custom") || taskInputHasChannelCredentials(input) {
 		return channelsdto.ChannelRuntime{}, ChannelModel{}, errors.New("仅支持系统渠道任务，请重新提交")
 	}
 	var channel channelsdto.ChannelRuntime
@@ -216,7 +271,7 @@ func (svc Service) resolveUnifiedTaskChannel(userID string, input map[string]any
 		var found bool
 		channel, found, err = svc.deps.Channels.GetModelChannel(svc.store, exec.ChannelID)
 		if err == nil && !found {
-			err = settingssvc.BadRequest("指定的渠道不可用")
+			err = kernel.BadRequest("指定的渠道不可用").WithPublicMessage("当前模型暂不可用，请联系管理员处理")
 		}
 	} else {
 		err = errors.New("渠道查询能力未配置")
@@ -237,18 +292,13 @@ func (svc Service) resolveUnifiedTaskChannel(userID string, input map[string]any
 				return channel, byID, nil
 			}
 		}
-		return channelsdto.ChannelRuntime{}, ChannelModel{}, settingssvc.BadRequest("渠道模型不可用")
+		return channelsdto.ChannelRuntime{}, ChannelModel{}, kernel.BadRequest("渠道模型不可用")
 	}
 	return channel, row, nil
 }
 
-func (svc Service) executeUnifiedTextTask(ctx context.Context, task *generationdto.Task, owner string, row ChannelModel, input channelsvc.Input, exec generationsvc.TaskExecEnvelope) error {
+func (svc Service) executeUnifiedTextTask(ctx context.Context, task *generationdto.Task, owner string, row ChannelModel, input channelsvc.Input, exec generationsvc.TaskExecEnvelope) (bool, error) {
 	_ = generationrepository.NewStore(svc.store).UpdateTaskProgressForLease(task.ID, owner, "调用生成模型", 20)
-	defer func() {
-		if svc.deps.Runtime.NotifyTerminal != nil {
-			svc.deps.Runtime.NotifyTerminal(task.ID, true)
-		}
-	}()
 	var stream *generationsvc.TaskTextStreamPublisher
 	if exec.Stream {
 		stream = generationsvc.NewTaskTextStreamPublisher(svc.store, task.UserID, task.ID, svc.deps.Runtime.NotifyTerminal)
@@ -258,68 +308,72 @@ func (svc Service) executeUnifiedTextTask(ctx context.Context, task *generationd
 	}
 	out, raw, runErr := svc.ExecuteCanvasText(svc.store, ctx, row, input, stream)
 	if runErr != nil {
-		return svc.failUnifiedTask(ctx, task, owner, runErr)
+		return false, runErr
 	}
+	defer func() {
+		if svc.deps.Runtime.NotifyTerminal != nil {
+			svc.deps.Runtime.NotifyTerminal(task.ID, true)
+		}
+	}()
 	if err := svc.completeUnifiedTextTaskWithEvidence(ctx, task, owner, out, raw, func(evidence *billingdto.SettlementEvidence) {
 		if stream != nil && stream.Degraded() {
 			evidence.TextStreamDegraded = true
 			evidence.Summary = "文本流增量落库降级，已保留最终结果"
 		}
 	}); err != nil {
-		return svc.failUnifiedTask(ctx, task, owner, err)
+		return true, svc.failUnifiedTask(ctx, task, owner, err)
 	}
-	return nil
+	return true, nil
 }
 
-func (svc Service) submitUnifiedDeclarativeTask(ctx context.Context, task *generationdto.Task, owner string, exec generationsvc.TaskExecEnvelope, mode string, input channelsvc.Input) error {
+func (svc Service) submitUnifiedDeclarativeTask(ctx context.Context, task *generationdto.Task, owner string, exec generationsvc.TaskExecEnvelope, mode string, input channelsvc.Input) (bool, error) {
 	_ = generationrepository.NewStore(svc.store).UpdateTaskProgressForLease(task.ID, owner, "调用生成模型", 15)
 	channel := channelsdto.ChannelRuntime{ID: input.Config.ChannelID, BaseURL: input.Config.BaseURL, APIKey: input.Config.APIKey, APIFormat: input.Config.APIFormat}
 	out, handled, submitErr := svc.SubmitDeclarativeGenerationFromInput(svc.store, ctx, mode, channel, exec.ModelKey, input)
 	if !handled {
-		return svc.failUnifiedTask(ctx, task, owner, settingssvc.BadRequest("当前模型未安装可用的请求协议"))
+		return false, kernel.BadRequest("当前模型未安装可用的请求协议")
 	}
 	if mode == "video" {
 		return svc.finishUnifiedVideoSubmit(ctx, task, owner, out, submitErr)
 	}
 	hold, err := generationsvc.ClassifyDeclarativeSubmit(out, submitErr, mode)
 	if err != nil {
-		return svc.failUnifiedTask(ctx, task, owner, err)
+		return false, err
 	}
 	if hold.Hold {
-		return svc.deferUnifiedProviderPoll(task, owner, hold)
+		return true, svc.deferUnifiedProviderPoll(task, owner, hold)
 	}
-	return svc.completeUnifiedDeclarativeResult(ctx, task, owner, mode, out)
+	return true, svc.completeUnifiedDeclarativeResult(ctx, task, owner, mode, out)
 }
 
-func (svc Service) finishUnifiedVideoSubmit(ctx context.Context, task *generationdto.Task, owner string, out map[string]interface{}, submitErr error) error {
+func (svc Service) finishUnifiedVideoSubmit(ctx context.Context, task *generationdto.Task, owner string, out map[string]interface{}, submitErr error) (bool, error) {
 	if submitErr != nil {
 		var pending generationsvc.ProviderStatePendingError
 		if errors.As(submitErr, &pending) && strings.TrimSpace(pending.TaskID) != "" {
-			return svc.deferUnifiedProviderPoll(task, owner, generationsvc.DeclarativeSubmitHold{
+			return true, svc.deferUnifiedProviderPoll(task, owner, generationsvc.DeclarativeSubmitHold{
 				UpstreamTaskID: pending.TaskID,
 				Stage:          kernel.FirstNonBlankRaw(pending.Stage, "等待上游任务同步"),
 				PollDelay:      generationsvc.DeclarativePendingDelay(pending),
 				Hold:           true,
 			})
 		}
-		return svc.failUnifiedTask(ctx, task, owner, submitErr)
+		return false, submitErr
 	}
 	upstreamTaskID, status, videoURL, _ := VideoTaskCreateFromDeclarativeSubmit(out)
 	if upstreamTaskID == "" && videoURL == "" {
-		return svc.failUnifiedTask(ctx, task, owner, settingssvc.BadRequest("视频接口没有返回任务 ID"))
+		return false, kernel.BadRequest("视频接口没有返回任务 ID")
 	}
 	if videoURL != "" || generationsvc.IsCompletedVideoTaskStatus(status) {
 		if strings.TrimSpace(upstreamTaskID) != "" {
-			if err := generationsvc.BindAcceptedProviderRequest(svc.store, task.ID, upstreamTaskID); err != nil {
-				return err
+			if err := svc.bindAcceptedProviderForLease(task, owner, upstreamTaskID); err != nil {
+				return true, err
 			}
-			task.ProviderRequestID = strings.TrimSpace(upstreamTaskID)
 		}
 		raw, _ := json.Marshal(out)
 		result := map[string]any{"url": videoURL, "response": json.RawMessage(raw)}
-		return svc.succeedUnifiedTask(ctx, task, owner, result, 100)
+		return true, svc.succeedUnifiedTask(ctx, task, owner, result, 100)
 	}
-	return svc.deferUnifiedProviderPoll(task, owner, generationsvc.DeclarativeSubmitHold{
+	return true, svc.deferUnifiedProviderPoll(task, owner, generationsvc.DeclarativeSubmitHold{
 		UpstreamTaskID: upstreamTaskID,
 		Stage:          "后台仍在生成",
 		PollDelay:      svc.detachedProviderPollDelay(),
@@ -343,7 +397,7 @@ func (svc Service) pollUnifiedTaskUpstream(ctx context.Context, task *generation
 		return nil
 	}
 	if !handled {
-		return svc.failUnifiedTask(ctx, task, owner, settingssvc.BadRequest("当前模型未安装可用的请求协议"))
+		return svc.failUnifiedTask(ctx, task, owner, kernel.BadRequest("当前模型未安装可用的请求协议"))
 	}
 	if err != nil {
 		var pending generationsvc.ProviderStatePendingError
@@ -377,12 +431,11 @@ func (svc Service) deferUnifiedProviderPoll(task *generationdto.Task, owner stri
 		delay = svc.detachedProviderPollDelay()
 	}
 	if strings.TrimSpace(hold.UpstreamTaskID) != "" {
-		if err := generationsvc.BindAcceptedProviderRequest(svc.store, task.ID, hold.UpstreamTaskID); err != nil {
+		if err := svc.bindAcceptedProviderForLease(task, owner, hold.UpstreamTaskID); err != nil {
 			return err
 		}
-		task.ProviderRequestID = strings.TrimSpace(hold.UpstreamTaskID)
 	}
-	if err := generationrepository.NewStore(svc.store).UpdateTaskProviderState(task.ID, hold.UpstreamTaskID, "poll", nil); err != nil {
+	if err := generationsvc.UpdateTaskProviderStateForLease(svc.store, task.ID, owner, hold.UpstreamTaskID, "poll", nil); err != nil {
 		return err
 	}
 	progress := task.Progress
@@ -449,7 +502,7 @@ func declarativeTaskResult(mode string, out map[string]any) (map[string]any, err
 		}
 		result["media"] = []any{declarativeResultMediaItem("video", url)}
 	default:
-		return nil, settingssvc.BadRequest("不支持的回查类型")
+		return nil, kernel.BadRequest("不支持的回查类型")
 	}
 	return result, nil
 }
@@ -492,7 +545,11 @@ func (svc Service) resumeUnifiedTaskMedia(ctx context.Context, task *generationd
 	if err != nil {
 		return svc.handleMediaRecoveryFailure(svc.store, task, owner, &generationsvc.MediaRecoveryError{Stage: "download", Cause: err})
 	}
-	return svc.succeedUnifiedTaskWithAssetRecovery(ctx, task, owner, result, 100)
+	return svc.succeedUnifiedTaskWithMediaRecovery(ctx, task, owner, result, 100, mediaRecoveryBillingDecision{
+		RefundedBilling: checkpoint.RefundedBilling,
+		ActorID:         checkpoint.ActorID,
+		ActorRole:       checkpoint.ActorRole,
+	})
 }
 
 func (svc Service) rebuildTaskProtocolExecution(ctx context.Context, task *generationdto.Task) (context.Context, channelsvc.Input, protocol.Adapter, string, error) {

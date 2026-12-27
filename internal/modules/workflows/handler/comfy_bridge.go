@@ -3,6 +3,7 @@ package workflows
 import (
 	"context"
 	"errors"
+	workflowsapp "mfncanvas/internal/modules/workflows/application"
 	workflowsdto "mfncanvas/internal/modules/workflows/dto"
 	"net/http"
 	"strings"
@@ -20,27 +21,10 @@ const (
 	comfyBridgeResultBodyLimit    = 129 << 20
 )
 
-// UserComfyBridges 当前用户查看/注册个人 Comfy Bridge。
-func (endpoints Endpoints) UserComfyBridges(w http.ResponseWriter, r *http.Request) {
-	endpoints.manageComfyBridges(w, r, "personal", "")
-}
-
 // AdminComfyBridges 管理端查看/注册系统 Comfy Bridge。
 func (endpoints Endpoints) AdminComfyBridges(w http.ResponseWriter, r *http.Request) {
-	endpoints.manageComfyBridges(w, r, "system", "system")
-}
-
-func (endpoints Endpoints) manageComfyBridges(w http.ResponseWriter, r *http.Request, scope, ownerID string) {
-	if scope == "personal" {
-		user, ok := endpoints.UserFromContext(r.Context())
-		if !ok {
-			httpx.FailWithStatus(w, http.StatusUnauthorized, "请先登录")
-			return
-		}
-		ownerID = user.ID
-	}
 	if r.Method == http.MethodGet {
-		items, err := endpoints.ComfyBridgeUseCases.ListComfyBridges(scope, ownerID)
+		items, err := endpoints.ComfyBridgeUseCases.ListComfyBridges("system", "system")
 		if err != nil {
 			httpx.FailError(w, err)
 			return
@@ -54,7 +38,7 @@ func (endpoints Endpoints) manageComfyBridges(w http.ResponseWriter, r *http.Req
 	if err := httpx.DecodeJSONWithLimit(w, r, &input, comfyBridgeNameBodyLimit); err != nil {
 		return
 	}
-	registration, err := endpoints.ComfyBridgeUseCases.RegisterComfyBridge(scope, ownerID, strings.TrimSpace(input.Name))
+	registration, err := endpoints.ComfyBridgeUseCases.RegisterComfyBridge("system", "system", strings.TrimSpace(input.Name))
 	if err != nil {
 		httpx.FailError(w, err)
 		return
@@ -62,27 +46,13 @@ func (endpoints Endpoints) manageComfyBridges(w http.ResponseWriter, r *http.Req
 	httpx.OK(w, registration)
 }
 
-// UserComfyBridgeInspect 当前用户检查个人 Bridge 的工作流合同。
-func (endpoints Endpoints) UserComfyBridgeInspect(w http.ResponseWriter, r *http.Request) {
-	user, ok := endpoints.UserFromContext(r.Context())
-	if !ok {
-		httpx.FailWithStatus(w, http.StatusUnauthorized, "请先登录")
-		return
-	}
-	endpoints.inspectComfyBridge(w, r, "personal", user.ID)
-}
-
 // AdminComfyBridgeInspect 管理端检查系统 Bridge 的工作流合同。
 func (endpoints Endpoints) AdminComfyBridgeInspect(w http.ResponseWriter, r *http.Request) {
-	endpoints.inspectComfyBridge(w, r, "system", "system")
-}
-
-func (endpoints Endpoints) inspectComfyBridge(w http.ResponseWriter, r *http.Request, scope, ownerID string) {
 	var input workflowssvc.ComfyBridgeInspectInput
 	if err := httpx.DecodeJSONWithLimit(w, r, &input, comfyBridgeInspectBodyLimit); err != nil {
 		return
 	}
-	result, err := endpoints.ComfyBridgeUseCases.InspectComfyBridge(r.Context(), scope, ownerID, input)
+	result, err := endpoints.ComfyBridgeUseCases.InspectComfyBridge(r.Context(), "system", "system", input)
 	if err != nil {
 		httpx.FailError(w, err)
 		return
@@ -90,23 +60,9 @@ func (endpoints Endpoints) inspectComfyBridge(w http.ResponseWriter, r *http.Req
 	httpx.OK(w, result)
 }
 
-// UserDeleteComfyBridge 当前用户删除个人 Bridge。
-func (endpoints Endpoints) UserDeleteComfyBridge(w http.ResponseWriter, r *http.Request, id string) {
-	user, ok := endpoints.UserFromContext(r.Context())
-	if !ok {
-		httpx.FailWithStatus(w, http.StatusUnauthorized, "请先登录")
-		return
-	}
-	endpoints.deleteComfyBridge(w, r, "personal", user.ID, id)
-}
-
 // AdminDeleteComfyBridge 管理端删除系统 Bridge。
 func (endpoints Endpoints) AdminDeleteComfyBridge(w http.ResponseWriter, r *http.Request, id string) {
-	endpoints.deleteComfyBridge(w, r, "system", "system", id)
-}
-
-func (endpoints Endpoints) deleteComfyBridge(w http.ResponseWriter, r *http.Request, scope, ownerID, id string) {
-	if err := endpoints.ComfyBridgeUseCases.DeleteComfyBridge(r.Context(), scope, ownerID, strings.TrimSpace(id)); err != nil {
+	if err := endpoints.ComfyBridgeUseCases.DeleteComfyBridge(r.Context(), "system", "system", strings.TrimSpace(id)); err != nil {
 		httpx.FailError(w, err)
 		return
 	}
@@ -114,9 +70,9 @@ func (endpoints Endpoints) deleteComfyBridge(w http.ResponseWriter, r *http.Requ
 }
 
 // bridgeForRequest 从中间件写入的上下文读取已认证 Bridge；直接调用 handler 时回退到显式 Bearer 鉴权。
-func (endpoints Endpoints) bridgeForRequest(w http.ResponseWriter, r *http.Request) (ComfyBridge, bool) {
+func (endpoints Endpoints) bridgeForRequest(w http.ResponseWriter, r *http.Request) (workflowsdto.ComfyBridge, bool) {
 	if identity, ok := httpx.BridgeIdentity(r.Context()); ok {
-		if bridge, ok := identity.(ComfyBridge); ok {
+		if bridge, ok := identity.(workflowsdto.ComfyBridge); ok {
 			return bridge, true
 		}
 	}
@@ -129,9 +85,13 @@ func (endpoints Endpoints) bridgeForRequest(w http.ResponseWriter, r *http.Reque
 	bridge, err := endpoints.ComfyBridgeUseCases.AuthenticateComfyBridge(token)
 	if err != nil {
 		httpx.FailWithStatus(w, http.StatusUnauthorized, "Bridge Token 无效")
-		return ComfyBridge{}, false
+		return workflowsdto.ComfyBridge{}, false
 	}
 	return bridge, true
+}
+
+func comfyBridgeRef(bridge workflowsdto.ComfyBridge) workflowsapp.ComfyBridgeRef {
+	return workflowsapp.ComfyBridgeRef{ID: bridge.ID, OwnerScope: bridge.OwnerScope, OwnerID: bridge.OwnerID}
 }
 
 // AuthenticateBridgeForMiddleware 供 router 桥接中间件复用的鉴权器。
@@ -157,7 +117,7 @@ func (endpoints Endpoints) BridgeComfyHeartbeat(w http.ResponseWriter, r *http.R
 	if err := httpx.DecodeJSONWithLimit(w, r, &input, comfyBridgeHeartbeatBodyLimit); err != nil {
 		return
 	}
-	if err := endpoints.ComfyBridgeUseCases.HeartbeatComfyBridge(bridge, input.Capabilities); err != nil {
+	if err := endpoints.ComfyBridgeUseCases.HeartbeatComfyBridge(bridge.ID, input.Capabilities); err != nil {
 		httpx.FailError(w, err)
 		return
 	}
@@ -172,7 +132,7 @@ func (endpoints Endpoints) BridgeComfyPoll(w http.ResponseWriter, r *http.Reques
 	}
 	query := r.URL.Query()
 	queue := strings.TrimSpace(query.Get("queue"))
-	job, err := endpoints.ComfyBridgeUseCases.PollComfyBridge(r.Context(), bridge, queue)
+	job, err := endpoints.ComfyBridgeUseCases.PollComfyBridge(r.Context(), comfyBridgeRef(bridge), queue)
 	if err != nil {
 		httpx.FailError(w, err)
 		return
@@ -181,7 +141,7 @@ func (endpoints Endpoints) BridgeComfyPoll(w http.ResponseWriter, r *http.Reques
 	cleanupID := strings.TrimSpace(query.Get("cleanupRequestId"))
 	cleanupToken := strings.TrimSpace(query.Get("cleanupLeaseToken"))
 	if cleanupID != "" && cleanupToken != "" {
-		acknowledged, cleanupErr := endpoints.ComfyBridgeUseCases.ConfirmComfyBridgeResultCleanup(bridge, cleanupID, cleanupToken)
+		acknowledged, cleanupErr := endpoints.ComfyBridgeUseCases.ConfirmComfyBridgeResultCleanup(comfyBridgeRef(bridge), cleanupID, cleanupToken)
 		if cleanupErr != nil {
 			httpx.FailError(w, cleanupErr)
 			return
@@ -207,7 +167,7 @@ func (endpoints Endpoints) BridgeComfyLease(w http.ResponseWriter, r *http.Reque
 	if err := httpx.DecodeJSONWithLimit(w, r, &input, comfyBridgeLeaseBodyLimit); err != nil {
 		return
 	}
-	expiresAt, accepted, err := endpoints.ComfyBridgeUseCases.RenewComfyBridgeLease(bridge, input.RequestID, input.LeaseToken, input.Checkpoint)
+	expiresAt, accepted, err := endpoints.ComfyBridgeUseCases.RenewComfyBridgeLease(bridge.ID, input.RequestID, input.LeaseToken, input.Checkpoint)
 	if err != nil {
 		httpx.FailError(w, err)
 		return
@@ -221,6 +181,8 @@ type comfyBridgeResultRequest struct {
 	Status     string         `json:"status"`
 	Result     map[string]any `json:"result,omitempty"`
 	Error      string         `json:"error,omitempty"`
+	// Dispatch 为 unknown 表示提交 ComfyUI 期间中断且无法确认结果，服务端必须转待核对而非自动退款。
+	Dispatch string `json:"dispatch,omitempty"`
 }
 
 // BridgeComfyResult 桥接客户端回传任务结果（大结果保留 129 MiB 显式上限）。
@@ -235,12 +197,13 @@ func (endpoints Endpoints) BridgeComfyResult(w http.ResponseWriter, r *http.Requ
 	}
 	acknowledged, err := endpoints.ComfyBridgeUseCases.CompleteComfyBridge(
 		r.Context(),
-		bridge,
+		comfyBridgeRef(bridge),
 		input.RequestID,
 		input.LeaseToken,
 		input.Status,
 		input.Result,
 		input.Error,
+		input.Dispatch,
 	)
 	if err != nil {
 		if errors.Is(err, workflowsdto.ErrComfyBridgeLeaseLost) {

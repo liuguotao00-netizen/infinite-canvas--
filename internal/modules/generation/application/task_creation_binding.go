@@ -15,9 +15,10 @@ import (
 	channelsvc "mfncanvas/internal/modules/channels/service"
 	generationrepository "mfncanvas/internal/modules/generation/repository"
 	generationsvc "mfncanvas/internal/modules/generation/service"
-	settingssvc "mfncanvas/internal/modules/settings/service"
 	kernel "mfncanvas/internal/platform/kernel"
 	"mfncanvas/internal/platform/secret"
+	billingrules "mfncanvas/internal/shared/billingrules"
+	"mfncanvas/internal/shared/protocol"
 	taskstate "mfncanvas/internal/shared/taskstate"
 )
 
@@ -41,7 +42,7 @@ func prepareVideoDraftTask(store *gorm.DB, actor Actor, req *generationsvc.Creat
 	taskType := strings.TrimSpace(req.Type)
 	mode := strings.TrimSpace(fmt.Sprint(input["mode"]))
 	if (taskType != "canvas_video" && taskType != "video") || mode != "video" || projectID == "" || (creating && sourceID != "") || taskInputUsesWorkflowProvider(input) {
-		return settingssvc.BadRequest("视频样片请求无效")
+		return kernel.BadRequest("视频样片请求无效")
 	}
 	if creating {
 		return nil
@@ -51,15 +52,15 @@ func prepareVideoDraftTask(store *gorm.DB, actor Actor, req *generationsvc.Creat
 		return err
 	}
 	if !found || (source.Type != "canvas_video" && source.Type != "video") || source.Status != taskstate.TaskStatusSucceeded || source.ProjectID != projectID || strings.TrimSpace(source.ProviderRequestID) == "" {
-		return settingssvc.BadRequest("找不到当前画布中已完成的样片任务")
+		return kernel.BadRequest("找不到当前画布中已完成的样片任务")
 	}
 	var originalFields map[string]any
 	if json.Unmarshal([]byte(source.InputJSON), &originalFields) != nil || strings.TrimSpace(fmt.Sprint(originalFields["mode"])) != "video" {
-		return settingssvc.BadRequest("原样片任务数据无效")
+		return kernel.BadRequest("原样片任务数据无效")
 	}
 	originalMetadata, _ := originalFields["metadata"].(map[string]any)
 	if draft, _ := originalMetadata["videoDraft"].(bool); !draft {
-		return settingssvc.BadRequest("原任务没有使用当前协议创建样片，请重新生成样片")
+		return kernel.BadRequest("原任务没有使用当前协议创建样片，请重新生成样片")
 	}
 	config, _ := input["config"].(map[string]any)
 	originalConfig, _ := originalFields["config"].(map[string]any)
@@ -89,64 +90,84 @@ func prepareVideoDraftTask(store *gorm.DB, actor Actor, req *generationsvc.Creat
 }
 
 func (svc Service) captureTaskProtocolBinding(store *gorm.DB, input map[string]any, selected *ChannelModel) (string, error) {
+	binding, _, hasBinding, err := svc.captureTaskProtocolBindingStruct(store, input, nil, selected)
+	if err != nil || !hasBinding {
+		return "", err
+	}
+	raw, err := json.Marshal(binding)
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
+}
+
+// captureTaskProtocolBindingStruct 构造结构化协议发行包绑定并同时返回已选中的发行包注册表：
+// 调用方若已加载 channel 与 selected，直接传入即可完全避免重复查库与 JSON 序列化往返。
+func (svc Service) captureTaskProtocolBindingStruct(store *gorm.DB, input map[string]any, preloadedChannel *channelsdto.ChannelRuntime, selected *ChannelModel) (generationsvc.TaskProtocolBinding, *protocol.Registry, bool, error) {
 	if selected != nil && isWorkflowProviderProtocol(selected.Protocol) {
-		return "", nil
+		return generationsvc.TaskProtocolBinding{}, nil, false, nil
 	}
 	config, _ := input["config"].(map[string]any)
 	if taskInputUsesWorkflowProvider(input) || isWorkflowProviderProtocol(stringValueAny(config["interfaceType"])) {
-		return "", nil
+		return generationsvc.TaskProtocolBinding{}, nil, false, nil
 	}
 	channelID := stringValueAny(config["channelId"])
 	if channelID == "" || channelID == "custom" {
-		return "", nil
+		return generationsvc.TaskProtocolBinding{}, nil, false, nil
 	}
 	if selected == nil {
 		modelKey := strings.TrimPrefix(stringValueAny(config["model"]), "models/")
 		if svc.deps.Channels.GetChannelModel == nil {
-			return "", errors.New("渠道查询能力未配置")
+			return generationsvc.TaskProtocolBinding{}, nil, false, errors.New("渠道查询能力未配置")
 		}
 		row, found, lookupErr := svc.deps.Channels.GetChannelModel(store, channelID, modelKey)
 		if lookupErr != nil {
-			return "", lookupErr
+			return generationsvc.TaskProtocolBinding{}, nil, false, lookupErr
 		}
 		if !found {
-			return "", channelsvc.InvalidModelSelection("指定的模型不存在")
+			return generationsvc.TaskProtocolBinding{}, nil, false, channelsvc.InvalidModelSelection("指定的模型不存在")
 		}
 		selected = &row
 	}
 	if isWorkflowProviderProtocol(selected.Protocol) {
-		return "", nil
+		return generationsvc.TaskProtocolBinding{}, nil, false, nil
 	}
 	providerID := strings.TrimSpace(selected.Protocol)
 	priceRevision, hasPrice := generationsvc.ConfigRevision(config, "priceRevision")
 	profileRevision, hasProfile := generationsvc.ConfigRevision(config, "profileRevision")
 	if providerID != stringValueAny(config["interfaceType"]) || selected.ChannelID != channelID || selected.ProtocolRelease != stringValueAny(config["protocolRelease"]) || !hasPrice || !hasProfile || selected.PriceVersion != priceRevision || selected.CapabilityVersion != profileRevision {
-		return "", channelsvc.InvalidModelSelection("模型配置已更新，请重新选择")
+		return generationsvc.TaskProtocolBinding{}, nil, false, channelsvc.InvalidModelSelection("模型配置已更新，请重新选择")
 	}
 	if svc.deps.Runtime.ProtocolRegistry == nil {
-		return "", errors.New("协议注册表不可用")
+		return generationsvc.TaskProtocolBinding{}, nil, false, errors.New("协议注册表不可用")
 	}
 	registry, err := svc.deps.Runtime.ProtocolRegistry()
 	if err != nil {
-		return "", err
+		return generationsvc.TaskProtocolBinding{}, nil, false, err
 	}
 	release, err := channelsvc.SelectModelRelease(registry, providerID, selected.ProtocolRelease)
 	if err != nil || release.SHA256 == "" {
-		return "", err
+		return generationsvc.TaskProtocolBinding{}, nil, false, err
 	}
-	if svc.deps.Channels.GetModelChannel == nil {
-		return "", errors.New("渠道查询能力未配置")
-	}
-	channel, found, err := svc.deps.Channels.GetModelChannel(store, channelID)
-	if err != nil {
-		return "", err
-	}
-	if !found || !channel.Enabled {
-		return "", errors.New("系统渠道不存在或已停用")
+	var channel channelsdto.ChannelRuntime
+	if preloadedChannel != nil && strings.TrimSpace(preloadedChannel.ID) == channelID {
+		channel = *preloadedChannel
+	} else {
+		if svc.deps.Channels.GetModelChannel == nil {
+			return generationsvc.TaskProtocolBinding{}, nil, false, errors.New("渠道查询能力未配置")
+		}
+		loaded, found, loadErr := svc.deps.Channels.GetModelChannel(store, channelID)
+		if loadErr != nil {
+			return generationsvc.TaskProtocolBinding{}, nil, false, loadErr
+		}
+		if !found || !loaded.Enabled {
+			return generationsvc.TaskProtocolBinding{}, nil, false, errors.New("系统渠道不存在或已停用")
+		}
+		channel = loaded
 	}
 	connection, err := protocolConnectionRef(&channel)
 	if err != nil {
-		return "", err
+		return generationsvc.TaskProtocolBinding{}, nil, false, err
 	}
 	binding := generationsvc.TaskProtocolBinding{
 		PluginID: release.PluginID, Version: release.Version, Digest: release.SHA256, ProviderID: providerID,
@@ -155,11 +176,7 @@ func (svc Service) captureTaskProtocolBinding(store *gorm.DB, input map[string]a
 		Capability: selected.Capability, CapabilityConfig: selected.CapabilityConfigJSON,
 		CapabilityVersion: selected.CapabilityVersion, PriceVersion: selected.PriceVersion,
 	}
-	raw, err := json.Marshal(binding)
-	if err != nil {
-		return "", err
-	}
-	return string(raw), nil
+	return binding, release.Registry, true, nil
 }
 
 func protocolConnectionRef(channel *channelsdto.ChannelRuntime) (string, error) {
@@ -237,7 +254,8 @@ func referenceVideoUsageFromSlice(raw []any) generationsvc.ReferenceVideoUsage {
 		return generationsvc.ReferenceVideoUsage{}
 	}
 	usage := generationsvc.ReferenceVideoUsage{Count: int64(len(raw)), AllDurationsKnown: true}
-	var totalMs int64
+	// 与渠道报价 referenceVideoSecondsFromIntent 一致：逐段毫秒向上取整为秒后求和。
+	var totalSeconds int64
 	for _, item := range raw {
 		media, _ := item.(map[string]any)
 		ms := int64(0)
@@ -252,19 +270,16 @@ func referenceVideoUsageFromSlice(raw []any) generationsvc.ReferenceVideoUsage {
 			usage.AllDurationsKnown = false
 			continue
 		}
-		if ms > math.MaxInt64-totalMs {
-			// 时长累加溢出视为证据不可用，由计费准入拒绝开启参考视频计费，禁止静默回绕。
+		seconds := billingrules.MillisToCeilSeconds(ms)
+		if seconds <= 0 || seconds > math.MaxInt64-totalSeconds {
+			// 秒数累加溢出视为证据不可用，由计费准入拒绝开启参考视频计费，禁止静默回绕。
 			usage.AllDurationsKnown = false
 			continue
 		}
-		totalMs += ms
+		totalSeconds += seconds
 	}
 	if usage.AllDurationsKnown {
-		if totalMs > math.MaxInt64-999 {
-			usage.AllDurationsKnown = false
-		} else {
-			usage.Seconds = (totalMs + 999) / 1000
-		}
+		usage.Seconds = totalSeconds
 	}
 	return usage
 }

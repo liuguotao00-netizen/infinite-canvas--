@@ -4,11 +4,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	kernel "mfncanvas/internal/platform/kernel"
 	"sort"
 	"strings"
-
-	settingssvc "mfncanvas/internal/modules/settings/service"
-	kernel "mfncanvas/internal/platform/kernel"
 )
 
 const maxIdempotencyKeyLen = 190
@@ -17,10 +15,10 @@ const maxIdempotencyKeyLen = 190
 func NormalizeIdempotencyKey(raw string) (string, error) {
 	key := strings.TrimSpace(raw)
 	if key == "" {
-		return "", settingssvc.BadRequest("缺少 idempotencyKey")
+		return "", kernel.BadRequest("缺少 idempotencyKey")
 	}
 	if len(key) > maxIdempotencyKeyLen {
-		return "", settingssvc.BadRequest("idempotencyKey 过长")
+		return "", kernel.BadRequest("idempotencyKey 过长")
 	}
 	return key, nil
 }
@@ -47,7 +45,7 @@ func TaskRequestHash(req CreateTaskRequest) string {
 }
 
 // DraftRequestHash 计算工作流草稿请求指纹。
-func DraftRequestHash(prompt, model, channelID, protocol string, references []string) string {
+func DraftRequestHash(prompt, model, channelID string, references []string) string {
 	refs := make([]string, 0, len(references))
 	for _, item := range references {
 		refs = append(refs, item)
@@ -56,7 +54,6 @@ func DraftRequestHash(prompt, model, channelID, protocol string, references []st
 		"prompt":     strings.TrimSpace(prompt),
 		"model":      strings.TrimSpace(model),
 		"channelId":  strings.TrimSpace(channelID),
-		"protocol":   strings.TrimSpace(protocol),
 		"references": refs,
 	})
 }

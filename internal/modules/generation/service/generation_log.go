@@ -8,7 +8,7 @@ import (
 
 	generationrepository "mfncanvas/internal/modules/generation/repository"
 
-	generationdto "mfncanvas/internal/modules/generation/dto"
+	generationmodel "mfncanvas/internal/modules/generation/model"
 	"strconv"
 	"strings"
 	"time"
@@ -16,7 +16,7 @@ import (
 
 const GenerationLogLimit = 1000
 
-func VideoGenerationPayloads(logs []generationdto.VideoGenerationLog) []json.RawMessage {
+func VideoGenerationPayloads(logs []generationmodel.VideoGenerationLog) []json.RawMessage {
 	result := make([]json.RawMessage, 0, len(logs))
 	for _, log := range logs {
 		if strings.TrimSpace(log.PayloadJSON) != "" {
@@ -26,7 +26,7 @@ func VideoGenerationPayloads(logs []generationdto.VideoGenerationLog) []json.Raw
 	return result
 }
 
-func ImageGenerationPayloads(logs []generationdto.ImageGenerationLog) []json.RawMessage {
+func ImageGenerationPayloads(logs []generationmodel.ImageGenerationLog) []json.RawMessage {
 	result := make([]json.RawMessage, 0, len(logs))
 	for _, log := range logs {
 		if strings.TrimSpace(log.PayloadJSON) != "" {
@@ -97,7 +97,7 @@ func FirstGenerationLogValue(values ...string) string {
 }
 
 func CleanupGenerationLogs(store *gorm.DB) {
-	before := time.Now().Add(-7 * 24 * time.Hour).Format(time.RFC3339)
+	before := time.Now().UTC().Add(-7 * 24 * time.Hour).Format(time.RFC3339)
 	_ = generationrepository.NewStore(store).CleanupDeletedVideoGenerationLogs(before)
 	_ = generationrepository.NewStore(store).CleanupDeletedImageGenerationLogs(before)
 }

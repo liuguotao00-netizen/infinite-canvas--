@@ -1,6 +1,7 @@
 package billing
 
 import (
+	billingdto "mfncanvas/internal/modules/billing/dto"
 	"mfncanvas/internal/platform/httpx"
 	"net/http"
 )
@@ -12,7 +13,7 @@ func (endpoints Endpoints) MembershipStatus(w http.ResponseWriter, r *http.Reque
 		httpx.FailWithStatus(w, http.StatusUnauthorized, "未登录")
 		return
 	}
-	result, err := endpoints.MembershipUseCases.GetMembershipStatus(actor)
+	result, err := endpoints.MembershipUseCases.GetMembershipStatus(actor.Actor())
 	if err != nil {
 		httpx.FailError(w, err)
 		return
@@ -33,7 +34,7 @@ func (endpoints Endpoints) AdminSaveMembershipSales(w http.ResponseWriter, r *ht
 	if err := httpx.DecodeJSON(w, r, &req); err != nil {
 		return
 	}
-	result, err := endpoints.MembershipUseCases.AdminSaveMembershipSales(actor, req.SalesEnabled)
+	result, err := endpoints.MembershipUseCases.AdminSaveMembershipSales(actor.Actor(), req.SalesEnabled)
 	if err != nil {
 		httpx.FailError(w, err)
 		return
@@ -54,7 +55,7 @@ func (endpoints Endpoints) AdminSaveStorageSales(w http.ResponseWriter, r *http.
 	if err := httpx.DecodeJSON(w, r, &req); err != nil {
 		return
 	}
-	result, err := endpoints.MembershipUseCases.AdminSaveStorageSales(actor, req.SalesEnabled)
+	result, err := endpoints.MembershipUseCases.AdminSaveStorageSales(actor.Actor(), req.SalesEnabled)
 	if err != nil {
 		httpx.FailError(w, err)
 		return
@@ -69,11 +70,11 @@ func (endpoints Endpoints) AdminSaveMembershipCard(w http.ResponseWriter, r *htt
 		httpx.FailWithStatus(w, http.StatusUnauthorized, "未登录")
 		return
 	}
-	var card MembershipCard
+	var card billingdto.MembershipCard
 	if err := httpx.DecodeJSON(w, r, &card); err != nil {
 		return
 	}
-	result, err := endpoints.MembershipUseCases.AdminSaveMembershipCard(actor, term, card)
+	result, err := endpoints.MembershipUseCases.AdminSaveMembershipCard(actor.Actor(), term, card)
 	if err != nil {
 		httpx.FailError(w, err)
 		return

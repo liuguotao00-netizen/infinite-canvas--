@@ -59,7 +59,25 @@ func (svc Service) queryWorkflowBillingTask(ctx context.Context, record *generat
 		return generationsvc.TaskQueryResult{Kind: generationsvc.TaskQueryFailed, Message: "读取 Bridge 请求失败"}, nil
 	}
 	if hasBridge {
-		return queryComfyBridgeBillingTask(record, providerID, bridge.Status, bridge.ResultJSON, bridge.Error), nil
+		resultPersistFailed := workflowsrepository.ComfyBridgeCheckpointResultPersistenceFailed(bridge.CheckpointJSON)
+		explicitUpstreamFailed := workflowsrepository.ComfyBridgeCheckpointUpstreamFailed(bridge.CheckpointJSON)
+		explicitRejected := workflowsrepository.ComfyBridgeCheckpointRejected(bridge.CheckpointJSON)
+		taskSendingOrSubmitted := record.ProviderDispatchState == taskstate.DispatchSending ||
+			record.ProviderDispatchState == taskstate.DispatchUnknown ||
+			record.ProviderDispatchState == taskstate.DispatchAccepted ||
+			bridge.ClaimedAt != nil
+		dispatchUnknown := workflowsrepository.ComfyBridgeCheckpointSubmissionUnknown(bridge.CheckpointJSON) ||
+			(!resultPersistFailed && workflowsrepository.ComfyBridgeCheckpointSubmitted(bridge.CheckpointJSON) && !explicitUpstreamFailed) ||
+			(!resultPersistFailed && !explicitUpstreamFailed && !explicitRejected && taskSendingOrSubmitted)
+		return queryComfyBridgeBillingTask(
+			record,
+			providerID,
+			bridge.Status,
+			bridge.ResultJSON,
+			bridge.Error,
+			dispatchUnknown,
+			resultPersistFailed,
+		), nil
 	}
 	if generationsvc.TaskStatusTerminal(record.Status) {
 		return persistedWorkflowQueryResult(record), nil
@@ -83,6 +101,20 @@ func (svc Service) queryWorkflowBillingTask(ctx context.Context, record *generat
 		return generationsvc.TaskQueryResult{Kind: generationsvc.TaskQueryUnauthorized, ProviderRequestID: providerID, Message: "无权查询上游任务"}, nil
 	}
 	if pollErr != nil {
+		if errors.Is(pollErr, workflowssvc.ErrRunningHubResultUncertain) {
+			evidence := workflowQueryEvidence(record, providerID)
+			evidence.UpstreamSucceeded = true
+			evidence.ResultPersistenceFailed = true
+			evidence.UpstreamFailed = false
+			evidence.ProviderSubmitted = false
+			evidence.SubmissionOutcome = "unknown"
+			evidence.Summary = pollErr.Error()
+			evidence.RecordedAt = time.Now().UTC().Format(time.RFC3339)
+			return generationsvc.TaskQueryResult{
+				Kind: generationsvc.TaskQueryTerminal, Status: string(taskstate.TaskStatusFailed),
+				ProviderRequestID: providerID, Evidence: evidence,
+			}, nil
+		}
 		if errors.Is(pollErr, workflowssvc.ErrRunningHubTaskTerminal) {
 			evidence := workflowQueryEvidence(record, providerID)
 			evidence.UpstreamFailed = true
@@ -112,17 +144,37 @@ func (svc Service) queryWorkflowBillingTask(ctx context.Context, record *generat
 	}, nil
 }
 
-func queryComfyBridgeBillingTask(record *generationsvc.WorkflowTaskRecord, providerID, status, resultJSON, bridgeError string) generationsvc.TaskQueryResult {
+func queryComfyBridgeBillingTask(record *generationsvc.WorkflowTaskRecord, providerID, status, resultJSON, bridgeError string, dispatchUnknown, resultPersistenceFailed bool) generationsvc.TaskQueryResult {
 	switch strings.TrimSpace(status) {
 	case "pending", "claimed":
 		return generationsvc.TaskQueryResult{Kind: generationsvc.TaskQueryPending, ProviderRequestID: providerID, Message: "Bridge 任务尚未完成"}
 	case "failed":
 		evidence := workflowQueryEvidence(record, providerID)
+		evidence.Summary = strings.TrimSpace(bridgeError)
+		evidence.RecordedAt = time.Now().UTC().Format(time.RFC3339)
+		if resultPersistenceFailed {
+			evidence.UpstreamSucceeded = true
+			evidence.ResultPersistenceFailed = true
+			evidence.ProviderSubmitted = true
+			evidence.SubmissionOutcome = "accepted"
+			return generationsvc.TaskQueryResult{
+				Kind: generationsvc.TaskQueryTerminal, Status: string(taskstate.TaskStatusFailed),
+				ProviderRequestID: providerID, Evidence: evidence,
+			}
+		}
+		if dispatchUnknown {
+			// 提交/执行 ComfyUI 结果未知：查单只能证明结果未知，不得伪装成“已受理且上游失败”退款。
+			evidence.SubmissionOutcome = "unknown"
+			evidence.UpstreamFailed = false
+			evidence.ProviderSubmitted = false
+			return generationsvc.TaskQueryResult{
+				Kind: generationsvc.TaskQueryTerminal, Status: string(taskstate.TaskStatusFailed),
+				ProviderRequestID: providerID, Evidence: evidence,
+			}
+		}
 		evidence.UpstreamFailed = true
 		evidence.ProviderSubmitted = true
 		evidence.SubmissionOutcome = "accepted"
-		evidence.Summary = strings.TrimSpace(bridgeError)
-		evidence.RecordedAt = time.Now().UTC().Format(time.RFC3339)
 		return generationsvc.TaskQueryResult{
 			Kind: generationsvc.TaskQueryTerminal, Status: string(taskstate.TaskStatusFailed),
 			ProviderRequestID: providerID, Evidence: evidence,
@@ -166,7 +218,7 @@ func (svc Service) workflowQueryChannel(record *generationsvc.WorkflowTaskRecord
 	}
 	if channelID == "" {
 		exec := generationsvc.ParseTaskExecEnvelope(record.InputJSON)
-		channelID = kernel.FirstNonBlankRaw(exec.ChannelID, exec.UserChannelID)
+		channelID = strings.TrimSpace(exec.ChannelID)
 	}
 	if channelID == "" {
 		return channelsdto.ChannelRuntime{}, false, nil

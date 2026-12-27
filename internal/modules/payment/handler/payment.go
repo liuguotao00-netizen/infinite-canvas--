@@ -85,23 +85,37 @@ func (endpoints Endpoints) GetPaymentOrder(w http.ResponseWriter, r *http.Reques
 }
 
 // PaymentNotify 接收第三方支付回调（原始报文保留给插件验签，硬限制 1 MiB）。
+// GET 回调（如易支付等）直接提取 URL RawQuery 传给验签并校验长度上限，避免读取空 Body 导致验签失败。
 func (endpoints Endpoints) PaymentNotify(w http.ResponseWriter, r *http.Request, providerID, configID string) {
 	const maxPaymentNotifyBody = 1 << 20
-	r.Body = http.MaxBytesReader(w, r.Body, maxPaymentNotifyBody)
-	body, err := io.ReadAll(r.Body)
-	if err != nil {
-		status, contentType, respBody := endpoints.PaymentUseCases.PaymentNotificationResponse(providerID, false)
-		writePaymentNotify(w, status, contentType, respBody)
-		return
-	}
-	if len(body) == 0 && r.Method == http.MethodPost {
-		_ = r.ParseForm()
-		body = []byte(r.Form.Encode())
-	}
-	if len(body) > maxPaymentNotifyBody {
-		status, contentType, respBody := endpoints.PaymentUseCases.PaymentNotificationResponse(providerID, false)
-		writePaymentNotify(w, status, contentType, respBody)
-		return
+	var body []byte
+	if r.Method == http.MethodGet {
+		if r.URL != nil {
+			body = []byte(r.URL.RawQuery)
+		}
+		if len(body) > maxPaymentNotifyBody {
+			status, contentType, respBody := endpoints.PaymentUseCases.PaymentNotificationResponse(providerID, false)
+			writePaymentNotify(w, status, contentType, respBody)
+			return
+		}
+	} else {
+		r.Body = http.MaxBytesReader(w, r.Body, maxPaymentNotifyBody)
+		var err error
+		body, err = io.ReadAll(r.Body)
+		if err != nil {
+			status, contentType, respBody := endpoints.PaymentUseCases.PaymentNotificationResponse(providerID, false)
+			writePaymentNotify(w, status, contentType, respBody)
+			return
+		}
+		if len(body) == 0 && r.Method == http.MethodPost {
+			_ = r.ParseForm()
+			body = []byte(r.Form.Encode())
+		}
+		if len(body) > maxPaymentNotifyBody {
+			status, contentType, respBody := endpoints.PaymentUseCases.PaymentNotificationResponse(providerID, false)
+			writePaymentNotify(w, status, contentType, respBody)
+			return
+		}
 	}
 	if err := endpoints.PaymentUseCases.AcceptPaymentNotification(r.Context(), providerID, configID, r.Header.Clone(), body); err != nil {
 		status, contentType, respBody := endpoints.PaymentUseCases.PaymentNotificationResponse(providerID, false)
@@ -209,11 +223,17 @@ func (endpoints Endpoints) AdminSyncPendingPaymentOrders(w http.ResponseWriter, 
 
 // AdminRunPaymentTradeBillReconciliation 管理端触发指定日期对账。
 func (endpoints Endpoints) AdminRunPaymentTradeBillReconciliation(w http.ResponseWriter, r *http.Request) {
+	actorID := ""
+	if endpoints.UserFromContext != nil {
+		if actor, ok := endpoints.UserFromContext(r.Context()); ok {
+			actorID = actor.ID
+		}
+	}
 	var request paymentsvc.RunPaymentReconciliationRequest
 	if err := httpx.DecodeJSON(w, r, &request); err != nil {
 		return
 	}
-	result, err := endpoints.PaymentUseCases.AdminRunPaymentTradeBillReconciliation(r.Context(), request)
+	result, err := endpoints.PaymentUseCases.AdminRunPaymentTradeBillReconciliation(r.Context(), actorID, request)
 	if err != nil {
 		httpx.FailError(w, err)
 		return

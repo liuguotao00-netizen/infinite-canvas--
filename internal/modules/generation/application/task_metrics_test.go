@@ -2,6 +2,7 @@ package application
 
 import (
 	"context"
+	"mfncanvas/internal/testutil/testdb"
 	"testing"
 	"time"
 
@@ -9,15 +10,15 @@ import (
 
 	billingdto "mfncanvas/internal/modules/billing/dto"
 	generationdto "mfncanvas/internal/modules/generation/dto"
+	generationmodel "mfncanvas/internal/modules/generation/model"
 	generationrepository "mfncanvas/internal/modules/generation/repository"
 	generationsvc "mfncanvas/internal/modules/generation/service"
-	"mfncanvas/internal/platform/database"
 	"mfncanvas/internal/platform/observability"
 	taskstate "mfncanvas/internal/shared/taskstate"
 )
 
 func TestTaskCancelRecordsStateTransitionMetric(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	metrics := observability.NewMetrics()
 	svc := New(store, Deps{
 		Billing: BillingDeps{FinalizeTaskOutcomeInTx: func(*gorm.DB, string, billingdto.TaskSettlementOutcome) error { return nil }},
@@ -34,7 +35,7 @@ func TestTaskCancelRecordsStateTransitionMetric(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := metrics.SampleValue("task_state_transitions_total", map[string]string{
-		"type": "canvas_image", "from": string(taskstate.TaskStatusQueued), "to": string(taskstate.TaskStatusCancelled),
+		"type": "canvas_image", "from": string(taskstate.TaskStatusRunning), "to": string(taskstate.TaskStatusCancelled),
 	})
 	if got < 1 {
 		t.Fatalf("task transition metric=%v", got)
@@ -42,7 +43,7 @@ func TestTaskCancelRecordsStateTransitionMetric(t *testing.T) {
 }
 
 func TestCreateTaskRecordsResultMetrics(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	submitCalls, reserved := 0, 0
 	metrics := observability.NewMetrics()
 	svc := idempotentWorkflowCreateService(t, store, &submitCalls, &reserved)
@@ -82,7 +83,7 @@ func TestCreateTaskRecordsResultMetrics(t *testing.T) {
 }
 
 func TestTaskCleanupRecordsResultAndPendingMetrics(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	seedCleanupResource(t, store, "res-metric-unique", "u1")
 	seedCleanupResource(t, store, "res-metric-keep", "u1")
 	seedHiddenImageTask(t, store, "task-metric-unique", "res-metric-unique")
@@ -94,7 +95,7 @@ func TestTaskCleanupRecordsResultAndPendingMetrics(t *testing.T) {
 	if err := generationrepository.NewStore(store).CreateTask(&visible); err != nil {
 		t.Fatal(err)
 	}
-	if err := generationrepository.NewStore(store).UpsertImageGenerationLogs("u1", []generationdto.ImageGenerationLog{{
+	if err := generationrepository.NewStore(store).UpsertImageGenerationLogs("u1", []generationmodel.ImageGenerationLog{{
 		ID: "hist-metric-keep", TaskID: visible.ID, ImageID: "res-metric-keep", Status: "succeeded",
 		PayloadJSON: `{"storageKey":"resource:res-metric-keep"}`, CreatedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z",
 	}}); err != nil {

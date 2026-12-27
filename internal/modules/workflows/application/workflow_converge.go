@@ -4,13 +4,22 @@ import (
 	"context"
 	"time"
 
+	"github.com/google/uuid"
+
 	generationsvc "mfncanvas/internal/modules/generation/service"
 )
 
-// ConvergeDueWorkflowTasks 在无页面轮询时仍推进已提交的 RunningHub/ComfyUI 任务。
-// 与用户 GetWorkflowTask 共用同一查询/终态路径，靠状态 CAS 避免二次提交。
+const (
+	workflowConvergeLease        = 30 * time.Second
+	workflowConvergePollInterval = 5 * time.Second
+)
+
+// ConvergeDueWorkflowTasks 在无页面轮询时仍推进已提交的 RunningHub/ComfyUI 任务：
+// 先在单事务内通过 FOR UPDATE SKIP LOCKED 认领并推进租约与下次轮询时间，
+// 事务提交后再逐条在事务外回查上游，与用户 GetWorkflowTask 共用同一状态 CAS 路径。
 func (svc Service) ConvergeDueWorkflowTasks(ctx context.Context) error {
-	rows, err := generationsvc.ListDueWorkflowTasks(svc.store, time.Now(), 50)
+	owner := "workflow-converge-" + uuid.NewString()
+	rows, err := generationsvc.ClaimDueWorkflowTasks(svc.store, owner, workflowConvergeLease, workflowConvergePollInterval, time.Now(), 50)
 	if err != nil {
 		return err
 	}

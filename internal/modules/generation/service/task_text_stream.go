@@ -3,19 +3,25 @@ package service
 import (
 	"fmt"
 	"log/slog"
+	"strings"
+	"sync"
+	"time"
 
 	gorm "gorm.io/gorm"
 
 	generationrepository "mfncanvas/internal/modules/generation/repository"
-	"strings"
-	"sync"
-	"time"
+	"mfncanvas/internal/platform/observability"
 )
 
 const (
 	taskTextStreamFlushBytes    = 2 << 10
-	taskTextStreamFlushInterval = 500 * time.Millisecond
+	taskTextStreamFlushInterval = 80 * time.Millisecond
 )
+
+type taskTextStreamChunk struct {
+	kind    string
+	content strings.Builder
+}
 
 // taskTextStreamPublisher 把模型增量攒成片段再落库。落库失败只停止后续持久化，不把生成任务判失败。
 type TaskTextStreamPublisher struct {
@@ -25,7 +31,8 @@ type TaskTextStreamPublisher struct {
 	userID   string
 	taskID   string
 	mu       sync.Mutex
-	buffer   strings.Builder
+	buffer   []*taskTextStreamChunk
+	size     int
 	timer    *time.Timer
 	disabled bool
 	closed   bool
@@ -35,17 +42,24 @@ func NewTaskTextStreamPublisher(store *gorm.DB, userID, taskID string, notify fu
 	return &TaskTextStreamPublisher{Store: store, notify: notify, userID: strings.TrimSpace(userID), taskID: strings.TrimSpace(taskID)}
 }
 
-func (p *TaskTextStreamPublisher) Publish(delta string) {
+func (p *TaskTextStreamPublisher) Publish(kind, delta string) {
 	if p == nil || delta == "" {
 		return
+	}
+	if strings.TrimSpace(kind) != "reasoning" {
+		kind = "text"
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.disabled || p.closed {
 		return
 	}
-	p.buffer.WriteString(delta)
-	if p.buffer.Len() >= taskTextStreamFlushBytes {
+	if len(p.buffer) == 0 || p.buffer[len(p.buffer)-1].kind != kind {
+		p.buffer = append(p.buffer, &taskTextStreamChunk{kind: kind})
+	}
+	p.buffer[len(p.buffer)-1].content.WriteString(delta)
+	p.size += len(delta)
+	if p.size >= taskTextStreamFlushBytes {
 		p.flushLocked()
 		return
 	}
@@ -68,6 +82,11 @@ func (p *TaskTextStreamPublisher) flush() {
 	if p == nil {
 		return
 	}
+	defer observability.RecoverGoroutine("generation_text_stream", func(any) {
+		p.mu.Lock()
+		p.disabled = true
+		p.mu.Unlock()
+	})
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.flushLocked()
@@ -88,15 +107,20 @@ func (p *TaskTextStreamPublisher) flushLocked() {
 		p.timer.Stop()
 		p.timer = nil
 	}
-	if p.disabled || p.buffer.Len() == 0 {
+	if p.disabled || len(p.buffer) == 0 {
 		return
 	}
-	content := p.buffer.String()
-	p.buffer.Reset()
-	if _, err := generationrepository.NewStore(p.Store).AppendTaskTextDelta(p.userID, p.taskID, content); err != nil {
-		p.disabled = true
-		slog.Warn(fmt.Sprintf("text stream persist degraded task=%s err=%v", p.taskID, err))
-		return
+	chunks := p.buffer
+	p.buffer = nil
+	p.size = 0
+	for _, chunk := range chunks {
+		if _, err := generationrepository.NewStore(p.Store).AppendTaskTextDelta(p.userID, p.taskID, chunk.kind, chunk.content.String()); err != nil {
+			p.disabled = true
+			slog.Warn(fmt.Sprintf("text stream persist degraded task=%s err=%v", p.taskID, err))
+			return
+		}
 	}
-	p.notify(p.taskID, false)
+	if p.notify != nil {
+		p.notify(p.taskID, false)
+	}
 }

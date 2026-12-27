@@ -9,13 +9,12 @@ func TestParseTaskExecEnvelopeRoundTrip(t *testing.T) {
 		ModelKey: "x",
 		Mode:     "text",
 		Stream:   true,
-		Custom:   true,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	exec := ParseTaskExecEnvelope(raw)
-	if exec.ModelKey != "x" || exec.Mode != "text" || !exec.Stream || !exec.Custom {
+	if exec.ModelKey != "x" || exec.Mode != "text" || !exec.Stream {
 		t.Fatalf("exec=%#v", exec)
 	}
 	input := ParseTaskInputMap(raw)

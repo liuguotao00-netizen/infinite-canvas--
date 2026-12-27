@@ -67,7 +67,14 @@ func classifyPaymentPluginStartError(cause error) *ProviderError {
 	}
 }
 
+// validatePaymentExecutablePlatform 对支付插件可执行体执行严格平台二进制格式白名单校验：
+// Linux 仅放行匹配的 ELF64，macOS 仅放行匹配的 Mach-O（含 Universal），Windows 仅放行匹配的 PE；
+// 彻底拒绝 #!/bin/sh 等脚本或未知魔数文件，防止任意解释型脚本执行。
 func validatePaymentExecutablePlatform(command string) error {
+	return validatePaymentExecutableForPlatform(command, runtime.GOOS, runtime.GOARCH)
+}
+
+func validatePaymentExecutableForPlatform(command, goos, goarch string) error {
 	file, err := os.Open(command)
 	if err != nil {
 		return err
@@ -79,61 +86,61 @@ func validatePaymentExecutablePlatform(command string) error {
 		return fmt.Errorf("payment plugin executable header is incomplete: %w", syscall.ENOEXEC)
 	}
 
-	switch runtime.GOOS {
+	switch goos {
 	case "linux":
 		if bytes.Equal(magic[:2], []byte{'M', 'Z'}) {
-			return fmt.Errorf("payment plugin executable is Windows PE on linux/%s: %w", runtime.GOARCH, syscall.ENOEXEC)
+			return fmt.Errorf("payment plugin executable is Windows PE on linux/%s: %w", goarch, syscall.ENOEXEC)
 		}
 		if isMachOMagic(magic) {
-			return fmt.Errorf("payment plugin executable is Mach-O on linux/%s: %w", runtime.GOARCH, syscall.ENOEXEC)
+			return fmt.Errorf("payment plugin executable is Mach-O on linux/%s: %w", goarch, syscall.ENOEXEC)
 		}
 		if !bytes.Equal(magic[:], []byte{0x7f, 'E', 'L', 'F'}) {
-			return nil
+			return fmt.Errorf("payment plugin executable must be ELF64 binary on linux/%s: %w", goarch, syscall.ENOEXEC)
 		}
 		binary, err := elf.NewFile(file)
 		if err != nil {
 			return fmt.Errorf("payment plugin ELF header is invalid: %w", syscall.ENOEXEC)
 		}
 		defer binary.Close()
-		expected, ok := expectedPaymentELFMachine(runtime.GOARCH)
+		expected, ok := expectedPaymentELFMachine(goarch)
 		if binary.Class != elf.ELFCLASS64 || (ok && binary.Machine != expected) {
-			return fmt.Errorf("payment plugin ELF architecture mismatch: host=linux/%s: %w", runtime.GOARCH, syscall.ENOEXEC)
+			return fmt.Errorf("payment plugin ELF architecture mismatch: host=linux/%s: %w", goarch, syscall.ENOEXEC)
 		}
 		return nil
 	case "darwin":
 		if bytes.Equal(magic[:], []byte{0x7f, 'E', 'L', 'F'}) {
-			return fmt.Errorf("payment plugin executable is ELF on darwin/%s: %w", runtime.GOARCH, syscall.ENOEXEC)
+			return fmt.Errorf("payment plugin executable is ELF on darwin/%s: %w", goarch, syscall.ENOEXEC)
 		}
 		if bytes.Equal(magic[:2], []byte{'M', 'Z'}) {
-			return fmt.Errorf("payment plugin executable is Windows PE on darwin/%s: %w", runtime.GOARCH, syscall.ENOEXEC)
+			return fmt.Errorf("payment plugin executable is Windows PE on darwin/%s: %w", goarch, syscall.ENOEXEC)
 		}
 		if !isMachOMagic(magic) {
-			return nil
+			return fmt.Errorf("payment plugin executable must be Mach-O binary on darwin/%s: %w", goarch, syscall.ENOEXEC)
 		}
-		return validateMachOArchitecture(command)
+		return validateMachOArchitectureForArch(command, goarch)
 	case "windows":
 		if bytes.Equal(magic[:], []byte{0x7f, 'E', 'L', 'F'}) {
-			return fmt.Errorf("payment plugin executable is ELF on windows/%s: %w", runtime.GOARCH, syscall.ENOEXEC)
+			return fmt.Errorf("payment plugin executable is ELF on windows/%s: %w", goarch, syscall.ENOEXEC)
 		}
 		if isMachOMagic(magic) {
-			return fmt.Errorf("payment plugin executable is Mach-O on windows/%s: %w", runtime.GOARCH, syscall.ENOEXEC)
+			return fmt.Errorf("payment plugin executable is Mach-O on windows/%s: %w", goarch, syscall.ENOEXEC)
 		}
 		if !bytes.Equal(magic[:2], []byte{'M', 'Z'}) {
-			return nil
+			return fmt.Errorf("payment plugin executable must be PE binary on windows/%s: %w", goarch, syscall.ENOEXEC)
 		}
-		return validateWindowsPEArchitecture(command)
+		return validateWindowsPEArchitectureForArch(command, goarch)
 	default:
-		return nil
+		return fmt.Errorf("payment plugin executable platform %s/%s is unsupported: %w", goos, goarch, syscall.ENOEXEC)
 	}
 }
 
-func validateMachOArchitecture(command string) error {
-	expected, ok := expectedMachOCPU(runtime.GOARCH)
+func validateMachOArchitectureForArch(command, goarch string) error {
+	expected, ok := expectedMachOCPU(goarch)
 	file, err := macho.Open(command)
 	if err == nil {
 		defer file.Close()
 		if ok && file.Cpu != expected {
-			return fmt.Errorf("payment plugin Mach-O architecture mismatch: host=darwin/%s: %w", runtime.GOARCH, syscall.ENOEXEC)
+			return fmt.Errorf("payment plugin Mach-O architecture mismatch: host=darwin/%s: %w", goarch, syscall.ENOEXEC)
 		}
 		return nil
 	}
@@ -150,18 +157,18 @@ func validateMachOArchitecture(command string) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("payment plugin Mach-O architecture mismatch: host=darwin/%s: %w", runtime.GOARCH, syscall.ENOEXEC)
+	return fmt.Errorf("payment plugin Mach-O architecture mismatch: host=darwin/%s: %w", goarch, syscall.ENOEXEC)
 }
 
-func validateWindowsPEArchitecture(command string) error {
+func validateWindowsPEArchitectureForArch(command, goarch string) error {
 	file, err := pe.Open(command)
 	if err != nil {
 		return fmt.Errorf("payment plugin PE header is invalid: %w", syscall.ENOEXEC)
 	}
 	defer file.Close()
-	expected, ok := expectedPEMachine(runtime.GOARCH)
+	expected, ok := expectedPEMachine(goarch)
 	if ok && file.Machine != expected {
-		return fmt.Errorf("payment plugin PE architecture mismatch: host=windows/%s: %w", runtime.GOARCH, syscall.ENOEXEC)
+		return fmt.Errorf("payment plugin PE architecture mismatch: host=windows/%s: %w", goarch, syscall.ENOEXEC)
 	}
 	return nil
 }
@@ -170,7 +177,9 @@ func isMachOMagic(magic [4]byte) bool {
 	return magic == [4]byte{0xfe, 0xed, 0xfa, 0xce} ||
 		magic == [4]byte{0xce, 0xfa, 0xed, 0xfe} ||
 		magic == [4]byte{0xfe, 0xed, 0xfa, 0xcf} ||
-		magic == [4]byte{0xcf, 0xfa, 0xed, 0xfe}
+		magic == [4]byte{0xcf, 0xfa, 0xed, 0xfe} ||
+		magic == [4]byte{0xca, 0xfe, 0xba, 0xbe} ||
+		magic == [4]byte{0xbe, 0xba, 0xfe, 0xca}
 }
 
 func expectedPaymentELFMachine(arch string) (elf.Machine, bool) {

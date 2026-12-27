@@ -31,20 +31,26 @@ const (
 
 const (
 	ProviderCancelDeclarative = "declarative"
+	// ProviderCancelPollOnly 上游不支持取消但支持查询任务状态：转为跟踪最终状态后据实结算/退款。
+	ProviderCancelPollOnly    = "poll_only"
 	ProviderCancelUnsupported = "unsupported"
 )
 
 func DeferProviderCancellation(store *gorm.DB, task *generationdto.Task, errorText string) error {
 	next := time.Now().Add(30 * time.Second)
-	return generationrepository.NewStore(store).UpdateTaskProviderCancellation(task.ID, taskstate.ProviderCancelStatusRequested, taskstate.ProviderCancelStatusRequested, storagesvc.TruncateRunes(errorText, 1000), &next, nil)
+	return generationrepository.NewStore(store).UpdateTaskProviderCancellation(task.ID, task.LeaseOwner, taskstate.ProviderCancelStatusRequested, taskstate.ProviderCancelStatusRequested, storagesvc.TruncateRunes(errorText, 1000), &next, nil)
 }
 
-// classifyProviderCancellation：仅声明式协议同时声明 Cancel 与 Poll 时支持取消；其余视为不支持。
+// classifyProviderCancellation：声明式协议同时声明 Cancel 与 Poll 时直接取消；
+// 仅支持 Poll 时跟踪上游最终状态核对费用；其余视为不支持。
 func ClassifyProviderCancellation(adapter protocol.Adapter) string {
 	if adapter != nil {
 		meta := adapter.Metadata()
 		if strings.TrimSpace(meta.Cancel) != "" && strings.TrimSpace(meta.Poll) != "" {
 			return ProviderCancelDeclarative
+		}
+		if strings.TrimSpace(meta.Poll) != "" {
+			return ProviderCancelPollOnly
 		}
 	}
 	return ProviderCancelUnsupported

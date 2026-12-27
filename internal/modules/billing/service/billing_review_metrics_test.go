@@ -1,16 +1,16 @@
 package service
 
 import (
+	"mfncanvas/internal/testutil/testdb"
 	"testing"
 
 	billingdto "mfncanvas/internal/modules/billing/dto"
 	usersdto "mfncanvas/internal/modules/users/dto"
-	"mfncanvas/internal/platform/database"
 	"mfncanvas/internal/platform/observability"
 )
 
 func TestBillingReviewActionsRecordMetrics(t *testing.T) {
-	store := database.OpenTestDB(t)
+	store := testdb.OpenTestDB(t)
 	metrics := observability.NewMetrics()
 	admin := usersdto.Actor{ID: "admin-1", Role: "admin"}
 

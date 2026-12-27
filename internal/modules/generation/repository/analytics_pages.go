@@ -2,6 +2,7 @@ package repository
 
 import (
 	generationdto "mfncanvas/internal/modules/generation/dto"
+	generationmodel "mfncanvas/internal/modules/generation/model"
 	database "mfncanvas/internal/platform/database"
 	"time"
 
@@ -14,7 +15,7 @@ import (
 // 确保按渠道筛选时与日志口径一致，且分页查询共享同一套条件。
 func (store *Store) analyticsTasksQuery(filter logsdto.AnalyticsFilter) (*gorm.DB, error) {
 	db := store.DB()
-	query := database.CreatedRange(db.Model(&generationdto.Task{}), "created_at", filter.From, filter.To).
+	query := database.CreatedRange(db.Model(&generationmodel.Task{}), "created_at", filter.From, filter.To).
 		Where("execution_kind <> ?", generationdto.ExecutionKindAgentDraft).
 		Where("user_hidden_at IS NULL")
 	if filter.UserID != "" {

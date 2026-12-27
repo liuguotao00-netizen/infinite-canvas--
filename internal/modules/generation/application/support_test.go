@@ -2,6 +2,7 @@ package application
 
 import (
 	"context"
+	"mfncanvas/internal/testutil/testdb"
 	"testing"
 	"time"
 
@@ -13,13 +14,12 @@ import (
 	storagedto "mfncanvas/internal/modules/storage/dto"
 	storagesvc "mfncanvas/internal/modules/storage/service"
 	"mfncanvas/internal/platform/config"
-	"mfncanvas/internal/platform/database"
 	"mfncanvas/internal/platform/outbound"
 )
 
 func openTestStore(t testing.TB) *gorm.DB {
 	t.Helper()
-	return database.OpenTestDB(t)
+	return testdb.OpenTestDB(t)
 }
 
 func setTestPrivateUpstreams(t *testing.T) {
@@ -34,7 +34,7 @@ type mediaSettingsStubGateway struct{}
 func (mediaSettingsStubGateway) LoadStorageSettings() (storagedto.PrivateStorageSetting, error) {
 	return storagedto.PrivateStorageSetting{}, nil
 }
-func (mediaSettingsStubGateway) LoadRuntimePolicy() (storagedto.RuntimePolicy, error) {
+func (mediaSettingsStubGateway) LoadRuntimePolicy(*gorm.DB) (storagedto.RuntimePolicy, error) {
 	return storagesvc.DefaultRuntimePolicy(), nil
 }
 func (mediaSettingsStubGateway) SaveStorageSettings(_ *gorm.DB, value storagedto.PrivateStorageSetting) (storagedto.PrivateStorageSetting, error) {

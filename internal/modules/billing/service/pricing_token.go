@@ -5,8 +5,9 @@ import (
 
 	"errors"
 	"math/big"
-	"mfncanvas/internal/platform/kernel"
+	"mfncanvas/internal/shared/billingrules"
 	pricevalue "mfncanvas/internal/shared/pricing"
+	"strings"
 	"time"
 )
 
@@ -80,17 +81,14 @@ func TokenEstimateAmount(capability string, prices TierCreditPrices, inputTokens
 	if outputTokens < 0 || inputTokens < 0 {
 		return 0, ErrInvalidTokenBillingArgs
 	}
-	terms := []kernel.TokenBillingTerm{{Tokens: outputTokens, PriceMicrocredits: prices.Output}}
-	if capability != "video" {
-		plainInput := inputTokens
-		if plainInput < 0 {
-			plainInput = 0
-		}
-		terms = append(terms,
-			kernel.TokenBillingTerm{Tokens: plainInput, PriceMicrocredits: prices.Input},
-		)
+	usage := billingrules.TokenUsage{OutputTokens: outputTokens}
+	if strings.ToLower(strings.TrimSpace(capability)) != "video" {
+		usage.InputTokens = inputTokens
 	}
-	return kernel.TokenBillingAmount(multiplierBPS, terms...)
+	terms := billingrules.TokenTerms(capability, usage, billingrules.TokenPriceSet{
+		Input: prices.Input, Output: prices.Output, Cached: prices.Cached, CacheWrite: prices.CacheWrite,
+	})
+	return billingrules.TokenAmount(multiplierBPS, terms...)
 }
 
 var ErrInvalidTokenBillingArgs = errors.New("token billing args invalid")

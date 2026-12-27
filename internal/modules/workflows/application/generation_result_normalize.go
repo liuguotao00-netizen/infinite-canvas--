@@ -156,7 +156,7 @@ func (svc Service) mediaItemFromMap(store *gorm.DB, record *generationsvc.Workfl
 			userID = record.UserID
 		}
 		if svc.deps.GetReadyResourceMeta != nil {
-			if resource, err := svc.deps.GetReadyResourceMeta(userID, id); err == nil {
+			if resource, err := svc.deps.GetReadyResourceMeta(store, userID, id); err == nil {
 				if storageKey == "" {
 					storageKey = storageservice.ResourceStorageKey(resource.ID)
 				}

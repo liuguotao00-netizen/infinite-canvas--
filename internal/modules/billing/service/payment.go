@@ -2,10 +2,12 @@ package service
 
 import (
 	billingrepository "mfncanvas/internal/modules/billing/repository"
+	kernel "mfncanvas/internal/platform/kernel"
 	"mfncanvas/internal/shared/paymentrules"
 
 	"errors"
 	billingdto "mfncanvas/internal/modules/billing/dto"
+	billingmodel "mfncanvas/internal/modules/billing/model"
 	"strings"
 	"time"
 
@@ -31,17 +33,17 @@ type Purchase struct {
 
 func ReserveProduct(tx *gorm.DB, id string, membership, storage bool, validate func(PaymentTopupProductView) error) (Purchase, error) {
 	var result Purchase
-	var product billingdto.TopupProduct
+	var product billingmodel.TopupProduct
 	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", id).First(&product).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return result, errors.New("商品不存在")
+			return result, kernel.NotFound("商品不存在")
 		}
 		return result, err
 	}
 	productSnapshot := strings.TrimSpace(product.UpdatedAt)
 	productCurrency := strings.ToUpper(strings.TrimSpace(product.Currency))
 	if productCurrency == "" {
-		productCurrency = "CNY"
+		return result, errors.New("商品缺少币种配置")
 	}
 	// 扣库前核对锁内商品，避免将预读价格与后续修改的权益组合。
 	if err := validate(PaymentTopupProductView{ID: product.ID, Name: product.Name, Kind: string(product.Kind), Currency: productCurrency, AmountFen: product.AmountFen, CreditsMicrocredits: product.CreditsMicrocredits, StorageBytes: product.StorageBytes, StorageDurationDays: product.StorageDurationDays, MembershipGroup: product.MembershipGroup, MembershipDays: product.MembershipDays, Snapshot: productSnapshot}); err != nil {
@@ -56,16 +58,16 @@ func ReserveProduct(tx *gorm.DB, id string, membership, storage bool, validate f
 		strategy = billingdto.TopupSaleStrategyUnlimited
 	}
 	if !product.Enabled {
-		return result, errors.New("商品不可购买")
+		return result, kernel.BadRequest("商品不可购买")
 	}
 	if product.Kind == billingdto.TopupProductKindMembership && !membership {
-		return result, errors.New("会员销售已关闭")
+		return result, kernel.BadRequest("会员销售已关闭")
 	}
 	if product.Kind == billingdto.TopupProductKindStorage && !storage {
-		return result, errors.New("存储销售已关闭")
+		return result, kernel.BadRequest("存储销售已关闭")
 	}
 	if strategy == billingdto.TopupSaleStrategyTimed && ((product.SaleStartAt != nil && now.Before(*product.SaleStartAt)) || (product.SaleEndAt != nil && !now.Before(*product.SaleEndAt))) {
-		return result, errors.New("不在发售时间内")
+		return result, kernel.BadRequest("不在发售时间内")
 	}
 	result.Snapshot = productSnapshot
 	if strategy == billingdto.TopupSaleStrategyPeriodic {
@@ -73,24 +75,24 @@ func ReserveProduct(tx *gorm.DB, id string, membership, storage bool, validate f
 		result.Limit = int(product.PeriodPurchaseLimit)
 	}
 	if strategy == billingdto.TopupSaleStrategyInventory {
-		updated := tx.Model(&billingdto.TopupProduct{}).Where("id = ? AND stock_remaining > 0", product.ID).Updates(map[string]any{"stock_remaining": gorm.Expr("stock_remaining - 1")})
+		updated := tx.Model(&billingmodel.TopupProduct{}).Where("id = ? AND stock_remaining > 0", product.ID).Updates(map[string]any{"stock_remaining": gorm.Expr("stock_remaining - 1")})
 		if updated.Error != nil {
 			return result, updated.Error
 		}
 		if updated.RowsAffected != 1 {
-			return result, errors.New("库存不足")
+			return result, kernel.Conflict("库存不足")
 		}
 		result.Reserved = true
 	}
 	return result, nil
 }
 func ReturnStock(tx *gorm.DB, id string) error {
-	return tx.Model(&billingdto.TopupProduct{}).Where("id = ?", id).UpdateColumn("stock_remaining", gorm.Expr("stock_remaining + 1")).Error
+	return tx.Model(&billingmodel.TopupProduct{}).Where("id = ?", id).UpdateColumn("stock_remaining", gorm.Expr("stock_remaining + 1")).Error
 }
 
-// CheckMembershipSnapshot 使用履约事务读取商品，版本不匹配时阻止权益发放。
+// CheckMembershipSnapshot 在付款前（重放/刷新收银台）校验会员商品版本未变更，防止旧价新付。
 func CheckMembershipSnapshot(tx *gorm.DB, id, snapshot string) error {
-	var product billingdto.TopupProduct
+	var product billingmodel.TopupProduct
 	if err := tx.Select("updated_at").Where("id = ?", id).First(&product).Error; err != nil {
 		return err
 	}

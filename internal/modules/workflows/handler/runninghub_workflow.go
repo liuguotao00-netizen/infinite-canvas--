@@ -1,9 +1,11 @@
 package workflows
 
 import (
+	"net/http"
+
+	channelsdto "mfncanvas/internal/modules/channels/dto"
 	workflowssvc "mfncanvas/internal/modules/workflows/service"
 	"mfncanvas/internal/platform/httpx"
-	"net/http"
 )
 
 // RunningHubInspect 用户侧检查 RunningHub 工作流并解析字段映射。
@@ -22,7 +24,7 @@ func (endpoints Endpoints) RunningHubInspect(w http.ResponseWriter, r *http.Requ
 
 type adminRunningHubInspectRequest struct {
 	Index   *int                                `json:"index"`
-	Channel ModelChannel                        `json:"channel"`
+	Channel channelsdto.ModelChannel            `json:"channel"`
 	Input   workflowssvc.RunningHubInspectInput `json:"input"`
 }
 
@@ -32,7 +34,13 @@ func (endpoints Endpoints) AdminRunningHubInspect(w http.ResponseWriter, r *http
 	if err := httpx.DecodeJSONWithLimit(w, r, &request, 1<<20); err != nil {
 		return
 	}
-	entry, err := endpoints.RunninghubWorkflowUseCases.InspectAdminRunningHub(r.Context(), request.Index, request.Channel, request.Input)
+	ch := request.Channel
+	runtimeChannel := channelsdto.ChannelRuntime{
+		ID: ch.ID, APIFormat: ch.APIFormat, Name: ch.Name, BaseURL: ch.BaseURL, APIKey: ch.APIKey,
+		Models: ch.Models, BridgeID: ch.BridgeID,
+		MediaTransport: ch.MediaTransport, Timeout: ch.Timeout, Enabled: ch.Enabled, Remark: ch.Remark,
+	}
+	entry, err := endpoints.RunninghubWorkflowUseCases.InspectAdminRunningHub(r.Context(), request.Index, runtimeChannel, request.Input)
 	if err != nil {
 		httpx.FailError(w, err)
 		return

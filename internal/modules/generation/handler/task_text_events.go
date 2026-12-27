@@ -36,6 +36,8 @@ func (endpoints Endpoints) TaskTextEvents(w http.ResponseWriter, r *http.Request
 		httpx.FailWithStatus(w, http.StatusNotFound, "任务不存在")
 		return
 	}
+	// 入参可能是 clientTaskId：订阅与增量查询统一使用服务端任务 ID。
+	id = task.ID
 
 	after, cursorErr := textEventCursor(r)
 	if cursorErr != nil {
@@ -94,8 +96,13 @@ func (endpoints Endpoints) TaskTextEvents(w http.ResponseWriter, r *http.Request
 				continue
 			}
 			lastSeq = item.Sequence
+			kind := strings.TrimSpace(item.Kind)
+			if kind == "" {
+				kind = "text"
+			}
 			if !writeSSE("delta", item.Sequence, taskTextDeltaPayload{
 				Sequence: item.Sequence,
+				Kind:     kind,
 				Content:  item.Content,
 			}) {
 				return false
@@ -129,6 +136,8 @@ func (endpoints Endpoints) TaskTextEvents(w http.ResponseWriter, r *http.Request
 	for {
 		select {
 		case <-r.Context().Done():
+			return
+		case <-endpoints.ShutdownCh:
 			return
 		case event, open := <-events:
 			if !open {

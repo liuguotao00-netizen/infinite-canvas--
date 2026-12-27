@@ -1,27 +1,21 @@
 package application
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"mime/multipart"
 	"net/http"
-	"net/textproto"
 	"net/url"
-	"sort"
 	"strings"
 	"time"
 
-	"github.com/volcengine/volc-sdk-golang/base"
 	"gorm.io/gorm"
 
 	channelsservice "mfncanvas/internal/modules/channels/service"
 	generationdto "mfncanvas/internal/modules/generation/dto"
 	generationsvc "mfncanvas/internal/modules/generation/service"
 	logssvc "mfncanvas/internal/modules/logs/service"
+	"mfncanvas/internal/platform/kernel"
 	"mfncanvas/internal/platform/outbound"
 	"mfncanvas/internal/shared/protocol"
 )
@@ -48,54 +42,74 @@ func (svc Service) executeProtocolBinaryRequest(store *gorm.DB, ctx context.Cont
 	return svc.executeProtocolBinaryRequestWithConsumer(store, ctx, cfg, spec, nil)
 }
 
+func (svc Service) emitProtocolCallLog(ctx context.Context, spec protocol.RequestSpec, method, upstreamURL string, startedAt time.Time, statusCode int, responseBody []byte, err error) {
+	requestKind := generationsvc.ProviderRequestKindFromContext(ctx)
+	if requestKind == "" {
+		requestKind = logssvc.ApiCallRequestKindFromMethod(method)
+	}
+	meta := logssvc.ProviderAnalyticsFromContext(ctx)
+	logSource := kernel.FirstNonBlankRaw(generationsvc.ProviderLogSourceFromContext(ctx), "backend-task")
+	call := generationdto.TaskLogEntry{
+		UserID:             meta.UserID,
+		TaskID:             meta.TaskID,
+		TraceID:            meta.TraceID,
+		RequestID:          meta.RequestID,
+		BillingOrderID:     meta.BillingOrderID,
+		Source:             logSource,
+		Path:               strings.TrimSpace(spec.Path),
+		Method:             method,
+		RequestKind:        requestKind,
+		Model:              meta.Model,
+		ChannelID:          meta.ChannelID,
+		ChannelName:        meta.ChannelName,
+		Capability:         meta.Capability,
+		StatusCode:         statusCode,
+		DurationMs:         time.Since(startedAt).Milliseconds(),
+		RequestBody:        logssvc.SummarizeAPICallRequestBody(spec.Body),
+		ResponseBody:       logssvc.SummarizeAPICallResponseBody(responseBody),
+		UpstreamURL:        upstreamURL,
+		RequestContentType: strings.TrimSpace(spec.ContentType),
+		// 只有调用方明确识别为生成请求的 POST 才标记可计费；日志写入层不再按 Source 猜测。
+		Billable: logssvc.ProviderRequestIsBillable(method, requestKind),
+		RouteRun: meta.RouteRun,
+	}
+	if err != nil {
+		call.Error = err.Error()
+		if statusCode == 0 {
+			var httpErr generationsvc.ProtocolHTTPStatusError
+			if errors.As(err, &httpErr) {
+				call.StatusCode = httpErr.StatusCode
+			}
+		}
+	}
+	if tracker := directDispatchFromContext(ctx); tracker != nil {
+		tracker.markLogged()
+	}
+	if svc.deps.Logs.LogUpstreamCall != nil {
+		svc.deps.Logs.LogUpstreamCall(ctx, call)
+	}
+}
+
 // executeProtocolBinaryRequestWithConsumer 在读取成功响应时把每个片段交给 consume。
 // 文本 SSE 必须在响应结束前看到增量；consume 为 nil 时仍一次性读完整响应。
 func (svc Service) executeProtocolBinaryRequestWithConsumer(store *gorm.DB, ctx context.Context, cfg generationsvc.ProtocolTransportConfig, spec protocol.RequestSpec, consume func(string, []byte)) ([]byte, string, error) {
 	startedAt := time.Now()
+	requestKind := generationsvc.ProviderRequestKindFromContext(ctx)
 	method := strings.ToUpper(strings.TrimSpace(spec.Method))
-	requestBodyText := logssvc.SummarizeAPICallRequestBody(spec.Body)
 	upstreamURL := ""
 	emit := func(statusCode int, responseBody []byte, err error) {
-		requestKind := generationsvc.ProviderRequestKindFromContext(ctx)
-		if requestKind == "" {
-			requestKind = logssvc.ApiCallRequestKindFromMethod(method)
-		}
-		call := generationdto.TaskLogEntry{
-			Source:             "backend-task",
-			Path:               strings.TrimSpace(spec.Path),
-			Method:             method,
-			RequestKind:        requestKind,
-			StatusCode:         statusCode,
-			DurationMs:         time.Since(startedAt).Milliseconds(),
-			RequestBody:        requestBodyText,
-			ResponseBody:       logssvc.SummarizeAPICallResponseBody(responseBody),
-			UpstreamURL:        upstreamURL,
-			RequestContentType: strings.TrimSpace(spec.ContentType),
-			// 只有调用方明确识别为生成请求的 POST 才标记可计费；日志写入层不再按 Source 猜测。
-			Billable: logssvc.ProviderRequestIsBillable(method, requestKind),
-		}
-		if err != nil {
-			call.Error = err.Error()
-			if statusCode == 0 {
-				var httpErr generationsvc.ProtocolHTTPStatusError
-				if errors.As(err, &httpErr) {
-					call.StatusCode = httpErr.StatusCode
-				}
-			}
-		}
-		if svc.deps.Logs.LogUpstreamCall != nil {
-			svc.deps.Logs.LogUpstreamCall(ctx, call)
-		}
+		svc.emitProtocolCallLog(ctx, spec, method, upstreamURL, startedAt, statusCode, responseBody, err)
 	}
 	if err := spec.Validate(); err != nil {
 		emit(0, nil, err)
 		return nil, "", err
 	}
-	body, contentType, err := svc.protocolRequestBody(store, ctx, cfg, spec)
+	prepared, err := svc.prepareProtocolRequestBody(ctx, cfg, spec)
 	if err != nil {
 		emit(0, nil, err)
 		return nil, "", err
 	}
+	defer prepared.cleanup()
 	requestURL, err := generationsvc.ProtocolRequestURL(cfg.BaseURL, spec)
 	if err != nil {
 		emit(0, nil, err)
@@ -106,13 +120,16 @@ func (svc Service) executeProtocolBinaryRequestWithConsumer(store *gorm.DB, ctx 
 		emit(0, nil, err)
 		return nil, "", err
 	}
-	req, err := http.NewRequestWithContext(ctx, method, requestURL, body)
+	req, err := http.NewRequestWithContext(ctx, method, requestURL, prepared.reader)
 	if err != nil {
 		emit(0, nil, err)
 		return nil, "", err
 	}
-	if contentType != "" {
-		req.Header.Set("Content-Type", contentType)
+	if prepared.contentLength > 0 {
+		req.ContentLength = prepared.contentLength
+	}
+	if prepared.contentType != "" {
+		req.Header.Set("Content-Type", prepared.contentType)
 	}
 	for name, value := range spec.Headers {
 		req.Header.Set(name, value)
@@ -125,6 +142,21 @@ func (svc Service) executeProtocolBinaryRequestWithConsumer(store *gorm.DB, ctx 
 	}
 	if consume != nil {
 		req.Header.Set("Accept", "text/event-stream")
+	}
+	if requestKind == requestKindCreate {
+		// 仅在 spec.Validate / prepareProtocolRequestBody / ValidateOutboundURL / ApplyProtocolAuth 全部通过后、
+		// 真正发包前一行才持久化 sending；写状态失败或失租立即中止，绝不继续请求上游，
+		// 也避免前置校验失败把任务误锁进 sending。
+		if err := svc.ensureProviderDispatchSending(store, ctx); err != nil {
+			emit(0, nil, err)
+			return nil, "", err
+		}
+		if tracker := directDispatchFromContext(ctx); tracker != nil {
+			if err := tracker.markSending(); err != nil {
+				emit(0, nil, err)
+				return nil, "", err
+			}
+		}
 	}
 	resp, err := svc.httpClient(10 * time.Minute).Do(req)
 	if err != nil {
@@ -151,179 +183,31 @@ func (svc Service) executeProtocolBinaryRequestWithConsumer(store *gorm.DB, ctx 
 			RetryAfter: generationsvc.ParseProtocolRetryAfter(resp.Header.Get("Retry-After")),
 		}
 		emit(resp.StatusCode, data, statusErr)
+		if requestKind == requestKindCreate {
+			if tracker := directDispatchFromContext(ctx); tracker != nil {
+				tracker.recordHTTPStatus(resp.StatusCode)
+			}
+		}
+		if requestKind == requestKindCreate && isDefinitiveProviderRejection(statusErr) {
+			// 上游明确 4xx 业务拒绝才回退未发送；失租返回冲突，旧代次不得继续切线/退款/写终态。
+			if rejectErr := svc.markProviderDispatchRejected(store, ctx); rejectErr != nil {
+				return nil, "", rejectErr
+			}
+		}
 		return nil, "", statusErr
 	}
 	emit(resp.StatusCode, data, nil)
 	return data, ct, nil
 }
 
-func (svc Service) protocolRequestBody(store *gorm.DB, ctx context.Context, cfg generationsvc.ProtocolTransportConfig, spec protocol.RequestSpec) (io.Reader, string, error) {
-	contentType := strings.ToLower(strings.TrimSpace(strings.Split(spec.ContentType, ";")[0]))
-	if spec.Body == nil && len(spec.Files) == 0 {
-		return nil, "", nil
-	}
-	if len(spec.Files) > 0 && contentType != "multipart/form-data" {
-		return nil, "", fmt.Errorf("protocol file parts require multipart/form-data")
-	}
-	switch contentType {
-	case "", "application/json":
-		data, err := json.Marshal(spec.Body)
-		if err != nil {
-			return nil, "", err
-		}
-		return bytes.NewReader(data), "application/json", nil
-	case "application/x-www-form-urlencoded":
-		values := url.Values{}
-		for key, value := range generationsvc.ProtocolBodyObject(spec.Body) {
-			for _, item := range generationsvc.ProtocolFormValues(value) {
-				values.Add(key, item)
-			}
-		}
-		return strings.NewReader(values.Encode()), contentType, nil
-	case "multipart/form-data":
-		var body bytes.Buffer
-		writer := multipart.NewWriter(&body)
-		fields := generationsvc.ProtocolBodyObject(spec.Body)
-		keys := make([]string, 0, len(fields))
-		for key := range fields {
-			keys = append(keys, key)
-		}
-		sort.Strings(keys)
-		for _, key := range keys {
-			for _, item := range generationsvc.ProtocolFormValues(fields[key]) {
-				if err := writer.WriteField(key, item); err != nil {
-					_ = writer.Close()
-					return nil, "", err
-				}
-			}
-		}
-		for _, file := range spec.Files {
-			data, detectedMIME, err := svc.protocolMediaBytes(store, ctx, cfg, file.Reference)
-			if err != nil {
-				_ = writer.Close()
-				return nil, "", fmt.Errorf("读取 multipart 文件 %s 失败：%w", file.Name, err)
-			}
-			filename := generationsvc.SafeProtocolFilename(file.Filename)
-			mimeType := strings.TrimSpace(file.MIMEType)
-			if mimeType == "" {
-				mimeType = detectedMIME
-			}
-			header := make(textproto.MIMEHeader)
-			header.Set("Content-Disposition", fmt.Sprintf(`form-data; name=%q; filename=%q`, file.Name, filename))
-			if strings.TrimSpace(mimeType) == "" {
-				mimeType = "application/octet-stream"
-			}
-			header.Set("Content-Type", mimeType)
-			part, err := writer.CreatePart(header)
-			if err != nil {
-				_ = writer.Close()
-				return nil, "", err
-			}
-			if _, err := part.Write(data); err != nil {
-				_ = writer.Close()
-				return nil, "", err
-			}
-		}
-		if err := writer.Close(); err != nil {
-			return nil, "", err
-		}
-		return bytes.NewReader(body.Bytes()), writer.FormDataContentType(), nil
-	case "application/octet-stream":
-		switch value := spec.Body.(type) {
-		case []byte:
-			return bytes.NewReader(value), contentType, nil
-		case string:
-			if strings.HasPrefix(value, "data:") {
-				mimeType, data, err := generationsvc.DecodeProtocolDataURL(value)
-				if err != nil {
-					return nil, "", err
-				}
-				if strings.TrimSpace(mimeType) == "" {
-					mimeType = contentType
-				}
-				return bytes.NewReader(data), mimeType, nil
-			}
-			return strings.NewReader(value), contentType, nil
-		default:
-			return nil, "", fmt.Errorf("二进制协议请求体必须是字节或字符串")
-		}
-	default:
-		return nil, "", fmt.Errorf("声明式协议暂不支持 %s 请求体", spec.ContentType)
-	}
-}
-
-func (svc Service) protocolMediaBytes(store *gorm.DB, ctx context.Context, cfg generationsvc.ProtocolTransportConfig, reference protocol.MediaReference) ([]byte, string, error) {
-	if dataURL := strings.TrimSpace(reference.DataURL); dataURL != "" {
-		mimeType, data, err := generationsvc.DecodeProtocolDataURL(dataURL)
-		return data, mimeType, err
-	}
-	raw := strings.TrimSpace(reference.URL)
-	if strings.HasPrefix(raw, "data:") {
-		mimeType, data, err := generationsvc.DecodeProtocolDataURL(raw)
-		return data, mimeType, err
-	}
-	if raw == "" {
-		return nil, "", errors.New("声明式协议媒体地址为空")
-	}
-	resolved, err := generationsvc.ResolveProtocolMediaURL(cfg.BaseURL, raw)
-	if err != nil {
-		return nil, "", err
-	}
-	if _, err := outbound.ValidateOutboundURL(resolved); err != nil {
-		return nil, "", err
-	}
-	startedAt := time.Now()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, resolved, nil)
-	if err != nil {
-		return nil, "", err
-	}
-	if generationsvc.SameProtocolOrigin(cfg.BaseURL, resolved) {
-		outbound.ApplyOutboundHeaders(req, cfg.Headers)
-		pcfg := channelsservice.ProtocolChannelConfig{APIKey: cfg.APIKey, SecretKey: cfg.SecretKey}
-		if err := ApplyProtocolAuth(req, pcfg, protocol.ManifestAuth{}); err != nil {
-			return nil, "", err
-		}
-	}
-	resp, err := svc.httpClient(10 * time.Minute).Do(req)
-	if err != nil {
-		svc.emitDownloadLog(store, ctx, resolved, startedAt, 0, nil, err)
-		return nil, "", err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		statusErr := fmt.Errorf("下载参考素材失败 HTTP %d", resp.StatusCode)
-		svc.emitDownloadLog(store, ctx, resolved, startedAt, resp.StatusCode, nil, statusErr)
-		return nil, "", statusErr
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, generationsvc.MaxProtocolResponseBytes+1))
-	if err != nil {
-		svc.emitDownloadLog(store, ctx, resolved, startedAt, resp.StatusCode, nil, err)
-		return nil, "", err
-	}
-	if int64(len(data)) > generationsvc.MaxProtocolResponseBytes {
-		limitErr := fmt.Errorf("参考素材超过 %d MB 限制", generationsvc.MaxProtocolResponseBytes>>20)
-		svc.emitDownloadLog(store, ctx, resolved, startedAt, resp.StatusCode, nil, limitErr)
-		return nil, "", limitErr
-	}
-	mimeType := strings.TrimSpace(strings.Split(resp.Header.Get("Content-Type"), ";")[0])
-	if mimeType == "" {
-		mimeType = strings.TrimSpace(reference.MIMEType)
-	}
-	if mimeType == "" {
-		mimeType = strings.TrimSpace(strings.Split(http.DetectContentType(data), ";")[0])
-	}
-	svc.emitDownloadLog(store, ctx, resolved, startedAt, resp.StatusCode, nil, nil)
-	return data, mimeType, nil
-}
-
 // emitDownloadLog 记录 GET 媒体下载（参考素材 / 结果文件）。
-func (svc Service) emitDownloadLog(store *gorm.DB, ctx context.Context, rawURL string, startedAt time.Time, statusCode int, responseBody []byte, err error) {
+func (svc Service) emitDownloadLog(ctx context.Context, rawURL string, startedAt time.Time, statusCode int, responseBody []byte, err error) {
 	endpoint := rawURL
 	if parsed, parseErr := url.Parse(rawURL); parseErr == nil && parsed.Path != "" {
 		endpoint = parsed.Path
 	}
 	entry := generationdto.TaskLogEntry{
-		Source:       "backend-task",
+		Source:       kernel.FirstNonBlankRaw(generationsvc.ProviderLogSourceFromContext(ctx), "backend-task"),
 		Path:         endpoint,
 		Method:       http.MethodGet,
 		RequestKind:  requestKindDownload,
@@ -403,20 +287,7 @@ func ApplyProtocolAuth(req *http.Request, config channelsservice.ProtocolChannel
 		return nil
 	case "volcengine-v4":
 		secret := generationsvc.ProtocolCredentialField(config, auth.SecretField)
-		if credential == "" || secret == "" {
-			return errors.New("火山引擎 V4 鉴权需要 Access Key 和 Secret Key")
-		}
-		credentials := base.Credentials{
-			AccessKeyID: credential, SecretAccessKey: secret,
-			Region:  defaultString(auth.Region, "cn-north-1"),
-			Service: strings.TrimSpace(auth.Service),
-		}
-		if credentials.Service == "" {
-			return errors.New("火山引擎 V4 鉴权缺少 service")
-		}
-		signed := credentials.Sign(req)
-		*req = *signed
-		return nil
+		return generationsvc.SignProtocolVolcengineV4(req, credential, secret, defaultString(auth.Region, "cn-north-1"), strings.TrimSpace(auth.Service), time.Now().UTC())
 	case "aws-sigv4":
 		secret := generationsvc.ProtocolCredentialField(config, auth.SecretField)
 		return signProtocolAWSV4(req, credential, secret, auth)

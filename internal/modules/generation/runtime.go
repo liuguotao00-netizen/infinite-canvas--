@@ -2,6 +2,7 @@ package generation
 
 import (
 	"context"
+	"mfncanvas/internal/platform/observability"
 	"mfncanvas/internal/shared/protocol"
 	"sync"
 	"time"
@@ -55,6 +56,7 @@ func (r *Runtime) Run(ctx context.Context, claim func() func()) error {
 							default:
 							}
 						}()
+						defer observability.RecoverGoroutine("generation_runtime", nil)
 						run()
 					}()
 					continue

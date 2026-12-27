@@ -1,7 +1,6 @@
 package application
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -13,15 +12,26 @@ import (
 	"net/http"
 	"net/textproto"
 	"net/url"
+	"os"
 	"strings"
 
 	channelsdto "mfncanvas/internal/modules/channels/dto"
 	settingsdto "mfncanvas/internal/modules/settings/dto"
+	storagesvc "mfncanvas/internal/modules/storage/service"
 	workflowsservice "mfncanvas/internal/modules/workflows/service"
+	taskstate "mfncanvas/internal/shared/taskstate"
 )
+
+const runningHubMaxUploadBytes int64 = 30 << 20
 
 // SubmitRunningHubTask 提交 RunningHub 工作流/应用任务并返回上游任务 ID。
 func (svc Service) SubmitRunningHubTask(ctx context.Context, channel channelsdto.ChannelRuntime, entry WorkflowEntry, input workflowsservice.WorkflowRunInput, overrides []workflowsservice.WorkflowOverride, capture *LogEntry) (string, error) {
+	return svc.submitRunningHubTask(ctx, channel, entry, input, overrides, capture, nil)
+}
+
+// submitRunningHubTask 先完成本地参数校验与全部参考素材上传，仅在真正发送创建请求前一行调用 beforeSubmit
+// 以 CAS 持久化 provider_dispatch_state=sending，避免上传素材失败或崩溃误落 uncertain。
+func (svc Service) submitRunningHubTask(ctx context.Context, channel channelsdto.ChannelRuntime, entry WorkflowEntry, input workflowsservice.WorkflowRunInput, overrides []workflowsservice.WorkflowOverride, capture *LogEntry, beforeSubmit func() error) (string, error) {
 	root, err := workflowsservice.RunningHubBaseURL(channel.BaseURL)
 	if err != nil {
 		return "", err
@@ -77,6 +87,11 @@ func (svc Service) SubmitRunningHubTask(ctx context.Context, channel channelsdto
 		delete(body, "workflowId")
 		body["webappId"] = entry.WorkflowID
 	}
+	if beforeSubmit != nil {
+		if err := beforeSubmit(); err != nil {
+			return "", err
+		}
+	}
 	var response map[string]any
 	if err := svc.runningHubRequest(ctx, root+endpoint, body, &response, capture); err != nil {
 		return "", fmt.Errorf("RunningHub 提交失败：%w", err)
@@ -86,7 +101,8 @@ func (svc Service) SubmitRunningHubTask(ctx context.Context, channel channelsdto
 	}
 	taskID := workflowsservice.RunningHubTaskID(response)
 	if taskID == "" {
-		return "", errors.New("RunningHub 提交未返回 taskId")
+		// 2xx 但无 taskId：上游可能已创建任务，按结果未知处理。
+		return "", newRunningHubRequestError(http.StatusOK, true, "RunningHub 提交未返回 taskId")
 	}
 	return taskID, nil
 }
@@ -103,7 +119,12 @@ func (svc Service) PollRunningHubTask(ctx context.Context, channel channelsdto.C
 	}
 	var response map[string]any
 	if err := svc.runningHubRequest(ctx, root+"/task/openapi/outputs", map[string]any{"apiKey": channel.APIKey, "taskId": taskID}, &response, requestCapture); err != nil {
-		if requestCapture.StatusCode >= 400 && requestCapture.StatusCode < 500 && requestCapture.StatusCode != http.StatusTooManyRequests {
+		// 仅明确 4xx 业务拒绝且非 401/403 鉴权故障、非 429 限流时才视为上游终态失败；
+		// 401/403/408/409/425/429 与 5xx 均走可重试轮询，绝不得误判终态自动退款。
+		if taskstate.IsDefinitiveRejectionStatus(requestCapture.StatusCode) &&
+			requestCapture.StatusCode != http.StatusUnauthorized &&
+			requestCapture.StatusCode != http.StatusForbidden &&
+			requestCapture.StatusCode != http.StatusTooManyRequests {
 			return nil, false, fmt.Errorf("%w: %v", workflowsservice.ErrRunningHubTaskTerminal, err)
 		}
 		return nil, false, err
@@ -123,12 +144,14 @@ func (svc Service) PollRunningHubTask(ctx context.Context, channel channelsdto.C
 	}
 	urls := workflowsservice.RunningHubOutputURLs(response["data"])
 	if len(urls) == 0 {
-		return nil, false, fmt.Errorf("%w: RunningHub 任务完成但没有返回产物", workflowsservice.ErrRunningHubTaskTerminal)
+		// 上游已返回 code == 0（已完成并可能已扣费），产物缺失严禁按确认失败退款，必须转待核对。
+		return nil, false, fmt.Errorf("%w: RunningHub 任务完成但没有返回产物", workflowsservice.ErrRunningHubResultUncertain)
 	}
 	for index, value := range urls {
 		parsed, err := url.Parse(value)
-		if err != nil || parsed.Scheme == "javascript" {
-			return nil, false, fmt.Errorf("%w: RunningHub 产物 URL 无效", workflowsservice.ErrRunningHubTaskTerminal)
+		if err != nil || strings.EqualFold(parsed.Scheme, "javascript") {
+			// 上游已返回 code == 0 但产物 URL 非法或解析失败，严禁静默退款，必须转待核对。
+			return nil, false, fmt.Errorf("%w: RunningHub 产物 URL 无效", workflowsservice.ErrRunningHubResultUncertain)
 		}
 		if strings.HasPrefix(value, "//") {
 			urls[index] = "https:" + value
@@ -144,25 +167,31 @@ func (svc Service) PollRunningHubTask(ctx context.Context, channel channelsdto.C
 
 func (svc Service) uploadRunningHubReference(ctx context.Context, root, apiKey, raw string, capture *LogEntry) (string, error) {
 	if capture != nil {
-		capture.Path, capture.Method = root+"/task/openapi/upload", http.MethodPost
+		uploadURL := root + "/task/openapi/upload"
+		capture.Path, capture.Method, capture.UpstreamURL = uploadURL, http.MethodPost, uploadURL
 		capture.StatusCode, capture.RequestBody, capture.ResponseBody = 0, "", ""
 	}
 	if strings.TrimSpace(apiKey) == "" {
 		return "", errors.New("参考素材上传需要 RunningHub 企业级 API Key")
 	}
-	data, mimeType, err := svc.readWorkflowMedia(ctx, raw, 64<<20)
+	mediaFile, mimeType, err := svc.readWorkflowMediaToTempFile(ctx, raw, runningHubMaxUploadBytes)
 	if err != nil {
 		return "", err
 	}
-	if len(data) > 30<<20 {
-		return "", errors.New("RunningHub 上传素材不能超过 30MB")
-	}
+	defer mediaFile.CloseAndRemove()
 	if capture != nil {
-		logged, _ := json.Marshal(map[string]any{"fileType": "input", "contentType": mimeType, "size": len(data)})
+		logged, _ := json.Marshal(map[string]any{"fileType": "input", "contentType": mimeType, "size": mediaFile.Size})
 		capture.RequestBody = string(logged)
 	}
-	body := &bytes.Buffer{}
-	writer := multipart.NewWriter(body)
+	uploadFile, uploadPath, err := storagesvc.CreateMediaStreamTempFile("runninghub-upload")
+	if err != nil {
+		return "", err
+	}
+	defer func() {
+		_ = uploadFile.Close()
+		_ = os.Remove(uploadPath)
+	}()
+	writer := multipart.NewWriter(uploadFile)
 	_ = writer.WriteField("apiKey", apiKey)
 	_ = writer.WriteField("fileType", "input")
 	header := make(textproto.MIMEHeader)
@@ -170,18 +199,28 @@ func (svc Service) uploadRunningHubReference(ctx context.Context, root, apiKey, 
 	header.Set("Content-Type", mimeType)
 	part, err := writer.CreatePart(header)
 	if err != nil {
+		_ = writer.Close()
 		return "", err
 	}
-	if _, err := part.Write(data); err != nil {
+	if _, err := io.Copy(part, mediaFile.File); err != nil {
+		_ = writer.Close()
 		return "", err
 	}
 	if err := writer.Close(); err != nil {
 		return "", err
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, root+"/task/openapi/upload", body)
+	uploadInfo, err := uploadFile.Stat()
 	if err != nil {
 		return "", err
 	}
+	if _, err := uploadFile.Seek(0, io.SeekStart); err != nil {
+		return "", err
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, root+"/task/openapi/upload", uploadFile)
+	if err != nil {
+		return "", err
+	}
+	request.ContentLength = uploadInfo.Size()
 	request.Header.Set("Content-Type", writer.FormDataContentType())
 	if svc.deps.SafeProxyHTTPClient == nil {
 		return "", errors.New("HTTP 客户端未初始化")
@@ -218,18 +257,27 @@ func (svc Service) uploadRunningHubReference(ctx context.Context, root, apiKey, 
 	return "", errors.New("RunningHub 上传响应缺少 fileName")
 }
 
-func (svc Service) readWorkflowMedia(ctx context.Context, raw string, dataURLLimit int) ([]byte, string, error) {
+// readWorkflowMediaToTempFile 流式解码 data URL 或流式下载 HTTPS 参考素材至受控临时文件，
+// 避免多路并发工作流拉取 30MB+ 视频参考素材把整包塞进 Go 堆内存。
+func (svc Service) readWorkflowMediaToTempFile(ctx context.Context, raw string, maxBytes int64) (*storagesvc.MediaStreamFile, string, error) {
 	if strings.HasPrefix(raw, "data:") {
 		comma := strings.IndexByte(raw, ',')
 		if comma < 0 {
 			return nil, "", errors.New("素材 data URL 无效")
 		}
-		mimeType := strings.Split(strings.TrimPrefix(raw[:comma], "data:"), ";")[0]
-		data, err := base64.StdEncoding.DecodeString(raw[comma+1:])
-		if err != nil || len(data) == 0 || (dataURLLimit > 0 && len(data) > dataURLLimit) {
-			return nil, "", errors.New("素材编码无效或超过 64MB")
+		mimeType := strings.TrimSpace(strings.Split(strings.TrimPrefix(raw[:comma], "data:"), ";")[0])
+		decoder := base64.NewDecoder(base64.StdEncoding, strings.NewReader(strings.TrimSpace(raw[comma+1:])))
+		streamFile, err := storagesvc.StreamToTempFile(decoder, maxBytes, "runninghub-ref")
+		if err != nil {
+			if errors.Is(err, storagesvc.ErrMediaStreamLimitExceeded) {
+				return nil, "", errors.New("RunningHub 上传素材不能超过 30MB")
+			}
+			return nil, "", errors.New("素材编码无效或超过 30MB")
 		}
-		return data, mimeType, nil
+		if mimeType == "" {
+			mimeType = strings.TrimSpace(strings.Split(http.DetectContentType(streamFile.Head), ";")[0])
+		}
+		return streamFile, mimeType, nil
 	}
 	parsed, err := url.Parse(raw)
 	if err != nil || parsed.Scheme != "https" {
@@ -250,9 +298,16 @@ func (svc Service) readWorkflowMedia(ctx context.Context, raw string, dataURLLim
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		return nil, "", fmt.Errorf("参考素材下载失败 HTTP %d", response.StatusCode)
 	}
-	data, err := io.ReadAll(io.LimitReader(response.Body, (64<<20)+1))
-	if err != nil || len(data) > 64<<20 {
-		return nil, "", errors.New("参考素材超过 64MB")
+	streamFile, err := storagesvc.StreamToTempFile(response.Body, maxBytes, "runninghub-ref")
+	if err != nil {
+		if errors.Is(err, storagesvc.ErrMediaStreamLimitExceeded) {
+			return nil, "", errors.New("RunningHub 上传素材不能超过 30MB")
+		}
+		return nil, "", errors.New("参考素材下载失败")
 	}
-	return data, strings.Split(response.Header.Get("Content-Type"), ";")[0], nil
+	mimeType := strings.TrimSpace(strings.Split(response.Header.Get("Content-Type"), ";")[0])
+	if mimeType == "" {
+		mimeType = strings.TrimSpace(strings.Split(http.DetectContentType(streamFile.Head), ";")[0])
+	}
+	return streamFile, mimeType, nil
 }

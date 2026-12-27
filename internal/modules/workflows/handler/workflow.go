@@ -42,7 +42,7 @@ func (endpoints Endpoints) SaveUserWorkflow(w http.ResponseWriter, r *http.Reque
 	httpx.OK(w, workflow)
 }
 
-// DraftUserWorkflow 使用 AI 代理生成工作流草稿（请求体含可能的上游凭据，只做内存透传）。
+// DraftUserWorkflow 使用 AI 代理生成工作流草稿（统一走系统渠道）。
 func (endpoints Endpoints) DraftUserWorkflow(w http.ResponseWriter, r *http.Request) {
 	var request workflowssvc.WorkflowAgentDraftRequest
 	if err := httpx.DecodeJSON(w, r, &request); err != nil {

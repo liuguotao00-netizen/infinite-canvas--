@@ -3,7 +3,7 @@ package service
 import (
 	gorm "gorm.io/gorm"
 
-	paymentdto "mfncanvas/internal/modules/payment/dto"
+	paymentmodel "mfncanvas/internal/modules/payment/model"
 
 	"errors"
 	paymentrepository "mfncanvas/internal/modules/payment/repository"
@@ -25,7 +25,7 @@ type CreatePaymentOrderRequest struct {
 	IdempotencyKey string `json:"idempotencyKey"`
 }
 
-func EnsurePinnedProviderConfig(store *gorm.DB, providerID string) (*paymentdto.PaymentProviderConfig, error) {
+func EnsurePinnedProviderConfig(store *gorm.DB, providerID string) (*paymentmodel.PaymentProviderConfig, error) {
 	cfg, err := paymentrepository.NewStore(store).LatestPaymentProviderConfig(providerID)
 	if err != nil {
 		return nil, err
