@@ -63,6 +63,7 @@ type CanvasProject = {
   autoTitlePending: boolean;
   pendingAgentRequest?: CanvasPendingAgentRequest;
   backgroundMode: "dots" | "lines" | "blank";
+  connectionStyle?: "bezier" | "step" | "straight";
   showImageInfo: boolean;
   viewport: { x: number; y: number; k: number };
   sidePanel: { open: boolean; width: number };
@@ -81,7 +82,9 @@ type CanvasProject = {
 - `connections`：节点连线列表。
 - `chatSessions` / `activeChatId`：右侧 Agent 会话与当前选中会话。
 - `agentConfig` / `autoTitlePending` / `pendingAgentRequest`：Agent 配置、自动标题待办与待处理引用请求。
-- `backgroundMode` / `showImageInfo` / `viewport` / `sidePanel` / `agentPanel`：画布展示与面板状态（`viewport` 仅本地，不进云端 ops）。
+- `backgroundMode` / `connectionStyle` / `showImageInfo` / `viewport` / `sidePanel` / `agentPanel`：画布展示与面板状态（`connectionStyle` 为全栈一等字段，支持跨设备同步、公开分享保真与 `Ctrl+Z` 撤销/重做；`viewport` 仅本地视角，不触发脏内容版本递增）。
+- **瞬态运行态分离与空白草稿延迟物化**：文件上传百分比（已彻底移除持久字段 `fileUploadProgress`）与在途生成任务轮询 `progress` 仅存在于前端纯内存按 `nodeId` 局部订阅 Store（不写入 `CanvasProject.nodes[]`、不触发 IndexedDB 与远端同步；后端 `document.go` 同步加装写前瞬态剥离守卫，并严格保留 `taskId`/`status`/`startedAt`/`taskUpdatedAt` 供刷新恢复与三方合并裁决）。空白新建画布走唯一 `createProject` 入口先进入纯内存草稿（10 条 LRU + 切号清理 + `history.state` 刷新防 404），首次产生实质编辑后原子物化入库并同步云端。
+- **单节点错误隔离、Outbox 同步抽屉与全栈诊断上报**：每个画布节点由 `<CanvasNodeErrorBoundary>` 独立隔离（原位故障卡支持重试重建/删除坏节点且不吞 `isChunkLoadError`）；顶栏保存状态点击打开唯一 `<CanvasSyncOutboxDrawer>` 透明呈现上传队列、待同步 Outbox、待删队列与冲突态「备份并采用云端最新」安全逃生通道，并支持一键脱敏上报客户端诊断报告（`POST /api/v1/diagnostics/client-reports` 落库 `client_diagnostic_reports` 表、计算故障聚合 `fingerprint`、7 天自动定时清理，管理员于 `/admin/logs`「客户端诊断」视图按指纹聚合排查）。
 
 ## 远端同步合同（L3）
 
@@ -155,7 +158,7 @@ type CanvasNodeData = {
 - 生成配置与合同：`generationSpec`（规范生成合同，含版本/模式/提示词/模型/参数/引用绑定）、`inputSnapshot`、`generationMode`、`generationType`、`model`、`channelId`、`logicalModelId`、`size`、`quality`、`imageResolution`、`imageParameters`、`transparentBackground`、`imageOutputFormat`、`count`、`seconds`、`vquality`、`mode`、`negativePrompt`、`generateAudio`、`watermark`、`audioVoice`/`audioFormat`/`audioSpeed`/`audioInstructions`/`audioMode`/`audioVoiceBindings`、`references`、`firstFrameNodeId`/`lastFrameNodeId`、`videoReferenceMode`、`cameraControl`。
 - 任务追踪与交付：`taskId` 是**唯一任务/结果 ID**（轮询、恢复与素材归属只读该字段）；`outputIndex`（显式输出序号，素材身份/物化按 `taskId + outputIndex` 精确匹配，不再从节点 ID 后缀推断）；`deliveryReceipt`（统一交付回执，按物化结果/目标/交付意图独立去重）；`clientTaskId` 为客户端占位 ID；`taskBackend` 为 `"account" | "workflow"`；另有 `startedAt`、`progress`、`taskUpdatedAt`、`generationEffectKeys`。
 - 媒体与版本：`storageKey`、`mimeType`、`bytes`、`naturalWidth`/`naturalHeight`、`durationMs`、`hasAudio`、`waveform`、`imageRotation`、`mediaRecipe`（原件与本地/AI 配方步骤，AI 步骤只记录已保存产物）、`mediaVersions`（节点内最近 30 条版本展示投影）、`mediaVersionArchive`（本地裁剪超过 30 条时暂存的早期版本，版本弹窗登记到服务端后按服务端权威编号回写并清理暂存）、`currentMediaVersionId`、`currentMediaCandidateIndex`（版本候选当前下标）、`assetId`、`assetCategory`、`assetTags`、`originalFileName`。服务端版本表为完整历史权威来源；**媒体版本强归属前提**：`POST /api/v1/canvas-projects/:id/versions` 强制要求父 `canvas_projects`、目标节点与父版本均已存在且归属当前用户（否则直接返回 404/409 拒写且绝不落库、不扣配额，已彻底删除 `pending_reason` 列与 `canvas_version_pending` 状态；前端登记版本前先确保画布建库保存，再按父→子拓扑序提交）。
-- 画布结构：`isBatchRoot`、`batchRootId`、`batchChildIds`、`primaryImageId`、`imageBatchExpanded`、`groupId`、`versionOfNodeId`、`versionLabel`、`versionPrimary`、`copiedFromNodeId`、`generationResultPlacement`。
+- 画布结构：`isBatchRoot`、`batchRootId`、`batchChildIds`、`primaryImageId`、`imageBatchExpanded`、`groupId`、`collapsed`（`group` 折叠态，折叠为 56px 紧凑卡片并隐藏子节点/连线，不删数据）、`accentColor`（`group` 7 色语义背板：`blue | green | violet | amber | rose | teal | slate`）、`expandedHeight`（折叠前展开高度）、`versionOfNodeId`、`versionLabel`、`versionPrimary`、`copiedFromNodeId`、`generationResultPlacement`。
 - 其他领域：`directorProject`、`panoramaProjection`、`workflowKind`、`imageLayerGroup`/`imageLayer`、`regionMaskNodeId`/`regionBBox`、`videoDraft`/`videoDraftSourceTaskId` 等。
 
 不同节点的使用方式：
@@ -192,6 +195,10 @@ type CanvasConnection = {
 - **配置/提示词历史**：作者提示词写入（含配置节点组装提示词）使用 `author-input` 来源按 `节点 ID + 字段` 分组，连续输入合并为一组撤销；任务、远端与 Agent 回写不污染作者历史。增量历史最多保留 50 组；新动作清空未来栈（包括连续输入抵消为无变化）；历史淘汰、未来栈清空、撤销/重做与页面卸载会复核资源键，当前节点、其他项目、素材库以及仍存在的前/后栈引用都受保护。
 - **媒体替换**：上传替换与素材替换先清理旧 `taskId/clientTaskId/taskBackend`、`assetId`、`deliveryReceipt`、`generationEffectKeys`、`inputSnapshot`、预览/旋转/字幕/波形/视频处理/图层派生与批次字段等残留，再写入新媒体字段并按版本登记旧媒体；撤销替换可恢复旧媒体且新旧版本都不被提前清理。
 - **依赖重算与失败重试**：`generationRunAdmission` 区分失败重试（仅 `error/stopped` 且可重试）与主动重算（成功节点可按当前输入重算），共用同一生成执行器。依赖重算只按真实任务回执统计提交、恢复、跳过、失败、取消；上游必须产生新的可用结果（新任务或新媒体）后才推进下游，配置/分组等非结果节点不作为阻断上游；环路、锁定、失败、取消与结果未就绪分别提示，不把被跳过的节点计入提交数。执行器原位替换清空当前 `content/storageKey` 前在运行内存保存旧媒体快照并保留版本历史（`mediaVersions`），失败、取消、停止及异步终态失败时恢复旧媒体可见（节点保留 `error/stopped` 状态与失败信息），用户仍可通过媒体版本回看或切换旧结果。
+- **服务端整画布历史快照、复制与分享克隆**：
+  - `canvas_snapshots` 表按画布保存定时历史快照（5 分钟节流、每画布最多保留 20 条，回滚与断链修复前强留 `before_restore` / `before_resource_repair` 前置快照，不占前端可见结构化配额，画布硬删时同事务级联清理）；对应接口 `GET /api/v1/canvas-projects/:id/history`、`GET /api/v1/canvas-projects/:id/history/:snapshotId` 与 `POST /api/v1/canvas-projects/:id/history/:snapshotId/restore`（要求 `expectedRevision` 乐观锁，回滚时自动调用 `RepairPurgedCanvasMediaOnSave` 剥离已强删断链媒体）。
+  - 同账号复制项目走 `POST /api/v1/canvas-projects/:id/duplicate`（剥离在途运行态、共享同账号只读 `ready` 媒体引用）；公开分享跨账号深克隆走 `POST /api/v1/canvas-shares/:token/clone`（事务外将白名单媒体流式复制到接收方存储空间生成独立新 `resourceId`，失败零孤儿清理，重写全部 URL/`storageKey` 并剥离源账号敏感与运行态字段）。
+  - 前后端确定性布局引擎统一为 `internal/shared/canvaslayout` 与 `web/src/features/canvas/lib/canvas-layout.ts`（支持 `auto/flow/byType/row/column/grid` 6 种模式），通过 `testdata/canvas-layout/golden_cases.json` 双端黄金用例防漂移。
 
 ## 助手会话结构
 
