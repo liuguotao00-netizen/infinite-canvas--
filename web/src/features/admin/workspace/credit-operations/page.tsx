@@ -99,7 +99,6 @@ export default function CreditOperationsPage() {
     const invalidateBillingRelated = useCallback(async () => {
         await Promise.all([
             queryClient.invalidateQueries({ queryKey: ["admin", "billing-orders"] }),
-            queryClient.invalidateQueries({ queryKey: ["admin", "credit-logs"] }),
             queryClient.invalidateQueries({ queryKey: ["admin", "audit-events"] }),
             queryClient.invalidateQueries({ queryKey: ["admin", "api-log-detail"] }),
             queryClient.invalidateQueries({ queryKey: ["admin", "users"] }),
@@ -129,7 +128,6 @@ export default function CreditOperationsPage() {
         onSuccess: async () => {
             await Promise.all([
                 queryClient.invalidateQueries({ queryKey: ["admin", "users"] }),
-                queryClient.invalidateQueries({ queryKey: ["admin", "credit-logs"] }),
                 queryClient.invalidateQueries({ queryKey: ["admin", "audit-events"] }),
                 queryClient.invalidateQueries({ queryKey: ["admin", "billing-orders"] }),
                 refreshCurrentUser().catch(() => undefined),

@@ -16,7 +16,6 @@ export const AdminHomeBannersPage = lazy(() => import("./workspace/home-banners/
 export const AdminCreditOperationsPage = lazy(() => import("./workspace/credit-operations/page"));
 export const AdminPaymentsPage = lazy(() => import("./workspace/payments/page"));
 export const AdminRedeemCodesPage = lazy(() => import("./workspace/redeem-codes/page"));
-export const AdminCreditLogsPage = lazy(() => import("./workspace/credit-logs/page"));
 export const AdminStorageSettingsPage = lazy(() => import("./workspace/storage-settings/page"));
 export const AdminUserStoragePage = lazy(() => import("./workspace/user-storage/page"));
 export const AdminStorageResourcesPage = lazy(() => import("./workspace/storage-resources/page"));

@@ -1,5 +1,5 @@
 import { adminProTableOptions } from "@/features/admin/lib/protable-config";
-import { Copy, ExternalLink, Eye, Pencil, Plus, Search, Trash2 } from "lucide-react";
+import { Copy, ExternalLink, Eye, Pencil, Plus, RefreshCw, Search, Trash2 } from "lucide-react";
 import { ProTable, type ProColumns } from "@ant-design/pro-components";
 import { Button, Card, Flex, Form, Image, Input, InputNumber, Modal, Select, Space, Tag, Tooltip, Typography } from "antd";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -8,6 +8,7 @@ import { BRAND_LOGO_URL } from "@/shared/constant/brand";
 import { useCopyText } from "@/shared/hooks/use-copy-text";
 import { MAX_PROMPT_CATEGORY_LEVEL, promptCategorySelectOptions, type Prompt } from "@/shared/api/prompts";
 import { PromptCategoryPanel } from "./prompt-category-panel";
+import { PromptSyncDrawer } from "./prompt-sync-drawer";
 import { useAdminPrompts } from "./use-admin-prompts";
 
 type SubmittingModal = "savePrompt" | "saveCategory" | "deletePrompt" | "deleteCategory" | "batchDelete" | null;
@@ -62,6 +63,7 @@ export default function AdminPromptsPage() {
     const [selectedPromptIds, setSelectedPromptIds] = useState<string[]>([]);
     const [isBatchDeleteOpen, setIsBatchDeleteOpen] = useState(false);
     const [isCategoryOpen, setIsCategoryOpen] = useState(false);
+    const [isSyncOpen, setIsSyncOpen] = useState(false);
     const [deletingCategory, setDeletingCategory] = useState<string | null>(null);
     const [submittingModal, setSubmittingModal] = useState<SubmittingModal>(null);
     const modalInFlightRef = useRef(false);
@@ -263,6 +265,9 @@ export default function AdminPromptsPage() {
                         options={adminProTableOptions(() => void refreshPrompts())}
                         rowSelection={{ selectedRowKeys: selectedPromptIds, onChange: (keys) => setSelectedPromptIds(keys.map(String)) }}
                         toolBarRender={() => [
+                            <Button key="sync" icon={<RefreshCw size={14} />} onClick={() => setIsSyncOpen(true)}>
+                                外部同步
+                            </Button>,
                             <Button key="batch-delete" danger icon={<Trash2 size={14} />} disabled={!selectedPromptIds.length} onClick={() => setIsBatchDeleteOpen(true)}>
                                 批量删除{selectedPromptIds.length ? ` ${selectedPromptIds.length}` : ""}
                             </Button>,
@@ -430,6 +435,7 @@ export default function AdminPromptsPage() {
             >
                 确定删除已选中的 {selectedPromptIds.length} 条提示词吗？删除后会从当前分类中删除。
             </Modal>
+            <PromptSyncDrawer open={isSyncOpen} onClose={() => setIsSyncOpen(false)} onSynced={() => void refreshPrompts()} />
         </main>
     );
 }

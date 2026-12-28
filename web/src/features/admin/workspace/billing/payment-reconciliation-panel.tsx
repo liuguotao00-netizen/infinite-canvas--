@@ -8,7 +8,7 @@ import { Alert, App, Button, Card, DatePicker, Descriptions, Drawer, Flex, Selec
 import dayjs, { type Dayjs } from "dayjs";
 import { useEffect, useMemo, useState } from "react";
 
-import { PaymentBrandIcon } from "@/features/admin/components/payment-brand-icons";
+import { PaymentBrandIcon } from "@/shared/components/payment-brand-icon";
 import {
     fetchAdminPaymentProviders,
     fetchAdminPaymentReconcileItems,

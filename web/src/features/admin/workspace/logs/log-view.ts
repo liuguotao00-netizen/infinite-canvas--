@@ -1,9 +1,9 @@
 import type { ApiCallLog } from "@/features/admin";
 
-export type LogView = "troubleshoot" | "billing" | "all" | "sms";
+export type LogView = "troubleshoot" | "billing" | "all" | "sms" | "diagnostics";
 
 export function normalizeLogView(value: string | null): LogView {
-    return value === "billing" || value === "all" || value === "sms" ? value : "troubleshoot";
+    return value === "billing" || value === "all" || value === "sms" || value === "diagnostics" ? value : "troubleshoot";
 }
 
 const capabilityLabels: Record<string, string> = { text: "文本", image: "图片", video: "视频", audio: "音频" };

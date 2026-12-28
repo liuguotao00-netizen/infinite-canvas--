@@ -2,8 +2,8 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 
 import { queryErrorMessage } from "@/shared/api/client";
-import { adminSettingsQueryKeys, fetchAdminSmsLogs, fetchAdminUsers, listAdminAllChannelModels, listAdminApiLogs, listAdminChannels, type AdminSmsLog, type ApiCallLog } from "@/features/admin";
-import { toApiLogQuery, type LogSearchFilters } from "./log-params";
+import { adminSettingsQueryKeys, fetchAdminClientDiagnostics, fetchAdminSmsLogs, fetchAdminUsers, listAdminAllChannelModels, listAdminApiLogs, listAdminChannels, type AdminClientDiagnosticSummary, type AdminSmsLog, type ApiCallLog } from "@/features/admin";
+import { toApiLogQuery, toClientDiagnosticQuery, type LogSearchFilters } from "./log-params";
 
 type SelectOption = { value: string; label: string };
 
@@ -134,4 +134,42 @@ export function useSmsLogData(token: string | null, filters: LogSearchFilters, e
     const error = query.isError ? queryErrorMessage(query.error, "读取短信记录失败") : "";
 
     return { logs, total, loading: query.isFetching, error, refresh: () => void query.refetch() };
+}
+
+/** 客户端诊断报告列表：支持关键字、用户、画布 ID、故障指纹与日期范围筛选。 */
+export function useClientDiagnosticData(token: string | null, filters: LogSearchFilters, enabled: boolean) {
+    const queryKey = [
+        "admin",
+        "client-diagnostics",
+        token,
+        enabled,
+        filters.keyword,
+        filters.userId,
+        filters.projectId,
+        filters.fingerprint,
+        filters.from,
+        filters.to,
+        filters.page,
+        filters.pageSize,
+    ] as const;
+
+    const query = useQuery({
+        queryKey,
+        queryFn: ({ signal }) =>
+            fetchAdminClientDiagnostics(
+                {
+                    ...toClientDiagnosticQuery(filters),
+                    page: filters.page,
+                    pageSize: filters.pageSize,
+                },
+                signal,
+            ),
+        enabled: Boolean(token && enabled),
+    });
+
+    const reports: AdminClientDiagnosticSummary[] = query.data?.items || [];
+    const total = query.data?.total || 0;
+    const error = query.isError ? queryErrorMessage(query.error, "读取客户端诊断报告失败") : "";
+
+    return { reports, total, loading: query.isFetching, error, refresh: () => void query.refetch() };
 }

@@ -38,7 +38,7 @@ export function CompactOptionSelect({ value, options, onChange, title, label, la
                     aria-label={labelIcon && !label ? triggerTitle : undefined}
                     hideChevron
                     className={cn(
-                        "!flex !h-10 !w-full !min-w-0 !flex-row !items-center !justify-between !gap-1 !rounded-md !border !border-zinc-200 !bg-transparent !px-2 !py-0 !text-left !whitespace-nowrap !shadow-none hover:!bg-zinc-50 dark:!border-zinc-800 dark:hover:!bg-zinc-900/60",
+                        "!flex !h-9 !w-full !min-w-0 !flex-row !items-center !justify-between !gap-1 !rounded-lg !border !border-zinc-200/90 !bg-white !px-2.5 !py-0 !text-left !whitespace-nowrap !shadow-none hover:!border-zinc-300 hover:!bg-zinc-50 dark:!border-white/[0.09] dark:!bg-white/[0.04] dark:hover:!border-white/20 dark:hover:!bg-white/[0.08]",
                         className,
                     )}
                 >

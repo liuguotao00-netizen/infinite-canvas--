@@ -4,6 +4,7 @@ import dayjs from "dayjs";
 import { useMemo, useState } from "react";
 
 import type { AdminAuditEvent } from "@/features/admin";
+import { formatAuditMetadataKey, formatAuditMetadataValue, getAuditActionMeta } from "./audit-event-format";
 
 export const AUDIT_TARGET_TYPE_OPTIONS = [
     { value: "user", label: "用户 (user)" },
@@ -28,13 +29,21 @@ export const AUDIT_TARGET_TYPE_OPTIONS = [
     { value: "membership", label: "会员销售 (membership)" },
     { value: "banner_announcement", label: "横幅公告 (banner_announcement)" },
     { value: "api_call_log", label: "接口日志 (api_call_log)" },
+    { value: "client_diagnostic_report", label: "客户端诊断 (client_diagnostic_report)" },
 ];
 
 const AUDIT_TARGET_TYPE_LABEL_MAP = new Map(AUDIT_TARGET_TYPE_OPTIONS.map((item) => [item.value, item.label]));
 
-export function formatAuditTargetType(targetType?: string): string {
+function formatAuditTargetType(targetType?: string): string {
     if (!targetType) return "-";
     return AUDIT_TARGET_TYPE_LABEL_MAP.get(targetType) ?? targetType;
+}
+
+/** 仅返回纯中文对象类型标签（去除括号内英文 code），便于在表格与详情卡片紧凑可读展示。 */
+export function formatAuditTargetTypeShort(targetType?: string): string {
+    const full = formatAuditTargetType(targetType);
+    const idx = full.indexOf(" (");
+    return idx > 0 ? full.slice(0, idx) : full;
 }
 
 type DiffStatus = "added" | "removed" | "changed" | "unchanged";
@@ -49,7 +58,7 @@ type AuditDiffRow = {
 type ParsedAuditMetadata =
     | { kind: "empty" }
     | { kind: "raw"; text: string }
-    | { kind: "json"; prettyJson: string }
+    | { kind: "json"; entries: Array<{ key: string; label: string; valueText: string }>; prettyJson: string }
     | {
           kind: "diff";
           rows: AuditDiffRow[];
@@ -178,7 +187,14 @@ function parseAuditMetadata(raw?: string): ParsedAuditMetadata {
         const extraJson = extraEntries.length > 0 ? JSON.stringify(Object.fromEntries(extraEntries), null, 2) : null;
         return { kind: "diff", rows, extraJson, prettyJson };
     }
-    return { kind: "json", prettyJson };
+    const entries = isPlainRecord(parsed)
+        ? Object.entries(parsed).map(([key, value]) => ({
+              key,
+              label: formatAuditMetadataKey(key),
+              valueText: formatAuditMetadataValue(key, value),
+          }))
+        : [];
+    return { kind: "json", entries, prettyJson };
 }
 
 const DIFF_STATUS_META: Record<DiffStatus, { label: string; color: string }> = {
@@ -254,9 +270,22 @@ export function AuditEventDetailDrawer({ event, onClose }: AuditEventDetailDrawe
             : [];
     const changedCount = parsed.kind === "diff" ? parsed.rows.filter((row) => row.status !== "unchanged").length : 0;
 
+    const actionMeta = getAuditActionMeta(event?.action);
+
     return (
         <Drawer
-            title={event ? `审计事件详情 · ${event.action}` : "审计事件详情"}
+            title={
+                event ? (
+                    <Space size={8}>
+                        <span>审计事件详情</span>
+                        <Tag color={actionMeta.color} className="!m-0">
+                            {actionMeta.label}
+                        </Tag>
+                    </Space>
+                ) : (
+                    "审计事件详情"
+                )
+            }
             size={760}
             open={Boolean(event)}
             onClose={() => {
@@ -268,24 +297,55 @@ export function AuditEventDetailDrawer({ event, onClose }: AuditEventDetailDrawe
             {event ? (
                 <Flex vertical gap={16}>
                     <Descriptions bordered size="small" column={2}>
-                        <Descriptions.Item label="事件 ID" span={2}>
-                            <Typography.Text copyable>{event.id}</Typography.Text>
+                        <Descriptions.Item label="事件名称">
+                            <Space size={6} wrap>
+                                <Tag color={actionMeta.color} className="!m-0">
+                                    {actionMeta.label}
+                                </Tag>
+                                <Typography.Text code className="!text-xs">
+                                    {event.action}
+                                </Typography.Text>
+                            </Space>
                         </Descriptions.Item>
-                        <Descriptions.Item label="操作动作">
-                            <Tag>{event.action}</Tag>
-                        </Descriptions.Item>
-                        <Descriptions.Item label="时间">
+                        <Descriptions.Item label="发生时间">
                             {event.createdAt ? dayjs(event.createdAt).format("YYYY-MM-DD HH:mm:ss") : "-"}
                         </Descriptions.Item>
-                        <Descriptions.Item label="对象类型">{formatAuditTargetType(event.targetType)}</Descriptions.Item>
-                        <Descriptions.Item label="对象 ID">
-                            {event.targetId ? <Typography.Text copyable>{event.targetId}</Typography.Text> : "-"}
+                        <Descriptions.Item label="事件摘要" span={2}>
+                            <Typography.Text strong>{event.summary || "-"}</Typography.Text>
                         </Descriptions.Item>
-                        <Descriptions.Item label="操作者 ID" span={2}>
-                            {event.actorUserId ? <Typography.Text copyable>{event.actorUserId}</Typography.Text> : "系统"}
+                        <Descriptions.Item label="操作者">
+                            {event.actorUsername ? (
+                                <Flex vertical gap={2}>
+                                    <Typography.Text strong>{event.actorUsername}</Typography.Text>
+                                    {event.actorUserId ? (
+                                        <Typography.Text type="secondary" copyable className="!text-xs">
+                                            {event.actorUserId}
+                                        </Typography.Text>
+                                    ) : null}
+                                </Flex>
+                            ) : event.actorUserId ? (
+                                <Typography.Text copyable>{event.actorUserId}</Typography.Text>
+                            ) : (
+                                "系统"
+                            )}
                         </Descriptions.Item>
-                        <Descriptions.Item label="摘要" span={2}>
-                            {event.summary || "-"}
+                        <Descriptions.Item label="操作对象">
+                            <Flex vertical gap={2}>
+                                <Space size={6} wrap>
+                                    <Tag className="!m-0">{formatAuditTargetTypeShort(event.targetType)}</Tag>
+                                    {event.targetLabel ? <Typography.Text strong>{event.targetLabel}</Typography.Text> : null}
+                                </Space>
+                                {event.targetId ? (
+                                    <Typography.Text type="secondary" copyable className="!text-xs">
+                                        {event.targetId}
+                                    </Typography.Text>
+                                ) : null}
+                            </Flex>
+                        </Descriptions.Item>
+                        <Descriptions.Item label="事件 ID" span={2}>
+                            <Typography.Text type="secondary" copyable className="!text-xs">
+                                {event.id}
+                            </Typography.Text>
                         </Descriptions.Item>
                     </Descriptions>
 
@@ -302,14 +362,37 @@ export function AuditEventDetailDrawer({ event, onClose }: AuditEventDetailDrawe
                             </pre>
                         </Flex>
                     ) : parsed.kind === "json" ? (
-                        <Flex vertical gap={8}>
-                            <Typography.Text strong>结构化元数据 (JSON)</Typography.Text>
-                            <pre
-                                data-testid="audit-metadata-json"
-                                className="m-0 max-h-[420px] overflow-auto whitespace-pre-wrap break-all rounded-md border border-neutral-200 bg-neutral-50 p-3 font-mono text-xs dark:border-neutral-800 dark:bg-neutral-900"
-                            >
-                                {parsed.prettyJson}
-                            </pre>
+                        <Flex vertical gap={12}>
+                            {parsed.entries.length > 0 ? (
+                                <Descriptions bordered size="small" column={1} title="事件参数明细">
+                                    {parsed.entries.map((entry) => (
+                                        <Descriptions.Item
+                                            key={entry.key}
+                                            label={
+                                                <Space size={4}>
+                                                    <span>{entry.label}</span>
+                                                    {entry.label !== entry.key ? (
+                                                        <Typography.Text type="secondary" className="!text-xs">
+                                                            ({entry.key})
+                                                        </Typography.Text>
+                                                    ) : null}
+                                                </Space>
+                                            }
+                                        >
+                                            <Typography.Text className="break-all">{entry.valueText}</Typography.Text>
+                                        </Descriptions.Item>
+                                    ))}
+                                </Descriptions>
+                            ) : null}
+                            <Flex vertical gap={6}>
+                                <Typography.Text strong>原始结构化元数据 (JSON)</Typography.Text>
+                                <pre
+                                    data-testid="audit-metadata-json"
+                                    className="m-0 max-h-[420px] overflow-auto whitespace-pre-wrap break-all rounded-md border border-neutral-200 bg-neutral-50 p-3 font-mono text-xs dark:border-neutral-800 dark:bg-neutral-900"
+                                >
+                                    {parsed.prettyJson}
+                                </pre>
+                            </Flex>
                         </Flex>
                     ) : (
                         <Flex vertical gap={12}>

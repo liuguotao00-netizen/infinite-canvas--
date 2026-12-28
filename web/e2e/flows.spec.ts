@@ -478,7 +478,7 @@ test("画布框选、右拖交集、resize、连线草稿与缩放 preview 热�
     expect(pageErrors).toEqual([]);
 });
 
-test("模型缺失时打开配置弹窗进入账户中心 preferences，保存后关闭", async ({ page }) => {
+test("模型缺失时打开轻量偏好配置弹窗，保存后关闭且可直达账户中心", async ({ page }) => {
     const fixture = await installE2EFixture(page);
     const pageErrors: string[] = [];
     page.on("pageerror", (error) => pageErrors.push(String(error.message || error)));
@@ -489,7 +489,7 @@ test("模型缺失时打开配置弹窗进入账户中心 preferences，保存�
     await expect(picker).toBeVisible({ timeout: 15_000 });
     await picker.click({ force: true });
     await expect(page.getByText("AI 与偏好").last()).toBeVisible({ timeout: 10_000 });
-    await expect(page.getByText("账户中心")).toBeVisible();
+    await expect(page.getByRole("link", { name: /在账户中心打开/ })).toBeVisible();
     await page.getByRole("button", { name: /完\s*成/ }).click();
     await expect(page.locator(".ant-modal")).toHaveCount(0, { timeout: 10_000 });
     expect(pageErrors).toEqual([]);

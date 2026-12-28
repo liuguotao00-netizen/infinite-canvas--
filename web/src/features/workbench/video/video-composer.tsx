@@ -1,7 +1,7 @@
 import { useMemo } from "react";
 import { Sparkles, Trash2 } from "lucide-react";
 
-import { Button, Switch } from "antd";
+import { Switch } from "antd";
 import { ModelPicker } from "@/shared/components/workbench/model-picker";
 import { CompactOptionBar, CompactOptionSelect, type CompactOption } from "@/features/workbench/components/compact-option-select";
 import { AspectParamIcon, CountParamIcon, DurationParamIcon, ResolutionParamIcon } from "@/features/workbench/components/workbench-compact-param-icons";
@@ -10,7 +10,17 @@ import { videoResolutionOptions, videoSizeLabel } from "@/shared/components/work
 import { WorkbenchPromptInput } from "@/features/workbench/components/workbench-prompt-input";
 import { WorkbenchPromptSettingRow, WorkbenchPromptSettingsPanel } from "@/features/workbench/components/workbench-prompt-settings";
 
-import { catalogHasPricedSelector, catalogPriceTiersForModel, catalogVideoCapability, resolveVideoOperation, videoDurationOptions, videoGenerateAudioSupported, videoInputRoleDisplayLabel, videoOperationDisplayLabel, videoProfileForOperation } from "@/shared/lib/catalog-capability";
+import {
+    catalogHasPricedSelector,
+    catalogPriceTiersForModel,
+    catalogVideoCapability,
+    resolveVideoOperation,
+    videoDurationOptions,
+    videoGenerateAudioSupported,
+    videoInputRoleDisplayLabel,
+    videoOperationDisplayLabel,
+    videoProfileForOperation,
+} from "@/shared/lib/catalog-capability";
 import { preserveVideoSettings } from "@/shared/lib/media-settings";
 import { boolConfig } from "@/shared/lib/seedance-video";
 import { CreditSymbol } from "@/shared/constant/credits";
@@ -18,13 +28,15 @@ import { billingQuoteLabel, useBillingQuote } from "@/shared/hooks/use-billing-q
 import { applyModelSelection } from "@/shared/lib/model-selection";
 import { catalogModelProtocol, channelIdForActiveModel, type AiConfig } from "@/shared/lib/model-config-pure";
 import { planVideoInput, validateVideoInput } from "@/shared/lib/video-input-plan";
+import { cn } from "@/shared/lib/utils";
 
 import type { ReferenceImage } from "@/shared/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@/shared/types/media";
 import type { AssetPickerTarget, UpdateAiConfig } from "@/features/workbench/services/generation-history/video-workbench-types";
 import { normalizeVideoCount } from "@/features/workbench/services/generation-history/video-history";
-import { WorkbenchHeader, FrameReferenceStrip, ReferenceImageStrip, ReferenceVideoStrip, ReferenceAudioStrip } from "./video-composer-parts";
+import { FrameReferenceStrip, ReferenceImageStrip, ReferenceVideoStrip, ReferenceAudioStrip } from "./video-composer-parts";
 
+/** 视频创作台左侧面板：模式切换栏置顶、去除冗余大标题与工程术语「合同输入」。 */
 export function WorkbenchPanel({
     prompt,
     references,
@@ -35,7 +47,7 @@ export function WorkbenchPanel({
     config,
     model,
     canGenerate,
-    running,
+    running: _running,
     pendingCount,
     taskCount,
     onTaskCountChange,
@@ -125,15 +137,17 @@ export function WorkbenchPanel({
     const quoteAudioCount = plan.effectiveCounts.audio;
     const audioGenerationEnabled = videoGenerateAudioSupported(videoCapability);
     const generateAudio = boolConfig(config.videoGenerateAudio, false);
-    const quoteOperation = plan.quoteOperation || resolveVideoOperation(
-        {
-            imageCount: quoteImageCount,
-            videoCount: quoteVideoCount,
-            audioCount: quoteAudioCount,
-            characterCount: 0,
-        },
-        config.videoMode || selectedOperation,
-    );
+    const quoteOperation =
+        plan.quoteOperation ||
+        resolveVideoOperation(
+            {
+                imageCount: quoteImageCount,
+                videoCount: quoteVideoCount,
+                audioCount: quoteAudioCount,
+                characterCount: 0,
+            },
+            config.videoMode || selectedOperation,
+        );
     const billingQuote = useBillingQuote({
         config,
         capability: "video",
@@ -160,9 +174,9 @@ export function WorkbenchPanel({
         "开始生成"
     ) : (
         <span className="inline-flex items-center justify-center gap-1">
-            开始生成
+            <span>开始生成</span>
             <CreditSymbol />
-            {quoteLabel}
+            <span className="tabular-nums">{quoteLabel}</span>
         </span>
     );
 
@@ -178,10 +192,12 @@ export function WorkbenchPanel({
                 updateConfig("videoModel", value);
                 if (channelId) updateConfig("videoChannelId", channelId);
                 const defaults = applyModelSelection(config, value, channelId, "video");
-                (Object.entries(defaults) as Array<[keyof AiConfig, AiConfig[keyof AiConfig]]>).forEach(([key, next]) => updateConfig(key, next));
+                (Object.entries(defaults) as Array<[keyof AiConfig, AiConfig[keyof AiConfig]]>).forEach(([key, next]) =>
+                    updateConfig(key, next),
+                );
             }}
             capability="video"
-            className="canvas-compact-control !h-11 !rounded-md"
+            className="canvas-compact-control !h-10 !rounded-lg !border-zinc-200/90 !bg-zinc-50/70 dark:!border-white/[0.09] dark:!bg-white/[0.04]"
             showSelectedPrice={false}
             onMissingConfig={() => openConfigDialog(false)}
             fullWidth
@@ -199,13 +215,27 @@ export function WorkbenchPanel({
         />
     );
 
-    const operationBar = contractOperations.length ? (
-        <>
-            <div className="flex w-full items-center gap-1 overflow-x-auto rounded-md border border-zinc-200/70 bg-zinc-100 p-1 dark:border-zinc-800 dark:bg-zinc-950">
+    const modeSupportHint =
+        selectedOperationLimit && ((selectedOperationLimit.inputRoles?.length || 0) > 0 || plan.imageLimit > 0)
+            ? [
+                  selectedOperationLimit.inputRoles?.length
+                      ? `支持${selectedOperationLimit.inputRoles.map(videoInputRoleDisplayLabel).join(" / ")}`
+                      : "",
+                  plan.imageLimit > 0 ? `最多 ${plan.imageLimit} 张图` : "",
+              ]
+                  .filter(Boolean)
+                  .join(" · ")
+            : "";
+
+    const topOperationHeader = contractOperations.length ? (
+        <div className="shrink-0 border-b border-zinc-100 px-5 py-3 dark:border-white/[0.07]">
+            <div className="flex w-full items-center gap-1 overflow-x-auto rounded-lg bg-zinc-100/90 p-1 dark:bg-white/[0.05]">
                 {contractOperations.map((operation) => {
                     const active = operation === selectedOperation;
                     const limit = videoCapability?.modeLimits?.[operation];
-                    const roleText = limit?.inputRoles?.length ? ` · 输入 ${limit.inputRoles.map(videoInputRoleDisplayLabel).join("/")}` : "";
+                    const roleText = limit?.inputRoles?.length
+                        ? ` · 支持 ${limit.inputRoles.map(videoInputRoleDisplayLabel).join("/")}`
+                        : "";
                     return (
                         <button
                             key={operation}
@@ -213,22 +243,22 @@ export function WorkbenchPanel({
                             aria-pressed={active}
                             title={`${videoOperationDisplayLabel(operation)}${roleText}`}
                             onClick={() => onOperationChange(operation)}
-                            className={`h-9 min-w-[76px] flex-1 shrink-0 whitespace-nowrap rounded-md px-3 text-sm font-medium transition-colors ${active ? "shadow-sm" : "text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"}`}
-                            style={active ? { backgroundColor: "var(--primary)", color: "var(--primary-foreground)" } : undefined}
+                            className={cn(
+                                "h-8 min-w-[72px] flex-1 shrink-0 cursor-pointer whitespace-nowrap rounded-md border-0 px-3 text-xs font-medium transition-all",
+                                active
+                                    ? "!bg-white !text-zinc-950 shadow-2xs dark:!bg-white/[0.14] dark:!text-white"
+                                    : "!bg-transparent !text-zinc-500 hover:!text-zinc-900 dark:!text-zinc-400 dark:hover:!text-zinc-100",
+                            )}
                         >
                             {videoOperationDisplayLabel(operation)}
                         </button>
                     );
                 })}
             </div>
-            {selectedOperationLimit && ((selectedOperationLimit.inputRoles?.length || 0) > 0 || plan.imageLimit > 0) ? (
-                <div className="px-1 text-[11px] text-zinc-500 dark:text-zinc-400">
-                    {selectedOperationLimit.inputRoles?.length ? `合同输入：${selectedOperationLimit.inputRoles.map(videoInputRoleDisplayLabel).join(" / ")}` : ""}
-                    {selectedOperationLimit.inputRoles?.length && plan.imageLimit > 0 ? "，" : ""}
-                    {plan.imageLimit > 0 ? `最多 ${plan.imageLimit} 张图片（含首尾帧）` : ""}
-                </div>
+            {modeSupportHint ? (
+                <div className="mt-1.5 px-1 text-[11px] text-zinc-400 dark:text-zinc-500">{modeSupportHint}</div>
             ) : null}
-        </>
+        </div>
     ) : null;
 
     const promptSettings = audioGenerationEnabled ? (
@@ -245,54 +275,85 @@ export function WorkbenchPanel({
         </WorkbenchPromptSettingsPanel>
     ) : null;
 
-    const referenceStrips = (inputSupport.images && plan.effective.references.length) || (inputSupport.videos && plan.effective.videoReferences.length) || (inputSupport.audios && plan.effective.audioReferences.length) ? (
-        <div className="grid gap-2">
-            {inputSupport.images && plan.effective.references.length ? (
-                <ReferenceImageStrip
-                    references={plan.effective.references}
-                    compact
-                    maxCount={plan.imageLimit}
-                    onRemoveReference={onRemoveReference}
-                    onMoveReference={(index, offset) => moveVisibleReference(references, plan.effective.references, index, offset, onMoveReference)}
-                />
-            ) : null}
-            {inputSupport.videos && plan.effective.videoReferences.length ? (
-                <ReferenceVideoStrip
-                    references={plan.effective.videoReferences}
-                    compact
-                    maxCount={referenceLimits.videos}
-                    onRemoveReference={onRemoveVideoReference}
-                    onMoveReference={(index, offset) => moveVisibleReference(videoReferences, plan.effective.videoReferences, index, offset, onMoveVideoReference)}
-                />
-            ) : null}
-            {inputSupport.audios && plan.effective.audioReferences.length ? (
-                <ReferenceAudioStrip
-                    references={plan.effective.audioReferences}
-                    compact
-                    maxCount={referenceLimits.audios}
-                    onRemoveReference={onRemoveAudioReference}
-                    onMoveReference={(index, offset) => moveVisibleReference(audioReferences, plan.effective.audioReferences, index, offset, onMoveAudioReference)}
-                />
-            ) : null}
-        </div>
-    ) : null;
+    const referenceStrips =
+        (inputSupport.images && plan.effective.references.length) ||
+        (inputSupport.videos && plan.effective.videoReferences.length) ||
+        (inputSupport.audios && plan.effective.audioReferences.length) ? (
+            <div className="grid gap-2">
+                {inputSupport.images && plan.effective.references.length ? (
+                    <ReferenceImageStrip
+                        references={plan.effective.references}
+                        compact
+                        maxCount={plan.imageLimit}
+                        onRemoveReference={onRemoveReference}
+                        onMoveReference={(index, offset) =>
+                            moveVisibleReference(references, plan.effective.references, index, offset, onMoveReference)
+                        }
+                    />
+                ) : null}
+                {inputSupport.videos && plan.effective.videoReferences.length ? (
+                    <ReferenceVideoStrip
+                        references={plan.effective.videoReferences}
+                        compact
+                        maxCount={referenceLimits.videos}
+                        onRemoveReference={onRemoveVideoReference}
+                        onMoveReference={(index, offset) =>
+                            moveVisibleReference(
+                                videoReferences,
+                                plan.effective.videoReferences,
+                                index,
+                                offset,
+                                onMoveVideoReference,
+                            )
+                        }
+                    />
+                ) : null}
+                {inputSupport.audios && plan.effective.audioReferences.length ? (
+                    <ReferenceAudioStrip
+                        references={plan.effective.audioReferences}
+                        compact
+                        maxCount={referenceLimits.audios}
+                        onRemoveReference={onRemoveAudioReference}
+                        onMoveReference={(index, offset) =>
+                            moveVisibleReference(
+                                audioReferences,
+                                plan.effective.audioReferences,
+                                index,
+                                offset,
+                                onMoveAudioReference,
+                            )
+                        }
+                    />
+                ) : null}
+            </div>
+        ) : null;
+
     const unusedFrameEntries = !inputSupport.frames
         ? [
               firstFrame ? { slot: "first" as const, label: "首帧", reference: firstFrame } : null,
               lastFrame ? { slot: "last" as const, label: "尾帧", reference: lastFrame } : null,
           ].filter((item): item is { slot: "first" | "last"; label: string; reference: ReferenceImage } => Boolean(item))
         : [];
-    const unusedRefsPresent = Boolean(plan.unused.references.length || unusedFrameEntries.length || plan.unused.videoReferences.length || plan.unused.audioReferences.length);
+    const unusedRefsPresent = Boolean(
+        plan.unused.references.length ||
+            unusedFrameEntries.length ||
+            plan.unused.videoReferences.length ||
+            plan.unused.audioReferences.length,
+    );
     const unusedStrips = unusedRefsPresent ? (
-        <div className="grid gap-2 rounded-md border border-dashed border-border bg-muted/50 p-2">
-            <div className="text-[11px] text-muted-foreground">{plan.unusedMessage || "部分引用未参与当前模式，已保留草稿"}</div>
+        <div className="grid gap-2 rounded-lg border border-dashed border-zinc-200 bg-zinc-50/60 p-2.5 dark:border-zinc-800 dark:bg-zinc-900/40">
+            <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                {plan.unusedMessage || "部分引用未参与当前模式，已保留草稿"}
+            </div>
             {plan.unused.references.length ? (
                 <ReferenceImageStrip
                     references={plan.unused.references}
                     compact
                     maxCount={plan.unused.references.length}
                     onRemoveReference={onRemoveReference}
-                    onMoveReference={(index, offset) => moveVisibleReference(references, plan.unused.references, index, offset, onMoveReference)}
+                    onMoveReference={(index, offset) =>
+                        moveVisibleReference(references, plan.unused.references, index, offset, onMoveReference)
+                    }
                 />
             ) : null}
             {plan.unused.videoReferences.length ? (
@@ -301,7 +362,15 @@ export function WorkbenchPanel({
                     compact
                     maxCount={plan.unused.videoReferences.length}
                     onRemoveReference={onRemoveVideoReference}
-                    onMoveReference={(index, offset) => moveVisibleReference(videoReferences, plan.unused.videoReferences, index, offset, onMoveVideoReference)}
+                    onMoveReference={(index, offset) =>
+                        moveVisibleReference(
+                            videoReferences,
+                            plan.unused.videoReferences,
+                            index,
+                            offset,
+                            onMoveVideoReference,
+                        )
+                    }
                 />
             ) : null}
             {plan.unused.audioReferences.length ? (
@@ -310,7 +379,15 @@ export function WorkbenchPanel({
                     compact
                     maxCount={plan.unused.audioReferences.length}
                     onRemoveReference={onRemoveAudioReference}
-                    onMoveReference={(index, offset) => moveVisibleReference(audioReferences, plan.unused.audioReferences, index, offset, onMoveAudioReference)}
+                    onMoveReference={(index, offset) =>
+                        moveVisibleReference(
+                            audioReferences,
+                            plan.unused.audioReferences,
+                            index,
+                            offset,
+                            onMoveAudioReference,
+                        )
+                    }
                 />
             ) : null}
             {unusedFrameEntries.length ? (
@@ -318,13 +395,15 @@ export function WorkbenchPanel({
                     {unusedFrameEntries.map(({ slot, label, reference }) => (
                         <div
                             key={slot}
-                            className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-border bg-card px-2 py-1 text-[11px] text-card-foreground"
+                            className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-2 py-1 text-[11px] text-zinc-700 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200"
                         >
-                            <span className="shrink-0 rounded bg-muted px-1 py-0.5 text-[10px] font-medium text-muted-foreground">{label}</span>
+                            <span className="shrink-0 rounded bg-zinc-100 px-1 py-0.5 text-[10px] font-medium text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400">
+                                {label}
+                            </span>
                             <span className="max-w-[140px] truncate">{reference.name}</span>
                             <button
                                 type="button"
-                                className="inline-flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
+                                className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded border-0 !bg-transparent !text-zinc-400 transition-colors hover:!bg-red-50 hover:!text-red-600 dark:hover:!bg-red-950/40 dark:hover:!text-red-400"
                                 onClick={() => onRemoveFrame(slot)}
                                 aria-label={`移除未使用${label}`}
                                 title={`移除未使用${label}`}
@@ -347,14 +426,15 @@ export function WorkbenchPanel({
     ) : null;
 
     return (
-        <div className="flex min-h-[420px] flex-col overflow-hidden rounded-md border border-zinc-200/80 bg-card dark:border-zinc-800/80 lg:min-h-0">
-            <div className="flex h-14 shrink-0 items-center border-b border-zinc-200/70 px-5 dark:border-zinc-800/70">
-                <WorkbenchHeader />
-            </div>
-            <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-5 py-4 [&>*]:shrink-0">
+        <div className="flex min-h-[420px] flex-col overflow-hidden rounded-xl border border-zinc-200/80 bg-white dark:border-white/[0.08] dark:bg-[#0d0d10] lg:min-h-0">
+            {topOperationHeader}
+            <div className="hover-scrollbar flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-5 [&>*]:shrink-0">
                 {modelBar}
-                {operationBar}
-                {validationErrors.length ? <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-[11px] text-red-600 dark:border-red-950 dark:bg-red-950/30 dark:text-red-300">{validationErrors.join("；")}</div> : null}
+                {validationErrors.length ? (
+                    <div className="rounded-lg border border-red-200/80 bg-red-50/70 px-3 py-2 text-[11px] text-red-600 dark:border-red-950 dark:bg-red-950/30 dark:text-red-300">
+                        {validationErrors.join("；")}
+                    </div>
+                ) : null}
                 {frameReferencesEnabled ? (
                     <FrameReferenceStrip
                         firstFrame={firstFrame}
@@ -378,19 +458,17 @@ export function WorkbenchPanel({
                     {promptSettings}
                 </div>
             </div>
-            <div className="shrink-0 space-y-3 border-t border-zinc-200/70 bg-zinc-50/60 p-4 dark:border-zinc-800/70 dark:bg-zinc-900/20">
+            <div className="shrink-0 space-y-3 border-t border-zinc-100 bg-zinc-50/60 p-4 dark:border-white/[0.07] dark:bg-[#111115]">
                 {optionsBar}
-                <Button
-                    type="primary"
-                    size="large"
-                    block
-                    icon={<Sparkles className="size-4" />}
+                <button
+                    type="button"
                     disabled={!effectiveCanGenerate}
                     onClick={onGenerate}
-                    className="!h-11 !rounded-md !shadow-none [&_.ant-btn-icon]:!leading-none [&_span]:!inline-flex [&_span]:!max-w-full [&_span]:!items-center [&_span]:!justify-center [&_span]:!gap-1 [&_span]:!whitespace-nowrap"
+                    className="flex h-10 w-full cursor-pointer items-center justify-center gap-2 rounded-lg border-0 !bg-zinc-950 px-4 text-sm font-medium !text-white transition-all hover:!bg-zinc-800 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-40 dark:!bg-white dark:!text-zinc-950 dark:hover:!bg-zinc-200"
                 >
-                    {generateSideLabel}
-                </Button>
+                    <Sparkles className="size-4 shrink-0" />
+                    <span className="inline-flex items-center gap-1 whitespace-nowrap">{generateSideLabel}</span>
+                </button>
                 <VideoGenerateFooter
                     watermarkSupported={watermarkSupported}
                     videoWatermark={config.videoWatermark}
@@ -419,7 +497,13 @@ function VideoOptionsBar({
     const videoCapability = catalogVideoCapability(config, model, config.videoChannelId || config.activeChannelId);
     const contract = videoProfileForOperation(videoCapability, operation) || videoCapability;
     const protocol = catalogModelProtocol(config, model, config.videoChannelId) || undefined;
-    const preserved = contract ? preserveVideoSettings(contract, { seconds: config.videoSeconds, ratio: config.size, resolution: config.vquality }, protocol) : null;
+    const preserved = contract
+        ? preserveVideoSettings(
+              contract,
+              { seconds: config.videoSeconds, ratio: config.size, resolution: config.vquality },
+              protocol,
+          )
+        : null;
     const tiers = catalogPriceTiersForModel(config, model, config.videoChannelId);
     const priced = (override: Record<string, string>) =>
         !tiers.length ||
@@ -432,7 +516,9 @@ function VideoOptionsBar({
             ...override,
         });
 
-    const resolutionValues = contract?.resolutions?.length ? contract.resolutions.map(String) : videoResolutionOptions.map((item) => item.value);
+    const resolutionValues = contract?.resolutions?.length
+        ? contract.resolutions.map(String)
+        : videoResolutionOptions.map((item) => item.value);
     const resolutionValue = preserved?.resolution || resolutionValues[0] || config.vquality;
     const resolutionOptions: CompactOption[] = resolutionValues.map((value) => ({
         value,
@@ -456,14 +542,47 @@ function VideoOptionsBar({
         disabled: !priced({ videoSeconds: String(value) }),
     }));
 
-    const countOptions: CompactOption[] = Array.from({ length: 6 }, (_, index) => ({ value: String(index + 1), label: `${index + 1}个` }));
+    const countOptions: CompactOption[] = Array.from({ length: 6 }, (_, index) => ({
+        value: String(index + 1),
+        label: `${index + 1}个`,
+    }));
 
     return (
         <CompactOptionBar columns={4} equalWidth>
-            {resolutionOptions.length ? <CompactOptionSelect labelIcon={<ResolutionParamIcon />} title="分辨率" value={resolutionValue} options={resolutionOptions} onChange={(value) => updateConfig("vquality", value)} /> : null}
-            {ratioOptions.length ? <CompactOptionSelect labelIcon={<AspectParamIcon />} title="画幅" value={ratioValue} options={ratioOptions} onChange={(value) => updateConfig("size", value)} /> : null}
-            {durationOptions.length ? <CompactOptionSelect labelIcon={<DurationParamIcon />} title="时长" value={durationValue} options={durationOptions} onChange={(value) => updateConfig("videoSeconds", value)} /> : null}
-            <CompactOptionSelect labelIcon={<CountParamIcon />} title="任务数量" value={String(normalizeVideoCount(taskCount))} options={countOptions} onChange={(value) => onTaskCountChange(normalizeVideoCount(value))} />
+            {resolutionOptions.length ? (
+                <CompactOptionSelect
+                    labelIcon={<ResolutionParamIcon />}
+                    title="分辨率"
+                    value={resolutionValue}
+                    options={resolutionOptions}
+                    onChange={(value) => updateConfig("vquality", value)}
+                />
+            ) : null}
+            {ratioOptions.length ? (
+                <CompactOptionSelect
+                    labelIcon={<AspectParamIcon />}
+                    title="画幅"
+                    value={ratioValue}
+                    options={ratioOptions}
+                    onChange={(value) => updateConfig("size", value)}
+                />
+            ) : null}
+            {durationOptions.length ? (
+                <CompactOptionSelect
+                    labelIcon={<DurationParamIcon />}
+                    title="时长"
+                    value={durationValue}
+                    options={durationOptions}
+                    onChange={(value) => updateConfig("videoSeconds", value)}
+                />
+            ) : null}
+            <CompactOptionSelect
+                labelIcon={<CountParamIcon />}
+                title="任务数量"
+                value={String(normalizeVideoCount(taskCount))}
+                options={countOptions}
+                onChange={(value) => onTaskCountChange(normalizeVideoCount(value))}
+            />
         </CompactOptionBar>
     );
 }
@@ -480,17 +599,23 @@ function VideoGenerateFooter({
     const disclaimer = "内容由AI生成，禁止利用功能从事违法行为";
     if (!watermarkSupported) {
         return (
-            <p className="overflow-hidden text-ellipsis whitespace-nowrap text-center text-[10px] leading-4 text-zinc-500 dark:text-zinc-400" title={disclaimer}>
+            <p
+                className="m-0 overflow-hidden text-ellipsis whitespace-nowrap text-center text-[10px] leading-4 text-zinc-400 dark:text-zinc-500"
+                title={disclaimer}
+            >
                 {disclaimer}
             </p>
         );
     }
     return (
         <div className="grid h-6 w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2">
-            <p className="overflow-hidden text-ellipsis whitespace-nowrap text-[10px] leading-4 text-zinc-500 dark:text-zinc-400" title={disclaimer}>
+            <p
+                className="m-0 overflow-hidden text-ellipsis whitespace-nowrap text-[10px] leading-4 text-zinc-400 dark:text-zinc-500"
+                title={disclaimer}
+            >
                 {disclaimer}
             </p>
-            <label className="flex cursor-pointer items-center gap-1.5 whitespace-nowrap text-xs leading-none text-zinc-600 dark:text-zinc-300">
+            <label className="flex cursor-pointer items-center gap-1.5 whitespace-nowrap text-xs leading-none text-zinc-500 dark:text-zinc-400">
                 <span>水印</span>
                 <Switch size="small" checked={videoWatermark === "true"} onChange={onWatermarkChange} aria-label="水印" />
             </label>

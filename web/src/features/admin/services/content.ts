@@ -1,5 +1,5 @@
 // 由原 services/api/admin.ts 按领域拆分，统一通过 ./index 对外导出。
-import { apiDelete, apiGet, apiPost, compactApiParams } from "@/shared/api/client";
+import { apiDelete, apiGet, apiPost, apiPut, compactApiParams } from "@/shared/api/client";
 import type { Prompt, PromptListResponse } from "@/shared/api/prompts";
 import type { AgentSkill, AgentSkillFile } from "@/shared/api/agent-skills";
 import type { CreativeWorkflowRecord } from "@/shared/api/user-config";
@@ -28,6 +28,57 @@ export async function deleteAdminPrompt(id: string) {
 
 export async function deleteAdminPrompts(ids: string[]) {
     return apiPost<boolean>("/api/admin/prompts/batch-delete", { ids });
+}
+
+interface AdminPromptSyncCustomSource {
+    id: string;
+    name: string;
+    url: string;
+    enabled: boolean;
+}
+
+export interface AdminPromptSyncConfig {
+    autoSyncEnabled: boolean;
+    intervalHours: number;
+    githubProxyPrefix: string;
+    youMindEnabled: boolean;
+    seedanceEnabled: boolean;
+    customSources: AdminPromptSyncCustomSource[];
+}
+
+interface AdminPromptSyncSourceResult {
+    id: string;
+    name: string;
+    kind: "builtin" | "custom";
+    upstreamCount: number;
+    created: number;
+    updated: number;
+    error?: string;
+}
+
+export interface AdminPromptSyncStatus {
+    config: AdminPromptSyncConfig;
+    state: {
+        lastAttemptAt?: string;
+        lastSuccessAt?: string;
+        trigger?: string;
+        lastError?: string;
+        sources: AdminPromptSyncSourceResult[];
+    };
+    running: boolean;
+    nextSyncAt?: string;
+}
+
+export function fetchAdminPromptSyncStatus(signal?: AbortSignal) {
+    return apiGet<AdminPromptSyncStatus>("/api/admin/prompts/sync-status", undefined, signal);
+}
+
+export function saveAdminPromptSyncConfig(config: AdminPromptSyncConfig) {
+    return apiPut<AdminPromptSyncStatus>("/api/admin/prompts/sync-config", config);
+}
+
+export function syncAdminPromptsNow() {
+    return apiPost<AdminPromptSyncStatus>("/api/admin/prompts/sync", {});
 }
 
 export function fetchAdminAgentSkills(signal?: AbortSignal) {

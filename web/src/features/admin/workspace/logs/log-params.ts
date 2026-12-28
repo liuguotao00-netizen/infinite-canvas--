@@ -1,4 +1,4 @@
-import type { AdminApiLogParams } from "@/features/admin";
+import type { AdminApiLogParams, AdminClientDiagnosticQuery } from "@/features/admin";
 import { browserTimeZone, formatDateTime, normalizeDateQueryParam, positiveIntQueryParam } from "@/features/admin/lib/query-params";
 import { normalizeLogView, type LogView } from "./log-view";
 
@@ -9,6 +9,11 @@ export const VIEW_OPTIONS: { value: LogView; label: string }[] = [
     { value: "billing", label: "计费" },
     { value: "all", label: "全部字段" },
 ];
+
+export const DIAGNOSTICS_VIEW_OPTION: { value: LogView; label: string } = {
+    value: "diagnostics",
+    label: "客户端诊断",
+};
 
 export const RANGE_PRESETS = [
     { label: "近 7 天", value: 7 },
@@ -29,6 +34,8 @@ export type LogSearchFilters = {
     from: string;
     to: string;
     userId: string;
+    projectId: string;
+    fingerprint: string;
     model: string;
     channelId: string;
     smsScene: string;
@@ -49,6 +56,8 @@ export function readLogSearchFilters(params: URLSearchParams): LogSearchFilters 
         from: normalizeDay(params.get("from")),
         to: normalizeDay(params.get("to")),
         userId: params.get("userId") || "",
+        projectId: params.get("projectId") || "",
+        fingerprint: params.get("fingerprint") || "",
         model: params.get("model") || "",
         channelId: params.get("channelId") || "",
         smsScene: params.get("smsScene") || "",
@@ -69,6 +78,18 @@ export function toApiLogQuery(filters: LogSearchFilters): AdminApiLogParams {
         userId: filters.userId || undefined,
         model: filters.model || undefined,
         channelId: filters.channelId || undefined,
+        from: filters.from || undefined,
+        to: filters.to || undefined,
+        tz: browserTimeZone(),
+    };
+}
+
+export function toClientDiagnosticQuery(filters: LogSearchFilters): AdminClientDiagnosticQuery {
+    return {
+        keyword: filters.keyword || undefined,
+        userId: filters.userId || undefined,
+        projectId: filters.projectId || undefined,
+        fingerprint: filters.fingerprint || undefined,
         from: filters.from || undefined,
         to: filters.to || undefined,
         tz: browserTimeZone(),

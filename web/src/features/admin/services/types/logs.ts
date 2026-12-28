@@ -163,9 +163,11 @@ export type AdminProviderTaskRecoveryBatchResult = {
 export type AdminAuditEvent = {
     id: string;
     actorUserId: string;
+    actorUsername?: string;
     action: string;
     targetType: string;
     targetId: string;
+    targetLabel?: string;
     summary: string;
     metadataJson: string;
     createdAt: string;

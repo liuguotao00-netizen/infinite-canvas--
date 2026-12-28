@@ -1,15 +1,16 @@
-import { AlertCircle, CheckSquare, ChevronDown, ChevronUp, Copy, Download, FolderPlus, LoaderCircle, Plus, RotateCcw, Square, Trash2, VideoIcon } from "lucide-react";
-import { useState, type ReactNode } from "react";
-import { Button, Checkbox, Tag, Typography } from "antd";
-import { resourceStorageLabel, resourceStorageTagColor, resourceStorageTitle } from "@/shared/lib/resource-storage-status";
+import { AlertCircle, Check, Copy, Download, Ellipsis, FolderPlus, RotateCcw, Sparkles, Square, Trash2, VideoIcon } from "lucide-react";
+import { useState } from "react";
+import { Dropdown } from "antd";
 import { ResourceVideo } from "@/shared/components/media/resource-media";
 import { GenerationFailureDetailModal, ReferenceThumbnailOverlay } from "@/features/workbench/components/generation-history-shared";
 import { formatDuration } from "@/shared/lib/image-utils";
 import { catalogVideoCapability, videoSupportsDraftFinalize } from "@/shared/lib/catalog-capability";
 import { useConfigStore } from "@/shared/stores/use-config-store";
+import { cn } from "@/shared/lib/utils";
 import type { GeneratedVideo, GenerationLog, GenerationResult } from "@/features/workbench/services/generation-history/video-workbench-types";
 import { isClientVideoTaskId, videoLogIdentityKeys, videoResultIdentityKeys } from "@/features/workbench/services/generation-history/video-history";
 
+/** 视频创作台右侧通透无界沉浸画廊：无外框大盒子、无边框轻操作顶条、不遮挡播放条的悬停上浮层卡片。 */
 export function ResultsPanel({
     className = "",
     results,
@@ -51,96 +52,197 @@ export function ResultsPanel({
     onDownload: (video: GeneratedVideo) => void;
     onSaveAsset: (video: GeneratedVideo) => void;
 }) {
+    const [selecting, setSelecting] = useState(false);
+
     const visibleResults = results.filter((result) => result.status !== "failed" || pendingCount > 0);
     const liveResultKeys = new Set(visibleResults.flatMap(videoResultIdentityKeys));
-    const liveLogIds = new Set(visibleResults.flatMap((result) => [result.taskLogId, result.id]).filter((id): id is string => Boolean(id)));
-    const visibleLogs = logs.filter((log) => !liveLogIds.has(log.id) && !videoLogIdentityKeys(log).some((key) => liveResultKeys.has(key)));
+    const liveLogIds = new Set(
+        visibleResults.flatMap((result) => [result.taskLogId, result.id]).filter((id): id is string => Boolean(id)),
+    );
+    const visibleLogs = logs.filter(
+        (log) => !liveLogIds.has(log.id) && !videoLogIdentityKeys(log).some((key) => liveResultKeys.has(key)),
+    );
     const totalCount = visibleResults.length + visibleLogs.length;
     const allSelected = Boolean(visibleLogs.length) && visibleLogs.every((log) => selectedLogIds.includes(log.id));
     const selectedVideos = visibleLogs.flatMap((log) => (selectedLogIds.includes(log.id) && log.video ? [log.video] : []));
-    const toggleVisibleLogs = () => onSelectedLogIdsChange(allSelected ? selectedLogIds.filter((id) => !visibleLogs.some((log) => log.id === id)) : Array.from(new Set([...selectedLogIds, ...visibleLogs.map((log) => log.id)])));
+    const effectiveSelecting = selecting || selectedLogIds.length > 0;
+
+    const toggleVisibleLogs = () =>
+        onSelectedLogIdsChange(
+            allSelected
+                ? selectedLogIds.filter((id) => !visibleLogs.some((log) => log.id === id))
+                : Array.from(new Set([...selectedLogIds, ...visibleLogs.map((log) => log.id)])),
+        );
+
+    const exitSelecting = () => {
+        setSelecting(false);
+        onSelectedLogIdsChange([]);
+    };
 
     return (
-        <section className={`flex min-h-0 flex-col overflow-hidden rounded-md border border-zinc-200/80 bg-card dark:border-zinc-800/80 lg:min-h-0 ${className}`}>
-            <div className="flex min-h-14 shrink-0 flex-wrap items-center justify-between gap-3 border-b border-zinc-200/70 px-5 py-2 dark:border-zinc-800/70">
-                <div className="flex min-w-0 items-center gap-2">
-                    <h2 className="truncate text-base font-semibold tracking-tight">全部成果</h2>
-                    <span className="text-xs tabular-nums text-zinc-500">{totalCount}</span>
-                    {pendingCount ? <span className="rounded-full bg-zinc-100 px-2 py-0.5 text-[11px] text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">{pendingCount} 个生成中</span> : null}
+        <section className={`flex min-h-0 flex-col overflow-hidden ${className}`}>
+            {/* 极简通透顶条：无外框、无硬割线、无边框轻操作 */}
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 px-1 pb-4 pt-1">
+                <div className="flex items-center gap-2.5 text-xs text-zinc-400 dark:text-zinc-500">
+                    <span className="tabular-nums">{totalCount} 条记录</span>
+                    {pendingCount ? (
+                        <>
+                            <span className="text-zinc-300 dark:text-zinc-700">·</span>
+                            <span className="inline-flex items-center gap-1.5 text-zinc-600 dark:text-zinc-300">
+                                <span className="size-1.5 animate-pulse rounded-full bg-zinc-900 dark:bg-white" />
+                                <span>{pendingCount} 生成中</span>
+                            </span>
+                        </>
+                    ) : null}
                 </div>
-                <div className="flex shrink-0 items-center gap-1.5">
-                    <Button size="small" icon={<Plus className="size-3.5" />} className="!h-8" onClick={onCreateSession}>
-                        新建
-                    </Button>
-                    <Button size="small" type="text" icon={<CheckSquare className="size-3.5" />} aria-label={allSelected ? "取消全选" : "全选"} title={allSelected ? "取消全选" : "全选"} disabled={!visibleLogs.length} onClick={toggleVisibleLogs} />
-                    <Button size="small" type="text" icon={<Download className="size-3.5" />} aria-label="下载所选" title="下载所选" disabled={!selectedVideos.length} onClick={() => selectedVideos.forEach(onDownload)} />
-                    <Button size="small" danger type="text" icon={<Trash2 className="size-3.5" />} aria-label="删除所选" title="删除所选" disabled={!selectedLogIds.length} onClick={onDeleteSelected} />
+
+                <div className="flex shrink-0 items-center gap-1 text-xs">
+                    {effectiveSelecting ? (
+                        <>
+                            <button
+                                type="button"
+                                disabled={!visibleLogs.length}
+                                onClick={toggleVisibleLogs}
+                                className="h-7 cursor-pointer rounded-lg border-0 !bg-transparent px-2.5 !text-zinc-500 transition-colors hover:!bg-zinc-200/60 hover:!text-zinc-950 disabled:opacity-40 dark:!text-zinc-400 dark:hover:!bg-zinc-800 dark:hover:!text-white"
+                            >
+                                {allSelected ? "取消全选" : "全选"}
+                            </button>
+                            <span className="px-1 tabular-nums text-zinc-400">已选 {selectedLogIds.length}</span>
+                            {selectedVideos.length ? (
+                                <button
+                                    type="button"
+                                    onClick={() => selectedVideos.forEach(onDownload)}
+                                    className="h-7 cursor-pointer rounded-lg border-0 !bg-transparent px-2.5 !text-zinc-700 transition-colors hover:!bg-zinc-200/60 hover:!text-zinc-950 dark:!text-zinc-300 dark:hover:!bg-zinc-800 dark:hover:!text-white"
+                                >
+                                    下载
+                                </button>
+                            ) : null}
+                            {selectedLogIds.length ? (
+                                <button
+                                    type="button"
+                                    onClick={onDeleteSelected}
+                                    className="h-7 cursor-pointer rounded-lg border-0 !bg-transparent px-2.5 !text-red-600 transition-colors hover:!bg-red-50 dark:!text-red-400 dark:hover:!bg-red-950/40"
+                                >
+                                    删除
+                                </button>
+                            ) : null}
+                            <button
+                                type="button"
+                                onClick={exitSelecting}
+                                className="h-7 cursor-pointer rounded-lg border-0 !bg-transparent px-2.5 font-medium !text-zinc-900 transition-colors hover:!bg-zinc-200/60 dark:!text-zinc-100 dark:hover:!bg-zinc-800"
+                            >
+                                完成
+                            </button>
+                        </>
+                    ) : (
+                        <>
+                            <button
+                                type="button"
+                                onClick={onCreateSession}
+                                className="h-7 cursor-pointer rounded-lg border-0 !bg-transparent px-2.5 !text-zinc-500 transition-colors hover:!bg-zinc-200/60 hover:!text-zinc-950 dark:!text-zinc-400 dark:hover:!bg-zinc-800/80 dark:hover:!text-white"
+                            >
+                                + 新建
+                            </button>
+                            <button
+                                type="button"
+                                disabled={!visibleLogs.length}
+                                onClick={() => setSelecting(true)}
+                                className="h-7 cursor-pointer rounded-lg border-0 !bg-transparent px-2.5 !text-zinc-500 transition-colors hover:!bg-zinc-200/60 hover:!text-zinc-950 disabled:cursor-not-allowed disabled:opacity-40 dark:!text-zinc-400 dark:hover:!bg-zinc-800/80 dark:hover:!text-white"
+                            >
+                                批量
+                            </button>
+                        </>
+                    )}
                 </div>
             </div>
-            <div className="min-h-0 flex-1 overflow-y-auto p-4 lg:p-5">
+
+            {/* 宽敞通透视频画廊 */}
+            <div className="hover-scrollbar min-h-0 flex-1 overflow-y-auto px-1 pb-6">
                 {totalCount ? (
-                    <div className="grid gap-3 md:grid-cols-2 2xl:grid-cols-3">
-                    {visibleResults.map((result, index) =>
-                        result.status === "success" && result.video ? (
-                            <ResultVideoCard
-                                key={result.id}
-                                result={result}
-                                video={result.video}
-                                index={index}
-                                onCopyPrompt={onCopyPrompt}
-                                onDownload={onDownload}
-                                onSaveAsset={onSaveAsset}
-                            />
-                        ) : result.status === "failed" ? (
-                            <FailedVideoCard key={result.id} result={result} error={result.error || "生成失败"} onCopyPrompt={onCopyPrompt} onPreview={() => onPreviewResult(result)} onRetry={() => onRetryResult(result)} />
-                        ) : (
-                            <PendingVideoCard
-                                key={result.id}
-                                result={result}
-                                now={now}
-                                onCopyPrompt={onCopyPrompt}
-                                onStop={() => onStopResult(result)}
-                                onRetry={() => onRetryResult(result)}
-                                onDelete={() => {
-                                    const log = logs.find((item) => item.id === (result.taskLogId || result.id));
-                                    if (log) onDeleteLog(log);
-                                }}
-                            />
-                        ),
-                    )}
-                    {visibleLogs.map((log, index) => {
-                        const draftTaskId = log.task?.draft && log.task?.id && !isClientVideoTaskId(log.task.id) ? log.task.id : "";
-                        const catalog = useConfigStore.getState().config;
-                        const supportsDraft = videoSupportsDraftFinalize(catalogVideoCapability(catalog, log.model, log.config?.videoChannelId || log.config?.activeChannelId || catalog.videoChannelId));
-                        return (
-                            <HistoryLogCard
-                                key={log.id}
-                                log={log}
-                                index={index}
-                                selected={selectedLogIds.includes(log.id)}
-                                active={activeLogId === log.id}
-                                onSelectedChange={(checked) => onSelectedLogIdsChange(checked ? [...selectedLogIds, log.id] : selectedLogIds.filter((id) => id !== log.id))}
-                                onDelete={() => onDeleteLog(log)}
-                                onPreview={() => onPreviewLog(log)}
-                                onRetry={() => onRetryLog(log)}
-                                onCopyPrompt={onCopyPrompt}
-                                onDownload={onDownload}
-                                onSaveAsset={onSaveAsset}
-                                draftAction={
-                                    log.taskBackend !== "workflow" && supportsDraft && log.status === "成功" && log.video && log.task?.draft && draftTaskId && !isClientVideoTaskId(draftTaskId) ? (
-                                        <Button size="small" onClick={() => onRetryLog(log, draftTaskId)}>
-                                            生成正片
-                                        </Button>
-                                    ) : null
-                                }
-                            />
-                        );
-                    })}
-                </div>
+                    <div className="grid gap-5 [grid-template-columns:repeat(auto-fill,minmax(300px,1fr))]">
+                        {visibleResults.map((result) =>
+                            result.status === "success" && result.video ? (
+                                <ResultVideoCard
+                                    key={result.id}
+                                    result={result}
+                                    video={result.video}
+                                    onCopyPrompt={onCopyPrompt}
+                                    onDownload={onDownload}
+                                    onSaveAsset={onSaveAsset}
+                                />
+                            ) : result.status === "failed" ? (
+                                <FailedVideoCard
+                                    key={result.id}
+                                    result={result}
+                                    error={result.error || "生成失败"}
+                                    onCopyPrompt={onCopyPrompt}
+                                    onPreview={() => onPreviewResult(result)}
+                                    onRetry={() => onRetryResult(result)}
+                                />
+                            ) : (
+                                <PendingVideoCard
+                                    key={result.id}
+                                    result={result}
+                                    now={now}
+                                    onCopyPrompt={onCopyPrompt}
+                                    onStop={() => onStopResult(result)}
+                                    onRetry={() => onRetryResult(result)}
+                                    onDelete={() => {
+                                        const log = logs.find((item) => item.id === (result.taskLogId || result.id));
+                                        if (log) onDeleteLog(log);
+                                    }}
+                                />
+                            ),
+                        )}
+                        {visibleLogs.map((log) => {
+                            const draftTaskId =
+                                log.task?.draft && log.task?.id && !isClientVideoTaskId(log.task.id) ? log.task.id : "";
+                            const catalog = useConfigStore.getState().config;
+                            const supportsDraft = videoSupportsDraftFinalize(
+                                catalogVideoCapability(
+                                    catalog,
+                                    log.model,
+                                    log.config?.videoChannelId || log.config?.activeChannelId || catalog.videoChannelId,
+                                ),
+                            );
+                            const canFinalizeDraft = Boolean(
+                                log.taskBackend !== "workflow" &&
+                                    supportsDraft &&
+                                    log.status === "成功" &&
+                                    log.video &&
+                                    log.task?.draft &&
+                                    draftTaskId &&
+                                    !isClientVideoTaskId(draftTaskId),
+                            );
+                            return (
+                                <HistoryLogCard
+                                    key={log.id}
+                                    log={log}
+                                    selecting={effectiveSelecting}
+                                    selected={selectedLogIds.includes(log.id)}
+                                    active={activeLogId === log.id}
+                                    onSelectedChange={(checked) =>
+                                        onSelectedLogIdsChange(
+                                            checked
+                                                ? Array.from(new Set([...selectedLogIds, log.id]))
+                                                : selectedLogIds.filter((id) => id !== log.id),
+                                        )
+                                    }
+                                    onDelete={() => onDeleteLog(log)}
+                                    onPreview={() => onPreviewLog(log)}
+                                    onRetry={() => onRetryLog(log)}
+                                    onFinalizeDraft={canFinalizeDraft ? () => onRetryLog(log, draftTaskId) : undefined}
+                                    onCopyPrompt={onCopyPrompt}
+                                    onDownload={onDownload}
+                                    onSaveAsset={onSaveAsset}
+                                />
+                            );
+                        })}
+                    </div>
                 ) : (
-                    <div className="flex min-h-[320px] flex-col items-center justify-center gap-2 rounded-md bg-zinc-50/70 text-center dark:bg-zinc-900/30 lg:min-h-[480px]">
-                        <VideoIcon className="size-8 text-zinc-300 dark:text-zinc-600" />
-                        <span className="text-sm text-zinc-500">还没有生成视频</span>
+                    <div className="flex h-full min-h-[360px] flex-col items-center justify-center gap-2.5 text-center">
+                        <VideoIcon className="size-7 text-zinc-300 dark:text-zinc-700" />
+                        <span className="text-xs text-zinc-400 dark:text-zinc-500">还没有生成视频，在左侧输入描述开始创作</span>
                     </div>
                 )}
             </div>
@@ -148,256 +250,437 @@ export function ResultsPanel({
     );
 }
 
+/** 即时生成成功视频卡：全铺 16:9 画面，悬停顶部轻浮层（不遮挡底部原生视频播放条）。 */
 function ResultVideoCard({
     result,
     video,
-    index,
     onCopyPrompt,
     onDownload,
     onSaveAsset,
 }: {
     result: GenerationResult;
     video: GeneratedVideo;
-    index: number;
     onCopyPrompt: (text: string) => void | Promise<void>;
     onDownload: (video: GeneratedVideo) => void;
     onSaveAsset: (video: GeneratedVideo) => void;
 }) {
     return (
-        <div className="overflow-hidden rounded-md border border-zinc-200 bg-background dark:border-zinc-800">
-            <div className="relative aspect-video bg-black">
-                <div className="absolute right-1.5 top-1.5 z-10 flex gap-1">
-                    <VideoSourceTag video={video} />
-                    <Tag className="m-0 text-[10px]" color="blue">
-                        成功
-                    </Tag>
+        <article className="group/card relative aspect-video overflow-hidden rounded-lg border border-zinc-200/70 bg-black transition-colors hover:border-zinc-400 dark:border-zinc-800/80 dark:hover:border-zinc-600">
+            <ResourceVideo storageKey={video.storageKey} src={video.url} controls className="size-full object-contain" />
+
+            {/* 顶部柔和渐变浮层：展示提示词与高频操作，留出底部完整空间给原生视频进度条 */}
+            <div className="pointer-events-none absolute inset-x-0 top-0 z-10 flex items-start justify-between gap-3 bg-gradient-to-b from-black/80 via-black/35 to-transparent px-3.5 pb-8 pt-2.5 opacity-0 transition-opacity duration-200 group-hover/card:opacity-100 group-focus-within/card:opacity-100">
+                <div className="min-w-0 flex-1 truncate text-xs text-white/95" title={result.prompt}>
+                    {result.prompt}
                 </div>
-                <ReferenceThumbnailOverlay references={result.references} className="left-1.5 top-1.5" />
-                <ResourceVideo storageKey={video.storageKey} src={video.url} controls className="size-full object-contain" />
+                <div className="pointer-events-auto flex shrink-0 items-center gap-2.5 text-[11px]">
+                    <button
+                        type="button"
+                        onClick={() => void onCopyPrompt(result.prompt)}
+                        className="cursor-pointer border-0 !bg-transparent p-0 !text-white/80 hover:!text-white"
+                    >
+                        复制
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => onSaveAsset(video)}
+                        className="cursor-pointer border-0 !bg-transparent p-0 !text-white/80 hover:!text-white"
+                    >
+                        入库
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => onDownload(video)}
+                        className="cursor-pointer border-0 !bg-transparent p-0 !text-white/80 hover:!text-white"
+                    >
+                        下载
+                    </button>
+                </div>
             </div>
-            <TaskInfo item={result} onCopyPrompt={onCopyPrompt} />
-            <VideoMetaBar video={video} index={index} onDownload={onDownload} onSaveAsset={onSaveAsset} />
-        </div>
+        </article>
     );
 }
 
-function PendingVideoCard({ result, now, onCopyPrompt, onStop, onRetry, onDelete }: { result: GenerationResult; now: number; onCopyPrompt: (text: string) => void | Promise<void>; onStop: () => void; onRetry: () => void; onDelete: () => void }) {
+/** 精密微点阵视频生成中卡片：去掉旧式亮蓝发光条，采用克制黑白细进度条。 */
+function PendingVideoCard({
+    result,
+    now,
+    onCopyPrompt,
+    onStop,
+    onRetry,
+    onDelete,
+}: {
+    result: GenerationResult;
+    now: number;
+    onCopyPrompt: (text: string) => void | Promise<void>;
+    onStop: () => void;
+    onRetry: () => void;
+    onDelete: () => void;
+}) {
     const progress = typeof result.progress === "number" ? Math.max(0, Math.min(100, Math.floor(result.progress))) : null;
     const stopping = result.status === "stopping";
     const stopped = result.status === "stopped";
     const durationMs = stopping || stopped ? result.durationMs || 0 : Math.max(0, now - result.createdAt);
+
     return (
-        <div className="overflow-hidden rounded-md border border-dashed border-zinc-300 bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900">
-            <div className="relative aspect-video">
-                <div className="absolute inset-0 opacity-60" style={{ backgroundImage: "radial-gradient(circle, rgba(120,113,108,0.35) 1.4px, transparent 1.6px)", backgroundSize: "16px 16px" }} />
-                <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-sm text-zinc-500 dark:text-zinc-400">
-                    {stopped ? <Square className="size-6" /> : <LoaderCircle className="size-6 animate-spin" />}
-                    {stopped || stopping ? <span>{stopped ? "已停止" : result.error ? "停止未确认" : "停止中"}</span> : progress !== null ? <span className="animate-pulse font-semibold text-sky-500">正在创作 {progress}%</span> : <span>生成中</span>}
-                    <span className="rounded-full bg-white/80 px-2 py-1 text-xs text-zinc-600 shadow-sm dark:bg-zinc-950/70 dark:text-zinc-300">{formatDuration(durationMs)}</span>
-                    <Button
-                        type={stopped ? "default" : "primary"}
-                        danger={!stopped}
-                        disabled={stopping && !result.error}
-                        onClick={stopped ? onRetry : onStop}
-                        aria-label={stopped ? "重新生成" : stopping ? (result.error ? "重试停止" : "停止中") : "停止"}
-                        className="!h-6 !min-w-12 !rounded-md !px-3"
-                    >
-                        {stopped ? <RotateCcw className="size-3" /> : stopping && !result.error ? <LoaderCircle className="size-3.5 animate-spin" /> : <Square className="size-3" fill="currentColor" />}
-                        {stopped ? "重新生成" : null}
-                    </Button>
-                </div>
-                {progress !== null && !stopped ? (
-                    <div className="absolute inset-x-4 bottom-4 z-10 flex flex-col gap-1">
-                        <div className="flex items-center justify-between text-[10px] font-medium text-zinc-500 dark:text-zinc-400">
-                            <span>当前创作进度</span>
-                            <span>{progress}%</span>
-                        </div>
-                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800">
-                            <div className="h-full rounded-full bg-sky-500 shadow-[0_0_8px_rgba(14,165,233,0.5)] transition-all duration-300" style={{ width: `${progress}%` }} />
-                        </div>
-                    </div>
-                ) : null}
-                {stopped || (stopping && result.error) ? <Button size="small" type="text" danger title="删除" className="!absolute right-1.5 top-1.5 z-10 !h-6 !w-6 !p-0" icon={<Trash2 className="size-3.5" />} onClick={onDelete} /> : null}
+        <article
+            className="relative flex aspect-video flex-col items-center justify-center gap-2 overflow-hidden rounded-lg border border-zinc-200/80 bg-zinc-50 px-5 text-center dark:border-zinc-800 dark:bg-[#111114]"
+            style={{
+                backgroundImage: "radial-gradient(rgba(120, 113, 108, 0.22) 1px, transparent 1px)",
+                backgroundSize: "16px 16px",
+            }}
+        >
+            {stopped || (stopping && result.error) ? (
+                <button
+                    type="button"
+                    title="删除"
+                    aria-label="删除"
+                    onClick={onDelete}
+                    className="absolute right-2.5 top-2.5 z-10 grid size-7 cursor-pointer place-items-center rounded-lg border-0 !bg-transparent !text-zinc-400 transition-colors hover:!bg-red-50 hover:!text-red-500 dark:hover:!bg-red-950/40"
+                >
+                    <Trash2 className="size-3.5" />
+                </button>
+            ) : null}
+
+            {stopped ? (
+                <Square className="size-5 text-zinc-400" />
+            ) : (
+                <div className="size-5 animate-spin rounded-full border-2 border-zinc-300 border-t-zinc-900 dark:border-zinc-700 dark:border-t-white" />
+            )}
+
+            <div className="text-xs font-medium text-zinc-700 dark:text-zinc-200">
+                {stopped || stopping
+                    ? stopped
+                        ? "已停止"
+                        : result.error
+                          ? "停止未确认"
+                          : "停止中"
+                    : progress !== null
+                      ? `创作中 ${progress}%`
+                      : "正在创作"}
             </div>
-            <TaskInfo item={{ ...result, durationMs }} onCopyPrompt={onCopyPrompt} />
-        </div>
+
+            <div className="flex items-center gap-3 text-[11px] text-zinc-400">
+                <span className="tabular-nums">{formatDuration(durationMs)}</span>
+                <span className="text-zinc-300 dark:text-zinc-700">·</span>
+                <button
+                    type="button"
+                    disabled={stopping && !result.error}
+                    onClick={stopped ? onRetry : onStop}
+                    aria-label={stopped ? "重新生成" : stopping ? (result.error ? "重试停止" : "停止中") : "停止"}
+                    className="cursor-pointer border-0 !bg-transparent p-0 font-medium !text-zinc-700 transition-colors hover:!text-red-600 disabled:opacity-40 dark:!text-zinc-300 dark:hover:!text-red-400"
+                >
+                    {stopped ? "重新生成" : stopping && !result.error ? "停止中…" : "停止"}
+                </button>
+            </div>
+
+            {result.prompt ? (
+                <button
+                    type="button"
+                    title="点击复制提示词"
+                    onClick={() => void onCopyPrompt(result.prompt)}
+                    className="max-w-full cursor-pointer truncate border-0 !bg-transparent px-3 text-[11px] !text-zinc-400 transition-colors hover:!text-zinc-700 dark:hover:!text-zinc-200"
+                >
+                    {result.prompt}
+                </button>
+            ) : null}
+
+            {progress !== null && !stopped ? (
+                <div className="absolute inset-x-5 bottom-4 h-1 overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800">
+                    <div
+                        className="h-full rounded-full bg-zinc-900 transition-all duration-300 dark:bg-white"
+                        style={{ width: `${progress}%` }}
+                    />
+                </div>
+            ) : null}
+        </article>
     );
 }
 
-function FailedVideoCard({ result, error, onCopyPrompt, onPreview, onRetry }: { result: GenerationResult; error: string; onCopyPrompt: (text: string) => void | Promise<void>; onPreview: () => void; onRetry: () => void }) {
+function FailedVideoCard({
+    result,
+    error,
+    onCopyPrompt,
+    onPreview,
+    onRetry,
+}: {
+    result: GenerationResult;
+    error: string;
+    onCopyPrompt: (text: string) => void | Promise<void>;
+    onPreview: () => void;
+    onRetry: () => void;
+}) {
     const [detailOpen, setDetailOpen] = useState(false);
     const detail = result.errorDiagnostics || error;
     return (
-        <div className="overflow-hidden rounded-md border border-red-200 bg-red-50 dark:border-red-950 dark:bg-red-950/20">
-            <div className="relative flex aspect-video flex-col items-center justify-center gap-3 p-5 text-center">
-                <ReferenceThumbnailOverlay references={result.references} className="left-1.5 top-1.5" />
-                <AlertCircle className="size-7 text-red-500" />
-                <div className="text-sm font-medium text-red-600 dark:text-red-300">生成失败</div>
-                <Typography.Paragraph ellipsis={{ rows: 4 }} className="!mb-0 !text-xs !text-red-500 dark:!text-red-300">
-                    {error}
-                </Typography.Paragraph>
-            </div>
-            <TaskInfo item={result} error={error} onCopyPrompt={onCopyPrompt} />
-            <div className="flex justify-between gap-2 border-t border-red-200 p-3 dark:border-red-950">
-                <Button size="small" onClick={onPreview}>
+        <article className="relative flex aspect-video flex-col items-center justify-center gap-2 overflow-hidden rounded-lg border border-red-200/80 bg-red-50/40 px-5 text-center dark:border-red-950/80 dark:bg-red-950/20">
+            <ReferenceThumbnailOverlay references={result.references} className="left-2.5 top-2.5" />
+            <AlertCircle className="size-5 text-red-500" />
+            <div className="text-xs font-medium text-red-600 dark:text-red-400">生成失败</div>
+            <p className="m-0 line-clamp-2 text-[11px] leading-4 text-red-500/80 dark:text-red-300/80">{error}</p>
+            <div className="mt-1 flex items-center gap-3 text-[11px]">
+                <button
+                    type="button"
+                    onClick={onPreview}
+                    className="cursor-pointer border-0 !bg-transparent p-0 !text-zinc-500 hover:!text-zinc-900 dark:!text-zinc-400 dark:hover:!text-white"
+                >
                     载入
-                </Button>
-                <div className="flex gap-2">
-                    <Button size="small" onClick={() => setDetailOpen(true)}>
-                        详情
-                    </Button>
-                    <Button size="small" danger onClick={onRetry}>
-                        重试
-                    </Button>
-                </div>
+                </button>
+                <button
+                    type="button"
+                    onClick={() => void onCopyPrompt(result.prompt)}
+                    className="cursor-pointer border-0 !bg-transparent p-0 !text-zinc-500 hover:!text-zinc-900 dark:!text-zinc-400 dark:hover:!text-white"
+                >
+                    复制
+                </button>
+                <button
+                    type="button"
+                    onClick={() => setDetailOpen(true)}
+                    className="cursor-pointer border-0 !bg-transparent p-0 !text-zinc-500 hover:!text-zinc-900 dark:!text-zinc-400 dark:hover:!text-white"
+                >
+                    详情
+                </button>
+                <button
+                    type="button"
+                    onClick={onRetry}
+                    className="cursor-pointer border-0 !bg-transparent p-0 font-medium !text-zinc-900 underline dark:!text-white"
+                >
+                    重试
+                </button>
             </div>
             <GenerationFailureDetailModal open={detailOpen} detail={detail} onClose={() => setDetailOpen(false)} />
-        </div>
+        </article>
     );
 }
 
+/** 历史视频沉浸卡片：无底部工单栏，悬停顶部轻渐变浮层与右上角完整菜单，底部完整留给视频播放条。 */
 function HistoryLogCard({
     log,
-    index,
+    selecting,
     selected,
     active,
     onSelectedChange,
     onDelete,
     onPreview,
     onRetry,
-    draftAction,
+    onFinalizeDraft,
     onCopyPrompt,
     onDownload,
     onSaveAsset,
 }: {
     log: GenerationLog;
-    index: number;
+    selecting: boolean;
     selected: boolean;
     active: boolean;
     onSelectedChange: (checked: boolean) => void;
     onDelete: () => void;
     onPreview: () => void;
     onRetry: () => void;
-    draftAction?: ReactNode;
+    onFinalizeDraft?: () => void;
     onCopyPrompt: (text: string) => void | Promise<void>;
     onDownload: (video: GeneratedVideo) => void;
     onSaveAsset: (video: GeneratedVideo) => void;
 }) {
-    const [expanded, setExpanded] = useState(false);
     const [detailOpen, setDetailOpen] = useState(false);
-    return (
-        <div className={`overflow-hidden rounded-md border bg-background dark:bg-zinc-950 ${active ? "border-zinc-900 dark:border-zinc-100" : "border-zinc-200 dark:border-zinc-800"}`}>
-            <div className="relative aspect-video bg-zinc-100 dark:bg-zinc-900">
-                <div className="absolute left-1.5 top-1.5 z-10 flex items-center gap-1 rounded-md bg-white/85 px-1.5 py-1 shadow-sm dark:bg-zinc-950/80">
-                    <Checkbox checked={selected} onChange={(event) => onSelectedChange(event.target.checked)} />
-                    <Button size="small" type="text" danger title="删除" className="!h-6 !w-6 !p-0" icon={<Trash2 className="size-3.5" />} onClick={onDelete} />
-                </div>
-                <div className="absolute right-1.5 top-1.5 z-10 flex gap-1">
-                    {log.video ? <VideoSourceTag video={log.video} /> : null}
-                    <Tag className="m-0 text-[10px]" color={log.status === "成功" ? "blue" : log.status === "生成中" || log.status === "停止中" ? "processing" : log.status === "已停止" ? undefined : "red"}>
-                        {log.status}
-                    </Tag>
-                </div>
-                {log.video ? (
-                    <ResourceVideo storageKey={log.video.storageKey} src={log.video.url} controls className="size-full bg-black object-contain" />
-                ) : log.status === "已停止" ? (
-                    <div className="flex size-full flex-col items-center justify-center gap-2 text-sm">
-                        <Square className="size-7" />
-                        <span>已停止</span>
-                    </div>
-                ) : (
-                    <div className="flex size-full flex-col items-center justify-center gap-2 p-5 text-center text-sm text-red-500">
-                        <AlertCircle className="size-7" />
-                        <span>{log.error || "没有可显示的视频"}</span>
-                    </div>
+
+    const selectToggle = (
+        <button
+            type="button"
+            aria-label={selected ? "取消选择" : "选择此项"}
+            aria-pressed={selected}
+            onClick={(event) => {
+                event.stopPropagation();
+                onSelectedChange(!selected);
+            }}
+            className={cn(
+                "absolute left-2.5 top-2.5 z-20 grid size-6 cursor-pointer place-items-center rounded-md border transition-opacity",
+                selected
+                    ? "border-white !bg-white !text-zinc-950 opacity-100 shadow-xs"
+                    : selecting
+                      ? "border-white/60 !bg-black/35 !text-transparent opacity-100 backdrop-blur-xs"
+                      : "border-white/50 !bg-black/25 !text-transparent opacity-0 backdrop-blur-xs group-hover/card:opacity-100 focus-visible:opacity-100",
+            )}
+        >
+            <Check className="size-3.5 stroke-[2.5]" />
+        </button>
+    );
+
+    const moreMenu = (
+        <Dropdown
+            trigger={["click"]}
+            placement="bottomRight"
+            menu={{
+                items: [
+                    { key: "load", label: "载入到输入框", onClick: onPreview },
+                    { key: "copy", icon: <Copy className="size-3.5" />, label: "复制提示词", onClick: () => void onCopyPrompt(log.prompt) },
+                    { key: "retry", icon: <RotateCcw className="size-3.5" />, label: "重试", onClick: onRetry },
+                    ...(onFinalizeDraft
+                        ? [{ key: "finalize", icon: <Sparkles className="size-3.5" />, label: "生成正片", onClick: onFinalizeDraft }]
+                        : []),
+                    ...(log.video
+                        ? [
+                              { type: "divider" as const },
+                              { key: "save-asset", icon: <FolderPlus className="size-3.5" />, label: "保存素材", onClick: () => onSaveAsset(log.video!) },
+                              { key: "download", icon: <Download className="size-3.5" />, label: "下载视频", onClick: () => onDownload(log.video!) },
+                          ]
+                        : []),
+                    { type: "divider" as const },
+                    { key: "delete", danger: true, icon: <Trash2 className="size-3.5" />, label: "删除记录", onClick: onDelete },
+                ],
+            }}
+        >
+            <button
+                type="button"
+                aria-label="更多操作"
+                onClick={(event) => event.stopPropagation()}
+                className="absolute right-2.5 top-2.5 z-20 grid size-7 cursor-pointer place-items-center rounded-lg border-0 !bg-black/45 !text-white opacity-0 backdrop-blur-xs transition-opacity hover:!bg-black/70 group-hover/card:opacity-100 focus-visible:opacity-100"
+            >
+                <Ellipsis className="size-4" />
+            </button>
+        </Dropdown>
+    );
+
+    if (!log.video) {
+        const isStopped = log.status === "已停止";
+        return (
+            <article
+                className={cn(
+                    "group/card relative flex aspect-video flex-col items-center justify-center gap-2 overflow-hidden rounded-lg border px-5 text-center",
+                    selected || active
+                        ? "border-zinc-900 ring-1 ring-zinc-900 dark:border-white dark:ring-white"
+                        : isStopped
+                          ? "border-zinc-200/80 bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-900/50"
+                          : "border-red-200/80 bg-red-50/40 dark:border-red-950/80 dark:bg-red-950/20",
                 )}
-                <ReferenceThumbnailOverlay references={log.references} className="bottom-1.5 right-1.5" />
-            </div>
-            <div className="space-y-2 border-t border-zinc-200 p-2.5 text-xs dark:border-zinc-800">
-                <div className={`${expanded ? "" : "line-clamp-2"} whitespace-pre-wrap text-zinc-700 dark:text-zinc-200`}>{log.prompt}</div>
-                <div className="flex items-center justify-end gap-1">
-                    <Button size="small" type="text" icon={<Copy className="size-3.5" />} onClick={() => void onCopyPrompt(log.prompt)}>
-                        复制
-                    </Button>
-                    <Button size="small" type="text" icon={expanded ? <ChevronUp className="size-3.5" /> : <ChevronDown className="size-3.5" />} onClick={() => setExpanded((value) => !value)}>
-                        {expanded ? "收起" : "展开"}
-                    </Button>
+            >
+                {selectToggle}
+                {moreMenu}
+                {isStopped ? (
+                    <Square className="size-5 text-zinc-400" />
+                ) : (
+                    <AlertCircle className="size-5 text-red-500" />
+                )}
+                <div className={cn("text-xs font-medium", isStopped ? "text-zinc-600 dark:text-zinc-300" : "text-red-600 dark:text-red-400")}>
+                    {isStopped ? "已停止" : log.status === "生成中" || log.status === "停止中" ? log.status : "生成失败"}
                 </div>
                 {log.error ? (
-                    <div className="flex items-start justify-between gap-2 rounded-md bg-red-100 px-2 py-1 text-red-600 dark:bg-red-950/40 dark:text-red-300">
-                        <span className="line-clamp-2 min-w-0">{log.error}</span>
-                        <Button size="small" type="text" className="!h-auto !p-0 text-xs" onClick={() => setDetailOpen(true)}>
-                            详情
-                        </Button>
-                    </div>
+                    <p className="m-0 line-clamp-2 text-[11px] leading-4 text-red-500/80 dark:text-red-300/80">
+                        {log.error}
+                    </p>
                 ) : null}
-            </div>
-            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-2 border-t border-zinc-200 px-2.5 py-2 dark:border-zinc-800">
-                <div className="flex flex-wrap gap-1">
-                    <Button size="small" onClick={onPreview}>
+                <div className="mt-1 flex items-center gap-3 text-[11px]">
+                    <button
+                        type="button"
+                        onClick={onPreview}
+                        className="cursor-pointer border-0 !bg-transparent p-0 !text-zinc-500 hover:!text-zinc-900 dark:!text-zinc-400 dark:hover:!text-white"
+                    >
                         载入
-                    </Button>
-                    <Button size="small" icon={<RotateCcw className="size-3.5" />} onClick={onRetry}>
+                    </button>
+                    {log.error ? (
+                        <button
+                            type="button"
+                            onClick={() => setDetailOpen(true)}
+                            className="cursor-pointer border-0 !bg-transparent p-0 !text-zinc-500 hover:!text-zinc-900 dark:!text-zinc-400 dark:hover:!text-white"
+                        >
+                            详情
+                        </button>
+                    ) : null}
+                    <button
+                        type="button"
+                        onClick={onRetry}
+                        className="cursor-pointer border-0 !bg-transparent p-0 font-medium !text-zinc-900 underline dark:!text-white"
+                    >
                         重试
-                    </Button>
-                    {draftAction}
+                    </button>
                 </div>
-                {log.video ? (
-                    <div className="flex shrink-0 gap-1">
-                        <Button size="small" icon={<FolderPlus className="size-3.5" />} onClick={() => onSaveAsset(log.video!)} />
-                        <Button size="small" icon={<Download className="size-3.5" />} onClick={() => onDownload(log.video!)} />
-                    </div>
-                ) : null}
-            </div>
-            <GenerationFailureDetailModal open={detailOpen} detail={log.errorDiagnostics || log.error || "没有详情"} onClose={() => setDetailOpen(false)} />
-        </div>
-    );
-}
+                <GenerationFailureDetailModal
+                    open={detailOpen}
+                    detail={log.errorDiagnostics || log.error || "没有详情"}
+                    onClose={() => setDetailOpen(false)}
+                />
+            </article>
+        );
+    }
 
-function VideoMetaBar({
-    video,
-    onDownload,
-    onSaveAsset,
-}: {
-    video: GeneratedVideo;
-    index: number;
-    onDownload: (video: GeneratedVideo) => void;
-    onSaveAsset: (video: GeneratedVideo) => void;
-}) {
     return (
-        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-2 border-t border-zinc-200 px-2.5 py-2 dark:border-zinc-800">
-            <div className="flex shrink-0 gap-1">
-                <Button size="small" icon={<FolderPlus className="size-3.5" />} onClick={() => onSaveAsset(video)} />
-                <Button size="small" icon={<Download className="size-3.5" />} onClick={() => onDownload(video)} />
-            </div>
-        </div>
-    );
-}
+        <article
+            className={cn(
+                "group/card relative aspect-video overflow-hidden rounded-lg border bg-black transition-colors",
+                selected
+                    ? "border-zinc-950 ring-2 ring-zinc-950 dark:border-white dark:ring-white"
+                    : active
+                      ? "border-zinc-900 ring-1 ring-zinc-900 dark:border-zinc-100 dark:ring-zinc-100"
+                      : "border-zinc-200/70 hover:border-zinc-400 dark:border-zinc-800/80 dark:hover:border-zinc-600",
+            )}
+        >
+            {selectToggle}
+            {moreMenu}
 
-function VideoSourceTag({ video }: { video: GeneratedVideo }) {
-    return (
-        <Tag className="m-0 text-[10px]" color={resourceStorageTagColor(video.storageKey)} title={resourceStorageTitle(video.storageKey)}>
-            {resourceStorageLabel(video.storageKey)}
-        </Tag>
-    );
-}
+            <ResourceVideo
+                storageKey={log.video.storageKey}
+                src={log.video.url}
+                controls
+                className="size-full bg-black object-contain"
+            />
 
-function TaskInfo({ item, error, onCopyPrompt }: { item: GenerationResult; error?: string; onCopyPrompt: (text: string) => void | Promise<void> }) {
-    const [expanded, setExpanded] = useState(false);
-    return (
-        <div className="space-y-2 border-t border-zinc-200 px-3 py-2.5 text-xs text-zinc-500 dark:border-zinc-800 dark:text-zinc-400">
-            <div className="rounded-md bg-zinc-50 p-2 dark:bg-zinc-900">
-                <div className={`${expanded ? "" : "line-clamp-2"} whitespace-pre-wrap text-zinc-700 dark:text-zinc-200`}>{item.prompt}</div>
-                <div className="mt-2 flex justify-end gap-1">
-                    <Button size="small" type="text" icon={<Copy className="size-3.5" />} onClick={() => void onCopyPrompt(item.prompt)}>
+            {/* 静止态仅对草稿显示极轻角标 */}
+            {log.task?.draft ? (
+                <span className="pointer-events-none absolute left-2.5 top-2.5 z-10 rounded-md bg-black/55 px-1.5 py-0.5 text-[10px] font-medium text-white backdrop-blur-xs transition-opacity group-hover/card:opacity-0">
+                    草稿
+                </span>
+            ) : null}
+
+            {/* 悬停顶部柔和渐变浮层（居中避开左右角按钮，不遮挡底部原生视频播放条） */}
+            <div className="pointer-events-none absolute inset-x-0 top-0 z-10 flex flex-col gap-1.5 bg-gradient-to-b from-black/85 via-black/45 to-transparent px-11 pb-8 pt-2.5 opacity-0 transition-opacity duration-200 group-hover/card:opacity-100 group-focus-within/card:opacity-100">
+                <div className="truncate text-xs text-white/95" title={log.prompt}>
+                    {log.prompt}
+                </div>
+                <div className="pointer-events-auto flex items-center gap-3 text-[11px]">
+                    {onFinalizeDraft ? (
+                        <button
+                            type="button"
+                            onClick={onFinalizeDraft}
+                            className="cursor-pointer border-0 !bg-transparent p-0 font-medium !text-white underline"
+                        >
+                            生成正片
+                        </button>
+                    ) : null}
+                    <button
+                        type="button"
+                        onClick={() => void onCopyPrompt(log.prompt)}
+                        className="cursor-pointer border-0 !bg-transparent p-0 !text-white/80 hover:!text-white"
+                    >
                         复制
-                    </Button>
-                    <Button size="small" type="text" icon={expanded ? <ChevronUp className="size-3.5" /> : <ChevronDown className="size-3.5" />} onClick={() => setExpanded((value) => !value)}>
-                        {expanded ? "收起" : "展开"}
-                    </Button>
+                    </button>
+                    <button
+                        type="button"
+                        onClick={onPreview}
+                        className="cursor-pointer border-0 !bg-transparent p-0 !text-white/80 hover:!text-white"
+                    >
+                        载入
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => onSaveAsset(log.video!)}
+                        className="cursor-pointer border-0 !bg-transparent p-0 !text-white/80 hover:!text-white"
+                    >
+                        入库
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => onDownload(log.video!)}
+                        className="cursor-pointer border-0 !bg-transparent p-0 !text-white/80 hover:!text-white"
+                    >
+                        下载
+                    </button>
                 </div>
             </div>
-            {error ? <div className="rounded-md bg-red-100 px-2 py-1.5 text-red-600 dark:bg-red-950/40 dark:text-red-300">{error}</div> : null}
-        </div>
+
+            <GenerationFailureDetailModal
+                open={detailOpen}
+                detail={log.errorDiagnostics || log.error || "没有详情"}
+                onClose={() => setDetailOpen(false)}
+            />
+        </article>
     );
 }

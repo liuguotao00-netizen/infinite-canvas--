@@ -59,7 +59,6 @@ export type AdminUserListResponse = {
 export type AdminCreditLog = {
     id: string;
     userId: string;
-    userDisplayName: string;
     type: string;
     amount: number;
     balance: number;

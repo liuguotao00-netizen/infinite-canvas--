@@ -1,5 +1,4 @@
 import {
-    ArrowLeftRight,
     BarChart3,
     Bell,
     BookOpen,
@@ -44,7 +43,6 @@ import { queryErrorMessage } from "@/shared/api/client";
 import { fetchAdminFeatureAvailability } from "@/features/admin";
 import { adminFeaturesQueryKey, normalizeAdminFeatures } from "@/features/admin/lib/admin-features";
 import { filterAdminMenuGroups, isAdminLogicalModelsPath } from "@/features/admin/lib/admin-menu";
-import { AccountCenterModal } from "@/features/layout";
 import { UserStatusActions } from "@/shared/components/user-status-actions";
 import { BRAND_LOGO_URL, BRAND_NAME } from "@/shared/constant/brand";
 import { adminLayoutStyle } from "@/shared/lib/app-theme";
@@ -93,7 +91,6 @@ const adminMenuGroups = [
             { key: "/admin/credit-operations", label: "算力运营", icon: <TrendingUp size={15} />, title: "算力运营" },
             { key: "/admin/payments", label: "支付与充值", icon: <ShoppingBag size={15} />, title: "支付与充值" },
             { key: "/admin/redeem-codes", label: "兑换码", icon: <KeyRound size={15} />, title: "兑换码" },
-            { key: "/admin/credit-logs", label: "算力流水", icon: <ArrowLeftRight size={15} />, title: "算力流水" },
         ],
     },
     {
@@ -322,7 +319,6 @@ export default function AdminLayout() {
                         <Outlet />
                     </Layout.Content>
                 </Layout>
-                <AccountCenterModal />
             </Layout>
         </ProConfigProvider>
     );

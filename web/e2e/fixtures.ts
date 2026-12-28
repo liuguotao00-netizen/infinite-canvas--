@@ -910,7 +910,6 @@ export async function installE2EFixture(page: Page): Promise<E2EFixture> {
                 });
             }
             if (path === "/api/admin/audit-events") return json(route, { items: [], total: 0, page: 1, pageSize: 20 });
-            if (path === "/api/admin/credit-logs") return json(route, { items: [], total: 0, page: 1, pageSize: 20 });
         }
         // 未声明的 API 必须显式失败，避免空成功掩盖缺失契约。
         return fail(route, 404, `未 mock 的接口：${method} ${path}`, "not_found");

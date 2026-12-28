@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { App } from "antd";
 
 import { createAssetFolder, deleteAssetFolder, listAssetFolders, updateAssetFolder, type AssetFolder } from "@/shared/api/user-data";
@@ -15,7 +15,9 @@ import { useUserStorageUsage } from "@/shared/hooks/use-user-storage-usage";
 import { readAssetPackage } from "../services/asset-transfer";
 import { ASSET_FOLDER_QUERY_KEY, ASSET_LIBRARY_QUERY_KEY, assetSearchText, facetCounts, kindOptions } from "../lib/asset-library-helpers";
 
-/** 素材库页面状态、远端分页查询与增删改操作统一收敛到该 Hook，页面只负责组合展示。 */
+const ASSET_PAGE_SIZE = 40;
+
+/** 素材库页面状态、远端无限滚动查询与增删改操作统一收敛到该 Hook，页面只负责组合展示。 */
 export function useAssetLibrary() {
     const navigate = useNavigate();
     const { message } = App.useApp();
@@ -35,8 +37,7 @@ export function useAssetLibrary() {
     const [kindFilter, setKindFilter] = useState<AssetKind | "all">("all");
     const [categoryFilter, setCategoryFilter] = useState("");
     const [folderFilter, setFolderFilter] = useState<"all" | "uncategorized" | string>("all");
-    const [page, setPage] = useState(1);
-    const [pageSize, setPageSize] = useState(40);
+    const [localLimit, setLocalLimit] = useState(ASSET_PAGE_SIZE);
     const [editingAsset, setEditingAsset] = useState<Asset | null>(null);
     const [isAssetOpen, setIsAssetOpen] = useState(false);
     const [previewAsset, setPreviewAsset] = useState<Asset | null>(null);
@@ -64,12 +65,13 @@ export function useAssetLibrary() {
     });
     const folders = foldersQuery.data?.folders || [];
 
-    const assetPageQuery = useQuery({
-        queryKey: [...ASSET_LIBRARY_QUERY_KEY, token, page, pageSize, viewMode, kindFilter, categoryFilter, folderFilter, keyword],
-        queryFn: ({ signal }) =>
+    const assetPageQuery = useInfiniteQuery({
+        queryKey: [...ASSET_LIBRARY_QUERY_KEY, token, ASSET_PAGE_SIZE, viewMode, kindFilter, categoryFilter, folderFilter, keyword],
+        initialPageParam: 1,
+        queryFn: ({ pageParam, signal }) =>
             loadAssetLibraryPage({
-                page,
-                pageSize,
+                page: pageParam,
+                pageSize: ASSET_PAGE_SIZE,
                 status: viewMode === "trash" ? "archived" : "active",
                 kind: kindFilter === "all" ? undefined : kindFilter,
                 category: categoryFilter || undefined,
@@ -78,8 +80,8 @@ export function useAssetLibrary() {
                 query: keyword.trim() || undefined,
                 signal,
             }),
+        getNextPageParam: (lastPage) => (lastPage.hasMore ? lastPage.page + 1 : undefined),
         enabled: Boolean(token),
-        placeholderData: (previous) => previous,
     });
 
     const localPool = useMemo(() => {
@@ -97,11 +99,40 @@ export function useAssetLibrary() {
         });
     }, [assets, viewMode, keyword, kindFilter, categoryFilter, folderFilter, token]);
 
-    const remoteAssets = assetPageQuery.data?.assets || [];
-    // 已登录时远端分页与本地待同步素材分组同时展示，不因远端 total=0 隐藏本地 pending。
+    const firstPage = assetPageQuery.data?.pages[0];
+    const remoteAssets = useMemo(() => {
+        const pages = assetPageQuery.data?.pages || [];
+        const seen = new Set<string>();
+        const merged: Asset[] = [];
+        for (const pageData of pages) {
+            for (const asset of pageData.assets) {
+                if (seen.has(asset.id)) continue;
+                seen.add(asset.id);
+                merged.push(asset);
+            }
+        }
+        return merged;
+    }, [assetPageQuery.data?.pages]);
+    // 已登录时远端无限列表与本地待同步素材分组同时展示，不因远端 total=0 隐藏本地 pending。
     const pendingAssets = token ? localPool : [];
-    const visibleAssets = token ? remoteAssets : localPool.slice((page - 1) * pageSize, page * pageSize);
-    const total = token ? assetPageQuery.data?.total || 0 : localPool.length;
+    const visibleAssets = token ? remoteAssets : localPool.slice(0, localLimit);
+    const total = token ? firstPage?.total || 0 : localPool.length;
+    const hasMore = token ? Boolean(assetPageQuery.hasNextPage) : localLimit < localPool.length;
+    const loadingMore = token ? assetPageQuery.isFetchingNextPage : false;
+
+    useEffect(() => {
+        setLocalLimit(ASSET_PAGE_SIZE);
+    }, [viewMode, kindFilter, categoryFilter, folderFilter, keyword]);
+
+    const loadMore = useCallback(() => {
+        if (token) {
+            if (assetPageQuery.hasNextPage && !assetPageQuery.isFetchingNextPage) {
+                void assetPageQuery.fetchNextPage();
+            }
+            return;
+        }
+        setLocalLimit((current) => Math.min(localPool.length, current + ASSET_PAGE_SIZE));
+    }, [token, assetPageQuery.hasNextPage, assetPageQuery.isFetchingNextPage, assetPageQuery.fetchNextPage, localPool.length]);
     const syncPendingAssets = async (localMessage: string) => {
         if (!token) return;
         try {
@@ -130,10 +161,10 @@ export function useAssetLibrary() {
         }
     };
     const categories = useMemo(() => {
-        const remote = Object.keys(assetPageQuery.data?.categoryCounts || {}).filter(Boolean);
+        const remote = Object.keys(firstPage?.categoryCounts || {}).filter(Boolean);
         const local = localPool.flatMap((asset) => (asset.category ? [asset.category] : []));
         return Array.from(new Set([...remote, ...local]));
-    }, [assetPageQuery.data?.categoryCounts, localPool]);
+    }, [firstPage?.categoryCounts, localPool]);
     const categoryOptions = useMemo(() => [{ label: "全部", value: "" }, ...categories.map((category) => ({ label: category, value: category }))], [categories]);
     const folderOptions = useMemo(
         () => [
@@ -143,17 +174,12 @@ export function useAssetLibrary() {
         ],
         [folders],
     );
-    const kindCounts = useMemo(() => facetCounts(kindOptions, assetPageQuery.data?.kindCounts, localPool, (asset) => asset.kind), [assetPageQuery.data?.kindCounts, localPool]);
-    const categoryCounts = useMemo(() => facetCounts(categoryOptions, assetPageQuery.data?.categoryCounts, localPool, (asset) => asset.category || ""), [assetPageQuery.data?.categoryCounts, categoryOptions, localPool]);
+    const kindCounts = useMemo(() => facetCounts(kindOptions, firstPage?.kindCounts, localPool, (asset) => asset.kind), [firstPage?.kindCounts, localPool]);
+    const categoryCounts = useMemo(() => facetCounts(categoryOptions, firstPage?.categoryCounts, localPool, (asset) => asset.category || ""), [firstPage?.categoryCounts, categoryOptions, localPool]);
     const folderCounts = useMemo(
-        () => facetCounts(folderOptions, assetPageQuery.data?.folderCounts, localPool, (asset) => asset.folderId || "uncategorized"),
-        [assetPageQuery.data?.folderCounts, folderOptions, localPool],
+        () => facetCounts(folderOptions, firstPage?.folderCounts, localPool, (asset) => asset.folderId || "uncategorized"),
+        [firstPage?.folderCounts, folderOptions, localPool],
     );
-
-    useEffect(() => {
-        const maxPage = Math.max(1, Math.ceil(total / pageSize) || 1);
-        setPage((value) => Math.min(value, maxPage));
-    }, [total, pageSize]);
 
     const invalidateLibrary = () => {
         void queryClient.invalidateQueries({ queryKey: ASSET_LIBRARY_QUERY_KEY });
@@ -415,7 +441,7 @@ export function useAssetLibrary() {
         navigate, message, assetInputRef, imageInputRef, token, assets, accountAssetsReady, addAsset, updateAsset,
         storageUsage, storageUsageLoading, retentionDays, viewMode, setViewMode, keyword, setKeyword,
         kindFilter, setKindFilter, categoryFilter, setCategoryFilter, folderFilter, setFolderFilter,
-        page, setPage, pageSize, setPageSize, editingAsset, setEditingAsset, isAssetOpen, setIsAssetOpen,
+        hasMore, loadingMore, loadMore, editingAsset, setEditingAsset, isAssetOpen, setIsAssetOpen,
         previewAsset, setPreviewAsset, deletingAsset, setDeletingAsset, forceDeleteTarget, confirmForceDelete, cancelForceDelete, archivingAsset, setArchivingAsset,
         selecting, setSelecting, selectedIds, setSelectedIds, batchWorking, folderEditor, setFolderEditor,
         folderName, setFolderName, renamingAsset, setRenamingAsset, renameTitle, setRenameTitle,

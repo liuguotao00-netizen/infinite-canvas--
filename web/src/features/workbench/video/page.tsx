@@ -112,8 +112,8 @@ export default function VideoPage() {
 
 
     return (
-        <div className="flex h-full flex-col overflow-hidden bg-background text-foreground [&_.ant-btn]:!rounded-md">
-            <main className="grid min-h-0 flex-1 grid-cols-1 gap-4 overflow-y-auto p-4 lg:grid-cols-[420px_minmax(0,1fr)] lg:overflow-hidden xl:grid-cols-[460px_minmax(0,1fr)]">
+        <div className="flex h-full flex-col overflow-hidden bg-background text-foreground">
+            <main className="grid min-h-0 flex-1 grid-cols-1 gap-5 overflow-y-auto p-4 sm:p-5 lg:grid-cols-[440px_minmax(0,1fr)] lg:overflow-hidden xl:grid-cols-[480px_minmax(0,1fr)]">
                 <WorkbenchPanel
                     prompt={prompt}
                     references={references}

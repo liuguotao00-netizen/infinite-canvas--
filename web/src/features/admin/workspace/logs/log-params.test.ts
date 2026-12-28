@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { browserTimeZone, formatDateTime, localDefaultRange, localRangePreset, normalizeDateQueryParam } from "@/features/admin/lib/query-params";
-import { patchLogSearchParams, readLogSearchFilters, toApiLogQuery } from "./log-params";
+import { patchLogSearchParams, readLogSearchFilters, toApiLogQuery, toClientDiagnosticQuery } from "./log-params";
 
 describe("admin logs query params", () => {
     it("默认分页/筛选值写回 URL 时会被清理，非默认值写入", () => {
@@ -28,6 +28,37 @@ describe("admin logs query params", () => {
         expect(query.from).toBe("2026-01-02");
         expect(query.to).toBeUndefined();
         expect(query.status).toBe("failed");
+    });
+
+    it("支持客户端诊断视图与 projectId / fingerprint 筛选参数读写", () => {
+        const params = new URLSearchParams(
+            "view=diagnostics&filter=canvas&userId=u-1&projectId=proj-99&fingerprint=a1b2c3d4e5f60708&from=2026-12-20&to=2026-12-27&page=3&pageSize=50",
+        );
+        const filters = readLogSearchFilters(params);
+        expect(filters.view).toBe("diagnostics");
+        expect(filters.keyword).toBe("canvas");
+        expect(filters.userId).toBe("u-1");
+        expect(filters.projectId).toBe("proj-99");
+        expect(filters.fingerprint).toBe("a1b2c3d4e5f60708");
+        expect(filters.page).toBe(3);
+        expect(filters.pageSize).toBe(50);
+
+        const diagQuery = toClientDiagnosticQuery(filters);
+        expect(diagQuery).toEqual({
+            keyword: "canvas",
+            userId: "u-1",
+            projectId: "proj-99",
+            fingerprint: "a1b2c3d4e5f60708",
+            from: "2026-12-20",
+            to: "2026-12-27",
+            tz: browserTimeZone(),
+        });
+
+        const cleared = patchLogSearchParams(params, { fingerprint: "", projectId: "", page: 1 });
+        expect(cleared.has("fingerprint")).toBe(false);
+        expect(cleared.has("projectId")).toBe(false);
+        expect(cleared.has("page")).toBe(false);
+        expect(cleared.get("view")).toBe("diagnostics");
     });
 
     it("日期查询工具归属 features/admin/lib/query-params 且保持本地自然日范围", () => {

@@ -3,7 +3,7 @@ import { queryErrorMessage } from "@/shared/api/client";
 import { adminProTableOptions } from "@/features/admin/lib/protable-config";
 import { RotateCcw, Search } from "lucide-react";
 import { ProTable, type ProColumns } from "@ant-design/pro-components";
-import { App, AutoComplete, Button, DatePicker, Flex, Input, Select, Space, Tag, Typography } from "antd";
+import { App, AutoComplete, Button, DatePicker, Flex, Input, Select, Space, Tag, Tooltip, Typography } from "antd";
 import { useQuery } from "@tanstack/react-query";
 import dayjs, { type Dayjs } from "dayjs";
 import { useEffect, useState } from "react";
@@ -11,33 +11,8 @@ import { useEffect, useState } from "react";
 import { fetchAdminAuditEvents, type AdminAuditEvent, type AdminAuditEventQuery } from "@/features/admin";
 import { useUserStore } from "@/shared/stores/use-user-store";
 
-import { AUDIT_TARGET_TYPE_OPTIONS, AuditEventDetailDrawer, formatAuditTargetType } from "./audit-detail-drawer";
-
-const COMMON_AUDIT_ACTION_OPTIONS = [
-    { value: "user.save" },
-    { value: "user.ban" },
-    { value: "user.delete" },
-    { value: "user.set_group" },
-    { value: "user.credits.adjust" },
-    { value: "user.sessions.revoke" },
-    { value: "user_group.create" },
-    { value: "user_group.update" },
-    { value: "user_group.delete" },
-    { value: "plugin.availability.update" },
-    { value: "plugin.install" },
-    { value: "plugin.uninstall" },
-    { value: "plugin.protocol.publish" },
-    { value: "settings.storage.update" },
-    { value: "feature_availability.update" },
-    { value: "billing_order.settle_uncertain" },
-    { value: "billing_order.refund_uncertain" },
-    { value: "billing_order.restore_refunded" },
-    { value: "payment_provider.config.update" },
-    { value: "payment_anomaly.resolve" },
-    { value: "payment_reconciliation.run" },
-    { value: "storage_grant.create" },
-    { value: "storage_grant.revoke" },
-];
+import { AUDIT_TARGET_TYPE_OPTIONS, AuditEventDetailDrawer, formatAuditTargetTypeShort } from "./audit-detail-drawer";
+import { AUDIT_ACTION_FILTER_OPTIONS, getAuditActionMeta, shortAuditId, summarizeAuditEventHighlights } from "./audit-event-format";
 
 type AuditFilters = {
     range: [Dayjs | null, Dayjs | null] | null;
@@ -120,26 +95,90 @@ export default function AdminAuditEventsPage() {
     };
 
     const columns: ProColumns<AdminAuditEvent>[] = [
-        { title: "操作", dataIndex: "action", width: 200, render: (_, r) => <Tag>{r.action}</Tag> },
-        { title: "摘要", dataIndex: "summary", ellipsis: true },
         {
-            title: "对象类型",
-            dataIndex: "targetType",
-            width: 170,
-            render: (_, r) => formatAuditTargetType(r.targetType),
-        },
-        { title: "对象 ID", dataIndex: "targetId", width: 170, ellipsis: true },
-        { title: "操作者", dataIndex: "actorUserId", width: 160, ellipsis: true },
-        {
-            title: "时间",
+            title: "发生时间",
             dataIndex: "createdAt",
-            width: 175,
+            width: 170,
             render: (_, r) => (r.createdAt ? dayjs(r.createdAt).format("YYYY-MM-DD HH:mm:ss") : "-"),
         },
         {
-            title: "操作",
+            title: "操作者",
+            dataIndex: "actorUsername",
+            width: 165,
+            render: (_, r) => {
+                if (!r.actorUserId) return <Typography.Text type="secondary">系统</Typography.Text>;
+                return (
+                    <Flex vertical gap={2} className="min-w-0">
+                        <Typography.Text strong ellipsis={{ tooltip: r.actorUsername || r.actorUserId }}>
+                            {r.actorUsername || shortAuditId(r.actorUserId)}
+                        </Typography.Text>
+                        {r.actorUsername ? (
+                            <Typography.Text type="secondary" copyable={{ text: r.actorUserId }} className="!text-xs">
+                                {shortAuditId(r.actorUserId)}
+                            </Typography.Text>
+                        ) : null}
+                    </Flex>
+                );
+            },
+        },
+        {
+            title: "事件",
+            dataIndex: "action",
+            width: 175,
+            render: (_, r) => {
+                const meta = getAuditActionMeta(r.action);
+                return (
+                    <Tooltip title={r.action}>
+                        <Tag color={meta.color} className="!m-0">
+                            {meta.label}
+                        </Tag>
+                    </Tooltip>
+                );
+            },
+        },
+        {
+            title: "操作对象",
+            dataIndex: "targetLabel",
+            width: 220,
+            render: (_, r) => (
+                <Flex vertical gap={2} className="min-w-0">
+                    <Space size={6} wrap={false} className="min-w-0">
+                        <Tag className="!m-0 shrink-0">{formatAuditTargetTypeShort(r.targetType)}</Tag>
+                        {r.targetLabel ? (
+                            <Typography.Text strong ellipsis={{ tooltip: r.targetLabel }}>
+                                {r.targetLabel}
+                            </Typography.Text>
+                        ) : null}
+                    </Space>
+                    {r.targetId ? (
+                        <Typography.Text type="secondary" copyable={{ text: r.targetId }} className="!text-xs">
+                            {shortAuditId(r.targetId)}
+                        </Typography.Text>
+                    ) : null}
+                </Flex>
+            ),
+        },
+        {
+            title: "事件详情",
+            dataIndex: "summary",
+            render: (_, r) => {
+                const highlights = summarizeAuditEventHighlights(r);
+                return (
+                    <Flex vertical gap={2} className="min-w-0">
+                        <Typography.Text ellipsis={{ tooltip: r.summary }}>{r.summary || "-"}</Typography.Text>
+                        {highlights.length > 0 ? (
+                            <Typography.Text type="secondary" className="!text-xs" ellipsis={{ tooltip: highlights.join(" · ") }}>
+                                {highlights.join(" · ")}
+                            </Typography.Text>
+                        ) : null}
+                    </Flex>
+                );
+            },
+        },
+        {
+            title: "查看",
             key: "operations",
-            width: 90,
+            width: 76,
             fixed: "right",
             render: (_, record) => (
                 <Button type="link" size="small" onClick={() => setSelectedEvent(record)}>
@@ -166,13 +205,13 @@ export default function AdminAuditEventsPage() {
                     />
                     <AutoComplete
                         aria-label="动作类型"
-                        style={{ width: 220 }}
+                        style={{ width: 240 }}
                         allowClear
                         value={draft.action}
-                        options={COMMON_AUDIT_ACTION_OPTIONS}
-                        placeholder="动作类型（如 user.save）"
+                        options={AUDIT_ACTION_FILTER_OPTIONS}
+                        placeholder="事件类型（支持中文或英文动作）"
                         filterOption={(inputValue, option) =>
-                            (option?.value ?? "").toLowerCase().includes(inputValue.trim().toLowerCase())
+                            (option?.searchText ?? "").includes(inputValue.trim().toLowerCase())
                         }
                         onChange={(value) => setDraft((prev) => ({ ...prev, action: value ?? "" }))}
                         onSelect={(value) => {
@@ -205,9 +244,9 @@ export default function AdminAuditEventsPage() {
                         onPressEnter={() => applySearch()}
                     />
                     <Input
-                        style={{ width: 220 }}
+                        style={{ width: 230 }}
                         allowClear
-                        placeholder="关键字（操作/摘要/操作者/对象 ID）"
+                        placeholder="关键字（操作者/摘要/动作/对象 ID）"
                         value={draft.keyword}
                         onChange={(event) => setDraft((prev) => ({ ...prev, keyword: event.target.value }))}
                         onPressEnter={() => applySearch()}

@@ -69,9 +69,11 @@ const SAMPLE_EVENTS: AdminAuditEvent[] = [
     {
         id: "audit-diff-1",
         actorUserId: "admin-1",
+        actorUsername: "运维主管 (@root_ops)",
         action: "user.save",
         targetType: "user",
         targetId: "u-100",
+        targetLabel: "alice_user",
         summary: "修改用户状态与分组",
         metadataJson: JSON.stringify({
             before: { status: "active", userGroup: "default", oldFlag: true, nested: { quota: 10, keep: "same" } },
@@ -83,9 +85,11 @@ const SAMPLE_EVENTS: AdminAuditEvent[] = [
     {
         id: "audit-json-2",
         actorUserId: "admin-2",
+        actorUsername: "admin",
         action: "settings.storage.update",
         targetType: "system_setting",
         targetId: "storage",
+        targetLabel: "对象存储设置",
         summary: "保存存储配置",
         metadataJson: JSON.stringify({ provider: "s3", bucket: "prod-bucket" }),
         createdAt: "2026-05-02T12:00:00Z",
@@ -135,9 +139,18 @@ describe("AdminAuditEventsPage 多维筛选与 Before/After Diff 抽屉", () => 
             expect.anything(),
         );
 
+        // 列表主表直接展示中文事件名称、操作者用户名、目标对象名称与变更要点（不再只露 ID）
+        expect(screen.getByText("编辑用户")).toBeTruthy();
+        expect(screen.getByText("运维主管 (@root_ops)")).toBeTruthy();
+        expect(screen.getByText("alice_user")).toBeTruthy();
+        expect(screen.getByText(/状态: active → ban/)).toBeTruthy();
+        expect(screen.getByText("保存存储设置")).toBeTruthy();
+        expect(screen.getByText("对象存储设置")).toBeTruthy();
+        expect(screen.getByText(/服务商: s3/)).toBeTruthy();
+
         // 填写操作者 ID、关键字、动作类型与对象类型后点击查询
         fireEvent.change(screen.getByPlaceholderText("操作者 ID"), { target: { value: "admin-1" } });
-        fireEvent.change(screen.getByPlaceholderText("关键字（操作/摘要/操作者/对象 ID）"), { target: { value: "u-100" } });
+        fireEvent.change(screen.getByPlaceholderText("关键字（操作者/摘要/动作/对象 ID）"), { target: { value: "u-100" } });
         const actionInput = screen.getByRole("combobox", { name: "动作类型" });
         fireEvent.change(actionInput, { target: { value: "user.save" } });
         const targetTypeSelect = screen.getByRole("combobox", { name: "对象类型" });
@@ -233,13 +246,14 @@ describe("AdminAuditEventsPage 多维筛选与 Before/After Diff 抽屉", () => 
         expect(screen.getByTestId("audit-metadata-raw").textContent).toBe("not-valid-json{broken");
     });
 
-    test("AUDIT_TARGET_TYPE_OPTIONS 与后端权威 audit.TargetType 22 项 100% 精确对齐", () => {
+    test("AUDIT_TARGET_TYPE_OPTIONS 与后端权威 audit.TargetType 23 项 100% 精确对齐", () => {
         const expected = [
             "api_call_log",
             "banner_announcement",
             "billing_order",
             "capability_template",
             "channel_model",
+            "client_diagnostic_report",
             "logical_model",
             "membership",
             "model_channel",
@@ -259,7 +273,7 @@ describe("AdminAuditEventsPage 多维筛选与 Before/After Diff 抽屉", () => 
             "user_group",
         ];
         const actual = AUDIT_TARGET_TYPE_OPTIONS.map((item) => item.value).sort();
-        expect(actual).toHaveLength(22);
+        expect(actual).toHaveLength(23);
         expect(actual).toEqual(expected);
     });
 });

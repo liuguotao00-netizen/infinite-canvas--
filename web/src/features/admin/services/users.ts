@@ -147,10 +147,6 @@ export async function deleteAdminUser(id: string) {
     return apiDelete<boolean>(`/api/admin/users/${encodeURIComponent(id)}`);
 }
 
-export async function fetchAdminCreditLogs(query: AdminUserQuery & { date?: string } = {}, signal?: AbortSignal) {
-    return apiGet<AdminCreditLogListResponse>("/api/admin/credit-logs", compactApiParams(query), signal);
-}
-
 export async function fetchAdminPromptCategories(signal?: AbortSignal) {
     return apiGet<AdminPromptCategory[]>("/api/admin/prompt-categories", undefined, signal);
 }

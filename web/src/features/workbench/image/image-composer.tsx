@@ -1,6 +1,6 @@
 import { LoaderCircle, Sparkles, Trash2 } from "lucide-react";
 import { type CSSProperties } from "react";
-import { Button, Image } from "antd";
+import { Image } from "antd";
 import { CompactOptionBar } from "@/features/workbench/components/compact-option-select";
 import { ImageCompactOptions } from "@/features/workbench/components/image-compact-options";
 import { MediaUploadZone, type MediaUploadCount } from "@/features/workbench/components/media-upload-zone";
@@ -17,6 +17,7 @@ import type { ReferenceImage } from "@/shared/types/image";
 import type { UpdateAiConfig } from "@/features/workbench/services/generation-history/image-workbench-types";
 import { imageUsesWorkflowProvider } from "@/features/workbench/services/generation-history/image-history";
 
+/** 生图工作台左侧创作面板：去掉冗余大标题，首屏直达模型、参考图与提示词。 */
 export function WorkbenchPanel({
     prompt,
     references,
@@ -53,7 +54,8 @@ export function WorkbenchPanel({
     const workflowModel = imageUsesWorkflowProvider(config, model);
     const generationCount = Math.max(1, Math.min(10, Number(config.count) || 1));
     const maxReferenceImages = Math.max(0, Number(mergedImageCapabilityConfig(config, model)?.references?.maxImages) || 0);
-    const uploadCounts: MediaUploadCount[] = maxReferenceImages > 0 ? [{ label: "图片", current: references.length, max: maxReferenceImages }] : [];
+    const uploadCounts: MediaUploadCount[] =
+        maxReferenceImages > 0 ? [{ label: "参考图", current: references.length, max: maxReferenceImages }] : [];
     const billingQuote = useBillingQuote({
         config,
         capability: "image",
@@ -64,14 +66,14 @@ export function WorkbenchPanel({
     });
     const quoteLabel = billingQuoteLabel(billingQuote);
     const generateLabel = pendingCount ? (
-        `${pendingCount} 生成中`
+        `继续提交（${pendingCount} 生成中）`
     ) : workflowModel ? (
         "开始创作"
     ) : (
         <span className="inline-flex items-center gap-1">
-            开始创作
+            <span>开始创作</span>
             <CreditSymbol />
-            {quoteLabel}
+            <span className="tabular-nums">{quoteLabel}</span>
         </span>
     );
 
@@ -81,14 +83,20 @@ export function WorkbenchPanel({
             value={model}
             capability="image"
             channelId={config.imageChannelId}
-            requirements={{ capability: "image", imageSize: config.size, options: modelRequestOptions({ ...config, model }, "image") }}
+            requirements={{
+                capability: "image",
+                imageSize: config.size,
+                options: modelRequestOptions({ ...config, model }, "image"),
+            }}
             onChange={(value, channelId) => {
                 const defaults = applyModelSelection(config, value, channelId, "image");
                 updateConfig("imageModel", value);
                 if (channelId) updateConfig("imageChannelId", channelId);
-                (Object.entries(defaults) as [keyof AiConfig, AiConfig[keyof AiConfig]][]).forEach(([key, val]) => updateConfig(key, val));
+                (Object.entries(defaults) as [keyof AiConfig, AiConfig[keyof AiConfig]][]).forEach(([key, val]) =>
+                    updateConfig(key, val),
+                );
             }}
-            className="canvas-compact-control !h-11 !rounded-md"
+            className="canvas-compact-control !h-10 !rounded-lg !border-zinc-200/90 !bg-zinc-50/70 dark:!border-white/[0.09] dark:!bg-white/[0.04]"
             showSelectedPrice={false}
             onMissingConfig={() => openConfigDialog(false)}
             fullWidth
@@ -106,15 +114,18 @@ export function WorkbenchPanel({
     );
 
     return (
-        <div className="flex min-h-[420px] flex-col overflow-hidden rounded-md border border-zinc-200/80 bg-card dark:border-zinc-800/80 lg:min-h-0">
-            <div className="flex h-14 shrink-0 items-center border-b border-zinc-200/70 px-5 dark:border-zinc-800/70">
-                <h1 className="text-base font-semibold tracking-tight text-zinc-950 dark:text-zinc-100">生图工作台</h1>
-            </div>
-            <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-5 py-4 [&>*]:shrink-0">
+        <div className="flex min-h-[420px] flex-col overflow-hidden rounded-xl border border-zinc-200/80 bg-white dark:border-white/[0.08] dark:bg-[#0d0d10] lg:min-h-0">
+            <div className="hover-scrollbar flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-5 [&>*]:shrink-0">
                 {modelBar}
-                <div className="space-y-2">
+                <div className="space-y-2.5">
                     {uploadZone}
-                    {references.length || uploadingCount ? <ReferenceStrip references={references} onRemoveReference={onRemoveReference} uploadingCount={uploadingCount} /> : null}
+                    {references.length || uploadingCount ? (
+                        <ReferenceStrip
+                            references={references}
+                            onRemoveReference={onRemoveReference}
+                            uploadingCount={uploadingCount}
+                        />
+                    ) : null}
                 </div>
                 <div className="space-y-2.5">
                     <WorkbenchPromptInput
@@ -127,11 +138,17 @@ export function WorkbenchPanel({
                     <ImagePromptSettings config={config} model={model} updateConfig={updateConfig} />
                 </div>
             </div>
-            <div className="shrink-0 space-y-3 border-t border-zinc-200/70 bg-zinc-50/60 p-4 dark:border-zinc-800/70 dark:bg-zinc-900/20">
+            <div className="shrink-0 space-y-3 border-t border-zinc-100 bg-zinc-50/60 p-4 dark:border-white/[0.07] dark:bg-[#111115]">
                 {optionsBar}
-                <Button type="primary" size="large" block icon={<Sparkles className="size-4" />} disabled={!canGenerate} onClick={onGenerate} className="!h-11 !rounded-md !shadow-none">
-                    {pendingCount ? `继续提交（${pendingCount} 个生成中）` : generateLabel}
-                </Button>
+                <button
+                    type="button"
+                    disabled={!canGenerate}
+                    onClick={onGenerate}
+                    className="flex h-10 w-full cursor-pointer items-center justify-center gap-2 rounded-lg border-0 !bg-zinc-950 px-4 text-sm font-medium !text-white transition-all hover:!bg-zinc-800 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-40 dark:!bg-white dark:!text-zinc-950 dark:hover:!bg-zinc-200"
+                >
+                    <Sparkles className="size-4 shrink-0" />
+                    <span className="inline-flex items-center gap-1 whitespace-nowrap">{generateLabel}</span>
+                </button>
             </div>
         </div>
     );
@@ -152,7 +169,7 @@ function ReferenceStrip({
 }) {
     return (
         <div
-            className={`hover-scrollbar hover-scrollbar-hint flex w-full min-w-0 max-w-full gap-2 overflow-x-scroll overflow-y-hidden rounded-md border border-dashed border-zinc-300 p-2 overscroll-x-contain dark:border-zinc-700 ${compact ? "min-h-14" : "min-h-24 pb-3"} ${className}`}
+            className={`hover-scrollbar hover-scrollbar-hint flex w-full min-w-0 max-w-full gap-2 overflow-x-scroll overflow-y-hidden rounded-lg border border-zinc-200/80 bg-zinc-50/50 p-2 overscroll-x-contain dark:border-zinc-800 dark:bg-zinc-900/40 ${compact ? "min-h-14" : "min-h-24 pb-3"} ${className}`}
             onWheel={(event) => {
                 if (event.currentTarget.scrollWidth <= event.currentTarget.clientWidth) return;
                 event.preventDefault();
@@ -160,24 +177,34 @@ function ReferenceStrip({
             }}
         >
             {references.map((item) => (
-                <div key={item.id} className={`${compact ? "size-12" : "size-20"} group relative shrink-0 overflow-hidden rounded-md border border-zinc-200 dark:border-zinc-800`}>
+                <div
+                    key={item.id}
+                    className={`${compact ? "size-12" : "size-20"} group relative shrink-0 overflow-hidden rounded-lg border border-zinc-200 dark:border-zinc-800`}
+                >
                     <ResolvedReferenceImage
                         reference={item}
-                        className="size-full object-cover cursor-pointer"
+                        className="size-full cursor-pointer object-cover"
                         style={{ width: "100%", height: "100%", objectFit: "cover" }}
                         preview={{ mask: "点击预览" }}
                     />
-                    <button type="button" className="absolute right-1 top-1 hidden z-10 size-6 items-center justify-center rounded bg-black/60 text-white group-hover:flex" onClick={() => onRemoveReference(item.id)} aria-label="移除参考图">
+                    <button
+                        type="button"
+                        className="absolute right-1 top-1 z-10 hidden size-6 cursor-pointer items-center justify-center rounded-md border-0 !bg-black/60 !text-white group-hover:flex"
+                        onClick={() => onRemoveReference(item.id)}
+                        aria-label="移除参考图"
+                    >
                         <Trash2 className="size-3.5" />
                     </button>
                 </div>
             ))}
             {Array.from({ length: uploadingCount }).map((_, i) => (
-                <div key={`loading-${i}`} className={`${compact ? "size-12" : "size-20"} shrink-0 flex items-center justify-center rounded-md border border-zinc-200 dark:border-zinc-800 bg-zinc-100/50 dark:bg-zinc-900/50`}>
+                <div
+                    key={`loading-${i}`}
+                    className={`${compact ? "size-12" : "size-20"} flex shrink-0 items-center justify-center rounded-lg border border-zinc-200 bg-zinc-100/50 dark:border-zinc-800 dark:bg-zinc-900/50`}
+                >
                     <LoaderCircle className="size-5 animate-spin text-zinc-400" />
                 </div>
             ))}
-            {!references.length && !uploadingCount ? <div className="flex min-w-full items-center justify-center text-sm text-zinc-500">暂无参考图</div> : null}
         </div>
     );
 }

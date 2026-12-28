@@ -7,11 +7,12 @@ import { useQuery } from "@tanstack/react-query";
 
 
 import { adminPoolAvailableCredits, adminUserCreditAccount, creditLogAmount, fetchAdminUserAuditEvents, fetchAdminUserDetail, fetchAdminUserLedger, fetchAdminUserStorage, fetchAdminUserTasks, formatAdminCredits, microToCredits, type AdminCreditLog, type AdminUser, type AdminUserDetailErrors, type AdminUserGroup, type AdminUserTask } from "@/features/admin";
-import { billingLogSummary, creditLogPoolLabels as poolLabels, creditLogTypeLabels } from "@/shared/lib/credit-ledger";
+import { billingLogSummary, creditLogTypeLabels, formatMicroCredits } from "@/shared/lib/credit-ledger";
 import { useUserStore } from "@/shared/stores/use-user-store";
 import { StorageMetricsPanel, UserStorageManagePanel, errorText, maskPhone, publicGroupOf } from "./user-panels";
-import { groupLabel, poolTitleLabels, poolColor } from "./user-formatters";
+import { groupLabel, poolColor } from "./user-formatters";
 import { formatDateTime } from "@/features/admin/lib/format";
+import { getAuditActionMeta, shortAuditId, summarizeAuditEventHighlights } from "../audit-events/audit-event-format";
 
 /** 用户详情外围分区错误标签，键与后端 AdminUserDetailErrors 一致。 */
 const DETAIL_ERROR_LABELS: Record<keyof AdminUserDetailErrors, string> = {
@@ -246,24 +247,35 @@ export function UserDetailDrawer({ user, groups, onClose, onAdjust }: { user: Ad
                                 columns={[
                                     { title: "时间", dataIndex: "createdAt", width: 170, render: (value: string) => formatDateTime(value) },
                                     { title: "类型", dataIndex: "type", width: 110, render: (value: string) => <Tag>{creditLogTypeLabels[value] || value || "-"}</Tag> },
-                                    { title: "账户", dataIndex: "pool", width: 120, render: (value: string) => poolTitleLabels[value] || poolLabels[value] || value || "通用可用算力" },
                                     {
-                                        title: "变动",
+                                        title: "算力变动",
                                         dataIndex: "amount",
-                                        width: 100,
+                                        width: 130,
                                         render: (_, item) => {
                                             if (item.type === "billing") {
-                                                return <Typography.Text type="secondary">—</Typography.Text>;
+                                                if (item.billingStatus === "settled") {
+                                                    const charged = item.chargedMicrocredits ?? 0;
+                                                    return charged > 0 ? (
+                                                        <Typography.Text type="danger">-{formatMicroCredits(charged)}</Typography.Text>
+                                                    ) : (
+                                                        <Typography.Text type="secondary">0</Typography.Text>
+                                                    );
+                                                }
+                                                if (item.billingStatus === "refunded") {
+                                                    return <Typography.Text type="secondary">0（已退回）</Typography.Text>;
+                                                }
+                                                const reserved = item.reservedMicrocredits ?? 0;
+                                                return <Typography.Text type="warning">冻结 {formatMicroCredits(reserved)}</Typography.Text>;
                                             }
                                             const amount = creditLogAmount(item);
                                             return <Typography.Text type={amount >= 0 ? "success" : "danger"}>{amount > 0 ? "+" : ""}{formatAdminCredits(amount)}</Typography.Text>;
                                         },
                                     },
                                     {
-                                        title: "备注",
+                                        title: "明细",
                                         dataIndex: "note",
                                         ellipsis: true,
-                                        render: (_: string, item: AdminCreditLog) => billingLogSummary(item) || item.note || "-",
+                                        render: (_: string, item: AdminCreditLog) => [item.model, billingLogSummary(item) || item.note].filter(Boolean).join(" · ") || "-",
                                     },
                                 ]}
                             />
@@ -326,9 +338,35 @@ export function UserDetailDrawer({ user, groups, onClose, onAdjust }: { user: Ad
                                 }}
                                 columns={[
                                     { title: "时间", dataIndex: "createdAt", width: 170, render: (value: string) => formatDateTime(value) },
-                                    { title: "管理员", dataIndex: "actorUserId", width: 160, ellipsis: true },
-                                    { title: "动作", dataIndex: "action", width: 160, render: (value: string) => <Tag>{value}</Tag> },
-                                    { title: "摘要", dataIndex: "summary", ellipsis: true },
+                                    {
+                                        title: "管理员",
+                                        dataIndex: "actorUsername",
+                                        width: 145,
+                                        ellipsis: true,
+                                        render: (_: string, item) => item.actorUsername || (item.actorUserId ? shortAuditId(item.actorUserId) : "系统"),
+                                    },
+                                    {
+                                        title: "事件",
+                                        dataIndex: "action",
+                                        width: 150,
+                                        render: (value: string) => {
+                                            const meta = getAuditActionMeta(value);
+                                            return (
+                                                <Tooltip title={value}>
+                                                    <Tag color={meta.color}>{meta.label}</Tag>
+                                                </Tooltip>
+                                            );
+                                        },
+                                    },
+                                    {
+                                        title: "详情",
+                                        dataIndex: "summary",
+                                        ellipsis: true,
+                                        render: (_: string, item) => {
+                                            const highlights = summarizeAuditEventHighlights(item);
+                                            return [item.summary, ...highlights].filter(Boolean).join(" · ") || "-";
+                                        },
+                                    },
                                 ]}
                             />
                         ),

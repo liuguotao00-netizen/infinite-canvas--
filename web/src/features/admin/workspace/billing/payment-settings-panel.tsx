@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { App, Alert, Button, Card, Col, Drawer, Flex, Form, Input, InputNumber, Row, Select, Space, Switch, Tag, Tooltip, Typography } from "antd";
 import { useEffect, useState } from "react";
 
-import { PaymentBrandIcon } from "@/features/admin/components/payment-brand-icons";
+import { PaymentBrandIcon } from "@/shared/components/payment-brand-icon";
 import {
     adminSettingsQueryKeys,
     fetchAdminPaymentProviders,
