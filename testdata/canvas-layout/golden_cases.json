@@ -1,0 +1,591 @@
+{
+  "version": 1,
+  "tolerance": 0.01,
+  "cases": [
+    {
+      "name": "unconnected_multi_lane",
+      "description": "无连线多泳道（text/image/panorama/video/audio 混合）",
+      "mode": "auto",
+      "nodes": [
+        {
+          "id": "t1",
+          "type": "text",
+          "x": 100,
+          "y": 200,
+          "width": 340,
+          "height": 240
+        },
+        {
+          "id": "t2",
+          "type": "text",
+          "x": 520,
+          "y": 180,
+          "width": 340,
+          "height": 200
+        },
+        {
+          "id": "i1",
+          "type": "image",
+          "x": 120,
+          "y": 500,
+          "width": 420,
+          "height": 236
+        },
+        {
+          "id": "i2",
+          "type": "image",
+          "x": 600,
+          "y": 500,
+          "width": 300,
+          "height": 300
+        },
+        {
+          "id": "p1",
+          "type": "panorama",
+          "x": 960,
+          "y": 520,
+          "width": 420,
+          "height": 236
+        },
+        {
+          "id": "v1",
+          "type": "video",
+          "x": 140,
+          "y": 860,
+          "width": 420,
+          "height": 236
+        },
+        {
+          "id": "a1",
+          "type": "audio",
+          "x": 160,
+          "y": 1180,
+          "width": 340,
+          "height": 160
+        }
+      ],
+      "edges": [],
+      "expected": {
+        "t2": {
+          "x": 100,
+          "y": 180
+        },
+        "t1": {
+          "x": 488,
+          "y": 180
+        },
+        "i1": {
+          "x": 100,
+          "y": 516
+        },
+        "i2": {
+          "x": 568,
+          "y": 516
+        },
+        "p1": {
+          "x": 100,
+          "y": 864
+        },
+        "v1": {
+          "x": 100,
+          "y": 1196
+        },
+        "a1": {
+          "x": 100,
+          "y": 1528
+        }
+      }
+    },
+    {
+      "name": "dag_fanout_fanin",
+      "description": "DAG 扇出与扇入（重心法降交叉 + 父中心对齐）",
+      "mode": "auto",
+      "nodes": [
+        {
+          "id": "a",
+          "type": "text",
+          "x": 50,
+          "y": 100,
+          "width": 300,
+          "height": 200
+        },
+        {
+          "id": "b",
+          "type": "image",
+          "x": 400,
+          "y": 40,
+          "width": 400,
+          "height": 220
+        },
+        {
+          "id": "c",
+          "type": "image",
+          "x": 400,
+          "y": 320,
+          "width": 360,
+          "height": 260
+        },
+        {
+          "id": "d",
+          "type": "video",
+          "x": 900,
+          "y": 160,
+          "width": 420,
+          "height": 240
+        },
+        {
+          "id": "e",
+          "type": "audio",
+          "x": 1400,
+          "y": 200,
+          "width": 340,
+          "height": 160
+        }
+      ],
+      "edges": [
+        {
+          "from": "a",
+          "to": "b"
+        },
+        {
+          "from": "a",
+          "to": "c"
+        },
+        {
+          "from": "b",
+          "to": "d"
+        },
+        {
+          "from": "c",
+          "to": "d"
+        },
+        {
+          "from": "d",
+          "to": "e"
+        }
+      ],
+      "expected": {
+        "a": {
+          "x": 50,
+          "y": 50
+        },
+        "b": {
+          "x": 470,
+          "y": 40
+        },
+        "c": {
+          "x": 470,
+          "y": 308
+        },
+        "d": {
+          "x": 990,
+          "y": 174
+        },
+        "e": {
+          "x": 1530,
+          "y": 214
+        }
+      }
+    },
+    {
+      "name": "cyclic_graph",
+      "description": "含环图（DFS 断回边 + 分支保留）",
+      "mode": "flow",
+      "nodes": [
+        {
+          "id": "n1",
+          "type": "text",
+          "x": 0,
+          "y": 0,
+          "width": 200,
+          "height": 120
+        },
+        {
+          "id": "n2",
+          "type": "image",
+          "x": 250,
+          "y": 0,
+          "width": 220,
+          "height": 140
+        },
+        {
+          "id": "n3",
+          "type": "video",
+          "x": 500,
+          "y": 0,
+          "width": 240,
+          "height": 160
+        },
+        {
+          "id": "n4",
+          "type": "audio",
+          "x": 250,
+          "y": 200,
+          "width": 180,
+          "height": 100
+        }
+      ],
+      "edges": [
+        {
+          "from": "n1",
+          "to": "n2"
+        },
+        {
+          "from": "n2",
+          "to": "n3"
+        },
+        {
+          "from": "n3",
+          "to": "n1"
+        },
+        {
+          "from": "n1",
+          "to": "n4"
+        }
+      ],
+      "expected": {
+        "n1": {
+          "x": 0,
+          "y": 20
+        },
+        "n2": {
+          "x": 320,
+          "y": 10
+        },
+        "n4": {
+          "x": 320,
+          "y": 198
+        },
+        "n3": {
+          "x": 660,
+          "y": 0
+        }
+      }
+    },
+    {
+      "name": "mixed_connected_and_isolated",
+      "description": "混合双连通块与孤立泳道块装箱",
+      "mode": "auto",
+      "nodes": [
+        {
+          "id": "c1a",
+          "type": "text",
+          "x": 0,
+          "y": 0,
+          "width": 240,
+          "height": 160
+        },
+        {
+          "id": "c1b",
+          "type": "image",
+          "x": 300,
+          "y": 20,
+          "width": 300,
+          "height": 180
+        },
+        {
+          "id": "c2a",
+          "type": "text",
+          "x": 0,
+          "y": 400,
+          "width": 240,
+          "height": 160
+        },
+        {
+          "id": "c2b",
+          "type": "video",
+          "x": 320,
+          "y": 420,
+          "width": 320,
+          "height": 200
+        },
+        {
+          "id": "iso1",
+          "type": "text",
+          "x": 800,
+          "y": 100,
+          "width": 200,
+          "height": 120
+        },
+        {
+          "id": "iso2",
+          "type": "image",
+          "x": 820,
+          "y": 300,
+          "width": 260,
+          "height": 160
+        },
+        {
+          "id": "iso3",
+          "type": "audio",
+          "x": 840,
+          "y": 520,
+          "width": 220,
+          "height": 100
+        }
+      ],
+      "edges": [
+        {
+          "from": "c1a",
+          "to": "c1b"
+        },
+        {
+          "from": "c2a",
+          "to": "c2b"
+        }
+      ],
+      "expected": {
+        "c1a": {
+          "x": 0,
+          "y": 10
+        },
+        "c1b": {
+          "x": 360,
+          "y": 0
+        },
+        "c2a": {
+          "x": 820,
+          "y": 20
+        },
+        "c2b": {
+          "x": 1180,
+          "y": 0
+        },
+        "iso1": {
+          "x": 0,
+          "y": 360
+        },
+        "iso2": {
+          "x": 0,
+          "y": 576
+        },
+        "iso3": {
+          "x": 0,
+          "y": 832
+        }
+      }
+    },
+    {
+      "name": "with_locked_obstacles",
+      "description": "含锁定障碍物避让（锁定节点原地不动，其余节点按 OBSTACLE_GAP=64 避让）",
+      "mode": "auto",
+      "nodes": [
+        {
+          "id": "lock1",
+          "type": "text",
+          "x": 100,
+          "y": 100,
+          "width": 300,
+          "height": 200,
+          "locked": true
+        },
+        {
+          "id": "m1",
+          "type": "text",
+          "x": 120,
+          "y": 120,
+          "width": 240,
+          "height": 160
+        },
+        {
+          "id": "m2",
+          "type": "image",
+          "x": 420,
+          "y": 120,
+          "width": 260,
+          "height": 180
+        },
+        {
+          "id": "m3",
+          "type": "audio",
+          "x": 120,
+          "y": 400,
+          "width": 220,
+          "height": 120
+        }
+      ],
+      "edges": [
+        {
+          "from": "m1",
+          "to": "m2"
+        }
+      ],
+      "expected": {
+        "m1": {
+          "x": 464,
+          "y": 130
+        },
+        "m2": {
+          "x": 824,
+          "y": 120
+        },
+        "m3": {
+          "x": 120,
+          "y": 460
+        }
+      }
+    },
+    {
+      "name": "linear_row",
+      "description": "单行线性排布（间距 32）",
+      "mode": "row",
+      "nodes": [
+        {
+          "id": "r1",
+          "type": "text",
+          "x": 300,
+          "y": 100,
+          "width": 200,
+          "height": 120
+        },
+        {
+          "id": "r2",
+          "type": "image",
+          "x": 100,
+          "y": 20,
+          "width": 260,
+          "height": 160
+        },
+        {
+          "id": "r3",
+          "type": "video",
+          "x": 500,
+          "y": 100,
+          "width": 300,
+          "height": 180
+        }
+      ],
+      "edges": [],
+      "expected": {
+        "r2": {
+          "x": 100,
+          "y": 20
+        },
+        "r1": {
+          "x": 392,
+          "y": 20
+        },
+        "r3": {
+          "x": 624,
+          "y": 20
+        }
+      }
+    },
+    {
+      "name": "linear_column",
+      "description": "单列线性排布（间距 32）",
+      "mode": "column",
+      "nodes": [
+        {
+          "id": "col1",
+          "type": "text",
+          "x": 300,
+          "y": 100,
+          "width": 200,
+          "height": 120
+        },
+        {
+          "id": "col2",
+          "type": "image",
+          "x": 100,
+          "y": 20,
+          "width": 260,
+          "height": 160
+        },
+        {
+          "id": "col3",
+          "type": "video",
+          "x": 500,
+          "y": 100,
+          "width": 300,
+          "height": 180
+        }
+      ],
+      "edges": [],
+      "expected": {
+        "col2": {
+          "x": 100,
+          "y": 20
+        },
+        "col1": {
+          "x": 100,
+          "y": 212
+        },
+        "col3": {
+          "x": 100,
+          "y": 364
+        }
+      }
+    },
+    {
+      "name": "linear_grid",
+      "description": "方阵排布（ceil(sqrt(n)) 列，间距 32）",
+      "mode": "grid",
+      "nodes": [
+        {
+          "id": "g1",
+          "type": "text",
+          "x": 10,
+          "y": 20,
+          "width": 100,
+          "height": 80
+        },
+        {
+          "id": "g2",
+          "type": "image",
+          "x": 300,
+          "y": 100,
+          "width": 140,
+          "height": 100
+        },
+        {
+          "id": "g3",
+          "type": "video",
+          "x": 0,
+          "y": 400,
+          "width": 120,
+          "height": 90
+        },
+        {
+          "id": "g4",
+          "type": "audio",
+          "x": 500,
+          "y": 500,
+          "width": 100,
+          "height": 60
+        },
+        {
+          "id": "g5",
+          "type": "text",
+          "x": 250,
+          "y": 260,
+          "width": 110,
+          "height": 70
+        }
+      ],
+      "edges": [],
+      "expected": {
+        "g1": {
+          "x": 0,
+          "y": 20
+        },
+        "g2": {
+          "x": 172,
+          "y": 20
+        },
+        "g5": {
+          "x": 344,
+          "y": 20
+        },
+        "g3": {
+          "x": 0,
+          "y": 152
+        },
+        "g4": {
+          "x": 172,
+          "y": 152
+        }
+      }
+    }
+  ]
+}

@@ -86,13 +86,13 @@ func TestUpDownStatusPostgres(t *testing.T) {
 	if err := database.EnsureUpToDate(ctx, db); err != nil {
 		t.Fatalf("EnsureUpToDate failed: %v", err)
 	}
-	// 验证 89 张业务表 + schema_meta 全部落库且记录了正确的 SHA-256 指纹。
+	// 验证 92 张业务表 + schema_meta 全部落库且记录了正确的 SHA-256 指纹。
 	var tableCount int64
 	if err := db.Raw(`SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = ? AND table_type = 'BASE TABLE' AND table_name NOT IN (?, 'schema_meta')`, schemaName, goose.DefaultTablename).Scan(&tableCount).Error; err != nil {
 		t.Fatal(err)
 	}
-	if tableCount != 89 {
-		t.Fatalf("business table count = %d, want 89", tableCount)
+	if tableCount != 92 {
+		t.Fatalf("business table count = %d, want 92", tableCount)
 	}
 	wantFP, err := migrations.BaselineSQLFingerprint("postgres")
 	if err != nil {

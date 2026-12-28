@@ -25,6 +25,7 @@ const (
 	TargetTypeBillingOrder             TargetType = "billing_order"
 	TargetTypeCapabilityTemplate       TargetType = "capability_template"
 	TargetTypeChannelModel             TargetType = "channel_model"
+	TargetTypeClientDiagnosticReport   TargetType = "client_diagnostic_report"
 	TargetTypeLogicalModel             TargetType = "logical_model"
 	TargetTypeMembership               TargetType = "membership"
 	TargetTypeModelChannel             TargetType = "model_channel"
@@ -52,6 +53,7 @@ func AllTargetTypes() []TargetType {
 		TargetTypeBillingOrder,
 		TargetTypeCapabilityTemplate,
 		TargetTypeChannelModel,
+		TargetTypeClientDiagnosticReport,
 		TargetTypeLogicalModel,
 		TargetTypeMembership,
 		TargetTypeModelChannel,
@@ -88,31 +90,58 @@ func escapeLikePattern(value string) string {
 	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(value)
 }
 
-// AdminAuditEvent 管理操作审计流水（只增），字段与 admin_audit_events 表一一对应。
+// AdminAuditEvent 管理操作审计流水（只增），核心持久化列与 admin_audit_events 表一一对应；
+// ActorUsername / TargetLabel 为非表列只读展示投影，由顶层聚合模块（admin）批量回填，不改变数据库表结构。
 type AdminAuditEvent struct {
-	ID           string `json:"id" gorm:"primaryKey"`
-	ActorUserID  string `json:"actorUserId" gorm:"index;size:64"`
-	Action       string `json:"action" gorm:"index;size:64"`
-	TargetType   string `json:"targetType" gorm:"size:32;index;index:idx_admin_audit_events_target_created,priority:1"`
-	TargetID     string `json:"targetId" gorm:"size:64;index;index:idx_admin_audit_events_target_created,priority:2"`
-	Summary      string `json:"summary" gorm:"size:500"`
-	MetadataJSON string `json:"metadataJson" gorm:"type:text"`
-	CreatedAt    string `json:"createdAt" gorm:"size:64;index;index:idx_admin_audit_events_target_created,priority:3"`
+	ID            string `json:"id" gorm:"primaryKey"`
+	ActorUserID   string `json:"actorUserId" gorm:"index;size:64"`
+	ActorUsername string `json:"actorUsername,omitempty" gorm:"-"`
+	Action        string `json:"action" gorm:"index;size:64"`
+	TargetType    string `json:"targetType" gorm:"size:32;index;index:idx_admin_audit_events_target_created,priority:1"`
+	TargetID      string `json:"targetId" gorm:"size:64;index;index:idx_admin_audit_events_target_created,priority:2"`
+	TargetLabel   string `json:"targetLabel,omitempty" gorm:"-"`
+	Summary       string `json:"summary" gorm:"size:500"`
+	MetadataJSON  string `json:"metadataJson" gorm:"type:text"`
+	CreatedAt     string `json:"createdAt" gorm:"size:64;index;index:idx_admin_audit_events_target_created,priority:3"`
 }
 
 func (AdminAuditEvent) TableName() string { return "admin_audit_events" }
 
 // ListQuery 定义管理端审计日志分页与多维筛选条件。
+// ActorUserIDs 由上层聚合模块按关键词预查匹配操作者后传入；当其非空且 Keyword 非空时，
+// 与动作/摘要/操作者 ID/目标 ID 模糊匹配以 OR 组合，彻底避免底层跨表相关子查询。
 type ListQuery struct {
-	StartAt     string
-	EndAt       string
-	TZ          string
-	Action      string
-	TargetType  string
-	ActorUserID string
-	Keyword     string
-	Page        int
-	PageSize    int
+	StartAt      string
+	EndAt        string
+	TZ           string
+	Action       string
+	TargetType   string
+	ActorUserID  string
+	ActorUserIDs []string
+	Keyword      string
+	Page         int
+	PageSize     int
+}
+
+// normalizeAuditActorIDs 清洗并去重调用方传入的操作者 ID 列表，避免空字符串进入 SQL IN 条件。
+func normalizeAuditActorIDs(raw []string) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, item := range raw {
+		id := strings.TrimSpace(item)
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	return out
 }
 
 func (q *ListQuery) normalize() {
@@ -203,15 +232,28 @@ func applyAuditListFilters(q *gorm.DB, query ListQuery, includeTargetType bool) 
 	if actorUserID := strings.TrimSpace(query.ActorUserID); actorUserID != "" {
 		q = q.Where("actor_user_id = ?", actorUserID)
 	}
+	actorUserIDs := normalizeAuditActorIDs(query.ActorUserIDs)
 	if keyword := strings.TrimSpace(query.Keyword); keyword != "" {
 		like := "%" + escapeLikePattern(keyword) + "%"
-		q = q.Where("action ILIKE ? ESCAPE '\\' OR summary ILIKE ? ESCAPE '\\' OR actor_user_id ILIKE ? ESCAPE '\\' OR target_id ILIKE ? ESCAPE '\\'", like, like, like, like)
+		if len(actorUserIDs) > 0 {
+			q = q.Where(
+				"(action ILIKE ? ESCAPE '\\' OR summary ILIKE ? ESCAPE '\\' OR actor_user_id ILIKE ? ESCAPE '\\' OR target_id ILIKE ? ESCAPE '\\' OR actor_user_id IN ?)",
+				like, like, like, like, actorUserIDs,
+			)
+		} else {
+			q = q.Where(
+				"(action ILIKE ? ESCAPE '\\' OR summary ILIKE ? ESCAPE '\\' OR actor_user_id ILIKE ? ESCAPE '\\' OR target_id ILIKE ? ESCAPE '\\')",
+				like, like, like, like,
+			)
+		}
+	} else if len(actorUserIDs) > 0 {
+		q = q.Where("actor_user_id IN ?", actorUserIDs)
 	}
 	return q, nil
 }
 
 // AppendAdminAudit 写入一条管理员操作审计事件；summary 超过 500 字符会按 rune 截断；
-// 若 targetType 为空或不在权威 22 项枚举内，记录告警日志以暴露调用方漂移。
+// 若 targetType 为空或不在权威 23 项枚举内，记录告警日志以暴露调用方漂移。
 func AppendAdminAudit(db *gorm.DB, actorUserID, action, targetType, targetID, summary string, metadata map[string]any) error {
 	if !ValidTargetType(targetType) {
 		slog.Warn("audit event with invalid target_type", "actor_user_id", actorUserID, "action", action, "target_type", targetType, "target_id", targetID)
@@ -255,7 +297,7 @@ func ListAdminAuditEvents(db *gorm.DB, query ListQuery) (AdminAuditEventList, er
 	return AdminAuditEventList{Items: items, Total: total}, nil
 }
 
-// ListAdminAuditEventsByTarget 按目标对象分页查询审计事件（用户详情页使用）。
+// ListAdminAuditEventsByTarget 按目标对象分页查询审计事件（用户详情页使用），仅返回纯审计表字段。
 func ListAdminAuditEventsByTarget(db *gorm.DB, targetType, targetID string, query ListQuery) (AdminAuditEventList, error) {
 	query.normalize()
 	base := db.Model(&AdminAuditEvent{}).Where("target_type = ? AND target_id = ?", targetType, targetID)

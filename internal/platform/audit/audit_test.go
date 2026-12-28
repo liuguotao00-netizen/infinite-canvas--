@@ -2,10 +2,20 @@ package audit
 
 import (
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strconv"
+	"strings"
+	"testing"
+
 	"mfncanvas/internal/platform/kernel"
 	"mfncanvas/internal/testutil/testdb"
-	"net/http"
-	"testing"
 )
 
 func TestListAdminAuditEventsMultiDimensionalFilters(t *testing.T) {
@@ -207,8 +217,8 @@ func TestListAdminAuditEventsMultiDimensionalFilters(t *testing.T) {
 
 	t.Run("权威TargetType枚举完备性校验", func(t *testing.T) {
 		all := AllTargetTypes()
-		if len(all) < 20 {
-			t.Fatalf("unexpected AllTargetTypes count: %d", len(all))
+		if len(all) != 23 {
+			t.Fatalf("unexpected AllTargetTypes count: %d, want 23", len(all))
 		}
 		for _, tt := range all {
 			if !ValidTargetType(string(tt)) {
@@ -219,4 +229,142 @@ func TestListAdminAuditEventsMultiDimensionalFilters(t *testing.T) {
 			t.Fatal("ValidTargetType must reject unknown target type")
 		}
 	})
+
+	t.Run("支持ActorUserIDs与Keyword组合OR筛选且底层保持纯审计表返回", func(t *testing.T) {
+		if err := AppendAdminAudit(db, "admin-pure-1", "user.save", string(TargetTypeUser), "u-pure-1", "保存纯审计记录", nil); err != nil {
+			t.Fatalf("append pure audit 1: %v", err)
+		}
+		if err := AppendAdminAudit(db, "admin-pure-2", "channel.update", string(TargetTypeModelChannel), "ch-pure-1", "更新渠道命中关键字-omega", nil); err != nil {
+			t.Fatalf("append pure audit 2: %v", err)
+		}
+
+		// Keyword 命中 admin-pure-2 的 summary，ActorUserIDs 命中 admin-pure-1，二者呈 OR 关系且完全不查询 users 表。
+		res, err := ListAdminAuditEvents(db, ListQuery{
+			Keyword:      "omega",
+			ActorUserIDs: []string{" ", "admin-pure-1", "admin-pure-1"},
+			Page:         1,
+			PageSize:     10,
+		})
+		if err != nil {
+			t.Fatalf("ListAdminAuditEvents with ActorUserIDs + Keyword: %v", err)
+		}
+		if res.Total != 2 || len(res.Items) != 2 {
+			t.Fatalf("expected 2 events matched by Keyword OR ActorUserIDs, got total=%d len=%d", res.Total, len(res.Items))
+		}
+		for _, item := range res.Items {
+			if item.ActorUsername != "" || item.TargetLabel != "" {
+				t.Fatalf("platform/audit must return pure audit columns without cross-module hydration, got %+v", item)
+			}
+		}
+
+		// 仅传 ActorUserIDs 时按 IN 精确过滤，且与 ActorUserID 保持 AND 约束。
+		onlyIDs, err := ListAdminAuditEvents(db, ListQuery{
+			ActorUserIDs: []string{"admin-pure-1"},
+			Page:         1,
+			PageSize:     10,
+		})
+		if err != nil {
+			t.Fatalf("ListAdminAuditEvents ActorUserIDs only: %v", err)
+		}
+		if onlyIDs.Total != 1 || len(onlyIDs.Items) != 1 || onlyIDs.Items[0].ActorUserID != "admin-pure-1" {
+			t.Fatalf("unexpected ActorUserIDs-only result: %+v", onlyIDs)
+		}
+
+		// 按目标查询同样支持 ActorUserIDs + Keyword 组合并返回纯审计表字段。
+		byTarget, err := ListAdminAuditEventsByTarget(db, string(TargetTypeUser), "u-pure-1", ListQuery{
+			Keyword:      "not-in-summary",
+			ActorUserIDs: []string{"admin-pure-1"},
+			Page:         1,
+			PageSize:     10,
+		})
+		if err != nil {
+			t.Fatalf("ListAdminAuditEventsByTarget with ActorUserIDs: %v", err)
+		}
+		if byTarget.Total != 1 || len(byTarget.Items) != 1 || byTarget.Items[0].ActorUsername != "" || byTarget.Items[0].TargetLabel != "" {
+			t.Fatalf("unexpected ListAdminAuditEventsByTarget result: %+v", byTarget)
+		}
+	})
+}
+
+// TestPlatformAuditHasNoBusinessTableSQL 永久架构守卫：确保 internal/platform/audit 纯粹归属基础设施层，
+// 不得重新引入 hydrate.go、不得在非测试源文件中出现任何上层业务表名 SQL 或跨表 Table(...) 查询。
+func TestPlatformAuditHasNoBusinessTableSQL(t *testing.T) {
+	_, thisFile, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("unable to resolve current test file path")
+	}
+	pkgDir := filepath.Dir(thisFile)
+
+	if _, err := os.Stat(filepath.Join(pkgDir, "hydrate.go")); err == nil {
+		t.Fatal("internal/platform/audit/hydrate.go 必须已物理删除，跨业务表水合归口 admin 模块")
+	}
+
+	forbiddenTables := []string{
+		"users",
+		"user_groups",
+		"model_channels",
+		"channel_models",
+		"logical_models",
+		"model_capability_templates",
+		"prompts",
+		"prompt_categories",
+		"topup_products",
+		"banner_announcements",
+		"tasks",
+		"billing_orders",
+		"payment_orders",
+		"canvas_projects",
+		"api_call_logs",
+		"client_diagnostic_reports",
+	}
+	tableSQLPatterns := make([]*regexp.Regexp, 0, len(forbiddenTables))
+	for _, tbl := range forbiddenTables {
+		tableSQLPatterns = append(tableSQLPatterns, regexp.MustCompile(`(?i)(?:^|\b(?:from|join|into|update|table)\s+|\s)`+regexp.QuoteMeta(tbl)+`(?:\b|\.)`))
+	}
+
+	entries, err := os.ReadDir(pkgDir)
+	if err != nil {
+		t.Fatalf("read audit package dir: %v", err)
+	}
+	fset := token.NewFileSet()
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || strings.HasPrefix(name, "._") || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		fullPath := filepath.Join(pkgDir, name)
+		file, parseErr := parser.ParseFile(fset, fullPath, nil, 0)
+		if parseErr != nil {
+			t.Fatalf("parse %s: %v", name, parseErr)
+		}
+		ast.Inspect(file, func(node ast.Node) bool {
+			switch n := node.(type) {
+			case *ast.CallExpr:
+				if sel, ok := n.Fun.(*ast.SelectorExpr); ok && sel.Sel != nil && sel.Sel.Name == "Table" && len(n.Args) > 0 {
+					if lit, ok := n.Args[0].(*ast.BasicLit); ok && lit.Kind == token.STRING {
+						if tbl, uerr := strconv.Unquote(lit.Value); uerr == nil && tbl != "admin_audit_events" {
+							pos := fset.Position(n.Pos())
+							t.Errorf("%s:%d 禁止 platform/audit 通过 .Table(%q) 查询上层业务表", name, pos.Line, tbl)
+						}
+					}
+				}
+			case *ast.BasicLit:
+				if n.Kind != token.STRING {
+					return true
+				}
+				val, uerr := strconv.Unquote(n.Value)
+				if uerr != nil {
+					return true
+				}
+				trimmed := strings.TrimSpace(val)
+				for idx, tbl := range forbiddenTables {
+					if strings.EqualFold(trimmed, tbl) || tableSQLPatterns[idx].MatchString(val) {
+						pos := fset.Position(n.Pos())
+						t.Errorf("%s:%d 禁止 platform/audit 源码出现上层业务表 %q 引用: %q", name, pos.Line, tbl, val)
+					}
+				}
+			}
+			return true
+		})
+	}
 }

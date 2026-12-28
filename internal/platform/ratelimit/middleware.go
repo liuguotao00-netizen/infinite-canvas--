@@ -93,3 +93,8 @@ func RuleWorkflowInspect() Rule {
 func RuleAdminExport() Rule {
 	return Rule{Name: "admin_export", Dimension: DimensionUser, Limit: redis_rate.PerMinute(10)}
 }
+
+// RuleClientDiagnosticReport 客户端诊断报告上报：按用户每分钟 5 次，防止前端故障风暴刷爆诊断表。
+func RuleClientDiagnosticReport() Rule {
+	return Rule{Name: "client_diagnostic_report", Dimension: DimensionUser, Limit: redis_rate.PerMinute(5)}
+}

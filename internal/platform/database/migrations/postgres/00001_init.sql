@@ -1,5 +1,5 @@
 -- +goose Up
--- 00001_init.sql：PostgreSQL 唯一基线表结构（89 张业务表 + 1 张 schema_meta 元数据表）。
+-- 00001_init.sql：PostgreSQL 唯一基线表结构（92 张业务表 + 1 张 schema_meta 元数据表）。
 -- 约定：不硬编码 public schema，依赖当前连接 search_path；禁止数据库外键约束（逻辑引用由业务事务维护）。
 
 -- ============================================================================
@@ -70,7 +70,7 @@ CREATE INDEX idx_banner_announcements_starts_at ON banner_announcements USING bt
 CREATE INDEX idx_banner_announcements_status ON banner_announcements USING btree (status);
 
 -- ============================================================================
--- logs（API 调用日志）
+-- logs（API 调用日志与客户端诊断报告）
 -- ============================================================================
 
 CREATE TABLE api_call_logs (
@@ -144,6 +144,26 @@ CREATE INDEX idx_api_logs_model_created ON api_call_logs USING btree (model, cre
 CREATE INDEX idx_api_logs_status_created ON api_call_logs USING btree (status, created_at);
 CREATE INDEX idx_api_logs_user_created ON api_call_logs USING btree (user_id, created_at);
 CREATE INDEX idx_api_logs_user_storage ON api_call_logs USING btree (user_id, storage_bytes);
+
+CREATE TABLE client_diagnostic_reports (
+    id character varying(64) NOT NULL,
+    user_id character varying(64) DEFAULT ''::character varying NOT NULL,
+    username character varying(128) DEFAULT ''::character varying NOT NULL,
+    project_id character varying(64) DEFAULT ''::character varying NOT NULL,
+    route character varying(255) DEFAULT ''::character varying NOT NULL,
+    fingerprint character varying(64) DEFAULT ''::character varying NOT NULL,
+    summary character varying(255) DEFAULT ''::character varying NOT NULL,
+    error_count integer DEFAULT 0 NOT NULL,
+    user_agent character varying(512) DEFAULT ''::character varying NOT NULL,
+    payload_json text DEFAULT '{}'::text NOT NULL,
+    created_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP NOT NULL
+);
+ALTER TABLE ONLY client_diagnostic_reports
+    ADD CONSTRAINT client_diagnostic_reports_pkey PRIMARY KEY (id);
+CREATE INDEX idx_client_diagnostic_reports_created_at ON client_diagnostic_reports USING btree (created_at DESC);
+CREATE INDEX idx_client_diagnostic_reports_user_created ON client_diagnostic_reports USING btree (user_id, created_at DESC);
+CREATE INDEX idx_client_diagnostic_reports_project_created ON client_diagnostic_reports USING btree (project_id, created_at DESC);
+CREATE INDEX idx_client_diagnostic_reports_fingerprint_created ON client_diagnostic_reports USING btree (fingerprint, created_at DESC);
 
 -- ============================================================================
 -- users（用户、分组、素材与技能）
@@ -1489,6 +1509,7 @@ CREATE TABLE canvas_projects (
     title character varying(200) DEFAULT ''::character varying NOT NULL,
     node_count integer DEFAULT 0 NOT NULL,
     thumbnail_url text DEFAULT ''::text NOT NULL,
+    preview_thumbnails_json text DEFAULT '[]'::text NOT NULL,
     revision bigint DEFAULT 1 NOT NULL,
     created_at character varying(64),
     updated_at text
@@ -1577,6 +1598,22 @@ CREATE TABLE canvas_media_version_counters (
 );
 ALTER TABLE ONLY canvas_media_version_counters
     ADD CONSTRAINT canvas_media_version_counters_pkey PRIMARY KEY (owner_key, canvas_id, node_id);
+
+CREATE TABLE canvas_snapshots (
+    id character varying(64) NOT NULL,
+    owner_key character varying(128) NOT NULL,
+    canvas_id character varying(64) NOT NULL,
+    revision bigint DEFAULT 0 NOT NULL,
+    reason character varying(32) DEFAULT 'auto' NOT NULL,
+    title character varying(255) DEFAULT ''::character varying NOT NULL,
+    node_count integer DEFAULT 0 NOT NULL,
+    payload_json text NOT NULL,
+    storage_bytes bigint DEFAULT 0 NOT NULL,
+    created_at timestamp with time zone NOT NULL
+);
+ALTER TABLE ONLY canvas_snapshots
+    ADD CONSTRAINT canvas_snapshots_pkey PRIMARY KEY (id);
+CREATE INDEX idx_canvas_snapshots_owner_canvas_created ON canvas_snapshots USING btree (owner_key, canvas_id, created_at DESC);
 
 -- ============================================================================
 -- workflows（创作工作流与 ComfyBridge）
@@ -1994,6 +2031,29 @@ CREATE INDEX idx_agent_turn_budgets_project_id ON agent_turn_budgets USING btree
 CREATE INDEX idx_agent_turn_budgets_run_id ON agent_turn_budgets USING btree (run_id);
 CREATE INDEX idx_agent_turn_budgets_user_id ON agent_turn_budgets USING btree (user_id);
 
+CREATE TABLE agent_canvas_mutations (
+    id character varying(64) NOT NULL,
+    run_id character varying(64) NOT NULL,
+    conversation_id character varying(64) NOT NULL,
+    user_id character varying(64) NOT NULL,
+    canvas_id character varying(64) NOT NULL,
+    step_id character varying(128) NOT NULL,
+    tool_name character varying(64) NOT NULL,
+    before_snapshot_hash character varying(64) NOT NULL,
+    after_snapshot_hash character varying(64) NOT NULL,
+    undone_snapshot_hash character varying(64) DEFAULT ''::character varying NOT NULL,
+    before_semantic_json text NOT NULL,
+    has_submitted_task boolean DEFAULT false NOT NULL,
+    status character varying(24) NOT NULL,
+    created_at timestamp with time zone NOT NULL,
+    undone_at timestamp with time zone
+);
+ALTER TABLE ONLY agent_canvas_mutations
+    ADD CONSTRAINT agent_canvas_mutations_pkey PRIMARY KEY (id);
+CREATE INDEX idx_agent_canvas_mutations_conversation ON agent_canvas_mutations USING btree (conversation_id);
+CREATE INDEX idx_agent_canvas_mutations_run_created ON agent_canvas_mutations USING btree (run_id, created_at);
+CREATE INDEX idx_agent_canvas_mutations_user_canvas ON agent_canvas_mutations USING btree (user_id, canvas_id);
+
 -- ============================================================================
 -- admin（插件状态、提示词与导航工具）
 -- ============================================================================
@@ -2084,6 +2144,7 @@ DROP TABLE IF EXISTS plugin_package_blobs CASCADE;
 DROP TABLE IF EXISTS plugin_registry_entries CASCADE;
 DROP TABLE IF EXISTS user_plugin_states CASCADE;
 DROP TABLE IF EXISTS plugin_platform_states CASCADE;
+DROP TABLE IF EXISTS agent_canvas_mutations CASCADE;
 DROP TABLE IF EXISTS agent_turn_budgets CASCADE;
 DROP TABLE IF EXISTS agent_project_checkpoints CASCADE;
 DROP TABLE IF EXISTS agent_waiting_calls CASCADE;
@@ -2104,6 +2165,7 @@ DROP TABLE IF EXISTS agent_runs CASCADE;
 DROP TABLE IF EXISTS comfy_bridge_requests CASCADE;
 DROP TABLE IF EXISTS comfy_bridges CASCADE;
 DROP TABLE IF EXISTS creative_workflows CASCADE;
+DROP TABLE IF EXISTS canvas_snapshots CASCADE;
 DROP TABLE IF EXISTS canvas_media_version_counters CASCADE;
 DROP TABLE IF EXISTS canvas_media_versions CASCADE;
 DROP TABLE IF EXISTS canvas_mutation_receipts CASCADE;
@@ -2163,6 +2225,7 @@ DROP TABLE IF EXISTS user_configs CASCADE;
 DROP TABLE IF EXISTS user_group_channels CASCADE;
 DROP TABLE IF EXISTS user_groups CASCADE;
 DROP TABLE IF EXISTS users CASCADE;
+DROP TABLE IF EXISTS client_diagnostic_reports CASCADE;
 DROP TABLE IF EXISTS api_call_logs CASCADE;
 DROP TABLE IF EXISTS banner_announcements CASCADE;
 DROP TABLE IF EXISTS settings CASCADE;
