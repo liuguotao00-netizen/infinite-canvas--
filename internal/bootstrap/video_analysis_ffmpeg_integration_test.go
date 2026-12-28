@@ -55,6 +55,12 @@ func (c realVideoCanvasStub) GetProject(context.Context, string, string) (agentd
 func (realVideoCanvasStub) ApplyOperations(context.Context, string, string, string, int64, []map[string]any) (agentdto.CanvasApplyResult, error) {
 	return agentdto.CanvasApplyResult{}, nil
 }
+func (realVideoCanvasStub) ApplyOperationsWithSnapshot(context.Context, string, string, string, int64, []map[string]any) (agentdto.CanvasSemanticSnapshotResult, error) {
+	return agentdto.CanvasSemanticSnapshotResult{}, nil
+}
+func (realVideoCanvasStub) UndoSemanticSnapshot(context.Context, string, string, string, string, string, func(unit any) error) (agentdto.CanvasSemanticUndoResult, error) {
+	return agentdto.CanvasSemanticUndoResult{}, nil
+}
 func (realVideoCanvasStub) RenameProject(context.Context, string, string, string) error { return nil }
 
 type realVideoModelStepStub struct {

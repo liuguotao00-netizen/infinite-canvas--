@@ -4,6 +4,7 @@ import (
 	"context"
 
 	generationapp "mfncanvas/internal/modules/generation/application"
+	logsapp "mfncanvas/internal/modules/logs/application"
 	logshandler "mfncanvas/internal/modules/logs/handler"
 	userssvc "mfncanvas/internal/modules/users/service"
 
@@ -17,8 +18,9 @@ func newGenerationLogs(store *gorm.DB) generationapp.GenerationLogs {
 	})
 }
 
-func bindLogsHTTP(generationLogs generationapp.GenerationLogs) logshandler.Endpoints {
+func bindLogsHTTP(generationLogs generationapp.GenerationLogs, logsApp logsapp.Service) logshandler.Endpoints {
 	return logshandler.Endpoints{
+		UserFromContext: userssvc.UserFromContext,
 		GenerationLogUseCases: logshandler.GenerationLogUseCases{
 			CurrentUserVideoGenerationLogs:       generationLogs.CurrentUserVideoGenerationLogs,
 			SaveCurrentUserVideoGenerationLogs:   generationLogs.SaveCurrentUserVideoGenerationLogs,
@@ -26,6 +28,12 @@ func bindLogsHTTP(generationLogs generationapp.GenerationLogs) logshandler.Endpo
 			CurrentUserImageGenerationLogs:       generationLogs.CurrentUserImageGenerationLogs,
 			SaveCurrentUserImageGenerationLogs:   generationLogs.SaveCurrentUserImageGenerationLogs,
 			DeleteCurrentUserImageGenerationLogs: generationLogs.DeleteCurrentUserImageGenerationLogs,
+		},
+		ClientDiagnosticUseCases: logshandler.ClientDiagnosticUseCases{
+			CreateClientDiagnosticReport:   logsApp.CreateClientDiagnosticReport,
+			ListClientDiagnosticReports:    logsApp.ListClientDiagnosticReports,
+			GetClientDiagnosticReport:      logsApp.GetClientDiagnosticReport,
+			CleanupClientDiagnosticReports: logsApp.CleanupClientDiagnosticReports,
 		},
 	}
 }

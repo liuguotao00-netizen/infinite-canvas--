@@ -28,7 +28,7 @@ import (
 
 type tableNamer interface{ TableName() string }
 
-// runtimeModelInstances 自动汇总 14 个业务模块 model.Models() + billing/team + platform/audit（共 89 张业务表）。
+// runtimeModelInstances 自动汇总 14 个业务模块 model.Models() + billing/team + platform/audit（共 91 张业务表）。
 // 每次新增/删除表必须同步对应模块的 model/Models()、internal/platform/database/migrations/postgres/00001_init.sql 与 docs/backend/backend-database.md。
 func runtimeModelInstances() []any {
 	groups := [][]any{

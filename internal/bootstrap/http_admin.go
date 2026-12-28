@@ -2,6 +2,7 @@ package bootstrap
 
 import (
 	"context"
+	"encoding/json"
 
 	gorm "gorm.io/gorm"
 
@@ -17,6 +18,7 @@ import (
 	channelssvc "mfncanvas/internal/modules/channels/service"
 	generationapp "mfncanvas/internal/modules/generation/application"
 	logsapp "mfncanvas/internal/modules/logs/application"
+	settingssvc "mfncanvas/internal/modules/settings/service"
 	storagehandler "mfncanvas/internal/modules/storage/handler"
 	usersapp "mfncanvas/internal/modules/users/application"
 	userssvc "mfncanvas/internal/modules/users/service"
@@ -26,7 +28,21 @@ import (
 	"mfncanvas/internal/shared/userprincipal"
 )
 
-func bindAdminHTTP(store *gorm.DB, billing billingBindings, usersApp usersapp.Service, authApp authapp.Service, redisManager *platformredis.Manager, logsApp logsapp.Service, generationApp generationapp.Service, storageHTTP storagehandler.Endpoints, channelsApp channelsapp.Service, userDetail adminsvc.UserDetailAggregator) adminhandler.Endpoints {
+type promptSyncKVAdapter struct{}
+
+func (promptSyncKVAdapter) GetSettingByKey(db *gorm.DB, key string) (json.RawMessage, bool, error) {
+	policy, ok, err := settingssvc.ReadPolicy(db, key)
+	if err != nil || !ok {
+		return nil, ok, err
+	}
+	return policy.Value, true, nil
+}
+
+func (promptSyncKVAdapter) SaveSettingByKey(db *gorm.DB, key string, value json.RawMessage, updatedAt string) error {
+	return settingssvc.WritePolicy(db, key, value, updatedAt)
+}
+
+func bindAdminHTTP(store *gorm.DB, billing billingBindings, usersApp usersapp.Service, authApp authapp.Service, redisManager *platformredis.Manager, logsApp logsapp.Service, generationApp generationapp.Service, storageHTTP storagehandler.Endpoints, channelsApp channelsapp.Service, userDetail adminsvc.UserDetailAggregator, promptSync *adminsvc.PromptSyncManager) adminhandler.Endpoints {
 	return adminhandler.Endpoints{
 		WriteResourceFile: storageHTTP.WriteResourceFile,
 		UserFromContext:   userssvc.UserFromContext,
@@ -42,10 +58,13 @@ func bindAdminHTTP(store *gorm.DB, billing billingBindings, usersApp usersapp.Se
 			SavePrompt: func(actorID string, item admindto.Prompt) (admindto.Prompt, error) {
 				return adminsvc.SavePrompt(store, actorID, item)
 			},
-			DeletePrompt:  func(actorID, id string) error { return adminsvc.DeletePrompt(store, actorID, id) },
-			DeletePrompts: func(actorID string, ids []string) error { return adminsvc.DeletePrompts(store, actorID, ids) },
+			DeletePrompt:         func(actorID, id string) error { return adminsvc.DeletePrompt(store, actorID, id) },
+			DeletePrompts:        func(actorID string, ids []string) error { return adminsvc.DeletePrompts(store, actorID, ids) },
+			GetPromptSyncStatus:  promptSync.GetStatus,
+			SavePromptSyncConfig: promptSync.SaveConfig,
+			SyncPromptsNow:       promptSync.SyncNow,
 			ListAdminAuditEvents: func(ctx context.Context, query audit.ListQuery) (audit.AdminAuditEventList, error) {
-				return audit.ListAdminAuditEvents(store.WithContext(ctx), query)
+				return adminsvc.ListAdminAuditEvents(ctx, store, query)
 			},
 		},
 		AdminCapabilityTemplatesUseCases: adminhandler.AdminCapabilityTemplatesUseCases{

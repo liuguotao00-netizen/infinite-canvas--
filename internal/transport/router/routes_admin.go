@@ -193,7 +193,6 @@ func registerAdminAPIRoutes(api *gin.RouterGroup, deps Deps) {
 	admin.POST("/payment/anomalies/:id/resolve", func(c *gin.Context) {
 		deps.Payment.AdminResolvePaymentAnomaly(c.Writer, c.Request, c.Param("id"))
 	})
-	admin.GET("/credit-logs", gin.WrapF(deps.Billing.AdminCreditLogs))
 
 	admin.GET("/api-logs", gin.WrapF(deps.Admin.AdminAPICallLogs))
 	admin.DELETE("/api-logs", gin.WrapF(deps.Admin.AdminDeleteAPICallLogs))
@@ -223,6 +222,11 @@ func registerAdminAPIRoutes(api *gin.RouterGroup, deps Deps) {
 	admin.POST("/api-logs/:id/recover-media", func(c *gin.Context) {
 		recoveryHTTP.AdminRecoverAPICallLogMedia(c.Writer, c.Request, c.Param("id"))
 	})
+	admin.GET("/client-diagnostics", gin.WrapF(deps.Logs.AdminListClientDiagnosticReports))
+	admin.GET("/client-diagnostics/:id", func(c *gin.Context) {
+		deps.Logs.AdminGetClientDiagnosticReport(c.Writer, c.Request, c.Param("id"))
+	})
+	admin.DELETE("/client-diagnostics", gin.WrapF(deps.Logs.AdminCleanupClientDiagnosticReports))
 	admin.GET("/settings/public", gin.WrapF(deps.Configuration.AdminPublicSettings))
 	admin.POST("/settings/public", gin.WrapF(deps.Configuration.AdminSavePublicSettings))
 	admin.GET("/settings/basic", gin.WrapF(deps.Configuration.AdminBasicSettings))
@@ -317,6 +321,9 @@ func registerAdminAPIRoutes(api *gin.RouterGroup, deps Deps) {
 	admin.GET("/prompts", gin.WrapF(deps.Admin.AdminPrompts))
 	admin.POST("/prompts", gin.WrapF(deps.Admin.AdminSavePrompt))
 	admin.POST("/prompts/batch-delete", gin.WrapF(deps.Admin.AdminDeletePrompts))
+	admin.GET("/prompts/sync-status", gin.WrapF(deps.Admin.AdminPromptSyncStatus))
+	admin.PUT("/prompts/sync-config", gin.WrapF(deps.Admin.AdminSavePromptSyncConfig))
+	admin.POST("/prompts/sync", gin.WrapF(deps.Admin.AdminSyncPromptsNow))
 	admin.DELETE("/prompts/:id", func(c *gin.Context) {
 		deps.Admin.AdminDeletePrompt(c.Writer, c.Request, c.Param("id"))
 	})

@@ -88,6 +88,60 @@ func (a CanvasAdapter) ApplyOperations(ctx context.Context, userID, projectID, m
 	return agentdto.CanvasApplyResult{Revision: result.Revision, MutationID: result.MutationID}, nil
 }
 
+// ApplyOperationsWithSnapshot 提交 Agent 画布变更并返回前后语义快照哈希与语义前像。
+func (a CanvasAdapter) ApplyOperationsWithSnapshot(ctx context.Context, userID, projectID, mutationID string, baseRevision int64, operations []map[string]any) (agentdto.CanvasSemanticSnapshotResult, error) {
+	docs, err := a.requireDocuments()
+	if err != nil {
+		return agentdto.CanvasSemanticSnapshotResult{}, err
+	}
+	req, err := buildCanvasOperationsRequest(mutationID, baseRevision, operations)
+	if err != nil {
+		return agentdto.CanvasSemanticSnapshotResult{}, err
+	}
+	result, err := docs.ApplyCanvasOperationsWithSnapshot(withUserContext(ctx, userID), userID, projectID, req)
+	if err != nil {
+		return agentdto.CanvasSemanticSnapshotResult{}, err
+	}
+	return agentdto.CanvasSemanticSnapshotResult{
+		Revision:              result.Revision,
+		MutationID:            result.MutationID,
+		Replayed:              result.Replayed,
+		BeforeSnapshotHash:    result.BeforeSnapshotHash,
+		AfterSnapshotHash:     result.AfterSnapshotHash,
+		BeforeSemanticJSON:    result.BeforeSemanticJSON,
+		BeforeSemanticOmitted: result.BeforeSemanticOmitted,
+	}, nil
+}
+
+// UndoSemanticSnapshot 按双哈希 CAS 将画布语义内容原子回滚至指定前像快照（保留聊天/视口/UI 面板字段），
+// 并将可选事务内守卫 checkBusyTx 适配透传到画布写锁事务内部，确保活跃 Agent 检查与回滚原子执行。
+func (a CanvasAdapter) UndoSemanticSnapshot(
+	ctx context.Context,
+	userID, projectID, expectedHash, beforeHash, beforeSemanticJSON string,
+	checkBusyTx func(unit any) error,
+) (agentdto.CanvasSemanticUndoResult, error) {
+	docs, err := a.requireDocuments()
+	if err != nil {
+		return agentdto.CanvasSemanticUndoResult{}, err
+	}
+	var checkTx func(tx *gorm.DB) error
+	if checkBusyTx != nil {
+		checkTx = func(tx *gorm.DB) error {
+			return checkBusyTx(tx)
+		}
+	}
+	result, err := docs.UndoCanvasSemanticSnapshot(withUserContext(ctx, userID), userID, projectID, expectedHash, beforeHash, beforeSemanticJSON, checkTx)
+	if err != nil {
+		return agentdto.CanvasSemanticUndoResult{}, err
+	}
+	return agentdto.CanvasSemanticUndoResult{
+		Revision:            result.Revision,
+		CurrentSnapshotHash: result.CurrentSnapshotHash,
+		CreatedAt:           result.CreatedAt,
+		UpdatedAt:           result.UpdatedAt,
+	}, nil
+}
+
 // ApplyInUnit 在生成模块的本地事务中占用节点。复用画布版本、编辑租约、资源校验和收据，外层回滚时一起撤销。
 // 调用方已在外层事务前持有账号存储配额锁；本入口不重复获取配额锁、不独立提交、不即时广播。
 func (a CanvasAdapter) ApplyInUnit(ctx context.Context, unit any, userID, projectID, key string, revision int64, ops []map[string]any) error {

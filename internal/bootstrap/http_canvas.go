@@ -39,6 +39,10 @@ func bindCanvasHTTP(store *gorm.DB, storageService storagesvc.Service, generatio
 			RenameCanvasProject:             projects.RenameCanvasProject,
 			DeleteCurrentUserCanvasProject:  projects.DeleteCurrentUserCanvasProject,
 			DeleteCurrentUserCanvasProjects: projects.DeleteCurrentUserCanvasProjects,
+			ListCanvasHistory:               projects.ListCanvasHistory,
+			GetCanvasHistorySnapshot:        projects.GetCanvasHistorySnapshot,
+			RestoreCanvasHistory:            projects.RestoreCanvasHistory,
+			DuplicateCanvasProject:          projects.DuplicateCanvasProject,
 		},
 		CanvasVersionUseCases: canvashandler.CanvasVersionUseCases{
 			CanvasOwnerKey:           projects.OwnerKey,
@@ -75,6 +79,9 @@ func bindCanvasHTTP(store *gorm.DB, storageService storagesvc.Service, generatio
 					return storagedto.Resource{}, err
 				}
 				return storageService.GetReadyResource(owner, resourceID)
+			},
+			CloneSharedCanvasProject: func(ctx context.Context, token string) (canvassvc.CanvasProjectCloneSummary, error) {
+				return projects.CloneSharedCanvasProject(ctx, &storageService, token)
 			},
 		},
 		CanvasTaskUseCases: canvashandler.CanvasTaskUseCases{

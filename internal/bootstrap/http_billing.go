@@ -5,7 +5,6 @@ import (
 
 	gorm "gorm.io/gorm"
 
-	billingdto "mfncanvas/internal/modules/billing/dto"
 	billinghandlercredits "mfncanvas/internal/modules/billing/handler/credits"
 	billingsvc "mfncanvas/internal/modules/billing/service"
 	userssvc "mfncanvas/internal/modules/users/service"
@@ -23,9 +22,6 @@ func bindBillingHTTP(store *gorm.DB, billing billingBindings, membership billing
 			},
 			CheckinCredits: func(ctx context.Context, userID string) (billingsvc.CheckinCreditsResult, error) {
 				return billingsvc.CheckinCredits(store.WithContext(ctx), userID)
-			},
-			ListAdminWalletLedger: func(q kernel.Query) (billingdto.CreditLedgerList, error) {
-				return billingsvc.ListAdminWalletLedger(store, q)
 			},
 			ListAdminBillingOrders: func(ctx context.Context, status string, keyword string, page int, pageSize int) (billingsvc.AdminBillingOrderList, error) {
 				return billingsvc.ListAdminBillingOrders(store.WithContext(ctx), billing.FailedTaskIDs, billing.TaskSnapshots, status, keyword, page, pageSize)

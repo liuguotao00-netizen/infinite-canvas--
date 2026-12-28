@@ -136,6 +136,7 @@ func TestRoutesHigh14RateLimitCoverageAndMetricsCounter(t *testing.T) {
 		{name: "password_setup", path: "/api/auth/password/setup", attempts: 15, wantRule: "auth_password_setup"},
 		{name: "runninghub_inspect", path: "/api/v1/workflow-providers/runninghub/inspect", attempts: 25, wantRule: "workflow_inspect"},
 		{name: "workflows_agent_draft", path: "/api/v1/workflows/agent-draft", attempts: 65, wantRule: "ai_task_create"},
+		{name: "client_diagnostic_report", path: "/api/v1/diagnostics/client-reports", attempts: 8, wantRule: "client_diagnostic_report"},
 	}
 
 	for _, tc := range cases {

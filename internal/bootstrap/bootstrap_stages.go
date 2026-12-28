@@ -184,6 +184,7 @@ type bootstrapApps struct {
 	membershipService billingsvc.MembershipService
 	topupService      billingsvc.TopupService
 	userDetailAgg     adminsvc.UserDetailAggregator
+	promptSync        *adminsvc.PromptSyncManager
 	authApp           authapp.Service
 	hub               *canvas.RealtimeHub
 	mediaClient       storageapp.MediaClient
@@ -265,8 +266,10 @@ func assembleBootstrapApps(
 		_, err := apps.storageService.ReleaseUnreferencedResources(ctx, userID, resourceIDs)
 		return err
 	}
+	apps.logsApp = newLogsApplication(store, center, metrics).WithReleaseUnreferencedResources(releaseAPILogResources)
 	apps.cleanupLogs = logs.NewCleanup(func() (string, int, error) { return settingssvc.CleanupSchedule(store) }, func(ctx context.Context, days int) (int, error) {
-		return logssvc.DeleteAPICallLogsOlderThan(store.WithContext(kernel.EnsureContext(ctx)), days, releaseAPILogResources)
+		runCtx := kernel.EnsureContext(ctx)
+		return logssvc.DeleteAPICallLogsOlderThan(store.WithContext(runCtx), days, releaseAPILogResources)
 	})
 	apps.channelCatalog = &channels.Catalog[channelssvc.RouteSnapshot]{}
 	apps.channelCatalog.AttachRedis(infra.cleanup.redis, config.InstanceID(), logger)
@@ -319,7 +322,6 @@ func assembleBootstrapApps(
 	agentSupersede := agentapp.NewNodeSupersede(store, apps.agentBroker, metrics, logger)
 	apps.usersApp = newUsersApplication(store, apps.storageRuntime, apps.storageService.RequireStorageWritable, infra.cleanup.redis, agentHooks)
 	pricing := newPricingService(store, apps.usersApp)
-	apps.logsApp = newLogsApplication(store, center, metrics).WithReleaseUnreferencedResources(releaseAPILogResources)
 	videoPresets, err := channelssvc.NewPresetCatalog()
 	if err != nil {
 		return nil, fmt.Errorf("初始化视频能力预设失败: %w", err)
@@ -348,6 +350,7 @@ func assembleBootstrapApps(
 	apps.membershipService = newMembershipService(store, apps.settingsApp, apps.usersApp)
 	apps.topupService = newTopupService(store, apps.settingsApp)
 	apps.userDetailAgg = newUserDetailAggregator(store, apps.usersApp, apps.storageService)
+	apps.promptSync = adminsvc.NewPromptSyncManager(store, promptSyncKVAdapter{}, pool.OutboundHTTPClient(45*time.Second))
 	apps.authApp = newAuthApplication(store, apps.usersApp, agentHooks)
 	if err := channelssvc.BootstrapModelChannels(store); err != nil {
 		return nil, fmt.Errorf("初始化模型渠道失败: %w", err)
@@ -516,6 +519,8 @@ func startBootstrapWorkers(
 	lifecycle.GoWorker("task-worker", apps.generationApp.RunTaskWorker)
 	lifecycle.GoWorker("provider-cancellation", apps.generationApp.RunProviderCancellationWorker)
 	lifecycle.GoWorker("api-log-cleanup", apps.cleanupLogs.Run)
+	// 客户端诊断报告 7 天过期清理独立无条件运行，彻底与 api_log_cleanup.Enabled 解耦。
+	lifecycle.GoWorker("client-diagnostic-cleanup", apps.logsApp.RunClientDiagnosticCleanupWorker)
 	lifecycle.GoWorker("upload-cleanup", apps.storageService.RunUploadSessionCleanupWorkerContext)
 	lifecycle.GoWorker("storage-capacity", func(ctx context.Context) error {
 		return apps.capacity.Run(ctx, apps.storageService.CapacitySchedule, apps.storageService.MeasureAllEnabledStorageProvidersContext)
@@ -535,6 +540,10 @@ func startBootstrapWorkers(
 	lifecycle.GoWorker("agent-event-pubsub", apps.agentBroker.RunRemoteListener)
 	lifecycle.GoWorker("agent-recovery", apps.agentService.RunRecoveryWorker)
 	lifecycle.GoWorker("agent-cleanup", apps.agentService.RunCleanupWorker)
+	lifecycle.GoWorker("prompt-sync", func(ctx context.Context) error {
+		apps.promptSync.RunWorker(ctx)
+		return nil
+	})
 }
 
 // buildBootstrapHTTPServer 绑定全量 HTTP 路由与中间件并构造 *http.Server。
@@ -580,7 +589,7 @@ func buildBootstrapHTTPServer(
 			return projected, true
 		},
 
-		Admin:     bindAdminHTTP(store, apps.billing, apps.usersApp, apps.authApp, infra.cleanup.redis, apps.logsApp, apps.generationApp, storageHTTP, apps.channelsApp, apps.userDetailAgg),
+		Admin:     bindAdminHTTP(store, apps.billing, apps.usersApp, apps.authApp, infra.cleanup.redis, apps.logsApp, apps.generationApp, storageHTTP, apps.channelsApp, apps.userDetailAgg, apps.promptSync),
 		Analytics: bindAnalyticsHTTP(store),
 		Agent: agenthandler.Endpoints{
 			Runs:            apps.agentService,
@@ -594,7 +603,7 @@ func buildBootstrapHTTPServer(
 		Payment:       bindPaymentHTTP(store, apps.paymentApp),
 		Canvas:        canvasHTTP,
 		Channels:      bindChannelsHTTP(apps.channelsApp, apps.settingsApp, apps.generationApp.ActiveLogicalModelTasks, apps.videoPresets),
-		Logs:          bindLogsHTTP(newGenerationLogs(store)),
+		Logs:          bindLogsHTTP(newGenerationLogs(store), apps.logsApp),
 		Plugins:       bindPluginsHTTP(apps.pluginsApp, apps.channelsApp, apps.workflowsApp),
 		Skills:        bindSkillsHTTP(store),
 		Settings:      bindSettingsHTTP(apps.settingsApp),

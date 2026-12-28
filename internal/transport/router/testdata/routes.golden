@@ -5,6 +5,7 @@ DELETE /api/admin/banner-announcements/:id
 DELETE /api/admin/channels/:id
 DELETE /api/admin/channels/:id/models/:modelId
 DELETE /api/admin/channels/model-capability-templates/:id
+DELETE /api/admin/client-diagnostics
 DELETE /api/admin/comfy-bridges/:id
 DELETE /api/admin/creative-workflows/:id
 DELETE /api/admin/logical-models/:id
@@ -51,9 +52,10 @@ GET /api/admin/channels/models
 GET /api/admin/channels/models/:id
 GET /api/admin/channels/models/bindable-protocols
 GET /api/admin/channels/models/health
+GET /api/admin/client-diagnostics
+GET /api/admin/client-diagnostics/:id
 GET /api/admin/comfy-bridges
 GET /api/admin/creative-workflows
-GET /api/admin/credit-logs
 GET /api/admin/credit-policy
 GET /api/admin/logical-models
 GET /api/admin/payment-orders
@@ -65,6 +67,7 @@ GET /api/admin/payment/anomalies/:id
 GET /api/admin/plugins
 GET /api/admin/prompt-categories
 GET /api/admin/prompts
+GET /api/admin/prompts/sync-status
 GET /api/admin/redeem-batches
 GET /api/admin/request-protocols
 GET /api/admin/runtime-policy
@@ -138,6 +141,8 @@ GET /api/v1/asset-folders
 GET /api/v1/assets
 GET /api/v1/canvas-projects
 GET /api/v1/canvas-projects/:id
+GET /api/v1/canvas-projects/:id/history
+GET /api/v1/canvas-projects/:id/history/:snapshotId
 GET /api/v1/canvas-projects/:id/realtime
 GET /api/v1/canvas-projects/:id/share
 GET /api/v1/canvas-projects/:id/sync-status
@@ -220,6 +225,7 @@ POST /api/admin/payment/anomalies/:id/resolve
 POST /api/admin/prompt-categories
 POST /api/admin/prompts
 POST /api/admin/prompts/batch-delete
+POST /api/admin/prompts/sync
 POST /api/admin/redeem-batches
 POST /api/admin/redeem-batches/:id/disable
 POST /api/admin/request-protocols
@@ -282,6 +288,7 @@ POST /api/v1/agent/memory/revisions/:id/decide
 POST /api/v1/agent/memory/revisions/:id/undo
 POST /api/v1/agent/runs
 POST /api/v1/agent/runs/:id/cancel
+POST /api/v1/agent/runs/:id/undo
 POST /api/v1/agent/work
 POST /api/v1/agent/work/advice
 POST /api/v1/agent/work/answer
@@ -290,13 +297,17 @@ POST /api/v1/asset-folders
 POST /api/v1/assets/batch
 POST /api/v1/assets/batch-delete
 POST /api/v1/assets/by-resource-keys
+POST /api/v1/canvas-projects/:id/duplicate
 POST /api/v1/canvas-projects/:id/edit-lease
+POST /api/v1/canvas-projects/:id/history/:snapshotId/restore
 POST /api/v1/canvas-projects/:id/share
 POST /api/v1/canvas-projects/:id/versions
 POST /api/v1/canvas-projects/delete
+POST /api/v1/canvas-shares/:token/clone
 POST /api/v1/canvas/tasks/stop
 POST /api/v1/canvas/video-analysis
 POST /api/v1/canvas/video-analysis/:id/frames
+POST /api/v1/diagnostics/client-reports
 POST /api/v1/files
 POST /api/v1/generation-logs/images
 POST /api/v1/generation-logs/images/delete
@@ -330,6 +341,7 @@ PUT /api/admin/payments/membership/cards/:term
 PUT /api/admin/payments/membership/sales
 PUT /api/admin/payments/storage/sales
 PUT /api/admin/plugins/:id/availability
+PUT /api/admin/prompts/sync-config
 PUT /api/admin/runtime-policy
 PUT /api/admin/settings/features
 PUT /api/plugins/:id/activation

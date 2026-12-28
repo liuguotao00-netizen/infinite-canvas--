@@ -1,6 +1,7 @@
 package bootstrap
 
 import (
+	"context"
 	"strings"
 	"time"
 
@@ -101,8 +102,8 @@ func (a adminDetailAuditAdapter) CountAdminAuditByTarget(targetType, targetID st
 	return audit.CountAdminAuditByTarget(a.store, targetType, targetID)
 }
 
-func (a adminDetailAuditAdapter) ListAdminAuditEventsByTarget(targetType, targetID string, query audit.ListQuery) (audit.AdminAuditEventList, error) {
-	return audit.ListAdminAuditEventsByTarget(a.store, targetType, targetID, query)
+func (a adminDetailAuditAdapter) ListAdminAuditEventsByTarget(ctx context.Context, targetType, targetID string, query audit.ListQuery) (audit.AdminAuditEventList, error) {
+	return adminsvc.ListAdminAuditEventsByTarget(ctx, a.store, targetType, targetID, query)
 }
 
 func newUserDetailAggregator(store *gorm.DB, usersApp usersapp.Service, storage storagesvc.Service) adminsvc.UserDetailAggregator {

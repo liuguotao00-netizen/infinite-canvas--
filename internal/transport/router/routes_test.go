@@ -130,6 +130,7 @@ func TestRoutesAdminGroupRequiresAuthMiddleware(t *testing.T) {
 		"/api/admin/settings/sms",
 		"/api/admin/settings/storage",
 		"/api/admin/api-logs",
+		"/api/admin/client-diagnostics",
 	} {
 		recorder := httptest.NewRecorder()
 		request := httptest.NewRequest(http.MethodGet, "http://canvas.example.com"+path, nil)
@@ -248,9 +249,12 @@ func TestStorageReadOnlyAllowsCancelAndRejectsRemovedEndpoints(t *testing.T) {
 		t.Fatalf("agent cancel run should bypass storage_read_only: status=%d body=%s", recCancelRun.Code, recCancelRun.Body.String())
 	}
 
-	// 5. 对照组：新建生成任务仍挂载在 v1Writable，受存储只读拦截。
+	// 5. 对照组：新建生成任务与 Agent 单步画布撤销仍挂载在 v1Writable，受存储只读拦截。
 	if rec, reason := post("/api/v1/tasks", `{}`); rec.Code != http.StatusForbidden || reason != string(kernel.ReasonStorageReadOnly) {
 		t.Fatalf("create task must stay blocked by storage_read_only: status=%d reason=%s body=%s", rec.Code, reason, rec.Body.String())
+	}
+	if rec, reason := post("/api/v1/agent/runs/r1/undo", `{"stepId":"c1","expectedSnapshotHash":"`+strings.Repeat("a", 64)+`"}`); rec.Code != http.StatusForbidden || reason != string(kernel.ReasonStorageReadOnly) {
+		t.Fatalf("agent run undo must stay blocked by storage_read_only: status=%d reason=%s body=%s", rec.Code, reason, rec.Body.String())
 	}
 
 	// 6. HIGH-19：5 个纯只读 POST 路由（及 /assets/by-resource-keys）已从 v1Writable 移至 v1，
@@ -262,6 +266,7 @@ func TestStorageReadOnlyAllowsCancelAndRejectsRemovedEndpoints(t *testing.T) {
 		"/api/v1/model-catalog/quote",
 		"/api/v1/models/available",
 		"/api/v1/models/model-1/quote",
+		"/api/v1/diagnostics/client-reports",
 	} {
 		rec, reason := post(readOnlyPost, `{}`)
 		if rec.Code == http.StatusForbidden && reason == string(kernel.ReasonStorageReadOnly) {

@@ -14,6 +14,7 @@ func registerV1Routes(api *gin.RouterGroup, deps Deps) {
 	mediaProxyLimit := limiter.Middleware(ratelimit.RuleMediaProxy())
 	uploadLimit := limiter.Middleware(ratelimit.RuleUpload())
 	uploadChunkLimit := limiter.Middleware(ratelimit.RuleUploadChunk())
+	clientDiagnosticLimit := limiter.Middleware(ratelimit.RuleClientDiagnosticReport())
 	canvasHTTP := deps.Canvas
 	taskHTTP := deps.Generation
 	if taskHTTP.RequireWritable == nil {
@@ -46,6 +47,9 @@ func registerV1Routes(api *gin.RouterGroup, deps Deps) {
 	agentRuns.GET("/runs/:id", func(c *gin.Context) {
 		agentHTTP.GetRun(c.Writer, c.Request, c.Param("id"))
 	})
+	agentRuns.POST("/runs/:id/undo", func(c *gin.Context) {
+		agentHTTP.UndoCanvasStep(c.Writer, c.Request, c.Param("id"))
+	})
 	v1.POST("/agent/runs/:id/cancel", func(c *gin.Context) {
 		agentHTTP.CancelRun(c.Writer, c.Request, c.Param("id"))
 	})
@@ -70,6 +74,9 @@ func registerV1Routes(api *gin.RouterGroup, deps Deps) {
 	v1Writable.PATCH("/agent/profile", gin.WrapF(agentHTTP.UpdateAgentProfile))
 	v1Writable.GET("/tts/voices", gin.WrapF(deps.Proxy.AITTSVoices))
 	v1.POST("/canvas/tasks/stop", gin.WrapF(canvasTasks.StopCanvasTask))
+	v1Writable.POST("/canvas-shares/:token/clone", uploadLimit, func(c *gin.Context) {
+		canvasHTTP.CloneSharedCanvasProject(c.Writer, c.Request, c.Param("token"))
+	})
 	v1Writable.POST("/tasks", aiTaskCreateLimit, gin.WrapF(taskHTTP.CreateTask))
 	v1Writable.GET("/tasks", gin.WrapF(deps.Generation.ListTasks))
 	v1.POST("/tasks/status", gin.WrapF(deps.Generation.BatchTasks))
@@ -151,6 +158,8 @@ func registerV1Routes(api *gin.RouterGroup, deps Deps) {
 	v1Writable.GET("/generation-logs/images", gin.WrapF(deps.Logs.UserImageGenerationLogs))
 	v1Writable.POST("/generation-logs/images", gin.WrapF(deps.Logs.SaveUserImageGenerationLogs))
 	v1.POST("/generation-logs/images/delete", gin.WrapF(deps.Logs.DeleteUserImageGenerationLogs))
+	// 客户端诊断上报不拦截于存储只读组，保证存储告警/故障场景仍可上报排障，由独立单用户限流桶保护。
+	v1.POST("/diagnostics/client-reports", clientDiagnosticLimit, gin.WrapF(deps.Logs.CreateClientDiagnosticReport))
 	v1Writable.GET("/assets", gin.WrapF(deps.Users.UserAssets))
 	v1.POST("/assets/batch", gin.WrapF(deps.Users.BatchGetUserAssets))
 	v1.POST("/assets/by-resource-keys", gin.WrapF(deps.Users.BatchGetUserAssetsByResourceKeys))

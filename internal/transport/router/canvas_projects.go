@@ -40,6 +40,18 @@ func registerCanvasProjectRoutes(group *gin.RouterGroup, canvasHTTP canvashandle
 	writable.DELETE("/canvas-projects/:id/versions/:versionId", func(c *gin.Context) {
 		canvasHTTP.DeleteCanvasVersion(c.Writer, c.Request, c.Param("id"), c.Param("versionId"))
 	})
+	writable.GET("/canvas-projects/:id/history", func(c *gin.Context) {
+		canvasHTTP.ListCanvasHistory(c.Writer, c.Request, c.Param("id"))
+	})
+	writable.GET("/canvas-projects/:id/history/:snapshotId", func(c *gin.Context) {
+		canvasHTTP.GetCanvasHistorySnapshot(c.Writer, c.Request, c.Param("id"), c.Param("snapshotId"))
+	})
+	writable.POST("/canvas-projects/:id/history/:snapshotId/restore", func(c *gin.Context) {
+		canvasHTTP.RestoreCanvasHistory(c.Writer, c.Request, c.Param("id"), c.Param("snapshotId"))
+	})
+	writable.POST("/canvas-projects/:id/duplicate", func(c *gin.Context) {
+		canvasHTTP.DuplicateCanvasProject(c.Writer, c.Request, c.Param("id"))
+	})
 	writable.GET("/canvas-projects/:id/share", func(c *gin.Context) {
 		canvasHTTP.GetCanvasShare(c.Writer, c.Request, c.Param("id"))
 	})

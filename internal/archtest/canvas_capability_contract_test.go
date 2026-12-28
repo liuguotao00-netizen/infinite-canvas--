@@ -1,0 +1,297 @@
+package archtest
+
+import (
+	"encoding/json"
+	"reflect"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"testing"
+
+	agentdto "mfncanvas/internal/modules/agent/dto"
+	agentservice "mfncanvas/internal/modules/agent/service"
+	"mfncanvas/internal/shared/canvascap"
+)
+
+// TestCanvasCapabilityCrossEndContract 永久双向对账后端 canvascap.BuiltinRegistry() 与前端：
+// 1. web/src/shared/types/canvas-node.ts + web/src/features/canvas/editor/node-registry.ts 的 8 种 CanvasNodeType 与默认宽高；
+// 2. web/src/features/canvas/connection/policy.ts 的连线策略矩阵；
+// 3. internal/modules/agent/toolcatalog/specs/query_canvas_nodes.json 的 type.enum；
+// 4. 角色卡变体 workflowKind="character" 前后端保护一致；
+// 5. Agent NodeSize 与单步 CAS 撤销 DTO 契约完整且旧 ReverseCanvas 双轨已物理移除。
+func TestCanvasCapabilityCrossEndContract(t *testing.T) {
+	reg := canvascap.BuiltinRegistry()
+	backendTypes := reg.Types()
+	if len(backendTypes) != 8 {
+		t.Fatalf("BuiltinRegistry 应声明精确 8 种基础节点类型，实际 %d: %v", len(backendTypes), backendTypes)
+	}
+
+	// 1. 解析前端 CanvasNodeType 枚举定义并双向核对 8 种类型名。
+	canvasNodeTS := readRepoFile(t, "web/src/shared/types/canvas-node.ts")
+	enumMatch := regexp.MustCompile(`export\s+enum\s+CanvasNodeType\s*\{([\s\S]*?)\}`).FindStringSubmatch(canvasNodeTS)
+	if len(enumMatch) != 2 {
+		t.Fatal("无法在 web/src/shared/types/canvas-node.ts 中解析 export enum CanvasNodeType")
+	}
+	entryRe := regexp.MustCompile(`([A-Za-z0-9_]+)\s*=\s*"([a-z0-9_-]+)"`)
+	enumMemberToType := map[string]string{}
+	frontendTypes := make([]string, 0, 8)
+	for _, m := range entryRe.FindAllStringSubmatch(enumMatch[1], -1) {
+		enumMemberToType[m[1]] = m[2]
+		frontendTypes = append(frontendTypes, m[2])
+	}
+	sort.Strings(frontendTypes)
+	if !reflect.DeepEqual(frontendTypes, backendTypes) {
+		t.Fatalf("前后端基础节点类型枚举漂移: frontend=%v backend=%v", frontendTypes, backendTypes)
+	}
+
+	// 2. 解析 web/src/features/canvas/editor/node-registry.ts 的 PANORAMA_NODE_SIZE 与 8 节点默认宽高。
+	registryTS := readRepoFile(t, "web/src/features/canvas/editor/node-registry.ts")
+	panoMatch := regexp.MustCompile(`PANORAMA_NODE_SIZE\s*=\s*\{\s*width:\s*(\d+)\s*,\s*height:\s*(\d+)\s*\}`).FindStringSubmatch(registryTS)
+	if len(panoMatch) != 3 {
+		t.Fatal("无法在 node-registry.ts 解析 PANORAMA_NODE_SIZE")
+	}
+	panoW, _ := strconv.ParseFloat(panoMatch[1], 64)
+	panoH, _ := strconv.ParseFloat(panoMatch[2], 64)
+	if bw, bh, ok := reg.DefaultSize("panorama"); !ok || bw != panoW || bh != panoH {
+		t.Fatalf("panorama 默认尺寸漂移: frontend=%.0f×%.0f backend=%.0f×%.0f", panoW, panoH, bw, bh)
+	}
+
+	// 提取 CANVAS_NODE_REGISTRY 主体并逐枚举成员校验 width / height。
+	regStart := strings.Index(registryTS, "export const CANVAS_NODE_REGISTRY")
+	regEnd := strings.Index(registryTS, "} satisfies Record<CanvasNodeType, CanvasNodeSpec>;")
+	if regStart < 0 || regEnd <= regStart {
+		t.Fatal("无法在 node-registry.ts 定位 CANVAS_NODE_REGISTRY 块")
+	}
+	regBlock := registryTS[regStart:regEnd]
+	blockHeaderRe := regexp.MustCompile(`\[CanvasNodeType\.([A-Za-z0-9_]+)\]\s*:\s*\{`)
+	matches := blockHeaderRe.FindAllStringSubmatchIndex(regBlock, -1)
+	if len(matches) != len(backendTypes) {
+		t.Fatalf("node-registry.ts CANVAS_NODE_REGISTRY 条目数 %d != 后端 %d", len(matches), len(backendTypes))
+	}
+	widthRe := regexp.MustCompile(`\bwidth:\s*(\d+)`)
+	heightRe := regexp.MustCompile(`\bheight:\s*(\d+)`)
+	seenRegistryTypes := map[string]bool{}
+	for idx, loc := range matches {
+		member := regBlock[loc[2]:loc[3]]
+		nodeType, ok := enumMemberToType[member]
+		if !ok {
+			t.Fatalf("CANVAS_NODE_REGISTRY 引用未知枚举成员 CanvasNodeType.%s", member)
+		}
+		seenRegistryTypes[nodeType] = true
+		segEnd := len(regBlock)
+		if idx+1 < len(matches) {
+			segEnd = matches[idx+1][0]
+		}
+		body := regBlock[loc[1]:segEnd]
+		var fw, fh float64
+		if strings.Contains(body, "...PANORAMA_NODE_SIZE") {
+			fw, fh = panoW, panoH
+		} else {
+			wm := widthRe.FindStringSubmatch(body)
+			hm := heightRe.FindStringSubmatch(body)
+			if len(wm) != 2 || len(hm) != 2 {
+				t.Fatalf("无法解析 node-registry.ts 中 %s 的 width/height", nodeType)
+			}
+			fw, _ = strconv.ParseFloat(wm[1], 64)
+			fh, _ = strconv.ParseFloat(hm[1], 64)
+		}
+		bw, bh, ok := reg.DefaultSize(nodeType)
+		if !ok || bw != fw || bh != fh {
+			t.Errorf("节点 %q 默认尺寸漂移: frontend=%.0f×%.0f backend=%.0f×%.0f", nodeType, fw, fh, bw, bh)
+		}
+		agentSize := agentservice.NodeSize(nodeType)
+		if agentSize.Width != bw || agentSize.Height != bh {
+			t.Errorf("Agent service.NodeSize(%q) 漂移: agent=%.0f×%.0f canvascap=%.0f×%.0f", nodeType, agentSize.Width, agentSize.Height, bw, bh)
+		}
+	}
+	for _, nodeType := range backendTypes {
+		if !seenRegistryTypes[nodeType] {
+			t.Errorf("node-registry.ts 缺少节点类型 %q", nodeType)
+		}
+	}
+
+	// 3. 核对 web/src/features/canvas/connection/policy.ts 与 canvascap 连线矩阵 100% 一致。
+	policyTS := readRepoFile(t, "web/src/features/canvas/connection/policy.ts")
+	for _, snippet := range []string{
+		`node.type === Type.Image || node.type === Type.Panorama`,
+		`first.type === Type.Group || second.type === Type.Group`,
+		`first.type === Type.Config && second.type === Type.Config`,
+		`target.type === Type.Director && !visual(source)`,
+		`source.type === Type.Director && !visual(target) && target.type !== Type.Video`,
+		`capability === "image" && input.videoCount`,
+		`(capability === "image" || capability === "text") && input.audioCount`,
+		`capability === "audio" && input.videoCount`,
+	} {
+		if !strings.Contains(policyTS, snippet) {
+			t.Errorf("前端连线策略 policy.ts 缺少权威约束片段: %s", snippet)
+		}
+	}
+	assertConn := func(fromType, toType string, wantAllowed bool) {
+		t.Helper()
+		err := reg.ValidateConnection(
+			map[string]any{"id": "from-" + fromType, "type": fromType},
+			map[string]any{"id": "to-" + toType, "type": toType},
+		)
+		if wantAllowed && err != nil {
+			t.Errorf("连线 %s -> %s 应允许，但被拒绝: %v", fromType, toType, err)
+		}
+		if !wantAllowed && err == nil {
+			t.Errorf("连线 %s -> %s 应拒绝，但被放行", fromType, toType)
+		}
+	}
+	// group 全部禁连。
+	for _, other := range backendTypes {
+		assertConn("group", other, false)
+		assertConn(other, "group", false)
+	}
+	// config ↔ config 禁连。
+	assertConn("config", "config", false)
+	// director 仅可接收 image / panorama，但作为 source 允许输出至 image / panorama / video。
+	for _, other := range backendTypes {
+		assertConn("director", other, other == "image" || other == "panorama" || other == "video")
+		assertConn(other, "director", other == "image" || other == "panorama")
+	}
+	// 媒体目标输入拒绝矩阵。
+	assertConn("video", "image", false)
+	assertConn("audio", "image", false)
+	assertConn("video", "panorama", false)
+	assertConn("audio", "panorama", false)
+	assertConn("audio", "text", false)
+	assertConn("video", "audio", false)
+	// 典型合法连线。
+	assertConn("text", "image", true)
+	assertConn("image", "video", true)
+	assertConn("panorama", "video", true)
+	assertConn("audio", "video", true)
+	assertConn("text", "audio", true)
+
+	// 4. 核对 agent toolcatalog query_canvas_nodes.json 的 type.enum 与 BuiltinRegistry().Types() 一致。
+	querySpecRaw := readRepoFile(t, "internal/modules/agent/toolcatalog/specs/query_canvas_nodes.json")
+	var querySpec struct {
+		InputSchema struct {
+			Properties struct {
+				Type struct {
+					Enum []string `json:"enum"`
+				} `json:"type"`
+			} `json:"properties"`
+		} `json:"inputSchema"`
+	}
+	if err := json.Unmarshal([]byte(querySpecRaw), &querySpec); err != nil {
+		t.Fatalf("解析 query_canvas_nodes.json 失败: %v", err)
+	}
+	specEnum := append([]string(nil), querySpec.InputSchema.Properties.Type.Enum...)
+	sort.Strings(specEnum)
+	if !reflect.DeepEqual(specEnum, backendTypes) {
+		t.Fatalf("query_canvas_nodes.json type.enum 与 canvascap 漂移: spec=%v backend=%v", specEnum, backendTypes)
+	}
+
+	// 5. 角色卡变体 workflowKind="character" 与 group 分组补丁字段前后端保护一致。
+	if !strings.Contains(canvasNodeTS, `workflowKind?: "character"`) {
+		t.Fatal("canvas-node.ts 缺少 workflowKind character 变体类型声明")
+	}
+	groupDesc, ok := reg.Resolve("group")
+	if !ok {
+		t.Fatal("canvascap 缺少 group 描述器")
+	}
+	if _, deprecated := groupDesc.PatchFields["metadata.color"]; deprecated {
+		t.Fatal("group 补丁字段不得保留漂移键 metadata.color，应使用 metadata.accentColor")
+	}
+	accentField, hasAccent := groupDesc.PatchFields["metadata.accentColor"]
+	if !hasAccent {
+		t.Fatal("group 补丁字段缺少 metadata.accentColor")
+	}
+	accentMatch := regexp.MustCompile(`export\s+type\s+CanvasGroupAccentColor\s*=\s*([^;]+);`).FindStringSubmatch(canvasNodeTS)
+	if len(accentMatch) != 2 {
+		t.Fatal("无法在 web/src/shared/types/canvas-node.ts 中解析 CanvasGroupAccentColor")
+	}
+	var frontendAccents []string
+	for _, m := range regexp.MustCompile(`"([a-z0-9_-]+)"`).FindAllStringSubmatch(accentMatch[1], -1) {
+		frontendAccents = append(frontendAccents, m[1])
+	}
+	backendAccents := append([]string(nil), accentField.EnumValues...)
+	sort.Strings(frontendAccents)
+	sort.Strings(backendAccents)
+	if !reflect.DeepEqual(frontendAccents, backendAccents) {
+		t.Fatalf("group metadata.accentColor 枚举前后端漂移: frontend=%v backend=%v", frontendAccents, backendAccents)
+	}
+	expandedField, hasExpanded := groupDesc.PatchFields["metadata.expandedHeight"]
+	if !hasExpanded || expandedField.Kind != "number" || expandedField.Limit != canvascap.MaxNodeCoordLimit || !expandedField.Positive {
+		t.Fatalf("group metadata.expandedHeight 定义异常: %+v", expandedField)
+	}
+	if !strings.Contains(canvasNodeTS, `expandedHeight?: number;`) {
+		t.Fatal("canvas-node.ts 缺少 expandedHeight?: number 类型声明")
+	}
+	mediaToolsTS := readRepoFile(t, "web/src/features/canvas/editor/media-tools.ts")
+	if !strings.Contains(mediaToolsTS, `node.metadata?.workflowKind !== "character"`) {
+		t.Fatal("media-tools.ts 缺少 character 变体保护逻辑")
+	}
+	charDesc, ok := reg.ResolveNode("text", "character")
+	if !ok || charDesc.Variant == nil || charDesc.Variant.BaseType != "text" || charDesc.Variant.WorkflowKind != "character" {
+		t.Fatalf("canvascap 缺少 text/character 语义变体: ok=%v desc=%+v", ok, charDesc)
+	}
+	if _, forbidden := charDesc.PatchFields["metadata.content"]; forbidden {
+		t.Fatal("character 变体禁止暴露 metadata.content 补丁字段")
+	}
+	if _, exposedAsBase := reg.Resolve("character"); exposedAsBase {
+		t.Fatal("character 变体不得作为基础类型暴露给 Resolve()")
+	}
+
+	// 6. POST /api/v1/agent/runs/:id/undo 与单步撤销回执前后端双向契约强校验。
+	assertStructJSONTags(t, reflect.TypeOf(agentdto.UndoCanvasStepRequest{}), []string{"stepId", "expectedSnapshotHash", "reason"})
+	assertStructJSONTags(t, reflect.TypeOf(agentdto.UndoCanvasStepResponse{}), []string{"accepted", "canvasId", "stepId", "snapshotHash", "revision"})
+	assertStructJSONTags(t, reflect.TypeOf(agentdto.CanvasUndoReceipt{}), []string{"runId", "canvasId", "stepId", "expectedSnapshotHash"})
+	assertStructJSONTags(t, reflect.TypeOf(agentdto.CanvasUndonePayload{}), []string{"canvasId", "stepId", "snapshotHash", "revision", "reason"})
+	assertStructJSONTags(t, reflect.TypeOf(agentdto.ToolCompletedPayload{}), []string{"callId", "name", "undo", "undoStatus"})
+	assertStructJSONTags(t, reflect.TypeOf(agentdto.CanvasChangedPayload{}), []string{"revision", "undo"})
+
+	agentSchemasTS := readRepoFile(t, "web/src/features/canvas/services/api/agent-run/schemas.ts")
+	agentTypesTS := readRepoFile(t, "web/src/features/canvas/services/api/agent-run/types.ts")
+	agentHTTPTS := readRepoFile(t, "web/src/features/canvas/services/api/agent-run/http.ts")
+	for _, snippet := range []string{
+		`canvasUndoReceiptSchema = z.strictObject`,
+		`undoAgentCanvasStepResponseSchema = z.strictObject`,
+		`canvasUndonePayloadSchema = z.strictObject`,
+		`makeEventEnvelopeSchema("canvas_undone", canvasUndonePayloadSchema)`,
+		`undo: canvasUndoReceiptSchema.optional()`,
+		`undoStatus: z.enum(["applied", "undone"]).optional()`,
+	} {
+		if !strings.Contains(agentSchemasTS, snippet) {
+			t.Errorf("前端 agent-run/schemas.ts 缺少撤销协议契约片段: %s", snippet)
+		}
+	}
+	for _, snippet := range []string{"stepId: string;", "expectedSnapshotHash: string;", "reason?: string;"} {
+		if !strings.Contains(agentTypesTS, snippet) {
+			t.Errorf("前端 agent-run/types.ts UndoAgentCanvasStepInput 缺少字段: %s", snippet)
+		}
+	}
+	if !strings.Contains(agentHTTPTS, `/agent/runs/${encodeURIComponent(runId)}/undo`) {
+		t.Error("前端 agent-run/http.ts 缺少 POST /agent/runs/:id/undo 请求路径")
+	}
+
+	// 7. 确认旧 ReverseCanvas 与 actions/decide 的 decision="undo" 双轨已彻底移除。
+	actionsSrc := readRepoFile(t, "internal/modules/agent/application/actions.go")
+	if strings.Contains(actionsSrc, `d.Decision == "undo"`) || strings.Contains(actionsSrc, "ReverseCanvas") || strings.Contains(actionsSrc, "UndoAtomically") {
+		t.Fatal("actions.go 不得保留旧 ReverseCanvas / decision==\"undo\" / UndoAtomically 双轨代码")
+	}
+}
+
+func assertStructJSONTags(t *testing.T, typ reflect.Type, required []string) {
+	t.Helper()
+	tags := map[string]bool{}
+	for i := 0; i < typ.NumField(); i++ {
+		raw := typ.Field(i).Tag.Get("json")
+		if raw == "" || raw == "-" {
+			continue
+		}
+		name := strings.Split(raw, ",")[0]
+		if name != "" {
+			tags[name] = true
+		}
+	}
+	for _, req := range required {
+		if !tags[req] {
+			t.Errorf("%s 缺少必需的 JSON tag %q（已有：%v）", typ.Name(), req, tags)
+		}
+	}
+}
