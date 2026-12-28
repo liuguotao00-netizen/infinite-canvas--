@@ -40,6 +40,9 @@ func (s *Service) systemPromptSections(ctx context.Context, run *agentdto.AgentR
 		}
 	}
 	selection := decodeModelSelection(run.ModelSelectionJSON)
+	if capSection := canvasCapabilitiesPromptSection(); capSection.Text != "" {
+		add(capSection.Category, capSection.Text)
+	}
 	add(agentservice.ContextCategorySystemPrompt, "\n【本轮执行配置】\n")
 	add(agentservice.ContextCategorySystemPrompt, "项目："+project.Title+"（"+project.ID+"）\n")
 	add(agentservice.ContextCategorySystemPrompt, "画布 revision："+jsonNumber(project.Revision)+"\n")

@@ -25,6 +25,9 @@ func (s *Store) DeleteRunArtifacts(ctx context.Context, runIDs []string) error {
 		if err := s.db.WithContext(ctx).Where("run_id IN ?", batch).Delete(&agentmodel.AgentPiSession{}).Error; err != nil {
 			return err
 		}
+		if err := s.db.WithContext(ctx).Where("run_id IN ?", batch).Delete(&agentmodel.AgentCanvasMutation{}).Error; err != nil {
+			return err
+		}
 		return s.db.WithContext(ctx).Where("run_id IN ?", batch).Delete(&agentmodel.AgentRunContext{}).Error
 	})
 }
@@ -400,6 +403,16 @@ func deleteConversationScopeTx(ctx context.Context, tx *gorm.DB, userID, project
 		if err := scopeQuery(model).Delete(model).Error; err != nil {
 			return 0, err
 		}
+	}
+	mutationQuery := tx.WithContext(ctx).Model(&agentmodel.AgentCanvasMutation{}).Where("user_id = ?", userID)
+	if projectID != "" {
+		mutationQuery = mutationQuery.Where("canvas_id = ?", projectID)
+	}
+	if conversationID != "" {
+		mutationQuery = mutationQuery.Where("conversation_id = ?", conversationID)
+	}
+	if err := mutationQuery.Delete(&agentmodel.AgentCanvasMutation{}).Error; err != nil {
+		return 0, err
 	}
 	return deleted, nil
 }

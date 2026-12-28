@@ -3,7 +3,27 @@ package service
 import (
 	"math"
 	"testing"
+
+	"mfncanvas/internal/shared/canvascap"
 )
+
+func TestNodeSizeMatchesCanvasCap(t *testing.T) {
+	reg := canvascap.BuiltinRegistry()
+	for _, nodeType := range reg.Types() {
+		wantW, wantH, ok := reg.DefaultSize(nodeType)
+		if !ok {
+			t.Fatalf("missing default size for %s", nodeType)
+		}
+		got := NodeSize(nodeType)
+		if got.Width != wantW || got.Height != wantH {
+			t.Fatalf("NodeSize(%q) = %+v, want %.0f×%.0f", nodeType, got, wantW, wantH)
+		}
+	}
+	// 重点回归：panorama 默认尺寸已由 420×236 修复为权威 340×170。
+	if pano := NodeSize("panorama"); pano.Width != 340 || pano.Height != 170 {
+		t.Fatalf("panorama NodeSize = %+v, want 340×170", pano)
+	}
+}
 
 func TestNextNodeCenterAvoidsCollisions(t *testing.T) {
 	nodes := []LayoutNode{{ID: "a", Type: "text", X: 0, Y: 0, Width: 340, Height: 240}}
@@ -17,16 +37,10 @@ func TestNextNodeCenterAvoidsCollisions(t *testing.T) {
 	}
 }
 
-func TestArrangeNodesAndGroupFollow(t *testing.T) {
+func TestGroupBounds(t *testing.T) {
 	nodes := []LayoutNode{
 		{ID: "n1", Type: "text", X: 100, Y: 50, Width: 340, Height: 240},
 		{ID: "n2", Type: "image", X: 500, Y: 50, Width: 420, Height: 236},
-		{ID: "g1", Type: "group", X: 100, Y: 50, Width: 760, Height: 480},
-		{ID: "child", Type: "text", X: 150, Y: 100, Width: 340, Height: 240, GroupID: "g1"},
-	}
-	changes := ArrangeNodes(nodes, nil)
-	if len(changes) != 4 { // 顶层 n1/n2/g1 + g1 子节点跟随平移
-		t.Fatalf("期望 4 个位置变更（含跟随子节点），实际 %d", len(changes))
 	}
 	x, y, w, h, ok := GroupBounds([]LayoutNode{nodes[0], nodes[1]})
 	if !ok || math.Abs(w-916) > 0.01 || math.Abs(h-336) > 0.01 || math.Abs(x-52) > 0.01 || math.Abs(y-2) > 0.01 {

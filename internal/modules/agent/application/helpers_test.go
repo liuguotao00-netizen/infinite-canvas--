@@ -15,6 +15,7 @@ import (
 	"gorm.io/gorm"
 
 	agentdto "mfncanvas/internal/modules/agent/dto"
+	"mfncanvas/internal/shared/canvascap"
 )
 
 const testRunID = "run-test-1"
@@ -131,15 +132,18 @@ func (f *fakeCatalog) GenerationConfig(_ context.Context, _ string, _ agentdto.M
 }
 
 type fakeCanvas struct {
-	mu              sync.Mutex
-	project         agentdto.CanvasProjectSnapshot
-	applies         [][]map[string]any
-	mutations       []string
-	baseRevisions   []int64
-	receipts        map[string]agentdto.CanvasApplyResult
-	renameTo        string
-	applyError      error
-	getProjectCalls int
+	mu                    sync.Mutex
+	project               agentdto.CanvasProjectSnapshot
+	applies               [][]map[string]any
+	mutations             []string
+	baseRevisions         []int64
+	receipts              map[string]agentdto.CanvasApplyResult
+	snapshotReceipts      map[string]agentdto.CanvasSemanticSnapshotResult
+	renameTo              string
+	applyError            error
+	undoError             error
+	beforeSemanticOmitted bool
+	getProjectCalls       int
 }
 
 func newFakeCanvas() *fakeCanvas {
@@ -178,19 +182,51 @@ func (f *fakeCanvas) ApplyInUnit(ctx context.Context, _ any, u, p, key string, r
 	_, e := f.ApplyOperations(ctx, u, p, key, rev, ops)
 	return e
 }
-func (f *fakeCanvas) ApplyOperations(_ context.Context, _, _ string, mutationID string, baseRevision int64, operations []map[string]any) (agentdto.CanvasApplyResult, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.applyError != nil {
-		return agentdto.CanvasApplyResult{}, f.applyError
+func (f *fakeCanvas) snapshotDocLocked() map[string]any {
+	doc := cloneAnyMap(f.project.Raw)
+	if doc == nil {
+		doc = map[string]any{}
 	}
-	if f.receipts != nil {
-		if existing, ok := f.receipts[mutationID]; ok {
+	if strings.TrimSpace(f.project.Title) != "" {
+		doc["title"] = f.project.Title
+	}
+	if f.project.Nodes != nil {
+		rawNodes, _ := json.Marshal(f.project.Nodes)
+		var nodes []any
+		_ = json.Unmarshal(rawNodes, &nodes)
+		doc["nodes"] = nodes
+	} else {
+		doc["nodes"] = []any{}
+	}
+	if f.project.Connections != nil {
+		rawConns, _ := json.Marshal(f.project.Connections)
+		var conns []any
+		_ = json.Unmarshal(rawConns, &conns)
+		doc["connections"] = conns
+	} else {
+		doc["connections"] = []any{}
+	}
+	return doc
+}
+
+func (f *fakeCanvas) applyOperationsLocked(mutationID string, baseRevision int64, operations []map[string]any) (agentdto.CanvasSemanticSnapshotResult, error) {
+	if f.applyError != nil {
+		return agentdto.CanvasSemanticSnapshotResult{}, f.applyError
+	}
+	if f.snapshotReceipts != nil {
+		if existing, ok := f.snapshotReceipts[mutationID]; ok {
+			existing.Replayed = true
 			return existing, nil
 		}
 	}
 	if baseRevision > 0 && baseRevision != f.project.Revision {
-		return agentdto.CanvasApplyResult{}, errors.New("canvas revision conflict")
+		return agentdto.CanvasSemanticSnapshotResult{}, errors.New("canvas revision conflict")
+	}
+	beforeDoc := f.snapshotDocLocked()
+	beforeHash := canvascap.SnapshotHash(beforeDoc)
+	beforeSemanticRaw, err := canvascap.ExtractSemanticSnapshot(beforeDoc)
+	if err != nil {
+		return agentdto.CanvasSemanticSnapshotResult{}, err
 	}
 	f.applies = append(f.applies, operations)
 	f.mutations = append(f.mutations, mutationID)
@@ -205,6 +241,15 @@ func (f *fakeCanvas) ApplyOperations(_ context.Context, _, _ string, mutationID 
 			if conn, ok := op["connection"].(map[string]any); ok {
 				f.project.Connections = append(f.project.Connections, cloneAnyMap(conn))
 			}
+		case "remove_connection":
+			target := stringValue(op["id"])
+			next := make([]map[string]any, 0, len(f.project.Connections))
+			for _, conn := range f.project.Connections {
+				if stringValue(conn["id"]) != target {
+					next = append(next, conn)
+				}
+			}
+			f.project.Connections = next
 		case "patch_node":
 			if node := testFindNode(f.project.Nodes, stringValue(op["id"])); node != nil {
 				if patch, ok := op["patch"].(map[string]any); ok {
@@ -225,12 +270,86 @@ func (f *fakeCanvas) ApplyOperations(_ context.Context, _, _ string, mutationID 
 		}
 	}
 	f.project.Revision++
-	result := agentdto.CanvasApplyResult{Revision: f.project.Revision, MutationID: mutationID}
+	afterDoc := f.snapshotDocLocked()
+	afterHash := canvascap.SnapshotHash(afterDoc)
+	snap := agentdto.CanvasSemanticSnapshotResult{
+		Revision:              f.project.Revision,
+		MutationID:            mutationID,
+		BeforeSnapshotHash:    beforeHash,
+		AfterSnapshotHash:     afterHash,
+		BeforeSemanticOmitted: f.beforeSemanticOmitted,
+	}
+	if !f.beforeSemanticOmitted {
+		snap.BeforeSemanticJSON = string(beforeSemanticRaw)
+	}
 	if f.receipts == nil {
 		f.receipts = map[string]agentdto.CanvasApplyResult{}
 	}
-	f.receipts[mutationID] = result
-	return result, nil
+	if f.snapshotReceipts == nil {
+		f.snapshotReceipts = map[string]agentdto.CanvasSemanticSnapshotResult{}
+	}
+	f.receipts[mutationID] = agentdto.CanvasApplyResult{Revision: snap.Revision, MutationID: mutationID}
+	f.snapshotReceipts[mutationID] = snap
+	return snap, nil
+}
+
+func (f *fakeCanvas) ApplyOperations(_ context.Context, _, _ string, mutationID string, baseRevision int64, operations []map[string]any) (agentdto.CanvasApplyResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	snap, err := f.applyOperationsLocked(mutationID, baseRevision, operations)
+	if err != nil {
+		return agentdto.CanvasApplyResult{}, err
+	}
+	return agentdto.CanvasApplyResult{Revision: snap.Revision, MutationID: snap.MutationID}, nil
+}
+
+func (f *fakeCanvas) ApplyOperationsWithSnapshot(_ context.Context, _, _ string, mutationID string, baseRevision int64, operations []map[string]any) (agentdto.CanvasSemanticSnapshotResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.applyOperationsLocked(mutationID, baseRevision, operations)
+}
+
+func (f *fakeCanvas) UndoSemanticSnapshot(_ context.Context, _, _ string, expectedHash, beforeHash, beforeSemanticJSON string, checkBusyTx func(unit any) error) (agentdto.CanvasSemanticUndoResult, error) {
+	if checkBusyTx != nil {
+		if err := checkBusyTx(nil); err != nil {
+			return agentdto.CanvasSemanticUndoResult{}, err
+		}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.undoError != nil {
+		return agentdto.CanvasSemanticUndoResult{}, f.undoError
+	}
+	currentDoc := f.snapshotDocLocked()
+	if canvascap.SnapshotHash(currentDoc) != expectedHash {
+		return agentdto.CanvasSemanticUndoResult{}, canvasSnapshotConflictError("画布已有后续变更，无法撤销此步骤")
+	}
+	var beforeDoc map[string]any
+	if err := json.Unmarshal([]byte(beforeSemanticJSON), &beforeDoc); err != nil || beforeDoc == nil || canvascap.SnapshotHash(beforeDoc) != beforeHash {
+		return agentdto.CanvasSemanticUndoResult{}, errors.New("语义快照损坏")
+	}
+	if err := canvascap.MergeSemanticSnapshotIntoDoc(currentDoc, json.RawMessage(beforeSemanticJSON)); err != nil {
+		return agentdto.CanvasSemanticUndoResult{}, err
+	}
+	f.project.Raw = currentDoc
+	f.project.Title, _ = currentDoc["title"].(string)
+	f.project.Nodes = mapsFromRawAny(currentDoc["nodes"])
+	f.project.Connections = mapsFromRawAny(currentDoc["connections"])
+	f.project.Revision++
+	return agentdto.CanvasSemanticUndoResult{
+		Revision:            f.project.Revision,
+		CurrentSnapshotHash: canvascap.SnapshotHash(currentDoc),
+	}, nil
+}
+
+func mapsFromRawAny(v any) []map[string]any {
+	raw, _ := json.Marshal(v)
+	var out []map[string]any
+	_ = json.Unmarshal(raw, &out)
+	if out == nil {
+		return []map[string]any{}
+	}
+	return out
 }
 
 func testFindNode(nodes []map[string]any, id string) map[string]any {

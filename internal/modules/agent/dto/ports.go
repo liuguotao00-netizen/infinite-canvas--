@@ -85,6 +85,25 @@ type CanvasApplyResult struct {
 	MutationID string
 }
 
+// CanvasSemanticSnapshotResult 承载写画布后的版本、前后语义哈希与可撤销语义前像。
+type CanvasSemanticSnapshotResult struct {
+	Revision              int64
+	MutationID            string
+	Replayed              bool
+	BeforeSnapshotHash    string
+	AfterSnapshotHash     string
+	BeforeSemanticJSON    string
+	BeforeSemanticOmitted bool
+}
+
+// CanvasSemanticUndoResult 是画布单步语义撤销成功后的返回投影。
+type CanvasSemanticUndoResult struct {
+	Revision            int64
+	CurrentSnapshotHash string
+	CreatedAt           string
+	UpdatedAt           string
+}
+
 type SkillContent struct {
 	ID       string
 	Name     string
@@ -282,6 +301,8 @@ type CanvasRunGuardPort interface {
 type CanvasPort interface {
 	GetProject(ctx context.Context, userID, projectID string) (CanvasProjectSnapshot, error)
 	ApplyOperations(ctx context.Context, userID, projectID, mutationID string, baseRevision int64, operations []map[string]any) (CanvasApplyResult, error)
+	ApplyOperationsWithSnapshot(ctx context.Context, userID, projectID, mutationID string, baseRevision int64, operations []map[string]any) (CanvasSemanticSnapshotResult, error)
+	UndoSemanticSnapshot(ctx context.Context, userID, projectID, expectedHash, beforeHash, beforeSemanticJSON string, checkBusyTx func(unit any) error) (CanvasSemanticUndoResult, error)
 	RenameProject(ctx context.Context, userID, projectID, title string) error
 }
 

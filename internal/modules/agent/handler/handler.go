@@ -163,7 +163,8 @@ func (e Endpoints) ListActions(w http.ResponseWriter, r *http.Request) {
 }
 
 // DecideAction 处理 Agent 审批决策。
-// 存储只读态下放行拒绝/取消/观察等非写入决策，仅对产生新写入的 approved/undo 决策执行只读校验。
+// 存储只读态下放行拒绝/取消/观察等非写入决策，仅对产生新写入的 approved 决策执行只读校验；
+// 旧 decision="undo" 双轨已硬切移除，传入时由用例层直接返回 400 invalid_argument。
 func (e Endpoints) DecideAction(w http.ResponseWriter, r *http.Request) {
 	user, ok := e.requireUser(r.Context())
 	if !ok {
@@ -175,7 +176,7 @@ func (e Endpoints) DecideAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	decision := strings.ToLower(strings.TrimSpace(d.Decision))
-	if (decision == "approved" || decision == "approve" || decision == "undo") && e.RequireWritable != nil {
+	if (decision == "approved" || decision == "approve") && e.RequireWritable != nil {
 		if err := e.RequireWritable(user.ID); err != nil {
 			httpx.FailError(w, err)
 			return
@@ -270,6 +271,25 @@ func (e Endpoints) CancelRun(w http.ResponseWriter, r *http.Request, id string) 
 		return
 	}
 	httpx.OK(w, agentdto.CancelRunResponse{Run: *snapshot})
+}
+
+// UndoCanvasStep POST /api/v1/agent/runs/:id/undo：按双哈希 CAS 精准撤销该 Run 最新一步画布变更。
+func (e Endpoints) UndoCanvasStep(w http.ResponseWriter, r *http.Request, id string) {
+	user, ok := e.requireUser(r.Context())
+	if !ok {
+		httpx.FailError(w, kernel.Unauthorized("未登录或权限不足"))
+		return
+	}
+	var req agentdto.UndoCanvasStepRequest
+	if err := httpx.DecodeJSONWithLimit(w, r, &req, 16384); err != nil {
+		return
+	}
+	resp, err := e.Runs.UndoCanvasStep(r.Context(), user.ID, id, req)
+	if err != nil {
+		httpx.FailError(w, err)
+		return
+	}
+	httpx.OK(w, resp)
 }
 
 // AdminListTools GET /api/admin/agent/tools

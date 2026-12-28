@@ -203,10 +203,24 @@ func (s *Service) finalizeAutoCanvasTool(
 		_ = json.Unmarshal([]byte(done.Intent.Command), &cmd)
 		result = cloneObjectMap(cmd.Result)
 		result["ok"] = true
-		var receipt agentdto.CanvasApplyResult
+		if done.Approval.ID != "" {
+			result["approvalId"] = done.Approval.ID
+		}
+		var receipt canvasAttemptReceipt
 		if json.Unmarshal([]byte(done.Attempt.Receipt), &receipt) == nil {
 			result["revision"] = receipt.Revision
 			result["mutationId"] = receipt.MutationID
+			if receipt.ProjectTitle != "" {
+				result["projectTitle"] = receipt.ProjectTitle
+			}
+			if receipt.Undo != nil {
+				result["undo"] = receipt.Undo
+				if receipt.UndoStatus != "" {
+					result["undoStatus"] = receipt.UndoStatus
+				} else {
+					result["undoStatus"] = agentmodel.CanvasMutationStatusApplied
+				}
+			}
 		}
 		return result, false, agentdto.BridgeToolResponse{}, "", nil
 	}

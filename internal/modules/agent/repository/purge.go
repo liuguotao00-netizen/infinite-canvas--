@@ -111,6 +111,9 @@ func DeleteProjectsDataTx(ctx context.Context, tx *gorm.DB, userID string, proje
 		if err := tx.WithContext(ctx).Where("user_id = ? AND project_id IN ?", userID, batch).Delete(&agentmodel.ConversationDeletion{}).Error; err != nil {
 			return err
 		}
+		if err := tx.WithContext(ctx).Where("user_id = ? AND canvas_id IN ?", userID, batch).Delete(&agentmodel.AgentCanvasMutation{}).Error; err != nil {
+			return err
+		}
 		return tx.WithContext(ctx).Where("user_id = ? AND scope = ? AND canvas_id IN ?", userID, agentdto.AgentProfileScopeCanvas, batch).Delete(&agentmodel.AgentProfile{}).Error
 	})
 }
@@ -173,6 +176,9 @@ func DeleteUserDataTx(ctx context.Context, tx *gorm.DB, userID string) error {
 		return err
 	}
 	if err := tx.WithContext(ctx).Where("user_id = ?", userID).Delete(&agentmodel.ConversationDeletion{}).Error; err != nil {
+		return err
+	}
+	if err := tx.WithContext(ctx).Where("user_id = ?", userID).Delete(&agentmodel.AgentCanvasMutation{}).Error; err != nil {
 		return err
 	}
 	if err := tx.WithContext(ctx).Where("user_id = ?", userID).Delete(&agentmodel.AgentProfile{}).Error; err != nil {

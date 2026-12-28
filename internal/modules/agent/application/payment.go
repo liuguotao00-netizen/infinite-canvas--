@@ -523,6 +523,7 @@ func (s *Service) executePayment(ctx context.Context, c dto.ActionCard, cmd paym
 		// 并发接管/恢复重放已消费同一授权时，失败方不得把赢家的尝试改写成 unconfirmed。
 		return kernel.NewBusinessError("idempotency_key_conflict", "该授权已被其他执行者消费")
 	}
+	s.recordMediaMutationNotUndoable(ctx, i)
 	return s.persistDelivery(ctx, c, result, cmd)
 }
 

@@ -299,6 +299,10 @@ func buildToolCompletedPayload(callID, name string, class agentservice.ToolClass
 		ApprovalID: approvalID, WaitingCallID: waitingID, DiagnosticID: diagnosticID,
 		TaskFacts: taskFacts, Billing: billing, Revision: revision, MutationID: mutationID,
 		DeliveryFacts: deliveryFactsFromResult(result),
+		Undo:          parseCanvasUndoReceipt(result["undo"]),
+	}
+	if undoStatus := stringValue(result["undoStatus"]); undoStatus == "applied" || undoStatus == "undone" {
+		payload.UndoStatus = undoStatus
 	}
 	applyCorrectionMetaToCompleted(&payload, correction)
 	return payload

@@ -23,6 +23,7 @@ const (
 	EventModelRetry       = "model_retry"
 	EventRouteChanged     = "route_changed"
 	EventCanvasChanged    = "canvas_changed"
+	EventCanvasUndone     = "canvas_undone"
 	EventCompaction       = "compaction"
 	EventWaitingCall      = "waiting_call"
 	EventRunCompleted     = "run_completed"
@@ -217,26 +218,28 @@ type ToolPendingPayload struct {
 }
 
 type ToolCompletedPayload struct {
-	CallID        string         `json:"callId"`
-	Name          string         `json:"name"`
-	Outcome       string         `json:"outcome,omitempty"`
-	Result        map[string]any `json:"result,omitempty"`
-	Summary       string         `json:"summary,omitempty"`
-	Code          string         `json:"code,omitempty"`
-	NodeID        string         `json:"nodeId,omitempty"`
-	NodeIDs       []string       `json:"nodeIds,omitempty"`
-	TaskID        string         `json:"taskId,omitempty"`
-	ApprovalID    string         `json:"approvalId,omitempty"`
-	WaitingCallID string         `json:"waitingCallId,omitempty"`
-	DiagnosticID  string         `json:"diagnosticId,omitempty"`
-	TaskFacts     map[string]any `json:"taskFacts,omitempty"`
-	Billing       map[string]any `json:"billing,omitempty"`
-	Revision      int64          `json:"revision,omitempty"`
-	MutationID    string         `json:"mutationId,omitempty"`
-	GroupID       string         `json:"groupId,omitempty"`
-	Attempt       int            `json:"attempt,omitempty"`
-	MaxAttempts   int            `json:"maxAttempts,omitempty"`
-	DeliveryFacts map[string]any `json:"delivery,omitempty"`
+	CallID        string             `json:"callId"`
+	Name          string             `json:"name"`
+	Outcome       string             `json:"outcome,omitempty"`
+	Result        map[string]any     `json:"result,omitempty"`
+	Summary       string             `json:"summary,omitempty"`
+	Code          string             `json:"code,omitempty"`
+	NodeID        string             `json:"nodeId,omitempty"`
+	NodeIDs       []string           `json:"nodeIds,omitempty"`
+	TaskID        string             `json:"taskId,omitempty"`
+	ApprovalID    string             `json:"approvalId,omitempty"`
+	WaitingCallID string             `json:"waitingCallId,omitempty"`
+	DiagnosticID  string             `json:"diagnosticId,omitempty"`
+	TaskFacts     map[string]any     `json:"taskFacts,omitempty"`
+	Billing       map[string]any     `json:"billing,omitempty"`
+	Revision      int64              `json:"revision,omitempty"`
+	MutationID    string             `json:"mutationId,omitempty"`
+	GroupID       string             `json:"groupId,omitempty"`
+	Attempt       int                `json:"attempt,omitempty"`
+	MaxAttempts   int                `json:"maxAttempts,omitempty"`
+	DeliveryFacts map[string]any     `json:"delivery,omitempty"`
+	Undo          *CanvasUndoReceipt `json:"undo,omitempty"`
+	UndoStatus    string             `json:"undoStatus,omitempty"`
 }
 
 // ToolFailedPayload 只在确定失败时产生；等待、未执行与结果待核对不使用该事件。
@@ -370,13 +373,47 @@ type RouteChangedPayload struct {
 }
 
 type CanvasChangedPayload struct {
-	ProjectID    string           `json:"projectId,omitempty"`
-	Revision     int64            `json:"revision"`
-	BaseRevision int64            `json:"baseRevision,omitempty"`
-	MutationID   string           `json:"mutationId,omitempty"`
-	Source       string           `json:"source,omitempty"`
-	NodeIDs      []string         `json:"nodeIds,omitempty"`
-	Operations   []map[string]any `json:"operations,omitempty"`
+	ProjectID    string             `json:"projectId,omitempty"`
+	Revision     int64              `json:"revision"`
+	BaseRevision int64              `json:"baseRevision,omitempty"`
+	MutationID   string             `json:"mutationId,omitempty"`
+	Source       string             `json:"source,omitempty"`
+	NodeIDs      []string           `json:"nodeIds,omitempty"`
+	Operations   []map[string]any   `json:"operations,omitempty"`
+	Undo         *CanvasUndoReceipt `json:"undo,omitempty"`
+}
+
+// CanvasUndoReceipt 是 Agent 单步画布写入成功后的精准 CAS 撤销回执。
+type CanvasUndoReceipt struct {
+	RunID                string `json:"runId"`
+	CanvasID             string `json:"canvasId"`
+	StepID               string `json:"stepId"`
+	ExpectedSnapshotHash string `json:"expectedSnapshotHash"`
+}
+
+// CanvasUndonePayload 是 canvas_undone 事件的载荷。
+type CanvasUndonePayload struct {
+	CanvasID     string `json:"canvasId"`
+	StepID       string `json:"stepId"`
+	SnapshotHash string `json:"snapshotHash"`
+	Revision     int64  `json:"revision"`
+	Reason       string `json:"reason,omitempty"`
+}
+
+// UndoCanvasStepRequest 是 POST /api/v1/agent/runs/:id/undo 的请求体。
+type UndoCanvasStepRequest struct {
+	StepID               string `json:"stepId"`
+	ExpectedSnapshotHash string `json:"expectedSnapshotHash"`
+	Reason               string `json:"reason,omitempty"`
+}
+
+// UndoCanvasStepResponse 是 POST /api/v1/agent/runs/:id/undo 的响应体。
+type UndoCanvasStepResponse struct {
+	Accepted     bool   `json:"accepted"`
+	CanvasID     string `json:"canvasId"`
+	StepID       string `json:"stepId"`
+	SnapshotHash string `json:"snapshotHash"`
+	Revision     int64  `json:"revision"`
 }
 
 type RunCompletedPayload struct {

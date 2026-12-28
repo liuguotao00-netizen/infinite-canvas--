@@ -5,7 +5,24 @@ import (
 
 	agentservice "mfncanvas/internal/modules/agent/service"
 	"mfncanvas/internal/platform/kernel"
+	"mfncanvas/internal/shared/canvascap"
 )
+
+func validateNodeGeometry(x, y, width, height float64) error {
+	if err := canvascap.ValidateFiniteLimit(x, canvascap.MaxNodeCoordLimit, false); err != nil {
+		return fmt.Errorf("节点水平坐标无效: %w", err)
+	}
+	if err := canvascap.ValidateFiniteLimit(y, canvascap.MaxNodeCoordLimit, false); err != nil {
+		return fmt.Errorf("节点垂直坐标无效: %w", err)
+	}
+	if err := canvascap.ValidateFiniteLimit(width, canvascap.MaxNodeCoordLimit, true); err != nil {
+		return fmt.Errorf("节点宽度无效: %w", err)
+	}
+	if err := canvascap.ValidateFiniteLimit(height, canvascap.MaxNodeCoordLimit, true); err != nil {
+		return fmt.Errorf("节点高度无效: %w", err)
+	}
+	return nil
+}
 
 func (r *Registry) createTextNode(execCtx *ExecContext, name string, args map[string]any) (map[string]any, bool, error) {
 	title := stringArg(args, "title")
@@ -17,15 +34,18 @@ func (r *Registry) createTextNode(execCtx *ExecContext, name string, args map[st
 	if title == "" {
 		title = kernel.FirstNonBlankRaw(kernel.TruncateRunes(content, 32), "文本")
 	}
+	reg := canvascap.BuiltinRegistry()
+	textDesc, ok := reg.Resolve("text")
+	if !ok {
+		return errorResult("invalid_node_type", "不支持的节点类型 text"), false, nil
+	}
+	if err := textDesc.ValidatePatch(map[string]any{"title": title, "metadata.content": content}); err != nil {
+		return errorResult("invalid_arguments", err.Error()), false, nil
+	}
 	sourceIDs := stringListArg(args, "sourceNodeIds")
 	var response map[string]any
 	var pendingRename string
 	result, _, err := r.applyCanvasWrite(execCtx, func(project projectSnapshot) (writeOutcome, error) {
-		for _, id := range sourceIDs {
-			if findNode(project.Nodes, id) == nil {
-				return writeOutcome{}, fmt.Errorf("找不到节点 %s", id)
-			}
-		}
 		var sizeOverride *agentservice.Size
 		if name == "create_primary_script_node" {
 			sizeOverride = &agentservice.Size{Width: 550, Height: 600}
@@ -35,14 +55,28 @@ func (r *Registry) createTextNode(execCtx *ExecContext, name string, args map[st
 		if sizeOverride != nil {
 			size = *sizeOverride
 		}
+		posX := center.X - size.Width/2
+		posY := center.Y - size.Height/2
+		if err := validateNodeGeometry(posX, posY, size.Width, size.Height); err != nil {
+			return writeOutcome{}, err
+		}
 		nodeID := newID("text")
 		metadata := map[string]any{
 			"content": content, "prompt": content, "status": "success", "fontSize": 14,
 		}
 		node := map[string]any{
 			"id": nodeID, "type": "text", "title": title,
-			"position": map[string]any{"x": center.X - size.Width/2, "y": center.Y - size.Height/2},
+			"position": map[string]any{"x": posX, "y": posY},
 			"width":    size.Width, "height": size.Height, "metadata": metadata,
+		}
+		for _, id := range sourceIDs {
+			src := findNode(project.Nodes, id)
+			if src == nil {
+				return writeOutcome{}, fmt.Errorf("找不到节点 %s", id)
+			}
+			if err := reg.ValidateConnection(src, node); err != nil {
+				return writeOutcome{}, err
+			}
 		}
 		ops := []map[string]any{{"type": "create_node", "node": node}}
 		connectionIDs := []string{}
@@ -85,6 +119,7 @@ func (r *Registry) updateTextNode(execCtx *ExecContext, args map[string]any) (ma
 	if title == "" && content == "" {
 		return errorResult("invalid_arguments", "title 与 content 至少提供一个"), false, nil
 	}
+	reg := canvascap.BuiltinRegistry()
 	return r.applyCanvasWrite(execCtx, func(project projectSnapshot) (writeOutcome, error) {
 		node := findNode(project.Nodes, nodeID)
 		if node == nil {
@@ -92,6 +127,24 @@ func (r *Registry) updateTextNode(execCtx *ExecContext, args map[string]any) (ma
 		}
 		if nodeTypeOf(node) != "text" {
 			return writeOutcome{result: map[string]any{"ok": false, "code": "invalid_node_type", "message": "只能用 update_text_node 修改文本节点"}}, nil
+		}
+		desc, ok := reg.ResolveMapNode(node)
+		if !ok {
+			return writeOutcome{result: map[string]any{"ok": false, "code": "invalid_node_type", "message": "不支持的节点类型"}}, nil
+		}
+		// 通过权威能力描述器校验声明式补丁：自动拦截 workflowKind=character 角色卡变体正文改写与超限字段。
+		checkPatch := map[string]any{}
+		if title != "" {
+			checkPatch["title"] = title
+		}
+		if content != "" {
+			checkPatch["metadata.content"] = content
+		}
+		if err := desc.ValidatePatch(checkPatch); err != nil {
+			if desc.Variant != nil && desc.Variant.WorkflowKind == "character" && content != "" {
+				return writeOutcome{result: errorResult("protected_node_variant", "角色卡节点受结构保护，禁止通过 update_text_node 改写正文内容")}, nil
+			}
+			return writeOutcome{result: errorResult("invalid_arguments", err.Error())}, nil
 		}
 		patch := map[string]any{}
 		before := map[string]any{}
@@ -139,10 +192,18 @@ func (r *Registry) updateNode(execCtx *ExecContext, args map[string]any) (map[st
 	if title == "" {
 		return errorResult("invalid_arguments", "title 不能为空"), false, nil
 	}
+	reg := canvascap.BuiltinRegistry()
 	return r.applyCanvasWrite(execCtx, func(project projectSnapshot) (writeOutcome, error) {
 		node := findNode(project.Nodes, nodeID)
 		if node == nil {
 			return writeOutcome{result: nodeNotFound(nodeID)}, nil
+		}
+		desc, ok := reg.ResolveMapNode(node)
+		if !ok {
+			return writeOutcome{result: map[string]any{"ok": false, "code": "invalid_node_type", "message": "不支持的节点类型 " + nodeTypeOf(node)}}, nil
+		}
+		if err := desc.ValidatePatch(map[string]any{"title": title}); err != nil {
+			return writeOutcome{result: errorResult("invalid_arguments", err.Error())}, nil
 		}
 		nextNode := cloneObject(node)
 		nextNode["title"] = title
@@ -164,7 +225,6 @@ func (r *Registry) deleteNode(execCtx *ExecContext, args map[string]any) (map[st
 		if node == nil {
 			return writeOutcome{result: nodeNotFound(nodeID)}, nil
 		}
-		// 先删除显式冻结的关联边，逆序重放时先建节点再恢复边。
 		ops := []map[string]any{}
 		for _, edge := range project.Connections {
 			if edge["fromNodeId"] == nodeID || edge["toNodeId"] == nodeID {
@@ -183,6 +243,7 @@ func (r *Registry) deleteNode(execCtx *ExecContext, args map[string]any) (map[st
 func (r *Registry) createConnection(execCtx *ExecContext, args map[string]any) (map[string]any, bool, error) {
 	fromNodeID := stringArg(args, "fromNodeId")
 	toNodeID := stringArg(args, "toNodeId")
+	reg := canvascap.BuiltinRegistry()
 	return r.applyCanvasWrite(execCtx, func(project projectSnapshot) (writeOutcome, error) {
 		fromNode := findNode(project.Nodes, fromNodeID)
 		if fromNode == nil {
@@ -193,10 +254,10 @@ func (r *Registry) createConnection(execCtx *ExecContext, args map[string]any) (
 			return writeOutcome{result: nodeNotFound(toNodeID)}, nil
 		}
 		if fromNodeID == toNodeID {
-			return writeOutcome{result: map[string]any{"ok": false, "code": "self_connection", "message": "节点不能连接到自身"}}, nil
+			return writeOutcome{result: map[string]any{"ok": false, "code": "self_connection", "message": "不能连接节点自身"}}, nil
 		}
-		if nodeTypeOf(fromNode) == "config" && nodeTypeOf(toNode) == "config" {
-			return writeOutcome{result: map[string]any{"ok": false, "code": "invalid_connection", "message": "配置节点之间不能连接"}}, nil
+		if err := reg.ValidateConnection(fromNode, toNode); err != nil {
+			return writeOutcome{result: map[string]any{"ok": false, "code": "invalid_connection", "message": err.Error()}}, nil
 		}
 		for _, conn := range project.Connections {
 			if stringValue(conn["fromNodeId"]) == fromNodeID && stringValue(conn["toNodeId"]) == toNodeID {

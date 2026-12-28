@@ -60,7 +60,7 @@ func NormalizeEventKind(kind string) string {
 		agentdto.EventReasoningDelta, agentdto.EventToolStarted, agentdto.EventToolPending, agentdto.EventToolCompleted,
 		agentdto.EventToolFailed, agentdto.EventToolDeferred, agentdto.EventTaskFacts, agentdto.EventContextUsage,
 		agentdto.EventThinkingAdjusted, agentdto.EventModelRetry, agentdto.EventRouteChanged,
-		agentdto.EventCanvasChanged, agentdto.EventCompaction, agentdto.EventWaitingCall, agentdto.EventMemoryUpdated,
+		agentdto.EventCanvasChanged, agentdto.EventCanvasUndone, agentdto.EventCompaction, agentdto.EventWaitingCall, agentdto.EventMemoryUpdated,
 		agentdto.EventRunCompleted, agentdto.EventRunFailed, agentdto.EventRunCancelled:
 		return kind
 	default:

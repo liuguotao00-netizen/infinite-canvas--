@@ -1,8 +1,12 @@
 package service
 
-import "math"
+import (
+	"math"
 
-// Size 是节点尺寸（对齐前端 getNodeSpec 默认规格）。
+	"mfncanvas/internal/shared/canvascap"
+)
+
+// Size 是节点尺寸（对齐 canvascap.BuiltinRegistry 默认规格）。
 type Size struct {
 	Width  float64
 	Height float64
@@ -21,6 +25,7 @@ type LayoutNode struct {
 	Y         float64
 	Width     float64
 	Height    float64
+	Locked    bool
 	GroupID   string
 	BatchRoot bool
 }
@@ -35,26 +40,13 @@ const (
 	groupPadding        = 48
 )
 
-// NodeSize 与 web/src/features/canvas/workspace/constants.ts 的 NODE_DEFAULT_SIZE 保持一致。
+// NodeSize 由 canvascap.BuiltinRegistry() 单源提供，与前端 CANVAS_NODE_REGISTRY 保持 100% 精确一致。
 func NodeSize(nodeType string) Size {
-	switch nodeType {
-	case "image", "panorama":
-		return Size{Width: 420, Height: 236}
-	case "text":
-		return Size{Width: 340, Height: 240}
-	case "config":
-		return Size{Width: 440, Height: 240}
-	case "video":
-		return Size{Width: 420, Height: 236}
-	case "audio":
-		return Size{Width: 340, Height: 160}
-	case "director":
-		return Size{Width: 360, Height: 320}
-	case "group":
-		return Size{Width: 760, Height: 480}
-	default:
-		return Size{Width: 340, Height: 240}
+	if w, h, ok := canvascap.BuiltinRegistry().DefaultSize(nodeType); ok {
+		return Size{Width: w, Height: h}
 	}
+	w, h, _ := canvascap.BuiltinRegistry().DefaultSize("text")
+	return Size{Width: w, Height: h}
 }
 
 func nodeSizeForPlacement(nodeType string, override *Size) Size {
@@ -128,82 +120,6 @@ func NextNodeCenter(nodes []LayoutNode, sourceIDs []string, nodeType string, siz
 		}
 	}
 	return Point{X: startX, Y: maxY}
-}
-
-// PositionChange 是 arrange_nodes 的节点位置变更。
-type PositionChange struct {
-	NodeID string
-	X      float64
-	Y      float64
-}
-
-// ArrangeNodes 迁移前端 arrange_nodes：4 列网格排列目标节点，组内未显式指定的子节点跟随组平移。
-func ArrangeNodes(nodes []LayoutNode, requestedIDs []string) []PositionChange {
-	byID := make(map[string]LayoutNode, len(nodes))
-	for _, node := range nodes {
-		byID[node.ID] = node
-	}
-	var targets []LayoutNode
-	if len(requestedIDs) > 0 {
-		for _, id := range requestedIDs {
-			if node, ok := byID[id]; ok {
-				targets = append(targets, node)
-			}
-		}
-	} else {
-		for _, node := range nodes {
-			if node.GroupID == "" && !node.BatchRoot {
-				targets = append(targets, node)
-			}
-		}
-	}
-	if len(targets) == 0 {
-		return nil
-	}
-	startX := math.Inf(1)
-	startY := math.Inf(1)
-	for _, node := range targets {
-		startX = math.Min(startX, node.X)
-		startY = math.Min(startY, node.Y)
-	}
-	positions := map[string]Point{}
-	x, y, rowHeight := startX, startY, 0.0
-	for index, node := range targets {
-		if index > 0 && index%4 == 0 {
-			x = startX
-			y += rowHeight + layoutGapY
-			rowHeight = 0
-		}
-		positions[node.ID] = Point{X: x, Y: y}
-		x += node.Width + layoutGapX
-		rowHeight = math.Max(rowHeight, node.Height)
-	}
-	// 组节点移动时，其未显式指定的子节点跟随平移。
-	for _, group := range targets {
-		if group.Type != "group" {
-			continue
-		}
-		targetPos, ok := positions[group.ID]
-		if !ok {
-			continue
-		}
-		offsetX := targetPos.X - group.X
-		offsetY := targetPos.Y - group.Y
-		for _, node := range nodes {
-			if node.GroupID == group.ID {
-				if _, explicit := positions[node.ID]; !explicit {
-					positions[node.ID] = Point{X: node.X + offsetX, Y: node.Y + offsetY}
-				}
-			}
-		}
-	}
-	changes := make([]PositionChange, 0, len(positions))
-	for _, node := range nodes {
-		if pos, ok := positions[node.ID]; ok {
-			changes = append(changes, PositionChange{NodeID: node.ID, X: pos.X, Y: pos.Y})
-		}
-	}
-	return changes
 }
 
 // GroupBounds 计算分组外框尺寸与左上角坐标。

@@ -447,33 +447,6 @@ func isActiveRunStatus(status string) bool {
 	return status == dto.RunStatusQueued || status == dto.RunStatusRunning
 }
 
-// UndoAtomically 令逆操作、画布回执和撤销状态同时提交；任一冲突都回滚。
-func (s *Store) UndoAtomically(ctx context.Context, c dto.ActionCard, apply func(any) error) error {
-	return s.Transaction(ctx, func(tx *Store) error {
-		i := c.Intent
-		p, e := tx.Permission(ctx, i.UserID, i.ProjectID, i.ConversationID)
-		if e != nil {
-			return e
-		}
-		if p.Mode == "read_only" || p.Version != i.PermissionVersion {
-			return errors.New("权限已变更")
-		}
-		if err := tx.recordUndo(ctx, c.Attempt.ID); err != nil {
-			return err
-		}
-		return apply(tx.db)
-	})
-}
-func (s *Store) recordUndo(ctx context.Context, id string) error {
-	r := s.db.WithContext(ctx).Model(&agentmodel.ExecutionAttempt{}).Where("id=? AND state=?", id, "completed").Update("state", "undone")
-	if r.Error != nil {
-		return r.Error
-	}
-	if r.RowsAffected != 1 {
-		return gorm.ErrRecordNotFound
-	}
-	return nil
-}
 func (s *Store) MarkObserved(ctx context.Context, id, state, raw string) error {
 	r := s.db.WithContext(ctx).Model(&agentmodel.ExecutionAttempt{}).Where("id=? AND state IN ?", id, []string{"claimed", "unconfirmed"}).Updates(map[string]any{"state": state, "receipt": raw, "updated_at": time.Now().UTC()})
 	if r.Error != nil {

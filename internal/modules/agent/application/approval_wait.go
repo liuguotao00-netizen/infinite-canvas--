@@ -15,6 +15,7 @@ import (
 	"mfncanvas/internal/modules/agent/repository"
 	"mfncanvas/internal/modules/agent/service"
 	"mfncanvas/internal/platform/kernel"
+	"mfncanvas/internal/shared/canvascap"
 )
 
 // WaitingCall 复用同一张等待表：present_choices 等待是表单，其它工具等待是审批。
@@ -409,14 +410,31 @@ func (s *Service) observeCanvasAction(ctx context.Context, card *dto.ActionCard,
 	if err := service.ValidateCanvasOperations(command.Operations, p.Nodes, p.Connections); err != nil {
 		return nil, kernel.BadRequest(err.Error())
 	}
-	receipt, err := s.ports.Canvas.ApplyOperations(ctx, i.UserID, i.ProjectID, i.ActionKey, p.Revision, command.Operations)
+	snapRes, err := s.ports.Canvas.ApplyOperationsWithSnapshot(ctx, i.UserID, i.ProjectID, i.ActionKey, p.Revision, command.Operations)
 	if err != nil {
 		return nil, err
 	}
 	result := cloneObjectMap(command.Result)
 	result["state"] = "completed"
-	result["revision"] = receipt.Revision
-	result["mutationId"] = receipt.MutationID
+	if command.RenameTo != "" {
+		if renameErr := s.ports.Canvas.RenameProject(ctx, i.UserID, i.ProjectID, command.RenameTo); renameErr == nil {
+			result["projectTitle"] = command.RenameTo
+			if fresh, freshErr := s.ports.Canvas.GetProject(ctx, i.UserID, i.ProjectID); freshErr == nil {
+				if h := snapshotHashOfProject(fresh); canvascap.IsValidSnapshotHash(h) {
+					snapRes.AfterSnapshotHash = h
+				}
+				if fresh.Revision > snapRes.Revision {
+					snapRes.Revision = fresh.Revision
+				}
+			}
+		}
+	}
+	result["revision"] = snapRes.Revision
+	result["mutationId"] = snapRes.MutationID
+	if rec, mutErr := s.recordCanvasMutation(ctx, i, snapRes, result); mutErr == nil && rec != nil {
+		result["undo"] = rec
+		result["undoStatus"] = agentmodel.CanvasMutationStatusApplied
+	}
 	return result, nil
 }
 

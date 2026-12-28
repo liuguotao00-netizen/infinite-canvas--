@@ -1,6 +1,12 @@
 package tools
 
-import agentservice "mfncanvas/internal/modules/agent/service"
+import (
+	"fmt"
+
+	agentservice "mfncanvas/internal/modules/agent/service"
+	"mfncanvas/internal/shared/canvascap"
+	canvaslayout "mfncanvas/internal/shared/canvaslayout"
+)
 
 func canvasCenterFromProjectRaw(project projectSnapshot) agentservice.Point {
 	viewport := mapField(project.Raw, "viewport")
@@ -68,9 +74,17 @@ func (r *Registry) createGroup(execCtx *ExecContext, args map[string]any) (map[s
 		if !ok {
 			return writeOutcome{result: map[string]any{"ok": false, "code": "invalid_group", "message": "无法计算分组范围"}}, nil
 		}
+		if err := validateNodeGeometry(x, y, width, height); err != nil {
+			return writeOutcome{}, err
+		}
 		groupId := newID("group")
 		if title == "" {
 			title = "组"
+		}
+		if groupDesc, hasGroup := canvascap.BuiltinRegistry().Resolve("group"); hasGroup {
+			if err := groupDesc.ValidatePatch(map[string]any{"title": title}); err != nil {
+				return writeOutcome{}, err
+			}
 		}
 		group := map[string]any{
 			"id": groupId, "type": "group", "title": title,
@@ -97,16 +111,39 @@ func (r *Registry) createGroup(execCtx *ExecContext, args map[string]any) (map[s
 
 func (r *Registry) arrangeNodes(execCtx *ExecContext, args map[string]any) (map[string]any, bool, error) {
 	requestedIDs := stringListArg(args, "nodeIds")
+	mode := canvaslayout.NormalizeMode(stringArg(args, "mode"))
 	return r.applyCanvasWrite(execCtx, func(project projectSnapshot) (writeOutcome, error) {
 		for _, id := range requestedIDs {
 			if findNode(project.Nodes, id) == nil {
 				return writeOutcome{result: nodeNotFound(id)}, nil
 			}
 		}
-		nodes := layoutNodes(project.Nodes)
-		changes := agentservice.ArrangeNodes(nodes, requestedIDs)
+		rawNodes := layoutNodes(project.Nodes)
+		nodes := make([]canvaslayout.Node, 0, len(rawNodes))
+		for _, n := range rawNodes {
+			nodes = append(nodes, canvaslayout.Node{
+				ID:        n.ID,
+				Type:      n.Type,
+				X:         n.X,
+				Y:         n.Y,
+				Width:     n.Width,
+				Height:    n.Height,
+				Locked:    n.Locked,
+				GroupID:   n.GroupID,
+				BatchRoot: n.BatchRoot,
+			})
+		}
+		edges := make([]canvaslayout.Edge, 0, len(project.Connections))
+		for _, conn := range project.Connections {
+			fromID := stringValue(conn["fromNodeId"])
+			toID := stringValue(conn["toNodeId"])
+			if fromID != "" && toID != "" {
+				edges = append(edges, canvaslayout.Edge{From: fromID, To: toID})
+			}
+		}
+		changes := canvaslayout.Arrange(nodes, edges, requestedIDs, mode)
 		if len(changes) == 0 {
-			return writeOutcome{result: map[string]any{"ok": true, "arrangedNodeIds": []string{}}}, nil
+			return writeOutcome{result: map[string]any{"ok": true, "mode": string(mode), "arrangedNodeIds": []string{}}}, nil
 		}
 		ops := make([]map[string]any, 0, len(changes))
 		changedIDs := make([]string, 0, len(changes))
@@ -114,6 +151,12 @@ func (r *Registry) arrangeNodes(execCtx *ExecContext, args map[string]any) (map[
 			node := findNode(project.Nodes, change.NodeID)
 			if node == nil {
 				continue
+			}
+			if err := canvascap.ValidateFiniteLimit(change.X, canvascap.MaxNodeCoordLimit, false); err != nil {
+				return writeOutcome{}, fmt.Errorf("整理节点 %s 水平坐标超限: %w", change.NodeID, err)
+			}
+			if err := canvascap.ValidateFiniteLimit(change.Y, canvascap.MaxNodeCoordLimit, false); err != nil {
+				return writeOutcome{}, fmt.Errorf("整理节点 %s 垂直坐标超限: %w", change.NodeID, err)
 			}
 			x, y := nodePosition(node)
 			ops = append(ops, map[string]any{
@@ -123,20 +166,9 @@ func (r *Registry) arrangeNodes(execCtx *ExecContext, args map[string]any) (map[
 			})
 			changedIDs = append(changedIDs, change.NodeID)
 		}
-		arranged := make([]string, 0, len(requestedIDs))
-		if len(requestedIDs) > 0 {
-			arranged = append(arranged, requestedIDs...)
-		} else {
-			for _, node := range project.Nodes {
-				metadata := metadataOf(node)
-				if stringValue(metadata["groupId"]) == "" && metadata["groupId"] == nil {
-					arranged = append(arranged, nodeIDOf(node))
-				}
-			}
-		}
 		return writeOutcome{
 			ops:     ops,
-			result:  map[string]any{"ok": true, "arrangedNodeIds": arranged},
+			result:  map[string]any{"ok": true, "mode": string(mode), "arrangedNodeIds": changedIDs},
 			nodeIDs: changedIDs,
 		}, nil
 	})

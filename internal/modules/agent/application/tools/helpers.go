@@ -276,9 +276,10 @@ func layoutNodes(nodes []map[string]any) []agentservice.LayoutNode {
 		metadata := metadataOf(node)
 		groupId, _ := metadata["groupId"].(string)
 		isBatchRoot, _ := metadata["isBatchRoot"].(bool)
+		locked, _ := metadata["locked"].(bool)
 		result = append(result, agentservice.LayoutNode{
 			ID: nodeIDOf(node), Type: nodeTypeOf(node), X: x, Y: y, Width: width, Height: height,
-			GroupID: groupId, BatchRoot: isBatchRoot,
+			Locked: locked, GroupID: groupId, BatchRoot: isBatchRoot,
 		})
 	}
 	return result

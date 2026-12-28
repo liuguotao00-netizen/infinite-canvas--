@@ -9,6 +9,7 @@ import (
 	agentmodel "mfncanvas/internal/modules/agent/model"
 	agentservice "mfncanvas/internal/modules/agent/service"
 	"mfncanvas/internal/platform/kernel"
+	"mfncanvas/internal/shared/canvascap"
 )
 
 // snapshotWithProjection 读取同一时刻的事件水位、工具调用与当前等待指针，生成带版本化投影的公开快照。
@@ -21,6 +22,7 @@ func (s *Service) snapshotWithProjection(ctx context.Context, run *agentdto.Agen
 	var calls []agentdto.AgentToolCall
 	var waiting *agentmodel.WaitingCall
 	var usages []agentdto.RunContextUsageProjection
+	var mutations []agentmodel.AgentCanvasMutation
 	consistent := false
 	for attempt := 0; attempt < 4; attempt++ {
 		seq, err := s.store.LatestEventSequence(ctx, run.ID)
@@ -28,6 +30,10 @@ func (s *Service) snapshotWithProjection(ctx context.Context, run *agentdto.Agen
 			return agentdto.RunSnapshot{}, err
 		}
 		loadedCalls, err := s.store.ListToolCallsByRun(ctx, run.ID)
+		if err != nil {
+			return agentdto.RunSnapshot{}, err
+		}
+		loadedMutations, err := s.store.ListCanvasMutationsByRun(ctx, run.UserID, run.ID)
 		if err != nil {
 			return agentdto.RunSnapshot{}, err
 		}
@@ -49,7 +55,7 @@ func (s *Service) snapshotWithProjection(ctx context.Context, run *agentdto.Agen
 		if err != nil {
 			return agentdto.RunSnapshot{}, err
 		}
-		latestSeq, calls, waiting, usages = seq, loadedCalls, loadedWaiting, loadedUsages
+		latestSeq, calls, waiting, usages, mutations = seq, loadedCalls, loadedWaiting, loadedUsages, loadedMutations
 		if after == seq {
 			consistent = true
 			break
@@ -57,15 +63,26 @@ func (s *Service) snapshotWithProjection(ctx context.Context, run *agentdto.Agen
 	}
 	snapshot := runSnapshot(run, latestSeq)
 	if consistent {
-		snapshot.Projection = buildRunProjection(latestSeq, calls, waiting, usages)
+		snapshot.Projection = buildRunProjection(latestSeq, calls, waiting, usages, mutations)
 	}
 	return snapshot, nil
 }
 
-func buildRunProjection(latestSeq int64, calls []agentdto.AgentToolCall, waiting *agentmodel.WaitingCall, usages []agentdto.RunContextUsageProjection) *agentdto.RunSnapshotProjection {
+func buildRunProjection(latestSeq int64, calls []agentdto.AgentToolCall, waiting *agentmodel.WaitingCall, usages []agentdto.RunContextUsageProjection, mutations []agentmodel.AgentCanvasMutation) *agentdto.RunSnapshotProjection {
+	mutationsByStep := make(map[string]agentmodel.AgentCanvasMutation, len(mutations))
+	for _, mut := range mutations {
+		if strings.TrimSpace(mut.StepID) != "" {
+			mutationsByStep[mut.StepID] = mut
+		}
+	}
 	tools := make([]agentdto.RunToolProjection, 0, len(calls))
 	for _, call := range calls {
-		kind, payload, ok := buildToolProjectionEntry(call, waiting)
+		var mutation *agentmodel.AgentCanvasMutation
+		if m, ok := mutationsByStep[call.CallID]; ok {
+			copyM := m
+			mutation = &copyM
+		}
+		kind, payload, ok := buildToolProjectionEntry(call, waiting, mutation)
 		if !ok {
 			continue
 		}
@@ -104,7 +121,7 @@ func buildRunProjection(latestSeq int64, calls []agentdto.AgentToolCall, waiting
 	return projection
 }
 
-func buildToolProjectionEntry(call agentdto.AgentToolCall, waiting *agentmodel.WaitingCall) (string, any, bool) {
+func buildToolProjectionEntry(call agentdto.AgentToolCall, waiting *agentmodel.WaitingCall, mutation *agentmodel.AgentCanvasMutation) (string, any, bool) {
 	result := map[string]any{}
 	if strings.TrimSpace(call.ResultJSON) != "" {
 		if json.Unmarshal([]byte(call.ResultJSON), &result) != nil {
@@ -127,6 +144,28 @@ func buildToolProjectionEntry(call agentdto.AgentToolCall, waiting *agentmodel.W
 	case agentdto.ToolStatusCompleted:
 		result["ok"] = true
 		payload := buildToolCompletedPayload(call.CallID, call.ToolName, class, result, nil)
+		if mutation != nil {
+			switch mutation.Status {
+			case agentmodel.CanvasMutationStatusApplied, agentmodel.CanvasMutationStatusUndone:
+				if canvascap.IsValidSnapshotHash(mutation.AfterSnapshotHash) {
+					receipt := &agentdto.CanvasUndoReceipt{
+						RunID:                mutation.RunID,
+						CanvasID:             mutation.CanvasID,
+						StepID:               mutation.StepID,
+						ExpectedSnapshotHash: mutation.AfterSnapshotHash,
+					}
+					payload.Undo = receipt
+					result["undo"] = receipt
+				}
+				payload.UndoStatus = mutation.Status
+				result["undoStatus"] = mutation.Status
+			default:
+				payload.Undo = nil
+				payload.UndoStatus = ""
+				delete(result, "undo")
+				delete(result, "undoStatus")
+			}
+		}
 		if payload.Outcome == "" {
 			if call.Outcome != "" {
 				payload.Outcome = call.Outcome

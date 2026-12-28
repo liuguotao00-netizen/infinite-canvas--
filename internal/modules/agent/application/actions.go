@@ -16,6 +16,7 @@ import (
 	"mfncanvas/internal/modules/agent/repository"
 	"mfncanvas/internal/modules/agent/service"
 	"mfncanvas/internal/platform/kernel"
+	"mfncanvas/internal/shared/canvascap"
 )
 
 type frozenCanvas struct {
@@ -63,7 +64,7 @@ func (s *Service) DecideAction(ctx context.Context, user string, d dto.ActionDec
 // decideAction 区分人工与自动来源；自动来源只能由服务端授权决策调用，客户端幂等键前缀不决定来源。
 func (s *Service) decideAction(ctx context.Context, user string, d dto.ActionDecision, source string) (dto.ActionCard, error) {
 	var zero dto.ActionCard
-	if d.ApprovalID == "" || strings.TrimSpace(d.Key) == "" || len(d.Key) > 100 || (d.Decision != "approved" && d.Decision != "rejected" && d.Decision != "cancelled" && d.Decision != "observe" && d.Decision != "undo") {
+	if d.ApprovalID == "" || strings.TrimSpace(d.Key) == "" || len(d.Key) > 100 || (d.Decision != "approved" && d.Decision != "rejected" && d.Decision != "cancelled" && d.Decision != "observe") {
 		return zero, kernel.BadRequest("无效审批决定")
 	}
 	if err := s.requireActiveAccount(ctx, user); err != nil {
@@ -101,47 +102,6 @@ func (s *Service) decideAction(ctx context.Context, user string, d dto.ActionDec
 	access, err := s.store.Permission(ctx, user, i.ProjectID, i.ConversationID)
 	if err != nil {
 		return zero, err
-	}
-	if d.Decision == "undo" {
-		if c.Attempt.State == "undone" {
-			return c, nil
-		}
-		if access.Mode == "read_only" || access.Version != i.PermissionVersion || c.Attempt.State != "completed" || i.Stage != "canvas" || !service.IsUndoableTool(i.Tool) {
-			return zero, kernel.BadRequest("当前动作不可撤销")
-		}
-		policy, e := s.loadToolPolicy(ctx, i.RunID, user, "approval")
-		if e != nil {
-			return zero, e
-		}
-		for _, n := range policy.DisabledTools {
-			if n == i.Tool {
-				return zero, kernel.BadRequest("工具已停用")
-			}
-		}
-		var command frozenCanvas
-		if json.Unmarshal([]byte(i.Command), &command) != nil {
-			return zero, kernel.BadRequest("操作损坏")
-		}
-		inverse, e := service.ReverseCanvas(command.Operations, p.Nodes, p.Connections)
-		if e != nil {
-			return zero, kernel.BadRequest(e.Error())
-		}
-		canvas, ok := s.ports.Canvas.(dto.CanvasUnitPort)
-		if !ok {
-			return zero, kernel.BadRequest("缺少事务画布端口")
-		}
-		e = s.store.UndoAtomically(ctx, c, func(unit any) error {
-			return canvas.ApplyInUnit(ctx, unit, user, i.ProjectID, "undo-"+i.ActionKey, p.Revision, inverse)
-		})
-		if e != nil {
-			if latest, readErr := load(); readErr == nil && latest.Attempt.State == "undone" {
-				return latest, nil
-			}
-			return zero, e
-		}
-		canvas.NotifyCommitted(ctx, user, i.ProjectID)
-		s.invalidateReadCache(i.RunID)
-		return load()
 	}
 	if d.Decision == "observe" {
 		if access.Mode == "read_only" || access.Version != i.PermissionVersion {
@@ -385,18 +345,52 @@ func (s *Service) decideAction(ctx context.Context, user string, d dto.ActionDec
 	if !claimedAttempt {
 		return load()
 	}
-	receipt, applyErr := s.ports.Canvas.ApplyOperations(ctx, user, i.ProjectID, i.ActionKey, p.Revision, command.Operations)
+	snapRes, applyErr := s.ports.Canvas.ApplyOperationsWithSnapshot(ctx, user, i.ProjectID, i.ActionKey, p.Revision, command.Operations)
 	status := "completed"
-	raw, _ := json.Marshal(receipt)
+	var raw []byte
 	var result map[string]any
+	var undoReceipt *dto.CanvasUndoReceipt
 	if applyErr != nil {
 		status = "unconfirmed"
 		raw = []byte(`{"message":"画布提交结果待核对"}`)
 		result = map[string]any{"message": "画布提交结果待核对", "state": status}
 	} else {
 		result = cloneObjectMap(command.Result)
-		result["revision"] = receipt.Revision
-		result["mutationId"] = receipt.MutationID
+		projectTitle := ""
+		if command.RenameTo != "" {
+			if renameErr := s.ports.Canvas.RenameProject(ctx, user, i.ProjectID, command.RenameTo); renameErr == nil {
+				projectTitle = command.RenameTo
+				result["projectTitle"] = command.RenameTo
+				// 标题属于语义字段，重命名成功后重算最新快照哈希以保证撤销 CAS 哈希准确命中。
+				if fresh, freshErr := s.ports.Canvas.GetProject(ctx, user, i.ProjectID); freshErr == nil {
+					if h := snapshotHashOfProject(fresh); canvascap.IsValidSnapshotHash(h) {
+						snapRes.AfterSnapshotHash = h
+					}
+					if fresh.Revision > snapRes.Revision {
+						snapRes.Revision = fresh.Revision
+					}
+				}
+			}
+		}
+		result["revision"] = snapRes.Revision
+		result["mutationId"] = snapRes.MutationID
+		if rec, mutErr := s.recordCanvasMutation(ctx, i, snapRes, result); mutErr != nil {
+			s.logger.Warn("record agent canvas mutation failed", "run_id", i.RunID, "step_id", i.CallID, "err", mutErr)
+		} else if rec != nil {
+			undoReceipt = rec
+			result["undo"] = rec
+			result["undoStatus"] = agentmodel.CanvasMutationStatusApplied
+		}
+		attemptReceipt := canvasAttemptReceipt{
+			Revision:     snapRes.Revision,
+			MutationID:   snapRes.MutationID,
+			ProjectTitle: projectTitle,
+			Undo:         undoReceipt,
+		}
+		if undoReceipt != nil {
+			attemptReceipt.UndoStatus = agentmodel.CanvasMutationStatusApplied
+		}
+		raw, _ = json.Marshal(attemptReceipt)
 	}
 	// 画布由自身事务提交；尝试回执与业务结果先独立持久化，再经统一工具终态写入器投影一次。
 	if err := s.store.Transaction(ctx, func(tx *repository.Store) error {
@@ -408,11 +402,6 @@ func (s *Service) decideAction(ctx context.Context, user string, d dto.ActionDec
 	latestCard, loadErr := load()
 	if loadErr != nil {
 		return zero, loadErr
-	}
-	if status == "completed" && command.RenameTo != "" {
-		if renameErr := s.ports.Canvas.RenameProject(ctx, user, i.ProjectID, command.RenameTo); renameErr == nil {
-			result["projectTitle"] = command.RenameTo
-		}
 	}
 	if status != "completed" {
 		// 结果未知：保持等待与工具 pending 待核对，恢复观察用原动作键补写，不新建第二次动作。
@@ -427,8 +416,8 @@ func (s *Service) decideAction(ctx context.Context, user string, d dto.ActionDec
 	latestCard.Attempt.Receipt = string(raw)
 	s.finishApprovalWaiting(ctx, &latestCard, "approved", true, "completed", result)
 	_ = s.emitCanvasChangedEvent(ctx, i.RunID, "", 0, dto.CanvasChangedPayload{
-		ProjectID: i.ProjectID, Revision: receipt.Revision, BaseRevision: p.Revision, MutationID: receipt.MutationID,
-		Source: "agent", NodeIDs: anyStringList(result["nodeIds"]), Operations: command.Operations,
+		ProjectID: i.ProjectID, Revision: snapRes.Revision, BaseRevision: p.Revision, MutationID: snapRes.MutationID,
+		Source: "agent", NodeIDs: anyStringList(result["nodeIds"]), Operations: command.Operations, Undo: undoReceipt,
 	})
 	return load()
 }

@@ -27,6 +27,12 @@ func (handlerFakeCanvas) GetProject(_ context.Context, _, _ string) (agentdto.Ca
 func (handlerFakeCanvas) ApplyOperations(_ context.Context, _, _, mutationID string, _ int64, _ []map[string]any) (agentdto.CanvasApplyResult, error) {
 	return agentdto.CanvasApplyResult{Revision: 2, MutationID: mutationID}, nil
 }
+func (handlerFakeCanvas) ApplyOperationsWithSnapshot(_ context.Context, _, _, mutationID string, _ int64, _ []map[string]any) (agentdto.CanvasSemanticSnapshotResult, error) {
+	return agentdto.CanvasSemanticSnapshotResult{Revision: 2, MutationID: mutationID}, nil
+}
+func (handlerFakeCanvas) UndoSemanticSnapshot(_ context.Context, _, _, _, beforeHash, _ string, _ func(unit any) error) (agentdto.CanvasSemanticUndoResult, error) {
+	return agentdto.CanvasSemanticUndoResult{Revision: 3, CurrentSnapshotHash: beforeHash}, nil
+}
 func (handlerFakeCanvas) RenameProject(_ context.Context, _, _, _ string) error { return nil }
 
 type handlerFakeCatalog struct{}
@@ -367,5 +373,35 @@ func TestSSEStreamsEphemeralAgentDeltaWithoutIDOrCursorAdvance(t *testing.T) {
 	}
 	if !strings.Contains(body, `"kind":"run_cancelled"`) {
 		t.Fatalf("终态检查点 run_cancelled 缺失:\n%s", body)
+	}
+}
+
+func TestUndoCanvasStepHandlerAndLegacyDecideUndoRejected(t *testing.T) {
+	_, endpoints := newHandlerTestService(t)
+
+	// 未登录访问撤销端点返回 401。
+	unauth := endpoints
+	unauth.UserFromContext = nil
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/agent/runs/r1/undo", strings.NewReader(`{"stepId":"s1","expectedSnapshotHash":"`+strings.Repeat("a", 64)+`"}`))
+	unauth.UndoCanvasStep(rec, req, "r1")
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthorized undo status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 非法哈希返回 400 invalid_argument。
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/agent/runs/r1/undo", strings.NewReader(`{"stepId":"s1","expectedSnapshotHash":"not-hex"}`))
+	endpoints.UndoCanvasStep(rec, req, "r1")
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"invalid_argument"`) {
+		t.Fatalf("invalid hash expected 400 invalid_argument, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 旧双轨 POST /api/v1/agent/actions/decide 传 decision="undo" 返回 400 invalid_argument。
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/agent/actions/decide", strings.NewReader(`{"approvalId":"ap1","projectId":"p1","conversationId":"c1","version":1,"digest":"d","idempotencyKey":"k","decision":"undo"}`))
+	endpoints.DecideAction(rec, req)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"invalid_argument"`) {
+		t.Fatalf("legacy decide undo expected 400 invalid_argument, got %d body=%s", rec.Code, rec.Body.String())
 	}
 }
