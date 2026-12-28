@@ -66,11 +66,50 @@ export type GenerationTaskConsumePayload = {
     signal?: AbortSignal;
 };
 
+export type CanvasSyncOutboxMutationItem = {
+    projectId: string;
+    projectTitle: string;
+    mutationId: string;
+    baseRevision?: number;
+    operationCount: number;
+    updatedAt: string;
+    repairCount: number;
+    reconcileCount: number;
+};
+
+export type CanvasSyncOutboxDeleteItem = {
+    projectId: string;
+    title?: string;
+    requestedAt: string;
+    error?: string;
+};
+
+export type CanvasSyncOutboxSnapshot = {
+    phase: "inactive" | "hydrating" | "ready" | "failed";
+    syncing: boolean;
+    syncQueued: boolean;
+    retryAttempt: number;
+    pendingMutations: CanvasSyncOutboxMutationItem[];
+    pendingDeletes: CanvasSyncOutboxDeleteItem[];
+};
+
+const EMPTY_CANVAS_SYNC_OUTBOX_SNAPSHOT: CanvasSyncOutboxSnapshot = {
+    phase: "inactive",
+    syncing: false,
+    syncQueued: false,
+    retryAttempt: 0,
+    pendingMutations: [],
+    pendingDeletes: [],
+};
+
 export type AccountSyncPort = {
     hasRemoteUserDataSyncSession(): boolean;
     saveRemoteUserDataNow(input?: string | readonly string[]): Promise<void>;
     saveRemoteCanvasIfDirty(projectId: string): Promise<boolean>;
     subscribeRemoteUserDataReady(listener: () => void | Promise<void>): () => void;
+    getCanvasSyncOutboxSnapshot(): CanvasSyncOutboxSnapshot;
+    subscribeCanvasSyncOutbox(listener: () => void): () => void;
+    resolveCanvasConflictWithRemote(projectId: string): Promise<void>;
 };
 
 export type CanvasGenerationLiveProjectAdapterInput = {
@@ -227,6 +266,20 @@ export function saveRemoteCanvasIfDirty(projectId: string): Promise<boolean> {
 }
 export function subscribeRemoteUserDataReady(listener: () => void | Promise<void>): () => void {
     return getClientRuntime().session.subscribeRemoteUserDataReady(listener);
+}
+/** 读取当前画布同步 Outbox 快照；运行时未安装时返回稳定空快照，兼容 useSyncExternalStore。 */
+export function getCanvasSyncOutboxSnapshot(): CanvasSyncOutboxSnapshot {
+    if (!installedRuntime) return EMPTY_CANVAS_SYNC_OUTBOX_SNAPSHOT;
+    return installedRuntime.session.getCanvasSyncOutboxSnapshot();
+}
+/** 订阅画布同步 Outbox 变化；运行时未安装时返回 noop 退订。 */
+export function subscribeCanvasSyncOutbox(listener: () => void): () => void {
+    if (!installedRuntime) return () => undefined;
+    return installedRuntime.session.subscribeCanvasSyncOutbox(listener);
+}
+/** 冲突态安全逃生通道：先备份本地恢复副本，再清除阻塞日志并采用云端最新画布。 */
+export function resolveCanvasConflictWithRemote(projectId: string): Promise<void> {
+    return getClientRuntime().session.resolveCanvasConflictWithRemote(projectId);
 }
 
 export function deleteCanvasProjectsWithRemoteSync(ids: string[]): Promise<void> {

@@ -12,7 +12,6 @@ import { fetchModelCatalog, type ModelCatalogResponse } from "@/shared/api/model
 import { apiGet } from "@/shared/api/client";
 import { indexedDbStorage } from "@/shared/lib/indexed-db-storage";
 import { parsePersistedAiConfig, serializePersistedAiConfig } from "@/shared/lib/model-config-persist";
-import { useAccountCenterStore } from "@/shared/stores/use-account-center-store";
 import { useUserStore } from "@/shared/stores/use-user-store";
 
 import type { AiConfig, CatalogModelCost, ModelCapability } from "@/shared/lib/model-config-pure";
@@ -28,6 +27,8 @@ type ConfigStore = {
     isPublicSettingsLoading: boolean;
     /** 公开配置与模型目录加载状态（供 ModelPicker 展示加载中/失败重试态）。 */
     catalogStatus: "idle" | "loading" | "ready" | "error";
+    /** 缺默认模型时应急快速配置弹窗的开关态（单一内存态，不持久化）。 */
+    configDialogOpen: boolean;
     shouldPromptContinue: boolean;
     updateConfig: <K extends keyof AiConfig>(key: K, value: AiConfig[K]) => void;
     loadPublicSettings: () => Promise<void>;
@@ -163,6 +164,7 @@ export const useConfigStore = create<ConfigStore>()(
             storageConfig: null,
             isPublicSettingsLoading: false,
             catalogStatus: "idle",
+            configDialogOpen: false,
             shouldPromptContinue: false,
             updateConfig: (key, value) =>
                 set((state) => ({
@@ -222,17 +224,10 @@ export const useConfigStore = create<ConfigStore>()(
             },
             isAiConfigReady: (config, model) => isAiConfigReady(config, model),
             openConfigDialog: (shouldPromptContinue = false) => {
-                // 配置弹窗单一状态：直接打开账户中心 preferences 分区，不再维护独立 isConfigOpen。
-                useAccountCenterStore.getState().openAccountCenter("preferences");
-                set({ shouldPromptContinue });
+                set({ configDialogOpen: true, shouldPromptContinue });
             },
             setConfigDialogOpen: (isOpen) => {
-                if (isOpen) {
-                    useAccountCenterStore.getState().openAccountCenter("preferences");
-                    return;
-                }
-                const accountCenter = useAccountCenterStore.getState();
-                if (accountCenter.open && accountCenter.section === "preferences") accountCenter.closeAccountCenter();
+                set({ configDialogOpen: isOpen });
             },
             clearPromptContinue: () => set({ shouldPromptContinue: false }),
         }),

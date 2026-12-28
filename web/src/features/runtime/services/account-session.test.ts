@@ -20,9 +20,19 @@ const clearQueries = vi.fn(() => {
 const clearCanvasVideoPreviewCache = vi.fn(() => {
     calls.push("clearVideoPreview");
 });
+const clearAllCanvasTransientState = vi.fn(() => {
+    calls.push("clearCanvasTransient");
+});
+const clearClientDiagnostics = vi.fn(() => {
+    calls.push("clearClientDiagnostics");
+});
 const canvasSetState = vi.fn(() => {
     calls.push("resetCanvasMemory");
 });
+
+vi.mock("@/shared/lib/client-diagnostics", () => ({
+    clearClientDiagnostics: () => clearClientDiagnostics(),
+}));
 
 vi.mock("@/shared/lib/query-client", () => ({
     appQueryClient: {
@@ -56,6 +66,7 @@ vi.mock("@/features/asset-state", () => ({
 }));
 vi.mock("@/features/canvas", () => ({
     CANVAS_STORE_KEY: "canvas-key",
+    clearAllCanvasTransientState: () => clearAllCanvasTransientState(),
     clearAllUploadPreviews: vi.fn(),
     clearCanvasVideoPreviewCache: () => clearCanvasVideoPreviewCache(),
     flushCanvasStorePersistence: () => flushCanvasStorePersistence(),
@@ -102,6 +113,8 @@ describe("account-session 切号顺序", () => {
         cancelQueries.mockClear();
         clearQueries.mockClear();
         clearCanvasVideoPreviewCache.mockClear();
+        clearAllCanvasTransientState.mockClear();
+        clearClientDiagnostics.mockClear();
         canvasSetState.mockClear();
         flushCanvasStorePersistence.mockImplementation(async () => {
             calls.push("flushCanvas");
@@ -138,6 +151,8 @@ describe("account-session 切号顺序", () => {
         const cancelIdx = calls.indexOf("queryCancel");
         const clearIdx = calls.indexOf("queryClear");
         const resetVideoIdx = calls.indexOf("clearVideoPreview");
+        const resetTransientIdx = calls.indexOf("clearCanvasTransient");
+        const resetDiagnosticsIdx = calls.indexOf("clearClientDiagnostics");
         const resetCanvasIdx = calls.indexOf("resetCanvasMemory");
         const flushCanvasIdx = calls.indexOf("flushCanvas");
         const flushAssetIdx = calls.indexOf("flushAsset");
@@ -146,7 +161,10 @@ describe("account-session 切号顺序", () => {
         expect(cancelIdx).toBeGreaterThanOrEqual(0);
         expect(clearIdx).toBeGreaterThan(cancelIdx);
         expect(resetVideoIdx).toBeGreaterThan(clearIdx);
+        expect(resetTransientIdx).toBeGreaterThan(clearIdx);
+        expect(resetDiagnosticsIdx).toBeGreaterThan(clearIdx);
         expect(resetCanvasIdx).toBeGreaterThan(clearIdx);
+        expect(canvasSetState).toHaveBeenCalledWith(expect.objectContaining({ projects: [], draftProjects: {} }));
         // 内存清理必须在异步 flushCanvasStorePersistence 之前同步完成。
         expect(flushCanvasIdx).toBeGreaterThan(resetCanvasIdx);
         expect(flushAssetIdx).toBeGreaterThan(flushCanvasIdx);

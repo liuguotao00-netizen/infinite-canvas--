@@ -9,6 +9,9 @@ export type ViewportTransform = {
 
 type CanvasBackgroundMode = "dots" | "lines" | "blank";
 
+/** 画布连线几何样式（全栈一等文档字段）：平滑贝塞尔曲线 / 8px 圆角正交折线 / 直线。 */
+export type CanvasConnectionStyle = "bezier" | "step" | "straight";
+
 export type ConnectionHandle = {
     nodeId: string;
     handleType: "source" | "target";
@@ -63,6 +66,8 @@ export type CanvasProject = {
     autoTitlePending: boolean;
     pendingAgentRequest?: CanvasPendingAgentRequest;
     backgroundMode: CanvasBackgroundMode;
+    /** 画布连线几何样式：缺省按 "bezier" 渲染，显式切换后随文档同步与撤销/重做。 */
+    connectionStyle?: CanvasConnectionStyle;
     showImageInfo: boolean;
     viewport: ViewportTransform;
     sidePanel: CanvasSidePanelState;

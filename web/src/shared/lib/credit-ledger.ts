@@ -17,12 +17,6 @@ export const creditLogTypeLabels: Record<string, string> = {
     billing: "模型调用",
 };
 
-export const creditLogPoolLabels: Record<string, string> = {
-    general: "通用",
-    image: "图片",
-    video: "视频",
-};
-
 /** income=充值记录，expenses=算力消耗历史 */
 export const walletHistoryTypeOptions = [
     { value: "income", label: "充值记录" },

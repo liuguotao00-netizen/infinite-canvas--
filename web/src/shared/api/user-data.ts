@@ -31,6 +31,7 @@ type RemoteAssetPage = {
 
 export type CanvasLibrarySummary = Pick<CanvasProject, "id" | "title" | "revision" | "createdAt" | "updatedAt"> & {
     nodeCount: number;
+    thumbnailUrl?: string;
     previewNodes: CanvasProject["nodes"];
 };
 
@@ -70,6 +71,7 @@ export type CanvasOperation =
               | "activeChatId"
               | "agentConfig"
               | "backgroundMode"
+              | "connectionStyle"
               | "showImageInfo"
               | "sidePanel"
               | "agentPanel"
@@ -91,7 +93,11 @@ export type CanvasOperationsRequest = {
 export type CanvasOperationsResult = {
     revision: number;
     mutationId?: string;
-    project: CanvasProject & { revision: number };
+    updatedAt?: string;
+    createdAt?: string;
+    project?: CanvasProject & { revision: number };
+    merged?: boolean;
+    repaired?: boolean;
     replayed?: boolean;
 };
 

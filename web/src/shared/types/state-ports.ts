@@ -27,6 +27,8 @@ export type CanvasStatePort = {
     getProjects(): CanvasProject[];
     setProjects(projects: CanvasProject[]): void;
     updateProjects(updater: (projects: CanvasProject[]) => CanvasProject[]): void;
+    /** 清理指定画布 ID 对应的未物化内存草稿与 history.state 凭证，防止删除后浏览器后退复活。 */
+    discardDraftProjects?(ids: string[]): void;
     setSaveStatus(id: string, status: CanvasProjectSaveStatus, detail?: string): void;
     subscribe(listener: (projects: CanvasProject[]) => void): () => void;
     /** 返回指定画布的内容单调版本号（仅非 viewport 内容编辑递增），供同步层 O(1) 判定脏画布。 */

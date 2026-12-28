@@ -191,6 +191,14 @@ type CanvasAgentDeferredCompletedAction = {
     summary?: string;
 };
 
+/** 单步画布变更的 CAS 撤销回执：仅由服务端对可撤销的画布写操作签发。 */
+export type CanvasUndoReceipt = {
+    runId: string;
+    canvasId: string;
+    stepId: string;
+    expectedSnapshotHash: string;
+};
+
 /** 归约阶段从真实工具结果生成的安全可读回执；只保留展示事实，不保存原始 result。 */
 export type CanvasAgentToolReceipt = {
     facts: string[];
@@ -237,6 +245,8 @@ export type CanvasAgentToolEvent = {
     attempt?: number;
     maxAttempts?: number;
     protocolIssue?: CanvasAgentProtocolIssueCode;
+    undo?: CanvasUndoReceipt;
+    undoStatus?: "applied" | "undone";
 };
 
 /** 审批/表单等待独立状态，不写入工具终态卡。 */

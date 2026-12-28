@@ -1,17 +1,15 @@
 import type { CSSProperties } from "react";
-import { Avatar, Tooltip } from "antd";
+import { Tooltip } from "antd";
 import { Keyboard, Moon, Sun } from "lucide-react";
 import { Link } from "react-router";
-import { useEffect } from "react";
 
-import { getAuthUserDisplayName } from "@/shared/api/auth";
-import { CreditSymbol } from "@/shared/constant/credits";
 import { AnimatedThemeToggler } from "@/shared/components/ui/animated-theme-toggler";
+import { CreditSymbol } from "@/shared/constant/credits";
 import { canvasThemes } from "@/shared/lib/canvas-theme";
 import { cn } from "@/shared/lib/utils";
-import { useAccountCenterStore } from "@/shared/stores/use-account-center-store";
 import { useThemeStore } from "@/shared/stores/use-theme-store";
 import { useUserStore } from "@/shared/stores/use-user-store";
+import { UserAccountPopover } from "./user-account-popover";
 
 type UserStatusActionsProps = {
     variant?: "default" | "canvas";
@@ -22,25 +20,30 @@ export function UserStatusActions({ variant = "default", onOpenShortcuts }: User
     const theme = useThemeStore((state) => state.theme);
     const setTheme = useThemeStore((state) => state.setTheme);
     const user = useUserStore((state) => state.user);
-    const openAccountCenter = useAccountCenterStore((state) => state.openAccountCenter);
-    const setShortcutsHandler = useAccountCenterStore((state) => state.setShortcutsHandler);
     const canvasTheme = canvasThemes[theme];
-    const userName = getAuthUserDisplayName(user);
     const credits = user?.credits ?? 0;
-    const avatarUrl = user?.avatarUrl?.trim();
-    const avatarText = (userName.trim()[0] || "U").toUpperCase();
-    const naturalIconClass = "inline-flex size-7 shrink-0 items-center justify-center text-zinc-600 transition hover:text-zinc-950 dark:text-zinc-300 dark:hover:text-white [&_svg]:size-4";
+    const naturalIconClass =
+        "inline-flex size-7 shrink-0 items-center justify-center text-zinc-600 transition hover:text-zinc-950 dark:text-zinc-300 dark:hover:text-white [&_svg]:size-4";
     const iconStyle: CSSProperties | undefined = variant === "canvas" ? { color: canvasTheme.node.text } : undefined;
-    const avatarStyle: CSSProperties | undefined = variant === "canvas" ? { borderColor: canvasTheme.toolbar.border, color: canvasTheme.node.text, background: "transparent" } : undefined;
-
-    useEffect(() => {
-        if (!onOpenShortcuts) return;
-        setShortcutsHandler(onOpenShortcuts);
-        return () => setShortcutsHandler(null);
-    }, [onOpenShortcuts, setShortcutsHandler]);
 
     return (
         <div className="inline-flex shrink-0 items-center gap-1">
+            {onOpenShortcuts ? (
+                <button
+                    type="button"
+                    className={
+                        variant === "canvas"
+                            ? "grid size-8 shrink-0 place-items-center rounded-full transition hover:bg-black/5 dark:hover:bg-white/10"
+                            : naturalIconClass
+                    }
+                    style={iconStyle}
+                    onClick={onOpenShortcuts}
+                    aria-label="快捷键"
+                    title="快捷键"
+                >
+                    <Keyboard className="size-4" />
+                </button>
+            ) : null}
             {user ? (
                 <div
                     className={cn(
@@ -51,19 +54,19 @@ export function UserStatusActions({ variant = "default", onOpenShortcuts }: User
                     style={variant === "canvas" ? { borderColor: canvasTheme.toolbar.border } : undefined}
                 >
                     <Tooltip title="查看账单" placement="bottom">
-                        <button
-                            type="button"
-                            onClick={() => openAccountCenter("billing")}
+                        <Link
+                            to="/account/billing"
                             className={cn(
-                                "flex h-full items-center gap-1 px-2.5 tabular-nums",
-                                variant === "default" && "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-950 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-white",
+                                "flex h-full items-center gap-1 px-2.5 tabular-nums transition",
+                                variant === "default" &&
+                                    "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-950 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-white",
                             )}
                             style={variant === "canvas" ? { color: canvasTheme.node.text } : undefined}
                             aria-label="查看账单"
                         >
                             <CreditSymbol className="text-sm leading-none" />
                             <span>{credits.toLocaleString()}</span>
-                        </button>
+                        </Link>
                     </Tooltip>
                     <Link
                         to="/recharge"
@@ -82,22 +85,24 @@ export function UserStatusActions({ variant = "default", onOpenShortcuts }: User
                         充值
                     </Link>
                 </div>
-            ) : null}
-            {!user && onOpenShortcuts ? (
-                <button type="button" className={naturalIconClass} style={iconStyle} onClick={onOpenShortcuts} aria-label="快捷键" title="快捷键">
-                    <Keyboard className="size-4" />
-                </button>
-            ) : null}
-            {!user ? (
-                <Link to="/login" className="px-1.5 text-sm font-medium text-zinc-600 underline-offset-4 transition hover:text-zinc-950 hover:underline dark:text-zinc-300 dark:hover:text-zinc-100" style={iconStyle}>
+            ) : (
+                <Link
+                    to="/login"
+                    className="px-1.5 text-sm font-medium text-zinc-600 underline-offset-4 transition hover:text-zinc-950 hover:underline dark:text-zinc-300 dark:hover:text-zinc-100"
+                    style={iconStyle}
+                >
                     登录
                 </Link>
-            ) : null}
+            )}
             {user ? (
                 <AnimatedThemeToggler
                     theme={theme}
                     onThemeChange={setTheme}
-                    className={variant === "canvas" ? "inline-flex size-7 shrink-0 items-center justify-center rounded-full transition hover:bg-black/5 dark:hover:bg-white/10 [&_svg]:size-4" : naturalIconClass}
+                    className={
+                        variant === "canvas"
+                            ? "inline-flex size-7 shrink-0 items-center justify-center rounded-full transition hover:bg-black/5 dark:hover:bg-white/10 [&_svg]:size-4"
+                            : naturalIconClass
+                    }
                     style={iconStyle}
                     aria-label={theme === "dark" ? "切换到浅色主题" : "切换到深色主题"}
                     title={theme === "dark" ? "切换到浅色主题" : "切换到深色主题"}
@@ -105,25 +110,7 @@ export function UserStatusActions({ variant = "default", onOpenShortcuts }: User
                     {theme === "dark" ? <Sun className="size-4" /> : <Moon className="size-4" />}
                 </AnimatedThemeToggler>
             ) : null}
-            {user ? (
-                <button
-                    type="button"
-                    className="flex size-7 shrink-0 items-center justify-center rounded-full bg-transparent p-0 text-[0] leading-[0] transition"
-                    aria-label="账户中心"
-                    title="账户中心"
-                    onClick={() => openAccountCenter("overview")}
-                >
-                    <Avatar
-                        size={24}
-                        src={avatarUrl ? <img src={avatarUrl} alt={userName} referrerPolicy="no-referrer" /> : undefined}
-                        alt={userName}
-                        className="!flex !items-center !justify-center border border-zinc-300 bg-transparent text-[11px] font-semibold text-zinc-800 transition hover:border-zinc-500 hover:text-zinc-950 dark:border-zinc-700 dark:text-zinc-100 dark:hover:border-zinc-400 dark:hover:text-white"
-                        style={avatarStyle}
-                    >
-                        {avatarText}
-                    </Avatar>
-                </button>
-            ) : null}
+            {user ? <UserAccountPopover variant={variant} /> : null}
         </div>
     );
 }

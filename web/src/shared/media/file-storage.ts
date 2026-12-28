@@ -8,7 +8,15 @@ import { readImageMeta } from "@/shared/lib/image-utils";
 import { getProtectedMediaKeys } from "@/shared/media/media-key-protection";
 import { getActiveUserScope } from "@/shared/lib/user-scope";
 import { uploadBlobViaServer } from "@/shared/media/chunk-upload";
-import { autoSyncToCloud, canUseGlobalStorage, clearAutoSyncCache, getProxyUrl, loadStorageConfig } from "@/shared/media/image-storage";
+import {
+    autoSyncToCloudResult,
+    canUseGlobalStorage,
+    clearAutoSyncCache,
+    extractUploadErrorMessage,
+    extractUploadErrorStatus,
+    getProxyUrl,
+    loadStorageConfig,
+} from "@/shared/media/image-storage";
 import { isPermanentUploadError, mediaBlobStore } from "@/shared/media/media-store";
 import { resourceIdFromStorageKey, withResourceProxy } from "@/shared/api/resources";
 import { assertLocalMediaSession, localMediaSession, peekLocalMediaObjectUrl, releaseLocalMediaObjectUrls, storeLocalMediaObjectUrl } from "@/shared/media/local-media-object-urls";
@@ -24,6 +32,7 @@ export type UploadedFile = {
     durationMs?: number;
     pendingRemoteUpload?: boolean;
     remoteUploadError?: string;
+    remoteUploadStatus?: number;
 };
 
 const store = mediaBlobStore;
@@ -36,15 +45,15 @@ export async function uploadMediaFile(input: string | Blob, prefix = "file", syn
     try {
         const meta = await probeUploadMediaMeta(blob, previewUrl);
         let remoteUploadError = "";
-        try {
-            const uploaded = await autoSyncToCloud(syncId || blob, async () =>
-                uploadMediaBlobToServer(blob, input instanceof File ? input.name : prefix, storageKey, meta, onProgress),
-            );
-            if (uploaded) return { ...uploaded, ...preferMeta(uploaded, meta) };
-        } catch (error) {
-            const message = error instanceof Error ? error.message : String(error || "");
-            if (isPermanentUploadError(error)) throw error;
-            remoteUploadError = message || "媒体直传失败";
+        let remoteUploadStatus: number | undefined;
+        const syncResult = await autoSyncToCloudResult(syncId || blob, async () =>
+            uploadMediaBlobToServer(blob, input instanceof File ? input.name : prefix, storageKey, meta, onProgress),
+        );
+        if (syncResult.value) return { ...syncResult.value, ...preferMeta(syncResult.value, meta) };
+        if (syncResult.error !== undefined) {
+            if (isPermanentUploadError(syncResult.error)) throw syncResult.error;
+            remoteUploadError = extractUploadErrorMessage(syncResult.error, "媒体直传失败");
+            remoteUploadStatus = extractUploadErrorStatus(syncResult.error);
         }
         await store.setItem(storageKey, blob);
         storeLocalMediaObjectUrl("media", storageKey, blob, localMediaSession(), { replace: true, url: previewUrl });
@@ -57,6 +66,7 @@ export async function uploadMediaFile(input: string | Blob, prefix = "file", syn
             ...meta,
             pendingRemoteUpload: remoteUploadError ? true : undefined,
             remoteUploadError: remoteUploadError || undefined,
+            remoteUploadStatus,
         };
     } finally {
         if (!retainPreview) URL.revokeObjectURL(previewUrl);

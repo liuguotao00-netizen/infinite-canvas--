@@ -4,6 +4,7 @@
  * 由 app 显式绑定到用户 store，不再使用模块加载时的隐式注册。
  */
 import { appQueryClient } from "@/shared/lib/query-client";
+import { clearClientDiagnostics } from "@/shared/lib/client-diagnostics";
 import { indexedDbStorage } from "@/shared/lib/indexed-db-storage";
 import { captureUserSession, setAccountOperationsAccepted, setActiveUserScope, withUserScopedPersistenceSuppressed, type UserSessionSnapshot } from "@/shared/lib/user-scope";
 import { clearResourceAccessCache } from "@/shared/api/resource-access";
@@ -14,7 +15,7 @@ import { installPendingMediaSync, resetPendingMediaSync } from "@/shared/media/p
 import { clearResourceBlobCache } from "@/shared/media/resource-blob-cache";
 import { invalidateAgentSkillCache, useAgentSkillStore } from "@/shared/stores/use-agent-skill-store";
 import { useAssetStore, flushAssetStorePersistence } from "@/features/asset-state";
-import { CANVAS_STORE_KEY, clearAllUploadPreviews, clearCanvasVideoPreviewCache, flushCanvasStorePersistence, useCanvasStore } from "@/features/canvas";
+import { CANVAS_STORE_KEY, clearAllCanvasTransientState, clearAllUploadPreviews, clearCanvasVideoPreviewCache, flushCanvasStorePersistence, useCanvasStore } from "@/features/canvas";
 import { CONFIG_STORE_KEY, defaultConfig } from "@/shared/lib/model-config-pure";
 import { sanitizeModelConfigPatch } from "@/shared/lib/model-config-persist";
 import { useConfigStore } from "@/shared/stores/use-config-store";
@@ -55,8 +56,10 @@ function resetAccountScopedMemory() {
         clearLocalMediaObjectUrls();
         clearAllUploadPreviews();
         clearCanvasVideoPreviewCache();
+        clearAllCanvasTransientState();
+        clearClientDiagnostics();
         clearResourceBlobCache();
-        useCanvasStore.setState({ projects: [], localVersionById: {}, hydrated: false, saveStatusById: {}, saveDetailById: {} });
+        useCanvasStore.setState({ projects: [], draftProjects: {}, localVersionById: {}, hydrated: false, saveStatusById: {}, saveDetailById: {} });
         useConfigStore.setState((state) => ({
             config: defaultConfig,
             // 保留全站公开配置（首页 Banner / 登录注册开关 / 站点功能开关），仅清理与登录账号/用户组绑定的渠道模型列表，避免未登录/登出时首页 Banner 消失。
@@ -95,6 +98,8 @@ async function switchUserStorageScope(userId: string | null, expectedSession: Us
     clearLocalMediaObjectUrls();
     clearAllUploadPreviews();
     clearCanvasVideoPreviewCache();
+    clearAllCanvasTransientState();
+    clearClientDiagnostics();
     clearResourceBlobCache();
     clearResourceAccessCache();
     if (!isCurrent()) return false;

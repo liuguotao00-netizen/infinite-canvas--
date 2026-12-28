@@ -128,6 +128,9 @@ export function createClientRuntime() {
             saveRemoteUserDataNow: userDataSync.saveRemoteUserDataNow,
             saveRemoteCanvasIfDirty: userDataSync.saveRemoteCanvasIfDirty,
             subscribeRemoteUserDataReady: userDataSync.subscribeRemoteUserDataReady,
+            getCanvasSyncOutboxSnapshot: userDataSync.getCanvasSyncOutboxSnapshot,
+            subscribeCanvasSyncOutbox: userDataSync.subscribeCanvasSyncOutbox,
+            resolveCanvasConflictWithRemote: userDataSync.resolveCanvasConflictWithRemote,
         },
         canvas: {
             deleteCanvasProjectsWithRemoteSync: userDataSync.deleteCanvasProjectsWithRemoteSync,

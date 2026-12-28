@@ -29,6 +29,9 @@ export type CanvasGenerationMode = "text" | "image" | "video" | "audio";
 
 export type CanvasImageGenerationType = "generation" | "edit";
 
+/** 分组节点 7 色语义背板配色枚举。 */
+export type CanvasGroupAccentColor = "blue" | "green" | "violet" | "amber" | "rose" | "teal" | "slate";
+
 export type CameraControlOptions = {
     enabled: boolean;
     camera: string;
@@ -164,6 +167,12 @@ export type CanvasNodeMetadata = {
     /** 纯预览地址：仅用于展示/全屏预览，不代表可播放或可处理原件。 */
     previewContent?: string;
     groupId?: string;
+    /** 分组节点折叠态标记：折叠时仅隐藏组内子节点渲染与连线，绝不修改或删除子节点数据。 */
+    collapsed?: boolean;
+    /** 分组节点 7 色语义背板配色。 */
+    accentColor?: CanvasGroupAccentColor;
+    /** 分组节点折叠前保存的展开高度，展开时优先恢复。 */
+    expandedHeight?: number;
     composerContent?: string;
     prompt?: string;
     excludeUpstreamText?: boolean;
@@ -243,14 +252,12 @@ export type CanvasNodeMetadata = {
     layerExtraction?: { sourceResultStorageKey?: string; rejectedTaskId?: string };
     emotionEdit?: { editRegion?: unknown };
     fileUpload?: "uploading" | "error";
-    fileUploadProgress?: number;
     imageRotation?: CanvasImageRotation;
     manualTitle?: boolean;
     locked?: boolean;
     waveform?: number[];
     waveformVersion?: number;
     startedAt?: number;
-    progress?: number;
     clientTaskId?: string;
     generationEffectKeys?: string[];
     taskBackend?: "account" | "workflow";

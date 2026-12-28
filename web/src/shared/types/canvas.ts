@@ -17,6 +17,7 @@ export {
     type CanvasGenerationInputSnapshot,
     type CanvasGenerationInputSnapshotEntry,
     type CanvasGenerationMode,
+    type CanvasGroupAccentColor,
     type CanvasImageGenerationType,
     type CanvasImageLayerWorkflow,
     type CanvasLayerDecomposition,
@@ -79,6 +80,7 @@ export type {
 } from "./canvas-context-usage";
 
 export type {
+    CanvasConnectionStyle,
     CanvasProject,
     CanvasProjectSaveStatus,
     CanvasSelectionHitMode,

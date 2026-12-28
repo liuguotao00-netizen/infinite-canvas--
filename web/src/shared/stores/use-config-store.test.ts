@@ -1,33 +1,26 @@
 import { beforeEach, describe, expect, it } from "vitest";
 
-import { useAccountCenterStore } from "@/shared/stores/use-account-center-store";
 import { useConfigStore } from "@/shared/stores/use-config-store";
 
 describe("配置弹窗单一状态源", () => {
     beforeEach(() => {
-        useAccountCenterStore.setState({ open: false, section: "overview" });
-        useConfigStore.setState({ shouldPromptContinue: false });
+        useConfigStore.setState({ configDialogOpen: false, shouldPromptContinue: false });
     });
 
-    it("openConfigDialog 直接打开账户中心 preferences 分区并设置继续提示", () => {
+    it("openConfigDialog 打开轻量模型配置弹窗并设置继续提示", () => {
         useConfigStore.getState().openConfigDialog(true);
-        const account = useAccountCenterStore.getState();
-        expect(account.open).toBe(true);
-        expect(account.section).toBe("preferences");
+        expect(useConfigStore.getState().configDialogOpen).toBe(true);
         expect(useConfigStore.getState().shouldPromptContinue).toBe(true);
-        expect("isConfigOpen" in useConfigStore.getState()).toBe(false);
     });
 
-    it("setConfigDialogOpen(false) 只关闭偏好分区，不影响其他分区", () => {
+    it("setConfigDialogOpen 精确控制弹窗开关", () => {
         useConfigStore.getState().openConfigDialog(true);
         useConfigStore.getState().setConfigDialogOpen(false);
-        expect(useAccountCenterStore.getState().open).toBe(false);
+        expect(useConfigStore.getState().configDialogOpen).toBe(false);
         expect(useConfigStore.getState().shouldPromptContinue).toBe(true);
 
-        useAccountCenterStore.getState().openAccountCenter("billing");
-        useConfigStore.getState().setConfigDialogOpen(false);
-        expect(useAccountCenterStore.getState().open).toBe(true);
-        expect(useAccountCenterStore.getState().section).toBe("billing");
+        useConfigStore.getState().setConfigDialogOpen(true);
+        expect(useConfigStore.getState().configDialogOpen).toBe(true);
     });
 
     it("[B-D2] 异步 IndexedDB rehydrate 命中空库时保留 current.config，绝不用 defaultConfig 覆写已变更状态", async () => {

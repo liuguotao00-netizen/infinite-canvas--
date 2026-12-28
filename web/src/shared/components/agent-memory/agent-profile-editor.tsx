@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
-import { Alert, App, Button, Input, Space, Typography } from "antd";
+import { Alert, App, Button, Input } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Save } from "lucide-react";
+import { RefreshCw, RotateCcw, Save } from "lucide-react";
 
 import {
     agentProfileQueryKey,
@@ -16,9 +16,14 @@ import { ApiError, queryErrorMessage } from "@/shared/api/client";
 const CONTENT_LIMIT = 12000;
 
 function layerOf(view: AgentProfileView | undefined, scope: AgentProfileScope, canvasId?: string): AgentProfileLayer {
-    return view?.layers.find((layer) => layer.scope === scope && (scope === "user" || layer.canvasId === canvasId)) || {
-        scope, canvasId: scope === "canvas" ? canvasId : undefined, content: "", revision: 0,
-    };
+    return (
+        view?.layers.find((layer) => layer.scope === scope && (scope === "user" || layer.canvasId === canvasId)) || {
+            scope,
+            canvasId: scope === "canvas" ? canvasId : undefined,
+            content: "",
+            revision: 0,
+        }
+    );
 }
 
 export function AgentProfileEditor({
@@ -55,7 +60,6 @@ export function AgentProfileEditor({
     const savedContent = layer.content || "";
     const hasUnsavedDraft = syncedTargetKey === targetKey && draft !== syncedContent;
 
-    // 仅在草稿未产生本地修改（!hasUnsavedDraft）或切换目标作用域时同步服务端内容，防止后台 refetch 覆写草稿。
     useEffect(() => {
         if (!query.data || hasUnsavedDraft) return;
         setSyncedTargetKey(targetKey);
@@ -92,9 +96,10 @@ export function AgentProfileEditor({
             message.success(scope === "canvas" ? "画布长期偏好已保存" : "长期偏好已保存");
         },
         onError: (error) => {
-            const text = error instanceof ApiError && error.status === 409
-                ? "长期偏好已被其他操作修改，请刷新后重新编辑"
-                : queryErrorMessage(error, "保存长期偏好失败");
+            const text =
+                error instanceof ApiError && error.status === 409
+                    ? "长期偏好已被其他操作修改，请刷新后重新编辑"
+                    : queryErrorMessage(error, "保存长期偏好失败");
             setSaveError(text);
             message.error(text);
         },
@@ -113,48 +118,98 @@ export function AgentProfileEditor({
         }
     };
 
-    if (query.isPending) return <div className="text-xs text-zinc-500">正在读取长期偏好…</div>;
-    if (query.isError) return <Alert type="error" showIcon title="读取长期偏好失败" description={queryErrorMessage(query.error, "读取长期偏好失败")} action={<Button size="small" onClick={() => void refresh()}>重试</Button>} />;
+    if (query.isPending) {
+        return <div className="py-3 text-xs text-zinc-500">正在读取长期偏好…</div>;
+    }
+    if (query.isError) {
+        return (
+            <Alert
+                type="error"
+                showIcon
+                title="读取长期偏好失败"
+                description={queryErrorMessage(query.error, "读取长期偏好失败")}
+                action={
+                    <Button size="small" onClick={() => void refresh()}>
+                        重试
+                    </Button>
+                }
+            />
+        );
+    }
 
     return (
-        <div className="rounded-xl border border-zinc-200 p-4 dark:border-zinc-800">
-            <div className="flex flex-wrap items-start justify-between gap-2">
-                <div>
-                    <div className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">{title}</div>
-                    <div className="mt-1 text-xs leading-5 text-zinc-500">
-                        {description || "用于保存长期稳定的创作偏好；用户级与当前画布级偏好会在每轮开始时冻结为数据消息，后层覆盖冲突偏好，不构成执行授权。"}
-                    </div>
-                </div>
-                <Typography.Text type="secondary" className="text-xs">{draft.length} / {CONTENT_LIMIT}</Typography.Text>
+        <section>
+            <div className="mb-2 flex items-center justify-between px-1">
+                <span className="text-xs font-medium text-zinc-500 dark:text-zinc-400">{title}</span>
+                <span className="font-mono text-[11px] tabular-nums text-zinc-400 dark:text-zinc-500">
+                    {draft.length} / {CONTENT_LIMIT}
+                </span>
             </div>
-            {saveError ? <Alert className="mt-2" type="error" showIcon title={saveError} /> : null}
-            <Input.TextArea
-                className="mt-3"
-                aria-label={title}
-                rows={5}
-                maxLength={CONTENT_LIMIT}
-                value={draft}
-                placeholder={scope === "canvas" ? "例如：这个画布默认使用 16:9 横版构图和冷色调。" : "例如：回答先给结论，偏好简洁冷色电影感。"}
-                onChange={(event) => { setDraft(event.target.value); setSaveError(""); }}
-            />
-            <Space className="mt-2" wrap>
-                <Button size="small" type="primary" icon={<Save size={14} />} disabled={!dirty} loading={mutation.isPending} onClick={() => mutation.mutate()}>保存偏好</Button>
-                <Button
-                    size="small"
-                    disabled={(!dirty && !hasUnsavedDraft) || mutation.isPending}
-                    onClick={() => {
-                        setSyncedTargetKey(targetKey);
-                        setSyncedContent(savedContent);
-                        setSyncedRevision(layer.revision);
-                        setDraft(savedContent);
+
+            <div className="space-y-3 rounded-xl border border-zinc-200/75 bg-zinc-50/55 p-4 dark:border-zinc-800/80 dark:bg-zinc-900/45">
+                <p className="m-0 text-xs leading-5 text-zinc-500 dark:text-zinc-400">
+                    {description || "写下长期稳定的创作风格与回答习惯；画布级偏好可按项目单独覆盖。"}
+                </p>
+                {saveError ? <Alert type="error" showIcon title={saveError} /> : null}
+                <Input.TextArea
+                    aria-label={title}
+                    rows={7}
+                    maxLength={CONTENT_LIMIT}
+                    value={draft}
+                    placeholder={
+                        scope === "canvas"
+                            ? "例如：这个画布默认使用 16:9 横版构图和冷色调。"
+                            : "例如：回答先给结论，生图偏好简洁冷色电影感与自然光影。"
+                    }
+                    onChange={(event) => {
+                        setDraft(event.target.value);
                         setSaveError("");
                     }}
-                >
-                    撤销改动
-                </Button>
-                <Button size="small" loading={query.isFetching} disabled={mutation.isPending} onClick={() => void refresh()}>刷新</Button>
-                <Typography.Text type="secondary" className="text-xs">版本 {layer.revision || "未保存"}</Typography.Text>
-            </Space>
-        </div>
+                    className="!rounded-lg !bg-white dark:!bg-zinc-950"
+                />
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                    <span className="font-mono text-xs text-zinc-400 dark:text-zinc-500">
+                        版本 {layer.revision || "未保存"}
+                    </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                        <button
+                            type="button"
+                            disabled={query.isFetching || mutation.isPending}
+                            onClick={() => void refresh()}
+                            className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium !text-zinc-500 transition-colors hover:!bg-zinc-200/60 hover:!text-zinc-950 disabled:opacity-40 dark:!text-zinc-400 dark:hover:!bg-zinc-800 dark:hover:!text-zinc-100"
+                        >
+                            <RefreshCw className={`size-3.5 ${query.isFetching ? "animate-spin" : ""}`} />
+                            <span>刷新</span>
+                        </button>
+                        {dirty || hasUnsavedDraft ? (
+                            <button
+                                type="button"
+                                disabled={mutation.isPending}
+                                onClick={() => {
+                                    setSyncedTargetKey(targetKey);
+                                    setSyncedContent(savedContent);
+                                    setSyncedRevision(layer.revision);
+                                    setDraft(savedContent);
+                                    setSaveError("");
+                                }}
+                                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-zinc-200 !bg-white px-3 text-xs font-medium !text-zinc-700 transition-colors hover:border-zinc-300 hover:!text-zinc-950 disabled:opacity-40 dark:border-zinc-800 dark:!bg-zinc-900 dark:!text-zinc-300"
+                            >
+                                <RotateCcw className="size-3.5" />
+                                <span>撤销改动</span>
+                            </button>
+                        ) : null}
+                        <button
+                            type="button"
+                            disabled={!dirty || mutation.isPending}
+                            onClick={() => mutation.mutate()}
+                            className="inline-flex h-8 items-center gap-1.5 rounded-lg !bg-zinc-950 px-3.5 text-xs font-medium !text-white transition-colors hover:!bg-zinc-800 disabled:cursor-not-allowed disabled:!bg-zinc-200 disabled:!text-zinc-400 dark:!bg-zinc-50 dark:!text-zinc-950 dark:hover:!bg-zinc-200 dark:disabled:!bg-zinc-800 dark:disabled:!text-zinc-500"
+                        >
+                            <Save className="size-3.5" />
+                            <span>{mutation.isPending ? "保存中…" : "保存偏好"}</span>
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </section>
     );
 }

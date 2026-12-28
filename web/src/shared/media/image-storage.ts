@@ -27,6 +27,12 @@ export type UploadedImage = {
     mimeType: string;
     pendingRemoteUpload?: boolean;
     remoteUploadError?: string;
+    remoteUploadStatus?: number;
+};
+
+export type AutoSyncToCloudResult<T extends { storageKey: string }> = {
+    value: T | null;
+    error?: unknown;
 };
 
 type UploadImageOptions = {
@@ -51,7 +57,7 @@ const MAX_IMAGE_PREVIEW_URLS = 200;
 let previewRevision = 0;
 let previewActive = 0;
 export const STORAGE_SYNC_FAILED_EVENT = "mfncanvas:storage-sync-failed";
-const autoSyncRequests = new Map<string | Blob, { request: Promise<{ storageKey: string } | null> }>();
+const autoSyncRequests = new Map<string | Blob, { request: Promise<AutoSyncToCloudResult<{ storageKey: string }>> }>();
 let autoSyncOwner = "";
 
 type StoredImagePreview = {
@@ -230,38 +236,69 @@ function notifyPreviewChange() {
     previewListeners.forEach((listener) => listener());
 }
 
-export async function autoSyncToCloud<T extends { storageKey: string }>(source: string | Blob, upload: () => Promise<T | null>): Promise<T | null> {
+/** 提取上传错误中的 HTTP 状态码，供导入等严模式入口识别 401/403/413/429 等不可降级失败。 */
+export function extractUploadErrorStatus(error: unknown): number | undefined {
+    if (!error || typeof error !== "object" || !("status" in error)) return undefined;
+    const status = Number((error as { status?: unknown }).status);
+    return Number.isFinite(status) && status > 0 ? status : undefined;
+}
+
+/** 提取可读的上传失败描述，确保非 Error 异常或空消息仍有清晰回退文案。 */
+export function extractUploadErrorMessage(error: unknown, fallback: string): string {
+    if (error instanceof Error && error.message.trim()) return error.message;
+    if (typeof error === "string" && error.trim()) return error;
+    return fallback;
+}
+
+/**
+ * 统一的云端自动同步执行原语：
+ * - 按账号与 source 去重并发请求，失败结果或 Blob 键不长期滞留缓存；
+ * - 失败时保留 `STORAGE_SYNC_FAILED_EVENT` 通知（普通上传提示），并显式返回 `{ value: null, error }` 供调用方决定抛出或记录 `remoteUploadError`。
+ */
+export async function autoSyncToCloudResult<T extends { storageKey: string }>(
+    source: string | Blob,
+    upload: () => Promise<T | null>,
+): Promise<AutoSyncToCloudResult<T>> {
     const config = await loadStorageConfig().catch(() => null);
-    if (!config || !canUseGlobalStorage(config)) return null;
+    if (!config || !canUseGlobalStorage(config)) return { value: null };
     const owner = currentAccountId();
     if (autoSyncOwner !== owner) {
         autoSyncRequests.clear();
         autoSyncOwner = owner;
     }
     const existing = autoSyncRequests.get(source);
-    if (existing) return existing.request as Promise<T | null>;
-    const request = upload().catch((error) => {
-        reportStorageSyncFailure(error);
-        return null;
-    });
+    if (existing) return existing.request as Promise<AutoSyncToCloudResult<T>>;
+    const request: Promise<AutoSyncToCloudResult<T>> = upload().then(
+        (value) => ({ value }),
+        (error) => {
+            reportStorageSyncFailure(error);
+            return { value: null, error };
+        },
+    );
     const entry = { request };
     autoSyncRequests.set(source, entry);
     const result = await request;
-    if ((source instanceof Blob || !result) && autoSyncRequests.get(source) === entry) autoSyncRequests.delete(source);
+    if ((source instanceof Blob || !result.value) && autoSyncRequests.get(source) === entry) autoSyncRequests.delete(source);
     return result;
+}
+
+export async function autoSyncToCloud<T extends { storageKey: string }>(source: string | Blob, upload: () => Promise<T | null>): Promise<T | null> {
+    const { value } = await autoSyncToCloudResult(source, upload);
+    return value;
 }
 
 export function clearAutoSyncCache(storageKey: string) {
     for (const [source, entry] of autoSyncRequests) {
         void entry.request
             .then((result) => {
-                if (result?.storageKey === storageKey && autoSyncRequests.get(source) === entry) autoSyncRequests.delete(source);
+                if (result.value?.storageKey === storageKey && autoSyncRequests.get(source) === entry) autoSyncRequests.delete(source);
             })
             .catch(() => undefined);
     }
 }
 
 function reportStorageSyncFailure(error: unknown) {
+    if (typeof window === "undefined") return;
     window.dispatchEvent(new CustomEvent(STORAGE_SYNC_FAILED_EVENT, { detail: error instanceof Error ? error.message : "" }));
 }
 
@@ -291,13 +328,16 @@ export async function uploadImage(input: string | Blob, options: UploadImageOpti
     // 预先分配本地键，作云端幂等键（对齐影策）。
     const storageKey = `image:${getActiveUserScope()}:${nanoid()}`;
     let remoteUploadError = "";
+    let remoteUploadStatus: number | undefined;
     if (!options.localOnly) {
-        try {
-            const serverUpload = await maybeUploadImageToServer(blob, storageKey, options.onProgress);
-            if (serverUpload) return serverUpload;
-        } catch (error) {
-            if (isPermanentUploadError(error)) throw error;
-            remoteUploadError = error instanceof Error ? error.message : "图片直传失败";
+        const syncResult = await autoSyncToCloudResult(blob, () =>
+            maybeUploadImageToServer(blob, storageKey, options.onProgress),
+        );
+        if (syncResult.value) return syncResult.value;
+        if (syncResult.error !== undefined) {
+            if (isPermanentUploadError(syncResult.error)) throw syncResult.error;
+            remoteUploadError = extractUploadErrorMessage(syncResult.error, "图片直传失败");
+            remoteUploadStatus = extractUploadErrorStatus(syncResult.error);
         }
     }
     await store.setItem(storageKey, blob);
@@ -313,6 +353,7 @@ export async function uploadImage(input: string | Blob, options: UploadImageOpti
         mimeType: blob.type || meta.mimeType,
         pendingRemoteUpload: remoteUploadError ? true : undefined,
         remoteUploadError: remoteUploadError || undefined,
+        remoteUploadStatus,
     };
 }
 

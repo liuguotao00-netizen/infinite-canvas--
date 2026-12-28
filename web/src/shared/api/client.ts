@@ -66,6 +66,67 @@ export type RawRequestOptions = RequestInit & {
     timeoutMs?: number;
 };
 
+const SLOW_REQUEST_THRESHOLD_MS = 3000;
+const CLIENT_DIAGNOSTIC_REPORT_PATH = "/api/v1/diagnostics/client-reports";
+
+export type RequestDiagnosticEvent = {
+    level: "warning" | "error";
+    code?: string;
+    message: string;
+    route: string;
+    httpStatus?: number;
+    durationMs?: number;
+    requestId?: string;
+    detail?: string;
+};
+
+let requestDiagnosticReporter: ((event: RequestDiagnosticEvent) => void) | null = null;
+
+/** 注册请求诊断采集钩子（由 client-diagnostics 单向注入，避免循环依赖）。 */
+export function registerRequestDiagnosticReporter(reporter: ((event: RequestDiagnosticEvent) => void) | null) {
+    requestDiagnosticReporter = reporter;
+}
+
+function stripDiagnosticRequestUrl(rawUrl: string): string {
+    const trimmed = rawUrl.trim();
+    if (!trimmed) return "";
+    if (/^https?:\/\//i.test(trimmed)) {
+        try {
+            const parsed = new URL(trimmed);
+            return `${parsed.origin}${parsed.pathname}`;
+        } catch {
+            // 回退到基础截断
+        }
+    }
+    const idx = trimmed.search(/[?#]/);
+    return idx >= 0 ? trimmed.slice(0, idx) : trimmed;
+}
+
+function isDiagnosticReportEndpoint(url: string): boolean {
+    const route = stripDiagnosticRequestUrl(url);
+    return route === CLIENT_DIAGNOSTIC_REPORT_PATH || route.startsWith(`${CLIENT_DIAGNOSTIC_REPORT_PATH}/`);
+}
+
+function diagnosticNowMs(): number {
+    return typeof performance !== "undefined" && typeof performance.now === "function" ? performance.now() : Date.now();
+}
+
+function emitRequestDiagnostic(url: string, event: Omit<RequestDiagnosticEvent, "route">) {
+    if (!requestDiagnosticReporter || isDiagnosticReportEndpoint(url)) return;
+    try {
+        requestDiagnosticReporter({
+            ...event,
+            route: stripDiagnosticRequestUrl(url),
+        });
+    } catch {
+        // 诊断采集失败不得干扰主请求链路。
+    }
+}
+
+type InternalRequestOptions = RawRequestOptions & {
+    deferErrorDiagnostic?: boolean;
+};
+
 type SessionHandlers = {
     onRefreshed?: (user: unknown) => void | Promise<void>;
     onExpired?: () => void;
@@ -237,9 +298,10 @@ export function refreshCookieSession(): Promise<void> {
     return refreshPromise;
 }
 
-/** 请求层裸响应入口：统一 fetch + Cookie 认证 + credentials include。 */
-export async function requestResponse(url: string, options: RawRequestOptions = {}): Promise<Response> {
-    const { timeoutMs, signal, headers, ...rest } = options;
+async function sendRequestResponse(url: string, options: InternalRequestOptions = {}): Promise<{ response: Response; durationMs: number }> {
+    const { timeoutMs, signal, headers, deferErrorDiagnostic = false, ...rest } = options;
+    const method = (rest.method || "GET").toUpperCase();
+    const startedAt = diagnosticNowMs();
     const mergedHeaders = new Headers(headers);
     const sameOriginApi = url.startsWith("/api/");
     const explicitAuthorization = mergedHeaders.has("Authorization");
@@ -272,16 +334,77 @@ export async function requestResponse(url: string, options: RawRequestOptions = 
                 throw error;
             }
         }
-        return withBodyCleanup(response, linked.dispose);
+        const durationMs = Math.max(0, Math.round(diagnosticNowMs() - startedAt));
+        const requestId = response.headers.get("X-Request-ID")?.trim() || undefined;
+        if (response.ok) {
+            if (durationMs > SLOW_REQUEST_THRESHOLD_MS) {
+                emitRequestDiagnostic(url, {
+                    level: "warning",
+                    code: "slow_request",
+                    message: `${method} ${stripDiagnosticRequestUrl(url)} 响应较慢（${durationMs}ms）`,
+                    httpStatus: response.status,
+                    durationMs,
+                    requestId,
+                });
+            }
+        } else if (!deferErrorDiagnostic && response.status !== 304 && response.status !== 499) {
+            emitRequestDiagnostic(url, {
+                level: "error",
+                code: `http_${response.status}`,
+                message: `${method} ${stripDiagnosticRequestUrl(url)} 请求失败：HTTP ${response.status}`,
+                httpStatus: response.status,
+                durationMs,
+                requestId,
+            });
+        }
+        return { response: withBodyCleanup(response, linked.dispose), durationMs };
     } catch (error) {
         linked.dispose();
+        const durationMs = Math.max(0, Math.round(diagnosticNowMs() - startedAt));
         if (linked.signal.aborted) {
-            if ((linked.signal.reason as { name?: string } | undefined)?.name === "TimeoutError") throw linked.signal.reason;
+            if ((linked.signal.reason as { name?: string } | undefined)?.name === "TimeoutError") {
+                if (!deferErrorDiagnostic) {
+                    emitRequestDiagnostic(url, {
+                        level: "error",
+                        code: "request_timeout",
+                        message: `${method} ${stripDiagnosticRequestUrl(url)} 请求超时`,
+                        httpStatus: 408,
+                        durationMs,
+                    });
+                }
+                throw linked.signal.reason;
+            }
             throw createAbortError();
         }
         if (signal?.aborted || isAbortError(error)) throw createAbortError();
+        if (!deferErrorDiagnostic) {
+            if (error instanceof ApiError) {
+                emitRequestDiagnostic(url, {
+                    level: "error",
+                    code: error.reason || (error.status ? `http_${error.status}` : "network_error"),
+                    message: error.message,
+                    httpStatus: error.status || undefined,
+                    durationMs,
+                    requestId: error.requestId,
+                });
+            } else {
+                emitRequestDiagnostic(url, {
+                    level: "error",
+                    code: "network_error",
+                    message: error instanceof Error && error.message ? error.message : `${method} ${stripDiagnosticRequestUrl(url)} 网络请求失败`,
+                    httpStatus: 0,
+                    durationMs,
+                });
+            }
+        }
         throw error;
     }
+}
+
+/** 请求层裸响应入口：统一 fetch + Cookie 认证 + credentials include。 */
+export async function requestResponse(url: string, options: RawRequestOptions = {}): Promise<Response> {
+    const { response } = await sendRequestResponse(url, options);
+    return response;
 }
 
 /** 将 Response 解析为统一 ApiError（仅读取顶层 reason/msg/data/requestId）。 */
@@ -310,12 +433,38 @@ export async function responseError(response: Response): Promise<ApiError> {
 
 /** 读取二进制响应；非 2xx 统一抛出带状态码与后端消息的错误。 */
 export async function requestBlob(url: string, options: RawRequestOptions = {}): Promise<Blob> {
-    const response = await requestResponse(url, options);
-    if (!response.ok) throw await responseError(response);
+    const startedAt = diagnosticNowMs();
+    const method = (options.method || "GET").toUpperCase();
     try {
+        const { response, durationMs } = await sendRequestResponse(url, { ...options, deferErrorDiagnostic: true });
+        if (!response.ok) {
+            const err = await responseError(response);
+            if (!isAbortError(err)) {
+                emitRequestDiagnostic(url, {
+                    level: "error",
+                    code: err.reason || (err.status ? `http_${err.status}` : "http_error"),
+                    message: err.message,
+                    httpStatus: err.status || undefined,
+                    durationMs,
+                    requestId: err.requestId,
+                });
+            }
+            throw err;
+        }
         return await response.blob();
     } catch (error) {
         if (options.signal?.aborted || isAbortError(error)) throw createAbortError();
+        if (!(error instanceof ApiError)) {
+            const durationMs = Math.max(0, Math.round(diagnosticNowMs() - startedAt));
+            const isTimeout = (error as { name?: unknown } | null)?.name === "TimeoutError";
+            emitRequestDiagnostic(url, {
+                level: "error",
+                code: isTimeout ? "request_timeout" : "network_error",
+                message: error instanceof Error && error.message ? error.message : `${method} ${stripDiagnosticRequestUrl(url)} 请求失败`,
+                httpStatus: isTimeout ? 408 : 0,
+                durationMs,
+            });
+        }
         throw error;
     }
 }
@@ -357,6 +506,7 @@ export async function parseApiEnvelope<T>(response: Response): Promise<T> {
 }
 
 async function apiRequest<T>(config: ApiRequestConfig): Promise<T> {
+    const startedAt = diagnosticNowMs();
     const query = serializeApiParams(config.params).toString();
     const target = query ? `${config.url}${config.url.includes("?") ? "&" : "?"}${query}` : config.url;
     const headers = new Headers(config.headers || {});
@@ -366,19 +516,68 @@ async function apiRequest<T>(config: ApiRequestConfig): Promise<T> {
         body = JSON.stringify(config.data ?? {});
     }
     let response: Response;
+    let durationMs = 0;
     try {
-        response = await requestResponse(target, { method: config.method, headers, signal: config.signal, body });
+        const result = await sendRequestResponse(target, {
+            method: config.method,
+            headers,
+            signal: config.signal,
+            body,
+            deferErrorDiagnostic: true,
+        });
+        response = result.response;
+        durationMs = result.durationMs;
     } catch (error) {
         if (config.signal?.aborted || isAbortError(error)) throw createAbortError();
-        if ((error as { name?: unknown } | null)?.name === "TimeoutError") throw new ApiError("请求超时，请稍后重试", 408);
-        if (error instanceof ApiError) throw error;
-        throw new ApiError("接口连接失败，请确认后端服务已启动", 0);
+        durationMs = Math.max(0, Math.round(diagnosticNowMs() - startedAt));
+        if ((error as { name?: unknown } | null)?.name === "TimeoutError") {
+            const timeoutError = new ApiError("请求超时，请稍后重试", 408, "request_timeout");
+            emitRequestDiagnostic(target, {
+                level: "error",
+                code: "request_timeout",
+                message: timeoutError.message,
+                httpStatus: 408,
+                durationMs,
+            });
+            throw timeoutError;
+        }
+        if (error instanceof ApiError) {
+            emitRequestDiagnostic(target, {
+                level: "error",
+                code: error.reason || (error.status ? `http_${error.status}` : "network_error"),
+                message: error.message,
+                httpStatus: error.status || undefined,
+                durationMs,
+                requestId: error.requestId,
+            });
+            throw error;
+        }
+        const networkError = new ApiError("接口连接失败，请确认后端服务已启动", 0, "network_error");
+        emitRequestDiagnostic(target, {
+            level: "error",
+            code: "network_error",
+            message: networkError.message,
+            httpStatus: 0,
+            durationMs,
+            detail: error instanceof Error ? error.message : undefined,
+        });
+        throw networkError;
     }
     if (response.status === 304 && config.allowNotModified) return { notModified: true } as T;
     try {
         return await parseApiEnvelope<T>(response);
     } catch (error) {
         if (config.signal?.aborted || isAbortError(error)) throw createAbortError();
+        if (error instanceof ApiError) {
+            emitRequestDiagnostic(target, {
+                level: "error",
+                code: error.reason || (error.status ? `http_${error.status}` : "api_error"),
+                message: error.message,
+                httpStatus: error.status || undefined,
+                durationMs,
+                requestId: error.requestId,
+            });
+        }
         throw error;
     }
 }
@@ -416,14 +615,40 @@ export async function requestJSON<T>(url: string, options: RawRequestOptions & {
         const query = serializeApiParams(params).toString();
         target = query ? `${url}${url.includes("?") ? "&" : "?"}${query}` : url;
     }
-    const response = await requestResponse(target, rest);
-    if (!response.ok) throw await responseError(response);
+    const startedAt = diagnosticNowMs();
+    const method = (rest.method || "GET").toUpperCase();
     try {
+        const { response, durationMs } = await sendRequestResponse(target, { ...rest, deferErrorDiagnostic: true });
+        if (!response.ok) {
+            const err = await responseError(response);
+            if (!isAbortError(err)) {
+                emitRequestDiagnostic(target, {
+                    level: "error",
+                    code: err.reason || (err.status ? `http_${err.status}` : "http_error"),
+                    message: err.message,
+                    httpStatus: err.status || undefined,
+                    durationMs,
+                    requestId: err.requestId,
+                });
+            }
+            throw err;
+        }
         const text = await response.text();
         if (!text) return undefined as T;
         return JSON.parse(text) as T;
     } catch (error) {
         if (rest.signal?.aborted || isAbortError(error)) throw createAbortError();
+        if (!(error instanceof ApiError)) {
+            const durationMs = Math.max(0, Math.round(diagnosticNowMs() - startedAt));
+            const isTimeout = (error as { name?: unknown } | null)?.name === "TimeoutError";
+            emitRequestDiagnostic(target, {
+                level: "error",
+                code: isTimeout ? "request_timeout" : "network_error",
+                message: error instanceof Error && error.message ? error.message : `${method} ${stripDiagnosticRequestUrl(target)} 请求失败`,
+                httpStatus: isTimeout ? 408 : 0,
+                durationMs,
+            });
+        }
         throw error;
     }
 }

@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
 
-import { createCanvasImageTask, getClientRuntime, installClientRuntime, resetClientRuntimeForTests, type ClientRuntimePorts } from "./runtime-bridge";
+import {
+    createCanvasImageTask,
+    getCanvasSyncOutboxSnapshot,
+    getClientRuntime,
+    installClientRuntime,
+    resetClientRuntimeForTests,
+    subscribeCanvasSyncOutbox,
+    type ClientRuntimePorts,
+} from "./runtime-bridge";
 
 function stubRuntime(): ClientRuntimePorts {
     return {
@@ -9,6 +17,16 @@ function stubRuntime(): ClientRuntimePorts {
             saveRemoteUserDataNow: async () => undefined,
             saveRemoteCanvasIfDirty: async () => false,
             subscribeRemoteUserDataReady: () => () => undefined,
+            getCanvasSyncOutboxSnapshot: () => ({
+                phase: "inactive",
+                syncing: false,
+                syncQueued: false,
+                retryAttempt: 0,
+                pendingMutations: [],
+                pendingDeletes: [],
+            }),
+            subscribeCanvasSyncOutbox: () => () => undefined,
+            resolveCanvasConflictWithRemote: async () => undefined,
         },
         canvas: {
             deleteCanvasProjectsWithRemoteSync: async () => undefined,
@@ -62,5 +80,22 @@ describe("shared/runtime-bridge 具名端口", () => {
         expect(task.id).toBe("task-1");
         expect("call" in (await import("./runtime-bridge"))).toBe(false);
         expect("registerRuntimeBridge" in (await import("./runtime-bridge"))).toBe(false);
+    });
+
+    it("未安装运行时读取 Outbox 快照与订阅返回安全默认值，不抛出异常", () => {
+        resetClientRuntimeForTests();
+        const snap1 = getCanvasSyncOutboxSnapshot();
+        const snap2 = getCanvasSyncOutboxSnapshot();
+        expect(snap1).toBe(snap2);
+        expect(snap1).toEqual({
+            phase: "inactive",
+            syncing: false,
+            syncQueued: false,
+            retryAttempt: 0,
+            pendingMutations: [],
+            pendingDeletes: [],
+        });
+        const unsubscribe = subscribeCanvasSyncOutbox(() => undefined);
+        expect(() => unsubscribe()).not.toThrow();
     });
 });
