@@ -111,10 +111,22 @@ export const CANVAS_AGENT_GENERATED_TOOL_SCHEMAS: Array<{
         "type": "function",
         "function": {
             "name": "arrange_nodes",
-            "description": "整理指定节点；不传 nodeIds 时整理当前画布顶层节点。",
+            "description": "按确定性布局引擎整理指定节点；不传 nodeIds 时整理当前画布顶层未锁定节点。支持 auto（默认，连通分量流式分层+孤立节点媒体泳道）、flow、byType、row、column、grid 六种模式。",
             "parameters": {
                 "additionalProperties": false,
                 "properties": {
+                    "mode": {
+                        "default": "auto",
+                        "enum": [
+                            "auto",
+                            "flow",
+                            "byType",
+                            "row",
+                            "column",
+                            "grid"
+                        ],
+                        "type": "string"
+                    },
                     "nodeIds": {
                         "items": {
                             "type": "string"

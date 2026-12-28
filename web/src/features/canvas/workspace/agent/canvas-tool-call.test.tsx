@@ -1,11 +1,37 @@
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, expect, test, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { message } from "antd";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+
+const undoApi = vi.hoisted(() => ({
+    undoAgentCanvasStep: vi.fn(),
+}));
+const runtimeBridge = vi.hoisted(() => ({
+    applyRemoteAgentCanvasChange: vi.fn(),
+    hasRemoteUserDataSyncSession: vi.fn(() => true),
+}));
+
+vi.mock("@/features/canvas/services/api/agent-run", async (importOriginal) => {
+    const actual = await importOriginal<typeof import("@/features/canvas/services/api/agent-run")>();
+    return { ...actual, undoAgentCanvasStep: undoApi.undoAgentCanvasStep };
+});
+vi.mock("@/shared/runtime-bridge", () => runtimeBridge);
+
 import { ToolCall } from "@/features/canvas/workspace/assistant-ui/elements/tool-call";
 import type { CanvasAgentToolEvent as Event, CanvasAssistantMessage } from "@/shared/types/canvas";
 import { projectActivity } from "./canvas-activity";
 import { CanvasToolCall } from "./canvas-tool-call";
 
-afterEach(cleanup);
+beforeEach(() => {
+    undoApi.undoAgentCanvasStep.mockReset();
+    runtimeBridge.applyRemoteAgentCanvasChange.mockReset();
+    runtimeBridge.applyRemoteAgentCanvasChange.mockResolvedValue("reloaded");
+    runtimeBridge.hasRemoteUserDataSyncSession.mockReturnValue(true);
+});
+
+afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+});
 
 test("ToolCall 的开关由调用方控制，运行中不预告成功", () => {
     const props = { label: "读图", activeLabel: "正在读图", query: "1 张", request: "读取图片", result: "已读取图片", running: true, open: false, onOpenChange: vi.fn() };
@@ -105,4 +131,101 @@ test("活动投影与 CanvasToolCall 按相邻尝试折叠、原位更新并隔�
     expect(onFocusNode).toHaveBeenCalledWith("secret-id");
     rerender(body("run2"));
     expect(screen.queryByText("定位节点")).toBeNull();
+});
+
+test("行内「撤销此步」完整链路：提交中禁用、成功后标记已撤销并触发画布远端同步刷新", async () => {
+    const hashBefore = "a".repeat(64);
+    const hashAfter = "b".repeat(64);
+    let resolveUndo!: (value: { accepted: boolean; canvasId: string; stepId: string; snapshotHash: string; revision: number }) => void;
+    undoApi.undoAgentCanvasStep.mockImplementationOnce(() => new Promise((resolve) => { resolveUndo = resolve; }));
+    const successSpy = vi.spyOn(message, "success").mockImplementation(() => undefined as never);
+    const onMarkToolEventUndone = vi.fn();
+
+    const step1: Event = {
+        id: "call-1",
+        name: "create_text_node",
+        status: "completed",
+        outcome: "executed",
+        undo: { runId: "run-1", canvasId: "canvas-1", stepId: "call-1", expectedSnapshotHash: hashBefore },
+        undoStatus: "applied",
+    };
+    const step2: Event = {
+        id: "call-2",
+        name: "update_node",
+        status: "completed",
+        outcome: "executed",
+        undo: { runId: "run-1", canvasId: "canvas-1", stepId: "call-2", expectedSnapshotHash: hashAfter },
+        undoStatus: "applied",
+    };
+
+    const { container } = render(
+        <div>
+            <CanvasToolCall event={step1} attempts={[step1]} messageId="m1" runToolEvents={[step1, step2]} onFocusNode={vi.fn()} onMarkToolEventUndone={onMarkToolEventUndone} />
+            <CanvasToolCall event={step2} attempts={[step2]} messageId="m1" runToolEvents={[step1, step2]} onFocusNode={vi.fn()} onMarkToolEventUndone={onMarkToolEventUndone} />
+        </div>,
+    );
+
+    // 同一 Run 内仅最新一条有效未撤销画布突变展示可点「撤销此步」，较早步骤展示柔和静态提示，绝无嵌套按钮
+    expect(container.querySelector("button button")).toBeNull();
+    expect(screen.getByText("已有后续步骤")).toBeTruthy();
+    const undoButtons = screen.getAllByRole("button", { name: "撤销此步" });
+    expect(undoButtons).toHaveLength(1);
+
+    fireEvent.click(undoButtons[0]!);
+    expect(screen.getByRole("button", { name: "撤销中..." }).hasAttribute("disabled")).toBe(true);
+    expect(undoApi.undoAgentCanvasStep).toHaveBeenCalledWith("run-1", {
+        stepId: "call-2",
+        expectedSnapshotHash: hashAfter,
+    });
+
+    resolveUndo({ accepted: true, canvasId: "canvas-1", stepId: "call-2", snapshotHash: hashBefore, revision: 11 });
+    await waitFor(() => expect(screen.getByText("已撤销")).toBeTruthy());
+    expect(screen.queryByRole("button", { name: "撤销此步" })).toBeNull();
+    expect(onMarkToolEventUndone).toHaveBeenCalledWith("m1", "call-2");
+    expect(runtimeBridge.applyRemoteAgentCanvasChange).toHaveBeenCalledWith("canvas-1", {
+        canvasId: "canvas-1",
+        projectId: "canvas-1",
+        revision: 11,
+        source: "agent_undo",
+    });
+    expect(successSpy).toHaveBeenCalled();
+});
+
+test("行内撤销遇到 409 冲突展示清晰中文提示并保留当前画布与按钮状态", async () => {
+    const hash = "c".repeat(64);
+    const warningSpy = vi.spyOn(message, "warning").mockImplementation(() => undefined as never);
+    const onMarkToolEventUndone = vi.fn();
+
+    const event: Event = {
+        id: "call-conflict",
+        name: "update_node",
+        status: "completed",
+        outcome: "executed",
+        undo: { runId: "run-1", canvasId: "canvas-1", stepId: "call-conflict", expectedSnapshotHash: hash },
+        undoStatus: "applied",
+    };
+
+    render(<CanvasToolCall event={event} attempts={[event]} messageId="m1" runToolEvents={[event]} onFocusNode={vi.fn()} onMarkToolEventUndone={onMarkToolEventUndone} />);
+
+    const conflictError = (msg: string, reason: string) => Object.assign(new Error(msg), { status: 409, reason });
+
+    // 1. canvas_snapshot_conflict
+    undoApi.undoAgentCanvasStep.mockRejectedValueOnce(conflictError("snapshot mismatch", "canvas_snapshot_conflict"));
+    fireEvent.click(screen.getByRole("button", { name: "撤销此步" }));
+    await waitFor(() => expect(warningSpy).toHaveBeenCalledWith("画布已有后续修改，无法撤销此步骤，避免覆盖你的手工编辑"));
+
+    // 2. canvas_edit_lease_conflict
+    undoApi.undoAgentCanvasStep.mockRejectedValueOnce(conflictError("lease busy", "canvas_edit_lease_conflict"));
+    fireEvent.click(screen.getByRole("button", { name: "撤销此步" }));
+    await waitFor(() => expect(warningSpy).toHaveBeenCalledWith("画布节点正在编辑中，请先结束编辑后再撤销"));
+
+    // 3. conflict：透传服务端消息
+    undoApi.undoAgentCanvasStep.mockRejectedValueOnce(conflictError("仅支持撤销最新一步", "conflict"));
+    fireEvent.click(screen.getByRole("button", { name: "撤销此步" }));
+    await waitFor(() => expect(warningSpy).toHaveBeenCalledWith("仅支持撤销最新一步"));
+
+    // 冲突失败绝不标记已撤销，也不触发覆盖性远端刷新
+    expect(onMarkToolEventUndone).not.toHaveBeenCalled();
+    expect(runtimeBridge.applyRemoteAgentCanvasChange).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "撤销此步" })).toBeTruthy();
 });

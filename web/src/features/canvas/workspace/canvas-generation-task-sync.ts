@@ -31,6 +31,7 @@ import {
 } from "@/shared/runtime-bridge";
 import { generationEffectApplied } from "@/features/canvas/services/generation-consumer-dedupe";
 import { commitRunningTaskProgress, commitTerminalTaskWithoutMedia } from "./canvas-generation-terminal";
+import { setCanvasNodeTaskProgressWithMirror } from "./[id]/hooks/use-canvas-generation-store";
 import type { GenerationRuntimeRegistry } from "@/shared/generation-runtime";
 import { generationTaskTerminalStatus } from "@/shared/lib/generation-task-status";
 
@@ -157,6 +158,10 @@ export async function applyGenerationTaskResultPort<T extends CanvasSummaryCarri
             connections,
             setConnections: input.setConnections,
         });
+        const mirrorRootId = existing?.metadata?.batchRootId && previousNodes.some((item) => item.id === existing.metadata?.batchRootId && item.metadata?.isBatchRoot && item.metadata.primaryImageId === input.nodeId)
+            ? existing.metadata.batchRootId
+            : undefined;
+        setCanvasNodeTaskProgressWithMirror(input.canvasId, input.nodeId, null, mirrorRootId);
     }, { signal: input.signal });
     return "applied";
 }

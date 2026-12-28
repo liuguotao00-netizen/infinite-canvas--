@@ -3,6 +3,7 @@ import type { CanvasAgentContext } from "../agent/canvas-agent-context";
 
 export type CanvasAssistantPanelProps = {
     canvasId: string;
+    isDraftProject?: boolean;
     nodes: CanvasNodeData[];
     selectedNodeIds: Set<string>;
     referenceNodeClick: { nodeId: string | null; version: number };

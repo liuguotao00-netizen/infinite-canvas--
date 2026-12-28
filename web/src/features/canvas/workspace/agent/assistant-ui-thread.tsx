@@ -81,6 +81,7 @@ type CanvasAssistantApiChatProps = {
     view: "chat" | "history";
     projectId: string;
     conversationId: string;
+    isDraftProject?: boolean;
     messages: CanvasAssistantMessage[];
     isRunning: boolean;
     selectedNodeIds: Set<string>;
@@ -97,15 +98,16 @@ type CanvasAssistantApiChatProps = {
     onCheckedSessionIdsChange: (ids: string[]) => void;
     onRequestBatchDelete: (ids: string[]) => void;
     onCancel: () => Promise<void> | void;
+    onMarkToolEventUndone?: (messageId: string, stepId: string) => void;
     composer?: ReactNode;
 };
 
 /** 统一会话组合根：API 与外部 Agent 共用同一套 assistant-ui 线程、80 行虚拟化、ActionBar、历史列表与固定交互宿主。 */
 export function CanvasAssistantApiChat({
     runtime: agentRuntime = "api",
-    view, projectId, conversationId, messages, isRunning, selectedNodeIds, sessions, activeSessionId,
+    view, projectId, conversationId, isDraftProject = false, messages, isRunning, selectedNodeIds, sessions, activeSessionId,
     onFocusNode, onSubmitPrompt, onReloadMessage, onSwitchSession, onNewSession, onRenameSession, onDeleteSession,
-    checkedSessionIds, onCheckedSessionIdsChange, onRequestBatchDelete, onCancel, composer,
+    checkedSessionIds, onCheckedSessionIdsChange, onRequestBatchDelete, onCancel, onMarkToolEventUndone, composer,
 }: CanvasAssistantApiChatProps) {
     const account = useUserStore((state) => state.user?.id);
     const interaction = useCanvasInteraction({
@@ -113,6 +115,7 @@ export function CanvasAssistantApiChat({
         conversationId,
         runtime: agentRuntime,
         enabled: view === "chat",
+        isDraftProject,
         messages,
     });
     const interactionRef = useRef(interaction);
@@ -148,6 +151,14 @@ export function CanvasAssistantApiChat({
     const blocked = isRunning || hasPendingInteraction || activeSessionId !== conversationId;
     const suggestions = useMemo(() => buildCanvasAgentSuggestions(messages, selectedNodeIds.size > 0, blocked), [messages, selectedNodeIds.size, blocked]);
     const history = useMemo(() => projectInteractionHistory(interaction, messages), [interaction, messages]);
+    const getRunToolEvents = useCallback((runId: string | undefined, messageId: string) => {
+        if (runId) {
+            return messages
+                .filter((message) => message.role === "assistant" && message.runId === runId)
+                .flatMap((message) => message.toolEvents || []);
+        }
+        return messages.find((message) => message.id === messageId)?.toolEvents || [];
+    }, [messages]);
     const contextValue = useMemo(() => ({
         projectId,
         conversationId,
@@ -156,7 +167,9 @@ export function CanvasAssistantApiChat({
         reloadDisabled,
         hasPendingInteraction,
         history,
-    }), [projectId, conversationId, account, onFocusNode, reloadDisabled, hasPendingInteraction, history]);
+        getRunToolEvents,
+        onMarkToolEventUndone,
+    }), [projectId, conversationId, account, onFocusNode, reloadDisabled, hasPendingInteraction, history, getRunToolEvents, onMarkToolEventUndone]);
 
     const threadListAdapter = useMemo<ExternalStoreThreadListAdapter>(() => ({
         threadId: activeSessionId || undefined,

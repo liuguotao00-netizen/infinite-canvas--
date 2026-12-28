@@ -59,6 +59,7 @@ type RunCodexMessageInput = {
 
 type UseAssistantCodexRunnerOptions = {
     canvasId: string;
+    isDraftProject?: boolean;
     mode: AssistantPanelMode;
     view: AssistantPanelView;
     activeSession: CanvasAssistantSession | null;
@@ -95,6 +96,7 @@ type UseAssistantCodexRunnerOptions = {
 export function useAssistantCodexRunner(options: UseAssistantCodexRunnerOptions) {
     const {
         canvasId,
+        isDraftProject = false,
         mode,
         view,
         activeSession,
@@ -257,7 +259,8 @@ export function useAssistantCodexRunner(options: UseAssistantCodexRunnerOptions)
     // Codex 等待调用自动续接：刷新/双标签仅一个领取恢复权，携带真实答案/拒绝结果继续原线程。
     useEffect(() => {
         if (
-            mode !== "codex"
+            isDraftProject
+            || mode !== "codex"
             || !activeSession
             || !isCodexCanvasAgentSession(activeSession)
             || codex.status !== "ready"
@@ -349,6 +352,7 @@ export function useAssistantCodexRunner(options: UseAssistantCodexRunnerOptions)
             clearInterval(timer);
         };
     }, [
+        isDraftProject,
         mode,
         activeSession?.id,
         activeSession && isCodexCanvasAgentSession(activeSession) ? activeSession.codexThreadId : undefined,

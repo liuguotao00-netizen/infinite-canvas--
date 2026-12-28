@@ -8,11 +8,13 @@ import {
     type agentModelSelectionSchema,
     type agentRunStatusSchema,
     type canvasChangedPayloadSchema,
+    type canvasUndonePayloadSchema,
     type toolCompletedPayloadSchema,
     type toolDeferredPayloadSchema,
     type toolFailedPayloadSchema,
     type toolPendingPayloadSchema,
     type toolStartedPayloadSchema,
+    type undoAgentCanvasStepResponseSchema,
     type waitingCallPayloadSchema,
 } from "./schemas";
 
@@ -68,6 +70,17 @@ export type ToolFailedPayload = z.infer<typeof toolFailedPayloadSchema>;
 export type ToolDeferredPayload = z.infer<typeof toolDeferredPayloadSchema>;
 export type AgentWaitingCallPayload = z.infer<typeof waitingCallPayloadSchema>;
 export type AgentCanvasChangedPayload = z.infer<typeof canvasChangedPayloadSchema>;
+export type AgentCanvasUndonePayload = z.infer<typeof canvasUndonePayloadSchema>;
+
+/** 单步画布 CAS 撤销请求体（POST /api/v1/agent/runs/:id/undo）。 */
+export type UndoAgentCanvasStepInput = {
+    stepId: string;
+    expectedSnapshotHash: string;
+    reason?: string;
+};
+
+/** 单步画布 CAS 撤销成功响应体。 */
+export type UndoAgentCanvasStepResult = z.infer<typeof undoAgentCanvasStepResponseSchema>;
 
 export type AgentRunEventKind = (typeof AGENT_RUN_EVENT_KINDS)[number];
 

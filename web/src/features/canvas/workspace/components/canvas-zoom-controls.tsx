@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { CircleDashed, Focus, Grip, HelpCircle, Map as MapIcon, Minus, Plus, RotateCcw, Search } from "lucide-react";
 import { Tooltip } from "antd";
 
+import { CANVAS_CONNECTION_STYLE_OPTIONS, normalizeCanvasConnectionStyle, type CanvasConnectionStyle } from "@/features/canvas/lib/canvas-connection-geometry";
 import { CANVAS_MAX_SCALE, CANVAS_MIN_SCALE, CANVAS_VIEW_CONTROLS_BOTTOM_CLASS, CANVAS_VIEW_CONTROLS_LEFT_CLASS } from "@/features/canvas/lib/canvas-view-controls";
 import { subscribeCanvasViewportPreview, registerCanvasScreenControl } from "@/features/canvas/viewport/live";
 import { CANVAS_DOCK_BUTTON_CLASS, CANVAS_DOCK_HOVER_CLASS, CANVAS_FLOATING_DOCK_SHELL_CLASS, CANVAS_GLASS_BACKDROP_CLASS, canvasDockActiveStyle, canvasDockSurface, canvasGlassPanelSurface, canvasThemes } from "@/shared/lib/canvas-theme";
@@ -19,6 +20,8 @@ type CanvasZoomControlsProps = {
     onToggleMiniMap?: () => void;
     hideNodeConnections?: boolean;
     onHideNodeConnectionsChange?: (hide: boolean) => void;
+    connectionStyle?: CanvasConnectionStyle;
+    onConnectionStyleChange?: (style: CanvasConnectionStyle) => void;
     onOpenShortcuts?: () => void;
     containerRef?: RefObject<HTMLDivElement | null>;
     className?: string;
@@ -36,6 +39,8 @@ export function CanvasZoomControls({
     onToggleMiniMap,
     hideNodeConnections = false,
     onHideNodeConnectionsChange,
+    connectionStyle = "bezier",
+    onConnectionStyleChange,
     onOpenShortcuts,
     containerRef,
     className,
@@ -59,6 +64,11 @@ export function CanvasZoomControls({
     const modifier = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl ";
     const mapLabel = isMiniMapOpen ? "关闭小地图" : "打开小地图";
     const connectionLabel = hideNodeConnections ? "显示全部连线" : "设置隐藏节点连线";
+    const resolvedConnectionStyle = normalizeCanvasConnectionStyle(connectionStyle);
+    const currentStyleIndex = CANVAS_CONNECTION_STYLE_OPTIONS.findIndex((item) => item.value === resolvedConnectionStyle);
+    const currentStyleOption = CANVAS_CONNECTION_STYLE_OPTIONS[currentStyleIndex] ?? CANVAS_CONNECTION_STYLE_OPTIONS[0]!;
+    const nextStyleOption = CANVAS_CONNECTION_STYLE_OPTIONS[(currentStyleIndex + 1) % CANVAS_CONNECTION_STYLE_OPTIONS.length] ?? CANVAS_CONNECTION_STYLE_OPTIONS[0]!;
+    const connectionStyleLabel = `连线样式：${currentStyleOption.label}（点击切换${nextStyleOption.label}）`;
 
     const updateScaleDisplay = useCallback(
         (nextScale: number) => {
@@ -172,7 +182,21 @@ export function CanvasZoomControls({
                         </button>
                     </Tooltip>
                 ) : null}
-                {onAutoArrange || onHideNodeConnectionsChange ? <DockDivider theme={theme} /> : null}
+                {onConnectionStyleChange ? (
+                    <Tooltip title={connectionStyleLabel}>
+                        <button
+                            type="button"
+                            data-canvas-connection-style={resolvedConnectionStyle}
+                            aria-label={connectionStyleLabel}
+                            title={connectionStyleLabel}
+                            className={CANVAS_DOCK_BUTTON_CLASS}
+                            onClick={() => onConnectionStyleChange(nextStyleOption.value)}
+                        >
+                            <ConnectionStyleIcon style={resolvedConnectionStyle} />
+                        </button>
+                    </Tooltip>
+                ) : null}
+                {onAutoArrange || onHideNodeConnectionsChange || onConnectionStyleChange ? <DockDivider theme={theme} /> : null}
                 <div className="relative">
                     <Tooltip title="精确缩放">
                         <button
@@ -287,6 +311,22 @@ export function CanvasZoomControls({
             </div>
             {helpButton}
         </div>
+    );
+}
+
+function ConnectionStyleIcon({ style }: { style: CanvasConnectionStyle }) {
+    const pathD =
+        style === "straight"
+            ? "M 5 18 L 19 6"
+            : style === "step"
+              ? "M 5 18 H 10 Q 12 18 12 16 V 8 Q 12 6 14 6 H 19"
+              : "M 5 18 C 12 18, 12 6, 19 6";
+    return (
+        <svg viewBox="0 0 24 24" className="size-4" fill="none" stroke="currentColor" strokeWidth={ICON_STROKE} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d={pathD} />
+            <circle cx="4.5" cy="18" r="1.75" fill="currentColor" stroke="none" />
+            <circle cx="19.5" cy="6" r="1.75" fill="currentColor" stroke="none" />
+        </svg>
     );
 }
 

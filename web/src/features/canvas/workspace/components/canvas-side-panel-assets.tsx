@@ -15,6 +15,7 @@ import { useAssetStore, type Asset } from "@/features/asset-state";
 import { useUserStore } from "@/shared/stores/use-user-store";
 import type { InsertAssetPayload } from "@/features/assets";
 import { ASSET_PAGE_SIZE, ASSET_TYPE_OPTIONS, CANVAS_ASSET_DRAG_TYPE } from "./canvas-side-panel-constants";
+import { CanvasVideoPosterThumb } from "./canvas-video-poster-thumb";
 
 /** 画布侧栏“素材”页：我的素材（云端分页+本地未同步）与公共素材库拖拽/添加。 */
 export const CanvasAssetsTab = memo(function CanvasAssetsTab({ theme, onAssetDragStart, onAssetDragEnd }: { theme: CanvasTheme; onAssetDragStart: (payload: InsertAssetPayload) => void; onAssetDragEnd: () => void }) {
@@ -216,12 +217,12 @@ function AssetDragCard({ asset, theme, onAssetDragStart, onAssetDragEnd }: { ass
 }
 
 function LibraryAssetDragCard({ asset, theme, onAssetDragStart, onAssetDragEnd }: { asset: AssetLibraryItem; theme: CanvasTheme; onAssetDragStart: (payload: InsertAssetPayload) => void; onAssetDragEnd: () => void }) {
-    return <DraggableAssetCard theme={theme} title={asset.title} payload={libraryPayload(asset)} kind={asset.type} imageUrl={asset.coverUrl || asset.url} text={asset.content || asset.description} onAssetDragStart={onAssetDragStart} onAssetDragEnd={onAssetDragEnd} />;
+    return <DraggableAssetCard theme={theme} title={asset.title} payload={libraryPayload(asset)} kind={asset.type} imageUrl={asset.coverUrl || asset.url} videoUrl={asset.type === "video" ? asset.url : undefined} coverUrl={asset.coverUrl} text={asset.content || asset.description} onAssetDragStart={onAssetDragStart} onAssetDragEnd={onAssetDragEnd} />;
 }
 
-function DraggableAssetCard({ theme, title, payload, kind, imageUrl, text, onAssetDragStart, onAssetDragEnd }: { theme: CanvasTheme; title: string; payload: InsertAssetPayload; kind: "text" | "image" | "video" | "audio"; imageUrl: string; text: string; onAssetDragStart: (payload: InsertAssetPayload) => void; onAssetDragEnd: () => void }) {
+function DraggableAssetCard({ theme, title, payload, kind, imageUrl, videoUrl, coverUrl, text, onAssetDragStart, onAssetDragEnd }: { theme: CanvasTheme; title: string; payload: InsertAssetPayload; kind: "text" | "image" | "video" | "audio"; imageUrl: string; videoUrl?: string; coverUrl?: string; text: string; onAssetDragStart: (payload: InsertAssetPayload) => void; onAssetDragEnd: () => void }) {
     const storageKey = payload.kind === "text" ? undefined : payload.storageKey;
-    const resolvedImageUrl = useResourceAccessUrl(storageKey, imageUrl, { variant: kind === "video" ? "playback" : "original" });
+    const resolvedImageUrl = useResourceAccessUrl(storageKey, imageUrl, { variant: "original", enabled: kind !== "video" && kind !== "audio" });
     return (
         <div
             draggable
@@ -235,7 +236,7 @@ function DraggableAssetCard({ theme, title, payload, kind, imageUrl, text, onAss
             className="group relative aspect-square cursor-grab overflow-hidden rounded-xl border transition duration-200 hover:-translate-y-0.5 hover:shadow-lg active:cursor-grabbing"
             style={{ borderColor: theme.node.stroke, background: theme.node.panel }}
         >
-            {kind === "text" ? imageUrl ? <div className="flex size-full flex-col"><img src={resolvedImageUrl} alt={title} className="h-1/2 w-full object-cover" /><div className="h-1/2 overflow-hidden whitespace-pre-wrap break-words p-2.5 text-[11px] leading-snug opacity-80">{text}</div></div> : <div className="size-full overflow-hidden whitespace-pre-wrap break-words p-2.5 text-[11px] leading-snug opacity-80">{text}</div> : kind === "audio" ? <span className="grid size-full place-items-center"><Music2 className="size-8 opacity-45" /></span> : resolvedImageUrl ? kind === "video" ? <video src={resolvedImageUrl + "#t=0.1"} muted playsInline preload="metadata" className="size-full object-cover transition duration-300 group-hover:scale-[1.04]" /> : <img src={resolvedImageUrl} alt={title} className="size-full object-cover transition duration-300 group-hover:scale-[1.04]" /> : <span className="grid size-full place-items-center"><FileText className="size-8 opacity-45" /></span>}
+            {kind === "text" ? imageUrl ? <div className="flex size-full flex-col"><img src={resolvedImageUrl} alt={title} className="h-1/2 w-full object-cover" /><div className="h-1/2 overflow-hidden whitespace-pre-wrap break-words p-2.5 text-[11px] leading-snug opacity-80">{text}</div></div> : <div className="size-full overflow-hidden whitespace-pre-wrap break-words p-2.5 text-[11px] leading-snug opacity-80">{text}</div> : kind === "audio" ? <span className="grid size-full place-items-center"><Music2 className="size-8 opacity-45" /></span> : kind === "video" ? <CanvasVideoPosterThumb storageKey={storageKey} fallbackUrl={videoUrl || imageUrl} previewContent={coverUrl} alt={title} className="size-full object-cover transition duration-300 group-hover:scale-[1.04]" fallbackIcon={<span className="grid size-full place-items-center"><FileText className="size-8 opacity-45" /></span>} /> : resolvedImageUrl ? <img src={resolvedImageUrl} alt={title} className="size-full object-cover transition duration-300 group-hover:scale-[1.04]" /> : <span className="grid size-full place-items-center"><FileText className="size-8 opacity-45" /></span>}
             {kind !== "text" && payload.source !== "library" ? (
                 <Tag className="absolute bottom-1.5 left-1.5 z-10 m-0 text-[10px]" color={resourceStorageTagColor(storageKey)} title={resourceStorageTitle(storageKey)}>
                     {resourceStorageLabel(storageKey)}

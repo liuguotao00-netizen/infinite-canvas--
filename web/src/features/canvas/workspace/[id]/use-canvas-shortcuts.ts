@@ -22,8 +22,14 @@ type UseCanvasShortcutsOptions = {
     pasteCopiedNodes: (token?: string) => boolean;
     pasteSystemClipboard: (data: DataTransfer) => Promise<void>;
     deleteNodes?: (ids: ReadonlySet<string>) => unknown;
+    onEscapePriority?: () => boolean;
+    cancelInteractionMode?: () => void;
     editor: import("@/features/canvas/editor/canvas-editor").CanvasEditor;
 };
+
+function isClipboardEvent(event: KeyboardEvent | ClipboardEvent): event is ClipboardEvent {
+    return event.type === "copy" || event.type === "paste" || (typeof ClipboardEvent !== "undefined" && event instanceof ClipboardEvent);
+}
 
 /** 画布键盘与剪贴板快捷键（复制/粘贴/撤销/重做/全选/删除/Esc）。 */
 export function useCanvasShortcuts({
@@ -45,16 +51,25 @@ export function useCanvasShortcuts({
     pasteCopiedNodes,
     pasteSystemClipboard,
     deleteNodes,
+    onEscapePriority,
+    cancelInteractionMode,
     editor,
 }: UseCanvasShortcutsOptions) {
     useEffect(() => {
         const handleShortcut = (event: KeyboardEvent | ClipboardEvent) => {
-            const isClipboard = event instanceof ClipboardEvent;
+            const isClipboard = isClipboardEvent(event);
             const eventTarget = isClipboard ? document.activeElement : event.target;
             const target = eventTarget instanceof Element ? eventTarget : null;
             const targetNodeId = target?.closest<HTMLElement>("[data-node-id]")?.dataset.nodeId;
             const isSelectedVideo = target instanceof HTMLVideoElement && Boolean(targetNodeId && selectedNodeIdsRef.current.has(targetNodeId));
-            const isTextEditingTarget = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement || Boolean(target?.closest("[contenteditable='true']"));
+            const isContentEditable =
+                (target instanceof HTMLElement && target.isContentEditable) ||
+                Boolean(target?.closest("[contenteditable='true'], [contenteditable=''], [contenteditable='plaintext-only']"));
+            const isTextEditingTarget =
+                target instanceof HTMLInputElement ||
+                target instanceof HTMLTextAreaElement ||
+                target instanceof HTMLSelectElement ||
+                isContentEditable;
 
             if (!isClipboard) {
                 const key = event.key.toLowerCase();
@@ -93,7 +108,7 @@ export function useCanvasShortcuts({
 
             if (isTextEditingTarget || (target?.closest("[data-canvas-no-zoom]") && !isSelectedVideo)) return;
 
-            if (isClipboard) {
+            if (isClipboardEvent(event)) {
                 const data = event.clipboardData;
                 if (event.defaultPrevented || !data) return;
                 if (event.type === "copy") {
@@ -115,6 +130,25 @@ export function useCanvasShortcuts({
 
             const key = event.key.toLowerCase();
             const isModifierShortcut = event.metaKey || event.ctrlKey;
+
+            if (isModifierShortcut && !event.altKey && event.shiftKey && key === "f") {
+                event.preventDefault();
+                event.stopImmediatePropagation();
+                editor.tools.run("toggleFocusMode");
+                return;
+            }
+            if (isModifierShortcut && !event.altKey && !event.shiftKey && key === "f") {
+                event.preventDefault();
+                event.stopImmediatePropagation();
+                editor.tools.run("searchNodes");
+                return;
+            }
+            if (!isModifierShortcut && event.altKey && !event.shiftKey && (key === "l" || event.code === "KeyL")) {
+                event.preventDefault();
+                event.stopImmediatePropagation();
+                editor.tools.run("startBatchConnect");
+                return;
+            }
 
             if (isModifierShortcut && !event.altKey && (key === "z" || key === "y")) {
                 event.preventDefault();
@@ -144,11 +178,17 @@ export function useCanvasShortcuts({
             }
 
             if (event.key === "Escape") {
+                if (onEscapePriority?.()) {
+                    event.preventDefault();
+                    event.stopImmediatePropagation();
+                    return;
+                }
                 editor.tools.run("clearSelection");
                 setSelectedConnectionId(null);
                 setContextMenu(null);
                 setNodeCreatePosition(null);
                 setSelectionBox(null);
+                cancelInteractionMode?.();
                 setHoveredNodeId(null);
                 setToolbarNodeId(null);
                 setDialogNodeId(null);
@@ -171,6 +211,8 @@ export function useCanvasShortcuts({
         copySelectedNodes,
         deleteNodes,
         nodesRef,
+        onEscapePriority,
+        cancelInteractionMode,
         pasteCopiedNodes,
         pasteSystemClipboard,
         editor,

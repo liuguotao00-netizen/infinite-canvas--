@@ -1,6 +1,7 @@
 export { AGENT_RUN_EVENT_KINDS } from "./types";
 export type {
     AgentCanvasChangedPayload,
+    AgentCanvasUndonePayload,
     AgentEphemeralDelta,
     AgentRunEvent,
     AgentRunEventKind,
@@ -14,6 +15,7 @@ export type {
     ToolFailedPayload,
     ToolPendingPayload,
     ToolStartedPayload,
+    UndoAgentCanvasStepResult,
 } from "./types";
 export { parseAgentRunEvent, parseAgentRunSnapshot } from "./schemas";
 export {
@@ -21,5 +23,6 @@ export {
     createCanvasAgentRun,
     deleteCanvasAgentConversation,
     getCanvasAgentRun,
+    undoAgentCanvasStep,
 } from "./http";
 export { subscribeCanvasAgentRunEvents } from "./stream";

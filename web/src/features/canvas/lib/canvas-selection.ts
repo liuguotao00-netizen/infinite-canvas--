@@ -1,5 +1,52 @@
 import { buildCanvasSpatialIndex, canvasNodeBounds, type CanvasSpatialBounds, type CanvasSpatialIndex } from "./canvas-spatial-index";
-import type { CanvasNodeData, CanvasSelectionHitMode, CanvasSelectionStrategy } from "@/shared/types/canvas";
+import { CanvasNodeType, type CanvasNodeData, type CanvasSelectionHitMode, type CanvasSelectionStrategy } from "@/shared/types/canvas";
+
+/**
+ * 画布隐藏节点集合的唯一权威单源：
+ * 统一合并「折叠批次子节点（排除正在播放收起动画的批次）」与「已折叠分组子节点（含折叠组内批次子节点）」，
+ * 供框选、全选、渲染窗口、连线索引、小地图与自动布局全仓共用，杜绝行为撕裂。
+ */
+export function getCanvasHiddenNodeIds(
+    nodes: readonly CanvasNodeData[],
+    collapsingBatchIds?: ReadonlySet<string>,
+): Set<string> {
+    const hidden = new Set<string>();
+    const collapsedBatchRootIds = new Set<string>();
+    const collapsedGroupIds = new Set<string>();
+    const nodeById = new Map<string, CanvasNodeData>();
+
+    for (const node of nodes) {
+        nodeById.set(node.id, node);
+        if (node.type === CanvasNodeType.Group && node.metadata?.collapsed) {
+            collapsedGroupIds.add(node.id);
+        }
+        if (!node.metadata?.imageBatchExpanded && !collapsingBatchIds?.has(node.id)) {
+            collapsedBatchRootIds.add(node.id);
+        }
+    }
+
+    for (const node of nodes) {
+        const isCollapsedGroupChild =
+            node.type !== CanvasNodeType.Group &&
+            Boolean(node.metadata?.groupId && collapsedGroupIds.has(node.metadata.groupId));
+        if (isCollapsedGroupChild) {
+            hidden.add(node.id);
+            continue;
+        }
+        const batchRootId = node.metadata?.batchRootId;
+        if (!batchRootId) continue;
+        const root = nodeById.get(batchRootId);
+        if (!root) continue;
+        if (
+            collapsedBatchRootIds.has(batchRootId) ||
+            (root.type !== CanvasNodeType.Group && Boolean(root.metadata?.groupId && collapsedGroupIds.has(root.metadata.groupId)))
+        ) {
+            hidden.add(node.id);
+        }
+    }
+
+    return hidden;
+}
 
 type SelectionModifiers = {
     altKey: boolean;
@@ -34,7 +81,7 @@ export type CanvasSelectionSpatialIndexCache = {
     get: (nodes: CanvasNodeData[]) => CanvasSpatialIndex<CanvasNodeData>;
 };
 
-/** 节点数组不变时复用可框选节点索引，过滤折叠批次子节点。 */
+/** 节点数组不变时复用可框选节点索引，统一排除所有隐藏节点（折叠批次子节点与折叠分组子节点）。 */
 export function createCanvasSelectionSpatialIndexCache(): CanvasSelectionSpatialIndexCache {
     let source: CanvasNodeData[] | null = null;
     let index = buildCanvasSpatialIndex<CanvasNodeData>([]);
@@ -42,12 +89,8 @@ export function createCanvasSelectionSpatialIndexCache(): CanvasSelectionSpatial
     return {
         get(nodes) {
             if (source === nodes) return index;
-            const nodeById = new Map(nodes.map((node) => [node.id, node]));
-            const selectable = nodes.filter((node) => {
-                const rootId = node.metadata?.batchRootId;
-                const root = rootId ? nodeById.get(rootId) : undefined;
-                return !(root && !root.metadata?.imageBatchExpanded);
-            });
+            const hiddenIds = getCanvasHiddenNodeIds(nodes);
+            const selectable = hiddenIds.size ? nodes.filter((node) => !hiddenIds.has(node.id)) : nodes;
             index = buildCanvasSpatialIndex(selectable.map((node) => ({ id: node.id, bounds: canvasNodeBounds(node), value: node })));
             source = nodes;
             return index;

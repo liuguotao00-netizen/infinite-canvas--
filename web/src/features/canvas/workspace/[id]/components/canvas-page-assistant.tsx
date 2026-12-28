@@ -3,18 +3,21 @@ import type { CanvasPageModel } from "../canvas-page-model";
 
 /** CanvasPageAssistant：页面视图拆分组件，依赖通过 CanvasPageModel 显式注入。 */
 export function CanvasPageAssistant({ view }: { view: CanvasPageModel }) {
-    const { state, nodeLayout, imports, agent, interactions } = view;
-    const { assetInsertPositionRef, nodes, chatSessions, activeChatId, initialAgentRequest, setInitialAgentRequest, selectedNodeIds, agentReferenceNodeClick, setAssetPickerOpen, setAssetPickerTab, agentPanel, setAgentPanel, assistantMounted, setAssistantMounted, resolvedAgentConfig, projectId } = state;
+    const { state, nodeLayout, imports, agent, interactions, extraTools } = view;
+    const { assetInsertPositionRef, nodes, chatSessions, activeChatId, initialAgentRequest, setInitialAgentRequest, selectedNodeIds, agentReferenceNodeClick, setAssetPickerOpen, setAssetPickerTab, agentPanel, setAgentPanel, assistantMounted, setAssistantMounted, resolvedAgentConfig, projectId, isDraftProject } = state;
     const { focusNode } = nodeLayout;
     const { handleUploadRequest, pasteAssistantImage } = imports;
     const { getCanvasAgentContext } = agent;
     const { handleAssistantSessionsChange, handleAgentConfigChange } = interactions;
+
+    if (extraTools.focusMode) return null;
 
     return (
         <>
             {assistantMounted ? (
                 <CanvasAssistantPanel
                     canvasId={projectId}
+                    isDraftProject={isDraftProject}
                     nodes={nodes}
                     selectedNodeIds={selectedNodeIds}
                     referenceNodeClick={agentReferenceNodeClick}

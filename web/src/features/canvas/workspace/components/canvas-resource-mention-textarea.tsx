@@ -7,6 +7,7 @@ import { canvasThemes, CANVAS_GLASS_BACKDROP_CLASS } from "@/shared/lib/canvas-t
 import { useResourceAccessUrl } from "@/shared/hooks/use-resource-access-url";
 import { useThemeStore } from "@/shared/stores/use-theme-store";
 import type { CanvasResourceReference } from "../utils/canvas-resource-references";
+import { CanvasVideoPosterThumb } from "./canvas-video-poster-thumb";
 
 type MentionState = {
     start: number;
@@ -279,10 +280,27 @@ function MentionMenu({ textarea, references, activeIndex, theme, onSelect }: { t
 }
 
 function ReferencePreview({ reference }: { reference: CanvasResourceReference }) {
-    const previewUrl = useResourceAccessUrl(reference.storageKey, reference.previewUrl, { variant: reference.kind === "video" ? "playback" : "original" });
+    const previewUrl = useResourceAccessUrl(reference.storageKey, reference.previewUrl, {
+        variant: "original",
+        enabled: reference.kind === "image",
+    });
     if (reference.kind === "image" && previewUrl) return <img src={previewUrl} alt="" className="size-9 rounded-md object-cover" />;
-    if (reference.kind === "video" && previewUrl) return <video src={previewUrl} className="size-9 rounded-md bg-black object-cover" muted preload="metadata" />;
-    const Icon = reference.kind === "audio" ? Music2 : reference.kind === "video" ? Video : reference.kind === "image" ? ImageIcon : FileText;
+    if (reference.kind === "video") {
+        return (
+            <CanvasVideoPosterThumb
+                storageKey={reference.storageKey}
+                fallbackUrl={reference.previewUrl}
+                alt=""
+                className="size-9 shrink-0 rounded-md bg-black object-cover"
+                fallbackIcon={
+                    <span className="grid size-9 shrink-0 place-items-center rounded-md bg-black/10">
+                        <Video className="size-4" />
+                    </span>
+                }
+            />
+        );
+    }
+    const Icon = reference.kind === "audio" ? Music2 : reference.kind === "image" ? ImageIcon : FileText;
     return (
         <span className="grid size-9 shrink-0 place-items-center rounded-md bg-black/10">
             <Icon className="size-4" />

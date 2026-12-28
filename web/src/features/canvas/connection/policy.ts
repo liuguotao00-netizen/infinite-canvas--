@@ -44,8 +44,9 @@ export function connectionPolicy(graph: Graph, handle: ConnectionHandle, id: str
     if (first.id === second.id) return "不能连接节点自身";
     if (first.type === Type.Group || second.type === Type.Group) return "分组节点不能连接";
     if (first.type === Type.Config && second.type === Type.Config) return "配置节点之间不能连接";
-    if ((first.type === Type.Director && !visual(second)) || (second.type === Type.Director && !visual(first))) return "导演台只接受图片节点连接";
     const [source, target] = handle.handleType === "target" && second.type !== Type.Config ? [second, first] : [first, second];
+    if (target.type === Type.Director && !visual(source)) return "导演台只接受图片节点连接";
+    if (source.type === Type.Director && !visual(target) && target.type !== Type.Video) return "导演台仅支持连接到图片或视频节点";
     const fromNodeId = source.id, toNodeId = target.id;
     if (graph.connections.some((edge) => edge.fromNodeId === fromNodeId && edge.toNodeId === toNodeId)) return "这两个节点已连接";
     return inputError(graph, source, target, config) || { fromNodeId, toNodeId };

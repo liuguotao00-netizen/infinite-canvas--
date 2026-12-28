@@ -53,6 +53,8 @@ type CanvasNodePromptPanelProps = {
     onDisconnectReference?: (fromNodeId: string, toNodeId: string) => void;
     movableReferenceIds?: ReadonlySet<string>;
     onMoveReference?: (nodeId: string, movedId: string, targetId: string) => void;
+    onReplaceReferenceWithNode?: (targetNodeId: string, oldSourceId: string, newSourceId: string) => void;
+    onReplaceReferenceWithFile?: (targetNodeId: string, oldSourceId: string, file: File) => void;
     onStartReferenceSelection?: (nodeId: string) => void;
     videoFrameOptions?: CanvasVideoFrameOption[];
     videoResourceOptions?: CanvasVideoResourceOption[];
@@ -60,7 +62,7 @@ type CanvasNodePromptPanelProps = {
     onClose?: () => void;
 };
 
-export function CanvasNodePromptPanel({ node, projectId = "", isRunning, onPromptChange, onConfigChange, onGenerate, onStop, mentionReferences = EMPTY_MENTION_REFERENCES, connectedNodes = EMPTY_CONNECTED_NODES, videoFrameOptions = EMPTY_VIDEO_FRAME_OPTIONS, videoResourceOptions = EMPTY_VIDEO_RESOURCE_OPTIONS, onDisconnectReference, movableReferenceIds, onMoveReference, onStartReferenceSelection, onImageSettingsOpenChange, onClose }: CanvasNodePromptPanelProps) {
+export function CanvasNodePromptPanel({ node, projectId = "", isRunning, onPromptChange, onConfigChange, onGenerate, onStop, mentionReferences = EMPTY_MENTION_REFERENCES, connectedNodes = EMPTY_CONNECTED_NODES, videoFrameOptions = EMPTY_VIDEO_FRAME_OPTIONS, videoResourceOptions = EMPTY_VIDEO_RESOURCE_OPTIONS, onDisconnectReference, movableReferenceIds, onMoveReference, onReplaceReferenceWithNode, onReplaceReferenceWithFile, onStartReferenceSelection, onImageSettingsOpenChange, onClose }: CanvasNodePromptPanelProps) {
     const subscribedRunning = useIsCanvasNodeRunning(projectId, node.id);
     const effectiveRunning = isRunning ?? subscribedRunning;
     const globalConfig = useEffectiveConfig();
@@ -250,7 +252,16 @@ export function CanvasNodePromptPanel({ node, projectId = "", isRunning, onPromp
                 ) : null}
             </div>
             <div className={referenceBarPaddingRight}>
-                <CanvasNodeReferenceBar nodeId={node.id} connectedNodes={connectedNodes} onDisconnect={onDisconnectReference} movableIds={movableReferenceIds} onMove={onMoveReference} onStartSelection={onStartReferenceSelection} />
+                <CanvasNodeReferenceBar
+                    nodeId={node.id}
+                    connectedNodes={connectedNodes}
+                    onDisconnect={onDisconnectReference}
+                    movableIds={movableReferenceIds}
+                    onMove={onMoveReference}
+                    onReplaceReferenceWithNode={onReplaceReferenceWithNode ? (oldId, newId) => onReplaceReferenceWithNode(node.id, oldId, newId) : undefined}
+                    onReplaceReferenceWithFile={onReplaceReferenceWithFile ? (oldId, file) => onReplaceReferenceWithFile(node.id, oldId, file) : undefined}
+                    onStartSelection={onStartReferenceSelection}
+                />
             </div>
             <CanvasPromptChipInput
                 value={prompt}
@@ -345,7 +356,16 @@ export function CanvasNodePromptPanel({ node, projectId = "", isRunning, onPromp
             </div>
             <Modal title="编辑提示词" open={expanded} centered width={760} footer={null} onCancel={() => setExpanded(false)} destroyOnHidden>
                 <div data-canvas-no-zoom className="pt-2" onWheelCapture={(event) => event.stopPropagation()}>
-                    <CanvasNodeReferenceBar nodeId={node.id} connectedNodes={connectedNodes} onDisconnect={onDisconnectReference} movableIds={movableReferenceIds} onMove={onMoveReference} onStartSelection={(nodeId) => { setExpanded(false); onStartReferenceSelection?.(nodeId); }} />
+                    <CanvasNodeReferenceBar
+                        nodeId={node.id}
+                        connectedNodes={connectedNodes}
+                        onDisconnect={onDisconnectReference}
+                        movableIds={movableReferenceIds}
+                        onMove={onMoveReference}
+                        onReplaceReferenceWithNode={onReplaceReferenceWithNode ? (oldId, newId) => onReplaceReferenceWithNode(node.id, oldId, newId) : undefined}
+                        onReplaceReferenceWithFile={onReplaceReferenceWithFile ? (oldId, file) => onReplaceReferenceWithFile(node.id, oldId, file) : undefined}
+                        onStartSelection={(nodeId) => { setExpanded(false); onStartReferenceSelection?.(nodeId); }}
+                    />
                     <CanvasPromptChipInput
                         value={prompt}
                         references={mentionReferences}

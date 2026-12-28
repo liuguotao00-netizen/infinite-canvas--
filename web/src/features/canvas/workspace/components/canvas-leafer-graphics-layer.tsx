@@ -1,10 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { Group, Leafer, Path, Rect } from "leafer-ui";
+import { Group, Leafer, Path, Rect, Text } from "leafer-ui";
 
 import { CANVAS_BEAM_STROKE_WIDTH } from "./canvas-beam-outline";
 import { canvasConnectionPath } from "./canvas-connections";
+import { normalizeCanvasConnectionStyle, type CanvasConnectionStyle } from "@/features/canvas/lib/canvas-connection-geometry";
 import {
+    subscribeCanvasAlignmentGuides,
     subscribeCanvasGraphicsViewportPreview,
     subscribeCanvasNodeDragPreview,
     subscribeCanvasSelectionPreview,
@@ -15,14 +17,25 @@ import { offsetSelectedNodeBounds, selectedNodesWorldBounds, type SelectedNodeBo
 import { agentConnectionEntranceDelay, prefersReducedMotion } from "@/features/canvas/lib/canvas-agent-entrance";
 import type { CanvasNodeResizeMotion } from "@/features/canvas/lib/canvas-node-resize-motion";
 import { useCanvasNodeResizeMotion } from "./canvas-node-resize-motion";
+import type { CanvasAlignmentGuideLine, CanvasAlignmentOverlay, CanvasSpacingGuide } from "../utils/canvas-alignment";
 import type { CanvasTheme } from "@/shared/lib/canvas-theme";
 import type { CanvasConnection, CanvasNodeData, SelectionBox, ViewportTransform } from "@/shared/types/canvas";
+
+const ALIGNMENT_MAGENTA = "#ec4899";
+const ALIGNMENT_BAND_FILL = "rgba(236, 72, 153, 0.08)";
+const ALIGNMENT_BADGE_TEXT = "#ffffff";
+const SPACING_BADGE_HEIGHT = 18;
+const SPACING_BADGE_RADIUS = 9;
+const SPACING_BADGE_FONT_SIZE = 11;
+const SPACING_FALLBACK_BAND_THICKNESS = 24;
 
 type CanvasLeaferGraphicsLayerProps = {
     containerRef: RefObject<HTMLDivElement | null>;
     viewport: ViewportTransform;
     theme: CanvasTheme;
     connections: CanvasConnection[];
+    connectionStyle?: CanvasConnectionStyle;
+    reconnectingConnectionId?: string | null;
     nodeById: Map<string, CanvasNodeData>;
     selectionBox: SelectionBox | null;
     selectedNodeIds: ReadonlySet<string>;
@@ -53,10 +66,23 @@ type UnderlayScene = LeaferScene & {
     dragPreviewConnectionIds: Set<string>;
 };
 
+type SpacingBadgePoolItem = {
+    group: Group;
+    bg: Rect;
+    text: Text;
+};
+
 type OverlayScene = LeaferScene & {
     selection: Rect;
     selectionBounds: Rect;
-    guides: Path;
+    alignmentGroup: Group;
+    spacingBandsGroup: Group;
+    spacingBadgesGroup: Group;
+    alignmentLinesPath: Path;
+    spacingLinesPath: Path;
+    spacingBandPool: Rect[];
+    spacingBadgePool: SpacingBadgePoolItem[];
+    alignmentOverlay: CanvasAlignmentOverlay | null;
     dragPreview: CanvasNodeDragPreview | null;
 };
 
@@ -78,6 +104,8 @@ export function CanvasLeaferGraphicsLayer(props: CanvasLeaferGraphicsLayerProps)
     const containerSizeRef = useRef({ width: 1, height: 1 });
     const propsRef = useRef(props);
     const connections = props.connections;
+    const connectionStyle = normalizeCanvasConnectionStyle(props.connectionStyle);
+    const reconnectingConnectionId = props.reconnectingConnectionId ?? null;
     const nodeById = props.nodeById;
     const theme = props.theme;
 
@@ -137,20 +165,27 @@ export function CanvasLeaferGraphicsLayer(props: CanvasLeaferGraphicsLayerProps)
         });
         const unsubscribeDrag = subscribeCanvasNodeDragPreview(container, (preview) => {
             applyConnectionDragPreview(underlay, propsRef.current, preview);
-            const previous = overlay.dragPreview?.guides;
             overlay.dragPreview = preview;
-            if (previous?.vertical !== preview?.guides?.vertical || previous?.horizontal !== preview?.guides?.horizontal) {
-                syncGuidePath(overlay, rasterViewportRef.current, containerSizeRef.current.width, containerSizeRef.current.height);
+            // 拖拽结束兜底清空对齐覆盖层，防止异常路径残留参考线与间距胶囊。
+            if (!preview && overlay.alignmentOverlay) {
+                overlay.alignmentOverlay = null;
+                syncAlignmentOverlay(overlay, viewportRef.current.k);
             }
             syncLiveSelectionBounds(overlay, propsRef.current, viewportRef.current.k);
+        });
+        const unsubscribeAlignment = subscribeCanvasAlignmentGuides(container, (nextOverlay) => {
+            overlay.alignmentOverlay = nextOverlay;
+            syncAlignmentOverlay(overlay, viewportRef.current.k);
         });
         const unsubscribeSelection = subscribeCanvasSelectionPreview(container, (selection) => {
             syncSelection(overlay.selection, selection, propsRef.current.theme);
         });
         const unsubscribeResize = resizeMotion?.subscribe((nodeId) => {
+            const currentStyle = normalizeCanvasConnectionStyle(propsRef.current.connectionStyle);
+            const currentReconnectingId = propsRef.current.reconnectingConnectionId ?? null;
             for (const connectionId of underlay.connectionIdsByNodeId.get(nodeId) || []) {
                 const entry = underlay.connectionEntries.get(connectionId);
-                if (entry) syncConnectionPath(entry, propsRef.current.theme, underlay.dragPreview);
+                if (entry) syncConnectionPath(entry, propsRef.current.theme, currentStyle, currentReconnectingId === connectionId, underlay.dragPreview);
             }
         });
         resize();
@@ -158,6 +193,7 @@ export function CanvasLeaferGraphicsLayer(props: CanvasLeaferGraphicsLayerProps)
         return () => {
             unsubscribeViewport();
             unsubscribeDrag();
+            unsubscribeAlignment();
             unsubscribeSelection();
             unsubscribeResize?.();
             resizeObserver?.disconnect();
@@ -174,7 +210,7 @@ export function CanvasLeaferGraphicsLayer(props: CanvasLeaferGraphicsLayerProps)
         const underlay = underlayRef.current;
         if (!underlay) return;
         rebuildConnections(underlay, props);
-    }, [connections, nodeById, theme, portalTarget, resizeMotion]);
+    }, [connections, connectionStyle, reconnectingConnectionId, nodeById, theme, portalTarget, resizeMotion]);
 
     useLayoutEffect(() => {
         const overlay = overlayRef.current;
@@ -233,12 +269,35 @@ function createOverlayScene(host: HTMLDivElement): OverlayScene {
     const world = new Group({ hittable: false });
     const selection = new Rect({ visible: false, hittable: false });
     const selectionBounds = new Rect({ visible: false, hittable: false, fill: "transparent" });
-    const guides = new Path({ visible: false, hittable: false });
+    const alignmentGroup = new Group({ hittable: false });
+    const spacingBandsGroup = new Group({ hittable: false });
+    const alignmentLinesPath = new Path({ visible: false, hittable: false });
+    const spacingLinesPath = new Path({ visible: false, hittable: false });
+    const spacingBadgesGroup = new Group({ hittable: false });
+    alignmentGroup.add(spacingBandsGroup);
+    alignmentGroup.add(alignmentLinesPath);
+    alignmentGroup.add(spacingLinesPath);
+    alignmentGroup.add(spacingBadgesGroup);
     world.add(selection);
     world.add(selectionBounds);
-    world.add(guides);
+    world.add(alignmentGroup);
     leafer.add(world);
-    return { leafer, world, host, selection, selectionBounds, guides, dragPreview: null };
+    return {
+        leafer,
+        world,
+        host,
+        selection,
+        selectionBounds,
+        alignmentGroup,
+        spacingBandsGroup,
+        spacingBadgesGroup,
+        alignmentLinesPath,
+        spacingLinesPath,
+        spacingBandPool: [],
+        spacingBadgePool: [],
+        alignmentOverlay: null,
+        dragPreview: null,
+    };
 }
 
 function rebuildConnections(scene: UnderlayScene, props: CanvasLeaferGraphicsLayerProps) {
@@ -252,11 +311,14 @@ function rebuildConnections(scene: UnderlayScene, props: CanvasLeaferGraphicsLay
 
     scene.connectionIdsByNodeId.clear();
     const previewIds = scene.dragPreview?.nodeIds || null;
+    const connectionStyle = normalizeCanvasConnectionStyle(props.connectionStyle);
+    const reconnectingConnectionId = props.reconnectingConnectionId ?? null;
     for (const connection of props.connections) {
         const from = props.nodeById.get(connection.fromNodeId);
         const to = props.nodeById.get(connection.toNodeId);
         if (!from || !to) continue;
-        const signature = connectionSceneSignature(connection, from, to, props.theme);
+        const isReconnecting = reconnectingConnectionId === connection.id;
+        const signature = connectionSceneSignature(connection, from, to, props.theme, connectionStyle, isReconnecting);
         let entry = scene.connectionEntries.get(connection.id);
         let entranceDelay: number | null = null;
         if (!entry) {
@@ -270,11 +332,12 @@ function rebuildConnections(scene: UnderlayScene, props: CanvasLeaferGraphicsLay
         entry.connection = connection;
         entry.from = from;
         entry.to = to;
+        if (isReconnecting) cancelConnectionEntranceFrame(scene, connection.id);
         if (entry.signature !== signature || scene.dragPreview) {
-            syncConnectionPath(entry, props.theme, scene.dragPreview, previewIds);
+            syncConnectionPath(entry, props.theme, connectionStyle, isReconnecting, scene.dragPreview, previewIds);
             entry.signature = signature;
         }
-        if (entranceDelay !== null) animateConnectionEntrance(scene, connection.id, entry.path, entranceDelay);
+        if (entranceDelay !== null && !isReconnecting) animateConnectionEntrance(scene, connection.id, entry.path, entranceDelay);
         for (const nodeId of [from.id, to.id]) {
             const connectionIds = scene.connectionIdsByNodeId.get(nodeId) || new Set<string>();
             connectionIds.add(connection.id);
@@ -284,7 +347,14 @@ function rebuildConnections(scene: UnderlayScene, props: CanvasLeaferGraphicsLay
     scene.dragPreviewConnectionIds = collectPreviewConnectionIds(scene, scene.dragPreview);
 }
 
-function connectionSceneSignature(connection: CanvasConnection, from: CanvasNodeData, to: CanvasNodeData, theme: CanvasTheme) {
+function connectionSceneSignature(
+    connection: CanvasConnection,
+    from: CanvasNodeData,
+    to: CanvasNodeData,
+    theme: CanvasTheme,
+    connectionStyle: CanvasConnectionStyle,
+    isReconnecting: boolean,
+) {
     return [
         connection.id,
         connection.fromNodeId,
@@ -300,19 +370,31 @@ function connectionSceneSignature(connection: CanvasConnection, from: CanvasNode
         to.width,
         to.height,
         theme.node.muted,
+        connectionStyle,
+        isReconnecting ? "1" : "0",
     ].join("|");
 }
 
-function syncConnectionPath(entry: ConnectionSceneEntry, theme: CanvasTheme, preview: CanvasNodeDragPreview | null, previewIds: ReadonlySet<string> | null = preview?.nodeIds || null) {
+function syncConnectionPath(
+    entry: ConnectionSceneEntry,
+    theme: CanvasTheme,
+    connectionStyle: CanvasConnectionStyle,
+    isReconnecting: boolean,
+    preview: CanvasNodeDragPreview | null,
+    previewIds: ReadonlySet<string> | null = preview?.nodeIds || null,
+) {
     const from = translatePreviewNode(entry.resizeMotion?.resolveNode(entry.from) || entry.from, previewIds, preview);
     const to = translatePreviewNode(entry.resizeMotion?.resolveNode(entry.to) || entry.to, previewIds, preview);
+    // 重连期间隐藏对应 Leafer 实线，交由 SVG 层展示半透明虚线提示，避免产生双影。
     entry.path.set({
-        path: canvasConnectionPath(from, to).pathD,
+        path: canvasConnectionPath(from, to, connectionStyle).pathD,
         stroke: theme.node.muted,
         strokeWidth: CANVAS_BEAM_STROKE_WIDTH,
         strokeScaleFixed: true,
         strokeCap: "round",
-        opacity: 0.82,
+        strokeJoin: "round",
+        visible: !isReconnecting,
+        opacity: isReconnecting ? 0 : 0.82,
         hittable: false,
     });
 }
@@ -371,17 +453,19 @@ function collectPreviewConnectionIds(scene: UnderlayScene, preview: CanvasNodeDr
 function applyConnectionDragPreview(scene: UnderlayScene, props: CanvasLeaferGraphicsLayerProps, preview: CanvasNodeDragPreview | null) {
     const affectedConnectionIds = new Set(scene.dragPreviewConnectionIds);
     const previewIds = preview?.nodeIds || null;
+    const connectionStyle = normalizeCanvasConnectionStyle(props.connectionStyle);
+    const reconnectingConnectionId = props.reconnectingConnectionId ?? null;
     collectPreviewConnectionIds(scene, preview).forEach((connectionId) => affectedConnectionIds.add(connectionId));
     scene.dragPreview = preview;
     scene.dragPreviewConnectionIds = collectPreviewConnectionIds(scene, preview);
     for (const connectionId of affectedConnectionIds) {
         const entry = scene.connectionEntries.get(connectionId);
         if (!entry) continue;
-        syncConnectionPath(entry, props.theme, preview, previewIds);
+        syncConnectionPath(entry, props.theme, connectionStyle, reconnectingConnectionId === connectionId, preview, previewIds);
     }
 }
 
-function syncViewport(viewport: ViewportTransform, width: number, height: number, underlay: UnderlayScene, overlay: OverlayScene, props: CanvasLeaferGraphicsLayerProps) {
+function syncViewport(viewport: ViewportTransform, _width: number, _height: number, underlay: UnderlayScene, overlay: OverlayScene, props: CanvasLeaferGraphicsLayerProps) {
     const scale = Math.max(viewport.k, 0.05);
     for (const scene of [underlay, overlay]) scene.world.set({ x: viewport.x, y: viewport.y, scaleX: scale, scaleY: scale });
     overlay.selection.set({
@@ -395,13 +479,7 @@ function syncViewport(viewport: ViewportTransform, width: number, height: number
         dashPattern: [5 / scale, 4 / scale],
         opacity: 0.68,
     });
-    overlay.guides.set({
-        stroke: props.theme.canvas.selectionStroke,
-        strokeWidth: 1 / scale,
-        dashPattern: [5 / scale, 5 / scale],
-        opacity: 0.72,
-    });
-    syncGuidePath(overlay, viewport, width, height);
+    syncAlignmentOverlay(overlay, scale);
     syncOverlayContent(overlay, props, scale);
 }
 
@@ -482,21 +560,173 @@ function forceSceneRender(...scenes: LeaferScene[]) {
     for (const scene of scenes) scene.leafer.forceRender(undefined, true);
 }
 
-function syncGuidePath(overlay: OverlayScene, viewport: ViewportTransform, width: number, height: number) {
-    const guides = overlay.dragPreview?.guides;
-    if (guides?.vertical === undefined && guides?.horizontal === undefined) {
-        overlay.guides.visible = false;
+function ensureSpacingBand(overlay: OverlayScene, index: number): Rect {
+    while (overlay.spacingBandPool.length <= index) {
+        const band = new Rect({ visible: false, hittable: false, fill: ALIGNMENT_BAND_FILL });
+        overlay.spacingBandsGroup.add(band);
+        overlay.spacingBandPool.push(band);
+    }
+    return overlay.spacingBandPool[index];
+}
+
+function ensureSpacingBadge(overlay: OverlayScene, index: number): SpacingBadgePoolItem {
+    while (overlay.spacingBadgePool.length <= index) {
+        const group = new Group({ visible: false, hittable: false });
+        const bg = new Rect({
+            fill: ALIGNMENT_MAGENTA,
+            cornerRadius: SPACING_BADGE_RADIUS,
+            height: SPACING_BADGE_HEIGHT,
+            hittable: false,
+        });
+        const text = new Text({
+            fill: ALIGNMENT_BADGE_TEXT,
+            fontSize: SPACING_BADGE_FONT_SIZE,
+            fontWeight: "bold",
+            fontFamily: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
+            textAlign: "center",
+            verticalAlign: "middle",
+            height: SPACING_BADGE_HEIGHT,
+            hittable: false,
+        });
+        group.add(bg);
+        group.add(text);
+        overlay.spacingBadgesGroup.add(group);
+        overlay.spacingBadgePool.push({ group, bg, text });
+    }
+    return overlay.spacingBadgePool[index];
+}
+
+/**
+ * 同步洋红对齐参考线、端点小叉、淡间隙高亮带与恒定屏幕字号间距胶囊池：
+ * - 全部图元挂在 overlay.world 下，对象池按需增长并复用到结束，拖拽/缩放帧零销毁重建；
+ * - 间距胶囊 Group 通过 scaleX/scaleY = 1 / scale 抵消世界缩放，内部保持恒定屏幕像素（11px 粗体白字），
+ *   彻底规避浏览器 Canvas 2D 极小字号 clamp 问题。
+ */
+function syncAlignmentOverlay(overlay: OverlayScene, rawScale: number) {
+    const data = overlay.alignmentOverlay;
+    if (!data || (data.lines.length === 0 && data.spacings.length === 0)) {
+        overlay.alignmentLinesPath.set({ visible: false, path: "" });
+        overlay.spacingLinesPath.set({ visible: false, path: "" });
+        for (const band of overlay.spacingBandPool) band.set({ visible: false });
+        for (const badge of overlay.spacingBadgePool) badge.group.set({ visible: false });
         return;
     }
-    const scale = Math.max(viewport.k, 0.05);
-    const left = -viewport.x / scale;
-    const top = -viewport.y / scale;
-    const right = left + width / scale;
-    const bottom = top + height / scale;
-    const commands: string[] = [];
-    if (typeof guides.vertical === "number") commands.push(`M ${guides.vertical} ${top} L ${guides.vertical} ${bottom}`);
-    if (typeof guides.horizontal === "number") commands.push(`M ${left} ${guides.horizontal} L ${right} ${guides.horizontal}`);
-    overlay.guides.set({ visible: true, path: commands.join(" ") });
+
+    const scale = Math.max(rawScale || 1, 0.05);
+    const invScale = 1 / scale;
+    const arm = 3 * invScale;
+    const cap = 4 * invScale;
+
+    const lineCommands: string[] = [];
+    for (const line of data.lines as readonly CanvasAlignmentGuideLine[]) {
+        if (line.orientation === "vertical") {
+            lineCommands.push(`M ${line.position} ${line.start} L ${line.position} ${line.end}`);
+        } else {
+            lineCommands.push(`M ${line.start} ${line.position} L ${line.end} ${line.position}`);
+        }
+        for (const anchor of line.anchors) {
+            lineCommands.push(`M ${anchor.x - arm} ${anchor.y - arm} L ${anchor.x + arm} ${anchor.y + arm}`);
+            lineCommands.push(`M ${anchor.x - arm} ${anchor.y + arm} L ${anchor.x + arm} ${anchor.y - arm}`);
+        }
+    }
+    overlay.alignmentLinesPath.set({
+        visible: lineCommands.length > 0,
+        path: lineCommands.join(" "),
+        stroke: ALIGNMENT_MAGENTA,
+        strokeWidth: invScale,
+        strokeCap: "round",
+        opacity: 0.95,
+    });
+
+    const spacingCommands: string[] = [];
+    const fallbackThickness = SPACING_FALLBACK_BAND_THICKNESS * invScale;
+    (data.spacings as readonly CanvasSpacingGuide[]).forEach((spacing, index) => {
+        const band = ensureSpacingBand(overlay, index);
+        const badge = ensureSpacingBadge(overlay, index);
+        const hasBand = spacing.bandStart !== undefined && spacing.bandEnd !== undefined && spacing.bandEnd > spacing.bandStart;
+
+        let cx: number;
+        let cy: number;
+        if (spacing.orientation === "horizontal") {
+            spacingCommands.push(`M ${spacing.start} ${spacing.cross} L ${spacing.end} ${spacing.cross}`);
+            spacingCommands.push(`M ${spacing.start} ${spacing.cross - cap} L ${spacing.start} ${spacing.cross + cap}`);
+            spacingCommands.push(`M ${spacing.end} ${spacing.cross - cap} L ${spacing.end} ${spacing.cross + cap}`);
+            const bandY = hasBand ? spacing.bandStart! : spacing.cross - fallbackThickness / 2;
+            const bandHeight = hasBand ? spacing.bandEnd! - spacing.bandStart! : fallbackThickness;
+            band.set({
+                visible: true,
+                x: spacing.start,
+                y: bandY,
+                width: Math.max(0, spacing.end - spacing.start),
+                height: Math.max(0, bandHeight),
+                fill: ALIGNMENT_BAND_FILL,
+            });
+            cx = (spacing.start + spacing.end) / 2;
+            cy = spacing.cross;
+        } else {
+            spacingCommands.push(`M ${spacing.cross} ${spacing.start} L ${spacing.cross} ${spacing.end}`);
+            spacingCommands.push(`M ${spacing.cross - cap} ${spacing.start} L ${spacing.cross + cap} ${spacing.start}`);
+            spacingCommands.push(`M ${spacing.cross - cap} ${spacing.end} L ${spacing.cross + cap} ${spacing.end}`);
+            const bandX = hasBand ? spacing.bandStart! : spacing.cross - fallbackThickness / 2;
+            const bandWidth = hasBand ? spacing.bandEnd! - spacing.bandStart! : fallbackThickness;
+            band.set({
+                visible: true,
+                x: bandX,
+                y: spacing.start,
+                width: Math.max(0, bandWidth),
+                height: Math.max(0, spacing.end - spacing.start),
+                fill: ALIGNMENT_BAND_FILL,
+            });
+            cx = spacing.cross;
+            cy = (spacing.start + spacing.end) / 2;
+        }
+
+        const label = String(Math.round(spacing.gap));
+        const pillWidth = Math.max(26, label.length * 7 + 12);
+        badge.group.set({
+            visible: true,
+            x: cx,
+            y: cy,
+            scaleX: invScale,
+            scaleY: invScale,
+        });
+        badge.bg.set({
+            x: -pillWidth / 2,
+            y: -SPACING_BADGE_HEIGHT / 2,
+            width: pillWidth,
+            height: SPACING_BADGE_HEIGHT,
+            cornerRadius: SPACING_BADGE_RADIUS,
+            fill: ALIGNMENT_MAGENTA,
+        });
+        badge.text.set({
+            x: -pillWidth / 2,
+            y: -SPACING_BADGE_HEIGHT / 2,
+            width: pillWidth,
+            height: SPACING_BADGE_HEIGHT,
+            text: label,
+            fontSize: SPACING_BADGE_FONT_SIZE,
+            fontWeight: "bold",
+            fill: ALIGNMENT_BADGE_TEXT,
+            textAlign: "center",
+            verticalAlign: "middle",
+        });
+    });
+
+    for (let i = data.spacings.length; i < overlay.spacingBandPool.length; i += 1) {
+        overlay.spacingBandPool[i].set({ visible: false });
+    }
+    for (let i = data.spacings.length; i < overlay.spacingBadgePool.length; i += 1) {
+        overlay.spacingBadgePool[i].group.set({ visible: false });
+    }
+
+    overlay.spacingLinesPath.set({
+        visible: spacingCommands.length > 0,
+        path: spacingCommands.join(" "),
+        stroke: ALIGNMENT_MAGENTA,
+        strokeWidth: invScale,
+        strokeCap: "round",
+        opacity: 0.95,
+    });
 }
 
 function canvasPixelRatio() {

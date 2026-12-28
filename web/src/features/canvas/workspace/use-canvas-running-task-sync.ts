@@ -168,7 +168,7 @@ export function useCanvasRunningTaskSync(input: CanvasRunningTaskSyncInput) {
                         const errorDetails = error instanceof Error ? error.message : "生成结果保存失败";
                         setNodes((prev) => prev.map((item) => item.id === node.id ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_ERROR, errorDetails } } : item));
                     },
-                    commitNodes: (nodes, ready) => applyCanvasVideoTaskUpdate(nodes, node.id, ready, generationConfig, node.metadata?.startedAt || Date.now(), { width: node.width, height: node.height }, node.metadata?.clientTaskId, nodeTaskRunsRef.current.get(node.id)?.previousMedia),
+                    commitNodes: (nodes, ready) => applyCanvasVideoTaskUpdate(nodes, node.id, ready, generationConfig, node.metadata?.startedAt || Date.now(), { width: node.width, height: node.height }, node.metadata?.clientTaskId, nodeTaskRunsRef.current.get(node.id)?.previousMedia, projectId),
                 }),
             });
         });
@@ -214,7 +214,7 @@ export function useCanvasRunningTaskSync(input: CanvasRunningTaskSyncInput) {
                         const errorDetails = error instanceof Error ? error.message : "生成结果保存失败";
                         setNodes((prev) => prev.map((item) => item.id === node.id ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_ERROR, errorDetails } } : item));
                     },
-                    commitNodes: (nodes, ready) => applyCanvasImageTaskUpdate(nodes, node.id, ready, node.metadata?.startedAt || Date.now(), { width: node.width, height: node.height }, node.metadata?.clientTaskId, nodeTaskRunsRef.current.get(node.id)?.previousMedia),
+                    commitNodes: (nodes, ready) => applyCanvasImageTaskUpdate(nodes, node.id, ready, node.metadata?.startedAt || Date.now(), { width: node.width, height: node.height }, node.metadata?.clientTaskId, nodeTaskRunsRef.current.get(node.id)?.previousMedia, projectId),
                     commitConnections: (connections, ready) => node.metadata?.isBatchRoot || isNodeTaskActive(node.id, node.metadata?.clientTaskId) ? applyCanvasImageTaskConnections(connections, node.id, ready, node.metadata?.batchRootId) : connections,
                 }),
                 onPollError: (message) => {
@@ -259,7 +259,7 @@ export function useCanvasRunningTaskSync(input: CanvasRunningTaskSyncInput) {
                         const errorDetails = error instanceof Error ? error.message : "生成结果保存失败";
                         setNodes((prev) => prev.map((item) => item.id === node.id ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_ERROR, errorDetails } } : item));
                     },
-                    commitNodes: (nodes, ready) => applyCanvasAudioTaskUpdate(nodes, node.id, ready, node.metadata?.startedAt || Date.now(), node.metadata?.clientTaskId, nodeTaskRunsRef.current.get(node.id)?.previousMedia),
+                    commitNodes: (nodes, ready) => applyCanvasAudioTaskUpdate(nodes, node.id, ready, node.metadata?.startedAt || Date.now(), node.metadata?.clientTaskId, nodeTaskRunsRef.current.get(node.id)?.previousMedia, projectId),
                 }),
             });
         });

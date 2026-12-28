@@ -55,16 +55,19 @@ test("预览增量只标记相对初始选择的变化", () => {
     assert.deepEqual(replace.removeNodeIds, new Set(["a"]));
 });
 
-test("选择空间索引缓存复用未变数组并过滤折叠批次子节点", () => {
+test("选择空间索引缓存复用未变数组并过滤折叠批次子节点与折叠分组子节点", () => {
     const cache: CanvasSelectionSpatialIndexCache = createCanvasSelectionSpatialIndexCache();
     const root = node("root", 0, 0, { metadata: { isBatchRoot: true, imageBatchExpanded: false } });
     const hidden = node("hidden", 10, 10, { metadata: { batchRootId: "root" } });
+    const collapsedGroup = node("group-1", 0, 400, { type: CanvasNodeType.Group, width: 300, height: 56, metadata: { collapsed: true } });
+    const hiddenGroupChild = node("group-child", 20, 460, { metadata: { groupId: "group-1" } });
     const visible = node("visible", 300, 300);
-    const nodes = [root, hidden, visible];
+    const nodes = [root, hidden, collapsedGroup, hiddenGroupChild, visible];
     const index = cache.get(nodes);
     assert.equal(cache.get(nodes), index);
     assert.deepEqual(index.query({ left: 0, top: 0, right: 200, bottom: 200 }).map((item) => item.id), ["root"]);
-    assert.deepEqual(index.query({ left: 250, top: 250, right: 500, bottom: 500 }).map((item) => item.id), ["visible"]);
+    assert.deepEqual(index.query({ left: 0, top: 380, right: 320, bottom: 600 }).map((item) => item.id), ["group-1"]);
+    assert.deepEqual(index.query({ left: 250, top: 250, right: 500, bottom: 390 }).map((item) => item.id), ["visible"]);
 });
 
 test("多选包围框与拖动偏移", () => {

@@ -1,9 +1,14 @@
-import { expect, test } from "vitest";
+import { afterEach, expect, test } from "vitest";
 
 import { CanvasNodeType, type CanvasNodeData } from "@/shared/types/canvas";
 import { applyCanvasImageTaskUpdate } from "./canvas-generation-task-image";
 import type { CanvasImageApplyTask } from "./canvas-generation-task-types";
 import { applyBatchPrimary } from "./utils/canvas-node-helpers";
+import { getCanvasNodeTaskProgress, setCanvasNodeTaskProgressWithMirror } from "./[id]/hooks/use-canvas-generation-store";
+
+afterEach(() => {
+    setCanvasNodeTaskProgressWithMirror("proj-mirror", "child-1", null, "batch-root");
+});
 
 function imageNode(id: string, metadata: CanvasNodeData["metadata"] = {}): CanvasNodeData {
     return {
@@ -75,4 +80,34 @@ test("批量生成子节点写入对应 outputIndex", () => {
     expect(next.find((node) => node.id === "batch-child")?.metadata?.outputIndex).toBe(0);
     expect(next.find((node) => node.id === "batch-child-result-1")?.metadata?.outputIndex).toBe(1);
     expect(next.find((node) => node.id === "batch-root")?.metadata?.outputIndex).toBe(0);
+});
+
+test("批量生图子节点轮询在途进度时同步镜像写入批量根节点，终态时同步清理双方瞬态进度", () => {
+    const root = imageNode("batch-root", {
+        isBatchRoot: true,
+        primaryImageId: "child-1",
+        status: "loading",
+        taskId: "task-running",
+        content: "",
+        storageKey: "",
+    });
+    const child = imageNode("child-1", {
+        batchRootId: "batch-root",
+        status: "loading",
+        clientTaskId: "client-1",
+        taskId: "task-running",
+        content: "",
+        storageKey: "",
+    });
+    const runningTask = { id: "task-running", status: "running", progress: 47 } as CanvasImageApplyTask;
+    applyCanvasImageTaskUpdate([root, child], "child-1", runningTask, Date.now(), { width: 320, height: 320 }, "client-1", undefined, "proj-mirror");
+
+    expect(getCanvasNodeTaskProgress("proj-mirror", "child-1")).toBe(47);
+    expect(getCanvasNodeTaskProgress("proj-mirror", "batch-root")).toBe(47);
+
+    const doneTask = { ...imageTask(["/api/resources/final/file"], ["final-asset"]), id: "task-running" } as CanvasImageApplyTask;
+    applyCanvasImageTaskUpdate([root, child], "child-1", doneTask, Date.now(), { width: 320, height: 320 }, "client-1", undefined, "proj-mirror");
+
+    expect(getCanvasNodeTaskProgress("proj-mirror", "child-1")).toBeUndefined();
+    expect(getCanvasNodeTaskProgress("proj-mirror", "batch-root")).toBeUndefined();
 });

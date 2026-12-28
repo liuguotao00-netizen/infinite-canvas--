@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, type ChangeEvent as ReactChangeEvent, type DragEvent as ReactDragEvent } from "react";
 
 
-import { useCanvasStore } from "@/features/canvas";
+import { selectCanvasProject, useCanvasStore } from "@/features/canvas";
 import { readImageMeta } from "@/shared/lib/image-utils";
 import { recordReplacedMediaVersion } from "@/features/canvas/lib/canvas-media-versions";
 import { resolveImageUrl, uploadImage, type UploadedImage } from "@/shared/media/image-storage";
@@ -9,7 +9,7 @@ import { resolveMediaUrl, uploadMediaFile } from "@/shared/media/file-storage";
 import { registerUploadPreview, releaseUploadPreview } from "@/features/canvas/services/canvas-upload-preview";
 import { CanvasNodeType, type CanvasAssistantImage, type CanvasAssistantReference, type CanvasNodeData, type InsertAssetPayload, type Position } from "@/shared/types/canvas";
 import { CANVAS_ASSET_DRAG_TYPE } from "../../components/canvas-side-panel";
-import { NODE_DEFAULT_SIZE } from "../../constants";
+import { NODE_DEFAULT_SIZE } from "@/features/canvas/editor/node-registry";
 import { audioMetadata, imageMetadata, isAudioFile, videoMetadata } from "../../utils/canvas-node-helpers";
 import { runWithCanvasChangeOrigin } from "@/features/canvas/services/canvas-change-context";
 import { fitNodeSize } from "../../utils/canvas-node-size";
@@ -17,6 +17,7 @@ import { applyCanvasAssetPayload } from "../../utils/canvas-asset-insert";
 import { replaceMediaMetadata } from "../../utils/canvas-media-replace";
 import { PANORAMA_IMAGE_SIZE, PANORAMA_NODE_SIZE, isPanoramaNodeType } from "../../utils/canvas-panorama";
 import { useCanvasFileNodeUpload } from "../use-canvas-file-node-upload";
+import { setCanvasNodeUploadProgress } from "./use-canvas-generation-store";
 import { VIDEO_NODE_MAX_WIDTH, VIDEO_NODE_MAX_HEIGHT } from "../canvas-page-shared";
 import type { CanvasPageState } from "./use-canvas-page-state";
 import type { useCanvasViewport } from "./use-canvas-viewport";
@@ -58,10 +59,14 @@ export function useCanvasImports(page: CanvasImportsDeps, extras: CanvasImportsE
     const { message, containerRef, imageInputRef, assetInsertPositionRef, draggedAssetPayloadRef, uploadTargetRef, updateProject, nodesRef, setNodes, setInitialAgentRequest, size, setSelectedNodeIds, setSelectedConnectionId, setAssetPickerOpen, pendingPanoramaImport, setPendingPanoramaImport, projectLoaded, setDialogNodeId, consumedAgentRequestProjectRef, generationRuntime, nodeTaskRunsRef, projectId } = page;
     const { screenToCanvas, getCanvasCenter } = extras.viewport;
     const { createNode, signal } = extras;
-    // 记录进行中的目标节点替换上传，组件卸载（切项目/离开页面）时释放占位预览 Blob URL。
-    const activeTargetUploadRef = useRef<string | null>(null);
+    // 按 nodeId 记录所有进行中的目标节点替换上传（Map 承载多节点并发上传与同节点重传隔离），组件卸载时统一释放全部占位预览并清理内存进度。
+    const activeTargetUploadsRef = useRef<Map<string, { projectId: string; nodeId: string; token: symbol }>>(new Map());
     useEffect(() => () => {
-        if (activeTargetUploadRef.current) releaseUploadPreview(activeTargetUploadRef.current);
+        for (const entry of activeTargetUploadsRef.current.values()) {
+            releaseUploadPreview(entry.nodeId);
+            setCanvasNodeUploadProgress(entry.projectId, entry.nodeId, null);
+        }
+        activeTargetUploadsRef.current.clear();
     }, []);
 
     const appendImportedImageNode = useCallback((image: UploadedImage, title: string, position: Position, type: CanvasNodeType.Image | CanvasNodeType.Panorama) => {
@@ -85,6 +90,7 @@ export function useCanvasImports(page: CanvasImportsDeps, extras: CanvasImportsE
 
     const { createImageFileNode, createVideoFileNode, createAudioFileNode } = useCanvasFileNodeUpload({
         signal,
+        nodesRef,
         setNodes,
         setSelectedNodeIds,
         setSelectedConnectionId,
@@ -187,7 +193,7 @@ export function useCanvasImports(page: CanvasImportsDeps, extras: CanvasImportsE
 
     useEffect(() => {
         if (!projectLoaded || consumedAgentRequestProjectRef.current === projectId) return;
-        const request = useCanvasStore.getState().projects.find((project) => project.id === projectId)?.pendingAgentRequest;
+        const request = selectCanvasProject(useCanvasStore.getState(), projectId)?.pendingAgentRequest;
         if (!request) return;
         consumedAgentRequestProjectRef.current = projectId;
 
@@ -256,32 +262,53 @@ export function useCanvasImports(page: CanvasImportsDeps, extras: CanvasImportsE
                 return;
             }
 
+            uploadTargetRef.current = null;
+            event.target.value = "";
+
             if (target?.nodeId) {
                 const previousNode = targetNode;
                 const targetNodeId = target.nodeId;
-                // 上传占位进度接线：仅在节点仍处于 uploading 时写回百分比，避免覆盖完成/失败终态。
-                const updateUploadProgress = (progress: number) => {
-                    if (signal.aborted) return;
-                    const percent = Math.round(Math.min(1, Math.max(0, progress)) * 100);
-                    runWithCanvasChangeOrigin({ kind: "preview" }, () => setNodes((prev) => prev.map((node) => node.id === targetNodeId && node.metadata?.fileUpload === "uploading" ? { ...node, metadata: { ...node.metadata, fileUploadProgress: percent } } : node)));
+                const uploadToken = Symbol(`upload:${targetNodeId}`);
+                const isLatestUpload = () => activeTargetUploadsRef.current.get(targetNodeId)?.token === uploadToken;
+                const isTargetNodeAlive = () => nodesRef.current.some((node) => node.id === targetNodeId);
+                const cleanupUpload = () => {
+                    if (!isLatestUpload()) return;
+                    activeTargetUploadsRef.current.delete(targetNodeId);
+                    releaseUploadPreview(targetNodeId);
+                    setCanvasNodeUploadProgress(projectId, targetNodeId, null);
                 };
-                activeTargetUploadRef.current = target.nodeId;
-                registerUploadPreview(target.nodeId, file);
-                runWithCanvasChangeOrigin({ kind: "preview" }, () => setNodes((prev) => prev.map((node) => node.id === target.nodeId ? { ...node, metadata: { ...node.metadata, fileUpload: "uploading", fileUploadProgress: undefined, errorDetails: undefined } } : node)));
+                // 上传占位进度仅写入纯内存瞬态存储，永不触发持久文档 setNodes/IndexedDB/云端同步；节点被删除时立即清理并放弃写入。
+                const updateUploadProgress = (progress: number) => {
+                    if (signal.aborted || !isLatestUpload()) return;
+                    if (!isTargetNodeAlive()) {
+                        cleanupUpload();
+                        return;
+                    }
+                    const percent = Math.round(Math.min(1, Math.max(0, progress)) * 100);
+                    setCanvasNodeUploadProgress(projectId, targetNodeId, percent);
+                };
+                activeTargetUploadsRef.current.set(targetNodeId, { projectId, nodeId: targetNodeId, token: uploadToken });
+                registerUploadPreview(targetNodeId, file);
+                setCanvasNodeUploadProgress(projectId, targetNodeId, null);
+                runWithCanvasChangeOrigin({ kind: "preview" }, () => setNodes((prev) => prev.map((node) => node.id === targetNodeId ? { ...node, metadata: { ...node.metadata, fileUpload: "uploading", errorDetails: undefined } } : node)));
                 try {
                     const audio = isAudioFile(file) ? await uploadMediaFile(file, "audio", undefined, updateUploadProgress) : null;
                     const video = !audio && file.type.startsWith("video/") ? await uploadMediaFile(file, "video", undefined, updateUploadProgress) : null;
                     const image = !audio && !video ? await uploadImage(file, { onProgress: updateUploadProgress }) : null;
-                    if (signal.aborted) return;
-                    const canApplyUpload = (nodeTaskRunsRef.current.get(target.nodeId || "")?.preparing || nodeTaskRunsRef.current.get(target.nodeId || "")?.generation || nodeTaskRunsRef.current.get(target.nodeId || "")?.controller) === targetToken && nodesRef.current.some((node) => node.id === target.nodeId && !node.metadata?.locked);
+                    if (signal.aborted || !isLatestUpload() || !isTargetNodeAlive()) {
+                        cleanupUpload();
+                        return;
+                    }
+                    const canApplyUpload = (nodeTaskRunsRef.current.get(targetNodeId)?.preparing || nodeTaskRunsRef.current.get(targetNodeId)?.generation || nodeTaskRunsRef.current.get(targetNodeId)?.controller) === targetToken && nodesRef.current.some((node) => node.id === targetNodeId && !node.metadata?.locked);
                     if (canApplyUpload) {
                         if (targetRun && targetRun.preparing === targetToken) delete targetRun.preparing;
-                        if (targetRun) nodeTaskRunsRef.current.set(target.nodeId, { id: "", controller: targetRun.controller, generation: typeof targetToken === "number" ? targetToken : undefined });
-                        generationRuntime.cancel(`${projectId}:${target.nodeId || ""}`);
+                        if (targetRun) nodeTaskRunsRef.current.set(targetNodeId, { id: "", controller: targetRun.controller, generation: typeof targetToken === "number" ? targetToken : undefined });
+                        generationRuntime.cancel(`${projectId}:${targetNodeId}`);
                     }
                     if (audio && canApplyUpload) {
                         const spec = NODE_DEFAULT_SIZE[CanvasNodeType.Audio];
                         const current = nodesRef.current.find((node) => node.id === targetNodeId) || previousNode;
+                        let applied = false;
                         if (current) {
                             const replacement: CanvasNodeData = {
                                 ...current,
@@ -292,13 +319,21 @@ export function useCanvasImports(page: CanvasImportsDeps, extras: CanvasImportsE
                                 height: spec.height,
                                 metadata: replaceMediaMetadata(current.metadata, audioMetadata(audio)),
                             };
-                            setNodes((prev) => (nodeTaskRunsRef.current.get(target.nodeId || "")?.preparing || nodeTaskRunsRef.current.get(target.nodeId || "")?.generation || nodeTaskRunsRef.current.get(target.nodeId || "")?.controller) === targetToken && prev.some((node) => node.id === target.nodeId) ? prev.map((node) => (node.id === target.nodeId ? recordReplacedMediaVersion(node, replacement, "upload") : node)) : prev);
+                            setNodes((prev) => {
+                                const stillValid = (nodeTaskRunsRef.current.get(targetNodeId)?.preparing || nodeTaskRunsRef.current.get(targetNodeId)?.generation || nodeTaskRunsRef.current.get(targetNodeId)?.controller) === targetToken && prev.some((node) => node.id === targetNodeId);
+                                if (!stillValid) return prev;
+                                applied = true;
+                                return prev.map((node) => (node.id === targetNodeId ? recordReplacedMediaVersion(node, replacement, "upload") : node));
+                            });
                         }
-                        setSelectedNodeIds(new Set([target.nodeId]));
-                        setSelectedConnectionId(null);
+                        if (applied) {
+                            setSelectedNodeIds(new Set([targetNodeId]));
+                            setSelectedConnectionId(null);
+                        }
                     } else if (video && canApplyUpload) {
                         const nextSize = fitNodeSize(video.width || 1280, video.height || 720, VIDEO_NODE_MAX_WIDTH, VIDEO_NODE_MAX_HEIGHT);
                         const current = nodesRef.current.find((node) => node.id === targetNodeId) || previousNode;
+                        let applied = false;
                         if (current) {
                             const replacement: CanvasNodeData = {
                                 ...current,
@@ -309,14 +344,22 @@ export function useCanvasImports(page: CanvasImportsDeps, extras: CanvasImportsE
                                 height: nextSize.height,
                                 metadata: replaceMediaMetadata(current.metadata, videoMetadata(video)),
                             };
-                            setNodes((prev) => (nodeTaskRunsRef.current.get(target.nodeId || "")?.preparing || nodeTaskRunsRef.current.get(target.nodeId || "")?.generation || nodeTaskRunsRef.current.get(target.nodeId || "")?.controller) === targetToken && prev.some((node) => node.id === target.nodeId) ? prev.map((node) => (node.id === target.nodeId ? recordReplacedMediaVersion(node, replacement, "upload") : node)) : prev);
+                            setNodes((prev) => {
+                                const stillValid = (nodeTaskRunsRef.current.get(targetNodeId)?.preparing || nodeTaskRunsRef.current.get(targetNodeId)?.generation || nodeTaskRunsRef.current.get(targetNodeId)?.controller) === targetToken && prev.some((node) => node.id === targetNodeId);
+                                if (!stillValid) return prev;
+                                applied = true;
+                                return prev.map((node) => (node.id === targetNodeId ? recordReplacedMediaVersion(node, replacement, "upload") : node));
+                            });
                         }
-                        setSelectedNodeIds(new Set([target.nodeId]));
-                        setSelectedConnectionId(null);
-                        setDialogNodeId(target.nodeId);
+                        if (applied) {
+                            setSelectedNodeIds(new Set([targetNodeId]));
+                            setSelectedConnectionId(null);
+                            setDialogNodeId(targetNodeId);
+                        }
                     } else if (image && canApplyUpload) {
                         const size = fitNodeSize(image.width, image.height);
                         const current = nodesRef.current.find((node) => node.id === targetNodeId) || previousNode;
+                        let applied = false;
                         if (current) {
                             const isPanorama = isPanoramaNodeType(current.type);
                             const nextSize = isPanorama ? PANORAMA_NODE_SIZE : size;
@@ -342,21 +385,36 @@ export function useCanvasImports(page: CanvasImportsDeps, extras: CanvasImportsE
                                     } : {}),
                                 },
                             };
-                            setNodes((prev) => (nodeTaskRunsRef.current.get(target.nodeId || "")?.preparing || nodeTaskRunsRef.current.get(target.nodeId || "")?.generation || nodeTaskRunsRef.current.get(target.nodeId || "")?.controller) === targetToken && prev.some((node) => node.id === target.nodeId) ?
-                                prev.map((node) => node.id === target.nodeId ? recordReplacedMediaVersion(node, replacement, "upload") : node) : prev);
+                            setNodes((prev) => {
+                                const stillValid = (nodeTaskRunsRef.current.get(targetNodeId)?.preparing || nodeTaskRunsRef.current.get(targetNodeId)?.generation || nodeTaskRunsRef.current.get(targetNodeId)?.controller) === targetToken && prev.some((node) => node.id === targetNodeId);
+                                if (!stillValid) return prev;
+                                applied = true;
+                                return prev.map((node) => (node.id === targetNodeId ? recordReplacedMediaVersion(node, replacement, "upload") : node));
+                            });
                         }
-                        setSelectedNodeIds(new Set([target.nodeId]));
-                        setSelectedConnectionId(null);
-                        setDialogNodeId(target.nodeId);
+                        if (applied) {
+                            setSelectedNodeIds(new Set([targetNodeId]));
+                            setSelectedConnectionId(null);
+                            setDialogNodeId(targetNodeId);
+                        }
                     }
-                    releaseUploadPreview(target.nodeId);
-                    activeTargetUploadRef.current = null;
+                    cleanupUpload();
                 } catch (error) {
-                    if (signal.aborted) return;
+                    if (!isLatestUpload()) return;
+                    cleanupUpload();
+                    if (signal.aborted || !isTargetNodeAlive()) return;
+                    let restored = false;
+                    if (previousNode) {
+                        runWithCanvasChangeOrigin({ kind: "preview" }, () =>
+                            setNodes((prev) => {
+                                if (!prev.some((node) => node.id === targetNodeId)) return prev;
+                                restored = true;
+                                return prev.map((node) => (node.id === targetNodeId ? previousNode : node));
+                            }),
+                        );
+                    }
+                    if (!restored && !isTargetNodeAlive()) return;
                     console.error("Upload node file failed:", error);
-                    releaseUploadPreview(target.nodeId);
-                    activeTargetUploadRef.current = null;
-                    if (previousNode) runWithCanvasChangeOrigin({ kind: "preview" }, () => setNodes((prev) => prev.map((node) => node.id === target.nodeId ? previousNode : node)));
                     message.error("上传失败");
                 }
             } else {
@@ -369,9 +427,6 @@ export function useCanvasImports(page: CanvasImportsDeps, extras: CanvasImportsE
                     ).catch((error) => message.error(error instanceof Error ? error.message : "文件导入失败"));
                 });
             }
-
-            uploadTargetRef.current = null;
-            event.target.value = "";
         },
         [createAudioFileNode, createImageFileNode, createVideoFileNode, projectId, screenToCanvas, size.height, size.width],
     );

@@ -5,12 +5,12 @@ import { isolateCopiedNodeMetadata, nextCopiedNodeTitle } from "@/features/canva
 import { canvasEditLeases } from "@/features/canvas/services/canvas-edit-leases";
 import { runWithCanvasChangeOrigin } from "@/features/canvas/services/canvas-change-context";
 import { nodeMediaTools } from "@/features/canvas/editor/media-tools";
-import { CanvasNodeType, type CanvasNodeData, type CanvasNodeMetadata, type Position } from "@/shared/types/canvas";
+import { CanvasNodeType, type CanvasGroupAccentColor, type CanvasNodeData, type CanvasNodeMetadata, type Position } from "@/shared/types/canvas";
 import { getGenerationCount } from "../../canvas-generation-task-sync";
 import { CONFIG_REFERENCE_PATTERN } from "../../components/canvas-config-composer";
 import { useCanvasUiStore } from "../../stores/use-canvas-ui-store";
-import { applyBatchPrimary, applyNodeConfigPatch, createCanvasNode, isHiddenBatchChild } from "../../utils/canvas-node-helpers";
-import { GROUP_PADDING, getNodeBounds } from "../../utils/canvas-group";
+import { applyBatchPrimary, applyNodeConfigPatch, createCanvasNode } from "../../utils/canvas-node-helpers";
+import { GROUP_PADDING, getCanvasHiddenNodeIds, getNodeBounds, toggleGroupCollapsedNodes } from "../../utils/canvas-group";
 import { getContextResourceNodes, setNodeReferenceOrder } from "../../utils/canvas-resource-references";
 import { NODE_STATUS_SUCCESS } from "../canvas-page-shared";
 import type { CanvasPageState } from "./use-canvas-page-state";
@@ -230,13 +230,14 @@ export function useCanvasNodeActions(page: CanvasNodeActionsDeps, extras: Canvas
         };
 
         setNodes((prev) => {
+            const hiddenIds = getCanvasHiddenNodeIds(prev);
             const { x: startX, y } = next.position;
             let x = startX;
             for (;;) {
                 const occupied = prev.find((node) =>
                     node.position.y < y + next.height && y < node.position.y + node.height &&
                     node.position.x < x + next.width + gap && x < node.position.x + node.width + gap &&
-                    !isHiddenBatchChild(node, prev),
+                    !hiddenIds.has(node.id),
                 );
                 if (!occupied) return [...prev, { ...next, position: { x, y } }];
                 x = occupied.position.x + occupied.width + gap;
@@ -430,6 +431,49 @@ export function useCanvasNodeActions(page: CanvasNodeActionsDeps, extras: Canvas
         }
     }, []);
 
+    const toggleGroupCollapsed = useCallback((groupId: string) => {
+        const currentNodes = nodesRef.current;
+        const target = currentNodes.find((node) => node.id === groupId && node.type === CanvasNodeType.Group);
+        if (!target || target.metadata?.locked) return;
+        const collapsing = !target.metadata?.collapsed;
+        const nextNodes = toggleGroupCollapsedNodes(currentNodes, groupId);
+        runWithCanvasChangeOrigin({ kind: "local-structure", entry: "other" }, () => {
+            setNodes((prev) => toggleGroupCollapsedNodes(prev, groupId));
+        });
+        if (!collapsing) return;
+        // 折叠分组时同步将所有被隐藏的子节点从选区及悬停/面板状态中清理，避免隐藏节点残留在选区中。
+        const hiddenIds = getCanvasHiddenNodeIds(nextNodes);
+        if (!hiddenIds.size) return;
+        const currentSelected = selectedNodeIdsRef.current;
+        let selectionChanged = false;
+        const nextSelected = new Set<string>();
+        for (const id of currentSelected) {
+            if (hiddenIds.has(id)) selectionChanged = true;
+            else nextSelected.add(id);
+        }
+        if (selectionChanged) {
+            selectedNodeIdsRef.current = nextSelected;
+            setSelectedNodeIds(nextSelected);
+        }
+        setHoveredNodeId((current) => (current && hiddenIds.has(current) ? null : current));
+        setToolbarNodeId((current) => (current && hiddenIds.has(current) ? null : current));
+        setDialogNodeId((current) => (current && hiddenIds.has(current) ? null : current));
+        setSelectedConnectionId((current) => {
+            if (!current) return current;
+            const selectedConn = connectionsRef.current.find((connection) => connection.id === current);
+            if (!selectedConn) return current;
+            return hiddenIds.has(selectedConn.fromNodeId) || hiddenIds.has(selectedConn.toNodeId) ? null : current;
+        });
+    }, [connectionsRef, nodesRef, selectedNodeIdsRef, setDialogNodeId, setHoveredNodeId, setNodes, setSelectedConnectionId, setSelectedNodeIds, setToolbarNodeId]);
+
+    const changeGroupAccentColor = useCallback((groupId: string, accentColor: CanvasGroupAccentColor) => {
+        const target = nodesRef.current.find((node) => node.id === groupId && node.type === CanvasNodeType.Group);
+        if (!target || target.metadata?.locked || target.metadata?.accentColor === accentColor) return;
+        runWithCanvasChangeOrigin({ kind: "local-structure", entry: "other" }, () => {
+            setNodes((prev) => prev.map((node) => (node.id === groupId ? { ...node, metadata: { ...node.metadata, accentColor } } : node)));
+        });
+    }, [nodesRef, setNodes]);
+
     return {
         createNode,
         deleteNodes,
@@ -438,6 +482,8 @@ export function useCanvasNodeActions(page: CanvasNodeActionsDeps, extras: Canvas
         clearCanvas,
         duplicateNode,
         createGroupFromSelection,
+        toggleGroupCollapsed,
+        changeGroupAccentColor,
         toggleBatchExpanded,
         setBatchPrimary,
         handleNodeContentChange,

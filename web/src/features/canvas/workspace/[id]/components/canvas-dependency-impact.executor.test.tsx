@@ -134,7 +134,22 @@ afterEach(() => {
 
 function installTestRuntime() {
     installClientRuntime({
-        session: { hasRemoteUserDataSyncSession: () => false, saveRemoteUserDataNow: async () => {}, saveRemoteCanvasIfDirty: async () => false, subscribeRemoteUserDataReady: () => () => {} },
+        session: {
+            hasRemoteUserDataSyncSession: () => false,
+            saveRemoteUserDataNow: async () => {},
+            saveRemoteCanvasIfDirty: async () => false,
+            subscribeRemoteUserDataReady: () => () => {},
+            getCanvasSyncOutboxSnapshot: () => ({
+                phase: "inactive",
+                syncing: false,
+                syncQueued: false,
+                retryAttempt: 0,
+                pendingMutations: [],
+                pendingDeletes: [],
+            }),
+            subscribeCanvasSyncOutbox: () => () => {},
+            resolveCanvasConflictWithRemote: async () => {},
+        },
         assets: {} as never,
         canvas: {
             canvasGenerationEffectKey: (taskId: string, nodeId: string) => `${taskId}:${nodeId}`,

@@ -229,4 +229,23 @@ describe("useCanvasInteraction", () => {
         rerender({ enabled: true });
         expect(result.current.decisionUnknown).toBe(false);
     });
+
+    test("空白草稿态 (isDraftProject=true) 禁用 fetchAgentWork 与 listAgentActions 查询及轮询（零 404），物化后自动恢复", async () => {
+        const wrapper = setupWrapper();
+        const { rerender } = renderHook(
+            ({ isDraftProject }: { isDraftProject: boolean }) =>
+                useCanvasInteraction({ projectId: "draft-1", conversationId: "c1", runtime: "api", enabled: true, isDraftProject }),
+            { initialProps: { isDraftProject: true }, wrapper },
+        );
+
+        await Promise.resolve();
+        expect(api.fetchAgentWork).not.toHaveBeenCalled();
+        expect(api.listAgentActions).not.toHaveBeenCalled();
+
+        rerender({ isDraftProject: false });
+        await waitFor(() => {
+            expect(api.fetchAgentWork).toHaveBeenCalledTimes(1);
+            expect(api.listAgentActions).toHaveBeenCalledTimes(1);
+        });
+    });
 });

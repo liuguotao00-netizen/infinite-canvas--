@@ -60,7 +60,7 @@ export async function retryGeneration(
                 await ports.recover(id);
                 const live = current();
                 if (live) {
-                    ports.patch(live, { status: "loading", generationFailure: undefined, errorDetails: undefined, progress: 0 });
+                    ports.patch(live, { status: "loading", generationFailure: undefined, errorDetails: undefined });
                     return { nodeId: item.id, intent, status: "recovered", taskId: id };
                 }
                 return skipped("节点状态已变化");

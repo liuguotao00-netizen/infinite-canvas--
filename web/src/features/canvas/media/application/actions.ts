@@ -1,5 +1,5 @@
 import type { CanvasNodeData } from "@/shared/types/canvas";
-import { mediaSource, validateClip, type AudioClip, type ImageCropRect, type ImageSplitParams, type ImageUpscaleParams, type MediaSource } from "../domain/media";
+import { canvasMediaBaseName, mediaSource, validateClip, type AudioClip, type ImageCropRect, type ImageSplitParams, type ImageUpscaleParams, type MediaSource } from "../domain/media";
 import { normalizeSubtitleEntries, serializeSrt, subtitleDownloadFileName } from "../domain/video-subtitle";
 
 /** 编解码产物由组合根决定，应用层无文件系统、浏览器或存储实现依赖。 */
@@ -25,7 +25,7 @@ export function createMediaActions<Image, Audio>(ports: MediaPorts<Image, Audio>
     return {
         resolve,
         async download(node: CanvasNodeData) {
-            await ports.download(await resolve(node), mediaSource(node), `canvas-${node.type}-${node.id}`);
+            await ports.download(await resolve(node), mediaSource(node), canvasMediaBaseName(node));
         },
         async audio(node: CanvasNodeData, clip?: AudioClip, duration?: number) {
             if (node.type !== "video" && node.type !== "audio") throw new Error("需要视频或音频节点");

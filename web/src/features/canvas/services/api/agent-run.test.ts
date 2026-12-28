@@ -3,14 +3,28 @@ import { beforeEach, describe, expect, test, vi } from "vitest";
 const client = vi.hoisted(() => ({
     requestStream: vi.fn(),
     apiDelete: vi.fn(),
+    apiPost: vi.fn(),
 }));
 
 vi.mock("@/shared/api/client", async (importOriginal) => {
     const actual = await importOriginal<typeof import("@/shared/api/client")>();
-    return { ...actual, requestStream: client.requestStream, apiDelete: (...args: unknown[]) => client.apiDelete(...args) };
+    return {
+        ...actual,
+        requestStream: client.requestStream,
+        apiDelete: (...args: unknown[]) => client.apiDelete(...args),
+        apiPost: (...args: unknown[]) => client.apiPost(...args),
+    };
 });
 
-import { deleteCanvasAgentConversation, subscribeCanvasAgentRunEvents, type AgentEphemeralDelta, type AgentRunEvent, type AgentRunSnapshot } from "./agent-run";
+import { ApiError } from "@/shared/api/client";
+import {
+    deleteCanvasAgentConversation,
+    subscribeCanvasAgentRunEvents,
+    undoAgentCanvasStep,
+    type AgentEphemeralDelta,
+    type AgentRunEvent,
+    type AgentRunSnapshot,
+} from "./agent-run";
 import type { CanvasAgentProtocolIssue } from "@/shared/types/canvas-agent";
 
 function streamResponse(chunks: string[]) {
@@ -160,6 +174,46 @@ describe("deleteCanvasAgentConversation", () => {
     });
 });
 
+describe("undoAgentCanvasStep", () => {
+    const validHash = "b".repeat(64);
+    const nextHash = "c".repeat(64);
+
+    beforeEach(() => client.apiPost.mockReset());
+
+    test("按编码后的 runId 请求 POST /agent/runs/:id/undo 并严格校验响应体", async () => {
+        const controller = new AbortController();
+        const response = {
+            accepted: true,
+            canvasId: "canvas-1",
+            stepId: "step-1",
+            snapshotHash: nextHash,
+            revision: 12,
+        };
+        client.apiPost.mockResolvedValueOnce(response);
+
+        const result = await undoAgentCanvasStep(
+            "run/1",
+            { stepId: "step-1", expectedSnapshotHash: validHash, reason: "恢复上一步" },
+            controller.signal,
+        );
+        expect(client.apiPost).toHaveBeenCalledWith(
+            "/api/v1/agent/runs/run%2F1/undo",
+            { stepId: "step-1", expectedSnapshotHash: validHash, reason: "恢复上一步" },
+            controller.signal,
+        );
+        expect(result).toEqual(response);
+    });
+
+    test("响应格式不合契约时拒绝，409 冲突 ApiError 原样透传", async () => {
+        client.apiPost.mockResolvedValueOnce({ accepted: true, canvasId: "canvas-1", stepId: "step-1", snapshotHash: "bad", revision: 1 });
+        await expect(undoAgentCanvasStep("run-1", { stepId: "step-1", expectedSnapshotHash: validHash })).rejects.toThrow(/响应格式无效/);
+
+        const conflict = new ApiError("画布已有后续变更", 409, "canvas_snapshot_conflict");
+        client.apiPost.mockRejectedValueOnce(conflict);
+        await expect(undoAgentCanvasStep("run-1", { stepId: "step-1", expectedSnapshotHash: validHash })).rejects.toBe(conflict);
+    });
+});
+
 describe("agent-run SSE 游标与终态语义", () => {
     beforeEach(() => client.requestStream.mockReset());
 
@@ -291,5 +345,21 @@ describe("agent-run SSE 游标与终态语义", () => {
         const secondOptions = client.requestStream.mock.calls[1]?.[1] as { headers?: Record<string, string> };
         expect(secondOptions.headers?.["Last-Event-ID"]).toBe("1");
         expect(events.map((item) => item.sequence)).toEqual([1, 2, 3]);
+    });
+
+    test("终态后追加的 canvas_undone 事件在快照水位内完整消费不被提前截断", async () => {
+        const hash = "d".repeat(64);
+        client.requestStream.mockResolvedValueOnce(streamResponse([
+            "event: run_snapshot\ndata: " + JSON.stringify({ ...snapshot("completed"), latestEventSeq: 2 }) + "\n\n",
+            "id: 1\nevent: agent_event\ndata: " + JSON.stringify({ runId: "run-1", sequence: 1, kind: "run_completed", payload: { text: "完成" } }) + "\n\n",
+            "id: 2\nevent: agent_event\ndata: " + JSON.stringify({ runId: "run-1", sequence: 2, kind: "canvas_undone", payload: { canvasId: "p1", stepId: "c1", snapshotHash: hash, revision: 6 } }) + "\n\n",
+        ]));
+        const events: AgentRunEvent[] = [];
+        await subscribeCanvasAgentRunEvents({
+            runId: "run-1",
+            after: 0,
+            onEvent: (event) => events.push(event),
+        });
+        expect(events.map((item) => item.kind)).toEqual(["run_completed", "canvas_undone"]);
     });
 });

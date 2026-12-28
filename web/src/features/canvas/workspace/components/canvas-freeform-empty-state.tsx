@@ -1,11 +1,13 @@
 import { useState, type CSSProperties } from "react";
-import { Globe2, ImageIcon, Images, Layers3, Music2, Plus, Settings2, Type, Upload, Video } from "lucide-react";
+import { Images, Plus, Upload } from "lucide-react";
 import { Popover } from "antd";
 
 import { canvasThemes, CANVAS_GLASS_BACKDROP_CLASS, canvasGlassPanelSurface } from "@/shared/lib/canvas-theme";
 import { useThemeStore } from "@/shared/stores/use-theme-store";
 import { CanvasNodeType } from "@/shared/types/canvas";
+import { CANVAS_CREATABLE_NODE_SPECS } from "@/features/canvas/editor/node-registry";
 import { ConnectionCreateOption } from "./canvas-node-create-menus";
+import { getCanvasNodeIcon } from "./canvas-node-icons";
 
 export function CanvasFreeformEmptyState({
     onCreate,
@@ -83,13 +85,18 @@ function MotionSafeMenu({
 }) {
     return (
         <div className={`grid gap-1 rounded-[18px] border p-2 ${CANVAS_GLASS_BACKDROP_CLASS}`} style={canvasGlassPanelSurface(colorTheme)}>
-            <ConnectionCreateOption theme={theme} icon={<Type className="size-5" />} title="文本生成" onClick={pick(() => onCreate(CanvasNodeType.Text))} />
-            <ConnectionCreateOption theme={theme} icon={<ImageIcon className="size-5" />} title="图片生成" onClick={pick(() => onCreate(CanvasNodeType.Image))} />
-            <ConnectionCreateOption theme={theme} icon={<Video className="size-5" />} title="视频生成" onClick={pick(() => onCreate(CanvasNodeType.Video))} />
-            <ConnectionCreateOption theme={theme} icon={<Music2 className="size-5" />} title="音频参考" onClick={pick(() => onCreate(CanvasNodeType.Audio))} />
-            <ConnectionCreateOption theme={theme} icon={<Globe2 className="size-5" />} title="全景图" onClick={pick(() => onCreate(CanvasNodeType.Panorama))} />
-            <ConnectionCreateOption theme={theme} icon={<Layers3 className="size-5" />} title="3D 导演台" onClick={pick(() => onCreate(CanvasNodeType.Director))} />
-            <ConnectionCreateOption theme={theme} icon={<Settings2 className="size-5" />} title="配置节点" onClick={pick(() => onCreate(CanvasNodeType.Config))} />
+            {CANVAS_CREATABLE_NODE_SPECS.map((spec) => {
+                const Icon = getCanvasNodeIcon(spec.type);
+                return (
+                    <ConnectionCreateOption
+                        key={spec.type}
+                        theme={theme}
+                        icon={<Icon className="size-5" />}
+                        title={spec.createMenu.title}
+                        onClick={pick(() => onCreate(spec.type))}
+                    />
+                );
+            })}
             <ConnectionCreateOption theme={theme} icon={<Upload className="size-5" />} title="上传" description="图片、视频或音频" onClick={pick(onUpload)} />
             <ConnectionCreateOption theme={theme} icon={<Images className="size-5" />} title="从素材库选择" onClick={pick(onOpenAssetLibrary)} />
         </div>

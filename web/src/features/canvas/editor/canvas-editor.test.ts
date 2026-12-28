@@ -62,21 +62,27 @@ test("切图派生共用一次提交和一个撤销组，保留等待期间新�
     expect(commit).toHaveBeenCalledTimes(2);
 });
 
-test("多选与全选忽略不存在和折叠子节点；批量锁定仅提交一次，重复操作不写文档", () => {
-    const { editor, tools, read, selection, commit } = setup([node("a"), node("b"), node("c", { batchRootId: "a" })]);
-    editor.select(["a", "missing"]);
+test("多选与全选忽略不存在、折叠批次和折叠分组子节点；批量锁定仅提交一次，重复操作不写文档", () => {
+    const { editor, tools, read, selection, commit } = setup([
+        node("a"),
+        node("b"),
+        node("c", { batchRootId: "a" }),
+        node("g-collapsed", { collapsed: true }, CanvasNodeType.Group),
+        node("gc-hidden", { groupId: "g-collapsed" }),
+    ]);
+    editor.select(["a", "missing", "gc-hidden"]);
     editor.select(["b", "b"], "add");
     editor.select(["a"], "toggle");
     expect([...selection()]).toEqual(["b"]);
     tools.run("selectAll");
-    expect([...selection()]).toEqual(["a", "b"]);
+    expect([...selection()].sort()).toEqual(["a", "b", "g-collapsed"]);
     expect(commit).not.toHaveBeenCalled();
     expect(tools.run("lock")).toBe(true);
     expect(tools.canRun("lock")).toBe(false);
     expect(tools.run("lock")).toBe(false);
     expect(tools.run("delete")).toBe(false);
     expect(commit).toHaveBeenCalledTimes(1);
-    expect(read().nodes.map((n) => n.metadata?.locked)).toEqual([true, true, undefined]);
+    expect(read().nodes.map((n) => n.metadata?.locked)).toEqual([true, true, undefined, true, undefined]);
     expect(tools.run("unlock")).toBe(true);
     expect(tools.run("undo")).toBe(true);
     expect(read().nodes[0].metadata?.locked).toBe(true);

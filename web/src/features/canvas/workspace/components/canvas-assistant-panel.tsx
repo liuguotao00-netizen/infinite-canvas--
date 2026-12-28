@@ -16,6 +16,7 @@ import { useCanvasAssistantState } from "./use-canvas-assistant-state";
 import { useCanvasAssistantSessionActions } from "./use-canvas-assistant-session-actions";
 import { useCanvasAssistantAgent } from "./use-canvas-assistant-agent";
 import { isCodexCanvasAgentSession } from "../agent/canvas-agent-session";
+import { markToolEventsUndone } from "../agent/agent-canvas-undo";
 import { CanvasAssistantApiChat } from "../agent/assistant-ui-thread";
 import { CanvasSessionDeleteModal } from "../agent/assistant-ui-history";
 import { canvasAgentUserErrorMessage } from "@/features/canvas/lib/canvas-agent-error";
@@ -113,6 +114,7 @@ export function CanvasAssistantPanel(props: CanvasAssistantPanelProps) {
         selectComposerSkill,
         startChatSession,
         startResize,
+        updateMessage,
     } = sessionActions;
     const {
         codex,
@@ -228,7 +230,7 @@ export function CanvasAssistantPanel(props: CanvasAssistantPanelProps) {
             onOpenUpload={onOpenUpload}
             onOpenAssets={onOpenAssets}
             onPasteImage={onPasteImage}
-            permissionControl={activeSession ? <CanvasPermissionControl key={`permission-${profileUserId}:${props.canvasId}:${activeSession.id}`} projectId={props.canvasId} conversationId={activeSession.id} /> : null}
+            permissionControl={activeSession ? <CanvasPermissionControl key={`permission-${profileUserId}:${props.canvasId}:${activeSession.id}`} projectId={props.canvasId} conversationId={activeSession.id} isDraftProject={props.isDraftProject} /> : null}
             assistantUi={true}
         />
     ) : null;
@@ -302,6 +304,7 @@ export function CanvasAssistantPanel(props: CanvasAssistantPanelProps) {
                                 view={view === "history" ? "history" : "chat"}
                                 projectId={props.canvasId}
                                 conversationId={activeSession.id}
+                                isDraftProject={props.isDraftProject}
                                 messages={displayedMessages}
                                 isRunning={isRunning}
                                 selectedNodeIds={selectedNodeIds}
@@ -343,6 +346,11 @@ export function CanvasAssistantPanel(props: CanvasAssistantPanelProps) {
                                     setDeleteChatIds(ids);
                                 }}
                                 onCancel={() => stopAgent()}
+                                onMarkToolEventUndone={(messageId, stepId) => {
+                                    updateMessage(activeSession.id, messageId, (message) => ({
+                                        toolEvents: markToolEventsUndone(message.toolEvents || [], stepId, message.runId),
+                                    }));
+                                }}
                                 composer={composerView}
                             />
                         ) : null}
@@ -395,14 +403,21 @@ export function CanvasAssistantPanel(props: CanvasAssistantPanelProps) {
                     </div> : null}
                     {mode !== "codex" && profileUserId ? (
                         <div className="mt-2 border-t pt-3" style={{ borderColor: theme.node.stroke }}>
-                            <AgentProfileEditor
-                                userId={profileUserId}
-                                canvasId={props.canvasId}
-                                scope="canvas"
-                                title="当前画布长期偏好"
-                                description="仅影响当前画布的 API 服务端 Agent；与用户级长期偏好合并时，本画布层优先。"
-                                active={settingsOpen}
-                            />
+                            {props.isDraftProject ? (
+                                <div>
+                                    <div className="text-sm font-medium">当前画布长期偏好</div>
+                                    <div className="mt-1 text-xs leading-5 opacity-55">添加内容创建画布后，可配置当前画布专属的 API 服务端 Agent 长期偏好。</div>
+                                </div>
+                            ) : (
+                                <AgentProfileEditor
+                                    userId={profileUserId}
+                                    canvasId={props.canvasId}
+                                    scope="canvas"
+                                    title="当前画布长期偏好"
+                                    description="仅影响当前画布的 API 服务端 Agent；与用户级长期偏好合并时，本画布层优先。"
+                                    active={settingsOpen}
+                                />
+                            )}
                         </div>
                     ) : null}
                 </Modal>

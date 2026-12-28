@@ -1,8 +1,13 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
-import { expect, test, vi } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 
 import type { AuthUser } from "@/shared/api/auth";
+import { appQueryClient } from "@/shared/lib/query-client";
+import { isCanvasDraftProject, selectCanvasProject, useCanvasStore } from "@/features/canvas";
 import { useCanvasProjectRestore } from "./use-canvas-project-restore";
+
+const loadCanvasProjectForEditingMock = vi.hoisted(() => vi.fn());
+const hasRemoteSessionMock = vi.hoisted(() => ({ value: false }));
 
 vi.mock("../use-canvas-sync-polling", () => ({
     useCanvasSyncPolling: vi.fn(),
@@ -15,7 +20,8 @@ vi.mock("../canvas-page-shared", async (importOriginal) => ({
 
 vi.mock("@/shared/runtime-bridge", async (importOriginal) => ({
     ...(await importOriginal<typeof import("@/shared/runtime-bridge")>()),
-    hasRemoteUserDataSyncSession: () => false,
+    hasRemoteUserDataSyncSession: () => hasRemoteSessionMock.value,
+    loadCanvasProjectForEditing: (...args: unknown[]) => loadCanvasProjectForEditingMock(...args),
     subscribeRemoteUserDataReady: () => () => undefined,
     registerCanvasGenerationLiveProject: () => () => undefined,
 }));
@@ -157,4 +163,73 @@ test("切换到另一个账号时仍会重新恢复项目", async () => {
 
     await waitFor(() => expect(setProjectLoaded).toHaveBeenCalledWith(true));
     expect(openProject).toHaveBeenCalledTimes(1);
+});
+
+afterEach(() => {
+    hasRemoteSessionMock.value = false;
+    loadCanvasProjectForEditingMock.mockReset();
+    window.history.replaceState(null, "");
+    useCanvasStore.setState({ projects: [], draftProjects: {}, localVersionById: {}, saveStatusById: {}, saveDetailById: {} });
+});
+
+test("刷新未物化草稿页时按 history.state.usr.canvasDraft 无感恢复并跳过远端加载（零 404）", async () => {
+    hasRemoteSessionMock.value = true;
+    const { page, setProjectLoaded } = createPage();
+    window.history.replaceState({ usr: { canvasDraft: { id: "draft-refresh-1", title: "刚建的草稿", scope: "user:u1" } } }, "");
+
+    renderHook(() =>
+        useCanvasProjectRestore({
+            ...page,
+            projectId: "draft-refresh-1",
+            openProject: (id: string) => useCanvasStore.getState().openProject(id),
+            authUser: user("u1"),
+        }),
+    );
+
+    await waitFor(() => expect(setProjectLoaded).toHaveBeenCalledWith(true));
+    expect(isCanvasDraftProject(useCanvasStore.getState(), "draft-refresh-1")).toBe(true);
+    expect(selectCanvasProject(useCanvasStore.getState(), "draft-refresh-1")?.title).toBe("刚建的草稿");
+    expect(loadCanvasProjectForEditingMock).not.toHaveBeenCalled();
+    expect(page.navigate).not.toHaveBeenCalled();
+});
+
+test("空白草稿态走默认本地 Agent 权限零 404 拉取，物化并落库拿到 revision 后恢复远端权限查询", async () => {
+    const draftId = useCanvasStore.getState().createProject("草稿权限测试");
+    const draftProject = selectCanvasProject(useCanvasStore.getState(), draftId)!;
+    const { page, setProjectLoaded } = createPage();
+
+    const { rerender, unmount } = renderHook(
+        ({ currentProject }: { currentProject: typeof draftProject }) =>
+            useCanvasProjectRestore({
+                ...page,
+                projectId: draftId,
+                currentProject,
+                openProject: (id: string) => useCanvasStore.getState().openProject(id),
+                authUser: user("u1"),
+            }),
+        { initialProps: { currentProject: draftProject } },
+    );
+
+    await waitFor(() => expect(setProjectLoaded).toHaveBeenCalledWith(true));
+
+    // 草稿态下：query defaults 返回本地默认权限且 staleTime=Infinity，不触发远端 404 请求
+    const draftDefaults = appQueryClient.getQueryDefaults(["canvas-permission", "u1", draftId, "conv-1"]);
+    expect(draftDefaults?.staleTime).toBe(Infinity);
+    const initialData = typeof draftDefaults?.initialData === "function" ? draftDefaults.initialData() : draftDefaults?.initialData;
+    expect(initialData).toMatchObject({ mode: "request_approval", version: 0 });
+
+    // 物化后尚未落库拿到 revision（revision=undefined）：仍保持草稿默认权限避免 404
+    act(() => {
+        useCanvasStore.getState().renameProject(draftId, "刚物化待同步");
+    });
+    const materializedUnpersisted = selectCanvasProject(useCanvasStore.getState(), draftId)!;
+    rerender({ currentProject: materializedUnpersisted });
+    expect(appQueryClient.getQueryDefaults(["canvas-permission", "u1", draftId, "conv-1"])?.staleTime).toBe(Infinity);
+
+    // 同步入云拿到 revision=1 后：清除草稿 defaults，恢复正常远端权限查询
+    const persistedProject = { ...materializedUnpersisted, revision: 1 };
+    rerender({ currentProject: persistedProject });
+    expect(appQueryClient.getQueryDefaults(["canvas-permission", "u1", draftId, "conv-1"])?.staleTime).toBeUndefined();
+
+    unmount();
 });

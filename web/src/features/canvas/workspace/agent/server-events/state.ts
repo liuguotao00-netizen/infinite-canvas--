@@ -13,6 +13,7 @@ import type {
     StoredContextUsageRecord,
 } from "@/shared/types/canvas";
 import type { CanvasAgentProtocolIssue } from "@/shared/types/canvas-agent";
+import type { CanvasUndoReceipt } from "@/shared/types/canvas-assistant-session";
 import type {
     AgentRunEvent,
     AgentRunSnapshot,
@@ -24,6 +25,7 @@ import type {
     ToolPendingPayload,
 } from "@/features/canvas/services/api/agent-run";
 
+import { extractCanvasUndoReceipt } from "../agent-canvas-undo";
 import { upsertToolEvent } from "../canvas-activity";
 
 const EPHEMERAL_REASONING_PREFIX = "ephemeral-reasoning-";
@@ -305,7 +307,22 @@ export function mergeToolCard(
             existing.status === "failed" && card.status === "failed" && existing.code === card.code && existing.errorClass === card.errorClass;
         const sameDeferred =
             existing.status === "deferred" && card.status === "deferred" && existing.deferredCode === card.deferredCode;
-        if (sameCompleted || sameFailed || sameDeferred) return next;
+        if (sameCompleted) {
+            const nextUndo = existing.undo ?? card.undo;
+            const nextUndoStatus =
+                existing.undoStatus === "undone" || card.undoStatus === "undone"
+                    ? "undone"
+                    : existing.undoStatus ?? card.undoStatus ?? (nextUndo ? "applied" : undefined);
+            if (nextUndo !== existing.undo || nextUndoStatus !== existing.undoStatus) {
+                next.toolEvents = upsertToolEvent(next.toolEvents, {
+                    ...existing,
+                    ...(nextUndo ? { undo: nextUndo } : {}),
+                    ...(nextUndoStatus ? { undoStatus: nextUndoStatus } : {}),
+                });
+            }
+            return next;
+        }
+        if (sameFailed || sameDeferred) return next;
         withToolConflict(next, existing, card, sequence, kind);
         return next;
     }
@@ -354,11 +371,32 @@ function resultString(result: Record<string, unknown>, key: string): string | un
     return typeof value === "string" && value.trim() ? value : undefined;
 }
 
+/** 将 canvas_changed 携带的撤销回执按 stepId 回填到对应工具卡，且保持 undoStatus 单调不退化。 */
+export function attachUndoReceiptToToolEvents(
+    events: CanvasAgentToolEvent[],
+    receipt: CanvasUndoReceipt,
+): CanvasAgentToolEvent[] {
+    let changed = false;
+    const next: CanvasAgentToolEvent[] = events.map((item) => {
+        if (item.id !== receipt.stepId) return item;
+        const nextUndoStatus: NonNullable<CanvasAgentToolEvent["undoStatus"]> =
+            item.undoStatus === "undone" ? "undone" : item.undoStatus ?? "applied";
+        changed = true;
+        return { ...item, undo: receipt, undoStatus: nextUndoStatus };
+    });
+    return changed ? next : events;
+}
+
 export function completedCard(payload: ToolCompletedPayload, existing?: CanvasAgentToolEvent): CanvasAgentToolEvent {
     const nodeId = payload.nodeId || resultString(payload.result, "nodeId");
     const taskId = payload.taskId || resultString(payload.result, "taskId");
     const summary = cardSummary(payload);
     const receipt = projectCanvasAgentToolReceipt(payload.name, payload.result, payload.outcome, payload.delivery);
+    const undo = extractCanvasUndoReceipt(payload) ?? existing?.undo;
+    const undoStatus =
+        existing?.undoStatus === "undone" || payload.undoStatus === "undone"
+            ? "undone"
+            : payload.undoStatus ?? existing?.undoStatus ?? (undo ? "applied" : undefined);
     return {
         id: payload.callId,
         groupId: payload.groupId || existing?.groupId || payload.callId,
@@ -377,6 +415,8 @@ export function completedCard(payload: ToolCompletedPayload, existing?: CanvasAg
         ...(payload.mutationId ? { mutationId: payload.mutationId } : {}),
         ...(payload.delivery ? { delivery: payload.delivery } : {}),
         ...(receipt ? { receipt } : {}),
+        ...(undo ? { undo } : {}),
+        ...(undoStatus ? { undoStatus } : {}),
         ...(payload.attempt !== undefined ? { attempt: payload.attempt } : {}),
         ...(payload.maxAttempts !== undefined ? { maxAttempts: payload.maxAttempts } : {}),
         ...(existing?.arguments ? { arguments: existing.arguments } : {}),

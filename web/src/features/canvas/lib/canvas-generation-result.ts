@@ -3,7 +3,6 @@ import type { CanvasNodeData, CanvasNodeMetadata } from "@/shared/types/canvas";
 const completedTaskObservationKeys = [
     "status",
     "errorDetails",
-    "progress",
     "startedAt",
     "durationMs",
     "generationFailure",

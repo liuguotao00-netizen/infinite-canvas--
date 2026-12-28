@@ -5,7 +5,7 @@ vi.mock("@/features/canvas/services/api/agent-control", () => api);
 
 import type { CanvasAgentActionCard as ActionCard, CanvasAgentWork } from "@/features/canvas/types/canvas-agent-work";
 import { resolveCanvasInteraction, type CanvasApprovalScope } from "./canvas-approval-policy";
-import { requoteCanvasApproval, submitCanvasApproval, undoRequest, type CanvasApprovalFacts } from "./canvas-approval-commands";
+import { requoteCanvasApproval, submitCanvasApproval, type CanvasApprovalFacts } from "./canvas-approval-commands";
 
 const scope: CanvasApprovalScope = { account: "u1", projectId: "p1", conversationId: "c1", runtime: "api" };
 
@@ -67,30 +67,19 @@ describe("canvas-approval-commands", () => {
         expect(api.decideAgentAction).not.toHaveBeenCalled();
     });
 
-    test("冻结撤销身份后，最近记录或原版本变化均零请求", async () => {
-        const base = pendingCard();
-        const original = { ...base, intent: { ...base.intent, stage: "canvas", tool: "update_node" }, approval: { ...base.approval, state: "approved" }, attempt: { state: "completed" } };
-        const request = undoRequest(scope, original);
-        for (const patch of [{ runId: "r2" }, { callId: "c2" }, { version: 2 }, { digest: "changed" }]) {
-            const changed = { ...original, intent: { ...original.intent, ...patch } };
-            await expect(submitCanvasApproval({ scope, request, readFacts: () => ({ ...validFacts(), actions: [changed] }) })).rejects.toThrow(/不可撤销/);
-        }
-        const newer = { ...original, approval: { ...original.approval, approvalId: "newer" } };
-        await expect(submitCanvasApproval({ scope, request, readFacts: () => ({ ...validFacts(), actions: [newer, original] }) })).rejects.toThrow(/不可撤销/);
-        expect(api.decideAgentAction).not.toHaveBeenCalled();
-    });
-
-    test("继续已批准、核对与撤销使用共享命令且不触碰首次批准回调", async () => {
+    test("继续已批准与核对使用共享命令且不触碰首次批准回调", async () => {
         const base = pendingCard();
         const work: CanvasAgentWork = { version: 3 };
         const resume = { ...base, approval: { ...base.approval, approvalId: "ap-ready", state: "approved" }, attempt: { state: "ready" } };
-        const facts: CanvasApprovalFacts = { account: "u1", projectId: "p1", conversationId: "c1", work, actions: [resume] };
+        const recover = { ...base, approval: { ...base.approval, approvalId: "ap-recover", state: "approved" }, attempt: { state: "unconfirmed" } };
+        const facts: CanvasApprovalFacts = { account: "u1", projectId: "p1", conversationId: "c1", work, actions: [resume, recover] };
         await submitCanvasApproval({ scope, request: { purpose: "resume", approvalId: "ap-ready" }, readFacts: () => facts });
         expect(api.decideAgentAction).toHaveBeenCalledWith(expect.objectContaining({ approvalId: "ap-ready", decision: "approved", idempotencyKey: "ap-ready:approved" }));
+        await submitCanvasApproval({ scope, request: { purpose: "observe", approvalId: "ap-recover" }, readFacts: () => facts });
+        expect(api.decideAgentAction).toHaveBeenCalledWith(expect.objectContaining({ approvalId: "ap-recover", decision: "observe", idempotencyKey: "ap-recover:observe" }));
         await expect(submitCanvasApproval({ scope, request: { purpose: "resume", approvalId: "missing" }, readFacts: () => facts })).rejects.toThrow(/没有可继续/);
         await expect(submitCanvasApproval({ scope, request: { purpose: "observe", approvalId: "ap-ready" }, readFacts: () => facts })).rejects.toThrow(/无需核对/);
-        await expect(submitCanvasApproval({ scope, request: undoRequest(scope, resume), readFacts: () => facts })).rejects.toThrow(/不可撤销/);
-        expect(api.decideAgentAction).toHaveBeenCalledTimes(1);
+        expect(api.decideAgentAction).toHaveBeenCalledTimes(2);
     });
 
     test("重新报价只允许当前 pending 的媒体阶段且不会自动批准", async () => {

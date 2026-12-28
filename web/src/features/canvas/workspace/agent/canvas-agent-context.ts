@@ -1,5 +1,6 @@
 import { type AiConfig } from "@/shared/lib/model-config-pure";
 import { CanvasNodeType, type CanvasAgentState, type CanvasConnection, type CanvasNodeData } from "@/shared/types/canvas";
+import { getCanvasNodeTaskProgress } from "../[id]/hooks/use-canvas-generation-store";
 import { canvasNodePrompt } from "../utils/canvas-resource-references";
 
 type CanvasAgentContextNode = {
@@ -135,7 +136,7 @@ export function buildCanvasAgentContext(input: BuildCanvasAgentContextInput): Ca
                     type: node.type,
                     status: node.metadata?.status || "idle",
                     taskId,
-                    progress: node.metadata?.progress,
+                    progress: getCanvasNodeTaskProgress(input.projectId, node.id),
                     error: node.metadata?.errorDetails,
                 },
             ];

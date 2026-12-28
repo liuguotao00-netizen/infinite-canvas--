@@ -74,47 +74,18 @@
 .canvas-file-upload-retry:hover { background: color-mix(in srgb, var(--upload-text) 12%, transparent); }
 .canvas-file-upload-retry:focus-visible { outline: 2px solid var(--control-focus-ring); outline-offset: 2px; }
 
-.canvas-file-upload-chip {
-    position: absolute;
-    right: var(--space-2);
-    bottom: var(--space-2);
-    z-index: 1;
-    display: inline-flex;
-    align-items: center;
-    gap: var(--space-1);
-    padding: 2px var(--space-2);
-    border-radius: var(--r-full);
-    background: color-mix(in srgb, var(--upload-surface) 82%, transparent);
-    color: var(--upload-text);
-    font-size: var(--fs-tiny);
-    font-variant-numeric: tabular-nums;
-    line-height: 1.5;
-    pointer-events: none;
-}
-
-.canvas-file-upload-chip-dot {
-    width: 5px;
-    height: 5px;
-    border-radius: var(--r-full);
-    background: currentColor;
-    opacity: 0.7;
-    animation: canvas-file-upload-pulse 1.2s ease-in-out infinite;
-}
-
 @keyframes canvas-file-upload-drift { from { transform: translate(-8%, -4%) rotate(-8deg); } to { transform: translate(8%, 4%) rotate(12deg); } }
 @keyframes canvas-file-upload-sheen { from { transform: translateX(-35%); } to { transform: translateX(35%); } }
 @keyframes canvas-file-upload-preview-in { from { opacity: 0; } to { opacity: 1; } }
-@keyframes canvas-file-upload-pulse { 0%, 100% { opacity: 0.3; } 50% { opacity: 0.9; } }
 
 .canvas-file-upload[data-static] .canvas-file-upload-glow,
 .canvas-file-upload[data-static] .canvas-file-upload-frost::after,
-.canvas-file-upload[data-static] .canvas-file-upload-thumb,
-.canvas-file-upload[data-static] .canvas-file-upload-chip-dot { animation: none; }
+.canvas-file-upload[data-static] .canvas-file-upload-thumb { animation: none; }
 .canvas-file-upload[data-static] .canvas-file-upload-glow,
 .canvas-file-upload[data-static] .canvas-file-upload-frost,
 .canvas-file-upload[data-static] .canvas-file-upload-preview { transition: none; }
 
 @media (prefers-reduced-motion: reduce) {
-    .canvas-file-upload-glow, .canvas-file-upload-frost::after, .canvas-file-upload-thumb, .canvas-file-upload-chip-dot { animation: none; }
+    .canvas-file-upload-glow, .canvas-file-upload-frost::after, .canvas-file-upload-thumb { animation: none; }
     .canvas-file-upload-glow, .canvas-file-upload-frost, .canvas-file-upload-preview { transition: none; }
 }

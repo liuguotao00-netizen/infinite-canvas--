@@ -3,7 +3,7 @@ import { useAuiState } from "@assistant-ui/react";
 import { Streamdown } from "streamdown";
 import { StreamdownTextPrimitive, type StreamdownTextComponents } from "@assistant-ui/react-streamdown";
 
-import { useCanvasStore } from "@/features/canvas";
+import { selectCanvasProject, useCanvasStore } from "@/features/canvas";
 import { StreamingText, countStreamingTokens } from "@/features/canvas/workspace/assistant-ui/elements/streaming-text";
 import { ExternalLink } from "@/shared/components/ui/external-link";
 import { useCanvasAssistantApiContext } from "./assistant-ui-context";
@@ -44,7 +44,7 @@ export function useStableCanvasNodeSummaries(projectId: string): ReadonlyMap<str
 
     const getSnapshot = useCallback(() => {
         if (!projectId) return EMPTY_NODE_SUMMARY_MAP;
-        const nodes = useCanvasStore.getState().projects.find((project) => project.id === projectId)?.nodes;
+        const nodes = selectCanvasProject(useCanvasStore.getState(), projectId)?.nodes;
         if (cacheRef.current.projectId === projectId && sameNodeSummaryMap(cacheRef.current.map, nodes)) {
             return cacheRef.current.map;
         }
@@ -80,9 +80,7 @@ function buildMarkdownComponents(
 ): StreamdownTextComponents {
     const handleFocusChip = (nodeId: string) => {
         // 点击时按需读取最新画布状态，确认节点仍存在后再定位聚焦。
-        const exists = useCanvasStore
-            .getState()
-            .projects.find((project) => project.id === projectId)
+        const exists = selectCanvasProject(useCanvasStore.getState(), projectId)
             ?.nodes.some((node) => node.id === nodeId);
         if (exists) onFocusNode(nodeId);
     };

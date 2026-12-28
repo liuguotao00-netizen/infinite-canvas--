@@ -128,4 +128,23 @@ describe("CanvasPermissionControl (统一预算语义)", () => {
             maxVideoSeconds: 0,
         });
     });
+
+    test("空白草稿态 (isDraftProject=true) 零远端请求、禁用权限切换、不变红并展示温和提示", async () => {
+        const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+        render(
+            <QueryClientProvider client={client}>
+                <CanvasPermissionControl projectId="draft-1" conversationId="c1" isDraftProject />
+            </QueryClientProvider>,
+        );
+
+        const trigger = screen.getByRole("button", { name: /执行权限：审批，添加内容创建画布后可修改权限/ });
+        expect(trigger).toBeDisabled();
+        expect(trigger.getAttribute("title")).toBe("添加内容创建画布后可修改权限");
+        expect(trigger.className).not.toMatch(/text-red|bg-red/);
+
+        fireEvent.click(trigger);
+        await Promise.resolve();
+        expect(apiMocks.getAgentPermission).not.toHaveBeenCalled();
+        expect(apiMocks.updateAgentPermission).not.toHaveBeenCalled();
+    });
 });

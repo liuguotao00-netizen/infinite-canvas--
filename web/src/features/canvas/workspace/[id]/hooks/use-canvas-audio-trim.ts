@@ -6,7 +6,7 @@ import { audioMetadata } from "../../utils/canvas-node-helpers";
 import type { CanvasSession } from "./use-canvas-editor";
 import type { AudioClip } from "../../../media/domain/media";
 import type { AudioPlaybackSnapshot, AudioPlaybackSource } from "../../../media/domain/audio-playback";
-import { NODE_DEFAULT_SIZE } from "../../constants";
+import { NODE_DEFAULT_SIZE } from "@/features/canvas/editor/node-registry";
 import type { CanvasPageState } from "./use-canvas-page-state";
 import type { useCanvasRenderData } from "./use-canvas-render-data";
 import { useMediaDialogNode } from "./use-media-dialog-node";

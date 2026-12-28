@@ -119,7 +119,7 @@ export function decideAgentAction(input: {
     version: number;
     digest: string;
     idempotencyKey: string;
-    decision: "approved" | "rejected" | "cancelled" | "observe" | "undo";
+    decision: "approved" | "rejected" | "cancelled" | "observe";
     reason: string;
 }) {
     return apiPost<CanvasAgentActionCard>(`${agentActionsURL}/decide`, input);

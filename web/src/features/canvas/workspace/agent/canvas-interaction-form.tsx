@@ -4,8 +4,8 @@ import { Check, CircleHelp, Hash, Layers, ListChecks, Type } from "lucide-react"
 import { QuestionFlow, type QuestionFlowStep } from "@/features/canvas/workspace/assistant-ui/elements/question-flow";
 import { canvasThemes } from "@/shared/lib/canvas-theme";
 import { useThemeStore } from "@/shared/stores/use-theme-store";
-import { useCanvasStore } from "@/features/canvas";
 import type { CanvasAgentWork } from "@/features/canvas/types/canvas-agent-work";
+import { useStableCanvasSelectableNodes } from "./use-stable-canvas-selectable-nodes";
 
 type WorkField = NonNullable<CanvasAgentWork["form"]>["fields"][number];
 
@@ -35,7 +35,7 @@ export function CanvasInteractionForm({
     onReject: () => void | Promise<void>;
 }) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
-    const nodes = useCanvasStore((state) => state.projects.find((project) => project.id === projectId)?.nodes) || [];
+    const nodes = useStableCanvasSelectableNodes(projectId);
     const [answers, setAnswers] = useState<Record<string, unknown>>({});
     const [customInputFields, setCustomInputFields] = useState<Record<string, boolean>>({});
     const choiceOnly = form.fields.length > 0 && form.fields.every((field) => field.kind === "single" || field.kind === "multiple");
@@ -126,7 +126,7 @@ export function CanvasInteractionForm({
                         const isNodePicker = field.kind === "node" || field.kind === "asset";
                         const optionItems = isNodePicker
                             ? nodes
-                                .filter((node) => field.kind === "node" || (node.metadata?.assetId && node.metadata.status === "success"))
+                                .filter((node) => field.kind === "node" || node.assetSelectable)
                                 .map((node) => ({ id: node.id, label: node.title || "未命名节点" }))
                             : (field.options || []).map((option) => ({ id: option, label: option }));
                         const isMultiple = field.kind === "multiple";

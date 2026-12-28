@@ -1,3 +1,4 @@
+import { resourceStorageLocation, resourceStorageTitle } from "@/shared/lib/resource-storage-status";
 import { CanvasNodeType, type CanvasNodeData, type Position } from "@/shared/types/canvas";
 
 const VIDEO_NODE_MAX_WIDTH = 420;
@@ -104,20 +105,64 @@ export function createImageUploadPlaceholder(id: string, file: Pick<File, "name"
 
 export function interruptFileUpload(node: CanvasNodeData): CanvasNodeData {
     if (node.metadata?.fileUpload !== "uploading") return node;
-    return { ...node, metadata: { ...node.metadata, fileUpload: "error", fileUploadProgress: undefined, errorDetails: "上传已中断，请重新选择文件上传" } };
+    return { ...node, metadata: { ...node.metadata, fileUpload: "error", errorDetails: "上传已中断，请重新选择文件上传" } };
 }
 
 export function canvasMetadataHasBlobUrl(metadata?: CanvasNodeData["metadata"]) {
     return Boolean(metadata?.content?.startsWith("blob:"));
 }
 
-/** 节点标题栏右侧：上传进度/状态（与像素尺寸并排，避免与角标重叠）。 */
-export function formatFileUploadStatusLabel(node: CanvasNodeData): string | null {
+/** 节点上传进度/状态标签（进度来自纯内存瞬态存储，绝不回读持久文档 metadata）。 */
+export function formatFileUploadStatusLabel(node: CanvasNodeData, uploadProgress?: number): string | null {
     const upload = node.metadata?.fileUpload;
     if (!upload) return null;
     if (upload === "error") return "上传失败";
-    const percent = node.metadata?.fileUploadProgress;
-    if (percent === 100) return "处理中";
-    if (percent !== undefined) return `${percent}%`;
+    if (uploadProgress === 100) return "处理中";
+    if (uploadProgress !== undefined) return `${uploadProgress}%`;
     return "准备中";
+}
+
+type CanvasMediaUploadStatus = {
+    text: string;
+    title: string;
+    dotColor: string;
+    onDarkTextColor: string;
+    pulse: boolean;
+    tone: "uploading" | "error" | "oss" | "local" | "none";
+};
+
+/** 媒体节点（图片/视频/全景图/音频）唯一的上传与云端存储状态解析规则。 */
+export function resolveMediaUploadStatus(node: CanvasNodeData, uploadStatusLabel?: string | null): CanvasMediaUploadStatus {
+    const storageKey = node.metadata?.storageKey;
+    if (uploadStatusLabel) {
+        if (node.metadata?.fileUpload === "error") {
+            return {
+                text: "上传失败",
+                title: node.metadata?.errorDetails || "上传失败",
+                dotColor: "#f87171",
+                onDarkTextColor: "#fecaca",
+                pulse: false,
+                tone: "error",
+            };
+        }
+        const text = uploadStatusLabel === "准备中" || uploadStatusLabel === "处理中" ? uploadStatusLabel : `上传中 ${uploadStatusLabel}`;
+        return {
+            text,
+            title: text,
+            dotColor: "#60a5fa",
+            onDarkTextColor: "rgba(255, 255, 255, 0.92)",
+            pulse: true,
+            tone: "uploading",
+        };
+    }
+
+    const storageLocation = resourceStorageLocation(storageKey);
+    const title = resourceStorageTitle(storageKey);
+    if (storageLocation === "oss") {
+        return { text: "已上传", title, dotColor: "#4ade80", onDarkTextColor: "rgba(255, 255, 255, 0.92)", pulse: false, tone: "oss" };
+    }
+    if (storageLocation === "local") {
+        return { text: "仅本机", title, dotColor: "#fbbf24", onDarkTextColor: "rgba(255, 255, 255, 0.92)", pulse: false, tone: "local" };
+    }
+    return { text: "未上传", title, dotColor: "rgba(255, 255, 255, 0.55)", onDarkTextColor: "rgba(255, 255, 255, 0.85)", pulse: false, tone: "none" };
 }

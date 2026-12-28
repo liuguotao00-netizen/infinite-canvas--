@@ -775,3 +775,167 @@ test("服务端按资源身份幂等返回已有素材时，本地改用规范�
     expect(acknowledgedAssets.get("server-asset")?.id).toBe("server-asset");
     expect(acknowledgedAssets.has("tab2-asset")).toBe(false);
 });
+
+test("常规快路径省略 project 时合成规范化确认基线，剥离瞬态进度与 null connectionStyle 且不回拉远端", async () => {
+    const base = project();
+    const dirtyNode = {
+        id: "n-fast",
+        type: "image" as const,
+        title: "图",
+        position: { x: 10, y: 20 },
+        width: 120,
+        height: 80,
+        metadata: {
+            content: "/api/resources/r1/file",
+            storageKey: "resource:r1",
+            status: "success" as const,
+            fileUploadProgress: 65,
+            progress: 80,
+        },
+    } as unknown as CanvasProject["nodes"][number];
+    const localProject = {
+        ...base,
+        title: "快路径标题",
+        connectionStyle: null as unknown as CanvasProject["connectionStyle"],
+        nodes: [dirtyNode],
+    };
+    const { state, ack, pending, drain } = fixture({
+        projects: [localProject],
+        ack: new Map([["c", base]]),
+    });
+
+    io.send.mockResolvedValueOnce({
+        revision: 2,
+        updatedAt: "2026-12-28T05:00:00Z",
+        createdAt: "2026-12-20T00:00:00Z",
+    });
+
+    await drain();
+
+    expect(io.get).not.toHaveBeenCalled();
+    expect(pending.size).toBe(0);
+    const confirmed = ack.get("c")!;
+    expect(confirmed.revision).toBe(2);
+    expect(confirmed.title).toBe("快路径标题");
+    expect(confirmed.updatedAt).toBe("2026-12-28T05:00:00Z");
+    expect(confirmed.createdAt).toBe("2026-12-20T00:00:00Z");
+    expect(Object.prototype.hasOwnProperty.call(confirmed, "connectionStyle")).toBe(false);
+    const confirmedMeta = confirmed.nodes[0]?.metadata as Record<string, unknown> | undefined;
+    expect(confirmedMeta?.fileUploadProgress).toBeUndefined();
+    expect(confirmedMeta?.progress).toBeUndefined();
+    expect(state.projects[0]?.revision).toBe(2);
+    expect(state.saves.at(-1)).toMatchObject({ id: "c", status: "saved" });
+});
+
+test("merged/repaired 响应携带完整 project 时直接采用权威文档，无需额外回拉", async () => {
+    const base = project();
+    const { state, ack, pending, drain } = fixture({
+        projects: [{ ...base, title: "本地标题" }],
+        ack: new Map([["c", base]]),
+    });
+    const mergedProject: CanvasProject & { revision: number } = {
+        ...base,
+        revision: 3,
+        title: "本地标题",
+        showImageInfo: false,
+        updatedAt: "2026-12-28T05:10:00Z",
+    };
+
+    io.send.mockResolvedValueOnce({
+        revision: 3,
+        merged: true,
+        repaired: true,
+        project: mergedProject,
+    });
+
+    await drain();
+
+    expect(io.get).not.toHaveBeenCalled();
+    expect(pending.size).toBe(0);
+    expect(ack.get("c")).toMatchObject({ revision: 3, showImageInfo: false, updatedAt: "2026-12-28T05:10:00Z" });
+    expect(state.projects[0]).toMatchObject({ revision: 3, showImageInfo: false });
+});
+
+test("多批提交前批 merged/repaired 且尾批省略 project 时，自动回拉远端权威文档并保留并发本地编辑", async () => {
+    const base = project();
+    const nodes = Array.from({ length: 501 }, (_, i) => ({
+        id: `n${i}`,
+        type: "text" as const,
+        title: `节点${i}`,
+        position: { x: i * 10, y: 0 },
+        width: 100,
+        height: 60,
+        metadata: { content: `正文${i}` },
+    })) as CanvasProject["nodes"];
+    const { state, ack, pending, drain } = fixture({
+        projects: [{ ...base, nodes }],
+        ack: new Map([["c", base]]),
+    });
+
+    const remoteAddedNode = {
+        id: "remote-merged",
+        type: "text" as const,
+        title: "服务端合并节点",
+        position: { x: 999, y: 0 },
+        width: 120,
+        height: 60,
+        metadata: { content: "来自并发端" },
+    } as CanvasProject["nodes"][number];
+
+    io.send
+        .mockResolvedValueOnce({
+            revision: 2,
+            merged: true,
+            project: { ...base, revision: 2, nodes: [...nodes.slice(0, 500), remoteAddedNode] },
+        })
+        .mockResolvedValueOnce({
+            revision: 3,
+            updatedAt: "2026-12-28T05:20:00Z",
+        });
+
+    io.get.mockImplementationOnce(async () => {
+        // 模拟回拉期间用户在本地修改标题
+        state.projects = [{ ...state.projects[0]!, title: "回拉期间本地新标题" }];
+        return {
+            project: {
+                ...base,
+                revision: 3,
+                updatedAt: "2026-12-28T05:20:00Z",
+                nodes: [...nodes, remoteAddedNode],
+            },
+        };
+    });
+
+    await drain();
+
+    expect(io.send).toHaveBeenCalledTimes(2);
+    expect(io.get).toHaveBeenCalledTimes(1);
+    expect(ack.get("c")?.revision).toBe(3);
+    expect(ack.get("c")?.nodes.some((n) => n.id === "remote-merged")).toBe(true);
+    expect(state.projects[0]?.title).toBe("回拉期间本地新标题");
+    expect(state.projects[0]?.nodes.some((n) => n.id === "remote-merged")).toBe(true);
+    expect(pending.has("c")).toBe(true);
+});
+
+test("replayed 响应省略 project 时主动回拉权威文档，不盲信本地发送副本", async () => {
+    const base = project();
+    const { state, ack, pending, drain } = fixture({
+        projects: [{ ...base, title: "A" }],
+        ack: new Map([["c", base]]),
+    });
+
+    io.send.mockResolvedValueOnce({
+        revision: 4,
+        replayed: true,
+    });
+    io.get.mockResolvedValueOnce({
+        project: { ...base, revision: 4, title: "A", showImageInfo: false },
+    });
+
+    await drain();
+
+    expect(io.get).toHaveBeenCalledWith("c");
+    expect(pending.size).toBe(0);
+    expect(ack.get("c")).toMatchObject({ revision: 4, showImageInfo: false });
+    expect(state.projects[0]).toMatchObject({ revision: 4, showImageInfo: false });
+});

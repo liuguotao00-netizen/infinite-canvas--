@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { Bot, Home, Menu, Plus, Redo2, Share2, Trash2, Undo2, Upload } from "lucide-react";
+import { Bot, History, Home, Menu, Plus, Redo2, Share2, Trash2, Undo2, Upload } from "lucide-react";
 import { Button, Dropdown, Modal } from "antd";
 
 import { CanvasSyncStatus } from "@/features/canvas/workspace/components/canvas-sync-status";
@@ -30,6 +30,7 @@ export function CanvasTopBar({
     assistantCollapsed,
     onExpandAssistant,
     onShare,
+    onOpenHistory,
 }: {
     projectId: string;
     title: string;
@@ -53,6 +54,7 @@ export function CanvasTopBar({
     assistantCollapsed: boolean;
     onExpandAssistant: () => void;
     onShare: () => void;
+    onOpenHistory?: () => void;
 }) {
     const colorTheme = useThemeStore((state) => state.theme);
     const theme = canvasThemes[colorTheme];
@@ -142,6 +144,11 @@ export function CanvasTopBar({
                 </div>
 
                 <div className="pointer-events-auto flex items-center gap-1.5">
+                    {onOpenHistory ? (
+                        <button type="button" className="grid size-9 place-items-center rounded-full transition hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.node.text }} aria-label="历史版本" title="历史版本" onClick={onOpenHistory}>
+                            <History className="size-4" />
+                        </button>
+                    ) : null}
                     <button type="button" className="grid size-9 place-items-center rounded-full transition hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.node.text }} aria-label="分享画布" title="分享画布" onClick={onShare}>
                         <Share2 className="size-4" />
                     </button>

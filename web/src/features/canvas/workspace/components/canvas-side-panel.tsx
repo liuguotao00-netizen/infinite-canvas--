@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { Input, Select } from "antd";
 
-import { ChevronRight, Clapperboard, FileText, Group, Image as ImageIcon, Music2, Search, Settings2, Type, Video } from "lucide-react";
+import { ChevronRight, Search } from "lucide-react";
 import { motion } from "motion/react";
 
 
@@ -21,6 +21,7 @@ import { useThemeStore } from "@/shared/stores/use-theme-store";
 
 
 import { CanvasNodeType, type CanvasNodeData } from "@/shared/types/canvas";
+import { CANVAS_NODE_FILTER_OPTIONS, CANVAS_NODE_REGISTRY } from "@/features/canvas/editor/node-registry";
 import { canvasNodePrompt } from "../utils/canvas-resource-references";
 import type { InsertAssetPayload } from "@/features/assets";
 
@@ -35,6 +36,8 @@ const PANEL_LEFT = "4.75rem";
 export { CANVAS_ASSET_DRAG_TYPE } from "./canvas-side-panel-constants";
 import { CanvasAssetsTab } from "./canvas-side-panel-assets";
 import { CanvasPromptsTab } from "./canvas-side-panel-prompts";
+import { CanvasVideoPosterThumb } from "./canvas-video-poster-thumb";
+import { getCanvasNodeIcon } from "./canvas-node-icons";
 
 export type CanvasSidePanelTab = "canvas" | "assets" | "prompts";
 
@@ -57,40 +60,6 @@ type Props = {
     onInsertAsset: (payload: InsertAssetPayload) => void;
 };
 
-const NODE_TYPE_ICON = {
-    [CanvasNodeType.Image]: ImageIcon,
-    [CanvasNodeType.Panorama]: ImageIcon,
-    [CanvasNodeType.Video]: Video,
-    [CanvasNodeType.Audio]: Music2,
-    [CanvasNodeType.Text]: Type,
-    [CanvasNodeType.Config]: Settings2,
-    [CanvasNodeType.Director]: Clapperboard,
-    [CanvasNodeType.Group]: Group,
-};
-
-const NODE_TYPE_LABEL = {
-    [CanvasNodeType.Image]: "图片",
-    [CanvasNodeType.Panorama]: "全景图",
-    [CanvasNodeType.Video]: "视频",
-    [CanvasNodeType.Audio]: "音频",
-    [CanvasNodeType.Text]: "文本",
-    [CanvasNodeType.Config]: "生成配置",
-    [CanvasNodeType.Director]: "导演台",
-    [CanvasNodeType.Group]: "组",
-};
-
-const NODE_FILTER_OPTIONS = [
-    { label: "全部", value: "all" },
-    { label: "图片", value: CanvasNodeType.Image },
-    { label: "全景图", value: CanvasNodeType.Panorama },
-    { label: "文本", value: CanvasNodeType.Text },
-    { label: "配置", value: CanvasNodeType.Config },
-    { label: "视频", value: CanvasNodeType.Video },
-    { label: "音频", value: CanvasNodeType.Audio },
-    { label: "导演台", value: CanvasNodeType.Director },
-    { label: "组", value: CanvasNodeType.Group },
-];
-
 const STATUS_COLOR: Record<string, string> = {
     success: "#22c55e",
     loading: "#f59e0b",
@@ -99,14 +68,13 @@ const STATUS_COLOR: Record<string, string> = {
 
 function CanvasNodeListThumbnail({ node, theme }: { node: CanvasNodeData; theme: CanvasTheme }) {
     const [failed, setFailed] = useState(false);
-    const Icon = NODE_TYPE_ICON[node.type] || FileText;
-    const fallbackMediaSource =
-        node.type === CanvasNodeType.Image || node.type === CanvasNodeType.Panorama
-            ? node.metadata?.content
-            : node.type === CanvasNodeType.Video
-              ? node.metadata?.content
-              : undefined;
-    const mediaSource = useResourceAccessUrl(node.metadata?.storageKey, fallbackMediaSource, { variant: node.type === CanvasNodeType.Video ? "playback" : "original" });
+    const Icon = getCanvasNodeIcon(node.type);
+    const isImageLike = node.type === CanvasNodeType.Image || node.type === CanvasNodeType.Panorama;
+    const fallbackMediaSource = isImageLike ? node.metadata?.content : undefined;
+    const mediaSource = useResourceAccessUrl(node.metadata?.storageKey, fallbackMediaSource, {
+        variant: "original",
+        enabled: isImageLike,
+    });
     useEffect(() => {
         setFailed(false);
     }, [mediaSource]);
@@ -116,21 +84,29 @@ function CanvasNodeListThumbnail({ node, theme }: { node: CanvasNodeData; theme:
         color: theme.toolbar.item,
     };
     const mediaClass = "h-9 w-11 shrink-0 rounded-md border object-cover";
+    const fallbackBadge = (
+        <span aria-hidden="true" className="grid h-9 w-11 shrink-0 place-items-center rounded-md border opacity-70" style={shellStyle}>
+            <Icon className="size-3.5" />
+        </span>
+    );
 
-    if (mediaSource && !failed) {
-        if (node.type === CanvasNodeType.Video) {
-            return (
-                <video
-                    src={mediaSource}
-                    muted
-                    playsInline
-                    preload="metadata"
-                    className={mediaClass}
-                    style={shellStyle}
-                    onError={() => setFailed(true)}
-                />
-            );
-        }
+    if (node.type === CanvasNodeType.Video && (node.metadata?.previewContent || node.metadata?.storageKey || node.metadata?.content)) {
+        return (
+            <CanvasVideoPosterThumb
+                storageKey={node.metadata?.storageKey}
+                fallbackUrl={node.metadata?.content}
+                previewContent={node.metadata?.previewContent}
+                alt=""
+                width={44}
+                height={36}
+                className={mediaClass}
+                style={shellStyle}
+                fallbackIcon={fallbackBadge}
+            />
+        );
+    }
+
+    if (isImageLike && mediaSource && !failed) {
         return (
             <img
                 src={mediaSource}
@@ -159,11 +135,7 @@ function CanvasNodeListThumbnail({ node, theme }: { node: CanvasNodeData; theme:
         );
     }
 
-    return (
-        <span aria-hidden="true" className="grid h-9 w-11 shrink-0 place-items-center rounded-md border opacity-70" style={shellStyle}>
-            <Icon className="size-3.5" />
-        </span>
-    );
+    return fallbackBadge;
 }
 
 export function CanvasSidePanel({ nodes, selectedNodeIds, open, tab, width, onWidthChange, onFocusNode, onAssetDragStart, onAssetDragEnd, onInsertAsset }: Props) {
@@ -256,7 +228,7 @@ function CanvasNodesTab({ nodes, selectedNodeIds, onFocusNode, theme }: { nodes:
         const query = keyword.trim().toLowerCase();
         return nodes.filter((node) => {
             if (typeFilter !== "all" && node.type !== typeFilter) return false;
-            return !query || [node.title, NODE_TYPE_LABEL[node.type], node.metadata?.content, canvasNodePrompt(node)].filter(Boolean).join(" ").toLowerCase().includes(query);
+            return !query || [node.title, CANVAS_NODE_REGISTRY[node.type]?.label, node.metadata?.content, canvasNodePrompt(node)].filter(Boolean).join(" ").toLowerCase().includes(query);
         });
     }, [keyword, nodes, typeFilter]);
     const treeRows = useMemo(() => {
@@ -286,7 +258,7 @@ function CanvasNodesTab({ nodes, selectedNodeIds, onFocusNode, theme }: { nodes:
             <div className="flex items-center gap-2 px-3 pb-2.5 pt-1">
                 <span className="text-xs font-medium opacity-60">画布元素</span>
                 <span className="text-xs opacity-35">{nodes.length}</span>
-                <Select size="small" variant="borderless" className="w-auto" popupMatchSelectWidth={false} value={typeFilter} onChange={setTypeFilter} options={NODE_FILTER_OPTIONS} />
+                <Select size="small" variant="borderless" className="w-auto" popupMatchSelectWidth={false} value={typeFilter} onChange={setTypeFilter} options={CANVAS_NODE_FILTER_OPTIONS} />
             </div>
             <div className="px-3 pb-2.5">
                 <Input size="small" allowClear prefix={<Search className="size-3.5 text-zinc-400" />} placeholder="搜索节点" value={keyword} onChange={(event) => setKeyword(event.target.value)} />
@@ -314,8 +286,8 @@ function CanvasNodesTab({ nodes, selectedNodeIds, onFocusNode, theme }: { nodes:
                                     >
                                         <CanvasNodeListThumbnail node={node} theme={theme} />
                                         <span className="min-w-0 flex-1 space-y-0.5">
-                                            <span className="block truncate text-sm font-medium leading-snug">{node.title || NODE_TYPE_LABEL[node.type] || "未命名节点"}</span>
-                                            <span className="block truncate text-xs leading-snug opacity-50">{node.type === CanvasNodeType.Text ? canvasNodePrompt(node) : NODE_TYPE_LABEL[node.type] || node.type}</span>
+                                            <span className="block truncate text-sm font-medium leading-snug">{node.title || CANVAS_NODE_REGISTRY[node.type]?.label || "未命名节点"}</span>
+                                            <span className="block truncate text-xs leading-snug opacity-50">{node.type === CanvasNodeType.Text ? canvasNodePrompt(node) : CANVAS_NODE_REGISTRY[node.type]?.label || node.type}</span>
                                         </span>
                                         {node.metadata?.status && node.metadata.status !== "idle" ? <span className="size-1.5 shrink-0 rounded-full" style={{ background: STATUS_COLOR[node.metadata.status] || "transparent" }} /> : null}
                                     </button>

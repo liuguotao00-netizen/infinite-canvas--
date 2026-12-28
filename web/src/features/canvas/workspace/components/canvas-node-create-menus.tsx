@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
-import { ChevronRight, Globe2, ImageIcon, Images, Layers3, Music2, Settings2, Sparkles, Type, Upload, Video } from "lucide-react";
+import { ChevronRight, Images, Sparkles, Upload } from "lucide-react";
 
 import { CANVAS_GLASS_BACKDROP_CLASS, canvasGlassPanelSurface, canvasThemes } from "@/shared/lib/canvas-theme";
 import { useThemeStore } from "@/shared/stores/use-theme-store";
@@ -9,9 +9,14 @@ import type { CanvasOverlayBounds } from "@/features/canvas/lib/canvas-overlay-l
 import { useCanvasOverlayLayer } from "./canvas-overlay-layer";
 import { useCanvasOverlayLayout } from "./use-canvas-overlay-layout";
 
-
-
+import { CANVAS_CONNECTION_CREATE_SPECS, CANVAS_GENERATE_SUBMENU_SPECS, CANVAS_TOP_LEVEL_CREATE_SPECS } from "@/features/canvas/editor/node-registry";
 import type { PendingConnectionCreate } from "@/features/canvas/connection/draft";
+import { getCanvasNodeIcon } from "./canvas-node-icons";
+
+function renderCreateMenuIcon(type: CanvasNodeType) {
+    const Icon = getCanvasNodeIcon(type);
+    return <Icon className="size-5" />;
+}
 
 export function ConnectionCreateMenu({ pending, containerRef, onCreate, onClose, disabledReason }: { disabledReason: (type: CanvasNodeType) => string; pending: PendingConnectionCreate; containerRef: RefObject<HTMLDivElement | null>; onCreate: (type: CanvasNodeType) => void; onClose: () => void }) {
     const colorTheme = useThemeStore((state) => state.theme);
@@ -70,13 +75,17 @@ export function ConnectionCreateMenu({ pending, containerRef, onCreate, onClose,
                 </button>
             </div>
             <div className="grid gap-1">
-                <ConnectionCreateOption theme={theme} icon={<Type className="size-5" />} title="文本生成" reason={disabledReason(CanvasNodeType.Text)} onClick={() => onCreate(CanvasNodeType.Text)} />
-                <ConnectionCreateOption theme={theme} icon={<ImageIcon className="size-5" />} title="图片生成" reason={disabledReason(CanvasNodeType.Image)} onClick={() => onCreate(CanvasNodeType.Image)} />
-                <ConnectionCreateOption theme={theme} icon={<Video className="size-5" />} title="视频生成" reason={disabledReason(CanvasNodeType.Video)} onClick={() => onCreate(CanvasNodeType.Video)} />
-                <ConnectionCreateOption theme={theme} icon={<Music2 className="size-5" />} title="音频参考" reason={disabledReason(CanvasNodeType.Audio)} onClick={() => onCreate(CanvasNodeType.Audio)} />
-                <ConnectionCreateOption theme={theme} icon={<Globe2 className="size-5" />} title="全景图" description="文生全景、图生全景" reason={disabledReason(CanvasNodeType.Panorama)} onClick={() => onCreate(CanvasNodeType.Panorama)} />
-                <ConnectionCreateOption theme={theme} icon={<Layers3 className="size-5" />} title="3D 导演台" description="3D场景、角色、机位" reason={disabledReason(CanvasNodeType.Director)} onClick={() => onCreate(CanvasNodeType.Director)} />
-                <ConnectionCreateOption theme={theme} icon={<Settings2 className="size-5" />} title="配置节点" description="模型、尺寸、数量和输入顺序" reason={disabledReason(CanvasNodeType.Config)} onClick={() => onCreate(CanvasNodeType.Config)} />
+                {CANVAS_CONNECTION_CREATE_SPECS.map((spec) => (
+                    <ConnectionCreateOption
+                        key={spec.type}
+                        theme={theme}
+                        icon={renderCreateMenuIcon(spec.type)}
+                        title={spec.createMenu.title}
+                        description={spec.createMenu.description}
+                        reason={disabledReason(spec.type)}
+                        onClick={() => onCreate(spec.type)}
+                    />
+                ))}
             </div>
         </div>
     );
@@ -198,17 +207,30 @@ export function NodeCreateMenu({
                             role="menu"
                         >
                             <div className={`grid gap-1 rounded-[18px] border p-3 shadow-2xl ${CANVAS_GLASS_BACKDROP_CLASS}`} style={canvasGlassPanelSurface(colorTheme)} onPointerDown={(event) => event.stopPropagation()}>
-                                <ConnectionCreateOption theme={theme} icon={<Type className="size-5" />} title="文本生成" onClick={() => onCreate(CanvasNodeType.Text)} />
-                                <ConnectionCreateOption theme={theme} icon={<ImageIcon className="size-5" />} title="图片生成" onClick={() => onCreate(CanvasNodeType.Image)} />
-                                <ConnectionCreateOption theme={theme} icon={<Video className="size-5" />} title="视频生成" onClick={() => onCreate(CanvasNodeType.Video)} />
+                                {CANVAS_GENERATE_SUBMENU_SPECS.map((spec) => (
+                                    <ConnectionCreateOption
+                                        key={spec.type}
+                                        theme={theme}
+                                        icon={renderCreateMenuIcon(spec.type)}
+                                        title={spec.createMenu.title}
+                                        description={spec.createMenu.description}
+                                        onClick={() => onCreate(spec.type)}
+                                    />
+                                ))}
                             </div>
                         </div>
                     ) : null}
                 </div>
-                <ConnectionCreateOption theme={theme} icon={<Music2 className="size-5" />} title="音频参考" onClick={() => onCreate(CanvasNodeType.Audio)} />
-                <ConnectionCreateOption theme={theme} icon={<Globe2 className="size-5" />} title="全景图" description="文生全景、图生全景" onClick={() => onCreate(CanvasNodeType.Panorama)} />
-                <ConnectionCreateOption theme={theme} icon={<Layers3 className="size-5" />} title="3D 导演台" description="3D场景、角色、机位" onClick={() => onCreate(CanvasNodeType.Director)} />
-                <ConnectionCreateOption theme={theme} icon={<Settings2 className="size-5" />} title="配置节点" description="模型、尺寸、数量和输入顺序" onClick={() => onCreate(CanvasNodeType.Config)} />
+                {CANVAS_TOP_LEVEL_CREATE_SPECS.map((spec) => (
+                    <ConnectionCreateOption
+                        key={spec.type}
+                        theme={theme}
+                        icon={renderCreateMenuIcon(spec.type)}
+                        title={spec.createMenu.title}
+                        description={spec.createMenu.description}
+                        onClick={() => onCreate(spec.type)}
+                    />
+                ))}
                 <div className="mb-2 mt-3 flex items-center justify-between px-1">
                     <span className="text-sm font-medium" style={{ color: theme.node.muted }}>添加资源</span>
                 </div>

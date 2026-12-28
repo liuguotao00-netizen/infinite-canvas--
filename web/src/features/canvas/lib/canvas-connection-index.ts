@@ -1,30 +1,34 @@
+import { connectionGeometryBounds, type CanvasConnectionStyle } from "@/features/canvas/lib/canvas-connection-geometry";
+import { getCanvasHiddenNodeIds } from "@/features/canvas/lib/canvas-selection";
 import { buildCanvasSpatialIndex, type CanvasSpatialIndexEntry } from "@/features/canvas/lib/canvas-spatial-index";
 import type { CanvasConnection, CanvasNodeData } from "@/shared/types/canvas";
 
 type CanvasIndexedConnection = { connection: CanvasConnection; fromId: string; toId: string };
 
-/** Store endpoint IDs so text/task updates can use live nodes without rebuilding geometry. */
-export function buildCanvasConnectionIndex(nodes: CanvasNodeData[], connections: CanvasConnection[]) {
+/**
+ * 构建连线空间索引：
+ * - 统一跳过全部隐藏节点（折叠批次子节点与折叠分组子节点）关联连线；
+ * - 使用 connectionGeometryBounds 精确控制点/折点包络建桶，保证任意跨度反向回连 100% 命中零漏判。
+ */
+export function buildCanvasConnectionIndex(
+    nodes: CanvasNodeData[],
+    connections: CanvasConnection[],
+    style?: CanvasConnectionStyle,
+) {
     const nodeById = new Map(nodes.map((node) => [node.id, node]));
+    const hiddenIds = getCanvasHiddenNodeIds(nodes);
     const entries: CanvasSpatialIndexEntry<CanvasIndexedConnection>[] = [];
     const connectionIdsByNodeId = new Map<string, Set<string>>();
-    const collapsedBatchChild = (node: CanvasNodeData) => {
-        const root = node.metadata?.batchRootId ? nodeById.get(node.metadata.batchRootId) : undefined;
-        return Boolean(root && !root.metadata?.imageBatchExpanded);
-    };
+
     for (const connection of connections) {
+        if (hiddenIds.has(connection.fromNodeId) || hiddenIds.has(connection.toNodeId)) continue;
         const from = nodeById.get(connection.fromNodeId);
         const to = nodeById.get(connection.toNodeId);
-        if (!from || !to || collapsedBatchChild(from) || collapsedBatchChild(to)) continue;
+        if (!from || !to) continue;
         const value = { connection, fromId: from.id, toId: to.id };
         entries.push({
             id: connection.id,
-            bounds: {
-                left: Math.min(from.position.x, to.position.x),
-                top: Math.min(from.position.y, to.position.y),
-                right: Math.max(from.position.x + from.width, to.position.x + to.width),
-                bottom: Math.max(from.position.y + from.height, to.position.y + to.height),
-            },
+            bounds: connectionGeometryBounds(from, to, style),
             value,
         });
         for (const nodeId of new Set([from.id, to.id])) {

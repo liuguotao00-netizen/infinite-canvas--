@@ -3,7 +3,8 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import { setActiveUserScope } from "@/shared/lib/user-scope";
 import { CanvasNodeType, type CanvasNodeData } from "@/shared/types/canvas";
-import { clearCanvasVideoPreviewCache, hydrateCanvasVideoPreview } from "./canvas-video-preview";
+import { readCanvasVideoTime, rememberCanvasVideoTime } from "@/features/canvas/lib/canvas-video-playback-memory";
+import { clearCanvasVideoPreviewCache, hydrateCanvasVideoPreview, peekCanvasVideoPreview } from "./canvas-video-preview";
 
 const dummyNode: CanvasNodeData = {
     id: "v-1",
@@ -161,5 +162,27 @@ describe("hydrateCanvasVideoPreview 跨账号隔离、回收与防 OOM (HIGH-33)
         expect(result).toBeNull();
         expect(fetchSpy).not.toHaveBeenCalled();
         expect(createObjectURL).not.toHaveBeenCalled();
+    });
+
+    test("peekCanvasVideoPreview 同步读取当前账号已缓存的封面，未命中或切号返回 undefined", async () => {
+        const videoTriggers = stubVideoAndCanvasElements();
+        const url = "https://cdn.example/peek-video.mp4";
+        expect(peekCanvasVideoPreview(url)).toBeUndefined();
+
+        const promise = hydrateCanvasVideoPreview(dummyNode, url);
+        videoTriggers[0]?.fireLoaded();
+        expect(await promise).toBe("blob:preview-1");
+        expect(peekCanvasVideoPreview(url)).toBe("blob:preview-1");
+
+        setActiveUserScope("user-b");
+        expect(peekCanvasVideoPreview(url)).toBeUndefined();
+    });
+
+    test("clearCanvasVideoPreviewCache 联动清空播放进度记忆表", () => {
+        rememberCanvasVideoTime("v-1", "res:1", 18.5);
+        expect(readCanvasVideoTime("v-1", "res:1")).toBe(18.5);
+
+        clearCanvasVideoPreviewCache();
+        expect(readCanvasVideoTime("v-1", "res:1")).toBe(0);
     });
 });

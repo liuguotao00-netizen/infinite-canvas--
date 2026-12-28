@@ -15,6 +15,7 @@ import {
 import { loadConfirmedRemoteCanvasDeletions, type ConfirmedRemoteCanvasDeletion } from "@/features/canvas/services/sync/remote-delete";
 import { CanvasSyncBlockedError } from "@/features/canvas/services/sync/retry";
 import { createSyncExclusiveRunner } from "@/features/canvas/services/sync/session";
+import { recordClientDiagnostic } from "@/shared/lib/client-diagnostics";
 import { scopedIndexedDbStorage } from "@/shared/lib/indexed-db-storage";
 import { getActiveUserScope } from "@/shared/lib/user-scope";
 import type { Asset } from "@/shared/types/asset";
@@ -56,6 +57,8 @@ export function createSyncSessionState(ports: { canvas: CanvasStatePort; asset: 
     const acknowledgedAssets = new Map<string, Asset>();
     const confirmedRemoteDeletions = new Map<string, ConfirmedRemoteCanvasDeletion>();
     const readyListeners = new Set<() => void | Promise<void>>();
+    const outboxListeners = new Set<() => void>();
+    const lastDiagnosticSignatureByProject = new Map<string, string>();
     const verifiedProjects = new Set<string>();
     const remoteProjectLoadPromises = new Map<string, { request: Promise<CanvasProject | undefined> }>();
 
@@ -71,8 +74,42 @@ export function createSyncSessionState(ports: { canvas: CanvasStatePort; asset: 
     const readLocalVersion = (projectId: string): number | undefined =>
         typeof ports.canvas.getProjectLocalVersion === "function" ? ports.canvas.getProjectLocalVersion(projectId) : undefined;
 
+    function notifyOutboxListeners() {
+        for (const listener of outboxListeners) {
+            try {
+                listener();
+            } catch {
+                // 忽略单个订阅方异常，避免影响其他监听者。
+            }
+        }
+    }
+
+    function subscribeOutbox(listener: () => void) {
+        outboxListeners.add(listener);
+        return () => {
+            outboxListeners.delete(listener);
+        };
+    }
+
     function setSaveStatus(id: string, status: "idle" | "pending" | "saving" | "saved" | "error" | "conflict", detail?: string) {
         ports.canvas.setSaveStatus(id, status, detail);
+        if (status === "error" || status === "conflict") {
+            const message = detail || (status === "conflict" ? "画布同步冲突" : "画布同步异常");
+            const signature = `${status}:${message}`;
+            if (lastDiagnosticSignatureByProject.get(id) !== signature) {
+                lastDiagnosticSignatureByProject.set(id, signature);
+                recordClientDiagnostic({
+                    level: "error",
+                    category: "sync",
+                    code: status,
+                    projectId: id,
+                    message,
+                });
+            }
+        } else {
+            lastDiagnosticSignatureByProject.delete(id);
+        }
+        notifyOutboxListeners();
     }
 
     function hasRemoteUserDataSyncSession() {
@@ -133,15 +170,21 @@ export function createSyncSessionState(ports: { canvas: CanvasStatePort; asset: 
         pendingCanvasMutations.set(projectId, entry);
         dirtyJournalIds.add(projectId);
         cleanProjectMarkers.delete(projectId);
+        notifyOutboxListeners();
     }
 
     function deletePendingCanvasMutation(projectId: string): boolean {
         dirtyJournalIds.delete(projectId);
-        return pendingCanvasMutations.delete(projectId);
+        const deleted = pendingCanvasMutations.delete(projectId);
+        if (deleted) notifyOutboxListeners();
+        return deleted;
     }
 
     function markPendingCanvasMutationDirty(projectId: string) {
-        if (pendingCanvasMutations.has(projectId)) dirtyJournalIds.add(projectId);
+        if (pendingCanvasMutations.has(projectId)) {
+            dirtyJournalIds.add(projectId);
+            notifyOutboxListeners();
+        }
     }
 
     function hasPendingCanvasProjectChanges(projectId: string): boolean {
@@ -228,6 +271,7 @@ export function createSyncSessionState(ports: { canvas: CanvasStatePort; asset: 
             await persistPendingCanvasMutationJournal(scope);
         }
         pendingJournalLoaded = true;
+        notifyOutboxListeners();
     }
 
     async function persistPendingCanvasMutationJournal(scope = getActiveUserScope(), assertSession?: () => void) {
@@ -252,6 +296,7 @@ export function createSyncSessionState(ports: { canvas: CanvasStatePort; asset: 
         assertScope();
         persistedJournalIds = nextPersisted;
         dirtyJournalIds.clear();
+        notifyOutboxListeners();
     }
 
     async function loadConfirmedCanvasBaselines() {
@@ -351,6 +396,7 @@ export function createSyncSessionState(ports: { canvas: CanvasStatePort; asset: 
         persistedBaselineIds.clear();
         dirtyBaselineIds.clear();
         cleanProjectMarkers.clear();
+        lastDiagnosticSignatureByProject.clear();
         incrementalSession = false;
         pendingJournalScope = "";
         pendingJournalLoaded = false;
@@ -358,6 +404,7 @@ export function createSyncSessionState(ports: { canvas: CanvasStatePort; asset: 
         syncRetryAttempt = 0;
         syncQueued = false;
         autoSyncQueued = false;
+        notifyOutboxListeners();
     }
 
     return {
@@ -371,7 +418,9 @@ export function createSyncSessionState(ports: { canvas: CanvasStatePort; asset: 
             return phase;
         },
         set phase(value: RemoteUserDataPhase) {
+            if (phase === value) return;
             phase = value;
+            notifyOutboxListeners();
         },
         get sessionEpoch() {
             return sessionEpoch;
@@ -398,13 +447,17 @@ export function createSyncSessionState(ports: { canvas: CanvasStatePort; asset: 
             return syncPromise;
         },
         set syncPromise(value: Promise<void> | null) {
+            if (syncPromise === value) return;
             syncPromise = value;
+            notifyOutboxListeners();
         },
         get syncQueued() {
             return syncQueued;
         },
         set syncQueued(value: boolean) {
+            if (syncQueued === value) return;
             syncQueued = value;
+            notifyOutboxListeners();
         },
         get autoSyncQueued() {
             return autoSyncQueued;
@@ -416,7 +469,9 @@ export function createSyncSessionState(ports: { canvas: CanvasStatePort; asset: 
             return syncRetryAttempt;
         },
         set syncRetryAttempt(value: number) {
+            if (syncRetryAttempt === value) return;
             syncRetryAttempt = value;
+            notifyOutboxListeners();
         },
         pendingCanvasMutations,
         deferredCanvasRefreshes,
@@ -446,6 +501,8 @@ export function createSyncSessionState(ports: { canvas: CanvasStatePort; asset: 
         persistConfirmedCanvasBaselines,
         notifyReady,
         subscribeReady,
+        notifyOutboxListeners,
+        subscribeOutbox,
         clearSyncTimer,
         reset,
     };

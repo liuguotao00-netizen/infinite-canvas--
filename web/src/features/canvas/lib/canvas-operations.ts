@@ -7,6 +7,7 @@ const CANVAS_OPERATION_FIELDS = [
     "activeChatId",
     "agentConfig",
     "backgroundMode",
+    "connectionStyle",
     "showImageInfo",
     "sidePanel",
     "agentPanel",
@@ -77,6 +78,7 @@ export function buildCanvasOperations(base: CanvasProject | undefined, next: Can
                 activeChatId: next.activeChatId,
                 agentConfig: next.agentConfig,
                 backgroundMode: next.backgroundMode,
+                ...(next.connectionStyle !== undefined ? { connectionStyle: next.connectionStyle } : {}),
                 showImageInfo: next.showImageInfo,
                 sidePanel: next.sidePanel,
                 agentPanel: next.agentPanel,
@@ -169,7 +171,8 @@ export function applyCanvasOperationsToProject(base: CanvasProject, operations: 
                 if (operation.id !== base.id) throw new Error("画布操作目标不匹配");
                 const patch = operation.patch || {};
                 for (const [key, value] of Object.entries(patch)) {
-                    if (value !== undefined) Reflect.set(next, key, value);
+                    if (key === "connectionStyle" && value === null) delete next.connectionStyle;
+                    else if (value !== undefined) Reflect.set(next, key, value);
                 }
                 break;
             }
@@ -215,7 +218,11 @@ export function applyCanvasOperationsToProject(base: CanvasProject, operations: 
                 break;
             }
             case "set_field": {
-                Reflect.set(next, operation.field, operation.value);
+                if (operation.field === "connectionStyle" && operation.value === null) {
+                    delete next.connectionStyle;
+                } else {
+                    Reflect.set(next, operation.field, operation.value);
+                }
                 break;
             }
         }

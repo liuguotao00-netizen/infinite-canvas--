@@ -1,6 +1,6 @@
 import { CanvasNodeType, type CanvasNodeData, type CanvasNodeMetadata, type InsertAssetPayload, type Position } from "@/shared/types/canvas";
 import { recordReplacedMediaVersion } from "@/features/canvas/lib/canvas-media-versions";
-import { NODE_DEFAULT_SIZE } from "../constants";
+import { NODE_DEFAULT_SIZE } from "@/features/canvas/editor/node-registry";
 import { replaceMediaMetadata } from "./canvas-media-replace";
 import { fitNodeSize } from "./canvas-node-size";
 

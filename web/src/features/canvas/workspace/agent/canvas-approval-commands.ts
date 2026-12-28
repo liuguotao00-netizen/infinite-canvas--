@@ -40,13 +40,7 @@ type CanvasApprovalFollowUpCommand = {
     approvalId: string;
 };
 
-/** 从所见回执冻结撤销目标。Codex 的 runId 只来自服务端 intent，不从消息猜测。 */
-export function undoRequest(scope: CanvasApprovalScope, card: ActionCard) {
-    const { runId, callId, version, digest, tool } = card.intent;
-    return { purpose: "undo" as const, ...scope, approvalId: card.approval.approvalId, runId, callId, version, digest, tool };
-}
-
-export type CanvasApprovalCommandRequest = CanvasApprovalFirstDecision | CanvasApprovalFollowUpCommand | ReturnType<typeof undoRequest>;
+export type CanvasApprovalCommandRequest = CanvasApprovalFirstDecision | CanvasApprovalFollowUpCommand;
 
 type CanvasApprovalSubmitInput = {
     scope: CanvasApprovalScope;
@@ -71,13 +65,19 @@ function resolveCurrent(input: CanvasApprovalSubmitInput, facts: CanvasApprovalF
     });
 }
 
-function requireFollowUp(resolution: ReturnType<typeof resolveCanvasInteraction>, kind: CanvasApprovalCardModel["kind"], approvalId: string) {
+function requireFollowUp(
+    resolution: ReturnType<typeof resolveCanvasInteraction>,
+    kind: Exclude<CanvasApprovalCardModel["kind"], "pending">,
+    approvalId: string,
+) {
     const model = resolution.cards.find((item) => item.card.approval.approvalId === approvalId && item.kind === kind);
-    if (!model || !model.canApprove) throw new Error(kind === "resumable" ? "当前没有可继续的已批准操作" : kind === "recoverable" ? "当前操作无需核对或状态已变化" : "当前画布操作不可撤销");
+    if (!model || !model.canApprove) {
+        throw new Error(kind === "resumable" ? "当前没有可继续的已批准操作" : "当前操作无需核对或状态已变化");
+    }
     return model;
 }
 
-/** 提交一次首次批准或继续/核对/撤销命令；同键重放始终使用 `${approvalId}:${decision}`。 */
+/** 提交一次首次批准或继续/核对命令；同键重放始终使用 `${approvalId}:${decision}`。 */
 export async function submitCanvasApproval(input: CanvasApprovalSubmitInput): Promise<ActionCard> {
     const facts = input.readFacts();
     assertScope(input, facts);
@@ -107,17 +107,9 @@ export async function submitCanvasApproval(input: CanvasApprovalSubmitInput): Pr
     }
 
     const { approvalId, purpose } = request;
-    const kind = purpose === "resume" ? "resumable" : purpose === "observe" ? "recoverable" : "undoable";
+    const kind = purpose === "resume" ? "resumable" : "recoverable";
     const model = requireFollowUp(resolution, kind, approvalId);
-    if (request.purpose === "undo") {
-        const current = undoRequest(scope, model.card);
-        if (current.account !== request.account || current.projectId !== request.projectId || current.conversationId !== request.conversationId
-            || current.runtime !== request.runtime || current.runId !== request.runId || current.callId !== request.callId
-            || current.tool !== request.tool || current.version !== request.version || current.digest !== request.digest) {
-            throw new Error("原画布操作已变化，不可撤销");
-        }
-    }
-    const decision = purpose === "resume" ? "approved" : purpose === "observe" ? "observe" : "undo";
+    const decision = purpose === "resume" ? "approved" : "observe";
     const card = model.card;
     return decideAgentAction({
         projectId: scope.projectId,

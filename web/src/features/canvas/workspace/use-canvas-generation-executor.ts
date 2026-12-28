@@ -333,7 +333,6 @@ export function useCanvasGenerationExecutor(input: CanvasGenerationExecutorInput
                 content: undefined,
                 storageKey: "",
                 assetId: undefined,
-                progress: 0,
                 startedAt: retryStartedAt,
                 taskId: isRetryTarget || (retryMirrorsRoot && !retryWorkflow) ? retryClientTaskId || undefined : undefined,
                 ...(item.type === CanvasNodeType.Video ? { mode: generationConfig.videoMode, videoDraft: generationConfig.videoMode === "draft", videoDraftSourceTaskId: undefined } : {}),
@@ -401,7 +400,7 @@ export function useCanvasGenerationExecutor(input: CanvasGenerationExecutorInput
             message.error(errorDetails);
             if (retryWorkflow && isCanvasImageNodeType(node.type)) {
                 const failedTask: CanvasImageTask = { id: retryImageTaskId, source: "workflow", status: "failed", error: { message: errorDetails } };
-                setNodes((prev) => applyCanvasImageTaskUpdate(prev, retryTargetId, failedTask, retryStartedAt, { width: node.width, height: node.height }, retryImageTaskId, replacedMediaById.get(retryTargetId)));
+                setNodes((prev) => applyCanvasImageTaskUpdate(prev, retryTargetId, failedTask, retryStartedAt, { width: node.width, height: node.height }, retryImageTaskId, replacedMediaById.get(retryTargetId), projectId));
                 setConnections((prev) => isNodeTaskActive(retryTargetId, retryImageTaskId) ? applyCanvasImageTaskConnections(prev, retryTargetId, failedTask, retryBatchRootId) : prev);
             } else {
                 setNodes((prev) => node.type !== CanvasNodeType.Text || (isNodeTaskActive(node.id, retryClientTaskId) && prev.some((item) => item.id === node.id && item.metadata?.clientTaskId === retryClientTaskId)) ? restoreRetryNodes(prev.map((item) => (item.id === retryTargetId || (retryMirrorsRoot && item.id === retryBatchRootId) ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_ERROR, errorDetails, generationFailure: generationFailure(error, prompt || generationPrompt(node)) } } : item))) : prev);

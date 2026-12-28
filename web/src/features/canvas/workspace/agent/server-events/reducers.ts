@@ -10,12 +10,14 @@ import type {
     ToolStartedPayload,
 } from "@/features/canvas/services/api/agent-run";
 
+import { extractCanvasUndoReceipt, markToolEventsUndone } from "../agent-canvas-undo";
 import { appendActivity, discardReasoning, upsertToolEvent } from "../canvas-activity";
 import {
     applyContextUsagePayload,
     applyProtocolIssue,
     applyTerminalSnapshot,
     applyWaitActivity,
+    attachUndoReceiptToToolEvents,
     clearAllEphemeral,
     clearEphemeralForMessage,
     clearEphemeralReasoningForMessage,
@@ -374,7 +376,17 @@ function reduceEvent(state: ServerRunMessageState, event: AgentRunEvent): Server
             }
             return next;
         }
-        case "canvas_changed":
+        case "canvas_changed": {
+            const undo = extractCanvasUndoReceipt(event.payload);
+            if (undo) {
+                next.toolEvents = attachUndoReceiptToToolEvents(next.toolEvents, undo);
+            }
+            return next;
+        }
+        case "canvas_undone": {
+            next.toolEvents = markToolEventsUndone(next.toolEvents, event.payload.stepId, event.runId);
+            return next;
+        }
         case "task_facts":
             return next;
         case "run_completed": {

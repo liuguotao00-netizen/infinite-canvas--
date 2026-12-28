@@ -34,6 +34,17 @@ export function nodeMediaPayload(node: CanvasNodeData): boolean {
     return false;
 }
 
+/** 生成下载与云传共用的画布媒体文件基础名（不含扩展名），若节点 ID 已含类型前缀则不再重复叠加。 */
+export function canvasMediaBaseName(node: Pick<CanvasNodeData, "id" | "type">): string {
+    const id = node.id.trim();
+    if (id.startsWith("canvas-")) return id;
+    const typePrefix = `${node.type}-`;
+    if (id.startsWith(typePrefix) || (node.type === CanvasNodeType.Panorama && id.startsWith("image-"))) {
+        return `canvas-${id}`;
+    }
+    return `canvas-${node.type}-${id}`;
+}
+
 export function validateClip(clip: AudioClip, duration?: number) {
     if (!Number.isFinite(clip.start) || !Number.isFinite(clip.end) || clip.start < 0 || Math.round((clip.end - clip.start) * 100) < 50) throw new Error("请填写有效的起止时间，至少保留 0.5 秒");
     if (duration !== undefined && clip.end > duration) throw new Error("结束时间不能超过音频时长");

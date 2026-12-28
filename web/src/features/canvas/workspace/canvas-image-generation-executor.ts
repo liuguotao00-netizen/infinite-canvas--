@@ -16,6 +16,7 @@ import { isPanoramaNodeType } from "./utils/canvas-panorama";
 import { buildImageGenerationMetadata } from "./canvas-image-generation-shared";
 import { executePanoramaGeneration } from "./canvas-panorama-executor";
 import { executeImageBatch } from "./canvas-image-batch-executor";
+import { setCanvasNodeTaskProgressWithMirror } from "./[id]/hooks/use-canvas-generation-store";
 
 export {  findRetrySourceNode, resolveMetadataReferences } from "./canvas-image-generation-shared";
 export { executeImageAngle, executeImageMaskEdit } from "./canvas-image-mask-angle";
@@ -59,6 +60,10 @@ export async function executeImageRetry(host: CanvasGenerationHost, input: Canva
         : buildImageGenerationMetadata(input.useReferenceImages ? "edit" : "generation", input.generationConfig, input.useCurrentImageInputs ? input.savedImageMetadata?.count || 1 : 1, input.retryImages);
     const hasResult = input.retryWorkflow || canvasTaskHasMedia(task, "image");
     if (!hasResult) {
+        if (typeof task.progress === "number") {
+            const mirrorRootId = input.retryMirrorsRoot ? input.retryBatchRootId : undefined;
+            setCanvasNodeTaskProgressWithMirror(host.projectId, input.retryTargetId, task.progress, mirrorRootId);
+        }
         host.setNodes((prev) => {
             if (!host.isNodeTaskActive(input.retryTargetId, input.retryImageTaskId)) return prev;
             return prev.map((item) => item.id === input.retryBatchRootId && item.metadata?.primaryImageId === input.retryTargetId && item.metadata.taskId === input.retryImageTaskId
@@ -72,7 +77,6 @@ export async function executeImageRetry(host: CanvasGenerationHost, input: Canva
                     ...generationMetadata,
                     taskId: task.id,
                     startedAt: parseCanvasTaskTime(task.startedAt ?? task.createdAt) || input.retryStartedAt,
-                    progress: task.progress || 0,
                     errorDetails: undefined,
                 },
             } : item);
@@ -101,14 +105,13 @@ export async function executeImageRetry(host: CanvasGenerationHost, input: Canva
                     ...generationMetadata,
                     taskId: ready.id,
                     startedAt: parseCanvasTaskTime(ready.startedAt ?? ready.createdAt) || input.retryStartedAt,
-                    progress: ready.progress || 0,
                     errorDetails: undefined,
                 },
             } : item);
             const previousMedia = host.nodeTaskRunsRef.current.get(input.retryTargetId)?.previousMedia;
-            next = applyCanvasImageTaskUpdate(next, input.retryTargetId, ready, input.retryStartedAt, { width: input.node.width, height: input.node.height }, input.retryImageTaskId, previousMedia);
+            next = applyCanvasImageTaskUpdate(next, input.retryTargetId, ready, input.retryStartedAt, { width: input.node.width, height: input.node.height }, input.retryImageTaskId, previousMedia, host.projectId);
             if (input.retryMirrorsRoot && input.retryBatchRootId && ready.source !== "workflow" && canvasTaskHasMedia(ready, "image")) {
-                next = applyCanvasImageTaskUpdate(next, input.retryBatchRootId, ready, input.retryStartedAt, { width: input.node.width, height: input.node.height }, undefined, previousMedia);
+                next = applyCanvasImageTaskUpdate(next, input.retryBatchRootId, ready, input.retryStartedAt, { width: input.node.width, height: input.node.height }, undefined, previousMedia, host.projectId);
             }
             return next;
         },

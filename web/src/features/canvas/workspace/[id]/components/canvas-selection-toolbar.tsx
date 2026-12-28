@@ -11,6 +11,8 @@ import {
     AlignVerticalJustifyStart,
     AlignVerticalSpaceAround,
     AlignVerticalSpaceBetween,
+    Columns2,
+    Grid2x2,
     Grid3X3,
     Group,
     Lock,
@@ -26,7 +28,7 @@ import { getCanvasLiveViewport, subscribeCanvasGraphicsViewportPreview } from "@
 import { getCanvasNodesBounds } from "@/features/canvas/viewport/geometry";
 import { CANVAS_DOCK_BUTTON_CLASS, CANVAS_DOCK_HOVER_CLASS, CANVAS_FLOATING_DOCK_SHELL_CLASS, canvasDockSurface, canvasThemes } from "@/shared/lib/canvas-theme";
 import { useThemeStore } from "@/shared/stores/use-theme-store";
-import type { CanvasNodeData, ViewportTransform } from "@/shared/types/canvas";
+import { CanvasNodeType, type CanvasNodeData, type ViewportTransform } from "@/shared/types/canvas";
 import { useCanvasOverlayLayer } from "../../components/canvas-overlay-layer";
 import { useCanvasOverlayLayout } from "../../components/use-canvas-overlay-layout";
 import { resolveCanvasToolbarLevel } from "@/features/canvas/lib/canvas-overlay-layout";
@@ -43,6 +45,8 @@ type CanvasSelectionToolbarProps = {
     onCreateGroup: () => void;
     onSetLocked: (locked: boolean) => void;
     onDelete: () => void;
+    onCompareImages?: () => void;
+    onCreateCollage?: () => void;
 };
 
 const ICON_STROKE = 1.75;
@@ -51,7 +55,7 @@ const SELECTION_TIER2_HIDDEN = new Set([...SELECTION_TIER1_HIDDEN, "distribute-x
 
 type SelectionActionItem = { id: string; title: string; icon: ReactNode; onClick: () => void; disabled?: boolean; danger?: boolean };
 
-export function CanvasSelectionToolbar({ containerRef, nodes, selectedNodeIds, viewport, hidden, onAlign, onArrange, onSpread, onCreateGroup, onSetLocked, onDelete }: CanvasSelectionToolbarProps) {
+export function CanvasSelectionToolbar({ containerRef, nodes, selectedNodeIds, viewport, hidden, onAlign, onArrange, onSpread, onCreateGroup, onSetLocked, onDelete, onCompareImages, onCreateCollage }: CanvasSelectionToolbarProps) {
     const colorTheme = useThemeStore((state) => state.theme);
     const theme = canvasThemes[colorTheme];
     const toolbarRef = useRef<HTMLDivElement>(null);
@@ -66,7 +70,18 @@ export function CanvasSelectionToolbar({ containerRef, nodes, selectedNodeIds, v
         if (!visible) return [];
         const canDistribute = selectedNodes.length >= 3;
         const lockedAll = selectedNodes.some((node) => node.metadata?.locked);
+        const validImageCount = selectedNodes.filter(
+            (node) =>
+                node.type === CanvasNodeType.Image &&
+                Boolean(node.metadata?.content || node.metadata?.storageKey || node.metadata?.previewContent),
+        ).length;
         const items: SelectionActionItem[] = [
+            ...(validImageCount >= 2 && onCompareImages
+                ? [{ id: "compare-images", title: "对比", icon: <Columns2 className="size-4" strokeWidth={ICON_STROKE} />, onClick: onCompareImages }]
+                : []),
+            ...(validImageCount >= 2 && onCreateCollage
+                ? [{ id: "create-collage", title: "拼图", icon: <Grid2x2 className="size-4" strokeWidth={ICON_STROKE} />, onClick: onCreateCollage }]
+                : []),
             { id: "align-left", title: "左对齐", icon: <AlignHorizontalJustifyStart className="size-4" strokeWidth={ICON_STROKE} />, onClick: () => onAlign("left") },
             { id: "align-center-x", title: "水平居中", icon: <AlignHorizontalJustifyCenter className="size-4" strokeWidth={ICON_STROKE} />, onClick: () => onAlign("centerX") },
             { id: "align-right", title: "右对齐", icon: <AlignHorizontalJustifyEnd className="size-4" strokeWidth={ICON_STROKE} />, onClick: () => onAlign("right") },
@@ -86,7 +101,7 @@ export function CanvasSelectionToolbar({ containerRef, nodes, selectedNodeIds, v
             { id: "delete", title: "删除选中", icon: <Trash2 className="size-4" strokeWidth={ICON_STROKE} />, onClick: onDelete, disabled: selectedNodes.every((node) => node.metadata?.locked), danger: true },
         ];
         return items;
-    }, [onAlign, onArrange, onCreateGroup, onDelete, onSetLocked, onSpread, selectedNodes, visible]);
+    }, [onAlign, onArrange, onCompareImages, onCreateCollage, onCreateGroup, onDelete, onSetLocked, onSpread, selectedNodes, visible]);
     const hiddenIds = layoutLevel >= 2 ? SELECTION_TIER2_HIDDEN : layoutLevel === 1 ? SELECTION_TIER1_HIDDEN : new Set<string>();
     const visibleActions = actionItems.filter((item) => !hiddenIds.has(item.id));
     const overflowActions = actionItems.filter((item) => hiddenIds.has(item.id));

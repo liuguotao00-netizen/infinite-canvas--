@@ -160,17 +160,17 @@ describe("canvas-approval-policy", () => {
         expect(oldVersion.pending).toBeUndefined();
     });
 
-    test("继续/核对/撤销只来自当前作用域权威卡，过期与进行中项被排除并去重", () => {
+    test("继续与核对只来自当前作用域权威卡，已完成画布审批不再生成旧撤销卡", () => {
         const resumable = pendingCard({ approval: { approvalId: "ap-ready", state: "approved" }, attempt: { state: "ready" } });
         const recoverable = pendingCard({ approval: { approvalId: "ap-recover", state: "approved" }, attempt: { state: "unconfirmed" } });
         const inProgress = pendingCard({ approval: { approvalId: "ap-progress", state: "approved" }, attempt: { state: "claimed", receipt: JSON.stringify({ inProgress: true }) } });
-        const undo = pendingCard({
+        const completedCanvas = pendingCard({
             intent: { tool: "update_node", stage: "canvas", command: JSON.stringify({ operations: [{ type: "patch_node", id: "n1", patch: { title: "新" } }] }) },
-            approval: { approvalId: "ap-undo", state: "approved" }, attempt: { state: "completed" },
+            approval: { approvalId: "ap-completed", state: "approved" }, attempt: { state: "completed" },
         });
         const foreign = { ...resumable, intent: { ...resumable.intent, conversationId: "other" }, approval: { ...resumable.approval, approvalId: "ap-foreign" } };
-        const resolution = resolveCanvasInteraction({ scope: apiScope, work: { version: 3 }, actions: [resumable, resumable, recoverable, inProgress, undo, foreign] });
-        expect(resolution.cards.map((item) => item.kind)).toEqual(["resumable", "recoverable", "undoable"]);
+        const resolution = resolveCanvasInteraction({ scope: apiScope, work: { version: 3 }, actions: [resumable, resumable, recoverable, inProgress, completedCanvas, foreign] });
+        expect(resolution.cards.map((item) => item.kind)).toEqual(["resumable", "recoverable"]);
         expect(resolution.cards.every((item) => item.identity === undefined)).toBe(true);
         expect(resolution.pending).toBeUndefined();
     });

@@ -5,21 +5,18 @@ import { App, Button, Input, Select } from "antd";
 import { Download, FileUp, Plus } from "lucide-react";
 
 import { LOGIN_REQUIRED_MESSAGE } from "@/shared/auth/auth-gate";
-import PQueue from "p-queue";
-import { assertZipEntrySize, readZip, readZipEntry } from "@/shared/lib/zip";
-import { setMediaBlob } from "@/shared/media/file-storage";
-import { setImageBlob } from "@/shared/media/image-storage";
 import { useUserStore } from "@/shared/stores/use-user-store";
 import { CanvasDeleteProjectsDialog } from "./components/canvas-delete-projects-dialog";
 import { CanvasRecoveryPanel } from "./components/canvas-recovery-panel";
 import { CanvasProjectCard } from "./components/canvas-project-card";
-import type { CanvasExportFile } from "./export-types";
-import { useCanvasStore } from "@/features/canvas";
+import { canvasDraftNavigationState, useCanvasStore } from "@/features/canvas";
 import { useCanvasUiStore } from "./stores/use-canvas-ui-store";
-import { exportCanvasProjects, parseCanvasExportFile } from "./utils/canvas-export";
+import { exportCanvasProjects } from "./utils/canvas-export";
+import { importCanvasZipFile } from "@/features/canvas/services/canvas-zip-import";
 import { mergeCanvasLibraryProjects } from "@/features/canvas/lib/canvas-library-merge";
 import { listRemoteCanvasProjectsPage, type CanvasLibrarySummary } from "@/shared/api/user-data";
 import { cancelPendingCanvasDeletes, listPendingCanvasDeletes, loadCanvasProjectForEditing, localPendingCanvasProjects, retryPendingCanvasDeletes } from "@/shared/runtime-bridge";
+import { CanvasNodeType } from "@/shared/types/canvas";
 
 export default function CanvasPage() {
     const { message } = App.useApp();
@@ -37,6 +34,8 @@ export default function CanvasPage() {
     const [keyword, setKeyword] = useState("");
     const [debouncedKeyword, setDebouncedKeyword] = useState("");
     const [sort, setSort] = useState<"updated" | "name" | "nodes">("updated");
+    const [importing, setImporting] = useState(false);
+    const [exportingSelected, setExportingSelected] = useState(false);
 
     useEffect(() => {
         const timer = window.setTimeout(() => setDebouncedKeyword(keyword.trim()), 250);
@@ -63,7 +62,13 @@ export default function CanvasPage() {
                 createdAt: project.createdAt,
                 updatedAt: project.updatedAt,
                 nodeCount: project.nodes.length,
-                previewNodes: project.nodes.slice(0, 4),
+                previewNodes: project.nodes
+                    .filter(
+                        (node) =>
+                            (node.type === CanvasNodeType.Image || node.type === CanvasNodeType.Panorama || node.type === CanvasNodeType.Video)
+                            && Boolean(node.metadata?.storageKey?.trim() || node.metadata?.previewContent?.trim() || node.metadata?.content?.trim()),
+                    )
+                    .slice(0, 4),
             })),
         [localProjects],
     );
@@ -104,51 +109,48 @@ export default function CanvasPage() {
         message.warning(LOGIN_REQUIRED_MESSAGE);
         return false;
     };
-    const enterProject = (id: string) => {
-        if (!requireLogin()) return;
-        navigate(`/canvas/${id}`);
-    };
     const createAndEnter = () => {
         if (!requireLogin()) return;
-        enterProject(createProject(`没烦恼创作 ${projects.length + 1}`));
+        const id = createProject(`没烦恼创作 ${projects.length + 1}`);
+        navigate(`/canvas/${id}`, { state: canvasDraftNavigationState(id) });
     };
 
     const importCanvas = async (file?: File) => {
-        if (!file) return;
+        if (!file || importing) return;
+        setImporting(true);
         try {
-            const zip = await readZip(file);
-            const projectFile = zip.get("projects.json");
-            if (!projectFile) throw new Error("missing projects.json");
-            const data: CanvasExportFile = parseCanvasExportFile(JSON.parse(await projectFile.text()));
-            const queue = new PQueue({ concurrency: 4 });
-            await Promise.all(
-                data.projects.flatMap((project) =>
-                    project.files.map((item) =>
-                        queue.add(async () => {
-                            const blob = readZipEntry(zip, item.path);
-                            assertZipEntrySize(item.path, item.bytes, blob);
-                            const typedBlob = blob.type ? blob : blob.slice(0, blob.size, item.mimeType);
-                            await (item.storageKey.startsWith("image:") ? setImageBlob(item.storageKey, typedBlob) : setMediaBlob(item.storageKey, typedBlob));
-                        }),
-                    ),
-                ),
-            );
-            data.projects.forEach((item) => importProject(item.project));
-            message.success(`已导入 ${data.projects.length} 个画布`);
-        } catch {
-            message.error("导入失败，请选择有效的画布压缩包");
+            const result = await importCanvasZipFile(file);
+            result.projects.forEach((project) => importProject(project));
+            message.success(`已导入 ${result.projects.length} 个画布`);
+        } catch (error) {
+            const detail = error instanceof Error && error.message.trim() ? error.message.trim() : "请选择有效的画布压缩包";
+            message.error(`导入失败：${detail}`);
         } finally {
+            setImporting(false);
             if (inputRef.current) inputRef.current.value = "";
         }
     };
 
     const exportSelected = async () => {
-        const loaded = [];
-        for (const id of selectedIds) {
-            const project = (await loadCanvasProjectForEditing(id).catch(() => undefined)) || localProjects.find((item) => item.id === id);
-            if (project) loaded.push(project);
+        if (exportingSelected) return;
+        setExportingSelected(true);
+        try {
+            const loaded = [];
+            for (const id of selectedIds) {
+                const project = (await loadCanvasProjectForEditing(id).catch(() => undefined)) || localProjects.find((item) => item.id === id);
+                if (project) loaded.push(project);
+            }
+            if (!loaded.length) {
+                message.error("导出画布失败：未找到可导出的画布内容");
+                return;
+            }
+            await exportCanvasProjects(loaded, `没烦恼创作-${loaded.length}个项目`);
+        } catch (error) {
+            const detail = error instanceof Error && error.message.trim() ? error.message.trim() : "请稍后重试";
+            message.error(`导出画布失败：${detail}`);
+        } finally {
+            setExportingSelected(false);
         }
-        await exportCanvasProjects(loaded, `没烦恼创作-${selectedIds.length}个项目`);
     };
 
     return (
@@ -159,7 +161,7 @@ export default function CanvasPage() {
                     <div className="flex items-center gap-2">
                         {selectedIds.length ? (
                             <>
-                                <Button disabled={!hydrated} icon={<Download className="size-4" />} onClick={() => void exportSelected()}>
+                                <Button disabled={!hydrated || exportingSelected} loading={exportingSelected} icon={<Download className="size-4" />} onClick={() => void exportSelected()}>
                                     导出选中
                                 </Button>
                                 <Button disabled={!hydrated} onClick={() => setDeleteIds(selectedIds)}>
@@ -172,8 +174,8 @@ export default function CanvasPage() {
                                 删除已加载（{projects.length}）
                             </Button>
                         ) : null}
-                        <Button disabled={!hydrated} icon={<FileUp className="size-4" />} onClick={() => inputRef.current?.click()}>
-                            导入画布
+                        <Button disabled={!hydrated || importing} loading={importing} icon={<FileUp className="size-4" />} onClick={() => inputRef.current?.click()}>
+                            {importing ? "正在导入..." : "导入画布"}
                         </Button>
                     </div>
                 </header>
@@ -217,7 +219,13 @@ export default function CanvasPage() {
                     <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
                         <CreateCanvasCard disabled={!hydrated} onClick={createAndEnter} />
                         {projects.map((project) => (
-                            <CanvasProjectCard key={project.id} project={project} remote={Boolean(user) && !pendingIds.has(project.id)} pending={pendingIds.has(project.id)} />
+                            <CanvasProjectCard
+                                key={project.id}
+                                project={project}
+                                remote={Boolean(user) && !pendingIds.has(project.id)}
+                                pending={pendingIds.has(project.id)}
+                                onDuplicated={() => void libraryQuery.refetch()}
+                            />
                         ))}
                     </div>
                 )}
@@ -236,10 +244,10 @@ function CreateCanvasCard({ disabled, onClick }: { disabled: boolean; onClick: (
             type="button"
             disabled={disabled}
             onClick={onClick}
-            className="flex min-h-32 flex-col items-center justify-center gap-1.5 rounded-xl border border-dashed border-zinc-300 bg-transparent px-3.5 py-4 text-zinc-500 transition hover:border-zinc-400 hover:bg-zinc-100 hover:text-zinc-950 disabled:cursor-not-allowed disabled:opacity-50 dark:border-zinc-700 dark:hover:border-zinc-500 dark:hover:bg-white/5 dark:hover:text-zinc-100"
+            className="flex h-40 flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-zinc-300 bg-transparent px-3.5 py-4 text-zinc-500 transition hover:border-zinc-400 hover:bg-zinc-100 hover:text-zinc-950 disabled:cursor-not-allowed disabled:opacity-50 dark:border-zinc-700 dark:hover:border-zinc-500 dark:hover:bg-white/5 dark:hover:text-zinc-100"
         >
-            <span className="grid size-7 place-items-center rounded-full border border-current/20">
-                <Plus className="size-3.5" />
+            <span className="grid size-8 place-items-center rounded-full border border-current/20">
+                <Plus className="size-4" />
             </span>
             <span className="text-sm font-medium">新建画布</span>
         </button>

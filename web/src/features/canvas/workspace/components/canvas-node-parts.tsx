@@ -1,76 +1,18 @@
 import React from "react";
 import type { ReactNode } from "react";
-import { FolderOpen, Globe2, History, Image as ImageIcon, Layers3, Music2, Settings2, Type, Video } from "lucide-react";
+import { History } from "lucide-react";
 
-import { CANVAS_GLASS_BACKDROP_CLASS, canvasThemes, type CanvasTheme } from "@/shared/lib/canvas-theme";
-import { formatDuration } from "@/shared/lib/image-utils";
-import { isCanvasImageNodeType } from "../utils/canvas-panorama";
-import { resourceStorageLabel, resourceStorageLocation, resourceStorageTitle } from "@/shared/lib/resource-storage-status";
+import { canvasThemes, type CanvasTheme } from "@/shared/lib/canvas-theme";
 import { currentMediaVersion, listMediaVersions } from "@/features/canvas/lib/canvas-media-versions";
 import { useThemeStore } from "@/shared/stores/use-theme-store";
 import { CanvasNodeType, type CanvasNodeData } from "@/shared/types/canvas";
+import { getCanvasNodeIcon } from "./canvas-node-icons";
 
 type ResizeCorner = "top-left" | "top-right" | "bottom-left" | "bottom-right";
 
 export function NodeTypeIcon({ type, theme }: { type: CanvasNodeType; theme: CanvasTheme }) {
-    const Icon =
-        type === CanvasNodeType.Text
-            ? Type
-            : type === CanvasNodeType.Video
-              ? Video
-              : type === CanvasNodeType.Audio
-                ? Music2
-                : type === CanvasNodeType.Config
-                  ? Settings2
-                  : type === CanvasNodeType.Director
-                    ? Layers3
-                    : type === CanvasNodeType.Group
-                      ? FolderOpen
-                      : type === CanvasNodeType.Panorama
-                        ? Globe2
-                        : ImageIcon;
+    const Icon = getCanvasNodeIcon(type);
     return <Icon className="size-3.5 shrink-0" style={{ color: theme.node.muted }} aria-hidden="true" />;
-}
-
-function NodeGlassChip({ theme, title, children, className = "" }: { theme: CanvasTheme; title?: string; children: ReactNode; className?: string }) {
-    return (
-        <span
-            className={`inline-flex max-w-full truncate rounded-full border px-2.5 py-1 text-[11px] font-medium leading-none ${CANVAS_GLASS_BACKDROP_CLASS} ${className}`}
-            style={{ background: theme.toolbar.glass, borderColor: theme.toolbar.glassBorder, color: theme.node.text }}
-            title={title}
-        >
-            {children}
-        </span>
-    );
-}
-
-function mediaSpecLabel(node: CanvasNodeData) {
-    if (node.type === CanvasNodeType.Audio) {
-        return node.metadata?.durationMs ? formatDuration(node.metadata.durationMs) : "";
-    }
-    const width = Math.round(node.metadata?.naturalWidth || node.width);
-    const height = Math.round(node.metadata?.naturalHeight || node.height);
-    return width > 0 && height > 0 ? `${width} x ${height}` : "";
-}
-
-export function MediaInfoBadge({ node, theme }: { node: CanvasNodeData; theme: CanvasTheme }) {
-    const storageKey = node.metadata?.storageKey;
-    const location = resourceStorageLocation(storageKey);
-    const accent = location === "oss" ? "#16a34a" : location === "local" ? "#d97706" : theme.node.muted;
-    const hasVisualMedia = isCanvasImageNodeType(node.type) || node.type === CanvasNodeType.Video;
-    const specLabel = hasVisualMedia ? "" : mediaSpecLabel(node);
-    if (!specLabel && location === "none") return null;
-
-    const title = [resourceStorageTitle(storageKey), specLabel].filter(Boolean).join(" · ");
-
-    return (
-        <NodeGlassChip theme={theme} title={title}>
-            <span className="inline-flex max-w-full items-center gap-1.5">
-                <span className="size-1.5 shrink-0 rounded-full" style={{ background: accent }} aria-label={resourceStorageLabel(storageKey)} />
-                {specLabel ? <span className="truncate">{specLabel}</span> : null}
-            </span>
-        </NodeGlassChip>
-    );
 }
 
 export function BatchFrame({ batchCount, batchExpanded, batchOpening, batchRecovering, onToggleBatch, children }: { batchCount: number; batchExpanded: boolean; batchOpening: boolean; batchRecovering: boolean; onToggleBatch?: () => void; children: ReactNode }) {

@@ -14,6 +14,14 @@ function rawEvent(sequence: number, kind: string, payload: Record<string, unknow
     return { runId: "run-1", sequence, kind, payload };
 }
 
+const VALID_SNAPSHOT_HASH = "a".repeat(64);
+const VALID_UNDO_RECEIPT = {
+    runId: "run-1",
+    canvasId: "p1",
+    stepId: "c6",
+    expectedSnapshotHash: VALID_SNAPSHOT_HASH,
+};
+
 const validToolEvents: Array<{ kind: AgentRunEventKind; payload: Record<string, unknown>; label: string }> = [
     {
         kind: "tool_started", label: "工具开始",
@@ -41,7 +49,7 @@ const validToolEvents: Array<{ kind: AgentRunEventKind; payload: Record<string, 
     },
     {
         kind: "tool_completed", label: "画布写入已执行",
-        payload: { callId: "c6", name: "update_node", outcome: "executed", result: { ok: true, revision: 4, nodeIds: ["n1"] }, nodeId: "n1", nodeIds: ["n1"], revision: 4, mutationId: "m1", waitingCallId: "w4", billing: { status: "settled" } },
+        payload: { callId: "c6", name: "update_node", outcome: "executed", result: { ok: true, revision: 4, nodeIds: ["n1"] }, nodeId: "n1", nodeIds: ["n1"], revision: 4, mutationId: "m1", waitingCallId: "w4", billing: { status: "settled" }, undo: VALID_UNDO_RECEIPT, undoStatus: "applied" },
     },
     {
         kind: "tool_completed", label: "仅创建草稿",
@@ -127,7 +135,7 @@ describe("Agent Run 终态事件协议样例", () => {
         const covered = new Set<AgentRunEventKind>([
             ...validToolEvents.map((item) => item.kind),
             "run_status", "message_start", "message_delta", "message_end", "reasoning_delta", "task_facts", "context_usage",
-            "thinking_adjusted", "model_retry", "route_changed", "canvas_changed", "compaction", "waiting_call",
+            "thinking_adjusted", "model_retry", "route_changed", "canvas_changed", "canvas_undone", "compaction", "waiting_call",
             "memory_updated", "run_completed", "run_failed", "run_cancelled",
         ]);
         expect([...covered].sort()).toEqual([...AGENT_RUN_EVENT_KINDS].sort());
@@ -154,7 +162,8 @@ describe("Agent Run 终态事件协议样例", () => {
             { kind: "thinking_adjusted", payload: { from: "high", to: "off", reason: "timeout", attempt: 1 } },
             { kind: "model_retry", payload: { attempt: 1, step: 2, errorCode: "step_timeout", discardTextRunes: 3, discardReasoningRunes: 1 } },
             { kind: "route_changed", payload: { fromRouteId: "r1", toRouteId: "r2", step: 2 } },
-            { kind: "canvas_changed", payload: { revision: 9, baseRevision: 8, mutationId: "m1", nodeIds: ["n1"], projectId: "p1", source: "agent" } },
+            { kind: "canvas_changed", payload: { revision: 9, baseRevision: 8, mutationId: "m1", nodeIds: ["n1"], projectId: "p1", source: "agent", undo: VALID_UNDO_RECEIPT } },
+            { kind: "canvas_undone", payload: { canvasId: "p1", stepId: "c6", snapshotHash: VALID_SNAPSHOT_HASH, revision: 10, reason: "用户撤销" } },
             { kind: "compaction", payload: { type: "compaction_end", compactionFailed: true, factsPreserved: true, checkpointHash: "h1", checkpointVersion: 2 } },
             { kind: "waiting_call", payload: { waitingCallId: "w1", runtime: "api", kind: "approval", callId: "c1", tool: "generate_image", formId: "ap-1", formVersion: 1, status: "waiting" } },
             { kind: "memory_updated", payload: { revisionId: "rev-1", status: "applied", summary: "偏好", changes: [{ kind: "add", id: "u1", section: "user", after: "冷色调" }], charCount: 10, capacity: 5000, revision: 2 } },
@@ -220,6 +229,11 @@ describe("Agent Run 终态事件协议样例", () => {
         ["model 失效携带旧数字", rawEvent(1, "context_usage", { ...contractFixtures[2], tokens: 10 }), "unknown_field"],
         ["model 失效非法原因", rawEvent(1, "context_usage", { ...contractFixtures[2], reason: "cancelled_old" }), "invalid_event"],
         ["session 失效携带来源", rawEvent(1, "context_usage", { ...contractFixtures[3], source: "pi_estimate" }), "unknown_field"],
+        ["tool_completed undo 哈希非法", rawEvent(1, "tool_completed", { callId: "c6", name: "update_node", outcome: "executed", result: { ok: true }, undo: { ...VALID_UNDO_RECEIPT, expectedSnapshotHash: "not-a-sha256" } }), "invalid_event"],
+        ["tool_completed undo 未知字段", rawEvent(1, "tool_completed", { callId: "c6", name: "update_node", outcome: "executed", result: { ok: true }, undo: { ...VALID_UNDO_RECEIPT, extra: true } }), "unknown_field"],
+        ["canvas_changed undo 哈希非法", rawEvent(1, "canvas_changed", { revision: 9, undo: { ...VALID_UNDO_RECEIPT, expectedSnapshotHash: "1234" } }), "invalid_event"],
+        ["canvas_undone 哈希非法", rawEvent(1, "canvas_undone", { canvasId: "p1", stepId: "c6", snapshotHash: "bad" }), "invalid_event"],
+        ["canvas_undone 未知字段", rawEvent(1, "canvas_undone", { canvasId: "p1", stepId: "c6", snapshotHash: VALID_SNAPSHOT_HASH, extra: 1 }), "unknown_field"],
     ])("拒绝不符合契约的输入：%s", (_label, raw, code) => {
         const parsed = parseAgentRunEvent(raw);
         expect(parsed.ok).toBe(false);
@@ -264,7 +278,7 @@ describe("版本化快照协议样例", () => {
             eventWatermark: 5,
             tools: [
                 { kind: "tool_pending", payload: { callId: "c1", name: "generate_image", code: "waiting_approval", approvalId: "ap-1", kind: "approval" } },
-                { kind: "tool_completed", payload: { callId: "c2", name: "get_node", outcome: "completed", result: { ok: true } } },
+                { kind: "tool_completed", payload: { callId: "c2", name: "get_node", outcome: "completed", result: { ok: true }, undo: { ...VALID_UNDO_RECEIPT, stepId: "c2" }, undoStatus: "undone" } },
                 { kind: "tool_deferred", payload: { callId: "c3", name: "generate_image", code: "approval_deferred", requiredAction: "resend" } },
             ],
             waitingCall: { waitingCallId: "w1", runtime: "api", kind: "approval", callId: "c1", tool: "generate_image", formId: "ap-1", formVersion: 1, status: "waiting" },

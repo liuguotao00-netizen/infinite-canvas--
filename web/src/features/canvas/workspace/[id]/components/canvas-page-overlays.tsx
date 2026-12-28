@@ -1,10 +1,12 @@
 import { CANVAS_GLASS_BACKDROP_CLASS, canvasGlassSurface } from "@/shared/lib/canvas-theme";
+import { readCanvasVideoTime } from "@/features/canvas/lib/canvas-video-playback-memory";
 import { CanvasNodeType } from "@/shared/types/canvas";
 import { Download, Images, Layers, Scissors, Sparkles } from "lucide-react";
 import { videoNodeToolReasons } from "../../../media/domain/video-tools";
 import { imageNodeToolReasons } from "../../../media/domain/image-tools";
 import { imageLayerDecompositionAvailability } from "../../../media/domain/image-layer-plan";
 import { CanvasCollaborationLayer } from "../../components/canvas-collaboration-layer";
+import { CanvasFocusModeBar } from "../../components/canvas-focus-mode-bar";
 import { CanvasActiveTaskPanel } from "../../components/canvas-active-task-panel";
 import { CanvasAudioStemTask } from "../../components/canvas-audio-stem-task";
 import { CanvasImageLayerTaskPanel } from "../../components/canvas-image-layer-task";
@@ -25,8 +27,8 @@ import { CanvasDependencyImpact } from "./canvas-dependency-impact";
 /** CanvasPageOverlays：页面视图拆分组件，依赖通过 CanvasPageModel 显式注入。 */
 export function CanvasPageOverlays({ view }: { view: CanvasPageModel }) {
     const pageOverlayLayer = useCanvasOverlayLayer("page-overlay");
-    const { state, tasks, history, projectRestore, renderData, viewport: viewportDomain, nodeActions, nodeLayout, directorReference, imports, audioTrim, audioStem, mediaActions, video, imageEdit, imageTextEdit, imageLayerDecomposition, interactions } = view;
-    const { containerRef, imageInputRef, assetInsertPositionRef, effectiveConfig, colorTheme, theme, nodes, nodesRef, viewport, canvasTool, setCanvasTool, size, miniMapOpen, setMiniMapOpen, selectedNodeIds, selectionBox, contextMenu, setContextMenu, backgroundMode, setBackgroundMode, showImageInfo, setShowImageInfo, hideNodeConnections, setHideNodeConnections, setShortcutsOpen, setClearConfirmOpen, setAssetPickerOpen, setAssetPickerTab, pendingPanoramaImport, projectLoaded, nodeImageSettingsOpen, setOpenDirectorNodeId, setInfoNodeId, setCropNodeId, setAudioTrimNodeId, setMaskEditNodeId, setMaskEditModel, setMaskEditChannelId, setSplitNodeId, setUpscaleNodeId, setAngleNodeId, setRegionEditNodeId, setVideoFrameNodeId, setVideoSegmentNodeId, setVideoEnhanceNodeId, setVideoDepthNodeId, setMediaVersionNodeId, historyState, isNodeDragging, referencePickerNodeId, rotateImageNode, viewportRef, projectId, nodeCreatePosition } = state;
+    const { state, tasks, history, projectRestore, renderData, viewport: viewportDomain, nodeActions, nodeLayout, directorReference, imports, audioTrim, audioStem, mediaActions, video, imageEdit, imageTextEdit, imageLayerDecomposition, interactions, extraTools } = view;
+    const { containerRef, imageInputRef, assetInsertPositionRef, effectiveConfig, colorTheme, theme, nodes, nodesRef, viewport, canvasTool, setCanvasTool, size, miniMapOpen, setMiniMapOpen, selectedNodeIds, selectionBox, contextMenu, setContextMenu, backgroundMode, setBackgroundMode, connectionStyle, setConnectionStyle, showImageInfo, setShowImageInfo, hideNodeConnections, setHideNodeConnections, setShortcutsOpen, setClearConfirmOpen, setAssetPickerOpen, setAssetPickerTab, pendingPanoramaImport, projectLoaded, isDraftProject, nodeImageSettingsOpen, setOpenDirectorNodeId, setInfoNodeId, setCropNodeId, setAudioTrimNodeId, setMaskEditNodeId, setMaskEditModel, setMaskEditChannelId, setSplitNodeId, setUpscaleNodeId, setAngleNodeId, setRegionEditNodeId, setVideoFrameNodeId, setVideoSegmentNodeId, setVideoEnhanceNodeId, setVideoDepthNodeId, setMediaVersionNodeId, historyState, isNodeDragging, referencePickerNodeId, rotateImageNode, viewportRef, projectId, nodeCreatePosition } = state;
     const { executeRetry } = tasks;
     const { undoCanvas, redoCanvas } = history;
     const { canvasStorageScope } = projectRestore;
@@ -46,6 +48,24 @@ export function CanvasPageOverlays({ view }: { view: CanvasPageModel }) {
     const toolbarImageReasons = imageNodeToolReasons(toolbarNode, effectiveConfig);
     const contextDecomposeReason = contextMenuNode ? imageLayerDecompositionAvailability(contextMenuNode, effectiveConfig).reason : undefined;
     const contextIsImage = contextMenuNode?.type === CanvasNodeType.Image || contextMenuNode?.type === CanvasNodeType.Panorama;
+    const contextHasImageContent = Boolean(
+        contextIsImage && (contextMenuNode?.metadata?.content || contextMenuNode?.metadata?.storageKey || contextMenuNode?.metadata?.previewContent),
+    );
+    const selectionHasMedia = nodes.some(
+        (node) =>
+            selectedNodeIds.has(node.id) &&
+            (node.type === CanvasNodeType.Image || node.type === CanvasNodeType.Panorama || node.type === CanvasNodeType.Video || node.type === CanvasNodeType.Audio) &&
+            Boolean(node.metadata?.content || node.metadata?.storageKey || node.metadata?.previewContent),
+    );
+    const contextNodeHasMedia = Boolean(
+        contextMenuNode &&
+            (contextMenuNode.type === CanvasNodeType.Image || contextMenuNode.type === CanvasNodeType.Panorama || contextMenuNode.type === CanvasNodeType.Video || contextMenuNode.type === CanvasNodeType.Audio) &&
+            (contextMenuNode.metadata?.content || contextMenuNode.metadata?.storageKey || contextMenuNode.metadata?.previewContent),
+    );
+    const canBatchDownloadContext = Boolean(
+        contextMenu?.type === "node" &&
+            ((selectedNodeIds.size >= 2 && selectionHasMedia) || contextNodeHasMedia),
+    );
     const contextVideoTools = contextMenuNode?.type === CanvasNodeType.Video
         ? [
             { id: "frames", label: "提取画面…", icon: <Images className="size-4" />, onClick: () => { setVideoFrameNodeId(contextMenuNode.id); setContextMenu(null); }, disabledReason: contextVideoReasons.frames },
@@ -61,11 +81,12 @@ export function CanvasPageOverlays({ view }: { view: CanvasPageModel }) {
             <CanvasCollaborationLayer
                 key={`${canvasStorageScope}:${projectId}`}
                 canvasId={projectId}
-                enabled={projectLoaded}
+                enabled={projectLoaded && !isDraftProject}
                 containerRef={containerRef}
                 viewportRef={viewportRef}
                 nodesRef={nodesRef}
             />
+            <CanvasFocusModeBar active={extraTools.focusMode} onExit={() => extraTools.setFocusMode(false)} />
             <CanvasSelectionToolbar
                 containerRef={containerRef}
                 nodes={nodes}
@@ -78,13 +99,17 @@ export function CanvasPageOverlays({ view }: { view: CanvasPageModel }) {
                 onSetLocked={(locked) => view.editor.tools.run(locked ? "lock" : "unlock", selectedNodeIds)}
                 onCreateGroup={() => createGroupFromSelection()}
                 onDelete={() => deleteNodes(new Set(selectedNodeIds))}
+                onCompareImages={() => extraTools.setCompareOpen(true)}
+                onCreateCollage={() => extraTools.setCollageOpen(true)}
             />
-            <CanvasActiveTaskPanel
-                tasks={activeTasksQuery.data || []}
-                nodes={nodes}
-                onFocusNode={(nodeId) => nodeLayout.focusNode(nodeId)}
-                onHidden={() => void activeTasksQuery.refetch()}
-            />
+            {!extraTools.focusMode ? (
+                <CanvasActiveTaskPanel
+                    tasks={activeTasksQuery.data || []}
+                    nodes={nodes}
+                    onFocusNode={(nodeId) => nodeLayout.focusNode(nodeId)}
+                    onHidden={() => void activeTasksQuery.refetch()}
+                />
+            ) : null}
             <CanvasDependencyImpact view={view} />
             {audioStem.task ? (
                 <CanvasAudioStemTask
@@ -127,6 +152,17 @@ export function CanvasPageOverlays({ view }: { view: CanvasPageModel }) {
             ) : null}
 
             {referencePickerNodeId ? <button type="button" className={`absolute left-1/2 top-4 -translate-x-1/2 rounded-full border px-4 py-2 text-sm font-medium shadow-lg ${CANVAS_GLASS_BACKDROP_CLASS}`} style={{ zIndex: pageOverlayLayer.zIndex, ...canvasGlassSurface(colorTheme), color: theme.node.text }} onClick={exitNodeReferenceSelection}>从画布选择参考 · ESC 返回输入框</button> : null}
+            {extraTools.batchConnectActive ? (
+                <button
+                    type="button"
+                    data-canvas-no-zoom
+                    className={`absolute left-1/2 top-16 -translate-x-1/2 rounded-full border px-4 py-2 text-xs font-medium shadow-lg ${CANVAS_GLASS_BACKDROP_CLASS}`}
+                    style={{ zIndex: pageOverlayLayer.zIndex, ...canvasGlassSurface(colorTheme), color: theme.node.text }}
+                    onClick={extraTools.cancelBatchConnect}
+                >
+                    批量连线模式：点击目标节点建立连线，Esc 取消
+                </button>
+            ) : null}
 
             {openDirectorNode?.type === CanvasNodeType.Director ? (
                 <CanvasDirector
@@ -223,6 +259,8 @@ export function CanvasPageOverlays({ view }: { view: CanvasPageModel }) {
                 onToggleMiniMap={() => setMiniMapOpen((current) => !current)}
                 hideNodeConnections={hideNodeConnections}
                 onHideNodeConnectionsChange={setHideNodeConnections}
+                connectionStyle={connectionStyle}
+                onConnectionStyleChange={setConnectionStyle}
                 onOpenShortcuts={() => setShortcutsOpen(true)}
             />
 
@@ -245,12 +283,18 @@ export function CanvasPageOverlays({ view }: { view: CanvasPageModel }) {
                     onClose={() => setContextMenu(null)}
                     onCaptureVideoFrame={(position) => {
                         if (contextMenu.type !== "node") return;
-                        const current =
-                            position === "current"
-                                ? containerRef.current?.querySelector<HTMLVideoElement>(`[data-node-id="${CSS.escape(contextMenu.nodeId)}"] video`)?.currentTime
-                                : undefined;
+                        let currentSeconds: number | undefined;
+                        if (position === "current") {
+                            const liveVideo = containerRef.current?.querySelector<HTMLVideoElement>(`[data-node-id="${CSS.escape(contextMenu.nodeId)}"] video`);
+                            if (liveVideo && Number.isFinite(liveVideo.currentTime)) {
+                                currentSeconds = liveVideo.currentTime;
+                            } else if (contextMenuNode) {
+                                const sourceIdentity = contextMenuNode.metadata?.storageKey?.trim() || contextMenuNode.metadata?.content?.trim() || "";
+                                currentSeconds = readCanvasVideoTime(contextMenu.nodeId, sourceIdentity);
+                            }
+                        }
                         setContextMenu(null);
-                        void video.captureFrame(contextMenu.nodeId, position, current === undefined ? undefined : current * 1000);
+                        void video.captureFrame(contextMenu.nodeId, position, currentSeconds === undefined ? undefined : currentSeconds * 1000);
                     }}
                     onDecomposeLayers={
                         contextMenuNode && contextIsImage
@@ -273,6 +317,22 @@ export function CanvasPageOverlays({ view }: { view: CanvasPageModel }) {
                         contextMenuNode?.type === CanvasNodeType.Image && contextMenuNode.metadata?.content
                             ? () => {
                                 setRegionEditNodeId(contextMenuNode.id);
+                                setContextMenu(null);
+                            }
+                            : undefined
+                    }
+                    onCopyImagePng={
+                        contextMenuNode && contextHasImageContent
+                            ? () => {
+                                void extraTools.handleCopyNodeImagePng(contextMenuNode);
+                                setContextMenu(null);
+                            }
+                            : undefined
+                    }
+                    onBatchDownloadMedia={
+                        canBatchDownloadContext
+                            ? () => {
+                                void extraTools.handleBatchDownloadSelectionMedia(contextMenuNode);
                                 setContextMenu(null);
                             }
                             : undefined

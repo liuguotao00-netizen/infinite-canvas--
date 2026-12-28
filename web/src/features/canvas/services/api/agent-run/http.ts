@@ -1,7 +1,12 @@
 import { apiBaseURL, apiDelete, apiGet, apiPost } from "@/shared/api/client";
 
-import { parseAgentRunSnapshot } from "./schemas";
-import type { AgentRunSnapshot, CreateCanvasAgentRunInput } from "./types";
+import { parseAgentRunSnapshot, undoAgentCanvasStepResponseSchema } from "./schemas";
+import type {
+    AgentRunSnapshot,
+    CreateCanvasAgentRunInput,
+    UndoAgentCanvasStepInput,
+    UndoAgentCanvasStepResult,
+} from "./types";
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
     Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -36,6 +41,24 @@ export async function cancelCanvasAgentRun(runId: string, signal?: AbortSignal) 
     if (!isRecord(raw)) throw new Error("取消 Agent Run 响应格式无效");
     const run = await parseSnapshotResponse(raw.run, "取消 Agent Run 返回无效快照");
     return { run };
+}
+
+/** 对指定 Agent Run 的单个画布写操作执行双哈希 CAS 精准撤销。 */
+export async function undoAgentCanvasStep(
+    runId: string,
+    body: UndoAgentCanvasStepInput,
+    signal?: AbortSignal,
+): Promise<UndoAgentCanvasStepResult> {
+    const raw = await apiPost<unknown>(
+        `${apiBaseURL}/agent/runs/${encodeURIComponent(runId)}/undo`,
+        body,
+        signal,
+    );
+    const parsed = undoAgentCanvasStepResponseSchema.safeParse(raw);
+    if (!parsed.success) {
+        throw new Error("撤销画布步骤响应格式无效");
+    }
+    return parsed.data;
 }
 
 type DeleteCanvasAgentConversationResult = {

@@ -100,7 +100,6 @@ export function canvasVideoTaskFromMetadata(metadata?: CanvasNodeMetadata): Vide
         id: metadata?.taskId || "",
         model: metadata?.model,
         status: metadata?.status,
-        progress: metadata?.progress,
     };
 }
 

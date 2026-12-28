@@ -2,7 +2,13 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
 
 import { CanvasNodeType, type CanvasNodeData } from "@/shared/types/canvas";
-import { CanvasNodeHoverToolbar } from "./canvas-node-hover-toolbar";
+import {
+    buildHoverToolbarCacheKey,
+    CanvasNodeHoverToolbar,
+    resolveHoverToolbarEffectiveBudget,
+    resolveHoverToolbarOverflow,
+    resolveToolbarToolPriority,
+} from "./canvas-node-hover-toolbar";
 
 function node(type: CanvasNodeType, metadata: CanvasNodeData["metadata"] = {}): CanvasNodeData {
     return { id: type, type, title: type, position: { x: 0, y: 0 }, width: 100, height: 100, metadata };
@@ -240,4 +246,82 @@ test("视频节点悬停提供截帧/片段/增强/深度/字幕入口，禁用�
     renderToolbar(lockedImage, [lockedImage]);
     fireEvent.click(screen.getByRole("button", { name: "节点更多操作" }));
     expect(screen.getByRole("button", { name: "移除节点" })).toBeDisabled();
+});
+
+test("悬浮工具条按容器宽度渐进溢出：桌面宽屏全部展开，仅在窄容器时逐项收进 ⋯ 菜单", () => {
+    expect(resolveToolbarToolPriority("config")).toBe("primary");
+    expect(resolveToolbarToolPriority("extractFrames")).toBe("primary");
+    expect(resolveToolbarToolPriority("maskEdit")).toBe("secondary");
+    expect(resolveToolbarToolPriority("customTool", "overflow")).toBe("overflow");
+
+    // 预算仅受画布容器安全区约束，不再被节点屏幕宽度裁切
+    expect(resolveHoverToolbarEffectiveBudget(1200)).toBe(1200);
+    expect(resolveHoverToolbarEffectiveBudget(80)).toBe(120);
+
+    const tools = [
+        { id: "resize", priority: "primary" as const },
+        { id: "maskEdit", priority: "secondary" as const },
+        { id: "textEdit", priority: "secondary" as const },
+        { id: "tools", priority: "primary" as const },
+        { id: "download", priority: "secondary" as const },
+        { id: "preview", priority: "secondary" as const },
+        { id: "more", priority: "primary" as const },
+    ];
+    const widths = { resize: 80, maskEdit: 80, textEdit: 80, tools: 64, download: 60, preview: 60, more: 32 };
+    // 全量展开总宽 = 16 + (80+3)*3 + (64+3) + (60+3)*2 + (32+3) = 493
+
+    // 容器够宽（桌面端）：0 折叠，所有主条工具直接展示
+    expect(resolveHoverToolbarOverflow(tools, widths, 900)).toEqual({ collapsedIds: [], layoutLevel: 0 });
+    expect(resolveHoverToolbarOverflow(tools, widths, 493)).toEqual({ collapsedIds: [], layoutLevel: 0 });
+
+    // 容器略窄（例如 440px）：只把最右侧装不下的 1 个 secondary（preview）收进 ⋯，其余继续保留在外层
+    expect(resolveHoverToolbarOverflow(tools, widths, 440)).toEqual({
+        collapsedIds: ["preview"],
+        layoutLevel: 1,
+    });
+
+    // 临界展开迟滞：已折叠 preview 时，493px 不足 493+16=509px，保持折叠防闪烁；到达 509px 才恢复展开
+    expect(resolveHoverToolbarOverflow(tools, widths, 500, new Set(["preview"]))).toEqual({
+        collapsedIds: ["preview"],
+        layoutLevel: 1,
+    });
+    expect(resolveHoverToolbarOverflow(tools, widths, 509, new Set(["preview"]))).toEqual({
+        collapsedIds: [],
+        layoutLevel: 0,
+    });
+
+    // 极窄容器（例如 140px）：secondary 全收完仍不够时，才把 primary（resize）也收进 ⋯，仅留 tools 与 ⋯
+    expect(resolveHoverToolbarOverflow(tools, widths, 140)).toEqual({
+        collapsedIds: ["preview", "download", "textEdit", "maskEdit", "resize"],
+        layoutLevel: 2,
+    });
+
+    // 显式 priority: "overflow" 始终收进 ⋯，不计入主条超宽降级
+    expect(
+        resolveHoverToolbarOverflow(
+            [
+                { id: "config", priority: "primary" },
+                { id: "customTool", priority: "overflow" },
+                { id: "more", priority: "primary" },
+            ],
+            { config: 80, customTool: 90, more: 32 },
+            500,
+        ),
+    ).toEqual({ collapsedIds: ["customTool"], layoutLevel: 0 });
+
+    // 测量缓存签名按节点类型 + 可见工具文案严格隔离，杜绝宽按钮跨节点污染
+    const textKey = buildHoverToolbarCacheKey(CanvasNodeType.Text, [
+        { id: "config", label: "文本生成", priority: "primary" },
+        { id: "more", label: "更多", priority: "primary" },
+    ]);
+    const imageBatchRetryKey = buildHoverToolbarCacheKey(CanvasNodeType.Image, [
+        { id: "retry", label: "仅重试失败项", priority: "primary" },
+        { id: "more", label: "更多", priority: "primary" },
+    ]);
+    const imageSingleRetryKey = buildHoverToolbarCacheKey(CanvasNodeType.Image, [
+        { id: "retry", label: "重试", priority: "primary" },
+        { id: "more", label: "更多", priority: "primary" },
+    ]);
+    expect(textKey).not.toBe(imageBatchRetryKey);
+    expect(imageBatchRetryKey).not.toBe(imageSingleRetryKey);
 });

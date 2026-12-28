@@ -400,3 +400,46 @@ test("控制器处理 onDelta 实时流式推送并由 message_end 原子替换"
     expect(finalUpdate?.terminal).toBe(true);
     expect(finalUpdate?.patch.text).toBe("流式完整正文");
 });
+
+test("收到 canvas_undone 事件时将对应工具步置为 undone 并触发画布远端刷新回调", async () => {
+    const hashBefore = "e".repeat(64);
+    const hashAfter = "f".repeat(64);
+    api.createCanvasAgentRun.mockResolvedValue({ run: snapshot({ id: "run-undo", status: "running", latestEventSeq: 0 }), cursor: 0 });
+    api.subscribeCanvasAgentRunEvents.mockImplementation(async (input: { onEvent?: (event: unknown) => void }) => {
+        input.onEvent?.({
+            runId: "run-undo",
+            sequence: 1,
+            kind: "tool_completed",
+            payload: {
+                callId: "step-1",
+                name: "update_node",
+                outcome: "executed",
+                result: { ok: true, nodeId: "n1" },
+                nodeId: "n1",
+                undo: { runId: "run-undo", canvasId: "p1", stepId: "step-1", expectedSnapshotHash: hashAfter },
+            },
+        });
+        input.onEvent?.({
+            runId: "run-undo",
+            sequence: 2,
+            kind: "canvas_undone",
+            payload: { canvasId: "p1", stepId: "step-1", snapshotHash: hashBefore, revision: 9 },
+        });
+        input.onEvent?.({ runId: "run-undo", sequence: 3, kind: "run_completed", payload: { text: "已处理" } });
+    });
+    const updates: Array<{ patch: Partial<CanvasAssistantMessage> }> = [];
+    const undoneEvents: Array<Record<string, unknown>> = [];
+    const controller = new CanvasAgentRunController({
+        onUpdate: (update) => updates.push(update),
+        onCanvasUndone: (payload) => undoneEvents.push(payload as unknown as Record<string, unknown>),
+    });
+    await controller.startRun({
+        sessionId: "c-undo",
+        messageId: "m-undo",
+        request: { conversationId: "c-undo", projectId: "p1", prompt: "修改标题", idempotencyKey: "idem-undo" },
+    });
+    expect(undoneEvents).toEqual([{ canvasId: "p1", stepId: "step-1", snapshotHash: hashBefore, revision: 9 }]);
+    const last = updates.at(-1);
+    expect(last?.patch.toolEvents?.[0]?.undoStatus).toBe("undone");
+    controller.dispose();
+});

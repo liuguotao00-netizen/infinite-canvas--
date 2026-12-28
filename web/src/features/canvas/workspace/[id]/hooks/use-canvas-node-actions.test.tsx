@@ -122,3 +122,125 @@ test("配置节点组装提示词连续输入按作者节点/字段合并为一�
     unsubscribe();
     editor.dispose();
 });
+
+test("toggleGroupCollapsed 折叠分组时同步清理被隐藏子节点选区与任一端点落入组内的选中连线", () => {
+    const groupNode = {
+        id: "group-1",
+        type: CanvasNodeType.Group,
+        title: "分组 1",
+        position: { x: 0, y: 0 },
+        width: 500,
+        height: 400,
+        metadata: { collapsed: false },
+    };
+    const childNode = {
+        id: "child-1",
+        type: CanvasNodeType.Image,
+        title: "组内图",
+        position: { x: 20, y: 40 },
+        width: 200,
+        height: 200,
+        metadata: { groupId: "group-1" },
+    };
+    const outsideNodeA = {
+        id: "out-a",
+        type: CanvasNodeType.Text,
+        title: "组外 A",
+        position: { x: 600, y: 40 },
+        width: 200,
+        height: 120,
+        metadata: {},
+    };
+    const outsideNodeB = {
+        id: "out-b",
+        type: CanvasNodeType.Text,
+        title: "组外 B",
+        position: { x: 900, y: 40 },
+        width: 200,
+        height: 120,
+        metadata: {},
+    };
+    const nodesRef = { current: [groupNode, childNode, outsideNodeA, outsideNodeB] };
+    const connectionsRef = {
+        current: [
+            { id: "conn-into-group", fromNodeId: "out-a", toNodeId: "child-1" },
+            { id: "conn-outside", fromNodeId: "out-a", toNodeId: "out-b" },
+        ],
+    };
+    let selectedConnectionId: string | null = "conn-into-group";
+    const selectedNodeIdsRef = { current: new Set(["child-1", "out-a"]) };
+    const setSelectedNodeIds = vi.fn((next: Set<string> | ((prev: Set<string>) => Set<string>)) => {
+        selectedNodeIdsRef.current = typeof next === "function" ? next(selectedNodeIdsRef.current) : next;
+    });
+    const setSelectedConnectionId = vi.fn((update: string | null | ((prev: string | null) => string | null)) => {
+        selectedConnectionId = typeof update === "function" ? update(selectedConnectionId) : update;
+    });
+    const setNodes = vi.fn((update: typeof nodesRef.current | ((prev: typeof nodesRef.current) => typeof nodesRef.current)) => {
+        nodesRef.current = typeof update === "function" ? update(nodesRef.current) : update;
+    });
+    const noop = vi.fn();
+    const page = {
+        message: { info: noop, warning: noop, error: noop },
+        readCurrentProject: () => undefined,
+        effectiveConfig: { imageModel: "m", model: "m", size: "1:1", count: "1", canvasImageCount: "1" },
+        nodesRef,
+        setNodes,
+        setConnections: noop,
+        commitProjectPatch: noop,
+        setSelectedNodeIds,
+        setSelectedConnectionId,
+        setHoveredNodeId: noop,
+        setSelectionBox: noop,
+        setContextMenu: noop,
+        setRunningNodeId: noop,
+        setClearConfirmOpen: noop,
+        setToolbarNodeId: noop,
+        setDialogNodeId: noop,
+        setTextEditorNodeId: noop,
+        setInfoNodeId: noop,
+        setCropNodeId: noop,
+        setAudioTrimNodeId: noop,
+        setAudioStemNodeId: noop,
+        setMaskEditNodeId: noop,
+        setAngleNodeId: noop,
+        setLayerDecomposeNodeId: noop,
+        setTextEditNodeId: noop,
+        setPreviewNodeId: noop,
+        setOpenDirectorNodeId: noop,
+        setSplitNodeId: noop,
+        setUpscaleNodeId: noop,
+        setRegionEditNodeId: noop,
+        setMediaVersionNodeId: noop,
+        setVideoFrameNodeId: noop,
+        setVideoSegmentNodeId: noop,
+        setVideoEnhanceNodeId: noop,
+        setVideoDepthNodeId: noop,
+        setCollapsingBatchIds: noop,
+        setOpeningBatchIds: noop,
+        setReferencePickerNodeId: noop,
+        connectionsRef,
+        selectedNodeIdsRef,
+        projectId: "project",
+    } as unknown as CanvasPageState;
+
+    const { result } = renderHook(() =>
+        useCanvasNodeActions(page, { editor: {} as CanvasEditor, cleanupCanvasFiles: noop, getCanvasCenter: () => ({ x: 0, y: 0 }) }),
+    );
+
+    // 折叠分组：隐藏组内子节点，同时清掉 child-1 选区和端点落入组内的选中连线 conn-into-group
+    act(() => {
+        result.current.toggleGroupCollapsed("group-1");
+    });
+    expect(selectedNodeIdsRef.current).toEqual(new Set(["out-a"]));
+    expect(selectedConnectionId).toBeNull();
+
+    // 展开后再重新选中两端都在组外的连线，再次折叠时不应误清组外连线
+    act(() => {
+        result.current.toggleGroupCollapsed("group-1");
+    });
+    selectedConnectionId = "conn-outside";
+    act(() => {
+        result.current.toggleGroupCollapsed("group-1");
+    });
+    expect(selectedConnectionId).toBe("conn-outside");
+});

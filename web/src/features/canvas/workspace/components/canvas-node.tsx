@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { useParams } from "react-router";
 
 
 
@@ -7,15 +8,16 @@ import { createPortal } from "react-dom";
 
 
 
-import { Maximize2 } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, Maximize2, Palette, Pencil } from "lucide-react";
 
-import { canvasThemes } from "@/shared/lib/canvas-theme";
+import { canvasThemes, type CanvasTheme } from "@/shared/lib/canvas-theme";
 
 
 
 import { useThemeStore } from "@/shared/stores/use-theme-store";
 
-import { CanvasNodeType } from "@/shared/types/canvas";
+import { CanvasNodeType, type CanvasGroupAccentColor } from "@/shared/types/canvas";
+import { CANVAS_GROUP_ACCENT_ORDER, CANVAS_GROUP_ACCENT_STYLES, resolveCanvasGroupAccentPalette } from "../utils/canvas-group";
 import { isCanvasImageNodeType } from "../utils/canvas-panorama";
 
 import type { CanvasNodeRenderLOD } from "@/features/canvas/lib/canvas-node-lod";
@@ -24,13 +26,14 @@ import type { CanvasNodeRenderLOD } from "@/features/canvas/lib/canvas-node-lod"
 
 import { hasMediaVersionHistory } from "@/features/canvas/lib/canvas-media-versions";
 import { resolveCanvasNodeHighlight } from "@/features/canvas/lib/canvas-node-highlight";
-import { ConnectionHandleDot, MediaInfoBadge, MediaVersionBadge, ResizeHandle } from "./canvas-node-parts";
+import { ConnectionHandleDot, MediaVersionBadge, ResizeHandle } from "./canvas-node-parts";
 
 
 
 import type { CanvasNodeProps } from "./canvas-node-types";
 import { formatFileUploadStatusLabel } from "@/features/canvas/lib/canvas-file-upload";
-import { CanvasNodeLodContent, NodeContent, NodeExternalHeader, formatMediaDimensionLabel, headerIncludesNaturalDimensions, headerMediaStorageMeta } from "./canvas-node-content";
+import { useCanvasNodeUploadProgress } from "../[id]/hooks/use-canvas-generation-store";
+import { CanvasNodeLodContent, MediaBottomInfoOverlay, NodeContent, NodeExternalHeader, formatMediaDimensionLabel, headerIncludesNaturalDimensions } from "./canvas-node-content";
 import { useCanvasNodeResize } from "./use-canvas-node-resize";
 import { useCanvasNodeResizeMotion, useCanvasNodeResizeStyle } from "./canvas-node-resize-motion";
 import { observeCanvasOverlayBounds, placeCanvasNodePanel, resolveCanvasNodePanelWidth, updateCanvasNodePanelBounds, type CanvasOverlayBounds } from "@/features/canvas/lib/canvas-overlay-layout";
@@ -48,6 +51,9 @@ export const CanvasNode = React.memo(function CanvasNode({
     data,
     scale,
     renderLOD = "full",
+    mediaActive = false,
+    onMediaPlayRequest,
+    onMediaDeactivate,
     isSelected,
     isRelated,
     isFocusRelated,
@@ -77,6 +83,8 @@ export const CanvasNode = React.memo(function CanvasNode({
     onResize,
     onContentChange,
     onTitleChange,
+    onToggleGroupCollapsed,
+    onChangeGroupAccentColor,
     onToggleBatch,
     onSetBatchPrimary,
     onRetry,
@@ -84,18 +92,28 @@ export const CanvasNode = React.memo(function CanvasNode({
     onConvertDraft,
     isConvertingDraft,
     onViewImage,
+    onCapturePanoramaView,
+    onExportPanoramaFourViews,
     onOpenMediaVersions,
     onOpenTextEditor,
     onSelectReference,
     onContextMenu,
 }: CanvasNodeProps) {
-    const theme = canvasThemes[useThemeStore((state) => state.theme)];
+    const colorTheme = useThemeStore((state) => state.theme);
+    const theme = canvasThemes[colorTheme];
     const [hovered, setHovered] = useState(false);
     const [isEditingContent, setIsEditingContent] = useState(false);
     const [isEditingTitle, setIsEditingTitle] = useState(false);
     const [titleDraft, setTitleDraft] = useState(data.title || "");
     const isGroup = data.type === CanvasNodeType.Group;
-    const effectiveRenderLOD: CanvasNodeRenderLOD = data.metadata?.fileUpload || renderLOD === "full" || hovered || isEditingContent || isEditingTitle ? "full" : renderLOD;
+    const isGroupCollapsed = isGroup && Boolean(data.metadata?.collapsed);
+    const groupAccentColor = isGroup ? data.metadata?.accentColor : undefined;
+    const groupAccentPalette = isGroup ? resolveCanvasGroupAccentPalette(groupAccentColor, colorTheme) : null;
+    // 正在激活播放的视频节点强制保持 full LOD，避免微远视口降级中断播放。
+    const effectiveRenderLOD: CanvasNodeRenderLOD =
+        data.metadata?.fileUpload || renderLOD === "full" || hovered || isEditingContent || isEditingTitle || mediaActive
+            ? "full"
+            : renderLOD;
     const hasImageContent = isCanvasImageNodeType(data.type) && Boolean(data.metadata?.content || data.metadata?.storageKey || data.metadata?.previewContent);
     const hasVideoContent = data.type === CanvasNodeType.Video && Boolean(data.metadata?.content || data.metadata?.storageKey || data.metadata?.previewContent);
     const hasAudioContent = data.type === CanvasNodeType.Audio && Boolean(data.metadata?.content || data.metadata?.storageKey);
@@ -110,17 +128,29 @@ export const CanvasNode = React.memo(function CanvasNode({
         isConnectionTarget,
         isHovered: hovered,
         isGroupDropTarget,
-        baseStroke: hasImageContent || hasVideoContent ? "transparent" : theme.node.stroke,
+        baseStroke: isGroup && groupAccentPalette ? groupAccentPalette.border : hasImageContent || hasVideoContent ? "transparent" : theme.node.stroke,
         activeStroke: theme.node.activeStroke,
         status: data.metadata?.status,
     });
-    const headerUploadStatusLabel = formatFileUploadStatusLabel(data);
+    const projectId = useParams<{ id: string }>().id ?? "";
+    const uploadProgress = useCanvasNodeUploadProgress(
+        projectId,
+        data.metadata?.fileUpload === "uploading" ? data.id : "",
+    );
+    const isVisualMediaNode = isCanvasImageNodeType(data.type) || data.type === CanvasNodeType.Video;
+    const uploadStatusLabel = formatFileUploadStatusLabel(data, uploadProgress);
     const mediaDimensionLabel = formatMediaDimensionLabel(
         data,
         headerIncludesNaturalDimensions(data, hasImageContent || hasVideoContent),
     );
-    const headerDimensionLabel = isGroup && groupChildCount > 0 ? `${groupChildCount} 个节点` : mediaDimensionLabel;
-    const headerStorageMeta = headerMediaStorageMeta(data, hasImageContent || hasVideoContent, theme);
+    // 分组标题与节点计数统一收敛到内部 GroupHeaderBar，外置顶栏仅用于非分组节点。
+    const showMediaBottomInfo =
+        isVisualMediaNode &&
+        !referenceSelectionState &&
+        (hasImageContent || hasVideoContent || Boolean(data.metadata?.fileUpload)) &&
+        data.metadata?.status !== "loading" &&
+        data.metadata?.status !== "stopping";
+    const mediaBottomInfoVisible = Boolean(data.metadata?.fileUpload) || hovered;
     const textareaRef = useRef<HTMLTextAreaElement>(null);
     const titleInputRef = useRef<HTMLInputElement>(null);
     const nodeRef = useRef<HTMLDivElement>(null);
@@ -195,9 +225,11 @@ export const CanvasNode = React.memo(function CanvasNode({
     }, [data.title]);
 
     useEffect(() => {
-        if (!isEditingTitle) return;
-        titleInputRef.current?.focus();
-        titleInputRef.current?.select();
+        if (!isEditingTitle || !titleInputRef.current) return;
+        const input = titleInputRef.current;
+        input.focus();
+        input.setSelectionRange(0, input.value.length, "backward");
+        input.scrollLeft = 0;
     }, [isEditingTitle]);
 
     const finishTitleEditing = useCallback(() => {
@@ -275,9 +307,9 @@ export const CanvasNode = React.memo(function CanvasNode({
     }, [data.id, onContextMenu, referenceSelectionState]);
 
     const handleEditTitle = useCallback(() => {
-        if (readOnly) return;
+        if (readOnly || data.metadata?.locked) return;
         setIsEditingTitle(true);
-    }, [readOnly]);
+    }, [data.metadata?.locked, readOnly]);
 
     const handleCancelTitle = useCallback(() => {
         setTitleDraft(data.title || "");
@@ -286,6 +318,14 @@ export const CanvasNode = React.memo(function CanvasNode({
 
     const handleStopEditing = useCallback(() => setIsEditingContent(false), []);
     const handleToggleBatch = useCallback(() => onToggleBatch?.(data.id), [data.id, onToggleBatch]);
+    const handleToggleGroupCollapsed = useCallback(() => {
+        if (readOnly || data.metadata?.locked) return;
+        onToggleGroupCollapsed?.(data.id);
+    }, [data.id, data.metadata?.locked, onToggleGroupCollapsed, readOnly]);
+    const handleChangeGroupAccentColor = useCallback((color: CanvasGroupAccentColor) => {
+        if (readOnly || data.metadata?.locked) return;
+        onChangeGroupAccentColor?.(data.id, color);
+    }, [data.id, data.metadata?.locked, onChangeGroupAccentColor, readOnly]);
     const handleSetBatchPrimary = useCallback(() => onSetBatchPrimary?.(data), [data, onSetBatchPrimary]);
     const handleOpenMediaVersions = useCallback(() => onOpenMediaVersions?.(data), [data, onOpenMediaVersions]);
     const handleOpenTextEditorClick = useCallback((event: React.MouseEvent) => {
@@ -313,10 +353,15 @@ export const CanvasNode = React.memo(function CanvasNode({
             onViewImage?.(data);
             return;
         }
+        if (isGroup && !readOnly && !data.metadata?.locked && onToggleGroupCollapsed) {
+            event.stopPropagation();
+            onToggleGroupCollapsed(data.id);
+            return;
+        }
         if (readOnly || data.type !== CanvasNodeType.Text) return;
         event.stopPropagation();
         setIsEditingContent(true);
-    }, [data, hasImageContent, hasVideoContent, isBatchRoot, onToggleBatch, onViewImage, readOnly, referenceSelectionState]);
+    }, [data, hasImageContent, hasVideoContent, isBatchRoot, isGroup, onToggleBatch, onToggleGroupCollapsed, onViewImage, readOnly, referenceSelectionState]);
 
     const panelPortal = panelContainer && panelVisible && renderPanel
         ? createPortal(
@@ -349,13 +394,14 @@ export const CanvasNode = React.memo(function CanvasNode({
             <div
                 ref={nodeRef}
                 data-node-id={data.id}
+                data-node-type={data.type}
                 data-node-lod={effectiveRenderLOD}
                 data-agent-entrance={entranceDelay !== null ? "true" : undefined}
                 data-node-state={nodeState}
                 data-state={dataState}
                 aria-readonly={readOnly || undefined}
-                className="node-element node-frame absolute overflow-hidden rounded-2xl"
-                style={{ transform: `translate(${data.position.x}px, ${data.position.y}px)`, width: data.width, height: data.height, background: hasMediaContent ? "transparent" : theme.node.fill, color: theme.node.text, boxShadow: highlightShadow, ...(entranceDelay !== null ? ({ "--agent-entrance-delay": `${entranceDelay}ms` } as React.CSSProperties) : {}) }}
+                className={`node-element node-frame absolute overflow-hidden rounded-2xl ${isGroup ? "z-[5]" : isSelected ? "z-50" : "z-10"}`}
+                style={{ transform: `translate(${data.position.x}px, ${data.position.y}px)`, width: data.width, height: data.height, background: isGroup ? (groupAccentPalette?.bg ?? theme.node.panel) : hasMediaContent ? "transparent" : theme.node.fill, color: theme.node.text, boxShadow: highlightShadow, ...(entranceDelay !== null ? ({ "--agent-entrance-delay": `${entranceDelay}ms` } as React.CSSProperties) : {}) }}
                 onMouseEnter={handleMouseEnter}
                 onMouseLeave={handleMouseLeave}
                 onMouseDownCapture={handleMouseDownCapture}
@@ -363,7 +409,7 @@ export const CanvasNode = React.memo(function CanvasNode({
                 onContextMenu={handleContextMenu}
             >
                 <div ref={shellRef} data-connection-tilt={connectionTilt ? "true" : undefined} className="canvas-node-shell relative h-full w-full rounded-2xl">
-                    <CanvasNodeLodContent node={data} theme={theme} scale={scale} now={now} />
+                    <CanvasNodeLodContent node={data} theme={theme} scale={scale} renderLOD={effectiveRenderLOD} now={now} />
                     {!readOnly && !referenceSelectionState && hasMediaVersionHistory(data) && onOpenMediaVersions ? <MediaVersionBadge node={data} theme={theme} onOpen={handleOpenMediaVersions} /> : null}
                 </div>
             </div>
@@ -374,6 +420,7 @@ export const CanvasNode = React.memo(function CanvasNode({
         <div
             ref={nodeRef}
             data-node-id={data.id}
+            data-node-type={data.type}
             data-agent-entrance={entranceDelay !== null ? "true" : undefined}
             className={`node-element absolute flex select-none flex-col ${isGroup ? "z-[5]" : isSelected ? "z-50" : "z-10"} ${referenceSelectionState === "available" ? "cursor-pointer" : referenceSelectionState ? "cursor-not-allowed" : ""}`}
             style={{
@@ -388,13 +435,11 @@ export const CanvasNode = React.memo(function CanvasNode({
             onMouseDownCapture={handleMouseDownCapture}
             onContextMenu={handleContextMenu}
         >
-            {showChrome && !referenceSelectionState ? (
+            {showChrome && !referenceSelectionState && !isGroup ? (
                 <NodeExternalHeader
                     node={data}
                     scale={scale}
-                    dimensionLabel={headerDimensionLabel}
-                    uploadStatusLabel={headerUploadStatusLabel}
-                    mediaStorageMeta={headerStorageMeta}
+                    dimensionLabel={null}
                     active={isSelected || isFocusRelated}
                     editing={isEditingTitle}
                     draft={titleDraft}
@@ -410,10 +455,12 @@ export const CanvasNode = React.memo(function CanvasNode({
                 ref={shellRef}
                 data-node-state={nodeState}
                 data-state={dataState}
+                data-group-collapsed={isGroup ? (isGroupCollapsed ? "true" : "false") : undefined}
+                data-group-accent={groupAccentColor}
                 data-connection-tilt={connectionTilt ? "true" : undefined}
-                className={`node-frame canvas-node-shell relative h-full w-full overflow-visible ${isGroup ? "rounded-lg" : "rounded-2xl"}`}
+                className={`node-frame canvas-node-shell relative h-full w-full overflow-visible ${isGroup ? "rounded-xl" : "rounded-2xl"}`}
                 style={{
-                    background: isGroup ? theme.node.panel : hasImageContent || hasVideoContent ? "transparent" : theme.node.fill,
+                    background: isGroup ? (groupAccentPalette?.bg ?? theme.node.panel) : hasImageContent || hasVideoContent ? "transparent" : theme.node.fill,
                     boxShadow: highlightShadow,
                 }}
                 onPointerDown={handlePointerDown}
@@ -432,10 +479,33 @@ export const CanvasNode = React.memo(function CanvasNode({
                         } as React.CSSProperties
                     }
                 >
-                    {!isGroup ? (
+                    {isGroup ? (
+                        <GroupHeaderBar
+                            title={data.title || "组"}
+                            childCount={groupChildCount}
+                            collapsed={isGroupCollapsed}
+                            accentColor={groupAccentColor}
+                            palette={groupAccentPalette}
+                            theme={theme}
+                            readOnly={readOnly || Boolean(data.metadata?.locked)}
+                            editing={isEditingTitle}
+                            draft={titleDraft}
+                            titleInputRef={titleInputRef}
+                            onDraftChange={setTitleDraft}
+                            onEditTitle={handleEditTitle}
+                            onCommitTitle={finishTitleEditing}
+                            onCancelTitle={handleCancelTitle}
+                            onToggleCollapsed={handleToggleGroupCollapsed}
+                            onChangeAccentColor={handleChangeGroupAccentColor}
+                        />
+                    ) : (
                         <NodeContent
                             node={data}
                             scale={scale}
+                            renderLOD={effectiveRenderLOD}
+                            mediaActive={mediaActive}
+                            onMediaPlayRequest={onMediaPlayRequest}
+                            onMediaDeactivate={onMediaDeactivate}
                             theme={theme}
                             isSelected={isSelected}
                             now={now}
@@ -456,14 +526,24 @@ export const CanvasNode = React.memo(function CanvasNode({
                             onConvertDraft={referenceSelectionState ? undefined : onConvertDraft}
                             isConvertingDraft={isConvertingDraft}
                             onViewImage={onViewImage}
+                            onCapturePanoramaView={onCapturePanoramaView}
+                            onExportPanoramaFourViews={onExportPanoramaFourViews}
                             onToggleBatch={handleToggleBatch}
                             onSetBatchPrimary={handleSetBatchPrimary}
                             onMoveStart={handlePointerDown}
                         />
-                    ) : null}
+                    )}
                 </div>
 
                 {!isGroup && !hasMediaContent ? <div className="pointer-events-none absolute inset-x-0 bottom-0 h-12" style={{ background: `linear-gradient(to top, ${theme.canvas.background}66, transparent)` }} /> : null}
+                {showMediaBottomInfo ? (
+                    <MediaBottomInfoOverlay
+                        node={data}
+                        dimensionLabel={mediaDimensionLabel}
+                        uploadStatusLabel={uploadStatusLabel}
+                        visible={mediaBottomInfoVisible}
+                    />
+                ) : null}
 
                 {showChrome && data.type === CanvasNodeType.Text && data.metadata?.workflowKind !== "character" && !referenceSelectionState && isSelected && onOpenTextEditor ? (
                     <button
@@ -486,16 +566,11 @@ export const CanvasNode = React.memo(function CanvasNode({
                     </div>
                 ) : null}
 
-                {!readOnly && !referenceSelectionState ? <ResizeHandle corner="top-left" onPointerDown={handleResizePointerDown} /> : null}
-                {!readOnly && !referenceSelectionState ? <ResizeHandle corner="top-right" onPointerDown={handleResizePointerDown} /> : null}
-                {!readOnly && !referenceSelectionState ? <ResizeHandle corner="bottom-left" onPointerDown={handleResizePointerDown} /> : null}
-                {!readOnly && !referenceSelectionState ? <ResizeHandle corner="bottom-right" onPointerDown={handleResizePointerDown} /> : null}
+                {!readOnly && !referenceSelectionState && !isGroupCollapsed ? <ResizeHandle corner="top-left" onPointerDown={handleResizePointerDown} /> : null}
+                {!readOnly && !referenceSelectionState && !isGroupCollapsed ? <ResizeHandle corner="top-right" onPointerDown={handleResizePointerDown} /> : null}
+                {!readOnly && !referenceSelectionState && !isGroupCollapsed ? <ResizeHandle corner="bottom-left" onPointerDown={handleResizePointerDown} /> : null}
+                {!readOnly && !referenceSelectionState && !isGroupCollapsed ? <ResizeHandle corner="bottom-right" onPointerDown={handleResizePointerDown} /> : null}
                 {hasMediaVersionHistory(data) && onOpenMediaVersions && !referenceSelectionState ? <MediaVersionBadge node={data} theme={theme} onOpen={handleOpenMediaVersions} /> : null}
-                {hasMediaContent && !referenceSelectionState && !data.metadata?.fileUpload && !hasImageContent && !hasVideoContent ? (
-                    <div className="pointer-events-none absolute right-3 top-3 z-[60] max-w-[min(calc(100%-24px),200px)]">
-                        <MediaInfoBadge node={data} theme={theme} />
-                    </div>
-                ) : null}
             </div>
 
             {!readOnly && !referenceSelectionState && !isGroup ? (
@@ -508,5 +583,294 @@ export const CanvasNode = React.memo(function CanvasNode({
             {panelPortal}
         </div>
     );
-});
+}, areCanvasNodePropsEqual);
+
+function canvasNodeUsesCustomContent(type: CanvasNodeType) {
+    return type === CanvasNodeType.Config || type === CanvasNodeType.Director;
+}
+
+/**
+ * 显式 React.memo 比较函数（对齐影策防陪跑策略）：
+ * - 对 batchMotion / connectionApproach 按值比较，避免临时对象引用击穿 memo；
+ * - 图片/视频/文本等节点不调用 renderNodeContent，无面板节点不调用 renderPanel，跳过对应函数引用变动避免整屏重渲染。
+ */
+function areCanvasNodePropsEqual(previous: CanvasNodeProps, next: CanvasNodeProps) {
+    return (
+        previous.data === next.data &&
+        previous.scale === next.scale &&
+        previous.renderLOD === next.renderLOD &&
+        previous.mediaActive === next.mediaActive &&
+        previous.onMediaPlayRequest === next.onMediaPlayRequest &&
+        previous.onMediaDeactivate === next.onMediaDeactivate &&
+        previous.isSelected === next.isSelected &&
+        previous.isRelated === next.isRelated &&
+        previous.isFocusRelated === next.isFocusRelated &&
+        previous.isConnectionTarget === next.isConnectionTarget &&
+        previous.connectionApproach?.x === next.connectionApproach?.x &&
+        previous.connectionApproach?.y === next.connectionApproach?.y &&
+        previous.isConnecting === next.isConnecting &&
+        previous.referenceSelectionState === next.referenceSelectionState &&
+        previous.showPanel === next.showPanel &&
+        previous.showImageInfo === next.showImageInfo &&
+        previous.readOnly === next.readOnly &&
+        previous.mentionReferences === next.mentionReferences &&
+        previous.now === next.now &&
+        (previous.renderPanel === next.renderPanel || (!previous.showPanel && !next.showPanel)) &&
+        (previous.renderNodeContent === next.renderNodeContent || !canvasNodeUsesCustomContent(next.data.type)) &&
+        previous.batchCount === next.batchCount &&
+        previous.groupChildCount === next.groupChildCount &&
+        previous.isGroupDropTarget === next.isGroupDropTarget &&
+        previous.batchExpanded === next.batchExpanded &&
+        previous.batchClosing === next.batchClosing &&
+        previous.batchOpening === next.batchOpening &&
+        previous.batchRecovering === next.batchRecovering &&
+        previous.batchMotion?.x === next.batchMotion?.x &&
+        previous.batchMotion?.y === next.batchMotion?.y &&
+        previous.batchMotion?.index === next.batchMotion?.index &&
+        previous.onMouseDown === next.onMouseDown &&
+        previous.onHoverStart === next.onHoverStart &&
+        previous.onHoverEnd === next.onHoverEnd &&
+        previous.onConnectStart === next.onConnectStart &&
+        previous.onResize === next.onResize &&
+        previous.onContentChange === next.onContentChange &&
+        previous.onTitleChange === next.onTitleChange &&
+        previous.onToggleGroupCollapsed === next.onToggleGroupCollapsed &&
+        previous.onChangeGroupAccentColor === next.onChangeGroupAccentColor &&
+        previous.onToggleBatch === next.onToggleBatch &&
+        previous.onSetBatchPrimary === next.onSetBatchPrimary &&
+        previous.onRetry === next.onRetry &&
+        previous.onUpload === next.onUpload &&
+        previous.onConvertDraft === next.onConvertDraft &&
+        previous.isConvertingDraft === next.isConvertingDraft &&
+        previous.onViewImage === next.onViewImage &&
+        previous.onCapturePanoramaView === next.onCapturePanoramaView &&
+        previous.onExportPanoramaFourViews === next.onExportPanoramaFourViews &&
+        previous.onOpenMediaVersions === next.onOpenMediaVersions &&
+        previous.onOpenTextEditor === next.onOpenTextEditor &&
+        previous.onSelectReference === next.onSelectReference &&
+        previous.onContextMenu === next.onContextMenu
+    );
+}
+
+/** 分组节点唯一权威标题控制条：展开态与折叠态共用，提供折叠切换、唯一可编辑标题（双击/铅笔按钮）、子节点计数徽章与 7 色圆点色盘。 */
+function GroupHeaderBar({
+    title,
+    childCount,
+    collapsed,
+    accentColor,
+    palette,
+    theme,
+    readOnly,
+    editing,
+    draft,
+    titleInputRef,
+    onDraftChange,
+    onEditTitle,
+    onCommitTitle,
+    onCancelTitle,
+    onToggleCollapsed,
+    onChangeAccentColor,
+}: {
+    title: string;
+    childCount: number;
+    collapsed: boolean;
+    accentColor?: CanvasGroupAccentColor;
+    palette: ReturnType<typeof resolveCanvasGroupAccentPalette>;
+    theme: CanvasTheme;
+    readOnly: boolean;
+    editing: boolean;
+    draft: string;
+    titleInputRef: React.RefObject<HTMLInputElement | null>;
+    onDraftChange: (value: string) => void;
+    onEditTitle: () => void;
+    onCommitTitle: () => void;
+    onCancelTitle: () => void;
+    onToggleCollapsed: () => void;
+    onChangeAccentColor: (color: CanvasGroupAccentColor) => void;
+}) {
+    const [paletteOpen, setPaletteOpen] = useState(false);
+    const popoverRef = useRef<HTMLDivElement>(null);
+
+    useEffect(() => {
+        if (!paletteOpen) return;
+        const handleOutside = (event: PointerEvent) => {
+            if (event.target instanceof Node && popoverRef.current?.contains(event.target)) return;
+            setPaletteOpen(false);
+        };
+        const handleKeyDown = (event: KeyboardEvent) => {
+            if (event.key === "Escape") setPaletteOpen(false);
+        };
+        window.addEventListener("pointerdown", handleOutside, true);
+        window.addEventListener("keydown", handleKeyDown);
+        return () => {
+            window.removeEventListener("pointerdown", handleOutside, true);
+            window.removeEventListener("keydown", handleKeyDown);
+        };
+    }, [paletteOpen]);
+
+    const currentDot = accentColor ? CANVAS_GROUP_ACCENT_STYLES[accentColor]?.dot : theme.node.muted;
+
+    return (
+        <div
+            data-group-header
+            className={`flex w-full items-center justify-between gap-2 px-3 ${collapsed ? "h-full" : "self-start border-b py-2"}`}
+            style={{
+                background: palette?.headerBg ?? "transparent",
+                borderColor: palette?.border ?? theme.node.stroke,
+                color: palette?.title ?? theme.node.text,
+            }}
+        >
+            <div className="flex min-w-0 flex-1 items-center gap-2">
+                <button
+                    type="button"
+                    data-canvas-no-drag
+                    data-group-collapse-toggle
+                    disabled={readOnly}
+                    aria-label={collapsed ? "展开分组" : "折叠分组"}
+                    title={collapsed ? "展开分组" : "折叠分组"}
+                    className="inline-flex size-6 shrink-0 items-center justify-center rounded-md transition-colors hover:bg-black/10 disabled:cursor-not-allowed disabled:opacity-40 dark:hover:bg-white/10"
+                    onMouseDown={stopEventPropagation}
+                    onPointerDown={stopEventPropagation}
+                    onDoubleClick={stopEventPropagation}
+                    onClick={(event) => {
+                        event.stopPropagation();
+                        onToggleCollapsed();
+                    }}
+                >
+                    {collapsed ? <ChevronRight className="size-4" /> : <ChevronDown className="size-4" />}
+                </button>
+                {editing ? (
+                    <input
+                        ref={titleInputRef}
+                        autoFocus
+                        data-canvas-no-drag
+                        value={draft}
+                        maxLength={64}
+                        aria-label="分组名称"
+                        className="h-6 min-w-16 flex-1 rounded bg-black/5 px-1.5 text-xs font-semibold outline-none ring-1 ring-current/30 dark:bg-white/10"
+                        style={{ color: palette?.title ?? theme.node.text }}
+                        onMouseDown={stopEventPropagation}
+                        onPointerDown={stopEventPropagation}
+                        onDoubleClick={stopEventPropagation}
+                        onChange={(event) => onDraftChange(event.target.value)}
+                        onFocus={(event) => {
+                            const input = event.currentTarget;
+                            input.setSelectionRange(0, input.value.length, "backward");
+                            input.scrollLeft = 0;
+                        }}
+                        onBlur={onCommitTitle}
+                        onKeyDown={(event) => {
+                            if (event.key === "Enter") event.currentTarget.blur();
+                            if (event.key === "Escape") onCancelTitle();
+                        }}
+                    />
+                ) : (
+                    <div
+                        className="group/title flex min-w-0 items-center gap-1"
+                        onDoubleClick={(event) => {
+                            if (readOnly) return;
+                            event.stopPropagation();
+                            onEditTitle();
+                        }}
+                    >
+                        <span className="truncate text-xs font-semibold" title={title}>
+                            {title}
+                        </span>
+                        {!readOnly ? (
+                            <button
+                                type="button"
+                                data-canvas-no-drag
+                                data-group-rename-trigger
+                                aria-label={`编辑分组名称：${title}`}
+                                title="重命名分组"
+                                className="inline-flex size-5 shrink-0 items-center justify-center rounded opacity-55 transition-opacity hover:bg-black/10 hover:opacity-100 group-hover/title:opacity-100 dark:hover:bg-white/10"
+                                onMouseDown={stopEventPropagation}
+                                onPointerDown={stopEventPropagation}
+                                onDoubleClick={stopEventPropagation}
+                                onClick={(event) => {
+                                    event.stopPropagation();
+                                    onEditTitle();
+                                }}
+                            >
+                                <Pencil className="size-3" />
+                            </button>
+                        ) : null}
+                    </div>
+                )}
+                <span
+                    data-group-child-badge
+                    className="inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-[11px] font-medium tabular-nums"
+                    style={{
+                        background: palette?.badgeBg ?? theme.toolbar.panel,
+                        color: palette?.badgeText ?? theme.node.muted,
+                    }}
+                >
+                    {childCount} 个节点
+                </span>
+            </div>
+            {!readOnly ? (
+                <div ref={popoverRef} className="relative shrink-0" data-canvas-no-drag>
+                    <button
+                        type="button"
+                        data-canvas-no-drag
+                        data-group-accent-trigger
+                        aria-label="切换分组颜色"
+                        aria-expanded={paletteOpen}
+                        title="切换分组颜色"
+                        className="inline-flex h-6 items-center gap-1.5 rounded-md px-1.5 text-xs transition-colors hover:bg-black/10 dark:hover:bg-white/10"
+                        onMouseDown={stopEventPropagation}
+                        onPointerDown={stopEventPropagation}
+                        onClick={(event) => {
+                            event.stopPropagation();
+                            setPaletteOpen((open) => !open);
+                        }}
+                    >
+                        <span className="size-3 rounded-full border border-black/15" style={{ background: currentDot }} />
+                        <Palette className="size-3.5 opacity-75" />
+                    </button>
+                    {paletteOpen ? (
+                        <div
+                            data-canvas-no-drag
+                            data-group-accent-popover
+                            role="listbox"
+                            aria-label="分组语义色盘"
+                            className="absolute right-0 top-full z-[90] mt-1.5 flex items-center gap-1.5 rounded-xl border p-2 shadow-lg backdrop-blur-xl"
+                            style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border }}
+                            onMouseDown={stopEventPropagation}
+                            onPointerDown={stopEventPropagation}
+                        >
+                            {CANVAS_GROUP_ACCENT_ORDER.map((color) => {
+                                const info = CANVAS_GROUP_ACCENT_STYLES[color];
+                                const active = accentColor === color;
+                                return (
+                                    <button
+                                        key={color}
+                                        type="button"
+                                        role="option"
+                                        aria-selected={active}
+                                        aria-label={info.label}
+                                        title={info.label}
+                                        data-group-accent-option={color}
+                                        className="relative flex size-6 items-center justify-center rounded-full border transition-transform hover:scale-110 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2"
+                                        style={{
+                                            background: info.dot,
+                                            borderColor: active ? theme.node.text : "rgba(255,255,255,0.4)",
+                                        }}
+                                        onClick={(event) => {
+                                            event.stopPropagation();
+                                            onChangeAccentColor(color);
+                                            setPaletteOpen(false);
+                                        }}
+                                    >
+                                        {active ? <Check className="size-3.5 text-white stroke-[2.5]" /> : null}
+                                    </button>
+                                );
+                            })}
+                        </div>
+                    ) : null}
+                </div>
+            ) : null}
+        </div>
+    );
+}
 

@@ -3,12 +3,13 @@ import { ChevronLeft, ChevronRight, Download, Maximize, Pause, Play, Volume2, Vo
 
 import { useResourceAccessUrl } from "@/shared/hooks/use-resource-access-url";
 import { formatPreviewTime } from "@/features/canvas/workspace/utils/canvas-node-helpers";
+import type { PanoramaFourViewItem } from "./canvas-panorama-viewer";
 import { useCanvasMediaRuntime } from "./canvas-media-runtime";
 
 const CanvasPanoramaViewer = lazy(() => import("@/features/canvas/workspace/components/canvas-panorama-viewer"));
 const VIDEO_PREVIEW_CONTROL_CLASS = "flex size-9 items-center justify-center rounded-lg text-white transition-colors hover:bg-white/10";
 
-export function FullscreenPreview({ src, storageKey, alt, isVideo, isPanorama, proxyGeneratedPanorama = false, onDownload, onClose, hasPrev, hasNext, onPrev, onNext }: { src: string; storageKey?: string; alt: string; isVideo?: boolean; isPanorama?: boolean; proxyGeneratedPanorama?: boolean; onDownload: () => void; onClose: () => void; hasPrev?: boolean; hasNext?: boolean; onPrev?: () => void; onNext?: () => void }) {
+export function FullscreenPreview({ src, storageKey, alt, isVideo, isPanorama, proxyGeneratedPanorama = false, onDownload, onClose, hasPrev, hasNext, onPrev, onNext, onCapturePanoramaView, onExportPanoramaFourViews }: { src: string; storageKey?: string; alt: string; isVideo?: boolean; isPanorama?: boolean; proxyGeneratedPanorama?: boolean; onDownload: () => void; onClose: () => void; hasPrev?: boolean; hasNext?: boolean; onPrev?: () => void; onNext?: () => void; onCapturePanoramaView?: (blob: Blob) => void | Promise<void>; onExportPanoramaFourViews?: (views: PanoramaFourViewItem[]) => void | Promise<void> }) {
     const { playback } = useCanvasMediaRuntime();
     const previewOwner = "fullscreen-preview";
     const resolvedSrc = useResourceAccessUrl(storageKey, src, { variant: isVideo ? "playback" : "original" });
@@ -106,7 +107,14 @@ export function FullscreenPreview({ src, storageKey, alt, isVideo, isPanorama, p
             {isPanorama ? (
                 <div className="h-[85vh] w-[85vw] supports-[height:round(1px,1px)]:h-[round(85vh,1px)] supports-[height:round(1px,1px)]:w-[round(85vw,1px)] overflow-hidden rounded-2xl shadow-[0_24px_72px_rgba(0,0,0,0.4)]" onClick={(event) => event.stopPropagation()}>
                     <Suspense fallback={null}>
-                        <CanvasPanoramaViewer src={resolvedSrc} alt={alt} proxyGeneratedPanorama={proxyGeneratedPanorama} immersive />
+                        <CanvasPanoramaViewer
+                            src={resolvedSrc}
+                            alt={alt}
+                            proxyGeneratedPanorama={proxyGeneratedPanorama}
+                            immersive
+                            onCaptureCurrentView={onCapturePanoramaView}
+                            onExportFourViews={onExportPanoramaFourViews}
+                        />
                     </Suspense>
                 </div>
             ) : isVideo ? (

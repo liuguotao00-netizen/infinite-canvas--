@@ -1,10 +1,11 @@
-import { useCallback, useMemo, type MouseEvent as ReactMouseEvent } from "react";
+import { useCallback, useLayoutEffect, useMemo, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { CanvasTopBar } from "../../components/canvas-top-bar";
 import { CanvasShareModal } from "../../components/canvas-share-modal";
 import { CanvasFloatingNav } from "../../components/canvas-floating-nav";
 import { CanvasSidePanel } from "../../components/canvas-side-panel";
 import { InfiniteCanvas } from "../../components/mfncanvas";
 import { CanvasGestureRenderWindow } from "../../components/canvas-gesture-render-window";
+import { CanvasAlignmentQueryProvider } from "../../components/canvas-alignment-query-context";
 import { CanvasWorldLayers } from "../../components/canvas-world-layers";
 import { CanvasLeaferGraphicsLayer } from "../../components/canvas-leafer-graphics-layer";
 import { CanvasConnectionDrafts } from "../../components/canvas-connection-drafts";
@@ -34,25 +35,38 @@ const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
 
 /** CanvasPageStage：页面视图拆分组件，依赖通过 CanvasPageModel 显式注入。 */
 export function CanvasPageStage({ view }: { view: CanvasPageModel }) {
-    const { state, tasks, history, renderData, viewport: viewportDomain, nodeActions, nodeLayout, directorReference, imports, interactions } = view;
-    const { navigate, containerRef, assetInsertPositionRef, draggedAssetPayloadRef, effectiveConfig, currentProject, theme, nodesRef, shareOpen, setShareOpen, nodes, viewport, canvasTool, size, selectedNodeIds, setSelectedNodeIds, selectedConnectionId, setSelectedConnectionId, hoveredNodeId, setHoveredNodeId, connectingParams, connectionTargetNodeId, connectionApproach, pendingConnectionCreate, selectionBox, setContextMenu, nodeCreatePosition, setNodeCreatePosition, backgroundMode, showImageInfo, hideNodeConnections, sidePanel, setSidePanel, sidePanelTab, shortcutsOpen, setShortcutsOpen, setAssetPickerOpen, setAssetPickerTab, setToolbarNodeId, setNodeImageSettingsOpen, dialogNodeId, setDialogNodeId, setOpenDirectorNodeId, setPreviewNodeId, setMediaVersionNodeId, agentPanel, setAgentPanel, setAssistantMounted, titleEditing, setTitleEditing, titleDraft, setTitleDraft, historyState, collapsingBatchIds, openingBatchIds, dropTargetGroupId, nodeStackOrder, referencePickerNodeId, isNodeDragging, projectId } = state;
+    const { state, tasks, history, renderData, viewport: viewportDomain, nodeActions, nodeLayout, directorReference, imports, interactions, extraTools } = view;
+    const { navigate, message, containerRef, assetInsertPositionRef, draggedAssetPayloadRef, effectiveConfig, currentProject, isDraftProject, theme, nodesRef, shareOpen, setShareOpen, nodes, viewport, canvasTool, size, selectedNodeIds, setSelectedNodeIds, selectedConnectionId, setSelectedConnectionId, reconnectingConnectionId, hoveredNodeId, setHoveredNodeId, connectingParams, connectionTargetNodeId, connectionApproach, pendingConnectionCreate, selectionBox, setContextMenu, nodeCreatePosition, setNodeCreatePosition, backgroundMode, connectionStyle, showImageInfo, hideNodeConnections, sidePanel, setSidePanel, sidePanelTab, shortcutsOpen, setShortcutsOpen, setAssetPickerOpen, setAssetPickerTab, setToolbarNodeId, setNodeImageSettingsOpen, dialogNodeId, setDialogNodeId, setOpenDirectorNodeId, setPreviewNodeId, setMediaVersionNodeId, agentPanel, setAgentPanel, setAssistantMounted, titleEditing, setTitleEditing, titleDraft, setTitleDraft, historyState, collapsingBatchIds, openingBatchIds, dropTargetGroupId, nodeStackOrder, referencePickerNodeId, isNodeDragging, projectId, registerPendingConnectionMenuLeaveHandler } = state;
+
+    // 当 xstate 从 pendingConnectionMenu 被任意转换抢占或取消时，同步释放 InteractionCoordinator 的 connection-menu 租约，杜绝画布交互死锁。
+    useLayoutEffect(() => {
+        return registerPendingConnectionMenuLeaveHandler(() => {
+            if (view.editor.interaction.current?.kind === "connection-menu") {
+                view.editor.interaction.cancel();
+            }
+        });
+    }, [registerPendingConnectionMenuLeaveHandler, view.editor.interaction]);
     const { handleStopNode, executeGeneration, executeRetry } = tasks;
     const { undoCanvas, redoCanvas } = history;
-    const { visibleNodes, visibleNodeIds, nodeRenderLODById, queryGesturePreview, nodeById, activeNodeId, batchChildCountById, groupChildCountById, batchMotionById, relatedHighlight, visibleConnections, configInputsById, mentionReferencesByNodeId, mediaReferencePanel, connectedNodesByNodeId, referenceConnectedNodeIds, videoFrameOptionsByNodeId, videoResourceOptionsByNodeId } = renderData;
+    const { hiddenGroupChildIds, hiddenRenderNodeIds, visibleNodes, visibleNodeIds, nodeRenderLODById, queryGesturePreview, spatialIndex, nodeById, activeNodeId, batchChildCountById, groupChildCountById, batchMotionById, relatedHighlight, visibleConnections, configInputsById, mentionReferencesByNodeId, mediaReferencePanel, connectedNodesByNodeId, referenceConnectedNodeIds, videoFrameOptionsByNodeId, videoResourceOptionsByNodeId } = renderData;
     const { toggleSidePanelTab } = viewportDomain;
-    const { createNode, deselectCanvas, toggleBatchExpanded, setBatchPrimary, handleNodeContentChange, handleNodeTitleChange, handleNodePromptChange, handleConfigNodeChange, openTextEditor } = nodeActions;
+    const { createNode, deleteNodes, deselectCanvas, toggleGroupCollapsed, changeGroupAccentColor, toggleBatchExpanded, setBatchPrimary, handleNodeContentChange, handleNodeTitleChange, handleNodePromptChange, handleConfigNodeChange, openTextEditor } = nodeActions;
     const { handleNodeResize, focusNode } = nodeLayout;
-    const { disconnectNodeReference, moveNodeReference, startNodeReferenceSelection, selectNodeReference } = directorReference;
+    const { disconnectNodeReference, moveNodeReference, replaceNodeReferenceWithNode, replaceNodeReferenceWithFile, startNodeReferenceSelection, selectNodeReference } = directorReference;
     const { handleUploadRequest, handleDrop, handleAssetInsert } = imports;
-    const { createConnectedNode, createAndOpenProject, deleteCurrentProject, handleCanvasMouseDown, handleNodeMouseDown, handleConnectStart, startTitleEditing, finishTitleEditing, handleCanvasContextMenu, handleCanvasDoubleClick } = interactions;
-    const filterConnections = useCallback((items: Parameters<typeof filterCanvasDisplayConnections>[0]) =>
-        filterCanvasDisplayConnections(items, {
+    const { createConnectedNode, createAndOpenProject, deleteCurrentProject, handleCanvasMouseDown, handleNodeMouseDown, handleSelectConnection, hitTestConnection, handleConnectStart, handleReconnectStart, startTitleEditing, finishTitleEditing, handleCanvasContextMenu, handleCanvasDoubleClick } = interactions;
+    const filterConnections = useCallback((items: Parameters<typeof filterCanvasDisplayConnections>[0]) => {
+        const visibleByGroup = hiddenGroupChildIds.size
+            ? items.filter((conn) => !hiddenGroupChildIds.has(conn.fromNodeId) && !hiddenGroupChildIds.has(conn.toNodeId))
+            : items;
+        return filterCanvasDisplayConnections(visibleByGroup, {
             enabled: hideNodeConnections,
             hoveredNodeId,
             selectedNodeIds,
             activeNodeId,
-            selectedConnectionId,
-        }), [activeNodeId, hideNodeConnections, hoveredNodeId, selectedConnectionId, selectedNodeIds]);
+            selectedConnectionId: selectedConnectionId || reconnectingConnectionId,
+        });
+    }, [activeNodeId, hiddenGroupChildIds, hideNodeConnections, hoveredNodeId, reconnectingConnectionId, selectedConnectionId, selectedNodeIds]);
 
     const convertingDraftTaskIds = useMemo<ReadonlySet<string>>(() => {
         let taskIds: Set<string> | null = null;
@@ -70,19 +84,17 @@ export function CanvasPageStage({ view }: { view: CanvasPageModel }) {
         return taskIds ?? EMPTY_STRING_SET;
     }, [nodes]);
 
-    const handleSelectConnection = useCallback((connectionId: string) => {
-        setSelectedConnectionId(connectionId);
-        setSelectedNodeIds(new Set());
-        setToolbarNodeId(null);
-        setContextMenu(null);
-    }, [setContextMenu, setSelectedConnectionId, setSelectedNodeIds, setToolbarNodeId]);
-
     const handleConnectionContextMenu = useCallback((event: ReactMouseEvent<SVGPathElement>, connection: CanvasConnection) => {
+        if (extraTools.batchConnectActive) {
+            event.preventDefault();
+            event.stopPropagation();
+            return;
+        }
         setSelectedConnectionId(connection.id);
         setSelectedNodeIds(new Set());
         setToolbarNodeId(null);
         setContextMenu({ type: "connection", x: event.clientX, y: event.clientY, connectionId: connection.id });
-    }, [setContextMenu, setSelectedConnectionId, setSelectedNodeIds, setToolbarNodeId]);
+    }, [extraTools.batchConnectActive, setContextMenu, setSelectedConnectionId, setSelectedNodeIds, setToolbarNodeId]);
 
     const handleNodeHoverEnd = useCallback((nodeId: string) => {
         setHoveredNodeId((current) => (current === nodeId ? null : current));
@@ -125,8 +137,16 @@ export function CanvasPageStage({ view }: { view: CanvasPageModel }) {
     const handleNodeContextMenu = useCallback((event: ReactMouseEvent, id: string) => {
         event.preventDefault();
         event.stopPropagation();
+        if (extraTools.batchConnectActive) return;
         setContextMenu({ type: "node", x: event.clientX, y: event.clientY, nodeId: id });
-    }, [setContextMenu]);
+    }, [extraTools.batchConnectActive, setContextMenu]);
+
+    const handleRemoveBrokenNode = useCallback(
+        (nodeId: string) => {
+            deleteNodes(new Set([nodeId]));
+        },
+        [deleteNodes],
+    );
 
     const renderPanel = useCallback((panelNode: CanvasNodeData) => (
         panelNode.type === CanvasNodeType.Config ? (
@@ -143,6 +163,8 @@ export function CanvasPageStage({ view }: { view: CanvasPageModel }) {
                     onStartSelection={startNodeReferenceSelection}
                     movableIds={mediaReferencePanel?.movableIds}
                     onMove={moveNodeReference}
+                    onReplaceReferenceWithNode={(oldId, newId) => replaceNodeReferenceWithNode(panelNode.id, oldId, newId)}
+                    onReplaceReferenceWithFile={(oldId, file) => void replaceNodeReferenceWithFile(panelNode.id, oldId, file)}
                 />
             </CanvasConfigComposer>
         ) : panelNode.type === CanvasNodeType.Director ? null : (
@@ -153,6 +175,8 @@ export function CanvasPageStage({ view }: { view: CanvasPageModel }) {
                 connectedNodes={mediaReferencePanel?.connected ?? connectedNodesByNodeId.get(panelNode.id) ?? EMPTY_CONNECTED_NODES}
                 movableReferenceIds={mediaReferencePanel?.movableIds}
                 onMoveReference={moveNodeReference}
+                onReplaceReferenceWithNode={replaceNodeReferenceWithNode}
+                onReplaceReferenceWithFile={(targetId, oldId, file) => void replaceNodeReferenceWithFile(targetId, oldId, file)}
                 videoFrameOptions={videoFrameOptionsByNodeId.get(panelNode.id) ?? EMPTY_VIDEO_FRAME_OPTIONS}
                 videoResourceOptions={videoResourceOptionsByNodeId.get(panelNode.id) ?? EMPTY_VIDEO_RESOURCE_OPTIONS}
                 onPromptChange={handleNodePromptChange}
@@ -184,6 +208,8 @@ export function CanvasPageStage({ view }: { view: CanvasPageModel }) {
         mentionReferencesByNodeId,
         moveNodeReference,
         projectId,
+        replaceNodeReferenceWithFile,
+        replaceNodeReferenceWithNode,
         setDialogNodeId,
         setNodeImageSettingsOpen,
         setToolbarNodeId,
@@ -224,63 +250,136 @@ export function CanvasPageStage({ view }: { view: CanvasPageModel }) {
         videoResourceOptionsByNodeId,
     ]);
 
+    const handleStageNodeMouseDown = useCallback(
+        (event: ReactPointerEvent, nodeId: string) => {
+            if (extraTools.batchConnectActive) {
+                if (event.button !== 0) return;
+                event.preventDefault();
+                event.stopPropagation();
+                extraTools.completeBatchConnect(nodeId);
+                return;
+            }
+            handleNodeMouseDown(event, nodeId);
+        },
+        [extraTools, handleNodeMouseDown],
+    );
+
+    // 批量连线态下点击任意空白处（左键/修饰键/抓手单击/右键单击/双击）统一退出 batchConnecting 回到 idle。
+    const handleStageCanvasMouseDown = useCallback(
+        (event: ReactPointerEvent<HTMLDivElement>) => {
+            if (referencePickerNodeId) return;
+            if (extraTools.batchConnectActive) {
+                extraTools.cancelBatchConnect();
+                return;
+            }
+            handleCanvasMouseDown(event);
+        },
+        [extraTools, handleCanvasMouseDown, referencePickerNodeId],
+    );
+
+    const handleStageCanvasDeselect = useCallback(() => {
+        if (extraTools.batchConnectActive) {
+            extraTools.cancelBatchConnect();
+            return;
+        }
+        deselectCanvas();
+    }, [deselectCanvas, extraTools]);
+
+    const handleStageCanvasContextMenu = useCallback(
+        (event: ReactMouseEvent) => {
+            if (extraTools.batchConnectActive) {
+                event.preventDefault();
+                extraTools.cancelBatchConnect();
+                return;
+            }
+            handleCanvasContextMenu(event);
+        },
+        [extraTools, handleCanvasContextMenu],
+    );
+
+    const handleStageCanvasDoubleClick = useCallback(
+        (event: ReactMouseEvent<HTMLDivElement>) => {
+            if (extraTools.batchConnectActive) {
+                extraTools.cancelBatchConnect();
+                return;
+            }
+            handleCanvasDoubleClick(event);
+        },
+        [extraTools, handleCanvasDoubleClick],
+    );
+
     return (
         <>
-            <CanvasTopBar
-                projectId={projectId}
-                title={currentProject?.title || "未命名画布"}
-                titleDraft={titleDraft}
-                isTitleEditing={titleEditing}
-                onTitleDraftChange={setTitleDraft}
-                onStartTitleEditing={startTitleEditing}
-                onFinishTitleEditing={finishTitleEditing}
-                onCancelTitleEditing={() => setTitleEditing(false)}
-                canUndo={historyState.canUndo}
-                canRedo={historyState.canRedo}
-                onHome={() => navigate("/")}
-                onProjects={() => navigate("/canvas")}
-                onCreateProject={createAndOpenProject}
-                onDeleteProject={deleteCurrentProject}
-                onImportImage={() => handleUploadRequest()}
-                onUndo={undoCanvas}
-                onRedo={redoCanvas}
-                shortcutsOpen={shortcutsOpen}
-                onShortcutsOpenChange={setShortcutsOpen}
-                assistantCollapsed={!agentPanel.open}
-                onExpandAssistant={() => {
-                    setAssistantMounted(true);
-                    setAgentPanel((current) => ({ ...current, open: true }));
-                }}
-                onShare={() => setShareOpen(true)}
-            />
+            {!extraTools.focusMode ? (
+                <CanvasTopBar
+                    projectId={projectId}
+                    title={currentProject?.title || "未命名画布"}
+                    titleDraft={titleDraft}
+                    isTitleEditing={titleEditing}
+                    onTitleDraftChange={setTitleDraft}
+                    onStartTitleEditing={startTitleEditing}
+                    onFinishTitleEditing={finishTitleEditing}
+                    onCancelTitleEditing={() => setTitleEditing(false)}
+                    canUndo={historyState.canUndo}
+                    canRedo={historyState.canRedo}
+                    onHome={() => navigate("/")}
+                    onProjects={() => navigate("/canvas")}
+                    onCreateProject={createAndOpenProject}
+                    onDeleteProject={deleteCurrentProject}
+                    onImportImage={() => handleUploadRequest()}
+                    onUndo={undoCanvas}
+                    onRedo={redoCanvas}
+                    shortcutsOpen={shortcutsOpen}
+                    onShortcutsOpenChange={setShortcutsOpen}
+                    assistantCollapsed={!agentPanel.open}
+                    onExpandAssistant={() => {
+                        setAssistantMounted(true);
+                        setAgentPanel((current) => ({ ...current, open: true }));
+                    }}
+                    onShare={() => {
+                        if (isDraftProject) {
+                            message.info("空白画布尚未保存，请先添加内容后再分享");
+                            return;
+                        }
+                        setShareOpen(true);
+                    }}
+                    onOpenHistory={() => extraTools.setHistoryOpen(true)}
+                />
+            ) : null}
             <CanvasShareModal
                 projectId={projectId}
-                open={shareOpen}
+                open={shareOpen && !isDraftProject}
+                isDraft={isDraftProject}
                 onClose={() => setShareOpen(false)}
                 beforeCreate={async () => {
+                    if (isDraftProject) return false;
                     await saveRemoteUserDataNow([projectId]);
                 }}
             />
-            <CanvasFloatingNav activeTab={sidePanelTab} panelOpen={sidePanel.open} onSelectTab={toggleSidePanelTab} />
+            {!extraTools.focusMode ? (
+                <>
+                    <CanvasFloatingNav activeTab={sidePanelTab} panelOpen={sidePanel.open} onSelectTab={toggleSidePanelTab} />
 
-            <CanvasSidePanel
-                nodes={nodes}
-                selectedNodeIds={selectedNodeIds}
-                open={sidePanel.open}
-                tab={sidePanelTab}
-                width={sidePanel.width}
-                onWidthChange={(width) => setSidePanel((current) => ({ ...current, width }))}
-                onFocusNode={focusNode}
-                onAssetDragStart={(payload) => {
-                    draggedAssetPayloadRef.current = payload;
-                }}
-                onAssetDragEnd={() => {
-                    window.setTimeout(() => {
-                        draggedAssetPayloadRef.current = null;
-                    }, 0);
-                }}
-                onInsertAsset={handleAssetInsert}
-            />
+                    <CanvasSidePanel
+                        nodes={nodes}
+                        selectedNodeIds={selectedNodeIds}
+                        open={sidePanel.open}
+                        tab={sidePanelTab}
+                        width={sidePanel.width}
+                        onWidthChange={(width) => setSidePanel((current) => ({ ...current, width }))}
+                        onFocusNode={focusNode}
+                        onAssetDragStart={(payload) => {
+                            draggedAssetPayloadRef.current = payload;
+                        }}
+                        onAssetDragEnd={() => {
+                            window.setTimeout(() => {
+                                draggedAssetPayloadRef.current = null;
+                            }, 0);
+                        }}
+                        onInsertAsset={handleAssetInsert}
+                    />
+                </>
+            ) : null}
 
             <InfiniteCanvas
                 containerRef={containerRef}
@@ -288,12 +387,12 @@ export function CanvasPageStage({ view }: { view: CanvasPageModel }) {
                 tool={canvasTool}
                 backgroundMode={backgroundMode}
                 controller={view.editor.viewport}
-                onCanvasMouseDown={(event) => {
-                    if (!referencePickerNodeId) handleCanvasMouseDown(event);
-                }}
-                onCanvasDeselect={referencePickerNodeId ? undefined : deselectCanvas}
-                onCanvasDoubleClick={handleCanvasDoubleClick}
-                onContextMenu={handleCanvasContextMenu}
+                hitTestConnection={referencePickerNodeId || extraTools.batchConnectActive ? undefined : hitTestConnection}
+                onConnectionSelect={referencePickerNodeId || extraTools.batchConnectActive ? undefined : handleSelectConnection}
+                onCanvasMouseDown={handleStageCanvasMouseDown}
+                onCanvasDeselect={referencePickerNodeId ? undefined : handleStageCanvasDeselect}
+                onCanvasDoubleClick={handleStageCanvasDoubleClick}
+                onContextMenu={handleStageCanvasContextMenu}
                 onDrop={handleDrop}
             >
                 <CanvasGestureRenderWindow
@@ -311,11 +410,26 @@ export function CanvasPageStage({ view }: { view: CanvasPageModel }) {
                     viewport={viewport}
                     theme={theme}
                     connections={gestureConnections}
+                    connectionStyle={connectionStyle}
+                    reconnectingConnectionId={reconnectingConnectionId}
                     nodeById={nodeById}
                     selectionBox={selectionBox}
                     selectedNodeIds={selectedNodeIds}
                 />
+                <CanvasAlignmentQueryProvider
+                    snapshot={{
+                        nodes,
+                        nodeById,
+                        spatialIndex,
+                        hiddenIds: hiddenRenderNodeIds,
+                        viewport,
+                        size,
+                        container: containerRef.current,
+                    }}
+                >
                 <CanvasWorldLayers
+                    projectId={projectId}
+                    containerRef={containerRef}
                     nodes={nodes}
                     visibleNodes={visibleNodes}
                     visibleNodeIds={visibleNodeIds}
@@ -329,6 +443,9 @@ export function CanvasPageStage({ view }: { view: CanvasPageModel }) {
                     relatedConnectionIds={relatedHighlight.connectionIds}
                     activeNodeId={activeNodeId}
                     selectedConnectionId={selectedConnectionId}
+                    hitTestConnection={referencePickerNodeId ? undefined : hitTestConnection}
+                    connectionStyle={connectionStyle}
+                    reconnectingConnectionId={reconnectingConnectionId}
                     connectionTargetNodeId={connectionTargetNodeId}
                     connectionApproach={connectionApproach}
                     nodeStackOrder={nodeStackOrder}
@@ -351,13 +468,16 @@ export function CanvasPageStage({ view }: { view: CanvasPageModel }) {
                     renderNodeContent={renderNodeContent}
                     onSelectConnection={handleSelectConnection}
                     onConnectionContextMenu={handleConnectionContextMenu}
-                    onNodeMouseDown={handleNodeMouseDown}
+                    onReconnectStart={handleReconnectStart}
+                    onNodeMouseDown={handleStageNodeMouseDown}
                     onNodeHoverStart={setHoveredNodeId}
                     onNodeHoverEnd={handleNodeHoverEnd}
                     onConnectStart={handleConnectStart}
                     onNodeResize={handleNodeResize}
                     onNodeContentChange={handleNodeContentChange}
                     onNodeTitleChange={handleNodeTitleChange}
+                    onToggleGroupCollapsed={toggleGroupCollapsed}
+                    onChangeGroupAccentColor={changeGroupAccentColor}
                     onToggleBatch={toggleBatchExpanded}
                     onSetBatchPrimary={setBatchPrimary}
                     onRetryNode={handleRetryNode}
@@ -365,11 +485,15 @@ export function CanvasPageStage({ view }: { view: CanvasPageModel }) {
                     canConvertDraft={canConvertDraft}
                     onConvertDraft={handleConvertDraft}
                     onViewImage={handleViewImage}
+                    onCapturePanoramaView={extraTools.handlePanoramaCaptureCurrentView}
+                    onExportPanoramaFourViews={extraTools.handlePanoramaExportFourViews}
                     onOpenMediaVersions={handleOpenMediaVersions}
                     onOpenTextEditor={openTextEditor}
                     onSelectReference={selectNodeReference}
                     onNodeContextMenu={handleNodeContextMenu}
+                    onRemoveNode={handleRemoveBrokenNode}
                 />
+                </CanvasAlignmentQueryProvider>
                 </>
                     )}
                 </CanvasGestureRenderWindow>
@@ -379,6 +503,7 @@ export function CanvasPageStage({ view }: { view: CanvasPageModel }) {
                 viewport={viewport}
                 theme={theme}
                 connectingParams={connectingParams}
+                connectionStyle={connectionStyle}
                 nodeById={nodeById}
             />
             {pendingConnectionCreate ? <ConnectionCreateMenu containerRef={containerRef} pending={pendingConnectionCreate} onCreate={(type) => createConnectedNode(type, pendingConnectionCreate)} disabledReason={(type) => interactions.connectionDisabledReason(type, pendingConnectionCreate)} onClose={() => view.editor.connection.close(pendingConnectionCreate)} /> : null}

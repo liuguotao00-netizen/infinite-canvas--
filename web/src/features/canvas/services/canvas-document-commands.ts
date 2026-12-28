@@ -45,6 +45,7 @@ export type CanvasDocumentPatch = Partial<
         | "agentConfig"
         | "autoTitlePending"
         | "backgroundMode"
+        | "connectionStyle"
         | "showImageInfo"
         | "viewport"
         | "sidePanel"
@@ -77,7 +78,13 @@ function mediaSourceFor(origin: CanvasChangeOrigin): CanvasMediaBindSource {
 }
 
 function touchesDocumentContent(patch: CanvasDocumentPatch) {
-    return Boolean(patch.nodes || patch.connections || patch.backgroundMode !== undefined || patch.showImageInfo !== undefined);
+    return Boolean(
+        patch.nodes ||
+            patch.connections ||
+            patch.backgroundMode !== undefined ||
+            Object.prototype.hasOwnProperty.call(patch, "connectionStyle") ||
+            patch.showImageInfo !== undefined,
+    );
 }
 
 /**

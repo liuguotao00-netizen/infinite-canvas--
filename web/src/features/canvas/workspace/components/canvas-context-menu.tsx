@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import type { ReactNode } from "react";
-import { BetweenHorizontalStart, GalleryHorizontal, GalleryHorizontalEnd, Maximize2, Plus, Trash2 } from "lucide-react";
+import { BetweenHorizontalStart, Copy, Download, GalleryHorizontal, GalleryHorizontalEnd, Maximize2, Plus, Trash2 } from "lucide-react";
 
 import { canvasGlassChrome, CANVAS_GLASS_BACKDROP_CLASS, canvasThemes } from "@/shared/lib/canvas-theme";
 import { useThemeStore } from "@/shared/stores/use-theme-store";
@@ -23,6 +23,8 @@ export function CanvasNodeContextMenu({
     decomposeLayersDisabledReason,
     onRegionEdit,
     onOpenTextEditor,
+    onCopyImagePng,
+    onBatchDownloadMedia,
 }: {
     menu: ContextMenuState;
     canCaptureVideoFrame: boolean;
@@ -37,6 +39,8 @@ export function CanvasNodeContextMenu({
     decomposeLayersDisabledReason?: string;
     onRegionEdit?: () => void;
     onOpenTextEditor?: () => void;
+    onCopyImagePng?: () => void;
+    onBatchDownloadMedia?: () => void;
 }) {
     const colorTheme = useThemeStore((state) => state.theme);
     const theme = canvasThemes[colorTheme];
@@ -74,6 +78,8 @@ export function CanvasNodeContextMenu({
             {onDecomposeLayers ? <MenuButton commandId="decomposeLayers" icon={<Plus className="size-4" />} label="分解图层" onClick={onDecomposeLayers} disabledReason={decomposeLayersDisabledReason} /> : null}
             {onOpenTextEditor ? <MenuButton commandId="openTextEditor" icon={<Maximize2 className="size-4" />} label="放大编辑" onClick={onOpenTextEditor} /> : null}
             {onRegionEdit ? <MenuButton commandId="regionEdit" icon={<Plus className="size-4" />} label="区域编辑" onClick={onRegionEdit} /> : null}
+            {onCopyImagePng ? <MenuButton commandId="copyImagePng" icon={<Copy className="size-4" />} label="复制图片（PNG）" onClick={onCopyImagePng} /> : null}
+            {onBatchDownloadMedia ? <MenuButton commandId="batchDownloadMedia" icon={<Download className="size-4" />} label="批量下载选区媒体" onClick={onBatchDownloadMedia} /> : null}
             {menu.type === "node" ? <MenuButton commandId="duplicate" icon={<Plus className="size-4" />} label="复制" onClick={onDuplicate} /> : null}
             {onCopyGenerationConfig ? <MenuButton commandId="copyConfig" icon={<Plus className="size-4" />} label="复制生成配置" onClick={onCopyGenerationConfig} /> : null}
             <MenuButton commandId="delete" icon={<Trash2 className="size-4" />} label="删除" onClick={onDelete} danger />

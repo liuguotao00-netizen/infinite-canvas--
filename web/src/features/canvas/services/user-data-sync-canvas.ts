@@ -47,6 +47,7 @@ type UserDataSyncCanvasDeps = {
     markBaselineDirty?: (projectId: string) => void;
     markJournalDirty?: (projectId: string) => void;
     invalidateProjectCleanMarker?: (projectId: string) => void;
+    notifyOutboxListeners?: () => void;
 };
 
 const CANVAS_DELETE_OUTBOX_KEY = "mfncanvas:canvas-delete-outbox";
@@ -86,6 +87,7 @@ export function createUserDataSyncCanvasOps(deps: UserDataSyncCanvasDeps) {
 
     async function persistDeleteOutbox() {
         await scopedIndexedDbStorage(getActiveUserScope()).setItem(outboxStorageKey(), JSON.stringify(deleteOutbox));
+        deps.notifyOutboxListeners?.();
     }
 
     async function loadDeleteOutbox() {
@@ -93,6 +95,7 @@ export function createUserDataSyncCanvasOps(deps: UserDataSyncCanvasDeps) {
         if (deleteOutboxLoadedScope === scope) return;
         deleteOutboxLoadedScope = scope;
         deleteOutbox = parseDeleteOutbox(await scopedIndexedDbStorage(scope).getItem(outboxStorageKey()));
+        deps.notifyOutboxListeners?.();
     }
 
     /**
@@ -106,7 +109,8 @@ export function createUserDataSyncCanvasOps(deps: UserDataSyncCanvasDeps) {
         if (!projectIds.length) return;
         const remoteUserId = deps.getActiveRemoteUserId();
         if (!remoteUserId || !currentAccountId()) {
-            // 未登录只有本地画布：直接清理本地 durable 文档。
+            // 未登录只有本地画布：直接清理本地 durable 文档与内存空白草稿。
+            ports.canvas.discardDraftProjects?.(projectIds);
             ports.canvas.updateProjects((projects) => projects.filter((project) => !projectIds.includes(project.id)));
             await ports.canvas.flushPersistence();
             void appQueryClient.invalidateQueries({ queryKey: ["canvas-library"] });
@@ -121,6 +125,7 @@ export function createUserDataSyncCanvasOps(deps: UserDataSyncCanvasDeps) {
         });
         const localOnly = projectIds.filter((id) => !remoteTargets.includes(id));
         if (localOnly.length) {
+            ports.canvas.discardDraftProjects?.(localOnly);
             ports.canvas.updateProjects((list) => list.filter((project) => !localOnly.includes(project.id)));
             await ports.canvas.flushPersistence();
         }
@@ -153,6 +158,7 @@ export function createUserDataSyncCanvasOps(deps: UserDataSyncCanvasDeps) {
         }
         await deps.persistPendingCanvasMutationJournal();
         await deps.persistConfirmedCanvasBaselines();
+        ports.canvas.discardDraftProjects?.(remoteTargets);
         ports.canvas.updateProjects((list) => list.filter((project) => !remoteTargets.includes(project.id)));
         await ports.canvas.flushPersistence();
         deleteOutbox = deleteOutbox.filter((entry) => !remoteTargets.includes(entry.projectId));

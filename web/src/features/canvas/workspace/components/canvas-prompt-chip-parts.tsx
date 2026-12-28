@@ -8,6 +8,7 @@ import { useResourceAccessUrl } from "@/shared/hooks/use-resource-access-url";
 import { resolveResourceDisplayUrl } from "@/shared/api/resource-access";
 import type { CanvasAgentSkillSelection } from "@/shared/types/canvas";
 import { canvasSkillMentionToken, type CanvasResourceReference } from "../utils/canvas-resource-references";
+import { CanvasVideoPosterThumb } from "./canvas-video-poster-thumb";
 
 /** 提示词芯片输入框的 DOM 序列化、提及菜单与参考资源预览辅助。 */
 export function MentionMenu({
@@ -99,14 +100,29 @@ export function MentionMenu({
 }
 
 function ReferencePreview({ reference }: { reference: CanvasResourceReference }) {
-    const previewUrl = useResourceAccessUrl(reference.storageKey, reference.previewUrl, { variant: reference.kind === "video" ? "playback" : "original" });
+    const previewUrl = useResourceAccessUrl(reference.storageKey, reference.previewUrl, {
+        variant: "original",
+        enabled: reference.kind === "image",
+    });
     if (reference.kind === "image" && previewUrl) {
         return <img src={previewUrl} alt="" className="size-9 shrink-0 rounded-md object-cover" />;
     }
-    if (reference.kind === "video" && previewUrl) {
-        return <video src={previewUrl} className="size-9 shrink-0 rounded-md bg-black object-cover" muted preload="metadata" />;
+    if (reference.kind === "video") {
+        return (
+            <CanvasVideoPosterThumb
+                storageKey={reference.storageKey}
+                fallbackUrl={reference.previewUrl}
+                alt=""
+                className="size-9 shrink-0 rounded-md bg-black object-cover"
+                fallbackIcon={
+                    <span className="grid size-9 shrink-0 place-items-center rounded-md bg-black/10">
+                        <Video className="size-4" />
+                    </span>
+                }
+            />
+        );
     }
-    const Icon = reference.kind === "audio" ? Music2 : reference.kind === "video" ? Video : reference.kind === "image" ? ImageIcon : FileText;
+    const Icon = reference.kind === "audio" ? Music2 : reference.kind === "image" ? ImageIcon : FileText;
     return (
         <span className="grid size-9 shrink-0 place-items-center rounded-md bg-black/10">
             <Icon className="size-4" />

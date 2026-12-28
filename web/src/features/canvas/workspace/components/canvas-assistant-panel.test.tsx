@@ -108,8 +108,10 @@ vi.mock("./canvas-permission-control", () => ({
 }));
 
 vi.mock("@/shared/components/agent-memory/agent-profile-editor", () => ({
-    AgentProfileEditor: () => null,
+    AgentProfileEditor: () => <div data-testid="mock-agent-profile-editor" />,
 }));
+
+import { fetchAgentWork } from "@/features/canvas/workspace/agent/canvas-agent-work";
 
 import { createApiCanvasAgentSession, createCodexCanvasAgentSession } from "../agent/canvas-agent-session";
 import type { CanvasAssistantPanelProps } from "./canvas-assistant-types";
@@ -234,5 +236,50 @@ describe("CanvasAssistantPanel 统一预算设置与头部模式切换", () => {
         expect(screen.getByText("外部 Agent")).toBeTruthy();
         expect(screen.getByRole("button", { name: /创作 Agent/ })).toBeTruthy();
         expect(screen.queryByRole("button", { name: "Agent 设置" })).toBeNull();
+    });
+
+    test("空白草稿下打开 Agent 设置不挂载 AgentProfileEditor，外部 Codex 模式不轮询 fetchAgentWork", () => {
+        const queryClient = new QueryClient();
+        const { unmount } = render(
+            <QueryClientProvider client={queryClient}>
+                <App>
+                    <CanvasAssistantPanel {...makeProps({ isDraftProject: true })} />
+                </App>
+            </QueryClientProvider>,
+        );
+
+        fireEvent.click(screen.getByRole("button", { name: "Agent 设置" }));
+        expect(screen.queryByTestId("mock-agent-profile-editor")).toBeNull();
+        expect(screen.getByText(/添加内容创建画布后，可配置当前画布专属的 API 服务端 Agent 长期偏好/)).toBeTruthy();
+        unmount();
+
+        vi.clearAllMocks();
+        const codexSession = createCodexCanvasAgentSession("sess-codex-draft");
+        render(
+            <QueryClientProvider client={queryClient}>
+                <App>
+                    <CanvasAssistantPanel
+                        {...makeProps({
+                            isDraftProject: true,
+                            sessions: [codexSession],
+                            activeSessionId: codexSession.id,
+                            agentConfig: {
+                                mode: "codex",
+                                imageQuality: "high",
+                                imageSize: "1:1",
+                                vquality: "720p",
+                                videoSize: "16:9",
+                                maxCredits: 200,
+                                maxSteps: 0,
+                                maxGenerationTasks: 0,
+                                maxVideoSeconds: 0,
+                            },
+                        })}
+                    />
+                </App>
+            </QueryClientProvider>,
+        );
+
+        expect(fetchAgentWork).not.toHaveBeenCalled();
     });
 });

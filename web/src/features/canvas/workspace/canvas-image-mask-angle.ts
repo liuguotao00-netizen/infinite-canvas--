@@ -7,7 +7,7 @@ import { createCanvasImageTask } from "@/shared/runtime-bridge";
 
 import type { CanvasImageMaskEditPayload } from "@/shared/components/workbench/canvas-node-mask-edit-dialog";
 import type { CanvasImageAngleParams } from "./components/canvas-node-angle-dialog";
-import { NODE_DEFAULT_SIZE } from "./constants";
+import { NODE_DEFAULT_SIZE } from "@/features/canvas/editor/node-registry";
 import { buildGenerationConfig } from "./canvas-generation-task-sync";
 import type { CanvasGenerationHost } from "./canvas-generation-executor-types";
 import { CanvasNodeType, type CanvasNodeData } from "@/shared/types/canvas";
@@ -40,7 +40,7 @@ export async function executeImageMaskEdit(host: CanvasGenerationHost, node: Can
         position: { x: node.position.x + node.width + 96, y: node.position.y },
         width: node.width,
         height: node.height,
-        metadata: { prompt, status: NODE_STATUS_LOADING, startedAt: Date.now(), progress: 0, clientTaskId, taskId: clientTaskId, ...generationMetadata },
+        metadata: { prompt, status: NODE_STATUS_LOADING, startedAt: Date.now(), clientTaskId, taskId: clientTaskId, ...generationMetadata },
     };
     host.setMaskEditNodeId(null);
     const runningRequest = host.generationRuntime.begin(`${host.projectId}:${childId}`).version;
@@ -108,7 +108,7 @@ export async function executeImageAngle(host: CanvasGenerationHost, node: Canvas
             position: { x: node.position.x + node.width + 96, y: node.position.y },
             width: imageConfig.width,
             height: imageConfig.height,
-            metadata: { prompt, status: NODE_STATUS_LOADING, clientTaskId, taskId: clientTaskId, startedAt, progress: 0, ...generationMetadata },
+            metadata: { prompt, status: NODE_STATUS_LOADING, clientTaskId, taskId: clientTaskId, startedAt, ...generationMetadata },
         },
     ]);
     host.setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: node.id, toNodeId: childId }]);

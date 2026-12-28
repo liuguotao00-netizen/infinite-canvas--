@@ -1,7 +1,7 @@
 import type { Position } from "@/shared/types/canvas";
 
 type Gesture = "selection" | "drag" | "resize" | "connection" | "connection-menu" | "pan" | "wheel" | "camera" | "agent";
-export type PointerSample = Position & { pointerId: number };
+export type PointerSample = Position & { pointerId: number; altKey?: boolean; shiftKey?: boolean };
 export type GestureLease = {
     readonly kind: Gesture;
     readonly pointerId: number | null;

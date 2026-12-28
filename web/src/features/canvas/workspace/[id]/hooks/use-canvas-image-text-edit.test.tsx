@@ -4,6 +4,7 @@ import { CanvasNodeType, type CanvasNodeData, type CanvasProject } from "@/share
 import { createGenerationRuntime } from "@/shared/generation-runtime";
 import { getClientRuntime, installClientRuntime } from "@/shared/runtime-bridge";
 import { buildImageToolsConfig, PLAIN_TEXT_MODEL } from "../../../media/domain/image-tools-test-fixture";
+import { clearAllCanvasTransientState, getCanvasNodeTaskProgress } from "./use-canvas-generation-store";
 import type { CanvasSession } from "./use-canvas-editor";
 import { useCanvasImageTextEdit } from "./use-canvas-image-text-edit";
 import type { CanvasPageState } from "./use-canvas-page-state";
@@ -64,7 +65,7 @@ function setup(config = buildImageToolsConfig()) {
         setSelectedConnectionId: vi.fn(),
     };
     const detectImageText = vi.fn(async () => JSON.stringify([{ original: "旧标题", location: "顶部", text: "旧标题" }]));
-    const submitImageTextEdit = vi.fn(async () => ({ id: "server-task-1", status: "processing", prompt: "" }));
+    const submitImageTextEdit = vi.fn(async (): Promise<{ id: string; status: string; prompt: string; progress?: number }> => ({ id: "server-task-1", status: "processing", prompt: "" }));
     const session = {
         signal: new AbortController().signal,
         editor: { appendDerived },
@@ -143,4 +144,17 @@ test("确认后创建文字编辑节点并提交图片 edit 任务，失败落�
     const failedNode = failing.state.nodes.find((node) => node.id !== "source");
     expect(failedNode?.metadata).toMatchObject({ status: "error", errorDetails: "积分不足" });
     expect(failing.message.success).not.toHaveBeenCalled();
+});
+
+test("文字编辑在途任务透传 projectId 写入瞬态内存进度，失败终态同步清除进度", async () => {
+    clearAllCanvasTransientState();
+    const ctx = setup();
+    ctx.submitImageTextEdit.mockResolvedValueOnce({ id: "server-task-progress", status: "processing", progress: 42, prompt: "" });
+
+    await act(async () => {
+        await ctx.hook.result.current.confirm(imageNode(), payload);
+    });
+    const derivedNode = ctx.state.nodes.find((node) => node.id !== "source")!;
+    expect(getCanvasNodeTaskProgress("project-1", derivedNode.id)).toBe(42);
+    clearAllCanvasTransientState();
 });

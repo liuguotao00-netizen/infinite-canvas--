@@ -55,8 +55,8 @@ export function createEditorHistory(projectId: string, document: EditorDocument,
             for (const change of pending.nodes) {
                 if (change.fields?.some(({ path }) => authorFields.some((field) => path === field || path.startsWith(`${field}.`)))) ports.input(change.id);
             }
-            const { nodes, connections, backgroundMode, showImageInfo } = result.project;
-            const committed = document.commit({ nodes, connections, backgroundMode, showImageInfo }, {
+            const { nodes, connections, backgroundMode, connectionStyle, showImageInfo } = result.project;
+            const committed = document.commit({ nodes, connections, backgroundMode, connectionStyle, showImageInfo }, {
                 origin: { kind: "history", direction, nodeIds: pending.nodes.map((change) => change.id) },
             });
             if (!committed) return false;

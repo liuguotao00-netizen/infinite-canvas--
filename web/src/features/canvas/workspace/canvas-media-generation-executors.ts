@@ -12,7 +12,7 @@ import type { ReferenceImage } from "@/shared/types/image";
 import type { NodeGenerationContext } from "./components/canvas-node-generation";
 import { applyCanvasAudioTaskUpdate, applyCanvasVideoTaskUpdate, applyGenerationTaskResultToNodes, submitCanvasWorkflowTask, workflowAudioTask, workflowVideoTask } from "./canvas-generation-task-sync";
 import type { CanvasGenerationHost, CanvasGenerationRun } from "./canvas-generation-executor-types";
-import { NODE_DEFAULT_SIZE } from "./constants";
+import { NODE_DEFAULT_SIZE } from "@/features/canvas/editor/node-registry";
 import { CanvasNodeType, type CanvasNodeData, type CanvasNodeMetadata } from "@/shared/types/canvas";
 import { nodeSizeFromRatio } from "./utils/canvas-node-size";
 import { buildGenerationNodeTitle, manualNodeTitle } from "@/features/canvas/lib/canvas-generation-title";
@@ -62,7 +62,7 @@ async function commitVideoResult(host: CanvasGenerationHost, input: { nodeId: st
         setNodes: host.setNodes,
         connectionsRef: host.connectionsRef,
         setConnections: host.setConnections,
-        commitNodes: (nodes, ready) => host.isNodeTaskActive(input.nodeId, input.clientTaskId) ? applyCanvasVideoTaskUpdate(nodes, input.nodeId, ready, input.config, input.startedAt, input.fallbackSize, input.clientTaskId, host.nodeTaskRunsRef.current.get(input.nodeId)?.previousMedia) : nodes,
+        commitNodes: (nodes, ready) => host.isNodeTaskActive(input.nodeId, input.clientTaskId) ? applyCanvasVideoTaskUpdate(nodes, input.nodeId, ready, input.config, input.startedAt, input.fallbackSize, input.clientTaskId, host.nodeTaskRunsRef.current.get(input.nodeId)?.previousMedia, host.projectId) : nodes,
     });
 }
 
@@ -110,7 +110,7 @@ async function runVideoGeneration(host: CanvasGenerationHost, run: CanvasGenerat
         position: isEmptyVideoNode ? sourceNode.position : { x: parent.x + (sourceNode?.width || spec.width) + 96, y: parent.y },
         width: isEmptyVideoNode ? sourceNode.width : spec.width,
         height: isEmptyVideoNode ? sourceNode.height : spec.height,
-        metadata: { prompt: effectivePrompt, cameraControl: sourceNode?.metadata?.cameraControl, status: NODE_STATUS_LOADING, model: videoGenerationConfig.model, channelId: videoGenerationConfig.videoChannelId || videoGenerationConfig.activeChannelId, taskBackend: workflowRun ? "workflow" : undefined, size: videoGenerationConfig.size, seconds: videoGenerationConfig.videoSeconds, vquality: videoGenerationConfig.vquality, mode: videoOperationDisplayMode, negativePrompt: videoGenerationConfig.videoNegativePrompt, multiShot: videoGenerationConfig.videoMultiShot, shotType: videoGenerationConfig.videoShotType, generateAudio: videoGenerationConfig.videoGenerateAudio, characterOrientation: videoGenerationConfig.videoCharacterOrientation, watermark: videoGenerationConfig.videoWatermark, references: generationReferenceUrls({ ...generationContext, referenceImages: videoReferenceImages, referenceVideos: snapshot.videoReferences, referenceAudios: snapshot.audioReferences, firstFrame, lastFrame }), firstFrameNodeId: sourceNode?.metadata?.firstFrameNodeId, lastFrameNodeId: sourceNode?.metadata?.lastFrameNodeId, startedAt: generationStartedAt, progress: 0, clientTaskId, taskId: clientTaskId, videoDraft: draftMode, videoDraftSourceTaskId: draftTaskId, ...metadataFromConfig("video", effectivePrompt, videoGenerationConfig), ...(isEmptyVideoNode && (Boolean(keptTitle) || sourceNode.metadata?.manualTitle) ? { manualTitle: true } : {}) },
+        metadata: { prompt: effectivePrompt, cameraControl: sourceNode?.metadata?.cameraControl, status: NODE_STATUS_LOADING, model: videoGenerationConfig.model, channelId: videoGenerationConfig.videoChannelId || videoGenerationConfig.activeChannelId, taskBackend: workflowRun ? "workflow" : undefined, size: videoGenerationConfig.size, seconds: videoGenerationConfig.videoSeconds, vquality: videoGenerationConfig.vquality, mode: videoOperationDisplayMode, negativePrompt: videoGenerationConfig.videoNegativePrompt, multiShot: videoGenerationConfig.videoMultiShot, shotType: videoGenerationConfig.videoShotType, generateAudio: videoGenerationConfig.videoGenerateAudio, characterOrientation: videoGenerationConfig.videoCharacterOrientation, watermark: videoGenerationConfig.videoWatermark, references: generationReferenceUrls({ ...generationContext, referenceImages: videoReferenceImages, referenceVideos: snapshot.videoReferences, referenceAudios: snapshot.audioReferences, firstFrame, lastFrame }), firstFrameNodeId: sourceNode?.metadata?.firstFrameNodeId, lastFrameNodeId: sourceNode?.metadata?.lastFrameNodeId, startedAt: generationStartedAt, clientTaskId, taskId: clientTaskId, videoDraft: draftMode, videoDraftSourceTaskId: draftTaskId, ...metadataFromConfig("video", effectivePrompt, videoGenerationConfig), ...(isEmptyVideoNode && (Boolean(keptTitle) || sourceNode.metadata?.manualTitle) ? { manualTitle: true } : {}) },
     };
     run.pendingChildIds.push(videoId);
     host.setNodes((prev) => (isEmptyVideoNode ? prev.map((node) => (node.id === nodeId ? { ...node, ...videoNode, title: overwriteExisting ? (keptTitle ?? node.title) : videoNode.title, ...(overwriteExisting ? { position: node.position, width: node.width, height: node.height, metadata: { ...node.metadata, ...videoNode.metadata, taskBackend: undefined, ...(Boolean(keptTitle) || node.metadata?.manualTitle ? { manualTitle: true } : {}) } } : {}) } : node)) : [...prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_SUCCESS } } : node)), videoNode]));
@@ -152,7 +152,7 @@ export async function executeAudioGeneration(host: CanvasGenerationHost, run: Ca
         position: isEmptyAudioNode ? sourceNode.position : { x: parent.x + (sourceNode?.width || spec.width) + 96, y: parent.y + ((sourceNode?.height || spec.height) - spec.height) / 2 },
         width: isEmptyAudioNode ? sourceNode.width : spec.width,
         height: isEmptyAudioNode ? sourceNode.height : spec.height,
-        metadata: { prompt: effectivePrompt, status: NODE_STATUS_LOADING, startedAt: generationStartedAt, progress: 0, clientTaskId: clientAudioTaskId, taskId: clientAudioTaskId, ...buildAudioGenerationMetadata(generationConfig, sourceNode?.metadata), ...metadataFromConfig("audio", effectivePrompt, generationConfig), taskBackend: workflowRun ? "workflow" : undefined, ...(isEmptyAudioNode && (Boolean(keptTitle) || sourceNode.metadata?.manualTitle) ? { manualTitle: true } : {}) },
+        metadata: { prompt: effectivePrompt, status: NODE_STATUS_LOADING, startedAt: generationStartedAt, clientTaskId: clientAudioTaskId, taskId: clientAudioTaskId, ...buildAudioGenerationMetadata(generationConfig, sourceNode?.metadata), ...metadataFromConfig("audio", effectivePrompt, generationConfig), taskBackend: workflowRun ? "workflow" : undefined, ...(isEmptyAudioNode && (Boolean(keptTitle) || sourceNode.metadata?.manualTitle) ? { manualTitle: true } : {}) },
     };
     run.pendingChildIds.push(audioId);
     host.setNodes((prev) => (isEmptyAudioNode ? prev.map((node) => (node.id === nodeId ? { ...node, ...audioNode, title: overwriteExisting ? (keptTitle ?? node.title) : audioNode.title, ...(overwriteExisting ? { position: node.position, width: node.width, height: node.height, metadata: { ...node.metadata, ...audioNode.metadata, taskBackend: undefined, ...(Boolean(keptTitle) || node.metadata?.manualTitle ? { manualTitle: true } : {}) } } : {}) } : node)) : [...prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_SUCCESS } } : node)), audioNode]));
@@ -174,7 +174,7 @@ export async function executeAudioGeneration(host: CanvasGenerationHost, run: Ca
         setNodes: host.setNodes,
         connectionsRef: host.connectionsRef,
         setConnections: host.setConnections,
-        commitNodes: (nodes, ready) => host.isNodeTaskActive(audioId, clientAudioTaskId) ? applyCanvasAudioTaskUpdate(nodes, audioId, ready, generationStartedAt, clientAudioTaskId, host.nodeTaskRunsRef.current.get(audioId)?.previousMedia) : nodes,
+        commitNodes: (nodes, ready) => host.isNodeTaskActive(audioId, clientAudioTaskId) ? applyCanvasAudioTaskUpdate(nodes, audioId, ready, generationStartedAt, clientAudioTaskId, host.nodeTaskRunsRef.current.get(audioId)?.previousMedia, host.projectId) : nodes,
     });
 }
 
@@ -241,7 +241,7 @@ export async function executeAudioRetry(host: CanvasGenerationHost, input: {
         connectionsRef: host.connectionsRef,
         setConnections: host.setConnections,
         commitNodes: (nodes, ready) => host.isNodeTaskActive(input.node.id, input.retryAudioTaskId)
-            ? applyCanvasAudioTaskUpdate(nodes.map((item) => (item.id === input.node.id ? { ...item, metadata: { ...item.metadata, prompt: input.prompt, ...buildAudioGenerationMetadata(input.generationConfig, input.sourceNode.metadata) } } : item)), input.node.id, ready, input.retryStartedAt, input.retryAudioTaskId, host.nodeTaskRunsRef.current.get(input.node.id)?.previousMedia)
+            ? applyCanvasAudioTaskUpdate(nodes.map((item) => (item.id === input.node.id ? { ...item, metadata: { ...item.metadata, prompt: input.prompt, ...buildAudioGenerationMetadata(input.generationConfig, input.sourceNode.metadata) } } : item)), input.node.id, ready, input.retryStartedAt, input.retryAudioTaskId, host.nodeTaskRunsRef.current.get(input.node.id)?.previousMedia, host.projectId)
             : nodes,
     });
 }

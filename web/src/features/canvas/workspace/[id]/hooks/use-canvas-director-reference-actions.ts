@@ -1,4 +1,4 @@
-import { useCallback, useEffect } from "react";
+import { useCallback } from "react";
 import { nanoid } from "nanoid";
 
 import { uploadImage } from "@/shared/media/image-storage";
@@ -7,12 +7,14 @@ import { CanvasNodeType, type CanvasDirectorCapture, type CanvasDirectorPanorama
 import { buildImportedVideoNode, getNextDirectorOutputY, imageMetadata } from "../../utils/canvas-node-helpers";
 import { fitNodeSize } from "../../utils/canvas-node-size";
 import { getContextResourceNodes, isCanvasReferenceNode, setNodeReferenceOrder } from "../../utils/canvas-resource-references";
+import { connectionPolicy } from "../../../connection/policy";
 import { VIDEO_NODE_MAX_HEIGHT, VIDEO_NODE_MAX_WIDTH } from "../canvas-page-shared";
 import type { CanvasPageState } from "./use-canvas-page-state";
 import type { useCanvasRenderData } from "./use-canvas-render-data";
 
 type CanvasDirectorReferenceDeps = Pick<CanvasPageState,
     | "message"
+    | "effectiveConfig"
     | "nodesRef"
     | "setNodes"
     | "setConnections"
@@ -35,7 +37,7 @@ type CanvasDirectorReferenceExtras = Pick<CanvasRenderData, "mediaReferencePanel
 
 /** 导演节点输出/连边与节点引用菜单（含引用选择模式）动作。 */
 export function useCanvasDirectorReferenceActions(page: CanvasDirectorReferenceDeps, renderData: CanvasDirectorReferenceExtras) {
-    const { message, nodesRef, setNodes, setConnections, commitProjectPatch, setSelectedNodeIds, setSelectedConnectionId, setContextMenu, setToolbarNodeId, dialogNodeId, setDialogNodeId, openDirectorNodeId, referencePickerNodeId, setReferencePickerNodeId, connectionsRef, projectId } = page;
+    const { message, effectiveConfig, nodesRef, setNodes, setConnections, commitProjectPatch, setSelectedNodeIds, setSelectedConnectionId, setContextMenu, setToolbarNodeId, dialogNodeId, setDialogNodeId, openDirectorNodeId, referencePickerNodeId, setReferencePickerNodeId, connectionsRef, projectId } = page;
     const { mediaReferencePanel, referenceConnectedNodeIds } = renderData;
 
     const handleDirectorProjectChange = useCallback(
@@ -169,6 +171,93 @@ export function useCanvasDirectorReferenceActions(page: CanvasDirectorReferenceD
         });
     }, [dialogNodeId, mediaReferencePanel]);
 
+    const replaceNodeReferenceWithNode = useCallback(
+        (targetNodeId: string, oldSourceId: string, newSourceId: string) => {
+            if (!targetNodeId || !oldSourceId || !newSourceId || oldSourceId === newSourceId || newSourceId === targetNodeId) return;
+            const currentNodes = nodesRef.current;
+            const currentConnections = connectionsRef.current;
+            const targetConnection = currentConnections.find(
+                (item) => item.fromNodeId === oldSourceId && item.toNodeId === targetNodeId,
+            );
+            if (!targetConnection) return;
+            const sourceNode = currentNodes.find((node) => node.id === newSourceId);
+            if (!sourceNode || !isCanvasReferenceNode(sourceNode)) {
+                message.warning("该节点无法作为参考内容");
+                return;
+            }
+            if (currentConnections.some((item) => item.fromNodeId === newSourceId && item.toNodeId === targetNodeId)) {
+                message.warning("该节点已在当前参考列表中");
+                return;
+            }
+            const withoutOld = currentConnections.filter((item) => item.id !== targetConnection.id);
+            const validation = connectionPolicy(
+                { nodes: currentNodes, connections: withoutOld },
+                { nodeId: newSourceId, handleType: "source" },
+                targetNodeId,
+                effectiveConfig,
+            );
+            if (typeof validation === "string") {
+                message.warning(validation);
+                return;
+            }
+            setConnections((prev) =>
+                prev.map((item) =>
+                    item.id === targetConnection.id
+                        ? { ...item, fromNodeId: newSourceId }
+                        : item,
+                ),
+            );
+            message.success("已替换参考内容");
+        },
+        [connectionsRef, effectiveConfig, message, nodesRef, setConnections],
+    );
+
+    const replaceNodeReferenceWithFile = useCallback(
+        async (targetNodeId: string, oldSourceId: string, file: File) => {
+            if (!targetNodeId || !oldSourceId) return;
+            const targetNode = nodesRef.current.find((node) => node.id === targetNodeId);
+            if (!targetNode) return;
+            const targetConnection = connectionsRef.current.find(
+                (item) => item.fromNodeId === oldSourceId && item.toNodeId === targetNodeId,
+            );
+            if (!targetConnection) return;
+
+            const hide = message.loading("正在上传并替换参考图片...", 0);
+            try {
+                const uploaded = await uploadImage(file);
+                const size = fitNodeSize(uploaded.width, uploaded.height);
+                const oldSource = nodesRef.current.find((node) => node.id === oldSourceId);
+                const position = oldSource
+                    ? { x: oldSource.position.x + 36, y: oldSource.position.y + 36 }
+                    : { x: targetNode.position.x - size.width - 96, y: targetNode.position.y };
+                const newNode: CanvasNodeData = {
+                    id: nanoid(),
+                    type: CanvasNodeType.Image,
+                    title: file.name || "参考图片",
+                    position,
+                    width: size.width,
+                    height: size.height,
+                    metadata: { ...imageMetadata(uploaded), originalFileName: file.name },
+                };
+                commitProjectPatch({
+                    nodes: [...nodesRef.current, newNode],
+                    connections: connectionsRef.current.map((item) =>
+                        item.id === targetConnection.id
+                            ? { ...item, fromNodeId: newNode.id }
+                            : item,
+                    ),
+                });
+                message.success("已上传并替换参考图片");
+            } catch (error) {
+                console.error("Replace reference with file failed:", error);
+                message.error("上传并替换参考图片失败");
+            } finally {
+                hide();
+            }
+        },
+        [commitProjectPatch, connectionsRef, message, nodesRef],
+    );
+
     const startNodeReferenceSelection = useCallback((nodeId: string) => {
         setReferencePickerNodeId(nodeId);
         setSelectedNodeIds(new Set([nodeId]));
@@ -192,18 +281,6 @@ export function useCanvasDirectorReferenceActions(page: CanvasDirectorReferenceD
         setConnections((prev) => [...prev, { id: nanoid(), fromNodeId, toNodeId: referencePickerNodeId }]);
     }, [referenceConnectedNodeIds, referencePickerNodeId]);
 
-    useEffect(() => {
-        if (!referencePickerNodeId) return;
-        const exit = (event: KeyboardEvent) => {
-            if (event.key !== "Escape") return;
-            event.preventDefault();
-            event.stopImmediatePropagation();
-            exitNodeReferenceSelection();
-        };
-        window.addEventListener("keydown", exit, true);
-        return () => window.removeEventListener("keydown", exit, true);
-    }, [exitNodeReferenceSelection, referencePickerNodeId]);
-
     return {
         handleDirectorProjectChange,
         handleDirectorPanoramaRemoved,
@@ -211,6 +288,8 @@ export function useCanvasDirectorReferenceActions(page: CanvasDirectorReferenceD
         handleDirectorVideoSent,
         disconnectNodeReference,
         moveNodeReference,
+        replaceNodeReferenceWithNode,
+        replaceNodeReferenceWithFile,
         startNodeReferenceSelection,
         exitNodeReferenceSelection,
         selectNodeReference,

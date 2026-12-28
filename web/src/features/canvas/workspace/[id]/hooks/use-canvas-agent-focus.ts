@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 
-import { useCanvasStore } from "@/features/canvas";
+import { selectCanvasProject, useCanvasStore } from "@/features/canvas";
 import {
     agentCanvasFocusTargets,
     agentFocusDuration,
@@ -158,11 +158,11 @@ export function useCanvasAgentFocus(page: CanvasAgentFocusDeps, controller: View
 
     useEffect(() => {
         let previous: { nodes: CanvasNodeData[]; connections: CanvasConnection[] } | undefined = (() => {
-            const project = useCanvasStore.getState().projects.find((item) => item.id === projectId);
+            const project = selectCanvasProject(useCanvasStore.getState(), projectId);
             return project ? { nodes: project.nodes, connections: project.connections } : undefined;
         })();
         const unsubscribe = useCanvasStore.subscribe((state) => {
-            const project = state.projects.find((item) => item.id === projectId);
+            const project = selectCanvasProject(state, projectId);
             const next = project ? { nodes: project.nodes, connections: project.connections } : undefined;
             if (!next) {
                 previous = undefined;

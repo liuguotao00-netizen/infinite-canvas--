@@ -186,3 +186,16 @@ test("节点无关 metadata 字段更新时不会中断并重复启动波形解�
     });
     expect(decode).toHaveBeenCalledTimes(1);
 });
+
+test("音频播放器顶栏内联展示上传与存储状态（已上传 / 仅本机 / 未上传）", () => {
+    const uploaded = setup(audioNode({ storageKey: "resource:audio-1" }));
+    expect(uploaded.container.querySelector("[data-audio-storage-status]")?.textContent).toBe("已上传");
+    uploaded.unmount();
+
+    const local = setup(audioNode({ storageKey: "idb:audio-1" }));
+    expect(local.container.querySelector("[data-audio-storage-status]")?.textContent).toBe("仅本机");
+    local.unmount();
+
+    const unsaved = setup(audioNode({ storageKey: undefined }));
+    expect(unsaved.container.querySelector("[data-audio-storage-status]")?.textContent).toBe("未上传");
+});

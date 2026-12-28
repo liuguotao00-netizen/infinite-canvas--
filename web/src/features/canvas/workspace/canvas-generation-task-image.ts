@@ -38,6 +38,16 @@ const NODE_STATUS_SUCCESS = "success" as const;
 const NODE_STATUS_ERROR = "error" as const;
 
 import { canvasTaskMedia, canvasTaskHasMedia, parseCanvasTaskTime, type CanvasImageApplyTask } from "./canvas-generation-task-types";
+import { setCanvasNodeTaskProgressWithMirror } from "./[id]/hooks/use-canvas-generation-store";
+
+function mirroredBatchRootId(nodes: readonly CanvasNodeData[], target: CanvasNodeData): string | undefined {
+    const batchRootId = target.metadata?.batchRootId;
+    if (!batchRootId) return undefined;
+    const root = nodes.find((item) => item.id === batchRootId && item.metadata?.isBatchRoot);
+    if (!root || root.metadata?.primaryImageId !== target.id) return undefined;
+    if (root.metadata?.status !== NODE_STATUS_LOADING && root.metadata?.status !== "stopping") return undefined;
+    return root.id;
+}
 
 /** 图片生成任务应用到画布节点：单图/多图结果展开、状态迁移与批量连接生成。 */
 function imageTaskURLs(task: CanvasImageApplyTask) {
@@ -68,32 +78,66 @@ function imageAssetIdAt(task: CanvasImageApplyTask, index: number): string | und
 }
 
 
-export function applyCanvasImageTaskUpdate(nodes: CanvasNodeData[], nodeId: string, task: CanvasImageApplyTask, startedAt: number, fallbackSize: { width: number; height: number }, clientTaskId?: string, previousMedia?: CanvasReplacedMediaSnapshot) {
+export function applyCanvasImageTaskUpdate(nodes: CanvasNodeData[], nodeId: string, task: CanvasImageApplyTask, startedAt: number, fallbackSize: { width: number; height: number }, clientTaskId?: string, previousMedia?: CanvasReplacedMediaSnapshot, projectId?: string): CanvasNodeData[] {
     const target = nodes.find((node) => node.id === nodeId);
     if (!target || target.metadata?.status === "stopped" || (target.metadata?.status === "stopping" && !generationTaskCompletedStatus(task.status) && !canvasTaskHasMedia(task, "image") && !generationTaskFailedStatus(task.status)) || (clientTaskId && target.metadata?.clientTaskId !== clientTaskId)) return nodes;
     if (target.metadata?.isBatchRoot && target.metadata.taskId !== task.id) return nodes;
+    const mirrorRootId = mirroredBatchRootId(nodes, target);
     const urls = imageTaskURLs(task);
+    let nodeMutated = false;
     const updated = nodes.map((node) => {
         if (node.id !== nodeId) return node;
         const file = imageFileAt(task, urls[0] || "", 0);
-        const progress = typeof task.progress === "number" ? Math.max(0, Math.min(100, task.progress)) : node.metadata?.progress || 0;
+        const rawProgress = typeof task.progress === "number" ? Math.max(0, Math.min(100, task.progress)) : undefined;
         const url = urls[0] || "";
         const hasMedia = Boolean(url || file.storageKey);
         const completed = generationTaskCompletedStatus(task.status) || hasMedia;
         const stopped = generationTaskStoppedStatus(task.status) && !hasMedia;
         const failed = generationTaskFailedStatus(task.status) || (completed && !hasMedia);
         const taskStartedAt = parseCanvasTaskTime(task.startedAt ?? task.createdAt) || startedAt;
+        const nextStatus: CanvasNodeMetadata["status"] = stopped ? "stopped" : failed ? NODE_STATUS_ERROR : completed ? NODE_STATUS_SUCCESS : NODE_STATUS_LOADING;
+        const nextTaskId = task.id || node.metadata?.taskId;
         const nextAssetId = imageAssetIdAt(task, 0)
             || (completed && hasMedia && !(url === node.metadata?.content && file.storageKey === node.metadata?.storageKey) ? undefined : node.metadata?.assetId);
+        // 在途任务轮询仅同步纯内存进度（含镜像主卡），禁止回写 progress/durationMs 污染持久文档。
+        if (!completed && !failed && !stopped) {
+            if (projectId && rawProgress !== undefined) {
+                setCanvasNodeTaskProgressWithMirror(projectId, nodeId, rawProgress, mirrorRootId);
+            }
+            const unchanged =
+                node.metadata?.status === nextStatus &&
+                node.metadata?.taskId === nextTaskId &&
+                node.metadata?.outputIndex === 0 &&
+                node.metadata?.assetId === nextAssetId &&
+                node.metadata?.startedAt === taskStartedAt &&
+                node.metadata?.errorDetails === undefined &&
+                node.metadata?.generationFailure === undefined;
+            if (unchanged) return node;
+            nodeMutated = true;
+            return {
+                ...node,
+                metadata: {
+                    ...node.metadata,
+                    status: nextStatus,
+                    generationFailure: undefined,
+                    errorDetails: undefined,
+                    startedAt: taskStartedAt,
+                    taskId: nextTaskId,
+                    outputIndex: 0,
+                    assetId: nextAssetId,
+                },
+            };
+        }
+        if (projectId) setCanvasNodeTaskProgressWithMirror(projectId, nodeId, null, mirrorRootId);
+        nodeMutated = true;
         const metadata: CanvasNodeMetadata = {
             ...node.metadata,
-            status: stopped ? "stopped" : failed ? NODE_STATUS_ERROR : completed ? NODE_STATUS_SUCCESS : NODE_STATUS_LOADING,
+            status: nextStatus,
             generationFailure: failed ? generationFailure(task.taskFacts || task.error, task.prompt || generationPrompt(node.metadata)) : undefined,
             errorDetails: failed ? generationTaskErrorMessage(task) || "图片生成失败" : undefined,
             startedAt: taskStartedAt,
             durationMs: Date.now() - taskStartedAt,
-            progress,
-            taskId: task.id || node.metadata?.taskId,
+            taskId: nextTaskId,
             outputIndex: 0,
             assetId: nextAssetId,
         };
@@ -126,11 +170,11 @@ export function applyCanvasImageTaskUpdate(nodes: CanvasNodeData[], nodeId: stri
                 naturalHeight: actualHeight || naturalHeight,
                 bytes: file.bytes || 0,
                 mimeType: file.mimeType,
-                progress: 100,
                 panoramaProjection: isPanorama ? ("equirectangular" as const) : undefined,
             },
         });
     });
+    if (!nodeMutated && urls.length < 2) return nodes;
     const root = updated.find((node) => node.id === nodeId);
     if (!root) return updated;
     const batchRootId = task.source === "workflow" ? root.metadata?.batchRootId : undefined;
@@ -175,7 +219,6 @@ export function applyCanvasImageTaskUpdate(nodes: CanvasNodeData[], nodeId: stri
                     naturalWidth,
                     naturalHeight,
                     status: NODE_STATUS_SUCCESS,
-                    progress: 100,
                     taskId: task.id,
                     outputIndex: index + 1,
                 },
@@ -229,7 +272,6 @@ export function applyCanvasImageTaskUpdate(nodes: CanvasNodeData[], nodeId: stri
                     errorDetails: primary?.errorDetails,
                     startedAt: primary?.startedAt,
                     durationMs: primary?.durationMs,
-                    progress: primary?.progress,
                     content: primary?.content,
                     storageKey: primary?.storageKey || "",
                     mimeType: primary?.mimeType,
@@ -265,7 +307,6 @@ export function applyCanvasImageTaskUpdate(nodes: CanvasNodeData[], nodeId: stri
                 ...root.metadata,
                 content: url,
                 status: NODE_STATUS_SUCCESS,
-                progress: 100,
                 storageKey: file.storageKey || "",
                 assetId: imageAssetIdAt(task, index),
                 mimeType: file.mimeType || (index === 0 ? task.mimeType : undefined),

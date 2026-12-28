@@ -8,7 +8,7 @@ import type { CanvasImageCropRect } from "../../components/canvas-node-crop-dial
 import { appendMediaRecipeStep, createDerivedMediaRecipe, imageCropToPixelRect } from "../../../media/domain/media-recipe";
 import type { CanvasImageSplitParams } from "../../components/canvas-node-split-dialog";
 import type { CanvasImageUpscaleParams } from "../../components/canvas-node-upscale-dialog";
-import { getNodeSpec } from "../../constants";
+import { getNodeSpec } from "@/features/canvas/editor/node-registry";
 import { createCanvasNode, imageMetadata } from "../../utils/canvas-node-helpers";
 import { canvasNodePrompt } from "../../utils/canvas-resource-references";
 import { fitNodeSize } from "../../utils/canvas-node-size";

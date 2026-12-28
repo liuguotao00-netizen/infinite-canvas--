@@ -41,6 +41,7 @@ export const AGENT_RUN_EVENT_KINDS = [
     "model_retry",
     "route_changed",
     "canvas_changed",
+    "canvas_undone",
     "compaction",
     "waiting_call",
     "memory_updated",
@@ -72,6 +73,7 @@ const isNonEmptyString = (value: unknown): value is string =>
 
 // 通用 Zod v4 基础原语，复用以保持协议字段约束一致。
 const nonEmptyString = z.string().refine((value) => value.trim().length > 0, "必须是非空字符串");
+const sha256HexString = z.string().regex(/^[a-f\d]{64}$/iu, "必须是 64 位十六进制快照哈希");
 const nonNegativeInt = z.int().min(0);
 const positiveInt = z.int().min(1);
 const jsonRecord = z.record(z.string(), z.unknown());
@@ -81,6 +83,23 @@ const optNum = z.number().optional();
 const optNonNegInt = nonNegativeInt.optional();
 const optRecord = jsonRecord.optional();
 const waitKindEnum = z.enum(["approval", "form"]);
+
+/** 单步画布 CAS 撤销回执严格校验 Schema（expectedSnapshotHash 必须为 64 位十六进制 SHA-256）。 */
+const canvasUndoReceiptSchema = z.strictObject({
+    runId: nonEmptyString,
+    canvasId: nonEmptyString,
+    stepId: nonEmptyString,
+    expectedSnapshotHash: sha256HexString,
+});
+
+/** 单步画布撤销接口（POST /api/v1/agent/runs/:id/undo）响应严格 Schema。 */
+export const undoAgentCanvasStepResponseSchema = z.strictObject({
+    accepted: z.boolean(),
+    canvasId: nonEmptyString,
+    stepId: nonEmptyString,
+    snapshotHash: sha256HexString,
+    revision: nonNegativeInt,
+});
 
 export const agentRunStatusSchema = z.enum(AGENT_RUN_STATUSES);
 
@@ -183,6 +202,8 @@ export const toolCompletedPayloadSchema = z.strictObject({
     revision: optNonNegInt,
     mutationId: optStr,
     delivery: deliverySchema.optional(),
+    undo: canvasUndoReceiptSchema.optional(),
+    undoStatus: z.enum(["applied", "undone"]).optional(),
 }).superRefine((value, ctx) => {
     checkAttemptBounds(value, ctx, "tool_completed");
     const { result, outcome, delivery } = value;
@@ -365,6 +386,14 @@ export const canvasChangedPayloadSchema = z.strictObject({
     projectId: optStr,
     source: optStr,
     operations: z.array(z.unknown()).optional(),
+    undo: canvasUndoReceiptSchema.optional(),
+});
+export const canvasUndonePayloadSchema = z.strictObject({
+    canvasId: nonEmptyString,
+    stepId: nonEmptyString,
+    snapshotHash: sha256HexString,
+    revision: optNonNegInt,
+    reason: optStr,
 });
 const compactionPayloadSchema = z.strictObject({
     type: optStr,
@@ -423,6 +452,7 @@ const agentRunEventSchema = z.discriminatedUnion("kind", [
     makeEventEnvelopeSchema("model_retry", modelRetryPayloadSchema),
     makeEventEnvelopeSchema("route_changed", routeChangedPayloadSchema),
     makeEventEnvelopeSchema("canvas_changed", canvasChangedPayloadSchema),
+    makeEventEnvelopeSchema("canvas_undone", canvasUndonePayloadSchema),
     makeEventEnvelopeSchema("compaction", compactionPayloadSchema),
     makeEventEnvelopeSchema("waiting_call", waitingCallPayloadSchema),
     makeEventEnvelopeSchema("memory_updated", memoryUpdatedPayloadSchema),

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { applyCanvasLiveViewport } from "@/features/canvas/viewport/live";
+import { CANVAS_CONNECTION_HIT_BLOCKER_SELECTOR } from "@/features/canvas/lib/canvas-connection-geometry";
 import { resolveCanvasPointerIntent } from "@/features/canvas/lib/canvas-selection";
 import { CANVAS_MAX_SCALE, CANVAS_MIN_SCALE } from "@/features/canvas/lib/canvas-view-controls";
 import { isDiscreteCanvasWheel } from "@/features/canvas/lib/canvas-wheel";
@@ -30,12 +31,16 @@ type InfiniteCanvasProps = {
     onCanvasDoubleClick?: (event: React.MouseEvent<HTMLDivElement>) => void;
     onContextMenu?: (event: React.MouseEvent) => void;
     onDrop?: (event: React.DragEvent<HTMLDivElement>) => void;
+    /** 纯数学几何连线命中查询（客户端坐标 -> 命中的最近 connectionId）。 */
+    hitTestConnection?: (clientX: number, clientY: number) => string | null;
+    /** 左键命中连线时的选中回调，阻断背景框选与取消选中。 */
+    onConnectionSelect?: (connectionId: string) => void;
     /** pan 工具下是否允许点击/选择节点（分享只读页需要点击节点高亮关联）。 */
     allowNodeInteractionInPan?: boolean;
     children: React.ReactNode;
 };
 
-export function InfiniteCanvas({ controller: supplied, containerRef, viewport, tool, backgroundMode = "lines", onViewportChange, onCanvasMouseDown, onCanvasDeselect, onCanvasDoubleClick, onContextMenu, onDrop, allowNodeInteractionInPan = false, children }: InfiniteCanvasProps) {
+export function InfiniteCanvas({ controller: supplied, containerRef, viewport, tool, backgroundMode = "lines", onViewportChange, onCanvasMouseDown, onCanvasDeselect, onCanvasDoubleClick, onContextMenu, onDrop, hitTestConnection, onConnectionSelect, allowNodeInteractionInPan = false, children }: InfiniteCanvasProps) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const onViewportChangeRef = useRef(onViewportChange);
     const onCanvasDeselectRef = useRef(onCanvasDeselect);
@@ -274,6 +279,23 @@ export function InfiniteCanvas({ controller: supplied, containerRef, viewport, t
             if (target.closest("[data-node-id]") && !target.closest("[data-canvas-no-zoom],textarea,input,button,[contenteditable='true']")) beginPan(event, false);
             return;
         }
+        // 在 Group 空白背板上直接左键点击经过其内部的连线时，先于 Group 节点的 pointerDown 捕获并选中连线，
+        // 同时绝不抢普通节点、分组标题栏、缩放手柄与重连手柄的交互。
+        if (event.button === 0 && !(isSpacePressed || tool === "pan") && hitTestConnection && onConnectionSelect) {
+            const target = event.target instanceof Element ? event.target : null;
+            if (
+                target?.closest('[data-node-id][data-node-type="group"]') &&
+                !target.closest(`${CANVAS_CONNECTION_HIT_BLOCKER_SELECTOR},[data-resize-handle],[data-connection-reconnect-handle],[data-connection-create-menu]`)
+            ) {
+                const hitConnectionId = hitTestConnection(event.clientX, event.clientY);
+                if (hitConnectionId) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    onConnectionSelect(hitConnectionId);
+                    return;
+                }
+            }
+        }
         if (event.button !== 1) return;
         const target = event.target instanceof Element ? event.target : null;
         if (target?.closest("[data-canvas-no-zoom],.ant-modal,.ant-popover,.ant-dropdown,.ant-select-dropdown,.ant-picker-dropdown")) return;
@@ -286,8 +308,20 @@ export function InfiniteCanvas({ controller: supplied, containerRef, viewport, t
         if (event.button === 1 || pinchStateRef.current.active) return;
         const target = event.target instanceof Element ? event.target : null;
         const activeTool = isSpacePressed ? "pan" : tool;
-        const isBackgroundClick = !target?.closest("[data-node-id],[data-connection-id]");
+        const hitUiTarget = Boolean(
+            target?.closest(`${CANVAS_CONNECTION_HIT_BLOCKER_SELECTOR},[data-resize-handle],[data-connection-reconnect-handle],[data-connection-create-menu]`),
+        );
+        const domConnectionId = hitUiTarget ? null : (target?.closest<HTMLElement>("[data-connection-id]")?.dataset.connectionId ?? null);
+        const hitConnectionId = hitUiTarget ? null : (domConnectionId || hitTestConnection?.(event.clientX, event.clientY) || null);
+        const isBackgroundClick = !target?.closest("[data-node-id],[data-connection-id],[data-connection-reconnect-handle]") && !hitConnectionId;
         if (event.pointerType === "touch" && !event.isPrimary) return;
+        if (event.button === 0 && activeTool !== "pan" && hitConnectionId && onConnectionSelect) {
+            // 左键直接命中连线时立即选中并阻断背景框选/取消选中（无需依赖静态 SVG 命中 DOM）。
+            event.preventDefault();
+            event.stopPropagation();
+            onConnectionSelect(hitConnectionId);
+            return;
+        }
         const panFromNode = activeTool === "pan" && !allowNodeInteractionInPan;
         const intent = resolveCanvasPointerIntent({
             altKey: event.altKey,
@@ -320,7 +354,8 @@ export function InfiniteCanvas({ controller: supplied, containerRef, viewport, t
 
     const handleDoubleClick = (event: React.MouseEvent<HTMLDivElement>) => {
         const target = event.target instanceof Element ? event.target : null;
-        if (target?.closest("[data-canvas-no-zoom],[data-node-id],[data-connection-id],[data-connection-create-menu]")) return;
+        if (target?.closest("[data-canvas-no-zoom],[data-node-id],[data-connection-id],[data-connection-reconnect-handle],[data-connection-create-menu]")) return;
+        if (hitTestConnection?.(event.clientX, event.clientY)) return;
         onCanvasDoubleClick?.(event);
     };
 
@@ -425,11 +460,25 @@ export function InfiniteCanvas({ controller: supplied, containerRef, viewport, t
         <div
             ref={containerRef}
             data-canvas-viewport
-            className={`relative h-full w-full select-none overflow-hidden touch-none ${activeTool === "pan" || isPanning ? "[&_*]:!cursor-[inherit]" : ""}`}
+            className={`relative h-full w-full select-none overflow-hidden touch-none data-[canvas-connection-hover=true]:cursor-pointer ${activeTool === "pan" || isPanning ? "[&_*]:!cursor-[inherit]" : ""}`}
             style={{ background: theme.canvas.background, cursor, "--canvas-committed-scale": viewport.k, "--canvas-live-scale": viewport.k, "--canvas-live-inverse-scale": 1 / Math.max(viewport.k, 0.05) } as React.CSSProperties}
             onPointerDown={handlePointerDown}
             onPointerDownCapture={handlePointerDownCapture}
             onDoubleClick={handleDoubleClick}
+            onContextMenuCapture={(event) => {
+                if (suppressNextContextMenuRef.current || !hitTestConnection || !onContextMenu) return;
+                const target = event.target instanceof Element ? event.target : null;
+                if (
+                    target?.closest('[data-node-id][data-node-type="group"]') &&
+                    !target.closest(`${CANVAS_CONNECTION_HIT_BLOCKER_SELECTOR},[data-resize-handle],[data-connection-id],[data-connection-reconnect-handle]`)
+                ) {
+                    const hitConnectionId = hitTestConnection(event.clientX, event.clientY);
+                    if (hitConnectionId) {
+                        event.stopPropagation();
+                        onContextMenu(event);
+                    }
+                }
+            }}
             onContextMenu={(event) => {
                 if (suppressNextContextMenuRef.current) {
                     suppressNextContextMenuRef.current = false;

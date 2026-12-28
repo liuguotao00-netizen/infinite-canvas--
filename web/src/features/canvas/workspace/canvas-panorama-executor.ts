@@ -5,7 +5,7 @@ import { nanoid } from "nanoid";
 import { createCanvasImageTask } from "@/shared/runtime-bridge";
 
 
-import { NODE_DEFAULT_SIZE } from "./constants";
+import { NODE_DEFAULT_SIZE } from "@/features/canvas/editor/node-registry";
 import {
     applyCanvasImageTaskUpdate,
     canvasTaskHasMedia,
@@ -20,6 +20,7 @@ import { generationFromConfig } from "@/shared/lib/asset-generation";
 import { generationResultReferenceConnections } from "./utils/canvas-resource-references";
 import { buildPanoramaPrompt, PANORAMA_IMAGE_SIZE } from "./utils/canvas-panorama";
 import { NODE_STATUS_ERROR, NODE_STATUS_LOADING, NODE_STATUS_SUCCESS, buildImageGenerationMetadata, commitImageResult } from "./canvas-image-generation-shared";
+import { setCanvasNodeTaskProgressWithMirror } from "./[id]/hooks/use-canvas-generation-store";
 
 /** 全景图生成：按生成数量展开根节点与子节点，并统一提交每个目标节点的图片任务。 */
 export async function executePanoramaGeneration(host: CanvasGenerationHost, run: CanvasGenerationRun) {
@@ -59,7 +60,6 @@ export async function executePanoramaGeneration(host: CanvasGenerationHost, run:
             panoramaProjection: undefined,
             status: NODE_STATUS_LOADING,
             startedAt: generationStartedAt,
-            progress: 0,
             clientTaskId: count > 1 ? undefined : targetTaskIds[rootId],
             taskId: workflowRun && count > 1 ? undefined : primaryTargetId ? targetTaskIds[primaryTargetId] : undefined,
             primaryImageId: count > 1 ? primaryTargetId : undefined,
@@ -88,7 +88,6 @@ export async function executePanoramaGeneration(host: CanvasGenerationHost, run:
             panoramaProjection: undefined,
             status: NODE_STATUS_LOADING,
             startedAt: generationStartedAt,
-            progress: 0,
             clientTaskId: targetTaskIds[id], taskId: targetTaskIds[id],
             batchRootId: count > 1 ? rootId : undefined,
         },
@@ -134,16 +133,27 @@ export async function executePanoramaGeneration(host: CanvasGenerationHost, run:
                 });
                 return true;
             }
+            if (typeof task.progress === "number") {
+                const currentRoot = host.nodesRef.current.find((item) => item.id === rootId);
+                const mirrorRootId =
+                    targetId !== rootId &&
+                    !workflowRun &&
+                    currentRoot?.metadata?.primaryImageId === targetId &&
+                    currentRoot.metadata.taskId === targetTaskIds[targetId]
+                        ? rootId
+                        : undefined;
+                setCanvasNodeTaskProgressWithMirror(host.projectId, targetId, task.progress, mirrorRootId);
+            }
             host.setNodes((prev) => {
                 if (!host.isNodeTaskActive(targetId, targetTaskIds[targetId])) return prev;
                 const root = prev.find((item) => item.id === rootId);
                 return prev.map((item) => {
                     if (item.id !== targetId && item.id !== rootId) return item;
                     if (item.id === rootId && (targetId === rootId || (!workflowRun && root?.metadata?.primaryImageId === targetId && root.metadata.taskId === targetTaskIds[targetId]))) {
-                        return { ...item, metadata: { ...item.metadata, status: NODE_STATUS_LOADING, taskId: task.id, primaryImageId: targetId, startedAt: parseCanvasTaskTime(task.startedAt ?? task.createdAt) || generationStartedAt, progress: task.progress || 0, errorDetails: undefined } };
+                        return { ...item, metadata: { ...item.metadata, status: NODE_STATUS_LOADING, taskId: task.id, primaryImageId: targetId, startedAt: parseCanvasTaskTime(task.startedAt ?? task.createdAt) || generationStartedAt, errorDetails: undefined } };
                     }
                     if (item.id === targetId) {
-                        return { ...item, metadata: { ...item.metadata, status: NODE_STATUS_LOADING, taskId: task.id, startedAt: parseCanvasTaskTime(task.startedAt ?? task.createdAt) || generationStartedAt, progress: task.progress || 0, errorDetails: undefined } };
+                        return { ...item, metadata: { ...item.metadata, status: NODE_STATUS_LOADING, taskId: task.id, startedAt: parseCanvasTaskTime(task.startedAt ?? task.createdAt) || generationStartedAt, errorDetails: undefined } };
                     }
                     return item;
                 });
@@ -153,7 +163,7 @@ export async function executePanoramaGeneration(host: CanvasGenerationHost, run:
             if (!host.isNodeTaskActive(targetId, targetTaskIds[targetId])) return true;
             const errorDetails = error instanceof Error ? error.message : "全景图生成失败";
             host.setNodes((prev) => workflowRun
-                ? applyCanvasImageTaskUpdate(prev, targetId, { id: targetTaskIds[targetId], source: "workflow", status: "failed", error: { message: errorDetails } }, generationStartedAt, { width: panoramaNodeConfig.width, height: panoramaNodeConfig.height })
+                ? applyCanvasImageTaskUpdate(prev, targetId, { id: targetTaskIds[targetId], source: "workflow", status: "failed", error: { message: errorDetails } }, generationStartedAt, { width: panoramaNodeConfig.width, height: panoramaNodeConfig.height }, undefined, undefined, host.projectId)
                 : prev.map((item) => (item.id === targetId ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_ERROR, errorDetails, generationFailure: generationFailure(error, effectivePrompt) } } : item)));
             return false;
         }

@@ -8,8 +8,8 @@ import { useCanvasOverlayLayout } from "../../components/use-canvas-overlay-layo
 
 import { CanvasNodeType, type CanvasNodeData, type Position } from "@/shared/types/canvas";
 import { canvasTaskMediaURL } from "../../canvas-generation-task-sync";
-import { fitCanvasMediaNode, isHiddenBatchChild } from "../../utils/canvas-node-helpers";
-import { findContainingGroupId } from "../../utils/canvas-group";
+import { fitCanvasMediaNode } from "../../utils/canvas-node-helpers";
+import { getCanvasHiddenNodeIds, isNodeInsideAnyGroup, toggleGroupCollapsedNodes } from "../../utils/canvas-group";
 import { isCanvasImageNodeType } from "../../utils/canvas-panorama";
 import type { CanvasPageState } from "./use-canvas-page-state";
 import type { ViewportController } from "@/features/canvas/viewport/controller";
@@ -75,18 +75,23 @@ export function useCanvasNodeLayoutActions(page: CanvasNodeLayoutDeps, extras: C
         const currentNodes = nodesRef.current;
         const selectedIds = selectedNodeIdsRef.current;
         const hasSelection = selectedIds.size > 0;
+        const hiddenIds = getCanvasHiddenNodeIds(currentNodes);
         const candidates = currentNodes.filter((node) => {
-            if (node.metadata?.locked || node.type === CanvasNodeType.Group || isHiddenBatchChild(node, currentNodes)) return false;
+            if (node.metadata?.locked || hiddenIds.has(node.id)) return false;
             if (hasSelection) return selectedIds.has(node.id);
-            return !findContainingGroupId(node, currentNodes);
+            return !isNodeInsideAnyGroup(node, currentNodes);
         });
         if (candidates.length < 2) {
             message.info(hasSelection ? "请至少选中两个可整理节点" : "画布上至少需要两个可整理节点");
             return;
         }
         const candidateIds = new Set(candidates.map((node) => node.id));
-        const obstacles = currentNodes.filter((node) => !candidateIds.has(node.id) && !isHiddenBatchChild(node, currentNodes));
+        const obstacles = currentNodes.filter((node) => !candidateIds.has(node.id) && !hiddenIds.has(node.id));
         const positions = layoutCanvasAuto(candidates, connectionsRef.current, obstacles);
+        if (!positions.size) {
+            message.info(hasSelection ? "请至少选中两个可整理节点" : "画布上至少需要两个可整理节点");
+            return;
+        }
         setNodes((prev) => prev.map((node) => (!node.metadata?.locked && positions.has(node.id) ? { ...node, position: positions.get(node.id)! } : node)));
         message.success(hasSelection ? "已整理选中节点" : "已自动整理画布节点");
     }, [message]);
@@ -94,7 +99,8 @@ export function useCanvasNodeLayoutActions(page: CanvasNodeLayoutDeps, extras: C
     const selectedMovableNodes = useCallback(() => {
         const currentNodes = nodesRef.current;
         const selectedIds = selectedNodeIdsRef.current;
-        return currentNodes.filter((node) => selectedIds.has(node.id) && !node.metadata?.locked && node.type !== CanvasNodeType.Group && !isHiddenBatchChild(node, currentNodes));
+        const hiddenIds = getCanvasHiddenNodeIds(currentNodes);
+        return currentNodes.filter((node) => selectedIds.has(node.id) && !node.metadata?.locked && node.type !== CanvasNodeType.Group && !hiddenIds.has(node.id));
     }, []);
 
     const applyNodePositions = useCallback((positions: Map<string, Position>) => {
@@ -128,14 +134,34 @@ export function useCanvasNodeLayoutActions(page: CanvasNodeLayoutDeps, extras: C
     }, [message, selectedMovableNodes, applyNodePositions]);
 
     const arrangeSelectedNodes = useCallback((mode: CanvasLayoutMode | "flow") => {
+        if (mode === "flow") {
+            const currentNodes = nodesRef.current;
+            const selectedIds = selectedNodeIdsRef.current;
+            const hiddenIds = getCanvasHiddenNodeIds(currentNodes);
+            const selected = currentNodes.filter((node) => selectedIds.has(node.id) && !node.metadata?.locked && !hiddenIds.has(node.id));
+            if (selected.length < 2) {
+                message.info("请至少选中两个可整理节点");
+                return;
+            }
+            const candidateIds = new Set(selected.map((node) => node.id));
+            const obstacles = currentNodes.filter((node) => !candidateIds.has(node.id) && !hiddenIds.has(node.id));
+            const positions = layoutCanvasFlow(selected, connectionsRef.current, obstacles);
+            if (!positions.size) {
+                message.info("请至少选中两个可整理节点");
+                return;
+            }
+            applyNodePositions(positions);
+            message.success("已按连线整理选中节点");
+            return;
+        }
         const selected = selectedMovableNodes();
         if (selected.length < 2) {
             message.info("请至少选中两个可整理节点");
             return;
         }
-        const positions = mode === "flow" ? layoutCanvasFlow(selected, connectionsRef.current) : layoutCanvasNodes(selected, mode);
+        const positions = layoutCanvasNodes(selected, mode);
         applyNodePositions(positions);
-        message.success(mode === "flow" ? "已按连线整理选中节点" : "已整理选中节点");
+        message.success("已整理选中节点");
     }, [message, selectedMovableNodes, applyNodePositions]);
 
     const toggleNodeFreeResize = useCallback((nodeId: string) => {
@@ -176,10 +202,26 @@ export function useCanvasNodeLayoutActions(page: CanvasNodeLayoutDeps, extras: C
 
     const focusNode = useCallback(
         (nodeId: string) => {
-            const node = nodesRef.current.find((item) => item.id === nodeId);
+            const currentNodes = nodesRef.current;
+            const node = currentNodes.find((item) => item.id === nodeId);
             if (!node) return;
             const rootId = node.metadata?.batchRootId;
-            if (rootId && !nodesRef.current.find((item) => item.id === rootId)?.metadata?.imageBatchExpanded) {
+            const batchRoot = rootId ? currentNodes.find((item) => item.id === rootId) : undefined;
+            const groupIdsToExpand = new Set<string>();
+            if (node.type !== CanvasNodeType.Group && node.metadata?.groupId) groupIdsToExpand.add(node.metadata.groupId);
+            if (batchRoot && batchRoot.type !== CanvasNodeType.Group && batchRoot.metadata?.groupId) {
+                groupIdsToExpand.add(batchRoot.metadata.groupId);
+            }
+            const collapsedGroupIds = [...groupIdsToExpand].filter((groupId) => {
+                const group = currentNodes.find((item) => item.id === groupId && item.type === CanvasNodeType.Group);
+                return Boolean(group?.metadata?.collapsed && !group.metadata?.locked);
+            });
+            if (collapsedGroupIds.length > 0) {
+                runWithCanvasChangeOrigin({ kind: "local-structure", entry: "other" }, () => {
+                    setNodes((prev) => collapsedGroupIds.reduce((acc, groupId) => toggleGroupCollapsedNodes(acc, groupId), prev));
+                });
+            }
+            if (rootId && !batchRoot?.metadata?.imageBatchExpanded) {
                 toggleBatchExpanded(rootId);
             }
             const areaWidth = Math.max(160, overlayBounds.right - overlayBounds.left);

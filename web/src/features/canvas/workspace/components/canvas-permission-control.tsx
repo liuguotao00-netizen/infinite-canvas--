@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Dropdown, InputNumber, Modal } from "antd";
+import { Dropdown, InputNumber, Modal, Tooltip } from "antd";
 import { ChevronDown, Eye, ShieldCheck, Zap } from "lucide-react";
 import {
     DEFAULT_CANVAS_AGENT_MAX_CREDITS,
@@ -72,13 +72,17 @@ function confirmedBudgetSummary(creditsMicrocredits: number, tasks: number, vide
     return parts.join(" · ");
 }
 
+const DRAFT_PERMISSION_HINT = "添加内容创建画布后可修改权限";
+
 /** 会话执行权限胶囊：三档模式 + 会话每轮预算上限（积分必填 > 0，任务数/视频秒数 0 表示不限制）。 */
 export function CanvasPermissionControl({
     projectId,
     conversationId,
+    isDraftProject = false,
 }: {
     projectId: string;
     conversationId: string;
+    isDraftProject?: boolean;
 }) {
     const account = useUserStore((state) => state.user?.id);
     const [budgetOpen, setBudgetOpen] = useState(false);
@@ -91,7 +95,7 @@ export function CanvasPermissionControl({
     const queryKey = ["canvas-permission", account, projectId, conversationId];
     const permission = useQuery({
         queryKey,
-        enabled: Boolean(account && conversationId && projectId),
+        enabled: Boolean(account && conversationId && projectId && !isDraftProject),
         queryFn: ({ signal }) => getAgentPermission(projectId, conversationId, signal),
     });
     const changePermission = useMutation({
@@ -101,6 +105,7 @@ export function CanvasPermissionControl({
             maxGenerationTasks: number;
             maxVideoSeconds: number;
         }) => {
+            if (isDraftProject) throw new Error(DRAFT_PERMISSION_HINT);
             if (!permission.data || !account || account !== useUserStore.getState().user?.id) throw new Error("请刷新权限");
             return updateAgentPermission({ projectId, conversationId, version: permission.data.version, ...input });
         },
@@ -111,11 +116,31 @@ export function CanvasPermissionControl({
     });
     if (!account) return null;
     const current = PERMISSION_MODES.find((item) => item.value === permission.data?.mode) || PERMISSION_MODES[1];
+    const Icon = current.icon;
+    if (isDraftProject) {
+        return (
+            <Tooltip title={DRAFT_PERMISSION_HINT}>
+                <span className="inline-flex">
+                    <button
+                        type="button"
+                        className={`inline-flex !h-8 shrink-0 cursor-not-allowed items-center gap-1 rounded-full !border-0 !px-2 text-xs font-medium opacity-60 ${current.pillClass}`}
+                        style={{ color: theme.node.text }}
+                        disabled
+                        aria-label={`执行权限：${current.label}，${DRAFT_PERMISSION_HINT}`}
+                        title={DRAFT_PERMISSION_HINT}
+                    >
+                        <Icon className={`size-3.5 shrink-0 ${current.iconClass}`} aria-hidden="true" />
+                        <span className="@max-[340px]:hidden">{current.label}</span>
+                        <ChevronDown className="size-3 shrink-0 opacity-50" aria-hidden="true" />
+                    </button>
+                </span>
+            </Tooltip>
+        );
+    }
     const confirmedBudget = permission.data?.maxCreditsMicrocredits ?? DEFAULT_CANVAS_AGENT_SESSION_CREDITS_MICROCREDITS;
     const confirmedTasks = permission.data?.maxGenerationTasks ?? 0;
     const confirmedVideoSeconds = permission.data?.maxVideoSeconds ?? 0;
     const budgetSummary = confirmedBudgetSummary(confirmedBudget, confirmedTasks, confirmedVideoSeconds);
-    const Icon = current.icon;
     const error = changePermission.error || permission.error;
     const items = [
         ...PERMISSION_MODES.map((mode) => ({

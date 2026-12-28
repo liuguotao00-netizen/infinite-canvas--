@@ -4,7 +4,7 @@ import { diffCanvasFields, type CanvasFieldDiff, type CanvasValueSlot } from "./
 import { nodeReferencesNode } from "./canvas-node-references";
 
 const CANVAS_HISTORY_LIMIT = 50;
-const HISTORY_PROJECT_FIELDS = ["backgroundMode", "showImageInfo"] as const;
+const HISTORY_PROJECT_FIELDS = ["backgroundMode", "connectionStyle", "showImageInfo"] as const;
 type CanvasHistoryProjectFieldName = (typeof HISTORY_PROJECT_FIELDS)[number];
 
 type CanvasHistoryOrderAnchor = { index: number; prevId?: string; nextId?: string };
@@ -112,12 +112,14 @@ export function createCanvasHistoryPatch(
     for (const field of HISTORY_PROJECT_FIELDS) {
         const beforeValue = before[field];
         const afterValue = after[field];
-        if (beforeValue === afterValue) continue;
-        if (canonicalize(beforeValue) === canonicalize(afterValue)) continue;
+        const hasBefore = Object.prototype.hasOwnProperty.call(before, field) && beforeValue !== undefined;
+        const hasAfter = Object.prototype.hasOwnProperty.call(after, field) && afterValue !== undefined;
+        if (!hasBefore && !hasAfter) continue;
+        if (hasBefore && hasAfter && (beforeValue === afterValue || canonicalize(beforeValue) === canonicalize(afterValue))) continue;
         fields.push({
             field,
-            before: { present: true, value: beforeValue },
-            after: { present: true, value: afterValue },
+            before: hasBefore ? { present: true, value: beforeValue } : { present: false },
+            after: hasAfter ? { present: true, value: afterValue } : { present: false },
         });
     }
     return {
@@ -345,9 +347,10 @@ export function applyCanvasHistoryPatch(
     try {
         if (patch.projectId !== project.id) return { ok: false, conflict: "画布已切换" };
         const next = clone(project);
-        // 先校验并应用项目字段。
+        // 先校验并应用项目字段（兼容可选字段缺省/undefined 槽位）。
         for (const field of patch.fields) {
-            const currentSlot: CanvasValueSlot = Object.prototype.hasOwnProperty.call(next, field.field)
+            const hasCurrent = Object.prototype.hasOwnProperty.call(next, field.field) && next[field.field] !== undefined;
+            const currentSlot: CanvasValueSlot = hasCurrent
                 ? { present: true, value: next[field.field] }
                 : { present: false };
             const expected = direction === "undo" ? field.after : field.before;

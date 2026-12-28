@@ -1,5 +1,19 @@
 /** 画布 feature 公共出口：画布/插件/技能状态（后续画布页面拆分继续在此聚合）。 */
-export { DEFAULT_CANVAS_SIDE_PANEL, DEFAULT_CANVAS_AGENT_PANEL, CANVAS_STORE_KEY, flushCanvasStorePersistence, retryCanvasStorePersistence, useCanvasStore, canvasStatePort } from "./stores/use-canvas-store";
+export {
+    DEFAULT_CANVAS_SIDE_PANEL,
+    DEFAULT_CANVAS_AGENT_PANEL,
+    CANVAS_STORE_KEY,
+    flushCanvasStorePersistence,
+    retryCanvasStorePersistence,
+    hasMaterialCanvasProjectContent,
+    selectCanvasProject,
+    isCanvasDraftProject,
+    canvasDraftNavigationState,
+    ensureCanvasDraftProject,
+    useCanvasStore,
+    useCanvasNode,
+    canvasStatePort,
+} from "./stores/use-canvas-store";
 export type { CanvasProject, CanvasProjectSaveStatus } from "./stores/use-canvas-store";
 
 
@@ -10,6 +24,7 @@ export { isCanvasGenerationDurableAckError, createCanvasGenerationLiveProjectAda
 export { createUserDataSync } from "./services/user-data-sync";
 export { clearAllUploadPreviews } from "./services/canvas-upload-preview";
 export { clearCanvasVideoPreviewCache } from "./services/canvas-video-preview";
+export { clearAllCanvasTransientState } from "./workspace/[id]/hooks/use-canvas-generation-store";
 export { configureCanvasEditLeaseTransport } from "./services/canvas-edit-leases";
 export { createCanvasRemoteHttpAdapter } from "./services/adapters/canvas-remote-http";
 

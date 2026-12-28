@@ -80,8 +80,8 @@ type CanvasApprovalQuote = {
 
 export type CanvasApprovalCardModel = {
     card: ActionCard;
-    kind: "pending" | "resumable" | "recoverable" | "undoable";
-    /** 只有首次批准（pending 且阶段可信）拥有该身份；继续/核对/撤销不使用 ToolApproval。 */
+    kind: "pending" | "resumable" | "recoverable";
+    /** 只有首次批准（pending 且阶段可信）拥有该身份；继续/核对不使用 ToolApproval。 */
     identity?: CanvasApprovalStageIdentity;
     summary: string;
     previews: CanvasApprovalPreviewItem[];
@@ -107,7 +107,7 @@ type CanvasApprovalBlockCode =
 export type CanvasApprovalResolution = {
     /** 首次批准：唯一匹配的待审批阶段；无法操作时保留展示但禁止决定。 */
     pending?: CanvasApprovalCardModel;
-    /** 继续已批准、待核对、可撤销：直接走共享业务命令。 */
+    /** 继续已批准、待核对：直接走共享业务命令。 */
     cards: CanvasApprovalCardModel[];
     status: "none" | "ready" | "syncing" | "blocked";
     blockedCode?: CanvasApprovalBlockCode;
@@ -132,8 +132,6 @@ export type CanvasApprovalCommand = {
     };
     price?: CanvasApprovalPrice;
 };
-
-const MEDIA_TOOLS = ["generate_image", "edit_image", "generate_audio", "generate_video"];
 
 export function parseCanvasApprovalCommand(raw: string): CanvasApprovalCommand | undefined {
     try {
@@ -293,7 +291,7 @@ function pendingModel(card: ActionCard, scope: CanvasApprovalScope, waiting: Non
     return { model, expired };
 }
 
-function followUpModel(card: ActionCard, kind: CanvasApprovalCardModel["kind"]): CanvasApprovalCardModel {
+function followUpModel(card: ActionCard, kind: Exclude<CanvasApprovalCardModel["kind"], "pending">): CanvasApprovalCardModel {
     const command = parseCanvasApprovalCommand(card.intent.command);
     const previews = canvasApprovalPreviews(command);
     const commandText = canvasApprovalCommandText(command);
@@ -302,13 +300,13 @@ function followUpModel(card: ActionCard, kind: CanvasApprovalCardModel["kind"]):
     return {
         card,
         kind,
-        summary: kind === "resumable" ? "已批准，等待继续执行"
-            : kind === "recoverable" ? (card.intent.stage === "canvas" ? "画布操作结果待核对" : "原任务交付待核对")
-                : "已完成的画布操作",
+        summary: kind === "resumable"
+            ? "已批准，等待继续执行"
+            : (card.intent.stage === "canvas" ? "画布操作结果待核对" : "原任务交付待核对"),
         previews,
         ...(commandText ? { commandText } : {}),
         ...(quote ? { quote } : {}),
-        canApprove: kind !== "pending",
+        canApprove: true,
         canReject: false,
     };
 }
@@ -364,7 +362,7 @@ function validateApiRunProjection(
 
 /**
  * 解析当前交互状态。`waiting` 是唯一入口：没有等待时即使 actions 仍有 pending 卡也不展示按钮；
- * 回执/继续/核对/撤销仅以当前作用域内权威卡状态为准。
+ * 继续/核对仅以当前作用域内权威卡状态为准，画布单步撤销由工具行内联 CAS 通道独占承载。
  */
 export function resolveCanvasInteraction(input: {
     scope: CanvasApprovalScope;
@@ -382,7 +380,7 @@ export function resolveCanvasInteraction(input: {
 
     const cards: CanvasApprovalCardModel[] = [];
     const seenApprovalIds = new Set<string>();
-    const pushCard = (card: ActionCard, kind: CanvasApprovalCardModel["kind"]) => {
+    const pushCard = (card: ActionCard, kind: Exclude<CanvasApprovalCardModel["kind"], "pending">) => {
         if (seenApprovalIds.has(card.approval.approvalId)) return;
         seenApprovalIds.add(card.approval.approvalId);
         cards.push(followUpModel(card, kind));
@@ -399,10 +397,6 @@ export function resolveCanvasInteraction(input: {
             if (!inProgress) pushCard(card, "recoverable");
         }
     }
-    const undoable = inScopeActions.find((card) => card.intent.stage === "canvas" && !MEDIA_TOOLS.includes(card.intent.tool) && card.attempt.state === "completed");
-    if (undoable && undoable.approval.state === "approved" && undoable.intent.runId && undoable.intent.callId
-        && undoable.intent.digest && undoable.approval.approvalId && Number.isSafeInteger(undoable.intent.version)
-        && allActions.filter((item) => item.approval.approvalId === undoable.approval.approvalId).length === 1) pushCard(undoable, "undoable");
 
     const form = work?.form;
     const canAnswerForm = Boolean(
@@ -434,7 +428,7 @@ export function resolveCanvasInteraction(input: {
 
     if (scope.runtime === "api" && input.run?.terminal && input.run.runId === waiting.runId) {
         return {
-            cards: cards.filter(({ card, kind }) => kind === "undoable" || card.intent.runId !== waiting.runId),
+            cards: cards.filter(({ card }) => card.intent.runId !== waiting.runId),
             status: "blocked", blockedCode: "run_terminal", blockedReason: "原 Run 已结束，该审批不再可操作",
             needsReread: false, needsRunRecovery: false, canAnswerForm: false,
         };

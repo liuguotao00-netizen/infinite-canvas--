@@ -1,6 +1,7 @@
 import { useCallback, useEffect } from "react";
 import type { CanvasSession } from "./use-canvas-editor";
 import { nodeMediaTools } from "../../../editor/media-tools";
+import { canvasMediaBaseName } from "../../../media/domain/media";
 import { nanoid } from "nanoid";
 
 import { defaultConfig } from "@/shared/lib/model-config-pure";
@@ -12,7 +13,7 @@ import { CanvasNodeType, type CanvasNodeData } from "@/shared/types/canvas";
 import { NODE_STATUS_SUCCESS, IMAGE_PROMPT_REVERSE_PRESET } from "../canvas-page-shared";import { audioExtension, createCanvasNode, syncAssistantReferences } from "../../utils/canvas-node-helpers";
 import { runWithCanvasChangeOrigin } from "@/features/canvas/services/canvas-change-context";
 import { isCanvasImageNodeType } from "../../utils/canvas-panorama";
-import { NODE_DEFAULT_SIZE } from "../../constants";
+import { NODE_DEFAULT_SIZE } from "@/features/canvas/editor/node-registry";
 import type { CanvasPageState } from "./use-canvas-page-state";
 
 type CanvasMediaActionsDeps = Pick<CanvasPageState,
@@ -79,7 +80,7 @@ export function useCanvasMediaActions(page: CanvasMediaActionsDeps, { editor, me
         const hideLoading = message.loading(`正在上传${mediaName}至云存储...`, 0);
         try {
             const mediaUrl = await resolveMediaUrl(node.metadata.storageKey, node.metadata.content);
-            const filename = `canvas-${node.type}-${node.id}.${isAudio ? audioExtension(node.metadata.mimeType) : "mp4"}`;
+            const filename = `${canvasMediaBaseName(node)}.${isAudio ? audioExtension(node.metadata.mimeType) : "mp4"}`;
             const uploaded = await uploadRemoteMediaToServer(mediaUrl, filename);
             const current = currentSource(node);
             if (!current) return;
@@ -116,7 +117,7 @@ export function useCanvasMediaActions(page: CanvasMediaActionsDeps, { editor, me
         const hideLoading = message.loading("正在上传图片至云存储...", 0);
         try {
             const imageUrl = await resolveImageUrl(node.metadata.storageKey, node.metadata.content);
-            const uploaded = await uploadRemoteImageToServer(imageUrl, "canvas-image-" + node.id, node.metadata.mimeType);
+            const uploaded = await uploadRemoteImageToServer(imageUrl, canvasMediaBaseName(node), node.metadata.mimeType);
             const current = currentSource(node);
             if (!current) return;
             const uploadedNode: CanvasNodeData = {

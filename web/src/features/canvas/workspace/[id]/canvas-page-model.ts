@@ -17,6 +17,7 @@ import type { CanvasImageTextEditModel } from "./hooks/use-canvas-image-text-edi
 import type { CanvasImageLayerDecompositionModel } from "./hooks/use-canvas-image-layer-decomposition";
 import type { CanvasAgentActionModel } from "./hooks/use-canvas-agent-action";
 import type { CanvasInteractionsModel } from "./hooks/use-canvas-interactions";
+import type { CanvasExtraToolsModel } from "./hooks/use-canvas-extra-tools";
 
 /**
  * 画布主页面视图模型：按领域分组承载状态与动作，不再把 15 个 hook 的返回值平铺合并。
@@ -44,4 +45,5 @@ export type CanvasPageModel = {
     imageLayerDecomposition: CanvasImageLayerDecompositionModel;
     agent: CanvasAgentActionModel;
     interactions: CanvasInteractionsModel;
+    extraTools: CanvasExtraToolsModel;
 };

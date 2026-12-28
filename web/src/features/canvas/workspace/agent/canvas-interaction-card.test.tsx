@@ -99,23 +99,24 @@ describe("CanvasInteractionCard", () => {
         expect(completed.container.firstChild).toBeNull();
     });
 
-    test("已完成画布操作的撤销在 API 固定交互区隐藏，改由消息工具行承载", () => {
-        const undoCard = card({
+    test("已完成画布审批仅以只读审批记录展示，不再渲染旧版双轨撤销按钮", () => {
+        const completedCard = card({
             intent: { ...card().intent, tool: "update_node", stage: "canvas", command: JSON.stringify({ operations: [{ type: "patch_node", id: "n1", patch: { title: "新标题" } }] }) },
-            approval: { approvalId: "ap-undo-inline", state: "approved", expiresAt: "2030-01-01T00:00:00Z" },
+            approval: { approvalId: "ap-completed-inline", state: "approved", expiresAt: "2030-01-01T00:00:00Z" },
             attempt: { state: "completed" },
         });
-        const withUndo = render(<CanvasInteractionCard controller={controller({ version: 3 }, [undoCard])} onDecide={vi.fn()} />);
-        expect(withUndo.container.firstChild).toBeNull();
+        const fixedApi = render(<CanvasInteractionCard controller={controller({ version: 3 }, [completedCard])} onDecide={vi.fn()} />);
+        expect(fixedApi.container.firstChild).toBeNull();
         const codex = { ...scope, runtime: "external" as const };
-        const actions = [{ ...undoCard, intent: { ...undoCard.intent, runtime: "external" } }];
+        const actions = [{ ...completedCard, intent: { ...completedCard.intent, runtime: "external" } }];
         const work = { version: 3, steps: [{ id: "x", state: "failed", title: "失败" }, { id: "y", state: "ready", title: "无人处理" }] };
         const ctrl = { ...controller(work, actions), scope: codex, resolution: resolveCanvasInteraction({ scope: codex, work, actions }) };
-        const inline = render(<CanvasInteractionCard controller={ctrl} onDecide={vi.fn()} />);
-        expect(inline.container.firstChild).toBeNull();
+        const fixedExternal = render(<CanvasInteractionCard controller={ctrl} onDecide={vi.fn()} />);
+        expect(fixedExternal.container.firstChild).toBeNull();
         render(<CanvasInteractionHistory history={projectInteractionHistory(ctrl, [])} />);
         fireEvent.click(screen.getByText(/审批记录/));
-        expect(screen.getByRole("button", { name: "撤销此次画布修改" })).toBeTruthy();
+        expect(screen.getByText(/已批准 · 已完成/)).toBeTruthy();
+        expect(screen.queryByRole("button", { name: "撤销此次画布修改" })).toBeNull();
     });
 
     test("仅当权威 waiting、唯一 actions 卡与可信 Run 投影全部匹配时才渲染唯一待批卡", () => {
@@ -161,24 +162,24 @@ describe("CanvasInteractionCard", () => {
         expect(screen.getByRole("button", { name: "确认并付费" }).hasAttribute("disabled")).toBe(true);
     });
 
-    test("撤销/核对/继续直接使用同一卡片回调，未知结果仅提供重新核对", async () => {
-        const undoCard = card({
+    test("核对原操作使用统一卡片回调，未知结果仅提供重新核对", async () => {
+        const recoverCard = card({
             intent: { ...card().intent, tool: "update_node", stage: "canvas", command: JSON.stringify({ operations: [{ type: "patch_node", id: "n1", patch: { title: "新标题" } }] }) },
-            approval: { approvalId: "ap-undo", state: "approved", expiresAt: "2030-01-01T00:00:00Z" },
-            attempt: { state: "completed" },
+            approval: { approvalId: "ap-recover", state: "approved", expiresAt: "2030-01-01T00:00:00Z" },
+            attempt: { state: "unconfirmed" },
         });
         const onDecide = vi.fn().mockRejectedValue(new Error("网络超时"));
-        const ctrl = controller({ version: 3 }, [undoCard]);
-        ctrl.submitDecision = onDecide;
-        const { rerender } = render(<CanvasInteractionHistory history={projectInteractionHistory(ctrl, [])} />);
-        fireEvent.click(screen.getByText(/审批记录/));
-        fireEvent.click(screen.getByRole("button", { name: "撤销此次画布修改" }));
-        expect(onDecide.mock.calls[0]?.[0]).toMatchObject({ purpose: "undo", runId: "run-1", callId: "call-1", approvalId: "ap-undo", version: 1, digest: "digest-1" });
+        const ctrl = controller({ version: 3 }, [recoverCard]);
+        const { rerender } = render(<CanvasInteractionCard controller={ctrl} onDecide={onDecide} />);
+        fireEvent.click(screen.getByRole("button", { name: "核对原操作" }));
+        expect(onDecide).toHaveBeenCalledTimes(1);
+        expect(onDecide.mock.calls[0]?.[0]).toMatchObject({ kind: "recoverable" });
+        expect(onDecide.mock.calls[0]?.[1]).toBe("observe");
         await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("网络超时"));
 
         const unknown = { ...ctrl, decisionUnknown: true, decisionUnknownReason: "提交结果待核对，请核对原审批状态后再决定" };
-        rerender(<CanvasInteractionHistory history={projectInteractionHistory(unknown, [])} />);
-        expect(screen.queryByRole("button", { name: "撤销此次画布修改" })).toBeNull();
+        rerender(<CanvasInteractionCard controller={unknown} onDecide={onDecide} />);
+        expect(screen.queryByRole("button", { name: "核对原操作" })).toBeNull();
         fireEvent.click(screen.getByRole("button", { name: "重新核对" }));
         expect(ctrl.recheckDecision).toHaveBeenCalled();
     });

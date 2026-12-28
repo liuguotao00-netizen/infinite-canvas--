@@ -36,6 +36,7 @@ import {
 } from "../agent/canvas-agent-run-request";
 import { fetchAgentWork, type CanvasAgentWork } from "../agent/canvas-agent-work";
 import { CanvasAgentRunController, type CanvasAgentRunUpdate } from "../agent/canvas-agent-run-controller";
+import { preserveUndoneToolStatus } from "../agent/agent-canvas-undo";
 import { invalidateCanvasAgentQueries } from "../agent/assistant-ui-hooks";
 import { composePromptWithSkillMentions } from "../utils/canvas-resource-references";
 import {
@@ -127,7 +128,13 @@ export function useAssistantApiRunner(options: UseAssistantApiRunnerOptions) {
     const handleRunUpdate = useCallback((update: CanvasAgentRunUpdate) => {
         // 已删除会话的迟到 Run/SSE 事件直接丢弃，不能重新创建或污染会话。
         if (!sessionsRef.current.some((session) => session.id === update.sessionId)) return;
-        updateMessage(update.sessionId, update.messageId, { ...update.patch, runId: update.runId });
+        updateMessage(update.sessionId, update.messageId, (message) => ({
+            ...update.patch,
+            ...(update.patch.toolEvents
+                ? { toolEvents: preserveUndoneToolStatus(message.toolEvents, update.patch.toolEvents) }
+                : {}),
+            runId: update.runId,
+        }));
         updateSession(update.sessionId, (current) => {
             if (!isApiCanvasAgentSession(current)) return current;
             const next: ApiCanvasAssistantSession = { ...current, updatedAt: new Date().toISOString() };
@@ -180,6 +187,16 @@ export function useAssistantApiRunner(options: UseAssistantApiRunnerOptions) {
                     ...event,
                     canvasId: canvasIdRef.current,
                     ...(event.projectId ? {} : { projectId: canvasIdRef.current }),
+                }).catch(() => undefined);
+            },
+            onCanvasUndone: (event) => {
+                if (!hasRemoteUserDataSyncSession()) return;
+                const targetCanvasId = event.canvasId || canvasIdRef.current;
+                void applyRemoteAgentCanvasChange(targetCanvasId, {
+                    canvasId: targetCanvasId,
+                    projectId: targetCanvasId,
+                    revision: event.revision,
+                    source: "agent_undo",
                 }).catch(() => undefined);
             },
         });

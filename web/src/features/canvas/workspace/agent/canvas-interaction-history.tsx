@@ -1,5 +1,4 @@
-import { useState } from "react";
-import { ChevronRight, RotateCcw } from "lucide-react";
+import { ChevronRight } from "lucide-react";
 
 import { canvasThemes } from "@/shared/lib/canvas-theme";
 import { useThemeStore } from "@/shared/stores/use-theme-store";
@@ -7,17 +6,16 @@ import type { CanvasAgentToolEvent, CanvasAssistantMessage } from "@/shared/type
 import { interactionHistory } from "./canvas-interaction-projection";
 import type { CanvasInteractionController } from "./use-canvas-interaction";
 
-/** 组合已投影的历史与当前会话命令。 */
+/** 组合已投影的审批与表单只读历史回执（画布撤销已统一归口至工具行内联按钮）。 */
 export function projectInteractionHistory(controller: CanvasInteractionController, messages: readonly CanvasAssistantMessage[]) {
-    return { ...interactionHistory(controller, messages), submit: controller.submitDecision, busy: controller.approvalBusy, unknown: controller.decisionUnknown, recheck: controller.recheckDecision };
+    return interactionHistory(controller, messages);
 }
 
 export type InteractionHistory = ReturnType<typeof projectInteractionHistory>;
 
-function Receipt({ history, receipt }: { history: InteractionHistory; receipt: InteractionHistory["receipts"][number] }) {
+function Receipt({ receipt }: { receipt: InteractionHistory["receipts"][number] }) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
-    const [error, setError] = useState("");
-    const { target, label, tool, messageId, approvalId } = receipt;
+    const { label, tool, messageId, approvalId } = receipt;
     const isFailed = label.includes("失败") || label.includes("拒绝") || label.includes("取消");
     return (
         <div
@@ -35,22 +33,6 @@ function Receipt({ history, receipt }: { history: InteractionHistory; receipt: I
                     <span className="opacity-60">{label}</span>
                 </span>
             </div>
-            {target ? (
-                <button
-                    type="button"
-                    disabled={history.busy}
-                    className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] opacity-75 transition hover:bg-foreground/[0.06] hover:opacity-100 disabled:opacity-40"
-                    style={{ color: theme.node.text }}
-                    onClick={() => {
-                        setError("");
-                        void (history.unknown ? history.recheck() : history.submit(target)).catch((cause) => setError(cause instanceof Error ? cause.message : "撤销失败"));
-                    }}
-                >
-                    <RotateCcw className="size-3" aria-hidden="true" />
-                    <span>{history.unknown ? "重新核对" : "撤销此次画布修改"}</span>
-                </button>
-            ) : null}
-            {error ? <span role="alert" className="w-full text-[11px] text-red-500">{error}</span> : null}
         </div>
     );
 }
@@ -61,7 +43,7 @@ export function CanvasInteractionHistory({ history, messageId, event }: { histor
     const form = !messageId ? history.answer : undefined;
     const receipts = history.receipts.filter((receipt) => receipt.messageId === messageId && (!event || (event.id === receipt.callId && event.approvalId === receipt.approvalId)));
     if (!form && !receipts.length) return null;
-    const rows = receipts.map((receipt, index) => <Receipt key={`${receipt.approvalId}:${receipt.target?.digest}:${index}`} receipt={receipt} history={history} />);
+    const rows = receipts.map((receipt, index) => <Receipt key={`${receipt.approvalId}:${index}`} receipt={receipt} />);
 
     if (messageId) {
         return (
@@ -101,7 +83,7 @@ export function CanvasInteractionHistory({ history, messageId, event }: { histor
                     <summary className={summaryClass}>
                         <span className="inline-flex items-center gap-1 whitespace-nowrap">
                             <ChevronRight className="size-3.5 shrink-0 transition-transform duration-150 group-open/approvals:rotate-90" aria-hidden="true" />
-                            <span>审批记录（{receipts.length}）{receipts.some((item) => item.target) ? " · 可撤销" : ""}</span>
+                            <span>审批记录（{receipts.length}）</span>
                         </span>
                     </summary>
                     <div className="border-foreground/12 ms-1.5 mt-1 space-y-0.5 border-s ps-3">

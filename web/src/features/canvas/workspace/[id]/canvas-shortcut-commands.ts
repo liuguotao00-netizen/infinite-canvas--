@@ -8,6 +8,9 @@ type ShortcutActions = {
     fitSelection: () => void;
     createGroup: () => void;
     deleteConnection: () => void;
+    searchNodes?: () => void;
+    toggleFocusMode?: () => void;
+    startBatchConnect?: () => void;
 };
 
 /** 工作区快捷键命令：统一登记到命令注册表，由快捷键与菜单共用定义、快捷键与执行入口。 */
@@ -52,6 +55,33 @@ export function registerCanvasShortcutCommands(tools: CanvasToolRegistry, action
             presentation: { label: "删除连线", priority: 60 },
             layout: { group: "edit", order: 60 },
         }),
+        ...(actions.searchNodes
+            ? [
+                  tools.register("searchNodes", () => run(actions.searchNodes!), {
+                      definition: { title: "搜索画布节点", category: "view", shortcut: "Mod+F" },
+                      presentation: { label: "搜索节点", priority: 110 },
+                      layout: { group: "view", order: 110 },
+                  }),
+              ]
+            : []),
+        ...(actions.toggleFocusMode
+            ? [
+                  tools.register("toggleFocusMode", () => run(actions.toggleFocusMode!), {
+                      definition: { title: "切换专注模式", category: "view", shortcut: "Shift+Mod+F" },
+                      presentation: { label: "专注模式", priority: 120 },
+                      layout: { group: "view", order: 120 },
+                  }),
+              ]
+            : []),
+        ...(actions.startBatchConnect
+            ? [
+                  tools.register("startBatchConnect", () => run(actions.startBatchConnect!), {
+                      definition: { title: "批量连线", category: "edit", shortcut: "Alt+L" },
+                      presentation: { label: "批量连线", priority: 70 },
+                      layout: { group: "edit", order: 70 },
+                  }),
+              ]
+            : []),
     ];
     return () => {
         for (const unregister of registers) unregister();

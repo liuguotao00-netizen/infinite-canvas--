@@ -26,6 +26,7 @@ import {
     isCanvasMediaReconcileError,
     isRetryableRemoteSyncError,
 } from "@/features/canvas/services/sync/retry";
+import type { CanvasOperationsResult } from "@/shared/api/user-data";
 import type { CanvasProject } from "@/shared/types/canvas";
 import { normalizeCanvasProject } from "@/features/canvas/lib/canvas-metadata";
 import type { Asset } from "@/shared/types/asset";
@@ -72,6 +73,33 @@ function hasFailedResourceKey(nodes: CanvasProject["nodes"], failedKeys: Readonl
     if (!failedKeys.size) return false;
     const { resourceKeys } = collectCanvasMediaReferenceSets(nodes);
     return [...resourceKeys].some((key) => failedKeys.has(key));
+}
+
+/**
+ * 常规快路径确认基线构造：
+ * 后端未返回整棵 `project` 时，基于本地发送副本 `prepared` 合并服务端确认的标量元信息，
+ * 并同步执行与后端 `document.StripTransientNodeMetadata` / `connectionStyle: null` 一致的清洗，
+ * 确保客户端确认基线与服务端持久化投影完全一致。
+ */
+function buildFastPathAcknowledgedProject(
+    prepared: CanvasProject,
+    meta: { revision: number; updatedAt?: string; createdAt?: string },
+): CanvasProject {
+    const next = structuredClone(prepared);
+    delete next.remoteContentHash;
+    if ((next as { connectionStyle?: unknown }).connectionStyle == null) {
+        delete next.connectionStyle;
+    }
+    for (const node of next.nodes) {
+        if (!node.metadata || typeof node.metadata !== "object") continue;
+        const metadata = node.metadata as Record<string, unknown>;
+        delete metadata.fileUploadProgress;
+        delete metadata.progress;
+    }
+    next.revision = meta.revision;
+    if (meta.updatedAt !== undefined) next.updatedAt = meta.updatedAt;
+    if (meta.createdAt !== undefined) next.createdAt = meta.createdAt;
+    return next;
 }
 
 /**
@@ -681,19 +709,69 @@ export function createUserDataSyncPipeline(deps: UserDataSyncPipelineDeps) {
                         deps.markJournalDirty?.(projectId);
                     }
                 }
-                const result = entry.request.operations.length ? await submitCanvasMutation(entry, assertSession) : { project: entry.baseline, revision: entry.baseline?.revision };
+                const result: CanvasOperationsResult = entry.request.operations.length
+                    ? await submitCanvasMutation(entry, assertSession)
+                    : {
+                          project: entry.baseline as (CanvasProject & { revision: number }) | undefined,
+                          revision: entry.baseline?.revision ?? 0,
+                      };
                 assertSession();
                 if (pendingCanvasMutations.get(projectId) !== entry) continue;
-                const latest = ports.canvas.getProjects().find((item) => item.id === projectId);
+                let latest = ports.canvas.getProjects().find((item) => item.id === projectId);
                 if (!latest) {
                     pendingCanvasMutations.delete(projectId);
                     await persistPendingCanvasMutationJournal();
                     await deps.flushDeferredCanvasRefreshUnlocked(projectId);
                     continue;
                 }
-                if (!result.project || result.project.id !== projectId) throw new CanvasSyncBlockedError("画布回执项目不匹配，已保留本地副本等待处理", "canvas_receipt_mismatch");
-                const revision = result.revision ?? result.project.revision;
-                const next = structuredClone({ ...result.project, revision });
+                let revision: number;
+                let next: CanvasProject;
+                if (result.project) {
+                    if (result.project.id !== projectId) {
+                        throw new CanvasSyncBlockedError("画布回执项目不匹配，已保留本地副本等待处理", "canvas_receipt_mismatch");
+                    }
+                    revision = result.revision ?? result.project.revision;
+                    if (!Number.isSafeInteger(revision)) {
+                        throw new CanvasSyncBlockedError("画布回执缺少有效版本，已保留本地副本等待处理", "canvas_receipt_mismatch");
+                    }
+                    next = structuredClone({ ...result.project, revision });
+                } else {
+                    revision = result.revision;
+                    if (!Number.isSafeInteger(revision) || revision <= 0) {
+                        throw new CanvasSyncBlockedError("画布回执缺少有效版本，已保留本地副本等待处理", "canvas_receipt_mismatch");
+                    }
+                    if (result.merged || result.repaired || result.replayed) {
+                        // 服务端合并、断链修复或幂等重放但响应省略了完整文档（例如多批提交尾批走快路径）：
+                        // 必须回拉远端权威文档，绝不能拿旧本地副本覆盖服务端合并/修复结果。
+                        const fetched = await remote.getCanvasProject(projectId);
+                        assertSession();
+                        if (pendingCanvasMutations.get(projectId) !== entry) continue;
+                        const restored = normalizeCanvasProject(await remote.restoreRemoteTextNodeContents(fetched.project));
+                        assertSession();
+                        if (pendingCanvasMutations.get(projectId) !== entry) continue;
+                        latest = ports.canvas.getProjects().find((item) => item.id === projectId);
+                        if (!latest) {
+                            pendingCanvasMutations.delete(projectId);
+                            await persistPendingCanvasMutationJournal();
+                            await deps.flushDeferredCanvasRefreshUnlocked(projectId);
+                            continue;
+                        }
+                        if (!restored || restored.id !== projectId) {
+                            throw new CanvasSyncBlockedError("画布回执项目不匹配，已保留本地副本等待处理", "canvas_receipt_mismatch");
+                        }
+                        revision = Math.max(revision, restored.revision ?? revision);
+                        next = structuredClone({ ...restored, revision });
+                    } else {
+                        if (entry.prepared.id !== projectId) {
+                            throw new CanvasSyncBlockedError("画布回执项目不匹配，已保留本地副本等待处理", "canvas_receipt_mismatch");
+                        }
+                        next = buildFastPathAcknowledgedProject(entry.prepared, {
+                            revision,
+                            updatedAt: result.updatedAt ?? entry.prepared.updatedAt,
+                            createdAt: result.createdAt ?? entry.baseline?.createdAt ?? entry.prepared.createdAt,
+                        });
+                    }
+                }
                 // A 的回执只确认 A；以发送时的本地副本为共同祖先，将 A→B 的增量叠到云端结果上。
                 const merged = { ...rebaseCanvasLocalEdits(entry.localPrepared, next, latest, textMerger), revision, viewport: latest.viewport ?? next.viewport };
                 setAcknowledgedProject(projectId, next);

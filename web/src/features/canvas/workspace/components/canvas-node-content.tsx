@@ -1,13 +1,10 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useMemo } from "react";
 import type { ReactNode } from "react";
 
 
 import { Pencil } from "lucide-react";
 
-import { useResourceAccessUrl } from "@/shared/hooks/use-resource-access-url";
-
 import { type CanvasTheme } from "@/shared/lib/canvas-theme";
-import { resourceStorageLabel, resourceStorageLocation, resourceStorageTitle } from "@/shared/lib/resource-storage-status";
 
 import { canvasRichTextHTML } from "@/features/canvas/lib/canvas-rich-text";
 import { isMarkdownText, resolveCanvasTextContent } from "@/features/canvas/lib/canvas-text-format";
@@ -20,13 +17,15 @@ import { isCanvasImageNodeType } from "../utils/canvas-panorama";
 
 
 
-import { hydrateCanvasVideoPreview } from "@/features/canvas/services/canvas-video-preview";
+import type { CanvasNodeRenderLOD } from "@/features/canvas/lib/canvas-node-lod";
 import { CanvasTextLeaseIndicator } from "./use-canvas-text-lease";
-import { formatFileUploadStatusLabel } from "@/features/canvas/lib/canvas-file-upload";
+import { resolveMediaUploadStatus } from "@/features/canvas/lib/canvas-file-upload";
 import { CanvasFileUploadContent } from "./canvas-file-upload-content";
+import { CanvasVideoPosterThumb } from "./canvas-video-poster-thumb";
 
 
 import { NodeTypeIcon } from "./canvas-node-parts";
+import { CANVAS_NODE_DRAG_MIME } from "./canvas-node-reference-bar";
 
 
 
@@ -37,12 +36,12 @@ import { AudioNodeContent, EmptyImageContent, ErrorContent, ImageContent, ImageN
 export function NodeContent(props: NodeContentRendererProps): React.JSX.Element | null {
     if (props.node.type === CanvasNodeType.Group) return null;
     if (props.node.metadata?.fileUpload) {
+        // 视觉媒体上传进度统一由底部 MediaBottomInfoOverlay 承接，音频上传状态由卡片居中文字承接。
         return (
             <CanvasFileUploadContent
                 node={props.node}
                 theme={props.theme}
                 onRetry={props.onUpload}
-                showInlineProgress={!formatFileUploadStatusLabel(props.node)}
             />
         );
     }
@@ -134,27 +133,70 @@ export function formatMediaDimensionLabel(node: CanvasNodeData, includeNaturalSi
     const width = node.metadata?.naturalWidth;
     const height = node.metadata?.naturalHeight;
     if (!includeNaturalSize || !Number.isFinite(width) || !Number.isFinite(height) || !width || !height || width <= 0 || height <= 0) return null;
-    return `${Math.round(width)}*${Math.round(height)}`;
+    return `${Math.round(width)}x${Math.round(height)}`;
 }
 
-export function headerMediaStorageMeta(node: CanvasNodeData, hasVisualMedia: boolean, theme: CanvasTheme) {
-    if (!hasVisualMedia || node.metadata?.fileUpload) return null;
-    if (!isCanvasImageNodeType(node.type) && node.type !== CanvasNodeType.Video) return null;
-    const location = resourceStorageLocation(node.metadata?.storageKey);
-    const accent = location === "oss" ? "#16a34a" : location === "local" ? "#d97706" : theme.node.muted;
-    return {
-        label: resourceStorageLabel(node.metadata?.storageKey),
-        title: resourceStorageTitle(node.metadata?.storageKey),
-        accent,
-    };
+/**
+ * 视觉媒体节点（图片/视频/全景图）内部底部黑色渐变悬浮信息条：
+ * - 常规状态下仅悬停柔和显现，上传中/上传失败常驻可见；
+ * - 左侧展示自然尺寸（如「尺寸：1024x1024」），右侧展示上传/云端存储状态；
+ * - 层级置于画面之上、视频播放栏与全景图按钮（z-20）之下，并按节点类型抬高信息行零遮挡避让底部控件。
+ */
+export function MediaBottomInfoOverlay({
+    node,
+    dimensionLabel,
+    uploadStatusLabel,
+    visible,
+}: {
+    node: CanvasNodeData;
+    dimensionLabel: string | null;
+    uploadStatusLabel?: string | null;
+    visible: boolean;
+}) {
+    const status = resolveMediaUploadStatus(node, uploadStatusLabel);
+    const hasBottomControls = !node.metadata?.fileUpload && (node.type === CanvasNodeType.Video || node.type === CanvasNodeType.Panorama);
+    const paddingClass =
+        !hasBottomControls
+            ? "pb-2 pt-7"
+            : node.type === CanvasNodeType.Panorama
+              ? "pb-12 pt-8"
+              : "pb-11 pt-8";
+
+    return (
+        <div
+            data-media-bottom-info-overlay
+            aria-hidden={!visible || undefined}
+            className={`pointer-events-none absolute inset-x-0 bottom-0 z-[15] flex items-end justify-between gap-2 rounded-b-[inherit] px-3 text-[11px] font-medium tabular-nums leading-none text-white transition-opacity duration-200 motion-reduce:transition-none ${paddingClass} ${
+                visible ? "opacity-100" : "opacity-0"
+            }`}
+            style={{
+                background: hasBottomControls
+                    ? "linear-gradient(to top, rgba(0, 0, 0, 0.76) 0%, rgba(0, 0, 0, 0.42) 60%, rgba(0, 0, 0, 0) 100%)"
+                    : "linear-gradient(to top, rgba(0, 0, 0, 0.72) 0%, rgba(0, 0, 0, 0.32) 55%, rgba(0, 0, 0, 0) 100%)",
+                textShadow: "0 1px 2px rgba(0, 0, 0, 0.48)",
+            }}
+        >
+            <span className="min-w-0 truncate">{dimensionLabel ? `尺寸：${dimensionLabel}` : ""}</span>
+            <span
+                className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap"
+                style={{ color: status.onDarkTextColor }}
+                title={status.title}
+            >
+                <span
+                    className={`size-1.5 shrink-0 rounded-full ${status.pulse ? "animate-pulse" : ""}`}
+                    style={{ background: status.dotColor }}
+                    aria-hidden="true"
+                />
+                <span>{status.text}</span>
+            </span>
+        </div>
+    );
 }
 
 export function NodeExternalHeader({
     node,
     scale,
     dimensionLabel,
-    uploadStatusLabel,
-    mediaStorageMeta,
     active,
     editing,
     draft,
@@ -168,8 +210,6 @@ export function NodeExternalHeader({
     node: CanvasNodeData;
     scale: number;
     dimensionLabel: string | null;
-    uploadStatusLabel?: string | null;
-    mediaStorageMeta?: ReturnType<typeof headerMediaStorageMeta>;
     active: boolean;
     editing: boolean;
     draft: string;
@@ -182,17 +222,22 @@ export function NodeExternalHeader({
 }) {
     if (scale < NODE_EXTERNAL_HEADER_MIN_SCALE && !editing) return null;
     const inverseScale = 1 / Math.max(scale, 0.05);
-    const maxHeaderWidth = Math.min(240, node.width * scale);
     const title = node.title || "未命名节点";
-    const showMetaColumn = Boolean(dimensionLabel || uploadStatusLabel || mediaStorageMeta);
-    const spanNodeWidth = showMetaColumn;
+    const showMetaColumn = Boolean(dimensionLabel);
+    const spanNodeWidth = showMetaColumn || editing;
+    const headerWidth = editing
+        ? "max(calc(var(--canvas-node-width) * var(--canvas-live-scale, 1)), 280px)"
+        : showMetaColumn
+          ? "calc(var(--canvas-node-width) * var(--canvas-live-scale, 1))"
+          : undefined;
+    const headerMaxWidth = spanNodeWidth ? undefined : "max(180px, calc(var(--canvas-node-width) * var(--canvas-live-scale, 1)))";
     return (
         <div
             className="absolute bottom-full left-0 z-[65] grid min-h-6 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 overflow-hidden"
             style={
                 {
-                    width: spanNodeWidth ? "calc(var(--canvas-node-width) * var(--canvas-live-scale, 1))" : undefined,
-                    maxWidth: spanNodeWidth ? undefined : maxHeaderWidth,
+                    width: headerWidth,
+                    maxWidth: headerMaxWidth,
                     "--canvas-node-width": `${node.width}px`,
                     color: active ? theme.node.text : theme.node.label,
                     transform: `scale(var(--canvas-live-inverse-scale, ${inverseScale}))`,
@@ -201,8 +246,17 @@ export function NodeExternalHeader({
             }
             onMouseDown={(event) => event.stopPropagation()}
             onPointerDown={(event) => event.stopPropagation()}
+            draggable={!editing}
+            onDragStart={
+                editing
+                    ? undefined
+                    : (event) => {
+                          event.dataTransfer.setData(CANVAS_NODE_DRAG_MIME, node.id);
+                          event.dataTransfer.effectAllowed = "linkMove";
+                      }
+            }
         >
-            <div className="flex min-w-0 items-center gap-1 overflow-hidden" style={{ maxWidth: spanNodeWidth ? undefined : maxHeaderWidth }}>
+            <div className="flex min-w-0 items-center gap-1 overflow-hidden" style={{ maxWidth: headerMaxWidth }}>
                 <NodeTypeIcon type={node.type} theme={theme} />
                 {editing ? (
                     <input
@@ -210,10 +264,14 @@ export function NodeExternalHeader({
                         autoFocus
                         value={draft}
                         maxLength={64}
-                        className="h-6 min-w-20 max-w-[190px] flex-1 truncate rounded bg-transparent px-2 text-xs font-medium outline-none"
+                        className="h-6 w-full min-w-20 flex-1 rounded bg-transparent px-1.5 text-xs font-medium outline-none"
                         style={{ color: theme.node.text }}
                         onChange={(event) => onDraftChange(event.target.value)}
-                        onFocus={(event) => event.currentTarget.select()}
+                        onFocus={(event) => {
+                            const input = event.currentTarget;
+                            input.setSelectionRange(0, input.value.length, "backward");
+                            input.scrollLeft = 0;
+                        }}
                         onBlur={onCommit}
                         onKeyDown={(event) => {
                             if (event.key === "Enter") event.currentTarget.blur();
@@ -239,21 +297,7 @@ export function NodeExternalHeader({
             </div>
             {showMetaColumn ? (
                 <div className="inline-flex max-w-full flex-nowrap items-center justify-end gap-2 whitespace-nowrap text-[10px] font-medium tabular-nums leading-none" style={{ color: theme.node.muted }}>
-                    {uploadStatusLabel ? (
-                        <span className="inline-flex shrink-0 items-center gap-1" style={{ color: uploadStatusLabel === "上传失败" ? "#f87171" : theme.node.muted }}>
-                            {node.metadata?.fileUpload === "uploading" ? <span className="size-1.5 shrink-0 rounded-full bg-current opacity-70" aria-hidden /> : null}
-                            {uploadStatusLabel}
-                        </span>
-                    ) : mediaStorageMeta ? (
-                        <span
-                            className="inline-flex size-3.5 shrink-0 items-center justify-center"
-                            title={mediaStorageMeta.title}
-                            aria-label={mediaStorageMeta.label}
-                        >
-                            <span className="size-1.5 rounded-full" style={{ background: mediaStorageMeta.accent }} aria-hidden />
-                        </span>
-                    ) : null}
-                    {dimensionLabel ? <span className="shrink-0">{dimensionLabel}</span> : null}
+                    <span className="shrink-0">{dimensionLabel}</span>
                 </div>
             ) : null}
         </div>
@@ -265,39 +309,27 @@ function canvasNodeShowsGenerationStatus(node: CanvasNodeData) {
     return (status === "loading" || status === "stopping") && (node.type !== CanvasNodeType.Text || !node.metadata?.content);
 }
 
-export function CanvasNodeLodContent({ node, theme, scale, now }: { node: CanvasNodeData; theme: CanvasTheme; scale: number; now?: number }) {
+export function CanvasNodeLodContent({ node, theme, scale, renderLOD, now }: { node: CanvasNodeData; theme: CanvasTheme; scale: number; renderLOD?: CanvasNodeRenderLOD; now?: number }) {
     if (canvasNodeShowsGenerationStatus(node)) return <LoadingContent node={node} theme={theme} now={now} />;
-    if (isCanvasImageNodeType(node.type) && (node.metadata?.content || node.metadata?.storageKey)) {
-        return <ImageContent node={node} scale={scale} isBatchRoot={false} batchCount={0} batchExpanded={false} batchOpening={false} batchRecovering={false} />;
+    if (isCanvasImageNodeType(node.type) && (node.metadata?.content || node.metadata?.storageKey || node.metadata?.previewContent)) {
+        return <ImageContent node={node} scale={scale} renderLOD={renderLOD} isBatchRoot={false} batchCount={0} batchExpanded={false} batchOpening={false} batchRecovering={false} />;
     }
-    if (node.type === CanvasNodeType.Video && (node.metadata?.content || node.metadata?.storageKey)) {
-        return <CanvasNodeVideoLodPreview node={node} theme={theme} />;
-    }
-    return (
-        <div className="flex h-full w-full items-center justify-center px-3 text-xs opacity-80" style={{ color: theme.node.muted }}>
-            {node.title || "节点"}
-        </div>
-    );
-}
-
-function CanvasNodeVideoLodPreview({ node, theme }: { node: CanvasNodeData; theme: CanvasTheme }) {
-    const hasVideoStorageKey = Boolean(node.metadata?.storageKey);
-    const videoSrc = useResourceAccessUrl(node.metadata?.storageKey, node.metadata?.content || "", { variant: "playback", fallbackWhileLoading: !hasVideoStorageKey });
-    const [posterUrl, setPosterUrl] = useState("");
-    useEffect(() => {
-        if (!videoSrc) return;
-        let cancelled = false;
-        void hydrateCanvasVideoPreview(node, videoSrc)
-            .then((url) => {
-                if (!cancelled && url) setPosterUrl(url);
-            })
-            .catch(() => undefined);
-        return () => {
-            cancelled = true;
-        };
-    }, [node, videoSrc]);
-    if (posterUrl) {
-        return <img src={posterUrl} alt={node.title} draggable={false} className="pointer-events-none block h-full w-full select-none object-contain" />;
+    if (node.type === CanvasNodeType.Video && (node.metadata?.content || node.metadata?.storageKey || node.metadata?.previewContent)) {
+        return (
+            <CanvasVideoPosterThumb
+                storageKey={node.metadata?.storageKey}
+                fallbackUrl={node.metadata?.content}
+                previewContent={node.metadata?.previewContent}
+                alt={node.title}
+                draggable={false}
+                className="pointer-events-none block h-full w-full select-none object-contain"
+                fallbackIcon={
+                    <div className="flex h-full w-full items-center justify-center px-3 text-xs opacity-80" style={{ color: theme.node.muted }}>
+                        {node.title || "节点"}
+                    </div>
+                }
+            />
+        );
     }
     return (
         <div className="flex h-full w-full items-center justify-center px-3 text-xs opacity-80" style={{ color: theme.node.muted }}>

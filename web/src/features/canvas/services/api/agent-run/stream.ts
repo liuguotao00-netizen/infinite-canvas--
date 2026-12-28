@@ -65,6 +65,7 @@ type SubscribeCanvasAgentRunInput = {
 export async function subscribeCanvasAgentRunEvents(input: SubscribeCanvasAgentRunInput): Promise<void> {
     let cursor = Math.max(0, input.after || 0);
     let projectionWatermark = 0;
+    let latestSnapshotSeq = 0;
     let terminalEventSeq: number | null = null;
     const runOnce = async () => {
         if (input.signal?.aborted) throw new PRetryAbortError(createAbortError());
@@ -124,6 +125,9 @@ export async function subscribeCanvasAgentRunEvents(input: SubscribeCanvasAgentR
                         input.onInvalidEvent?.({ code: "invalid_snapshot", message: "Run 快照身份与当前连接不一致" });
                         return;
                     }
+                    if (snapshot.latestEventSeq > latestSnapshotSeq) {
+                        latestSnapshotSeq = snapshot.latestEventSeq;
+                    }
                     if (snapshot.projection && snapshot.projection.eventWatermark > projectionWatermark) {
                         projectionWatermark = snapshot.projection.eventWatermark;
                     }
@@ -172,7 +176,7 @@ export async function subscribeCanvasAgentRunEvents(input: SubscribeCanvasAgentR
                 cursor = event.sequence;
                 if (TERMINAL_EVENT_KINDS.has(event.kind)) terminalEventSeq = event.sequence;
                 input.onEvent?.(event);
-                if (terminalEventSeq !== null && cursor >= terminalEventSeq) {
+                if (terminalEventSeq !== null && cursor >= Math.max(terminalEventSeq, latestSnapshotSeq)) {
                     completed = true;
                 }
             },

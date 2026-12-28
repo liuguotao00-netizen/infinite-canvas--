@@ -23,6 +23,7 @@ import { useCanvasImageLayerDecomposition } from "./hooks/use-canvas-image-layer
 import { useCanvasAgentAction } from "./hooks/use-canvas-agent-action";
 import { useCanvasAgentFocus } from "./hooks/use-canvas-agent-focus";
 import { useCanvasInteractions } from "./hooks/use-canvas-interactions";
+import { useCanvasExtraTools } from "./hooks/use-canvas-extra-tools";
 import { CanvasNodeResizeMotionProvider } from "../components/canvas-node-resize-motion";
 import { CanvasPageStage } from "./components/canvas-page-stage";
 import { CanvasPageOverlays } from "./components/canvas-page-overlays";
@@ -91,7 +92,21 @@ function ActiveCanvas({ page, projectRestore, session }: { page: CanvasPageState
     const imageTextEdit = useCanvasImageTextEdit(page, session, nodeTasks);
     const imageLayerDecomposition = useCanvasImageLayerDecomposition(page, session);
     const agentAction = useCanvasAgentAction(page);
-    const interactions = useCanvasInteractions(page, { viewport, nodeActions, editor, imports });
+    const extraTools = useCanvasExtraTools(page, {
+        getCanvasCenter: viewport.getCanvasCenter,
+        createImageFileNode: imports.createImageFileNode,
+    });
+    const interactions = useCanvasInteractions(page, {
+        viewport,
+        nodeActions,
+        editor,
+        imports,
+        extraTools,
+        spatialIndexRef: renderData.spatialIndexRef,
+        nodeByIdRef: renderData.nodeByIdRef,
+        connectionSpatialIndexRef: renderData.connectionSpatialIndexRef,
+        visibleConnectionsByIdRef: renderData.visibleConnectionsByIdRef,
+    });
     useCanvasAgentFocus(page, editor.viewport);
     const mediaRuntime = useMemo<CanvasMediaRuntime>(
         () => ({
@@ -124,6 +139,7 @@ function ActiveCanvas({ page, projectRestore, session }: { page: CanvasPageState
         imageLayerDecomposition,
         agent: agentAction,
         interactions,
+        extraTools,
     };
 
     return (

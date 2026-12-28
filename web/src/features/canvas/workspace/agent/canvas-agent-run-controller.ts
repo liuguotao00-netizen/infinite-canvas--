@@ -5,6 +5,7 @@ import {
     getCanvasAgentRun,
     subscribeCanvasAgentRunEvents,
     type AgentCanvasChangedPayload,
+    type AgentCanvasUndonePayload,
     type AgentRunSnapshot,
     type CreateCanvasAgentRunInput,
 } from "@/features/canvas/services/api/agent-run";
@@ -56,6 +57,8 @@ type ControllerOptions = {
     onInteractionChanged?: (binding: { conversationId: string; runId: string; messageId: string }) => void;
     /** 服务端工具已修改画布并提交后触发；统一入口按版本应用增量，缺口或不可信时受控回读。 */
     onCanvasChanged?: (payload: AgentCanvasChangedPayload) => void;
+    /** 服务端单步 CAS 撤销成功并下发 canvas_undone 时触发远端画布同步刷新。 */
+    onCanvasUndone?: (payload: AgentCanvasUndonePayload) => void;
 };
 
 const INTERACTION_EVENT_KINDS = new Set([
@@ -284,9 +287,24 @@ export class CanvasAgentRunController {
                 if (event.kind === "canvas_changed") {
                     this.options.onCanvasChanged?.(event.payload);
                 }
-                // 仅收到显式终态事件（run_completed/run_failed/run_cancelled）时结束流；
-                // run_status(completed/failed) 之后仍可能紧跟带 finalText/suggestions 的终态事件，不可提前掐断。
-                if (event.kind === "run_completed" || event.kind === "run_failed" || event.kind === "run_cancelled") finishIfTerminal();
+                if (event.kind === "canvas_undone") {
+                    if (this.options.onCanvasUndone) {
+                        this.options.onCanvasUndone(event.payload);
+                    } else if (this.options.onCanvasChanged) {
+                        this.options.onCanvasChanged({
+                            revision: event.payload.revision ?? 0,
+                            projectId: event.payload.canvasId,
+                            source: "agent_undo",
+                        });
+                    }
+                }
+                // 仅收到显式终态事件（run_completed/run_failed/run_cancelled）且追平已知快照水位时结束流；
+                // run_status(completed/failed) 之后仍可能紧跟终态事件，终态之后也可能补放 canvas_undone。
+                if (event.kind === "run_completed" || event.kind === "run_failed" || event.kind === "run_cancelled") {
+                    if (binding.state.lastEventSeq >= (binding.state.snapshotWatermark ?? 0)) finishIfTerminal();
+                } else if (event.kind === "canvas_undone" && binding.state.terminal && binding.state.lastEventSeq >= (binding.state.snapshotWatermark ?? 0)) {
+                    finishIfTerminal();
+                }
             },
             onInvalidEvent: (issue) => {
                 if (isStale()) return;

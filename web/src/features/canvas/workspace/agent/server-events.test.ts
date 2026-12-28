@@ -650,3 +650,93 @@ test("agent_delta 按 messageId 隔离实时合并，message_end 原子替换绝
     state = applyServerRunEvent(state, event(6, "message_end", { messageId: "m2", text: "正确回答。" }));
     assert.equal(state.text, "第一步完整正文。正确回答。");
 });
+
+test("tool_completed / canvas_changed 提取 undo 回执，canvas_undone（含终态后到达）幂等置为 undone", () => {
+    const hash1 = "1".repeat(64);
+    const hash2 = "2".repeat(64);
+    const hash3 = "3".repeat(64);
+    const undo1 = { runId: "run-1", canvasId: "p1", stepId: "c1", expectedSnapshotHash: hash1 };
+    const undo2 = { runId: "run-1", canvasId: "p1", stepId: "c2", expectedSnapshotHash: hash2 };
+
+    let state = createServerRunMessageState({ runId: "run-1" });
+    state = applyServerRunEvent(state, event(1, "tool_started", { callId: "c1", name: "update_node" }));
+    // 场景 A：tool_completed 顶层直接携带 undo
+    state = applyServerRunEvent(state, event(2, "tool_completed", {
+        callId: "c1",
+        name: "update_node",
+        outcome: "executed",
+        result: { ok: true, nodeId: "n1" },
+        nodeId: "n1",
+        undo: undo1,
+    }));
+    // 场景 B：先 tool_started，由 canvas_changed 回填 undo，再 tool_completed（同时测试 result.undo 兜底）
+    state = applyServerRunEvent(state, event(3, "tool_started", { callId: "c2", name: "create_text_node" }));
+    state = applyServerRunEvent(state, event(4, "canvas_changed", { revision: 5, projectId: "p1", undo: undo2 }));
+    state = applyServerRunEvent(state, event(5, "tool_completed", {
+        callId: "c2",
+        name: "create_text_node",
+        outcome: "executed",
+        result: { ok: true, nodeId: "n2" },
+        nodeId: "n2",
+    }));
+    // 场景 C：仅在 payload.result.undo 中携带回执
+    const undo3 = { runId: "run-1", canvasId: "p1", stepId: "c3", expectedSnapshotHash: hash3 };
+    state = applyServerRunEvent(state, event(6, "tool_completed", {
+        callId: "c3",
+        name: "update_node",
+        outcome: "executed",
+        result: { ok: true, nodeId: "n3", undo: undo3 },
+        nodeId: "n3",
+    }));
+
+    assert.deepEqual(state.toolEvents.find((item) => item.id === "c1")?.undo, undo1);
+    assert.equal(state.toolEvents.find((item) => item.id === "c1")?.undoStatus, "applied");
+    assert.deepEqual(state.toolEvents.find((item) => item.id === "c2")?.undo, undo2);
+    assert.equal(state.toolEvents.find((item) => item.id === "c2")?.undoStatus, "applied");
+    assert.deepEqual(state.toolEvents.find((item) => item.id === "c3")?.undo, undo3);
+    assert.equal(state.toolEvents.find((item) => item.id === "c3")?.undoStatus, "applied");
+
+    // Run 终态后仍可消费 canvas_undone 事件并幂等标记对应步骤为 undone
+    state = applyServerRunEvent(state, event(7, "run_completed", { text: "已完成" }));
+    assert.equal(state.terminal, true);
+    state = applyServerRunEvent(state, event(8, "canvas_undone", {
+        canvasId: "p1",
+        stepId: "c3",
+        snapshotHash: hash2,
+        revision: 6,
+    }));
+    assert.equal(state.toolEvents.find((item) => item.id === "c3")?.undoStatus, "undone");
+    assert.equal(state.toolEvents.find((item) => item.id === "c2")?.undoStatus, "applied");
+
+    // 刷新恢复时投影中的 undo 与 undoStatus 完整保留且不倒退
+    const restored = applyServerRunSnapshot(createServerRunMessageState({ runId: "run-1" }), {
+        id: "run-1",
+        projectId: "p1",
+        conversationId: "conv-1",
+        status: "completed",
+        revision: 6,
+        latestEventSeq: 8,
+        projection: {
+            version: 2,
+            eventWatermark: 8,
+            waitingCall: null,
+            contextUsage: [],
+            tools: [
+                {
+                    kind: "tool_completed",
+                    payload: {
+                        callId: "c3",
+                        name: "update_node",
+                        outcome: "executed",
+                        result: { ok: true, nodeId: "n3" },
+                        nodeId: "n3",
+                        undo: undo3,
+                        undoStatus: "undone",
+                    },
+                },
+            ],
+        },
+    });
+    assert.deepEqual(restored.toolEvents[0]?.undo, undo3);
+    assert.equal(restored.toolEvents[0]?.undoStatus, "undone");
+});

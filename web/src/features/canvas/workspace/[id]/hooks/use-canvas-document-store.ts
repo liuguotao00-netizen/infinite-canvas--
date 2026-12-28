@@ -1,7 +1,8 @@
 import { useCallback, useRef, useState, type Dispatch, type SetStateAction } from "react";
 
-import { useCanvasStore } from "@/features/canvas";
+import { isCanvasDraftProject, selectCanvasProject, useCanvasStore } from "@/features/canvas";
 import type { CanvasAgentConfig, CanvasAssistantSession, CanvasConnection, CanvasNodeData, CanvasProject } from "@/shared/types/canvas";
+import { normalizeCanvasConnectionStyle, type CanvasConnectionStyle } from "@/features/canvas/lib/canvas-connection-geometry";
 import type { CanvasHistoryPatch } from "@/features/canvas/lib/canvas-history";
 import { getCanvasMediaAssetService } from "@/features/canvas/services/canvas-media-assets";
 import {
@@ -43,7 +44,8 @@ export function useCanvasDocumentStore(projectId: string) {
     const updateProject = useCanvasStore((state) => state.updateProject);
     const renameProject = useCanvasStore((state) => state.renameProject);
     const deleteProjects = useCanvasStore((state) => state.deleteProjects);
-    const currentProject = useCanvasStore((state) => state.projects.find((project) => project.id === projectId));
+    const currentProject = useCanvasStore((state) => selectCanvasProject(state, projectId));
+    const isDraftProject = useCanvasStore((state) => isCanvasDraftProject(state, projectId));
 
     const nodes = currentProject?.nodes ?? EMPTY_NODES;
     const connections = currentProject?.connections ?? EMPTY_CONNECTIONS;
@@ -51,6 +53,7 @@ export function useCanvasDocumentStore(projectId: string) {
     const activeChatId = currentProject?.activeChatId ?? null;
     const agentConfig = currentProject?.agentConfig ?? null;
     const backgroundMode = currentProject?.backgroundMode ?? "lines";
+    const connectionStyle = normalizeCanvasConnectionStyle(currentProject?.connectionStyle);
     const showImageInfo = currentProject?.showImageInfo ?? false;
 
     const nodesRef = useRef<CanvasNodeData[]>(nodes);
@@ -60,14 +63,14 @@ export function useCanvasDocumentStore(projectId: string) {
     const commandsRef = useRef<CanvasDocumentCommands | null>(null);
     if (!commandsRef.current) {
         commandsRef.current = createCanvasDocumentCommands({
-            readProject: (id) => useCanvasStore.getState().projects.find((item) => item.id === id),
+            readProject: (id) => selectCanvasProject(useCanvasStore.getState(), id),
             writeProject: (id, patch) => useCanvasStore.getState().updateProject(id, patch),
             getMediaAssets: () => getCanvasMediaAssetService(),
         });
     }
 
     const readCurrentProject = useCallback((): CanvasProject | undefined => {
-        return useCanvasStore.getState().projects.find((item) => item.id === projectId);
+        return selectCanvasProject(useCanvasStore.getState(), projectId);
     }, [projectId]);
 
     const commitProjectPatch = useCallback(
@@ -89,7 +92,7 @@ export function useCanvasDocumentStore(projectId: string) {
     }, [projectId]);
 
     const setChatSessions = useCallback<Dispatch<SetStateAction<CanvasAssistantSession[]>>>((update) => {
-        const project = useCanvasStore.getState().projects.find((item) => item.id === projectId);
+        const project = selectCanvasProject(useCanvasStore.getState(), projectId);
         if (!project) return;
         const previous = project.chatSessions ?? [];
         const next = typeof update === "function" ? update(previous) : update;
@@ -98,7 +101,7 @@ export function useCanvasDocumentStore(projectId: string) {
     }, [projectId, updateProject]);
 
     const setActiveChatId = useCallback<Dispatch<SetStateAction<string | null>>>((update) => {
-        const project = useCanvasStore.getState().projects.find((item) => item.id === projectId);
+        const project = selectCanvasProject(useCanvasStore.getState(), projectId);
         if (!project) return;
         const previous = project.activeChatId ?? null;
         const next = typeof update === "function" ? update(previous) : update;
@@ -107,7 +110,7 @@ export function useCanvasDocumentStore(projectId: string) {
     }, [projectId, updateProject]);
 
     const setAgentConfig = useCallback<Dispatch<SetStateAction<CanvasAgentConfig | null>>>((update) => {
-        const project = useCanvasStore.getState().projects.find((item) => item.id === projectId);
+        const project = selectCanvasProject(useCanvasStore.getState(), projectId);
         if (!project) return;
         const previous = project.agentConfig ?? null;
         const next = typeof update === "function" ? update(previous) : update;
@@ -116,7 +119,7 @@ export function useCanvasDocumentStore(projectId: string) {
     }, [projectId, updateProject]);
 
     const setBackgroundMode = useCallback<Dispatch<SetStateAction<"dots" | "lines" | "blank">>>((update) => {
-        const project = useCanvasStore.getState().projects.find((item) => item.id === projectId);
+        const project = selectCanvasProject(useCanvasStore.getState(), projectId);
         if (!project) return;
         const previous = project.backgroundMode ?? "lines";
         const next = typeof update === "function" ? update(previous) : update;
@@ -124,8 +127,17 @@ export function useCanvasDocumentStore(projectId: string) {
         commitProjectPatch({ backgroundMode: next }, { origin: { kind: "local-structure", entry: "other" }, skipMediaBinding: true });
     }, [commitProjectPatch, projectId]);
 
+    const setConnectionStyle = useCallback<Dispatch<SetStateAction<CanvasConnectionStyle>>>((update) => {
+        const project = selectCanvasProject(useCanvasStore.getState(), projectId);
+        if (!project) return;
+        const previous = normalizeCanvasConnectionStyle(project.connectionStyle);
+        const next = normalizeCanvasConnectionStyle(typeof update === "function" ? update(previous) : update);
+        if (next === previous && project.connectionStyle === next) return;
+        commitProjectPatch({ connectionStyle: next }, { origin: { kind: "local-structure", entry: "other" }, skipMediaBinding: true });
+    }, [commitProjectPatch, projectId]);
+
     const setShowImageInfo = useCallback<Dispatch<SetStateAction<boolean>>>((update) => {
-        const project = useCanvasStore.getState().projects.find((item) => item.id === projectId);
+        const project = selectCanvasProject(useCanvasStore.getState(), projectId);
         if (!project) return;
         const previous = project.showImageInfo ?? false;
         const next = typeof update === "function" ? update(previous) : update;
@@ -171,6 +183,7 @@ export function useCanvasDocumentStore(projectId: string) {
         renameProject,
         deleteProjects,
         currentProject,
+        isDraftProject,
         nodesRef,
         nodes,
         setNodes,
@@ -186,6 +199,8 @@ export function useCanvasDocumentStore(projectId: string) {
         setAgentConfig,
         backgroundMode,
         setBackgroundMode,
+        connectionStyle,
+        setConnectionStyle,
         showImageInfo,
         setShowImageInfo,
         projectLoaded,

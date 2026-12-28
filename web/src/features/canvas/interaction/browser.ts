@@ -11,7 +11,13 @@ export function bindInteractions(interaction: InteractionCoordinator) {
     };
     for (const action of ["move", "up", "cancel"] as const) {
         window.addEventListener(`pointer${action}` as "pointermove", (event) => {
-            interaction.pointer(action, { pointerId: event.pointerId, x: event.clientX, y: event.clientY });
+            interaction.pointer(action, {
+                pointerId: event.pointerId,
+                x: event.clientX,
+                y: event.clientY,
+                altKey: event.altKey,
+                shiftKey: event.shiftKey,
+            });
         }, options);
     }
     window.addEventListener("pointerdown", (event) => {

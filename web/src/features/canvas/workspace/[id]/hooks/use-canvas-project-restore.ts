@@ -1,7 +1,17 @@
 import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
 
-import { useCanvasStore, DEFAULT_CANVAS_AGENT_PANEL, DEFAULT_CANVAS_SIDE_PANEL, type CanvasProject } from "@/features/canvas";
+import {
+    useCanvasStore,
+    DEFAULT_CANVAS_AGENT_PANEL,
+    DEFAULT_CANVAS_SIDE_PANEL,
+    ensureCanvasDraftProject,
+    isCanvasDraftProject,
+    selectCanvasProject,
+    type CanvasProject,
+} from "@/features/canvas";
 import { getActiveUserScope } from "@/shared/lib/user-scope";
+import { appQueryClient } from "@/shared/lib/query-client";
+import { DEFAULT_CANVAS_AGENT_SESSION_CREDITS_MICROCREDITS } from "@/features/canvas/lib/canvas-agent-config";
 import { deleteImagePreviews, deleteUnusedImagePreviews, ensureImagePreview } from "@/shared/media/image-storage";
 import { runWithCanvasChangeOrigin } from "@/features/canvas/services/canvas-change-context";
 import { canvasResourceIds, clearMissingCanvasResources, findMissingCanvasResources } from "@/features/canvas/services/canvas-missing-resources";
@@ -81,6 +91,50 @@ type CanvasProjectRestoreDeps = Pick<
     | "nodeTaskRunsRef"
     | "projectId"
 >;
+
+/** 未物化空白草稿在服务端无画布记录，默认本地权限避免 Agent 权限胶囊 404 红框禁用。 */
+const DRAFT_DEFAULT_AGENT_PERMISSION = {
+    version: 0,
+    mode: "request_approval" as const,
+    maxCreditsMicrocredits: DEFAULT_CANVAS_AGENT_SESSION_CREDITS_MICROCREDITS,
+    maxGenerationTasks: 0,
+    maxVideoSeconds: 0,
+};
+
+const DRAFT_AGENT_PERMISSION_QUERY_DEFAULTS = {
+    initialData: () => ({ ...DRAFT_DEFAULT_AGENT_PERMISSION }),
+    initialDataUpdatedAt: () => Date.now(),
+    staleTime: Infinity,
+    refetchOnMount: false as const,
+    refetchOnWindowFocus: false as const,
+    refetchOnReconnect: false as const,
+    retry: false as const,
+};
+
+const CLEAR_AGENT_PERMISSION_QUERY_DEFAULTS = {
+    initialData: undefined,
+    initialDataUpdatedAt: undefined,
+    staleTime: undefined,
+    refetchOnMount: undefined,
+    refetchOnWindowFocus: undefined,
+    refetchOnReconnect: undefined,
+    retry: undefined,
+};
+
+/** 从 React Router 的 history.state 读取未物化草稿恢复凭证（强制匹配同 projectId 与同账号 scope）。 */
+function readHistoryCanvasDraft(projectId: string, scope: string): { id: string; title?: string; scope: string } | null {
+    if (typeof window === "undefined") return null;
+    const rawState = window.history.state as { usr?: { canvasDraft?: unknown }; canvasDraft?: unknown } | null;
+    const candidate = rawState?.usr?.canvasDraft ?? rawState?.canvasDraft;
+    if (!candidate || typeof candidate !== "object") return null;
+    const record = candidate as { id?: unknown; title?: unknown; scope?: unknown };
+    if (record.id !== projectId || record.scope !== scope) return null;
+    return {
+        id: projectId,
+        title: typeof record.title === "string" ? record.title : undefined,
+        scope,
+    };
+}
 
 /** 画布项目恢复、持久化、自动素材保存、同步轮询、预览与浏览器标题。 */
 export function useCanvasProjectRestore(page: CanvasProjectRestoreDeps) {
@@ -177,7 +231,11 @@ export function useCanvasProjectRestore(page: CanvasProjectRestoreDeps) {
             setReferencePickerNodeId(null);
             consumedAgentRequestProjectRef.current = null;
         }
-        const cachedProject = openProject(projectId);
+        let cachedProject = openProject(projectId);
+        if (!cachedProject) {
+            const historyDraft = readHistoryCanvasDraft(projectId, getActiveUserScope());
+            if (historyDraft) cachedProject = ensureCanvasDraftProject(historyDraft);
+        }
         if (!cachedProject && !hasRemoteUserDataSyncSession()) {
             navigate("/canvas", { replace: true });
             return;
@@ -187,7 +245,7 @@ export function useCanvasProjectRestore(page: CanvasProjectRestoreDeps) {
         let restoreVersion = 0;
         const restore = async (project: CanvasProject, options: { hardBootstrap: boolean } = { hardBootstrap }) => {
             const version = ++restoreVersion;
-            const currentProject = () => useCanvasStore.getState().projects.find(item => item.id === projectId);
+            const currentProject = () => selectCanvasProject(useCanvasStore.getState(), projectId);
             const initial = currentProject();
             const scope = getActiveUserScope();
             const stale = () => cancelled || version !== restoreVersion || scope !== getActiveUserScope() || currentProject() !== initial;
@@ -255,6 +313,8 @@ export function useCanvasProjectRestore(page: CanvasProjectRestoreDeps) {
         const load = async () => {
             if (cachedProject) await restore(cachedProject);
             if (cancelled) return;
+            // 未物化的内存空白草稿尚未入云，跳过远端加载避免无意义的 404 请求与闪退重定向。
+            if (isCanvasDraftProject(useCanvasStore.getState(), projectId)) return;
             if (!hasRemoteUserDataSyncSession()) {
                 if (!cachedProject) navigate("/canvas", { replace: true });
                 return;
@@ -268,7 +328,7 @@ export function useCanvasProjectRestore(page: CanvasProjectRestoreDeps) {
                         const missing = await findMissingCanvasResources(resourceIds);
                         if (cancelled) return;
                         if (missing.size) {
-                            const current = useCanvasStore.getState().projects.find(item => item.id === projectId);
+                            const current = selectCanvasProject(useCanvasStore.getState(), projectId);
                             if (!current || current !== loaded) return;
                             const repaired = clearMissingCanvasResources(current, missing);
                             if (repaired !== current) await restore(repaired, { hardBootstrap: false });
@@ -346,7 +406,7 @@ export function useCanvasProjectRestore(page: CanvasProjectRestoreDeps) {
     useEffect(() => {
         if (!projectLoaded) return;
         return subscribeRemoteUserDataReady(() => {
-            const project = useCanvasStore.getState().projects.find((item) => item.id === projectId);
+            const project = selectCanvasProject(useCanvasStore.getState(), projectId);
             const assetIds = (project?.nodes || []).flatMap((node) => {
                 const id = node.metadata?.assetId;
                 return typeof id === "string" && id.trim() ? [id.trim()] : [];
@@ -368,8 +428,56 @@ export function useCanvasProjectRestore(page: CanvasProjectRestoreDeps) {
         return () => window.removeEventListener("hashchange", openFromLink);
     }, [projectLoaded, projectId]);
 
-    // 编辑租约心跳与 sync-status 轮询统一收口到 hook；文档 Store 为唯一事实来源，远端合并结果直接驱动页面。
-    useCanvasSyncPolling({ projectId, enabled: Boolean(projectLoaded && authUser) });
+    const isDraftProject = useCanvasStore((state) => isCanvasDraftProject(state, projectId));
+    const draftPermissionScopeRef = useRef<{ userId: string; projectId: string } | null>(null);
+
+    // 草稿态（及刚物化但尚未落库拿到 revision 的短暂窗口）跳过对远端不存在画布的权限拉取，改走默认本地权限；
+    // 待首次入云获得服务端 revision 后立即清除占位默认项并刷新远端真实权限。
+    useLayoutEffect(() => {
+        if (!authUserId || !projectId) return;
+        const prefixKey = ["canvas-permission", authUserId, projectId] as const;
+        const tracked = draftPermissionScopeRef.current;
+        const trackedSameProject = Boolean(tracked && tracked.userId === authUserId && tracked.projectId === projectId);
+        const hasPersistedRevision = Boolean(currentProject?.revision && currentProject.revision > 0);
+        const holdDraftDefaults = isDraftProject || (trackedSameProject && !hasPersistedRevision);
+
+        if (holdDraftDefaults) {
+            if (!trackedSameProject) {
+                if (tracked) {
+                    appQueryClient.setQueryDefaults(["canvas-permission", tracked.userId, tracked.projectId], CLEAR_AGENT_PERMISSION_QUERY_DEFAULTS);
+                }
+                appQueryClient.setQueryDefaults(prefixKey, DRAFT_AGENT_PERMISSION_QUERY_DEFAULTS);
+                appQueryClient.removeQueries({
+                    queryKey: prefixKey,
+                    predicate: (query) => query.state.status === "error",
+                });
+                draftPermissionScopeRef.current = { userId: authUserId, projectId };
+            }
+            return;
+        }
+
+        if (trackedSameProject) {
+            appQueryClient.setQueryDefaults(prefixKey, CLEAR_AGENT_PERMISSION_QUERY_DEFAULTS);
+            draftPermissionScopeRef.current = null;
+            appQueryClient.removeQueries({
+                queryKey: prefixKey,
+                predicate: (query) => (query.state.data as { version?: number } | undefined)?.version === 0,
+            });
+            void appQueryClient.invalidateQueries({ queryKey: prefixKey });
+        }
+    }, [authUserId, currentProject?.revision, isDraftProject, projectId]);
+
+    useEffect(() => {
+        return () => {
+            const active = draftPermissionScopeRef.current;
+            if (!active) return;
+            appQueryClient.setQueryDefaults(["canvas-permission", active.userId, active.projectId], CLEAR_AGENT_PERMISSION_QUERY_DEFAULTS);
+            draftPermissionScopeRef.current = null;
+        };
+    }, []);
+
+    // 编辑租约心跳与 sync-status 轮询统一收口到 hook；未物化的内存空白草稿不轮询远端避免 404，首次物化后自动启动。
+    useCanvasSyncPolling({ projectId, enabled: Boolean(projectLoaded && authUser && !isDraftProject) });
 
     useEffect(() => {
         if (!projectLoaded) return;

@@ -108,7 +108,6 @@ export function useCanvasImageTextEdit(page: CanvasPageState, session: CanvasSes
                         generationMode: "image",
                         status: "loading",
                         startedAt,
-                        progress: 0,
                         clientTaskId,
                         taskId: clientTaskId,
                         errorDetails: undefined,
@@ -150,7 +149,7 @@ export function useCanvasImageTextEdit(page: CanvasPageState, session: CanvasSes
                     setConnections: (update) => runWithCanvasChangeOrigin({ kind: "task" }, () => current.setConnections(update)),
                     commitNodes: (nodes, ready) =>
                         tasks.isNodeTaskActive(node.id, clientTaskId)
-                            ? applyCanvasImageTaskUpdate(nodes, node.id, ready, startedAt, { width: source.width, height: source.height }, clientTaskId)
+                            ? applyCanvasImageTaskUpdate(nodes, node.id, ready, startedAt, { width: source.width, height: source.height }, clientTaskId, undefined, current.projectId)
                             : nodes,
                 });
                 if (generationTaskFailedStatus(task.status)) {

@@ -3,13 +3,17 @@ import type { ReactNode } from "react";
 
 import { canvasThemes } from "@/shared/lib/canvas-theme";
 import type { CanvasNodeRenderLOD } from "@/features/canvas/lib/canvas-node-lod";
-import type { CanvasNodeData, Position } from "@/shared/types/canvas";
+import type { CanvasGroupAccentColor, CanvasNodeData, Position } from "@/shared/types/canvas";
 import type { CanvasResourceReference } from "../utils/canvas-resource-references";
+import type { PanoramaFourViewItem } from "./canvas-panorama-viewer";
 
 export type CanvasNodeProps = {
     data: CanvasNodeData;
     scale: number;
     renderLOD?: CanvasNodeRenderLOD;
+    mediaActive?: boolean;
+    onMediaPlayRequest?: (nodeId: string) => void;
+    onMediaDeactivate?: (nodeId: string) => void;
     isSelected: boolean;
     isRelated: boolean;
     isFocusRelated: boolean;
@@ -39,6 +43,8 @@ export type CanvasNodeProps = {
     onResize: (nodeId: string, width: number, height: number, position?: Position, loadedNode?: CanvasNodeData) => void;
     onContentChange: (nodeId: string, content: string) => void;
     onTitleChange: (nodeId: string, title: string) => void;
+    onToggleGroupCollapsed?: (groupId: string) => void;
+    onChangeGroupAccentColor?: (groupId: string, color: CanvasGroupAccentColor) => void;
     onToggleBatch?: (nodeId: string) => void;
     onSetBatchPrimary?: (node: CanvasNodeData) => void;
     onRetry?: (node: CanvasNodeData) => void;
@@ -46,6 +52,8 @@ export type CanvasNodeProps = {
     onConvertDraft?: (node: CanvasNodeData) => Promise<void>;
     isConvertingDraft?: boolean;
     onViewImage?: (node: CanvasNodeData) => void;
+    onCapturePanoramaView?: (node: CanvasNodeData, blob: Blob) => void | Promise<void>;
+    onExportPanoramaFourViews?: (node: CanvasNodeData, views: PanoramaFourViewItem[]) => void | Promise<void>;
     onOpenMediaVersions?: (node: CanvasNodeData) => void;
     onOpenTextEditor?: (node: CanvasNodeData) => void;
     onSelectReference?: (nodeId: string) => void;
@@ -55,6 +63,10 @@ export type CanvasNodeProps = {
 export type NodeContentRendererProps = {
     node: CanvasNodeData;
     scale: number;
+    renderLOD?: CanvasNodeRenderLOD;
+    mediaActive?: boolean;
+    onMediaPlayRequest?: (nodeId: string) => void;
+    onMediaDeactivate?: (nodeId: string) => void;
     theme: (typeof canvasThemes)[keyof typeof canvasThemes];
     isSelected: boolean;
     isEditingContent: boolean;
@@ -75,6 +87,8 @@ export type NodeContentRendererProps = {
     onConvertDraft?: (node: CanvasNodeData) => Promise<void>;
     isConvertingDraft?: boolean;
     onViewImage?: (node: CanvasNodeData) => void;
+    onCapturePanoramaView?: (node: CanvasNodeData, blob: Blob) => void | Promise<void>;
+    onExportPanoramaFourViews?: (node: CanvasNodeData, views: PanoramaFourViewItem[]) => void | Promise<void>;
     onToggleBatch?: () => void;
     onSetBatchPrimary?: () => void;
     onMoveStart?: (event: React.PointerEvent<HTMLButtonElement>) => void;

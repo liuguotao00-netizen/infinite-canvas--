@@ -57,6 +57,7 @@ export function canvasDocumentChangedPaths(before: CanvasProject | undefined, af
         }
     }
     if (after.backgroundMode !== undefined && after.backgroundMode !== before?.backgroundMode) projectFields.push("backgroundMode");
+    if (Object.prototype.hasOwnProperty.call(after, "connectionStyle") && after.connectionStyle !== before?.connectionStyle) projectFields.push("connectionStyle");
     if (after.showImageInfo !== undefined && after.showImageInfo !== before?.showImageInfo) projectFields.push("showImageInfo");
     if (after.title !== undefined && after.title !== before?.title) projectFields.push("title");
     return { nodeIds, connectionIds, projectFields };

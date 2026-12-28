@@ -1,3 +1,4 @@
+import { clearCanvasVideoTimeCache, releaseVideoElementDecoder } from "@/features/canvas/lib/canvas-video-playback-memory";
 import { getActiveUserScope } from "@/shared/lib/user-scope";
 import type { CanvasNodeData } from "@/shared/types/canvas";
 
@@ -66,8 +67,7 @@ async function captureFirstFrame(source: string) {
         return URL.createObjectURL(blob);
     } finally {
         if (timer !== null) clearTimeout(timer);
-        video.removeAttribute("src");
-        video.load();
+        releaseVideoElementDecoder(video);
     }
 }
 
@@ -108,12 +108,19 @@ export function hydrateCanvasVideoPreview(_node: CanvasNodeData, source: string)
     return request;
 }
 
-/** 登出、切号或页面卸载时主动回收全部视频封面 Blob URL，防止跨账号串号与内存泄漏。 */
+/** 同步读取当前账号下已缓存的视频首帧封面 Blob URL，未命中返回 undefined（不触发抓帧）。 */
+export function peekCanvasVideoPreview(source: string): string | undefined {
+    if (!source) return undefined;
+    return previewUrlBySource.get(`${getActiveUserScope()}:${source}`);
+}
+
+/** 登出、切号或页面卸载时主动回收全部视频封面 Blob URL 与播放进度记忆，防止跨账号串号与内存泄漏。 */
 export function clearCanvasVideoPreviewCache() {
     previewCacheEpoch += 1;
     for (const url of previewUrlBySource.values()) URL.revokeObjectURL(url);
     previewUrlBySource.clear();
     previewBySource.clear();
+    clearCanvasVideoTimeCache();
 }
 
 if (typeof window !== "undefined") {

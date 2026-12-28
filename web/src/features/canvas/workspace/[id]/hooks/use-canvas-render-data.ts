@@ -1,18 +1,27 @@
 import { useEffect, useMemo, useRef } from "react";
 
 import { CanvasNodeType, type CanvasNodeData } from "@/shared/types/canvas";
+import {
+    reuseStableMapValues,
+    sameBatchMotion,
+    sameMentionReferences,
+    sameNodeGenerationInputs,
+    sameVideoFrameOptions,
+    sameVideoResourceOptions,
+} from "@/features/canvas/lib/canvas-render-memo";
 import { buildGenerationConfig } from "../../canvas-generation-task-sync";
 import { buildNodeGenerationContext, buildNodeGenerationInputs, type NodeGenerationInput } from "../../components/canvas-node-generation";
 import type { CanvasVideoFrameOption } from "../../components/canvas-node-prompt-panel";
 import type { CanvasVideoResourceOption } from "../../components/canvas-video-settings-popover";
 import type { CanvasDirectorPanorama } from "@/shared/types/canvas";
-import { isHiddenBatchChild } from "../../utils/canvas-node-helpers";
+import { getCanvasHiddenNodeIds, getHiddenNodeIdsByCollapsedGroups } from "../../utils/canvas-group";
 import { isCanvasImageNodeType } from "../../utils/canvas-panorama";
 import { filterCanvasDisplayConnections, persistCanvasHideNodeConnections } from "../../utils/canvas-connection-visibility";
 import { buildAllCanvasResourceReferences, buildNodeMentionReferences, canvasNodePrompt, getConnectedConfigResourceNodes, getContextResourceNodes, isCanvasReferenceNode } from "../../utils/canvas-resource-references";
 
 import { useCanvasActiveTasks } from "../use-canvas-active-tasks";
-import { useCanvasRenderWindow } from "../use-canvas-render-window";
+import { useCanvasRenderWindow } from "../../hooks/use-canvas-render-window";
+import { reconcileCanvasTransientProgress } from "./use-canvas-generation-store";
 import type { CanvasPageState } from "./use-canvas-page-state";
 
 type CanvasRenderDataDeps = Pick<CanvasPageState,
@@ -24,10 +33,12 @@ type CanvasRenderDataDeps = Pick<CanvasPageState,
     | "size"
     | "selectedNodeIds"
     | "selectedConnectionId"
+    | "reconnectingConnectionId"
     | "hoveredNodeId"
     | "contextMenu"
     | "hideNodeConnections"
     | "projectLoaded"
+    | "isDraftProject"
     | "toolbarNodeId"
     | "dialogNodeId"
     | "textEditorNodeId"
@@ -67,10 +78,12 @@ export function useCanvasRenderData(page: CanvasRenderDataDeps) {
         size,
         selectedNodeIds,
         selectedConnectionId,
+        reconnectingConnectionId,
         hoveredNodeId,
         contextMenu,
         hideNodeConnections,
         projectLoaded,
+        isDraftProject,
         toolbarNodeId,
         dialogNodeId,
         textEditorNodeId,
@@ -99,8 +112,20 @@ export function useCanvasRenderData(page: CanvasRenderDataDeps) {
         projectId,
     } = page;
 
-    const hiddenRenderNodeIds = useMemo(() => new Set(nodes.filter((node) => isHiddenBatchChild(node, nodes, collapsingBatchIds)).map((node) => node.id)), [collapsingBatchIds, nodes]);
-    const { visibleNodes, visibleNodeIds, nodeRenderLODById, queryGesturePreview } = useCanvasRenderWindow({
+    const hiddenGroupChildIds = useMemo(() => getHiddenNodeIdsByCollapsedGroups(nodes), [nodes]);
+    const hiddenRenderNodeIds = useMemo(() => getCanvasHiddenNodeIds(nodes, collapsingBatchIds), [collapsingBatchIds, nodes]);
+    useEffect(() => {
+        reconcileCanvasTransientProgress(projectId, nodes);
+    }, [nodes, projectId]);
+    const {
+        visibleNodes,
+        visibleNodeIds,
+        nodeRenderLODById,
+        queryGesturePreview,
+        spatialIndex,
+        connectionSpatialIndex,
+        nodeById,
+    } = useCanvasRenderWindow({
         nodes,
         connections,
         viewport,
@@ -110,7 +135,13 @@ export function useCanvasRenderData(page: CanvasRenderDataDeps) {
         dialogNodeId,
         containerRef,
     });
-    const activeTasksQuery = useCanvasActiveTasks(projectId, projectLoaded);
+    const spatialIndexRef = useRef(spatialIndex);
+    spatialIndexRef.current = spatialIndex;
+    const connectionSpatialIndexRef = useRef(connectionSpatialIndex);
+    connectionSpatialIndexRef.current = connectionSpatialIndex;
+    const nodeByIdRef = useRef<ReadonlyMap<string, CanvasNodeData>>(nodeById);
+    nodeByIdRef.current = nodeById;
+    const activeTasksQuery = useCanvasActiveTasks(projectId, projectLoaded && !isDraftProject);
     const previousActiveTaskCountRef = useRef(0);
     useEffect(() => {
         const count = activeTasksQuery.data?.length || 0;
@@ -126,9 +157,11 @@ export function useCanvasRenderData(page: CanvasRenderDataDeps) {
         }
         previousActiveTaskCountRef.current = count;
     }, [activeTasksQuery.data]);
-    const minimapNodes = useMemo(() => nodes.filter((node) => !isHiddenBatchChild(node, nodes, collapsingBatchIds)), [collapsingBatchIds, nodes]);
+    const minimapNodes = useMemo(
+        () => (hiddenRenderNodeIds.size ? nodes.filter((node) => !hiddenRenderNodeIds.has(node.id)) : nodes),
+        [hiddenRenderNodeIds, nodes],
+    );
 
-    const nodeById = useMemo(() => new Map(nodes.map((node) => [node.id, node])), [nodes]);
     const toolbarNode = toolbarNodeId ? nodeById.get(toolbarNodeId) || null : null;
     const infoNode = infoNodeId ? nodeById.get(infoNodeId) || null : null;
     const cropNode = cropNodeId ? nodeById.get(cropNodeId) || null : null;
@@ -170,6 +203,7 @@ export function useCanvasRenderData(page: CanvasRenderDataDeps) {
         });
         return map;
     }, [nodes]);
+    const prevBatchMotionRef = useRef<Map<string, { x: number; y: number; index: number }>>(new Map());
     const batchMotionById = useMemo(() => {
         const map = new Map<string, { x: number; y: number; index: number }>();
         nodes.forEach((node) => {
@@ -181,7 +215,9 @@ export function useCanvasRenderData(page: CanvasRenderDataDeps) {
             const stackY = root ? root.position.y + 14 + index * 8 : node.position.y;
             map.set(node.id, { x: stackX - node.position.x, y: stackY - node.position.y, index: Math.max(index, 0) });
         });
-        return map;
+        const stable = reuseStableMapValues(map, prevBatchMotionRef.current, sameBatchMotion);
+        prevBatchMotionRef.current = stable;
+        return stable;
     }, [nodeById, nodes]);
     const relatedHighlight = useMemo(() => {
         const nodeIds = new Set<string>();
@@ -200,29 +236,39 @@ export function useCanvasRenderData(page: CanvasRenderDataDeps) {
         return { nodeIds, connectionIds };
     }, [activeNodeId, connections]);
 
-    const visibleConnections = useMemo(
-        () =>
-            filterCanvasDisplayConnections(connections, {
-                enabled: hideNodeConnections,
-                hoveredNodeId,
-                selectedNodeIds,
-                activeNodeId,
-                selectedConnectionId,
-            }),
-        [activeNodeId, connections, hideNodeConnections, hoveredNodeId, selectedConnectionId, selectedNodeIds],
+    const visibleConnections = useMemo(() => {
+        const visibleByGroup = hiddenGroupChildIds.size
+            ? connections.filter((conn) => !hiddenGroupChildIds.has(conn.fromNodeId) && !hiddenGroupChildIds.has(conn.toNodeId))
+            : connections;
+        return filterCanvasDisplayConnections(visibleByGroup, {
+            enabled: hideNodeConnections,
+            hoveredNodeId,
+            selectedNodeIds,
+            activeNodeId,
+            selectedConnectionId: selectedConnectionId || reconnectingConnectionId,
+        });
+    }, [activeNodeId, connections, hiddenGroupChildIds, hideNodeConnections, hoveredNodeId, reconnectingConnectionId, selectedConnectionId, selectedNodeIds]);
+    const visibleConnectionsById = useMemo(
+        () => new Map(visibleConnections.map((connection) => [connection.id, connection])),
+        [visibleConnections],
     );
+    const visibleConnectionsByIdRef = useRef<ReadonlyMap<string, (typeof visibleConnections)[number]>>(visibleConnectionsById);
+    visibleConnectionsByIdRef.current = visibleConnectionsById;
 
     useEffect(() => {
         persistCanvasHideNodeConnections(hideNodeConnections);
     }, [hideNodeConnections]);
 
+    const prevConfigInputsRef = useRef<Map<string, NodeGenerationInput[]>>(new Map());
     const configInputsById = useMemo(() => {
         const map = new Map<string, NodeGenerationInput[]>();
         nodes.forEach((node) => {
             if (node.type !== CanvasNodeType.Config) return;
             map.set(node.id, buildNodeGenerationInputs(node.id, nodes, connections));
         });
-        return map;
+        const stable = reuseStableMapValues(map, prevConfigInputsRef.current, sameNodeGenerationInputs);
+        prevConfigInputsRef.current = stable;
+        return stable;
     }, [connections, nodes]);
     const directorPanoramasByNodeId = useMemo(() => {
         const map = new Map<string, CanvasDirectorPanorama[]>();
@@ -243,10 +289,13 @@ export function useCanvasRenderData(page: CanvasRenderDataDeps) {
         });
         return map;
     }, [connections, nodeById, nodes]);
+    const prevMentionReferencesRef = useRef<Map<string, ReturnType<typeof buildNodeMentionReferences>>>(new Map());
     const mentionReferencesByNodeId = useMemo(() => {
         const map = new Map<string, ReturnType<typeof buildNodeMentionReferences>>();
         nodes.forEach((node) => map.set(node.id, buildNodeMentionReferences(node, nodes, connections)));
-        return map;
+        const stable = reuseStableMapValues(map, prevMentionReferencesRef.current, sameMentionReferences);
+        prevMentionReferencesRef.current = stable;
+        return stable;
     }, [connections, nodes]);
     const mediaReferencePanel = useMemo(() => {
         const node = dialogNodeId ? nodeById.get(dialogNodeId) : undefined;
@@ -290,6 +339,7 @@ export function useCanvasRenderData(page: CanvasRenderDataDeps) {
         return map;
     }, [connections, nodeById]);
     const referenceConnectedNodeIds = useMemo(() => new Set([referencePickerNodeId, ...(referencePickerNodeId ? connectedNodesByNodeId.get(referencePickerNodeId)?.map((node) => node.id) || [] : [])].filter((id): id is string => Boolean(id))), [connectedNodesByNodeId, referencePickerNodeId]);
+    const prevVideoFrameOptionsRef = useRef<Map<string, CanvasVideoFrameOption[]>>(new Map());
     const videoFrameOptionsByNodeId = useMemo(() => {
         const map = new Map<string, CanvasVideoFrameOption[]>();
         nodes.forEach((node) => {
@@ -301,8 +351,11 @@ export function useCanvasRenderData(page: CanvasRenderDataDeps) {
             });
             map.set(node.id, options);
         });
-        return map;
+        const stable = reuseStableMapValues(map, prevVideoFrameOptionsRef.current, sameVideoFrameOptions);
+        prevVideoFrameOptionsRef.current = stable;
+        return stable;
     }, [connections, nodeById, nodes]);
+    const prevVideoResourceOptionsRef = useRef<Map<string, CanvasVideoResourceOption[]>>(new Map());
     const videoResourceOptionsByNodeId = useMemo(() => {
         const map = new Map<string, CanvasVideoResourceOption[]>();
         nodes.forEach((node) => {
@@ -323,15 +376,24 @@ export function useCanvasRenderData(page: CanvasRenderDataDeps) {
             });
             map.set(node.id, options);
         });
-        return map;
+        const stable = reuseStableMapValues(map, prevVideoResourceOptionsRef.current, sameVideoResourceOptions);
+        prevVideoResourceOptionsRef.current = stable;
+        return stable;
     }, [connections, nodeById, nodes]);
 
     return {
+        hiddenGroupChildIds,
         hiddenRenderNodeIds,
         visibleNodes,
         visibleNodeIds,
         nodeRenderLODById,
         queryGesturePreview,
+        spatialIndex,
+        connectionSpatialIndex,
+        spatialIndexRef,
+        connectionSpatialIndexRef,
+        nodeByIdRef,
+        visibleConnectionsByIdRef,
         activeTasksQuery,
         minimapNodes,
         nodeById,

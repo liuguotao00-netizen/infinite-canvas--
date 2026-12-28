@@ -46,19 +46,19 @@ function receiptHost(messages: readonly CanvasAssistantMessage[], { intent, appr
     return host.activityTimeline?.some((part) => part.kind === "tool" && part.callId === intent.callId) ? host.id : undefined;
 }
 
-/** 历史只投影已处理事实；冻结原授权的作用域和版本，点击时由命令复核。 */
-export function interactionHistory({ scope, resolution, actions, work, workError, actionsError }: InteractionFacts, messages: readonly CanvasAssistantMessage[]) {
+/** 历史只投影已处理的审批与表单事实（单步画布撤销统一由 CanvasToolCall 行内按钮承载）。 */
+export function interactionHistory({ scope, actions, work }: InteractionFacts, messages: readonly CanvasAssistantMessage[]) {
     const receipts = actions.flatMap((card) => {
         const { intent, approval, attempt } = card;
         if (!scope.account || intent.projectId !== scope.projectId || intent.conversationId !== scope.conversationId || intent.runtime !== scope.runtime || !Object.hasOwn(decisions, approval.state)) return [];
-        const canUndo = !workError && !actionsError && resolution.cards.some((model) => model.kind === "undoable" && model.card === card);
-        const { runId, callId, version, digest, tool } = intent;
+        const { callId, tool } = intent;
         const title = canvasAgentToolPresentation(tool).title;
         return [{
-            messageId: receiptHost(messages, card), callId, approvalId: approval.approvalId,
+            messageId: receiptHost(messages, card),
+            callId,
+            approvalId: approval.approvalId,
             label: [decisions[approval.state], results[attempt.state], approval.reason].filter(Boolean).join(" · "),
             tool: title === tool ? "画布操作" : title,
-            target: canUndo ? { purpose: "undo" as const, ...scope, approvalId: approval.approvalId, runId, callId, version, digest, tool } : undefined,
         }];
     });
     const form = work?.form;

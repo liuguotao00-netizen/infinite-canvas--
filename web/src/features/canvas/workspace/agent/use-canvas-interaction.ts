@@ -42,6 +42,8 @@ type CanvasInteractionOptions = {
     conversationId: string;
     runtime: "api" | "external";
     enabled?: boolean;
+    /** 未物化空白草稿在服务端尚无画布记录，为 true 时禁用 work/actions 查询与轮询。 */
+    isDraftProject?: boolean;
     /** API 会话消息：供审批投影恢复使用；Codex 不传。 */
     messages?: readonly CanvasAssistantMessage[];
 };
@@ -121,11 +123,12 @@ function unknownMatchesResolution(unknown: UnknownDecision | null, resolution: C
  * - 表单回答、建议确认与重新报价有各自语义，均不能激活首次批准。
  */
 export function useCanvasInteraction(options: CanvasInteractionOptions): CanvasInteractionController {
-    const { projectId, conversationId, runtime, enabled = true } = options;
+    const { projectId, conversationId, runtime, enabled = true, isDraftProject = false } = options;
+    const queriesEnabled = Boolean(enabled && !isDraftProject);
     const account = useUserStore((state) => state.user?.id);
     const queryClient = useQueryClient();
-    const workQuery = useCanvasAgentWork(projectId, conversationId, enabled);
-    const actionsQuery = useCanvasAgentActions(projectId, conversationId, enabled);
+    const workQuery = useCanvasAgentWork(projectId, conversationId, queriesEnabled);
+    const actionsQuery = useCanvasAgentActions(projectId, conversationId, queriesEnabled);
     const work = workQuery.data;
     const actions = actionsQuery.data ?? [];
     const form = work?.form;
@@ -136,7 +139,7 @@ export function useCanvasInteraction(options: CanvasInteractionOptions): CanvasI
         account,
         projectId,
         conversationId,
-        enabled: Boolean(enabled && runtime === "api"),
+        enabled: Boolean(queriesEnabled && runtime === "api"),
         messages: runtime === "api" ? options.messages || NO_MESSAGES : NO_MESSAGES,
         waiting,
     });
@@ -195,7 +198,7 @@ export function useCanvasInteraction(options: CanvasInteractionOptions): CanvasI
         mounted.current = true;
         return () => { mounted.current = false; };
     }, []);
-    const isCurrentScope = useCallback(() => Boolean(mounted.current && enabled && account && scopeRef.current === scope && useUserStore.getState().user?.id === account), [enabled, account, scope]);
+    const isCurrentScope = useCallback(() => Boolean(mounted.current && queriesEnabled && account && scopeRef.current === scope && useUserStore.getState().user?.id === account), [queriesEnabled, account, scope]);
     const fetchApprovalQueries = useCallback(async (accountNow: string) => {
         if (!isCurrentScope() || accountNow !== account) throw new Error("会话已切换");
         const workKey = canvasWorkQueryKey(accountNow, projectId, conversationId);
@@ -278,7 +281,7 @@ export function useCanvasInteraction(options: CanvasInteractionOptions): CanvasI
             if (freshResolution.status === "syncing" || freshResolution.needsReread) return "unknown";
             return "changed";
         }
-        const kind = request.purpose === "resume" ? "resumable" : request.purpose === "observe" ? "recoverable" : "undoable";
+        const kind = request.purpose === "resume" ? "resumable" : "recoverable";
         if (freshResolution.cards.some((card) => card.kind === kind && card.card.approval.approvalId === request.approvalId && card.canApprove)) return "retryable";
         if (freshResolution.status === "syncing" || freshResolution.needsReread) return "unknown";
         return "changed";
@@ -309,7 +312,7 @@ export function useCanvasInteraction(options: CanvasInteractionOptions): CanvasI
         ? `${waiting.id}:${waiting.formId}:${waiting.formVersion}:${waiting.callId}`
         : "";
     useEffect(() => {
-        if (!enabled) return;
+        if (!queriesEnabled) return;
         if (!resolution.needsReread) {
             rereadGuardRef.current = "";
             return;
@@ -320,7 +323,7 @@ export function useCanvasInteraction(options: CanvasInteractionOptions): CanvasI
         rereadGuardRef.current = guardKey;
         const currentAccount = account;
         if (currentAccount) void invalidateCanvasAgentQueries(queryClient, currentAccount, projectId, conversationId);
-    }, [enabled, resolution.needsReread, resolution.blockedCode, waitingPhaseKey, workQuery.isFetching, actionsQuery.isFetching, account, projectId, conversationId, queryClient]);
+    }, [queriesEnabled, resolution.needsReread, resolution.blockedCode, waitingPhaseKey, workQuery.isFetching, actionsQuery.isFetching, account, projectId, conversationId, queryClient]);
 
     useEffect(() => {
         if (!unknownDecision) return;

@@ -12,6 +12,7 @@ import { useCanvasStore } from "@/features/canvas";
 import { exportCanvasProjects } from "../utils/canvas-export";
 
 function recoveryReasonLabel(reason?: CanvasRecoveryReason) {
+    if (reason === "conflict_reset") return "冲突重置前自动备份";
     if (reason === "remote_deleted") return "云端已删除，已保留最新本地内容";
     if (reason === "deleted_node_draft") return "远端删除节点前的本地修改";
     if (reason === "unverified_merge") return "待核对的本地合并副本";

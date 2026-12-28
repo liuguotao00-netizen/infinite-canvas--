@@ -3,6 +3,7 @@ import { AlertCircle, LoaderCircle, Music2, Pause, Play } from "lucide-react";
 import type { CanvasTheme } from "@/shared/lib/canvas-theme";
 import { useResourceAccessState } from "@/shared/hooks/use-resource-access-url";
 import { resolveResourceUrl } from "@/shared/api/resources";
+import { resolveMediaUploadStatus } from "@/features/canvas/lib/canvas-file-upload";
 import type { CanvasNodeData } from "@/shared/types/canvas";
 import { AUDIO_WAVEFORM_BARS, createFallbackWaveform, isCurrentWaveform } from "../../media/domain/audio-waveform";
 import { clampAudioTimeMs, formatAudioPlaybackTime, type AudioPlaybackSource } from "../../media/domain/audio-playback";
@@ -85,6 +86,8 @@ export function CanvasAudioPlayer({ node, theme }: { node: CanvasNodeData; theme
     const errorMessage = audioResourceMissing ? "素材已清理" : sourceMissing ? "找不到音频原件" : snapshot.error;
     const canPlay = Boolean(audioSrc) && !sourceMissing && !audioResourceMissing;
     const label = node.title || "音频";
+    const storageStatus = resolveMediaUploadStatus(node);
+    const storageDotColor = storageStatus.tone === "none" ? theme.node.muted : storageStatus.dotColor;
 
     const sliderRef = useRef<HTMLDivElement>(null);
     const draggingRef = useRef(false);
@@ -183,7 +186,18 @@ export function CanvasAudioPlayer({ node, theme }: { node: CanvasNodeData; theme
                 <span className="truncate" title={label}>
                     {label}
                 </span>
-                {durationMs > 0 ? <span className="ml-auto shrink-0 tabular-nums opacity-70">{formatAudioPlaybackTime(durationMs)}</span> : null}
+                <div className="ml-auto flex shrink-0 items-center gap-2 text-[11px] tabular-nums">
+                    <span
+                        data-audio-storage-status
+                        className="inline-flex items-center gap-1 opacity-85"
+                        style={{ color: theme.node.muted }}
+                        title={storageStatus.title}
+                    >
+                        <span className="size-1.5 shrink-0 rounded-full" style={{ background: storageDotColor }} aria-hidden="true" />
+                        <span>{storageStatus.text}</span>
+                    </span>
+                    {durationMs > 0 ? <span className="opacity-70">{formatAudioPlaybackTime(durationMs)}</span> : null}
+                </div>
             </div>
 
             <div

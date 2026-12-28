@@ -1,8 +1,10 @@
 import type { SelectionBox, ViewportTransform } from "@/shared/types/canvas";
+import type { CanvasAlignmentOverlay } from "../workspace/utils/canvas-alignment";
 
 const CANVAS_VIEWPORT_PREVIEW_EVENT = "canvas:viewport-preview";
 const CANVAS_GRAPHICS_VIEWPORT_PREVIEW_EVENT = "canvas:graphics-viewport-preview";
 const CANVAS_NODE_DRAG_PREVIEW_EVENT = "canvas:node-drag-preview";
+const CANVAS_ALIGNMENT_GUIDES_EVENT = "canvas:alignment-guides";
 const CANVAS_SELECTION_PREVIEW_EVENT = "canvas:selection-preview";
 const CANVAS_CONNECTION_DRAFT_EVENT = "canvas:connection-draft";
 const CANVAS_INTERACTION_CHANGE_EVENT = "canvas:interaction-change";
@@ -26,7 +28,6 @@ export type CanvasNodeDragPreview = {
     x: number;
     y: number;
     nodeIds: ReadonlySet<string>;
-    guides?: { vertical?: number; horizontal?: number };
 };
 
 type NodeDragPreviewDomState = {
@@ -183,6 +184,18 @@ export function subscribeCanvasNodeDragPreview(container: HTMLDivElement, listen
     const handlePreview = (event: Event) => listener((event as CustomEvent<CanvasNodeDragPreview | null>).detail);
     container.addEventListener(CANVAS_NODE_DRAG_PREVIEW_EVENT, handlePreview);
     return () => container.removeEventListener(CANVAS_NODE_DRAG_PREVIEW_EVENT, handlePreview);
+}
+
+/** 对齐参考线与等距间距胶囊走独立实时通道（拖拽与缩放共用），不进入 React 状态。 */
+export function applyCanvasAlignmentGuides(container: HTMLDivElement | null, overlay: CanvasAlignmentOverlay | null) {
+    if (!container) return;
+    container.dispatchEvent(new CustomEvent<CanvasAlignmentOverlay | null>(CANVAS_ALIGNMENT_GUIDES_EVENT, { detail: overlay }));
+}
+
+export function subscribeCanvasAlignmentGuides(container: HTMLDivElement, listener: (overlay: CanvasAlignmentOverlay | null) => void) {
+    const handleGuides = (event: Event) => listener((event as CustomEvent<CanvasAlignmentOverlay | null>).detail);
+    container.addEventListener(CANVAS_ALIGNMENT_GUIDES_EVENT, handleGuides);
+    return () => container.removeEventListener(CANVAS_ALIGNMENT_GUIDES_EVENT, handleGuides);
 }
 
 export function subscribeCanvasGraphicsViewportPreview(container: HTMLDivElement, listener: (viewport: ViewportTransform) => void) {

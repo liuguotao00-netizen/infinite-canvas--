@@ -8,6 +8,7 @@ type ResizeMotion = { geometry: NodeGeometry; target: NodeGeometry; stop: () => 
 export function createCanvasNodeResizeMotion(startAnimation: StartAnimation) {
     let previous = new Map<string, CanvasNodeData>();
     const active = new Map<string, ResizeMotion>();
+    const previews = new Map<string, NodeGeometry>();
     const nodeListeners = new Map<string, Set<() => void>>();
     const frameListeners = new Set<(nodeId: string) => void>();
 
@@ -65,11 +66,28 @@ export function createCanvasNodeResizeMotion(startAnimation: StartAnimation) {
             }
             previous = next;
         },
+        setPreview(nodeId: string, geometry: NodeGeometry | null) {
+            if (geometry) {
+                const running = active.get(nodeId);
+                if (running) {
+                    active.delete(nodeId);
+                    running.stop();
+                }
+                const nextGeometry = geometryOf(geometry);
+                const current = previews.get(nodeId);
+                if (current && sameGeometry(current, nextGeometry)) return;
+                previews.set(nodeId, nextGeometry);
+                emit(nodeId);
+                return;
+            }
+            if (!previews.delete(nodeId)) return;
+            emit(nodeId);
+        },
         getGeometry(nodeId: string) {
-            return active.get(nodeId)?.geometry;
+            return previews.get(nodeId) ?? active.get(nodeId)?.geometry;
         },
         resolveNode(node: CanvasNodeData): CanvasNodeData {
-            const geometry = active.get(node.id)?.geometry;
+            const geometry = previews.get(node.id) ?? active.get(node.id)?.geometry;
             return geometry ? { ...node, ...geometry } : node;
         },
         subscribeNode(nodeId: string, listener: () => void) {
@@ -90,6 +108,10 @@ export function createCanvasNodeResizeMotion(startAnimation: StartAnimation) {
         finishAll,
         reset() {
             finishAll();
+            for (const nodeId of [...previews.keys()]) {
+                previews.delete(nodeId);
+                emit(nodeId);
+            }
             previous.clear();
         },
     };

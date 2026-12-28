@@ -1,12 +1,13 @@
-import { useEffect, useMemo, useRef, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, type RefObject } from "react";
 
 import { buildCanvasConnectionIndex } from "@/features/canvas/lib/canvas-connection-index";
 import { CANVAS_MAX_RENDERED_CONNECTIONS, canvasNodeRenderBudget, canvasNodeRenderPadding } from "@/features/canvas/lib/canvas-render-budget";
+import { sameNodesGeometryLayout } from "@/features/canvas/lib/canvas-render-memo";
 import { canvasOverviewMode, resolveCanvasNodeLOD, type CanvasNodeRenderLOD } from "@/features/canvas/lib/canvas-node-lod";
 import { intersectsCanvasBounds, selectCanvasVisibleNodes } from "@/features/canvas/lib/canvas-node-visibility";
 import { buildCanvasSpatialIndex, canvasNodeBounds, type CanvasSpatialBounds } from "@/features/canvas/lib/canvas-spatial-index";
 import type { CanvasConnection, CanvasNodeData, ViewportTransform } from "@/shared/types/canvas";
-import { useCanvasProgressiveNodeMount } from "./use-canvas-progressive-node-mount";
+import { useCanvasProgressiveNodeMount } from "../[id]/use-canvas-progressive-node-mount";
 
 function expandBounds(view: CanvasSpatialBounds, padding: number): CanvasSpatialBounds {
     return { left: view.left - padding, top: view.top - padding, right: view.right + padding, bottom: view.bottom + padding };
@@ -28,7 +29,16 @@ export function useCanvasRenderWindow(options: {
     // 由 CanvasGestureRenderWindow 的 DOM 预览层补齐。
     const viewViewport = viewport;
     const nodeById = useMemo(() => new Map(nodes.map((node) => [node.id, node])), [nodes]);
-    const index = useMemo(() => buildCanvasSpatialIndex(nodes.map((node) => ({ id: node.id, bounds: canvasNodeBounds(node), value: node.id }))), [nodes]);
+    // 仅当几何位置/尺寸/分组/批次拓扑变动时刷新几何快照，避免 progress/title/status 等高频更新触发整棵空间索引重建；
+    // render 期仅做纯比较返回稳定引用，ref 写入统一延后到 useLayoutEffect 提交以遵守 React render 纯度。
+    const committedGeometryNodesRef = useRef<CanvasNodeData[]>(nodes);
+    const geometryNodes = sameNodesGeometryLayout(committedGeometryNodesRef.current, nodes)
+        ? committedGeometryNodesRef.current
+        : nodes;
+    useLayoutEffect(() => {
+        committedGeometryNodesRef.current = geometryNodes;
+    }, [geometryNodes]);
+    const index = useMemo(() => buildCanvasSpatialIndex(geometryNodes.map((node) => ({ id: node.id, bounds: canvasNodeBounds(node), value: node.id }))), [geometryNodes]);
     const renderedNodeIdsRef = useRef<Set<string>>(new Set());
     const overviewRef = useRef(false);
     const scale = Math.max(viewViewport.k || 1, 0.05);
@@ -84,7 +94,8 @@ export function useCanvasRenderWindow(options: {
         renderedNodeIdsRef.current = new Set(candidateNodes.map((node) => node.id));
     }, [candidateNodes]);
     const visibleNodeIds = useMemo(() => new Set(mountedNodes.map((node) => node.id)), [mountedNodes]);
-    const connectionSpatialIndex = useMemo(() => buildCanvasConnectionIndex(nodes, connections), [connections, nodes]);
+    const connectionIndex = useMemo(() => buildCanvasConnectionIndex(geometryNodes, connections), [connections, geometryNodes]);
+    const connectionSpatialIndex = connectionIndex.index;
     const queryGesturePreview = useMemo(() => {
         const coveredIds = new Set(hiddenIds);
         for (const [id, lod] of nodeRenderLODById) if (lod !== "shell") coveredIds.add(id);
@@ -104,9 +115,18 @@ export function useCanvasRenderWindow(options: {
                 forcedIds,
                 budget: Math.max(0, canvasNodeRenderBudget(scale) - nodeRenderLODById.size),
             });
-            const extraConnections = connectionSpatialIndex.index.query(bounds, CANVAS_MAX_RENDERED_CONNECTIONS).flatMap(({ connection }) => (mountedEdges.has(connection.id) ? [] : [connection]));
+            const extraConnections = connectionSpatialIndex.query(bounds, CANVAS_MAX_RENDERED_CONNECTIONS).flatMap(({ connection }) => (mountedEdges.has(connection.id) ? [] : [connection]));
             return { nodes: previewNodes, connections: extraConnections };
         };
     }, [connectionSpatialIndex, connections, forcedIds, hiddenIds, index, nodeById, nodeRenderLODById, visibleNodeIds]);
-    return { visibleNodes: mountedNodes, visibleNodeIds, nodeRenderLODById, candidateNodes, queryGesturePreview };
+    return {
+        visibleNodes: mountedNodes,
+        visibleNodeIds,
+        nodeRenderLODById,
+        candidateNodes,
+        queryGesturePreview,
+        spatialIndex: index,
+        connectionSpatialIndex,
+        nodeById,
+    };
 }

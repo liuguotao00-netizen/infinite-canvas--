@@ -15,10 +15,39 @@ const GRID_NODE_GAP = 48;
 const LANE_MAX_COLUMNS = 6;
 const BLOCK_GAP = 160;
 const OBSTACLE_GAP = 64;
+const DEFAULT_NODE_WIDTH = 340;
+const DEFAULT_NODE_HEIGHT = 240;
+const MAX_VALID_COORD_ABS = 1_000_000;
 const LANE_ORDER: CanvasLayoutLane[] = ["text", "image", "video", "audio"];
 
+function finiteCoord(value: number): number {
+    return Number.isFinite(value) && Math.abs(value) <= MAX_VALID_COORD_ABS ? value : 0;
+}
+
+function finiteSize(value: number, fallback: number): number {
+    return Number.isFinite(value) && value > 0 && value <= MAX_VALID_COORD_ABS ? value : fallback;
+}
+
+/** 入口几何归一化：防御 NaN/Infinity 坐标及非正宽高，与后端 canvaslayout.Node.normalized 严格一致。 */
+function sanitizeLayoutNode(node: CanvasNodeData): CanvasNodeData {
+    const x = finiteCoord(node.position?.x);
+    const y = finiteCoord(node.position?.y);
+    const width = finiteSize(node.width, DEFAULT_NODE_WIDTH);
+    const height = finiteSize(node.height, DEFAULT_NODE_HEIGHT);
+    if (node.position?.x === x && node.position?.y === y && node.width === width && node.height === height) {
+        return node;
+    }
+    return {
+        ...node,
+        position: { x, y },
+        width,
+        height,
+    };
+}
+
 export function layoutCanvasNodes(nodes: CanvasNodeData[], mode: CanvasLayoutMode) {
-    const sorted = [...nodes].sort((a, b) => a.position.y - b.position.y || a.position.x - b.position.x);
+    if (!nodes.length) return new Map<string, Position>();
+    const sorted = nodes.map(sanitizeLayoutNode).sort((a, b) => a.position.y - b.position.y || a.position.x - b.position.x);
     const left = Math.min(...sorted.map((node) => node.position.x));
     const top = Math.min(...sorted.map((node) => node.position.y));
     const gap = 32;
@@ -53,7 +82,9 @@ type LayoutBlock = { positions: Map<string, Position>; width: number; height: nu
 type LayoutRect = { left: number; top: number; right: number; bottom: number };
 
 function byOriginalPosition(a: CanvasNodeData, b: CanvasNodeData) {
-    return a.position.y - b.position.y || a.position.x - b.position.x || a.id.localeCompare(b.id);
+    if (a.position.y !== b.position.y) return a.position.y - b.position.y;
+    if (a.position.x !== b.position.x) return a.position.x - b.position.x;
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
 }
 
 function layoutOrigin(nodes: CanvasNodeData[]): Position {
@@ -179,9 +210,10 @@ function rectsOverlap(a: LayoutRect, b: LayoutRect, gap: number) {
     return a.left < b.right + gap && b.left < a.right + gap && a.top < b.bottom + gap && b.top < a.bottom + gap;
 }
 
-/** 把各布局块按行装箱到原选区左上角；与固定节点（锁定、框架、选区外节点）冲突时向右或向下避让。 */
+/** 把各布局块按行装箱到原选区左上角；与固定节点（锁定、含锁定子节点的框架、选区外节点）冲突时向右或向下避让。 */
 function packLayoutBlocks(blocks: LayoutBlock[], origin: Position, obstacles: LayoutRect[]) {
     const result = new Map<string, Position>();
+    if (!blocks.length) return result;
     const totalArea = blocks.reduce((sum, block) => sum + (block.width + BLOCK_GAP) * (block.height + BLOCK_GAP), 0);
     const rowWidth = Math.max(...blocks.map((block) => block.width), Math.sqrt(totalArea) * 1.6);
     const rowRight = origin.x + rowWidth;
@@ -267,23 +299,103 @@ function layoutCanvasGraph(nodes: CanvasNodeData[], connections: CanvasConnectio
 
 
 /**
- * 自动整理：`obstacles` 是不参与整理但仍可见的节点，结果会绕开它们。
- * 输入中锁定节点和框架同样保持原位并视为障碍。
+ * 统一的障碍避让与分组跟随排布核心（与后端 internal/shared/canvaslayout/layout.go 1:1 对齐）：
+ * - 锁定节点以及包含任意锁定子节点的 Group 整体固定原地并作为避让障碍；
+ * - 不含锁定子节点的自由 Group 允许随图/泳道规则参与排布，其未锁定且未显式参与排布的子节点同步跟随平移；
+ * - `obstacles` 中的未选中节点、固定节点与固定 Group 均按 OBSTACLE_GAP=64 参与碰撞避让；
+ * - 可移动候选节点少于 2 个时返回空 Map，不做无意义位移。
  */
-export function layoutCanvasAuto(nodes: CanvasNodeData[], connections: CanvasConnection[], obstacles: CanvasNodeData[] = []) {
-    const candidates = nodes.filter((node) => node.type !== CanvasNodeType.Group);
+function layoutCanvasWithObstacles(nodes: CanvasNodeData[], connections: CanvasConnection[], obstacles: CanvasNodeData[] = []) {
+    if (!nodes.length) return new Map<string, Position>();
+    const normalizedNodes = nodes.map(sanitizeLayoutNode);
+    const normalizedObstacles = obstacles.map(sanitizeLayoutNode);
+
+    const byId = new Map<string, CanvasNodeData>();
+    const allNodes: CanvasNodeData[] = [];
+    for (const node of [...normalizedNodes, ...normalizedObstacles]) {
+        if (byId.has(node.id)) continue;
+        byId.set(node.id, node);
+        allNodes.push(node);
+    }
+
+    // 若某分组内包含任意锁定子节点，该分组整体固定为不可移动障碍物，防止平移导致锁定子节点脱组或压盖。
+    const groupsWithLockedChild = new Set<string>();
+    for (const node of allNodes) {
+        const groupId = node.metadata?.groupId;
+        if (groupId && node.metadata?.locked) {
+            groupsWithLockedChild.add(groupId);
+        }
+    }
+
+    // 若本次输入本身已包含父分组（如全画布整理），组内子节点归属父分组统一调度（自由组随动、锁定组不动），不拆散独立排布。
+    const inputGroupIds = new Set(normalizedNodes.filter((node) => node.type === CanvasNodeType.Group).map((node) => node.id));
+    const candidates: CanvasNodeData[] = [];
+    const candidateIds = new Set<string>();
+    for (const node of normalizedNodes) {
+        if (candidateIds.has(node.id)) continue;
+        if (node.metadata?.locked) continue;
+        if (node.type === CanvasNodeType.Group && groupsWithLockedChild.has(node.id)) continue;
+        const groupId = node.metadata?.groupId;
+        if (groupId && inputGroupIds.has(groupId)) continue;
+        candidates.push(node);
+        candidateIds.add(node.id);
+    }
+
     if (candidates.length < 2) return new Map<string, Position>();
-    const candidateIds = new Set(candidates.map((item) => item.id));
-    const fixed = [...obstacles, ...nodes.filter((node) => !candidateIds.has(node.id))];
-    return layoutCanvasGraph(candidates, connections, fixed.map(canvasNodeBounds));
+
+    // 若仅整理某组内部子节点，父组外框不作为障碍物挡住自身子节点。
+    const candidateParentGroups = new Set<string>();
+    for (const node of candidates) {
+        const groupId = node.metadata?.groupId;
+        if (groupId) candidateParentGroups.add(groupId);
+    }
+
+    const obstacleRects: LayoutRect[] = [];
+    for (const node of allNodes) {
+        if (candidateIds.has(node.id) || node.metadata?.isBatchRoot) continue;
+        const groupId = node.metadata?.groupId;
+        // 随自由父组同步平移的子节点不作为障碍物。
+        if (groupId && candidateIds.has(groupId)) continue;
+        // 整理组内子节点时，其父组外框不作为障碍物。
+        if (node.type === CanvasNodeType.Group && candidateParentGroups.has(node.id)) continue;
+        // 非目标顶层节点的普通未锁定组内子节点不重复计入障碍物（已由父组外框覆盖）。
+        if (groupId && !node.metadata?.locked && byId.has(groupId)) continue;
+        obstacleRects.push(canvasNodeBounds(node));
+    }
+
+    const positions = layoutCanvasGraph(candidates, connections, obstacleRects);
+
+    // 自由分组发生位移时，其未锁定且未显式参与排布的子节点同步跟随平移。
+    for (const group of candidates) {
+        if (group.type !== CanvasNodeType.Group) continue;
+        const targetPos = positions.get(group.id);
+        if (!targetPos) continue;
+        const offsetX = targetPos.x - group.position.x;
+        const offsetY = targetPos.y - group.position.y;
+        for (const node of allNodes) {
+            if (node.metadata?.groupId !== group.id || node.metadata?.locked) continue;
+            if (positions.has(node.id)) continue;
+            positions.set(node.id, { x: node.position.x + offsetX, y: node.position.y + offsetY });
+        }
+    }
+
+    return positions;
 }
 
+/**
+ * 自动整理：`obstacles` 是不参与整理但仍可见的节点，结果会绕开它们。
+ * 与后端 `canvaslayout.Arrange(ModeAuto)` 对齐：仅固定锁定节点及含锁定子节点的 Group，允许自由 Group 随规则排布并带动未锁定子节点同步平移。
+ */
+export function layoutCanvasAuto(nodes: CanvasNodeData[], connections: CanvasConnection[], obstacles: CanvasNodeData[] = []) {
+    return layoutCanvasWithObstacles(nodes, connections, obstacles);
+}
 
-
-
-export function layoutCanvasFlow(nodes: CanvasNodeData[], connections: CanvasConnection[]) {
-    if (nodes.length < 2) return new Map<string, Position>();
-    return layoutCanvasGraph(nodes, connections, []);
+/**
+ * 按连线流式整理：有连线的连通分量分层排布，孤立节点按媒体泳道收拢。
+ * 与后端 `canvaslayout.Arrange(ModeFlow)` 对齐：传入真实未选中/固定节点作为障碍物进行避让。
+ */
+export function layoutCanvasFlow(nodes: CanvasNodeData[], connections: CanvasConnection[], obstacles: CanvasNodeData[] = []) {
+    return layoutCanvasWithObstacles(nodes, connections, obstacles);
 }
 
 const CANVAS_SPREAD_SCALE = 1.4;
@@ -293,11 +405,12 @@ const CANVAS_SPREAD_MIN_GAP = 56;
 export function spreadCanvasNodes(nodes: CanvasNodeData[], options?: { scale?: number; minGap?: number }) {
     const result = new Map<string, Position>();
     if (nodes.length < 2) return result;
-    const scale = options?.scale ?? CANVAS_SPREAD_SCALE;
-    const minGap = options?.minGap ?? CANVAS_SPREAD_MIN_GAP;
-    const originX = Math.min(...nodes.map((node) => node.position.x));
-    const originY = Math.min(...nodes.map((node) => node.position.y));
-    const items = nodes.map((node) => ({
+    const normalizedNodes = nodes.map(sanitizeLayoutNode);
+    const scale = options?.scale !== undefined && Number.isFinite(options.scale) ? options.scale : CANVAS_SPREAD_SCALE;
+    const minGap = options?.minGap !== undefined && Number.isFinite(options.minGap) ? options.minGap : CANVAS_SPREAD_MIN_GAP;
+    const originX = Math.min(...normalizedNodes.map((node) => node.position.x));
+    const originY = Math.min(...normalizedNodes.map((node) => node.position.y));
+    const items = normalizedNodes.map((node) => ({
         id: node.id,
         width: node.width,
         height: node.height,
@@ -344,15 +457,16 @@ export function spreadCanvasNodes(nodes: CanvasNodeData[], options?: { scale?: n
 export function alignCanvasNodes(nodes: CanvasNodeData[], mode: CanvasAlignmentMode) {
     const result = new Map<string, Position>();
     if (nodes.length < 2) return result;
-    const left = Math.min(...nodes.map((node) => node.position.x));
-    const top = Math.min(...nodes.map((node) => node.position.y));
-    const right = Math.max(...nodes.map((node) => node.position.x + node.width));
-    const bottom = Math.max(...nodes.map((node) => node.position.y + node.height));
+    const normalizedNodes = nodes.map(sanitizeLayoutNode);
+    const left = Math.min(...normalizedNodes.map((node) => node.position.x));
+    const top = Math.min(...normalizedNodes.map((node) => node.position.y));
+    const right = Math.max(...normalizedNodes.map((node) => node.position.x + node.width));
+    const bottom = Math.max(...normalizedNodes.map((node) => node.position.y + node.height));
     const centerX = (left + right) / 2;
     const centerY = (top + bottom) / 2;
 
     if (mode === "distributeX") {
-        const sorted = [...nodes].sort((a, b) => a.position.x - b.position.x);
+        const sorted = [...normalizedNodes].sort((a, b) => a.position.x - b.position.x);
         const totalWidth = sorted.reduce((sum, node) => sum + node.width, 0);
         const gap = (right - left - totalWidth) / Math.max(1, sorted.length - 1);
         let x = left;
@@ -364,7 +478,7 @@ export function alignCanvasNodes(nodes: CanvasNodeData[], mode: CanvasAlignmentM
     }
 
     if (mode === "distributeY") {
-        const sorted = [...nodes].sort((a, b) => a.position.y - b.position.y);
+        const sorted = [...normalizedNodes].sort((a, b) => a.position.y - b.position.y);
         const totalHeight = sorted.reduce((sum, node) => sum + node.height, 0);
         const gap = (bottom - top - totalHeight) / Math.max(1, sorted.length - 1);
         let y = top;
@@ -375,7 +489,7 @@ export function alignCanvasNodes(nodes: CanvasNodeData[], mode: CanvasAlignmentM
         return result;
     }
 
-    nodes.forEach((node) => {
+    normalizedNodes.forEach((node) => {
         const x = mode === "left" ? left : mode === "centerX" ? centerX - node.width / 2 : mode === "right" ? right - node.width : node.position.x;
         const y = mode === "top" ? top : mode === "centerY" ? centerY - node.height / 2 : mode === "bottom" ? bottom - node.height : node.position.y;
         result.set(node.id, { x, y });

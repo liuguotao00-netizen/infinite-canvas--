@@ -1,10 +1,13 @@
-import { useCallback, useEffect, useRef, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useRef, type MouseEvent as ReactMouseEvent, type MutableRefObject, type PointerEvent as ReactPointerEvent } from "react";
 import { useCanvasConnection } from "./use-canvas-connection";
 
-import { useCanvasStore } from "@/features/canvas";
+import { canvasDraftNavigationState, useCanvasStore } from "@/features/canvas";
+import { CANVAS_CONNECTION_HIT_BLOCKER_SELECTOR, CANVAS_CONNECTION_HIT_TOLERANCE_PX, hitTestCanvasConnections } from "@/features/canvas/lib/canvas-connection-geometry";
 import { bringCanvasNodeToFront } from "@/features/canvas/lib/canvas-node-stack-order";
+import type { CanvasSpatialIndex } from "@/features/canvas/lib/canvas-spatial-index";
+import { getCanvasLiveViewport } from "@/features/canvas/viewport/live";
 import { deleteCanvasProjectsWithRemoteSync } from "@/shared/runtime-bridge";
-import { CanvasNodeType, type CanvasAgentConfig, type CanvasAssistantSession } from "@/shared/types/canvas";
+import { CanvasNodeType, type CanvasAgentConfig, type CanvasAssistantSession, type CanvasConnection, type CanvasNodeData } from "@/shared/types/canvas";
 import { createCanvasNode } from "../../utils/canvas-node-helpers";
 import { classifyClipboardUrl } from "../../utils/canvas-clipboard";
 import { readImageMeta } from "@/shared/lib/image-utils";
@@ -18,6 +21,7 @@ import type { useCanvasViewport } from "./use-canvas-viewport";
 import type { useCanvasNodeActions } from "./use-canvas-node-actions";
 import type { CanvasEditor } from "../../../editor/canvas-editor";
 import type { useCanvasImports } from "./use-canvas-imports";
+import type { CanvasExtraToolsModel } from "./use-canvas-extra-tools";
 
 type CanvasInteractionsDeps = Pick<CanvasPageState,
     | "message"
@@ -34,6 +38,7 @@ type CanvasInteractionsDeps = Pick<CanvasPageState,
     | "renameProject"
     | "deleteProjects"
     | "currentProject"
+    | "isDraftProject"
     | "nodesRef"
     | "setNodes"
     | "setConnections"
@@ -46,6 +51,7 @@ type CanvasInteractionsDeps = Pick<CanvasPageState,
     | "setAgentReferenceNodeClick"
     | "selectedConnectionId"
     | "setSelectedConnectionId"
+    | "connectionStyle"
     | "setHoveredNodeId"
     | "setConnectionTargetNodeId"
     | "setConnectionApproach"
@@ -65,6 +71,7 @@ type CanvasInteractionsDeps = Pick<CanvasPageState,
     | "setTitleDraft"
     | "setIsNodeDragging"
     | "setDropTargetGroupId"
+    | "cancelInteractionMode"
     | "referencePickerNodeId"
     | "resolvedAgentConfig"
     | "connectionsRef"
@@ -82,15 +89,23 @@ type CanvasInteractionsExtras = {
     nodeActions: Pick<CanvasNodeActions, "deleteNodes" | "deleteConnection" | "createGroupFromSelection" | "deselectCanvas">;
     editor: CanvasEditor;
     imports: Pick<CanvasImportActions, "createImageFileNode" | "createVideoFileNode">;
+    extraTools?: Pick<CanvasExtraToolsModel, "setSearchOpen" | "toggleFocusMode" | "startBatchConnect" | "handleEscapePriority">;
+    spatialIndexRef?: MutableRefObject<CanvasSpatialIndex<string> | null>;
+    nodeByIdRef?: MutableRefObject<ReadonlyMap<string, CanvasNodeData> | null>;
+    connectionSpatialIndexRef?: MutableRefObject<CanvasSpatialIndex<{ connection: CanvasConnection; fromId: string; toId: string }> | null>;
+    visibleConnectionsByIdRef?: MutableRefObject<ReadonlyMap<string, CanvasConnection> | null>;
 };
 
 /** 剪贴板、快捷键、连线拖拽、画布鼠标与顶部/侧栏 UI 交互动作。 */
 export function useCanvasInteractions(page: CanvasInteractionsDeps, extras: CanvasInteractionsExtras) {
-    const { message, navigate, historyPausedRef, containerRef, rafRef, nodeDraggingRef, alignmentContextRef, dragRef, cleanupAssetImages, createProject, renameProject, currentProject, nodesRef, setNodes, setConnections, setChatSessions, setActiveChatId, setAgentConfig, setSelectedNodeIds, setAgentReferenceNodeClick, selectedConnectionId, setSelectedConnectionId, setHoveredNodeId, setNodeStackOrder, setSelectionBox, setContextMenu, setNodeCreatePosition, setToolbarNodeId, nodeImageSettingsOpen, setDialogNodeId, setInfoNodeId, setCropNodeId, setMaskEditNodeId, setTitleEditing, titleDraft, setTitleDraft, setIsNodeDragging, setDropTargetGroupId, referencePickerNodeId, resolvedAgentConfig, connectionsRef, selectedNodeIdsRef, viewportRef, selectionBoxRef, projectId, commitProjectPatch } = page;
+    const { message, navigate, historyPausedRef, containerRef, rafRef, nodeDraggingRef, alignmentContextRef, dragRef, cleanupAssetImages, createProject, renameProject, currentProject, isDraftProject, nodesRef, setNodes, setConnections, setChatSessions, setActiveChatId, setAgentConfig, setSelectedNodeIds, setAgentReferenceNodeClick, selectedConnectionId, setSelectedConnectionId, connectionStyle, setHoveredNodeId, setNodeStackOrder, setSelectionBox, setContextMenu, setNodeCreatePosition, setToolbarNodeId, nodeImageSettingsOpen, setDialogNodeId, setInfoNodeId, setCropNodeId, setMaskEditNodeId, setTitleEditing, titleDraft, setTitleDraft, setIsNodeDragging, setDropTargetGroupId, cancelInteractionMode, referencePickerNodeId, resolvedAgentConfig, connectionsRef, selectedNodeIdsRef, viewportRef, selectionBoxRef, projectId, commitProjectPatch } = page;
     const { screenToCanvas, getCanvasCenter, zoomCanvasIn, zoomCanvasOut, zoomToActualSize, fitCanvasContent, fitCanvasSelection } = extras.viewport;
     const { deleteNodes, deleteConnection, createGroupFromSelection, deselectCanvas } = extras.nodeActions;
-    const { editor } = extras;
+    const { editor, spatialIndexRef, nodeByIdRef, connectionSpatialIndexRef, visibleConnectionsByIdRef } = extras;
     const { createImageFileNode, createVideoFileNode } = extras.imports;
+    const extraTools = extras.extraTools;
+    const connectionStyleRef = useRef(connectionStyle);
+    connectionStyleRef.current = connectionStyle;
     useEffect(
         () =>
             registerCanvasShortcutCommands(editor.tools, {
@@ -105,8 +120,11 @@ export function useCanvasInteractions(page: CanvasInteractionsDeps, extras: Canv
                 deleteConnection: () => {
                     if (selectedConnectionId) deleteConnection(selectedConnectionId);
                 },
+                searchNodes: extraTools ? () => extraTools.setSearchOpen(true) : undefined,
+                toggleFocusMode: extraTools?.toggleFocusMode,
+                startBatchConnect: extraTools?.startBatchConnect,
             }),
-        [createGroupFromSelection, deleteConnection, editor, fitCanvasContent, fitCanvasSelection, selectedConnectionId, zoomCanvasIn, zoomCanvasOut, zoomToActualSize],
+        [createGroupFromSelection, deleteConnection, editor, extraTools, fitCanvasContent, fitCanvasSelection, selectedConnectionId, zoomCanvasIn, zoomCanvasOut, zoomToActualSize],
     );
 
     const { clipboardRef, copySelectedNodes, pasteCopiedNodes } = useCanvasClipboard({
@@ -157,10 +175,20 @@ export function useCanvasInteractions(page: CanvasInteractionsDeps, extras: Canv
 
     const createAndOpenProject = useCallback(() => {
         const id = createProject(`没烦恼创作 ${useCanvasStore.getState().projects.length + 1}`);
-        navigate(`/canvas/${id}`);
+        navigate(`/canvas/${id}`, { state: canvasDraftNavigationState(id) });
     }, [createProject, navigate]);
 
     const deleteCurrentProject = useCallback(() => {
+        const store = useCanvasStore.getState();
+        const isPersisted = store.projects.some((project) => project.id === projectId);
+        const isDraft = isDraftProject || Object.prototype.hasOwnProperty.call(store.draftProjects, projectId);
+        if (isDraft && !isPersisted) {
+            // 未物化空白草稿直接同步清理内存草稿表与 history.state 草稿凭证，不发无谓的远端删草稿队列，避免浏览器后退复活。
+            store.deleteProjects([projectId]);
+            cleanupAssetImages();
+            navigate("/canvas", { replace: true });
+            return;
+        }
         void deleteCanvasProjectsWithRemoteSync([projectId])
             .then(() => {
                 cleanupAssetImages();
@@ -169,7 +197,7 @@ export function useCanvasInteractions(page: CanvasInteractionsDeps, extras: Canv
             .catch((error) => {
                 message.error(error instanceof Error ? `删除失败，已保留待同步删除记录：${error.message}` : "删除失败，已保留待同步删除记录");
             });
-    }, [cleanupAssetImages, message, projectId, navigate]);
+    }, [cleanupAssetImages, isDraftProject, message, projectId, navigate]);
 
 
     const bringNodeToFront = useCallback((nodeId: string) => {
@@ -178,6 +206,7 @@ export function useCanvasInteractions(page: CanvasInteractionsDeps, extras: Canv
     const { startCanvasSelection, handleNodeMouseDown } = useCanvasSelectionController({
         interaction: editor.interaction,
         projectId,
+        isDraftProject,
         containerRef,
         dragRef,
         alignmentContextRef,
@@ -186,6 +215,8 @@ export function useCanvasInteractions(page: CanvasInteractionsDeps, extras: Canv
         historyPausedRef,
         viewportRef,
         nodesRef,
+        spatialIndexRef,
+        nodeByIdRef,
         selectedNodeIdsRef,
         selectionBoxRef,
         setNodes,
@@ -338,6 +369,8 @@ export function useCanvasInteractions(page: CanvasInteractionsDeps, extras: Canv
         pasteCopiedNodes,
         pasteSystemClipboard,
         deleteNodes,
+        onEscapePriority: extraTools?.handleEscapePriority,
+        cancelInteractionMode,
         editor,
         // 复制/粘贴事件仍带 ClipboardEvent/DataTransfer；键盘命令全部经注册表执行。
     });
@@ -362,19 +395,68 @@ export function useCanvasInteractions(page: CanvasInteractionsDeps, extras: Canv
         setTitleEditing(false);
     }, [projectId, renameProject, titleDraft]);
 
-    const handleCanvasContextMenu = useCallback((event: ReactMouseEvent) => {
-        const target = event.target as HTMLElement;
-        if (target.closest("[data-node-id],[data-connection-id]")) return;
-        event.preventDefault();
-    }, []);
+    const hitTestConnection = useCallback(
+        (clientX: number, clientY: number): string | null => {
+            const container = containerRef.current;
+            const connectionSpatialIndex = connectionSpatialIndexRef?.current;
+            const connectionsById = visibleConnectionsByIdRef?.current;
+            const nodeById = nodeByIdRef?.current;
+            if (!container || !connectionSpatialIndex || !connectionsById || !nodeById || connectionsById.size === 0) {
+                return null;
+            }
+            const rect = container.getBoundingClientRect();
+            const liveViewport = getCanvasLiveViewport(container);
+            const scale = Math.max(liveViewport.k || 1, 0.05);
+            const point = {
+                x: (clientX - rect.left - liveViewport.x) / scale,
+                y: (clientY - rect.top - liveViewport.y) / scale,
+            };
+            return hitTestCanvasConnections({
+                point,
+                tolerance: CANVAS_CONNECTION_HIT_TOLERANCE_PX / scale,
+                connectionSpatialIndex,
+                connectionsById,
+                nodeById,
+                connectionStyle: connectionStyleRef.current,
+            });
+        },
+        [connectionSpatialIndexRef, containerRef, nodeByIdRef, visibleConnectionsByIdRef],
+    );
+
+    const handleSelectConnection = useCallback(
+        (connectionId: string) => {
+            setSelectedConnectionId(connectionId);
+            setSelectedNodeIds(new Set());
+            setToolbarNodeId(null);
+            setContextMenu(null);
+        },
+        [setContextMenu, setSelectedConnectionId, setSelectedNodeIds, setToolbarNodeId],
+    );
+
+    const handleCanvasContextMenu = useCallback(
+        (event: ReactMouseEvent) => {
+            const target = event.target as HTMLElement;
+            if (target.closest(`${CANVAS_CONNECTION_HIT_BLOCKER_SELECTOR},[data-resize-handle],[data-connection-id],[data-connection-reconnect-handle]`)) return;
+            const hitConnectionId = hitTestConnection(event.clientX, event.clientY);
+            event.preventDefault();
+            if (hitConnectionId) {
+                setSelectedConnectionId(hitConnectionId);
+                setSelectedNodeIds(new Set());
+                setToolbarNodeId(null);
+                setContextMenu({ type: "connection", x: event.clientX, y: event.clientY, connectionId: hitConnectionId });
+            }
+        },
+        [hitTestConnection, setContextMenu, setSelectedConnectionId, setSelectedNodeIds, setToolbarNodeId],
+    );
 
     const handleCanvasDoubleClick = useCallback(
         (event: ReactMouseEvent) => {
             if (referencePickerNodeId) return;
+            if (hitTestConnection(event.clientX, event.clientY)) return;
             setContextMenu(null);
             setNodeCreatePosition(screenToCanvas(event.clientX, event.clientY));
         },
-        [referencePickerNodeId, screenToCanvas],
+        [hitTestConnection, referencePickerNodeId, screenToCanvas, setContextMenu, setNodeCreatePosition],
     );
 
     return {
@@ -388,6 +470,8 @@ export function useCanvasInteractions(page: CanvasInteractionsDeps, extras: Canv
         deleteCurrentProject,
         handleCanvasMouseDown,
         handleNodeMouseDown,
+        handleSelectConnection,
+        hitTestConnection,
         createTextNodeFromClipboard,
         pasteSystemClipboard,
         handleAssistantSessionsChange,

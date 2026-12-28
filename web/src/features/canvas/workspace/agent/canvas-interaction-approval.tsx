@@ -5,12 +5,12 @@ import { ApprovalCard } from "@/features/canvas/workspace/assistant-ui/elements/
 import { canvasThemes } from "@/shared/lib/canvas-theme";
 import { formatCredits } from "@/shared/lib/credit-ledger";
 import { useThemeStore } from "@/shared/stores/use-theme-store";
-import { useCanvasStore } from "@/features/canvas";
 import type {
     CanvasAgentActionCard as ActionCard,
     CanvasAgentActionDecision,
     CanvasAgentRequoteInput,
 } from "@/features/canvas/types/canvas-agent-work";
+import { useStableCanvasSelectableNodes } from "./use-stable-canvas-selectable-nodes";
 import {
     canvasApprovalStageKey,
     parseCanvasApprovalCommand,
@@ -116,7 +116,7 @@ function QuoteEditor({ card, projectId, onRequote, disabled }: { card: ActionCar
     const tool = card.intent.tool;
     const isVideo = tool === "generate_video";
     const isAudio = tool === "generate_audio";
-    const nodes = useCanvasStore((state) => state.projects.find((project) => project.id === projectId)?.nodes) || [];
+    const nodes = useStableCanvasSelectableNodes(projectId);
     const [pending, setPending] = useState(false);
     const [error, setError] = useState<Error | null>(null);
     const initialSources = Array.isArray(proposalArgs.sourceNodeIds) ? proposalArgs.sourceNodeIds.map(String) : [];
@@ -221,7 +221,7 @@ function QuoteEditor({ card, projectId, onRequote, disabled }: { card: ActionCar
     );
 }
 
-/** 审批/继续/核对/撤销卡片：只消费纯规则给出的展示模型与上层回调，不直接请求接口或判断授权。 */
+/** 审批/继续/核对卡片：只消费纯规则给出的展示模型与上层回调，不直接请求接口或判断授权。 */
 export function CanvasInteractionApproval({
     model,
     projectId,
@@ -246,7 +246,7 @@ export function CanvasInteractionApproval({
     onAllowSessionAuto?: () => Promise<void>;
 }) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
-    const nodes = useCanvasStore((state) => state.projects.find((project) => project.id === projectId)?.nodes) || [];
+    const nodes = useStableCanvasSelectableNodes(projectId);
     const nodeTitles = useMemo(() => new Map(nodes.map((node) => [node.id, node.title || ""])), [nodes]);
     const nodeLabel = (value: string) => nodeTitles.get(value.trim())?.trim() || value;
     const displayTitle = (value: string) => value.includes(" → ") ? value.split(" → ").map(nodeLabel).join(" → ") : nodeLabel(value);
@@ -301,12 +301,16 @@ export function CanvasInteractionApproval({
         }
     };
 
-    const title = isPending ? heading!.title : model.kind === "resumable" ? "已批准，等待继续执行"
-        : model.kind === "recoverable" ? (isMedia ? "原任务交付待核对" : "画布操作结果待核对")
-            : "已完成的画布操作";
-    const note = isPending ? heading!.note : model.kind === "resumable" ? "继续原授权，不会新建第二次授权。"
-        : model.kind === "recoverable" ? "核对不会新建付费任务，也不会重复提交。"
-            : "撤销只逆转该次画布操作，不撤销任务或账单。";
+    const title = isPending
+        ? heading!.title
+        : model.kind === "resumable"
+            ? "已批准，等待继续执行"
+            : (isMedia ? "原任务交付待核对" : "画布操作结果待核对");
+    const note = isPending
+        ? heading!.note
+        : model.kind === "resumable"
+            ? "继续原授权，不会新建第二次授权。"
+            : "核对不会新建付费任务，也不会重复提交。";
     const specs = isMedia ? quoteSpecs(command) : [];
     const versionLine = `参数版本 ${model.card.intent.version} · 画布版本 ${model.card.intent.revision}`;
     const expiresAt = formatExpiresAt(model.card.approval.expiresAt);
@@ -379,10 +383,8 @@ export function CanvasInteractionApproval({
             </>
         ) : model.kind === "resumable" ? (
             <button type="button" className={`${buttonBase} ms-auto`} style={primaryStyle} disabled={disabled} onClick={() => void run(() => onDecide(model, "approved"))}>继续已批准操作</button>
-        ) : model.kind === "recoverable" ? (
-            <button type="button" className={`${buttonBase} ms-auto`} style={primaryStyle} disabled={disabled} onClick={() => void run(() => onDecide(model, "observe"))}>核对原操作</button>
         ) : (
-            <button type="button" className={`${buttonBase} ms-auto`} style={secondaryStyle} disabled={disabled} onClick={() => void run(() => onDecide(model, "undo"))}>撤销最近画布操作</button>
+            <button type="button" className={`${buttonBase} ms-auto`} style={primaryStyle} disabled={disabled} onClick={() => void run(() => onDecide(model, "observe"))}>核对原操作</button>
         )
     ) : (
         <div className="flex w-full flex-wrap items-center justify-between gap-2">

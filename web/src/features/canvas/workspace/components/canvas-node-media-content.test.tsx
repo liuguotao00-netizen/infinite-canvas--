@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
-import { describe, expect, test, vi } from "vitest";
+import { beforeEach, describe, expect, test, vi } from "vitest";
 
 import { canvasThemes } from "@/shared/lib/canvas-theme";
 import { CanvasNodeType, type CanvasNodeData } from "@/shared/types/canvas";
@@ -8,16 +8,39 @@ import { CanvasNodeType, type CanvasNodeData } from "@/shared/types/canvas";
 const accessStateMock = vi.hoisted(() => ({
     missing: false,
     url: "",
+    calls: [] as Array<{ storageKey: unknown; fallbackSrc: string; options: unknown }>,
+}));
+
+const imagePreviewMock = vi.hoisted(() => ({
+    previewUrl: undefined as string | undefined,
+    prepareCanvasImage: vi.fn(async () => undefined),
 }));
 
 vi.mock("@/shared/hooks/use-resource-access-url", () => ({
-    useResourceAccessState: (_storageKey: unknown, fallbackSrc = "") => ({
-        url: accessStateMock.missing ? "" : accessStateMock.url || fallbackSrc,
-        missing: accessStateMock.missing,
-    }),
+    useResourceAccessState: (storageKey: unknown, fallbackSrc = "", options?: { enabled?: boolean }) => {
+        accessStateMock.calls.push({ storageKey, fallbackSrc, options });
+        if (options?.enabled === false) return { url: "", missing: false };
+        return {
+            url: accessStateMock.missing ? "" : accessStateMock.url || fallbackSrc,
+            missing: accessStateMock.missing,
+        };
+    },
     useResourceAccessUrl: (_storageKey: unknown, fallbackSrc = "") => (accessStateMock.missing ? "" : accessStateMock.url || fallbackSrc),
 }));
 
+vi.mock("@/shared/media/image-storage", async () => {
+    const actual = await vi.importActual<typeof import("@/shared/media/image-storage")>("@/shared/media/image-storage");
+    return {
+        ...actual,
+        previewUrlFor: () => imagePreviewMock.previewUrl,
+    };
+});
+
+vi.mock("@/features/canvas/services/canvas-image-loader", () => ({
+    prepareCanvasImage: (...args: unknown[]) => imagePreviewMock.prepareCanvasImage(...(args as [])),
+}));
+
+import { clearCanvasVideoTimeCache, readCanvasVideoTime, rememberCanvasVideoTime } from "@/features/canvas/lib/canvas-video-playback-memory";
 import { CanvasMediaRuntimeProvider, type CanvasMediaRuntime } from "./canvas-media-runtime";
 import { AudioNodeContent, ImageNodeContent, VideoNodeContent } from "./canvas-node-media-content";
 
@@ -133,5 +156,283 @@ describe("画布媒体节点 404 / 断链占位（RC-09）", () => {
 
         expect(screen.getByRole("alert")).toHaveTextContent("素材已清理");
         expect((screen.getByRole("button", { name: "播放 测试素材节点" }) as HTMLButtonElement).disabled).toBe(true);
+    });
+});
+
+describe("单实例按需视频激活与远景缩略图护栏 (M1)", () => {
+    beforeEach(() => {
+        accessStateMock.missing = false;
+        accessStateMock.url = "";
+        accessStateMock.calls.length = 0;
+        imagePreviewMock.previewUrl = undefined;
+        imagePreviewMock.prepareCanvasImage.mockReset().mockResolvedValue(undefined);
+        clearCanvasVideoTimeCache();
+    });
+
+    test("受控未激活态不挂载 <video>，点击播放按钮或选中按 Space 一键请求激活并自动起播", () => {
+        const node = makeNode(CanvasNodeType.Video, {
+            content: "https://cdn.example/demo.mp4",
+            previewContent: "https://cdn.example/demo-poster.jpg",
+            durationMs: 15_000,
+            status: "success",
+        });
+        const onMediaPlayRequest = vi.fn();
+        const runtime = makeRuntime();
+
+        const { container, rerender } = render(
+            <MemoryRouter>
+                <CanvasMediaRuntimeProvider value={runtime}>
+                    <VideoNodeContent
+                        {...makeRendererProps(node)}
+                        isSelected={true}
+                        mediaActive={false}
+                        onMediaPlayRequest={onMediaPlayRequest}
+                    />
+                </CanvasMediaRuntimeProvider>
+            </MemoryRouter>,
+        );
+
+        // 未激活态零 <video> 解码器，展示静态封面与时长徽标
+        expect(container.querySelector("video")).toBeNull();
+        expect((screen.getByAltText("测试素材节点") as HTMLImageElement).src).toBe("https://cdn.example/demo-poster.jpg");
+        expect(screen.getByText("00:15")).toBeInTheDocument();
+
+        // 点击播放按钮请求激活
+        fireEvent.click(screen.getByRole("button", { name: "播放" }));
+        expect(onMediaPlayRequest).toHaveBeenCalledTimes(1);
+        expect(onMediaPlayRequest).toHaveBeenCalledWith(node.id);
+
+        // 选中容器按 Space 也可一键请求激活
+        const root = container.firstElementChild as HTMLElement;
+        fireEvent.keyDown(root, { code: "Space" });
+        expect(onMediaPlayRequest).toHaveBeenCalledTimes(2);
+
+        // 预置记忆进度后切换为激活态：挂载唯一 <video>，onLoadedMetadata 恢复进度并自动 play()，onCanPlay 后封面淡出
+        rememberCanvasVideoTime(node.id, "https://cdn.example/demo.mp4", 6.4);
+        rerender(
+            <MemoryRouter>
+                <CanvasMediaRuntimeProvider value={runtime}>
+                    <VideoNodeContent
+                        {...makeRendererProps(node)}
+                        isSelected={true}
+                        mediaActive={true}
+                        onMediaPlayRequest={onMediaPlayRequest}
+                    />
+                </CanvasMediaRuntimeProvider>
+            </MemoryRouter>,
+        );
+
+        const video = container.querySelector("video") as HTMLVideoElement;
+        expect(video).not.toBeNull();
+        const playSpy = vi.fn(async () => undefined);
+        Object.defineProperty(video, "play", { value: playSpy, configurable: true });
+        Object.defineProperty(video, "duration", { value: 15, configurable: true });
+
+        // canplay 前封面保持 opacity-100 防黑屏
+        const overlayPoster = container.querySelector("img[aria-hidden='true']") as HTMLImageElement;
+        expect(overlayPoster.className).toContain("opacity-100");
+
+        fireEvent.loadedMetadata(video);
+        expect(video.currentTime).toBeCloseTo(6.4, 2);
+        expect(playSpy).toHaveBeenCalledTimes(1);
+
+        fireEvent.canPlay(video);
+        expect(overlayPoster.className).toContain("opacity-0");
+    });
+
+    test("激活态失活或失选时记住 currentTime、归还解码器槽位并硬释放 src", () => {
+        const node = makeNode(CanvasNodeType.Video, {
+            content: "https://cdn.example/release.mp4",
+            previewContent: "https://cdn.example/release-poster.jpg",
+            durationMs: 20_000,
+            status: "success",
+        });
+        const onMediaPlayRequest = vi.fn();
+        const onMediaDeactivate = vi.fn();
+        const runtime = makeRuntime();
+
+        const { container, rerender } = render(
+            <MemoryRouter>
+                <CanvasMediaRuntimeProvider value={runtime}>
+                    <VideoNodeContent
+                        {...makeRendererProps(node)}
+                        isSelected={true}
+                        mediaActive={true}
+                        onMediaPlayRequest={onMediaPlayRequest}
+                        onMediaDeactivate={onMediaDeactivate}
+                    />
+                </CanvasMediaRuntimeProvider>
+            </MemoryRouter>,
+        );
+
+        const video = container.querySelector("video") as HTMLVideoElement;
+        expect(video).not.toBeNull();
+        const pauseSpy = vi.fn();
+        const loadSpy = vi.fn();
+        const removeAttrSpy = vi.spyOn(video, "removeAttribute");
+        Object.defineProperty(video, "pause", { value: pauseSpy, configurable: true });
+        Object.defineProperty(video, "load", { value: loadSpy, configurable: true });
+        Object.defineProperty(video, "paused", { value: true, configurable: true });
+        video.currentTime = 9.75;
+
+        // 失选且暂停态主动通知父层归还解码器
+        rerender(
+            <MemoryRouter>
+                <CanvasMediaRuntimeProvider value={runtime}>
+                    <VideoNodeContent
+                        {...makeRendererProps(node)}
+                        isSelected={false}
+                        mediaActive={true}
+                        onMediaPlayRequest={onMediaPlayRequest}
+                        onMediaDeactivate={onMediaDeactivate}
+                    />
+                </CanvasMediaRuntimeProvider>
+            </MemoryRouter>,
+        );
+        expect(onMediaDeactivate).toHaveBeenCalledWith(node.id);
+
+        // 父层将 mediaActive 置为 false 后：cleanup 记住播放进度并调用 pause + removeAttribute('src') + load 硬释放
+        rerender(
+            <MemoryRouter>
+                <CanvasMediaRuntimeProvider value={runtime}>
+                    <VideoNodeContent
+                        {...makeRendererProps(node)}
+                        isSelected={false}
+                        mediaActive={false}
+                        onMediaPlayRequest={onMediaPlayRequest}
+                        onMediaDeactivate={onMediaDeactivate}
+                    />
+                </CanvasMediaRuntimeProvider>
+            </MemoryRouter>,
+        );
+
+        expect(container.querySelector("video")).toBeNull();
+        expect(readCanvasVideoTime(node.id, "https://cdn.example/release.mp4")).toBeCloseTo(9.75, 2);
+        expect(pauseSpy).toHaveBeenCalled();
+        expect(removeAttrSpy).toHaveBeenCalledWith("src");
+        expect(loadSpy).toHaveBeenCalled();
+    });
+
+    test("远景 renderLOD='preview' 时 ImageNodeContent 锁用缩略图且跳过高清预热，绝不改写 metadata", () => {
+        imagePreviewMock.previewUrl = "blob:thumb-small";
+        const node = makeNode(CanvasNodeType.Image, {
+            content: "https://cdn.example/4k-original.png",
+            naturalWidth: 3840,
+            naturalHeight: 2160,
+            status: "success",
+        });
+
+        // scale=3 使 renderedWidth*scale=960 > 768（pickImageSource 本会切高清原图），验证 preview LOD 强制锁用缩略图
+        const { rerender } = render(
+            <MemoryRouter>
+                <ImageNodeContent {...makeRendererProps(node)} scale={3} renderLOD="preview" />
+            </MemoryRouter>,
+        );
+
+        const img = screen.getByAltText("测试素材节点") as HTMLImageElement;
+        expect(img.src).toBe("blob:thumb-small");
+        expect(imagePreviewMock.prepareCanvasImage).not.toHaveBeenCalled();
+        expect(node.metadata?.content).toBe("https://cdn.example/4k-original.png");
+
+        // 切回 full LOD 后按正常规则升级高清原图并触发预热
+        rerender(
+            <MemoryRouter>
+                <ImageNodeContent {...makeRendererProps(node)} scale={3} renderLOD="full" />
+            </MemoryRouter>,
+        );
+        expect(imagePreviewMock.prepareCanvasImage).toHaveBeenCalledWith(
+            "https://cdn.example/4k-original.png",
+            expect.any(AbortSignal),
+        );
+        expect(node.metadata?.content).toBe("https://cdn.example/4k-original.png");
+    });
+
+    test("视频激活后在 loadedmetadata 完成前即刻失活，绝不用 currentTime===0 抹零历史进度", () => {
+        const node = makeNode(CanvasNodeType.Video, {
+            content: "https://cdn.example/quick-switch.mp4",
+            previewContent: "https://cdn.example/quick-switch-poster.jpg",
+            durationMs: 30_000,
+            status: "success",
+        });
+        const runtime = makeRuntime();
+        rememberCanvasVideoTime(node.id, "https://cdn.example/quick-switch.mp4", 14.5);
+
+        const { container, rerender } = render(
+            <MemoryRouter>
+                <CanvasMediaRuntimeProvider value={runtime}>
+                    <VideoNodeContent
+                        {...makeRendererProps(node)}
+                        isSelected={true}
+                        mediaActive={true}
+                        onMediaPlayRequest={vi.fn()}
+                        onMediaDeactivate={vi.fn()}
+                    />
+                </CanvasMediaRuntimeProvider>
+            </MemoryRouter>,
+        );
+
+        const video = container.querySelector("video") as HTMLVideoElement;
+        expect(video).not.toBeNull();
+        // 模拟浏览器尚未触发 loadedmetadata：readyState === 0 且 currentTime === 0
+        Object.defineProperty(video, "readyState", { value: 0, configurable: true });
+        video.currentTime = 0;
+
+        // 立即切走失活：必须完整保留 14.5s 历史进度，绝不抹零
+        rerender(
+            <MemoryRouter>
+                <CanvasMediaRuntimeProvider value={runtime}>
+                    <VideoNodeContent
+                        {...makeRendererProps(node)}
+                        isSelected={false}
+                        mediaActive={false}
+                        onMediaPlayRequest={vi.fn()}
+                        onMediaDeactivate={vi.fn()}
+                    />
+                </CanvasMediaRuntimeProvider>
+            </MemoryRouter>,
+        );
+
+        expect(readCanvasVideoTime(node.id, "https://cdn.example/quick-switch.mp4")).toBeCloseTo(14.5, 2);
+    });
+
+    test("未激活视频已有 previewContent 时延迟签发 playback URL（enabled: false），激活后再签发", () => {
+        const node = makeNode(CanvasNodeType.Video, {
+            storageKey: "resource:vid-lazy",
+            content: "https://cdn.example/lazy.mp4",
+            previewContent: "https://cdn.example/lazy-poster.jpg",
+            durationMs: 12_000,
+            status: "success",
+        });
+        const runtime = makeRuntime();
+
+        const { rerender } = render(
+            <MemoryRouter>
+                <CanvasMediaRuntimeProvider value={runtime}>
+                    <VideoNodeContent
+                        {...makeRendererProps(node)}
+                        isSelected={false}
+                        mediaActive={false}
+                        onMediaPlayRequest={vi.fn()}
+                    />
+                </CanvasMediaRuntimeProvider>
+            </MemoryRouter>,
+        );
+
+        expect(accessStateMock.calls.at(-1)?.options).toEqual(expect.objectContaining({ variant: "playback", enabled: false }));
+
+        rerender(
+            <MemoryRouter>
+                <CanvasMediaRuntimeProvider value={runtime}>
+                    <VideoNodeContent
+                        {...makeRendererProps(node)}
+                        isSelected={true}
+                        mediaActive={true}
+                        onMediaPlayRequest={vi.fn()}
+                    />
+                </CanvasMediaRuntimeProvider>
+            </MemoryRouter>,
+        );
+
+        expect(accessStateMock.calls.at(-1)?.options).toEqual(expect.objectContaining({ variant: "playback", enabled: true }));
     });
 });

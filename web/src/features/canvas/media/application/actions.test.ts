@@ -23,6 +23,10 @@ test("仅有资源键的节点下载、提音频、裁剪均解析原件，不�
     expect(ports.audio).toHaveBeenCalledWith("original", "片段 截取.wav", { start: 0, end: 1 });
     expect(ports.crop).toHaveBeenCalledWith("original", crop);
     expect(node.metadata).toEqual({ storageKey: "resource:abc" });
+
+    // 节点 ID 已含类型前缀时下载文件名不重复拼接 canvas-image-image-
+    await actions.download({ ...node, id: "image-1798031139481-40iel", type: CanvasNodeType.Image });
+    expect(ports.download).toHaveBeenLastCalledWith("original", expect.objectContaining({ storageKey: "resource:abc" }), "canvas-image-1798031139481-40iel");
 });
 
 test("无效范围与失效原件不执行转码", async () => {

@@ -1,6 +1,6 @@
 import { defaultConfig } from "@/shared/lib/model-config-pure";
 import { nodeCanvasGenerationMode, readNodeGenerationSpec, synchronizeGenerationSpec } from "@/features/canvas/lib/generation-contract";
-import { NODE_DEFAULT_SIZE, getNodeSpec } from "@/features/canvas/workspace/constants";
+import { NODE_DEFAULT_SIZE, getNodeSpec } from "@/features/canvas/editor/node-registry";
 import { useCanvasUiStore } from "@/features/canvas/workspace/stores/use-canvas-ui-store";
 import { fitNodeSize, imageNodeSizeFromRatio, nodeSizeFromRatio } from "./canvas-node-size";
 import { PANORAMA_IMAGE_SIZE, isPanoramaNodeType } from "./canvas-panorama";

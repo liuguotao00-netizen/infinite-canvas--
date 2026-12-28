@@ -8,7 +8,7 @@ import { buildNodeChatMessages } from "./components/canvas-node-generation";
 import type { NodeGenerationContext } from "./components/canvas-node-generation";
 import { getGenerationCount } from "./canvas-generation-task-sync";
 import type { CanvasGenerationHost, CanvasGenerationRun } from "./canvas-generation-executor-types";
-import { NODE_DEFAULT_SIZE } from "./constants";
+import { NODE_DEFAULT_SIZE } from "@/features/canvas/editor/node-registry";
 import { commitCanvasGenerationResult } from "@/features/canvas/lib/canvas-generation-result";
 import { CanvasNodeType, type CanvasNodeData } from "@/shared/types/canvas";
 

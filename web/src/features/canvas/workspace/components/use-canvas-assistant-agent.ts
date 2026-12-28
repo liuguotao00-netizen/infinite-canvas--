@@ -34,6 +34,7 @@ export function useCanvasAssistantAgent({ state, sessionActions, onBeforeMessage
     const {
         panelStore,
         canvasId,
+        isDraftProject,
         messages,
         activeSession,
         resolvedActiveSessionId,
@@ -105,6 +106,7 @@ export function useCanvasAssistantAgent({ state, sessionActions, onBeforeMessage
 
     const codexRunner = useAssistantCodexRunner({
         canvasId,
+        isDraftProject,
         mode,
         view,
         activeSession,

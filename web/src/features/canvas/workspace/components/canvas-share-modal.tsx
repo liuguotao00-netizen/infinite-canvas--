@@ -9,11 +9,13 @@ import { useThemeStore } from "@/shared/stores/use-theme-store";
 export function CanvasShareModal({
     projectId,
     open,
+    isDraft = false,
     onClose,
     beforeCreate,
 }: {
     projectId: string;
     open: boolean;
+    isDraft?: boolean;
     onClose: () => void;
     beforeCreate: () => Promise<boolean | void>;
 }) {
@@ -38,8 +40,8 @@ export function CanvasShareModal({
     }, [message, projectId]);
 
     useEffect(() => {
-        if (open) void load();
-    }, [load, open]);
+        if (open && !isDraft) void load();
+    }, [isDraft, load, open]);
 
     const copy = async (value = shareUrl) => {
         if (!value) return false;
@@ -55,6 +57,10 @@ export function CanvasShareModal({
     };
 
     const create = async (rotate = false) => {
+        if (isDraft) {
+            message.info("空白画布尚未保存，请先添加内容后再分享");
+            return;
+        }
         setSubmitting(true);
         try {
             const saved = await beforeCreate();

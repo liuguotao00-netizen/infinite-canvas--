@@ -105,9 +105,9 @@ export async function commitImageResult(host: CanvasGenerationHost, input: {
         setConnections: host.setConnections,
         commitNodes: (nodes, ready) => {
             if (!input.active()) return nodes;
-            let next = applyCanvasImageTaskUpdate(nodes, input.nodeId, ready, input.startedAt, input.fallbackSize, input.clientTaskId, host.nodeTaskRunsRef.current.get(input.nodeId)?.previousMedia);
+            let next = applyCanvasImageTaskUpdate(nodes, input.nodeId, ready, input.startedAt, input.fallbackSize, input.clientTaskId, host.nodeTaskRunsRef.current.get(input.nodeId)?.previousMedia, host.projectId);
             const mirrorId = input.mirrorId?.(nodes);
-            if (mirrorId) next = applyCanvasImageTaskUpdate(next, mirrorId, ready, input.startedAt, input.fallbackSize, undefined, host.nodeTaskRunsRef.current.get(input.nodeId)?.previousMedia);
+            if (mirrorId) next = applyCanvasImageTaskUpdate(next, mirrorId, ready, input.startedAt, input.fallbackSize, undefined, host.nodeTaskRunsRef.current.get(input.nodeId)?.previousMedia, host.projectId);
             return next;
         },
         commitConnections: (connections, ready) => input.active() && input.connect ? applyCanvasImageTaskConnections(connections, input.nodeId, ready, input.batchRootId) : connections,

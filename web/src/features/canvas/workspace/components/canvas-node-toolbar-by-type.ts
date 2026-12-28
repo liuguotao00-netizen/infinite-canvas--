@@ -14,26 +14,22 @@
  * | Text(角色)  | 无编辑/生图                            | 节点信息为主 |
  */
 import { CanvasNodeType, type CanvasNodeData } from "@/shared/types/canvas";
-import { isCanvasImageNodeType, isPanoramaNodeType } from "../utils/canvas-panorama";
+import { CANVAS_NODE_REGISTRY } from "@/features/canvas/editor/node-registry";
 import { nodeMediaTools } from "@/features/canvas/editor/media-tools";
 
 function isEditableCanvasText(node: CanvasNodeData) {
     return node.type === CanvasNodeType.Text && node.metadata?.workflowKind !== "character";
 }
 
-/** 文本 / Config：生成入口在主工具条 */
+/** 文本 / Config：生成入口在主工具条（角色卡文本特例不展示生成入口）。 */
 export function generationEntryOnPrimaryToolbar(node: CanvasNodeData) {
-    return isEditableCanvasText(node) || node.type === CanvasNodeType.Config;
+    if (CANVAS_NODE_REGISTRY[node.type].capabilities.generationEntry !== "primary-toolbar") return false;
+    return node.type === CanvasNodeType.Text ? isEditableCanvasText(node) : true;
 }
 
-/** 图 / 全景 / 视频：生成设置在 ⋯「生成信息」（影策不放音频） */
+/** 图 / 全景 / 视频：生成设置在 ⋯「生成信息」（影策不放音频）。 */
 export function generationEntryInMoreMenu(node: CanvasNodeData) {
-    if (generationEntryOnPrimaryToolbar(node)) return false;
-    if (node.type === CanvasNodeType.Audio || node.type === CanvasNodeType.Director || node.type === CanvasNodeType.Group) {
-        return false;
-    }
-    if (node.type === CanvasNodeType.Video) return true;
-    return isCanvasImageNodeType(node.type);
+    return CANVAS_NODE_REGISTRY[node.type].capabilities.generationEntry === "more-menu";
 }
 
 /** 主条「文本生成 / 生成配置」——图/视/音的生成设置在 ⋯ */
@@ -42,58 +38,44 @@ export function shouldShowGenerationToolbarButton(node: CanvasNodeData) {
 }
 
 export function moreMenuAspectLock(node: CanvasNodeData) {
-    return isCanvasImageNodeType(node.type) && !isPanoramaNodeType(node.type);
+    return CANVAS_NODE_REGISTRY[node.type].capabilities.aspectLock;
 }
 
 export function moreMenuReplaceImage(node: CanvasNodeData) {
     const { hasSource } = nodeMediaTools(node);
-    return isCanvasImageNodeType(node.type) && !isPanoramaNodeType(node.type) && hasSource;
+    return node.type === CanvasNodeType.Image && CANVAS_NODE_REGISTRY[node.type].capabilities.uploadReplace && hasSource;
 }
 
 /** 影策：无媒体源时「上传」在主工具条；有源时「替换」在 ⋯ */
 export function mediaUploadOnPrimaryToolbar(node: CanvasNodeData) {
     const { hasSource } = nodeMediaTools(node);
-    if (node.type === CanvasNodeType.Video || node.type === CanvasNodeType.Audio) {
-        return !hasSource;
-    }
-    if (isCanvasImageNodeType(node.type) && !isPanoramaNodeType(node.type)) {
-        return !hasSource;
-    }
-    return false;
+    return CANVAS_NODE_REGISTRY[node.type].capabilities.uploadReplace && !hasSource;
 }
 
 export function mediaReplaceInMoreMenu(node: CanvasNodeData) {
     const { hasSource } = nodeMediaTools(node);
-    if (!hasSource) return false;
-    if (node.type === CanvasNodeType.Video || node.type === CanvasNodeType.Audio) return true;
-    return moreMenuReplaceImage(node);
+    return CANVAS_NODE_REGISTRY[node.type].capabilities.uploadReplace && hasSource;
 }
 
 export function moreMenuReversePrompt(node: CanvasNodeData) {
     const { hasSource } = nodeMediaTools(node);
-    return isCanvasImageNodeType(node.type) && hasSource && !isPanoramaNodeType(node.type);
+    return CANVAS_NODE_REGISTRY[node.type].capabilities.reversePrompt && hasSource;
 }
 
 /** 与影策 saveAsset 一致：图 / 视频 / 可编辑文本；不含音频节点 */
 export function moreMenuSaveToAsset(node: CanvasNodeData) {
-    const { hasSource } = nodeMediaTools(node);
-    if (isEditableCanvasText(node)) return true;
-    if (node.type === CanvasNodeType.Video) return hasSource;
-    if (isCanvasImageNodeType(node.type)) return hasSource;
+    const policy = CANVAS_NODE_REGISTRY[node.type].capabilities.saveToAsset;
+    if (policy === "editable-text") return isEditableCanvasText(node);
+    if (policy === "when-has-source") return nodeMediaTools(node).hasSource;
     return false;
 }
 
 export function primaryToolbarPreview(node: CanvasNodeData) {
     const { hasSource } = nodeMediaTools(node);
-    if (node.type === CanvasNodeType.Video && hasSource) return true;
-    if (isCanvasImageNodeType(node.type) && hasSource) return true;
-    return false;
+    return CANVAS_NODE_REGISTRY[node.type].capabilities.preview && hasSource;
 }
 
 export function primaryToolbarDownload(node: CanvasNodeData) {
     const { hasSource } = nodeMediaTools(node);
-    return (
-        (isCanvasImageNodeType(node.type) || node.type === CanvasNodeType.Video || node.type === CanvasNodeType.Audio) &&
-        hasSource
-    );
+    return CANVAS_NODE_REGISTRY[node.type].capabilities.download && hasSource;
 }

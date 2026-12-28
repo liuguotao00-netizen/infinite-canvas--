@@ -11,7 +11,8 @@ import type { VideoDepthParams, VideoEnhanceParams } from "../../../media/domain
 import type { CanvasVideoTask } from "../../../media/domain/video-task";
 import { generationFailure, generationPrompt } from "../../../generation/domain/batch";
 import { applyCanvasVideoTaskUpdate, applyGenerationTaskResultToNodes } from "../../canvas-generation-task-sync";
-import { NODE_DEFAULT_SIZE } from "../../constants";
+import { NODE_DEFAULT_SIZE } from "@/features/canvas/editor/node-registry";
+import { useCanvasNodeTaskProgress } from "./use-canvas-generation-store";
 import type { CanvasSession } from "./use-canvas-editor";
 import type { CanvasNodeTasksModel } from "./use-canvas-node-tasks";
 import type { CanvasPageState } from "./use-canvas-page-state";
@@ -63,14 +64,20 @@ export function useCanvasVideoActions(page: VideoActionsDeps, session: CanvasSes
         return () => session.signal.removeEventListener("abort", abort);
     }, [session.signal]);
 
-    // 处理任务完成后与节点真实状态同步，不伪造成功。
+    const activeProcessingNodeId = task && (task.kind === "enhance" || task.kind === "depth") ? (task.nodeId ?? "") : "";
+    const transientTaskProgress = useCanvasNodeTaskProgress(projectId, activeProcessingNodeId);
+
+    // 处理任务完成后与节点真实状态同步，不伪造成功；运行中进度优先读取纯内存瞬态进度。
     useEffect(() => {
         setTask((current) => {
             if (!current || (current.kind !== "enhance" && current.kind !== "depth") || !current.nodeId) return current;
             const node = nodes.find((item) => item.id === current.nodeId);
             if (!node) return current;
             const status = node.metadata?.status;
-            const progress = Math.max(0, Math.min(100, Math.round(node.metadata?.progress ?? (status === "success" ? 100 : current.progress))));
+            const progress = Math.max(
+                0,
+                Math.min(100, Math.round(transientTaskProgress ?? (status === "success" ? 100 : current.progress))),
+            );
             if (status === "success" && current.status !== "succeeded") {
                 return { ...current, status: "succeeded", progress: 100, resultIds: [node.id], detail: "处理完成，结果已保存为新视频节点" };
             }
@@ -85,7 +92,7 @@ export function useCanvasVideoActions(page: VideoActionsDeps, session: CanvasSes
             if ((status === "loading" || status === "stopping") && progress !== current.progress) return { ...current, progress };
             return current;
         });
-    }, [nodes]);
+    }, [nodes, transientTaskProgress]);
 
     const startController = useCallback((taskId: string, initial: Omit<CanvasVideoTask, "id" | "status" | "progress" | "resultIds">) => {
         if (busyRef.current) {
@@ -221,7 +228,6 @@ export function useCanvasVideoActions(page: VideoActionsDeps, session: CanvasSes
                             videoEditOperation: plan.operation,
                             ...(plan.operation === "enhance" ? { videoEnhance: plan.metadata } : { videoDepth: plan.metadata }),
                             startedAt: identity.startedAt,
-                            progress: 0,
                             clientTaskId: identity.clientTaskId,
                             taskId: identity.clientTaskId,
                         },
@@ -257,7 +263,7 @@ export function useCanvasVideoActions(page: VideoActionsDeps, session: CanvasSes
                         connectionsRef,
                         setConnections,
                         commitNodes: (items, ready) => nodeTasks.isNodeTaskActive(input.node.id, clientTaskId)
-                            ? applyCanvasVideoTaskUpdate(items, input.node.id, ready, input.plan.config, startedAt, { width: input.node.width, height: input.node.height }, clientTaskId)
+                            ? applyCanvasVideoTaskUpdate(items, input.node.id, ready, input.plan.config, startedAt, { width: input.node.width, height: input.node.height }, clientTaskId, undefined, projectId)
                             : items,
                     });
                 },

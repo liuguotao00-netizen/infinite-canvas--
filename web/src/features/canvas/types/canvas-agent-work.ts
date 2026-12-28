@@ -73,7 +73,7 @@ export type CanvasAgentWork = {
 
 export type AgentWorkScope = { projectId: string; conversationId: string };
 
-export type CanvasAgentActionDecision = "approved" | "rejected" | "cancelled" | "observe" | "undo";
+export type CanvasAgentActionDecision = "approved" | "rejected" | "cancelled" | "observe";
 
 export type CanvasAgentRequoteInput = {
     approvalId: string;

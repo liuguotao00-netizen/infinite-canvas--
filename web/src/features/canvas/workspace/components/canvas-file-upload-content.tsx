@@ -1,26 +1,27 @@
 import { useSyncExternalStore, type CSSProperties } from "react";
+import { useParams } from "react-router";
 import { AlertCircle, FileText, Film, ImageUp, Music2 } from "lucide-react";
 
 import { uploadPreviewClarity, uploadVeilOpacity } from "@/features/canvas/lib/canvas-file-upload";
 import type { CanvasTheme } from "@/shared/lib/canvas-theme";
 import { setUploadPreviewThumb, subscribeUploadPreviews, UPLOAD_THUMB_FAILED, uploadPreviewThumb, uploadPreviewUrl } from "@/features/canvas/services/canvas-upload-preview";
 import { CanvasNodeType, type CanvasNodeData } from "@/shared/types/canvas";
+import { useCanvasNodeUploadProgress } from "../[id]/hooks/use-canvas-generation-store";
 import "./canvas-file-upload.css";
 
 export function CanvasFileUploadContent({
     node,
     theme,
     onRetry,
-    showInlineProgress = true,
 }: {
     node: CanvasNodeData;
     theme: CanvasTheme;
     onRetry?: (node: CanvasNodeData) => void;
-    /** 进度已展示在节点标题栏时，隐藏右下角角标避免重复。 */
-    showInlineProgress?: boolean;
 }) {
+    const projectId = useParams<{ id: string }>().id ?? "";
     const failed = node.metadata?.fileUpload === "error";
-    const percent = node.metadata?.fileUploadProgress;
+    const transientPercent = useCanvasNodeUploadProgress(projectId, failed ? "" : node.id);
+    const percent = failed ? undefined : transientPercent;
     const saving = !failed && percent === 100;
     const label = node.type === CanvasNodeType.Image ? "图片" : node.type === CanvasNodeType.Video ? "视频" : node.type === CanvasNodeType.Audio ? "音频" : "文件";
     const Icon = failed ? AlertCircle : node.type === CanvasNodeType.Video ? Film : node.type === CanvasNodeType.Audio ? Music2 : node.type === CanvasNodeType.Text ? FileText : ImageUp;
@@ -51,12 +52,6 @@ export function CanvasFileUploadContent({
                 ) : (
                     <img className="canvas-file-upload-preview" style={{ opacity: clarity }} src={previewUrl} alt="" aria-hidden="true" decoding="async" draggable={false} />
                 )}
-                {showInlineProgress ? (
-                    <span className="canvas-file-upload-chip" aria-hidden="true">
-                        <span className="canvas-file-upload-chip-dot" />
-                        {saving ? "处理中" : percent !== undefined ? `${percent}%` : "准备中"}
-                    </span>
-                ) : null}
                 <span className="sr-only" role="status" aria-live="polite" aria-busy="true">{`${label}上传中，${detail}`}</span>
                 {progressbar}
             </div>

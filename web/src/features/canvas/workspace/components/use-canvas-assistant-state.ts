@@ -183,6 +183,7 @@ export function useCanvasAssistantState(props: CanvasAssistantPanelProps) {
 
         view,
         setView: storeActions.setView,
+        isDraftProject: Boolean(props.isDraftProject),
         prompt,
         setPrompt: storeActions.setPrompt,
         isRunning,

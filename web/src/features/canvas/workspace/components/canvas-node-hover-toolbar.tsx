@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, 
 import { Dropdown, Modal, Segmented } from "antd";
 import { canRetryGeneration, summarizeBatch } from "../../generation/domain/batch";
 import { nodeMediaTools } from "@/features/canvas/editor/media-tools";
+import { CANVAS_NODE_REGISTRY } from "@/features/canvas/editor/node-registry";
 import { ChevronDown, Download, Image as ImageIcon, Images, Info, Layers, Maximize2, Music2, RefreshCw, Scissors, Settings2, Sparkles, Upload, Video, Wrench, AudioLines } from "lucide-react";
 
 import { type CanvasColorTheme, canvasGlassFrostedSurface, CANVAS_GLASS_FROSTED_CLASS, canvasThemes } from "@/shared/lib/canvas-theme";
@@ -12,7 +13,7 @@ import type { VideoToolId } from "../../media/domain/video-tools";
 import { isCanvasImageNodeType, isPanoramaNodeType } from "../utils/canvas-panorama";
 import { canvasNodePrompt } from "../utils/canvas-resource-references";
 import { groupImageToolbarSubmenuTools, IMAGE_TOOLS_SUBMENU_IDS, buildImageToolbarTools, type ImageNodeActionToolId, type ImageToolbarSubmenuTool } from "./canvas-image-toolbar-tools";
-import { placeCanvasNodeToolbar, observeCanvasOverlayBounds, canvasNodePanelBounds, subscribeCanvasNodePanelBounds, type CanvasOverlayBounds, resolveCanvasToolbarLevel } from "@/features/canvas/lib/canvas-overlay-layout";
+import { placeCanvasNodeToolbar, observeCanvasOverlayBounds, canvasNodePanelBounds, subscribeCanvasNodePanelBounds, type CanvasOverlayBounds } from "@/features/canvas/lib/canvas-overlay-layout";
 import { getCanvasLiveViewport, subscribeCanvasGraphicsViewportPreview } from "@/features/canvas/viewport/live";
 import { useCanvasNodeResizeMotion } from "./canvas-node-resize-motion";
 import { useCanvasOverlayLayer } from "./canvas-overlay-layer";
@@ -68,12 +69,15 @@ type CanvasNodeHoverToolbarProps = {
     enabled?: boolean;
 };
 
+type CanvasToolbarToolPriority = "primary" | "secondary" | "overflow";
+
 type ToolbarTool = {
     id: string;
     title: string;
     label: string;
     icon: ReactNode;
     onClick: () => void;
+    priority?: CanvasToolbarToolPriority;
     active?: boolean;
     danger?: boolean;
     disabled?: boolean;
@@ -81,17 +85,105 @@ type ToolbarTool = {
 };
 
 type HoverToolbarView = ToolbarTool & {
+    priority: CanvasToolbarToolPriority;
     command?: ReturnType<typeof nodeToolCommand>;
     availability?: ReturnType<typeof nodeToolAvailability>;
 };
 
-const NODE_TIER1_HIDDEN = new Set([
+const SECONDARY_PRIORITY_TOOL_IDS = new Set([
     "reversePrompt", "maskEdit", "textEdit", "layerDecomposition", "upscale", "angle",
     "extractAudio", "separateAudio", "trimAudio", "editText", "generateImage",
     "enhanceVideo", "depthVideo", "downloadSubtitles", "saveAsset", "download", "preview",
     "uploadImage", "uploadVideo", "uploadAudio",
 ]);
-const NODE_TIER2_HIDDEN = new Set([...NODE_TIER1_HIDDEN, "extractFrames", "trimVideo", "retry", "failures", "config"]);
+
+/** 解析工具按钮的展示优先级：显式 priority 优先，否则按高频核心/次要工具归类。 */
+export function resolveToolbarToolPriority(id: string, explicit?: CanvasToolbarToolPriority): CanvasToolbarToolPriority {
+    if (explicit) return explicit;
+    return SECONDARY_PRIORITY_TOOL_IDS.has(id) ? "secondary" : "primary";
+}
+
+/**
+ * 悬浮工具条的有效宽度预算以画布容器安全区为准，不按单个节点屏幕宽度裁切，
+ * 避免正常桌面视口或缩小画布时将常用主工具过早折叠进末端 ⋯ 菜单。
+ */
+export function resolveHoverToolbarEffectiveBudget(containerAvailable: number): number {
+    return Math.max(120, Math.floor(containerAvailable));
+}
+
+type HoverToolbarMeasureMeta = {
+    id: string;
+    label: string;
+    priority: CanvasToolbarToolPriority;
+};
+
+const TOOLBAR_EXPAND_HYSTERESIS_PX = 16;
+const MAX_TOOLBAR_WIDTH_CACHE_BUCKETS = 32;
+
+/** 构建测量宽度缓存隔离签名（按节点类型 + 可见工具集合与文案隔离，避免跨节点缓存污染）。 */
+export function buildHoverToolbarCacheKey(nodeType: CanvasNodeType, tools: readonly HoverToolbarMeasureMeta[]): string {
+    return `${nodeType}|${tools.map((item) => `${item.id}:${item.label}:${item.priority}`).join(",")}`;
+}
+
+function estimateHoverToolbarItemWidth(id: string, widthCache: Readonly<Record<string, number>>): number {
+    return widthCache[id] || (id === "tools" ? 64 : id === "more" ? 34 : 74);
+}
+
+/**
+ * 按容器安全区宽度与优先级渐进计算需要折叠进末端 ⋯ 菜单的工具 ID：
+ * - 显式 priority === "overflow" 始终收进 ⋯；
+ * - 空间不足时优先从 secondary 最右侧逐个溢出，仅当全部 secondary 收完仍超宽时才逐个折叠 primary；
+ * - 展开保留 16px 迟滞，避免临界宽度反复跳变；末端唯一 ⋯ 与「工具」常驻外层。
+ */
+export function resolveHoverToolbarOverflow(
+    activeTools: readonly Pick<HoverToolbarMeasureMeta, "id" | "priority">[],
+    widthCache: Readonly<Record<string, number>>,
+    availableWidth: number,
+    currentCollapsedIds: ReadonlySet<string> = new Set(),
+): { collapsedIds: string[]; layoutLevel: 0 | 1 | 2 } {
+    const fixedOverflowIds: string[] = [];
+    const secondaryIds: string[] = [];
+    const primaryIds: string[] = [];
+    for (const item of activeTools) {
+        if (item.id === "more" || item.id === "tools") continue;
+        if (item.priority === "overflow") {
+            fixedOverflowIds.push(item.id);
+        } else if (item.priority === "secondary") {
+            secondaryIds.push(item.id);
+        } else {
+            primaryIds.push(item.id);
+        }
+    }
+    const evictionOrder = [...secondaryIds.reverse(), ...primaryIds.reverse()];
+    const fixedOverflowSet = new Set(fixedOverflowIds);
+
+    const widthForEvictedCount = (count: number) => {
+        const evicted = new Set(evictionOrder.slice(0, count));
+        let sum = 16;
+        for (const item of activeTools) {
+            if (fixedOverflowSet.has(item.id) || evicted.has(item.id)) continue;
+            sum += estimateHoverToolbarItemWidth(item.id, widthCache) + 3;
+        }
+        return sum;
+    };
+
+    let currentCount = 0;
+    for (const id of evictionOrder) {
+        if (currentCollapsedIds.has(id)) currentCount += 1;
+    }
+    let nextCount = currentCount;
+    while (nextCount < evictionOrder.length && widthForEvictedCount(nextCount) > availableWidth) {
+        nextCount += 1;
+    }
+    while (nextCount > 0 && widthForEvictedCount(nextCount - 1) + TOOLBAR_EXPAND_HYSTERESIS_PX <= availableWidth) {
+        nextCount -= 1;
+    }
+
+    const evictedSlice = evictionOrder.slice(0, nextCount);
+    const collapsedIds = [...fixedOverflowIds, ...evictedSlice];
+    const layoutLevel: 0 | 1 | 2 = nextCount === 0 ? 0 : nextCount > secondaryIds.length ? 2 : 1;
+    return { collapsedIds, layoutLevel };
+}
 
 /** 节点次要操作收敛到工具条末端三点菜单。 */
 const CANVAS_FLOATING_NODE_TOOLBAR_ENABLED = true;
@@ -152,9 +244,113 @@ export function CanvasNodeHoverToolbar({
     const toolbarRef = useRef<HTMLDivElement>(null);
     const overlayLayer = useCanvasOverlayLayer("node-hover-toolbar");
     const resizeMotion = useCanvasNodeResizeMotion();
-    const [layoutLevel, setLayoutLevel] = useState(0);
-    const widthCacheRef = useRef<Record<string, number>>({});
-    const allToolIdsRef = useRef<string[]>([]);
+    const [overflowState, setOverflowState] = useState<{ collapsedIds: string[]; layoutLevel: 0 | 1 | 2 }>({
+        collapsedIds: [],
+        layoutLevel: 0,
+    });
+    // 测量缓存严格按「节点类型 + 可见工具签名」分桶隔离，防止宽按钮节点（如批次重试）污染普通窄节点。
+    const widthCacheBySignatureRef = useRef<Map<string, Record<string, number>>>(new Map());
+    const toolbarMeasureStateRef = useRef<{ cacheKey: string; tools: HoverToolbarMeasureMeta[] }>({
+        cacheKey: "",
+        tools: [],
+    });
+
+    const toolbarData = (() => {
+        if (!node || !enabled) return null;
+        const isImage = isCanvasImageNodeType(node.type);
+        const isVideo = node.type === CanvasNodeType.Video;
+        const isAudio = node.type === CanvasNodeType.Audio;
+        const { hasSource } = nodeMediaTools(node);
+        const nodeLocked = Boolean(node.metadata?.locked);
+        const mutatingBlocked = nodeLocked || Boolean(node.metadata?.fileUpload);
+        const hasImage = isImage && hasSource;
+        const hasVideo = isVideo && hasSource;
+        const hasAudio = isAudio && hasSource;
+        const isText = node.type === CanvasNodeType.Text;
+        const editableText = isText && node.metadata?.workflowKind !== "character";
+        const isConfig = node.type === CanvasNodeType.Config;
+        const showGenerationToolbarEntry = shouldShowGenerationToolbarButton(node);
+        const batch = node.metadata?.isBatchRoot ? summarizeBatch(node, nodes) : undefined;
+        const canRetry = batch ? batch.retryable.length > 0 : node.metadata?.status === "error" && canRetryGeneration(node);
+        const imageToolsSubmenuIdSet = new Set<string>(IMAGE_TOOLS_SUBMENU_IDS);
+        const imageTools = buildImageToolbarTools(node, { onUpload, onToggleFreeResize, onMaskEdit, onTextEdit, onLayerDecomposition, onCrop, onSplit, onUpscale, onAngle, onViewImage, onReversePrompt, onRotateImage, imageToolReasons }).filter((tool) => !isPanorama || (tool.id !== "replace" && tool.id !== "rotateClockwise" && tool.id !== "rotateCounterclockwise" && tool.id !== "restoreImageOrientation"));
+        const imageToolsSubmenu = imageTools.filter((tool) => imageToolsSubmenuIdSet.has(tool.id));
+        const imageToolsPrimary = imageTools.filter((tool) => !imageToolsSubmenuIdSet.has(tool.id) && !NODE_MORE_MENU_PRIMARY_IDS.has(tool.id));
+
+        const videoTools: ToolbarTool[] = isVideo ? [
+            ...(onExtractVideoFrames ? [{ id: "extractFrames", title: videoToolReasons.frames || "提取一个或多个视频画面", label: "提取画面", icon: <Images className="size-4" />, onClick: () => onExtractVideoFrames(node), disabled: Boolean(videoToolReasons.frames), disabledReason: videoToolReasons.frames }] : []),
+            ...(onTrimVideoSegment ? [{ id: "trimVideo", title: videoToolReasons.segment || "选择用于生成的参考片段", label: "参考片段", icon: <Scissors className="size-4" />, onClick: () => onTrimVideoSegment(node), disabled: Boolean(videoToolReasons.segment), disabledReason: videoToolReasons.segment }] : []),
+            ...(onEnhanceVideo ? [{ id: "enhanceVideo", title: videoToolReasons.enhance || "画质增强：提升视频分辨率与细节，生成新视频节点", label: "画质增强", icon: <Sparkles className="size-4" />, onClick: () => onEnhanceVideo(node), disabled: Boolean(videoToolReasons.enhance), disabledReason: videoToolReasons.enhance }] : []),
+            ...(onDepthVideo ? [{ id: "depthVideo", title: videoToolReasons.depth || "生成逐帧相对深度视频，用于动作与运镜参考", label: "相对深度", icon: <Layers className="size-4" />, onClick: () => onDepthVideo(node), disabled: Boolean(videoToolReasons.depth), disabledReason: videoToolReasons.depth }] : []),
+        ] : [];
+        const nodeToolbarTools: ToolbarTool[] = [
+            ...(batch?.failed ? [{ id: "failures", title: `共 ${batch.total} 项，失败 ${batch.failed} 项，可重试 ${batch.retryable.length} 项`, label: `失败 ${batch.failed}/${batch.total}`, icon: <Info />, onClick: () => onInfo(node) }] : []),
+            ...(canRetry ? [{ id: "retry", title: batch ? `仅重试 ${batch.retryable.length} 个失败项` : "重新生成", label: batch ? "仅重试失败项" : "重试", icon: <RefreshCw />, onClick: () => onRetry(node) }] : []),
+            ...(hasImage ? imageToolsPrimary : []),
+            ...(hasVideo ? [{ id: "extractAudio", title: "分离音频", label: "分离音频", icon: <Music2 />, onClick: () => onExtractAudio(node) }] : []),
+            ...(hasAudio ? [{ id: "separateAudio", title: "在本机分离人声和伴奏，保留原音频", label: "人声 / 伴奏", icon: <AudioLines />, onClick: () => onSeparateAudio(node) }] : []),
+            ...(hasAudio ? [{ id: "trimAudio", title: "截取音频", label: "截取", icon: <Scissors />, onClick: () => onTrimAudio(node) }] : []),
+            ...(editableText ? [{ id: "editText", title: "放大编辑文本", label: "放大编辑", icon: <Maximize2 />, onClick: () => onOpenTextEditor(node) }] : []),
+            ...(editableText ? [{ id: "generateImage", title: "用文本生图", label: "生图", icon: <ImageIcon />, onClick: () => onGenerateImage(node) }] : []),
+            ...(showGenerationToolbarEntry ? [{
+                id: "config",
+                title: isText ? "调用文本模型生成内容" : isConfig ? "生成配置" : "生成设置",
+                label: isText ? "文本生成" : isConfig ? "生成配置" : "生成设置",
+                icon: <Settings2 />,
+                onClick: () => onToggleDialog(node),
+            }] : []),
+            ...(isImage && !isPanorama && !hasImage ? [{ id: "uploadImage", title: "上传图片", label: "上传图片", icon: <Upload />, onClick: () => onUpload(node) }] : []),
+            ...(isVideo && !hasVideo ? [{ id: "uploadVideo", title: "上传视频", label: "上传视频", icon: <Video />, onClick: () => onUpload(node) }] : []),
+            ...(isAudio && !hasAudio ? [{ id: "uploadAudio", title: "上传音频", label: "上传音频", icon: <Music2 />, onClick: () => onUpload(node) }] : []),
+        ].filter((tool) => {
+            if (generationEntryOnPrimaryToolbar(node) && tool.id === "config") return true;
+            return !NODE_MORE_MENU_PRIMARY_IDS.has(tool.id);
+        });
+        const baseToolbarTools: ToolbarTool[] = [
+            ...(primaryToolbarDownload(node) ? [{ id: "download", title: hasAudio ? "下载音频" : hasVideo ? "下载视频" : "下载图片", label: "下载", icon: <Download />, onClick: () => onDownload(node) }] : []),
+            ...(primaryToolbarPreview(node) ? [{ id: "preview", title: "全屏预览", label: "预览", icon: <Maximize2 />, onClick: () => onViewImage(node) }] : []),
+        ];
+
+        const withCommand = (tool: ToolbarTool): HoverToolbarView => ({
+            ...tool,
+            priority: resolveToolbarToolPriority(tool.id, tool.priority),
+            command: nodeToolCommand(tool.id, tool.label, tool.title),
+            availability: nodeToolAvailability({ disabledReason: tool.disabled ? tool.disabledReason || tool.title : undefined, canOpen: Boolean(tool.disabledReason) }),
+        });
+        const lockToolbarTool = (tool: ToolbarTool) => withCommand(applyNodeLockToToolbarTool(tool, mutatingBlocked));
+        const videoToolViews = videoTools.map(lockToolbarTool);
+        const nodeToolViews = nodeToolbarTools.map(lockToolbarTool);
+        const baseToolViews = baseToolbarTools.map(withCommand);
+        const imageToolsSubmenuLocked = imageToolsSubmenu.map((item) =>
+            mutatingBlocked && item.id !== "view"
+                ? { ...item, disabled: true, disabledReason: item.disabledReason || NODE_LOCKED_REASON }
+                : item,
+        );
+        const orderedToolViews = [...videoToolViews, ...nodeToolViews, ...baseToolViews];
+        const hasImageToolsMenu = hasImage && imageToolsSubmenu.length > 0;
+        const measureTools: HoverToolbarMeasureMeta[] = [
+            ...orderedToolViews.map((tool) => ({ id: tool.id, label: tool.label, priority: tool.priority })),
+            ...(hasImageToolsMenu ? [{ id: "tools", label: "工具", priority: "primary" as const }] : []),
+            { id: "more", label: "更多", priority: "primary" as const },
+        ];
+        return {
+            videoToolViews,
+            nodeToolViews,
+            baseToolViews,
+            imageToolsSubmenuLocked,
+            orderedToolViews,
+            hasImageToolsMenu,
+            measureState: {
+                cacheKey: buildHoverToolbarCacheKey(node.type, measureTools),
+                tools: measureTools,
+            },
+        };
+    })();
+
+    // 在定位与宽度测量 effect 之前同步写入最新测量元数据，彻底消除 render 期直接写 ref。
+    useLayoutEffect(() => {
+        toolbarMeasureStateRef.current = toolbarData?.measureState ?? { cacheKey: "", tools: [] };
+    }, [toolbarData?.measureState]);
 
     useLayoutEffect(() => {
         const container = containerRef?.current;
@@ -171,23 +367,36 @@ export function CanvasNodeHoverToolbar({
             element.style.transform = `translate3d(${left}px, ${top}px, 0)`;
         };
         const computeLevel = () => {
-            const available = bounds ? Math.max(120, bounds.right - bounds.left - 12) : Math.max(120, window.innerWidth - 32);
+            const containerAvailable = bounds ? Math.max(120, bounds.right - bounds.left - 12) : Math.max(120, window.innerWidth - 32);
+            const available = resolveHoverToolbarEffectiveBudget(containerAvailable);
+            const { cacheKey, tools: activeTools } = toolbarMeasureStateRef.current;
+            if (!activeTools.length || !cacheKey) return;
+            let widthCache = widthCacheBySignatureRef.current.get(cacheKey);
+            if (!widthCache) {
+                widthCache = {};
+                if (widthCacheBySignatureRef.current.size >= MAX_TOOLBAR_WIDTH_CACHE_BUCKETS) {
+                    const oldestKey = widthCacheBySignatureRef.current.keys().next().value;
+                    if (oldestKey !== undefined) widthCacheBySignatureRef.current.delete(oldestKey);
+                }
+                widthCacheBySignatureRef.current.set(cacheKey, widthCache);
+            }
             element.querySelectorAll<HTMLElement>("[data-hover-toolbar-item]").forEach((item) => {
                 const id = item.dataset.hoverToolbarItem;
-                if (id) widthCacheRef.current[id] = Math.max(item.getBoundingClientRect().width, widthCacheRef.current[id] || 0);
+                const measuredWidth = item.getBoundingClientRect().width;
+                if (id && measuredWidth > 0) {
+                    widthCache[id] = measuredWidth;
+                }
             });
-            const activeIds = allToolIdsRef.current;
-            if (!activeIds.length) return;
-            const widthForLevel = (hidden: Set<string>) => {
-                const visible = activeIds.filter((id) => !hidden.has(id));
-                const itemWidth = visible.reduce((sum, id) => sum + (widthCacheRef.current[id] || (id === "tools" ? 64 : id === "more" ? 34 : 74)) + 3, 0);
-                const moreWidth = activeIds.some((id) => hidden.has(id)) ? 38 : 0;
-                return itemWidth + moreWidth + 16;
-            };
-            const tierWidths = [widthForLevel(new Set()), widthForLevel(NODE_TIER1_HIDDEN), widthForLevel(NODE_TIER2_HIDDEN)];
-            setLayoutLevel((current) => {
-                const next = resolveCanvasToolbarLevel(available, tierWidths, current);
-                return next === current ? current : next;
+            setOverflowState((current) => {
+                const next = resolveHoverToolbarOverflow(activeTools, widthCache, available, new Set(current.collapsedIds));
+                if (
+                    next.layoutLevel === current.layoutLevel
+                    && next.collapsedIds.length === current.collapsedIds.length
+                    && next.collapsedIds.every((id, index) => id === current.collapsedIds[index])
+                ) {
+                    return current;
+                }
+                return next;
             });
         };
         // 同一帧内面板和工具条的订阅顺序不固定，待面板发布最新边界后再定位。
@@ -233,62 +442,9 @@ export function CanvasNodeHoverToolbar({
         };
     }, [containerRef, node, resizeMotion]);
 
-    if (!node) return null;
-    if (!enabled) return null;
-    const isImage = isCanvasImageNodeType(node.type);
-    const isVideo = node.type === CanvasNodeType.Video;
-    const isAudio = node.type === CanvasNodeType.Audio;
-    const { hasSource } = nodeMediaTools(node);
-    const nodeLocked = Boolean(node.metadata?.locked);
-    const mutatingBlocked = nodeLocked || Boolean(node.metadata?.fileUpload);
-    const hasImage = isImage && hasSource;
-    const hasVideo = isVideo && hasSource;
-    const hasAudio = isAudio && hasSource;
-    const isText = node.type === CanvasNodeType.Text;
-    const editableText = isText && node.metadata?.workflowKind !== "character";
-    const isConfig = node.type === CanvasNodeType.Config;
-    const showGenerationToolbarEntry = shouldShowGenerationToolbarButton(node);
-    const batch = node.metadata?.isBatchRoot ? summarizeBatch(node, nodes) : undefined;
-    const canRetry = batch ? batch.retryable.length > 0 : node.metadata?.status === "error" && canRetryGeneration(node);
-    const imageToolsSubmenuIdSet = new Set<string>(IMAGE_TOOLS_SUBMENU_IDS);
-    const imageTools = buildImageToolbarTools(node, { onUpload, onToggleFreeResize, onMaskEdit, onTextEdit, onLayerDecomposition, onCrop, onSplit, onUpscale, onAngle, onViewImage, onReversePrompt, onRotateImage, imageToolReasons }).filter((tool) => !isPanorama || (tool.id !== "replace" && tool.id !== "rotateClockwise" && tool.id !== "rotateCounterclockwise" && tool.id !== "restoreImageOrientation"));
-    const imageToolsSubmenu = imageTools.filter((tool) => imageToolsSubmenuIdSet.has(tool.id));
-    const imageToolsPrimary = imageTools.filter((tool) => !imageToolsSubmenuIdSet.has(tool.id) && !NODE_MORE_MENU_PRIMARY_IDS.has(tool.id));
+    if (!node || !toolbarData) return null;
 
-    const videoTools: ToolbarTool[] = isVideo ? [
-        ...(onExtractVideoFrames ? [{ id: "extractFrames", title: videoToolReasons.frames || "提取一个或多个视频画面", label: "提取画面", icon: <Images className="size-4" />, onClick: () => onExtractVideoFrames(node), disabled: Boolean(videoToolReasons.frames), disabledReason: videoToolReasons.frames }] : []),
-        ...(onTrimVideoSegment ? [{ id: "trimVideo", title: videoToolReasons.segment || "选择用于生成的参考片段", label: "参考片段", icon: <Scissors className="size-4" />, onClick: () => onTrimVideoSegment(node), disabled: Boolean(videoToolReasons.segment), disabledReason: videoToolReasons.segment }] : []),
-        ...(onEnhanceVideo ? [{ id: "enhanceVideo", title: videoToolReasons.enhance || "画质增强：提升视频分辨率与细节，生成新视频节点", label: "画质增强", icon: <Sparkles className="size-4" />, onClick: () => onEnhanceVideo(node), disabled: Boolean(videoToolReasons.enhance), disabledReason: videoToolReasons.enhance }] : []),
-        ...(onDepthVideo ? [{ id: "depthVideo", title: videoToolReasons.depth || "生成逐帧相对深度视频，用于动作与运镜参考", label: "相对深度", icon: <Layers className="size-4" />, onClick: () => onDepthVideo(node), disabled: Boolean(videoToolReasons.depth), disabledReason: videoToolReasons.depth }] : []),
-    ] : [];
-    const nodeToolbarTools: ToolbarTool[] = [
-        ...(batch?.failed ? [{ id: "failures", title: `共 ${batch.total} 项，失败 ${batch.failed} 项，可重试 ${batch.retryable.length} 项`, label: `失败 ${batch.failed}/${batch.total}`, icon: <Info />, onClick: () => onInfo(node) }] : []),
-        ...(canRetry ? [{ id: "retry", title: batch ? `仅重试 ${batch.retryable.length} 个失败项` : "重新生成", label: batch ? "仅重试失败项" : "重试", icon: <RefreshCw />, onClick: () => onRetry(node) }] : []),
-        ...(hasImage ? imageToolsPrimary : []),
-        ...(hasVideo ? [{ id: "extractAudio", title: "分离音频", label: "分离音频", icon: <Music2 />, onClick: () => onExtractAudio(node) }] : []),
-        ...(hasAudio ? [{ id: "separateAudio", title: "在本机分离人声和伴奏，保留原音频", label: "人声 / 伴奏", icon: <AudioLines />, onClick: () => onSeparateAudio(node) }] : []),
-        ...(hasAudio ? [{ id: "trimAudio", title: "截取音频", label: "截取", icon: <Scissors />, onClick: () => onTrimAudio(node) }] : []),
-        ...(editableText ? [{ id: "editText", title: "放大编辑文本", label: "放大编辑", icon: <Maximize2 />, onClick: () => onOpenTextEditor(node) }] : []),
-        ...(editableText ? [{ id: "generateImage", title: "用文本生图", label: "生图", icon: <ImageIcon />, onClick: () => onGenerateImage(node) }] : []),
-        ...(showGenerationToolbarEntry ? [{
-            id: "config",
-            title: isText ? "调用文本模型生成内容" : isConfig ? "生成配置" : "生成设置",
-            label: isText ? "文本生成" : isConfig ? "生成配置" : "生成设置",
-            icon: <Settings2 />,
-            onClick: () => onToggleDialog(node),
-        }] : []),
-        ...(isImage && !isPanorama && !hasImage ? [{ id: "uploadImage", title: "上传图片", label: "上传图片", icon: <Upload />, onClick: () => onUpload(node) }] : []),
-        ...(isVideo && !hasVideo ? [{ id: "uploadVideo", title: "上传视频", label: "上传视频", icon: <Video />, onClick: () => onUpload(node) }] : []),
-        ...(isAudio && !hasAudio ? [{ id: "uploadAudio", title: "上传音频", label: "上传音频", icon: <Music2 />, onClick: () => onUpload(node) }] : []),
-    ].filter((tool) => {
-        if (generationEntryOnPrimaryToolbar(node) && tool.id === "config") return true;
-        return !NODE_MORE_MENU_PRIMARY_IDS.has(tool.id);
-    });
-    const baseToolbarTools: ToolbarTool[] = [
-        ...(primaryToolbarDownload(node) ? [{ id: "download", title: hasAudio ? "下载音频" : hasVideo ? "下载视频" : "下载图片", label: "下载", icon: <Download />, onClick: () => onDownload(node) }] : []),
-        ...(primaryToolbarPreview(node) ? [{ id: "preview", title: "全屏预览", label: "预览", icon: <Maximize2 />, onClick: () => onViewImage(node) }] : []),
-    ];
-
+    const { videoToolViews, nodeToolViews, baseToolViews, imageToolsSubmenuLocked, orderedToolViews, hasImageToolsMenu } = toolbarData;
     const nodeMoreMenuHandlers: CanvasNodeMoreMenuHandlers = {
         onInfo,
         onToggleLock,
@@ -301,29 +457,12 @@ export function CanvasNodeHoverToolbar({
         onOpenMediaVersions,
         onDownloadSubtitles,
     };
-
-    const withCommand = (tool: ToolbarTool): HoverToolbarView => ({
-        ...tool,
-        command: nodeToolCommand(tool.id, tool.label, tool.title),
-        availability: nodeToolAvailability({ disabledReason: tool.disabled ? tool.disabledReason || tool.title : undefined, canOpen: Boolean(tool.disabledReason) }),
-    });
-    const lockToolbarTool = (tool: ToolbarTool) => withCommand(applyNodeLockToToolbarTool(tool, mutatingBlocked));
-    const videoToolViews = videoTools.map(lockToolbarTool);
-    const nodeToolViews = nodeToolbarTools.map(lockToolbarTool);
-    const baseToolViews = baseToolbarTools.map(withCommand);
-    const imageToolsSubmenuLocked = imageToolsSubmenu.map((item) =>
-        mutatingBlocked && item.id !== "view"
-            ? { ...item, disabled: true, disabledReason: item.disabledReason || NODE_LOCKED_REASON }
-            : item,
-    );
-    const orderedToolViews = [...videoToolViews, ...nodeToolViews, ...baseToolViews];
-    const hasImageToolsMenu = hasImage && imageToolsSubmenu.length > 0;
-    allToolIdsRef.current = [...orderedToolViews.map((tool) => tool.id), ...(hasImageToolsMenu ? ["tools"] : []), "more"];
-    const hiddenIds = layoutLevel >= 2 ? NODE_TIER2_HIDDEN : layoutLevel === 1 ? NODE_TIER1_HIDDEN : new Set<string>();
-    const visibleVideoTools = videoToolViews.filter((tool) => !hiddenIds.has(tool.id));
-    const visibleNodeTools = nodeToolViews.filter((tool) => !hiddenIds.has(tool.id));
-    const visibleBaseTools = baseToolViews.filter((tool) => !hiddenIds.has(tool.id));
-    const hiddenTools = orderedToolViews.filter((tool) => hiddenIds.has(tool.id));
+    const collapsedIdSet = new Set(overflowState.collapsedIds);
+    const isCollapsed = (tool: HoverToolbarView) => tool.priority === "overflow" || collapsedIdSet.has(tool.id);
+    const visibleVideoTools = videoToolViews.filter((tool) => !isCollapsed(tool));
+    const visibleNodeTools = nodeToolViews.filter((tool) => !isCollapsed(tool));
+    const visibleBaseTools = baseToolViews.filter((tool) => !isCollapsed(tool));
+    const hiddenTools = orderedToolViews.filter((tool) => isCollapsed(tool));
     // 窄宽度折叠出的主工具统一并入末端唯一三点菜单，避免并排渲染两个三点按钮。
     const overflowMoreItems: CanvasNodeOverflowMenuItem[] = hiddenTools.map((tool) => {
         const blocked = !(tool.availability?.canExecute ?? !tool.disabled);
@@ -343,7 +482,7 @@ export function CanvasNodeHoverToolbar({
         <div
             ref={toolbarRef}
             data-canvas-node-toolbar
-            data-toolbar-level={layoutLevel}
+            data-toolbar-level={overflowState.layoutLevel}
             className="canvas-node-hover-toolbar absolute w-max -translate-x-1/2 -translate-y-full"
             style={{ left: 0, top: 0, zIndex: overlayLayer.zIndex }}
             onPointerDownCapture={overlayLayer.activate}
@@ -416,7 +555,7 @@ export function CanvasNodeInfoModal({ node, open, onClose }: { node: CanvasNodeD
                         <div className="h-full space-y-3 overflow-auto pr-1">
                             <InfoRow label="ID" value={node.id} />
                             <InfoRow label="名称" value={node.title || "未命名节点"} />
-                            <InfoRow label="类型" value={node.type === CanvasNodeType.Text ? "文本" : node.type === CanvasNodeType.Image ? "图片" : node.type === CanvasNodeType.Panorama ? "全景图" : node.type === CanvasNodeType.Video ? "视频" : node.type === CanvasNodeType.Audio ? "音频" : node.type === CanvasNodeType.Director ? "导演台" : node.type === CanvasNodeType.Group ? "组" : "生成配置"} />
+                            <InfoRow label="类型" value={CANVAS_NODE_REGISTRY[node.type]?.label || node.type} />
                             <InfoRow label="尺寸" value={`${Math.round(node.width)} x ${Math.round(node.height)}`} />
                             <InfoRow label="位置" value={`${Math.round(node.position.x)}, ${Math.round(node.position.y)}`} />
                             <InfoRow label="状态" value={node.metadata?.status || "idle"} />

@@ -26,7 +26,7 @@ import { appendMediaRecipeStep, createDerivedMediaRecipe } from "../../../media/
 import { formatVideoFrameTime, planVideoFrameGridLayout } from "../../../media/domain/video-frame";
 import { resourceFileUrl, resourceIdFromStorageKey } from "@/shared/api/resources";
 import { CanvasNodeType } from "@/shared/types/canvas";
-import { NODE_DEFAULT_SIZE } from "../../constants";
+import { NODE_DEFAULT_SIZE } from "@/features/canvas/editor/node-registry";
 import { audioMetadata } from "../../utils/canvas-node-helpers";
 import { historyPorts } from "./use-canvas-history";
 import type { CanvasPageState } from "./use-canvas-page-state";

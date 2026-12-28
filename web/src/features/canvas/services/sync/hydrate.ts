@@ -11,7 +11,7 @@ import { normalizeCanvasProject } from "@/features/canvas/lib/canvas-metadata";
  * - 素材只同步远端 revision 基线，不整包覆盖本地目录；
  * - 恢复副本与远删清理的持久化位于 sync/recovery.ts 与 sync/remote-delete.ts。
  */
-export type CanvasRecoveryReason = "conflict" | "remote_deleted" | "deleted_node_draft" | "unverified_merge";
+export type CanvasRecoveryReason = "conflict" | "conflict_reset" | "remote_deleted" | "deleted_node_draft" | "unverified_merge";
 
 export type CanvasRecoveryRecord = {
     project: CanvasProject;

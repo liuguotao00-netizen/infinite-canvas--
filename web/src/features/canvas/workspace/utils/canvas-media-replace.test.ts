@@ -20,7 +20,6 @@ test("替换媒体清除旧任务身份、交付回执、派生缓存与资源�
         generationEffectKeys: ["task-old:n1"],
         deliveryReceipt: { receiptKey: "old", sourceKind: "task", outputIndex: 0, targetNodeId: "n1", intent: "replace", createdAt: "2026-01-01T00:00:00Z" },
         inputSnapshot: { fingerprint: "old", entries: [], prompt: "old" },
-        progress: 100,
         startedAt: 1,
         durationMs: 5000,
         waveform: [1, 2],
@@ -52,7 +51,7 @@ test("替换媒体清除旧任务身份、交付回执、派生缓存与资源�
     }, { clearGenerationConfig: true });
     for (const key of [
         "taskId", "clientTaskId", "taskBackend", "assetId", "previewContent", "errorDetails", "generationFailure",
-        "generationEffectKeys", "deliveryReceipt", "inputSnapshot", "progress", "startedAt", "durationMs", "waveform",
+        "generationEffectKeys", "deliveryReceipt", "inputSnapshot", "startedAt", "durationMs", "waveform",
         "waveformVersion", "subtitleEntries", "videoDraft", "videoDraftSourceTaskId", "videoEnhance", "imageLayerGroup",
         "mediaRecipe", "imageRotation", "isBatchRoot", "batchChildIds", "primaryImageId", "fileUpload", "panoramaSourcePrompt",
         "panoramaProjection",
