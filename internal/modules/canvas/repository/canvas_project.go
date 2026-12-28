@@ -1,12 +1,11 @@
 package repository
 
 import (
-	"encoding/json"
 	"errors"
 	"strings"
 	"time"
-	"unicode/utf8"
 
+	"mfncanvas/internal/modules/canvas/document"
 	canvasmodel "mfncanvas/internal/modules/canvas/model"
 	storagedto "mfncanvas/internal/modules/storage/dto"
 	"mfncanvas/internal/platform/database"
@@ -101,44 +100,19 @@ func (store *Store) ListUserCanvasProjectsPage(userID string, page, pageSize int
 	return projects, total, err
 }
 
-// syncCanvasProjectSummaryColumns 写入前保证标量列表列与 project_data 保持一致。
+// syncCanvasProjectSummaryColumns 写入前保证标量列表列与 project_data 保持一致（统一复用 document 单源提取）。
 func syncCanvasProjectSummaryColumns(project *canvasmodel.CanvasProject) {
 	if project == nil || strings.TrimSpace(project.ProjectData) == "" {
+		if project != nil && strings.TrimSpace(project.PreviewThumbnailsJSON) == "" {
+			project.PreviewThumbnailsJSON = "[]"
+		}
 		return
 	}
-	var doc struct {
-		Title string           `json:"title"`
-		Nodes []map[string]any `json:"nodes"`
-	}
-	if json.Unmarshal([]byte(project.ProjectData), &doc) != nil {
-		return
-	}
-	title := strings.TrimSpace(doc.Title)
-	if utf8.RuneCountInString(title) > 200 {
-		title = string([]rune(title)[:200])
-	}
-	project.Title = title
-	project.NodeCount = len(doc.Nodes)
-	project.ThumbnailURL = ""
-	for _, node := range doc.Nodes {
-		nodeType, _ := node["type"].(string)
-		if nodeType != "image" && nodeType != "video" && nodeType != "panorama" {
-			continue
-		}
-		meta, _ := node["metadata"].(map[string]any)
-		if meta == nil {
-			continue
-		}
-		for _, key := range []string{"storageKey", "previewContent", "content"} {
-			if raw, ok := meta[key].(string); ok {
-				trimmed := strings.TrimSpace(raw)
-				if trimmed != "" && !strings.HasPrefix(trimmed, "data:") && len(trimmed) <= 512 {
-					project.ThumbnailURL = trimmed
-					return
-				}
-			}
-		}
-	}
+	summary := document.ExtractCanvasProjectSummary(project.ProjectData)
+	project.Title = summary.Title
+	project.NodeCount = summary.NodeCount
+	project.ThumbnailURL = summary.ThumbnailURL
+	project.PreviewThumbnailsJSON = summary.PreviewThumbnailsJSON
 }
 
 func LockCanvasMutation(tx *gorm.DB, userID, canvasID string) error {
@@ -157,34 +131,90 @@ func (store *Store) SaveUserCanvasProject(
 	var saved canvasmodel.CanvasProject
 	err := db.Transaction(func(tx *gorm.DB) error {
 		var saveErr error
-		saved, saveErr = saveUserCanvasProjectTx(tx, project, 0)
+		saved, saveErr = saveUserCanvasProjectTx(tx, project, 0, false, nil)
 		return saveErr
 	})
 	return saved, err
 }
 
 func SaveUserCanvasProjectTx(tx *gorm.DB, project canvasmodel.CanvasProject, expectedRevision int64) (canvasmodel.CanvasProject, error) {
-	return saveUserCanvasProjectTx(tx, project, expectedRevision)
+	return saveUserCanvasProjectTx(tx, project, expectedRevision, false, nil)
 }
 
-func syncCanvasProjectResourceReferencesTx(tx *gorm.DB, project canvasmodel.CanvasProject) error {
+// SaveUserCanvasProjectWithMetaTx 在已预计算标量摘要列与资源引用 ID 集合的高频写路径直接落库：
+// 当 expectedRevision > 0 时直接执行条件 CAS UPDATE，消除多余的 SELECT * TOAST 全行重读与二次 JSON 扫描。
+func SaveUserCanvasProjectWithMetaTx(
+	tx *gorm.DB,
+	project canvasmodel.CanvasProject,
+	expectedRevision int64,
+	precomputedResourceIDs []string,
+) (canvasmodel.CanvasProject, error) {
+	return saveUserCanvasProjectTx(tx, project, expectedRevision, true, precomputedResourceIDs)
+}
+
+func syncCanvasProjectResourceReferencesTx(tx *gorm.DB, project canvasmodel.CanvasProject, precomputedResourceIDs []string) error {
 	ownerID := sharedassets.CanvasProjectReferenceOwnerID(project.OwnerKey, project.ID)
-	ids := sharedassets.ExtractResourceIDsFromTexts(project.ProjectData)
+	ids := precomputedResourceIDs
+	if ids == nil {
+		ids = sharedassets.ExtractResourceIDsFromTexts(project.ProjectData)
+	}
 	return database.SyncResourceReferencesTx(tx, storagedto.ResourceReferenceOwnerCanvasProject, ownerID, project.OwnerKey, ids, time.Now().UTC())
 }
 
-func saveUserCanvasProjectTx(db *gorm.DB, project canvasmodel.CanvasProject, expectedRevision int64) (canvasmodel.CanvasProject, error) {
+func saveUserCanvasProjectTx(
+	db *gorm.DB,
+	project canvasmodel.CanvasProject,
+	expectedRevision int64,
+	summaryPrecomputed bool,
+	precomputedResourceIDs []string,
+) (canvasmodel.CanvasProject, error) {
 	project.OwnerKey = strings.TrimSpace(project.OwnerKey)
 	project.ID = strings.TrimSpace(project.ID)
-	syncCanvasProjectSummaryColumns(&project)
+	if !summaryPrecomputed {
+		syncCanvasProjectSummaryColumns(&project)
+	} else if strings.TrimSpace(project.PreviewThumbnailsJSON) == "" {
+		project.PreviewThumbnailsJSON = "[]"
+	}
 
-	var current canvasmodel.CanvasProject
-	err := db.First(
-		&current,
-		"owner_key = ? AND id = ?",
-		project.OwnerKey,
-		project.ID,
-	).Error
+	// 已知当前版本号（expectedRevision > 0）的更新快路径：直接执行行级 CAS UPDATE，
+	// 省去额外 SELECT * 重读数 MB project_data TOAST 列。
+	if expectedRevision > 0 {
+		nextRevision := project.Revision
+		if nextRevision < 1 {
+			nextRevision = expectedRevision + 1
+		}
+		result := db.Model(&canvasmodel.CanvasProject{}).
+			Where("owner_key = ? AND id = ? AND revision = ?", project.OwnerKey, project.ID, expectedRevision).
+			Updates(map[string]any{
+				"project_data":            project.ProjectData,
+				"title":                   project.Title,
+				"node_count":              project.NodeCount,
+				"thumbnail_url":           project.ThumbnailURL,
+				"preview_thumbnails_json": project.PreviewThumbnailsJSON,
+				"updated_at":              project.UpdatedAt,
+				"revision":                nextRevision,
+			})
+		if result.Error != nil {
+			return project, result.Error
+		}
+		if result.RowsAffected != 1 {
+			return project, ErrCanvasRevisionConflict
+		}
+		project.Revision = nextRevision
+		if refErr := syncCanvasProjectResourceReferencesTx(db, project, precomputedResourceIDs); refErr != nil {
+			return project, refErr
+		}
+		return project, nil
+	}
+
+	// 新建或未显式传入预期版本时：先以轻量 Select("revision") 探查是否存在，避免重读 project_data TOAST 列。
+	var current struct {
+		Revision int64
+	}
+	err := db.Model(&canvasmodel.CanvasProject{}).
+		Select("revision").
+		Where("owner_key = ? AND id = ?", project.OwnerKey, project.ID).
+		Take(&current).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		if project.Revision < 1 {
 			project.Revision = 1
@@ -199,7 +229,7 @@ func saveUserCanvasProjectTx(db *gorm.DB, project canvasmodel.CanvasProject, exp
 		if result.RowsAffected != 1 {
 			return project, ErrCanvasRevisionConflict
 		}
-		if refErr := syncCanvasProjectResourceReferencesTx(db, project); refErr != nil {
+		if refErr := syncCanvasProjectResourceReferencesTx(db, project, precomputedResourceIDs); refErr != nil {
 			return project, refErr
 		}
 		return project, nil
@@ -215,19 +245,16 @@ func saveUserCanvasProjectTx(db *gorm.DB, project canvasmodel.CanvasProject, exp
 	if nextRevision < 1 {
 		nextRevision = 1
 	}
-	expected := expectedRevision
-	if expected < 1 {
-		expected = current.Revision
-	}
 	result := db.Model(&canvasmodel.CanvasProject{}).
-		Where("owner_key = ? AND id = ? AND revision = ?", project.OwnerKey, project.ID, expected).
+		Where("owner_key = ? AND id = ? AND revision = ?", project.OwnerKey, project.ID, current.Revision).
 		Updates(map[string]any{
-			"project_data":  project.ProjectData,
-			"title":         project.Title,
-			"node_count":    project.NodeCount,
-			"thumbnail_url": project.ThumbnailURL,
-			"updated_at":    project.UpdatedAt,
-			"revision":      nextRevision,
+			"project_data":            project.ProjectData,
+			"title":                   project.Title,
+			"node_count":              project.NodeCount,
+			"thumbnail_url":           project.ThumbnailURL,
+			"preview_thumbnails_json": project.PreviewThumbnailsJSON,
+			"updated_at":              project.UpdatedAt,
+			"revision":                nextRevision,
 		})
 	if result.Error != nil {
 		return project, result.Error
@@ -236,7 +263,7 @@ func saveUserCanvasProjectTx(db *gorm.DB, project canvasmodel.CanvasProject, exp
 		return project, ErrCanvasRevisionConflict
 	}
 	project.Revision = nextRevision
-	if refErr := syncCanvasProjectResourceReferencesTx(db, project); refErr != nil {
+	if refErr := syncCanvasProjectResourceReferencesTx(db, project, precomputedResourceIDs); refErr != nil {
 		return project, refErr
 	}
 	return project, nil

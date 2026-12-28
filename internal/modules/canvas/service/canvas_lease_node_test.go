@@ -43,6 +43,28 @@ func canvasLeaseTestProjectJSON(t *testing.T, nodeType, title, content, prompt s
 	return string(raw)
 }
 
+func extractLeaseNodesForTest(t *testing.T, raw string) []map[string]any {
+	t.Helper()
+	var doc struct {
+		Nodes []map[string]any `json:"nodes"`
+	}
+	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
+		t.Fatal(err)
+	}
+	return doc.Nodes
+}
+
+func checkLeaseProjectsForTest(t *testing.T, tx *gorm.DB, ownerKey string, before canvasmodel.CanvasProject, after *canvasmodel.CanvasProject, proofs []canvasmodel.CanvasEditProof) error {
+	t.Helper()
+	var afterNodes []map[string]any
+	if after != nil {
+		afterNodes = extractLeaseNodesForTest(t, after.ProjectData)
+	}
+	return CheckCanvasEditLeasesWithNodes(tx, ownerKey, before.ID, afterNodes, func() ([]map[string]any, error) {
+		return extractLeaseNodesForTest(t, before.ProjectData), nil
+	}, proofs)
+}
+
 func TestCanvasEditLeaseNodeDimensionSharesAuthorText(t *testing.T) {
 	db := testdb.OpenTestDB(t)
 	now := time.Now().UTC()
@@ -68,19 +90,19 @@ func TestCanvasEditLeaseNodeDimensionSharesAuthorText(t *testing.T) {
 	after := canvasmodel.CanvasProject{OwnerKey: "u1", ID: "c1", ProjectData: canvasLeaseTestProjectJSON(t, "text", "New", "new-content", "new-prompt")}
 	// 缺少持有者凭证：标题/正文/提示词任意作者文本变化都应拒绝。
 	if err := db.Transaction(func(tx *gorm.DB) error {
-		return CheckCanvasEditLeases(tx, "u1", before, &after, []canvasmodel.CanvasEditProof{{NodeID: "n1", SessionID: "session-b", Token: "tok-b2"}})
+		return checkLeaseProjectsForTest(t, tx, "u1", before, &after, []canvasmodel.CanvasEditProof{{NodeID: "n1", SessionID: "session-b", Token: "tok-b2"}})
 	}); err == nil {
 		t.Fatal("other session proof must be rejected on node lease")
 	}
 	if err := db.Transaction(func(tx *gorm.DB) error {
-		return CheckCanvasEditLeases(tx, "u1", before, &after, []canvasmodel.CanvasEditProof{{NodeID: "n1", SessionID: "session-a", Token: "tok-a"}})
+		return checkLeaseProjectsForTest(t, tx, "u1", before, &after, []canvasmodel.CanvasEditProof{{NodeID: "n1", SessionID: "session-a", Token: "tok-a"}})
 	}); err != nil {
 		t.Fatalf("lease holder proof should allow text change: %v", err)
 	}
 	// 同时修改标题与正文时，单个节点凭证即可覆盖整节点作者文本。
 	titleOnly := canvasmodel.CanvasProject{OwnerKey: "u1", ID: "c1", ProjectData: canvasLeaseTestProjectJSON(t, "text", "New", "old-content", "old-prompt")}
 	if err := db.Transaction(func(tx *gorm.DB) error {
-		return CheckCanvasEditLeases(tx, "u1", before, &titleOnly, []canvasmodel.CanvasEditProof{{NodeID: "n1", SessionID: "session-b", Token: "tok-b2"}})
+		return checkLeaseProjectsForTest(t, tx, "u1", before, &titleOnly, []canvasmodel.CanvasEditProof{{NodeID: "n1", SessionID: "session-b", Token: "tok-b2"}})
 	}); err == nil {
 		t.Fatal("missing holder proof for title change must be rejected")
 	}
@@ -148,7 +170,7 @@ func TestCanvasEditLeaseOnlyBlocksProtectedAuthorText(t *testing.T) {
 	movedRaw, _ := json.Marshal(moved)
 	movedProject := canvasmodel.CanvasProject{OwnerKey: "u1", ID: "c1", ProjectData: string(movedRaw)}
 	if err := db.Transaction(func(tx *gorm.DB) error {
-		return CheckCanvasEditLeases(tx, "u1", before, &movedProject, nil)
+		return checkLeaseProjectsForTest(t, tx, "u1", before, &movedProject, nil)
 	}); err != nil {
 		t.Fatalf("pure move must not be blocked by text lease: %v", err)
 	}
@@ -156,18 +178,18 @@ func TestCanvasEditLeaseOnlyBlocksProtectedAuthorText(t *testing.T) {
 	imageBefore := canvasmodel.CanvasProject{OwnerKey: "u1", ID: "c1", ProjectData: canvasLeaseTestProjectJSON(t, "image", "Title", "old", "prompt")}
 	imageAfter := canvasmodel.CanvasProject{OwnerKey: "u1", ID: "c1", ProjectData: canvasLeaseTestProjectJSON(t, "image", "Title", "new", "prompt")}
 	if err := db.Transaction(func(tx *gorm.DB) error {
-		return CheckCanvasEditLeases(tx, "u1", imageBefore, &imageAfter, nil)
+		return checkLeaseProjectsForTest(t, tx, "u1", imageBefore, &imageAfter, nil)
 	}); err != nil {
 		t.Fatalf("media replacement must not be blocked by text lease: %v", err)
 	}
 	// 删除持有活跃租约的受保护节点必须提供持有者凭证。
 	if err := db.Transaction(func(tx *gorm.DB) error {
-		return CheckCanvasEditLeases(tx, "u1", before, nil, nil)
+		return checkLeaseProjectsForTest(t, tx, "u1", before, nil, nil)
 	}); err == nil {
 		t.Fatal("deleting node with active lease must require holder proof")
 	}
 	if err := db.Transaction(func(tx *gorm.DB) error {
-		return CheckCanvasEditLeases(tx, "u1", before, nil, []canvasmodel.CanvasEditProof{{NodeID: "n1", SessionID: "s1", Token: "t1"}})
+		return checkLeaseProjectsForTest(t, tx, "u1", before, nil, []canvasmodel.CanvasEditProof{{NodeID: "n1", SessionID: "s1", Token: "t1"}})
 	}); err != nil {
 		t.Fatalf("deleting node with holder proof should pass: %v", err)
 	}

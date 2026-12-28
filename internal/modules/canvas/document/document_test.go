@@ -410,3 +410,367 @@ func TestApplyOperationsBatchSecurityBoundaries(t *testing.T) {
 		}
 	}
 }
+
+// TestApplyOperationsConnectionStyleValidation 验证 A4 connectionStyle 顶层一等字段契约：
+// 1) set_field 允许 "bezier" / "step" / "straight" / null（及 optionalOperationField 缺省处理）；
+// 2) 非法枚举值（空串、未知字符串、含空白、数字、布尔、对象、数组）一律返回 400 invalid_argument；
+// 3) DiffDocuments 自动为 connectionStyle 变更生成 set_field，并发基线不一致返回 409。
+func TestApplyOperationsConnectionStyleValidation(t *testing.T) {
+	payload := map[string]json.RawMessage{
+		"id":          json.RawMessage(`"canvas-conn-style"`),
+		"nodes":       json.RawMessage(`[]`),
+		"connections": json.RawMessage(`[]`),
+	}
+
+	// 缺省 BeforeValue 写入 "bezier"，依次切换为 "step" -> "straight"，再以 null / 缺省 Value 清空。
+	steps := []struct {
+		op   Operation
+		want string
+	}{
+		{
+			op:   Operation{Type: "set_field", Field: "connectionStyle", Value: json.RawMessage(`"bezier"`)},
+			want: `"bezier"`,
+		},
+		{
+			op:   Operation{Type: "set_field", Field: "connectionStyle", Value: json.RawMessage(`"step"`), BeforeValue: json.RawMessage(`"bezier"`)},
+			want: `"step"`,
+		},
+		{
+			op:   Operation{Type: "set_field", Field: "connectionStyle", Value: json.RawMessage(`"straight"`), BeforeValue: json.RawMessage(`"step"`)},
+			want: `"straight"`,
+		},
+		{
+			op:   Operation{Type: "set_field", Field: "connectionStyle", Value: json.RawMessage(`null`), BeforeValue: json.RawMessage(`"straight"`)},
+			want: "",
+		},
+		{
+			op:   Operation{Type: "set_field", Field: "connectionStyle", Value: json.RawMessage(`"step"`), BeforeValue: json.RawMessage(`null`)},
+			want: `"step"`,
+		},
+		{
+			op:   Operation{Type: "set_field", Field: "connectionStyle", BeforeValue: json.RawMessage(`"step"`)},
+			want: "",
+		},
+	}
+	for i, step := range steps {
+		if err := ApplyOperations(payload, []Operation{step.op}); err != nil {
+			t.Fatalf("step %d failed: %v", i, err)
+		}
+		got, exists := payload["connectionStyle"]
+		if step.want == "" {
+			if exists {
+				t.Fatalf("step %d expected connectionStyle deleted, got %s", i, got)
+			}
+		} else if !exists || string(got) != step.want {
+			t.Fatalf("step %d connectionStyle = %q (exists=%v), want %s", i, string(got), exists, step.want)
+		}
+	}
+
+	// 非法值一律返回 400 invalid_argument。
+	invalidValues := []string{`""`, `"curved"`, `" bezier "`, `"STEP"`, `123`, `true`, `{}`, `[]`}
+	var appErr *kernel.AppError
+	for _, raw := range invalidValues {
+		err := ApplyOperations(payload, []Operation{{
+			Type:        "set_field",
+			Field:       "connectionStyle",
+			Value:       json.RawMessage(raw),
+			BeforeValue: json.RawMessage(`null`),
+		}})
+		if !errors.As(err, &appErr) || appErr.Status != 400 || appErr.Reason != kernel.ReasonInvalidArgument {
+			t.Fatalf("invalid connectionStyle %s: want 400 invalid_argument, got %v", raw, err)
+		}
+	}
+
+	// 基线不一致返回 409 字段冲突。
+	payload["connectionStyle"] = json.RawMessage(`"bezier"`)
+	err := ApplyOperations(payload, []Operation{{
+		Type:        "set_field",
+		Field:       "connectionStyle",
+		Value:       json.RawMessage(`"straight"`),
+		BeforeValue: json.RawMessage(`"step"`),
+	}})
+	if !errors.As(err, &appErr) || appErr.Status != 409 || appErr.Reason != kernel.ReasonCanvasFieldConflict {
+		t.Fatalf("stale connectionStyle baseline: want 409 canvas_field_conflict, got %v", err)
+	}
+
+	// DiffDocuments 自动识别 connectionStyle 变更。
+	ops := DiffDocuments(
+		map[string]any{"nodes": []any{}, "connections": []any{}, "connectionStyle": "bezier"},
+		map[string]any{"nodes": []any{}, "connections": []any{}, "connectionStyle": "step"},
+	)
+	if len(ops) != 1 || ops[0].Type != "set_field" || ops[0].Field != "connectionStyle" || string(ops[0].Value) != `"step"` || string(ops[0].BeforeValue) != `"bezier"` {
+		t.Fatalf("unexpected diff ops for connectionStyle: %#v", ops)
+	}
+}
+
+// TestApplyOperationsSanitizesTransientMetadataPreservingTaskClock 验证瞬态进度无条件写前守卫：
+// 1) create_node / patch_node 在任意状态（loading/stopping/success）均无条件剥离 fileUploadProgress 与 progress；
+// 2) 严格保留 taskUpdatedAt / taskId / clientTaskId / startedAt / status / generationEffectKeys；
+// 3) 老/脏客户端连续发送 fileUploadProgress 或 progress 不触发 409 冲突且落库永久干净。
+func TestApplyOperationsSanitizesTransientMetadataPreservingTaskClock(t *testing.T) {
+	payload := map[string]json.RawMessage{
+		"id":          json.RawMessage(`"canvas-transient"`),
+		"nodes":       json.RawMessage(`[]`),
+		"connections": json.RawMessage(`[]`),
+	}
+	loadingNode := json.RawMessage(`{
+		"id": "n-loading",
+		"type": "image",
+		"metadata": {
+			"status": "loading",
+			"progress": 42,
+			"fileUploadProgress": 75,
+			"taskId": "task-1",
+			"clientTaskId": "client-task-1",
+			"startedAt": "2026-01-01T00:00:00Z",
+			"taskUpdatedAt": "2026-01-01T00:00:05Z",
+			"generationEffectKeys": ["fx-1"]
+		}
+	}`)
+	stoppingNode := json.RawMessage(`{
+		"id": "n-stopping",
+		"type": "video",
+		"metadata": {
+			"status": "stopping",
+			"progress": 80,
+			"fileUploadProgress": 10,
+			"taskUpdatedAt": "2026-01-01T00:01:00Z"
+		}
+	}`)
+	successNode := json.RawMessage(`{
+		"id": "n-success",
+		"type": "image",
+		"metadata": {
+			"status": "success",
+			"progress": 100,
+			"fileUploadProgress": 100,
+			"taskUpdatedAt": "2026-01-01T00:02:00Z"
+		}
+	}`)
+
+	if err := ApplyOperations(payload, []Operation{
+		{Type: "create_node", Node: loadingNode},
+		{Type: "create_node", Node: loadingNode}, // 携带瞬态字段的同节点幂等重放也应通过。
+		{Type: "create_node", Node: stoppingNode},
+		{Type: "create_node", Node: successNode},
+	}); err != nil {
+		t.Fatalf("create_node sanitize failed: %v", err)
+	}
+
+	readNodeMeta := func(id string) map[string]any {
+		t.Helper()
+		var nodes []map[string]any
+		if err := json.Unmarshal(payload["nodes"], &nodes); err != nil {
+			t.Fatal(err)
+		}
+		for _, node := range nodes {
+			if node["id"] == id {
+				return node["metadata"].(map[string]any)
+			}
+		}
+		t.Fatalf("node %q not found", id)
+		return nil
+	}
+
+	loadingMeta := readNodeMeta("n-loading")
+	if _, exists := loadingMeta["fileUploadProgress"]; exists {
+		t.Fatalf("loading node must strip fileUploadProgress: %#v", loadingMeta)
+	}
+	if _, exists := loadingMeta["progress"]; exists {
+		t.Fatalf("loading node must strip progress: %#v", loadingMeta)
+	}
+	for k, want := range map[string]string{
+		"status":        "loading",
+		"taskId":        "task-1",
+		"clientTaskId":  "client-task-1",
+		"startedAt":     "2026-01-01T00:00:00Z",
+		"taskUpdatedAt": "2026-01-01T00:00:05Z",
+	} {
+		if loadingMeta[k] != want {
+			t.Fatalf("loading node must preserve %s=%q, got %#v", k, want, loadingMeta[k])
+		}
+	}
+	if effects, ok := loadingMeta["generationEffectKeys"].([]any); !ok || len(effects) != 1 || effects[0] != "fx-1" {
+		t.Fatalf("loading node must preserve generationEffectKeys, got %#v", loadingMeta["generationEffectKeys"])
+	}
+
+	stoppingMeta := readNodeMeta("n-stopping")
+	if _, exists := stoppingMeta["progress"]; exists {
+		t.Fatalf("stopping node must strip progress: %#v", stoppingMeta)
+	}
+	if _, exists := stoppingMeta["fileUploadProgress"]; exists {
+		t.Fatalf("stopping node must strip fileUploadProgress: %#v", stoppingMeta)
+	}
+	if stoppingMeta["taskUpdatedAt"] != "2026-01-01T00:01:00Z" {
+		t.Fatalf("stopping node must preserve taskUpdatedAt: %#v", stoppingMeta)
+	}
+
+	successMeta := readNodeMeta("n-success")
+	if _, exists := successMeta["fileUploadProgress"]; exists {
+		t.Fatalf("success node must strip fileUploadProgress: %#v", successMeta)
+	}
+	if _, exists := successMeta["progress"]; exists {
+		t.Fatalf("success node must unconditionally strip progress: %#v", successMeta)
+	}
+	if successMeta["taskUpdatedAt"] != "2026-01-01T00:02:00Z" {
+		t.Fatalf("success node must preserve taskUpdatedAt: %#v", successMeta)
+	}
+
+	// patch_node：老/脏客户端写入 fileUploadProgress 与 progress，均在写前剥离且不阻塞后续写入。
+	if err := ApplyOperations(payload, []Operation{{
+		Type: "patch_node",
+		ID:   "n-loading",
+		Patch: map[string]json.RawMessage{
+			"metadata.fileUploadProgress": json.RawMessage(`88`),
+			"metadata.progress":           json.RawMessage(`65`),
+			"metadata.taskUpdatedAt":      json.RawMessage(`"2026-01-01T00:00:10Z"`),
+		},
+		Before: map[string]json.RawMessage{
+			"metadata.fileUploadProgress": json.RawMessage(`75`),
+			"metadata.progress":           json.RawMessage(`42`),
+			"metadata.taskId":             json.RawMessage(`"task-1"`),
+			"metadata.taskUpdatedAt":      json.RawMessage(`"2026-01-01T00:00:05Z"`),
+		},
+	}}); err != nil {
+		t.Fatalf("dirty client patch_node should succeed and sanitize: %v", err)
+	}
+	loadingMeta = readNodeMeta("n-loading")
+	if _, exists := loadingMeta["fileUploadProgress"]; exists {
+		t.Fatalf("patch_node must strip fileUploadProgress: %#v", loadingMeta)
+	}
+	if _, exists := loadingMeta["progress"]; exists {
+		t.Fatalf("patch_node loading state must strip progress: %#v", loadingMeta)
+	}
+	if loadingMeta["taskUpdatedAt"] != "2026-01-01T00:00:10Z" {
+		t.Fatalf("patch_node must preserve updated taskUpdatedAt: %#v", loadingMeta)
+	}
+
+	// 从 loading 态推进到 success 态时即便旧客户端携带 progress=100 也无条件剥离，同时保留 status 与 taskUpdatedAt。
+	if err := ApplyOperations(payload, []Operation{{
+		Type: "patch_node",
+		ID:   "n-loading",
+		Patch: map[string]json.RawMessage{
+			"metadata.status":        json.RawMessage(`"success"`),
+			"metadata.progress":      json.RawMessage(`100`),
+			"metadata.taskUpdatedAt": json.RawMessage(`"2026-01-01T00:00:20Z"`),
+		},
+		Before: map[string]json.RawMessage{
+			"metadata.status":        json.RawMessage(`"loading"`),
+			"metadata.progress":      json.RawMessage(`65`),
+			"metadata.taskId":        json.RawMessage(`"task-1"`),
+			"metadata.taskUpdatedAt": json.RawMessage(`"2026-01-01T00:00:10Z"`),
+		},
+	}}); err != nil {
+		t.Fatalf("loading -> success transition failed: %v", err)
+	}
+	loadingMeta = readNodeMeta("n-loading")
+	if loadingMeta["status"] != "success" || loadingMeta["taskUpdatedAt"] != "2026-01-01T00:00:20Z" {
+		t.Fatalf("success state must preserve status/taskUpdatedAt: %#v", loadingMeta)
+	}
+	if _, exists := loadingMeta["progress"]; exists {
+		t.Fatalf("success state must unconditionally strip progress: %#v", loadingMeta)
+	}
+
+	// 整块替换 metadata 时同样无条件剥离瞬态字段且保留 taskUpdatedAt。
+	if err := ApplyOperations(payload, []Operation{{
+		Type: "patch_node",
+		ID:   "n-stopping",
+		Patch: map[string]json.RawMessage{
+			"metadata": json.RawMessage(`{"status":"stopping","progress":95,"fileUploadProgress":50,"taskUpdatedAt":"2026-01-01T00:01:30Z"}`),
+		},
+		Before: map[string]json.RawMessage{
+			"metadata": json.RawMessage(`{"status":"stopping","taskUpdatedAt":"2026-01-01T00:01:00Z"}`),
+		},
+	}}); err != nil {
+		t.Fatalf("whole metadata patch failed: %v", err)
+	}
+	stoppingMeta = readNodeMeta("n-stopping")
+	if _, exists := stoppingMeta["progress"]; exists {
+		t.Fatalf("whole metadata replacement in stopping must strip progress: %#v", stoppingMeta)
+	}
+	if _, exists := stoppingMeta["fileUploadProgress"]; exists {
+		t.Fatalf("whole metadata replacement must strip fileUploadProgress: %#v", stoppingMeta)
+	}
+	if stoppingMeta["taskUpdatedAt"] != "2026-01-01T00:01:30Z" {
+		t.Fatalf("whole metadata replacement must keep taskUpdatedAt: %#v", stoppingMeta)
+	}
+}
+
+// TestApplyOperationsUpdateConnectionReconnectAndConflict 验证 A4 端点拖拽重连所依赖的
+// update_connection 原子更新、幂等重放、基线冲突、端点缺失与目标连线不存在处理。
+func TestApplyOperationsUpdateConnectionReconnectAndConflict(t *testing.T) {
+	payload := map[string]json.RawMessage{
+		"id": json.RawMessage(`"canvas-reconnect"`),
+		"nodes": json.RawMessage(`[
+			{"id":"n1","type":"text"},
+			{"id":"n2","type":"image"},
+			{"id":"n3","type":"video"}
+		]`),
+		"connections": json.RawMessage(`[
+			{"id":"edge-1","fromNodeId":"n1","toNodeId":"n2","fromHandleId":"right","toHandleId":"left"}
+		]`),
+	}
+	beforeEdge := json.RawMessage(`{"id":"edge-1","fromNodeId":"n1","toNodeId":"n2","fromHandleId":"right","toHandleId":"left"}`)
+	reconnectedEdge := json.RawMessage(`{"id":"edge-1","fromNodeId":"n1","toNodeId":"n3","fromHandleId":"right","toHandleId":"left"}`)
+
+	// 1. 端点重连：保留原 edge-1，将终点从 n2 改接到 n3。
+	if err := ApplyOperations(payload, []Operation{{
+		Type:       "update_connection",
+		ID:         "edge-1",
+		Connection: reconnectedEdge,
+		Expected:   beforeEdge,
+	}}); err != nil {
+		t.Fatalf("reconnect update_connection failed: %v", err)
+	}
+	var edges []map[string]any
+	if err := json.Unmarshal(payload["connections"], &edges); err != nil {
+		t.Fatal(err)
+	}
+	if len(edges) != 1 || edges[0]["id"] != "edge-1" || edges[0]["toNodeId"] != "n3" {
+		t.Fatalf("unexpected reconnected edges: %#v", edges)
+	}
+
+	// 2. 幂等重放同一重连操作成功。
+	if err := ApplyOperations(payload, []Operation{{
+		Type:       "update_connection",
+		ID:         "edge-1",
+		Connection: reconnectedEdge,
+		Expected:   beforeEdge,
+	}}); err != nil {
+		t.Fatalf("idempotent update_connection replay failed: %v", err)
+	}
+
+	// 3. 基线冲突：Expected 仍指向旧 n2，但试图改接到另一目标（改为 n2->n3 以外的 n2->n1）返回 409。
+	var appErr *kernel.AppError
+	err := ApplyOperations(payload, []Operation{{
+		Type:       "update_connection",
+		ID:         "edge-1",
+		Connection: json.RawMessage(`{"id":"edge-1","fromNodeId":"n2","toNodeId":"n3","fromHandleId":"right","toHandleId":"left"}`),
+		Expected:   beforeEdge,
+	}})
+	if !errors.As(err, &appErr) || appErr.Status != 409 || appErr.Reason != kernel.ReasonCanvasFieldConflict {
+		t.Fatalf("stale update_connection expected 409 canvas_field_conflict, got %v", err)
+	}
+
+	// 4. 端点节点不存在返回 400。
+	err = ApplyOperations(payload, []Operation{{
+		Type:       "update_connection",
+		ID:         "edge-1",
+		Connection: json.RawMessage(`{"id":"edge-1","fromNodeId":"n1","toNodeId":"missing-node"}`),
+		Expected:   reconnectedEdge,
+	}})
+	if !errors.As(err, &appErr) || appErr.Status != 400 {
+		t.Fatalf("missing endpoint node expected 400, got %v", err)
+	}
+
+	// 5. 目标连线不存在返回 409 canvas_object_missing。
+	err = ApplyOperations(payload, []Operation{{
+		Type:       "update_connection",
+		ID:         "edge-missing",
+		Connection: json.RawMessage(`{"id":"edge-missing","fromNodeId":"n1","toNodeId":"n3"}`),
+		Expected:   json.RawMessage(`{"id":"edge-missing","fromNodeId":"n1","toNodeId":"n2"}`),
+	}})
+	if !errors.As(err, &appErr) || appErr.Status != 409 || appErr.Reason != kernel.ReasonCanvasObjectMissing {
+		t.Fatalf("missing connection expected 409 canvas_object_missing, got %v", err)
+	}
+}

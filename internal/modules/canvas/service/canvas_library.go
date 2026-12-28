@@ -1,6 +1,8 @@
 package service
 
 import (
+	"encoding/json"
+	"fmt"
 	"strings"
 	"unicode/utf8"
 
@@ -31,17 +33,25 @@ func BuildCanvasLibrarySummary(project canvasmodel.CanvasProject) CanvasLibraryS
 	if revision < 1 {
 		revision = 1
 	}
-	preview := make([]map[string]any, 0, 1)
+	thumbs := parseCanvasPreviewThumbnails(project.PreviewThumbnailsJSON, project.ThumbnailURL)
 	thumbnailURL := strings.TrimSpace(project.ThumbnailURL)
-	if thumbnailURL != "" {
+	if thumbnailURL == "" && len(thumbs) > 0 {
+		thumbnailURL = thumbs[0]
+	}
+	preview := make([]map[string]any, 0, len(thumbs))
+	for i, thumb := range thumbs {
 		metadata := map[string]any{}
-		if strings.HasPrefix(thumbnailURL, "resource:") {
-			metadata["storageKey"] = thumbnailURL
+		if strings.HasPrefix(thumb, "resource:") {
+			metadata["storageKey"] = thumb
 		} else {
-			metadata["content"] = thumbnailURL
+			metadata["content"] = thumb
+		}
+		id := "thumb"
+		if i > 0 {
+			id = fmt.Sprintf("thumb-%d", i)
 		}
 		preview = append(preview, map[string]any{
-			"id":       "thumb",
+			"id":       id,
 			"type":     "image",
 			"position": map[string]int{"x": 0, "y": 0},
 			"metadata": metadata,
@@ -57,6 +67,30 @@ func BuildCanvasLibrarySummary(project canvasmodel.CanvasProject) CanvasLibraryS
 		ThumbnailURL: thumbnailURL,
 		PreviewNodes: preview,
 	}
+}
+
+func parseCanvasPreviewThumbnails(rawJSON, fallbackURL string) []string {
+	const maxPreview = 4
+	out := make([]string, 0, maxPreview)
+	if trimmed := strings.TrimSpace(rawJSON); trimmed != "" && trimmed != "[]" {
+		var parsed []string
+		if json.Unmarshal([]byte(trimmed), &parsed) == nil {
+			for _, item := range parsed {
+				if len(out) >= maxPreview {
+					break
+				}
+				if s := strings.TrimSpace(item); s != "" && !strings.HasPrefix(s, "data:") {
+					out = append(out, s)
+				}
+			}
+		}
+	}
+	if len(out) == 0 {
+		if fb := strings.TrimSpace(fallbackURL); fb != "" && !strings.HasPrefix(fb, "data:") {
+			out = append(out, fb)
+		}
+	}
+	return out
 }
 
 func truncateCanvasRunes(value string, limit int) string {

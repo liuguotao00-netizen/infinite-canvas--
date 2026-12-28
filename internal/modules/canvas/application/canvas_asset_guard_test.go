@@ -3,14 +3,18 @@ package application
 import (
 	"encoding/json"
 	"errors"
+	"mfncanvas/internal/modules/canvas/document"
+	canvasmodel "mfncanvas/internal/modules/canvas/model"
+	canvassvc "mfncanvas/internal/modules/canvas/service"
+	storagedto "mfncanvas/internal/modules/storage/dto"
+	storagerepository "mfncanvas/internal/modules/storage/repository"
+	"mfncanvas/internal/platform/kernel"
+	sharedassets "mfncanvas/internal/shared/assets"
 	"mfncanvas/internal/testutil/testdb"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
-
-	canvasmodel "mfncanvas/internal/modules/canvas/model"
-	canvassvc "mfncanvas/internal/modules/canvas/service"
-	"mfncanvas/internal/platform/kernel"
 
 	"gorm.io/gorm"
 )
@@ -348,5 +352,116 @@ func TestCanvasQuotaIncludesMediaVersionBytes(t *testing.T) {
 	var appErr *kernel.AppError
 	if !errors.As(err, &appErr) || appErr.Reason != kernel.ReasonStructuredDataExceeded {
 		t.Fatalf("canvas save must include version bytes in quota check, got err=%v", err)
+	}
+}
+
+// TestSaveCanvasPreservesResourceReferencesForBareKeysAndMultiURLMarkdown 验证根治 1：
+// 节点内含 resourceId / resourceKey 裸 ID、以及文本节点多段 Markdown 内嵌多个 /api/resources/<id>/file 与 resource:<id> 时，
+// 经 ApplyCanvasOperations 保存后 resource_references 100% 完整留存，杜绝窄版提取器抹除在用对象存储引用。
+func TestSaveCanvasPreservesResourceReferencesForBareKeysAndMultiURLMarkdown(t *testing.T) {
+	store := testdb.OpenTestDB(t)
+	projects := newCanvasSyncTestProjects(store)
+	const owner = "owner-refs-full"
+	const canvasID = "canvas-refs-full"
+	ctx := canvasSyncTestContext(owner)
+	now := time.Now().UTC()
+
+	for _, id := range []string{"res-bare-id", "res-bare-key", "res-md-1", "res-md-2", "res-md-3"} {
+		if err := storagerepository.NewStore(store).CreateResource(&storagedto.Resource{
+			ID: id, UserID: owner, Kind: "image", Status: storagedto.ResourceStatusReady,
+			Provider: "local", ObjectKey: "refs/" + id + ".png", MimeType: "image/png", Size: 32,
+			CreatedAt: now, UpdatedAt: now,
+		}); err != nil {
+			t.Fatalf("seed ready resource %s: %v", id, err)
+		}
+	}
+
+	createSyncTestCanvas(t, projects, ctx, canvasID)
+	textNode, err := json.Marshal(map[string]any{
+		"id": "n-md", "type": "text", "title": "多引用文档",
+		"position": map[string]any{"x": 10, "y": 20},
+		"metadata": map[string]any{
+			"content":     "第一段 ![图1](/api/resources/res-md-1/file)，第二段 ![图2](/api/resources/res-md-2/file?w=100) 与 resource:res-md-3。",
+			"resourceId":  "res-bare-id",
+			"resourceKey": "res-bare-key",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := projects.ApplyCanvasOperations(ctx, canvasID, canvassvc.CanvasOperationsRequest{
+		MutationID: "save-multi-refs", BaseRevision: 1,
+		Operations: []document.Operation{{Type: "create_node", Node: textNode}},
+	}); err != nil {
+		t.Fatalf("ApplyCanvasOperations failed: %v", err)
+	}
+
+	ownerID := sharedassets.CanvasProjectReferenceOwnerID(owner, canvasID)
+	var savedRefs []string
+	if err := store.Table("resource_references").
+		Where("owner_type = ? AND owner_id = ?", storagedto.ResourceReferenceOwnerCanvasProject, ownerID).
+		Order("resource_id ASC").
+		Pluck("resource_id", &savedRefs).Error; err != nil {
+		t.Fatalf("query resource_references: %v", err)
+	}
+	wantRefs := []string{"res-bare-id", "res-bare-key", "res-md-1", "res-md-2", "res-md-3"}
+	if !reflect.DeepEqual(savedRefs, wantRefs) {
+		t.Fatalf("resource_references = %v, want %v", savedRefs, wantRefs)
+	}
+}
+
+// TestCanvasApplicationRestoreHistoryAgentBusyAndDuplicateQuota 验证根治 4 应用层闭环：
+// 1) CanvasProjects.RestoreCanvasHistory 自动接入 AgentBusy 冲突守卫（命中返 409 canvas_agent_busy）；
+// 2) DuplicateCanvasProject 统一走 application/quota.go 唯一 admitSaveTx，单事务仅调用一次 RequireWritable 且遵守配额上限。
+func TestCanvasApplicationRestoreHistoryAgentBusyAndDuplicateQuota(t *testing.T) {
+	store := testdb.OpenTestDB(t)
+	projects := newCanvasSyncTestProjects(store)
+	const owner = "owner-app-guard"
+	const canvasID = "canvas-app-guard"
+	ctx := canvasSyncTestContext(owner)
+
+	writableCalls := 0
+	projects.RequireWritable = func(_ *gorm.DB, _ string) error {
+		writableCalls++
+		return nil
+	}
+	createSyncTestCanvas(t, projects, ctx, canvasID)
+
+	// 写入一条历史快照供回滚测试。
+	if _, err := projects.ApplyCanvasOperations(ctx, canvasID, canvassvc.CanvasOperationsRequest{
+		MutationID: "m-hist-1", BaseRevision: 1,
+		Operations: []document.Operation{{
+			Type: "set_field", Field: "title", Value: json.RawMessage(`"第二版"`), BeforeValue: json.RawMessage(`"同步测试"`),
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	hist, err := projects.ListCanvasHistory(ctx, canvasID)
+	if err != nil || len(hist.Snapshots) == 0 {
+		t.Fatalf("list history: %+v err=%v", hist, err)
+	}
+
+	// 活跃 Agent 存在时，CanvasProjects.RestoreCanvasHistory 必须返回 409 canvas_agent_busy。
+	projects.AgentBusy = func(_ *gorm.DB, _ string, _ []string) (map[string]canvassvc.CanvasAgentActivityView, error) {
+		return map[string]canvassvc.CanvasAgentActivityView{
+			canvasID: {RunID: "run-hist-busy", Status: "running"},
+		}, nil
+	}
+	var appErr *kernel.AppError
+	if _, err := projects.RestoreCanvasHistory(ctx, canvasID, hist.Snapshots[0].ID, hist.CurrentRevision); !errors.As(err, &appErr) || appErr.Reason != kernel.ReasonCanvasAgentBusy {
+		t.Fatalf("RestoreCanvasHistory with busy agent must return canvas_agent_busy, got %v", err)
+	}
+
+	// 同账号复制：RequireWritable 同事务只调用 1 次，且画布数量达到上限时由唯一 admitSaveTx 拒绝。
+	writableCalls = 0
+	projects.Limits = func(_ *gorm.DB) (int64, int64, error) { return 2, 1 << 20, nil }
+	if _, err := projects.DuplicateCanvasProject(ctx, canvasID, ""); err != nil {
+		t.Fatalf("first duplicate failed: %v", err)
+	}
+	if writableCalls != 1 {
+		t.Fatalf("DuplicateCanvasProject must call RequireWritable exactly once per tx, got %d", writableCalls)
+	}
+	if _, err := projects.DuplicateCanvasProject(ctx, canvasID, ""); !errors.As(err, &appErr) || appErr.Reason != kernel.ReasonCanvasCountExceeded {
+		t.Fatalf("second duplicate exceeding count limit must return canvas_count_exceeded, got %v", err)
 	}
 }

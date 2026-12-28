@@ -104,6 +104,9 @@ func TestPurgedAssetGetCanvasThenPatchAndRemoveNodeZeroConflict(t *testing.T) {
 	if err != nil {
 		t.Fatalf("patch_node after asset purge must succeed with zero 409, got err=%v", err)
 	}
+	if !patchRes.Repaired || len(patchRes.Project) == 0 {
+		t.Fatalf("repaired save must set Repaired=true and include full Project: %+v", patchRes)
+	}
 	if strings.Contains(string(patchRes.Project), "res-purged") {
 		t.Fatalf("RepairPurgedCanvasMediaOnSave should strip stale res-purged on save, got: %s", patchRes.Project)
 	}
@@ -119,7 +122,7 @@ func TestPurgedAssetGetCanvasThenPatchAndRemoveNodeZeroConflict(t *testing.T) {
 	if err := json.Unmarshal(loadedRemove, &doc); err != nil || len(doc.Nodes) < 1 {
 		t.Fatalf("unmarshal loadedRemove failed: %v", err)
 	}
-	// B.2) 直接 remove_node 一次成功（零 409）。
+	// B.2) 直接 remove_node 一次成功（零 409）；常规快路径省略 Project，查库核验 n-purged 已物理移除。
 	removeRes, err := projects.ApplyCanvasOperations(ctx, canvasRemove, canvassvc.CanvasOperationsRequest{
 		MutationID: "remove-after-purge", BaseRevision: metaRemove.Revision,
 		Operations: []document.Operation{{
@@ -129,7 +132,14 @@ func TestPurgedAssetGetCanvasThenPatchAndRemoveNodeZeroConflict(t *testing.T) {
 	if err != nil {
 		t.Fatalf("remove_node after asset purge must succeed with zero 409, got err=%v", err)
 	}
-	if strings.Contains(string(removeRes.Project), "n-purged") {
-		t.Fatalf("n-purged should be removed, got: %s", removeRes.Project)
+	if len(removeRes.Project) != 0 || removeRes.Merged || removeRes.Repaired {
+		t.Fatalf("fast path remove_node should omit Project: %+v", removeRes)
+	}
+	afterRemove, _, err := projects.CurrentUserCanvasProject(ctx, canvasRemove)
+	if err != nil {
+		t.Fatalf("load canvasRemove after remove: %v", err)
+	}
+	if strings.Contains(string(afterRemove), "n-purged") {
+		t.Fatalf("n-purged should be removed, got: %s", afterRemove)
 	}
 }

@@ -18,12 +18,40 @@ import (
 // 导致陈旧 assetId 被清除，允许保留有效 resource 通过保存，防止 409 canvas_media_assets_pending 永久锁死；
 // 本次新引入或更换资源的媒体节点仍强制要求有效 assetId。
 func (svc CanvasDocumentService) validateMediaTx(tx *gorm.DB, userID string, before, raw json.RawMessage) error {
-	references, resourceIDs, err := canvassvc.CanvasMediaAssetReferences(raw)
-	if err != nil {
+	var candidateDoc map[string]any
+	if err := json.Unmarshal(raw, &candidateDoc); err != nil {
 		return kernel.BadRequest("画布媒体数据格式错误")
 	}
+	var loadBefore func() (map[string]any, error)
+	if len(before) > 0 {
+		loadBefore = func() (map[string]any, error) {
+			var beforeDoc map[string]any
+			if err := json.Unmarshal(before, &beforeDoc); err != nil {
+				return nil, err
+			}
+			return beforeDoc, nil
+		}
+	}
+	_, err := svc.validateMediaDocTx(tx, userID, loadBefore, candidateDoc, nil)
+	return err
+}
+
+// validateMediaDocTx 直接基于内存画布文档执行媒体与素材库归属校验（零反序列化），
+// 返回已提取的全文档 resourceIDs 供落库时直接同步 resource_references；
+// 当 knownReady 非 nil 且覆盖全部 resourceIDs 时直接复用本事务既有就绪集合，避免重复查询 resources 表。
+func (svc CanvasDocumentService) validateMediaDocTx(
+	tx *gorm.DB,
+	userID string,
+	loadBefore func() (map[string]any, error),
+	candidateDoc map[string]any,
+	knownReady map[string]struct{},
+) ([]string, error) {
+	if candidateDoc == nil {
+		return nil, kernel.BadRequest("画布媒体数据格式错误")
+	}
+	references, resourceIDs := canvassvc.CanvasMediaAssetReferencesFromDoc(candidateDoc)
 	if len(references) == 0 && len(resourceIDs) == 0 {
-		return nil
+		return []string{}, nil
 	}
 	assetIDs := make([]string, 0, len(references))
 	for _, reference := range references {
@@ -31,13 +59,32 @@ func (svc CanvasDocumentService) validateMediaTx(tx *gorm.DB, userID string, bef
 			assetIDs = append(assetIDs, reference.AssetID)
 		}
 	}
-	assetPayload, err := svc.ActiveAssets(tx, userID, assetIDs)
-	if err != nil {
-		return err
+	var assetPayload map[string]string
+	var err error
+	if len(assetIDs) > 0 {
+		if svc.ActiveAssets == nil {
+			return nil, errors.New("活跃素材加载器未初始化")
+		}
+		assetPayload, err = svc.ActiveAssets(tx, userID, assetIDs)
+		if err != nil {
+			return nil, err
+		}
 	}
-	ready, err := storagesvc.ReadyResourceIDs(tx, userID, resourceIDs)
-	if err != nil {
-		return err
+	ready := knownReady
+	needQueryReady := ready == nil
+	if !needQueryReady {
+		for _, resourceID := range resourceIDs {
+			if _, ok := ready[resourceID]; !ok {
+				needQueryReady = true
+				break
+			}
+		}
+	}
+	if needQueryReady {
+		ready, err = storagesvc.ReadyResourceIDs(tx, userID, resourceIDs)
+		if err != nil {
+			return nil, err
+		}
 	}
 	missing := make([]string, 0)
 	for _, resourceID := range resourceIDs {
@@ -46,36 +93,37 @@ func (svc CanvasDocumentService) validateMediaTx(tx *gorm.DB, userID string, bef
 		}
 	}
 	if len(missing) > 0 {
-		return canvassvc.CanvasResourcesMissingError(missing)
+		return nil, canvassvc.CanvasResourcesMissingError(missing)
 	}
 	var persistedNodeResources map[string]struct{}
 	for _, reference := range references {
 		if reference.AssetID == "" {
-			if persistedNodeResources == nil && len(before) > 0 {
-				persistedNodeResources = persistedCanvasNodeResourceSet(before)
+			if persistedNodeResources == nil && loadBefore != nil {
+				if beforeDoc, loadErr := loadBefore(); loadErr == nil && beforeDoc != nil {
+					persistedNodeResources = persistedCanvasNodeResourceSetFromDoc(beforeDoc)
+				} else {
+					persistedNodeResources = map[string]struct{}{}
+				}
 			}
 			if _, existed := persistedNodeResources[reference.NodeID+"\x00"+reference.ResourceID]; existed {
 				continue
 			}
-			return canvassvc.CanvasMediaAssetsPendingError()
+			return nil, canvassvc.CanvasMediaAssetsPendingError()
 		}
 		payload, exists := assetPayload[reference.AssetID]
 		if !exists {
-			return canvassvc.CanvasMediaAssetsPendingError()
+			return nil, canvassvc.CanvasMediaAssetsPendingError()
 		}
 		if !canvassvc.DocumentContainsResource(payload, reference.ResourceID) {
-			return canvassvc.CanvasMediaAssetsPendingError()
+			return nil, canvassvc.CanvasMediaAssetsPendingError()
 		}
 	}
-	return nil
+	return resourceIDs, nil
 }
 
-func persistedCanvasNodeResourceSet(before json.RawMessage) map[string]struct{} {
+func persistedCanvasNodeResourceSetFromDoc(beforeDoc map[string]any) map[string]struct{} {
 	set := make(map[string]struct{})
-	refs, _, err := canvassvc.CanvasMediaAssetReferences(before)
-	if err != nil {
-		return set
-	}
+	refs, _ := canvassvc.CanvasMediaAssetReferencesFromDoc(beforeDoc)
 	for _, ref := range refs {
 		if ref.NodeID != "" && ref.ResourceID != "" {
 			set[ref.NodeID+"\x00"+ref.ResourceID] = struct{}{}

@@ -4,6 +4,9 @@ import (
 	"encoding/json"
 	storageservice "mfncanvas/internal/modules/storage/service"
 	"mfncanvas/internal/platform/kernel"
+	sharedassets "mfncanvas/internal/shared/assets"
+	"slices"
+	"sort"
 	"strings"
 )
 
@@ -42,39 +45,60 @@ func CanvasResourcesMissingError(resourceIDs []string) *kernel.AppError {
 // CanvasMediaAssetReferences 解析活动媒体节点的主媒体引用与全文档资源 ID。
 // 它是画布保存校验与素材反向引用检查共用的唯一解析入口。
 func CanvasMediaAssetReferences(raw json.RawMessage) ([]CanvasMediaAssetReference, []string, error) {
-	// 单次解析即可同时抽取活动媒体引用与全文档资源 ID，避免保存校验重复解码整份画布 JSON。
 	var payload map[string]any
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		return nil, nil, err
 	}
+	refs, ids := CanvasMediaAssetReferencesFromDoc(payload)
+	return refs, ids, nil
+}
+
+// CanvasMediaAssetReferencesFromDoc 直接从已解析的内存画布文档提取活动媒体节点引用与全文档资源 ID（零反序列化）。
+// 全文档资源 ID 提取统一委托权威实现 shared/assets.ExtractResourceIDsFromAny，与落库 resource_references 规则完全一致。
+func CanvasMediaAssetReferencesFromDoc(payload map[string]any) ([]CanvasMediaAssetReference, []string) {
+	if payload == nil {
+		return []CanvasMediaAssetReference{}, []string{}
+	}
 	references := make([]CanvasMediaAssetReference, 0)
 	resourceIDs := map[string]struct{}{}
-	walkCanvasResourceIDs(payload, resourceIDs)
-	rawNodes, _ := payload["nodes"].([]any)
-	for _, item := range rawNodes {
-		node, _ := item.(map[string]any)
+	for _, id := range sharedassets.ExtractResourceIDsFromAny(payload) {
+		resourceIDs[id] = struct{}{}
+	}
+	visitNode := func(node map[string]any) {
 		if node == nil {
-			continue
+			return
 		}
 		nodeType := canvasStringValue(node["type"])
 		if !isCanvasMediaKind(nodeType) {
-			continue
+			return
 		}
 		metadata, _ := node["metadata"].(map[string]any)
 		resourceID := firstCanvasResourceID(canvasStringValue(metadata["storageKey"]), canvasStringValue(metadata["content"]))
 		if resourceID == "" {
-			continue
+			return
 		}
 		references = append(references, CanvasMediaAssetReference{
 			AssetID: strings.TrimSpace(canvasStringValue(metadata["assetId"])), ResourceID: resourceID, NodeID: canvasStringValue(node["id"]),
 		})
 		resourceIDs[resourceID] = struct{}{}
 	}
+	switch rawNodes := payload["nodes"].(type) {
+	case []map[string]any:
+		for _, node := range rawNodes {
+			visitNode(node)
+		}
+	case []any:
+		for _, item := range rawNodes {
+			node, _ := item.(map[string]any)
+			visitNode(node)
+		}
+	}
 	ids := make([]string, 0, len(resourceIDs))
 	for id := range resourceIDs {
 		ids = append(ids, id)
 	}
-	return references, ids, nil
+	sort.Strings(ids)
+	return references, ids
 }
 
 // CanvasAssetReferences 解析文档中的主媒体、历史版本与预览/其他引用。
@@ -120,6 +144,15 @@ func CanvasAssetReferences(raw json.RawMessage) ([]CanvasAssetReference, error) 
 		}
 		if isCanvasMediaKind(nodeType) {
 			if resourceID := firstCanvasResourceID(canvasStringValue(metadata["storageKey"]), canvasStringValue(metadata["content"])); resourceID != "" {
+				add(CanvasAssetReference{ResourceID: resourceID, NodeID: nodeID, Scope: CanvasAssetReferenceScopePrimary})
+			}
+		} else {
+			// 非媒体节点（如文本节点）正文内嵌的 /api/resources/<id> 与 resource:<id> 属于画布主内容引用，
+			// 必须纳入反向素材守卫，防止删除素材时漏检文本节点引用。
+			for _, resourceID := range sharedassets.ExtractResourceIDsFromAny(metadata["content"]) {
+				add(CanvasAssetReference{ResourceID: resourceID, NodeID: nodeID, Scope: CanvasAssetReferenceScopePrimary})
+			}
+			for _, resourceID := range sharedassets.ExtractResourceIDsFromAny(metadata["storageKey"]) {
 				add(CanvasAssetReference{ResourceID: resourceID, NodeID: nodeID, Scope: CanvasAssetReferenceScopePrimary})
 			}
 		}
@@ -269,7 +302,7 @@ func collectCanvasStructuredReferences(value any, nodeID, scope string, add func
 				continue
 			}
 			lowerKey := strings.ToLower(strings.TrimSpace(key))
-			if lowerKey == "resourceid" || lowerKey == "resource_id" {
+			if lowerKey == "resourceid" || lowerKey == "resource_id" || lowerKey == "resourcekey" || lowerKey == "resource_key" {
 				if text, ok := child.(string); ok {
 					if resourceID := storageservice.ValidResourceID(text); resourceID != "" {
 						add(CanvasAssetReference{ResourceID: resourceID, NodeID: nodeID, Scope: scope})
@@ -279,8 +312,11 @@ func collectCanvasStructuredReferences(value any, nodeID, scope string, add func
 			}
 			if canvasReferenceKey(lowerKey) {
 				if text, ok := child.(string); ok {
-					if resourceID := storageservice.ParseResourceID(text); resourceID != "" {
-						add(CanvasAssetReference{ResourceID: resourceID, NodeID: nodeID, Scope: scope})
+					ids := sharedassets.ExtractResourceIDsFromAny(text)
+					if len(ids) > 0 {
+						for _, resourceID := range ids {
+							add(CanvasAssetReference{ResourceID: resourceID, NodeID: nodeID, Scope: scope})
+						}
 						continue
 					}
 				}
@@ -292,7 +328,7 @@ func collectCanvasStructuredReferences(value any, nodeID, scope string, add func
 			collectCanvasStructuredReferences(child, nodeID, scope, add)
 		}
 	case string:
-		if resourceID := storageservice.ParseResourceID(item); resourceID != "" {
+		for _, resourceID := range sharedassets.ExtractResourceIDsFromAny(item) {
 			add(CanvasAssetReference{ResourceID: resourceID, NodeID: nodeID, Scope: scope})
 		}
 	}
@@ -307,36 +343,11 @@ func canvasReferenceKey(lowerKey string) bool {
 	}
 }
 
-func collectCanvasResourceIDs(raw json.RawMessage, into map[string]struct{}) {
-	var value any
-	if json.Unmarshal(raw, &value) != nil {
-		return
-	}
-	walkCanvasResourceIDs(value, into)
-}
-
-func walkCanvasResourceIDs(value any, into map[string]struct{}) {
-	switch item := value.(type) {
-	case string:
-		if id := storageservice.ParseResourceID(item); id != "" {
-			into[id] = struct{}{}
-		}
-	case []any:
-		for _, child := range item {
-			walkCanvasResourceIDs(child, into)
-		}
-	case map[string]any:
-		for _, child := range item {
-			walkCanvasResourceIDs(child, into)
-		}
-	}
-}
-
 func DocumentContainsResource(payload, resourceID string) bool {
-	ids := map[string]struct{}{}
-	collectCanvasResourceIDs(json.RawMessage(payload), ids)
-	_, exists := ids[resourceID]
-	return exists
+	if strings.TrimSpace(resourceID) == "" {
+		return false
+	}
+	return slices.Contains(sharedassets.ExtractResourceIDsFromTexts(payload), resourceID)
 }
 
 func firstCanvasResourceID(values ...string) string {

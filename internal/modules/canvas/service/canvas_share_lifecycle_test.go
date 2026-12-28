@@ -139,3 +139,106 @@ func TestCanvasShareLifecycleRotateExpireDeleteAndPublicProjection(t *testing.T)
 		t.Fatalf("disabled share token must be invalid, got %v", err)
 	}
 }
+
+// TestPublicCanvasProjectRetainsConnectionStyleAndGroupMetadata 验证公开分享白名单投影：
+// 1) 保留顶层 connectionStyle（缺失时按 omitempty 省略）；
+// 2) 保留分组相关 metadata 字段 groupId / collapsed / accentColor / expandedHeight；
+// 3) 持续剥离 fileUploadProgress / apiKey / taskId / taskUpdatedAt / storageKey 等私有与瞬态键。
+func TestPublicCanvasProjectRetainsConnectionStyleAndGroupMetadata(t *testing.T) {
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	withStyle := canvasmodel.CanvasProject{
+		OwnerKey:  "owner-group-share",
+		ID:        "proj-group-share",
+		Revision:  1,
+		CreatedAt: now,
+		UpdatedAt: now,
+		ProjectData: `{
+			"id":"proj-group-share",
+			"title":"分组与连线样式分享",
+			"backgroundMode":"dots",
+			"connectionStyle":"step",
+			"viewport":{"x":10,"y":20,"k":1.2},
+			"nodes":[
+				{
+					"id":"grp-1",
+					"type":"group",
+					"title":"分镜分组",
+					"metadata":{
+						"collapsed":true,
+						"accentColor":"amber",
+						"expandedHeight":640,
+						"apiKey":"must-strip",
+						"fileUploadProgress":55,
+						"taskUpdatedAt":"2026-01-01T00:00:00Z"
+					}
+				},
+				{
+					"id":"child-1",
+					"type":"text",
+					"title":"分镜脚本",
+					"parentId":"grp-1",
+					"metadata":{
+						"groupId":"grp-1",
+						"content":"镜头一",
+						"taskId":"private-task-id"
+					}
+				}
+			],
+			"connections":[{"id":"c1","fromNodeId":"grp-1","toNodeId":"child-1","fromHandleId":"right","toHandleId":"left"}]
+		}`,
+	}
+
+	view, _, err := PublicCanvasProject(withStyle, "tok-group-share")
+	if err != nil {
+		t.Fatalf("PublicCanvasProject failed: %v", err)
+	}
+	if view.ConnectionStyle != "step" {
+		t.Fatalf("ConnectionStyle = %#v, want \"step\"", view.ConnectionStyle)
+	}
+	raw, err := json.Marshal(view)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded["connectionStyle"] != "step" {
+		t.Fatalf("serialized connectionStyle = %#v, want \"step\"", decoded["connectionStyle"])
+	}
+	nodes := decoded["nodes"].([]any)
+	if len(nodes) != 2 {
+		t.Fatalf("expected 2 nodes, got %d", len(nodes))
+	}
+	groupMeta := nodes[0].(map[string]any)["metadata"].(map[string]any)
+	if groupMeta["collapsed"] != true || groupMeta["accentColor"] != "amber" || groupMeta["expandedHeight"] != float64(640) {
+		t.Fatalf("group metadata lost required fields: %#v", groupMeta)
+	}
+	for _, stripped := range []string{"apiKey", "fileUploadProgress", "taskUpdatedAt"} {
+		if _, exists := groupMeta[stripped]; exists {
+			t.Fatalf("group metadata leaked %q: %#v", stripped, groupMeta)
+		}
+	}
+	childMeta := nodes[1].(map[string]any)["metadata"].(map[string]any)
+	if childMeta["groupId"] != "grp-1" || childMeta["content"] != "镜头一" {
+		t.Fatalf("child metadata lost groupId/content: %#v", childMeta)
+	}
+	if _, exists := childMeta["taskId"]; exists {
+		t.Fatalf("child metadata leaked taskId: %#v", childMeta)
+	}
+
+	// 缺失 connectionStyle 时，序列化结果应因 omitempty 省略该键。
+	withoutStyle := withStyle
+	withoutStyle.ProjectData = `{"id":"proj-no-style","title":"默认样式","nodes":[],"connections":[]}`
+	plainView, _, err := PublicCanvasProject(withoutStyle, "tok-plain")
+	if err != nil {
+		t.Fatalf("PublicCanvasProject without connectionStyle failed: %v", err)
+	}
+	plainRaw, err := json.Marshal(plainView)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(plainRaw), `"connectionStyle"`) {
+		t.Fatalf("omitted connectionStyle should not appear in JSON: %s", plainRaw)
+	}
+}

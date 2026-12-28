@@ -30,13 +30,40 @@ func AllowedField(field string) bool {
 }
 
 func orderedCanvasObjects(value any) []map[string]any {
-	raw, err := json.Marshal(value)
-	if err != nil {
+	switch typed := value.(type) {
+	case nil:
 		return nil
+	case []map[string]any:
+		return typed
+	case []any:
+		out := make([]map[string]any, 0, len(typed))
+		for _, item := range typed {
+			if obj, ok := item.(map[string]any); ok && obj != nil {
+				out = append(out, obj)
+			}
+		}
+		return out
+	default:
+		raw, err := json.Marshal(value)
+		if err != nil {
+			return nil
+		}
+		var values []map[string]any
+		if json.Unmarshal(raw, &values) != nil {
+			return nil
+		}
+		return values
+	}
+}
+
+// unmarshalCanvasObjects 直接将 JSON 数组原文反序列化为对象切片，消除旧 rawJSON + orderedCanvasObjects 的多余往返。
+func unmarshalCanvasObjects(raw json.RawMessage) []map[string]any {
+	if len(raw) == 0 {
+		return []map[string]any{}
 	}
 	var values []map[string]any
-	if json.Unmarshal(raw, &values) != nil {
-		return nil
+	if json.Unmarshal(raw, &values) != nil || values == nil {
+		return []map[string]any{}
 	}
 	return values
 }

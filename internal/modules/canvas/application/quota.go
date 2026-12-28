@@ -19,6 +19,19 @@ func (svc CanvasDocumentService) withQuota(userID string, fn func() error) error
 
 // admitSaveTx 在调用方已经持有配额锁与 owner 锁的事务内校验写准入与结构化数据容量。
 func (svc CanvasDocumentService) admitSaveTx(tx *gorm.DB, userID string, projectID string, nextDataBytes int64, isNew bool) error {
+	var oldBytes int64
+	if !isNew && projectID != "" {
+		var err error
+		oldBytes, err = canvasrepository.NewStore(tx).CanvasProjectDataBytesTx(tx, projectID, userID)
+		if err != nil {
+			return err
+		}
+	}
+	return svc.admitSaveWithOldBytesTx(tx, userID, nextDataBytes, oldBytes, isNew)
+}
+
+// admitSaveWithOldBytesTx 复用事务内已读取的 oldBytes 校验写准入与结构化数据容量，避免重查 canvas_projects。
+func (svc CanvasDocumentService) admitSaveWithOldBytesTx(tx *gorm.DB, userID string, nextDataBytes, oldBytes int64, isNew bool) error {
 	// 严格复用当前事务 tx 校验账号只读态，杜绝事务内逃逸外层连接池导致自死锁；策略读取失败显式报错。
 	if svc.RequireWritable != nil {
 		if err := svc.RequireWritable(tx, userID); err != nil {
@@ -50,13 +63,6 @@ func (svc CanvasDocumentService) admitSaveTx(tx *gorm.DB, userID string, project
 	assetBytes, err := svc.AssetBytes(tx, userID)
 	if err != nil {
 		return err
-	}
-	var oldBytes int64
-	if projectID != "" {
-		oldBytes, err = repo.CanvasProjectDataBytesTx(tx, projectID, userID)
-		if err != nil {
-			return err
-		}
 	}
 	delta := nextDataBytes - oldBytes
 	if delta < 0 {

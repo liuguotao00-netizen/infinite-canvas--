@@ -15,8 +15,11 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 	"mfncanvas/internal/modules/canvas"
+	"mfncanvas/internal/modules/canvas/document"
 	canvasmodel "mfncanvas/internal/modules/canvas/model"
 	canvassvc "mfncanvas/internal/modules/canvas/service"
+	storagedto "mfncanvas/internal/modules/storage/dto"
+	storagerepository "mfncanvas/internal/modules/storage/repository"
 )
 
 // sqlCapture 记录 GORM 实际执行的 SQL，用于验证轻量查询与空更新消除。
@@ -79,7 +82,8 @@ func (c *sqlCapture) countSelectStarTable(table string) int {
 	count := 0
 	for _, statement := range c.all() {
 		lower := strings.ToLower(statement)
-		if strings.Contains(lower, "select *") && strings.Contains(lower, "from `"+table+"`") {
+		if strings.Contains(lower, "select *") &&
+			(strings.Contains(lower, "from `"+table+"`") || strings.Contains(lower, `from "`+table+`"`)) {
 			count++
 		}
 	}
@@ -542,5 +546,183 @@ func BenchmarkCheckCanvasAssetUsageSQLite(b *testing.B) {
 				}
 			}
 		})
+	}
+}
+
+// TestApplyCanvasOperationsFastPathResponseAndSQLCounts 防退化断言：
+// 1) 常规节点写入快路径不返回 Project（仅返回 revision/mutationId/createdAt/updatedAt）；
+// 2) 事务内对 canvas_projects 仅执行 1 次 SELECT *（已消除 SaveUserCanvasProjectTx 冗余重读 TOAST 与配额字节读取）；
+// 3) 5 分钟快照节流期内第二次常规保存零新增 canvas_snapshots；
+// 4) 并发合并（stale baseRevision）自动置 Merged=true 并返回完整 Project。
+func TestApplyCanvasOperationsFastPathResponseAndSQLCounts(t *testing.T) {
+	store := testdb.OpenTestDB(t)
+	capture := &sqlCapture{}
+	scoped := capturedStore(store, capture)
+	projects := newCanvasSyncTestProjects(scoped)
+	const owner = "user-perf-fastpath"
+	const canvasID = "canvas-perf-fastpath"
+	ctx := canvasSyncTestContext(owner)
+
+	createSyncTestCanvas(t, projects, ctx, canvasID)
+	nodeRaw, _ := json.Marshal(map[string]any{
+		"id": "n1", "type": "text", "title": "文本",
+		"position": map[string]any{"x": 10, "y": 20},
+		"metadata": map[string]any{"content": "v0"},
+	})
+	seeded, err := projects.ApplyCanvasOperations(ctx, canvasID, canvassvc.CanvasOperationsRequest{
+		MutationID: "seed-fastpath-node", BaseRevision: 1,
+		Operations: []document.Operation{{Type: "create_node", Node: nodeRaw}},
+	})
+	if err != nil {
+		t.Fatalf("seed node: %v", err)
+	}
+	if len(seeded.Project) != 0 || seeded.Merged || seeded.Repaired || seeded.CreatedAt == "" || seeded.UpdatedAt == "" {
+		t.Fatalf("fastpath create_node must omit Project and populate timestamps: %+v", seeded)
+	}
+
+	// 常规拖动节点（5 分钟快照节流窗口内）：零多余 SELECT *、零新增快照、零 Project 下行体。
+	capture.reset()
+	moved, err := projects.ApplyCanvasOperations(ctx, canvasID, canvassvc.CanvasOperationsRequest{
+		MutationID: "move-fastpath-1", BaseRevision: seeded.Revision,
+		Operations: []document.Operation{{
+			Type: "patch_node", ID: "n1",
+			Patch:  map[string]json.RawMessage{"position.x": json.RawMessage(`120`)},
+			Before: map[string]json.RawMessage{"position.x": json.RawMessage(`10`)},
+		}},
+	})
+	if err != nil {
+		t.Fatalf("fastpath move: %v", err)
+	}
+	if len(moved.Project) != 0 || moved.Merged || moved.Repaired || moved.Revision != seeded.Revision+1 {
+		t.Fatalf("fastpath move result = %+v", moved)
+	}
+	if got := capture.countSelectStarTable("canvas_projects"); got != 1 {
+		t.Fatalf("fastpath ApplyCanvasOperations must execute exactly 1 SELECT * on canvas_projects, got %d: %v", got, capture.all())
+	}
+	if got := capture.countContains(`insert into "canvas_snapshots"`); got != 0 {
+		t.Fatalf("throttled second save must not insert canvas_snapshots, got %d: %v", got, capture.all())
+	}
+
+	// 并发合并路径（BaseRevision 落后）：必须置 Merged=true 并附带完整 Project。
+	merged, err := projects.ApplyCanvasOperations(ctx, canvasID, canvassvc.CanvasOperationsRequest{
+		MutationID: "merge-fastpath-stale", BaseRevision: seeded.Revision,
+		Operations: []document.Operation{{
+			Type: "set_field", Field: "title",
+			Value: json.RawMessage(`"合并后标题"`), BeforeValue: json.RawMessage(`"同步测试"`),
+		}},
+	})
+	if err != nil {
+		t.Fatalf("merged save: %v", err)
+	}
+	if !merged.Merged || len(merged.Project) == 0 {
+		t.Fatalf("merged save must set Merged=true and return full Project: %+v", merged)
+	}
+}
+
+// TestCanvasLibraryFourThumbnailsZeroToastIO 验证 4 图封面 preview_thumbnails_json 落库与列表页零 project_data 读取。
+func TestCanvasLibraryFourThumbnailsZeroToastIO(t *testing.T) {
+	store := testdb.OpenTestDB(t)
+	capture := &sqlCapture{}
+	scoped := capturedStore(store, capture)
+	projects := newCanvasSyncTestProjects(scoped)
+	const owner = "user-four-thumbs"
+	const canvasID = "canvas-four-thumbs"
+	ctx := canvasSyncTestContext(owner)
+	now := time.Now().UTC()
+
+	activeAssets := map[string]string{}
+	resRepo := storagerepository.NewStore(store)
+	ops := make([]document.Operation, 0, 5)
+	for i := 0; i < 5; i++ {
+		resID := fmt.Sprintf("res-thumb-%d", i)
+		assetID := fmt.Sprintf("asset-thumb-%d", i)
+		if err := resRepo.CreateResource(&storagedto.Resource{
+			ID: resID, UserID: owner, Kind: "image", Status: storagedto.ResourceStatusReady,
+			Provider: "local", ObjectKey: fmt.Sprintf("thumb/%d.png", i), MimeType: "image/png", Size: 12,
+			CreatedAt: now, UpdatedAt: now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		activeAssets[assetID] = fmt.Sprintf(`{"id":%q,"data":{"storageKey":"resource:%s"}}`, assetID, resID)
+		nodeType := "image"
+		if i == 1 {
+			nodeType = "video"
+		} else if i == 2 {
+			nodeType = "panorama"
+		}
+		raw, _ := json.Marshal(map[string]any{
+			"id": fmt.Sprintf("n-%d", i), "type": nodeType, "title": fmt.Sprintf("图%d", i),
+			"metadata": map[string]any{"assetId": assetID, "storageKey": "resource:" + resID},
+		})
+		ops = append(ops, document.Operation{Type: "create_node", Node: raw})
+	}
+	projects.ActiveAssets = func(_ *gorm.DB, _ string, _ []string) (map[string]string, error) {
+		return activeAssets, nil
+	}
+	createSyncTestCanvas(t, projects, ctx, canvasID)
+	if _, err := projects.ApplyCanvasOperations(ctx, canvasID, canvassvc.CanvasOperationsRequest{
+		MutationID: "seed-five-media-nodes", BaseRevision: 1, Operations: ops,
+	}); err != nil {
+		t.Fatalf("seed media nodes: %v", err)
+	}
+
+	capture.reset()
+	page, err := projects.CurrentUserCanvasProjectsPage(ctx, 1, 20, "", "")
+	if err != nil {
+		t.Fatalf("list page: %v", err)
+	}
+	if capture.countContains("project_data") != 0 {
+		t.Fatalf("library page must Omit(project_data) for zero TOAST read: %v", capture.all())
+	}
+	if len(page.Projects) != 1 {
+		t.Fatalf("projects count = %d, want 1", len(page.Projects))
+	}
+	summary := page.Projects[0]
+	if summary.ThumbnailURL != "resource:res-thumb-0" || len(summary.PreviewNodes) != 4 {
+		t.Fatalf("expected 4 preview nodes with first thumbnail resource:res-thumb-0, got %+v", summary)
+	}
+}
+
+// BenchmarkApplyCanvasOperations 衡量 200 节点大画布常规节点编辑快路径吞吐与内存分配。
+func BenchmarkApplyCanvasOperations(b *testing.B) {
+	store := testdb.OpenTestDB(b)
+	projects := newCanvasSyncTestProjects(store)
+	const owner = "bench-apply-owner"
+	const canvasID = "bench-apply-canvas"
+	ctx := canvasSyncTestContext(owner)
+
+	nodes := make([]map[string]any, 0, 200)
+	for i := 0; i < 200; i++ {
+		nodes = append(nodes, map[string]any{
+			"id": fmt.Sprintf("n-%03d", i), "type": "text", "title": fmt.Sprintf("节点%d", i),
+			"position": map[string]any{"x": float64(i * 40), "y": float64(i * 20)},
+			"metadata": map[string]any{"content": strings.Repeat("画布文本", 30)},
+		})
+	}
+	raw, _ := json.Marshal(map[string]any{
+		"id": canvasID, "title": "大画布基准", "nodes": nodes, "connections": []any{},
+	})
+	seedPerfCanvas(b, store, owner, canvasID, string(raw))
+
+	rev := int64(1)
+	prevX := float64(0)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		nextX := float64(i + 1)
+		res, err := projects.ApplyCanvasOperations(ctx, canvasID, canvassvc.CanvasOperationsRequest{
+			MutationID:   fmt.Sprintf("bench-mut-%d", i),
+			BaseRevision: rev,
+			Operations: []document.Operation{{
+				Type: "patch_node", ID: "n-000",
+				Patch:  map[string]json.RawMessage{"position.x": document.JSONRawValue(nextX)},
+				Before: map[string]json.RawMessage{"position.x": document.JSONRawValue(prevX)},
+			}},
+		})
+		if err != nil {
+			b.Fatal(err)
+		}
+		rev = res.Revision
+		prevX = nextX
 	}
 }

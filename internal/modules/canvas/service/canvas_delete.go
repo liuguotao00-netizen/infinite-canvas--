@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"sort"
 	"strings"
 	"time"
@@ -62,6 +63,9 @@ func DeleteCanvasProjectsClearingLeases(
 			for _, id := range sharedassets.ExtractResourceIDsFromTexts(texts...) {
 				candidateSet[id] = struct{}{}
 			}
+		}
+		if err := canvasrepo.DeleteCanvasSnapshotsByCanvasIDsTx(txContext(tx), tx, ownerKey, ordered); err != nil {
+			return err
 		}
 		for _, canvasID := range ordered {
 			project, found, err := canvasrepo.FindCanvasProjectTx(tx, ownerKey, canvasID)
@@ -138,4 +142,11 @@ func uniqueSortedCanvasIDs(ids []string) []string {
 	}
 	sort.Strings(ordered)
 	return ordered
+}
+
+func txContext(tx *gorm.DB) context.Context {
+	if tx != nil && tx.Statement != nil && tx.Statement.Context != nil {
+		return tx.Statement.Context
+	}
+	return context.Background()
 }

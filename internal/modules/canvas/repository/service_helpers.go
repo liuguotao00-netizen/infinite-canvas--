@@ -12,15 +12,15 @@ func (store *Store) CanvasProjectDataBytesTx(tx *gorm.DB, projectID, userID stri
 	if err != nil {
 		return 0, err
 	}
-	var project canvasmodel.CanvasProject
-	err = db.Select("project_data").Where("id = ? AND owner_key = ?", projectID, userID).First(&project).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return 0, nil
-	}
+	var size int64
+	err = db.Model(&canvasmodel.CanvasProject{}).
+		Select("COALESCE(OCTET_LENGTH(COALESCE(project_data, '')), 0)").
+		Where("id = ? AND owner_key = ?", projectID, userID).
+		Scan(&size).Error
 	if err != nil {
 		return 0, err
 	}
-	return int64(len(project.ProjectData)), nil
+	return size, nil
 }
 func (store *Store) queryDB(tx *gorm.DB) (*gorm.DB, error) {
 	if tx == nil {

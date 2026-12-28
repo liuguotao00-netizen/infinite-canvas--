@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"mfncanvas/internal/testutil/testdb"
 	"testing"
@@ -30,9 +31,19 @@ func TestDeleteCanvasProjectsTransactionalAndRetryable(t *testing.T) {
 	if _, err := CreateCanvasShare(store, owner, projectID, CanvasShareRequest{}); err != nil {
 		t.Fatal(err)
 	}
-	// 有活跃租约时删除事务失败且不产生部分删除。
+	if err := store.Transaction(func(tx *gorm.DB) error {
+		_, err := RecordCanvasSnapshotInTx(context.Background(), tx, project, CanvasSnapshotReasonAuto, true)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// 有活跃租约时删除事务失败且不产生部分删除（含历史快照完好保留）。
 	if _, err := DeleteCanvasProjectsClearingLeases(store, owner, []string{projectID}, nil, nil); err == nil {
 		t.Fatal("delete with active edit lease must be rejected")
+	}
+	var snapCount int64
+	if err := store.Model(&canvasmodel.CanvasSnapshot{}).Where("owner_key = ? AND canvas_id = ?", owner, projectID).Count(&snapCount).Error; err != nil || snapCount != 1 {
+		t.Fatalf("failed delete must preserve snapshots before guards pass: count=%d err=%v", snapCount, err)
 	}
 	_, found, err := repo.FindUserCanvasProject(owner, projectID)
 	if err != nil || !found {

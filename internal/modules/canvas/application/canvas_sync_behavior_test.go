@@ -503,8 +503,8 @@ func TestApplyCanvasOperationsConcurrentLeafFieldMerge(t *testing.T) {
 	if err != nil {
 		t.Fatalf("patch n1 metadata.prompt with stale baseRev failed: %v", err)
 	}
-	if merged.Revision != baseRev+4 {
-		t.Fatalf("revision = %d, want %d", merged.Revision, baseRev+4)
+	if merged.Revision != baseRev+4 || !merged.Merged {
+		t.Fatalf("revision = %d merged=%v, want rev=%d merged=true", merged.Revision, merged.Merged, baseRev+4)
 	}
 	var doc map[string]any
 	if err := json.Unmarshal(merged.Project, &doc); err != nil {
@@ -597,6 +597,9 @@ func TestCanvasLoadAndSaveRepairsPurgedMediaReferences(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("save canvas after media purge should succeed: %v", err)
+	}
+	if !saved.Repaired {
+		t.Fatalf("expected saved.Repaired=true after purging stale media")
 	}
 	if strings.Contains(string(saved.Project), "res-will-purge") {
 		t.Fatalf("saved canvas should have persisted purged reference cleanup: %s", saved.Project)
@@ -801,5 +804,92 @@ func TestCanvasMutationReceiptLightweightAndExpiredCleanup(t *testing.T) {
 	}
 	if res.Revision != 2 {
 		t.Fatalf("revision = %d, want 2", res.Revision)
+	}
+}
+
+// TestApplyCanvasOperationsCreateCanvasValidatesConnectionStyle 验证 create_canvas 顶层字段白名单
+// 与 connectionStyle 严格枚举校验一致：合法值保留、null 忽略、非法值返回 400 invalid_argument。
+func TestApplyCanvasOperationsCreateCanvasValidatesConnectionStyle(t *testing.T) {
+	store := testdb.OpenTestDB(t)
+	projects := newCanvasSyncTestProjects(store)
+	ctx := canvasSyncTestContext("user-create-conn-style")
+
+	// 1. 合法 connectionStyle="step" 正常建布并落库保留（常规快路径不返回 Project，改为查库校验）。
+	res, err := projects.ApplyCanvasOperations(ctx, "canvas-style-ok", canvassvc.CanvasOperationsRequest{
+		MutationID: "mut-create-style-ok",
+		Operations: []document.Operation{{
+			Type: "create_canvas",
+			ID:   "canvas-style-ok",
+			Patch: map[string]json.RawMessage{
+				"title":           json.RawMessage(`"折线画布"`),
+				"connectionStyle": json.RawMessage(`"step"`),
+			},
+		}},
+	})
+	if err != nil {
+		t.Fatalf("create_canvas with valid connectionStyle failed: %v", err)
+	}
+	if len(res.Project) != 0 || res.CreatedAt == "" || res.UpdatedAt == "" {
+		t.Fatalf("fast path create_canvas must omit Project and return timestamps: %+v", res)
+	}
+	loadedOK, _, err := projects.CurrentUserCanvasProject(ctx, "canvas-style-ok")
+	if err != nil {
+		t.Fatalf("load canvas-style-ok: %v", err)
+	}
+	var okDoc map[string]any
+	if err := json.Unmarshal(loadedOK, &okDoc); err != nil {
+		t.Fatal(err)
+	}
+	if okDoc["connectionStyle"] != "step" {
+		t.Fatalf("created canvas connectionStyle = %#v, want \"step\"", okDoc["connectionStyle"])
+	}
+
+	// 2. connectionStyle=null 正常建布且不写入冗余 null 键。
+	resNull, err := projects.ApplyCanvasOperations(ctx, "canvas-style-null", canvassvc.CanvasOperationsRequest{
+		MutationID: "mut-create-style-null",
+		Operations: []document.Operation{{
+			Type: "create_canvas",
+			ID:   "canvas-style-null",
+			Patch: map[string]json.RawMessage{
+				"title":           json.RawMessage(`"默认画布"`),
+				"connectionStyle": json.RawMessage(`null`),
+			},
+		}},
+	})
+	if err != nil {
+		t.Fatalf("create_canvas with null connectionStyle failed: %v", err)
+	}
+	if len(resNull.Project) != 0 {
+		t.Fatalf("fast path create_canvas must omit Project: %s", resNull.Project)
+	}
+	loadedNull, _, err := projects.CurrentUserCanvasProject(ctx, "canvas-style-null")
+	if err != nil {
+		t.Fatalf("load canvas-style-null: %v", err)
+	}
+	var nullDoc map[string]any
+	if err := json.Unmarshal(loadedNull, &nullDoc); err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := nullDoc["connectionStyle"]; exists {
+		t.Fatalf("null connectionStyle should not be persisted: %#v", nullDoc["connectionStyle"])
+	}
+
+	// 3. 非法值全部返回 400 invalid_argument。
+	var appErr *kernel.AppError
+	for i, raw := range []string{`""`, `"curved"`, `123`, `{}`} {
+		_, err := projects.ApplyCanvasOperations(ctx, "canvas-style-bad", canvassvc.CanvasOperationsRequest{
+			MutationID: "mut-create-style-bad-" + string(rune('a'+i)),
+			Operations: []document.Operation{{
+				Type: "create_canvas",
+				ID:   "canvas-style-bad",
+				Patch: map[string]json.RawMessage{
+					"title":           json.RawMessage(`"非法画布"`),
+					"connectionStyle": json.RawMessage(raw),
+				},
+			}},
+		})
+		if !errors.As(err, &appErr) || appErr.Status != http.StatusBadRequest || appErr.Reason != kernel.ReasonInvalidArgument {
+			t.Fatalf("create_canvas invalid connectionStyle %s: want 400 invalid_argument, got %v", raw, err)
+		}
 	}
 }

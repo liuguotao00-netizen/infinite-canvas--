@@ -297,6 +297,16 @@ func (svc Service) MaxUploadFileBytes() (int64, error) {
 	return storageMegabytes(policy.Resource.ResourceUploadMB), nil
 }
 
+// MaxGeneratedFileBytes 返回当前运行时策略允许的单个生成/克隆媒体文件上限（字节），
+// 与 StoreGeneratedResourceFromFileContext 落盘口径保持严格一致；策略读取失败显式返回错误。
+func (svc Service) MaxGeneratedFileBytes() (int64, error) {
+	policy, err := svc.runtimePolicy()
+	if err != nil {
+		return 0, err
+	}
+	return storageMegabytes(policy.Resource.GeneratedFileMB), nil
+}
+
 // UploadStorageObjectFromReader 将上传流式写入临时文件后再入库，避免整包进内存。
 // 开始上传前会占用配额预留，失败释放、成功落库时按实际字节结算。
 func (svc Service) UploadStorageObjectFromReader(ctx context.Context, filename, contentType string, size int64, src io.Reader, meta UploadMediaMeta) (UploadedStorageObject, error) {

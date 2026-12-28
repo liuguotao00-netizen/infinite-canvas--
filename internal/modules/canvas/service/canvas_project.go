@@ -4,10 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"strings"
 
+	"mfncanvas/internal/modules/canvas/document"
 	canvasmodel "mfncanvas/internal/modules/canvas/model"
 	"mfncanvas/internal/platform/kernel"
-	"strings"
 )
 
 type canvasProjectMetadata struct {
@@ -33,54 +34,51 @@ func CanvasProjectFromRaw(
 		return canvasmodel.CanvasProject{}, errors.New("画布项目数据无效")
 	}
 
-	title, nodeCount, thumbnailURL := ExtractCanvasProjectSummaryFields(string(raw))
+	summary := document.ExtractCanvasProjectSummary(string(raw))
 	return canvasmodel.CanvasProject{
-		OwnerKey:     strings.TrimSpace(userID),
-		ID:           metadata.ID,
-		ProjectData:  string(raw),
-		Title:        title,
-		NodeCount:    nodeCount,
-		ThumbnailURL: thumbnailURL,
-		CreatedAt:    metadata.CreatedAt,
-		UpdatedAt:    metadata.UpdatedAt,
+		OwnerKey:              strings.TrimSpace(userID),
+		ID:                    metadata.ID,
+		ProjectData:           string(raw),
+		Title:                 summary.Title,
+		NodeCount:             summary.NodeCount,
+		ThumbnailURL:          summary.ThumbnailURL,
+		PreviewThumbnailsJSON: summary.PreviewThumbnailsJSON,
+		CreatedAt:             metadata.CreatedAt,
+		UpdatedAt:             metadata.UpdatedAt,
+	}, nil
+}
+
+// CanvasProjectFromParsed 直接基于内存节点切片与序列化后的 JSON 原文构造画布行记录（零二次反序列化）。
+func CanvasProjectFromParsed(
+	ownerKey, id, createdAt, updatedAt, title string,
+	nodes []map[string]any,
+	raw json.RawMessage,
+) (canvasmodel.CanvasProject, error) {
+	id = strings.TrimSpace(id)
+	createdAt = strings.TrimSpace(createdAt)
+	updatedAt = strings.TrimSpace(updatedAt)
+	if id == "" || createdAt == "" || updatedAt == "" || len(raw) == 0 {
+		return canvasmodel.CanvasProject{}, errors.New("画布项目数据无效")
+	}
+	summary := document.ExtractCanvasProjectSummaryFromNodes(title, nodes)
+	return canvasmodel.CanvasProject{
+		OwnerKey:              strings.TrimSpace(ownerKey),
+		ID:                    id,
+		ProjectData:           string(raw),
+		Title:                 summary.Title,
+		NodeCount:             summary.NodeCount,
+		ThumbnailURL:          summary.ThumbnailURL,
+		PreviewThumbnailsJSON: summary.PreviewThumbnailsJSON,
+		CreatedAt:             createdAt,
+		UpdatedAt:             updatedAt,
 	}, nil
 }
 
 // ExtractCanvasProjectSummaryFields 从画布 JSON 文档提取列表展示与筛选排序所需的标量列：
-// title（截断至 200 rune）、nodeCount 与首个媒体节点缩略图标识。
+// 统一委托 document.ExtractCanvasProjectSummary，保持单一权威实现。
 func ExtractCanvasProjectSummaryFields(projectData string) (title string, nodeCount int, thumbnailURL string) {
-	if strings.TrimSpace(projectData) == "" {
-		return "", 0, ""
-	}
-	var doc struct {
-		Title string           `json:"title"`
-		Nodes []map[string]any `json:"nodes"`
-	}
-	if json.Unmarshal([]byte(projectData), &doc) != nil {
-		return "", 0, ""
-	}
-	title = truncateCanvasRunes(strings.TrimSpace(doc.Title), 200)
-	nodeCount = len(doc.Nodes)
-	for _, node := range doc.Nodes {
-		nodeType, _ := node["type"].(string)
-		if nodeType != "image" && nodeType != "video" && nodeType != "panorama" {
-			continue
-		}
-		meta, _ := node["metadata"].(map[string]any)
-		if meta == nil {
-			continue
-		}
-		for _, key := range []string{"storageKey", "previewContent", "content"} {
-			if raw, ok := meta[key].(string); ok {
-				trimmed := strings.TrimSpace(raw)
-				if trimmed != "" && !strings.HasPrefix(trimmed, "data:") && len(trimmed) <= 512 {
-					thumbnailURL = trimmed
-					return title, nodeCount, thumbnailURL
-				}
-			}
-		}
-	}
-	return title, nodeCount, thumbnailURL
+	summary := document.ExtractCanvasProjectSummary(projectData)
+	return summary.Title, summary.NodeCount, summary.ThumbnailURL
 }
 
 func CanvasProjectData(

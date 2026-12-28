@@ -46,6 +46,10 @@ type CanvasProjectsUseCases struct {
 	RenameCanvasProject             func(ctx context.Context, canvasID string, title string) (json.RawMessage, error)
 	DeleteCurrentUserCanvasProject  func(ctx context.Context, canvasID string) error
 	DeleteCurrentUserCanvasProjects func(ctx context.Context, projectIDs []string) error
+	ListCanvasHistory               func(ctx context.Context, canvasID string) (canvasdto.CanvasHistoryList, error)
+	GetCanvasHistorySnapshot        func(ctx context.Context, canvasID string, snapshotID string) (canvasdto.CanvasSnapshotDetail, error)
+	RestoreCanvasHistory            func(ctx context.Context, canvasID string, snapshotID string, expectedRevision int64) (canvassvc.CanvasOperationsResult, error)
+	DuplicateCanvasProject          func(ctx context.Context, sourceID string, customTitle string) (canvassvc.CanvasProjectCloneSummary, error)
 }
 
 // CanvasVersionUseCases 是画布媒体版本历史用例的显式绑定。
@@ -69,6 +73,7 @@ type CanvasShareUseCases struct {
 	DeleteCanvasShare        func(userID string, projectID string) error
 	PublicCanvasShareByToken func(token string) (canvassvc.PublicCanvasShare, error)
 	SharedCanvasResource     func(token string, resourceID string) (storagedto.Resource, error)
+	CloneSharedCanvasProject func(ctx context.Context, token string) (canvassvc.CanvasProjectCloneSummary, error)
 }
 
 type CanvasTaskUseCases struct {

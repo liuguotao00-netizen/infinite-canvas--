@@ -5,17 +5,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"mfncanvas/internal/modules/canvas/document"
-
-	canvasdto "mfncanvas/internal/modules/canvas/dto"
-	canvasmodel "mfncanvas/internal/modules/canvas/model"
-
-	canvasrepo "mfncanvas/internal/modules/canvas/repository"
-
-	canvasservice "mfncanvas/internal/modules/canvas/service"
-	"mfncanvas/internal/platform/kernel"
 	"strings"
 	"time"
+
+	"mfncanvas/internal/modules/canvas/document"
+	canvasdto "mfncanvas/internal/modules/canvas/dto"
+	canvasmodel "mfncanvas/internal/modules/canvas/model"
+	canvasrepo "mfncanvas/internal/modules/canvas/repository"
+	canvasservice "mfncanvas/internal/modules/canvas/service"
+	"mfncanvas/internal/platform/kernel"
+	"mfncanvas/internal/shared/canvascap"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -148,7 +147,8 @@ func (projectsService CanvasDocumentService) ApplyCanvasOperations(ctx context.C
 	if err != nil {
 		return canvasservice.CanvasOperationsResult{}, err
 	}
-	return projectsService.applyCanvasOperations(ctx, ownerKey, canvasID, req, false, projectsService.Store.WithContext(ctx))
+	result, _, err := projectsService.applyCanvasOperationsCore(ctx, ownerKey, canvasID, req, false, false, projectsService.Store.WithContext(ctx))
+	return result, err
 }
 
 // ApplyCanvasOperationsInUnitTx 在调用方事务内应用画布操作（供生成事务占用节点）：
@@ -165,25 +165,37 @@ func (projectsService CanvasDocumentService) ApplyCanvasOperationsInUnitTx(tx *g
 	if ownerKey == "" {
 		return canvasservice.CanvasOperationsResult{}, kernel.BadRequest("缺少账号标识")
 	}
-	return projectsService.applyCanvasOperations(context.Background(), ownerKey, canvasID, req, true, tx)
+	ctx := tx.Statement.Context
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	result, _, err := projectsService.applyCanvasOperationsCore(ctx, ownerKey, canvasID, req, true, false, tx)
+	return result, err
 }
 
-func (projectsService CanvasDocumentService) applyCanvasOperations(ctx context.Context, ownerKey, canvasID string, req canvasservice.CanvasOperationsRequest, inUnitTx bool, db *gorm.DB) (canvasservice.CanvasOperationsResult, error) {
+func (projectsService CanvasDocumentService) applyCanvasOperationsCore(
+	ctx context.Context,
+	ownerKey, canvasID string,
+	req canvasservice.CanvasOperationsRequest,
+	inUnitTx bool,
+	captureSnapshot bool,
+	db *gorm.DB,
+) (canvasservice.CanvasOperationsResult, CanvasSemanticSnapshotResult, error) {
 	if db == nil {
-		return canvasservice.CanvasOperationsResult{}, errors.New("数据库连接未初始化")
+		return canvasservice.CanvasOperationsResult{}, CanvasSemanticSnapshotResult{}, errors.New("数据库连接未初始化")
 	}
 	ownerKey = strings.TrimSpace(ownerKey)
 	userID := ownerKey
 	canvasID = strings.TrimSpace(canvasID)
 	mutationID := strings.TrimSpace(req.MutationID)
 	if canvasID == "" || len(canvasID) > 80 || mutationID == "" || len(mutationID) > 160 || len(req.Operations) == 0 || len(req.Operations) > 500 {
-		return canvasservice.CanvasOperationsResult{}, kernel.BadRequest("画布操作请求 ID、操作内容或批次大小无效")
+		return canvasservice.CanvasOperationsResult{}, CanvasSemanticSnapshotResult{}, kernel.BadRequest("画布操作请求 ID、操作内容或批次大小无效")
 	}
 	if req.BaseRevision < 0 || req.BaseRevision >= 9007199254740991 {
-		return canvasservice.CanvasOperationsResult{}, kernel.BadRequest("画布基线版本无效")
+		return canvasservice.CanvasOperationsResult{}, CanvasSemanticSnapshotResult{}, kernel.BadRequest("画布基线版本无效")
 	}
 	if len(req.EditProofs) > 500 {
-		return canvasservice.CanvasOperationsResult{}, kernel.BadRequest("画布编辑凭据数量超出限制")
+		return canvasservice.CanvasOperationsResult{}, CanvasSemanticSnapshotResult{}, kernel.BadRequest("画布编辑凭据数量超出限制")
 	}
 	for i := range req.EditProofs {
 		proof := req.EditProofs[i]
@@ -194,6 +206,7 @@ func (projectsService CanvasDocumentService) applyCanvasOperations(ctx context.C
 	}
 	digest := canvasservice.CanvasOperationsDigest(req)
 	var result canvasservice.CanvasOperationsResult
+	var snapResult CanvasSemanticSnapshotResult
 	runTx := func(tx *gorm.DB) error {
 		if err := canvasrepo.LockCanvasOwnerTx(tx, ownerKey); err != nil {
 			return err
@@ -226,12 +239,31 @@ func (projectsService CanvasDocumentService) applyCanvasOperations(ctx context.C
 			result.Revision = receipt.Revision
 			result.MutationID = mutationID
 			result.Replayed = true
-			if len(result.Project) == 0 {
+			if len(result.Project) == 0 || captureSnapshot {
 				if currentProject, foundCurrent, currentErr := canvasrepo.FindCanvasProjectTx(tx, ownerKey, canvasID); currentErr == nil && foundCurrent {
-					if currentPayload, payloadErr := canvasservice.CanvasProjectPayload(currentProject); payloadErr == nil {
-						result.Project = currentPayload
+					if result.CreatedAt == "" {
+						result.CreatedAt = currentProject.CreatedAt
+					}
+					if result.UpdatedAt == "" {
+						result.UpdatedAt = currentProject.UpdatedAt
+					}
+					if len(result.Project) == 0 {
+						if currentPayload, payloadErr := canvasservice.CanvasProjectPayload(currentProject); payloadErr == nil {
+							result.Project = currentPayload
+						}
+					}
+					if captureSnapshot {
+						var curDoc map[string]any
+						if json.Unmarshal([]byte(currentProject.ProjectData), &curDoc) == nil && curDoc != nil {
+							snapResult.AfterSnapshotHash = canvascap.SnapshotHash(curDoc)
+						}
 					}
 				}
+			}
+			if captureSnapshot {
+				snapResult.Revision = result.Revision
+				snapResult.MutationID = result.MutationID
+				snapResult.Replayed = true
 			}
 			return nil
 		}
@@ -284,54 +316,117 @@ func (projectsService CanvasDocumentService) applyCanvasOperations(ctx context.C
 				if !document.AllowedField(field) {
 					return kernel.BadRequest(fmt.Sprintf("不支持的新画布字段: 字段 %q", field))
 				}
+				if err := document.ValidateFieldValue(field, value); err != nil {
+					return err
+				}
+				trimmed := strings.TrimSpace(string(value))
+				if field == "connectionStyle" && (trimmed == "" || trimmed == "null") {
+					delete(payload, field)
+					continue
+				}
 				payload[field] = append(json.RawMessage(nil), value...)
 			}
 			operations = req.Operations[1:]
 		} else {
-			base, err := canvasservice.CanvasProjectPayload(existing)
-			if err != nil {
-				return err
+			// 直接浅层反序列化顶层 raw map 并以行元数据覆写权威顶层键，省去写路径 CanvasProjectPayload 流式重拼。
+			if err := json.Unmarshal([]byte(existing.ProjectData), &payload); err != nil {
+				return kernel.BadRequest("画布数据格式错误")
 			}
-			if err := json.Unmarshal(base, &payload); err != nil {
-				return err
-			}
+			payload["id"] = document.JSONRawValue(existing.ID)
+			payload["revision"] = document.JSONRawValue(existing.Revision)
+			payload["createdAt"] = document.JSONRawValue(existing.CreatedAt)
+			payload["updatedAt"] = document.JSONRawValue(existing.UpdatedAt)
 		}
-		if err := document.ApplyOperations(payload, operations); err != nil {
+		applied, err := document.ApplyOperationsParsed(payload, operations)
+		if err != nil {
 			return err
 		}
 		delete(payload, "revision")
 		delete(payload, "remoteContentHash")
+		createdAt := now
+		if !isCreate {
+			createdAt = existing.CreatedAt
+		}
 		payload["id"] = document.JSONRawValue(canvasID)
 		payload["updatedAt"] = document.JSONRawValue(now)
-		if isCreate {
-			payload["createdAt"] = document.JSONRawValue(now)
-		} else {
-			payload["createdAt"] = document.JSONRawValue(existing.CreatedAt)
-		}
-		raw, err := json.Marshal(payload)
+		payload["createdAt"] = document.JSONRawValue(createdAt)
+
+		// 组装内存候选文档：直接复用已解析的 nodes/connections，仅解码其余轻量顶层字段，避免二次解码节点树。
+		afterDoc, err := buildCanvasDocFromPayload(payload, applied.Nodes, applied.Connections)
 		if err != nil {
 			return err
 		}
-		var beforeRaw json.RawMessage
-		if !isCreate {
-			beforeRaw = json.RawMessage(existing.ProjectData)
+
+		// 按需懒加载 beforeDoc（仅在需要断链修复、租约比对、缺失 assetId 回溯或 Agent 语义快照时最多解析 1 次）。
+		var cachedBeforeDoc map[string]any
+		beforeDocLoaded := false
+		loadBeforeDoc := func() (map[string]any, error) {
+			if beforeDocLoaded {
+				return cachedBeforeDoc, nil
+			}
+			beforeDocLoaded = true
+			if isCreate {
+				cachedBeforeDoc = map[string]any{"nodes": []any{}, "connections": []any{}}
+				return cachedBeforeDoc, nil
+			}
+			var doc map[string]any
+			if err := json.Unmarshal([]byte(existing.ProjectData), &doc); err != nil {
+				return nil, err
+			}
+			if doc == nil {
+				doc = map[string]any{}
+			}
+			cachedBeforeDoc = doc
+			return cachedBeforeDoc, nil
+		}
+
+		repairedPurgedMedia := false
+		var knownReady map[string]struct{}
+		if !isCreate && mayContainResourceReference(existing.ProjectData) {
+			beforeDoc, loadErr := loadBeforeDoc()
+			if loadErr != nil {
+				return fmt.Errorf("读取已保存画布资源引用失败: %w", loadErr)
+			}
 			// 自动温和剥离旧画布中因素材强删留下的持久化断链，并在原 assetId 已删除但底层 resource 仍属本人 ready 状态时
 			// 自动重绑到同用户另一关联素材（或清除陈旧 assetId），确保修改其他节点时不被历史断链或 409 锁死；
-			// 本次请求新引入或移动路径的无效资源绝不剥离或重绑，仍由下方 validateMediaTx 严格拒绝。
-			raw, err = canvasservice.RepairPurgedCanvasMediaOnSave(tx, ownerKey, beforeRaw, raw, projectsService.ActiveAssets)
-			if err != nil {
-				return err
+			// 本次请求新引入或移动路径的无效资源绝不剥离或重绑，仍由下方 validateMediaDocTx 严格拒绝。
+			var repairErr error
+			afterDoc, repairedPurgedMedia, knownReady, repairErr = canvasservice.RepairPurgedCanvasMediaOnSaveDoc(
+				tx, ownerKey, beforeDoc, afterDoc, projectsService.ActiveAssets,
+			)
+			if repairErr != nil {
+				return repairErr
 			}
 		}
+
+		var raw json.RawMessage
+		afterNodes := applied.Nodes
+		if repairedPurgedMedia {
+			afterNodes = extractCanvasNodesFromDoc(afterDoc)
+			raw, err = json.Marshal(afterDoc)
+		} else {
+			raw, err = json.Marshal(payload)
+		}
+		if err != nil {
+			return err
+		}
+
 		// 所有画布写入（含服务端任务回写）都必须经过同一套媒体资源校验，
 		// 禁止内嵌 data URL 或引用不存在的跨用户资源。
 		if projectsService.ContainsInlineMedia(raw) {
 			return kernel.BadRequest("画布数据包含内嵌媒体，请先上传到资源存储")
 		}
-		if err := projectsService.validateMediaTx(tx, ownerKey, beforeRaw, raw); err != nil {
+		var beforeLoader func() (map[string]any, error)
+		if !isCreate {
+			beforeLoader = loadBeforeDoc
+		}
+		resourceIDs, err := projectsService.validateMediaDocTx(tx, ownerKey, beforeLoader, afterDoc, knownReady)
+		if err != nil {
 			return err
 		}
-		project, err := canvasservice.CanvasProjectFromRaw(ownerKey, raw)
+
+		titleStr, _ := afterDoc["title"].(string)
+		project, err := canvasservice.CanvasProjectFromParsed(ownerKey, canvasID, createdAt, now, titleStr, afterNodes, raw)
 		if err != nil {
 			return err
 		}
@@ -339,18 +434,27 @@ func (projectsService CanvasDocumentService) applyCanvasOperations(ctx context.C
 			return kernel.BadRequest("画布 ID 与请求路径不一致")
 		}
 		currentRev := int64(0)
+		var oldDataBytes int64
 		if !isCreate {
 			currentRev = existing.Revision
 			if currentRev < 1 {
 				currentRev = 1
 			}
+			oldDataBytes = int64(len(existing.ProjectData))
 			project.CreatedAt = existing.CreatedAt
 		}
-		if err := projectsService.admitSaveTx(tx, userID, project.ID, int64(len(project.ProjectData)), isCreate); err != nil {
+		if err := projectsService.admitSaveWithOldBytesTx(tx, userID, int64(len(project.ProjectData)), oldDataBytes, isCreate); err != nil {
 			return err
 		}
 		if !isCreate {
-			if err := canvasservice.CheckCanvasEditLeases(tx, ownerKey, existing, &project, req.EditProofs); err != nil {
+			loadBeforeNodes := func() ([]map[string]any, error) {
+				beforeDoc, loadErr := loadBeforeDoc()
+				if loadErr != nil {
+					return nil, loadErr
+				}
+				return extractCanvasNodesFromDoc(beforeDoc), nil
+			}
+			if err := canvasservice.CheckCanvasEditLeasesWithNodes(tx, ownerKey, canvasID, afterNodes, loadBeforeNodes, req.EditProofs); err != nil {
 				return err
 			}
 		}
@@ -359,18 +463,49 @@ func (projectsService CanvasDocumentService) applyCanvasOperations(ctx context.C
 		} else {
 			project.Revision = currentRev + 1
 		}
-		saved, err := canvasrepo.SaveUserCanvasProjectTx(tx, project, currentRev)
+		if !isCreate {
+			snapReason := canvasservice.CanvasSnapshotReasonAuto
+			snapForce := false
+			if repairedPurgedMedia {
+				snapReason = canvasservice.CanvasSnapshotReasonBeforeResourceRepair
+				snapForce = true
+			}
+			if _, snapErr := canvasservice.RecordCanvasSnapshotInTx(ctx, tx, existing, snapReason, snapForce); snapErr != nil {
+				return snapErr
+			}
+		}
+		saved, err := canvasrepo.SaveUserCanvasProjectWithMetaTx(tx, project, currentRev, resourceIDs)
 		if err != nil {
 			return err
 		}
-		projectJSON, err := canvasservice.CanvasProjectPayload(saved)
-		if err != nil {
-			return err
+
+		merged := !isCreate && req.BaseRevision != currentRev
+		repaired := repairedPurgedMedia
+		var projectJSON json.RawMessage
+		if merged || repaired {
+			projectJSON, err = canvasservice.CanvasProjectPayload(saved)
+			if err != nil {
+				return err
+			}
 		}
 		result = canvasservice.CanvasOperationsResult{
 			Revision:   saved.Revision,
 			MutationID: mutationID,
+			CreatedAt:  saved.CreatedAt,
+			UpdatedAt:  saved.UpdatedAt,
+			Merged:     merged,
+			Repaired:   repaired,
 			Project:    projectJSON,
+		}
+		if captureSnapshot {
+			beforeDoc, loadErr := loadBeforeDoc()
+			if loadErr != nil {
+				return loadErr
+			}
+			snapResult, err = buildSemanticSnapshotResult(saved.Revision, mutationID, beforeDoc, afterDoc)
+			if err != nil {
+				return err
+			}
 		}
 		encoded, err := canvasservice.EncodeCanvasOperationsReceipt(canvasservice.CanvasMutationReceiptSummary{
 			ID:         saved.ID,
@@ -400,18 +535,108 @@ func (projectsService CanvasDocumentService) applyCanvasOperations(ctx context.C
 		if project, found, findErr := canvasrepo.NewStore(db).WithContext(ctx).FindUserCanvasProjectMeta(ownerKey, canvasID); findErr == nil && found && project.Revision > 0 {
 			currentRevision = project.Revision
 		}
-		return canvasservice.CanvasOperationsResult{}, canvasservice.CanvasConcurrentWrite("画布正在更新，将自动重放原请求", currentRevision)
+		return canvasservice.CanvasOperationsResult{}, CanvasSemanticSnapshotResult{}, canvasservice.CanvasConcurrentWrite("画布正在更新，将自动重放原请求", currentRevision)
 	}
 	if errors.Is(err, canvasrepo.ErrCanvasEditLease) {
-		return canvasservice.CanvasOperationsResult{}, canvasservice.ConflictReason(kernel.ReasonCanvasEditLeaseConflict, err.Error())
+		return canvasservice.CanvasOperationsResult{}, CanvasSemanticSnapshotResult{}, canvasservice.ConflictReason(kernel.ReasonCanvasEditLeaseConflict, err.Error())
 	}
 	if err != nil {
-		return canvasservice.CanvasOperationsResult{}, err
+		return canvasservice.CanvasOperationsResult{}, CanvasSemanticSnapshotResult{}, err
 	}
 	if !result.Replayed && !inUnitTx {
 		projectsService.changed(ownerKey, canvasID)
 	}
-	return result, nil
+	return result, snapResult, nil
+}
+
+func buildCanvasDocFromPayload(
+	payload map[string]json.RawMessage,
+	nodes []map[string]any,
+	connections []map[string]any,
+) (map[string]any, error) {
+	doc := make(map[string]any, len(payload))
+	for key, rawVal := range payload {
+		switch key {
+		case "nodes":
+			doc["nodes"] = nodes
+		case "connections":
+			doc["connections"] = connections
+		default:
+			if len(rawVal) == 0 {
+				continue
+			}
+			var decoded any
+			if err := json.Unmarshal(rawVal, &decoded); err != nil {
+				return nil, err
+			}
+			doc[key] = decoded
+		}
+	}
+	if _, ok := doc["nodes"]; !ok {
+		doc["nodes"] = nodes
+	}
+	if _, ok := doc["connections"]; !ok {
+		doc["connections"] = connections
+	}
+	return doc, nil
+}
+
+func extractCanvasNodesFromDoc(doc map[string]any) []map[string]any {
+	if doc == nil {
+		return nil
+	}
+	switch raw := doc["nodes"].(type) {
+	case []map[string]any:
+		return raw
+	case []any:
+		out := make([]map[string]any, 0, len(raw))
+		for _, item := range raw {
+			if node, ok := item.(map[string]any); ok && node != nil {
+				out = append(out, node)
+			}
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
+// mayContainResourceReference 零分配保守预筛：若原文不含任何 ASCII 大小写变体的 "resource" 且不含 "\u" 转义，
+// 则文档必不包含任何 resource: / /api/resources/ / resourceId 引用，可跳过旧文档整树解析。
+func mayContainResourceReference(raw string) bool {
+	if strings.Contains(raw, `\u`) {
+		return true
+	}
+	return containsASCIIFold(raw, "resource")
+}
+
+func containsASCIIFold(haystack, needle string) bool {
+	n := len(needle)
+	if n == 0 || len(haystack) < n {
+		return false
+	}
+	firstLower := needle[0]
+	firstUpper := firstLower - ('a' - 'A')
+	limit := len(haystack) - n
+	for i := 0; i <= limit; i++ {
+		c := haystack[i]
+		if c != firstLower && c != firstUpper {
+			continue
+		}
+		matched := true
+		for j := 1; j < n; j++ {
+			hc := haystack[i+j]
+			nc := needle[j]
+			if hc != nc && hc != nc-('a'-'A') {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return true
+		}
+	}
+	return false
 }
 
 func validateCanvasEditProofs(proofs []canvasmodel.CanvasEditProof) error {

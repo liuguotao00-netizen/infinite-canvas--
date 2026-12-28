@@ -56,11 +56,17 @@ type CanvasEditLeaseResult struct {
 	ServerTime string                     `json:"serverTime"`
 }
 
-// CanvasOperationsResult 画布操作应用结果。
+// CanvasOperationsResult 画布操作应用结果：
+// 常规快路径（!Merged && !Repaired && !Replayed）不返回 Project 以消除数 MB 下行响应放大，
+// 并发合并、断链修复或幂等重放时附带完整 Project 供客户端立即对齐。
 type CanvasOperationsResult struct {
 	Revision   int64           `json:"revision"`
 	MutationID string          `json:"mutationId,omitempty"`
+	CreatedAt  string          `json:"createdAt,omitempty"`
+	UpdatedAt  string          `json:"updatedAt,omitempty"`
 	Replayed   bool            `json:"replayed,omitempty"`
+	Merged     bool            `json:"merged,omitempty"`
+	Repaired   bool            `json:"repaired,omitempty"`
 	Project    json.RawMessage `json:"project,omitempty"`
 }
 
@@ -110,6 +116,8 @@ func DecodeCanvasOperationsReceipt(raw string, result *CanvasOperationsResult) e
 		(envelope.Summary.ID != "" || envelope.Summary.Revision > 0 || envelope.Summary.MutationID != "") {
 		result.Revision = envelope.Summary.Revision
 		result.MutationID = envelope.Summary.MutationID
+		result.CreatedAt = envelope.Summary.CreatedAt
+		result.UpdatedAt = envelope.Summary.UpdatedAt
 		return nil
 	}
 	return json.Unmarshal([]byte(trimmed), result)

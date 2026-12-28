@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"math"
 	"mfncanvas/internal/platform/secret"
+	sharedassets "mfncanvas/internal/shared/assets"
 	"strings"
 	"time"
 
@@ -34,17 +35,18 @@ type CanvasShareStatus struct {
 // PublicCanvasProject 是公开分享画布的显式白名单投影 DTO：
 // 顶层字段与节点/连线字段逐项固定，metadata 经白名单键与敏感键剥离后再输出。
 type PublicCanvasProjectView struct {
-	ID             any                      `json:"id"`
-	Title          any                      `json:"title"`
-	CreatedAt      any                      `json:"createdAt"`
-	UpdatedAt      any                      `json:"updatedAt"`
-	BackgroundMode any                      `json:"backgroundMode"`
-	ShowImageInfo  any                      `json:"showImageInfo"`
-	Viewport       map[string]any           `json:"viewport"`
-	ChatSessions   []any                    `json:"chatSessions"`
-	ActiveChatID   any                      `json:"activeChatId"`
-	Nodes          []PublicCanvasNode       `json:"nodes"`
-	Connections    []PublicCanvasConnection `json:"connections"`
+	ID              any                      `json:"id"`
+	Title           any                      `json:"title"`
+	CreatedAt       any                      `json:"createdAt"`
+	UpdatedAt       any                      `json:"updatedAt"`
+	BackgroundMode  any                      `json:"backgroundMode"`
+	ConnectionStyle any                      `json:"connectionStyle,omitempty"`
+	ShowImageInfo   any                      `json:"showImageInfo"`
+	Viewport        map[string]any           `json:"viewport"`
+	ChatSessions    []any                    `json:"chatSessions"`
+	ActiveChatID    any                      `json:"activeChatId"`
+	Nodes           []PublicCanvasNode       `json:"nodes"`
+	Connections     []PublicCanvasConnection `json:"connections"`
 }
 
 type PublicCanvasNode struct {
@@ -74,7 +76,7 @@ type PublicCanvasShare struct {
 // isPublicCanvasMetadataKey 判断节点 metadata 字段是否允许出现在公开分享中。
 func isPublicCanvasMetadataKey(key string) bool {
 	switch key {
-	case "content", "richText", "textFormat", "composerContent", "prompt", "status", "fontSize",
+	case "content", "previewContent", "videoPreview", "richText", "textFormat", "composerContent", "prompt", "status", "fontSize",
 		"generationMode", "generationType", "model", "size", "quality", "transparentBackground",
 		"count", "seconds", "vquality", "generateAudio", "watermark",
 		"audioVoice", "audioFormat", "audioSpeed", "audioInstructions",
@@ -82,6 +84,7 @@ func isPublicCanvasMetadataKey(key string) bool {
 		"batchRootId", "batchChildIds", "batchUsesReferenceImages", "primaryImageId",
 		"imageBatchExpanded", "mimeType", "bytes", "durationMs", "hasAudio", "assetTags",
 		"workflowKind", "workflowTitle", "workflowDescription",
+		"groupId", "collapsed", "accentColor", "expandedHeight",
 		"storageKey":
 		return true
 	default:
@@ -92,7 +95,7 @@ func isPublicCanvasMetadataKey(key string) bool {
 // isPublicCanvasForbiddenKey 判断公开分享时需要剥离的敏感字段。
 func isPublicCanvasForbiddenKey(key string) bool {
 	switch key {
-	case "apiKey", "storageKey", "taskId", "taskStatus", "taskProgress",
+	case "apiKey", "assetId", "storageKey", "taskId", "taskStatus", "taskProgress",
 		"taskStage", "taskCreatedAt", "taskUpdatedAt",
 		"errorDetails", "references":
 		return true
@@ -157,7 +160,7 @@ func PublicCanvasProject(project canvasmodel.CanvasProject, token string) (Publi
 	allowedResources := map[string]bool{}
 	result := PublicCanvasProjectView{
 		ID: source["id"], Title: source["title"], CreatedAt: source["createdAt"], UpdatedAt: source["updatedAt"],
-		BackgroundMode: source["backgroundMode"], ShowImageInfo: source["showImageInfo"],
+		BackgroundMode: source["backgroundMode"], ConnectionStyle: source["connectionStyle"], ShowImageInfo: source["showImageInfo"],
 		Viewport: normalizeCanvasViewport(source["viewport"]), Connections: publicCanvasConnections(source["connections"]),
 		ChatSessions: []any{}, ActiveChatID: nil,
 	}
@@ -189,16 +192,82 @@ func publicCanvasNode(value any, token string, allowedResources map[string]bool)
 		}
 		publicMetadata[key] = scrubPublicCanvasValue(item)
 	}
-	resourceID := firstCanvasResourceID(fmt.Sprint(metadata["storageKey"]), fmt.Sprint(metadata["content"]))
-	if resourceID != "" {
-		allowedResources[resourceID] = true
-		publicMetadata["content"] = sharedCanvasResourceURL(token, resourceID)
-	} else if nodeType := fmt.Sprint(node["type"]); nodeType == "image" || nodeType == "video" || nodeType == "audio" || nodeType == "panorama" {
-		delete(publicMetadata, "content")
+	nodeType := canvasStringValue(node["type"])
+	if isCanvasMediaKind(nodeType) {
+		resourceID := ""
+		for _, candidate := range []string{
+			canvasStringValue(metadata["storageKey"]),
+			canvasStringValue(metadata["resourceKey"]),
+			canvasStringValue(metadata["content"]),
+		} {
+			if ids := sharedassets.ExtractResourceIDsFromDirectValues(candidate); len(ids) > 0 {
+				resourceID = ids[0]
+				break
+			}
+		}
+		if resourceID != "" {
+			allowedResources[resourceID] = true
+			publicMetadata["content"] = sharedCanvasResourceURL(token, resourceID)
+		} else {
+			delete(publicMetadata, "content")
+		}
 	}
+	rewritePublicCanvasPreviewMetadata(metadata, publicMetadata, token, allowedResources)
 	delete(publicMetadata, "storageKey")
+	delete(publicMetadata, "resourceKey")
+	// 收集已通过白名单净化的公开 metadata 中内嵌的全部合法资源 ID（如多 URL Markdown、richText 内 resourceKey/resourceId），
+	// 供公开分享资源访问与跨账号克隆单源复用。
+	for _, id := range sharedassets.ExtractResourceIDsFromAny(publicMetadata) {
+		allowedResources[id] = true
+	}
 	result.Metadata = publicMetadata
 	return result, true
+}
+
+// rewritePublicCanvasPreviewMetadata 将视频封面字段（previewContent / videoPreview）中的站内资源引用重写为公开分享资源 URL，
+// 既保证公开分享浏览与跨账号克隆保留视频封面，又绝不泄露源账号 storageKey/assetId。
+func rewritePublicCanvasPreviewMetadata(rawMeta, publicMeta map[string]any, token string, allowedResources map[string]bool) {
+	if rawPreview := canvasStringValue(rawMeta["previewContent"]); rawPreview != "" {
+		if ids := sharedassets.ExtractResourceIDsFromDirectValues(rawPreview); len(ids) > 0 {
+			allowedResources[ids[0]] = true
+			publicMeta["previewContent"] = sharedCanvasResourceURL(token, ids[0])
+		}
+	}
+	switch rawVP := rawMeta["videoPreview"].(type) {
+	case string:
+		if ids := sharedassets.ExtractResourceIDsFromDirectValues(rawVP); len(ids) > 0 {
+			allowedResources[ids[0]] = true
+			publicMeta["videoPreview"] = sharedCanvasResourceURL(token, ids[0])
+		}
+	case map[string]any:
+		publicVP, _ := publicMeta["videoPreview"].(map[string]any)
+		if publicVP == nil {
+			return
+		}
+		delete(publicVP, "resourceKey")
+		delete(publicVP, "resource_key")
+		resourceID := ""
+		for _, field := range []string{"storageKey", "resourceKey", "content", "url", "posterUrl", "coverUrl"} {
+			if ids := sharedassets.ExtractResourceIDsFromDirectValues(canvasStringValue(rawVP[field])); len(ids) > 0 {
+				resourceID = ids[0]
+				break
+			}
+		}
+		if resourceID != "" {
+			allowedResources[resourceID] = true
+			sharedURL := sharedCanvasResourceURL(token, resourceID)
+			rewroteField := false
+			for _, field := range []string{"content", "url", "posterUrl", "coverUrl"} {
+				if canvasStringValue(rawVP[field]) != "" {
+					publicVP[field] = sharedURL
+					rewroteField = true
+				}
+			}
+			if !rewroteField {
+				publicVP["content"] = sharedURL
+			}
+		}
+	}
 }
 
 func publicCanvasConnections(value any) []PublicCanvasConnection {

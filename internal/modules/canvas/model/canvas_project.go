@@ -4,15 +4,16 @@ import "time"
 
 type CanvasProject struct {
 	// OwnerKey 是跨模块统一归属键（个人空间为用户 ID，团队预留 t:<teamID>），持久化列名 owner_key。
-	OwnerKey     string `json:"ownerKey" gorm:"column:owner_key;primaryKey;size:80;index:idx_canvas_projects_owner_updated,priority:1;index:idx_canvas_projects_owner_title,priority:1;index:idx_canvas_projects_owner_nodes,priority:1"`
-	ID           string `json:"id" gorm:"primaryKey"`
-	ProjectData  string `json:"projectData"`
-	Title        string `json:"title" gorm:"size:200;not null;default:'';index:idx_canvas_projects_owner_title,priority:2"`
-	NodeCount    int    `json:"nodeCount" gorm:"type:integer;not null;default:0;index:idx_canvas_projects_owner_nodes,priority:2"`
-	ThumbnailURL string `json:"thumbnailUrl" gorm:"type:text;not null;default:''"`
-	Revision     int64  `json:"revision" gorm:"not null;default:1"`
-	CreatedAt    string `json:"createdAt" gorm:"size:64"`
-	UpdatedAt    string `json:"updatedAt" gorm:"index:idx_canvas_projects_owner_updated,priority:2"`
+	OwnerKey              string `json:"ownerKey" gorm:"column:owner_key;primaryKey;size:80;index:idx_canvas_projects_owner_updated,priority:1;index:idx_canvas_projects_owner_title,priority:1;index:idx_canvas_projects_owner_nodes,priority:1"`
+	ID                    string `json:"id" gorm:"primaryKey"`
+	ProjectData           string `json:"projectData"`
+	Title                 string `json:"title" gorm:"size:200;not null;default:'';index:idx_canvas_projects_owner_title,priority:2"`
+	NodeCount             int    `json:"nodeCount" gorm:"type:integer;not null;default:0;index:idx_canvas_projects_owner_nodes,priority:2"`
+	ThumbnailURL          string `json:"thumbnailUrl" gorm:"type:text;not null;default:''"`
+	PreviewThumbnailsJSON string `json:"previewThumbnailsJson" gorm:"type:text;not null;default:'[]'"`
+	Revision              int64  `json:"revision" gorm:"not null;default:1"`
+	CreatedAt             string `json:"createdAt" gorm:"size:64"`
+	UpdatedAt             string `json:"updatedAt" gorm:"index:idx_canvas_projects_owner_updated,priority:2"`
 }
 
 type CanvasEditProof struct {

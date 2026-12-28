@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	storageservice "mfncanvas/internal/modules/storage/service"
+	sharedassets "mfncanvas/internal/shared/assets"
 
 	"gorm.io/gorm"
 )
@@ -33,12 +34,38 @@ func RepairPurgedCanvasMediaOnSave(tx *gorm.DB, ownerKey string, before, candida
 	if tx == nil || len(before) == 0 || len(candidate) == 0 {
 		return candidate, nil
 	}
-	previous, err := collectDocumentResourceReferencePaths(before)
-	if err != nil {
+	var beforeDoc map[string]any
+	if err := json.Unmarshal(before, &beforeDoc); err != nil {
 		return nil, fmt.Errorf("读取已保存画布资源引用失败: %w", err)
 	}
-	if len(previous) == 0 {
+	var candidateDoc map[string]any
+	if err := json.Unmarshal(candidate, &candidateDoc); err != nil {
+		return nil, fmt.Errorf("读取待保存画布资源引用失败: %w", err)
+	}
+	nextDoc, repaired, _, err := RepairPurgedCanvasMediaOnSaveDoc(tx, ownerKey, beforeDoc, candidateDoc, activeAssets...)
+	if err != nil {
+		return nil, err
+	}
+	if !repaired {
 		return candidate, nil
+	}
+	return json.Marshal(nextDoc)
+}
+
+// RepairPurgedCanvasMediaOnSaveDoc 直接基于已解析的内存 beforeDoc/candidateDoc 执行历史断链修复与共享素材重绑：
+// 零重复 json.Unmarshal / json.Marshal；若已查询过本事务内的 ready 资源集则一并返回供 validateMedia 复用。
+func RepairPurgedCanvasMediaOnSaveDoc(
+	tx *gorm.DB,
+	ownerKey string,
+	beforeDoc, candidateDoc map[string]any,
+	activeAssets ...ActiveAssetsLoader,
+) (map[string]any, bool, map[string]struct{}, error) {
+	if tx == nil || beforeDoc == nil || candidateDoc == nil {
+		return candidateDoc, false, nil, nil
+	}
+	previous := collectDocResourceReferencePaths(beforeDoc)
+	if len(previous) == 0 {
+		return candidateDoc, false, nil, nil
 	}
 	oldReferences := make(map[canvasResourceReferencePath]struct{}, len(previous))
 	oldResourceIDs := make(map[string]struct{}, len(previous))
@@ -46,10 +73,7 @@ func RepairPurgedCanvasMediaOnSave(tx *gorm.DB, ownerKey string, before, candida
 		oldReferences[ref] = struct{}{}
 		oldResourceIDs[ref.id] = struct{}{}
 	}
-	current, err := collectDocumentResourceReferencePaths(candidate)
-	if err != nil {
-		return nil, fmt.Errorf("读取待保存画布资源引用失败: %w", err)
-	}
+	current := collectDocResourceReferencePaths(candidateDoc)
 	allIDs := make(map[string]struct{}, len(oldResourceIDs)+len(current))
 	for id := range oldResourceIDs {
 		allIDs[id] = struct{}{}
@@ -59,7 +83,7 @@ func RepairPurgedCanvasMediaOnSave(tx *gorm.DB, ownerKey string, before, candida
 	}
 	ready, err := storageservice.ReadyResourceIDs(tx, ownerKey, sortedStringSet(allIDs))
 	if err != nil {
-		return nil, err
+		return nil, false, nil, err
 	}
 	stale := make(map[canvasResourceReferencePath]struct{})
 	for _, ref := range current {
@@ -70,72 +94,50 @@ func RepairPurgedCanvasMediaOnSave(tx *gorm.DB, ownerKey string, before, candida
 			stale[ref] = struct{}{}
 		}
 	}
-	var document any
+	workingDoc := candidateDoc
+	repaired := false
 	if len(stale) > 0 {
-		if err := json.Unmarshal(candidate, &document); err != nil {
-			return nil, err
+		if sanitized, ok := sanitizePurgedCanvasValue(candidateDoc, "", "", stale).(map[string]any); ok {
+			workingDoc = sanitized
 		}
-		var previousDocument any
-		if err := json.Unmarshal(before, &previousDocument); err != nil {
-			return nil, err
-		}
-		document = sanitizePurgedCanvasValue(document, "", "", stale)
-		resetPurgedCanvasNodeTaskBindings(document, previousDocument, stale, ready)
+		resetPurgedCanvasNodeTaskBindings(workingDoc, beforeDoc, stale, ready)
+		repaired = true
 	}
 	var loader ActiveAssetsLoader
 	if len(activeAssets) > 0 {
 		loader = activeAssets[0]
 	}
 	if loader != nil {
-		if document == nil {
-			if err := json.Unmarshal(candidate, &document); err != nil {
-				return nil, err
-			}
-		}
-		rebound, err := rebindDeletedCanvasAssets(tx, ownerKey, before, document, ready, loader)
+		rebound, err := rebindDeletedCanvasAssetsDoc(tx, ownerKey, beforeDoc, workingDoc, ready, loader)
 		if err != nil {
-			return nil, err
+			return nil, false, nil, err
 		}
-		if len(stale) == 0 && !rebound {
-			return candidate, nil
+		if rebound {
+			repaired = true
 		}
-		return json.Marshal(document)
 	}
-	if len(stale) == 0 {
-		return candidate, nil
-	}
-	return json.Marshal(document)
+	return workingDoc, repaired, ready, nil
 }
 
-// rebindDeletedCanvasAssets 对齐影策：当画布节点已持久化的 assetId 已被删除（或不再指向该资源），
+// rebindDeletedCanvasAssetsDoc 对齐影策：当画布节点已持久化的 assetId 已被删除（或不再指向该资源），
 // 但底层 resource 仍属本人 ready 状态时，优先自动重绑到同一用户的另一关联活跃素材；
 // 若已无其他活跃素材行引用该资源，则清除陈旧 metadata.assetId 并保留有效 resource，解除 409 锁死。
-func rebindDeletedCanvasAssets(
+func rebindDeletedCanvasAssetsDoc(
 	tx *gorm.DB,
 	ownerKey string,
-	before json.RawMessage,
-	document any,
+	beforeDoc map[string]any,
+	document map[string]any,
 	ready map[string]struct{},
 	loadActiveAssets ActiveAssetsLoader,
 ) (bool, error) {
 	if loadActiveAssets == nil {
 		return false, nil
 	}
-	previous, _, err := CanvasMediaAssetReferences(before)
-	if err != nil {
-		return false, err
-	}
+	previous, _ := CanvasMediaAssetReferencesFromDoc(beforeDoc)
 	if len(previous) == 0 {
 		return false, nil
 	}
-	encoded, err := json.Marshal(document)
-	if err != nil {
-		return false, err
-	}
-	current, _, err := CanvasMediaAssetReferences(encoded)
-	if err != nil {
-		return false, err
-	}
+	current, _ := CanvasMediaAssetReferencesFromDoc(document)
 	oldBindings := make(map[canvasMediaAssetBindingKey]struct{}, len(previous))
 	for _, ref := range previous {
 		if ref.AssetID == "" {
@@ -230,11 +232,9 @@ func setOrClearCanvasNodeAssetID(document any, nodeID, assetID string) bool {
 	if !ok {
 		return false
 	}
-	nodes, _ := root["nodes"].([]any)
-	for _, value := range nodes {
-		node, _ := value.(map[string]any)
+	apply := func(node map[string]any) bool {
 		if node == nil || canvasStringValue(node["id"]) != nodeID {
-			continue
+			return false
 		}
 		metadata, _ := node["metadata"].(map[string]any)
 		if metadata == nil {
@@ -250,17 +250,28 @@ func setOrClearCanvasNodeAssetID(document any, nodeID, assetID string) bool {
 		metadata["assetId"] = assetID
 		return true
 	}
+	switch nodes := root["nodes"].(type) {
+	case []map[string]any:
+		for _, node := range nodes {
+			if apply(node) {
+				return true
+			}
+		}
+	case []any:
+		for _, value := range nodes {
+			node, _ := value.(map[string]any)
+			if apply(node) {
+				return true
+			}
+		}
+	}
 	return false
 }
 
-func collectDocumentResourceReferencePaths(raw json.RawMessage) ([]canvasResourceReferencePath, error) {
-	var value any
-	if err := json.Unmarshal(raw, &value); err != nil {
-		return nil, err
-	}
+func collectDocResourceReferencePaths(doc any) []canvasResourceReferencePath {
 	refs := make([]canvasResourceReferencePath, 0)
-	walkDocumentResourceReferencePaths(value, "", "", &refs)
-	return refs, nil
+	walkDocumentResourceReferencePaths(doc, "", "", &refs)
+	return refs
 }
 
 func walkDocumentResourceReferencePaths(value any, parentKey, path string, into *[]canvasResourceReferencePath) {
@@ -275,8 +286,10 @@ func walkDocumentResourceReferencePaths(value any, parentKey, path string, into 
 			child := item[key]
 			childPath := joinCanvasReferencePath(path, key)
 			if text, ok := child.(string); ok {
-				if id := canvasPurgedResourceIDForField(key, text); id != "" {
-					*into = append(*into, canvasResourceReferencePath{path: childPath, id: id})
+				if ids := canvasPurgedResourceIDsForField(key, text); len(ids) > 0 {
+					for _, id := range ids {
+						*into = append(*into, canvasResourceReferencePath{path: childPath, id: id})
+					}
 					continue
 				}
 			}
@@ -286,11 +299,18 @@ func walkDocumentResourceReferencePaths(value any, parentKey, path string, into 
 		for index, child := range item {
 			childPath := canvasReferenceArrayPath(path, index, child)
 			if text, ok := child.(string); ok {
-				if id := canvasPurgedResourceIDForField(parentKey, text); id != "" {
-					*into = append(*into, canvasResourceReferencePath{path: childPath, id: id})
+				if ids := canvasPurgedResourceIDsForField(parentKey, text); len(ids) > 0 {
+					for _, id := range ids {
+						*into = append(*into, canvasResourceReferencePath{path: childPath, id: id})
+					}
 					continue
 				}
 			}
+			walkDocumentResourceReferencePaths(child, parentKey, childPath, into)
+		}
+	case []map[string]any:
+		for index, child := range item {
+			childPath := canvasReferenceArrayPath(path, index, child)
 			walkDocumentResourceReferencePaths(child, parentKey, childPath, into)
 		}
 	}
@@ -312,11 +332,12 @@ func sanitizePurgedCanvasValue(value any, parentKey, path string, stale map[canv
 				continue
 			}
 			if text, ok := child.(string); ok {
-				if id := canvasPurgedResourceIDForField(key, text); id != "" {
-					if _, remove := stale[canvasResourceReferencePath{path: childPath, id: id}]; remove {
-						continue
-					}
+				cleaned, drop := sanitizePurgedStringAtPath(key, childPath, text, stale)
+				if drop {
+					continue
 				}
+				result[key] = cleaned
+				continue
 			}
 			sanitized := sanitizePurgedCanvasValue(child, key, childPath, stale)
 			if key == "mediaVersions" {
@@ -335,11 +356,22 @@ func sanitizePurgedCanvasValue(value any, parentKey, path string, stale map[canv
 				continue
 			}
 			if text, ok := child.(string); ok {
-				if id := canvasPurgedResourceIDForField(parentKey, text); id != "" {
-					if _, remove := stale[canvasResourceReferencePath{path: childPath, id: id}]; remove {
-						continue
-					}
+				cleaned, drop := sanitizePurgedStringAtPath(parentKey, childPath, text, stale)
+				if drop {
+					continue
 				}
+				result = append(result, cleaned)
+				continue
+			}
+			result = append(result, sanitizePurgedCanvasValue(child, parentKey, childPath, stale))
+		}
+		return result
+	case []map[string]any:
+		result := make([]any, 0, len(item))
+		for index, child := range item {
+			childPath := canvasReferenceArrayPath(path, index, child)
+			if parentKey == "mediaVersions" && canvasValueHasPurgedReference(child, childPath, stale) {
+				continue
 			}
 			result = append(result, sanitizePurgedCanvasValue(child, parentKey, childPath, stale))
 		}
@@ -349,29 +381,44 @@ func sanitizePurgedCanvasValue(value any, parentKey, path string, stale map[canv
 	}
 }
 
+func docNodesSlice(root map[string]any) []map[string]any {
+	if root == nil {
+		return nil
+	}
+	switch raw := root["nodes"].(type) {
+	case []map[string]any:
+		return raw
+	case []any:
+		out := make([]map[string]any, 0, len(raw))
+		for _, item := range raw {
+			if node, ok := item.(map[string]any); ok && node != nil {
+				out = append(out, node)
+			}
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
 func resetPurgedCanvasNodeTaskBindings(document, previousDocument any, stale map[canvasResourceReferencePath]struct{}, ready map[string]struct{}) {
 	root, ok := document.(map[string]any)
 	if !ok {
 		return
 	}
 	previousRoot, _ := previousDocument.(map[string]any)
-	previousNodes, _ := previousRoot["nodes"].([]any)
+	previousNodes := docNodesSlice(previousRoot)
 	previousMetadata := make(map[string]map[string]any, len(previousNodes))
-	for _, value := range previousNodes {
-		node, _ := value.(map[string]any)
+	for _, node := range previousNodes {
 		id, _ := node["id"].(string)
 		metadata, _ := node["metadata"].(map[string]any)
 		if id != "" && metadata != nil {
 			previousMetadata[id] = metadata
 		}
 	}
-	nodes, ok := root["nodes"].([]any)
-	if !ok {
-		return
-	}
-	for _, value := range nodes {
-		node, ok := value.(map[string]any)
-		if !ok {
+	nodes := docNodesSlice(root)
+	for _, node := range nodes {
+		if !isCanvasMediaKind(canvasStringValue(node["type"])) {
 			continue
 		}
 		metadata, ok := node["metadata"].(map[string]any)
@@ -441,16 +488,51 @@ func canvasValueHasPurgedReference(value any, prefix string, stale map[canvasRes
 	return false
 }
 
-func canvasPurgedResourceIDForField(field, value string) string {
-	lower := strings.ToLower(strings.TrimSpace(field))
-	switch lower {
-	case "resourceid", "resource_id", "resourceids", "sampleresourceid", "referenceresourceid", "referenceresourceids":
-		if id := storageservice.ParseResourceID(value); id != "" {
-			return id
-		}
-		return storageservice.ValidResourceID(value)
+func isCanvasBareResourceIDField(field string) bool {
+	switch strings.ToLower(strings.TrimSpace(field)) {
+	case "resourceid", "resource_id", "resourceids", "resourcekey", "resource_key", "sampleresourceid", "referenceresourceid", "referenceresourceids":
+		return true
+	default:
+		return false
 	}
-	return storageservice.ParseResourceID(value)
+}
+
+func canvasPurgedResourceIDsForField(field, value string) []string {
+	if isCanvasBareResourceIDField(field) {
+		return sharedassets.ExtractResourceIDsFromDirectValues(value)
+	}
+	return sharedassets.ExtractResourceIDsFromAny(value)
+}
+
+// sanitizePurgedStringAtPath 对命中历史断链集合的字符串值执行精准剥离：
+// 裸 ID 或整串即为失效 URL 时返回 drop=true 移除该键；多 URL 文本/Markdown 仅移除失效 URL 并保留健康 URL 与正文。
+func sanitizePurgedStringAtPath(field, path, text string, stale map[canvasResourceReferencePath]struct{}) (string, bool) {
+	ids := canvasPurgedResourceIDsForField(field, text)
+	if len(ids) == 0 {
+		return text, false
+	}
+	staleIDs := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		if _, remove := stale[canvasResourceReferencePath{path: path, id: id}]; remove {
+			staleIDs[id] = struct{}{}
+		}
+	}
+	if len(staleIDs) == 0 {
+		return text, false
+	}
+	if isCanvasBareResourceIDField(field) {
+		if _, remove := staleIDs[strings.TrimSpace(text)]; remove {
+			return "", true
+		}
+	}
+	cleaned, changed := sharedassets.StripResourceRefsInText(text, staleIDs)
+	if !changed {
+		return text, false
+	}
+	if strings.TrimSpace(cleaned) == "" {
+		return "", true
+	}
+	return cleaned, false
 }
 
 func joinCanvasReferencePath(parent, child string) string {

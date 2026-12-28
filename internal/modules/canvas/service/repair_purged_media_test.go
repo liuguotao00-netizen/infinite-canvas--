@@ -142,3 +142,82 @@ func TestRepairPurgedCanvasMediaOnSave(t *testing.T) {
 		t.Fatalf("healthy node must stay intact, got %#v", keepMeta)
 	}
 }
+
+func TestCanvasAssetGuardDetectsTextNodeEmbeddedResourcesAndRepairStripsOnlyPurgedURLs(t *testing.T) {
+	store := testdb.OpenTestDB(t)
+	const owner = "owner-text-embedded"
+	now := time.Now().UTC()
+	for _, id := range []string{"res-text-keep-1", "res-text-keep-2"} {
+		if err := storagerepository.NewStore(store).CreateResource(&storagedto.Resource{
+			ID: id, UserID: owner, Kind: "image", Status: storagedto.ResourceStatusReady,
+			Provider: "local", ObjectKey: "repair/" + id + ".png", MimeType: "image/png", Size: 8,
+			CreatedAt: now, UpdatedAt: now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	persisted := json.RawMessage(`{
+		"id": "canvas-text-embedded",
+		"title": "文本内嵌多图",
+		"nodes": [
+			{
+				"id": "n-text",
+				"type": "text",
+				"title": "分镜说明",
+				"metadata": {
+					"content": "首图 ![A](/api/resources/res-text-keep-1/file)，已删 ![B](/api/resources/res-text-purged/file?v=1)，尾图 [C](resource:res-text-keep-2)！"
+				}
+			}
+		],
+		"connections": []
+	}`)
+
+	// 1. 反向素材守卫必须覆盖非媒体节点（text）的 metadata.content 全部内嵌资源（归类为 primary）。
+	refs, err := CanvasAssetReferences(persisted)
+	if err != nil {
+		t.Fatalf("CanvasAssetReferences failed: %v", err)
+	}
+	primaryRes := map[string]bool{}
+	for _, ref := range refs {
+		if ref.NodeID == "n-text" && ref.Scope == CanvasAssetReferenceScopePrimary && ref.ResourceID != "" {
+			primaryRes[ref.ResourceID] = true
+		}
+	}
+	for _, wantID := range []string{"res-text-keep-1", "res-text-purged", "res-text-keep-2"} {
+		if !primaryRes[wantID] {
+			t.Fatalf("text node embedded resource %q missing from primary refs: %+v", wantID, refs)
+		}
+	}
+
+	// 2. 断链修复在多 URL 文本中仅精准剥离已强删的 res-text-purged，完整保留同一段文本中的其余健康 URL，
+	// 且对本次保存新引入的无效 res-text-forged 原样保留交由 validateMediaTx 拦截。
+	candidate := json.RawMessage(`{
+		"id": "canvas-text-embedded",
+		"title": "文本内嵌多图",
+		"nodes": [
+			{
+				"id": "n-text",
+				"type": "text",
+				"title": "分镜说明",
+				"metadata": {
+					"content": "首图 ![A](/api/resources/res-text-keep-1/file)，已删 ![B](/api/resources/res-text-purged/file?v=1)，新造 ![D](/api/resources/res-text-forged/file)，尾图 [C](resource:res-text-keep-2)！"
+				}
+			}
+		],
+		"connections": []
+	}`)
+	repaired, err := RepairPurgedCanvasMediaOnSave(store, owner, persisted, candidate)
+	if err != nil {
+		t.Fatalf("RepairPurgedCanvasMediaOnSave failed: %v", err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(repaired, &doc); err != nil {
+		t.Fatal(err)
+	}
+	gotContent := doc["nodes"].([]any)[0].(map[string]any)["metadata"].(map[string]any)["content"].(string)
+	wantContent := "首图 ![A](/api/resources/res-text-keep-1/file)，已删 ![B]()，新造 ![D](/api/resources/res-text-forged/file)，尾图 [C](resource:res-text-keep-2)！"
+	if gotContent != wantContent {
+		t.Fatalf("multi-URL text repair mismatch:\n got: %q\nwant: %q", gotContent, wantContent)
+	}
+}

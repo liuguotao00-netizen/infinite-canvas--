@@ -304,6 +304,113 @@ func (svc Service) admitFileUploadForUser(userID string, incomingBytes int64, ge
 	return nil
 }
 
+// WithAccountQuota 在账号级进程内配额互斥锁内执行回调（供跨模块写入复用统一最外层锁序）。
+func (svc Service) WithAccountQuota(userID string, fn func() error) error {
+	return svc.runtime().WithQuota(strings.TrimSpace(userID), fn)
+}
+
+// PrecheckCloneQuota 在克隆源媒体文件下载前，按明确 targetUserID 执行一次性只读配额预检：
+//   - 严禁空 userID 隐式放行；
+//   - 校验目标账号存储可写；
+//   - 按与 StoreGeneratedResourceFromFileContext 落盘一致的 GeneratedFileMB 口径逐项校验单文件体积；
+//   - 按总拷贝体积一次性只读校验总存储配额（StoredFileGB + 有效扩容）与每日上传限额（DailyUploadMB），
+//     绝不提前扣减 user_daily_upload_usages，避免下载或落库中途失败永久白扣日配额。
+func (svc Service) PrecheckCloneQuota(userID string, fileSizes []int64) error {
+	userID = strings.TrimSpace(userID)
+	if userID == "" {
+		return kernel.BadRequest("存储配额校验缺少目标用户")
+	}
+	return svc.runtime().WithQuota(userID, func() error {
+		if err := svc.requireStorageWritable(userID); err != nil {
+			return err
+		}
+		runtimePolicy, err := svc.runtimePolicy()
+		if err != nil {
+			return err
+		}
+		policy := runtimePolicy.Resource
+		maxFile := storageMegabytes(policy.GeneratedFileMB)
+		var totalBytes int64
+		for _, size := range fileSizes {
+			if size < 0 {
+				return StorageCapacityError(kernel.ReasonUploadFileTooLarge, "分享画布中的媒体文件大小无效")
+			}
+			if maxFile > 0 && size > maxFile {
+				return StorageCapacityError(kernel.ReasonUploadFileTooLarge, fmt.Sprintf("单个媒体文件必须不超过 %dMB", policy.GeneratedFileMB))
+			}
+			if size > maxUserStoredFileBytes-totalBytes {
+				return StorageCapacityError(kernel.ReasonStorageCapacityExceeded, "分享画布总媒体体积超出平台存储配额")
+			}
+			totalBytes += size
+		}
+		if totalBytes <= 0 {
+			return nil
+		}
+		now := time.Now().UTC()
+		storeRepo := storagerepository.NewStore(svc.store)
+		totalQuota, _, _, unlimited, err := EffectiveFileQuotaBytes(svc.store, userID, policyFileQuotaBytes(policy), now)
+		if err != nil {
+			return err
+		}
+		if !unlimited && totalQuota > 0 {
+			used, err := storeRepo.SumStorageBytesByUser(userID)
+			if err != nil {
+				return err
+			}
+			reserved, err := storeRepo.SumActiveReservedBytesTx(svc.store, userID, now)
+			if err != nil {
+				return err
+			}
+			if used+reserved+totalBytes > totalQuota {
+				return StorageCapacityError(kernel.ReasonStorageCapacityExceeded, "已达到平台存储配额，无法继续克隆")
+			}
+		}
+		dailyLimit := storageMegabytes(policy.DailyUploadMB)
+		if dailyLimit > 0 {
+			day := now.Format("2006-01-02")
+			dailyUsed, err := storeRepo.GetDailyUploadBytes(userID, day)
+			if err != nil {
+				return err
+			}
+			if dailyUsed+totalBytes > dailyLimit {
+				return StorageCapacityError(kernel.ReasonDailyUploadExceeded, "今日上传额度不足，无法克隆该分享画布")
+			}
+		}
+		return nil
+	})
+}
+
+// ChargeDailyUploadBytesTx 在调用方已持外层账号配额锁的写事务 tx 内原子校验并记账目标用户今日上传字节：
+// 事务回滚即自动撤销记账，绝不残留白扣日额度；严禁丢弃 tx 改用外层连接池。
+func (svc Service) ChargeDailyUploadBytesTx(tx *gorm.DB, userID string, incomingBytes int64) error {
+	if tx == nil {
+		return errors.New("日上传配额扣减缺少事务连接")
+	}
+	userID = strings.TrimSpace(userID)
+	if userID == "" {
+		return kernel.BadRequest("日上传配额扣减缺少目标用户")
+	}
+	if incomingBytes <= 0 {
+		return nil
+	}
+	runtimePolicy, err := svc.runtimePolicyInTx(tx)
+	if err != nil {
+		return err
+	}
+	dailyLimit := storageMegabytes(runtimePolicy.Resource.DailyUploadMB)
+	if dailyLimit <= 0 {
+		return nil
+	}
+	day := time.Now().UTC().Format("2006-01-02")
+	if err := storagerepository.ReserveDailyUploadBytesTx(tx, userID, day, incomingBytes, dailyLimit); err != nil {
+		if errors.Is(err, storagerepository.ErrDailyUploadLimitExceeded) {
+			return StorageCapacityError(kernel.ReasonDailyUploadExceeded, err.Error())
+		}
+		return err
+	}
+	return nil
+}
+
 // CurrentUserStorageUsage 返回当前登录用户分层存储占用。
 func (svc Service) CurrentUserStorageUsage(ctx context.Context) (UserStorageUsage, error) {
 	actor, err := svc.actorFromContext(ctx)
