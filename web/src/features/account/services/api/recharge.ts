@@ -2,7 +2,7 @@ import { apiGet, apiPost } from "@/shared/api/client";
 
 type TopupProductKind = "credits" | "storage" | "membership";
 
-type TopupProduct = {
+export type TopupProduct = {
     id: string;
     name: string;
     description?: string;

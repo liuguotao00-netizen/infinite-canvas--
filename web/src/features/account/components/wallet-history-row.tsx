@@ -1,7 +1,7 @@
-import { Typography } from "antd";
 import dayjs from "dayjs";
 
 import { billingLogPresentation, creditLogTypeLabels, formatMicroCredits, type BillingLogProjection } from "@/shared/lib/credit-ledger";
+import { cn } from "@/shared/lib/utils";
 import type { WalletHistoryEntry } from "@/features/account/services/api/wallet";
 
 type Props = {
@@ -18,7 +18,7 @@ function ledgerAmount(entry: WalletHistoryEntry) {
     return { text: `${amount > 0 ? "+" : ""}${amount}`, positive: amount > 0, negative: amount < 0 };
 }
 
-/** 结构对齐影策 workspace-wallet-history-row（文案来自 credit-ledger） */
+/** 账单流水单行展示：无外盒细横线文档流，时间与金额变动等宽右对齐。 */
 export function WalletHistoryRow({ entry }: Props) {
     const billing = entry.type === "billing";
     const presentation = billing ? billingLogPresentation(entry as BillingLogProjection) : null;
@@ -34,21 +34,34 @@ export function WalletHistoryRow({ entry }: Props) {
     const amount = ledgerAmount(entry);
 
     return (
-        <article className="flex flex-wrap items-start justify-between gap-2 border-b border-zinc-200 py-3 dark:border-zinc-800">
+        <article className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 transition-colors hover:bg-white/70 dark:hover:bg-zinc-900/70">
             <div className="min-w-0 flex-1">
-                <Typography.Text strong>{title}</Typography.Text>
+                <div className="text-[13.5px] font-medium text-zinc-900 dark:text-zinc-100">{title}</div>
                 {descriptionParts.length > 0 ? (
-                    <div className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">{descriptionParts.join(" · ")}</div>
+                    <div className="mt-0.5 truncate text-xs text-zinc-500 dark:text-zinc-400">
+                        {descriptionParts.join(" · ")}
+                    </div>
                 ) : null}
             </div>
-            <time className="shrink-0 text-xs text-zinc-500" dateTime={entry.createdAt}>
-                {dayjs(entry.createdAt).format("YYYY-MM-DD HH:mm:ss")}
-            </time>
-            {!billing ? (
-                <Typography.Text className="shrink-0 tabular-nums" type={amount.positive ? "success" : amount.negative ? "danger" : undefined}>
-                    {amount.text}
-                </Typography.Text>
-            ) : null}
+            <div className="flex shrink-0 items-center gap-5">
+                <time className="w-[116px] text-right font-mono text-xs tabular-nums text-zinc-400 dark:text-zinc-500" dateTime={entry.createdAt}>
+                    {dayjs(entry.createdAt).format("YYYY-MM-DD HH:mm")}
+                </time>
+                {!billing ? (
+                    <span
+                        className={cn(
+                            "min-w-[80px] text-right font-mono text-sm font-medium tabular-nums",
+                            amount.positive
+                                ? "text-emerald-600 dark:text-emerald-400"
+                                : amount.negative
+                                  ? "text-zinc-950 dark:text-zinc-100"
+                                  : "text-zinc-400",
+                        )}
+                    >
+                        {amount.text}
+                    </span>
+                ) : null}
+            </div>
         </article>
     );
 }

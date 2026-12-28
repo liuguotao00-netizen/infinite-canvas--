@@ -1,5 +1,5 @@
-export { AccountCenterModal } from "./components/account-center-modal-lazy";
 export { AnnouncementBanner } from "./components/announcement-banner";
+export { VersionReleaseContent } from "./components/version-release-content";
 
 export { AppTopNav } from "./components/app-top-nav";
 export { bannerAnnouncementBarStyle, BannerAnnouncementLinkHint, BannerAnnouncementTitle } from "./components/banner-announcement-content";

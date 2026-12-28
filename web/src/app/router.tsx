@@ -9,7 +9,6 @@ import {
     AdminAssetsPage,
     AdminAuditEventsPage,
     AdminChannelsPage,
-    AdminCreditLogsPage,
     AdminCreditOperationsPage,
     AdminFeaturesPage,
     AdminHomeBannersPage,
@@ -50,8 +49,12 @@ const InspirationPage = lazy(() => import("@/app/(user)/inspiration/page"));
 const PluginsPage = lazy(() => import("@/app/(user)/plugins/page"));
 const AssetsPage = lazy(() => import("@/app/(user)/assets/page"));
 const RechargePage = lazy(() => import("@/app/(user)/recharge/page"));
-const AccountSecurityPage = lazy(() => import("@/app/(user)/account/security/page"));
-const AccountBillingPage = lazy(() => import("@/app/(user)/account/billing/page"));
+const AccountLayout = lazy(() => import("@/features/account").then((mod) => ({ default: mod.AccountLayout })));
+const AccountSecurityPage = lazy(() => import("@/features/account").then((mod) => ({ default: mod.SecurityView })));
+const AccountBillingPage = lazy(() => import("@/features/account").then((mod) => ({ default: mod.BillingView })));
+const AccountPreferencesPage = lazy(() => import("@/features/account").then((mod) => ({ default: mod.AppPreferencesPanel })));
+const AccountMemoryPage = lazy(() => import("@/features/account").then((mod) => ({ default: mod.AccountMemoryView })));
+const AccountVersionPage = lazy(() => import("@/features/layout").then((mod) => ({ default: mod.VersionReleaseContent })));
 
 const NotFoundPage = lazy(() => import("@/app/not-found"));
 
@@ -91,8 +94,18 @@ export const router = createBrowserRouter([
                     { path: "assets", element: lazyPage(AssetsPage) },
                     { path: "asset-library", element: <Navigate to="/inspiration" replace /> },
                     { path: "recharge", element: lazyPage(RechargePage) },
-                    { path: "account/security", element: lazyPage(AccountSecurityPage) },
-                    { path: "account/billing", element: lazyPage(AccountBillingPage) },
+                    {
+                        path: "account",
+                        element: layoutElement(AccountLayout),
+                        children: [
+                            { index: true, element: <Navigate to="/account/security" replace /> },
+                            { path: "security", element: lazyPage(AccountSecurityPage) },
+                            { path: "billing", element: lazyPage(AccountBillingPage) },
+                            { path: "preferences", element: lazyPage(AccountPreferencesPage) },
+                            { path: "memory", element: lazyPage(AccountMemoryPage) },
+                            { path: "version", element: lazyPage(AccountVersionPage) },
+                        ],
+                    },
                 ],
             },
             {
@@ -109,7 +122,6 @@ export const router = createBrowserRouter([
                     { path: "credit-operations", element: lazyPage(AdminCreditOperationsPage) },
                     { path: "payments", element: lazyPage(AdminPaymentsPage) },
                     { path: "redeem-codes", element: lazyPage(AdminRedeemCodesPage) },
-                    { path: "credit-logs", element: lazyPage(AdminCreditLogsPage) },
                     { path: "storage-settings", element: lazyPage(AdminStorageSettingsPage) },
                     { path: "user-storage", element: lazyPage(AdminUserStoragePage) },
                     { path: "storage-resources", element: lazyPage(AdminStorageResourcesPage) },

@@ -1,5 +1,5 @@
-import { Smartphone } from "lucide-react";
-import { App, Button, Flex, Form, Input, Modal, Spin, Typography } from "antd";
+import { Monitor, RefreshCw, Smartphone } from "lucide-react";
+import { App, Avatar, Button, Form, Input, Modal, Spin, Typography } from "antd";
 import dayjs from "dayjs";
 import { useNavigate } from "react-router";
 import { useCallback, useState } from "react";
@@ -269,138 +269,239 @@ export function SecurityView({
     const canDeleteByPassword = !hasPhone && hasPassword;
     const canDelete = canDeleteBySms || canDeleteByPassword;
     const displayNameValue = getAuthUserDisplayName(user);
+    const avatarUrl = user?.avatarUrl?.trim();
+    const avatarText = (displayNameValue.trim()[0] || "U").toUpperCase();
+    const isAdmin = user?.role === "admin";
+    const rawGroupLabel = user?.userGroup?.badgeLabel?.trim() || user?.userGroup?.name?.trim() || "";
+    const showGroupBadge = Boolean(rawGroupLabel && user?.userGroup?.code !== "default" && rawGroupLabel !== "默认组");
+    const joinedDate = user?.createdAt && !Number.isNaN(new Date(user.createdAt).getTime()) ? new Date(user.createdAt).toISOString().slice(0, 10) : "";
     const sessions = sessionsQuery.data || [];
     return (
-        <Flex vertical gap={20}>
-            {!hideTitle ? (
-                <div>
-                    <Typography.Title level={3} style={{ marginBottom: 4 }}>
-                        账号安全
-                    </Typography.Title>
-                    <Typography.Paragraph type="secondary" style={{ marginBottom: 0 }}>
-                        管理密码、手机号、登录设备与账号注销
-                    </Typography.Paragraph>
-                </div>
-            ) : null}
-
+        <div className="space-y-6">
             {showAccount ? (
-                <div className="rounded-xl border border-zinc-200 bg-white px-5 dark:border-zinc-800 dark:bg-zinc-950">
-                    {editingDisplayName ? (
-                        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-200 py-4 dark:border-zinc-800">
-                            <div className="min-w-0 flex-1">
-                                <div className="text-sm font-medium text-zinc-950 dark:text-zinc-100">昵称</div>
-                                <div className="mt-2 max-w-xs">
-                                    <Input
-                                        aria-label="展示昵称"
-                                        value={displayNameDraft}
-                                        maxLength={32}
-                                        placeholder="输入 1～32 个字符的展示昵称"
-                                        onChange={(event) => setDisplayNameDraft(event.target.value)}
-                                        onPressEnter={() => void submitDisplayName()}
-                                    />
+                <section>
+                    <div className="mb-2 px-1 text-xs font-medium text-zinc-500 dark:text-zinc-400">资料与凭据</div>
+                    <div className="divide-y divide-zinc-200/60 overflow-hidden rounded-xl border border-zinc-200/75 bg-zinc-50/55 dark:divide-zinc-800/70 dark:border-zinc-800/80 dark:bg-zinc-900/45">
+                        {editingDisplayName ? (
+                            <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
+                                <div className="flex min-w-0 flex-1 items-center gap-3.5">
+                                    <Avatar
+                                        size={42}
+                                        src={avatarUrl ? <img src={avatarUrl} alt={displayNameValue} referrerPolicy="no-referrer" /> : undefined}
+                                        className="!flex shrink-0 !items-center !justify-center border border-zinc-200 bg-white text-sm font-semibold text-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+                                    >
+                                        {avatarText}
+                                    </Avatar>
+                                    <div className="min-w-0 flex-1">
+                                        <div className="text-xs font-medium text-zinc-500 dark:text-zinc-400">修改昵称</div>
+                                        <div className="mt-1.5 max-w-xs">
+                                            <Input
+                                                aria-label="展示昵称"
+                                                value={displayNameDraft}
+                                                maxLength={32}
+                                                placeholder="输入 1～32 个字符的展示昵称"
+                                                onChange={(event) => setDisplayNameDraft(event.target.value)}
+                                                onPressEnter={() => void submitDisplayName()}
+                                                className="!h-8 !rounded-lg !bg-white dark:!bg-zinc-950"
+                                            />
+                                        </div>
+                                    </div>
+                                </div>
+                                <div className="flex shrink-0 items-center gap-2">
+                                    <Button size="small" onClick={() => setEditingDisplayName(false)} disabled={profileSubmitting}>
+                                        取消
+                                    </Button>
+                                    <Button size="small" type="primary" loading={profileSubmitting} onClick={() => void submitDisplayName()}>
+                                        保存
+                                    </Button>
                                 </div>
                             </div>
-                            <div className="flex shrink-0 items-center gap-2">
-                                <Button size="small" onClick={() => setEditingDisplayName(false)} disabled={profileSubmitting}>
-                                    取消
-                                </Button>
-                                <Button size="small" type="primary" loading={profileSubmitting} onClick={() => void submitDisplayName()}>
-                                    保存
-                                </Button>
+                        ) : (
+                            <div className="flex items-center justify-between gap-4 px-4 py-3.5">
+                                <div className="flex min-w-0 flex-1 items-center gap-3.5">
+                                    <Avatar
+                                        size={42}
+                                        src={avatarUrl ? <img src={avatarUrl} alt={displayNameValue} referrerPolicy="no-referrer" /> : undefined}
+                                        className="!flex shrink-0 !items-center !justify-center border border-zinc-200 bg-white text-sm font-semibold text-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+                                    >
+                                        {avatarText}
+                                    </Avatar>
+                                    <div className="min-w-0 flex-1">
+                                        <div className="flex flex-wrap items-center gap-2">
+                                            <span className="truncate text-sm font-semibold text-zinc-950 dark:text-zinc-50">
+                                                {displayNameValue || "-"}
+                                            </span>
+                                            {isAdmin ? (
+                                                <span className="rounded bg-zinc-900 px-1.5 py-0.5 text-[10px] font-medium leading-none text-white dark:bg-zinc-100 dark:text-zinc-900">
+                                                    管理员
+                                                </span>
+                                            ) : null}
+                                            {showGroupBadge ? (
+                                                <span className="rounded border border-zinc-200 bg-white px-1.5 py-0.5 text-[10px] font-medium leading-none text-zinc-600 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300">
+                                                    {rawGroupLabel}
+                                                </span>
+                                            ) : null}
+                                        </div>
+                                        <div className="mt-0.5 truncate text-xs text-zinc-500 dark:text-zinc-400">展示昵称</div>
+                                    </div>
+                                </div>
+                                <button
+                                    type="button"
+                                    onClick={startEditDisplayName}
+                                    className="shrink-0 cursor-pointer !bg-transparent px-1 py-0.5 text-xs font-medium !text-zinc-600 transition-colors hover:!text-zinc-950 dark:!text-zinc-400 dark:hover:!text-zinc-100"
+                                >
+                                    修改
+                                </button>
                             </div>
-                        </div>
-                    ) : (
-                        <SecurityRow label="昵称" value={displayNameValue || "-"} actionLabel="修改" onAction={startEditDisplayName} />
-                    )}
-                    <SecurityRow label="登录账号" value={user?.username || "-"} />
-                    <SecurityRow
-                        label="登录密码"
-                        value={hasPassword ? "已设置" : "未设置"}
-                        actionLabel={hasPassword ? "修改" : "设置"}
-                        onAction={() => {
-                            passwordForm.resetFields();
-                            setActiveModal("password");
-                        }}
-                    />
-                    <SecurityRow
-                        label="手机号"
-                        value={user?.phoneMasked || (smsEnabled ? "未绑定" : "未绑定（当前未启用短信服务）")}
-                        actionLabel={hasPhone ? "更换" : "绑定"}
-                        disabled={!smsEnabled}
-                        onAction={() => {
-                            if (!smsEnabled) return;
-                            bindForm.resetFields();
-                            setActiveModal("phone");
-                        }}
-                    />
-                    <SecurityRow
-                        label="注销账号"
-                        value={
-                            canDeleteBySms
-                                ? "注销后不可恢复，请谨慎操作"
-                                : canDeleteByPassword
-                                  ? "未绑定手机号，可使用当前密码验证注销，注销后不可恢复"
-                                  : hasPhone && !smsEnabled
-                                    ? "当前未启用短信服务，暂无法通过短信验证码注销，请联系管理员"
+                        )}
+                        <SecurityRow
+                            label="登录账号"
+                            value={user?.username || "-"}
+                            monoValue
+                            metaRight={<span className="text-xs text-zinc-400 dark:text-zinc-500">唯一标识</span>}
+                        />
+                        {joinedDate ? <SecurityRow label="注册时间" value={joinedDate} monoValue /> : null}
+                        <SecurityRow
+                            label="登录密码"
+                            value={hasPassword ? "支持账号与密码登录" : "设置后可使用账号密码登录"}
+                            badge={
+                                <span
+                                    className={
+                                        hasPassword
+                                            ? "inline-flex items-center gap-1 text-xs text-emerald-600 dark:text-emerald-400"
+                                            : "text-xs text-zinc-400 dark:text-zinc-500"
+                                    }
+                                >
+                                    {hasPassword ? <span className="size-1.5 rounded-full bg-emerald-500" /> : null}
+                                    {hasPassword ? "已设置" : "未设置"}
+                                </span>
+                            }
+                            actionLabel={hasPassword ? "修改" : "设置"}
+                            onAction={() => {
+                                passwordForm.resetFields();
+                                setActiveModal("password");
+                            }}
+                        />
+                        <SecurityRow
+                            label="手机号"
+                            value={
+                                hasPhone
+                                    ? smsEnabled
+                                        ? user?.phoneMasked || ""
+                                        : `${user?.phoneMasked || ""}（当前未启用短信服务）`
                                     : smsEnabled
-                                      ? "请先设置登录密码或绑定手机号后再申请注销"
-                                      : "请先设置登录密码后再申请注销"
-                        }
-                        actionLabel="注销"
-                        danger
-                        disabled={!canDelete}
-                        onAction={() => {
-                            if (!canDelete) return;
-                            deleteForm.resetFields();
-                            setActiveModal("delete");
-                        }}
-                    />
-                </div>
+                                      ? "未绑定"
+                                      : "未绑定（当前未启用短信服务）"
+                            }
+                            monoValue={hasPhone && smsEnabled}
+                            actionLabel={hasPhone ? "更换" : "绑定"}
+                            disabled={!smsEnabled}
+                            onAction={() => {
+                                if (!smsEnabled) return;
+                                bindForm.resetFields();
+                                setActiveModal("phone");
+                            }}
+                        />
+                    </div>
+                </section>
             ) : null}
 
             {showSessions ? (
-                <div className="rounded-xl border border-zinc-200 bg-white px-5 dark:border-zinc-800 dark:bg-zinc-950">
-                    {!hideTitle || showAccount ? (
-                        <div className="border-b border-zinc-200 py-4 text-sm font-medium text-zinc-950 dark:border-zinc-800 dark:text-zinc-100">登录记录</div>
-                    ) : (
-                        <div className="mb-1 border-b border-zinc-200 py-4 dark:border-zinc-800">
-                            <div className="text-base font-semibold text-zinc-950 dark:text-zinc-100">登录记录</div>
-                            <div className="mt-1 text-xs text-zinc-500">当前登录设备，可手动下线</div>
-                        </div>
-                    )}
-                    <Spin spinning={sessionsQuery.isLoading}>
-                        {sessionsQuery.isError ? (
-                            <div className="flex items-center justify-between gap-3 py-4 text-sm text-red-500">
-                                <span>
-                                    {sessionsQuery.error instanceof Error && sessionsQuery.error.message
-                                        ? `登录记录加载失败：${sessionsQuery.error.message}`
-                                        : "登录记录加载失败"}
-                                </span>
-                                <Button size="small" onClick={() => void sessionsQuery.refetch()}>
-                                    重试
-                                </Button>
-                            </div>
-                        ) : sessions.length === 0 && !sessionsQuery.isLoading ? (
-                            <div className="py-4 text-sm text-zinc-500 dark:text-zinc-400">暂无登录记录</div>
-                        ) : null}
-                        {!sessionsQuery.isError
-                            ? sessions.map((session) => {
-                                  const deviceLabel = session.deviceName || session.deviceId || "未知设备";
-                                  const meta = [session.ip || "", session.lastSeenAt ? dayjs(session.lastSeenAt).format("YYYY-MM-DD HH:mm") : ""].filter(Boolean).join(" · ");
-                                  return (
-                                      <SecurityRow
-                                          key={session.id}
-                                          label={session.current ? `${deviceLabel}（当前设备）` : deviceLabel}
-                                          value={meta || "—"}
-                                          actionLabel="下线"
-                                          danger
-                                          onAction={() => void revokeSession(session)}
-                                      />
-                                  );
-                              })
-                            : null}
-                    </Spin>
-                </div>
+                <section>
+                    <div className="mb-2 flex items-center justify-between px-1">
+                        <span className="text-xs font-medium text-zinc-500 dark:text-zinc-400">登录记录</span>
+                        <button
+                            type="button"
+                            onClick={() => void sessionsQuery.refetch()}
+                            className="inline-flex items-center gap-1 text-xs !text-zinc-500 transition-colors hover:!text-zinc-950 dark:!text-zinc-400 dark:hover:!text-zinc-100"
+                        >
+                            <RefreshCw className={`size-3 ${sessionsQuery.isFetching ? "animate-spin" : ""}`} />
+                            刷新
+                        </button>
+                    </div>
+                    <div className="overflow-hidden rounded-xl border border-zinc-200/75 bg-zinc-50/55 dark:border-zinc-800/80 dark:bg-zinc-900/45">
+                        <Spin spinning={sessionsQuery.isLoading}>
+                            {sessionsQuery.isError ? (
+                                <div className="flex items-center justify-between gap-3 px-4 py-4 text-sm text-red-500">
+                                    <span>
+                                        {sessionsQuery.error instanceof Error && sessionsQuery.error.message
+                                            ? `登录记录加载失败：${sessionsQuery.error.message}`
+                                            : "登录记录加载失败"}
+                                    </span>
+                                    <Button size="small" onClick={() => void sessionsQuery.refetch()}>
+                                        重试
+                                    </Button>
+                                </div>
+                            ) : sessions.length === 0 && !sessionsQuery.isLoading ? (
+                                <div className="px-4 py-6 text-center text-xs text-zinc-400 dark:text-zinc-500">暂无登录记录</div>
+                            ) : null}
+                            {!sessionsQuery.isError && sessions.length > 0 ? (
+                                <div className="divide-y divide-zinc-200/60 dark:divide-zinc-800/70">
+                                    {sessions.map((session) => {
+                                        const deviceLabel = session.deviceName || session.deviceId || "未知设备";
+                                        const isMobile = /iphone|ipad|android|mobile/i.test(deviceLabel);
+                                        const meta = [
+                                            session.ip ? `IP ${session.ip}` : "",
+                                            session.lastSeenAt ? `最近活跃 ${dayjs(session.lastSeenAt).format("YYYY-MM-DD HH:mm")}` : "",
+                                        ]
+                                            .filter(Boolean)
+                                            .join(" · ");
+                                        return (
+                                            <SecurityRow
+                                                key={session.id}
+                                                icon={isMobile ? <Smartphone className="size-4" /> : <Monitor className="size-4" />}
+                                                label={session.current ? `${deviceLabel}（当前设备）` : deviceLabel}
+                                                badge={
+                                                    session.current ? (
+                                                        <span className="inline-flex items-center gap-1 text-xs text-emerald-600 dark:text-emerald-400">
+                                                            <span className="size-1.5 rounded-full bg-emerald-500" />
+                                                            在线
+                                                        </span>
+                                                    ) : null
+                                                }
+                                                value={meta || "—"}
+                                                monoValue
+                                                actionLabel="下线"
+                                                danger
+                                                onAction={() => void revokeSession(session)}
+                                            />
+                                        );
+                                    })}
+                                </div>
+                            ) : null}
+                        </Spin>
+                    </div>
+                </section>
+            ) : null}
+
+            {showAccount ? (
+                <section>
+                    <div className="mb-2 px-1 text-xs font-medium text-red-600/80 dark:text-red-400/80">危险操作</div>
+                    <div className="overflow-hidden rounded-xl border border-red-200/70 bg-red-50/30 dark:border-red-900/50 dark:bg-red-950/15">
+                        <SecurityRow
+                            label="注销账号"
+                            value={
+                                canDeleteBySms
+                                    ? "注销后将永久清空当前账号与关联数据，且不可恢复"
+                                    : canDeleteByPassword
+                                      ? "未绑定手机号，可使用当前密码验证注销，注销后不可恢复"
+                                      : hasPhone && !smsEnabled
+                                        ? "当前未启用短信服务，暂无法通过短信验证码注销，请联系管理员"
+                                        : smsEnabled
+                                          ? "请先设置登录密码或绑定手机号后再申请注销"
+                                          : "请先设置登录密码后再申请注销"
+                            }
+                            actionLabel="注销"
+                            danger
+                            disabled={!canDelete}
+                            onAction={() => {
+                                if (!canDelete) return;
+                                deleteForm.resetFields();
+                                setActiveModal("delete");
+                            }}
+                        />
+                    </div>
+                </section>
             ) : null}
 
             <Modal
@@ -517,6 +618,6 @@ export function SecurityView({
                 onCancel={() => setCaptchaOpen(false)}
                 onConfirm={() => void confirmSendSms()}
             />
-        </Flex>
+        </div>
     );
 }

@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useNavigate } from "react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { App, Spin } from "antd";
 
-import { CreditSymbol } from "@/shared/constant/credits";
 import { useUserStorageUsage } from "@/shared/hooks/use-user-storage-usage";
 import { formatMicroCredits } from "@/shared/lib/credit-ledger";
 import { formatStorageBytes } from "@/shared/lib/storage-format";
@@ -19,27 +19,27 @@ import {
     fetchPaymentProviders,
     fetchPublicPaymentSettings,
     fetchTopupProducts,
+    type TopupProduct,
 } from "@/features/account/services/api/recharge";
-import { fetchUserStorageGrants } from "@/features/account/services/api/storage";
 import { useUserStore } from "@/shared/stores/use-user-store";
-import { PackageGrid, StorageGrantSummary } from "./recharge-parts";
-import { DEFAULT_QR_SECONDS, RechargePayModal, type PayModalState } from "./recharge-pay-modal";
-import { RechargeRedeemBar } from "./recharge-redeem-bar";
+import {
+    formatCreditUnitPrice,
+    formatProductRuleSummary,
+    PackageGrid,
+    type RechargeCardItem,
+} from "./recharge-parts";
+import {
+    DEFAULT_QR_SECONDS,
+    RechargePayModal,
+    type PayModalProductSummary,
+    type PayModalState,
+} from "./recharge-pay-modal";
+import { RechargeRedeemModal } from "./recharge-redeem-bar";
+import "./recharge-theater.css";
 
 export type RechargeTab = "credits" | "storage" | "membership";
 
-const SALE_STATUS_TEXT: Record<string, string> = {
-    upcoming: "尚未开售",
-    ended: "已结束",
-    sold_out: "已售罄",
-    disabled: "已停售",
-};
-
-function formatMembershipEndsAt(value: string) {
-    const date = new Date(value);
-    if (Number.isNaN(date.getTime())) return value;
-    return date.toLocaleString("zh-CN", { hour12: false });
-}
+const MICRO = 1_000_000;
 
 type RechargeViewProps = {
     compact?: boolean;
@@ -57,17 +57,80 @@ type BuyOrderVariables = {
     fallbackSeconds: number;
 };
 
+/** 挑选列表中的视觉主力位（当存在至少 2 个可购商品时高亮第 2 档作为主力推荐）。 */
+function pickFeaturedProductId(list: TopupProduct[]): string | null {
+    const purchasable = list.filter((item) => item.canPurchase !== false);
+    if (purchasable.length < 2) return null;
+    return purchasable[1]?.id ?? null;
+}
+
+/** 构造双栏收银弹窗左侧展示的商品摘要与余额/容量推演上下文。 */
+function buildProductSummary(
+    product: TopupProduct,
+    currentCredits: number,
+    storageUsage: ReturnType<typeof useUserStorageUsage>["usage"],
+): PayModalProductSummary {
+    const ruleText = formatProductRuleSummary(product);
+    if (product.kind === "storage") {
+        const durationLabel = product.storageDurationDays > 0 ? `${product.storageDurationDays} 天有效` : "永久有效";
+        return {
+            kind: "storage",
+            name: product.name,
+            contentText: `+${formatStorageBytes(product.storageBytes)}`,
+            durationLabel,
+            ruleText,
+            currentQuotaBytes: storageUsage?.quotaBytes ?? 0,
+            addedStorageBytes: product.storageBytes,
+            unlimitedStorage: storageUsage?.unlimited === true,
+        };
+    }
+    if (product.kind === "membership") {
+        const days = product.membershipDays || 0;
+        const addedCredits = product.creditsMicrocredits > 0 ? Math.round(product.creditsMicrocredits / MICRO) : 0;
+        return {
+            kind: "membership",
+            name: product.name,
+            contentText: days > 0 ? `${days} 天会员权益` : "会员权益",
+            durationLabel: days > 0 ? `${days} 天` : undefined,
+            groupLabel: product.membershipGroup || undefined,
+            ruleText: addedCredits > 0 ? `含到账算力 ${formatMicroCredits(product.creditsMicrocredits)}` : ruleText,
+            currentCredits,
+            addedCredits,
+        };
+    }
+    return {
+        kind: "credits",
+        name: product.name,
+        contentText: `${formatMicroCredits(product.creditsMicrocredits)} 算力`,
+        ruleText,
+        currentCredits,
+        addedCredits: Math.round(product.creditsMicrocredits / MICRO),
+    };
+}
+
+/** 充值中心：浅深双主题自适应主画布（无套娃外框）+ 精密微点阵卡片 + 双栏收银盒 + 兑换码弹窗。 */
 export function RechargeView({ compact = false, initialTab = "credits" }: RechargeViewProps) {
+    const navigate = useNavigate();
     const { message } = App.useApp();
-    const token = useUserStore((state) => state.user?.id ?? "");
+    const user = useUserStore((state) => state.user);
+    const token = user?.id ?? "";
+    const credits = user?.credits ?? 0;
 
     const [selectedTab, setSelectedTab] = useState<RechargeTab>(initialTab);
     const [selectedPayKey, setSelectedPayKey] = useState("");
+    const [checkoutOpen, setCheckoutOpen] = useState(false);
+    const [checkoutProduct, setCheckoutProduct] = useState<TopupProduct | null>(null);
+    const [checkoutError, setCheckoutError] = useState<string | null>(null);
     const [payModal, setPayModal] = useState<PayModalState | null>(null);
+    const [redeemOpen, setRedeemOpen] = useState(false);
 
     const buyLockRef = useRef(false);
     const idempotencyRef = useRef<{ fingerprint: string; key: string } | null>(null);
     const lastErrorRef = useRef<unknown>(null);
+
+    const tabBarRef = useRef<HTMLDivElement | null>(null);
+    const tabButtonRefs = useRef<Partial<Record<RechargeTab, HTMLButtonElement | null>>>({});
+    const [sliderStyle, setSliderStyle] = useState<{ left: number; width: number }>({ left: 0, width: 0 });
 
     const creditsProductsQuery = useQuery({
         queryKey: ["account", "recharge", "products", "credits", token],
@@ -126,7 +189,7 @@ export function RechargeView({ compact = false, initialTab = "credits" }: Rechar
     const membershipOpen = membership?.salesEnabled === true;
     const tabs = useMemo(() => {
         const items: { key: RechargeTab; label: string }[] = [{ key: "credits", label: "算力" }];
-        if (storageOpen) items.push({ key: "storage", label: "存储" });
+        if (storageOpen) items.push({ key: "storage", label: "云端存储" });
         if (membershipOpen) items.push({ key: "membership", label: "会员" });
         return items;
     }, [storageOpen, membershipOpen]);
@@ -137,13 +200,19 @@ export function RechargeView({ compact = false, initialTab = "credits" }: Rechar
           ? initialTab
           : "credits";
 
-    const { usage: storageUsage, loading: storageUsageLoading } = useUserStorageUsage(activeTab === "storage");
-    const storageGrantsQuery = useQuery({
-        queryKey: ["account", "recharge", "storage-grants", token],
-        queryFn: ({ signal }) => fetchUserStorageGrants(signal),
-        enabled: Boolean(token && activeTab === "storage"),
-    });
-    const storageGrants = storageGrantsQuery.data ?? [];
+    const { usage: storageUsage } = useUserStorageUsage(activeTab === "storage");
+
+    // 弹性滑块 Tab 位置同步
+    useLayoutEffect(() => {
+        const updateSlider = () => {
+            const btn = tabButtonRefs.current[activeTab];
+            if (!btn) return;
+            setSliderStyle({ left: btn.offsetLeft, width: btn.offsetWidth });
+        };
+        updateSlider();
+        window.addEventListener("resize", updateSlider);
+        return () => window.removeEventListener("resize", updateSlider);
+    }, [activeTab, tabs]);
 
     const chargeFor = useCallback(
         (amountFen: number, currency: string, option: PaymentOption | null) => {
@@ -166,11 +235,17 @@ export function RechargeView({ compact = false, initialTab = "credits" }: Rechar
                             : `pay-${Date.now()}-${Math.random().toString(36).slice(2)}`,
                 };
             }
-            const res = await createPaymentOrder(input.productId, input.providerId, idempotencyRef.current.key, input.method);
+            const res = await createPaymentOrder(
+                input.productId,
+                input.providerId,
+                idempotencyRef.current.key,
+                input.method,
+            );
             idempotencyRef.current = null;
             return { res, input };
         },
         onSuccess: ({ res, input }) => {
+            setCheckoutError(null);
             setPayModal({
                 orderId: res.orderId,
                 qrCode: res.qrCode,
@@ -182,40 +257,86 @@ export function RechargeView({ compact = false, initialTab = "credits" }: Rechar
             });
         },
         onError: (error) => {
-            message.error(error instanceof Error ? error.message : "创建订单失败");
+            const msg = error instanceof Error ? error.message : "创建订单失败";
+            setCheckoutError(msg);
+            message.error(msg);
         },
     });
 
-    const buy = (productId: string, name: string, amountFen: number, currency = "CNY") => {
-        if (!token || buyLockRef.current || buyMutation.isPending) return;
-        if (!selectedPay) {
-            message.error("暂无可用支付渠道，请先在后台启用支付宝或微信");
-            return;
+    /** 发起订单创建并打开/刷新双栏收银盒。 */
+    const startOrderForOption = useCallback(
+        (product: TopupProduct, option: PaymentOption | null) => {
+            if (!token || buyLockRef.current || buyMutation.isPending) return;
+            if (!option) {
+                message.error("暂无可用支付渠道，请先在后台启用支付宝或微信");
+                return;
+            }
+            const estimated = chargeFor(product.amountFen, product.currency || "CNY", option);
+            if (!estimated) {
+                const msg = "当前支付方式无法换算该商品币种，请选择其他渠道或联系管理员配置汇率";
+                setCheckoutError(msg);
+                message.error(msg);
+                return;
+            }
+            const fallbackSeconds =
+                option.closeAfterMinutes && option.closeAfterMinutes > 0
+                    ? option.closeAfterMinutes * 60
+                    : DEFAULT_QR_SECONDS;
+
+            setCheckoutProduct(product);
+            setCheckoutError(null);
+            setCheckoutOpen(true);
+            setPayModal((prev) =>
+                prev && prev.productName === product.name
+                    ? {
+                          ...prev,
+                          amountFen: estimated.amountFen,
+                          currency: estimated.currency,
+                      }
+                    : null,
+            );
+
+            buyLockRef.current = true;
+            void buyMutation
+                .mutateAsync({
+                    productId: product.id,
+                    name: product.name,
+                    estimatedAmountFen: estimated.amountFen,
+                    estimatedCurrency: estimated.currency,
+                    providerId: option.providerId,
+                    method: option.method,
+                    checkoutMode: option.checkoutMode || "qr_code",
+                    fallbackSeconds,
+                })
+                .finally(() => {
+                    buyLockRef.current = false;
+                });
+        },
+        [buyMutation, chargeFor, message, token],
+    );
+
+    const handleBuyProduct = (product: TopupProduct) => {
+        const preferred =
+            selectedPay && chargeFor(product.amountFen, product.currency || "CNY", selectedPay)
+                ? selectedPay
+                : payOptions.find((opt) => Boolean(chargeFor(product.amountFen, product.currency || "CNY", opt))) ||
+                  selectedPay;
+        if (preferred && preferred.key !== selectedPayKey) {
+            setSelectedPayKey(preferred.key);
         }
-        const estimated = chargeFor(amountFen, currency, selectedPay);
-        if (!estimated) {
-            message.error("当前支付方式无法换算该商品币种，请选择其他渠道或联系管理员配置汇率");
-            return;
-        }
-        const fallbackSeconds =
-            selectedPay.closeAfterMinutes && selectedPay.closeAfterMinutes > 0
-                ? selectedPay.closeAfterMinutes * 60
-                : DEFAULT_QR_SECONDS;
-        buyLockRef.current = true;
-        void buyMutation
-            .mutateAsync({
-                productId,
-                name,
-                estimatedAmountFen: estimated.amountFen,
-                estimatedCurrency: estimated.currency,
-                providerId: selectedPay.providerId,
-                method: selectedPay.method,
-                checkoutMode: selectedPay.checkoutMode || "qr_code",
-                fallbackSeconds,
-            })
-            .finally(() => {
-                buyLockRef.current = false;
-            });
+        startOrderForOption(product, preferred);
+    };
+
+    const handleSwitchChannelInModal = (option: PaymentOption) => {
+        if (!checkoutProduct) return;
+        setSelectedPayKey(option.key);
+        startOrderForOption(checkoutProduct, option);
+    };
+
+    const handleCloseCheckout = () => {
+        setCheckoutOpen(false);
+        setPayModal(null);
+        setCheckoutError(null);
     };
 
     const buyingId = buyMutation.isPending ? buyMutation.variables?.productId ?? null : null;
@@ -224,186 +345,198 @@ export function RechargeView({ compact = false, initialTab = "credits" }: Rechar
             ? selectedPay.closeAfterMinutes * 60
             : DEFAULT_QR_SECONDS;
 
-    return (
-        <div className={compact ? undefined : "mx-auto max-w-7xl p-4 md:p-8"}>
-            <div className={cn("flex flex-wrap items-start justify-between gap-3", compact ? "mb-4" : "mb-5")}>
-                <div className="min-w-0">
-                    {compact ? (
-                        <>
-                            <div className="text-base font-semibold text-zinc-950 dark:text-zinc-100">充值中心</div>
-                            <div className="mt-1 text-xs text-zinc-500">选择支付方式后扫码支付</div>
-                        </>
-                    ) : (
-                        <>
-                            <h1 className="m-0 text-xl font-semibold tracking-tight text-zinc-950 dark:text-zinc-100">充值中心</h1>
-                            <p className="mt-1 mb-0 text-sm text-zinc-500 dark:text-zinc-400">算力、存储扩容与会员，扫码支付即时到账</p>
-                        </>
-                    )}
-                </div>
-                {activeTab === "credits" ? <RechargeRedeemBar token={token} /> : null}
-            </div>
+    const creditsFeaturedId = useMemo(() => pickFeaturedProductId(packages), [packages]);
+    const storageFeaturedId = useMemo(() => pickFeaturedProductId(storagePackages), [storagePackages]);
+    const membershipFeaturedId = useMemo(() => pickFeaturedProductId(membershipCards), [membershipCards]);
 
-            {tabs.length > 1 ? (
-                <div className="mb-4 flex gap-1 rounded-lg border border-zinc-200 bg-zinc-50 p-1 dark:border-zinc-800 dark:bg-zinc-900">
-                    {tabs.map((item) => (
-                        <button
-                            key={item.key}
-                            type="button"
-                            className={cn(
-                                "flex-1 rounded-md px-3 py-2 text-sm font-medium transition",
-                                activeTab === item.key
-                                    ? "bg-white text-zinc-950 shadow-sm dark:bg-zinc-950 dark:text-zinc-100"
-                                    : "text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200",
-                            )}
-                            onClick={() => setSelectedTab(item.key)}
-                        >
-                            {item.label}
-                        </button>
-                    ))}
+    const currentItems: RechargeCardItem[] = useMemo(() => {
+        if (activeTab === "credits") {
+            return packages.map((pkg) => ({
+                id: pkg.id,
+                product: pkg,
+                name: pkg.name,
+                amountFen: pkg.amountFen,
+                currency: pkg.currency || "CNY",
+                subline: formatCreditUnitPrice(pkg.amountFen, pkg.currency || "CNY", pkg.creditsMicrocredits),
+                primaryValue: formatMicroCredits(pkg.creditsMicrocredits),
+                primaryUnit: "算力",
+                description: pkg.description,
+                featured: pkg.id === creditsFeaturedId,
+                disabled: pkg.canPurchase === false || (buyingId !== null && buyingId !== pkg.id),
+                buying: buyingId === pkg.id,
+                onBuy: () => handleBuyProduct(pkg),
+            }));
+        }
+        if (activeTab === "storage") {
+            return storagePackages.map((pkg) => {
+                const durationLabel = pkg.storageDurationDays > 0 ? `${pkg.storageDurationDays} 天有效` : "永久有效";
+                return {
+                    id: pkg.id,
+                    product: pkg,
+                    name: pkg.name,
+                    amountFen: pkg.amountFen,
+                    currency: pkg.currency || "CNY",
+                    subline: pkg.storageDurationDays > 0 ? `有效期 ${pkg.storageDurationDays} 天` : "一次扩容永久保有",
+                    primaryValue: formatStorageBytes(pkg.storageBytes),
+                    primaryUnit: durationLabel,
+                    description: pkg.description,
+                    featured: pkg.id === storageFeaturedId,
+                    disabled: pkg.canPurchase === false || (buyingId !== null && buyingId !== pkg.id),
+                    buying: buyingId === pkg.id,
+                    onBuy: () => handleBuyProduct(pkg),
+                };
+            });
+        }
+        return membershipCards.map((pkg) => {
+            const days = pkg.membershipDays || 0;
+            const bonusCredits = pkg.creditsMicrocredits > 0 ? formatMicroCredits(pkg.creditsMicrocredits) : "";
+            return {
+                id: pkg.id,
+                product: pkg,
+                name: pkg.name,
+                amountFen: pkg.amountFen,
+                currency: pkg.currency || "CNY",
+                subline: bonusCredits ? `含 ${bonusCredits} 到账算力` : "开通会员专属权益",
+                primaryValue: days > 0 ? `${days} 天` : "会员",
+                primaryUnit: pkg.membershipGroup || "会员权益",
+                description: pkg.description,
+                featured: pkg.id === membershipFeaturedId,
+                disabled: pkg.canPurchase === false || (buyingId !== null && buyingId !== pkg.id),
+                buying: buyingId === pkg.id,
+                onBuy: () => handleBuyProduct(pkg),
+            };
+        });
+    }, [
+        activeTab,
+        buyingId,
+        creditsFeaturedId,
+        membershipCards,
+        membershipFeaturedId,
+        packages,
+        storageFeaturedId,
+        storagePackages,
+    ]);
+
+    const emptyText =
+        activeTab === "storage"
+            ? "暂无存储套餐"
+            : activeTab === "membership"
+              ? membership && !membership.salesEnabled
+                  ? "会员销售未开放"
+                  : "暂无可用会员卡"
+              : "暂无可用算力套餐";
+
+    const checkoutSummary = useMemo(
+        () => (checkoutProduct ? buildProductSummary(checkoutProduct, credits, storageUsage) : null),
+        [checkoutProduct, credits, storageUsage],
+    );
+
+    return (
+        <div
+            className={cn(
+                "recharge-stage",
+                compact ? "space-y-6" : "mx-auto w-full max-w-7xl space-y-8 px-4 py-7 sm:px-6 sm:py-10",
+            )}
+        >
+            {/* 极纯净顶栏（直接铺在主画布，去掉套娃大黑框） */}
+            <header className="flex flex-wrap items-center justify-between gap-4">
+                <div
+                    ref={tabBarRef}
+                    className="relative inline-flex items-center rounded-full border border-zinc-200/90 bg-zinc-100/90 p-1 dark:border-white/10 dark:bg-white/[0.04]"
+                >
+                    {sliderStyle.width > 0 ? (
+                        <div
+                            aria-hidden
+                            className="recharge-tab-slider pointer-events-none absolute top-1 bottom-1 left-0 rounded-full bg-white dark:bg-white"
+                            style={{
+                                width: `${sliderStyle.width}px`,
+                                transform: `translateX(${sliderStyle.left}px)`,
+                            }}
+                        />
+                    ) : null}
+                    {tabs.map((item) => {
+                        const active = activeTab === item.key;
+                        return (
+                            <button
+                                key={item.key}
+                                ref={(el) => {
+                                    tabButtonRefs.current[item.key] = el;
+                                }}
+                                type="button"
+                                className={cn(
+                                    "relative z-10 cursor-pointer rounded-full border-0 !bg-transparent px-4 py-1.5 text-xs font-medium transition-colors duration-200",
+                                    active
+                                        ? "!text-zinc-950"
+                                        : "!text-zinc-500 hover:!text-zinc-950 dark:!text-zinc-400 dark:hover:!text-white",
+                                )}
+                                onClick={() => setSelectedTab(item.key)}
+                            >
+                                {item.label}
+                            </button>
+                        );
+                    })}
                 </div>
-            ) : null}
+
+                <div className="flex items-center gap-4 text-xs text-zinc-500 dark:text-zinc-400">
+                    <button
+                        type="button"
+                        onClick={() => setRedeemOpen(true)}
+                        className="cursor-pointer border-0 !bg-transparent p-0 text-xs !text-zinc-500 transition-colors hover:!text-zinc-950 dark:!text-zinc-400 dark:hover:!text-white"
+                    >
+                        兑换码
+                    </button>
+                    <span className="text-zinc-300 dark:text-white/15">·</span>
+                    <button
+                        type="button"
+                        onClick={() => navigate("/account/billing")}
+                        className="cursor-pointer border-0 !bg-transparent p-0 text-xs !text-zinc-500 transition-colors hover:!text-zinc-950 dark:!text-zinc-400 dark:hover:!text-white"
+                    >
+                        账单明细
+                    </button>
+                </div>
+            </header>
 
             {unavailableProviders.length > 0 ? (
                 <div
                     role="status"
-                    className="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200"
+                    className="border-l-2 border-amber-500 pl-3 text-xs text-amber-700 dark:border-amber-400/80 dark:text-amber-300/90"
                 >
                     支付渠道升级中，暂不可用：{unavailableProviders.map((provider) => provider.name).join("、")}
                 </div>
             ) : null}
 
-            {payOptions.length > 0 ? (
-                <div className="mb-4 flex flex-wrap gap-2">
-                    {payOptions.map((option) => (
-                        <button
-                            key={option.key}
-                            type="button"
-                            className={cn(
-                                "rounded-lg border px-3 py-2 text-sm transition",
-                                selectedPay?.key === option.key
-                                    ? "border-zinc-900 bg-zinc-900 text-white dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-950"
-                                    : "border-zinc-200 bg-white text-zinc-700 hover:border-zinc-400 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-300",
-                            )}
-                            onClick={() => setSelectedPayKey(option.key)}
-                        >
-                            {option.name}
-                        </button>
-                    ))}
-                </div>
-            ) : null}
-
-            {activeTab === "membership" && membershipOpen ? (
-                <div className="mb-5 flex flex-wrap items-baseline gap-x-6 gap-y-1 rounded-xl border border-zinc-200 bg-white px-5 py-4 text-sm dark:border-zinc-800 dark:bg-zinc-950">
-                    {membership?.endsAt ? (
-                        <div className="text-zinc-950 dark:text-zinc-100">
-                            当前会员
-                            <span className="text-zinc-500 dark:text-zinc-400">，至 {formatMembershipEndsAt(membership.endsAt)}</span>
-                        </div>
-                    ) : (
-                        <div className="text-zinc-500 dark:text-zinc-400">尚未开通会员</div>
-                    )}
-                </div>
-            ) : null}
-
+            {/* 精密点阵聚光灯套餐矩阵 */}
             <Spin spinning={packagesLoading}>
-                {activeTab === "credits" ? (
-                    <PackageGrid
-                        compact={compact}
-                        empty={!packagesLoading && packages.length === 0}
-                        buyingId={buyingId}
-                        items={packages.map((pkg) => ({
-                            id: pkg.id,
-                            name: pkg.name,
-                            amountFen: pkg.amountFen,
-                            currency: pkg.currency,
-                            marketingText: pkg.description,
-                            canPurchase: pkg.canPurchase !== false,
-                            detail: (
-                                <span className="inline-flex items-center gap-1 font-medium tabular-nums">
-                                    <CreditSymbol className="text-sm" />
-                                    {formatMicroCredits(pkg.creditsMicrocredits)} 算力
-                                </span>
-                            ),
-                            footer: pkg.canPurchase === false ? SALE_STATUS_TEXT[pkg.saleStatus || ""] || "当前不可购买" : "购买后立即到账",
-                            onBuy: () => buy(pkg.id, pkg.name, pkg.amountFen, pkg.currency),
-                            buyDisabled: !selectedPay || !chargeFor(pkg.amountFen, pkg.currency, selectedPay),
-                        }))}
-                    />
-                ) : null}
-
-                {activeTab === "storage" ? (
-                    <div className="space-y-4">
-                        <StorageGrantSummary usage={storageUsage} loading={storageUsageLoading} grants={storageGrants} />
-                        <PackageGrid
-                            compact={compact}
-                            empty={!packagesLoading && storagePackages.length === 0}
-                            emptyText="暂无存储套餐"
-                            buyingId={buyingId}
-                            items={storagePackages.map((pkg) => ({
-                                id: pkg.id,
-                                name: pkg.name,
-                                amountFen: pkg.amountFen,
-                                currency: pkg.currency,
-                                marketingText: pkg.description,
-                                canPurchase: pkg.canPurchase !== false,
-                                detail: (
-                                    <>
-                                        <span className="font-medium tabular-nums">{formatStorageBytes(pkg.storageBytes)}</span>
-                                        <span className="text-zinc-500">{pkg.storageDurationDays > 0 ? `${pkg.storageDurationDays} 天` : "永久"}</span>
-                                    </>
-                                ),
-                                footer: pkg.canPurchase === false ? SALE_STATUS_TEXT[pkg.saleStatus || ""] || "当前不可购买" : "购买后立即扩容账号文件容量",
-                                onBuy: () => buy(pkg.id, pkg.name, pkg.amountFen, pkg.currency),
-                                buyDisabled: !selectedPay || !chargeFor(pkg.amountFen, pkg.currency, selectedPay),
-                            }))}
-                        />
-                    </div>
-                ) : null}
-
-                {activeTab === "membership" ? (
-                    <PackageGrid
-                        compact={compact}
-                        empty={!packagesLoading && membershipCards.length === 0}
-                        emptyText={membership && !membership.salesEnabled ? "会员销售未开放" : "暂无可用会员卡"}
-                        buyingId={buyingId}
-                        items={membershipCards.map((pkg) => {
-                            const days = pkg.membershipDays || 0;
-                            const credits = pkg.creditsMicrocredits > 0 ? formatMicroCredits(pkg.creditsMicrocredits) : "";
-                            return {
-                                id: pkg.id,
-                                name: pkg.name,
-                                amountFen: pkg.amountFen,
-                                currency: pkg.currency,
-                                marketingText: pkg.description,
-                                canPurchase: pkg.canPurchase !== false,
-                                detail: (
-                                    <>
-                                        <span className="font-medium">{days > 0 ? `${days} 天` : "会员"}</span>
-                                        {pkg.membershipGroup ? <span className="text-zinc-500">{pkg.membershipGroup}</span> : null}
-                                    </>
-                                ),
-                                footer:
-                                    pkg.canPurchase === false
-                                        ? SALE_STATUS_TEXT[pkg.saleStatus || ""] || "当前不可购买"
-                                        : credits
-                                          ? `含到账算力 ${credits}`
-                                          : "开通会员权益",
-                                onBuy: () => buy(pkg.id, pkg.name, pkg.amountFen, pkg.currency),
-                                buyDisabled: !selectedPay || !chargeFor(pkg.amountFen, pkg.currency, selectedPay),
-                            };
-                        })}
-                    />
-                ) : null}
+                <PackageGrid
+                    key={activeTab}
+                    compact={compact}
+                    empty={!packagesLoading && currentItems.length === 0}
+                    emptyText={emptyText}
+                    items={currentItems}
+                />
             </Spin>
 
+            {/* 浑然一体的双主题双栏收银盒 */}
             <RechargePayModal
                 token={token}
+                open={checkoutOpen}
                 payModal={payModal}
                 providerName={selectedPay?.name}
+                providerIcon={selectedPay?.icon}
+                providerPluginId={selectedPay?.providerId}
                 fallbackCloseSeconds={fallbackCloseSeconds}
+                productSummary={checkoutSummary}
+                payOptions={payOptions}
+                selectedPayKey={selectedPay?.key}
+                switchingChannel={buyMutation.isPending}
+                orderError={checkoutError}
+                onSelectPayOption={handleSwitchChannelInModal}
                 onUpdateModal={setPayModal}
-                onClose={() => setPayModal(null)}
+                onClose={handleCloseCheckout}
             />
+
+            {/* 双主题微点阵兑换码弹窗 */}
+            <RechargeRedeemModal token={token} open={redeemOpen} onClose={() => setRedeemOpen(false)} />
         </div>
     );
 }

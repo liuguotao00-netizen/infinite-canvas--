@@ -1,0 +1,306 @@
+/* 充值中心：浅色瓷白 / 深色曜石双主题精密微点阵 + 鼠标聚光灯 + 丝滑动效 */
+
+.recharge-stage {
+    --recharge-ease-apple: cubic-bezier(0.22, 1, 0.36, 1);
+    --recharge-ease-spring: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* 弹性滑块 Tab 指示器 */
+.recharge-tab-slider {
+    transition:
+        transform 0.34s var(--recharge-ease-apple),
+        width 0.34s var(--recharge-ease-apple);
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
+}
+
+.dark .recharge-tab-slider {
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.36);
+}
+
+/* ==================== 精密微点阵聚光灯卡片（浅色默认） ==================== */
+.recharge-spotlight-card {
+    position: relative;
+    background-color: #ffffff;
+    background-image:
+        radial-gradient(rgba(24, 24, 27, 0.06) 1px, transparent 1px),
+        linear-gradient(180deg, #ffffff 0%, #fafafa 100%);
+    background-size:
+        18px 18px,
+        100% 100%;
+    border: 1px solid rgba(24, 24, 27, 0.09);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
+    transition:
+        transform 0.32s var(--recharge-ease-apple),
+        border-color 0.26s ease,
+        box-shadow 0.32s var(--recharge-ease-apple);
+    will-change: transform;
+}
+
+.recharge-spotlight-card::before {
+    content: "";
+    position: absolute;
+    inset: -1px;
+    border-radius: inherit;
+    padding: 1px;
+    background: radial-gradient(
+        260px circle at var(--mx, -400px) var(--my, -400px),
+        rgba(24, 24, 27, 0.34),
+        rgba(24, 24, 27, 0.06) 45%,
+        transparent 72%
+    );
+    -webkit-mask:
+        linear-gradient(#fff 0 0) content-box,
+        linear-gradient(#fff 0 0);
+    -webkit-mask-composite: xor;
+    mask-composite: exclude;
+    opacity: 0;
+    transition: opacity 0.26s ease;
+    pointer-events: none;
+}
+
+.recharge-spotlight-card::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    background: radial-gradient(
+        320px circle at var(--mx, -400px) var(--my, -400px),
+        rgba(24, 24, 27, 0.035),
+        transparent 62%
+    );
+    opacity: 0;
+    transition: opacity 0.28s ease;
+    pointer-events: none;
+}
+
+.recharge-spotlight-grid:hover .recharge-spotlight-card::before {
+    opacity: 1;
+}
+
+.recharge-spotlight-card:hover::after {
+    opacity: 1;
+}
+
+.recharge-spotlight-card:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 18px 40px -24px rgba(24, 24, 27, 0.16);
+}
+
+.recharge-spotlight-card.is-featured {
+    border-color: rgba(24, 24, 27, 0.32);
+    background-image:
+        radial-gradient(rgba(24, 24, 27, 0.075) 1px, transparent 1px),
+        linear-gradient(180deg, #ffffff 0%, #f7f7f8 100%);
+    box-shadow: 0 16px 38px -22px rgba(24, 24, 27, 0.18);
+}
+
+.recharge-spotlight-card.is-disabled {
+    opacity: 0.56;
+    background-image:
+        radial-gradient(rgba(24, 24, 27, 0.04) 1px, transparent 1px),
+        linear-gradient(180deg, #fafafa 0%, #f4f4f5 100%);
+    border-color: rgba(24, 24, 27, 0.07);
+}
+
+.recharge-spotlight-card.is-disabled:hover {
+    transform: none;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
+}
+
+.recharge-spotlight-card.is-disabled::before,
+.recharge-spotlight-card.is-disabled::after {
+    opacity: 0 !important;
+}
+
+/* ==================== 精密微点阵聚光灯卡片（深色曜石） ==================== */
+.dark .recharge-spotlight-card {
+    background-color: #0b0b0e;
+    background-image:
+        radial-gradient(rgba(255, 255, 255, 0.07) 1px, transparent 1px),
+        linear-gradient(180deg, #131317 0%, #0b0b0e 100%);
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    box-shadow: none;
+}
+
+.dark .recharge-spotlight-card::before {
+    background: radial-gradient(
+        260px circle at var(--mx, -400px) var(--my, -400px),
+        rgba(255, 255, 255, 0.55),
+        rgba(255, 255, 255, 0.09) 45%,
+        transparent 72%
+    );
+}
+
+.dark .recharge-spotlight-card::after {
+    background: radial-gradient(
+        340px circle at var(--mx, -400px) var(--my, -400px),
+        rgba(255, 255, 255, 0.08),
+        transparent 62%
+    );
+}
+
+.dark .recharge-spotlight-card:hover {
+    background-image:
+        radial-gradient(rgba(255, 255, 255, 0.095) 1px, transparent 1px),
+        linear-gradient(180deg, #17171c 0%, #0d0d11 100%);
+    box-shadow: 0 22px 48px -26px rgba(0, 0, 0, 0.92);
+}
+
+.dark .recharge-spotlight-card.is-featured {
+    background-image:
+        radial-gradient(rgba(255, 255, 255, 0.085) 1px, transparent 1px),
+        linear-gradient(180deg, #18181e 0%, #0d0d11 100%);
+    border-color: rgba(255, 255, 255, 0.24);
+    box-shadow:
+        0 20px 48px -24px rgba(0, 0, 0, 0.88),
+        inset 0 1px 0 rgba(255, 255, 255, 0.26);
+}
+
+.dark .recharge-spotlight-card.is-disabled {
+    opacity: 0.52;
+    background-image:
+        radial-gradient(rgba(255, 255, 255, 0.045) 1px, transparent 1px),
+        linear-gradient(180deg, #101014 0%, #0a0a0c 100%);
+    border-color: rgba(255, 255, 255, 0.06);
+}
+
+.recharge-top-sheen {
+    position: absolute;
+    top: -1px;
+    left: 16%;
+    right: 16%;
+    height: 1px;
+    background: linear-gradient(90deg, transparent, rgba(24, 24, 27, 0.55), transparent);
+    pointer-events: none;
+}
+
+.dark .recharge-top-sheen {
+    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.72), transparent);
+}
+
+/* ==================== 弹窗点阵与双栏收银盒（双主题复合背景，杜绝漏白） ==================== */
+.recharge-panel-surface {
+    background-color: #ffffff;
+    background-image:
+        radial-gradient(rgba(24, 24, 27, 0.055) 1px, transparent 1px),
+        linear-gradient(180deg, #ffffff 0%, #fafafa 100%);
+    background-size:
+        18px 18px,
+        100% 100%;
+}
+
+.dark .recharge-panel-surface {
+    background-color: #0b0b0e;
+    background-image:
+        radial-gradient(rgba(255, 255, 255, 0.068) 1px, transparent 1px),
+        linear-gradient(180deg, #141418 0%, #0a0a0d 100%);
+    background-size:
+        18px 18px,
+        100% 100%;
+}
+
+.recharge-obsidian-modal .ant-modal-container,
+.recharge-obsidian-modal .ant-modal-content {
+    padding: 0 !important;
+    background: transparent !important;
+    box-shadow: none !important;
+}
+
+.recharge-obsidian-modal .ant-modal-body {
+    padding: 0 !important;
+}
+
+.recharge-modal-shell {
+    box-shadow:
+        0 28px 80px -24px rgba(0, 0, 0, 0.22),
+        0 0 0 1px rgba(24, 24, 27, 0.08);
+}
+
+.dark .recharge-modal-shell {
+    box-shadow:
+        0 38px 100px -24px rgba(0, 0, 0, 0.85),
+        0 0 0 1px rgba(255, 255, 255, 0.12);
+}
+
+.recharge-qr-stage {
+    background:
+        radial-gradient(70% 60% at 50% 48%, rgba(24, 24, 27, 0.03), transparent 72%),
+        linear-gradient(180deg, #fafafa 0%, #f4f4f5 100%);
+}
+
+.dark .recharge-qr-stage {
+    background:
+        radial-gradient(70% 60% at 50% 48%, rgba(255, 255, 255, 0.065), transparent 72%),
+        linear-gradient(180deg, #111115 0%, #09090c 100%);
+}
+
+.recharge-jade-qr {
+    box-shadow:
+        0 18px 36px -18px rgba(0, 0, 0, 0.14),
+        0 0 0 1px rgba(24, 24, 27, 0.07);
+}
+
+.dark .recharge-jade-qr {
+    box-shadow:
+        0 24px 48px -18px rgba(0, 0, 0, 0.9),
+        0 0 0 1px rgba(255, 255, 255, 0.22);
+}
+
+/* ==================== 动效 ==================== */
+@keyframes rechargeCardEnter {
+    from {
+        opacity: 0;
+        transform: translateY(10px) scale(0.985);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+    }
+}
+
+.recharge-card-stagger {
+    animation: rechargeCardEnter 0.4s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.recharge-btn-tactile {
+    transition:
+        transform 0.16s cubic-bezier(0.22, 1, 0.36, 1),
+        background-color 0.2s ease,
+        border-color 0.2s ease,
+        color 0.2s ease;
+}
+
+.recharge-btn-tactile:active:not(:disabled) {
+    transform: scale(0.975);
+}
+
+@keyframes rechargeQrSwap {
+    0% {
+        opacity: 0.2;
+        transform: scale(0.95);
+        filter: blur(4px);
+    }
+    100% {
+        opacity: 1;
+        transform: scale(1);
+        filter: blur(0);
+    }
+}
+
+.recharge-qr-swap {
+    animation: rechargeQrSwap 0.34s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes rechargeSoftPing {
+    0%,
+    100% {
+        box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.45);
+    }
+    50% {
+        box-shadow: 0 0 0 5px rgba(16, 185, 129, 0);
+    }
+}
+
+.recharge-live-dot {
+    animation: rechargeSoftPing 2.2s ease-in-out infinite;
+}

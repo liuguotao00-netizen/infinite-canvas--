@@ -4,7 +4,7 @@ import { useLocation } from "react-router";
 
 import { navigationTools, type NavigationToolSlug } from "@/features/layout/constants/navigation-tools";
 import { BRAND_LOGO_URL, BRAND_NAME } from "@/shared/constant/brand";
-import { AccountCenterModal } from "@/features/layout/components/account-center-modal-lazy";
+import { QuickPreferencesModal } from "@/features/layout/components/quick-preferences-modal";
 import { AnnouncementBanner } from "@/features/layout/components/announcement-banner";
 import { MobileNavDrawer } from "@/features/layout/components/mobile-nav-drawer";
 import { DailyCheckinButton } from "@/features/layout/components/daily-checkin-button";
@@ -77,7 +77,7 @@ export function AppTopNav() {
             ) : null}
 
             <MobileNavDrawer open={mobileNavOpen} activeToolSlug={activeToolSlug} onClose={() => setMobileNavOpen(false)} />
-            <AccountCenterModal />
+            <QuickPreferencesModal />
         </>
     );
 }

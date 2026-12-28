@@ -38,6 +38,13 @@ test("路由不包含团队入口与被合并的管理端旧日志/财务路由"
     assert.ok(paths.includes("admin/agent/skills"));
     assert.ok(paths.includes("admin/agent/memory"));
     assert.equal(paths.includes("admin/skills"), false);
+    // 独立个人中心嵌套路由
+    assert.ok(paths.includes("account"));
+    assert.ok(paths.includes("account/security"));
+    assert.ok(paths.includes("account/billing"));
+    assert.ok(paths.includes("account/preferences"));
+    assert.ok(paths.includes("account/memory"));
+    assert.ok(paths.includes("account/version"));
     assert.ok(paths.includes("*"));
 });
 

@@ -7,11 +7,13 @@ import "@/app/globals.css";
 import { bindAccountSession, createClientRuntime } from "@/features/runtime";
 import { ClientRuntimeProvider, installClientRuntime } from "@/shared/runtime-bridge";
 import { installVitePreloadErrorHandler } from "@/shared/lib/chunk-error";
+import { initializeClientDiagnostics } from "@/shared/lib/client-diagnostics";
 import { ACCOUNT_LOCAL_EXPORT_EVENT } from "@/shared/lib/storage-events";
 import { registerBuiltinPlugins } from "@/features/plugins";
 import { router } from "@/app/router";
 
 installVitePreloadErrorHandler();
+initializeClientDiagnostics();
 
 const clientRuntime = createClientRuntime();
 installClientRuntime(clientRuntime.ports);

@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router";
 import { App as AntdApp, ConfigProvider } from "antd";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
@@ -12,7 +13,6 @@ const mocks = vi.hoisted(() => ({
     fetchPaymentOrder: vi.fn(),
     refreshPaymentOrderPay: vi.fn(),
     redeemCode: vi.fn(),
-    fetchUserStorageGrants: vi.fn(),
     fetchCurrentUser: vi.fn(),
     setSession: vi.fn(),
     messageError: vi.fn(),
@@ -32,10 +32,6 @@ vi.mock("@/features/account/services/api/recharge", () => ({
     redeemCode: (...args: unknown[]) => mocks.redeemCode(...args),
 }));
 
-vi.mock("@/features/account/services/api/storage", () => ({
-    fetchUserStorageGrants: (...args: unknown[]) => mocks.fetchUserStorageGrants(...args),
-}));
-
 vi.mock("@/shared/api/auth", () => ({
     fetchCurrentUser: (...args: unknown[]) => mocks.fetchCurrentUser(...args),
 }));
@@ -47,7 +43,7 @@ vi.mock("@/shared/hooks/use-user-storage-usage", () => ({
 vi.mock("@/shared/stores/use-user-store", () => ({
     useUserStore: (selector: (state: Record<string, unknown>) => unknown) =>
         selector({
-            user: { id: "u-1" },
+            user: { id: "u-1", credits: 120 },
             setSession: mocks.setSession,
         }),
 }));
@@ -62,17 +58,19 @@ function renderRechargeView() {
         },
     });
     return render(
-        <QueryClientProvider client={queryClient}>
-            <ConfigProvider>
-                <AntdApp>
-                    <RechargeView />
-                </AntdApp>
-            </ConfigProvider>
-        </QueryClientProvider>,
+        <MemoryRouter>
+            <QueryClientProvider client={queryClient}>
+                <ConfigProvider>
+                    <AntdApp>
+                        <RechargeView />
+                    </AntdApp>
+                </ConfigProvider>
+            </QueryClientProvider>
+        </MemoryRouter>,
     );
 }
 
-describe("RechargeView TanStack Query、安全校验与防重入", () => {
+describe("RechargeView TanStack Query、安全校验、上架策略与防重入", () => {
     let openSpy: ReturnType<typeof vi.spyOn>;
 
     beforeEach(() => {
@@ -101,6 +99,8 @@ describe("RechargeView TanStack Query、安全校验与防重入", () => {
                           amountFen: 1000,
                           currency: "CNY",
                           creditsMicrocredits: 100_000_000,
+                          saleStrategy: "unlimited",
+                          saleStatus: "on_sale",
                           canPurchase: true,
                       },
                   ]
@@ -118,7 +118,6 @@ describe("RechargeView TanStack Query、安全校验与防重入", () => {
         ]);
         mocks.fetchPublicPaymentSettings.mockResolvedValue({ usdCnyRate: "7.25" });
         mocks.fetchPaymentOrder.mockResolvedValue({ id: "ord-1", status: "pending" });
-        mocks.fetchUserStorageGrants.mockResolvedValue([]);
         mocks.fetchCurrentUser.mockResolvedValue({ id: "u-1", credits: 200 });
 
         vi.spyOn(AntdApp, "useApp").mockReturnValue({
@@ -145,7 +144,8 @@ describe("RechargeView TanStack Query、安全校验与防重入", () => {
         });
 
         renderRechargeView();
-        const buyButton = await screen.findByRole("button", { name: /购\s*买/ });
+        const buyButton = await screen.findByRole("button", { name: /立即购买/ });
+        await waitFor(() => expect(buyButton).not.toBeDisabled());
         fireEvent.click(buyButton);
 
         const openButton = await screen.findByRole("button", { name: "前往收银台支付" });
@@ -174,7 +174,8 @@ describe("RechargeView TanStack Query、安全校验与防重入", () => {
         });
 
         const view = renderRechargeView();
-        const buyButton = await screen.findByRole("button", { name: /购\s*买/ });
+        const buyButton = await screen.findByRole("button", { name: /立即购买/ });
+        await waitFor(() => expect(buyButton).not.toBeDisabled());
         fireEvent.click(buyButton);
 
         const openButton = await screen.findByRole("button", { name: "前往收银台支付" });
@@ -185,7 +186,7 @@ describe("RechargeView TanStack Query、安全校验与防重入", () => {
         view.unmount();
     });
 
-    test("连点购买与连点兑换受同步防重入锁保护，绝不重复提交", async () => {
+    test("连点购买与弹窗内连点兑换受同步防重入锁保护，绝不重复提交", async () => {
         let resolveOrder: (value: unknown) => void = () => undefined;
         mocks.createPaymentOrder.mockImplementation(
             () => new Promise((resolve) => { resolveOrder = resolve; }),
@@ -196,8 +197,7 @@ describe("RechargeView TanStack Query、安全校验与防重入", () => {
         );
 
         renderRechargeView();
-        await screen.findByRole("button", { name: "支付宝网页收银台" });
-        const buyButton = await screen.findByRole("button", { name: /购\s*买/ });
+        const buyButton = await screen.findByRole("button", { name: /立即购买/ });
         await waitFor(() => expect(buyButton).not.toBeDisabled());
         fireEvent.click(buyButton);
         fireEvent.click(buyButton);
@@ -211,9 +211,13 @@ describe("RechargeView TanStack Query、安全校验与防重入", () => {
         });
         await screen.findByRole("button", { name: "前往收银台支付" });
 
-        const input = screen.getByPlaceholderText("输入兑换码");
+        // 关闭收银弹窗后点击右上角「兑换码」打开兑换弹窗
+        fireEvent.click(screen.getByRole("button", { name: "关闭收银台" }));
+        fireEvent.click(screen.getByRole("button", { name: "兑换码" }));
+
+        const input = await screen.findByPlaceholderText("输入兑换码");
         fireEvent.change(input, { target: { value: "CODE-123" } });
-        const redeemBtn = screen.getByRole("button", { name: /兑\s*换/ });
+        const redeemBtn = screen.getByRole("button", { name: /确认兑换/ });
         fireEvent.click(redeemBtn);
         fireEvent.click(redeemBtn);
         await waitFor(() => expect(mocks.redeemCode).toHaveBeenCalledTimes(1));
@@ -221,5 +225,44 @@ describe("RechargeView TanStack Query、安全校验与防重入", () => {
         resolveRedeem({ amountMicrocredits: 50_000_000, pool: "general" });
         await waitFor(() => expect(mocks.messageSuccess).toHaveBeenCalledWith("兑换成功，到账 50 算力"));
         expect(mocks.setSession).toHaveBeenCalledWith({ id: "u-1", credits: 200 });
+    });
+
+    test("周期限购、限量库存与已售罄策略正确展示，售罄套餐按钮禁用", async () => {
+        mocks.fetchTopupProducts.mockImplementation(async (kind: string) =>
+            kind === "credits"
+                ? [
+                      {
+                          id: "p-periodic",
+                          name: "周期特惠包",
+                          amountFen: 1900,
+                          currency: "CNY",
+                          creditsMicrocredits: 600_000_000,
+                          saleStrategy: "periodic",
+                          periodDays: 30,
+                          periodPurchaseLimit: 1,
+                          saleStatus: "on_sale",
+                          canPurchase: true,
+                      },
+                      {
+                          id: "p-soldout",
+                          name: "限量特供包",
+                          amountFen: 9900,
+                          currency: "CNY",
+                          creditsMicrocredits: 5000_000_000,
+                          saleStrategy: "inventory",
+                          stockTotal: 50,
+                          stockRemaining: 0,
+                          saleStatus: "sold_out",
+                          canPurchase: false,
+                      },
+                  ]
+                : [],
+        );
+
+        renderRechargeView();
+        expect(await screen.findByText("每 30 天限 1 次")).toBeTruthy();
+        expect(screen.getByText("0 / 50")).toBeTruthy();
+        const soldOutBtn = screen.getByRole("button", { name: "已售罄" });
+        expect(soldOutBtn).toBeDisabled();
     });
 });

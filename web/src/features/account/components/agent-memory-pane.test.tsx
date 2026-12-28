@@ -83,7 +83,8 @@ describe("AgentMemoryPane", () => {
         expect(screen.getByText("待确认记忆修改")).toBeTruthy();
         expect(screen.getByText("生成旁白使用沉稳男声")).toBeTruthy();
 
-        fireEvent.click(screen.getByRole("button", { name: "写入前确认" }));
+        fireEvent.mouseDown(screen.getByRole("combobox", { name: "长期记忆模式" }));
+        fireEvent.click(await screen.findByText("写入前确认"));
         await waitFor(() => expect(mocks.updateMode).toHaveBeenCalledWith("review"));
 
         fireEvent.click(screen.getByRole("button", { name: /编辑记忆/ }));
