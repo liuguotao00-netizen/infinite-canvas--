@@ -20,7 +20,6 @@ type Endpoints struct {
 type CreditOpsUseCases struct {
 	GetUserWallet          func(ctx context.Context, userID string, q kernel.Query) (billingsvc.WalletSummary, error)
 	CheckinCredits         func(ctx context.Context, userID string) (billingsvc.CheckinCreditsResult, error)
-	ListAdminWalletLedger  func(q kernel.Query) (billingdto.CreditLedgerList, error)
 	ListAdminBillingOrders func(ctx context.Context, status string, keyword string, page int, pageSize int) (billingsvc.AdminBillingOrderList, error)
 	ReconcileBillingOrder  func(ctx context.Context, actor userprincipal.Actor, orderID string, req billingsvc.AdminReconcileBillingRequest) (billingsvc.BillingReviewResult, error)
 	BatchReviewOrders      func(ctx context.Context, actor userprincipal.Actor, req billingsvc.AdminBillingBatchReviewRequest) (billingsvc.BillingBatchReviewResult, error)

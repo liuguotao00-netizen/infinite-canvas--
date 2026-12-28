@@ -31,7 +31,6 @@ type CreditLedgerEntry struct {
 	Amount              float64 `json:"amount" gorm:"-"`
 	Balance             float64 `json:"balance" gorm:"-"`
 	BalanceMicrocredits int64   `json:"balanceMicrocredits" gorm:"-"`
-	UserDisplayName     string  `json:"userDisplayName,omitempty" gorm:"->;-:migration"`
 
 	BillingStatus        string `json:"billingStatus,omitempty" gorm:"-"`
 	ReservedMicrocredits int64  `json:"reservedMicrocredits,omitempty" gorm:"-"`

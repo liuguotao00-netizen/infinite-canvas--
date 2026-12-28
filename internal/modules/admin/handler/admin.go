@@ -96,6 +96,50 @@ func (endpoints Endpoints) AdminDeletePrompts(w http.ResponseWriter, r *http.Req
 	httpx.OK(w, true)
 }
 
+// AdminPromptSyncStatus 获取外部提示词库同步状态与配置。
+func (endpoints Endpoints) AdminPromptSyncStatus(w http.ResponseWriter, r *http.Request) {
+	result, err := endpoints.AdminUseCases.GetPromptSyncStatus()
+	if err != nil {
+		httpx.FailError(w, err)
+		return
+	}
+	httpx.OK(w, result)
+}
+
+// AdminSavePromptSyncConfig 更新外部提示词库同步配置。
+func (endpoints Endpoints) AdminSavePromptSyncConfig(w http.ResponseWriter, r *http.Request) {
+	actor, ok := endpoints.UserFromContext(r.Context())
+	if !ok {
+		httpx.FailError(w, kernel.Unauthorized("未登录"))
+		return
+	}
+	var cfg admindto.PromptSyncConfig
+	if err := httpx.DecodeJSON(w, r, &cfg); err != nil {
+		return
+	}
+	result, err := endpoints.AdminUseCases.SavePromptSyncConfig(actor.ID, cfg)
+	if err != nil {
+		httpx.FailError(w, err)
+		return
+	}
+	httpx.OK(w, result)
+}
+
+// AdminSyncPromptsNow 手动触发外部提示词库立即同步。
+func (endpoints Endpoints) AdminSyncPromptsNow(w http.ResponseWriter, r *http.Request) {
+	actor, ok := endpoints.UserFromContext(r.Context())
+	if !ok {
+		httpx.FailError(w, kernel.Unauthorized("未登录"))
+		return
+	}
+	result, err := endpoints.AdminUseCases.SyncPromptsNow(r.Context(), actor.ID)
+	if err != nil {
+		httpx.FailError(w, err)
+		return
+	}
+	httpx.OK(w, result)
+}
+
 // AdminDeletePrompt 删除单条提示词。
 func (endpoints Endpoints) AdminDeletePrompt(w http.ResponseWriter, r *http.Request, id string) {
 	actor, ok := endpoints.UserFromContext(r.Context())

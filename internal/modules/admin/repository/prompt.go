@@ -102,6 +102,59 @@ func (store *Store) CreatePromptCategory(item admindto.PromptCategory) (admindto
 	return admindto.PromptCategory(row), nil
 }
 
+// EnsurePromptCategory 确保指定一级分类存在，已存在时静默跳过。
+func (store *Store) EnsurePromptCategory(category, name, now string) error {
+	category = strings.TrimSpace(category)
+	name = strings.TrimSpace(name)
+	if category == "" {
+		return nil
+	}
+	if name == "" {
+		name = category
+	}
+	if now == "" {
+		now = time.Now().Format(time.RFC3339)
+	}
+	row := adminmodel.PromptCategory{
+		Category:  category,
+		Name:      name,
+		Level:     1,
+		UpdatedAt: now,
+	}
+	return store.DB().Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "category"}},
+		DoNothing: true,
+	}).Create(&row).Error
+}
+
+// UpsertSyncedPrompt 按稳定 ID 幂等写入外部同步提示词，返回是否为新创建记录。
+func (store *Store) UpsertSyncedPrompt(item admindto.Prompt, now string) (bool, error) {
+	db := store.DB()
+	if now == "" {
+		now = time.Now().Format(time.RFC3339)
+	}
+	existing, exists, err := findPrompt(db, item.ID)
+	if err != nil {
+		return false, err
+	}
+	row := adminmodel.Prompt{
+		ID:        item.ID,
+		Title:     item.Title,
+		CoverURL:  item.CoverURL,
+		Prompt:    item.Prompt,
+		Tags:      item.Tags,
+		Category:  item.Category,
+		Preview:   item.Preview,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	if exists {
+		row.CreatedAt = existing.CreatedAt
+		return false, db.Save(&row).Error
+	}
+	return true, db.Create(&row).Error
+}
+
 // DeletePromptCategoryTree 删除分类及其全部子孙分类。
 func (store *Store) DeletePromptCategoryTree(category string) error {
 	codes, err := store.ListPromptCategoryCodesWithDescendants(category)

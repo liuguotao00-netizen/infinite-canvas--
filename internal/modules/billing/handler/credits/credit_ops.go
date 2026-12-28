@@ -37,16 +37,6 @@ func (endpoints Endpoints) WalletCheckin(w http.ResponseWriter, r *http.Request)
 	httpx.OK(w, result)
 }
 
-// AdminCreditLogs 管理端查询全局积分流水。
-func (endpoints Endpoints) AdminCreditLogs(w http.ResponseWriter, r *http.Request) {
-	logs, err := endpoints.CreditOpsUseCases.ListAdminWalletLedger(httpx.ParseQuery(r))
-	if err != nil {
-		httpx.FailError(w, err)
-		return
-	}
-	httpx.OK(w, logs)
-}
-
 // AdminBillingOrders 管理端分页查询计费订单。
 func (endpoints Endpoints) AdminBillingOrders(w http.ResponseWriter, r *http.Request) {
 	page, _ := strconv.Atoi(r.URL.Query().Get("page"))

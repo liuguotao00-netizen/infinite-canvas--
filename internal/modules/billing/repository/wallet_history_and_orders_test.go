@@ -105,21 +105,6 @@ func TestWalletHistoryHydratesSettledNotesWithoutCorrelatedSubqueryAndFiltersByD
 	if err != nil || badTotal != 0 || len(badEntries) != 0 {
 		t.Fatalf("WalletHistory(invalid date) = (%d, %d, %v), want 0", len(badEntries), badTotal, err)
 	}
-
-	// 3. AdminWalletHistory 同样正确回填 settled note 并关联用户名
-	dir := db.Table("users").Select("id, username")
-	adminEntries, adminTotal, err := store.AdminWalletHistory(dir, kernel.Query{Date: "2026-04-10", Page: 1, PageSize: 20})
-	if err != nil || adminTotal != 3 || len(adminEntries) != 3 {
-		t.Fatalf("AdminWalletHistory(2026-04-10) = (%d, %d, %v), want 3", len(adminEntries), adminTotal, err)
-	}
-	for _, e := range adminEntries {
-		if e.UserDisplayName != "alice-wallet" {
-			t.Fatalf("admin entry %s missing display name: %+v", e.ID, e)
-		}
-		if e.ID == "bo-settled" && e.Note != "最新结算备注" {
-			t.Fatalf("admin bo-settled note = %q, want 最新结算备注", e.Note)
-		}
-	}
 }
 
 func TestListBillingOrdersReviewUsesJoinInsteadOfInSubquery(t *testing.T) {

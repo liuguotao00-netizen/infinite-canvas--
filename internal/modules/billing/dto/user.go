@@ -46,15 +46,9 @@ type CreditLedgerEntry struct {
 	Amount              float64 `json:"amount"`
 	Balance             float64 `json:"balance"`
 	BalanceMicrocredits int64   `json:"balanceMicrocredits"`
-	UserDisplayName     string  `json:"userDisplayName,omitempty"`
 
 	BillingStatus        string `json:"billingStatus,omitempty"`
 	ReservedMicrocredits int64  `json:"reservedMicrocredits,omitempty"`
 	ChargedMicrocredits  int64  `json:"chargedMicrocredits,omitempty"`
 	RefundedMicrocredits int64  `json:"refundedMicrocredits,omitempty"`
-}
-
-type CreditLedgerList struct {
-	Items []CreditLedgerEntry `json:"items"`
-	Total int                 `json:"total"`
 }

@@ -47,7 +47,7 @@ type UserDetailPayment interface {
 
 type UserDetailAudit interface {
 	CountAdminAuditByTarget(targetType, targetID string) (int64, error)
-	ListAdminAuditEventsByTarget(targetType, targetID string, query audit.ListQuery) (audit.AdminAuditEventList, error)
+	ListAdminAuditEventsByTarget(ctx context.Context, targetType, targetID string, query audit.ListQuery) (audit.AdminAuditEventList, error)
 }
 
 // UserDetailAggregatorDeps 是 UserDetailAggregator 的显式依赖集合。
@@ -216,15 +216,21 @@ func (svc UserDetailAggregator) AdminUserTasks(actor userprincipal.Actor, userID
 	return AdminUserTasksView{ImageTasks: images, VideoTasks: videos}, nil
 }
 
-// AdminUserAuditEvents 查询指定用户的管理端审计事件。
-func (svc UserDetailAggregator) AdminUserAuditEvents(actor userprincipal.Actor, userID string, query kernel.Query) (audit.AdminAuditEventList, error) {
+// AdminUserAuditEvents 查询指定用户的管理端审计事件（透传请求上下文以响应客户端取消/超时）。
+func (svc UserDetailAggregator) AdminUserAuditEvents(ctx context.Context, actor userprincipal.Actor, userID string, query kernel.Query) (audit.AdminAuditEventList, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return audit.AdminAuditEventList{}, err
+	}
 	if err := requireAdminAggregator(actor); err != nil {
 		return audit.AdminAuditEventList{}, err
 	}
 	if svc.deps.Audit == nil {
 		return audit.AdminAuditEventList{}, errors.New("审计查询端口未配置")
 	}
-	return svc.deps.Audit.ListAdminAuditEventsByTarget("user", strings.TrimSpace(userID), audit.ListQuery{
+	return svc.deps.Audit.ListAdminAuditEventsByTarget(ctx, "user", strings.TrimSpace(userID), audit.ListQuery{
 		Keyword: query.Keyword, Page: query.Page, PageSize: query.PageSize,
 	})
 }

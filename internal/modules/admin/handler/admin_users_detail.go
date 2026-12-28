@@ -107,7 +107,7 @@ func (endpoints Endpoints) AdminUserAuditEvents(w http.ResponseWriter, r *http.R
 		httpx.FailWithStatus(w, http.StatusUnauthorized, "未登录")
 		return
 	}
-	result, err := endpoints.AdminUsersDetailUseCases.AdminUserAuditEvents(actor.Actor(), userID, httpx.ParseQuery(r))
+	result, err := endpoints.AdminUsersDetailUseCases.AdminUserAuditEvents(r.Context(), actor.Actor(), userID, httpx.ParseQuery(r))
 	if err != nil {
 		httpx.FailError(w, err)
 		return

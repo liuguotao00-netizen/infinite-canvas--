@@ -81,7 +81,7 @@ type fakeDetailAudit struct{ query audit.ListQuery }
 func (f *fakeDetailAudit) CountAdminAuditByTarget(targetType, targetID string) (int64, error) {
 	return 5, nil
 }
-func (f *fakeDetailAudit) ListAdminAuditEventsByTarget(targetType, targetID string, query audit.ListQuery) (audit.AdminAuditEventList, error) {
+func (f *fakeDetailAudit) ListAdminAuditEventsByTarget(_ context.Context, targetType, targetID string, query audit.ListQuery) (audit.AdminAuditEventList, error) {
 	f.query = query
 	return audit.AdminAuditEventList{Items: []audit.AdminAuditEvent{{ID: "a1", TargetType: targetType, TargetID: targetID}}, Total: 1}, nil
 }
@@ -134,7 +134,7 @@ func TestUserDetailAggregatorComposesAndChecksAdmin(t *testing.T) {
 	if len(gen.taskTypes) != 2 || gen.taskTypes[0][0] != "canvas_image" || gen.taskTypes[1][1] != "canvas_video" {
 		t.Fatalf("task type queries = %#v", gen.taskTypes)
 	}
-	events, err := agg.AdminUserAuditEvents(userprincipal.Actor{ID: "admin", Role: "admin"}, "u1", kernel.Query{Keyword: "ban", Page: 1, PageSize: 20})
+	events, err := agg.AdminUserAuditEvents(context.Background(), userprincipal.Actor{ID: "admin", Role: "admin"}, "u1", kernel.Query{Keyword: "ban", Page: 1, PageSize: 20})
 	if err != nil || events.Total != 1 {
 		t.Fatalf("audit events = %#v err=%v", events, err)
 	}

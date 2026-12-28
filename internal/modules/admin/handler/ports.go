@@ -46,6 +46,9 @@ type AdminUseCases struct {
 	SavePrompt           func(actorID string, item admindto.Prompt) (admindto.Prompt, error)
 	DeletePrompt         func(actorID, id string) error
 	DeletePrompts        func(actorID string, ids []string) error
+	GetPromptSyncStatus  func() (admindto.PromptSyncStatus, error)
+	SavePromptSyncConfig func(actorID string, cfg admindto.PromptSyncConfig) (admindto.PromptSyncStatus, error)
+	SyncPromptsNow       func(ctx context.Context, actorID string) (admindto.PromptSyncStatus, error)
 	ListAdminAuditEvents func(ctx context.Context, query audit.ListQuery) (audit.AdminAuditEventList, error)
 }
 
@@ -96,7 +99,7 @@ type AdminUsersDetailUseCases struct {
 	AdminBulkDisableUsers func(ctx context.Context, actor userprincipal.Actor, ids []string) (adminsvc.AdminBulkDisableResult, error)
 	AdminUserLedger       func(actor userprincipal.Actor, userID string, query kernel.Query) (adminsvc.AdminUserLedgerList, error)
 	AdminUserTasks        func(actor userprincipal.Actor, userID string) (adminsvc.AdminUserTasksView, error)
-	AdminUserAuditEvents  func(actor userprincipal.Actor, userID string, query kernel.Query) (audit.AdminAuditEventList, error)
+	AdminUserAuditEvents  func(ctx context.Context, actor userprincipal.Actor, userID string, query kernel.Query) (audit.AdminAuditEventList, error)
 }
 
 type AdminUsersExtraUseCases struct {
